@@ -1,0 +1,493 @@
+#include "ImageCanvas.h"
+
+#include <QImageReader>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QResizeEvent>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace ct {
+namespace {
+
+constexpr double kMinimumZoom = 0.02;
+constexpr double kMaximumZoom = 64.0;
+
+double clampWindowWidth(double width, double maximum) {
+    return std::clamp(width, 1.0, std::max(1.0, maximum * 4.0));
+}
+
+} // namespace
+
+ImageCanvas::ImageCanvas(QWidget *parent) : QWidget(parent) {
+    setObjectName(QStringLiteral("ImageCanvas"));
+    setMinimumSize(240, 180);
+    setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
+    setAutoFillBackground(false);
+    state_.center = 32768.0;
+    state_.width = 65536.0;
+}
+
+bool ImageCanvas::loadImage(const QString &path, QString *error) {
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const QImage loaded = reader.read();
+    if (loaded.isNull()) {
+        if (error) {
+            *error = QStringLiteral("无法读取图像：%1").arg(reader.errorString());
+        }
+        return false;
+    }
+    normalizeImage(loaded);
+    sourcePath_ = path;
+    fitPending_ = true;
+    resetWindowToImage();
+    rebuildDisplay();
+    if (width() > 16 && height() > 16) {
+        fitToWindow();
+    }
+    update();
+    return true;
+}
+
+void ImageCanvas::setImage(const QImage &image) {
+    if (image.isNull()) {
+        clear();
+        return;
+    }
+    normalizeImage(image);
+    sourcePath_.clear();
+    fitPending_ = true;
+    resetWindowToImage();
+    rebuildDisplay();
+    if (width() > 16 && height() > 16) {
+        fitToWindow();
+    }
+    update();
+}
+
+void ImageCanvas::clear() {
+    image_ = QImage();
+    display_ = QImage();
+    sourcePath_.clear();
+    formatDescription_.clear();
+    sixteenBit_ = false;
+    fitPending_ = false;
+    panning_ = false;
+    windowing_ = false;
+    state_ = ViewState{};
+    update();
+    if (onViewportChanged) {
+        onViewportChanged();
+    }
+}
+
+void ImageCanvas::normalizeImage(const QImage &image) {
+    const auto format = image.format();
+    if (format == QImage::Format_Grayscale16) {
+        image_ = image;
+        sixteenBit_ = true;
+        formatDescription_ = QStringLiteral("Mono16");
+    } else if (format == QImage::Format_Grayscale8) {
+        image_ = image;
+        sixteenBit_ = false;
+        formatDescription_ = QStringLiteral("Mono8");
+    } else {
+        image_ = image.convertToFormat(QImage::Format_Grayscale8);
+        sixteenBit_ = false;
+        formatDescription_ = QStringLiteral("Mono8（由 %1 转换）")
+                                 .arg(QString::fromLatin1(image.format() ==
+                                                                  QImage::Format_RGB32
+                                                              ? "RGB32"
+                                                              : "源格式"));
+    }
+}
+
+double ImageCanvas::maximumValue() const {
+    return sixteenBit_ ? 65535.0 : 255.0;
+}
+
+void ImageCanvas::resetWindowToImage() {
+    const double maximum = maximumValue();
+    state_.center = maximum * 0.5;
+    state_.width = maximum + 1.0;
+    state_.gamma = 1.0;
+    state_.invert = false;
+}
+
+void ImageCanvas::rebuildDisplay() {
+    if (image_.isNull()) {
+        display_ = QImage();
+        return;
+    }
+    display_ = QImage(image_.size(), QImage::Format_Grayscale8);
+    if (display_.isNull()) {
+        return;
+    }
+
+    const int maximum = sixteenBit_ ? 65535 : 255;
+    const double low = state_.center - state_.width * 0.5;
+    const double inverseWidth = 1.0 / std::max(1.0, state_.width);
+    const double inverseGamma = 1.0 / std::max(0.05, state_.gamma);
+    std::vector<quint8> lookup(static_cast<std::size_t>(maximum) + 1);
+    for (int value = 0; value <= maximum; ++value) {
+        double mapped = (value - low) * inverseWidth;
+        mapped = std::clamp(mapped, 0.0, 1.0);
+        if (state_.gamma != 1.0) {
+            mapped = std::pow(mapped, inverseGamma);
+        }
+        if (state_.invert) {
+            mapped = 1.0 - mapped;
+        }
+        lookup[static_cast<std::size_t>(value)] =
+            static_cast<quint8>(std::lround(mapped * 255.0));
+    }
+
+    for (int y = 0; y < image_.height(); ++y) {
+        auto *out = display_.scanLine(y);
+        if (sixteenBit_) {
+            const auto *in = reinterpret_cast<const quint16 *>(
+                image_.constScanLine(y));
+            for (int x = 0; x < image_.width(); ++x) {
+                out[x] = lookup[in[x]];
+            }
+        } else {
+            const auto *in = image_.constScanLine(y);
+            for (int x = 0; x < image_.width(); ++x) {
+                out[x] = lookup[in[x]];
+            }
+        }
+    }
+}
+
+QRectF ImageCanvas::targetRect() const {
+    if (image_.isNull()) {
+        return {};
+    }
+    const double scaledWidth = image_.width() * state_.zoom;
+    const double scaledHeight = image_.height() * state_.zoom;
+    const QPointF centre(width() * 0.5 + state_.panX,
+                         height() * 0.5 + state_.panY);
+    return QRectF(centre.x() - scaledWidth * 0.5,
+                  centre.y() - scaledHeight * 0.5, scaledWidth, scaledHeight);
+}
+
+void ImageCanvas::clampPan() {
+    if (image_.isNull()) {
+        state_.panX = 0.0;
+        state_.panY = 0.0;
+        return;
+    }
+    const double maxPanX = std::max(
+        0.0, (image_.width() * state_.zoom - width()) * 0.5);
+    const double maxPanY = std::max(
+        0.0, (image_.height() * state_.zoom - height()) * 0.5);
+    state_.panX = std::clamp(state_.panX, -maxPanX, maxPanX);
+    state_.panY = std::clamp(state_.panY, -maxPanY, maxPanY);
+}
+
+void ImageCanvas::setPan(const QPointF &pan, bool notify) {
+    if (image_.isNull()) {
+        return;
+    }
+    state_.panX = std::isfinite(pan.x()) ? pan.x() : 0.0;
+    state_.panY = std::isfinite(pan.y()) ? pan.y() : 0.0;
+    fitPending_ = false;
+    clampPan();
+    update();
+    if (notify) {
+        notifyStateChanged();
+    }
+}
+
+QPointF ImageCanvas::widgetToImage(const QPointF &position) const {
+    if (image_.isNull() || state_.zoom <= 0.0) {
+        return {};
+    }
+    const QRectF target = targetRect();
+    return QPointF((position.x() - target.left()) / state_.zoom,
+                   (position.y() - target.top()) / state_.zoom);
+}
+
+void ImageCanvas::setViewState(const ViewState &state, bool notify) {
+    if (image_.isNull()) {
+        state_ = state;
+        return;
+    }
+    const double maximum = maximumValue();
+    state_.zoom = std::clamp(
+        std::isfinite(state.zoom) ? state.zoom : 1.0, kMinimumZoom,
+        kMaximumZoom);
+    state_.panX = std::isfinite(state.panX) ? state.panX : 0.0;
+    state_.panY = std::isfinite(state.panY) ? state.panY : 0.0;
+    state_.center = std::clamp(std::isfinite(state.center) ? state.center
+                                                           : maximum * 0.5,
+                               0.0, maximum);
+    state_.width = clampWindowWidth(
+        std::isfinite(state.width) ? state.width : maximum + 1.0, maximum);
+    state_.gamma = std::clamp(std::isfinite(state.gamma) ? state.gamma : 1.0,
+                              0.05, 10.0);
+    state_.invert = state.invert;
+    fitPending_ = false;
+    clampPan();
+    rebuildDisplay();
+    update();
+    if (notify) {
+        notifyStateChanged();
+    }
+}
+
+void ImageCanvas::fitToWindow() {
+    if (image_.isNull()) {
+        return;
+    }
+    const double availableWidth = std::max(16, width() - 16);
+    const double availableHeight = std::max(16, height() - 16);
+    const double scaleX = availableWidth / image_.width();
+    const double scaleY = availableHeight / image_.height();
+    state_.zoom =
+        std::clamp(std::min(scaleX, scaleY), kMinimumZoom, kMaximumZoom);
+    state_.panX = 0.0;
+    state_.panY = 0.0;
+    fitPending_ = false;
+    update();
+    notifyStateChanged();
+}
+
+void ImageCanvas::actualSize() {
+    if (image_.isNull()) {
+        return;
+    }
+    state_.zoom = 1.0;
+    state_.panX = 0.0;
+    state_.panY = 0.0;
+    update();
+    notifyStateChanged();
+}
+
+void ImageCanvas::applyWindowLevel(double center, double width, double gamma,
+                                   bool invert) {
+    if (image_.isNull()) {
+        return;
+    }
+    const double maximum = maximumValue();
+    state_.center = std::clamp(center, 0.0, maximum);
+    state_.width = clampWindowWidth(width, maximum);
+    state_.gamma = std::clamp(gamma, 0.05, 10.0);
+    state_.invert = invert;
+    rebuildDisplay();
+    update();
+    notifyStateChanged();
+}
+
+void ImageCanvas::paintEvent(QPaintEvent *) {
+    QPainter painter(this);
+    painter.fillRect(rect(), palette().color(QPalette::Base));
+    if (image_.isNull()) {
+        painter.setPen(palette().color(QPalette::WindowText));
+        QFont font = painter.font();
+        font.setPointSize(11);
+        painter.setFont(font);
+        painter.drawText(rect(), Qt::AlignCenter,
+                         QStringLiteral("打开图像或使用「文件 → 打开示例图像」\n"
+                                        "拖动标签可拆分、合并或浮动窗口"));
+        return;
+    }
+    if (display_.isNull()) {
+        rebuildDisplay();
+    }
+    painter.setRenderHint(QPainter::SmoothPixmapTransform,
+                          state_.zoom < 4.0);
+    const QRectF target = targetRect();
+    painter.drawImage(target, display_);
+    painter.setPen(QPen(palette().color(QPalette::Mid), 1));
+    painter.drawRect(target.adjusted(-0.5, -0.5, 0.5, 0.5));
+}
+
+void ImageCanvas::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    if (fitPending_ && !image_.isNull()) {
+        fitToWindow();
+    } else {
+        clampPan();
+    }
+    if (onViewportChanged) {
+        onViewportChanged();
+    }
+}
+
+void ImageCanvas::wheelEvent(QWheelEvent *event) {
+    if (image_.isNull()) {
+        QWidget::wheelEvent(event);
+        return;
+    }
+    const int delta = event->angleDelta().y();
+    if (delta == 0) {
+        QWidget::wheelEvent(event);
+        return;
+    }
+    const QPointF position = event->position();
+    const QPointF imagePoint = widgetToImage(position);
+    const double factor = std::pow(1.0015, static_cast<double>(delta));
+    const double newZoom = std::clamp(state_.zoom * factor, kMinimumZoom,
+                                      kMaximumZoom);
+    if (newZoom == state_.zoom) {
+        event->accept();
+        return;
+    }
+    const double newWidth = image_.width() * newZoom;
+    const double newHeight = image_.height() * newZoom;
+    const QPointF newTopLeft(position.x() - imagePoint.x() * newZoom,
+                             position.y() - imagePoint.y() * newZoom);
+    const QPointF newCentre(newTopLeft.x() + newWidth * 0.5,
+                            newTopLeft.y() + newHeight * 0.5);
+    state_.zoom = newZoom;
+    state_.panX = newCentre.x() - width() * 0.5;
+    state_.panY = newCentre.y() - height() * 0.5;
+    clampPan();
+    update();
+    notifyStateChanged();
+    event->accept();
+}
+
+void ImageCanvas::mousePressEvent(QMouseEvent *event) {
+    setFocus(Qt::MouseFocusReason);
+    if (image_.isNull()) {
+        QWidget::mousePressEvent(event);
+        return;
+    }
+    if (event->button() == Qt::LeftButton) {
+        panning_ = true;
+        lastMouse_ = event->position();
+        setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::RightButton) {
+        windowing_ = true;
+        lastMouse_ = event->position();
+        setCursor(Qt::SizeVerCursor);
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
+    if (image_.isNull()) {
+        QWidget::mouseMoveEvent(event);
+        return;
+    }
+    const QPointF position = event->position();
+    if (panning_) {
+        state_.panX += position.x() - lastMouse_.x();
+        state_.panY += position.y() - lastMouse_.y();
+        lastMouse_ = position;
+        clampPan();
+        update();
+        notifyStateChanged();
+        event->accept();
+        return;
+    }
+    if (windowing_) {
+        const double dx = position.x() - lastMouse_.x();
+        const double dy = position.y() - lastMouse_.y();
+        lastMouse_ = position;
+        const double maximum = maximumValue();
+        state_.width = clampWindowWidth(state_.width * std::exp(dx * 0.008),
+                                        maximum);
+        state_.center = std::clamp(
+            state_.center + dy * (state_.width / std::max(1, height())),
+            0.0, maximum);
+        rebuildDisplay();
+        update();
+        notifyStateChanged();
+        event->accept();
+        return;
+    }
+    updateProbe(position);
+    QWidget::mouseMoveEvent(event);
+}
+
+void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        panning_ = false;
+        unsetCursor();
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::RightButton) {
+        windowing_ = false;
+        unsetCursor();
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
+}
+
+void ImageCanvas::mouseDoubleClickEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && !image_.isNull()) {
+        fitToWindow();
+        event->accept();
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
+void ImageCanvas::keyPressEvent(QKeyEvent *event) {
+    if (!image_.isNull()) {
+        if (event->key() == Qt::Key_F) {
+            fitToWindow();
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_1) {
+            actualSize();
+            event->accept();
+            return;
+        }
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void ImageCanvas::notifyStateChanged() {
+    if (onViewStateChanged) {
+        onViewStateChanged();
+    }
+}
+
+void ImageCanvas::updateProbe(const QPointF &position) {
+    if (!onProbe || image_.isNull()) {
+        return;
+    }
+    const QPointF imagePoint = widgetToImage(position);
+    const int x = static_cast<int>(std::floor(imagePoint.x()));
+    const int y = static_cast<int>(std::floor(imagePoint.y()));
+    if (x < 0 || y < 0 || x >= image_.width() || y >= image_.height()) {
+        onProbe(QString());
+        return;
+    }
+    int raw = 0;
+    if (sixteenBit_) {
+        const auto *line = reinterpret_cast<const quint16 *>(
+            image_.constScanLine(y));
+        raw = line[x];
+    } else {
+        raw = image_.constScanLine(y)[x];
+    }
+    const int displayed = display_.isNull() || y >= display_.height()
+                              ? 0
+                              : display_.constScanLine(y)[x];
+    onProbe(QStringLiteral("像素 (%1, %2) · 原值 %3 · 显示值 %4")
+                .arg(x)
+                .arg(y)
+                .arg(raw)
+                .arg(displayed));
+}
+
+} // namespace ct

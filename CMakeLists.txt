@@ -1,0 +1,256 @@
+cmake_minimum_required(VERSION 3.25)
+project(CTStudio VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# QWindowKit uses Qt private headers; this must be set before find_package.
+set(QT_FIND_PRIVATE_MODULES ON)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg)
+qt_standard_project_setup()
+
+include(FetchContent)
+
+# ---------------------------------------------------------------------------
+# QWindowKit 1.5.1 (Apache-2.0), pinned to the merged #258 fix.
+#
+# SARibbon's bundled QWK 1.5.0 has the #256 native-child stripe/flicker bug on
+# Qt 6.10+; 1.5.1 (commit 99f08b1) only applies the custom frame to the
+# managed top-level window. Build it statically so no QWK DLL is deployed.
+# ---------------------------------------------------------------------------
+set(QWINDOWKIT_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(QWINDOWKIT_BUILD_WIDGETS ON CACHE BOOL "" FORCE)
+set(QWINDOWKIT_BUILD_QUICK OFF CACHE BOOL "" FORCE)
+set(QWINDOWKIT_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(QWINDOWKIT_BUILD_DOCUMENTATIONS OFF CACHE BOOL "" FORCE)
+set(QWINDOWKIT_INSTALL ON CACHE BOOL "" FORCE)
+set(QWINDOWKIT_ENABLE_WINDOWS_SYSTEM_BORDERS ON CACHE BOOL "" FORCE)
+FetchContent_Declare(qwindowkit
+    GIT_REPOSITORY https://github.com/stdware/qwindowkit.git
+    GIT_TAG 99f08b16f74b957fd1c66919db48e949475e344f
+    GIT_PROGRESS TRUE)
+FetchContent_MakeAvailable(qwindowkit)
+
+# ---------------------------------------------------------------------------
+# Qt Advanced Docking System 5.1.1 (LGPL-2.1)
+# Shared build keeps the LGPL relinking obligation straightforward.
+# ---------------------------------------------------------------------------
+set(BUILD_STATIC OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(QTADS_VERSION 5.1.1)
+FetchContent_Declare(qt_advanced_docking
+    URL https://codeload.github.com/githubuser0xFFFF/Qt-Advanced-Docking-System/tar.gz/refs/tags/v5.1.1
+    URL_HASH SHA256=9ce947acbb1984946f9145c976e42e6984f99b98fb414dd7354a290af6d4ff04
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(qt_advanced_docking)
+
+# ---------------------------------------------------------------------------
+# SARibbon 2.9.7 (MIT). Static build avoids a second runtime DLL.
+#
+# Fetched via Git rather than the GitHub tar.gz archive: the archive contains
+# entries that CMake 4.0/libarchive cannot extract on Windows ("Invalid empty
+# pathname"). The commit below is the v2.9.7 tag commit.
+# ---------------------------------------------------------------------------
+set(SARIBBON_BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
+set(SARIBBON_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SARIBBON_INSTALL_IN_CURRENT_DIR OFF CACHE BOOL "" FORCE)
+set(SARIBBON_USE_FRAMELESS_LIB ON CACHE BOOL "" FORCE)
+set(SARIBBON_ENABLE_SNAPLAYOUT ON CACHE BOOL "" FORCE)
+set(SARIBBON_QWK_AUTO_INIT_SUBMODULE OFF CACHE BOOL "" FORCE)
+# SARibbon passes CMAKE_DEBUG_POSTFIX directly to set_target_properties(); an
+# empty value is a CMake error on reconfigure. Keep a non-empty dependency
+# postfix here and clear DEBUG_POSTFIX on our own targets below.
+set(CMAKE_DEBUG_POSTFIX "d" CACHE STRING "Debug postfix for dependency targets" FORCE)
+FetchContent_Declare(saribbon
+    GIT_REPOSITORY https://github.com/czyt1988/SARibbon.git
+    GIT_TAG 959e2049197ba1a5561e42832c2f9c1671196df7
+    GIT_PROGRESS TRUE)
+FetchContent_MakeAvailable(saribbon)
+
+# ---------------------------------------------------------------------------
+# spdlog 1.17.0 (MIT)
+# ---------------------------------------------------------------------------
+set(SPDLOG_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_BENCH OFF CACHE BOOL "" FORCE)
+set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(spdlog
+    URL https://codeload.github.com/gabime/spdlog/tar.gz/refs/tags/v1.17.0
+    URL_HASH SHA256=d8862955c6d74e5846b3f580b1605d2428b11d97a410d86e2fb13e857cd3a744
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(spdlog)
+
+# Resolve the ADS target and put the shared DLL next to the application and
+# test executables so no PATH changes are needed.
+if(TARGET qtadvanceddocking-qt6)
+    set(CT_ADS_TARGET qtadvanceddocking-qt6)
+elseif(TARGET ads::qtadvanceddocking)
+    set(CT_ADS_TARGET ads::qtadvanceddocking)
+else()
+    message(FATAL_ERROR "Qt Advanced Docking System target was not created")
+endif()
+if(TARGET qtadvanceddocking-qt6)
+    set_target_properties(qtadvanceddocking-qt6 PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+endif()
+
+function(ct_enable_utf8 target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /utf-8)
+    endif()
+endfunction()
+
+# ---------------------------------------------------------------------------
+# Application targets
+# ---------------------------------------------------------------------------
+
+add_library(ct_logging STATIC src/Logging.cpp)
+target_include_directories(ct_logging PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_logging PRIVATE spdlog::spdlog)
+ct_enable_utf8(ct_logging)
+
+add_library(ct_image_workspace STATIC
+    src/AppSettings.cpp
+    src/AppSettings.h
+    src/CommandSearch.cpp
+    src/CommandSearch.h
+    src/DockFocusFrame.cpp
+    src/DockFocusFrame.h
+    src/IconManager.cpp
+    src/IconManager.h
+    src/NotificationManager.cpp
+    src/NotificationManager.h
+    src/ImageCanvas.cpp
+    src/ImageCanvas.h
+    src/ImageDocumentHost.cpp
+    src/ImageDocumentHost.h
+    src/ImageDropPolicy.cpp
+    src/ImageDropPolicy.h
+    src/ImageSaveDialog.cpp
+    src/ImageSaveDialog.h
+    src/ImageWindow.cpp
+    src/ImageWindow.h
+    src/ImageWorkspaceManager.cpp
+    src/ImageWorkspaceManager.h
+    src/StudioDockComponents.cpp
+    src/StudioDockComponents.h
+    src/Theme.cpp
+    src/Theme.h
+    src/TestImages.cpp
+    src/TestImages.h)
+target_include_directories(ct_image_workspace PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_image_workspace
+    PUBLIC Qt6::Widgets ${CT_ADS_TARGET}
+    PRIVATE ct_logging Qt6::Gui Qt6::Svg)
+if(WIN32)
+    target_link_libraries(ct_image_workspace PRIVATE dwmapi)
+endif()
+ct_enable_utf8(ct_image_workspace)
+
+qt_add_executable(CTStudio WIN32
+    src/main.cpp
+    src/MainWindow.cpp
+    src/MainWindow.h
+    src/SettingsDialog.cpp
+    src/SettingsDialog.h
+    src/LogPanel.cpp
+    src/LogPanel.h
+    src/StatusPanels.cpp
+    src/StatusPanels.h)
+target_link_libraries(CTStudio PRIVATE
+    ct_image_workspace ct_logging SARibbonBar
+    Qt6::Widgets Qt6::Gui Qt6::Svg)
+ct_enable_utf8(CTStudio)
+qt_add_resources(CTStudio "ct_icons"
+    PREFIX "/ct/icons"
+    BASE resources/icons
+    FILES
+        resources/icons/check.svg
+        resources/icons/chevron-down.svg
+        resources/icons/chevron-left.svg
+        resources/icons/chevron-right.svg
+        resources/icons/chevron-up.svg)
+target_sources(CTStudio PRIVATE resources/CTStudio.manifest)
+set_target_properties(ct_logging ct_image_workspace CTStudio PROPERTIES
+    DEBUG_POSTFIX "")
+
+# Ship the complete, pinned Fluent SVG catalogue as local files. The stamp
+# tracks the pinned package manifest so ordinary relinks do not scan/copy
+# 21,847 files again.
+set(CT_FLUENT_STAMP "${CMAKE_BINARY_DIR}/fluent-icons.stamp")
+add_custom_command(OUTPUT "${CT_FLUENT_STAMP}"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/fluent"
+            "${CMAKE_BINARY_DIR}/resources/icons/fluent"
+    COMMAND ${CMAKE_COMMAND} -E touch "${CT_FLUENT_STAMP}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/fluent/UPSTREAM.json"
+    COMMENT "Copying Fluent UI SVG catalogue")
+add_custom_target(ct_fluent_icons DEPENDS "${CT_FLUENT_STAMP}")
+add_dependencies(CTStudio ct_fluent_icons)
+
+# Make the build-tree executable runnable from Explorer / a clean shell:
+# deploy the Qt runtime next to CTStudio.exe. The ADS shared DLL is already
+# placed in the same directory above.
+get_target_property(_ct_qmake Qt6::qmake IMPORTED_LOCATION)
+if(_ct_qmake)
+    get_filename_component(_ct_qt_bin "${_ct_qmake}" DIRECTORY)
+    find_program(CT_WINDEPLOYQT windeployqt HINTS "${_ct_qt_bin}")
+    if(CT_WINDEPLOYQT)
+        add_custom_command(TARGET CTStudio POST_BUILD
+            COMMAND "${CT_WINDEPLOYQT}" --no-translations
+                    --no-compiler-runtime --no-system-d3d-compiler
+                    "$<TARGET_FILE:CTStudio>"
+            COMMENT "Deploying Qt runtime next to CTStudio.exe")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+include(CTest)
+if(BUILD_TESTING)
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(googletest
+        URL https://codeload.github.com/google/googletest/zip/6910c9d9165801d8827d628cb72eb7ea9dd538c5
+        URL_HASH SHA256=adfdfad18a802c8d00ef32e0587cac3ae8786910688024e0264d619e2c266718
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(googletest)
+
+    add_executable(ImageWorkspaceTest
+        tests/ImageWorkspaceTest.cpp
+        tests/TestMain.cpp
+        src/SettingsDialog.cpp)
+    target_link_libraries(ImageWorkspaceTest PRIVATE
+        ct_image_workspace ct_logging GTest::gtest Qt6::Widgets)
+    add_dependencies(ImageWorkspaceTest ct_fluent_icons)
+    ct_enable_utf8(ImageWorkspaceTest)
+    set_target_properties(ImageWorkspaceTest PROPERTIES DEBUG_POSTFIX "")
+    add_test(NAME ImageWorkspace COMMAND ImageWorkspaceTest)
+    set_tests_properties(ImageWorkspace PROPERTIES TIMEOUT 120)
+endif()
+
+# ---------------------------------------------------------------------------
+# Install / deployment
+# ---------------------------------------------------------------------------
+include(GNUInstallDirs)
+install(TARGETS CTStudio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY resources/icons/fluent/
+    DESTINATION ${CMAKE_INSTALL_BINDIR}/resources/icons/fluent)
+install(FILES README.md DESTINATION .)
+if(EXISTS "${qwindowkit_SOURCE_DIR}/LICENSE")
+    install(FILES "${qwindowkit_SOURCE_DIR}/LICENSE"
+        DESTINATION share/licenses/QWindowKit)
+endif()
+
+qt_generate_deploy_app_script(
+    TARGET CTStudio
+    OUTPUT_SCRIPT CT_DEPLOY_SCRIPT
+    NO_TRANSLATIONS
+    NO_UNSUPPORTED_PLATFORM_ERROR)
+install(SCRIPT ${CT_DEPLOY_SCRIPT})

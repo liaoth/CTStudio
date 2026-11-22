@@ -1,0 +1,74 @@
+#pragma once
+
+#include <QByteArray>
+#include <QColor>
+#include <QObject>
+#include <QString>
+
+class QApplication;
+class QColor;
+class QWidget;
+
+namespace ct::theme {
+
+struct Tokens {
+    QColor background;
+    QColor surface;
+    QColor border;
+    QColor text;
+    QColor secondaryText;
+    QColor accent;
+    QColor disabledText;
+    int bodyPoint = 11;
+    int secondaryPoint = 10;
+    int titlePoint = 12;
+};
+
+struct Metrics {
+    int ribbonTabHeight = 27;
+    int titleButtonWidth = 46;
+    int imageToolbarHeight = 34;
+    int imageButtonSize = 28;
+    int imageStatusHeight = 26;
+    int controlRadius = 4;
+    int panelRadius = 6;
+};
+
+struct VisualPalette {
+    QColor chrome;
+    QColor command;
+    QColor canvas;
+    QColor panel;
+    QColor log;
+    QColor divider;
+    QColor hover;
+    QColor pressed;
+};
+
+const Tokens &tokens();
+const Tokens &tokens(bool dark);
+Metrics metrics();
+const VisualPalette &visualPalette();
+
+class Events final : public QObject {
+    Q_OBJECT
+public:
+    static Events &instance();
+signals:
+    void changed(bool dark);
+};
+
+bool isDark();
+void setMode(int mode);
+void refreshAppearance();
+
+QString styleSheet();
+QString dockStyleSheet();
+QString ribbonStyleSheet();
+QByteArray ribbonPaletteJson();
+void apply(QApplication &application);
+
+// Native title bar and border matching the current theme.
+void applyNativeDarkFrame(QWidget *window);
+
+} // namespace ct::theme

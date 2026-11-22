@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/microsoft/fluentui-system-icons.git",
+  "package": "@fluentui/svg-icons",
+  "version": "1.1.347",
+  "archiveIntegrity": "sha512-PnSrUSMa46PUIYtGoKLRrsWvfe5NtDRb4plCoAdggVGyimT36rqOiNWSa3tsAtWY2XD43sjqAZYgMREJg==",
+  "svgCount": 21847,
+  "license": "MIT; see LICENSE"
+}
