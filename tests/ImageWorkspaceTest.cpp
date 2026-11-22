@@ -338,6 +338,7 @@ TEST_F(WorkspaceTest, FocusOutlineLeavesSelectedTabContentJoinOpen) {
     EXPECT_EQ(alphaAt(tabRect.center().x(), joinY - 1), 0);
     EXPECT_GT(alphaAt(tabRect.right() + 10, joinY - 1), 0);
     EXPECT_GT(alphaAt(tabRect.center().x(), tabRect.top()), 0);
+    EXPECT_EQ(alphaAt(tabRect.left(), tabRect.top()), 0);
 }
 
 TEST_F(WorkspaceTest, FocusOutlineReturnsAfterWorkspaceRestore) {

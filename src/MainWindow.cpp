@@ -605,7 +605,7 @@ void MainWindow::buildRibbon() {
     ribbon->setTabOnTitle(false);
     ribbon->setApplicationButton(nullptr);
     ribbon->setTitleVisible(false);
-    ribbon->setTitleBarHeight(48);
+    ribbon->setTitleBarHeight(theme::metrics().titleBarHeight);
     ribbon->setTabBarHeight(qMax(theme::metrics().ribbonTabHeight,
                                  ribbon->fontMetrics().height() + 8));
     if (auto *buttons = windowButtonBar()) {
@@ -735,7 +735,7 @@ void MainWindow::buildRibbon() {
     titleQuickBar_->setObjectName(QStringLiteral("TitleQuickBar"));
     titleQuickBar_->setMovable(false);
     titleQuickBar_->setFloatable(false);
-    titleQuickBar_->setIconSize(QSize(18, 18));
+    titleQuickBar_->setIconSize(QSize(16, 16));
     titleQuickBar_->addAction(newImageAction_);
     titleQuickBar_->addAction(openAction_);
     titleQuickBar_->addSeparator();
@@ -823,28 +823,31 @@ void MainWindow::layoutTitleControls() {
     auto *ribbon = ribbonBar();
     if (!ribbon || !titleQuickBar_ || !titleContext_ || !commandSearch_) return;
     const int height = ribbon->titleBarHeight();
-    const int y = (height - 32) / 2;
+    const int controlHeight = theme::metrics().titleControlHeight;
+    const int y = (height - controlHeight) / 2;
     const int width = ribbon->width();
     const int quickWidth = titleQuickBar_->sizeHint().width();
-    titleQuickBar_->setGeometry(48, y, quickWidth, 32);
+    const int quickX = height;
+    titleQuickBar_->setGeometry(quickX, y, quickWidth, controlHeight);
     const int searchWidth = qMin(380, qMax(260, width / 4));
     const int searchX = (width - searchWidth) / 2;
-    const int labelX = 56 + quickWidth;
+    const int labelX = quickX + quickWidth + 8;
     const int labelWidth = qMax(60, searchX - labelX - 20);
-    titleContext_->setGeometry(labelX, y, labelWidth, 32);
+    titleContext_->setGeometry(labelX, y, labelWidth, controlHeight);
     titleContext_->setText(titleContext_->fontMetrics().elidedText(
         titleContext_->toolTip().isEmpty() ? QStringLiteral("CTStudio")
                                            : titleContext_->toolTip(),
         Qt::ElideRight, labelWidth));
     if (width >= 1100) {
         searchButton_->hide();
-        commandSearch_->setGeometry(searchX, y, searchWidth, 32);
+        commandSearch_->setGeometry(searchX, y, searchWidth, controlHeight);
         commandSearch_->show();
     } else {
-        searchButton_->setGeometry(searchX + searchWidth / 2 - 17, y, 34, 32);
+        searchButton_->setGeometry(searchX + searchWidth / 2 - controlHeight / 2,
+                                   y, controlHeight, controlHeight);
         searchButton_->show();
         if (commandSearch_->hasFocus()) {
-            commandSearch_->setGeometry(searchX, y, searchWidth, 32);
+            commandSearch_->setGeometry(searchX, y, searchWidth, controlHeight);
             commandSearch_->raise();
         } else {
             commandSearch_->hide();
@@ -853,9 +856,11 @@ void MainWindow::layoutTitleControls() {
 }
 
 void MainWindow::refreshTheme() {
-    if (auto *ribbon = ribbonBar())
+    if (auto *ribbon = ribbonBar()) {
+        ribbon->setTitleBarHeight(theme::metrics().titleBarHeight);
         ribbon->setTabBarHeight(qMax(theme::metrics().ribbonTabHeight,
                                      ribbon->fontMetrics().height() + 8));
+    }
     if (auto *buttons = windowButtonBar())
         buttons->setWindowButtonWidth(theme::metrics().titleButtonWidth);
     if (dockManager_) {
@@ -1613,6 +1618,13 @@ int MainWindow::runUiSnapshot(const QString &directory) {
 
 #if defined(Q_OS_WIN)
     if (auto *bar = windowButtonBar()) {
+        const bool titleHeightCorrect = ribbonBar() &&
+            ribbonBar()->titleBarHeight() == theme::metrics().titleBarHeight &&
+            bar->height() == theme::metrics().titleBarHeight;
+        report.append(QStringLiteral("title-bar-height=%1 button-bar-height=%2 expected=%3")
+                          .arg(ribbonBar() ? ribbonBar()->titleBarHeight() : 0)
+                          .arg(bar->height()).arg(theme::metrics().titleBarHeight));
+        if (!titleHeightCorrect) ++failures;
         auto *minimizeButton = bar->minimizeButton();
         auto *maximizeButton = bar->maximizeButton();
         auto *closeButton = bar->closeButton();

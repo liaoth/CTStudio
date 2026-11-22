@@ -108,6 +108,21 @@ QString themed(const QString &base) {
     return result;
 }
 
+QString withRadii(QString sheet) {
+    const auto sizes = metrics();
+    for (const QString &property : {QStringLiteral("border-radius"),
+                                    QStringLiteral("border-top-left-radius"),
+                                    QStringLiteral("border-top-right-radius"),
+                                    QStringLiteral("border-bottom-left-radius"),
+                                    QStringLiteral("border-bottom-right-radius")}) {
+        sheet.replace(property + QStringLiteral(": 6px"),
+                      property + QStringLiteral(": %1px").arg(sizes.controlRadius));
+        sheet.replace(property + QStringLiteral(": 8px"),
+                      property + QStringLiteral(": %1px").arg(sizes.panelRadius));
+    }
+    return sheet;
+}
+
 void applyPalette(QApplication &application) {
     const auto color = [](const char *dark, const char *light) {
         return QColor(effectiveDark() ? dark : light);
@@ -155,6 +170,7 @@ QWidget {
 }
 QMainWindow, QDialog {
     background: #19191F;
+    border-radius: 8px;
 }
 QLabel#Secondary {
     color: rgba(255, 255, 255, 0.72);
@@ -182,12 +198,13 @@ QLabel#PanelBadge {
     background: rgba(252, 225, 0, 0.10);
     color: #FCE100;
     border: 1px solid rgba(252, 225, 0, 0.35);
-    border-radius: 4px;
+    border-radius: 6px;
     padding: 1px 6px;
     font-size: 10pt;
 }
 QWidget#StatusPanel {
     background: #292932;
+    border-radius: 8px;
 }
 QWidget#PanelSection {
     background: transparent;
@@ -196,7 +213,7 @@ QToolButton#PanelSectionHeader {
     background: #282828;
     color: #E8E8E8;
     border: 1px solid #333333;
-    border-radius: 4px;
+    border-radius: 6px;
     min-height: 32px;
     padding: 2px 8px;
     text-align: left;
@@ -214,7 +231,7 @@ QWidget#ImageDocumentHost, QWidget#ImageCanvasHost {
 QToolButton#EmptyWorkspaceAddButton {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 4px;
+    border-radius: 6px;
     color: rgba(255, 255, 255, 0.72);
     padding: 0;
 }
@@ -226,11 +243,15 @@ QToolButton#EmptyWorkspaceAddButton:hover {
 QWidget#LogToolbar {
     background: #24242B;
     border-bottom: 1px solid #393943;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
 }
 QPlainTextEdit#LogView {
     background: #1D1D24;
     color: #D0D0D0;
     border: none;
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
     padding: 5px 7px;
     selection-background-color: #005FB7;
     selection-color: #FFFFFF;
@@ -248,7 +269,7 @@ QToolBar#ImageToolbar QToolButton {
     background: transparent;
     color: rgba(255, 255, 255, 0.78);
     border: 1px solid transparent;
-    border-radius: 4px;
+    border-radius: 6px;
     min-width: 28px;
     min-height: 28px;
     padding: 0px;
@@ -279,6 +300,8 @@ QLabel#ToolbarCaption {
 QWidget#ImageStatusBar {
     background: #19191F;
     border-top: 1px solid #393943;
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
 }
 QLabel#ImageInfo {
     color: rgba(255, 255, 255, 0.72);
@@ -303,7 +326,7 @@ QPushButton {
     background: #2C2C2C;
     color: #FFFFFF;
     border: 1px solid #454545;
-    border-radius: 4px;
+    border-radius: 6px;
     min-height: 32px;
     padding: 3px 12px;
 }
@@ -343,7 +366,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background: #1C1C1C;
     color: #FFFFFF;
     border: 1px solid #454545;
-    border-radius: 4px;
+    border-radius: 6px;
     min-height: 32px;
     padding: 1px 6px;
     selection-background-color: #005FB7;
@@ -387,7 +410,7 @@ QCheckBox::indicator {
     height: 14px;
     background: #1C1C1C;
     border: 1px solid #454545;
-    border-radius: 3px;
+    border-radius: 4px;
 }
 QCheckBox::indicator:hover {
     border-color: #9184EE;
@@ -402,7 +425,7 @@ QTableWidget, QTableView, QTreeView, QListView {
     alternate-background-color: #202020;
     color: rgba(255, 255, 255, 0.85);
     border: 1px solid #333333;
-    border-radius: 4px;
+    border-radius: 8px;
     gridline-color: #2A2A2A;
     selection-background-color: #333333;
     selection-color: #FFFFFF;
@@ -436,7 +459,7 @@ QScrollBar:vertical {
 }
 QScrollBar::handle:vertical {
     background: #454545;
-    border-radius: 5px;
+    border-radius: 6px;
     min-height: 32px;
     margin: 2px 2px;
 }
@@ -475,7 +498,7 @@ QScrollBar:horizontal {
 }
 QScrollBar::handle:horizontal {
     background: #454545;
-    border-radius: 5px;
+    border-radius: 6px;
     min-width: 24px;
     margin: 2px 2px;
 }
@@ -529,12 +552,12 @@ QMenu {
     background: #2C2C2C;
     color: #FFFFFF;
     border: 1px solid #454545;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 4px;
 }
 QMenu::item {
     padding: 6px 26px 6px 14px;
-    border-radius: 3px;
+    border-radius: 6px;
     border-left: 2px solid transparent;
 }
 QMenu::item:selected {
@@ -553,18 +576,18 @@ QToolTip {
     background: #2C2C2C;
     color: #FFFFFF;
     border: 1px solid #454545;
-    border-radius: 4px;
+    border-radius: 6px;
     padding: 4px 8px;
 }
 QTabWidget::pane {
     background: #1C1C1C;
     border: 1px solid #333333;
-    border-radius: 4px;
+    border-radius: 8px;
 }
 QGroupBox {
     background: #202020;
     border: 1px solid #333333;
-    border-radius: 6px;
+    border-radius: 8px;
     margin-top: 10px;
     padding-top: 8px;
     font-size: 11pt;
@@ -583,6 +606,8 @@ QTabBar::tab {
     padding: 9px 14px;
     border: 1px solid transparent;
     border-bottom: 2px solid transparent;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
     margin-right: 1px;
 }
 QTabBar::tab:hover:!selected {
@@ -601,7 +626,7 @@ QTabBar::tab:selected {
 }
 #imageTabPinButton:hover {
     background: rgba(255, 255, 255, 0.10);
-    border-radius: 3px;
+    border-radius: 6px;
 }
 )QSS";
 
@@ -655,8 +680,10 @@ Metrics metrics() {
     const double scale = settings.fontScale() / 100.0;
     const int density = settings.interfaceDensity();
     Metrics result;
+    result.titleBarHeight = qRound(36 * scale);
     result.ribbonTabHeight = qRound(27 * scale);
-    result.titleButtonWidth = qRound(46 * scale);
+    result.titleButtonWidth = qRound(35 * scale);
+    result.titleControlHeight = qRound(28 * scale);
     result.imageToolbarHeight = qRound((density == 0 ? 32 : density == 2 ? 40 : 34) * scale);
     result.imageButtonSize = qRound((density == 0 ? 26 : density == 2 ? 34 : 28) * scale);
     result.imageStatusHeight = qRound((density == 0 ? 24 : density == 2 ? 30 : 26) * scale);
@@ -697,7 +724,7 @@ void refreshAppearance() {
 }
 
 QString styleSheet() {
-    QString sheet = themed(QString::fromLatin1(kVs2026StyleSheet));
+    QString sheet = withRadii(themed(QString::fromLatin1(kVs2026StyleSheet)));
     const double scale = AppSettings::instance().fontScale() / 100.0;
     for (int pt : {10, 11, 12}) {
         sheet.replace(QStringLiteral("font-size: %1pt").arg(pt),
@@ -724,9 +751,12 @@ QString styleSheet() {
 }
 
 QString dockStyleSheet() {
-    QString sheet = themed(QStringLiteral(R"QSS(
+    QString sheet = withRadii(themed(QStringLiteral(R"QSS(
 ads--CDockContainerWidget, ads--CDockAreaWidget {
     background: #19191F;
+}
+ads--CDockAreaWidget {
+    border-radius: 8px;
 }
 ads--CDockContainerWidget#ImageDockManager {
     background: #111116;
@@ -742,6 +772,8 @@ ads--CDockAreaTitleBar {
     background: #24242B;
     border-bottom: 1px solid #393943;
     padding-bottom: 0px;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
 }
 ads--CTitleBarButton {
     min-width: 26px;
@@ -749,6 +781,13 @@ ads--CTitleBarButton {
     min-height: 26px;
     max-height: 26px;
     padding: 0px;
+    border-radius: 6px;
+}
+ads--CTitleBarButton:hover {
+    background: #34343D;
+}
+ads--CTitleBarButton:pressed {
+    background: #393943;
 }
 ads--CDockWidgetTab {
     background: #24242B;
@@ -757,6 +796,8 @@ ads--CDockWidgetTab {
     border-width: 0 1px 0 0;
     padding: 2px 8px;
     min-height: 22px;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
 }
 ads--CDockWidgetTab:hover {
     background: #34343D;
@@ -778,6 +819,10 @@ ads--CDockWidgetTab QLabel {
     max-height: 18px;
     margin-top: 0px;
     padding: 0px;
+    border-radius: 4px;
+}
+#tabCloseButton:hover {
+    background: #34343D;
 }
 ads--CDockWidgetTab[activeTab="true"] QLabel,
 ads--CDockWidgetTab[focused="true"] QLabel {
@@ -794,10 +839,13 @@ ads--CDockWidget {
     border-color: #393943;
     border-style: solid;
     border-width: 1px 0 0 0;
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
 }
 ads--CAutoHideTab {
     background: #19191F;
     color: rgba(255, 255, 255, 0.72);
+    border-radius: 6px;
 }
 ads--CAutoHideTab:hover {
     color: #FFFFFF;
@@ -809,7 +857,7 @@ QScrollArea#dockWidgetScrollArea {
     padding: 0px;
     border: none;
 }
-)QSS"));
+)QSS")));
     const int density = AppSettings::instance().interfaceDensity();
     const double scale = AppSettings::instance().fontScale() / 100.0;
     const int tab = qRound((density == 0 ? 20 : density == 2 ? 26 : 22) * scale);
@@ -818,17 +866,19 @@ QScrollArea#dockWidgetScrollArea {
 }
 
 QString ribbonStyleSheet() {
-    QString sheet = themed(QStringLiteral(R"QSS(
+    QString sheet = withRadii(themed(QStringLiteral(R"QSS(
 SARibbonBar, SARibbonCategory, SARibbonTabBar, SARibbonToolButton {
     font-size: 11pt;
 }
 SARibbonBar, SARibbonTabBar { background: #19191F; }
-SARibbonCategory { background: #24242B; }
+SARibbonCategory { background: #24242B; border-radius: 8px; }
 SARibbonTabBar::tab {
     min-width: 62px;
     padding: 0px 12px;
     margin: 0px 2px 0px 0px;
     border-bottom: 2px solid transparent;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
     color: #D0D0D0;
 }
 SARibbonTabBar::tab:hover {
@@ -846,7 +896,7 @@ SARibbonPanelLabel {
     font-size: 10pt;
 }
 SARibbonToolButton {
-    border-radius: 5px;
+    border-radius: 6px;
     padding: 4px;
 }
 SARibbonToolButton:hover, QToolBar#TitleQuickBar QToolButton:hover,
@@ -864,9 +914,10 @@ QToolBar#TitleQuickBar {
 }
 QToolBar#TitleQuickBar QToolButton, QToolButton#TitleSearchButton {
     border: none;
-    border-radius: 5px;
-    min-width: 30px;
-    min-height: 30px;
+    border-radius: 6px;
+    min-width: 26px;
+    min-height: 26px;
+    max-height: 28px;
 }
 QLabel#TitleContext {
     color: #D0D0D0;
@@ -876,8 +927,10 @@ QLineEdit#CommandSearch {
     background: #333333;
     color: #FFFFFF;
     border: 1px solid #454545;
-    border-radius: 6px;
-    padding: 3px 10px;
+    border-radius: 8px;
+    padding: 0px 10px;
+    min-height: 26px;
+    max-height: 26px;
     font-size: 10pt;
 }
 QLineEdit#CommandSearch:focus {
@@ -886,20 +939,20 @@ QLineEdit#CommandSearch:focus {
 SARibbonSystemButtonBar QToolButton:hover,
 #SASystemButtonGroup QToolButton:hover {
     background: #333333;
-    border-radius: 3px;
+    border-radius: 6px;
 }
 #SACloseWindowButton:hover {
     background: #C42B1C;
-    border-radius: 0px;
+    border-radius: 6px;
 }
 SARibbonSystemToolButton#SAMinimizeWindowButton,
 SARibbonSystemToolButton#SAMaximizeWindowButton,
 SARibbonSystemToolButton#SACloseWindowButton {
     border: none;
-    border-radius: 0px;
+    border-radius: 6px;
     padding: 0px;
 }
-)QSS"));
+)QSS")));
     if (effectiveContrast()) {
         sheet += QStringLiteral(R"QSS(
 SARibbonTabBar::tab, QLabel#TitleContext { color: #FFFFFF; }

@@ -31,15 +31,19 @@ protected:
     void paintEvent(QPaintEvent *) override {
         if (!area_) return;
         QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(QPen(theme::tokens().accent, 1));
         painter.setBrush(Qt::NoBrush);
         const int right = width() - 1;
         const int bottom = height() - 1;
         if (right <= 0 || bottom <= 0) return;
+        const qreal outerRadius = qMin<qreal>(theme::metrics().panelRadius,
+                                              qMin(right, bottom) / 2.0);
         auto *title = area_->titleBar();
         auto *tab = title && title->isVisible() ? title->tabBar()->currentTab() : nullptr;
         if (!tab || !tab->isVisible()) {
-            painter.drawRect(rect().adjusted(0, 0, -1, -1));
+            painter.drawRoundedRect(QRectF(0.5, 0.5, right - 1.0, bottom - 1.0),
+                                    outerRadius, outerRadius);
             return;
         }
         const QRect selected(tab->mapTo(area_, QPoint(0, 0)), tab->size());
@@ -47,16 +51,26 @@ protected:
         const int left = qBound(0, selected.left(), right);
         const int tabRight = qBound(left, selected.right(), right);
         const int top = qBound(0, selected.top(), join);
+        const qreal tabRadius = qMin<qreal>(theme::metrics().tabRadius,
+                                            qMin(tabRight - left, join - top) / 2.0);
+        const qreal leftShoulder = qMin<qreal>(outerRadius, left / 2.0);
+        const qreal rightShoulder = qMin<qreal>(outerRadius, (right - tabRight) / 2.0);
         QPainterPath outline;
-        outline.moveTo(0, join);
+        outline.moveTo(0, join + leftShoulder);
+        outline.quadTo(0, join, leftShoulder, join);
         outline.lineTo(left, join);
-        outline.lineTo(left, top);
-        outline.lineTo(tabRight, top);
+        outline.lineTo(left, top + tabRadius);
+        outline.quadTo(left, top, left + tabRadius, top);
+        outline.lineTo(tabRight - tabRadius, top);
+        outline.quadTo(tabRight, top, tabRight, top + tabRadius);
         outline.lineTo(tabRight, join);
-        outline.lineTo(right, join);
-        outline.lineTo(right, bottom);
-        outline.lineTo(0, bottom);
-        outline.lineTo(0, join);
+        outline.lineTo(right - rightShoulder, join);
+        outline.quadTo(right, join, right, join + rightShoulder);
+        outline.lineTo(right, bottom - outerRadius);
+        outline.quadTo(right, bottom, right - outerRadius, bottom);
+        outline.lineTo(outerRadius, bottom);
+        outline.quadTo(0, bottom, 0, bottom - outerRadius);
+        outline.lineTo(0, join + leftShoulder);
         painter.drawPath(outline);
     }
 private:

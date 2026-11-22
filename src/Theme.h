@@ -25,13 +25,16 @@ struct Tokens {
 };
 
 struct Metrics {
+    int titleBarHeight = 36;
     int ribbonTabHeight = 27;
-    int titleButtonWidth = 46;
+    int titleButtonWidth = 35;
+    int titleControlHeight = 28;
     int imageToolbarHeight = 34;
     int imageButtonSize = 28;
     int imageStatusHeight = 26;
-    int controlRadius = 4;
-    int panelRadius = 6;
+    int controlRadius = 6;
+    int panelRadius = 8;
+    int tabRadius = 6;
 };
 
 struct VisualPalette {
