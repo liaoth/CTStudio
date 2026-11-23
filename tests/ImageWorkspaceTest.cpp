@@ -1039,6 +1039,96 @@ TEST_F(WorkspaceTest, PinMultipleTabsKeepPinOrder) {
     manager_->closeAllImages(true);
 }
 
+TEST_F(WorkspaceTest, DraggingPinnedTabsChangesTheirOrderAndRestoresIt) {
+    dockManager_->resize(1200, 800);
+    dockManager_->show();
+    const QString first = open(0, QStringLiteral("图像 A"));
+    const QString second = open(1, QStringLiteral("图像 B"));
+    const QString third = open(2, QStringLiteral("图像 C"));
+    ASSERT_TRUE(manager_->setImagePinned(first, true));
+    ASSERT_TRUE(manager_->setImagePinned(second, true));
+    QCoreApplication::processEvents();
+    auto *area = manager_->dockWidget(first)->dockAreaWidget();
+    ASSERT_TRUE(area);
+    auto *bar = area->titleBar()->tabBar();
+    ASSERT_EQ(bar->count(), 3);
+    ASSERT_EQ(bar->tab(0), manager_->dockWidget(first)->tabWidget());
+    ASSERT_EQ(bar->tab(1), manager_->dockWidget(second)->tabWidget());
+
+    auto *moving = bar->tab(0);
+    const QPoint start = moving->rect().center();
+    const QPoint targetGlobal = bar->tab(1)->mapToGlobal(
+        bar->tab(1)->rect().center());
+    const auto sendMouse = [moving](QEvent::Type type, const QPoint &global,
+                                    Qt::MouseButtons buttons) {
+        const QPoint local = moving->mapFromGlobal(global);
+        QMouseEvent event(type, QPointF(local), QPointF(global),
+                          Qt::LeftButton, buttons, Qt::NoModifier);
+        QApplication::sendEvent(moving, &event);
+    };
+    const QPoint startGlobal = moving->mapToGlobal(start);
+    sendMouse(QEvent::MouseButtonPress, startGlobal, Qt::LeftButton);
+    sendMouse(QEvent::MouseMove, startGlobal + QPoint(18, 0), Qt::LeftButton);
+    sendMouse(QEvent::MouseMove, targetGlobal, Qt::LeftButton);
+    sendMouse(QEvent::MouseButtonRelease, targetGlobal, Qt::NoButton);
+    QCoreApplication::processEvents();
+
+    EXPECT_EQ(bar->tab(0), manager_->dockWidget(second)->tabWidget());
+    EXPECT_EQ(bar->tab(1), manager_->dockWidget(first)->tabWidget());
+    EXPECT_EQ(bar->tab(2), manager_->dockWidget(third)->tabWidget());
+    EXPECT_EQ(manager_->pinnedImageIds(), (QStringList{second, first}));
+    for (int i = 0; i < bar->count(); ++i)
+        EXPECT_EQ(bar->tab(i), area->dockWidget(i)->tabWidget());
+
+    const QString layout = tempDir_.filePath(QStringLiteral("reordered-pins.json"));
+    QString message;
+    ASSERT_TRUE(manager_->saveWorkspace(layout, &message))
+        << message.toStdString();
+    manager_->closeAllImages(true);
+    ASSERT_TRUE(manager_->restoreWorkspace(layout, &message))
+        << message.toStdString();
+    area = manager_->dockWidget(first)->dockAreaWidget();
+    ASSERT_TRUE(area);
+    EXPECT_EQ(area->dockWidget(0), manager_->dockWidget(second));
+    EXPECT_EQ(area->dockWidget(1), manager_->dockWidget(first));
+    EXPECT_EQ(area->dockWidget(2), manager_->dockWidget(third));
+    EXPECT_EQ(manager_->pinnedImageIds(), (QStringList{second, first}));
+}
+
+TEST_F(WorkspaceTest, MovingPinnedTabClearsPreviousFocusOutline) {
+    dockManager_->resize(1200, 800);
+    dockManager_->show();
+    const QString first = open(0, QStringLiteral("图像 A"));
+    const QString second = open(1, QStringLiteral("图像 B"));
+    ASSERT_TRUE(manager_->setImagePinned(first, true));
+    ASSERT_TRUE(manager_->setImagePinned(second, true));
+    QCoreApplication::processEvents();
+    auto *area = manager_->dockWidget(first)->dockAreaWidget();
+    ASSERT_TRUE(area);
+    ct::DockFocusFrame focus(dockManager_.get(), innerDockManager_);
+    focus.focusArea(area);
+    QCoreApplication::processEvents();
+    auto *outline = area->findChild<QWidget *>(QStringLiteral("DockFocusOutline"));
+    ASSERT_TRUE(outline);
+    auto *bar = area->titleBar()->tabBar();
+    auto *moving = bar->tab(0);
+    const QRect oldTab(moving->mapTo(area, QPoint()), moving->size());
+    const QPoint targetGlobal = bar->tab(1)->mapToGlobal(
+        bar->tab(1)->rect().center());
+    moving->moved(targetGlobal);
+    QCoreApplication::processEvents();
+    ASSERT_EQ(focus.activeArea(), area);
+    const QRect newTab(moving->mapTo(area, QPoint()), moving->size());
+    ASSERT_NE(oldTab.center().x(), newTab.center().x());
+    const QImage painted = outline->grab().toImage();
+    const qreal dpr = painted.devicePixelRatio();
+    const auto alphaAt = [&](int x, int y) {
+        return painted.pixelColor(qRound(x * dpr), qRound(y * dpr)).alpha();
+    };
+    EXPECT_EQ(alphaAt(oldTab.center().x(), oldTab.top()), 0);
+    EXPECT_GT(alphaAt(newTab.center().x(), newTab.top()), 0);
+}
+
 TEST_F(WorkspaceTest, RedockedUnpinnedTabStaysAfterPinnedTabs) {
     dockManager_->resize(1200, 800);
     dockManager_->show();

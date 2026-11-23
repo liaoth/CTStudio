@@ -154,6 +154,7 @@ private:
     ads::CDockWidget *activeDock() const;
     ads::CDockAreaWidget *centralTargetArea() const;
     ads::CDockAreaWidget *otherImageArea(const QString &excludeId) const;
+    void syncPinnedOrderFromTabs(ads::CDockAreaWidget *area);
     void reorderPinnedTabs(ads::CDockAreaWidget *area);
     void schedulePinnedReorder();
     void equalizeSplitPair(ads::CDockAreaWidget *target,

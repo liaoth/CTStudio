@@ -232,7 +232,7 @@ if(BUILD_TESTING)
     ct_enable_utf8(ImageWorkspaceTest)
     set_target_properties(ImageWorkspaceTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME ImageWorkspace COMMAND ImageWorkspaceTest)
-    set_tests_properties(ImageWorkspace PROPERTIES TIMEOUT 120)
+    set_tests_properties(ImageWorkspace PROPERTIES TIMEOUT 240)
 endif()
 
 # ---------------------------------------------------------------------------

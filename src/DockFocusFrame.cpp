@@ -29,8 +29,11 @@ public:
     }
 protected:
     void paintEvent(QPaintEvent *) override {
-        if (!area_) return;
         QPainter painter(this);
+        painter.setCompositionMode(QPainter::CompositionMode_Clear);
+        painter.fillRect(rect(), Qt::transparent);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        if (!area_) return;
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(QPen(theme::tokens().accent, 1));
         painter.setBrush(Qt::NoBrush);
@@ -41,7 +44,8 @@ protected:
                                               qMin(right, bottom) / 2.0);
         auto *title = area_->titleBar();
         auto *tab = title && title->isVisible() ? title->tabBar()->currentTab() : nullptr;
-        if (!tab || !tab->isVisible()) {
+        if (!tab || !tab->isVisible() ||
+            tab->dragState() != ads::DraggingInactive) {
             painter.drawRoundedRect(QRectF(0.5, 0.5, right - 1.0, bottom - 1.0),
                                     outerRadius, outerRadius);
             return;
@@ -139,6 +143,14 @@ void DockFocusFrame::updateFrameGeometry() {
 }
 
 bool DockFocusFrame::eventFilter(QObject *watched, QEvent *event) {
+    if (frame_ && (event->type() == QEvent::Move ||
+                   event->type() == QEvent::MouseMove ||
+                   event->type() == QEvent::MouseButtonRelease)) {
+        if (auto *tab = qobject_cast<ads::CDockWidgetTab *>(watched);
+            tab && tab->dockAreaWidget() == area_) {
+            frame_->update();
+        }
+    }
     if (watched == area_) {
         if (event->type() == QEvent::Resize || event->type() == QEvent::Show ||
             event->type() == QEvent::ChildAdded || event->type() == QEvent::LayoutRequest)

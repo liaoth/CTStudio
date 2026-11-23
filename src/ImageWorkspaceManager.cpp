@@ -90,6 +90,13 @@ ImageWorkspaceManager::ImageWorkspaceManager(ads::CDockManager *dockManager,
                          });
         QObject::connect(dockManager_, &ads::CDockManager::dockAreaCreated,
                          this, [this](ads::CDockAreaWidget *created) {
+            QObject::connect(created->titleBar()->tabBar(),
+                             &ads::CDockAreaTabBar::tabMoved, this,
+                             [this, area = QPointer(created)](int, int) {
+                if (!area || reorderingPins_) return;
+                syncPinnedOrderFromTabs(area);
+                schedulePinnedReorder();
+            });
             if (dockManager_->isRestoringState() || splittingByCommand_) return;
             struct ExistingArea {
                 QPointer<ads::CDockAreaWidget> area;
@@ -605,6 +612,29 @@ QStringList ImageWorkspaceManager::pinnedImageIds() const {
         }
     }
     return result;
+}
+
+void ImageWorkspaceManager::syncPinnedOrderFromTabs(ads::CDockAreaWidget *area) {
+    if (!area || pinnedOrder_.isEmpty()) return;
+    QStringList visualOrder;
+    auto *bar = area->titleBar()->tabBar();
+    for (int i = 0; i < bar->count(); ++i) {
+        auto *tab = bar->tab(i);
+        auto *dock = tab ? tab->dockWidget() : nullptr;
+        if (dock && !dock->isClosed() && dock->dockAreaWidget() == area &&
+            pinnedIds_.contains(dock->objectName())) {
+            visualOrder.append(dock->objectName());
+        }
+    }
+    if (visualOrder.isEmpty()) return;
+    int index = 0;
+    for (auto &id : pinnedOrder_) {
+        auto *dock = dockWidget(id);
+        if (dock && !dock->isClosed() && dock->dockAreaWidget() == area &&
+            index < visualOrder.size()) {
+            id = visualOrder.at(index++);
+        }
+    }
 }
 
 void ImageWorkspaceManager::reorderPinnedTabs(ads::CDockAreaWidget *area) {
@@ -1257,6 +1287,7 @@ bool ImageWorkspaceManager::restoreWorkspace(const QString &filePath,
                 }
             }
         }
+        for (auto *area : pinnedAreas) syncPinnedOrderFromTabs(area);
         reorderingPins_ = true;
         for (auto *area : pinnedAreas) {
             reorderPinnedTabs(area);
