@@ -14,6 +14,8 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QLabel>
+#include <QSpacerItem>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QToolButton>
@@ -45,20 +47,32 @@ StudioDockWidgetTab::StudioDockWidgetTab(ads::CDockWidget *dockWidget)
     pinButton_->setCursor(Qt::PointingHandCursor);
     pinButton_->setFixedSize(18, 18);
     pinButton_->setIconSize(QSize(14, 14));
-    pinButton_->setIcon(IconManager::instance().icon(QStringLiteral("pin_off"), 14));
+    pinButton_->setIcon(IconManager::instance().icon(QStringLiteral("pin_16_regular.svg"), 14));
     pinButton_->setToolTip(QStringLiteral("固定标签（置顶）"));
     pinButton_->hide();
 
     if (auto *buttonLayout = qobject_cast<QBoxLayout *>(layout())) {
+        buttonLayout->setContentsMargins(4, 0, 3, 0);
         auto *closeButton =
             findChild<QAbstractButton *>(QStringLiteral("tabCloseButton"));
         const int closeIndex =
             closeButton ? buttonLayout->indexOf(closeButton) : -1;
         if (closeIndex >= 0) {
             buttonLayout->insertWidget(closeIndex, pinButton_);
+            if (closeIndex > 0) {
+                if (auto *gap = buttonLayout->itemAt(closeIndex - 1)->spacerItem()) {
+                    gap->changeSize(2, 0);
+                }
+            }
+            if (auto *gap = buttonLayout->itemAt(buttonLayout->count() - 1)->spacerItem()) {
+                gap->changeSize(0, 0);
+            }
         } else {
             buttonLayout->addWidget(pinButton_);
         }
+    }
+    if (auto *label = findChild<QLabel *>(QStringLiteral("dockWidgetTabLabel"))) {
+        label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     }
 
     connect(pinButton_, &QToolButton::toggled, this, [this](bool checked) {
@@ -116,6 +130,10 @@ void StudioDockWidgetTab::setDoubleClickHandler(std::function<void()> handler) {
     doubleClickHandler_ = std::move(handler);
 }
 
+void StudioDockWidgetTab::setDragFinishedHandler(std::function<void()> handler) {
+    dragFinishedHandler_ = std::move(handler);
+}
+
 bool StudioDockWidgetTab::event(QEvent *event) {
     const bool handled = ads::CDockWidgetTab::event(event);
     if (event->type() == QEvent::DynamicPropertyChange && imageDock_) {
@@ -153,6 +171,13 @@ void StudioDockWidgetTab::mouseDoubleClickEvent(QMouseEvent *event) {
     ads::CDockWidgetTab::mouseDoubleClickEvent(event);
 }
 
+void StudioDockWidgetTab::mouseReleaseEvent(QMouseEvent *event) {
+    ads::CDockWidgetTab::mouseReleaseEvent(event);
+    if (imageDock_ && event->button() == Qt::LeftButton && dragFinishedHandler_) {
+        dragFinishedHandler_();
+    }
+}
+
 QMenu *StudioDockWidgetTab::buildContextMenu(QMenu *menu) {
     QMenu *target = menu ? menu : new QMenu(this);
     if (imageDock_ && menuBuilder_) {
@@ -182,7 +207,9 @@ void StudioDockWidgetTab::updatePinAppearance() {
         return;
     }
     pinButton_->setIcon(IconManager::instance().icon(
-        pinned_ ? QStringLiteral("pin") : QStringLiteral("pin_off"), 14));
+        pinned_ ? QStringLiteral("pin_16_filled.svg")
+                : QStringLiteral("pin_16_regular.svg"), 14,
+        pinButton_->devicePixelRatioF()));
     pinButton_->setToolTip(pinned_ ? QStringLiteral("取消固定标签")
                                    : QStringLiteral("固定标签（置顶）"));
     pinButton_->setProperty("pinned", pinned_);

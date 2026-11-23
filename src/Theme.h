@@ -29,7 +29,7 @@ struct Metrics {
     int ribbonTabHeight = 27;
     int titleButtonWidth = 35;
     int titleControlHeight = 28;
-    int imageToolbarHeight = 34;
+    int imageToolbarHeight = 35;
     int imageButtonSize = 28;
     int imageStatusHeight = 26;
     int controlRadius = 6;

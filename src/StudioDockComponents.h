@@ -46,6 +46,7 @@ public:
     void setContextMenuBuilder(
         std::function<void(QMenu *, const QString &)> builder);
     void setDoubleClickHandler(std::function<void()> handler);
+    void setDragFinishedHandler(std::function<void()> handler);
 
     QMenu *buildContextMenu(QMenu *menu) override;
 
@@ -53,6 +54,7 @@ protected:
     bool event(QEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
 
 private:
@@ -67,6 +69,7 @@ private:
     std::function<bool(const QString &, bool)> pinHandler_;
     std::function<void(QMenu *, const QString &)> menuBuilder_;
     std::function<void()> doubleClickHandler_;
+    std::function<void()> dragFinishedHandler_;
 };
 
 class StudioDockComponentsFactory final : public ads::CDockComponentsFactory {

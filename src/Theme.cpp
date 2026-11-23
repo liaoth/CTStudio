@@ -79,6 +79,7 @@ QString themed(const QString &base) {
         {"#5A5A5A", "#AAAABA"}, {"#FFFFFF", "#20202A"},
         {"#E8E8E8", "#33333C"}, {"#D0D0D0", "#42424B"},
         {"#9184EE", "#6757CE"}, {"#A79CF5", "#7E70DC"},
+        {"#2C2A37", "#EBE7FA"},
         {"#D2CCF8", "#6254C8"}, {"#FF99A4", "#B72F42"},
         {"#99EBFF", "#006B8A"}, {"#FCE100", "#745D00"}};
     // Distinct but adjacent surface tones for the editor, tools and log well.
@@ -684,8 +685,9 @@ Metrics metrics() {
     result.ribbonTabHeight = qRound(27 * scale);
     result.titleButtonWidth = qRound(35 * scale);
     result.titleControlHeight = qRound(28 * scale);
-    result.imageToolbarHeight = qRound((density == 0 ? 32 : density == 2 ? 40 : 34) * scale);
     result.imageButtonSize = qRound((density == 0 ? 26 : density == 2 ? 34 : 28) * scale);
+    result.imageToolbarHeight = result.imageButtonSize +
+                                2 * qRound(3 * scale) + 1;
     result.imageStatusHeight = qRound((density == 0 ? 24 : density == 2 ? 30 : 26) * scale);
     return result;
 }
@@ -794,7 +796,7 @@ ads--CDockWidgetTab {
     border-color: #393943;
     border-style: solid;
     border-width: 0 1px 0 0;
-    padding: 2px 8px;
+    padding: 1px 4px;
     min-height: 22px;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
@@ -829,7 +831,7 @@ ads--CDockWidgetTab[focused="true"] QLabel {
     color: #FFFFFF;
 }
 ads--CDockWidgetTab[pinned="true"] {
-    border-top: 2px solid #9184EE;
+    background: #2C2A37;
 }
 ads--CDockWidgetTab[pinned="true"] QLabel {
     color: #D2CCF8;
@@ -838,7 +840,7 @@ ads--CDockWidget {
     background: #292932;
     border-color: #393943;
     border-style: solid;
-    border-width: 1px 0 0 0;
+    border-width: 0;
     border-bottom-left-radius: 8px;
     border-bottom-right-radius: 8px;
 }

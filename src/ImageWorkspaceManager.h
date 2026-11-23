@@ -130,6 +130,7 @@ public:
     const QString &lastError() const { return lastError_; }
 
 private:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     struct Entry {
         QPointer<ads::CDockWidget> dock;
         QPointer<ImageWindow> window;
@@ -155,6 +156,9 @@ private:
     ads::CDockAreaWidget *otherImageArea(const QString &excludeId) const;
     void reorderPinnedTabs(ads::CDockAreaWidget *area);
     void schedulePinnedReorder();
+    void equalizeSplitPair(ads::CDockAreaWidget *target,
+                           ads::CDockAreaWidget *created,
+                           const QHash<QWidget *, int> &priorSizes = {});
     void clearPinnedState();
     void ensureVisible(ads::CDockWidget *dock);
     void clampWindow(QWidget *window);
@@ -179,6 +183,8 @@ private:
     QSet<QString> pinnedIds_;
     QStringList pinnedOrder_;
     bool reorderingPins_ = false;
+    bool pinReorderQueued_ = false;
+    bool splittingByCommand_ = false;
     std::function<void(QMenu *, const QString &)> contextMenuBuilder_;
     ShellStateCapture shellStateCapture_;
     ShellStateRestore shellStateRestore_;

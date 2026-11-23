@@ -5,13 +5,18 @@
 #include "TestImages.h"
 
 #include <DockAreaWidget.h>
+#include <DockAreaTitleBar.h>
+#include <DockAreaTabBar.h>
 #include <DockManager.h>
+#include <DockSplitter.h>
 #include <DockWidget.h>
 #include <FloatingDockContainer.h>
 
 #include <QClipboard>
+#include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -49,6 +54,16 @@ QString defaultLayoutDirectory() {
     return base;
 }
 
+QHash<QWidget *, int> siblingSizes(ads::CDockAreaWidget *area) {
+    QHash<QWidget *, int> result;
+    auto *splitter = area ? area->parentSplitter() : nullptr;
+    if (!splitter) return result;
+    const auto sizes = splitter->sizes();
+    for (int i = 0; i < splitter->count() && i < sizes.size(); ++i)
+        result.insert(splitter->widget(i), sizes.at(i));
+    return result;
+}
+
 } // namespace
 
 ImageWorkspaceManager::ImageWorkspaceManager(ads::CDockManager *dockManager,
@@ -73,6 +88,55 @@ ImageWorkspaceManager::ImageWorkspaceManager(ads::CDockManager *dockManager,
                          this, [this](ads::CDockWidget *) {
                              schedulePinnedReorder();
                          });
+        QObject::connect(dockManager_, &ads::CDockManager::dockAreaCreated,
+                         this, [this](ads::CDockAreaWidget *created) {
+            if (dockManager_->isRestoringState() || splittingByCommand_) return;
+            struct ExistingArea {
+                QPointer<ads::CDockAreaWidget> area;
+                QRect rect;
+                QHash<QWidget *, int> siblings;
+            };
+            QList<ExistingArea> existing;
+            QPointer<ads::CDockAreaWidget> cursorTarget;
+            QPointer<ads::CDockAreaWidget> activeTarget;
+            auto *active = activeDock();
+            for (auto *area : dockManager_->openedDockAreas()) {
+                if (area && area != created &&
+                    area->dockContainer() == dockManager_ && area->isVisible()) {
+                    const QRect rect(area->mapToGlobal(QPoint()), area->size());
+                    existing.append({area, rect, siblingSizes(area)});
+                    if (rect.contains(QCursor::pos())) cursorTarget = area;
+                    if (active && active->dockAreaWidget() == area)
+                        activeTarget = area;
+                }
+            }
+            QTimer::singleShot(0, this,
+                [this, created = QPointer(created), existing,
+                 preferred = cursorTarget ? cursorTarget : activeTarget]() {
+                if (!created || created->dockContainer() != dockManager_ ||
+                    dockManager_->isRestoringState()) return;
+                const QRect placed(created->mapToGlobal(QPoint()), created->size());
+                if (placed.isEmpty()) return;
+                const ExistingArea *best = nullptr;
+                int bestOverlap = 0;
+                for (const auto &candidate : existing) {
+                    if (!candidate.area || candidate.rect.isEmpty()) continue;
+                    if (candidate.area == preferred &&
+                        candidate.area->parentSplitter() == created->parentSplitter()) {
+                        best = &candidate;
+                        break;
+                    }
+                    const QRect overlap = candidate.rect.intersected(placed);
+                    const int overlapSize = overlap.width() * overlap.height();
+                    if (overlapSize > bestOverlap &&
+                        candidate.area->parentSplitter() == created->parentSplitter()) {
+                        best = &candidate;
+                        bestOverlap = overlapSize;
+                    }
+                }
+                if (best) equalizeSplitPair(best->area, created, best->siblings);
+            });
+        });
     }
 
     ct::logging::info("workspace", "图像工作区管理器已创建，默认布局：{}",
@@ -144,6 +208,7 @@ void ImageWorkspaceManager::attachDock(const QString &id,
             [this, id]() { removeEntry(id); });
     connect(dock, &ads::CDockWidget::closeRequested, this,
             [this, id]() { closeImage(id); });
+    dock->installEventFilter(this);
 
     if (auto *target = centralTargetArea()) {
         dockManager_->addDockWidgetTabToArea(dock, target);
@@ -479,9 +544,15 @@ void ImageWorkspaceManager::configureImageTab(const QString &id,
         toggleFocusMode();
     });
     tab->setPinnedState(pinnedIds_.contains(id));
-    connect(tab, &ads::CDockWidgetTab::moved, this, [this](const QPoint &) {
+    tab->setDragFinishedHandler([this]() { schedulePinnedReorder(); });
+}
+
+bool ImageWorkspaceManager::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::ParentChange &&
+        qobject_cast<ads::CDockWidget *>(watched)) {
         schedulePinnedReorder();
-    });
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 bool ImageWorkspaceManager::setImagePinned(const QString &id, bool pinned) {
@@ -512,15 +583,13 @@ bool ImageWorkspaceManager::setImagePinned(const QString &id, bool pinned) {
         tab->setPinnedState(pinned);
     }
 
-    if (pinned) {
+    if (auto *area = dock->dockAreaWidget();
+        area && area->dockWidgetsCount() > 1 && !reorderingPins_) {
         reorderingPins_ = true;
-        if (auto *area = dock->dockAreaWidget();
-            area && area->dockWidgetsCount() > 1) {
-            reorderPinnedTabs(area);
-        }
+        reorderPinnedTabs(area);
         reorderingPins_ = false;
-        schedulePinnedReorder();
     }
+    schedulePinnedReorder();
     return isImagePinned(id);
 }
 
@@ -555,20 +624,25 @@ void ImageWorkspaceManager::reorderPinnedTabs(ads::CDockAreaWidget *area) {
 
     const QString previousActive = activeId_;
     auto *previousCurrent = area->currentDockWidget();
-    // Insert in reverse order at index 0 so the final order matches
-    // pinnedOrder_ (A,B,C instead of C,B,A).
-    for (auto it = pinnedDocks.crbegin(); it != pinnedDocks.crend(); ++it) {
-        auto *dock = *it;
+    // Move only misplaced pins. Re-inserting a tab while ADS is dragging it
+    // leaves stale geometry and repeated signal connections in the tab bar.
+    for (int targetIndex = 0; targetIndex < pinnedDocks.size(); ++targetIndex) {
+        auto *dock = pinnedDocks.at(targetIndex);
         if (!dock || dock->isClosed() || dock->dockAreaWidget() != area) {
             continue;
         }
         if (area->dockWidgetsCount() <= 1) {
             break;
         }
-        if (area->dockWidget(0) == dock) {
+        if (area->dockWidget(targetIndex) == dock) {
             continue;
         }
-        dockManager_->addDockWidgetTabToArea(dock, area, 0);
+        // ADS connects the tab signals again on every insertion. Remove the
+        // old tab-to-bar connections first so repeated pin changes cannot
+        // make one click activate or close a tab more than once.
+        QObject::disconnect(dock->tabWidget(), nullptr,
+                            area->titleBar()->tabBar(), nullptr);
+        dockManager_->addDockWidgetTabToArea(dock, area, targetIndex);
         if (previousCurrent && !previousCurrent->isClosed() &&
             previousCurrent->dockAreaWidget() == area) {
             area->setCurrentDockWidget(previousCurrent);
@@ -580,13 +654,24 @@ void ImageWorkspaceManager::reorderPinnedTabs(ads::CDockAreaWidget *area) {
 }
 
 void ImageWorkspaceManager::schedulePinnedReorder() {
-    if (!dockManager_ || pinnedIds_.isEmpty() || reorderingPins_) {
+    if (!dockManager_ || pinnedIds_.isEmpty() || reorderingPins_ ||
+        pinReorderQueued_) {
         return;
     }
+    pinReorderQueued_ = true;
     QTimer::singleShot(0, this, [this]() {
+        pinReorderQueued_ = false;
         if (!dockManager_ || pinnedIds_.isEmpty() || reorderingPins_ ||
             dockManager_->isRestoringState()) {
             return;
+        }
+        for (const auto &entry : entries_) {
+            if (entry.dock && entry.dock->tabWidget() &&
+                entry.dock->tabWidget()->dragState() != ads::DraggingInactive) {
+                QTimer::singleShot(50, this,
+                    [this]() { schedulePinnedReorder(); });
+                return;
+            }
         }
         QSet<ads::CDockAreaWidget *> areas;
         for (const auto &id : pinnedOrder_) {
@@ -606,6 +691,41 @@ void ImageWorkspaceManager::schedulePinnedReorder() {
         }
         reorderingPins_ = false;
     });
+}
+
+void ImageWorkspaceManager::equalizeSplitPair(ads::CDockAreaWidget *target,
+                                               ads::CDockAreaWidget *created,
+                                               const QHash<QWidget *, int> &priorSizes) {
+    if (!target || !created || target == created ||
+        target->dockContainer() != dockManager_ ||
+        created->dockContainer() != dockManager_) return;
+    auto *splitter = created->parentSplitter();
+    if (!splitter || splitter != target->parentSplitter()) return;
+    const int targetIndex = splitter->indexOf(target);
+    const int createdIndex = splitter->indexOf(created);
+    QList<int> sizes = splitter->sizes();
+    if (targetIndex < 0 || createdIndex < 0 ||
+        targetIndex >= sizes.size() || createdIndex >= sizes.size()) return;
+    int total = sizes[targetIndex] + sizes[createdIndex];
+    int preserved = 0;
+    bool hasOtherSiblings = false;
+    for (int i = 0; i < sizes.size(); ++i) {
+        if (i != targetIndex && i != createdIndex &&
+            priorSizes.contains(splitter->widget(i))) {
+            sizes[i] = priorSizes.value(splitter->widget(i));
+            preserved += sizes[i];
+            hasOtherSiblings = true;
+        }
+    }
+    if (hasOtherSiblings) {
+        int available = 0;
+        for (int size : splitter->sizes()) available += size;
+        total = available - preserved;
+    }
+    if (total <= 0) return;
+    sizes[targetIndex] = total / 2;
+    sizes[createdIndex] = total - sizes[targetIndex];
+    splitter->setSizes(sizes);
 }
 
 void ImageWorkspaceManager::clearPinnedState() {
@@ -746,7 +866,16 @@ bool ImageWorkspaceManager::splitImage(const QString &id,
 
     const auto area = orientation == Qt::Horizontal ? ads::RightDockWidgetArea
                                                     : ads::BottomDockWidgetArea;
-    dockManager_->addDockWidget(area, dock, targetArea);
+    const auto priorSizes = siblingSizes(targetArea);
+    splittingByCommand_ = true;
+    auto *createdArea = dockManager_->addDockWidget(area, dock, targetArea);
+    splittingByCommand_ = false;
+    equalizeSplitPair(targetArea, createdArea, priorSizes);
+    QTimer::singleShot(0, this,
+        [this, target = QPointer(targetArea), created = QPointer(createdArea),
+         priorSizes]() {
+            equalizeSplitPair(target, created, priorSizes);
+        });
     activateImage(id);
     ct::logging::info("workspace", "图像窗口分屏 id={} direction={}",
                       id.toStdString(),

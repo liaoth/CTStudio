@@ -18,6 +18,7 @@
 #include <DockAreaTitleBar.h>
 #include <DockAreaTabBar.h>
 #include <DockManager.h>
+#include <DockSplitter.h>
 #include <DockWidget.h>
 #include <DockWidgetTab.h>
 #include <ads_globals.h>
@@ -26,6 +27,7 @@
 #include <QKeySequence>
 #include <QMouseEvent>
 #include <QByteArray>
+#include <QBoxLayout>
 #include <QApplication>
 #include <QColor>
 #include <QPalette>
@@ -271,6 +273,107 @@ TEST_F(WorkspaceTest, ImagesTabAndSplitInsideDocumentWell) {
     EXPECT_EQ(dockA->dockAreaWidget(), dockB->dockAreaWidget());
 }
 
+TEST_F(WorkspaceTest, NewHorizontalAndVerticalSplitsStartEven) {
+    const QString first = open(0, QStringLiteral("图像 A"));
+    const QString second = open(1, QStringLiteral("图像 B"));
+    dockManager_->resize(1200, 800);
+    dockManager_->show();
+    QCoreApplication::processEvents();
+    ASSERT_TRUE(manager_->splitImage(second, Qt::Horizontal));
+    QCoreApplication::processEvents();
+    auto *left = manager_->dockWidget(first)->dockAreaWidget();
+    auto *right = manager_->dockWidget(second)->dockAreaWidget();
+    ASSERT_TRUE(left);
+    ASSERT_TRUE(right);
+    ASSERT_GT(left->width(), 100);
+    EXPECT_LE(qAbs(left->width() - right->width()), 1);
+
+    manager_->activateImage(second);
+    ASSERT_TRUE(manager_->mergeCurrentToCentralTabs());
+    ASSERT_TRUE(manager_->splitImage(second, Qt::Vertical));
+    QCoreApplication::processEvents();
+    auto *top = manager_->dockWidget(first)->dockAreaWidget();
+    auto *bottom = manager_->dockWidget(second)->dockAreaWidget();
+    ASSERT_TRUE(top);
+    ASSERT_TRUE(bottom);
+    ASSERT_GT(top->height(), 100);
+    EXPECT_LE(qAbs(top->height() - bottom->height()), 1);
+}
+
+TEST_F(WorkspaceTest, SplittingOneOfThreePanesPreservesOtherPaneAndSavedRatio) {
+    ads::CDockManager::setConfigFlags(
+        ads::CDockManager::DefaultOpaqueConfig |
+        ads::CDockManager::EqualSplitOnInsertion);
+    const QString first = open(0, QStringLiteral("图像 A"));
+    const QString second = open(1, QStringLiteral("图像 B"));
+    const QString third = open(2, QStringLiteral("图像 C"));
+    dockManager_->resize(1500, 800);
+    dockManager_->show();
+    QCoreApplication::processEvents();
+    ASSERT_TRUE(manager_->splitImage(second, Qt::Horizontal));
+    QCoreApplication::processEvents();
+    auto *untouched = manager_->dockWidget(second)->dockAreaWidget();
+    ASSERT_TRUE(untouched);
+    const int untouchedBefore = untouched->width();
+    ASSERT_TRUE(manager_->splitImage(third, Qt::Horizontal));
+    QCoreApplication::processEvents();
+    auto *target = manager_->dockWidget(first)->dockAreaWidget();
+    auto *created = manager_->dockWidget(third)->dockAreaWidget();
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(created);
+    EXPECT_LE(qAbs(untouched->width() - untouchedBefore), 2)
+        << "before=" << untouchedBefore << " after=" << untouched->width()
+        << " target=" << target->width() << " created=" << created->width();
+    EXPECT_LE(qAbs(target->width() - created->width()), 1);
+
+    auto *splitter = target->parentSplitter();
+    ASSERT_TRUE(splitter);
+    auto sizes = splitter->sizes();
+    sizes[splitter->indexOf(target)] = 260;
+    sizes[splitter->indexOf(created)] = 140;
+    splitter->setSizes(sizes);
+    QCoreApplication::processEvents();
+    const int expectedTarget = target->width();
+    const int expectedCreated = created->width();
+    const QString layout = tempDir_.filePath(QStringLiteral("manual-split.json"));
+    QString message;
+    ASSERT_TRUE(manager_->saveWorkspace(layout, &message)) << message.toStdString();
+    ASSERT_TRUE(manager_->restoreWorkspace(layout, &message)) << message.toStdString();
+    QCoreApplication::processEvents();
+    target = manager_->dockWidget(first)->dockAreaWidget();
+    created = manager_->dockWidget(third)->dockAreaWidget();
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(created);
+    EXPECT_LE(qAbs(target->width() - expectedTarget), 2);
+    EXPECT_LE(qAbs(created->width() - expectedCreated), 2);
+}
+
+TEST_F(WorkspaceTest, DockDropSplitStartsEvenWithoutSplitCommand) {
+    const QString first = open(0, QStringLiteral("图像 A"));
+    const QString second = open(1, QStringLiteral("图像 B"));
+    const QString third = open(2, QStringLiteral("图像 C"));
+    dockManager_->resize(1500, 800);
+    dockManager_->show();
+    QCoreApplication::processEvents();
+    ASSERT_TRUE(manager_->splitImage(second, Qt::Horizontal));
+    QCoreApplication::processEvents();
+    auto *untouched = manager_->dockWidget(second)->dockAreaWidget();
+    auto *target = manager_->dockWidget(first)->dockAreaWidget();
+    ASSERT_TRUE(untouched);
+    ASSERT_TRUE(target);
+    const int untouchedBefore = untouched->width();
+    const QPoint previousCursor = QCursor::pos();
+    QCursor::setPos(target->mapToGlobal(target->rect().center()));
+    innerDockManager_->addDockWidget(ads::RightDockWidgetArea,
+                                     manager_->dockWidget(third), target);
+    QCoreApplication::processEvents();
+    QCursor::setPos(previousCursor);
+    auto *created = manager_->dockWidget(third)->dockAreaWidget();
+    ASSERT_TRUE(created);
+    EXPECT_LE(qAbs(target->width() - created->width()), 1);
+    EXPECT_LE(qAbs(untouched->width() - untouchedBefore), 2);
+}
+
 TEST_F(WorkspaceTest, FocusOutlineFollowsInnerAndOuterDockWithoutChangingGeometry) {
     const QString first = open(0, QStringLiteral("图像 A"));
     const QString second = open(1, QStringLiteral("图像 B"));
@@ -390,14 +493,14 @@ TEST_F(WorkspaceTest, ImageToolbarHeightTracksDensityAndFontScale) {
     ct::AppSettings::instance().setInterfaceDensity(1);
     ct::AppSettings::instance().setFontScale(100);
     window.applyDisplaySettings();
-    EXPECT_EQ(toolbar->height(), 34);
+    EXPECT_EQ(toolbar->height(), 35);
     ct::AppSettings::instance().setInterfaceDensity(0);
     window.applyDisplaySettings();
-    EXPECT_EQ(toolbar->height(), 32);
+    EXPECT_EQ(toolbar->height(), 33);
     ct::AppSettings::instance().setInterfaceDensity(2);
     ct::AppSettings::instance().setFontScale(150);
     window.applyDisplaySettings();
-    EXPECT_EQ(toolbar->height(), 60);
+    EXPECT_EQ(toolbar->height(), 62);
     ct::AppSettings::instance().setInterfaceDensity(originalDensity);
     ct::AppSettings::instance().setFontScale(originalScale);
 }
@@ -936,6 +1039,78 @@ TEST_F(WorkspaceTest, PinMultipleTabsKeepPinOrder) {
     manager_->closeAllImages(true);
 }
 
+TEST_F(WorkspaceTest, RedockedUnpinnedTabStaysAfterPinnedTabs) {
+    dockManager_->resize(1200, 800);
+    dockManager_->show();
+    QCoreApplication::processEvents();
+    const QString first = open(0, QStringLiteral("图像 A"));
+    const QString second = open(1, QStringLiteral("图像 B"));
+    const QString third = open(2, QStringLiteral("图像 C"));
+    ASSERT_TRUE(manager_->setImagePinned(first, true));
+    ASSERT_TRUE(manager_->setImagePinned(second, true));
+    ASSERT_TRUE(manager_->activateImage(third));
+    ASSERT_TRUE(manager_->floatCurrentImage());
+    auto *area = manager_->dockWidget(first)->dockAreaWidget();
+    ASSERT_TRUE(area);
+    // ADS can insert a floating tab at index zero during a center drop.
+    innerDockManager_->addDockWidgetTabToArea(manager_->dockWidget(third), area, 0);
+    QCoreApplication::processEvents();
+    ASSERT_EQ(area->dockWidgetsCount(), 3);
+    EXPECT_EQ(area->dockWidget(0), manager_->dockWidget(first));
+    EXPECT_EQ(area->dockWidget(1), manager_->dockWidget(second));
+    EXPECT_EQ(area->dockWidget(2), manager_->dockWidget(third));
+    for (int i = 0; i < area->dockWidgetsCount(); ++i)
+        EXPECT_EQ(area->titleBar()->tabBar()->tab(i), area->dockWidget(i)->tabWidget());
+
+    auto *pinnedTab = qobject_cast<ct::StudioDockWidgetTab *>(
+        manager_->dockWidget(first)->tabWidget());
+    auto *looseTab = qobject_cast<ct::StudioDockWidgetTab *>(
+        manager_->dockWidget(third)->tabWidget());
+    ASSERT_TRUE(pinnedTab);
+    ASSERT_TRUE(looseTab);
+    EXPECT_FALSE(pinnedTab->pinButton()->icon().isNull());
+    EXPECT_FALSE(looseTab->pinButton()->icon().isNull());
+    EXPECT_NE(pinnedTab->pinButton()->icon().pixmap(16).toImage(),
+              looseTab->pinButton()->icon().pixmap(16).toImage());
+    ASSERT_TRUE(manager_->activateImage(first));
+    QCoreApplication::processEvents();
+    auto *label = pinnedTab->findChild<QLabel *>(QStringLiteral("dockWidgetTabLabel"));
+    auto *close = pinnedTab->findChild<QWidget *>(QStringLiteral("tabCloseButton"));
+    ASSERT_TRUE(label);
+    ASSERT_TRUE(close);
+    auto *tabLayout = qobject_cast<QBoxLayout *>(pinnedTab->layout());
+    ASSERT_TRUE(tabLayout);
+    EXPECT_LT(tabLayout->indexOf(label), tabLayout->indexOf(pinnedTab->pinButton()));
+    EXPECT_EQ(tabLayout->indexOf(pinnedTab->pinButton()) + 1,
+              tabLayout->indexOf(close));
+    EXPECT_LE(label->geometry().right(), pinnedTab->pinButton()->geometry().left());
+
+    for (int n = 0; n < 4; ++n) {
+        ASSERT_TRUE(manager_->setImagePinned(third, true));
+        EXPECT_FALSE(manager_->setImagePinned(third, false));
+        QCoreApplication::processEvents();
+        ASSERT_EQ(area->dockWidgetsCount(), 3);
+        ASSERT_EQ(area->titleBar()->tabBar()->count(), 3);
+        for (int i = 0; i < area->dockWidgetsCount(); ++i)
+            EXPECT_EQ(area->titleBar()->tabBar()->tab(i),
+                      area->dockWidget(i)->tabWidget());
+    }
+    int clickCount = 0;
+    QObject::connect(area->titleBar()->tabBar(),
+                     &ads::CDockAreaTabBar::tabBarClicked,
+                     area, [&clickCount](int) { ++clickCount; });
+    pinnedTab->clicked();
+    EXPECT_EQ(clickCount, 1);
+    auto *bar = area->titleBar()->tabBar();
+    for (int i = 1; i < bar->count(); ++i) {
+        auto *previous = bar->tab(i - 1);
+        auto *current = bar->tab(i);
+        ASSERT_TRUE(previous);
+        ASSERT_TRUE(current);
+        EXPECT_LE(previous->geometry().right(), current->geometry().left());
+    }
+}
+
 TEST_F(WorkspaceTest, CopyImagePathUsesClipboard) {
     const QString id = open(0, QStringLiteral("图像 A"));
     auto *win = manager_->window(id);
@@ -1234,6 +1409,8 @@ TEST(IconManagerTest, CatalogueAndThemeModes) {
     ct::theme::setMode(1);
     EXPECT_FALSE(ct::theme::isDark());
     EXPECT_EQ(QApplication::palette().color(QPalette::Window), QColor("#F6F6FA"));
+    EXPECT_TRUE(ct::theme::dockStyleSheet().contains(
+        QStringLiteral("background: #EBE7FA;")));
     ct::theme::setMode(2);
     EXPECT_TRUE(ct::theme::isDark());
     EXPECT_EQ(QApplication::palette().color(QPalette::Window), QColor("#1C1C1C"));
