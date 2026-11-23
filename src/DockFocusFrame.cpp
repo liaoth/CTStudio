@@ -13,6 +13,8 @@
 #include <QEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPainterPathStroker>
+#include <QRegion>
 #include <QWidget>
 
 namespace ct {
@@ -27,28 +29,42 @@ public:
         setAttribute(Qt::WA_TranslucentBackground);
         setFocusPolicy(Qt::NoFocus);
     }
+    void refresh() {
+        QPainterPathStroker stroker;
+        stroker.setWidth(3);
+        stroker.setCapStyle(Qt::RoundCap);
+        stroker.setJoinStyle(Qt::RoundJoin);
+        QRegion border;
+        for (const auto &polygon : stroker.createStroke(outlinePath()).toFillPolygons())
+            border |= QRegion(polygon.toPolygon(), Qt::WindingFill);
+        setMask(border);
+        update();
+    }
 protected:
     void paintEvent(QPaintEvent *) override {
-        QPainter painter(this);
-        painter.setCompositionMode(QPainter::CompositionMode_Clear);
-        painter.fillRect(rect(), Qt::transparent);
-        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
         if (!area_) return;
+        QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(QPen(theme::tokens().accent, 1));
         painter.setBrush(Qt::NoBrush);
+        painter.drawPath(outlinePath());
+    }
+private:
+    QPainterPath outlinePath() const {
+        QPainterPath outline;
+        if (!area_) return outline;
         const int right = width() - 1;
         const int bottom = height() - 1;
-        if (right <= 0 || bottom <= 0) return;
+        if (right <= 0 || bottom <= 0) return outline;
         const qreal outerRadius = qMin<qreal>(theme::metrics().panelRadius,
                                               qMin(right, bottom) / 2.0);
         auto *title = area_->titleBar();
         auto *tab = title && title->isVisible() ? title->tabBar()->currentTab() : nullptr;
         if (!tab || !tab->isVisible() ||
             tab->dragState() != ads::DraggingInactive) {
-            painter.drawRoundedRect(QRectF(0.5, 0.5, right - 1.0, bottom - 1.0),
-                                    outerRadius, outerRadius);
-            return;
+            outline.addRoundedRect(QRectF(0.5, 0.5, right - 1.0, bottom - 1.0),
+                                   outerRadius, outerRadius);
+            return outline;
         }
         const QRect selected(tab->mapTo(area_, QPoint(0, 0)), tab->size());
         const int join = qBound(0, title->geometry().bottom() + 1, bottom);
@@ -59,7 +75,6 @@ protected:
                                             qMin(tabRight - left, join - top) / 2.0);
         const qreal leftShoulder = qMin<qreal>(outerRadius, left / 2.0);
         const qreal rightShoulder = qMin<qreal>(outerRadius, (right - tabRight) / 2.0);
-        QPainterPath outline;
         outline.moveTo(0, join + leftShoulder);
         outline.quadTo(0, join, leftShoulder, join);
         outline.lineTo(left, join);
@@ -75,9 +90,8 @@ protected:
         outline.lineTo(outerRadius, bottom);
         outline.quadTo(0, bottom, 0, bottom - outerRadius);
         outline.lineTo(0, join + leftShoulder);
-        painter.drawPath(outline);
+        return outline;
     }
-private:
     QPointer<ads::CDockAreaWidget> area_;
 };
 
@@ -95,7 +109,7 @@ DockFocusFrame::DockFocusFrame(ads::CDockManager *outer,
         });
     }
     connect(&theme::Events::instance(), &theme::Events::changed, this,
-            [this](bool) { if (frame_) frame_->update(); });
+            [this](bool) { refreshFrame(); });
 }
 
 DockFocusFrame::~DockFocusFrame() {
@@ -116,7 +130,7 @@ bool DockFocusFrame::belongsToWorkspace(ads::CDockAreaWidget *area) const {
 void DockFocusFrame::focusArea(ads::CDockAreaWidget *area) {
     if (!belongsToWorkspace(area)) return;
     if (area == area_) {
-        if (frame_) frame_->update();
+        refreshFrame();
         return;
     }
     if (frame_) {
@@ -129,15 +143,20 @@ void DockFocusFrame::focusArea(ads::CDockAreaWidget *area) {
     frame_ = new FocusOutline(area);
     area->installEventFilter(this);
     connect(area, &ads::CDockAreaWidget::currentChanged, frame_,
-            [this](int) { if (frame_) frame_->update(); });
+            [this](int) { refreshFrame(); });
     updateFrameGeometry();
     frame_->show();
     frame_->raise();
 }
 
+void DockFocusFrame::refreshFrame() {
+    if (frame_) static_cast<FocusOutline *>(frame_.data())->refresh();
+}
+
 void DockFocusFrame::updateFrameGeometry() {
     if (area_ && frame_) {
         frame_->setGeometry(area_->rect());
+        refreshFrame();
         frame_->raise();
     }
 }
@@ -148,7 +167,7 @@ bool DockFocusFrame::eventFilter(QObject *watched, QEvent *event) {
                    event->type() == QEvent::MouseButtonRelease)) {
         if (auto *tab = qobject_cast<ads::CDockWidgetTab *>(watched);
             tab && tab->dockAreaWidget() == area_) {
-            frame_->update();
+            refreshFrame();
         }
     }
     if (watched == area_) {

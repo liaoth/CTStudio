@@ -25,6 +25,7 @@ protected:
 
 private:
     bool belongsToWorkspace(ads::CDockAreaWidget *area) const;
+    void refreshFrame();
     void updateFrameGeometry();
     QPointer<ads::CDockManager> outer_;
     QPointer<ads::CDockManager> inner_;

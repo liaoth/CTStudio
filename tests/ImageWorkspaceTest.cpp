@@ -426,6 +426,7 @@ TEST_F(WorkspaceTest, FocusOutlineLeavesSelectedTabContentJoinOpen) {
     ASSERT_TRUE(outline);
     ASSERT_TRUE(title);
     ASSERT_TRUE(title->isVisible());
+    EXPECT_FALSE(outline->mask().contains(area->rect().center()));
     auto *tab = title->tabBar()->currentTab();
     ASSERT_TRUE(tab);
     ASSERT_TRUE(tab->isVisible());
