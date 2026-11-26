@@ -6,6 +6,12 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPixmap>
+#include <QStatusBar>
+#include <QToolBar>
+#include <QToolButton>
 #include <QStandardPaths>
 
 #include <gtest/gtest.h>
@@ -150,6 +156,83 @@ TEST(CtMigration, CtModulesExposePanelsAndThemeChanges) {
     shell.appearance().setThemeMode(workbench::ThemeMode::Dark);
     EXPECT_TRUE(shell.appearance().isDark());
     EXPECT_NE(shell.commands().action(QStringLiteral("ct.settings.open")), nullptr);
+}
+
+TEST(CtMigration, RestoresChromeAndPersistentStatus) {
+    workbench::WorkbenchShell shell(info(QStringLiteral("chrome")));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->show();
+    QApplication::processEvents();
+    auto *status = shell.window()->findChild<QStatusBar *>();
+    ASSERT_NE(status, nullptr);
+    EXPECT_TRUE(status->isVisible());
+    EXPECT_EQ(status->height(), 34);
+    auto *active = status->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_active"));
+    auto *count = status->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_count"));
+    auto *message = status->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_message"));
+    ASSERT_NE(active, nullptr);
+    ASSERT_NE(count, nullptr);
+    ASSERT_NE(message, nullptr);
+    auto *quick = shell.window()->findChild<QToolBar *>(QStringLiteral("TitleQuickBar"));
+    ASSERT_NE(quick, nullptr);
+    EXPECT_GE(quick->actions().size(), 3);
+    ASSERT_TRUE(images.openSample(0));
+    QApplication::processEvents();
+    QPixmap outlinePixmap(14, 14);
+    outlinePixmap.fill(Qt::red);
+    QPixmap filledPixmap(14, 14);
+    filledPixmap.fill(Qt::blue);
+    const QIcon outline(outlinePixmap);
+    const QIcon filled(filledPixmap);
+    shell.setChromeIcons({{}, {}, {}, outline, filled});
+    auto *pin = shell.window()->findChild<QToolButton *>(
+        QStringLiteral("workbenchPinButton"));
+    ASSERT_NE(pin, nullptr);
+    EXPECT_EQ(pin->icon().cacheKey(), outline.cacheKey());
+    ASSERT_TRUE(shell.setDocumentPinned(shell.activeDocumentId(), true));
+    EXPECT_EQ(pin->icon().cacheKey(), filled.cacheKey());
+    EXPECT_NE(active->text(), QStringLiteral("活动图像：无"));
+    EXPECT_EQ(count->text(), QStringLiteral("窗口：1"));
+    const QString firstId = shell.activeDocumentId();
+    ASSERT_TRUE(images.openSample(1));
+    QApplication::processEvents();
+    EXPECT_EQ(active->text(), QStringLiteral("活动图像：图像 B"));
+    EXPECT_EQ(count->text(), QStringLiteral("窗口：2"));
+    ASSERT_TRUE(shell.activateDocument(firstId));
+    QApplication::processEvents();
+    EXPECT_EQ(active->text(), QStringLiteral("活动图像：图像 A"));
+    ASSERT_TRUE(shell.closeDocument(firstId));
+    QApplication::processEvents();
+    EXPECT_EQ(active->text(), QStringLiteral("活动图像：图像 B"));
+    EXPECT_EQ(count->text(), QStringLiteral("窗口：1"));
+    shell.showStatusMessage(QStringLiteral("测试错误"), true, 0);
+    EXPECT_EQ(message->text(), QStringLiteral("测试错误"));
+    EXPECT_TRUE(message->styleSheet().contains(QStringLiteral("#d94b60")));
+    QList<int> widths;
+    for (auto *button : shell.window()->findChildren<QToolButton *>()) {
+        if (button->objectName() == QStringLiteral("SAMinimizeWindowButton") ||
+            button->objectName() == QStringLiteral("SAMaximizeWindowButton") ||
+            button->objectName() == QStringLiteral("SACloseWindowButton"))
+            widths.append(button->width());
+    }
+    ASSERT_EQ(widths.size(), 3);
+    EXPECT_EQ(widths.at(0), widths.at(1));
+    EXPECT_EQ(widths.at(1), widths.at(2));
+    shell.window()->resize(900, 650);
+    QApplication::processEvents();
+    auto *search = shell.window()->findChild<QLineEdit *>(
+        QStringLiteral("CommandSearch"));
+    ASSERT_NE(search, nullptr);
+    EXPECT_FALSE(search->isVisible());
+    search->show();
+    search->setFocus();
+    QApplication::processEvents();
+    EXPECT_TRUE(search->isVisible());
+    quick->setFocusPolicy(Qt::StrongFocus);
+    quick->setFocus();
+    QApplication::processEvents();
+    EXPECT_FALSE(search->isVisible());
 }
 } // namespace
 

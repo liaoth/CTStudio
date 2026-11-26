@@ -57,6 +57,9 @@ public:
     void setFrameworkSettingsCommandVisible(bool visible);
     void setDockStyleSheet(const QString &styleSheet);
     void setInterfaceScale(int percent);
+    void setChromeIcons(const ChromeIcons &icons);
+    void showStatusMessage(const QString &message, bool error = false,
+                           int timeoutMs = 5000);
 
     const ApplicationInfo &application() const override;
     SettingsStore &settings() override;
@@ -73,6 +76,7 @@ public:
     bool addPanel(const QString &id, const QString &title,
                   QWidget *content, const PanelPlacement &placement) override;
     bool addTitleAction(QAction *action) override;
+    void setStatusField(const QString &id, const QString &text) override;
     void showStatus(const QString &message, int timeoutMs = 5000) override;
     void observeDocuments(QObject *lifetime,
                           DocumentEventHandler handler) override;

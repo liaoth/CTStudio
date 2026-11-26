@@ -49,6 +49,13 @@ an unparented action after successful registration. Search is available at
 a named menu. `PanelPlacement` groups tool-panel tabs and supplies initial
 width/height. Modules can add title-bar quick actions, set status text and
 subscribe to document open/close/activation events with a QObject lifetime.
+`setChromeIcons(ChromeIcons)` accepts application, search, empty-document and
+regular/filled pin icons; absent icons use framework defaults. The shell keeps
+a visible status bar with `active`, `count`, `message` and `product` fields.
+Modules update a field through `setStatusField(id, text)`; use
+`showStatusMessage(text, error, timeout)` for temporary feedback. The shell
+lays out a separate title quick toolbar, current document title and centered
+search, and scales equal-width window buttons with `setInterfaceScale`.
 
 `Appearance` supports system/light/dark modes and a per-app accent color;
 `IconProvider` reads SVG files relative to the app's configured icon root;

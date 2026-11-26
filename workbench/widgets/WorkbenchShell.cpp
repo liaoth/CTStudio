@@ -123,6 +123,14 @@ QLineEdit#CommandSearch {
   border-radius: 6px; padding: 3px 8px;
 }
 QLineEdit#CommandSearch:focus { border-color: %7; }
+QToolBar#TitleQuickBar { background: transparent; border: none; spacing: 2px; }
+QToolBar#TitleQuickBar QToolButton, QToolButton#TitleSearchButton {
+  background: transparent; color: %3; border: none; border-radius: 5px;
+  padding: 2px; }
+QToolBar#TitleQuickBar QToolButton:hover, QToolButton#TitleSearchButton:hover {
+  background: %5; }
+QToolBar#TitleQuickBar QToolButton:pressed, QToolButton#TitleSearchButton:pressed {
+  background: %6; }
 SARibbonSystemToolButton { color: %3; qproperty-glyphColor: %3; border-radius: 5px; }
 SARibbonSystemToolButton:hover { background: %5; }
 )QSS").arg(top, panel, text, muted, hover, border,
@@ -176,7 +184,15 @@ struct WorkbenchShell::Impl {
     DockFocusFrame *focus = nullptr;
     CommandSearch *search = nullptr;
     QToolButton *searchButton = nullptr;
+    QToolBar *titleQuickBar = nullptr;
+    QLabel *applicationIcon = nullptr;
     QLabel *titleContext = nullptr;
+    QHash<QString, QLabel *> statusFields;
+    QTimer *statusReset = nullptr;
+    ChromeIcons chromeIcons;
+    QString outerDockBaseStyle;
+    QString innerDockBaseStyle;
+    QString dockOverlayStyle;
     QHash<QString, DocumentType> types;
     QHash<QString, OpenDocument> documents;
     quint64 nextGeneration = 0;
@@ -231,8 +247,19 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
             const auto mode = d_->appearance.isDark()
                 ? ads::CDockManager::ColorSchemeMode::Dark
                 : ads::CDockManager::ColorSchemeMode::Light;
-            if (d_->outer) d_->outer->setColorSchemeMode(mode);
-            if (d_->inner) d_->inner->setColorSchemeMode(mode);
+            if (d_->outer) {
+                d_->outer->setColorSchemeMode(mode);
+                if (d_->outer->styleSheet() !=
+                    d_->outerDockBaseStyle + d_->dockOverlayStyle)
+                    d_->outerDockBaseStyle = d_->outer->styleSheet();
+            }
+            if (d_->inner) {
+                d_->inner->setColorSchemeMode(mode);
+                if (d_->inner->styleSheet() !=
+                    d_->innerDockBaseStyle + d_->dockOverlayStyle)
+                    d_->innerDockBaseStyle = d_->inner->styleSheet();
+            }
+            setDockStyleSheet(d_->dockOverlayStyle);
         }
     });
     if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
@@ -247,8 +274,19 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
         const auto mode = d_->appearance.isDark()
             ? ads::CDockManager::ColorSchemeMode::Dark
             : ads::CDockManager::ColorSchemeMode::Light;
-        if (d_->outer) d_->outer->setColorSchemeMode(mode);
-        if (d_->inner) d_->inner->setColorSchemeMode(mode);
+        if (d_->outer) {
+            d_->outer->setColorSchemeMode(mode);
+            if (d_->outer->styleSheet() !=
+                d_->outerDockBaseStyle + d_->dockOverlayStyle)
+                d_->outerDockBaseStyle = d_->outer->styleSheet();
+        }
+        if (d_->inner) {
+            d_->inner->setColorSchemeMode(mode);
+            if (d_->inner->styleSheet() !=
+                d_->innerDockBaseStyle + d_->dockOverlayStyle)
+                d_->innerDockBaseStyle = d_->inner->styleSheet();
+        }
+        if (d_->outer && d_->inner) setDockStyleSheet(d_->dockOverlayStyle);
         if (d_->focus) d_->focus->setAccent(d_->appearance.accent());
         for (const auto &document : d_->documents)
             if (document.dock) decorateDocumentTab(document.dock);
@@ -266,6 +304,8 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->window->ribbonBar()->setTitleVisible(false);
     d_->window->ribbonBar()->setTitleBarHeight(36);
     d_->window->ribbonBar()->setTabBarHeight(27);
+    d_->window->ribbonBar()->setEnableShowPanelTitle(true);
+    d_->window->ribbonBar()->setPanelTitleHeight(18);
     applyRibbonVisuals(d_->window, d_->appearance.isDark(),
                        d_->appearance.accent());
     d_->outer = new ads::CDockManager(d_->window);
@@ -299,6 +339,8 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
         : ads::CDockManager::ColorSchemeMode::Light;
     d_->outer->setColorSchemeMode(dockMode);
     d_->inner->setColorSchemeMode(dockMode);
+    d_->outerDockBaseStyle = d_->outer->styleSheet();
+    d_->innerDockBaseStyle = d_->inner->styleSheet();
     d_->hostDock = new ads::CDockWidget(d_->info.displayName);
     d_->hostDock->setObjectName(QStringLiteral("workbench.documentHost"));
     d_->hostDock->setWidget(host, ads::CDockWidget::ForceNoScrollArea);
@@ -311,6 +353,15 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
 
     d_->search = new CommandSearch(d_->window->ribbonBar());
     d_->search->setPlaceholderText(QStringLiteral("搜索命令（Ctrl+K）"));
+    d_->window->ribbonBar()->quickAccessBar()->hide();
+    d_->titleQuickBar = new QToolBar(d_->window->ribbonBar());
+    d_->titleQuickBar->setObjectName(QStringLiteral("TitleQuickBar"));
+    d_->titleQuickBar->setMovable(false);
+    d_->titleQuickBar->setFloatable(false);
+    d_->titleQuickBar->setIconSize(QSize(16, 16));
+    d_->applicationIcon = new QLabel(d_->window->ribbonBar());
+    d_->applicationIcon->setAttribute(Qt::WA_TransparentForMouseEvents);
+    d_->applicationIcon->setAlignment(Qt::AlignCenter);
     d_->searchButton = new QToolButton(d_->window->ribbonBar());
     d_->titleContext = new QLabel(d_->info.displayName, d_->window->ribbonBar());
     d_->titleContext->setObjectName(QStringLiteral("WorkbenchTitleContext"));
@@ -329,22 +380,79 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
         const auto it = d_->documents.constFind(id);
         const QString title = it != d_->documents.cend() && it->dock
             ? it->dock->windowTitle() : QString();
-        d_->titleContext->setText(d_->info.displayName +
+        d_->titleContext->setToolTip(d_->info.displayName +
             (title.isEmpty() ? QString() : QStringLiteral(" · ") + title));
+        layoutTitleSearch();
     });
+    d_->titleContext->setToolTip(d_->info.displayName);
     d_->searchButton->setToolTip(QStringLiteral("搜索命令（Ctrl+K）"));
+    d_->searchButton->setObjectName(QStringLiteral("TitleSearchButton"));
     d_->searchButton->setIcon(d_->window->style()->standardIcon(
         QStyle::SP_FileDialogContentsView));
 #if SARIBBON_USE_3RDPARTY_FRAMELESSHELPER
+    d_->window->setFramelessHitTestVisible(d_->titleQuickBar);
     d_->window->setFramelessHitTestVisible(d_->search);
     d_->window->setFramelessHitTestVisible(d_->searchButton);
 #endif
     d_->window->ribbonBar()->installEventFilter(this);
+    d_->search->installEventFilter(this);
+    auto *status = d_->window->statusBar();
+    status->setObjectName(QStringLiteral("WorkbenchStatusBar"));
+    status->setFixedHeight(34);
+    status->setSizeGripEnabled(false);
+    for (const auto &id : {"active", "count", "message"}) {
+        auto *label = new QLabel(status);
+        label->setObjectName(QStringLiteral("WorkbenchStatus_%1")
+                             .arg(QString::fromLatin1(id)));
+        if (QString::fromLatin1(id) == QStringLiteral("active"))
+            label->setMinimumWidth(260);
+        if (QString::fromLatin1(id) == QStringLiteral("count"))
+            label->setMinimumWidth(80);
+        if (QString::fromLatin1(id) == QStringLiteral("message"))
+            label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        status->addWidget(label, QString::fromLatin1(id) == QStringLiteral("message") ? 1 : 0);
+        d_->statusFields.insert(QString::fromLatin1(id), label);
+    }
+    auto *product = new QLabel(status);
+    product->setObjectName(QStringLiteral("WorkbenchStatus_product"));
+    status->addPermanentWidget(product);
+    d_->statusFields.insert(QStringLiteral("product"), product);
+    setStatusField(QStringLiteral("active"), QStringLiteral("活动文档：无"));
+    setStatusField(QStringLiteral("count"), QStringLiteral("窗口：0"));
+    setStatusField(QStringLiteral("message"), QStringLiteral("就绪"));
+    setStatusField(QStringLiteral("product"), d_->info.displayName);
+    const auto updateDocumentStatus = [this]() {
+        QTimer::singleShot(0, this, [this]() {
+            const auto it = d_->documents.constFind(activeDocumentId());
+            setStatusField(QStringLiteral("active"),
+                it != d_->documents.cend() && it->dock
+                    ? QStringLiteral("活动文档：") + it->dock->windowTitle()
+                    : QStringLiteral("活动文档：无"));
+            setStatusField(QStringLiteral("count"),
+                QStringLiteral("窗口：%1").arg(d_->documents.size()));
+        });
+    };
+    connect(this, &WorkbenchShell::documentOpened, this, updateDocumentStatus);
+    connect(this, &WorkbenchShell::documentClosed, this, updateDocumentStatus);
+    connect(this, &WorkbenchShell::activeDocumentChanged, this,
+            [updateDocumentStatus](const QString &) { updateDocumentStatus(); });
+    d_->statusReset = new QTimer(status);
+    d_->statusReset->setSingleShot(true);
+    connect(d_->statusReset, &QTimer::timeout, this, [this]() {
+        showStatusMessage(QStringLiteral("就绪"), false, 0);
+    });
     layoutTitleSearch();
     auto *searchShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")),
                                          d_->window);
     connect(searchShortcut, &QShortcut::activated, this, [this]() {
         d_->search->openSearch();
+        layoutTitleSearch();
+    });
+    auto *closeSearch = new QShortcut(QKeySequence(Qt::Key_Escape), d_->search);
+    closeSearch->setContext(Qt::WidgetShortcut);
+    connect(closeSearch, &QShortcut::activated, this, [this]() {
+        d_->search->clear();
+        d_->window->ribbonBar()->setFocus();
         layoutTitleSearch();
     });
     connect(d_->searchButton, &QToolButton::clicked, this, [this]() {
@@ -383,10 +491,12 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
             layout->addStretch();
             return page;
         });
+    setInterfaceScale(100);
 }
 
 WorkbenchShell::~WorkbenchShell() {
     d_->settings.sync();
+    if (d_->search) d_->search->removeEventFilter(this);
     if (d_->ribbon) d_->ribbon->removeEventFilter(this);
     d_->window->removeEventFilter(this);
     delete d_->window;
@@ -575,10 +685,28 @@ bool WorkbenchShell::resetToDefaultLayout() {
 
 bool WorkbenchShell::addTitleAction(QAction *action) {
     if (!action) return false;
-    auto *quick = d_->window->ribbonBar()->quickAccessBar();
-    quick->show();
-    quick->addAction(action);
+    d_->titleQuickBar->addAction(action);
+    layoutTitleSearch();
     return true;
+}
+
+void WorkbenchShell::setStatusField(const QString &id, const QString &text) {
+    auto *label = d_->statusFields.value(id, nullptr);
+    if (!label) return;
+    label->setText(text);
+    label->setToolTip(text);
+}
+
+void WorkbenchShell::showStatusMessage(const QString &message, bool error,
+                                       int timeoutMs) {
+    auto *label = d_->statusFields.value(QStringLiteral("message"), nullptr);
+    if (!label) return;
+    setStatusField(QStringLiteral("message"), message);
+    label->setStyleSheet(error ? QStringLiteral("color: #d94b60;") : QString());
+    if (d_->statusReset) {
+        d_->statusReset->stop();
+        if (timeoutMs > 0) d_->statusReset->start(timeoutMs);
+    }
 }
 
 QStringList WorkbenchShell::pageTitles() const {
@@ -597,8 +725,22 @@ void WorkbenchShell::setFrameworkSettingsCommandVisible(bool visible) {
 }
 
 void WorkbenchShell::setDockStyleSheet(const QString &styleSheet) {
-    d_->outer->setStyleSheet(styleSheet);
-    d_->inner->setStyleSheet(styleSheet);
+    d_->dockOverlayStyle = styleSheet;
+    d_->outer->setStyleSheet(d_->outerDockBaseStyle + styleSheet);
+    d_->inner->setStyleSheet(d_->innerDockBaseStyle + styleSheet);
+}
+
+void WorkbenchShell::setChromeIcons(const ChromeIcons &icons) {
+    d_->chromeIcons = icons;
+    if (!icons.application.isNull()) {
+        d_->window->setWindowIcon(icons.application);
+        d_->applicationIcon->setPixmap(icons.application.pixmap(QSize(24, 24)));
+    }
+    if (!icons.search.isNull()) d_->searchButton->setIcon(icons.search);
+    if (d_->documentHost && !icons.addDocument.isNull())
+        d_->documentHost->addButton()->setIcon(icons.addDocument);
+    for (const auto &document : d_->documents)
+        if (document.dock) decorateDocumentTab(document.dock);
 }
 
 void WorkbenchShell::setInterfaceScale(int percent) {
@@ -608,6 +750,17 @@ void WorkbenchShell::setInterfaceScale(int percent) {
     ribbon->setTitleBarHeight(qRound(36 * scale));
     ribbon->setTabBarHeight(qMax(qRound(27 * scale),
                                  ribbon->fontMetrics().height() + 6));
+    if (auto *buttons = d_->window->windowButtonBar()) {
+        buttons->setButtonWidthStretch(1, 1, 1);
+        buttons->setWindowButtonWidth(qRound(35 * scale));
+    }
+    d_->titleQuickBar->setIconSize(QSize(qRound(16 * scale),
+                                        qRound(16 * scale)));
+    d_->window->statusBar()->setFixedHeight(qRound(34 * scale));
+    d_->statusFields.value(QStringLiteral("active"))->setMinimumWidth(
+        qRound(260 * scale));
+    d_->statusFields.value(QStringLiteral("count"))->setMinimumWidth(
+        qRound(80 * scale));
     layoutTitleSearch();
 }
 
@@ -620,7 +773,7 @@ bool WorkbenchShell::setCurrentPage(const QString &title) {
 }
 
 void WorkbenchShell::showStatus(const QString &message, int timeoutMs) {
-    d_->window->statusBar()->showMessage(message, timeoutMs);
+    showStatusMessage(message, false, timeoutMs);
 }
 
 void WorkbenchShell::observeDocuments(QObject *lifetime,
@@ -672,12 +825,17 @@ void WorkbenchShell::decorateDocumentTab(ads::CDockWidget *dock) {
         button->setFixedSize(18, 18);
         button->setIconSize(QSize(14, 14));
         if (auto *layout = qobject_cast<QBoxLayout *>(tab->layout())) {
+            layout->setContentsMargins(4, 0, 3, 0);
+            layout->setSpacing(2);
             auto *close = tab->findChild<QAbstractButton *>(
                 QStringLiteral("tabCloseButton"));
             const int closeIndex = close ? layout->indexOf(close) : -1;
             if (closeIndex >= 0) layout->insertWidget(closeIndex, button);
             else layout->addWidget(button);
         }
+        if (auto *label = tab->findChild<QLabel *>(
+                QStringLiteral("dockWidgetTabLabel")))
+            label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
         connect(button, &QToolButton::toggled, this,
                 [this, id = dock->objectName()](bool checked) {
             setDocumentPinned(id, checked);
@@ -711,7 +869,10 @@ void WorkbenchShell::decorateDocumentTab(ads::CDockWidget *dock) {
         const QSignalBlocker blocker(button);
         button->setChecked(pinned);
     }
-    button->setIcon(pinIcon(pinned, d_->appearance.accent()));
+    const QIcon configured = pinned ? d_->chromeIcons.pinFilled
+                                   : d_->chromeIcons.pinRegular;
+    button->setIcon(configured.isNull()
+        ? pinIcon(pinned, d_->appearance.accent()) : configured);
     button->setToolTip(pinned ? QStringLiteral("取消固定标签")
                               : QStringLiteral("固定标签"));
     tab->setProperty("pinned", pinned);
@@ -818,6 +979,8 @@ void WorkbenchShell::schedulePinnedReorder() {
 }
 
 bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == d_->search && event->type() == QEvent::FocusOut)
+        QTimer::singleShot(0, this, [this]() { layoutTitleSearch(); });
     if (watched == d_->window && event->type() == QEvent::Show) {
         QTimer::singleShot(0, this, [this]() {
             const QColor color(d_->appearance.isDark() ? "#f2f0f8" : "#24212b");
@@ -858,16 +1021,24 @@ void WorkbenchShell::layoutTitleSearch() {
     const int width = ribbon->width();
     const int height = qMax(24, ribbon->titleBarHeight());
     const int control = qRound(27 * d_->interfaceScale / 100.0);
-    const int searchWidth = qMin(380, qMax(250, width / 3));
+    const int searchWidth = qMin(380, qMax(260, width / 4));
     const int x = (width - searchWidth) / 2;
     const int y = (height - control) / 2;
+    const int quickX = height;
+    if (d_->applicationIcon)
+        d_->applicationIcon->setGeometry(4, y, control, control);
+    const int quickWidth = d_->titleQuickBar ? d_->titleQuickBar->sizeHint().width() : 0;
+    if (d_->titleQuickBar)
+        d_->titleQuickBar->setGeometry(quickX, y, quickWidth, control);
     if (d_->titleContext) {
-        const int labelX = 135;
+        const int labelX = quickX + quickWidth + 8;
         const int labelWidth = qMax(0, x - labelX - 12);
         d_->titleContext->setGeometry(labelX, y, labelWidth, control);
+        d_->titleContext->setText(d_->titleContext->fontMetrics().elidedText(
+            d_->titleContext->toolTip(), Qt::ElideRight, labelWidth));
         d_->titleContext->setVisible(labelWidth >= 80);
     }
-    if (width < 1000 && !d_->search->hasFocus()) {
+    if (width < 1100 && !d_->search->hasFocus()) {
         d_->search->hide();
         d_->searchButton->setGeometry(width / 2 - control / 2, y,
                                       control, control);
@@ -909,12 +1080,19 @@ bool WorkbenchShell::openDocument(const QString &typeId,
                          {typeId, instanceId, generation, dock, content});
     connect(dock, &ads::CDockWidget::closed, this,
             [this, instanceId]() {
+        const bool wasActive = d_->activeDocument &&
+            d_->activeDocument->objectName() == instanceId;
         d_->documents.remove(instanceId);
         d_->pinnedIds.remove(instanceId);
         d_->pinnedOrder.removeAll(instanceId);
-        emit documentClosed(instanceId);
-        if (d_->activeDocument && d_->activeDocument->objectName() == instanceId)
+        if (wasActive) {
             d_->activeDocument.clear();
+            const QString nextId = activeDocumentId();
+            auto next = d_->documents.constFind(nextId);
+            if (next != d_->documents.cend()) d_->activeDocument = next->dock;
+            emit activeDocumentChanged(nextId);
+        }
+        emit documentClosed(instanceId);
     });
     connect(dock, &QObject::destroyed, this, [this, instanceId, generation]() {
         auto it = d_->documents.find(instanceId);
@@ -932,10 +1110,21 @@ QWidget *WorkbenchShell::documentWidget(const QString &instanceId) const {
 }
 
 QString WorkbenchShell::activeDocumentId() const {
-    if (d_->activeDocument && !d_->activeDocument->isClosed())
+    if (d_->activeDocument && !d_->activeDocument->isClosed() &&
+        d_->documents.contains(d_->activeDocument->objectName()))
         return d_->activeDocument->objectName();
     if (auto *dock = d_->inner->focusedDockWidget(); dock &&
         d_->documents.contains(dock->objectName())) return dock->objectName();
+    for (auto *area : d_->inner->openedDockAreas()) {
+        auto *dock = area ? area->currentDockWidget() : nullptr;
+        if (dock && !dock->isClosed() &&
+            d_->documents.contains(dock->objectName())) return dock->objectName();
+    }
+    for (const auto &id : documentIds()) {
+        const auto it = d_->documents.constFind(id);
+        if (it != d_->documents.cend() && it->dock && !it->dock->isClosed())
+            return id;
+    }
     return {};
 }
 
@@ -955,6 +1144,8 @@ bool WorkbenchShell::setDocumentTitle(const QString &instanceId,
     auto it = d_->documents.find(instanceId);
     if (it == d_->documents.end() || !it->dock) return false;
     it->dock->setWindowTitle(title);
+    if (activeDocumentId() == instanceId)
+        emit activeDocumentChanged(instanceId);
     return true;
 }
 

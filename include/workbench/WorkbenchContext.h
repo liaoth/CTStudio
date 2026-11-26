@@ -3,6 +3,7 @@
 #include "ApplicationInfo.h"
 
 #include <QJsonObject>
+#include <QIcon>
 #include <QString>
 
 #include <functional>
@@ -33,6 +34,13 @@ struct PanelPlacement {
     int initialWidth = 0;
     int initialHeight = 0;
 };
+struct ChromeIcons {
+    QIcon application;
+    QIcon search;
+    QIcon addDocument;
+    QIcon pinRegular;
+    QIcon pinFilled;
+};
 using SettingsPageFactory = std::function<QWidget *(QWidget *)>;
 enum class DocumentEvent { Opened, Closed, Activated };
 using DocumentEventHandler = std::function<void(DocumentEvent, const QString &)>;
@@ -62,6 +70,7 @@ public:
     virtual bool addPanel(const QString &id, const QString &title,
                           QWidget *content, const PanelPlacement &placement) = 0;
     virtual bool addTitleAction(QAction *action) = 0;
+    virtual void setStatusField(const QString &id, const QString &text) = 0;
     virtual void showStatus(const QString &message, int timeoutMs = 5000) = 0;
     virtual void observeDocuments(QObject *lifetime,
                                   DocumentEventHandler handler) = 0;

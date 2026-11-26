@@ -1,5 +1,6 @@
 #include "AppSettings.h"
 #include "CtModules.h"
+#include "IconManager.h"
 #include "Logging.h"
 #include "NotificationManager.h"
 #include "SettingsDialog.h"
@@ -163,9 +164,21 @@ int main(int argc, char *argv[]) {
         ct::AppSettings::instance().themeMode()));
     ct::theme::refreshAppearance();
     shell.setDockStyleSheet(ct::theme::dockStyleSheet());
+    const auto applyChromeIcons = [&shell]() {
+        auto &icons = ct::IconManager::instance();
+        shell.setChromeIcons({icons.icon(QStringLiteral("image"), 24),
+            icons.icon(QStringLiteral("search"), 18),
+            icons.icon(QStringLiteral("add"), 18),
+            icons.icon(QStringLiteral("pin_16_regular.svg"), 14),
+            icons.icon(QStringLiteral("pin_16_filled.svg"), 14)});
+    };
+    applyChromeIcons();
+    shell.setStatusField(QStringLiteral("product"),
+        QStringLiteral("Qt 6 · SARibbon · Qt ADS · spdlog"));
     QObject::connect(&ct::theme::Events::instance(), &ct::theme::Events::changed,
-                     shell.window(), [&shell](bool) {
+                     shell.window(), [&shell, &applyChromeIcons](bool) {
         shell.setDockStyleSheet(ct::theme::dockStyleSheet());
+        applyChromeIcons();
     });
     ct::ImageModule images(shell);
     ct::DeviceModule devices(shell);

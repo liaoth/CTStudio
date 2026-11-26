@@ -43,7 +43,7 @@ QAction *action(QWidget *owner, const QString &text, const QString &icon,
 
 void report(workbench::WorkbenchShell &shell, const QString &message,
             bool error = false) {
-    shell.showStatus(message, error ? 10000 : 5000);
+    shell.showStatusMessage(message, error, error ? 10000 : 5000);
     if (error) shell.notifications().warn(QStringLiteral("CTStudio"), message);
 }
 } // namespace
@@ -151,6 +151,20 @@ bool ImageModule::registerAction(workbench::WorkbenchContext &context,
 }
 
 void ImageModule::registerWith(workbench::WorkbenchContext &context) {
+    context.setStatusField(QStringLiteral("active"), QStringLiteral("活动图像：无"));
+    context.setStatusField(QStringLiteral("count"), QStringLiteral("窗口：0"));
+    context.observeDocuments(shell_.window(), [this, &context](
+            workbench::DocumentEvent, const QString &) {
+        QTimer::singleShot(0, shell_.window(), [this, &context]() {
+            const auto id = shell_.activeDocumentId();
+            auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
+            context.setStatusField(QStringLiteral("active"), image
+                ? QStringLiteral("活动图像：") + image->displayTitle()
+                : QStringLiteral("活动图像：无"));
+            context.setStatusField(QStringLiteral("count"),
+                QStringLiteral("窗口：%1").arg(shell_.documentIds().size()));
+        });
+    });
     registered_ &= context.addDocumentType({
         QStringLiteral("ct.image"),
         [this](const QJsonObject &state, QWidget *parent) -> QWidget * {
