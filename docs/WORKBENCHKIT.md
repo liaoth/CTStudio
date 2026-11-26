@@ -18,8 +18,9 @@ Application code supplies `ApplicationInfo` with stable ASCII-compatible
 organization and application IDs. Settings and layout are stored under
 `QStandardPaths::GenericConfigLocation/WorkbenchKit/<organization>/<application>/v1/`.
 Each settings entry also has a module ID. Distinct applications therefore do
-not share settings or layouts. Old CTStudio files are never deleted; the new
-location intentionally starts with fresh state.
+not share settings or layouts. CTStudio keeps its existing settings values;
+the new `layout.json` starts with the default layout and leaves the old
+`workspace.json` untouched.
 
 `WorkbenchShell` owns its window and the two ADS managers. Call `window()->show()`
 after registering modules. Register a document type before opening instances.
@@ -31,7 +32,8 @@ modules. A failed restore returns `false` and fills the optional error string.
 The layout format is versioned; consumers should not edit it directly.
 
 `WorkbenchShell` exposes `openDocument`, `closeDocument`, `activateDocument`,
-`setDocumentPinned`, `splitDocument`, `floatDocument`, and `dockDocument`.
+`setDocumentPinned`, `splitDocument`, `splitDocumentRelative`, `floatDocument`,
+`dockDocument`, `toggleDocumentFocus`, and `resetToDefaultLayout`.
 Pinned tabs stay before unpinned tabs within their group and their order is
 saved with the layout. A focus outline follows the active document or tool
 pane across both docking managers. Splitting initially gives
@@ -43,7 +45,10 @@ Command IDs are stable strings. `addCommand(id, action, page, group)` puts the
 same `QAction` into the Ribbon, command registry and search, so shortcuts and
 enabled state have a single source of truth. The context assumes ownership of
 an unparented action after successful registration. Search is available at
-`Ctrl+K`.
+`Ctrl+K` in the title bar. `CommandPlacement` selects large/small commands or
+a named menu. `PanelPlacement` groups tool-panel tabs and supplies initial
+width/height. Modules can add title-bar quick actions, set status text and
+subscribe to document open/close/activation events with a QObject lifetime.
 
 `Appearance` supports system/light/dark modes and a per-app accent color;
 `IconProvider` reads SVG files relative to the app's configured icon root;
@@ -73,10 +78,10 @@ the app. See `templates/workbench-app/main.cpp` for complete module registration
 
 ## CTStudio boundary
 
-CTStudio links the library for scoped settings, logging, command registration,
-search and the isolated document host. Its `MainWindow` remains the product
-composition root. The image canvas, file I/O, pixel probe, image toolbar,
-device/alarm/task placeholders, CT themes and bespoke ADS tab visuals remain
-in `src/`. `ImageWorkspaceManager` uses the framework split-sizing helper but
-retains CT-specific image persistence and pin/focus behavior. These are not
-part of the WorkbenchKit public API.
+`src/main.cpp` constructs `WorkbenchShell` and registers the CT image, device,
+log and settings modules in `src/CtModules.cpp`. The image module's document
+callbacks save source descriptors and view state; the shell owns the generic
+dock lifecycle and layout. CT image canvas, file I/O, pixel probe, Fluent
+icons, settings dialog and read-only device placeholders remain in `src/`.
+The previous `ImageWorkspaceManager` is linked only into the compatibility
+test target; it is absent from the CTStudio executable.

@@ -193,7 +193,10 @@ TEST(WorkbenchKitTest, DocumentLifecycleAndSplit) {
     EXPECT_TRUE(shell.floatDocument(QStringLiteral("second")));
     EXPECT_TRUE(shell.dockDocument(QStringLiteral("second")));
     EXPECT_TRUE(shell.closeDocument(QStringLiteral("first")));
-    EXPECT_TRUE(shell.activateDocument(QStringLiteral("first")));
+    EXPECT_FALSE(shell.activateDocument(QStringLiteral("first")));
+    EXPECT_FALSE(shell.documentIds().contains(QStringLiteral("first")));
+    EXPECT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("first"), QStringLiteral("Reopened")));
     EXPECT_FALSE(shell.closeDocument(QStringLiteral("unknown")));
 }
 

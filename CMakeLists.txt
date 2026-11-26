@@ -157,55 +157,69 @@ add_library(ct_logging INTERFACE)
 target_include_directories(ct_logging INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_logging INTERFACE WorkbenchCore)
 
-add_library(ct_image_workspace STATIC
+add_library(ct_image_core STATIC
     src/AppSettings.cpp
     src/AppSettings.h
-    src/CommandSearch.h
-    src/DockFocusFrame.cpp
-    src/DockFocusFrame.h
     src/IconManager.cpp
     src/IconManager.h
     src/NotificationManager.cpp
     src/NotificationManager.h
     src/ImageCanvas.cpp
     src/ImageCanvas.h
-    src/ImageDocumentHost.cpp
-    src/ImageDocumentHost.h
-    src/ImageDropPolicy.cpp
-    src/ImageDropPolicy.h
     src/ImageSaveDialog.cpp
     src/ImageSaveDialog.h
     src/ImageWindow.cpp
     src/ImageWindow.h
-    src/ImageWorkspaceManager.cpp
-    src/ImageWorkspaceManager.h
-    src/StudioDockComponents.cpp
-    src/StudioDockComponents.h
     src/Theme.cpp
     src/Theme.h
     src/TestImages.cpp
     src/TestImages.h)
-target_include_directories(ct_image_workspace PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(ct_image_workspace
+target_include_directories(ct_image_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_image_core
     PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets
     PRIVATE ct_logging Qt6::Gui Qt6::Svg)
 if(WIN32)
-    target_link_libraries(ct_image_workspace PRIVATE dwmapi)
+    target_link_libraries(ct_image_core PRIVATE dwmapi)
 endif()
+ct_enable_utf8(ct_image_core)
+
+# Compatibility suite for the pre-migration workspace. The product executable
+# links ct_image_core and the WorkbenchShell modules, not this legacy manager.
+add_library(ct_image_workspace STATIC
+    src/CommandSearch.h
+    src/DockFocusFrame.cpp
+    src/DockFocusFrame.h
+    src/ImageDocumentHost.cpp
+    src/ImageDocumentHost.h
+    src/ImageDropPolicy.cpp
+    src/ImageDropPolicy.h
+    src/ImageWorkspaceManager.cpp
+    src/ImageWorkspaceManager.h
+    src/StudioDockComponents.cpp
+    src/StudioDockComponents.h)
+target_include_directories(ct_image_workspace PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_image_workspace PUBLIC ct_image_core)
 ct_enable_utf8(ct_image_workspace)
 
-qt_add_executable(CTStudio WIN32
-    src/main.cpp
-    src/MainWindow.cpp
-    src/MainWindow.h
+add_library(ct_application_modules STATIC
+    src/CtModules.cpp
+    src/CtModules.h
     src/SettingsDialog.cpp
     src/SettingsDialog.h
     src/LogPanel.cpp
     src/LogPanel.h
     src/StatusPanels.cpp
     src/StatusPanels.h)
+target_include_directories(ct_application_modules PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_application_modules PUBLIC
+    ct_image_core WorkbenchWidgets PRIVATE ct_logging
+    Qt6::Widgets Qt6::Gui Qt6::Svg)
+ct_enable_utf8(ct_application_modules)
+set_target_properties(ct_application_modules PROPERTIES DEBUG_POSTFIX "")
+
+qt_add_executable(CTStudio WIN32 src/main.cpp)
 target_link_libraries(CTStudio PRIVATE
-    ct_image_workspace ct_logging SARibbonBar WorkbenchWidgets
+    ct_application_modules ct_logging WorkbenchWidgets
     Qt6::Widgets Qt6::Gui Qt6::Svg)
 ct_enable_utf8(CTStudio)
 qt_add_resources(CTStudio "ct_icons"
@@ -218,7 +232,7 @@ qt_add_resources(CTStudio "ct_icons"
         resources/icons/chevron-right.svg
         resources/icons/chevron-up.svg)
 target_sources(CTStudio PRIVATE resources/CTStudio.manifest)
-set_target_properties(ct_image_workspace CTStudio PROPERTIES
+set_target_properties(ct_image_core ct_image_workspace CTStudio PROPERTIES
     DEBUG_POSTFIX "")
 
 # Ship the complete, pinned Fluent SVG catalogue as local files. The stamp
@@ -283,6 +297,15 @@ if(BUILD_TESTING)
     ct_enable_utf8(WorkbenchKitTest)
     add_test(NAME WorkbenchKit COMMAND WorkbenchKitTest)
     set_tests_properties(WorkbenchKit PROPERTIES TIMEOUT 90)
+
+    add_executable(CtMigrationTest tests/CtMigrationTest.cpp)
+    target_link_libraries(CtMigrationTest PRIVATE
+        ct_application_modules GTest::gtest Qt6::Widgets)
+    add_dependencies(CtMigrationTest ct_fluent_icons)
+    ct_enable_utf8(CtMigrationTest)
+    set_target_properties(CtMigrationTest PROPERTIES DEBUG_POSTFIX "")
+    add_test(NAME CtMigration COMMAND CtMigrationTest)
+    set_tests_properties(CtMigration PROPERTIES TIMEOUT 120)
 endif()
 
 # ---------------------------------------------------------------------------

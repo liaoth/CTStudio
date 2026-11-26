@@ -1,44 +1,31 @@
-# WorkbenchKit extraction acceptance — 2026-11-26
+# WorkbenchKit 迁移验收（2026-11-26）
 
-## Build and package
+## 产品结构
 
-- MSVC Debug and Release: CTStudio, WorkbenchCore, WorkbenchWidgets and both
-  test executables built successfully.
-- `cmake --install --component Workbench` installed Core/Widgets DLLs and import
-  libraries, the ADS runtime DLL, public headers, CMake package files and the
-  independent Notes template in both configurations.
-- The installed template was configured and built in a separate CMake build
-  tree using `find_package(WorkbenchKit 1.0 CONFIG REQUIRED)`. Both Debug and
-  Release `WorkbenchNotes --smoke` returned 0 without CTStudio source headers.
+- `CTStudio` 由 `src/main.cpp` 创建 `workbench::WorkbenchShell`，按编译时顺序注册图像、设备、日志和设置模块。旧 `MainWindow` 已从产品源码移除。
+- CT 图像组件、文件读取、像素探针和设备占位面板保留在 CT 专用静态库；`WorkbenchKit` 公开头文件不引用 CT 类型。
+- 新布局写入应用隔离的 `layout.json`。旧 `workspace.json` 不删除也不自动迁移。新结构首次启动使用默认布局。
+- `ImageWorkspaceManager` 仅保留在历史回归测试目标中，产品程序不链接它。
 
-## Automated checks
+## 构建与独立使用
 
-| Check | Result |
+- MSVC Debug、Release 的 CTStudio、WorkbenchCore、WorkbenchWidgets 和三个测试程序均构建成功。
+- 两种配置均通过 `cmake --install --component Workbench` 安装公共头文件、DLL、导入库、ADS 依赖、CMake 包和模板。
+- 安装后的模板在独立构建目录中使用 `find_package(WorkbenchKit 1.0 CONFIG REQUIRED)` 构建；Debug、Release 的 `WorkbenchNotes --smoke` 均返回 0，无 CTStudio 源码路径依赖。
+- Release 完整安装目录包含 21,847/21,847 个 Fluent SVG 和 `LICENSE`；安装版 `CTStudio.exe --ui-snapshot` 返回 0，12 项报告均通过。
+
+## 自动与界面检查
+
+| 检查 | 实际结果 |
 | --- | --- |
-| WorkbenchKitTest | 7/7 pass (scoped settings, stable commands, icons/themes, module/document layout, pin/split/focus lifecycle, app isolation, preview rollback) |
-| CTStudio ImageWorkspaceTest | 46 cases in each configuration; 45 pass, 1 skipped because this desktop session exposes no readable system clipboard |
-| Debug and Release CTest | 2/2 executables pass in each configuration |
-| CTStudio `--ui-snapshot` | exit 0; report records 39 PNGs, four-image split, focus, float/redock, saved/restored layout, pinned tab, drag isolation and tool-panel states |
+| WorkbenchKitTest | 7 个测试通过 |
+| CtMigrationTest | 5 个测试通过，覆盖模块、命令身份、四窗格均分、专注、布局与图像视图恢复、固定与浮动、面板和主题、错误反馈 |
+| ImageWorkspaceTest | 46 个历史兼容用例；其中剪贴板用例在当前桌面无法保留图像路径时跳过 |
+| CTStudio `--ui-snapshot` | Debug 在 100% 和 150%、Release 在 100% 均返回 0；每次报告 12 项通过，覆盖五页、四图、专注、浮动、设置、浅色、深色及窄窗口 |
+| 安装模板截图 | Release 深色 100%、Debug 浅色 150% 成功；浅色标题、页签和窗口按钮对比度已检查 |
 
-The clipboard integration case now probes the OS clipboard before assertion.
-When unavailable, it is skipped; the production action reports copy failure
-instead of claiming success. Test log directories are process-isolated so
-parallel configurations no longer contend for a rotating log file.
+Debug、Release 完整 CTest 均为 3/3 测试程序通过。每种配置包含 46 个历史兼容用例、7 个框架用例和 5 个 CT 迁移用例；当前桌面的剪贴板用例因无法保留图像路径而跳过。
 
-## Visual inspection
+## 验收边界
 
-- CTStudio `05-four-panes.png`: four visible images, distinct right/bottom
-  panels, no black image canvas, focus outline present.
-- Installed Notes template: dark at 100% and light at 150% show Ribbon,
-  document tab with pin, separate tool panel and command search. The light
-  Ribbon tabs and system caption glyphs have readable contrast.
-
-## Scope limits
-
-The framework shell is a working independent application path. CTStudio
-currently consumes the extracted core services, command search, document host,
-split sizing and focus frame through compatibility adapters. Its existing
-`MainWindow` remains the CT-specific composition root; the image workspace,
-device placeholders and custom tab presentation have not been rewritten as
-`IWorkbenchModule` implementations. UI snapshots are automated desktop
-captures; no separate manual 100%/150% operator acceptance was recorded.
+46 个历史用例仍针对旧停靠管理器，作为行为兼容基线；迁移后真实 Shell 行为由 5 个 CT 集成用例和 7 个框架用例验证。自动截图检查了像素结果，但没有记录独立人工操作 100%／150% 全流程。设备后端仍未接入，面板展示只读占位状态。

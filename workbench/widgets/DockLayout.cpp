@@ -1,6 +1,13 @@
 #include <workbench/DockLayout.h>
 #include <DockAreaWidget.h>
+#include <DockManager.h>
 #include <DockSplitter.h>
+#include <DockWidget.h>
+#include <QCursor>
+#include <QPointer>
+#include <QTimer>
+#include <algorithm>
+#include <memory>
 
 namespace workbench {
 QHash<QWidget *, int> captureSiblingSizes(ads::CDockAreaWidget *area) {
@@ -37,5 +44,65 @@ void equalizeSplitPair(ads::CDockAreaWidget *target,
     sizes[first] = available / 2;
     sizes[second] = available - sizes[first];
     splitter->setSizes(sizes);
+}
+
+void installEvenSplitTracking(ads::CDockManager *manager, QObject *lifetime) {
+    if (!manager || !lifetime) return;
+    struct AreaState {
+        QPointer<ads::CDockAreaWidget> area;
+        QRect globalRect;
+        QHash<QWidget *, int> siblings;
+    };
+    auto previous = std::make_shared<QList<AreaState>>();
+    auto dockAreas = std::make_shared<QHash<ads::CDockWidget *,
+                                            QPointer<ads::CDockAreaWidget>>>();
+    QObject::connect(manager, &ads::CDockManager::dockWidgetAdded, lifetime,
+        [manager = QPointer(manager), lifetime, previous, dockAreas](ads::CDockWidget *dock) {
+            if (!manager || !dock) return;
+            const auto before = *previous;
+            const QPointer<ads::CDockAreaWidget> oldArea = dockAreas->value(dock);
+            const QPoint cursor = QCursor::pos();
+            QTimer::singleShot(0, lifetime,
+                [manager, dock = QPointer(dock), previous, dockAreas,
+                 before, oldArea, cursor]() {
+                    if (!manager) return;
+                    auto *created = dock ? dock->dockAreaWidget() : nullptr;
+                    const bool known = std::any_of(before.cbegin(), before.cend(),
+                        [created](const AreaState &state) {
+                            return state.area == created;
+                        });
+                    if (created && !known && !manager->isRestoringState() &&
+                        created->dockContainer() == manager) {
+                        const AreaState *target = nullptr;
+                        for (const auto &state : before)
+                            if (state.area == oldArea &&
+                                state.area->parentSplitter() == created->parentSplitter()) {
+                                target = &state;
+                                break;
+                            }
+                        for (const auto &state : before) {
+                            if (!target && state.area && state.globalRect.contains(cursor) &&
+                                state.area->parentSplitter() == created->parentSplitter()) {
+                                target = &state;
+                                break;
+                            }
+                        }
+                        if (target)
+                            equalizeSplitPair(target->area, created, target->siblings);
+                    }
+                    previous->clear();
+                    dockAreas->clear();
+                    for (auto *area : manager->openedDockAreas()) {
+                        if (area && area->dockContainer() == manager &&
+                            !area->isAutoHide() && area->isVisible()) {
+                            previous->append({area,
+                                QRect(area->mapToGlobal(QPoint()), area->size()),
+                                captureSiblingSizes(area)});
+                            for (auto *item : area->dockWidgets())
+                                dockAreas->insert(item, area);
+                        }
+                    }
+                });
+        });
 }
 }

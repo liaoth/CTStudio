@@ -43,6 +43,7 @@ public:
 };
 
 int main(int argc, char **argv) {
+    workbench::WorkbenchShell::prepareHighDpi();
     QApplication app(argc, argv);
     workbench::ApplicationInfo info{QStringLiteral("example"),
                                     QStringLiteral("notes"),

@@ -8,6 +8,8 @@
 #include <functional>
 
 class QAction;
+class QObject;
+class QMenu;
 class QWidget;
 
 namespace workbench {
@@ -18,12 +20,28 @@ class Appearance;
 class IconProvider;
 class NotificationService;
 enum class DockLocation { Left, Right, Top, Bottom };
+enum class CommandSize { Small, Large, MenuOnly };
+struct CommandPlacement {
+    QString page;
+    QString group;
+    CommandSize size = CommandSize::Small;
+    QString menu;
+};
+struct PanelPlacement {
+    DockLocation location = DockLocation::Right;
+    QString tabGroup;
+    int initialWidth = 0;
+    int initialHeight = 0;
+};
 using SettingsPageFactory = std::function<QWidget *(QWidget *)>;
+enum class DocumentEvent { Opened, Closed, Activated };
+using DocumentEventHandler = std::function<void(DocumentEvent, const QString &)>;
 
 struct DocumentType {
     QString typeId;
     std::function<QWidget *(const QJsonObject &, QWidget *)> create;
     std::function<QJsonObject(QWidget *)> save;
+    std::function<void(QWidget *, QMenu *)> populateContextMenu;
 };
 
 class WorkbenchContext {
@@ -37,8 +55,16 @@ public:
     virtual NotificationService &notifications() = 0;
     virtual bool addCommand(const QString &id, QAction *action,
                             const QString &page, const QString &group) = 0;
+    virtual bool addCommand(const QString &id, QAction *action,
+                            const CommandPlacement &placement) = 0;
     virtual bool addPanel(const QString &id, const QString &title,
                           QWidget *content, DockLocation location) = 0;
+    virtual bool addPanel(const QString &id, const QString &title,
+                          QWidget *content, const PanelPlacement &placement) = 0;
+    virtual bool addTitleAction(QAction *action) = 0;
+    virtual void showStatus(const QString &message, int timeoutMs = 5000) = 0;
+    virtual void observeDocuments(QObject *lifetime,
+                                  DocumentEventHandler handler) = 0;
     virtual bool addDocumentType(DocumentType type) = 0;
     virtual bool addSettingsPage(const QString &id, const QString &title,
                                  SettingsPageFactory factory) = 0;

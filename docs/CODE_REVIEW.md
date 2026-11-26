@@ -44,10 +44,11 @@ package in a separate CMake build tree.
 
 ## Residual risks
 
-`MainWindow.cpp` is still CTStudio's large composition root. CT-specific
-settings and bespoke tab/theme components remain there to preserve existing
-workflows. The generic shell provides the separate application path, while
-CTStudio consumes shared components incrementally. CTStudio's image workspace
-JSON remains distinct from the framework's generic layout JSON. Future work
-can move the remaining CT panels into `IWorkbenchModule` implementations after
-their real device backends and ownership rules are defined.
+Migration update: the product startup now creates `WorkbenchShell` and
+registers CT image, device, log and settings modules. The old `MainWindow`
+source was removed. `ImageWorkspaceManager` and its dock helpers remain only
+in a compatibility test library so the original workspace suite still checks
+historical behavior; product code uses WorkbenchKit's document dock. This
+legacy test suite should be retired after its detailed cases are ported to
+`CtMigrationTest`. The CT settings dialog and theme singleton also remain
+application-specific and are not part of the installed framework API.

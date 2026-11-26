@@ -4,6 +4,7 @@
 #include "Export.h"
 
 #include <QObject>
+#include <QSize>
 
 #include <memory>
 
@@ -15,6 +16,7 @@ namespace workbench {
 class WORKBENCH_WIDGETS_API WorkbenchShell final : public QObject, public WorkbenchContext {
     Q_OBJECT
 public:
+    static void prepareHighDpi();
     explicit WorkbenchShell(ApplicationInfo info, QObject *parent = nullptr);
     ~WorkbenchShell() override;
 
@@ -26,6 +28,9 @@ public:
     void showSettings();
     bool closeDocument(const QString &instanceId);
     bool splitDocument(const QString &instanceId, Qt::Orientation orientation);
+    bool splitDocumentRelative(const QString &instanceId,
+                               const QString &targetId,
+                               Qt::Orientation orientation);
     bool floatDocument(const QString &instanceId);
     bool dockDocument(const QString &instanceId);
     bool activateDocument(const QString &instanceId);
@@ -33,6 +38,25 @@ public:
     bool isDocumentPinned(const QString &instanceId) const;
     QStringList pinnedDocumentIds() const;
     QStringList documentIds() const;
+    QWidget *documentWidget(const QString &instanceId) const;
+    QString activeDocumentId() const;
+    int documentAreaCount() const;
+    QSize documentPaneSize(const QString &instanceId) const;
+    bool setDocumentTitle(const QString &instanceId, const QString &title);
+    bool toggleDocumentFocus();
+    bool isDocumentFocused() const;
+    void setDocumentHostAddAction(QAction *action);
+    void setCloseHandler(std::function<bool()> handler);
+    bool setPanelVisible(const QString &id, bool visible);
+    bool isPanelVisible(const QString &id) const;
+    bool resetToDefaultLayout();
+    void captureDefaultLayout();
+    void applyInitialPanelSizes();
+    QStringList pageTitles() const;
+    bool setCurrentPage(const QString &title);
+    void setFrameworkSettingsCommandVisible(bool visible);
+    void setDockStyleSheet(const QString &styleSheet);
+    void setInterfaceScale(int percent);
 
     const ApplicationInfo &application() const override;
     SettingsStore &settings() override;
@@ -42,16 +66,30 @@ public:
     NotificationService &notifications() override;
     bool addCommand(const QString &id, QAction *action,
                     const QString &page, const QString &group) override;
+    bool addCommand(const QString &id, QAction *action,
+                    const CommandPlacement &placement) override;
     bool addPanel(const QString &id, const QString &title,
                   QWidget *content, DockLocation location) override;
+    bool addPanel(const QString &id, const QString &title,
+                  QWidget *content, const PanelPlacement &placement) override;
+    bool addTitleAction(QAction *action) override;
+    void showStatus(const QString &message, int timeoutMs = 5000) override;
+    void observeDocuments(QObject *lifetime,
+                          DocumentEventHandler handler) override;
     bool addDocumentType(DocumentType type) override;
     bool addSettingsPage(const QString &id, const QString &title,
                          SettingsPageFactory factory) override;
     bool openDocument(const QString &typeId, const QString &instanceId,
                       const QString &title, const QJsonObject &state = {}) override;
 
+signals:
+    void documentOpened(const QString &instanceId);
+    void documentClosed(const QString &instanceId);
+    void activeDocumentChanged(const QString &instanceId);
+
 private:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void layoutTitleSearch();
     void decorateDocumentTab(ads::CDockWidget *dock);
     void syncPinnedOrderFromTabs(ads::CDockAreaWidget *area);
     void reorderPinnedTabs(ads::CDockAreaWidget *area);

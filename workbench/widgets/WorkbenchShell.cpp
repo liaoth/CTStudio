@@ -12,13 +12,16 @@
 #include <DockAreaTitleBar.h>
 #include <DockAreaTabBar.h>
 #include <DockManager.h>
+#include <DockSplitter.h>
 #include <DockWidget.h>
 #include <DockWidgetTab.h>
 #include <SARibbonBar.h>
 #include <SARibbonCategory.h>
 #include <SARibbonMainWindow.h>
 #include <SARibbonPanel.h>
+#include <SARibbonQuickAccessBar.h>
 #include <SARibbonTabBar.h>
+#include <SARibbonSystemButtonBar.h>
 #include <SARibbonThemeManager.h>
 
 #include <QAction>
@@ -32,9 +35,11 @@
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QEvent>
+#include <QLabel>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMenu>
 #include <QSaveFile>
 #include <QPointer>
 #include <QPainter>
@@ -47,6 +52,8 @@
 #include <QToolButton>
 #include <QSet>
 #include <QStatusBar>
+#include <QStyle>
+#include <QToolBar>
 #include <QVBoxLayout>
 
 namespace workbench {
@@ -116,11 +123,11 @@ QLineEdit#CommandSearch {
   border-radius: 6px; padding: 3px 8px;
 }
 QLineEdit#CommandSearch:focus { border-color: %7; }
-SARibbonSystemToolButton { color: %3; border-radius: 5px; }
+SARibbonSystemToolButton { color: %3; qproperty-glyphColor: %3; border-radius: 5px; }
 SARibbonSystemToolButton:hover { background: %5; }
 )QSS").arg(top, panel, text, muted, hover, border,
             accent.name(QColor::HexRgb));
-    window->setStyleSheet(window->styleSheet() + sheet);
+    window->ribbonBar()->setStyleSheet(sheet);
     // SARibbon's built-in light palette gives unselected tabs and native
     // caption glyphs near-white colors. Set the interactive children directly
     // so the shell theme wins regardless of stylesheet polish order.
@@ -138,7 +145,8 @@ SARibbonTabBar::tab:selected { background: %3; color: %1;
         if (name == QStringLiteral("SAMinimizeWindowButton") ||
             name == QStringLiteral("SAMaximizeWindowButton") ||
             name == QStringLiteral("SACloseWindowButton")) {
-            button->setProperty("glyphColor", QColor(text));
+            if (auto *systemButton = qobject_cast<SARibbonSystemToolButton *>(button))
+                systemButton->setGlyphColor(QColor(text));
             button->update();
         }
     }
@@ -160,11 +168,15 @@ struct WorkbenchShell::Impl {
     IconProvider icons;
     NotificationService notifications;
     SARibbonMainWindow *window = nullptr;
+    QPointer<SARibbonBar> ribbon;
     ads::CDockManager *outer = nullptr;
     ads::CDockManager *inner = nullptr;
     ads::CDockWidget *hostDock = nullptr;
+    DocumentHost *documentHost = nullptr;
     DockFocusFrame *focus = nullptr;
     CommandSearch *search = nullptr;
+    QToolButton *searchButton = nullptr;
+    QLabel *titleContext = nullptr;
     QHash<QString, DocumentType> types;
     QHash<QString, OpenDocument> documents;
     quint64 nextGeneration = 0;
@@ -173,7 +185,20 @@ struct WorkbenchShell::Impl {
     bool reorderingPins = false;
     bool pinReorderQueued = false;
     QSet<QString> panelIds;
+    QHash<QString, QPointer<ads::CDockWidget>> panels;
+    QHash<QString, QPointer<ads::CDockAreaWidget>> panelGroups;
+    struct PreferredPanel { QPointer<ads::CDockWidget> dock; PanelPlacement placement; };
+    QVector<PreferredPanel> preferredPanels;
+    QHash<QString, QPointer<QMenu>> commandMenus;
     QSet<QString> moduleIds;
+    bool registrationFailed = false;
+    QPointer<ads::CDockWidget> activeDocument;
+    QByteArray focusDockState;
+    QByteArray defaultOuterState;
+    QString focusedDocumentId;
+    int interfaceScale = 100;
+    QList<QPointer<ads::CDockAreaWidget>> hiddenFocusAreas;
+    std::function<bool()> closeHandler;
     struct SettingsPage { QString id; QString title; SettingsPageFactory factory; };
     QVector<SettingsPage> settingsPages;
 
@@ -184,7 +209,12 @@ struct WorkbenchShell::Impl {
 
 WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     : QObject(parent), d_(std::make_unique<Impl>(std::move(info))) {
+#ifdef SA_RIBBON_BAR_NO_EXPORT
+    Q_INIT_RESOURCE(SARibbonResource);
+#endif
     d_->window = new SARibbonMainWindow;
+    d_->ribbon = d_->window->ribbonBar();
+    d_->window->installEventFilter(this);
     d_->window->setWindowTitle(d_->info.displayName);
     d_->window->resize(1200, 800);
     const int savedTheme = d_->settings.value(QStringLiteral("shell"),
@@ -233,13 +263,25 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->window->ribbonBar()->setRibbonStyle(SARibbonBar::RibbonStyleLooseTwoRow);
     d_->window->ribbonBar()->setApplicationButton(nullptr);
     d_->window->ribbonBar()->setTabOnTitle(false);
+    d_->window->ribbonBar()->setTitleVisible(false);
+    d_->window->ribbonBar()->setTitleBarHeight(36);
+    d_->window->ribbonBar()->setTabBarHeight(27);
     applyRibbonVisuals(d_->window, d_->appearance.isDark(),
                        d_->appearance.accent());
     d_->outer = new ads::CDockManager(d_->window);
     d_->window->setCentralWidget(d_->outer);
 
     auto *host = new DocumentHost;
+    d_->documentHost = host;
     d_->inner = host->dockManager();
+    installEvenSplitTracking(d_->inner, this);
+    connect(d_->inner, &ads::CDockManager::focusedDockWidgetChanged, this,
+            [this](ads::CDockWidget *, ads::CDockWidget *now) {
+        if (now && d_->documents.contains(now->objectName())) {
+            d_->activeDocument = now;
+            emit activeDocumentChanged(now->objectName());
+        }
+    });
     connect(d_->inner, &ads::CDockManager::dockWidgetAdded, this,
             [this](ads::CDockWidget *) { schedulePinnedReorder(); });
     connect(d_->inner, &ads::CDockManager::dockAreaCreated, this,
@@ -267,12 +309,48 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());
     d_->focus->setAccent(d_->appearance.accent());
 
-    d_->search = new CommandSearch(d_->window);
-    d_->window->statusBar()->addPermanentWidget(d_->search);
+    d_->search = new CommandSearch(d_->window->ribbonBar());
+    d_->search->setPlaceholderText(QStringLiteral("搜索命令（Ctrl+K）"));
+    d_->searchButton = new QToolButton(d_->window->ribbonBar());
+    d_->titleContext = new QLabel(d_->info.displayName, d_->window->ribbonBar());
+    d_->titleContext->setObjectName(QStringLiteral("WorkbenchTitleContext"));
+    d_->titleContext->setAttribute(Qt::WA_TransparentForMouseEvents);
+    connect(&d_->appearance, &Appearance::changed, d_->titleContext,
+            [this]() {
+        d_->titleContext->setStyleSheet(d_->appearance.isDark()
+            ? QStringLiteral("color: #f2f0f8; background: transparent;")
+            : QStringLiteral("color: #24212b; background: transparent;"));
+    });
+    d_->titleContext->setStyleSheet(d_->appearance.isDark()
+        ? QStringLiteral("color: #f2f0f8; background: transparent;")
+        : QStringLiteral("color: #24212b; background: transparent;"));
+    connect(this, &WorkbenchShell::activeDocumentChanged, this,
+            [this](const QString &id) {
+        const auto it = d_->documents.constFind(id);
+        const QString title = it != d_->documents.cend() && it->dock
+            ? it->dock->windowTitle() : QString();
+        d_->titleContext->setText(d_->info.displayName +
+            (title.isEmpty() ? QString() : QStringLiteral(" · ") + title));
+    });
+    d_->searchButton->setToolTip(QStringLiteral("搜索命令（Ctrl+K）"));
+    d_->searchButton->setIcon(d_->window->style()->standardIcon(
+        QStyle::SP_FileDialogContentsView));
+#if SARIBBON_USE_3RDPARTY_FRAMELESSHELPER
+    d_->window->setFramelessHitTestVisible(d_->search);
+    d_->window->setFramelessHitTestVisible(d_->searchButton);
+#endif
+    d_->window->ribbonBar()->installEventFilter(this);
+    layoutTitleSearch();
     auto *searchShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")),
                                          d_->window);
-    connect(searchShortcut, &QShortcut::activated, d_->search,
-            &CommandSearch::openSearch);
+    connect(searchShortcut, &QShortcut::activated, this, [this]() {
+        d_->search->openSearch();
+        layoutTitleSearch();
+    });
+    connect(d_->searchButton, &QToolButton::clicked, this, [this]() {
+        d_->search->openSearch();
+        layoutTitleSearch();
+    });
     connect(host->addButton(), &QToolButton::clicked,
             d_->search, &CommandSearch::openSearch);
     auto *settingsAction = new QAction(QStringLiteral("应用设置"), d_->window);
@@ -309,8 +387,11 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
 
 WorkbenchShell::~WorkbenchShell() {
     d_->settings.sync();
+    if (d_->ribbon) d_->ribbon->removeEventFilter(this);
+    d_->window->removeEventFilter(this);
     delete d_->window;
 }
+void WorkbenchShell::prepareHighDpi() { SARibbonBar::initHighDpi(); }
 QWidget *WorkbenchShell::window() const { return d_->window; }
 const ApplicationInfo &WorkbenchShell::application() const { return d_->info; }
 SettingsStore &WorkbenchShell::settings() { return d_->settings; }
@@ -346,9 +427,17 @@ void WorkbenchShell::showSettings() {
 
 bool WorkbenchShell::registerModule(IWorkbenchModule &module) {
     const QString id = module.moduleId();
-    if (id.trimmed().isEmpty() || d_->moduleIds.contains(id)) return false;
+    if (id.trimmed().isEmpty() || d_->moduleIds.contains(id)) {
+        showStatus(QStringLiteral("模块 ID 为空或重复：%1").arg(id));
+        return false;
+    }
+    d_->registrationFailed = false;
     d_->moduleIds.insert(id);
     module.registerWith(*this);
+    if (d_->registrationFailed) {
+        showStatus(QStringLiteral("模块注册失败：%1（命令、面板或文档类型重复）").arg(id));
+        return false;
+    }
     auto *ribbon = d_->window->ribbonBar();
     if (auto *settings = ribbon->categoryByName(QStringLiteral("设置"))) {
         const int from = ribbon->categoryIndex(settings);
@@ -362,24 +451,56 @@ bool WorkbenchShell::registerModule(IWorkbenchModule &module) {
 
 bool WorkbenchShell::addCommand(const QString &id, QAction *action,
                                 const QString &page, const QString &group) {
+    return addCommand(id, action, {page, group, CommandSize::Small, {}});
+}
+
+bool WorkbenchShell::addCommand(const QString &id, QAction *action,
+                                const CommandPlacement &placement) {
+    const auto &page = placement.page;
+    const auto &group = placement.group;
     if (page.isEmpty() || group.isEmpty() ||
-        !d_->commands.registerAction(id, action, page, group)) return false;
+        !d_->commands.registerAction(id, action, page, group)) {
+        d_->registrationFailed = true;
+        return false;
+    }
     if (!action->parent()) action->setParent(d_->window);
     auto *ribbon = d_->window->ribbonBar();
     auto *category = ribbon->categoryByName(page);
     if (!category) category = ribbon->addCategoryPage(page);
     auto *panel = category->panelByName(group);
     if (!panel) panel = category->addPanel(group);
-    panel->addSmallAction(action);
+    if (placement.size == CommandSize::MenuOnly) {
+        const QString menuName = placement.menu.isEmpty() ? group : placement.menu;
+        const QString key = page + QLatin1Char('/') + group + QLatin1Char('/') + menuName;
+        auto *menu = d_->commandMenus.value(key).data();
+        if (!menu) {
+            menu = new QMenu(menuName, panel);
+            panel->addSmallMenu(menu);
+            d_->commandMenus.insert(key, menu);
+        }
+        menu->addAction(action);
+    } else if (placement.size == CommandSize::Large) {
+        panel->addLargeAction(action);
+    } else {
+        panel->addSmallAction(action);
+    }
     d_->search->addCommand(action, page);
     return true;
 }
 
 bool WorkbenchShell::addPanel(const QString &id, const QString &title,
                               QWidget *content, DockLocation location) {
-    if (id.isEmpty() || !content || d_->panelIds.contains(id)) return false;
+    return addPanel(id, title, content, {location, {}, 0, 0});
+}
+
+bool WorkbenchShell::addPanel(const QString &id, const QString &title,
+                              QWidget *content, const PanelPlacement &placement) {
+    if (id.isEmpty() || !content || d_->panelIds.contains(id)) {
+        d_->registrationFailed = true;
+        return false;
+    }
     ads::DockWidgetArea area = ads::RightDockWidgetArea;
-    switch (location) {
+    switch (placement.location) {
     case DockLocation::Left: area = ads::LeftDockWidgetArea; break;
     case DockLocation::Right: area = ads::RightDockWidgetArea; break;
     case DockLocation::Top: area = ads::TopDockWidgetArea; break;
@@ -387,23 +508,152 @@ bool WorkbenchShell::addPanel(const QString &id, const QString &title,
     }
     auto *dock = new ads::CDockWidget(title);
     dock->setObjectName(id);
+    if (placement.initialWidth > 0 || placement.initialHeight > 0)
+        content->setMinimumSize(qMax(0, placement.initialWidth),
+                                qMax(0, placement.initialHeight));
     dock->setWidget(content);
-    d_->outer->addDockWidget(area, dock);
+    auto *group = d_->panelGroups.value(placement.tabGroup).data();
+    if (!placement.tabGroup.isEmpty() && group)
+        d_->outer->addDockWidget(ads::CenterDockWidgetArea, dock, group);
+    else {
+        group = d_->outer->addDockWidget(area, dock);
+        d_->preferredPanels.append({dock, placement});
+        if (!placement.tabGroup.isEmpty())
+            d_->panelGroups.insert(placement.tabGroup, group);
+    }
     d_->panelIds.insert(id);
+    d_->panels.insert(id, dock);
     return true;
+}
+
+void WorkbenchShell::applyInitialPanelSizes() {
+    for (const auto &preferred : d_->preferredPanels) {
+        auto *area = preferred.dock ? preferred.dock->dockAreaWidget() : nullptr;
+        auto *splitter = area ? area->parentSplitter() : nullptr;
+        if (!splitter || splitter->count() < 2) continue;
+        const bool horizontal = splitter->orientation() == Qt::Horizontal;
+        const int requested = horizontal ? preferred.placement.initialWidth
+                                         : preferred.placement.initialHeight;
+        if (requested <= 0) continue;
+        const int total = horizontal ? splitter->width() : splitter->height();
+        if (total <= requested + 160) continue;
+        const int index = splitter->indexOf(area);
+        if (index < 0) continue;
+        const int other = qMax(80, (total - requested) / (splitter->count() - 1));
+        QList<int> sizes;
+        for (int i = 0; i < splitter->count(); ++i)
+            sizes.append(i == index ? requested : other);
+        d_->outer->setSplitterSizes(area, sizes);
+    }
+}
+
+bool WorkbenchShell::setPanelVisible(const QString &id, bool visible) {
+    auto *dock = d_->panels.value(id).data();
+    if (!dock) return false;
+    dock->toggleView(visible);
+    return true;
+}
+
+bool WorkbenchShell::isPanelVisible(const QString &id) const {
+    auto *dock = d_->panels.value(id).data();
+    return dock && !dock->isClosed();
+}
+
+void WorkbenchShell::captureDefaultLayout() {
+    d_->defaultOuterState = d_->outer->saveState();
+}
+
+bool WorkbenchShell::resetToDefaultLayout() {
+    if (isDocumentFocused()) toggleDocumentFocus();
+    for (const auto &id : documentIds()) closeDocument(id);
+    if (d_->defaultOuterState.isEmpty()) return false;
+    const bool restored = d_->outer->restoreState(d_->defaultOuterState);
+    sanitizeDocumentHostArea(d_->outer, d_->hostDock);
+    if (d_->focus) d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());
+    return restored;
+}
+
+bool WorkbenchShell::addTitleAction(QAction *action) {
+    if (!action) return false;
+    auto *quick = d_->window->ribbonBar()->quickAccessBar();
+    quick->show();
+    quick->addAction(action);
+    return true;
+}
+
+QStringList WorkbenchShell::pageTitles() const {
+    QStringList titles;
+    for (auto *page : d_->window->ribbonBar()->categoryPages())
+        if (page) titles.append(page->categoryName());
+    return titles;
+}
+
+void WorkbenchShell::setFrameworkSettingsCommandVisible(bool visible) {
+    auto *action = d_->commands.action(QStringLiteral("workbench.settings"));
+    if (action) action->setVisible(visible);
+    auto *page = d_->window->ribbonBar()->categoryByName(QStringLiteral("设置"));
+    auto *panel = page ? page->panelByName(QStringLiteral("应用")) : nullptr;
+    if (panel) panel->setVisible(visible);
+}
+
+void WorkbenchShell::setDockStyleSheet(const QString &styleSheet) {
+    d_->outer->setStyleSheet(styleSheet);
+    d_->inner->setStyleSheet(styleSheet);
+}
+
+void WorkbenchShell::setInterfaceScale(int percent) {
+    d_->interfaceScale = qBound(75, percent, 150);
+    const qreal scale = d_->interfaceScale / 100.0;
+    auto *ribbon = d_->window->ribbonBar();
+    ribbon->setTitleBarHeight(qRound(36 * scale));
+    ribbon->setTabBarHeight(qMax(qRound(27 * scale),
+                                 ribbon->fontMetrics().height() + 6));
+    layoutTitleSearch();
+}
+
+bool WorkbenchShell::setCurrentPage(const QString &title) {
+    auto *ribbon = d_->window->ribbonBar();
+    auto *page = ribbon->categoryByName(title);
+    if (!page) return false;
+    ribbon->setCurrentIndex(ribbon->categoryIndex(page));
+    return true;
+}
+
+void WorkbenchShell::showStatus(const QString &message, int timeoutMs) {
+    d_->window->statusBar()->showMessage(message, timeoutMs);
+}
+
+void WorkbenchShell::observeDocuments(QObject *lifetime,
+                                     DocumentEventHandler handler) {
+    if (!lifetime || !handler) return;
+    connect(this, &WorkbenchShell::documentOpened, lifetime,
+            [handler](const QString &id) { handler(DocumentEvent::Opened, id); });
+    connect(this, &WorkbenchShell::documentClosed, lifetime,
+            [handler](const QString &id) { handler(DocumentEvent::Closed, id); });
+    connect(this, &WorkbenchShell::activeDocumentChanged, lifetime,
+            [handler](const QString &id) { handler(DocumentEvent::Activated, id); });
 }
 
 bool WorkbenchShell::addDocumentType(DocumentType type) {
     if (type.typeId.isEmpty() || !type.create || !type.save ||
-        d_->types.contains(type.typeId)) return false;
+        d_->types.contains(type.typeId)) {
+        d_->registrationFailed = true;
+        return false;
+    }
     d_->types.insert(type.typeId, std::move(type));
     return true;
 }
 
 bool WorkbenchShell::addSettingsPage(const QString &id, const QString &title,
                                     SettingsPageFactory factory) {
-    if (id.isEmpty() || !factory) return false;
-    for (const auto &page : d_->settingsPages) if (page.id == id) return false;
+    if (id.isEmpty() || !factory) {
+        d_->registrationFailed = true;
+        return false;
+    }
+    for (const auto &page : d_->settingsPages) if (page.id == id) {
+        d_->registrationFailed = true;
+        return false;
+    }
     d_->settingsPages.append({id, title, std::move(factory)});
     return true;
 }
@@ -433,6 +683,28 @@ void WorkbenchShell::decorateDocumentTab(ads::CDockWidget *dock) {
             setDocumentPinned(id, checked);
         });
         tab->installEventFilter(this);
+        tab->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(tab, &QWidget::customContextMenuRequested, this,
+                [this, tab = QPointer(tab), id = dock->objectName()](const QPoint &point) {
+            if (!tab) return;
+            const auto it = d_->documents.constFind(id);
+            if (it == d_->documents.cend() || !it->content) return;
+            QMenu menu(d_->window);
+            const auto type = d_->types.value(it->typeId);
+            if (type.populateContextMenu)
+                type.populateContextMenu(it->content, &menu);
+            if (!menu.actions().isEmpty()) menu.addSeparator();
+            menu.addAction(d_->pinnedIds.contains(id)
+                    ? QStringLiteral("取消固定") : QStringLiteral("固定标签"),
+                this, [this, id]() { setDocumentPinned(id, !isDocumentPinned(id)); });
+            menu.addAction(QStringLiteral("专注当前文档"), this,
+                [this, id]() { activateDocument(id); toggleDocumentFocus(); });
+            menu.addAction(QStringLiteral("浮动窗口"), this,
+                [this, id]() { floatDocument(id); });
+            menu.addAction(QStringLiteral("关闭"), this,
+                [this, id]() { closeDocument(id); });
+            menu.exec(tab->mapToGlobal(point));
+        });
     }
     const bool pinned = d_->pinnedIds.contains(dock->objectName());
     {
@@ -546,6 +818,29 @@ void WorkbenchShell::schedulePinnedReorder() {
 }
 
 bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == d_->window && event->type() == QEvent::Show) {
+        QTimer::singleShot(0, this, [this]() {
+            const QColor color(d_->appearance.isDark() ? "#f2f0f8" : "#24212b");
+            for (auto *button : d_->window->findChildren<SARibbonSystemToolButton *>())
+                button->setGlyphColor(color);
+        });
+    }
+    if (event->type() == QEvent::MouseButtonDblClick) {
+        if (auto *tab = qobject_cast<ads::CDockWidgetTab *>(watched)) {
+            if (auto *dock = tab->dockWidget()) {
+                activateDocument(dock->objectName());
+                toggleDocumentFocus();
+                return true;
+            }
+        }
+    }
+    if (watched == d_->ribbon && event->type() == QEvent::Resize)
+        layoutTitleSearch();
+    if (watched == d_->window && event->type() == QEvent::Close &&
+        d_->closeHandler && !d_->closeHandler()) {
+        event->ignore();
+        return true;
+    }
     if (event->type() == QEvent::MouseButtonRelease) {
         if (auto *tab = qobject_cast<ads::CDockWidgetTab *>(watched)) {
             QTimer::singleShot(0, this, [this, area = QPointer(tab->dockAreaWidget())]() {
@@ -557,16 +852,52 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
     return QObject::eventFilter(watched, event);
 }
 
+void WorkbenchShell::layoutTitleSearch() {
+    if (!d_->search || !d_->searchButton) return;
+    auto *ribbon = d_->window->ribbonBar();
+    const int width = ribbon->width();
+    const int height = qMax(24, ribbon->titleBarHeight());
+    const int control = qRound(27 * d_->interfaceScale / 100.0);
+    const int searchWidth = qMin(380, qMax(250, width / 3));
+    const int x = (width - searchWidth) / 2;
+    const int y = (height - control) / 2;
+    if (d_->titleContext) {
+        const int labelX = 135;
+        const int labelWidth = qMax(0, x - labelX - 12);
+        d_->titleContext->setGeometry(labelX, y, labelWidth, control);
+        d_->titleContext->setVisible(labelWidth >= 80);
+    }
+    if (width < 1000 && !d_->search->hasFocus()) {
+        d_->search->hide();
+        d_->searchButton->setGeometry(width / 2 - control / 2, y,
+                                      control, control);
+        d_->searchButton->show();
+    } else {
+        d_->searchButton->hide();
+        d_->search->setGeometry(x, y, searchWidth, control);
+        d_->search->show();
+        d_->search->raise();
+    }
+}
+
 bool WorkbenchShell::openDocument(const QString &typeId,
                                   const QString &instanceId,
                                   const QString &title,
                                   const QJsonObject &state) {
     if (instanceId.isEmpty() || d_->documents.contains(instanceId) ||
-        !d_->types.contains(typeId)) return false;
+        !d_->types.contains(typeId)) {
+        showStatus(QStringLiteral("无法打开文档：类型或实例 ID 无效（%1 / %2）")
+                   .arg(typeId, instanceId));
+        return false;
+    }
     auto *content = d_->types.value(typeId).create(state, d_->inner);
-    if (!content) return false;
+    if (!content) {
+        showStatus(QStringLiteral("文档创建失败：%1").arg(typeId));
+        return false;
+    }
     auto *dock = new ads::CDockWidget(title);
     dock->setObjectName(instanceId);
+    dock->setFeatures(dock->features() | ads::CDockWidget::DockWidgetDeleteOnClose);
     dock->setWidget(content, ads::CDockWidget::ForceNoScrollArea);
     if (auto *target = centralDocumentArea(d_->inner))
         d_->inner->addDockWidget(ads::CenterDockWidgetArea, dock, target);
@@ -576,12 +907,100 @@ bool WorkbenchShell::openDocument(const QString &typeId,
     const auto generation = ++d_->nextGeneration;
     d_->documents.insert(instanceId,
                          {typeId, instanceId, generation, dock, content});
+    connect(dock, &ads::CDockWidget::closed, this,
+            [this, instanceId]() {
+        d_->documents.remove(instanceId);
+        d_->pinnedIds.remove(instanceId);
+        d_->pinnedOrder.removeAll(instanceId);
+        emit documentClosed(instanceId);
+        if (d_->activeDocument && d_->activeDocument->objectName() == instanceId)
+            d_->activeDocument.clear();
+    });
     connect(dock, &QObject::destroyed, this, [this, instanceId, generation]() {
         auto it = d_->documents.find(instanceId);
         if (it != d_->documents.end() && it->generation == generation)
             d_->documents.erase(it);
     });
+    activateDocument(instanceId);
+    emit documentOpened(instanceId);
     return true;
+}
+
+QWidget *WorkbenchShell::documentWidget(const QString &instanceId) const {
+    const auto it = d_->documents.constFind(instanceId);
+    return it == d_->documents.cend() ? nullptr : it->content.data();
+}
+
+QString WorkbenchShell::activeDocumentId() const {
+    if (d_->activeDocument && !d_->activeDocument->isClosed())
+        return d_->activeDocument->objectName();
+    if (auto *dock = d_->inner->focusedDockWidget(); dock &&
+        d_->documents.contains(dock->objectName())) return dock->objectName();
+    return {};
+}
+
+int WorkbenchShell::documentAreaCount() const {
+    return d_->inner->openedDockAreas().size();
+}
+
+QSize WorkbenchShell::documentPaneSize(const QString &instanceId) const {
+    const auto it = d_->documents.constFind(instanceId);
+    auto *area = it != d_->documents.cend() && it->dock
+        ? it->dock->dockAreaWidget() : nullptr;
+    return area ? area->size() : QSize();
+}
+
+bool WorkbenchShell::setDocumentTitle(const QString &instanceId,
+                                      const QString &title) {
+    auto it = d_->documents.find(instanceId);
+    if (it == d_->documents.end() || !it->dock) return false;
+    it->dock->setWindowTitle(title);
+    return true;
+}
+
+bool WorkbenchShell::toggleDocumentFocus() {
+    if (!d_->focusDockState.isEmpty()) {
+        for (const auto &area : d_->hiddenFocusAreas) if (area) area->show();
+        d_->hiddenFocusAreas.clear();
+        const auto saved = std::exchange(d_->focusDockState, QByteArray());
+        const auto id = std::exchange(d_->focusedDocumentId, QString());
+        d_->inner->restoreState(saved);
+        if (!id.isEmpty()) activateDocument(id);
+        return false;
+    }
+    const QString id = activeDocumentId();
+    const auto it = d_->documents.constFind(id);
+    if (it == d_->documents.cend() || !it->dock || it->dock->isFloating())
+        return false;
+    auto *focusedArea = it->dock->dockAreaWidget();
+    if (!focusedArea || d_->inner->openedDockAreas().size() < 2) return false;
+    d_->focusDockState = d_->inner->saveState();
+    d_->focusedDocumentId = id;
+    for (auto *area : d_->inner->openedDockAreas()) {
+        if (area && area != focusedArea && area->dockContainer() == d_->inner) {
+            d_->hiddenFocusAreas.append(area);
+            area->hide();
+        }
+    }
+    activateDocument(id);
+    return true;
+}
+
+bool WorkbenchShell::isDocumentFocused() const {
+    return !d_->focusDockState.isEmpty();
+}
+
+void WorkbenchShell::setDocumentHostAddAction(QAction *action) {
+    if (!d_->documentHost) return;
+    auto *button = d_->documentHost->addButton();
+    QObject::disconnect(button, nullptr, d_->search, nullptr);
+    if (action) {
+        button->setDefaultAction(action);
+    }
+}
+
+void WorkbenchShell::setCloseHandler(std::function<bool()> handler) {
+    d_->closeHandler = std::move(handler);
 }
 
 QStringList WorkbenchShell::documentIds() const {
@@ -593,6 +1012,7 @@ QStringList WorkbenchShell::documentIds() const {
 }
 
 bool WorkbenchShell::closeDocument(const QString &instanceId) {
+    if (isDocumentFocused()) toggleDocumentFocus();
     auto it = d_->documents.find(instanceId);
     if (it == d_->documents.end() || !it->dock) return false;
     it->dock->closeDockWidget();
@@ -604,18 +1024,22 @@ bool WorkbenchShell::activateDocument(const QString &instanceId) {
     if (it == d_->documents.end() || !it->dock) return false;
     if (it->dock->isClosed()) it->dock->toggleView(true);
     it->dock->setAsCurrentTab();
+    d_->activeDocument = it->dock;
     d_->inner->setDockWidgetFocused(it->dock);
     if (d_->focus) d_->focus->focusArea(it->dock->dockAreaWidget());
+    emit activeDocumentChanged(instanceId);
     return true;
 }
 
 bool WorkbenchShell::floatDocument(const QString &instanceId) {
+    if (isDocumentFocused()) toggleDocumentFocus();
     auto it = d_->documents.find(instanceId);
     if (it == d_->documents.end() || !it->dock) return false;
     return d_->inner->addDockWidgetFloating(it->dock) != nullptr;
 }
 
 bool WorkbenchShell::dockDocument(const QString &instanceId) {
+    if (isDocumentFocused()) toggleDocumentFocus();
     auto it = d_->documents.find(instanceId);
     if (it == d_->documents.end() || !it->dock) return false;
     auto *target = centralDocumentArea(d_->inner);
@@ -628,6 +1052,7 @@ bool WorkbenchShell::dockDocument(const QString &instanceId) {
 
 bool WorkbenchShell::splitDocument(const QString &instanceId,
                                    Qt::Orientation orientation) {
+    if (isDocumentFocused()) toggleDocumentFocus();
     auto it = d_->documents.find(instanceId);
     if (it == d_->documents.end() || !it->dock) return false;
     auto *dock = it->dock.data();
@@ -644,6 +1069,28 @@ bool WorkbenchShell::splitDocument(const QString &instanceId,
         }
         if (!target) return false;
     }
+    QString targetId;
+    for (auto *candidate : target->dockWidgets()) {
+        if (candidate && candidate != dock) {
+            targetId = candidate->objectName();
+            break;
+        }
+    }
+    if (targetId.isEmpty()) return false;
+    return splitDocumentRelative(instanceId, targetId, orientation);
+}
+
+bool WorkbenchShell::splitDocumentRelative(const QString &instanceId,
+                                           const QString &targetId,
+                                           Qt::Orientation orientation) {
+    if (isDocumentFocused()) toggleDocumentFocus();
+    auto it = d_->documents.find(instanceId);
+    auto targetIt = d_->documents.find(targetId);
+    if (it == d_->documents.end() || targetIt == d_->documents.end() ||
+        !it->dock || !targetIt->dock || instanceId == targetId) return false;
+    auto *dock = it->dock.data();
+    auto *target = targetIt->dock->dockAreaWidget();
+    if (!target || dock->isFloating() || targetIt->dock->isFloating()) return false;
     const auto prior = captureSiblingSizes(target);
     const auto area = orientation == Qt::Horizontal
         ? ads::RightDockWidgetArea : ads::BottomDockWidgetArea;
@@ -678,6 +1125,7 @@ bool WorkbenchShell::saveLayout(QString *error) const {
         documents.append(entry);
     }
     root.insert(QStringLiteral("documents"), documents);
+    root.insert(QStringLiteral("activeDocument"), activeDocumentId());
     QJsonArray pinned;
     for (const auto &id : d_->pinnedOrder)
         if (d_->documents.contains(id)) pinned.append(id);
@@ -685,7 +1133,8 @@ bool WorkbenchShell::saveLayout(QString *error) const {
     root.insert(QStringLiteral("outer"),
                 QString::fromLatin1(d_->outer->saveState().toBase64()));
     root.insert(QStringLiteral("inner"),
-                QString::fromLatin1(d_->inner->saveState().toBase64()));
+                QString::fromLatin1((isDocumentFocused() ? d_->focusDockState
+                    : d_->inner->saveState()).toBase64()));
     QSaveFile file(layoutFilePath());
     if (!file.open(QIODevice::WriteOnly) ||
         file.write(QJsonDocument(root).toJson()) < 0 || !file.commit()) {
@@ -696,6 +1145,7 @@ bool WorkbenchShell::saveLayout(QString *error) const {
 }
 
 bool WorkbenchShell::restoreLayout(QString *error) {
+    if (isDocumentFocused()) toggleDocumentFocus();
     QFile file(layoutFilePath());
     if (!file.open(QIODevice::ReadOnly)) {
         if (error) *error = file.errorString();
@@ -778,6 +1228,9 @@ bool WorkbenchShell::restoreLayout(QString *error) {
             decorateDocumentTab(it->dock);
     }
     schedulePinnedReorder();
+    const QString activeId = root.value(QStringLiteral("activeDocument")).toString();
+    if (!activeId.isEmpty() && d_->documents.contains(activeId))
+        activateDocument(activeId);
     return true;
 }
 

@@ -37,6 +37,21 @@ data and device state out of the shell layout JSON; the shell saves only what
 your document `save` callback returns.
 
 For a tool panel call `addPanel(id, title, widget, DockLocation::Right)`.
+Use `PanelPlacement{DockLocation::Right, "group-id", width, height}` to place
+related panels in one tab group and choose their initial extent. For Ribbon
+commands, `CommandPlacement{page, group, CommandSize::Large, {}}` displays a
+large command; `CommandSize::MenuOnly` plus a menu title places the same
+`QAction` in a named menu. `addTitleAction(action)` adds an already registered
+action to the quick-access strip without creating a second command.
+
+Use `observeDocuments(lifetime, callback)` for open, close and activation
+events. The QObject lifetime disconnects the observer automatically. The
+shell handles split/focus/pin/float state and writes `layout.json`; document
+callbacks should save only domain state such as image source and viewport.
+The `create` callback can return null for invalid state, in which case
+`openDocument` fails. For missing external files, show a readable error and
+decide whether the application should keep an error placeholder.
+
 For a settings tab call `addSettingsPage(id, title, factory)`. A module may
 register multiple commands, panels, types and settings pages. Registration is
 one-time per module ID. Check Boolean return values for duplicate IDs or

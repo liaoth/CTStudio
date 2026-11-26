@@ -59,6 +59,7 @@ ImageWorkspaceManager::ImageWorkspaceManager(ads::CDockManager *dockManager,
     defaultLayoutPath_ =
         QDir(defaultLayoutDirectory()).filePath(QStringLiteral("workspace.json"));
     if (dockManager_) {
+        workbench::installEvenSplitTracking(dockManager_, this);
         focusConnection_ = QObject::connect(
             dockManager_, &ads::CDockManager::focusedDockWidgetChanged, this,
             [this](ads::CDockWidget *, ads::CDockWidget *now) {
