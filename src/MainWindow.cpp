@@ -757,22 +757,43 @@ void MainWindow::buildRibbon() {
         commandSearch_->openSearch();
         layoutTitleControls();
     });
-    const auto registerPage = [this](const QString &page,
-                                      std::initializer_list<QAction *> actions) {
-        for (auto *action : actions) commandSearch_->addCommand(action, page);
+    const auto registerPage = [this](
+        const QString &page,
+        std::initializer_list<std::pair<const char *, QAction *>> actions) {
+        for (const auto &[id, action] : actions) {
+            commandRegistry_.registerAction(QString::fromLatin1(id), action,
+                                            page, QStringLiteral("命令"));
+            commandSearch_->addCommand(action, page);
+        }
     };
-    registerPage(QStringLiteral("文件"), {newImageAction_, openAction_, closeImageAction_,
-                 closeOthersAction_, closeAllAction_, openDemoAction_, quitAction_});
-    for (auto *action : sampleActions_) commandSearch_->addCommand(action, QStringLiteral("文件"));
-    registerPage(QStringLiteral("图像"), {fitImageAction_, actualSizeAction_, focusImageAction_});
-    registerPage(QStringLiteral("工作区"), {splitHorizontalAction_, splitVerticalAction_,
-                 floatImageAction_, redockImageAction_, mergeImageAction_, saveLayoutAction_,
-                 restoreLayoutAction_, resetLayoutAction_, showAllPanelsAction_,
-                 hideAllPanelsAction_, autoHideRightAction_, autoHideBottomAction_});
-    registerPage(QStringLiteral("设备"), {sourceToggle_, detectorToggle_, motionToggle_,
-                 logToggle_, alarmToggle_, taskToggle_, refreshAction_,
-                 clearLogAction, openLogDirAction});
-    registerPage(QStringLiteral("设置"), {settingsAction_});
+    registerPage(QStringLiteral("文件"), {{"ct.file.new", newImageAction_},
+        {"ct.file.open", openAction_}, {"ct.file.close", closeImageAction_},
+        {"ct.file.closeOthers", closeOthersAction_},
+        {"ct.file.closeAll", closeAllAction_},
+        {"ct.file.samples", openDemoAction_}, {"ct.file.quit", quitAction_}});
+    for (int i = 0; i < 4; ++i) {
+        commandRegistry_.registerAction(QStringLiteral("ct.file.sample.%1").arg(i),
+                                        sampleActions_[i], QStringLiteral("文件"),
+                                        QStringLiteral("示例图像"));
+        commandSearch_->addCommand(sampleActions_[i], QStringLiteral("文件"));
+    }
+    registerPage(QStringLiteral("图像"), {{"ct.image.fit", fitImageAction_},
+        {"ct.image.actual", actualSizeAction_}, {"ct.image.focus", focusImageAction_}});
+    registerPage(QStringLiteral("工作区"), {{"ct.workspace.splitHorizontal", splitHorizontalAction_},
+        {"ct.workspace.splitVertical", splitVerticalAction_},
+        {"ct.workspace.float", floatImageAction_}, {"ct.workspace.redock", redockImageAction_},
+        {"ct.workspace.merge", mergeImageAction_}, {"ct.workspace.save", saveLayoutAction_},
+        {"ct.workspace.restore", restoreLayoutAction_}, {"ct.workspace.reset", resetLayoutAction_},
+        {"ct.workspace.showPanels", showAllPanelsAction_},
+        {"ct.workspace.hidePanels", hideAllPanelsAction_},
+        {"ct.workspace.autoHideRight", autoHideRightAction_},
+        {"ct.workspace.autoHideBottom", autoHideBottomAction_}});
+    registerPage(QStringLiteral("设备"), {{"ct.device.source", sourceToggle_},
+        {"ct.device.detector", detectorToggle_}, {"ct.device.motion", motionToggle_},
+        {"ct.device.log", logToggle_}, {"ct.device.alarms", alarmToggle_},
+        {"ct.device.tasks", taskToggle_}, {"ct.device.refresh", refreshAction_},
+        {"ct.device.clearLog", clearLogAction}, {"ct.device.openLog", openLogDirAction}});
+    registerPage(QStringLiteral("设置"), {{"ct.settings.open", settingsAction_}});
     auto *searchShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")), this);
     connect(searchShortcut, &QShortcut::activated, this, [this]() {
         commandSearch_->openSearch();
@@ -1452,6 +1473,8 @@ void MainWindow::populateImageTabContextMenu(QMenu *menu, const QString &id) {
     connect(copyPathAction, &QAction::triggered, this, [this, id]() {
         if (workspace_->copyImagePath(id)) {
             setStatusMessage(QStringLiteral("已复制图像完整路径"));
+        } else {
+            setStatusMessage(QStringLiteral("复制路径失败：系统剪贴板不可用"), true);
         }
     });
 

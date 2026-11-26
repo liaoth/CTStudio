@@ -7,7 +7,7 @@
 // touching the outer tool-panel splitters. When the inner manager has no dock
 // areas the well is visually empty; a small "+" button is shown in that state.
 
-#include <QWidget>
+#include <workbench/DocumentHost.h>
 
 class QResizeEvent;
 class QToolButton;
@@ -21,23 +21,12 @@ namespace ct {
 
 class StudioDockManager;
 
-class ImageDocumentHost final : public QWidget {
+class ImageDocumentHost final : public workbench::DocumentHost {
     Q_OBJECT
 public:
     explicit ImageDocumentHost(QWidget *parent = nullptr);
 
-    StudioDockManager *imageDockManager() const { return imageDockManager_; }
-    QToolButton *addButton() const { return addButton_; }
-
-    // Shows the "+" button only while the image manager has no dock area.
-    void updateEmptyState();
-
-protected:
-    void resizeEvent(QResizeEvent *event) override;
-
-private:
-    StudioDockManager *imageDockManager_ = nullptr;
-    QToolButton *addButton_ = nullptr;
+    StudioDockManager *imageDockManager() const;
 };
 
 // Restores the invariant that the outer document-host area contains exactly

@@ -1203,6 +1203,11 @@ TEST_F(WorkspaceTest, RedockedUnpinnedTabStaysAfterPinnedTabs) {
 }
 
 TEST_F(WorkspaceTest, CopyImagePathUsesClipboard) {
+    auto *clipboard = QGuiApplication::clipboard();
+    clipboard->setText(QStringLiteral("ctstudio-clipboard-preflight"));
+    QCoreApplication::processEvents();
+    if (clipboard->text() != QStringLiteral("ctstudio-clipboard-preflight"))
+        GTEST_SKIP() << "System clipboard is unavailable in this desktop session";
     const QString id = open(0, QStringLiteral("图像 A"));
     auto *win = manager_->window(id);
     ASSERT_TRUE(win);

@@ -6,6 +6,7 @@
 // ImageWorkspaceManager; the ribbon never manipulates docks directly.
 
 #include <SARibbonMainWindow.h>
+#include <workbench/CommandRegistry.h>
 
 #include <QList>
 #include <QPoint>
@@ -181,6 +182,7 @@ private:
     QAction *logToggle_ = nullptr;
     QAction *alarmToggle_ = nullptr;
     QAction *taskToggle_ = nullptr;
+    workbench::CommandRegistry commandRegistry_;
 };
 
 } // namespace ct

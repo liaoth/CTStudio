@@ -1,0 +1,110 @@
+#include <workbench/Services.h>
+
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QPainter>
+#include <QPalette>
+#include <QScreen>
+#include <QSvgRenderer>
+#include <QSystemTrayIcon>
+#include <QStyleHints>
+#include <QStyle>
+
+namespace workbench {
+
+Appearance::Appearance(QObject *parent) : QObject(parent) {}
+
+void Appearance::setThemeMode(ThemeMode mode) {
+    if (mode_ == mode) return;
+    mode_ = mode;
+    emit changed();
+}
+
+void Appearance::setAccent(QColor color) {
+    if (!color.isValid() || accent_ == color) return;
+    accent_ = color;
+    emit changed();
+}
+
+bool Appearance::isDark() const {
+    if (mode_ == ThemeMode::Dark) return true;
+    if (mode_ == ThemeMode::Light) return false;
+    return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+}
+
+void Appearance::apply(QApplication &application) {
+    const bool dark = isDark();
+    QPalette palette = application.palette();
+    palette.setColor(QPalette::Window, dark ? QColor("#202027") : QColor("#f6f6f9"));
+    palette.setColor(QPalette::Base, dark ? QColor("#17171c") : QColor("#ffffff"));
+    palette.setColor(QPalette::Text, dark ? Qt::white : QColor("#202027"));
+    palette.setColor(QPalette::WindowText, dark ? Qt::white : QColor("#202027"));
+    palette.setColor(QPalette::PlaceholderText,
+                     dark ? QColor("#a5a2b2") : QColor("#746f7e"));
+    palette.setColor(QPalette::Button, dark ? QColor("#2b2b34") : QColor("#eeeeF3"));
+    palette.setColor(QPalette::ButtonText, dark ? Qt::white : QColor("#202027"));
+    palette.setColor(QPalette::Highlight, accent_);
+    palette.setColor(QPalette::HighlightedText, Qt::white);
+    application.setPalette(palette);
+}
+
+IconProvider::IconProvider(QString rootDirectory)
+    : root_(std::move(rootDirectory)) {}
+
+void IconProvider::setRootDirectory(QString directory) {
+    root_ = std::move(directory);
+}
+
+QIcon IconProvider::icon(const QString &relativeName, QSize size, QColor color) const {
+    if (root_.isEmpty() || relativeName.isEmpty() || !size.isValid() ||
+        relativeName.contains(QStringLiteral("..")) ||
+        QDir::isAbsolutePath(relativeName)) return {};
+    QFile file(QDir(root_).filePath(relativeName));
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QByteArray svg = file.readAll();
+    if (color.isValid())
+        svg.replace("currentColor", color.name(QColor::HexRgb).toUtf8());
+    QSvgRenderer renderer(svg);
+    if (!renderer.isValid()) return {};
+    const qreal ratio = QGuiApplication::primaryScreen()
+        ? QGuiApplication::primaryScreen()->devicePixelRatio() : 1.0;
+    QPixmap pixmap(QSize(qRound(size.width() * ratio),
+                         qRound(size.height() * ratio)));
+    pixmap.fill(Qt::transparent);
+    pixmap.setDevicePixelRatio(ratio);
+    QPainter painter(&pixmap);
+    renderer.render(&painter);
+    return QIcon(pixmap);
+}
+
+NotificationService::NotificationService(QString applicationName, QObject *parent)
+    : QObject(parent), applicationName_(std::move(applicationName)) {
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) return;
+    tray_ = new QSystemTrayIcon(this);
+    tray_->setToolTip(applicationName_);
+    if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
+        tray_->setIcon(app->style()->standardIcon(QStyle::SP_ComputerIcon));
+    tray_->show();
+}
+
+NotificationService::~NotificationService() {
+    if (tray_) tray_->hide();
+}
+
+void NotificationService::setIcon(const QIcon &icon) {
+    if (tray_ && !icon.isNull()) tray_->setIcon(icon);
+}
+
+bool NotificationService::isAvailable() const {
+    return tray_ && QSystemTrayIcon::supportsMessages();
+}
+
+bool NotificationService::warn(const QString &title, const QString &message) {
+    if (!enabled_ || !isAvailable()) return false;
+    tray_->showMessage(title, message, QSystemTrayIcon::Warning, 7000);
+    return true;
+}
+
+} // namespace workbench

@@ -2,6 +2,8 @@
 
 一个独立的 Qt 6 / C++20 桌面工程，用 **SARibbon** 提供顶部功能区、**Qt Advanced
 Docking System (Qt ADS)** 提供中央多图像停靠工作区，并用 **spdlog** 作为日志系统。
+通用外壳已拆为可安装的 [WorkbenchKit](docs/WORKBENCHKIT.md)；
+独立应用模板位于 [`templates/workbench-app/`](templates/workbench-app/)。
 
 中央区域是一个 VS 风格的**文档井**：外层 ADS manager 只承载右侧/底部工具面板和
 中央文档井；文档井内再嵌入一个**只包含图像窗口的内层 ADS manager**。图像窗口因此
@@ -188,7 +190,7 @@ $env:PATH = 'C:\Qt\6.11.0\msvc2022_64\bin;' + $env:PATH
 
 ## 验收与测试
 
-- `ImageWorkspaceTest`：34 个 GTest 用例（含设置持久化、外观预览、日志保留、导出默认值与通知开关），
+- `ImageWorkspaceTest`：46 个 GTest 用例（含设置持久化、外观预览、日志保留、导出默认值与通知开关），
   覆盖多窗口创建/关闭、活动窗口、分屏、浮动、布局保存恢复、缺失图像、反复操作、
   浮动窗口持久化、空文档井无强制标签、图像-图像合并/分屏、工具区/图像区 manager
   隔离、浮动图像窗口叠在工具面板上时仍能接受图像停靠、区域标题栏拖动释放到工具区
@@ -197,12 +199,13 @@ $env:PATH = 'C:\Qt\6.11.0\msvc2022_64\bin;' + $env:PATH
   标题栏隐藏）、恢复时把误 tab 进文档井的工具移出的 sanitize、v1 兼容、工具区释放
   取消拖拽、Pin/多 Pin/布局持久化、保存图像、滚动条、复制路径、16 位图像视图状态和
   spdlog sink。
-- Debug 与 Release 均构建成功；`ctest` 均为 1/1 通过。
+- `WorkbenchKitTest`：7 个独立用例，覆盖应用设置隔离、稳定命令 ID、模块注册、文档生命周期、固定标签、布局及设置预览回滚。
+- Debug 与 Release 的构建和测试结果见[当前验收记录](docs/WORKBENCHKIT_ACCEPTANCE.md)。
 - `--ui-snapshot` 输出 39 张 PNG 与
   `report.txt`（含主题令牌、窗口数、活动窗口、外层/内层 ADS 布局树、Snap Layouts
   命中、pin/菜单、结构隔离、Compass 证据、滚动条、两窗关闭尺寸、恢复后的工具尺寸、
   浮动/自动隐藏状态）。
-- 详细验收记录见 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)。
+- 历史 UI 验收记录见 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)。
 
 ## 已知边界
 

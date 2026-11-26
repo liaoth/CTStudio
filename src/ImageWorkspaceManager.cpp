@@ -1,8 +1,10 @@
 #include "ImageWorkspaceManager.h"
 
+#include "AppSettings.h"
 #include "Logging.h"
 #include "StudioDockComponents.h"
 #include "TestImages.h"
+#include <workbench/DockLayout.h>
 
 #include <DockAreaWidget.h>
 #include <DockAreaTitleBar.h>
@@ -27,7 +29,6 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QSignalBlocker>
-#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
@@ -46,22 +47,7 @@ QString newWindowId() {
 }
 
 QString defaultLayoutDirectory() {
-    QString base =
-        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (base.isEmpty()) {
-        base = QDir::homePath() + QStringLiteral("/.ctstudio");
-    }
-    return base;
-}
-
-QHash<QWidget *, int> siblingSizes(ads::CDockAreaWidget *area) {
-    QHash<QWidget *, int> result;
-    auto *splitter = area ? area->parentSplitter() : nullptr;
-    if (!splitter) return result;
-    const auto sizes = splitter->sizes();
-    for (int i = 0; i < splitter->count() && i < sizes.size(); ++i)
-        result.insert(splitter->widget(i), sizes.at(i));
-    return result;
+    return QFileInfo(AppSettings::instance().filePath()).absolutePath();
 }
 
 } // namespace
@@ -111,7 +97,7 @@ ImageWorkspaceManager::ImageWorkspaceManager(ads::CDockManager *dockManager,
                 if (area && area != created &&
                     area->dockContainer() == dockManager_ && area->isVisible()) {
                     const QRect rect(area->mapToGlobal(QPoint()), area->size());
-                    existing.append({area, rect, siblingSizes(area)});
+                    existing.append({area, rect, workbench::captureSiblingSizes(area)});
                     if (rect.contains(QCursor::pos())) cursorTarget = area;
                     if (active && active->dockAreaWidget() == area)
                         activeTarget = area;
@@ -729,33 +715,7 @@ void ImageWorkspaceManager::equalizeSplitPair(ads::CDockAreaWidget *target,
     if (!target || !created || target == created ||
         target->dockContainer() != dockManager_ ||
         created->dockContainer() != dockManager_) return;
-    auto *splitter = created->parentSplitter();
-    if (!splitter || splitter != target->parentSplitter()) return;
-    const int targetIndex = splitter->indexOf(target);
-    const int createdIndex = splitter->indexOf(created);
-    QList<int> sizes = splitter->sizes();
-    if (targetIndex < 0 || createdIndex < 0 ||
-        targetIndex >= sizes.size() || createdIndex >= sizes.size()) return;
-    int total = sizes[targetIndex] + sizes[createdIndex];
-    int preserved = 0;
-    bool hasOtherSiblings = false;
-    for (int i = 0; i < sizes.size(); ++i) {
-        if (i != targetIndex && i != createdIndex &&
-            priorSizes.contains(splitter->widget(i))) {
-            sizes[i] = priorSizes.value(splitter->widget(i));
-            preserved += sizes[i];
-            hasOtherSiblings = true;
-        }
-    }
-    if (hasOtherSiblings) {
-        int available = 0;
-        for (int size : splitter->sizes()) available += size;
-        total = available - preserved;
-    }
-    if (total <= 0) return;
-    sizes[targetIndex] = total / 2;
-    sizes[createdIndex] = total - sizes[targetIndex];
-    splitter->setSizes(sizes);
+    workbench::equalizeSplitPair(target, created, priorSizes);
 }
 
 void ImageWorkspaceManager::clearPinnedState() {
@@ -796,7 +756,12 @@ bool ImageWorkspaceManager::copyImagePath(const QString &id) const {
     if (!win || win->sourcePath().isEmpty()) {
         return false;
     }
-    QGuiApplication::clipboard()->setText(win->sourcePath());
+    auto *clipboard = QGuiApplication::clipboard();
+    clipboard->setText(win->sourcePath());
+    if (clipboard->text() != win->sourcePath()) {
+        ct::logging::warn("image", "系统剪贴板不可用，未能复制图像路径");
+        return false;
+    }
     ct::logging::info("image", "已复制图像路径 path={}",
                       win->sourcePath().toStdString());
     return true;
@@ -896,7 +861,7 @@ bool ImageWorkspaceManager::splitImage(const QString &id,
 
     const auto area = orientation == Qt::Horizontal ? ads::RightDockWidgetArea
                                                     : ads::BottomDockWidgetArea;
-    const auto priorSizes = siblingSizes(targetArea);
+    const auto priorSizes = workbench::captureSiblingSizes(targetArea);
     splittingByCommand_ = true;
     auto *createdArea = dockManager_->addDockWidget(area, dock, targetArea);
     splittingByCommand_ = false;

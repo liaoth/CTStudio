@@ -1,11 +1,34 @@
 #include "AppSettings.h"
 
+#include <workbench/SettingsStore.h>
+
 #include <QDir>
-#include <QSettings>
 #include <QStringList>
 #include <QStandardPaths>
 
 namespace ct {
+
+class ScopedSettingsAdapter final {
+public:
+    ScopedSettingsAdapter()
+        : store_({QStringLiteral("ctstudio"), QStringLiteral("CTStudio"),
+                  QStringLiteral("CTStudio"), QStringLiteral("1.0"),
+                  QStringLiteral("image")}) {}
+    QVariant value(const QString &path, const QVariant &fallback = {}) const {
+        const int slash = path.indexOf(QLatin1Char('/'));
+        return store_.value(path.left(slash), path.mid(slash + 1), fallback);
+    }
+    void setValue(const QString &path, const QVariant &value) {
+        const int slash = path.indexOf(QLatin1Char('/'));
+        store_.setValue(path.left(slash), path.mid(slash + 1), value);
+    }
+    void clear() { store_.clear(); }
+    void sync() { store_.sync(); }
+    QString filePath() const { return store_.filePath(); }
+private:
+    workbench::SettingsStore store_;
+};
+
 namespace {
 
 constexpr auto kRestoreLayout = "general/restoreLayoutOnStartup";
@@ -34,18 +57,8 @@ AppSettings &AppSettings::instance() {
 }
 
 AppSettings::AppSettings() {
-    QString directory =
-        QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
-    if (directory.isEmpty()) {
-        directory =
-            QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    }
-    if (directory.isEmpty()) {
-        directory = QDir::homePath();
-    }
-    QDir().mkpath(directory);
-    filePath_ = QDir(directory).filePath(QStringLiteral("settings.ini"));
-    settings_ = std::make_unique<QSettings>(filePath_, QSettings::IniFormat);
+    settings_ = std::make_unique<ScopedSettingsAdapter>();
+    filePath_ = settings_->filePath();
 }
 
 AppSettings::~AppSettings() = default;

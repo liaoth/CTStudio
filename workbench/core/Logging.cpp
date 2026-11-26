@@ -1,4 +1,4 @@
-#include "Logging.h"
+#include <workbench/Logging.h>
 
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/sinks/rotating_file_sink.h>
@@ -13,7 +13,7 @@
 #include <mutex>
 #include <vector>
 
-namespace ct::logging {
+namespace workbench::logging {
 namespace {
 
 std::mutex g_mutex;
@@ -269,4 +269,4 @@ const char *levelName(Level level) {
     return "INFO";
 }
 
-} // namespace ct::logging
+} // namespace workbench::logging

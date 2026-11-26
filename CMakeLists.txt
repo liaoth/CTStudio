@@ -11,6 +11,7 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg)
 qt_standard_project_setup()
 
 include(FetchContent)
+include(CMakePackageConfigHelpers)
 
 # ---------------------------------------------------------------------------
 # QWindowKit 1.5.1 (Apache-2.0), pinned to the merged #258 fix.
@@ -104,19 +105,61 @@ function(ct_enable_utf8 target)
     endif()
 endfunction()
 
+# The reusable workbench has no CTStudio headers in its public interface.
+add_library(WorkbenchCore SHARED
+    workbench/core/Logging.cpp
+    workbench/core/SettingsStore.cpp
+    include/workbench/ApplicationInfo.h
+    include/workbench/Logging.h
+    include/workbench/SettingsStore.h)
+add_library(WorkbenchKit::Core ALIAS WorkbenchCore)
+target_include_directories(WorkbenchCore PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_link_libraries(WorkbenchCore PUBLIC Qt6::Core PRIVATE spdlog::spdlog)
+target_compile_definitions(WorkbenchCore PRIVATE WORKBENCH_CORE_BUILD)
+ct_enable_utf8(WorkbenchCore)
+
+add_library(WorkbenchWidgets SHARED
+    workbench/widgets/CommandRegistry.cpp
+    workbench/widgets/CommandSearch.cpp
+    workbench/widgets/DockLayout.cpp
+    workbench/widgets/DockFocusFrame.cpp
+    workbench/widgets/DocumentHost.cpp
+    workbench/widgets/Services.cpp
+    workbench/widgets/WorkbenchShell.cpp
+    include/workbench/CommandRegistry.h
+    include/workbench/CommandSearch.h
+    include/workbench/DocumentHost.h
+    include/workbench/DockLayout.h
+    include/workbench/DockFocusFrame.h
+    include/workbench/Services.h
+    include/workbench/WorkbenchContext.h
+    include/workbench/WorkbenchShell.h)
+add_library(WorkbenchKit::Widgets ALIAS WorkbenchWidgets)
+target_include_directories(WorkbenchWidgets PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_link_libraries(WorkbenchWidgets
+    PUBLIC WorkbenchCore Qt6::Widgets
+    PRIVATE ${CT_ADS_TARGET} SARibbonBar Qt6::Svg)
+target_compile_definitions(WorkbenchWidgets PRIVATE WORKBENCH_WIDGETS_BUILD)
+ct_enable_utf8(WorkbenchWidgets)
+set_target_properties(WorkbenchCore WorkbenchWidgets PROPERTIES
+    DEBUG_POSTFIX "" EXPORT_NAME Core)
+set_target_properties(WorkbenchWidgets PROPERTIES EXPORT_NAME Widgets)
+
 # ---------------------------------------------------------------------------
 # Application targets
 # ---------------------------------------------------------------------------
 
-add_library(ct_logging STATIC src/Logging.cpp)
-target_include_directories(ct_logging PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(ct_logging PRIVATE spdlog::spdlog)
-ct_enable_utf8(ct_logging)
+add_library(ct_logging INTERFACE)
+target_include_directories(ct_logging INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_logging INTERFACE WorkbenchCore)
 
 add_library(ct_image_workspace STATIC
     src/AppSettings.cpp
     src/AppSettings.h
-    src/CommandSearch.cpp
     src/CommandSearch.h
     src/DockFocusFrame.cpp
     src/DockFocusFrame.h
@@ -144,7 +187,7 @@ add_library(ct_image_workspace STATIC
     src/TestImages.h)
 target_include_directories(ct_image_workspace PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_workspace
-    PUBLIC Qt6::Widgets ${CT_ADS_TARGET}
+    PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets
     PRIVATE ct_logging Qt6::Gui Qt6::Svg)
 if(WIN32)
     target_link_libraries(ct_image_workspace PRIVATE dwmapi)
@@ -162,7 +205,7 @@ qt_add_executable(CTStudio WIN32
     src/StatusPanels.cpp
     src/StatusPanels.h)
 target_link_libraries(CTStudio PRIVATE
-    ct_image_workspace ct_logging SARibbonBar
+    ct_image_workspace ct_logging SARibbonBar WorkbenchWidgets
     Qt6::Widgets Qt6::Gui Qt6::Svg)
 ct_enable_utf8(CTStudio)
 qt_add_resources(CTStudio "ct_icons"
@@ -175,7 +218,7 @@ qt_add_resources(CTStudio "ct_icons"
         resources/icons/chevron-right.svg
         resources/icons/chevron-up.svg)
 target_sources(CTStudio PRIVATE resources/CTStudio.manifest)
-set_target_properties(ct_logging ct_image_workspace CTStudio PROPERTIES
+set_target_properties(ct_image_workspace CTStudio PROPERTIES
     DEBUG_POSTFIX "")
 
 # Ship the complete, pinned Fluent SVG catalogue as local files. The stamp
@@ -233,12 +276,45 @@ if(BUILD_TESTING)
     set_target_properties(ImageWorkspaceTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME ImageWorkspace COMMAND ImageWorkspaceTest)
     set_tests_properties(ImageWorkspace PROPERTIES TIMEOUT 240)
+
+    add_executable(WorkbenchKitTest tests/WorkbenchKitTest.cpp)
+    target_link_libraries(WorkbenchKitTest PRIVATE
+        WorkbenchWidgets ${CT_ADS_TARGET} GTest::gtest Qt6::Widgets)
+    ct_enable_utf8(WorkbenchKitTest)
+    add_test(NAME WorkbenchKit COMMAND WorkbenchKitTest)
+    set_tests_properties(WorkbenchKit PROPERTIES TIMEOUT 90)
 endif()
 
 # ---------------------------------------------------------------------------
 # Install / deployment
 # ---------------------------------------------------------------------------
 include(GNUInstallDirs)
+install(TARGETS WorkbenchCore WorkbenchWidgets EXPORT WorkbenchKitTargets
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Workbench
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Workbench
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Workbench)
+install(DIRECTORY include/workbench DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    COMPONENT Workbench)
+install(EXPORT WorkbenchKitTargets NAMESPACE WorkbenchKit::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/WorkbenchKit COMPONENT Workbench)
+configure_package_config_file(
+    cmake/WorkbenchKitConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/WorkbenchKitConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/WorkbenchKit)
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/WorkbenchKitConfigVersion.cmake
+    VERSION 1.0.0 COMPATIBILITY SameMajorVersion)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/WorkbenchKitConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/WorkbenchKitConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/WorkbenchKit COMPONENT Workbench)
+install(DIRECTORY templates/workbench-app/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/WorkbenchKit/template
+    COMPONENT Workbench)
+if(TARGET qtadvanceddocking-qt6)
+    install(FILES $<TARGET_FILE:qtadvanceddocking-qt6>
+        DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Workbench)
+endif()
 install(TARGETS CTStudio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY resources/icons/fluent/
     DESTINATION ${CMAKE_INSTALL_BINDIR}/resources/icons/fluent)

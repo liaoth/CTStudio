@@ -15,8 +15,9 @@ int main(int argc, char **argv) {
     QApplication::setOrganizationName(QStringLiteral("CTStudioTest"));
     QApplication::setApplicationName(QStringLiteral("CTStudioTest"));
 
-    const QString logDirectory =
-        QDir::tempPath() + QStringLiteral("/ctstudio-tests/logs");
+    const QString logDirectory = QDir::tempPath() +
+        QStringLiteral("/ctstudio-tests/%1/logs")
+            .arg(QCoreApplication::applicationPid());
     QDir().mkpath(logDirectory);
     ct::logging::initialize(std::filesystem::path(logDirectory.toStdWString()),
                             "ctstudio-test", false);

@@ -1,5 +1,8 @@
 # CTStudio 多图像停靠工作区 — 验收记录
 
+> 本文保存早期 UI 验收过程和当时的测试数量。WorkbenchKit 拆分后的
+> 最新构建与测试结果见 [WORKBENCHKIT_ACCEPTANCE.md](WORKBENCHKIT_ACCEPTANCE.md)。
+
 记录日期：2026-11-22  
 工程：`G:\Codex\CTStudio`（独立工程，不依赖其他目录的源码或构建产物）
 

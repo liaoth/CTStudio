@@ -1,4 +1,4 @@
-#include "CommandSearch.h"
+#include <workbench/CommandSearch.h>
 
 #include <QAction>
 #include <QAbstractItemView>
@@ -6,7 +6,7 @@
 #include <QKeySequence>
 #include <QStandardItemModel>
 
-namespace ct {
+namespace workbench {
 
 CommandSearch::CommandSearch(QWidget *parent) : QLineEdit(parent) {
     setObjectName(QStringLiteral("CommandSearch"));
@@ -32,7 +32,9 @@ void CommandSearch::setQuery(const QString &query) {
 
 bool CommandSearch::executeResult(int row) {
     if (row < 0 || row >= model_->rowCount()) return false;
-    auto *action = model_->item(row)->data(Qt::UserRole).value<QAction *>();
+    const int entryIndex = model_->item(row)->data(Qt::UserRole).toInt();
+    auto *action = entryIndex >= 0 && entryIndex < entries_.size()
+                       ? entries_.at(entryIndex).action.data() : nullptr;
     if (!action || !action->isEnabled()) return false;
     clear();
     action->trigger();
@@ -73,7 +75,8 @@ void CommandSearch::refreshResults(const QString &query) {
     model_->clear();
     const QString needle = query.trimmed();
     if (needle.isEmpty()) return;
-    for (const auto &entry : entries_) {
+    for (int index = 0; index < entries_.size(); ++index) {
+        const auto &entry = entries_.at(index);
         if (!entry.action || !entry.action->isVisible()) continue;
         const QString label = entry.action->text().remove(QLatin1Char('&'));
         const QString shortcut = entry.action->shortcut().toString(QKeySequence::NativeText);
@@ -84,7 +87,7 @@ void CommandSearch::refreshResults(const QString &query) {
         QString display = label + QStringLiteral("  ·  ") + entry.page;
         if (!shortcut.isEmpty()) display += QStringLiteral("    ") + shortcut;
         auto *item = new QStandardItem(entry.action->icon(), display);
-        item->setData(QVariant::fromValue(entry.action.data()), Qt::UserRole);
+        item->setData(index, Qt::UserRole);
         item->setEnabled(entry.action->isEnabled());
         model_->appendRow(item);
         if (model_->rowCount() == 12) break;
@@ -93,4 +96,4 @@ void CommandSearch::refreshResults(const QString &query) {
     else completer_->popup()->hide();
 }
 
-} // namespace ct
+} // namespace workbench

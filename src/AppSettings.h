@@ -8,9 +8,9 @@
 
 #include <memory>
 
-class QSettings;
-
 namespace ct {
+
+class ScopedSettingsAdapter;
 
 class AppSettings final {
 public:
@@ -71,7 +71,7 @@ private:
     bool boolValue(const char *key, bool defaultValue) const;
     void setBoolValue(const char *key, bool value);
 
-    std::unique_ptr<QSettings> settings_;
+    std::unique_ptr<ScopedSettingsAdapter> settings_;
     QString filePath_;
 };
 
