@@ -52,7 +52,9 @@ public:
     bool isEnabled() const { return enabled_; }
     bool isAvailable() const;
     bool warn(const QString &title, const QString &message);
+    bool testNotification(const QString &title, const QString &message);
 private:
+    bool deliver(const QString &title, const QString &message);
     QString applicationName_;
     QSystemTrayIcon *tray_ = nullptr;
     bool enabled_ = true;

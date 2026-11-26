@@ -5,6 +5,7 @@
 #include "ImageWindow.h"
 #include "LogPanel.h"
 #include "Logging.h"
+#include "NotificationManager.h"
 #include "SettingsDialog.h"
 #include "StatusPanels.h"
 #include "TestImages.h"
@@ -44,7 +45,7 @@ QAction *action(QWidget *owner, const QString &text, const QString &icon,
 void report(workbench::WorkbenchShell &shell, const QString &message,
             bool error = false) {
     shell.showStatusMessage(message, error, error ? 10000 : 5000);
-    if (error) shell.notifications().warn(QStringLiteral("CTStudio"), message);
+    if (error) NotificationManager::instance().notify(QStringLiteral("CTStudio"), message);
 }
 } // namespace
 
@@ -86,14 +87,9 @@ bool ImageModule::openFile(const QString &path) {
                              {QStringLiteral("title"), title}};
     if (!shell_.openDocument(QStringLiteral("ct.image"), id, title,
                              {{QStringLiteral("id"), id},
-                              {QStringLiteral("source"), source}})) {
+                              {QStringLiteral("source"), source},
+                              {QStringLiteral("requireImage"), true}})) {
         report(shell_, QStringLiteral("无法打开图像：%1").arg(path), true);
-        return false;
-    }
-    auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
-    if (!image || !image->hasImage()) {
-        report(shell_, QStringLiteral("图像读取失败：%1").arg(path), true);
-        shell_.closeDocument(id);
         return false;
     }
     AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
@@ -109,11 +105,9 @@ bool ImageModule::openSample(int index) {
                              {QStringLiteral("title"), title}};
     if (!shell_.openDocument(QStringLiteral("ct.image"), id, title,
                              {{QStringLiteral("id"), id},
-                              {QStringLiteral("source"), source}})) return false;
-    auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
-    if (!image || !image->hasImage()) {
+                              {QStringLiteral("source"), source},
+                              {QStringLiteral("requireImage"), true}})) {
         report(shell_, QStringLiteral("示例图像读取失败：%1").arg(title), true);
-        shell_.closeDocument(id);
         return false;
     }
     return true;
@@ -150,7 +144,14 @@ bool ImageModule::registerAction(workbench::WorkbenchContext &context,
     return ok;
 }
 
+void ImageModule::closeOtherImages(const QString &keepId) {
+    if (!shell_.documentWidget(keepId)) return;
+    for (const auto &id : shell_.documentIds())
+        if (id != keepId && !shell_.isDocumentPinned(id)) shell_.closeDocument(id);
+}
+
 void ImageModule::registerWith(workbench::WorkbenchContext &context) {
+    NotificationManager::instance().bind(shell_.notifications());
     context.setStatusField(QStringLiteral("active"), QStringLiteral("活动图像：无"));
     context.setStatusField(QStringLiteral("count"), QStringLiteral("窗口：0"));
     context.observeDocuments(shell_.window(), [this, &context](
@@ -173,8 +174,13 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             const auto source = state.value(QStringLiteral("source")).toObject();
             if (!source.isEmpty()) {
                 QString error;
-                if (!image->restoreSource(source, &error))
+                if (!image->restoreSource(source, &error)) {
+                    if (state.value(QStringLiteral("requireImage")).toBool()) {
+                        delete image;
+                        return nullptr;
+                    }
                     report(shell_, QStringLiteral("恢复图像失败：%1").arg(error), true);
+                }
                 image->restoreViewState(state.value(QStringLiteral("view")).toObject());
             }
             image->onTitleChanged = [this, image, id]() {
@@ -217,8 +223,8 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             }
             menu->addSeparator();
             auto *others = menu->addAction(QStringLiteral("关闭其他图像窗口"));
-            QObject::connect(others, &QAction::triggered, menu, [this]() {
-                shell_.commands().execute(QStringLiteral("ct.image.close.others"));
+            QObject::connect(others, &QAction::triggered, menu, [this, keepId = image->id()]() {
+                closeOtherImages(keepId);
             });
             auto *all = menu->addAction(QStringLiteral("关闭全部图像窗口"));
             QObject::connect(all, &QAction::triggered, menu, [this]() {
@@ -269,10 +275,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         QStringLiteral("dismiss"), {},
         {QStringLiteral("文件"), QStringLiteral("图像窗口"), CommandSize::MenuOnly,
          QStringLiteral("关闭图像")}, [this]() {
-            const auto current = shell_.activeDocumentId();
-            for (const auto &id : shell_.documentIds())
-                if (id != current && !shell_.isDocumentPinned(id))
-                    shell_.closeDocument(id);
+            closeOtherImages(shell_.activeDocumentId());
         });
     registerAction(context, QStringLiteral("ct.image.fit"), QStringLiteral("适应窗口"),
         QStringLiteral("resize_image"), {},
@@ -309,16 +312,18 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         {QStringLiteral("工作区"), QStringLiteral("布局"), CommandSize::Large, {}},
         [this]() {
             QString error;
-            report(shell_, shell_.saveLayout(&error) ? QStringLiteral("布局已保存")
-                : QStringLiteral("布局保存失败：%1").arg(error), !error.isEmpty());
+            const bool ok = shell_.saveLayout(&error);
+            report(shell_, ok ? QStringLiteral("布局已保存")
+                : QStringLiteral("布局保存失败：%1").arg(error), !ok);
         }, true);
     registerAction(context, QStringLiteral("ct.workspace.restore"), QStringLiteral("恢复布局"),
         QStringLiteral("arrow_undo"), QKeySequence(QStringLiteral("Ctrl+Shift+R")),
         {QStringLiteral("工作区"), QStringLiteral("布局"), CommandSize::Small, {}},
         [this]() {
             QString error;
-            report(shell_, shell_.restoreLayout(&error) ? QStringLiteral("布局已恢复")
-                : QStringLiteral("布局恢复失败：%1").arg(error), !error.isEmpty());
+            const bool ok = shell_.restoreLayout(&error);
+            report(shell_, ok ? QStringLiteral("布局已恢复")
+                : QStringLiteral("布局恢复失败：%1").arg(error), !ok);
         });
     registerAction(context, QStringLiteral("ct.workspace.reset"), QStringLiteral("恢复默认布局"),
         QStringLiteral("arrow_undo"), {},
@@ -407,6 +412,7 @@ void SettingsModule::registerWith(workbench::WorkbenchContext &context) {
     QObject::connect(settings, &QAction::triggered, shell_.window(), [this]() {
         SettingsDialog dialog(shell_.window());
         dialog.exec();
+        NotificationManager::instance().syncPreferences();
         const auto mode = AppSettings::instance().themeMode();
         shell_.appearance().setThemeMode(static_cast<workbench::ThemeMode>(mode));
         theme::setMode(static_cast<int>(mode));

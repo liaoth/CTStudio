@@ -94,6 +94,8 @@ signals:
 private:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void layoutTitleSearch();
+    void attachDocument(const QString &typeId, const QString &instanceId,
+                        const QString &title, QWidget *content);
     void decorateDocumentTab(ads::CDockWidget *dock);
     void syncPinnedOrderFromTabs(ads::CDockAreaWidget *area);
     void reorderPinnedTabs(ads::CDockAreaWidget *area);

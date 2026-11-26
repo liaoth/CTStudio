@@ -3,8 +3,6 @@
 #include "AppSettings.h"
 #include "IconManager.h"
 
-#include <QApplication>
-#include <QSystemTrayIcon>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -17,29 +15,28 @@ NotificationManager &NotificationManager::instance() {
     return manager;
 }
 
-void NotificationManager::initialize() {
-    if (tray_ || !QSystemTrayIcon::isSystemTrayAvailable()) return;
-    tray_ = new QSystemTrayIcon(IconManager::instance().icon(QStringLiteral("image"), 20), this);
-    tray_->setToolTip(QStringLiteral("CTStudio"));
-    tray_->show();
+void NotificationManager::bind(workbench::NotificationService &service) {
+    service_ = &service;
+    service.setIcon(IconManager::instance().icon(QStringLiteral("image"), 20));
+    syncPreferences();
 }
 
-void NotificationManager::shutdown() {
-    if (!tray_) return;
-    tray_->hide();
-    delete tray_;
-    tray_ = nullptr;
+void NotificationManager::syncPreferences() {
+    if (service_) service_->setEnabled(AppSettings::instance().notificationsEnabled());
 }
+
+void NotificationManager::shutdown() { service_.clear(); }
 
 bool NotificationManager::isAvailable() const {
-    return tray_ && QSystemTrayIcon::supportsMessages();
+    return service_ && service_->isAvailable();
 }
 
 bool NotificationManager::notify(const QString &title, const QString &message, bool test) {
-    if (!test && !AppSettings::instance().notificationsEnabled()) return false;
-    initialize();
-    if (!isAvailable()) return false;
-    tray_->showMessage(title, message, QSystemTrayIcon::Warning, 7000);
+    if (!service_) return false;
+    syncPreferences();
+    const bool sent = test ? service_->testNotification(title, message)
+                           : service_->warn(title, message);
+    if (!sent) return false;
 #ifdef Q_OS_WIN
     if (AppSettings::instance().notificationSound()) MessageBeep(MB_ICONEXCLAMATION);
 #endif

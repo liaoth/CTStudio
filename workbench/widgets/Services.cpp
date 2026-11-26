@@ -102,7 +102,15 @@ bool NotificationService::isAvailable() const {
 }
 
 bool NotificationService::warn(const QString &title, const QString &message) {
-    if (!enabled_ || !isAvailable()) return false;
+    return enabled_ && deliver(title, message);
+}
+
+bool NotificationService::testNotification(const QString &title, const QString &message) {
+    return deliver(title, message);
+}
+
+bool NotificationService::deliver(const QString &title, const QString &message) {
+    if (!isAvailable()) return false;
     tray_->showMessage(title, message, QSystemTrayIcon::Warning, 7000);
     return true;
 }

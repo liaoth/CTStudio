@@ -55,6 +55,7 @@
 #include <QStyle>
 #include <QToolBar>
 #include <QVBoxLayout>
+#include <QXmlStreamReader>
 
 namespace workbench {
 
@@ -1066,6 +1067,15 @@ bool WorkbenchShell::openDocument(const QString &typeId,
         showStatus(QStringLiteral("文档创建失败：%1").arg(typeId));
         return false;
     }
+    if (isDocumentFocused()) toggleDocumentFocus();
+    attachDocument(typeId, instanceId, title, content);
+    activateDocument(instanceId);
+    emit documentOpened(instanceId);
+    return true;
+}
+
+void WorkbenchShell::attachDocument(const QString &typeId, const QString &instanceId,
+                                    const QString &title, QWidget *content) {
     auto *dock = new ads::CDockWidget(title);
     dock->setObjectName(instanceId);
     dock->setFeatures(dock->features() | ads::CDockWidget::DockWidgetDeleteOnClose);
@@ -1099,9 +1109,6 @@ bool WorkbenchShell::openDocument(const QString &typeId,
         if (it != d_->documents.end() && it->generation == generation)
             d_->documents.erase(it);
     });
-    activateDocument(instanceId);
-    emit documentOpened(instanceId);
-    return true;
 }
 
 QWidget *WorkbenchShell::documentWidget(const QString &instanceId) const {
@@ -1336,7 +1343,6 @@ bool WorkbenchShell::saveLayout(QString *error) const {
 }
 
 bool WorkbenchShell::restoreLayout(QString *error) {
-    if (isDocumentFocused()) toggleDocumentFocus();
     QFile file(layoutFilePath());
     if (!file.open(QIODevice::ReadOnly)) {
         if (error) *error = file.errorString();
@@ -1361,7 +1367,8 @@ bool WorkbenchShell::restoreLayout(QString *error) {
         }
         const auto entry = value.toObject();
         const QString id = entry.value(QStringLiteral("id")).toString();
-        if (id.isEmpty() || ids.contains(id) ||
+        if (!entry.value(QStringLiteral("state")).isObject() ||
+            id.isEmpty() || ids.contains(id) ||
             !d_->types.contains(entry.value(QStringLiteral("type")).toString())) {
             if (error) *error = QStringLiteral("Invalid document identity or type");
             return false;
@@ -1374,39 +1381,98 @@ bool WorkbenchShell::restoreLayout(QString *error) {
             return false;
         }
     }
-    QVector<QPointer<ads::CDockWidget>> oldDocks;
-    for (const auto &document : d_->documents)
-        if (document.dock) oldDocks.append(document.dock);
-    d_->documents.clear();
-    d_->pinnedIds.clear();
-    d_->pinnedOrder.clear();
-    for (const auto &dock : oldDocks) {
-        if (!dock) continue;
-        d_->inner->removeDockWidget(dock);
-        delete dock;
+    // ADS accepts both its compressed output and the original XML. Check the
+    // complete stream before asking either live manager to change its layout.
+    const auto decodeState = [&](const QString &key, bool innerLayer) -> QByteArray {
+        const auto encoded = root.value(key).toString().toLatin1();
+        const auto raw = QByteArray::fromBase64(encoded, QByteArray::AbortOnBase64DecodingErrors);
+        if (raw.isEmpty()) return {};
+        const auto xml = raw.startsWith("<?xml") ? raw : qUncompress(raw);
+        QXmlStreamReader reader(xml);
+        if (!reader.readNextStartElement() || reader.name() != u"QtAdvancedDockingSystem")
+            return {};
+        const int expected = reader.attributes().value(u"Containers").toInt();
+        if (!innerLayer && reader.attributes().value(u"CentralWidget") != d_->hostDock->objectName())
+            return {};
+        QSet<QString> widgets;
+        int containers = 0;
+        while (!reader.atEnd()) {
+            if (reader.readNext() != QXmlStreamReader::StartElement) continue;
+            if (reader.name() == u"Container") ++containers;
+            if (reader.name() == u"Widget") {
+                const auto id = reader.attributes().value(u"Name").toString();
+                if (widgets.contains(id)) return {};
+                widgets.insert(id);
+            }
+        }
+        if (reader.hasError() || containers < 1 || containers != expected ||
+            (innerLayer && widgets != ids)) return {};
+        return xml;
+    };
+    const auto outer = decodeState(QStringLiteral("outer"), false);
+    const auto inner = decodeState(QStringLiteral("inner"), true);
+    if (outer.isEmpty() || inner.isEmpty()) {
+        if (error) *error = QStringLiteral("停靠布局数据无效");
+        return false;
     }
+
+    QWidget staging;
+    QList<QWidget *> prepared;
     for (const auto &value : entries) {
         const auto entry = value.toObject();
-        if (!openDocument(entry.value(QStringLiteral("type")).toString(),
-                          entry.value(QStringLiteral("id")).toString(),
-                          entry.value(QStringLiteral("title")).toString(),
-                          entry.value(QStringLiteral("state")).toObject())) {
-            if (error) *error = QStringLiteral("Cannot restore document");
+        auto *widget = d_->types.value(entry.value("type").toString()).create(
+            entry.value("state").toObject(), &staging);
+        if (!widget) {
+            if (error) *error = QStringLiteral("无法恢复文档 %1").arg(entry.value("id").toString());
             return false;
         }
+        widget->setParent(&staging);
+        prepared.append(widget);
     }
-    const auto outer = QByteArray::fromBase64(
-        root.value(QStringLiteral("outer")).toString().toLatin1());
-    const auto inner = QByteArray::fromBase64(
-        root.value(QStringLiteral("inner")).toString().toLatin1());
-    if (!outer.isEmpty() && !d_->outer->restoreState(outer)) {
-        if (error) *error = QStringLiteral("Cannot restore dock layout");
-        return false;
+
+    // Keep the actual old docks alive until both managers accept the new state.
+    // Observers should see only the committed document set.
+    QSignalBlocker events(this);
+    const bool wasFocused = isDocumentFocused();
+    const auto oldActive = activeDocumentId();
+    if (wasFocused) toggleDocumentFocus();
+    const auto oldInner = d_->inner->saveState();
+    const auto oldOuter = d_->outer->saveState();
+    const auto oldDocs = std::exchange(d_->documents, {});
+    const auto oldPinOrder = std::exchange(d_->pinnedOrder, {});
+    const auto oldPins = std::exchange(d_->pinnedIds, {});
+    for (const auto &doc : oldDocs) {
+        if (!doc.dock) continue;
+        d_->inner->removeDockWidget(doc.dock);
+        doc.dock->setParent(&staging);
+    }
+    d_->activeDocument.clear();
+    for (qsizetype i = 0; i < entries.size(); ++i) {
+        const auto entry = entries.at(i).toObject();
+        attachDocument(entry.value("type").toString(), entry.value("id").toString(),
+                       entry.value("title").toString(), prepared.at(i));
+    }
+    const bool restored = d_->outer->restoreState(outer) && d_->inner->restoreState(inner);
+    if (!restored) {
+        const auto failedDocs = std::exchange(d_->documents, {});
+        for (const auto &doc : failedDocs) {
+            d_->inner->removeDockWidget(doc.dock);
+            delete doc.dock;
+        }
+        d_->documents = oldDocs;
+        d_->pinnedOrder = oldPinOrder;
+        d_->pinnedIds = oldPins;
+        for (const auto &doc : oldDocs)
+            if (doc.dock) d_->inner->addDockWidget(ads::CenterDockWidgetArea, doc.dock);
+        d_->outer->restoreState(oldOuter);
+        d_->inner->restoreState(oldInner);
     }
     sanitizeDocumentHostArea(d_->outer, d_->hostDock);
     if (d_->focus) d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());
-    if (!inner.isEmpty() && !d_->inner->restoreState(inner)) {
-        if (error) *error = QStringLiteral("Cannot restore dock layout");
+    if (!restored) {
+        activateDocument(oldActive);
+        if (wasFocused) toggleDocumentFocus();
+        if (error) *error = QStringLiteral("无法应用停靠布局");
         return false;
     }
     for (const auto &value : savedPins) {
@@ -1422,6 +1488,10 @@ bool WorkbenchShell::restoreLayout(QString *error) {
     const QString activeId = root.value(QStringLiteral("activeDocument")).toString();
     if (!activeId.isEmpty() && d_->documents.contains(activeId))
         activateDocument(activeId);
+    events.unblock();
+    for (const auto &id : oldDocs.keys()) emit documentClosed(id);
+    for (const auto &id : documentIds()) emit documentOpened(id);
+    emit activeDocumentChanged(activeDocumentId());
     return true;
 }
 

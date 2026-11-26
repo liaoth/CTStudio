@@ -227,7 +227,6 @@ int main(int argc, char *argv[]) {
         QString error;
         if (!shell.restoreLayout(&error)) {
             QMessageBox::warning(shell.window(), QStringLiteral("布局恢复失败"), error);
-            shell.resetToDefaultLayout();
         }
     }
     application.processEvents();

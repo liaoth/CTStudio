@@ -25,6 +25,7 @@ public:
     void openDemoImages();
 private:
     QString nextId();
+    void closeOtherImages(const QString &keepId);
     bool registerAction(workbench::WorkbenchContext &context,
                         const QString &id, const QString &text,
                         const QString &icon, const QKeySequence &shortcut,

@@ -1,4 +1,13 @@
 #include "CtModules.h"
+#include "AppSettings.h"
+#include <DockWidget.h>
+#include <DockWidgetTab.h>
+#include <QMenu>
+#include <QTimer>
+#include <QTemporaryDir>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QScopeGuard>
 #include "ImageWindow.h"
 
 #include <workbench/CommandRegistry.h>
@@ -156,6 +165,160 @@ TEST(CtMigration, CtModulesExposePanelsAndThemeChanges) {
     shell.appearance().setThemeMode(workbench::ThemeMode::Dark);
     EXPECT_TRUE(shell.appearance().isDark());
     EXPECT_NE(shell.commands().action(QStringLiteral("ct.settings.open")), nullptr);
+}
+
+TEST(CtMigration, FailedRestoreKeepsLiveDocumentsAndFocus) {
+    workbench::WorkbenchShell shell(info("restore-rollback"));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->show();
+    images.openDemoImages();
+    QApplication::processEvents();
+    const auto ids = shell.documentIds();
+    ASSERT_EQ(ids.size(), 4);
+    const QString active = ids.at(1);
+    ASSERT_TRUE(shell.activateDocument(active));
+    auto *original = images.activeImage();
+    ASSERT_NE(original, nullptr);
+    auto view = original->canvas()->viewState();
+    view.zoom = 1.75;
+    original->canvas()->setViewState(view);
+    ASSERT_TRUE(shell.setDocumentPinned(ids.first(), true));
+    const auto size = shell.documentPaneSize(active);
+    ASSERT_TRUE(shell.toggleDocumentFocus());
+    ASSERT_TRUE(shell.saveLayout());
+    QFile file(shell.layoutFilePath());
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    const auto valid = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    int creations = 0;
+    ASSERT_TRUE(shell.addDocumentType({"fails.second",
+        [&](const QJsonObject &, QWidget *parent) -> QWidget * {
+            return ++creations == 2 ? nullptr : new QLabel(parent);
+        }, [](QWidget *) { return QJsonObject(); }}));
+    for (const QString key : {"outer", "inner", "factory", "ads"}) {
+        auto layout = valid;
+        if (key == "factory") {
+            auto entries = layout["documents"].toArray();
+            for (int i = 0; i < entries.size(); ++i) {
+                auto entry = entries.at(i).toObject();
+                entry["type"] = "fails.second";
+                entries[i] = entry;
+            }
+            layout["documents"] = entries;
+        } else if (key == "ads") {
+            // Well-formed XML reaches ADS but its incompatible version is rejected.
+            auto xml = QByteArray::fromBase64(valid["inner"].toString().toLatin1());
+            if (!xml.startsWith("<?xml")) xml = qUncompress(xml);
+            ASSERT_TRUE(xml.contains("UserVersion=\"0\""));
+            xml.replace("UserVersion=\"0\"", "UserVersion=\"9\"");
+            layout["inner"] = QString::fromLatin1(xml.toBase64());
+        } else {
+            layout[key] = "%%%";
+        }
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(QJsonDocument(layout).toJson());
+        file.close();
+        QString error;
+        ASSERT_FALSE(shell.restoreLayout(&error)) << key.toStdString();
+        EXPECT_FALSE(error.isEmpty());
+        QApplication::processEvents();
+        EXPECT_EQ(shell.documentIds(), ids);
+        EXPECT_EQ(shell.activeDocumentId(), active);
+        ASSERT_EQ(images.activeImage(), original);
+        EXPECT_DOUBLE_EQ(original->canvas()->viewState().zoom, 1.75);
+        EXPECT_TRUE(shell.isDocumentPinned(ids.first()));
+        ASSERT_TRUE(shell.isDocumentFocused());
+    }
+    shell.toggleDocumentFocus();
+    QApplication::processEvents();
+    EXPECT_EQ(shell.documentPaneSize(active), size);
+}
+
+TEST(CtMigration, OpenWhileFocusedAndMissingSourceOnRestore) {
+    workbench::WorkbenchShell shell(info("focused-open"));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->show();
+    images.openDemoImages();
+    QApplication::processEvents();
+    QTemporaryDir dir;
+    const auto path = dir.filePath("image.png");
+    QImage bitmap(24, 16, QImage::Format_Grayscale8);
+    bitmap.fill(Qt::white);
+    ASSERT_TRUE(bitmap.save(path));
+    for (int which = 0; which < 3; ++which) {
+        ASSERT_TRUE(shell.toggleDocumentFocus());
+        EXPECT_FALSE(images.openFile(dir.path()));
+        EXPECT_TRUE(shell.isDocumentFocused());
+        if (which == 0) ASSERT_FALSE(images.newImage().isEmpty());
+        if (which == 1) ASSERT_TRUE(images.openSample(0));
+        if (which == 2) ASSERT_TRUE(images.openFile(path));
+        EXPECT_FALSE(shell.isDocumentFocused());
+        EXPECT_EQ(shell.documentAreaCount(), 4);
+        ASSERT_NE(images.activeImage(), nullptr);
+    }
+    const auto id = shell.activeDocumentId();
+    ASSERT_TRUE(shell.saveLayout());
+    ASSERT_TRUE(QFile::remove(path));
+    ASSERT_TRUE(shell.restoreLayout());
+    ASSERT_EQ(shell.activeDocumentId(), id);
+    ASSERT_NE(images.activeImage(), nullptr);
+    EXPECT_TRUE(images.activeImage()->hasError());
+    EXPECT_EQ(images.activeImage()->sourcePath(), path);
+}
+
+TEST(CtMigration, CloseOthersUsesMenuTargetAndPreservesPins) {
+    workbench::WorkbenchShell shell(info("close-others"));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->show();
+    const auto a = images.newImage();
+    const auto b = images.newImage();
+    const auto pinned = images.newImage();
+    ASSERT_TRUE(shell.setDocumentPinned(pinned, true));
+    ASSERT_TRUE(shell.activateDocument(a));
+    ads::CDockWidget *dock = nullptr;
+    for (auto *widget : QApplication::allWidgets()) {
+        auto *candidate = qobject_cast<ads::CDockWidget *>(widget);
+        if (candidate && candidate->widget() == shell.documentWidget(b)) {
+            dock = candidate;
+            break;
+        }
+    }
+    ASSERT_NE(dock, nullptr);
+    QTimer::singleShot(0, shell.window(), [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        ASSERT_NE(menu, nullptr);
+        for (auto *action : menu->actions())
+            if (action->text() == QStringLiteral("关闭其他图像窗口")) action->trigger();
+        menu->close();
+    });
+    emit dock->tabWidget()->customContextMenuRequested(QPoint(4, 4));
+    EXPECT_EQ(shell.documentIds(), (QStringList{b, pinned}));
+    const auto d = images.newImage();
+    ASSERT_TRUE(shell.commands().execute("ct.image.close.others"));
+    EXPECT_EQ(shell.documentIds(), (QStringList{pinned, d}));
+}
+
+TEST(CtMigration, DisabledNotificationsKeepFileAndLayoutErrorsVisible) {
+    auto &settings = ct::AppSettings::instance();
+    const bool previous = settings.notificationsEnabled();
+    auto restore = qScopeGuard([&] { settings.setNotificationsEnabled(previous); });
+    settings.setNotificationsEnabled(false);
+    workbench::WorkbenchShell shell(info("quiet-errors"));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    EXPECT_FALSE(shell.notifications().isEnabled());
+    auto *message = shell.window()->findChild<QLabel *>("WorkbenchStatus_message");
+    ASSERT_NE(message, nullptr);
+    EXPECT_FALSE(images.openFile("Z:/missing-ctstudio-12345.png"));
+    EXPECT_TRUE(message->toolTip().contains("missing-ctstudio-12345.png"));
+    EXPECT_FALSE(message->styleSheet().isEmpty());
+    QFile::remove(shell.layoutFilePath());
+    ASSERT_TRUE(shell.commands().execute("ct.workspace.restore"));
+    EXPECT_TRUE(message->toolTip().contains(QStringLiteral("布局恢复失败")));
+    EXPECT_FALSE(message->styleSheet().isEmpty());
 }
 
 TEST(CtMigration, RestoresChromeAndPersistentStatus) {
