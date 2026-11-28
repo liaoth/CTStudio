@@ -353,3 +353,9 @@ qt_generate_deploy_app_script(
     NO_TRANSLATIONS
     NO_UNSUPPORTED_PLATFORM_ERROR)
 install(SCRIPT ${CT_DEPLOY_SCRIPT})
+
+# Optional standalone detector SDK; CTStudio does not link it.
+option(CTSTUDIO_BUILD_VAREX4343HE "Build the standalone Varex 4343HE device library" OFF)
+if(CTSTUDIO_BUILD_VAREX4343HE)
+    add_subdirectory(devices/varex4343he)
+endif()
