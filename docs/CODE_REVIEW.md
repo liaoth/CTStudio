@@ -44,11 +44,35 @@ package in a separate CMake build tree.
 
 ## Residual risks
 
-Migration update: the product startup now creates `WorkbenchShell` and
-registers CT image, device, log and settings modules. The old `MainWindow`
-source was removed. `ImageWorkspaceManager` and its dock helpers remain only
-in a compatibility test library so the original workspace suite still checks
-historical behavior; product code uses WorkbenchKit's document dock. This
-legacy test suite should be retired after its detailed cases are ported to
-`CtMigrationTest`. The CT settings dialog and theme singleton also remain
-application-specific and are not part of the installed framework API.
+Migration update (2026-11-26): the product startup now creates `WorkbenchShell`
+and registers CT image, device, log and settings modules. The old `MainWindow`
+source was removed.
+
+## Follow-up review & performance closure — 2026-11-29
+
+- **Legacy cleanup**: `ImageWorkspaceManager` / `ct_image_workspace` and its
+  legacy test target have been retired; all active integration contracts now run
+  through `WorkbenchKitTest`, `CtMigrationTest`, `CtAcquisitionTest` (`T01..T25`),
+  and `CtImageProcessingTest` (4/4 CTest suites passing).
+- **Domain expansion**: Added non-singleton `AcquisitionRuntime` + six hardware
+  contract adapters (`ct_acquisition_core` + `devices/*`), OpenCV 4.12 +
+  `wavelib` + `EdgesSubPix` 16-bit denoising/metrology (`ct_image_processing`),
+  extended CT image codecs (`src/io/CtImageCodec.*`), dockable `FileExplorerPanel`,
+  ADS Auto-Hide pins, and the VS 2026 Fluent UI theme system.
+- **UI-thread latency & live-acquisition performance audit (closed)**:
+  1. Removed 20 Hz synchronous `std::filesystem::create_directories` / `space`
+     calls from GUI-thread recipe preflight polling (`AcquisitionService::validateRecipe`
+     caches disk checks for UI polling while keeping strict disk checks on `startRun`).
+  2. Decoupled 20 Hz live preview frame pull from 5 Hz telemetry panel updates
+     during active acquisition, relaxed idle polling to 400–500 ms, and added
+     dirty checks across `StatusPanels`, `ImageWindow`, and `WorkbenchShell::setStatusField`.
+  3. Replaced full `QTableWidgetItem` destruction/reallocation and `ResizeToContents`
+     relayout in `TaskQueuePanel` and `AlarmPanel` with in-place cell diffing.
+  4. Eliminated per-frame `QImage` CoW full-buffer detach in `ImageCanvas::updateLiveMono16Frame`,
+     cached the 65536-entry W/L LUT and `cv::Mat`, and switched `recomputeStats()` to integer math.
+  5. Cached `DockFocusFrame` outline geometry/path (avoiding redundant Win32
+     `SetWindowRgn` / `setMask` calls) and restricted `DocumentDropGuard` drag
+     probing to dock tab/titlebar/floating origins (zero `findChildren` during
+     canvas pan or measurement drags).
+  6. Enabled `DontUseCustomDirectoryIcons` and `DontResolveSymlinks` on
+     `FileExplorerPanel`'s `QFileSystemModel` to prevent Windows Shell stalls.

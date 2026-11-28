@@ -2,11 +2,11 @@
 
 | 文档属性 | 内容 |
 | --- | --- |
-| 版本／日期 | v1.2／2026-11-28 |
-| 产品目标 | 控制两种射线源、两种探测器和运动机构，完成 DR 与 CT 扫描采集 |
-| 运行平台 | Windows x64、C++20、Qt Widgets；沿用 WorkbenchKit |
-| 当前状态依据 | 已完成架构底座、六类硬件契约适配库（模拟＋真机门控）、四组合仲裁与四类 DR／CT 全流程闭环及 `T01..T25` 自动化测试；真机实测仍以第 14 节硬件确认表（`H01..H16`）签字放行为前置条件 |
-| 本次交付 | 完整软件实现（模拟可运行＋真机确认门控）、`T01..T25` 自动化验收与更新后的规范基线 |
+| 版本／日期 | v1.3／2026-11-29 |
+| 产品目标 | 控制两种射线源、两种探测器和运动机构，完成 DR 与 CT 扫描采集，并提供 16-bit 降噪与工业亚像素测量工作台 |
+| 运行平台 | Windows x64、C++20、Qt Widgets、OpenCV 4.12；沿用 WorkbenchKit |
+| 当前状态依据 | 已完成架构底座、六类硬件契约适配库（模拟＋真机门控）、四组合仲裁、四类 DR／CT 全流程闭环、12 种 16-bit 降噪与亚像素计量、扩展 CT 编解码、VS 2026 Fluent UI 规范化、空闲与采集态主线程性能优化及 4 套自动化测试（含 `T01..T25`）；真机实测仍以第 14 节硬件确认表（`H01..H16`）签字放行为前置条件 |
+| 本次交付 | 完整软件实现（模拟可运行＋真机确认门控）、图像处理与计量闭环、UI 性能根治与 4/4 自动化验收 |
 | 适用人员 | 应用、设备驱动、运动／电气、图像数据、测试及现场调试工程师 |
 
 ## 阅读导航
@@ -58,16 +58,17 @@ CTStudio 的目标是工业成像采集软件，承担设备操作、状态读�
 
 | 子系统 | 状态 | 已有能力 | 主要缺口／证据 |
 | --- | --- | --- | --- |
-| WorkbenchKit | 已实现并沿用 | Ribbon、命令、停靠、布局、文档、设置服务 | 作为外壳继续使用；[公开上下文](../include/workbench/WorkbenchContext.h)、[Shell](../include/workbench/WorkbenchShell.h) |
-| CT 图像工作区 | 已实现（含实时流） | 多图、16-bit 实时流零重置刷新、自动窗宽窗位、64-bin 直方图／统计 HUD、过饱和徽标、像素探针、导出 | 已接入采集预览流；[画布](../src/ImageCanvas.h)、[图像窗口](../src/ImageWindow.h) |
-| 通用设置／日志／审计 | 已实现 | 外观、路径、通知、日志、布局、启动界面、告警确认与硬件复位分离、脱敏诊断导出 | [设置](../src/AppSettings.h)、[告警审计](../src/acquisition/AlarmAuditService.h) |
-| 源／探／运动／配方／告警／任务面板 | 已实现 | 4 组合切换、源参／预热／关束、辅件控制、7 轴安全点动（失焦停轴）、DR/CT 配方执行与实时队列 | 均接入非单例 `AcquisitionRuntime`；[模块](../src/CtModules.cpp)、[控制面板](../src/StatusPanels.cpp) |
+| WorkbenchKit | 已实现并沿用 | 七页 Ribbon 承载、命令搜索、双层停靠与全停靠自动隐藏（Auto-Hide）、缓存连体焦点轮廓、拖拽起点守卫、布局与设置服务 | 作为外壳继续使用；[公开上下文](../include/workbench/WorkbenchContext.h)、[Shell](../include/workbench/WorkbenchShell.h) |
+| CT 图像工作区与多格式编解码 | 已实现（含实时流） | 多图、16-bit 实时流零 CoW 拷贝刷新、缓存 W/L LUT、整数 64-bin 直方图／统计 HUD、过饱和徽标、像素探针、左侧系统文件浏览器、DICOM/NIfTI/MetaImage/Float32 TIFF/RAW/`.ctimg` 编解码 | 已接入采集预览流；[画布](../src/ImageCanvas.h)、[图像窗口](../src/ImageWindow.h)、[编解码器](../src/io/CtImageCodec.h) |
+| 16-bit 图像处理与亚像素计量 | 已实现并验收 | OpenCV 4.12 + `wavelib` + `EdgesSubPix` 12 种降噪算法（后台异步＋进度取消＋原图对比）、自动寻边直线/角度/圆-椭圆/矩形/多边形测量、物理像素标定持久化、单窗独立撤销／重做栈 | 独立顶层 Ribbon 页与按需悬浮对话框；[降噪框架](../src/processing/ImageFilterFramework.h)、[计量框架](../src/processing/MetrologyFramework.h)、[处理测试](../tests/CtImageProcessingTest.cpp) |
+| 通用设置／主题／日志／审计 | 已实现 | VS 2026 Fluent UI（Dark/Light/Cool Breeze/高对比度）、极简自绘启动页、默认最大化、路径、通知、日志、布局、告警确认与硬件复位分离、脱敏诊断导出 | [主题](../src/Theme.cpp)、[设置](../src/AppSettings.h)、[告警审计](../src/acquisition/AlarmAuditService.h) |
+| 源／探／运动／配方／告警／任务面板 | 已实现（低延迟优化） | 4 组合切换、源参／预热／关束、辅件控制、7 轴安全点动（失焦停轴）、DR/CT 配方执行与实时队列；20 Hz 预览与 5 Hz 遥测解耦、磁盘预检缓存、全脏检查原位差量刷新 | 均接入非单例 `AcquisitionRuntime`；[模块](../src/CtModules.cpp)、[控制面板](../src/StatusPanels.cpp) |
 | 4343HE 适配库 | 已接入（模拟验证完成） | 封装 `Varex4343HE::Core`，支持代次屏障、无损／预览队列、`exposureTime` 显式不支持返回 | 待现场实机 VCP 联调（`H04/H12`）；[适配器](../src/acquisition/VarexD4343Adapter.h) |
 | 300kV X-COM 源适配 | 已实现（契约模拟＋STA 线程） | 独立 STA COM 线程与消息泵、读写权限、`StartUp` 强制门控、`SmartRefresh +10 kV` 拦截、`XrayReady` 与飞弧锁定 | 待实机 X-COM 类型库 DISPID 签字（`H03`）；[S300 适配](../devices/s300_xcom/S300XComSource.h) |
 | 600kV 源／线阵／7 轴运动／安全联锁 | 已实现（模拟＋真机门槛） | S600 大小焦点功率包络、多排线阵 `LineBlock`、7 轴防碰撞与 `SZ/DZ` 联动、独立安全看门狗线程、真机拒绝静默模拟 | 待现场厂商协议与物理映射确认（`H01/H02/H05..H16`）；`devices/{s600,dline,motion,safety_io}/` |
 | DR／CT 任务、切换与崩溃安全存储 | 已实现并验收 | 四组合七步事务切换、四类 DR/CT 流程、`.part` 分块 `CRC32+SHA-256`、`Interrupted` 崩溃恢复与 `T01..T25` 自动化测试 | 待 M2 真机联调后补充实机验收报告；[采集引擎](../src/acquisition/AcquisitionService.h)、[存储](../src/acquisition/RunStore.h)、[验收测试](../tests/CtAcquisitionTest.cpp) |
 
-当前软件已完成 M1（模拟全链路＋契约门控）并在 Debug 与 Release 下通过全部自动化测试套件（`WorkbenchKit`、`CtMigration`、`CtAcquisition` `T01..T25`）。未签字确认的真机适配器在 `useRealHardware=true` 模式下均显式拒绝连接，不会静默回落至模拟设备，也不据此宣称真机可用。
+当前软件已完成 M1（模拟全链路＋契约门控）及图像处理／计量／视觉／性能优化，并在 Debug 与 Release 下通过全部 4 套自动化测试套件（`WorkbenchKit`、`CtMigration`、`CtAcquisition` `T01..T25`、`CtImageProcessing` 9/9）。未签字确认的真机适配器在 `useRealHardware=true` 模式下均显式拒绝连接，不会静默回落至模拟设备，也不据此宣称真机可用。
 
 <a id="hardware"></a>
 ## 2. 硬件与四组合矩阵
@@ -744,6 +745,8 @@ X-COM 参考资料归档目录：`<VENDOR_DOCS_ROOT>/X-RAY_WorX/03 Software X-CO
 ### 16.4 版本修订与校验记录
 
 - **v1.0（2026-11-28）**：建立完整 16 章工业 DR／CT 采集规范，校验正文链接、目录锚点、表格结构与 Mermaid 语法，完成 `REQ-01..16`、`T01..25`、`H01..16`、`P01..08` 全覆盖追踪。
-- **v1.1（2026-11-28）**：合入技术审查 P1–P3 修订——对齐 [UI_STYLE_GUIDE.md](UI_STYLE_GUIDE.md) 工业电光蓝主题与 `SplashScreen` 现状；清理个人本机绝对路径与临时会话痕迹；补充目录与 CMake 目标分层、`ErrorCategory` 标准枚举、`ISafetyMonitor` 接口、状态机 `Maintenance` 状态、步进 CT `discardFrames` 与短扫／偏置／退绕预留、Run 级 `correctionState` 与 `references/` 目录、Chunk 级 `manifest.json` 原子更新与热路径校验策略，以及实时预览双缓冲节流与直方图／饱和度警示约定。
+- **v1.1（2026-11-28）**：合入技术审查 P1–P3 修订——对齐 [UI_STYLE_GUIDE.md](UI_STYLE_GUIDE.md) 主题与 `SplashScreen` 现状；清理个人本机绝对路径与临时会话痕迹；补充目录与 CMake 目标分层、`ErrorCategory` 标准枚举、`ISafetyMonitor` 接口、状态机 `Maintenance` 状态、步进 CT `discardFrames` 与短扫／偏置／退绕预留、Run 级 `correctionState` 与 `references/` 目录、Chunk 级 `manifest.json` 原子更新与热路径校验策略，以及实时预览双缓冲节流与直方图／饱和度警示约定。
+- **v1.2（2026-11-28）**：完成 M1 软件全链路实现与 `T01..T25` 自动化验收基线。
+- **v1.3（2026-11-29）**：同步当前产品能力现状——补充 `ct_image_processing`（OpenCV 4.12 + `wavelib` + `EdgesSubPix` 12 种 16-bit 降噪与亚像素测量、单窗撤销／重做）、扩展 CT 编解码器与左侧文件浏览器、Visual Studio 2026 Fluent UI 主题与全停靠 Auto-Hide、以及空闲态与采集态主线程性能优化（预览/遥测解耦、磁盘预检缓存、零 CoW 实时帧、LUT/焦点轮廓缓存），测试矩阵同步更新为 4 套套件全通过。
 
 上述文档修订不修改现有应用或设备库运行时行为，不计入第13节的软件或硬件验收通过项。

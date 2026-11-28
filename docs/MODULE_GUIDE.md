@@ -29,31 +29,50 @@ public:
 };
 ```
 
-Use globally unique command IDs and document type IDs. The `moduleId()` is
-also the namespace for entries in `SettingsStore`; call
-`context.settings().setValue(moduleId(), key, value)` for persistent settings.
-Use a stable document instance ID for each open document. Keep arbitrary image
-data and device state out of the shell layout JSON; the shell saves only what
-your document `save` callback returns.
+## Registration & Persistence Rules
 
-For a tool panel call `addPanel(id, title, widget, DockLocation::Right)`.
-Use `PanelPlacement{DockLocation::Right, "group-id", width, height}` to place
-related panels in one tab group and choose their initial extent. For Ribbon
-commands, `CommandPlacement{page, group, CommandSize::Large, {}}` displays a
-large command; `CommandSize::MenuOnly` plus a menu title places the same
-`QAction` in a named menu. `addTitleAction(action)` adds an already registered
-action to the quick-access strip without creating a second command.
+- Use globally unique command IDs and document type IDs. The `moduleId()` is
+  also the namespace for entries in `SettingsStore`; call
+  `context.settings().setValue(moduleId(), key, value)` for persistent settings.
+- Use a stable document instance ID for each open document. Keep arbitrary
+  image data and device state out of the shell layout JSON; the shell saves
+  only what your document `save` callback returns.
+- For tool panels call `addPanel(id, title, widget, DockLocation::Left | Right | Top | Bottom)`
+  or `PanelPlacement{location, "group-id", width, height}` to tab-group related
+  panels and choose their initial extent. Every registered panel automatically
+  receives ADS Auto-Hide pin support (`DockWidgetPinnable`).
+- For Ribbon commands, `CommandPlacement{page, group, CommandSize::Large, {}}`
+  displays a large command; `CommandSize::MenuOnly` plus a menu title places the
+  same `QAction` in a named menu. `addTitleAction(action)` adds an already
+  registered action to the quick-access strip without creating a second command.
+- Use `observeDocuments(lifetime, callback)` for open, close and activation
+  events. The QObject lifetime disconnects the observer automatically.
+- For a settings tab call `addSettingsPage(id, title, factory)`. Registration
+  is one-time per module ID. Check Boolean return values for duplicate IDs or
+  invalid registrations. No runtime DLL loading or ABI-stable plugin interface
+  is provided.
 
-Use `observeDocuments(lifetime, callback)` for open, close and activation
-events. The QObject lifetime disconnects the observer automatically. The
-shell handles split/focus/pin/float state and writes `layout.json`; document
-callbacks should save only domain state such as image source and viewport.
-The `create` callback can return null for invalid state, in which case
-`openDocument` fails. For missing external files, show a readable error and
-decide whether the application should keep an error placeholder.
+## Performance Best Practices for Modules
 
-For a settings tab call `addSettingsPage(id, title, factory)`. A module may
-register multiple commands, panels, types and settings pages. Registration is
-one-time per module ID. Check Boolean return values for duplicate IDs or
-invalid registrations. No runtime DLL loading or ABI-stable plugin interface
-is provided.
+- **Never run synchronous disk I/O or full table rebuilds in high-frequency GUI timers**:
+  adapt timer cadence between active streaming (e.g. 50 ms frame pull with
+  decoupled 5 Hz telemetry) and idle state (400–500 ms), cache slow filesystem
+  checks, and update labels/tables in-place with dirty checks (`if (text != next)`).
+- **Clean up callbacks and timers in the module destructor**: explicitly stop
+  any `QTimer` and clear cross-thread callbacks (e.g. `setStateChangedCallback({})`)
+  before module teardown.
+
+## Extending CTStudio Image Processing & Metrology
+
+Within CTStudio itself (outside `WorkbenchKit`), image filters and metrology
+tools are also registry-driven so new algorithms can be added without modifying
+the core canvas or window shell:
+
+- **Adding a denoising/processing algorithm**: implement `ct::proc::IImageFilterAlgorithm`
+  (in `src/processing/ImageFilterFramework.h`), declare its `FilterParameterSpec`
+  metadata, and register it in `ImageFilterRegistry::instance()` (`src/processing/DenoisingAlgorithms.cpp`).
+  Ribbon commands, floating parameter dialogs, background execution, and
+  per-window Undo/Redo (`ImageHistoryStack`) wire up automatically.
+- **Adding a measurement tool**: implement `ct::proc::IMeasurementTool`
+  (in `src/processing/MetrologyFramework.h`) and register it in
+  `MeasurementToolRegistry::instance()`.

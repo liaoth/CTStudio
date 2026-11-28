@@ -1,61 +1,79 @@
 # CTStudio
 
-CTStudio 是基于 Qt 6 Widgets、SARibbon 和 Qt Advanced Docking System 的多图像桌面工作台。通用窗口外壳由可安装的 [WorkbenchKit](docs/WORKBENCHKIT.md) 提供；CTStudio 在启动时编译注册图像、设备、日志和设置模块。示例图像与设备占位数据用于界面验收，设备后端尚未接入。
+CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 OpenCV 4.12 的工业 DR／CT 图像采集、处理与计量桌面工作台。通用窗口外壳由可安装的 [WorkbenchKit](docs/WORKBENCHKIT.md) 提供；CTStudio 在启动时编译注册图像、设备、日志和设置模块，默认最大化启动，支持全停靠窗口自动隐藏（Auto-Hide）与 Visual Studio 2026 Fluent UI 深色／浅色／Cool Breeze／高对比度主题。
 
 ## 工业 DR／CT 开发规范
 
-[工业 DR／CT 采集软件完整开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)是设备接入、采集业务与验收的统一依据，覆盖双射线源与异厂商面阵／线阵探测器的四种组合、共享运动轴、安全切换、DR／CT 流程、数据追溯和分阶段交付。文档明确区分当前实现、待开发功能与待硬件确认能力；独立设备库及模拟测试不代表主程序已完成真机接入。
+[工业 DR／CT 采集软件完整开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)是设备接入、采集业务与验收的统一依据，覆盖双射线源（S300／S600）与异厂商面阵（Varex 4343HE）／线阵（DLINE）探测器的四种组合、七轴共享运动控制、安全联锁与看门狗、四类 DR／CT 采集流程、崩溃安全分块存储与 `T01..T25` 自动化测试。文档明确区分当前模拟可运行实现与待硬件签字确认能力（`H01..H16`）；未签字真机模式一律显式拒绝连接，不会静默回落至模拟设备。
 
-## 结构
+## 模块与架构分层
 
 | 组件 | 职责 |
 | --- | --- |
-| `WorkbenchKit::Core` | 应用标识、带命名空间的设置与日志接口 |
-| `WorkbenchKit::Widgets` | 五页 Ribbon、命令搜索、双层 ADS、标签固定、分屏、专注模式、焦点与布局 |
-| `ct_image_core` | 图像画布、文件读取、像素探针、保存、Fluent 图标和 CT 外观 |
-| `ct_application_modules` | 图像、设备、日志与设置模块注册 |
-| `ct_image_workspace` | 迁移前停靠管理器，仅用于兼容回归测试，产品不链接 |
+| `WorkbenchKit::Core` | 应用标识、带模块命名空间的持久化设置与 spdlog 日志接口 |
+| `WorkbenchKit::Widgets` | 七页 Ribbon 承载、命令搜索（`Ctrl+K`）、双层 ADS（含自动隐藏）、标签固定、分屏、专注模式、缓存连体焦点轮廓与布局持久化 |
+| `ct_acquisition_core` | 四组合仲裁、设备租约、25 ms 独立安全看门狗、四类 DR／CT 采集执行引擎、`.part` 分块 `CRC32+SHA-256` 崩溃安全存储、告警审计与校准目录 |
+| `ct_adapter_*` + `Varex4343HE::Core` | 六类硬件契约适配库（S300 X-COM STA、S600、4343HE、DLINE、七轴运动与辅助机构、安全联锁） |
+| `ct_image_processing` | OpenCV 4.12 + `wavelib` + `EdgesSubPix` 16-bit 图像降噪框架（12 种算法，注册表可扩展）与亚像素自动寻边工业计量框架 |
+| `ct_image_core` | 16-bit／8-bit 图像画布（缓存 LUT、整数直方图、缓存 `cv::Mat`）、多格式 CT 编解码器、单窗独立撤销／重做栈、像素探针、保存、Fluent 图标与 VS 2026 主题引擎 |
+| `ct_application_modules` | 图像、设备、日志与设置模块注册、左侧系统文件浏览器面板、按需悬浮参数对话框、启动页与无阻塞状态面板 |
 
-外层 ADS 管理器承载右侧设备面板、底部日志/告警/任务面板和中央文档井。内层 ADS 管理器只承载图像文档，因此图像不能停进工具面板。图像、设备、告警和任务类型不进入 WorkbenchKit 的公开接口。
+外层 ADS 管理器承载左侧系统文件浏览器、右侧设备控制面板（射线源／探测器／运动控制／采集配方）、底部日志／告警／任务面板和中央文档井；内层 ADS 管理器仅承载图像文档，彻底隔离文档与工具停靠。
 
-## 构建
+## 核心功能一览
 
-需要 Windows x64、Qt 6.5+、CMake 3.25+、Ninja 和 MSVC。本机预设使用 `C:/Qt/6.11.0/msvc2022_64` 与 VS 18 的 MSVC 14.44。
+- **七页 Ribbon 顶层导航**：`文件`、`图像`、`图像处理`、`测量工具`、`工作区`、`设备`、`设置`，命令搜索（`Ctrl+K`）共享同一套 `QAction`。
+- **16-bit 图像降噪系统（12 种算法，后台线程执行 + 进度与取消 + 原图/结果一键对比）**：
+  - 均值滤波、高斯滤波、中值滤波、双边滤波、导向滤波（`ximgproc`）、非局部均值（`photo`）、各向异性扩散（`ximgproc`）、维纳滤波（频域 DFT）、小波降噪（`wavelib` 2D DWT 软/硬阈值）、BM3D（`xphoto`）、总变分降噪（Chambolle-ROF TV）、多帧递归滤波（支持批量文件堆叠与实时采集流在线降噪）。
+  - 通过 `IImageFilterAlgorithm` + `ImageFilterRegistry` 注册表扩展，参数修改仅在调用时弹出悬浮窗口。
+- **工业亚像素测量系统**：
+  - 直线测量（支持自动识别边界：`EdgesSubPix` Steger 亚像素寻边 + 梯度卡尺模式）、角度测量、圆/椭圆面积测量（合二为一，按住 `Shift` 锁定正圆）、矩形面积测量、多边形面积测量。
+  - 每个图像窗口独立维护撤销／重做栈（`Ctrl+Z` / `Ctrl+Y`），像素物理尺寸（`mm/px`）支持全局与单窗持久化。
+- **扩展 CT 图像格式与系统文件浏览**：
+  - 原生 Windows 多选文件对话框，支持 PNG / JPG / BMP / 8-16-32bit Float TIFF、DICOM（`.dcm`/`.dicom`）、NIfTI-1（`.nii`/`.nii.gz`）、MetaImage（`.mhd`/`.mha`）、原始二进制 `.raw`/`.bin`（交互式导入向导）以及带 CRC32 校验的自定义 `.ctimg` 格式。
+  - 左侧可停靠/自动隐藏的系统文件浏览器（`FileExplorerPanel`），支持浏览本机全部磁盘与目录，单击或双击直接打开图像。
+- **低延迟 UI 与实时采集性能保障**：
+  - 采集运行态与空闲态采用自适应轮询与帧流/遥测解耦（实时预览 20 Hz、遥测面板 5 Hz、空闲 2.5 Hz），预检磁盘空间校验短期缓存，所有状态标签与任务/告警表格采用脏检查原位差量更新；实时帧零 CoW 深拷贝、LUT 缓存、整数直方图与缓存焦点轮廓，确保空闲与采集运行期间均流畅不卡顿。
+
+## 构建与测试
+
+需要 Windows x64、Qt 6.5+、CMake 3.25+、Ninja、MSVC 与 vcpkg（提供 OpenCV 4.12、wavelib、ZLIB）。本机预设使用 `C:/Qt/6.11.0/msvc2022_64` 与 VS 18 的 MSVC 14.44。
 
 ```powershell
-cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && cmake --preset windows-msvc-debug'
-cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && cmake --build --preset windows-msvc-debug --parallel 6'
-cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && ctest --test-dir out/build/windows-msvc-debug --output-on-failure'
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && cmake --preset windows-msvc-release'
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && cmake --build --preset windows-msvc-release --parallel 6'
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && ctest --test-dir out/build/windows-msvc-release --output-on-failure'
 ```
 
-Release 对应使用 `windows-msvc-release` 预设。构建会把 Qt 运行库和固定版本的 Fluent SVG 图标复制到可执行文件旁；安装包也包含这些资源，运行时无需联网。
+Debug 对应使用 `windows-msvc-debug` 预设（日常体验与高帧率实时成像强烈推荐使用 **Release** 版本）。构建会自动部署 Qt、OpenCV、ZLIB 运行库以及固定版本的 Fluent SVG 图标目录，运行时无需联网。
 
 | 依赖 | 固定版本 | 许可 |
 | --- | --- | --- |
-| Qt Advanced Docking System | 5.1.1 | LGPL-2.1，共享库 |
+| Qt Advanced Docking System | 5.1.1 | LGPL-2.1（共享库） |
 | SARibbon | 2.9.7 | MIT |
 | QWindowKit | 1.5.1 | Apache-2.0 |
+| OpenCV（`core/imgproc/photo/ximgproc/xphoto`） | 4.12 | Apache-2.0 |
+| wavelib (`rafat/wavelib`) | vcpkg 固定版本 | BSD-3-Clause |
+| EdgesSubPix | 内置源码（`third_party/edges_subpix`） | MIT |
+| ZLIB | vcpkg 固定版本 | Zlib |
 | spdlog | 1.17.0 | MIT |
 | Fluent UI System Icons SVG | 1.1.347 | MIT |
 | GoogleTest（仅测试） | 固定提交 | BSD-3-Clause |
 
-## 使用
+## 运行与命令行选项
 
 ```powershell
-.\out\build\windows-msvc-debug\CTStudio.exe
-.\out\build\windows-msvc-debug\CTStudio.exe D:\images\a.png D:\images\b.tif
-.\out\build\windows-msvc-debug\CTStudio.exe --no-restore
-.\out\build\windows-msvc-debug\CTStudio.exe --ui-snapshot .\out\ui-snapshot
+.\out\build\windows-msvc-release\CTStudio.exe
+.\out\build\windows-msvc-release\CTStudio.exe D:\ct\slice01.dcm D:\ct\volume.nii.gz
+.\out\build\windows-msvc-release\CTStudio.exe --no-restore
+.\out\build\windows-msvc-release\CTStudio.exe --ui-snapshot .\out\ui-snapshot
 ```
 
-首次启动和 `--no-restore` 显示空文档井。可以用「新建」、空井的「＋」、`Ctrl+N` 创建窗口，用「打开」或 `Ctrl+O` 打开文件。标题栏的 `Ctrl+K` 可搜索并执行同一套 QAction。五页 Ribbon 为「文件、图像、工作区、设备、设置」。
+## 文档索引
 
-每幅图像有独立的画布和视图状态。分屏初始等分，之后可拖动分隔条；固定标签留在组内未固定标签左侧。专注模式临时隐藏其他图像窗格，退出后恢复原比例。标签右键菜单提供保存图像、复制路径、打开文件夹和关闭操作。图像工具栏提供平移、缩放、适应窗口、1:1、窗宽窗位、反相、专注与关闭。右侧设备面板继续明确标示「演示·未接入」。
-
-当前设置值沿用 CTStudio 的应用专属设置路径。WorkbenchKit 将新布局写入同目录的 `layout.json`；原 `workspace.json` 留存但不自动迁移。布局保存图像来源、视图状态、固定与活动标签、分屏及工具面板状态。图像文件丢失或布局损坏时会显示错误，不会删除旧文件。
-
-`--ui-snapshot` 输出五页 Ribbon、四图分屏、专注、浮动、设置对话框及深浅主题截图和 `report.txt`。测试分为框架接口、迁移后的 CT 模块集成，以及迁移前工作区兼容回归。实际通过数量与环境跳过项见 [验收记录](docs/WORKBENCHKIT_ACCEPTANCE.md)。
-
-## WorkbenchKit 模板
-
-安装 `Workbench` 组件后，用 `find_package(WorkbenchKit 1.0 CONFIG REQUIRED)` 独立构建 [`templates/workbench-app/`](templates/workbench-app/)；模板不引用 CTStudio 的图像或设备源码。公开接口与模块写法见 [框架说明](docs/WORKBENCHKIT.md) 和 [模块指南](docs/MODULE_GUIDE.md)。
+- [工业 DR／CT 采集开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)
+- [VS 2026 Fluent UI 样式规范](docs/UI_STYLE_GUIDE.md)
+- [WorkbenchKit 框架说明](docs/WORKBENCHKIT.md) 与 [模块开发指南](docs/MODULE_GUIDE.md)
+- [最新验收与测试记录](docs/WORKBENCHKIT_ACCEPTANCE.md)（早期历史验收见 [ACCEPTANCE.md](docs/ACCEPTANCE.md)）
+- [代码审阅与架构演进记录](docs/CODE_REVIEW.md)
+- [WorkbenchKit 独立模板工程](templates/workbench-app/README.md)
