@@ -8,45 +8,15 @@
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QPainter>
+#include <QPalette>
 #include <QScreen>
 
 #include <algorithm>
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <dwmapi.h>
-#endif
 
 namespace ct {
 namespace {
 constexpr int kSplashWidth = 520;
 constexpr int kSplashHeight = 304;
-
-void applyNativeSplashFrame(QWidget *w, bool dark, const QColor &borderColor) {
-#ifdef _WIN32
-    if (!w) return;
-    HWND hwnd = reinterpret_cast<HWND>(w->winId());
-    if (!hwnd) return;
-    const BOOL isDark = dark ? TRUE : FALSE;
-    if (FAILED(::DwmSetWindowAttribute(hwnd, 20, &isDark, sizeof(isDark)))) {
-        ::DwmSetWindowAttribute(hwnd, 19, &isDark, sizeof(isDark));
-    }
-    const DWORD corner = 2; // DWMWCP_ROUND (clean single native Windows 11 corner)
-    ::DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
-    const COLORREF border = RGB(borderColor.red(), borderColor.green(), borderColor.blue());
-    ::DwmSetWindowAttribute(hwnd, 34, &border, sizeof(border));
-#else
-    Q_UNUSED(w);
-    Q_UNUSED(dark);
-    Q_UNUSED(borderColor);
-#endif
-}
 } // namespace
 
 SplashScreen::SplashScreen(const QString &versionText, QWidget *parent)
@@ -55,15 +25,19 @@ SplashScreen::SplashScreen(const QString &versionText, QWidget *parent)
       stageText_(QStringLiteral("正在初始化工作站…")) {
     setObjectName(QStringLiteral("CTStudioSplashScreen"));
     setAttribute(Qt::WA_ShowWithoutActivating);
-    setAttribute(Qt::WA_OpaquePaintEvent);
+    setAutoFillBackground(true);
     setFixedSize(kSplashWidth, kSplashHeight);
+
+    const QColor surface = theme::isDark() ? theme::tokens().surface
+                                           : QColor(QStringLiteral("#FFFFFF"));
+    QPalette pal = palette();
+    pal.setColor(QPalette::Window, surface);
+    setPalette(pal);
 
     if (const QScreen *screen = QGuiApplication::primaryScreen()) {
         const QRect avail = screen->availableGeometry();
         move(avail.center() - QPoint(width() / 2, height() / 2));
     }
-    const auto &tok = theme::tokens();
-    applyNativeSplashFrame(this, theme::isDark(), tok.border);
 }
 
 void SplashScreen::setProgress(int percent, const QString &stageText) {
@@ -71,13 +45,14 @@ void SplashScreen::setProgress(int percent, const QString &stageText) {
     if (!stageText.isEmpty()) {
         stageText_ = stageText;
     }
+    // Ensure initial native show/expose is processed before synchronous repaint
+    // so the splash interior paints immediately instead of only showing a frame.
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     repaint();
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 }
 
 void SplashScreen::finish(QWidget *mainWindow, bool /*animate*/) {
-    // Always close synchronously without mutating window flags or starting
-    // delayed fade animations over the already-visible main window.
     progress_ = 100;
     hide();
     close();
@@ -93,10 +68,8 @@ void SplashScreen::paintEvent(QPaintEvent *) {
 
     const bool dark = theme::isDark();
     const auto &tok = theme::tokens();
-    const QColor surface = dark ? QColor(QStringLiteral("#1F1F1F"))
-                                : QColor(QStringLiteral("#FFFFFF"));
-    const QColor footerBg = dark ? QColor(QStringLiteral("#181818"))
-                                 : QColor(QStringLiteral("#F3F3F3"));
+    const QColor surface = tok.surface;
+    const QColor footerBg = tok.background;
     const QColor border = tok.border;
     const QColor textPrimary = tok.text;
     const QColor textMuted = tok.secondaryText;
@@ -116,7 +89,7 @@ void SplashScreen::paintEvent(QPaintEvent *) {
     // Left vertical brand accent stripe (4px crisp, flat, zero glow)
     p.fillRect(QRectF(0, 0, 4.0, height()), accent);
 
-    // Minimal geometric CT mark (flat precision squares + ring)
+    // Minimal geometric CT mark (flat precision square + crosshair ring)
     const qreal leftX = 36.0;
     const QRectF markBox(leftX, 38.0, 32.0, 32.0);
     p.setPen(Qt::NoPen);
@@ -176,7 +149,7 @@ void SplashScreen::paintEvent(QPaintEvent *) {
                Qt::AlignRight | Qt::AlignVCenter,
                QStringLiteral("%1%").arg(progress_));
 
-    // Flat 2px bottom progress track & fill
+    // Flat 3px bottom progress track & fill
     const QRectF track(4.0, height() - 3.0, width() - 4.0, 3.0);
     p.setPen(Qt::NoPen);
     p.setBrush(dark ? QColor(QStringLiteral("#2D2D2D"))
@@ -188,7 +161,7 @@ void SplashScreen::paintEvent(QPaintEvent *) {
         p.drawRect(QRectF(track.left(), track.top(), fillW, track.height()));
     }
 
-    // Crisp single 1px outer border (for offscreen grab / non-DWM fallback)
+    // Crisp single 1px outer border
     p.setPen(QPen(border, 1.0));
     p.setBrush(Qt::NoBrush);
     p.drawRect(QRectF(0.5, 0.5, width() - 1.0, height() - 1.0));

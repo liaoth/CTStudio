@@ -1436,7 +1436,10 @@ void apply(QApplication &application) {
 
 void applyNativeDarkFrame(QWidget *window) {
 #ifdef _WIN32
-    if (!window) return;
+    if (!window || window->objectName() == QStringLiteral("CTStudioSplashScreen") ||
+        (window->windowFlags() & Qt::FramelessWindowHint)) {
+        return;
+    }
     HWND hwnd = reinterpret_cast<HWND>(window->winId());
     if (!hwnd) return;
     const auto &p = activePalette();

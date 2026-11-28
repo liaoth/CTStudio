@@ -237,12 +237,18 @@ int main(int argc, char *argv[]) {
     parser.process(application);
 
     const bool takingSnapshot = parser.isSet(snapshotOption);
+
+    // Apply theme BEFORE creating SplashScreen so SplashScreen matches the user's
+    // active VS 2026 theme from frame 0 and is never repolished/paused mid-startup.
+    ads::CDockManager::setConfigFlag(ads::CDockManager::DisableStylesheet, true);
+    ct::theme::apply(application);
+
     std::unique_ptr<ct::SplashScreen> splash;
     if (!takingSnapshot) {
         splash = std::make_unique<ct::SplashScreen>(
             QApplication::applicationVersion());
         splash->show();
-        splash->setProgress(8, QStringLiteral("正在初始化日志与配置系统…"));
+        splash->setProgress(12, QStringLiteral("正在初始化日志与配置系统…"));
     }
     const auto advanceSplash = [&splash](int percent, const QString &stage) {
         if (splash) splash->setProgress(percent, stage);
@@ -260,15 +266,7 @@ int main(int argc, char *argv[]) {
     ct::logging::initialize(logDirectory, "CTStudio", true);
     qInstallMessageHandler(routeQtMessages);
 
-    advanceSplash(20, QStringLiteral("正在加载精密工业主题引擎…"));
-    ads::CDockManager::setConfigFlag(ads::CDockManager::DisableStylesheet, true);
-    ct::theme::apply(application);
-
-    // #6: Construct AcquisitionRuntime BEFORE WorkbenchShell so C++ reverse-order
-    // destruction guarantees shell & docked panels are destroyed BEFORE runtime!
-    // #5: Isolate --ui-snapshot runs into a dedicated clean temp project directory!
-    // #10: Recovery scan runs once inside AcquisitionService constructor (no double scan).
-    advanceSplash(34, QStringLiteral("正在初始化双源双探与安全联锁服务…"));
+    advanceSplash(28, QStringLiteral("正在初始化双源双探与安全联锁服务…"));
     ct::acq::RuntimeOptions runtimeOptions;
     if (takingSnapshot) {
         const auto snapProj =
