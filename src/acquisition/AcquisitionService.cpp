@@ -5,6 +5,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <iomanip>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -68,6 +69,14 @@ struct AcquisitionService::Impl {
 
     std::thread worker;
     std::function<void()> onStateChanged;
+
+    // Cached disk space check for non-blocking UI preflight queries
+    mutable std::mutex diskCacheMutex;
+    std::filesystem::path cachedDiskRoot;
+    SteadyClock::time_point cachedDiskAt{};
+    bool cachedDiskWritable = false;
+    std::uint64_t cachedDiskAvailable = 0;
+    std::string cachedDiskError;
 
     Impl(DeviceManager &dev, CalibrationCatalog &cat, AlarmAuditService &alm,
          std::filesystem::path root)
@@ -1035,7 +1044,8 @@ AcquisitionService::~AcquisitionService() {
     }
 }
 
-PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe) const {
+PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
+                                                   bool forceDiskCheck) const {
     PreFlightReport rep;
     rep.estimatedSamples = calcPlannedSamples(recipe);
 
@@ -1058,24 +1068,25 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe) con
 
     auto *src = impl_->devices.source(pairSource(recipe.pair));
     auto *det = impl_->devices.detector(pairDetector(recipe.pair));
-    if (!src || src->snapshot().connection != ConnectionState::Connected ||
-        src->snapshot().quality != DataQuality::Fresh) {
+    std::optional<SourceSnapshot> srcSnap;
+    std::optional<DetectorSnapshot> detSnap;
+
+    if (src) srcSnap = src->snapshot();
+    if (!srcSnap.has_value() || srcSnap->connection != ConnectionState::Connected ||
+        srcSnap->quality != DataQuality::Fresh) {
         rep.blockingReasons.push_back("活动射线源未连接或状态质量非 Fresh");
-    } else {
-        const auto ss = src->snapshot();
-        if (ss.isLockingXray) {
-            rep.blockingReasons.push_back("活动射线源处于闪络锁定（IsLockingXray）");
-        }
+    } else if (srcSnap->isLockingXray) {
+        rep.blockingReasons.push_back("活动射线源处于闪络锁定（IsLockingXray）");
     }
 
     int pxW = 256;
     int pxH = 256;
-    if (!det || det->snapshot().connection != ConnectionState::Connected ||
-        det->snapshot().quality != DataQuality::Fresh) {
+    if (det) detSnap = det->snapshot();
+    if (!detSnap.has_value() || detSnap->connection != ConnectionState::Connected ||
+        detSnap->quality != DataQuality::Fresh) {
         rep.blockingReasons.push_back("活动探测器未连接或状态质量非 Fresh");
     } else {
-        const auto ds = det->snapshot();
-        for (const auto &m : ds.capabilities.modes) {
+        for (const auto &m : detSnap->capabilities.modes) {
             if (m.modeId == recipe.detectorModeId) {
                 pxW = m.width > 0 ? m.width : m.channels;
                 pxH = m.height > 0 ? m.height : 1;
@@ -1087,9 +1098,7 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe) con
         rep.estimatedSamples * static_cast<std::uint64_t>(pxW) *
         static_cast<std::uint64_t>(pxH) * sizeof(std::uint16_t);
 
-    if (src && det) {
-        const auto ss = src->snapshot();
-        const auto ds = det->snapshot();
+    if (srcSnap.has_value() && detSnap.has_value()) {
         const auto cs = impl_->devices.collimator()
                             ? impl_->devices.collimator()->snapshot()
                             : CollimatorSnapshot{};
@@ -1097,8 +1106,8 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe) con
                             ? impl_->devices.filterChanger()->snapshot()
                             : FilterSnapshot{};
         const auto compat = impl_->catalog.verifyCompatibility(
-            recipe.pair, ss.identity.serialNumber, ds.identity.serialNumber,
-            recipe.detectorModeId, ss.actualFocus, fs.actualSlot,
+            recipe.pair, srcSnap->identity.serialNumber, detSnap->identity.serialNumber,
+            recipe.detectorModeId, srcSnap->actualFocus, fs.actualSlot,
             cs.actualHorizontalMm, cs.actualVerticalMm, recipe.tubeKv);
         if (!compat.ok()) {
             rep.blockingReasons.push_back("几何与校准兼容性阻断：" + compat.message);
@@ -1109,10 +1118,12 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe) con
     if (recipe.kind == ScanKind::LineDR || recipe.kind == ScanKind::AreaStepCT ||
         recipe.kind == ScanKind::AreaContinuousCT || recipe.kind == ScanKind::LineCT) {
         auto *mot = impl_->devices.motion();
-        if (!mot || mot->snapshot().connection != ConnectionState::Connected) {
+        std::optional<MotionSnapshot> motSnap;
+        if (mot) motSnap = mot->snapshot();
+        if (!motSnap.has_value() || motSnap->connection != ConnectionState::Connected) {
             rep.blockingReasons.push_back("运动控制器未连接");
         } else {
-            const auto ms = mot->snapshot();
+            const auto &ms = *motSnap;
             if (recipe.kind == ScanKind::LineDR || recipe.kind == ScanKind::LineCT) {
                 for (const auto ax : {AxisId::SZ, AxisId::DZ}) {
                     const auto *st = ms.axis(ax);
@@ -1134,21 +1145,51 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe) con
         }
     }
 
-    // Disk space check
+    // Disk space check (strict on startRun / explicit validation; cached for UI polling)
     const auto outRoot =
         recipe.projectRoot.empty() ? impl_->defaultRoot : recipe.projectRoot;
     if (outRoot.empty()) {
         rep.blockingReasons.push_back("输出项目目录为空");
     } else {
-        std::error_code ec;
-        std::filesystem::create_directories(outRoot, ec);
-        if (ec) {
-            rep.blockingReasons.push_back("输出目录不可创建/不可写：" + ec.message());
-        } else {
-            const auto sp = std::filesystem::space(outRoot, ec);
-            if (!ec && sp.available < rep.estimatedBytes + 16ULL * 1024ULL * 1024ULL) {
-                rep.blockingReasons.push_back("磁盘可用剩余空间低于预计采集数据量及安全余量");
+        constexpr auto kDiskCacheTtl = std::chrono::seconds(5);
+        const auto now = SteadyClock::now();
+        bool useCache = false;
+        bool diskOk = false;
+        std::uint64_t availBytes = 0;
+        std::string diskErr;
+        if (!forceDiskCheck) {
+            std::lock_guard<std::mutex> lk(impl_->diskCacheMutex);
+            if (impl_->cachedDiskAt != SteadyClock::time_point{} &&
+                impl_->cachedDiskRoot == outRoot &&
+                (now - impl_->cachedDiskAt) < kDiskCacheTtl) {
+                useCache = true;
+                diskOk = impl_->cachedDiskWritable;
+                availBytes = impl_->cachedDiskAvailable;
+                diskErr = impl_->cachedDiskError;
             }
+        }
+        if (!useCache) {
+            std::error_code ec;
+            std::filesystem::create_directories(outRoot, ec);
+            if (ec) {
+                diskOk = false;
+                diskErr = ec.message();
+            } else {
+                diskOk = true;
+                const auto sp = std::filesystem::space(outRoot, ec);
+                availBytes = ec ? std::numeric_limits<std::uint64_t>::max() : sp.available;
+            }
+            std::lock_guard<std::mutex> lk(impl_->diskCacheMutex);
+            impl_->cachedDiskRoot = outRoot;
+            impl_->cachedDiskAt = now;
+            impl_->cachedDiskWritable = diskOk;
+            impl_->cachedDiskAvailable = availBytes;
+            impl_->cachedDiskError = diskErr;
+        }
+        if (!diskOk) {
+            rep.blockingReasons.push_back("输出目录不可创建/不可写：" + diskErr);
+        } else if (availBytes < rep.estimatedBytes + 16ULL * 1024ULL * 1024ULL) {
+            rep.blockingReasons.push_back("磁盘可用剩余空间低于预计采集数据量及安全余量");
         }
     }
 

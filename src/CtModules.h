@@ -106,6 +106,7 @@ private:
     std::atomic<bool> switchingInFlight_{false};
     std::thread switchWorker_;
     QPointer<QTimer> pollTimer_;
+    int telemetryDivider_ = 0;
     QPointer<SourceControlPanel> source_;
     QPointer<DetectorAuxPanel> detector_;
     QPointer<MotionControlPanel> motion_;

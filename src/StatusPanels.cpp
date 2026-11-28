@@ -35,6 +35,38 @@ void repolishWidget(QWidget *w) {
     }
 }
 
+inline void setTextIfChanged(QLabel *label, const QString &text) {
+    if (label && label->text() != text) {
+        label->setText(text);
+    }
+}
+
+inline void setEnabledIfChanged(QWidget *widget, bool enabled) {
+    if (widget && widget->isEnabled() != enabled) {
+        widget->setEnabled(enabled);
+    }
+}
+
+inline void setToolTipIfChanged(QWidget *widget, const QString &tip) {
+    if (widget && widget->toolTip() != tip) {
+        widget->setToolTip(tip);
+    }
+}
+
+inline void setCellTextIfChanged(QTableWidget *table, int row, int col,
+                                 const QString &text) {
+    if (!table) return;
+    if (auto *existing = table->item(row, col)) {
+        if (existing->text() != text) {
+            existing->setText(text);
+        }
+    } else {
+        auto *it = new QTableWidgetItem(text);
+        it->setFlags(it->flags() & ~Qt::ItemIsEditable);
+        table->setItem(row, col, it);
+    }
+}
+
 QWidget *buildPanelHeader(const QString &title, const QString &subtitle,
                           QLabel **outLed, QLabel **outBadge, QWidget *parent) {
     auto *header = new QWidget(parent);
@@ -331,19 +363,21 @@ void SourceControlPanel::refreshFromRuntime() {
     const auto snap = src->snapshot();
     const auto safeSnap = runtime_->devices().safetyMonitor()->snapshot();
 
-    activePairLabel_->setText(
+    setTextIfChanged(
+        activePairLabel_,
         QStringLiteral("已生效组合：%1 · 系统：%2")
             .arg(QString::fromLatin1(acq::toString(activePair)),
                  QString::fromLatin1(acq::toString(sysState))));
-    interlockLabel_->setText(
+    setTextIfChanged(
+        interlockLabel_,
         safeSnap.allClear()
             ? QStringLiteral("联锁通过（门禁闭锁 · 急停释放 · 冷却正常）")
             : QStringLiteral("联锁阻断：%1")
                   .arg(QString::fromStdString(safeSnap.lastError.message)));
 
-    identityBadge_->setText(snap.identity.simulated
-                                ? QStringLiteral("模拟设备")
-                                : QStringLiteral("实机连接"));
+    setTextIfChanged(identityBadge_,
+                     snap.identity.simulated ? QStringLiteral("模拟设备")
+                                             : QStringLiteral("实机连接"));
 
     const bool xrayOn = snap.xrayActualOn.value_or(false);
     const QString ledState =
@@ -355,7 +389,8 @@ void SourceControlPanel::refreshFromRuntime() {
         repolishWidget(led_);
     }
 
-    actualKvUaLabel_->setText(
+    setTextIfChanged(
+        actualKvUaLabel_,
         QStringLiteral("%1 kV / %2 µA (%3)")
             .arg(snap.actualKv, 0, 'f', 1)
             .arg(snap.actualMicroAmp, 0, 'f', 1)
@@ -365,12 +400,14 @@ void SourceControlPanel::refreshFromRuntime() {
                               ? QStringLiteral("关束反馈未知")
                               : (*snap.xrayActualOn ? QStringLiteral("出束中")
                                                      : QStringLiteral("已关束"));
-    xrayStateLabel_->setText(
+    setTextIfChanged(
+        xrayStateLabel_,
         QStringLiteral("%1 · XrayReady=%2")
             .arg(onStr, snap.xrayReady ? QStringLiteral("TRUE")
                                        : QStringLiteral("FALSE")));
-    qualityLabel_->setText(QString::fromLatin1(acq::toString(snap.quality)));
-    flashoverLabel_->setText(
+    setTextIfChanged(qualityLabel_, QString::fromLatin1(acq::toString(snap.quality)));
+    setTextIfChanged(
+        flashoverLabel_,
         QStringLiteral("%1 次 · %2")
             .arg(snap.flashoverCount)
             .arg(snap.isLockingXray ? QStringLiteral("锁定出束")
@@ -378,13 +415,14 @@ void SourceControlPanel::refreshFromRuntime() {
 
     const bool isActiveSrc = (acq::pairSource(activePair) == sid);
     const bool idle = (sysState == acq::SystemState::Idle);
-    focusCombo_->setEnabled(sid == acq::SourceId::S600 && isActiveSrc && idle);
-    focusCombo_->setToolTip(
+    setEnabledIfChanged(focusCombo_, sid == acq::SourceId::S600 && isActiveSrc && idle);
+    setToolTipIfChanged(
+        focusCombo_,
         sid == acq::SourceId::S600
             ? QStringLiteral("选择 S600 大小焦点（仅空闲且已关束时可改）")
             : QStringLiteral("S300 微焦点源无大小焦点档位切换"));
-    applyParamBtn_->setEnabled(isActiveSrc && idle);
-    warmupBtn_->setEnabled(isActiveSrc && idle);
+    setEnabledIfChanged(applyParamBtn_, isActiveSrc && idle);
+    setEnabledIfChanged(warmupBtn_, isActiveSrc && idle);
 }
 
 // ===========================================================================
@@ -513,34 +551,41 @@ void DetectorAuxPanel::refreshFromRuntime() {
     const auto cs = runtime_->devices().collimator()->snapshot();
     const auto fs = runtime_->devices().filterChanger()->snapshot();
 
-    identityBadge_->setText(ds.identity.simulated ? QStringLiteral("模拟设备")
-                                                  : QStringLiteral("实机连接"));
-    detNameLabel_->setText(
+    setTextIfChanged(identityBadge_,
+                     ds.identity.simulated ? QStringLiteral("模拟设备")
+                                           : QStringLiteral("实机连接"));
+    setTextIfChanged(
+        detNameLabel_,
         QStringLiteral("%1 (%2)")
             .arg(QString::fromStdString(ds.identity.logicalId),
                  QString::fromStdString(ds.identity.serialNumber)));
-    detModeLabel_->setText(
+    setTextIfChanged(
+        detModeLabel_,
         QStringLiteral("Mode %1 · %2 Hz · Epoch %3")
             .arg(ds.activeConfig.modeId)
             .arg(ds.activeConfig.rateHz, 0, 'f', 1)
             .arg(ds.acquisitionEpoch));
-    detCountsLabel_->setText(
+    setTextIfChanged(
+        detCountsLabel_,
         QStringLiteral("收 %1 / 丢 %2 / 队 %3")
             .arg(ds.receivedCount)
             .arg(ds.droppedCount)
             .arg(ds.queuedItems));
-    detCalLabel_->setText(ds.internalCalibrationAvailable
-                              ? QStringLiteral("可用 · 已绑定")
-                              : QStringLiteral("不可用"));
+    setTextIfChanged(detCalLabel_,
+                     ds.internalCalibrationAvailable
+                         ? QStringLiteral("可用 · 已绑定")
+                         : QStringLiteral("不可用"));
 
-    colActualLabel_->setText(
+    setTextIfChanged(
+        colActualLabel_,
         cs.quality == acq::DataQuality::Fresh
             ? QStringLiteral("H %1 × V %2 mm (%3)")
                   .arg(cs.actualHorizontalMm, 0, 'f', 1)
                   .arg(cs.actualVerticalMm, 0, 'f', 1)
                   .arg(cs.inPosition ? QStringLiteral("到位") : QStringLiteral("未到位"))
             : QStringLiteral("未知"));
-    filterActualLabel_->setText(
+    setTextIfChanged(
+        filterActualLabel_,
         fs.quality == acq::DataQuality::Fresh
             ? QStringLiteral("档位 %1 (%2)")
                   .arg(fs.actualSlot)
@@ -548,16 +593,20 @@ void DetectorAuxPanel::refreshFromRuntime() {
             : QStringLiteral("未知"));
 
     const bool isS600 = (acq::pairSource(activePair) == acq::SourceId::S600);
-    colHorizSpin_->setEnabled(isS600 && idle);
-    colVertSpin_->setEnabled(isS600 && idle);
-    colApplyBtn_->setEnabled(isS600 && idle);
-    colApplyBtn_->setToolTip(isS600 ? QStringLiteral("调节 600kV 射束准直钨门开口")
-                                    : QStringLiteral("当前为 S300 组合，COL600 仅适用于 S600"));
+    setEnabledIfChanged(colHorizSpin_, isS600 && idle);
+    setEnabledIfChanged(colVertSpin_, isS600 && idle);
+    setEnabledIfChanged(colApplyBtn_, isS600 && idle);
+    setToolTipIfChanged(
+        colApplyBtn_,
+        isS600 ? QStringLiteral("调节 600kV 射束准直钨门开口")
+               : QStringLiteral("当前为 S300 组合，COL600 仅适用于 S600"));
 
-    filterCombo_->setEnabled(!isS600 && idle);
-    filterApplyBtn_->setEnabled(!isS600 && idle);
-    filterApplyBtn_->setToolTip(!isS600 ? QStringLiteral("切换 300kV 离散滤波片档位")
-                                        : QStringLiteral("当前为 S600 组合，FILTER300 仅适用于 S300"));
+    setEnabledIfChanged(filterCombo_, !isS600 && idle);
+    setEnabledIfChanged(filterApplyBtn_, !isS600 && idle);
+    setToolTipIfChanged(
+        filterApplyBtn_,
+        !isS600 ? QStringLiteral("切换 300kV 离散滤波片档位")
+                : QStringLiteral("当前为 S600 组合，FILTER300 仅适用于 S300"));
 }
 
 // ===========================================================================
@@ -714,8 +763,9 @@ bool MotionControlPanel::eventFilter(QObject *watched, QEvent *event) {
 void MotionControlPanel::refreshFromRuntime() {
     if (!runtime_ || !runtime_->devices().motion()) return;
     const auto ms = runtime_->devices().motion()->snapshot();
-    identityBadge_->setText(ms.identity.simulated ? QStringLiteral("模拟七轴")
-                                                  : QStringLiteral("实机控制"));
+    setTextIfChanged(identityBadge_,
+                     ms.identity.simulated ? QStringLiteral("模拟七轴")
+                                           : QStringLiteral("实机控制"));
     for (std::size_t i = 0; i < acq::kAllAxes.size(); ++i) {
         const auto &st = ms.axes[i];
         const QString unit = (st.id == acq::AxisId::TR) ? QStringLiteral("°")
@@ -737,8 +787,8 @@ void MotionControlPanel::refreshFromRuntime() {
                             ? QStringLiteral("运动中")
                             : (st.homed ? QStringLiteral("已回零·就绪")
                                         : QStringLiteral("未回零"));
-        axesTable_->item(static_cast<int>(i), 1)->setText(posText);
-        axesTable_->item(static_cast<int>(i), 2)->setText(stateText);
+        setCellTextIfChanged(axesTable_, static_cast<int>(i), 1, posText);
+        setCellTextIfChanged(axesTable_, static_cast<int>(i), 2, stateText);
     }
 }
 
@@ -843,10 +893,24 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
     layout->addStretch(1);
     outer->addWidget(wrapScrollableBody(body, this));
 
+    auto markDirtyAndRefresh = [this]() {
+        preflightDirty_ = true;
+        refreshFromRuntime();
+    };
     connect(kindCombo_, &QComboBox::currentIndexChanged, this,
-            [this](int) { refreshFromRuntime(); });
+            [markDirtyAndRefresh](int) { markDirtyAndRefresh(); });
     connect(kvSpin_, &QDoubleSpinBox::valueChanged, this,
-            [this](double) { refreshFromRuntime(); });
+            [markDirtyAndRefresh](double) { markDirtyAndRefresh(); });
+    connect(uaSpin_, &QDoubleSpinBox::valueChanged, this,
+            [markDirtyAndRefresh](double) { markDirtyAndRefresh(); });
+    connect(countSpin_, &QSpinBox::valueChanged, this,
+            [markDirtyAndRefresh](int) { markDirtyAndRefresh(); });
+    connect(avgSpin_, &QSpinBox::valueChanged, this,
+            [markDirtyAndRefresh](int) { markDirtyAndRefresh(); });
+    connect(spanSpin_, &QDoubleSpinBox::valueChanged, this,
+            [markDirtyAndRefresh](double) { markDirtyAndRefresh(); });
+    connect(discardSpin_, &QSpinBox::valueChanged, this,
+            [markDirtyAndRefresh](int) { markDirtyAndRefresh(); });
 
     connect(startBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
@@ -930,32 +994,73 @@ void ScanRecipePanel::refreshFromRuntime() {
     if (!runtime_) return;
     const bool running = runtime_->acquisition().isRunningOrPaused();
     const auto activeSum = runtime_->acquisition().activeRunSummary();
-    stateBadge_->setText(
+    setTextIfChanged(
+        stateBadge_,
         activeSum.has_value()
             ? QString::fromLatin1(acq::toString(activeSum->state))
             : QStringLiteral("空闲"));
 
-    const auto pre = runtime_->acquisition().validateRecipe(buildRecipeFromUi());
-    const double mb = static_cast<double>(pre.estimatedBytes) / (1024.0 * 1024.0);
-    if (pre.passed) {
-        preflightLabel_->setText(
-            QStringLiteral("预检通过 · 预计采样 %1 · 数据量约 %2 MB")
-                .arg(pre.estimatedSamples)
-                .arg(mb, 0, 'f', 2));
+    if (running) {
+        lastPreflightPassed_ = false;
+        preflightDirty_ = true;
+        const QString progressText =
+            activeSum.has_value()
+                ? QStringLiteral("采集中 · 配方已冻结 · 进度 %1 / %2")
+                      .arg(activeSum->counts.persistedSamples)
+                      .arg(activeSum->counts.plannedSamples)
+                : QStringLiteral("采集中 · 配方已冻结");
+        setTextIfChanged(preflightLabel_, progressText);
     } else {
-        QStringList reasons;
-        for (const auto &s : pre.blockingReasons)
-            reasons << QString::fromStdString(s);
-        preflightLabel_->setText(
-            QStringLiteral("启动阻碍：%1").arg(reasons.join(QStringLiteral("；"))));
+        const auto activePair = runtime_->devices().activePair();
+        const auto sysState = runtime_->devices().systemState();
+        const auto pairGen = runtime_->devices().pairGeneration();
+        const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10")
+                                .arg(static_cast<int>(activePair))
+                                .arg(static_cast<int>(sysState))
+                                .arg(pairGen)
+                                .arg(kindCombo_->currentIndex())
+                                .arg(kvSpin_->value(), 0, 'f', 2)
+                                .arg(uaSpin_->value(), 0, 'f', 2)
+                                .arg(countSpin_->value())
+                                .arg(avgSpin_->value())
+                                .arg(spanSpin_->value(), 0, 'f', 2)
+                                .arg(discardSpin_->value());
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        // Re-validate immediately when inputs/device state change, or at most once per 1.5s for background interlock drift
+        if (preflightDirty_ || key != lastPreflightKey_ ||
+            (nowMs - lastPreflightCheckMs_) >= 1500) {
+            lastPreflightKey_ = key;
+            lastPreflightCheckMs_ = nowMs;
+            preflightDirty_ = false;
+            const auto pre =
+                runtime_->acquisition().validateRecipe(buildRecipeFromUi(), false);
+            lastPreflightPassed_ = pre.passed;
+            const double mb =
+                static_cast<double>(pre.estimatedBytes) / (1024.0 * 1024.0);
+            if (pre.passed) {
+                setTextIfChanged(
+                    preflightLabel_,
+                    QStringLiteral("预检通过 · 预计采样 %1 · 数据量约 %2 MB")
+                        .arg(pre.estimatedSamples)
+                        .arg(mb, 0, 'f', 2));
+            } else {
+                QStringList reasons;
+                for (const auto &s : pre.blockingReasons)
+                    reasons << QString::fromStdString(s);
+                setTextIfChanged(
+                    preflightLabel_,
+                    QStringLiteral("启动阻碍：%1")
+                        .arg(reasons.join(QStringLiteral("；"))));
+            }
+        }
     }
 
-    startBtn_->setEnabled(!running && pre.passed);
-    stopBtn_->setEnabled(running);
-    pauseBtn_->setEnabled(running && activeSum.has_value() &&
-                          activeSum->state == acq::RunState::Running);
-    resumeBtn_->setEnabled(running && activeSum.has_value() &&
-                           activeSum->state == acq::RunState::Paused);
+    setEnabledIfChanged(startBtn_, !running && lastPreflightPassed_);
+    setEnabledIfChanged(stopBtn_, running);
+    setEnabledIfChanged(pauseBtn_, running && activeSum.has_value() &&
+                                       activeSum->state == acq::RunState::Running);
+    setEnabledIfChanged(resumeBtn_, running && activeSum.has_value() &&
+                                        activeSum->state == acq::RunState::Paused);
 }
 
 // ===========================================================================
@@ -992,12 +1097,14 @@ AlarmPanel::AlarmPanel(acq::AcquisitionRuntime *runtime, QWidget *parent)
          QStringLiteral("设备"), QStringLiteral("次数"), QStringLiteral("状态"),
          QStringLiteral("告警详情")},
         this);
-    table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+    table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    table_->horizontalHeader()->setStretchLastSection(true);
+    table_->setColumnWidth(0, 56);
+    table_->setColumnWidth(1, 76);
+    table_->setColumnWidth(2, 60);
+    table_->setColumnWidth(3, 84);
+    table_->setColumnWidth(4, 52);
+    table_->setColumnWidth(5, 118);
     layout->addWidget(table_, 1);
 
     connect(ackBtn, &QPushButton::clicked, this, [this]() {
@@ -1034,13 +1141,17 @@ void AlarmPanel::refreshFromRuntime() {
     if (!runtime_) return;
     const auto list = runtime_->alarms().alarms();
     const auto activeCnt = runtime_->alarms().activeAlarmCount();
-    countLabel_->setText(
+    setTextIfChanged(
+        countLabel_,
         QStringLiteral("当前活动告警：%1 · 历史总计：%2")
             .arg(activeCnt)
             .arg(list.size()));
 
-    table_->setRowCount(static_cast<int>(list.size()));
-    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+    const int n = static_cast<int>(list.size());
+    if (table_->rowCount() != n) {
+        table_->setRowCount(n);
+    }
+    for (int i = 0; i < n; ++i) {
         const auto &a = list[list.size() - 1 - static_cast<std::size_t>(i)];
         const QString sev = a.severity == acq::AlarmSeverity::Critical
                                 ? QStringLiteral("严重")
@@ -1053,13 +1164,13 @@ void AlarmPanel::refreshFromRuntime() {
             QStringLiteral("%1 · %2")
                 .arg(a.active ? QStringLiteral("当前存在") : QStringLiteral("已解除"),
                      a.acknowledged ? QStringLiteral("已确认") : QStringLiteral("未确认"));
-        table_->setItem(i, 0, roItem(QString::number(a.alarmId)));
-        table_->setItem(i, 1, roItem(formatEpochTime(a.lastSeen)));
-        table_->setItem(i, 2, roItem(sev));
-        table_->setItem(i, 3, roItem(QString::fromStdString(a.deviceId)));
-        table_->setItem(i, 4, roItem(QString::number(a.occurrences)));
-        table_->setItem(i, 5, roItem(state));
-        table_->setItem(i, 6, roItem(QString::fromStdString(a.message)));
+        setCellTextIfChanged(table_, i, 0, QString::number(a.alarmId));
+        setCellTextIfChanged(table_, i, 1, formatEpochTime(a.lastSeen));
+        setCellTextIfChanged(table_, i, 2, sev);
+        setCellTextIfChanged(table_, i, 3, QString::fromStdString(a.deviceId));
+        setCellTextIfChanged(table_, i, 4, QString::number(a.occurrences));
+        setCellTextIfChanged(table_, i, 5, state);
+        setCellTextIfChanged(table_, i, 6, QString::fromStdString(a.message));
     }
 }
 
@@ -1084,11 +1195,13 @@ TaskQueuePanel::TaskQueuePanel(acq::AcquisitionRuntime *runtime, QWidget *parent
          QStringLiteral("流程"), QStringLiteral("状态"),
          QStringLiteral("已保存 / 计划"), QStringLiteral("路径 / 终止原因")},
         this);
-    table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    table_->horizontalHeader()->setStretchLastSection(true);
+    table_->setColumnWidth(0, 170);
+    table_->setColumnWidth(1, 96);
+    table_->setColumnWidth(2, 126);
+    table_->setColumnWidth(3, 86);
+    table_->setColumnWidth(4, 96);
     layout->addWidget(table_, 1);
 
     refreshFromRuntime();
@@ -1101,11 +1214,13 @@ void TaskQueuePanel::refreshFromRuntime() {
         rows.push_back(*active);
     }
     const auto hist = runtime_->acquisition().runHistory();
+    rows.reserve(rows.size() + hist.size());
     for (auto it = hist.rbegin(); it != hist.rend(); ++it) {
         rows.push_back(*it);
     }
 
-    summaryLabel_->setText(
+    setTextIfChanged(
+        summaryLabel_,
         rows.empty()
             ? QStringLiteral("暂无采集任务记录 · 可在右侧「DR / CT 采集配方」面板启动模拟或实机任务")
             : QStringLiteral("采集任务总数：%1 · 项目目录：%2")
@@ -1113,25 +1228,28 @@ void TaskQueuePanel::refreshFromRuntime() {
                   .arg(QString::fromStdWString(
                       runtime_->acquisition().defaultProjectRoot().wstring())));
 
-    table_->setRowCount(static_cast<int>(rows.size()));
-    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+    const int n = static_cast<int>(rows.size());
+    if (table_->rowCount() != n) {
+        table_->setRowCount(n);
+    }
+    for (int i = 0; i < n; ++i) {
         const auto &r = rows[static_cast<std::size_t>(i)];
-        table_->setItem(i, 0, roItem(QString::fromStdString(r.runId)));
-        table_->setItem(i, 1, roItem(QString::fromLatin1(acq::toString(r.pair))));
-        table_->setItem(i, 2, roItem(QString::fromLatin1(acq::toString(r.kind))));
-        table_->setItem(i, 3, roItem(QString::fromLatin1(acq::toString(r.state))));
-        table_->setItem(
-            i, 4,
-            roItem(QStringLiteral("%1 / %2")
-                       .arg(r.counts.persistedSamples)
-                       .arg(r.counts.plannedSamples)));
+        setCellTextIfChanged(table_, i, 0, QString::fromStdString(r.runId));
+        setCellTextIfChanged(table_, i, 1, QString::fromLatin1(acq::toString(r.pair)));
+        setCellTextIfChanged(table_, i, 2, QString::fromLatin1(acq::toString(r.kind)));
+        setCellTextIfChanged(table_, i, 3, QString::fromLatin1(acq::toString(r.state)));
+        setCellTextIfChanged(
+            table_, i, 4,
+            QStringLiteral("%1 / %2")
+                .arg(r.counts.persistedSamples)
+                .arg(r.counts.plannedSamples));
         const QString tail =
             r.terminationReason.empty()
                 ? QString::fromStdWString(r.runDirectory.wstring())
                 : QStringLiteral("%1 · %2")
                       .arg(QString::fromStdString(r.terminationReason),
                            QString::fromStdWString(r.runDirectory.wstring()));
-        table_->setItem(i, 5, roItem(tail));
+        setCellTextIfChanged(table_, i, 5, tail);
     }
 }
 

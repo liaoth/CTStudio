@@ -167,11 +167,23 @@ private:
     std::uint64_t hitTestMeasurementBody(const QPointF &widgetPos) const;
     void commitDraftMeasurement();
     void updateCursorForMode();
+    const cv::Mat &ensureCvMat();
 
     QImage rawImage_;
     QImage processedImage_;
     QImage image_;
     QImage display_;
+    cv::Mat cachedCvMat_;
+    bool cvMatDirty_ = true;
+
+    // Cached W/L/gamma/invert lookup table (avoids rebuilding 65536-entry LUT on every live frame)
+    std::vector<quint8> cachedLut_;
+    bool lutValid_ = false;
+    bool lutSixteenBit_ = false;
+    double lutCenter_ = 0.0;
+    double lutWidth_ = 0.0;
+    double lutGamma_ = 1.0;
+    bool lutInvert_ = false;
     QString sourcePath_;
     QString formatDescription_;
     QString activeFilterLabel_;

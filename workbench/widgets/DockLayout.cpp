@@ -1,4 +1,5 @@
 #include <workbench/DockLayout.h>
+#include <DockAreaTitleBar.h>
 #include <DockAreaWidget.h>
 #include <DockContainerWidget.h>
 #include <DockManager.h>
@@ -161,12 +162,15 @@ protected:
         if (event->type() == QEvent::MouseButtonPress) {
             auto *mouse = static_cast<QMouseEvent *>(event);
             if (mouse->button() == Qt::LeftButton) {
-                pressedArea_ = areaAt(mouse->globalPosition().toPoint());
+                pressMayStartDockDrag_ = isDockDragOrigin(watched);
+                pressedArea_ = pressMayStartDockDrag_
+                                   ? areaAt(mouse->globalPosition().toPoint())
+                                   : nullptr;
             }
         } else if (event->type() == QEvent::MouseMove) {
             auto *mouse = static_cast<QMouseEvent *>(event);
-            if (!sessionActive_ && (mouse->buttons() & Qt::LeftButton) &&
-                liveDrag()) {
+            if (!sessionActive_ && pressMayStartDockDrag_ &&
+                (mouse->buttons() & Qt::LeftButton) && liveDrag()) {
                 if (auto *tab = draggedDocumentTab()) {
                     activateSession(tab->dockWidget());
                 } else {
@@ -176,10 +180,13 @@ protected:
         } else if (event->type() == QEvent::MouseButtonRelease) {
             auto *mouse = static_cast<QMouseEvent *>(event);
             if (mouse->button() == Qt::LeftButton) {
+                pressMayStartDockDrag_ = false;
                 if (handleRelease(mouse->globalPosition().toPoint())) {
                     return true;
                 }
-                scheduleEnd();
+                if (sessionActive_) {
+                    scheduleEnd();
+                }
             }
         } else if (event->type() == QEvent::KeyPress) {
             auto *key = static_cast<QKeyEvent *>(event);
@@ -191,6 +198,19 @@ protected:
     }
 
 private:
+    static bool isDockDragOrigin(QObject *watched) {
+        auto *w = qobject_cast<QWidget *>(watched);
+        if (!w) return false;
+        if (qobject_cast<ads::CFloatingDockContainer *>(w)) return true;
+        for (auto *cur = w; cur; cur = cur->parentWidget()) {
+            if (qobject_cast<ads::CDockWidgetTab *>(cur) ||
+                qobject_cast<ads::CDockAreaTitleBar *>(cur)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool isToolRegion(const QPoint &globalPos) const {
         if (!outer_) return false;
         auto *hostArea = hostDock_ ? hostDock_->dockAreaWidget() : nullptr;
@@ -346,6 +366,7 @@ private:
     QPointer<ads::CDockAreaWidget> pressedArea_;
     QPointer<ads::CDockAreaWidget> sourceArea_;
     bool sourceSingleTab_ = false;
+    bool pressMayStartDockDrag_ = false;
     bool sessionActive_ = false;
     qint64 endDeadlineMs_ = 0;
     QTimer *watchdog_ = nullptr;

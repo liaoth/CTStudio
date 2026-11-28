@@ -721,6 +721,9 @@ DeviceModule::DeviceModule(workbench::WorkbenchShell &shell,
 }
 
 DeviceModule::~DeviceModule() {
+    if (runtime_) {
+        runtime_->acquisition().setStateChangedCallback({});
+    }
     if (pollTimer_) {
         pollTimer_->stop();
         pollTimer_->disconnect();
@@ -735,15 +738,31 @@ QString DeviceModule::moduleId() const { return QStringLiteral("ct.devices"); }
 
 void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *context) {
     if (!runtime_) return;
-    if (context) {
-        context->setStatusField(QStringLiteral("product"), formatProductStatus(*runtime_));
-    } else {
-        shell_.setStatusField(QStringLiteral("product"), formatProductStatus(*runtime_));
+    const bool busy = runtime_->acquisition().isRunningOrPaused() || switchingInFlight_.load();
+
+    // Adaptive poll rate: 20 Hz (50 ms) for smooth live preview while acquiring;
+    // relax to 400 ms when idle so background polling never stalls the GUI thread.
+    if (pollTimer_) {
+        const int targetInterval = busy ? 50 : 400;
+        if (pollTimer_->interval() != targetInterval) {
+            pollTimer_->setInterval(targetInterval);
+        }
     }
-    if (source_ && source_->isVisible()) source_->refreshFromRuntime();
-    if (detector_ && detector_->isVisible()) detector_->refreshFromRuntime();
-    if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
-    if (scan_ && scan_->isVisible()) scan_->refreshFromRuntime();
+
+    // Decouple telemetry panel refresh from 20 Hz preview frame pull:
+    // refresh panels at 5 Hz (every 4th tick) while actively acquiring, or every tick when idle/forced.
+    const bool refreshTelemetry = (context != nullptr) || !busy || ((telemetryDivider_++ % 4) == 0);
+    if (refreshTelemetry) {
+        if (context) {
+            context->setStatusField(QStringLiteral("product"), formatProductStatus(*runtime_));
+        } else {
+            shell_.setStatusField(QStringLiteral("product"), formatProductStatus(*runtime_));
+        }
+        if (source_ && source_->isVisible()) source_->refreshFromRuntime();
+        if (detector_ && detector_->isVisible()) detector_->refreshFromRuntime();
+        if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
+        if (scan_ && scan_->isVisible()) scan_->refreshFromRuntime();
+    }
 
     // Coalesce queued preview frames down to the most recent frame (20 Hz UI budget)
     std::optional<acq::PreviewImagePacket> latest;
@@ -931,11 +950,24 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
 
     // #6: Module tracks and explicitly stops/deletes its own QTimer in ~DeviceModule()!
     pollTimer_ = new QTimer(shell_.window());
-    pollTimer_->setInterval(50); // 20 Hz UI throttle
+    pollTimer_->setInterval(400); // Idle cadence; auto-accelerates to 50 ms (20 Hz) during active acquisition
     QObject::connect(pollTimer_, &QTimer::timeout, shell_.window(), [this]() {
         refreshPanelsAndLiveStream();
     });
     pollTimer_->start();
+
+    // Wake UI timer immediately when an acquisition starts/transitions on any thread
+    QPointer<QWidget> winWakeGuard(shell_.window());
+    runtime_->acquisition().setStateChangedCallback([this, winWakeGuard]() {
+        if (!winWakeGuard) return;
+        QMetaObject::invokeMethod(
+            winWakeGuard,
+            [this]() {
+                telemetryDivider_ = 0;
+                refreshPanelsAndLiveStream();
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 LogModule::LogModule(workbench::WorkbenchShell &shell,
@@ -982,8 +1014,12 @@ void LogModule::registerWith(workbench::WorkbenchContext &context) {
 
     if (runtime_) {
         pollTimer_ = new QTimer(shell_.window());
-        pollTimer_->setInterval(120);
+        pollTimer_->setInterval(500);
         QObject::connect(pollTimer_, &QTimer::timeout, shell_.window(), [this]() {
+            const int target = runtime_->acquisition().isRunningOrPaused() ? 250 : 500;
+            if (pollTimer_ && pollTimer_->interval() != target) {
+                pollTimer_->setInterval(target);
+            }
             if (alarms_ && alarms_->isVisible()) alarms_->refreshFromRuntime();
             if (tasks_ && tasks_->isVisible()) tasks_->refreshFromRuntime();
         });

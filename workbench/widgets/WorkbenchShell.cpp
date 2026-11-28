@@ -784,6 +784,7 @@ bool WorkbenchShell::addTitleAction(QAction *action) {
 void WorkbenchShell::setStatusField(const QString &id, const QString &text) {
     auto *label = d_->statusFields.value(id, nullptr);
     if (!label) return;
+    if (label->text() == text) return;
     label->setText(text);
     label->setToolTip(text);
 }

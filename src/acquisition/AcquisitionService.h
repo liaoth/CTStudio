@@ -46,7 +46,8 @@ public:
                        std::filesystem::path defaultProjectRoot);
     ~AcquisitionService();
 
-    PreFlightReport validateRecipe(const ScanRecipe &recipe) const;
+    PreFlightReport validateRecipe(const ScanRecipe &recipe,
+                                   bool forceDiskCheck = true) const;
 
     // Starts execution asynchronously on dedicated ScanExecutor worker thread.
     CommandResult startRun(const ScanRecipe &recipe, std::string *outRunId = nullptr);

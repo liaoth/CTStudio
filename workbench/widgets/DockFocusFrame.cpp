@@ -28,13 +28,22 @@ public:
         setAttribute(Qt::WA_TranslucentBackground);
         setFocusPolicy(Qt::NoFocus);
     }
-    void refresh() {
+    void refresh(bool forcePaint = false) {
+        const OutlineKey key = currentKey();
+        if (hasKey_ && key == lastKey_) {
+            if (forcePaint) update();
+            return;
+        }
+        lastKey_ = key;
+        hasKey_ = true;
+        cachedPath_ = buildOutlinePath(key);
+
         QPainterPathStroker stroker;
         stroker.setWidth(3);
         stroker.setCapStyle(Qt::RoundCap);
         stroker.setJoinStyle(Qt::RoundJoin);
         QRegion border;
-        for (const auto &polygon : stroker.createStroke(outlinePath()).toFillPolygons())
+        for (const auto &polygon : stroker.createStroke(cachedPath_).toFillPolygons())
             border |= QRegion(polygon.toPolygon(), Qt::WindingFill);
         setMask(border);
         update();
@@ -42,35 +51,58 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override {
         if (!area_) return;
+        if (!hasKey_) refresh(false);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(QPen(owner_->accent(), 1));
         painter.setBrush(Qt::NoBrush);
-        painter.drawPath(outlinePath());
+        painter.drawPath(cachedPath_);
     }
 private:
-    QPainterPath outlinePath() const {
-        QPainterPath outline;
-        if (!area_) return outline;
-        const int right = width() - 1;
-        const int bottom = height() - 1;
-        if (right <= 0 || bottom <= 0) return outline;
-        const qreal outerRadius = qMin<qreal>(owner_->panelRadius(),
-                                              qMin(right, bottom) / 2.0);
+    struct OutlineKey {
+        QSize size;
+        bool hasTab = false;
+        QRect tabRect;
+        int joinY = 0;
+        qreal panelRadius = 0.0;
+        qreal tabRadius = 0.0;
+        bool operator==(const OutlineKey &o) const = default;
+    };
+
+    OutlineKey currentKey() const {
+        OutlineKey key;
+        key.size = size();
+        key.panelRadius = owner_->panelRadius();
+        key.tabRadius = owner_->tabRadius();
+        if (!area_) return key;
         auto *title = area_->titleBar();
         auto *tab = title && title->isVisible() ? title->tabBar()->currentTab() : nullptr;
-        if (!tab || !tab->isVisible() ||
-            tab->dragState() != ads::DraggingInactive) {
+        if (tab && tab->isVisible() && tab->dragState() == ads::DraggingInactive) {
+            key.hasTab = true;
+            key.tabRect = QRect(tab->mapTo(area_, QPoint(0, 0)), tab->size());
+            key.joinY = title->geometry().bottom() + 1;
+        }
+        return key;
+    }
+
+    QPainterPath buildOutlinePath(const OutlineKey &key) const {
+        QPainterPath outline;
+        if (!area_) return outline;
+        const int right = key.size.width() - 1;
+        const int bottom = key.size.height() - 1;
+        if (right <= 0 || bottom <= 0) return outline;
+        const qreal outerRadius = qMin<qreal>(key.panelRadius,
+                                              qMin(right, bottom) / 2.0);
+        if (!key.hasTab) {
             outline.addRoundedRect(QRectF(0.5, 0.5, right - 1.0, bottom - 1.0),
                                    outerRadius, outerRadius);
             return outline;
         }
-        const QRect selected(tab->mapTo(area_, QPoint(0, 0)), tab->size());
-        const int join = qBound(0, title->geometry().bottom() + 1, bottom);
-        const int left = qBound(0, selected.left(), right);
-        const int tabRight = qBound(left, selected.right(), right);
-        const int top = qBound(0, selected.top(), join);
-        const qreal tabRadius = qMin<qreal>(owner_->tabRadius(),
+        const int join = qBound(0, key.joinY, bottom);
+        const int left = qBound(0, key.tabRect.left(), right);
+        const int tabRight = qBound(left, key.tabRect.right(), right);
+        const int top = qBound(0, key.tabRect.top(), join);
+        const qreal tabRadius = qMin<qreal>(key.tabRadius,
                                             qMin(tabRight - left, join - top) / 2.0);
         const qreal leftShoulder = qMin<qreal>(outerRadius, left / 2.0);
         const qreal rightShoulder = qMin<qreal>(outerRadius, (right - tabRight) / 2.0);
@@ -93,6 +125,9 @@ private:
     }
     QPointer<ads::CDockAreaWidget> area_;
     DockFocusFrame *owner_ = nullptr;
+    OutlineKey lastKey_;
+    bool hasKey_ = false;
+    QPainterPath cachedPath_;
 };
 
 } // namespace
@@ -117,12 +152,15 @@ DockFocusFrame::~DockFocusFrame() {
 void DockFocusFrame::setAccent(QColor color) {
     if (!color.isValid() || accent_ == color) return;
     accent_ = color;
-    refreshFrame();
+    if (frame_) static_cast<FocusOutline *>(frame_.data())->refresh(true);
 }
 
 void DockFocusFrame::setRadii(qreal panelRadius, qreal tabRadius) {
-    panelRadius_ = qMax<qreal>(0, panelRadius);
-    tabRadius_ = qMax<qreal>(0, tabRadius);
+    const qreal p = qMax<qreal>(0, panelRadius);
+    const qreal t = qMax<qreal>(0, tabRadius);
+    if (qFuzzyCompare(panelRadius_, p) && qFuzzyCompare(tabRadius_, t)) return;
+    panelRadius_ = p;
+    tabRadius_ = t;
     refreshFrame();
 }
 
@@ -140,7 +178,6 @@ bool DockFocusFrame::belongsToWorkspace(ads::CDockAreaWidget *area) const {
 void DockFocusFrame::focusArea(ads::CDockAreaWidget *area) {
     if (!belongsToWorkspace(area)) return;
     if (area == area_) {
-        refreshFrame();
         return;
     }
     if (frame_) {
@@ -160,33 +197,40 @@ void DockFocusFrame::focusArea(ads::CDockAreaWidget *area) {
 }
 
 void DockFocusFrame::refreshFrame() {
-    if (frame_) static_cast<FocusOutline *>(frame_.data())->refresh();
+    if (frame_) static_cast<FocusOutline *>(frame_.data())->refresh(false);
 }
 
 void DockFocusFrame::updateFrameGeometry() {
     if (area_ && frame_) {
-        frame_->setGeometry(area_->rect());
+        const QRect target = area_->rect();
+        if (frame_->geometry() != target) {
+            frame_->setGeometry(target);
+            frame_->raise();
+        }
         refreshFrame();
-        frame_->raise();
     }
 }
 
 bool DockFocusFrame::eventFilter(QObject *watched, QEvent *event) {
-    if (frame_ && (event->type() == QEvent::Move ||
-                   event->type() == QEvent::MouseMove ||
-                   event->type() == QEvent::MouseButtonRelease)) {
+    const auto type = event->type();
+    if (frame_ && (type == QEvent::Move ||
+                   type == QEvent::MouseMove ||
+                   type == QEvent::MouseButtonRelease)) {
         if (auto *tab = qobject_cast<ads::CDockWidgetTab *>(watched);
             tab && tab->dockAreaWidget() == area_) {
-            refreshFrame();
+            if (type != QEvent::MouseMove ||
+                tab->dragState() != ads::DraggingInactive) {
+                refreshFrame();
+            }
         }
     }
     if (watched == area_) {
-        if (event->type() == QEvent::Resize || event->type() == QEvent::Show ||
-            event->type() == QEvent::ChildAdded || event->type() == QEvent::LayoutRequest)
+        if (type == QEvent::Resize || type == QEvent::Show ||
+            type == QEvent::ChildAdded || type == QEvent::LayoutRequest)
             updateFrameGeometry();
-    } else if (event->type() == QEvent::MouseButtonPress ||
-               event->type() == QEvent::FocusIn ||
-               event->type() == QEvent::WindowActivate) {
+    } else if (type == QEvent::MouseButtonPress ||
+               type == QEvent::FocusIn ||
+               type == QEvent::WindowActivate) {
         if (auto *widget = qobject_cast<QWidget *>(watched)) {
             ads::CDockAreaWidget *foundArea = nullptr;
             for (auto *w = widget; w; w = w->parentWidget()) {
@@ -195,7 +239,7 @@ bool DockFocusFrame::eventFilter(QObject *watched, QEvent *event) {
                     break;
                 }
             }
-            if (!foundArea && event->type() == QEvent::WindowActivate) {
+            if (!foundArea && type == QEvent::WindowActivate) {
                 foundArea = widget->findChild<ads::CDockAreaWidget *>();
             }
             if (foundArea && belongsToWorkspace(foundArea)) {

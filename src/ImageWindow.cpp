@@ -837,6 +837,8 @@ void ImageWindow::updateLiveStreamFrame(int width, int height,
     const bool titleChanged = (!streamTitle.isEmpty() && title_ != streamTitle);
     if (!streamTitle.isEmpty()) title_ = streamTitle;
 
+    const QSize prevSize = canvas_->imageSize();
+    const bool wasEmpty = !canvas_->hasImage();
     if (liveRecursiveEnabled_) {
         cv::Mat rawMat(height, width, CV_16UC1,
                        const_cast<std::uint16_t *>(pixels));
@@ -857,8 +859,14 @@ void ImageWindow::updateLiveStreamFrame(int width, int height,
         canvas_->updateLiveMono16Frame(width, height, pixels, validBits,
                                        QStringLiteral("Mono%1 Live").arg(validBits));
     }
-    updateStatus();
-    updateScrollBars();
+    if (wasEmpty || canvas_->imageSize() != prevSize) {
+        updateStatus();
+        updateScrollBars();
+    } else {
+        // canvas_->updateLiveMono16Frame already emits onViewStateChanged -> updateStatus()
+        // Only ensure status bar stays current without redundant scrollbar relayout.
+        updateStatus();
+    }
     if (titleChanged) notifyTitleChanged();
 }
 
@@ -1115,15 +1123,19 @@ void ImageWindow::updateStatusPresentation() {
         info = QStringLiteral("%1×%2")
                    .arg(canvas_->imageSize().width())
                    .arg(canvas_->imageSize().height());
-    if (wlLabel_) wlLabel_->setVisible(hasImage() && available >= 480);
-    infoLabel_->setVisible(available >= 260);
-    infoLabel_->setText(info);
+    if (wlLabel_) {
+        const bool showWl = hasImage() && available >= 480;
+        if (wlLabel_->isVisible() != showWl) wlLabel_->setVisible(showWl);
+    }
+    const bool showInfo = available >= 260;
+    if (infoLabel_->isVisible() != showInfo) infoLabel_->setVisible(showInfo);
+    if (infoLabel_->text() != info) infoLabel_->setText(info);
     QString probe = probeText_.isEmpty() && hasImage()
                         ? QStringLiteral("像素 —") : probeText_;
     if (available < 420 && !probe.isEmpty())
         probe = probe.section(QStringLiteral(" · "), 0, 0).remove(QStringLiteral("像素 "));
-    probeLabel_->setText(probe);
-    probeLabel_->setToolTip(probeText_);
+    if (probeLabel_->text() != probe) probeLabel_->setText(probe);
+    if (probeLabel_->toolTip() != probeText_) probeLabel_->setToolTip(probeText_);
 }
 
 bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
@@ -1242,13 +1254,18 @@ bool ImageWindow::saveImageAs(QString *error) {
 
 void ImageWindow::updateStatus() {
     if (!infoLabel_) return;
-    if (invert_) invert_->setEnabled(hasImage());
+    const bool hasImg = hasImage();
+    if (invert_ && invert_->isEnabled() != hasImg) invert_->setEnabled(hasImg);
     if (compareRawBtn_ && canvas_) {
-        compareRawBtn_->setEnabled(canvas_->hasProcessedImage());
-        const QSignalBlocker block(compareRawBtn_);
-        compareRawBtn_->setChecked(canvas_->isComparingRaw());
+        const bool hasProc = canvas_->hasProcessedImage();
+        if (compareRawBtn_->isEnabled() != hasProc) compareRawBtn_->setEnabled(hasProc);
+        const bool cmp = canvas_->isComparingRaw();
+        if (compareRawBtn_->isChecked() != cmp) {
+            const QSignalBlocker block(compareRawBtn_);
+            compareRawBtn_->setChecked(cmp);
+        }
     }
-    infoText_ = hasImage()
+    infoText_ = hasImg
         ? QStringLiteral("%1 × %2 · %3%4")
               .arg(canvas_->imageSize().width())
               .arg(canvas_->imageSize().height())
@@ -1258,27 +1275,30 @@ void ImageWindow::updateStatus() {
         : (hasError_ ? statusError_ : QStringLiteral("未打开图像"));
     if (satLabel_ && canvas_) {
         const auto st = canvas_->frameStats();
-        const bool saturated = hasImage() && st.valid && st.saturatedRatio > 0.001;
-        satLabel_->setVisible(saturated);
+        const bool saturated = hasImg && st.valid && st.saturatedRatio > 0.001;
+        if (satLabel_->isVisible() != saturated) satLabel_->setVisible(saturated);
         if (saturated) {
-            satLabel_->setText(QStringLiteral("过饱和 %1%")
-                                   .arg(st.saturatedRatio * 100.0, 0, 'f', 1));
+            const QString txt = QStringLiteral("过饱和 %1%")
+                                    .arg(st.saturatedRatio * 100.0, 0, 'f', 1);
+            if (satLabel_->text() != txt) satLabel_->setText(txt);
         }
     }
     if (zoomLabel_) {
-        zoomLabel_->setVisible(hasImage());
-        if (hasImage()) {
-            zoomLabel_->setText(QStringLiteral("%1%")
-                                    .arg(canvas_->viewState().zoom * 100.0, 0, 'f', 0));
+        if (zoomLabel_->isVisible() != hasImg) zoomLabel_->setVisible(hasImg);
+        if (hasImg) {
+            const QString txt = QStringLiteral("%1%")
+                                    .arg(canvas_->viewState().zoom * 100.0, 0, 'f', 0);
+            if (zoomLabel_->text() != txt) zoomLabel_->setText(txt);
         }
     }
     if (wlLabel_) {
-        wlLabel_->setVisible(hasImage());
-        if (hasImage()) {
+        if (wlLabel_->isVisible() != hasImg) wlLabel_->setVisible(hasImg);
+        if (hasImg) {
             const auto st = canvas_->viewState();
-            wlLabel_->setText(QStringLiteral("W %1  /  L %2")
-                                  .arg(st.width, 0, 'f', 0)
-                                  .arg(st.center, 0, 'f', 0));
+            const QString txt = QStringLiteral("W %1  /  L %2")
+                                    .arg(st.width, 0, 'f', 0)
+                                    .arg(st.center, 0, 'f', 0);
+            if (wlLabel_->text() != txt) wlLabel_->setText(txt);
         }
     }
     updateStatusPresentation();

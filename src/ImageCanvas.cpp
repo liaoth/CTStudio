@@ -113,6 +113,7 @@ void ImageCanvas::applyLoadedCtImage(const io::LoadedCtImage &loaded,
     processedImage_ = QImage();
     hasProcessedImage_ = false;
     showingRawComparison_ = false;
+    cvMatDirty_ = true;
     activeFilterLabel_.clear();
     measurements_.clear();
     draft_.reset();
@@ -155,6 +156,7 @@ void ImageCanvas::setImage(const QImage &image) {
     processedImage_ = QImage();
     hasProcessedImage_ = false;
     showingRawComparison_ = false;
+    cvMatDirty_ = true;
     activeFilterLabel_.clear();
     measurements_.clear();
     draft_.reset();
@@ -178,6 +180,14 @@ void ImageCanvas::updateLiveMono16Frame(int w, int h,
                                         const QString &formatLabel) {
     if (w <= 0 || h <= 0 || !pixels) return;
     const bool wasEmpty = image_.isNull();
+    // Release shared CoW reference BEFORE scanLine() so image_ stays refcount==1
+    // and never allocates/deep-copies the entire 16-bit frame buffer on every frame!
+    rawImage_ = QImage();
+    processedImage_ = QImage();
+    hasProcessedImage_ = false;
+    showingRawComparison_ = false;
+    cvMatDirty_ = true;
+
     const bool sizeChanged = (image_.width() != w || image_.height() != h ||
                               image_.format() != QImage::Format_Grayscale16);
     if (sizeChanged) {
@@ -188,10 +198,6 @@ void ImageCanvas::updateLiveMono16Frame(int w, int h,
                     pixels + static_cast<std::size_t>(y) * w,
                     static_cast<std::size_t>(w) * sizeof(std::uint16_t));
     }
-    rawImage_ = image_;
-    processedImage_ = QImage();
-    hasProcessedImage_ = false;
-    showingRawComparison_ = false;
     sixteenBit_ = true;
     validBits_ = std::clamp(validBits, 8, 16);
     sourcePath_.clear();
@@ -209,9 +215,8 @@ void ImageCanvas::updateLiveMono16Frame(int w, int h,
         }
     } else {
         rebuildDisplay();
-        clampPan();
+        if (sizeChanged) clampPan();
         update();
-        notifyStateChanged();
     }
 }
 
@@ -233,6 +238,7 @@ void ImageCanvas::restoreWorkingImageDirect(const QImage &working,
     activeFilterLabel_ = isProcessed ? filterLabel : QString();
     showingRawComparison_ = false;
     image_ = isProcessed ? processedImage_ : rawImage_;
+    cvMatDirty_ = true;
     sixteenBit_ = (image_.format() == QImage::Format_Grayscale16);
     recomputeStats();
     rebuildDisplay();
@@ -251,6 +257,7 @@ void ImageCanvas::setCompareRaw(bool showRaw) {
     if (showingRawComparison_ == showRaw) return;
     showingRawComparison_ = showRaw;
     image_ = showingRawComparison_ ? rawImage_ : processedImage_;
+    cvMatDirty_ = true;
     sixteenBit_ = (image_.format() == QImage::Format_Grayscale16);
     recomputeStats();
     rebuildDisplay();
@@ -263,6 +270,8 @@ void ImageCanvas::clear() {
     processedImage_ = QImage();
     image_ = QImage();
     display_ = QImage();
+    cachedCvMat_.release();
+    cvMatDirty_ = true;
     sourcePath_.clear();
     formatDescription_.clear();
     activeFilterLabel_.clear();
@@ -319,10 +328,17 @@ void ImageCanvas::setSelectedMeasurementId(std::uint64_t id) {
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
+const cv::Mat &ImageCanvas::ensureCvMat() {
+    if (cvMatDirty_) {
+        cachedCvMat_ = image_.isNull() ? cv::Mat() : proc::qImageToCvMatCopy(image_);
+        cvMatDirty_ = false;
+    }
+    return cachedCvMat_;
+}
+
 void ImageCanvas::addMeasurementDirect(proc::MeasurementItem item) {
     if (!image_.isNull()) {
-        const cv::Mat mat = proc::qImageToCvMatCopy(image_);
-        proc::recomputeMeasurement(item, mat, edgeOptions_);
+        proc::recomputeMeasurement(item, ensureCvMat(), edgeOptions_);
     }
     if (item.id == 0) item.id = ++nextMeasurementId_;
     else nextMeasurementId_ = std::max(nextMeasurementId_, item.id);
@@ -337,8 +353,7 @@ void ImageCanvas::replaceMeasurementDirect(const proc::MeasurementItem &item) {
         if (m.id == item.id) {
             m = item;
             if (!image_.isNull()) {
-                const cv::Mat mat = proc::qImageToCvMatCopy(image_);
-                proc::recomputeMeasurement(m, mat, edgeOptions_);
+                proc::recomputeMeasurement(m, ensureCvMat(), edgeOptions_);
             }
             update();
             if (onMeasurementsChanged) onMeasurementsChanged();
@@ -368,7 +383,7 @@ void ImageCanvas::setMeasurementsDirect(std::vector<proc::MeasurementItem> items
 
 void ImageCanvas::recomputeAllMeasurements() {
     if (!image_.isNull() && !measurements_.empty()) {
-        const cv::Mat mat = proc::qImageToCvMatCopy(image_);
+        const cv::Mat &mat = ensureCvMat();
         for (auto &m : measurements_) {
             if (m.kind == proc::MeasurementKind::Line) {
                 m.autoEdgeEnabled = edgeOptions_.enabled;
@@ -420,51 +435,59 @@ void ImageCanvas::recomputeStats() {
     const std::size_t total = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
     if (total == 0) return;
 
-    const double maxPossible = sixteenBit_
-                                   ? static_cast<double>((1 << validBits_) - 1)
-                                   : 255.0;
-    const double satThresh = maxPossible * 0.995;
-    double minV = std::numeric_limits<double>::max();
-    double maxV = 0.0;
-    double sum = 0.0;
-    double sumSq = 0.0;
+    std::uint64_t sum = 0;
+    std::uint64_t sumSq = 0;
     std::size_t satCount = 0;
+    std::uint32_t *hist = stats_.histogram.data();
 
-    for (int y = 0; y < h; ++y) {
-        if (sixteenBit_) {
+    if (sixteenBit_) {
+        const std::uint32_t maxPossible =
+            static_cast<std::uint32_t>((1u << std::clamp(validBits_, 8, 16)) - 1u);
+        const std::uint16_t satThresh =
+            static_cast<std::uint16_t>(maxPossible * 995u / 1000u);
+        const int shift = std::max(0, std::clamp(validBits_, 8, 16) - 6);
+        std::uint16_t minV = 65535;
+        std::uint16_t maxV = 0;
+        for (int y = 0; y < h; ++y) {
             const auto *row =
                 reinterpret_cast<const std::uint16_t *>(image_.constScanLine(y));
             for (int x = 0; x < w; ++x) {
-                const double v = row[x];
-                minV = std::min(minV, v);
-                maxV = std::max(maxV, v);
+                const std::uint16_t v = row[x];
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
                 sum += v;
-                sumSq += v * v;
+                sumSq += static_cast<std::uint64_t>(v) * static_cast<std::uint64_t>(v);
                 if (v >= satThresh) ++satCount;
-                const int bin = std::clamp(
-                    static_cast<int>(v * 63.999 / std::max(1.0, maxPossible)), 0, 63);
-                ++stats_.histogram[static_cast<std::size_t>(bin)];
-            }
-        } else {
-            const auto *row = image_.constScanLine(y);
-            for (int x = 0; x < w; ++x) {
-                const double v = row[x];
-                minV = std::min(minV, v);
-                maxV = std::max(maxV, v);
-                sum += v;
-                sumSq += v * v;
-                if (v >= satThresh) ++satCount;
-                const int bin = std::clamp(static_cast<int>(v * 64 / 256), 0, 63);
-                ++stats_.histogram[static_cast<std::size_t>(bin)];
+                const unsigned int bin = static_cast<unsigned int>(v >> shift);
+                ++hist[bin < 64u ? bin : 63u];
             }
         }
+        stats_.minVal = static_cast<double>(minV);
+        stats_.maxVal = static_cast<double>(maxV);
+    } else {
+        const std::uint8_t satThresh = 254;
+        std::uint8_t minV = 255;
+        std::uint8_t maxV = 0;
+        for (int y = 0; y < h; ++y) {
+            const auto *row = image_.constScanLine(y);
+            for (int x = 0; x < w; ++x) {
+                const std::uint8_t v = row[x];
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+                sum += v;
+                sumSq += static_cast<std::uint64_t>(v) * static_cast<std::uint64_t>(v);
+                if (v >= satThresh) ++satCount;
+                ++hist[v >> 2];
+            }
+        }
+        stats_.minVal = static_cast<double>(minV);
+        stats_.maxVal = static_cast<double>(maxV);
     }
+
     stats_.valid = true;
-    stats_.minVal = minV;
-    stats_.maxVal = maxV;
-    stats_.meanVal = sum / static_cast<double>(total);
-    const double variance =
-        std::max(0.0, sumSq / static_cast<double>(total) - stats_.meanVal * stats_.meanVal);
+    stats_.meanVal = static_cast<double>(sum) / static_cast<double>(total);
+    const double meanSq = static_cast<double>(sumSq) / static_cast<double>(total);
+    const double variance = std::max(0.0, meanSq - stats_.meanVal * stats_.meanVal);
     stats_.stdDev = std::sqrt(variance);
     stats_.saturatedRatio = static_cast<double>(satCount) / static_cast<double>(total);
 }
@@ -514,25 +537,45 @@ void ImageCanvas::rebuildDisplay() {
     }
 
     const int maximum = sixteenBit_ ? 65535 : 255;
-    const double low = state_.center - state_.width * 0.5;
-    const double inverseWidth = 1.0 / std::max(1.0, state_.width);
-    const double inverseGamma = 1.0 / std::max(0.05, state_.gamma);
-    std::vector<quint8> lookup(static_cast<std::size_t>(maximum) + 1);
-    quint8 *lutWrite = lookup.data();
-    for (int value = 0; value <= maximum; ++value) {
-        double mapped = (value - low) * inverseWidth;
-        mapped = std::clamp(mapped, 0.0, 1.0);
-        if (state_.gamma != 1.0) {
-            mapped = std::pow(mapped, inverseGamma);
+    const bool lutMatches =
+        lutValid_ &&
+        lutSixteenBit_ == sixteenBit_ &&
+        std::abs(lutCenter_ - state_.center) < 1e-9 &&
+        std::abs(lutWidth_ - state_.width) < 1e-9 &&
+        std::abs(lutGamma_ - state_.gamma) < 1e-9 &&
+        lutInvert_ == state_.invert &&
+        cachedLut_.size() == static_cast<std::size_t>(maximum) + 1;
+
+    if (!lutMatches) {
+        const double low = state_.center - state_.width * 0.5;
+        const double inverseWidth = 1.0 / std::max(1.0, state_.width);
+        const double inverseGamma = 1.0 / std::max(0.05, state_.gamma);
+        const bool unitGamma = std::abs(state_.gamma - 1.0) < 1e-9;
+        cachedLut_.resize(static_cast<std::size_t>(maximum) + 1);
+        quint8 *lutWrite = cachedLut_.data();
+        for (int value = 0; value <= maximum; ++value) {
+            double mapped = (value - low) * inverseWidth;
+            if (mapped <= 0.0) {
+                mapped = 0.0;
+            } else if (mapped >= 1.0) {
+                mapped = 1.0;
+            } else if (!unitGamma) {
+                mapped = std::pow(mapped, inverseGamma);
+            }
+            if (state_.invert) {
+                mapped = 1.0 - mapped;
+            }
+            lutWrite[value] = static_cast<quint8>(mapped * 255.0 + 0.5);
         }
-        if (state_.invert) {
-            mapped = 1.0 - mapped;
-        }
-        lutWrite[value] =
-            static_cast<quint8>(std::lround(mapped * 255.0));
+        lutValid_ = true;
+        lutSixteenBit_ = sixteenBit_;
+        lutCenter_ = state_.center;
+        lutWidth_ = state_.width;
+        lutGamma_ = state_.gamma;
+        lutInvert_ = state_.invert;
     }
 
-    const quint8 *lut = lookup.data();
+    const quint8 *lut = cachedLut_.data();
     const int width = image_.width();
     const int height = image_.height();
     for (int y = 0; y < height; ++y) {
@@ -1026,8 +1069,7 @@ void ImageCanvas::commitDraftMeasurement() {
     draft_.reset();
     item.id = ++nextMeasurementId_;
     if (!image_.isNull()) {
-        const cv::Mat mat = proc::qImageToCvMatCopy(image_);
-        proc::recomputeMeasurement(item, mat, edgeOptions_);
+        proc::recomputeMeasurement(item, ensureCvMat(), edgeOptions_);
     }
     if (onMeasurementCommitted) {
         onMeasurementCommitted(std::move(item));
@@ -1182,8 +1224,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
                                        anchor.y() + (dy >= 0.0 ? side : -side));
                 }
                 m.points[draggingHandleIdx_] = targetPt;
-                const cv::Mat mat = proc::qImageToCvMatCopy(image_);
-                proc::recomputeMeasurement(m, mat, edgeOptions_);
+                proc::recomputeMeasurement(m, ensureCvMat(), edgeOptions_);
                 update();
                 if (onMeasurementsChanged) onMeasurementsChanged();
                 break;
@@ -1209,13 +1250,11 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
                                 anchor.y() + (dy >= 0.0 ? side : -side));
             }
             draft_->points[1] = endPt;
-            const cv::Mat mat = proc::qImageToCvMatCopy(image_);
-            proc::recomputeMeasurement(*draft_, mat, edgeOptions_);
+            proc::recomputeMeasurement(*draft_, ensureCvMat(), edgeOptions_);
         } else if (draft_->kind == proc::MeasurementKind::Angle) {
             draft_->points.back() = imgPos;
             if (draft_->points.size() >= 3) {
-                const cv::Mat mat = proc::qImageToCvMatCopy(image_);
-                proc::recomputeMeasurement(*draft_, mat, edgeOptions_);
+                proc::recomputeMeasurement(*draft_, ensureCvMat(), edgeOptions_);
             }
         }
         update();

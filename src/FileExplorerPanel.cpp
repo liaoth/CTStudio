@@ -74,6 +74,8 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     // Row 3: System file tree (shows all drives, folders, and files)
     model_ = new QFileSystemModel(this);
     model_->setReadOnly(true);
+    model_->setOption(QFileSystemModel::DontUseCustomDirectoryIcons, true);
+    model_->setOption(QFileSystemModel::DontResolveSymlinks, true);
     model_->setFilter(QDir::AllDirs | QDir::Files | QDir::Drives | QDir::NoDotAndDotDot);
     model_->setNameFilterDisables(false);
 

@@ -127,6 +127,12 @@ private:
     QPushButton *pauseBtn_ = nullptr;
     QPushButton *resumeBtn_ = nullptr;
     QPushButton *stopBtn_ = nullptr;
+
+    // Preflight deduplication cache (prevents redundant validation during polling)
+    bool preflightDirty_ = true;
+    bool lastPreflightPassed_ = false;
+    QString lastPreflightKey_;
+    qint64 lastPreflightCheckMs_ = 0;
 };
 
 // Bottom Dock: Live Alarm Center (Acknowledge vs Hardware Reset separated!)
