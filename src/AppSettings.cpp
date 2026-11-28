@@ -43,7 +43,7 @@ constexpr auto kMinimumLogLevel = "logging/minimumLevel";
 
 constexpr bool kDefaultRestoreLayout = true;
 constexpr bool kDefaultAutoSaveLayout = true;
-constexpr bool kDefaultMaximize = false;
+constexpr bool kDefaultMaximize = true;
 constexpr bool kDefaultConfirmCloseMultiple = true;
 constexpr bool kDefaultConfirmExit = false;
 constexpr bool kDefaultFitNewImage = true;

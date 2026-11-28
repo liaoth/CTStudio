@@ -528,7 +528,7 @@ void SettingsDialog::resetToDialogDefaults() {
     applyPreview();
     restoreLayoutCheck_->setChecked(true);
     autoSaveLayoutCheck_->setChecked(true);
-    maximizeCheck_->setChecked(false);
+    maximizeCheck_->setChecked(true);
     confirmMultipleCheck_->setChecked(true);
     confirmExitCheck_->setChecked(false);
     fitNewImageCheck_->setChecked(true);
