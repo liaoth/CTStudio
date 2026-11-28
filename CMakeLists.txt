@@ -183,24 +183,6 @@ if(WIN32)
 endif()
 ct_enable_utf8(ct_image_core)
 
-# Compatibility suite for the pre-migration workspace. The product executable
-# links ct_image_core and the WorkbenchShell modules, not this legacy manager.
-add_library(ct_image_workspace STATIC
-    src/CommandSearch.h
-    src/DockFocusFrame.cpp
-    src/DockFocusFrame.h
-    src/ImageDocumentHost.cpp
-    src/ImageDocumentHost.h
-    src/ImageDropPolicy.cpp
-    src/ImageDropPolicy.h
-    src/ImageWorkspaceManager.cpp
-    src/ImageWorkspaceManager.h
-    src/StudioDockComponents.cpp
-    src/StudioDockComponents.h)
-target_include_directories(ct_image_workspace PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(ct_image_workspace PUBLIC ct_image_core)
-ct_enable_utf8(ct_image_workspace)
-
 add_library(ct_application_modules STATIC
     src/CtModules.cpp
     src/CtModules.h
@@ -208,6 +190,8 @@ add_library(ct_application_modules STATIC
     src/SettingsDialog.h
     src/LogPanel.cpp
     src/LogPanel.h
+    src/SplashScreen.cpp
+    src/SplashScreen.h
     src/StatusPanels.cpp
     src/StatusPanels.h)
 target_include_directories(ct_application_modules PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -232,7 +216,7 @@ qt_add_resources(CTStudio "ct_icons"
         resources/icons/chevron-right.svg
         resources/icons/chevron-up.svg)
 target_sources(CTStudio PRIVATE resources/CTStudio.manifest)
-set_target_properties(ct_image_core ct_image_workspace CTStudio PROPERTIES
+set_target_properties(ct_image_core CTStudio PROPERTIES
     DEBUG_POSTFIX "")
 
 # Ship the complete, pinned Fluent SVG catalogue as local files. The stamp
@@ -279,18 +263,6 @@ if(BUILD_TESTING)
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(ImageWorkspaceTest
-        tests/ImageWorkspaceTest.cpp
-        tests/TestMain.cpp
-        src/SettingsDialog.cpp)
-    target_link_libraries(ImageWorkspaceTest PRIVATE
-        ct_image_workspace ct_logging GTest::gtest Qt6::Widgets)
-    add_dependencies(ImageWorkspaceTest ct_fluent_icons)
-    ct_enable_utf8(ImageWorkspaceTest)
-    set_target_properties(ImageWorkspaceTest PROPERTIES DEBUG_POSTFIX "")
-    add_test(NAME ImageWorkspace COMMAND ImageWorkspaceTest)
-    set_tests_properties(ImageWorkspace PROPERTIES TIMEOUT 240)
-
     add_executable(WorkbenchKitTest tests/WorkbenchKitTest.cpp)
     target_link_libraries(WorkbenchKitTest PRIVATE
         WorkbenchWidgets ${CT_ADS_TARGET} GTest::gtest Qt6::Widgets)
@@ -300,7 +272,7 @@ if(BUILD_TESTING)
 
     add_executable(CtMigrationTest tests/CtMigrationTest.cpp)
     target_link_libraries(CtMigrationTest PRIVATE
-        ct_application_modules GTest::gtest Qt6::Widgets)
+        ct_application_modules ct_logging GTest::gtest Qt6::Widgets)
     add_dependencies(CtMigrationTest ct_fluent_icons)
     ct_enable_utf8(CtMigrationTest)
     set_target_properties(CtMigrationTest PROPERTIES DEBUG_POSTFIX "")

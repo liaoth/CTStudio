@@ -1,14 +1,32 @@
 #include "CtModules.h"
 #include "AppSettings.h"
+#include "IconManager.h"
+#include "ImageCanvas.h"
+#include "ImageSaveDialog.h"
+#include "ImageWindow.h"
+#include "LogPanel.h"
+#include "Logging.h"
+#include "NotificationManager.h"
+#include "SettingsDialog.h"
+#include "SplashScreen.h"
+#include "Theme.h"
+
 #include <DockWidget.h>
 #include <DockWidgetTab.h>
-#include <QMenu>
-#include <QTimer>
-#include <QTemporaryDir>
-#include <QJsonDocument>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QDirIterator>
+#include <QImageReader>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QScopeGuard>
-#include "ImageWindow.h"
+#include <QScrollBar>
+#include <QTemporaryDir>
+#include <QTimer>
 
 #include <workbench/CommandRegistry.h>
 #include <workbench/Services.h>
@@ -24,6 +42,9 @@
 #include <QStandardPaths>
 
 #include <gtest/gtest.h>
+
+#include <chrono>
+#include <filesystem>
 
 namespace {
 workbench::ApplicationInfo info(const QString &id) {
@@ -397,11 +418,293 @@ TEST(CtMigration, RestoresChromeAndPersistentStatus) {
     QApplication::processEvents();
     EXPECT_FALSE(search->isVisible());
 }
+
+TEST(CtMigration, LoggingSinkAndLogPanelMainThreadNoDeadlock) {
+    std::vector<ct::logging::Entry> entries;
+    const auto sink = ct::logging::addSink(
+        [&](const ct::logging::Entry &entry) {
+            entries.push_back(entry);
+            if (entry.category == "reentrant-trigger") {
+                ct::logging::debug("nested", "inner");
+            }
+        });
+    ct::LogPanel panel;
+    ct::logging::info("reentrant-trigger", "hello {}", 42);
+    QApplication::processEvents();
+    ct::logging::removeSink(sink);
+
+    bool foundOuter = false;
+    bool foundNested = false;
+    for (const auto &entry : entries) {
+        if (entry.category == "reentrant-trigger" && entry.message == "hello 42")
+            foundOuter = true;
+        if (entry.category == "nested" && entry.message == "inner")
+            foundNested = true;
+    }
+    EXPECT_TRUE(foundOuter);
+    EXPECT_TRUE(foundNested);
+}
+
+TEST(CtMigration, ImageCanvas16BitReusesBufferAndAllowsEdgePan) {
+    QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+    QImage image(64, 32, QImage::Format_Grayscale16);
+    image.fill(0);
+    for (int y = 0; y < image.height(); ++y) {
+        auto *line = reinterpret_cast<quint16 *>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            line[x] = static_cast<quint16>(x * 1000 + y);
+        }
+    }
+    const QString path = tempDir.filePath(QStringLiteral("gray16.png"));
+    ASSERT_TRUE(image.save(path, "PNG"));
+
+    ct::ImageCanvas canvas;
+    canvas.resize(40, 20);
+    QString error;
+    ASSERT_TRUE(canvas.loadImage(path, &error)) << error.toStdString();
+    EXPECT_EQ(canvas.formatDescription(), QStringLiteral("Mono16"));
+    EXPECT_DOUBLE_EQ(canvas.maximumRawValue(), 65535.0);
+
+    const uchar *beforeBits = canvas.displayImage().constBits();
+    canvas.applyWindowLevel(20000.0, 30000.0, 1.5, true);
+    EXPECT_EQ(canvas.displayImage().constBits(), beforeBits);
+
+    auto view = canvas.viewState();
+    view.zoom = 10.0;
+    canvas.setViewState(view, false);
+    canvas.setPan(QPointF(300.0, 140.0), false);
+    EXPECT_NEAR(canvas.pan().x(), 300.0, 1e-6);
+    EXPECT_NEAR(canvas.pan().y(), 140.0, 1e-6);
+}
+
+TEST(CtMigration, ImageWindowScrollbarsTrackPanAndFit) {
+    ct::ImageWindow window(QStringLiteral("scroll-test"));
+    window.resize(460, 340);
+    window.show();
+    QCoreApplication::processEvents();
+    QString error;
+    ASSERT_TRUE(window.openSample(0, &error)) << error.toStdString();
+    QCoreApplication::processEvents();
+    window.canvas()->actualSize();
+    QCoreApplication::processEvents();
+
+    auto *vertical =
+        window.findChild<QScrollBar *>(QStringLiteral("ImageVerticalScrollBar"));
+    auto *horizontal = window.findChild<QScrollBar *>(
+        QStringLiteral("ImageHorizontalScrollBar"));
+    ASSERT_TRUE(vertical);
+    ASSERT_TRUE(horizontal);
+    EXPECT_TRUE(vertical->isVisible());
+    EXPECT_TRUE(horizontal->isVisible());
+    ASSERT_GT(vertical->maximum(), 0);
+    ASSERT_GT(horizontal->maximum(), 0);
+
+    vertical->setValue(vertical->minimum());
+    QCoreApplication::processEvents();
+    EXPECT_NEAR(window.canvas()->pan().y(),
+                vertical->maximum() * 0.5, 2.0);
+
+    window.canvas()->fitToWindow();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(vertical->maximum(), 0);
+    EXPECT_EQ(horizontal->maximum(), 0);
+    window.close();
+}
+
+TEST(CtMigration, Save16BitImageSupportsPngTiffBmpJpegWithContrast) {
+    QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+    QImage image(64, 64, QImage::Format_Grayscale16);
+    for (int y = 0; y < image.height(); ++y) {
+        auto *line = reinterpret_cast<quint16 *>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            line[x] = static_cast<quint16>(1000 + x * 45);
+        }
+    }
+    const QString srcPath = tempDir.filePath(QStringLiteral("ct12bit.png"));
+    ASSERT_TRUE(image.save(srcPath, "PNG"));
+
+    ct::ImageWindow window(QStringLiteral("save-16bit-test"));
+    QString error;
+    ASSERT_TRUE(window.openFile(srcPath, QString(), &error)) << error.toStdString();
+
+    for (const QString &ext : {"png", "bmp", "jpg"}) {
+        const QString outPath = tempDir.filePath(QStringLiteral("out.") + ext);
+        ASSERT_TRUE(window.saveImageToPath(outPath,
+                                           ct::ImageSaveContent::SourcePixels,
+                                           &error))
+            << ext.toStdString() << ": " << error.toStdString();
+        const QImage loaded = QImageReader(outPath).read();
+        ASSERT_FALSE(loaded.isNull()) << ext.toStdString();
+        EXPECT_EQ(loaded.size(), image.size());
+        if (ext == QStringLiteral("bmp") || ext == QStringLiteral("jpg")) {
+            // Normalized 12-bit dynamic range must span dark-to-bright, not black.
+            EXPECT_LT(loaded.pixelColor(0, 0).red(), 30);
+            EXPECT_GT(loaded.pixelColor(63, 0).red(), 220);
+        }
+    }
+    EXPECT_FALSE(window.saveImageToPath(srcPath,
+                                        ct::ImageSaveContent::SourcePixels,
+                                        &error));
+}
+
+TEST(CtMigration, IconManagerAppSettingsSettingsDialogAndExportDefaults) {
+    auto &icons = ct::IconManager::instance();
+    QDirIterator files(icons.iconDirectory(), {QStringLiteral("*.svg")},
+                       QDir::Files, QDirIterator::Subdirectories);
+    int svgCount = 0;
+    while (files.hasNext()) { files.next(); ++svgCount; }
+    EXPECT_EQ(svgCount, 21847);
+    ASSERT_TRUE(icons.hasIcon(QStringLiteral("add")));
+    icons.setDark(true);
+    const QIcon dark = icons.icon(QStringLiteral("add"));
+    ASSERT_FALSE(dark.isNull());
+    EXPECT_EQ(dark.cacheKey(), icons.icon(QStringLiteral("add")).cacheKey());
+    QAction boundAction(nullptr);
+    icons.bind(&boundAction, QStringLiteral("add"), 20);
+    EXPECT_FALSE(boundAction.icon().isNull());
+
+    auto &settings = ct::AppSettings::instance();
+    settings.reset();
+    EXPECT_EQ(settings.fontScale(), 100);
+    EXPECT_EQ(settings.interfaceDensity(), 1);
+    EXPECT_EQ(settings.exportFormat(), QStringLiteral("png"));
+    settings.setThemeMode(ct::AppSettings::ThemeMode::Dark);
+    ct::theme::setMode(2);
+    ct::SettingsDialog dialog;
+    auto *font = dialog.findChild<QComboBox *>(QStringLiteral("SettingsFontScale"));
+    auto *theme = dialog.findChild<QComboBox *>(QStringLiteral("SettingsTheme"));
+    auto *openDir = dialog.findChild<QLineEdit *>(QStringLiteral("SettingsOpenDirectory"));
+    auto *buttons = dialog.findChild<QDialogButtonBox *>();
+    ASSERT_TRUE(font && theme && openDir && buttons);
+    dialog.show();
+    font->setCurrentIndex(font->findData(125));
+    theme->setCurrentIndex(theme->findData(1));
+    EXPECT_EQ(settings.fontScale(), 125);
+    EXPECT_FALSE(ct::theme::isDark());
+    openDir->setText(QStringLiteral("Z:/CTStudio/nonexistent-directory"));
+    QTimer::singleShot(0, &dialog, [] {
+        if (auto *warning = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+            warning->accept();
+    });
+    buttons->button(QDialogButtonBox::Ok)->click();
+    EXPECT_TRUE(dialog.isVisible());
+    static_cast<QDialog &>(dialog).reject();
+    EXPECT_EQ(settings.fontScale(), 100);
+    EXPECT_TRUE(ct::theme::isDark());
+    settings.reset();
+    ct::theme::setMode(0);
+
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    settings.setExportDirectory(directory.path());
+    settings.setExportFormat(QStringLiteral("tiff"));
+    settings.setExportContent(1);
+    ct::ImageWindow window(QStringLiteral("export-default-test"));
+    const QString path = window.suggestedSavePath();
+    ct::ImageSaveDialog saveDialog(path, QString());
+    EXPECT_EQ(saveDialog.contentMode(), ct::ImageSaveContent::DisplayedImage);
+    auto *formatCombo = saveDialog.findChild<QComboBox *>();
+    ASSERT_NE(formatCombo, nullptr);
+    formatCombo->setCurrentIndex(formatCombo->findData(QStringLiteral("jpeg")));
+    EXPECT_TRUE(saveDialog.selectedPath().endsWith(QStringLiteral(".jpg")));
+    settings.reset();
+}
+
+TEST(CtMigration, SettingsDialogAvoidsRedundantAppearanceRefreshes) {
+    auto &settings = ct::AppSettings::instance();
+    settings.reset();
+    settings.setThemeMode(ct::AppSettings::ThemeMode::Dark);
+    ct::theme::applyAppearance(2);
+
+    int changeSignals = 0;
+    auto conn = QObject::connect(&ct::theme::Events::instance(),
+                                 &ct::theme::Events::changed,
+                                 [&changeSignals](bool) { ++changeSignals; });
+    auto disconnectGuard = qScopeGuard([&] { QObject::disconnect(conn); });
+
+    {
+        ct::SettingsDialog dialog;
+        // Opening SettingsDialog must not trigger any appearance refresh.
+        EXPECT_EQ(changeSignals, 0);
+        // Cancelling without changes must not trigger any appearance refresh.
+        static_cast<QDialog &>(dialog).reject();
+        EXPECT_EQ(changeSignals, 0);
+    }
+
+    {
+        ct::SettingsDialog dialog;
+        auto *themeCombo = dialog.findChild<QComboBox *>(QStringLiteral("SettingsTheme"));
+        ASSERT_NE(themeCombo, nullptr);
+        themeCombo->setCurrentIndex(themeCombo->findData(1)); // Light
+        // Changing theme once must emit exactly 1 refresh, not 2.
+        EXPECT_EQ(changeSignals, 1);
+        static_cast<QDialog &>(dialog).reject();
+        // Cancelling after preview reverts in exactly 1 refresh, not 2.
+        EXPECT_EQ(changeSignals, 2);
+    }
+
+    settings.reset();
+    ct::theme::applyAppearance(0);
+}
+
+TEST(CtMigration, AppearanceAtomicUpdateIconCacheAndCanvasFastPath) {
+    // 1. Atomic setAppearance emits changed() only once even when both mode and accent change.
+    workbench::Appearance appearance;
+    appearance.setAppearance(workbench::ThemeMode::Dark, QColor(QStringLiteral("#4F94FF")));
+    int appearanceSignals = 0;
+    QObject::connect(&appearance, &workbench::Appearance::changed,
+                     [&appearanceSignals]() { ++appearanceSignals; });
+    appearance.setAppearance(workbench::ThemeMode::Light, QColor(QStringLiteral("#2563EB")));
+    EXPECT_EQ(appearanceSignals, 1);
+    appearance.setAppearance(workbench::ThemeMode::Light, QColor(QStringLiteral("#2563EB")));
+    EXPECT_EQ(appearanceSignals, 1);
+
+    // 2. IconManager preserves rendered icons across dark/light toggles.
+    auto &icons = ct::IconManager::instance();
+    icons.setDark(true);
+    const qint64 darkKey = icons.icon(QStringLiteral("add"), 20).cacheKey();
+    icons.setDark(false);
+    const qint64 lightKey = icons.icon(QStringLiteral("add"), 20).cacheKey();
+    EXPECT_NE(darkKey, lightKey);
+    icons.setDark(true);
+    EXPECT_EQ(icons.icon(QStringLiteral("add"), 20).cacheKey(), darkKey);
+
+    // 3. ImageCanvas uses O(1) shallow copy for identity Mono8 and skips rebuildDisplay on zoom/pan.
+    QImage mono8(256, 192, QImage::Format_Grayscale8);
+    mono8.fill(96);
+    ct::ImageCanvas canvas;
+    canvas.setImage(mono8);
+    const uchar *initialBits = canvas.displayImage().constBits();
+    EXPECT_EQ(initialBits, canvas.sourceImage().constBits());
+    auto state = canvas.viewState();
+    state.zoom = 2.0;
+    state.panX = 12.0;
+    canvas.setViewState(state, false);
+    EXPECT_EQ(canvas.displayImage().constBits(), initialBits);
+
+    // 4. SplashScreen renders cleanly at arbitrary progress stages.
+    ct::SplashScreen splash(QStringLiteral("1.0.0"));
+    splash.setProgress(55, QStringLiteral("正在恢复工作区…"));
+    const QPixmap rendered = splash.grab();
+    EXPECT_FALSE(rendered.isNull());
+    EXPECT_GT(rendered.width(), 500);
+    EXPECT_GT(rendered.height(), 300);
+}
 } // namespace
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
+    const QString logDir = QDir::tempPath() +
+        QStringLiteral("/ctstudio-migration-tests/%1/logs")
+            .arg(QCoreApplication::applicationPid());
+    QDir().mkpath(logDir);
+    ct::logging::initialize(std::filesystem::path(logDir.toStdWString()),
+                            "ctstudio-migration-test", false);
     ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
+    const int result = RUN_ALL_TESTS();
+    ct::logging::shutdown();
+    return result;
 }

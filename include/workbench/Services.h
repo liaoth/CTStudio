@@ -10,6 +10,7 @@
 
 class QApplication;
 class QSystemTrayIcon;
+class QTimer;
 
 namespace workbench {
 
@@ -21,6 +22,7 @@ public:
     explicit Appearance(QObject *parent = nullptr);
     void setThemeMode(ThemeMode mode);
     void setAccent(QColor color);
+    void setAppearance(ThemeMode mode, QColor accent);
     void apply(QApplication &application);
     ThemeMode themeMode() const { return mode_; }
     QColor accent() const { return accent_; }
@@ -29,7 +31,7 @@ signals:
     void changed();
 private:
     ThemeMode mode_ = ThemeMode::System;
-    QColor accent_ = QColor(QStringLiteral("#8b7cf6"));
+    QColor accent_ = QColor(QStringLiteral("#4F94FF"));
 };
 
 class WORKBENCH_WIDGETS_API IconProvider final {
@@ -57,6 +59,7 @@ private:
     bool deliver(const QString &title, const QString &message);
     QString applicationName_;
     QSystemTrayIcon *tray_ = nullptr;
+    QTimer *hideTimer_ = nullptr;
     bool enabled_ = true;
 };
 

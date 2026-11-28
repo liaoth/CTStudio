@@ -20,7 +20,7 @@ public:
     bool registered() const { return registered_; }
     QString newImage();
     bool openFile(const QString &path);
-    bool openSample(int index);
+    bool openSample(int index, QString *createdId = nullptr);
     ImageWindow *activeImage() const;
     void openDemoImages();
 private:

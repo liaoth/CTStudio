@@ -97,7 +97,7 @@ bool ImageModule::openFile(const QString &path) {
     return true;
 }
 
-bool ImageModule::openSample(int index) {
+bool ImageModule::openSample(int index, QString *createdId) {
     const auto id = nextId();
     const auto title = demo::sampleTitle(index);
     const QJsonObject source{{QStringLiteral("kind"), QStringLiteral("sample")},
@@ -110,13 +110,15 @@ bool ImageModule::openSample(int index) {
         report(shell_, QStringLiteral("示例图像读取失败：%1").arg(title), true);
         return false;
     }
+    if (createdId) *createdId = id;
     return true;
 }
 
 void ImageModule::openDemoImages() {
     QStringList ids;
     for (int index = 0; index < demo::kSampleCount; ++index) {
-        if (openSample(index)) ids.append(shell_.activeDocumentId());
+        QString id;
+        if (openSample(index, &id) && !id.isEmpty()) ids.append(id);
     }
     if (ids.size() >= 2)
         shell_.splitDocumentRelative(ids.at(1), ids.at(0), Qt::Horizontal);
@@ -183,8 +185,10 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
                 }
                 image->restoreViewState(state.value(QStringLiteral("view")).toObject());
             }
-            image->onTitleChanged = [this, image, id]() {
-                shell_.setDocumentTitle(id, image->displayTitle());
+            image->onTitleChanged = [this, image = QPointer(image), id]() {
+                if (image && shell_.documentWidget(id) == image) {
+                    shell_.setDocumentTitle(id, image->displayTitle());
+                }
             };
             image->onCloseRequested = [this, id]() { shell_.closeDocument(id); };
             image->onFocusRequested = [this, id]() {
@@ -194,13 +198,15 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             return image;
         },
         [](QWidget *widget) {
-            auto *image = static_cast<ImageWindow *>(widget);
+            auto *image = dynamic_cast<ImageWindow *>(widget);
+            if (!image) return QJsonObject{};
             return QJsonObject{{QStringLiteral("id"), image->id()},
                                {QStringLiteral("source"), image->sourceDescriptor()},
                                {QStringLiteral("view"), image->viewStateJson()}};
         },
         [this](QWidget *widget, QMenu *menu) {
-            auto *image = static_cast<ImageWindow *>(widget);
+            auto *image = dynamic_cast<ImageWindow *>(widget);
+            if (!image) return;
             auto *save = menu->addAction(QStringLiteral("保存图像…"));
             save->setEnabled(image->hasImage());
             QObject::connect(save, &QAction::triggered, menu, [this, image]() {
@@ -242,7 +248,8 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         [this]() {
             const auto paths = QFileDialog::getOpenFileNames(shell_.window(),
                 QStringLiteral("打开图像"), AppSettings::instance().lastImageDirectory(),
-                QStringLiteral("图像 (*.png *.bmp *.jpg *.jpeg *.tif *.tiff);;所有文件 (*.*)"));
+                QStringLiteral("图像 (*.png *.bmp *.jpg *.jpeg *.tif *.tiff);;所有文件 (*.*)"),
+                nullptr, QFileDialog::DontUseNativeDialog);
             for (const auto &path : paths) openFile(path);
         }, true);
     registerAction(context, QStringLiteral("ct.image.demo"), QStringLiteral("全部示例"),
@@ -348,11 +355,11 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
          QStringLiteral("帧率"), QStringLiteral("温度")});
     motion_ = new MotionStatusPanel;
     registered_ &= context.addPanel(QStringLiteral("panel.source"), QStringLiteral("射线源"),
-        source_, {DockLocation::Right, QStringLiteral("device"), 270, 180});
+        source_, {DockLocation::Right, QStringLiteral("device"), 336, 180});
     registered_ &= context.addPanel(QStringLiteral("panel.detector"), QStringLiteral("探测器"),
-        detector_, {DockLocation::Right, QStringLiteral("device"), 270, 180});
+        detector_, {DockLocation::Right, QStringLiteral("device"), 336, 180});
     registered_ &= context.addPanel(QStringLiteral("panel.motion"), QStringLiteral("运动控制"),
-        motion_, {DockLocation::Right, QStringLiteral("device"), 270, 220});
+        motion_, {DockLocation::Right, QStringLiteral("device"), 336, 220});
     for (const auto &item : {std::pair{QStringLiteral("panel.source"), QStringLiteral("射线源")},
                              std::pair{QStringLiteral("panel.detector"), QStringLiteral("探测器")},
                              std::pair{QStringLiteral("panel.motion"), QStringLiteral("运动控制")}}) {
@@ -383,11 +390,11 @@ void LogModule::registerWith(workbench::WorkbenchContext &context) {
     auto *alarm = new AlarmPanel;
     auto *tasks = new TaskQueuePanel;
     registered_ &= context.addPanel(QStringLiteral("panel.log"), QStringLiteral("采集日志"),
-        log_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 180});
+        log_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
     registered_ &= context.addPanel(QStringLiteral("panel.alarms"), QStringLiteral("设备告警"),
-        alarm, {DockLocation::Bottom, QStringLiteral("activity"), 460, 180});
+        alarm, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
     registered_ &= context.addPanel(QStringLiteral("panel.tasks"), QStringLiteral("任务队列"),
-        tasks, {DockLocation::Bottom, QStringLiteral("activity"), 460, 180});
+        tasks, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
     auto *clear = action(shell_.window(), QStringLiteral("清空日志视图"),
                          QStringLiteral("dismiss"));
     QObject::connect(clear, &QAction::triggered, shell_.window(),
@@ -411,14 +418,13 @@ void SettingsModule::registerWith(workbench::WorkbenchContext &context) {
                             QStringLiteral("settings"), QKeySequence(QStringLiteral("Ctrl+,")));
     QObject::connect(settings, &QAction::triggered, shell_.window(), [this]() {
         SettingsDialog dialog(shell_.window());
-        dialog.exec();
+        if (dialog.exec() != QDialog::Accepted) return;
         NotificationManager::instance().syncPreferences();
-        const auto mode = AppSettings::instance().themeMode();
-        shell_.appearance().setThemeMode(static_cast<workbench::ThemeMode>(mode));
-        theme::setMode(static_cast<int>(mode));
-        theme::refreshAppearance();
-        shell_.setInterfaceScale(AppSettings::instance().fontScale());
-        IconManager::instance().setDark(theme::isDark());
+        for (const auto &id : shell_.documentIds()) {
+            if (auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id))) {
+                image->applyDisplaySettings();
+            }
+        }
     });
     registered_ &= context.addCommand(QStringLiteral("ct.settings.open"), settings,
         {QStringLiteral("设置"), QStringLiteral("应用设置"), CommandSize::Large, {}});

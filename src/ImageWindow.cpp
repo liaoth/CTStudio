@@ -28,6 +28,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace ct {
 namespace {
@@ -37,6 +39,39 @@ QString fileDisplayName(const QString &path) {
         return {};
     }
     return QFileInfo(path).fileName();
+}
+
+QImage normalize16To8Bit(const QImage &src) {
+    if (src.isNull() || src.format() != QImage::Format_Grayscale16) {
+        return src;
+    }
+    quint16 minVal = std::numeric_limits<quint16>::max();
+    quint16 maxVal = 0;
+    for (int y = 0; y < src.height(); ++y) {
+        const auto *line = reinterpret_cast<const quint16 *>(src.constScanLine(y));
+        for (int x = 0; x < src.width(); ++x) {
+            minVal = std::min(minVal, line[x]);
+            maxVal = std::max(maxVal, line[x]);
+        }
+    }
+    QImage out(src.size(), QImage::Format_Grayscale8);
+    if (out.isNull()) {
+        return {};
+    }
+    if (maxVal == minVal) {
+        out.fill(static_cast<quint8>(std::lround(minVal / 257.0)));
+        return out;
+    }
+    const double scale = 255.0 / static_cast<double>(maxVal - minVal);
+    for (int y = 0; y < src.height(); ++y) {
+        const auto *in = reinterpret_cast<const quint16 *>(src.constScanLine(y));
+        auto *dst = out.scanLine(y);
+        for (int x = 0; x < src.width(); ++x) {
+            dst[x] = static_cast<quint8>(
+                std::clamp<long>(std::lround((in[x] - minVal) * scale), 0, 255));
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -135,13 +170,6 @@ void ImageWindow::buildUi() {
     connect(focusAction, &QAction::triggered, this, [this]() {
         if (onFocusRequested) onFocusRequested();
     });
-    auto *closeAction = addIconAction(QStringLiteral("关闭"),
-        QStringLiteral("关闭此图像窗口"), QStringLiteral("dismiss"));
-    connect(closeAction, &QAction::triggered, this, [this]() {
-        if (onCloseRequested) {
-            onCloseRequested();
-        }
-    });
 
     layout->addWidget(toolbar_);
 
@@ -182,11 +210,11 @@ void ImageWindow::buildUi() {
                 const double scaledH =
                     canvas_->imageSize().height() * state.zoom;
                 const double maxPanY =
-                    std::max(0.0, (scaledH - canvas_->height()) * 0.5);
+                    scaledH > canvas_->height() ? scaledH * 0.5 : 0.0;
                 const double scaledW =
                     canvas_->imageSize().width() * state.zoom;
                 const double maxPanX =
-                    std::max(0.0, (scaledW - canvas_->width()) * 0.5);
+                    scaledW > canvas_->width() ? scaledW * 0.5 : 0.0;
                 const double panX = horizontalScroll_
                                         ? maxPanX - horizontalScroll_->value()
                                         : state.panX;
@@ -201,11 +229,11 @@ void ImageWindow::buildUi() {
                 const double scaledW =
                     canvas_->imageSize().width() * state.zoom;
                 const double maxPanX =
-                    std::max(0.0, (scaledW - canvas_->width()) * 0.5);
+                    scaledW > canvas_->width() ? scaledW * 0.5 : 0.0;
                 const double scaledH =
                     canvas_->imageSize().height() * state.zoom;
                 const double maxPanY =
-                    std::max(0.0, (scaledH - canvas_->height()) * 0.5);
+                    scaledH > canvas_->height() ? scaledH * 0.5 : 0.0;
                 const double panY = verticalScroll_
                                         ? maxPanY - verticalScroll_->value()
                                         : state.panY;
@@ -215,11 +243,13 @@ void ImageWindow::buildUi() {
     auto *statusBar = new QWidget(this);
     statusBar->setObjectName(QStringLiteral("ImageStatusBar"));
     auto *statusLayout = new QHBoxLayout(statusBar);
-    statusLayout->setContentsMargins(8, 1, 8, 1);
-    statusLayout->setSpacing(8);
+    statusLayout->setContentsMargins(8, 2, 10, 2);
+    statusLayout->setSpacing(10);
     infoLabel_ = new QLabel(statusBar);
     infoLabel_->setObjectName(QStringLiteral("ImageInfo"));
     infoLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    wlLabel_ = new QLabel(statusBar);
+    wlLabel_->setObjectName(QStringLiteral("ImageWL"));
     probeLabel_ = new QLabel(statusBar);
     probeLabel_->setVisible(AppSettings::instance().showPixelProbe());
     zoomLabel_ = new QLabel(statusBar);
@@ -228,6 +258,7 @@ void ImageWindow::buildUi() {
     probeLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     statusLayout->addWidget(zoomLabel_);
     statusLayout->addWidget(infoLabel_);
+    statusLayout->addWidget(wlLabel_);
     statusLayout->addStretch(1);
     statusLayout->addWidget(probeLabel_);
     layout->addWidget(statusBar);
@@ -481,12 +512,10 @@ void ImageWindow::updateScrollBars() {
         return;
     }
     const bool visible = canvas_->hasImage();
-    verticalScroll_->setVisible(visible);
-    horizontalScroll_->setVisible(visible);
-    if (scrollCorner_) {
-        scrollCorner_->setVisible(visible);
-    }
     if (!visible) {
+        verticalScroll_->setVisible(false);
+        horizontalScroll_->setVisible(false);
+        if (scrollCorner_) scrollCorner_->setVisible(false);
         return;
     }
 
@@ -494,10 +523,10 @@ void ImageWindow::updateScrollBars() {
     const QSize imageSize = canvas_->imageSize();
     const int viewportWidth = canvas_->width();
     const int viewportHeight = canvas_->height();
-    const int maxPanX = qMax(
-        0, qRound((imageSize.width() * state.zoom - viewportWidth) * 0.5));
-    const int maxPanY = qMax(
-        0, qRound((imageSize.height() * state.zoom - viewportHeight) * 0.5));
+    const double scaledW = imageSize.width() * state.zoom;
+    const double scaledH = imageSize.height() * state.zoom;
+    const int maxPanX = scaledW > viewportWidth ? qRound(scaledW * 0.5) : 0;
+    const int maxPanY = scaledH > viewportHeight ? qRound(scaledH * 0.5) : 0;
     const int rangeX = 2 * maxPanX;
     const int rangeY = 2 * maxPanY;
 
@@ -514,6 +543,11 @@ void ImageWindow::updateScrollBars() {
         qBound(0, qRound(maxPanX - state.panX), rangeX));
     verticalScroll_->setValue(
         qBound(0, qRound(maxPanY - state.panY), rangeY));
+    horizontalScroll_->setVisible(rangeX > 0);
+    verticalScroll_->setVisible(rangeY > 0);
+    if (scrollCorner_) {
+        scrollCorner_->setVisible(rangeX > 0 && rangeY > 0);
+    }
     syncingScrollBars_ = false;
 }
 
@@ -563,6 +597,9 @@ void ImageWindow::updateStatusPresentation() {
         info = QStringLiteral("%1×%2")
                    .arg(canvas_->imageSize().width())
                    .arg(canvas_->imageSize().height());
+    if (wlLabel_) {
+        wlLabel_->setVisible(hasImage() && available >= 480);
+    }
     infoLabel_->setVisible(available >= 260);
     infoLabel_->setText(info);
     QString probe = probeText_.isEmpty() && hasImage()
@@ -628,10 +665,18 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
         if (error) *error = QStringLiteral("图像数据为空");
         return false;
     }
-    if ((format == QStringLiteral("jpeg") || format == QStringLiteral("bmp")) &&
-        (image.format() == QImage::Format_Grayscale16 ||
-         image.hasAlphaChannel())) {
-        image = image.convertToFormat(QImage::Format_RGB888);
+    if (format == QStringLiteral("jpeg") || format == QStringLiteral("bmp")) {
+        if (image.format() == QImage::Format_Grayscale16) {
+            image = normalize16To8Bit(image);
+            if (image.isNull()) {
+                if (error) *error = QStringLiteral("图像转换失败");
+                return false;
+            }
+        }
+        if (image.format() == QImage::Format_Grayscale8 ||
+            image.hasAlphaChannel()) {
+            image = image.convertToFormat(QImage::Format_RGB888);
+        }
     }
 
     if (!QDir().mkpath(target.absolutePath())) {
@@ -690,9 +735,22 @@ void ImageWindow::updateStatus() {
               .arg(canvas_->imageSize().height())
               .arg(canvas_->formatDescription().section(QStringLiteral("（"), 0, 0).trimmed())
         : (hasError_ ? statusError_ : QStringLiteral("未打开图像"));
-    if (zoomLabel_) zoomLabel_->setText(hasImage()
-        ? QStringLiteral("缩放 %1%").arg(canvas_->viewState().zoom * 100.0, 0, 'f', 0)
-        : QString());
+    if (zoomLabel_) {
+        zoomLabel_->setVisible(hasImage());
+        zoomLabel_->setText(hasImage()
+            ? QStringLiteral("%1%").arg(canvas_->viewState().zoom * 100.0, 0, 'f', 0)
+            : QString());
+    }
+    if (wlLabel_) {
+        if (hasImage()) {
+            const auto s = canvas_->viewState();
+            wlLabel_->setText(QStringLiteral("W %1 / L %2")
+                                  .arg(qRound(s.width))
+                                  .arg(qRound(s.center)));
+        } else {
+            wlLabel_->clear();
+        }
+    }
     infoLabel_->setToolTip(statusText());
     updateStatusPresentation();
     infoLabel_->setProperty("imageState",
@@ -716,6 +774,7 @@ void ImageWindow::setErrorStatus(const QString &detail) {
 }
 
 void ImageWindow::notifyTitleChanged() {
+    setWindowTitle(displayTitle());
     if (onTitleChanged) {
         onTitleChanged();
     }

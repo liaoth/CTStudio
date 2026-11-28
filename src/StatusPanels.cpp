@@ -6,6 +6,7 @@
 #include "Theme.h"
 
 #include <QDateTime>
+#include <QFrame>
 #include <QPropertyAnimation>
 #include <QFormLayout>
 #include <QHeaderView>
@@ -24,16 +25,25 @@ QWidget *makeHeader(const QString &title, const QString &subtitle,
                     const QString &badge, QWidget *parent) {
     auto *header = new QWidget(parent);
     auto *row = new QHBoxLayout(header);
-    row->setContentsMargins(0, 0, 0, 0);
+    row->setContentsMargins(0, 0, 0, 2);
     row->setSpacing(8);
     auto *column = new QVBoxLayout;
     column->setSpacing(2);
+    auto *titleRow = new QHBoxLayout;
+    titleRow->setContentsMargins(0, 0, 0, 0);
+    titleRow->setSpacing(6);
+    auto *led = new QLabel(header);
+    led->setObjectName(QStringLiteral("StatusLed"));
+    led->setProperty("status", QStringLiteral("demo"));
     auto *titleLabel = new QLabel(title, header);
     titleLabel->setObjectName(QStringLiteral("PanelTitle"));
+    titleRow->addWidget(led, 0, Qt::AlignVCenter);
+    titleRow->addWidget(titleLabel, 0, Qt::AlignVCenter);
+    titleRow->addStretch(1);
     auto *subtitleLabel = new QLabel(subtitle, header);
     subtitleLabel->setObjectName(QStringLiteral("PanelSubtitle"));
     subtitleLabel->setWordWrap(true);
-    column->addWidget(titleLabel);
+    column->addLayout(titleRow);
     column->addWidget(subtitleLabel);
     row->addLayout(column, 1);
     if (!badge.isEmpty()) {
@@ -51,11 +61,13 @@ QWidget *makeSection(const QString &title, QWidget *content,
     section->setObjectName(QStringLiteral("PanelSection"));
     auto *layout = new QVBoxLayout(section);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(4);
+    layout->setSpacing(6);
     auto *header = new QToolButton(section);
     header->setObjectName(QStringLiteral("PanelSectionHeader"));
     header->setText(title);
+    header->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     header->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    header->setIconSize(QSize(14, 14));
     header->setCheckable(true);
     header->setChecked(AppSettings::instance().panelExpanded(key));
     header->setIcon(IconManager::instance().icon(
@@ -114,9 +126,9 @@ QTableWidget *makeTable(const QStringList &headers, QWidget *parent) {
     table->setWordWrap(false);
     table->setTextElideMode(Qt::ElideRight);
     table->verticalHeader()->setVisible(false);
-    table->verticalHeader()->setDefaultSectionSize(32);
+    table->verticalHeader()->setDefaultSectionSize(28);
     table->horizontalHeader()->setHighlightSections(false);
-    table->horizontalHeader()->setFixedHeight(32);
+    table->horizontalHeader()->setFixedHeight(28);
     table->horizontalHeader()->setStretchLastSection(true);
     table->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     return table;
@@ -142,28 +154,38 @@ DeviceStatusPanel::DeviceStatusPanel(const QString &title,
     setObjectName(QStringLiteral("StatusPanel"));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 10);
-    layout->setSpacing(8);
+    layout->setSpacing(10);
     layout->addWidget(
         makeHeader(title, subtitle, QStringLiteral("演示 · 未接入"), this));
 
-    auto *form = new QFormLayout;
-    form->setContentsMargins(0, 0, 0, 0);
-    form->setHorizontalSpacing(10);
-    form->setVerticalSpacing(9);
-    for (const auto &field : fields) {
-        auto *name = new QLabel(field, this);
+    auto *card = new QFrame(this);
+    card->setObjectName(QStringLiteral("PanelCard"));
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(12, 6, 12, 6);
+    cardLayout->setSpacing(0);
+    for (int i = 0; i < fields.size(); ++i) {
+        if (i > 0) {
+            auto *divider = new QFrame(card);
+            divider->setObjectName(QStringLiteral("PanelRowDivider"));
+            cardLayout->addWidget(divider);
+        }
+        auto *rowWidget = new QWidget(card);
+        auto *row = new QHBoxLayout(rowWidget);
+        row->setContentsMargins(0, 6, 0, 6);
+        row->setSpacing(8);
+        auto *name = new QLabel(fields[i], rowWidget);
         name->setObjectName(QStringLiteral("PanelField"));
-        name->setMinimumHeight(32);
-        auto *value = new QLabel(QStringLiteral("—"), this);
+        auto *value = new QLabel(QStringLiteral("—"), rowWidget);
         value->setObjectName(QStringLiteral("PanelValue"));
-        value->setMinimumHeight(32);
+        value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         value->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        form->addRow(name, value);
+        row->addWidget(name);
+        row->addStretch(1);
+        row->addWidget(value);
+        cardLayout->addWidget(rowWidget);
         values_.append(value);
     }
-    auto *parameters = new QWidget(this);
-    parameters->setLayout(form);
-    layout->addWidget(makeSection(QStringLiteral("设备参数"), parameters,
+    layout->addWidget(makeSection(QStringLiteral("设备参数"), card,
         title == QStringLiteral("射线源") ? QStringLiteral("source")
                                            : QStringLiteral("detector"), this));
     lastRefresh_ = makeNote(QStringLiteral("尚未刷新 · 只读占位"), this);
@@ -232,17 +254,21 @@ AlarmPanel::AlarmPanel(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("StatusPanel"));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(8, 6, 8, 6);
-    layout->setSpacing(4);
+    layout->setSpacing(6);
     auto *header = new QWidget(this);
     auto *row = new QHBoxLayout(header);
-    row->setContentsMargins(4, 0, 4, 0);
+    row->setContentsMargins(2, 0, 2, 0);
     row->setSpacing(8);
-    auto *title = new QLabel(QStringLiteral("设备告警"), header);
-    title->setObjectName(QStringLiteral("PanelTitle"));
-    countLabel_ = new QLabel(QStringLiteral("0 条"), header);
+    auto *badge = new QLabel(QStringLiteral("未接入"), header);
+    badge->setObjectName(QStringLiteral("PanelBadge"));
+    countLabel_ = new QLabel(QStringLiteral("0 条告警"), header);
     countLabel_->setObjectName(QStringLiteral("Secondary"));
-    row->addWidget(title);
+    emptyLabel_ = new QLabel(
+        QStringLiteral("当前无设备告警记录（演示占位）"), header);
+    emptyLabel_->setObjectName(QStringLiteral("PanelNote"));
+    row->addWidget(badge);
     row->addWidget(countLabel_);
+    row->addWidget(emptyLabel_);
     row->addStretch(1);
     layout->addWidget(header);
 
@@ -251,17 +277,7 @@ AlarmPanel::AlarmPanel(QWidget *parent) : QWidget(parent) {
          QStringLiteral("代码"), QStringLiteral("消息")},
         this);
     table_->setRowCount(0);
-    emptyLabel_ = new QLabel(
-        QStringLiteral("无告警记录 · 设备告警未接入（演示占位）"), this);
-    emptyLabel_->setObjectName(QStringLiteral("PanelNote"));
-    emptyLabel_->setAlignment(Qt::AlignCenter);
-    auto *records = new QWidget(this);
-    auto *recordsLayout = new QVBoxLayout(records);
-    recordsLayout->setContentsMargins(0, 0, 0, 0);
-    recordsLayout->addWidget(table_, 1);
-    recordsLayout->addWidget(emptyLabel_);
-    layout->addWidget(makeSection(QStringLiteral("告警记录"), records,
-                                  QStringLiteral("alarms"), this), 1);
+    layout->addWidget(table_, 1);
 }
 
 void AlarmPanel::addAlarm(const QString &time, const QString &level,
@@ -273,33 +289,30 @@ void AlarmPanel::addAlarm(const QString &time, const QString &level,
     table_->setItem(row, 2, readOnlyItem(code));
     table_->setItem(row, 3, readOnlyItem(message));
     emptyLabel_->hide();
-    countLabel_->setText(QStringLiteral("%1 条").arg(table_->rowCount()));
+    countLabel_->setText(QStringLiteral("%1 条告警").arg(table_->rowCount()));
 }
 
 void AlarmPanel::clearAlarms() {
     table_->setRowCount(0);
     emptyLabel_->show();
-    countLabel_->setText(QStringLiteral("0 条"));
+    countLabel_->setText(QStringLiteral("0 条告警"));
 }
 
 TaskQueuePanel::TaskQueuePanel(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("StatusPanel"));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(8, 6, 8, 6);
-    layout->setSpacing(4);
+    layout->setSpacing(6);
 
     auto *header = new QWidget(this);
     auto *row = new QHBoxLayout(header);
-    row->setContentsMargins(4, 0, 4, 0);
+    row->setContentsMargins(2, 0, 2, 0);
     row->setSpacing(8);
-    auto *title = new QLabel(QStringLiteral("任务队列"), header);
-    title->setObjectName(QStringLiteral("PanelTitle"));
     auto *badge = new QLabel(QStringLiteral("演示数据"), header);
     badge->setObjectName(QStringLiteral("PanelBadge"));
     auto *note = new QLabel(
-        QStringLiteral("静态占位，不驱动采集或作业状态"), header);
+        QStringLiteral("3 项示例作业 · 静态占位，不驱动采集或作业状态"), header);
     note->setObjectName(QStringLiteral("PanelNote"));
-    row->addWidget(title);
     row->addWidget(badge);
     row->addWidget(note);
     row->addStretch(1);
@@ -326,8 +339,7 @@ TaskQueuePanel::TaskQueuePanel(QWidget *parent) : QWidget(parent) {
     table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    layout->addWidget(makeSection(QStringLiteral("任务列表"), table_,
-                                  QStringLiteral("tasks"), this), 1);
+    layout->addWidget(table_, 1);
 }
 
 } // namespace ct

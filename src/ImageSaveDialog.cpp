@@ -85,7 +85,7 @@ ImageSaveDialog::ImageSaveDialog(const QString &suggestedPath,
 
     auto *note = new QLabel(
         QStringLiteral("图像始终另存为新文件；源文件不会被覆盖。\n"
-                       "原始像素保留 Mono8/Mono16 数据；当前显示效果使用 8 位显示缓存。"),
+                       "原始像素在 PNG/TIFF 中保留 Mono8/Mono16 数据，导出为 BMP/JPEG 时自动将 16 位动态范围线性映射到 8 位；当前显示效果使用 8 位显示缓存。"),
         this);
     note->setObjectName(QStringLiteral("PanelNote"));
     note->setWordWrap(true);
@@ -105,8 +105,20 @@ ImageSaveDialog::ImageSaveDialog(const QString &suggestedPath,
             [this]() { browse(); });
     connect(pathEdit_, &QLineEdit::textChanged, this,
             [this]() { syncFormatFromPath(); });
-    connect(formatCombo_, &QComboBox::currentIndexChanged, this,
-            [this](int) { /* format is applied when saving */ });
+    connect(formatCombo_, &QComboBox::currentIndexChanged, this, [this](int) {
+        const QString current = selectedPath();
+        if (current.isEmpty()) return;
+        const QString suffix = formatSuffix(formatCombo_->currentData().toString());
+        if (normalizedSuffix(current) == suffix) return;
+        const QFileInfo info(current);
+        const QString updated =
+            info.path() == QStringLiteral(".")
+                ? info.completeBaseName() + QLatin1Char('.') + suffix
+                : QDir(info.path()).filePath(info.completeBaseName() +
+                                             QLatin1Char('.') + suffix);
+        const QSignalBlocker blocker(pathEdit_);
+        pathEdit_->setText(updated);
+    });
     connect(buttons, &QDialogButtonBox::accepted, this,
             [this]() { validateAndAccept(); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);

@@ -62,8 +62,11 @@ signals:
 };
 
 bool isDark();
+int mode();
 void setMode(int mode);
+void applyAppearance(int mode);
 void refreshAppearance();
+void reapplyPalette();
 
 QString styleSheet();
 QString dockStyleSheet();

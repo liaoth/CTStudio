@@ -87,6 +87,7 @@ private:
     QToolBar *toolbar_ = nullptr;
     QToolButton *invert_ = nullptr;
     QLabel *infoLabel_ = nullptr;
+    QLabel *wlLabel_ = nullptr;
     QLabel *zoomLabel_ = nullptr;
     QLabel *probeLabel_ = nullptr;
     QScrollBar *verticalScroll_ = nullptr;

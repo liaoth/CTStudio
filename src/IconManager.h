@@ -35,6 +35,7 @@ private:
                    const QColor &tint, bool preserveColors) const;
 
     bool dark_ = true;
+    mutable QHash<QString, QString> pathCache_;
     QHash<QString, QIcon> cache_;
 };
 

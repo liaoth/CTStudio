@@ -128,10 +128,15 @@ QStringList ensureSampleImages(const QString &directory, QString *error) {
     paths.reserve(kSampleCount);
     for (int index = 0; index < kSampleCount; ++index) {
         const QString path = dir.filePath(sampleFileName(index));
-        QImageReader reader(path);
-        QImage existing = reader.read();
-        if (existing.isNull()) {
-            const QImage image = createSampleImage(index);
+        const QFileInfo info(path);
+        bool valid = info.exists() && info.size() > 0;
+        if (valid) {
+            QImageReader reader(path);
+            valid = reader.size().isValid();
+        }
+        if (!valid) {
+            const QImage image = createSampleImage(index).convertToFormat(
+                QImage::Format_Grayscale8);
             if (!image.save(path, "PNG")) {
                 if (error) {
                     *error = QStringLiteral("无法写入示例图像：%1").arg(path);

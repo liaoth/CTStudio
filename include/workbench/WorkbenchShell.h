@@ -55,6 +55,7 @@ public:
     QStringList pageTitles() const;
     bool setCurrentPage(const QString &title);
     void setFrameworkSettingsCommandVisible(bool visible);
+    void setHostManagesAppTheme(bool managed);
     void setDockStyleSheet(const QString &styleSheet);
     void setInterfaceScale(int percent);
     void setChromeIcons(const ChromeIcons &icons);

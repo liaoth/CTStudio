@@ -22,14 +22,14 @@ QString levelText(ct::logging::Level level) {
 
 QString levelColor(ct::logging::Level level) {
     switch (level) {
-    case ct::logging::Level::Trace: return QStringLiteral("#5C5C5C");
-    case ct::logging::Level::Debug: return QStringLiteral("#8B8B8B");
-    case ct::logging::Level::Info: return QStringLiteral("#99EBFF");
-    case ct::logging::Level::Warn: return QStringLiteral("#FCE100");
-    case ct::logging::Level::Error: return QStringLiteral("#FF99A4");
-    case ct::logging::Level::Critical: return QStringLiteral("#FF99A4");
+    case ct::logging::Level::Trace: return QStringLiteral("#64748B");
+    case ct::logging::Level::Debug: return QStringLiteral("#94A3B8");
+    case ct::logging::Level::Info: return QStringLiteral("#38BDF8");
+    case ct::logging::Level::Warn: return QStringLiteral("#F59E0B");
+    case ct::logging::Level::Error: return QStringLiteral("#EF4444");
+    case ct::logging::Level::Critical: return QStringLiteral("#EF4444");
     }
-    return QStringLiteral("#C8C8C8");
+    return QStringLiteral("#94A3B8");
 }
 
 QString fromUtf8(const std::string &text) {
@@ -41,8 +41,9 @@ QString fromUtf8(const std::string &text) {
 LogPanel::LogPanel(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("LogPanel"));
     buildUi();
-    connect(this, &LogPanel::entryArrived, this, &LogPanel::appendEntry);
-    // Cross-thread emissions are queued automatically by AutoConnection.
+    connect(this, &LogPanel::entryArrived, this, &LogPanel::appendEntry,
+            Qt::QueuedConnection);
+    // Queued delivery decouples UI updates from spdlog sink execution.
 
     alive_ = std::make_shared<std::atomic_bool>(true);
     sinkId_ = ct::logging::addSink(

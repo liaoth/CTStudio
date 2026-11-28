@@ -44,6 +44,7 @@
 #include <QPointer>
 #include <QPainter>
 #include <QPainterPath>
+#include <QScopeGuard>
 #include <QSignalBlocker>
 #include <QShortcut>
 #include <QStyleHints>
@@ -90,73 +91,100 @@ ads::CDockAreaWidget *centralDocumentArea(ads::CDockManager *manager) {
 }
 void applyRibbonVisuals(SARibbonMainWindow *window, bool dark,
                         const QColor &accent) {
-    if (!window) return;
-    SA::applyRibbonTheme(window, window->ribbonBar(),
+    if (!window || !window->ribbonBar()) return;
+    // Pass nullptr for the target widget so SARibbon does NOT attach a 535-line
+    // stylesheet to the root SARibbonMainWindow (which would force Qt to match
+    // Ribbon QSS rules against every dock panel and ImageWindow in the app).
+    SA::applyRibbonTheme(nullptr, window->ribbonBar(),
         dark ? SARibbonTheme::RibbonThemeDark2
              : SARibbonTheme::RibbonThemeOffice2021Blue);
-    const QString top = dark ? QStringLiteral("#202027")
-                             : QStringLiteral("#f5f5f8");
-    const QString panel = dark ? QStringLiteral("#292932")
-                               : QStringLiteral("#ffffff");
-    const QString text = dark ? QStringLiteral("#f2f0f8")
-                              : QStringLiteral("#24212b");
-    const QString muted = dark ? QStringLiteral("#c5c0d0")
-                               : QStringLiteral("#5d5868");
-    const QString hover = dark ? QStringLiteral("#393742")
-                               : QStringLiteral("#e9e6f0");
-    const QString border = dark ? QStringLiteral("#4b4756")
-                                : QStringLiteral("#c9c5d2");
+    const QString top = dark ? QStringLiteral("#12161E")
+                             : QStringLiteral("#E9EDF4");
+    const QString panel = dark ? QStringLiteral("#1B212D")
+                               : QStringLiteral("#FFFFFF");
+    const QString text = dark ? QStringLiteral("#F1F5F9")
+                              : QStringLiteral("#0F172A");
+    const QString muted = dark ? QStringLiteral("#7C8CA4")
+                               : QStringLiteral("#64748B");
+    const QString hover = dark ? QStringLiteral("#252E3F")
+                               : QStringLiteral("#E2E8F0");
+    const QString border = dark ? QStringLiteral("#262E3E")
+                                : QStringLiteral("#D2DAE6");
+    const QString searchBg = dark ? QStringLiteral("#0F131B")
+                                  : QStringLiteral("#F8FAFC");
+    const QString accentHex = accent.name(QColor::HexRgb);
     const QString sheet = QStringLiteral(R"QSS(
-SARibbonBar, SARibbonTabBar { background: %1; color: %3; }
-SARibbonCategory { background: %2; color: %3; }
+SARibbonBar, SARibbonTabBar { background: %1; color: %3; border: none; }
+SARibbonStackedWidget, SARibbonCategory {
+  background: %2; color: %3; border: none; border-bottom: 1px solid %6;
+}
+SARibbonPanel {
+  background: %2; color: %3; border: none;
+  border-right: 1px solid %6; margin: 2px 0px;
+}
+SARibbonPanelLabel {
+  color: %4; background: transparent; border: none;
+  font-size: 9pt; padding-top: 1px;
+}
+SARibbonSeparatorWidget { background: %6; }
 SARibbonTabBar::tab {
-  color: %3; background: transparent; padding: 3px 12px;
-  min-width: 58px; border-top-left-radius: 5px; border-top-right-radius: 5px;
+  color: %4; background: transparent; padding: 3px 14px;
+  min-width: 58px; margin: 0px 2px 0px 0px;
+  border-top-left-radius: 6px; border-top-right-radius: 6px;
   border-bottom: 2px solid transparent;
 }
 SARibbonTabBar::tab:hover { background: %5; color: %3; }
-SARibbonTabBar::tab:selected { background: %2; color: %3; border-bottom: 2px solid %7; }
-SARibbonPanelLabel { color: %4; background: %2; }
-SARibbonToolButton { color: %3; border-radius: 5px; padding: 3px; }
-SARibbonToolButton:hover { background: %5; }
-QLineEdit#CommandSearch {
-  color: %3; background: %2; border: 1px solid %6;
-  border-radius: 6px; padding: 3px 8px;
+SARibbonTabBar::tab:selected {
+  background: %2; color: %3; font-weight: 600;
+  border-bottom: 2px solid %7;
 }
-QLineEdit#CommandSearch:focus { border-color: %7; }
-QToolBar#TitleQuickBar { background: transparent; border: none; spacing: 2px; }
+SARibbonToolButton {
+  color: %3; background: transparent; border: 1px solid transparent;
+  border-radius: 6px; padding: 3px 6px;
+}
+SARibbonToolButton:hover { background: %5; border-color: %6; }
+SARibbonToolButton:pressed { background: %6; }
+QLineEdit#CommandSearch {
+  color: %3; background: %8; border: 1px solid %6;
+  border-radius: 7px; padding: 2px 10px;
+}
+QLineEdit#CommandSearch:hover { border-color: %4; }
+QLineEdit#CommandSearch:focus { border-color: %7; background: %2; }
+QToolBar#TitleQuickBar { background: transparent; border: none; spacing: 3px; }
 QToolBar#TitleQuickBar QToolButton, QToolButton#TitleSearchButton {
-  background: transparent; color: %3; border: none; border-radius: 5px;
-  padding: 2px; }
+  background: transparent; color: %3; border: none; border-radius: 6px;
+  padding: 2px;
+}
 QToolBar#TitleQuickBar QToolButton:hover, QToolButton#TitleSearchButton:hover {
-  background: %5; }
+  background: %5;
+}
 QToolBar#TitleQuickBar QToolButton:pressed, QToolButton#TitleSearchButton:pressed {
-  background: %6; }
-SARibbonSystemToolButton { color: %3; qproperty-glyphColor: %3; border-radius: 5px; }
+  background: %6;
+}
+SARibbonSystemToolButton {
+  color: %3; qproperty-glyphColor: %3; background: transparent;
+  border: none; border-radius: 5px;
+}
 SARibbonSystemToolButton:hover { background: %5; }
-)QSS").arg(top, panel, text, muted, hover, border,
-            accent.name(QColor::HexRgb));
+SARibbonSystemToolButton#SACloseWindowButton:hover {
+  background: #C42B1C; color: #FFFFFF; qproperty-glyphColor: #FFFFFF;
+}
+)QSS").arg(top, panel, text, muted, hover, border, accentHex, searchBg);
     window->ribbonBar()->setStyleSheet(sheet);
-    // SARibbon's built-in light palette gives unselected tabs and native
-    // caption glyphs near-white colors. Set the interactive children directly
-    // so the shell theme wins regardless of stylesheet polish order.
-    window->ribbonBar()->ribbonTabBar()->setStyleSheet(
-        QStringLiteral(R"QSS(
-SARibbonTabBar::tab { color: %1; background: transparent;
-  padding: 3px 12px; min-width: 58px; margin: 0px 2px 0px 0px;
-  border-bottom: 2px solid transparent; }
-SARibbonTabBar::tab:hover { background: %2; color: %1; }
-SARibbonTabBar::tab:selected { background: %3; color: %1;
-  border-bottom: 2px solid %4; }
-)QSS").arg(text, hover, panel, accent.name(QColor::HexRgb)));
-    for (auto *button : window->findChildren<QToolButton *>()) {
-        const QString name = button->objectName();
-        if (name == QStringLiteral("SAMinimizeWindowButton") ||
-            name == QStringLiteral("SAMaximizeWindowButton") ||
-            name == QStringLiteral("SACloseWindowButton")) {
-            if (auto *systemButton = qobject_cast<SARibbonSystemToolButton *>(button))
-                systemButton->setGlyphColor(QColor(text));
-            button->update();
+    if (auto *bar = window->windowButtonBar()) {
+        bar->setStyleSheet(QStringLiteral(R"QSS(
+SARibbonSystemToolButton {
+  color: %1; qproperty-glyphColor: %1; background: transparent;
+  border: none; border-radius: 5px;
+}
+SARibbonSystemToolButton:hover { background: %2; }
+SARibbonSystemToolButton#SACloseWindowButton:hover {
+  background: #C42B1C; color: #FFFFFF; qproperty-glyphColor: #FFFFFF;
+}
+)QSS").arg(text, hover));
+        for (auto *systemButton : bar->findChildren<SARibbonSystemToolButton *>()) {
+            systemButton->setGlyphColor(QColor(text));
+            systemButton->update();
         }
     }
 }
@@ -213,7 +241,11 @@ struct WorkbenchShell::Impl {
     QByteArray focusDockState;
     QByteArray defaultOuterState;
     QString focusedDocumentId;
-    int interfaceScale = 100;
+    int interfaceScale = -1;
+    bool hostManagesAppTheme = false;
+    bool ribbonVisualsApplied = false;
+    bool lastRibbonDark = true;
+    QColor lastRibbonAccent;
     QList<QPointer<ads::CDockAreaWidget>> hiddenFocusAreas;
     std::function<bool()> closeHandler;
     struct SettingsPage { QString id; QString title; SettingsPageFactory factory; };
@@ -234,44 +266,22 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->window->installEventFilter(this);
     d_->window->setWindowTitle(d_->info.displayName);
     d_->window->resize(1200, 800);
-    const int savedTheme = d_->settings.value(QStringLiteral("shell"),
-        QStringLiteral("theme"), 0).toInt();
-    d_->appearance.setThemeMode(static_cast<ThemeMode>(qBound(0, savedTheme, 2)));
-    d_->appearance.setAccent(QColor(d_->info.accentColor));
-    connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged,
-            this, [this]() {
-        if (d_->appearance.themeMode() == ThemeMode::System) {
-            if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
-                d_->appearance.apply(*app);
-            applyRibbonVisuals(d_->window, d_->appearance.isDark(),
-                               d_->appearance.accent());
-            const auto mode = d_->appearance.isDark()
-                ? ads::CDockManager::ColorSchemeMode::Dark
-                : ads::CDockManager::ColorSchemeMode::Light;
-            if (d_->outer) {
-                d_->outer->setColorSchemeMode(mode);
-                if (d_->outer->styleSheet() !=
-                    d_->outerDockBaseStyle + d_->dockOverlayStyle)
-                    d_->outerDockBaseStyle = d_->outer->styleSheet();
-            }
-            if (d_->inner) {
-                d_->inner->setColorSchemeMode(mode);
-                if (d_->inner->styleSheet() !=
-                    d_->innerDockBaseStyle + d_->dockOverlayStyle)
-                    d_->innerDockBaseStyle = d_->inner->styleSheet();
-            }
-            setDockStyleSheet(d_->dockOverlayStyle);
+    d_->hostManagesAppTheme =
+        ads::CDockManager::testConfigFlag(ads::CDockManager::DisableStylesheet);
+    const auto syncRibbonVisuals = [this]() {
+        const bool dark = d_->appearance.isDark();
+        const QColor accent = d_->appearance.accent();
+        if (d_->ribbonVisualsApplied && d_->lastRibbonDark == dark &&
+            d_->lastRibbonAccent == accent) {
+            return;
         }
-    });
-    if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
-        d_->appearance.apply(*app);
-    connect(&d_->appearance, &Appearance::changed, this, [this]() {
-        d_->settings.setValue(QStringLiteral("shell"), QStringLiteral("theme"),
-                              static_cast<int>(d_->appearance.themeMode()));
-        if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
-            d_->appearance.apply(*app);
-        applyRibbonVisuals(d_->window, d_->appearance.isDark(),
-                           d_->appearance.accent());
+        applyRibbonVisuals(d_->window, dark, accent);
+        d_->ribbonVisualsApplied = true;
+        d_->lastRibbonDark = dark;
+        d_->lastRibbonAccent = accent;
+    };
+    const auto syncDockColorScheme = [this]() {
+        if (d_->hostManagesAppTheme) return;
         const auto mode = d_->appearance.isDark()
             ? ads::CDockManager::ColorSchemeMode::Dark
             : ads::CDockManager::ColorSchemeMode::Light;
@@ -288,6 +298,36 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
                 d_->innerDockBaseStyle = d_->inner->styleSheet();
         }
         if (d_->outer && d_->inner) setDockStyleSheet(d_->dockOverlayStyle);
+    };
+    const int savedTheme = d_->settings.value(QStringLiteral("shell"),
+        QStringLiteral("theme"), 0).toInt();
+    d_->appearance.setThemeMode(static_cast<ThemeMode>(qBound(0, savedTheme, 2)));
+    d_->appearance.setAccent(QColor(d_->info.accentColor));
+    connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged,
+            this, [this, syncRibbonVisuals, syncDockColorScheme]() {
+        if (d_->appearance.themeMode() == ThemeMode::System) {
+            if (!d_->hostManagesAppTheme) {
+                if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
+                    d_->appearance.apply(*app);
+            }
+            syncRibbonVisuals();
+            syncDockColorScheme();
+        }
+    });
+    if (!d_->hostManagesAppTheme) {
+        if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
+            d_->appearance.apply(*app);
+    }
+    connect(&d_->appearance, &Appearance::changed, this,
+            [this, syncRibbonVisuals, syncDockColorScheme]() {
+        d_->settings.setValue(QStringLiteral("shell"), QStringLiteral("theme"),
+                              static_cast<int>(d_->appearance.themeMode()));
+        if (!d_->hostManagesAppTheme) {
+            if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
+                d_->appearance.apply(*app);
+        }
+        syncRibbonVisuals();
+        syncDockColorScheme();
         if (d_->focus) d_->focus->setAccent(d_->appearance.accent());
         for (const auto &document : d_->documents)
             if (document.dock) decorateDocumentTab(document.dock);
@@ -307,8 +347,9 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->window->ribbonBar()->setTabBarHeight(27);
     d_->window->ribbonBar()->setEnableShowPanelTitle(true);
     d_->window->ribbonBar()->setPanelTitleHeight(18);
-    applyRibbonVisuals(d_->window, d_->appearance.isDark(),
-                       d_->appearance.accent());
+    syncRibbonVisuals();
+    ads::CDockManager::setConfigFlag(ads::CDockManager::EqualSplitOnInsertion, true);
+    ads::CDockManager::setConfigFlag(ads::CDockManager::DisableTabTextEliding, true);
     d_->outer = new ads::CDockManager(d_->window);
     d_->window->setCentralWidget(d_->outer);
 
@@ -335,19 +376,24 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
             }
         });
     });
-    const auto dockMode = d_->appearance.isDark()
-        ? ads::CDockManager::ColorSchemeMode::Dark
-        : ads::CDockManager::ColorSchemeMode::Light;
-    d_->outer->setColorSchemeMode(dockMode);
-    d_->inner->setColorSchemeMode(dockMode);
-    d_->outerDockBaseStyle = d_->outer->styleSheet();
-    d_->innerDockBaseStyle = d_->inner->styleSheet();
+    if (!d_->hostManagesAppTheme) {
+        const auto dockMode = d_->appearance.isDark()
+            ? ads::CDockManager::ColorSchemeMode::Dark
+            : ads::CDockManager::ColorSchemeMode::Light;
+        d_->outer->setColorSchemeMode(dockMode);
+        d_->inner->setColorSchemeMode(dockMode);
+        d_->outerDockBaseStyle = d_->outer->styleSheet();
+        d_->innerDockBaseStyle = d_->inner->styleSheet();
+    }
     d_->hostDock = new ads::CDockWidget(d_->info.displayName);
     d_->hostDock->setObjectName(QStringLiteral("workbench.documentHost"));
     d_->hostDock->setWidget(host, ads::CDockWidget::ForceNoScrollArea);
     d_->hostDock->setFeatures(ads::CDockWidget::NoDockWidgetFeatures);
     if (auto *area = d_->outer->setCentralWidget(d_->hostDock))
         area->setAllowedAreas(ads::OuterDockAreas);
+    installDocumentDropPolicy(d_->outer, d_->inner, d_->hostDock, this, [this]() {
+        if (isDocumentFocused()) toggleDocumentFocus();
+    });
     d_->focus = new DockFocusFrame(d_->outer, d_->inner, this);
     d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());
     d_->focus->setAccent(d_->appearance.accent());
@@ -370,12 +416,12 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     connect(&d_->appearance, &Appearance::changed, d_->titleContext,
             [this]() {
         d_->titleContext->setStyleSheet(d_->appearance.isDark()
-            ? QStringLiteral("color: #f2f0f8; background: transparent;")
-            : QStringLiteral("color: #24212b; background: transparent;"));
+            ? QStringLiteral("color: #94A3B8; background: transparent; font-weight: 500;")
+            : QStringLiteral("color: #475569; background: transparent; font-weight: 500;"));
     });
     d_->titleContext->setStyleSheet(d_->appearance.isDark()
-        ? QStringLiteral("color: #f2f0f8; background: transparent;")
-        : QStringLiteral("color: #24212b; background: transparent;"));
+        ? QStringLiteral("color: #94A3B8; background: transparent; font-weight: 500;")
+        : QStringLiteral("color: #475569; background: transparent; font-weight: 500;"));
     connect(this, &WorkbenchShell::activeDocumentChanged, this,
             [this](const QString &id) {
         const auto it = d_->documents.constFind(id);
@@ -725,10 +771,25 @@ void WorkbenchShell::setFrameworkSettingsCommandVisible(bool visible) {
     if (panel) panel->setVisible(visible);
 }
 
+void WorkbenchShell::setHostManagesAppTheme(bool managed) {
+    d_->hostManagesAppTheme = managed;
+    if (managed) {
+        if (d_->outer && !d_->outer->styleSheet().isEmpty())
+            d_->outer->setStyleSheet(QString());
+        if (d_->inner && !d_->inner->styleSheet().isEmpty())
+            d_->inner->setStyleSheet(QString());
+    }
+}
+
 void WorkbenchShell::setDockStyleSheet(const QString &styleSheet) {
     d_->dockOverlayStyle = styleSheet;
-    d_->outer->setStyleSheet(d_->outerDockBaseStyle + styleSheet);
-    d_->inner->setStyleSheet(d_->innerDockBaseStyle + styleSheet);
+    if (d_->hostManagesAppTheme) return;
+    const QString outerSheet = d_->outerDockBaseStyle + styleSheet;
+    if (d_->outer && d_->outer->styleSheet() != outerSheet)
+        d_->outer->setStyleSheet(outerSheet);
+    const QString innerSheet = d_->innerDockBaseStyle + styleSheet;
+    if (d_->inner && d_->inner->styleSheet() != innerSheet)
+        d_->inner->setStyleSheet(innerSheet);
 }
 
 void WorkbenchShell::setChromeIcons(const ChromeIcons &icons) {
@@ -745,7 +806,9 @@ void WorkbenchShell::setChromeIcons(const ChromeIcons &icons) {
 }
 
 void WorkbenchShell::setInterfaceScale(int percent) {
-    d_->interfaceScale = qBound(75, percent, 150);
+    const int clamped = qBound(75, percent, 150);
+    if (clamped == d_->interfaceScale) return;
+    d_->interfaceScale = clamped;
     const qreal scale = d_->interfaceScale / 100.0;
     auto *ribbon = d_->window->ribbonBar();
     ribbon->setTitleBarHeight(qRound(36 * scale));
@@ -984,7 +1047,7 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
         QTimer::singleShot(0, this, [this]() { layoutTitleSearch(); });
     if (watched == d_->window && event->type() == QEvent::Show) {
         QTimer::singleShot(0, this, [this]() {
-            const QColor color(d_->appearance.isDark() ? "#f2f0f8" : "#24212b");
+            const QColor color(d_->appearance.isDark() ? "#F1F5F9" : "#0F172A");
             for (auto *button : d_->window->findChildren<SARibbonSystemToolButton *>())
                 button->setGlyphColor(color);
         });
@@ -1432,6 +1495,11 @@ bool WorkbenchShell::restoreLayout(QString *error) {
 
     // Keep the actual old docks alive until both managers accept the new state.
     // Observers should see only the committed document set.
+    const bool prevUpdates = d_->window->updatesEnabled();
+    d_->window->setUpdatesEnabled(false);
+    auto restoreUpdates = qScopeGuard([this, prevUpdates]() {
+        if (d_->window) d_->window->setUpdatesEnabled(prevUpdates);
+    });
     QSignalBlocker events(this);
     const bool wasFocused = isDocumentFocused();
     const auto oldActive = activeDocumentId();
@@ -1449,13 +1517,17 @@ bool WorkbenchShell::restoreLayout(QString *error) {
     d_->activeDocument.clear();
     for (qsizetype i = 0; i < entries.size(); ++i) {
         const auto entry = entries.at(i).toObject();
+        const QString title = prepared.at(i)->windowTitle().isEmpty()
+            ? entry.value("title").toString()
+            : prepared.at(i)->windowTitle();
         attachDocument(entry.value("type").toString(), entry.value("id").toString(),
-                       entry.value("title").toString(), prepared.at(i));
+                       title, prepared.at(i));
     }
     const bool restored = d_->outer->restoreState(outer) && d_->inner->restoreState(inner);
     if (!restored) {
         const auto failedDocs = std::exchange(d_->documents, {});
         for (const auto &doc : failedDocs) {
+            if (doc.dock) QObject::disconnect(doc.dock, nullptr, this, nullptr);
             d_->inner->removeDockWidget(doc.dock);
             delete doc.dock;
         }
@@ -1466,6 +1538,10 @@ bool WorkbenchShell::restoreLayout(QString *error) {
             if (doc.dock) d_->inner->addDockWidget(ads::CenterDockWidgetArea, doc.dock);
         d_->outer->restoreState(oldOuter);
         d_->inner->restoreState(oldInner);
+    } else {
+        for (const auto &doc : oldDocs) {
+            if (doc.dock) QObject::disconnect(doc.dock, nullptr, this, nullptr);
+        }
     }
     sanitizeDocumentHostArea(d_->outer, d_->hostDock);
     if (d_->focus) d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());

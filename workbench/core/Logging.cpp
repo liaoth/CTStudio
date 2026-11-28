@@ -1,7 +1,7 @@
 #include <workbench/Logging.h>
 
-#include <spdlog/sinks/base_sink.h>
 #include <spdlog/sinks/rotating_file_sink.h>
+#include <spdlog/sinks/sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
@@ -88,9 +88,10 @@ void splitPayload(const std::string &payload, std::string *category,
     *message = payload;
 }
 
-class CallbackSink final : public spdlog::sinks::base_sink<std::mutex> {
-protected:
-    void sink_it_(const spdlog::details::log_msg &msg) override {
+class CallbackSink final : public spdlog::sinks::sink {
+public:
+    void log(const spdlog::details::log_msg &msg) override {
+        if (!should_log(msg.level)) return;
         Entry entry;
         entry.level = fromSpdlog(msg.level);
         entry.timestamp = formatTimestamp(msg.time);
@@ -101,8 +102,8 @@ protected:
         {
             std::lock_guard lock(g_mutex);
             sinks.reserve(g_sinks.size());
-            for (const auto &entry : g_sinks) {
-                sinks.push_back(entry.second);
+            for (const auto &item : g_sinks) {
+                sinks.push_back(item.second);
             }
             g_history.push_back(entry);
             if (g_history.size() > 600) {
@@ -118,7 +119,9 @@ protected:
         }
     }
 
-    void flush_() override {}
+    void flush() override {}
+    void set_pattern(const std::string &) override {}
+    void set_formatter(std::unique_ptr<spdlog::formatter>) override {}
 };
 
 } // namespace

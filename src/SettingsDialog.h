@@ -22,6 +22,7 @@ protected:
 
 private:
     void buildUi();
+    void applyPreview();
     void loadFromSettings();
     void resetToDialogDefaults();
     bool saveToSettings();
@@ -52,6 +53,7 @@ private:
     int originalFontScale_ = 100;
     int originalDensity_ = 1;
     bool originalContrast_ = false;
+    bool appearanceDirty_ = false;
     bool committed_ = false;
 };
 

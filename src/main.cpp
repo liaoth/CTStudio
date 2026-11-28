@@ -4,8 +4,10 @@
 #include "Logging.h"
 #include "NotificationManager.h"
 #include "SettingsDialog.h"
+#include "SplashScreen.h"
 #include "Theme.h"
 
+#include <DockManager.h>
 #include <workbench/WorkbenchShell.h>
 #include <workbench/Services.h>
 
@@ -21,6 +23,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <array>
+#include <memory>
 
 namespace {
 void routeQtMessages(QtMsgType type, const QMessageLogContext &,
@@ -91,9 +94,7 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     const auto priorTheme = shell.appearance().themeMode();
     for (const auto mode : {workbench::ThemeMode::Light,
                             workbench::ThemeMode::Dark}) {
-        shell.appearance().setThemeMode(mode);
-        ct::theme::setMode(static_cast<int>(mode));
-        ct::theme::refreshAppearance();
+        ct::theme::applyAppearance(static_cast<int>(mode));
         QApplication::processEvents();
         const QString name = mode == workbench::ThemeMode::Light
             ? QStringLiteral("浅色.png") : QStringLiteral("深色.png");
@@ -101,9 +102,7 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
         results << name + (saved ? QStringLiteral(": pass") : QStringLiteral(": fail"));
         failures += !saved;
     }
-    shell.appearance().setThemeMode(priorTheme);
-    ct::theme::setMode(static_cast<int>(priorTheme));
-    ct::theme::refreshAppearance();
+    ct::theme::applyAppearance(static_cast<int>(priorTheme));
     const QSize priorSize = window->size();
     window->resize(960, 600);
     QApplication::processEvents();
@@ -112,6 +111,12 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     results << QStringLiteral("窄窗口: %1").arg(narrow ? "pass" : "fail");
     failures += !narrow;
     window->resize(priorSize);
+    ct::SplashScreen splashPreview(QApplication::applicationVersion());
+    splashPreview.setProgress(68, QStringLiteral("正在恢复工作区布局与图像…"));
+    const bool splashSaved = splashPreview.grab().save(
+        QDir(directory).filePath(QStringLiteral("启动界面.png")));
+    results << QStringLiteral("启动界面: %1").arg(splashSaved ? "pass" : "fail");
+    failures += !splashSaved;
     QFile report(QDir(directory).filePath(QStringLiteral("report.txt")));
     if (report.open(QIODevice::WriteOnly | QIODevice::Text))
         report.write(results.join(QLatin1Char('\n')).toUtf8());
@@ -126,18 +131,6 @@ int main(int argc, char *argv[]) {
     QApplication::setOrganizationName(QStringLiteral("CTStudio"));
     QApplication::setApplicationName(QStringLiteral("CTStudio"));
     QApplication::setApplicationVersion(QStringLiteral("1.0.0"));
-    QString dataDirectory = QStandardPaths::writableLocation(
-        QStandardPaths::AppLocalDataLocation);
-    if (dataDirectory.isEmpty())
-        dataDirectory = QStandardPaths::writableLocation(
-            QStandardPaths::HomeLocation) + QStringLiteral("/.ctstudio");
-    const auto logDirectory = std::filesystem::path(dataDirectory.toStdWString()) /
-                              std::filesystem::path(L"logs");
-    ct::logging::pruneOldFiles(logDirectory, "CTStudio",
-                               ct::AppSettings::instance().logRetentionDays());
-    ct::logging::initialize(logDirectory, "CTStudio", true);
-    qInstallMessageHandler(routeQtMessages);
-    ct::theme::apply(application);
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("CTStudio 图像工作区"));
@@ -153,17 +146,57 @@ int main(int argc, char *argv[]) {
         QStringLiteral("启动时打开的图像文件。"), QStringLiteral("[images...]"));
     parser.process(application);
 
+    const bool takingSnapshot = parser.isSet(snapshotOption);
+    std::unique_ptr<ct::SplashScreen> splash;
+    if (!takingSnapshot) {
+        splash = std::make_unique<ct::SplashScreen>(
+            QApplication::applicationVersion());
+        splash->show();
+        splash->setProgress(8, QStringLiteral("正在初始化日志与配置系统…"));
+    }
+    const auto advanceSplash = [&splash](int percent, const QString &stage) {
+        if (splash) splash->setProgress(percent, stage);
+    };
+
+    QString dataDirectory = QStandardPaths::writableLocation(
+        QStandardPaths::AppLocalDataLocation);
+    if (dataDirectory.isEmpty())
+        dataDirectory = QStandardPaths::writableLocation(
+            QStandardPaths::HomeLocation) + QStringLiteral("/.ctstudio");
+    const auto logDirectory = std::filesystem::path(dataDirectory.toStdWString()) /
+                              std::filesystem::path(L"logs");
+    ct::logging::pruneOldFiles(logDirectory, "CTStudio",
+                               ct::AppSettings::instance().logRetentionDays());
+    ct::logging::initialize(logDirectory, "CTStudio", true);
+    qInstallMessageHandler(routeQtMessages);
+
+    advanceSplash(20, QStringLiteral("正在加载精密工业主题引擎…"));
+    // Consolidate ADS stylesheets into the single global QApplication QSS layer
+    // so theme/font-scale/high-contrast changes trigger 1 repolish instead of 15+.
+    ads::CDockManager::setConfigFlag(ads::CDockManager::DisableStylesheet, true);
+    ct::theme::apply(application);
+
+    advanceSplash(35, QStringLiteral("正在构建多视图停靠工作台…"));
+    const bool initialDark = ct::theme::isDark();
+    const QColor initialAccent = ct::theme::tokens(initialDark).accent;
     workbench::ApplicationInfo info{
         QStringLiteral("ctstudio"), QStringLiteral("CTStudio"),
         QStringLiteral("CTStudio"), QStringLiteral("1.0.0"), {},
-        QStringLiteral("#8b7cf6"),
+        initialAccent.name(QColor::HexRgb),
         QCoreApplication::applicationDirPath() + QStringLiteral("/resources/icons/fluent")};
     workbench::WorkbenchShell shell(info);
+    shell.setHostManagesAppTheme(true);
     shell.setInterfaceScale(ct::AppSettings::instance().fontScale());
-    shell.appearance().setThemeMode(static_cast<workbench::ThemeMode>(
-        ct::AppSettings::instance().themeMode()));
-    ct::theme::refreshAppearance();
-    shell.setDockStyleSheet(ct::theme::dockStyleSheet());
+    const auto syncShellAppearance = [&shell](bool dark) {
+        const auto rawMode = static_cast<workbench::ThemeMode>(ct::theme::mode());
+        const auto targetMode = (dark && rawMode == workbench::ThemeMode::Light)
+                                    ? workbench::ThemeMode::Dark
+                                    : rawMode;
+        const QColor targetAccent = ct::theme::tokens(dark).accent;
+        shell.appearance().setAppearance(targetMode, targetAccent);
+    };
+    syncShellAppearance(initialDark);
+
     const auto applyChromeIcons = [&shell]() {
         auto &icons = ct::IconManager::instance();
         shell.setChromeIcons({icons.icon(QStringLiteral("image"), 24),
@@ -176,10 +209,18 @@ int main(int argc, char *argv[]) {
     shell.setStatusField(QStringLiteral("product"),
         QStringLiteral("Qt 6 · SARibbon · Qt ADS · spdlog"));
     QObject::connect(&ct::theme::Events::instance(), &ct::theme::Events::changed,
-                     shell.window(), [&shell, &applyChromeIcons](bool) {
-        shell.setDockStyleSheet(ct::theme::dockStyleSheet());
-        applyChromeIcons();
+                     shell.window(),
+                     [&shell, &syncShellAppearance, &applyChromeIcons,
+                      lastChromeDark = initialDark](bool dark) mutable {
+        syncShellAppearance(dark);
+        shell.setInterfaceScale(ct::AppSettings::instance().fontScale());
+        if (dark != lastChromeDark) {
+            lastChromeDark = dark;
+            applyChromeIcons();
+        }
     });
+
+    advanceSplash(52, QStringLiteral("正在注册图像、设备与日志模块…"));
     ct::ImageModule images(shell);
     ct::DeviceModule devices(shell);
     ct::LogModule logs(shell);
@@ -188,6 +229,7 @@ int main(int argc, char *argv[]) {
         &images, &devices, &logs, &settings};
     for (auto *module : modules) {
         if (!shell.registerModule(*module)) {
+            if (splash) splash->close();
             QMessageBox::critical(nullptr, QStringLiteral("模块注册失败"),
                 QStringLiteral("无法注册模块：%1").arg(module->moduleId()));
             return 2;
@@ -195,12 +237,12 @@ int main(int argc, char *argv[]) {
     }
     if (!images.registered() || !devices.registered() ||
         !logs.registered() || !settings.registered()) {
+        if (splash) splash->close();
         QMessageBox::critical(nullptr, QStringLiteral("模块注册失败"),
                               QStringLiteral("CTStudio 模块包含重复命令或面板 ID。"));
         return 2;
     }
     shell.setFrameworkSettingsCommandVisible(false);
-    const bool takingSnapshot = parser.isSet(snapshotOption);
     shell.setCloseHandler([&shell, takingSnapshot]() {
         const auto &preferences = ct::AppSettings::instance();
         if (!takingSnapshot && preferences.confirmExit() &&
@@ -214,29 +256,45 @@ int main(int argc, char *argv[]) {
         }
         return true;
     });
+
+    advanceSplash(70, QStringLiteral("正在恢复工作区布局与图像…"));
+    shell.captureDefaultLayout();
+    bool layoutRestored = false;
+    QString restoreError;
+    if (!takingSnapshot && !parser.isSet(noRestoreOption) &&
+        ct::AppSettings::instance().restoreLayoutOnStartup() &&
+        QFile::exists(shell.layoutFilePath())) {
+        layoutRestored = shell.restoreLayout(&restoreError);
+    }
+
+    const auto positionalArgs = parser.positionalArguments();
+    if (!positionalArgs.isEmpty()) {
+        advanceSplash(88, QStringLiteral("正在打开命令行指定图像…"));
+        for (const auto &path : positionalArgs) images.openFile(path);
+    }
+
+    advanceSplash(96, QStringLiteral("正在准备主界面…"));
     if (takingSnapshot || !ct::AppSettings::instance().maximizeOnStartup())
         shell.window()->show();
     else
         shell.window()->showMaximized();
     application.processEvents();
-    shell.applyInitialPanelSizes();
-    shell.captureDefaultLayout();
-    if (!takingSnapshot && !parser.isSet(noRestoreOption) &&
-        ct::AppSettings::instance().restoreLayoutOnStartup() &&
-        QFile::exists(shell.layoutFilePath())) {
-        QString error;
-        if (!shell.restoreLayout(&error)) {
-            QMessageBox::warning(shell.window(), QStringLiteral("布局恢复失败"), error);
-        }
+    if (!layoutRestored) {
+        shell.applyInitialPanelSizes();
+        shell.captureDefaultLayout();
     }
-    application.processEvents();
+    if (splash) {
+        splash->finish(shell.window(), true);
+    }
+    if (!restoreError.isEmpty()) {
+        QMessageBox::warning(shell.window(), QStringLiteral("布局恢复失败"), restoreError);
+    }
     if (takingSnapshot) {
         const int result = snapshot(shell, images, parser.value(snapshotOption));
         ct::NotificationManager::instance().shutdown();
         ct::logging::shutdown();
         return result;
     }
-    for (const auto &path : parser.positionalArguments()) images.openFile(path);
     const int result = application.exec();
     ct::NotificationManager::instance().shutdown();
     ct::logging::shutdown();

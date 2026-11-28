@@ -1,13 +1,24 @@
 #include <workbench/DockLayout.h>
 #include <DockAreaWidget.h>
+#include <DockContainerWidget.h>
 #include <DockManager.h>
 #include <DockSplitter.h>
 #include <DockWidget.h>
+#include <DockWidgetTab.h>
+#include <FloatingDockContainer.h>
+#include <QApplication>
+#include <QCoreApplication>
 #include <QCursor>
+#include <QDateTime>
+#include <QEvent>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QTimer>
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 namespace workbench {
 QHash<QWidget *, int> captureSiblingSizes(ads::CDockAreaWidget *area) {
@@ -53,56 +64,300 @@ void installEvenSplitTracking(ads::CDockManager *manager, QObject *lifetime) {
         QRect globalRect;
         QHash<QWidget *, int> siblings;
     };
-    auto previous = std::make_shared<QList<AreaState>>();
-    auto dockAreas = std::make_shared<QHash<ads::CDockWidget *,
-                                            QPointer<ads::CDockAreaWidget>>>();
-    QObject::connect(manager, &ads::CDockManager::dockWidgetAdded, lifetime,
-        [manager = QPointer(manager), lifetime, previous, dockAreas](ads::CDockWidget *dock) {
-            if (!manager || !dock) return;
-            const auto before = *previous;
-            const QPointer<ads::CDockAreaWidget> oldArea = dockAreas->value(dock);
+    QObject::connect(manager, &ads::CDockManager::dockAreaCreated, lifetime,
+        [manager = QPointer(manager), lifetime](ads::CDockAreaWidget *created) {
+            if (!manager || !created || manager->isRestoringState()) return;
+            QList<AreaState> existing;
+            QPointer<ads::CDockAreaWidget> cursorTarget;
+            QPointer<ads::CDockAreaWidget> activeTarget;
             const QPoint cursor = QCursor::pos();
+            auto *focused = manager->focusedDockWidget();
+            auto *focusedArea = focused ? focused->dockAreaWidget() : nullptr;
+            for (auto *area : manager->openedDockAreas()) {
+                if (area && area != created && area->dockContainer() == manager &&
+                    !area->isAutoHide() && area->isVisible()) {
+                    const QRect rect(area->mapToGlobal(QPoint()), area->size());
+                    existing.append({area, rect, captureSiblingSizes(area)});
+                    if (rect.contains(cursor)) cursorTarget = area;
+                    if (area == focusedArea) activeTarget = area;
+                }
+            }
             QTimer::singleShot(0, lifetime,
-                [manager, dock = QPointer(dock), previous, dockAreas,
-                 before, oldArea, cursor]() {
-                    if (!manager) return;
-                    auto *created = dock ? dock->dockAreaWidget() : nullptr;
-                    const bool known = std::any_of(before.cbegin(), before.cend(),
-                        [created](const AreaState &state) {
-                            return state.area == created;
-                        });
-                    if (created && !known && !manager->isRestoringState() &&
-                        created->dockContainer() == manager) {
-                        const AreaState *target = nullptr;
-                        for (const auto &state : before)
-                            if (state.area == oldArea &&
-                                state.area->parentSplitter() == created->parentSplitter()) {
-                                target = &state;
-                                break;
-                            }
-                        for (const auto &state : before) {
-                            if (!target && state.area && state.globalRect.contains(cursor) &&
-                                state.area->parentSplitter() == created->parentSplitter()) {
-                                target = &state;
-                                break;
-                            }
-                        }
-                        if (target)
-                            equalizeSplitPair(target->area, created, target->siblings);
+                [manager, created = QPointer(created), existing,
+                 preferred = cursorTarget ? cursorTarget : activeTarget]() {
+                    if (!manager || !created ||
+                        created->dockContainer() != manager ||
+                        manager->isRestoringState()) {
+                        return;
                     }
-                    previous->clear();
-                    dockAreas->clear();
-                    for (auto *area : manager->openedDockAreas()) {
-                        if (area && area->dockContainer() == manager &&
-                            !area->isAutoHide() && area->isVisible()) {
-                            previous->append({area,
-                                QRect(area->mapToGlobal(QPoint()), area->size()),
-                                captureSiblingSizes(area)});
-                            for (auto *item : area->dockWidgets())
-                                dockAreas->insert(item, area);
+                    auto *splitter = created->parentSplitter();
+                    if (!splitter || splitter->count() < 2) return;
+
+                    const QRect placed(created->mapToGlobal(QPoint()),
+                                       created->size());
+                    const AreaState *best = nullptr;
+                    int bestOverlap = -1;
+                    for (const auto &candidate : existing) {
+                        if (!candidate.area ||
+                            candidate.area->parentSplitter() != splitter) {
+                            continue;
+                        }
+                        if (candidate.area == preferred) {
+                            best = &candidate;
+                            break;
+                        }
+                        const QRect overlap = candidate.globalRect.intersected(placed);
+                        const int areaSize = overlap.width() * overlap.height();
+                        if (areaSize > bestOverlap) {
+                            best = &candidate;
+                            bestOverlap = areaSize;
+                        }
+                    }
+                    if (best) {
+                        equalizeSplitPair(best->area, created, best->siblings);
+                    } else if (splitter->count() == 2) {
+                        auto sizes = splitter->sizes();
+                        const int total = sizes.value(0) + sizes.value(1);
+                        if (total > 0) {
+                            sizes[0] = total / 2;
+                            sizes[1] = total - sizes[0];
+                            splitter->setSizes(sizes);
                         }
                     }
                 });
         });
+}
+
+namespace {
+
+constexpr int kDropEndGraceMs = 400;
+constexpr int kDropWatchdogMs = 80;
+
+class DocumentDropGuard final : public QObject {
+public:
+    DocumentDropGuard(ads::CDockManager *outer, ads::CDockManager *inner,
+                      ads::CDockWidget *hostDock, QObject *parent,
+                      std::function<void()> beforeDrag)
+        : QObject(parent),
+          outer_(outer),
+          inner_(inner),
+          hostDock_(hostDock),
+          beforeDrag_(std::move(beforeDrag)) {
+        watchdog_ = new QTimer(this);
+        watchdog_->setInterval(kDropWatchdogMs);
+        connect(watchdog_, &QTimer::timeout, this,
+                &DocumentDropGuard::onWatchdog);
+        if (qApp) qApp->installEventFilter(this);
+    }
+
+    ~DocumentDropGuard() override {
+        if (qApp) qApp->removeEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (!event) return QObject::eventFilter(watched, event);
+
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                pressedArea_ = areaAt(mouse->globalPosition().toPoint());
+            }
+        } else if (event->type() == QEvent::MouseMove) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (!sessionActive_ && (mouse->buttons() & Qt::LeftButton) &&
+                liveDrag()) {
+                if (auto *tab = draggedDocumentTab()) {
+                    activateSession(tab->dockWidget());
+                } else {
+                    activateSession(nullptr);
+                }
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                if (handleRelease(mouse->globalPosition().toPoint())) {
+                    return true;
+                }
+                scheduleEnd();
+            }
+        } else if (event->type() == QEvent::KeyPress) {
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (key->key() == Qt::Key_Escape && sessionActive_) {
+                scheduleEnd();
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    bool isToolRegion(const QPoint &globalPos) const {
+        if (!outer_) return false;
+        auto *hostArea = hostDock_ ? hostDock_->dockAreaWidget() : nullptr;
+        for (auto *container : outer_->dockContainers()) {
+            if (!container || !container->isVisible()) continue;
+            auto *area = container->dockAreaAt(globalPos);
+            if (!area) continue;
+            if (container != outer_) return true;
+            if (area != hostArea) return true;
+        }
+        return false;
+    }
+
+    ads::CDockAreaWidget *areaAt(const QPoint &globalPos) const {
+        if (!inner_) return nullptr;
+        for (auto *container : inner_->dockContainers()) {
+            if (!container || !container->isVisible()) continue;
+            if (auto *area = container->dockAreaAt(globalPos)) return area;
+        }
+        return nullptr;
+    }
+
+    ads::CDockWidgetTab *draggedDocumentTab() const {
+        if (!inner_) return nullptr;
+        for (auto *dock : inner_->dockWidgetsMap()) {
+            if (!dock) continue;
+            auto *tab = dock->tabWidget();
+            if (tab && tab->dragState() == ads::DraggingFloatingWidget) {
+                return tab;
+            }
+        }
+        return nullptr;
+    }
+
+    bool hasVisiblePreview() const {
+        if (!inner_) return false;
+        const auto children =
+            inner_->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+        for (auto *child : children) {
+            if (!child || !child->isVisible()) continue;
+            if (QString::fromLatin1(child->metaObject()->className())
+                    .contains(QStringLiteral("CFloatingDragPreview"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool liveDrag() const {
+        if (draggedDocumentTab() || hasVisiblePreview()) return true;
+        if (!inner_) return false;
+        for (auto *floating : inner_->floatingWidgets()) {
+            if (floating && floating->isDraggingActive()) return true;
+        }
+        return false;
+    }
+
+    void activateSession(ads::CDockWidget *sourceDock) {
+        if (sessionActive_) return;
+        if (beforeDrag_) beforeDrag_();
+        sourceArea_ = sourceDock ? sourceDock->dockAreaWidget() : pressedArea_.data();
+        sourceSingleTab_ =
+            sourceArea_ && sourceArea_->openDockWidgetsCount() == 1;
+        sessionActive_ = true;
+        endDeadlineMs_ = 0;
+        if (watchdog_ && !watchdog_->isActive()) watchdog_->start();
+    }
+
+    void scheduleEnd() {
+        endDeadlineMs_ = QDateTime::currentMSecsSinceEpoch() + kDropEndGraceMs;
+        if (watchdog_ && !watchdog_->isActive()) watchdog_->start();
+    }
+
+    void endSession() {
+        sessionActive_ = false;
+        endDeadlineMs_ = 0;
+        if (watchdog_) watchdog_->stop();
+        sourceArea_.clear();
+        pressedArea_.clear();
+        sourceSingleTab_ = false;
+    }
+
+    void onWatchdog() {
+        if (!sessionActive_) {
+            if (watchdog_) watchdog_->stop();
+            return;
+        }
+        if (liveDrag()) return;
+        if (QGuiApplication::mouseButtons() != Qt::NoButton) return;
+        if (endDeadlineMs_ == 0) {
+            scheduleEnd();
+            return;
+        }
+        if (QDateTime::currentMSecsSinceEpoch() >= endDeadlineMs_) {
+            endSession();
+        }
+    }
+
+    bool cancelPreview() {
+        if (!inner_) return false;
+        bool cancelled = false;
+        const auto children =
+            inner_->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+        for (auto *child : children) {
+            if (!child || !child->isVisible() ||
+                !QString::fromLatin1(child->metaObject()->className())
+                     .contains(QStringLiteral("CFloatingDragPreview"))) {
+                continue;
+            }
+            QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QCoreApplication::sendEvent(child, &escape);
+            cancelled = true;
+        }
+        return cancelled;
+    }
+
+    bool handleRelease(const QPoint &globalPos) {
+        if (!sessionActive_) {
+            if (!liveDrag()) return false;
+            if (auto *tab = draggedDocumentTab()) {
+                activateSession(tab->dockWidget());
+            } else {
+                activateSession(nullptr);
+            }
+        }
+        auto *targetArea = areaAt(globalPos);
+        const bool selfBlocked = targetArea && sourceArea_ &&
+                                 targetArea == sourceArea_ && sourceSingleTab_;
+        if (targetArea && !selfBlocked) {
+            scheduleEnd();
+            return false;
+        }
+        if (isToolRegion(globalPos)) {
+            if (cancelPreview()) {
+                scheduleEnd();
+                return true;
+            }
+            scheduleEnd();
+            return false;
+        }
+        if (selfBlocked && cancelPreview()) {
+            scheduleEnd();
+            return true;
+        }
+        scheduleEnd();
+        return false;
+    }
+
+    QPointer<ads::CDockManager> outer_;
+    QPointer<ads::CDockManager> inner_;
+    QPointer<ads::CDockWidget> hostDock_;
+    std::function<void()> beforeDrag_;
+    QPointer<ads::CDockAreaWidget> pressedArea_;
+    QPointer<ads::CDockAreaWidget> sourceArea_;
+    bool sourceSingleTab_ = false;
+    bool sessionActive_ = false;
+    qint64 endDeadlineMs_ = 0;
+    QTimer *watchdog_ = nullptr;
+};
+
+} // namespace
+
+void installDocumentDropPolicy(ads::CDockManager *outer, ads::CDockManager *inner,
+                               ads::CDockWidget *hostDock, QObject *lifetime,
+                               std::function<void()> beforeDrag) {
+    if (!outer || !inner || !hostDock || !lifetime) return;
+    new DocumentDropGuard(outer, inner, hostDock, lifetime,
+                          std::move(beforeDrag));
 }
 }

@@ -11,6 +11,7 @@
 #include <QSystemTrayIcon>
 #include <QStyleHints>
 #include <QStyle>
+#include <QTimer>
 
 namespace workbench {
 
@@ -28,6 +29,15 @@ void Appearance::setAccent(QColor color) {
     emit changed();
 }
 
+void Appearance::setAppearance(ThemeMode mode, QColor accent) {
+    const bool modeChanged = (mode_ != mode);
+    const bool accentChanged = accent.isValid() && (accent_ != accent);
+    if (!modeChanged && !accentChanged) return;
+    mode_ = mode;
+    if (accent.isValid()) accent_ = accent;
+    emit changed();
+}
+
 bool Appearance::isDark() const {
     if (mode_ == ThemeMode::Dark) return true;
     if (mode_ == ThemeMode::Light) return false;
@@ -37,14 +47,14 @@ bool Appearance::isDark() const {
 void Appearance::apply(QApplication &application) {
     const bool dark = isDark();
     QPalette palette = application.palette();
-    palette.setColor(QPalette::Window, dark ? QColor("#202027") : QColor("#f6f6f9"));
-    palette.setColor(QPalette::Base, dark ? QColor("#17171c") : QColor("#ffffff"));
-    palette.setColor(QPalette::Text, dark ? Qt::white : QColor("#202027"));
-    palette.setColor(QPalette::WindowText, dark ? Qt::white : QColor("#202027"));
+    palette.setColor(QPalette::Window, dark ? QColor("#12161E") : QColor("#E9EDF4"));
+    palette.setColor(QPalette::Base, dark ? QColor("#171C26") : QColor("#FFFFFF"));
+    palette.setColor(QPalette::Text, dark ? QColor("#F1F5F9") : QColor("#0F172A"));
+    palette.setColor(QPalette::WindowText, dark ? QColor("#F1F5F9") : QColor("#0F172A"));
     palette.setColor(QPalette::PlaceholderText,
-                     dark ? QColor("#a5a2b2") : QColor("#746f7e"));
-    palette.setColor(QPalette::Button, dark ? QColor("#2b2b34") : QColor("#eeeeF3"));
-    palette.setColor(QPalette::ButtonText, dark ? Qt::white : QColor("#202027"));
+                     dark ? QColor("#64748B") : QColor("#64748B"));
+    palette.setColor(QPalette::Button, dark ? QColor("#222938") : QColor("#FFFFFF"));
+    palette.setColor(QPalette::ButtonText, dark ? QColor("#F1F5F9") : QColor("#0F172A"));
     palette.setColor(QPalette::Highlight, accent_);
     palette.setColor(QPalette::HighlightedText, Qt::white);
     application.setPalette(palette);
@@ -86,10 +96,10 @@ NotificationService::NotificationService(QString applicationName, QObject *paren
     tray_->setToolTip(applicationName_);
     if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
         tray_->setIcon(app->style()->standardIcon(QStyle::SP_ComputerIcon));
-    tray_->show();
 }
 
 NotificationService::~NotificationService() {
+    if (hideTimer_) hideTimer_->stop();
     if (tray_) tray_->hide();
 }
 
@@ -111,7 +121,16 @@ bool NotificationService::testNotification(const QString &title, const QString &
 
 bool NotificationService::deliver(const QString &title, const QString &message) {
     if (!isAvailable()) return false;
+    if (!hideTimer_) {
+        hideTimer_ = new QTimer(this);
+        hideTimer_->setSingleShot(true);
+        connect(hideTimer_, &QTimer::timeout, this, [this]() {
+            if (tray_) tray_->hide();
+        });
+    }
+    if (!tray_->isVisible()) tray_->show();
     tray_->showMessage(title, message, QSystemTrayIcon::Warning, 7000);
+    hideTimer_->start(8000);
     return true;
 }
 

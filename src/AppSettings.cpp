@@ -11,7 +11,7 @@ namespace ct {
 class ScopedSettingsAdapter final {
 public:
     ScopedSettingsAdapter()
-        : store_({QStringLiteral("ctstudio"), QStringLiteral("CTStudio"),
+        : store_({QStringLiteral("ctstudio"), QStringLiteral("CTStudioPreferences"),
                   QStringLiteral("CTStudio"), QStringLiteral("1.0"),
                   QStringLiteral("image")}) {}
     QVariant value(const QString &path, const QVariant &fallback = {}) const {

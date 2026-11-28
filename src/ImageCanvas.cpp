@@ -1,7 +1,9 @@
 #include "ImageCanvas.h"
+#include "Theme.h"
 
 #include <QImageReader>
 #include <QKeyEvent>
+#include <QMetaEnum>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
@@ -100,11 +102,12 @@ void ImageCanvas::normalizeImage(const QImage &image) {
     } else {
         image_ = image.convertToFormat(QImage::Format_Grayscale8);
         sixteenBit_ = false;
-        formatDescription_ = QStringLiteral("Mono8（由 %1 转换）")
-                                 .arg(QString::fromLatin1(image.format() ==
-                                                                  QImage::Format_RGB32
-                                                              ? "RGB32"
-                                                              : "源格式"));
+        const char *rawName =
+            QMetaEnum::fromType<QImage::Format>().valueToKey(format);
+        QString sourceName = rawName ? QString::fromLatin1(rawName)
+                                     : QStringLiteral("源格式");
+        sourceName.remove(QStringLiteral("Format_"));
+        formatDescription_ = QStringLiteral("Mono8（由 %1 转换）").arg(sourceName);
     }
 }
 
@@ -125,7 +128,16 @@ void ImageCanvas::rebuildDisplay() {
         display_ = QImage();
         return;
     }
-    display_ = QImage(image_.size(), QImage::Format_Grayscale8);
+    if (!sixteenBit_ && !state_.invert && state_.gamma == 1.0 &&
+        std::abs(state_.center - 127.5) < 1e-6 &&
+        std::abs(state_.width - 256.0) < 1e-6) {
+        display_ = image_;
+        return;
+    }
+    if (display_.size() != image_.size() ||
+        display_.format() != QImage::Format_Grayscale8) {
+        display_ = QImage(image_.size(), QImage::Format_Grayscale8);
+    }
     if (display_.isNull()) {
         return;
     }
@@ -135,6 +147,7 @@ void ImageCanvas::rebuildDisplay() {
     const double inverseWidth = 1.0 / std::max(1.0, state_.width);
     const double inverseGamma = 1.0 / std::max(0.05, state_.gamma);
     std::vector<quint8> lookup(static_cast<std::size_t>(maximum) + 1);
+    quint8 *lutWrite = lookup.data();
     for (int value = 0; value <= maximum; ++value) {
         double mapped = (value - low) * inverseWidth;
         mapped = std::clamp(mapped, 0.0, 1.0);
@@ -144,22 +157,25 @@ void ImageCanvas::rebuildDisplay() {
         if (state_.invert) {
             mapped = 1.0 - mapped;
         }
-        lookup[static_cast<std::size_t>(value)] =
+        lutWrite[value] =
             static_cast<quint8>(std::lround(mapped * 255.0));
     }
 
-    for (int y = 0; y < image_.height(); ++y) {
+    const quint8 *lut = lookup.data();
+    const int width = image_.width();
+    const int height = image_.height();
+    for (int y = 0; y < height; ++y) {
         auto *out = display_.scanLine(y);
         if (sixteenBit_) {
             const auto *in = reinterpret_cast<const quint16 *>(
                 image_.constScanLine(y));
-            for (int x = 0; x < image_.width(); ++x) {
-                out[x] = lookup[in[x]];
+            for (int x = 0; x < width; ++x) {
+                out[x] = lut[in[x]];
             }
         } else {
             const auto *in = image_.constScanLine(y);
-            for (int x = 0; x < image_.width(); ++x) {
-                out[x] = lookup[in[x]];
+            for (int x = 0; x < width; ++x) {
+                out[x] = lut[in[x]];
             }
         }
     }
@@ -183,10 +199,10 @@ void ImageCanvas::clampPan() {
         state_.panY = 0.0;
         return;
     }
-    const double maxPanX = std::max(
-        0.0, (image_.width() * state_.zoom - width()) * 0.5);
-    const double maxPanY = std::max(
-        0.0, (image_.height() * state_.zoom - height()) * 0.5);
+    const double scaledW = image_.width() * state_.zoom;
+    const double scaledH = image_.height() * state_.zoom;
+    const double maxPanX = scaledW > width() ? scaledW * 0.5 : 0.0;
+    const double maxPanY = scaledH > height() ? scaledH * 0.5 : 0.0;
     state_.panX = std::clamp(state_.panX, -maxPanX, maxPanX);
     state_.panY = std::clamp(state_.panY, -maxPanY, maxPanY);
 }
@@ -225,17 +241,26 @@ void ImageCanvas::setViewState(const ViewState &state, bool notify) {
         kMaximumZoom);
     state_.panX = std::isfinite(state.panX) ? state.panX : 0.0;
     state_.panY = std::isfinite(state.panY) ? state.panY : 0.0;
-    state_.center = std::clamp(std::isfinite(state.center) ? state.center
-                                                           : maximum * 0.5,
-                               0.0, maximum);
-    state_.width = clampWindowWidth(
+    const double newCenter = std::clamp(
+        std::isfinite(state.center) ? state.center : maximum * 0.5, 0.0, maximum);
+    const double newWidth = clampWindowWidth(
         std::isfinite(state.width) ? state.width : maximum + 1.0, maximum);
-    state_.gamma = std::clamp(std::isfinite(state.gamma) ? state.gamma : 1.0,
-                              0.05, 10.0);
+    const double newGamma = std::clamp(
+        std::isfinite(state.gamma) ? state.gamma : 1.0, 0.05, 10.0);
+    const bool displayDirty = display_.isNull() ||
+                              std::abs(newCenter - state_.center) > 1e-9 ||
+                              std::abs(newWidth - state_.width) > 1e-9 ||
+                              std::abs(newGamma - state_.gamma) > 1e-9 ||
+                              state.invert != state_.invert;
+    state_.center = newCenter;
+    state_.width = newWidth;
+    state_.gamma = newGamma;
     state_.invert = state.invert;
     fitPending_ = false;
     clampPan();
-    rebuildDisplay();
+    if (displayDirty) {
+        rebuildDisplay();
+    }
     update();
     if (notify) {
         notifyStateChanged();
@@ -287,15 +312,22 @@ void ImageCanvas::applyWindowLevel(double center, double width, double gamma,
 
 void ImageCanvas::paintEvent(QPaintEvent *) {
     QPainter painter(this);
-    painter.fillRect(rect(), palette().color(QPalette::Base));
+    painter.fillRect(rect(), theme::visualPalette().canvas);
     if (image_.isNull()) {
-        painter.setPen(palette().color(QPalette::WindowText));
-        QFont font = painter.font();
-        font.setPointSize(11);
-        painter.setFont(font);
-        painter.drawText(rect(), Qt::AlignCenter,
-                         QStringLiteral("打开图像或使用「文件 → 打开示例图像」\n"
-                                        "拖动标签可拆分、合并或浮动窗口"));
+        painter.setPen(QColor(QStringLiteral("#94A3B8")));
+        QFont titleFont = painter.font();
+        titleFont.setPointSize(11);
+        titleFont.setWeight(QFont::Medium);
+        painter.setFont(titleFont);
+        const QRect centerBox = rect().adjusted(24, -14, -24, -14);
+        painter.drawText(centerBox, Qt::AlignCenter,
+                         QStringLiteral("打开图像或从「文件 → 示例图像」加载"));
+        painter.setPen(QColor(QStringLiteral("#64748B")));
+        QFont hintFont = painter.font();
+        hintFont.setPointSize(9);
+        painter.setFont(hintFont);
+        painter.drawText(rect().adjusted(24, 24, -24, 24), Qt::AlignCenter,
+                         QStringLiteral("左键拖动平移 · 滚轮缩放 · 右键拖动调节窗宽窗位 · 双击适应窗口"));
         return;
     }
     if (display_.isNull()) {
@@ -305,7 +337,7 @@ void ImageCanvas::paintEvent(QPaintEvent *) {
                           state_.zoom < 4.0);
     const QRectF target = targetRect();
     painter.drawImage(target, display_);
-    painter.setPen(QPen(palette().color(QPalette::Mid), 1));
+    painter.setPen(QPen(QColor(255, 255, 255, 32), 1));
     painter.drawRect(target.adjusted(-0.5, -0.5, 0.5, 0.5));
 }
 

@@ -2,7 +2,7 @@
 
 | 文档属性 | 内容 |
 | --- | --- |
-| 版本／日期 | v1.0／2026-11-28 |
+| 版本／日期 | v1.1／2026-11-28 |
 | 产品目标 | 控制两种射线源、两种探测器和运动机构，完成 DR 与 CT 扫描采集 |
 | 运行平台 | Windows x64、C++20、Qt Widgets；沿用 WorkbenchKit |
 | 当前状态依据 | 当前仓库工作区，包括尚未提交的 UI／Workbench 修改；不是仅依据某个历史提交 |
@@ -60,7 +60,7 @@ CTStudio 的目标是工业成像采集软件，承担设备操作、状态读�
 | --- | --- | --- | --- |
 | WorkbenchKit | 已实现基础 | Ribbon、命令、停靠、布局、文档、设置服务 | 作为外壳继续使用；[公开上下文](../include/workbench/WorkbenchContext.h)、[Shell](../include/workbench/WorkbenchShell.h) |
 | CT 图像工作区 | 已实现基础 | 多图、灰度显示、缩放、窗宽窗位、像素探针、单图导出 | 尚无实时设备帧接入、线阵组图及投影序列模型；[画布](../src/ImageCanvas.h)、[图像窗口](../src/ImageWindow.h) |
-| 通用设置／日志 | 已实现基础 | 外观、路径、通知、日志与布局设置 | 尚无设备配置、配方、任务审计和参数版本；[设置](../src/AppSettings.h) |
+| 通用设置／日志 | 已实现基础 | 外观、路径、通知、日志、布局设置与启动界面（SplashScreen） | 尚无设备配置、配方、任务审计和参数版本；[设置](../src/AppSettings.h)、[启动界面](../src/SplashScreen.h) |
 | 源／探测器／运动面板 | 部分实现 | 只读展示与刷新入口 | 无真实控制，刷新仍为占位；[模块](../src/CtModules.cpp)、[状态面板](../src/StatusPanels.cpp) |
 | 告警／任务 | 部分实现 | 告警表、静态示例任务 | 无真实事件接入、任务执行器与恢复策略 |
 | 4343HE 独立库 | 部分实现 | SDK适配、模拟、异步采集、校准、模板管理、Core／Qt安装包 | 未接入产品、未完成真机验证；[库说明](../devices/varex4343he/README.md) |
@@ -181,6 +181,8 @@ flowchart TD
     DEV --> SRC[源适配 S600 / S300]
     DEV --> DET[探测器适配 D4343 / DLINE]
     DEV --> MOT[运动与辅助机构适配]
+    DEV --> SAFE[安全与IO监测 ISafetyMonitor]
+    SAFE --> GUARD
     JOB --> SYNC[触发与位置关联]
     DET --> PIPE[帧与线块接收管线]
     SYNC --> PIPE
@@ -209,7 +211,22 @@ flowchart TD
 
 模块通过构造注入业务服务，不在控件中再建一套设备单例。WorkbenchKit 仍只负责通用桌面功能；采集、轴、源和工件类型均留在 CT 应用层。设备驱动以独立 CMake 库接入，公开契约独立于厂商类型。
 
-### 5.2 进程与线程默认方案
+### 5.2 推荐目录与 CMake 目标分层
+
+为保持业务领域、设备适配与桌面外壳清晰解耦，M1 及后续阶段按以下目录与目标约定演进：
+
+| 路径 | 目标库（CMake） | 职责边界 |
+| --- | --- | --- |
+| `src/acquisition/` | `ct_acquisition_core` | 领域类型、状态机、组合切换、采集/扫描编排、有界帧管线与 `RunStore`（不依赖 Qt Widgets 与厂商 SDK） |
+| `devices/varex4343he/` | `Varex4343HE::Core`／`::Qt` | Varex 4343HE 独立设备库（主工程通过选项开关显式启用并经适配层接入） |
+| `devices/s300_xcom/` | `ct_adapter_s300` | X-RAY WorX 300kV COM 适配及模拟实现 |
+| `devices/s600/` | `ct_adapter_s600` | 600kV 源协议适配及模拟实现 |
+| `devices/dline/` | `ct_adapter_dline` | 线阵探测器 SDK 适配及模拟实现 |
+| `devices/motion/` | `ct_adapter_motion` | 七逻辑轴、准直钨门（COL600）、滤波片（FILTER300）及模拟实现 |
+| `devices/safety_io/` | `ct_adapter_safety` | 门禁、急停、冷却与源互锁只读 IO 监测适配及模拟实现 |
+| `src/` | `ct_application_modules`／`CTStudio` | 基于 `WorkbenchKit` 的 UI 面板、视口、设置与模块装配 |
+
+### 5.3 进程与线程默认方案
 
 首版使用主进程内的独立设备工作线程：每种SDK按其线程约束串行执行；采集执行器、数据写盘与GUI互不阻塞。主程序仅通过异步命令和状态快照交互。
 
@@ -237,6 +254,8 @@ X-COM 使用官方 COM 接口和专用、带消息泵的 COM 工作线程；实�
 
 同一设备命令有明确串行顺序；停止、关束请求优先于未执行的普通设置。取消不能倒转已产生的物理动作。通信超时后的非幂等命令不自动重发，先读取实际状态；控制器无法确认时进入未知／锁定。
 
+`ErrorInfo` 的首版统一错误类别枚举定稿为：`Transport`（通信断开／超时）、`Protocol`（协议／SDK 契约违背）、`Interlock`（安全联锁阻断）、`HardwareFault`（设备硬件故障／闪络）、`NotReady`（未就绪／状态过期）、`CapabilityUnsupported`（能力不支持）、`InvalidArgument`（参数／配方越界）、`Storage`（写盘／空间／权限失败）、`Busy`（状态冲突／切换中）、`Canceled`（显式取消）、`Unknown`（状态不可确认）。
+
 ### 6.2 设备及业务接口
 
 | 接口 | 操作与结果 |
@@ -246,6 +265,7 @@ X-COM 使用官方 COM 接口和专用、带消息泵的 COM 工作线程；实�
 | IMotionController | 轴枚举、状态、enable、home、jog、moveAbsolute／Relative、prepareTrajectory、startTrajectory、stop、故障读取／复位 |
 | ICollimator | 能力、开口／叶片位置读取、请求开口设置、到位和故障；实际电机映射由适配层实现 |
 | IFilterChanger | 可用档位、档位元数据、selectSlot、到位／忙／故障；不暴露虚构的连续轴 |
+| ISafetyMonitor | connect／disconnect、snapshot（门禁、急停、冷却、警示灯及双源硬互锁状态，带 Fresh／Stale／Unknown 质量）、事件订阅；只读监测，不替代硬件安全回路 |
 | SwitchingCoordinator | requestSwitch(pairId)、切换进度、失败原因；成功后发布新的组合代次 |
 | AcquisitionService | validateRecipe、startPreview、startDR、startScan、pause／resume（能力约束）、stop／abort |
 | RunStore | createRun、appendData／Index、checkpoint、finalize、markIncomplete、inspectRecovery |
@@ -282,6 +302,8 @@ stateDiagram-v2
     Preparing --> Acquiring: 源就绪且采集链准备完成
     Preparing --> Stopping: 取消或故障
     Acquiring --> Stopping: 完成或中止或切换或故障
+    Idle --> Maintenance: 预热／对中／校准授权
+    Maintenance --> Stopping: 完成或取消或故障
     Stopping --> Idle: 状态确认和数据收束成功
     Stopping --> FaultLocked: 停止失败或状态未知
     Idle --> Switching: 请求切换
@@ -289,6 +311,8 @@ stateDiagram-v2
     Switching --> FaultLocked: 失败且无法确认安全状态
     FaultLocked --> Idle: 故障消除并显式复核
 ```
+
+`Maintenance` 状态专门覆盖可能产生射线或改变设备状态的预热、`SmartRefresh`、`Filament Adjust`、对中及暗／空场校准流程，与 `Acquiring` 同级受独占 `DeviceLease` 保护，禁止与正式采集或组合切换并发。
 
 任务状态为 Draft、Validated、Preparing、Running、Pausing、Paused、Finalizing、Completed、Aborted、Failed、Interrupted。Validated只验证当时的配方；开始前重新检查真实状态。Completed需采集数量／顺序正确、文件与索引持久化成功且正常结束。Aborted表示用户停止或切换；Failed表示已观测故障；Interrupted表示重启后发现非终态记录。
 
@@ -393,9 +417,9 @@ sequenceDiagram
 
 ### 8.4 面阵 CT：步进扫描
 
-配方包含起始角度、角度范围、投影数、旋转方向、每角度帧数及平均规则、源与探测器参数、稳定等待判据和几何版本。默认等角度、终点不重复：角度序列按起点加 `i × 范围 / 投影数` 生成，`i` 从0至投影数减1；显式角度表作为独立配方方式，不由界面隐式混用。
+配方包含起始角度、角度范围（`scanSpanDeg`，预留 360° 全扫与 180°＋扇角短扫扩展）、投影数、旋转方向、每角度帧数及平均规则、到位稳定延时（`settleTimeMs`）、首帧残影丢弃数（`discardFrames`，不计入正式采样）、探测器横向偏置（`detectorOffsetX`，预留偏置大视野扫描扩展）、源与探测器参数、稳定等待判据和几何版本。默认等角度、终点不重复：角度序列按起点加 `i × 范围 / 投影数` 生成，`i` 从0至投影数减1；显式角度表作为独立配方方式，不由界面隐式混用。
 
-每投影：TR移动到目标 → 等待实际到位和稳定 → 检查源就绪 → 触发／接收规定帧 → 关联实际角度 → 数据持久化确认 → 下一位置。到位误差、稳定时间与超时均来自已验收配置。
+每投影：TR移动到目标 → 等待实际到位和稳定（满足 `settleTimeMs`） → 检查源就绪 → 丢弃前 `discardFrames` 帧残影（若配置）后触发／接收规定正式帧 → 关联实际角度 → 数据持久化确认 → 下一位置。到位误差、稳定时间与超时均来自已验收配置。
 
 源在位置间保持还是关闭是硬件配方字段：默认使用关束保守策略，只有实际源和联锁方案允许且验收后才启用跨投影保持；无论选择何种策略，只在满足位置和源就绪条件时计入投影。不得绕过源准备协议频繁强制切换。
 
@@ -510,7 +534,7 @@ S600大小焦点作为独立能力及状态字段，焦点选择与允许电压�
 
 ### 10.2 首版数据包约定
 
-首版采用可独立读取的目录包：UTF-8 JSON清单＋原始分块二进制＋JSONL采样索引／事件；不要求依赖数据库、HDF5或重建软件。像素字节序、packing、stride、有效位数、offset和长度必须显式记录。现有4343HE输出Mono16小端；其他设备按实际格式描述，不在采集层静默压缩为8位。
+首版采用可独立读取的目录包：UTF-8 JSON清单＋原始分块二进制＋JSONL采样索引／事件；不要求依赖数据库、HDF5或重建软件。像素字节序、packing、stride、有效位数、offset和长度必须显式记录。现有4343HE输出Mono16小端；其他设备按实际格式描述，不在采集层静默压缩为8位。`manifest.json` 与 `calibration.json` 必须通过 `correctionState` 显式声明 `data/chunk-*.bin` 中数据是纯未校正原值（Raw AD）还是已应用探测器／SDK 内部 offset／gain／defect 校正，禁止存在未记录的隐式预处理。
 
 ```text
 project/
@@ -522,12 +546,13 @@ project/
     geometry.json
     calibration.json
     events.jsonl
+    references/              # 当次扫描前／后采集的暗场与空场参考帧及索引（供重建归一化）
     data/chunk-000001.bin
     index/samples-000001.jsonl
     derived/                 # 可再生成的预览、平均图、线阵组图、正弦图
 ```
 
-项目和清单设置formatVersion=1，runId不可复用；输出使用新目录，拒绝覆盖既有Run。manifest记录流程、组合、当前状态、预期／已保存计数、已提交块及其SHA-256、参数文件摘要、开始结束时间和终止原因。recipe、devices、geometry、calibration为该Run快照；校准载荷引用可解析且有摘要，不能只记一个后来可能被覆盖的路径。
+项目和清单设置formatVersion=1，runId不可复用；输出使用新目录，拒绝覆盖既有Run。manifest记录流程、组合、当前状态、数据校正状态（`correctionState`）、预期／已保存计数、已提交块及其校验摘要、参数文件摘要、开始结束时间和终止原因。recipe、devices、geometry、calibration为该Run快照；校准载荷及 `references/` 参考帧引用可解析且有摘要，不能只记一个后来可能被覆盖的路径。
 
 采样索引包含DataIdentity、块内offset／length、帧或线块描述、实际位置／角度、时间来源、源状态区间与数据有效性。原始数据不可变；显示效果、平均、重采样和组图是带算法版本与来源索引的派生输出。原始完整数据足以重新生成派生结果。
 
@@ -535,7 +560,7 @@ project/
 
 使用有界接收队列和独立写线程；正式队列满或写失败即报告故障，预览分支可以丢弃旧显示任务。块大小及总内存预算是部署参数，由目标行频／帧率和磁盘实测决定，不无限累积到内存。
 
-块写入采用临时后缀，写完并执行持久化屏障后生成摘要，再发布不可变块和索引，最后原子更新manifest中已提交块清单。尾部半写块不进入清单。Completed仅在全部预期采样通过核对、文件提交完毕和正常收束完成后写入。
+块写入采用临时后缀，写完并执行持久化屏障后生成完整性校验，再发布不可变块和索引，最后**仅在块（Chunk）提交边界**原子更新 `manifest.json` 中已提交块清单（禁止在连续高帧率采集时逐帧重写 `manifest.json`，单帧／线块元数据仅顺序追加至 `samples-*.jsonl`）。尾部半写块与不完整尾行不进入清单。高码率写盘热路径可使用低开销校验（如 `CRC32C`／`XXH3`）保障实时吞吐，`SHA-256` 归档摘要可在独立校验线程或 `Finalizing` 阶段异步生成（或经 `P05` 峰值压测确认不拖慢写盘后再内联）。Completed仅在全部预期采样通过核对、文件提交完毕和正常收束完成后写入。
 
 重启检查非终态Run，验证已提交块及索引，标记Interrupted；保留未提交文件作为诊断证据，不自动当作有效投影，也不删除原始数据。恢复检查可以导出已验证的部分数据，不承诺断电后无条件续扫；续扫若后续支持，必须另定义几何／设备状态复核和任务关系。
 
@@ -548,7 +573,7 @@ project/
 <a id="ui"></a>
 ## 11. 界面、设置、告警与追溯
 
-保留五页Ribbon、紫色强调色、Fluent图标、主题与双层ADS，沿用[现有视觉规范](UI_STYLE_GUIDE.md)，不为设备接入另造一套控件风格。
+保留五页Ribbon、冷调石墨与工业电光蓝（`#4F94FF`／`#2563EB`）强调色、Fluent图标、深浅／高对比度主题、启动界面（`SplashScreen`）与双层ADS，沿用[现有视觉规范](UI_STYLE_GUIDE.md)，不为设备接入另造一套控件风格；出束警示（琥珀／警示红）与安全联锁状态需同时配合清晰文字和图标标识，不以颜色作为唯一反馈。
 
 | 区域 | 目标行为 |
 | --- | --- |
@@ -558,11 +583,11 @@ project/
 | 运动面板 | TR/TX/TY/DX/DY/DZ/SZ真实位置、回零、使能、限位、运动和错误；普通停止保持可达 |
 | 辅助机构 | S600焦点及钨门、S300滤波片，分别显示目标和实际状态；无数据用“未知” |
 | 采集配方页 | 按面阵DR、线阵DR、面阵CT、线阵CT切换参数，预览预计数量、轨迹、数据量和启动阻碍 |
-| 图像区 | 面阵实时预览、线阵逐线展开及正弦图；显示设备、任务、代次、采样位置和有效性 |
+| 图像区 | 面阵实时预览、线阵逐线展开及正弦图；显示设备、任务、代次、采样位置和有效性；提供实时灰度直方图、自动窗宽窗位、过饱和像素占比警示及基础 ROI 统计（均值／标准差／最小最大值） |
 | 任务区 | 真实状态、进度、已保存数量、剩余估计、输出路径和终止原因，移除静态DEMO任务 |
-| 状态栏 | 当前组合、运行状态、写盘压力／存储状态及主要异常；不以颜色作为唯一反馈 |
+| 状态栏 | 当前组合、运行状态、安全联锁摘要、写盘压力／存储状态及主要异常；不以颜色作为唯一反馈 |
 
-手动控制、快捷键、菜单和自动任务调用同一服务。不可执行操作显示前置条件；点动采用明确按住／释放语义，失去焦点、释放或通信失效时触发停止请求，真实停止能力依控制器验收。
+实时预览接入现有 `ImageCanvas` 时必须使用预分配双缓冲并执行 15–30 Hz UI 刷新节流，刷新实时帧时保持操作员当前的缩放、平移与窗宽窗位不被意外重置。手动控制、快捷键、菜单和自动任务调用同一服务。不可执行操作显示前置条件；点动采用明确按住／释放语义，失去焦点、释放或通信失效时触发停止请求，真实停止能力依控制器验收。
 
 普通操作员负责已验证配方和运行；维护权限用于连接配置、轴映射、限值、几何／校准和诊断。UI角色不是安全边界，服务层也校验权限；该角色控制不宣称满足任何特定合规认证。
 
@@ -636,7 +661,7 @@ M2若实际300kV链路依赖滤波片或运动定位，必须先完成其最低�
 | H04 | DLINE厂商型号、SDK、位数、通道／排数、像素格式、触发及序号 | 探测器厂商 | 仅模拟线阵运行 |
 | H05 | D4343实机模式、触发电气、最大吞吐及校准条件 | 探测器厂商／现场 | 不认定其已满足扫描要求 |
 | H06 | 运动控制器协议、七轴物理映射、单位、正方向及回零顺序 | 运动／机械 | 不使能对应真实轴 |
-| H07 | 行程、软硬限位、速度加速度、到位／稳定／跟随误差 | 运动／机械 | 不执行真实轨迹 |
+| H07 | 行程、软硬限位、速度加速度、到位／稳定／跟随误差及转台滑环／退绕限制 | 运动／机械 | 不执行真实轨迹 |
 | H08 | SZ／DZ联动关系、主反馈编码器、触发源及同步误差 | 运动／成像／电气 | 不启用真实线阵DR |
 | H09 | 两源、两探测器共用机构安装偏置、射路选择及碰撞包络 | 机械／成像 | 不启用未经检查的组合转换 |
 | H10 | 钨门叶片／电机数、上下／左右开口映射、限位及实际反馈 | 机械／运动 | 不假定单轴或自动夹合规则 |
@@ -676,7 +701,7 @@ M2若实际300kV链路依赖滤波片或运动定位，必须先完成其最低�
 | REQ-07 | ScanExecutor／LineBlock／SampleAssociation | SZ／DZ线阵DR | T11、T13 | H04、H08、H15 |
 | REQ-08 | ScanExecutor／SynchronizationService | 步进和连续面阵CT | T14、T15 | H05～H07、H14～H15 |
 | REQ-09 | ScanExecutor／LineBlock／Geometry | 固定层线阵CT和分层 | T16、T17 | H04、H07～H08、H14～H15 |
-| REQ-10 | 授权协调／AlarmService | 就绪丢失、维护、停止与锁定 | T04、T09、T21 | H12、H13 |
+| REQ-10 | 授权协调／ISafetyMonitor／AlarmService | 就绪丢失、维护、停止与锁定 | T04、T09、T21 | H12、H13 |
 | REQ-11 | DataPipeline／有界队列 | 采样、写盘、预览分流 | T05、T17、T18、T25 | P01、P04～P05 |
 | REQ-12 | RunStore／Geometry／CalibrationCatalog | 配方冻结、持久化、恢复检查 | T18～T20、T22 | H15、P08 |
 | REQ-13 | Alarm／AuditService | 确认、复位与事件关联 | T09、T23、T24 | H01、H03、H12 |
@@ -693,9 +718,9 @@ M2若实际300kV链路依赖滤波片或运动定位，必须先完成其最低�
 - [4343HE接口](../devices/varex4343he/docs/API.md)、[SDK审阅](../devices/varex4343he/docs/SDK_REVIEW.md)、[真机清单](../devices/varex4343he/docs/HARDWARE_ACCEPTANCE.md)。
 - [UI样式规范](UI_STYLE_GUIDE.md)。历史验收记录用于了解背景，不覆盖当前工作区事实。
 
-### 16.2 本机厂商资料
+### 16.2 厂商参考资料
 
-X-COM资料根目录：`D:\System\桌面\X-RAY WorX product documentation\X-RAY WorX product documentation\03 Software X-COM`。
+X-COM 参考资料归档目录：`<VENDOR_DOCS_ROOT>/X-RAY_WorX/03 Software X-COM`（由研发／部署环境本地提供，不提交至代码仓库）。
 
 | 资料 | 本次使用内容 | 证据边界 |
 | --- | --- | --- |
@@ -703,11 +728,11 @@ X-COM资料根目录：`D:\System\桌面\X-RAY WorX product documentation\X-RAY 
 | X-COM V1.7.2.0 Important Notes.pdf | COM事件DISPID统一及变更，包括Flashover、命令状态等 | 必须结合最终类型库核对 |
 | X-RAY WorX API V1.7.4.chm | 目录中存在的API帮助，作为实现阶段核对入口 | 本次未逐项解析全部API，不宣称所有功能已验证 |
 | ConnectionSample／ConnectionSampleCOM | 官方连接、初始化、事件及访问检查示例；托管示例目标.NET Framework 4.6.1 | 旧示例签名与实际安装版本需复核 |
-| manual_full.txt | 本机已有文本辅助检索，关键结论已对照PDF | 不把文本转录作为高于官方PDF的依据 |
+| manual_full.txt | 本地已有文本辅助检索，关键结论已对照PDF | 不把文本转录作为高于官方PDF的依据 |
 
-4343HE资料来自 `D:\System\桌面\4343HE\developer`，详细文件版本及摘要见设备库SDK审阅。其他600kV、线阵和运动资料目前未提供，不能由产品名称推导协议或电气参数。
+4343HE 厂商 SDK 与文档归档目录：`<VENDOR_DOCS_ROOT>/4343HE/developer`，详细文件版本及摘要见设备库 SDK 审阅。其他 600kV、线阵和运动资料目前未提供，不能由产品名称推导协议或电气参数。
 
-本会话没有可用Context7工具，采用用户提供的官方本地资料和仓库代码。未注册COM、运行厂商控制程序、连接设备或操作射线源。厂商PDF／CHM／DLL不复制入本次文档提交。
+本规范依据官方厂商资料与仓库代码编制；编制与修订阶段未注册 COM、未运行厂商控制程序、未连接设备或操作射线源。厂商 PDF／CHM／DLL 不纳入本仓库提交。
 
 ### 16.3 维护规则
 
@@ -715,8 +740,9 @@ X-COM资料根目录：`D:\System\桌面\X-RAY WorX product documentation\X-RAY 
 
 实现阶段每次交付区分：代码完成、模拟通过、SDK契约通过、真机通过。不得用其中一项代替其他项。文档批准不授予自动进行真实出束、运动或设备配置修改的权限；现场调试按独立的设备操作流程执行。
 
-### 16.4 本次文档校验
+### 16.4 版本修订与校验记录
 
-已校验正文34处链接（含导航）、16个目录锚点、Markdown表格列数及代码围栏；6张Mermaid图通过11.12.0解析器语法检查。16项需求、25项验收场景、16项硬件确认和8项指标的编号完整，需求追踪表覆盖全部需求。
+- **v1.0（2026-11-28）**：建立完整 16 章工业 DR／CT 采集规范，校验正文链接、目录锚点、表格结构与 Mermaid 语法，完成 `REQ-01..16`、`T01..25`、`H01..16`、`P01..08` 全覆盖追踪。
+- **v1.1（2026-11-28）**：合入技术审查 P1–P3 修订——对齐 [UI_STYLE_GUIDE.md](UI_STYLE_GUIDE.md) 工业电光蓝主题与 `SplashScreen` 现状；清理个人本机绝对路径与临时会话痕迹；补充目录与 CMake 目标分层、`ErrorCategory` 标准枚举、`ISafetyMonitor` 接口、状态机 `Maintenance` 状态、步进 CT `discardFrames` 与短扫／偏置／退绕预留、Run 级 `correctionState` 与 `references/` 目录、Chunk 级 `manifest.json` 原子更新与热路径校验策略，以及实时预览双缓冲节流与直方图／饱和度警示约定。
 
-本次提交范围仅为本规范与README入口，未修改应用或设备库行为，未运行Debug／Release构建和设备测试，也未进行真机验收。上述文档校验不计入第13节的软件或硬件验收通过项。
+上述文档修订不修改现有应用或设备库运行时行为，不计入第13节的软件或硬件验收通过项。

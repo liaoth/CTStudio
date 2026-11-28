@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QPainter>
 #include <QSvgRenderer>
 
@@ -30,22 +31,33 @@ QString IconManager::findPath(const QString &name, int size) const {
         name.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
         return {};
     }
+    const int bucket = size <= 16 ? 16 : size <= 20 ? 20 : 24;
+    const QString cacheKey = name + QLatin1Char('|') + QString::number(bucket);
+    if (const auto it = pathCache_.constFind(cacheKey); it != pathCache_.cend()) {
+        return it.value();
+    }
     const QDir directory(iconDirectory());
+    QString resolved;
     if (name.endsWith(QStringLiteral(".svg"))) {
         const QString path = directory.filePath(name);
-        return QFileInfo::exists(path) ? path : QString();
+        if (QFileInfo::exists(path)) resolved = path;
+    } else {
+        const QStringList candidates = {
+            QStringLiteral("%1_%2_regular.svg").arg(name).arg(bucket),
+            QStringLiteral("%1_20_regular.svg").arg(name),
+            QStringLiteral("%1_24_regular.svg").arg(name),
+            QStringLiteral("%1_16_regular.svg").arg(name),
+            name + QStringLiteral(".svg")};
+        for (const auto &candidate : candidates) {
+            const QString path = directory.filePath(candidate);
+            if (QFileInfo::exists(path)) {
+                resolved = path;
+                break;
+            }
+        }
     }
-    const QStringList candidates = {
-        QStringLiteral("%1_%2_regular.svg").arg(name).arg(size <= 16 ? 16 : size <= 20 ? 20 : 24),
-        QStringLiteral("%1_20_regular.svg").arg(name),
-        QStringLiteral("%1_24_regular.svg").arg(name),
-        QStringLiteral("%1_16_regular.svg").arg(name),
-        name + QStringLiteral(".svg")};
-    for (const auto &candidate : candidates) {
-        const QString path = directory.filePath(candidate);
-        if (QFileInfo::exists(path)) return path;
-    }
-    return {};
+    pathCache_.insert(cacheKey, resolved);
+    return resolved;
 }
 
 bool IconManager::hasIcon(const QString &name, int sourceSize) const {
@@ -70,31 +82,65 @@ QPixmap IconManager::render(const QString &path, int size, qreal dpr,
 }
 
 QIcon IconManager::icon(const QString &name, int size, qreal dpr) {
+    const qreal scale = qMax<qreal>(1.0, dpr);
+    const QString key = QStringLiteral("%1|%2|%3|%4")
+                            .arg(name).arg(size).arg(qRound(scale * 100.0)).arg(dark_ ? 1 : 0);
+    if (const auto it = cache_.constFind(key); it != cache_.cend()) {
+        return it.value();
+    }
     const QString path = findPath(name, size);
     if (path.isEmpty()) return {};
-    const QString key = QStringLiteral("%1|%2|%3|%4")
-                            .arg(path).arg(size).arg(dpr).arg(dark_);
-    if (cache_.contains(key)) return cache_.value(key);
-    const bool color = path.endsWith(QStringLiteral("_color.svg"));
+    QSvgRenderer renderer(path);
+    if (!renderer.isValid()) return {};
+    const bool preserveColors = path.endsWith(QStringLiteral("_color.svg"));
     const auto &tokens = theme::tokens(dark_);
     const QColor normal = tokens.secondaryText;
     const QColor active = tokens.text;
     const QColor selected = tokens.accent;
     const QColor disabled = tokens.disabledText;
+
+    const auto tintPixmap = [size](const QPixmap &base, const QColor &tint) {
+        QPixmap copy = base;
+        QPainter painter(&copy);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(QRectF(0, 0, size, size), tint);
+        return copy;
+    };
+
+    const int pixels = std::max(1, qRound(size * scale));
+    QPixmap base(pixels, pixels);
+    base.fill(Qt::transparent);
+    base.setDevicePixelRatio(scale);
+    {
+        QPainter painter(&base);
+        renderer.render(&painter, QRectF(0, 0, size, size));
+    }
     QIcon result;
-    result.addPixmap(render(path, size, dpr, normal, color), QIcon::Normal);
-    result.addPixmap(render(path, size, dpr, active, color), QIcon::Active);
-    result.addPixmap(render(path, size, dpr, selected, color), QIcon::Selected);
-    result.addPixmap(render(path, size, dpr, disabled, color), QIcon::Disabled);
+    if (preserveColors) {
+        result.addPixmap(base, QIcon::Normal);
+        result.addPixmap(base, QIcon::Active);
+        result.addPixmap(base, QIcon::Selected);
+        result.addPixmap(base, QIcon::Disabled);
+    } else {
+        result.addPixmap(tintPixmap(base, normal), QIcon::Normal);
+        result.addPixmap(tintPixmap(base, active), QIcon::Active);
+        result.addPixmap(tintPixmap(base, selected), QIcon::Selected);
+        result.addPixmap(tintPixmap(base, disabled), QIcon::Disabled);
+    }
     cache_.insert(key, result);
     return result;
 }
 
 void IconManager::bind(QAction *action, const QString &name, int size) {
     if (!action) return;
-    action->setIcon(icon(name, size));
+    const qreal dpr = qGuiApp ? qMax<qreal>(1.0, qGuiApp->devicePixelRatio()) : 1.0;
+    action->setIcon(icon(name, size, dpr));
     connect(this, &IconManager::iconsChanged, action,
-            [this, action, name, size]() { action->setIcon(icon(name, size)); });
+            [this, action, name, size]() {
+                const qreal currentDpr =
+                    qGuiApp ? qMax<qreal>(1.0, qGuiApp->devicePixelRatio()) : 1.0;
+                action->setIcon(icon(name, size, currentDpr));
+            });
 }
 
 void IconManager::bind(QAbstractButton *button, const QString &name, int size) {
@@ -109,7 +155,6 @@ void IconManager::bind(QAbstractButton *button, const QString &name, int size) {
 void IconManager::setDark(bool dark) {
     if (dark_ == dark) return;
     dark_ = dark;
-    cache_.clear();
     emit iconsChanged();
 }
 

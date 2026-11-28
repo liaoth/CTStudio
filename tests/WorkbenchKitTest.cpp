@@ -1,10 +1,13 @@
 #include <workbench/CommandRegistry.h>
+#include <workbench/CommandSearch.h>
 #include <workbench/DockFocusFrame.h>
 #include <workbench/SettingsStore.h>
 #include <workbench/Services.h>
 #include <workbench/WorkbenchShell.h>
 #include <DockAreaWidget.h>
+#include <DockManager.h>
 #include <DockWidget.h>
+#include <DockWidgetTab.h>
 
 #include <QAction>
 #include <QApplication>
@@ -13,6 +16,7 @@
 #include <QFile>
 #include <QJsonObject>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -229,6 +233,128 @@ TEST(WorkbenchKitTest, SettingsCancelRestoresAppearancePreview) {
     EXPECT_EQ(shell.appearance().themeMode(), previous);
     EXPECT_EQ(shell.settings().value(QStringLiteral("shell"),
         QStringLiteral("theme")).toInt(), static_cast<int>(previous));
+}
+
+TEST(WorkbenchKitTest, CommandSearchMatchesAndExecutesAction) {
+    workbench::CommandSearch search;
+    QAction open(QStringLiteral("打开图像"), &search);
+    open.setToolTip(QStringLiteral("选择本地图像文件"));
+    open.setShortcut(QKeySequence(QStringLiteral("Ctrl+O")));
+    QAction disabled(QStringLiteral("关闭图像"), &search);
+    disabled.setEnabled(false);
+    int executions = 0;
+    QObject::connect(&open, &QAction::triggered, &search,
+                     [&executions]() { ++executions; });
+    search.addCommand(&open, QStringLiteral("文件"));
+    search.addCommand(&disabled, QStringLiteral("图像"));
+    EXPECT_TRUE(search.matches(QStringLiteral("本地"))
+                    .contains(QStringLiteral("打开图像")));
+    EXPECT_TRUE(search.matches(QStringLiteral("Ctrl+O"))
+                    .contains(QStringLiteral("打开图像")));
+    EXPECT_TRUE(search.matches(QStringLiteral("文件"))
+                    .contains(QStringLiteral("打开图像")));
+    search.setQuery(QStringLiteral("关闭"));
+    EXPECT_FALSE(search.executeResult(0));
+    search.setQuery(QStringLiteral("打开"));
+    EXPECT_TRUE(search.executeResult(0));
+    EXPECT_EQ(executions, 1);
+}
+
+TEST(WorkbenchKitTest, ToolAreaAndSelfDropCancelDocumentTabDrag) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("drop-guard")));
+    TestModule module;
+    ASSERT_TRUE(shell.registerModule(module));
+    shell.window()->resize(1000, 700);
+    shell.window()->show();
+    QApplication::processEvents();
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("doc.1"), QStringLiteral("Doc 1")));
+    QApplication::processEvents();
+
+    ads::CDockWidget *docDock = nullptr;
+    ads::CDockWidget *panelDock = nullptr;
+    for (auto *widget : QApplication::allWidgets()) {
+        auto *dock = qobject_cast<ads::CDockWidget *>(widget);
+        if (!dock) continue;
+        if (dock->objectName() == QStringLiteral("doc.1")) docDock = dock;
+        if (dock->objectName() == QStringLiteral("sample.panel")) panelDock = dock;
+    }
+    ASSERT_NE(docDock, nullptr);
+    ASSERT_NE(panelDock, nullptr);
+    auto *tab = docDock->tabWidget();
+    auto *originalArea = docDock->dockAreaWidget();
+    auto *toolArea = panelDock->dockAreaWidget();
+    ASSERT_NE(tab, nullptr);
+    ASSERT_NE(originalArea, nullptr);
+    ASSERT_NE(toolArea, nullptr);
+
+    const QPoint tabCenter = tab->rect().center();
+    const QPoint tabGlobal = tab->mapToGlobal(tabCenter);
+    QMouseEvent press(QEvent::MouseButtonPress, tabCenter, tabGlobal,
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tab, &press);
+    QMouseEvent move(QEvent::MouseMove, tabCenter + QPoint(0, 40),
+                     tabGlobal + QPoint(0, 40), Qt::NoButton, Qt::LeftButton,
+                     Qt::NoModifier);
+    QCoreApplication::sendEvent(tab, &move);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(tab->dragState(), ads::DraggingFloatingWidget);
+
+    const QPoint toolGlobal = toolArea->mapToGlobal(toolArea->rect().center());
+    QMouseEvent releaseTool(QEvent::MouseButtonRelease,
+                            tab->mapFromGlobal(toolGlobal), toolGlobal,
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tab, &releaseTool);
+    QCoreApplication::processEvents();
+
+    EXPECT_EQ(tab->dragState(), ads::DraggingInactive);
+    EXPECT_FALSE(docDock->isFloating());
+    EXPECT_EQ(docDock->dockAreaWidget(), originalArea);
+}
+
+TEST(WorkbenchKitTest, MultiTabSplitSplitsOneToOne) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("multitab-split")));
+    TestModule module;
+    ASSERT_TRUE(shell.registerModule(module));
+    shell.window()->resize(1200, 800);
+    shell.window()->show();
+    QApplication::processEvents();
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("tab.1"), QStringLiteral("Tab 1")));
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("tab.2"), QStringLiteral("Tab 2")));
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("tab.3"), QStringLiteral("Tab 3")));
+    QApplication::processEvents();
+
+    ads::CDockWidget *dock1 = nullptr;
+    ads::CDockWidget *dock2 = nullptr;
+    ads::CDockWidget *dock3 = nullptr;
+    for (auto *widget : QApplication::allWidgets()) {
+        auto *dock = qobject_cast<ads::CDockWidget *>(widget);
+        if (!dock) continue;
+        if (dock->objectName() == QStringLiteral("tab.1")) dock1 = dock;
+        if (dock->objectName() == QStringLiteral("tab.2")) dock2 = dock;
+        if (dock->objectName() == QStringLiteral("tab.3")) dock3 = dock;
+    }
+    ASSERT_TRUE(dock1 && dock2 && dock3);
+    auto *area1 = dock1->dockAreaWidget();
+    ASSERT_NE(area1, nullptr);
+    auto *inner = dock1->dockManager();
+    ASSERT_NE(inner, nullptr);
+
+    // Simulate dragging an existing tab out of a multi-tab area onto its right edge
+    // (triggers dockAreaCreated without emitting dockWidgetAdded).
+    inner->addDockWidget(ads::RightDockWidgetArea, dock2, area1);
+    QApplication::processEvents();
+    EXPECT_LE(qAbs(shell.documentPaneSize(QStringLiteral("tab.1")).width() -
+                   shell.documentPaneSize(QStringLiteral("tab.2")).width()), 2);
+
+    // Split tab.3 vertically against area1 (tab.1) -> exact 1:1 vertical split.
+    inner->addDockWidget(ads::BottomDockWidgetArea, dock3, area1);
+    QApplication::processEvents();
+    EXPECT_LE(qAbs(shell.documentPaneSize(QStringLiteral("tab.1")).height() -
+                   shell.documentPaneSize(QStringLiteral("tab.3")).height()), 2);
 }
 
 int main(int argc, char **argv) {
