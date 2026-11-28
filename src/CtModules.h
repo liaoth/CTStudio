@@ -1,7 +1,10 @@
 #pragma once
 
+#include "ImageCanvas.h"
+
 #include <workbench/WorkbenchShell.h>
 
+#include <QHash>
 #include <QKeySequence>
 #include <QPointer>
 
@@ -9,6 +12,7 @@
 #include <memory>
 #include <thread>
 
+class QAction;
 class QTimer;
 
 namespace ct {
@@ -18,6 +22,9 @@ class AcquisitionRuntime;
 }
 
 class ImageWindow;
+class FilterParameterDialog;
+class MetrologySettingsDialog;
+class MeasurementListDialog;
 class SourceControlPanel;
 class DetectorAuxPanel;
 class MotionControlPanel;
@@ -29,6 +36,7 @@ class LogPanel;
 class ImageModule final : public workbench::IWorkbenchModule {
 public:
     explicit ImageModule(workbench::WorkbenchShell &shell);
+    ~ImageModule() override;
     QString moduleId() const override;
     void registerWith(workbench::WorkbenchContext &context) override;
     bool registered() const { return registered_; }
@@ -38,18 +46,39 @@ public:
     ImageWindow *activeImage() const;
     void openDemoImages();
 
+    // On-demand floating tool windows (no left dock panel!)
+    void openFilterDialog(const QString &algorithmId);
+    void openMetrologySettingsDialog();
+    void openMeasurementListDialog();
+    FilterParameterDialog *filterDialog() const;
+    MetrologySettingsDialog *metrologyDialog() const;
+    MeasurementListDialog *measureListDialog() const;
+    void syncActiveImageUi();
+
 private:
     QString nextId();
     void closeOtherImages(const QString &keepId);
-    bool registerAction(workbench::WorkbenchContext &context,
-                        const QString &id, const QString &text,
-                        const QString &icon, const QKeySequence &shortcut,
-                        const workbench::CommandPlacement &placement,
-                        const std::function<void()> &callback,
-                        bool titleAction = false);
+    void setActiveToolMode(ImageCanvas::ToolMode mode);
+    QAction *registerAction(workbench::WorkbenchContext &context,
+                            const QString &id, const QString &text,
+                            const QString &icon, const QKeySequence &shortcut,
+                            const workbench::CommandPlacement &placement,
+                            const std::function<void()> &callback,
+                            bool titleAction = false);
     workbench::WorkbenchShell &shell_;
     int nextSequence_ = 0;
     bool registered_ = true;
+
+    QPointer<FilterParameterDialog> filterDialog_;
+    QPointer<MetrologySettingsDialog> metrologyDialog_;
+    QPointer<MeasurementListDialog> measureListDialog_;
+
+    QPointer<QAction> undoAction_;
+    QPointer<QAction> redoAction_;
+    QPointer<QAction> measureUndoAction_;
+    QPointer<QAction> measureRedoAction_;
+    QPointer<QAction> compareRawAction_;
+    QHash<int, QPointer<QAction>> toolActions_;
 };
 
 class DeviceModule final : public workbench::IWorkbenchModule {

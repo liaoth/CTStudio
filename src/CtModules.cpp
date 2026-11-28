@@ -2,6 +2,7 @@
 
 #include "AppSettings.h"
 #include "IconManager.h"
+#include "ImageToolDialogs.h"
 #include "ImageWindow.h"
 #include "LogPanel.h"
 #include "Logging.h"
@@ -11,6 +12,8 @@
 #include "TestImages.h"
 #include "Theme.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "processing/ImageFilterFramework.h"
+#include "processing/MetrologyFramework.h"
 
 #include <workbench/CommandRegistry.h>
 #include <workbench/Services.h>
@@ -69,6 +72,13 @@ QString formatProductStatus(acq::AcquisitionRuntime &rt) {
 } // namespace
 
 ImageModule::ImageModule(workbench::WorkbenchShell &shell) : shell_(shell) {}
+
+ImageModule::~ImageModule() {
+    if (filterDialog_) delete filterDialog_;
+    if (metrologyDialog_) delete metrologyDialog_;
+    if (measureListDialog_) delete measureListDialog_;
+}
+
 QString ImageModule::moduleId() const { return QStringLiteral("ct.image"); }
 
 QString ImageModule::nextId() {
@@ -153,7 +163,7 @@ void ImageModule::openDemoImages() {
     if (!ids.isEmpty()) shell_.activateDocument(ids.first());
 }
 
-bool ImageModule::registerAction(workbench::WorkbenchContext &context,
+QAction *ImageModule::registerAction(workbench::WorkbenchContext &context,
         const QString &id, const QString &text, const QString &icon,
         const QKeySequence &shortcut, const CommandPlacement &placement,
         const std::function<void()> &callback, bool titleAction) {
@@ -162,7 +172,109 @@ bool ImageModule::registerAction(workbench::WorkbenchContext &context,
     const bool ok = context.addCommand(id, created, placement);
     if (titleAction) context.addTitleAction(created);
     registered_ &= ok;
-    return ok;
+    return created;
+}
+
+FilterParameterDialog *ImageModule::filterDialog() const { return filterDialog_; }
+MetrologySettingsDialog *ImageModule::metrologyDialog() const { return metrologyDialog_; }
+MeasurementListDialog *ImageModule::measureListDialog() const { return measureListDialog_; }
+
+void ImageModule::openFilterDialog(const QString &algorithmId) {
+    if (!filterDialog_) {
+        filterDialog_ = new FilterParameterDialog([this]() { return activeImage(); },
+                                                  shell_.window());
+        filterDialog_->onStatusFeedback = [this](const QString &msg, bool err) {
+            report(shell_, msg, err);
+        };
+    }
+    filterDialog_->openForAlgorithm(algorithmId);
+    syncActiveImageUi();
+}
+
+void ImageModule::openMetrologySettingsDialog() {
+    if (!metrologyDialog_) {
+        metrologyDialog_ = new MetrologySettingsDialog([this]() { return activeImage(); },
+                                                       shell_.window());
+        metrologyDialog_->onStatusFeedback = [this](const QString &msg, bool err) {
+            report(shell_, msg, err);
+        };
+    }
+    metrologyDialog_->syncFromActiveWindow();
+    metrologyDialog_->show();
+    metrologyDialog_->raise();
+    metrologyDialog_->activateWindow();
+}
+
+void ImageModule::openMeasurementListDialog() {
+    if (!measureListDialog_) {
+        measureListDialog_ = new MeasurementListDialog([this]() { return activeImage(); },
+                                                       shell_.window());
+        measureListDialog_->onStatusFeedback = [this](const QString &msg, bool err) {
+            report(shell_, msg, err);
+        };
+    }
+    measureListDialog_->refreshTable();
+    measureListDialog_->show();
+    measureListDialog_->raise();
+    measureListDialog_->activateWindow();
+}
+
+void ImageModule::setActiveToolMode(ImageCanvas::ToolMode mode) {
+    auto *img = activeImage();
+    if (!img || !img->canvas()) {
+        report(shell_, QStringLiteral("请先打开或选中一个图像窗口"), true);
+        syncActiveImageUi();
+        return;
+    }
+    img->canvas()->setToolMode(mode);
+    syncActiveImageUi();
+}
+
+void ImageModule::syncActiveImageUi() {
+    auto *img = activeImage();
+    const bool canUndo = img && img->canUndo();
+    const bool canRedo = img && img->canRedo();
+    const QString undoTip = canUndo
+                                ? QStringLiteral("撤销：%1 (Ctrl+Z)").arg(img->undoText())
+                                : QStringLiteral("撤销 (Ctrl+Z)");
+    const QString redoTip = canRedo
+                                ? QStringLiteral("重做：%1 (Ctrl+Y)").arg(img->redoText())
+                                : QStringLiteral("重做 (Ctrl+Y)");
+    for (QAction *a : {undoAction_.data(), measureUndoAction_.data()}) {
+        if (!a) continue;
+        a->setEnabled(canUndo);
+        a->setToolTip(undoTip);
+    }
+    for (QAction *a : {redoAction_.data(), measureRedoAction_.data()}) {
+        if (!a) continue;
+        a->setEnabled(canRedo);
+        a->setToolTip(redoTip);
+    }
+    if (compareRawAction_) {
+        compareRawAction_->setEnabled(img && img->canvas() &&
+                                      img->canvas()->hasProcessedImage());
+        const bool blocked = compareRawAction_->blockSignals(true);
+        compareRawAction_->setChecked(img && img->isComparingRaw());
+        compareRawAction_->blockSignals(blocked);
+    }
+    const ImageCanvas::ToolMode activeMode =
+        (img && img->canvas()) ? img->canvas()->toolMode() : ImageCanvas::ToolMode::Pan;
+    for (auto it = toolActions_.cbegin(); it != toolActions_.cend(); ++it) {
+        if (QAction *a = it.value()) {
+            const bool blocked = a->blockSignals(true);
+            a->setChecked(it.key() == static_cast<int>(activeMode));
+            a->blockSignals(blocked);
+        }
+    }
+    if (filterDialog_ && filterDialog_->isVisible()) {
+        filterDialog_->syncActiveWindow();
+    }
+    if (metrologyDialog_ && metrologyDialog_->isVisible()) {
+        metrologyDialog_->syncFromActiveWindow();
+    }
+    if (measureListDialog_ && measureListDialog_->isVisible()) {
+        measureListDialog_->refreshTable();
+    }
 }
 
 void ImageModule::closeOtherImages(const QString &keepId) {
@@ -185,6 +297,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
                 : QStringLiteral("活动图像：无"));
             context.setStatusField(QStringLiteral("count"),
                 QStringLiteral("窗口：%1").arg(shell_.documentIds().size()));
+            syncActiveImageUi();
         });
     });
     registered_ &= context.addDocumentType({
@@ -214,6 +327,24 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
                 shell_.activateDocument(id);
                 shell_.toggleDocumentFocus();
             };
+            image->onHistoryChanged = [this, image = QPointer(image)]() {
+                if (image && image == activeImage()) {
+                    syncActiveImageUi();
+                }
+            };
+            if (auto *cv = image->canvas()) {
+                auto prevToolCb = cv->onToolModeChanged;
+                cv->onToolModeChanged = [this, image = QPointer(image), prevToolCb](
+                                            ImageCanvas::ToolMode mode) {
+                    if (prevToolCb) prevToolCb(mode);
+                    if (image && image == activeImage()) syncActiveImageUi();
+                };
+                auto prevMeasCb = cv->onMeasurementsChanged;
+                cv->onMeasurementsChanged = [this, image = QPointer(image), prevMeasCb]() {
+                    if (prevMeasCb) prevMeasCb();
+                    if (image && image == activeImage()) syncActiveImageUi();
+                };
+            }
             return image;
         },
         [](QWidget *widget) {
@@ -315,6 +446,161 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         QStringLiteral("arrow_maximize"), {},
         {QStringLiteral("图像"), QStringLiteral("视图"), CommandSize::Small, {}},
         [this]() { shell_.toggleDocumentFocus(); });
+
+    // =========================================================================
+    // Dedicated Top-Level Ribbon Page: 图像处理 (NO left dock panel!)
+    // Dynamically populated from ImageFilterRegistry so future algorithms plug
+    // right in with zero Ribbon boilerplate.
+    // =========================================================================
+    for (const auto &algo : proc::ImageFilterRegistry::instance().all()) {
+        if (!algo) continue;
+        const QString cmdId = QStringLiteral("ct.proc.") + algo->id();
+        auto *algoAct = registerAction(
+            context, cmdId, algo->displayName(), algo->iconName(), {},
+            {QStringLiteral("图像处理"), algo->ribbonGroup(), CommandSize::Small, {}},
+            [this, id = algo->id()]() { openFilterDialog(id); });
+        if (algoAct) {
+            algoAct->setToolTip(algo->displayName() + QStringLiteral(" — ") + algo->description());
+        }
+    }
+    undoAction_ = registerAction(
+        context, QStringLiteral("ct.proc.undo"), QStringLiteral("撤销"),
+        QStringLiteral("arrow_undo"), QKeySequence::Undo,
+        {QStringLiteral("图像处理"), QStringLiteral("历史与对比"), CommandSize::Large, {}},
+        [this]() {
+            if (auto *img = activeImage()) {
+                if (!img->undo()) {
+                    report(shell_, QStringLiteral("当前图像窗口没有可撤销的操作"));
+                }
+                syncActiveImageUi();
+            }
+        });
+    redoAction_ = registerAction(
+        context, QStringLiteral("ct.proc.redo"), QStringLiteral("重做"),
+        QStringLiteral("arrow_redo"), QKeySequence::Redo,
+        {QStringLiteral("图像处理"), QStringLiteral("历史与对比"), CommandSize::Large, {}},
+        [this]() {
+            if (auto *img = activeImage()) {
+                if (!img->redo()) {
+                    report(shell_, QStringLiteral("当前图像窗口没有可重做的操作"));
+                }
+                syncActiveImageUi();
+            }
+        });
+    compareRawAction_ = registerAction(
+        context, QStringLiteral("ct.proc.compare"), QStringLiteral("原图对比"),
+        QStringLiteral("eye"), {},
+        {QStringLiteral("图像处理"), QStringLiteral("历史与对比"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage()) {
+                img->toggleCompareRaw();
+                syncActiveImageUi();
+            }
+        });
+    if (compareRawAction_) compareRawAction_->setCheckable(true);
+
+    registerAction(
+        context, QStringLiteral("ct.proc.reset"), QStringLiteral("还原原图"),
+        QStringLiteral("arrow_reset"), {},
+        {QStringLiteral("图像处理"), QStringLiteral("历史与对比"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage()) {
+                img->resetToRawUndoable();
+                report(shell_, QStringLiteral("已还原当前图像至原始像素（支持 Ctrl+Z 撤销）"));
+                syncActiveImageUi();
+            }
+        });
+
+    // =========================================================================
+    // Dedicated Top-Level Ribbon Page: 测量工具 (NO left dock panel!)
+    // Dynamically populated from MeasurementToolRegistry.
+    // =========================================================================
+    auto *panAct = registerAction(
+        context, QStringLiteral("ct.measure.pan"), QStringLiteral("浏览/选择"),
+        QStringLiteral("cursor"), QKeySequence(Qt::Key_Escape),
+        {QStringLiteral("测量工具"), QStringLiteral("几何测量"), CommandSize::Large, {}},
+        [this]() { setActiveToolMode(ImageCanvas::ToolMode::Pan); });
+    if (panAct) {
+        panAct->setCheckable(true);
+        panAct->setChecked(true);
+        toolActions_.insert(static_cast<int>(ImageCanvas::ToolMode::Pan), panAct);
+    }
+
+    const auto kindToToolMode = [](proc::MeasurementKind kind) -> ImageCanvas::ToolMode {
+        switch (kind) {
+        case proc::MeasurementKind::Line: return ImageCanvas::ToolMode::Line;
+        case proc::MeasurementKind::Angle: return ImageCanvas::ToolMode::Angle;
+        case proc::MeasurementKind::Circle: return ImageCanvas::ToolMode::Circle;
+        case proc::MeasurementKind::Ellipse: return ImageCanvas::ToolMode::Ellipse;
+        case proc::MeasurementKind::Rectangle: return ImageCanvas::ToolMode::Rectangle;
+        case proc::MeasurementKind::Polygon: return ImageCanvas::ToolMode::Polygon;
+        }
+        return ImageCanvas::ToolMode::Pan;
+    };
+
+    for (const auto &tool : proc::MeasurementToolRegistry::instance().all()) {
+        if (!tool) continue;
+        const auto mode = kindToToolMode(tool->kind());
+        const CommandSize sz =
+            (tool->kind() == proc::MeasurementKind::Line ||
+             tool->kind() == proc::MeasurementKind::Angle)
+                ? CommandSize::Large
+                : CommandSize::Small;
+        auto *toolAct = registerAction(
+            context, QStringLiteral("ct.") + tool->id(), tool->displayName(),
+            tool->iconName(), {},
+            {QStringLiteral("测量工具"), QStringLiteral("几何测量"), sz, {}},
+            [this, mode]() { setActiveToolMode(mode); });
+        if (toolAct) {
+            toolAct->setCheckable(true);
+            toolAct->setToolTip(tool->tooltip());
+            toolActions_.insert(static_cast<int>(mode), toolAct);
+        }
+    }
+
+    registerAction(
+        context, QStringLiteral("ct.measure.settings"), QStringLiteral("寻边标定"),
+        QStringLiteral("wrench"), {},
+        {QStringLiteral("测量工具"), QStringLiteral("标定与结果"), CommandSize::Large, {}},
+        [this]() { openMetrologySettingsDialog(); });
+    registerAction(
+        context, QStringLiteral("ct.measure.list"), QStringLiteral("测量列表"),
+        QStringLiteral("document_table"), {},
+        {QStringLiteral("测量工具"), QStringLiteral("标定与结果"), CommandSize::Large, {}},
+        [this]() { openMeasurementListDialog(); });
+    registerAction(
+        context, QStringLiteral("ct.measure.clear"), QStringLiteral("清空测量"),
+        QStringLiteral("eraser"), {},
+        {QStringLiteral("测量工具"), QStringLiteral("标定与结果"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage()) {
+                img->clearMeasurementsUndoable();
+                report(shell_, QStringLiteral("已清空当前图像窗口的全部测量项（支持 Ctrl+Z 撤销）"));
+                syncActiveImageUi();
+            }
+        });
+
+    measureUndoAction_ = registerAction(
+        context, QStringLiteral("ct.measure.undo"), QStringLiteral("撤销"),
+        QStringLiteral("arrow_undo"), {},
+        {QStringLiteral("测量工具"), QStringLiteral("撤销与重做"), CommandSize::Large, {}},
+        [this]() {
+            if (auto *img = activeImage()) {
+                img->undo();
+                syncActiveImageUi();
+            }
+        });
+    measureRedoAction_ = registerAction(
+        context, QStringLiteral("ct.measure.redo"), QStringLiteral("重做"),
+        QStringLiteral("arrow_redo"), {},
+        {QStringLiteral("测量工具"), QStringLiteral("撤销与重做"), CommandSize::Large, {}},
+        [this]() {
+            if (auto *img = activeImage()) {
+                img->redo();
+                syncActiveImageUi();
+            }
+        });
+
     registerAction(context, QStringLiteral("ct.workspace.split.right"), QStringLiteral("左右分屏"),
         QStringLiteral("split_horizontal"), {},
         {QStringLiteral("工作区"), QStringLiteral("分屏与窗口"), CommandSize::Large, {}},
@@ -361,6 +647,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         [this]() { shell_.window()->close(); });
     shell_.setDocumentHostAddAction(context.commands().action(
         QStringLiteral("ct.image.new")));
+    syncActiveImageUi();
 }
 
 DeviceModule::DeviceModule(workbench::WorkbenchShell &shell,

@@ -69,7 +69,8 @@ TEST(CtMigration, RegistersModulesAndExecutesSameAction) {
     EXPECT_TRUE(logs.registered());
     EXPECT_TRUE(settings.registered());
     EXPECT_EQ(shell.pageTitles(), (QStringList{QStringLiteral("文件"),
-        QStringLiteral("图像"), QStringLiteral("工作区"),
+        QStringLiteral("图像"), QStringLiteral("图像处理"),
+        QStringLiteral("测量工具"), QStringLiteral("工作区"),
         QStringLiteral("设备"), QStringLiteral("设置")}));
     auto *command = shell.commands().action(QStringLiteral("ct.image.sample.0"));
     ASSERT_NE(command, nullptr);

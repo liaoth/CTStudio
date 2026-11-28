@@ -1,11 +1,12 @@
 #include "ImageWindow.h"
 
 #include "AppSettings.h"
-#include "NotificationManager.h"
-#include "Logging.h"
 #include "IconManager.h"
+#include "Logging.h"
+#include "NotificationManager.h"
 #include "TestImages.h"
 #include "Theme.h"
+#include "processing/CvQtBridge.h"
 
 #include <QAction>
 #include <QDir>
@@ -17,8 +18,10 @@
 #include <QJsonValue>
 #include <QLabel>
 #include <QMessageBox>
-#include <QScrollBar>
+#include <QMetaObject>
+#include <QPointer>
 #include <QResizeEvent>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStandardPaths>
@@ -35,9 +38,7 @@ namespace ct {
 namespace {
 
 QString fileDisplayName(const QString &path) {
-    if (path.isEmpty()) {
-        return {};
-    }
+    if (path.isEmpty()) return {};
     return QFileInfo(path).fileName();
 }
 
@@ -55,9 +56,7 @@ QImage normalize16To8Bit(const QImage &src) {
         }
     }
     QImage out(src.size(), QImage::Format_Grayscale8);
-    if (out.isNull()) {
-        return {};
-    }
+    if (out.isNull()) return {};
     if (maxVal == minVal) {
         out.fill(static_cast<quint8>(std::lround(minVal / 257.0)));
         return out;
@@ -74,13 +73,176 @@ QImage normalize16To8Bit(const QImage &src) {
     return out;
 }
 
+// ============================================================================
+// Per-Window Undo/Redo Command Implementations
+// ============================================================================
+
+class WorkingImageCommand final : public IImageUndoCommand {
+public:
+    WorkingImageCommand(QPointer<ImageCanvas> canvas,
+                        QString title,
+                        QImage beforeImg, QString beforeLabel, bool beforeProcessed,
+                        QImage afterImg, QString afterLabel, bool afterProcessed)
+        : canvas_(canvas), title_(std::move(title)),
+          beforeImg_(std::move(beforeImg)), beforeLabel_(std::move(beforeLabel)),
+          beforeProcessed_(beforeProcessed),
+          afterImg_(std::move(afterImg)), afterLabel_(std::move(afterLabel)),
+          afterProcessed_(afterProcessed) {}
+
+    QString label() const override { return title_; }
+    void undo() override {
+        if (canvas_) canvas_->restoreWorkingImageDirect(beforeImg_, beforeLabel_, beforeProcessed_);
+    }
+    void redo() override {
+        if (canvas_) canvas_->restoreWorkingImageDirect(afterImg_, afterLabel_, afterProcessed_);
+    }
+
+private:
+    QPointer<ImageCanvas> canvas_;
+    QString title_;
+    QImage beforeImg_;
+    QString beforeLabel_;
+    bool beforeProcessed_ = false;
+    QImage afterImg_;
+    QString afterLabel_;
+    bool afterProcessed_ = false;
+};
+
+class AddMeasurementCommand final : public IImageUndoCommand {
+public:
+    AddMeasurementCommand(QPointer<ImageCanvas> canvas, proc::MeasurementItem item)
+        : canvas_(canvas), item_(std::move(item)) {}
+    QString label() const override {
+        return QStringLiteral("添加%1测量").arg(proc::measurementKindName(item_.kind));
+    }
+    void undo() override {
+        if (canvas_) canvas_->removeMeasurementDirect(item_.id);
+    }
+    void redo() override {
+        if (canvas_) canvas_->addMeasurementDirect(item_);
+    }
+
+private:
+    QPointer<ImageCanvas> canvas_;
+    proc::MeasurementItem item_;
+};
+
+class ModifyMeasurementCommand final : public IImageUndoCommand {
+public:
+    ModifyMeasurementCommand(QPointer<ImageCanvas> canvas,
+                             proc::MeasurementItem before,
+                             proc::MeasurementItem after)
+        : canvas_(canvas), before_(std::move(before)), after_(std::move(after)) {}
+    QString label() const override {
+        return QStringLiteral("调整%1测量").arg(proc::measurementKindName(after_.kind));
+    }
+    void undo() override {
+        if (canvas_) canvas_->replaceMeasurementDirect(before_);
+    }
+    void redo() override {
+        if (canvas_) canvas_->replaceMeasurementDirect(after_);
+    }
+
+private:
+    QPointer<ImageCanvas> canvas_;
+    proc::MeasurementItem before_;
+    proc::MeasurementItem after_;
+};
+
+class RemoveMeasurementCommand final : public IImageUndoCommand {
+public:
+    RemoveMeasurementCommand(QPointer<ImageCanvas> canvas, proc::MeasurementItem removed)
+        : canvas_(canvas), removed_(std::move(removed)) {}
+    QString label() const override {
+        return QStringLiteral("删除%1测量").arg(proc::measurementKindName(removed_.kind));
+    }
+    void undo() override {
+        if (canvas_) canvas_->addMeasurementDirect(removed_);
+    }
+    void redo() override {
+        if (canvas_) canvas_->removeMeasurementDirect(removed_.id);
+    }
+
+private:
+    QPointer<ImageCanvas> canvas_;
+    proc::MeasurementItem removed_;
+};
+
+class ClearMeasurementsCommand final : public IImageUndoCommand {
+public:
+    ClearMeasurementsCommand(QPointer<ImageCanvas> canvas,
+                             std::vector<proc::MeasurementItem> oldItems)
+        : canvas_(canvas), oldItems_(std::move(oldItems)) {}
+    QString label() const override { return QStringLiteral("清除全部测量"); }
+    void undo() override {
+        if (canvas_) canvas_->setMeasurementsDirect(oldItems_);
+    }
+    void redo() override {
+        if (canvas_) canvas_->setMeasurementsDirect({});
+    }
+
+private:
+    QPointer<ImageCanvas> canvas_;
+    std::vector<proc::MeasurementItem> oldItems_;
+};
+
+class EdgeOptionsCommand final : public IImageUndoCommand {
+public:
+    EdgeOptionsCommand(QPointer<ImageCanvas> canvas,
+                       proc::EdgeDetectOptions before,
+                       proc::EdgeDetectOptions after)
+        : canvas_(canvas), before_(before), after_(after) {}
+    QString label() const override { return QStringLiteral("修改自动寻边参数"); }
+    void undo() override {
+        if (canvas_) canvas_->setEdgeDetectOptionsDirect(before_);
+    }
+    void redo() override {
+        if (canvas_) canvas_->setEdgeDetectOptionsDirect(after_);
+    }
+
+private:
+    QPointer<ImageCanvas> canvas_;
+    proc::EdgeDetectOptions before_;
+    proc::EdgeDetectOptions after_;
+};
+
+class PixelSpacingCommand final : public IImageUndoCommand {
+public:
+    PixelSpacingCommand(QPointer<ImageCanvas> canvas, double before, double after)
+        : canvas_(canvas), before_(before), after_(after) {}
+    QString label() const override { return QStringLiteral("修改物理像素标定"); }
+    void undo() override {
+        if (canvas_) canvas_->setPixelSpacingMmDirect(before_);
+    }
+    void redo() override {
+        if (canvas_) canvas_->setPixelSpacingMmDirect(after_);
+    }
+
+private:
+    QPointer<ImageCanvas> canvas_;
+    double before_ = 0.0;
+    double after_ = 0.0;
+};
+
 } // namespace
 
 ImageWindow::ImageWindow(QString id, QWidget *parent)
     : QWidget(parent), id_(std::move(id)) {
     setObjectName(QStringLiteral("ImageWindow"));
+    history_.onChanged = [this]() {
+        updateStatus();
+        if (onHistoryChanged) onHistoryChanged();
+    };
     buildUi();
     updateStatus();
+}
+
+ImageWindow::~ImageWindow() {
+    filterCancel_ = true;
+    ++filterJobGen_;
+    if (filterWorker_.joinable()) {
+        filterWorker_.join();
+    }
 }
 
 void ImageWindow::buildUi() {
@@ -106,13 +268,16 @@ void ImageWindow::buildUi() {
 
     auto *openAction = addIconAction(QStringLiteral("打开"),
         QStringLiteral("打开图像（在此窗口替换当前图像）"), QStringLiteral("open"));
-    connect(openAction, &QAction::triggered, this,
-            [this]() { openFileDialog(); });
+    connect(openAction, &QAction::triggered, this, [this]() { openFileDialog(); });
 
     auto *panAction = addIconAction(QStringLiteral("平移"),
-        QStringLiteral("按住鼠标左键拖动图像"), QStringLiteral("hand_draw"));
-    connect(panAction, &QAction::triggered, this,
-            [this]() { canvas_->setFocus(Qt::ShortcutFocusReason); });
+        QStringLiteral("平移与选择控制点（Esc 返回平移）"), QStringLiteral("hand_draw"));
+    connect(panAction, &QAction::triggered, this, [this]() {
+        if (canvas_) {
+            canvas_->setToolMode(ImageCanvas::ToolMode::Pan);
+            canvas_->setFocus(Qt::ShortcutFocusReason);
+        }
+    });
     toolbar_->addSeparator();
 
     auto *zoomIn = addIconAction(QStringLiteral("放大"),
@@ -158,8 +323,7 @@ void ImageWindow::buildUi() {
     auto *resetWindowAction = addIconAction(QStringLiteral("重置窗宽窗位"),
         QStringLiteral("重置窗宽窗位（也可在画布上右键拖动调整）"),
         QStringLiteral("brightness_high"));
-    connect(resetWindowAction, &QAction::triggered, this,
-            [this]() { resetWindowLevel(); });
+    connect(resetWindowAction, &QAction::triggered, this, [this]() { resetWindowLevel(); });
 
     invert_ = new QToolButton(toolbar_);
     invert_->setObjectName(QStringLiteral("ImageInvertButton"));
@@ -167,17 +331,27 @@ void ImageWindow::buildUi() {
     invert_->setToolTip(QStringLiteral("反相显示（只改显示，不改源像素）"));
     IconManager::instance().bind(invert_, QStringLiteral("color"), 20);
     toolbar_->addWidget(invert_);
-    connect(invert_, &QToolButton::toggled, this,
-            [this](bool) { applyInvert(); });
+    connect(invert_, &QToolButton::toggled, this, [this](bool) { applyInvert(); });
 
     histToggle_ = new QToolButton(toolbar_);
     histToggle_->setObjectName(QStringLiteral("ImageHistogramButton"));
     histToggle_->setCheckable(true);
-    histToggle_->setToolTip(QStringLiteral("显示/隐藏实时灰度直方图、均值标准差与过饱和统计（Section 11）"));
+    histToggle_->setToolTip(QStringLiteral("显示/隐藏实时灰度直方图、均值标准差与过饱和统计"));
     IconManager::instance().bind(histToggle_, QStringLiteral("text_bullet_list"), 20);
     toolbar_->addWidget(histToggle_);
     connect(histToggle_, &QToolButton::toggled, this, [this](bool on) {
         if (canvas_) canvas_->setHistogramOverlayVisible(on);
+    });
+
+    compareRawBtn_ = new QToolButton(toolbar_);
+    compareRawBtn_->setObjectName(QStringLiteral("ImageCompareRawButton"));
+    compareRawBtn_->setCheckable(true);
+    compareRawBtn_->setEnabled(false);
+    compareRawBtn_->setToolTip(QStringLiteral("原图/滤波结果即时对比"));
+    IconManager::instance().bind(compareRawBtn_, QStringLiteral("eye"), 20);
+    toolbar_->addWidget(compareRawBtn_);
+    connect(compareRawBtn_, &QToolButton::toggled, this, [this](bool on) {
+        setCompareRaw(on);
     });
 
     auto *spacer = new QWidget(toolbar_);
@@ -221,44 +395,26 @@ void ImageWindow::buildUi() {
     canvasLayout->setColumnStretch(0, 1);
     layout->addWidget(canvasHost, 1);
 
-    connect(verticalScroll_, &QScrollBar::valueChanged, this,
-            [this](int value) {
-                if (syncingScrollBars_ || !canvas_ || !canvas_->hasImage()) {
-                    return;
-                }
-                const auto state = canvas_->viewState();
-                const double scaledH =
-                    canvas_->imageSize().height() * state.zoom;
-                const double maxPanY =
-                    scaledH > canvas_->height() ? scaledH * 0.5 : 0.0;
-                const double scaledW =
-                    canvas_->imageSize().width() * state.zoom;
-                const double maxPanX =
-                    scaledW > canvas_->width() ? scaledW * 0.5 : 0.0;
-                const double panX = horizontalScroll_
-                                        ? maxPanX - horizontalScroll_->value()
-                                        : state.panX;
-                canvas_->setPan(QPointF(panX, maxPanY - value), false);
-            });
-    connect(horizontalScroll_, &QScrollBar::valueChanged, this,
-            [this](int value) {
-                if (syncingScrollBars_ || !canvas_ || !canvas_->hasImage()) {
-                    return;
-                }
-                const auto state = canvas_->viewState();
-                const double scaledW =
-                    canvas_->imageSize().width() * state.zoom;
-                const double maxPanX =
-                    scaledW > canvas_->width() ? scaledW * 0.5 : 0.0;
-                const double scaledH =
-                    canvas_->imageSize().height() * state.zoom;
-                const double maxPanY =
-                    scaledH > canvas_->height() ? scaledH * 0.5 : 0.0;
-                const double panY = verticalScroll_
-                                        ? maxPanY - verticalScroll_->value()
-                                        : state.panY;
-                canvas_->setPan(QPointF(maxPanX - value, panY), false);
-            });
+    connect(verticalScroll_, &QScrollBar::valueChanged, this, [this](int value) {
+        if (syncingScrollBars_ || !canvas_ || !canvas_->hasImage()) return;
+        const auto state = canvas_->viewState();
+        const double scaledH = canvas_->imageSize().height() * state.zoom;
+        const double maxPanY = scaledH > canvas_->height() ? scaledH * 0.5 : 0.0;
+        const double scaledW = canvas_->imageSize().width() * state.zoom;
+        const double maxPanX = scaledW > canvas_->width() ? scaledW * 0.5 : 0.0;
+        const double panX = horizontalScroll_ ? maxPanX - horizontalScroll_->value() : state.panX;
+        canvas_->setPan(QPointF(panX, maxPanY - value), false);
+    });
+    connect(horizontalScroll_, &QScrollBar::valueChanged, this, [this](int value) {
+        if (syncingScrollBars_ || !canvas_ || !canvas_->hasImage()) return;
+        const auto state = canvas_->viewState();
+        const double scaledW = canvas_->imageSize().width() * state.zoom;
+        const double maxPanX = scaledW > canvas_->width() ? scaledW * 0.5 : 0.0;
+        const double scaledH = canvas_->imageSize().height() * state.zoom;
+        const double maxPanY = scaledH > canvas_->height() ? scaledH * 0.5 : 0.0;
+        const double panY = verticalScroll_ ? maxPanY - verticalScroll_->value() : state.panY;
+        canvas_->setPan(QPointF(maxPanX - value, panY), false);
+    });
 
     auto *statusBar = new QWidget(this);
     statusBar->setObjectName(QStringLiteral("ImageStatusBar"));
@@ -296,22 +452,265 @@ void ImageWindow::buildUi() {
         probeText_ = text;
         updateStatusPresentation();
     };
+    // Wire per-window Undo/Redo hooks for all measurement interactions!
+    canvas_->onMeasurementCommitted = [this](proc::MeasurementItem item) {
+        history_.pushAndExecute(
+            std::make_unique<AddMeasurementCommand>(QPointer(canvas_), std::move(item)));
+    };
+    canvas_->onMeasurementModified = [this](proc::MeasurementItem before,
+                                            proc::MeasurementItem after) {
+        history_.pushAlreadyExecuted(
+            std::make_unique<ModifyMeasurementCommand>(
+                QPointer(canvas_), std::move(before), std::move(after)));
+    };
+    canvas_->onMeasurementDeleteRequested = [this](std::uint64_t id) {
+        deleteMeasurementUndoable(id);
+    };
     updateScrollBars();
 }
 
-void ImageWindow::applyInvert() {
-    if (!canvas_ || !canvas_->hasImage()) {
-        return;
+// ============================================================================
+// Per-Window Undo / Redo & Non-Destructive Processing
+// ============================================================================
+
+bool ImageWindow::undo() { return history_.undo(); }
+bool ImageWindow::redo() { return history_.redo(); }
+bool ImageWindow::canUndo() const { return history_.canUndo(); }
+bool ImageWindow::canRedo() const { return history_.canRedo(); }
+QString ImageWindow::undoText() const { return history_.undoText(); }
+QString ImageWindow::redoText() const { return history_.redoText(); }
+
+void ImageWindow::cancelRunningFilter() {
+    filterCancel_ = true;
+}
+
+void ImageWindow::commitFilterResultUndoable(const proc::FilterExecutionResult &res) {
+    if (!canvas_ || !res.ok || res.outputImage.isNull()) return;
+    const QImage beforeImg = canvas_->workingImage();
+    const QString beforeLabel = canvas_->activeFilterLabel();
+    const bool beforeProcessed = canvas_->hasProcessedImage();
+    history_.pushAndExecute(std::make_unique<WorkingImageCommand>(
+        QPointer(canvas_), res.algorithmName,
+        beforeImg, beforeLabel, beforeProcessed,
+        res.outputImage, res.summary, true));
+}
+
+bool ImageWindow::applyFilterAsync(
+    const QString &algorithmId,
+    const proc::FilterParameterMap &params,
+    bool applyOnRaw,
+    std::function<void(int)> onProgress,
+    std::function<void(const proc::FilterExecutionResult &)> onFinished) {
+    if (!canvas_ || !canvas_->hasImage()) return false;
+    auto algo = proc::ImageFilterRegistry::instance().find(algorithmId);
+    if (!algo) return false;
+
+    if (filterRunning_.load()) {
+        filterCancel_ = true;
     }
+    if (filterWorker_.joinable()) {
+        filterWorker_.join();
+    }
+
+    const QImage srcQImg = applyOnRaw ? canvas_->rawSourceImage() : canvas_->workingImage();
+    const cv::Mat srcMat = proc::qImageToCvMatCopy(srcQImg);
+    if (srcMat.empty()) return false;
+
+    filterCancel_ = false;
+    filterRunning_ = true;
+    const std::uint64_t myGen = ++filterJobGen_;
+    QPointer<ImageWindow> selfGuard(this);
+
+    filterWorker_ = std::thread([this, selfGuard, algo, srcMat, params, myGen,
+                                 onProgress = std::move(onProgress),
+                                 onFinished = std::move(onFinished)]() {
+        proc::FilterExecutionContext ctx;
+        ctx.cancel = &filterCancel_;
+        if (onProgress) {
+            ctx.onProgress = [selfGuard, onProgress](int pct) {
+                if (selfGuard) {
+                    QMetaObject::invokeMethod(
+                        selfGuard, [onProgress, pct]() { onProgress(pct); },
+                        Qt::QueuedConnection);
+                }
+            };
+        }
+        const auto res = algo->execute(srcMat, params, ctx);
+        filterRunning_ = false;
+        if (selfGuard) {
+            QMetaObject::invokeMethod(
+                selfGuard,
+                [selfGuard, myGen, res, onFinished]() {
+                    if (!selfGuard || selfGuard->filterJobGen_.load() != myGen) return;
+                    if (res.ok && !res.canceled) {
+                        selfGuard->commitFilterResultUndoable(res);
+                    }
+                    if (onFinished) onFinished(res);
+                },
+                Qt::QueuedConnection);
+        }
+    });
+    return true;
+}
+
+bool ImageWindow::applyMultiFrameRecursiveStackAsync(
+    std::vector<cv::Mat> frames,
+    const proc::TemporalRecursiveFilter::Options &opts,
+    std::function<void(int)> onProgress,
+    std::function<void(const proc::FilterExecutionResult &)> onFinished) {
+    if (!canvas_ || frames.empty()) return false;
+    if (filterRunning_.load()) filterCancel_ = true;
+    if (filterWorker_.joinable()) filterWorker_.join();
+
+    filterCancel_ = false;
+    filterRunning_ = true;
+    const std::uint64_t myGen = ++filterJobGen_;
+    QPointer<ImageWindow> selfGuard(this);
+
+    filterWorker_ = std::thread([this, selfGuard, frames = std::move(frames), opts, myGen,
+                                 onProgress = std::move(onProgress),
+                                 onFinished = std::move(onFinished)]() {
+        proc::FilterExecutionContext ctx;
+        ctx.cancel = &filterCancel_;
+        if (onProgress) {
+            ctx.onProgress = [selfGuard, onProgress](int pct) {
+                if (selfGuard) {
+                    QMetaObject::invokeMethod(
+                        selfGuard, [onProgress, pct]() { onProgress(pct); },
+                        Qt::QueuedConnection);
+                }
+            };
+        }
+        const auto res = proc::TemporalRecursiveFilter::processStack(frames, opts, ctx);
+        filterRunning_ = false;
+        if (selfGuard) {
+            QMetaObject::invokeMethod(
+                selfGuard,
+                [selfGuard, myGen, res, onFinished]() {
+                    if (!selfGuard || selfGuard->filterJobGen_.load() != myGen) return;
+                    if (res.ok && !res.canceled) {
+                        if (!selfGuard->hasImage()) {
+                            selfGuard->canvas_->setImage(res.outputImage);
+                        } else {
+                            selfGuard->commitFilterResultUndoable(res);
+                        }
+                    }
+                    if (onFinished) onFinished(res);
+                },
+                Qt::QueuedConnection);
+        }
+    });
+    return true;
+}
+
+bool ImageWindow::applyFilterSyncForTest(const QString &algorithmId,
+                                         const proc::FilterParameterMap &params,
+                                         bool applyOnRaw,
+                                         proc::FilterExecutionResult *outResult) {
+    if (!canvas_ || !canvas_->hasImage()) return false;
+    auto algo = proc::ImageFilterRegistry::instance().find(algorithmId);
+    if (!algo) return false;
+    const QImage srcQImg = applyOnRaw ? canvas_->rawSourceImage() : canvas_->workingImage();
+    const cv::Mat srcMat = proc::qImageToCvMatCopy(srcQImg);
+    const auto res = algo->execute(srcMat, params, {});
+    if (outResult) *outResult = res;
+    if (!res.ok) return false;
+    commitFilterResultUndoable(res);
+    return true;
+}
+
+void ImageWindow::resetToRawUndoable() {
+    if (!canvas_ || !canvas_->hasProcessedImage()) return;
+    const QImage beforeImg = canvas_->workingImage();
+    const QString beforeLabel = canvas_->activeFilterLabel();
+    history_.pushAndExecute(std::make_unique<WorkingImageCommand>(
+        QPointer(canvas_), QStringLiteral("还原原图"),
+        beforeImg, beforeLabel, true,
+        canvas_->rawSourceImage(), QString(), false));
+}
+
+void ImageWindow::toggleCompareRaw() {
+    if (!canvas_ || !canvas_->hasProcessedImage()) return;
+    setCompareRaw(!canvas_->isComparingRaw());
+}
+
+void ImageWindow::setCompareRaw(bool compare) {
+    if (!canvas_) return;
+    canvas_->setCompareRaw(compare);
+    if (compareRawBtn_) {
+        const QSignalBlocker block(compareRawBtn_);
+        compareRawBtn_->setChecked(canvas_->isComparingRaw());
+    }
+    updateStatus();
+}
+
+bool ImageWindow::isComparingRaw() const {
+    return canvas_ && canvas_->isComparingRaw();
+}
+
+void ImageWindow::setLiveRecursiveFilter(
+    bool enabled, const proc::TemporalRecursiveFilter::Options &opts) {
+    liveRecursiveEnabled_ = enabled;
+    liveRecursiveFilter_.setOptions(opts);
+    if (!enabled) {
+        liveRecursiveFilter_.reset();
+    }
+    updateStatus();
+}
+
+proc::TemporalRecursiveFilter::Options ImageWindow::liveRecursiveOptions() const {
+    return liveRecursiveFilter_.options();
+}
+
+void ImageWindow::resetLiveRecursiveFilter() {
+    liveRecursiveFilter_.reset();
+}
+
+void ImageWindow::clearMeasurementsUndoable() {
+    if (!canvas_ || canvas_->measurements().empty()) return;
+    history_.pushAndExecute(std::make_unique<ClearMeasurementsCommand>(
+        QPointer(canvas_), canvas_->measurements()));
+}
+
+void ImageWindow::deleteMeasurementUndoable(std::uint64_t id) {
+    if (!canvas_) return;
+    for (const auto &m : canvas_->measurements()) {
+        if (m.id == id) {
+            history_.pushAndExecute(std::make_unique<RemoveMeasurementCommand>(
+                QPointer(canvas_), m));
+            return;
+        }
+    }
+}
+
+void ImageWindow::setEdgeDetectOptionsUndoable(const proc::EdgeDetectOptions &opts) {
+    if (!canvas_) return;
+    const auto prev = canvas_->edgeDetectOptions();
+    history_.pushAndExecute(std::make_unique<EdgeOptionsCommand>(
+        QPointer(canvas_), prev, opts));
+}
+
+void ImageWindow::setPixelSpacingUndoable(double mmPerPx) {
+    if (!canvas_) return;
+    const double prev = canvas_->pixelSpacingMm();
+    if (std::abs(prev - mmPerPx) < 1e-12) return;
+    history_.pushAndExecute(std::make_unique<PixelSpacingCommand>(
+        QPointer(canvas_), prev, mmPerPx));
+}
+
+// ============================================================================
+// Standard Image Operations
+// ============================================================================
+
+void ImageWindow::applyInvert() {
+    if (!canvas_ || !canvas_->hasImage()) return;
     const auto state = canvas_->viewState();
     canvas_->applyWindowLevel(state.center, state.width, state.gamma,
                               invert_ && invert_->isChecked());
 }
 
 void ImageWindow::resetWindowLevel() {
-    if (!canvas_ || !canvas_->hasImage()) {
-        return;
-    }
+    if (!canvas_ || !canvas_->hasImage()) return;
     const double maximum = canvas_->maximumRawValue();
     canvas_->applyWindowLevel(maximum * 0.5, maximum + 1.0, 1.0,
                               invert_ && invert_->isChecked());
@@ -327,12 +726,15 @@ bool ImageWindow::openFile(const QString &path, const QString &title,
         if (error) *error = QStringLiteral("图像画布未初始化");
         return false;
     }
+    cancelRunningFilter();
     QString loadError;
     if (!canvas_->loadImage(path, &loadError)) {
         setErrorStatus(loadError);
         if (error) *error = loadError;
         return false;
     }
+    history_.clear();
+    liveRecursiveFilter_.reset();
     updateScrollBars();
     if (AppSettings::instance().fitNewImageWindow()) {
         canvas_->fitToWindow();
@@ -395,16 +797,31 @@ void ImageWindow::updateLiveStreamFrame(int width, int height,
     sampleIndex_ = -1;
     liveStreamMeta_ = streamMeta;
     const bool titleChanged = (!streamTitle.isEmpty() && title_ != streamTitle);
-    if (!streamTitle.isEmpty()) {
-        title_ = streamTitle;
+    if (!streamTitle.isEmpty()) title_ = streamTitle;
+
+    if (liveRecursiveEnabled_) {
+        cv::Mat rawMat(height, width, CV_16UC1,
+                       const_cast<std::uint16_t *>(pixels));
+        cv::Mat filtered = liveRecursiveFilter_.pushFrame(rawMat);
+        if (!filtered.empty() && filtered.isContinuous() && filtered.depth() == CV_16U) {
+            liveStreamMeta_ =
+                streamMeta +
+                QStringLiteral(" · 递归(%1帧)").arg(liveRecursiveFilter_.frameCount());
+            canvas_->updateLiveMono16Frame(
+                filtered.cols, filtered.rows,
+                filtered.ptr<std::uint16_t>(0), validBits,
+                QStringLiteral("Mono%1 Live·递归").arg(validBits));
+        } else {
+            canvas_->updateLiveMono16Frame(width, height, pixels, validBits,
+                                           QStringLiteral("Mono%1 Live").arg(validBits));
+        }
+    } else {
+        canvas_->updateLiveMono16Frame(width, height, pixels, validBits,
+                                       QStringLiteral("Mono%1 Live").arg(validBits));
     }
-    canvas_->updateLiveMono16Frame(width, height, pixels, validBits,
-                                   QStringLiteral("Mono%1 Live").arg(validBits));
     updateStatus();
     updateScrollBars();
-    if (titleChanged) {
-        notifyTitleChanged();
-    }
+    if (titleChanged) notifyTitleChanged();
 }
 
 bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
@@ -414,9 +831,7 @@ bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
     if (kind == QStringLiteral("sample")) {
         const int index = source.value(QStringLiteral("index")).toInt(0);
         QString loadError;
-        if (openSample(index, &loadError)) {
-            return true;
-        }
+        if (openSample(index, &loadError)) return true;
         sourceKind_ = SourceKind::Sample;
         sampleIndex_ = index;
         title_ = title.isEmpty() ? demo::sampleTitle(index) : title;
@@ -426,9 +841,7 @@ bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
     }
     if (kind == QStringLiteral("file")) {
         QString loadError;
-        if (openFile(path, title, &loadError)) {
-            return true;
-        }
+        if (openFile(path, title, &loadError)) return true;
         sourceKind_ = SourceKind::File;
         sourcePath_ = path;
         title_ = title.isEmpty() ? QFileInfo(path).completeBaseName() : title;
@@ -473,9 +886,7 @@ QJsonObject ImageWindow::viewStateJson() const {
 }
 
 void ImageWindow::restoreViewState(const QJsonObject &state) {
-    if (!canvas_) {
-        return;
-    }
+    if (!canvas_) return;
     ImageCanvas::ViewState value = canvas_->viewState();
     value.zoom = state.value(QStringLiteral("zoom")).toDouble(value.zoom);
     value.panX = state.value(QStringLiteral("panX")).toDouble(value.panX);
@@ -495,9 +906,7 @@ void ImageWindow::restoreViewState(const QJsonObject &state) {
 
 QString ImageWindow::displayTitle() const {
     QString title = title_.isEmpty() ? QStringLiteral("未命名图像") : title_;
-    if (hasError_) {
-        title += QStringLiteral("（图像不可用）");
-    }
+    if (hasError_) title += QStringLiteral("（图像不可用）");
     return title;
 }
 
@@ -508,19 +917,13 @@ void ImageWindow::setDisplayTitle(const QString &title) {
 }
 
 QString ImageWindow::statusText() const {
-    if (hasError_) {
-        return statusError_;
-    }
-    if (!hasImage()) {
-        return QStringLiteral("未打开图像");
-    }
+    if (hasError_) return statusError_;
+    if (!hasImage()) return QStringLiteral("未打开图像");
     const auto state = canvas_->viewState();
     const QString name =
         sourcePath_.isEmpty() ? title_ : fileDisplayName(sourcePath_);
     QString suffix;
-    if (state.invert) {
-        suffix = QStringLiteral(" · 反相");
-    }
+    if (state.invert) suffix = QStringLiteral(" · 反相");
     return QStringLiteral("%1 · %2×%3 · %4 · 缩放 %5% · 窗位 %6 · 窗宽 %7 · γ %8%9")
         .arg(name)
         .arg(canvas_->imageSize().width())
@@ -542,13 +945,10 @@ void ImageWindow::openFileDialog() {
         this, QStringLiteral("打开图像"), startDirectory,
         QStringLiteral("图像 (*.png *.bmp *.jpg *.jpeg *.tif *.tiff);;所有文件 (*.*)"),
         nullptr, QFileDialog::DontUseNativeDialog);
-    if (path.isEmpty()) {
-        return;
-    }
+    if (path.isEmpty()) return;
     QString error;
     if (openFile(path, QString(), &error)) {
-        AppSettings::instance().setLastImageDirectory(
-            QFileInfo(path).absolutePath());
+        AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
         AppSettings::instance().save();
     } else {
         ct::logging::warn("image", "打开图像失败 file={} error={}",
@@ -558,9 +958,7 @@ void ImageWindow::openFileDialog() {
 }
 
 void ImageWindow::updateScrollBars() {
-    if (!canvas_ || !verticalScroll_ || !horizontalScroll_) {
-        return;
-    }
+    if (!canvas_ || !verticalScroll_ || !horizontalScroll_) return;
     const bool visible = canvas_->hasImage();
     if (!visible) {
         verticalScroll_->setVisible(false);
@@ -589,15 +987,11 @@ void ImageWindow::updateScrollBars() {
     verticalScroll_->setRange(0, rangeY);
     verticalScroll_->setPageStep(qMax(1, viewportHeight));
     verticalScroll_->setSingleStep(qMax(24, viewportHeight / 20));
-    horizontalScroll_->setValue(
-        qBound(0, qRound(maxPanX - state.panX), rangeX));
-    verticalScroll_->setValue(
-        qBound(0, qRound(maxPanY - state.panY), rangeY));
+    horizontalScroll_->setValue(qBound(0, qRound(maxPanX - state.panX), rangeX));
+    verticalScroll_->setValue(qBound(0, qRound(maxPanY - state.panY), rangeY));
     horizontalScroll_->setVisible(rangeX > 0);
     verticalScroll_->setVisible(rangeY > 0);
-    if (scrollCorner_) {
-        scrollCorner_->setVisible(rangeX > 0 && rangeY > 0);
-    }
+    if (scrollCorner_) scrollCorner_->setVisible(rangeX > 0 && rangeY > 0);
     syncingScrollBars_ = false;
 }
 
@@ -606,22 +1000,12 @@ QString ImageWindow::suggestedSavePath() const {
     if (!sourcePath_.isEmpty()) {
         if (directory.isEmpty()) directory = QFileInfo(sourcePath_).absolutePath();
     }
-    if (directory.isEmpty()) {
-        directory = AppSettings::instance().lastImageDirectory();
-    }
-    if (directory.isEmpty()) {
-        directory =
-            QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
-    }
-    if (directory.isEmpty()) {
-        directory = QDir::homePath();
-    }
-    QString base = sourcePath_.isEmpty()
-                       ? title_
-                       : QFileInfo(sourcePath_).completeBaseName();
-    if (base.isEmpty()) {
-        base = QStringLiteral("图像");
-    }
+    if (directory.isEmpty()) directory = AppSettings::instance().lastImageDirectory();
+    if (directory.isEmpty())
+        directory = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (directory.isEmpty()) directory = QDir::homePath();
+    QString base = sourcePath_.isEmpty() ? title_ : QFileInfo(sourcePath_).completeBaseName();
+    if (base.isEmpty()) base = QStringLiteral("图像");
     QString suffix = AppSettings::instance().exportFormat();
     if (suffix == QStringLiteral("tiff")) suffix = QStringLiteral("tif");
     if (suffix == QStringLiteral("jpeg")) suffix = QStringLiteral("jpg");
@@ -647,25 +1031,20 @@ void ImageWindow::updateStatusPresentation() {
         info = QStringLiteral("%1×%2")
                    .arg(canvas_->imageSize().width())
                    .arg(canvas_->imageSize().height());
-    if (wlLabel_) {
-        wlLabel_->setVisible(hasImage() && available >= 480);
-    }
+    if (wlLabel_) wlLabel_->setVisible(hasImage() && available >= 480);
     infoLabel_->setVisible(available >= 260);
     infoLabel_->setText(info);
     QString probe = probeText_.isEmpty() && hasImage()
                         ? QStringLiteral("像素 —") : probeText_;
     if (available < 420 && !probe.isEmpty())
-        probe = probe.section(QStringLiteral(" · "), 0, 0)
-                     .remove(QStringLiteral("像素 "));
+        probe = probe.section(QStringLiteral(" · "), 0, 0).remove(QStringLiteral("像素 "));
     probeLabel_->setText(probe);
     probeLabel_->setToolTip(probeText_);
 }
 
 bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
                                   QString *error) {
-    if (error) {
-        error->clear();
-    }
+    if (error) error->clear();
     if (!canvas_ || !canvas_->hasImage()) {
         if (error) *error = QStringLiteral("没有可保存的图像");
         return false;
@@ -691,20 +1070,14 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
 
     const QString suffix = target.suffix().toLower();
     QString format;
-    if (suffix == QStringLiteral("png")) {
-        format = QStringLiteral("png");
-    } else if (suffix == QStringLiteral("tif") ||
-               suffix == QStringLiteral("tiff")) {
+    if (suffix == QStringLiteral("png")) format = QStringLiteral("png");
+    else if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff"))
         format = QStringLiteral("tiff");
-    } else if (suffix == QStringLiteral("bmp")) {
-        format = QStringLiteral("bmp");
-    } else if (suffix == QStringLiteral("jpg") ||
-               suffix == QStringLiteral("jpeg")) {
+    else if (suffix == QStringLiteral("bmp")) format = QStringLiteral("bmp");
+    else if (suffix == QStringLiteral("jpg") || suffix == QStringLiteral("jpeg"))
         format = QStringLiteral("jpeg");
-    } else {
-        if (error) {
-            *error = QStringLiteral("不支持的图像扩展名：%1").arg(suffix);
-        }
+    else {
+        if (error) *error = QStringLiteral("不支持的图像扩展名：%1").arg(suffix);
         return false;
     }
 
@@ -723,16 +1096,13 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
                 return false;
             }
         }
-        if (image.format() == QImage::Format_Grayscale8 ||
-            image.hasAlphaChannel()) {
+        if (image.format() == QImage::Format_Grayscale8 || image.hasAlphaChannel()) {
             image = image.convertToFormat(QImage::Format_RGB888);
         }
     }
 
     if (!QDir().mkpath(target.absolutePath())) {
-        if (error) {
-            *error = QStringLiteral("无法创建目录：%1").arg(target.absolutePath());
-        }
+        if (error) *error = QStringLiteral("无法创建目录：%1").arg(target.absolutePath());
         return false;
     }
     QImageWriter writer(path);
@@ -743,15 +1113,12 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
     }
     ct::logging::info("image", "保存图像 window={} path={} content={}",
                       id_.toStdString(), path.toStdString(),
-                      content == ImageSaveContent::SourcePixels ? "source"
-                                                                : "display");
+                      content == ImageSaveContent::SourcePixels ? "source" : "display");
     return true;
 }
 
 bool ImageWindow::saveImageAs(QString *error) {
-    if (error) {
-        error->clear();
-    }
+    if (error) error->clear();
     if (!canvas_ || !canvas_->hasImage()) {
         if (error) *error = QStringLiteral("没有可保存的图像");
         return false;
@@ -759,8 +1126,7 @@ bool ImageWindow::saveImageAs(QString *error) {
     ImageSaveDialog dialog(suggestedSavePath(), sourcePath_, this);
     while (dialog.exec() == QDialog::Accepted) {
         QString saveError;
-        if (saveImageToPath(dialog.selectedPath(), dialog.contentMode(),
-                            &saveError)) {
+        if (saveImageToPath(dialog.selectedPath(), dialog.contentMode(), &saveError)) {
             AppSettings::instance().setExportDirectory(
                 QFileInfo(dialog.selectedPath()).absolutePath());
             AppSettings::instance().save();
@@ -773,11 +1139,12 @@ bool ImageWindow::saveImageAs(QString *error) {
 }
 
 void ImageWindow::updateStatus() {
-    if (!infoLabel_) {
-        return;
-    }
-    if (invert_) {
-        invert_->setEnabled(hasImage());
+    if (!infoLabel_) return;
+    if (invert_) invert_->setEnabled(hasImage());
+    if (compareRawBtn_ && canvas_) {
+        compareRawBtn_->setEnabled(canvas_->hasProcessedImage());
+        const QSignalBlocker block(compareRawBtn_);
+        compareRawBtn_->setChecked(canvas_->isComparingRaw());
     }
     infoText_ = hasImage()
         ? QStringLiteral("%1 × %2 · %3%4")
@@ -798,47 +1165,33 @@ void ImageWindow::updateStatus() {
     }
     if (zoomLabel_) {
         zoomLabel_->setVisible(hasImage());
-        zoomLabel_->setText(hasImage()
-            ? QStringLiteral("%1%").arg(canvas_->viewState().zoom * 100.0, 0, 'f', 0)
-            : QString());
-    }
-    if (wlLabel_) {
         if (hasImage()) {
-            const auto s = canvas_->viewState();
-            wlLabel_->setText(QStringLiteral("W %1 / L %2")
-                                  .arg(qRound(s.width))
-                                  .arg(qRound(s.center)));
-        } else {
-            wlLabel_->clear();
+            zoomLabel_->setText(QStringLiteral("%1%")
+                                    .arg(canvas_->viewState().zoom * 100.0, 0, 'f', 0));
         }
     }
-    infoLabel_->setToolTip(statusText());
-    updateStatusPresentation();
-    infoLabel_->setProperty("imageState",
-                            hasError_ ? "error" : (hasImage() ? "ready" : "empty"));
-    if (infoLabel_->style()) {
-        infoLabel_->style()->unpolish(infoLabel_);
-        infoLabel_->style()->polish(infoLabel_);
+    if (wlLabel_) {
+        wlLabel_->setVisible(hasImage());
+        if (hasImage()) {
+            const auto st = canvas_->viewState();
+            wlLabel_->setText(QStringLiteral("W %1  /  L %2")
+                                  .arg(st.width, 0, 'f', 0)
+                                  .arg(st.center, 0, 'f', 0));
+        }
     }
+    updateStatusPresentation();
 }
 
 void ImageWindow::setErrorStatus(const QString &detail) {
     hasError_ = true;
     statusError_ = detail;
-    if (canvas_) {
-        canvas_->clear();
-    }
+    if (canvas_) canvas_->clear();
     updateStatus();
     notifyTitleChanged();
-    ct::logging::warn("image", "window={} 图像不可用: {}", id_.toStdString(),
-                      detail.toStdString());
 }
 
 void ImageWindow::notifyTitleChanged() {
-    setWindowTitle(displayTitle());
-    if (onTitleChanged) {
-        onTitleChanged();
-    }
+    if (onTitleChanged) onTitleChanged();
 }
 
 } // namespace ct

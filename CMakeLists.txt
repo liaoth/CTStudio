@@ -10,6 +10,10 @@ set(QT_FIND_PRIVATE_MODULES ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg)
 qt_standard_project_setup()
 
+# OpenCV 4.12 (core, imgproc, photo, ximgproc, xphoto) & rafat/wavelib (BSD-3-Clause)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc photo ximgproc xphoto)
+find_package(wavelib CONFIG REQUIRED)
+
 include(FetchContent)
 include(CMakePackageConfigHelpers)
 
@@ -248,6 +252,37 @@ add_library(ct_logging INTERFACE)
 target_include_directories(ct_logging INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_logging INTERFACE WorkbenchCore)
 
+# ---------------------------------------------------------------------------
+# OpenCV + GitHub OSS Image Processing & Industrial Metrology Core
+# ---------------------------------------------------------------------------
+add_library(ct_image_processing STATIC
+    src/processing/CvQtBridge.h
+    src/processing/ImageFilterFramework.h
+    src/processing/DenoisingAlgorithms.cpp
+    src/processing/MetrologyFramework.h
+    src/processing/MetrologyFramework.cpp
+    third_party/edges_subpix/EdgesSubPix.h
+    third_party/edges_subpix/EdgesSubPix.cpp)
+target_include_directories(ct_image_processing PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/edges_subpix
+    ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(ct_image_processing
+    PUBLIC Qt6::Gui opencv_core opencv_imgproc opencv_photo opencv_ximgproc opencv_xphoto
+    PRIVATE wavelib::wavelib)
+ct_enable_utf8(ct_image_processing)
+set_target_properties(ct_image_processing PROPERTIES DEBUG_POSTFIX "")
+
+# Copy OpenCV runtime DLLs next to executables in the build tree once
+set(CT_OPENCV_DLL_STAMP "${CMAKE_BINARY_DIR}/opencv-dlls.stamp")
+add_custom_command(OUTPUT "${CT_OPENCV_DLL_STAMP}"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+            "$<TARGET_FILE_DIR:opencv_core>"
+            "${CMAKE_BINARY_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E touch "${CT_OPENCV_DLL_STAMP}"
+    COMMENT "Copying OpenCV runtime DLLs to build directory")
+add_custom_target(ct_opencv_dlls DEPENDS "${CT_OPENCV_DLL_STAMP}")
+
 add_library(ct_image_core STATIC
     src/AppSettings.cpp
     src/AppSettings.h
@@ -255,6 +290,7 @@ add_library(ct_image_core STATIC
     src/IconManager.h
     src/NotificationManager.cpp
     src/NotificationManager.h
+    src/ImageHistoryStack.h
     src/ImageCanvas.cpp
     src/ImageCanvas.h
     src/ImageSaveDialog.cpp
@@ -267,7 +303,7 @@ add_library(ct_image_core STATIC
     src/TestImages.h)
 target_include_directories(ct_image_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_core
-    PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets
+    PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets ct_image_processing
     PRIVATE ct_logging Qt6::Gui Qt6::Svg)
 if(WIN32)
     target_link_libraries(ct_image_core PRIVATE dwmapi)
@@ -277,6 +313,8 @@ ct_enable_utf8(ct_image_core)
 add_library(ct_application_modules STATIC
     src/CtModules.cpp
     src/CtModules.h
+    src/ImageToolDialogs.cpp
+    src/ImageToolDialogs.h
     src/SettingsDialog.cpp
     src/SettingsDialog.h
     src/LogPanel.cpp
@@ -322,7 +360,7 @@ add_custom_command(OUTPUT "${CT_FLUENT_STAMP}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/fluent/UPSTREAM.json"
     COMMENT "Copying Fluent UI SVG catalogue")
 add_custom_target(ct_fluent_icons DEPENDS "${CT_FLUENT_STAMP}")
-add_dependencies(CTStudio ct_fluent_icons)
+add_dependencies(CTStudio ct_fluent_icons ct_opencv_dlls)
 
 # Make the build-tree executable runnable from Explorer / a clean shell:
 # deploy the Qt runtime next to CTStudio.exe. The ADS shared DLL is already
@@ -364,7 +402,7 @@ if(BUILD_TESTING)
     add_executable(CtMigrationTest tests/CtMigrationTest.cpp)
     target_link_libraries(CtMigrationTest PRIVATE
         ct_application_modules ct_logging GTest::gtest Qt6::Widgets)
-    add_dependencies(CtMigrationTest ct_fluent_icons)
+    add_dependencies(CtMigrationTest ct_fluent_icons ct_opencv_dlls)
     ct_enable_utf8(CtMigrationTest)
     set_target_properties(CtMigrationTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME CtMigration COMMAND CtMigrationTest)
@@ -374,11 +412,21 @@ if(BUILD_TESTING)
     target_link_libraries(CtAcquisitionTest PRIVATE
         ct_application_modules ct_acquisition_core ct_logging
         GTest::gtest Qt6::Widgets)
-    add_dependencies(CtAcquisitionTest ct_fluent_icons)
+    add_dependencies(CtAcquisitionTest ct_fluent_icons ct_opencv_dlls)
     ct_enable_utf8(CtAcquisitionTest)
     set_target_properties(CtAcquisitionTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME CtAcquisition COMMAND CtAcquisitionTest)
     set_tests_properties(CtAcquisition PROPERTIES TIMEOUT 180)
+
+    add_executable(CtImageProcessingTest tests/CtImageProcessingTest.cpp)
+    target_link_libraries(CtImageProcessingTest PRIVATE
+        ct_application_modules ct_image_processing ct_logging
+        GTest::gtest Qt6::Widgets)
+    add_dependencies(CtImageProcessingTest ct_fluent_icons ct_opencv_dlls)
+    ct_enable_utf8(CtImageProcessingTest)
+    set_target_properties(CtImageProcessingTest PROPERTIES DEBUG_POSTFIX "")
+    add_test(NAME CtImageProcessing COMMAND CtImageProcessingTest)
+    set_tests_properties(CtImageProcessing PROPERTIES TIMEOUT 240)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -412,6 +460,9 @@ if(TARGET qtadvanceddocking-qt6)
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Workbench)
 endif()
 install(TARGETS CTStudio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY "$<TARGET_FILE_DIR:opencv_core>/"
+    DESTINATION ${CMAKE_INSTALL_BINDIR}
+    FILES_MATCHING PATTERN "*.dll")
 install(DIRECTORY resources/icons/fluent/
     DESTINATION ${CMAKE_INSTALL_BINDIR}/resources/icons/fluent)
 install(FILES README.md DESTINATION .)

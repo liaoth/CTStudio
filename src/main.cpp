@@ -1,12 +1,16 @@
 #include "AppSettings.h"
 #include "CtModules.h"
 #include "IconManager.h"
+#include "ImageToolDialogs.h"
+#include "ImageWindow.h"
 #include "Logging.h"
 #include "NotificationManager.h"
 #include "SettingsDialog.h"
 #include "SplashScreen.h"
 #include "Theme.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "processing/CvQtBridge.h"
+#include "processing/MetrologyFramework.h"
 
 #include <DockManager.h>
 #include <workbench/Services.h>
@@ -50,6 +54,7 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     if (!QDir().mkpath(directory)) return 2;
     auto *window = shell.window();
     const QStringList pages{QStringLiteral("文件"), QStringLiteral("图像"),
+                            QStringLiteral("图像处理"), QStringLiteral("测量工具"),
                             QStringLiteral("工作区"), QStringLiteral("设备"),
                             QStringLiteral("设置")};
     QStringList results;
@@ -61,6 +66,62 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
             window->grab().save(QDir(directory).filePath(page + QStringLiteral(".png"))));
         results << page + (saved ? QStringLiteral(": pass") : QStringLiteral(": fail"));
         failures += !saved;
+    }
+
+    // Verify metrology overlays (auto-edge line + angle + circle + rect) & floating filter dialog
+    {
+        QString demoId;
+        if (images.openSample(0, &demoId) && !demoId.isEmpty()) {
+            shell.activateDocument(demoId);
+            shell.setCurrentPage(QStringLiteral("测量工具"));
+            QApplication::processEvents();
+            if (auto *win = images.activeImage()) {
+                auto *cv = win->canvas();
+                cv->fitToWindow();
+                const QSize sz = cv->imageSize();
+                const double w = std::max(1, sz.width());
+                const double h = std::max(1, sz.height());
+                const cv::Mat mat = ct::proc::qImageToCvMatCopy(cv->workingImage());
+                auto addDemoItem = [&](ct::proc::MeasurementKind kind, QVector<QPointF> pts) {
+                    ct::proc::MeasurementItem item;
+                    item.id = cv->allocateMeasurementId();
+                    item.kind = kind;
+                    item.autoEdgeEnabled = true;
+                    item.points = std::move(pts);
+                    ct::proc::recomputeMeasurement(item, mat, cv->edgeDetectOptions());
+                    cv->addMeasurementDirect(std::move(item));
+                };
+                addDemoItem(ct::proc::MeasurementKind::Line,
+                            {QPointF(w * 0.22, h * 0.45), QPointF(w * 0.78, h * 0.45)});
+                addDemoItem(ct::proc::MeasurementKind::Angle,
+                            {QPointF(w * 0.20, h * 0.25), QPointF(w * 0.34, h * 0.34),
+                             QPointF(w * 0.24, h * 0.16)});
+                addDemoItem(ct::proc::MeasurementKind::Circle,
+                            {QPointF(w * 0.50, h * 0.50), QPointF(w * 0.62, h * 0.50)});
+                addDemoItem(ct::proc::MeasurementKind::Rectangle,
+                            {QPointF(w * 0.65, h * 0.64), QPointF(w * 0.84, h * 0.82)});
+                QApplication::processEvents();
+                const bool metSaved = window->grab().save(
+                    QDir(directory).filePath(QStringLiteral("测量与降噪演示.png")));
+                results << QStringLiteral("测量与降噪演示: %1").arg(metSaved ? "pass" : "fail");
+                failures += !metSaved;
+
+                // Capture floating parameter dialog on top of 图像处理 page
+                shell.setCurrentPage(QStringLiteral("图像处理"));
+                images.openFilterDialog(QStringLiteral("denoise.bm3d"));
+                QApplication::processEvents();
+                bool dlgSaved = false;
+                if (auto *fd = images.filterDialog()) {
+                    dlgSaved = fd->grab().save(
+                        QDir(directory).filePath(QStringLiteral("滤波参数悬浮窗.png")));
+                    fd->close();
+                }
+                results << QStringLiteral("滤波参数悬浮窗: %1").arg(dlgSaved ? "pass" : "fail");
+                failures += !dlgSaved;
+            }
+            shell.closeDocument(demoId);
+            QApplication::processEvents();
+        }
     }
 
     // Verify live Area DR stream into ImageWindow viewport (uses isolated snapshot project dir!)
