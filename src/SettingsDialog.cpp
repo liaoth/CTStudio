@@ -134,8 +134,7 @@ QWidget *directoryField(QWidget *parent, QLineEdit **edit, const QString &title)
     layout->addWidget(browse);
     QObject::connect(browse, &QPushButton::clicked, row, [parent, edit, title]() {
         const QString path = QFileDialog::getExistingDirectory(
-            parent, title, (*edit)->text(), QFileDialog::ShowDirsOnly |
-                                              QFileDialog::DontUseNativeDialog);
+            parent, title, (*edit)->text(), QFileDialog::ShowDirsOnly);
         if (!path.isEmpty()) (*edit)->setText(path);
     });
     return row;
@@ -244,10 +243,11 @@ void SettingsDialog::buildUi() {
     themeCombo_->setObjectName(QStringLiteral("SettingsTheme"));
     themeCombo_->setFixedWidth(200);
     themeCombo_->addItem(QStringLiteral("跟随系统"), 0);
-    themeCombo_->addItem(QStringLiteral("浅色"), 1);
-    themeCombo_->addItem(QStringLiteral("深色"), 2);
+    themeCombo_->addItem(QStringLiteral("VS 2026 浅色"), 1);
+    themeCombo_->addItem(QStringLiteral("VS 2026 深色"), 2);
+    themeCombo_->addItem(QStringLiteral("VS 2026 冷风 (Cool Breeze)"), 3);
     displayCard.addRow(QStringLiteral("外观主题"),
-                       QStringLiteral("深色工业石墨或浅色实验室主题"), themeCombo_);
+                       QStringLiteral("Visual Studio 2026 Fluent UI 深色、浅色或冷风工程主题"), themeCombo_);
 
     fontScaleCombo_ = new QComboBox(this);
     fontScaleCombo_->setObjectName(QStringLiteral("SettingsFontScale"));
@@ -338,6 +338,7 @@ void SettingsDialog::buildUi() {
     exportFormatCombo_->setFixedWidth(200);
     exportFormatCombo_->addItem(QStringLiteral("PNG (*.png)"), QStringLiteral("png"));
     exportFormatCombo_->addItem(QStringLiteral("TIFF (*.tif)"), QStringLiteral("tiff"));
+    exportFormatCombo_->addItem(QStringLiteral("CTStudio 无损 CT (*.ctimg)"), QStringLiteral("ctimg"));
     exportFormatCombo_->addItem(QStringLiteral("BMP (*.bmp)"), QStringLiteral("bmp"));
     exportFormatCombo_->addItem(QStringLiteral("JPEG (*.jpg)"), QStringLiteral("jpeg"));
     imgCard.addRow(QStringLiteral("默认导出格式"),

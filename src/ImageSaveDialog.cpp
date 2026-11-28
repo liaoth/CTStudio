@@ -1,5 +1,6 @@
 #include "ImageSaveDialog.h"
 #include "AppSettings.h"
+#include "io/CtImageCodec.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -69,6 +70,8 @@ ImageSaveDialog::ImageSaveDialog(const QString &suggestedPath,
     formatCombo_->addItem(QStringLiteral("PNG (*.png)"), QStringLiteral("png"));
     formatCombo_->addItem(QStringLiteral("TIFF (*.tif)"),
                           QStringLiteral("tiff"));
+    formatCombo_->addItem(QStringLiteral("CTStudio 无损 CT (*.ctimg)"),
+                          QStringLiteral("ctimg"));
     formatCombo_->addItem(QStringLiteral("BMP (*.bmp)"), QStringLiteral("bmp"));
     formatCombo_->addItem(QStringLiteral("JPEG (*.jpg)"),
                           QStringLiteral("jpeg"));
@@ -143,9 +146,7 @@ void ImageSaveDialog::browse() {
         path.isEmpty() ? QDir::homePath() : QFileInfo(path).absolutePath();
     const QString selected = QFileDialog::getSaveFileName(
         this, QStringLiteral("保存图像"), startDirectory,
-        QStringLiteral("PNG (*.png);;TIFF (*.tif *.tiff);;BMP (*.bmp);;"
-                       "JPEG (*.jpg *.jpeg)"),
-        nullptr, QFileDialog::DontUseNativeDialog);
+        io::saveImageDialogFilter());
     if (!selected.isEmpty()) {
         pathEdit_->setText(selected);
     }
@@ -161,10 +162,12 @@ void ImageSaveDialog::syncFormatFromPath() {
         index = 0;
     } else if (suffix == QStringLiteral("tif")) {
         index = 1;
-    } else if (suffix == QStringLiteral("bmp")) {
+    } else if (suffix == QStringLiteral("ctimg")) {
         index = 2;
-    } else if (suffix == QStringLiteral("jpg")) {
+    } else if (suffix == QStringLiteral("bmp")) {
         index = 3;
+    } else if (suffix == QStringLiteral("jpg")) {
+        index = 4;
     }
     if (index >= 0 && index != formatCombo_->currentIndex()) {
         formatCombo_->setCurrentIndex(index);
@@ -187,7 +190,8 @@ void ImageSaveDialog::validateAndAccept() {
         pathEdit_->setText(path);
     }
     if (suffix != QStringLiteral("png") && suffix != QStringLiteral("tif") &&
-        suffix != QStringLiteral("bmp") && suffix != QStringLiteral("jpg")) {
+        suffix != QStringLiteral("ctimg") && suffix != QStringLiteral("bmp") &&
+        suffix != QStringLiteral("jpg")) {
         QMessageBox::warning(this, QStringLiteral("保存图像"),
                              QStringLiteral("不支持的图像扩展名：%1").arg(suffix));
         return;

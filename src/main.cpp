@@ -182,18 +182,17 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     dialog.exec();
     results << QStringLiteral("设置对话框: %1").arg(settingsSaved ? "pass" : "fail");
     failures += !settingsSaved;
-    const auto priorTheme = shell.appearance().themeMode();
-    for (const auto mode : {workbench::ThemeMode::Light,
-                            workbench::ThemeMode::Dark}) {
-        ct::theme::applyAppearance(static_cast<int>(mode));
+    const auto priorTheme = ct::theme::mode();
+    for (const auto &entry : {std::pair{1, QStringLiteral("浅色.png")},
+                              std::pair{2, QStringLiteral("深色.png")},
+                              std::pair{3, QStringLiteral("冷风主题.png")}}) {
+        ct::theme::applyAppearance(entry.first);
         QApplication::processEvents();
-        const QString name = mode == workbench::ThemeMode::Light
-            ? QStringLiteral("浅色.png") : QStringLiteral("深色.png");
-        const bool saved = window->grab().save(QDir(directory).filePath(name));
-        results << name + (saved ? QStringLiteral(": pass") : QStringLiteral(": fail"));
+        const bool saved = window->grab().save(QDir(directory).filePath(entry.second));
+        results << entry.second + (saved ? QStringLiteral(": pass") : QStringLiteral(": fail"));
         failures += !saved;
     }
-    ct::theme::applyAppearance(static_cast<int>(priorTheme));
+    ct::theme::applyAppearance(priorTheme);
     const QSize priorSize = window->size();
     window->resize(960, 600);
     QApplication::processEvents();
@@ -298,12 +297,15 @@ int main(int argc, char *argv[]) {
     shell.setHostManagesAppTheme(true);
     shell.setInterfaceScale(ct::AppSettings::instance().fontScale());
     const auto syncShellAppearance = [&shell](bool dark) {
-        const auto rawMode = static_cast<workbench::ThemeMode>(ct::theme::mode());
-        const auto targetMode = (dark && rawMode == workbench::ThemeMode::Light)
-                                    ? workbench::ThemeMode::Dark
-                                    : rawMode;
+        const auto rawMode = ct::theme::mode();
+        const auto targetMode =
+            (rawMode == 1) ? workbench::ThemeMode::Light
+                           : (rawMode == 2 || rawMode == 3 || dark)
+                                 ? workbench::ThemeMode::Dark
+                                 : workbench::ThemeMode::System;
         const QColor targetAccent = ct::theme::tokens(dark).accent;
         shell.appearance().setAppearance(targetMode, targetAccent);
+        shell.setRibbonStyleSheet(ct::theme::ribbonStyleSheet());
     };
     syncShellAppearance(initialDark);
 
@@ -447,6 +449,11 @@ int main(int argc, char *argv[]) {
     }
 
     advanceSplash(96, QStringLiteral("正在准备主界面…"));
+    if (splash) {
+        splash->finish(nullptr, false);
+        splash.reset();
+        application.processEvents(QEventLoop::ExcludeUserInputEvents);
+    }
     if (takingSnapshot || !ct::AppSettings::instance().maximizeOnStartup())
         shell.window()->show();
     else
@@ -455,9 +462,6 @@ int main(int argc, char *argv[]) {
     if (!layoutRestored) {
         shell.applyInitialPanelSizes();
         shell.captureDefaultLayout();
-    }
-    if (splash) {
-        splash->finish(shell.window(), true);
     }
     if (!restoreError.isEmpty()) {
         QMessageBox::warning(shell.window(), QStringLiteral("布局恢复失败"), restoreError);

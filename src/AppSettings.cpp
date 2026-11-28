@@ -121,7 +121,7 @@ void AppSettings::setFitNewImageWindow(bool value) {
 
 AppSettings::ThemeMode AppSettings::themeMode() const {
     const int value = settings_->value(QString::fromLatin1(kThemeMode), 0).toInt();
-    return value >= 0 && value <= 2 ? static_cast<ThemeMode>(value)
+    return value >= 0 && value <= 3 ? static_cast<ThemeMode>(value)
                                    : ThemeMode::System;
 }
 
@@ -178,7 +178,8 @@ QString AppSettings::exportFormat() const {
     const QString value = settings_->value(QStringLiteral("image/exportFormat"),
                                            QStringLiteral("png")).toString();
     return QStringList{QStringLiteral("png"), QStringLiteral("tiff"),
-                       QStringLiteral("bmp"), QStringLiteral("jpeg")}.contains(value)
+                       QStringLiteral("bmp"), QStringLiteral("jpeg"),
+                       QStringLiteral("ctimg")}.contains(value)
                ? value : QStringLiteral("png");
 }
 void AppSettings::setExportFormat(const QString &format) {
@@ -216,6 +217,87 @@ int AppSettings::minimumLogLevel() const {
 void AppSettings::setMinimumLogLevel(int level) {
     settings_->setValue(QString::fromLatin1(kMinimumLogLevel),
                         qBound(0, level, 5));
+}
+
+double AppSettings::defaultPixelSpacingMm() const {
+    return qMax(0.0, settings_->value(QStringLiteral("metrology/defaultPixelSpacingMm"), 0.0).toDouble());
+}
+void AppSettings::setDefaultPixelSpacingMm(double mmPerPx) {
+    settings_->setValue(QStringLiteral("metrology/defaultPixelSpacingMm"), qMax(0.0, mmPerPx));
+}
+bool AppSettings::edgeDetectEnabled() const {
+    return boolValue("metrology/edgeDetectEnabled", true);
+}
+void AppSettings::setEdgeDetectEnabled(bool enabled) {
+    setBoolValue("metrology/edgeDetectEnabled", enabled);
+}
+int AppSettings::edgeDetectMode() const {
+    return qBound(0, settings_->value(QStringLiteral("metrology/edgeDetectMode"), 0).toInt(), 1);
+}
+void AppSettings::setEdgeDetectMode(int mode) {
+    settings_->setValue(QStringLiteral("metrology/edgeDetectMode"), qBound(0, mode, 1));
+}
+int AppSettings::edgeDetectBandWidth() const {
+    return qBound(1, settings_->value(QStringLiteral("metrology/edgeDetectBandWidth"), 5).toInt(), 21);
+}
+void AppSettings::setEdgeDetectBandWidth(int px) {
+    settings_->setValue(QStringLiteral("metrology/edgeDetectBandWidth"), qBound(1, px, 21));
+}
+double AppSettings::edgeDetectSmoothSigma() const {
+    return qBound(0.5, settings_->value(QStringLiteral("metrology/edgeDetectSmoothSigma"), 1.5).toDouble(), 5.0);
+}
+void AppSettings::setEdgeDetectSmoothSigma(double sigma) {
+    settings_->setValue(QStringLiteral("metrology/edgeDetectSmoothSigma"), qBound(0.5, sigma, 5.0));
+}
+double AppSettings::edgeDetectThresholdRatio() const {
+    return qBound(0.05, settings_->value(QStringLiteral("metrology/edgeDetectThresholdRatio"), 0.25).toDouble(), 0.85);
+}
+void AppSettings::setEdgeDetectThresholdRatio(double ratio) {
+    settings_->setValue(QStringLiteral("metrology/edgeDetectThresholdRatio"), qBound(0.05, ratio, 0.85));
+}
+int AppSettings::edgeDetectPolarity() const {
+    return qBound(0, settings_->value(QStringLiteral("metrology/edgeDetectPolarity"), 0).toInt(), 2);
+}
+void AppSettings::setEdgeDetectPolarity(int polarity) {
+    settings_->setValue(QStringLiteral("metrology/edgeDetectPolarity"), qBound(0, polarity, 2));
+}
+
+int AppSettings::lastRawWidth() const {
+    return qMax(1, settings_->value(QStringLiteral("rawImport/width"), 1024).toInt());
+}
+void AppSettings::setLastRawWidth(int w) {
+    settings_->setValue(QStringLiteral("rawImport/width"), qMax(1, w));
+}
+int AppSettings::lastRawHeight() const {
+    return qMax(1, settings_->value(QStringLiteral("rawImport/height"), 1024).toInt());
+}
+void AppSettings::setLastRawHeight(int h) {
+    settings_->setValue(QStringLiteral("rawImport/height"), qMax(1, h));
+}
+int AppSettings::lastRawPixelType() const {
+    return qBound(0, settings_->value(QStringLiteral("rawImport/pixelType"), 1).toInt(), 3);
+}
+void AppSettings::setLastRawPixelType(int type) {
+    settings_->setValue(QStringLiteral("rawImport/pixelType"), qBound(0, type, 3));
+}
+bool AppSettings::lastRawBigEndian() const {
+    return boolValue("rawImport/bigEndian", false);
+}
+void AppSettings::setLastRawBigEndian(bool bigEndian) {
+    setBoolValue("rawImport/bigEndian", bigEndian);
+}
+int AppSettings::lastRawHeaderBytes() const {
+    return qMax(0, settings_->value(QStringLiteral("rawImport/headerBytes"), 0).toInt());
+}
+void AppSettings::setLastRawHeaderBytes(int bytes) {
+    settings_->setValue(QStringLiteral("rawImport/headerBytes"), qMax(0, bytes));
+}
+
+bool AppSettings::fileExplorerSingleClickOpen() const {
+    return boolValue("files/singleClickOpen", true);
+}
+void AppSettings::setFileExplorerSingleClickOpen(bool enabled) {
+    setBoolValue("files/singleClickOpen", enabled);
 }
 
 void AppSettings::save() { settings_->sync(); }

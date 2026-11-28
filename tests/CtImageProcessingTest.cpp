@@ -1,21 +1,34 @@
+#include "AppSettings.h"
 #include "CtModules.h"
+#include "FileExplorerPanel.h"
 #include "ImageCanvas.h"
 #include "ImageToolDialogs.h"
 #include "ImageWindow.h"
 #include "Logging.h"
+#include "SplashScreen.h"
+#include "Theme.h"
+#include "io/CtImageCodec.h"
 #include "processing/CvQtBridge.h"
 #include "processing/ImageFilterFramework.h"
 #include "processing/MetrologyFramework.h"
 
+#include <DockManager.h>
+#include <DockWidget.h>
 #include <workbench/CommandRegistry.h>
 #include <workbench/WorkbenchShell.h>
 
 #include <QApplication>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QFile>
+#include <QFileSystemModel>
 #include <QImage>
+#include <QMouseEvent>
+#include <QScopeGuard>
 #include <QSpinBox>
 #include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTreeView>
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
@@ -475,6 +488,301 @@ TEST(CtImageProcessing, ExtensibleRegistrySupportsCustom13thAlgorithmAndDynamicD
     EXPECT_TRUE(win.canUndo());
     ASSERT_TRUE(win.undo());
     EXPECT_FALSE(win.canvas()->hasProcessedImage());
+}
+
+// ============================================================================
+// 7. Bug 1 & Bug 2: Active Window Switching (Tab/Split) & Auto-Hide Enabled
+// ============================================================================
+TEST(CtImageProcessing, ActiveWindowSwitchingSyncsToolModeAndAutoHideEnabled) {
+    workbench::WorkbenchShell shell(testAppInfo(QStringLiteral("bug1-bug2")));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->resize(1280, 800);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    // Bug 2: Auto-Hide must be enabled globally and File Explorer panel visible
+    EXPECT_TRUE(ads::CDockManager::testAutoHideConfigFlag(
+        ads::CDockManager::AutoHideFeatureEnabled));
+    EXPECT_TRUE(ads::CDockManager::testAutoHideConfigFlag(
+        ads::CDockManager::DockAreaHasAutoHideButton));
+    EXPECT_TRUE(shell.isPanelVisible(QStringLiteral("panel.files")));
+
+    // Open two split windows A and B
+    QString idA, idB;
+    ASSERT_TRUE(images.openSample(0, &idA));
+    ASSERT_TRUE(images.openSample(1, &idB));
+    ASSERT_TRUE(shell.splitDocumentRelative(idB, idA, Qt::Horizontal));
+    QApplication::processEvents();
+    ASSERT_EQ(shell.activeDocumentId(), idB);
+
+    auto *winA = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(idA));
+    auto *winB = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(idB));
+    ASSERT_NE(winA, nullptr);
+    ASSERT_NE(winB, nullptr);
+
+    // Select Line measurement tool while B is active
+    ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.measure.line")));
+    EXPECT_EQ(winB->canvas()->toolMode(), ct::ImageCanvas::ToolMode::Line);
+
+    // Click inside Window A's ImageCanvas -> active document MUST switch from B to A,
+    // AND Window A must receive the active measurement tool mode so user can draw!
+    QPointF centerA(winA->canvas()->width() * 0.5, winA->canvas()->height() * 0.5);
+    QMouseEvent pressA(QEvent::MouseButtonPress, centerA, winA->canvas()->mapToGlobal(centerA),
+                       Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(winA->canvas(), &pressA);
+    QMouseEvent relA(QEvent::MouseButtonRelease, centerA, winA->canvas()->mapToGlobal(centerA),
+                     Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(winA->canvas(), &relA);
+    QApplication::processEvents();
+
+    EXPECT_EQ(shell.activeDocumentId(), idA);
+    EXPECT_EQ(images.activeImage(), winA);
+    EXPECT_EQ(winA->canvas()->toolMode(), ct::ImageCanvas::ToolMode::Line);
+
+    // Now click inside Window B's ImageCanvas -> active document MUST switch back to B!
+    QPointF centerB(winB->canvas()->width() * 0.5, winB->canvas()->height() * 0.5);
+    QMouseEvent pressB(QEvent::MouseButtonPress, centerB, winB->canvas()->mapToGlobal(centerB),
+                       Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(winB->canvas(), &pressB);
+    QMouseEvent relB(QEvent::MouseButtonRelease, centerB, winB->canvas()->mapToGlobal(centerB),
+                     Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(winB->canvas(), &relB);
+    QApplication::processEvents();
+
+    EXPECT_EQ(shell.activeDocumentId(), idB);
+    EXPECT_EQ(images.activeImage(), winB);
+}
+
+// ============================================================================
+// 8. Bug 3 & Item 4a/4b: Minimal Splash, Shift-Circle Merge & Pixel Spacing Persistence
+// ============================================================================
+TEST(CtImageProcessing, SplashScreenShiftCircleMergeAndPixelSpacingPersistence) {
+    // Bug 3: SplashScreen has no translucent layered border and closes synchronously
+    ct::SplashScreen splash(QStringLiteral("1.0.0"));
+    EXPECT_FALSE(splash.testAttribute(Qt::WA_TranslucentBackground));
+    EXPECT_EQ(splash.width(), 520);
+    EXPECT_EQ(splash.height(), 304);
+    splash.show();
+    splash.setProgress(60, QStringLiteral("加载中…"));
+    EXPECT_TRUE(splash.isVisible());
+    splash.finish(nullptr, true);
+    EXPECT_FALSE(splash.isVisible());
+
+    // Item 4a: Circle & Ellipse merged into one tool; Shift constrains drag to a circle
+    auto &toolReg = ct::proc::MeasurementToolRegistry::instance();
+    EXPECT_EQ(toolReg.findById(QStringLiteral("measure.circle")), nullptr);
+    ASSERT_NE(toolReg.findById(QStringLiteral("measure.ellipse")), nullptr);
+
+    ct::ImageCanvas canvas;
+    canvas.resize(300, 300);
+    QImage blank(200, 200, QImage::Format_Grayscale16);
+    blank.fill(20000);
+    canvas.setImage(blank);
+    canvas.actualSize();
+    canvas.setToolMode(ct::ImageCanvas::ToolMode::Ellipse);
+
+    const QPointF p0(100.0, 100.0);
+    const QPointF p1(180.0, 130.0); // non-square drag (dx=80, dy=30) with Shift -> 80x80 circle!
+    QMouseEvent down(QEvent::MouseButtonPress, p0, p0, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+    QMouseEvent move(QEvent::MouseMove, p1, p1, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+    QMouseEvent up(QEvent::MouseButtonRelease, p1, p1, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+    QApplication::sendEvent(&canvas, &down);
+    QApplication::sendEvent(&canvas, &move);
+    QApplication::sendEvent(&canvas, &up);
+    ASSERT_EQ(canvas.measurements().size(), 1u);
+    const auto &m = canvas.measurements().front();
+    EXPECT_EQ(m.kind, ct::proc::MeasurementKind::Ellipse);
+    EXPECT_NEAR(m.widthPx, m.heightPx, 1e-3);
+    EXPECT_GT(m.radiusPx, 30.0);
+
+    // Item 4b: Physical pixel spacing persistence (AppSettings + ImageWindow viewStateJson)
+    auto &settings = ct::AppSettings::instance();
+    const double oldSpacing = settings.defaultPixelSpacingMm();
+    auto restore = qScopeGuard([&]() {
+        settings.setDefaultPixelSpacingMm(oldSpacing);
+        settings.save();
+    });
+    settings.setDefaultPixelSpacingMm(0.085);
+    settings.save();
+
+    ct::ImageWindow win1(QStringLiteral("persist-1"));
+    EXPECT_NEAR(win1.canvas()->pixelSpacingMm(), 0.085, 1e-6);
+    win1.setPixelSpacingUndoable(0.12345);
+    const QJsonObject savedView = win1.viewStateJson();
+    EXPECT_NEAR(savedView.value(QStringLiteral("pixelSpacingMm")).toDouble(), 0.12345, 1e-6);
+
+    ct::ImageWindow win2(QStringLiteral("persist-2"));
+    win2.restoreViewState(savedView);
+    EXPECT_NEAR(win2.canvas()->pixelSpacingMm(), 0.12345, 1e-6);
+}
+
+// ============================================================================
+// 9. Item 6 & 7: Extended CT Codecs (CTIMG/DICOM/NIfTI/MHD/32F-TIFF/RAW),
+//                FileExplorerPanel, and VS 2026 Theme Tokens
+// ============================================================================
+TEST(CtImageProcessing, ExtendedCtCodecsFileExplorerAndVs2026Themes) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    // 1) Custom .ctimg save, lossless 16-bit reload, metadata restore & CRC32 tamper rejection
+    QImage src16(32, 24, QImage::Format_Grayscale16);
+    for (int y = 0; y < 24; ++y) {
+        auto *row = reinterpret_cast<quint16 *>(src16.scanLine(y));
+        for (int x = 0; x < 32; ++x) row[x] = static_cast<quint16>(1000 + y * 500 + x * 17);
+    }
+    const QString ctimgPath = dir.filePath(QStringLiteral("sample.ctimg"));
+    ct::io::SaveCtImgOptions saveOpts;
+    saveOpts.validBits = 16;
+    saveOpts.pixelSpacingMm = 0.075;
+    saveOpts.windowCenter = 12000.0;
+    saveOpts.windowWidth = 24000.0;
+    QString err;
+    ASSERT_TRUE(ct::io::saveCtImgFile(ctimgPath, src16, saveOpts, &err)) << err.toStdString();
+
+    ct::io::LoadedCtImage loaded;
+    ASSERT_TRUE(ct::io::loadCtImageFile(ctimgPath, &loaded, &err)) << err.toStdString();
+    EXPECT_EQ(loaded.image.size(), QSize(32, 24));
+    EXPECT_EQ(loaded.image.format(), QImage::Format_Grayscale16);
+    EXPECT_NEAR(loaded.pixelSpacingMm, 0.075, 1e-6);
+    EXPECT_TRUE(loaded.hasWindowPreset);
+    EXPECT_EQ(reinterpret_cast<const quint16 *>(loaded.image.constScanLine(5))[7],
+              static_cast<quint16>(1000 + 5 * 500 + 7 * 17));
+
+    // Tamper 1 byte -> CRC32 must reject
+    QFile tamper(ctimgPath);
+    ASSERT_TRUE(tamper.open(QIODevice::ReadWrite));
+    QByteArray tampered = tamper.readAll();
+    tampered[tampered.size() - 1] = static_cast<char>(tampered[tampered.size() - 1] ^ 0xFF);
+    tamper.seek(0);
+    tamper.write(tampered);
+    tamper.close();
+    EXPECT_FALSE(ct::io::loadCtImageFile(ctimgPath, &loaded, &err));
+
+    // 2) Synthetic minimal uncompressed Explicit VR LE 16-bit DICOM (.dcm)
+    const QString dcmPath = dir.filePath(QStringLiteral("phantom.dcm"));
+    {
+        QByteArray dcm(128, '\0');
+        dcm.append("DICM", 4);
+        auto addTag16 = [&](quint16 g, quint16 e, const char vr[2], quint16 v) {
+            char b[10];
+            b[0] = g & 0xFF; b[1] = (g >> 8) & 0xFF;
+            b[2] = e & 0xFF; b[3] = (e >> 8) & 0xFF;
+            b[4] = vr[0]; b[5] = vr[1];
+            b[6] = 2; b[7] = 0;
+            b[8] = v & 0xFF; b[9] = (v >> 8) & 0xFF;
+            dcm.append(b, 10);
+        };
+        auto addTagStr = [&](quint16 g, quint16 e, const char vr[2], QByteArray val) {
+            if (val.size() & 1) val.append(' ');
+            char b[8];
+            b[0] = g & 0xFF; b[1] = (g >> 8) & 0xFF;
+            b[2] = e & 0xFF; b[3] = (e >> 8) & 0xFF;
+            b[4] = vr[0]; b[5] = vr[1];
+            b[6] = static_cast<char>(val.size() & 0xFF);
+            b[7] = static_cast<char>((val.size() >> 8) & 0xFF);
+            dcm.append(b, 8);
+            dcm.append(val);
+        };
+        addTag16(0x0028, 0x0002, "US", 1);
+        addTag16(0x0028, 0x0010, "US", 16);
+        addTag16(0x0028, 0x0011, "US", 20);
+        addTag16(0x0028, 0x0100, "US", 16);
+        addTag16(0x0028, 0x0101, "US", 16);
+        addTag16(0x0028, 0x0103, "US", 0);
+        addTagStr(0x0028, 0x0030, "DS", "0.125\\0.125");
+        // Pixel data tag (7FE0, 0010) OW long VR
+        char pxHdr[12] = {static_cast<char>(0xE0), 0x7F, 0x10, 0x00, 'O', 'W', 0, 0, 0, 0, 0, 0};
+        const quint32 pxLen = 20 * 16 * 2;
+        pxHdr[8] = pxLen & 0xFF; pxHdr[9] = (pxLen >> 8) & 0xFF;
+        pxHdr[10] = (pxLen >> 16) & 0xFF; pxHdr[11] = (pxLen >> 24) & 0xFF;
+        dcm.append(pxHdr, 12);
+        for (int i = 0; i < 20 * 16; ++i) {
+            const quint16 v = static_cast<quint16>(2000 + i * 10);
+            char b[2] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF)};
+            dcm.append(b, 2);
+        }
+        QFile f(dcmPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write(dcm);
+    }
+    ASSERT_TRUE(ct::io::loadCtImageFile(dcmPath, &loaded, &err)) << err.toStdString();
+    EXPECT_EQ(loaded.image.size(), QSize(20, 16));
+    EXPECT_NEAR(loaded.pixelSpacingMm, 0.125, 1e-6);
+    EXPECT_EQ(reinterpret_cast<const quint16 *>(loaded.image.constScanLine(0))[3], 2030);
+
+    // 3) Synthetic NIfTI-1 (.nii) 16x12x3 Float32 volume with pixdim[1]=0.25
+    const QString niiPath = dir.filePath(QStringLiteral("vol.nii"));
+    {
+        QByteArray nii(352, '\0');
+        auto *h = reinterpret_cast<std::uint8_t *>(nii.data());
+        const std::int32_t hdrSz = 348;
+        std::memcpy(h + 0, &hdrSz, 4);
+        const std::int16_t dims[4] = {3, 16, 12, 3};
+        std::memcpy(h + 40, dims, 8);
+        const std::int16_t dt = 16; // DT_FLOAT32
+        std::memcpy(h + 70, &dt, 2);
+        const float px1 = 0.25f;
+        std::memcpy(h + 80, &px1, 4);
+        const float voxOff = 352.0f;
+        std::memcpy(h + 108, &voxOff, 4);
+        for (int i = 0; i < 16 * 12 * 3; ++i) {
+            const float fv = static_cast<float>(i);
+            nii.append(reinterpret_cast<const char *>(&fv), 4);
+        }
+        QFile f(niiPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write(nii);
+    }
+    ASSERT_TRUE(ct::io::loadCtImageFile(niiPath, &loaded, &err)) << err.toStdString();
+    EXPECT_EQ(loaded.image.size(), QSize(16, 12));
+    EXPECT_EQ(loaded.sliceCount, 3);
+    EXPECT_NEAR(loaded.pixelSpacingMm, 0.25, 1e-6);
+
+    // 4) Synthetic MetaImage (.mhd + .raw) & direct loadRawBinaryImage
+    const QString rawPath = dir.filePath(QStringLiteral("slice.raw"));
+    const QString mhdPath = dir.filePath(QStringLiteral("slice.mhd"));
+    {
+        QFile rf(rawPath);
+        ASSERT_TRUE(rf.open(QIODevice::WriteOnly));
+        for (int i = 0; i < 24 * 16; ++i) {
+            const quint16 v = static_cast<quint16>(500 + i * 5);
+            rf.write(reinterpret_cast<const char *>(&v), 2);
+        }
+        QFile mf(mhdPath);
+        ASSERT_TRUE(mf.open(QIODevice::WriteOnly | QIODevice::Text));
+        mf.write("ObjectType = Image\nNDims = 2\nDimSize = 24 16\n"
+                 "ElementSpacing = 0.08 0.08\nElementType = MET_USHORT\n"
+                 "ElementDataFile = slice.raw\n");
+    }
+    ASSERT_TRUE(ct::io::loadCtImageFile(mhdPath, &loaded, &err)) << err.toStdString();
+    EXPECT_EQ(loaded.image.size(), QSize(24, 16));
+    EXPECT_NEAR(loaded.pixelSpacingMm, 0.08, 1e-6);
+
+    ct::io::RawImportOptions rawOpts;
+    rawOpts.width = 24;
+    rawOpts.height = 16;
+    rawOpts.pixelType = ct::io::RawPixelType::UInt16;
+    ASSERT_TRUE(ct::io::loadRawBinaryImage(rawPath, rawOpts, &loaded, &err)) << err.toStdString();
+    EXPECT_EQ(loaded.image.size(), QSize(24, 16));
+
+    // 5) FileExplorerPanel navigates directory cleanly
+    ct::FileExplorerPanel explorer;
+    explorer.setRootDirectory(dir.path());
+    EXPECT_EQ(QDir::cleanPath(explorer.currentRootDirectory()), QDir::cleanPath(dir.path()));
+
+    // 6) VS 2026 Dark / Light / Cool Breeze themes produce distinct authentic tokens
+    const int prevMode = ct::theme::mode();
+    auto restoreTheme = qScopeGuard([prevMode]() { ct::theme::applyAppearance(prevMode); });
+    ct::theme::applyAppearance(2); // VS 2026 Dark
+    EXPECT_EQ(ct::theme::tokens().background.name().toUpper(), QStringLiteral("#181818"));
+    EXPECT_EQ(ct::theme::tokens().accent.name().toUpper(), QStringLiteral("#9184EE"));
+    ct::theme::applyAppearance(1); // VS 2026 Light
+    EXPECT_EQ(ct::theme::tokens().background.name().toUpper(), QStringLiteral("#F3F3F3"));
+    EXPECT_EQ(ct::theme::tokens().accent.name().toUpper(), QStringLiteral("#5649B0"));
+    ct::theme::applyAppearance(3); // VS 2026 Cool Breeze
+    EXPECT_EQ(ct::theme::tokens().background.name().toUpper(), QStringLiteral("#1A1F26"));
+    EXPECT_EQ(ct::theme::tokens().accent.name().toUpper(), QStringLiteral("#4CA3E8"));
 }
 
 } // namespace

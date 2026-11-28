@@ -358,10 +358,10 @@ public:
 class EllipseToolDescriptor final : public IMeasurementToolDescriptor {
 public:
     QString id() const override { return QStringLiteral("measure.ellipse"); }
-    QString displayName() const override { return QStringLiteral("椭圆面积"); }
-    QString iconName() const override { return QStringLiteral("draw_shape"); }
+    QString displayName() const override { return QStringLiteral("椭圆/圆面积"); }
+    QString iconName() const override { return QStringLiteral("circle_line"); }
     QString tooltip() const override {
-        return QStringLiteral("外接框拖动测椭圆面积、长短轴、周长与 ROI 灰度统计");
+        return QStringLiteral("拖动测椭圆面积，按住 Shift 保持正圆；自动计算周长与 ROI 灰度统计");
     }
     MeasurementKind kind() const override { return MeasurementKind::Ellipse; }
     void computeMetrics(MeasurementItem &item, const cv::Mat &src,
@@ -373,6 +373,7 @@ public:
         const double b = h * 0.5;
         item.widthPx = w;
         item.heightPx = h;
+        item.radiusPx = (std::abs(w - h) < 0.5) ? ((a + b) * 0.5) : 0.0;
         item.areaPx2 = kPi * a * b;
         // Ramanujan accurate ellipse perimeter approximation
         item.perimeterPx = (a + b > 1e-9)
@@ -527,13 +528,17 @@ QString MeasurementItem::secondaryDisplayText(double pixelSpacingMm) const {
         return QStringLiteral("三点夹角测量");
     }
     QString geom;
-    if (kind == MeasurementKind::Circle) {
+    if (kind == MeasurementKind::Circle ||
+        (kind == MeasurementKind::Ellipse && radiusPx > 0.0)) {
+        const double r = (kind == MeasurementKind::Circle) ? radiusPx : radiusPx;
         geom = hasMm
-                   ? QStringLiteral("D=%1 mm · 周长 %2 mm")
-                         .arg(2.0 * radiusPx * pixelSpacingMm, 0, 'f', 3)
+                   ? QStringLiteral("圆 D=%1 mm (R=%2) · 周长 %3 mm")
+                         .arg(2.0 * r * pixelSpacingMm, 0, 'f', 3)
+                         .arg(r * pixelSpacingMm, 0, 'f', 3)
                          .arg(perimeterPx * pixelSpacingMm, 0, 'f', 3)
-                   : QStringLiteral("D=%1 px · 周长 %2 px")
-                         .arg(2.0 * radiusPx, 0, 'f', 2)
+                   : QStringLiteral("圆 D=%1 px (R=%2) · 周长 %3 px")
+                         .arg(2.0 * r, 0, 'f', 2)
+                         .arg(r, 0, 'f', 2)
                          .arg(perimeterPx, 0, 'f', 2);
     } else if (kind == MeasurementKind::Ellipse || kind == MeasurementKind::Rectangle) {
         geom = hasMm
@@ -580,6 +585,10 @@ void recomputeMeasurement(MeasurementItem &item,
                           const EdgeDetectOptions &edgeOpts) {
     if (auto tool = MeasurementToolRegistry::instance().find(item.kind)) {
         tool->computeMetrics(item, src, edgeOpts);
+    } else if (item.kind == MeasurementKind::Circle) {
+        // Backward compatibility for legacy Circle measurement items
+        CircleToolDescriptor legacyCircle;
+        legacyCircle.computeMetrics(item, src, edgeOpts);
     }
 }
 
@@ -611,7 +620,6 @@ QString exportMeasurementsCsv(const std::vector<MeasurementItem> &items,
 MeasurementToolRegistry::MeasurementToolRegistry() {
     registerTool(std::make_shared<LineToolDescriptor>());
     registerTool(std::make_shared<AngleToolDescriptor>());
-    registerTool(std::make_shared<CircleToolDescriptor>());
     registerTool(std::make_shared<EllipseToolDescriptor>());
     registerTool(std::make_shared<RectangleToolDescriptor>());
     registerTool(std::make_shared<PolygonToolDescriptor>());

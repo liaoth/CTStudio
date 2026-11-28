@@ -1,17 +1,20 @@
 #include "CtModules.h"
 
 #include "AppSettings.h"
+#include "FileExplorerPanel.h"
 #include "IconManager.h"
 #include "ImageToolDialogs.h"
 #include "ImageWindow.h"
 #include "LogPanel.h"
 #include "Logging.h"
 #include "NotificationManager.h"
+#include "RawImportDialog.h"
 #include "SettingsDialog.h"
 #include "StatusPanels.h"
 #include "TestImages.h"
 #include "Theme.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "io/CtImageCodec.h"
 #include "processing/ImageFilterFramework.h"
 #include "processing/MetrologyFramework.h"
 
@@ -109,6 +112,9 @@ bool ImageModule::openFile(const QString &path) {
         report(shell_, QStringLiteral("图像文件不存在：%1").arg(path), true);
         return false;
     }
+    if (io::isRawBinaryPath(path)) {
+        return openRawFile(path);
+    }
     const auto id = nextId();
     const auto title = QFileInfo(path).completeBaseName();
     const QJsonObject source{{QStringLiteral("kind"), QStringLiteral("file")},
@@ -122,7 +128,36 @@ bool ImageModule::openFile(const QString &path) {
         return false;
     }
     AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
+    AppSettings::instance().save();
     report(shell_, QStringLiteral("已打开 %1").arg(title));
+    return true;
+}
+
+bool ImageModule::openRawFile(const QString &path) {
+    if (!QFileInfo::exists(path)) {
+        report(shell_, QStringLiteral("RAW 文件不存在：%1").arg(path), true);
+        return false;
+    }
+    RawImportDialog dlg(path, shell_.window());
+    if (dlg.exec() != QDialog::Accepted) return false;
+    const auto id = nextId();
+    const auto title = QFileInfo(path).completeBaseName();
+    if (!shell_.openDocument(QStringLiteral("ct.image"), id, title,
+                             {{QStringLiteral("id"), id}})) {
+        report(shell_, QStringLiteral("无法创建图像窗口"), true);
+        return false;
+    }
+    auto *img = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
+    if (!img) return false;
+    QString err;
+    if (!img->openRawFile(path, dlg.options(), title, &err)) {
+        shell_.closeDocument(id);
+        report(shell_, QStringLiteral("导入 RAW 失败：%1").arg(err), true);
+        return false;
+    }
+    AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
+    AppSettings::instance().save();
+    report(shell_, QStringLiteral("已导入 RAW 图像 %1").arg(title));
     return true;
 }
 
@@ -178,6 +213,7 @@ QAction *ImageModule::registerAction(workbench::WorkbenchContext &context,
 FilterParameterDialog *ImageModule::filterDialog() const { return filterDialog_; }
 MetrologySettingsDialog *ImageModule::metrologyDialog() const { return metrologyDialog_; }
 MeasurementListDialog *ImageModule::measureListDialog() const { return measureListDialog_; }
+FileExplorerPanel *ImageModule::fileExplorer() const { return fileExplorer_; }
 
 void ImageModule::openFilterDialog(const QString &algorithmId) {
     if (!filterDialog_) {
@@ -220,6 +256,7 @@ void ImageModule::openMeasurementListDialog() {
 }
 
 void ImageModule::setActiveToolMode(ImageCanvas::ToolMode mode) {
+    activeToolMode_ = mode;
     auto *img = activeImage();
     if (!img || !img->canvas()) {
         report(shell_, QStringLiteral("请先打开或选中一个图像窗口"), true);
@@ -232,6 +269,9 @@ void ImageModule::setActiveToolMode(ImageCanvas::ToolMode mode) {
 
 void ImageModule::syncActiveImageUi() {
     auto *img = activeImage();
+    if (img && img->canvas() && img->canvas()->toolMode() != activeToolMode_) {
+        img->canvas()->setToolMode(activeToolMode_);
+    }
     const bool canUndo = img && img->canUndo();
     const bool canRedo = img && img->canRedo();
     const QString undoTip = canUndo
@@ -257,8 +297,7 @@ void ImageModule::syncActiveImageUi() {
         compareRawAction_->setChecked(img && img->isComparingRaw());
         compareRawAction_->blockSignals(blocked);
     }
-    const ImageCanvas::ToolMode activeMode =
-        (img && img->canvas()) ? img->canvas()->toolMode() : ImageCanvas::ToolMode::Pan;
+    const ImageCanvas::ToolMode activeMode = activeToolMode_;
     for (auto it = toolActions_.cbegin(); it != toolActions_.cend(); ++it) {
         if (QAction *a = it.value()) {
             const bool blocked = a->blockSignals(true);
@@ -287,18 +326,20 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     NotificationManager::instance().bind(shell_.notifications());
     context.setStatusField(QStringLiteral("active"), QStringLiteral("活动图像：无"));
     context.setStatusField(QStringLiteral("count"), QStringLiteral("窗口：0"));
-    context.observeDocuments(shell_.window(), [this, &context](
+    const auto refreshDocumentStatus = [this, &context]() {
+        const auto id = shell_.activeDocumentId();
+        auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
+        context.setStatusField(QStringLiteral("active"), image
+            ? QStringLiteral("活动图像：") + image->displayTitle()
+            : QStringLiteral("活动图像：无"));
+        context.setStatusField(QStringLiteral("count"),
+            QStringLiteral("窗口：%1").arg(shell_.documentIds().size()));
+        syncActiveImageUi();
+    };
+    context.observeDocuments(shell_.window(), [this, refreshDocumentStatus](
             workbench::DocumentEvent, const QString &) {
-        QTimer::singleShot(0, shell_.window(), [this, &context]() {
-            const auto id = shell_.activeDocumentId();
-            auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
-            context.setStatusField(QStringLiteral("active"), image
-                ? QStringLiteral("活动图像：") + image->displayTitle()
-                : QStringLiteral("活动图像：无"));
-            context.setStatusField(QStringLiteral("count"),
-                QStringLiteral("窗口：%1").arg(shell_.documentIds().size()));
-            syncActiveImageUi();
-        });
+        refreshDocumentStatus();
+        QTimer::singleShot(0, shell_.window(), refreshDocumentStatus);
     });
     registered_ &= context.addDocumentType({
         QStringLiteral("ct.image"),
@@ -332,12 +373,18 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
                     syncActiveImageUi();
                 }
             };
+            image->onOpenAdditionalFiles = [this](const QStringList &paths) {
+                for (const auto &p : paths) openFile(p);
+            };
             if (auto *cv = image->canvas()) {
                 auto prevToolCb = cv->onToolModeChanged;
                 cv->onToolModeChanged = [this, image = QPointer(image), prevToolCb](
                                             ImageCanvas::ToolMode mode) {
                     if (prevToolCb) prevToolCb(mode);
-                    if (image && image == activeImage()) syncActiveImageUi();
+                    if (image && image == activeImage()) {
+                        activeToolMode_ = mode;
+                        syncActiveImageUi();
+                    }
                 };
                 auto prevMeasCb = cv->onMeasurementsChanged;
                 cv->onMeasurementsChanged = [this, image = QPointer(image), prevMeasCb]() {
@@ -388,6 +435,12 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             });
         }});
 
+    fileExplorer_ = new FileExplorerPanel;
+    fileExplorer_->onOpenImageRequested = [this](const QString &path) { openFile(path); };
+    fileExplorer_->onOpenAsRawRequested = [this](const QString &path) { openRawFile(path); };
+    registered_ &= context.addPanel(QStringLiteral("panel.files"), QStringLiteral("文件浏览"),
+        fileExplorer_, {DockLocation::Left, QStringLiteral("explorer"), 248, 240});
+
     registerAction(context, QStringLiteral("ct.image.new"), QStringLiteral("新建"),
         QStringLiteral("add"), QKeySequence(QStringLiteral("Ctrl+N")),
         {QStringLiteral("文件"), QStringLiteral("图像窗口"), CommandSize::Large, {}},
@@ -396,12 +449,20 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         QStringLiteral("open"), QKeySequence(QStringLiteral("Ctrl+O")),
         {QStringLiteral("文件"), QStringLiteral("图像窗口"), CommandSize::Large, {}},
         [this]() {
+            // Native Windows multi-select file dialog supporting all CT & custom formats
             const auto paths = QFileDialog::getOpenFileNames(shell_.window(),
-                QStringLiteral("打开图像"), AppSettings::instance().lastImageDirectory(),
-                QStringLiteral("图像 (*.png *.bmp *.jpg *.jpeg *.tif *.tiff);;所有文件 (*.*)"),
-                nullptr, QFileDialog::DontUseNativeDialog);
+                QStringLiteral("打开 CT / 图像（支持多选）"),
+                AppSettings::instance().lastImageDirectory(),
+                io::openImageDialogFilter());
             for (const auto &path : paths) openFile(path);
         }, true);
+    registerAction(context, QStringLiteral("ct.image.files"), QStringLiteral("文件浏览"),
+        QStringLiteral("folder_open"), {},
+        {QStringLiteral("文件"), QStringLiteral("图像窗口"), CommandSize::Large, {}},
+        [this]() {
+            shell_.setPanelVisible(QStringLiteral("panel.files"),
+                                   !shell_.isPanelVisible(QStringLiteral("panel.files")));
+        });
     registerAction(context, QStringLiteral("ct.image.demo"), QStringLiteral("全部示例"),
         QStringLiteral("image"), {},
         {QStringLiteral("文件"), QStringLiteral("示例图像"), CommandSize::MenuOnly,

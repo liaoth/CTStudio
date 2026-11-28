@@ -57,6 +57,7 @@ public:
     void setFrameworkSettingsCommandVisible(bool visible);
     void setHostManagesAppTheme(bool managed);
     void setDockStyleSheet(const QString &styleSheet);
+    void setRibbonStyleSheet(const QString &styleSheet);
     void setInterfaceScale(int percent);
     void setChromeIcons(const ChromeIcons &icons);
     void showStatusMessage(const QString &message, bool error = false,
@@ -98,6 +99,7 @@ private:
     void attachDocument(const QString &typeId, const QString &instanceId,
                         const QString &title, QWidget *content);
     void decorateDocumentTab(ads::CDockWidget *dock);
+    void setActiveDocumentDock(ads::CDockWidget *dock);
     void syncPinnedOrderFromTabs(ads::CDockAreaWidget *area);
     void reorderPinnedTabs(ads::CDockAreaWidget *area);
     void schedulePinnedReorder();

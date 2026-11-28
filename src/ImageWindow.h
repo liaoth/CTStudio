@@ -40,6 +40,8 @@ public:
 
     bool openFile(const QString &path, const QString &title = QString(),
                   QString *error = nullptr);
+    bool openRawFile(const QString &path, const io::RawImportOptions &opts,
+                     const QString &title = QString(), QString *error = nullptr);
     bool openSample(int index, QString *error = nullptr);
     void updateLiveStreamFrame(int width, int height,
                                const std::uint16_t *pixels,
@@ -117,6 +119,7 @@ public:
     std::function<void()> onCloseRequested;
     std::function<void()> onFocusRequested;
     std::function<void()> onHistoryChanged;
+    std::function<void(const QStringList &)> onOpenAdditionalFiles;
 
 protected:
     void resizeEvent(QResizeEvent *event) override;

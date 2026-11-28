@@ -19,22 +19,22 @@ struct Tokens {
     QColor secondaryText;
     QColor accent;
     QColor disabledText;
-    int bodyPoint = 11;
-    int secondaryPoint = 10;
-    int titlePoint = 12;
+    int bodyPoint = 9;
+    int secondaryPoint = 8;
+    int titlePoint = 10;
 };
 
 struct Metrics {
-    int titleBarHeight = 36;
-    int ribbonTabHeight = 27;
-    int titleButtonWidth = 35;
-    int titleControlHeight = 28;
-    int imageToolbarHeight = 35;
-    int imageButtonSize = 28;
-    int imageStatusHeight = 26;
-    int controlRadius = 6;
-    int panelRadius = 8;
-    int tabRadius = 6;
+    int titleBarHeight = 34;
+    int ribbonTabHeight = 26;
+    int titleButtonWidth = 36;
+    int titleControlHeight = 26;
+    int imageToolbarHeight = 32;
+    int imageButtonSize = 26;
+    int imageStatusHeight = 24;
+    int controlRadius = 4;
+    int panelRadius = 0;
+    int tabRadius = 4;
 };
 
 struct VisualPalette {
@@ -74,7 +74,7 @@ QString ribbonStyleSheet();
 QByteArray ribbonPaletteJson();
 void apply(QApplication &application);
 
-// Native title bar and border matching the current theme.
+// Native Windows 11 DWM title bar, border, and corner styling matching VS 2026.
 void applyNativeDarkFrame(QWidget *window);
 
 } // namespace ct::theme

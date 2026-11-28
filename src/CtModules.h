@@ -22,6 +22,7 @@ class AcquisitionRuntime;
 }
 
 class ImageWindow;
+class FileExplorerPanel;
 class FilterParameterDialog;
 class MetrologySettingsDialog;
 class MeasurementListDialog;
@@ -42,17 +43,19 @@ public:
     bool registered() const { return registered_; }
     QString newImage();
     bool openFile(const QString &path);
+    bool openRawFile(const QString &path);
     bool openSample(int index, QString *createdId = nullptr);
     ImageWindow *activeImage() const;
     void openDemoImages();
 
-    // On-demand floating tool windows (no left dock panel!)
+    // On-demand floating tool windows & dockable system File Explorer
     void openFilterDialog(const QString &algorithmId);
     void openMetrologySettingsDialog();
     void openMeasurementListDialog();
     FilterParameterDialog *filterDialog() const;
     MetrologySettingsDialog *metrologyDialog() const;
     MeasurementListDialog *measureListDialog() const;
+    FileExplorerPanel *fileExplorer() const;
     void syncActiveImageUi();
 
 private:
@@ -69,9 +72,11 @@ private:
     int nextSequence_ = 0;
     bool registered_ = true;
 
+    QPointer<FileExplorerPanel> fileExplorer_;
     QPointer<FilterParameterDialog> filterDialog_;
     QPointer<MetrologySettingsDialog> metrologyDialog_;
     QPointer<MeasurementListDialog> measureListDialog_;
+    ImageCanvas::ToolMode activeToolMode_ = ImageCanvas::ToolMode::Pan;
 
     QPointer<QAction> undoAction_;
     QPointer<QAction> redoAction_;

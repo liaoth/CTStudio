@@ -4,6 +4,8 @@
 #include <QObject>
 #include <QPointer>
 
+#include <functional>
+
 class QWidget;
 namespace ads { class CDockAreaWidget; class CDockManager; }
 
@@ -22,6 +24,8 @@ public:
     QColor accent() const { return accent_; }
     qreal panelRadius() const { return panelRadius_; }
     qreal tabRadius() const { return tabRadius_; }
+
+    std::function<void(ads::CDockAreaWidget *)> onAreaFocused;
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 private:

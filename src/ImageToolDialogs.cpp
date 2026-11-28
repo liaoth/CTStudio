@@ -2,6 +2,7 @@
 
 #include "AppSettings.h"
 #include "ImageWindow.h"
+#include "io/CtImageCodec.h"
 #include "processing/CvQtBridge.h"
 
 #include <QCheckBox>
@@ -383,8 +384,7 @@ void FilterParameterDialog::runOfflineMultiFrameFiles() {
     const QStringList paths = QFileDialog::getOpenFileNames(
         this, QStringLiteral("选择多帧图像序列（按顺序执行递归滤波）"),
         AppSettings::instance().lastImageDirectory(),
-        QStringLiteral("图像 (*.png *.tif *.tiff *.bmp *.jpg);;所有文件 (*.*)"),
-        nullptr, QFileDialog::DontUseNativeDialog);
+        io::openImageDialogFilter());
     if (paths.size() < 2) {
         resultLabel_->setText(QStringLiteral("请至少选择 2 张图像组成多帧序列"));
         return;
@@ -392,10 +392,9 @@ void FilterParameterDialog::runOfflineMultiFrameFiles() {
     std::vector<cv::Mat> frames;
     frames.reserve(static_cast<std::size_t>(paths.size()));
     for (const auto &p : paths) {
-        QImageReader reader(p);
-        const QImage img = reader.read();
-        if (img.isNull()) continue;
-        cv::Mat m = proc::qImageToCvMatCopy(img);
+        io::LoadedCtImage loaded;
+        if (!io::loadCtImageFile(p, &loaded) || loaded.image.isNull()) continue;
+        cv::Mat m = proc::qImageToCvMatCopy(loaded.image);
         if (!frames.empty() &&
             (m.size() != frames.front().size() || m.depth() != frames.front().depth())) {
             continue;
@@ -554,7 +553,6 @@ void MetrologySettingsDialog::syncFromActiveWindow() {
 
 void MetrologySettingsDialog::applyOptionsToActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
-    if (!win || !win->canvas()) return;
     proc::EdgeDetectOptions opts;
     opts.enabled = autoEdgeCheck_->isChecked();
     opts.mode = static_cast<proc::EdgeDetectorMode>(modeCombo_->currentData().toInt());
@@ -562,10 +560,27 @@ void MetrologySettingsDialog::applyOptionsToActiveWindow() {
     opts.smoothSigma = smoothSigmaSpin_->value();
     opts.polarity = static_cast<proc::EdgePolarity>(polarityCombo_->currentData().toInt());
     opts.gradientThresholdRatio = threshSpin_->value();
-    win->setEdgeDetectOptionsUndoable(opts);
-    win->setPixelSpacingUndoable(pixelSpacingSpin_->value());
+    const double spacing = pixelSpacingSpin_->value();
+
+    // Persist calibrated physical pixel spacing & edge options globally
+    auto &s = AppSettings::instance();
+    s.setDefaultPixelSpacingMm(spacing);
+    s.setEdgeDetectEnabled(opts.enabled);
+    s.setEdgeDetectMode(static_cast<int>(opts.mode));
+    s.setEdgeDetectBandWidth(opts.bandWidthPx);
+    s.setEdgeDetectSmoothSigma(opts.smoothSigma);
+    s.setEdgeDetectPolarity(static_cast<int>(opts.polarity));
+    s.setEdgeDetectThresholdRatio(opts.gradientThresholdRatio);
+    s.save();
+
+    if (win && win->canvas()) {
+        win->setEdgeDetectOptionsUndoable(opts);
+        win->setPixelSpacingUndoable(spacing);
+    }
     if (onStatusFeedback) {
-        onStatusFeedback(QStringLiteral("已更新当前窗口寻边与物理标定设置"), false);
+        onStatusFeedback(QStringLiteral("已应用并持久化寻边与物理尺寸设置 (%1 mm/px)")
+                             .arg(spacing, 0, 'f', 5),
+                         false);
     }
 }
 
@@ -581,8 +596,10 @@ void MetrologySettingsDialog::calibrateFromSelectedLine() {
                 const double spacing = knownLengthMmSpin_->value() / px;
                 pixelSpacingSpin_->setValue(spacing);
                 win->setPixelSpacingUndoable(spacing);
+                AppSettings::instance().setDefaultPixelSpacingMm(spacing);
+                AppSettings::instance().save();
                 if (onStatusFeedback) {
-                    onStatusFeedback(QStringLiteral("已按直线 #%1 标定：%2 mm/px")
+                    onStatusFeedback(QStringLiteral("已按直线 #%1 标定并持久化：%2 mm/px")
                                          .arg(m.id)
                                          .arg(spacing, 0, 'f', 5),
                                      false);
@@ -672,8 +689,7 @@ MeasurementListDialog::MeasurementListDialog(
         const QString path = QFileDialog::getSaveFileName(
             this, QStringLiteral("导出测量结果 CSV"),
             QStringLiteral("measurements.csv"),
-            QStringLiteral("CSV (*.csv)"),
-            nullptr, QFileDialog::DontUseNativeDialog);
+            QStringLiteral("CSV (*.csv)"));
         if (path.isEmpty()) return;
         QFile f(path);
         if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {

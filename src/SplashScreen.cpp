@@ -1,40 +1,69 @@
 #include "SplashScreen.h"
 
+#include "Theme.h"
+
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QFont>
+#include <QFontMetrics>
 #include <QGuiApplication>
-#include <QLinearGradient>
 #include <QPainter>
-#include <QPainterPath>
-#include <QPropertyAnimation>
-#include <QRadialGradient>
 #include <QScreen>
 
 #include <algorithm>
-#include <cmath>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <dwmapi.h>
+#endif
 
 namespace ct {
 namespace {
-constexpr int kCardWidth = 560;
-constexpr int kCardHeight = 320;
-constexpr int kShadowMargin = 16;
+constexpr int kSplashWidth = 520;
+constexpr int kSplashHeight = 304;
+
+void applyNativeSplashFrame(QWidget *w, bool dark, const QColor &borderColor) {
+#ifdef _WIN32
+    if (!w) return;
+    HWND hwnd = reinterpret_cast<HWND>(w->winId());
+    if (!hwnd) return;
+    const BOOL isDark = dark ? TRUE : FALSE;
+    if (FAILED(::DwmSetWindowAttribute(hwnd, 20, &isDark, sizeof(isDark)))) {
+        ::DwmSetWindowAttribute(hwnd, 19, &isDark, sizeof(isDark));
+    }
+    const DWORD corner = 2; // DWMWCP_ROUND (clean single native Windows 11 corner)
+    ::DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+    const COLORREF border = RGB(borderColor.red(), borderColor.green(), borderColor.blue());
+    ::DwmSetWindowAttribute(hwnd, 34, &border, sizeof(border));
+#else
+    Q_UNUSED(w);
+    Q_UNUSED(dark);
+    Q_UNUSED(borderColor);
+#endif
+}
 } // namespace
 
 SplashScreen::SplashScreen(const QString &versionText, QWidget *parent)
-    : QWidget(parent, Qt::SplashScreen | Qt::FramelessWindowHint |
-                          Qt::WindowStaysOnTopHint),
+    : QWidget(parent, Qt::SplashScreen | Qt::FramelessWindowHint),
       versionText_(versionText),
-      stageText_(QStringLiteral("正在启动工作站…")) {
+      stageText_(QStringLiteral("正在初始化工作站…")) {
     setObjectName(QStringLiteral("CTStudioSplashScreen"));
-    setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_ShowWithoutActivating);
-    setFixedSize(kCardWidth + kShadowMargin * 2,
-                 kCardHeight + kShadowMargin * 2);
+    setAttribute(Qt::WA_OpaquePaintEvent);
+    setFixedSize(kSplashWidth, kSplashHeight);
 
     if (const QScreen *screen = QGuiApplication::primaryScreen()) {
         const QRect avail = screen->availableGeometry();
         move(avail.center() - QPoint(width() / 2, height() / 2));
     }
+    const auto &tok = theme::tokens();
+    applyNativeSplashFrame(this, theme::isDark(), tok.border);
 }
 
 void SplashScreen::setProgress(int percent, const QString &stageText) {
@@ -46,23 +75,15 @@ void SplashScreen::setProgress(int percent, const QString &stageText) {
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 }
 
-void SplashScreen::finish(QWidget *mainWindow, bool animate) {
-    setProgress(100, QStringLiteral("工作区就绪"));
+void SplashScreen::finish(QWidget *mainWindow, bool /*animate*/) {
+    // Always close synchronously without mutating window flags or starting
+    // delayed fade animations over the already-visible main window.
+    progress_ = 100;
+    hide();
+    close();
     if (mainWindow) {
         mainWindow->raise();
     }
-    if (!animate) {
-        close();
-        return;
-    }
-    setWindowFlag(Qt::WindowStaysOnTopHint, true);
-    auto *fade = new QPropertyAnimation(this, "windowOpacity", this);
-    fade->setDuration(180);
-    fade->setStartValue(1.0);
-    fade->setEndValue(0.0);
-    fade->setEasingCurve(QEasingCurve::OutCubic);
-    connect(fade, &QPropertyAnimation::finished, this, &QWidget::close);
-    fade->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
 void SplashScreen::paintEvent(QPaintEvent *) {
@@ -70,213 +91,107 @@ void SplashScreen::paintEvent(QPaintEvent *) {
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
 
-    const QRectF card(kShadowMargin, kShadowMargin, kCardWidth, kCardHeight);
-    const qreal radius = 12.0;
+    const bool dark = theme::isDark();
+    const auto &tok = theme::tokens();
+    const QColor surface = dark ? QColor(QStringLiteral("#1F1F1F"))
+                                : QColor(QStringLiteral("#FFFFFF"));
+    const QColor footerBg = dark ? QColor(QStringLiteral("#181818"))
+                                 : QColor(QStringLiteral("#F3F3F3"));
+    const QColor border = tok.border;
+    const QColor textPrimary = tok.text;
+    const QColor textMuted = tok.secondaryText;
+    const QColor accent = tok.accent;
 
-    // Soft layered elevation shadow around the floating card.
-    for (int i = 0; i < 6; ++i) {
-        const qreal spread = 1.5 + i * 2.2;
-        const int alpha = std::max(4, 28 - i * 4);
-        QPainterPath shadowPath;
-        shadowPath.addRoundedRect(card.adjusted(-spread, -spread + 2.0, spread,
-                                                spread + 4.0),
-                                  radius + spread * 0.5, radius + spread * 0.5);
-        p.fillPath(shadowPath, QColor(0, 0, 0, alpha));
-    }
+    const QRectF bounds(0, 0, width(), height());
+    p.fillRect(bounds, surface);
 
-    // Clip card body.
-    QPainterPath cardPath;
-    cardPath.addRoundedRect(card, radius, radius);
-    p.save();
-    p.setClipPath(cardPath);
+    // Subtle footer band (VS 2026 clean structural split)
+    const qreal footerH = 52.0;
+    const QRectF footerRect(0, height() - footerH, width(), footerH);
+    p.fillRect(footerRect, footerBg);
+    p.setPen(QPen(border, 1.0));
+    p.drawLine(QPointF(0, footerRect.top() + 0.5),
+               QPointF(width(), footerRect.top() + 0.5));
 
-    // Base Precision Industrial Graphite surface gradient.
-    QLinearGradient bg(card.topLeft(), card.bottomRight());
-    bg.setColorAt(0.0, QColor(QStringLiteral("#141A26")));
-    bg.setColorAt(0.55, QColor(QStringLiteral("#0F141E")));
-    bg.setColorAt(1.0, QColor(QStringLiteral("#0B0F17")));
-    p.fillRect(card, bg);
+    // Left vertical brand accent stripe (4px crisp, flat, zero glow)
+    p.fillRect(QRectF(0, 0, 4.0, height()), accent);
 
-    // Subtle electric-blue atmospheric radial glow near the CT emblem.
-    const QPointF emblemCenter(card.right() - 108.0, card.top() + 132.0);
-    QRadialGradient glow(emblemCenter, 175.0);
-    glow.setColorAt(0.0, QColor(79, 148, 255, 42));
-    glow.setColorAt(0.5, QColor(56, 189, 248, 14));
-    glow.setColorAt(1.0, QColor(15, 20, 30, 0));
-    p.fillRect(card, glow);
-
-    // Subtle technical grid pattern on the right half.
-    p.setPen(QPen(QColor(148, 163, 184, 14), 1.0));
-    for (qreal gx = card.left() + 28.0; gx < card.right(); gx += 28.0) {
-        p.drawLine(QPointF(gx, card.top()), QPointF(gx, card.bottom()));
-    }
-    for (qreal gy = card.top() + 28.0; gy < card.bottom(); gy += 28.0) {
-        p.drawLine(QPointF(card.left(), gy), QPointF(card.right(), gy));
-    }
-
-    // Top electric-blue precision accent hairline.
-    QLinearGradient topBar(card.topLeft(), card.topRight());
-    topBar.setColorAt(0.0, QColor(79, 148, 255, 220));
-    topBar.setColorAt(0.45, QColor(56, 189, 248, 150));
-    topBar.setColorAt(1.0, QColor(79, 148, 255, 20));
-    p.fillRect(QRectF(card.left(), card.top(), card.width(), 2.0), topBar);
-
-    // Vector CT Gantry / Calibration Ring Emblem on the right.
-    p.save();
-    p.translate(emblemCenter);
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QColor(79, 148, 255, 38), 1.2));
-    p.drawEllipse(QPointF(0, 0), 92.0, 92.0);
-    p.setPen(QPen(QColor(148, 163, 184, 34), 1.0, Qt::DashLine));
-    p.drawEllipse(QPointF(0, 0), 72.0, 72.0);
-    p.setPen(QPen(QColor(79, 148, 255, 85), 1.5));
-    p.drawEllipse(QPointF(0, 0), 50.0, 50.0);
-    p.setPen(QPen(QColor(56, 189, 248, 120), 1.2));
-    p.drawEllipse(QPointF(0, 0), 22.0, 22.0);
-
-    // Calibration degree ticks on outer ring.
-    for (int deg = 0; deg < 360; deg += 15) {
-        const qreal rad = deg * 3.14159265358979323846 / 180.0;
-        const bool major = (deg % 45 == 0);
-        const qreal r0 = major ? 83.0 : 87.5;
-        const qreal r1 = 92.0;
-        p.setPen(QPen(major ? QColor(147, 197, 253, 120)
-                            : QColor(148, 163, 184, 48),
-                      major ? 1.4 : 1.0));
-        p.drawLine(QPointF(std::cos(rad) * r0, std::sin(rad) * r0),
-                   QPointF(std::cos(rad) * r1, std::sin(rad) * r1));
-    }
-
-    // Active illuminated CT scan arc synced with loading progress.
-    QPen arcPen(QColor(79, 148, 255, 220), 3.0, Qt::SolidLine, Qt::RoundCap);
-    p.setPen(arcPen);
-    const int spanAngle = -static_cast<int>(std::max(18, progress_ * 360 / 100) * 16);
-    p.drawArc(QRectF(-50.0, -50.0, 100.0, 100.0), 90 * 16, spanAngle);
-
-    // Precision crosshair & focal point.
-    p.setPen(QPen(QColor(148, 163, 184, 65), 1.0));
-    p.drawLine(QPointF(-34, 0), QPointF(-8, 0));
-    p.drawLine(QPointF(8, 0), QPointF(34, 0));
-    p.drawLine(QPointF(0, -34), QPointF(0, -8));
-    p.drawLine(QPointF(0, 8), QPointF(0, 34));
-    p.setBrush(QColor(QStringLiteral("#38BDF8")));
+    // Minimal geometric CT mark (flat precision squares + ring)
+    const qreal leftX = 36.0;
+    const QRectF markBox(leftX, 38.0, 32.0, 32.0);
     p.setPen(Qt::NoPen);
-    p.drawEllipse(QPointF(0, 0), 3.2, 3.2);
-    p.restore();
+    p.setBrush(accent);
+    p.drawRoundedRect(markBox, 4.0, 4.0);
+    p.setPen(QPen(Qt::white, 1.8));
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(markBox.center(), 9.0, 9.0);
+    p.drawLine(QPointF(markBox.center().x() - 12.0, markBox.center().y()),
+               QPointF(markBox.center().x() - 4.0, markBox.center().y()));
+    p.drawLine(QPointF(markBox.center().x() + 4.0, markBox.center().y()),
+               QPointF(markBox.center().x() + 12.0, markBox.center().y()));
 
-    // Left typography block.
-    const qreal leftX = card.left() + 36.0;
-
-    // Top badge pill.
-    const QRectF pillRect(leftX, card.top() + 34.0, 196.0, 22.0);
-    p.setBrush(QColor(79, 148, 255, 28));
-    p.setPen(QPen(QColor(79, 148, 255, 88), 1.0));
-    p.drawRoundedRect(pillRect, 11.0, 11.0);
-    QFont badgeFont(QStringLiteral("Cascadia Mono"));
-    badgeFont.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas")});
-    badgeFont.setPointSizeF(8.0);
-    badgeFont.setWeight(QFont::DemiBold);
-    badgeFont.setLetterSpacing(QFont::PercentageSpacing, 108.0);
-    p.setFont(badgeFont);
-    p.setPen(QColor(QStringLiteral("#93C5FD")));
-    p.drawText(pillRect, Qt::AlignCenter, QStringLiteral("INDUSTRIAL CT WORKSTATION"));
-
-    // Main brand title.
-    QFont titleFont;
-    titleFont.setFamilies({QStringLiteral("Segoe UI Variable Display"),
-                           QStringLiteral("Segoe UI"),
-                           QStringLiteral("Microsoft YaHei UI")});
-    titleFont.setPointSizeF(28.0);
+    // Product title
+    QFont titleFont(QStringLiteral("Segoe UI"));
+    titleFont.setFamilies({QStringLiteral("Segoe UI"), QStringLiteral("Microsoft YaHei UI")});
+    titleFont.setPointSizeF(22.0);
     titleFont.setWeight(QFont::DemiBold);
     p.setFont(titleFont);
-    p.setPen(QColor(QStringLiteral("#F8FAFC")));
-    const QRectF titleRect(leftX, card.top() + 72.0, 280.0, 44.0);
-    p.drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("CTStudio"));
+    p.setPen(textPrimary);
+    const QRectF titleRect(leftX, 86.0, width() - 72.0, 38.0);
+    p.drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("CTStudio"));
 
-    // Version tag aligned next to brand title.
-    QFont verFont;
+    // Version readout aligned inline
+    const int titleW = QFontMetrics(titleFont).horizontalAdvance(QStringLiteral("CTStudio"));
+    QFont verFont(QStringLiteral("Cascadia Mono"));
     verFont.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas")});
-    verFont.setPointSizeF(9.5);
-    verFont.setWeight(QFont::Medium);
+    verFont.setPointSizeF(9.0);
     p.setFont(verFont);
-    p.setPen(QColor(QStringLiteral("#60A5FA")));
-    const int titleWidth = QFontMetrics(titleFont).horizontalAdvance(QStringLiteral("CTStudio"));
-    p.drawText(QRectF(leftX + titleWidth + 10.0, card.top() + 86.0, 90.0, 24.0),
+    p.setPen(textMuted);
+    p.drawText(QRectF(leftX + titleW + 10.0, 96.0, 120.0, 24.0),
                Qt::AlignLeft | Qt::AlignVCenter,
                QStringLiteral("v%1").arg(versionText_));
 
-    // Subtitle.
-    QFont subFont;
-    subFont.setFamilies({QStringLiteral("Segoe UI Variable Text"),
-                         QStringLiteral("Microsoft YaHei UI"),
-                         QStringLiteral("Segoe UI")});
-    subFont.setPointSizeF(10.5);
+    // Clean subtitle
+    QFont subFont(QStringLiteral("Segoe UI"));
+    subFont.setFamilies({QStringLiteral("Segoe UI"), QStringLiteral("Microsoft YaHei UI")});
+    subFont.setPointSizeF(9.5);
     p.setFont(subFont);
-    p.setPen(QColor(QStringLiteral("#94A3B8")));
-    p.drawText(QRectF(leftX, card.top() + 124.0, 320.0, 26.0),
+    p.setPen(textMuted);
+    p.drawText(QRectF(leftX, 130.0, width() - 72.0, 24.0),
                Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("精密工业 CT 影像分析与多视图停靠工作站"));
+               QStringLiteral("工业射线与 CT 影像采集分析工作站"));
 
-    // Technical specification tags.
-    QFont specFont;
-    specFont.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas")});
-    specFont.setPointSizeF(8.5);
-    p.setFont(specFont);
-    p.setPen(QColor(QStringLiteral("#64748B")));
-    p.drawText(QRectF(leftX, card.top() + 156.0, 330.0, 22.0),
-               Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("16-bit Grayscale · Multi-Pane ADS · Precision UI"));
-
-    // Footer divider line above progress zone.
-    const qreal footerY = card.bottom() - 78.0;
-    p.setPen(QPen(QColor(38, 46, 62, 180), 1.0));
-    p.drawLine(QPointF(leftX, footerY), QPointF(card.right() - 36.0, footerY));
-
-    // Stage label & percentage readout.
-    QFont stageFont;
-    stageFont.setFamilies({QStringLiteral("Segoe UI Variable Text"),
-                           QStringLiteral("Microsoft YaHei UI"),
-                           QStringLiteral("Segoe UI")});
-    stageFont.setPointSizeF(9.5);
+    // Footer status text & percentage
+    QFont stageFont(QStringLiteral("Segoe UI"));
+    stageFont.setFamilies({QStringLiteral("Segoe UI"), QStringLiteral("Microsoft YaHei UI")});
+    stageFont.setPointSizeF(8.5);
     p.setFont(stageFont);
-    p.setPen(QColor(QStringLiteral("#CBD5E1")));
-    p.drawText(QRectF(leftX, footerY + 14.0, card.width() - 130.0, 22.0),
+    p.setPen(textMuted);
+    p.drawText(QRectF(leftX, footerRect.top() + 10.0, width() - 120.0, 22.0),
                Qt::AlignLeft | Qt::AlignVCenter, stageText_);
 
-    QFont pctFont;
-    pctFont.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas")});
-    pctFont.setPointSizeF(9.5);
-    pctFont.setWeight(QFont::DemiBold);
-    p.setFont(pctFont);
-    p.setPen(QColor(QStringLiteral("#93C5FD")));
-    p.drawText(QRectF(card.right() - 92.0, footerY + 14.0, 56.0, 22.0),
+    p.setFont(verFont);
+    p.setPen(textMuted);
+    p.drawText(QRectF(width() - 96.0, footerRect.top() + 10.0, 64.0, 22.0),
                Qt::AlignRight | Qt::AlignVCenter,
                QStringLiteral("%1%").arg(progress_));
 
-    // Sleek 4px progress bar track + electric-blue gradient fill.
-    const QRectF track(leftX, footerY + 44.0, card.width() - 72.0, 4.0);
+    // Flat 2px bottom progress track & fill
+    const QRectF track(4.0, height() - 3.0, width() - 4.0, 3.0);
     p.setPen(Qt::NoPen);
-    p.setBrush(QColor(QStringLiteral("#1E2738")));
-    p.drawRoundedRect(track, 2.0, 2.0);
-
+    p.setBrush(dark ? QColor(QStringLiteral("#2D2D2D"))
+                    : QColor(QStringLiteral("#E1DFDD")));
+    p.drawRect(track);
     if (progress_ > 0) {
-        const qreal fillW = std::max(8.0, track.width() * progress_ / 100.0);
-        const QRectF fillRect(track.left(), track.top(), fillW, track.height());
-        QLinearGradient barGrad(fillRect.topLeft(), fillRect.topRight());
-        barGrad.setColorAt(0.0, QColor(QStringLiteral("#2563EB")));
-        barGrad.setColorAt(0.7, QColor(QStringLiteral("#4F94FF")));
-        barGrad.setColorAt(1.0, QColor(QStringLiteral("#38BDF8")));
-        p.setBrush(barGrad);
-        p.drawRoundedRect(fillRect, 2.0, 2.0);
+        const qreal fillW = std::max(6.0, track.width() * progress_ / 100.0);
+        p.setBrush(accent);
+        p.drawRect(QRectF(track.left(), track.top(), fillW, track.height()));
     }
 
-    p.restore();
-
-    // Crisp 1px card border.
-    p.setPen(QPen(QColor(QStringLiteral("#2A3548")), 1.0));
+    // Crisp single 1px outer border (for offscreen grab / non-DWM fallback)
+    p.setPen(QPen(border, 1.0));
     p.setBrush(Qt::NoBrush);
-    p.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+    p.drawRect(QRectF(0.5, 0.5, width() - 1.0, height() - 1.0));
 }
 
 } // namespace ct

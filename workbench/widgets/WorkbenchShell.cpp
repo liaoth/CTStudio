@@ -222,6 +222,8 @@ struct WorkbenchShell::Impl {
     QString outerDockBaseStyle;
     QString innerDockBaseStyle;
     QString dockOverlayStyle;
+    QString customRibbonStyle;
+    bool activatingDocument = false;
     QHash<QString, DocumentType> types;
     QHash<QString, OpenDocument> documents;
     quint64 nextGeneration = 0;
@@ -271,6 +273,33 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     const auto syncRibbonVisuals = [this]() {
         const bool dark = d_->appearance.isDark();
         const QColor accent = d_->appearance.accent();
+        if (!d_->customRibbonStyle.isEmpty()) {
+            d_->window->ribbonBar()->setStyleSheet(d_->customRibbonStyle);
+            if (auto *bar = d_->window->windowButtonBar()) {
+                const QString text = dark ? QStringLiteral("#F0F0F0")
+                                          : QStringLiteral("#1F1F1F");
+                const QString hover = dark ? QStringLiteral("#333333")
+                                           : QStringLiteral("#E5E5E5");
+                bar->setStyleSheet(QStringLiteral(R"QSS(
+SARibbonSystemToolButton {
+  color: %1; qproperty-glyphColor: %1; background: transparent;
+  border: none; border-radius: 4px;
+}
+SARibbonSystemToolButton:hover { background: %2; }
+SARibbonSystemToolButton#SACloseWindowButton:hover {
+  background: #C42B1C; color: #FFFFFF; qproperty-glyphColor: #FFFFFF;
+}
+)QSS").arg(text, hover));
+                for (auto *systemButton : bar->findChildren<SARibbonSystemToolButton *>()) {
+                    systemButton->setGlyphColor(QColor(text));
+                    systemButton->update();
+                }
+            }
+            d_->ribbonVisualsApplied = true;
+            d_->lastRibbonDark = dark;
+            d_->lastRibbonAccent = accent;
+            return;
+        }
         if (d_->ribbonVisualsApplied && d_->lastRibbonDark == dark &&
             d_->lastRibbonAccent == accent) {
             return;
@@ -350,6 +379,12 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     syncRibbonVisuals();
     ads::CDockManager::setConfigFlag(ads::CDockManager::EqualSplitOnInsertion, true);
     ads::CDockManager::setConfigFlag(ads::CDockManager::DisableTabTextEliding, true);
+    ads::CDockManager::setConfigFlag(ads::CDockManager::FocusHighlighting, true);
+    ads::CDockManager::setAutoHideConfigFlags(
+        ads::CDockManager::AutoHideFlags(ads::CDockManager::DefaultAutoHideConfig)
+        | ads::CDockManager::AutoHideButtonTogglesArea
+        | ads::CDockManager::AutoHideHasCloseButton
+        | ads::CDockManager::AutoHideOpenOnDragHover);
     d_->outer = new ads::CDockManager(d_->window);
     d_->window->setCentralWidget(d_->outer);
 
@@ -359,15 +394,18 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     installEvenSplitTracking(d_->inner, this);
     connect(d_->inner, &ads::CDockManager::focusedDockWidgetChanged, this,
             [this](ads::CDockWidget *, ads::CDockWidget *now) {
-        if (now && d_->documents.contains(now->objectName())) {
-            d_->activeDocument = now;
-            emit activeDocumentChanged(now->objectName());
-        }
+        setActiveDocumentDock(now);
     });
     connect(d_->inner, &ads::CDockManager::dockWidgetAdded, this,
             [this](ads::CDockWidget *) { schedulePinnedReorder(); });
     connect(d_->inner, &ads::CDockManager::dockAreaCreated, this,
             [this](ads::CDockAreaWidget *area) {
+        if (!area) return;
+        connect(area, &ads::CDockAreaWidget::currentChanged, this,
+                [this, area = QPointer(area)](int) {
+            if (!area || d_->inner->isRestoringState()) return;
+            setActiveDocumentDock(area->currentDockWidget());
+        });
         connect(area->titleBar()->tabBar(), &ads::CDockAreaTabBar::tabMoved,
                 this, [this, area = QPointer(area)](int, int) {
             if (!d_->reorderingPins && area) {
@@ -397,6 +435,11 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->focus = new DockFocusFrame(d_->outer, d_->inner, this);
     d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());
     d_->focus->setAccent(d_->appearance.accent());
+    d_->focus->setRadii(0, 4);
+    d_->focus->onAreaFocused = [this](ads::CDockAreaWidget *area) {
+        if (!area || area->dockManager() != d_->inner) return;
+        setActiveDocumentDock(area->currentDockWidget());
+    };
 
     d_->search = new CommandSearch(d_->window->ribbonBar());
     d_->search->setPlaceholderText(QStringLiteral("搜索命令（Ctrl+K）"));
@@ -665,6 +708,7 @@ bool WorkbenchShell::addPanel(const QString &id, const QString &title,
     }
     auto *dock = new ads::CDockWidget(title);
     dock->setObjectName(id);
+    dock->setFeatures(dock->features() | ads::CDockWidget::DockWidgetPinnable);
     if (placement.initialWidth > 0 || placement.initialHeight > 0)
         content->setMinimumSize(qMax(0, placement.initialWidth),
                                 qMax(0, placement.initialHeight));
@@ -790,6 +834,56 @@ void WorkbenchShell::setDockStyleSheet(const QString &styleSheet) {
     const QString innerSheet = d_->innerDockBaseStyle + styleSheet;
     if (d_->inner && d_->inner->styleSheet() != innerSheet)
         d_->inner->setStyleSheet(innerSheet);
+}
+
+void WorkbenchShell::setRibbonStyleSheet(const QString &styleSheet) {
+    d_->customRibbonStyle = styleSheet;
+    if (!d_->window || !d_->window->ribbonBar()) return;
+    if (styleSheet.isEmpty()) {
+        d_->ribbonVisualsApplied = false;
+        applyRibbonVisuals(d_->window, d_->appearance.isDark(),
+                           d_->appearance.accent());
+        return;
+    }
+    d_->window->ribbonBar()->setStyleSheet(styleSheet);
+    if (auto *bar = d_->window->windowButtonBar()) {
+        const bool dark = d_->appearance.isDark();
+        const QString text = dark ? QStringLiteral("#F0F0F0")
+                                  : QStringLiteral("#1F1F1F");
+        const QString hover = dark ? QStringLiteral("#333333")
+                                   : QStringLiteral("#E5E5E5");
+        bar->setStyleSheet(QStringLiteral(R"QSS(
+SARibbonSystemToolButton {
+  color: %1; qproperty-glyphColor: %1; background: transparent;
+  border: none; border-radius: 4px;
+}
+SARibbonSystemToolButton:hover { background: %2; }
+SARibbonSystemToolButton#SACloseWindowButton:hover {
+  background: #C42B1C; color: #FFFFFF; qproperty-glyphColor: #FFFFFF;
+}
+)QSS").arg(text, hover));
+        for (auto *systemButton : bar->findChildren<SARibbonSystemToolButton *>()) {
+            systemButton->setGlyphColor(QColor(text));
+            systemButton->update();
+        }
+    }
+}
+
+void WorkbenchShell::setActiveDocumentDock(ads::CDockWidget *dock) {
+    if (d_->activatingDocument || !dock || dock->isClosed()) return;
+    const QString id = dock->objectName();
+    if (!d_->documents.contains(id)) return;
+    if (d_->activeDocument == dock) return;
+    d_->activatingDocument = true;
+    d_->activeDocument = dock;
+    if (d_->inner && d_->inner->focusedDockWidget() != dock) {
+        d_->inner->setDockWidgetFocused(dock);
+    }
+    if (d_->focus && dock->dockAreaWidget()) {
+        d_->focus->focusArea(dock->dockAreaWidget());
+    }
+    d_->activatingDocument = false;
+    emit activeDocumentChanged(id);
 }
 
 void WorkbenchShell::setChromeIcons(const ChromeIcons &icons) {
@@ -1141,7 +1235,9 @@ void WorkbenchShell::attachDocument(const QString &typeId, const QString &instan
                                     const QString &title, QWidget *content) {
     auto *dock = new ads::CDockWidget(title);
     dock->setObjectName(instanceId);
-    dock->setFeatures(dock->features() | ads::CDockWidget::DockWidgetDeleteOnClose);
+    dock->setFeatures(dock->features()
+                      | ads::CDockWidget::DockWidgetDeleteOnClose
+                      | ads::CDockWidget::DockWidgetPinnable);
     dock->setWidget(content, ads::CDockWidget::ForceNoScrollArea);
     if (auto *target = centralDocumentArea(d_->inner))
         d_->inner->addDockWidget(ads::CenterDockWidgetArea, dock, target);

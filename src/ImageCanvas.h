@@ -6,6 +6,7 @@
 // one display state (zoom, pan, window/level, invert), plus non-destructive
 // raw/processed separation and interactive industrial metrology overlays.
 
+#include "io/CtImageCodec.h"
 #include "processing/MetrologyFramework.h"
 
 #include <QImage>
@@ -54,6 +55,9 @@ public:
     explicit ImageCanvas(QWidget *parent = nullptr);
 
     bool loadImage(const QString &path, QString *error = nullptr);
+    bool loadRawImage(const QString &path, const io::RawImportOptions &opts,
+                      QString *error = nullptr);
+    void applyLoadedCtImage(const io::LoadedCtImage &loaded, const QString &sourcePath);
     void setImage(const QImage &image);
     // Zero-reset live frame update: reuses pre-allocated 16-bit buffer and
     // preserves current zoom, pan, window/level, and invert (Section 11).

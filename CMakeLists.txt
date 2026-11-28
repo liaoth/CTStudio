@@ -10,9 +10,10 @@ set(QT_FIND_PRIVATE_MODULES ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg)
 qt_standard_project_setup()
 
-# OpenCV 4.12 (core, imgproc, photo, ximgproc, xphoto) & rafat/wavelib (BSD-3-Clause)
+# OpenCV 4.12 (core, imgproc, photo, ximgproc, xphoto), rafat/wavelib, and ZLIB (.nii.gz)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc photo ximgproc xphoto)
 find_package(wavelib CONFIG REQUIRED)
+find_package(ZLIB REQUIRED)
 
 include(FetchContent)
 include(CMakePackageConfigHelpers)
@@ -273,15 +274,32 @@ target_link_libraries(ct_image_processing
 ct_enable_utf8(ct_image_processing)
 set_target_properties(ct_image_processing PROPERTIES DEBUG_POSTFIX "")
 
-# Copy OpenCV runtime DLLs next to executables in the build tree once
-set(CT_OPENCV_DLL_STAMP "${CMAKE_BINARY_DIR}/opencv-dlls.stamp")
-add_custom_command(OUTPUT "${CT_OPENCV_DLL_STAMP}"
+# Copy OpenCV & ZLIB runtime DLLs next to executables in the build tree once
+set(CT_RUNTIME_DLL_STAMP "${CMAKE_BINARY_DIR}/runtime-dlls.stamp")
+get_filename_component(_ct_zlib_lib_dir "${ZLIB_LIBRARY_RELEASE}" DIRECTORY)
+if(NOT _ct_zlib_lib_dir)
+    get_filename_component(_ct_zlib_lib_dir "${ZLIB_LIBRARIES}" DIRECTORY)
+endif()
+get_filename_component(_ct_vcpkg_root "${_ct_zlib_lib_dir}" DIRECTORY)
+set(_ct_zlib_dll_rel "${_ct_vcpkg_root}/bin/z.dll")
+set(_ct_zlib_dll_dbg "${_ct_vcpkg_root}/debug/bin/zd.dll")
+set(_ct_zlib_copy_cmds "")
+if(EXISTS "${_ct_zlib_dll_rel}")
+    list(APPEND _ct_zlib_copy_cmds
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ct_zlib_dll_rel}" "${CMAKE_BINARY_DIR}")
+endif()
+if(EXISTS "${_ct_zlib_dll_dbg}")
+    list(APPEND _ct_zlib_copy_cmds
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ct_zlib_dll_dbg}" "${CMAKE_BINARY_DIR}")
+endif()
+add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
             "$<TARGET_FILE_DIR:opencv_core>"
             "${CMAKE_BINARY_DIR}"
-    COMMAND ${CMAKE_COMMAND} -E touch "${CT_OPENCV_DLL_STAMP}"
-    COMMENT "Copying OpenCV runtime DLLs to build directory")
-add_custom_target(ct_opencv_dlls DEPENDS "${CT_OPENCV_DLL_STAMP}")
+    ${_ct_zlib_copy_cmds}
+    COMMAND ${CMAKE_COMMAND} -E touch "${CT_RUNTIME_DLL_STAMP}"
+    COMMENT "Copying OpenCV and ZLIB runtime DLLs to build directory")
+add_custom_target(ct_opencv_dlls DEPENDS "${CT_RUNTIME_DLL_STAMP}")
 
 add_library(ct_image_core STATIC
     src/AppSettings.cpp
@@ -290,6 +308,10 @@ add_library(ct_image_core STATIC
     src/IconManager.h
     src/NotificationManager.cpp
     src/NotificationManager.h
+    src/io/CtImageCodec.cpp
+    src/io/CtImageCodec.h
+    src/RawImportDialog.cpp
+    src/RawImportDialog.h
     src/ImageHistoryStack.h
     src/ImageCanvas.cpp
     src/ImageCanvas.h
@@ -304,7 +326,7 @@ add_library(ct_image_core STATIC
 target_include_directories(ct_image_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_core
     PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets ct_image_processing
-    PRIVATE ct_logging Qt6::Gui Qt6::Svg)
+    PRIVATE ct_logging Qt6::Gui Qt6::Svg ZLIB::ZLIB)
 if(WIN32)
     target_link_libraries(ct_image_core PRIVATE dwmapi)
 endif()
@@ -313,6 +335,8 @@ ct_enable_utf8(ct_image_core)
 add_library(ct_application_modules STATIC
     src/CtModules.cpp
     src/CtModules.h
+    src/FileExplorerPanel.cpp
+    src/FileExplorerPanel.h
     src/ImageToolDialogs.cpp
     src/ImageToolDialogs.h
     src/SettingsDialog.cpp
@@ -463,6 +487,9 @@ install(TARGETS CTStudio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY "$<TARGET_FILE_DIR:opencv_core>/"
     DESTINATION ${CMAKE_INSTALL_BINDIR}
     FILES_MATCHING PATTERN "*.dll")
+if(EXISTS "${_ct_zlib_dll_rel}")
+    install(FILES "${_ct_zlib_dll_rel}" DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 install(DIRECTORY resources/icons/fluent/
     DESTINATION ${CMAKE_INSTALL_BINDIR}/resources/icons/fluent)
 install(FILES README.md DESTINATION .)

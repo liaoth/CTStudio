@@ -1,5 +1,7 @@
 #include "ImageCanvas.h"
+#include "AppSettings.h"
 #include "Theme.h"
+#include "io/CtImageCodec.h"
 #include "processing/CvQtBridge.h"
 
 #include <QImageReader>
@@ -48,13 +50,12 @@ void drawCalloutPill(QPainter &painter, const QPointF &anchor, const QString &te
     const QFontMetricsF fm(font);
     const QRectF textRect = fm.boundingRect(text);
     const QRectF box(anchor.x() + 8.0, anchor.y() - textRect.height() - 10.0,
-                     textRect.width() + 14.0, textRect.height() + 8.0);
-    painter.setBrush(QColor(15, 21, 32, 224));
-    painter.setPen(QPen(selected ? QColor(QStringLiteral("#F59E0B"))
-                                 : QColor(79, 148, 255, 190),
-                        1.0));
-    painter.drawRoundedRect(box, 4.0, 4.0);
-    painter.setPen(QColor(QStringLiteral("#F8FAFC")));
+                     textRect.width() + 12.0, textRect.height() + 6.0);
+    const auto &tok = theme::tokens();
+    painter.setBrush(QColor(24, 24, 24, 232));
+    painter.setPen(QPen(selected ? QColor(QStringLiteral("#CCA700")) : tok.accent, 1.0));
+    painter.drawRoundedRect(box, 3.0, 3.0);
+    painter.setPen(QColor(QStringLiteral("#F0F0F0")));
     painter.drawText(box, Qt::AlignCenter, text);
 }
 
@@ -68,19 +69,46 @@ ImageCanvas::ImageCanvas(QWidget *parent) : QWidget(parent) {
     setAutoFillBackground(false);
     state_.center = 32768.0;
     state_.width = 65536.0;
+
+    // Load persisted metrology defaults (mm/px & edge detector options)
+    const auto &s = AppSettings::instance();
+    pixelSpacingMm_ = s.defaultPixelSpacingMm();
+    edgeOptions_.enabled = s.edgeDetectEnabled();
+    edgeOptions_.mode = static_cast<proc::EdgeDetectorMode>(s.edgeDetectMode());
+    edgeOptions_.bandWidthPx = s.edgeDetectBandWidth();
+    edgeOptions_.smoothSigma = s.edgeDetectSmoothSigma();
+    edgeOptions_.gradientThresholdRatio = s.edgeDetectThresholdRatio();
+    edgeOptions_.polarity = static_cast<proc::EdgePolarity>(s.edgeDetectPolarity());
 }
 
 bool ImageCanvas::loadImage(const QString &path, QString *error) {
-    QImageReader reader(path);
-    reader.setAutoTransform(true);
-    const QImage loaded = reader.read();
-    if (loaded.isNull()) {
-        if (error) {
-            *error = QStringLiteral("无法读取图像：%1").arg(reader.errorString());
-        }
+    io::LoadedCtImage loaded;
+    if (!io::loadCtImageFile(path, &loaded, error)) {
         return false;
     }
-    normalizeImage(loaded);
+    applyLoadedCtImage(loaded, path);
+    return true;
+}
+
+bool ImageCanvas::loadRawImage(const QString &path, const io::RawImportOptions &opts,
+                               QString *error) {
+    io::LoadedCtImage loaded;
+    if (!io::loadRawBinaryImage(path, opts, &loaded, error)) {
+        return false;
+    }
+    applyLoadedCtImage(loaded, path);
+    return true;
+}
+
+void ImageCanvas::applyLoadedCtImage(const io::LoadedCtImage &loaded,
+                                     const QString &path) {
+    normalizeImage(loaded.image);
+    if (!loaded.formatDescription.isEmpty() &&
+        loaded.formatDescription != QStringLiteral("Mono8") &&
+        loaded.formatDescription != QStringLiteral("Mono16")) {
+        formatDescription_ = loaded.formatDescription;
+    }
+    validBits_ = std::clamp(loaded.validBits, 8, 16);
     rawImage_ = image_;
     processedImage_ = QImage();
     hasProcessedImage_ = false;
@@ -90,9 +118,24 @@ bool ImageCanvas::loadImage(const QString &path, QString *error) {
     draft_.reset();
     selectedMeasurementId_ = 0;
 
+    // File-embedded physical pixel spacing takes precedence; otherwise inherit persisted default
+    if (loaded.pixelSpacingMm > 1e-9) {
+        pixelSpacingMm_ = loaded.pixelSpacingMm;
+    } else {
+        pixelSpacingMm_ = AppSettings::instance().defaultPixelSpacingMm();
+    }
+
     sourcePath_ = path;
     fitPending_ = true;
     resetWindowToImage();
+    if (loaded.hasWindowPreset && loaded.windowWidth > 0.0) {
+        state_.center = std::clamp(loaded.windowCenter, 0.0, maximumValue());
+        state_.width = clampWindowWidth(loaded.windowWidth, maximumValue());
+    }
+    if (loaded.hasGammaInvert) {
+        state_.gamma = std::clamp(loaded.gamma, 0.05, 10.0);
+        state_.invert = loaded.invert;
+    }
     recomputeStats();
     rebuildDisplay();
     if (width() > 16 && height() > 16) {
@@ -100,7 +143,6 @@ bool ImageCanvas::loadImage(const QString &path, QString *error) {
     }
     update();
     if (onMeasurementsChanged) onMeasurementsChanged();
-    return true;
 }
 
 void ImageCanvas::setImage(const QImage &image) {
@@ -1128,7 +1170,18 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
             if (m.id == draggingId_ &&
                 draggingHandleIdx_ >= 0 &&
                 draggingHandleIdx_ < m.points.size()) {
-                m.points[draggingHandleIdx_] = imgPos;
+                QPointF targetPt = imgPos;
+                if (m.kind == proc::MeasurementKind::Ellipse &&
+                    m.points.size() >= 2 &&
+                    (event->modifiers() & Qt::ShiftModifier)) {
+                    const QPointF anchor = m.points[draggingHandleIdx_ == 0 ? 1 : 0];
+                    const double dx = targetPt.x() - anchor.x();
+                    const double dy = targetPt.y() - anchor.y();
+                    const double side = std::max(std::abs(dx), std::abs(dy));
+                    targetPt = QPointF(anchor.x() + (dx >= 0.0 ? side : -side),
+                                       anchor.y() + (dy >= 0.0 ? side : -side));
+                }
+                m.points[draggingHandleIdx_] = targetPt;
                 const cv::Mat mat = proc::qImageToCvMatCopy(image_);
                 proc::recomputeMeasurement(m, mat, edgeOptions_);
                 update();
@@ -1145,7 +1198,17 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
             draft_->kind == proc::MeasurementKind::Circle ||
             draft_->kind == proc::MeasurementKind::Ellipse ||
             draft_->kind == proc::MeasurementKind::Rectangle) {
-            draft_->points[1] = imgPos;
+            QPointF endPt = imgPos;
+            if (draft_->kind == proc::MeasurementKind::Ellipse &&
+                (event->modifiers() & Qt::ShiftModifier)) {
+                const QPointF anchor = draft_->points[0];
+                const double dx = endPt.x() - anchor.x();
+                const double dy = endPt.y() - anchor.y();
+                const double side = std::max(std::abs(dx), std::abs(dy));
+                endPt = QPointF(anchor.x() + (dx >= 0.0 ? side : -side),
+                                anchor.y() + (dy >= 0.0 ? side : -side));
+            }
+            draft_->points[1] = endPt;
             const cv::Mat mat = proc::qImageToCvMatCopy(image_);
             proc::recomputeMeasurement(*draft_, mat, edgeOptions_);
         } else if (draft_->kind == proc::MeasurementKind::Angle) {

@@ -14,7 +14,7 @@ class ScopedSettingsAdapter;
 
 class AppSettings final {
 public:
-    enum class ThemeMode { System = 0, Light = 1, Dark = 2 };
+    enum class ThemeMode { System = 0, Light = 1, Dark = 2, CoolBreeze = 3 };
     static AppSettings &instance();
 
     ~AppSettings();
@@ -61,6 +61,36 @@ public:
 
     int minimumLogLevel() const;
     void setMinimumLogLevel(int level);
+
+    // Metrology & Raw import persistence
+    double defaultPixelSpacingMm() const;
+    void setDefaultPixelSpacingMm(double mmPerPx);
+    bool edgeDetectEnabled() const;
+    void setEdgeDetectEnabled(bool enabled);
+    int edgeDetectMode() const;
+    void setEdgeDetectMode(int mode);
+    int edgeDetectBandWidth() const;
+    void setEdgeDetectBandWidth(int px);
+    double edgeDetectSmoothSigma() const;
+    void setEdgeDetectSmoothSigma(double sigma);
+    double edgeDetectThresholdRatio() const;
+    void setEdgeDetectThresholdRatio(double ratio);
+    int edgeDetectPolarity() const;
+    void setEdgeDetectPolarity(int polarity);
+
+    int lastRawWidth() const;
+    void setLastRawWidth(int w);
+    int lastRawHeight() const;
+    void setLastRawHeight(int h);
+    int lastRawPixelType() const;
+    void setLastRawPixelType(int type);
+    bool lastRawBigEndian() const;
+    void setLastRawBigEndian(bool bigEndian);
+    int lastRawHeaderBytes() const;
+    void setLastRawHeaderBytes(int bytes);
+
+    bool fileExplorerSingleClickOpen() const;
+    void setFileExplorerSingleClickOpen(bool enabled);
 
     void save();
     void reset();

@@ -185,12 +185,22 @@ bool DockFocusFrame::eventFilter(QObject *watched, QEvent *event) {
             event->type() == QEvent::ChildAdded || event->type() == QEvent::LayoutRequest)
             updateFrameGeometry();
     } else if (event->type() == QEvent::MouseButtonPress ||
-               event->type() == QEvent::FocusIn) {
-        for (auto *widget = qobject_cast<QWidget *>(watched); widget;
-             widget = widget->parentWidget()) {
-            if (auto *area = qobject_cast<ads::CDockAreaWidget *>(widget)) {
-                focusArea(area);
-                break;
+               event->type() == QEvent::FocusIn ||
+               event->type() == QEvent::WindowActivate) {
+        if (auto *widget = qobject_cast<QWidget *>(watched)) {
+            ads::CDockAreaWidget *foundArea = nullptr;
+            for (auto *w = widget; w; w = w->parentWidget()) {
+                if (auto *area = qobject_cast<ads::CDockAreaWidget *>(w)) {
+                    foundArea = area;
+                    break;
+                }
+            }
+            if (!foundArea && event->type() == QEvent::WindowActivate) {
+                foundArea = widget->findChild<ads::CDockAreaWidget *>();
+            }
+            if (foundArea && belongsToWorkspace(foundArea)) {
+                focusArea(foundArea);
+                if (onAreaFocused) onAreaFocused(foundArea);
             }
         }
     }

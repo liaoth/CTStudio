@@ -4,8 +4,10 @@
 #include "IconManager.h"
 #include "Logging.h"
 #include "NotificationManager.h"
+#include "RawImportDialog.h"
 #include "TestImages.h"
 #include "Theme.h"
+#include "io/CtImageCodec.h"
 #include "processing/CvQtBridge.h"
 
 #include <QAction>
@@ -761,6 +763,42 @@ bool ImageWindow::openFile(const QString &path, const QString &title,
     return true;
 }
 
+bool ImageWindow::openRawFile(const QString &path, const io::RawImportOptions &opts,
+                              const QString &title, QString *error) {
+    if (!canvas_) {
+        if (error) *error = QStringLiteral("图像画布未初始化");
+        return false;
+    }
+    cancelRunningFilter();
+    QString loadError;
+    if (!canvas_->loadRawImage(path, opts, &loadError)) {
+        setErrorStatus(loadError);
+        if (error) *error = loadError;
+        return false;
+    }
+    history_.clear();
+    liveRecursiveFilter_.reset();
+    updateScrollBars();
+    if (AppSettings::instance().fitNewImageWindow()) {
+        canvas_->fitToWindow();
+    } else {
+        canvas_->actualSize();
+    }
+    hasError_ = false;
+    statusError_.clear();
+    sourceKind_ = SourceKind::File;
+    sourcePath_ = QFileInfo(path).absoluteFilePath();
+    sampleIndex_ = -1;
+    title_ = title.isEmpty() ? QFileInfo(path).completeBaseName() : title;
+    if (invert_) {
+        const QSignalBlocker blocker(invert_);
+        invert_->setChecked(canvas_->viewState().invert);
+    }
+    updateStatus();
+    notifyTitleChanged();
+    return true;
+}
+
 bool ImageWindow::openSample(int index, QString *error) {
     const QString directory =
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) +
@@ -882,6 +920,18 @@ QJsonObject ImageWindow::viewStateJson() const {
     object.insert(QStringLiteral("width"), state.width);
     object.insert(QStringLiteral("gamma"), state.gamma);
     object.insert(QStringLiteral("invert"), state.invert);
+    if (canvas_) {
+        object.insert(QStringLiteral("pixelSpacingMm"), canvas_->pixelSpacingMm());
+        const auto eo = canvas_->edgeDetectOptions();
+        QJsonObject edgeJson;
+        edgeJson.insert(QStringLiteral("enabled"), eo.enabled);
+        edgeJson.insert(QStringLiteral("mode"), static_cast<int>(eo.mode));
+        edgeJson.insert(QStringLiteral("bandWidthPx"), eo.bandWidthPx);
+        edgeJson.insert(QStringLiteral("smoothSigma"), eo.smoothSigma);
+        edgeJson.insert(QStringLiteral("gradientThresholdRatio"), eo.gradientThresholdRatio);
+        edgeJson.insert(QStringLiteral("polarity"), static_cast<int>(eo.polarity));
+        object.insert(QStringLiteral("edgeOptions"), edgeJson);
+    }
     return object;
 }
 
@@ -896,6 +946,24 @@ void ImageWindow::restoreViewState(const QJsonObject &state) {
     value.gamma = state.value(QStringLiteral("gamma")).toDouble(value.gamma);
     value.invert = state.value(QStringLiteral("invert")).toBool(value.invert);
     canvas_->setViewState(value, false);
+    if (state.contains(QStringLiteral("pixelSpacingMm"))) {
+        canvas_->setPixelSpacingMmDirect(
+            state.value(QStringLiteral("pixelSpacingMm")).toDouble(canvas_->pixelSpacingMm()));
+    }
+    if (state.value(QStringLiteral("edgeOptions")).isObject()) {
+        const auto eoObj = state.value(QStringLiteral("edgeOptions")).toObject();
+        auto eo = canvas_->edgeDetectOptions();
+        eo.enabled = eoObj.value(QStringLiteral("enabled")).toBool(eo.enabled);
+        eo.mode = static_cast<proc::EdgeDetectorMode>(
+            eoObj.value(QStringLiteral("mode")).toInt(static_cast<int>(eo.mode)));
+        eo.bandWidthPx = eoObj.value(QStringLiteral("bandWidthPx")).toInt(eo.bandWidthPx);
+        eo.smoothSigma = eoObj.value(QStringLiteral("smoothSigma")).toDouble(eo.smoothSigma);
+        eo.gradientThresholdRatio = eoObj.value(QStringLiteral("gradientThresholdRatio"))
+                                        .toDouble(eo.gradientThresholdRatio);
+        eo.polarity = static_cast<proc::EdgePolarity>(
+            eoObj.value(QStringLiteral("polarity")).toInt(static_cast<int>(eo.polarity)));
+        canvas_->setEdgeDetectOptionsDirect(eo);
+    }
     if (invert_) {
         const QSignalBlocker blocker(invert_);
         invert_->setChecked(value.invert);
@@ -941,19 +1009,35 @@ void ImageWindow::openFileDialog() {
     if (!startDirectory.isEmpty() && !QFileInfo(startDirectory).isDir()) {
         startDirectory.clear();
     }
-    const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("打开图像"), startDirectory,
-        QStringLiteral("图像 (*.png *.bmp *.jpg *.jpeg *.tif *.tiff);;所有文件 (*.*)"),
-        nullptr, QFileDialog::DontUseNativeDialog);
-    if (path.isEmpty()) return;
+    // Use native Windows file dialog supporting multi-file selection
+    const QStringList paths = QFileDialog::getOpenFileNames(
+        this, QStringLiteral("打开 CT / 图像（支持多选）"), startDirectory,
+        io::openImageDialogFilter());
+    if (paths.isEmpty()) return;
+
+    const QString first = paths.first();
     QString error;
-    if (openFile(path, QString(), &error)) {
-        AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
-        AppSettings::instance().save();
+    bool opened = false;
+    if (io::isRawBinaryPath(first)) {
+        RawImportDialog dlg(first, this);
+        if (dlg.exec() == QDialog::Accepted) {
+            opened = openRawFile(first, dlg.options(), QString(), &error);
+        } else {
+            return;
+        }
     } else {
+        opened = openFile(first, QString(), &error);
+    }
+    if (opened) {
+        AppSettings::instance().setLastImageDirectory(QFileInfo(first).absolutePath());
+        AppSettings::instance().save();
+    } else if (!error.isEmpty()) {
         ct::logging::warn("image", "打开图像失败 file={} error={}",
-                          path.toStdString(), error.toStdString());
+                          first.toStdString(), error.toStdString());
         NotificationManager::instance().notify(QStringLiteral("打开图像失败"), error);
+    }
+    if (paths.size() > 1 && onOpenAdditionalFiles) {
+        onOpenAdditionalFiles(paths.mid(1));
     }
 }
 
@@ -1069,6 +1153,24 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
     }
 
     const QString suffix = target.suffix().toLower();
+    if (suffix == QStringLiteral("ctimg")) {
+        const QImage image = content == ImageSaveContent::SourcePixels
+                                 ? canvas_->sourceImage()
+                                 : canvas_->displayImage();
+        io::SaveCtImgOptions opts;
+        opts.validBits = (image.format() == QImage::Format_Grayscale16) ? 16 : 8;
+        opts.pixelSpacingMm = canvas_->pixelSpacingMm();
+        const auto vs = canvas_->viewState();
+        opts.windowCenter = vs.center;
+        opts.windowWidth = vs.width;
+        opts.gamma = vs.gamma;
+        opts.invert = vs.invert;
+        if (!io::saveCtImgFile(path, image, opts, error)) return false;
+        ct::logging::info("image", "保存自定义 CTIMG window={} path={}",
+                          id_.toStdString(), path.toStdString());
+        return true;
+    }
+
     QString format;
     if (suffix == QStringLiteral("png")) format = QStringLiteral("png");
     else if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff"))
