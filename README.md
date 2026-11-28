@@ -2,6 +2,10 @@
 
 CTStudio 是基于 Qt 6 Widgets、SARibbon 和 Qt Advanced Docking System 的多图像桌面工作台。通用窗口外壳由可安装的 [WorkbenchKit](docs/WORKBENCHKIT.md) 提供；CTStudio 在启动时编译注册图像、设备、日志和设置模块。示例图像与设备占位数据用于界面验收，设备后端尚未接入。
 
+## 工业 DR／CT 开发规范
+
+[工业 DR／CT 采集软件完整开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)是设备接入、采集业务与验收的统一依据，覆盖双射线源与异厂商面阵／线阵探测器的四种组合、共享运动轴、安全切换、DR／CT 流程、数据追溯和分阶段交付。文档明确区分当前实现、待开发功能与待硬件确认能力；独立设备库及模拟测试不代表主程序已完成真机接入。
+
 ## 结构
 
 | 组件 | 职责 |
