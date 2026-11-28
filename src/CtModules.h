@@ -2,14 +2,28 @@
 
 #include <workbench/WorkbenchShell.h>
 
-#include <QPointer>
 #include <QKeySequence>
+#include <QPointer>
+
+#include <atomic>
+#include <memory>
+#include <thread>
+
+class QTimer;
 
 namespace ct {
 
+namespace acq {
+class AcquisitionRuntime;
+}
+
 class ImageWindow;
-class DeviceStatusPanel;
-class MotionStatusPanel;
+class SourceControlPanel;
+class DetectorAuxPanel;
+class MotionControlPanel;
+class ScanRecipePanel;
+class AlarmPanel;
+class TaskQueuePanel;
 class LogPanel;
 
 class ImageModule final : public workbench::IWorkbenchModule {
@@ -23,6 +37,7 @@ public:
     bool openSample(int index, QString *createdId = nullptr);
     ImageWindow *activeImage() const;
     void openDemoImages();
+
 private:
     QString nextId();
     void closeOtherImages(const QString &keepId);
@@ -39,38 +54,60 @@ private:
 
 class DeviceModule final : public workbench::IWorkbenchModule {
 public:
-    explicit DeviceModule(workbench::WorkbenchShell &shell) : shell_(shell) {}
+    explicit DeviceModule(workbench::WorkbenchShell &shell,
+                          acq::AcquisitionRuntime *runtime = nullptr);
+    ~DeviceModule() override;
+
     QString moduleId() const override;
     void registerWith(workbench::WorkbenchContext &context) override;
     bool registered() const { return registered_; }
+    acq::AcquisitionRuntime *runtime() const { return runtime_; }
+    void refreshPanelsAndLiveStream(workbench::WorkbenchContext *context = nullptr);
+
 private:
     workbench::WorkbenchShell &shell_;
+    std::unique_ptr<acq::AcquisitionRuntime> ownedRuntime_;
+    acq::AcquisitionRuntime *runtime_ = nullptr;
     bool registered_ = true;
-    QPointer<DeviceStatusPanel> source_;
-    QPointer<DeviceStatusPanel> detector_;
-    QPointer<MotionStatusPanel> motion_;
+    std::atomic<bool> switchingInFlight_{false};
+    std::thread switchWorker_;
+    QPointer<QTimer> pollTimer_;
+    QPointer<SourceControlPanel> source_;
+    QPointer<DetectorAuxPanel> detector_;
+    QPointer<MotionControlPanel> motion_;
+    QPointer<ScanRecipePanel> scan_;
 };
 
 class LogModule final : public workbench::IWorkbenchModule {
 public:
-    explicit LogModule(workbench::WorkbenchShell &shell) : shell_(shell) {}
+    explicit LogModule(workbench::WorkbenchShell &shell,
+                       acq::AcquisitionRuntime *runtime = nullptr);
+    ~LogModule() override;
     QString moduleId() const override;
     void registerWith(workbench::WorkbenchContext &context) override;
     bool registered() const { return registered_; }
+
 private:
     workbench::WorkbenchShell &shell_;
+    acq::AcquisitionRuntime *runtime_ = nullptr;
     bool registered_ = true;
+    QPointer<QTimer> pollTimer_;
     QPointer<LogPanel> log_;
+    QPointer<AlarmPanel> alarms_;
+    QPointer<TaskQueuePanel> tasks_;
 };
 
 class SettingsModule final : public workbench::IWorkbenchModule {
 public:
-    explicit SettingsModule(workbench::WorkbenchShell &shell) : shell_(shell) {}
+    explicit SettingsModule(workbench::WorkbenchShell &shell,
+                            acq::AcquisitionRuntime *runtime = nullptr);
     QString moduleId() const override;
     void registerWith(workbench::WorkbenchContext &context) override;
     bool registered() const { return registered_; }
+
 private:
     workbench::WorkbenchShell &shell_;
+    acq::AcquisitionRuntime *runtime_ = nullptr;
     bool registered_ = true;
 };
 

@@ -1,0 +1,154 @@
+#pragma once
+
+#include "DomainTypes.h"
+
+#include <functional>
+
+namespace ct::acq {
+
+// ---------------------------------------------------------------------------
+// Section 6.2: Vendor-Independent Hardware & Subsystem Contracts
+// All implementations own or delegate to dedicated worker threads; callers
+// never block the GUI thread on vendor SDK or hardware I/O.
+// ---------------------------------------------------------------------------
+
+class IXRaySource {
+public:
+    virtual ~IXRaySource() = default;
+
+    virtual SourceId sourceId() const noexcept = 0;
+    virtual SourceSnapshot snapshot() const = 0;
+
+    virtual CommandResult connect() = 0;
+    virtual CommandResult disconnect() = 0;
+
+    virtual CommandResult configure(double kv, double microAmp,
+                                    const CommandRequest &req) = 0;
+    virtual CommandResult selectFocus(FocalSpot spot,
+                                      const CommandRequest &req) = 0;
+    virtual CommandResult prepare(const CommandRequest &req) = 0;
+    virtual CommandResult runMaintenance(SourceMaintenanceKind kind,
+                                         const CommandRequest &req) = 0;
+
+    virtual CommandResult requestXRayOn(const CommandRequest &req) = 0;
+    // Emergency / safety stop and X-Ray OFF are always reachable even without
+    // an active acquisition lease.
+    virtual CommandResult requestXRayOff(std::uint64_t commandId = 0) = 0;
+    virtual CommandResult resetFault(const CommandRequest &req) = 0;
+};
+
+class IDetector {
+public:
+    virtual ~IDetector() = default;
+
+    virtual DetectorId detectorId() const noexcept = 0;
+    virtual DetectorSnapshot snapshot() const = 0;
+
+    virtual CommandResult connect() = 0;
+    virtual CommandResult disconnect() = 0;
+
+    virtual CommandResult configure(const DetectorConfigureParams &params,
+                                    const CommandRequest &req) = 0;
+    virtual CommandResult prepare(const CommandRequest &req) = 0;
+    virtual CommandResult start(std::uint64_t acquisitionEpoch,
+                                const CommandRequest &req) = 0;
+    virtual CommandResult softwareTrigger(const CommandRequest &req) = 0;
+    // Emit a hardware-synchronized trigger pulse (used by encoder trigger bus).
+    virtual CommandResult onHardwareTrigger(std::uint64_t triggerId,
+                                            double encoderAngleDeg,
+                                            double szMm,
+                                            double dzMm) = 0;
+    virtual CommandResult stop(std::uint64_t commandId = 0) = 0;
+
+    // Non-blocking / bounded wait data consumption for DataPipeline workers.
+    virtual std::optional<ImageFrame> pollFrame(std::chrono::milliseconds timeout) = 0;
+    virtual std::optional<LineBlock> pollLineBlock(std::chrono::milliseconds timeout) = 0;
+
+    virtual CommandResult runInternalCalibration(bool gainCalibration,
+                                                 int frameCount,
+                                                 const CommandRequest &req) = 0;
+    virtual CommandResult confirmCalibrationXRay(bool xrayOn) = 0;
+};
+
+using HardwareTriggerCallback = std::function<void(
+    std::uint64_t triggerId, double actualAngleDeg, double szMm, double dzMm)>;
+
+class IMotionController {
+public:
+    virtual ~IMotionController() = default;
+
+    virtual MotionSnapshot snapshot() const = 0;
+    virtual AxisConfig axisConfig(AxisId id) const = 0;
+    virtual CommandResult setAxisConfig(const AxisConfig &cfg) = 0;
+
+    virtual CommandResult connect() = 0;
+    virtual CommandResult disconnect() = 0;
+
+    virtual CommandResult setAxisEnabled(AxisId axis, bool enabled,
+                                         const CommandRequest &req) = 0;
+    virtual CommandResult homeAxis(AxisId axis, const CommandRequest &req) = 0;
+    virtual CommandResult jogStart(AxisId axis, int direction, double speed,
+                                   const CommandRequest &req) = 0;
+    virtual CommandResult jogStop(AxisId axis) = 0;
+    virtual CommandResult moveAbsolute(AxisId axis, double targetPos,
+                                       double speed,
+                                       const CommandRequest &req) = 0;
+    virtual CommandResult moveRelative(AxisId axis, double delta,
+                                       double speed,
+                                       const CommandRequest &req) = 0;
+
+    // Coordinated SZ/DZ trajectory for Line DR (Section 3.3 & 8.3)
+    virtual CommandResult prepareSzDzTrajectory(const SzDzLinkageTrajectory &traj,
+                                                const CommandRequest &req) = 0;
+    virtual CommandResult startSzDzTrajectory(HardwareTriggerCallback onLineTrigger,
+                                              const CommandRequest &req) = 0;
+
+    // Hardware encoder trigger plan on TR for Continuous CT (Section 8.5)
+    virtual CommandResult prepareTrContinuousScan(const TrContinuousTriggerPlan &plan,
+                                                  const CommandRequest &req) = 0;
+    virtual CommandResult startTrContinuousScan(HardwareTriggerCallback onAngleTrigger,
+                                                const CommandRequest &req) = 0;
+
+    // Stop is always reachable without lease barriers.
+    virtual CommandResult stopAll(bool emergency = false) = 0;
+    virtual CommandResult resetFault(const CommandRequest &req) = 0;
+};
+
+class ICollimator {
+public:
+    virtual ~ICollimator() = default;
+
+    virtual CollimatorSnapshot snapshot() const = 0;
+    virtual CommandResult connect() = 0;
+    virtual CommandResult disconnect() = 0;
+    virtual CommandResult setAperture(double horizontalMm, double verticalMm,
+                                      const CommandRequest &req) = 0;
+    virtual CommandResult stop() = 0;
+    virtual CommandResult resetFault(const CommandRequest &req) = 0;
+};
+
+class IFilterChanger {
+public:
+    virtual ~IFilterChanger() = default;
+
+    virtual FilterSnapshot snapshot() const = 0;
+    virtual CommandResult connect() = 0;
+    virtual CommandResult disconnect() = 0;
+    virtual CommandResult selectSlot(int slotIndex,
+                                     const CommandRequest &req) = 0;
+    virtual CommandResult resetFault(const CommandRequest &req) = 0;
+};
+
+using InterlockEventCallback = std::function<void(const InterlockSnapshot &)>;
+
+class ISafetyMonitor {
+public:
+    virtual ~ISafetyMonitor() = default;
+
+    virtual InterlockSnapshot snapshot() const = 0;
+    virtual CommandResult connect() = 0;
+    virtual CommandResult disconnect() = 0;
+    virtual void setEventCallback(InterlockEventCallback callback) = 0;
+};
+
+} // namespace ct::acq

@@ -287,6 +287,9 @@ QLabel#StatusLed[status="ready"] {
 QLabel#StatusLed[status="demo"] {
     background: #F59E0B;
 }
+QLabel#StatusLed[status="fault"] {
+    background: #EF4444;
+}
 QWidget#PanelSection {
     background: transparent;
 }

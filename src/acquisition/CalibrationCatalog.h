@@ -1,0 +1,56 @@
+#pragma once
+
+#include "DomainTypes.h"
+
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace ct::acq {
+
+// Section 2.2, 10.1 & 10.4: Independent per-pair configuration, versioned
+// geometry, and device/mode/parameter-bound calibration catalog.
+class CalibrationCatalog final {
+public:
+    CalibrationCatalog();
+    ~CalibrationCatalog();
+
+    void initializeSimulationDefaults(const std::string &s600Serial = "SIM-S600-001",
+                                      const std::string &s300Serial = "SIM-XRW300-001",
+                                      const std::string &d4343Serial = "SIM-4343HE-001",
+                                      const std::string &dlineSerial = "SIM-DLINE-001");
+
+    PairProfile pairProfile(PairId pair) const;
+    void setPairProfile(const PairProfile &profile);
+
+    std::optional<GeometryConfig> geometry(PairId pair,
+                                           const std::string &version) const;
+    void upsertGeometry(const GeometryConfig &geom);
+
+    std::optional<CalibrationRecord> calibration(PairId pair,
+                                                 const std::string &version) const;
+    void upsertCalibration(const CalibrationRecord &cal);
+
+    // Evaluates whether the active pair's calibration & geometry match actual
+    // connected device serials, mode, focal spot, filter, aperture, and kV (T01/T07/T20).
+    ErrorInfo verifyCompatibility(PairId pair,
+                                  const std::string &actualSourceSerial,
+                                  const std::string &actualDetectorSerial,
+                                  int detectorModeId,
+                                  FocalSpot actualFocus,
+                                  int actualFilterSlot,
+                                  double actualCollimatorHorizMm,
+                                  double actualCollimatorVertMm,
+                                  double targetKv) const;
+
+    // Config persistence with strict formatVersion=1 validation (T22).
+    ErrorInfo saveToFile(const std::filesystem::path &path) const;
+    ErrorInfo loadFromFile(const std::filesystem::path &path);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace ct::acq

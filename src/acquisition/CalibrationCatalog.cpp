@@ -1,0 +1,330 @@
+#include "CalibrationCatalog.h"
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+#include <cmath>
+#include <map>
+#include <mutex>
+
+namespace ct::acq {
+namespace {
+
+std::size_t pairIdx(PairId p) noexcept {
+    switch (p) {
+    case PairId::P600_AREA: return 0;
+    case PairId::P600_LINE: return 1;
+    case PairId::P300_AREA: return 2;
+    case PairId::P300_LINE: return 3;
+    }
+    return 0;
+}
+
+bool parsePairId(const QString &s, PairId *out) {
+    if (s == QStringLiteral("P600_AREA")) { *out = PairId::P600_AREA; return true; }
+    if (s == QStringLiteral("P600_LINE")) { *out = PairId::P600_LINE; return true; }
+    if (s == QStringLiteral("P300_AREA")) { *out = PairId::P300_AREA; return true; }
+    if (s == QStringLiteral("P300_LINE")) { *out = PairId::P300_LINE; return true; }
+    return false;
+}
+
+} // namespace
+
+struct CalibrationCatalog::Impl {
+    mutable std::mutex mutex;
+    std::array<PairProfile, 4> profiles{};
+    std::map<std::pair<PairId, std::string>, GeometryConfig> geometries;
+    std::map<std::pair<PairId, std::string>, CalibrationRecord> calibrations;
+};
+
+CalibrationCatalog::CalibrationCatalog()
+    : impl_(std::make_unique<Impl>()) {
+    initializeSimulationDefaults();
+}
+
+CalibrationCatalog::~CalibrationCatalog() = default;
+
+void CalibrationCatalog::initializeSimulationDefaults(
+    const std::string &s600Serial,
+    const std::string &s300Serial,
+    const std::string &d4343Serial,
+    const std::string &dlineSerial) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->geometries.clear();
+    impl_->calibrations.clear();
+
+    auto setup = [&](PairId pair, const std::string &srcSn,
+                     const std::string &detSn, double kv, double ua,
+                     FocalSpot focus, int filter, double colMm, double sod,
+                     double sdd, double pitch, double rateHz) {
+        PairProfile prof;
+        prof.pair = pair;
+        prof.profileVersion = std::string(toString(pair)) + "-prof-v1";
+        prof.expectedSourceSerial = srcSn;
+        prof.expectedDetectorSerial = detSn;
+        prof.defaultKv = kv;
+        prof.defaultMicroAmp = ua;
+        prof.focalSpot = focus;
+        prof.filterSlot = filter;
+        prof.collimatorHorizMm = colMm;
+        prof.collimatorVertMm = colMm;
+        prof.detectorModeId = 0;
+        prof.defaultRateHz = rateHz;
+        prof.geometryVersion = std::string(toString(pair)) + "-geom-v1";
+        prof.calibrationVersion = std::string(toString(pair)) + "-cal-v1";
+        impl_->profiles[pairIdx(pair)] = prof;
+
+        GeometryConfig geom;
+        geom.version = prof.geometryVersion;
+        geom.pair = pair;
+        geom.sodMm = sod;
+        geom.sddMm = sdd;
+        geom.pixelPitchHorizMm = pitch;
+        geom.pixelPitchVertMm = pitch;
+        geom.calibratedAndVerified = true;
+        impl_->geometries[{pair, geom.version}] = geom;
+
+        CalibrationRecord cal;
+        cal.version = prof.calibrationVersion;
+        cal.pair = pair;
+        cal.sourceSerial = srcSn;
+        cal.detectorSerial = detSn;
+        cal.detectorModeId = 0;
+        cal.focalSpot = focus;
+        cal.filterSlot = filter;
+        cal.collimatorHorizMm = colMm;
+        cal.collimatorVertMm = colMm;
+        cal.referenceKv = kv;
+        cal.kvTolerance = 500.0;
+        cal.hasDarkReference = true;
+        cal.hasFlatReference = true;
+        cal.valid = true;
+        cal.createdAt = SystemClock::now();
+        impl_->calibrations[{pair, cal.version}] = cal;
+    };
+
+    setup(PairId::P600_AREA, s600Serial, d4343Serial, 350.0, 1000.0,
+          FocalSpot::Large, 0, 100.0, 350.0, 1100.0, 0.150, 10.0);
+    setup(PairId::P600_LINE, s600Serial, dlineSerial, 420.0, 1500.0,
+          FocalSpot::Large, 0, 100.0, 350.0, 1100.0, 0.200, 200.0);
+    setup(PairId::P300_AREA, s300Serial, d4343Serial, 120.0, 150.0,
+          FocalSpot::Small, 1, 100.0, 200.0, 800.0, 0.150, 10.0);
+    setup(PairId::P300_LINE, s300Serial, dlineSerial, 160.0, 200.0,
+          FocalSpot::Small, 1, 100.0, 200.0, 800.0, 0.200, 200.0);
+}
+
+PairProfile CalibrationCatalog::pairProfile(PairId pair) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->profiles[pairIdx(pair)];
+}
+
+void CalibrationCatalog::setPairProfile(const PairProfile &profile) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->profiles[pairIdx(profile.pair)] = profile;
+}
+
+std::optional<GeometryConfig> CalibrationCatalog::geometry(
+    PairId pair, const std::string &version) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto it = impl_->geometries.find({pair, version});
+    return it == impl_->geometries.end() ? std::nullopt
+                                         : std::make_optional(it->second);
+}
+
+void CalibrationCatalog::upsertGeometry(const GeometryConfig &geom) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->geometries[{geom.pair, geom.version}] = geom;
+}
+
+std::optional<CalibrationRecord> CalibrationCatalog::calibration(
+    PairId pair, const std::string &version) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto it = impl_->calibrations.find({pair, version});
+    return it == impl_->calibrations.end() ? std::nullopt
+                                           : std::make_optional(it->second);
+}
+
+void CalibrationCatalog::upsertCalibration(const CalibrationRecord &cal) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->calibrations[{cal.pair, cal.version}] = cal;
+}
+
+ErrorInfo CalibrationCatalog::verifyCompatibility(
+    PairId pair,
+    const std::string &actualSourceSerial,
+    const std::string &actualDetectorSerial,
+    int detectorModeId,
+    FocalSpot actualFocus,
+    int actualFilterSlot,
+    double actualCollimatorHorizMm,
+    double actualCollimatorVertMm,
+    double targetKv) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto &prof = impl_->profiles[pairIdx(pair)];
+
+    if (!prof.expectedSourceSerial.empty() &&
+        !actualSourceSerial.empty() &&
+        prof.expectedSourceSerial != actualSourceSerial) {
+        return ErrorInfo::make(
+            ErrorCategory::NotReady, toString(pairSource(pair)), "IdentityMatch",
+            "源物理序列号与当前组合部署配置不符，禁止沿用旧设备校准（T01/T06）");
+    }
+    if (!prof.expectedDetectorSerial.empty() &&
+        !actualDetectorSerial.empty() &&
+        prof.expectedDetectorSerial != actualDetectorSerial) {
+        return ErrorInfo::make(
+            ErrorCategory::NotReady, toString(pairDetector(pair)), "IdentityMatch",
+            "探测器物理标识与当前组合部署配置不符，必须重新核对校准（T01/T20）");
+    }
+
+    const auto geomIt = impl_->geometries.find({pair, prof.geometryVersion});
+    if (geomIt == impl_->geometries.end() || !geomIt->second.calibratedAndVerified) {
+        return ErrorInfo::make(
+            ErrorCategory::NotReady, toString(pair), "GeometryCheck",
+            "当前组合缺少有效几何标定配置（H15）");
+    }
+
+    const auto calIt = impl_->calibrations.find({pair, prof.calibrationVersion});
+    if (calIt == impl_->calibrations.end() || !calIt->second.valid ||
+        !calIt->second.hasDarkReference || !calIt->second.hasFlatReference) {
+        return ErrorInfo::make(
+            ErrorCategory::NotReady, toString(pair), "CalibrationCheck",
+            "当前组合暗场/空场参考校准缺失或已失效（T20）");
+    }
+    const auto &cal = calIt->second;
+    if ((!cal.sourceSerial.empty() && !actualSourceSerial.empty() &&
+         cal.sourceSerial != actualSourceSerial) ||
+        (!cal.detectorSerial.empty() && !actualDetectorSerial.empty() &&
+         cal.detectorSerial != actualDetectorSerial)) {
+        return ErrorInfo::make(
+            ErrorCategory::NotReady, toString(pair), "CalibrationDeviceBinding",
+            "当前校准记录绑定的源/探测器序列号与在线硬件标识不一致（T01/T20）");
+    }
+    if (cal.detectorModeId != detectorModeId) {
+        return ErrorInfo::make(
+            ErrorCategory::NotReady, toString(pairDetector(pair)), "CalibrationMode",
+            "探测器工作模式与绑定校准记录不匹配（T20）");
+    }
+    if (pairSource(pair) == SourceId::S600) {
+        if (cal.focalSpot != actualFocus) {
+            return ErrorInfo::make(
+                ErrorCategory::NotReady, "S600", "FocusCompatibility",
+                "S600 大小焦点变更后当前校准不适用，请切换对应焦点校准版本（T07）");
+        }
+        if (std::abs(cal.collimatorHorizMm - actualCollimatorHorizMm) > 1e-3 ||
+            std::abs(cal.collimatorVertMm - actualCollimatorVertMm) > 1e-3) {
+            return ErrorInfo::make(
+                ErrorCategory::NotReady, "COL600", "ApertureCompatibility",
+                "COL600 准直钨门开口变更后与当前参考校准不匹配（T07）");
+        }
+    } else {
+        if (cal.filterSlot != actualFilterSlot) {
+            return ErrorInfo::make(
+                ErrorCategory::NotReady, "FILTER300", "FilterCompatibility",
+                "S300 滤波片档位变更后与当前参考校准不匹配（T07/T20）");
+        }
+    }
+    if (std::abs(targetKv - cal.referenceKv) > cal.kvTolerance) {
+        return ErrorInfo::make(
+            ErrorCategory::NotReady, toString(pairSource(pair)), "KvCompatibility",
+            "请求管电压偏离校准适用电压容差范围（T20）");
+    }
+    return ErrorInfo::none();
+}
+
+ErrorInfo CalibrationCatalog::saveToFile(const std::filesystem::path &path) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    QJsonObject root;
+    root.insert(QStringLiteral("formatVersion"), 1);
+
+    QJsonArray pairsArr;
+    for (const auto p : kAllPairs) {
+        const auto &prof = impl_->profiles[pairIdx(p)];
+        QJsonObject o;
+        o.insert(QStringLiteral("pair"), QString::fromLatin1(toString(p)));
+        o.insert(QStringLiteral("profileVersion"), QString::fromStdString(prof.profileVersion));
+        o.insert(QStringLiteral("expectedSourceSerial"), QString::fromStdString(prof.expectedSourceSerial));
+        o.insert(QStringLiteral("expectedDetectorSerial"), QString::fromStdString(prof.expectedDetectorSerial));
+        o.insert(QStringLiteral("defaultKv"), prof.defaultKv);
+        o.insert(QStringLiteral("defaultMicroAmp"), prof.defaultMicroAmp);
+        o.insert(QStringLiteral("focalSpot"), QString::fromLatin1(toString(prof.focalSpot)));
+        o.insert(QStringLiteral("filterSlot"), prof.filterSlot);
+        o.insert(QStringLiteral("collimatorHorizMm"), prof.collimatorHorizMm);
+        o.insert(QStringLiteral("collimatorVertMm"), prof.collimatorVertMm);
+        o.insert(QStringLiteral("detectorModeId"), prof.detectorModeId);
+        o.insert(QStringLiteral("defaultRateHz"), prof.defaultRateHz);
+        o.insert(QStringLiteral("geometryVersion"), QString::fromStdString(prof.geometryVersion));
+        o.insert(QStringLiteral("calibrationVersion"), QString::fromStdString(prof.calibrationVersion));
+        pairsArr.append(o);
+    }
+    root.insert(QStringLiteral("pairProfiles"), pairsArr);
+
+    QSaveFile file(QString::fromStdWString(path.wstring()));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text) ||
+        file.write(QJsonDocument(root).toJson(QJsonDocument::Indented)) < 0 ||
+        !file.commit()) {
+        return ErrorInfo::make(ErrorCategory::Storage, "CalibrationCatalog",
+                               "saveToFile", file.errorString().toStdString());
+    }
+    return ErrorInfo::none();
+}
+
+ErrorInfo CalibrationCatalog::loadFromFile(const std::filesystem::path &path) {
+    QFile file(QString::fromStdWString(path.wstring()));
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return ErrorInfo::make(ErrorCategory::Storage, "CalibrationCatalog",
+                               "loadFromFile", "无法打开配置文件");
+    }
+    QJsonParseError parseErr{};
+    const auto doc = QJsonDocument::fromJson(file.readAll(), &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+        // Section 10.1 / T22: Corrupted file must NOT overwrite active config!
+        return ErrorInfo::make(ErrorCategory::Protocol, "CalibrationCatalog",
+                               "loadFromFile",
+                               "配置文件 JSON 损坏，已保留原配置并拒绝启用（T22）");
+    }
+    const auto root = doc.object();
+    const int ver = root.value(QStringLiteral("formatVersion")).toInt(-1);
+    if (ver != 1) {
+        return ErrorInfo::make(ErrorCategory::CapabilityUnsupported,
+                               "CalibrationCatalog", "loadFromFile",
+                               "未知配置文件 formatVersion，拒绝用于真实控制（T22）");
+    }
+    const auto arr = root.value(QStringLiteral("pairProfiles")).toArray();
+    if (arr.isEmpty()) {
+        return ErrorInfo::make(ErrorCategory::Protocol, "CalibrationCatalog",
+                               "loadFromFile", "缺少 pairProfiles 定义");
+    }
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for (const auto &v : arr) {
+        const auto o = v.toObject();
+        PairId pid{};
+        if (!parsePairId(o.value(QStringLiteral("pair")).toString(), &pid)) {
+            return ErrorInfo::make(ErrorCategory::Protocol, "CalibrationCatalog",
+                                   "loadFromFile", "包含未知组合 ID");
+        }
+        auto &prof = impl_->profiles[pairIdx(pid)];
+        prof.profileVersion = o.value(QStringLiteral("profileVersion")).toString().toStdString();
+        prof.expectedSourceSerial = o.value(QStringLiteral("expectedSourceSerial")).toString().toStdString();
+        prof.expectedDetectorSerial = o.value(QStringLiteral("expectedDetectorSerial")).toString().toStdString();
+        prof.defaultKv = o.value(QStringLiteral("defaultKv")).toDouble(prof.defaultKv);
+        prof.defaultMicroAmp = o.value(QStringLiteral("defaultMicroAmp")).toDouble(prof.defaultMicroAmp);
+        prof.focalSpot = o.value(QStringLiteral("focalSpot")).toString() == QStringLiteral("Large")
+                             ? FocalSpot::Large
+                             : FocalSpot::Small;
+        prof.filterSlot = o.value(QStringLiteral("filterSlot")).toInt(prof.filterSlot);
+        prof.collimatorHorizMm = o.value(QStringLiteral("collimatorHorizMm")).toDouble(prof.collimatorHorizMm);
+        prof.collimatorVertMm = o.value(QStringLiteral("collimatorVertMm")).toDouble(prof.collimatorVertMm);
+        prof.detectorModeId = o.value(QStringLiteral("detectorModeId")).toInt(prof.detectorModeId);
+        prof.defaultRateHz = o.value(QStringLiteral("defaultRateHz")).toDouble(prof.defaultRateHz);
+        prof.geometryVersion = o.value(QStringLiteral("geometryVersion")).toString().toStdString();
+        prof.calibrationVersion = o.value(QStringLiteral("calibrationVersion")).toString().toStdString();
+    }
+    return ErrorInfo::none();
+}
+
+} // namespace ct::acq

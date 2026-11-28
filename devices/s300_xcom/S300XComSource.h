@@ -1,0 +1,61 @@
+#pragma once
+
+#include "DeviceInterfaces.h"
+
+#include <memory>
+#include <string>
+
+namespace ct::acq {
+
+struct S300XComOptions {
+    bool useRealCom = false;
+    std::string comProgId = "XRAYWorXBaseCOM.TubeLoaderCOM";
+    std::string plcIpAddress; // Empty uses DefaultIpAddress->Ip
+    std::string expectedSerial = "SIM-XRW300-001";
+    double maxAllowedKv = 300.0;
+    double maxAllowedMicroAmp = 1000.0;
+    double maxPowerWatts = 300.0;
+    int commandSettleMs = 15; // Fast deterministic settle for simulated PLC
+};
+
+// Section 9.1: X-RAY WorX 300kV microfocus source adapter running on a
+// dedicated Windows STA COM worker thread with message pump.
+class S300XComSource final : public IXRaySource {
+public:
+    explicit S300XComSource(S300XComOptions options = {});
+    ~S300XComSource() override;
+
+    SourceId sourceId() const noexcept override { return SourceId::S300; }
+    SourceSnapshot snapshot() const override;
+
+    CommandResult connect() override;
+    CommandResult disconnect() override;
+
+    CommandResult configure(double kv, double microAmp,
+                            const CommandRequest &req) override;
+    CommandResult selectFocus(FocalSpot spot,
+                              const CommandRequest &req) override;
+    CommandResult prepare(const CommandRequest &req) override;
+    CommandResult runMaintenance(SourceMaintenanceKind kind,
+                                 const CommandRequest &req) override;
+
+    CommandResult requestXRayOn(const CommandRequest &req) override;
+    CommandResult requestXRayOff(std::uint64_t commandId = 0) override;
+    CommandResult resetFault(const CommandRequest &req) override;
+
+    // Contract & fault-injection controls for T04 / T08 / T09 / T21
+    void injectFlashover(bool lockXray = true);
+    void clearFlashoverLock();
+    void injectXrayReadyDrop();
+    void injectUnconfirmedXRayOff(bool unknownFeedback);
+    void injectAccessRights(bool readAccess, bool writeAccess);
+    void injectCommandAcknowledgeOnly(bool ackOnly);
+    void injectStaleState(bool stale);
+    void injectUnauthorizedEmissionForTest(bool rogueOn);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace ct::acq

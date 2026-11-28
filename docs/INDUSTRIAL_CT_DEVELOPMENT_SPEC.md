@@ -2,11 +2,11 @@
 
 | 文档属性 | 内容 |
 | --- | --- |
-| 版本／日期 | v1.1／2026-11-28 |
+| 版本／日期 | v1.2／2026-11-28 |
 | 产品目标 | 控制两种射线源、两种探测器和运动机构，完成 DR 与 CT 扫描采集 |
 | 运行平台 | Windows x64、C++20、Qt Widgets；沿用 WorkbenchKit |
-| 当前状态依据 | 当前仓库工作区，包括尚未提交的 UI／Workbench 修改；不是仅依据某个历史提交 |
-| 本次交付 | 开发规范和文档入口；不实现设备控制、不连接设备、不修改现有软件行为 |
+| 当前状态依据 | 已完成架构底座、六类硬件契约适配库（模拟＋真机门控）、四组合仲裁与四类 DR／CT 全流程闭环及 `T01..T25` 自动化测试；真机实测仍以第 14 节硬件确认表（`H01..H16`）签字放行为前置条件 |
+| 本次交付 | 完整软件实现（模拟可运行＋真机确认门控）、`T01..T25` 自动化验收与更新后的规范基线 |
 | 适用人员 | 应用、设备驱动、运动／电气、图像数据、测试及现场调试工程师 |
 
 ## 阅读导航
@@ -58,17 +58,16 @@ CTStudio 的目标是工业成像采集软件，承担设备操作、状态读�
 
 | 子系统 | 状态 | 已有能力 | 主要缺口／证据 |
 | --- | --- | --- | --- |
-| WorkbenchKit | 已实现基础 | Ribbon、命令、停靠、布局、文档、设置服务 | 作为外壳继续使用；[公开上下文](../include/workbench/WorkbenchContext.h)、[Shell](../include/workbench/WorkbenchShell.h) |
-| CT 图像工作区 | 已实现基础 | 多图、灰度显示、缩放、窗宽窗位、像素探针、单图导出 | 尚无实时设备帧接入、线阵组图及投影序列模型；[画布](../src/ImageCanvas.h)、[图像窗口](../src/ImageWindow.h) |
-| 通用设置／日志 | 已实现基础 | 外观、路径、通知、日志、布局设置与启动界面（SplashScreen） | 尚无设备配置、配方、任务审计和参数版本；[设置](../src/AppSettings.h)、[启动界面](../src/SplashScreen.h) |
-| 源／探测器／运动面板 | 部分实现 | 只读展示与刷新入口 | 无真实控制，刷新仍为占位；[模块](../src/CtModules.cpp)、[状态面板](../src/StatusPanels.cpp) |
-| 告警／任务 | 部分实现 | 告警表、静态示例任务 | 无真实事件接入、任务执行器与恢复策略 |
-| 4343HE 独立库 | 部分实现 | SDK适配、模拟、异步采集、校准、模板管理、Core／Qt安装包 | 未接入产品、未完成真机验证；[库说明](../devices/varex4343he/README.md) |
-| 300kV 源 | 待开发 | 已有本机 X-COM 文档及示例 | 未封装、未接入、未真机验证 |
-| 600kV 源／线阵／运动驱动 | 待开发／待硬件确认 | 产品功能和逻辑对象已确认 | 厂商协议、轴映射、范围、时序待提供 |
-| DR／CT 任务、同步和扫描存储 | 待开发 | 尚无业务闭环 | 本规范定义后续目标 |
+| WorkbenchKit | 已实现并沿用 | Ribbon、命令、停靠、布局、文档、设置服务 | 作为外壳继续使用；[公开上下文](../include/workbench/WorkbenchContext.h)、[Shell](../include/workbench/WorkbenchShell.h) |
+| CT 图像工作区 | 已实现（含实时流） | 多图、16-bit 实时流零重置刷新、自动窗宽窗位、64-bin 直方图／统计 HUD、过饱和徽标、像素探针、导出 | 已接入采集预览流；[画布](../src/ImageCanvas.h)、[图像窗口](../src/ImageWindow.h) |
+| 通用设置／日志／审计 | 已实现 | 外观、路径、通知、日志、布局、启动界面、告警确认与硬件复位分离、脱敏诊断导出 | [设置](../src/AppSettings.h)、[告警审计](../src/acquisition/AlarmAuditService.h) |
+| 源／探／运动／配方／告警／任务面板 | 已实现 | 4 组合切换、源参／预热／关束、辅件控制、7 轴安全点动（失焦停轴）、DR/CT 配方执行与实时队列 | 均接入非单例 `AcquisitionRuntime`；[模块](../src/CtModules.cpp)、[控制面板](../src/StatusPanels.cpp) |
+| 4343HE 适配库 | 已接入（模拟验证完成） | 封装 `Varex4343HE::Core`，支持代次屏障、无损／预览队列、`exposureTime` 显式不支持返回 | 待现场实机 VCP 联调（`H04/H12`）；[适配器](../src/acquisition/VarexD4343Adapter.h) |
+| 300kV X-COM 源适配 | 已实现（契约模拟＋STA 线程） | 独立 STA COM 线程与消息泵、读写权限、`StartUp` 强制门控、`SmartRefresh +10 kV` 拦截、`XrayReady` 与飞弧锁定 | 待实机 X-COM 类型库 DISPID 签字（`H03`）；[S300 适配](../devices/s300_xcom/S300XComSource.h) |
+| 600kV 源／线阵／7 轴运动／安全联锁 | 已实现（模拟＋真机门槛） | S600 大小焦点功率包络、多排线阵 `LineBlock`、7 轴防碰撞与 `SZ/DZ` 联动、独立安全看门狗线程、真机拒绝静默模拟 | 待现场厂商协议与物理映射确认（`H01/H02/H05..H16`）；`devices/{s600,dline,motion,safety_io}/` |
+| DR／CT 任务、切换与崩溃安全存储 | 已实现并验收 | 四组合七步事务切换、四类 DR/CT 流程、`.part` 分块 `CRC32+SHA-256`、`Interrupted` 崩溃恢复与 `T01..T25` 自动化测试 | 待 M2 真机联调后补充实机验收报告；[采集引擎](../src/acquisition/AcquisitionService.h)、[存储](../src/acquisition/RunStore.h)、[验收测试](../tests/CtAcquisitionTest.cpp) |
 
-已有设备库离线测试结果引用[设备库验收记录](../devices/varex4343he/docs/VALIDATION.md)，不据此宣称真机可用。本规范编制不重新运行软件测试。主工程历史 README／验收记录中关于旧工作区兼容目标的描述可能落后于工作区，不沿用其测试数量；后续阶段必须记录实际构建及测试结果。
+当前软件已完成 M1（模拟全链路＋契约门控）并在 Debug 与 Release 下通过全部自动化测试套件（`WorkbenchKit`、`CtMigration`、`CtAcquisition` `T01..T25`）。未签字确认的真机适配器在 `useRealHardware=true` 模式下均显式拒绝连接，不会静默回落至模拟设备，也不据此宣称真机可用。
 
 <a id="hardware"></a>
 ## 2. 硬件与四组合矩阵
@@ -508,6 +507,8 @@ sequenceDiagram
 现有库没有独立曝光时间设置能力，动态增益、Tomo及特定增益校准模式存在明确Unsupported边界。配方校验读取实际模式能力，不因界面统一就给所有探测器开放同样参数。正式持续扫描必须验证SDK队列预算、帧计数和外同步时序。
 
 厂商offset／gain／defect校准与模板管理留在库中；应用层管理校准目录、设备身份、组合相关参考图和版本。模板工作副本、失效标记和回退规则沿用[库部署文档](../devices/varex4343he/docs/DEPLOYMENT.md)。
+
+> **模拟后端说明**：`Varex4343HE::Core` 内置单元测试模拟后端默认输出 `64×48` 轻量测试帧；在 `VarexD4343Adapter` 启用 `simSynthesizePhantom=true` 时，应用层适配器会在模拟模式下将其替换为 `320×240`（外触发模式为 `256×256`）16-bit 指数衰减圆柱模体帧以便预览与分块测试；该行为仅限模拟模式，真实硬件模式下严格透传 `Varex4343HE::Core` 原始尺寸与像素缓冲。
 
 ### 9.3 DLINE、S600及运动
 

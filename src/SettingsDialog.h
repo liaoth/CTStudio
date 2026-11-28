@@ -13,9 +13,14 @@ class QPushButton;
 
 namespace ct {
 
+namespace acq {
+class AcquisitionRuntime;
+}
+
 class SettingsDialog final : public QDialog {
 public:
-    explicit SettingsDialog(QWidget *parent = nullptr);
+    explicit SettingsDialog(QWidget *parent = nullptr,
+                            acq::AcquisitionRuntime *runtime = nullptr);
 
 protected:
     void reject() override;
@@ -55,6 +60,7 @@ private:
     bool originalContrast_ = false;
     bool appearanceDirty_ = false;
     bool committed_ = false;
+    acq::AcquisitionRuntime *runtime_ = nullptr;
 };
 
 } // namespace ct

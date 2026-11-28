@@ -9,6 +9,8 @@
 #include <QImage>
 #include <QWidget>
 
+#include <array>
+#include <cstdint>
 #include <functional>
 
 namespace ct {
@@ -25,11 +27,32 @@ public:
         bool invert = false;
     };
 
+    struct FrameStats {
+        bool valid = false;
+        double minVal = 0.0;
+        double maxVal = 0.0;
+        double meanVal = 0.0;
+        double stdDev = 0.0;
+        double saturatedRatio = 0.0;
+        std::array<std::uint32_t, 64> histogram{};
+    };
+
     explicit ImageCanvas(QWidget *parent = nullptr);
 
     bool loadImage(const QString &path, QString *error = nullptr);
     void setImage(const QImage &image);
+    // Zero-reset live frame update: reuses pre-allocated 16-bit buffer and
+    // preserves current zoom, pan, window/level, and invert (Section 11).
+    void updateLiveMono16Frame(int width, int height,
+                               const std::uint16_t *pixels,
+                               int validBits = 16,
+                               const QString &formatLabel = QStringLiteral("Mono16 Live"));
     void clear();
+
+    void autoWindowLevel();
+    void setHistogramOverlayVisible(bool visible);
+    bool isHistogramOverlayVisible() const { return showHistogramOverlay_; }
+    FrameStats frameStats() const { return stats_; }
 
     bool hasImage() const { return !image_.isNull(); }
     QSize imageSize() const { return image_.size(); }
@@ -73,13 +96,17 @@ private:
     void clampPan();
     void notifyStateChanged();
     void updateProbe(const QPointF &position);
+    void recomputeStats();
 
     QImage image_;
     QImage display_;
     QString sourcePath_;
     QString formatDescription_;
     ViewState state_;
+    FrameStats stats_;
+    int validBits_ = 16;
     bool sixteenBit_ = false;
+    bool showHistogramOverlay_ = false;
     bool fitPending_ = false;
     bool panning_ = false;
     bool windowing_ = false;

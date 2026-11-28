@@ -145,6 +145,16 @@ void ImageWindow::buildUi() {
     });
 
     toolbar_->addSeparator();
+    auto *autoWlAction = addIconAction(QStringLiteral("自动窗宽窗位"),
+        QStringLiteral("按当前帧最小/最大动态范围自动拉伸窗宽窗位"),
+        QStringLiteral("wand"));
+    connect(autoWlAction, &QAction::triggered, this, [this]() {
+        if (canvas_) {
+            canvas_->autoWindowLevel();
+            updateStatus();
+        }
+    });
+
     auto *resetWindowAction = addIconAction(QStringLiteral("重置窗宽窗位"),
         QStringLiteral("重置窗宽窗位（也可在画布上右键拖动调整）"),
         QStringLiteral("brightness_high"));
@@ -159,6 +169,16 @@ void ImageWindow::buildUi() {
     toolbar_->addWidget(invert_);
     connect(invert_, &QToolButton::toggled, this,
             [this](bool) { applyInvert(); });
+
+    histToggle_ = new QToolButton(toolbar_);
+    histToggle_->setObjectName(QStringLiteral("ImageHistogramButton"));
+    histToggle_->setCheckable(true);
+    histToggle_->setToolTip(QStringLiteral("显示/隐藏实时灰度直方图、均值标准差与过饱和统计（Section 11）"));
+    IconManager::instance().bind(histToggle_, QStringLiteral("text_bullet_list"), 20);
+    toolbar_->addWidget(histToggle_);
+    connect(histToggle_, &QToolButton::toggled, this, [this](bool on) {
+        if (canvas_) canvas_->setHistogramOverlayVisible(on);
+    });
 
     auto *spacer = new QWidget(toolbar_);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -250,6 +270,9 @@ void ImageWindow::buildUi() {
     infoLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     wlLabel_ = new QLabel(statusBar);
     wlLabel_->setObjectName(QStringLiteral("ImageWL"));
+    satLabel_ = new QLabel(statusBar);
+    satLabel_->setObjectName(QStringLiteral("PanelBadge"));
+    satLabel_->setVisible(false);
     probeLabel_ = new QLabel(statusBar);
     probeLabel_->setVisible(AppSettings::instance().showPixelProbe());
     zoomLabel_ = new QLabel(statusBar);
@@ -259,6 +282,7 @@ void ImageWindow::buildUi() {
     statusLayout->addWidget(zoomLabel_);
     statusLayout->addWidget(infoLabel_);
     statusLayout->addWidget(wlLabel_);
+    statusLayout->addWidget(satLabel_);
     statusLayout->addStretch(1);
     statusLayout->addWidget(probeLabel_);
     layout->addWidget(statusBar);
@@ -353,8 +377,34 @@ bool ImageWindow::openSample(int index, QString *error) {
     }
     sourceKind_ = SourceKind::Sample;
     sampleIndex_ = normalized;
+    liveStreamMeta_.clear();
     updateStatus();
     return true;
+}
+
+void ImageWindow::updateLiveStreamFrame(int width, int height,
+                                        const std::uint16_t *pixels,
+                                        int validBits,
+                                        const QString &streamTitle,
+                                        const QString &streamMeta) {
+    if (!canvas_ || !pixels) return;
+    hasError_ = false;
+    statusError_.clear();
+    sourceKind_ = SourceKind::LiveStream;
+    sourcePath_.clear();
+    sampleIndex_ = -1;
+    liveStreamMeta_ = streamMeta;
+    const bool titleChanged = (!streamTitle.isEmpty() && title_ != streamTitle);
+    if (!streamTitle.isEmpty()) {
+        title_ = streamTitle;
+    }
+    canvas_->updateLiveMono16Frame(width, height, pixels, validBits,
+                                   QStringLiteral("Mono%1 Live").arg(validBits));
+    updateStatus();
+    updateScrollBars();
+    if (titleChanged) {
+        notifyTitleChanged();
+    }
 }
 
 bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
@@ -395,7 +445,7 @@ bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
 
 QJsonObject ImageWindow::sourceDescriptor() const {
     QJsonObject source;
-    if (sourceKind_ == SourceKind::None) {
+    if (sourceKind_ == SourceKind::None || sourceKind_ == SourceKind::LiveStream) {
         return source;
     }
     source.insert(QStringLiteral("kind"),
@@ -730,11 +780,22 @@ void ImageWindow::updateStatus() {
         invert_->setEnabled(hasImage());
     }
     infoText_ = hasImage()
-        ? QStringLiteral("%1 × %2 · %3")
+        ? QStringLiteral("%1 × %2 · %3%4")
               .arg(canvas_->imageSize().width())
               .arg(canvas_->imageSize().height())
               .arg(canvas_->formatDescription().section(QStringLiteral("（"), 0, 0).trimmed())
+              .arg(liveStreamMeta_.isEmpty() ? QString()
+                                             : QStringLiteral(" · ") + liveStreamMeta_)
         : (hasError_ ? statusError_ : QStringLiteral("未打开图像"));
+    if (satLabel_ && canvas_) {
+        const auto st = canvas_->frameStats();
+        const bool saturated = hasImage() && st.valid && st.saturatedRatio > 0.001;
+        satLabel_->setVisible(saturated);
+        if (saturated) {
+            satLabel_->setText(QStringLiteral("过饱和 %1%")
+                                   .arg(st.saturatedRatio * 100.0, 0, 'f', 1));
+        }
+    }
     if (zoomLabel_) {
         zoomLabel_->setVisible(hasImage());
         zoomLabel_->setText(hasImage()

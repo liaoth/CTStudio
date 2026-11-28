@@ -1,0 +1,828 @@
+#include "MotionAndAuxAdapters.h"
+
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+#include <thread>
+
+namespace ct::acq {
+namespace {
+
+std::size_t axisIndex(AxisId id) noexcept {
+    switch (id) {
+    case AxisId::TR: return 0;
+    case AxisId::TX: return 1;
+    case AxisId::TY: return 2;
+    case AxisId::DX: return 3;
+    case AxisId::DY: return 4;
+    case AxisId::DZ: return 5;
+    case AxisId::SZ: return 6;
+    }
+    return 0;
+}
+
+double normalizeAngle360(double deg) noexcept {
+    double rem = std::fmod(deg, 360.0);
+    if (rem < 0.0) rem += 360.0;
+    return rem;
+}
+
+} // namespace
+
+// ===========================================================================
+// MotionControllerAdapter
+// ===========================================================================
+
+struct MotionControllerAdapter::Impl {
+    MotionAdapterOptions opts;
+    mutable std::mutex mutex;
+    MotionSnapshot snap;
+    std::array<AxisConfig, 7> configs{};
+    std::optional<SzDzLinkageTrajectory> preparedSzDz;
+    std::optional<TrContinuousTriggerPlan> preparedTr;
+    double injectedSyncErrorMm = 0.0;
+    bool unconfirmedStop = false;
+    bool cancelRequested = false;
+
+    explicit Impl(MotionAdapterOptions options) : opts(std::move(options)) {
+        snap.identity.logicalId = "MOTION";
+        snap.identity.vendor = "IndustrialMotion";
+        snap.identity.model = "MC-7Axis-PSO";
+        snap.identity.serialNumber =
+            opts.useRealHardware ? "H06-Unconfirmed" : "SIM-MC7-001";
+        snap.identity.sdkOrFirmwareVersion =
+            opts.useRealHardware ? "Unconfirmed" : "SIM-PSO-1.0";
+        snap.identity.simulated = !opts.useRealHardware;
+        snap.identity.hardwareConfirmed = !opts.useRealHardware;
+        snap.supportsSynchronizedSzDz = !opts.useRealHardware;
+        snap.supportsHardwareEncoderTrigger = !opts.useRealHardware;
+
+        const bool cfgValid = !opts.useRealHardware;
+        auto initAxis = [&](AxisId id, const char *unit, int ch, double minL,
+                            double maxL, double maxV, double initPos,
+                            bool slipRing = false) {
+            const auto idx = axisIndex(id);
+            configs[idx] = {id, unit, cfgValid, ch, 1, 1000.0, minL, maxL,
+                            maxV, maxV * 4.0, 0.01, 10, slipRing};
+            snap.axes[idx].id = id;
+            snap.axes[idx].configured = cfgValid;
+            snap.axes[idx].position = initPos;
+            snap.axes[idx].targetPosition = initPos;
+            snap.axes[idx].displayAngleDeg =
+                (id == AxisId::TR) ? normalizeAngle360(initPos) : 0.0;
+            snap.axes[idx].inPosition = cfgValid;
+        };
+
+        // Section 3.1 / H07: Default to conservative bounded multi-turn limit [-7200, +7200] deg!
+        initAxis(AxisId::TR, "deg", 0, -7200.0, 7200.0, 90.0, 0.0, false);
+        initAxis(AxisId::TX, "mm", 1, -250.0, 250.0, 50.0, 0.0);
+        initAxis(AxisId::TY, "mm", 2, 50.0, 750.0, 50.0, 220.0);
+        initAxis(AxisId::DX, "mm", 3, -300.0, 300.0, 60.0, 0.0);
+        // Mechanical travel down to 100 mm; shared-carriage collision envelope enforces >= 300 mm for S600+S300!
+        initAxis(AxisId::DY, "mm", 4, 100.0, 1400.0, 60.0, 800.0);
+        initAxis(AxisId::DZ, "mm", 5, 0.0, 600.0, 80.0, 50.0);
+        initAxis(AxisId::SZ, "mm", 6, 0.0, 600.0, 80.0, 50.0);
+    }
+
+    ErrorInfo checkSharedEnvelopeLocked(AxisId targetAxis, double candidatePos) const {
+        double dy = snap.axes[axisIndex(AxisId::DY)].position;
+        double dz = snap.axes[axisIndex(AxisId::DZ)].position;
+        double sz = snap.axes[axisIndex(AxisId::SZ)].position;
+        if (targetAxis == AxisId::DY) dy = candidatePos;
+        if (targetAxis == AxisId::DZ) dz = candidatePos;
+        if (targetAxis == AxisId::SZ) sz = candidatePos;
+
+        // Section 3.1: Both sources share SZ and both detectors share DX/DY/DZ!
+        // Collision check must consider BOTH S600 & S300 and BOTH detectors!
+        const double requiredMinDy =
+            std::max(opts.envelope.minSafeDetectorY_S600,
+                     opts.envelope.minSafeDetectorY_S300);
+        if (dy < requiredMinDy - 1e-6) {
+            return ErrorInfo::make(
+                ErrorCategory::Interlock, "MOTION", "CollisionEnvelope",
+                "DY 目标位置侵入双源/双探共用机构安全防碰撞包络（已同时考虑非活动设备外形）");
+        }
+        if (std::abs(sz - dz) > opts.envelope.maxSzDzDifferentialMm + 1e-6) {
+            return ErrorInfo::make(
+                ErrorCategory::Interlock, "MOTION", "CollisionEnvelope",
+                "SZ 与 DZ 高度差超出双源/双探共用升降机构防干涉限值");
+        }
+        return ErrorInfo::none();
+    }
+};
+
+MotionControllerAdapter::MotionControllerAdapter(MotionAdapterOptions options)
+    : impl_(std::make_unique<Impl>(std::move(options))) {}
+
+MotionControllerAdapter::~MotionControllerAdapter() = default;
+
+MotionSnapshot MotionControllerAdapter::snapshot() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->snap;
+}
+
+AxisConfig MotionControllerAdapter::axisConfig(AxisId id) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->configs[axisIndex(id)];
+}
+
+CommandResult MotionControllerAdapter::setAxisConfig(const AxisConfig &cfg) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto idx = axisIndex(cfg.id);
+    impl_->configs[idx] = cfg;
+    impl_->snap.axes[idx].configured = cfg.configured;
+    if (!cfg.configured) {
+        impl_->snap.axes[idx].enabled = false;
+        impl_->snap.axes[idx].homed = false;
+    }
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success();
+}
+
+CommandResult MotionControllerAdapter::connect() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->opts.useRealHardware) {
+        impl_->snap.connection = ConnectionState::Disconnected;
+        impl_->snap.quality = DataQuality::Unknown;
+        impl_->snap.lastError = ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "MOTION", "connect",
+            "H06/H07 运动控制器协议与七轴物理映射尚未确认，禁止使能真实运动",
+            0, true);
+        return CommandResult::rejected(impl_->snap.lastError);
+    }
+    impl_->snap.connection = ConnectionState::Connected;
+    impl_->snap.quality = DataQuality::Fresh;
+    for (std::size_t i = 0; i < impl_->snap.axes.size(); ++i) {
+        if (impl_->configs[i].configured) {
+            impl_->snap.axes[i].enabled = true;
+            impl_->snap.axes[i].homed = true;
+            impl_->snap.axes[i].inPosition = true;
+        }
+    }
+    impl_->snap.updatedAt = SteadyClock::now();
+    impl_->snap.lastError = ErrorInfo::none();
+    return CommandResult::success();
+}
+
+CommandResult MotionControllerAdapter::disconnect() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->snap.connection = ConnectionState::Disconnected;
+    impl_->snap.quality = DataQuality::Unknown;
+    impl_->snap.trajectoryActive = false;
+    impl_->snap.encoderTriggerArmed = false;
+    return CommandResult::success();
+}
+
+CommandResult MotionControllerAdapter::setAxisEnabled(AxisId axis, bool enabled,
+                                                      const CommandRequest &req) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto idx = axisIndex(axis);
+    if (!impl_->configs[idx].configured) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, toString(axis),
+                            "setAxisEnabled", "轴映射尚未完成配置，禁止使能真实运动（T10）"),
+            req.commandId);
+    }
+    impl_->snap.axes[idx].enabled = enabled;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult MotionControllerAdapter::homeAxis(AxisId axis,
+                                                const CommandRequest &req) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto idx = axisIndex(axis);
+    if (!impl_->configs[idx].configured || !impl_->snap.axes[idx].enabled) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, toString(axis), "homeAxis",
+                            "轴未配置或未使能"),
+            req.commandId);
+    }
+    if (impl_->snap.axes[idx].faulted) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::HardwareFault, toString(axis),
+                            "homeAxis", "轴存在未复位故障"),
+            req.commandId);
+    }
+    impl_->snap.axes[idx].homed = true;
+    if (axis == AxisId::TR) {
+        impl_->snap.axes[idx].position = 0.0;
+        impl_->snap.axes[idx].targetPosition = 0.0;
+        impl_->snap.axes[idx].displayAngleDeg = 0.0;
+    }
+    impl_->snap.axes[idx].inPosition = true;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult MotionControllerAdapter::jogStart(AxisId axis, int direction,
+                                                double speed,
+                                                const CommandRequest &req) {
+    const double step = (direction >= 0 ? 1.0 : -1.0) * std::clamp(speed * 0.1, 0.1, 5.0);
+    return moveRelative(axis, step, speed, req);
+}
+
+CommandResult MotionControllerAdapter::jogStop(AxisId axis) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto idx = axisIndex(axis);
+    impl_->snap.axes[idx].moving = false;
+    impl_->snap.axes[idx].velocity = 0.0;
+    impl_->snap.axes[idx].inPosition = true;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success();
+}
+
+CommandResult MotionControllerAdapter::moveAbsolute(AxisId axis, double targetPos,
+                                                    double speed,
+                                                    const CommandRequest &req) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->snap.connection != ConnectionState::Connected) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::NotReady, "MOTION", "moveAbsolute",
+                                "运动控制器未连接"),
+                req.commandId);
+        }
+        const auto idx = axisIndex(axis);
+        const auto &cfg = impl_->configs[idx];
+        auto &st = impl_->snap.axes[idx];
+        if (!cfg.configured || !st.enabled || !st.homed || st.faulted) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::NotReady, toString(axis),
+                                "moveAbsolute", "轴未配置、未使能、未回零或处于故障态"),
+                req.commandId);
+        }
+        const bool checkSoftLimits = !(axis == AxisId::TR && cfg.unlimitedRotarySlipRing);
+        if (checkSoftLimits &&
+            (targetPos < cfg.minSoftLimit - 1e-6 || targetPos > cfg.maxSoftLimit + 1e-6)) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::InvalidArgument, toString(axis),
+                                "moveAbsolute", "目标位置超出轴软限位范围"),
+                req.commandId);
+        }
+        if (speed <= 0.0 || speed > cfg.maxVelocity + 1e-6) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::InvalidArgument, toString(axis),
+                                "moveAbsolute", "请求速度无效或超出轴最大允许速度"),
+                req.commandId);
+        }
+        const auto envErr = impl_->checkSharedEnvelopeLocked(axis, targetPos);
+        if (!envErr.ok()) {
+            return CommandResult::rejected(envErr, req.commandId);
+        }
+        st.targetPosition = targetPos;
+        st.moving = true;
+        st.inPosition = false;
+        st.velocity = speed;
+    }
+
+    if (impl_->opts.simulatedStepDelayMs > 0) {
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(impl_->opts.simulatedStepDelayMs));
+    }
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto idx = axisIndex(axis);
+    auto &st = impl_->snap.axes[idx];
+    if (st.faulted) {
+        st.moving = false;
+        st.velocity = 0.0;
+        return CommandResult::failed(
+            ErrorInfo::make(ErrorCategory::HardwareFault, toString(axis),
+                            "moveAbsolute", "运动期间触发轴故障：" + st.faultCode),
+            req.commandId);
+    }
+    // Preserve accumulated position on TR without modulo wrapping (Section 3.1 / T14)!
+    st.position = targetPos;
+    if (axis == AxisId::TR) {
+        st.displayAngleDeg = normalizeAngle360(targetPos);
+    }
+    st.moving = false;
+    st.velocity = 0.0;
+    st.inPosition = true;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult MotionControllerAdapter::moveRelative(AxisId axis, double delta,
+                                                    double speed,
+                                                    const CommandRequest &req) {
+    double current = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        current = impl_->snap.axes[axisIndex(axis)].position;
+    }
+    return moveAbsolute(axis, current + delta, speed, req);
+}
+
+CommandResult MotionControllerAdapter::prepareSzDzTrajectory(
+    const SzDzLinkageTrajectory &traj, const CommandRequest &req) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->snap.supportsSynchronizedSzDz) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION",
+                            "prepareSzDzTrajectory", "控制器不支持 SZ/DZ 联动轨迹"),
+            req.commandId);
+    }
+    const auto &szSt = impl_->snap.axes[axisIndex(AxisId::SZ)];
+    const auto &dzSt = impl_->snap.axes[axisIndex(AxisId::DZ)];
+    const auto &szCfg = impl_->configs[axisIndex(AxisId::SZ)];
+    const auto &dzCfg = impl_->configs[axisIndex(AxisId::DZ)];
+    if (!szCfg.configured || !dzCfg.configured || !szSt.homed || !dzSt.homed ||
+        !szSt.enabled || !dzSt.enabled || szSt.faulted || dzSt.faulted) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, "MOTION",
+                            "prepareSzDzTrajectory", "SZ/DZ 未全部使能回零或存在故障"),
+            req.commandId);
+    }
+    if (traj.szStartMm < szCfg.minSoftLimit || traj.szEndMm > szCfg.maxSoftLimit ||
+        traj.dzStartMm < dzCfg.minSoftLimit || traj.dzEndMm > dzCfg.maxSoftLimit ||
+        traj.triggerPitchMm <= 0.0) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "MOTION",
+                            "prepareSzDzTrajectory", "SZ/DZ 联动轨迹越过软限位或采样步距无效"),
+            req.commandId);
+    }
+    if (std::abs(traj.szStartMm - traj.dzStartMm) >
+            impl_->opts.envelope.maxSzDzDifferentialMm ||
+        std::abs(traj.szEndMm - traj.dzEndMm) >
+            impl_->opts.envelope.maxSzDzDifferentialMm) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::Interlock, "MOTION",
+                            "prepareSzDzTrajectory", "SZ/DZ 轨迹超出共同机构防碰撞差值约束"),
+            req.commandId);
+    }
+    impl_->preparedSzDz = traj;
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult MotionControllerAdapter::startSzDzTrajectory(
+    HardwareTriggerCallback onLineTrigger, const CommandRequest &req) {
+    SzDzLinkageTrajectory traj;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->preparedSzDz.has_value()) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::NotReady, "MOTION",
+                                "startSzDzTrajectory", "尚未准备 SZ/DZ 联动轨迹"),
+                req.commandId);
+        }
+        traj = *impl_->preparedSzDz;
+        impl_->cancelRequested = false;
+        impl_->snap.trajectoryActive = true;
+        impl_->snap.encoderTriggerArmed = true;
+        impl_->snap.emittedTriggerCount = 0;
+        impl_->snap.axes[axisIndex(AxisId::SZ)].position = traj.szStartMm;
+        impl_->snap.axes[axisIndex(AxisId::DZ)].position = traj.dzStartMm;
+    }
+
+    const double totalSz = traj.szEndMm - traj.szStartMm;
+    const double totalDz = traj.dzEndMm - traj.dzStartMm;
+    const double validSpan = std::abs(traj.validSzEndMm - traj.validSzStartMm);
+    const int validSteps = std::max(1, static_cast<int>(std::floor(validSpan / traj.triggerPitchMm)));
+    const int dir = (traj.validSzEndMm >= traj.validSzStartMm) ? 1 : -1;
+
+    std::uint64_t trigSeq = 0;
+    for (int i = 0; i < validSteps; ++i) {
+        const double sz = traj.validSzStartMm + dir * i * traj.triggerPitchMm;
+        const double ratio = std::abs(totalSz) > 1e-9
+                                 ? (sz - traj.szStartMm) / totalSz
+                                 : 0.0;
+        double dz = traj.dzStartMm + ratio * totalDz;
+        double trAngle = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (impl_->cancelRequested) {
+                impl_->snap.trajectoryActive = false;
+                impl_->snap.encoderTriggerArmed = false;
+                return CommandResult::canceled("MOTION", "startSzDzTrajectory",
+                                               req.commandId);
+            }
+            auto &szAxis = impl_->snap.axes[axisIndex(AxisId::SZ)];
+            auto &dzAxis = impl_->snap.axes[axisIndex(AxisId::DZ)];
+            if (szAxis.faulted || dzAxis.faulted) {
+                impl_->snap.trajectoryActive = false;
+                impl_->snap.encoderTriggerArmed = false;
+                impl_->snap.lastError = ErrorInfo::make(
+                    ErrorCategory::HardwareFault, "MOTION", "SzDzSync",
+                    "SZ/DZ 联动期间检测到单轴故障，立即停触发并收束", 501, true);
+                return CommandResult::failed(impl_->snap.lastError, req.commandId);
+            }
+            dz += impl_->injectedSyncErrorMm;
+            const double syncErr = std::abs(impl_->injectedSyncErrorMm);
+            dzAxis.followingError = syncErr;
+            if (syncErr > traj.maxSyncErrorMm + 1e-9) {
+                impl_->snap.trajectoryActive = false;
+                impl_->snap.encoderTriggerArmed = false;
+                impl_->snap.lastError = ErrorInfo::make(
+                    ErrorCategory::HardwareFault, "MOTION", "SzDzSync",
+                    "SZ/DZ 联动同步误差超限，已停止硬件触发（T11）", 502, true);
+                return CommandResult::failed(impl_->snap.lastError, req.commandId);
+            }
+            szAxis.position = sz;
+            dzAxis.position = dz;
+            trAngle = impl_->snap.axes[axisIndex(AxisId::TR)].position;
+            ++impl_->snap.emittedTriggerCount;
+            trigSeq = impl_->snap.emittedTriggerCount;
+            impl_->snap.updatedAt = SteadyClock::now();
+        }
+        if (onLineTrigger) {
+            onLineTrigger(trigSeq, trAngle, sz, dz);
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->snap.axes[axisIndex(AxisId::SZ)].position = traj.szEndMm;
+    impl_->snap.axes[axisIndex(AxisId::DZ)].position = traj.dzEndMm;
+    impl_->snap.trajectoryActive = false;
+    impl_->snap.encoderTriggerArmed = false;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult MotionControllerAdapter::prepareTrContinuousScan(
+    const TrContinuousTriggerPlan &plan, const CommandRequest &req) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->snap.supportsHardwareEncoderTrigger) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION",
+                            "prepareTrContinuousScan",
+                            "控制器不支持硬件编码器比较触发，禁止以软件定时器冒充连续 CT"),
+            req.commandId);
+    }
+    const auto &tr = impl_->snap.axes[axisIndex(AxisId::TR)];
+    const auto &cfg = impl_->configs[axisIndex(AxisId::TR)];
+    if (!cfg.configured || !tr.enabled || !tr.homed || tr.faulted) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, "TR",
+                            "prepareTrContinuousScan", "TR 转台未就绪"),
+            req.commandId);
+    }
+    if (!cfg.unlimitedRotarySlipRing &&
+        (plan.stopAngleDeg > cfg.maxSoftLimit || plan.startAngleDeg < cfg.minSoftLimit)) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "TR",
+                            "prepareTrContinuousScan", "连续旋转行程超出非滑环转台限位（H07）"),
+            req.commandId);
+    }
+    if (plan.projectionCount == 0 || plan.angularVelocityDegPerSec <= 0.0 ||
+        plan.angularVelocityDegPerSec > cfg.maxVelocity) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "TR",
+                            "prepareTrContinuousScan", "连续扫描投影数或角速度超出限值"),
+            req.commandId);
+    }
+    impl_->preparedTr = plan;
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult MotionControllerAdapter::startTrContinuousScan(
+    HardwareTriggerCallback onAngleTrigger, const CommandRequest &req) {
+    TrContinuousTriggerPlan plan;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->preparedTr.has_value()) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::NotReady, "TR",
+                                "startTrContinuousScan", "未装载 TR 连续触发计划"),
+                req.commandId);
+        }
+        plan = *impl_->preparedTr;
+        impl_->cancelRequested = false;
+        impl_->snap.trajectoryActive = true;
+        impl_->snap.encoderTriggerArmed = true;
+        impl_->snap.emittedTriggerCount = 0;
+        impl_->snap.axes[axisIndex(AxisId::TR)].position = plan.startAngleDeg;
+        impl_->snap.axes[axisIndex(AxisId::TR)].displayAngleDeg =
+            normalizeAngle360(plan.startAngleDeg);
+    }
+
+    const double span = plan.validEndAngleDeg - plan.validStartAngleDeg;
+    const double step = span / static_cast<double>(plan.projectionCount);
+
+    for (std::uint32_t i = 0; i < plan.projectionCount; ++i) {
+        const double angle = plan.validStartAngleDeg + i * step;
+        double sz = 0.0;
+        double dz = 0.0;
+        std::uint64_t trigId = 0;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (impl_->cancelRequested) {
+                impl_->snap.trajectoryActive = false;
+                impl_->snap.encoderTriggerArmed = false;
+                return CommandResult::canceled("TR", "startTrContinuousScan",
+                                               req.commandId);
+            }
+            auto &tr = impl_->snap.axes[axisIndex(AxisId::TR)];
+            if (tr.faulted) {
+                impl_->snap.trajectoryActive = false;
+                impl_->snap.encoderTriggerArmed = false;
+                return CommandResult::failed(
+                    ErrorInfo::make(ErrorCategory::HardwareFault, "TR",
+                                    "startTrContinuousScan", "连续旋转期间 TR 轴故障"),
+                    req.commandId);
+            }
+            tr.position = angle;
+            tr.displayAngleDeg = normalizeAngle360(angle);
+            sz = impl_->snap.axes[axisIndex(AxisId::SZ)].position;
+            dz = impl_->snap.axes[axisIndex(AxisId::DZ)].position;
+            ++impl_->snap.emittedTriggerCount;
+            trigId = impl_->snap.emittedTriggerCount;
+            impl_->snap.updatedAt = SteadyClock::now();
+        }
+        if (onAngleTrigger) {
+            onAngleTrigger(trigId, angle, sz, dz);
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto &tr = impl_->snap.axes[axisIndex(AxisId::TR)];
+    tr.position = plan.stopAngleDeg;
+    tr.displayAngleDeg = normalizeAngle360(plan.stopAngleDeg);
+    tr.inPosition = true;
+    impl_->snap.trajectoryActive = false;
+    impl_->snap.encoderTriggerArmed = false;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult MotionControllerAdapter::stopAll(bool) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->cancelRequested = true;
+    impl_->snap.encoderTriggerArmed = false;
+    if (impl_->unconfirmedStop) {
+        impl_->snap.quality = DataQuality::Unknown;
+        impl_->snap.lastError = ErrorInfo::make(
+            ErrorCategory::Unknown, "MOTION", "stopAll",
+            "运动轴停止反馈超时未知", 0, true);
+        return CommandResult::failed(impl_->snap.lastError);
+    }
+    impl_->snap.trajectoryActive = false;
+    for (auto &a : impl_->snap.axes) {
+        a.moving = false;
+        a.velocity = 0.0;
+        a.inPosition = a.configured;
+    }
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success();
+}
+
+CommandResult MotionControllerAdapter::resetFault(const CommandRequest &req) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->injectedSyncErrorMm = 0.0;
+    impl_->unconfirmedStop = false;
+    for (auto &a : impl_->snap.axes) {
+        a.faulted = false;
+        a.faultCode.clear();
+        a.followingError = 0.0;
+    }
+    if (impl_->snap.connection == ConnectionState::Connected) {
+        impl_->snap.quality = DataQuality::Fresh;
+    }
+    impl_->snap.lastError = ErrorInfo::none();
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+void MotionControllerAdapter::injectSzDzSyncDeviation(double extraErrorMm) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->injectedSyncErrorMm = extraErrorMm;
+}
+
+void MotionControllerAdapter::injectAxisFault(AxisId axis,
+                                              const std::string &faultCode) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto &a = impl_->snap.axes[axisIndex(axis)];
+    a.faulted = true;
+    a.moving = false;
+    a.faultCode = faultCode;
+    impl_->snap.lastError = ErrorInfo::make(
+        ErrorCategory::HardwareFault, toString(axis), "AxisFault", faultCode,
+        510, true);
+    impl_->snap.updatedAt = SteadyClock::now();
+}
+
+void MotionControllerAdapter::injectUnconfirmedStop(bool unconfirmed) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->unconfirmedStop = unconfirmed;
+}
+
+// ===========================================================================
+// CollimatorAdapter (COL600)
+// ===========================================================================
+
+struct CollimatorAdapter::Impl {
+    bool realHw = false;
+    bool failFeedback = false;
+    mutable std::mutex mutex;
+    CollimatorSnapshot snap;
+
+    explicit Impl(bool real) : realHw(real) {
+        snap.identity = {"COL600", "TungstenJaws", "COL-600-HV",
+                         real ? "H10-Unconfirmed" : "SIM-COL600-01", "1.0",
+                         !real, !real};
+        snap.supported = !real;
+    }
+};
+
+CollimatorAdapter::CollimatorAdapter(bool useRealHardware)
+    : impl_(std::make_unique<Impl>(useRealHardware)) {}
+
+CollimatorAdapter::~CollimatorAdapter() = default;
+
+CollimatorSnapshot CollimatorAdapter::snapshot() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->snap;
+}
+
+CommandResult CollimatorAdapter::connect() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->realHw) {
+        impl_->snap.lastError = ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "COL600", "connect",
+            "H10 准直钨门电机/叶片映射尚未确认", 0, true);
+        return CommandResult::rejected(impl_->snap.lastError);
+    }
+    impl_->snap.connection = ConnectionState::Connected;
+    impl_->snap.quality = DataQuality::Fresh;
+    impl_->snap.inPosition = true;
+    impl_->snap.targetHorizontalMm = 100.0;
+    impl_->snap.actualHorizontalMm = 100.0;
+    impl_->snap.targetVerticalMm = 100.0;
+    impl_->snap.actualVerticalMm = 100.0;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success();
+}
+
+CommandResult CollimatorAdapter::disconnect() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->snap.connection = ConnectionState::Disconnected;
+    impl_->snap.quality = DataQuality::Unknown;
+    return CommandResult::success();
+}
+
+CommandResult CollimatorAdapter::setAperture(double horizontalMm,
+                                             double verticalMm,
+                                             const CommandRequest &req) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, "COL600", "setAperture",
+                            "COL600 未连接"),
+            req.commandId);
+    }
+    if (horizontalMm < 0.0 || horizontalMm > 430.0 || verticalMm < 0.0 ||
+        verticalMm > 430.0) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "COL600",
+                            "setAperture", "准直钨门开口超出有效范围"),
+            req.commandId);
+    }
+    impl_->snap.targetHorizontalMm = horizontalMm;
+    impl_->snap.targetVerticalMm = verticalMm;
+    if (impl_->failFeedback) {
+        impl_->snap.inPosition = false;
+        impl_->snap.faulted = true;
+        impl_->snap.lastError = ErrorInfo::make(
+            ErrorCategory::HardwareFault, "COL600", "setAperture",
+            "COL600 未收到叶片实际到位反馈（T07）");
+        return CommandResult::failed(impl_->snap.lastError, req.commandId);
+    }
+    impl_->snap.actualHorizontalMm = horizontalMm;
+    impl_->snap.actualVerticalMm = verticalMm;
+    impl_->snap.inPosition = true;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult CollimatorAdapter::stop() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->snap.moving = false;
+    return CommandResult::success();
+}
+
+CommandResult CollimatorAdapter::resetFault(const CommandRequest &req) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->failFeedback = false;
+    impl_->snap.faulted = false;
+    impl_->snap.inPosition = true;
+    impl_->snap.lastError = ErrorInfo::none();
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+void CollimatorAdapter::injectFeedbackFailure(bool fail) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->failFeedback = fail;
+}
+
+// ===========================================================================
+// FilterChangerAdapter (FILTER300)
+// ===========================================================================
+
+struct FilterChangerAdapter::Impl {
+    bool realHw = false;
+    bool jammed = false;
+    mutable std::mutex mutex;
+    FilterSnapshot snap;
+
+    explicit Impl(bool real) : realHw(real) {
+        snap.identity = {"FILTER300", "FilterWheel", "FW-300-4Slot",
+                         real ? "H11-Unconfirmed" : "SIM-FW300-01", "1.0",
+                         !real, !real};
+        snap.supported = !real;
+        snap.slotsInfo = {{0, "空档 (无滤波)", "Air", 0.0},
+                          {1, "Al 1.0mm", "Al", 1.0},
+                          {2, "Cu 0.5mm", "Cu", 0.5},
+                          {3, "Cu 1.5mm", "Cu", 1.5}};
+    }
+};
+
+FilterChangerAdapter::FilterChangerAdapter(bool useRealHardware)
+    : impl_(std::make_unique<Impl>(useRealHardware)) {}
+
+FilterChangerAdapter::~FilterChangerAdapter() = default;
+
+FilterSnapshot FilterChangerAdapter::snapshot() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->snap;
+}
+
+CommandResult FilterChangerAdapter::connect() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->realHw) {
+        impl_->snap.lastError = ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "FILTER300", "connect",
+            "H11 滤波片档位与到位反馈尚未确认", 0, true);
+        return CommandResult::rejected(impl_->snap.lastError);
+    }
+    impl_->snap.connection = ConnectionState::Connected;
+    impl_->snap.quality = DataQuality::Fresh;
+    impl_->snap.inPosition = true;
+    impl_->snap.targetSlot = 1;
+    impl_->snap.actualSlot = 1;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success();
+}
+
+CommandResult FilterChangerAdapter::disconnect() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->snap.connection = ConnectionState::Disconnected;
+    impl_->snap.quality = DataQuality::Unknown;
+    return CommandResult::success();
+}
+
+CommandResult FilterChangerAdapter::selectSlot(int slotIndex,
+                                               const CommandRequest &req) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, "FILTER300", "selectSlot",
+                            "FILTER300 未连接"),
+            req.commandId);
+    }
+    bool validSlot = false;
+    for (const auto &s : impl_->snap.slotsInfo) {
+        if (s.slotIndex == slotIndex) {
+            validSlot = true;
+            break;
+        }
+    }
+    if (!validSlot) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "FILTER300",
+                            "selectSlot", "请求的离散滤波档位不存在"),
+            req.commandId);
+    }
+    impl_->snap.targetSlot = slotIndex;
+    if (impl_->jammed) {
+        impl_->snap.inPosition = false;
+        impl_->snap.faulted = true;
+        impl_->snap.lastError = ErrorInfo::make(
+            ErrorCategory::HardwareFault, "FILTER300", "selectSlot",
+            "滤波片切换卡滞，未收到实际档位到位信号（T07）", 701, true);
+        return CommandResult::failed(impl_->snap.lastError, req.commandId);
+    }
+    impl_->snap.actualSlot = slotIndex;
+    impl_->snap.inPosition = true;
+    impl_->snap.busy = false;
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult FilterChangerAdapter::resetFault(const CommandRequest &req) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->jammed = false;
+    impl_->snap.faulted = false;
+    impl_->snap.inPosition = true;
+    impl_->snap.lastError = ErrorInfo::none();
+    impl_->snap.updatedAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+void FilterChangerAdapter::injectSlotJam(bool jammed) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->jammed = jammed;
+}
+
+} // namespace ct::acq

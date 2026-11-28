@@ -23,7 +23,7 @@ namespace ct {
 
 class ImageWindow final : public QWidget {
 public:
-    enum class SourceKind { None, File, Sample };
+    enum class SourceKind { None, File, Sample, LiveStream };
 
     explicit ImageWindow(QString id, QWidget *parent = nullptr);
 
@@ -34,6 +34,11 @@ public:
     bool openFile(const QString &path, const QString &title = QString(),
                   QString *error = nullptr);
     bool openSample(int index, QString *error = nullptr);
+    void updateLiveStreamFrame(int width, int height,
+                               const std::uint16_t *pixels,
+                               int validBits,
+                               const QString &streamTitle,
+                               const QString &streamMeta);
     bool restoreSource(const QJsonObject &source, QString *error = nullptr);
     QJsonObject sourceDescriptor() const;
 
@@ -78,6 +83,7 @@ private:
     QString statusError_;
     QString infoText_;
     QString probeText_;
+    QString liveStreamMeta_;
     SourceKind sourceKind_ = SourceKind::None;
     int sampleIndex_ = -1;
     bool hasError_ = false;
@@ -86,8 +92,10 @@ private:
     ImageCanvas *canvas_ = nullptr;
     QToolBar *toolbar_ = nullptr;
     QToolButton *invert_ = nullptr;
+    QToolButton *histToggle_ = nullptr;
     QLabel *infoLabel_ = nullptr;
     QLabel *wlLabel_ = nullptr;
+    QLabel *satLabel_ = nullptr;
     QLabel *zoomLabel_ = nullptr;
     QLabel *probeLabel_ = nullptr;
     QScrollBar *verticalScroll_ = nullptr;

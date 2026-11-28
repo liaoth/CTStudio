@@ -1,0 +1,110 @@
+#pragma once
+
+#include "AlarmAuditService.h"
+#include "CalibrationCatalog.h"
+#include "DeviceInterfaces.h"
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace ct::acq {
+
+struct HardwareSuite {
+    IXRaySource *s600 = nullptr;
+    IXRaySource *s300 = nullptr;
+    IDetector *d4343 = nullptr;
+    IDetector *dline = nullptr;
+    IMotionController *motion = nullptr;
+    ICollimator *collimator = nullptr;
+    IFilterChanger *filter = nullptr;
+    ISafetyMonitor *safety = nullptr;
+};
+
+// Section 5.1, 6.1, 7.1 & 7.2: Central Device Registry, Exclusive Resource
+// Lease Guard, Safety Interlock Arbiter, and 7-Step Pair Switching Coordinator.
+class DeviceManager final {
+public:
+    DeviceManager(HardwareSuite suite,
+                  CalibrationCatalog &catalog,
+                  AlarmAuditService &alarms);
+    ~DeviceManager();
+
+    CommandResult connectAll();
+    void disconnectAll();
+
+    SystemState systemState() const;
+    PairId activePair() const;
+    std::optional<PairId> pendingSwitchTarget() const;
+    std::uint64_t pairGeneration() const;
+    std::uint64_t currentAcquisitionEpoch() const;
+    std::uint64_t allocateNextAcquisitionEpoch();
+    std::uint64_t nextCommandId();
+
+    UserRole currentRole() const;
+    void setCurrentRole(UserRole role);
+
+    IXRaySource *source(SourceId id) const;
+    IDetector *detector(DetectorId id) const;
+    IXRaySource *activeSource() const;
+    IXRaySource *inactiveSource() const;
+    IDetector *activeDetector() const;
+    IMotionController *motion() const;
+    ICollimator *collimator() const;
+    IFilterChanger *filterChanger() const;
+    ISafetyMonitor *safetyMonitor() const;
+
+    // Exclusive Lease Management (REQ-01 / T02)
+    CommandResult acquireLease(const std::string &ownerId,
+                               SystemState targetState,
+                               bool allowXRay,
+                               bool allowDetector,
+                               bool allowMotion,
+                               DeviceLease *outLease);
+    void releaseLease(std::uint64_t leaseId, SystemState nextState = SystemState::Idle);
+    std::optional<DeviceLease> activeLease() const;
+
+    // Authorized manual operations (enforcing active pair & lease rules!)
+    CommandResult setSourceParameters(SourceId id, double kv, double microAmp);
+    CommandResult selectS600Focus(FocalSpot spot);
+    CommandResult setCollimatorAperture(double horizMm, double vertMm);
+    CommandResult selectS300FilterSlot(int slotIndex);
+    CommandResult runSourceMaintenance(SourceId id, SourceMaintenanceKind kind);
+    CommandResult manualXRayOffAll();
+    CommandResult emergencyStopAll(const std::string &reason);
+
+    // Manual motion operations (locked during active acquisition!)
+    CommandResult moveAxisAbsolute(AxisId axis, double targetPos, double speed);
+    CommandResult jogAxisStart(AxisId axis, int dir, double speed);
+    CommandResult jogAxisStop(AxisId axis);
+    CommandResult homeAxis(AxisId axis);
+    CommandResult stopAllMotion();
+
+    // Section 7.2: 7-Step Transactional Pair Switch (REQ-03 / T03 / T04 / T05)
+    CommandResult requestSwitchPair(
+        PairId targetPair,
+        bool confirmAbortRunningTask,
+        const std::function<void(const std::string &reason)> &abortRunningTaskHook = {});
+
+    // Hardware Fault Reset & FaultLocked explicit recovery (Section 7.1 / T04 / T21)
+    CommandResult resetDeviceFaultsAndRecover();
+
+    // Pure read-only safety & health evaluation (no state mutation, safe for UI/preflight)
+    ErrorInfo evaluateRuntimeSafetyGate(std::chrono::milliseconds maxStaleAge =
+                                            std::chrono::milliseconds(5000)) const;
+
+    // Active safety check: evaluates gate and enforces emergencyStopAll on active hazard
+    ErrorInfo checkRuntimeSafetyGate(std::chrono::milliseconds maxStaleAge =
+                                         std::chrono::milliseconds(5000));
+
+    void setEmergencyAbortHook(std::function<void(const ErrorInfo &)> hook);
+    void setAbortActiveRunHook(std::function<void(const std::string &)> hook);
+    void setSwitchDelayForTestMs(int delayMs);
+    void forceSystemStateForCoordinator(SystemState state);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace ct::acq

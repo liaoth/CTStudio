@@ -5,6 +5,7 @@
 #include "Logging.h"
 #include "NotificationManager.h"
 #include "Theme.h"
+#include "acquisition/AcquisitionRuntime.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -142,7 +143,8 @@ QWidget *directoryField(QWidget *parent, QLineEdit **edit, const QString &title)
 
 } // namespace
 
-SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
+SettingsDialog::SettingsDialog(QWidget *parent, acq::AcquisitionRuntime *runtime)
+    : QDialog(parent), runtime_(runtime) {
     auto &settings = AppSettings::instance();
     originalThemeMode_ = static_cast<int>(settings.themeMode());
     originalFontScale_ = settings.fontScale();
@@ -378,7 +380,7 @@ void SettingsDialog::buildUi() {
                                      QStringLiteral("Windows 当前未提供通知；应用内错误提示仍可用。"));
     });
     notifications->addWidget(note(QStringLiteral(
-        "设备告警和任务完成尚无真实后端事件；接入后会复用同一通知设置。"), this));
+        "双源双探联锁阻断、飞弧告警与采集异常将自动同步推送到告警面板与桌面通知通道。"), this));
     notifications->addStretch();
 
     // 5. 诊断与关于
@@ -612,6 +614,18 @@ void SettingsDialog::exportDiagnostics() {
            << "\nDensity " << AppSettings::instance().interfaceDensity()
            << "\nLog retention days " << AppSettings::instance().logRetentionDays() << "\n";
     report.close();
+    if (runtime_) {
+        const std::string extra =
+            std::string("{\"activePair\":\"") +
+            acq::toString(runtime_->devices().activePair()) +
+            "\",\"systemState\":\"" +
+            acq::toString(runtime_->devices().systemState()) + "\"}";
+        std::string diagErr;
+        runtime_->alarms().writeRedactedDiagnosticsFile(
+            std::filesystem::path(
+                QDir(directory).filePath(QStringLiteral("diagnostics.json")).toStdWString()),
+            extra, &diagErr);
+    }
     const auto logPath = logging::logFilePath();
     if (!logPath.empty()) {
         const QDir logs(QString::fromStdWString(logPath.parent_path().wstring()));
@@ -619,9 +633,11 @@ void SettingsDialog::exportDiagnostics() {
         for (const QFileInfo &info : logs.entryInfoList({QStringLiteral("CTStudio.log*")}, QDir::Files)) {
             QFile input(info.absoluteFilePath());
             if (!input.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-            QString content = QString::fromUtf8(input.readAll());
-            content.replace(home, QStringLiteral("<用户目录>"), Qt::CaseInsensitive);
-            content.replace(QDir::toNativeSeparators(home), QStringLiteral("<用户目录>"),
+            std::string redacted = acq::AlarmAuditService::redactSensitiveText(
+                input.readAll().toStdString());
+            QString content = QString::fromUtf8(redacted.c_str());
+            content.replace(home, QStringLiteral("<USER_HOME>"), Qt::CaseInsensitive);
+            content.replace(QDir::toNativeSeparators(home), QStringLiteral("<USER_HOME>"),
                             Qt::CaseInsensitive);
             QFile output(QDir(directory).filePath(info.fileName() + QStringLiteral(".txt")));
             if (output.open(QIODevice::WriteOnly | QIODevice::Text))

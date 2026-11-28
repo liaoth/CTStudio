@@ -10,9 +10,10 @@
 #include "StatusPanels.h"
 #include "TestImages.h"
 #include "Theme.h"
+#include "acquisition/AcquisitionRuntime.h"
 
-#include <workbench/Services.h>
 #include <workbench/CommandRegistry.h>
+#include <workbench/Services.h>
 
 #include <QAction>
 #include <QApplication>
@@ -21,8 +22,9 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
-#include <QMessageBox>
 #include <QMenu>
+#include <QMessageBox>
+#include <QMetaObject>
 #include <QTimer>
 #include <QUrl>
 
@@ -46,6 +48,23 @@ void report(workbench::WorkbenchShell &shell, const QString &message,
             bool error = false) {
     shell.showStatusMessage(message, error, error ? 10000 : 5000);
     if (error) NotificationManager::instance().notify(QStringLiteral("CTStudio"), message);
+}
+
+QString formatProductStatus(acq::AcquisitionRuntime &rt) {
+    const auto pair = QString::fromLatin1(acq::toString(rt.devices().activePair()));
+    const auto sys = QString::fromLatin1(acq::toString(rt.devices().systemState()));
+    // Pure read-only safety evaluation — zero side effects or COM blocking on GUI thread!
+    const auto gate = rt.devices().evaluateRuntimeSafetyGate();
+    const QString safetyText =
+        gate.ok() ? QStringLiteral("联锁正常") : QStringLiteral("联锁阻断");
+    const auto srcSnap = rt.devices().activeSource()
+                             ? rt.devices().activeSource()->snapshot()
+                             : acq::SourceSnapshot{};
+    const QString modeBadge = srcSnap.identity.simulated
+                                  ? QStringLiteral("SIM")
+                                  : QStringLiteral("REAL");
+    return QStringLiteral("%1 · %2 · %3 · [%4]")
+        .arg(pair, sys, safetyText, modeBadge);
 }
 } // namespace
 
@@ -344,25 +363,144 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         QStringLiteral("ct.image.new")));
 }
 
+DeviceModule::DeviceModule(workbench::WorkbenchShell &shell,
+                           acq::AcquisitionRuntime *runtime)
+    : shell_(shell), runtime_(runtime) {
+    if (!runtime_) {
+        ownedRuntime_ = std::make_unique<acq::AcquisitionRuntime>();
+        runtime_ = ownedRuntime_.get();
+    }
+}
+
+DeviceModule::~DeviceModule() {
+    if (pollTimer_) {
+        pollTimer_->stop();
+        pollTimer_->disconnect();
+        delete pollTimer_;
+    }
+    if (switchWorker_.joinable()) {
+        switchWorker_.join();
+    }
+}
+
 QString DeviceModule::moduleId() const { return QStringLiteral("ct.devices"); }
+
+void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *context) {
+    if (!runtime_) return;
+    if (context) {
+        context->setStatusField(QStringLiteral("product"), formatProductStatus(*runtime_));
+    } else {
+        shell_.setStatusField(QStringLiteral("product"), formatProductStatus(*runtime_));
+    }
+    if (source_ && source_->isVisible()) source_->refreshFromRuntime();
+    if (detector_ && detector_->isVisible()) detector_->refreshFromRuntime();
+    if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
+    if (scan_ && scan_->isVisible()) scan_->refreshFromRuntime();
+
+    // Coalesce queued preview frames down to the most recent frame (20 Hz UI budget)
+    std::optional<acq::PreviewImagePacket> latest;
+    while (auto pkt = runtime_->acquisition().takeLatestPreview()) {
+        latest = std::move(pkt);
+    }
+    if (latest.has_value() && latest->pixels && !latest->pixels->empty() &&
+        latest->width > 0 && latest->height > 0) {
+        const QString liveId = QStringLiteral("image.live");
+        const QString liveTitle = QStringLiteral("实时采集 · %1")
+                                      .arg(QString::fromLatin1(acq::toString(latest->pair)));
+        if (!shell_.documentWidget(liveId)) {
+            shell_.openDocument(QStringLiteral("ct.image"), liveId, liveTitle,
+                                {{QStringLiteral("id"), liveId}});
+        }
+        if (auto *liveWindow = dynamic_cast<ImageWindow *>(shell_.documentWidget(liveId))) {
+            liveWindow->updateLiveStreamFrame(
+                latest->width, latest->height, latest->pixels->data(),
+                latest->validBits, liveTitle,
+                QString::fromUtf8(latest->caption.c_str()));
+        }
+    }
+}
+
 void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
-    source_ = new DeviceStatusPanel(QStringLiteral("射线源"),
-        QStringLiteral("X 射线源状态（只读）"),
-        {QStringLiteral("状态"), QStringLiteral("电压"), QStringLiteral("电流")});
-    detector_ = new DeviceStatusPanel(QStringLiteral("探测器"),
-        QStringLiteral("探测器状态（只读）"),
-        {QStringLiteral("状态"), QStringLiteral("分辨率"),
-         QStringLiteral("帧率"), QStringLiteral("温度")});
-    motion_ = new MotionStatusPanel;
+    source_ = new SourceControlPanel(runtime_);
+    detector_ = new DetectorAuxPanel(runtime_);
+    motion_ = new MotionControlPanel(runtime_);
+    scan_ = new ScanRecipePanel(runtime_);
+
+    const auto feedback = [this](const QString &msg, bool err) {
+        report(shell_, msg, err);
+    };
+    source_->onStatusFeedback = feedback;
+    detector_->onStatusFeedback = feedback;
+    motion_->onStatusFeedback = feedback;
+    scan_->onStatusFeedback = feedback;
+
+    // #4: Non-blocking asynchronous transactional pair switch!
+    source_->onRequestPairSwitch = [this](acq::PairId target) -> bool {
+        if (!runtime_) return false;
+        if (switchingInFlight_.load()) {
+            report(shell_, QStringLiteral("组合切换正在执行中，请稍候…"), true);
+            return false;
+        }
+        if (runtime_->acquisition().isRunningOrPaused()) {
+            const auto ans = QMessageBox::question(
+                shell_.window(),
+                QStringLiteral("切换工作组合确认"),
+                QStringLiteral("当前采集任务正在运行。\n"
+                               "切换工作组合前必须安全中止当前任务、确认双源关束并停止所有运动轴。\n"
+                               "是否立即安全中止并切换至 %1？")
+                    .arg(QString::fromLatin1(acq::toString(target))));
+            if (ans != QMessageBox::Yes) {
+                report(shell_, QStringLiteral("已取消工作组合切换，当前任务继续运行"));
+                return false;
+            }
+        }
+        if (switchWorker_.joinable()) {
+            switchWorker_.join();
+        }
+        switchingInFlight_ = true;
+        if (source_) source_->setEnabled(false);
+        if (scan_) scan_->setEnabled(false);
+        report(shell_, QStringLiteral("正在安全停止设备并切换至 %1…")
+                           .arg(QString::fromLatin1(acq::toString(target))));
+
+        QPointer<QWidget> winGuard(shell_.window());
+        acq::AcquisitionRuntime *rt = runtime_;
+        switchWorker_ = std::thread([this, rt, target, winGuard]() {
+            const auto res = rt->devices().requestSwitchPair(target, true);
+            switchingInFlight_ = false;
+            if (winGuard) {
+                QMetaObject::invokeMethod(
+                    winGuard,
+                    [this, target, res]() {
+                        if (source_) source_->setEnabled(true);
+                        if (scan_) scan_->setEnabled(true);
+                        report(shell_,
+                               res.ok()
+                                   ? QStringLiteral("已切换至工作组合 %1")
+                                         .arg(QString::fromLatin1(acq::toString(target)))
+                                   : QString::fromUtf8(res.error.message.c_str()),
+                               !res.ok());
+                        refreshPanelsAndLiveStream();
+                    },
+                    Qt::QueuedConnection);
+            }
+        });
+        return true;
+    };
+
     registered_ &= context.addPanel(QStringLiteral("panel.source"), QStringLiteral("射线源"),
-        source_, {DockLocation::Right, QStringLiteral("device"), 336, 180});
+        source_, {DockLocation::Right, QStringLiteral("device"), 388, 220});
     registered_ &= context.addPanel(QStringLiteral("panel.detector"), QStringLiteral("探测器"),
-        detector_, {DockLocation::Right, QStringLiteral("device"), 336, 180});
+        detector_, {DockLocation::Right, QStringLiteral("device"), 388, 220});
     registered_ &= context.addPanel(QStringLiteral("panel.motion"), QStringLiteral("运动控制"),
-        motion_, {DockLocation::Right, QStringLiteral("device"), 336, 220});
+        motion_, {DockLocation::Right, QStringLiteral("device"), 388, 240});
+    registered_ &= context.addPanel(QStringLiteral("panel.scan"), QStringLiteral("采集配方"),
+        scan_, {DockLocation::Right, QStringLiteral("device"), 388, 240});
+
     for (const auto &item : {std::pair{QStringLiteral("panel.source"), QStringLiteral("射线源")},
                              std::pair{QStringLiteral("panel.detector"), QStringLiteral("探测器")},
-                             std::pair{QStringLiteral("panel.motion"), QStringLiteral("运动控制")}}) {
+                             std::pair{QStringLiteral("panel.motion"), QStringLiteral("运动控制")},
+                             std::pair{QStringLiteral("panel.scan"), QStringLiteral("采集配方")}}) {
         auto *toggle = action(shell_.window(), item.second, QStringLiteral("panel_right"));
         QObject::connect(toggle, &QAction::triggered, shell_.window(),
             [this, id = item.first]() {
@@ -372,29 +510,112 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
             toggle, {QStringLiteral("设备"), QStringLiteral("停靠面板"),
                      CommandSize::Large, {}});
     }
+
     auto *refresh = action(shell_.window(), QStringLiteral("刷新面板"),
                            QStringLiteral("arrow_sync"), QKeySequence(QStringLiteral("F5")));
     QObject::connect(refresh, &QAction::triggered, shell_.window(), [this]() {
-        if (source_) source_->refresh();
-        if (detector_) detector_->refresh();
-        if (motion_) motion_->refresh();
-        report(shell_, QStringLiteral("设备面板已刷新（演示·未接入）"));
+        if (source_) source_->refreshFromRuntime();
+        if (detector_) detector_->refreshFromRuntime();
+        if (motion_) motion_->refreshFromRuntime();
+        if (scan_) scan_->refreshFromRuntime();
+        refreshPanelsAndLiveStream();
+        report(shell_, QStringLiteral("设备与联锁状态已同步刷新"));
     });
     registered_ &= context.addCommand(QStringLiteral("ct.device.refresh"), refresh,
         {QStringLiteral("设备"), QStringLiteral("停靠面板"), CommandSize::Small, {}});
+
+    auto *startScan = action(shell_.window(), QStringLiteral("启动采集"),
+                             QStringLiteral("play"), QKeySequence(QStringLiteral("F9")));
+    QObject::connect(startScan, &QAction::triggered, shell_.window(), [this]() {
+        if (!runtime_ || !scan_) return;
+        std::string runId;
+        const auto res = runtime_->acquisition().startRun(scan_->buildRecipeFromUi(), &runId);
+        report(shell_,
+               res.ok() ? QStringLiteral("已启动采集任务 %1").arg(QString::fromUtf8(runId.c_str()))
+                        : QString::fromUtf8(res.error.message.c_str()),
+               !res.ok());
+        refreshPanelsAndLiveStream();
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.acq.start"), startScan,
+        {QStringLiteral("设备"), QStringLiteral("采集与安全"), CommandSize::Large, {}});
+
+    auto *stopScan = action(shell_.window(), QStringLiteral("停止采集"),
+                            QStringLiteral("stop"), QKeySequence(QStringLiteral("Shift+F9")));
+    QObject::connect(stopScan, &QAction::triggered, shell_.window(), [this]() {
+        if (!runtime_) return;
+        const auto res = runtime_->acquisition().requestStopOrAbort("Ribbon stop command");
+        report(shell_, res.ok() ? QStringLiteral("已发送安全停止请求")
+                                : QString::fromUtf8(res.error.message.c_str()),
+               !res.ok());
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.acq.stop"), stopScan,
+        {QStringLiteral("设备"), QStringLiteral("采集与安全"), CommandSize::Large, {}});
+
+    auto *beamOff = action(shell_.window(), QStringLiteral("紧急关束"),
+                           QStringLiteral("dismiss"), QKeySequence(QStringLiteral("F12")));
+    QObject::connect(beamOff, &QAction::triggered, shell_.window(), [this]() {
+        if (!runtime_) return;
+        runtime_->acquisition().requestStopOrAbort("Operator emergency X-Ray OFF");
+        const auto res = runtime_->devices().manualXRayOffAll();
+        report(shell_, res.ok() ? QStringLiteral("双源 X-Ray 已全部关束确认")
+                                : QString::fromUtf8(res.error.message.c_str()),
+               !res.ok());
+        refreshPanelsAndLiveStream();
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.acq.beamoff"), beamOff,
+        {QStringLiteral("设备"), QStringLiteral("采集与安全"), CommandSize::Small, {}});
+
+    auto *roleToggle = action(shell_.window(), QStringLiteral("维护工程师权限"),
+                              QStringLiteral("settings"));
+    roleToggle->setCheckable(true);
+    roleToggle->setChecked(false);
+    QObject::connect(roleToggle, &QAction::toggled, shell_.window(), [this](bool maint) {
+        if (!runtime_) return;
+        runtime_->devices().setCurrentRole(
+            maint ? acq::UserRole::MaintenanceEngineer : acq::UserRole::Operator);
+        report(shell_, maint ? QStringLiteral("已切换至维护工程师权限（已记录审计）")
+                             : QStringLiteral("已切换回操作员权限"));
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.acq.role"), roleToggle,
+        {QStringLiteral("设备"), QStringLiteral("采集与安全"), CommandSize::Small, {}});
+
+    context.setStatusField(QStringLiteral("product"), formatProductStatus(*runtime_));
+
+    // #6: Module tracks and explicitly stops/deletes its own QTimer in ~DeviceModule()!
+    pollTimer_ = new QTimer(shell_.window());
+    pollTimer_->setInterval(50); // 20 Hz UI throttle
+    QObject::connect(pollTimer_, &QTimer::timeout, shell_.window(), [this]() {
+        refreshPanelsAndLiveStream();
+    });
+    pollTimer_->start();
+}
+
+LogModule::LogModule(workbench::WorkbenchShell &shell,
+                     acq::AcquisitionRuntime *runtime)
+    : shell_(shell), runtime_(runtime) {}
+
+LogModule::~LogModule() {
+    if (pollTimer_) {
+        pollTimer_->stop();
+        pollTimer_->disconnect();
+        delete pollTimer_;
+    }
 }
 
 QString LogModule::moduleId() const { return QStringLiteral("ct.logs"); }
 void LogModule::registerWith(workbench::WorkbenchContext &context) {
     log_ = new LogPanel;
-    auto *alarm = new AlarmPanel;
-    auto *tasks = new TaskQueuePanel;
+    alarms_ = new AlarmPanel(runtime_);
+    tasks_ = new TaskQueuePanel(runtime_);
+    alarms_->onStatusFeedback = [this](const QString &msg, bool err) {
+        report(shell_, msg, err);
+    };
     registered_ &= context.addPanel(QStringLiteral("panel.log"), QStringLiteral("采集日志"),
         log_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
     registered_ &= context.addPanel(QStringLiteral("panel.alarms"), QStringLiteral("设备告警"),
-        alarm, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
+        alarms_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
     registered_ &= context.addPanel(QStringLiteral("panel.tasks"), QStringLiteral("任务队列"),
-        tasks, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
+        tasks_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
     auto *clear = action(shell_.window(), QStringLiteral("清空日志视图"),
                          QStringLiteral("dismiss"));
     QObject::connect(clear, &QAction::triggered, shell_.window(),
@@ -410,14 +631,28 @@ void LogModule::registerWith(workbench::WorkbenchContext &context) {
     });
     registered_ &= context.addCommand(QStringLiteral("ct.log.folder"), folder,
         {QStringLiteral("设备"), QStringLiteral("日志"), CommandSize::Small, {}});
+
+    if (runtime_) {
+        pollTimer_ = new QTimer(shell_.window());
+        pollTimer_->setInterval(120);
+        QObject::connect(pollTimer_, &QTimer::timeout, shell_.window(), [this]() {
+            if (alarms_ && alarms_->isVisible()) alarms_->refreshFromRuntime();
+            if (tasks_ && tasks_->isVisible()) tasks_->refreshFromRuntime();
+        });
+        pollTimer_->start();
+    }
 }
+
+SettingsModule::SettingsModule(workbench::WorkbenchShell &shell,
+                               acq::AcquisitionRuntime *runtime)
+    : shell_(shell), runtime_(runtime) {}
 
 QString SettingsModule::moduleId() const { return QStringLiteral("ct.settings"); }
 void SettingsModule::registerWith(workbench::WorkbenchContext &context) {
     auto *settings = action(shell_.window(), QStringLiteral("应用设置…"),
                             QStringLiteral("settings"), QKeySequence(QStringLiteral("Ctrl+,")));
     QObject::connect(settings, &QAction::triggered, shell_.window(), [this]() {
-        SettingsDialog dialog(shell_.window());
+        SettingsDialog dialog(shell_.window(), runtime_);
         if (dialog.exec() != QDialog::Accepted) return;
         NotificationManager::instance().syncPreferences();
         for (const auto &id : shell_.documentIds()) {

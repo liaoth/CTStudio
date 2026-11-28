@@ -150,6 +150,97 @@ set_target_properties(WorkbenchCore WorkbenchWidgets PROPERTIES
 set_target_properties(WorkbenchWidgets PROPERTIES EXPORT_NAME Widgets)
 
 # ---------------------------------------------------------------------------
+# Device Adapters & Industrial Acquisition Core (Section 5.2 of Spec)
+# ---------------------------------------------------------------------------
+option(CTSTUDIO_BUILD_VAREX4343HE "Build Varex 4343HE detector library" ON)
+if(CTSTUDIO_BUILD_VAREX4343HE)
+    set(VAREX4343HE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(VAREX4343HE_BUILD_QT OFF CACHE BOOL "" FORCE)
+    set(VAREX4343HE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(VAREX4343HE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(devices/varex4343he)
+endif()
+
+add_library(ct_adapter_s300 STATIC
+    devices/s300_xcom/S300XComSource.cpp
+    devices/s300_xcom/S300XComSource.h)
+target_include_directories(ct_adapter_s300 PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition
+    ${CMAKE_CURRENT_SOURCE_DIR}/devices/s300_xcom)
+if(WIN32)
+    target_link_libraries(ct_adapter_s300 PRIVATE ole32 oleaut32)
+endif()
+ct_enable_utf8(ct_adapter_s300)
+set_target_properties(ct_adapter_s300 PROPERTIES DEBUG_POSTFIX "")
+
+add_library(ct_adapter_s600 STATIC
+    devices/s600/S600Source.cpp
+    devices/s600/S600Source.h)
+target_include_directories(ct_adapter_s600 PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition
+    ${CMAKE_CURRENT_SOURCE_DIR}/devices/s600)
+ct_enable_utf8(ct_adapter_s600)
+set_target_properties(ct_adapter_s600 PROPERTIES DEBUG_POSTFIX "")
+
+add_library(ct_adapter_dline STATIC
+    devices/dline/DLineDetector.cpp
+    devices/dline/DLineDetector.h)
+target_include_directories(ct_adapter_dline PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition
+    ${CMAKE_CURRENT_SOURCE_DIR}/devices/dline)
+ct_enable_utf8(ct_adapter_dline)
+set_target_properties(ct_adapter_dline PROPERTIES DEBUG_POSTFIX "")
+
+add_library(ct_adapter_motion STATIC
+    devices/motion/MotionAndAuxAdapters.cpp
+    devices/motion/MotionAndAuxAdapters.h)
+target_include_directories(ct_adapter_motion PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition
+    ${CMAKE_CURRENT_SOURCE_DIR}/devices/motion)
+ct_enable_utf8(ct_adapter_motion)
+set_target_properties(ct_adapter_motion PROPERTIES DEBUG_POSTFIX "")
+
+add_library(ct_adapter_safety STATIC
+    devices/safety_io/SafetyMonitor.cpp
+    devices/safety_io/SafetyMonitor.h)
+target_include_directories(ct_adapter_safety PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition
+    ${CMAKE_CURRENT_SOURCE_DIR}/devices/safety_io)
+ct_enable_utf8(ct_adapter_safety)
+set_target_properties(ct_adapter_safety PROPERTIES DEBUG_POSTFIX "")
+
+add_library(ct_acquisition_core STATIC
+    src/acquisition/DomainTypes.h
+    src/acquisition/DeviceInterfaces.h
+    src/acquisition/VarexD4343Adapter.cpp
+    src/acquisition/VarexD4343Adapter.h
+    src/acquisition/AlarmAuditService.cpp
+    src/acquisition/AlarmAuditService.h
+    src/acquisition/CalibrationCatalog.cpp
+    src/acquisition/CalibrationCatalog.h
+    src/acquisition/RunStore.cpp
+    src/acquisition/RunStore.h
+    src/acquisition/DeviceManager.cpp
+    src/acquisition/DeviceManager.h
+    src/acquisition/AcquisitionService.cpp
+    src/acquisition/AcquisitionService.h
+    src/acquisition/AcquisitionRuntime.cpp
+    src/acquisition/AcquisitionRuntime.h)
+target_include_directories(ct_acquisition_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition)
+target_link_libraries(ct_acquisition_core PUBLIC
+    Qt6::Core
+    Varex4343HE::Core
+    ct_adapter_s300
+    ct_adapter_s600
+    ct_adapter_dline
+    ct_adapter_motion
+    ct_adapter_safety)
+ct_enable_utf8(ct_acquisition_core)
+set_target_properties(ct_acquisition_core PROPERTIES DEBUG_POSTFIX "")
+
+# ---------------------------------------------------------------------------
 # Application targets
 # ---------------------------------------------------------------------------
 
@@ -196,7 +287,7 @@ add_library(ct_application_modules STATIC
     src/StatusPanels.h)
 target_include_directories(ct_application_modules PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_application_modules PUBLIC
-    ct_image_core WorkbenchWidgets PRIVATE ct_logging
+    ct_image_core ct_acquisition_core WorkbenchWidgets PRIVATE ct_logging
     Qt6::Widgets Qt6::Gui Qt6::Svg)
 ct_enable_utf8(ct_application_modules)
 set_target_properties(ct_application_modules PROPERTIES DEBUG_POSTFIX "")
@@ -278,6 +369,16 @@ if(BUILD_TESTING)
     set_target_properties(CtMigrationTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME CtMigration COMMAND CtMigrationTest)
     set_tests_properties(CtMigration PROPERTIES TIMEOUT 120)
+
+    add_executable(CtAcquisitionTest tests/CtAcquisitionTest.cpp)
+    target_link_libraries(CtAcquisitionTest PRIVATE
+        ct_application_modules ct_acquisition_core ct_logging
+        GTest::gtest Qt6::Widgets)
+    add_dependencies(CtAcquisitionTest ct_fluent_icons)
+    ct_enable_utf8(CtAcquisitionTest)
+    set_target_properties(CtAcquisitionTest PROPERTIES DEBUG_POSTFIX "")
+    add_test(NAME CtAcquisition COMMAND CtAcquisitionTest)
+    set_tests_properties(CtAcquisition PROPERTIES TIMEOUT 180)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -325,9 +426,3 @@ qt_generate_deploy_app_script(
     NO_TRANSLATIONS
     NO_UNSUPPORTED_PLATFORM_ERROR)
 install(SCRIPT ${CT_DEPLOY_SCRIPT})
-
-# Optional standalone detector SDK; CTStudio does not link it.
-option(CTSTUDIO_BUILD_VAREX4343HE "Build the standalone Varex 4343HE device library" OFF)
-if(CTSTUDIO_BUILD_VAREX4343HE)
-    add_subdirectory(devices/varex4343he)
-endif()

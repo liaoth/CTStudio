@@ -1,0 +1,63 @@
+#pragma once
+
+#include "AcquisitionService.h"
+#include "AlarmAuditService.h"
+#include "CalibrationCatalog.h"
+#include "DeviceManager.h"
+#include "VarexD4343Adapter.h"
+
+#include "../../devices/dline/DLineDetector.h"
+#include "../../devices/motion/MotionAndAuxAdapters.h"
+#include "../../devices/s300_xcom/S300XComSource.h"
+#include "../../devices/s600/S600Source.h"
+#include "../../devices/safety_io/SafetyMonitor.h"
+
+#include <filesystem>
+#include <memory>
+
+namespace ct::acq {
+
+struct RuntimeOptions {
+    bool useRealHardware = false;
+    std::filesystem::path projectRoot;
+    int simulatedMotionStepMs = 4;
+    int simulatedSourceSettleMs = 8;
+};
+
+// Owns the full non-singleton industrial acquisition stack for constructor
+// injection into UI modules and integration tests (Section 5.1).
+class AcquisitionRuntime final {
+public:
+    explicit AcquisitionRuntime(RuntimeOptions options = {});
+    ~AcquisitionRuntime();
+
+    S600Source &s600() { return *s600_; }
+    S300XComSource &s300() { return *s300_; }
+    VarexD4343Adapter &d4343() { return *d4343_; }
+    DLineDetector &dline() { return *dline_; }
+    MotionControllerAdapter &motionAdapter() { return *motion_; }
+    CollimatorAdapter &collimatorAdapter() { return *collimator_; }
+    FilterChangerAdapter &filterAdapter() { return *filter_; }
+    SafetyMonitorAdapter &safetyAdapter() { return *safety_; }
+
+    CalibrationCatalog &catalog() { return catalog_; }
+    AlarmAuditService &alarms() { return alarms_; }
+    DeviceManager &devices() { return *deviceManager_; }
+    AcquisitionService &acquisition() { return *acquisitionService_; }
+
+private:
+    CalibrationCatalog catalog_;
+    AlarmAuditService alarms_;
+    std::unique_ptr<SafetyMonitorAdapter> safety_;
+    std::unique_ptr<S600Source> s600_;
+    std::unique_ptr<S300XComSource> s300_;
+    std::unique_ptr<VarexD4343Adapter> d4343_;
+    std::unique_ptr<DLineDetector> dline_;
+    std::unique_ptr<MotionControllerAdapter> motion_;
+    std::unique_ptr<CollimatorAdapter> collimator_;
+    std::unique_ptr<FilterChangerAdapter> filter_;
+    std::unique_ptr<DeviceManager> deviceManager_;
+    std::unique_ptr<AcquisitionService> acquisitionService_;
+};
+
+} // namespace ct::acq

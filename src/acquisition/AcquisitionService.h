@@ -1,0 +1,81 @@
+#pragma once
+
+#include "AlarmAuditService.h"
+#include "CalibrationCatalog.h"
+#include "DeviceManager.h"
+#include "RunStore.h"
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace ct::acq {
+
+struct PreviewImagePacket {
+    std::string runId;
+    PairId pair = PairId::P300_AREA;
+    ScanKind kind = ScanKind::AreaDR;
+    std::uint64_t epoch = 0;
+    std::uint64_t sampleSequence = 0;
+    int width = 0;
+    int height = 0;
+    int validBits = 16;
+    double positionOrAngle = 0.0;
+    bool valid = true;
+    std::string caption;
+    std::shared_ptr<const std::vector<std::uint16_t>> pixels;
+};
+
+struct PreFlightReport {
+    bool passed = false;
+    std::uint64_t estimatedSamples = 0;
+    std::uint64_t estimatedBytes = 0;
+    std::vector<std::string> blockingReasons;
+};
+
+// Section 5.1, 6.2 & 8: Unified Acquisition Service, Recipe Compiler,
+// ScanExecutor (Area DR / SZ-DZ Line DR / Area Step CT / Area Continuous CT /
+// Line CT & Multi-Slice), and Decoupled Preview/Storage Pipeline.
+class AcquisitionService final {
+public:
+    AcquisitionService(DeviceManager &devices,
+                       CalibrationCatalog &catalog,
+                       AlarmAuditService &alarms,
+                       std::filesystem::path defaultProjectRoot);
+    ~AcquisitionService();
+
+    PreFlightReport validateRecipe(const ScanRecipe &recipe) const;
+
+    // Starts execution asynchronously on dedicated ScanExecutor worker thread.
+    CommandResult startRun(const ScanRecipe &recipe, std::string *outRunId = nullptr);
+
+    // Synchronous convenience helper for deterministic tests & CLI workflows.
+    RunSummary waitForCurrentRun(std::chrono::milliseconds timeout =
+                                     std::chrono::milliseconds(30000));
+
+    // Pause is ONLY allowed at safe boundaries in AreaStepCT and multi-slice LineCT (Section 7.1).
+    CommandResult requestPause();
+    CommandResult requestResume();
+    CommandResult requestStopOrAbort(const std::string &reason = "Operator requested stop");
+
+    bool isRunningOrPaused() const;
+    std::optional<RunSummary> activeRunSummary() const;
+    std::vector<RunSummary> runHistory() const;
+
+    // Coalesced, non-blocking preview pull for 15-30 Hz UI timer (never blocks formal storage!).
+    std::optional<PreviewImagePacket> takeLatestPreview();
+
+    void setDefaultProjectRoot(std::filesystem::path root);
+    std::filesystem::path defaultProjectRoot() const;
+
+    void setRunStoreWriteFailureForTest(bool fail);
+    void setStateChangedCallback(std::function<void()> cb);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace ct::acq
