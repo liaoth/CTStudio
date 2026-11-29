@@ -23,7 +23,7 @@ Windows x64、MSVC14.44、Qt6.11.0、CMake/Ninja；设备测试使用模拟后�
 | 安装包独立consumer（两库、Debug/Release） | 从安装的examples源码使用find_package构建；纯C++与Qt示例均退出0，使用模拟设备 |
 | 安装后的WorkbenchKit模板（Debug/Release） | 从独立模板与安装包构建，WorkbenchNotes --smoke均退出0 |
 | 仓库检查 | 文档相对链接、21,847个Fluent SVG及许可通过；候选源码及历史文本blob凭据模式扫描未命中；无SDK/可执行大文件待上传 |
-| 清理 | 已预览明确生成目录；执行结果在交付前更新 |
+| 清理 | 源码快照95b5a9b5提交后删除17个明确生成目录；标准两组构建及精选验收证据保留，复查无剩余匹配项 |
 
 关键命令：
 
@@ -50,3 +50,5 @@ git diff --cached --check
 标准Debug/Release两组保留；独立库的新构建、安装与consumer归入各组validation。旧专项截图、旧设备out、下载工具与文档提取缓存可清理；原始厂商资料、用户设置及扫描项目不删除。
 
 交付使用私有GitHub仓库及普通Git推送，不新增整个项目的开源许可，不强推或重写历史。编译通过不代表系统已获真实出束、轨迹或安全回路放行；没有在本轮验证的静态库/无SDK组合沿用各库明确标注的历史结果，不冒称重新验收。
+
+仓库地址：https://github.com/liaoth/CTStudio 。保留原main全部历史，后续普通提交继续跟踪origin/main；本机登录凭据只由GitHub CLI凭据助手提供，不写入源码或远程URL。
