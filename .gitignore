@@ -3,3 +3,30 @@ build/
 .vs/
 *.user
 CMakeUserPresets.json
+
+# Generated/local-only content (including standalone device builds)
+**/out/
+**/build/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+Testing/
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+*.log
+*.tmp
+*.bak
+.env
+.env.*
+!.env.example
+# Captures are acceptance artifacts, not design sources
+/design/screenshots/
+# Machine deployment inputs must never enter source control
+hardware.json
+*.tlb
+*.pdb
+*.ilk

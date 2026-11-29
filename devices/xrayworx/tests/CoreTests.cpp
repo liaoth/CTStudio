@@ -1,0 +1,201 @@
+#include <xrayworx/Source.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <thread>
+
+namespace {
+
+int gFailures = 0;
+
+void expect(bool cond, const char *expr, int line) {
+    if (!cond) {
+        std::cerr << "FAIL line " << line << ": " << expr << "\n";
+        ++gFailures;
+    }
+}
+
+#define EXPECT(x) expect((x), #x, __LINE__)
+
+void testConnectLifecycleAndErrors() {
+    xrayworx::SimulatedOptions failOpts;
+    failOpts.failConnect = true;
+    xrayworx::Source failSrc(xrayworx::makeSimulatedBackend(failOpts));
+    auto res = failSrc.connect().get();
+    EXPECT(!res);
+    EXPECT(res.code == xrayworx::ErrorCode::Disconnected);
+    EXPECT(failSrc.snapshot().state == xrayworx::State::Disconnected);
+
+    xrayworx::SimulatedOptions opts;
+    opts.commandSettleMs = 5;
+    std::shared_ptr<xrayworx::SimulatedControl> ctrl;
+    xrayworx::Source src(xrayworx::makeSimulatedBackend(opts, &ctrl));
+
+    // Operations before connect fail explicitly
+    EXPECT(!src.setParameters({100.0, 100.0}).get());
+    EXPECT(!src.requestXRayOn().get());
+
+    // Invalid timeout rejected
+    xrayworx::ConnectionOptions badConn;
+    badConn.connectTimeout = std::chrono::milliseconds(0);
+    EXPECT(src.connect(badConn).get().code == xrayworx::ErrorCode::InvalidArgument);
+
+    // Connect succeeds
+    EXPECT(static_cast<bool>(src.connect().get()));
+    auto snap = src.snapshot();
+    EXPECT(snap.state == xrayworx::State::Ready);
+    EXPECT(snap.device.simulated);
+    EXPECT(snap.device.serialNumber == "SIM-XRW300-001");
+    EXPECT(snap.telemetry.confirmedXRayOff());
+    EXPECT(!snap.telemetry.startupCompleted);
+
+    // Duplicate connect rejected
+    EXPECT(src.connect().get().code == xrayworx::ErrorCode::InvalidState);
+
+    // Disconnect succeeds and is idempotent
+    EXPECT(static_cast<bool>(src.disconnect().get()));
+    EXPECT(src.snapshot().state == xrayworx::State::Disconnected);
+    EXPECT(static_cast<bool>(src.disconnect().get()));
+}
+
+void testStartUpParametersAndEmission() {
+    xrayworx::SimulatedOptions opts;
+    opts.commandSettleMs = 10;
+    std::shared_ptr<xrayworx::SimulatedControl> ctrl;
+    xrayworx::Source src(xrayworx::makeSimulatedBackend(opts, &ctrl));
+    EXPECT(static_cast<bool>(src.connect().get()));
+
+    // Must run StartUp before X-Ray ON
+    auto onBeforeStartUp = src.requestXRayOn().get();
+    EXPECT(!onBeforeStartUp);
+    EXPECT(onBeforeStartUp.code == xrayworx::ErrorCode::InvalidState);
+
+    // Envelope checks: kV, current, power
+    EXPECT(src.setParameters({350.0, 100.0}).get().code == xrayworx::ErrorCode::InvalidArgument);
+    EXPECT(src.setParameters({10.0, 100.0}).get().code == xrayworx::ErrorCode::InvalidArgument);
+    EXPECT(src.setParameters({300.0, 1100.0}).get().code == xrayworx::ErrorCode::InvalidArgument);
+    // 250 kV * 1500 uA? Try 250 kV * 1300? Within uA=1000: 300 kV * 1001 or 300 kV * 1000 = 300W ok
+    EXPECT(static_cast<bool>(src.setParameters({200.0, 800.0}).get())); // 160 W
+
+    // Run StartUp
+    xrayworx::MaintenanceOptions su;
+    su.kind = xrayworx::AutoFunction::StartUp;
+    EXPECT(static_cast<bool>(src.runMaintenance(su).get()));
+    auto snap = src.snapshot();
+    EXPECT(snap.state == xrayworx::State::Ready);
+    EXPECT(snap.telemetry.startupCompleted);
+
+    // SmartRefresh +10 kV check
+    EXPECT(static_cast<bool>(src.setParameters({295.0, 500.0}).get()));
+    xrayworx::MaintenanceOptions sr;
+    sr.kind = xrayworx::AutoFunction::SmartRefresh;
+    EXPECT(src.runMaintenance(sr).get().code == xrayworx::ErrorCode::InvalidArgument);
+
+    EXPECT(static_cast<bool>(src.setParameters({200.0, 500.0}).get()));
+    EXPECT(static_cast<bool>(src.runMaintenance(sr).get()));
+
+    // FilamentAdjust & CenterActive
+    xrayworx::MaintenanceOptions fa;
+    fa.kind = xrayworx::AutoFunction::FilamentAdjust;
+    EXPECT(static_cast<bool>(src.runMaintenance(fa).get()));
+    xrayworx::MaintenanceOptions ca;
+    ca.kind = xrayworx::AutoFunction::CenterActive;
+    EXPECT(static_cast<bool>(src.runMaintenance(ca).get()));
+
+    // X-Ray ON and OFF
+    EXPECT(static_cast<bool>(src.requestXRayOn().get()));
+    snap = src.snapshot();
+    EXPECT(snap.state == xrayworx::State::Emitting);
+    EXPECT(snap.telemetry.xrayActualOn.value_or(false));
+    EXPECT(snap.telemetry.xrayReady);
+    EXPECT(snap.telemetry.actualKv == 200.0);
+    EXPECT(snap.telemetry.actualCurrentMicroAmp == 500.0);
+
+    EXPECT(static_cast<bool>(src.requestXRayOff().get()));
+    snap = src.snapshot();
+    EXPECT(snap.state == xrayworx::State::Ready);
+    EXPECT(snap.telemetry.confirmedXRayOff());
+    EXPECT(!snap.telemetry.xrayReady);
+}
+
+void testFaultsAccessAndCancel() {
+    xrayworx::SimulatedOptions opts;
+    opts.commandSettleMs = 80;
+    std::shared_ptr<xrayworx::SimulatedControl> ctrl;
+    xrayworx::Source src(xrayworx::makeSimulatedBackend(opts, &ctrl));
+    EXPECT(static_cast<bool>(src.connect().get()));
+
+    // Async maintenance can be canceled immediately by requestXRayOff
+    xrayworx::MaintenanceOptions su;
+    su.kind = xrayworx::AutoFunction::StartUp;
+    auto maintFut = src.runMaintenance(su);
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    EXPECT(static_cast<bool>(src.requestXRayOff().get()));
+    auto maintRes = maintFut.get();
+    EXPECT(!maintRes);
+    EXPECT(maintRes.code == xrayworx::ErrorCode::Canceled);
+
+    // Now complete StartUp normally
+    EXPECT(static_cast<bool>(src.runMaintenance(su).get()));
+
+    // Acknowledged-only command times out (never treated as complete)
+    ctrl->injectCommandAcknowledgeOnly(true);
+    xrayworx::MaintenanceOptions ca;
+    ca.kind = xrayworx::AutoFunction::CenterActive;
+    ca.timeout = std::chrono::milliseconds(40);
+    auto ackRes = src.runMaintenance(ca).get();
+    EXPECT(!ackRes);
+    EXPECT(ackRes.code == xrayworx::ErrorCode::Timeout);
+    EXPECT(static_cast<bool>(src.resetFault().get()));
+    EXPECT(src.requestXRayOn().get().code == xrayworx::ErrorCode::Timeout);
+    ctrl->injectCommandAcknowledgeOnly(false);
+
+    // Read/write access gating
+    ctrl->injectAccessRights(true, false);
+    EXPECT(src.setParameters({120.0, 100.0}).get().code == xrayworx::ErrorCode::PermissionDenied);
+    EXPECT(src.requestXRayOn().get().code == xrayworx::ErrorCode::PermissionDenied);
+    ctrl->injectAccessRights(true, true);
+
+    // Flashover during emission locks X-ray and faults until cleared + reset
+    EXPECT(static_cast<bool>(src.requestXRayOn().get()));
+    ctrl->injectFlashover(true);
+    (void)src.query().get();
+    auto snap = src.snapshot();
+    EXPECT(snap.state == xrayworx::State::Faulted);
+    EXPECT(snap.telemetry.flashoverCount == 1);
+    EXPECT(snap.telemetry.isLockingXray);
+    EXPECT(!snap.telemetry.xrayReady);
+    EXPECT(!src.resetFault().get());
+    ctrl->clearFlashoverLock();
+    EXPECT(static_cast<bool>(src.resetFault().get()));
+    EXPECT(src.snapshot().state == xrayworx::State::Ready);
+
+    // Unconfirmed X-Ray OFF leaves actual state unknown (std::nullopt) and blocks reset
+    EXPECT(static_cast<bool>(src.requestXRayOn().get()));
+    ctrl->injectUnconfirmedXRayOff(true);
+    auto offRes = src.requestXRayOff().get();
+    EXPECT(!offRes);
+    snap = src.snapshot();
+    EXPECT(!snap.telemetry.xrayActualOn.has_value());
+    EXPECT(!snap.telemetry.confirmedXRayOff());
+    EXPECT(!src.resetFault().get());
+    ctrl->injectUnconfirmedXRayOff(false);
+    EXPECT(static_cast<bool>(src.resetFault().get()));
+}
+
+} // namespace
+
+int main() {
+    testConnectLifecycleAndErrors();
+    testStartUpParametersAndEmission();
+    testFaultsAccessAndCancel();
+    if (gFailures != 0) {
+        std::cerr << "CoreTests FAILED with " << gFailures << " error(s)\n";
+        return 1;
+    }
+    std::cout << "CoreTests PASSED\n";
+    return 0;
+}

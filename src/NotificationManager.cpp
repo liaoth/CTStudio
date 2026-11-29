@@ -1,7 +1,7 @@
 #include "NotificationManager.h"
 
 #include "AppSettings.h"
-#include "IconManager.h"
+#include "ui/theme/IconManager.h"
 
 
 #ifdef Q_OS_WIN

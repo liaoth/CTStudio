@@ -166,15 +166,22 @@ if(CTSTUDIO_BUILD_VAREX4343HE)
     add_subdirectory(devices/varex4343he)
 endif()
 
+option(CTSTUDIO_BUILD_XRAYWORX "Build X-RAY WorX source library" ON)
+if(CTSTUDIO_BUILD_XRAYWORX)
+    set(XRAYWORX_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(XRAYWORX_BUILD_QT OFF CACHE BOOL "" FORCE)
+    set(XRAYWORX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(XRAYWORX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(devices/xrayworx)
+endif()
+
 add_library(ct_adapter_s300 STATIC
     devices/s300_xcom/S300XComSource.cpp
     devices/s300_xcom/S300XComSource.h)
 target_include_directories(ct_adapter_s300 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition
     ${CMAKE_CURRENT_SOURCE_DIR}/devices/s300_xcom)
-if(WIN32)
-    target_link_libraries(ct_adapter_s300 PRIVATE ole32 oleaut32)
-endif()
+target_link_libraries(ct_adapter_s300 PUBLIC XRayWorX::Core)
 ct_enable_utf8(ct_adapter_s300)
 set_target_properties(ct_adapter_s300 PROPERTIES DEBUG_POSTFIX "")
 
@@ -304,25 +311,35 @@ add_custom_target(ct_opencv_dlls DEPENDS "${CT_RUNTIME_DLL_STAMP}")
 add_library(ct_image_core STATIC
     src/AppSettings.cpp
     src/AppSettings.h
-    src/IconManager.cpp
-    src/IconManager.h
     src/NotificationManager.cpp
     src/NotificationManager.h
     src/io/CtImageCodec.cpp
     src/io/CtImageCodec.h
-    src/RawImportDialog.cpp
-    src/RawImportDialog.h
     src/ImageHistoryStack.h
-    src/ImageCanvas.cpp
-    src/ImageCanvas.h
-    src/ImageSaveDialog.cpp
-    src/ImageSaveDialog.h
-    src/ImageWindow.cpp
-    src/ImageWindow.h
-    src/Theme.cpp
-    src/Theme.h
     src/TestImages.cpp
-    src/TestImages.h)
+    src/TestImages.h
+    # Unified UI Theme & Icons (loads design/design-tokens.json + resources/themes/*.qss)
+    src/ui/theme/ThemeManager.cpp
+    src/ui/theme/ThemeManager.h
+    src/ui/theme/IconManager.cpp
+    src/ui/theme/IconManager.h
+    # Reusable UI Components, Dialogs & Windows
+    src/ui/components/UiPrimitives.cpp
+    src/ui/components/UiPrimitives.h
+    src/ui/components/ImageCanvas.cpp
+    src/ui/components/ImageCanvas.h
+    src/ui/dialogs/ImageSaveDialog.cpp
+    src/ui/dialogs/ImageSaveDialog.h
+    src/ui/dialogs/RawImportDialog.cpp
+    src/ui/dialogs/RawImportDialog.h
+    src/ui/windows/ImageWindow.cpp
+    src/ui/windows/ImageWindow.h
+    resources/resources.qrc)
+set_target_properties(ct_image_core PROPERTIES AUTORCC ON)
+qt_add_resources(ct_image_core "ct_design_tokens"
+    PREFIX "/ct/design"
+    BASE design
+    FILES design/design-tokens.json)
 target_include_directories(ct_image_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_core
     PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets ct_image_processing
@@ -335,18 +352,20 @@ ct_enable_utf8(ct_image_core)
 add_library(ct_application_modules STATIC
     src/CtModules.cpp
     src/CtModules.h
-    src/FileExplorerPanel.cpp
-    src/FileExplorerPanel.h
-    src/ImageToolDialogs.cpp
-    src/ImageToolDialogs.h
-    src/SettingsDialog.cpp
-    src/SettingsDialog.h
-    src/LogPanel.cpp
-    src/LogPanel.h
-    src/SplashScreen.cpp
-    src/SplashScreen.h
-    src/StatusPanels.cpp
-    src/StatusPanels.h)
+    src/ui/components/FileExplorerPanel.cpp
+    src/ui/components/FileExplorerPanel.h
+    src/ui/components/LogPanel.cpp
+    src/ui/components/LogPanel.h
+    src/ui/components/StatusPanels.cpp
+    src/ui/components/StatusPanels.h
+    src/ui/layouts/WorkspaceLayout.cpp
+    src/ui/layouts/WorkspaceLayout.h
+    src/ui/dialogs/ImageToolDialogs.cpp
+    src/ui/dialogs/ImageToolDialogs.h
+    src/ui/dialogs/SettingsDialog.cpp
+    src/ui/dialogs/SettingsDialog.h
+    src/ui/windows/SplashScreen.cpp
+    src/ui/windows/SplashScreen.h)
 target_include_directories(ct_application_modules PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_application_modules PUBLIC
     ct_image_core ct_acquisition_core WorkbenchWidgets PRIVATE ct_logging
@@ -359,15 +378,6 @@ target_link_libraries(CTStudio PRIVATE
     ct_application_modules ct_logging WorkbenchWidgets
     Qt6::Widgets Qt6::Gui Qt6::Svg)
 ct_enable_utf8(CTStudio)
-qt_add_resources(CTStudio "ct_icons"
-    PREFIX "/ct/icons"
-    BASE resources/icons
-    FILES
-        resources/icons/check.svg
-        resources/icons/chevron-down.svg
-        resources/icons/chevron-left.svg
-        resources/icons/chevron-right.svg
-        resources/icons/chevron-up.svg)
 target_sources(CTStudio PRIVATE resources/CTStudio.manifest)
 set_target_properties(ct_image_core CTStudio PROPERTIES
     DEBUG_POSTFIX "")
@@ -451,6 +461,16 @@ if(BUILD_TESTING)
     set_target_properties(CtImageProcessingTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME CtImageProcessing COMMAND CtImageProcessingTest)
     set_tests_properties(CtImageProcessing PROPERTIES TIMEOUT 240)
+
+    add_executable(CtVisualTest tests/visual/VisualRegressionTest.cpp)
+    target_link_libraries(CtVisualTest PRIVATE
+        ct_application_modules ct_acquisition_core ct_image_processing ct_logging
+        GTest::gtest Qt6::Widgets)
+    add_dependencies(CtVisualTest ct_fluent_icons ct_opencv_dlls)
+    ct_enable_utf8(CtVisualTest)
+    set_target_properties(CtVisualTest PROPERTIES DEBUG_POSTFIX "")
+    add_test(NAME CtVisual COMMAND CtVisualTest)
+    set_tests_properties(CtVisual PROPERTIES TIMEOUT 180)
 endif()
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ImageCanvas.h"
+#include "ui/components/ImageCanvas.h"
 
 #include <workbench/WorkbenchShell.h>
 

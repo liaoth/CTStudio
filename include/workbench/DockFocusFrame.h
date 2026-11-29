@@ -7,7 +7,7 @@
 #include <functional>
 
 class QWidget;
-namespace ads { class CDockAreaWidget; class CDockManager; }
+namespace ads { class CDockAreaWidget; class CDockManager; class CDockWidget; }
 
 namespace workbench {
 class WORKBENCH_WIDGETS_API DockFocusFrame : public QObject {
@@ -30,6 +30,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 private:
     bool belongsToWorkspace(ads::CDockAreaWidget *area) const;
+    void scheduleRefresh();
     void refreshFrame();
     void updateFrameGeometry();
     QPointer<ads::CDockManager> outer_;
@@ -37,6 +38,8 @@ private:
     QPointer<ads::CDockAreaWidget> ignoredArea_;
     QPointer<ads::CDockAreaWidget> area_;
     QPointer<QWidget> frame_;
+    QPointer<ads::CDockWidget> focusedDock_;
+    bool refreshPending_ = false;
     QColor accent_ = QColor(QStringLiteral("#8b7cf6"));
     qreal panelRadius_ = 6;
     qreal tabRadius_ = 4;

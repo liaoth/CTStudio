@@ -1,15 +1,15 @@
 #include "CtModules.h"
 #include "AppSettings.h"
-#include "IconManager.h"
-#include "ImageCanvas.h"
-#include "ImageSaveDialog.h"
-#include "ImageWindow.h"
-#include "LogPanel.h"
+#include "ui/theme/IconManager.h"
+#include "ui/components/ImageCanvas.h"
+#include "ui/dialogs/ImageSaveDialog.h"
+#include "ui/windows/ImageWindow.h"
+#include "ui/components/LogPanel.h"
 #include "Logging.h"
 #include "NotificationManager.h"
-#include "SettingsDialog.h"
-#include "SplashScreen.h"
-#include "Theme.h"
+#include "ui/dialogs/SettingsDialog.h"
+#include "ui/windows/SplashScreen.h"
+#include "ui/theme/ThemeManager.h"
 
 #include <DockWidget.h>
 #include <DockWidgetTab.h>

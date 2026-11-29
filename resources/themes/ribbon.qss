@@ -1,0 +1,136 @@
+/* ============================================================================
+ * CTStudio Unified VS 2026 Fluent UI — SARibbon & Title Bar Template
+ * ============================================================================ */
+
+SARibbonBar, SARibbonTabBar {
+    background: @SHELL_BG;
+    color: @TEXT_PRI;
+    border: none;
+    font-family: "Segoe UI", "Microsoft YaHei UI";
+    font-size: @PT_BODYpt;
+}
+SARibbonStackedWidget, SARibbonCategory {
+    background: @COMMAND_BG;
+    color: @TEXT_PRI;
+    border: none;
+    border-bottom: 1px solid @BORDER_DEF;
+}
+SARibbonPanel {
+    background: @PANEL_BG;
+    color: @TEXT_PRI;
+    border: none;
+    border-right: 1px solid @BORDER_SUB;
+    margin: 2px 0px;
+}
+SARibbonPanelLabel {
+    color: @TEXT_SEC;
+    background: transparent;
+    border: none;
+    font-size: @PT_SMALLpt;
+    padding-top: 1px;
+}
+SARibbonSeparatorWidget {
+    background: @BORDER_DEF;
+}
+SARibbonTabBar::tab {
+    color: @TEXT_SEC;
+    background: transparent;
+    padding: 3px 13px;
+    min-width: 56px;
+    margin: 0px 1px 0px 0px;
+    border-top-left-radius: @R_TABpx;
+    border-top-right-radius: @R_TABpx;
+    border-bottom: 2px solid transparent;
+}
+SARibbonTabBar::tab:hover {
+    background: @CTRL_HOVER;
+    color: @TEXT_PRI;
+}
+SARibbonTabBar::tab:selected {
+    background: @PANEL_BG;
+    color: @TEXT_PRI;
+    font-weight: 600;
+    border-bottom: 1px solid @FOCUS;
+}
+SARibbonToolButton {
+    color: @TEXT_PRI;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: @R_CONTROLpx;
+    padding: 3px 6px;
+    font-size: @PT_BODYpt;
+}
+SARibbonToolButton:hover {
+    background: @CTRL_HOVER;
+    border-color: @BORDER_DEF;
+}
+SARibbonToolButton:pressed {
+    background: @CTRL_PRESS;
+    border-color: @BORDER_STRONG;
+}
+SARibbonToolButton:checked {
+    background: @SEL_BG;
+    border-color: @ACCENT;
+    color: @TEXT_PRI;
+}
+SARibbonToolButton:disabled {
+    color: @TEXT_DIS;
+}
+QLineEdit#CommandSearch {
+    color: @TEXT_PRI;
+    background: @CTRL_BG;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_CONTROLpx;
+    padding: 0px 10px;
+    font-size: @PT_BODYpt;
+}
+QLineEdit#CommandSearch:hover {
+    background: @CTRL_HOVER;
+    border-color: @BORDER_STRONG;
+}
+QLineEdit#CommandSearch:focus {
+    background: @PANEL_BG;
+    border: 1px solid @BORDER_STRONG;
+    border-bottom: 1px solid @FOCUS;
+}
+QToolBar#TitleQuickBar {
+    background: transparent;
+    border: none;
+    spacing: 2px;
+}
+QToolBar#TitleQuickBar QToolButton, QToolButton#TitleSearchButton {
+    background: transparent;
+    color: @TEXT_PRI;
+    border: 1px solid transparent;
+    border-radius: @R_CONTROLpx;
+    padding: 2px;
+}
+QToolBar#TitleQuickBar QToolButton:hover, QToolButton#TitleSearchButton:hover {
+    background: @CTRL_HOVER;
+    border-color: @BORDER_DEF;
+}
+QToolBar#TitleQuickBar QToolButton:pressed, QToolButton#TitleSearchButton:pressed {
+    background: @CTRL_PRESS;
+}
+SARibbonSystemToolButton {
+    color: @TEXT_PRI;
+    qproperty-glyphColor: @TEXT_PRI;
+    background: transparent;
+    border: none;
+    border-radius: @R_CONTROLpx;
+}
+SARibbonSystemToolButton:hover {
+    background: @CTRL_HOVER;
+}
+SARibbonSystemToolButton#SACloseWindowButton:hover {
+    background: #C42B1C;
+    color: #FFFFFF;
+    qproperty-glyphColor: #FFFFFF;
+}
+
+SARibbonTabBar::tab:selected:hover { background: @CTRL_HOVER; }
+SARibbonTabBar::tab:pressed { background: @CTRL_PRESS; }
+SARibbonTabBar:focus { border-bottom: 1px dashed @FOCUS; }
+SARibbonToolButton:focus { border: 1px dashed @FOCUS; }
+SARibbonToolButton:checked:hover { background: @CTRL_HOVER; }
+SARibbonToolButton:checked:pressed { background: @CTRL_PRESS; }

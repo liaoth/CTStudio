@@ -12,14 +12,14 @@
 在 x64 Native Tools Command Prompt / 已加载 MSVC 环境的 PowerShell 中运行。需要 CMake 3.24+、Ninja、C++20 编译器；Qt 适配需要 Qt 6.5+ Core。
 
 ```powershell
-cmake -S devices/varex4343he -B devices/varex4343he/out/debug -G Ninja `
+cmake -S devices/varex4343he -B out/build/windows-msvc-debug/validation/varex4343he -G Ninja `
   -DCMAKE_BUILD_TYPE=Debug `
   -DCMAKE_PREFIX_PATH=C:/Qt/6.11.0/msvc2022_64 `
   -DVAREX_SDK_ROOT="D:/System/桌面/4343HE/developer" `
-  -DCMAKE_INSTALL_PREFIX=G:/Codex/CTStudio/devices/varex4343he/out/install-debug
-cmake --build devices/varex4343he/out/debug
-ctest --test-dir devices/varex4343he/out/debug --output-on-failure
-cmake --install devices/varex4343he/out/debug
+  -DCMAKE_INSTALL_PREFIX=out/build/windows-msvc-debug/validation/install-varex4343he
+cmake --build out/build/windows-msvc-debug/validation/varex4343he
+ctest --test-dir out/build/windows-msvc-debug/validation/varex4343he --output-on-failure
+cmake --install out/build/windows-msvc-debug/validation/varex4343he
 ```
 
 Release 使用 `out/release`、`-DCMAKE_BUILD_TYPE=Release` 和不同安装目录。DLL Debug 后缀为 `d`。不能混用 Debug / Release CRT 或不兼容的 MSVC 工具链。

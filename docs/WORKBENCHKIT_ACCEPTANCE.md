@@ -1,5 +1,7 @@
 # CTStudio 与 WorkbenchKit 综合验收记录
 
+> 历史里程碑记录。当前结构见PROJECT_STATUS.md，最新UI专项见UI_DESIGN_ACCEPTANCE.md，实际测试入口见contracts/test_registry.md；以下时长/数量仅对当时运行有效。
+
 ## 最新全量验收（2026-11-29）
 
 ### 产品结构与功能覆盖
@@ -15,18 +17,19 @@
 
 命令：`ctest --test-dir out/build/windows-msvc-release --output-on-failure`
 
-| 编号 | 测试套件 | 结果 | 耗时 | 核心覆盖范围 |
+| 编号 | 测试套件 | 结果 | 耗时（Release） | 核心覆盖范围 |
 | --- | --- | --- | --- | --- |
-| 1 | `WorkbenchKit` | **Passed** | 2.07 s | 框架命令注册、双层停靠隔离、焦点轮廓、分屏均分、固定标签、布局保存与恢复 |
-| 2 | `CtMigration` | **Passed** | 8.30 s | CT 模块注册、七页 Ribbon、活动窗口切换联动、自动隐藏、四窗格分屏、专注模式、设置与主题切换、故障反馈 |
-| 3 | `CtAcquisition` | **Passed** | 5.30 s | `T01..T25` 全覆盖：四组合独占与安全切换、25 ms 安全看门狗、X-COM STA 线程与 `SmartRefresh` 拦截、S600 功率包络、4343HE 代次屏障、七轴防碰撞、四类 DR／CT 采集、`.part` 落盘与崩溃恢复、告警确认与复位分离 |
-| 4 | `CtImageProcessing` | **Passed** | 3.70 s | 9/9 用例：12 种 16-bit 降噪算法精度与后台取消、亚像素自动寻边与几何面积测量、单窗撤销／重做、DICOM/NIfTI/MetaImage/Float32 TIFF/RAW/`.ctimg` 编解码与像素标定持久化 |
+| 1 | `WorkbenchKit` | **Passed** | 2.18 s | 框架命令注册、双层停靠隔离、焦点轮廓、分屏均分、固定标签、布局保存与恢复 |
+| 2 | `CtMigration` | **Passed** | 8.80 s | CT 模块注册、七页 Ribbon、活动窗口切换联动、自动隐藏、四窗格分屏、专注模式、设置与主题切换、故障反馈 |
+| 3 | `CtAcquisition` | **Passed** | 5.40 s | `T01..T25` 全覆盖：四组合独占与安全切换、25 ms 安全看门狗、X-COM STA 线程与 `SmartRefresh` 拦截、S600 功率包络、4343HE 代次屏障、七轴防碰撞、四类 DR／CT 采集、`.part` 落盘与崩溃恢复、告警确认与复位分离 |
+| 4 | `CtImageProcessing` | **Passed** | 3.77 s | 9/9 用例：12 种 16-bit 降噪算法精度与后台取消、亚像素自动寻边与几何面积测量、单窗撤销／重做、DICOM/NIfTI/MetaImage/Float32 TIFF/RAW/`.ctimg` 编解码与像素标定持久化 |
+| 5 | `CtVisual` | **Passed** | 7.23 s | 视觉回归测试：`design-tokens.json` 与外部 `resources/themes/*.qss` 零未替换令牌校验；深色／浅色／Cool Breeze 工作区、悬浮参数窗、设置对话框、启动页与 `960×600` 窄窗真实渲染截图及亮度/对比度/非空心断言（基线保存在 `out/acceptance/latest/`） |
 
-**总计：Release 与 Debug 均为 4/4 测试程序全部通过（100% passed；Release 19.46 s，Debug 66.62 s）。**
+**总计：Release 与 Debug 均为 5/5 测试程序全部通过（100% passed；Release 27.53 s，Debug 90.56 s）。**
 
 ### 验收边界说明
 
-- 历史 `ct_image_workspace` / `ImageWorkspaceTest` 已随架构演进正式退役，所有现行产品能力由上述 4 套活跃测试套件直接验证。
+- 历史 `ct_image_workspace` / `ImageWorkspaceTest` 已随架构演进正式退役，所有现行产品能力由上述 5 套活跃测试套件直接验证。
 - 真实硬件联调仍受 [INDUSTRIAL_CT_DEVELOPMENT_SPEC.md](INDUSTRIAL_CT_DEVELOPMENT_SPEC.md) 第 14 节硬件确认表（`H01..H16`）约束；模拟测试通过不代表真机已放行出束或运动。
 
 ---

@@ -1,13 +1,14 @@
 #include "AppSettings.h"
 #include "CtModules.h"
-#include "IconManager.h"
-#include "ImageToolDialogs.h"
-#include "ImageWindow.h"
 #include "Logging.h"
 #include "NotificationManager.h"
-#include "SettingsDialog.h"
-#include "SplashScreen.h"
-#include "Theme.h"
+#include "ui/dialogs/ImageToolDialogs.h"
+#include "ui/dialogs/SettingsDialog.h"
+#include "ui/layouts/WorkspaceLayout.h"
+#include "ui/theme/IconManager.h"
+#include "ui/theme/ThemeManager.h"
+#include "ui/windows/ImageWindow.h"
+#include "ui/windows/SplashScreen.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "processing/CvQtBridge.h"
 #include "processing/MetrologyFramework.h"
@@ -230,8 +231,36 @@ int main(int argc, char *argv[]) {
         QStringLiteral("执行界面验收并保存 PNG。"), QStringLiteral("dir"));
     QCommandLineOption noRestoreOption(QStringLiteral("no-restore"),
         QStringLiteral("本次启动不恢复布局。"));
+    QCommandLineOption hwConfigOption(QStringLiteral("hardware-config"),
+        QStringLiteral("指定硬件部署配置 JSON 文件路径（默认为项目目录下 hardware.json）。"),
+        QStringLiteral("file"));
+    QCommandLineOption realHwOption(QStringLiteral("real-hardware"),
+        QStringLiteral("全局启用真实硬件模式（禁止回退模拟）。"));
+    QCommandLineOption s300RealOption(QStringLiteral("s300-real"),
+        QStringLiteral("仅 S300 (X-RAY WorX) 使用真实 X-COM 后端。"));
+    QCommandLineOption s300IpOption(QStringLiteral("s300-ip"),
+        QStringLiteral("覆盖 S300 PLC IP 地址。"), QStringLiteral("ip"));
+    QCommandLineOption s300ProgIdOption(QStringLiteral("s300-progid"),
+        QStringLiteral("覆盖 S300 COM ProgID。"), QStringLiteral("progid"));
+    QCommandLineOption varexRealOption(QStringLiteral("varex-real"),
+        QStringLiteral("仅 4343HE 探测器使用真实 VCP 后端。"));
+    QCommandLineOption varexSdkDirOption(QStringLiteral("varex-sdk-dir"),
+        QStringLiteral("覆盖 4343HE VCP SDK 目录（含 VirtCp64.dll）。"), QStringLiteral("dir"));
+    QCommandLineOption varexConfigDirOption(QStringLiteral("varex-config-dir"),
+        QStringLiteral("覆盖 4343HE 原始只读配置目录。"), QStringLiteral("dir"));
+    QCommandLineOption varexWorkDirOption(QStringLiteral("varex-work-dir"),
+        QStringLiteral("覆盖 4343HE 工作副本配置目录。"), QStringLiteral("dir"));
     parser.addOption(snapshotOption);
     parser.addOption(noRestoreOption);
+    parser.addOption(hwConfigOption);
+    parser.addOption(realHwOption);
+    parser.addOption(s300RealOption);
+    parser.addOption(s300IpOption);
+    parser.addOption(s300ProgIdOption);
+    parser.addOption(varexRealOption);
+    parser.addOption(varexSdkDirOption);
+    parser.addOption(varexConfigDirOption);
+    parser.addOption(varexWorkDirOption);
     parser.addPositionalArgument(QStringLiteral("images"),
         QStringLiteral("启动时打开的图像文件。"), QStringLiteral("[images...]"));
     parser.process(application);
@@ -280,53 +309,51 @@ int main(int argc, char *argv[]) {
             std::filesystem::path(dataDirectory.toStdWString()) /
             std::filesystem::path(L"projects") /
             std::filesystem::path(L"default");
+        std::filesystem::path hwCfgPath;
+        bool explicitHwCfg = false;
+        if (parser.isSet(hwConfigOption)) {
+            hwCfgPath = std::filesystem::path(parser.value(hwConfigOption).toStdWString());
+            explicitHwCfg = true;
+        } else {
+            const auto candidate = runtimeOptions.projectRoot / L"hardware.json";
+            if (std::filesystem::exists(candidate)) {
+                hwCfgPath = candidate;
+            }
+        }
+        if (!hwCfgPath.empty()) {
+            const auto cfgRes = ct::acq::loadHardwareConfigFile(hwCfgPath, runtimeOptions);
+            if (!cfgRes.ok()) {
+                if (splash) splash->close();
+                QMessageBox::critical(
+                    nullptr, QStringLiteral("硬件部署配置无效"),
+                    QStringLiteral("无法加载硬件部署配置 %1：\n%2")
+                        .arg(QString::fromStdWString(hwCfgPath.wstring()),
+                             QString::fromUtf8(cfgRes.error.message.c_str())));
+                return explicitHwCfg ? 2 : 2;
+            }
+        }
+        if (parser.isSet(realHwOption)) runtimeOptions.useRealHardware = true;
+        if (parser.isSet(s300RealOption)) runtimeOptions.s300UseRealCom = true;
+        if (parser.isSet(s300IpOption))
+            runtimeOptions.s300Options.plcIpAddress = parser.value(s300IpOption).toStdString();
+        if (parser.isSet(s300ProgIdOption))
+            runtimeOptions.s300Options.comProgId = parser.value(s300ProgIdOption).toStdString();
+        if (parser.isSet(varexRealOption)) runtimeOptions.d4343UseRealHardware = true;
+        if (parser.isSet(varexSdkDirOption))
+            runtimeOptions.d4343Options.sdkDirectory =
+                std::filesystem::path(parser.value(varexSdkDirOption).toStdWString());
+        if (parser.isSet(varexConfigDirOption))
+            runtimeOptions.d4343Options.configDirectory =
+                std::filesystem::path(parser.value(varexConfigDirOption).toStdWString());
+        if (parser.isSet(varexWorkDirOption))
+            runtimeOptions.d4343Options.workDirectory =
+                std::filesystem::path(parser.value(varexWorkDirOption).toStdWString());
     }
     ct::acq::AcquisitionRuntime runtime(runtimeOptions);
 
     advanceSplash(48, QStringLiteral("正在构建多视图停靠工作台…"));
-    const bool initialDark = ct::theme::isDark();
-    const QColor initialAccent = ct::theme::tokens(initialDark).accent;
-    workbench::ApplicationInfo info{
-        QStringLiteral("ctstudio"), QStringLiteral("CTStudio"),
-        QStringLiteral("CTStudio"), QStringLiteral("1.0.0"), {},
-        initialAccent.name(QColor::HexRgb),
-        QCoreApplication::applicationDirPath() + QStringLiteral("/resources/icons/fluent")};
-    workbench::WorkbenchShell shell(info);
-    shell.setHostManagesAppTheme(true);
-    shell.setInterfaceScale(ct::AppSettings::instance().fontScale());
-    const auto syncShellAppearance = [&shell](bool dark) {
-        const auto rawMode = ct::theme::mode();
-        const auto targetMode =
-            (rawMode == 1) ? workbench::ThemeMode::Light
-                           : (rawMode == 2 || rawMode == 3 || dark)
-                                 ? workbench::ThemeMode::Dark
-                                 : workbench::ThemeMode::System;
-        const QColor targetAccent = ct::theme::tokens(dark).accent;
-        shell.appearance().setAppearance(targetMode, targetAccent);
-        shell.setRibbonStyleSheet(ct::theme::ribbonStyleSheet());
-    };
-    syncShellAppearance(initialDark);
-
-    const auto applyChromeIcons = [&shell]() {
-        auto &icons = ct::IconManager::instance();
-        shell.setChromeIcons({icons.icon(QStringLiteral("image"), 24),
-            icons.icon(QStringLiteral("search"), 18),
-            icons.icon(QStringLiteral("add"), 18),
-            icons.icon(QStringLiteral("pin_16_regular.svg"), 14),
-            icons.icon(QStringLiteral("pin_16_filled.svg"), 14)});
-    };
-    applyChromeIcons();
-    QObject::connect(&ct::theme::Events::instance(), &ct::theme::Events::changed,
-                     shell.window(),
-                     [&shell, &syncShellAppearance, &applyChromeIcons,
-                      lastChromeDark = initialDark](bool dark) mutable {
-        syncShellAppearance(dark);
-        shell.setInterfaceScale(ct::AppSettings::instance().fontScale());
-        if (dark != lastChromeDark) {
-            lastChromeDark = dark;
-            applyChromeIcons();
-        }
-    });
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
 
     advanceSplash(60, QStringLiteral("正在注册图像、设备与日志模块…"));
     ct::ImageModule images(shell);
@@ -452,10 +479,7 @@ int main(int argc, char *argv[]) {
         splash.reset();
         application.processEvents(QEventLoop::ExcludeUserInputEvents);
     }
-    if (takingSnapshot || !ct::AppSettings::instance().maximizeOnStartup())
-        shell.window()->show();
-    else
-        shell.window()->showMaximized();
+    ct::ui::WorkspaceLayout::presentMainWindow(shell, takingSnapshot);
     application.processEvents();
     if (!layoutRestored) {
         shell.applyInitialPanelSizes();

@@ -1,5 +1,7 @@
 # CTStudio code review — 2026-11-26
 
+> 历史记录：旧模块路径与当时测试数量不代表当前结构。当前依据见[文档入口](README.md)与[项目现状](PROJECT_STATUS.md)。
+
 Scope: application sources, public headers, build and packaging rules, persistence,
 tests, and runtime resources. The Fluent SVG catalogue was checked as a packaged
 resource, not reviewed icon by icon. This review is the baseline for WorkbenchKit.

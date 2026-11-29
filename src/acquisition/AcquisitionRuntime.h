@@ -14,6 +14,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 
 namespace ct::acq {
 
@@ -22,7 +23,19 @@ struct RuntimeOptions {
     std::filesystem::path projectRoot;
     int simulatedMotionStepMs = 4;
     int simulatedSourceSettleMs = 8;
+
+    // Optional per-device deployment overrides (from hardware.json or CLI).
+    std::optional<bool> s300UseRealCom;
+    S300XComOptions s300Options;
+
+    std::optional<bool> d4343UseRealHardware;
+    D4343AdapterOptions d4343Options;
 };
+
+// Loads versioned JSON hardware deployment config (formatVersion == 1).
+// Leaves outOptions untouched on any parse/schema/version error.
+CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
+                                     RuntimeOptions &outOptions);
 
 // Owns the full non-singleton industrial acquisition stack for constructor
 // injection into UI modules and integration tests (Section 5.1).

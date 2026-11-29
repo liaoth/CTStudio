@@ -36,6 +36,7 @@ bool CommandSearch::executeResult(int row) {
     auto *action = entryIndex >= 0 && entryIndex < entries_.size()
                        ? entries_.at(entryIndex).action.data() : nullptr;
     if (!action || !action->isEnabled()) return false;
+    completer_->popup()->hide();
     clear();
     action->trigger();
     return true;

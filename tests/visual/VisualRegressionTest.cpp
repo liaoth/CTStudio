@@ -1,0 +1,698 @@
+#include <gtest/gtest.h>
+
+#include "AppSettings.h"
+#include "CtModules.h"
+#include "acquisition/AcquisitionRuntime.h"
+#include "processing/CvQtBridge.h"
+#include "processing/MetrologyFramework.h"
+#include "ui/components/ImageCanvas.h"
+#include "ui/dialogs/ImageToolDialogs.h"
+#include "ui/dialogs/SettingsDialog.h"
+#include "ui/layouts/WorkspaceLayout.h"
+#include "ui/theme/IconManager.h"
+#include "ui/theme/ThemeManager.h"
+#include "ui/windows/ImageWindow.h"
+#include "ui/windows/SplashScreen.h"
+
+#include <DockManager.h>
+#include <workbench/WorkbenchShell.h>
+
+#include <QApplication>
+#include <QColor>
+#include <QDir>
+#include <QImage>
+#include <QPixmap>
+#include <QTimer>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QVBoxLayout>
+#include <QRegularExpression>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QToolBar>
+#include <QListWidget>
+#include "ui/dialogs/RawImportDialog.h"
+#include "ui/dialogs/ImageSaveDialog.h"
+#include <QToolButton>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <DockWidget.h>
+#include <DockAreaWidget.h>
+#include <DockSplitter.h>
+#include <DockAreaTitleBar.h>
+#include <workbench/DockFocusFrame.h>
+#include <DockWidgetTab.h>
+#include <AutoHideTab.h>
+#include <AutoHideDockContainer.h>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QMenu>
+#include <QCompleter>
+#include <workbench/CommandSearch.h>
+#include "ui/components/UiPrimitives.h"
+
+#include <cmath>
+#include <filesystem>
+
+namespace {
+
+double meanLuminance(const QImage &img) {
+    if (img.isNull() || img.width() == 0 || img.height() == 0) return -1.0;
+    const QImage rgb = img.convertToFormat(QImage::Format_RGB32);
+    double sum = 0.0;
+    const int stepX = std::max(1, rgb.width() / 160);
+    const int stepY = std::max(1, rgb.height() / 120);
+    std::size_t count = 0;
+    for (int y = 0; y < rgb.height(); y += stepY) {
+        const auto *line = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+        for (int x = 0; x < rgb.width(); x += stepX) {
+            const QRgb c = line[x];
+            sum += 0.2126 * qRed(c) + 0.7152 * qGreen(c) + 0.0722 * qBlue(c);
+            ++count;
+        }
+    }
+    return count > 0 ? sum / static_cast<double>(count) : -1.0;
+}
+
+double imageDiffRatio(const QImage &a, const QImage &b) {
+    if (a.size() != b.size() || a.isNull()) return 1.0;
+    const QImage ra = a.convertToFormat(QImage::Format_RGB32);
+    const QImage rb = b.convertToFormat(QImage::Format_RGB32);
+    std::size_t diff = 0;
+    std::size_t total = 0;
+    for (int y = 0; y < ra.height(); y += 4) {
+        const auto *la = reinterpret_cast<const QRgb *>(ra.constScanLine(y));
+        const auto *lb = reinterpret_cast<const QRgb *>(rb.constScanLine(y));
+        for (int x = 0; x < ra.width(); x += 4) {
+            if (std::abs(qRed(la[x]) - qRed(lb[x])) +
+                std::abs(qGreen(la[x]) - qGreen(lb[x])) +
+                std::abs(qBlue(la[x]) - qBlue(lb[x])) > 18) {
+                ++diff;
+            }
+            ++total;
+        }
+    }
+    return total > 0 ? static_cast<double>(diff) / static_cast<double>(total) : 0.0;
+}
+
+QString visualOutputDir() {
+    const QByteArray env = qgetenv("CTSTUDIO_VISUAL_OUT");
+    if (!env.isEmpty()) {
+        const QString p = QString::fromUtf8(env);
+        QDir().mkpath(p);
+        return p;
+    }
+    const QString fallback = QDir::temp().filePath(QStringLiteral("ctstudio_visual_test"));
+    QDir().mkpath(fallback);
+    return fallback;
+}
+
+void pumpEvents(int ms = 40) {
+    QApplication::processEvents();
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+    QApplication::processEvents();
+}
+
+} // namespace
+
+TEST(CtVisual, DesignTokensAndExternalQssLoadedCleanly) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    EXPECT_TRUE(tm.tokensLoadedFromJson());
+    QFile tokenFile(QStringLiteral(":/ct/design/design-tokens.json"));
+    ASSERT_TRUE(tokenFile.open(QIODevice::ReadOnly));
+    const auto root = QJsonDocument::fromJson(tokenFile.readAll()).object();
+    const auto palettes = root.value(QStringLiteral("themes")).toObject();
+    for (const QString &name : {QStringLiteral("dark"), QStringLiteral("light"),
+                               QStringLiteral("cool_breeze"), QStringLiteral("high_contrast")}) {
+        const auto p = palettes.value(name).toObject();
+        for (const auto *role : {"shellBg", "panelBg", "canvasBg", "commandBg", "floatingBg",
+             "controlBg", "textPrimary", "actionBg", "actionHover", "actionPressed", "actionText",
+             "selectionBg", "focus", "stopBg", "danger", "warn", "ok"})
+            EXPECT_TRUE(QColor(p.value(QLatin1String(role)).toString()).isValid()) << role;
+    }
+
+    for (const int mode : {1, 2, 3}) {
+        tm.applyAppearance(mode);
+        const QString mainQss = tm.styleSheet();
+        const QString dockQss = tm.dockStyleSheet();
+        const QString ribbonQss = tm.ribbonStyleSheet();
+
+        EXPECT_GT(mainQss.size(), 2000);
+        EXPECT_GT(dockQss.size(), 500);
+        EXPECT_GT(ribbonQss.size(), 500);
+
+        // Verify zero unsubstituted @TOKEN placeholders remain in compiled QSS
+        EXPECT_FALSE(mainQss.contains(QStringLiteral("@SHELL_BG")));
+        EXPECT_FALSE(mainQss.contains(QStringLiteral("@ACCENT")));
+        EXPECT_FALSE(mainQss.contains(QStringLiteral("@CTRL_H")));
+        EXPECT_FALSE(dockQss.contains(QStringLiteral("@PANEL_BG")));
+        EXPECT_FALSE(ribbonQss.contains(QStringLiteral("@TEXT_PRI")));
+    }
+
+    tm.applyAppearance(2);
+    EXPECT_EQ(tm.activeThemeKey(), QStringLiteral("dark"));
+    EXPECT_TRUE(tm.isDark());
+
+    tm.applyAppearance(1);
+    EXPECT_EQ(tm.activeThemeKey(), QStringLiteral("light"));
+    EXPECT_FALSE(tm.isDark());
+
+    tm.applyAppearance(3);
+    EXPECT_EQ(tm.activeThemeKey(), QStringLiteral("cool_breeze"));
+    EXPECT_TRUE(tm.isDark());
+}
+
+TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    tm.applyAppearance(2);
+
+    const QString outDir = visualOutputDir();
+    const auto projDir = std::filesystem::path(outDir.toStdWString()) / L"_visual_proj";
+    std::error_code ec;
+    std::filesystem::remove_all(projDir, ec);
+
+    ct::acq::RuntimeOptions opts;
+    opts.projectRoot = projDir;
+    ct::acq::AcquisitionRuntime runtime(opts);
+
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+
+    ct::ImageModule images(shell);
+    ct::DeviceModule devices(shell, &runtime);
+    ct::LogModule logs(shell, &runtime);
+    ct::SettingsModule settings(shell, &runtime);
+    ASSERT_TRUE(shell.registerModule(images));
+    ASSERT_TRUE(shell.registerModule(devices));
+    ASSERT_TRUE(shell.registerModule(logs));
+    ASSERT_TRUE(shell.registerModule(settings));
+    shell.setFrameworkSettingsCommandVisible(false);
+
+    shell.window()->showMaximized();
+    pumpEvents(120);
+    shell.applyInitialPanelSizes();
+    pumpEvents(80);
+
+    // Open a sample image and attach sample metrology overlays
+    QString docId;
+    ASSERT_TRUE(images.openSample(0, &docId));
+    shell.activateDocument(docId);
+    shell.setCurrentPage(QStringLiteral("测量工具"));
+    pumpEvents(60);
+
+    if (auto *win = images.activeImage()) {
+        auto *cv = win->canvas();
+        cv->fitToWindow();
+        const QSize sz = cv->imageSize();
+        const double w = std::max(1, sz.width());
+        const double h = std::max(1, sz.height());
+        const cv::Mat mat = ct::proc::qImageToCvMatCopy(cv->workingImage());
+        ct::proc::MeasurementItem line;
+        line.id = cv->allocateMeasurementId();
+        line.kind = ct::proc::MeasurementKind::Line;
+        line.autoEdgeEnabled = true;
+        line.points = {QPointF(w * 0.25, h * 0.48), QPointF(w * 0.75, h * 0.48)};
+        ct::proc::recomputeMeasurement(line, mat, cv->edgeDetectOptions());
+        cv->addMeasurementDirect(std::move(line));
+    }
+    pumpEvents(60);
+
+    auto *toolbar = shell.window()->findChild<QToolBar *>(QStringLiteral("ImageToolbar"));
+    ASSERT_NE(toolbar, nullptr);
+    for (auto *button : toolbar->findChildren<QToolButton *>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (!button->isVisible() || button->objectName() == QStringLiteral("qt_toolbar_ext_button")) continue;
+        const int top = button->y(), bottom = toolbar->height() - 1 - button->geometry().bottom();
+        EXPECT_LE(std::abs(top - bottom), 1) << "top=" << top << " bottom=" << bottom << " toolbar=" << toolbar->height() << " button=" << button->height();
+        EXPECT_GE(button->height(), tm.metrics().imageButtonSize);
+    }
+
+    // 1. Capture & validate VS 2026 Dark theme
+    tm.applyAppearance(2);
+    pumpEvents(80);
+    const QImage darkImg = shell.window()->grab().toImage();
+    ASSERT_TRUE(darkImg.save(QDir(outDir).filePath(QStringLiteral("01-dark-workspace.png"))));
+    const double darkLum = meanLuminance(darkImg);
+    EXPECT_GT(darkLum, 8.0);
+    EXPECT_LT(darkLum, 110.0);
+
+    // 2. Capture & validate VS 2026 Light theme
+    tm.applyAppearance(1);
+    pumpEvents(80);
+    const QImage lightImg = shell.window()->grab().toImage();
+    ASSERT_TRUE(lightImg.save(QDir(outDir).filePath(QStringLiteral("02-light-workspace.png"))));
+    const double lightLum = meanLuminance(lightImg);
+    EXPECT_GT(lightLum, 115.0);
+    EXPECT_GT(imageDiffRatio(darkImg, lightImg), 0.25);
+
+    // 3. Capture & validate Cool Breeze theme
+    tm.applyAppearance(3);
+    pumpEvents(80);
+    const QImage coolImg = shell.window()->grab().toImage();
+    ASSERT_TRUE(coolImg.save(QDir(outDir).filePath(QStringLiteral("03-coolbreeze-workspace.png"))));
+    const double coolLum = meanLuminance(coolImg);
+    EXPECT_GT(coolLum, 10.0);
+    EXPECT_LT(coolLum, 120.0);
+    EXPECT_GT(imageDiffRatio(darkImg, coolImg), 0.10);
+
+    // Return to Dark for dialog & splash captures
+    tm.applyAppearance(2);
+    pumpEvents(60);
+
+    // 4. Floating Filter Parameter Dialog
+    shell.setCurrentPage(QStringLiteral("图像处理"));
+    images.openFilterDialog(QStringLiteral("denoise.bm3d"));
+    pumpEvents(60);
+    ASSERT_NE(images.filterDialog(), nullptr);
+    const QImage filterImg = images.filterDialog()->grab().toImage();
+    ASSERT_TRUE(filterImg.save(QDir(outDir).filePath(QStringLiteral("04-filter-dialog.png"))));
+    EXPECT_GT(filterImg.width(), 240);
+    EXPECT_GT(filterImg.height(), 160);
+    EXPECT_GT(meanLuminance(filterImg), 10.0);
+    images.filterDialog()->close();
+
+    // 5. Settings Dialog
+    ct::SettingsDialog dlg(shell.window(), &runtime);
+    dlg.show();
+    pumpEvents(60);
+    const QImage settingsImg = dlg.grab().toImage();
+    ASSERT_TRUE(settingsImg.save(QDir(outDir).filePath(QStringLiteral("05-settings-dialog.png"))));
+    EXPECT_GT(settingsImg.width(), 500);
+    EXPECT_GT(settingsImg.height(), 350);
+    EXPECT_GT(meanLuminance(settingsImg), 10.0);
+    if (auto *nav = dlg.findChild<QListWidget *>()) {
+        for (int i = 0; i < nav->count(); ++i) {
+            nav->setCurrentRow(i); pumpEvents(30);
+            ASSERT_TRUE(dlg.grab().save(QDir(outDir).filePath(QStringLiteral("settings-%1.png").arg(i))));
+        }
+    }
+    dlg.close();
+    ct::RawImportDialog raw(QDir(outDir).filePath(QStringLiteral("preview.raw")), shell.window());
+    raw.show(); pumpEvents(30);
+    ASSERT_TRUE(raw.grab().save(QDir(outDir).filePath(QStringLiteral("raw-import.png"))));
+    raw.close();
+    ct::ImageSaveDialog save(QDir(outDir).filePath(QStringLiteral("preview.png")), {}, shell.window());
+    save.show(); pumpEvents(30);
+    ASSERT_TRUE(save.grab().save(QDir(outDir).filePath(QStringLiteral("image-save.png"))));
+    save.close();
+
+    // 6. SplashScreen (must have solid painted background, never hollow/blank)
+    ct::SplashScreen splash(QStringLiteral("1.0.0"));
+    splash.show();
+    splash.setProgress(65, QStringLiteral("正在初始化工业成像工作台…"));
+    pumpEvents(60);
+    const QImage splashImg = splash.grab().toImage();
+    ASSERT_TRUE(splashImg.save(QDir(outDir).filePath(QStringLiteral("06-splash-screen.png"))));
+    EXPECT_GT(splashImg.width(), 300);
+    EXPECT_GT(splashImg.height(), 180);
+    const QColor centerPx = splashImg.pixelColor(splashImg.width() / 2, splashImg.height() / 2);
+    EXPECT_GT(centerPx.alpha(), 240);
+    EXPECT_GT(meanLuminance(splashImg), 12.0);
+    splash.close();
+
+    // 7. Capture maximized 图像处理 & 设备 Ribbon pages as well
+    tm.applyAppearance(2);
+    shell.setCurrentPage(QStringLiteral("图像处理"));
+    pumpEvents(80);
+    ASSERT_TRUE(shell.window()->grab().toImage().save(
+        QDir(outDir).filePath(QStringLiteral("07-dark-imgproc-maximized.png"))));
+
+    shell.setCurrentPage(QStringLiteral("设备"));
+    pumpEvents(80);
+    ASSERT_TRUE(shell.window()->grab().toImage().save(
+        QDir(outDir).filePath(QStringLiteral("08-dark-device-maximized.png"))));
+
+    for (const QString &page : shell.pageTitles()) {
+        ASSERT_TRUE(shell.setCurrentPage(page)); pumpEvents(40);
+        ASSERT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("page-") + page + QStringLiteral(".png"))));
+    }
+    shell.setCurrentPage(QStringLiteral("设备"));
+
+    for (const auto *id : {"panel.source", "panel.detector", "panel.motion", "panel.scan"}) {
+        ASSERT_TRUE(shell.setPanelVisible(QString::fromLatin1(id), true)); pumpEvents(30);
+        auto *dock = shell.window()->findChild<ads::CDockWidget *>(QString::fromLatin1(id));
+        ASSERT_NE(dock, nullptr); dock->setAsCurrentTab(); pumpEvents(40);
+        ASSERT_TRUE(dock->grab().save(QDir(outDir).filePath(QString::fromLatin1(id) + QStringLiteral(".png"))));
+    }
+    // 8. Responsive narrow window layout (960x600)
+    shell.window()->showNormal();
+    shell.window()->resize(960, 600);
+    pumpEvents(80);
+    const QImage narrowImg = shell.window()->grab().toImage();
+    ASSERT_TRUE(narrowImg.save(QDir(outDir).filePath(QStringLiteral("09-narrow-960x600.png"))));
+    EXPECT_EQ(shell.window()->width(), 960);
+    EXPECT_EQ(shell.window()->height(), 600);
+
+    for (const QSize size : {QSize(1280,720), QSize(1600,1000)}) {
+        shell.window()->resize(size); pumpEvents(80);
+        if (auto *image = images.activeImage()) EXPECT_GE(image->width(), 240);
+        ASSERT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(
+            QStringLiteral("workspace-%1x%2.png").arg(size.width()).arg(size.height()))));
+    }
+    auto &prefs = ct::AppSettings::instance();
+    prefs.setHighContrast(true); tm.refreshAppearance(); pumpEvents(80);
+    ASSERT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("high-contrast.png"))));
+    prefs.setHighContrast(false); prefs.setFontScale(150); tm.refreshAppearance(); pumpEvents(80);
+    ASSERT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("font-150.png"))));
+    ct::SettingsDialog largeSettings(shell.window(), &runtime);
+    largeSettings.show(); pumpEvents(80);
+    ASSERT_TRUE(largeSettings.grab().save(QDir(outDir).filePath(QStringLiteral("settings-font-150.png"))));
+    largeSettings.close();
+    prefs.setFontScale(100); tm.refreshAppearance();
+    shell.floatDocument(docId); pumpEvents(80);
+    if (auto *image = images.activeImage()) {
+        ASSERT_TRUE(image->window()->grab().save(QDir(outDir).filePath(QStringLiteral("floating.png"))));
+    }
+    shell.dockDocument(docId); pumpEvents(40);
+    shell.window()->showMaximized();
+    QString second, third, fourth;
+    ASSERT_TRUE(images.openSample(1, &second));
+    ASSERT_TRUE(shell.splitDocumentRelative(second, docId, Qt::Horizontal));
+    ASSERT_TRUE(images.openSample(2, &third));
+    ASSERT_TRUE(shell.splitDocumentRelative(third, docId, Qt::Vertical));
+    ASSERT_TRUE(images.openSample(3, &fourth));
+    ASSERT_TRUE(shell.splitDocumentRelative(fourth, second, Qt::Vertical));
+    pumpEvents(80);
+    ASSERT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("four-images.png"))));
+    shell.window()->close();
+    std::filesystem::remove_all(projDir, ec);
+}
+
+
+TEST(CtVisual, SemanticColorsStatesAndGeometry) {
+    auto &settings = ct::AppSettings::instance();
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto luminance = [](QColor c) {
+        auto channel = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        return .2126 * channel(c.redF()) + .7152 * channel(c.greenF()) + .0722 * channel(c.blueF());
+    };
+    for (int theme : {1, 2, 3, 4}) {
+        settings.setHighContrast(theme == 4);
+        tm.applyAppearance(theme == 4 ? 2 : theme);
+        const auto t = tm.tokens();
+        for (QColor fill : {t.action, t.actionHover, t.actionPressed}) {
+            const double a = luminance(fill), b = luminance(t.actionText);
+            EXPECT_GE((std::max(a, b) + .05) / (std::min(a, b) + .05), 4.5);
+        }
+        EXPECT_FALSE(tm.styleSheet().contains(QRegularExpression(QStringLiteral("@[A-Z_]+"))));
+        QWidget controls;
+        auto *layout = new QVBoxLayout(&controls);
+        ct::ui::bindStandardLayout(layout);
+        for (const auto *role : {"primary", "secondary", "stop"}) {
+            auto *button = new QPushButton(QStringLiteral("中文操作按钮"), &controls);
+            button->setProperty("variant", QString::fromLatin1(role));
+            layout->addWidget(button);
+            auto *disabled = new QPushButton(QStringLiteral("禁用操作按钮"), &controls);
+            disabled->setProperty("variant", QString::fromLatin1(role));
+            disabled->setEnabled(false);
+            layout->addWidget(disabled);
+        }
+        auto *field = new QLineEdit(QStringLiteral("输入内容"), &controls);
+        layout->addWidget(field);
+        auto *error = new QLineEdit(QStringLiteral("无效值：请检查输入"), &controls);
+        error->setProperty("validationState", QStringLiteral("error"));
+        layout->addWidget(error);
+        controls.show(); pumpEvents();
+        const auto buttons = controls.findChildren<QPushButton *>();
+        for (auto *button : buttons) {
+            EXPECT_GE(button->height(), tm.metrics().controlHeight);
+            EXPECT_GE(button->height(), button->fontMetrics().height() + 4);
+            if (!button->isEnabled()) {
+                // Pixel away from text and border must be the disabled surface, even for variants.
+                const QColor pixel = button->grab().toImage().pixelColor(8, button->height()/2);
+                EXPECT_NE(pixel, t.action);
+                EXPECT_EQ(button->palette().color(QPalette::Disabled, QPalette::ButtonText), t.disabledText);
+            }
+        }
+        buttons[0]->setAttribute(Qt::WA_UnderMouse, true);
+        buttons[2]->setDown(true);
+        buttons[4]->setCheckable(true); buttons[4]->setChecked(true);
+        field->setFocus(Qt::TabFocusReason); pumpEvents();
+        EXPECT_TRUE(controls.grab().save(QDir(visualOutputDir()).filePath(QStringLiteral("states-%1.png").arg(theme))));
+    }
+    settings.setHighContrast(false); tm.applyAppearance(2);
+    for (int density : {0,1,2}) for (int scale : {100,150}) {
+        settings.setInterfaceDensity(density); settings.setFontScale(scale); tm.refreshAppearance();
+        QWidget host; auto *layout = new QVBoxLayout(&host); ct::ui::bindStandardLayout(layout);
+        auto *button = new QPushButton(QStringLiteral("完整中文操作名称"), &host); layout->addWidget(button);
+        auto *table = ct::ui::createStandardTable({QStringLiteral("参数"), QStringLiteral("数值")}, &host); layout->addWidget(table);
+        host.show(); pumpEvents();
+        EXPECT_GE(button->height(), button->fontMetrics().height() + 4);
+        EXPECT_EQ(table->verticalHeader()->defaultSectionSize(), tm.metrics().tableRowHeight);
+        EXPECT_EQ(layout->contentsMargins().left(), tm.metrics().panelPadding);
+    }
+    settings.setFontScale(100); settings.setInterfaceDensity(1); tm.refreshAppearance();
+}
+
+TEST(CtVisual, IconsRefreshWithinDarkPaletteFamily) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    tm.applyAppearance(2);
+    const auto before = ct::IconManager::instance().icon(QStringLiteral("pin"), 20).pixmap(20,20,QIcon::Selected).toImage();
+    tm.applyAppearance(3);
+    const auto after = ct::IconManager::instance().icon(QStringLiteral("pin"), 20).pixmap(20,20,QIcon::Selected).toImage();
+    ASSERT_FALSE(before.isNull()); ASSERT_FALSE(after.isNull()); EXPECT_NE(before, after);
+    tm.applyAppearance(2);
+}
+
+TEST(CtVisual, ReopenedPanelRespectsContentMinimumAfterRestore) {
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    auto *content = new QWidget;
+    ASSERT_TRUE(shell.addPanel(QStringLiteral("test.panel"), QStringLiteral("采集参数"), content,
+        {workbench::DockLocation::Left, {}, 388, 200}));
+    ct::ImageModule images(shell); ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->resize(1280,720); shell.window()->show();
+    images.openSample(0); pumpEvents();
+    auto *dock = shell.window()->findChild<ads::CDockWidget *>(QStringLiteral("test.panel"));
+    ASSERT_NE(dock,nullptr);
+    EXPECT_GE(dock->minimumSizeHint().width(),388);
+    QString error;
+    ASSERT_TRUE(shell.saveLayout(&error));
+    ASSERT_TRUE(shell.restoreLayout(&error));
+    ASSERT_TRUE(shell.setPanelVisible(QStringLiteral("test.panel"),false)); pumpEvents();
+    ASSERT_TRUE(shell.setPanelVisible(QStringLiteral("test.panel"),true)); pumpEvents();
+    EXPECT_GE(dock->dockAreaWidget()->width(),388);
+}
+
+
+TEST(CtVisual, KeyboardMenusAndAutoHide) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell); ASSERT_TRUE(shell.registerModule(images));
+    auto *content = new QWidget; auto *layout = new QVBoxLayout(content);
+    auto *field = new QLineEdit(QStringLiteral("可编辑参数")); layout->addWidget(field);
+    auto *button = new QPushButton(QStringLiteral("应用参数")); layout->addWidget(button);
+    ASSERT_TRUE(shell.addPanel(QStringLiteral("keyboard.panel"), QStringLiteral("键盘验收面板"),content,
+        {workbench::DockLocation::Right, {}, 320, 240}));
+    shell.window()->resize(1280,720); shell.window()->show(); pumpEvents(80);
+    QString a,b; ASSERT_TRUE(images.openSample(0,&a)); ASSERT_TRUE(images.openSample(1,&b)); pumpEvents();
+    auto *dock = shell.window()->findChild<ads::CDockWidget *>(QStringLiteral("keyboard.panel")); ASSERT_NE(dock,nullptr);
+    auto documentDock = [&](const QString &id) {
+        for (auto *parent=shell.documentWidget(id); parent; parent=parent->parentWidget())
+            if (auto *result=qobject_cast<ads::CDockWidget *>(parent)) return result;
+        return static_cast<ads::CDockWidget *>(nullptr);
+    };
+    auto *aDock = documentDock(a); ASSERT_NE(aDock,nullptr);
+    auto *bDock = documentDock(b); ASSERT_NE(bDock,nullptr);
+    auto sendKey = [](QWidget *target, int key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        QKeyEvent press(QEvent::KeyPress,key,modifiers); QApplication::sendEvent(target,&press);
+        QKeyEvent release(QEvent::KeyRelease,key,modifiers); QApplication::sendEvent(target,&release);
+    };
+    shell.window()->activateWindow(); aDock->setAsCurrentTab(); aDock->tabWidget()->setFocus(Qt::TabFocusReason); pumpEvents();
+    EXPECT_EQ(aDock->tabWidget()->focusPolicy(),Qt::StrongFocus);
+    sendKey(aDock->tabWidget(),Qt::Key_Right); pumpEvents(); EXPECT_EQ(shell.activeDocumentId(),b);
+    EXPECT_TRUE(bDock->tabWidget()->property("uiKeyboardFocus").toBool());
+    sendKey(bDock->tabWidget(),Qt::Key_Home); pumpEvents(); EXPECT_EQ(shell.activeDocumentId(),a);
+    sendKey(aDock->tabWidget(),Qt::Key_F6); pumpEvents();
+    auto *nextPane=qobject_cast<ads::CDockWidgetTab *>(QApplication::focusWidget());
+    ASSERT_NE(nextPane,nullptr); EXPECT_NE(nextPane,aDock->tabWidget());
+    sendKey(nextPane,Qt::Key_F6,Qt::ShiftModifier); pumpEvents(); EXPECT_EQ(QApplication::focusWidget(),aDock->tabWidget());
+    auto *pin = aDock->tabWidget()->findChild<QToolButton *>(QStringLiteral("workbenchPinButton")); ASSERT_NE(pin,nullptr);
+    EXPECT_EQ(pin->focusPolicy(),Qt::StrongFocus); pin->setFocus(Qt::TabFocusReason);
+    sendKey(pin,Qt::Key_Space); pumpEvents(); EXPECT_TRUE(shell.isDocumentPinned(a));
+    sendKey(pin,Qt::Key_Space); pumpEvents(); EXPECT_FALSE(shell.isDocumentPinned(a));
+
+    for (int theme : {1,2,3,4}) {
+        ct::AppSettings::instance().setHighContrast(theme == 4);
+        tm.applyAppearance(theme == 4 ? 2 : theme); pumpEvents();
+        aDock->tabWidget()->setFocus(Qt::TabFocusReason); pumpEvents();
+        auto *stateTab=aDock->tabWidget(); const QSize tabSize=stateTab->size();
+        ASSERT_TRUE(bDock->tabWidget()->grab().save(QDir(visualOutputDir()).filePath(QStringLiteral("tab-normal-%1.png").arg(theme))));
+        stateTab->setAttribute(Qt::WA_UnderMouse,true); stateTab->update(); pumpEvents();
+        ASSERT_TRUE(stateTab->grab().save(QDir(visualOutputDir()).filePath(QStringLiteral("tab-hover-%1.png").arg(theme))));
+        stateTab->setAttribute(Qt::WA_UnderMouse,false);
+        QMouseEvent press(QEvent::MouseButtonPress,QPointF(8,8),QPointF(stateTab->mapToGlobal(QPoint(8,8))),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(stateTab,&press); EXPECT_TRUE(stateTab->property("uiPressed").toBool());
+        ASSERT_TRUE(stateTab->grab().save(QDir(visualOutputDir()).filePath(QStringLiteral("tab-pressed-%1.png").arg(theme))));
+        QMouseEvent release(QEvent::MouseButtonRelease,QPointF(8,8),QPointF(stateTab->mapToGlobal(QPoint(8,8))),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(stateTab,&release); EXPECT_FALSE(stateTab->property("uiPressed").toBool());
+        stateTab->setFocus(Qt::TabFocusReason); pumpEvents(); EXPECT_EQ(stateTab->size(),tabSize);
+
+        ASSERT_TRUE(shell.window()->grab().save(QDir(visualOutputDir()).filePath(QStringLiteral("keyboard-tabs-%1.png").arg(theme))));
+        QTimer::singleShot(30, shell.window(), [&]() {
+            auto *menu=qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            EXPECT_NE(menu,nullptr); if (!menu) return;
+            ASSERT_TRUE(menu->grab().save(QDir(visualOutputDir()).filePath(QStringLiteral("keyboard-menu-%1.png").arg(theme))));
+            sendKey(menu,Qt::Key_Down); EXPECT_NE(menu->activeAction(),nullptr);
+            sendKey(menu,Qt::Key_Escape);
+        });
+        sendKey(aDock->tabWidget(),Qt::Key_F10,Qt::ShiftModifier); pumpEvents();
+        EXPECT_EQ(QApplication::activePopupWidget(),nullptr);
+        dock->setAutoHide(true,ads::SideBarRight); pumpEvents();
+        auto *flyout=dock->autoHideDockContainer(); ASSERT_NE(flyout,nullptr);
+        auto *tab=flyout->autoHideTab(); ASSERT_NE(tab,nullptr);
+        EXPECT_EQ(tab->focusPolicy(),Qt::StrongFocus);
+        EXPECT_TRUE(tab->focusPolicy() & Qt::TabFocus);
+        aDock->tabWidget()->setFocus(Qt::TabFocusReason);
+        bool reached=false;
+        for (int step=0; step<200; ++step) {
+            auto *focused=QApplication::focusWidget(); if (focused==tab) { reached=true; break; }
+            if (!focused) break;
+            sendKey(focused,Qt::Key_Tab);
+        }
+        EXPECT_TRUE(reached);
+        tab->setFocus(Qt::TabFocusReason);
+        QTimer::singleShot(30,shell.window(),[&]() {
+            auto *nativeMenu=qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            EXPECT_NE(nativeMenu,nullptr); if (!nativeMenu) return;
+            EXPECT_EQ(nativeMenu->actions().first()->text(),QStringLiteral("浮动窗口"));
+            ASSERT_TRUE(nativeMenu->grab().save(QDir(visualOutputDir()).filePath(QStringLiteral("autohide-menu-%1.png").arg(theme))));
+            sendKey(nativeMenu,Qt::Key_Escape);
+        });
+        sendKey(tab,Qt::Key_F10,Qt::ShiftModifier);
+        tab->setFocus(Qt::TabFocusReason); sendKey(tab,Qt::Key_Return); pumpEvents();
+        EXPECT_TRUE(flyout->isVisible()); EXPECT_EQ(QApplication::focusWidget(),field);
+        QDialog child(content); child.setWindowTitle(QStringLiteral("子对话框键盘验收"));
+        child.show(); pumpEvents(); sendKey(&child,Qt::Key_Escape); pumpEvents();
+        EXPECT_FALSE(child.isVisible()); EXPECT_TRUE(flyout->isVisible());
+        field->setFocus(Qt::TabFocusReason);
+        sendKey(field,Qt::Key_Tab); pumpEvents(); EXPECT_EQ(QApplication::focusWidget(),button);
+        ASSERT_TRUE(shell.window()->grab().save(QDir(visualOutputDir()).filePath(QStringLiteral("autohide-open-%1.png").arg(theme))));
+        sendKey(button,Qt::Key_Escape); pumpEvents(); EXPECT_FALSE(flyout->isVisible());
+        EXPECT_EQ(QApplication::focusWidget(),tab);
+        dock->setAutoHide(false); pumpEvents(); EXPECT_TRUE(dock->isVisible());
+    }
+    ASSERT_TRUE(shell.floatDocument(b)); pumpEvents();
+    bDock->tabWidget()->setFocus(Qt::TabFocusReason); sendKey(bDock->tabWidget(),Qt::Key_F6); pumpEvents();
+    EXPECT_NE(QApplication::focusWidget(),bDock->tabWidget());
+    ASSERT_TRUE(shell.dockDocument(b)); pumpEvents();
+    ct::AppSettings::instance().setHighContrast(false); tm.refreshAppearance();
+    QMenu menu(shell.window()); int menuExecutions=0;
+    auto *disabled=menu.addAction(QStringLiteral("不可执行")); disabled->setEnabled(false);
+    auto *submenu=menu.addMenu(QStringLiteral("更多操作"));
+    auto *run=submenu->addAction(QStringLiteral("执行一次"));
+    QObject::connect(run,&QAction::triggered,&menu,[&](){++menuExecutions;});
+    menu.popup(shell.window()->mapToGlobal(QPoint(120,120))); pumpEvents();
+    sendKey(&menu,Qt::Key_Down); EXPECT_NE(menu.activeAction(),disabled);
+    menu.setActiveAction(submenu->menuAction()); sendKey(&menu,Qt::Key_Right); pumpEvents();
+    EXPECT_TRUE(submenu->isVisible()); sendKey(submenu,Qt::Key_Down); sendKey(submenu,Qt::Key_Return);
+    EXPECT_EQ(menuExecutions,1); EXPECT_FALSE(menu.isVisible());
+    tm.applyAppearance(2);
+    workbench::CommandSearch search(shell.window()); QAction command(QStringLiteral("验收命令"), &search);
+    int executed=0; QObject::connect(&command,&QAction::triggered,&search,[&](){++executed;});
+    search.addCommand(&command,QStringLiteral("测试")); search.openSearch(); search.setQuery(QStringLiteral("验收")); pumpEvents();
+    ASSERT_TRUE(search.completer()->popup()->isVisible());
+    ASSERT_TRUE(search.executeResult(0)); EXPECT_EQ(executed,1); EXPECT_FALSE(search.completer()->popup()->isVisible());
+    if (qEnvironmentVariableIsSet("CTSTUDIO_INTERACTION_HOLD")) {
+        shell.window()->showMaximized(); aDock->tabWidget()->setFocus(Qt::TabFocusReason);
+        QEventLoop hold; QTimer::singleShot(90000,&hold,&QEventLoop::quit); hold.exec();
+    }
+}
+
+
+TEST(CtVisual, UnifiedJointOutlineAcrossWorkspaceTransitions) {
+    auto &tm=ct::ui::ThemeManager::instance();
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell); ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->resize(1280,720); shell.window()->show(); shell.window()->activateWindow();
+    QString a,b; ASSERT_TRUE(images.openSample(0,&a)); ASSERT_TRUE(images.openSample(1,&b)); pumpEvents();
+    auto *focus=shell.findChild<workbench::DockFocusFrame *>(); ASSERT_NE(focus,nullptr);
+    auto dockFor=[&](const QString &id) {
+        for (auto *w=shell.documentWidget(id); w; w=w->parentWidget())
+            if (auto *dock=qobject_cast<ads::CDockWidget *>(w)) return dock;
+        return static_cast<ads::CDockWidget *>(nullptr);
+    };
+    auto verify=[&](const QString &id,const QString &step) {
+        SCOPED_TRACE(step.toStdString());
+        pumpEvents(60);
+        auto *dock=dockFor(id); ASSERT_NE(dock,nullptr);
+        auto *area=dock->dockAreaWidget(); ASSERT_EQ(focus->activeArea(),area) << "actual=" << (focus->activeArea() && focus->activeArea()->currentDockWidget()? focus->activeArea()->currentDockWidget()->objectName().toStdString():"none") << " active=" << shell.activeDocumentId().toStdString();
+        auto *outline=area->findChild<QWidget *>(QStringLiteral("DockFocusOutline"),Qt::FindDirectChildrenOnly);
+        ASSERT_NE(outline,nullptr); EXPECT_TRUE(outline->isVisible()); EXPECT_EQ(outline->geometry(),area->rect());
+        QWidget *lastWidget=nullptr;
+        for (auto *child:area->children()) if (auto *w=qobject_cast<QWidget *>(child)) lastWidget=w;
+        EXPECT_EQ(lastWidget,outline) << "outline must stay above newly shown content";
+        EXPECT_TRUE(outline->testAttribute(Qt::WA_TransparentForMouseEvents));
+        EXPECT_TRUE(outline->mask().contains(QPoint(0,area->height()/2)));
+        EXPECT_TRUE(outline->mask().contains(QPoint(area->width()-1,area->height()/2)));
+        const QPoint join(dock->tabWidget()->mapTo(area,dock->tabWidget()->rect().center()).x(),area->titleBar()->geometry().bottom()+1);
+        EXPECT_FALSE(outline->mask().contains(join)) << "tab/content join must have no purple stroke";
+        QSet<QWidget *> visible;
+        for (auto *top:QApplication::topLevelWidgets())
+            for (auto *frame:top->findChildren<QWidget *>(QStringLiteral("DockFocusOutline")))
+                if (frame->isVisible()) visible.insert(frame);
+        EXPECT_EQ(visible.size(),1);
+        ASSERT_TRUE(area->grab().save(QDir(visualOutputDir()).filePath(step+QStringLiteral(".png"))));
+    };
+    auto click=[](QWidget *target) {
+        const auto local=QPointF(target->rect().center()); const auto global=QPointF(target->mapToGlobal(local.toPoint()));
+        QMouseEvent press(QEvent::MouseButtonPress,local,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease,local,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(target,&press); QApplication::sendEvent(target,&release);
+    };
+    for (int mode:{1,2}) {
+        tm.applyAppearance(mode); const auto prefix=QStringLiteral("joint-%1-").arg(mode);
+        ASSERT_TRUE(shell.activateDocument(a)); verify(a,prefix+QStringLiteral("activate"));
+        for (int i=0;i<3;++i) {
+            click(dockFor(b)->tabWidget()); verify(b,prefix+QStringLiteral("tab-b"));
+            click(dockFor(a)->tabWidget()); verify(a,prefix+QStringLiteral("tab-a"));
+        }
+        auto *area=dockFor(a)->dockAreaWidget();
+        auto *outline=area->findChild<QWidget *>(QStringLiteral("DockFocusOutline"));
+        outline->lower(); outline->hide(); // reproduce stale visibility/stacking after ADS changes.
+        auto *image=dynamic_cast<ct::ImageWindow *>(shell.documentWidget(a)); ASSERT_NE(image,nullptr);
+        click(image->canvas()); verify(a,prefix+QStringLiteral("canvas"));
+        auto *invert=image->findChild<QToolButton *>(QStringLiteral("ImageInvertButton")); ASSERT_NE(invert,nullptr);
+        click(invert); verify(a,prefix+QStringLiteral("toolbar"));
+        ASSERT_TRUE(shell.floatDocument(a)); verify(a,prefix+QStringLiteral("floating"));
+        ASSERT_TRUE(shell.dockDocument(a)); verify(a,prefix+QStringLiteral("redocked"));
+        // Exercise the ADS relocation path used by drag/drop, bypassing Shell commands.
+        auto *manager=dockFor(a)->dockManager();
+        ASSERT_TRUE(shell.floatDocument(a)); pumpEvents();
+        ASSERT_NE(manager->addDockWidget(ads::CenterDockWidgetArea,dockFor(a),dockFor(b)->dockAreaWidget()),nullptr);
+        verify(a,prefix+QStringLiteral("ads-drop"));
+        auto *explorer=shell.window()->findChild<ads::CDockWidget *>(QStringLiteral("panel.files"));
+        ASSERT_NE(explorer,nullptr); QEvent childActivation(QEvent::WindowActivate);
+        QApplication::sendEvent(explorer,&childActivation);
+        verify(a,prefix+QStringLiteral("child-window-activation"));
+        ASSERT_TRUE(shell.splitDocumentRelative(b,a,Qt::Horizontal)); verify(b,prefix+QStringLiteral("split"));
+        click(dynamic_cast<ct::ImageWindow *>(shell.documentWidget(a))->canvas()); verify(a,prefix+QStringLiteral("split-canvas"));
+        QString error; ASSERT_TRUE(shell.saveLayout(&error)); ASSERT_TRUE(shell.restoreLayout(&error));
+        verify(a,prefix+QStringLiteral("restored"));
+        ASSERT_TRUE(shell.activateDocument(b)); verify(b,prefix+QStringLiteral("restored-tab"));
+        ASSERT_TRUE(shell.dockDocument(b));
+    }
+    tm.applyAppearance(2);
+}
+
+int main(int argc, char **argv) {
+    QGuiApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+    workbench::WorkbenchShell::prepareHighDpi();
+    QStandardPaths::setTestModeEnabled(true);
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName(QStringLiteral("CTStudioVisualTest"));
+    QApplication::setApplicationName(QStringLiteral("CTStudioVisualTest"));
+    ads::CDockManager::setConfigFlag(ads::CDockManager::DisableStylesheet, true);
+    ct::AppSettings::instance().setFontScale(100);
+    ct::AppSettings::instance().setInterfaceDensity(1);
+    ct::AppSettings::instance().setHighContrast(false);
+    ct::ui::ThemeManager::instance().apply(app);
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

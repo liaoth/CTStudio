@@ -1,7 +1,7 @@
 #include "CtModules.h"
-#include "ImageWindow.h"
+#include "ui/windows/ImageWindow.h"
 #include "Logging.h"
-#include "StatusPanels.h"
+#include "ui/components/StatusPanels.h"
 #include "acquisition/AcquisitionRuntime.h"
 
 #include <QApplication>
@@ -1136,6 +1136,81 @@ TEST(CtAcquisition, T25_MultiChunkContinuousAcquisitionMemoryBoundAndCleanStop) 
     EXPECT_LT(stopElapsedMs, 2000);
     EXPECT_EQ(stopSum.state, RunState::Aborted);
     EXPECT_TRUE(stopEnv.rt->s300().snapshot().confirmedXRayOff());
+}
+
+// ============================================================================
+// T26: Hardware Deployment JSON Config Validation & XRayWorX Adapter Integration
+// ============================================================================
+TEST(CtAcquisition, T26_HardwareDeploymentConfigAndXRayWorXIntegration) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const auto tempDir = std::filesystem::path(tmp.path().toStdWString());
+    const auto validPath = tempDir / "hardware.json";
+    {
+        std::ofstream out(validPath, std::ios::trunc);
+        out << R"({
+            "formatVersion": 1,
+            "useRealHardware": false,
+            "s300": {
+                "useRealCom": true,
+                "comProgId": "XRAYWorXBaseCOM.TubeLoaderCOM",
+                "plcIpAddress": "192.168.10.50",
+                "expectedSerial": "XRW-SITE-300",
+                "maxAllowedKv": 280.0,
+                "maxAllowedMicroAmp": 900.0,
+                "maxPowerWatts": 250.0,
+                "connectTimeoutMs": 5000,
+                "commandTimeoutMs": 4000,
+                "maintenanceTimeoutMs": 60000
+            },
+            "d4343": {
+                "useRealHardware": true,
+                "expectedSerial": "4343HE-SITE-01",
+                "sdkDirectory": "C:/Varex/VirtCpRel64",
+                "configDirectory": "C:/Varex/OrigCfg",
+                "workDirectory": "C:/Varex/WorkCfg"
+            }
+        })";
+    }
+
+    RuntimeOptions opts;
+    ASSERT_TRUE(loadHardwareConfigFile(validPath, opts).ok());
+    EXPECT_FALSE(opts.useRealHardware);
+    ASSERT_TRUE(opts.s300UseRealCom.has_value());
+    EXPECT_TRUE(*opts.s300UseRealCom);
+    EXPECT_EQ(opts.s300Options.plcIpAddress, "192.168.10.50");
+    EXPECT_EQ(opts.s300Options.expectedSerial, "XRW-SITE-300");
+    EXPECT_DOUBLE_EQ(opts.s300Options.maxAllowedKv, 280.0);
+    EXPECT_EQ(opts.s300Options.connectTimeoutMs, 5000);
+    ASSERT_TRUE(opts.d4343UseRealHardware.has_value());
+    EXPECT_TRUE(*opts.d4343UseRealHardware);
+    EXPECT_EQ(opts.d4343Options.expectedSerial, "4343HE-SITE-01");
+    EXPECT_EQ(opts.d4343Options.sdkDirectory, std::filesystem::path("C:/Varex/VirtCpRel64"));
+
+    // Corrupt JSON and unsupported formatVersion must fail without mutating opts!
+    const auto badPath = tempDir / "bad.json";
+    {
+        std::ofstream out(badPath, std::ios::trunc);
+        out << "{invalid";
+    }
+    EXPECT_FALSE(loadHardwareConfigFile(badPath, opts).ok());
+    EXPECT_EQ(opts.s300Options.plcIpAddress, "192.168.10.50");
+
+    const auto futureVerPath = tempDir / "future.json";
+    {
+        std::ofstream out(futureVerPath, std::ios::trunc);
+        out << R"({"formatVersion": 99, "useRealHardware": true})";
+    }
+    EXPECT_FALSE(loadHardwareConfigFile(futureVerPath, opts).ok());
+    EXPECT_FALSE(opts.useRealHardware);
+
+    // Real S300 with unregistered ProgID refuses connection & never falls back to simulated
+    S300XComOptions realOpts;
+    realOpts.useRealCom = true;
+    realOpts.comProgId = "XRAYWorXBaseCOM.UnregisteredTestProgId";
+    S300XComSource realS300(realOpts);
+    EXPECT_FALSE(realS300.connect().ok());
+    EXPECT_FALSE(realS300.snapshot().identity.simulated);
 }
 
 } // namespace

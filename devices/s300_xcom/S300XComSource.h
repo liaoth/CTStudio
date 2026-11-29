@@ -2,6 +2,7 @@
 
 #include "DeviceInterfaces.h"
 
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -12,14 +13,22 @@ struct S300XComOptions {
     std::string comProgId = "XRAYWorXBaseCOM.TubeLoaderCOM";
     std::string plcIpAddress; // Empty uses DefaultIpAddress->Ip
     std::string expectedSerial = "SIM-XRW300-001";
+    std::filesystem::path defaultDataPath;
+    std::filesystem::path appDataPath;
+    std::filesystem::path userDataPath;
+    bool keepDefaultLogging = true;
+    std::filesystem::path inprocServerDll; // Optional reg-free / offline test COM DLL
     double maxAllowedKv = 300.0;
     double maxAllowedMicroAmp = 1000.0;
     double maxPowerWatts = 300.0;
     int commandSettleMs = 15; // Fast deterministic settle for simulated PLC
+    int connectTimeoutMs = 15000;
+    int commandTimeoutMs = 10000;
+    int maintenanceTimeoutMs = 300000;
 };
 
-// Section 9.1: X-RAY WorX 300kV microfocus source adapter running on a
-// dedicated Windows STA COM worker thread with message pump.
+// Section 9.1: X-RAY WorX 300kV microfocus source adapter bridging XRayWorX::Core
+// (which owns the dedicated Windows STA COM worker thread with message pump).
 class S300XComSource final : public IXRaySource {
 public:
     explicit S300XComSource(S300XComOptions options = {});

@@ -2,9 +2,19 @@
 
 CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 OpenCV 4.12 的工业 DR／CT 图像采集、处理与计量桌面工作台。通用窗口外壳由可安装的 [WorkbenchKit](docs/WORKBENCHKIT.md) 提供；CTStudio 在启动时编译注册图像、设备、日志和设置模块，默认最大化启动，支持全停靠窗口自动隐藏（Auto-Hide）与 Visual Studio 2026 Fluent UI 深色／浅色／Cool Breeze／高对比度主题。
 
+## 当前状态与工程入口
+
+主程序、WorkbenchKit及两类独立设备库均已存在；采集流程可在模拟系统运行。SDK契约测试和模拟成功不等于真实硬件放行，真机能力仍须按硬件确认表验收。当前实现、目录地图和限制见[PROJECT_STATUS](docs/PROJECT_STATUS.md)。
+
+- [全部文档入口](docs/README.md)
+- [构建、测试、安装与发布](docs/BUILD_AND_RELEASE.md)
+- [清理与长期维护](docs/MAINTENANCE.md)、[工程契约](docs/contracts/execution_contract.md)
+- [本轮整理与交付验收](docs/REPOSITORY_MAINTENANCE_ACCEPTANCE.md)
+- [第三方依赖与许可](docs/contracts/dependency_registry.md)
+
 ## 工业 DR／CT 开发规范
 
-[工业 DR／CT 采集软件完整开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)是设备接入、采集业务与验收的统一依据，覆盖双射线源（S300／S600）与异厂商面阵（Varex 4343HE）／线阵（DLINE）探测器的四种组合、七轴共享运动控制、安全联锁与看门狗、四类 DR／CT 采集流程、崩溃安全分块存储与 `T01..T25` 自动化测试。文档明确区分当前模拟可运行实现与待硬件签字确认能力（`H01..H16`）；未签字真机模式一律显式拒绝连接，不会静默回落至模拟设备。
+[工业 DR／CT 采集软件完整开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)是设备接入、采集业务与验收的统一依据，覆盖双射线源（S300／S600）与异厂商面阵（Varex 4343HE）／线阵（DLINE）探测器的四种组合、七轴共享运动控制、安全联锁与看门狗、四类 DR／CT 采集流程、崩溃安全分块存储与版本化自动化测试。文档明确区分当前模拟可运行实现与待硬件签字确认能力（`H01..H16`）；未签字真机模式一律显式拒绝连接，不会静默回落至模拟设备。
 
 ## 模块与架构分层
 
@@ -15,8 +25,8 @@ CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 Open
 | `ct_acquisition_core` | 四组合仲裁、设备租约、25 ms 独立安全看门狗、四类 DR／CT 采集执行引擎、`.part` 分块 `CRC32+SHA-256` 崩溃安全存储、告警审计与校准目录 |
 | `ct_adapter_*` + `Varex4343HE::Core` | 六类硬件契约适配库（S300 X-COM STA、S600、4343HE、DLINE、七轴运动与辅助机构、安全联锁） |
 | `ct_image_processing` | OpenCV 4.12 + `wavelib` + `EdgesSubPix` 16-bit 图像降噪框架（12 种算法，注册表可扩展）与亚像素自动寻边工业计量框架 |
-| `ct_image_core` | 16-bit／8-bit 图像画布（缓存 LUT、整数直方图、缓存 `cv::Mat`）、多格式 CT 编解码器、单窗独立撤销／重做栈、像素探针、保存、Fluent 图标与 VS 2026 主题引擎 |
-| `ct_application_modules` | 图像、设备、日志与设置模块注册、左侧系统文件浏览器面板、按需悬浮参数对话框、启动页与无阻塞状态面板 |
+| `src/ui/`（嵌入 `ct_image_core` / `ct_application_modules`） | 规范化 UI 分层：`ui/theme/`（`ThemeManager` 读取 `design/design-tokens.json` + `resources/themes/*.qss`、`IconManager`）、`ui/components/`（`UiPrimitives`、`ImageCanvas`、`FileExplorerPanel`、`LogPanel`、`StatusPanels`）、`ui/layouts/`（`WorkspaceLayout`）、`ui/dialogs/`、`ui/windows/` |
+| `tests/visual/` | `CtVisualTest` 真实截图与视觉回归测试套件（输出至 `out/acceptance/latest/`） |
 
 外层 ADS 管理器承载左侧系统文件浏览器、右侧设备控制面板（射线源／探测器／运动控制／采集配方）、底部日志／告警／任务面板和中央文档井；内层 ADS 管理器仅承载图像文档，彻底隔离文档与工具停靠。
 
@@ -47,15 +57,15 @@ cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Buil
 
 Debug 对应使用 `windows-msvc-debug` 预设（日常体验与高帧率实时成像强烈推荐使用 **Release** 版本）。构建会自动部署 Qt、OpenCV、ZLIB 运行库以及固定版本的 Fluent SVG 图标目录，运行时无需联网。
 
-| 依赖 | 固定版本 | 许可 |
+| 依赖 | 版本来源 | 许可 |
 | --- | --- | --- |
 | Qt Advanced Docking System | 5.1.1 | LGPL-2.1（共享库） |
 | SARibbon | 2.9.7 | MIT |
 | QWindowKit | 1.5.1 | Apache-2.0 |
 | OpenCV（`core/imgproc/photo/ximgproc/xphoto`） | 4.12 | Apache-2.0 |
-| wavelib (`rafat/wavelib`) | vcpkg 固定版本 | BSD-3-Clause |
+| wavelib (`rafat/wavelib`) | 外部包，发布时记录实际版本 | BSD-3-Clause |
 | EdgesSubPix | 内置源码（`third_party/edges_subpix`） | MIT |
-| ZLIB | vcpkg 固定版本 | Zlib |
+| ZLIB | 外部包，发布时记录实际版本 | Zlib |
 | spdlog | 1.17.0 | MIT |
 | Fluent UI System Icons SVG | 1.1.347 | MIT |
 | GoogleTest（仅测试） | 固定提交 | BSD-3-Clause |
@@ -71,9 +81,11 @@ Debug 对应使用 `windows-msvc-debug` 预设（日常体验与高帧率实时�
 
 ## 文档索引
 
+- [UI 开发长期规则（AGENTS.md）](AGENTS.md)
+- [UI 设计规范（UI_DESIGN_SPEC.md）](docs/UI_DESIGN_SPEC.md) 与 [设计令牌（design-tokens.json）](design/design-tokens.json)
 - [工业 DR／CT 采集开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)
-- [VS 2026 Fluent UI 样式规范](docs/UI_STYLE_GUIDE.md)
+- [VS 2026 Fluent UI 样式速查](docs/UI_STYLE_GUIDE.md)
 - [WorkbenchKit 框架说明](docs/WORKBENCHKIT.md) 与 [模块开发指南](docs/MODULE_GUIDE.md)
-- [最新验收与测试记录](docs/WORKBENCHKIT_ACCEPTANCE.md)（早期历史验收见 [ACCEPTANCE.md](docs/ACCEPTANCE.md)）
+- [历史框架验收记录](docs/WORKBENCHKIT_ACCEPTANCE.md)（最新UI专项见 [UI_DESIGN_ACCEPTANCE.md](docs/UI_DESIGN_ACCEPTANCE.md)）
 - [代码审阅与架构演进记录](docs/CODE_REVIEW.md)
 - [WorkbenchKit 独立模板工程](templates/workbench-app/README.md)

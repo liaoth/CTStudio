@@ -1,0 +1,16 @@
+<RCC>
+    <qresource prefix="/ct">
+        <file>icons/check.svg</file>
+        <file>icons/chevron-down.svg</file>
+        <file>icons/chevron-left.svg</file>
+        <file>icons/chevron-right.svg</file>
+        <file>icons/chevron-up.svg</file>
+        <file>themes/main.qss</file>
+        <file>themes/dock.qss</file>
+        <file>themes/ribbon.qss</file>
+        <file>themes/dark.qss</file>
+        <file>themes/light.qss</file>
+        <file>themes/cool_breeze.qss</file>
+        <file>themes/high_contrast.qss</file>
+    </qresource>
+</RCC>

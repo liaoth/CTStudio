@@ -13,6 +13,7 @@
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QRegion>
+#include <QTimer>
 #include <QWidget>
 
 namespace workbench {
@@ -177,7 +178,10 @@ bool DockFocusFrame::belongsToWorkspace(ads::CDockAreaWidget *area) const {
 
 void DockFocusFrame::focusArea(ads::CDockAreaWidget *area) {
     if (!belongsToWorkspace(area)) return;
-    if (area == area_) {
+    focusedDock_ = area->currentDockWidget();
+    if (area == area_ && frame_) {
+        updateFrameGeometry();
+        scheduleRefresh();
         return;
     }
     if (frame_) {
@@ -190,10 +194,31 @@ void DockFocusFrame::focusArea(ads::CDockAreaWidget *area) {
     frame_ = new FocusOutline(area, this);
     area->installEventFilter(this);
     connect(area, &ads::CDockAreaWidget::currentChanged, frame_,
-            [this](int) { refreshFrame(); });
+            [this, area](int) {
+                focusedDock_ = area->currentDockWidget();
+                scheduleRefresh();
+            });
     updateFrameGeometry();
     frame_->show();
     frame_->raise();
+    scheduleRefresh();
+}
+
+void DockFocusFrame::scheduleRefresh() {
+    if (refreshPending_) return;
+    refreshPending_ = true;
+    QTimer::singleShot(0, this, [this]() {
+        refreshPending_ = false;
+        // ADS may replace the area or restack content after emitting focus/currentChanged.
+        if (focusedDock_ && !focusedDock_->isClosed()) {
+            auto *target = focusedDock_->dockAreaWidget();
+            if (target && target != area_ && belongsToWorkspace(target)) {
+                focusArea(target);
+                return;
+            }
+        }
+        updateFrameGeometry();
+    });
 }
 
 void DockFocusFrame::refreshFrame() {
@@ -208,11 +233,22 @@ void DockFocusFrame::updateFrameGeometry() {
             frame_->raise();
         }
         refreshFrame();
+        frame_->show();
+        frame_->raise();
     }
 }
 
 bool DockFocusFrame::eventFilter(QObject *watched, QEvent *event) {
     const auto type = event->type();
+    if (watched == frame_) return false;
+    if (auto *widget = qobject_cast<QWidget *>(watched)) {
+        bool relevant = widget == area_ || (area_ && area_->isAncestorOf(widget));
+        if (auto *dock = qobject_cast<ads::CDockWidget *>(widget)) relevant |= dock == focusedDock_;
+        if (relevant && (type == QEvent::Show || type == QEvent::Hide ||
+            type == QEvent::ParentChange || type == QEvent::ZOrderChange ||
+            type == QEvent::Resize || type == QEvent::Move || type == QEvent::LayoutRequest))
+            scheduleRefresh();
+    }
     if (frame_ && (type == QEvent::Move ||
                    type == QEvent::MouseMove ||
                    type == QEvent::MouseButtonRelease)) {
@@ -232,6 +268,9 @@ bool DockFocusFrame::eventFilter(QObject *watched, QEvent *event) {
                type == QEvent::FocusIn ||
                type == QEvent::WindowActivate) {
         if (auto *widget = qobject_cast<QWidget *>(watched)) {
+            // Qt propagates WindowActivate to every child. Only the top-level
+            // window may choose an area; visiting children would focus the last one.
+            if (type == QEvent::WindowActivate && !widget->isWindow()) return false;
             ads::CDockAreaWidget *foundArea = nullptr;
             for (auto *w = widget; w; w = w->parentWidget()) {
                 if (auto *area = qobject_cast<ads::CDockAreaWidget *>(w)) {
@@ -240,7 +279,10 @@ bool DockFocusFrame::eventFilter(QObject *watched, QEvent *event) {
                 }
             }
             if (!foundArea && type == QEvent::WindowActivate) {
-                foundArea = widget->findChild<ads::CDockAreaWidget *>();
+                // Main-window activation alone does not select its first child area.
+                // Floating containers, however, must reattach the outline to their dock.
+                if (widget->inherits("ads::CFloatingDockContainer"))
+                    foundArea = widget->findChild<ads::CDockAreaWidget *>();
             }
             if (foundArea && belongsToWorkspace(foundArea)) {
                 focusArea(foundArea);

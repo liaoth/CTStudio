@@ -1,0 +1,52 @@
+add_executable(xrayworx_core_tests CoreTests.cpp)
+target_link_libraries(xrayworx_core_tests PRIVATE XRayWorX::Core)
+if(MSVC)
+    target_compile_options(xrayworx_core_tests PRIVATE /utf-8 /W4)
+endif()
+add_test(NAME xrayworx.core COMMAND xrayworx_core_tests)
+set(_tests xrayworx.core)
+
+if(XRAYWORX_BUILD_QT)
+    add_executable(xrayworx_qt_tests QtTests.cpp)
+    target_link_libraries(xrayworx_qt_tests PRIVATE XRayWorX::Qt)
+    if(MSVC)
+        target_compile_options(xrayworx_qt_tests PRIVATE /utf-8 /W4)
+    endif()
+    add_test(NAME xrayworx.qt COMMAND xrayworx_qt_tests)
+    list(APPEND _tests xrayworx.qt)
+endif()
+
+if(XRAYWORX_SDK_ROOT)
+    add_library(xrayworx_fake_com SHARED FakeComServer.cpp FakeComServer.def)
+    target_compile_features(xrayworx_fake_com PRIVATE cxx_std_20)
+    target_include_directories(xrayworx_fake_com SYSTEM PRIVATE "${XRAYWORX_SDK_ROOT}")
+    target_compile_definitions(xrayworx_fake_com PRIVATE
+        NOMINMAX WIN32_LEAN_AND_MEAN
+        XRAYWORX_TLB_DIR=L\"${XRAYWORX_SDK_ROOT}\")
+    target_link_libraries(xrayworx_fake_com PRIVATE ole32 oleaut32)
+    if(MSVC)
+        target_compile_options(xrayworx_fake_com PRIVATE /utf-8 /W4)
+    endif()
+    set_target_properties(xrayworx_fake_com PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake-com"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake-com")
+
+    add_executable(xrayworx_com_tests ComContractTests.cpp)
+    target_compile_definitions(xrayworx_com_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(xrayworx_com_tests PRIVATE XRayWorX::Core ole32)
+    if(MSVC)
+        target_compile_options(xrayworx_com_tests PRIVATE /utf-8 /W4)
+    endif()
+    add_dependencies(xrayworx_com_tests xrayworx_fake_com)
+    add_test(NAME xrayworx.com_contract
+        COMMAND xrayworx_com_tests $<TARGET_FILE:xrayworx_fake_com>)
+    list(APPEND _tests xrayworx.com_contract)
+endif()
+
+set(_test_path "$<TARGET_FILE_DIR:xrayworx_core>;")
+if(XRAYWORX_BUILD_QT)
+    string(APPEND _test_path "$<TARGET_FILE_DIR:Qt6::Core>;")
+endif()
+string(APPEND _test_path "$ENV{PATH}")
+string(REPLACE ";" "\\;" _test_path "${_test_path}")
+set_tests_properties(${_tests} PROPERTIES ENVIRONMENT "PATH=${_test_path}" TIMEOUT 60)

@@ -15,6 +15,12 @@
 #include <DockSplitter.h>
 #include <DockWidget.h>
 #include <DockWidgetTab.h>
+#include <AutoHideTab.h>
+#include <AutoHideDockContainer.h>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QFocusEvent>
+#include <QContextMenuEvent>
 #include <SARibbonBar.h>
 #include <SARibbonCategory.h>
 #include <SARibbonMainWindow.h>
@@ -265,7 +271,7 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
 #endif
     d_->window = new SARibbonMainWindow;
     d_->ribbon = d_->window->ribbonBar();
-    d_->window->installEventFilter(this);
+    qApp->installEventFilter(this);
     d_->window->setWindowTitle(d_->info.displayName);
     d_->window->resize(1200, 800);
     d_->hostManagesAppTheme =
@@ -275,26 +281,8 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
         const QColor accent = d_->appearance.accent();
         if (!d_->customRibbonStyle.isEmpty()) {
             d_->window->ribbonBar()->setStyleSheet(d_->customRibbonStyle);
-            if (auto *bar = d_->window->windowButtonBar()) {
-                const QString text = dark ? QStringLiteral("#F0F0F0")
-                                          : QStringLiteral("#1F1F1F");
-                const QString hover = dark ? QStringLiteral("#333333")
-                                           : QStringLiteral("#E5E5E5");
-                bar->setStyleSheet(QStringLiteral(R"QSS(
-SARibbonSystemToolButton {
-  color: %1; qproperty-glyphColor: %1; background: transparent;
-  border: none; border-radius: 4px;
-}
-SARibbonSystemToolButton:hover { background: %2; }
-SARibbonSystemToolButton#SACloseWindowButton:hover {
-  background: #C42B1C; color: #FFFFFF; qproperty-glyphColor: #FFFFFF;
-}
-)QSS").arg(text, hover));
-                for (auto *systemButton : bar->findChildren<SARibbonSystemToolButton *>()) {
-                    systemButton->setGlyphColor(QColor(text));
-                    systemButton->update();
-                }
-            }
+            if (auto *bar = d_->window->windowButtonBar())
+                bar->setStyleSheet(d_->customRibbonStyle);
             d_->ribbonVisualsApplied = true;
             d_->lastRibbonDark = dark;
             d_->lastRibbonAccent = accent;
@@ -585,6 +573,7 @@ SARibbonSystemToolButton#SACloseWindowButton:hover {
 }
 
 WorkbenchShell::~WorkbenchShell() {
+    if (qApp) qApp->removeEventFilter(this);
     d_->settings.sync();
     if (d_->search) d_->search->removeEventFilter(this);
     if (d_->ribbon) d_->ribbon->removeEventFilter(this);
@@ -710,9 +699,9 @@ bool WorkbenchShell::addPanel(const QString &id, const QString &title,
     dock->setObjectName(id);
     dock->setFeatures(dock->features() | ads::CDockWidget::DockWidgetPinnable);
     if (placement.initialWidth > 0 || placement.initialHeight > 0)
-        content->setMinimumSize(qMax(0, placement.initialWidth),
-                                qMax(0, placement.initialHeight));
+        content->setMinimumWidth(qMax(content->minimumWidth(), placement.initialWidth));
     dock->setWidget(content);
+    dock->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromContentMinimumSize);
     auto *group = d_->panelGroups.value(placement.tabGroup).data();
     if (!placement.tabGroup.isEmpty() && group)
         d_->outer->addDockWidget(ads::CenterDockWidgetArea, dock, group);
@@ -728,23 +717,34 @@ bool WorkbenchShell::addPanel(const QString &id, const QString &title,
 }
 
 void WorkbenchShell::applyInitialPanelSizes() {
+    // Resolve all requested sizes together. Applying one area at a time used to
+    // redistribute already sized neighbours and could starve the document well.
+    QHash<ads::CDockSplitter *, QHash<int, int>> requests;
     for (const auto &preferred : d_->preferredPanels) {
         auto *area = preferred.dock ? preferred.dock->dockAreaWidget() : nullptr;
         auto *splitter = area ? area->parentSplitter() : nullptr;
         if (!splitter || splitter->count() < 2) continue;
-        const bool horizontal = splitter->orientation() == Qt::Horizontal;
-        const int requested = horizontal ? preferred.placement.initialWidth
-                                         : preferred.placement.initialHeight;
-        if (requested <= 0) continue;
-        const int total = horizontal ? splitter->width() : splitter->height();
-        if (total <= requested + 160) continue;
+        const int requested = splitter->orientation() == Qt::Horizontal
+            ? preferred.placement.initialWidth : preferred.placement.initialHeight;
         const int index = splitter->indexOf(area);
-        if (index < 0) continue;
-        const int other = qMax(80, (total - requested) / (splitter->count() - 1));
-        QList<int> sizes;
-        for (int i = 0; i < splitter->count(); ++i)
-            sizes.append(i == index ? requested : other);
-        d_->outer->setSplitterSizes(area, sizes);
+        if (requested > 0 && index >= 0) requests[splitter].insert(index, requested);
+    }
+    for (auto it = requests.cbegin(); it != requests.cend(); ++it) {
+        auto *splitter = it.key();
+        auto sizes = splitter->sizes();
+        const int available = (splitter->orientation() == Qt::Horizontal
+            ? splitter->width() : splitter->height())
+            - splitter->handleWidth() * (splitter->count() - 1);
+        int reserved = 0, flexibleWeight = 0, flexibleCount = 0;
+        for (int i = 0; i < sizes.size(); ++i) {
+            if (it.value().contains(i)) reserved += it.value().value(i);
+            else { flexibleWeight += qMax(1, sizes[i]); ++flexibleCount; }
+        }
+        if (!flexibleCount || available <= reserved) continue;
+        for (int i = 0; i < sizes.size(); ++i)
+            sizes[i] = it.value().contains(i) ? it.value().value(i)
+                : qMax(1, qRound(double(available - reserved) * qMax(1, sizes[i]) / flexibleWeight));
+        splitter->setSizes(sizes);
     }
 }
 
@@ -847,34 +847,18 @@ void WorkbenchShell::setRibbonStyleSheet(const QString &styleSheet) {
         return;
     }
     d_->window->ribbonBar()->setStyleSheet(styleSheet);
-    if (auto *bar = d_->window->windowButtonBar()) {
-        const bool dark = d_->appearance.isDark();
-        const QString text = dark ? QStringLiteral("#F0F0F0")
-                                  : QStringLiteral("#1F1F1F");
-        const QString hover = dark ? QStringLiteral("#333333")
-                                   : QStringLiteral("#E5E5E5");
-        bar->setStyleSheet(QStringLiteral(R"QSS(
-SARibbonSystemToolButton {
-  color: %1; qproperty-glyphColor: %1; background: transparent;
-  border: none; border-radius: 4px;
-}
-SARibbonSystemToolButton:hover { background: %2; }
-SARibbonSystemToolButton#SACloseWindowButton:hover {
-  background: #C42B1C; color: #FFFFFF; qproperty-glyphColor: #FFFFFF;
-}
-)QSS").arg(text, hover));
-        for (auto *systemButton : bar->findChildren<SARibbonSystemToolButton *>()) {
-            systemButton->setGlyphColor(QColor(text));
-            systemButton->update();
-        }
-    }
+    if (auto *bar = d_->window->windowButtonBar())
+        bar->setStyleSheet(styleSheet);
 }
 
 void WorkbenchShell::setActiveDocumentDock(ads::CDockWidget *dock) {
     if (d_->activatingDocument || !dock || dock->isClosed()) return;
     const QString id = dock->objectName();
     if (!d_->documents.contains(id)) return;
-    if (d_->activeDocument == dock) return;
+    if (d_->activeDocument == dock) {
+        if (d_->focus) d_->focus->focusArea(dock->dockAreaWidget());
+        return;
+    }
     d_->activatingDocument = true;
     d_->activeDocument = dock;
     if (d_->inner && d_->inner->focusedDockWidget() != dock) {
@@ -979,9 +963,9 @@ void WorkbenchShell::decorateDocumentTab(ads::CDockWidget *dock) {
         button->setObjectName(QStringLiteral("workbenchPinButton"));
         button->setCheckable(true);
         button->setAutoRaise(true);
-        button->setFocusPolicy(Qt::NoFocus);
+        button->setFocusPolicy(Qt::StrongFocus);
         button->setCursor(Qt::PointingHandCursor);
-        button->setFixedSize(18, 18);
+        button->setFixedSize(qRound(22 * d_->interfaceScale / 100.0), qRound(22 * d_->interfaceScale / 100.0));
         button->setIconSize(QSize(14, 14));
         if (auto *layout = qobject_cast<QBoxLayout *>(tab->layout())) {
             layout->setContentsMargins(4, 0, 3, 0);
@@ -999,7 +983,6 @@ void WorkbenchShell::decorateDocumentTab(ads::CDockWidget *dock) {
                 [this, id = dock->objectName()](bool checked) {
             setDocumentPinned(id, checked);
         });
-        tab->installEventFilter(this);
         tab->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(tab, &QWidget::customContextMenuRequested, this,
                 [this, tab = QPointer(tab), id = dock->objectName()](const QPoint &point) {
@@ -1023,7 +1006,9 @@ void WorkbenchShell::decorateDocumentTab(ads::CDockWidget *dock) {
             menu.exec(tab->mapToGlobal(point));
         });
     }
+    button->setFixedSize(qRound(22 * d_->interfaceScale / 100.0), qRound(22 * d_->interfaceScale / 100.0));
     const bool pinned = d_->pinnedIds.contains(dock->objectName());
+    button->setAccessibleName(pinned ? QStringLiteral("取消固定标签") : QStringLiteral("固定标签"));
     {
         const QSignalBlocker blocker(button);
         button->setChecked(pinned);
@@ -1138,6 +1123,114 @@ void WorkbenchShell::schedulePinnedReorder() {
 }
 
 bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
+    auto *widget = qobject_cast<QWidget *>(watched);
+    auto *tab = qobject_cast<ads::CDockWidgetTab *>(widget);
+    auto *autoTab = qobject_cast<ads::CAutoHideTab *>(widget);
+    ads::CDockWidget *dock = tab ? tab->dockWidget() : autoTab ? autoTab->dockWidget() : nullptr;
+    const bool ownsDock = dock && (dock->dockManager() == d_->outer || dock->dockManager() == d_->inner);
+    bool belongs = widget && (widget == d_->window || d_->window->isAncestorOf(widget));
+    for (auto *parent = widget; parent && !belongs; parent = parent->parentWidget()) {
+        if (auto *parentDock = qobject_cast<ads::CDockWidget *>(parent))
+            belongs = parentDock->dockManager() == d_->outer || parentDock->dockManager() == d_->inner;
+    }
+    if (!belongs && !ownsDock) return false;
+    if (event->type() == QEvent::Show && widget) {
+        if (qobject_cast<QAbstractButton *>(widget) && qobject_cast<ads::CDockAreaTitleBar *>(widget->parentWidget()))
+            widget->setFocusPolicy(Qt::StrongFocus);
+    }
+    if (ownsDock) {
+        if (event->type() == QEvent::Show) {
+            widget->setFocusPolicy(Qt::StrongFocus);
+            widget->setAccessibleName(dock->windowTitle());
+            widget->setToolTip(dock->windowTitle() + QStringLiteral("（方向键切换，Enter 打开，Shift+F10 菜单）"));
+        }
+        auto state = [widget](const char *name, bool value) {
+            if (widget->property(name).toBool() == value) return;
+            widget->setProperty(name, value);
+            widget->style()->unpolish(widget); widget->style()->polish(widget); widget->update();
+        };
+        if (event->type() == QEvent::MouseButtonPress)
+            state("uiPressed", static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton);
+        if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::Hide || event->type() == QEvent::UngrabMouse)
+            state("uiPressed", false);
+        if (event->type() == QEvent::FocusIn) {
+            const auto reason = static_cast<QFocusEvent *>(event)->reason();
+            state("uiKeyboardFocus", reason != Qt::MouseFocusReason && reason != Qt::ActiveWindowFocusReason);
+        }
+        if (event->type() == QEvent::FocusOut) state("uiKeyboardFocus", false);
+    }
+    if (event->type() == QEvent::KeyPress) {
+        // Modal dialogs and popup menus own their key handling, even when their
+        // QObject parent is inside an auto-hide panel.
+        if (widget && (qobject_cast<QDialog *>(widget->window()) ||
+                       widget->window()->windowType() == Qt::Popup)) return false;
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_F6 && !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier))) {
+            QList<ads::CDockWidgetTab *> tabs;
+            for (auto *manager : {d_->inner, d_->outer})
+                for (int areaIndex = 0; areaIndex < manager->dockAreaCount(); ++areaIndex) {
+                    auto *area = manager->dockArea(areaIndex);
+                    auto *current = area->currentDockWidget();
+                    if (current && current != d_->hostDock && !current->isClosed() && area->isVisible())
+                        tabs.append(current->tabWidget());
+                }
+            int index = -1;
+            for (int i = 0; i < tabs.size(); ++i)
+                if (tabs[i] == widget || tabs[i]->dockAreaWidget()->isAncestorOf(widget)) index = i;
+            if (!tabs.isEmpty()) {
+                auto *target=tabs[(index + (key->modifiers() & Qt::ShiftModifier ? tabs.size()-1 : 1) + tabs.size()) % tabs.size()];
+                if (target->window() != widget->window()) {
+                    target->window()->raise(); target->window()->activateWindow();
+                    QTimer::singleShot(0,target,[target]() { target->setFocus(Qt::TabFocusReason); });
+                } else target->setFocus(Qt::TabFocusReason);
+            }
+            return true;
+        }
+        if (ownsDock && (key->key() == Qt::Key_Menu || (key->key() == Qt::Key_F10 && key->modifiers() == Qt::ShiftModifier))) {
+            QContextMenuEvent menu(QContextMenuEvent::Keyboard, widget->rect().center(), widget->mapToGlobal(widget->rect().center()));
+            QApplication::sendEvent(widget, &menu); return true;
+        }
+        if (ownsDock && (key->key() == Qt::Key_Left || key->key() == Qt::Key_Right || key->key() == Qt::Key_Home || key->key() == Qt::Key_End)) {
+            QList<QWidget *> siblings;
+            if (tab && tab->dockAreaWidget()) {
+                for (auto *item : tab->dockAreaWidget()->dockWidgets())
+                    if (!item->isClosed()) siblings.append(item->tabWidget());
+            } else if (autoTab && autoTab->parentWidget()) {
+                for (auto *item : autoTab->parentWidget()->findChildren<ads::CAutoHideTab *>())
+                    if (item->isVisible()) siblings.append(item);
+            }
+            if (!siblings.isEmpty()) {
+                int i = siblings.indexOf(widget);
+                i = key->key() == Qt::Key_Home ? 0 : key->key() == Qt::Key_End ? siblings.size()-1
+                    : (i + (key->key() == Qt::Key_Left ? siblings.size()-1 : 1)) % siblings.size();
+                if (auto *next = qobject_cast<ads::CDockWidgetTab *>(siblings[i])) next->dockWidget()->setAsCurrentTab();
+                siblings[i]->setFocus(Qt::TabFocusReason);
+            }
+            return true;
+        }
+        if (ownsDock && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter || key->key() == Qt::Key_Space)) {
+            if (autoTab && dock->autoHideDockContainer()) dock->autoHideDockContainer()->collapseView(false);
+            else if (tab) dock->setAsCurrentTab();
+            if (auto *content = dock->widget()) {
+                auto *next = content->nextInFocusChain();
+                while (next != content && (!next->isVisible() || !next->isEnabled() || !(next->focusPolicy() & Qt::TabFocus))) next = next->nextInFocusChain();
+                next->setFocus(Qt::TabFocusReason);
+            }
+            return true;
+        }
+        if (key->key() == Qt::Key_Escape) {
+            auto *parent = widget;
+            while (parent) {
+                if (auto *flyout = qobject_cast<ads::CAutoHideDockContainer *>(parent)) {
+                    auto *returnTab = flyout->autoHideTab();
+                    flyout->collapseView(true);
+                    returnTab->setFocus(Qt::TabFocusReason); return true;
+                }
+                parent = parent->parentWidget();
+            }
+        }
+    }
+
     if (watched == d_->search && event->type() == QEvent::FocusOut)
         QTimer::singleShot(0, this, [this]() { layoutTitleSearch(); });
     if (watched == d_->window && event->type() == QEvent::Show) {
@@ -1149,7 +1242,7 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
     }
     if (event->type() == QEvent::MouseButtonDblClick) {
         if (auto *tab = qobject_cast<ads::CDockWidgetTab *>(watched)) {
-            if (auto *dock = tab->dockWidget()) {
+            if (auto *dock = tab->dockWidget(); dock && d_->documents.contains(dock->objectName())) {
                 activateDocument(dock->objectName());
                 toggleDocumentFocus();
                 return true;
@@ -1393,7 +1486,8 @@ bool WorkbenchShell::floatDocument(const QString &instanceId) {
     if (isDocumentFocused()) toggleDocumentFocus();
     auto it = d_->documents.find(instanceId);
     if (it == d_->documents.end() || !it->dock) return false;
-    return d_->inner->addDockWidgetFloating(it->dock) != nullptr;
+    if (!d_->inner->addDockWidgetFloating(it->dock)) return false;
+    return activateDocument(instanceId);
 }
 
 bool WorkbenchShell::dockDocument(const QString &instanceId) {

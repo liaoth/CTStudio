@@ -1,5 +1,7 @@
 # CTStudio 多图像停靠工作区 — 验收记录
 
+> 历史记录：旧模块路径与当时测试数量不代表当前结构。当前依据见[文档入口](README.md)与[项目现状](PROJECT_STATUS.md)。
+
 > 本文保存早期 UI 验收过程和当时的测试数量。WorkbenchKit 拆分后的
 > 最新构建与测试结果见 [WORKBENCHKIT_ACCEPTANCE.md](WORKBENCHKIT_ACCEPTANCE.md)。
 

@@ -1,0 +1,17 @@
+# 依赖与许可登记
+
+| 依赖 | 固定方式/许可来源 | 交付要求 |
+| --- | --- | --- |
+| Qt6 Widgets/Core/Gui/Svg | 外部安装，支持范围由CMake声明；实际验收Qt6.11 | QWindowKit需要匹配private headers；使用者核对所用Qt许可和部署插件 |
+| ADS 5.1.1 | 根CMake URL + SHA256；LGPL-2.1，上游LICENSE | 保持共享库及所用版本许可/重链接条件，不能只复制DLL而遗漏义务 |
+| SARibbon 2.9.7 | 固定Git提交；MIT | 保留上游许可 |
+| QWindowKit 1.5.1修复提交 | 固定Git提交；Apache-2.0 | 不回退已确认的Qt6.10+原生子窗口修复；保留许可 |
+| spdlog 1.17.0 | URL + SHA256；MIT | 保留许可 |
+| OpenCV 4.12（含contrib模块） | 外部find_package；Apache-2.0 | 记录安装版本与模块，部署匹配运行库 |
+| wavelib / ZLIB | 外部find_package；上游BSD-3-Clause / Zlib | 当前工程不固定包管理器baseline，发布时记录实际版本，不虚称完全锁定 |
+| EdgesSubPix | third_party/edges_subpix；MIT LICENSE | 原始许可必须保留，项目清理不得删除归属文件 |
+| Fluent SVG 1.1.347 | resources/icons/fluent固定资源及LICENSE | 完整SVG和许可是源码资源，不是生成物 |
+| GoogleTest | CMake固定提交；BSD-3-Clause | 仅测试，保留来源说明 |
+| Varex SDK / X-COM TLB/COM Server | 用户本机提供，版本/hash见设备SDK_REVIEW | 不随Git上传厂商头文件、TLB、DLL、设备配置或校准模板；发布前取得合法部署许可 |
+
+根项目没有新增开源授权声明；第三方各自许可不等于授权整个CTStudio。此表是依赖追踪说明，分发者仍需检查所用版本的完整许可文件。

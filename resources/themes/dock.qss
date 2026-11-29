@@ -1,0 +1,181 @@
+/* ============================================================================
+ * CTStudio Unified VS 2026 Fluent UI — Qt ADS Dock & Auto-Hide Template
+ * ============================================================================ */
+
+ads--CDockContainerWidget, ads--CDockAreaWidget {
+    background: @SHELL_BG;
+    border-radius: 0px;
+}
+ads--CDockContainerWidget#ImageDockManager {
+    background: @CANVAS_BG;
+}
+ads--CDockContainerWidget ads--CDockSplitter::handle,
+ads--CDockSplitter::handle {
+    background: @BORDER_SUB;
+}
+ads--CDockSplitter::handle:hover {
+    background: @ACCENT;
+}
+ads--CDockAreaTitleBar {
+    background: @SHELL_BG;
+    border-bottom: 1px solid @BORDER_DEF;
+    padding-bottom: 0px;
+    border-radius: 0px;
+}
+ads--CTitleBarButton {
+    min-width: @HITpx;
+    max-width: @HITpx;
+    min-height: @HITpx;
+    max-height: @HITpx;
+    padding: 0px;
+    border-radius: @R_CONTROLpx;
+    background: transparent;
+}
+ads--CTitleBarButton:hover {
+    background: @CTRL_HOVER;
+}
+ads--CTitleBarButton:pressed {
+    background: @CTRL_PRESS;
+}
+ads--CDockWidgetTab {
+    background: @SHELL_BG;
+    border: none;
+    border-right: 1px solid @BORDER_SUB;
+    border-top: 2px solid transparent;
+    border-bottom: 1px solid transparent;
+    padding: 2px 4px 1px 4px;
+    border-top-left-radius: @R_TABpx;
+    border-top-right-radius: @R_TABpx;
+    min-height: @DOCK_TABpx;
+}
+ads--CDockWidgetTab:hover {
+    background: @CTRL_HOVER;
+}
+ads--CDockWidgetTab[activeTab="true"] {
+    background: @PANEL_BG;
+    border-top: 2px solid @BORDER_STRONG;
+}
+ads--CDockWidgetTab[focused="true"] {
+    background: @PANEL_BG;
+    border-top: 2px solid @BORDER_STRONG;
+}
+ads--CDockWidgetTab QLabel {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+}
+ads--CDockWidgetTab[activeTab="true"] QLabel,
+ads--CDockWidgetTab[focused="true"] QLabel {
+    color: @TEXT_PRI;
+    font-weight: 500;
+}
+ads--CDockWidgetTab[pinned="true"] {
+    background: @SEL_BG;
+}
+ads--CDockWidgetTab[pinned="true"] QLabel {
+    color: @TEXT_PRI;
+}
+#tabCloseButton {
+    min-width: @HITpx;
+    max-width: @HITpx;
+    min-height: @HITpx;
+    max-height: @HITpx;
+    margin-top: 0px;
+    padding: 0px;
+    border-radius: @R_BADGEpx;
+}
+#tabCloseButton:hover {
+    background: @CTRL_HOVER;
+}
+ads--CDockWidget {
+    background: @PANEL_BG;
+    border: 1px solid @BORDER_DEF;
+    border-top: none;
+    border-bottom-left-radius: @R_PANELpx;
+    border-bottom-right-radius: @R_PANELpx;
+}
+
+/* ===== Auto-Hide SideBar, Tabs & Flyout Container (VS 2026 Style) ===== */
+ads--CAutoHideSideBar {
+    background: @SHELL_BG;
+    border: none;
+    qproperty-spacing: 6;
+}
+ads--CAutoHideSideBar[sideBarLocation="1"] {
+    border-right: 1px solid @BORDER_DEF;
+}
+ads--CAutoHideSideBar[sideBarLocation="2"] {
+    border-left: 1px solid @BORDER_DEF;
+}
+ads--CAutoHideSideBar[sideBarLocation="0"] {
+    border-bottom: 1px solid @BORDER_DEF;
+}
+ads--CAutoHideSideBar[sideBarLocation="3"] {
+    border-top: 1px solid @BORDER_DEF;
+}
+ads--CAutoHideTab {
+    background: transparent;
+    color: @TEXT_SEC;
+    border: 1px solid transparent;
+    border-radius: @R_BADGEpx;
+    padding: 4px 6px;
+    font-size: @PT_SMALLpt;
+}
+ads--CAutoHideTab:hover {
+    background: @CTRL_HOVER;
+    color: @TEXT_PRI;
+}
+ads--CAutoHideTab[activeTab="true"] {
+    background: @SEL_BG;
+    color: @TEXT_PRI;
+    border-color: @ACCENT;
+}
+ads--CAutoHideDockContainer {
+    background: @PANEL_BG;
+    border: 1px solid @BORDER_STRONG;
+}
+ads--CAutoHideDockContainer ads--CDockAreaTitleBar {
+    background: @SUBTLE_BG;
+    border-bottom: 1px solid @BORDER_DEF;
+}
+ads--CDockOverlayCross {
+    qproperty-iconColors: "Frame=@ACCENT Background=@PANEL_BG Overlay=#559184EE Arrow=#FFFFFFFF Shadow=#60000000";
+}
+QScrollArea#dockWidgetScrollArea {
+    padding: 0px;
+    border: none;
+}
+
+/* Selected identifies content; keyboard focus remains a separate dotted outline.
+   These rules follow selection so hover and press remain visible on active tabs. */
+ads--CDockWidgetTab[activeTab="true"]:hover,
+ads--CDockWidgetTab[pinned="true"]:hover,
+ads--CDockWidgetTab[focused="true"]:hover { background: @CTRL_HOVER; }
+ads--CDockWidgetTab[uiPressed="true"],
+ads--CDockWidgetTab[activeTab="true"][uiPressed="true"],
+ads--CDockWidgetTab[pinned="true"][uiPressed="true"] { background: @CTRL_PRESS; }
+ads--CDockWidgetTab[uiKeyboardFocus="true"] {
+    border-bottom: 1px solid transparent;
+}
+ads--CAutoHideTab[activeTab="true"]:hover { background: @CTRL_HOVER; }
+ads--CAutoHideTab[uiPressed="true"], ads--CAutoHideTab:pressed { background: @CTRL_PRESS; }
+ads--CAutoHideTab[uiKeyboardFocus="true"] { border: 1px dashed @FOCUS; }
+ads--CTitleBarButton:focus, #tabCloseButton:focus,
+#workbenchPinButton:focus { border: 1px dashed @FOCUS; }
+#tabCloseButton:pressed, #workbenchPinButton:pressed { background: @CTRL_PRESS; }
+ads--CDockWidgetTab:disabled, ads--CAutoHideTab:disabled {
+    background: @CTRL_DIS; color: @TEXT_DIS;
+}
+
+/* ADS base rules use ancestor focus selectors; override them at equal specificity. */
+ads--CAutoHideDockContainer ads--CDockAreaWidget[focused="true"] ads--CDockAreaTitleBar,
+ads--CDockAreaWidget[focused="true"] ads--CDockAreaTitleBar { background: @SUBTLE_BG; }
+ads--CAutoHideDockContainer #autoHideTitleLabel { color: @TEXT_PRI; background: transparent; }
+ads--CAutoHideDockContainer ads--CTitleBarButton:hover { background: @CTRL_HOVER; }
+ads--CAutoHideDockContainer ads--CTitleBarButton:pressed { background: @CTRL_PRESS; }
+ads--CAutoHideDockContainer ads--CTitleBarButton:focus { border: 1px dashed @FOCUS; }
+ads--CDockWidgetTab:disabled QLabel { color: @TEXT_DIS; }
+
+/* The joint tab/content outline is painted only by DockFocusFrame. Keyboard
+   focus is inset around the label, never drawn across the tab/content join. */
+ads--CDockWidgetTab QLabel { border: 1px solid transparent; }
+ads--CDockWidgetTab[uiKeyboardFocus="true"] QLabel { border: 1px dotted @FOCUS; }
