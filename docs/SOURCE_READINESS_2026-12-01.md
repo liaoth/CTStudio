@@ -74,3 +74,5 @@ git diff --cached --check
 源码暂存/提交之前检查候选范围；推送使用正常前进方式，不强推或改写历史。当前远端为 `https://github.com/liaoth/CTStudio.git`；实际提交号以 Git 输出为准。
 
 最终候选为 64 个代码、配置及文档文件；新增内容均在现有工程层次内，不包含本机 SDK 或运行产物。云端传输在本轮仅执行 dry-run 检查，不更新远端引用。
+
+实际本地源码提交为 `1075b77c`。执行 `git push --dry-run origin HEAD:refs/heads/codex/source-readiness-20261201` 时，GitHub 返回 HTTP 403 / Permission denied；当前凭据的写请求被拒绝，未完成云端写权限验证，也未更新远端引用。需检查 Git Credential Manager/GitHub 凭据是否具备该仓库的 Contents 写入权限或相应仓库访问授权；不要将令牌放进源码或聊天。恢复权限后再执行正常推送，不强推。
