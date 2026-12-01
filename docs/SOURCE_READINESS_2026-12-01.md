@@ -81,4 +81,8 @@ git diff --cached --check
 
 2026-12-01 已确认账号对仓库具有 ADMIN 权限；当前环境凭据的 HTTPS 写请求仍返回 403。仅在本次进程内改用系统凭据库中已登录的同一账号，通过 GitHub CLI credential helper 完成正常推送，未输出令牌、未修改全局 Git 凭据设置。
 
-已创建云端分支 [codex/source-readiness-20261201](https://github.com/liaoth/CTStudio/tree/codex/source-readiness-20261201)，包含源码快照及交付记录。本地已设置该分支的 upstream，使用远端引用核对提交一致；main 保持原提交，未合并、未强推。上面的 403 记录是实际历史，不代表此次交付仍受阻。
+当时已创建云端分支 `codex/source-readiness-20261201`，包含[源码快照及交付记录](https://github.com/liaoth/CTStudio/tree/0f05b345e700cfea87465d0c68346b206adc68db)。本地设置了该分支的 upstream，并核对远端提交一致；该步骤尚未合并 main。上面的 403 记录是实际历史，不代表此次交付仍受阻。
+
+## 后续合并与分支清理
+
+2026-12-01 按用户明确要求，将 `main` 从 `bc2fbfa6` 快进到 `0f05b345` 并正常推送；核对云端 main 与整理分支提交相同后，删除本地及云端 `codex/source-readiness-20261201`。当前开发及交付入口为 [main](https://github.com/liaoth/CTStudio/tree/main)，保留原有提交历史，没有强推。此次合并不改变已验证的产品代码，本记录随后随 main 同步。
