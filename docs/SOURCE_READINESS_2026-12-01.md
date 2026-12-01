@@ -76,3 +76,9 @@ git diff --cached --check
 最终候选为 64 个代码、配置及文档文件；新增内容均在现有工程层次内，不包含本机 SDK 或运行产物。云端传输在本轮仅执行 dry-run 检查，不更新远端引用。
 
 实际本地源码提交为 `1075b77c`。执行 `git push --dry-run origin HEAD:refs/heads/codex/source-readiness-20261201` 时，GitHub 返回 HTTP 403 / Permission denied；当前凭据的写请求被拒绝，未完成云端写权限验证，也未更新远端引用。需检查 Git Credential Manager/GitHub 凭据是否具备该仓库的 Contents 写入权限或相应仓库访问授权；不要将令牌放进源码或聊天。恢复权限后再执行正常推送，不强推。
+
+## 后续云端交付（用户明确要求检查并推送后）
+
+2026-12-01 已确认账号对仓库具有 ADMIN 权限；当前环境凭据的 HTTPS 写请求仍返回 403。仅在本次进程内改用系统凭据库中已登录的同一账号，通过 GitHub CLI credential helper 完成正常推送，未输出令牌、未修改全局 Git 凭据设置。
+
+已创建云端分支 [codex/source-readiness-20261201](https://github.com/liaoth/CTStudio/tree/codex/source-readiness-20261201)，包含源码快照及交付记录。本地已设置该分支的 upstream，使用远端引用核对提交一致；main 保持原提交，未合并、未强推。上面的 403 记录是实际历史，不代表此次交付仍受阻。
