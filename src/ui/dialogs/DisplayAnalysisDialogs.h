@@ -3,7 +3,7 @@
 #include "ui/components/ImageCanvas.h"
 #include "processing/MetrologyFramework.h"
 
-#include <QDialog>
+#include <QWidget>
 
 #include <functional>
 
@@ -24,7 +24,7 @@ class LineProfileChartWidget;
 // Non-modal floating Window/Level + Gamma + Interactive 256-bin Histogram dialog.
 // Syncs live with the active ImageWindow and supports dragging Low/Center/High
 // window bounds directly on the histogram plot, plus ROI-scoped histogram & Auto W/L.
-class WindowLevelHistogramDialog final : public QDialog {
+class WindowLevelHistogramDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit WindowLevelHistogramDialog(std::function<ImageWindow *()> activeWindowGetter,
@@ -64,7 +64,7 @@ private:
 // Non-modal floating 1D Grayscale Line Profile chart dialog.
 // Automatically follows any Profile (or selected Line) measurement on the active
 // ImageWindow, supports perpendicular averaging bandwidth, hover readout, and CSV export.
-class LineProfileDialog final : public QDialog {
+class LineProfileDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit LineProfileDialog(std::function<ImageWindow *()> activeWindowGetter,

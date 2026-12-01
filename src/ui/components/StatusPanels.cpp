@@ -48,6 +48,71 @@ QString formatEpochTime(acq::SystemClock::time_point tp) {
     return QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("HH:mm:ss"));
 }
 
+QString friendlyPairName(acq::PairId pair) {
+    switch (pair) {
+    case acq::PairId::P300_AREA: return QStringLiteral("300kV 面阵");
+    case acq::PairId::P300_LINE: return QStringLiteral("300kV 线阵");
+    case acq::PairId::P600_AREA: return QStringLiteral("600kV 面阵");
+    case acq::PairId::P600_LINE: return QStringLiteral("600kV 线阵");
+    }
+    return QStringLiteral("未知组合");
+}
+
+QString friendlySystemState(acq::SystemState st) {
+    switch (st) {
+    case acq::SystemState::Unconfigured: return QStringLiteral("未配置");
+    case acq::SystemState::Idle: return QStringLiteral("待机");
+    case acq::SystemState::Preparing: return QStringLiteral("准备中");
+    case acq::SystemState::Acquiring: return QStringLiteral("采集中");
+    case acq::SystemState::Maintenance: return QStringLiteral("维护中");
+    case acq::SystemState::Stopping: return QStringLiteral("停止中");
+    case acq::SystemState::Switching: return QStringLiteral("切换中");
+    case acq::SystemState::FaultLocked: return QStringLiteral("故障锁定");
+    }
+    return QStringLiteral("未知");
+}
+
+QString friendlyQuality(acq::DataQuality q) {
+    switch (q) {
+    case acq::DataQuality::Fresh: return QStringLiteral("在线");
+    case acq::DataQuality::Stale: return QStringLiteral("延迟");
+    case acq::DataQuality::Unknown: return QStringLiteral("未知");
+    }
+    return QStringLiteral("未知");
+}
+
+QString friendlyFocus(acq::FocalSpot f) {
+    return f == acq::FocalSpot::Small ? QStringLiteral("小焦点") : QStringLiteral("大焦点");
+}
+
+QString friendlyRunState(acq::RunState st) {
+    switch (st) {
+    case acq::RunState::Draft: return QStringLiteral("草稿");
+    case acq::RunState::Validated: return QStringLiteral("已就绪");
+    case acq::RunState::Preparing: return QStringLiteral("准备中");
+    case acq::RunState::Running: return QStringLiteral("采集中");
+    case acq::RunState::Pausing: return QStringLiteral("暂停中");
+    case acq::RunState::Paused: return QStringLiteral("已暂停");
+    case acq::RunState::Finalizing: return QStringLiteral("收尾中");
+    case acq::RunState::Completed: return QStringLiteral("已完成");
+    case acq::RunState::Aborted: return QStringLiteral("已中止");
+    case acq::RunState::Failed: return QStringLiteral("失败");
+    default: return QStringLiteral("空闲");
+    }
+}
+
+QString friendlyScanKind(acq::ScanKind k) {
+    switch (k) {
+    case acq::ScanKind::AreaPreview: return QStringLiteral("面阵预览");
+    case acq::ScanKind::AreaDR: return QStringLiteral("面阵 DR");
+    case acq::ScanKind::LineDR: return QStringLiteral("线阵 DR");
+    case acq::ScanKind::AreaStepCT: return QStringLiteral("步进 CT");
+    case acq::ScanKind::AreaContinuousCT: return QStringLiteral("连续 CT");
+    case acq::ScanKind::LineCT: return QStringLiteral("线阵 CT");
+    }
+    return QStringLiteral("扫描");
+}
+
 } // namespace
 
 // ===========================================================================
@@ -67,8 +132,8 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
     ui::bindStandardLayout(layout);
 
     layout->addWidget(buildPanelHeader(
-        QStringLiteral("射线源与光路组合"),
-        QStringLiteral("唯一活动源探组合与出束安全控制"),
+        QStringLiteral("射线源控制"),
+        QString(),
         &led_, &identityBadge_, body));
 
     // Card 1: Active Pair Switcher & Emergency X-Ray Off
@@ -85,13 +150,13 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
     auto *switchRow = new QHBoxLayout;
     pairCombo_ = new QComboBox(pairCard);
     pairCombo_->setObjectName(QStringLiteral("PairSelectCombo"));
-    pairCombo_->addItem(QStringLiteral("P300_AREA (300kV + 4343HE)"),
+    pairCombo_->addItem(QStringLiteral("300kV 面阵 (4343HE)"),
                         static_cast<int>(acq::PairId::P300_AREA));
-    pairCombo_->addItem(QStringLiteral("P300_LINE (300kV + 线阵)"),
+    pairCombo_->addItem(QStringLiteral("300kV 线阵"),
                         static_cast<int>(acq::PairId::P300_LINE));
-    pairCombo_->addItem(QStringLiteral("P600_AREA (600kV + 4343HE)"),
+    pairCombo_->addItem(QStringLiteral("600kV 面阵 (4343HE)"),
                         static_cast<int>(acq::PairId::P600_AREA));
-    pairCombo_->addItem(QStringLiteral("P600_LINE (600kV + 线阵)"),
+    pairCombo_->addItem(QStringLiteral("600kV 线阵"),
                         static_cast<int>(acq::PairId::P600_LINE));
     auto *switchBtn = new QPushButton(QStringLiteral("切换组合"), pairCard);
     switchBtn->setProperty("variant", QStringLiteral("secondary"));
@@ -143,9 +208,9 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
     xrayStateLabel_->setObjectName(QStringLiteral("PanelValue"));
     form->addRow(QStringLiteral("出束/就绪"), xrayStateLabel_);
 
-    qualityLabel_ = new QLabel(QStringLiteral("Fresh"), srcCard);
+    qualityLabel_ = new QLabel(QStringLiteral("在线"), srcCard);
     qualityLabel_->setObjectName(QStringLiteral("PanelValue"));
-    form->addRow(QStringLiteral("状态质量"), qualityLabel_);
+    form->addRow(QStringLiteral("通信状态"), qualityLabel_);
 
     flashoverLabel_ = new QLabel(QStringLiteral("0 次 · 未锁定"), srcCard);
     flashoverLabel_->setObjectName(QStringLiteral("PanelValue"));
@@ -265,19 +330,29 @@ void SourceControlPanel::refreshFromRuntime() {
 
     setTextIfChanged(
         activePairLabel_,
-        QStringLiteral("已生效组合：%1 · 系统：%2")
-            .arg(QString::fromLatin1(acq::toString(activePair)),
-                 QString::fromLatin1(acq::toString(sysState))));
+        QStringLiteral("%1 · %2")
+            .arg(friendlyPairName(activePair), friendlySystemState(sysState)));
+    setToolTipIfChanged(
+        activePairLabel_,
+        QStringLiteral("当前组合：%1 (%2) · 状态：%3")
+            .arg(friendlyPairName(activePair),
+                 QString::fromLatin1(acq::toString(activePair)),
+                 friendlySystemState(sysState)));
     setTextIfChanged(
         interlockLabel_,
         safeSnap.allClear()
-            ? QStringLiteral("联锁通过（门禁闭锁 · 急停释放 · 冷却正常）")
+            ? QStringLiteral("安全联锁正常")
             : QStringLiteral("联锁阻断：%1")
                   .arg(QString::fromStdString(safeSnap.lastError.message)));
+    setToolTipIfChanged(
+        interlockLabel_,
+        safeSnap.allClear()
+            ? QStringLiteral("门禁闭锁 · 急停释放 · 冷却正常")
+            : QString::fromStdString(safeSnap.lastError.message));
 
     setTextIfChanged(identityBadge_,
-                     snap.identity.simulated ? QStringLiteral("模拟设备")
-                                             : QStringLiteral("实机连接"));
+                     snap.identity.simulated ? QStringLiteral("模拟")
+                                             : QStringLiteral("实机"));
 
     const bool xrayOn = snap.xrayActualOn.value_or(false);
     const QString ledState =
@@ -291,21 +366,21 @@ void SourceControlPanel::refreshFromRuntime() {
 
     setTextIfChanged(
         actualKvUaLabel_,
-        QStringLiteral("%1 kV / %2 µA (%3)")
+        QStringLiteral("%1 kV / %2 µA · %3")
             .arg(snap.actualKv, 0, 'f', 1)
             .arg(snap.actualMicroAmp, 0, 'f', 1)
-            .arg(QString::fromLatin1(acq::toString(snap.actualFocus))));
+            .arg(friendlyFocus(snap.actualFocus)));
 
     const QString onStr = !snap.xrayActualOn.has_value()
-                              ? QStringLiteral("关束反馈未知")
+                              ? QStringLiteral("状态未知")
                               : (*snap.xrayActualOn ? QStringLiteral("出束中")
                                                      : QStringLiteral("已关束"));
     setTextIfChanged(
         xrayStateLabel_,
-        QStringLiteral("%1 · XrayReady=%2")
-            .arg(onStr, snap.xrayReady ? QStringLiteral("TRUE")
-                                       : QStringLiteral("FALSE")));
-    setTextIfChanged(qualityLabel_, QString::fromLatin1(acq::toString(snap.quality)));
+        QStringLiteral("%1 · %2")
+            .arg(onStr, snap.xrayReady ? QStringLiteral("允许出束")
+                                       : QStringLiteral("未就绪")));
+    setTextIfChanged(qualityLabel_, friendlyQuality(snap.quality));
     setTextIfChanged(
         flashoverLabel_,
         QStringLiteral("%1 次 · %2")
@@ -342,8 +417,8 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
     ui::bindStandardLayout(layout);
 
     layout->addWidget(buildPanelHeader(
-        QStringLiteral("探测器与射束辅助机构"),
-        QStringLiteral("D4343 面阵 / DLINE 线阵 · 钨门与滤波片"),
+        QStringLiteral("探测器与辅机"),
+        QString(),
         &led_, &identityBadge_, body));
 
     auto *detCard = new QFrame(body);
@@ -449,8 +524,8 @@ void DetectorAuxPanel::refreshFromRuntime() {
     const auto fs = runtime_->devices().filterChanger()->snapshot();
 
     setTextIfChanged(identityBadge_,
-                     ds.identity.simulated ? QStringLiteral("模拟设备")
-                                           : QStringLiteral("实机连接"));
+                     ds.identity.simulated ? QStringLiteral("模拟")
+                                           : QStringLiteral("实机"));
     setTextIfChanged(
         detNameLabel_,
         QStringLiteral("%1 (%2)")
@@ -458,10 +533,9 @@ void DetectorAuxPanel::refreshFromRuntime() {
                  QString::fromStdString(ds.identity.serialNumber)));
     setTextIfChanged(
         detModeLabel_,
-        QStringLiteral("Mode %1 · %2 Hz · Epoch %3")
+        QStringLiteral("模式 %1 · %2 Hz")
             .arg(ds.activeConfig.modeId)
-            .arg(ds.activeConfig.rateHz, 0, 'f', 1)
-            .arg(ds.acquisitionEpoch));
+            .arg(ds.activeConfig.rateHz, 0, 'f', 1));
     setTextIfChanged(
         detCountsLabel_,
         QStringLiteral("收 %1 / 丢 %2 / 队 %3")
@@ -518,8 +592,8 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime,
     ui::bindStandardLayout(layout);
 
     layout->addWidget(buildPanelHeader(
-        QStringLiteral("七轴运动控制"),
-        QStringLiteral("TR/TX/TY/DX/DY/DZ/SZ 共用机构防碰撞定位"),
+        QStringLiteral("运动控制"),
+        QString(),
         &led_, &identityBadge_, this));
 
     axesTable_ = createStandardTable(
@@ -556,8 +630,18 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime,
     targetSpin_->setDecimals(2);
     speedSpin_ = new QDoubleSpinBox(ctrlCard);
     speedSpin_->setRange(1.0, 90.0);
+    speedSpin_->setDecimals(1);
     speedSpin_->setValue(20.0);
-    speedSpin_->setSuffix(QStringLiteral(" /s"));
+    auto syncAxisUnits = [this]() {
+        const auto ax = static_cast<acq::AxisId>(axisCombo_->currentData().toInt());
+        const bool isRot = (ax == acq::AxisId::TR);
+        targetSpin_->setSuffix(isRot ? QStringLiteral(" °") : QStringLiteral(" mm"));
+        speedSpin_->setSuffix(isRot ? QStringLiteral(" °/s") : QStringLiteral(" mm/s"));
+    };
+    syncAxisUnits();
+    connect(axisCombo_, &QComboBox::currentIndexChanged, this, [syncAxisUnits](int) {
+        syncAxisUnits();
+    });
 
     auto *moveBtn = new QPushButton(QStringLiteral("定位"), ctrlCard);
     auto *homeBtn = new QPushButton(QStringLiteral("回零"), ctrlCard);
@@ -572,14 +656,16 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime,
     jogNegBtn_->installEventFilter(this);
     jogPosBtn_->installEventFilter(this);
 
-    grid->addWidget(axisCombo_, 0, 0, 1, 2);
-    grid->addWidget(targetSpin_, 0, 2);
-    grid->addWidget(speedSpin_, 0, 3);
-    grid->addWidget(moveBtn, 1, 0);
-    grid->addWidget(homeBtn, 1, 1);
-    grid->addWidget(jogNegBtn_, 1, 2);
-    grid->addWidget(jogPosBtn_, 1, 3);
-    grid->addWidget(stopBtn, 2, 0, 1, 4);
+    grid->addWidget(axisCombo_, 0, 0, 1, 4);
+    grid->addWidget(new QLabel(QStringLiteral("目标"), ctrlCard), 1, 0);
+    grid->addWidget(targetSpin_, 1, 1);
+    grid->addWidget(new QLabel(QStringLiteral("速度"), ctrlCard), 1, 2);
+    grid->addWidget(speedSpin_, 1, 3);
+    grid->addWidget(moveBtn, 2, 0);
+    grid->addWidget(homeBtn, 2, 1);
+    grid->addWidget(jogNegBtn_, 2, 2);
+    grid->addWidget(jogPosBtn_, 2, 3);
+    grid->addWidget(stopBtn, 3, 0, 1, 4);
     layout->addWidget(ctrlCard);
 
     connect(moveBtn, &QPushButton::clicked, this, [this]() {
@@ -704,8 +790,8 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
     ui::bindStandardLayout(layout);
 
     layout->addWidget(buildPanelHeader(
-        QStringLiteral("DR / CT 采集配方"),
-        QStringLiteral("预检阻碍诊断、参数冻结与扫描执行"),
+        QStringLiteral("采集配方"),
+        QString(),
         &led_, &stateBadge_, body));
 
     auto *card = new QFrame(body);
@@ -890,7 +976,7 @@ void ScanRecipePanel::refreshFromRuntime() {
     setTextIfChanged(
         stateBadge_,
         activeSum.has_value()
-            ? QString::fromLatin1(acq::toString(activeSum->state))
+            ? friendlyRunState(activeSum->state)
             : QStringLiteral("空闲"));
 
     if (running) {
@@ -898,10 +984,10 @@ void ScanRecipePanel::refreshFromRuntime() {
         preflightDirty_ = true;
         const QString progressText =
             activeSum.has_value()
-                ? QStringLiteral("采集中 · 配方已冻结 · 进度 %1 / %2")
+                ? QStringLiteral("采集中 · %1 / %2")
                       .arg(activeSum->counts.persistedSamples)
                       .arg(activeSum->counts.plannedSamples)
-                : QStringLiteral("采集中 · 配方已冻结");
+                : QStringLiteral("采集中");
         setTextIfChanged(preflightLabel_, progressText);
     } else {
         const auto activePair = runtime_->devices().activePair();
@@ -1076,8 +1162,7 @@ TaskQueuePanel::TaskQueuePanel(acq::AcquisitionRuntime *runtime, QWidget *parent
     auto *layout = new QVBoxLayout(this);
     ui::bindStandardLayout(layout);
 
-    summaryLabel_ = new QLabel(
-        QStringLiteral("实时采集任务记录 · 显示活动 Run 与已落盘历史任务"), this);
+    summaryLabel_ = new QLabel(QStringLiteral("采集记录"), this);
     summaryLabel_->setObjectName(QStringLiteral("PanelSubtitle"));
     layout->addWidget(summaryLabel_);
 
@@ -1113,11 +1198,11 @@ void TaskQueuePanel::refreshFromRuntime() {
     setTextIfChanged(
         summaryLabel_,
         rows.empty()
-            ? QStringLiteral("暂无采集任务记录 · 可在右侧「DR / CT 采集配方」面板启动模拟或实机任务")
-            : QStringLiteral("采集任务总数：%1 · 项目目录：%2")
-                  .arg(rows.size())
-                  .arg(QString::fromStdWString(
-                      runtime_->acquisition().defaultProjectRoot().wstring())));
+            ? QStringLiteral("暂无采集任务")
+            : QStringLiteral("共 %1 条采集任务").arg(rows.size()));
+    setToolTipIfChanged(
+        summaryLabel_,
+        QString::fromStdWString(runtime_->acquisition().defaultProjectRoot().wstring()));
 
     const int n = static_cast<int>(rows.size());
     if (table_->rowCount() != n) {
@@ -1126,9 +1211,9 @@ void TaskQueuePanel::refreshFromRuntime() {
     for (int i = 0; i < n; ++i) {
         const auto &r = rows[static_cast<std::size_t>(i)];
         setCellTextIfChanged(table_, i, 0, QString::fromStdString(r.runId));
-        setCellTextIfChanged(table_, i, 1, QString::fromLatin1(acq::toString(r.pair)));
-        setCellTextIfChanged(table_, i, 2, QString::fromLatin1(acq::toString(r.kind)));
-        setCellTextIfChanged(table_, i, 3, QString::fromLatin1(acq::toString(r.state)));
+        setCellTextIfChanged(table_, i, 1, friendlyPairName(r.pair));
+        setCellTextIfChanged(table_, i, 2, friendlyScanKind(r.kind));
+        setCellTextIfChanged(table_, i, 3, friendlyRunState(r.state));
         setCellTextIfChanged(
             table_, i, 4,
             QStringLiteral("%1 / %2")

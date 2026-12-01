@@ -161,3 +161,29 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
   - 接入 `ScratchBufferPool` 后更新 Release 性能基准（`out/acceptance/pipeline-refactor-bench-20261130/benchmark_report.md`）：`1536×1536` 基础实时预览 `205.5 FPS`（p50 `4.67 ms`），`3072×3072` 基础实时预览 `51.6 FPS`（p50 `18.62 ms`），`3072×3072` 融合暗平场 + 并发 11×11 中值 `33.3 FPS`（UI 抖动 p95 `0.76 ms`）。
   - `WorkbenchKit` Release 安装包与独立模板 `templates/workbench-app`（`WorkbenchNotes.exe`）构建通过，未引入任何 CT 业务依赖。
 - 未验证边界：真实硬件联机采集（Varex 4343HE、X-RAY WorX S300、S600、DLine、真实运动与安全 IO）、真实硬件帧率与出束安全回路未在本次模拟环境中验收；多显示器跨 DPI 拖动与屏幕阅读器完整遍历仍待专项验收。
+
+
+## 交互体验与工作台专项升级验收（2026-12-02）
+
+本次围绕 12 项桌面工作台与影像交互升级完成实现与三轮实窗截图验收：整窗拖拽打开多文件（未知扩展名自动唤起自定义格式导入）、全面移除 `.ctimg` 并将默认无损保存迁移至 16-bit 无压缩 Baseline TIFF（`.tif`，兼容第三方看图与元数据回读）、客户自定义二进制格式导入（支持跳过文件头字节智能推断二进制/ASCII 长宽、候选列表、预设管理与实时缩略图预览）、主状态栏统一任务进度胶囊（支持取消与多任务弹窗，移除各面板分散 `QProgressBar`）、应用设置新增「图像处理」「测量与十字线」「快捷键」页面与「关闭按钮最小化到系统托盘」选项、全量 `Ctrl`/`Alt` 组合快捷键及冲突检测、可配置图像十字焦点与底栏就地 `X`/`Y` 调整、图像窗左上角工具栏全量补齐并支持窄窗自动折叠、9 个处理/复原/测量工具窗接入 ADS 默认悬浮可四向停靠与延迟实例化、暗色/浅色/冷风三套主题辅助文字提亮、以及状态栏分段状态徽标与设备面板去枚举化精简。
+
+### 三轮截图检视发现与修复
+
+- **首轮检视（`grill_me_visual` / `grill_me_snap`）发现并修复**：
+  - `SettingsDialog` 快捷键页「操作」列过窄导致「清空」按钮文字裁切，且空快捷键显示英文 `Press shortcut`：固定「操作」列宽 76 px、压缩表内按钮内边距，并将内置 `QLineEdit` 占位文案中文化为「按下组合键…」。
+  - `CalibrationDialog` 默认宽下「合成方式」下拉、「平场目标均值」数值框与「一键联合校准」主按钮出现边缘裁切：将默认浮窗宽增至 640 px、精简标签与 `自动(中值)` 特殊文本，完整说明保留 tooltip。
+  - `WindowLevelHistogramDialog` / `LineProfileDialog` 浅色主题下绘图画布仍为深底导致坐标轴刻度对比度偏低：浅色主题改为 `tok.surface` 浅底渲染，深浅主题刻度与曲线均高对比清晰。
+  - `FilterParameterDialog` 参数预设行下拉框与「保存」按钮重叠、底部按钮裁切：压缩预设行按钮并赋予下拉框 `Expanding` 策略、将默认尺寸调至 `460×540` 并精简项为「自定义」。
+  - `ImageCanvas` 测量标注气泡在靠近画布右缘时溢出裁切：在 `drawCalloutPill` 中对气泡矩形按 `painter.viewport()` 边界钳位。
+  - `RawImportDialog` 在 0 字节无效载荷下「导入图像」主按钮仍可点击：接入载荷校验实时控制确认按钮启用状态。
+- **二轮与三轮复核（`grill_me_visual_v2` -> `grill_me_visual_v3` / `grill_me_snap_v3`）发现并修复**：
+  - 窄视口下 `ImageToolbar` 隐藏溢出工具后未显示可见 `>>` 按钮：为 `toolbar_` 设置 `Ignored` 水平策略与 `minWidth(0)`，在 `ImageToolbarStyle` 扩展 `PM_ToolBarExtensionExtent` 至 22 px，并在 `main.qss` 与 `ImageWindow` 中为 `qt_toolbar_ext_button` 绑定 Fluent `chevron_double_right` 主题自适应图标；三轮复查确认 `09-narrow-960x600.png` 与 `测量与降噪演示.png` 均清晰显示 `>>`。
+  - `MotionControlPanel` 目标位置与速度数值框缺单位且偏窄：拆分为独立行并按所选轴动态切换 `°`/`°/s`（转台）与 `mm`/`mm/s`（直线轴）；三轮复查确认 `panel.motion.png` 清晰显示 `0.00 °` 与 `20.0 °/s`。
+
+### 验收证据与边界
+
+- 最终视觉产物：`out/acceptance/grill_me_visual_v3/`（100+ 项多主题/对话框/面板/响应式截图）与 `out/acceptance/grill_me_snap_v3/`（`CTStudio.exe --ui-snapshot` 20/20 全部 pass）。
+- 自动化回归（MSVC 14.44 + Qt 6.11.0 + OpenCV 4.12.0 + ITK 5.4.4，串行 `-j 1`）：
+  - Release 构建 0 错误；Release CTest **6/6 全部通过**（`WorkbenchKit` 3.05s、`CtMigration` 11.38s、`CtAcquisition` 7.42s、`CtImageProcessing` 4.88s、`CtImagePipeline` 7.25s、`CtVisual` 49.63s）。
+  - Debug 构建 0 错误；Debug 核心 5 套 CTest（`WorkbenchKit`、`CtMigration`、`CtAcquisition`、`CtImageProcessing`、`CtImagePipeline`）全部 100% 通过。
+- 未验证边界：Windows 资源管理器真实外部文件拖拽投放事件、Windows 系统托盘气球通知/任务栏交互与真实硬件联机采集受自动化测试环境限制未进行实机人工点击验收；已通过单元测试验证对应逻辑路径。

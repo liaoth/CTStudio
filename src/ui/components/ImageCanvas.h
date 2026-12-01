@@ -72,6 +72,17 @@ public:
         std::array<std::uint32_t, 64> histogram{};
     };
 
+    struct CrosshairConfig {
+        bool enabled = false;
+        QPointF position = QPointF(-1.0, -1.0); // image pixel coordinates; <0 => center
+        QColor color = QColor(QStringLiteral("#00E5A0"));
+        int lineWidth = 1;
+        Qt::PenStyle lineStyle = Qt::DashLine;
+        int opacity = 85;
+        int centerGap = 8;
+        bool showCoords = true;
+    };
+
     explicit ImageCanvas(QWidget *parent = nullptr);
 
     // Bind to an external ImageDocument (owned by ImageWindow). If never bound,
@@ -161,9 +172,18 @@ public:
         return document()->cnrReferenceId();
     }
 
-    // Calibration defect pixel overlay preview (red highlight on canvas, non-destructive)
+    // Calibration defect pixel overlay preview (non-destructive)
     void setDefectOverlayMask(const QImage &mask8U, bool visible);
     bool isDefectOverlayVisible() const noexcept { return showDefectOverlay_ && !defectOverlayMask_.isNull(); }
+
+    // Configurable image crosshair focus overlay
+    CrosshairConfig crosshairConfig() const noexcept { return crosshair_; }
+    void setCrosshairEnabled(bool enabled);
+    void setCrosshairPosition(const QPointF &imgPos);
+    void centerCrosshair();
+    void setCrosshairStyle(const QColor &color, int lineWidth, Qt::PenStyle style,
+                           int opacity, int centerGap, bool showCoords);
+    void reloadAppearanceFromSettings();
 
     void setHistogramOverlayVisible(bool visible);
     bool isHistogramOverlayVisible() const { return showHistogramOverlay_; }
@@ -197,6 +217,7 @@ public:
     std::function<void(const QString &)> onProbe;
     std::function<void(ToolMode)> onToolModeChanged;
     std::function<void()> onMeasurementsChanged;
+    std::function<void()> onCrosshairChanged;
 
     // Undoable interaction hooks handled by owning ImageWindow
     std::function<void(proc::MeasurementItem)> onMeasurementCommitted;
@@ -228,6 +249,8 @@ private:
     void drawMeasurements(QPainter &painter) const;
     void drawSingleMeasurement(QPainter &painter, const proc::MeasurementItem &item,
                                bool selected, bool isDraft) const;
+    void drawCrosshair(QPainter &painter) const;
+    bool hitTestCrosshair(const QPointF &widgetPos) const;
     bool hitTestHandle(const QPointF &widgetPos, std::uint64_t *outId,
                        int *outHandleIdx) const;
     std::uint64_t hitTestMeasurementBody(const QPointF &widgetPos) const;
@@ -271,6 +294,9 @@ private:
     QImage defectOverlayMask_;
     QImage defectOverlayRgba_;
     bool showDefectOverlay_ = false;
+
+    CrosshairConfig crosshair_;
+    bool draggingCrosshair_ = false;
 };
 
 } // namespace ct

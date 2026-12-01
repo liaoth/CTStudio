@@ -17,6 +17,7 @@
 #include "processing/ImageFilterFramework.h"
 #include "processing/ProcessingPresetStore.h"
 
+#include <QHash>
 #include <QJsonObject>
 #include <QString>
 #include <QWidget>
@@ -26,9 +27,11 @@
 #include <memory>
 #include <vector>
 
+class QAction;
 class QLabel;
 class QScrollBar;
 class QResizeEvent;
+class QSpinBox;
 class QToolBar;
 class QToolButton;
 
@@ -182,6 +185,11 @@ public:
     std::function<void()> onHistoryChanged;
     std::function<void()> onViewChanged;
     std::function<void(const QStringList &)> onOpenAdditionalFiles;
+    std::function<void()> onWindowLevelPanelRequested;
+    std::function<void(ImageCanvas::ToolMode)> onToolModeRequested;
+    std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
+    std::function<void(quint64, int, const QString &)> onTaskUpdate;
+    std::function<void(quint64)> onTaskFinish;
     // Invoked when an offline pixel-modifying operation is triggered on a LiveStream
     // window: freezes latest presented LiveFrameBundle into a new static document tab.
     std::function<ImageWindow *(ImageWindow *)> onFreezeLiveSnapshotRequested;
@@ -196,6 +204,9 @@ private:
     void updateStatus();
     void updateScrollBars();
     void updateStatusPresentation();
+    void syncToolbarToolButtons();
+    void syncCrosshairControls();
+    void populateCrosshairMenu(QToolButton *button);
     void setErrorStatus(const QString &detail);
     void notifyTitleChanged();
     ImageWindow *resolveOfflineMutationTarget();
@@ -245,6 +256,11 @@ private:
     QToolButton *invert_ = nullptr;
     QToolButton *histToggle_ = nullptr;
     QToolButton *compareRawBtn_ = nullptr;
+    QToolButton *crosshairBtn_ = nullptr;
+    QHash<int, QAction *> toolbarToolActions_;
+    QWidget *crosshairBar_ = nullptr;
+    QSpinBox *crosshairXSpin_ = nullptr;
+    QSpinBox *crosshairYSpin_ = nullptr;
     QLabel *infoLabel_ = nullptr;
     QLabel *wlLabel_ = nullptr;
     QLabel *satLabel_ = nullptr;

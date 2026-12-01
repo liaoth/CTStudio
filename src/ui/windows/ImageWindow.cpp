@@ -12,6 +12,7 @@
 #include "processing/CvQtBridge.h"
 
 #include <QAction>
+#include <QColorDialog>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -21,6 +22,7 @@
 #include <QImageWriter>
 #include <QJsonValue>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
@@ -29,6 +31,7 @@
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSizePolicy>
+#include <QSpinBox>
 #include <QStandardPaths>
 #include <QStyle>
 #include <QProxyStyle>
@@ -56,6 +59,7 @@ public:
             return (m.imageToolbarHeight - m.imageButtonSize) / 2;
         }
         if (metric == PM_ToolBarFrameWidth) return 0;
+        if (metric == PM_ToolBarExtensionExtent) return 22;
         return QProxyStyle::pixelMetric(metric, option, widget);
     }
 };
@@ -134,10 +138,10 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
     }
     const QFileInfo target(path);
     const QString suffix = target.suffix().toLower();
-    if (suffix != QStringLiteral("ctimg") && suffix != QStringLiteral("png") &&
+    if (suffix != QStringLiteral("png") &&
         suffix != QStringLiteral("tif") && suffix != QStringLiteral("tiff")) {
         if (error) {
-            *error = QStringLiteral("保存工作像素修改需使用无损格式（.ctimg / .png / .tif）");
+            *error = QStringLiteral("保存工作像素修改需使用无损格式（.tif / .png）");
         }
         return false;
     }
@@ -152,24 +156,22 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
         return false;
     }
 
-    if (suffix == QStringLiteral("ctimg")) {
-        io::SaveCtImgOptions opts;
+    if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
+        io::SaveLosslessTiffOptions opts;
         opts.validBits = (image.format() == QImage::Format_Grayscale16) ? workingBuf.validBits() : 8;
         opts.pixelSpacingMm = pixelSpacingMm;
         opts.windowCenter = vs.center;
         opts.windowWidth = vs.width;
         opts.gamma = vs.gamma;
         opts.invert = vs.invert;
-        if (!io::saveCtImgFile(path, image, opts, error)) return false;
+        if (!io::saveLosslessTiffFile(path, image, opts, error)) return false;
     } else {
-        const QByteArray fmt = (suffix == QStringLiteral("png")) ? QByteArrayLiteral("png")
-                                                                 : QByteArrayLiteral("tiff");
         QSaveFile outFile(path);
         if (!outFile.open(QIODevice::WriteOnly)) {
             if (error) *error = QStringLiteral("无法打开输出文件：%1").arg(outFile.errorString());
             return false;
         }
-        QImageWriter writer(&outFile, fmt);
+        QImageWriter writer(&outFile, QByteArrayLiteral("png"));
         if (!writer.write(image)) {
             outFile.cancelWriting();
             if (error) *error = writer.errorString();
@@ -288,6 +290,8 @@ void ImageWindow::buildUi() {
     toolbar_->setFloatable(false);
     toolbar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     toolbar_->setIconSize(QSize(18, 18));
+    toolbar_->setMinimumWidth(0);
+    toolbar_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     toolbar_->setFixedHeight(theme::metrics().imageToolbarHeight);
 
 
@@ -304,12 +308,18 @@ void ImageWindow::buildUi() {
     connect(openAction, &QAction::triggered, this, [this]() { openFileDialog(); });
 
     auto *panAction = addIconAction(QStringLiteral("平移"),
-        QStringLiteral("平移与选择控制点（Esc 返回平移）"), QStringLiteral("hand_draw"));
+        QStringLiteral("浏览 / 平移与选择控制点（Esc）"), QStringLiteral("hand_draw"));
+    panAction->setCheckable(true);
+    panAction->setChecked(true);
+    toolbarToolActions_.insert(static_cast<int>(ImageCanvas::ToolMode::Pan), panAction);
     connect(panAction, &QAction::triggered, this, [this]() {
-        if (canvas_) {
+        if (onToolModeRequested) {
+            onToolModeRequested(ImageCanvas::ToolMode::Pan);
+        } else if (canvas_) {
             canvas_->setToolMode(ImageCanvas::ToolMode::Pan);
-            canvas_->setFocus(Qt::ShortcutFocusReason);
         }
+        if (canvas_) canvas_->setFocus(Qt::ShortcutFocusReason);
+        syncToolbarToolButtons();
     });
     toolbar_->addSeparator();
 
@@ -329,26 +339,33 @@ void ImageWindow::buildUi() {
     });
 
     auto *fitAction = addIconAction(QStringLiteral("适应窗口"),
-        QStringLiteral("适应窗口（F）"), QStringLiteral("resize_image"));
+        QStringLiteral("适应窗口"), QStringLiteral("resize_image"));
     connect(fitAction, &QAction::triggered, this, [this]() {
         canvas_->fitToWindow();
         updateStatus();
     });
 
     auto *actualAction = addIconAction(QStringLiteral("1:1"),
-        QStringLiteral("原始像素比例（1）"), QStringLiteral("full_screen_maximize"));
+        QStringLiteral("原始像素比例 (1:1)"), QStringLiteral("full_screen_maximize"));
     connect(actualAction, &QAction::triggered, this, [this]() {
         canvas_->actualSize();
         updateStatus();
     });
 
     toolbar_->addSeparator();
+    auto *wlPanelAction = addIconAction(QStringLiteral("窗宽映射"),
+        QStringLiteral("打开窗宽窗位与直方图映射面板"), QStringLiteral("data_histogram"));
+    connect(wlPanelAction, &QAction::triggered, this, [this]() {
+        if (onWindowLevelPanelRequested) onWindowLevelPanelRequested();
+    });
+
     auto *autoWlAction = addIconAction(QStringLiteral("自动窗宽窗位"),
-        QStringLiteral("按 0.5%–99.5% 百分位自动拉伸窗宽窗位（避开坏点极值）"),
+        QStringLiteral("按设置百分位自动拉伸窗宽窗位（避开坏点极值）"),
         QStringLiteral("wand"));
     connect(autoWlAction, &QAction::triggered, this, [this]() {
         if (canvas_) {
-            canvas_->autoWindowLevel();
+            const auto &s = AppSettings::instance();
+            canvas_->autoWindowLevel(s.autoWlLowPercent() / 100.0, s.autoWlHighPercent() / 100.0);
             updateStatus();
         }
     });
@@ -387,6 +404,53 @@ void ImageWindow::buildUi() {
         setCompareRaw(on);
     });
 
+    toolbar_->addSeparator();
+    crosshairBtn_ = new QToolButton(toolbar_);
+    crosshairBtn_->setObjectName(QStringLiteral("ImageCrosshairButton"));
+    crosshairBtn_->setCheckable(true);
+    crosshairBtn_->setPopupMode(QToolButton::MenuButtonPopup);
+    crosshairBtn_->setToolTip(QStringLiteral("图像十字焦点（拖动交点或 Alt+单击定位，点下拉可配粗细/颜色/线型）"));
+    IconManager::instance().bind(crosshairBtn_, QStringLiteral("my_location"), 20);
+    populateCrosshairMenu(crosshairBtn_);
+    toolbar_->addWidget(crosshairBtn_);
+    connect(crosshairBtn_, &QToolButton::toggled, this, [this](bool on) {
+        if (canvas_) canvas_->setCrosshairEnabled(on);
+        syncCrosshairControls();
+    });
+
+    toolbar_->addSeparator();
+    auto addToolModeBtn = [this, &addIconAction](ImageCanvas::ToolMode mode,
+                                                 const QString &title,
+                                                 const QString &tip,
+                                                 const QString &iconName) {
+        auto *act = addIconAction(title, tip, iconName);
+        act->setCheckable(true);
+        toolbarToolActions_.insert(static_cast<int>(mode), act);
+        connect(act, &QAction::triggered, this, [this, mode]() {
+            if (onToolModeRequested) {
+                onToolModeRequested(mode);
+            } else if (canvas_) {
+                canvas_->setToolMode(mode);
+            }
+            if (canvas_) canvas_->setFocus(Qt::ShortcutFocusReason);
+            syncToolbarToolButtons();
+        });
+    };
+    addToolModeBtn(ImageCanvas::ToolMode::Line, QStringLiteral("直线测量"),
+                   QStringLiteral("直线测距（支持亚像素自动寻边）"), QStringLiteral("ruler"));
+    addToolModeBtn(ImageCanvas::ToolMode::Profile, QStringLiteral("灰度剖面"),
+                   QStringLiteral("绘制灰度剖面线并查看剖面曲线"), QStringLiteral("data_line"));
+    addToolModeBtn(ImageCanvas::ToolMode::Angle, QStringLiteral("角度测量"),
+                   QStringLiteral("三点角度测量"), QStringLiteral("triangle"));
+    addToolModeBtn(ImageCanvas::ToolMode::Circle, QStringLiteral("圆形测量"),
+                   QStringLiteral("圆心-半径圆形测量"), QStringLiteral("circle"));
+    addToolModeBtn(ImageCanvas::ToolMode::Ellipse, QStringLiteral("椭圆测量"),
+                   QStringLiteral("椭圆区域测量（按住 Shift 绘制正圆）"), QStringLiteral("oval"));
+    addToolModeBtn(ImageCanvas::ToolMode::Rectangle, QStringLiteral("矩形测量"),
+                   QStringLiteral("矩形区域测量与灰度统计"), QStringLiteral("rectangle_landscape"));
+    addToolModeBtn(ImageCanvas::ToolMode::Polygon, QStringLiteral("多边形测量"),
+                   QStringLiteral("多边形区域测量（双击或回车闭合）"), QStringLiteral("pentagon"));
+
     auto *spacer = new QWidget(toolbar_);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolbar_->addWidget(spacer);
@@ -397,6 +461,11 @@ void ImageWindow::buildUi() {
     connect(focusAction, &QAction::triggered, this, [this]() {
         if (onFocusRequested) onFocusRequested();
     });
+
+    if (auto *extBtn = toolbar_->findChild<QToolButton *>(QStringLiteral("qt_toolbar_ext_button"))) {
+        extBtn->setToolTip(QStringLiteral("展开更多工具"));
+        IconManager::instance().bind(extBtn, QStringLiteral("chevron_double_right"), 16);
+    }
 
     layout->addWidget(toolbar_);
     auto *toolbarDivider = new QFrame(this);
@@ -477,9 +546,54 @@ void ImageWindow::buildUi() {
     statusLayout->addWidget(infoLabel_);
     statusLayout->addWidget(wlLabel_);
     statusLayout->addWidget(satLabel_);
+
+    // Inline manual X/Y controls when crosshair focus is enabled
+    crosshairBar_ = new QWidget(statusBar);
+    auto *chLay = new QHBoxLayout(crosshairBar_);
+    chLay->setContentsMargins(2, 0, 2, 0);
+    chLay->setSpacing(4);
+    auto *xLbl = new QLabel(QStringLiteral("十字 X"), crosshairBar_);
+    xLbl->setObjectName(QStringLiteral("ImageInfo"));
+    crosshairXSpin_ = new QSpinBox(crosshairBar_);
+    crosshairXSpin_->setObjectName(QStringLiteral("ImageCrosshairSpin"));
+    crosshairXSpin_->setRange(0, 32768);
+    auto *yLbl = new QLabel(QStringLiteral("Y"), crosshairBar_);
+    yLbl->setObjectName(QStringLiteral("ImageInfo"));
+    crosshairYSpin_ = new QSpinBox(crosshairBar_);
+    crosshairYSpin_->setObjectName(QStringLiteral("ImageCrosshairSpin"));
+    crosshairYSpin_->setRange(0, 32768);
+    auto *centerBtn = new QToolButton(crosshairBar_);
+    centerBtn->setObjectName(QStringLiteral("ImageCrosshairCenterBtn"));
+    centerBtn->setText(QStringLiteral("居中"));
+    centerBtn->setToolTip(QStringLiteral("将十字焦点重置到图像中心"));
+    chLay->addWidget(xLbl);
+    chLay->addWidget(crosshairXSpin_);
+    chLay->addWidget(yLbl);
+    chLay->addWidget(crosshairYSpin_);
+    chLay->addWidget(centerBtn);
+    crosshairBar_->setVisible(false);
+    statusLayout->addWidget(crosshairBar_);
+
     statusLayout->addStretch(1);
     statusLayout->addWidget(probeLabel_);
     layout->addWidget(statusBar);
+
+    connect(crosshairXSpin_, &QSpinBox::valueChanged, this, [this](int x) {
+        if (!canvas_ || !canvas_->hasImage()) return;
+        const auto pos = canvas_->crosshairConfig().position;
+        canvas_->setCrosshairPosition(QPointF(static_cast<double>(x), pos.y()));
+    });
+    connect(crosshairYSpin_, &QSpinBox::valueChanged, this, [this](int y) {
+        if (!canvas_ || !canvas_->hasImage()) return;
+        const auto pos = canvas_->crosshairConfig().position;
+        canvas_->setCrosshairPosition(QPointF(pos.x(), static_cast<double>(y)));
+    });
+    connect(centerBtn, &QToolButton::clicked, this, [this]() {
+        if (canvas_) canvas_->centerCrosshair();
+    });
+    canvas_->onCrosshairChanged = [this]() { syncCrosshairControls(); };
+    canvas_->onToolModeChanged = [this](ImageCanvas::ToolMode) { syncToolbarToolButtons(); };
+    syncCrosshairControls();
 
     canvas_->onViewStateChanged = [this]() {
         notifyLiveDisplayMappingChanged(/*userChangedWindow=*/true);
@@ -1910,7 +2024,7 @@ void ImageWindow::openFileDialog() {
         const QString first = paths.first();
         QString error;
         bool opened = false;
-        if (io::isRawBinaryPath(first)) {
+        if (io::isRawBinaryPath(first) || !io::isSupportedImagePath(first)) {
             RawImportDialog dlg(first, this);
             if (dlg.exec() == QDialog::Accepted) {
                 opened = openRawFile(first, dlg.options(), QString(), &error);
@@ -2060,7 +2174,122 @@ void ImageWindow::applyDisplaySettings() {
         const auto m = theme::metrics();
         toolbar_->setFixedHeight(m.imageToolbarHeight);
     }
+    if (canvas_) {
+        canvas_->reloadAppearanceFromSettings();
+    }
+    syncCrosshairControls();
     updateStatusPresentation();
+}
+
+void ImageWindow::syncToolbarToolButtons() {
+    if (!canvas_) return;
+    const int cur = static_cast<int>(canvas_->toolMode());
+    for (auto it = toolbarToolActions_.cbegin(); it != toolbarToolActions_.cend(); ++it) {
+        if (it.value()) {
+            const QSignalBlocker block(it.value());
+            it.value()->setChecked(it.key() == cur);
+        }
+    }
+}
+
+void ImageWindow::syncCrosshairControls() {
+    if (!canvas_) return;
+    const auto cfg = canvas_->crosshairConfig();
+    if (crosshairBtn_) {
+        const QSignalBlocker block(crosshairBtn_);
+        crosshairBtn_->setChecked(cfg.enabled);
+    }
+    if (!crosshairBar_ || !crosshairXSpin_ || !crosshairYSpin_) return;
+    const bool show = hasImage() && cfg.enabled;
+    crosshairBar_->setVisible(show);
+    if (!show) return;
+    const QSize sz = canvas_->imageSize();
+    const QSignalBlocker bx(crosshairXSpin_);
+    const QSignalBlocker by(crosshairYSpin_);
+    crosshairXSpin_->setRange(0, std::max(0, sz.width() - 1));
+    crosshairYSpin_->setRange(0, std::max(0, sz.height() - 1));
+    QPointF pos = cfg.position;
+    if (pos.x() < 0.0 || pos.y() < 0.0) {
+        pos = QPointF(sz.width() * 0.5, sz.height() * 0.5);
+    }
+    crosshairXSpin_->setValue(static_cast<int>(std::lround(pos.x())));
+    crosshairYSpin_->setValue(static_cast<int>(std::lround(pos.y())));
+}
+
+void ImageWindow::populateCrosshairMenu(QToolButton *button) {
+    auto *menu = new QMenu(button);
+    auto applyAndSave = [this](const QColor &c, int w, Qt::PenStyle st, int op, int gap, bool coords) {
+        auto &s = AppSettings::instance();
+        s.setCrosshairColor(c.name());
+        s.setCrosshairLineWidth(w);
+        s.setCrosshairLineStyle(st == Qt::SolidLine ? 0 : (st == Qt::DashDotLine ? 2 : 1));
+        s.setCrosshairOpacity(op);
+        s.setCrosshairCenterGap(gap);
+        s.setCrosshairShowCoords(coords);
+        s.save();
+        if (canvas_) {
+            canvas_->setCrosshairStyle(c, w, st, op, gap, coords);
+            if (!canvas_->crosshairConfig().enabled) canvas_->setCrosshairEnabled(true);
+        }
+        syncCrosshairControls();
+    };
+
+    auto *styleMenu = menu->addMenu(QStringLiteral("线型"));
+    const QList<QPair<QString, Qt::PenStyle>> styles = {
+        {QStringLiteral("实线"), Qt::SolidLine},
+        {QStringLiteral("虚线"), Qt::DashLine},
+        {QStringLiteral("点划线"), Qt::DashDotLine}
+    };
+    for (const auto &[label, penStyle] : styles) {
+        styleMenu->addAction(label, this, [this, penStyle, applyAndSave]() {
+            if (!canvas_) return;
+            const auto cfg = canvas_->crosshairConfig();
+            applyAndSave(cfg.color, cfg.lineWidth, penStyle, cfg.opacity, cfg.centerGap, cfg.showCoords);
+        });
+    }
+
+    auto *widthMenu = menu->addMenu(QStringLiteral("粗细"));
+    for (int w = 1; w <= 5; ++w) {
+        widthMenu->addAction(QStringLiteral("%1 px").arg(w), this, [this, w, applyAndSave]() {
+            if (!canvas_) return;
+            const auto cfg = canvas_->crosshairConfig();
+            applyAndSave(cfg.color, w, cfg.lineStyle, cfg.opacity, cfg.centerGap, cfg.showCoords);
+        });
+    }
+
+    auto *colorMenu = menu->addMenu(QStringLiteral("颜色"));
+    const QList<QPair<QString, QString>> presets = {
+        {QStringLiteral("翡翠绿"), QStringLiteral("#00E5A0")},
+        {QStringLiteral("亮青色"), QStringLiteral("#38BDF8")},
+        {QStringLiteral("警戒黄"), QStringLiteral("#FACC15")},
+        {QStringLiteral("朱红色"), QStringLiteral("#F87171")},
+        {QStringLiteral("纯白色"), QStringLiteral("#FFFFFF")}
+    };
+    for (const auto &[name, hex] : presets) {
+        colorMenu->addAction(name, this, [this, hex, applyAndSave]() {
+            if (!canvas_) return;
+            const auto cfg = canvas_->crosshairConfig();
+            applyAndSave(QColor(hex), cfg.lineWidth, cfg.lineStyle, cfg.opacity, cfg.centerGap, cfg.showCoords);
+        });
+    }
+    colorMenu->addSeparator();
+    colorMenu->addAction(QStringLiteral("自定义颜色…"), this, [this, applyAndSave]() {
+        if (!canvas_) return;
+        const auto cfg = canvas_->crosshairConfig();
+        const QColor picked = QColorDialog::getColor(cfg.color, this, QStringLiteral("选择十字焦点颜色"));
+        if (picked.isValid()) {
+            applyAndSave(picked, cfg.lineWidth, cfg.lineStyle, cfg.opacity, cfg.centerGap, cfg.showCoords);
+        }
+    });
+
+    menu->addSeparator();
+    menu->addAction(QStringLiteral("重置到图像中心"), this, [this]() {
+        if (canvas_) {
+            if (!canvas_->crosshairConfig().enabled) canvas_->setCrosshairEnabled(true);
+            canvas_->centerCrosshair();
+        }
+    });
+    button->setMenu(menu);
 }
 
 void ImageWindow::resizeEvent(QResizeEvent *event) {
@@ -2093,10 +2322,9 @@ void ImageWindow::updateStatusPresentation() {
 
 bool ImageWindow::isLosslessWorkingFormat(const QString &path) {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    return suffix == QStringLiteral("ctimg") ||
-           suffix == QStringLiteral("png") ||
-           suffix == QStringLiteral("tif") ||
-           suffix == QStringLiteral("tiff");
+    return suffix == QStringLiteral("tif") ||
+           suffix == QStringLiteral("tiff") ||
+           suffix == QStringLiteral("png");
 }
 
 QString ImageWindow::suggestedLosslessSavePath() const {
@@ -2117,7 +2345,7 @@ QString ImageWindow::suggestedLosslessSavePath() const {
     base.replace(QLatin1Char('\\'), QLatin1Char('_'));
     base.replace(QLatin1Char(':'), QLatin1Char('_'));
     if (base.isEmpty()) base = QStringLiteral("图像");
-    return QDir(directory).filePath(base + QStringLiteral("-已处理.ctimg"));
+    return QDir(directory).filePath(base + QStringLiteral("-已处理.tif"));
 }
 
 bool ImageWindow::saveWorkingLosslessSync(const QString &path, QString *error) {
@@ -2166,8 +2394,14 @@ void ImageWindow::saveWorkingLosslessAsync(
         out.ok = ok;
         out.errorMessage = err;
     };
-    sub.onCompleted = [selfGuard, path, savedBufId, done = std::move(done)](
+    const quint64 taskId = onTaskBegin
+                               ? onTaskBegin(QStringLiteral("保存 %1").arg(QFileInfo(path).fileName()), -1, {})
+                               : 0;
+    sub.onCompleted = [selfGuard, path, savedBufId, taskId, done = std::move(done)](
                           const imaging::JobOutcome &out) {
+        if (selfGuard && taskId != 0 && selfGuard->onTaskFinish) {
+            selfGuard->onTaskFinish(taskId);
+        }
         if (!out.ok || out.canceled) {
             if (done) {
                 done(false, out.errorMessage.isEmpty() ? QStringLiteral("保存已取消或失败")
@@ -2212,7 +2446,7 @@ void ImageWindow::saveWorkingAsInteractiveAsync(
     }
     QString initialPath = suggestedLosslessSavePath();
     const QString filter = QStringLiteral(
-        "CTStudio 无损格式 (*.ctimg);;16/8-bit 无损 PNG (*.png);;16/8-bit 无损 TIFF (*.tif *.tiff)");
+        "无损 TIFF (*.tif *.tiff);;16/8-bit 无损 PNG (*.png)");
     while (true) {
         QString selected = QFileDialog::getSaveFileName(
             this, QStringLiteral("无损保存工作图像（%1）").arg(rawTitle()), initialPath, filter);
@@ -2221,12 +2455,12 @@ void ImageWindow::saveWorkingAsInteractiveAsync(
             return;
         }
         if (QFileInfo(selected).suffix().isEmpty()) {
-            selected += QStringLiteral(".ctimg");
+            selected += QStringLiteral(".tif");
         }
         if (!isLosslessWorkingFormat(selected)) {
             QMessageBox::warning(
                 this, QStringLiteral("保存工作图像"),
-                QStringLiteral("为避免丢失 16-bit 像素精度，保存修改必须使用无损格式（.ctimg / .png / .tif）。"));
+                QStringLiteral("为避免丢失 16-bit 像素精度，保存修改必须使用无损格式（.tif / .png）。"));
             initialPath = selected;
             continue;
         }
@@ -2270,31 +2504,29 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
 
     const QFileInfo target(path);
     const QString suffix = target.suffix().toLower();
-    if (suffix == QStringLiteral("ctimg")) {
-        // DisplayedImage exported to .ctimg — does NOT clear working-pixel dirty flag!
+    if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
+        // DisplayedImage exported to .tif — does NOT clear working-pixel dirty flag!
         QImage image = canvas_->displayImage();
         const auto vs = canvas_->viewState();
         if (image.isNull() || canvas_->displayedBufferId() != canvas_->activeBuffer().bufferId()) {
             image = imaging::DisplayPreparationService::renderDisplayImage(
                 canvas_->activeBuffer(), {vs.center, vs.width, vs.gamma, vs.invert});
         }
-        io::SaveCtImgOptions opts;
+        io::SaveLosslessTiffOptions opts;
         opts.validBits = 8;
         opts.pixelSpacingMm = canvas_->pixelSpacingMm();
         opts.windowCenter = vs.center;
         opts.windowWidth = vs.width;
         opts.gamma = vs.gamma;
         opts.invert = vs.invert;
-        if (!io::saveCtImgFile(path, image, opts, error)) return false;
-        ct::logging::info("image", "导出显示图 CTIMG window={} path={}",
+        if (!io::saveLosslessTiffFile(path, image, opts, error)) return false;
+        ct::logging::info("image", "导出显示图 TIFF window={} path={}",
                           id_.toStdString(), path.toStdString());
         return true;
     }
 
     QString format;
     if (suffix == QStringLiteral("png")) format = QStringLiteral("png");
-    else if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff"))
-        format = QStringLiteral("tiff");
     else if (suffix == QStringLiteral("bmp")) format = QStringLiteral("bmp");
     else if (suffix == QStringLiteral("jpg") || suffix == QStringLiteral("jpeg"))
         format = QStringLiteral("jpeg");
@@ -2426,12 +2658,14 @@ void ImageWindow::updateStatus() {
                                           .arg(st.width, 0, 'f', 0)
                                           .arg(st.center, 0, 'f', 0)
                                           .arg(st.gamma, 0, 'f', 2)
-                                    : QStringLiteral("W %1  /  L %2")
+                                    : QStringLiteral("W %1 / L %2")
                                           .arg(st.width, 0, 'f', 0)
                                           .arg(st.center, 0, 'f', 0);
             if (wlLabel_->text() != txt) wlLabel_->setText(txt);
         }
     }
+    syncToolbarToolButtons();
+    syncCrosshairControls();
     updateStatusPresentation();
 }
 

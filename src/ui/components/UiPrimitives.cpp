@@ -103,18 +103,19 @@ QWidget *buildPanelHeader(const QString &title,
     titleRow->addWidget(titleLbl, 0, Qt::AlignVCenter);
     titleRow->addStretch(1);
 
-    auto *subLbl = new QLabel(subtitle, header);
-    subLbl->setObjectName(QStringLiteral("PanelSubtitle"));
-    subLbl->setWordWrap(true);
-
     col->addLayout(titleRow);
-    col->addWidget(subLbl);
+    if (!subtitle.isEmpty()) {
+        auto *subLbl = new QLabel(subtitle, header);
+        subLbl->setObjectName(QStringLiteral("PanelSubtitle"));
+        subLbl->setWordWrap(true);
+        col->addWidget(subLbl);
+    }
     row->addLayout(col, 1);
 
-    auto *badge = new QLabel(QStringLiteral("模拟就绪"), header);
+    auto *badge = new QLabel(QStringLiteral("模拟"), header);
     badge->setObjectName(QStringLiteral("PanelBadge"));
     badge->setAlignment(Qt::AlignCenter);
-    row->addWidget(badge, 0, Qt::AlignTop);
+    row->addWidget(badge, 0, subtitle.isEmpty() ? Qt::AlignVCenter : Qt::AlignTop);
 
     if (outLed) *outLed = led;
     if (outBadge) *outBadge = badge;

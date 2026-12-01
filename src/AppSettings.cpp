@@ -111,6 +111,22 @@ void AppSettings::setConfirmExit(bool value) {
     setBoolValue(kConfirmExit, value);
 }
 
+bool AppSettings::minimizeToTrayOnClose() const {
+    return boolValue("general/minimizeToTrayOnClose", true);
+}
+
+void AppSettings::setMinimizeToTrayOnClose(bool value) {
+    setBoolValue("general/minimizeToTrayOnClose", value);
+}
+
+bool AppSettings::trayMinimizeNotice() const {
+    return boolValue("general/trayMinimizeNotice", true);
+}
+
+void AppSettings::setTrayMinimizeNotice(bool value) {
+    setBoolValue("general/trayMinimizeNotice", value);
+}
+
 bool AppSettings::fitNewImageWindow() const {
     return boolValue(kFitNewImage, kDefaultFitNewImage);
 }
@@ -176,11 +192,10 @@ void AppSettings::setExportDirectory(const QString &directory) {
 }
 QString AppSettings::exportFormat() const {
     const QString value = settings_->value(QStringLiteral("image/exportFormat"),
-                                           QStringLiteral("png")).toString();
-    return QStringList{QStringLiteral("png"), QStringLiteral("tiff"),
-                       QStringLiteral("bmp"), QStringLiteral("jpeg"),
-                       QStringLiteral("ctimg")}.contains(value)
-               ? value : QStringLiteral("png");
+                                           QStringLiteral("tiff")).toString();
+    return QStringList{QStringLiteral("tiff"), QStringLiteral("png"),
+                       QStringLiteral("bmp"), QStringLiteral("jpeg")}.contains(value)
+               ? value : QStringLiteral("tiff");
 }
 void AppSettings::setExportFormat(const QString &format) {
     settings_->setValue(QStringLiteral("image/exportFormat"), format);
@@ -298,6 +313,204 @@ bool AppSettings::fileExplorerSingleClickOpen() const {
 }
 void AppSettings::setFileExplorerSingleClickOpen(bool enabled) {
     setBoolValue("files/singleClickOpen", enabled);
+}
+
+bool AppSettings::defaultApplyOnRaw() const {
+    return boolValue("processing/defaultApplyOnRaw", true);
+}
+void AppSettings::setDefaultApplyOnRaw(bool value) {
+    setBoolValue("processing/defaultApplyOnRaw", value);
+}
+double AppSettings::autoWlLowPercent() const {
+    return qBound(0.0, settings_->value(QStringLiteral("processing/autoWlLowPercent"), 0.5).toDouble(), 20.0);
+}
+void AppSettings::setAutoWlLowPercent(double pct) {
+    settings_->setValue(QStringLiteral("processing/autoWlLowPercent"), qBound(0.0, pct, 20.0));
+}
+double AppSettings::autoWlHighPercent() const {
+    return qBound(80.0, settings_->value(QStringLiteral("processing/autoWlHighPercent"), 99.5).toDouble(), 100.0);
+}
+void AppSettings::setAutoWlHighPercent(double pct) {
+    settings_->setValue(QStringLiteral("processing/autoWlHighPercent"), qBound(80.0, pct, 100.0));
+}
+double AppSettings::defaultGamma() const {
+    return qBound(0.1, settings_->value(QStringLiteral("processing/defaultGamma"), 1.0).toDouble(), 5.0);
+}
+void AppSettings::setDefaultGamma(double gamma) {
+    settings_->setValue(QStringLiteral("processing/defaultGamma"), qBound(0.1, gamma, 5.0));
+}
+int AppSettings::histogramBins() const {
+    const int v = settings_->value(QStringLiteral("processing/histogramBins"), 256).toInt();
+    return (v == 128 || v == 512) ? v : 256;
+}
+void AppSettings::setHistogramBins(int bins) {
+    settings_->setValue(QStringLiteral("processing/histogramBins"),
+                        (bins == 128 || bins == 512) ? bins : 256);
+}
+bool AppSettings::filterLivePreview() const {
+    return boolValue("processing/filterLivePreview", true);
+}
+void AppSettings::setFilterLivePreview(bool enabled) {
+    setBoolValue("processing/filterLivePreview", enabled);
+}
+QString AppSettings::defectOverlayColor() const {
+    const QString c = settings_->value(QStringLiteral("processing/defectOverlayColor"), QStringLiteral("#FF3C3C")).toString();
+    return c.isEmpty() ? QStringLiteral("#FF3C3C") : c;
+}
+void AppSettings::setDefectOverlayColor(const QString &hex) {
+    settings_->setValue(QStringLiteral("processing/defectOverlayColor"), hex);
+}
+int AppSettings::defectOverlayOpacity() const {
+    return qBound(10, settings_->value(QStringLiteral("processing/defectOverlayOpacity"), 75).toInt(), 100);
+}
+void AppSettings::setDefectOverlayOpacity(int percent) {
+    settings_->setValue(QStringLiteral("processing/defectOverlayOpacity"), qBound(10, percent, 100));
+}
+bool AppSettings::fftLogScaleDefault() const {
+    return boolValue("processing/fftLogScaleDefault", true);
+}
+void AppSettings::setFftLogScaleDefault(bool enabled) {
+    setBoolValue("processing/fftLogScaleDefault", enabled);
+}
+int AppSettings::multiImageAlignMode() const {
+    return qBound(0, settings_->value(QStringLiteral("processing/multiImageAlignMode"), 0).toInt(), 2);
+}
+void AppSettings::setMultiImageAlignMode(int mode) {
+    settings_->setValue(QStringLiteral("processing/multiImageAlignMode"), qBound(0, mode, 2));
+}
+
+QString AppSettings::measurementColor() const {
+    const QString c = settings_->value(QStringLiteral("metrology/color"), QStringLiteral("#3CE1FF")).toString();
+    return c.isEmpty() ? QStringLiteral("#3CE1FF") : c;
+}
+void AppSettings::setMeasurementColor(const QString &hex) {
+    settings_->setValue(QStringLiteral("metrology/color"), hex);
+}
+QString AppSettings::measurementSelectedColor() const {
+    const QString c = settings_->value(QStringLiteral("metrology/selectedColor"), QStringLiteral("#FFBE32")).toString();
+    return c.isEmpty() ? QStringLiteral("#FFBE32") : c;
+}
+void AppSettings::setMeasurementSelectedColor(const QString &hex) {
+    settings_->setValue(QStringLiteral("metrology/selectedColor"), hex);
+}
+QString AppSettings::measurementTextColor() const {
+    const QString c = settings_->value(QStringLiteral("metrology/textColor"), QStringLiteral("#F5F7FA")).toString();
+    return c.isEmpty() ? QStringLiteral("#F5F7FA") : c;
+}
+void AppSettings::setMeasurementTextColor(const QString &hex) {
+    settings_->setValue(QStringLiteral("metrology/textColor"), hex);
+}
+QString AppSettings::measurementLabelBgColor() const {
+    const QString c = settings_->value(QStringLiteral("metrology/labelBgColor"), QStringLiteral("#12161E")).toString();
+    return c.isEmpty() ? QStringLiteral("#12161E") : c;
+}
+void AppSettings::setMeasurementLabelBgColor(const QString &hex) {
+    settings_->setValue(QStringLiteral("metrology/labelBgColor"), hex);
+}
+int AppSettings::measurementLineWidth() const {
+    return qBound(1, settings_->value(QStringLiteral("metrology/lineWidth"), 2).toInt(), 8);
+}
+void AppSettings::setMeasurementLineWidth(int px) {
+    settings_->setValue(QStringLiteral("metrology/lineWidth"), qBound(1, px, 8));
+}
+int AppSettings::measurementFontSize() const {
+    return qBound(7, settings_->value(QStringLiteral("metrology/fontSize"), 10).toInt(), 24);
+}
+void AppSettings::setMeasurementFontSize(int pt) {
+    settings_->setValue(QStringLiteral("metrology/fontSize"), qBound(7, pt, 24));
+}
+int AppSettings::measurementOpacity() const {
+    return qBound(15, settings_->value(QStringLiteral("metrology/opacity"), 95).toInt(), 100);
+}
+void AppSettings::setMeasurementOpacity(int percent) {
+    settings_->setValue(QStringLiteral("metrology/opacity"), qBound(15, percent, 100));
+}
+int AppSettings::measurementLabelBgOpacity() const {
+    return qBound(0, settings_->value(QStringLiteral("metrology/labelBgOpacity"), 82).toInt(), 100);
+}
+void AppSettings::setMeasurementLabelBgOpacity(int percent) {
+    settings_->setValue(QStringLiteral("metrology/labelBgOpacity"), qBound(0, percent, 100));
+}
+int AppSettings::measurementHandleSize() const {
+    return qBound(3, settings_->value(QStringLiteral("metrology/handleSize"), 5).toInt(), 10);
+}
+void AppSettings::setMeasurementHandleSize(int px) {
+    settings_->setValue(QStringLiteral("metrology/handleSize"), qBound(3, px, 10));
+}
+int AppSettings::measurementUnit() const {
+    return qBound(0, settings_->value(QStringLiteral("metrology/unit"), 0).toInt(), 3);
+}
+void AppSettings::setMeasurementUnit(int unit) {
+    settings_->setValue(QStringLiteral("metrology/unit"), qBound(0, unit, 3));
+}
+int AppSettings::measurementDecimals() const {
+    return qBound(0, settings_->value(QStringLiteral("metrology/decimals"), 2).toInt(), 4);
+}
+void AppSettings::setMeasurementDecimals(int decimals) {
+    settings_->setValue(QStringLiteral("metrology/decimals"), qBound(0, decimals, 4));
+}
+bool AppSettings::measurementShowStats() const {
+    return boolValue("metrology/showStats", true);
+}
+void AppSettings::setMeasurementShowStats(bool enabled) {
+    setBoolValue("metrology/showStats", enabled);
+}
+
+bool AppSettings::crosshairEnabledByDefault() const {
+    return boolValue("crosshair/enabledByDefault", false);
+}
+void AppSettings::setCrosshairEnabledByDefault(bool enabled) {
+    setBoolValue("crosshair/enabledByDefault", enabled);
+}
+QString AppSettings::crosshairColor() const {
+    const QString c = settings_->value(QStringLiteral("crosshair/color"), QStringLiteral("#00E5A0")).toString();
+    return c.isEmpty() ? QStringLiteral("#00E5A0") : c;
+}
+void AppSettings::setCrosshairColor(const QString &hex) {
+    settings_->setValue(QStringLiteral("crosshair/color"), hex);
+}
+int AppSettings::crosshairLineWidth() const {
+    return qBound(1, settings_->value(QStringLiteral("crosshair/lineWidth"), 1).toInt(), 8);
+}
+void AppSettings::setCrosshairLineWidth(int px) {
+    settings_->setValue(QStringLiteral("crosshair/lineWidth"), qBound(1, px, 8));
+}
+int AppSettings::crosshairLineStyle() const {
+    return qBound(0, settings_->value(QStringLiteral("crosshair/lineStyle"), 1).toInt(), 2);
+}
+void AppSettings::setCrosshairLineStyle(int style) {
+    settings_->setValue(QStringLiteral("crosshair/lineStyle"), qBound(0, style, 2));
+}
+int AppSettings::crosshairOpacity() const {
+    return qBound(15, settings_->value(QStringLiteral("crosshair/opacity"), 85).toInt(), 100);
+}
+void AppSettings::setCrosshairOpacity(int percent) {
+    settings_->setValue(QStringLiteral("crosshair/opacity"), qBound(15, percent, 100));
+}
+int AppSettings::crosshairCenterGap() const {
+    return qBound(0, settings_->value(QStringLiteral("crosshair/centerGap"), 8).toInt(), 40);
+}
+void AppSettings::setCrosshairCenterGap(int px) {
+    settings_->setValue(QStringLiteral("crosshair/centerGap"), qBound(0, px, 40));
+}
+bool AppSettings::crosshairShowCoords() const {
+    return boolValue("crosshair/showCoords", true);
+}
+void AppSettings::setCrosshairShowCoords(bool enabled) {
+    setBoolValue("crosshair/showCoords", enabled);
+}
+
+QString AppSettings::customRawPresetsJson() const {
+    return settings_->value(QStringLiteral("rawImport/customPresets"), QString()).toString();
+}
+void AppSettings::setCustomRawPresetsJson(const QString &json) {
+    settings_->setValue(QStringLiteral("rawImport/customPresets"), json);
+}
+QString AppSettings::customShortcutsJson() const {
+    return settings_->value(QStringLiteral("shortcuts/overrides"), QString()).toString();
+}
+void AppSettings::setCustomShortcutsJson(const QString &json) {
+    settings_->setValue(QStringLiteral("shortcuts/overrides"), json);
 }
 
 void AppSettings::save() { settings_->sync(); }

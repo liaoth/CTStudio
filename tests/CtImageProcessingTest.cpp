@@ -632,23 +632,23 @@ TEST(CtImageProcessing, ExtendedCtCodecsFileExplorerAndVs2026Themes) {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
 
-    // 1) Custom .ctimg save, lossless 16-bit reload, metadata restore & CRC32 tamper rejection
+    // 1) Lossless 16-bit TIFF save, lossless reload & metadata restore (no .ctimg!)
     QImage src16(32, 24, QImage::Format_Grayscale16);
     for (int y = 0; y < 24; ++y) {
         auto *row = reinterpret_cast<quint16 *>(src16.scanLine(y));
         for (int x = 0; x < 32; ++x) row[x] = static_cast<quint16>(1000 + y * 500 + x * 17);
     }
-    const QString ctimgPath = dir.filePath(QStringLiteral("sample.ctimg"));
-    ct::io::SaveCtImgOptions saveOpts;
+    const QString tifPath = dir.filePath(QStringLiteral("sample.tif"));
+    ct::io::SaveLosslessTiffOptions saveOpts;
     saveOpts.validBits = 16;
     saveOpts.pixelSpacingMm = 0.075;
     saveOpts.windowCenter = 12000.0;
     saveOpts.windowWidth = 24000.0;
     QString err;
-    ASSERT_TRUE(ct::io::saveCtImgFile(ctimgPath, src16, saveOpts, &err)) << err.toStdString();
+    ASSERT_TRUE(ct::io::saveLosslessTiffFile(tifPath, src16, saveOpts, &err)) << err.toStdString();
 
     ct::io::LoadedCtImage loaded;
-    ASSERT_TRUE(ct::io::loadCtImageFile(ctimgPath, &loaded, &err)) << err.toStdString();
+    ASSERT_TRUE(ct::io::loadCtImageFile(tifPath, &loaded, &err)) << err.toStdString();
     EXPECT_EQ(loaded.image.size(), QSize(32, 24));
     EXPECT_EQ(loaded.image.format(), QImage::Format_Grayscale16);
     EXPECT_NEAR(loaded.pixelSpacingMm, 0.075, 1e-6);
@@ -656,15 +656,46 @@ TEST(CtImageProcessing, ExtendedCtCodecsFileExplorerAndVs2026Themes) {
     EXPECT_EQ(reinterpret_cast<const quint16 *>(loaded.image.constScanLine(5))[7],
               static_cast<quint16>(1000 + 5 * 500 + 7 * 17));
 
-    // Tamper 1 byte -> CRC32 must reject
-    QFile tamper(ctimgPath);
-    ASSERT_TRUE(tamper.open(QIODevice::ReadWrite));
-    QByteArray tampered = tamper.readAll();
-    tampered[tampered.size() - 1] = static_cast<char>(tampered[tampered.size() - 1] ^ 0xFF);
-    tamper.seek(0);
-    tamper.write(tampered);
-    tamper.close();
-    EXPECT_FALSE(ct::io::loadCtImageFile(ctimgPath, &loaded, &err));
+    // Verify .ctimg is no longer in supported extensions
+    EXPECT_FALSE(ct::io::supportedImageExtensions().contains(QStringLiteral("ctimg")));
+
+    // 1b) Custom customer binary format header dimension guessing (binary uint32 + ASCII header)
+    {
+        const QString customBin = dir.filePath(QStringLiteral("client_scan.cus"));
+        QFile cf(customBin);
+        ASSERT_TRUE(cf.open(QIODevice::WriteOnly));
+        QByteArray hdr(64, '\0');
+        // Embed uint32 LE width=128, height=96 at offset +8
+        const quint32 w = 128, h = 96;
+        std::memcpy(hdr.data() + 8, &w, 4);
+        std::memcpy(hdr.data() + 12, &h, 4);
+        QByteArray payload(128 * 96 * 2, '\x2A');
+        cf.write(hdr);
+        cf.write(payload);
+        cf.close();
+        const auto cands = ct::io::guessRawImageDimensions(
+            customBin, 64, ct::io::RawPixelType::UInt16, false);
+        ASSERT_FALSE(cands.empty());
+        EXPECT_EQ(cands.front().width, 128);
+        EXPECT_EQ(cands.front().height, 96);
+    }
+    {
+        const QString asciiBin = dir.filePath(QStringLiteral("client_ascii.dat"));
+        QFile af(asciiBin);
+        ASSERT_TRUE(af.open(QIODevice::WriteOnly));
+        QByteArray hdr(128, ' ');
+        const QByteArray txt("VENDOR=ACME\nWIDTH=80\nHEIGHT=60\n");
+        std::memcpy(hdr.data(), txt.constData(), static_cast<std::size_t>(txt.size()));
+        QByteArray payload(80 * 60 * 2, '\x11');
+        af.write(hdr);
+        af.write(payload);
+        af.close();
+        const auto cands = ct::io::guessRawImageDimensions(
+            asciiBin, 128, ct::io::RawPixelType::UInt16, false);
+        ASSERT_FALSE(cands.empty());
+        EXPECT_EQ(cands.front().width, 80);
+        EXPECT_EQ(cands.front().height, 60);
+    }
 
     // 2) Synthetic minimal uncompressed Explicit VR LE 16-bit DICOM (.dcm)
     const QString dcmPath = dir.filePath(QStringLiteral("phantom.dcm"));
@@ -1202,6 +1233,31 @@ TEST(CtImageProcessing, AllNewFloatingStudioDialogsOpenAndSyncCleanly) {
     images.openMultiImageStudioDialog(0);
     ASSERT_NE(images.multiImageDialog(), nullptr);
     EXPECT_TRUE(images.multiImageDialog()->isVisible());
+
+    // Verify unified progress bar begin/update/cancel/finish + crosshair + shortcut customization
+    bool cancelCalled = false;
+    const quint64 tid = shell.beginTask(QStringLiteral("测试任务"), 25, [&cancelCalled]() { cancelCalled = true; });
+    EXPECT_EQ(shell.activeTaskCount(), 1);
+    shell.updateTask(tid, 60, QStringLiteral("处理中"));
+    EXPECT_TRUE(shell.cancelTask(tid));
+    EXPECT_TRUE(cancelCalled);
+    shell.finishTask(tid);
+    EXPECT_EQ(shell.activeTaskCount(), 0);
+
+    if (auto *win = images.activeImage(); win && win->canvas()) {
+        win->canvas()->setCrosshairEnabled(true);
+        win->canvas()->setCrosshairPosition(QPointF(42.0, 77.0));
+        EXPECT_TRUE(win->canvas()->crosshairConfig().enabled);
+        EXPECT_DOUBLE_EQ(win->canvas()->crosshairConfig().position.x(), 42.0);
+        EXPECT_DOUBLE_EQ(win->canvas()->crosshairConfig().position.y(), 77.0);
+    }
+
+    EXPECT_TRUE(shell.commands().setShortcut(QStringLiteral("ct.image.fit"), QKeySequence(QStringLiteral("Ctrl+Alt+0"))));
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.fit"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+Alt+0")));
+    shell.commands().resetAllShortcuts();
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.fit"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+0")));
 }
 
 } // namespace

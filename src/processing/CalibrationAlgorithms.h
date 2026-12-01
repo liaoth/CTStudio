@@ -114,7 +114,7 @@ cv::Mat applyCalibrationPipeline(const cv::Mat &src,
                                  const CalibrationMapSet &maps,
                                  const LiveCalibrationOptions &opts);
 
-// Persistence for Defect Mask (.png / .ctimg) & Master Dark/Flat (.ctimg / .tif)
+// Persistence for Defect Mask (.png / .tif) & Master Dark/Flat (.tif)
 bool saveDefectMaskFile(const cv::Mat &mask8U, const QString &path, QString *error = nullptr);
 bool loadDefectMaskFile(const QString &path, cv::Mat *outMask8U, QString *error = nullptr);
 

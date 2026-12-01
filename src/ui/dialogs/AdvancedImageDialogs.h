@@ -5,8 +5,8 @@
 #include "processing/ItkAlgorithms.h"
 #include "processing/ProcessingPresetStore.h"
 
-#include <QDialog>
 #include <QVector>
+#include <QWidget>
 
 #include <atomic>
 #include <functional>
@@ -19,7 +19,6 @@ class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
-class QProgressBar;
 class QPushButton;
 class QSpinBox;
 class QTabWidget;
@@ -44,7 +43,7 @@ using CreateResultWindowCallback = std::function<void(const QImage &, const QStr
 // ============================================================================
 // 1. CalibrationDialog (Dark / Flat / Defect Map / Multi-Frame Avg / Live Soft Calib)
 // ============================================================================
-class CalibrationDialog final : public QDialog {
+class CalibrationDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit CalibrationDialog(ActiveWindowGetter activeWindowGetter,
@@ -57,6 +56,9 @@ public:
     void selectTab(int index); // 0=Dark/Flat, 1=Defect BPM, 2=Multi-Frame Avg & Live
 
     std::function<void(const QString &, bool)> onStatusFeedback;
+    std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
+    std::function<void(quint64, int, const QString &)> onTaskUpdate;
+    std::function<void(quint64)> onTaskFinish;
 
 private:
     void refreshMapSummary();
@@ -79,7 +81,6 @@ private:
     QLabel *flatInfoLabel_ = nullptr;
     QLabel *defectInfoLabel_ = nullptr;
     QLabel *statusLabel_ = nullptr;
-    QProgressBar *progressBar_ = nullptr;
 
     QComboBox *refSynthModeCombo_ = nullptr;
     QDoubleSpinBox *targetMeanSpin_ = nullptr;
@@ -106,7 +107,7 @@ private:
 // ============================================================================
 // 2. FftFilterDialog (Interactive 2D Spectrum + Click-to-Add Symmetric Notch)
 // ============================================================================
-class FftFilterDialog final : public QDialog {
+class FftFilterDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit FftFilterDialog(ActiveWindowGetter activeWindowGetter,
@@ -115,6 +116,9 @@ public:
     void syncActiveWindow();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
+    std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
+    std::function<void(quint64, int, const QString &)> onTaskUpdate;
+    std::function<void(quint64)> onTaskFinish;
 
 private:
     void recomputeSpectrumPreview();
@@ -137,7 +141,6 @@ private:
     QDoubleSpinBox *notchRadiusSpin_ = nullptr;
     QCheckBox *preserveDcCheck_ = nullptr;
     QCheckBox *applyOnRawCheck_ = nullptr;
-    QProgressBar *progressBar_ = nullptr;
     QLabel *resultLabel_ = nullptr;
     QPushButton *applyBtn_ = nullptr;
     QPushButton *cancelBtn_ = nullptr;
@@ -149,7 +152,7 @@ private:
 // ============================================================================
 // 3. PresetRecipeDialog (Multi-Step Linear Processing Recipes + Batch Apply)
 // ============================================================================
-class PresetRecipeDialog final : public QDialog {
+class PresetRecipeDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit PresetRecipeDialog(ActiveWindowGetter activeWindowGetter,
@@ -158,6 +161,9 @@ public:
     void syncActiveWindow();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
+    std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
+    std::function<void(quint64, int, const QString &)> onTaskUpdate;
+    std::function<void(quint64)> onTaskFinish;
 
 private:
     void reloadRecipeList(const QString &selectId = {});
@@ -184,8 +190,8 @@ private:
     QCheckBox *invertCheck_ = nullptr;
 
     QCheckBox *applyOnRawCheck_ = nullptr;
-    QProgressBar *progressBar_ = nullptr;
     QLabel *statusLabel_ = nullptr;
+    std::uint64_t batchJobId_ = 0;
     QPushButton *deleteRecipeBtn_ = nullptr;
     QPushButton *runBtn_ = nullptr;
 };
@@ -193,7 +199,7 @@ private:
 // ============================================================================
 // 4. MultiImageStudioDialog (ITK Registration + OpenCV/16-bit Stitching + HDR)
 // ============================================================================
-class MultiImageStudioDialog final : public QDialog {
+class MultiImageStudioDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit MultiImageStudioDialog(ActiveWindowGetter activeWindowGetter,
@@ -206,6 +212,9 @@ public:
     void selectTab(int index); // 0=ITK Registration, 1=Stitching, 2=HDR Fusion
 
     std::function<void(const QString &, bool)> onStatusFeedback;
+    std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
+    std::function<void(quint64, int, const QString &)> onTaskUpdate;
+    std::function<void(quint64)> onTaskFinish;
 
 private:
     struct InputItem {
@@ -233,9 +242,9 @@ private:
 
     std::uint64_t studioInstanceId_ = 0;
     std::uint64_t activeJobId_ = 0;
+    quint64 activeTaskId_ = 0;
 
     QTabWidget *tabs_ = nullptr;
-    QProgressBar *progressBar_ = nullptr;
     QLabel *statusLabel_ = nullptr;
     QPushButton *cancelBtn_ = nullptr;
 

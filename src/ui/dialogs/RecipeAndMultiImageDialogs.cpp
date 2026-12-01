@@ -147,13 +147,11 @@ bool editStepParametersModal(const proc::IImageFilterAlgorithm &algo,
 // ============================================================================
 
 PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("PresetRecipeDialog"));
-    setWindowTitle(QStringLiteral("处理参数预设与多步配方管理器"));
-    setMinimumSize(820, 520);
-    resize(840, 540);
-    setModal(false);
+    setWindowTitle(QStringLiteral("预设配方"));
+    setMinimumSize(420, 340);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -266,12 +264,7 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     splitRow->addWidget(rightCard, 1);
     root->addLayout(splitRow, 1);
 
-    progressBar_ = new QProgressBar(this);
-    progressBar_->setRange(0, 100);
-    progressBar_->setVisible(false);
-    root->addWidget(progressBar_);
-
-    statusLabel_ = new QLabel(QStringLiteral("就绪（单次配方执行合并为一步独立撤销）"), this);
+    statusLabel_ = new QLabel(QStringLiteral("就绪"), this);
     statusLabel_->setObjectName(QStringLiteral("PanelNote"));
     root->addWidget(statusLabel_);
 
@@ -493,22 +486,28 @@ void PresetRecipeDialog::applyCurrentRecipeToActiveWindow() {
         return;
     }
     const auto recipe = collectRecipeFromEditor();
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
-    statusLabel_->setText(QStringLiteral("正在后台顺序执行配方「%1」…").arg(recipe.name));
+    statusLabel_->setText(QStringLiteral("正在执行配方「%1」…").arg(recipe.name));
     QPointer<PresetRecipeDialog> guard(this);
-    win->applyRecipeAsync(
+    QPointer<ImageWindow> winGuard(win);
+    const quint64 taskId = onTaskBegin
+                               ? onTaskBegin(QStringLiteral("配方：%1").arg(recipe.name), 5,
+                                             [winGuard]() { if (winGuard) winGuard->cancelRunningFilter(); })
+                               : 0;
+    const bool started = win->applyRecipeAsync(
         recipe, applyOnRawCheck_->isChecked(),
-        [guard](int pct) { if (guard) guard->progressBar_->setValue(pct); },
-        [guard](const proc::RecipeExecutionResult &res) {
+        [guard, taskId](int pct) {
+            if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
+        },
+        [guard, taskId](const proc::RecipeExecutionResult &res) {
             if (!guard) return;
-            guard->progressBar_->setVisible(false);
+            if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
             guard->statusLabel_->setText(res.ok ? res.summary : res.errorMessage);
             if (guard->onStatusFeedback) {
                 guard->onStatusFeedback(res.ok ? res.summary : res.errorMessage, !res.ok && !res.canceled);
             }
             guard->syncActiveWindow();
         });
+    if (!started && taskId != 0 && onTaskFinish) onTaskFinish(taskId);
 }
 
 void PresetRecipeDialog::batchApplyCurrentRecipe() {
@@ -522,17 +521,24 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
     if (outDir.isEmpty()) return;
 
     const auto recipe = collectRecipeFromEditor();
-    progressBar_->setValue(0);
-    progressBar_->setVisible(true);
-    statusLabel_->setText(QStringLiteral("后台批量执行配方中（0 / %1）…").arg(paths.size()));
+    statusLabel_->setText(QStringLiteral("批量执行配方中（共 %1 张）…").arg(paths.size()));
 
     QPointer<PresetRecipeDialog> guard(this);
+    const quint64 taskId = onTaskBegin
+                               ? onTaskBegin(QStringLiteral("批量配方 (%1张)").arg(paths.size()), 0,
+                                             [guard]() {
+                                                 if (guard && guard->batchJobId_ != 0) {
+                                                     imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(
+                                                         QStringLiteral("recipe.batch"));
+                                                 }
+                                             })
+                               : 0;
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::BackgroundBatch;
     sub.coalesceKey = QStringLiteral("recipe.batch");
     sub.receiver = this;
-    sub.onProgress = [guard](int pct) {
-        if (guard) guard->progressBar_->setValue(pct);
+    sub.onProgress = [guard, taskId](int pct) {
+        if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
     };
     sub.work = [paths, outDir, recipe](const imaging::JobExecutionContext &ctx,
                                        imaging::JobOutcome &out) {
@@ -560,20 +566,21 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
             }
             if (res.ok && !res.outputImage.isNull()) {
                 const QString outPath = QDir(outDir).filePath(
-                    QFileInfo(paths[i]).completeBaseName() + QStringLiteral("_processed.ctimg"));
-                io::SaveCtImgOptions sopts;
+                    QFileInfo(paths[i]).completeBaseName() + QStringLiteral("_processed.tif"));
+                io::SaveLosslessTiffOptions sopts;
                 sopts.validBits = (res.outputImage.format() == QImage::Format_Grayscale16) ? 16 : 8;
                 sopts.pixelSpacingMm = loaded.pixelSpacingMm;
-                if (io::saveCtImgFile(outPath, res.outputImage, sopts)) ++okCount;
+                if (io::saveLosslessTiffFile(outPath, res.outputImage, sopts)) ++okCount;
             }
             ctx.reportProgress(((i + 1) * 100) / paths.size());
         }
         out.ok = true;
         out.payload = std::make_shared<int>(okCount);
     };
-    sub.onCompleted = [guard, total = paths.size(), outDir](const imaging::JobOutcome &out) {
+    sub.onCompleted = [guard, taskId, total = paths.size(), outDir](const imaging::JobOutcome &out) {
         if (!guard) return;
-        guard->progressBar_->setVisible(false);
+        guard->batchJobId_ = 0;
+        if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
         if (out.canceled) {
             guard->statusLabel_->setText(QStringLiteral("批量配方执行已取消"));
             if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
@@ -585,7 +592,9 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
                 .arg(okCount).arg(total).arg(outDir));
         if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), okCount == 0);
     };
-    imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
+    const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
+    batchJobId_ = handle.jobId;
+    if (!handle.valid() && taskId != 0 && onTaskFinish) onTaskFinish(taskId);
 }
 
 // ============================================================================
@@ -596,14 +605,13 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
                                                OpenWindowsGetter openWindowsGetter,
                                                CreateResultWindowCallback createWindowCb,
                                                QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)),
       openWindowsGetter_(std::move(openWindowsGetter)),
       createWindowCb_(std::move(createWindowCb)) {
     setObjectName(QStringLiteral("MultiImageStudioDialog"));
-    setWindowTitle(QStringLiteral("多图几何与融合工作台（ITK 配准 · 图像拼接 · HDR 融合）"));
-    resize(660, 540);
-    setModal(false);
+    setWindowTitle(QStringLiteral("多图配准与融合"));
+    setMinimumSize(360, 340);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -866,11 +874,6 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
 
     root->addWidget(tabs_, 1);
 
-    progressBar_ = new QProgressBar(this);
-    progressBar_->setRange(0, 100);
-    progressBar_->setVisible(false);
-    root->addWidget(progressBar_);
-
     auto *bottomRow = new QHBoxLayout;
     statusLabel_ = new QLabel(
         proc::isItkBackendAvailable()
@@ -942,8 +945,11 @@ MultiImageStudioDialog::~MultiImageStudioDialog() {
 
 void MultiImageStudioDialog::stopWorker() {
     activeJobId_ = 0;
+    if (activeTaskId_ != 0 && onTaskFinish) {
+        onTaskFinish(activeTaskId_);
+        activeTaskId_ = 0;
+    }
     imaging::ImageProcessingRuntime::instance().cancelDocumentJobs(studioInstanceId_);
-    progressBar_->setVisible(false);
     cancelBtn_->setEnabled(false);
     regRunBtn_->setEnabled(true);
     stitchRunBtn_->setEnabled(true);
@@ -1049,20 +1055,22 @@ void MultiImageStudioDialog::runRegistration() {
     opts.maxIterations = regItersSpin_->value();
     opts.pyramidLevels = regLevelsSpin_->value();
 
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
     cancelBtn_->setEnabled(true);
     regRunBtn_->setEnabled(false);
     statusLabel_->setText(QStringLiteral("ITK 多分辨率配准计算中…"));
 
     QPointer<MultiImageStudioDialog> guard(this);
+    activeTaskId_ = onTaskBegin
+                        ? onTaskBegin(QStringLiteral("图像配准"), 5, [guard]() { if (guard) guard->stopWorker(); })
+                        : 0;
+    const quint64 taskId = activeTaskId_;
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
     sub.documentId = QStringLiteral("studio.multi_image");
     sub.documentInstanceId = studioInstanceId_;
     sub.receiver = this;
-    sub.onProgress = [guard](int pct) {
-        if (guard) guard->progressBar_->setValue(pct);
+    sub.onProgress = [guard, taskId](int pct) {
+        if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
     };
     sub.work = [fixed, moving, opts](const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
         auto res = std::make_shared<proc::RegistrationResult>(
@@ -1078,10 +1086,11 @@ void MultiImageStudioDialog::runRegistration() {
         out.errorMessage = res->errorMessage;
         out.payload = std::move(res);
     };
-    sub.onCompleted = [guard, fixed](const imaging::JobOutcome &out) {
+    sub.onCompleted = [guard, taskId, fixed](const imaging::JobOutcome &out) {
         if (!guard || guard->activeJobId_ != out.jobId) return;
         guard->activeJobId_ = 0;
-        guard->progressBar_->setVisible(false);
+        if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
+        if (guard->activeTaskId_ == taskId) guard->activeTaskId_ = 0;
         guard->cancelBtn_->setEnabled(false);
         guard->regRunBtn_->setEnabled(true);
         if (out.ok && !out.canceled && out.payload) {
@@ -1157,20 +1166,22 @@ void MultiImageStudioDialog::runStitching() {
     opts.manualStepX = stitchStepXSpin_->value();
     opts.manualStepY = stitchStepYSpin_->value();
 
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
     cancelBtn_->setEnabled(true);
     stitchRunBtn_->setEnabled(false);
-    statusLabel_->setText(QStringLiteral("后台执行图像拼接中…"));
+    statusLabel_->setText(QStringLiteral("正在执行图像拼接…"));
 
     QPointer<MultiImageStudioDialog> guard(this);
+    activeTaskId_ = onTaskBegin
+                        ? onTaskBegin(QStringLiteral("图像拼接"), 5, [guard]() { if (guard) guard->stopWorker(); })
+                        : 0;
+    const quint64 taskId = activeTaskId_;
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
     sub.documentId = QStringLiteral("studio.multi_image");
     sub.documentInstanceId = studioInstanceId_;
     sub.receiver = this;
-    sub.onProgress = [guard](int pct) {
-        if (guard) guard->progressBar_->setValue(pct);
+    sub.onProgress = [guard, taskId](int pct) {
+        if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
     };
     sub.work = [frames = std::move(frames), opts](const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
         auto res = std::make_shared<proc::FilterExecutionResult>(
@@ -1186,10 +1197,11 @@ void MultiImageStudioDialog::runStitching() {
         out.errorMessage = res->errorMessage;
         out.payload = std::move(res);
     };
-    sub.onCompleted = [guard](const imaging::JobOutcome &out) {
+    sub.onCompleted = [guard, taskId](const imaging::JobOutcome &out) {
         if (!guard || guard->activeJobId_ != out.jobId) return;
         guard->activeJobId_ = 0;
-        guard->progressBar_->setVisible(false);
+        if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
+        if (guard->activeTaskId_ == taskId) guard->activeTaskId_ = 0;
         guard->cancelBtn_->setEnabled(false);
         guard->stitchRunBtn_->setEnabled(true);
         if (out.ok && !out.canceled && out.payload) {
@@ -1228,20 +1240,22 @@ void MultiImageStudioDialog::runHdrFusion() {
     opts.saturationCeilNorm = hdrSatSpin_->value();
     opts.toneGamma = hdrGammaSpin_->value();
 
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
     cancelBtn_->setEnabled(true);
     hdrRunBtn_->setEnabled(false);
-    statusLabel_->setText(QStringLiteral("后台执行 HDR 多曝光融合中…"));
+    statusLabel_->setText(QStringLiteral("正在执行 HDR 多曝光融合…"));
 
     QPointer<MultiImageStudioDialog> guard(this);
+    activeTaskId_ = onTaskBegin
+                        ? onTaskBegin(QStringLiteral("HDR 融合"), 5, [guard]() { if (guard) guard->stopWorker(); })
+                        : 0;
+    const quint64 taskId = activeTaskId_;
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
     sub.documentId = QStringLiteral("studio.multi_image");
     sub.documentInstanceId = studioInstanceId_;
     sub.receiver = this;
-    sub.onProgress = [guard](int pct) {
-        if (guard) guard->progressBar_->setValue(pct);
+    sub.onProgress = [guard, taskId](int pct) {
+        if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
     };
     sub.work = [frames = std::move(frames), opts](const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
         auto res = std::make_shared<proc::FilterExecutionResult>(
@@ -1257,10 +1271,11 @@ void MultiImageStudioDialog::runHdrFusion() {
         out.errorMessage = res->errorMessage;
         out.payload = std::move(res);
     };
-    sub.onCompleted = [guard](const imaging::JobOutcome &out) {
+    sub.onCompleted = [guard, taskId](const imaging::JobOutcome &out) {
         if (!guard || guard->activeJobId_ != out.jobId) return;
         guard->activeJobId_ = 0;
-        guard->progressBar_->setVisible(false);
+        if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
+        if (guard->activeTaskId_ == taskId) guard->activeTaskId_ = 0;
         guard->cancelBtn_->setEnabled(false);
         guard->hdrRunBtn_->setEnabled(true);
         if (out.ok && !out.canceled && out.payload) {

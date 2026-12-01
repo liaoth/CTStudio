@@ -33,6 +33,8 @@ struct PanelPlacement {
     QString tabGroup;
     int initialWidth = 0;
     int initialHeight = 0;
+    bool floatingByDefault = false;
+    bool visibleByDefault = true;
 };
 struct ChromeIcons {
     QIcon application;

@@ -3,9 +3,9 @@
 #include "processing/ImageFilterFramework.h"
 #include "processing/MetrologyFramework.h"
 
-#include <QDialog>
 #include <QHash>
 #include <QPointer>
+#include <QWidget>
 
 #include <functional>
 #include <memory>
@@ -16,7 +16,6 @@ class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
 class QLineEdit;
-class QProgressBar;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
@@ -28,7 +27,7 @@ class ImageWindow;
 // On-demand floating parameter window for ANY registered IImageFilterAlgorithm!
 // Dynamically builds parameter widgets directly from algorithm->parameterSchema(),
 // so future algorithms require ZERO UI boilerplate changes.
-class FilterParameterDialog final : public QDialog {
+class FilterParameterDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit FilterParameterDialog(std::function<ImageWindow *()> activeWindowGetter,
@@ -38,6 +37,10 @@ public:
     void syncActiveWindow();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
+    std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
+    std::function<void(quint64, int, const QString &)> onTaskUpdate;
+    std::function<void(quint64)> onTaskFinish;
+    std::function<void(const QString &)> onTitleChanged;
 
 private:
     void rebuildParameterForm();
@@ -69,7 +72,6 @@ private:
     QPushButton *resetLiveBtn_ = nullptr;
     QPushButton *offlineStackBtn_ = nullptr;
 
-    QProgressBar *progressBar_ = nullptr;
     QLabel *resultLabel_ = nullptr;
     QPushButton *applyBtn_ = nullptr;
     QPushButton *cancelBtn_ = nullptr;
@@ -79,8 +81,8 @@ private:
     QPushButton *redoBtn_ = nullptr;
 };
 
-// On-demand floating window for Auto-Edge Caliper & Physical mm/px Calibration
-class MetrologySettingsDialog final : public QDialog {
+// On-demand dockable window for Auto-Edge Caliper & Physical mm/px Calibration
+class MetrologySettingsDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit MetrologySettingsDialog(std::function<ImageWindow *()> activeWindowGetter,
@@ -107,8 +109,8 @@ private:
     QPushButton *calibrateLineBtn_ = nullptr;
 };
 
-// On-demand floating window for per-window Measurement Table & CSV Export
-class MeasurementListDialog final : public QDialog {
+// On-demand dockable window for per-window Measurement Table & CSV Export
+class MeasurementListDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit MeasurementListDialog(std::function<ImageWindow *()> activeWindowGetter,

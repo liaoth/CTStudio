@@ -6,6 +6,7 @@
 #include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QTextStream>
 
@@ -16,32 +17,11 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <vector>
 
 namespace ct::io {
 namespace {
-
-constexpr char kCtImgMagic[8] = {'C', 'T', 'I', 'M', 'G', '0', '0', '1'};
-
-std::uint32_t crc32Buffer(const void *data, std::size_t len, std::uint32_t seed = 0) {
-    static const std::array<std::uint32_t, 256> table = []() {
-        std::array<std::uint32_t, 256> t{};
-        for (std::uint32_t i = 0; i < 256; ++i) {
-            std::uint32_t c = i;
-            for (int k = 0; k < 8; ++k) {
-                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1u)) : (c >> 1u);
-            }
-            t[i] = c;
-        }
-        return t;
-    }();
-    std::uint32_t c = seed ^ 0xFFFFFFFFu;
-    const auto *bytes = static_cast<const std::uint8_t *>(data);
-    for (std::size_t i = 0; i < len; ++i) {
-        c = table[(c ^ bytes[i]) & 0xFFu] ^ (c >> 8u);
-    }
-    return c ^ 0xFFFFFFFFu;
-}
 
 std::uint16_t readU16(const std::uint8_t *p, bool bigEndian) {
     if (bigEndian) {
@@ -87,6 +67,11 @@ double readF64(const std::uint8_t *p, bool bigEndian) {
     double d = 0.0;
     std::memcpy(&d, buf, sizeof(double));
     return d;
+}
+
+void writeU16LE(std::uint8_t *dst, std::uint16_t v) {
+    dst[0] = static_cast<std::uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
 }
 
 void writeU32LE(std::uint8_t *dst, std::uint32_t v) {
@@ -160,84 +145,22 @@ bool gunzipBytes(const QByteArray &compressed, QByteArray *out, QString *error) 
     return true;
 }
 
-// ============================================================================
-// 1. CTStudio Custom Lossless Format (.ctimg)
-// ============================================================================
-bool loadCtImg(const QString &path, LoadedCtImage *out, QString *error) {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) {
-        if (error) *error = QStringLiteral("无法打开 .ctimg 文件：%1").arg(f.errorString());
-        return false;
-    }
-    const QByteArray all = f.readAll();
-    if (all.size() < 20 || std::memcmp(all.constData(), kCtImgMagic, 8) != 0) {
-        if (error) *error = QStringLiteral("无效的 CTIMG 文件头魔数");
-        return false;
-    }
-    const auto *raw = reinterpret_cast<const std::uint8_t *>(all.constData());
-    const std::uint32_t jsonLen = readU32(raw + 8, false);
-    const std::uint32_t pixLen = readU32(raw + 12, false);
-    const std::uint32_t storedCrc = readU32(raw + 16, false);
-    if (20u + static_cast<std::uint64_t>(jsonLen) + static_cast<std::uint64_t>(pixLen) !=
-        static_cast<std::uint64_t>(all.size())) {
-        if (error) *error = QStringLiteral("CTIMG 文件长度与头描述不一致");
-        return false;
-    }
-    const std::uint32_t actualCrc = crc32Buffer(raw + 20, static_cast<std::size_t>(jsonLen) + pixLen);
-    if (actualCrc != storedCrc) {
-        if (error) *error = QStringLiteral("CTIMG 文件 CRC32 校验失败（数据已损坏）");
-        return false;
-    }
-    QJsonParseError jerr;
-    const QJsonDocument doc = QJsonDocument::fromJson(
-        QByteArray(all.constData() + 20, static_cast<qsizetype>(jsonLen)), &jerr);
-    if (jerr.error != QJsonParseError::NoError || !doc.isObject()) {
-        if (error) *error = QStringLiteral("CTIMG JSON 元数据解析失败");
-        return false;
-    }
+void applyCtStudioTiffDescription(const QByteArray &descBytes, LoadedCtImage *out) {
+    if (!out || descBytes.isEmpty()) return;
+    const int nul = descBytes.indexOf('\0');
+    const QByteArray clean = (nul >= 0) ? descBytes.left(nul) : descBytes;
+    QJsonParseError jerr{};
+    const QJsonDocument doc = QJsonDocument::fromJson(clean, &jerr);
+    if (jerr.error != QJsonParseError::NoError || !doc.isObject()) return;
     const QJsonObject meta = doc.object();
-    const int w = meta.value(QStringLiteral("width")).toInt();
-    const int h = meta.value(QStringLiteral("height")).toInt();
-    const QString pixelType = meta.value(QStringLiteral("pixelType")).toString();
-    if (w <= 0 || h <= 0) {
-        if (error) *error = QStringLiteral("CTIMG 图像尺寸无效");
-        return false;
+    if (!meta.contains(QStringLiteral("ctstudio"))) return;
+    if (meta.contains(QStringLiteral("validBits"))) {
+        out->validBits = std::clamp(meta.value(QStringLiteral("validBits")).toInt(out->validBits), 8, 16);
     }
-    const std::uint8_t *pixPtr = raw + 20 + jsonLen;
-    QImage img;
-    if (pixelType == QStringLiteral("uint16")) {
-        if (pixLen < static_cast<std::uint64_t>(w) * h * 2u) {
-            if (error) *error = QStringLiteral("CTIMG 16-bit 像素负载截断");
-            return false;
-        }
-        img = QImage(w, h, QImage::Format_Grayscale16);
-        for (int y = 0; y < h; ++y) {
-            std::memcpy(img.scanLine(y),
-                        pixPtr + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 2u,
-                        static_cast<std::size_t>(w) * 2u);
-        }
-        out->validBits = std::clamp(meta.value(QStringLiteral("validBits")).toInt(16), 8, 16);
-        out->formatDescription = QStringLiteral("CTIMG Mono%1").arg(out->validBits);
-    } else if (pixelType == QStringLiteral("uint8")) {
-        if (pixLen < static_cast<std::uint64_t>(w) * h) {
-            if (error) *error = QStringLiteral("CTIMG 8-bit 像素负载截断");
-            return false;
-        }
-        img = QImage(w, h, QImage::Format_Grayscale8);
-        for (int y = 0; y < h; ++y) {
-            std::memcpy(img.scanLine(y),
-                        pixPtr + static_cast<std::size_t>(y) * static_cast<std::size_t>(w),
-                        static_cast<std::size_t>(w));
-        }
-        out->validBits = 8;
-        out->formatDescription = QStringLiteral("CTIMG Mono8");
-    } else {
-        if (error) *error = QStringLiteral("不支持的 CTIMG 像素格式：%1").arg(pixelType);
-        return false;
+    if (meta.contains(QStringLiteral("pixelSpacingMm"))) {
+        const double sp = meta.value(QStringLiteral("pixelSpacingMm")).toDouble(0.0);
+        if (sp > 0.0) out->pixelSpacingMm = sp;
     }
-
-    out->image = std::move(img);
-    out->pixelSpacingMm = std::max(0.0, meta.value(QStringLiteral("pixelSpacingMm")).toDouble(0.0));
     if (meta.contains(QStringLiteral("windowWidth")) &&
         meta.value(QStringLiteral("windowWidth")).toDouble() > 0.0) {
         out->hasWindowPreset = true;
@@ -250,7 +173,6 @@ bool loadCtImg(const QString &path, LoadedCtImage *out, QString *error) {
         out->invert = meta.value(QStringLiteral("invert")).toBool(false);
     }
     out->metadata = meta;
-    return true;
 }
 
 // ============================================================================
@@ -705,9 +627,10 @@ bool loadMetaImage(const QString &path, LoadedCtImage *out, QString *error, int 
 }
 
 // ============================================================================
-// 5. Industrial 32-bit Float / 16-bit Uncompressed TIFF Reader
+// 5. Industrial 8/16/32-bit Uncompressed Baseline TIFF Reader & Metadata Parser
 // ============================================================================
-bool tryLoadFloat32Tiff(const QString &path, LoadedCtImage *out, QString *error) {
+bool tryLoadBaselineOrFloatTiff(const QString &path, LoadedCtImage *out,
+                                QString *error, bool metadataOnly = false) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return false;
     const QByteArray bytes = f.readAll();
@@ -730,6 +653,7 @@ bool tryLoadFloat32Tiff(const QString &path, LoadedCtImage *out, QString *error)
     std::vector<std::uint32_t> stripOffsets, stripCounts;
     double xRes = 0.0;
     int resUnit = 0;
+    QByteArray imageDescription;
 
     auto readValueArray = [&](std::uint16_t type, std::uint32_t count,
                               const std::uint8_t *valField) -> std::vector<std::uint32_t> {
@@ -761,6 +685,16 @@ bool tryLoadFloat32Tiff(const QString &path, LoadedCtImage *out, QString *error)
         else if (tag == 257) { auto v = readValueArray(type, count, vf); if (!v.empty()) height = static_cast<int>(v[0]); }
         else if (tag == 258) { auto v = readValueArray(type, count, vf); if (!v.empty()) bps = static_cast<int>(v[0]); }
         else if (tag == 259) { auto v = readValueArray(type, count, vf); if (!v.empty()) compression = static_cast<int>(v[0]); }
+        else if (tag == 270 && type == 2 && count > 0) {
+            if (count <= 4) {
+                imageDescription = QByteArray(reinterpret_cast<const char *>(vf), static_cast<qsizetype>(count));
+            } else {
+                const std::uint32_t off = readU32(vf, bigEndian);
+                if (off + count <= sz) {
+                    imageDescription = QByteArray(reinterpret_cast<const char *>(d + off), static_cast<qsizetype>(count));
+                }
+            }
+        }
         else if (tag == 273) { stripOffsets = readValueArray(type, count, vf); }
         else if (tag == 277) { auto v = readValueArray(type, count, vf); if (!v.empty()) samplesPerPixel = static_cast<int>(v[0]); }
         else if (tag == 279) { stripCounts = readValueArray(type, count, vf); }
@@ -775,47 +709,109 @@ bool tryLoadFloat32Tiff(const QString &path, LoadedCtImage *out, QString *error)
         else if (tag == 339) { auto v = readValueArray(type, count, vf); if (!v.empty()) sampleFormat = static_cast<int>(v[0]); }
     }
 
-    if (sampleFormat != 3 || bps != 32 || samplesPerPixel != 1 ||
-        compression != 1 || width <= 0 || height <= 0 || stripOffsets.empty()) {
+    auto applyMeta = [&]() {
+        if (xRes > 1e-6) {
+            if (resUnit == 3) out->pixelSpacingMm = 10.0 / xRes;      // px/cm -> mm/px
+            else if (resUnit == 2) out->pixelSpacingMm = 25.4 / xRes; // px/inch -> mm/px
+        }
+        applyCtStudioTiffDescription(imageDescription, out);
+    };
+
+    if (metadataOnly) {
+        applyMeta();
+        return true;
+    }
+
+    if (samplesPerPixel != 1 || compression != 1 || width <= 0 || height <= 0 || stripOffsets.empty()) {
         return false;
     }
 
-    std::vector<double> vals;
-    vals.reserve(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
-    for (std::size_t s = 0; s < stripOffsets.size(); ++s) {
-        const std::size_t off = stripOffsets[s];
-        const std::size_t len = (s < stripCounts.size()) ? stripCounts[s] : (sz - off);
-        if (off + len > sz) {
-            if (error) *error = QStringLiteral("32-bit Float TIFF 数据条带截断");
-            return false;
+    const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+
+    if (sampleFormat == 3 && bps == 32) {
+        std::vector<double> vals;
+        vals.reserve(pixelCount);
+        for (std::size_t s = 0; s < stripOffsets.size(); ++s) {
+            const std::size_t off = stripOffsets[s];
+            const std::size_t len = (s < stripCounts.size()) ? stripCounts[s] : (sz - off);
+            if (off + len > sz) {
+                if (error) *error = QStringLiteral("32-bit Float TIFF 数据条带截断");
+                return false;
+            }
+            for (std::size_t p = 0; p + 4 <= len && vals.size() < pixelCount; p += 4) {
+                vals.push_back(static_cast<double>(readF32(d + off + p, bigEndian)));
+            }
         }
-        for (std::size_t p = 0; p + 4 <= len && vals.size() < static_cast<std::size_t>(width) * height; p += 4) {
-            vals.push_back(static_cast<double>(readF32(d + off + p, bigEndian)));
-        }
-    }
-    if (vals.size() < static_cast<std::size_t>(width) * static_cast<std::size_t>(height)) {
-        return false;
+        if (vals.size() < pixelCount) return false;
+        out->image = mapDoublesToGray16(vals, width, height);
+        out->validBits = 16;
+        out->formatDescription = QStringLiteral("TIFF Float32→16");
+        applyMeta();
+        return !out->image.isNull();
     }
 
-    out->image = mapDoublesToGray16(vals, width, height);
-    out->validBits = 16;
-    out->formatDescription = QStringLiteral("TIFF Float32→16");
-    if (xRes > 1e-6) {
-        if (resUnit == 3) out->pixelSpacingMm = 10.0 / xRes;      // px/cm -> mm/px
-        else if (resUnit == 2) out->pixelSpacingMm = 25.4 / xRes; // px/inch -> mm/px
+    if (sampleFormat == 1 && bps == 16) {
+        QImage img(width, height, QImage::Format_Grayscale16);
+        if (img.isNull()) return false;
+        std::size_t written = 0;
+        for (std::size_t s = 0; s < stripOffsets.size() && written < pixelCount; ++s) {
+            const std::size_t off = stripOffsets[s];
+            const std::size_t len = (s < stripCounts.size()) ? stripCounts[s] : (sz - off);
+            if (off + len > sz) {
+                if (error) *error = QStringLiteral("16-bit TIFF 数据条带截断");
+                return false;
+            }
+            for (std::size_t p = 0; p + 2 <= len && written < pixelCount; p += 2, ++written) {
+                const int y = static_cast<int>(written / static_cast<std::size_t>(width));
+                const int x = static_cast<int>(written % static_cast<std::size_t>(width));
+                reinterpret_cast<quint16 *>(img.scanLine(y))[x] = readU16(d + off + p, bigEndian);
+            }
+        }
+        if (written < pixelCount) return false;
+        out->image = std::move(img);
+        out->validBits = 16;
+        applyMeta();
+        out->formatDescription = QStringLiteral("TIFF Mono%1").arg(out->validBits);
+        return true;
     }
-    return !out->image.isNull();
+
+    if (sampleFormat == 1 && bps == 8) {
+        QImage img(width, height, QImage::Format_Grayscale8);
+        if (img.isNull()) return false;
+        std::size_t written = 0;
+        for (std::size_t s = 0; s < stripOffsets.size() && written < pixelCount; ++s) {
+            const std::size_t off = stripOffsets[s];
+            const std::size_t len = (s < stripCounts.size()) ? stripCounts[s] : (sz - off);
+            if (off + len > sz) {
+                if (error) *error = QStringLiteral("8-bit TIFF 数据条带截断");
+                return false;
+            }
+            for (std::size_t p = 0; p < len && written < pixelCount; ++p, ++written) {
+                const int y = static_cast<int>(written / static_cast<std::size_t>(width));
+                const int x = static_cast<int>(written % static_cast<std::size_t>(width));
+                img.scanLine(y)[x] = d[off + p];
+            }
+        }
+        if (written < pixelCount) return false;
+        out->image = std::move(img);
+        out->validBits = 8;
+        applyMeta();
+        out->formatDescription = QStringLiteral("TIFF Mono8");
+        return true;
+    }
+
+    return false;
 }
 
 } // namespace
 
 QStringList supportedImageExtensions() {
-    return {QStringLiteral("png"), QStringLiteral("tif"), QStringLiteral("tiff"),
+    return {QStringLiteral("tif"), QStringLiteral("tiff"), QStringLiteral("png"),
             QStringLiteral("bmp"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
             QStringLiteral("webp"), QStringLiteral("pgm"), QStringLiteral("ppm"),
             QStringLiteral("pbm"), QStringLiteral("dcm"), QStringLiteral("dicom"),
             QStringLiteral("ima"), QStringLiteral("nii"), QStringLiteral("gz"),
-            QStringLiteral("mhd"), QStringLiteral("mha"), QStringLiteral("ctimg"),
+            QStringLiteral("mhd"), QStringLiteral("mha"),
             QStringLiteral("raw"), QStringLiteral("bin"), QStringLiteral("img"),
             QStringLiteral("vol")};
 }
@@ -840,16 +836,15 @@ bool isSupportedImagePath(const QString &path) {
 
 QString openImageDialogFilter() {
     return QStringLiteral(
-        "所有支持的 CT 与图像 (*.png *.tif *.tiff *.dcm *.dicom *.ima *.nii *.nii.gz *.mhd *.mha *.ctimg *.raw *.bin *.img *.vol *.bmp *.jpg *.jpeg *.webp *.pgm);;"
-        "工业/医学 CT 格式 (*.dcm *.dicom *.ima *.tif *.tiff *.nii *.nii.gz *.mhd *.mha *.raw *.bin *.img *.vol);;"
-        "CTStudio 自定义无损格式 (*.ctimg);;"
+        "所有支持的 CT 与图像 (*.tif *.tiff *.png *.dcm *.dicom *.ima *.nii *.nii.gz *.mhd *.mha *.raw *.bin *.img *.vol *.bmp *.jpg *.jpeg *.webp *.pgm);;"
+        "无损 TIFF 与工业/医学 CT (*.tif *.tiff *.dcm *.dicom *.ima *.nii *.nii.gz *.mhd *.mha *.raw *.bin *.img *.vol);;"
         "常规图像 (*.png *.bmp *.jpg *.jpeg *.webp *.pgm *.ppm);;"
-        "所有文件 (*.*)");
+        "所有文件 / 客户自定义格式 (*.*)");
 }
 
 QString saveImageDialogFilter() {
     return QStringLiteral(
-        "PNG (*.png);;TIFF (*.tif *.tiff);;CTStudio 无损 CT (*.ctimg);;"
+        "无损 TIFF (*.tif *.tiff);;PNG (*.png);;"
         "BMP (*.bmp);;JPEG (*.jpg *.jpeg)");
 }
 
@@ -936,6 +931,157 @@ bool loadRawBinaryImage(const QString &path,
     return !out->image.isNull();
 }
 
+std::vector<RawDimensionCandidate> guessRawImageDimensions(
+    const QString &path,
+    int headerBytes,
+    RawPixelType pixelType,
+    bool bigEndian) {
+    std::vector<RawDimensionCandidate> results;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return results;
+    const qint64 fileSize = f.size();
+    const int safeHeader = std::max(0, headerBytes);
+    const qint64 payload = std::max<qint64>(0, fileSize - safeHeader);
+    const int elemBytes = (pixelType == RawPixelType::UInt8) ? 1
+                          : (pixelType == RawPixelType::Float32) ? 4 : 2;
+    if (payload < elemBytes) return results;
+    const qint64 totalPixels = payload / elemBytes;
+
+    std::map<std::pair<int, int>, RawDimensionCandidate> bestMap;
+    auto consider = [&](int w, int h, int baseScore, const QString &src) {
+        if (w < 16 || h < 16 || w > 32768 || h > 32768) return;
+        const qint64 framePx = static_cast<qint64>(w) * static_cast<qint64>(h);
+        if (framePx <= 0 || framePx > totalPixels) return;
+        const qint64 frameBytes = framePx * elemBytes;
+        const bool exactOne = (payload == frameBytes);
+        const bool exactMulti = (!exactOne && (payload % frameBytes) == 0);
+        const qint64 slices = payload / frameBytes;
+        if (slices <= 0 || slices > 65535) return;
+
+        int score = baseScore;
+        if (exactOne) score += 260;
+        else if (exactMulti && slices <= 4096) score += 170;
+        else if (exactMulti) score += 110;
+        else return; // Header guesses must divide payload cleanly to avoid random false positives
+
+        const double ratio = static_cast<double>(std::max(w, h)) / static_cast<double>(std::min(w, h));
+        if (ratio <= 1.01) score += 28;
+        else if (ratio <= 2.2) score += 18;
+        else if (ratio <= 4.5) score += 8;
+        else if (ratio > 12.0) score -= 40;
+
+        if ((w % 16 == 0) && (h % 16 == 0)) score += 18;
+        else if ((w % 8 == 0) && (h % 8 == 0)) score += 10;
+        if (w >= 256 && h >= 256) score += 12;
+
+        const auto key = std::make_pair(w, h);
+        auto it = bestMap.find(key);
+        if (it == bestMap.end() || score > it->second.score) {
+            bestMap[key] = RawDimensionCandidate{w, h, static_cast<int>(slices), score, src};
+        }
+    };
+
+    if (safeHeader > 0) {
+        const int scanBytes = std::min<int>(safeHeader, 65536);
+        const QByteArray header = f.read(scanBytes);
+        const auto *h = reinterpret_cast<const std::uint8_t *>(header.constData());
+        const int n = header.size();
+
+        // 1) ASCII key-value or WxH patterns inside header
+        QString ascii;
+        ascii.reserve(n);
+        for (int i = 0; i < n; ++i) {
+            const char c = header[i];
+            ascii.append((c >= 32 && c <= 126) || c == '\n' || c == '\r' || c == '\t'
+                             ? QLatin1Char(c) : QLatin1Char(' '));
+        }
+        static const QRegularExpression wRe(
+            QStringLiteral("(?:width|img_?w|cols|nx|sizex|x_?size)\\s*[:=]\\s*(\\d{2,5})"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression hRe(
+            QStringLiteral("(?:height|img_?h|rows|ny|sizey|y_?size)\\s*[:=]\\s*(\\d{2,5})"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto wm = wRe.match(ascii);
+        const auto hm = hRe.match(ascii);
+        if (wm.hasMatch() && hm.hasMatch()) {
+            consider(wm.captured(1).toInt(), hm.captured(1).toInt(), 200,
+                     QStringLiteral("文件头文本字段 (WIDTH/HEIGHT)"));
+        }
+        static const QRegularExpression pairRe(QStringLiteral("\\b(\\d{2,5})\\s*[xX×]\\s*(\\d{2,5})\\b"));
+        auto itPair = pairRe.globalMatch(ascii);
+        while (itPair.hasNext()) {
+            const auto m = itPair.next();
+            consider(m.captured(1).toInt(), m.captured(2).toInt(), 180,
+                     QStringLiteral("文件头文本尺寸 (%1×%2)").arg(m.captured(1), m.captured(2)));
+        }
+
+        // 2) Binary adjacent pairs inside skipped header bytes (prefer selected endianness)
+        auto scanBinary = [&](bool be, int endianBonus) {
+            const QString endTag = be ? QStringLiteral("BE") : QStringLiteral("LE");
+            // Adjacent uint32/int32 pairs
+            for (int off = 0; off + 8 <= n; off += 2) {
+                const std::uint32_t a = readU32(h + off, be);
+                const std::uint32_t b = readU32(h + off + 4, be);
+                if (a >= 16 && a <= 32768 && b >= 16 && b <= 32768) {
+                    const int alignBonus = (off % 4 == 0) ? 14 : 0;
+                    consider(static_cast<int>(a), static_cast<int>(b),
+                             140 + endianBonus + alignBonus,
+                             QStringLiteral("头偏移 +%1 (int32 %2)").arg(off).arg(endTag));
+                }
+            }
+            // Adjacent uint16 pairs
+            for (int off = 0; off + 4 <= n; off += 2) {
+                const std::uint16_t a = readU16(h + off, be);
+                const std::uint16_t b = readU16(h + off + 2, be);
+                if (a >= 16 && b >= 16) {
+                    consider(static_cast<int>(a), static_cast<int>(b),
+                             125 + endianBonus,
+                             QStringLiteral("头偏移 +%1 (uint16 %2)").arg(off).arg(endTag));
+                }
+            }
+            // uint32 pair separated by 1 field (e.g. W, depth/stride, H)
+            for (int off = 0; off + 12 <= n; off += 4) {
+                const std::uint32_t a = readU32(h + off, be);
+                const std::uint32_t b = readU32(h + off + 8, be);
+                if (a >= 32 && a <= 32768 && b >= 32 && b <= 32768) {
+                    consider(static_cast<int>(a), static_cast<int>(b),
+                             100 + endianBonus,
+                             QStringLiteral("头偏移 +%1/+%2 (int32 %3)").arg(off).arg(off + 8).arg(endTag));
+                }
+            }
+        };
+        scanBinary(bigEndian, 25);
+        scanBinary(!bigEndian, 0);
+    }
+
+    // 3) Payload-size fallbacks (exact square & common industrial detector resolutions)
+    if (payload % elemBytes == 0) {
+        const int side = static_cast<int>(std::llround(std::sqrt(static_cast<double>(totalPixels))));
+        if (side >= 16 && static_cast<qint64>(side) * side == totalPixels) {
+            consider(side, side, 70, QStringLiteral("载荷精确正方形推算"));
+        }
+        static const std::pair<int, int> kCommonDims[] = {
+            {4343, 4343}, {3072, 3072}, {3072, 2400}, {2816, 2816}, {2560, 2560},
+            {2048, 2048}, {2048, 1536}, {1536, 1536}, {1536, 1024}, {1024, 1024},
+            {1024, 768},  {1000, 1000}, {768, 768},   {512, 512},   {256, 256}
+        };
+        for (const auto &[cw, ch] : kCommonDims) {
+            consider(cw, ch, 50, QStringLiteral("常见探测器尺寸匹配"));
+        }
+    }
+
+    results.reserve(bestMap.size());
+    for (auto &[_, cand] : bestMap) {
+        results.push_back(std::move(cand));
+    }
+    std::sort(results.begin(), results.end(), [](const RawDimensionCandidate &a, const RawDimensionCandidate &b) {
+        if (a.score != b.score) return a.score > b.score;
+        return static_cast<qint64>(a.width) * a.height > static_cast<qint64>(b.width) * b.height;
+    });
+    if (results.size() > 12) results.resize(12);
+    return results;
+}
+
 bool loadCtImageFile(const QString &path,
                      LoadedCtImage *out,
                      QString *error,
@@ -945,9 +1091,6 @@ bool loadCtImageFile(const QString &path,
     const QString lower = path.toLower();
     const QString suffix = QFileInfo(path).suffix().toLower();
 
-    if (suffix == QStringLiteral("ctimg")) {
-        return loadCtImg(path, out, error);
-    }
     if (suffix == QStringLiteral("dcm") || suffix == QStringLiteral("dicom") ||
         suffix == QStringLiteral("ima")) {
         return loadDicom(path, out, error, sliceIndex);
@@ -959,8 +1102,8 @@ bool loadCtImageFile(const QString &path,
         return loadMetaImage(path, out, error, sliceIndex);
     }
     if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
-        QString floatErr;
-        if (tryLoadFloat32Tiff(path, out, &floatErr)) {
+        QString tiffErr;
+        if (tryLoadBaselineOrFloatTiff(path, out, &tiffErr, false)) {
             return true;
         }
     }
@@ -974,6 +1117,12 @@ bool loadCtImageFile(const QString &path,
         out->formatDescription = (loaded.format() == QImage::Format_Grayscale16)
                                      ? QStringLiteral("Mono16")
                                      : QStringLiteral("Mono8");
+        if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
+            tryLoadBaselineOrFloatTiff(path, out, nullptr, true);
+            out->formatDescription = (loaded.format() == QImage::Format_Grayscale16)
+                                         ? QStringLiteral("TIFF Mono%1").arg(out->validBits)
+                                         : QStringLiteral("TIFF Mono8");
+        }
         return true;
     }
 
@@ -984,9 +1133,6 @@ bool loadCtImageFile(const QString &path,
         if (head.size() >= 132 && std::memcmp(head.constData() + 128, "DICM", 4) == 0) {
             return loadDicom(path, out, error, sliceIndex);
         }
-        if (head.size() >= 8 && std::memcmp(head.constData(), kCtImgMagic, 8) == 0) {
-            return loadCtImg(path, out, error);
-        }
     }
 
     if (error) {
@@ -995,10 +1141,10 @@ bool loadCtImageFile(const QString &path,
     return false;
 }
 
-bool saveCtImgFile(const QString &path,
-                   const QImage &image,
-                   const SaveCtImgOptions &opts,
-                   QString *error) {
+bool saveLosslessTiffFile(const QString &path,
+                          const QImage &image,
+                          const SaveLosslessTiffOptions &opts,
+                          QString *error) {
     if (image.isNull()) {
         if (error) *error = QStringLiteral("图像数据为空");
         return false;
@@ -1010,14 +1156,22 @@ bool saveCtImgFile(const QString &path,
         return false;
     }
 
+    const std::uint32_t w = static_cast<std::uint32_t>(mono.width());
+    const std::uint32_t h = static_cast<std::uint32_t>(mono.height());
+    const std::uint32_t rowBytes = w * (is16 ? 2u : 1u);
+    const std::uint64_t stripBytes64 = static_cast<std::uint64_t>(rowBytes) * h;
+    if (stripBytes64 > 0xEFFFFFFFu) {
+        if (error) *error = QStringLiteral("图像超过标准 32-bit TIFF 容量上限");
+        return false;
+    }
+    const std::uint32_t stripBytes = static_cast<std::uint32_t>(stripBytes64);
+
     QJsonObject meta;
-    meta.insert(QStringLiteral("version"), 1);
-    meta.insert(QStringLiteral("width"), mono.width());
-    meta.insert(QStringLiteral("height"), mono.height());
-    meta.insert(QStringLiteral("pixelType"), is16 ? QStringLiteral("uint16")
-                                                  : QStringLiteral("uint8"));
+    meta.insert(QStringLiteral("ctstudio"), 1);
     meta.insert(QStringLiteral("validBits"), is16 ? std::clamp(opts.validBits, 8, 16) : 8);
-    meta.insert(QStringLiteral("pixelSpacingMm"), std::max(0.0, opts.pixelSpacingMm));
+    if (opts.pixelSpacingMm > 0.0) {
+        meta.insert(QStringLiteral("pixelSpacingMm"), opts.pixelSpacingMm);
+    }
     if (opts.windowWidth > 0.0) {
         meta.insert(QStringLiteral("windowCenter"), opts.windowCenter);
         meta.insert(QStringLiteral("windowWidth"), opts.windowWidth);
@@ -1027,24 +1181,72 @@ bool saveCtImgFile(const QString &path,
     if (!opts.sourceMeta.isEmpty()) {
         meta.insert(QStringLiteral("sourceMeta"), opts.sourceMeta);
     }
+    QByteArray desc = QJsonDocument(meta).toJson(QJsonDocument::Compact);
+    desc.append('\0');
+    const QByteArray software("CTStudio\0", 9);
 
-    const QByteArray jsonBytes = QJsonDocument(meta).toJson(QJsonDocument::Compact);
-    const std::size_t rowBytes = static_cast<std::size_t>(mono.width()) * (is16 ? 2u : 1u);
-    QByteArray pixBytes;
-    pixBytes.resize(static_cast<qsizetype>(rowBytes * static_cast<std::size_t>(mono.height())));
-    for (int y = 0; y < mono.height(); ++y) {
-        std::memcpy(pixBytes.data() + static_cast<std::size_t>(y) * rowBytes,
-                    mono.constScanLine(y), rowBytes);
-    }
+    // Baseline TIFF layout:
+    // [0..7]   Header ("II", 42, ifdOffset=8)
+    // [8..]    IFD: 2 (count) + 14*12 (entries) + 4 (nextIFD=0) = 174 bytes -> ends at 182 (pad to 184)
+    // [184..]  Extra values: XRes (8B), YRes (8B), ImageDescription (desc.size(), padded), Software (10B)
+    // [pixOff] Uncompressed pixel strip (row-major, little-endian uint16/uint8)
+    const std::uint16_t numTags = 14;
+    const std::uint32_t ifdOffset = 8;
+    const std::uint32_t ifdSize = 2u + static_cast<std::uint32_t>(numTags) * 12u + 4u;
+    const std::uint32_t extraStart = (ifdOffset + ifdSize + 3u) & ~3u;
+    const std::uint32_t xResOff = extraStart;
+    const std::uint32_t yResOff = xResOff + 8u;
+    const std::uint32_t descOff = yResOff + 8u;
+    const std::uint32_t descPadded = (static_cast<std::uint32_t>(desc.size()) + 3u) & ~3u;
+    const std::uint32_t swOff = descOff + descPadded;
+    const std::uint32_t swPadded = (static_cast<std::uint32_t>(software.size()) + 3u) & ~3u;
+    const std::uint32_t pixelOffset = swOff + swPadded;
 
-    std::uint32_t crc = crc32Buffer(jsonBytes.constData(), static_cast<std::size_t>(jsonBytes.size()), 0);
-    crc = crc32Buffer(pixBytes.constData(), static_cast<std::size_t>(pixBytes.size()), crc);
+    QByteArray headerBuf(static_cast<qsizetype>(pixelOffset), '\0');
+    auto *hb = reinterpret_cast<std::uint8_t *>(headerBuf.data());
+    hb[0] = 'I'; hb[1] = 'I';
+    writeU16LE(hb + 2, 42);
+    writeU32LE(hb + 4, ifdOffset);
 
-    std::uint8_t header[20];
-    std::memcpy(header, kCtImgMagic, 8);
-    writeU32LE(header + 8, static_cast<std::uint32_t>(jsonBytes.size()));
-    writeU32LE(header + 12, static_cast<std::uint32_t>(pixBytes.size()));
-    writeU32LE(header + 16, crc);
+    writeU16LE(hb + ifdOffset, numTags);
+    std::uint32_t pos = ifdOffset + 2u;
+    auto writeTag = [&](std::uint16_t tag, std::uint16_t type, std::uint32_t count, std::uint32_t valOrOff) {
+        writeU16LE(hb + pos, tag);
+        writeU16LE(hb + pos + 2, type);
+        writeU32LE(hb + pos + 4, count);
+        writeU32LE(hb + pos + 8, valOrOff);
+        pos += 12u;
+    };
+
+    const bool hasSpacing = (opts.pixelSpacingMm > 1e-6);
+    const std::uint32_t resDen = 1000u;
+    const std::uint32_t resNum = hasSpacing
+                                     ? static_cast<std::uint32_t>(std::clamp(std::llround((10.0 / opts.pixelSpacingMm) * resDen), 1LL, 0x7FFFFFFFLL))
+                                     : 72000u;
+
+    // Tags MUST be sorted in strictly ascending order per TIFF 6.0 spec
+    writeTag(256, 4, 1, w);                                        // ImageWidth
+    writeTag(257, 4, 1, h);                                        // ImageLength
+    writeTag(258, 3, 1, is16 ? 16u : 8u);                          // BitsPerSample
+    writeTag(259, 3, 1, 1u);                                       // Compression = None
+    writeTag(262, 3, 1, 1u);                                       // Photometric = BlackIsZero
+    writeTag(270, 2, static_cast<std::uint32_t>(desc.size()), descOff); // ImageDescription
+    writeTag(273, 4, 1, pixelOffset);                              // StripOffsets
+    writeTag(277, 3, 1, 1u);                                       // SamplesPerPixel
+    writeTag(278, 4, 1, h);                                        // RowsPerStrip
+    writeTag(279, 4, 1, stripBytes);                               // StripByteCounts
+    writeTag(282, 5, 1, xResOff);                                  // XResolution
+    writeTag(283, 5, 1, yResOff);                                  // YResolution
+    writeTag(296, 3, 1, hasSpacing ? 3u : 1u);                     // ResolutionUnit (3=cm, 1=none)
+    writeTag(305, 2, static_cast<std::uint32_t>(software.size()), swOff); // Software
+    writeU32LE(hb + pos, 0u);                                      // Next IFD = 0
+
+    writeU32LE(hb + xResOff, resNum);
+    writeU32LE(hb + xResOff + 4, resDen);
+    writeU32LE(hb + yResOff, resNum);
+    writeU32LE(hb + yResOff + 4, resDen);
+    std::memcpy(hb + descOff, desc.constData(), static_cast<std::size_t>(desc.size()));
+    std::memcpy(hb + swOff, software.constData(), static_cast<std::size_t>(software.size()));
 
     const QFileInfo fi(path);
     if (!QDir().mkpath(fi.absolutePath())) {
@@ -1052,12 +1254,25 @@ bool saveCtImgFile(const QString &path,
         return false;
     }
     QSaveFile outFile(path);
-    if (!outFile.open(QIODevice::WriteOnly) ||
-        outFile.write(reinterpret_cast<const char *>(header), 20) != 20 ||
-        outFile.write(jsonBytes) != jsonBytes.size() ||
-        outFile.write(pixBytes) != pixBytes.size() ||
-        !outFile.commit()) {
-        if (error) *error = QStringLiteral("写入 .ctimg 失败：%1").arg(outFile.errorString());
+    if (!outFile.open(QIODevice::WriteOnly)) {
+        if (error) *error = QStringLiteral("无法打开 TIFF 文件：%1").arg(outFile.errorString());
+        return false;
+    }
+    if (outFile.write(headerBuf) != headerBuf.size()) {
+        outFile.cancelWriting();
+        if (error) *error = QStringLiteral("写入 TIFF 文件头失败：%1").arg(outFile.errorString());
+        return false;
+    }
+    for (int y = 0; y < mono.height(); ++y) {
+        if (outFile.write(reinterpret_cast<const char *>(mono.constScanLine(y)), rowBytes) !=
+            static_cast<qint64>(rowBytes)) {
+            outFile.cancelWriting();
+            if (error) *error = QStringLiteral("写入 TIFF 像素失败：%1").arg(outFile.errorString());
+            return false;
+        }
+    }
+    if (!outFile.commit()) {
+        if (error) *error = QStringLiteral("原子提交 TIFF 文件失败：%1").arg(outFile.errorString());
         return false;
     }
     return true;

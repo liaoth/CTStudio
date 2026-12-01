@@ -88,7 +88,7 @@ protected:
         const auto &pal = theme::visualPalette();
 
         const QRectF frame = rect().adjusted(0.5, 0.5, -0.5, -0.5);
-        p.fillRect(frame, pal.canvas);
+        p.fillRect(frame, theme::isDark() ? pal.canvas : tok.surface);
         p.setPen(QPen(tok.border, 1.0));
         p.drawRoundedRect(frame, 4.0, 4.0);
 
@@ -265,12 +265,11 @@ private:
 
 WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     std::function<ImageWindow *()> activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("WindowLevelHistogramDialog"));
-    setWindowTitle(QStringLiteral("窗宽窗位 · Gamma · 交互式灰度直方图"));
-    setMinimumWidth(520);
-    setModal(false);
+    setWindowTitle(QStringLiteral("窗宽映射"));
+    setMinimumWidth(340);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -660,7 +659,7 @@ protected:
         const auto &pal = theme::visualPalette();
 
         const QRectF frame = rect().adjusted(0.5, 0.5, -0.5, -0.5);
-        p.fillRect(frame, pal.canvas);
+        p.fillRect(frame, theme::isDark() ? pal.canvas : tok.surface);
         p.setPen(QPen(tok.border, 1.0));
         p.drawRoundedRect(frame, 4.0, 4.0);
 
@@ -809,13 +808,11 @@ private:
 
 LineProfileDialog::LineProfileDialog(
     std::function<ImageWindow *()> activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("LineProfileDialog"));
-    setWindowTitle(QStringLiteral("灰度剖面分析"));
-    setMinimumSize(580, 360);
-    resize(600, 370);
-    setModal(false);
+    setWindowTitle(QStringLiteral("灰度剖面"));
+    setMinimumSize(340, 260);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);

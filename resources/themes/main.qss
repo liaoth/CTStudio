@@ -681,5 +681,174 @@ QMenu { background: @FLOATING_BG; }
 
 QCheckBox, QRadioButton { border: 1px solid transparent; }
 QTableView::item:focus, QTreeView::item:focus, QListView::item:focus { outline: 1px dashed @FOCUS; }
-QStatusBar QLabel { font-size: @PT_SMALLpt; }
+QStatusBar#WorkbenchStatusBar {
+    background: @SHELL_BG;
+    border-top: 1px solid @BORDER_DEF;
+    padding: 0px 6px;
+}
+QStatusBar#WorkbenchStatusBar::item {
+    border: none;
+}
+QStatusBar QLabel {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+}
+QFrame#WorkbenchStatusPill {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_SUB;
+    border-radius: @R_BADGEpx;
+    padding: 0px 6px;
+    min-height: 22px;
+    max-height: 22px;
+}
+QFrame#WorkbenchStatusPill[statusState="ready"] {
+    border-color: @OK;
+}
+QFrame#WorkbenchStatusPill[statusState="warn"] {
+    border-color: @WARN;
+}
+QFrame#WorkbenchStatusPill[statusState="fault"] {
+    border-color: @DANGER;
+}
+QFrame#WorkbenchStatusPill[statusState="busy"] {
+    border-color: @ACCENT;
+}
+QFrame#WorkbenchStatusPill QLabel {
+    color: @TEXT_PRI;
+    font-size: @PT_SMALLpt;
+    background: transparent;
+    border: none;
+}
+QLabel#WorkbenchStatusDot {
+    min-width: 7px;
+    max-width: 7px;
+    min-height: 7px;
+    max-height: 7px;
+    border-radius: 3px;
+    background: @TEXT_DIS;
+}
+QLabel#WorkbenchStatusDot[statusState="ready"] { background: @OK; }
+QLabel#WorkbenchStatusDot[statusState="busy"] { background: @ACCENT; }
+QLabel#WorkbenchStatusDot[statusState="warn"] { background: @WARN; }
+QLabel#WorkbenchStatusDot[statusState="fault"] { background: @DANGER; }
+QLabel#WorkbenchStatusDot[statusState="idle"] { background: @TEXT_SEC; }
+
+QFrame#WorkbenchProgressCapsule {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_CONTROLpx;
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0px 6px;
+}
+QFrame#WorkbenchProgressCapsule:hover {
+    border-color: @ACCENT;
+    background: @CTRL_HOVER;
+}
+QLabel#WorkbenchProgressTitle {
+    color: @TEXT_PRI;
+    font-size: @PT_SMALLpt;
+    font-weight: 500;
+}
+QLabel#WorkbenchProgressPercent {
+    color: @TEXT_SEC;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_SMALLpt;
+}
+QLabel#WorkbenchProgressCount {
+    background: @SEL_BG;
+    color: @TEXT_PRI;
+    border: 1px solid @ACCENT;
+    border-radius: @R_BADGEpx;
+    padding: 0px 5px;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QProgressBar#WorkbenchProgressBar {
+    background-color: @CTRL_BG;
+    border: 1px solid @BORDER_DEF;
+    border-radius: 3px;
+    min-height: 8px;
+    max-height: 8px;
+    text-align: center;
+}
+QProgressBar#WorkbenchProgressBar::chunk {
+    background: @ACCENT;
+    border-radius: 2px;
+}
+QToolButton#WorkbenchProgressCancelBtn {
+    background: transparent;
+    color: @TEXT_SEC;
+    border: 1px solid transparent;
+    border-radius: @R_BADGEpx;
+    min-width: 18px;
+    max-width: 18px;
+    min-height: 18px;
+    max-height: 18px;
+    padding: 0px;
+    font-weight: 700;
+}
+QToolButton#WorkbenchProgressCancelBtn:hover {
+    background: @STOP_BG;
+    color: @DANGER;
+    border-color: @DANGER;
+}
+QFrame#WorkbenchProgressPopup {
+    background: @FLOATING_BG;
+    border: 1px solid @BORDER_STRONG;
+    border-radius: @R_MENUpx;
+}
+
+/* Compact inline Crosshair X/Y controls in ImageStatusBar */
+QSpinBox#ImageCrosshairSpin {
+    min-height: 20px;
+    max-height: 20px;
+    min-width: 64px;
+    max-width: 74px;
+    padding: 0px 16px 0px 4px;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_SMALLpt;
+    background: @CTRL_BG;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_BADGEpx;
+}
+QSpinBox#ImageCrosshairSpin::up-button, QSpinBox#ImageCrosshairSpin::down-button {
+    width: 14px;
+}
+QToolButton#ImageCrosshairCenterBtn {
+    min-height: 20px;
+    max-height: 20px;
+    padding: 0px 6px;
+    font-size: @PT_SMALLpt;
+    background: @CTRL_BG;
+    color: @TEXT_PRI;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_BADGEpx;
+}
+QToolButton#ImageCrosshairCenterBtn:hover {
+    background: @CTRL_HOVER;
+    border-color: @ACCENT;
+}
+QToolBar#ImageToolbar QToolButton#ImageCrosshairButton {
+    min-width: 38px;
+    max-width: 42px;
+    padding-right: 10px;
+}
+QToolBar#ImageToolbar QToolButton#ImageCrosshairButton::menu-button {
+    width: 12px;
+    border-left: 1px solid transparent;
+    border-top-right-radius: @R_CONTROLpx;
+    border-bottom-right-radius: @R_CONTROLpx;
+}
+QToolBar#ImageToolbar QToolButton#ImageCrosshairButton::menu-button:hover {
+    background: @CTRL_HOVER;
+    border-left-color: @BORDER_DEF;
+}
+QToolBar#ImageToolbar QToolButton#qt_toolbar_ext_button {
+    min-width: 20px;
+    max-width: 22px;
+    min-height: @IMG_BTNpx;
+    max-height: @IMG_BTNpx;
+    padding: 0px;
+}
 QWidget#StatusPanel { border-radius: @R_PANELpx; }

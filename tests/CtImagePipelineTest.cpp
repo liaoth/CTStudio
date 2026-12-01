@@ -1127,8 +1127,8 @@ TEST(CtImagePipeline, LosslessSavePreservesWorkingPixelsDuringCompareRawAndProte
     ASSERT_TRUE(w.saveImageToPath(jpgPath, ct::ImageSaveContent::DisplayedImage, &err)) << err.toStdString();
     EXPECT_TRUE(w.isDirty()) << "Displayed/lossy export must never clear unsaved working state";
 
-    // 3. Async lossless save to .ctimg via FileIo lane commits, read-back verifies, and clears dirty!
-    const QString derivedPath = dir.filePath(QStringLiteral("source_processed.ctimg"));
+    // 3. Async lossless save to .tif via FileIo lane commits, read-back verifies, and clears dirty!
+    const QString derivedPath = dir.filePath(QStringLiteral("source_processed.tif"));
     auto saveDone = std::make_shared<std::atomic<bool>>(false);
     auto saveOk = std::make_shared<std::atomic<bool>>(false);
     w.saveWorkingLosslessAsync(derivedPath, [saveDone, saveOk](bool ok, const QString &) {
@@ -1140,7 +1140,7 @@ TEST(CtImagePipeline, LosslessSavePreservesWorkingPixelsDuringCompareRawAndProte
     EXPECT_FALSE(w.isDirty());
     EXPECT_FALSE(w.displayTitle().endsWith(QStringLiteral(" *")));
 
-    // Verify saved .ctimg on disk contains WORKING pixel value 9200 (unaffected by CompareRaw!)
+    // Verify saved .tif on disk contains WORKING pixel value 9200 (unaffected by CompareRaw!)
     ct::io::LoadedCtImage readBack;
     ASSERT_TRUE(ct::io::loadCtImageFile(derivedPath, &readBack, &err)) << err.toStdString();
     ASSERT_EQ(readBack.image.format(), QImage::Format_Grayscale16);
@@ -1172,7 +1172,7 @@ TEST(CtImagePipeline, BatchClosePartialSaveThenCancelPreservesSavedFileAndAborts
     ASSERT_TRUE(w1->isDirty());
     ASSERT_TRUE(w2->isDirty());
 
-    const QString savedPath1 = dir.filePath(QStringLiteral("doc1_saved.ctimg"));
+    const QString savedPath1 = dir.filePath(QStringLiteral("doc1_saved.tif"));
 
     // Select BOTH dirty docs to save; doc1 succeeds, doc2 cancels -> close MUST abort, doc1 file retained!
     images.onUnsavedPromptOverride = [&](const std::vector<ct::UnsavedDocumentEntry> &entries,
@@ -1245,7 +1245,7 @@ TEST(CtImagePipeline, SavedMemoryDocRestoresViaFileWhileDiscardedTransientDoesNo
     auto *wSaved = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(idSaved));
     ASSERT_NE(wSaved, nullptr);
 
-    const QString outPath = dir.filePath(QStringLiteral("persisted_mem.ctimg"));
+    const QString outPath = dir.filePath(QStringLiteral("persisted_mem.tif"));
     QString err;
     ASSERT_TRUE(wSaved->saveWorkingLosslessSync(outPath, &err)) << err.toStdString();
     EXPECT_FALSE(wSaved->isDirty());
@@ -1256,7 +1256,7 @@ TEST(CtImagePipeline, SavedMemoryDocRestoresViaFileWhileDiscardedTransientDoesNo
     EXPECT_EQ(shell.documentIds(), QStringList{idSaved});
     ASSERT_TRUE(shell.saveLayout(&err)) << err.toStdString();
 
-    // Clear and restore layout -> saved memory doc restores from persisted .ctimg; discarded doc is gone!
+    // Clear and restore layout -> saved memory doc restores from persisted .tif; discarded doc is gone!
     bool restored = false;
     shell.restoreLayout([&restored, &err](bool ok, const QString &e) { restored = ok; err = e; });
     ASSERT_TRUE(restored) << err.toStdString();
@@ -1289,7 +1289,7 @@ TEST(CtImagePipeline, R1_CloseGuardAbortsOnConcurrentSaveBatchAndPromptMutations
     ASSERT_NE(w1, nullptr);
     ASSERT_TRUE(w1->isDirty());
 
-    const QString out1 = dir.filePath(QStringLiteral("r1a_doc1.ctimg"));
+    const QString out1 = dir.filePath(QStringLiteral("r1a_doc1.tif"));
     images.onUnsavedPromptOverride = [](const std::vector<ct::UnsavedDocumentEntry> &entries,
                                         workbench::DocumentCloseReason) {
         ct::UnsavedPromptResult r;
@@ -1330,8 +1330,8 @@ TEST(CtImagePipeline, R1_CloseGuardAbortsOnConcurrentSaveBatchAndPromptMutations
     auto *w2 = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(id2));
     ASSERT_NE(w2, nullptr);
 
-    const QString out1b = dir.filePath(QStringLiteral("r1b_doc1.ctimg"));
-    const QString out2b = dir.filePath(QStringLiteral("r1b_doc2.ctimg"));
+    const QString out1b = dir.filePath(QStringLiteral("r1b_doc1.tif"));
+    const QString out2b = dir.filePath(QStringLiteral("r1b_doc2.tif"));
     images.onSaveDocumentOverride = [w1, id1, out1b, out2b](
                                         ct::ImageWindow *win,
                                         std::function<void(bool, bool, const QString &)> cb) {
@@ -1953,7 +1953,7 @@ TEST(CtImagePipeline, F1_LivePreviewRefreshDoesNotBlockCloseGuardAndCancelKeepsL
     ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
 
     // 4. Batch close with SaveSelected while live preview keeps refreshing during BOTH prompt AND async save!
-    const QString outPath = dir.filePath(QStringLiteral("f1_static_saved.ctimg"));
+    const QString outPath = dir.filePath(QStringLiteral("f1_static_saved.tif"));
     images.onUnsavedPromptOverride = [&](const std::vector<ct::UnsavedDocumentEntry> &entries,
                                          workbench::DocumentCloseReason) {
         liveWin->submitLiveStreamPacket(makeLiveIn(5555, 4));

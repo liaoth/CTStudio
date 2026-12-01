@@ -23,10 +23,12 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
 #include <QStandardPaths>
+#include <QSystemTrayIcon>
 #include <QTimer>
 
 #include <array>
@@ -102,21 +104,23 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
                             {QPointF(w * 0.50, h * 0.50), QPointF(w * 0.62, h * 0.50)});
                 addDemoItem(ct::proc::MeasurementKind::Rectangle,
                             {QPointF(w * 0.65, h * 0.64), QPointF(w * 0.84, h * 0.82)});
+                cv->setCrosshairEnabled(true);
+                cv->setCrosshairPosition(QPointF(w * 0.50, h * 0.50));
                 QApplication::processEvents();
                 const bool metSaved = window->grab().save(
                     QDir(directory).filePath(QStringLiteral("测量与降噪演示.png")));
                 results << QStringLiteral("测量与降噪演示: %1").arg(metSaved ? "pass" : "fail");
                 failures += !metSaved;
 
-                // Capture floating parameter dialog on top of 图像增强与校准 page
+                // Capture floating dockable parameter panel on top of 图像增强与校准 page
                 shell.setCurrentPage(QStringLiteral("图像增强与校准"));
                 images.openFilterDialog(QStringLiteral("denoise.bm3d"));
                 QApplication::processEvents();
                 bool dlgSaved = false;
                 if (auto *fd = images.filterDialog()) {
-                    dlgSaved = fd->grab().save(
+                    dlgSaved = fd->window()->grab().save(
                         QDir(directory).filePath(QStringLiteral("滤波参数悬浮窗.png")));
-                    fd->close();
+                    shell.setPanelVisible(QStringLiteral("tool.filter"), false);
                 }
                 results << QStringLiteral("滤波参数悬浮窗: %1").arg(dlgSaved ? "pass" : "fail");
                 failures += !dlgSaved;
@@ -178,7 +182,7 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     results << QStringLiteral("浮动窗口: %1").arg(floatSaved ? "pass" : "fail");
     failures += !floatSaved;
     if (floated) shell.dockDocument(floatingId);
-    ct::SettingsDialog dialog(window, &runtime);
+    ct::SettingsDialog dialog(window, &runtime, &shell.commands());
     bool settingsSaved = false;
     QTimer::singleShot(0, &dialog, [&]() {
         QApplication::processEvents();
@@ -384,6 +388,47 @@ int main(int argc, char *argv[]) {
         return 2;
     }
     shell.setFrameworkSettingsCommandVisible(false);
+    ct::applySavedShortcuts(shell.commands());
+
+    // System tray icon for minimize-to-tray on close (Requirement 6)
+    std::unique_ptr<QSystemTrayIcon> trayIcon;
+    std::unique_ptr<QMenu> trayMenu;
+    std::atomic<bool> explicitQuitRequested{false};
+    bool trayNoticeShown = false;
+    auto restoreFromTray = [&shell]() {
+        if (auto *w = shell.window()) {
+            w->show();
+            if (w->isMinimized()) w->showNormal();
+            w->raise();
+            w->activateWindow();
+        }
+    };
+    auto requestFullQuit = [&shell, &explicitQuitRequested, restoreFromTray]() {
+        explicitQuitRequested = true;
+        restoreFromTray();
+        if (auto *w = shell.window()) w->close();
+    };
+    images.onQuitRequested = requestFullQuit;
+    if (!takingSnapshot && QSystemTrayIcon::isSystemTrayAvailable()) {
+        trayIcon = std::make_unique<QSystemTrayIcon>(shell.window()->windowIcon());
+        trayIcon->setToolTip(QStringLiteral("CTStudio 工业射线与CT工作站"));
+        trayMenu = std::make_unique<QMenu>();
+        trayMenu->addAction(QStringLiteral("显示主窗口"), restoreFromTray);
+        trayMenu->addAction(QStringLiteral("隐藏到托盘"), [&shell]() {
+            if (auto *w = shell.window()) w->hide();
+        });
+        trayMenu->addSeparator();
+        trayMenu->addAction(QStringLiteral("退出软件"), requestFullQuit);
+        trayIcon->setContextMenu(trayMenu.get());
+        QObject::connect(trayIcon.get(), &QSystemTrayIcon::activated, shell.window(),
+                         [restoreFromTray](QSystemTrayIcon::ActivationReason reason) {
+                             if (reason == QSystemTrayIcon::Trigger ||
+                                 reason == QSystemTrayIcon::DoubleClick) {
+                                 restoreFromTray();
+                             }
+                         });
+        trayIcon->show();
+    }
 
     // #4 & Phase 5: Non-blocking exit flow:
     //   1. Confirm active acquisition stop (if running/paused)
@@ -398,6 +443,7 @@ int main(int argc, char *argv[]) {
     std::thread shutdownWorker;
 
     shell.setCloseHandler([&shell, &images, &runtime, takingSnapshot,
+                           &trayIcon, &explicitQuitRequested, &trayNoticeShown,
                            &shutdownVerified, &shutdownInFlight, &exitPrecheckInFlight,
                            &hwShutdownDone, &rtShutdownDone, &shutdownWorker]() {
         const auto &preferences = ct::AppSettings::instance();
@@ -408,6 +454,18 @@ int main(int argc, char *argv[]) {
                     QMessageBox::warning(shell.window(), QStringLiteral("布局保存失败"), error);
             }
             return true;
+        }
+        if (!explicitQuitRequested.load() && preferences.minimizeToTrayOnClose() &&
+            trayIcon && trayIcon->isVisible()) {
+            if (auto *w = shell.window()) w->hide();
+            if (preferences.trayMinimizeNotice() && !trayNoticeShown) {
+                trayNoticeShown = true;
+                trayIcon->showMessage(
+                    QStringLiteral("CTStudio"),
+                    QStringLiteral("已最小化到系统托盘，点击托盘图标可重新打开主窗口。"),
+                    QSystemTrayIcon::Information, 3000);
+            }
+            return false;
         }
         if (shutdownInFlight.load() || exitPrecheckInFlight.load()) {
             return false;

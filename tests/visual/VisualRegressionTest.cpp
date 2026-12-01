@@ -276,70 +276,70 @@ TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
     EXPECT_GT(filterImg.width(), 240);
     EXPECT_GT(filterImg.height(), 160);
     EXPECT_GT(meanLuminance(filterImg), 10.0);
-    images.filterDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.filter"), false);
 
-    // Capture new interactive studio dialogs for visual inspection
+    // Capture new interactive dockable studio panels for visual inspection
     images.openWindowLevelHistogramDialog();
     pumpEvents(50);
     ASSERT_NE(images.windowLevelDialog(), nullptr);
     ASSERT_TRUE(images.windowLevelDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-wl-histogram.png"))));
-    images.windowLevelDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.wl_hist"), false);
 
     images.openLineProfileDialog();
     pumpEvents(50);
     ASSERT_NE(images.lineProfileDialog(), nullptr);
     ASSERT_TRUE(images.lineProfileDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-line-profile.png"))));
-    images.lineProfileDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.line_profile"), false);
 
     images.openCalibrationDialog(0);
     pumpEvents(50);
     ASSERT_NE(images.calibrationDialog(), nullptr);
     ASSERT_TRUE(images.calibrationDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-calibration.png"))));
-    images.calibrationDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.calibration"), false);
 
     images.openFftFilterDialog();
     pumpEvents(50);
     ASSERT_NE(images.fftDialog(), nullptr);
     ASSERT_TRUE(images.fftDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-fft-spectrum.png"))));
-    images.fftDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.fft"), false);
 
     images.openPresetRecipeDialog();
     pumpEvents(50);
     ASSERT_NE(images.presetRecipeDialog(), nullptr);
     ASSERT_TRUE(images.presetRecipeDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-preset-recipes.png"))));
-    images.presetRecipeDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.presets"), false);
 
     images.openMultiImageStudioDialog(0);
     pumpEvents(50);
     ASSERT_NE(images.multiImageDialog(), nullptr);
     ASSERT_TRUE(images.multiImageDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-multi-image.png"))));
-    images.multiImageDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.multi_image"), false);
 
-    // Verify Light theme rendering of custom painted plot dialogs as well
+    // Verify Light theme rendering of custom painted plot panels as well
     tm.applyAppearance(1);
     pumpEvents(60);
     images.openWindowLevelHistogramDialog();
     pumpEvents(50);
     ASSERT_TRUE(images.windowLevelDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-wl-histogram-light.png"))));
-    images.windowLevelDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.wl_hist"), false);
 
     images.openFftFilterDialog();
     pumpEvents(50);
     ASSERT_TRUE(images.fftDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-fft-spectrum-light.png"))));
-    images.fftDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.fft"), false);
     tm.applyAppearance(2);
     pumpEvents(60);
 
     // 5. Settings Dialog
-    ct::SettingsDialog dlg(shell.window(), &runtime);
+    ct::SettingsDialog dlg(shell.window(), &runtime, &shell.commands());
     dlg.show();
     pumpEvents(60);
     const QImage settingsImg = dlg.grab().toImage();

@@ -3,12 +3,17 @@
 #include "io/CtImageCodec.h"
 
 #include <QDialog>
+#include <QString>
+
+#include <vector>
 
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QPushButton;
 class QSpinBox;
+class QTimer;
 
 namespace ct {
 
@@ -20,17 +25,37 @@ public:
     io::RawImportOptions options() const;
 
 private:
+    void loadPresets();
+    void savePresets();
+    void applySelectedPreset();
+    void saveCurrentAsPreset();
+    void deleteSelectedPreset();
+    void runDimensionGuess(bool autoApplyTop);
     void updateFileFitHint();
+    void schedulePreview();
+    void updatePreview();
 
+    QString filePath_;
     qint64 fileSizeBytes_ = 0;
-    QSpinBox *widthSpin_ = nullptr;
-    QSpinBox *heightSpin_ = nullptr;
+    std::vector<io::RawDimensionCandidate> candidates_;
+    bool applyingGuess_ = false;
+
+    QComboBox *presetCombo_ = nullptr;
+    QPushButton *savePresetBtn_ = nullptr;
+    QPushButton *delPresetBtn_ = nullptr;
+    QSpinBox *headerSpin_ = nullptr;
     QComboBox *typeCombo_ = nullptr;
     QCheckBox *bigEndianCheck_ = nullptr;
-    QSpinBox *headerSpin_ = nullptr;
+    QComboBox *guessCombo_ = nullptr;
+    QSpinBox *widthSpin_ = nullptr;
+    QSpinBox *heightSpin_ = nullptr;
     QSpinBox *sliceSpin_ = nullptr;
     QDoubleSpinBox *spacingSpin_ = nullptr;
     QLabel *fitHintLabel_ = nullptr;
+    QLabel *previewLabel_ = nullptr;
+    QLabel *previewInfoLabel_ = nullptr;
+    QPushButton *okButton_ = nullptr;
+    QTimer *previewTimer_ = nullptr;
 };
 
 } // namespace ct

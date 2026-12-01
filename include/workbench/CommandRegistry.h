@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QKeySequence>
 #include <QObject>
 #include "Export.h"
 #include <QPointer>
@@ -14,6 +15,7 @@ struct Command {
     QString page;
     QString group;
     QPointer<QAction> action;
+    QKeySequence defaultShortcut;
 };
 
 class WORKBENCH_WIDGETS_API CommandRegistry final : public QObject {
@@ -24,9 +26,13 @@ public:
                         const QString &page, const QString &group);
     QAction *action(const QString &id) const;
     QVector<Command> commands() const;
+    QKeySequence defaultShortcut(const QString &id) const;
+    bool setShortcut(const QString &id, const QKeySequence &shortcut);
+    void resetAllShortcuts();
     bool execute(const QString &id);
 signals:
     void changed();
+    void shortcutChanged(const QString &id, const QKeySequence &shortcut);
 private:
     QVector<Command> commands_;
 };

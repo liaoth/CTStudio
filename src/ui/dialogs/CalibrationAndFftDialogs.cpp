@@ -41,14 +41,13 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
                                      OpenWindowsGetter openWindowsGetter,
                                      CreateResultWindowCallback createWindowCb,
                                      QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)),
       openWindowsGetter_(std::move(openWindowsGetter)),
       createWindowCb_(std::move(createWindowCb)) {
     setObjectName(QStringLiteral("CalibrationDialog"));
-    setWindowTitle(QStringLiteral("平暗场 · 坏点校正 · 多帧平均工作台"));
-    setMinimumSize(520, 440);
-    setModal(false);
+    setWindowTitle(QStringLiteral("校准与多帧平均"));
+    setMinimumSize(340, 320);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -73,18 +72,20 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
 
     auto *synthRow = new QHBoxLayout;
     refSynthModeCombo_ = new QComboBox(dfTab);
+    refSynthModeCombo_->setMinimumWidth(168);
     refSynthModeCombo_->addItem(QStringLiteral("算术平均 (Mean)"), static_cast<int>(proc::FrameAverageMode::Mean));
-    refSynthModeCombo_->addItem(QStringLiteral("逐像素中值 (Median，抗脉冲)"), static_cast<int>(proc::FrameAverageMode::Median));
+    refSynthModeCombo_->addItem(QStringLiteral("逐像素中值 (Median)"), static_cast<int>(proc::FrameAverageMode::Median));
     refSynthModeCombo_->addItem(QStringLiteral("去极值截尾平均 (Trimmed)"), static_cast<int>(proc::FrameAverageMode::TrimmedMean));
     targetMeanSpin_ = new QDoubleSpinBox(dfTab);
     targetMeanSpin_->setRange(0.0, 65535.0);
     targetMeanSpin_->setDecimals(1);
     targetMeanSpin_->setValue(0.0);
-    targetMeanSpin_->setSpecialValueText(QStringLiteral("自动 (平场中值)"));
+    targetMeanSpin_->setMinimumWidth(116);
+    targetMeanSpin_->setSpecialValueText(QStringLiteral("自动(中值)"));
     targetMeanSpin_->setToolTip(QStringLiteral("平场目标均值，设为 0 自动保持平场中值"));
     synthRow->addWidget(new QLabel(QStringLiteral("合成方式："), dfTab));
     synthRow->addWidget(refSynthModeCombo_, 1);
-    synthRow->addWidget(new QLabel(QStringLiteral("平场目标均值："), dfTab));
+    synthRow->addWidget(new QLabel(QStringLiteral("平场目标："), dfTab));
     synthRow->addWidget(targetMeanSpin_);
     dfLay->addLayout(synthRow);
 
@@ -137,7 +138,8 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     applyDarkBtn->setProperty("variant", QStringLiteral("secondary"));
     auto *applyFlatBtn = new QPushButton(QStringLiteral("平场校正 (含暗场)"), dfTab);
     applyFlatBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *applyAllBtn = new QPushButton(QStringLiteral("一键联合校准（暗场+平场+坏点）"), dfTab);
+    auto *applyAllBtn = new QPushButton(QStringLiteral("一键联合校准"), dfTab);
+    applyAllBtn->setToolTip(QStringLiteral("一键依次执行暗场校正 + 平场校正 + 坏点修复"));
     applyAllBtn->setProperty("variant", QStringLiteral("primary"));
     applyDfRow->addWidget(applyDarkBtn);
     applyDfRow->addWidget(applyFlatBtn);
@@ -284,11 +286,6 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     tabs_->addTab(avgTab, QStringLiteral("多帧平均与实时预览"));
 
     root->addWidget(tabs_, 1);
-
-    progressBar_ = new QProgressBar(this);
-    progressBar_->setRange(0, 100);
-    progressBar_->setVisible(false);
-    root->addWidget(progressBar_);
 
     statusLabel_ = new QLabel(QStringLiteral("就绪"), this);
     statusLabel_->setObjectName(QStringLiteral("PanelNote"));
@@ -534,15 +531,15 @@ void CalibrationDialog::exportMasterMap(bool isFlat) {
     }
     const QString path = QFileDialog::getSaveFileName(
         this, isFlat ? QStringLiteral("导出主平场参考") : QStringLiteral("导出主暗场参考"),
-        isFlat ? QStringLiteral("master_flat.ctimg") : QStringLiteral("master_dark.ctimg"),
-        QStringLiteral("CTStudio 无损图像 (*.ctimg)"));
+        isFlat ? QStringLiteral("master_flat.tif") : QStringLiteral("master_dark.tif"),
+        QStringLiteral("无损 TIFF (*.tif *.tiff)"));
     if (path.isEmpty()) return;
     cv::Mat outMat;
     src32.convertTo(outMat, maps.sourceDepth);
-    io::SaveCtImgOptions sopts;
+    io::SaveLosslessTiffOptions sopts;
     sopts.validBits = (maps.sourceDepth == CV_16U) ? 16 : 8;
     QString err;
-    if (io::saveCtImgFile(path, proc::cvMatToQImageCopy(outMat), sopts, &err)) {
+    if (io::saveLosslessTiffFile(path, proc::cvMatToQImageCopy(outMat), sopts, &err)) {
         statusLabel_->setText(QStringLiteral("已导出至 %1").arg(path));
     } else {
         statusLabel_->setText(err);
@@ -636,10 +633,13 @@ void CalibrationDialog::runOfflineCalibration(bool dark, bool flat, bool defect)
     if (opts.enableDefect) names << QStringLiteral("坏点");
     const QString title = names.join(QStringLiteral("+")) + QStringLiteral("校正");
 
-    progressBar_->setValue(20);
-    progressBar_->setVisible(true);
     QPointer<CalibrationDialog> guard(this);
-    win->applyCustomTaskAsync(
+    QPointer<ImageWindow> winGuard(win);
+    const quint64 taskId = onTaskBegin
+                               ? onTaskBegin(title, 15,
+                                             [winGuard]() { if (winGuard) winGuard->cancelRunningFilter(); })
+                               : 0;
+    const bool started = win->applyCustomTaskAsync(
         [maps, opts, title](const cv::Mat &in, const proc::FilterExecutionContext &ctx) {
             proc::FilterExecutionResult r;
             r.algorithmId = QStringLiteral("calib.pipeline");
@@ -654,13 +654,16 @@ void CalibrationDialog::runOfflineCalibration(bool dark, bool flat, bool defect)
             return r;
         },
         true,
-        [guard](int pct) { if (guard) guard->progressBar_->setValue(pct); },
-        [guard](const proc::FilterExecutionResult &res) {
+        [guard, taskId](int pct) {
+            if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
+        },
+        [guard, taskId](const proc::FilterExecutionResult &res) {
             if (!guard) return;
-            guard->progressBar_->setVisible(false);
+            if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
             guard->statusLabel_->setText(res.ok ? res.summary : res.errorMessage);
             if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), !res.ok);
         });
+    if (!started && taskId != 0 && onTaskFinish) onTaskFinish(taskId);
 }
 
 void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
@@ -875,12 +878,11 @@ private:
 // ============================================================================
 
 FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("FftFilterDialog"));
-    setWindowTitle(QStringLiteral("FFT 频域滤波 · 2D 频谱与交互陷波"));
-    setMinimumSize(640, 440);
-    setModal(false);
+    setWindowTitle(QStringLiteral("FFT 频域滤波"));
+    setMinimumSize(360, 320);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -904,7 +906,7 @@ FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget 
     ui::bindStandardLayout(specLay, false);
     spectrumWidget_ = new FftSpectrumWidget(specCard);
     notchSummaryLabel_ = new QLabel(
-        QStringLiteral("左键点击频谱亮斑添加共轭对称陷波点 · 右键移除"), specCard);
+        QStringLiteral("左键添加对称陷波点 · 右键移除"), specCard);
     notchSummaryLabel_->setObjectName(QStringLiteral("PanelNote"));
     notchSummaryLabel_->setWordWrap(true);
     auto *specBtnRow = new QHBoxLayout;
@@ -975,11 +977,6 @@ FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget 
     pf->addRow(applyOnRawCheck_);
     bodyRow->addWidget(paramCard);
     root->addLayout(bodyRow, 1);
-
-    progressBar_ = new QProgressBar(this);
-    progressBar_->setRange(0, 100);
-    progressBar_->setVisible(false);
-    root->addWidget(progressBar_);
 
     resultLabel_ = new QLabel(QStringLiteral("就绪"), this);
     resultLabel_->setObjectName(QStringLiteral("PanelNote"));
@@ -1116,25 +1113,31 @@ void FftFilterDialog::runFftFilter() {
         return;
     }
     const auto opts = collectOptions();
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
-    resultLabel_->setText(QStringLiteral("后台执行 FFT 频域滤波中…"));
+    resultLabel_->setText(QStringLiteral("正在执行 FFT 频域滤波…"));
     QPointer<FftFilterDialog> guard(this);
-    win->applyCustomTaskAsync(
+    QPointer<ImageWindow> winGuard(win);
+    const quint64 taskId = onTaskBegin
+                               ? onTaskBegin(QStringLiteral("FFT 频域滤波"), 5,
+                                             [winGuard]() { if (winGuard) winGuard->cancelRunningFilter(); })
+                               : 0;
+    const bool started = win->applyCustomTaskAsync(
         [opts](const cv::Mat &in, const proc::FilterExecutionContext &ctx) {
             return proc::applyFftFilter(in, opts, ctx);
         },
         applyOnRawCheck_->isChecked(),
-        [guard](int pct) { if (guard) guard->progressBar_->setValue(pct); },
-        [guard](const proc::FilterExecutionResult &res) {
+        [guard, taskId](int pct) {
+            if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
+        },
+        [guard, taskId](const proc::FilterExecutionResult &res) {
             if (!guard) return;
-            guard->progressBar_->setVisible(false);
+            if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
             guard->resultLabel_->setText(res.ok ? res.summary : res.errorMessage);
             if (guard->onStatusFeedback) {
                 guard->onStatusFeedback(res.ok ? res.summary : res.errorMessage, !res.ok && !res.canceled);
             }
             guard->syncButtons();
         });
+    if (!started && taskId != 0 && onTaskFinish) onTaskFinish(taskId);
     syncButtons();
 }
 
