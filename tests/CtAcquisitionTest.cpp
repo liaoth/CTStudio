@@ -6,6 +6,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1068,6 +1069,13 @@ TEST(CtAcquisition, T23_AlarmAcknowledgeDoesNotClearFaultAndUiShowsSimBadgeAndLi
     auto *liveWin = dynamic_cast<ct::ImageWindow *>(
         shell.documentWidget(QStringLiteral("image.live")));
     ASSERT_NE(liveWin, nullptr);
+    // Live preview processing runs off the UI thread via LivePreviewPipeline
+    QElapsedTimer liveWait;
+    liveWait.start();
+    while (!liveWin->hasImage() && liveWait.elapsed() < 3000) {
+        QCoreApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     EXPECT_TRUE(liveWin->hasImage());
     EXPECT_EQ(liveWin->sourceKind(), ct::ImageWindow::SourceKind::LiveStream);
 }

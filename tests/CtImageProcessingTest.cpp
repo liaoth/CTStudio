@@ -2,15 +2,21 @@
 #include "CtModules.h"
 #include "ui/components/FileExplorerPanel.h"
 #include "ui/components/ImageCanvas.h"
+#include "ui/dialogs/AdvancedImageDialogs.h"
+#include "ui/dialogs/DisplayAnalysisDialogs.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/windows/ImageWindow.h"
 #include "Logging.h"
 #include "ui/windows/SplashScreen.h"
 #include "ui/theme/ThemeManager.h"
 #include "io/CtImageCodec.h"
+#include "processing/CalibrationAlgorithms.h"
 #include "processing/CvQtBridge.h"
+#include "processing/FrequencyAndMultiImage.h"
 #include "processing/ImageFilterFramework.h"
+#include "processing/ItkAlgorithms.h"
 #include "processing/MetrologyFramework.h"
+#include "processing/ProcessingPresetStore.h"
 
 #include <DockManager.h>
 #include <DockWidget.h>
@@ -339,9 +345,10 @@ TEST(CtImageProcessing, PerWindowIndependentUndoRedoAndRibbonArchitecture) {
     ASSERT_TRUE(shell.registerModule(images));
     EXPECT_TRUE(images.registered());
 
-    // Verify 2 dedicated top-level Ribbon pages exist and NO left dock panel was added
+    // Verify dedicated top-level Ribbon pages exist (8-page layout) and NO left dock panel was added
     const QStringList pages = shell.pageTitles();
-    EXPECT_TRUE(pages.contains(QStringLiteral("图像处理")));
+    EXPECT_TRUE(pages.contains(QStringLiteral("图像增强与校准")));
+    EXPECT_TRUE(pages.contains(QStringLiteral("高级复原与融合")));
     EXPECT_TRUE(pages.contains(QStringLiteral("测量工具")));
     EXPECT_FALSE(shell.isPanelVisible(QStringLiteral("panel.imageproc")));
 
@@ -783,6 +790,418 @@ TEST(CtImageProcessing, ExtendedCtCodecsFileExplorerAndVs2026Themes) {
     ct::theme::applyAppearance(3); // VS 2026 Cool Breeze
     EXPECT_EQ(ct::theme::tokens().background.name().toUpper(), QStringLiteral("#1A1F26"));
     EXPECT_EQ(ct::theme::tokens().accent.name().toUpper(), QStringLiteral("#4CA3E8"));
+}
+
+// ============================================================================
+// 10. Calibration (Dark, Flat, Bad-Pixel/Bad-Line BPM) & Multi-Frame Averaging
+// ============================================================================
+TEST(CtImageProcessing, CalibrationDarkFlatDefectBadLinesAndMultiFrameAverage) {
+    const int w = 128, h = 128;
+    cv::Mat dark16(h, w, CV_16UC1, cv::Scalar(2000));
+    cv::Mat flat16(h, w, CV_16UC1);
+    cv::Mat raw16(h, w, CV_16UC1);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const double dx = (x - w * 0.5) / (w * 0.5);
+            const double dy = (y - h * 0.5) / (h * 0.5);
+            const double vig = std::max(0.45, 1.0 - 0.35 * (dx * dx + dy * dy));
+            const double air = 42000.0 * vig;
+            flat16.at<std::uint16_t>(y, x) = static_cast<std::uint16_t>(std::lround(2000.0 + air));
+            raw16.at<std::uint16_t>(y, x) = static_cast<std::uint16_t>(std::lround(2000.0 + air * 0.6));
+        }
+    }
+    raw16.at<std::uint16_t>(40, 40) = 0;
+    raw16.at<std::uint16_t>(60, 60) = 65535;
+    flat16.row(90).setTo(0);
+    raw16.row(90).setTo(0);
+
+    ct::proc::CalibrationMapSet maps;
+    ASSERT_TRUE(ct::proc::buildMasterReference32F({dark16, dark16}, ct::proc::FrameAverageMode::Mean, &maps.darkMap32F));
+    ASSERT_TRUE(ct::proc::buildMasterReference32F({flat16, flat16}, ct::proc::FrameAverageMode::Median, &maps.flatMap32F));
+    maps.rebuildGainMap();
+    ASSERT_TRUE(maps.hasDark());
+    ASSERT_TRUE(maps.hasFlat());
+
+    int badRows = 0, badCols = 0;
+    ct::proc::DefectDetectOptions dopt;
+    maps.defectMask8U = ct::proc::detectDefectMap(maps.darkMap32F, maps.flatMap32F, raw16, dopt, &badRows, &badCols);
+    EXPECT_GE(badRows, 1);
+    EXPECT_NE(maps.defectMask8U.at<std::uint8_t>(40, 40), 0);
+    EXPECT_NE(maps.defectMask8U.at<std::uint8_t>(60, 60), 0);
+    EXPECT_NE(maps.defectMask8U.at<std::uint8_t>(90, 64), 0);
+
+    ct::proc::LiveCalibrationOptions lopt;
+    lopt.enableDark = true;
+    lopt.enableFlat = true;
+    lopt.enableDefect = true;
+    lopt.defectRepairMode = ct::proc::DefectRepairMode::DirectionalLineAware;
+    const cv::Mat corr = ct::proc::applyCalibrationPipeline(raw16, maps, lopt);
+    ASSERT_EQ(corr.type(), CV_16UC1);
+    const cv::Rect interior(10, 10, 108, 108);
+    const double rawStd = roiStdDev(raw16, interior);
+    const double corrStd = roiStdDev(corr, interior);
+    EXPECT_LT(corrStd, rawStd * 0.25) << "Flat+defect correction failed to flatten vignette: " << rawStd << " -> " << corrStd;
+    EXPECT_NEAR(static_cast<double>(corr.at<std::uint16_t>(90, 64)),
+                static_cast<double>(corr.at<std::uint16_t>(89, 64)), 600.0);
+
+    std::vector<cv::Mat> noisyFrames;
+    for (int i = 0; i < 8; ++i) {
+        noisyFrames.push_back(makeStepPhantom16(96, 96, 20, 76, 20, 76, 2400.0, 500u + i));
+    }
+    const cv::Rect flatRoi(30, 30, 36, 36);
+    const double oneStd = roiStdDev(noisyFrames.front(), flatRoi);
+    for (auto mode : {ct::proc::FrameAverageMode::Mean,
+                      ct::proc::FrameAverageMode::Median,
+                      ct::proc::FrameAverageMode::TrimmedMean}) {
+        const auto avgRes = ct::proc::computeMultiFrameAverage(noisyFrames, {mode, 0.15});
+        ASSERT_TRUE(avgRes.ok);
+        EXPECT_EQ(avgRes.outputMat.type(), CV_16UC1);
+        EXPECT_LT(roiStdDev(avgRes.outputMat, flatRoi), oneStd * 0.55);
+    }
+
+    ct::proc::LiveSlidingAverageFilter liveAvg(4);
+    cv::Mat liveOut;
+    for (int i = 0; i < 6; ++i) liveOut = liveAvg.pushFrame(noisyFrames[static_cast<std::size_t>(i)]);
+    EXPECT_EQ(liveAvg.currentCount(), 4);
+    EXPECT_LT(roiStdDev(liveOut, flatRoi), oneStd * 0.65);
+}
+
+// ============================================================================
+// 11. Enhancement, Morphology, Background Subtraction & Scatter Correction
+// ============================================================================
+TEST(CtImageProcessing, EnhancementMorphologyBackgroundAndScatterAlgorithms) {
+    auto &reg = ct::proc::ImageFilterRegistry::instance();
+    const QStringList algoIds{
+        QStringLiteral("enhance.hist_eq"),
+        QStringLiteral("enhance.clahe"),
+        QStringLiteral("enhance.invert"),
+        QStringLiteral("enhance.usm"),
+        QStringLiteral("enhance.multiband"),
+        QStringLiteral("enhance.homomorphic"),
+        QStringLiteral("enhance.bg_subtract"),
+        QStringLiteral("morph.ops"),
+        QStringLiteral("calib.scatter"),
+    };
+
+    const cv::Mat img16 = makeStepPhantom16(128, 128, 32, 96, 32, 96, 600.0, 301);
+    const cv::Mat img8 = makeStepPhantom8(128, 128, 32, 96, 32, 96, 8.0, 302);
+
+    for (const auto &id : algoIds) {
+        auto algo = reg.find(id);
+        ASSERT_NE(algo, nullptr) << "Missing algorithm: " << id.toStdString();
+        const auto params = algo->defaultParameters();
+        const auto r16 = algo->execute(img16, params, {});
+        ASSERT_TRUE(r16.ok) << id.toStdString() << " (16-bit): " << r16.errorMessage.toStdString();
+        EXPECT_EQ(r16.outputMat.size(), img16.size());
+        EXPECT_EQ(r16.outputMat.type(), CV_16UC1);
+
+        const auto r8 = algo->execute(img8, params, {});
+        ASSERT_TRUE(r8.ok) << id.toStdString() << " (8-bit): " << r8.errorMessage.toStdString();
+        EXPECT_EQ(r8.outputMat.size(), img8.size());
+        EXPECT_EQ(r8.outputMat.type(), CV_8UC1);
+    }
+
+    const auto invRes = reg.find(QStringLiteral("enhance.invert"))->execute(img16, {}, {});
+    ASSERT_TRUE(invRes.ok);
+    EXPECT_EQ(invRes.outputMat.at<std::uint16_t>(10, 10),
+              static_cast<std::uint16_t>(65535 - img16.at<std::uint16_t>(10, 10)));
+
+    cv::Mat sloped16(128, 128, CV_16UC1);
+    for (int y = 0; y < 128; ++y) {
+        for (int x = 0; x < 128; ++x) {
+            sloped16.at<std::uint16_t>(y, x) = static_cast<std::uint16_t>(15000 + x * 180 + y * 90);
+        }
+    }
+    const auto bgRes = reg.find(QStringLiteral("enhance.bg_subtract"))->execute(
+        sloped16, {{QStringLiteral("mode"), QStringLiteral("poly2")},
+                   {QStringLiteral("polyOrder"), 2},
+                   {QStringLiteral("preserveMean"), true}}, {});
+    ASSERT_TRUE(bgRes.ok);
+    EXPECT_LT(roiStdDev(bgRes.outputMat, cv::Rect(8, 8, 112, 112)),
+              roiStdDev(sloped16, cv::Rect(8, 8, 112, 112)) * 0.10);
+}
+
+// ============================================================================
+// 12. FFT Frequency-Domain Filtering & Conjugate-Symmetric Notch Removal
+// ============================================================================
+TEST(CtImageProcessing, FftSpectrumAndSymmetricNotchRemovesPeriodicStripes) {
+    const int sz = 128;
+    cv::Mat striped(sz, sz, CV_16UC1);
+    constexpr double kFreqCycles = 16.0;
+    for (int y = 0; y < sz; ++y) {
+        for (int x = 0; x < sz; ++x) {
+            const double base = 30000.0;
+            const double wave = 6000.0 * std::sin(2.0 * kPi * kFreqCycles * x / sz);
+            striped.at<std::uint16_t>(y, x) = static_cast<std::uint16_t>(std::lround(base + wave));
+        }
+    }
+    const auto spec = ct::proc::computeFftSpectrumPreview(striped);
+    EXPECT_FALSE(spec.magnitudeImage.isNull());
+    EXPECT_GE(spec.paddedWidth, sz);
+
+    ct::proc::FftFilterOptions opts;
+    opts.type = ct::proc::FftFilterType::NotchOnly;
+    opts.profile = ct::proc::FftFilterProfile::Butterworth;
+    opts.butterworthOrder = 2;
+    opts.preserveDc = true;
+    opts.notches = {{16.0 / static_cast<double>(spec.paddedWidth), 0.0, 0.05}};
+
+    const auto res = ct::proc::applyFftFilter(striped, opts);
+    ASSERT_TRUE(res.ok);
+    EXPECT_EQ(res.outputMat.type(), CV_16UC1);
+    const double rawStd = roiStdDev(striped, cv::Rect(16, 16, 96, 96));
+    const double cleanStd = roiStdDev(res.outputMat, cv::Rect(16, 16, 96, 96));
+    EXPECT_LT(cleanStd, rawStd * 0.20) << "FFT notch failed to remove periodic striping: " << rawStd << " -> " << cleanStd;
+}
+
+// ============================================================================
+// 13. Percentile Auto W/L, Detailed Histogram, Line Profile & ROI CNR
+// ============================================================================
+TEST(CtImageProcessing, PercentileAutoWlDetailedHistogramLineProfileAndCnr) {
+    cv::Mat img16 = makeStepPhantom16(160, 160, 40, 120, 40, 120, 300.0, 777);
+    img16.at<std::uint16_t>(2, 2) = 0;
+    img16.at<std::uint16_t>(2, 3) = 65535;
+
+    ct::ImageCanvas canvas;
+    canvas.resize(300, 300);
+    canvas.setImage(ct::proc::cvMatToQImageCopy(img16));
+
+    canvas.autoWindowLevelMinMax();
+    const double minMaxWidth = canvas.viewState().width;
+    canvas.autoWindowLevel(0.01, 0.99);
+    const double pctWidth = canvas.viewState().width;
+    EXPECT_LT(pctWidth, minMaxWidth * 0.80) << "Percentile auto W/L should reject single-pixel outliers";
+
+    const auto hist = canvas.computeDetailedHistogram(256, false);
+    ASSERT_TRUE(hist.valid);
+    EXPECT_EQ(hist.bins.size(), 256u);
+    EXPECT_GT(hist.p95Val, hist.p05Val);
+
+    const auto prof = ct::proc::extractLineProfile(img16, QPointF(10, 80), QPointF(150, 80), 5, 0.1);
+    ASSERT_TRUE(prof.valid);
+    EXPECT_GT(prof.samples.size(), 100u);
+    EXPECT_GT(prof.maxVal - prof.minVal, 30000.0);
+    EXPECT_GT(prof.maxAbsGrad, 5000.0);
+    const QString profCsv = ct::proc::exportLineProfileCsv(prof);
+    EXPECT_TRUE(profCsv.contains(QStringLiteral("DistanceMm")));
+
+    ct::proc::MeasurementItem roiTarget, roiBg;
+    roiTarget.id = 10;
+    roiTarget.kind = ct::proc::MeasurementKind::Rectangle;
+    roiTarget.points = {QPointF(55, 55), QPointF(105, 105)};
+    roiBg.id = 11;
+    roiBg.kind = ct::proc::MeasurementKind::Rectangle;
+    roiBg.points = {QPointF(5, 5), QPointF(30, 30)};
+    canvas.addMeasurementDirect(roiTarget);
+    canvas.addMeasurementDirect(roiBg);
+    canvas.setCnrReferenceMeasurementId(11);
+    ASSERT_EQ(canvas.measurements().size(), 2u);
+    EXPECT_GT(canvas.measurements()[0].roiStats.cnr, 50.0);
+    EXPECT_NEAR(canvas.measurements()[0].roiStats.medianVal, 50000.0, 1500.0);
+    EXPECT_TRUE(canvas.autoWindowLevelFromSelectedRoi(0.01, 0.99));
+}
+
+// ============================================================================
+// 14. Dual-Layer Processing Presets, Corrupt JSON Rejection & Multi-Step Recipe
+// ============================================================================
+TEST(CtImageProcessing, DualLayerPresetStoreCorruptRejectionAndRecipeExecution) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString storePath = dir.filePath(QStringLiteral("presets.json"));
+
+    ct::proc::ProcessingPresetStore store(storePath);
+    EXPECT_GE(store.allRecipes().size(), 3u);
+
+    ct::proc::AlgorithmPreset ap;
+    ap.name = QStringLiteral("测试高斯预设");
+    ap.algorithmId = QStringLiteral("denoise.gaussian");
+    ap.params = {{QStringLiteral("sigma"), 2.4}};
+    QString err;
+    ASSERT_TRUE(store.saveAlgorithmPreset(ap, &err)) << err.toStdString();
+
+    ct::proc::ProcessingRecipePreset rp;
+    rp.name = QStringLiteral("单元测试两步配方");
+    rp.description = QStringLiteral("高斯降噪 + USM 锐化");
+    rp.steps = {
+        {QStringLiteral("denoise.gaussian"), QStringLiteral("高斯滤波"), {{QStringLiteral("sigma"), 1.2}}, true},
+        {QStringLiteral("enhance.usm"), QStringLiteral("USM 锐化"), {{QStringLiteral("sigma"), 1.5}, {QStringLiteral("amount"), 1.0}, {QStringLiteral("thresholdNorm"), 0.01}}, true}
+    };
+    ASSERT_TRUE(store.saveRecipe(rp, &err)) << err.toStdString();
+
+    ct::proc::ProcessingPresetStore reloaded(storePath);
+    bool foundAlgo = false, foundRec = false;
+    for (const auto &p : reloaded.algorithmPresets(QStringLiteral("denoise.gaussian"))) {
+        if (p.name == QStringLiteral("测试高斯预设")) foundAlgo = true;
+    }
+    for (const auto &r : reloaded.allRecipes()) {
+        if (r.name == QStringLiteral("单元测试两步配方")) foundRec = true;
+    }
+    EXPECT_TRUE(foundAlgo);
+    EXPECT_TRUE(foundRec);
+
+    const std::size_t prevCount = reloaded.allRecipes().size();
+    {
+        QFile bad(storePath);
+        ASSERT_TRUE(bad.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        bad.write("{corrupt_json");
+    }
+    EXPECT_FALSE(reloaded.load(&err));
+    EXPECT_EQ(reloaded.allRecipes().size(), prevCount);
+
+    const cv::Mat phantom = makeStepPhantom16(96, 96, 24, 72, 24, 72, 1200.0, 404);
+    const auto execRes = ct::proc::ProcessingPresetStore::executeRecipe(phantom, rp);
+    ASSERT_TRUE(execRes.ok) << execRes.errorMessage.toStdString();
+    EXPECT_EQ(execRes.stepsExecuted, 2);
+    EXPECT_EQ(execRes.outputMat.type(), CV_16UC1);
+}
+
+// ============================================================================
+// 15. HDR Image Fusion & 16-bit Planar / OpenCV Stitching
+// ============================================================================
+TEST(CtImageProcessing, HdrFusionAnd16BitPlanarStitching) {
+    cv::Mat lowExp(96, 96, CV_16UC1, cv::Scalar(4000));
+    cv::rectangle(lowExp, cv::Rect(48, 0, 48, 96), cv::Scalar(32000), cv::FILLED);
+    cv::Mat highExp(96, 96, CV_16UC1, cv::Scalar(24000));
+    cv::rectangle(highExp, cv::Rect(48, 0, 48, 96), cv::Scalar(65000), cv::FILLED);
+
+    ct::proc::HdrFusionOptions hdrOpt;
+    hdrOpt.mode = ct::proc::HdrFusionMode::IndustrialLinear16Bit;
+    hdrOpt.toneCurve = ct::proc::HdrToneCurve::LogCompress;
+    const auto hdr16 = ct::proc::fuseHdrImages({lowExp, highExp}, hdrOpt);
+    ASSERT_TRUE(hdr16.ok) << hdr16.errorMessage.toStdString();
+    EXPECT_EQ(hdr16.outputMat.type(), CV_16UC1);
+
+    hdrOpt.mode = ct::proc::HdrFusionMode::MertensExposureFusion;
+    const auto hdrMertens = ct::proc::fuseHdrImages({lowExp, highExp}, hdrOpt);
+    ASSERT_TRUE(hdrMertens.ok) << hdrMertens.errorMessage.toStdString();
+    EXPECT_EQ(hdrMertens.outputMat.type(), CV_16UC1);
+
+    cv::Mat fullScene(128, 220, CV_16UC1, cv::Scalar(12000));
+    cv::rectangle(fullScene, cv::Rect(20, 20, 60, 88), cv::Scalar(42000), cv::FILLED);
+    cv::circle(fullScene, cv::Point(110, 64), 26, cv::Scalar(52000), cv::FILLED);
+    cv::rectangle(fullScene, cv::Rect(145, 30, 50, 70), cv::Scalar(36000), cv::FILLED);
+    cv::Mat tileL = fullScene(cv::Rect(0, 0, 140, 128)).clone();
+    cv::Mat tileR = fullScene(cv::Rect(80, 0, 140, 128)).clone();
+
+    ct::proc::StitchOptions stOpt;
+    stOpt.mode = ct::proc::StitchMode::Planar16BitHorizontal;
+    stOpt.blendMode = ct::proc::StitchBlendMode::MultiBandLaplacian;
+    stOpt.overlapHintRatio = 0.43;
+    const auto stRes = ct::proc::stitchImages({tileL, tileR}, stOpt);
+    ASSERT_TRUE(stRes.ok) << stRes.errorMessage.toStdString();
+    EXPECT_EQ(stRes.outputMat.type(), CV_16UC1);
+    EXPECT_NEAR(stRes.outputMat.cols, 220, 4);
+    EXPECT_NEAR(stRes.outputMat.rows, 128, 4);
+}
+
+// ============================================================================
+// 16. ITK 5.4 Deconvolution Restoration & 2D Multi-Resolution Registration
+// ============================================================================
+TEST(CtImageProcessing, ItkDeconvolutionAnd2DRegistration) {
+    if (!ct::proc::isItkBackendAvailable()) {
+        GTEST_SKIP() << "ITK 5.4 backend not enabled in this configure pass";
+    }
+    const cv::Mat sharp16 = makeStepPhantom16(128, 128, 36, 92, 36, 92, 0.0);
+    cv::Mat blurred16;
+    cv::GaussianBlur(sharp16, blurred16, cv::Size(0, 0), 1.8, 1.8);
+
+    for (auto method : {ct::proc::DeconvMethod::Wiener,
+                        ct::proc::DeconvMethod::RichardsonLucy,
+                        ct::proc::DeconvMethod::Tikhonov}) {
+        ct::proc::DeconvolutionOptions dopt;
+        dopt.method = method;
+        dopt.psfKind = ct::proc::PsfKind::GaussianFocalSpot;
+        dopt.psfSigma = 1.8;
+        dopt.rlIterations = 8;
+        dopt.noiseVariance = 0.005;
+        dopt.tikhonovLambda = 0.01;
+        const auto dres = ct::proc::deconvolveImageItk(blurred16, dopt);
+        ASSERT_TRUE(dres.ok) << dres.errorMessage.toStdString();
+        EXPECT_EQ(dres.outputMat.type(), CV_16UC1);
+        EXPECT_EQ(dres.outputMat.size(), sharp16.size());
+    }
+
+    cv::Mat fixed16(128, 128, CV_16UC1, cv::Scalar(10000));
+    cv::circle(fixed16, cv::Point(64, 64), 28, cv::Scalar(48000), cv::FILLED);
+    cv::rectangle(fixed16, cv::Rect(50, 26, 28, 14), cv::Scalar(34000), cv::FILLED);
+    cv::GaussianBlur(fixed16, fixed16, cv::Size(0, 0), 2.0);
+
+    cv::Mat M = (cv::Mat_<double>(2, 3) << 1.0, 0.0, 6.0, 0.0, 1.0, -4.0);
+    cv::Mat moving16;
+    cv::warpAffine(fixed16, moving16, M, fixed16.size(), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+
+    ct::proc::RegistrationOptions ropt;
+    ropt.transform = ct::proc::RegistrationTransformKind::Translation;
+    ropt.metric = ct::proc::RegistrationMetricKind::MeanSquares;
+    ropt.maxIterations = 120;
+    ropt.pyramidLevels = 3;
+    const auto rres = ct::proc::registerImagesItk(fixed16, moving16, ropt);
+    ASSERT_TRUE(rres.ok) << rres.errorMessage.toStdString();
+    EXPECT_EQ(rres.alignedMat.type(), CV_16UC1);
+
+    cv::Mat diffBefore, diffAfter;
+    cv::absdiff(fixed16, moving16, diffBefore);
+    cv::absdiff(fixed16, rres.alignedMat, diffAfter);
+    EXPECT_LT(cv::mean(diffAfter)[0], cv::mean(diffBefore)[0] * 0.20);
+
+    // Also verify ITK Euler2D rigid (rotation + translation) with Mattes Mutual Information
+    cv::Mat rotM = cv::getRotationMatrix2D(cv::Point2f(64.0f, 64.0f), 4.0, 1.0);
+    rotM.at<double>(0, 2) += 3.0;
+    rotM.at<double>(1, 2) -= 2.0;
+    cv::Mat rigidMoving16;
+    cv::warpAffine(fixed16, rigidMoving16, rotM, fixed16.size(), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+    ct::proc::RegistrationOptions rigidOpt;
+    rigidOpt.transform = ct::proc::RegistrationTransformKind::RigidEuler2D;
+    rigidOpt.metric = ct::proc::RegistrationMetricKind::MattesMutualInformation;
+    rigidOpt.maxIterations = 120;
+    rigidOpt.pyramidLevels = 3;
+    const auto rigidRes = ct::proc::registerImagesItk(fixed16, rigidMoving16, rigidOpt);
+    ASSERT_TRUE(rigidRes.ok) << rigidRes.errorMessage.toStdString();
+    cv::Mat rBefore, rAfter;
+    cv::absdiff(fixed16, rigidMoving16, rBefore);
+    cv::absdiff(fixed16, rigidRes.alignedMat, rAfter);
+    EXPECT_LT(cv::mean(rAfter)[0], cv::mean(rBefore)[0] * 0.35);
+
+    const QImage cmpOverlay = ct::proc::buildRegistrationComparison(
+        fixed16, rres.alignedMat, ct::proc::RegistrationComparisonKind::RedCyanOverlay);
+    EXPECT_EQ(cmpOverlay.size(), QSize(128, 128));
+}
+
+// ============================================================================
+// 17. All 6 New Modeless Studio Dialogs Open, Sync & Close Cleanly
+// ============================================================================
+TEST(CtImageProcessing, AllNewFloatingStudioDialogsOpenAndSyncCleanly) {
+    workbench::WorkbenchShell shell(testAppInfo(QStringLiteral("all-dialogs")));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    QString idA;
+    ASSERT_TRUE(images.openSample(0, &idA));
+    shell.activateDocument(idA);
+    QApplication::processEvents();
+
+    images.openWindowLevelHistogramDialog();
+    ASSERT_NE(images.windowLevelDialog(), nullptr);
+    EXPECT_TRUE(images.windowLevelDialog()->isVisible());
+
+    images.openLineProfileDialog();
+    ASSERT_NE(images.lineProfileDialog(), nullptr);
+    EXPECT_TRUE(images.lineProfileDialog()->isVisible());
+
+    images.openCalibrationDialog(0);
+    ASSERT_NE(images.calibrationDialog(), nullptr);
+    EXPECT_TRUE(images.calibrationDialog()->isVisible());
+
+    images.openFftFilterDialog();
+    ASSERT_NE(images.fftDialog(), nullptr);
+    EXPECT_TRUE(images.fftDialog()->isVisible());
+
+    images.openPresetRecipeDialog();
+    ASSERT_NE(images.presetRecipeDialog(), nullptr);
+    EXPECT_TRUE(images.presetRecipeDialog()->isVisible());
+
+    images.openMultiImageStudioDialog(0);
+    ASSERT_NE(images.multiImageDialog(), nullptr);
+    EXPECT_TRUE(images.multiImageDialog()->isVisible());
 }
 
 } // namespace

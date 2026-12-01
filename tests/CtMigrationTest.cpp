@@ -69,9 +69,9 @@ TEST(CtMigration, RegistersModulesAndExecutesSameAction) {
     EXPECT_TRUE(logs.registered());
     EXPECT_TRUE(settings.registered());
     EXPECT_EQ(shell.pageTitles(), (QStringList{QStringLiteral("文件"),
-        QStringLiteral("图像"), QStringLiteral("图像处理"),
-        QStringLiteral("测量工具"), QStringLiteral("工作区"),
-        QStringLiteral("设备"), QStringLiteral("设置")}));
+        QStringLiteral("图像"), QStringLiteral("图像增强与校准"),
+        QStringLiteral("高级复原与融合"), QStringLiteral("测量工具"),
+        QStringLiteral("工作区"), QStringLiteral("设备"), QStringLiteral("设置")}));
     auto *command = shell.commands().action(QStringLiteral("ct.image.sample.0"));
     ASSERT_NE(command, nullptr);
     EXPECT_TRUE(shell.commands().execute(QStringLiteral("ct.image.sample.0")));
@@ -114,11 +114,19 @@ TEST(CtMigration, FourPanesFocusAndViewStateRestore) {
     ASSERT_TRUE(shell.saveLayout(&error)) << error.toStdString();
     EXPECT_FALSE(shell.toggleDocumentFocus());
     EXPECT_FALSE(shell.isDocumentFocused());
-    for (const auto &id : shell.documentIds())
-        EXPECT_TRUE(shell.closeDocument(id));
+    for (const auto &id : shell.documentIds()) {
+        bool closed = false;
+        shell.closeDocument(id, [&closed](bool ok) { closed = ok; });
+        EXPECT_TRUE(closed);
+    }
     QApplication::processEvents();
     EXPECT_TRUE(shell.documentIds().isEmpty());
-    ASSERT_TRUE(shell.restoreLayout(&error)) << error.toStdString();
+    bool restored = false;
+    shell.restoreLayout([&restored, &error](bool ok, const QString &err) {
+        restored = ok;
+        error = err;
+    });
+    ASSERT_TRUE(restored) << error.toStdString();
     QApplication::processEvents();
     EXPECT_EQ(shell.documentIds().size(), 4);
     EXPECT_EQ(shell.documentAreaCount(), 4);
@@ -141,7 +149,12 @@ TEST(CtMigration, MissingFileAndDamagedLayoutReportFailure) {
     file.write("{broken");
     file.close();
     QString error;
-    EXPECT_FALSE(shell.restoreLayout(&error));
+    bool restoredBad = true;
+    shell.restoreLayout([&restoredBad, &error](bool ok, const QString &err) {
+        restoredBad = ok;
+        error = err;
+    });
+    EXPECT_FALSE(restoredBad);
     EXPECT_FALSE(error.isEmpty());
 }
 
@@ -242,7 +255,12 @@ TEST(CtMigration, FailedRestoreKeepsLiveDocumentsAndFocus) {
         file.write(QJsonDocument(layout).toJson());
         file.close();
         QString error;
-        ASSERT_FALSE(shell.restoreLayout(&error)) << key.toStdString();
+        bool restoredFail = true;
+        shell.restoreLayout([&restoredFail, &error](bool ok, const QString &err) {
+            restoredFail = ok;
+            error = err;
+        });
+        ASSERT_FALSE(restoredFail) << key.toStdString();
         EXPECT_FALSE(error.isEmpty());
         QApplication::processEvents();
         EXPECT_EQ(shell.documentIds(), ids);
@@ -283,7 +301,9 @@ TEST(CtMigration, OpenWhileFocusedAndMissingSourceOnRestore) {
     const auto id = shell.activeDocumentId();
     ASSERT_TRUE(shell.saveLayout());
     ASSERT_TRUE(QFile::remove(path));
-    ASSERT_TRUE(shell.restoreLayout());
+    bool restoredMissing = false;
+    shell.restoreLayout([&restoredMissing](bool ok, const QString &) { restoredMissing = ok; });
+    ASSERT_TRUE(restoredMissing);
     ASSERT_EQ(shell.activeDocumentId(), id);
     ASSERT_NE(images.activeImage(), nullptr);
     EXPECT_TRUE(images.activeImage()->hasError());
@@ -387,7 +407,9 @@ TEST(CtMigration, RestoresChromeAndPersistentStatus) {
     ASSERT_TRUE(shell.activateDocument(firstId));
     QApplication::processEvents();
     EXPECT_EQ(active->text(), QStringLiteral("活动图像：图像 A"));
-    ASSERT_TRUE(shell.closeDocument(firstId));
+    bool closedFirst = false;
+    shell.closeDocument(firstId, [&closedFirst](bool ok) { closedFirst = ok; });
+    ASSERT_TRUE(closedFirst);
     QApplication::processEvents();
     EXPECT_EQ(active->text(), QStringLiteral("活动图像：图像 B"));
     EXPECT_EQ(count->text(), QStringLiteral("窗口：1"));

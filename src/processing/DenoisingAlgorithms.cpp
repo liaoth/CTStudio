@@ -31,6 +31,7 @@ FilterExecutionResult finalizeResult(const IImageFilterAlgorithm &algo,
                                      const cv::Mat &input,
                                      cv::Mat output,
                                      Clock::time_point t0,
+                                     bool skipQImageCopy = false,
                                      const QString &extra = {}) {
     FilterExecutionResult res;
     res.algorithmId = algo.id();
@@ -39,7 +40,9 @@ FilterExecutionResult finalizeResult(const IImageFilterAlgorithm &algo,
     res.sigmaBefore = estimateNoiseSigma(input);
     res.sigmaAfter = estimateNoiseSigma(output);
     res.outputMat = std::move(output);
-    res.outputImage = cvMatToQImageCopy(res.outputMat);
+    if (!skipQImageCopy) {
+        res.outputImage = cvMatToQImageCopy(res.outputMat);
+    }
     res.ok = !res.outputMat.empty();
     res.summary = extra.isEmpty()
                       ? QStringLiteral("%1 · %2 ms · σ: %3 → %4")
@@ -85,6 +88,7 @@ public:
     QString description() const override {
         return QStringLiteral("OpenCV cv::blur 盒式均值平滑，原生支持 8/16-bit。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {{QStringLiteral("radius"), QStringLiteral("滤波半径"),
                  QStringLiteral("窗口尺寸为 2r+1（如 r=2 对应 5×5）"),
@@ -102,7 +106,7 @@ public:
         cv::blur(input, dst, cv::Size(ksize, ksize), cv::Point(-1, -1),
                  cv::BORDER_REFLECT_101);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -118,6 +122,7 @@ public:
     QString description() const override {
         return QStringLiteral("OpenCV cv::GaussianBlur 可分离高斯卷积，抑制高斯白噪声。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {{QStringLiteral("sigma"), QStringLiteral("空间标准差 σ"),
                  QStringLiteral("高斯核标准差，越大越平滑"),
@@ -134,7 +139,7 @@ public:
         cv::Mat dst;
         cv::GaussianBlur(input, dst, cv::Size(0, 0), sigma, sigma, cv::BORDER_REFLECT_101);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -150,6 +155,7 @@ public:
     QString description() const override {
         return QStringLiteral("OpenCV cv::medianBlur 去除坏点/脉冲/椒盐噪声，16-bit 大核保持无损精度。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {{QStringLiteral("radius"), QStringLiteral("窗口半径"),
                  QStringLiteral("窗口尺寸为 2r+1（r=1→3×3, r=2→5×5）"),
@@ -167,24 +173,25 @@ public:
         if (input.depth() == CV_8U || ksize <= 5) {
             cv::medianBlur(input, dst, ksize);
             ctx.reportProgress(100);
-            return finalizeResult(*this, input, std::move(dst), t0);
+            return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
         }
         // OpenCV cv::medianBlur restricts CV_16U to ksize <= 5; preserve full 16-bit
-        // for ksize >= 7 with multi-threaded exact nth_element over reflected borders.
+        // for ksize >= 7 with controlled cv::parallel_for_ stripes honoring the global
+        // OpenCV operator thread cap (max(1, floor((H-2)/3))) and cancellation checks.
         cv::Mat padded;
         cv::copyMakeBorder(input, padded, r, r, r, r, cv::BORDER_REFLECT_101);
         dst.create(input.size(), CV_16UC1);
         const int winArea = ksize * ksize;
         const int mid = winArea / 2;
-        const int hw = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
-        const int nThreads = std::min(hw, std::max(1, input.rows / 32));
+        const int numStripes = std::max(1, std::min(input.rows, cv::getNumThreads() * 2));
+        const int rowsPerStripe = (input.rows + numStripes - 1) / numStripes;
         std::atomic<int> doneRows{0};
-        std::vector<std::thread> workers;
-        for (int ti = 0; ti < nThreads; ++ti) {
-            const int y0 = (input.rows * ti) / nThreads;
-            const int y1 = (input.rows * (ti + 1)) / nThreads;
-            workers.emplace_back([&, y0, y1]() {
-                std::vector<std::uint16_t> buf(static_cast<std::size_t>(winArea));
+
+        cv::parallel_for_(cv::Range(0, numStripes), [&](const cv::Range &range) {
+            std::vector<std::uint16_t> buf(static_cast<std::size_t>(winArea));
+            for (int s = range.start; s < range.end; ++s) {
+                const int y0 = s * rowsPerStripe;
+                const int y1 = std::min(input.rows, y0 + rowsPerStripe);
                 for (int y = y0; y < y1; ++y) {
                     if (ctx.isCanceled()) return;
                     auto *outRow = dst.ptr<std::uint16_t>(y);
@@ -204,12 +211,11 @@ public:
                         ctx.reportProgress(20 + (done * 75) / std::max(1, input.rows));
                     }
                 }
-            });
-        }
-        for (auto &w : workers) w.join();
+            }
+        });
         if (ctx.isCanceled()) return canceledResult(*this, t0);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -225,6 +231,7 @@ public:
     QString description() const override {
         return QStringLiteral("OpenCV cv::bilateralFilter 空间+值域保边平滑，16-bit 经 CV_32F 无损处理。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {
             {QStringLiteral("diameter"), QStringLiteral("邻域直径"),
@@ -256,7 +263,7 @@ public:
         cv::bilateralFilter(f32, dst32, d, sColorNorm, sSpace, cv::BORDER_REFLECT_101);
         dst32.convertTo(dst, input.depth(), maxVal);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -272,6 +279,7 @@ public:
     QString description() const override {
         return QStringLiteral("OpenCV contrib cv::ximgproc::guidedFilter O(N) 无梯度反转保边滤波。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {
             {QStringLiteral("radius"), QStringLiteral("窗口半径"),
@@ -299,7 +307,7 @@ public:
         cv::ximgproc::guidedFilter(f32, f32, dst32, radius, eps);
         dst32.convertTo(dst, input.depth(), maxVal);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -315,6 +323,7 @@ public:
     QString description() const override {
         return QStringLiteral("OpenCV photo cv::fastNlMeansDenoising（原生支持 CV_16U 与 CV_8U）。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {
             {QStringLiteral("hNorm"), QStringLiteral("滤波强度 h（归一化）"),
@@ -350,7 +359,7 @@ public:
         const int normType = (input.depth() == CV_16U) ? cv::NORM_L1 : cv::NORM_L2;
         cv::fastNlMeansDenoising(input, dst, hVec, tmpl, srch, normType);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -367,6 +376,7 @@ public:
     QString description() const override {
         return QStringLiteral("Perona-Malik 偏微分保边扩散（8-bit 调用 ximgproc::anisotropicDiffusion，16-bit 全浮点无损 OpenCV 矩阵迭代）。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {
             {QStringLiteral("iterations"), QStringLiteral("迭代次数"),
@@ -407,7 +417,7 @@ public:
             cv::ximgproc::anisotropicDiffusion(bgr, bgrOut, static_cast<float>(alpha), K, niters);
             cv::cvtColor(bgrOut, grayOut, cv::COLOR_BGR2GRAY);
             ctx.reportProgress(100);
-            return finalizeResult(*this, input, std::move(grayOut), t0);
+            return finalizeResult(*this, input, std::move(grayOut), t0, ctx.skipQImageCopy);
         }
 
         // 16-bit (or PM2): Full CV_32F OpenCV vectorized Perona-Malik PDE (zero 8-bit quantization!)
@@ -456,7 +466,7 @@ public:
         cv::threshold(u, u, 1.0, 1.0, cv::THRESH_TRUNC);
         u.convertTo(dst, input.depth(), maxVal);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -467,11 +477,13 @@ class WienerFilterAlgo final : public IImageFilterAlgorithm {
 public:
     QString id() const override { return QStringLiteral("denoise.wiener"); }
     QString displayName() const override { return QStringLiteral("维纳滤波"); }
+    QString ribbonPage() const override { return QStringLiteral("高级复原与融合"); }
     QString ribbonGroup() const override { return QStringLiteral("高级与时域降噪"); }
     QString iconName() const override { return QStringLiteral("wand"); }
     QString description() const override {
         return QStringLiteral("基于 OpenCV 的自适应局部统计维纳滤波（自动 MAD 噪声估测）与频域 DFT 维纳滤波。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {
             {QStringLiteral("mode"), QStringLiteral("实现模式"),
@@ -567,7 +579,7 @@ public:
         cv::Mat dst;
         out64.convertTo(dst, input.depth(), maxVal);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -578,11 +590,13 @@ class WaveletDenoiseAlgo final : public IImageFilterAlgorithm {
 public:
     QString id() const override { return QStringLiteral("denoise.wavelet"); }
     QString displayName() const override { return QStringLiteral("小波降噪"); }
+    QString ribbonPage() const override { return QStringLiteral("高级复原与融合"); }
     QString ribbonGroup() const override { return QStringLiteral("高级与时域降噪"); }
     QString iconName() const override { return QStringLiteral("wand"); }
     QString description() const override {
         return QStringLiteral("基于 GitHub 开源库 rafat/wavelib（BSD-3-Clause）的 2D 多层小波变换 + BayesShrink/VisuShrink 阈值降噪。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {
             {QStringLiteral("family"), QStringLiteral("小波基"),
@@ -730,7 +744,7 @@ public:
         cv::Mat dst;
         cropped.convertTo(dst, input.depth(), maxVal);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -741,11 +755,13 @@ class Bm3dDenoiseAlgo final : public IImageFilterAlgorithm {
 public:
     QString id() const override { return QStringLiteral("denoise.bm3d"); }
     QString displayName() const override { return QStringLiteral("BM3D 降噪"); }
+    QString ribbonPage() const override { return QStringLiteral("高级复原与融合"); }
     QString ribbonGroup() const override { return QStringLiteral("高级与时域降噪"); }
     QString iconName() const override { return QStringLiteral("wand"); }
     QString description() const override {
         return QStringLiteral("OpenCV contrib cv::xphoto::bm3dDenoising 两阶段三维块匹配协同滤波，原生支持 CV_16UC1 与 CV_8UC1。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {
             {QStringLiteral("autoH"), QStringLiteral("自动估测强度 h"),
@@ -813,7 +829,7 @@ public:
             bmStep1, bmStep2, 8, step, 2.0f, normType,
             bm3dStep, cv::xphoto::HAAR);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -825,11 +841,13 @@ class TotalVariationDenoiseAlgo final : public IImageFilterAlgorithm {
 public:
     QString id() const override { return QStringLiteral("denoise.tv"); }
     QString displayName() const override { return QStringLiteral("总变分降噪"); }
+    QString ribbonPage() const override { return QStringLiteral("高级复原与融合"); }
     QString ribbonGroup() const override { return QStringLiteral("高级与时域降噪"); }
     QString iconName() const override { return QStringLiteral("wand"); }
     QString description() const override {
         return QStringLiteral("总变分（TV / ROF）降噪：8-bit 调用 OpenCV cv::denoise_TVL1，16-bit 采用 OpenCV CV_32F Chambolle 对偶投影无损保边。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {
             {QStringLiteral("weightNorm"), QStringLiteral("正则权重 λ"),
@@ -859,7 +877,7 @@ public:
             cv::Mat dst;
             cv::denoise_TVL1(obs, dst, lambda, niters);
             ctx.reportProgress(100);
-            return finalizeResult(*this, input, std::move(dst), t0);
+            return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
         }
 
         // 16-bit: Chambolle (2004) dual projection algorithm in OpenCV CV_32F!
@@ -939,7 +957,7 @@ public:
         cv::Mat dst;
         u.convertTo(dst, input.depth(), maxVal);
         ctx.reportProgress(100);
-        return finalizeResult(*this, input, std::move(dst), t0);
+        return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
 };
 
@@ -950,12 +968,14 @@ class MultiFrameRecursiveAlgo final : public IImageFilterAlgorithm {
 public:
     QString id() const override { return QStringLiteral("denoise.recursive"); }
     QString displayName() const override { return QStringLiteral("多帧递归滤波"); }
+    QString ribbonPage() const override { return QStringLiteral("高级复原与融合"); }
     QString ribbonGroup() const override { return QStringLiteral("高级与时域降噪"); }
     QString iconName() const override { return QStringLiteral("wand"); }
     bool isTemporalMultiFrame() const override { return true; }
     QString description() const override {
         return QStringLiteral("基于 OpenCV cv::accumulateWeighted 的时域多帧递归滤波（含运动自适应防拖影），支持实时采集流与离线多帧堆栈。");
     }
+    bool isInputReadOnly() const noexcept override { return true; }
     std::vector<ParameterDescriptor> parameterSchema() const override {
         return {
             {QStringLiteral("alpha"), QStringLiteral("递归权重 α"),
@@ -1072,7 +1092,9 @@ FilterExecutionResult TemporalRecursiveFilter::processStack(
     res.sigmaBefore = estimateNoiseSigma(frames.front());
     res.sigmaAfter = estimateNoiseSigma(lastOut);
     res.outputMat = std::move(lastOut);
-    res.outputImage = cvMatToQImageCopy(res.outputMat);
+    if (!ctx.skipQImageCopy) {
+        res.outputImage = cvMatToQImageCopy(res.outputMat);
+    }
     res.ok = !res.outputMat.empty();
     res.summary = QStringLiteral("多帧递归滤波（%1 帧）· %2 ms · σ: %3 → %4")
                       .arg(frames.size())
@@ -1083,11 +1105,70 @@ FilterExecutionResult TemporalRecursiveFilter::processStack(
 }
 
 // ============================================================================
+// LiveSlidingAverageFilter implementation
+// ============================================================================
+
+LiveSlidingAverageFilter::LiveSlidingAverageFilter(int windowSize)
+    : windowSize_(std::clamp(windowSize, 2, 64)) {}
+
+void LiveSlidingAverageFilter::setWindowSize(int windowSize) {
+    const int clamped = std::clamp(windowSize, 2, 64);
+    if (clamped == windowSize_) return;
+    windowSize_ = clamped;
+    while (static_cast<int>(ring_.size()) > windowSize_) {
+        cv::Mat oldest64;
+        ring_.front().convertTo(oldest64, CV_64F);
+        sum64F_ -= oldest64;
+        ring_.pop_front();
+    }
+}
+
+void LiveSlidingAverageFilter::reset() {
+    ring_.clear();
+    sum64F_.release();
+    lastDepth_ = -1;
+    lastSize_ = {};
+}
+
+cv::Mat LiveSlidingAverageFilter::pushFrame(const cv::Mat &frame) {
+    if (frame.empty()) return {};
+    if (lastDepth_ != frame.depth() || lastSize_ != frame.size() || sum64F_.empty()) {
+        ring_.clear();
+        lastDepth_ = frame.depth();
+        lastSize_ = frame.size();
+        sum64F_ = cv::Mat::zeros(frame.size(), CV_64F);
+    }
+    cv::Mat cur = frame.clone();
+    cv::Mat cur64;
+    cur.convertTo(cur64, CV_64F);
+    sum64F_ += cur64;
+    ring_.push_back(std::move(cur));
+
+    while (static_cast<int>(ring_.size()) > windowSize_) {
+        cv::Mat oldest64;
+        ring_.front().convertTo(oldest64, CV_64F);
+        sum64F_ -= oldest64;
+        ring_.pop_front();
+    }
+    cv::Mat avg64 = sum64F_ / static_cast<double>(std::max<std::size_t>(1, ring_.size()));
+    const double maxVal = dynamicRangeMax(frame);
+    cv::threshold(avg64, avg64, 0.0, 0.0, cv::THRESH_TOZERO);
+    cv::threshold(avg64, avg64, maxVal, maxVal, cv::THRESH_TRUNC);
+    cv::Mat out;
+    avg64.convertTo(out, frame.depth());
+    return out;
+}
+
+// ============================================================================
 // ImageFilterRegistry
 // ============================================================================
 
 ImageFilterRegistry::ImageFilterRegistry() {
     registerBuiltinDenoisingAlgorithms(*this);
+    registerBuiltinEnhancementAlgorithms(*this);
+    registerBuiltinCalibrationAlgorithms(*this);
+    registerBuiltinFrequencyAlgorithms(*this);
+    registerBuiltinItkAlgorithms(*this);
 }
 
 ImageFilterRegistry &ImageFilterRegistry::instance() {

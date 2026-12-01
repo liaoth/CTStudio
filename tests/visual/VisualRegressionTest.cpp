@@ -34,7 +34,10 @@
 #include <QToolBar>
 #include <QListWidget>
 #include "ui/dialogs/RawImportDialog.h"
+#include "ui/dialogs/AdvancedImageDialogs.h"
+#include "ui/dialogs/DisplayAnalysisDialogs.h"
 #include "ui/dialogs/ImageSaveDialog.h"
+#include "ui/dialogs/UnsavedDocumentsDialog.h"
 #include <QToolButton>
 #include <QFile>
 #include <QJsonDocument>
@@ -263,8 +266,8 @@ TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
     tm.applyAppearance(2);
     pumpEvents(60);
 
-    // 4. Floating Filter Parameter Dialog
-    shell.setCurrentPage(QStringLiteral("图像处理"));
+    // 4. Floating Filter Parameter Dialog + New Studio Dialogs
+    shell.setCurrentPage(QStringLiteral("图像增强与校准"));
     images.openFilterDialog(QStringLiteral("denoise.bm3d"));
     pumpEvents(60);
     ASSERT_NE(images.filterDialog(), nullptr);
@@ -274,6 +277,66 @@ TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
     EXPECT_GT(filterImg.height(), 160);
     EXPECT_GT(meanLuminance(filterImg), 10.0);
     images.filterDialog()->close();
+
+    // Capture new interactive studio dialogs for visual inspection
+    images.openWindowLevelHistogramDialog();
+    pumpEvents(50);
+    ASSERT_NE(images.windowLevelDialog(), nullptr);
+    ASSERT_TRUE(images.windowLevelDialog()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("dialog-wl-histogram.png"))));
+    images.windowLevelDialog()->close();
+
+    images.openLineProfileDialog();
+    pumpEvents(50);
+    ASSERT_NE(images.lineProfileDialog(), nullptr);
+    ASSERT_TRUE(images.lineProfileDialog()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("dialog-line-profile.png"))));
+    images.lineProfileDialog()->close();
+
+    images.openCalibrationDialog(0);
+    pumpEvents(50);
+    ASSERT_NE(images.calibrationDialog(), nullptr);
+    ASSERT_TRUE(images.calibrationDialog()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("dialog-calibration.png"))));
+    images.calibrationDialog()->close();
+
+    images.openFftFilterDialog();
+    pumpEvents(50);
+    ASSERT_NE(images.fftDialog(), nullptr);
+    ASSERT_TRUE(images.fftDialog()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("dialog-fft-spectrum.png"))));
+    images.fftDialog()->close();
+
+    images.openPresetRecipeDialog();
+    pumpEvents(50);
+    ASSERT_NE(images.presetRecipeDialog(), nullptr);
+    ASSERT_TRUE(images.presetRecipeDialog()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("dialog-preset-recipes.png"))));
+    images.presetRecipeDialog()->close();
+
+    images.openMultiImageStudioDialog(0);
+    pumpEvents(50);
+    ASSERT_NE(images.multiImageDialog(), nullptr);
+    ASSERT_TRUE(images.multiImageDialog()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("dialog-multi-image.png"))));
+    images.multiImageDialog()->close();
+
+    // Verify Light theme rendering of custom painted plot dialogs as well
+    tm.applyAppearance(1);
+    pumpEvents(60);
+    images.openWindowLevelHistogramDialog();
+    pumpEvents(50);
+    ASSERT_TRUE(images.windowLevelDialog()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("dialog-wl-histogram-light.png"))));
+    images.windowLevelDialog()->close();
+
+    images.openFftFilterDialog();
+    pumpEvents(50);
+    ASSERT_TRUE(images.fftDialog()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("dialog-fft-spectrum-light.png"))));
+    images.fftDialog()->close();
+    tm.applyAppearance(2);
+    pumpEvents(60);
 
     // 5. Settings Dialog
     ct::SettingsDialog dlg(shell.window(), &runtime);
@@ -300,6 +363,93 @@ TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
     ASSERT_TRUE(save.grab().save(QDir(outDir).filePath(QStringLiteral("image-save.png"))));
     save.close();
 
+    // 5b. Phase 5 UnsavedDocumentsDialog (Dark & Light) and dirty '*' + frozen snapshot tab bar
+    {
+        std::vector<ct::UnsavedDocumentEntry> entries;
+        entries.push_back({
+            QStringLiteral("doc-1"),
+            QStringLiteral("示例: 工业件截面 16-bit"),
+            QStringLiteral("导入/示例图像"),
+            QStringLiteral("已执行 2 次像素处理（高斯滤波、USM 锐化），尚未无损保存"),
+            true
+        });
+        entries.push_back({
+            QStringLiteral("doc-2"),
+            QStringLiteral("实时采集 · 快照 #1"),
+            QStringLiteral("冻结快照/内存图"),
+            QStringLiteral("源自实时流 1536×1536 16-bit 冻结快照，尚未保存"),
+            true
+        });
+
+        tm.applyAppearance(2);
+        pumpEvents(40);
+        ct::UnsavedDocumentsDialog unsavedDark(
+            entries,
+            QStringLiteral("关闭前保存未保存修改"),
+            QStringLiteral("以下 2 个文档包含未保存的像素处理结果或冻结快照，勾选需要保存的项："),
+            shell.window());
+        unsavedDark.show();
+        pumpEvents(60);
+        const QImage unsavedDarkImg = unsavedDark.grab().toImage();
+        ASSERT_TRUE(unsavedDarkImg.save(QDir(outDir).filePath(QStringLiteral("unsaved-dialog-dark.png"))));
+        EXPECT_GT(unsavedDarkImg.width(), 440);
+        EXPECT_GT(unsavedDarkImg.height(), 220);
+        EXPECT_LT(meanLuminance(unsavedDarkImg), 110.0);
+        unsavedDark.close();
+
+        tm.applyAppearance(1);
+        pumpEvents(40);
+        ct::UnsavedDocumentsDialog unsavedLight(
+            entries,
+            QStringLiteral("关闭前保存未保存修改"),
+            QStringLiteral("以下 2 个文档包含未保存的像素处理结果或冻结快照，勾选需要保存的项："),
+            shell.window());
+        unsavedLight.show();
+        pumpEvents(60);
+        const QImage unsavedLightImg = unsavedLight.grab().toImage();
+        ASSERT_TRUE(unsavedLightImg.save(QDir(outDir).filePath(QStringLiteral("unsaved-dialog-light.png"))));
+        EXPECT_GT(meanLuminance(unsavedLightImg), 140.0);
+        unsavedLight.close();
+
+        // Capture workspace with a dirty '*' frozen-snapshot tab in Dark & Light
+        QImage snapImg(256, 256, QImage::Format_Grayscale16);
+        snapImg.fill(30000);
+        const QString snapId = images.openInMemoryResultImage(
+            snapImg, QStringLiteral("实时采集 · 快照 #1"),
+            QStringLiteral("冻结快照 · 256×256 16-bit"));
+        ASSERT_FALSE(snapId.isEmpty());
+        shell.activateDocument(snapId);
+        tm.applyAppearance(2);
+        pumpEvents(60);
+        ASSERT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("workspace-dirty-snapshot-dark.png"))));
+        tm.applyAppearance(1);
+        pumpEvents(60);
+        ASSERT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("workspace-dirty-snapshot-light.png"))));
+        tm.applyAppearance(2);
+        pumpEvents(40);
+
+        images.onUnsavedPromptOverride = [](const std::vector<ct::UnsavedDocumentEntry> &,
+                                            workbench::DocumentCloseReason) {
+            ct::UnsavedPromptResult r;
+            r.action = ct::UnsavedPromptAction::DiscardAll;
+            return r;
+        };
+        QEventLoop closeSnapLoop;
+        bool snapClosed = false;
+        shell.closeDocument(snapId, [&](bool) {
+            snapClosed = true;
+            closeSnapLoop.quit();
+        });
+        if (!snapClosed) {
+            closeSnapLoop.exec();
+        }
+        images.onUnsavedPromptOverride = nullptr;
+        shell.activateDocument(docId);
+        pumpEvents(40);
+    }
+
     // 6. SplashScreen (must have solid painted background, never hollow/blank)
     ct::SplashScreen splash(QStringLiteral("1.0.0"));
     splash.show();
@@ -314,12 +464,17 @@ TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
     EXPECT_GT(meanLuminance(splashImg), 12.0);
     splash.close();
 
-    // 7. Capture maximized 图像处理 & 设备 Ribbon pages as well
+    // 7. Capture maximized 图像增强与校准, 高级复原与融合 & 设备 Ribbon pages as well
     tm.applyAppearance(2);
-    shell.setCurrentPage(QStringLiteral("图像处理"));
+    shell.setCurrentPage(QStringLiteral("图像增强与校准"));
     pumpEvents(80);
     ASSERT_TRUE(shell.window()->grab().toImage().save(
         QDir(outDir).filePath(QStringLiteral("07-dark-imgproc-maximized.png"))));
+
+    shell.setCurrentPage(QStringLiteral("高级复原与融合"));
+    pumpEvents(80);
+    ASSERT_TRUE(shell.window()->grab().toImage().save(
+        QDir(outDir).filePath(QStringLiteral("07b-dark-advanced-maximized.png"))));
 
     shell.setCurrentPage(QStringLiteral("设备"));
     pumpEvents(80);
@@ -472,7 +627,12 @@ TEST(CtVisual, ReopenedPanelRespectsContentMinimumAfterRestore) {
     EXPECT_GE(dock->minimumSizeHint().width(),388);
     QString error;
     ASSERT_TRUE(shell.saveLayout(&error));
-    ASSERT_TRUE(shell.restoreLayout(&error));
+    bool restoredPanel = false;
+    shell.restoreLayout([&restoredPanel, &error](bool ok, const QString &err) {
+        restoredPanel = ok;
+        error = err;
+    });
+    ASSERT_TRUE(restoredPanel) << error.toStdString();
     ASSERT_TRUE(shell.setPanelVisible(QStringLiteral("test.panel"),false)); pumpEvents();
     ASSERT_TRUE(shell.setPanelVisible(QStringLiteral("test.panel"),true)); pumpEvents();
     EXPECT_GE(dock->dockAreaWidget()->width(),388);
@@ -673,7 +833,13 @@ TEST(CtVisual, UnifiedJointOutlineAcrossWorkspaceTransitions) {
         verify(a,prefix+QStringLiteral("child-window-activation"));
         ASSERT_TRUE(shell.splitDocumentRelative(b,a,Qt::Horizontal)); verify(b,prefix+QStringLiteral("split"));
         click(dynamic_cast<ct::ImageWindow *>(shell.documentWidget(a))->canvas()); verify(a,prefix+QStringLiteral("split-canvas"));
-        QString error; ASSERT_TRUE(shell.saveLayout(&error)); ASSERT_TRUE(shell.restoreLayout(&error));
+        QString error; ASSERT_TRUE(shell.saveLayout(&error));
+        bool restoredLoop = false;
+        shell.restoreLayout([&restoredLoop, &error](bool ok, const QString &err) {
+            restoredLoop = ok;
+            error = err;
+        });
+        ASSERT_TRUE(restoredLoop) << error.toStdString();
         verify(a,prefix+QStringLiteral("restored"));
         ASSERT_TRUE(shell.activateDocument(b)); verify(b,prefix+QStringLiteral("restored-tab"));
         ASSERT_TRUE(shell.dockDocument(b));

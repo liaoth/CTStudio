@@ -1,5 +1,5 @@
-#include "MetrologyFramework.h"
-#include "CvQtBridge.h"
+#include "processing/MetrologyFramework.h"
+#include "processing/CvQtBridge.h"
 
 #include "../../third_party/edges_subpix/EdgesSubPix.h"
 
@@ -32,12 +32,52 @@ RoiPixelStats computeMaskStats(const cv::Mat &src, const cv::Mat &mask) {
     cv::Scalar meanS, stdS;
     cv::meanStdDev(src, meanS, stdS, mask);
 
+    // Exact percentiles (P05, Median, P95) via histogram for 8U/16U
+    const int bins = (src.depth() == CV_16U) ? 65536 : 256;
+    std::vector<std::uint64_t> hist(static_cast<std::size_t>(bins), 0);
+    std::uint64_t total = 0;
+    for (int y = 0; y < src.rows; ++y) {
+        const auto *mRow = mask.ptr<std::uint8_t>(y);
+        if (src.depth() == CV_16U) {
+            const auto *sRow = src.ptr<std::uint16_t>(y);
+            for (int x = 0; x < src.cols; ++x) {
+                if (mRow[x]) {
+                    ++hist[sRow[x]];
+                    ++total;
+                }
+            }
+        } else {
+            const auto *sRow = src.ptr<std::uint8_t>(y);
+            for (int x = 0; x < src.cols; ++x) {
+                if (mRow[x]) {
+                    ++hist[sRow[x]];
+                    ++total;
+                }
+            }
+        }
+    }
+
+    auto quantileAt = [&](double q) -> double {
+        if (total == 0) return 0.0;
+        const std::uint64_t target =
+            static_cast<std::uint64_t>(std::clamp(q, 0.0, 1.0) * static_cast<double>(total - 1));
+        std::uint64_t acc = 0;
+        for (int i = 0; i < bins; ++i) {
+            acc += hist[static_cast<std::size_t>(i)];
+            if (acc > target) return static_cast<double>(i);
+        }
+        return static_cast<double>(bins - 1);
+    };
+
     st.valid = true;
     st.pixelCount = static_cast<std::uint64_t>(count);
     st.minVal = minV;
     st.maxVal = maxV;
     st.meanVal = meanS[0];
     st.stdDev = stdS[0];
+    st.p05Val = quantileAt(0.05);
+    st.medianVal = quantileAt(0.50);
+    st.p95Val = quantileAt(0.95);
     st.snr = (st.stdDev > 1e-9) ? (st.meanVal / st.stdDev) : 0.0;
     return st;
 }
@@ -67,7 +107,6 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
     cv::Mat f32;
     src.convertTo(f32, CV_32F);
 
-    // Sample perpendicular band using OpenCV bilinear getRectSubPix
     std::vector<double> profile(static_cast<std::size_t>(nSamples), 0.0);
     cv::Mat patch(1, 1, CV_32FC1);
     for (int i = 0; i < nSamples; ++i) {
@@ -91,7 +130,6 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
         profile[static_cast<std::size_t>(i)] = (cnt > 0) ? (acc / cnt) : 0.0;
     }
 
-    // Build 1D Gaussian first-derivative kernel in oversampled coordinates
     const double sigmaS = std::clamp(opts.smoothSigma, 0.5, 6.0) / step;
     const int kr = std::max(2, static_cast<int>(std::ceil(3.0 * sigmaS)));
     std::vector<double> dKernel(static_cast<std::size_t>(2 * kr + 1), 0.0);
@@ -106,14 +144,12 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
         for (auto &v : dKernel) v /= normSum;
     }
 
-    // Convolve 1D profile with Gaussian derivative (sign: positive = dark->bright)
     std::vector<double> grad(static_cast<std::size_t>(nSamples), 0.0);
     double maxAbsGrad = 0.0;
     for (int i = 0; i < nSamples; ++i) {
         double g = 0.0;
         for (int k = -kr; k <= kr; ++k) {
             const int idx = std::clamp(i + k, 0, nSamples - 1);
-            // Reverse sign so profile[i+1] - profile[i-1] > 0 gives positive grad
             g -= profile[static_cast<std::size_t>(idx)] *
                  dKernel[static_cast<std::size_t>(k + kr)];
         }
@@ -125,7 +161,7 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
     const double thresh = std::max(minFloor,
                                    maxAbsGrad * std::clamp(opts.gradientThresholdRatio, 0.05, 0.85));
     if (maxAbsGrad < minFloor) {
-        return false; // Flat/uniform background — no physical edge present!
+        return false;
     }
 
     struct Peak {
@@ -142,7 +178,6 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
         const double agPrev = std::abs(grad[static_cast<std::size_t>(i - 1)]);
         const double agNext = std::abs(grad[static_cast<std::size_t>(i + 1)]);
         if (ag >= agPrev && ag > agNext) {
-            // 3-point parabolic sub-pixel peak refinement
             const double denom = agPrev - 2.0 * ag + agNext;
             double delta = 0.0;
             if (std::abs(denom) > 1e-12) {
@@ -156,8 +191,6 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
         return false;
     }
 
-    // Select the outermost significant edge pair (first edge near P1, last edge near P2)
-    // provided they are separated by at least 2.0 px.
     const double t1 = peaks.front().subIdx * step;
     const double t2 = peaks.back().subIdx * step;
     if (std::abs(t2 - t1) < 2.0) {
@@ -168,8 +201,6 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
     return true;
 }
 
-// GitHub songyuncen/EdgesSubPix (Steger 2nd-order facet model) sub-pixel edge snapping
-// inside the caliper corridor ROI, with fallback to Caliper1D.
 bool detectEdgesSteger(const cv::Mat &src,
                        const QPointF &p1,
                        const QPointF &p2,
@@ -198,7 +229,6 @@ bool detectEdgesSteger(const cv::Mat &src,
         return detectEdgesCaliper1D(src, p1, p2, opts, outEdge1, outEdge2);
     }
 
-    // Local dynamic-range normalized 8-bit patch for Steger EdgesSubPix
     cv::Mat patch = src(roi);
     double minV = 0.0, maxV = 0.0;
     cv::minMaxLoc(patch, &minV, &maxV);
@@ -245,7 +275,6 @@ bool detectEdgesSteger(const cv::Mat &src,
         return detectEdgesCaliper1D(src, p1, p2, opts, outEdge1, outEdge2);
     }
 
-    // Refine first/last cluster center along line
     auto averageCluster = [&](double targetT) -> QPointF {
         double sumT = 0.0;
         int cnt = 0;
@@ -293,6 +322,46 @@ public:
                 item.edgePoint1 = e1;
                 item.edgePoint2 = e2;
                 item.edgeDistancePx = distPts(e1, e2);
+            }
+        }
+    }
+};
+
+class ProfileToolDescriptor final : public IMeasurementToolDescriptor {
+public:
+    QString id() const override { return QStringLiteral("measure.profile"); }
+    QString displayName() const override { return QStringLiteral("灰度剖面"); }
+    QString iconName() const override { return QStringLiteral("data_line"); }
+    QString tooltip() const override {
+        return QStringLiteral("绘制剖面线，实时查看沿线 8/16-bit 原始灰度剖面曲线与梯度统计");
+    }
+    MeasurementKind kind() const override { return MeasurementKind::Profile; }
+    void computeMetrics(MeasurementItem &item, const cv::Mat &src,
+                        const EdgeDetectOptions &edgeOpts) const override {
+        if (item.points.size() < 2) return;
+        item.fullLengthPx = distPts(item.points[0], item.points[1]);
+        item.edgeDetected = false;
+        item.edgeDistancePx = item.fullLengthPx;
+        if (item.caliperBandWidthPx < 1) item.caliperBandWidthPx = std::max(1, edgeOpts.bandWidthPx);
+        if (!src.empty()) {
+            const auto prof = extractLineProfile(src, item.points[0], item.points[1],
+                                                 item.caliperBandWidthPx, 0.0);
+            if (prof.valid) {
+                item.roiStats.valid = true;
+                item.roiStats.pixelCount = prof.samples.size();
+                item.roiStats.minVal = prof.minVal;
+                item.roiStats.maxVal = prof.maxVal;
+                item.roiStats.meanVal = prof.meanVal;
+                item.roiStats.stdDev = prof.stdDev;
+                item.roiStats.snr = (prof.stdDev > 1e-9) ? (prof.meanVal / prof.stdDev) : 0.0;
+                std::vector<double> vals;
+                vals.reserve(prof.samples.size());
+                for (const auto &s : prof.samples) vals.push_back(s.intensity);
+                std::sort(vals.begin(), vals.end());
+                const std::size_t n = vals.size();
+                item.roiStats.p05Val = vals[static_cast<std::size_t>(0.05 * (n - 1))];
+                item.roiStats.medianVal = vals[n / 2];
+                item.roiStats.p95Val = vals[static_cast<std::size_t>(0.95 * (n - 1))];
             }
         }
     }
@@ -346,10 +415,7 @@ public:
         item.areaPx2 = kPi * r * r;
         item.perimeterPx = 2.0 * kPi * r;
         if (!src.empty() && r >= 1.0) {
-            cv::Mat mask = cv::Mat::zeros(src.size(), CV_8UC1);
-            cv::circle(mask, cv::Point(static_cast<int>(std::lround(c.x())),
-                                       static_cast<int>(std::lround(c.y()))),
-                       static_cast<int>(std::lround(r)), cv::Scalar(255), cv::FILLED);
+            cv::Mat mask = buildMeasurementMask(item, src.size());
             item.roiStats = computeMaskStats(src, mask);
         }
     }
@@ -375,21 +441,12 @@ public:
         item.heightPx = h;
         item.radiusPx = (std::abs(w - h) < 0.5) ? ((a + b) * 0.5) : 0.0;
         item.areaPx2 = kPi * a * b;
-        // Ramanujan accurate ellipse perimeter approximation
         item.perimeterPx = (a + b > 1e-9)
                                ? kPi * (3.0 * (a + b) -
                                         std::sqrt(std::max(0.0, (3.0 * a + b) * (a + 3.0 * b))))
                                : 0.0;
         if (!src.empty() && a >= 1.0 && b >= 1.0) {
-            const double cx = (item.points[0].x() + item.points[1].x()) * 0.5;
-            const double cy = (item.points[0].y() + item.points[1].y()) * 0.5;
-            cv::Mat mask = cv::Mat::zeros(src.size(), CV_8UC1);
-            cv::ellipse(mask,
-                        cv::Point(static_cast<int>(std::lround(cx)),
-                                  static_cast<int>(std::lround(cy))),
-                        cv::Size(static_cast<int>(std::lround(a)),
-                                 static_cast<int>(std::lround(b))),
-                        0.0, 0.0, 360.0, cv::Scalar(255), cv::FILLED);
+            cv::Mat mask = buildMeasurementMask(item, src.size());
             item.roiStats = computeMaskStats(src, mask);
         }
     }
@@ -416,16 +473,8 @@ public:
         item.areaPx2 = item.widthPx * item.heightPx;
         item.perimeterPx = 2.0 * (item.widthPx + item.heightPx);
         if (!src.empty() && item.widthPx >= 1.0 && item.heightPx >= 1.0) {
-            cv::Rect r(static_cast<int>(std::floor(x0)),
-                       static_cast<int>(std::floor(y0)),
-                       static_cast<int>(std::ceil(item.widthPx)),
-                       static_cast<int>(std::ceil(item.heightPx)));
-            r &= cv::Rect(0, 0, src.cols, src.rows);
-            if (r.width > 0 && r.height > 0) {
-                cv::Mat mask = cv::Mat::zeros(src.size(), CV_8UC1);
-                cv::rectangle(mask, r, cv::Scalar(255), cv::FILLED);
-                item.roiStats = computeMaskStats(src, mask);
-            }
+            cv::Mat mask = buildMeasurementMask(item, src.size());
+            item.roiStats = computeMaskStats(src, mask);
         }
     }
 };
@@ -447,27 +496,203 @@ public:
             return;
         }
         std::vector<cv::Point2f> polyF;
-        std::vector<cv::Point> polyI;
         polyF.reserve(static_cast<std::size_t>(item.points.size()));
-        polyI.reserve(static_cast<std::size_t>(item.points.size()));
         for (const auto &p : item.points) {
             polyF.emplace_back(static_cast<float>(p.x()), static_cast<float>(p.y()));
-            polyI.emplace_back(static_cast<int>(std::lround(p.x())),
-                               static_cast<int>(std::lround(p.y())));
         }
-        // OpenCV native Shoelace area & perimeter
         item.areaPx2 = cv::contourArea(polyF);
         item.perimeterPx = cv::arcLength(polyF, true);
         if (!src.empty()) {
-            cv::Mat mask = cv::Mat::zeros(src.size(), CV_8UC1);
-            std::vector<std::vector<cv::Point>> pts{polyI};
-            cv::fillPoly(mask, pts, cv::Scalar(255));
+            cv::Mat mask = buildMeasurementMask(item, src.size());
             item.roiStats = computeMaskStats(src, mask);
         }
     }
 };
 
 } // namespace
+
+cv::Mat buildMeasurementMask(const MeasurementItem &item, const cv::Size &imageSize) {
+    if (imageSize.width <= 0 || imageSize.height <= 0) return {};
+    cv::Mat mask = cv::Mat::zeros(imageSize, CV_8UC1);
+    switch (item.kind) {
+    case MeasurementKind::Circle: {
+        if (item.points.size() < 2) return {};
+        const double r = distPts(item.points[0], item.points[1]);
+        if (r < 1.0) return {};
+        cv::circle(mask,
+                   cv::Point(static_cast<int>(std::lround(item.points[0].x())),
+                             static_cast<int>(std::lround(item.points[0].y()))),
+                   static_cast<int>(std::lround(r)), cv::Scalar(255), cv::FILLED);
+        return mask;
+    }
+    case MeasurementKind::Ellipse: {
+        if (item.points.size() < 2) return {};
+        const double a = std::abs(item.points[1].x() - item.points[0].x()) * 0.5;
+        const double b = std::abs(item.points[1].y() - item.points[0].y()) * 0.5;
+        if (a < 1.0 || b < 1.0) return {};
+        const double cx = (item.points[0].x() + item.points[1].x()) * 0.5;
+        const double cy = (item.points[0].y() + item.points[1].y()) * 0.5;
+        cv::ellipse(mask,
+                    cv::Point(static_cast<int>(std::lround(cx)),
+                              static_cast<int>(std::lround(cy))),
+                    cv::Size(static_cast<int>(std::lround(a)),
+                             static_cast<int>(std::lround(b))),
+                    0.0, 0.0, 360.0, cv::Scalar(255), cv::FILLED);
+        return mask;
+    }
+    case MeasurementKind::Rectangle: {
+        if (item.points.size() < 2) return {};
+        const double x0 = std::min(item.points[0].x(), item.points[1].x());
+        const double y0 = std::min(item.points[0].y(), item.points[1].y());
+        const double w = std::abs(item.points[1].x() - item.points[0].x());
+        const double h = std::abs(item.points[1].y() - item.points[0].y());
+        cv::Rect r(static_cast<int>(std::floor(x0)), static_cast<int>(std::floor(y0)),
+                   static_cast<int>(std::ceil(w)), static_cast<int>(std::ceil(h)));
+        r &= cv::Rect(0, 0, imageSize.width, imageSize.height);
+        if (r.width <= 0 || r.height <= 0) return {};
+        cv::rectangle(mask, r, cv::Scalar(255), cv::FILLED);
+        return mask;
+    }
+    case MeasurementKind::Polygon: {
+        if (item.points.size() < 3) return {};
+        std::vector<cv::Point> polyI;
+        polyI.reserve(static_cast<std::size_t>(item.points.size()));
+        for (const auto &p : item.points) {
+            polyI.emplace_back(static_cast<int>(std::lround(p.x())),
+                               static_cast<int>(std::lround(p.y())));
+        }
+        std::vector<std::vector<cv::Point>> pts{polyI};
+        cv::fillPoly(mask, pts, cv::Scalar(255));
+        return mask;
+    }
+    case MeasurementKind::Line:
+    case MeasurementKind::Angle:
+    case MeasurementKind::Profile:
+        return {};
+    }
+    return {};
+}
+
+LineProfileData extractLineProfile(const cv::Mat &src,
+                                   const QPointF &p1,
+                                   const QPointF &p2,
+                                   int bandWidthPx,
+                                   double pixelSpacingMm) {
+    LineProfileData out;
+    if (src.empty()) return out;
+    const double dx = p2.x() - p1.x();
+    const double dy = p2.y() - p1.y();
+    const double len = std::hypot(dx, dy);
+    if (len < 1.0) return out;
+
+    const double ux = dx / len;
+    const double uy = dy / len;
+    const double nx = -uy;
+    const double ny = ux;
+    const int bw = std::clamp(bandWidthPx, 1, 21);
+    const int halfBand = bw / 2;
+
+    const int nSamples = std::clamp(static_cast<int>(std::ceil(len)) + 1, 2, 4096);
+    const double step = len / static_cast<double>(nSamples - 1);
+
+    cv::Mat f32;
+    src.convertTo(f32, CV_32F);
+    cv::Mat patch(1, 1, CV_32FC1);
+
+    out.p1 = p1;
+    out.p2 = p2;
+    out.bandWidthPx = bw;
+    out.totalLengthPx = len;
+    out.pixelSpacingMm = std::max(0.0, pixelSpacingMm);
+    out.samples.reserve(static_cast<std::size_t>(nSamples));
+
+    double minV = std::numeric_limits<double>::max();
+    double maxV = std::numeric_limits<double>::lowest();
+    double sum = 0.0;
+    double sumSq = 0.0;
+
+    for (int i = 0; i < nSamples; ++i) {
+        const double dist = i * step;
+        const double cx = p1.x() + ux * dist;
+        const double cy = p1.y() + uy * dist;
+        double acc = 0.0;
+        int cnt = 0;
+        for (int b = -halfBand; b <= halfBand; ++b) {
+            const float sx = static_cast<float>(cx + nx * b);
+            const float sy = static_cast<float>(cy + ny * b);
+            if (sx < 0.0f || sy < 0.0f ||
+                sx > static_cast<float>(f32.cols - 1) ||
+                sy > static_cast<float>(f32.rows - 1)) {
+                continue;
+            }
+            cv::getRectSubPix(f32, cv::Size(1, 1), cv::Point2f(sx, sy), patch);
+            acc += static_cast<double>(patch.at<float>(0, 0));
+            ++cnt;
+        }
+        const double val = (cnt > 0) ? (acc / cnt) : 0.0;
+        minV = std::min(minV, val);
+        maxV = std::max(maxV, val);
+        sum += val;
+        sumSq += val * val;
+
+        LineProfileSample s;
+        s.distancePx = dist;
+        s.distanceMm = (pixelSpacingMm > 1e-9) ? (dist * pixelSpacingMm) : 0.0;
+        s.imageX = cx;
+        s.imageY = cy;
+        s.intensity = val;
+        out.samples.push_back(s);
+    }
+
+    // Central difference gradient along profile
+    double maxG = 0.0;
+    for (std::size_t i = 0; i < out.samples.size(); ++i) {
+        double g = 0.0;
+        if (i == 0 && out.samples.size() > 1) {
+            g = (out.samples[1].intensity - out.samples[0].intensity) / std::max(1e-6, step);
+        } else if (i + 1 == out.samples.size() && out.samples.size() > 1) {
+            g = (out.samples[i].intensity - out.samples[i - 1].intensity) / std::max(1e-6, step);
+        } else if (out.samples.size() > 2) {
+            g = (out.samples[i + 1].intensity - out.samples[i - 1].intensity) / std::max(1e-6, 2.0 * step);
+        }
+        out.samples[i].gradient = g;
+        maxG = std::max(maxG, std::abs(g));
+    }
+
+    const double invN = 1.0 / static_cast<double>(out.samples.size());
+    out.valid = !out.samples.empty();
+    out.minVal = minV;
+    out.maxVal = maxV;
+    out.meanVal = sum * invN;
+    out.stdDev = std::sqrt(std::max(0.0, sumSq * invN - out.meanVal * out.meanVal));
+    out.maxAbsGrad = maxG;
+    return out;
+}
+
+QString exportLineProfileCsv(const LineProfileData &profile) {
+    QString out;
+    QTextStream ts(&out);
+    ts << "Index,DistancePx,DistanceMm,ImageX,ImageY,Intensity,Gradient\n";
+    for (std::size_t i = 0; i < profile.samples.size(); ++i) {
+        const auto &s = profile.samples[i];
+        ts << i << ","
+           << s.distancePx << ","
+           << s.distanceMm << ","
+           << s.imageX << ","
+           << s.imageY << ","
+           << s.intensity << ","
+           << s.gradient << "\n";
+    }
+    return out;
+}
+
+double computeRoiCnr(const RoiPixelStats &target, const RoiPixelStats &background) {
+    if (!target.valid || !background.valid) return 0.0;
+    const double denom = std::sqrt(0.5 * (target.stdDev * target.stdDev +
+                                          background.stdDev * background.stdDev));
+    if (denom <= 1e-9) return 0.0;
+    return std::abs(target.meanVal - background.meanVal) / denom;
+}
 
 QString measurementKindName(MeasurementKind kind) {
     switch (kind) {
@@ -477,6 +702,7 @@ QString measurementKindName(MeasurementKind kind) {
     case MeasurementKind::Ellipse: return QStringLiteral("椭圆");
     case MeasurementKind::Rectangle: return QStringLiteral("矩形");
     case MeasurementKind::Polygon: return QStringLiteral("多边形");
+    case MeasurementKind::Profile: return QStringLiteral("剖面");
     }
     return QStringLiteral("测量");
 }
@@ -495,6 +721,12 @@ QString MeasurementItem::primaryDisplayText(double pixelSpacingMm) const {
                          .arg(dPx, 0, 'f', 2)
                    : QStringLiteral("%1%2 px").arg(prefix).arg(dPx, 0, 'f', 2);
     }
+    case MeasurementKind::Profile:
+        return hasMm
+                   ? QStringLiteral("剖面 %1 mm (%2 px)")
+                         .arg(fullLengthPx * pixelSpacingMm, 0, 'f', 3)
+                         .arg(fullLengthPx, 0, 'f', 1)
+                   : QStringLiteral("剖面 %1 px").arg(fullLengthPx, 0, 'f', 1);
     case MeasurementKind::Angle:
         return QStringLiteral("%1° (优角 %2°)")
             .arg(angleDeg, 0, 'f', 2)
@@ -524,13 +756,24 @@ QString MeasurementItem::secondaryDisplayText(double pixelSpacingMm) const {
         }
         return QStringLiteral("手动两点测距");
     }
+    if (kind == MeasurementKind::Profile) {
+        if (roiStats.valid) {
+            return QStringLiteral("带宽 %1 px · Min=%2 Max=%3 μ=%4 σ=%5")
+                .arg(caliperBandWidthPx)
+                .arg(roiStats.minVal, 0, 'f', 0)
+                .arg(roiStats.maxVal, 0, 'f', 0)
+                .arg(roiStats.meanVal, 0, 'f', 1)
+                .arg(roiStats.stdDev, 0, 'f', 1);
+        }
+        return QStringLiteral("1D 灰度剖面线");
+    }
     if (kind == MeasurementKind::Angle) {
         return QStringLiteral("三点夹角测量");
     }
     QString geom;
     if (kind == MeasurementKind::Circle ||
         (kind == MeasurementKind::Ellipse && radiusPx > 0.0)) {
-        const double r = (kind == MeasurementKind::Circle) ? radiusPx : radiusPx;
+        const double r = radiusPx;
         geom = hasMm
                    ? QStringLiteral("圆 D=%1 mm (R=%2) · 周长 %3 mm")
                          .arg(2.0 * r * pixelSpacingMm, 0, 'f', 3)
@@ -560,10 +803,16 @@ QString MeasurementItem::secondaryDisplayText(double pixelSpacingMm) const {
                          .arg(perimeterPx, 0, 'f', 1);
     }
     if (roiStats.valid) {
-        geom += QStringLiteral(" · μ=%1 σ=%2 SNR=%3")
+        geom += QStringLiteral(" · μ=%1 中位=%2 σ=%3 P5/95=%4/%5 SNR=%6")
                     .arg(roiStats.meanVal, 0, 'f', 1)
+                    .arg(roiStats.medianVal, 0, 'f', 0)
                     .arg(roiStats.stdDev, 0, 'f', 1)
+                    .arg(roiStats.p05Val, 0, 'f', 0)
+                    .arg(roiStats.p95Val, 0, 'f', 0)
                     .arg(roiStats.snr, 0, 'f', 1);
+        if (roiStats.cnr > 1e-6) {
+            geom += QStringLiteral(" CNR=%1").arg(roiStats.cnr, 0, 'f', 2);
+        }
     }
     return geom;
 }
@@ -586,7 +835,6 @@ void recomputeMeasurement(MeasurementItem &item,
     if (auto tool = MeasurementToolRegistry::instance().find(item.kind)) {
         tool->computeMetrics(item, src, edgeOpts);
     } else if (item.kind == MeasurementKind::Circle) {
-        // Backward compatibility for legacy Circle measurement items
         CircleToolDescriptor legacyCircle;
         legacyCircle.computeMetrics(item, src, edgeOpts);
     }
@@ -596,7 +844,7 @@ QString exportMeasurementsCsv(const std::vector<MeasurementItem> &items,
                               double pixelSpacingMm) {
     QString out;
     QTextStream ts(&out);
-    ts << "ID,Type,PrimaryValue,Details,PixelSpacingMm,Mean,StdDev,Min,Max,SNR,PixelCount\n";
+    ts << "ID,Type,PrimaryValue,Details,PixelSpacingMm,Mean,Median,StdDev,Min,Max,P05,P95,SNR,CNR,PixelCount\n";
     for (const auto &it : items) {
         auto esc = [](QString s) {
             s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
@@ -608,10 +856,14 @@ QString exportMeasurementsCsv(const std::vector<MeasurementItem> &items,
            << esc(it.secondaryDisplayText(pixelSpacingMm)) << ","
            << pixelSpacingMm << ","
            << it.roiStats.meanVal << ","
+           << it.roiStats.medianVal << ","
            << it.roiStats.stdDev << ","
            << it.roiStats.minVal << ","
            << it.roiStats.maxVal << ","
+           << it.roiStats.p05Val << ","
+           << it.roiStats.p95Val << ","
            << it.roiStats.snr << ","
+           << it.roiStats.cnr << ","
            << it.roiStats.pixelCount << "\n";
     }
     return out;
@@ -619,6 +871,7 @@ QString exportMeasurementsCsv(const std::vector<MeasurementItem> &items,
 
 MeasurementToolRegistry::MeasurementToolRegistry() {
     registerTool(std::make_shared<LineToolDescriptor>());
+    registerTool(std::make_shared<ProfileToolDescriptor>());
     registerTool(std::make_shared<AngleToolDescriptor>());
     registerTool(std::make_shared<EllipseToolDescriptor>());
     registerTool(std::make_shared<RectangleToolDescriptor>());

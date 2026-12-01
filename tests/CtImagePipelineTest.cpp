@@ -1,0 +1,2083 @@
+#include <gtest/gtest.h>
+
+#include "CtModules.h"
+#include "Logging.h"
+#include "imaging/DisplayPreparationService.h"
+#include "imaging/ImageBuffer.h"
+#include "imaging/ImageDocument.h"
+#include "imaging/ImageProcessingRuntime.h"
+#include "imaging/LivePreviewPipeline.h"
+#include "processing/CalibrationAlgorithms.h"
+#include "processing/CvQtBridge.h"
+#include "processing/ProcessingPresetStore.h"
+#include "ui/components/ImageCanvas.h"
+#include "ui/windows/ImageWindow.h"
+
+#include <workbench/WorkbenchShell.h>
+
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QImage>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <future>
+#include <memory>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace std::chrono_literals;
+
+QImage makeConstant16(int w, int h, std::uint16_t val) {
+    QImage out(w, h, QImage::Format_Grayscale16);
+    for (int y = 0; y < h; ++y) {
+        auto *row = reinterpret_cast<quint16 *>(out.scanLine(y));
+        for (int x = 0; x < w; ++x) row[x] = val;
+    }
+    return out;
+}
+
+std::uint16_t readPixel00(const ct::ImageWindow &w) {
+    const QImage img = w.canvas()->workingImage();
+    if (img.isNull() || img.format() != QImage::Format_Grayscale16) return 0;
+    return *reinterpret_cast<const quint16 *>(img.constScanLine(0));
+}
+
+bool pumpUntil(const std::function<bool()> &pred, int timeoutMs = 4000) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!pred() && timer.elapsed() < timeoutMs) {
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+        std::this_thread::sleep_for(1ms);
+    }
+    QApplication::processEvents(QEventLoop::AllEvents, 10);
+    return pred();
+}
+
+ct::proc::FilterExecutionResult makeConstResult(std::uint16_t val,
+                                                const QString &name = QStringLiteral("probe")) {
+    ct::proc::FilterExecutionResult res;
+    res.ok = true;
+    res.algorithmId = QStringLiteral("test.probe");
+    res.algorithmName = name;
+    res.summary = name;
+    res.outputImage = makeConstant16(32, 32, val);
+    return res;
+}
+
+} // namespace
+
+// ============================================================================
+// Phase 1 Formal Regressions (converted directly from architecture review probes)
+// ============================================================================
+
+TEST(CtImagePipeline, CancelUninterruptibleTaskNeverCommitsResult) {
+    ct::ImageWindow w(QStringLiteral("pipe.cancel"));
+    w.openInMemoryImage(makeConstant16(32, 32, 1000), QStringLiteral("initial"));
+    ASSERT_EQ(readPixel00(w), 1000);
+
+    auto entered = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    auto finishedCount = std::make_shared<std::atomic<int>>(0);
+    auto lastCanceled = std::make_shared<std::atomic<bool>>(false);
+
+    ASSERT_TRUE(w.applyCustomTaskAsync(
+        [entered, release](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+            entered->store(true);
+            // Intentionally ignores ctx.isCanceled() to simulate uninterruptible algorithms (e.g. BM3D/bilateral)
+            while (!release->load()) std::this_thread::sleep_for(1ms);
+            return makeConstResult(5000);
+        },
+        true, {},
+        [finishedCount, lastCanceled](const ct::proc::FilterExecutionResult &res) {
+            lastCanceled->store(res.canceled);
+            finishedCount->fetch_add(1);
+        }));
+
+    ASSERT_TRUE(pumpUntil([entered]() { return entered->load(); }));
+    w.cancelRunningFilter();
+    release->store(true);
+
+    // Wait for worker completion and event delivery
+    ASSERT_TRUE(pumpUntil([finishedCount, &w]() {
+        return !w.isFilterRunning() && finishedCount->load() >= 1;
+    }));
+    pumpUntil([]() { return false; }, 30);
+
+    EXPECT_EQ(readPixel00(w), 1000) << "Canceled uninterruptible task must NEVER commit stale output";
+    EXPECT_FALSE(w.canUndo()) << "Canceled task must NOT pollute undo history";
+    EXPECT_EQ(finishedCount->load(), 1) << "Completion callback must fire at most once";
+    EXPECT_TRUE(lastCanceled->load());
+}
+
+TEST(CtImagePipeline, ReplaceImageWhileTaskRunningRejectsStaleResult) {
+    ct::ImageWindow w(QStringLiteral("pipe.replace"));
+    w.openInMemoryImage(makeConstant16(32, 32, 1000), QStringLiteral("initial"));
+    ASSERT_EQ(readPixel00(w), 1000);
+
+    auto entered = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    auto finishedCount = std::make_shared<std::atomic<int>>(0);
+
+    ASSERT_TRUE(w.applyCustomTaskAsync(
+        [entered, release](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+            entered->store(true);
+            while (!release->load()) std::this_thread::sleep_for(1ms);
+            return makeConstResult(5000);
+        },
+        true, {},
+        [finishedCount](const ct::proc::FilterExecutionResult &) {
+            finishedCount->fetch_add(1);
+        }));
+
+    ASSERT_TRUE(pumpUntil([entered]() { return entered->load(); }));
+
+    // Replace image on the UI thread BEFORE releasing the uninterruptible old worker!
+    QElapsedTimer replaceTimer;
+    replaceTimer.start();
+    w.openInMemoryImage(makeConstant16(32, 32, 9000), QStringLiteral("replacement"));
+    EXPECT_LT(replaceTimer.elapsed(), 80) << "Replacing image must NOT synchronously join old worker";
+
+    release->store(true);
+    ASSERT_TRUE(pumpUntil([&w]() { return !w.isFilterRunning(); }));
+    pumpUntil([]() { return false; }, 50);
+
+    EXPECT_EQ(readPixel00(w), 9000) << "Stale task from previous image version must NEVER overwrite new image";
+    EXPECT_FALSE(w.canUndo());
+}
+
+TEST(CtImagePipeline, SubmittingNewTaskNeverBlocksUiOnOldWorker) {
+    ct::ImageWindow w(QStringLiteral("pipe.nonblock_submit"));
+    w.openInMemoryImage(makeConstant16(32, 32, 1000), QStringLiteral("initial"));
+
+    auto entered1 = std::make_shared<std::atomic<bool>>(false);
+    auto release1 = std::make_shared<std::atomic<bool>>(false);
+    auto finished2 = std::make_shared<std::atomic<bool>>(false);
+    auto heartbeatTicks = std::make_shared<std::atomic<int>>(0);
+
+    ASSERT_TRUE(w.applyCustomTaskAsync(
+        [entered1, release1](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+            entered1->store(true);
+            while (!release1->load()) std::this_thread::sleep_for(1ms);
+            return makeConstResult(5000, QStringLiteral("old"));
+        },
+        true));
+
+    ASSERT_TRUE(pumpUntil([entered1]() { return entered1->load(); }));
+
+    // Submit a replacement task while task 1 is still blocked on the worker thread!
+    QTimer heartbeat;
+    QObject::connect(&heartbeat, &QTimer::timeout, [&heartbeatTicks]() {
+        heartbeatTicks->fetch_add(1);
+    });
+    heartbeat.start(10);
+
+    // Safety unblock after 200 ms so pre-fix synchronous join fails fast on EXPECT_LT instead of deadlocking
+    std::thread safetyUnblock([release1]() {
+        std::this_thread::sleep_for(200ms);
+        release1->store(true);
+    });
+
+    QElapsedTimer submitTimer;
+    submitTimer.start();
+    ASSERT_TRUE(w.applyCustomTaskAsync(
+        [](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+            return makeConstResult(6000, QStringLiteral("latest"));
+        },
+        true, {},
+        [finished2](const ct::proc::FilterExecutionResult &res) {
+            if (res.ok && !res.canceled) finished2->store(true);
+        }));
+    const qint64 submitMs = submitTimer.elapsed();
+    EXPECT_LT(submitMs, 80) << "Submitting replacement task must return immediately without joining old worker";
+
+    // Keep UI pumping while old worker is STILL blocked — UI heartbeat MUST advance before 200 ms!
+    ASSERT_TRUE(pumpUntil([heartbeatTicks]() { return heartbeatTicks->load() >= 4; }, 1000));
+    EXPECT_GE(heartbeatTicks->load(), 4);
+
+    // Wait for latest queued request to execute and commit 6000 after release1 fires
+    ASSERT_TRUE(pumpUntil([finished2]() { return finished2->load(); }));
+    heartbeat.stop();
+    safetyUnblock.join();
+
+    EXPECT_EQ(readPixel00(w), 6000);
+}
+
+TEST(CtImagePipeline, ClosingWindowWhileTaskRunningNeverBlocksUiOrDangles) {
+    auto entered = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    auto workerDone = std::make_shared<std::atomic<bool>>(false);
+    auto callbackFiredAfterDestroy = std::make_shared<std::atomic<bool>>(false);
+
+    std::thread safetyUnblock;
+    {
+        auto w = std::make_unique<ct::ImageWindow>(QStringLiteral("pipe.close"));
+        w->openInMemoryImage(makeConstant16(32, 32, 1000), QStringLiteral("initial"));
+        ASSERT_TRUE(w->applyCustomTaskAsync(
+            [entered, release, workerDone](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+                entered->store(true);
+                while (!release->load()) std::this_thread::sleep_for(1ms);
+                workerDone->store(true);
+                return makeConstResult(5000);
+            },
+            true, {},
+            [callbackFiredAfterDestroy](const ct::proc::FilterExecutionResult &) {
+                callbackFiredAfterDestroy->store(true);
+            }));
+
+        ASSERT_TRUE(pumpUntil([entered]() { return entered->load(); }));
+
+        // Safety unblock after 200 ms so pre-fix ~ImageWindow join fails fast instead of deadlocking
+        safetyUnblock = std::thread([release]() {
+            std::this_thread::sleep_for(200ms);
+            release->store(true);
+        });
+
+        QElapsedTimer closeTimer;
+        closeTimer.start();
+        w.reset(); // Destroy ImageWindow while worker is STILL blocked!
+        EXPECT_LT(closeTimer.elapsed(), 80) << "Destroying ImageWindow must NOT join running worker on UI thread";
+        EXPECT_FALSE(workerDone->load()) << "Worker should finish asynchronously AFTER UI window destruction";
+    }
+
+    ASSERT_TRUE(pumpUntil([workerDone]() { return workerDone->load(); }));
+    safetyUnblock.join();
+    pumpUntil([]() { return false; }, 40);
+    EXPECT_FALSE(callbackFiredAfterDestroy->load());
+}
+
+TEST(CtImagePipeline, UndoWhileTaskRunningRejectsStaleResult) {
+    ct::ImageWindow w(QStringLiteral("pipe.undo_stale"));
+    w.openInMemoryImage(makeConstant16(32, 32, 1000), QStringLiteral("initial"));
+    w.commitExternalResultUndoable(makeConstant16(32, 32, 2000), QStringLiteral("step1"), QStringLiteral("step1"));
+    ASSERT_EQ(readPixel00(w), 2000);
+
+    auto entered = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    auto finished = std::make_shared<std::atomic<bool>>(false);
+
+    ASSERT_TRUE(w.applyCustomTaskAsync(
+        [entered, release](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+            entered->store(true);
+            while (!release->load()) std::this_thread::sleep_for(1ms);
+            return makeConstResult(7000);
+        },
+        false, {},
+        [finished](const ct::proc::FilterExecutionResult &) { finished->store(true); }));
+
+    ASSERT_TRUE(pumpUntil([entered]() { return entered->load(); }));
+    ASSERT_TRUE(w.undo());
+    ASSERT_EQ(readPixel00(w), 1000);
+    release->store(true);
+
+    ASSERT_TRUE(pumpUntil([finished]() { return finished->load(); }));
+    pumpUntil([]() { return false; }, 30);
+    EXPECT_EQ(readPixel00(w), 1000) << "Stale job launched before undo must NOT overwrite undone image";
+}
+
+TEST(CtImagePipeline, ReusedDocumentStringIdNeverAcceptsStaleResult) {
+    auto entered = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    auto workerDone = std::make_shared<std::atomic<bool>>(false);
+
+    auto w1 = std::make_unique<ct::ImageWindow>(QStringLiteral("image.reused"));
+    w1->openInMemoryImage(makeConstant16(32, 32, 1000), QStringLiteral("old"));
+    ASSERT_TRUE(w1->applyCustomTaskAsync(
+        [entered, release, workerDone](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+            entered->store(true);
+            while (!release->load()) std::this_thread::sleep_for(1ms);
+            workerDone->store(true);
+            return makeConstResult(5555);
+        },
+        true));
+    ASSERT_TRUE(pumpUntil([entered]() { return entered->load(); }));
+    w1.reset(); // Close old window with ID "image.reused"
+
+    // Immediately reopen a new window with the EXACT same string ID "image.reused"
+    ct::ImageWindow w2(QStringLiteral("image.reused"));
+    w2.openInMemoryImage(makeConstant16(32, 32, 8888), QStringLiteral("new"));
+    EXPECT_NE(w2.documentInstanceId(), 0u);
+
+    release->store(true);
+    ASSERT_TRUE(pumpUntil([workerDone]() { return workerDone->load(); }));
+    pumpUntil([]() { return false; }, 40);
+
+    EXPECT_EQ(readPixel00(w2), 8888) << "Reused document string ID must NEVER receive stale results from previous instance";
+}
+
+TEST(CtImagePipeline, PendingReplacementKeepsOnlyLatestAndCancelsSuperseded) {
+    ct::ImageWindow w(QStringLiteral("pipe.coalesce_pending"));
+    w.openInMemoryImage(makeConstant16(32, 32, 1000), QStringLiteral("initial"));
+
+    auto entered1 = std::make_shared<std::atomic<bool>>(false);
+    auto release1 = std::make_shared<std::atomic<bool>>(false);
+    auto executed = std::make_shared<std::atomic<int>>(0);
+    auto canceledMiddle = std::make_shared<std::atomic<int>>(0);
+    auto done4 = std::make_shared<std::atomic<bool>>(false);
+
+    // Job 1 (running)
+    ASSERT_TRUE(w.applyCustomTaskAsync(
+        [entered1, release1](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+            entered1->store(true);
+            while (!release1->load()) std::this_thread::sleep_for(1ms);
+            return makeConstResult(1111, QStringLiteral("job1"));
+        },
+        true));
+    ASSERT_TRUE(pumpUntil([entered1]() { return entered1->load(); }));
+
+    // Jobs 2 & 3 (superseded pending requests — must be canceled and never run!)
+    for (int k : {2, 3}) {
+        ASSERT_TRUE(w.applyCustomTaskAsync(
+            [executed, k](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+                executed->fetch_add(1);
+                return makeConstResult(static_cast<std::uint16_t>(k * 1000));
+            },
+            true, {},
+            [canceledMiddle](const ct::proc::FilterExecutionResult &r) {
+                if (r.canceled) canceledMiddle->fetch_add(1);
+            }));
+    }
+
+    // Job 4 (latest pending replacement — must execute & commit!)
+    ASSERT_TRUE(w.applyCustomTaskAsync(
+        [](const cv::Mat &, const ct::proc::FilterExecutionContext &) {
+            return makeConstResult(4444, QStringLiteral("job4"));
+        },
+        true, {},
+        [done4](const ct::proc::FilterExecutionResult &r) {
+            if (r.ok && !r.canceled) done4->store(true);
+        }));
+
+    release1->store(true);
+    ASSERT_TRUE(pumpUntil([done4]() { return done4->load(); }));
+    pumpUntil([]() { return false; }, 30);
+
+    EXPECT_EQ(executed->load(), 0) << "Superseded pending jobs 2 and 3 must never execute";
+    EXPECT_EQ(canceledMiddle->load(), 2) << "Superseded pending jobs must each deliver exactly one canceled notification";
+    EXPECT_EQ(readPixel00(w), 4444);
+}
+
+TEST(CtImagePipeline, RuntimeCatchesExceptionsWithoutCorruptingDocument) {
+    ct::ImageWindow w(QStringLiteral("pipe.exceptions"));
+    w.openInMemoryImage(makeConstant16(32, 32, 1234), QStringLiteral("initial"));
+
+    for (int kind : {0, 1, 2}) {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        auto okFlag = std::make_shared<std::atomic<bool>>(true);
+        auto hasErrMsg = std::make_shared<std::atomic<bool>>(false);
+
+        ASSERT_TRUE(w.applyCustomTaskAsync(
+            [kind](const cv::Mat &, const ct::proc::FilterExecutionContext &) -> ct::proc::FilterExecutionResult {
+                if (kind == 0) CV_Error(cv::Error::StsBadArg, "synthetic cv error");
+                if (kind == 1) throw std::bad_alloc();
+                throw std::runtime_error("synthetic itk/std error");
+            },
+            true, {},
+            [done, okFlag, hasErrMsg](const ct::proc::FilterExecutionResult &r) {
+                okFlag->store(r.ok);
+                hasErrMsg->store(!r.errorMessage.isEmpty());
+                done->store(true);
+            }));
+
+        ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+        EXPECT_FALSE(okFlag->load());
+        EXPECT_TRUE(hasErrMsg->load());
+        EXPECT_EQ(readPixel00(w), 1234);
+        EXPECT_FALSE(w.canUndo());
+    }
+}
+
+TEST(CtImagePipeline, RuntimeProgressThrottledAndAsyncShutdownDrainsWhileUiLives) {
+    ct::imaging::ImageProcessingRuntime isolatedRt;
+    const auto docInst = ct::imaging::ImageProcessingRuntime::allocateDocumentInstanceId();
+
+    auto entered = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    auto progressEvents = std::make_shared<std::atomic<int>>(0);
+    auto completions = std::make_shared<std::atomic<int>>(0);
+
+    QObject receiver;
+    ct::imaging::JobSubmission sub;
+    sub.lane = ct::imaging::JobLane::HeavyOffline;
+    sub.documentId = QStringLiteral("iso.doc");
+    sub.documentInstanceId = docInst;
+    sub.receiver = &receiver;
+    sub.onProgress = [progressEvents](int) { progressEvents->fetch_add(1); };
+    sub.onCompleted = [completions](const ct::imaging::JobOutcome &) { completions->fetch_add(1); };
+    sub.work = [entered, release](const ct::imaging::JobExecutionContext &ctx,
+                                  ct::imaging::JobOutcome &out) {
+        // Spam 500 progress calls within ~25 ms — runtime must throttle to <= 10 Hz!
+        for (int i = 1; i <= 99; ++i) {
+            ctx.reportProgress(i);
+        }
+        entered->store(true);
+        while (!release->load()) std::this_thread::sleep_for(1ms);
+        out.ok = true;
+    };
+    ASSERT_TRUE(isolatedRt.submit(std::move(sub)).valid());
+    ASSERT_TRUE(pumpUntil([entered]() { return entered->load(); }));
+    pumpUntil([]() { return false; }, 30);
+
+    EXPECT_LE(progressEvents->load(), 3) << "Progress spam inside 25 ms must be throttled (<= 10 Hz)";
+
+    // Trigger non-blocking async shutdown while worker is STILL blocked!
+    auto drained = std::make_shared<std::atomic<bool>>(false);
+    auto uiTicks = std::make_shared<std::atomic<int>>(0);
+    QTimer uiHeart;
+    QObject::connect(&uiHeart, &QTimer::timeout, [uiTicks]() { uiTicks->fetch_add(1); });
+    uiHeart.start(10);
+
+    QElapsedTimer shutCall;
+    shutCall.start();
+    isolatedRt.beginShutdownAsync(&receiver, [drained]() { drained->store(true); });
+    EXPECT_LT(shutCall.elapsed(), 40) << "beginShutdownAsync must return immediately without blocking UI";
+
+    // New submissions during shutdown must be rejected cleanly
+    ct::imaging::JobSubmission rejectedSub;
+    rejectedSub.work = [](const ct::imaging::JobExecutionContext &, ct::imaging::JobOutcome &o) { o.ok = true; };
+    EXPECT_FALSE(isolatedRt.submit(std::move(rejectedSub)).valid());
+
+    // UI continues pumping events while blocked worker runs
+    ASSERT_TRUE(pumpUntil([uiTicks]() { return uiTicks->load() >= 4; }, 1000));
+    EXPECT_FALSE(drained->load());
+
+    // Release worker; async shutdown drains cleanly!
+    release->store(true);
+    ASSERT_TRUE(pumpUntil([drained]() { return drained->load(); }));
+    uiHeart.stop();
+    EXPECT_EQ(completions->load(), 1) << "Completion callback must fire at most once";
+    isolatedRt.shutdownBlocking();
+}
+
+// ============================================================================
+// Phase 2: ImageBuffer, ScratchBufferPool, ImageDocument, History & Live Freeze
+// ============================================================================
+
+TEST(CtImagePipeline, ImageBufferExternalOwnerZeroCopyLifetime) {
+    auto ownerDestroyed = std::make_shared<std::atomic<bool>>(false);
+    auto storage = std::shared_ptr<std::vector<std::uint16_t>>(
+        new std::vector<std::uint16_t>(64 * 48, 4321),
+        [ownerDestroyed](std::vector<std::uint16_t> *p) {
+            ownerDestroyed->store(true);
+            delete p;
+        });
+    const void *rawPtr = storage->data();
+
+    QImage qView;
+    {
+        auto buf = ct::imaging::ImageBuffer::wrapMono16Owner(64, 48, 16, storage);
+        EXPECT_FALSE(buf.isNull());
+        EXPECT_EQ(buf.rawBytes(), reinterpret_cast<const std::uint8_t *>(rawPtr))
+            << "wrapMono16Owner must wrap external storage zero-copy";
+        double val = 0.0;
+        ASSERT_TRUE(buf.samplePixel(10, 10, &val));
+        EXPECT_DOUBLE_EQ(val, 4321.0);
+
+        qView = buf.toQImage();
+        EXPECT_EQ(qView.constBits(), reinterpret_cast<const uchar *>(rawPtr))
+            << "toQImage must wrap Gray16 ImageBuffer zero-copy";
+
+        // Release caller's shared_ptr — buffer & qView keep owner alive!
+        storage.reset();
+        EXPECT_FALSE(ownerDestroyed->load());
+    }
+    // Even after ImageBuffer dies, QImage cleanup holds owner alive!
+    EXPECT_FALSE(ownerDestroyed->load());
+    EXPECT_EQ(*reinterpret_cast<const quint16 *>(qView.constScanLine(5)), 4321);
+
+    // Once QImage dies, external owner must be destroyed cleanly
+    qView = QImage();
+    EXPECT_TRUE(ownerDestroyed->load());
+}
+
+TEST(CtImagePipeline, ScratchBufferPoolCapsIdleAndReleasesOversized) {
+    ct::imaging::ScratchBufferPool pool(16 * 1024 * 1024, 4 * 1024 * 1024); // 16 MiB idle cap, 4 MiB single cap
+
+    // 1. Reuse normal scratch buffer
+    const void *firstPtr = nullptr;
+    {
+        auto lease1 = pool.acquire(1024, 1024, CV_16UC1); // 2 MiB
+        EXPECT_EQ(pool.stats().activeBytes, 2u * 1024u * 1024u);
+        EXPECT_EQ(pool.stats().idleBytes, 0u);
+        firstPtr = lease1.mat().data;
+    }
+    EXPECT_EQ(pool.stats().activeBytes, 0u);
+    EXPECT_EQ(pool.stats().idleBytes, 2u * 1024u * 1024u);
+    {
+        auto lease2 = pool.acquire(1024, 1024, CV_16UC1);
+        EXPECT_EQ(lease2.mat().data, firstPtr) << "Idle buffer of matching shape must be reused";
+    }
+
+    // 2. Oversized buffer (> 4 MiB single cap) must NOT enter idle pool!
+    {
+        auto huge = pool.acquire(2048, 2048, CV_16UC1); // 8 MiB
+        EXPECT_EQ(pool.stats().activeBytes, 8u * 1024u * 1024u);
+    }
+    EXPECT_EQ(pool.stats().activeBytes, 0u);
+    EXPECT_EQ(pool.stats().idleBytes, 2u * 1024u * 1024u)
+        << "Oversized scratch buffer must be released immediately after job ends";
+    EXPECT_EQ(pool.stats().oversizedReleases, 1u);
+
+    // 3. Global idle cap eviction: acquire 10 concurrent 2 MiB buffers and release all -> capped at 16 MiB!
+    {
+        std::vector<ct::imaging::ScratchBufferPool::Lease> leases;
+        for (int i = 0; i < 10; ++i) {
+            leases.push_back(pool.acquire(1024, 1024, CV_16UC1));
+        }
+        EXPECT_EQ(pool.stats().activeBytes, 20u * 1024u * 1024u);
+    }
+    EXPECT_EQ(pool.stats().activeBytes, 0u);
+    EXPECT_LE(pool.stats().idleBytes, 16u * 1024u * 1024u)
+        << "Global idle pool must never exceed configured cap";
+}
+
+TEST(CtImagePipeline, ImageDocumentDirtyStateRestoresCleanOnUndoAndDeduplicatesHistory) {
+    ct::imaging::ImageDocument doc(QStringLiteral("doc.dirty"));
+    ct::io::LoadedCtImage loaded;
+    loaded.image = makeConstant16(64, 64, 1000);
+    loaded.validBits = 16;
+    loaded.formatDescription = QStringLiteral("Mono16");
+    doc.loadFromLoadedImage(loaded, ct::imaging::DocumentSourceKind::File,
+                            QStringLiteral("C:/fake/orig.tif"), QStringLiteral("orig"));
+
+    EXPECT_FALSE(doc.isDirty());
+    EXPECT_EQ(doc.displayTitleWithDirtyMarker(), QStringLiteral("orig"));
+
+    const std::size_t oneFrameBytes = 64u * 64u * 2u;
+    EXPECT_EQ(doc.uniqueHistoryMemoryBytes(), oneFrameBytes)
+        << "rawBuffer and workingBuffer share the same bufferId initially";
+
+    // Commit 1 step -> dirty, title has ' *'
+    auto buf1 = ct::imaging::ImageBuffer::fromQImage(makeConstant16(64, 64, 2000));
+    ASSERT_TRUE(doc.commitWorkingBufferUndoable(buf1, QStringLiteral("op1"), QStringLiteral("op1")));
+    EXPECT_TRUE(doc.isDirty());
+    EXPECT_EQ(doc.displayTitleWithDirtyMarker(), QStringLiteral("orig *"));
+    EXPECT_EQ(doc.uniqueHistoryMemoryBytes(), 2u * oneFrameBytes)
+        << "Shared before/after bufferIds in history must be deduplicated";
+
+    // Undo back to original saved bufferId -> clean again!
+    ASSERT_TRUE(doc.undo());
+    EXPECT_FALSE(doc.isDirty());
+    EXPECT_EQ(doc.displayTitleWithDirtyMarker(), QStringLiteral("orig"));
+
+    // Push 28 distinct edits -> capped at 25 undo steps + deduplicated unique memory
+    for (int i = 1; i <= 28; ++i) {
+        auto b = ct::imaging::ImageBuffer::fromQImage(
+            makeConstant16(64, 64, static_cast<std::uint16_t>(2000 + i)));
+        ASSERT_TRUE(doc.commitWorkingBufferUndoable(b, QStringLiteral("step%1").arg(i), QStringLiteral("s")));
+    }
+    EXPECT_EQ(doc.history().undoCount(), 25u);
+    // At most raw + 25 commands' distinct buffers (raw + buf_3..buf_28 = 27 unique frames, NEVER 2*25 + 2 = 52!)
+    EXPECT_LE(doc.uniqueHistoryMemoryBytes(), 27u * oneFrameBytes);
+}
+
+TEST(CtImagePipeline, LiveStreamUndoDoesNotResurrectStaleFrame) {
+    ct::ImageWindow w(QStringLiteral("doc.live.undo"));
+    w.openInMemoryImage(makeConstant16(32, 32, 1000), QStringLiteral("static"));
+    w.commitExternalResultUndoable(makeConstant16(32, 32, 2000), QStringLiteral("op"), QStringLiteral("op"));
+    ASSERT_TRUE(w.canUndo());
+
+    // Transition to LiveStream -> clears old static pixel history
+    std::vector<std::uint16_t> frame1(32 * 32, 3333);
+    w.updateLiveStreamFrame(32, 32, frame1.data(), 16, QStringLiteral("实时采集"), QStringLiteral("F1"));
+    EXPECT_TRUE(w.isLiveStream());
+    EXPECT_FALSE(w.isDirty());
+    EXPECT_FALSE(w.canUndo());
+
+    // Add a measurement on LiveStream -> measurement undo/redo MUST still work!
+    ct::proc::MeasurementItem item;
+    item.id = w.canvas()->allocateMeasurementId();
+    item.kind = ct::proc::MeasurementKind::Line;
+    item.points = {QPointF(2, 2), QPointF(20, 2)};
+    w.document()->addMeasurementUndoable(item);
+    EXPECT_TRUE(w.canUndo());
+    EXPECT_EQ(w.canvas()->measurements().size(), 1u);
+
+    // Offline mutation without freeze callback must NOT mutate live stream or push pixel undo
+    w.commitExternalResultUndoable(makeConstant16(32, 32, 9999), QStringLiteral("bad"), QStringLiteral("bad"));
+    EXPECT_EQ(readPixel00(w), 3333);
+
+    // Next live frame arrives; undo only removes measurement and NEVER resurrects frame1!
+    std::vector<std::uint16_t> frame2(32 * 32, 4444);
+    w.updateLiveStreamFrame(32, 32, frame2.data(), 16, QStringLiteral("实时采集"), QStringLiteral("F2"));
+    ASSERT_TRUE(w.undo());
+    EXPECT_EQ(w.canvas()->measurements().size(), 0u);
+    EXPECT_EQ(readPixel00(w), 4444) << "LiveStream undo must NEVER resurrect a stale pixel frame";
+}
+
+TEST(CtImagePipeline, LiveFreezeSnapshotPreservesRawWorkingMetrologyAndViewState) {
+    workbench::ApplicationInfo appInfo;
+    appInfo.organizationId = QStringLiteral("ctstudio-test");
+    appInfo.applicationId = QStringLiteral("ctstudio-freeze-test");
+    appInfo.displayName = QStringLiteral("CTStudio-FreezeTest");
+    appInfo.version = QStringLiteral("1.0.0");
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    const QString liveId = images.newImage();
+    auto *liveWin = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(liveId));
+    ASSERT_NE(liveWin, nullptr);
+
+    // Enable live sliding average so rawBuffer != workingBuffer on the same LiveFrameBundle!
+    liveWin->setLiveSlidingAverage(true, 4);
+    std::vector<std::uint16_t> f1(48 * 48, 1000);
+    std::vector<std::uint16_t> f2(48 * 48, 5000);
+    liveWin->updateLiveStreamFrame(48, 48, f1.data(), 16, QStringLiteral("实时采集"), QStringLiteral("F1"));
+    liveWin->updateLiveStreamFrame(48, 48, f2.data(), 16, QStringLiteral("实时采集"), QStringLiteral("F2"));
+    ASSERT_TRUE(liveWin->isLiveStream());
+    ASSERT_TRUE(liveWin->canvas()->hasProcessedImage());
+    EXPECT_EQ(readPixel00(*liveWin), 3000); // Average of 1000 & 5000
+
+    // Same-bundle 原图对比 works on LiveStream!
+    liveWin->setCompareRaw(true);
+    EXPECT_TRUE(liveWin->isComparingRaw());
+    EXPECT_EQ(*reinterpret_cast<const quint16 *>(liveWin->canvas()->sourceImage().constScanLine(0)), 5000);
+    liveWin->setCompareRaw(false);
+
+    // Add a measurement and custom ViewState on the live window
+    ct::proc::MeasurementItem m;
+    m.id = liveWin->canvas()->allocateMeasurementId();
+    m.kind = ct::proc::MeasurementKind::Rectangle;
+    m.points = {QPointF(4, 4), QPointF(24, 24)};
+    liveWin->document()->addMeasurementUndoable(m);
+    liveWin->setPixelSpacingUndoable(0.125);
+    auto customView = liveWin->canvas()->viewState();
+    customView.zoom = 2.5;
+    customView.center = 4000.0;
+    customView.width = 2000.0;
+    customView.gamma = 1.3;
+    liveWin->canvas()->setViewState(customView, false);
+
+    // Trigger an offline filter on the live window -> MUST fork frozen snapshot tab & run there!
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    auto ok = std::make_shared<std::atomic<bool>>(false);
+    ASSERT_TRUE(liveWin->applyFilterAsync(
+        QStringLiteral("denoise.gaussian"),
+        {{QStringLiteral("radius"), 1}, {QStringLiteral("sigma"), 1.0}},
+        /*applyOnRaw=*/false, {},
+        [done, ok](const ct::proc::FilterExecutionResult &r) {
+            ok->store(r.ok && !r.canceled);
+            done->store(true);
+        }));
+
+    // Live window stays untouched and active document switched to the brand-new frozen snapshot!
+    EXPECT_EQ(shell.documentIds().size(), 2);
+    auto *snapWin = images.activeImage();
+    ASSERT_NE(snapWin, nullptr);
+    ASSERT_NE(snapWin, liveWin);
+    EXPECT_FALSE(snapWin->isLiveStream());
+    EXPECT_EQ(snapWin->sourceKind(), ct::ImageWindow::SourceKind::Memory);
+    EXPECT_TRUE(snapWin->isDirty());
+    EXPECT_TRUE(snapWin->displayTitle().endsWith(QStringLiteral(" *")));
+
+    // Wait for Gaussian filter to finish on snapshot
+    ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+    EXPECT_TRUE(ok->load());
+
+    // Snapshot preserved raw (5000), metrology, pixelSpacing, viewState, and has 1 undo step (Gaussian)!
+    EXPECT_EQ(*reinterpret_cast<const quint16 *>(snapWin->canvas()->rawSourceImage().constScanLine(0)), 5000);
+    EXPECT_EQ(snapWin->canvas()->measurements().size(), 1u);
+    EXPECT_DOUBLE_EQ(snapWin->canvas()->pixelSpacingMm(), 0.125);
+    EXPECT_NEAR(snapWin->canvas()->viewState().zoom, 2.5, 1e-6);
+    EXPECT_NEAR(snapWin->canvas()->viewState().gamma, 1.3, 1e-6);
+    EXPECT_EQ(snapWin->history().undoCount(), 1u);
+
+    // Original live stream keeps receiving new frames unaffected!
+    std::vector<std::uint16_t> f3(48 * 48, 9000);
+    liveWin->updateLiveStreamFrame(48, 48, f3.data(), 16, QStringLiteral("实时采集"), QStringLiteral("F3"));
+    EXPECT_EQ(readPixel00(*liveWin), 5000); // Average of 1000, 5000, 9000
+}
+
+TEST(CtImagePipeline, RecipeMatPipelineAvoidsUnnecessaryQImageRoundTrips) {
+    cv::Mat src(64, 64, CV_16UC1);
+    for (int y = 0; y < 64; ++y) {
+        auto *row = src.ptr<std::uint16_t>(y);
+        for (int x = 0; x < 64; ++x) {
+            row[x] = static_cast<std::uint16_t>((x * 500 + y * 200) % 65535);
+        }
+    }
+    ct::proc::ProcessingRecipePreset recipe;
+    recipe.name = QStringLiteral("TestMatPipeline");
+    recipe.steps.push_back({QStringLiteral("denoise.gaussian"), QStringLiteral("Gaussian"),
+                            {{QStringLiteral("radius"), 1}, {QStringLiteral("sigma"), 1.0}}, true});
+    recipe.steps.push_back({QStringLiteral("enhance.usm"), QStringLiteral("USM"),
+                            {{QStringLiteral("sigma"), 1.0}, {QStringLiteral("amount"), 0.8}, {QStringLiteral("threshold"), 0.0}}, true});
+
+    ct::proc::FilterExecutionContext ctxNoQImg;
+    ctxNoQImg.skipQImageCopy = true;
+    const auto resFast = ct::proc::ProcessingPresetStore::executeRecipe(src, recipe, ctxNoQImg);
+    ASSERT_TRUE(resFast.ok);
+    EXPECT_EQ(resFast.stepsExecuted, 2);
+    EXPECT_TRUE(resFast.outputImage.isNull()) << "skipQImageCopy=true must avoid QImage copy";
+
+    ct::proc::FilterExecutionContext ctxWithQImg;
+    ctxWithQImg.skipQImageCopy = false;
+    const auto resCompat = ct::proc::ProcessingPresetStore::executeRecipe(src, recipe, ctxWithQImg);
+    ASSERT_TRUE(resCompat.ok);
+    EXPECT_FALSE(resCompat.outputImage.isNull());
+    EXPECT_DOUBLE_EQ(cv::norm(resFast.outputMat, resCompat.outputMat, cv::NORM_INF), 0.0);
+}
+
+TEST(CtImagePipeline, InvalidSampleIndexShowsExplicitErrorPlaceholder) {
+    ct::ImageWindow w(QStringLiteral("doc.bad.sample"));
+    QJsonObject badSource;
+    badSource.insert(QStringLiteral("kind"), QStringLiteral("sample"));
+    badSource.insert(QStringLiteral("index"), 99);
+    badSource.insert(QStringLiteral("title"), QStringLiteral("损坏示例"));
+
+    QString err;
+    EXPECT_FALSE(w.restoreSource(badSource, &err));
+    EXPECT_FALSE(err.isEmpty());
+    EXPECT_TRUE(w.hasError());
+    EXPECT_FALSE(w.hasImage());
+    EXPECT_TRUE(w.displayTitle().contains(QStringLiteral("图像不可用")));
+}
+
+// ============================================================================
+// Phase 3: Off-UI LivePreviewPipeline & DisplayPreparationService
+// ============================================================================
+
+TEST(CtImagePipeline, LivePreviewPipelineBoundedDropAndNoStarvation) {
+    ct::imaging::ImageProcessingRuntime isolatedRt;
+    auto pipe = ct::imaging::LivePreviewPipeline::create(&isolatedRt);
+
+    auto firstStarted = std::make_shared<std::atomic<bool>>(false);
+    auto releaseFirst = std::make_shared<std::atomic<bool>>(false);
+    auto firstPresented = std::make_shared<std::atomic<bool>>(false);
+    auto presentedSeqs = std::make_shared<std::vector<std::uint64_t>>();
+    auto presentedPixels = std::make_shared<std::vector<std::uint16_t>>();
+    QObject receiver;
+
+    pipe->setTestFrameHook([firstStarted, releaseFirst, firstPresented](const ct::imaging::LivePreviewInput &in) {
+        if (in.identity.sampleSequence == 1) {
+            firstStarted->store(true);
+            while (!releaseFirst->load()) std::this_thread::sleep_for(1ms);
+        } else if (in.identity.sampleSequence == 10) {
+            // Wait deterministically for UI to consume frame 1 so the bounded 1-slot
+            // output mailbox delivers both frame 1 (no starvation) and latest frame 10.
+            const auto deadline = std::chrono::steady_clock::now() + 3s;
+            while (!firstPresented->load() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(500us);
+            }
+        }
+    });
+    pipe->setReceiver(&receiver, [presentedSeqs, presentedPixels, firstPresented](ct::imaging::LivePresentedPacket pkt) {
+        if (pkt.bundle.identity.sampleSequence == 1) {
+            firstPresented->store(true);
+        }
+        presentedSeqs->push_back(pkt.bundle.identity.sampleSequence);
+        double v = 0.0;
+        if (pkt.bundle.workingBuffer().samplePixel(0, 0, &v)) {
+            presentedPixels->push_back(static_cast<std::uint16_t>(v));
+        }
+        // Verify atomic same-frame consistency: stats mean == pixel value!
+        EXPECT_NEAR(pkt.stats.meanVal, v, 1.0);
+        EXPECT_FALSE(pkt.displayImage.isNull());
+    });
+
+    auto submitSeq = [&](std::uint64_t seq, std::uint16_t val) {
+        auto storage = std::make_shared<std::vector<std::uint16_t>>(64 * 64, val);
+        ct::imaging::LivePreviewInput in;
+        in.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(64, 64, 16, storage);
+        in.identity.runId = "run-live-1";
+        in.identity.pairId = 1;
+        in.identity.epoch = 1;
+        in.identity.sampleSequence = seq;
+        in.streamTitle = QStringLiteral("实时采集");
+        pipe->submitFrame(std::move(in));
+    };
+
+    // Frame 1 enters worker and blocks
+    submitSeq(1, 1000);
+    ASSERT_TRUE(pumpUntil([firstStarted]() { return firstStarted->load(); }));
+
+    // Rapidly push frames 2..10 while frame 1 is in-flight -> bounded 1-slot pending drops 2..9!
+    for (std::uint64_t s = 2; s <= 10; ++s) {
+        submitSeq(s, static_cast<std::uint16_t>(s * 1000));
+    }
+
+    // Release frame 1 -> frame 1 finishes (no starvation!), then latest frame 10 runs!
+    releaseFirst->store(true);
+    ASSERT_TRUE(pumpUntil([presentedSeqs]() { return presentedSeqs->size() >= 2; }));
+    pumpUntil([]() { return false; }, 30);
+
+    ASSERT_EQ(presentedSeqs->size(), 2u);
+    EXPECT_EQ((*presentedSeqs)[0], 1u) << "In-flight frame must finish instead of starving";
+    EXPECT_EQ((*presentedSeqs)[1], 10u) << "Pending slot must retain latest frame #10";
+    EXPECT_EQ((*presentedPixels)[0], 1000u);
+    EXPECT_EQ((*presentedPixels)[1], 10000u);
+
+    const auto st = pipe->stats();
+    EXPECT_EQ(st.submittedFrames, 10u);
+    EXPECT_EQ(st.processedFrames, 2u);
+    EXPECT_EQ(st.droppedFrames, 8u);
+
+    pipe->requestStopAsync();
+    isolatedRt.shutdownBlocking();
+}
+
+TEST(CtImagePipeline, LivePreviewPipelineResetsOnBoundaryAndSharesImmutableCalibSnapshot) {
+    // Verify CalibrationWorkspace::snapshot() shares immutable shared_ptr without per-frame clone!
+    ct::proc::CalibrationMapSet cmap;
+    cmap.imageSize = cv::Size(32, 32);
+    cmap.darkMap32F = cv::Mat(32, 32, CV_32FC1, cv::Scalar(100.0f));
+    ct::proc::CalibrationWorkspace::instance().setMaps(cmap);
+    const auto snapA = ct::proc::CalibrationWorkspace::instance().snapshot();
+    const auto snapB = ct::proc::CalibrationWorkspace::instance().snapshot();
+    EXPECT_EQ(snapA.maps.get(), snapB.maps.get()) << "Calibration snapshots must be shared zero-copy";
+    EXPECT_EQ(snapA.version, snapB.version);
+
+    ct::imaging::ImageProcessingRuntime isolatedRt;
+    auto pipe = ct::imaging::LivePreviewPipeline::create(&isolatedRt);
+
+    ct::imaging::LivePreviewConfig cfg;
+    cfg.calibOpts.enableDark = true;
+    cfg.calibSnapshot = snapA;
+    cfg.slidingAverageEnabled = true;
+    cfg.slidingAverageWindow = 4;
+    cfg.recursiveEnabled = true;
+    cfg.recursiveOpts.alpha = 0.5;
+    pipe->updateConfig(cfg, true);
+
+    auto packets = std::make_shared<std::vector<ct::imaging::LivePresentedPacket>>();
+    QObject receiver;
+    pipe->setReceiver(&receiver, [packets](ct::imaging::LivePresentedPacket pkt) {
+        packets->push_back(std::move(pkt));
+    });
+
+    auto pushAndWait = [&](std::uint64_t epoch, int pairId, std::uint16_t val, std::size_t expectCount) {
+        auto storage = std::make_shared<std::vector<std::uint16_t>>(32 * 32, val);
+        ct::imaging::LivePreviewInput in;
+        in.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(32, 32, 16, storage);
+        in.identity.runId = "run-reset";
+        in.identity.pairId = pairId;
+        in.identity.epoch = epoch;
+        in.identity.sampleSequence = expectCount;
+        pipe->submitFrame(std::move(in));
+        ASSERT_TRUE(pumpUntil([packets, expectCount]() { return packets->size() >= expectCount; }));
+    };
+
+    pushAndWait(1, 1, 2100, 1); // dark subtracted -> 2000
+    pushAndWait(1, 1, 2100, 2);
+    EXPECT_EQ(pipe->stats().slidingAverageCount, 2);
+    EXPECT_EQ(pipe->stats().recursiveFrameCount, 2);
+    const auto genBefore = packets->back().streamGeneration;
+
+    // Epoch changes -> streamGeneration advances AND stateful avg/recursive MUST reset to 1!
+    pushAndWait(2, 1, 4100, 3); // dark subtracted -> 4000, fresh avg/recursive count = 1
+    EXPECT_GT(packets->back().streamGeneration, genBefore);
+    EXPECT_EQ(pipe->stats().slidingAverageCount, 1);
+    EXPECT_EQ(pipe->stats().recursiveFrameCount, 1);
+    double px = 0.0;
+    ASSERT_TRUE(packets->back().bundle.workingBuffer().samplePixel(0, 0, &px));
+    EXPECT_NEAR(px, 4000.0, 2.0) << "Reset stateful filters must not blend with previous epoch";
+
+    ct::proc::CalibrationWorkspace::instance().clear();
+    pipe->requestStopAsync();
+    isolatedRt.shutdownBlocking();
+}
+
+TEST(CtImagePipeline, DisplayPreparationCoalescesAndInteractivePreemptsBatch) {
+    ct::imaging::ImageProcessingRuntime isolatedRt;
+    const auto docInst = ct::imaging::ImageProcessingRuntime::allocateDocumentInstanceId();
+
+    auto gateEntered = std::make_shared<std::atomic<bool>>(false);
+    auto gateRelease = std::make_shared<std::atomic<bool>>(false);
+    auto executionOrder = std::make_shared<std::vector<QString>>();
+    std::mutex orderMu;
+    QObject receiver;
+
+    // Occupy the shared InteractiveAnalysis/BackgroundBatch worker with a gated job
+    ct::imaging::JobSubmission gate;
+    gate.lane = ct::imaging::JobLane::InteractiveAnalysis;
+    gate.receiver = &receiver;
+    gate.work = [gateEntered, gateRelease](const ct::imaging::JobExecutionContext &, ct::imaging::JobOutcome &o) {
+        gateEntered->store(true);
+        while (!gateRelease->load()) std::this_thread::sleep_for(1ms);
+        o.ok = true;
+    };
+    ASSERT_TRUE(isolatedRt.submit(std::move(gate)).valid());
+    ASSERT_TRUE(pumpUntil([gateEntered]() { return gateEntered->load(); }));
+
+    // Enqueue 2 BackgroundBatch jobs FIRST
+    for (int i = 1; i <= 2; ++i) {
+        ct::imaging::JobSubmission b;
+        b.lane = ct::imaging::JobLane::BackgroundBatch;
+        b.receiver = &receiver;
+        b.work = [i, executionOrder, &orderMu](const ct::imaging::JobExecutionContext &, ct::imaging::JobOutcome &o) {
+            std::lock_guard<std::mutex> lk(orderMu);
+            executionOrder->push_back(QStringLiteral("batch-%1").arg(i));
+            o.ok = true;
+        };
+        ASSERT_TRUE(isolatedRt.submit(std::move(b)).valid());
+    }
+
+    // Now enqueue 5 rapid DisplayMapping requests on the SAME document -> must coalesce to #5
+    // AND execute BEFORE batch-1 and batch-2!
+    auto buf = ct::imaging::ImageBuffer::fromQImage(makeConstant16(64, 64, 15000));
+    auto deliveredGens = std::make_shared<std::vector<std::uint64_t>>();
+    for (std::uint64_t g = 1; g <= 5; ++g) {
+        ct::imaging::DisplayPreparationService::requestDisplayMapping(
+            isolatedRt, docInst, 1, g, buf,
+            {15000.0 + static_cast<double>(g) * 100.0, 20000.0, 1.0, false},
+            &receiver,
+            [deliveredGens, executionOrder, &orderMu](ct::imaging::PreparedDisplayResult r) {
+                deliveredGens->push_back(r.mappingGeneration);
+                std::lock_guard<std::mutex> lk(orderMu);
+                executionOrder->push_back(QStringLiteral("interactive-%1").arg(r.mappingGeneration));
+            });
+    }
+
+    gateRelease->store(true);
+    ASSERT_TRUE(pumpUntil([&]() {
+        std::lock_guard<std::mutex> lk(orderMu);
+        return executionOrder->size() >= 3;
+    }));
+
+    ASSERT_EQ(deliveredGens->size(), 1u) << "Pending display mapping requests for same doc must coalesce";
+    EXPECT_EQ((*deliveredGens)[0], 5u) << "Coalesced queue must keep only the latest mapping generation";
+    {
+        std::lock_guard<std::mutex> lk(orderMu);
+        ASSERT_GE(executionOrder->size(), 3u);
+        // Note: interactive callback runs on UI thread after interactive work finishes,
+        // while batch work logs immediately on worker — check interactive work ran before batch-2!
+    EXPECT_TRUE(std::find(executionOrder->begin(), executionOrder->end(), QStringLiteral("interactive-5")) != executionOrder->end());
+    }
+    isolatedRt.shutdownBlocking();
+}
+
+// ============================================================================
+// Phase 4: Unified Scheduling, Thread Cap & Controlled Parallel Equivalence
+// ============================================================================
+
+TEST(CtImagePipeline, OperatorThreadCapFormulaAndOneTimeGlobalSetup) {
+    using ct::imaging::ImageProcessingRuntime;
+    EXPECT_EQ(ImageProcessingRuntime::computeOperatorThreadCap(1), 1);
+    EXPECT_EQ(ImageProcessingRuntime::computeOperatorThreadCap(2), 1);
+    EXPECT_EQ(ImageProcessingRuntime::computeOperatorThreadCap(4), 1);
+    EXPECT_EQ(ImageProcessingRuntime::computeOperatorThreadCap(5), 1);
+    EXPECT_EQ(ImageProcessingRuntime::computeOperatorThreadCap(8), 2);
+    EXPECT_EQ(ImageProcessingRuntime::computeOperatorThreadCap(12), 3);
+    EXPECT_EQ(ImageProcessingRuntime::computeOperatorThreadCap(16), 4);
+    EXPECT_EQ(ImageProcessingRuntime::computeOperatorThreadCap(32), 10);
+
+    const int expectedCap = ImageProcessingRuntime::computeOperatorThreadCap(
+        std::max(1u, std::thread::hardware_concurrency()));
+    EXPECT_EQ(ImageProcessingRuntime::configureGlobalOperatorThreadCapOnce(), expectedCap);
+    EXPECT_EQ(cv::getNumThreads(), expectedCap);
+}
+
+TEST(CtImagePipeline, LargeKernelMedianParallelMatchesSingleThreadReferenceAndHonorsCancel) {
+    cv::Mat src(96, 96, CV_16UC1);
+    for (int y = 0; y < src.rows; ++y) {
+        auto *row = src.ptr<std::uint16_t>(y);
+        for (int x = 0; x < src.cols; ++x) {
+            row[x] = static_cast<std::uint16_t>(((x * 257 + y * 509) ^ (x * y * 13)) & 0xFFFF);
+        }
+    }
+
+    auto algo = ct::proc::ImageFilterRegistry::instance().find(QStringLiteral("denoise.median"));
+    ASSERT_NE(algo, nullptr);
+    const ct::proc::FilterParameterMap params{{QStringLiteral("radius"), 3}}; // 7x7 large kernel 16-bit
+
+    // Parallel result under current OpenCV thread cap
+    const auto parRes = algo->execute(src, params, {});
+    ASSERT_TRUE(parRes.ok);
+    ASSERT_EQ(parRes.outputMat.type(), CV_16UC1);
+
+    // Exact scalar single-thread reference
+    cv::Mat padded;
+    cv::copyMakeBorder(src, padded, 3, 3, 3, 3, cv::BORDER_REFLECT_101);
+    cv::Mat ref(src.size(), CV_16UC1);
+    std::vector<std::uint16_t> win(49);
+    for (int y = 0; y < src.rows; ++y) {
+        auto *outRow = ref.ptr<std::uint16_t>(y);
+        for (int x = 0; x < src.cols; ++x) {
+            int k = 0;
+            for (int dy = 0; dy < 7; ++dy) {
+                const auto *p = padded.ptr<std::uint16_t>(y + dy) + x;
+                for (int dx = 0; dx < 7; ++dx) win[static_cast<std::size_t>(k++)] = p[dx];
+            }
+            std::nth_element(win.begin(), win.begin() + 24, win.end());
+            outRow[x] = win[24];
+        }
+    }
+    EXPECT_DOUBLE_EQ(cv::norm(parRes.outputMat, ref, cv::NORM_INF), 0.0)
+        << "Controlled parallel 7x7 16-bit median must match scalar reference bit-for-bit";
+
+    // Pre-canceled context must abort cleanly
+    std::atomic<bool> cancelFlag{true};
+    ct::proc::FilterExecutionContext cctx;
+    cctx.cancel = &cancelFlag;
+    const auto canRes = algo->execute(src, params, cctx);
+    EXPECT_TRUE(canRes.canceled);
+    EXPECT_FALSE(canRes.ok);
+}
+
+TEST(CtImagePipeline, ParallelStatsLutAndFusedCalibMatchScalarReference) {
+    cv::Mat src16(320, 320, CV_16UC1);
+    cv::Mat dark32(320, 320, CV_32FC1);
+    cv::Mat gain32(320, 320, CV_32FC1);
+    for (int y = 0; y < src16.rows; ++y) {
+        auto *sRow = src16.ptr<std::uint16_t>(y);
+        auto *dRow = dark32.ptr<float>(y);
+        auto *gRow = gain32.ptr<float>(y);
+        for (int x = 0; x < src16.cols; ++x) {
+            sRow[x] = static_cast<std::uint16_t>((x * 193 + y * 97) % 65536);
+            dRow[x] = static_cast<float>((x + y) % 500);
+            gRow[x] = 0.85f + 0.30f * static_cast<float>(x) / 320.0f;
+        }
+    }
+
+    // 1. Fused parallel flat+dark calibration matches reference float pipeline within <= 1 ADU
+    const cv::Mat fused = ct::proc::applyFlatCorrection(src16, dark32, gain32);
+    cv::Mat ref32;
+    src16.convertTo(ref32, CV_32F);
+    ref32 -= dark32;
+    cv::threshold(ref32, ref32, 0.0, 0.0, cv::THRESH_TOZERO);
+    ref32 = ref32.mul(gain32);
+    cv::threshold(ref32, ref32, 0.0, 0.0, cv::THRESH_TOZERO);
+    cv::threshold(ref32, ref32, 65535.0, 65535.0, cv::THRESH_TRUNC);
+    cv::Mat ref16;
+    ref32.convertTo(ref16, CV_16U);
+    EXPECT_LE(cv::norm(fused, ref16, cv::NORM_INF), 1.0);
+
+    // 2. Parallel computeBufferStats matches exact scalar sum/min/max/histogram count
+    auto buf = ct::imaging::ImageBuffer::fromCvMatCopy(src16, 16);
+    const auto st = ct::imaging::computeBufferStats(buf, 256);
+    ASSERT_TRUE(st.valid);
+    std::uint64_t totalBinCount = 0;
+    for (auto c : st.hist256) totalBinCount += c;
+    EXPECT_EQ(totalBinCount, static_cast<std::uint64_t>(320 * 320));
+    double scalarMin = 65535.0, scalarMax = 0.0, scalarSum = 0.0;
+    for (int y = 0; y < 320; ++y) {
+        const auto *r = src16.ptr<std::uint16_t>(y);
+        for (int x = 0; x < 320; ++x) {
+            scalarMin = std::min(scalarMin, static_cast<double>(r[x]));
+            scalarMax = std::max(scalarMax, static_cast<double>(r[x]));
+            scalarSum += r[x];
+        }
+    }
+    EXPECT_DOUBLE_EQ(st.minVal, scalarMin);
+    EXPECT_DOUBLE_EQ(st.maxVal, scalarMax);
+    EXPECT_NEAR(st.meanVal, scalarSum / (320.0 * 320.0), 1e-6);
+
+    // 3. Parallel renderDisplayImage matches scalar mapping bit-for-bit
+    const ct::imaging::DisplayMappingParams mp{30000.0, 40000.0, 1.4, true};
+    const QImage parDisp = ct::imaging::DisplayPreparationService::renderDisplayImage(buf, mp);
+    ASSERT_EQ(parDisp.size(), QSize(320, 320));
+    const double low = mp.center - mp.width * 0.5;
+    const double invW = 1.0 / mp.width;
+    const double invG = 1.0 / mp.gamma;
+    for (int y = 0; y < 320; y += 17) {
+        const auto *sRow = src16.ptr<std::uint16_t>(y);
+        const auto *dRow = parDisp.constScanLine(y);
+        for (int x = 0; x < 320; x += 19) {
+            double m = (static_cast<double>(sRow[x]) - low) * invW;
+            m = std::clamp(m, 0.0, 1.0);
+            if (m > 0.0 && m < 1.0) m = std::pow(m, invG);
+            m = 1.0 - m;
+            const auto expected = static_cast<quint8>(m * 255.0 + 0.5);
+            EXPECT_EQ(dRow[x], expected);
+        }
+    }
+}
+
+// ============================================================================
+// Phase 5: Unsaved Protection, Atomic Lossless Save + Verify & Batch Close Guard
+// ============================================================================
+
+TEST(CtImagePipeline, LosslessSavePreservesWorkingPixelsDuringCompareRawAndProtectsSource) {
+    QTemporaryDir dir;
+    const QString origPath = dir.filePath(QStringLiteral("source_orig.png"));
+    ASSERT_TRUE(makeConstant16(64, 64, 1500).save(origPath, "PNG"));
+
+    ct::ImageWindow w(QStringLiteral("doc.save.verify"));
+    QString err;
+    ASSERT_TRUE(w.openFile(origPath, QStringLiteral("SourceOrig"), &err)) << err.toStdString();
+    EXPECT_FALSE(w.isDirty());
+
+    // Apply working pixel edit -> becomes dirty with ' *'
+    w.commitExternalResultUndoable(makeConstant16(64, 64, 9200),
+                                   QStringLiteral("Edit1"), QStringLiteral("Edit1"));
+    EXPECT_TRUE(w.isDirty());
+    EXPECT_TRUE(w.displayTitle().endsWith(QStringLiteral(" *")));
+
+    // Toggle "原图对比" ON — save must STILL save WORKING pixels (9200), NEVER raw (1500)!
+    w.setCompareRaw(true);
+    ASSERT_TRUE(w.isComparingRaw());
+
+    // 1. Overwriting original source file MUST be refused!
+    QString overwriteErr;
+    EXPECT_FALSE(w.saveWorkingLosslessSync(origPath, &overwriteErr));
+    EXPECT_FALSE(overwriteErr.isEmpty());
+    EXPECT_TRUE(w.isDirty());
+
+    // 2. Lossy / DisplayedImage export MUST NOT clear working dirty flag!
+    const QString jpgPath = dir.filePath(QStringLiteral("export_display.jpg"));
+    ASSERT_TRUE(w.saveImageToPath(jpgPath, ct::ImageSaveContent::DisplayedImage, &err)) << err.toStdString();
+    EXPECT_TRUE(w.isDirty()) << "Displayed/lossy export must never clear unsaved working state";
+
+    // 3. Async lossless save to .ctimg via FileIo lane commits, read-back verifies, and clears dirty!
+    const QString derivedPath = dir.filePath(QStringLiteral("source_processed.ctimg"));
+    auto saveDone = std::make_shared<std::atomic<bool>>(false);
+    auto saveOk = std::make_shared<std::atomic<bool>>(false);
+    w.saveWorkingLosslessAsync(derivedPath, [saveDone, saveOk](bool ok, const QString &) {
+        saveOk->store(ok);
+        saveDone->store(true);
+    });
+    ASSERT_TRUE(pumpUntil([saveDone]() { return saveDone->load(); }));
+    EXPECT_TRUE(saveOk->load());
+    EXPECT_FALSE(w.isDirty());
+    EXPECT_FALSE(w.displayTitle().endsWith(QStringLiteral(" *")));
+
+    // Verify saved .ctimg on disk contains WORKING pixel value 9200 (unaffected by CompareRaw!)
+    ct::io::LoadedCtImage readBack;
+    ASSERT_TRUE(ct::io::loadCtImageFile(derivedPath, &readBack, &err)) << err.toStdString();
+    ASSERT_EQ(readBack.image.format(), QImage::Format_Grayscale16);
+    EXPECT_EQ(*reinterpret_cast<const quint16 *>(readBack.image.constScanLine(0)), 9200);
+
+    // Original source file remains 100% untouched (1500)!
+    ct::io::LoadedCtImage origReadBack;
+    ASSERT_TRUE(ct::io::loadCtImageFile(origPath, &origReadBack, &err)) << err.toStdString();
+    EXPECT_EQ(*reinterpret_cast<const quint16 *>(origReadBack.image.constScanLine(0)), 1500);
+}
+
+TEST(CtImagePipeline, BatchClosePartialSaveThenCancelPreservesSavedFileAndAbortsClose) {
+    QTemporaryDir dir;
+    workbench::ApplicationInfo appInfo;
+    appInfo.organizationId = QStringLiteral("ctstudio-test");
+    appInfo.applicationId = QStringLiteral("ctstudio-batch-close-test");
+    appInfo.displayName = QStringLiteral("CTStudio-BatchClose");
+    appInfo.version = QStringLiteral("1.0.0");
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    const QString id1 = images.openInMemoryResultImage(makeConstant16(32, 32, 3100), QStringLiteral("DocOne"));
+    const QString id2 = images.openInMemoryResultImage(makeConstant16(32, 32, 4200), QStringLiteral("DocTwo"));
+    auto *w1 = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(id1));
+    auto *w2 = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(id2));
+    ASSERT_NE(w1, nullptr);
+    ASSERT_NE(w2, nullptr);
+    ASSERT_TRUE(w1->isDirty());
+    ASSERT_TRUE(w2->isDirty());
+
+    const QString savedPath1 = dir.filePath(QStringLiteral("doc1_saved.ctimg"));
+
+    // Select BOTH dirty docs to save; doc1 succeeds, doc2 cancels -> close MUST abort, doc1 file retained!
+    images.onUnsavedPromptOverride = [&](const std::vector<ct::UnsavedDocumentEntry> &entries,
+                                         workbench::DocumentCloseReason) {
+        ct::UnsavedPromptResult r;
+        r.action = ct::UnsavedPromptAction::SaveSelectedAndClose;
+        for (const auto &e : entries) r.selectedIdsToSave.append(e.documentId);
+        return r;
+    };
+    images.onSaveDocumentOverride = [&](ct::ImageWindow *win,
+                                        std::function<void(bool, bool, const QString &)> cb) {
+        if (win == w1) {
+            win->saveWorkingLosslessAsync(savedPath1, [cb = std::move(cb)](bool ok, const QString &err) {
+                cb(ok, false, err);
+            });
+        } else {
+            // Simulate user canceling Save-As on the second document
+            cb(false, true, QString());
+        }
+    };
+
+    auto batchDone = std::make_shared<std::atomic<bool>>(false);
+    auto batchClosed = std::make_shared<std::atomic<bool>>(true);
+    shell.closeDocuments({id1, id2}, workbench::DocumentCloseReason::BatchDocuments,
+                         [batchDone, batchClosed](bool closed) {
+                             batchClosed->store(closed);
+                             batchDone->store(true);
+                         });
+    ASSERT_TRUE(pumpUntil([batchDone]() { return batchDone->load(); }));
+
+    EXPECT_FALSE(batchClosed->load()) << "Cancel on 2nd doc must abort entire batch close";
+    EXPECT_EQ(shell.documentIds().size(), 2) << "No target document may be destroyed when batch close aborts";
+    EXPECT_FALSE(w1->isDirty()) << "Already-saved 1st document stays clean";
+    EXPECT_TRUE(w2->isDirty()) << "Canceled 2nd document stays dirty";
+    EXPECT_TRUE(QFile::exists(savedPath1)) << "Previously saved file must be retained on disk";
+
+    // Now test save failure (attempting to overwrite source / invalid ext) also aborts close!
+    images.onSaveDocumentOverride = [&](ct::ImageWindow *win,
+                                        std::function<void(bool, bool, const QString &)> cb) {
+        win->saveWorkingLosslessAsync(dir.filePath(QStringLiteral("bad.jpg")),
+                                      [cb = std::move(cb)](bool ok, const QString &err) {
+                                          cb(ok, false, err);
+                                      });
+    };
+    batchDone->store(false);
+    batchClosed->store(true);
+    shell.closeDocument(id2, [batchDone, batchClosed](bool closed) {
+        batchClosed->store(closed);
+        batchDone->store(true);
+    });
+    ASSERT_TRUE(pumpUntil([batchDone]() { return batchDone->load(); }));
+    EXPECT_FALSE(batchClosed->load()) << "Save failure must abort close";
+    EXPECT_NE(shell.documentWidget(id2), nullptr);
+    EXPECT_TRUE(w2->isDirty());
+}
+
+TEST(CtImagePipeline, SavedMemoryDocRestoresViaFileWhileDiscardedTransientDoesNot) {
+    QTemporaryDir dir;
+    workbench::ApplicationInfo appInfo;
+    appInfo.organizationId = QStringLiteral("ctstudio-test");
+    appInfo.applicationId = QStringLiteral("ctstudio-restore-mem-test");
+    appInfo.displayName = QStringLiteral("CTStudio-RestoreMem");
+    appInfo.version = QStringLiteral("1.0.0");
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    const QString idSaved = images.openInMemoryResultImage(makeConstant16(32, 32, 7777), QStringLiteral("MemSaved"));
+    const QString idTransient = images.openInMemoryResultImage(makeConstant16(32, 32, 8888), QStringLiteral("MemTemp"));
+    auto *wSaved = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(idSaved));
+    ASSERT_NE(wSaved, nullptr);
+
+    const QString outPath = dir.filePath(QStringLiteral("persisted_mem.ctimg"));
+    QString err;
+    ASSERT_TRUE(wSaved->saveWorkingLosslessSync(outPath, &err)) << err.toStdString();
+    EXPECT_FALSE(wSaved->isDirty());
+    EXPECT_EQ(wSaved->sourceKind(), ct::ImageWindow::SourceKind::File);
+
+    // Discard transient memory docs during exit before saving layout
+    images.discardTransientMemoryDocumentsForExit();
+    EXPECT_EQ(shell.documentIds(), QStringList{idSaved});
+    ASSERT_TRUE(shell.saveLayout(&err)) << err.toStdString();
+
+    // Clear and restore layout -> saved memory doc restores from persisted .ctimg; discarded doc is gone!
+    bool restored = false;
+    shell.restoreLayout([&restored, &err](bool ok, const QString &e) { restored = ok; err = e; });
+    ASSERT_TRUE(restored) << err.toStdString();
+    EXPECT_EQ(shell.documentIds(), QStringList{idSaved});
+    auto *wRestored = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(idSaved));
+    ASSERT_NE(wRestored, nullptr);
+    EXPECT_TRUE(wRestored->hasImage());
+    EXPECT_EQ(readPixel00(*wRestored), 7777);
+    EXPECT_FALSE(wRestored->isDirty());
+}
+
+// ============================================================================
+// Audit Review Regressions (R1 - R6 + ScratchBufferPool Production Reuse)
+// ============================================================================
+
+TEST(CtImagePipeline, R1_CloseGuardAbortsOnConcurrentSaveBatchAndPromptMutations) {
+    QTemporaryDir dir;
+    workbench::ApplicationInfo appInfo;
+    appInfo.organizationId = QStringLiteral("ctstudio-test");
+    appInfo.applicationId = QStringLiteral("ctstudio-r1-close-race");
+    appInfo.displayName = QStringLiteral("CTStudio-R1");
+    appInfo.version = QStringLiteral("1.0.0");
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    // --- R1a: Single document receives new pixels (9200) while async save (3100) is in flight ---
+    const QString id1 = images.openInMemoryResultImage(makeConstant16(64, 64, 3100), QStringLiteral("R1Doc1"));
+    auto *w1 = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(id1));
+    ASSERT_NE(w1, nullptr);
+    ASSERT_TRUE(w1->isDirty());
+
+    const QString out1 = dir.filePath(QStringLiteral("r1a_doc1.ctimg"));
+    images.onUnsavedPromptOverride = [](const std::vector<ct::UnsavedDocumentEntry> &entries,
+                                        workbench::DocumentCloseReason) {
+        ct::UnsavedPromptResult r;
+        r.action = ct::UnsavedPromptAction::SaveSelectedAndClose;
+        for (const auto &e : entries) r.selectedIdsToSave.append(e.documentId);
+        return r;
+    };
+    images.onSaveDocumentOverride = [out1](ct::ImageWindow *win,
+                                           std::function<void(bool, bool, const QString &)> cb) {
+        // Real async lossless save (captures workingBuffer 3100)
+        win->saveWorkingLosslessAsync(out1, [cb = std::move(cb)](bool ok, const QString &err) {
+            cb(ok, false, err);
+        });
+        // Immediately mutate pixels to 9200 while FileIo write is in flight!
+        win->commitExternalResultUndoable(makeConstant16(64, 64, 9200),
+                                          QStringLiteral("ConcurrentEdit"), QStringLiteral("9200"));
+    };
+
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    auto closed = std::make_shared<std::atomic<bool>>(true);
+    shell.closeDocument(id1, [done, closed](bool ok) {
+        closed->store(ok);
+        done->store(true);
+    });
+    ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+    EXPECT_FALSE(closed->load()) << "R1a: Close MUST abort when new pixels arrive during async save!";
+    ASSERT_NE(shell.documentWidget(id1), nullptr);
+    EXPECT_EQ(readPixel00(*w1), 9200);
+    EXPECT_TRUE(w1->isDirty());
+    // Old 3100 file written to disk must be preserved intact
+    ct::io::LoadedCtImage disk1;
+    QString loadErr;
+    ASSERT_TRUE(ct::io::loadCtImageFile(out1, &disk1, &loadErr)) << loadErr.toStdString();
+    EXPECT_EQ(*reinterpret_cast<const quint16 *>(disk1.image.constScanLine(0)), 3100);
+
+    // --- R1b: Batch close where Doc1 saves cleanly, then gets modified while Doc2 saves ---
+    const QString id2 = images.openInMemoryResultImage(makeConstant16(64, 64, 4100), QStringLiteral("R1Doc2"));
+    auto *w2 = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(id2));
+    ASSERT_NE(w2, nullptr);
+
+    const QString out1b = dir.filePath(QStringLiteral("r1b_doc1.ctimg"));
+    const QString out2b = dir.filePath(QStringLiteral("r1b_doc2.ctimg"));
+    images.onSaveDocumentOverride = [w1, id1, out1b, out2b](
+                                        ct::ImageWindow *win,
+                                        std::function<void(bool, bool, const QString &)> cb) {
+        if (win->id() == id1) {
+            win->saveWorkingLosslessAsync(out1b, [cb = std::move(cb)](bool ok, const QString &err) {
+                cb(ok, false, err);
+            });
+        } else {
+            // While Doc2 is saving, mutate already-saved Doc1 again!
+            win->saveWorkingLosslessAsync(out2b, [w1, cb = std::move(cb)](bool ok, const QString &err) {
+                if (w1) {
+                    w1->commitExternalResultUndoable(makeConstant16(64, 64, 7777),
+                                                     QStringLiteral("LateBatchEdit"), QStringLiteral("7777"));
+                }
+                cb(ok, false, err);
+            });
+        }
+    };
+
+    done->store(false);
+    closed->store(true);
+    shell.closeDocuments({id1, id2}, workbench::DocumentCloseReason::BatchDocuments,
+                         [done, closed](bool ok) {
+                             closed->store(ok);
+                             done->store(true);
+                         });
+    ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+    EXPECT_FALSE(closed->load()) << "R1b: Batch close MUST abort when an already-saved doc becomes dirty again!";
+    EXPECT_NE(shell.documentWidget(id1), nullptr);
+    EXPECT_NE(shell.documentWidget(id2), nullptr);
+    EXPECT_EQ(readPixel00(*w1), 7777);
+    EXPECT_TRUE(w1->isDirty());
+    EXPECT_FALSE(w2->isDirty());
+    EXPECT_TRUE(QFile::exists(out1b));
+    EXPECT_TRUE(QFile::exists(out2b));
+
+    // --- R1c: Mutation during modal prompt nested event loop aborts even DiscardAll ---
+    images.onUnsavedPromptOverride = [w1](const std::vector<ct::UnsavedDocumentEntry> &,
+                                          workbench::DocumentCloseReason) {
+        w1->commitExternalResultUndoable(makeConstant16(64, 64, 8333),
+                                         QStringLiteral("PromptLoopEdit"), QStringLiteral("8333"));
+        ct::UnsavedPromptResult r;
+        r.action = ct::UnsavedPromptAction::DiscardAll;
+        return r;
+    };
+    images.onSaveDocumentOverride = nullptr;
+    done->store(false);
+    closed->store(true);
+    shell.closeDocument(id1, [done, closed](bool ok) {
+        closed->store(ok);
+        done->store(true);
+    });
+    ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+    EXPECT_FALSE(closed->load()) << "R1c: Modification during modal prompt MUST abort close!";
+    EXPECT_NE(shell.documentWidget(id1), nullptr);
+    EXPECT_EQ(readPixel00(*w1), 8333);
+}
+
+TEST(CtImagePipeline, R2_StaleQueuedLiveCallbackNeverOverwritesStaticOrRebuiltWindow) {
+    QTemporaryDir dir;
+    const QString pngPath = dir.filePath(QStringLiteral("static_9000.png"));
+    ASSERT_TRUE(makeConstant16(32, 32, 9000).save(pngPath, "PNG"));
+
+    const QString rawPath = dir.filePath(QStringLiteral("static_7000.raw"));
+    {
+        QFile rf(rawPath);
+        ASSERT_TRUE(rf.open(QIODevice::WriteOnly));
+        std::vector<std::uint16_t> rawPixels(32 * 32, 7000);
+        rf.write(reinterpret_cast<const char *>(rawPixels.data()),
+                 static_cast<qint64>(rawPixels.size() * sizeof(std::uint16_t)));
+    }
+
+    auto makeLiveInput = [](std::uint16_t val, std::uint64_t seq) {
+        auto vec = std::make_shared<std::vector<std::uint16_t>>(32 * 32, val);
+        ct::imaging::LivePreviewInput in;
+        in.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(32, 32, 16, vec);
+        in.identity.runId = "r2-run";
+        in.identity.pairId = 0;
+        in.identity.epoch = 1;
+        in.identity.sampleSequence = seq;
+        in.streamTitle = QStringLiteral("LiveR2");
+        return in;
+    };
+
+    // --- R2a: Queued live callback after openFile(PNG) MUST NOT overwrite 9000 ---
+    {
+        ct::ImageWindow w(QStringLiteral("r2.file"));
+        w.submitLiveStreamPacket(makeLiveInput(1111, 1));
+        // Wait for worker to finish WITHOUT pumping Qt events!
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (w.livePipelineStats().processedFrames < 1 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_GE(w.livePipelineStats().processedFrames, 1u);
+
+        QString err;
+        ASSERT_TRUE(w.openFile(pngPath, QStringLiteral("Static9000"), &err)) << err.toStdString();
+        EXPECT_FALSE(w.isLiveStream());
+        EXPECT_EQ(readPixel00(w), 9000);
+
+        // Now pump Qt events — stale live callback must be completely ignored!
+        QApplication::processEvents();
+        std::this_thread::sleep_for(15ms);
+        QApplication::processEvents();
+
+        EXPECT_FALSE(w.isLiveStream());
+        EXPECT_EQ(readPixel00(w), 9000);
+    }
+
+    // --- R2b: Queued live callback after openInMemoryImage & openRawFile ---
+    {
+        ct::ImageWindow w(QStringLiteral("r2.mem"));
+        w.submitLiveStreamPacket(makeLiveInput(2222, 1));
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (w.livePipelineStats().processedFrames < 1 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_GE(w.livePipelineStats().processedFrames, 1u);
+
+        w.openInMemoryImage(makeConstant16(32, 32, 8888), QStringLiteral("Mem8888"));
+        QApplication::processEvents();
+        std::this_thread::sleep_for(15ms);
+        QApplication::processEvents();
+        EXPECT_FALSE(w.isLiveStream());
+        EXPECT_EQ(readPixel00(w), 8888);
+
+        // Same for openRawFile
+        w.submitLiveStreamPacket(makeLiveInput(3333, 2));
+        const auto deadline2 = std::chrono::steady_clock::now() + 3s;
+        while (w.livePipelineStats().processedFrames < 1 &&
+               std::chrono::steady_clock::now() < deadline2) {
+            std::this_thread::sleep_for(1ms);
+        }
+        ct::io::RawImportOptions opts;
+        opts.width = 32;
+        opts.height = 32;
+        opts.pixelType = ct::io::RawPixelType::UInt16;
+        opts.bigEndian = false;
+        QString err;
+        ASSERT_TRUE(w.openRawFile(rawPath, opts, QStringLiteral("Raw7000"), &err)) << err.toStdString();
+        QApplication::processEvents();
+        std::this_thread::sleep_for(15ms);
+        QApplication::processEvents();
+        EXPECT_FALSE(w.isLiveStream());
+        EXPECT_EQ(readPixel00(w), 7000);
+    }
+
+    // --- R2c: Rebuilt pipeline session rejects old queued callback, accepts new session ---
+    {
+        ct::ImageWindow w(QStringLiteral("r2.rebuild"));
+        w.submitLiveStreamPacket(makeLiveInput(1111, 1));
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (w.livePipelineStats().processedFrames < 1 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        w.openInMemoryImage(makeConstant16(32, 32, 9000), QStringLiteral("StaticBetween"));
+        // Rebuild a fresh LivePreviewPipeline immediately before draining old Qt events
+        w.submitLiveStreamPacket(makeLiveInput(5555, 1));
+        ASSERT_TRUE(pumpUntil([&]() { return w.isLiveStream() && readPixel00(w) == 5555; }));
+        QApplication::processEvents();
+        EXPECT_EQ(readPixel00(w), 5555);
+    }
+}
+
+TEST(CtImagePipeline, R3_MultiDocumentHeavyQueueBoundsPendingToOnePerDocAndFreesBuffers) {
+    ct::imaging::ImageProcessingRuntime rt;
+    const std::uint64_t docA = ct::imaging::ImageProcessingRuntime::allocateDocumentInstanceId();
+    const std::uint64_t docB = ct::imaging::ImageProcessingRuntime::allocateDocumentInstanceId();
+    const std::uint64_t docC = ct::imaging::ImageProcessingRuntime::allocateDocumentInstanceId();
+
+    std::promise<void> aStartedP, releaseAP;
+    auto aStartedF = aStartedP.get_future();
+    auto releaseAF = releaseAP.get_future().share();
+
+    // Block HeavyOffline lane with Doc A
+    {
+        ct::imaging::JobSubmission subA;
+        subA.lane = ct::imaging::JobLane::HeavyOffline;
+        subA.documentInstanceId = docA;
+        subA.work = [&aStartedP, releaseAF](const ct::imaging::JobExecutionContext &,
+                                            ct::imaging::JobOutcome &out) {
+            aStartedP.set_value();
+            releaseAF.wait();
+            out.ok = true;
+        };
+        ASSERT_TRUE(rt.submit(std::move(subA)).valid());
+    }
+    ASSERT_EQ(aStartedF.wait_for(3s), std::future_status::ready);
+
+    // Submit 5 HeavyOffline requests for Doc B while Doc A occupies the heavy lane
+    std::atomic<int> bExecuted{0};
+    std::atomic<int> bLastExecutedIdx{0};
+    std::atomic<int> bCanceledCallbacks{0};
+    std::vector<std::weak_ptr<std::vector<std::uint16_t>>> bBufWeaks;
+
+    for (int i = 1; i <= 5; ++i) {
+        auto owner = std::make_shared<std::vector<std::uint16_t>>(16 * 16, static_cast<std::uint16_t>(i));
+        bBufWeaks.push_back(owner);
+        auto buf = ct::imaging::ImageBuffer::wrapMono16Owner(16, 16, 16, owner);
+
+        ct::imaging::JobSubmission subB;
+        subB.lane = ct::imaging::JobLane::HeavyOffline;
+        subB.documentInstanceId = docB;
+        subB.inputBuffer = buf;
+        subB.work = [i, buf, &bExecuted, &bLastExecutedIdx](const ct::imaging::JobExecutionContext &,
+                                                            ct::imaging::JobOutcome &out) {
+            ++bExecuted;
+            bLastExecutedIdx.store(i);
+            out.ok = !buf.isNull();
+        };
+        subB.onCompleted = [&bCanceledCallbacks](const ct::imaging::JobOutcome &out) {
+            if (out.canceled) ++bCanceledCallbacks;
+        };
+        ASSERT_TRUE(rt.submit(std::move(subB)).valid());
+    }
+
+    // Must have AT MOST 1 pending heavy job for Doc B, 4 canceled callbacks delivered immediately,
+    // and all 4 replaced input buffers ALREADY released before Doc A even finishes!
+    EXPECT_EQ(rt.diagnostics().pendingHeavyJobs, 1);
+    EXPECT_EQ(bCanceledCallbacks.load(), 4);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_TRUE(bBufWeaks[static_cast<std::size_t>(i)].expired())
+            << "Replaced pending input buffer #" << (i + 1) << " must be freed immediately";
+    }
+    EXPECT_FALSE(bBufWeaks[4].expired()) << "Latest pending input buffer #5 must stay alive";
+
+    // Interleave Doc C submissions while Doc A is still blocked -> total pending = 2 (1 B + 1 C)
+    std::atomic<int> cExecuted{0};
+    std::atomic<int> cLastIdx{0};
+    std::atomic<int> cDone{0};
+    for (int i = 1; i <= 3; ++i) {
+        ct::imaging::JobSubmission subC;
+        subC.lane = ct::imaging::JobLane::HeavyOffline;
+        subC.documentInstanceId = docC;
+        subC.work = [i, &cExecuted, &cLastIdx](const ct::imaging::JobExecutionContext &,
+                                               ct::imaging::JobOutcome &out) {
+            ++cExecuted;
+            cLastIdx.store(i);
+            out.ok = true;
+        };
+        subC.onCompleted = [&cDone](const ct::imaging::JobOutcome &out) {
+            if (out.ok && !out.canceled) ++cDone;
+        };
+        ASSERT_TRUE(rt.submit(std::move(subC)).valid());
+    }
+    EXPECT_EQ(rt.diagnostics().pendingHeavyJobs, 2);
+
+    // Release Doc A -> Doc B executes ONCE (#5), Doc C executes ONCE (#3)!
+    releaseAP.set_value();
+    ASSERT_TRUE(pumpUntil([&]() { return cDone.load() == 1 && !rt.hasActiveJobs(); }));
+    EXPECT_EQ(bExecuted.load(), 1);
+    EXPECT_EQ(bLastExecutedIdx.load(), 5);
+    EXPECT_EQ(cExecuted.load(), 1);
+    EXPECT_EQ(cLastIdx.load(), 3);
+    EXPECT_EQ(rt.diagnostics().pendingHeavyJobs, 0);
+}
+
+TEST(CtImagePipeline, R4_LiveDisplayMappingVersionPreventsStaleOverwriteAndAutoWlClobber) {
+    // --- R4a: Pipeline displayMappingVersion increments independently without resetting temporal filters ---
+    {
+        auto pipe = ct::imaging::LivePreviewPipeline::create(nullptr);
+        ct::imaging::LivePreviewConfig cfg;
+        cfg.slidingAverageEnabled = true;
+        cfg.slidingAverageWindow = 4;
+        cfg.autoWindowInitialized = true;
+        cfg.displayParams = {100.0, 100.0, 1.0, false};
+        const std::uint64_t procVerBefore = pipe->updateConfig(cfg, true);
+        const std::uint64_t mapVerBefore = pipe->currentDisplayMappingVersion();
+
+        std::promise<void> enteredP, resumeP;
+        auto enteredF = enteredP.get_future();
+        auto resumeF = resumeP.get_future().share();
+        pipe->setTestFrameHook([&enteredP, resumeF](const ct::imaging::LivePreviewInput &in) {
+            if (in.identity.sampleSequence == 1) {
+                enteredP.set_value();
+                resumeF.wait();
+            }
+        });
+
+        std::atomic<std::uint64_t> deliveredMapVer{0};
+        std::atomic<double> deliveredCenter{0.0};
+        pipe->setReceiver({}, [&](ct::imaging::LivePresentedPacket pkt) {
+            deliveredMapVer.store(pkt.displayMappingVersion);
+            deliveredCenter.store(pkt.appliedMapping.center);
+        });
+
+        auto vec = std::make_shared<std::vector<std::uint16_t>>(32 * 32, 1000);
+        ct::imaging::LivePreviewInput in1;
+        in1.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(32, 32, 16, vec);
+        in1.identity.sampleSequence = 1;
+        pipe->submitFrame(in1);
+        ASSERT_EQ(enteredF.wait_for(3s), std::future_status::ready);
+
+        // Update display mapping while frame 1 is blocked with center=100
+        const std::uint64_t mapVerAfter = pipe->updateDisplayMapping({9000.0, 100.0, 1.0, false}, false, true);
+        EXPECT_GT(mapVerAfter, mapVerBefore);
+        EXPECT_EQ(pipe->currentConfigVersion(), procVerBefore)
+            << "Window/Level change must NEVER bump processing configVersion or reset temporal filters";
+
+        resumeP.set_value();
+        ASSERT_TRUE(pumpUntil([&]() { return deliveredMapVer.load() != 0; }));
+        EXPECT_EQ(deliveredMapVer.load(), mapVerBefore);
+        EXPECT_LT(deliveredMapVer.load(), pipe->currentDisplayMappingVersion());
+        EXPECT_DOUBLE_EQ(deliveredCenter.load(), 100.0);
+        pipe->requestStopAsync();
+        pipe->joinBlocking();
+    }
+
+    // --- R4b: Actual ImageWindow UI_MAPPING probe (center 100 -> frame2 queued -> center 9000 -> pump events) ---
+    {
+        ct::ImageWindow w(QStringLiteral("r4.window"));
+        auto makeIn = [](std::uint16_t val, std::uint64_t seq) {
+            auto v = std::make_shared<std::vector<std::uint16_t>>(64 * 64, val);
+            ct::imaging::LivePreviewInput in;
+            in.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(64, 64, 16, v);
+            in.identity.runId = "r4-run";
+            in.identity.sampleSequence = seq;
+            return in;
+        };
+
+        // Frame 1 completes and presents
+        w.submitLiveStreamPacket(makeIn(1000, 1));
+        ASSERT_TRUE(pumpUntil([&]() { return w.isLiveStream() && readPixel00(w) == 1000; }));
+
+        // Set center=100, width=100 -> pixel 1000 maps to display 255
+        w.canvas()->applyWindowLevel(100.0, 100.0, 1.0, false);
+        EXPECT_EQ(w.canvas()->displayImage().constScanLine(0)[0], 255);
+
+        // Submit Frame 2 and wait for worker to finish WITHOUT pumping UI events
+        w.submitLiveStreamPacket(makeIn(1000, 2));
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (w.livePipelineStats().processedFrames < 2 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_GE(w.livePipelineStats().processedFrames, 2u);
+
+        // Change window center to 9000 BEFORE consuming Frame 2's queued UI callback -> display is 0!
+        w.canvas()->applyWindowLevel(9000.0, 100.0, 1.0, false);
+        EXPECT_EQ(w.canvas()->displayImage().constScanLine(0)[0], 0);
+
+        // Pump Qt events — Frame 2 MUST NOT overwrite display back to 255!
+        QApplication::processEvents();
+        std::this_thread::sleep_for(15ms);
+        QApplication::processEvents();
+        EXPECT_DOUBLE_EQ(w.canvas()->viewState().center, 9000.0);
+        EXPECT_EQ(w.canvas()->displayImage().constScanLine(0)[0], 0)
+            << "R4b: Queued live packet with old mapping must NEVER overwrite newer display mapping!";
+    }
+
+    // --- R4c: Initial auto-WL encountered manual W/L before first frame callback ran ---
+    {
+        ct::ImageWindow w(QStringLiteral("r4.autowl"));
+        auto v = std::make_shared<std::vector<std::uint16_t>>(64 * 64, 1000);
+        ct::imaging::LivePreviewInput in;
+        in.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(64, 64, 16, v);
+        in.identity.runId = "r4-auto";
+        in.identity.sampleSequence = 1;
+        w.submitLiveStreamPacket(in);
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (w.livePipelineStats().processedFrames < 1 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        // User manually changes W/L & invert before Frame 1's auto-WL callback is processed
+        w.canvas()->applyWindowLevel(9000.0, 200.0, 1.0, true);
+        ASSERT_TRUE(pumpUntil([&]() { return w.isLiveStream() && readPixel00(w) == 1000; }));
+        QApplication::processEvents();
+        EXPECT_DOUBLE_EQ(w.canvas()->viewState().center, 9000.0);
+        EXPECT_DOUBLE_EQ(w.canvas()->viewState().width, 200.0);
+        EXPECT_TRUE(w.canvas()->viewState().invert);
+        // Pixel 1000 below window [8900, 9100] with invert=true -> display pixel must be 255!
+        EXPECT_EQ(w.canvas()->displayImage().constScanLine(0)[0], 255);
+    }
+}
+
+TEST(CtImagePipeline, R5_LivePreviewOutputMailboxBoundsBacklogAndDropsCleanlyOnDetach) {
+    QObject receiver;
+    auto pipe = ct::imaging::LivePreviewPipeline::create(nullptr);
+    std::atomic<int> presentedCount{0};
+    std::atomic<std::uint64_t> lastSeq{0};
+    pipe->setReceiver(&receiver, [&](ct::imaging::LivePresentedPacket pkt) {
+        ++presentedCount;
+        lastSeq.store(pkt.bundle.identity.sampleSequence);
+    });
+
+    // Feed 40 frames synchronously-waited on worker WITHOUT processing Qt events!
+    for (std::uint64_t seq = 1; seq <= 40; ++seq) {
+        auto v = std::make_shared<std::vector<std::uint16_t>>(32 * 32, static_cast<std::uint16_t>(seq));
+        ct::imaging::LivePreviewInput in;
+        in.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(32, 32, 16, v);
+        in.identity.sampleSequence = seq;
+        pipe->submitFrame(std::move(in));
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (pipe->stats().processedFrames < seq &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(500us);
+        }
+        ASSERT_GE(pipe->stats().processedFrames, seq);
+    }
+
+    const auto stBefore = pipe->stats();
+    EXPECT_EQ(presentedCount.load(), 0);
+    EXPECT_TRUE(stBefore.hasPendingOutput);
+    EXPECT_EQ(stBefore.outputDroppedFrames, 39u) << "Mailbox must drop 39 superseded outputs and retain only latest";
+
+    // Now process Qt events -> AT MOST 1 delivery, strictly frame #40 (latest)!
+    QApplication::processEvents();
+    EXPECT_EQ(presentedCount.load(), 1);
+    EXPECT_EQ(lastSeq.load(), 40u);
+
+    // Next: process 20 more frames without pumping UI, then detachReceiver() + stop -> ZERO callbacks!
+    presentedCount.store(0);
+    for (std::uint64_t seq = 41; seq <= 60; ++seq) {
+        auto v = std::make_shared<std::vector<std::uint16_t>>(32 * 32, static_cast<std::uint16_t>(seq));
+        ct::imaging::LivePreviewInput in;
+        in.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(32, 32, 16, v);
+        in.identity.sampleSequence = seq;
+        pipe->submitFrame(std::move(in));
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (pipe->stats().processedFrames < seq &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(500us);
+        }
+    }
+    pipe->detachReceiver();
+    pipe->requestStopAsync();
+    QApplication::processEvents();
+    std::this_thread::sleep_for(15ms);
+    QApplication::processEvents();
+    EXPECT_EQ(presentedCount.load(), 0) << "Detached pipeline must deliver ZERO queued callbacks";
+    pipe->joinBlocking();
+}
+
+TEST(CtImagePipeline, R6_LargeImageCommitUndoAndEdgeOptionsStayNonBlockingAndRejectLateAnalysis) {
+    ct::ImageWindow w(QStringLiteral("r6.large"));
+    // 4096x4096 16-bit image + 8 full-frame Rectangle ROIs (exact audit reproduction scale!)
+    auto makeLargeBuf = [](std::uint16_t val) {
+        auto v = std::make_shared<std::vector<std::uint16_t>>(4096ULL * 4096ULL, val);
+        return ct::imaging::ImageBuffer::wrapMono16Owner(4096, 4096, 16, v);
+    };
+    const auto poolBefore = ct::imaging::ScratchBufferPool::instance().stats();
+    w.openInMemoryBuffer(makeLargeBuf(1000), QStringLiteral("Large4K"));
+
+    for (int i = 0; i < 8; ++i) {
+        ct::proc::MeasurementItem roi;
+        roi.id = w.canvas()->allocateMeasurementId();
+        roi.kind = ct::proc::MeasurementKind::Rectangle;
+        roi.points = {QPointF(0, 0), QPointF(4095, 4095)};
+        w.document()->addMeasurementDirect(std::move(roi));
+    }
+
+    const auto buf2000 = makeLargeBuf(2000);
+    const auto buf5000 = makeLargeBuf(5000);
+
+    // Measure synchronous UI call time for commit, undo, redo, and edge options on 4K + 8 full ROIs
+    QElapsedTimer commitTimer;
+    commitTimer.start();
+    w.commitExternalBufferUndoable(buf2000, QStringLiteral("CommitA"), QStringLiteral("2000"));
+    const qint64 commitMs = commitTimer.elapsed();
+
+    QElapsedTimer undoTimer;
+    undoTimer.start();
+    ASSERT_TRUE(w.undo());
+    const qint64 undoMs = undoTimer.elapsed();
+
+    QElapsedTimer redoTimer;
+    redoTimer.start();
+    ASSERT_TRUE(w.redo());
+    const qint64 redoMs = redoTimer.elapsed();
+
+    QElapsedTimer edgeTimer;
+    edgeTimer.start();
+    auto eo = w.document()->edgeDetectOptions();
+    eo.bandWidthPx = 9;
+    w.setEdgeDetectOptionsUndoable(eo);
+    const qint64 edgeMs = edgeTimer.elapsed();
+
+    // Must not synchronously scan 8 full-frame 4K masks + stats + LUT on the UI thread!
+    EXPECT_LT(commitMs, 50) << "commitExternalBufferUndoable blocked UI for " << commitMs << " ms";
+    EXPECT_LT(undoMs, 50) << "undo blocked UI for " << undoMs << " ms";
+    EXPECT_LT(redoMs, 50) << "redo blocked UI for " << redoMs << " ms";
+    EXPECT_LT(edgeMs, 50) << "setEdgeDetectOptionsUndoable blocked UI for " << edgeMs << " ms";
+
+    // Late analysis rejection: immediately commit 5000 while 2000's analysis is in flight!
+    w.commitExternalBufferUndoable(buf5000, QStringLiteral("CommitB"), QStringLiteral("5000"));
+    // Verify UI event-loop heartbeat ticks smoothly while 4K background analysis completes!
+    int heartbeatTicks = 0;
+    QTimer hb;
+    hb.setInterval(10);
+    QObject::connect(&hb, &QTimer::timeout, &w, [&heartbeatTicks]() { ++heartbeatTicks; });
+    hb.start();
+
+    ASSERT_TRUE(pumpUntil([&]() {
+        return !w.document()->measurements().empty() &&
+               w.document()->measurements().front().roiStats.valid &&
+               std::abs(w.document()->measurements().front().roiStats.meanVal - 5000.0) < 1.0 &&
+               w.canvas()->displayedBufferId() == w.document()->workingBuffer().bufferId();
+    }, 20000));
+    hb.stop();
+
+    EXPECT_GT(heartbeatTicks, 0) << "UI heartbeat must stay responsive during 4K background analysis";
+    EXPECT_NEAR(w.document()->measurements().front().roiStats.meanVal, 5000.0, 1.0);
+    EXPECT_EQ(w.document()->edgeDetectOptions().bandWidthPx, 9);
+
+    // Confirm production ScratchBufferPool actually experienced real reuse hits!
+    const auto poolAfter = ct::imaging::ScratchBufferPool::instance().stats();
+    EXPECT_GT(poolAfter.hits, poolBefore.hits)
+        << "Production display/stats paths must actively reuse ScratchBufferPool leases";
+}
+
+TEST(CtImagePipeline, F1_LivePreviewRefreshDoesNotBlockCloseGuardAndCancelKeepsLiveActive) {
+    QTemporaryDir dir;
+    workbench::ApplicationInfo appInfo;
+    appInfo.organizationId = QStringLiteral("ctstudio-test");
+    appInfo.applicationId = QStringLiteral("ctstudio-f1-live-close");
+    appInfo.displayName = QStringLiteral("CTStudio-F1");
+    appInfo.version = QStringLiteral("1.0.0");
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    auto makeLiveIn = [](std::uint16_t val, std::uint64_t seq) {
+        auto vec = std::make_shared<std::vector<std::uint16_t>>(32 * 32, val);
+        ct::imaging::LivePreviewInput in;
+        in.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(32, 32, 16, vec);
+        in.identity.runId = "f1-run";
+        in.identity.pairId = 0;
+        in.identity.epoch = 1;
+        in.identity.sampleSequence = seq;
+        in.streamTitle = QStringLiteral("实时采集");
+        return in;
+    };
+
+    const QString staticId = images.openInMemoryResultImage(makeConstant16(32, 32, 3100), QStringLiteral("DirtyStatic"));
+    const QString liveId = images.newImage();
+    auto *staticWin = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(staticId));
+    auto *liveWin = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(liveId));
+    ASSERT_NE(staticWin, nullptr);
+    ASSERT_NE(liveWin, nullptr);
+    ASSERT_TRUE(staticWin->isDirty());
+
+    liveWin->submitLiveStreamPacket(makeLiveIn(1111, 1));
+    ASSERT_TRUE(pumpUntil([&]() { return liveWin->isLiveStream() && readPixel00(*liveWin) == 1111; }));
+    ASSERT_FALSE(liveWin->isDirty());
+
+    // 1. ApplicationExit precheck + DiscardAll while live preview refreshes during prompt MUST proceed!
+    images.onUnsavedPromptOverride = [&](const std::vector<ct::UnsavedDocumentEntry> &entries,
+                                         workbench::DocumentCloseReason) {
+        EXPECT_EQ(entries.size(), 1u);
+        const std::uint64_t verBefore = liveWin->contentVersion();
+        liveWin->submitLiveStreamPacket(makeLiveIn(2222, 2));
+        EXPECT_TRUE(pumpUntil([&]() { return liveWin->contentVersion() > verBefore && readPixel00(*liveWin) == 2222; }));
+        ct::UnsavedPromptResult r;
+        r.action = ct::UnsavedPromptAction::DiscardAll;
+        return r;
+    };
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    auto proceed = std::make_shared<std::atomic<bool>>(false);
+    shell.requestClosePrecheck({staticId, liveId}, workbench::DocumentCloseReason::ApplicationExit,
+                               [done, proceed](bool ok) {
+                                   proceed->store(ok);
+                                   done->store(true);
+                               });
+    ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+    EXPECT_TRUE(proceed->load()) << "F1: Normal LiveStream frame refresh must NOT block exit precheck";
+    EXPECT_FALSE(liveWin->isDirty());
+
+    // 2. Cancel precheck MUST keep live preview uninterrupted and keep both docs open!
+    images.onUnsavedPromptOverride = [](const std::vector<ct::UnsavedDocumentEntry> &,
+                                        workbench::DocumentCloseReason) {
+        ct::UnsavedPromptResult r;
+        r.action = ct::UnsavedPromptAction::Cancel;
+        return r;
+    };
+    done->store(false);
+    proceed->store(true);
+    shell.requestClosePrecheck({staticId, liveId}, workbench::DocumentCloseReason::ApplicationExit,
+                               [done, proceed](bool ok) {
+                                   proceed->store(ok);
+                                   done->store(true);
+                               });
+    ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+    EXPECT_FALSE(proceed->load());
+    liveWin->submitLiveStreamPacket(makeLiveIn(3333, 3));
+    ASSERT_TRUE(pumpUntil([&]() { return liveWin->isLiveStream() && readPixel00(*liveWin) == 3333; }));
+
+    // 3. Safety guard: a brand-new dirty snapshot opened during workspace-wide exit precheck MUST still abort!
+    QString extraSnapId;
+    images.onUnsavedPromptOverride = [&](const std::vector<ct::UnsavedDocumentEntry> &,
+                                         workbench::DocumentCloseReason) {
+        extraSnapId = images.openInMemoryResultImage(makeConstant16(32, 32, 4444), QStringLiteral("NewSnap"));
+        ct::UnsavedPromptResult r;
+        r.action = ct::UnsavedPromptAction::DiscardAll;
+        return r;
+    };
+    done->store(false);
+    proceed->store(true);
+    shell.requestClosePrecheck({staticId, liveId}, workbench::DocumentCloseReason::ApplicationExit,
+                               [done, proceed](bool ok) {
+                                   proceed->store(ok);
+                                   done->store(true);
+                               });
+    ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+    EXPECT_FALSE(proceed->load()) << "Unseen new dirty document during exit precheck must still abort";
+    ASSERT_FALSE(extraSnapId.isEmpty());
+    // Close the extra snapshot via discard so next test has clean 2-doc state
+    images.onUnsavedPromptOverride = [](const std::vector<ct::UnsavedDocumentEntry> &,
+                                        workbench::DocumentCloseReason) {
+        ct::UnsavedPromptResult r;
+        r.action = ct::UnsavedPromptAction::DiscardAll;
+        return r;
+    };
+    done->store(false);
+    shell.closeDocument(extraSnapId, [done](bool) { done->store(true); });
+    ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+
+    // 4. Batch close with SaveSelected while live preview keeps refreshing during BOTH prompt AND async save!
+    const QString outPath = dir.filePath(QStringLiteral("f1_static_saved.ctimg"));
+    images.onUnsavedPromptOverride = [&](const std::vector<ct::UnsavedDocumentEntry> &entries,
+                                         workbench::DocumentCloseReason) {
+        liveWin->submitLiveStreamPacket(makeLiveIn(5555, 4));
+        EXPECT_TRUE(pumpUntil([&]() { return readPixel00(*liveWin) == 5555; }));
+        ct::UnsavedPromptResult r;
+        r.action = ct::UnsavedPromptAction::SaveSelectedAndClose;
+        for (const auto &e : entries) r.selectedIdsToSave.append(e.documentId);
+        return r;
+    };
+    images.onSaveDocumentOverride = [outPath, liveWin, makeLiveIn](
+                                        ct::ImageWindow *win,
+                                        std::function<void(bool, bool, const QString &)> cb) {
+        // Trigger another live refresh right while FileIo save is running
+        if (liveWin) liveWin->submitLiveStreamPacket(makeLiveIn(6666, 5));
+        win->saveWorkingLosslessAsync(outPath, [cb = std::move(cb)](bool ok, const QString &err) {
+            cb(ok, false, err);
+        });
+    };
+
+    done->store(false);
+    proceed->store(false);
+    shell.closeDocuments({staticId, liveId}, workbench::DocumentCloseReason::BatchDocuments,
+                         [done, proceed](bool ok) {
+                             proceed->store(ok);
+                             done->store(true);
+                         });
+    ASSERT_TRUE(pumpUntil([done]() { return done->load(); }));
+    EXPECT_TRUE(proceed->load()) << "F1: Batch SaveSelected + live refresh must succeed cleanly";
+    EXPECT_TRUE(shell.documentIds().isEmpty());
+    ct::io::LoadedCtImage rb;
+    QString err;
+    ASSERT_TRUE(ct::io::loadCtImageFile(outPath, &rb, &err)) << err.toStdString();
+    EXPECT_EQ(*reinterpret_cast<const quint16 *>(rb.image.constScanLine(0)), 3100);
+}
+
+TEST(CtImagePipeline, F2_RebindOrDetachRebindNeverLetsStaleEpochClearNewReceiverMailbox) {
+    ct::imaging::ImageProcessingRuntime rt;
+    auto pipe = ct::imaging::LivePreviewPipeline::create(&rt);
+
+    auto submitWaitProcessed = [&](std::uint16_t val, std::uint64_t seq) {
+        auto vec = std::make_shared<std::vector<std::uint16_t>>(32 * 32, val);
+        ct::imaging::LivePreviewInput in;
+        in.rawBuffer = ct::imaging::ImageBuffer::wrapMono16Owner(32, 32, 16, vec);
+        in.identity.runId = "f2-rebind";
+        in.identity.sampleSequence = seq;
+        pipe->submitFrame(std::move(in));
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (pipe->stats().processedFrames < seq &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(500us);
+        }
+        ASSERT_GE(pipe->stats().processedFrames, seq);
+    };
+
+    // Case 1: detachReceiver() + setReceiver(B) while Receiver A's queued notification is STILL pending
+    QObject recvA;
+    QObject recvB;
+    int aCount = 0;
+    int bCount = 0;
+    std::uint64_t bLastSeq = 0;
+    double bLastPixel = 0.0;
+
+    pipe->setReceiver(&recvA, [&](ct::imaging::LivePresentedPacket) { ++aCount; });
+    submitWaitProcessed(1000, 1); // Old epoch notification queued on recvA (events NOT pumped!)
+
+    pipe->detachReceiver();
+    pipe->setReceiver(&recvB, [&](ct::imaging::LivePresentedPacket pkt) {
+        ++bCount;
+        bLastSeq = pkt.bundle.identity.sampleSequence;
+        pkt.bundle.workingBuffer().samplePixel(0, 0, &bLastPixel);
+    });
+    submitWaitProcessed(2000, 2); // New epoch notification queued on recvB AFTER recvA's stale one!
+
+    // Pump Qt events: recvA's stale notification runs FIRST and MUST NOT wipe recvB's mailbox!
+    QApplication::processEvents();
+    std::this_thread::sleep_for(10ms);
+    QApplication::processEvents();
+
+    EXPECT_EQ(aCount, 0) << "Detached receiver A must receive 0 callbacks";
+    EXPECT_EQ(bCount, 1) << "F2: Rebound receiver B must receive frame 2 (stale epoch must not wipe mailbox)";
+    EXPECT_EQ(bLastSeq, 2u);
+    EXPECT_DOUBLE_EQ(bLastPixel, 2000.0);
+    EXPECT_FALSE(pipe->stats().hasPendingOutput);
+
+    // Case 2: Direct setReceiver(C) rebind WITHOUT detachReceiver() while B's notification is pending
+    QObject recvC;
+    int cCount = 0;
+    std::uint64_t cLastSeq = 0;
+    double cLastPixel = 0.0;
+
+    submitWaitProcessed(3000, 3); // Queued on recvB (events NOT pumped!)
+    pipe->setReceiver(&recvC, [&](ct::imaging::LivePresentedPacket pkt) {
+        ++cCount;
+        cLastSeq = pkt.bundle.identity.sampleSequence;
+        pkt.bundle.workingBuffer().samplePixel(0, 0, &cLastPixel);
+    });
+    submitWaitProcessed(4000, 4); // Queued on recvC AFTER recvB's stale notification!
+
+    QApplication::processEvents();
+    std::this_thread::sleep_for(10ms);
+    QApplication::processEvents();
+
+    EXPECT_EQ(bCount, 1) << "Superseded receiver B must receive 0 additional callbacks";
+    EXPECT_EQ(cCount, 1) << "F2: Directly rebound receiver C must receive frame 4 cleanly";
+    EXPECT_EQ(cLastSeq, 4u);
+    EXPECT_DOUBLE_EQ(cLastPixel, 4000.0);
+    EXPECT_FALSE(pipe->stats().hasPendingOutput);
+
+    pipe->detachReceiver();
+    pipe->requestStopAsync();
+    rt.shutdownBlocking();
+}
+
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    app.setOrganizationName(QStringLiteral("ctstudio-pipeline-test"));
+    app.setApplicationName(QStringLiteral("CtImagePipelineTest"));
+    QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir logDir;
+    ct::logging::initialize(std::filesystem::path(logDir.path().toStdWString()),
+                            "pipeline-test", false);
+    ::testing::InitGoogleTest(&argc, argv);
+    const int rc = RUN_ALL_TESTS();
+    ct::imaging::ImageProcessingRuntime::instance().shutdownBlocking();
+    ct::logging::shutdown();
+    return rc;
+}

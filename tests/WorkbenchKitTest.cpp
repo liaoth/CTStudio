@@ -135,7 +135,9 @@ TEST(WorkbenchKitTest, ModuleDocumentsAndLayoutRestore) {
                                     QStringLiteral("sample.1"), QStringLiteral("duplicate")));
     EXPECT_TRUE(shell.setDocumentPinned(QStringLiteral("sample.1"), true));
     ASSERT_TRUE(shell.saveLayout());
-    EXPECT_TRUE(shell.restoreLayout());
+    bool restored = false;
+    shell.restoreLayout([&restored](bool ok, const QString &) { restored = ok; });
+    EXPECT_TRUE(restored);
     EXPECT_EQ(shell.documentIds(), QStringList{QStringLiteral("sample.1")});
     EXPECT_TRUE(shell.isDocumentPinned(QStringLiteral("sample.1")));
     ads::CDockWidget *restoredDock = nullptr;
@@ -196,12 +198,16 @@ TEST(WorkbenchKitTest, DocumentLifecycleAndSplit) {
     EXPECT_LE(qAbs(firstDock->width() - secondDock->width()), 1);
     EXPECT_TRUE(shell.floatDocument(QStringLiteral("second")));
     EXPECT_TRUE(shell.dockDocument(QStringLiteral("second")));
-    EXPECT_TRUE(shell.closeDocument(QStringLiteral("first")));
+    bool closedFirst = false;
+    shell.closeDocument(QStringLiteral("first"), [&closedFirst](bool ok) { closedFirst = ok; });
+    EXPECT_TRUE(closedFirst);
     EXPECT_FALSE(shell.activateDocument(QStringLiteral("first")));
     EXPECT_FALSE(shell.documentIds().contains(QStringLiteral("first")));
     EXPECT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
                                    QStringLiteral("first"), QStringLiteral("Reopened")));
-    EXPECT_FALSE(shell.closeDocument(QStringLiteral("unknown")));
+    bool closedUnknown = true;
+    shell.closeDocument(QStringLiteral("unknown"), [&closedUnknown](bool ok) { closedUnknown = ok; });
+    EXPECT_FALSE(closedUnknown);
 }
 
 TEST(WorkbenchKitTest, DifferentApplicationsDoNotShareLayout) {
@@ -215,8 +221,70 @@ TEST(WorkbenchKitTest, DifferentApplicationsDoNotShareLayout) {
                                    QStringLiteral("only-a"), QStringLiteral("A")));
     ASSERT_TRUE(first.saveLayout());
     EXPECT_NE(first.layoutFilePath(), second.layoutFilePath());
-    EXPECT_FALSE(second.restoreLayout());
+    bool secondRestored = true;
+    second.restoreLayout([&secondRestored](bool ok, const QString &) { secondRestored = ok; });
+    EXPECT_FALSE(secondRestored);
     EXPECT_TRUE(second.documentIds().isEmpty());
+}
+
+TEST(WorkbenchKitTest, AsyncCloseGuardCoversSingleBatchFloatingReplaceAndReset) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("close-guard")));
+    TestModule module;
+    ASSERT_TRUE(shell.registerModule(module));
+    shell.captureDefaultLayout();
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("doc.1"), QStringLiteral("Doc 1")));
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("doc.2"), QStringLiteral("Doc 2")));
+    ASSERT_TRUE(shell.saveLayout());
+
+    bool allowClose = false;
+    QStringList lastIds;
+    workbench::DocumentCloseReason lastReason = workbench::DocumentCloseReason::SingleDocument;
+    shell.setDocumentCloseGuard(
+        [&](const workbench::DocumentCloseRequest &req, std::function<void(bool)> finish) {
+            lastIds = req.documentIds;
+            lastReason = req.reason;
+            QTimer::singleShot(0, &shell, [finish = std::move(finish), &allowClose]() {
+                finish(allowClose);
+            });
+        });
+
+    // 1. Single close denied asynchronously
+    bool done = false, result = true;
+    shell.closeDocument(QStringLiteral("doc.1"), [&](bool ok) { done = true; result = ok; });
+    while (!done) QApplication::processEvents();
+    EXPECT_FALSE(result);
+    EXPECT_EQ(lastReason, workbench::DocumentCloseReason::SingleDocument);
+    EXPECT_EQ(shell.documentIds().size(), 2);
+
+    // 2. ReplaceLayout denied asynchronously -> existing documents untouched!
+    done = false; result = true;
+    shell.restoreLayout([&](bool ok, const QString &) { done = true; result = ok; });
+    while (!done) QApplication::processEvents();
+    EXPECT_FALSE(result);
+    EXPECT_EQ(lastReason, workbench::DocumentCloseReason::ReplaceLayout);
+    EXPECT_EQ(lastIds.size(), 2);
+    EXPECT_EQ(shell.documentIds().size(), 2);
+
+    // 3. ResetLayout denied asynchronously -> existing documents untouched!
+    done = false; result = true;
+    shell.resetToDefaultLayout([&](bool ok) { done = true; result = ok; });
+    while (!done) QApplication::processEvents();
+    EXPECT_FALSE(result);
+    EXPECT_EQ(lastReason, workbench::DocumentCloseReason::ResetLayout);
+    EXPECT_EQ(shell.documentIds().size(), 2);
+
+    // 4. Batch close approved asynchronously -> both documents destroyed!
+    allowClose = true;
+    done = false; result = false;
+    shell.closeDocuments({QStringLiteral("doc.1"), QStringLiteral("doc.2")},
+                         workbench::DocumentCloseReason::BatchDocuments,
+                         [&](bool ok) { done = true; result = ok; });
+    while (!done) QApplication::processEvents();
+    EXPECT_TRUE(result);
+    EXPECT_EQ(lastReason, workbench::DocumentCloseReason::BatchDocuments);
+    EXPECT_TRUE(shell.documentIds().isEmpty());
 }
 
 TEST(WorkbenchKitTest, SettingsCancelRestoresAppearancePreview) {

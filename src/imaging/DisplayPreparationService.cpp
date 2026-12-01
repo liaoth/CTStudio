@@ -1,0 +1,587 @@
+#include "imaging/DisplayPreparationService.h"
+
+#include <opencv2/core.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace ct::imaging {
+
+bool DisplayMappingParams::operator==(const DisplayMappingParams &o) const noexcept {
+    return std::abs(center - o.center) < 1e-9 &&
+           std::abs(width - o.width) < 1e-9 &&
+           std::abs(gamma - o.gamma) < 1e-9 &&
+           invert == o.invert;
+}
+
+QImage DisplayPreparationService::renderDisplayImage(const ImageBuffer &buffer,
+                                                     const DisplayMappingParams &params) {
+    if (buffer.isNull()) return {};
+
+    const PixelFormat fmt = buffer.format();
+    const bool is16 = (fmt != PixelFormat::Gray8);
+    if (!is16 && !params.invert && std::abs(params.gamma - 1.0) < 1e-9 &&
+        std::abs(params.center - 127.5) < 1e-6 &&
+        std::abs(params.width - 256.0) < 1e-6) {
+        return buffer.toQImage();
+    }
+
+    const int w = buffer.width();
+    const int h = buffer.height();
+    QImage out(w, h, QImage::Format_Grayscale8);
+    if (out.isNull()) return {};
+
+    const int maximum = is16 ? 65535 : 255;
+    auto lutScratch = ScratchBufferPool::instance().acquire(1, maximum + 1, CV_8UC1);
+    const double safeWidth = std::max(1.0, params.width);
+    const double low = params.center - safeWidth * 0.5;
+    const double invWidth = 1.0 / safeWidth;
+    const double invGamma = 1.0 / std::max(0.05, params.gamma);
+    const bool unitGamma = std::abs(params.gamma - 1.0) < 1e-9;
+
+    quint8 *lutPtr = lutScratch.mat().ptr<quint8>(0);
+    for (int value = 0; value <= maximum; ++value) {
+        double mapped = (static_cast<double>(value) - low) * invWidth;
+        if (mapped <= 0.0) {
+            mapped = 0.0;
+        } else if (mapped >= 1.0) {
+            mapped = 1.0;
+        } else if (!unitGamma) {
+            mapped = std::pow(mapped, invGamma);
+        }
+        if (params.invert) {
+            mapped = 1.0 - mapped;
+        }
+        lutPtr[value] = static_cast<quint8>(mapped * 255.0 + 0.5);
+    }
+
+    const quint8 *lutRead = lutPtr;
+    uchar *outBase = out.bits();
+    const std::ptrdiff_t outStride = out.bytesPerLine();
+
+    // Controlled horizontal-stripe parallelism honoring OpenCV global thread cap!
+    const int numStripes = (w * h >= 65536) ? std::max(1, std::min(h, cv::getNumThreads() * 2)) : 1;
+    const int rowsPerStripe = (h + numStripes - 1) / numStripes;
+
+    auto processStripe = [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            quint8 *dst = outBase + static_cast<std::ptrdiff_t>(y) * outStride;
+            const std::uint8_t *srcRaw = buffer.constRowPtr(y);
+            if (fmt == PixelFormat::Gray16) {
+                const auto *in = reinterpret_cast<const std::uint16_t *>(srcRaw);
+                for (int x = 0; x < w; ++x) dst[x] = lutRead[in[x]];
+            } else if (fmt == PixelFormat::Gray8) {
+                for (int x = 0; x < w; ++x) dst[x] = lutRead[srcRaw[x]];
+            } else {
+                const auto *in = reinterpret_cast<const float *>(srcRaw);
+                for (int x = 0; x < w; ++x) {
+                    const int idx = std::clamp(static_cast<int>(std::lround(in[x])), 0, 65535);
+                    dst[x] = lutRead[idx];
+                }
+            }
+        }
+    };
+
+    if (numStripes <= 1) {
+        processStripe(0, h);
+    } else {
+        cv::parallel_for_(cv::Range(0, numStripes), [&](const cv::Range &range) {
+            for (int s = range.start; s < range.end; ++s) {
+                const int y0 = s * rowsPerStripe;
+                const int y1 = std::min(h, y0 + rowsPerStripe);
+                if (y0 < y1) processStripe(y0, y1);
+            }
+        });
+    }
+
+    return out;
+}
+
+DisplayMappingParams DisplayPreparationService::computeAutoWindowLevel(
+    const ImageBuffer &buffer,
+    double lowPct,
+    double highPct,
+    double gamma,
+    bool invert) {
+    DisplayMappingParams out;
+    out.gamma = std::clamp(gamma, 0.05, 10.0);
+    out.invert = invert;
+    if (buffer.isNull()) return out;
+
+    const PixelFormat fmt = buffer.format();
+    const bool is16 = (fmt != PixelFormat::Gray8);
+    const int nBins = is16 ? 65536 : 256;
+    const double lp = std::clamp(lowPct, 0.0, 0.45);
+    const double hp = std::clamp(highPct, lp + 0.01, 1.0);
+
+    const int w = buffer.width();
+    const int h = buffer.height();
+    const std::uint64_t total = static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h);
+    if (total == 0) return out;
+
+    // Parallel stripe local-accumulate + reduce histogram backed by bounded ScratchBufferPool
+    const int numStripes = (total >= 65536) ? std::max(1, std::min(h, cv::getNumThreads() * 2)) : 1;
+    auto histScratch = ScratchBufferPool::instance().acquire(numStripes, nBins, CV_32SC1);
+    cv::Mat &localHists = histScratch.mat();
+    localHists.setTo(0);
+    const int rowsPerStripe = (h + numStripes - 1) / numStripes;
+
+    auto accumStripe = [&](int s) {
+        const int y0 = s * rowsPerStripe;
+        const int y1 = std::min(h, y0 + rowsPerStripe);
+        if (y0 >= y1) return;
+        auto *hist = reinterpret_cast<std::uint32_t *>(localHists.ptr<std::int32_t>(s));
+        for (int y = y0; y < y1; ++y) {
+            const auto *row = buffer.constRowPtr(y);
+            if (fmt == PixelFormat::Gray16) {
+                const auto *p16 = reinterpret_cast<const std::uint16_t *>(row);
+                for (int x = 0; x < w; ++x) ++hist[p16[x]];
+            } else if (fmt == PixelFormat::Gray8) {
+                for (int x = 0; x < w; ++x) ++hist[row[x]];
+            } else {
+                const auto *pf = reinterpret_cast<const float *>(row);
+                for (int x = 0; x < w; ++x) {
+                    ++hist[static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(pf[x])), 0, 65535))];
+                }
+            }
+        }
+    };
+
+    if (numStripes <= 1) {
+        accumStripe(0);
+    } else {
+        cv::parallel_for_(cv::Range(0, numStripes), [&](const cv::Range &range) {
+            for (int s = range.start; s < range.end; ++s) accumStripe(s);
+        });
+    }
+
+    std::vector<std::uint64_t> hist(static_cast<std::size_t>(nBins), 0ULL);
+    for (int s = 0; s < numStripes; ++s) {
+        const auto *lh = reinterpret_cast<const std::uint32_t *>(localHists.ptr<std::int32_t>(s));
+        for (int i = 0; i < nBins; ++i) {
+            hist[static_cast<std::size_t>(i)] += lh[i];
+        }
+    }
+
+    auto findQuantile = [&](double q) -> double {
+        const std::uint64_t target = static_cast<std::uint64_t>(q * static_cast<double>(total - 1));
+        std::uint64_t acc = 0;
+        for (int i = 0; i < nBins; ++i) {
+            acc += hist[static_cast<std::size_t>(i)];
+            if (acc > target) return static_cast<double>(i);
+        }
+        return static_cast<double>(nBins - 1);
+    };
+
+    const double lo = findQuantile(lp);
+    const double hi = findQuantile(hp);
+    const double span = std::max(16.0, hi - lo);
+    out.center = std::clamp(lo + span * 0.5, 0.0, static_cast<double>(nBins - 1));
+    out.width = span;
+    return out;
+}
+
+std::vector<proc::MeasurementItem> DisplayPreparationService::computeMeasurementsSync(
+    const ImageBuffer &buffer,
+    std::vector<proc::MeasurementItem> items,
+    const proc::EdgeDetectOptions &edgeOpts,
+    std::uint64_t cnrReferenceId) {
+    if (buffer.isNull() || items.empty()) return items;
+    const cv::Mat mat = buffer.readOnlyMatView();
+    for (auto &m : items) {
+        if (m.kind == proc::MeasurementKind::Line) {
+            m.autoEdgeEnabled = edgeOpts.enabled;
+        }
+        proc::recomputeMeasurement(m, mat, edgeOpts);
+    }
+    const proc::RoiPixelStats *refStats = nullptr;
+    if (cnrReferenceId != 0) {
+        for (const auto &m : items) {
+            if (m.id == cnrReferenceId && m.roiStats.valid) {
+                refStats = &m.roiStats;
+                break;
+            }
+        }
+    }
+    for (auto &m : items) {
+        if (refStats && m.id != cnrReferenceId && m.roiStats.valid &&
+            m.kind != proc::MeasurementKind::Profile) {
+            m.roiStats.cnr = proc::computeRoiCnr(m.roiStats, *refStats);
+        } else {
+            m.roiStats.cnr = 0.0;
+        }
+    }
+    return items;
+}
+
+PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
+    const ImageBuffer &buffer,
+    int numBins,
+    const std::optional<proc::MeasurementItem> &roi,
+    const CachedBufferStats *cachedFullStats) {
+    PreparedHistogramResult out;
+    if (buffer.isNull()) return out;
+    out.bufferId = buffer.bufferId();
+    const int bins = std::clamp(numBins, 32, 1024);
+
+    if (!roi.has_value() && bins == 256 && cachedFullStats &&
+        cachedFullStats->valid && cachedFullStats->bufferId == buffer.bufferId() &&
+        static_cast<int>(cachedFullStats->hist256.size()) == 256) {
+        out.valid = true;
+        out.usingRoi = false;
+        out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(buffer.width()).arg(buffer.height());
+        out.rangeMax = cachedFullStats->rangeMax;
+        out.minVal = cachedFullStats->minVal;
+        out.maxVal = cachedFullStats->maxVal;
+        out.meanVal = cachedFullStats->meanVal;
+        out.stdDev = cachedFullStats->stdDev;
+        out.medianVal = cachedFullStats->medianVal;
+        out.p05Val = cachedFullStats->p05Val;
+        out.p95Val = cachedFullStats->p95Val;
+        out.saturatedRatio = cachedFullStats->saturatedRatio;
+        out.bins = cachedFullStats->hist256;
+        return out;
+    }
+
+    const cv::Mat mat = buffer.readOnlyMatView();
+    cv::Mat mask;
+    if (roi.has_value()) {
+        mask = proc::buildMeasurementMask(*roi, mat.size());
+        if (!mask.empty() && cv::countNonZero(mask) > 0) {
+            out.usingRoi = true;
+            out.scopeLabel = QStringLiteral("ROI #%1 (%2)")
+                                 .arg(roi->id)
+                                 .arg(proc::measurementKindName(roi->kind));
+        }
+    }
+    if (!out.usingRoi) {
+        out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(mat.cols).arg(mat.rows);
+        if (bins == 256) {
+            const auto st = computeBufferStats(buffer, 256);
+            if (st.valid) {
+                out.valid = true;
+                out.rangeMax = st.rangeMax;
+                out.minVal = st.minVal;
+                out.maxVal = st.maxVal;
+                out.meanVal = st.meanVal;
+                out.stdDev = st.stdDev;
+                out.medianVal = st.medianVal;
+                out.p05Val = st.p05Val;
+                out.p95Val = st.p95Val;
+                out.saturatedRatio = st.saturatedRatio;
+                out.bins = st.hist256;
+                return out;
+            }
+        }
+    }
+
+    out.bins.assign(static_cast<std::size_t>(bins), 0U);
+    const bool is16 = (mat.depth() != CV_8U);
+    out.rangeMax = is16 ? 65535.0 : 255.0;
+    const int fullLevels = is16 ? 65536 : 256;
+    std::vector<std::uint64_t> fullHist(static_cast<std::size_t>(fullLevels), 0ULL);
+    std::uint64_t total = 0;
+    double sum = 0.0;
+    double sumSq = 0.0;
+    std::uint64_t satCount = 0;
+    const double satThresh = out.rangeMax * 0.995;
+    double minV = out.rangeMax;
+    double maxV = 0.0;
+
+    for (int y = 0; y < mat.rows; ++y) {
+        const auto *mRow = out.usingRoi ? mask.ptr<std::uint8_t>(y) : nullptr;
+        if (mat.depth() == CV_16U) {
+            const auto *sRow = mat.ptr<std::uint16_t>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow && !mRow[x]) continue;
+                const std::uint16_t v = sRow[x];
+                ++fullHist[v];
+                const int b = std::min(bins - 1, static_cast<int>((static_cast<std::uint64_t>(v) * bins) / 65536ULL));
+                ++out.bins[static_cast<std::size_t>(b)];
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+                sum += v;
+                sumSq += static_cast<double>(v) * static_cast<double>(v);
+                if (v >= satThresh) ++satCount;
+                ++total;
+            }
+        } else if (mat.depth() == CV_8U) {
+            const auto *sRow = mat.ptr<std::uint8_t>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow && !mRow[x]) continue;
+                const std::uint8_t v = sRow[x];
+                ++fullHist[v];
+                const int b = std::min(bins - 1, (static_cast<int>(v) * bins) / 256);
+                ++out.bins[static_cast<std::size_t>(b)];
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+                sum += v;
+                sumSq += static_cast<double>(v) * static_cast<double>(v);
+                if (v >= satThresh) ++satCount;
+                ++total;
+            }
+        } else {
+            const auto *sRow = mat.ptr<float>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow && !mRow[x]) continue;
+                const int v = std::clamp(static_cast<int>(std::lround(sRow[x])), 0, 65535);
+                ++fullHist[static_cast<std::size_t>(v)];
+                const int b = std::min(bins - 1, static_cast<int>((static_cast<std::uint64_t>(v) * bins) / 65536ULL));
+                ++out.bins[static_cast<std::size_t>(b)];
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+                sum += v;
+                sumSq += static_cast<double>(v) * static_cast<double>(v);
+                if (v >= satThresh) ++satCount;
+                ++total;
+            }
+        }
+    }
+    if (total == 0) return out;
+    auto findQ = [&](double q) -> double {
+        const std::uint64_t target = static_cast<std::uint64_t>(q * static_cast<double>(total - 1));
+        std::uint64_t acc = 0;
+        for (int i = 0; i < fullLevels; ++i) {
+            acc += fullHist[static_cast<std::size_t>(i)];
+            if (acc > target) return static_cast<double>(i);
+        }
+        return static_cast<double>(fullLevels - 1);
+    };
+
+    out.valid = true;
+    out.minVal = minV;
+    out.maxVal = maxV;
+    out.meanVal = sum / static_cast<double>(total);
+    out.stdDev = std::sqrt(std::max(0.0, sumSq / static_cast<double>(total) - out.meanVal * out.meanVal));
+    out.p05Val = findQ(0.05);
+    out.medianVal = findQ(0.50);
+    out.p95Val = findQ(0.95);
+    out.saturatedRatio = static_cast<double>(satCount) / static_cast<double>(total);
+    return out;
+}
+
+JobHandle DisplayPreparationService::requestDisplayMapping(
+    ImageProcessingRuntime &runtime,
+    std::uint64_t documentInstanceId,
+    std::uint64_t contentVersion,
+    std::uint64_t mappingGeneration,
+    ImageBuffer buffer,
+    DisplayMappingParams params,
+    QPointer<QObject> receiver,
+    std::function<void(PreparedDisplayResult)> onReady,
+    bool computeStats) {
+    if (buffer.isNull() || !onReady) return {};
+
+    const std::uint64_t bufId = buffer.bufferId();
+    JobSubmission sub;
+    sub.lane = JobLane::InteractiveAnalysis;
+    sub.documentInstanceId = documentInstanceId;
+    sub.inputContentVersion = contentVersion;
+    sub.configVersion = mappingGeneration;
+    sub.coalesceKey = QStringLiteral("display:%1").arg(documentInstanceId);
+    sub.inputBuffer = buffer;
+    sub.receiver = receiver;
+    sub.work = [buffer, params, bufId, contentVersion, mappingGeneration, computeStats](
+                   const JobExecutionContext &ctx, JobOutcome &out) {
+        if (ctx.isCanceled()) {
+            out.canceled = true;
+            out.errorKind = JobErrorKind::Canceled;
+            return;
+        }
+        auto res = std::make_shared<PreparedDisplayResult>();
+        res->bufferId = bufId;
+        res->contentVersion = contentVersion;
+        res->mappingGeneration = mappingGeneration;
+        res->mapping = params;
+        if (computeStats) {
+            res->stats = computeBufferStats(buffer, 256);
+            res->hasStats = res->stats.valid;
+            if (ctx.isCanceled()) {
+                out.canceled = true;
+                out.errorKind = JobErrorKind::Canceled;
+                return;
+            }
+        }
+        res->displayImage = renderDisplayImage(buffer, params);
+        res->ok = !res->displayImage.isNull() && !ctx.isCanceled();
+        out.ok = res->ok;
+        out.payload = std::move(res);
+    };
+    sub.onCompleted = [onReady = std::move(onReady)](const JobOutcome &out) {
+        if (!out.ok || out.canceled || !out.payload) return;
+        auto res = std::static_pointer_cast<PreparedDisplayResult>(out.payload);
+        onReady(std::move(*res));
+    };
+    return runtime.submit(std::move(sub));
+}
+
+JobHandle DisplayPreparationService::requestMetrologyRecompute(
+    ImageProcessingRuntime &runtime,
+    std::uint64_t documentInstanceId,
+    std::uint64_t metrologyGeneration,
+    ImageBuffer buffer,
+    std::vector<proc::MeasurementItem> items,
+    proc::EdgeDetectOptions edgeOpts,
+    std::uint64_t cnrReferenceId,
+    QPointer<QObject> receiver,
+    std::function<void(PreparedMetrologyResult)> onReady,
+    std::uint64_t metrologyInputVersion) {
+    if (buffer.isNull() || !onReady) return {};
+
+    const std::uint64_t bufId = buffer.bufferId();
+    JobSubmission sub;
+    sub.lane = JobLane::InteractiveAnalysis;
+    sub.documentInstanceId = documentInstanceId;
+    sub.configVersion = metrologyGeneration;
+    sub.coalesceKey = QStringLiteral("metrology:%1").arg(documentInstanceId);
+    sub.inputBuffer = buffer;
+    sub.receiver = receiver;
+    sub.work = [buffer, items = std::move(items), edgeOpts, cnrReferenceId, bufId,
+                metrologyGeneration, metrologyInputVersion](
+                   const JobExecutionContext &ctx, JobOutcome &out) mutable {
+        if (ctx.isCanceled()) {
+            out.canceled = true;
+            out.errorKind = JobErrorKind::Canceled;
+            return;
+        }
+        auto res = std::make_shared<PreparedMetrologyResult>();
+        res->bufferId = bufId;
+        res->metrologyInputVersion = metrologyInputVersion;
+        res->metrologyGeneration = metrologyGeneration;
+        res->items = computeMeasurementsSync(buffer, std::move(items), edgeOpts, cnrReferenceId);
+        res->ok = !ctx.isCanceled();
+        out.ok = res->ok;
+        out.payload = std::move(res);
+    };
+    sub.onCompleted = [onReady = std::move(onReady)](const JobOutcome &out) {
+        if (!out.ok || out.canceled || !out.payload) return;
+        auto res = std::static_pointer_cast<PreparedMetrologyResult>(out.payload);
+        onReady(std::move(*res));
+    };
+    return runtime.submit(std::move(sub));
+}
+
+JobHandle DisplayPreparationService::requestDetailedHistogram(
+    ImageProcessingRuntime &runtime,
+    std::uint64_t documentInstanceId,
+    std::uint64_t requestGeneration,
+    ImageBuffer buffer,
+    int numBins,
+    std::optional<proc::MeasurementItem> roi,
+    QPointer<QObject> receiver,
+    std::function<void(PreparedHistogramResult)> onReady) {
+    if (buffer.isNull() || !onReady) return {};
+
+    JobSubmission sub;
+    sub.lane = JobLane::InteractiveAnalysis;
+    sub.documentInstanceId = documentInstanceId;
+    sub.configVersion = requestGeneration;
+    sub.coalesceKey = QStringLiteral("hist:%1").arg(documentInstanceId);
+    sub.inputBuffer = buffer;
+    sub.receiver = receiver;
+    sub.work = [buffer, numBins, roi = std::move(roi), requestGeneration](
+                   const JobExecutionContext &ctx, JobOutcome &out) {
+        if (ctx.isCanceled()) {
+            out.canceled = true;
+            out.errorKind = JobErrorKind::Canceled;
+            return;
+        }
+        auto res = std::make_shared<PreparedHistogramResult>(
+            computeDetailedHistogramSync(buffer, numBins, roi, nullptr));
+        res->requestGeneration = requestGeneration;
+        out.ok = res->valid && !ctx.isCanceled();
+        out.payload = std::move(res);
+    };
+    sub.onCompleted = [onReady = std::move(onReady)](const JobOutcome &out) {
+        if (!out.ok || out.canceled || !out.payload) return;
+        auto res = std::static_pointer_cast<PreparedHistogramResult>(out.payload);
+        onReady(std::move(*res));
+    };
+    return runtime.submit(std::move(sub));
+}
+
+JobHandle DisplayPreparationService::requestLineProfile(
+    ImageProcessingRuntime &runtime,
+    std::uint64_t documentInstanceId,
+    std::uint64_t requestGeneration,
+    ImageBuffer buffer,
+    QPointF p1,
+    QPointF p2,
+    int bandWidthPx,
+    double pixelSpacingMm,
+    QPointer<QObject> receiver,
+    std::function<void(PreparedProfileResult)> onReady) {
+    if (buffer.isNull() || !onReady) return {};
+
+    const std::uint64_t bufId = buffer.bufferId();
+    JobSubmission sub;
+    sub.lane = JobLane::InteractiveAnalysis;
+    sub.documentInstanceId = documentInstanceId;
+    sub.configVersion = requestGeneration;
+    sub.coalesceKey = QStringLiteral("profile:%1").arg(documentInstanceId);
+    sub.inputBuffer = buffer;
+    sub.receiver = receiver;
+    sub.work = [buffer, p1, p2, bandWidthPx, pixelSpacingMm, bufId, requestGeneration](
+                   const JobExecutionContext &ctx, JobOutcome &out) {
+        if (ctx.isCanceled()) {
+            out.canceled = true;
+            out.errorKind = JobErrorKind::Canceled;
+            return;
+        }
+        auto res = std::make_shared<PreparedProfileResult>();
+        res->bufferId = bufId;
+        res->requestGeneration = requestGeneration;
+        res->profile = proc::extractLineProfile(
+            buffer.readOnlyMatView(), p1, p2, std::max(1, bandWidthPx), pixelSpacingMm);
+        out.ok = !ctx.isCanceled();
+        out.payload = std::move(res);
+    };
+    sub.onCompleted = [onReady = std::move(onReady)](const JobOutcome &out) {
+        if (!out.ok || out.canceled || !out.payload) return;
+        auto res = std::static_pointer_cast<PreparedProfileResult>(out.payload);
+        onReady(std::move(*res));
+    };
+    return runtime.submit(std::move(sub));
+}
+
+JobHandle DisplayPreparationService::requestFftSpectrumPreview(
+    ImageProcessingRuntime &runtime,
+    std::uint64_t documentInstanceId,
+    std::uint64_t requestGeneration,
+    ImageBuffer buffer,
+    QPointer<QObject> receiver,
+    std::function<void(PreparedFftSpectrumResult)> onReady) {
+    if (buffer.isNull() || !onReady) return {};
+
+    const std::uint64_t bufId = buffer.bufferId();
+    JobSubmission sub;
+    sub.lane = JobLane::InteractiveAnalysis;
+    sub.documentInstanceId = documentInstanceId;
+    sub.configVersion = requestGeneration;
+    sub.coalesceKey = QStringLiteral("fft:%1").arg(documentInstanceId);
+    sub.inputBuffer = buffer;
+    sub.receiver = receiver;
+    sub.work = [buffer, bufId, requestGeneration](const JobExecutionContext &ctx, JobOutcome &out) {
+        if (ctx.isCanceled()) {
+            out.canceled = true;
+            out.errorKind = JobErrorKind::Canceled;
+            return;
+        }
+        auto res = std::make_shared<PreparedFftSpectrumResult>();
+        res->bufferId = bufId;
+        res->requestGeneration = requestGeneration;
+        res->preview = proc::computeFftSpectrumPreview(buffer.readOnlyMatView());
+        out.ok = !res->preview.magnitudeImage.isNull() && !ctx.isCanceled();
+        out.payload = std::move(res);
+    };
+    sub.onCompleted = [onReady = std::move(onReady)](const JobOutcome &out) {
+        if (!out.ok || out.canceled || !out.payload) return;
+        auto res = std::static_pointer_cast<PreparedFftSpectrumResult>(out.payload);
+        onReady(std::move(*res));
+    };
+    return runtime.submit(std::move(sub));
+}
+
+} // namespace ct::imaging

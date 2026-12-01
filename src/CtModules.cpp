@@ -3,6 +3,8 @@
 #include "AppSettings.h"
 #include "ui/components/FileExplorerPanel.h"
 #include "ui/theme/IconManager.h"
+#include "ui/dialogs/AdvancedImageDialogs.h"
+#include "ui/dialogs/DisplayAnalysisDialogs.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/windows/ImageWindow.h"
 #include "ui/components/LogPanel.h"
@@ -31,6 +33,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 
@@ -80,6 +83,12 @@ ImageModule::~ImageModule() {
     if (filterDialog_) delete filterDialog_;
     if (metrologyDialog_) delete metrologyDialog_;
     if (measureListDialog_) delete measureListDialog_;
+    if (windowLevelDialog_) delete windowLevelDialog_;
+    if (lineProfileDialog_) delete lineProfileDialog_;
+    if (calibrationDialog_) delete calibrationDialog_;
+    if (fftDialog_) delete fftDialog_;
+    if (presetRecipeDialog_) delete presetRecipeDialog_;
+    if (multiImageDialog_) delete multiImageDialog_;
 }
 
 QString ImageModule::moduleId() const { return QStringLiteral("ct.image"); }
@@ -213,7 +222,59 @@ QAction *ImageModule::registerAction(workbench::WorkbenchContext &context,
 FilterParameterDialog *ImageModule::filterDialog() const { return filterDialog_; }
 MetrologySettingsDialog *ImageModule::metrologyDialog() const { return metrologyDialog_; }
 MeasurementListDialog *ImageModule::measureListDialog() const { return measureListDialog_; }
+WindowLevelHistogramDialog *ImageModule::windowLevelDialog() const { return windowLevelDialog_; }
+LineProfileDialog *ImageModule::lineProfileDialog() const { return lineProfileDialog_; }
+CalibrationDialog *ImageModule::calibrationDialog() const { return calibrationDialog_; }
+FftFilterDialog *ImageModule::fftDialog() const { return fftDialog_; }
+PresetRecipeDialog *ImageModule::presetRecipeDialog() const { return presetRecipeDialog_; }
+MultiImageStudioDialog *ImageModule::multiImageDialog() const { return multiImageDialog_; }
 FileExplorerPanel *ImageModule::fileExplorer() const { return fileExplorer_; }
+
+QString ImageModule::openInMemoryResultImage(const QImage &image, const QString &title,
+                                             const QString &meta) {
+    if (image.isNull()) return {};
+    const QString id = nextId();
+    const QString caption = title.isEmpty() ? QStringLiteral("处理结果 %1").arg(nextSequence_) : title;
+    if (!shell_.openDocument(QStringLiteral("ct.image"), id, caption,
+                             {{QStringLiteral("id"), id}})) {
+        report(shell_, QStringLiteral("无法创建结果图像窗口"), true);
+        return {};
+    }
+    if (auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(id))) {
+        win->openInMemoryImage(image, caption, meta);
+        shell_.setDocumentTitle(id, win->displayTitle());
+        shell_.activateDocument(id);
+    }
+    syncActiveImageUi();
+    return id;
+}
+
+ImageWindow *ImageModule::createFrozenSnapshotFromLive(ImageWindow *liveWindow) {
+    if (!liveWindow || !liveWindow->document() || !liveWindow->hasImage()) {
+        return nullptr;
+    }
+    const QString snapTitle =
+        QStringLiteral("%1 · 快照 #%2").arg(liveWindow->rawTitle()).arg(++nextSnapshotSequence_);
+    const auto snapOpt = liveWindow->document()->extractFreezeSnapshot(snapTitle);
+    if (!snapOpt.has_value()) return nullptr;
+
+    const ImageCanvas::ViewState vs =
+        liveWindow->canvas() ? liveWindow->canvas()->viewState() : ImageCanvas::ViewState{};
+    const QString id = nextId();
+    if (!shell_.openDocument(QStringLiteral("ct.image"), id, snapTitle,
+                             {{QStringLiteral("id"), id}})) {
+        report(shell_, QStringLiteral("无法创建实时快照窗口"), true);
+        return nullptr;
+    }
+    auto *snapWin = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
+    if (!snapWin) return nullptr;
+    snapWin->openFrozenSnapshot(*snapOpt, vs);
+    shell_.setDocumentTitle(id, snapWin->displayTitle());
+    shell_.activateDocument(id);
+    report(shell_, QStringLiteral("已从实时预览冻结快照「%1」，原实时流继续运行").arg(snapTitle));
+    syncActiveImageUi();
+    return snapWin;
+}
 
 void ImageModule::openFilterDialog(const QString &algorithmId) {
     if (!filterDialog_) {
@@ -255,6 +316,116 @@ void ImageModule::openMeasurementListDialog() {
     measureListDialog_->activateWindow();
 }
 
+void ImageModule::openWindowLevelHistogramDialog() {
+    if (!windowLevelDialog_) {
+        windowLevelDialog_ = new WindowLevelHistogramDialog(
+            [this]() { return activeImage(); }, shell_.window());
+        windowLevelDialog_->onStatusFeedback = [this](const QString &msg, bool err) {
+            report(shell_, msg, err);
+        };
+    }
+    windowLevelDialog_->syncFromActiveWindow();
+    windowLevelDialog_->show();
+    windowLevelDialog_->raise();
+    windowLevelDialog_->activateWindow();
+}
+
+void ImageModule::openLineProfileDialog() {
+    if (!lineProfileDialog_) {
+        lineProfileDialog_ = new LineProfileDialog(
+            [this]() { return activeImage(); }, shell_.window());
+        lineProfileDialog_->onStatusFeedback = [this](const QString &msg, bool err) {
+            report(shell_, msg, err);
+        };
+    }
+    lineProfileDialog_->refreshFromActiveWindow();
+    lineProfileDialog_->show();
+    lineProfileDialog_->raise();
+    lineProfileDialog_->activateWindow();
+}
+
+void ImageModule::openCalibrationDialog(int tabIndex) {
+    if (!calibrationDialog_) {
+        auto openWindows = [this]() {
+            std::vector<OpenWindowEntry> list;
+            for (const auto &docId : shell_.documentIds()) {
+                if (auto *w = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId))) {
+                    list.push_back({docId, w->displayTitle(), w});
+                }
+            }
+            return list;
+        };
+        calibrationDialog_ = new CalibrationDialog(
+            [this]() { return activeImage(); }, openWindows,
+            [this](const QImage &img, const QString &title, const QString &meta) {
+                openInMemoryResultImage(img, title, meta);
+            },
+            shell_.window());
+        calibrationDialog_->onStatusFeedback = [this](const QString &msg, bool err) {
+            report(shell_, msg, err);
+        };
+    }
+    calibrationDialog_->selectTab(tabIndex);
+    calibrationDialog_->syncActiveWindow();
+    calibrationDialog_->show();
+    calibrationDialog_->raise();
+    calibrationDialog_->activateWindow();
+}
+
+void ImageModule::openFftFilterDialog() {
+    if (!fftDialog_) {
+        fftDialog_ = new FftFilterDialog([this]() { return activeImage(); }, shell_.window());
+        fftDialog_->onStatusFeedback = [this](const QString &msg, bool err) {
+            report(shell_, msg, err);
+        };
+    }
+    fftDialog_->syncActiveWindow();
+    fftDialog_->show();
+    fftDialog_->raise();
+    fftDialog_->activateWindow();
+}
+
+void ImageModule::openPresetRecipeDialog() {
+    if (!presetRecipeDialog_) {
+        presetRecipeDialog_ = new PresetRecipeDialog([this]() { return activeImage(); }, shell_.window());
+        presetRecipeDialog_->onStatusFeedback = [this](const QString &msg, bool err) {
+            report(shell_, msg, err);
+        };
+    }
+    presetRecipeDialog_->syncActiveWindow();
+    presetRecipeDialog_->show();
+    presetRecipeDialog_->raise();
+    presetRecipeDialog_->activateWindow();
+}
+
+void ImageModule::openMultiImageStudioDialog(int tabIndex) {
+    if (!multiImageDialog_) {
+        auto openWindows = [this]() {
+            std::vector<OpenWindowEntry> list;
+            for (const auto &docId : shell_.documentIds()) {
+                if (auto *w = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId))) {
+                    list.push_back({docId, w->displayTitle(), w});
+                }
+            }
+            return list;
+        };
+        multiImageDialog_ = new MultiImageStudioDialog(
+            [this]() { return activeImage(); }, openWindows,
+            [this](const QImage &img, const QString &title, const QString &meta) {
+                openInMemoryResultImage(img, title, meta);
+            },
+            shell_.window());
+        multiImageDialog_->onStatusFeedback = [this](const QString &msg, bool err) {
+            report(shell_, msg, err);
+        };
+    }
+    multiImageDialog_->selectTab(tabIndex);
+    multiImageDialog_->syncOpenWindows();
+    multiImageDialog_->show();
+    multiImageDialog_->raise();
+    multiImageDialog_->activateWindow();
+}
+
 void ImageModule::setActiveToolMode(ImageCanvas::ToolMode mode) {
     activeToolMode_ = mode;
     auto *img = activeImage();
@@ -264,6 +435,9 @@ void ImageModule::setActiveToolMode(ImageCanvas::ToolMode mode) {
         return;
     }
     img->canvas()->setToolMode(mode);
+    if (mode == ImageCanvas::ToolMode::Profile) {
+        openLineProfileDialog();
+    }
     syncActiveImageUi();
 }
 
@@ -280,22 +454,22 @@ void ImageModule::syncActiveImageUi() {
     const QString redoTip = canRedo
                                 ? QStringLiteral("重做：%1 (Ctrl+Y)").arg(img->redoText())
                                 : QStringLiteral("重做 (Ctrl+Y)");
-    for (QAction *a : {undoAction_.data(), measureUndoAction_.data()}) {
+    for (QAction *a : {undoAction_.data(), advUndoAction_.data(), measureUndoAction_.data()}) {
         if (!a) continue;
         a->setEnabled(canUndo);
         a->setToolTip(undoTip);
     }
-    for (QAction *a : {redoAction_.data(), measureRedoAction_.data()}) {
+    for (QAction *a : {redoAction_.data(), advRedoAction_.data(), measureRedoAction_.data()}) {
         if (!a) continue;
         a->setEnabled(canRedo);
         a->setToolTip(redoTip);
     }
-    if (compareRawAction_) {
-        compareRawAction_->setEnabled(img && img->canvas() &&
-                                      img->canvas()->hasProcessedImage());
-        const bool blocked = compareRawAction_->blockSignals(true);
-        compareRawAction_->setChecked(img && img->isComparingRaw());
-        compareRawAction_->blockSignals(blocked);
+    for (QAction *a : {compareRawAction_.data(), advCompareRawAction_.data()}) {
+        if (!a) continue;
+        a->setEnabled(img && img->canvas() && img->canvas()->hasProcessedImage());
+        const bool blocked = a->blockSignals(true);
+        a->setChecked(img && img->isComparingRaw());
+        a->blockSignals(blocked);
     }
     const ImageCanvas::ToolMode activeMode = activeToolMode_;
     for (auto it = toolActions_.cbegin(); it != toolActions_.cend(); ++it) {
@@ -305,25 +479,352 @@ void ImageModule::syncActiveImageUi() {
             a->blockSignals(blocked);
         }
     }
-    if (filterDialog_ && filterDialog_->isVisible()) {
-        filterDialog_->syncActiveWindow();
+    if (filterDialog_ && filterDialog_->isVisible()) filterDialog_->syncActiveWindow();
+    if (metrologyDialog_ && metrologyDialog_->isVisible()) metrologyDialog_->syncFromActiveWindow();
+    if (measureListDialog_ && measureListDialog_->isVisible()) measureListDialog_->refreshTable();
+    if (windowLevelDialog_ && windowLevelDialog_->isVisible()) windowLevelDialog_->syncFromActiveWindow();
+    if (lineProfileDialog_ && lineProfileDialog_->isVisible()) lineProfileDialog_->refreshFromActiveWindow();
+    if (calibrationDialog_ && calibrationDialog_->isVisible()) calibrationDialog_->syncActiveWindow();
+    if (fftDialog_ && fftDialog_->isVisible()) fftDialog_->syncActiveWindow();
+    if (presetRecipeDialog_ && presetRecipeDialog_->isVisible()) presetRecipeDialog_->syncActiveWindow();
+    if (multiImageDialog_ && multiImageDialog_->isVisible()) multiImageDialog_->syncOpenWindows();
+}
+
+bool ImageModule::hasDirtyDocuments() const {
+    for (const auto &docId : shell_.documentIds()) {
+        if (auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId))) {
+            if (win->isDirty()) return true;
+        }
     }
-    if (metrologyDialog_ && metrologyDialog_->isVisible()) {
-        metrologyDialog_->syncFromActiveWindow();
+    return false;
+}
+
+void ImageModule::discardTransientMemoryDocumentsForExit() {
+    // Explicitly discarded transient Memory / LiveStream windows must NOT persist empty ghost tabs
+    QStringList transientIds;
+    for (const auto &docId : shell_.documentIds()) {
+        if (auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId))) {
+            if (win->sourceKind() == ImageWindow::SourceKind::Memory ||
+                win->sourceKind() == ImageWindow::SourceKind::LiveStream) {
+                transientIds.append(docId);
+            }
+        }
     }
-    if (measureListDialog_ && measureListDialog_->isVisible()) {
-        measureListDialog_->refreshTable();
+    if (transientIds.isEmpty()) return;
+    // Close without re-prompting since the user already confirmed exit / discard
+    auto prevGuard = onUnsavedPromptOverride;
+    shell_.setDocumentCloseGuard({});
+    shell_.closeDocuments(transientIds, workbench::DocumentCloseReason::ApplicationExit);
+    shell_.setDocumentCloseGuard([this](const workbench::DocumentCloseRequest &req,
+                                        std::function<void(bool)> finish) {
+        runDocumentCloseGuard(req, std::move(finish));
+    });
+    onUnsavedPromptOverride = std::move(prevGuard);
+}
+
+void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &request,
+                                        std::function<void(bool proceed)> finish) {
+    struct TargetSnapshot {
+        QString documentId;
+        QPointer<ImageWindow> window;
+        std::uint64_t instanceId = 0;
+        std::uint64_t initialContentVersion = 0;
+        std::uint64_t initialWorkingBufferId = 0;
+        bool initiallyLiveStream = false;
+        bool initiallyDirty = false;
+        bool selectedForSave = false;
+        bool authorizedDiscard = false;
+        bool savedVerified = false;
+        std::uint64_t postSaveContentVersion = 0;
+        std::uint64_t postSaveWorkingBufferId = 0;
+    };
+
+    const bool workspaceWideClose =
+        (request.reason == workbench::DocumentCloseReason::ApplicationExit ||
+         request.reason == workbench::DocumentCloseReason::ReplaceLayout ||
+         request.reason == workbench::DocumentCloseReason::ResetLayout);
+
+    auto targets = std::make_shared<std::vector<TargetSnapshot>>();
+    auto trackedIds = std::make_shared<QSet<QString>>();
+    std::vector<UnsavedDocumentEntry> entries;
+    for (const auto &docId : request.documentIds) {
+        auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId));
+        if (!win || !win->document()) continue;
+        // Cancel any in-flight/pending offline filter jobs on closing targets immediately
+        // (NEVER stop active live preview streams or hardware here — user may cancel!)
+        win->cancelRunningFilter();
+
+        TargetSnapshot snap;
+        snap.documentId = docId;
+        snap.window = win;
+        snap.instanceId = win->documentInstanceId();
+        snap.initialContentVersion = win->contentVersion();
+        snap.initialWorkingBufferId = win->document()->workingBuffer().bufferId();
+        snap.initiallyLiveStream = win->isLiveStream();
+        snap.initiallyDirty = win->isDirty();
+        targets->push_back(snap);
+        trackedIds->insert(docId);
+
+        if (snap.initiallyDirty) {
+            UnsavedDocumentEntry e;
+            e.documentId = docId;
+            e.displayName = win->rawTitle();
+            e.sourceKindText = (win->sourceKind() == ImageWindow::SourceKind::Memory)
+                                   ? QStringLiteral("内存结果 / 快照")
+                                   : QStringLiteral("已修改工作图");
+            e.detailText = QStringLiteral("%1 × %2 · %3")
+                               .arg(win->canvas() ? win->canvas()->imageSize().width() : 0)
+                               .arg(win->canvas() ? win->canvas()->imageSize().height() : 0)
+                               .arg(win->canvas() ? win->canvas()->formatDescription() : QString());
+            e.selectedForSave = true;
+            entries.push_back(std::move(e));
+        }
     }
+    if (entries.empty()) {
+        if (finish) finish(true);
+        return;
+    }
+
+    QString ctxTitle;
+    QString ctxSummary;
+    switch (request.reason) {
+    case workbench::DocumentCloseReason::ApplicationExit:
+        ctxTitle = QStringLiteral("退出前保存未保存图像");
+        ctxSummary = QStringLiteral("以下图像存在未保存修改。取消或保存失败将中止退出，不会关闭软件或停机。");
+        break;
+    case workbench::DocumentCloseReason::ReplaceLayout:
+        ctxTitle = QStringLiteral("恢复布局前保存未保存图像");
+        ctxSummary = QStringLiteral("恢复布局将替换当前打开的图像窗口。取消或保存失败将保留当前窗口。");
+        break;
+    case workbench::DocumentCloseReason::ResetLayout:
+        ctxTitle = QStringLiteral("重置布局前保存未保存图像");
+        ctxSummary = QStringLiteral("恢复默认布局将关闭当前图像窗口。取消或保存失败将中止重置。");
+        break;
+    case workbench::DocumentCloseReason::FloatingWindow:
+        ctxTitle = QStringLiteral("关闭浮动窗口前保存修改");
+        ctxSummary = QStringLiteral("浮动窗口包含未保存的图像修改，保存始终写入当前工作像素且不覆盖源文件。");
+        break;
+    case workbench::DocumentCloseReason::BatchDocuments:
+        ctxTitle = QStringLiteral("批量关闭图像前保存修改");
+        ctxSummary = QStringLiteral("所有勾选图像顺序无损保存并通过回读校验后才会关闭；任一取消或失败将中止关闭（已保存文件保留）。");
+        break;
+    case workbench::DocumentCloseReason::SingleDocument:
+    default:
+        ctxTitle = QStringLiteral("关闭图像前保存修改");
+        ctxSummary = QStringLiteral("当前图像存在未保存的像素修改，保存始终写入当前工作像素且不覆盖源文件。");
+        break;
+    }
+
+    UnsavedPromptResult promptRes;
+    if (onUnsavedPromptOverride) {
+        promptRes = onUnsavedPromptOverride(entries, request.reason);
+    } else {
+        UnsavedDocumentsDialog dlg(entries, ctxTitle, ctxSummary, shell_.window());
+        dlg.exec();
+        promptRes = dlg.result();
+    }
+
+    // Re-verify ALL targets after the prompt/modal nested event loop!
+    // Static documents enforce exact (contentVersion, workingBufferId) equality so unseen
+    // edits are NEVER silently lost; transient LiveStream windows that remain clean live
+    // streams may keep refreshing frames without spuriously blocking close/exit (F1).
+    auto hasUnseenNewDirtyDocument = [this, workspaceWideClose, trackedIds]() -> bool {
+        if (!workspaceWideClose) return false;
+        for (const auto &docId : shell_.documentIds()) {
+            if (trackedIds->contains(docId)) continue;
+            if (auto *w = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId));
+                w && w->isDirty()) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto verifyNoTargetChangedSinceInitial = [this, targets, hasUnseenNewDirtyDocument]() -> bool {
+        if (hasUnseenNewDirtyDocument()) return false;
+        for (const auto &t : *targets) {
+            auto *cur = dynamic_cast<ImageWindow *>(shell_.documentWidget(t.documentId));
+            if (cur != t.window.data()) return false;
+            if (!cur || !cur->document()) continue;
+            if (cur->documentInstanceId() != t.instanceId) return false;
+            if (t.initiallyLiveStream && !t.initiallyDirty) {
+                // Normal live preview frame updates do NOT represent unsaved static edits,
+                // as long as the window remains a clean LiveStream.
+                if (!cur->isLiveStream() || cur->isDirty()) return false;
+                continue;
+            }
+            if (cur->isLiveStream()) return false;
+            if (cur->contentVersion() != t.initialContentVersion ||
+                cur->document()->workingBuffer().bufferId() != t.initialWorkingBufferId) {
+                return false;
+            }
+            if (!t.initiallyDirty && cur->isDirty()) return false;
+        }
+        return true;
+    };
+
+    if (promptRes.action == UnsavedPromptAction::Cancel) {
+        if (finish) finish(false);
+        return;
+    }
+    if (!verifyNoTargetChangedSinceInitial()) {
+        report(shell_, QStringLiteral("关闭预审期间图像内容已变更，已中止关闭以保留最新修改"), true);
+        if (finish) finish(false);
+        return;
+    }
+    if (promptRes.action == UnsavedPromptAction::DiscardAll) {
+        if (finish) finish(true);
+        return;
+    }
+
+    // Build sequential save queue and record explicit discard authorization ONLY for
+    // dirty targets the user unchecked at their exact snapshotted version.
+    auto saveQueue = std::make_shared<std::vector<std::size_t>>();
+    for (std::size_t i = 0; i < targets->size(); ++i) {
+        auto &t = (*targets)[i];
+        if (!t.initiallyDirty) continue;
+        if (promptRes.selectedIdsToSave.contains(t.documentId)) {
+            t.selectedForSave = true;
+            saveQueue->push_back(i);
+        } else {
+            t.authorizedDiscard = true;
+        }
+    }
+
+    auto verifyAllTargetsSafeToClose = [this, targets, hasUnseenNewDirtyDocument]() -> bool {
+        if (hasUnseenNewDirtyDocument()) return false;
+        for (const auto &t : *targets) {
+            auto *cur = dynamic_cast<ImageWindow *>(shell_.documentWidget(t.documentId));
+            if (cur != t.window.data()) return false;
+            if (!cur || !cur->document()) continue;
+            if (cur->documentInstanceId() != t.instanceId) return false;
+            if (t.initiallyLiveStream && !t.initiallyDirty) {
+                if (!cur->isLiveStream() || cur->isDirty()) return false;
+                continue;
+            }
+            if (cur->isLiveStream()) return false;
+            const std::uint64_t curVer = cur->contentVersion();
+            const std::uint64_t curBuf = cur->document()->workingBuffer().bufferId();
+            if (t.selectedForSave) {
+                if (!t.savedVerified || cur->isDirty() ||
+                    curVer != t.postSaveContentVersion ||
+                    curBuf != t.postSaveWorkingBufferId) {
+                    return false;
+                }
+            } else if (t.authorizedDiscard) {
+                if (curVer != t.initialContentVersion ||
+                    curBuf != t.initialWorkingBufferId) {
+                    return false;
+                }
+            } else {
+                if (cur->isDirty() ||
+                    curVer != t.initialContentVersion ||
+                    curBuf != t.initialWorkingBufferId) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    auto stepFn = std::make_shared<std::function<void(std::size_t)>>();
+    auto finishCb = std::make_shared<std::function<void(bool)>>(std::move(finish));
+    *stepFn = [this, targets, saveQueue, verifyAllTargetsSafeToClose, stepFn, finishCb](std::size_t idx) {
+        if (idx >= saveQueue->size()) {
+            if (!verifyAllTargetsSafeToClose()) {
+                report(shell_,
+                       QStringLiteral("关闭前检测到图像内容再次修改，已中止关闭以防丢失最新像素（已保存文件已保留）"),
+                       true);
+                if (*finishCb) (*finishCb)(false);
+                return;
+            }
+            if (*finishCb) (*finishCb)(true);
+            return;
+        }
+        const std::size_t targetIdx = (*saveQueue)[idx];
+        auto &target = (*targets)[targetIdx];
+        auto win = target.window;
+        if (!win || !win->document()) {
+            report(shell_, QStringLiteral("目标图像窗口状态已变更，已中止关闭"), true);
+            if (*finishCb) (*finishCb)(false);
+            return;
+        }
+        if (win->documentInstanceId() != target.instanceId ||
+            win->contentVersion() != target.initialContentVersion ||
+            win->document()->workingBuffer().bufferId() != target.initialWorkingBufferId) {
+            report(shell_, QStringLiteral("等待保存期间图像内容已变更，已中止关闭以保留最新修改"), true);
+            if (*finishCb) (*finishCb)(false);
+            return;
+        }
+
+        const std::uint64_t expectedVer = target.initialContentVersion;
+        const std::uint64_t expectedBufId = target.initialWorkingBufferId;
+        const std::uint64_t expectedInstId = target.instanceId;
+
+        auto afterSave = [this, targets, targetIdx, expectedVer, expectedBufId, expectedInstId,
+                          idx, stepFn, finishCb](bool saved, bool canceled, const QString &err) {
+            if (canceled) {
+                report(shell_, QStringLiteral("已取消保存，关闭操作已中止（此前已保存的文件已保留）"));
+                if (*finishCb) (*finishCb)(false);
+                return;
+            }
+            if (!saved) {
+                const QString msg = err.isEmpty() ? QStringLiteral("无损保存或回读校验失败") : err;
+                report(shell_, QStringLiteral("保存失败，已中止关闭：%1").arg(msg), true);
+                if (!onUnsavedPromptOverride && !onSaveDocumentOverride) {
+                    QMessageBox::warning(shell_.window(), QStringLiteral("保存图像失败"), msg);
+                }
+                if (*finishCb) (*finishCb)(false);
+                return;
+            }
+            auto &t = (*targets)[targetIdx];
+            if (t.window && t.window->document()) {
+                const bool stillExactSavedVersion =
+                    t.window->documentInstanceId() == expectedInstId &&
+                    t.window->contentVersion() == expectedVer &&
+                    t.window->document()->workingBuffer().bufferId() == expectedBufId &&
+                    !t.window->isDirty();
+                if (!stillExactSavedVersion) {
+                    report(shell_,
+                           QStringLiteral("保存期间图像产生了新修改，已中止关闭以防丢失最新像素（已写入磁盘的旧版本已保留）"),
+                           true);
+                    if (*finishCb) (*finishCb)(false);
+                    return;
+                }
+                t.savedVerified = true;
+                t.postSaveContentVersion = t.window->contentVersion();
+                t.postSaveWorkingBufferId = t.window->document()->workingBuffer().bufferId();
+            } else {
+                t.savedVerified = true;
+            }
+            (*stepFn)(idx + 1);
+        };
+        if (onSaveDocumentOverride) {
+            onSaveDocumentOverride(win.data(), std::move(afterSave));
+        } else {
+            win->saveWorkingInteractiveAsync(std::move(afterSave));
+        }
+    };
+    (*stepFn)(0);
 }
 
 void ImageModule::closeOtherImages(const QString &keepId) {
     if (!shell_.documentWidget(keepId)) return;
-    for (const auto &id : shell_.documentIds())
-        if (id != keepId && !shell_.isDocumentPinned(id)) shell_.closeDocument(id);
+    QStringList targets;
+    for (const auto &id : shell_.documentIds()) {
+        if (id != keepId && !shell_.isDocumentPinned(id)) targets.append(id);
+    }
+    if (!targets.isEmpty()) {
+        shell_.closeDocuments(targets, workbench::DocumentCloseReason::BatchDocuments);
+    }
 }
 
 void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     NotificationManager::instance().bind(shell_.notifications());
+    shell_.setDocumentCloseGuard([this](const workbench::DocumentCloseRequest &req,
+                                        std::function<void(bool)> finish) {
+        runDocumentCloseGuard(req, std::move(finish));
+    });
     context.setStatusField(QStringLiteral("active"), QStringLiteral("活动图像：无"));
     context.setStatusField(QStringLiteral("count"), QStringLiteral("窗口：0"));
     const auto refreshDocumentStatus = [this, &context]() {
@@ -373,8 +874,17 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
                     syncActiveImageUi();
                 }
             };
+            image->onViewChanged = [this, image = QPointer(image)]() {
+                if (image && image == activeImage() &&
+                    windowLevelDialog_ && windowLevelDialog_->isVisible()) {
+                    windowLevelDialog_->syncFromActiveWindow();
+                }
+            };
             image->onOpenAdditionalFiles = [this](const QStringList &paths) {
                 for (const auto &p : paths) openFile(p);
+            };
+            image->onFreezeLiveSnapshotRequested = [this](ImageWindow *liveWin) -> ImageWindow * {
+                return createFrozenSnapshotFromLive(liveWin);
             };
             if (auto *cv = image->canvas()) {
                 auto prevToolCb = cv->onToolModeChanged;
@@ -404,7 +914,17 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         [this](QWidget *widget, QMenu *menu) {
             auto *image = dynamic_cast<ImageWindow *>(widget);
             if (!image) return;
-            auto *save = menu->addAction(QStringLiteral("保存图像…"));
+            auto *saveWork = menu->addAction(QStringLiteral("保存工作图像（无损）"));
+            saveWork->setEnabled(image->hasImage() && !image->isLiveStream());
+            QObject::connect(saveWork, &QAction::triggered, menu, [this, image = QPointer(image)]() {
+                if (!image) return;
+                image->saveWorkingInteractiveAsync([this](bool saved, bool canceled, const QString &err) {
+                    if (canceled) return;
+                    if (saved) report(shell_, QStringLiteral("工作图像已无损保存并通过回读校验"));
+                    else if (!err.isEmpty()) report(shell_, QStringLiteral("保存失败：%1").arg(err), true);
+                });
+            });
+            auto *save = menu->addAction(QStringLiteral("另存为／导出图像…"));
             save->setEnabled(image->hasImage());
             QObject::connect(save, &QAction::triggered, menu, [this, image]() {
                 QString error;
@@ -472,6 +992,33 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             QStringLiteral("示例 %1").arg(QChar('A' + i)), QStringLiteral("image"), {},
             {QStringLiteral("文件"), QStringLiteral("示例图像"), CommandSize::MenuOnly,
              QStringLiteral("示例图像")}, [this, i]() { openSample(i); });
+    registerAction(context, QStringLiteral("ct.image.save"), QStringLiteral("保存图像"),
+        QStringLiteral("save"), QKeySequence(QStringLiteral("Ctrl+Shift+S")),
+        {QStringLiteral("文件"), QStringLiteral("图像窗口"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage(); img && img->hasImage()) {
+                if (img->isLiveStream()) {
+                    report(shell_, QStringLiteral("实时采集预览请先执行快照或使用「另存为／导出」"));
+                    return;
+                }
+                img->saveWorkingInteractiveAsync([this](bool saved, bool canceled, const QString &err) {
+                    if (canceled) return;
+                    if (saved) report(shell_, QStringLiteral("工作图像已无损保存并通过回读校验"));
+                    else if (!err.isEmpty()) report(shell_, QStringLiteral("保存图像失败：%1").arg(err), true);
+                });
+            }
+        });
+    registerAction(context, QStringLiteral("ct.image.save_as"), QStringLiteral("另存为"),
+        QStringLiteral("save_copy"), {},
+        {QStringLiteral("文件"), QStringLiteral("图像窗口"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage(); img && img->hasImage()) {
+                QString err;
+                if (!img->saveImageAs(&err) && !err.isEmpty()) {
+                    report(shell_, QStringLiteral("保存图像失败：%1").arg(err), true);
+                }
+            }
+        });
     registerAction(context, QStringLiteral("ct.image.close"), QStringLiteral("关闭当前"),
         QStringLiteral("dismiss"), QKeySequence(QStringLiteral("Ctrl+W")),
         {QStringLiteral("文件"), QStringLiteral("图像窗口"), CommandSize::MenuOnly,
@@ -481,13 +1028,17 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         QStringLiteral("dismiss"), {},
         {QStringLiteral("文件"), QStringLiteral("图像窗口"), CommandSize::MenuOnly,
          QStringLiteral("关闭图像")}, [this]() {
-            const auto ids = shell_.documentIds();
-            if (ids.size() > 1 && AppSettings::instance().confirmCloseMultipleImages() &&
+            QStringList targets;
+            for (const auto &id : shell_.documentIds()) {
+                if (!shell_.isDocumentPinned(id)) targets.append(id);
+            }
+            if (targets.isEmpty()) return;
+            if (targets.size() > 1 && AppSettings::instance().confirmCloseMultipleImages() &&
+                !hasDirtyDocuments() &&
                 QMessageBox::question(shell_.window(), QStringLiteral("关闭图像"),
-                    QStringLiteral("关闭全部 %1 个图像窗口？").arg(ids.size()))
+                    QStringLiteral("关闭全部 %1 个图像窗口？").arg(targets.size()))
                     != QMessageBox::Yes) return;
-            for (const auto &id : ids)
-                if (!shell_.isDocumentPinned(id)) shell_.closeDocument(id);
+            shell_.closeDocuments(targets, workbench::DocumentCloseReason::BatchDocuments);
         });
     registerAction(context, QStringLiteral("ct.image.close.others"), QStringLiteral("关闭其他"),
         QStringLiteral("dismiss"), {},
@@ -509,25 +1060,90 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         [this]() { shell_.toggleDocumentFocus(); });
 
     // =========================================================================
-    // Dedicated Top-Level Ribbon Page: 图像处理 (NO left dock panel!)
-    // Dynamically populated from ImageFilterRegistry so future algorithms plug
-    // right in with zero Ribbon boilerplate.
+    // Dedicated Top-Level Ribbon Page 3: 图像增强与校准
     // =========================================================================
+    const QString kEnhancePage = QStringLiteral("图像增强与校准");
+    const QString kAdvancedPage = QStringLiteral("高级复原与融合");
+
+    // Group: 校准与平均
+    registerAction(context, QStringLiteral("ct.calib.dark"), QStringLiteral("暗场校正"),
+        QStringLiteral("brightness_low"), {},
+        {kEnhancePage, QStringLiteral("校准与平均"), CommandSize::Small, {}},
+        [this]() { openCalibrationDialog(0); });
+    registerAction(context, QStringLiteral("ct.calib.flat"), QStringLiteral("平场校正"),
+        QStringLiteral("brightness_high"), {},
+        {kEnhancePage, QStringLiteral("校准与平均"), CommandSize::Small, {}},
+        [this]() { openCalibrationDialog(0); });
+    registerAction(context, QStringLiteral("ct.calib.defect"), QStringLiteral("坏点校正"),
+        QStringLiteral("border_all"), {},
+        {kEnhancePage, QStringLiteral("校准与平均"), CommandSize::Small, {}},
+        [this]() { openCalibrationDialog(1); });
+    registerAction(context, QStringLiteral("ct.calib.average"), QStringLiteral("多帧平均"),
+        QStringLiteral("image_multiple"), {},
+        {kEnhancePage, QStringLiteral("校准与平均"), CommandSize::Small, {}},
+        [this]() { openCalibrationDialog(2); });
+
+    // Group: 显示与直方图
+    auto *wlHistAct = registerAction(context, QStringLiteral("ct.display.wl_hist"), QStringLiteral("窗宽映射"),
+        QStringLiteral("data_histogram"), {},
+        {kEnhancePage, QStringLiteral("显示与直方图"), CommandSize::Large, {}},
+        [this]() { openWindowLevelHistogramDialog(); });
+    if (wlHistAct) wlHistAct->setToolTip(QStringLiteral("窗宽窗位 · Gamma · 交互式灰度直方图"));
+    registerAction(context, QStringLiteral("ct.display.auto_wl"), QStringLiteral("自动窗宽窗位"),
+        QStringLiteral("wand"), {},
+        {kEnhancePage, QStringLiteral("显示与直方图"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
+                img->canvas()->autoWindowLevel(0.005, 0.995);
+                syncActiveImageUi();
+            }
+        });
+    registerAction(context, QStringLiteral("ct.display.invert"), QStringLiteral("显示反转"),
+        QStringLiteral("color"), {},
+        {kEnhancePage, QStringLiteral("显示与直方图"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
+                const auto st = img->canvas()->viewState();
+                img->canvas()->applyWindowLevel(st.center, st.width, st.gamma, !st.invert);
+                syncActiveImageUi();
+            }
+        });
+    registerAction(context, QStringLiteral("ct.proc.enhance.invert"), QStringLiteral("像素反相"),
+        QStringLiteral("image_edit"), {},
+        {kEnhancePage, QStringLiteral("显示与直方图"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage(); img && img->hasImage()) {
+                img->applyFilterAsync(QStringLiteral("enhance.invert"), {}, false, {},
+                                      [this](const proc::FilterExecutionResult &res) {
+                                          report(shell_, res.ok ? res.summary : res.errorMessage, !res.ok);
+                                          syncActiveImageUi();
+                                      });
+            }
+        });
+
+    // Dynamically populate Page 3 algorithms from ImageFilterRegistry
     for (const auto &algo : proc::ImageFilterRegistry::instance().all()) {
-        if (!algo) continue;
+        if (!algo || !algo->exposeInGenericRibbon() || algo->ribbonPage() != kEnhancePage) continue;
         const QString cmdId = QStringLiteral("ct.proc.") + algo->id();
         auto *algoAct = registerAction(
             context, cmdId, algo->displayName(), algo->iconName(), {},
-            {QStringLiteral("图像处理"), algo->ribbonGroup(), CommandSize::Small, {}},
+            {kEnhancePage, algo->ribbonGroup(), CommandSize::Small, {}},
             [this, id = algo->id()]() { openFilterDialog(id); });
         if (algoAct) {
             algoAct->setToolTip(algo->displayName() + QStringLiteral(" — ") + algo->description());
         }
     }
+
+    // Group: 预设与历史 (Page 3)
+    registerAction(
+        context, QStringLiteral("ct.proc.presets"), QStringLiteral("预设配方"),
+        QStringLiteral("bookmark_multiple"), {},
+        {kEnhancePage, QStringLiteral("预设与历史"), CommandSize::Large, {}},
+        [this]() { openPresetRecipeDialog(); });
     undoAction_ = registerAction(
         context, QStringLiteral("ct.proc.undo"), QStringLiteral("撤销"),
         QStringLiteral("arrow_undo"), QKeySequence::Undo,
-        {QStringLiteral("图像处理"), QStringLiteral("历史与对比"), CommandSize::Large, {}},
+        {kEnhancePage, QStringLiteral("预设与历史"), CommandSize::Small, {}},
         [this]() {
             if (auto *img = activeImage()) {
                 if (!img->undo()) {
@@ -539,7 +1155,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     redoAction_ = registerAction(
         context, QStringLiteral("ct.proc.redo"), QStringLiteral("重做"),
         QStringLiteral("arrow_redo"), QKeySequence::Redo,
-        {QStringLiteral("图像处理"), QStringLiteral("历史与对比"), CommandSize::Large, {}},
+        {kEnhancePage, QStringLiteral("预设与历史"), CommandSize::Small, {}},
         [this]() {
             if (auto *img = activeImage()) {
                 if (!img->redo()) {
@@ -551,7 +1167,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     compareRawAction_ = registerAction(
         context, QStringLiteral("ct.proc.compare"), QStringLiteral("原图对比"),
         QStringLiteral("eye"), {},
-        {QStringLiteral("图像处理"), QStringLiteral("历史与对比"), CommandSize::Small, {}},
+        {kEnhancePage, QStringLiteral("预设与历史"), CommandSize::Small, {}},
         [this]() {
             if (auto *img = activeImage()) {
                 img->toggleCompareRaw();
@@ -563,9 +1179,13 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     registerAction(
         context, QStringLiteral("ct.proc.reset"), QStringLiteral("还原原图"),
         QStringLiteral("arrow_reset"), {},
-        {QStringLiteral("图像处理"), QStringLiteral("历史与对比"), CommandSize::Small, {}},
+        {kEnhancePage, QStringLiteral("预设与历史"), CommandSize::Small, {}},
         [this]() {
             if (auto *img = activeImage()) {
+                if (img->isLiveStream()) {
+                    report(shell_, QStringLiteral("实时采集窗口不支持像素级还原原图（可在校准/滤波面板关闭实时预览处理）"));
+                    return;
+                }
                 img->resetToRawUndoable();
                 report(shell_, QStringLiteral("已还原当前图像至原始像素（支持 Ctrl+Z 撤销）"));
                 syncActiveImageUi();
@@ -573,7 +1193,80 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         });
 
     // =========================================================================
-    // Dedicated Top-Level Ribbon Page: 测量工具 (NO left dock panel!)
+    // Dedicated Top-Level Ribbon Page 4: 高级复原与融合
+    // =========================================================================
+    for (const auto &algo : proc::ImageFilterRegistry::instance().all()) {
+        if (!algo || !algo->exposeInGenericRibbon() || algo->ribbonPage() != kAdvancedPage) continue;
+        const QString cmdId = QStringLiteral("ct.proc.") + algo->id();
+        const CommandSize sz =
+            (algo->id() == QStringLiteral("restore.deconv") ||
+             algo->id() == QStringLiteral("morph.ops"))
+                ? CommandSize::Large
+                : CommandSize::Small;
+        QString label = algo->displayName();
+        if (algo->id() == QStringLiteral("morph.ops")) label = QStringLiteral("形态学");
+        else if (algo->id() == QStringLiteral("restore.deconv")) label = QStringLiteral("反卷积");
+        auto *algoAct = registerAction(
+            context, cmdId, label, algo->iconName(), {},
+            {kAdvancedPage, algo->ribbonGroup(), sz, {}},
+            [this, id = algo->id()]() { openFilterDialog(id); });
+        if (algoAct) {
+            algoAct->setToolTip(algo->displayName() + QStringLiteral(" — ") + algo->description());
+        }
+    }
+
+    auto *fftAct = registerAction(
+        context, QStringLiteral("ct.proc.freq.fft"), QStringLiteral("FFT 滤波"),
+        QStringLiteral("pulse"), {},
+        {kAdvancedPage, QStringLiteral("频域与形态学"), CommandSize::Large, {}},
+        [this]() { openFftFilterDialog(); });
+    if (fftAct) fftAct->setToolTip(QStringLiteral("2D 傅里叶频谱与频域陷波/带通滤波"));
+    registerAction(
+        context, QStringLiteral("ct.multi.register"), QStringLiteral("图像配准"),
+        QStringLiteral("dual_screen"), {},
+        {kAdvancedPage, QStringLiteral("复原与多图融合"), CommandSize::Large, {}},
+        [this]() { openMultiImageStudioDialog(0); });
+    registerAction(
+        context, QStringLiteral("ct.multi.stitch"), QStringLiteral("图像拼接"),
+        QStringLiteral("slide_grid"), {},
+        {kAdvancedPage, QStringLiteral("复原与多图融合"), CommandSize::Large, {}},
+        [this]() { openMultiImageStudioDialog(1); });
+    registerAction(
+        context, QStringLiteral("ct.multi.hdr"), QStringLiteral("HDR 融合"),
+        QStringLiteral("merge"), {},
+        {kAdvancedPage, QStringLiteral("复原与多图融合"), CommandSize::Large, {}},
+        [this]() { openMultiImageStudioDialog(2); });
+
+    registerAction(
+        context, QStringLiteral("ct.proc.adv.presets"), QStringLiteral("预设配方"),
+        QStringLiteral("bookmark_multiple"), {},
+        {kAdvancedPage, QStringLiteral("预设与历史"), CommandSize::Large, {}},
+        [this]() { openPresetRecipeDialog(); });
+    advUndoAction_ = registerAction(
+        context, QStringLiteral("ct.proc.adv.undo"), QStringLiteral("撤销"),
+        QStringLiteral("arrow_undo"), {},
+        {kAdvancedPage, QStringLiteral("预设与历史"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage()) { img->undo(); syncActiveImageUi(); }
+        });
+    advRedoAction_ = registerAction(
+        context, QStringLiteral("ct.proc.adv.redo"), QStringLiteral("重做"),
+        QStringLiteral("arrow_redo"), {},
+        {kAdvancedPage, QStringLiteral("预设与历史"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage()) { img->redo(); syncActiveImageUi(); }
+        });
+    advCompareRawAction_ = registerAction(
+        context, QStringLiteral("ct.proc.adv.compare"), QStringLiteral("原图对比"),
+        QStringLiteral("eye"), {},
+        {kAdvancedPage, QStringLiteral("预设与历史"), CommandSize::Small, {}},
+        [this]() {
+            if (auto *img = activeImage()) { img->toggleCompareRaw(); syncActiveImageUi(); }
+        });
+    if (advCompareRawAction_) advCompareRawAction_->setCheckable(true);
+
+    // =========================================================================
+    // Dedicated Top-Level Ribbon Page 5: 测量工具 (NO left dock panel!)
     // Dynamically populated from MeasurementToolRegistry.
     // =========================================================================
     auto *panAct = registerAction(
@@ -590,6 +1283,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     const auto kindToToolMode = [](proc::MeasurementKind kind) -> ImageCanvas::ToolMode {
         switch (kind) {
         case proc::MeasurementKind::Line: return ImageCanvas::ToolMode::Line;
+        case proc::MeasurementKind::Profile: return ImageCanvas::ToolMode::Profile;
         case proc::MeasurementKind::Angle: return ImageCanvas::ToolMode::Angle;
         case proc::MeasurementKind::Circle: return ImageCanvas::ToolMode::Circle;
         case proc::MeasurementKind::Ellipse: return ImageCanvas::ToolMode::Ellipse;
@@ -604,6 +1298,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         const auto mode = kindToToolMode(tool->kind());
         const CommandSize sz =
             (tool->kind() == proc::MeasurementKind::Line ||
+             tool->kind() == proc::MeasurementKind::Profile ||
              tool->kind() == proc::MeasurementKind::Angle)
                 ? CommandSize::Large
                 : CommandSize::Small;
@@ -629,6 +1324,11 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         QStringLiteral("document_table"), {},
         {QStringLiteral("测量工具"), QStringLiteral("标定与结果"), CommandSize::Large, {}},
         [this]() { openMeasurementListDialog(); });
+    registerAction(
+        context, QStringLiteral("ct.measure.profile_chart"), QStringLiteral("剖面曲线"),
+        QStringLiteral("data_trending"), {},
+        {QStringLiteral("测量工具"), QStringLiteral("标定与结果"), CommandSize::Small, {}},
+        [this]() { openLineProfileDialog(); });
     registerAction(
         context, QStringLiteral("ct.measure.clear"), QStringLiteral("清空测量"),
         QStringLiteral("eraser"), {},
@@ -693,15 +1393,22 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         QStringLiteral("arrow_undo"), QKeySequence(QStringLiteral("Ctrl+Shift+R")),
         {QStringLiteral("工作区"), QStringLiteral("布局"), CommandSize::Small, {}},
         [this]() {
-            QString error;
-            const bool ok = shell_.restoreLayout(&error);
-            report(shell_, ok ? QStringLiteral("布局已恢复")
-                : QStringLiteral("布局恢复失败：%1").arg(error), !ok);
+            shell_.restoreLayout([this](bool ok, const QString &error) {
+                if (ok) {
+                    report(shell_, QStringLiteral("布局已恢复"), false);
+                } else if (!error.isEmpty()) {
+                    report(shell_, QStringLiteral("布局恢复失败：%1").arg(error), true);
+                }
+            });
         });
     registerAction(context, QStringLiteral("ct.workspace.reset"), QStringLiteral("恢复默认布局"),
         QStringLiteral("arrow_undo"), {},
         {QStringLiteral("工作区"), QStringLiteral("布局"), CommandSize::Small, {}},
-        [this]() { shell_.resetToDefaultLayout(); });
+        [this]() {
+            shell_.resetToDefaultLayout([this](bool ok) {
+                if (ok) report(shell_, QStringLiteral("已恢复默认布局"), false);
+            });
+        });
     registerAction(context, QStringLiteral("ct.app.quit"), QStringLiteral("退出"),
         QStringLiteral("dismiss"), QKeySequence(QStringLiteral("Ctrl+Q")),
         {QStringLiteral("文件"), QStringLiteral("应用"), CommandSize::Small, {}},
@@ -779,10 +1486,19 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
                                 {{QStringLiteral("id"), liveId}});
         }
         if (auto *liveWindow = dynamic_cast<ImageWindow *>(shell_.documentWidget(liveId))) {
-            liveWindow->updateLiveStreamFrame(
-                latest->width, latest->height, latest->pixels->data(),
-                latest->validBits, liveTitle,
-                QString::fromUtf8(latest->caption.c_str()));
+            // Zero-copy handoff of PreviewImagePacket external owner to off-UI LivePreviewPipeline!
+            imaging::LivePreviewInput liveIn;
+            liveIn.rawBuffer = imaging::ImageBuffer::wrapMono16Owner(
+                latest->width, latest->height, latest->validBits, latest->pixels,
+                imaging::IntensitySemantics::RawDetectorCounts);
+            liveIn.identity.runId = latest->runId;
+            liveIn.identity.pairId = static_cast<int>(latest->pair);
+            liveIn.identity.epoch = latest->epoch;
+            liveIn.identity.sampleSequence = latest->sampleSequence;
+            liveIn.identity.positionOrAngle = latest->positionOrAngle;
+            liveIn.streamTitle = liveTitle;
+            liveIn.streamMeta = QString::fromUtf8(latest->caption.c_str());
+            liveWindow->submitLiveStreamPacket(std::move(liveIn));
         }
     }
 }

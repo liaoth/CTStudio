@@ -7,7 +7,8 @@
 | SARibbon 2.9.7 | 固定Git提交；MIT | 保留上游许可 |
 | QWindowKit 1.5.1修复提交 | 固定Git提交；Apache-2.0 | 不回退已确认的Qt6.10+原生子窗口修复；保留许可 |
 | spdlog 1.17.0 | URL + SHA256；MIT | 保留许可 |
-| OpenCV 4.12（含contrib模块） | 外部find_package；Apache-2.0 | 记录安装版本与模块，部署匹配运行库 |
+| OpenCV 4.12（含contrib模块） | 外部find_package；Apache-2.0（含core/imgproc/photo/ximgproc/xphoto/features2d/calib3d/video/stitching/reg） | 记录安装版本与模块，部署匹配运行库 |
+| ITK 5.4.4 | 外部find_package（独立vcpkg清单`E:/Code/_deps/itk-5.4-vcpkg`，避免影响共享vcpkg中的VTK）；Apache-2.0 | 可选后端：启用时提供反卷积与2D多尺度配准并部署ITK运行库DLL；缺失时明确返回Unavailable，不静默回落 |
 | wavelib / ZLIB | 外部find_package；上游BSD-3-Clause / Zlib | 当前工程不固定包管理器baseline，发布时记录实际版本，不虚称完全锁定 |
 | EdgesSubPix | third_party/edges_subpix；MIT LICENSE | 原始许可必须保留，项目清理不得删除归属文件 |
 | Fluent SVG 1.1.347 | resources/icons/fluent固定资源及LICENSE | 完整SVG和许可是源码资源，不是生成物 |

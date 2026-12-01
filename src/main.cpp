@@ -10,6 +10,7 @@
 #include "ui/windows/ImageWindow.h"
 #include "ui/windows/SplashScreen.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "imaging/ImageProcessingRuntime.h"
 #include "processing/CvQtBridge.h"
 #include "processing/MetrologyFramework.h"
 
@@ -55,9 +56,9 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     if (!QDir().mkpath(directory)) return 2;
     auto *window = shell.window();
     const QStringList pages{QStringLiteral("文件"), QStringLiteral("图像"),
-                            QStringLiteral("图像处理"), QStringLiteral("测量工具"),
-                            QStringLiteral("工作区"), QStringLiteral("设备"),
-                            QStringLiteral("设置")};
+                            QStringLiteral("图像增强与校准"), QStringLiteral("高级复原与融合"),
+                            QStringLiteral("测量工具"), QStringLiteral("工作区"),
+                            QStringLiteral("设备"), QStringLiteral("设置")};
     QStringList results;
     int failures = 0;
     for (const auto &page : pages) {
@@ -107,8 +108,8 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
                 results << QStringLiteral("测量与降噪演示: %1").arg(metSaved ? "pass" : "fail");
                 failures += !metSaved;
 
-                // Capture floating parameter dialog on top of 图像处理 page
-                shell.setCurrentPage(QStringLiteral("图像处理"));
+                // Capture floating parameter dialog on top of 图像增强与校准 page
+                shell.setCurrentPage(QStringLiteral("图像增强与校准"));
                 images.openFilterDialog(QStringLiteral("denoise.bm3d"));
                 QApplication::processEvents();
                 bool dlgSaved = false;
@@ -137,6 +138,11 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
             runtime.acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
             devices.refreshPanelsAndLiveStream();
             shell.setCurrentPage(QStringLiteral("设备"));
+            {
+                QEventLoop liveWait;
+                QTimer::singleShot(120, &liveWait, &QEventLoop::quit);
+                liveWait.exec();
+            }
             QApplication::processEvents();
             const bool liveSaved = window->grab().save(
                 QDir(directory).filePath(QStringLiteral("实时采集预览.png")));
@@ -379,13 +385,21 @@ int main(int argc, char *argv[]) {
     }
     shell.setFrameworkSettingsCommandVisible(false);
 
-    // #4: Non-blocking asynchronous safe shutdown handler on exit!
+    // #4 & Phase 5: Non-blocking exit flow:
+    //   1. Confirm active acquisition stop (if running/paused)
+    //   2. Batch unsaved-document precheck (cancel/save-fail aborts exit WITHOUT stopping hardware!)
+    //   3. Discard transient unsaved Memory/LiveStream windows before layout save
+    //   4. Parallel hardware safe stop + ImageProcessingRuntime::beginShutdownAsync while UI lives
     std::atomic<bool> shutdownVerified{false};
     std::atomic<bool> shutdownInFlight{false};
+    std::atomic<bool> exitPrecheckInFlight{false};
+    std::atomic<bool> hwShutdownDone{false};
+    std::atomic<bool> rtShutdownDone{false};
     std::thread shutdownWorker;
 
-    shell.setCloseHandler([&shell, &runtime, takingSnapshot,
-                           &shutdownVerified, &shutdownInFlight, &shutdownWorker]() {
+    shell.setCloseHandler([&shell, &images, &runtime, takingSnapshot,
+                           &shutdownVerified, &shutdownInFlight, &exitPrecheckInFlight,
+                           &hwShutdownDone, &rtShutdownDone, &shutdownWorker]() {
         const auto &preferences = ct::AppSettings::instance();
         if (takingSnapshot || shutdownVerified.load()) {
             if (!takingSnapshot && preferences.autoSaveLayoutOnClose()) {
@@ -395,7 +409,7 @@ int main(int argc, char *argv[]) {
             }
             return true;
         }
-        if (shutdownInFlight.load()) {
+        if (shutdownInFlight.load() || exitPrecheckInFlight.load()) {
             return false;
         }
 
@@ -408,52 +422,87 @@ int main(int argc, char *argv[]) {
                                "退出将安全中止当前任务、关闭双射线源并停止所有运动轴。\n"
                                "确定继续退出吗？"));
             if (ans != QMessageBox::Yes) return false;
-        } else if (preferences.confirmExit() &&
+        } else if (preferences.confirmExit() && !images.hasDirtyDocuments() &&
                    QMessageBox::question(shell.window(), QStringLiteral("退出 CTStudio"),
                        QStringLiteral("确定退出 CTStudio？")) != QMessageBox::Yes) {
             return false;
         }
 
-        shutdownInFlight = true;
-        shell.window()->setEnabled(false);
-        shell.showStatusMessage(QStringLiteral("正在安全停止采集、确认双源关束与运动静止…"),
-                                false, 0);
-        if (shutdownWorker.joinable()) shutdownWorker.join();
-
+        exitPrecheckInFlight = true;
         QPointer<QWidget> winGuard(shell.window());
-        shutdownWorker = std::thread([&runtime, &shutdownVerified, &shutdownInFlight,
-                                      wasRunning, winGuard]() {
-            if (wasRunning) {
-                runtime.acquisition().requestStopOrAbort("Operator closed CTStudio");
-                runtime.acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
-            }
-            const auto offRes = runtime.devices().manualXRayOffAll();
-            const auto stopRes = runtime.devices().stopAllMotion();
-            shutdownVerified = true;
-            shutdownInFlight = false;
-            if (winGuard) {
-                QMetaObject::invokeMethod(
-                    winGuard,
-                    [winGuard, offRes, stopRes]() {
-                        if (!winGuard) return;
-                        winGuard->setEnabled(true);
-                        if (!offRes.ok() || !stopRes.ok()) {
-                            QMessageBox::critical(
-                                winGuard,
-                                QStringLiteral("现场硬件安全告警"),
-                                QStringLiteral("退出时未能通过硬件反馈确认双源全部关束或运动轴全部静止！\n"
-                                               "软件禁止宣称安全退出，请立即检查现场急停按钮、安全联锁与高压控制柜！\n\n"
-                                               "关束状态：%1\n运动状态：%2")
-                                    .arg(offRes.ok() ? QStringLiteral("已确认 OFF")
-                                                     : QString::fromUtf8(offRes.error.message.c_str()),
-                                         stopRes.ok() ? QStringLiteral("已确认静止")
-                                                      : QString::fromUtf8(stopRes.error.message.c_str())));
-                        }
-                        winGuard->close();
-                    },
-                    Qt::QueuedConnection);
-            }
-        });
+        shell.requestClosePrecheck(
+            shell.documentIds(),
+            workbench::DocumentCloseReason::ApplicationExit,
+            [&shell, &images, &runtime, wasRunning, winGuard,
+             &shutdownVerified, &shutdownInFlight, &exitPrecheckInFlight,
+             &hwShutdownDone, &rtShutdownDone, &shutdownWorker](bool proceed) {
+                exitPrecheckInFlight = false;
+                if (!proceed) {
+                    // User canceled or save failed: abort whole exit without stopping hardware or resuming X-rays
+                    return;
+                }
+                // Discard transient unsaved Memory/LiveStream windows so layout.json does not persist ghost tabs
+                images.discardTransientMemoryDocumentsForExit();
+
+                shutdownInFlight = true;
+                hwShutdownDone = false;
+                rtShutdownDone = false;
+                if (winGuard) winGuard->setEnabled(false);
+                shell.showStatusMessage(
+                    QStringLiteral("正在安全停止采集、确认双源关束并收束后台图像处理任务…"),
+                    false, 0);
+                if (shutdownWorker.joinable()) shutdownWorker.join();
+
+                auto hwOffRes = std::make_shared<ct::acq::CommandResult>(ct::acq::CommandResult::success());
+                auto hwStopRes = std::make_shared<ct::acq::CommandResult>(ct::acq::CommandResult::success());
+
+                auto tryFinalizeShutdown = [winGuard, &shutdownVerified, &shutdownInFlight,
+                                            &hwShutdownDone, &rtShutdownDone, hwOffRes, hwStopRes]() {
+                    if (!hwShutdownDone.load() || !rtShutdownDone.load()) return;
+                    shutdownVerified = true;
+                    shutdownInFlight = false;
+                    if (!winGuard) return;
+                    winGuard->setEnabled(true);
+                    if (!hwOffRes->ok() || !hwStopRes->ok()) {
+                        QMessageBox::critical(
+                            winGuard,
+                            QStringLiteral("现场硬件安全告警"),
+                            QStringLiteral("退出时未能通过硬件反馈确认双源全部关束或运动轴全部静止！\n"
+                                           "软件禁止宣称安全退出，请立即检查现场急停按钮、安全联锁与高压控制柜！\n\n"
+                                           "关束状态：%1\n运动状态：%2")
+                                .arg(hwOffRes->ok() ? QStringLiteral("已确认 OFF")
+                                                    : QString::fromUtf8(hwOffRes->error.message.c_str()),
+                                     hwStopRes->ok() ? QStringLiteral("已确认静止")
+                                                     : QString::fromUtf8(hwStopRes->error.message.c_str())));
+                    }
+                    winGuard->close();
+                };
+
+                // 1. Asynchronously cancel & drain ImageProcessingRuntime (UI stays alive!)
+                ct::imaging::ImageProcessingRuntime::instance().beginShutdownAsync(
+                    winGuard, [&rtShutdownDone, tryFinalizeShutdown]() {
+                        rtShutdownDone = true;
+                        tryFinalizeShutdown();
+                    });
+
+                // 2. Simultaneously run hardware safe stop on background worker
+                shutdownWorker = std::thread([&runtime, &hwShutdownDone, hwOffRes, hwStopRes,
+                                              wasRunning, winGuard, tryFinalizeShutdown]() {
+                    if (wasRunning) {
+                        runtime.acquisition().requestStopOrAbort("Operator closed CTStudio");
+                        runtime.acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
+                    }
+                    *hwOffRes = runtime.devices().manualXRayOffAll();
+                    *hwStopRes = runtime.devices().stopAllMotion();
+                    hwShutdownDone = true;
+                    if (winGuard) {
+                        QMetaObject::invokeMethod(
+                            winGuard,
+                            [tryFinalizeShutdown]() { tryFinalizeShutdown(); },
+                            Qt::QueuedConnection);
+                    }
+                });
+            });
         return false;
     });
 
@@ -464,7 +513,10 @@ int main(int argc, char *argv[]) {
     if (!takingSnapshot && !parser.isSet(noRestoreOption) &&
         ct::AppSettings::instance().restoreLayoutOnStartup() &&
         QFile::exists(shell.layoutFilePath())) {
-        layoutRestored = shell.restoreLayout(&restoreError);
+        shell.restoreLayout([&layoutRestored, &restoreError](bool ok, const QString &err) {
+            layoutRestored = ok;
+            restoreError = err;
+        });
     }
 
     const auto positionalArgs = parser.positionalArguments();
@@ -498,6 +550,7 @@ int main(int argc, char *argv[]) {
     if (shutdownWorker.joinable()) {
         shutdownWorker.join();
     }
+    ct::imaging::ImageProcessingRuntime::instance().shutdownBlocking();
     ct::NotificationManager::instance().shutdown();
     ct::logging::shutdown();
     return result;

@@ -4,7 +4,7 @@ CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 Open
 
 ## 当前状态与工程入口
 
-主程序、WorkbenchKit及两类独立设备库均已存在；采集流程可在模拟系统运行。SDK契约测试和模拟成功不等于真实硬件放行，真机能力仍须按硬件确认表验收。当前实现、目录地图和限制见[PROJECT_STATUS](docs/PROJECT_STATUS.md)。
+主程序、WorkbenchKit及两类独立设备库均已存在；采集流程可在模拟系统运行。SDK契约测试和模拟成功不等于真实硬件放行，真机能力仍须按硬件确认表验收。当前实现、目录地图和限制见[PROJECT_STATUS](docs/PROJECT_STATUS.md)，本次源码整理与验证见[推送准备记录](docs/SOURCE_READINESS_2026-12-01.md)。
 
 - [全部文档入口](docs/README.md)
 - [构建、测试、安装与发布](docs/BUILD_AND_RELEASE.md)
@@ -14,17 +14,18 @@ CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 Open
 
 ## 工业 DR／CT 开发规范
 
-[工业 DR／CT 采集软件完整开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)是设备接入、采集业务与验收的统一依据，覆盖双射线源（S300／S600）与异厂商面阵（Varex 4343HE）／线阵（DLINE）探测器的四种组合、七轴共享运动控制、安全联锁与看门狗、四类 DR／CT 采集流程、崩溃安全分块存储与版本化自动化测试。文档明确区分当前模拟可运行实现与待硬件签字确认能力（`H01..H16`）；未签字真机模式一律显式拒绝连接，不会静默回落至模拟设备。
+[工业 DR／CT 采集软件完整开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)是设备接入、采集业务与验收的统一依据，覆盖双射线源（S300／S600）与异厂商面阵（Varex 4343HE）／线阵（DLINE）探测器的四种组合、七轴共享运动控制、安全联锁与看门狗、四类 DR／CT 采集流程及版本化存储。文档区分目标要求、模拟实现和待硬件确认能力（`H01..H16`）。[历史代码审查](docs/PROJECT_CODE_REVIEW_2026-11-30.md)中的采集授权、故障锁存及数据完整性问题仍需逐项闭环，不能仅凭测试通过宣称达到真实设备放行条件。
 
 ## 模块与架构分层
 
 | 组件 | 职责 |
 | --- | --- |
 | `WorkbenchKit::Core` | 应用标识、带模块命名空间的持久化设置与 spdlog 日志接口 |
-| `WorkbenchKit::Widgets` | 七页 Ribbon 承载、命令搜索（`Ctrl+K`）、双层 ADS（含自动隐藏）、标签固定、分屏、专注模式、缓存连体焦点轮廓与布局持久化 |
+| `WorkbenchKit::Widgets` | 应用配置的 Ribbon、命令搜索（`Ctrl+K`）、双层 ADS（含自动隐藏）、标签固定、分屏、专注模式、连体焦点轮廓、布局及异步关闭预审 |
 | `ct_acquisition_core` | 四组合仲裁、设备租约、25 ms 独立安全看门狗、四类 DR／CT 采集执行引擎、`.part` 分块 `CRC32+SHA-256` 崩溃安全存储、告警审计与校准目录 |
 | `ct_adapter_*` + `Varex4343HE::Core` | 六类硬件契约适配库（S300 X-COM STA、S600、4343HE、DLINE、七轴运动与辅助机构、安全联锁） |
 | `ct_image_processing` | OpenCV 4.12 + `wavelib` + `EdgesSubPix` 16-bit 图像降噪框架（12 种算法，注册表可扩展）与亚像素自动寻边工业计量框架 |
+| `ct_image_pipeline` | 独立图像文档、原始/工作缓冲及历史、任务取消与版本校验、有界实时预览、异步统计/测量/显示准备和串行无损保存 |
 | `src/ui/`（嵌入 `ct_image_core` / `ct_application_modules`） | 规范化 UI 分层：`ui/theme/`（`ThemeManager` 读取 `design/design-tokens.json` + `resources/themes/*.qss`、`IconManager`）、`ui/components/`（`UiPrimitives`、`ImageCanvas`、`FileExplorerPanel`、`LogPanel`、`StatusPanels`）、`ui/layouts/`（`WorkspaceLayout`）、`ui/dialogs/`、`ui/windows/` |
 | `tests/visual/` | `CtVisualTest` 真实截图与视觉回归测试套件（输出至 `out/acceptance/latest/`） |
 
@@ -32,7 +33,7 @@ CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 Open
 
 ## 核心功能一览
 
-- **七页 Ribbon 顶层导航**：`文件`、`图像`、`图像处理`、`测量工具`、`工作区`、`设备`、`设置`，命令搜索（`Ctrl+K`）共享同一套 `QAction`。
+- **八页 Ribbon 顶层导航**：`文件`、`图像`、`图像增强与校准`、`高级复原与融合`、`测量工具`、`工作区`、`设备`、`设置`，命令搜索（`Ctrl+K`）共享同一套 `QAction`。
 - **16-bit 图像降噪系统（12 种算法，后台线程执行 + 进度与取消 + 原图/结果一键对比）**：
   - 均值滤波、高斯滤波、中值滤波、双边滤波、导向滤波（`ximgproc`）、非局部均值（`photo`）、各向异性扩散（`ximgproc`）、维纳滤波（频域 DFT）、小波降噪（`wavelib` 2D DWT 软/硬阈值）、BM3D（`xphoto`）、总变分降噪（Chambolle-ROF TV）、多帧递归滤波（支持批量文件堆叠与实时采集流在线降噪）。
   - 通过 `IImageFilterAlgorithm` + `ImageFilterRegistry` 注册表扩展，参数修改仅在调用时弹出悬浮窗口。
@@ -63,6 +64,7 @@ Debug 对应使用 `windows-msvc-debug` 预设（日常体验与高帧率实时�
 | SARibbon | 2.9.7 | MIT |
 | QWindowKit | 1.5.1 | Apache-2.0 |
 | OpenCV（`core/imgproc/photo/ximgproc/xphoto`） | 4.12 | Apache-2.0 |
+| ITK（可选复原/配准后端） | 5.4.4 验收 | Apache-2.0 |
 | wavelib (`rafat/wavelib`) | 外部包，发布时记录实际版本 | BSD-3-Clause |
 | EdgesSubPix | 内置源码（`third_party/edges_subpix`） | MIT |
 | ZLIB | 外部包，发布时记录实际版本 | Zlib |

@@ -15,6 +15,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
+class QLineEdit;
 class QProgressBar;
 class QPushButton;
 class QSpinBox;
@@ -40,6 +41,8 @@ public:
 
 private:
     void rebuildParameterForm();
+    void rebuildPresetCombo();
+    void applyParameterValues(const proc::FilterParameterMap &params);
     proc::FilterParameterMap collectParameters() const;
     void runCurrentAlgorithm();
     void runOfflineMultiFrameFiles();
@@ -52,6 +55,10 @@ private:
     QLabel *titleLabel_ = nullptr;
     QLabel *descLabel_ = nullptr;
     QLabel *targetWindowLabel_ = nullptr;
+    QComboBox *presetCombo_ = nullptr;
+    QPushButton *savePresetBtn_ = nullptr;
+    QPushButton *deletePresetBtn_ = nullptr;
+    QPushButton *resetDefaultBtn_ = nullptr;
     QWidget *formContainer_ = nullptr;
     QFormLayout *paramForm_ = nullptr;
     QHash<QString, QWidget *> paramWidgets_;
@@ -115,6 +122,7 @@ private:
     std::function<ImageWindow *()> activeWindowGetter_;
     QLabel *targetWindowLabel_ = nullptr;
     QTableWidget *table_ = nullptr;
+    QPushButton *cnrRefBtn_ = nullptr;
     QPushButton *deleteBtn_ = nullptr;
     QPushButton *clearBtn_ = nullptr;
     QPushButton *exportBtn_ = nullptr;

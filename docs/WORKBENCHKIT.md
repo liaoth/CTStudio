@@ -26,13 +26,21 @@ not share settings or layouts.
 opening instances. Its `create` callback owns construction of the content widget
 and receives saved JSON; its `save` callback must return only application-specific
 state. The shell owns the resulting dock/widget and saves both dock layouts as
-JSON. Call `saveLayout()` on shutdown and `restoreLayout()` after registering all
-modules. A failed restore returns `false` and fills the optional error string.
+JSON. Call `saveLayout()` on shutdown and `restoreLayout(onFinished)` after registering all
+modules. A failed restore invokes `onFinished(false, error)`.
 The layout format is versioned; consumers should not edit it directly.
 
-`WorkbenchShell` exposes `openDocument`, `closeDocument`, `activateDocument`,
-`setDocumentPinned`, `splitDocument`, `splitDocumentRelative`, `floatDocument`,
-`dockDocument`, `toggleDocumentFocus`, and `resetToDefaultLayout`.
+`WorkbenchShell` exposes `openDocument`, `closeDocument`, `closeDocuments`,
+`activateDocument`, `setDocumentPinned`, `splitDocument`, `splitDocumentRelative`,
+`floatDocument`, `dockDocument`, `toggleDocumentFocus`, `restoreLayout`,
+`resetToDefaultLayout`, `setDocumentCloseGuard`, and `requestClosePrecheck`.
+All destructive document-closing paths — single tab `×` (`CustomCloseHandling`),
+floating container close (`QEvent::Close` batch interception), batch `closeDocuments`,
+`restoreLayout`, `resetToDefaultLayout`, and explicit app-exit pre-checks via
+`requestClosePrecheck` — run through the installed asynchronous `DocumentCloseGuard`
+before destroying any document widget. If no guard is installed (e.g., default
+`templates/workbench-app`), closing proceeds immediately. Canceling or failing
+the guard aborts the whole batch without destroying target documents.
 Pinned tabs stay before unpinned tabs within their group and their order is
 saved with the layout. All outer tool panels have `ads::CDockWidget::DockWidgetPinnable`
 enabled so users can auto-hide panels to side bars at any time. Splitting

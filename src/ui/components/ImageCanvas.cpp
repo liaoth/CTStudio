@@ -70,15 +70,169 @@ ImageCanvas::ImageCanvas(QWidget *parent) : QWidget(parent) {
     state_.center = 32768.0;
     state_.width = 65536.0;
 
-    // Load persisted metrology defaults (mm/px & edge detector options)
+    ownedFallbackDoc_ = std::make_unique<imaging::ImageDocument>();
+    // Load persisted metrology defaults (mm/px & edge detector options) into fallback doc
     const auto &s = AppSettings::instance();
-    pixelSpacingMm_ = s.defaultPixelSpacingMm();
-    edgeOptions_.enabled = s.edgeDetectEnabled();
-    edgeOptions_.mode = static_cast<proc::EdgeDetectorMode>(s.edgeDetectMode());
-    edgeOptions_.bandWidthPx = s.edgeDetectBandWidth();
-    edgeOptions_.smoothSigma = s.edgeDetectSmoothSigma();
-    edgeOptions_.gradientThresholdRatio = s.edgeDetectThresholdRatio();
-    edgeOptions_.polarity = static_cast<proc::EdgePolarity>(s.edgeDetectPolarity());
+    ownedFallbackDoc_->setPixelSpacingDirect(s.defaultPixelSpacingMm());
+    proc::EdgeDetectOptions eo{};
+    eo.enabled = s.edgeDetectEnabled();
+    eo.mode = static_cast<proc::EdgeDetectorMode>(s.edgeDetectMode());
+    eo.bandWidthPx = s.edgeDetectBandWidth();
+    eo.smoothSigma = s.edgeDetectSmoothSigma();
+    eo.gradientThresholdRatio = s.edgeDetectThresholdRatio();
+    eo.polarity = static_cast<proc::EdgePolarity>(s.edgeDetectPolarity());
+    ownedFallbackDoc_->setEdgeDetectOptionsDirect(eo);
+}
+
+void ImageCanvas::bindDocument(imaging::ImageDocument *document) {
+    document_ = document;
+    if (document_) {
+        ownedFallbackDoc_.reset();
+    } else if (!ownedFallbackDoc_) {
+        ownedFallbackDoc_ = std::make_unique<imaging::ImageDocument>();
+    }
+}
+
+void ImageCanvas::applyStatsToFrameStats(const imaging::CachedBufferStats &cached) {
+    stats_ = FrameStats{};
+    if (!cached.valid) return;
+    stats_.valid = true;
+    stats_.minVal = cached.minVal;
+    stats_.maxVal = cached.maxVal;
+    stats_.meanVal = cached.meanVal;
+    stats_.stdDev = cached.stdDev;
+    stats_.saturatedRatio = cached.saturatedRatio;
+    stats_.histogram = cached.hist64;
+}
+
+void ImageCanvas::syncFromDocument(bool resetView, const io::LoadedCtImage *viewPreset) {
+    showingRawComparison_ = false;
+    draft_.reset();
+    selectedMeasurementId_ = 0;
+    draggingHandle_ = false;
+    displayedBufferId_ = 0;
+
+    if (!hasImage()) {
+        display_ = QImage();
+        stats_ = FrameStats{};
+        fitPending_ = false;
+        update();
+        if (onViewportChanged) onViewportChanged();
+        return;
+    }
+
+    if (resetView) {
+        fitPending_ = true;
+        resetWindowToImage();
+        if (viewPreset) {
+            if (viewPreset->hasWindowPreset && viewPreset->windowWidth > 0.0) {
+                state_.center = std::clamp(viewPreset->windowCenter, 0.0, maximumValue());
+                state_.width = clampWindowWidth(viewPreset->windowWidth, maximumValue());
+            }
+            if (viewPreset->hasGammaInvert) {
+                state_.gamma = std::clamp(viewPreset->gamma, 0.05, 10.0);
+                state_.invert = viewPreset->invert;
+            }
+        }
+    }
+    recomputeStats();
+    rebuildDisplay();
+    if (resetView && width() > 16 && height() > 16) {
+        fitToWindow();
+    } else {
+        clampPan();
+    }
+    update();
+}
+
+void ImageCanvas::refreshPresentationFromDocument(bool pixelsChanged) {
+    if (!hasImage()) {
+        display_ = QImage();
+        stats_ = FrameStats{};
+        displayedBufferId_ = 0;
+        showingRawComparison_ = false;
+        update();
+        return;
+    }
+    if (!hasProcessedImage()) {
+        showingRawComparison_ = false;
+    }
+    if (pixelsChanged || display_.isNull() || displayedBufferId_ != activeBuffer().bufferId()) {
+        const auto &buf = activeBuffer();
+        const std::uint64_t pixels =
+            static_cast<std::uint64_t>(buf.width()) * static_cast<std::uint64_t>(buf.height());
+        if (onPresentationPreparationRequested && pixels >= 262144ULL) {
+            onPresentationPreparationRequested(true);
+            clampPan();
+        } else {
+            recomputeStats();
+            rebuildDisplay();
+            clampPan();
+        }
+    }
+    update();
+    notifyStateChanged();
+}
+
+void ImageCanvas::presentPreparedDisplay(const QImage &display,
+                                         const imaging::CachedBufferStats &stats,
+                                         bool wasEmptyBeforePresent,
+                                         bool sizeChanged) {
+    if (!hasImage()) {
+        display_ = QImage();
+        stats_ = FrameStats{};
+        displayedBufferId_ = 0;
+        update();
+        return;
+    }
+    if (!hasProcessedImage()) {
+        showingRawComparison_ = false;
+    }
+    if (stats.valid) {
+        document()->injectCachedStats(stats);
+        applyStatsToFrameStats(stats);
+    }
+    if (!display.isNull()) {
+        display_ = display;
+        displayedBufferId_ = activeBuffer().bufferId();
+    } else {
+        rebuildDisplay();
+    }
+    if (wasEmptyBeforePresent) {
+        autoWindowLevel();
+        if (width() > 16 && height() > 16) {
+            fitToWindow();
+        } else {
+            fitPending_ = true;
+        }
+    } else {
+        if (sizeChanged) clampPan();
+        update();
+    }
+}
+
+void ImageCanvas::syncWindowStateWithoutRebuild(double center, double width,
+                                                double gamma, bool invert) {
+    const double maximum = maximumValue();
+    state_.center = std::clamp(center, 0.0, maximum);
+    state_.width = clampWindowWidth(width, maximum);
+    state_.gamma = std::clamp(gamma, 0.05, 10.0);
+    state_.invert = invert;
+}
+
+void ImageCanvas::setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId) {
+    if (display.isNull() || activeBuffer().bufferId() != bufferId) return;
+    display_ = display;
+    displayedBufferId_ = bufferId;
+    update();
+}
+
+void ImageCanvas::injectPreparedStats(const imaging::CachedBufferStats &stats) {
+    if (!stats.valid || !hasImage()) return;
+    if (stats.bufferId != activeBuffer().bufferId()) return;
+    document()->injectCachedStats(stats);
+    applyStatsToFrameStats(stats);
+    update();
 }
 
 bool ImageCanvas::loadImage(const QString &path, QString *error) {
@@ -102,47 +256,24 @@ bool ImageCanvas::loadRawImage(const QString &path, const io::RawImportOptions &
 
 void ImageCanvas::applyLoadedCtImage(const io::LoadedCtImage &loaded,
                                      const QString &path) {
-    normalizeImage(loaded.image);
-    if (!loaded.formatDescription.isEmpty() &&
-        loaded.formatDescription != QStringLiteral("Mono8") &&
-        loaded.formatDescription != QStringLiteral("Mono16")) {
-        formatDescription_ = loaded.formatDescription;
+    io::LoadedCtImage normalized = loaded;
+    const auto fmt = loaded.image.format();
+    if (fmt != QImage::Format_Grayscale16 && fmt != QImage::Format_Grayscale8 && !loaded.image.isNull()) {
+        if (normalized.formatDescription.isEmpty() ||
+            normalized.formatDescription == QStringLiteral("Mono8") ||
+            normalized.formatDescription == QStringLiteral("Mono16")) {
+            const char *rawName = QMetaEnum::fromType<QImage::Format>().valueToKey(fmt);
+            QString sourceName = rawName ? QString::fromLatin1(rawName) : QStringLiteral("源格式");
+            sourceName.remove(QStringLiteral("Format_"));
+            normalized.formatDescription = QStringLiteral("Mono8（由 %1 转换）").arg(sourceName);
+        }
     }
-    validBits_ = std::clamp(loaded.validBits, 8, 16);
-    rawImage_ = image_;
-    processedImage_ = QImage();
-    hasProcessedImage_ = false;
-    showingRawComparison_ = false;
-    cvMatDirty_ = true;
-    activeFilterLabel_.clear();
-    measurements_.clear();
-    draft_.reset();
-    selectedMeasurementId_ = 0;
-
-    // File-embedded physical pixel spacing takes precedence; otherwise inherit persisted default
-    if (loaded.pixelSpacingMm > 1e-9) {
-        pixelSpacingMm_ = loaded.pixelSpacingMm;
-    } else {
-        pixelSpacingMm_ = AppSettings::instance().defaultPixelSpacingMm();
-    }
-
-    sourcePath_ = path;
-    fitPending_ = true;
-    resetWindowToImage();
-    if (loaded.hasWindowPreset && loaded.windowWidth > 0.0) {
-        state_.center = std::clamp(loaded.windowCenter, 0.0, maximumValue());
-        state_.width = clampWindowWidth(loaded.windowWidth, maximumValue());
-    }
-    if (loaded.hasGammaInvert) {
-        state_.gamma = std::clamp(loaded.gamma, 0.05, 10.0);
-        state_.invert = loaded.invert;
-    }
-    recomputeStats();
-    rebuildDisplay();
-    if (width() > 16 && height() > 16) {
-        fitToWindow();
-    }
-    update();
+    document()->loadFromLoadedImage(normalized,
+                                    path.isEmpty() ? imaging::DocumentSourceKind::Memory
+                                                   : imaging::DocumentSourceKind::File,
+                                    path, QString(), -1,
+                                    AppSettings::instance().defaultPixelSpacingMm());
+    syncFromDocument(true, &loaded);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
@@ -151,26 +282,21 @@ void ImageCanvas::setImage(const QImage &image) {
         clear();
         return;
     }
-    normalizeImage(image);
-    rawImage_ = image_;
-    processedImage_ = QImage();
-    hasProcessedImage_ = false;
-    showingRawComparison_ = false;
-    cvMatDirty_ = true;
-    activeFilterLabel_.clear();
-    measurements_.clear();
-    draft_.reset();
-    selectedMeasurementId_ = 0;
-
-    sourcePath_.clear();
-    fitPending_ = true;
-    resetWindowToImage();
-    recomputeStats();
-    rebuildDisplay();
-    if (width() > 16 && height() > 16) {
-        fitToWindow();
+    QString desc;
+    const auto fmt = image.format();
+    if (fmt == QImage::Format_Grayscale16) {
+        desc = QStringLiteral("Mono16");
+    } else if (fmt == QImage::Format_Grayscale8) {
+        desc = QStringLiteral("Mono8");
+    } else {
+        const char *rawName = QMetaEnum::fromType<QImage::Format>().valueToKey(fmt);
+        QString sourceName = rawName ? QString::fromLatin1(rawName) : QStringLiteral("源格式");
+        sourceName.remove(QStringLiteral("Format_"));
+        desc = QStringLiteral("Mono8（由 %1 转换）").arg(sourceName);
     }
-    update();
+    auto buf = imaging::ImageBuffer::fromQImage(image);
+    document()->loadFromMemoryBuffer(std::move(buf), QString(), desc, QString(), true);
+    syncFromDocument(true);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
@@ -179,33 +305,23 @@ void ImageCanvas::updateLiveMono16Frame(int w, int h,
                                         int validBits,
                                         const QString &formatLabel) {
     if (w <= 0 || h <= 0 || !pixels) return;
-    const bool wasEmpty = image_.isNull();
-    // Release shared CoW reference BEFORE scanLine() so image_ stays refcount==1
-    // and never allocates/deep-copies the entire 16-bit frame buffer on every frame!
-    rawImage_ = QImage();
-    processedImage_ = QImage();
-    hasProcessedImage_ = false;
-    showingRawComparison_ = false;
-    cvMatDirty_ = true;
+    const bool wasEmpty = !hasImage();
+    const QSize prevSize = imageSize();
 
-    const bool sizeChanged = (image_.width() != w || image_.height() != h ||
-                              image_.format() != QImage::Format_Grayscale16);
-    if (sizeChanged) {
-        image_ = QImage(w, h, QImage::Format_Grayscale16);
-    }
-    for (int y = 0; y < h; ++y) {
-        std::memcpy(image_.scanLine(y),
-                    pixels + static_cast<std::size_t>(y) * w,
-                    static_cast<std::size_t>(w) * sizeof(std::uint16_t));
-    }
-    sixteenBit_ = true;
-    validBits_ = std::clamp(validBits, 8, 16);
-    sourcePath_.clear();
-    formatDescription_ = formatLabel;
+    const cv::Mat rawView(h, w, CV_16UC1, const_cast<std::uint16_t *>(pixels));
+    auto buf = imaging::ImageBuffer::fromCvMatCopy(
+        rawView, std::clamp(validBits, 8, 16),
+        imaging::IntensitySemantics::RawDetectorCounts);
+    imaging::LiveFrameBundle bundle;
+    bundle.rawBuffer = buf;
+    bundle.processedBuffer = buf;
+    bundle.hasProcessed = false;
+    bundle.formatDescription = formatLabel;
+    showingRawComparison_ = false;
+    document()->presentLiveFrameBundle(std::move(bundle));
+
+    const bool sizeChanged = (prevSize != imageSize());
     recomputeStats();
-    if (!measurements_.empty()) {
-        recomputeAllMeasurements();
-    }
     if (wasEmpty) {
         autoWindowLevel();
         if (width() > 16 && height() > 16) {
@@ -230,61 +346,46 @@ void ImageCanvas::restoreWorkingImageDirect(const QImage &working,
                                             const QString &filterLabel,
                                             bool isProcessed) {
     if (working.isNull()) return;
-    if (rawImage_.isNull()) {
-        rawImage_ = image_;
-    }
-    processedImage_ = isProcessed ? working : QImage();
-    hasProcessedImage_ = isProcessed;
-    activeFilterLabel_ = isProcessed ? filterLabel : QString();
+    auto buf = imaging::ImageBuffer::fromQImage(working, document()->validBits(),
+                                                imaging::IntensitySemantics::NormalizedLinear);
     showingRawComparison_ = false;
-    image_ = isProcessed ? processedImage_ : rawImage_;
-    cvMatDirty_ = true;
-    sixteenBit_ = (image_.format() == QImage::Format_Grayscale16);
+    document()->restoreWorkingBufferDirect(std::move(buf), filterLabel, isProcessed);
     recomputeStats();
     rebuildDisplay();
-    if (!measurements_.empty()) {
-        recomputeAllMeasurements();
-    }
     update();
     notifyStateChanged();
 }
 
 void ImageCanvas::setCompareRaw(bool showRaw) {
-    if (!hasProcessedImage_ || rawImage_.isNull()) {
+    if (!hasProcessedImage() || document()->rawBuffer().isNull()) {
         showingRawComparison_ = false;
         return;
     }
     if (showingRawComparison_ == showRaw) return;
     showingRawComparison_ = showRaw;
-    image_ = showingRawComparison_ ? rawImage_ : processedImage_;
-    cvMatDirty_ = true;
-    sixteenBit_ = (image_.format() == QImage::Format_Grayscale16);
-    recomputeStats();
-    rebuildDisplay();
+    const auto &buf = activeBuffer();
+    const std::uint64_t pixels =
+        static_cast<std::uint64_t>(buf.width()) * static_cast<std::uint64_t>(buf.height());
+    if (onPresentationPreparationRequested && pixels >= 262144ULL) {
+        onPresentationPreparationRequested(true);
+    } else {
+        recomputeStats();
+        rebuildDisplay();
+    }
     update();
     notifyStateChanged();
 }
 
 void ImageCanvas::clear() {
-    rawImage_ = QImage();
-    processedImage_ = QImage();
-    image_ = QImage();
+    document()->clear();
     display_ = QImage();
-    cachedCvMat_.release();
-    cvMatDirty_ = true;
-    sourcePath_.clear();
-    formatDescription_.clear();
-    activeFilterLabel_.clear();
+    displayedBufferId_ = 0;
     stats_ = FrameStats{};
-    sixteenBit_ = false;
-    hasProcessedImage_ = false;
     showingRawComparison_ = false;
-    validBits_ = 16;
     fitPending_ = false;
     panning_ = false;
     windowing_ = false;
     state_ = ViewState{};
-    measurements_.clear();
     draft_.reset();
     selectedMeasurementId_ = 0;
     draggingHandle_ = false;
@@ -310,13 +411,13 @@ void ImageCanvas::cancelActiveDraft() {
 }
 
 void ImageCanvas::setEdgeDetectOptionsDirect(const proc::EdgeDetectOptions &opts) {
-    edgeOptions_ = opts;
-    recomputeAllMeasurements();
+    document()->setEdgeDetectOptionsDirect(opts);
     update();
+    if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::setPixelSpacingMmDirect(double mmPerPx) {
-    pixelSpacingMm_ = std::max(0.0, mmPerPx);
+    document()->setPixelSpacingDirect(mmPerPx);
     update();
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
@@ -328,70 +429,66 @@ void ImageCanvas::setSelectedMeasurementId(std::uint64_t id) {
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
-const cv::Mat &ImageCanvas::ensureCvMat() {
-    if (cvMatDirty_) {
-        cachedCvMat_ = image_.isNull() ? cv::Mat() : proc::qImageToCvMatCopy(image_);
-        cvMatDirty_ = false;
-    }
-    return cachedCvMat_;
-}
-
 void ImageCanvas::addMeasurementDirect(proc::MeasurementItem item) {
-    if (!image_.isNull()) {
-        proc::recomputeMeasurement(item, ensureCvMat(), edgeOptions_);
-    }
-    if (item.id == 0) item.id = ++nextMeasurementId_;
-    else nextMeasurementId_ = std::max(nextMeasurementId_, item.id);
+    if (item.id == 0) item.id = allocateMeasurementId();
     selectedMeasurementId_ = item.id;
-    measurements_.push_back(std::move(item));
+    document()->addMeasurementDirect(std::move(item));
     update();
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::replaceMeasurementDirect(const proc::MeasurementItem &item) {
-    for (auto &m : measurements_) {
-        if (m.id == item.id) {
-            m = item;
-            if (!image_.isNull()) {
-                proc::recomputeMeasurement(m, ensureCvMat(), edgeOptions_);
-            }
-            update();
-            if (onMeasurementsChanged) onMeasurementsChanged();
-            return;
-        }
-    }
+    document()->replaceMeasurementDirect(item);
+    update();
+    if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::removeMeasurementDirect(std::uint64_t id) {
-    const auto it = std::remove_if(measurements_.begin(), measurements_.end(),
-                                   [id](const auto &m) { return m.id == id; });
-    if (it == measurements_.end()) return;
-    measurements_.erase(it, measurements_.end());
+    document()->removeMeasurementDirect(id);
     if (selectedMeasurementId_ == id) selectedMeasurementId_ = 0;
     update();
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::setMeasurementsDirect(std::vector<proc::MeasurementItem> items) {
-    measurements_ = std::move(items);
-    for (const auto &m : measurements_) {
-        nextMeasurementId_ = std::max(nextMeasurementId_, m.id);
-    }
-    recomputeAllMeasurements();
+    document()->setMeasurementsDirect(std::move(items));
     update();
+    if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::recomputeAllMeasurements() {
-    if (!image_.isNull() && !measurements_.empty()) {
-        const cv::Mat &mat = ensureCvMat();
-        for (auto &m : measurements_) {
-            if (m.kind == proc::MeasurementKind::Line) {
-                m.autoEdgeEnabled = edgeOptions_.enabled;
-            }
-            proc::recomputeMeasurement(m, mat, edgeOptions_);
-        }
-    }
+    document()->recomputeMeasurementsSync();
     if (onMeasurementsChanged) onMeasurementsChanged();
+}
+
+void ImageCanvas::setCnrReferenceMeasurementId(std::uint64_t id) {
+    if (document()->cnrReferenceId() == id) return;
+    document()->setCnrReferenceId(id);
+    update();
+    if (onMeasurementsChanged) onMeasurementsChanged();
+}
+
+void ImageCanvas::setDefectOverlayMask(const QImage &mask8U, bool visible) {
+    showDefectOverlay_ = visible;
+    defectOverlayMask_ = mask8U;
+    defectOverlayRgba_ = QImage();
+    if (visible && !mask8U.isNull()) {
+        QImage g = (mask8U.format() == QImage::Format_Grayscale8)
+                       ? mask8U
+                       : mask8U.convertToFormat(QImage::Format_Grayscale8);
+        QImage rgba(g.size(), QImage::Format_ARGB32_Premultiplied);
+        rgba.fill(Qt::transparent);
+        const QRgb redPx = qPremultiply(qRgba(239, 68, 68, 196));
+        for (int y = 0; y < g.height(); ++y) {
+            const auto *srcRow = g.constScanLine(y);
+            auto *dstRow = reinterpret_cast<QRgb *>(rgba.scanLine(y));
+            for (int x = 0; x < g.width(); ++x) {
+                if (srcRow[x] > 0) dstRow[x] = redPx;
+            }
+        }
+        defectOverlayRgba_ = std::move(rgba);
+    }
+    update();
 }
 
 void ImageCanvas::updateCursorForMode() {
@@ -402,101 +499,280 @@ void ImageCanvas::updateCursorForMode() {
     }
 }
 
-void ImageCanvas::normalizeImage(const QImage &image) {
-    const auto format = image.format();
-    if (format == QImage::Format_Grayscale16) {
-        image_ = image;
-        sixteenBit_ = true;
-        validBits_ = 16;
-        formatDescription_ = QStringLiteral("Mono16");
-    } else if (format == QImage::Format_Grayscale8) {
-        image_ = image;
-        sixteenBit_ = false;
-        validBits_ = 8;
-        formatDescription_ = QStringLiteral("Mono8");
-    } else {
-        image_ = image.convertToFormat(QImage::Format_Grayscale8);
-        sixteenBit_ = false;
-        validBits_ = 8;
-        const char *rawName =
-            QMetaEnum::fromType<QImage::Format>().valueToKey(format);
-        QString sourceName = rawName ? QString::fromLatin1(rawName)
-                                     : QStringLiteral("源格式");
-        sourceName.remove(QStringLiteral("Format_"));
-        formatDescription_ = QStringLiteral("Mono8（由 %1 转换）").arg(sourceName);
-    }
-}
-
 void ImageCanvas::recomputeStats() {
     stats_ = FrameStats{};
-    if (image_.isNull()) return;
-    const int w = image_.width();
-    const int h = image_.height();
-    const std::size_t total = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-    if (total == 0) return;
-
-    std::uint64_t sum = 0;
-    std::uint64_t sumSq = 0;
-    std::size_t satCount = 0;
-    std::uint32_t *hist = stats_.histogram.data();
-
-    if (sixteenBit_) {
-        const std::uint32_t maxPossible =
-            static_cast<std::uint32_t>((1u << std::clamp(validBits_, 8, 16)) - 1u);
-        const std::uint16_t satThresh =
-            static_cast<std::uint16_t>(maxPossible * 995u / 1000u);
-        const int shift = std::max(0, std::clamp(validBits_, 8, 16) - 6);
-        std::uint16_t minV = 65535;
-        std::uint16_t maxV = 0;
-        for (int y = 0; y < h; ++y) {
-            const auto *row =
-                reinterpret_cast<const std::uint16_t *>(image_.constScanLine(y));
-            for (int x = 0; x < w; ++x) {
-                const std::uint16_t v = row[x];
-                if (v < minV) minV = v;
-                if (v > maxV) maxV = v;
-                sum += v;
-                sumSq += static_cast<std::uint64_t>(v) * static_cast<std::uint64_t>(v);
-                if (v >= satThresh) ++satCount;
-                const unsigned int bin = static_cast<unsigned int>(v >> shift);
-                ++hist[bin < 64u ? bin : 63u];
-            }
-        }
-        stats_.minVal = static_cast<double>(minV);
-        stats_.maxVal = static_cast<double>(maxV);
-    } else {
-        const std::uint8_t satThresh = 254;
-        std::uint8_t minV = 255;
-        std::uint8_t maxV = 0;
-        for (int y = 0; y < h; ++y) {
-            const auto *row = image_.constScanLine(y);
-            for (int x = 0; x < w; ++x) {
-                const std::uint8_t v = row[x];
-                if (v < minV) minV = v;
-                if (v > maxV) maxV = v;
-                sum += v;
-                sumSq += static_cast<std::uint64_t>(v) * static_cast<std::uint64_t>(v);
-                if (v >= satThresh) ++satCount;
-                ++hist[v >> 2];
-            }
-        }
-        stats_.minVal = static_cast<double>(minV);
-        stats_.maxVal = static_cast<double>(maxV);
-    }
-
-    stats_.valid = true;
-    stats_.meanVal = static_cast<double>(sum) / static_cast<double>(total);
-    const double meanSq = static_cast<double>(sumSq) / static_cast<double>(total);
-    const double variance = std::max(0.0, meanSq - stats_.meanVal * stats_.meanVal);
-    stats_.stdDev = std::sqrt(variance);
-    stats_.saturatedRatio = static_cast<double>(satCount) / static_cast<double>(total);
+    const auto &buf = activeBuffer();
+    if (buf.isNull()) return;
+    applyStatsToFrameStats(document()->statsForBuffer(buf));
 }
 
-void ImageCanvas::autoWindowLevel() {
-    if (image_.isNull()) return;
+void ImageCanvas::autoWindowLevel(double lowPct, double highPct) {
+    const auto &buf = activeBuffer();
+    if (buf.isNull()) return;
+    if (!stats_.valid) recomputeStats();
+    const double lp = std::clamp(lowPct, 0.0, 0.45);
+    const double hp = std::clamp(highPct, lp + 0.01, 1.0);
+    if (lp <= 1e-6 && hp >= 1.0 - 1e-6) {
+        autoWindowLevelMinMax();
+        return;
+    }
+
+    const bool is16 = (buf.format() != imaging::PixelFormat::Gray8);
+    const int nBins = is16 ? 65536 : 256;
+    std::vector<std::uint64_t> hist(static_cast<std::size_t>(nBins), 0);
+    const int w = buf.width();
+    const int h = buf.height();
+    const std::uint64_t total = static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h);
+    if (total == 0) return;
+
+    for (int y = 0; y < h; ++y) {
+        const auto *row = buf.constRowPtr(y);
+        if (buf.format() == imaging::PixelFormat::Gray16) {
+            const auto *p16 = reinterpret_cast<const std::uint16_t *>(row);
+            for (int x = 0; x < w; ++x) ++hist[p16[x]];
+        } else if (buf.format() == imaging::PixelFormat::Gray8) {
+            for (int x = 0; x < w; ++x) ++hist[row[x]];
+        } else {
+            const auto *pf = reinterpret_cast<const float *>(row);
+            for (int x = 0; x < w; ++x) {
+                const int b = std::clamp(static_cast<int>(std::lround(pf[x])), 0, 65535);
+                ++hist[static_cast<std::size_t>(b)];
+            }
+        }
+    }
+
+    auto findQuantile = [&](double q) -> double {
+        const std::uint64_t target = static_cast<std::uint64_t>(q * static_cast<double>(total - 1));
+        std::uint64_t acc = 0;
+        for (int i = 0; i < nBins; ++i) {
+            acc += hist[static_cast<std::size_t>(i)];
+            if (acc > target) return static_cast<double>(i);
+        }
+        return static_cast<double>(nBins - 1);
+    };
+
+    const double lo = findQuantile(lp);
+    const double hi = findQuantile(hp);
+    const double span = std::max(16.0, hi - lo);
+    applyWindowLevel(lo + span * 0.5, span, state_.gamma, state_.invert);
+}
+
+void ImageCanvas::autoWindowLevelMinMax() {
+    if (!hasImage()) return;
     if (!stats_.valid) recomputeStats();
     const double span = std::max(16.0, stats_.maxVal - stats_.minVal);
     applyWindowLevel(stats_.minVal + span * 0.5, span, state_.gamma, state_.invert);
+}
+
+bool ImageCanvas::autoWindowLevelFromSelectedRoi(double lowPct, double highPct) {
+    const auto &buf = activeBuffer();
+    if (buf.isNull()) return false;
+    const proc::MeasurementItem *roi = nullptr;
+    for (const auto &m : measurements()) {
+        if (m.id == selectedMeasurementId_ &&
+            (m.kind == proc::MeasurementKind::Circle ||
+             m.kind == proc::MeasurementKind::Ellipse ||
+             m.kind == proc::MeasurementKind::Rectangle ||
+             m.kind == proc::MeasurementKind::Polygon)) {
+            roi = &m;
+            break;
+        }
+    }
+    if (!roi) return false;
+
+    const cv::Mat mat = buf.readOnlyMatView();
+    const cv::Mat mask = proc::buildMeasurementMask(*roi, mat.size());
+    if (mask.empty() || cv::countNonZero(mask) <= 0) return false;
+
+    const int nBins = (mat.depth() == CV_16U) ? 65536 : 256;
+    std::vector<std::uint64_t> hist(static_cast<std::size_t>(nBins), 0);
+    std::uint64_t total = 0;
+    for (int y = 0; y < mat.rows; ++y) {
+        const auto *mRow = mask.ptr<std::uint8_t>(y);
+        if (mat.depth() == CV_16U) {
+            const auto *sRow = mat.ptr<std::uint16_t>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow[x]) { ++hist[sRow[x]]; ++total; }
+            }
+        } else {
+            const auto *sRow = mat.ptr<std::uint8_t>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow[x]) { ++hist[sRow[x]]; ++total; }
+            }
+        }
+    }
+    if (total == 0) return false;
+    auto findQ = [&](double q) -> double {
+        const std::uint64_t target = static_cast<std::uint64_t>(std::clamp(q, 0.0, 1.0) * static_cast<double>(total - 1));
+        std::uint64_t acc = 0;
+        for (int i = 0; i < nBins; ++i) {
+            acc += hist[static_cast<std::size_t>(i)];
+            if (acc > target) return static_cast<double>(i);
+        }
+        return static_cast<double>(nBins - 1);
+    };
+    const double lo = findQ(lowPct);
+    const double hi = findQ(highPct);
+    const double span = std::max(16.0, hi - lo);
+    applyWindowLevel(lo + span * 0.5, span, state_.gamma, state_.invert);
+    return true;
+}
+
+ImageCanvas::DetailedHistogram ImageCanvas::computeDetailedHistogram(int numBins, bool selectedRoiOnly) {
+    DetailedHistogram out;
+    const auto &buf = activeBuffer();
+    if (buf.isNull()) return out;
+    const int bins = std::clamp(numBins, 32, 1024);
+
+    // Fast path: reuse cached per-buffer 256-bin stats for full-image requests!
+    if (!selectedRoiOnly && bins == 256) {
+        const auto cached = document()->statsForBuffer(buf);
+        if (cached.valid && static_cast<int>(cached.hist256.size()) == 256) {
+            out.valid = true;
+            out.usingRoi = false;
+            out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(buf.width()).arg(buf.height());
+            out.rangeMax = cached.rangeMax;
+            out.minVal = cached.minVal;
+            out.maxVal = cached.maxVal;
+            out.meanVal = cached.meanVal;
+            out.stdDev = cached.stdDev;
+            out.medianVal = cached.medianVal;
+            out.p05Val = cached.p05Val;
+            out.p95Val = cached.p95Val;
+            out.saturatedRatio = cached.saturatedRatio;
+            out.bins = cached.hist256;
+            return out;
+        }
+    }
+
+    out.bins.assign(static_cast<std::size_t>(bins), 0u);
+    out.rangeMax = maximumValue();
+
+    const cv::Mat mat = buf.readOnlyMatView();
+    cv::Mat mask;
+    if (selectedRoiOnly) {
+        for (const auto &m : measurements()) {
+            if (m.id == selectedMeasurementId_) {
+                mask = proc::buildMeasurementMask(m, mat.size());
+                if (!mask.empty() && cv::countNonZero(mask) > 0) {
+                    out.usingRoi = true;
+                    out.scopeLabel = QStringLiteral("ROI #%1 (%2)").arg(m.id).arg(proc::measurementKindName(m.kind));
+                }
+                break;
+            }
+        }
+    }
+    if (!out.usingRoi) {
+        out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(mat.cols).arg(mat.rows);
+    }
+
+    const int fullLevels = (mat.depth() == CV_16U) ? 65536 : 256;
+    std::vector<std::uint64_t> fullHist(static_cast<std::size_t>(fullLevels), 0);
+    std::uint64_t total = 0;
+    std::uint64_t sum = 0;
+    double sumSq = 0.0;
+    std::uint64_t satCount = 0;
+    const double satThresh = out.rangeMax * 0.995;
+    double minV = out.rangeMax;
+    double maxV = 0.0;
+
+    for (int y = 0; y < mat.rows; ++y) {
+        const auto *mRow = out.usingRoi ? mask.ptr<std::uint8_t>(y) : nullptr;
+        if (mat.depth() == CV_16U) {
+            const auto *sRow = mat.ptr<std::uint16_t>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow && !mRow[x]) continue;
+                const std::uint16_t v = sRow[x];
+                ++fullHist[v];
+                const int b = std::min(bins - 1, static_cast<int>((static_cast<std::uint64_t>(v) * bins) / 65536ULL));
+                ++out.bins[static_cast<std::size_t>(b)];
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+                sum += v;
+                sumSq += static_cast<double>(v) * static_cast<double>(v);
+                if (v >= satThresh) ++satCount;
+                ++total;
+            }
+        } else {
+            const auto *sRow = mat.ptr<std::uint8_t>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow && !mRow[x]) continue;
+                const std::uint8_t v = sRow[x];
+                ++fullHist[v];
+                const int b = std::min(bins - 1, (static_cast<int>(v) * bins) / 256);
+                ++out.bins[static_cast<std::size_t>(b)];
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+                sum += v;
+                sumSq += static_cast<double>(v) * static_cast<double>(v);
+                if (v >= satThresh) ++satCount;
+                ++total;
+            }
+        }
+    }
+    if (total == 0) return out;
+    auto findQ = [&](double q) -> double {
+        const std::uint64_t target = static_cast<std::uint64_t>(q * static_cast<double>(total - 1));
+        std::uint64_t acc = 0;
+        for (int i = 0; i < fullLevels; ++i) {
+            acc += fullHist[static_cast<std::size_t>(i)];
+            if (acc > target) return static_cast<double>(i);
+        }
+        return static_cast<double>(fullLevels - 1);
+    };
+
+    out.valid = true;
+    out.minVal = minV;
+    out.maxVal = maxV;
+    out.meanVal = static_cast<double>(sum) / static_cast<double>(total);
+    out.stdDev = std::sqrt(std::max(0.0, sumSq / static_cast<double>(total) - out.meanVal * out.meanVal));
+    out.p05Val = findQ(0.05);
+    out.medianVal = findQ(0.50);
+    out.p95Val = findQ(0.95);
+    out.saturatedRatio = static_cast<double>(satCount) / static_cast<double>(total);
+    return out;
+}
+
+proc::LineProfileData ImageCanvas::extractActiveProfile(int overrideBandWidthPx) {
+    const auto &buf = activeBuffer();
+    if (buf.isNull()) return {};
+    const auto &items = measurements();
+    const proc::MeasurementItem *target = nullptr;
+    if (draft_.has_value() &&
+        (draft_->kind == proc::MeasurementKind::Profile || draft_->kind == proc::MeasurementKind::Line) &&
+        draft_->points.size() >= 2) {
+        target = &(*draft_);
+    }
+    if (!target && selectedMeasurementId_ != 0) {
+        for (const auto &m : items) {
+            if (m.id == selectedMeasurementId_ &&
+                (m.kind == proc::MeasurementKind::Profile || m.kind == proc::MeasurementKind::Line) &&
+                m.points.size() >= 2) {
+                target = &m;
+                break;
+            }
+        }
+    }
+    if (!target) {
+        for (auto it = items.rbegin(); it != items.rend(); ++it) {
+            if (it->kind == proc::MeasurementKind::Profile && it->points.size() >= 2) {
+                target = &(*it);
+                break;
+            }
+        }
+    }
+    if (!target) {
+        for (auto it = items.rbegin(); it != items.rend(); ++it) {
+            if (it->kind == proc::MeasurementKind::Line && it->points.size() >= 2) {
+                target = &(*it);
+                break;
+            }
+        }
+    }
+    if (!target) return {};
+    const int bw = (overrideBandWidthPx >= 1) ? overrideBandWidthPx : std::max(1, target->caliperBandWidthPx);
+    return proc::extractLineProfile(buf.readOnlyMatView(), target->points[0], target->points[1],
+                                    bw, pixelSpacingMm());
 }
 
 void ImageCanvas::setHistogramOverlayVisible(bool visible) {
@@ -506,7 +782,7 @@ void ImageCanvas::setHistogramOverlayVisible(bool visible) {
 }
 
 double ImageCanvas::maximumValue() const {
-    return sixteenBit_ ? 65535.0 : 255.0;
+    return maximumRawValue();
 }
 
 void ImageCanvas::resetWindowToImage() {
@@ -518,28 +794,32 @@ void ImageCanvas::resetWindowToImage() {
 }
 
 void ImageCanvas::rebuildDisplay() {
-    if (image_.isNull()) {
+    const auto &buf = activeBuffer();
+    if (buf.isNull()) {
         display_ = QImage();
+        displayedBufferId_ = 0;
         return;
     }
-    if (!sixteenBit_ && !state_.invert && state_.gamma == 1.0 &&
+    const bool is16 = (buf.format() != imaging::PixelFormat::Gray8);
+    if (!is16 && !state_.invert && state_.gamma == 1.0 &&
         std::abs(state_.center - 127.5) < 1e-6 &&
         std::abs(state_.width - 256.0) < 1e-6) {
-        display_ = image_;
+        display_ = buf.toQImage();
+        displayedBufferId_ = buf.bufferId();
         return;
     }
-    if (display_.size() != image_.size() ||
+    if (display_.size() != buf.size() ||
         display_.format() != QImage::Format_Grayscale8) {
-        display_ = QImage(image_.size(), QImage::Format_Grayscale8);
+        display_ = QImage(buf.size(), QImage::Format_Grayscale8);
     }
     if (display_.isNull()) {
         return;
     }
 
-    const int maximum = sixteenBit_ ? 65535 : 255;
+    const int maximum = is16 ? 65535 : 255;
     const bool lutMatches =
         lutValid_ &&
-        lutSixteenBit_ == sixteenBit_ &&
+        lutSixteenBit_ == is16 &&
         std::abs(lutCenter_ - state_.center) < 1e-9 &&
         std::abs(lutWidth_ - state_.width) < 1e-9 &&
         std::abs(lutGamma_ - state_.gamma) < 1e-9 &&
@@ -568,7 +848,7 @@ void ImageCanvas::rebuildDisplay() {
             lutWrite[value] = static_cast<quint8>(mapped * 255.0 + 0.5);
         }
         lutValid_ = true;
-        lutSixteenBit_ = sixteenBit_;
+        lutSixteenBit_ = is16;
         lutCenter_ = state_.center;
         lutWidth_ = state_.width;
         lutGamma_ = state_.gamma;
@@ -576,29 +856,32 @@ void ImageCanvas::rebuildDisplay() {
     }
 
     const quint8 *lut = cachedLut_.data();
-    const int width = image_.width();
-    const int height = image_.height();
-    for (int y = 0; y < height; ++y) {
+    const int w = buf.width();
+    const int h = buf.height();
+    for (int y = 0; y < h; ++y) {
         auto *out = display_.scanLine(y);
-        if (sixteenBit_) {
-            const auto *in = reinterpret_cast<const quint16 *>(
-                image_.constScanLine(y));
-            for (int x = 0; x < width; ++x) {
-                out[x] = lut[in[x]];
-            }
+        const auto *inRaw = buf.constRowPtr(y);
+        if (buf.format() == imaging::PixelFormat::Gray16) {
+            const auto *in = reinterpret_cast<const quint16 *>(inRaw);
+            for (int x = 0; x < w; ++x) out[x] = lut[in[x]];
+        } else if (buf.format() == imaging::PixelFormat::Gray8) {
+            for (int x = 0; x < w; ++x) out[x] = lut[inRaw[x]];
         } else {
-            const auto *in = image_.constScanLine(y);
-            for (int x = 0; x < width; ++x) {
-                out[x] = lut[in[x]];
+            const auto *in = reinterpret_cast<const float *>(inRaw);
+            for (int x = 0; x < w; ++x) {
+                const int idx = std::clamp(static_cast<int>(std::lround(in[x])), 0, 65535);
+                out[x] = lut[idx];
             }
         }
     }
+    displayedBufferId_ = buf.bufferId();
 }
 
 QRectF ImageCanvas::targetRect() const {
-    if (image_.isNull()) return {};
-    const double scaledWidth = image_.width() * state_.zoom;
-    const double scaledHeight = image_.height() * state_.zoom;
+    if (!hasImage()) return {};
+    const QSize sz = imageSize();
+    const double scaledWidth = sz.width() * state_.zoom;
+    const double scaledHeight = sz.height() * state_.zoom;
     const QPointF centre(width() * 0.5 + state_.panX,
                          height() * 0.5 + state_.panY);
     return QRectF(centre.x() - scaledWidth * 0.5,
@@ -606,13 +889,14 @@ QRectF ImageCanvas::targetRect() const {
 }
 
 void ImageCanvas::clampPan() {
-    if (image_.isNull()) {
+    if (!hasImage()) {
         state_.panX = 0.0;
         state_.panY = 0.0;
         return;
     }
-    const double scaledW = image_.width() * state_.zoom;
-    const double scaledH = image_.height() * state_.zoom;
+    const QSize sz = imageSize();
+    const double scaledW = sz.width() * state_.zoom;
+    const double scaledH = sz.height() * state_.zoom;
     const double maxPanX = scaledW > width() ? scaledW * 0.5 : 0.0;
     const double maxPanY = scaledH > height() ? scaledH * 0.5 : 0.0;
     state_.panX = std::clamp(state_.panX, -maxPanX, maxPanX);
@@ -620,7 +904,7 @@ void ImageCanvas::clampPan() {
 }
 
 void ImageCanvas::setPan(const QPointF &pan, bool notify) {
-    if (image_.isNull()) return;
+    if (!hasImage()) return;
     state_.panX = std::isfinite(pan.x()) ? pan.x() : 0.0;
     state_.panY = std::isfinite(pan.y()) ? pan.y() : 0.0;
     fitPending_ = false;
@@ -630,22 +914,23 @@ void ImageCanvas::setPan(const QPointF &pan, bool notify) {
 }
 
 QPointF ImageCanvas::widgetToImage(const QPointF &position) const {
-    if (image_.isNull() || state_.zoom <= 0.0) return {};
+    if (!hasImage() || state_.zoom <= 0.0) return {};
     const QRectF target = targetRect();
     return QPointF((position.x() - target.left()) / state_.zoom,
                    (position.y() - target.top()) / state_.zoom);
 }
 
 QPointF ImageCanvas::imageToWidget(const QPointF &imgPos) const {
-    if (image_.isNull()) return {};
+    if (!hasImage()) return {};
     const QRectF target = targetRect();
     return QPointF(target.left() + imgPos.x() * state_.zoom,
                    target.top() + imgPos.y() * state_.zoom);
 }
 
 void ImageCanvas::setViewState(const ViewState &state, bool notify) {
-    if (image_.isNull()) {
+    if (!hasImage()) {
         state_ = state;
+        if (notify) notifyStateChanged();
         return;
     }
     const double maximum = maximumValue();
@@ -670,17 +955,24 @@ void ImageCanvas::setViewState(const ViewState &state, bool notify) {
     state_.invert = state.invert;
     fitPending_ = false;
     clampPan();
-    if (displayDirty) rebuildDisplay();
+    if (displayDirty) {
+        if (onDisplayMappingRequested) {
+            onDisplayMappingRequested(state_);
+        } else {
+            rebuildDisplay();
+        }
+    }
     update();
     if (notify) notifyStateChanged();
 }
 
 void ImageCanvas::fitToWindow() {
-    if (image_.isNull()) return;
+    if (!hasImage()) return;
+    const QSize sz = imageSize();
     const double availableWidth = std::max(16, width() - 16);
     const double availableHeight = std::max(16, height() - 16);
-    const double scaleX = availableWidth / image_.width();
-    const double scaleY = availableHeight / image_.height();
+    const double scaleX = availableWidth / sz.width();
+    const double scaleY = availableHeight / sz.height();
     state_.zoom = std::clamp(std::min(scaleX, scaleY), kMinimumZoom, kMaximumZoom);
     state_.panX = 0.0;
     state_.panY = 0.0;
@@ -690,7 +982,7 @@ void ImageCanvas::fitToWindow() {
 }
 
 void ImageCanvas::actualSize() {
-    if (image_.isNull()) return;
+    if (!hasImage()) return;
     state_.zoom = 1.0;
     state_.panX = 0.0;
     state_.panY = 0.0;
@@ -700,13 +992,25 @@ void ImageCanvas::actualSize() {
 
 void ImageCanvas::applyWindowLevel(double center, double width, double gamma,
                                    bool invert) {
-    if (image_.isNull()) return;
+    if (!hasImage()) {
+        const double maximum = 65535.0;
+        state_.center = std::clamp(center, 0.0, maximum);
+        state_.width = clampWindowWidth(width, maximum);
+        state_.gamma = std::clamp(gamma, 0.05, 10.0);
+        state_.invert = invert;
+        notifyStateChanged();
+        return;
+    }
     const double maximum = maximumValue();
     state_.center = std::clamp(center, 0.0, maximum);
     state_.width = clampWindowWidth(width, maximum);
     state_.gamma = std::clamp(gamma, 0.05, 10.0);
     state_.invert = invert;
-    rebuildDisplay();
+    if (onDisplayMappingRequested) {
+        onDisplayMappingRequested(state_);
+    } else {
+        rebuildDisplay();
+    }
     update();
     notifyStateChanged();
 }
@@ -767,7 +1071,42 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
             painter.drawEllipse(e2, 3.0, 3.0);
         }
         drawCalloutPill(painter, (w1 + w2) * 0.5,
-                        item.primaryDisplayText(pixelSpacingMm_), selected);
+                        item.primaryDisplayText(pixelSpacingMm()), selected);
+        break;
+    }
+    case proc::MeasurementKind::Profile: {
+        if (item.points.size() < 2) break;
+        const QPointF w1 = imageToWidget(item.points[0]);
+        const QPointF w2 = imageToWidget(item.points[1]);
+        const QPointF dv = w2 - w1;
+        const double wlen = std::hypot(dv.x(), dv.y());
+        const QColor profColor = selected ? QColor(QStringLiteral("#F59E0B"))
+                                          : QColor(QStringLiteral("#10B981"));
+        if (item.caliperBandWidthPx > 1 && wlen > 2.0) {
+            const double halfBandW = std::max(2.0, item.caliperBandWidthPx * 0.5 * state_.zoom);
+            const QPointF n(-dv.y() / wlen * halfBandW, dv.x() / wlen * halfBandW);
+            QPolygonF corridor;
+            corridor << (w1 + n) << (w2 + n) << (w2 - n) << (w1 - n);
+            painter.setPen(QPen(QColor(16, 185, 129, 120), 1.0, Qt::DotLine));
+            painter.setBrush(QColor(16, 185, 129, 20));
+            painter.drawPolygon(corridor);
+        }
+        QPen pPen(profColor, selected ? 2.4 : 1.9, isDraft ? Qt::DashLine : Qt::SolidLine);
+        painter.setPen(pPen);
+        painter.drawLine(w1, w2);
+        // Direction arrowhead at P2 to match 1D profile X-axis direction (P1 -> P2)
+        if (wlen > 12.0) {
+            const QPointF u(dv.x() / wlen, dv.y() / wlen);
+            const QPointF n(-u.y(), u.x());
+            const QPointF tip = w2;
+            const QPointF base = w2 - u * 10.0;
+            QPolygonF arrow;
+            arrow << tip << (base + n * 4.5) << (base - n * 4.5);
+            painter.setBrush(profColor);
+            painter.drawPolygon(arrow);
+        }
+        drawCalloutPill(painter, (w1 + w2) * 0.5,
+                        item.primaryDisplayText(pixelSpacingMm()), selected);
         break;
     }
     case proc::MeasurementKind::Angle: {
@@ -791,7 +1130,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
                 painter.drawArc(arcRect, static_cast<int>(std::lround(a1 * 16.0)),
                                 static_cast<int>(std::lround(span * 16.0)));
                 drawCalloutPill(painter, wv,
-                                item.primaryDisplayText(pixelSpacingMm_), selected);
+                                item.primaryDisplayText(pixelSpacingMm()), selected);
             }
         }
         break;
@@ -807,7 +1146,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
         painter.setPen(QPen(mainColor, 1.0, Qt::DotLine));
         painter.drawLine(wc, wr);
         drawCalloutPill(painter, QPointF(wc.x(), wc.y() - rW),
-                        item.primaryDisplayText(pixelSpacingMm_), selected);
+                        item.primaryDisplayText(pixelSpacingMm()), selected);
         break;
     }
     case proc::MeasurementKind::Ellipse: {
@@ -818,7 +1157,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
         painter.setBrush(fillColor);
         painter.drawEllipse(r);
         drawCalloutPill(painter, QPointF(r.center().x(), r.top()),
-                        item.primaryDisplayText(pixelSpacingMm_), selected);
+                        item.primaryDisplayText(pixelSpacingMm()), selected);
         break;
     }
     case proc::MeasurementKind::Rectangle: {
@@ -829,7 +1168,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
         painter.setBrush(fillColor);
         painter.drawRect(r);
         drawCalloutPill(painter, QPointF(r.left(), r.top()),
-                        item.primaryDisplayText(pixelSpacingMm_), selected);
+                        item.primaryDisplayText(pixelSpacingMm()), selected);
         break;
     }
     case proc::MeasurementKind::Polygon: {
@@ -846,7 +1185,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
             painter.drawPolygon(poly);
             if (!poly.isEmpty()) {
                 drawCalloutPill(painter, poly.boundingRect().topLeft(),
-                                item.primaryDisplayText(pixelSpacingMm_), selected);
+                                item.primaryDisplayText(pixelSpacingMm()), selected);
             }
         }
         break;
@@ -865,7 +1204,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
 }
 
 void ImageCanvas::drawMeasurements(QPainter &painter) const {
-    for (const auto &m : measurements_) {
+    for (const auto &m : measurements()) {
         drawSingleMeasurement(painter, m, m.id == selectedMeasurementId_, false);
     }
     if (draft_.has_value()) {
@@ -876,7 +1215,7 @@ void ImageCanvas::drawMeasurements(QPainter &painter) const {
 void ImageCanvas::paintEvent(QPaintEvent *) {
     QPainter painter(this);
     painter.fillRect(rect(), theme::visualPalette().canvas);
-    if (image_.isNull()) {
+    if (!hasImage()) {
         painter.setPen(QColor(QStringLiteral("#94A3B8")));
         QFont titleFont = painter.font();
         titleFont.setPointSize(11);
@@ -897,6 +1236,9 @@ void ImageCanvas::paintEvent(QPaintEvent *) {
     painter.setRenderHint(QPainter::SmoothPixmapTransform, state_.zoom < 4.0);
     const QRectF target = targetRect();
     painter.drawImage(target, display_);
+    if (showDefectOverlay_ && !defectOverlayRgba_.isNull()) {
+        painter.drawImage(target, defectOverlayRgba_);
+    }
     painter.setPen(QPen(QColor(255, 255, 255, 32), 1));
     painter.drawRect(target.adjusted(-0.5, -0.5, 0.5, 0.5));
 
@@ -904,10 +1246,10 @@ void ImageCanvas::paintEvent(QPaintEvent *) {
     drawMeasurements(painter);
 
     // Non-destructive raw/filtered badge at top-left when processed
-    if (hasProcessedImage_) {
+    if (hasProcessedImage()) {
         const QString badgeText = showingRawComparison_
                                       ? QStringLiteral("原图对比中（未修改源像素）")
-                                      : QStringLiteral("已滤波：%1").arg(activeFilterLabel_);
+                                      : QStringLiteral("已滤波：%1").arg(activeFilterLabel());
         QFont bf(QStringLiteral("Microsoft YaHei UI"));
         bf.setPointSizeF(8.5);
         painter.setFont(bf);
@@ -969,7 +1311,7 @@ void ImageCanvas::paintEvent(QPaintEvent *) {
 
 void ImageCanvas::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
-    if (fitPending_ && !image_.isNull()) {
+    if (fitPending_ && hasImage()) {
         fitToWindow();
     } else {
         clampPan();
@@ -978,7 +1320,7 @@ void ImageCanvas::resizeEvent(QResizeEvent *event) {
 }
 
 void ImageCanvas::wheelEvent(QWheelEvent *event) {
-    if (image_.isNull()) {
+    if (!hasImage()) {
         QWidget::wheelEvent(event);
         return;
     }
@@ -995,8 +1337,9 @@ void ImageCanvas::wheelEvent(QWheelEvent *event) {
         event->accept();
         return;
     }
-    const double newWidth = image_.width() * newZoom;
-    const double newHeight = image_.height() * newZoom;
+    const QSize sz = imageSize();
+    const double newWidth = sz.width() * newZoom;
+    const double newHeight = sz.height() * newZoom;
     const QPointF newTopLeft(position.x() - imagePoint.x() * newZoom,
                              position.y() - imagePoint.y() * newZoom);
     const QPointF newCentre(newTopLeft.x() + newWidth * 0.5,
@@ -1013,7 +1356,8 @@ void ImageCanvas::wheelEvent(QWheelEvent *event) {
 bool ImageCanvas::hitTestHandle(const QPointF &widgetPos,
                                 std::uint64_t *outId,
                                 int *outHandleIdx) const {
-    for (auto it = measurements_.rbegin(); it != measurements_.rend(); ++it) {
+    const auto &items = measurements();
+    for (auto it = items.rbegin(); it != items.rend(); ++it) {
         for (int i = 0; i < it->points.size(); ++i) {
             const QPointF wp = imageToWidget(it->points[i]);
             if (std::hypot(wp.x() - widgetPos.x(), wp.y() - widgetPos.y()) <= kHandleHitRadiusPx) {
@@ -1027,9 +1371,11 @@ bool ImageCanvas::hitTestHandle(const QPointF &widgetPos,
 }
 
 std::uint64_t ImageCanvas::hitTestMeasurementBody(const QPointF &widgetPos) const {
-    for (auto it = measurements_.rbegin(); it != measurements_.rend(); ++it) {
+    const auto &items = measurements();
+    for (auto it = items.rbegin(); it != items.rend(); ++it) {
         const auto &m = *it;
-        if (m.kind == proc::MeasurementKind::Line && m.points.size() >= 2) {
+        if ((m.kind == proc::MeasurementKind::Line || m.kind == proc::MeasurementKind::Profile) &&
+            m.points.size() >= 2) {
             if (pointToSegmentDistance(widgetPos, imageToWidget(m.points[0]),
                                        imageToWidget(m.points[1])) <= 7.0) {
                 return m.id;
@@ -1067,10 +1413,12 @@ void ImageCanvas::commitDraftMeasurement() {
     if (!draft_.has_value()) return;
     proc::MeasurementItem item = std::move(*draft_);
     draft_.reset();
-    item.id = ++nextMeasurementId_;
-    if (!image_.isNull()) {
-        proc::recomputeMeasurement(item, ensureCvMat(), edgeOptions_);
+    item.id = allocateMeasurementId();
+    const auto &buf = activeBuffer();
+    if (!buf.isNull()) {
+        proc::recomputeMeasurement(item, buf.readOnlyMatView(), edgeDetectOptions());
     }
+    selectedMeasurementId_ = item.id;
     if (onMeasurementCommitted) {
         onMeasurementCommitted(std::move(item));
     } else {
@@ -1080,7 +1428,7 @@ void ImageCanvas::commitDraftMeasurement() {
 
 void ImageCanvas::mousePressEvent(QMouseEvent *event) {
     setFocus(Qt::MouseFocusReason);
-    if (image_.isNull()) {
+    if (!hasImage()) {
         QWidget::mousePressEvent(event);
         return;
     }
@@ -1088,7 +1436,6 @@ void ImageCanvas::mousePressEvent(QMouseEvent *event) {
     const QPointF imgPos = widgetToImage(wPos);
 
     if (event->button() == Qt::RightButton) {
-        // Right-click closes Polygon draft cleanly when >= 3 points!
         if (toolMode_ == ToolMode::Polygon && draft_.has_value()) {
             if (draft_->points.size() >= 3) {
                 commitDraftMeasurement();
@@ -1111,7 +1458,6 @@ void ImageCanvas::mousePressEvent(QMouseEvent *event) {
         return;
     }
 
-    // Pan / Select / Drag Handle mode
     if (toolMode_ == ToolMode::Pan) {
         std::uint64_t hitId = 0;
         int handleIdx = -1;
@@ -1120,11 +1466,8 @@ void ImageCanvas::mousePressEvent(QMouseEvent *event) {
             draggingHandle_ = true;
             draggingId_ = hitId;
             draggingHandleIdx_ = handleIdx;
-            for (const auto &m : measurements_) {
-                if (m.id == hitId) {
-                    dragStartSnapshot_ = m;
-                    break;
-                }
+            if (const auto *m = document()->findMeasurementMutable(hitId)) {
+                dragStartSnapshot_ = *m;
             }
             setCursor(Qt::SizeAllCursor);
             update();
@@ -1145,16 +1488,18 @@ void ImageCanvas::mousePressEvent(QMouseEvent *event) {
         return;
     }
 
-    // Measurement drawing tools
-    if (toolMode_ == ToolMode::Line || toolMode_ == ToolMode::Circle ||
+    if (toolMode_ == ToolMode::Line || toolMode_ == ToolMode::Profile ||
+        toolMode_ == ToolMode::Circle ||
         toolMode_ == ToolMode::Ellipse || toolMode_ == ToolMode::Rectangle) {
         proc::MeasurementItem item;
         if (toolMode_ == ToolMode::Line) item.kind = proc::MeasurementKind::Line;
+        else if (toolMode_ == ToolMode::Profile) item.kind = proc::MeasurementKind::Profile;
         else if (toolMode_ == ToolMode::Circle) item.kind = proc::MeasurementKind::Circle;
         else if (toolMode_ == ToolMode::Ellipse) item.kind = proc::MeasurementKind::Ellipse;
         else item.kind = proc::MeasurementKind::Rectangle;
-        item.autoEdgeEnabled = edgeOptions_.enabled;
-        item.caliperBandWidthPx = edgeOptions_.bandWidthPx;
+        const auto eo = edgeDetectOptions();
+        item.autoEdgeEnabled = (toolMode_ == ToolMode::Line) && eo.enabled;
+        item.caliperBandWidthPx = (toolMode_ == ToolMode::Profile) ? 3 : eo.bandWidthPx;
         item.points = {imgPos, imgPos};
         draft_ = std::move(item);
         update();
@@ -1199,7 +1544,7 @@ void ImageCanvas::mousePressEvent(QMouseEvent *event) {
 }
 
 void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
-    if (image_.isNull()) {
+    if (!hasImage()) {
         QWidget::mouseMoveEvent(event);
         return;
     }
@@ -1208,27 +1553,27 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
     hoverImagePt_ = imgPos;
 
     if (draggingHandle_) {
-        for (auto &m : measurements_) {
-            if (m.id == draggingId_ &&
-                draggingHandleIdx_ >= 0 &&
-                draggingHandleIdx_ < m.points.size()) {
-                QPointF targetPt = imgPos;
-                if (m.kind == proc::MeasurementKind::Ellipse &&
-                    m.points.size() >= 2 &&
-                    (event->modifiers() & Qt::ShiftModifier)) {
-                    const QPointF anchor = m.points[draggingHandleIdx_ == 0 ? 1 : 0];
-                    const double dx = targetPt.x() - anchor.x();
-                    const double dy = targetPt.y() - anchor.y();
-                    const double side = std::max(std::abs(dx), std::abs(dy));
-                    targetPt = QPointF(anchor.x() + (dx >= 0.0 ? side : -side),
-                                       anchor.y() + (dy >= 0.0 ? side : -side));
-                }
-                m.points[draggingHandleIdx_] = targetPt;
-                proc::recomputeMeasurement(m, ensureCvMat(), edgeOptions_);
-                update();
-                if (onMeasurementsChanged) onMeasurementsChanged();
-                break;
+        if (auto *m = document()->findMeasurementMutable(draggingId_);
+            m && draggingHandleIdx_ >= 0 && draggingHandleIdx_ < m->points.size()) {
+            QPointF targetPt = imgPos;
+            if (m->kind == proc::MeasurementKind::Ellipse &&
+                m->points.size() >= 2 &&
+                (event->modifiers() & Qt::ShiftModifier)) {
+                const QPointF anchor = m->points[draggingHandleIdx_ == 0 ? 1 : 0];
+                const double dx = targetPt.x() - anchor.x();
+                const double dy = targetPt.y() - anchor.y();
+                const double side = std::max(std::abs(dx), std::abs(dy));
+                targetPt = QPointF(anchor.x() + (dx >= 0.0 ? side : -side),
+                                   anchor.y() + (dy >= 0.0 ? side : -side));
             }
+            m->points[draggingHandleIdx_] = targetPt;
+            if (onInteractiveMetrologyUpdated) {
+                onInteractiveMetrologyUpdated();
+            } else {
+                proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+                if (onMeasurementsChanged) onMeasurementsChanged();
+            }
+            update();
         }
         event->accept();
         return;
@@ -1236,6 +1581,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
 
     if (draft_.has_value()) {
         if (draft_->kind == proc::MeasurementKind::Line ||
+            draft_->kind == proc::MeasurementKind::Profile ||
             draft_->kind == proc::MeasurementKind::Circle ||
             draft_->kind == proc::MeasurementKind::Ellipse ||
             draft_->kind == proc::MeasurementKind::Rectangle) {
@@ -1250,11 +1596,23 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
                                 anchor.y() + (dy >= 0.0 ? side : -side));
             }
             draft_->points[1] = endPt;
-            proc::recomputeMeasurement(*draft_, ensureCvMat(), edgeOptions_);
+            if (!onInteractiveMetrologyUpdated) {
+                proc::recomputeMeasurement(*draft_, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+            } else {
+                // Lightweight geometric update during interactive draft drag
+                const QPointF d = draft_->points[1] - draft_->points[0];
+                draft_->fullLengthPx = std::hypot(d.x(), d.y());
+                draft_->widthPx = std::abs(d.x());
+                draft_->heightPx = std::abs(d.y());
+                draft_->radiusPx = draft_->fullLengthPx;
+            }
+            if (draft_->kind == proc::MeasurementKind::Profile && onMeasurementsChanged) {
+                onMeasurementsChanged();
+            }
         } else if (draft_->kind == proc::MeasurementKind::Angle) {
             draft_->points.back() = imgPos;
             if (draft_->points.size() >= 3) {
-                proc::recomputeMeasurement(*draft_, ensureCvMat(), edgeOptions_);
+                proc::recomputeMeasurement(*draft_, activeBuffer().readOnlyMatView(), edgeDetectOptions());
             }
         }
         update();
@@ -1281,7 +1639,11 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
         state_.width = clampWindowWidth(state_.width * std::exp(dx * 0.008), maximum);
         state_.center = std::clamp(
             state_.center + dy * (state_.width / std::max(1, height())), 0.0, maximum);
-        rebuildDisplay();
+        if (onDisplayMappingRequested) {
+            onDisplayMappingRequested(state_);
+        } else {
+            rebuildDisplay();
+        }
         update();
         notifyStateChanged();
         event->accept();
@@ -1296,12 +1658,14 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
         if (draggingHandle_) {
             draggingHandle_ = false;
             updateCursorForMode();
-            for (const auto &m : measurements_) {
-                if (m.id == draggingId_) {
-                    if (onMeasurementModified) {
-                        onMeasurementModified(dragStartSnapshot_, m);
-                    }
-                    break;
+            if (auto *m = document()->findMeasurementMutable(draggingId_)) {
+                if (onInteractiveMetrologyUpdated) {
+                    onInteractiveMetrologyUpdated();
+                } else {
+                    proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+                }
+                if (onMeasurementModified) {
+                    onMeasurementModified(dragStartSnapshot_, *m);
                 }
             }
             event->accept();
@@ -1309,6 +1673,7 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
         }
         if (draft_.has_value() &&
             (draft_->kind == proc::MeasurementKind::Line ||
+             draft_->kind == proc::MeasurementKind::Profile ||
              draft_->kind == proc::MeasurementKind::Circle ||
              draft_->kind == proc::MeasurementKind::Ellipse ||
              draft_->kind == proc::MeasurementKind::Rectangle)) {
@@ -1338,9 +1703,8 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void ImageCanvas::mouseDoubleClickEvent(QMouseEvent *event) {
-    if (event->button() == Qt::LeftButton && !image_.isNull()) {
+    if (event->button() == Qt::LeftButton && hasImage()) {
         if (toolMode_ == ToolMode::Polygon && draft_.has_value()) {
-            // Double click also adds a duplicate point on press; pop if identical
             if (draft_->points.size() >= 4) {
                 const auto &a = draft_->points[draft_->points.size() - 1];
                 const auto &b = draft_->points[draft_->points.size() - 2];
@@ -1367,7 +1731,7 @@ void ImageCanvas::mouseDoubleClickEvent(QMouseEvent *event) {
 }
 
 void ImageCanvas::keyPressEvent(QKeyEvent *event) {
-    if (!image_.isNull()) {
+    if (hasImage()) {
         if (event->key() == Qt::Key_Escape) {
             if (draft_.has_value()) {
                 cancelActiveDraft();
@@ -1415,29 +1779,27 @@ void ImageCanvas::notifyStateChanged() {
 }
 
 void ImageCanvas::updateProbe(const QPointF &position) {
-    if (!onProbe || image_.isNull()) return;
+    const auto &buf = activeBuffer();
+    if (!onProbe || buf.isNull()) return;
     const QPointF imagePoint = widgetToImage(position);
     const int x = static_cast<int>(std::floor(imagePoint.x()));
     const int y = static_cast<int>(std::floor(imagePoint.y()));
-    if (x < 0 || y < 0 || x >= image_.width() || y >= image_.height()) {
+    if (x < 0 || y < 0 || x >= buf.width() || y >= buf.height()) {
         onProbe(QString());
         return;
     }
-    int raw = 0;
-    if (sixteenBit_) {
-        const auto *line = reinterpret_cast<const quint16 *>(
-            image_.constScanLine(y));
-        raw = line[x];
-    } else {
-        raw = image_.constScanLine(y)[x];
+    double raw = 0.0;
+    if (!buf.samplePixel(x, y, &raw)) {
+        onProbe(QString());
+        return;
     }
-    const int displayed = display_.isNull() || y >= display_.height()
+    const int displayed = display_.isNull() || y >= display_.height() || x >= display_.width()
                               ? 0
                               : display_.constScanLine(y)[x];
     onProbe(QStringLiteral("像素 (%1, %2) · 原值 %3 · 显示值 %4")
                 .arg(x)
                 .arg(y)
-                .arg(raw)
+                .arg(std::lround(raw))
                 .arg(displayed));
 }
 

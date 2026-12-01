@@ -18,7 +18,8 @@ enum class MeasurementKind {
     Circle,
     Ellipse,
     Rectangle,
-    Polygon
+    Polygon,
+    Profile
 };
 
 enum class EdgePolarity {
@@ -48,7 +49,35 @@ struct RoiPixelStats {
     double maxVal = 0.0;
     double meanVal = 0.0;
     double stdDev = 0.0;
+    double medianVal = 0.0;
+    double p05Val = 0.0;
+    double p95Val = 0.0;
     double snr = 0.0;
+    double cnr = 0.0; // Optional CNR vs selected reference background ROI
+};
+
+struct LineProfileSample {
+    double distancePx = 0.0;
+    double distanceMm = 0.0;
+    double imageX = 0.0;
+    double imageY = 0.0;
+    double intensity = 0.0;
+    double gradient = 0.0;
+};
+
+struct LineProfileData {
+    bool valid = false;
+    QPointF p1;
+    QPointF p2;
+    int bandWidthPx = 1;
+    double totalLengthPx = 0.0;
+    double pixelSpacingMm = 0.0;
+    double minVal = 0.0;
+    double maxVal = 0.0;
+    double meanVal = 0.0;
+    double stdDev = 0.0;
+    double maxAbsGrad = 0.0;
+    std::vector<LineProfileSample> samples;
 };
 
 struct MeasurementItem {
@@ -57,12 +86,12 @@ struct MeasurementItem {
     QString label;
 
     // Image-space control points:
-    //   Line:      [P1, P2]
-    //   Angle:     [P1, Vertex, P2]
-    //   Circle:    [Center, RimPoint]
-    //   Ellipse:   [TopLeft, BottomRight]
-    //   Rectangle: [TopLeft, BottomRight]
-    //   Polygon:   [V0, V1, ..., Vn-1]
+    //   Line / Profile: [P1, P2]
+    //   Angle:          [P1, Vertex, P2]
+    //   Circle:         [Center, RimPoint]
+    //   Ellipse:        [TopLeft, BottomRight]
+    //   Rectangle:      [TopLeft, BottomRight]
+    //   Polygon:        [V0, V1, ..., Vn-1]
     QVector<QPointF> points;
 
     // Auto-edge detection result (Line only)
@@ -83,15 +112,14 @@ struct MeasurementItem {
     double heightPx = 0.0;
     double radiusPx = 0.0;
 
-    // Interior raw pixel statistics (Area ROIs)
+    // Interior raw pixel statistics (Area ROIs & Profile line summary)
     RoiPixelStats roiStats;
 
     QString primaryDisplayText(double pixelSpacingMm) const;
     QString secondaryDisplayText(double pixelSpacingMm) const;
 };
 
-// Extensible metrology tool descriptor so new measurement tools (Arc, WallThickness,
-// Concentricity, ProfileLine, etc.) can register cleanly into MeasurementToolRegistry.
+// Extensible metrology tool descriptor so new measurement tools register cleanly.
 class IMeasurementToolDescriptor {
 public:
     virtual ~IMeasurementToolDescriptor() = default;
@@ -127,6 +155,20 @@ bool detectLineSubpixelEdges(const cv::Mat &src,
                              const EdgeDetectOptions &opts,
                              QPointF *outEdge1,
                              QPointF *outEdge2);
+
+LineProfileData extractLineProfile(const cv::Mat &src,
+                                   const QPointF &p1,
+                                   const QPointF &p2,
+                                   int bandWidthPx = 1,
+                                   double pixelSpacingMm = 0.0);
+
+QString exportLineProfileCsv(const LineProfileData &profile);
+
+// Computes Contrast-to-Noise Ratio: |mean(target) - mean(bg)| / sqrt(0.5*(stdT^2 + stdBg^2))
+double computeRoiCnr(const RoiPixelStats &target, const RoiPixelStats &background);
+
+// Build binary 8U ROI mask matching a MeasurementItem (returns empty for non-area shapes)
+cv::Mat buildMeasurementMask(const MeasurementItem &item, const cv::Size &imageSize);
 
 void recomputeMeasurement(MeasurementItem &item,
                           const cv::Mat &src,

@@ -2,19 +2,27 @@
 
 #include <QString>
 
+#include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
 
 namespace ct {
 
-// Base command interface for per-window Undo/Redo (isolated per ImageWindow).
+// Base command interface for per-document Undo/Redo (isolated per ImageDocument).
 class IImageUndoCommand {
 public:
     virtual ~IImageUndoCommand() = default;
     virtual QString label() const = 0;
     virtual void undo() = 0;
     virtual void redo() = 0;
+    virtual bool modifiesPixels() const noexcept { return false; }
+    // Optional visitor for deduplicated pixel buffer memory accounting (id, bytes)
+    virtual void visitBufferFootprints(
+        const std::function<void(std::uint64_t bufferId, std::size_t bytes)> &visitor) const {
+        (void)visitor;
+    }
 };
 
 class ImageHistoryStack final {
@@ -52,6 +60,23 @@ public:
 
     std::size_t undoCount() const noexcept { return undoStack_.size(); }
     std::size_t redoCount() const noexcept { return redoStack_.size(); }
+
+    bool topUndoModifiesPixels() const noexcept {
+        return !undoStack_.empty() && undoStack_.back()->modifiesPixels();
+    }
+    bool topRedoModifiesPixels() const noexcept {
+        return !redoStack_.empty() && redoStack_.back()->modifiesPixels();
+    }
+
+    template <typename Fn>
+    void forEachCommand(Fn &&fn) const {
+        for (const auto &cmd : undoStack_) {
+            if (cmd) fn(*cmd);
+        }
+        for (const auto &cmd : redoStack_) {
+            if (cmd) fn(*cmd);
+        }
+    }
 
     bool undo() {
         if (undoStack_.empty()) return false;

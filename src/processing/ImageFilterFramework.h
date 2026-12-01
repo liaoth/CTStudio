@@ -8,6 +8,7 @@
 #include <opencv2/core.hpp>
 
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -18,7 +19,8 @@ enum class ParameterKind {
     Int,
     Double,
     Bool,
-    Enum
+    Enum,
+    FilePath
 };
 
 struct ParameterDescriptor {
@@ -41,6 +43,9 @@ using FilterParameterMap = QVariantMap;
 struct FilterExecutionContext {
     std::atomic<bool> *cancel = nullptr;
     std::function<void(int)> onProgress;
+    // When true (e.g. intermediate recipe steps or ImageBuffer pipeline), skip
+    // allocating a redundant QImage copy from outputMat.
+    bool skipQImageCopy = false;
 
     bool isCanceled() const noexcept {
         return cancel && cancel->load(std::memory_order_relaxed);
@@ -64,20 +69,28 @@ struct FilterExecutionResult {
     QString errorMessage;
 };
 
-// Extensible algorithm contract: future algorithms (CLAHE, Sharpen, Unsharp Mask,
-// Morphology, Bandpass, etc.) implement this interface and register with
-// ImageFilterRegistry; the floating parameter UI, async worker, progress/cancel,
-// and per-window Undo/Redo work automatically without modifying UI framework code!
+// Extensible algorithm contract: algorithms implement this interface and register
+// with ImageFilterRegistry; the floating parameter UI, presets, multi-step recipes,
+// async worker, progress/cancel, and per-window Undo/Redo work automatically.
 class IImageFilterAlgorithm {
 public:
     virtual ~IImageFilterAlgorithm() = default;
 
     virtual QString id() const = 0;
     virtual QString displayName() const = 0;
+    virtual QString ribbonPage() const { return QStringLiteral("图像增强与校准"); }
     virtual QString ribbonGroup() const = 0;
     virtual QString iconName() const = 0;
     virtual QString description() const = 0;
     virtual bool isTemporalMultiFrame() const { return false; }
+    // Algorithms handled by dedicated interactive dialogs (e.g. FFT spectrum,
+    // Calibration Studio, Multi-image Registration/Stitching/HDR) can set this
+    // false so CtModules opens their specialized dialog rather than the generic
+    // parameter form, while still remaining runnable inside multi-step recipes.
+    virtual bool exposeInGenericRibbon() const { return true; }
+    // Audited built-in algorithms that never mutate input cv::Mat in-place may
+    // override this to true so callers can pass zero-copy read-only views.
+    virtual bool isInputReadOnly() const noexcept { return false; }
 
     virtual std::vector<ParameterDescriptor> parameterSchema() const = 0;
 
@@ -145,7 +158,32 @@ private:
     int frameCount_ = 0;
 };
 
-// Registers all 12 built-in industrial denoising algorithms into ImageFilterRegistry.
+// Stateful sliding-window / cumulative live frame averager for real-time DR preview
+// (does not mutate formal RunStore raw frames; auto-resets on size/depth change).
+class LiveSlidingAverageFilter final {
+public:
+    explicit LiveSlidingAverageFilter(int windowSize = 4);
+
+    void setWindowSize(int windowSize);
+    int windowSize() const noexcept { return windowSize_; }
+    int currentCount() const noexcept { return static_cast<int>(ring_.size()); }
+    void reset();
+
+    cv::Mat pushFrame(const cv::Mat &frame);
+
+private:
+    int windowSize_ = 4;
+    int lastDepth_ = -1;
+    cv::Size lastSize_;
+    cv::Mat sum64F_;
+    std::deque<cv::Mat> ring_;
+};
+
+// Registers built-in algorithm families into ImageFilterRegistry.
 void registerBuiltinDenoisingAlgorithms(ImageFilterRegistry &registry);
+void registerBuiltinEnhancementAlgorithms(ImageFilterRegistry &registry);
+void registerBuiltinCalibrationAlgorithms(ImageFilterRegistry &registry);
+void registerBuiltinFrequencyAlgorithms(ImageFilterRegistry &registry);
+void registerBuiltinItkAlgorithms(ImageFilterRegistry &registry);
 
 } // namespace ct::proc

@@ -62,17 +62,35 @@ public:
   any `QTimer` and clear cross-thread callbacks (e.g. `setStateChangedCallback({})`)
   before module teardown.
 
-## Extending CTStudio Image Processing & Metrology
+## Extending CTStudio Image Processing, Pipeline & Metrology
 
-Within CTStudio itself (outside `WorkbenchKit`), image filters and metrology
-tools are also registry-driven so new algorithms can be added without modifying
-the core canvas or window shell:
+Within CTStudio itself (outside `WorkbenchKit`), image ownership, background scheduling,
+filters, and metrology tools are cleanly layered:
 
+- **Widget-free CPU pipeline (`ct_image_pipeline`, `src/imaging/`)**:
+  - `ImageBuffer` & `ScratchBufferPool`: immutable reference-counted pixel owners supporting
+    zero-copy external acquisition frame buffers (`wrapMono16Owner`) and a 256 MiB bounded idle scratch pool.
+  - `ImageDocument`: owns raw/working `ImageBuffer`s, content version, measurements, pixel spacing,
+    25-step deduplicated-memory undo history (`ImageHistoryStack`), and lossless working-file dirty state.
+    `ImageCanvas` binds to `ImageDocument *` and retains only viewport/selection/presentation cache.
+  - `ImageProcessingRuntime`: application-level multi-lane scheduler (`HeavyOffline` = 1,
+    `InteractiveAnalysis` + `BackgroundBatch` = 1 with interactive priority and key coalescing,
+    `FileIo` = 1 serial lossless save + read-back verification), independent `JobCancelToken`,
+    structured OpenCV/ITK/OOM exception barrier, <= 10 Hz throttled progress, and non-blocking async shutdown.
+  - `LivePreviewPipeline`: dedicated single serial worker thread per active stream with bounded
+    1 in-flight + 1 latest pending slot (never cancels in-flight frames), immutable `CalibrationSnapshot`,
+    auto-reset on boundary/config changes, and atomic same-frame `LivePresentedPacket` output.
+  - `DisplayPreparationService`: off-UI coalesced display LUT mapping, interactive metrology drag
+    recomputation, 256-bin histogram, 1D line profile, and 2D FFT spectrum preview.
+- **Unsaved document close guard**: register a `workbench::DocumentCloseGuard` on
+  `WorkbenchShell::setDocumentCloseGuard` to intercept tab close, floating container close,
+  batch close, layout restore/reset, and application exit (`requestClosePrecheck`) asynchronously.
 - **Adding a denoising/processing algorithm**: implement `ct::proc::IImageFilterAlgorithm`
-  (in `src/processing/ImageFilterFramework.h`), declare its `FilterParameterSpec`
-  metadata, and register it in `ImageFilterRegistry::instance()` (`src/processing/DenoisingAlgorithms.cpp`).
-  Ribbon commands, floating parameter dialogs, background execution, and
-  per-window Undo/Redo (`ImageHistoryStack`) wire up automatically.
-- **Adding a measurement tool**: implement `ct::proc::IMeasurementTool`
+  (in `src/processing/ImageFilterFramework.h`), override `isInputReadOnly()` to `true` only when
+  verified not to mutate the input `cv::Mat`, honor `FilterExecutionContext::skipQImageCopy` for
+  multi-step Mat pipelines, declare its `ParameterDescriptor` metadata, and register it in
+  `ImageFilterRegistry::instance()`. Ribbon commands, floating parameter dialogs, background
+  execution, live-stream freeze-to-snapshot forking, and per-window Undo/Redo wire up automatically.
+- **Adding a measurement tool**: implement `ct::proc::IMeasurementToolDescriptor`
   (in `src/processing/MetrologyFramework.h`) and register it in
   `MeasurementToolRegistry::instance()`.

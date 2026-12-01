@@ -109,3 +109,55 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
 本专项最终结果：Debug完整CTest 5/5通过（190.20秒），Release完整CTest 5/5通过（62.97秒），各69项GoogleTest通过（10+17+26+9+7）。150%Qt缩放专项通过（9.00秒），深浅主题重新停靠与恢复截图已复查。`git diff --check`通过。
 
 日志：`out/focus-outline/ctest-debug.log`、`ctest-release.log`、`focus-150.log`。本轮相对实施前的7文件差异保存在`out/focus-outline/implementation.patch`，保留原有Git暂存及其他设备改动。
+
+
+## 工业 DR/CT 图像处理 34 项能力查缺补漏与浮窗 UI 验收（2026-11-29）
+
+本次将原「图像处理」单页拆分为「图像增强与校准」与「高级复原与融合」两页（顶层 Ribbon 共 8 页），并在不挤占左右停靠面板的前提下新增 6 个与当前活动 `ImageWindow` 实时同步的非模态工作台浮窗：交互式窗宽窗位/Gamma/256-bin 直方图、1D 灰度剖面曲线、平暗场/坏点图/多帧平均/实时预览软校准、2D FFT 频谱与共轭对称陷波编辑器、版本化 JSON 多步处理配方管理器、多图几何与融合工作台（ITK 5.4.4 2D 配准 / 16-bit 拼接 / HDR 融合），同时在 `FilterParameterDialog` 增加单算法预设栏与文件路径选择器，在 `MeasurementListDialog` 增加 CNR 参考背景设置。
+
+### 截图检视发现与修复
+
+首轮 `CtVisual` 实窗截图检视发现 5 项细节缺陷并全部修复后二次截图复查确认：
+- Ribbon 大按钮截断：将「窗宽/直方图」「形态学处理」「FFT 频域滤波」「反卷积复原」精简为「窗宽映射」「形态学」「FFT 滤波」「反卷积」（完整说明保留在 tooltip），消除 100% 与窄窗下的省略号裁切。
+- 直方图与 1D 灰度剖面 X 轴末位刻度裁切：修正首尾刻度文字绘制矩形严格落在 `plotRect` 内（左端 `AlignLeft`、右端 `AlignRight`），完整显示 `0..255` 及 `0 px..640 px`，并微调对话框最小宽度使统计摘要单行对齐。
+- 校准对话框：平场目标均值 `0.0` 增加 `自动 (平场中值)` 特殊文本，优化暗场/平场内部卡片边距。
+- 预设配方对话框：加宽左侧配方列表（264–290 px）消除内置长名称横向滚动条，并在加载配方后将文本输入框光标复位至 0。
+- 多图工作台：补齐统一的 `PanelTitle` + 后端徽章（`ITK 5.4 + OpenCV 4.12`）顶栏，并将状态提示与取消按钮收束为单行底栏。
+
+### 验收证据与边界
+
+- 截图产物：`out/acceptance/imgproc-34-release/` 与 `out/acceptance/imgproc-34-debug/`，包含 `07-dark-imgproc-maximized.png`、`07b-dark-advanced-maximized.png`、`page-测量工具.png`、`04-filter-dialog.png`、`dialog-wl-histogram.png`、`dialog-wl-histogram-light.png`、`dialog-line-profile.png`、`dialog-calibration.png`、`dialog-fft-spectrum.png`、`dialog-fft-spectrum-light.png`、`dialog-preset-recipes.png`、`dialog-multi-image.png`。
+- 完整回归（MSVC 14.44 + Qt 6.11.0 + OpenCV 4.12.0 + ITK 5.4.4，串行 `-j 1`）：
+  - Release CTest 5/5 通过（66.53 秒），Debug CTest 5/5 通过（219.70 秒）。
+  - 实际 GoogleTest 用例 77 项零跳过通过：WorkbenchKit 10、CtMigration 17、CtAcquisition 26、CtImageProcessing 17（含 ITK Wiener/RL/Tikhonov 反卷积与 Translation/RigidEuler2D 配准 80 ms 通过）、CtVisual 7。
+- 未验证边界：真实平板探测器暗场/平场/坏点实机标定、真实机械位移大视场拼接与真机多 kV HDR 采样受现场硬件约束未在本次离线验收中执行；跨显示器多 DPI 实时迁移与屏幕阅读器朗读仍待专项验收。
+
+
+## CPU 图像处理管线重构与未保存保护验收（2026-12-01）
+
+本次完成五阶段 CPU 图像处理管线重构（`ct_image_pipeline` 独立无 Widget 静态库、`ImageDocument` 与 `ImageCanvas` 职责分离、有界单流 `LivePreviewPipeline`、`DisplayPreparationService` 异步显示与分析合并、统一多车道线程调度与一次性 OpenCV/ITK 算子线程上限、以及基于 `WorkbenchShell` 异步 `DocumentCloseGuard` 的统一未保存保护与无损原子写盘校验）。
+
+### 新增 UI 与截图检视修复
+
+本次新增统一批量未保存确认框 `UnsavedDocumentsDialog`（支持单/多文档勾选、全选/全不选、保存所选并关闭/全部放弃/取消）、脏状态标签/标题/状态栏 `*` 标记、实时流离线操作自动克隆冻结快照（`实时采集 · 快照 #N *`）及 `文件` 页 `保存图像 (Ctrl+Shift+S)` 与 `另存为` 命令。
+
+首轮 100%/150% DPI 真机截图及 `CTStudio.exe --ui-snapshot` 检视发现 3 项细节问题并全部修复后二次截图复查确认：
+- `UnsavedDocumentsDialog` 第三列「规格与状态」在默认宽度 620 px 下出现较早省略号截断：将对话框默认宽增至 760 px（最小 680 px），列 0 设交互宽度 210 px、列 1 按内容自适应、列 2 `Stretch`，100%/150% DPI 与深/浅主题均清晰完整。
+- `WindowLevelHistogramDialog` 底部统计摘要在窄宽下右侧轻度裁切：为 `statsSummaryLabel_` 启用 `setWordWrap(true)`，完整折行显示过饱和百分比。
+- `文件` Ribbon 页 `另存为` 命令图标名 `save_as` 未命中 Fluent SVG 资源导致图标空白：改为已内置的 `save_copy`（命中 `save_copy_20/24_regular.svg`），与 `保存图像` 视觉线宽和对齐完全一致；并更新 `main.cpp` 快照模式至完整 8 页 Ribbon 及异步实时预览帧等待。
+
+### 验收证据与性能基准
+
+- 真机视觉产物：`out/acceptance/pipeline-refactor-visual-20261130/`，含 `dpi100/`、`dpi150/`（`unsaved-dialog-dark.png`、`unsaved-dialog-light.png`、`workspace-dirty-snapshot-dark.png`、`workspace-dirty-snapshot-light.png`、`01-dark-workspace.png`、`02-light-workspace.png`、`dialog-wl-histogram.png`、`dialog-fft-spectrum.png` 等）及 `app-snapshot/`（`CTStudio.exe --ui-snapshot` 20/20 全部 pass，含全部 8 页 Ribbon、`文件.png` 与 `实时采集预览.png`）。
+- Release 性能基准（`out/acceptance/pipeline-refactor-bench-20261130/benchmark_report.md`，MSVC 14.44 `/O2`，硬件线程 `H=12`，一次性算子上限 `cap=3`，20 帧预热 + 200 帧实测）：
+  - 全部分辨率与并发场景下主线程 UI 回调耗时 p95 为 `0.006–0.010 ms`，10 ms UI 心跳抖动 p95 为 `0.57–0.73 ms`。
+  - 基础实时预览（S1）：`1024×1024` p50 `1.89 ms`（`474.8 FPS`）、`1536×1536` p50 `5.61 ms`（`168.4 FPS`）、`3072×3072` p50 `21.29 ms`（`45.9 FPS`，20 Hz 实拍节拍 `P1` 0/60 丢帧、端到端 p95 `28.03 ms`）。
+  - 实时融合暗/平场校准 + 并发重型离线 11×11 中值滤波（S5）：`1024×1024` `224.9 FPS`、`1536×1536` `108.5 FPS`、`3072×3072` `28.5 FPS`（UI 心跳抖动 p95 `0.73 ms`）。
+  - 过载边界验证（`P2`，`3072×3072` 20 Hz 同时开启暗平场+坏点+4帧平均+递归+测量）：单帧处理 p50 `363.56 ms`，有界单待处理槽稳定丢弃 51/60（85.0%），无饥饿、无内存失控（峰值工作集平稳保持 `808.2 MiB`），UI 抖动 p95 `0.68 ms`。
+- 最终完整回归（2026-12-01 二次复核 F1/F2 修复后，串行 `-j 1`）：
+  - Release CTest 6/6 通过（61.63 秒），Debug CTest 6/6 通过（242.76 秒）。
+  - 实际 GoogleTest 用例 **111 项**零跳过通过：WorkbenchKit 11、CtMigration 17、CtAcquisition 26、CtImageProcessing 17、CtImagePipeline 33（含 R1–R6 及 F1/F2 全部 8 组新增确定性回归与 `ScratchBufferPool` 生产命中校验）、CtVisual 7。
+  - 二次复核探针逐项复核（独立副本）：`QUEUE pendingB=1 / executedB=1`、`LIVE/STOPPED_LIVE=9000,false`、`SAVE_RACE closed=0 exists=1`、`UI_BACKLOG afterDetachEvents=0`、`UI_SYNC_COMMIT elapsedMs=0`（4096×4096、8 个全图 ROI，由 411 ms 降至 0 ms）、`UI_MAPPING afterEvents=0`、`REBIND oldCount=0 newCount=1 pending=0`、`LIVE_CLOSE done=1 proceed=1 liveDirty=0`。
+  - 接入 `ScratchBufferPool` 后更新 Release 性能基准（`out/acceptance/pipeline-refactor-bench-20261130/benchmark_report.md`）：`1536×1536` 基础实时预览 `205.5 FPS`（p50 `4.67 ms`），`3072×3072` 基础实时预览 `51.6 FPS`（p50 `18.62 ms`），`3072×3072` 融合暗平场 + 并发 11×11 中值 `33.3 FPS`（UI 抖动 p95 `0.76 ms`）。
+  - `WorkbenchKit` Release 安装包与独立模板 `templates/workbench-app`（`WorkbenchNotes.exe`）构建通过，未引入任何 CT 业务依赖。
+- 未验证边界：真实硬件联机采集（Varex 4343HE、X-RAY WorX S300、S600、DLine、真实运动与安全 IO）、真实硬件帧率与出束安全回路未在本次模拟环境中验收；多显示器跨 DPI 拖动与屏幕阅读器完整遍历仍待专项验收。

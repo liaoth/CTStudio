@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/components/ImageCanvas.h"
+#include "ui/dialogs/UnsavedDocumentsDialog.h"
 
 #include <workbench/WorkbenchShell.h>
 
@@ -26,6 +27,12 @@ class FileExplorerPanel;
 class FilterParameterDialog;
 class MetrologySettingsDialog;
 class MeasurementListDialog;
+class WindowLevelHistogramDialog;
+class LineProfileDialog;
+class CalibrationDialog;
+class FftFilterDialog;
+class PresetRecipeDialog;
+class MultiImageStudioDialog;
 class SourceControlPanel;
 class DetectorAuxPanel;
 class MotionControlPanel;
@@ -52,15 +59,42 @@ public:
     void openFilterDialog(const QString &algorithmId);
     void openMetrologySettingsDialog();
     void openMeasurementListDialog();
+    void openWindowLevelHistogramDialog();
+    void openLineProfileDialog();
+    void openCalibrationDialog(int tabIndex = 0);
+    void openFftFilterDialog();
+    void openPresetRecipeDialog();
+    void openMultiImageStudioDialog(int tabIndex = 0);
+    QString openInMemoryResultImage(const QImage &image, const QString &title,
+                                    const QString &meta = QString());
+    ImageWindow *createFrozenSnapshotFromLive(ImageWindow *liveWindow);
+    bool hasDirtyDocuments() const;
+    void discardTransientMemoryDocumentsForExit();
+
+    // Test hooks for deterministic automated close/save verification without modal dialogs
+    std::function<UnsavedPromptResult(const std::vector<UnsavedDocumentEntry> &,
+                                      workbench::DocumentCloseReason)> onUnsavedPromptOverride;
+    std::function<void(ImageWindow *,
+                       std::function<void(bool saved, bool canceled, const QString &error)>)>
+        onSaveDocumentOverride;
+
     FilterParameterDialog *filterDialog() const;
     MetrologySettingsDialog *metrologyDialog() const;
     MeasurementListDialog *measureListDialog() const;
+    WindowLevelHistogramDialog *windowLevelDialog() const;
+    LineProfileDialog *lineProfileDialog() const;
+    CalibrationDialog *calibrationDialog() const;
+    FftFilterDialog *fftDialog() const;
+    PresetRecipeDialog *presetRecipeDialog() const;
+    MultiImageStudioDialog *multiImageDialog() const;
     FileExplorerPanel *fileExplorer() const;
     void syncActiveImageUi();
 
 private:
     QString nextId();
     void closeOtherImages(const QString &keepId);
+    void runDocumentCloseGuard(const workbench::DocumentCloseRequest &request,
+                               std::function<void(bool proceed)> finish);
     void setActiveToolMode(ImageCanvas::ToolMode mode);
     QAction *registerAction(workbench::WorkbenchContext &context,
                             const QString &id, const QString &text,
@@ -70,19 +104,29 @@ private:
                             bool titleAction = false);
     workbench::WorkbenchShell &shell_;
     int nextSequence_ = 0;
+    int nextSnapshotSequence_ = 0;
     bool registered_ = true;
 
     QPointer<FileExplorerPanel> fileExplorer_;
     QPointer<FilterParameterDialog> filterDialog_;
     QPointer<MetrologySettingsDialog> metrologyDialog_;
     QPointer<MeasurementListDialog> measureListDialog_;
+    QPointer<WindowLevelHistogramDialog> windowLevelDialog_;
+    QPointer<LineProfileDialog> lineProfileDialog_;
+    QPointer<CalibrationDialog> calibrationDialog_;
+    QPointer<FftFilterDialog> fftDialog_;
+    QPointer<PresetRecipeDialog> presetRecipeDialog_;
+    QPointer<MultiImageStudioDialog> multiImageDialog_;
     ImageCanvas::ToolMode activeToolMode_ = ImageCanvas::ToolMode::Pan;
 
     QPointer<QAction> undoAction_;
     QPointer<QAction> redoAction_;
+    QPointer<QAction> advUndoAction_;
+    QPointer<QAction> advRedoAction_;
     QPointer<QAction> measureUndoAction_;
     QPointer<QAction> measureRedoAction_;
     QPointer<QAction> compareRawAction_;
+    QPointer<QAction> advCompareRawAction_;
     QHash<int, QPointer<QAction>> toolActions_;
 };
 

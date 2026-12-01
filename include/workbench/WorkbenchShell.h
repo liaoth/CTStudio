@@ -6,12 +6,31 @@
 #include <QObject>
 #include <QSize>
 
+#include <functional>
 #include <memory>
 
 class QWidget;
 namespace ads { class CDockAreaWidget; class CDockWidget; }
 
 namespace workbench {
+
+enum class DocumentCloseReason {
+    SingleDocument,
+    BatchDocuments,
+    FloatingWindow,
+    ReplaceLayout,
+    ResetLayout,
+    ApplicationExit
+};
+
+struct DocumentCloseRequest {
+    QStringList documentIds;
+    DocumentCloseReason reason = DocumentCloseReason::SingleDocument;
+};
+
+using DocumentCloseGuard = std::function<void(
+    const DocumentCloseRequest &request,
+    std::function<void(bool proceed)> finish)>;
 
 class WORKBENCH_WIDGETS_API WorkbenchShell final : public QObject, public WorkbenchContext {
     Q_OBJECT
@@ -23,10 +42,18 @@ public:
     QWidget *window() const;
     bool registerModule(IWorkbenchModule &module);
     bool saveLayout(QString *error = nullptr) const;
-    bool restoreLayout(QString *error = nullptr);
+    void restoreLayout(std::function<void(bool ok, const QString &error)> done = {});
     QString layoutFilePath() const;
     void showSettings();
-    bool closeDocument(const QString &instanceId);
+    void setDocumentCloseGuard(DocumentCloseGuard guard);
+    void requestClosePrecheck(const QStringList &instanceIds,
+                              DocumentCloseReason reason,
+                              std::function<void(bool proceed)> done);
+    void closeDocument(const QString &instanceId,
+                       std::function<void(bool closed)> done = {});
+    void closeDocuments(const QStringList &instanceIds,
+                        DocumentCloseReason reason = DocumentCloseReason::BatchDocuments,
+                        std::function<void(bool closed)> done = {});
     bool splitDocument(const QString &instanceId, Qt::Orientation orientation);
     bool splitDocumentRelative(const QString &instanceId,
                                const QString &targetId,
@@ -49,7 +76,7 @@ public:
     void setCloseHandler(std::function<bool()> handler);
     bool setPanelVisible(const QString &id, bool visible);
     bool isPanelVisible(const QString &id) const;
-    bool resetToDefaultLayout();
+    void resetToDefaultLayout(std::function<void(bool ok)> done = {});
     void captureDefaultLayout();
     void applyInitialPanelSizes();
     QStringList pageTitles() const;
@@ -103,6 +130,7 @@ private:
     void syncPinnedOrderFromTabs(ads::CDockAreaWidget *area);
     void reorderPinnedTabs(ads::CDockAreaWidget *area);
     void schedulePinnedReorder();
+    void forceCloseDocumentNow(const QString &instanceId);
     struct Impl;
     std::unique_ptr<Impl> d_;
 };

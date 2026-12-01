@@ -2,10 +2,12 @@
 
 // Minimal grayscale image viewport used by each image window.
 //
-// It is deliberately independent from the docking layer: it owns one image and
-// one display state (zoom, pan, window/level, invert), plus non-destructive
-// raw/processed separation and interactive industrial metrology overlays.
+// It is deliberately independent from the docking layer: pixel, source,
+// measurement, and history ownership live in ct::imaging::ImageDocument;
+// ImageCanvas owns only view state (zoom, pan, W/L, gamma, invert), selection,
+// interactive draft geometry, defect overlay, and presentation cache.
 
+#include "imaging/ImageDocument.h"
 #include "io/CtImageCodec.h"
 #include "processing/MetrologyFramework.h"
 
@@ -15,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -29,7 +32,24 @@ public:
         Circle,
         Ellipse,
         Rectangle,
-        Polygon
+        Polygon,
+        Profile
+    };
+
+    struct DetailedHistogram {
+        bool valid = false;
+        bool usingRoi = false;
+        QString scopeLabel;
+        double rangeMax = 65535.0;
+        double minVal = 0.0;
+        double maxVal = 0.0;
+        double meanVal = 0.0;
+        double stdDev = 0.0;
+        double medianVal = 0.0;
+        double p05Val = 0.0;
+        double p95Val = 0.0;
+        double saturatedRatio = 0.0;
+        std::vector<std::uint32_t> bins;
     };
 
     struct ViewState {
@@ -54,67 +74,108 @@ public:
 
     explicit ImageCanvas(QWidget *parent = nullptr);
 
+    // Bind to an external ImageDocument (owned by ImageWindow). If never bound,
+    // ImageCanvas uses an internal fallback document so standalone tests use the
+    // exact same single codepath.
+    void bindDocument(imaging::ImageDocument *document);
+    imaging::ImageDocument *document() const noexcept {
+        return document_ ? document_ : ownedFallbackDoc_.get();
+    }
+
+    // Presentation sync entrypoints driven by ImageDocument / DisplayPreparationService
+    void syncFromDocument(bool resetView, const io::LoadedCtImage *viewPreset = nullptr);
+    void refreshPresentationFromDocument(bool pixelsChanged);
+    void presentPreparedDisplay(const QImage &display,
+                                const imaging::CachedBufferStats &stats,
+                                bool wasEmptyBeforePresent = false,
+                                bool sizeChanged = false);
+    void syncWindowStateWithoutRebuild(double center, double width, double gamma, bool invert);
+    void setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId);
+    void injectPreparedStats(const imaging::CachedBufferStats &stats);
+    std::uint64_t displayedBufferId() const noexcept { return displayedBufferId_; }
+
     bool loadImage(const QString &path, QString *error = nullptr);
     bool loadRawImage(const QString &path, const io::RawImportOptions &opts,
                       QString *error = nullptr);
     void applyLoadedCtImage(const io::LoadedCtImage &loaded, const QString &sourcePath);
     void setImage(const QImage &image);
-    // Zero-reset live frame update: reuses pre-allocated 16-bit buffer and
-    // preserves current zoom, pan, window/level, and invert (Section 11).
+    // Compatibility adapter for direct Mono16 live frame injection
     void updateLiveMono16Frame(int width, int height,
                                const std::uint16_t *pixels,
                                int validBits = 16,
                                const QString &formatLabel = QStringLiteral("Mono16 Live"));
     void clear();
 
-    // Non-destructive processing pipeline (preserves rawImage_ untouched!)
+    // Non-destructive processing presentation adapters (backed by ImageDocument)
     void applyProcessedImage(const QImage &processed, const QString &filterLabel);
     void restoreWorkingImageDirect(const QImage &working, const QString &filterLabel,
                                    bool isProcessed);
     void setCompareRaw(bool showRaw);
     bool isComparingRaw() const noexcept { return showingRawComparison_; }
-    bool hasProcessedImage() const noexcept { return hasProcessedImage_; }
-    QString activeFilterLabel() const { return activeFilterLabel_; }
-    QImage rawSourceImage() const { return rawImage_.isNull() ? image_ : rawImage_; }
-    QImage workingImage() const { return processedImage_.isNull() ? image_ : processedImage_; }
+    bool hasProcessedImage() const noexcept { return document()->hasProcessedWorking(); }
+    QString activeFilterLabel() const { return document()->activeFilterLabel(); }
+    const imaging::ImageBuffer &activeBuffer() const noexcept {
+        return document()->activeBuffer(showingRawComparison_);
+    }
+    QImage rawSourceImage() const { return document()->rawBuffer().toQImage(); }
+    QImage workingImage() const { return document()->workingBuffer().toQImage(); }
 
-    // Interactive metrology tools & calibration
+    // Interactive metrology tools & calibration (forwarded to ImageDocument)
     void setToolMode(ToolMode mode);
     ToolMode toolMode() const noexcept { return toolMode_; }
     void cancelActiveDraft();
 
     void setEdgeDetectOptionsDirect(const proc::EdgeDetectOptions &opts);
-    proc::EdgeDetectOptions edgeDetectOptions() const noexcept { return edgeOptions_; }
+    proc::EdgeDetectOptions edgeDetectOptions() const noexcept {
+        return document()->edgeDetectOptions();
+    }
 
     void setPixelSpacingMmDirect(double mmPerPx);
-    double pixelSpacingMm() const noexcept { return pixelSpacingMm_; }
+    double pixelSpacingMm() const noexcept { return document()->pixelSpacingMm(); }
 
     const std::vector<proc::MeasurementItem> &measurements() const noexcept {
-        return measurements_;
+        return document()->measurements();
     }
     std::uint64_t selectedMeasurementId() const noexcept { return selectedMeasurementId_; }
     void setSelectedMeasurementId(std::uint64_t id);
-    std::uint64_t allocateMeasurementId() noexcept { return ++nextMeasurementId_; }
+    std::uint64_t allocateMeasurementId() noexcept { return document()->allocateMeasurementId(); }
 
-    // Direct measurement mutators driven by per-window Undo/Redo commands
+    // Direct measurement mutators forwarded to ImageDocument
     void addMeasurementDirect(proc::MeasurementItem item);
     void replaceMeasurementDirect(const proc::MeasurementItem &item);
     void removeMeasurementDirect(std::uint64_t id);
     void setMeasurementsDirect(std::vector<proc::MeasurementItem> items);
     void recomputeAllMeasurements();
 
-    void autoWindowLevel();
+    void autoWindowLevel(double lowPct = 0.005, double highPct = 0.995);
+    void autoWindowLevelMinMax();
+    bool autoWindowLevelFromSelectedRoi(double lowPct = 0.005, double highPct = 0.995);
+    DetailedHistogram computeDetailedHistogram(int numBins = 256, bool selectedRoiOnly = false);
+
+    // Grayscale line profile extraction for active Profile/Line measurement
+    proc::LineProfileData extractActiveProfile(int overrideBandWidthPx = -1);
+
+    // Reference background ROI ID for live CNR computation across area ROIs
+    void setCnrReferenceMeasurementId(std::uint64_t id);
+    std::uint64_t cnrReferenceMeasurementId() const noexcept {
+        return document()->cnrReferenceId();
+    }
+
+    // Calibration defect pixel overlay preview (red highlight on canvas, non-destructive)
+    void setDefectOverlayMask(const QImage &mask8U, bool visible);
+    bool isDefectOverlayVisible() const noexcept { return showDefectOverlay_ && !defectOverlayMask_.isNull(); }
+
     void setHistogramOverlayVisible(bool visible);
     bool isHistogramOverlayVisible() const { return showHistogramOverlay_; }
     FrameStats frameStats() const { return stats_; }
 
-    bool hasImage() const { return !image_.isNull(); }
-    QSize imageSize() const { return image_.size(); }
-    QString sourcePath() const { return sourcePath_; }
-    QString formatDescription() const { return formatDescription_; }
-    double maximumRawValue() const { return sixteenBit_ ? 65535.0 : 255.0; }
+    bool hasImage() const { return document()->hasImage(); }
+    QSize imageSize() const { return document()->imageSize(); }
+    QString sourcePath() const { return document()->effectiveFilePath(); }
+    QString formatDescription() const { return document()->formatDescription(); }
+    double maximumRawValue() const { return document()->maximumRawValue(); }
     QImage displayImage() const { return display_; }
-    QImage sourceImage() const { return image_; }
+    QImage sourceImage() const { return activeBuffer().toQImage(); }
     QRectF imageRect() const { return targetRect(); }
     QPointF pan() const { return QPointF(state_.panX, state_.panY); }
     void setPan(const QPointF &pan, bool notify = true);
@@ -125,6 +186,11 @@ public:
     void actualSize();
     void applyWindowLevel(double center, double width, double gamma,
                           bool invert);
+
+    // Optional async display/metrology request hooks wired in Phase 3/6
+    std::function<void(const ViewState &)> onDisplayMappingRequested;
+    std::function<void(bool computeStats)> onPresentationPreparationRequested;
+    std::function<void()> onInteractiveMetrologyUpdated;
 
     std::function<void()> onViewStateChanged;
     std::function<void()> onViewportChanged;
@@ -149,7 +215,7 @@ protected:
 
 private:
     double maximumValue() const;
-    void normalizeImage(const QImage &image);
+    void applyStatsToFrameStats(const imaging::CachedBufferStats &cached);
     void rebuildDisplay();
     void resetWindowToImage();
     QRectF targetRect() const;
@@ -167,16 +233,14 @@ private:
     std::uint64_t hitTestMeasurementBody(const QPointF &widgetPos) const;
     void commitDraftMeasurement();
     void updateCursorForMode();
-    const cv::Mat &ensureCvMat();
 
-    QImage rawImage_;
-    QImage processedImage_;
-    QImage image_;
+    imaging::ImageDocument *document_ = nullptr;
+    std::unique_ptr<imaging::ImageDocument> ownedFallbackDoc_;
+
     QImage display_;
-    cv::Mat cachedCvMat_;
-    bool cvMatDirty_ = true;
+    std::uint64_t displayedBufferId_ = 0;
 
-    // Cached W/L/gamma/invert lookup table (avoids rebuilding 65536-entry LUT on every live frame)
+    // Cached W/L/gamma/invert lookup table (avoids rebuilding 65536-entry LUT on every frame)
     std::vector<quint8> cachedLut_;
     bool lutValid_ = false;
     bool lutSixteenBit_ = false;
@@ -184,14 +248,9 @@ private:
     double lutWidth_ = 0.0;
     double lutGamma_ = 1.0;
     bool lutInvert_ = false;
-    QString sourcePath_;
-    QString formatDescription_;
-    QString activeFilterLabel_;
+
     ViewState state_;
     FrameStats stats_;
-    int validBits_ = 16;
-    bool sixteenBit_ = false;
-    bool hasProcessedImage_ = false;
     bool showingRawComparison_ = false;
     bool showHistogramOverlay_ = false;
     bool fitPending_ = false;
@@ -199,19 +258,19 @@ private:
     bool windowing_ = false;
     QPointF lastMouse_;
 
-    // Metrology state
+    // Interactive metrology UI state (selection & draft only — committed items live in ImageDocument)
     ToolMode toolMode_ = ToolMode::Pan;
-    proc::EdgeDetectOptions edgeOptions_{};
-    double pixelSpacingMm_ = 0.0;
-    std::uint64_t nextMeasurementId_ = 0;
     std::uint64_t selectedMeasurementId_ = 0;
-    std::vector<proc::MeasurementItem> measurements_;
     std::optional<proc::MeasurementItem> draft_;
     QPointF hoverImagePt_;
     bool draggingHandle_ = false;
     std::uint64_t draggingId_ = 0;
     int draggingHandleIdx_ = -1;
     proc::MeasurementItem dragStartSnapshot_;
+
+    QImage defectOverlayMask_;
+    QImage defectOverlayRgba_;
+    bool showDefectOverlay_ = false;
 };
 
 } // namespace ct

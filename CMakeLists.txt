@@ -10,10 +10,25 @@ set(QT_FIND_PRIVATE_MODULES ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg)
 qt_standard_project_setup()
 
-# OpenCV 4.12 (core, imgproc, photo, ximgproc, xphoto), rafat/wavelib, and ZLIB (.nii.gz)
-find_package(OpenCV REQUIRED COMPONENTS core imgproc photo ximgproc xphoto)
+# OpenCV 4.12 (core, imgproc, photo, ximgproc, xphoto, features2d, calib3d, video, stitching),
+# ITK 5.4 (Apache-2.0), rafat/wavelib, and ZLIB (.nii.gz)
+find_package(OpenCV REQUIRED COMPONENTS
+    core imgproc photo ximgproc xphoto features2d calib3d video stitching)
 find_package(wavelib CONFIG REQUIRED)
 find_package(ZLIB REQUIRED)
+option(CTSTUDIO_ENABLE_ITK "Enable ITK 5.4 deconvolution and registration backend" ON)
+set(CT_HAVE_ITK_BACKEND FALSE)
+if(CTSTUDIO_ENABLE_ITK)
+    find_package(ITK CONFIG QUIET COMPONENTS
+        ITKCommon ITKImageGrid ITKTransform ITKOptimizersv4
+        ITKRegistrationMethodsv4 ITKMetricsv4 ITKDeconvolution ITKFFT ITKSmoothing)
+    if(ITK_FOUND)
+        set(CT_HAVE_ITK_BACKEND TRUE)
+        message(STATUS "CTStudio: ITK ${ITK_VERSION} enabled for deconvolution & 2D registration")
+    else()
+        message(STATUS "CTStudio: ITK not found in CMAKE_PREFIX_PATH; ITK backend disabled (Unavailable)")
+    endif()
+endif()
 
 include(FetchContent)
 include(CMakePackageConfigHelpers)
@@ -261,12 +276,33 @@ target_include_directories(ct_logging INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_logging INTERFACE WorkbenchCore)
 
 # ---------------------------------------------------------------------------
-# OpenCV + GitHub OSS Image Processing & Industrial Metrology Core
+# Widget-Free CT Image I/O Layer (Qt6::Gui + ZLIB only; no Qt6::Widgets!)
+# ---------------------------------------------------------------------------
+add_library(ct_image_io STATIC
+    src/io/CtImageCodec.cpp
+    src/io/CtImageCodec.h)
+target_include_directories(ct_image_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_image_io PUBLIC Qt6::Gui PRIVATE ZLIB::ZLIB)
+ct_enable_utf8(ct_image_io)
+set_target_properties(ct_image_io PROPERTIES DEBUG_POSTFIX "")
+
+# ---------------------------------------------------------------------------
+# OpenCV + ITK + GitHub OSS Image Processing & Industrial Metrology Core
+# (Widget-Free: strictly Qt6::Gui only, NO Qt6::Widgets!)
 # ---------------------------------------------------------------------------
 add_library(ct_image_processing STATIC
     src/processing/CvQtBridge.h
     src/processing/ImageFilterFramework.h
+    src/processing/ProcessingPresetStore.h
+    src/processing/ProcessingPresetStore.cpp
     src/processing/DenoisingAlgorithms.cpp
+    src/processing/EnhancementAlgorithms.cpp
+    src/processing/CalibrationAlgorithms.h
+    src/processing/CalibrationAlgorithms.cpp
+    src/processing/FrequencyAndMultiImage.h
+    src/processing/FrequencyAndMultiImage.cpp
+    src/processing/ItkAlgorithms.h
+    src/processing/ItkAlgorithms.cpp
     src/processing/MetrologyFramework.h
     src/processing/MetrologyFramework.cpp
     third_party/edges_subpix/EdgesSubPix.h
@@ -275,13 +311,47 @@ target_include_directories(ct_image_processing PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/edges_subpix
     ${OpenCV_INCLUDE_DIRS})
+target_compile_definitions(ct_image_processing PRIVATE CT_HAVE_OPENCV_STITCHING=1)
 target_link_libraries(ct_image_processing
-    PUBLIC Qt6::Gui opencv_core opencv_imgproc opencv_photo opencv_ximgproc opencv_xphoto
+    PUBLIC Qt6::Gui ct_image_io
+           opencv_core opencv_imgproc opencv_photo opencv_ximgproc opencv_xphoto
+           opencv_features2d opencv_calib3d opencv_video opencv_stitching
     PRIVATE wavelib::wavelib)
+if(CT_HAVE_ITK_BACKEND)
+    target_compile_definitions(ct_image_processing PRIVATE CT_HAVE_ITK=1)
+    target_link_libraries(ct_image_processing PRIVATE ${ITK_LIBRARIES})
+    target_include_directories(ct_image_processing PRIVATE ${ITK_INCLUDE_DIRS})
+    if(MSVC)
+        set_source_files_properties(src/processing/ItkAlgorithms.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+    endif()
+endif()
 ct_enable_utf8(ct_image_processing)
 set_target_properties(ct_image_processing PROPERTIES DEBUG_POSTFIX "")
 
-# Copy OpenCV & ZLIB runtime DLLs next to executables in the build tree once
+# ---------------------------------------------------------------------------
+# Widget-Free CPU Image Processing Pipeline (ct_image_pipeline)
+# Strictly Qt6::Core / Qt6::Gui / OpenCV / ct_image_io / ct_image_processing only!
+# NO Qt6::Widgets, NO ADS, NO hardware SDK dependencies!
+# ---------------------------------------------------------------------------
+add_library(ct_image_pipeline STATIC
+    src/imaging/ImageBuffer.h
+    src/imaging/ImageBuffer.cpp
+    src/imaging/ImageDocument.h
+    src/imaging/ImageDocument.cpp
+    src/imaging/ImageProcessingRuntime.h
+    src/imaging/ImageProcessingRuntime.cpp
+    src/imaging/DisplayPreparationService.h
+    src/imaging/DisplayPreparationService.cpp
+    src/imaging/LivePreviewPipeline.h
+    src/imaging/LivePreviewPipeline.cpp)
+target_include_directories(ct_image_pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_image_pipeline
+    PUBLIC Qt6::Core Qt6::Gui ct_image_io ct_image_processing
+    PRIVATE ct_logging)
+ct_enable_utf8(ct_image_pipeline)
+set_target_properties(ct_image_pipeline PROPERTIES DEBUG_POSTFIX "")
+
+# Copy OpenCV, ZLIB, and (if present) ITK runtime DLLs next to executables in the build tree once
 set(CT_RUNTIME_DLL_STAMP "${CMAKE_BINARY_DIR}/runtime-dlls.stamp")
 get_filename_component(_ct_zlib_lib_dir "${ZLIB_LIBRARY_RELEASE}" DIRECTORY)
 if(NOT _ct_zlib_lib_dir)
@@ -290,22 +360,37 @@ endif()
 get_filename_component(_ct_vcpkg_root "${_ct_zlib_lib_dir}" DIRECTORY)
 set(_ct_zlib_dll_rel "${_ct_vcpkg_root}/bin/z.dll")
 set(_ct_zlib_dll_dbg "${_ct_vcpkg_root}/debug/bin/zd.dll")
-set(_ct_zlib_copy_cmds "")
+set(_ct_extra_dll_cmds "")
 if(EXISTS "${_ct_zlib_dll_rel}")
-    list(APPEND _ct_zlib_copy_cmds
+    list(APPEND _ct_extra_dll_cmds
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ct_zlib_dll_rel}" "${CMAKE_BINARY_DIR}")
 endif()
 if(EXISTS "${_ct_zlib_dll_dbg}")
-    list(APPEND _ct_zlib_copy_cmds
+    list(APPEND _ct_extra_dll_cmds
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ct_zlib_dll_dbg}" "${CMAKE_BINARY_DIR}")
 endif()
+if(CT_HAVE_ITK_BACKEND AND ITK_DIR)
+    get_filename_component(_ct_itk_share "${ITK_DIR}" DIRECTORY)
+    get_filename_component(_ct_itk_prefix "${_ct_itk_share}" DIRECTORY)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND EXISTS "${_ct_itk_prefix}/debug/bin")
+        list(APPEND _ct_extra_dll_cmds
+            COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_ct_itk_prefix}/debug/bin" "${CMAKE_BINARY_DIR}")
+    elseif(EXISTS "${_ct_itk_prefix}/bin")
+        list(APPEND _ct_extra_dll_cmds
+            COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_ct_itk_prefix}/bin" "${CMAKE_BINARY_DIR}")
+    endif()
+endif()
+set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
+file(WRITE "${_ct_dll_manifest}"
+    "OPENCV=${OpenCV_DIR}\nITK=${CT_HAVE_ITK_BACKEND}:${ITK_DIR}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
             "$<TARGET_FILE_DIR:opencv_core>"
             "${CMAKE_BINARY_DIR}"
-    ${_ct_zlib_copy_cmds}
+    ${_ct_extra_dll_cmds}
     COMMAND ${CMAKE_COMMAND} -E touch "${CT_RUNTIME_DLL_STAMP}"
-    COMMENT "Copying OpenCV and ZLIB runtime DLLs to build directory")
+    DEPENDS "${CMAKE_CURRENT_LIST_FILE}" "${_ct_dll_manifest}"
+    COMMENT "Copying OpenCV, ZLIB, and ITK runtime DLLs to build directory")
 add_custom_target(ct_opencv_dlls DEPENDS "${CT_RUNTIME_DLL_STAMP}")
 
 add_library(ct_image_core STATIC
@@ -313,8 +398,6 @@ add_library(ct_image_core STATIC
     src/AppSettings.h
     src/NotificationManager.cpp
     src/NotificationManager.h
-    src/io/CtImageCodec.cpp
-    src/io/CtImageCodec.h
     src/ImageHistoryStack.h
     src/TestImages.cpp
     src/TestImages.h
@@ -332,6 +415,8 @@ add_library(ct_image_core STATIC
     src/ui/dialogs/ImageSaveDialog.h
     src/ui/dialogs/RawImportDialog.cpp
     src/ui/dialogs/RawImportDialog.h
+    src/ui/dialogs/UnsavedDocumentsDialog.cpp
+    src/ui/dialogs/UnsavedDocumentsDialog.h
     src/ui/windows/ImageWindow.cpp
     src/ui/windows/ImageWindow.h
     resources/resources.qrc)
@@ -342,8 +427,8 @@ qt_add_resources(ct_image_core "ct_design_tokens"
     FILES design/design-tokens.json)
 target_include_directories(ct_image_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_core
-    PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets ct_image_processing
-    PRIVATE ct_logging Qt6::Gui Qt6::Svg ZLIB::ZLIB)
+    PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets ct_image_pipeline ct_image_processing ct_image_io
+    PRIVATE ct_logging Qt6::Gui Qt6::Svg)
 if(WIN32)
     target_link_libraries(ct_image_core PRIVATE dwmapi)
 endif()
@@ -362,6 +447,11 @@ add_library(ct_application_modules STATIC
     src/ui/layouts/WorkspaceLayout.h
     src/ui/dialogs/ImageToolDialogs.cpp
     src/ui/dialogs/ImageToolDialogs.h
+    src/ui/dialogs/DisplayAnalysisDialogs.cpp
+    src/ui/dialogs/DisplayAnalysisDialogs.h
+    src/ui/dialogs/AdvancedImageDialogs.h
+    src/ui/dialogs/CalibrationAndFftDialogs.cpp
+    src/ui/dialogs/RecipeAndMultiImageDialogs.cpp
     src/ui/dialogs/SettingsDialog.cpp
     src/ui/dialogs/SettingsDialog.h
     src/ui/windows/SplashScreen.cpp
@@ -462,6 +552,16 @@ if(BUILD_TESTING)
     add_test(NAME CtImageProcessing COMMAND CtImageProcessingTest)
     set_tests_properties(CtImageProcessing PROPERTIES TIMEOUT 240)
 
+    add_executable(CtImagePipelineTest tests/CtImagePipelineTest.cpp)
+    target_link_libraries(CtImagePipelineTest PRIVATE
+        ct_application_modules ct_image_processing ct_logging
+        GTest::gtest Qt6::Widgets)
+    add_dependencies(CtImagePipelineTest ct_fluent_icons ct_opencv_dlls)
+    ct_enable_utf8(CtImagePipelineTest)
+    set_target_properties(CtImagePipelineTest PROPERTIES DEBUG_POSTFIX "")
+    add_test(NAME CtImagePipeline COMMAND CtImagePipelineTest)
+    set_tests_properties(CtImagePipeline PROPERTIES TIMEOUT 180)
+
     add_executable(CtVisualTest tests/visual/VisualRegressionTest.cpp)
     target_link_libraries(CtVisualTest PRIVATE
         ct_application_modules ct_acquisition_core ct_image_processing ct_logging
@@ -470,7 +570,9 @@ if(BUILD_TESTING)
     ct_enable_utf8(CtVisualTest)
     set_target_properties(CtVisualTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME CtVisual COMMAND CtVisualTest)
-    set_tests_properties(CtVisual PROPERTIES TIMEOUT 180)
+    # The full Debug theme/window matrix can exceed 180s (including image tools
+    # and docking transitions). Keep a finite 300s budget without weakening assertions.
+    set_tests_properties(CtVisual PROPERTIES TIMEOUT 300)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -509,6 +611,11 @@ install(DIRECTORY "$<TARGET_FILE_DIR:opencv_core>/"
     FILES_MATCHING PATTERN "*.dll")
 if(EXISTS "${_ct_zlib_dll_rel}")
     install(FILES "${_ct_zlib_dll_rel}" DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+if(CT_HAVE_ITK_BACKEND AND DEFINED _ct_itk_prefix AND EXISTS "${_ct_itk_prefix}/bin")
+    install(DIRECTORY "${_ct_itk_prefix}/bin/"
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        FILES_MATCHING PATTERN "*.dll")
 endif()
 install(DIRECTORY resources/icons/fluent/
     DESTINATION ${CMAKE_INSTALL_BINDIR}/resources/icons/fluent)

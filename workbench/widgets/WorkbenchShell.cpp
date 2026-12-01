@@ -15,6 +15,7 @@
 #include <DockSplitter.h>
 #include <DockWidget.h>
 #include <DockWidgetTab.h>
+#include <FloatingDockContainer.h>
 #include <AutoHideTab.h>
 #include <AutoHideDockContainer.h>
 #include <QKeyEvent>
@@ -256,6 +257,9 @@ struct WorkbenchShell::Impl {
     QColor lastRibbonAccent;
     QList<QPointer<ads::CDockAreaWidget>> hiddenFocusAreas;
     std::function<bool()> closeHandler;
+    DocumentCloseGuard documentCloseGuard;
+    bool closeGuardInFlight = false;
+    bool bypassFloatingCloseCheck = false;
     struct SettingsPage { QString id; QString title; SettingsPageFactory factory; };
     QVector<SettingsPage> settingsPages;
 
@@ -764,14 +768,25 @@ void WorkbenchShell::captureDefaultLayout() {
     d_->defaultOuterState = d_->outer->saveState();
 }
 
-bool WorkbenchShell::resetToDefaultLayout() {
-    if (isDocumentFocused()) toggleDocumentFocus();
-    for (const auto &id : documentIds()) closeDocument(id);
-    if (d_->defaultOuterState.isEmpty()) return false;
-    const bool restored = d_->outer->restoreState(d_->defaultOuterState);
-    sanitizeDocumentHostArea(d_->outer, d_->hostDock);
-    if (d_->focus) d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());
-    return restored;
+void WorkbenchShell::resetToDefaultLayout(std::function<void(bool ok)> done) {
+    const QStringList ids = documentIds();
+    requestClosePrecheck(ids, DocumentCloseReason::ResetLayout,
+                         [this, done = std::move(done)](bool proceed) {
+        if (!proceed) {
+            if (done) done(false);
+            return;
+        }
+        if (isDocumentFocused()) toggleDocumentFocus();
+        for (const auto &id : documentIds()) forceCloseDocumentNow(id);
+        if (d_->defaultOuterState.isEmpty()) {
+            if (done) done(false);
+            return;
+        }
+        const bool restored = d_->outer->restoreState(d_->defaultOuterState);
+        sanitizeDocumentHostArea(d_->outer, d_->hostDock);
+        if (d_->focus) d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());
+        if (done) done(restored);
+    });
 }
 
 bool WorkbenchShell::addTitleAction(QAction *action) {
@@ -1256,6 +1271,24 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
         event->ignore();
         return true;
     }
+    if (event->type() == QEvent::Close && !d_->bypassFloatingCloseCheck) {
+        if (auto *floating = qobject_cast<ads::CFloatingDockContainer *>(watched)) {
+            if (floating->dockContainer() &&
+                floating->dockContainer()->dockManager() == d_->inner) {
+                QStringList ids;
+                for (auto *dw : floating->dockContainer()->openedDockWidgets()) {
+                    if (dw && d_->documents.contains(dw->objectName())) {
+                        ids.append(dw->objectName());
+                    }
+                }
+                if (!ids.isEmpty()) {
+                    event->ignore();
+                    closeDocuments(ids, DocumentCloseReason::FloatingWindow);
+                    return true;
+                }
+            }
+        }
+    }
     if (event->type() == QEvent::MouseButtonRelease) {
         if (auto *tab = qobject_cast<ads::CDockWidgetTab *>(watched)) {
             QTimer::singleShot(0, this, [this, area = QPointer(tab->dockAreaWidget())]() {
@@ -1331,7 +1364,8 @@ void WorkbenchShell::attachDocument(const QString &typeId, const QString &instan
     dock->setObjectName(instanceId);
     dock->setFeatures(dock->features()
                       | ads::CDockWidget::DockWidgetDeleteOnClose
-                      | ads::CDockWidget::DockWidgetPinnable);
+                      | ads::CDockWidget::DockWidgetPinnable
+                      | ads::CDockWidget::CustomCloseHandling);
     dock->setWidget(content, ads::CDockWidget::ForceNoScrollArea);
     if (auto *target = centralDocumentArea(d_->inner))
         d_->inner->addDockWidget(ads::CenterDockWidgetArea, dock, target);
@@ -1341,6 +1375,8 @@ void WorkbenchShell::attachDocument(const QString &typeId, const QString &instan
     const auto generation = ++d_->nextGeneration;
     d_->documents.insert(instanceId,
                          {typeId, instanceId, generation, dock, content});
+    connect(dock, &ads::CDockWidget::closeRequested, this,
+            [this, instanceId]() { closeDocument(instanceId); });
     connect(dock, &ads::CDockWidget::closed, this,
             [this, instanceId]() {
         const bool wasActive = d_->activeDocument &&
@@ -1454,6 +1490,56 @@ void WorkbenchShell::setCloseHandler(std::function<bool()> handler) {
     d_->closeHandler = std::move(handler);
 }
 
+void WorkbenchShell::setDocumentCloseGuard(DocumentCloseGuard guard) {
+    d_->documentCloseGuard = std::move(guard);
+}
+
+void WorkbenchShell::requestClosePrecheck(const QStringList &instanceIds,
+                                          DocumentCloseReason reason,
+                                          std::function<void(bool proceed)> done) {
+    QStringList validIds;
+    QSet<QString> seen;
+    for (const auto &id : instanceIds) {
+        if (!id.isEmpty() && !seen.contains(id) &&
+            d_->documents.contains(id) && d_->documents.value(id).dock) {
+            seen.insert(id);
+            validIds.append(id);
+        }
+    }
+    if (validIds.isEmpty() || !d_->documentCloseGuard) {
+        if (done) done(true);
+        return;
+    }
+    if (d_->closeGuardInFlight) {
+        if (done) done(false);
+        return;
+    }
+    d_->closeGuardInFlight = true;
+    auto finished = std::make_shared<bool>(false);
+    QPointer<WorkbenchShell> selfGuard(this);
+    DocumentCloseRequest req;
+    req.documentIds = std::move(validIds);
+    req.reason = reason;
+    d_->documentCloseGuard(req, [selfGuard, finished, done = std::move(done)](bool proceed) {
+        if (*finished) return;
+        *finished = true;
+        if (selfGuard) selfGuard->d_->closeGuardInFlight = false;
+        if (done) done(proceed);
+    });
+}
+
+void WorkbenchShell::forceCloseDocumentNow(const QString &instanceId) {
+    auto it = d_->documents.find(instanceId);
+    if (it == d_->documents.end() || !it->dock) return;
+    const bool prevBypass = d_->bypassFloatingCloseCheck;
+    d_->bypassFloatingCloseCheck = true;
+    auto restoreBypass = qScopeGuard([this, prevBypass]() {
+        d_->bypassFloatingCloseCheck = prevBypass;
+    });
+    it->dock->setFeature(ads::CDockWidget::CustomCloseHandling, false);
+    it->dock->closeDockWidget();
+}
+
 QStringList WorkbenchShell::documentIds() const {
     QStringList ids;
     for (auto it = d_->documents.cbegin(); it != d_->documents.cend(); ++it)
@@ -1462,12 +1548,43 @@ QStringList WorkbenchShell::documentIds() const {
     return ids;
 }
 
-bool WorkbenchShell::closeDocument(const QString &instanceId) {
-    if (isDocumentFocused()) toggleDocumentFocus();
-    auto it = d_->documents.find(instanceId);
-    if (it == d_->documents.end() || !it->dock) return false;
-    it->dock->closeDockWidget();
-    return true;
+void WorkbenchShell::closeDocument(const QString &instanceId,
+                                   std::function<void(bool closed)> done) {
+    closeDocuments(QStringList{instanceId}, DocumentCloseReason::SingleDocument, std::move(done));
+}
+
+void WorkbenchShell::closeDocuments(const QStringList &instanceIds,
+                                    DocumentCloseReason reason,
+                                    std::function<void(bool closed)> done) {
+    QStringList validIds;
+    QSet<QString> seen;
+    for (const auto &id : instanceIds) {
+        if (!id.isEmpty() && !seen.contains(id) &&
+            d_->documents.contains(id) && d_->documents.value(id).dock) {
+            seen.insert(id);
+            validIds.append(id);
+        }
+    }
+    if (validIds.isEmpty()) {
+        if (done) done(false);
+        return;
+    }
+    requestClosePrecheck(validIds, reason,
+                         [this, validIds, done = std::move(done)](bool proceed) {
+        if (!proceed) {
+            if (done) done(false);
+            return;
+        }
+        if (isDocumentFocused()) toggleDocumentFocus();
+        bool anyClosed = false;
+        for (const auto &id : validIds) {
+            if (d_->documents.contains(id) && d_->documents.value(id).dock) {
+                forceCloseDocumentNow(id);
+                anyClosed = true;
+            }
+        }
+        if (done) done(anyClosed);
+    });
 }
 
 bool WorkbenchShell::activateDocument(const QString &instanceId) {
@@ -1596,11 +1713,14 @@ bool WorkbenchShell::saveLayout(QString *error) const {
     return true;
 }
 
-bool WorkbenchShell::restoreLayout(QString *error) {
+void WorkbenchShell::restoreLayout(std::function<void(bool ok, const QString &error)> done) {
+    auto fail = [&done](const QString &msg) {
+        if (done) done(false, msg);
+    };
     QFile file(layoutFilePath());
     if (!file.open(QIODevice::ReadOnly)) {
-        if (error) *error = file.errorString();
-        return false;
+        fail(file.errorString());
+        return;
     }
     QJsonParseError parseError;
     const auto json = QJsonDocument::fromJson(file.readAll(), &parseError);
@@ -1608,31 +1728,31 @@ bool WorkbenchShell::restoreLayout(QString *error) {
     if (parseError.error != QJsonParseError::NoError ||
         root.value(QStringLiteral("version")).toInt() != 1 ||
         !root.value(QStringLiteral("documents")).isArray()) {
-        if (error) *error = QStringLiteral("Invalid workbench layout");
-        return false;
+        fail(QStringLiteral("Invalid workbench layout"));
+        return;
     }
     const auto entries = root.value(QStringLiteral("documents")).toArray();
     const auto savedPins = root.value(QStringLiteral("pinned")).toArray();
     QSet<QString> ids;
     for (const auto &value : entries) {
         if (!value.isObject()) {
-            if (error) *error = QStringLiteral("Invalid document entry");
-            return false;
+            fail(QStringLiteral("Invalid document entry"));
+            return;
         }
         const auto entry = value.toObject();
         const QString id = entry.value(QStringLiteral("id")).toString();
         if (!entry.value(QStringLiteral("state")).isObject() ||
             id.isEmpty() || ids.contains(id) ||
             !d_->types.contains(entry.value(QStringLiteral("type")).toString())) {
-            if (error) *error = QStringLiteral("Invalid document identity or type");
-            return false;
+            fail(QStringLiteral("Invalid document identity or type"));
+            return;
         }
         ids.insert(id);
     }
     for (const auto &value : savedPins) {
         if (!value.isString() || !ids.contains(value.toString())) {
-            if (error) *error = QStringLiteral("Invalid pinned document");
-            return false;
+            fail(QStringLiteral("Invalid pinned document"));
+            return;
         }
     }
     // ADS accepts both its compressed output and the original XML. Check the
@@ -1666,100 +1786,111 @@ bool WorkbenchShell::restoreLayout(QString *error) {
     const auto outer = decodeState(QStringLiteral("outer"), false);
     const auto inner = decodeState(QStringLiteral("inner"), true);
     if (outer.isEmpty() || inner.isEmpty()) {
-        if (error) *error = QStringLiteral("停靠布局数据无效");
-        return false;
+        fail(QStringLiteral("停靠布局数据无效"));
+        return;
     }
 
-    QWidget staging;
-    QList<QWidget *> prepared;
-    for (const auto &value : entries) {
-        const auto entry = value.toObject();
-        auto *widget = d_->types.value(entry.value("type").toString()).create(
-            entry.value("state").toObject(), &staging);
-        if (!widget) {
-            if (error) *error = QStringLiteral("无法恢复文档 %1").arg(entry.value("id").toString());
-            return false;
-        }
-        widget->setParent(&staging);
-        prepared.append(widget);
-    }
-
-    // Keep the actual old docks alive until both managers accept the new state.
-    // Observers should see only the committed document set.
-    const bool prevUpdates = d_->window->updatesEnabled();
-    d_->window->setUpdatesEnabled(false);
-    auto restoreUpdates = qScopeGuard([this, prevUpdates]() {
-        if (d_->window) d_->window->setUpdatesEnabled(prevUpdates);
-    });
-    QSignalBlocker events(this);
-    const bool wasFocused = isDocumentFocused();
-    const auto oldActive = activeDocumentId();
-    if (wasFocused) toggleDocumentFocus();
-    const auto oldInner = d_->inner->saveState();
-    const auto oldOuter = d_->outer->saveState();
-    const auto oldDocs = std::exchange(d_->documents, {});
-    const auto oldPinOrder = std::exchange(d_->pinnedOrder, {});
-    const auto oldPins = std::exchange(d_->pinnedIds, {});
-    for (const auto &doc : oldDocs) {
-        if (!doc.dock) continue;
-        d_->inner->removeDockWidget(doc.dock);
-        doc.dock->setParent(&staging);
-    }
-    d_->activeDocument.clear();
-    for (qsizetype i = 0; i < entries.size(); ++i) {
-        const auto entry = entries.at(i).toObject();
-        const QString title = prepared.at(i)->windowTitle().isEmpty()
-            ? entry.value("title").toString()
-            : prepared.at(i)->windowTitle();
-        attachDocument(entry.value("type").toString(), entry.value("id").toString(),
-                       title, prepared.at(i));
-    }
-    const bool restored = d_->outer->restoreState(outer) && d_->inner->restoreState(inner);
-    if (!restored) {
-        const auto failedDocs = std::exchange(d_->documents, {});
-        for (const auto &doc : failedDocs) {
-            if (doc.dock) QObject::disconnect(doc.dock, nullptr, this, nullptr);
-            d_->inner->removeDockWidget(doc.dock);
-            delete doc.dock;
-        }
-        d_->documents = oldDocs;
-        d_->pinnedOrder = oldPinOrder;
-        d_->pinnedIds = oldPins;
-        for (const auto &doc : oldDocs)
-            if (doc.dock) d_->inner->addDockWidget(ads::CenterDockWidgetArea, doc.dock);
-        d_->outer->restoreState(oldOuter);
-        d_->inner->restoreState(oldInner);
-    } else {
-        for (const auto &doc : oldDocs) {
-            if (doc.dock) QObject::disconnect(doc.dock, nullptr, this, nullptr);
-        }
-    }
-    sanitizeDocumentHostArea(d_->outer, d_->hostDock);
-    if (d_->focus) d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());
-    if (!restored) {
-        activateDocument(oldActive);
-        if (wasFocused) toggleDocumentFocus();
-        if (error) *error = QStringLiteral("无法应用停靠布局");
-        return false;
-    }
-    for (const auto &value : savedPins) {
-        const auto id = value.toString();
-        if (d_->pinnedIds.contains(id)) continue;
-        d_->pinnedIds.insert(id);
-        d_->pinnedOrder.append(id);
-        if (auto it = d_->documents.find(id);
-            it != d_->documents.end() && it->dock)
-            decorateDocumentTab(it->dock);
-    }
-    schedulePinnedReorder();
     const QString activeId = root.value(QStringLiteral("activeDocument")).toString();
-    if (!activeId.isEmpty() && d_->documents.contains(activeId))
-        activateDocument(activeId);
-    events.unblock();
-    for (const auto &id : oldDocs.keys()) emit documentClosed(id);
-    for (const auto &id : documentIds()) emit documentOpened(id);
-    emit activeDocumentChanged(activeDocumentId());
-    return true;
+    const QStringList existingIds = documentIds();
+
+    // Run async close pre-check on all currently open documents BEFORE modifying or destroying any!
+    requestClosePrecheck(existingIds, DocumentCloseReason::ReplaceLayout,
+                         [this, entries, savedPins, outer, inner, activeId,
+                          done = std::move(done)](bool proceed) {
+        if (!proceed) {
+            if (done) done(false, QString());
+            return;
+        }
+        QWidget staging;
+        QList<QWidget *> prepared;
+        for (const auto &value : entries) {
+            const auto entry = value.toObject();
+            auto *widget = d_->types.value(entry.value("type").toString()).create(
+                entry.value("state").toObject(), &staging);
+            if (!widget) {
+                if (done) done(false, QStringLiteral("无法恢复文档 %1").arg(entry.value("id").toString()));
+                return;
+            }
+            widget->setParent(&staging);
+            prepared.append(widget);
+        }
+
+        // Keep the actual old docks alive until both managers accept the new state.
+        // Observers should see only the committed document set.
+        const bool prevUpdates = d_->window->updatesEnabled();
+        d_->window->setUpdatesEnabled(false);
+        auto restoreUpdates = qScopeGuard([this, prevUpdates]() {
+            if (d_->window) d_->window->setUpdatesEnabled(prevUpdates);
+        });
+        QSignalBlocker events(this);
+        const bool wasFocused = isDocumentFocused();
+        const auto oldActive = activeDocumentId();
+        if (wasFocused) toggleDocumentFocus();
+        const auto oldInner = d_->inner->saveState();
+        const auto oldOuter = d_->outer->saveState();
+        const auto oldDocs = std::exchange(d_->documents, {});
+        const auto oldPinOrder = std::exchange(d_->pinnedOrder, {});
+        const auto oldPins = std::exchange(d_->pinnedIds, {});
+        for (const auto &doc : oldDocs) {
+            if (!doc.dock) continue;
+            d_->inner->removeDockWidget(doc.dock);
+            doc.dock->setParent(&staging);
+        }
+        d_->activeDocument.clear();
+        for (qsizetype i = 0; i < entries.size(); ++i) {
+            const auto entry = entries.at(i).toObject();
+            const QString title = prepared.at(i)->windowTitle().isEmpty()
+                ? entry.value("title").toString()
+                : prepared.at(i)->windowTitle();
+            attachDocument(entry.value("type").toString(), entry.value("id").toString(),
+                           title, prepared.at(i));
+        }
+        const bool restored = d_->outer->restoreState(outer) && d_->inner->restoreState(inner);
+        if (!restored) {
+            const auto failedDocs = std::exchange(d_->documents, {});
+            for (const auto &doc : failedDocs) {
+                if (doc.dock) QObject::disconnect(doc.dock, nullptr, this, nullptr);
+                d_->inner->removeDockWidget(doc.dock);
+                delete doc.dock;
+            }
+            d_->documents = oldDocs;
+            d_->pinnedOrder = oldPinOrder;
+            d_->pinnedIds = oldPins;
+            for (const auto &doc : oldDocs)
+                if (doc.dock) d_->inner->addDockWidget(ads::CenterDockWidgetArea, doc.dock);
+            d_->outer->restoreState(oldOuter);
+            d_->inner->restoreState(oldInner);
+        } else {
+            for (const auto &doc : oldDocs) {
+                if (doc.dock) QObject::disconnect(doc.dock, nullptr, this, nullptr);
+            }
+        }
+        sanitizeDocumentHostArea(d_->outer, d_->hostDock);
+        if (d_->focus) d_->focus->setIgnoredArea(d_->hostDock->dockAreaWidget());
+        if (!restored) {
+            activateDocument(oldActive);
+            if (wasFocused) toggleDocumentFocus();
+            if (done) done(false, QStringLiteral("无法应用停靠布局"));
+            return;
+        }
+        for (const auto &value : savedPins) {
+            const auto id = value.toString();
+            if (d_->pinnedIds.contains(id)) continue;
+            d_->pinnedIds.insert(id);
+            d_->pinnedOrder.append(id);
+            if (auto it = d_->documents.find(id);
+                it != d_->documents.end() && it->dock)
+                decorateDocumentTab(it->dock);
+        }
+        schedulePinnedReorder();
+        if (!activeId.isEmpty() && d_->documents.contains(activeId))
+            activateDocument(activeId);
+        events.unblock();
+        for (const auto &id : oldDocs.keys()) emit documentClosed(id);
+        for (const auto &id : documentIds()) emit documentOpened(id);
+        emit activeDocumentChanged(activeDocumentId());
+        if (done) done(true, QString());
+    });
 }
 
 } // namespace workbench

@@ -5,6 +5,7 @@
 #include "ui/windows/ImageWindow.h"
 #include "io/CtImageCodec.h"
 #include "processing/CvQtBridge.h"
+#include "processing/ProcessingPresetStore.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -16,7 +17,9 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QImageReader>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -62,6 +65,25 @@ FilterParameterDialog::FilterParameterDialog(
     card->setObjectName(QStringLiteral("SettingsCard"));
     auto *cardLayout = new QVBoxLayout(card);
     ui::bindStandardLayout(cardLayout);
+
+    // Single-algorithm named preset bar (Layer 1 presets)
+    auto *presetRow = new QHBoxLayout;
+    auto *presetLbl = new QLabel(QStringLiteral("参数预设："), card);
+    presetCombo_ = new QComboBox(card);
+    presetCombo_->setMinimumWidth(140);
+    savePresetBtn_ = new QPushButton(QStringLiteral("保存"), card);
+    savePresetBtn_->setProperty("variant", QStringLiteral("secondary"));
+    deletePresetBtn_ = new QPushButton(QStringLiteral("删除"), card);
+    deletePresetBtn_->setProperty("variant", QStringLiteral("secondary"));
+    resetDefaultBtn_ = new QPushButton(QStringLiteral("默认"), card);
+    resetDefaultBtn_->setProperty("variant", QStringLiteral("secondary"));
+    presetRow->addWidget(presetLbl);
+    presetRow->addWidget(presetCombo_, 1);
+    presetRow->addWidget(savePresetBtn_);
+    presetRow->addWidget(deletePresetBtn_);
+    presetRow->addWidget(resetDefaultBtn_);
+    cardLayout->addLayout(presetRow);
+    cardLayout->addWidget(ui::createDividerLine(card));
 
     formContainer_ = new QWidget(card);
     paramForm_ = new QFormLayout(formContainer_);
@@ -180,6 +202,64 @@ FilterParameterDialog::FilterParameterDialog(
     });
     connect(offlineStackBtn_, &QPushButton::clicked, this,
             &FilterParameterDialog::runOfflineMultiFrameFiles);
+
+    connect(presetCombo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (!currentAlgo_ || idx <= 0) {
+            if (deletePresetBtn_) deletePresetBtn_->setEnabled(false);
+            return;
+        }
+        const QString presetId = presetCombo_->currentData().toString();
+        const auto list = proc::ProcessingPresetStore::instance().algorithmPresets(currentAlgo_->id());
+        for (const auto &p : list) {
+            if (p.id == presetId) {
+                applyParameterValues(p.params);
+                if (deletePresetBtn_) deletePresetBtn_->setEnabled(!p.builtIn);
+                resultLabel_->setText(QStringLiteral("已载入预设「%1」").arg(p.name));
+                return;
+            }
+        }
+    });
+    connect(savePresetBtn_, &QPushButton::clicked, this, [this]() {
+        if (!currentAlgo_) return;
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, QStringLiteral("保存参数预设"),
+            QStringLiteral("预设名称（%1）：").arg(currentAlgo_->displayName()),
+            QLineEdit::Normal, QStringLiteral("%1 预设").arg(currentAlgo_->displayName()), &ok);
+        if (!ok || name.trimmed().isEmpty()) return;
+        proc::AlgorithmPreset p;
+        p.name = name.trimmed();
+        p.algorithmId = currentAlgo_->id();
+        p.params = collectParameters();
+        QString err;
+        if (proc::ProcessingPresetStore::instance().saveAlgorithmPreset(p, &err)) {
+            rebuildPresetCombo();
+            resultLabel_->setText(QStringLiteral("已保存预设「%1」").arg(p.name));
+            if (onStatusFeedback) onStatusFeedback(resultLabel_->text(), false);
+        } else {
+            resultLabel_->setText(err);
+            if (onStatusFeedback) onStatusFeedback(err, true);
+        }
+    });
+    connect(deletePresetBtn_, &QPushButton::clicked, this, [this]() {
+        if (!currentAlgo_ || presetCombo_->currentIndex() <= 0) return;
+        const QString presetId = presetCombo_->currentData().toString();
+        QString err;
+        if (proc::ProcessingPresetStore::instance().deleteAlgorithmPreset(presetId, &err)) {
+            rebuildPresetCombo();
+            resultLabel_->setText(QStringLiteral("已删除用户预设"));
+        } else {
+            resultLabel_->setText(err);
+        }
+    });
+    connect(resetDefaultBtn_, &QPushButton::clicked, this, [this]() {
+        if (!currentAlgo_) return;
+        applyParameterValues(currentAlgo_->defaultParameters());
+        const QSignalBlocker block(presetCombo_);
+        presetCombo_->setCurrentIndex(0);
+        if (deletePresetBtn_) deletePresetBtn_->setEnabled(false);
+        resultLabel_->setText(QStringLiteral("已恢复算法默认参数"));
+    });
 }
 
 void FilterParameterDialog::openForAlgorithm(const QString &algorithmId) {
@@ -197,11 +277,54 @@ void FilterParameterDialog::openForAlgorithm(const QString &algorithmId) {
                            ? QStringLiteral("应用当前参数")
                            : QStringLiteral("执行 %1").arg(currentAlgo_->displayName()));
     rebuildParameterForm();
+    rebuildPresetCombo();
     syncActiveWindow();
     adjustSize();
     show();
     raise();
     activateWindow();
+}
+
+void FilterParameterDialog::rebuildPresetCombo() {
+    if (!presetCombo_ || !currentAlgo_) return;
+    const QSignalBlocker block(presetCombo_);
+    presetCombo_->clear();
+    presetCombo_->addItem(QStringLiteral("（当前/自定义）"), QString());
+    const auto list = proc::ProcessingPresetStore::instance().algorithmPresets(currentAlgo_->id());
+    for (const auto &p : list) {
+        const QString label = p.builtIn ? (p.name + QStringLiteral(" [内置]")) : p.name;
+        presetCombo_->addItem(label, p.id);
+    }
+    if (deletePresetBtn_) deletePresetBtn_->setEnabled(false);
+}
+
+void FilterParameterDialog::applyParameterValues(const proc::FilterParameterMap &params) {
+    if (!currentAlgo_) return;
+    for (const auto &desc : currentAlgo_->parameterSchema()) {
+        QWidget *w = paramWidgets_.value(desc.key, nullptr);
+        if (!w) continue;
+        const QVariant val = params.contains(desc.key) ? params.value(desc.key) : desc.defaultValue;
+        switch (desc.kind) {
+        case proc::ParameterKind::Int:
+            if (auto *s = qobject_cast<QSpinBox *>(w)) s->setValue(val.toInt());
+            break;
+        case proc::ParameterKind::Double:
+            if (auto *ds = qobject_cast<QDoubleSpinBox *>(w)) ds->setValue(val.toDouble());
+            break;
+        case proc::ParameterKind::Bool:
+            if (auto *chk = qobject_cast<QCheckBox *>(w)) chk->setChecked(val.toBool());
+            break;
+        case proc::ParameterKind::Enum:
+            if (auto *cb = qobject_cast<QComboBox *>(w)) {
+                const int idx = cb->findData(val.toString());
+                if (idx >= 0) cb->setCurrentIndex(idx);
+            }
+            break;
+        case proc::ParameterKind::FilePath:
+            if (auto *le = qobject_cast<QLineEdit *>(w)) le->setText(val.toString());
+            break;
+        }
+    }
 }
 
 void FilterParameterDialog::rebuildParameterForm() {
@@ -255,6 +378,30 @@ void FilterParameterDialog::rebuildParameterForm() {
             editor = combo;
             break;
         }
+        case proc::ParameterKind::FilePath: {
+            auto *rowWidget = new QWidget(formContainer_);
+            auto *h = new QHBoxLayout(rowWidget);
+            h->setContentsMargins(0, 0, 0, 0);
+            h->setSpacing(4);
+            auto *edit = new QLineEdit(val.toString(), rowWidget);
+            edit->setPlaceholderText(QStringLiteral("可选：选择参考图像文件…"));
+            auto *browse = new QPushButton(QStringLiteral("浏览…"), rowWidget);
+            browse->setProperty("variant", QStringLiteral("secondary"));
+            h->addWidget(edit, 1);
+            h->addWidget(browse);
+            connect(browse, &QPushButton::clicked, this, [this, edit]() {
+                const QString path = QFileDialog::getOpenFileName(
+                    this, QStringLiteral("选择参考图像文件"),
+                    AppSettings::instance().lastImageDirectory(),
+                    io::openImageDialogFilter());
+                if (!path.isEmpty()) edit->setText(path);
+            });
+            edit->setToolTip(desc.tooltip);
+            paramWidgets_.insert(desc.key, edit);
+            paramForm_->addRow(desc.label + QStringLiteral("："), rowWidget);
+            editor = nullptr; // Already added
+            break;
+        }
         }
         if (editor) {
             editor->setToolTip(desc.tooltip);
@@ -282,6 +429,9 @@ proc::FilterParameterMap FilterParameterDialog::collectParameters() const {
             break;
         case proc::ParameterKind::Enum:
             map.insert(desc.key, qobject_cast<QComboBox *>(w)->currentData().toString());
+            break;
+        case proc::ParameterKind::FilePath:
+            map.insert(desc.key, qobject_cast<QLineEdit *>(w)->text().trimmed());
             break;
         }
     }
@@ -643,17 +793,37 @@ MeasurementListDialog::MeasurementListDialog(
     root->addWidget(table_, 1);
 
     auto *row = new QHBoxLayout;
+    cnrRefBtn_ = new QPushButton(QStringLiteral("设为 CNR 参考背景"), this);
+    cnrRefBtn_->setProperty("variant", QStringLiteral("secondary"));
+    cnrRefBtn_->setToolTip(QStringLiteral("指定一个面积 ROI 作为参考背景，自动计算其他所有 ROI 的对比度噪声比 (CNR)"));
     deleteBtn_ = new QPushButton(QStringLiteral("删除选中"), this);
     deleteBtn_->setProperty("variant", QStringLiteral("secondary"));
     clearBtn_ = new QPushButton(QStringLiteral("清空全部"), this);
     clearBtn_->setProperty("variant", QStringLiteral("secondary"));
     exportBtn_ = new QPushButton(QStringLiteral("导出 CSV…"), this);
     exportBtn_->setProperty("variant", QStringLiteral("primary"));
+    row->addWidget(cnrRefBtn_);
     row->addWidget(deleteBtn_);
     row->addWidget(clearBtn_);
     row->addStretch(1);
     row->addWidget(exportBtn_);
     root->addLayout(row);
+
+    connect(cnrRefBtn_, &QPushButton::clicked, this, [this]() {
+        auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
+        if (!win || !win->canvas()) return;
+        const int r = table_->currentRow();
+        if (r < 0 || !table_->item(r, 0)) return;
+        const auto id = table_->item(r, 0)->text().toULongLong();
+        const auto nextId = (win->canvas()->cnrReferenceMeasurementId() == id) ? 0ULL : id;
+        win->canvas()->setCnrReferenceMeasurementId(nextId);
+        refreshTable();
+        if (onStatusFeedback) {
+            onStatusFeedback(nextId != 0 ? QStringLiteral("已设 ROI #%1 为 CNR 参考背景").arg(nextId)
+                                         : QStringLiteral("已取消 CNR 参考背景"),
+                             false);
+        }
+    });
 
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this]() {
         auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
@@ -713,11 +883,14 @@ void MeasurementListDialog::refreshTable() {
             .arg(mm > 1e-9 ? QStringLiteral("%1 mm/px").arg(mm, 0, 'f', 5)
                            : QStringLiteral("像素模式 (px)")));
     const QSignalBlocker block(table_);
+    const auto cnrRefId = win->canvas()->cnrReferenceMeasurementId();
     table_->setRowCount(static_cast<int>(items.size()));
     for (int i = 0; i < static_cast<int>(items.size()); ++i) {
         const auto &m = items[static_cast<std::size_t>(i)];
+        QString kindStr = proc::measurementKindName(m.kind);
+        if (m.id == cnrRefId) kindStr += QStringLiteral(" [CNR基]");
         table_->setItem(i, 0, new QTableWidgetItem(QString::number(m.id)));
-        table_->setItem(i, 1, new QTableWidgetItem(proc::measurementKindName(m.kind)));
+        table_->setItem(i, 1, new QTableWidgetItem(kindStr));
         table_->setItem(i, 2, new QTableWidgetItem(m.primaryDisplayText(mm)));
         table_->setItem(i, 3, new QTableWidgetItem(m.secondaryDisplayText(mm)));
     }
