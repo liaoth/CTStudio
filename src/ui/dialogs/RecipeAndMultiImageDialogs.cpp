@@ -398,6 +398,17 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     reloadRecipeList();
 }
 
+PresetRecipeDialog::~PresetRecipeDialog() {
+    if (batchJobId_ != 0) {
+        imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(QStringLiteral("recipe.batch"));
+        batchJobId_ = 0;
+    }
+    if (batchTaskId_ != 0 && onTaskFinish) {
+        onTaskFinish(batchTaskId_);
+        batchTaskId_ = 0;
+    }
+}
+
 void PresetRecipeDialog::syncActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     targetWindowLabel_->setText(win ? win->displayTitle() : QStringLiteral("无活动图像"));
@@ -488,26 +499,17 @@ void PresetRecipeDialog::applyCurrentRecipeToActiveWindow() {
     const auto recipe = collectRecipeFromEditor();
     statusLabel_->setText(QStringLiteral("正在执行配方「%1」…").arg(recipe.name));
     QPointer<PresetRecipeDialog> guard(this);
-    QPointer<ImageWindow> winGuard(win);
-    const quint64 taskId = onTaskBegin
-                               ? onTaskBegin(QStringLiteral("配方：%1").arg(recipe.name), 5,
-                                             [winGuard]() { if (winGuard) winGuard->cancelRunningFilter(); })
-                               : 0;
-    const bool started = win->applyRecipeAsync(
+    (void)win->applyRecipeAsync(
         recipe, applyOnRawCheck_->isChecked(),
-        [guard, taskId](int pct) {
-            if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
-        },
-        [guard, taskId](const proc::RecipeExecutionResult &res) {
+        {},
+        [guard](const proc::RecipeExecutionResult &res) {
             if (!guard) return;
-            if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
             guard->statusLabel_->setText(res.ok ? res.summary : res.errorMessage);
             if (guard->onStatusFeedback) {
                 guard->onStatusFeedback(res.ok ? res.summary : res.errorMessage, !res.ok && !res.canceled);
             }
             guard->syncActiveWindow();
         });
-    if (!started && taskId != 0 && onTaskFinish) onTaskFinish(taskId);
 }
 
 void PresetRecipeDialog::batchApplyCurrentRecipe() {
@@ -523,6 +525,10 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
     const auto recipe = collectRecipeFromEditor();
     statusLabel_->setText(QStringLiteral("批量执行配方中（共 %1 张）…").arg(paths.size()));
 
+    if (batchTaskId_ != 0 && onTaskFinish) {
+        onTaskFinish(batchTaskId_);
+        batchTaskId_ = 0;
+    }
     QPointer<PresetRecipeDialog> guard(this);
     const quint64 taskId = onTaskBegin
                                ? onTaskBegin(QStringLiteral("批量配方 (%1张)").arg(paths.size()), 0,
@@ -533,6 +539,7 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
                                                  }
                                              })
                                : 0;
+    batchTaskId_ = taskId;
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::BackgroundBatch;
     sub.coalesceKey = QStringLiteral("recipe.batch");
@@ -577,10 +584,14 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
         out.ok = true;
         out.payload = std::make_shared<int>(okCount);
     };
-    sub.onCompleted = [guard, taskId, total = paths.size(), outDir](const imaging::JobOutcome &out) {
-        if (!guard) return;
+    sub.onCompleted = [guard, taskId, finishCb = onTaskFinish, total = paths.size(), outDir](const imaging::JobOutcome &out) {
+        if (!guard) {
+            if (taskId != 0 && finishCb) finishCb(taskId);
+            return;
+        }
         guard->batchJobId_ = 0;
-        if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
+        if (guard->batchTaskId_ == taskId) guard->batchTaskId_ = 0;
+        if (taskId != 0 && finishCb) finishCb(taskId);
         if (out.canceled) {
             guard->statusLabel_->setText(QStringLiteral("批量配方执行已取消"));
             if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
@@ -594,7 +605,10 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
     };
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
     batchJobId_ = handle.jobId;
-    if (!handle.valid() && taskId != 0 && onTaskFinish) onTaskFinish(taskId);
+    if (!handle.valid() && taskId != 0 && onTaskFinish) {
+        if (batchTaskId_ == taskId) batchTaskId_ = 0;
+        onTaskFinish(taskId);
+    }
 }
 
 // ============================================================================
@@ -665,11 +679,20 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
     rf->addRow(QStringLiteral("待配准图 (Moving)："), movRow);
 
     regTransformCombo_ = new QComboBox(regCard);
+    regTransformCombo_->setObjectName(QStringLiteral("MultiImageRegTransformCombo"));
     regTransformCombo_->addItem(QStringLiteral("平移配准 (ITK Translation)"), static_cast<int>(proc::RegistrationTransformKind::Translation));
     regTransformCombo_->addItem(QStringLiteral("刚体配准 (ITK Euler2D 平移+旋转)"), static_cast<int>(proc::RegistrationTransformKind::RigidEuler2D));
     regTransformCombo_->addItem(QStringLiteral("仿射配准 (ITK Affine 缩放/剪切/旋转)"), static_cast<int>(proc::RegistrationTransformKind::Affine));
     regTransformCombo_->addItem(QStringLiteral("弹性配准 (ITK B-Spline 非刚性)"), static_cast<int>(proc::RegistrationTransformKind::BSplineDeformable));
-    regTransformCombo_->setCurrentIndex(1);
+    {
+        const int alignSetting = std::clamp(AppSettings::instance().multiImageAlignMode(), 0, 2);
+        const proc::RegistrationTransformKind defaultKind =
+            (alignSetting == 0) ? proc::RegistrationTransformKind::Translation
+            : (alignSetting == 2) ? proc::RegistrationTransformKind::Affine
+                                  : proc::RegistrationTransformKind::RigidEuler2D;
+        const int defIdx = regTransformCombo_->findData(static_cast<int>(defaultKind));
+        regTransformCombo_->setCurrentIndex(defIdx >= 0 ? defIdx : 1);
+    }
     rf->addRow(QStringLiteral("变换模型："), regTransformCombo_);
 
     regMetricCombo_ = new QComboBox(regCard);

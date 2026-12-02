@@ -552,7 +552,8 @@ JobHandle DisplayPreparationService::requestFftSpectrumPreview(
     std::uint64_t requestGeneration,
     ImageBuffer buffer,
     QPointer<QObject> receiver,
-    std::function<void(PreparedFftSpectrumResult)> onReady) {
+    std::function<void(PreparedFftSpectrumResult)> onReady,
+    bool logScale) {
     if (buffer.isNull() || !onReady) return {};
 
     const std::uint64_t bufId = buffer.bufferId();
@@ -563,7 +564,7 @@ JobHandle DisplayPreparationService::requestFftSpectrumPreview(
     sub.coalesceKey = QStringLiteral("fft:%1").arg(documentInstanceId);
     sub.inputBuffer = buffer;
     sub.receiver = receiver;
-    sub.work = [buffer, bufId, requestGeneration](const JobExecutionContext &ctx, JobOutcome &out) {
+    sub.work = [buffer, bufId, requestGeneration, logScale](const JobExecutionContext &ctx, JobOutcome &out) {
         if (ctx.isCanceled()) {
             out.canceled = true;
             out.errorKind = JobErrorKind::Canceled;
@@ -572,7 +573,7 @@ JobHandle DisplayPreparationService::requestFftSpectrumPreview(
         auto res = std::make_shared<PreparedFftSpectrumResult>();
         res->bufferId = bufId;
         res->requestGeneration = requestGeneration;
-        res->preview = proc::computeFftSpectrumPreview(buffer.readOnlyMatView());
+        res->preview = proc::computeFftSpectrumPreview(buffer.readOnlyMatView(), logScale);
         out.ok = !res->preview.magnitudeImage.isNull() && !ctx.isCanceled();
         out.payload = std::move(res);
     };

@@ -417,10 +417,18 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
         | ads::CDockManager::AutoHideOpenOnDragHover);
     d_->outer = new ads::CDockManager(d_->window);
     d_->window->setCentralWidget(d_->outer);
+    connect(d_->outer, &ads::CDockManager::floatingWidgetCreated, this,
+            [this](ads::CFloatingDockContainer *floating) {
+        attachAllCommandsToFloatingWindow(floating);
+    });
 
     auto *host = new DocumentHost;
     d_->documentHost = host;
     d_->inner = host->dockManager();
+    connect(d_->inner, &ads::CDockManager::floatingWidgetCreated, this,
+            [this](ads::CFloatingDockContainer *floating) {
+        attachAllCommandsToFloatingWindow(floating);
+    });
     installEvenSplitTracking(d_->inner, this);
     connect(d_->inner, &ads::CDockManager::focusedDockWidgetChanged, this,
             [this](ads::CDockWidget *, ads::CDockWidget *now) {
@@ -605,18 +613,27 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
         showStatusMessage(QStringLiteral("就绪"), false, 0);
     });
     layoutTitleSearch();
-    auto *searchShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")),
-                                         d_->window);
-    connect(searchShortcut, &QShortcut::activated, this, [this]() {
+    auto *searchAction = new QAction(QStringLiteral("命令搜索"), d_->window);
+    searchAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
+    searchAction->setShortcutContext(Qt::WindowShortcut);
+    connect(searchAction, &QAction::triggered, this, [this]() {
+        if (d_->window && d_->window->isVisible()) {
+            d_->window->raise();
+            d_->window->activateWindow();
+        }
         d_->search->openSearch();
         layoutTitleSearch();
     });
-    auto *closeSearch = new QShortcut(QKeySequence(Qt::Key_Escape), d_->search);
-    closeSearch->setContext(Qt::WidgetShortcut);
-    connect(closeSearch, &QShortcut::activated, this, [this]() {
-        d_->search->clear();
-        d_->window->ribbonBar()->setFocus();
-        layoutTitleSearch();
+    d_->commands.registerAction(QStringLiteral("workbench.command_search"), searchAction,
+                                QStringLiteral("工作区"), QStringLiteral("导航"));
+    attachActionToShellWindows(searchAction);
+    connect(&d_->commands, &CommandRegistry::shortcutChanged, this,
+            [this](const QString &id, const QKeySequence &shortcut) {
+        if (id != QStringLiteral("workbench.command_search") || !d_->search) return;
+        const QString text = shortcut.toString(QKeySequence::NativeText);
+        d_->search->setPlaceholderText(
+            text.isEmpty() ? QStringLiteral("搜索命令")
+                           : QStringLiteral("搜索命令（%1）").arg(text));
     });
     connect(d_->searchButton, &QToolButton::clicked, this, [this]() {
         d_->search->openSearch();
@@ -752,6 +769,7 @@ bool WorkbenchShell::addCommand(const QString &id, QAction *action,
         return false;
     }
     if (!action->parent()) action->setParent(d_->window);
+    attachActionToShellWindows(action);
     auto *ribbon = d_->window->ribbonBar();
     auto *category = ribbon->categoryByName(page);
     if (!category) category = ribbon->addCategoryPage(page);
@@ -1589,12 +1607,40 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
         }
         if (event->type() == QEvent::FocusOut) state("uiKeyboardFocus", false);
     }
+    if (event->type() == QEvent::ShortcutOverride) {
+        if (widget && (qobject_cast<QDialog *>(widget->window()) ||
+                       widget->window()->windowType() == Qt::Popup)) return false;
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Escape) {
+            if (d_->search && (watched == d_->search || (widget && d_->search->isAncestorOf(widget)))) {
+                event->accept();
+                return true;
+            }
+            for (auto *parent = widget; parent; parent = parent->parentWidget()) {
+                if (auto *flyout = qobject_cast<ads::CAutoHideDockContainer *>(parent)) {
+                    if (!flyout->isHidden()) {
+                        event->accept();
+                        return true;
+                    }
+                }
+            }
+        }
+    }
     if (event->type() == QEvent::KeyPress) {
         // Modal dialogs and popup menus own their key handling, even when their
         // QObject parent is inside an auto-hide panel.
         if (widget && (qobject_cast<QDialog *>(widget->window()) ||
                        widget->window()->windowType() == Qt::Popup)) return false;
         auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Escape && d_->search &&
+            (watched == d_->search || (widget && d_->search->isAncestorOf(widget)))) {
+            d_->search->clear();
+            if (d_->window && d_->window->ribbonBar()) {
+                d_->window->ribbonBar()->setFocus();
+            }
+            layoutTitleSearch();
+            return true;
+        }
         if (key->key() == Qt::Key_F6 && !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier))) {
             QList<ads::CDockWidgetTab *> tabs;
             for (auto *manager : {d_->inner, d_->outer})
@@ -1941,6 +1987,33 @@ bool WorkbenchShell::toggleDocumentFocus() {
 
 bool WorkbenchShell::isDocumentFocused() const {
     return !d_->focusDockState.isEmpty();
+}
+
+void WorkbenchShell::attachActionToShellWindows(QAction *action) {
+    if (!action) return;
+    action->setShortcutContext(Qt::WindowShortcut);
+    if (d_->window && !d_->window->actions().contains(action)) {
+        d_->window->addAction(action);
+    }
+    for (auto *manager : {d_->outer, d_->inner}) {
+        if (!manager) continue;
+        for (auto *floating : manager->floatingWidgets()) {
+            if (floating && !floating->actions().contains(action)) {
+                floating->addAction(action);
+            }
+        }
+    }
+}
+
+void WorkbenchShell::attachAllCommandsToFloatingWindow(
+    ads::CFloatingDockContainer *floating) {
+    if (!floating) return;
+    for (const auto &cmd : d_->commands.commands()) {
+        if (cmd.action && !floating->actions().contains(cmd.action)) {
+            cmd.action->setShortcutContext(Qt::WindowShortcut);
+            floating->addAction(cmd.action);
+        }
+    }
 }
 
 void WorkbenchShell::setDocumentHostAddAction(QAction *action) {

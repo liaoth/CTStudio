@@ -187,3 +187,11 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
   - Release 构建 0 错误；Release CTest **6/6 全部通过**（`WorkbenchKit` 3.05s、`CtMigration` 11.38s、`CtAcquisition` 7.42s、`CtImageProcessing` 4.88s、`CtImagePipeline` 7.25s、`CtVisual` 49.63s）。
   - Debug 构建 0 错误；Debug 核心 5 套 CTest（`WorkbenchKit`、`CtMigration`、`CtAcquisition`、`CtImageProcessing`、`CtImagePipeline`）全部 100% 通过。
 - 未验证边界：Windows 资源管理器真实外部文件拖拽投放事件、Windows 系统托盘气球通知/任务栏交互与真实硬件联机采集受自动化测试环境限制未进行实机人工点击验收；已通过单元测试验证对应逻辑路径。
+
+## 2026-12-02 静态滤波实时预览补充验收
+
+- 版本：`2a1d259e` 加工作区首轮修复与 I09a/I09b 追加修改；MSVC 14.44、Qt 6.11.0、OpenCV 4.12.0、ITK 5.4.4，隔离 Release 完整构建。
+- 交互：预览仅使用独立显示缓冲，参数调整不提交像素和历史；状态文字提示“预览”“点击执行应用”。确认执行只提交一次；取消、关闭/隐藏、切换目标和换图均恢复工作图显示，并拒绝迟到结果。
+- 回归：新增三项 `CtImagePipeline.FilterPreview*` 3/3 通过；全量 CTest 6/6 通过（124.03 秒），含 `CtVisual` 67.91 秒。具体测试与命令见[审查文档追加记录](CODE_REVIEW_CONSOLIDATED_2026-12-02.md#实时预览补充复审与修复2026-12-02)。
+- 实际截图：`out/acceptance/filter-preview-fix-20261202/targeted-captures/` 与 `full-captures/` 分别保存专项及全量运行的 `preview-panel.png`、`preview-window.png`；已目视检查两次面板，提示完整、控件对齐、按钮可读，无截断或重叠。主程序 `CTStudio.exe --ui-snapshot .../app-snapshots --no-restore` 退出码 0、20/20 场景通过；已查看深色滤波浮窗及浅色工作区，布局/工具栏/面板/状态栏保持协调。
+- 范围：未增加主题令牌或控件样式；本轮未运行 Debug 或跨屏混合 DPI；采用隔离模拟项目，不连接真实设备。

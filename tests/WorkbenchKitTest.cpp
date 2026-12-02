@@ -8,6 +8,7 @@
 #include <DockManager.h>
 #include <DockWidget.h>
 #include <DockWidgetTab.h>
+#include <FloatingDockContainer.h>
 
 #include <QAction>
 #include <QApplication>
@@ -15,7 +16,9 @@
 #include <QDialog>
 #include <QFile>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -423,6 +426,126 @@ TEST(WorkbenchKitTest, MultiTabSplitSplitsOneToOne) {
     QApplication::processEvents();
     EXPECT_LE(qAbs(shell.documentPaneSize(QStringLiteral("tab.1")).height() -
                    shell.documentPaneSize(QStringLiteral("tab.3")).height()), 2);
+}
+
+TEST(WorkbenchKitTest, CommandRegistryLockAndConflictChecks) {
+    workbench::CommandRegistry registry;
+    QAction saveAct(QStringLiteral("保存布局"));
+    saveAct.setShortcut(QKeySequence(QStringLiteral("Ctrl+S")));
+    QAction openAct(QStringLiteral("打开"));
+    openAct.setShortcut(QKeySequence(QStringLiteral("Ctrl+O")));
+    QAction searchAct(QStringLiteral("命令搜索"));
+    searchAct.setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
+
+    ASSERT_TRUE(registry.registerAction(QStringLiteral("ws.save"), &saveAct,
+                                        QStringLiteral("工作区"), QStringLiteral("布局")));
+    ASSERT_TRUE(registry.registerAction(QStringLiteral("file.open"), &openAct,
+                                        QStringLiteral("文件"), QStringLiteral("文件")));
+    ASSERT_TRUE(registry.registerAction(QStringLiteral("ws.search"), &searchAct,
+                                        QStringLiteral("工作区"), QStringLiteral("导航")));
+
+    EXPECT_TRUE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(QStringLiteral("Ctrl+K")), QKeySequence(QStringLiteral("Ctrl+K"))));
+    EXPECT_TRUE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(QStringLiteral("Ctrl+K")), QKeySequence(QStringLiteral("Ctrl+K, Ctrl+S"))));
+    EXPECT_TRUE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(QStringLiteral("Ctrl+K, Ctrl+S")), QKeySequence(QStringLiteral("Ctrl+K"))));
+    EXPECT_FALSE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(QStringLiteral("Ctrl+S")), QKeySequence(QStringLiteral("Ctrl+Shift+S"))));
+    EXPECT_FALSE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(), QKeySequence(QStringLiteral("Ctrl+S"))));
+
+    ASSERT_TRUE(registry.setShortcutLocked(QStringLiteral("ws.save"), true));
+    EXPECT_TRUE(registry.isShortcutLocked(QStringLiteral("ws.save")));
+    EXPECT_FALSE(registry.setShortcut(QStringLiteral("ws.save"), QKeySequence()));
+    EXPECT_FALSE(registry.setShortcut(QStringLiteral("ws.save"), QKeySequence(QStringLiteral("Ctrl+Alt+S"))));
+    EXPECT_EQ(saveAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+S")));
+
+    EXPECT_TRUE(registry.isShortcutReserved(QKeySequence(QStringLiteral("Ctrl+S")), QStringLiteral("file.open")));
+    EXPECT_TRUE(registry.isShortcutReserved(QKeySequence(QStringLiteral("Ctrl+S, Ctrl+A")), QStringLiteral("file.open")));
+    EXPECT_FALSE(registry.setShortcut(QStringLiteral("file.open"), QKeySequence(QStringLiteral("Ctrl+S"))));
+    EXPECT_FALSE(registry.setShortcut(QStringLiteral("file.open"), QKeySequence(QStringLiteral("Ctrl+S, Ctrl+A"))));
+    EXPECT_EQ(openAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+O")));
+
+    EXPECT_TRUE(registry.setShortcut(QStringLiteral("file.open"), QKeySequence(QStringLiteral("Ctrl+Alt+O"))));
+    EXPECT_EQ(openAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+Alt+O")));
+    registry.resetAllShortcuts();
+    EXPECT_EQ(openAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+O")));
+    EXPECT_EQ(saveAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+S")));
+}
+
+TEST(WorkbenchKitTest, ShellShortcutsWorkAcrossRibbonPagesAndFloatingWindows) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("shortcut-scope")));
+    TestModule module;
+    ASSERT_TRUE(shell.registerModule(module));
+
+    int pageBCount = 0;
+    int menuCount = 0;
+    auto *pageBAct = new QAction(QStringLiteral("页面B命令"), shell.window());
+    pageBAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+B")));
+    QObject::connect(pageBAct, &QAction::triggered, [&pageBCount]() { ++pageBCount; });
+    ASSERT_TRUE(shell.addCommand(QStringLiteral("test.pageb"), pageBAct,
+                                 {QStringLiteral("工具页"), QStringLiteral("操作"),
+                                  workbench::CommandSize::Small, {}}));
+
+    auto *menuAct = new QAction(QStringLiteral("菜单命令"), shell.window());
+    menuAct->setShortcut(QKeySequence(QStringLiteral("F12")));
+    QObject::connect(menuAct, &QAction::triggered, [&menuCount]() { ++menuCount; });
+    ASSERT_TRUE(shell.addCommand(QStringLiteral("test.menu"), menuAct,
+                                 {QStringLiteral("设备页"), QStringLiteral("急停"),
+                                  workbench::CommandSize::MenuOnly, QStringLiteral("菜单")}));
+
+    auto *floatContent = new QWidget;
+    auto *floatEdit = new QLineEdit(floatContent);
+    ASSERT_TRUE(shell.addPanel(QStringLiteral("test.float"), QStringLiteral("浮动工具"),
+                               floatContent, {workbench::DockLocation::Right, {}, 0, 0, true, false}));
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"), QStringLiteral("doc.s1"),
+                                   QStringLiteral("Doc S1")));
+    shell.window()->resize(1000, 700);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    // Verify shell registers command search (Ctrl+K) in CommandRegistry
+    ASSERT_NE(shell.commands().action(QStringLiteral("workbench.command_search")), nullptr);
+    EXPECT_EQ(shell.commands().action(QStringLiteral("workbench.command_search"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+K")));
+
+    // Verify actions are attached to main window with WindowShortcut context
+    EXPECT_TRUE(shell.window()->actions().contains(pageBAct));
+    EXPECT_TRUE(shell.window()->actions().contains(menuAct));
+    EXPECT_EQ(pageBAct->shortcutContext(), Qt::WindowShortcut);
+    EXPECT_EQ(menuAct->shortcutContext(), Qt::WindowShortcut);
+
+    // Open floating tool panel and float the document -> both floating windows must receive all actions
+    ASSERT_TRUE(shell.showPanel(QStringLiteral("test.float"), true));
+    ASSERT_TRUE(shell.floatDocument(QStringLiteral("doc.s1")));
+    QApplication::processEvents();
+
+    auto *toolFloat = qobject_cast<ads::CFloatingDockContainer *>(floatContent->window());
+    auto *docFloat = qobject_cast<ads::CFloatingDockContainer *>(
+        shell.documentWidget(QStringLiteral("doc.s1"))->window());
+    ASSERT_NE(toolFloat, nullptr);
+    ASSERT_NE(docFloat, nullptr);
+    EXPECT_TRUE(toolFloat->actions().contains(pageBAct));
+    EXPECT_TRUE(toolFloat->actions().contains(menuAct));
+    EXPECT_TRUE(toolFloat->actions().contains(
+        shell.commands().action(QStringLiteral("workbench.command_search"))));
+    EXPECT_TRUE(docFloat->actions().contains(pageBAct));
+    EXPECT_TRUE(docFloat->actions().contains(menuAct));
+    EXPECT_TRUE(docFloat->actions().contains(
+        shell.commands().action(QStringLiteral("workbench.command_search"))));
+
+    // Disabled action must not execute
+    menuAct->setEnabled(false);
+    EXPECT_FALSE(shell.commands().execute(QStringLiteral("test.menu")));
+    EXPECT_EQ(menuCount, 0);
+    menuAct->setEnabled(true);
+    EXPECT_TRUE(shell.commands().execute(QStringLiteral("test.menu")));
+    EXPECT_EQ(menuCount, 1);
+
+    // Focusing QLineEdit inside floating panel works cleanly without crash
+    floatEdit->setFocus();
+    QApplication::processEvents();
 }
 
 int main(int argc, char **argv) {

@@ -132,6 +132,7 @@ private:
     QPointer<QAction> compareRawAction_;
     QPointer<QAction> advCompareRawAction_;
     QHash<int, QPointer<QAction>> toolActions_;
+    QHash<QString, QPointer<ImageWindow>> trackedImages_;
 };
 
 class DeviceModule final : public workbench::IWorkbenchModule {

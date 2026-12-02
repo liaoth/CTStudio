@@ -507,6 +507,7 @@ endif()
 # ---------------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
     set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
@@ -525,7 +526,7 @@ if(BUILD_TESTING)
 
     add_executable(CtMigrationTest tests/CtMigrationTest.cpp)
     target_link_libraries(CtMigrationTest PRIVATE
-        ct_application_modules ct_logging GTest::gtest Qt6::Widgets)
+        ct_application_modules ct_logging GTest::gtest Qt6::Widgets Qt6::Test)
     add_dependencies(CtMigrationTest ct_fluent_icons ct_opencv_dlls)
     ct_enable_utf8(CtMigrationTest)
     set_target_properties(CtMigrationTest PROPERTIES DEBUG_POSTFIX "")

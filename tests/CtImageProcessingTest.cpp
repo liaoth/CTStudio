@@ -5,6 +5,7 @@
 #include "ui/dialogs/AdvancedImageDialogs.h"
 #include "ui/dialogs/DisplayAnalysisDialogs.h"
 #include "ui/dialogs/ImageToolDialogs.h"
+#include "ui/dialogs/SettingsDialog.h"
 #include "ui/windows/ImageWindow.h"
 #include "Logging.h"
 #include "ui/windows/SplashScreen.h"
@@ -24,8 +25,11 @@
 #include <workbench/WorkbenchShell.h>
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileSystemModel>
 #include <QImage>
@@ -985,6 +989,82 @@ TEST(CtImageProcessing, FftSpectrumAndSymmetricNotchRemovesPeriodicStripes) {
     EXPECT_LT(cleanStd, rawStd * 0.20) << "FFT notch failed to remove periodic striping: " << rawStd << " -> " << cleanStd;
 }
 
+TEST(CtImageProcessing, P2_FftShiftCoversOddDimensionsAndExactSymmetricPeaks) {
+    // 15x15 has cv::getOptimalDFTSize(15) == 15 (odd!).
+    // A 1-cycle horizontal sine wave has unshifted DFT peaks at (1,0) and (14,0);
+    // after exact circular fftShift by (floor(15/2)=7, 7), DC is at (7,7),
+    // positive peak at (8,7), and negative peak MUST be at (6,7) — NOT stranded at (14,0)!
+    const int n = 15;
+    ASSERT_EQ(cv::getOptimalDFTSize(n), n);
+    cv::Mat sine15(n, n, CV_16UC1);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const double v = 30000.0 + 12000.0 * std::sin(2.0 * kPi * x / n);
+            sine15.at<std::uint16_t>(y, x) = static_cast<std::uint16_t>(std::lround(v));
+        }
+    }
+
+    const auto spec = ct::proc::computeFftSpectrumPreview(sine15);
+    ASSERT_FALSE(spec.magnitudeImage.isNull());
+    ASSERT_EQ(spec.paddedWidth, n);
+    ASSERT_EQ(spec.paddedHeight, n);
+
+    const auto pxAt = [&](int x, int y) -> int {
+        return spec.magnitudeImage.constScanLine(y)[x];
+    };
+    const int dcVal = pxAt(7, 7);
+    const int posPeak = pxAt(8, 7);
+    const int negPeak = pxAt(6, 7);
+    const int strandedCorner = pxAt(14, 0);
+
+    EXPECT_EQ(dcVal, 255) << "DC must be centered at (7, 7) for 15x15 odd spectrum";
+    EXPECT_GT(posPeak, 150) << "Positive frequency peak must be at (8, 7)";
+    EXPECT_GT(negPeak, 150) << "Negative frequency peak must be at (6, 7), not stranded at (14, 0)";
+    EXPECT_LE(std::abs(posPeak - negPeak), 2) << "Conjugate peaks (6,7) and (8,7) must match symmetrically";
+    EXPECT_LT(strandedCorner, 20) << "Unshifted bin (14,0) must not remain stranded after fftShift";
+    // Verify no other non-DC pixel in the entire 15x15 spectrum exceeds the symmetric (6,7)/(8,7) peaks
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            if ((x == 7 && y == 7) || (x == 8 && y == 7) || (x == 6 && y == 7)) continue;
+            EXPECT_LT(pxAt(x, y), negPeak - 100) << "Unexpected peak at (" << x << "," << y << ")";
+        }
+    }
+
+    // Clicking the (6,7) peak corresponds to uNorm = (6 - 7) / 15 = -1/15, vNorm = 0
+    ct::proc::FftFilterOptions opts;
+    opts.type = ct::proc::FftFilterType::NotchOnly;
+    opts.profile = ct::proc::FftFilterProfile::Ideal;
+    opts.preserveDc = true;
+    opts.notches = {{-1.0 / static_cast<double>(n), 0.0, 0.09}};
+
+    const auto filtered = ct::proc::applyFftFilter(sine15, opts);
+    ASSERT_TRUE(filtered.ok);
+    const double beforeStd = roiStdDev(sine15, cv::Rect(0, 0, n, n));
+    const double afterStd = roiStdDev(filtered.outputMat, cv::Rect(0, 0, n, n));
+    EXPECT_LT(afterStd, beforeStd * 0.05)
+        << "Notch at odd-size shifted peak (6,7) must suppress 15x15 sine wave: "
+        << beforeStd << " -> " << afterStd;
+
+    // Odd x Even (15x16), Even x Odd (16x15), 15x1, and 1x15 must all shift cleanly
+    for (const cv::Size sz : {cv::Size(15, 16), cv::Size(16, 15), cv::Size(15, 1), cv::Size(1, 15)}) {
+        cv::Mat m(sz.height, sz.width, CV_16UC1);
+        for (int y = 0; y < sz.height; ++y) {
+            auto *row = m.ptr<std::uint16_t>(y);
+            for (int x = 0; x < sz.width; ++x) {
+                const double s = std::sin(2.0 * kPi * (x + y) / std::max(2, std::max(sz.width, sz.height)));
+                row[x] = static_cast<std::uint16_t>(std::round(30000.0 + 10000.0 * s));
+            }
+        }
+        const auto sp = ct::proc::computeFftSpectrumPreview(m, true);
+        EXPECT_FALSE(sp.magnitudeImage.isNull());
+        EXPECT_EQ(sp.magnitudeImage.width(), cv::getOptimalDFTSize(sz.width));
+        EXPECT_EQ(sp.magnitudeImage.height(), cv::getOptimalDFTSize(sz.height));
+        const auto spLin = ct::proc::computeFftSpectrumPreview(m, false);
+        EXPECT_FALSE(spLin.magnitudeImage.isNull());
+        EXPECT_EQ(spLin.magnitudeImage.size(), sp.magnitudeImage.size());
+    }
+}
+
 // ============================================================================
 // 13. Percentile Auto W/L, Detailed Histogram, Line Profile & ROI CNR
 // ============================================================================
@@ -1258,6 +1338,174 @@ TEST(CtImageProcessing, AllNewFloatingStudioDialogsOpenAndSyncCleanly) {
     shell.commands().resetAllShortcuts();
     EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.fit"))->shortcut(),
               QKeySequence(QStringLiteral("Ctrl+0")));
+}
+
+TEST(CtImageProcessing, P2_UncalibratedMeasurementNeverFabricatesMicrometerValues) {
+    auto &s = ct::AppSettings::instance();
+    const int savedUnit = s.measurementUnit();
+    const int savedDecimals = s.measurementDecimals();
+    const auto restore = qScopeGuard([&]() {
+        s.setMeasurementUnit(savedUnit);
+        s.setMeasurementDecimals(savedDecimals);
+    });
+
+    s.setMeasurementDecimals(2);
+    ct::proc::MeasurementItem line;
+    line.id = 1;
+    line.kind = ct::proc::MeasurementKind::Line;
+    line.points = {QPointF(10.0, 20.0), QPointF(20.0, 20.0)};
+    line.fullLengthPx = 10.0;
+
+    ct::proc::MeasurementItem rect;
+    rect.id = 2;
+    rect.kind = ct::proc::MeasurementKind::Rectangle;
+    rect.points = {QPointF(10.0, 10.0), QPointF(20.0, 20.0)};
+    rect.widthPx = 10.0;
+    rect.heightPx = 10.0;
+    rect.areaPx2 = 100.0;
+    rect.perimeterPx = 40.0;
+
+    // Uncalibrated (pixelSpacingMm == 0.0) in Auto/mm/um/px MUST stay in px / px^2
+    for (int unitMode : {0, 1, 2, 3}) {
+        s.setMeasurementUnit(unitMode);
+        const QString lineCallout = ct::ImageCanvas::formatMeasurementCallout(line, 0.0);
+        const QString rectCallout = ct::ImageCanvas::formatMeasurementCallout(rect, 0.0);
+        EXPECT_TRUE(lineCallout.contains(QStringLiteral("10.00 px")))
+            << "unitMode=" << unitMode << " got: " << lineCallout.toStdString();
+        EXPECT_FALSE(lineCallout.contains(QStringLiteral("µm")));
+        EXPECT_FALSE(lineCallout.contains(QStringLiteral("mm")));
+        EXPECT_TRUE(rectCallout.contains(QStringLiteral("px")))
+            << "unitMode=" << unitMode << " got: " << rectCallout.toStdString();
+        EXPECT_FALSE(rectCallout.contains(QStringLiteral("µm")));
+        EXPECT_FALSE(rectCallout.contains(QStringLiteral("mm")));
+    }
+
+    EXPECT_TRUE(line.primaryDisplayText(0.0).contains(QStringLiteral("px")));
+    EXPECT_FALSE(line.primaryDisplayText(0.0).contains(QStringLiteral("mm")));
+    const QString csvUncal = ct::proc::exportMeasurementsCsv({line, rect}, 0.0);
+    EXPECT_TRUE(csvUncal.contains(QStringLiteral("px")));
+    EXPECT_FALSE(csvUncal.contains(QStringLiteral("µm")));
+
+    // Calibrated (0.05 mm/px) formats accurately across um/mm/px
+    s.setMeasurementUnit(2);
+    EXPECT_TRUE(ct::ImageCanvas::formatMeasurementCallout(line, 0.05).contains(QStringLiteral("500.00 µm")));
+    EXPECT_TRUE(ct::ImageCanvas::formatMeasurementCallout(rect, 0.05).contains(QStringLiteral("250000.00 µm²")));
+    s.setMeasurementUnit(1);
+    EXPECT_TRUE(ct::ImageCanvas::formatMeasurementCallout(line, 0.05).contains(QStringLiteral("0.50 mm")));
+    s.setMeasurementUnit(3);
+    EXPECT_TRUE(ct::ImageCanvas::formatMeasurementCallout(line, 0.05).contains(QStringLiteral("10.00 px")));
+}
+
+TEST(CtImageProcessing, P2_ProcessingSettingsDriveRuntimeConsumersAndCancelReverts) {
+    auto &s = ct::AppSettings::instance();
+    const double savedGamma = s.defaultGamma();
+    const int savedBins = s.histogramBins();
+    const bool savedLivePrev = s.filterLivePreview();
+    const bool savedFftLog = s.fftLogScaleDefault();
+    const int savedAlign = s.multiImageAlignMode();
+    const auto restore = qScopeGuard([&]() {
+        s.setDefaultGamma(savedGamma);
+        s.setHistogramBins(savedBins);
+        s.setFilterLivePreview(savedLivePrev);
+        s.setFftLogScaleDefault(savedFftLog);
+        s.setMultiImageAlignMode(savedAlign);
+        s.save();
+    });
+
+    s.setDefaultGamma(2.2);
+    s.setHistogramBins(128);
+    s.setFilterLivePreview(false);
+    s.setFftLogScaleDefault(false);
+    s.setMultiImageAlignMode(2); // Affine
+
+    workbench::WorkbenchShell shell(testAppInfo(QStringLiteral("i09-settings-consumers")));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    QString docId;
+    ASSERT_TRUE(images.openSample(0, &docId));
+    shell.activateDocument(docId);
+    QApplication::processEvents();
+
+    auto *win = images.activeImage();
+    ASSERT_NE(win, nullptr);
+    ASSERT_NE(win->canvas(), nullptr);
+
+    // 1. defaultGamma = 2.2 drives new image & fresh load
+    EXPECT_NEAR(win->canvas()->viewState().gamma, 2.2, 1e-3);
+    win->canvas()->applyWindowLevel(win->canvas()->viewState().center,
+                                    win->canvas()->viewState().width, 1.0, false);
+    EXPECT_NEAR(win->canvas()->viewState().gamma, 1.0, 1e-3);
+    QImage freshImg(32, 32, QImage::Format_Grayscale16);
+    freshImg.fill(10000);
+    win->canvas()->setImage(freshImg);
+    EXPECT_NEAR(win->canvas()->viewState().gamma, 2.2, 1e-3);
+
+    // 2. histogramBins = 128 drives WindowLevelHistogramDialog
+    images.openWindowLevelHistogramDialog();
+    ASSERT_NE(images.windowLevelDialog(), nullptr);
+    QElapsedTimer histTimer;
+    histTimer.start();
+    int observedBins = 0;
+    while (histTimer.elapsed() < 3000) {
+        QApplication::processEvents();
+        for (auto *child : images.windowLevelDialog()->findChildren<QWidget *>()) {
+            const QVariant v = child->property("histogramBinCount");
+            if (v.isValid() && v.toInt() > 0) {
+                observedBins = v.toInt();
+                break;
+            }
+        }
+        if (observedBins > 0) break;
+    }
+    EXPECT_EQ(observedBins, 128);
+
+    // 3. filterLivePreview = false initializes FilterParameterDialog checkbox
+    images.openFilterDialog(QStringLiteral("denoise.gaussian"));
+    ASSERT_NE(images.filterDialog(), nullptr);
+    auto *livePrevChk = images.filterDialog()->findChild<QCheckBox *>(QStringLiteral("FilterLivePreviewCheck"));
+    ASSERT_NE(livePrevChk, nullptr);
+    EXPECT_FALSE(livePrevChk->isChecked());
+
+    // 4. fftLogScaleDefault = false initializes FftFilterDialog checkbox & alters preview
+    images.openFftFilterDialog();
+    ASSERT_NE(images.fftDialog(), nullptr);
+    auto *fftLogChk = images.fftDialog()->findChild<QCheckBox *>(QStringLiteral("FftLogScaleCheck"));
+    ASSERT_NE(fftLogChk, nullptr);
+    EXPECT_FALSE(fftLogChk->isChecked());
+    cv::Mat ramp(32, 32, CV_16UC1);
+    for (int y = 0; y < 32; ++y) {
+        auto *row = ramp.ptr<std::uint16_t>(y);
+        for (int x = 0; x < 32; ++x) row[x] = static_cast<std::uint16_t>((x * 700 + y * 300) % 65535);
+    }
+    const auto specLog = ct::proc::computeFftSpectrumPreview(ramp, true);
+    const auto specLin = ct::proc::computeFftSpectrumPreview(ramp, false);
+    ASSERT_FALSE(specLog.magnitudeImage.isNull());
+    ASSERT_FALSE(specLin.magnitudeImage.isNull());
+    EXPECT_NE(specLog.magnitudeImage, specLin.magnitudeImage);
+
+    // 5. multiImageAlignMode = 2 (Affine) initializes MultiImageStudioDialog transform combo
+    images.openMultiImageStudioDialog(0);
+    ASSERT_NE(images.multiImageDialog(), nullptr);
+    auto *alignCombo = images.multiImageDialog()->findChild<QComboBox *>(
+        QStringLiteral("MultiImageRegTransformCombo"));
+    ASSERT_NE(alignCombo, nullptr);
+    EXPECT_EQ(alignCombo->currentData().toInt(),
+              static_cast<int>(ct::proc::RegistrationTransformKind::Affine));
+
+    // 6. Cancelling SettingsDialog does NOT apply modified processing settings
+    {
+        ct::SettingsDialog dlg(shell.window(), nullptr, &shell.commands());
+        for (auto *sp : dlg.findChildren<QDoubleSpinBox *>()) {
+            if (qAbs(sp->value() - 2.2) < 1e-3 && sp->maximum() == 5.0) {
+                sp->setValue(3.5);
+                break;
+            }
+        }
+        static_cast<QDialog &>(dlg).reject();
+    }
+    EXPECT_NEAR(s.defaultGamma(), 2.2, 1e-3);
+    EXPECT_EQ(s.histogramBins(), 128);
+    EXPECT_EQ(s.multiImageAlignMode(), 2);
 }
 
 } // namespace

@@ -207,6 +207,7 @@ void SettingsDialog::buildUi() {
     sideLayout->addWidget(brandBox);
 
     auto *nav = new QListWidget(sidebar);
+    nav_ = nav;
     nav->setObjectName(QStringLiteral("SettingsNav"));
     nav->setIconSize(QSize(18, 18));
     nav->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -596,6 +597,7 @@ void SettingsDialog::buildUi() {
     metrology->addStretch();
 
     // 6. 快捷键
+    shortcutsPageIndex_ = nav->count();
     auto *shortcutsPage = addPage(
         QStringLiteral("快捷键"),
         QStringLiteral("自定义常用功能的组合键绑定（保留 Ctrl+S 保存布局），修改保存后立即生效。"),
@@ -941,6 +943,26 @@ bool SettingsDialog::saveToSettings() {
     };
     if (!validateDirectory(imageDirectoryEdit_) || !validateDirectory(exportDirectoryEdit_))
         return false;
+    if (commands_) {
+        const QStringList conflicts = detectShortcutConflicts();
+        if (!conflicts.isEmpty()) {
+            if (shortcutConflictLabel_) {
+                shortcutConflictLabel_->setVisible(true);
+                shortcutConflictLabel_->setText(
+                    QStringLiteral("快捷键冲突，无法保存：%1").arg(conflicts.join(QStringLiteral("；"))));
+            }
+            if (nav_ && shortcutsPageIndex_ >= 0) {
+                nav_->setCurrentRow(shortcutsPageIndex_);
+            }
+            if (isVisible()) {
+                QMessageBox::warning(
+                    this, QStringLiteral("快捷键冲突"),
+                    QStringLiteral("存在快捷键冲突或与保留快捷键重叠，请调整后再保存：\n\n%1")
+                        .arg(conflicts.join(QStringLiteral("\n"))));
+            }
+            return false;
+        }
+    }
     s.setRestoreLayoutOnStartup(restoreLayoutCheck_->isChecked());
     s.setAutoSaveLayoutOnClose(autoSaveLayoutCheck_->isChecked());
     s.setMaximizeOnStartup(maximizeCheck_->isChecked());
@@ -1001,8 +1023,14 @@ bool SettingsDialog::saveToSettings() {
     if (commands_) {
         QJsonObject scObj;
         for (const auto &cmd : commands_->commands()) {
+            if (commands_->isShortcutLocked(cmd.id)) {
+                commands_->setShortcut(cmd.id, cmd.defaultShortcut);
+                continue;
+            }
             const QKeySequence seq = pendingShortcuts_.value(cmd.id, cmd.action ? cmd.action->shortcut() : QKeySequence());
-            commands_->setShortcut(cmd.id, seq);
+            if (!commands_->setShortcut(cmd.id, seq)) {
+                return false;
+            }
             if (seq != cmd.defaultShortcut) {
                 scObj.insert(cmd.id, seq.toString(QKeySequence::PortableText));
             }
@@ -1032,6 +1060,75 @@ void SettingsDialog::setColorButtonHex(QPushButton *btn, const QString &hex) {
             .arg(safe, darkText ? QStringLiteral("#111111") : QStringLiteral("#FFFFFF")));
 }
 
+QStringList SettingsDialog::detectShortcutConflicts() const {
+    QStringList conflicts;
+    if (!commands_) return conflicts;
+
+    struct Entry {
+        QString id;
+        QString title;
+        QKeySequence seq;
+        QKeySequence defaultSeq;
+        bool locked = false;
+    };
+    QVector<Entry> entries;
+    const auto allCmds = commands_->commands();
+    entries.reserve(allCmds.size());
+    for (const auto &cmd : allCmds) {
+        if (!cmd.action) continue;
+        const bool locked = commands_->isShortcutLocked(cmd.id);
+        const QKeySequence seq = locked
+                                     ? cmd.defaultShortcut
+                                     : pendingShortcuts_.value(cmd.id, cmd.action->shortcut());
+        if (locked && pendingShortcuts_.contains(cmd.id) &&
+            pendingShortcuts_.value(cmd.id) != cmd.defaultShortcut) {
+            conflicts.append(QStringLiteral("%1 为保留快捷键 (%2)，不可修改或清空")
+                                 .arg(cmd.action->text(),
+                                      cmd.defaultShortcut.toString(QKeySequence::PortableText)));
+        }
+        entries.append({cmd.id, cmd.action->text(), seq, cmd.defaultShortcut, locked});
+    }
+
+    for (int i = 0; i < entries.size(); ++i) {
+        if (entries[i].seq.isEmpty()) continue;
+        for (int j = i + 1; j < entries.size(); ++j) {
+            if (entries[j].seq.isEmpty()) continue;
+            if (!workbench::CommandRegistry::shortcutsConflict(entries[i].seq, entries[j].seq)) {
+                continue;
+            }
+            const QString s1 = entries[i].seq.toString(QKeySequence::PortableText);
+            const QString s2 = entries[j].seq.toString(QKeySequence::PortableText);
+            if (entries[i].locked || entries[j].locked) {
+                const auto &lockedEntry = entries[i].locked ? entries[i] : entries[j];
+                const auto &otherEntry = entries[i].locked ? entries[j] : entries[i];
+                conflicts.append(QStringLiteral("%1 与保留快捷键 %2 冲突（%3 / %4）")
+                                     .arg(otherEntry.seq.toString(QKeySequence::PortableText),
+                                          lockedEntry.seq.toString(QKeySequence::PortableText),
+                                          otherEntry.title, lockedEntry.title));
+            } else if (s1 == s2) {
+                conflicts.append(QStringLiteral("%1（%2 / %3）")
+                                     .arg(s1, entries[i].title, entries[j].title));
+            } else {
+                conflicts.append(QStringLiteral("前缀冲突 %1 / %2（%3 / %4）")
+                                     .arg(s1, s2, entries[i].title, entries[j].title));
+            }
+        }
+    }
+    return conflicts;
+}
+
+void SettingsDialog::refreshShortcutConflictBanner() {
+    if (!shortcutConflictLabel_) return;
+    const QStringList conflicts = detectShortcutConflicts();
+    shortcutConflictLabel_->setVisible(!conflicts.isEmpty());
+    if (!conflicts.isEmpty()) {
+        shortcutConflictLabel_->setText(
+            QStringLiteral("快捷键冲突：%1").arg(conflicts.join(QStringLiteral("；"))));
+    } else {
+        shortcutConflictLabel_->clear();
+    }
+}
+
 void SettingsDialog::populateShortcutsTable(const QString &filter) {
     if (!shortcutTable_) return;
     shortcutTable_->setRowCount(0);
@@ -1041,29 +1138,13 @@ void SettingsDialog::populateShortcutsTable(const QString &filter) {
         return;
     }
     const QString needle = filter.trimmed().toLower();
-    auto checkConflicts = [this]() {
-        QHash<QString, QStringList> used;
-        for (auto it = pendingShortcuts_.cbegin(); it != pendingShortcuts_.cend(); ++it) {
-            if (it.value().isEmpty()) continue;
-            const QString key = it.value().toString(QKeySequence::PortableText);
-            if (auto *act = commands_->action(it.key())) {
-                used[key].append(act->text());
-            }
-        }
-        QStringList conflicts;
-        for (auto it = used.cbegin(); it != used.cend(); ++it) {
-            if (it.value().size() > 1) {
-                conflicts.append(QStringLiteral("%1 (%2)").arg(it.key(), it.value().join(QStringLiteral(" / "))));
-            }
-        }
-        shortcutConflictLabel_->setVisible(!conflicts.isEmpty());
-        if (!conflicts.isEmpty()) {
-            shortcutConflictLabel_->setText(QStringLiteral("快捷键冲突：%1").arg(conflicts.join(QStringLiteral("；"))));
-        }
-    };
 
     for (const auto &cmd : commands_->commands()) {
         if (!cmd.action) continue;
+        const bool locked = commands_->isShortcutLocked(cmd.id);
+        if (locked) {
+            pendingShortcuts_.insert(cmd.id, cmd.defaultShortcut);
+        }
         const QString title = cmd.action->text();
         const QString cat = cmd.page + QStringLiteral(" / ") + cmd.group;
         if (!needle.isEmpty() && !title.toLower().contains(needle) &&
@@ -1076,33 +1157,50 @@ void SettingsDialog::populateShortcutsTable(const QString &filter) {
         catItem->setFlags(catItem->flags() & ~Qt::ItemIsEditable);
         auto *titleItem = new QTableWidgetItem(title);
         titleItem->setFlags(titleItem->flags() & ~Qt::ItemIsEditable);
+        if (locked) {
+            titleItem->setToolTip(QStringLiteral("保留快捷键，不可修改或清空"));
+        }
         shortcutTable_->setItem(row, 0, catItem);
         shortcutTable_->setItem(row, 1, titleItem);
 
-        auto *edit = new QKeySequenceEdit(pendingShortcuts_.value(cmd.id), shortcutTable_);
-        edit->setMaximumSequenceLength(1);
+        auto *edit = new QKeySequenceEdit(
+            locked ? cmd.defaultShortcut : pendingShortcuts_.value(cmd.id), shortcutTable_);
+        edit->setObjectName(QStringLiteral("ShortcutEdit_") + cmd.id);
+        edit->setMaximumSequenceLength(2);
         if (auto *le = edit->findChild<QLineEdit *>()) {
             le->setPlaceholderText(QStringLiteral("按下组合键…"));
         }
         const QString cmdId = cmd.id;
-        connect(edit, &QKeySequenceEdit::keySequenceChanged, this,
-                [this, cmdId, checkConflicts](const QKeySequence &seq) {
-                    pendingShortcuts_.insert(cmdId, seq);
-                    checkConflicts();
-                });
+        if (locked) {
+            edit->setEnabled(false);
+            edit->setToolTip(QStringLiteral("保留快捷键，不可修改或清空"));
+        } else {
+            connect(edit, &QKeySequenceEdit::keySequenceChanged, this,
+                    [this, cmdId](const QKeySequence &seq) {
+                        pendingShortcuts_.insert(cmdId, seq);
+                        refreshShortcutConflictBanner();
+                    });
+        }
         shortcutTable_->setCellWidget(row, 2, edit);
 
-        auto *clearBtn = new QPushButton(QStringLiteral("清空"), shortcutTable_);
+        auto *clearBtn = new QPushButton(locked ? QStringLiteral("已保留") : QStringLiteral("清空"),
+                                         shortcutTable_);
+        clearBtn->setObjectName(QStringLiteral("ShortcutClear_") + cmd.id);
         clearBtn->setProperty("variant", QStringLiteral("secondary"));
         clearBtn->setStyleSheet(QStringLiteral("padding: 2px 6px; min-height: 20px;"));
-        connect(clearBtn, &QPushButton::clicked, this, [this, cmdId, edit, checkConflicts]() {
-            edit->clear();
-            pendingShortcuts_.insert(cmdId, QKeySequence());
-            checkConflicts();
-        });
+        if (locked) {
+            clearBtn->setEnabled(false);
+            clearBtn->setToolTip(QStringLiteral("保留快捷键，不可修改或清空"));
+        } else {
+            connect(clearBtn, &QPushButton::clicked, this, [this, cmdId, edit]() {
+                edit->clear();
+                pendingShortcuts_.insert(cmdId, QKeySequence());
+                refreshShortcutConflictBanner();
+            });
+        }
         shortcutTable_->setCellWidget(row, 3, clearBtn);
     }
-    checkConflicts();
+    refreshShortcutConflictBanner();
 }
 
 void SettingsDialog::reject() {

@@ -99,11 +99,21 @@ public:
     void presentPreparedDisplay(const QImage &display,
                                 const imaging::CachedBufferStats &stats,
                                 bool wasEmptyBeforePresent = false,
-                                bool sizeChanged = false);
+                                bool sizeChanged = false,
+                                std::uint64_t mappingVersion = 0);
     void syncWindowStateWithoutRebuild(double center, double width, double gamma, bool invert);
-    void setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId);
+    void setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId,
+                                std::uint64_t mappingVersion = 0);
     void injectPreparedStats(const imaging::CachedBufferStats &stats);
     std::uint64_t displayedBufferId() const noexcept { return displayedBufferId_; }
+    std::uint64_t displayMappingVersion() const noexcept { return displayMappingVersion_; }
+    std::uint64_t displayedMappingVersion() const noexcept { return displayedMappingVersion_; }
+    bool isDisplayMappingCurrent() const noexcept {
+        return !display_.isNull() &&
+               displayedBufferId_ != 0 &&
+               displayedBufferId_ == activeBuffer().bufferId() &&
+               displayedMappingVersion_ == displayMappingVersion_;
+    }
 
     bool loadImage(const QString &path, QString *error = nullptr);
     bool loadRawImage(const QString &path, const io::RawImportOptions &opts,
@@ -125,7 +135,11 @@ public:
     bool isComparingRaw() const noexcept { return showingRawComparison_; }
     bool hasProcessedImage() const noexcept { return document()->hasProcessedWorking(); }
     QString activeFilterLabel() const { return document()->activeFilterLabel(); }
+    // Transient presentation only: never replaces ImageDocument working pixels.
+    void setFilterPreviewBuffer(imaging::ImageBuffer buffer);
+    bool hasFilterPreview() const noexcept { return !filterPreviewBuffer_.isNull(); }
     const imaging::ImageBuffer &activeBuffer() const noexcept {
+        if (!showingRawComparison_ && !filterPreviewBuffer_.isNull()) return filterPreviewBuffer_;
         return document()->activeBuffer(showingRawComparison_);
     }
     QImage rawSourceImage() const { return document()->rawBuffer().toQImage(); }
@@ -147,6 +161,8 @@ public:
     const std::vector<proc::MeasurementItem> &measurements() const noexcept {
         return document()->measurements();
     }
+    static QString formatMeasurementCallout(const proc::MeasurementItem &item,
+                                            double pixelSpacingMm);
     std::uint64_t selectedMeasurementId() const noexcept { return selectedMeasurementId_; }
     void setSelectedMeasurementId(std::uint64_t id);
     std::uint64_t allocateMeasurementId() noexcept { return document()->allocateMeasurementId(); }
@@ -261,7 +277,10 @@ private:
     std::unique_ptr<imaging::ImageDocument> ownedFallbackDoc_;
 
     QImage display_;
+    imaging::ImageBuffer filterPreviewBuffer_;
     std::uint64_t displayedBufferId_ = 0;
+    std::uint64_t displayMappingVersion_ = 1;
+    std::uint64_t displayedMappingVersion_ = 0;
 
     // Cached W/L/gamma/invert lookup table (avoids rebuilding 65536-entry LUT on every frame)
     std::vector<quint8> cachedLut_;

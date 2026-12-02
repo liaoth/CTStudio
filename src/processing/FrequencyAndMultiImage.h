@@ -51,7 +51,7 @@ struct FftSpectrumPreview {
     int paddedHeight = 0;
 };
 
-FftSpectrumPreview computeFftSpectrumPreview(const cv::Mat &src);
+FftSpectrumPreview computeFftSpectrumPreview(const cv::Mat &src, bool logScale = true);
 
 FilterExecutionResult applyFftFilter(const cv::Mat &input,
                                      const FftFilterOptions &opts,

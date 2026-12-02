@@ -165,7 +165,8 @@ public:
         std::uint64_t requestGeneration,
         ImageBuffer buffer,
         QPointer<QObject> receiver,
-        std::function<void(PreparedFftSpectrumResult)> onReady);
+        std::function<void(PreparedFftSpectrumResult)> onReady,
+        bool logScale = true);
 };
 
 } // namespace ct::imaging

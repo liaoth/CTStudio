@@ -3,6 +3,7 @@
 #include "ui/theme/IconManager.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/dialogs/ImageSaveDialog.h"
+#include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/windows/ImageWindow.h"
 #include "ui/components/LogPanel.h"
 #include "Logging.h"
@@ -13,6 +14,7 @@
 
 #include <DockWidget.h>
 #include <DockWidgetTab.h>
+#include <FloatingDockContainer.h>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -20,12 +22,15 @@
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeySequenceEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScrollBar>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTimer>
 
 #include <workbench/CommandRegistry.h>
@@ -714,6 +719,304 @@ TEST(CtMigration, AppearanceAtomicUpdateIconCacheAndCanvasFastPath) {
     EXPECT_FALSE(rendered.isNull());
     EXPECT_GT(rendered.width(), 500);
     EXPECT_GT(rendered.height(), 300);
+}
+
+TEST(CtMigration, P2_ShortcutMatrixCrossRibbonPagesAndFloatingWindows) {
+    workbench::WorkbenchShell shell(info(QStringLiteral("i10-shortcut-matrix")));
+    ct::ImageModule images(shell);
+    ct::DeviceModule devices(shell);
+    ct::LogModule logs(shell);
+    ct::SettingsModule settingsMod(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    ASSERT_TRUE(shell.registerModule(devices));
+    ASSERT_TRUE(shell.registerModule(logs));
+    ASSERT_TRUE(shell.registerModule(settingsMod));
+
+    QString docId;
+    ASSERT_TRUE(images.openSample(0, &docId));
+    shell.window()->resize(1200, 800);
+    shell.window()->show();
+    shell.window()->raise();
+    shell.window()->activateWindow();
+    QApplication::processEvents();
+    QTest::qWait(20);
+
+    // Collect every bound command in CommandRegistry and replace slots with spy counters
+    // (zero destructive/hardware actions; purely verifying Qt shortcut routing & reachability).
+    struct BoundSpy {
+        QString id;
+        QAction *action = nullptr;
+        QKeySequence seq;
+        int hits = 0;
+    };
+    QVector<BoundSpy> spies;
+    for (const auto &cmd : shell.commands().commands()) {
+        if (!cmd.action || cmd.action->shortcut().isEmpty()) continue;
+        // Skip Ctrl+Tab because Qt focus/tab-chain intercepts Tab on some widgets inconsistently
+        // across platforms; verify all other 38+ shortcuts including F12, F9, Shift+F9, Ctrl+K, Ctrl+S, Esc!
+        if (cmd.id == QStringLiteral("ct.image.next_tab")) continue;
+        spies.append({cmd.id, cmd.action.data(), cmd.action->shortcut(), 0});
+    }
+    ASSERT_GE(spies.size(), 35);
+    for (int i = 0; i < spies.size(); ++i) {
+        spies[i].action->disconnect();
+        spies[i].action->setEnabled(true);
+        QObject::connect(spies[i].action, &QAction::triggered, [&spies, i]() {
+            ++spies[i].hits;
+        });
+    }
+
+    auto focusAndActivate = [](QWidget *target) {
+        ASSERT_NE(target, nullptr);
+        QWidget *top = target->window();
+        top->raise();
+        top->activateWindow();
+        target->setFocus(Qt::OtherFocusReason);
+        QApplication::processEvents();
+        QTest::qWait(10);
+    };
+
+    auto triggerAndExpect = [&](QWidget *target, const QString &contextLabel) {
+        // Re-enable all spied actions because UI focus/panel updates may disable undo/redo/compare
+        // when the active document has no edit history yet.
+        for (int i = 0; i < spies.size(); ++i) {
+            spies[i].action->setEnabled(true);
+        }
+        for (int i = 0; i < spies.size(); ++i) {
+            const auto combo = spies[i].seq[0];
+            const int before = spies[i].hits;
+            QTest::keyClick(target, combo.key(), combo.keyboardModifiers(), 0);
+            QApplication::processEvents();
+            EXPECT_EQ(spies[i].hits, before + 1)
+                << "Shortcut " << spies[i].seq.toString(QKeySequence::PortableText).toStdString()
+                << " (" << spies[i].id.toStdString() << ") failed in "
+                << contextLabel.toStdString();
+        }
+    };
+
+    // 1. Main window: verify EVERY bound shortcut works across ALL Ribbon pages!
+    auto *activeImg = images.activeImage();
+    ASSERT_NE(activeImg, nullptr);
+    const QStringList pages = shell.pageTitles();
+    ASSERT_GE(pages.size(), 7);
+    for (const QString &page : pages) {
+        ASSERT_TRUE(shell.setCurrentPage(page));
+        focusAndActivate(activeImg->canvas());
+        triggerAndExpect(activeImg->canvas(), QStringLiteral("MainWindow/") + page);
+    }
+
+    // 2. Floating ADS tool panel: verify EVERY bound shortcut works while floating panel has focus!
+    images.openFilterDialog(QStringLiteral("denoise.gaussian"));
+    auto *filterPanel = images.filterDialog();
+    ASSERT_NE(filterPanel, nullptr);
+    QApplication::processEvents();
+    ASSERT_NE(filterPanel->window(), shell.window())
+        << "Filter panel should open in an ADS floating window";
+    filterPanel->setFocusPolicy(Qt::StrongFocus);
+    focusAndActivate(filterPanel);
+    triggerAndExpect(filterPanel, QStringLiteral("FloatingToolPanel"));
+
+    // 3. Floating ADS document window: verify EVERY bound shortcut works while floating doc has focus!
+    ASSERT_TRUE(shell.floatDocument(docId));
+    QApplication::processEvents();
+    ASSERT_NE(activeImg->window(), shell.window())
+        << "Floated image document must live in its own CFloatingDockContainer";
+    focusAndActivate(activeImg->canvas());
+    triggerAndExpect(activeImg->canvas(), QStringLiteral("FloatingImageWindow"));
+
+    // 4. Negative checks:
+    // (a) Disabled action MUST NOT trigger (e.g. emergency stop / F12 or Ctrl+N when disabled)
+    int newIdx = -1;
+    int beamOffIdx = -1;
+    for (int i = 0; i < spies.size(); ++i) {
+        if (spies[i].id == QStringLiteral("ct.image.new")) newIdx = i;
+        if (spies[i].id == QStringLiteral("ct.acq.beamoff")) beamOffIdx = i;
+    }
+    ASSERT_GE(newIdx, 0);
+    ASSERT_GE(beamOffIdx, 0);
+    spies[beamOffIdx].action->setEnabled(false);
+    const int beamHitsBefore = spies[beamOffIdx].hits;
+    QTest::keyClick(activeImg->canvas(), Qt::Key_F12, Qt::NoModifier, 0);
+    QApplication::processEvents();
+    EXPECT_EQ(spies[beamOffIdx].hits, beamHitsBefore) << "Disabled F12 must not fire";
+    spies[beamOffIdx].action->setEnabled(true);
+
+    // (b) Modal SettingsDialog open: WindowShortcut on main/floating windows MUST NOT leak into dialog!
+    {
+        ct::SettingsDialog dlg(shell.window(), nullptr, &shell.commands());
+        dlg.show();
+        dlg.raise();
+        dlg.activateWindow();
+        dlg.setFocus();
+        QApplication::processEvents();
+        QTest::qWait(15);
+        const int newHitsBefore = spies[newIdx].hits;
+        QTest::keyClick(&dlg, Qt::Key_N, Qt::ControlModifier, 0);
+        QApplication::processEvents();
+        EXPECT_EQ(spies[newIdx].hits, newHitsBefore)
+            << "Shell Ctrl+N must NOT fire when SettingsDialog has focus";
+        static_cast<QDialog &>(dlg).reject();
+    }
+
+    // (c) Focused QLineEdit inside floating panel retains native Ctrl+Z undo without firing shell undo
+    int undoIdx = -1;
+    for (int i = 0; i < spies.size(); ++i) {
+        if (spies[i].id == QStringLiteral("ct.image.undo")) undoIdx = i;
+    }
+    if (undoIdx >= 0) {
+        QLineEdit inlineEdit(filterPanel);
+        inlineEdit.setText(QStringLiteral("abc"));
+        inlineEdit.show();
+        focusAndActivate(&inlineEdit);
+        const int undoHitsBefore = spies[undoIdx].hits;
+        QTest::keyClick(&inlineEdit, Qt::Key_Z, Qt::ControlModifier, 0);
+        QApplication::processEvents();
+        EXPECT_EQ(spies[undoIdx].hits, undoHitsBefore)
+            << "Focused QLineEdit must retain Ctrl+Z rather than firing shell undo";
+    }
+}
+
+TEST(CtMigration, P2_ShortcutConflictBlockingAndReservedCtrlSContract) {
+    auto &appSettings = ct::AppSettings::instance();
+    const QString savedJson = appSettings.customShortcutsJson();
+    const auto restore = qScopeGuard([&]() {
+        appSettings.setCustomShortcutsJson(savedJson);
+        appSettings.save();
+    });
+    appSettings.setCustomShortcutsJson(QString());
+
+    workbench::WorkbenchShell shell(info(QStringLiteral("i11-i12-shortcuts")));
+    ct::ImageModule images(shell);
+    ct::SettingsModule settingsMod(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    ASSERT_TRUE(shell.registerModule(settingsMod));
+
+    // 1. I12: ct.workspace.save (Ctrl+S) MUST be locked in CommandRegistry
+    EXPECT_TRUE(shell.commands().isShortcutLocked(QStringLiteral("ct.workspace.save")));
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.workspace.save"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+S")));
+    EXPECT_FALSE(shell.commands().setShortcut(QStringLiteral("ct.workspace.save"), QKeySequence()));
+    EXPECT_FALSE(shell.commands().setShortcut(QStringLiteral("ct.workspace.save"),
+                                              QKeySequence(QStringLiteral("Ctrl+Alt+S"))));
+    EXPECT_FALSE(shell.commands().setShortcut(QStringLiteral("ct.image.fit"),
+                                              QKeySequence(QStringLiteral("Ctrl+S"))));
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.workspace.save"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+S")));
+
+    // 2. SettingsDialog UI verification (hidden dialog so saveToSettings does not block on QMessageBox)
+    {
+        ct::SettingsDialog dlg(shell.window(), nullptr, &shell.commands());
+        auto *saveEdit = dlg.findChild<QKeySequenceEdit *>(
+            QStringLiteral("ShortcutEdit_ct.workspace.save"));
+        auto *saveClear = dlg.findChild<QPushButton *>(
+            QStringLiteral("ShortcutClear_ct.workspace.save"));
+        auto *newEdit = dlg.findChild<QKeySequenceEdit *>(
+            QStringLiteral("ShortcutEdit_ct.image.new"));
+        auto *fitEdit = dlg.findChild<QKeySequenceEdit *>(
+            QStringLiteral("ShortcutEdit_ct.image.fit"));
+        auto *searchEdit = dlg.findChild<QKeySequenceEdit *>(
+            QStringLiteral("ShortcutEdit_workbench.command_search"));
+        auto *buttons = dlg.findChild<QDialogButtonBox *>();
+        ASSERT_NE(saveEdit, nullptr);
+        ASSERT_NE(saveClear, nullptr);
+        ASSERT_NE(newEdit, nullptr);
+        ASSERT_NE(fitEdit, nullptr);
+        ASSERT_NE(searchEdit, nullptr) << "Ctrl+K command search must appear in shortcut table";
+        ASSERT_NE(buttons, nullptr);
+        auto *okBtn = buttons->button(QDialogButtonBox::Ok);
+        ASSERT_NE(okBtn, nullptr);
+
+        // I12: Ctrl+S row controls must be locked/disabled
+        EXPECT_FALSE(saveEdit->isEnabled());
+        EXPECT_FALSE(saveClear->isEnabled());
+        EXPECT_EQ(saveEdit->keySequence(), QKeySequence(QStringLiteral("Ctrl+S")));
+
+        // I11(a): Assigning Ctrl+K to ct.image.new MUST conflict with workbench.command_search & BLOCK save!
+        newEdit->setKeySequence(QKeySequence(QStringLiteral("Ctrl+K")));
+        QApplication::processEvents();
+        okBtn->click();
+        QApplication::processEvents();
+        EXPECT_EQ(dlg.result(), QDialog::Rejected) << "Dialog must stay open (not accepted) on Ctrl+K conflict";
+        EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.new"))->shortcut(),
+                  QKeySequence(QStringLiteral("Ctrl+N")));
+
+        // I11(b): Duplicate binding (ct.image.fit = Ctrl+N) MUST BLOCK save!
+        newEdit->setKeySequence(QKeySequence(QStringLiteral("Ctrl+N")));
+        fitEdit->setKeySequence(QKeySequence(QStringLiteral("Ctrl+N")));
+        QApplication::processEvents();
+        okBtn->click();
+        QApplication::processEvents();
+        EXPECT_EQ(dlg.result(), QDialog::Rejected);
+        EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.fit"))->shortcut(),
+                  QKeySequence(QStringLiteral("Ctrl+0")));
+
+        // I11(c): Prefix conflict (ct.image.fit = Ctrl+K, Ctrl+A) MUST BLOCK save!
+        fitEdit->setKeySequence(QKeySequence(QStringLiteral("Ctrl+K, Ctrl+A")));
+        QApplication::processEvents();
+        okBtn->click();
+        QApplication::processEvents();
+        EXPECT_EQ(dlg.result(), QDialog::Rejected);
+        EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.fit"))->shortcut(),
+                  QKeySequence(QStringLiteral("Ctrl+0")));
+
+        // I12(b): Stealing reserved Ctrl+S (ct.image.fit = Ctrl+S) MUST BLOCK save!
+        fitEdit->setKeySequence(QKeySequence(QStringLiteral("Ctrl+S")));
+        QApplication::processEvents();
+        okBtn->click();
+        QApplication::processEvents();
+        EXPECT_EQ(dlg.result(), QDialog::Rejected);
+        EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.fit"))->shortcut(),
+                  QKeySequence(QStringLiteral("Ctrl+0")));
+
+        // Valid non-conflicting customization MUST save cleanly!
+        fitEdit->setKeySequence(QKeySequence(QStringLiteral("Ctrl+Alt+0")));
+        QApplication::processEvents();
+        okBtn->click();
+        QApplication::processEvents();
+        EXPECT_EQ(dlg.result(), QDialog::Accepted);
+        EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.fit"))->shortcut(),
+                  QKeySequence(QStringLiteral("Ctrl+Alt+0")));
+    }
+
+    // 3. I11/I12 Load-time sanitization via applySavedShortcuts():
+    // Reset to defaults, then inject tampered JSON trying to clear Ctrl+S, steal Ctrl+S,
+    // collide with Ctrl+K, and duplicate Ctrl+N — plus one valid override!
+    shell.commands().resetAllShortcuts();
+    QJsonObject tampered;
+    tampered.insert(QStringLiteral("ct.workspace.save"), QString());                  // illegal clear of locked Ctrl+S
+    tampered.insert(QStringLiteral("ct.image.fit"), QStringLiteral("Ctrl+S"));        // illegal steal of Ctrl+S
+    tampered.insert(QStringLiteral("ct.image.actual"), QStringLiteral("Ctrl+K"));     // collides with search Ctrl+K
+    tampered.insert(QStringLiteral("ct.image.zoom_in"), QStringLiteral("Ctrl+N"));    // collides with ct.image.new
+    tampered.insert(QStringLiteral("ct.image.zoom_out"), QStringLiteral("Ctrl+Alt+9")); // valid customization
+    appSettings.setCustomShortcutsJson(
+        QString::fromUtf8(QJsonDocument(tampered).toJson(QJsonDocument::Compact)));
+    ct::applySavedShortcuts(shell.commands());
+
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.workspace.save"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+S")));
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.fit"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+0")));
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.actual"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+1")));
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.zoom_in"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+=")));
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.zoom_out"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+Alt+9")));
+
+    // 4. Clean 2-command swap in JSON MUST be preserved!
+    shell.commands().resetAllShortcuts();
+    QJsonObject cleanSwap;
+    cleanSwap.insert(QStringLiteral("ct.image.fit"), QStringLiteral("Ctrl+1"));
+    cleanSwap.insert(QStringLiteral("ct.image.actual"), QStringLiteral("Ctrl+0"));
+    appSettings.setCustomShortcutsJson(
+        QString::fromUtf8(QJsonDocument(cleanSwap).toJson(QJsonDocument::Compact)));
+    ct::applySavedShortcuts(shell.commands());
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.fit"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+1")));
+    EXPECT_EQ(shell.commands().action(QStringLiteral("ct.image.actual"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+0")));
+
+    shell.commands().resetAllShortcuts();
 }
 } // namespace
 

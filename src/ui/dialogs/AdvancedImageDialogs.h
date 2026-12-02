@@ -140,6 +140,7 @@ private:
     QSpinBox *orderSpin_ = nullptr;
     QDoubleSpinBox *notchRadiusSpin_ = nullptr;
     QCheckBox *preserveDcCheck_ = nullptr;
+    QCheckBox *logScaleCheck_ = nullptr;
     QCheckBox *applyOnRawCheck_ = nullptr;
     QLabel *resultLabel_ = nullptr;
     QPushButton *applyBtn_ = nullptr;
@@ -157,6 +158,7 @@ class PresetRecipeDialog final : public QWidget {
 public:
     explicit PresetRecipeDialog(ActiveWindowGetter activeWindowGetter,
                                 QWidget *parent = nullptr);
+    ~PresetRecipeDialog() override;
 
     void syncActiveWindow();
 
@@ -192,6 +194,7 @@ private:
     QCheckBox *applyOnRawCheck_ = nullptr;
     QLabel *statusLabel_ = nullptr;
     std::uint64_t batchJobId_ = 0;
+    quint64 batchTaskId_ = 0;
     QPushButton *deleteRecipeBtn_ = nullptr;
     QPushButton *runBtn_ = nullptr;
 };

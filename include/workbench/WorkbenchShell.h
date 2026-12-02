@@ -10,7 +10,7 @@
 #include <memory>
 
 class QWidget;
-namespace ads { class CDockAreaWidget; class CDockWidget; }
+namespace ads { class CDockAreaWidget; class CDockWidget; class CFloatingDockContainer; }
 
 namespace workbench {
 
@@ -151,6 +151,8 @@ private:
     void forceCloseDocumentNow(const QString &instanceId);
     void refreshProgressUi();
     void toggleProgressPopup();
+    void attachActionToShellWindows(QAction *action);
+    void attachAllCommandsToFloatingWindow(ads::CFloatingDockContainer *floating);
     struct Impl;
     std::unique_ptr<Impl> d_;
 };

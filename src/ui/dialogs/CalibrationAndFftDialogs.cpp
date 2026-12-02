@@ -634,12 +634,7 @@ void CalibrationDialog::runOfflineCalibration(bool dark, bool flat, bool defect)
     const QString title = names.join(QStringLiteral("+")) + QStringLiteral("校正");
 
     QPointer<CalibrationDialog> guard(this);
-    QPointer<ImageWindow> winGuard(win);
-    const quint64 taskId = onTaskBegin
-                               ? onTaskBegin(title, 15,
-                                             [winGuard]() { if (winGuard) winGuard->cancelRunningFilter(); })
-                               : 0;
-    const bool started = win->applyCustomTaskAsync(
+    (void)win->applyCustomTaskAsync(
         [maps, opts, title](const cv::Mat &in, const proc::FilterExecutionContext &ctx) {
             proc::FilterExecutionResult r;
             r.algorithmId = QStringLiteral("calib.pipeline");
@@ -654,16 +649,13 @@ void CalibrationDialog::runOfflineCalibration(bool dark, bool flat, bool defect)
             return r;
         },
         true,
-        [guard, taskId](int pct) {
-            if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
-        },
-        [guard, taskId](const proc::FilterExecutionResult &res) {
+        {},
+        [guard](const proc::FilterExecutionResult &res) {
             if (!guard) return;
-            if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
             guard->statusLabel_->setText(res.ok ? res.summary : res.errorMessage);
             if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), !res.ok);
-        });
-    if (!started && taskId != 0 && onTaskFinish) onTaskFinish(taskId);
+        },
+        title);
 }
 
 void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
@@ -972,8 +964,13 @@ FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget 
     preserveDcCheck_->setChecked(true);
     pf->addRow(preserveDcCheck_);
 
+    logScaleCheck_ = new QCheckBox(QStringLiteral("对数频谱显示 (Log)"), paramCard);
+    logScaleCheck_->setObjectName(QStringLiteral("FftLogScaleCheck"));
+    logScaleCheck_->setChecked(AppSettings::instance().fftLogScaleDefault());
+    pf->addRow(logScaleCheck_);
+
     applyOnRawCheck_ = new QCheckBox(QStringLiteral("基于原始图像执行"), paramCard);
-    applyOnRawCheck_->setChecked(true);
+    applyOnRawCheck_->setChecked(AppSettings::instance().defaultApplyOnRaw());
     pf->addRow(applyOnRawCheck_);
     bodyRow->addWidget(paramCard);
     root->addLayout(bodyRow, 1);
@@ -1016,6 +1013,10 @@ FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget 
         lastSpectrumSourceKey_.clear();
         recomputeSpectrumPreview();
     });
+    connect(logScaleCheck_, &QCheckBox::toggled, this, [this](bool) {
+        lastSpectrumSourceKey_.clear();
+        recomputeSpectrumPreview();
+    });
     connect(clearNotchBtn, &QPushButton::clicked, this, [this]() { spectrumWidget_->clearNotches(); });
     spectrumWidget_->onNotchesChanged = [this]() {
         notchSummaryLabel_->setText(
@@ -1053,11 +1054,12 @@ void FftFilterDialog::syncActiveWindow() {
         lastSpectrumSourceKey_.clear();
     } else {
         targetWindowLabel_->setText(win->displayTitle());
-        const QString key = QStringLiteral("%1|%2x%3|%4")
+        const QString key = QStringLiteral("%1|%2x%3|%4|%5")
                                 .arg(win->id())
                                 .arg(win->canvas()->imageSize().width())
                                 .arg(win->canvas()->imageSize().height())
-                                .arg(win->canvas()->activeFilterLabel());
+                                .arg(win->canvas()->activeFilterLabel())
+                                .arg(logScaleCheck_ && logScaleCheck_->isChecked() ? 1 : 0);
         if (key != lastSpectrumSourceKey_) {
             lastSpectrumSourceKey_ = key;
             recomputeSpectrumPreview();
@@ -1080,6 +1082,7 @@ void FftFilterDialog::recomputeSpectrumPreview() {
         spectrumWidget_->setSpectrumImage({});
         return;
     }
+    const bool useLogScale = !logScaleCheck_ || logScaleCheck_->isChecked();
     const std::uint64_t reqGen = ++fftReqGen_;
     QPointer<FftFilterDialog> guard(this);
     imaging::DisplayPreparationService::requestFftSpectrumPreview(
@@ -1091,7 +1094,8 @@ void FftFilterDialog::recomputeSpectrumPreview() {
         [guard, reqGen](imaging::PreparedFftSpectrumResult res) {
             if (!guard || reqGen != guard->fftReqGen_) return;
             guard->spectrumWidget_->setSpectrumImage(res.preview.magnitudeImage);
-        });
+        },
+        useLogScale);
 }
 
 proc::FftFilterOptions FftFilterDialog::collectOptions() const {
@@ -1115,29 +1119,21 @@ void FftFilterDialog::runFftFilter() {
     const auto opts = collectOptions();
     resultLabel_->setText(QStringLiteral("正在执行 FFT 频域滤波…"));
     QPointer<FftFilterDialog> guard(this);
-    QPointer<ImageWindow> winGuard(win);
-    const quint64 taskId = onTaskBegin
-                               ? onTaskBegin(QStringLiteral("FFT 频域滤波"), 5,
-                                             [winGuard]() { if (winGuard) winGuard->cancelRunningFilter(); })
-                               : 0;
-    const bool started = win->applyCustomTaskAsync(
+    (void)win->applyCustomTaskAsync(
         [opts](const cv::Mat &in, const proc::FilterExecutionContext &ctx) {
             return proc::applyFftFilter(in, opts, ctx);
         },
         applyOnRawCheck_->isChecked(),
-        [guard, taskId](int pct) {
-            if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
-        },
-        [guard, taskId](const proc::FilterExecutionResult &res) {
+        {},
+        [guard](const proc::FilterExecutionResult &res) {
             if (!guard) return;
-            if (taskId != 0 && guard->onTaskFinish) guard->onTaskFinish(taskId);
             guard->resultLabel_->setText(res.ok ? res.summary : res.errorMessage);
             if (guard->onStatusFeedback) {
                 guard->onStatusFeedback(res.ok ? res.summary : res.errorMessage, !res.ok && !res.canceled);
             }
             guard->syncButtons();
-        });
-    if (!started && taskId != 0 && onTaskFinish) onTaskFinish(taskId);
+        },
+        QStringLiteral("FFT 频域滤波"));
     syncButtons();
 }
 

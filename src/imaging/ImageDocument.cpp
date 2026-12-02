@@ -366,6 +366,7 @@ void ImageDocument::loadFromLoadedImage(const io::LoadedCtImage &loaded,
     savedWorkingBufferId_ = (kind == DocumentSourceKind::File || kind == DocumentSourceKind::Sample)
                                 ? workingBuffer_.bufferId()
                                 : 0;
+    ++sourceEpoch_;
     ++contentVersion_;
     ++metrologyInputVersion_;
     notifyChanged(true);
@@ -409,6 +410,7 @@ void ImageDocument::loadFromMemoryBuffer(ImageBuffer buffer,
     measurements_.clear();
     cnrReferenceId_ = 0;
     savedWorkingBufferId_ = markDirty ? 0 : workingBuffer_.bufferId();
+    ++sourceEpoch_;
     ++contentVersion_;
     ++metrologyInputVersion_;
     notifyChanged(true);
@@ -443,6 +445,7 @@ void ImageDocument::loadFromFrozenSnapshot(const FrozenSnapshotData &snapshot) {
     }
     // Frozen snapshots are brand-new unsaved static documents (empty history, dirty = true)
     savedWorkingBufferId_ = 0;
+    ++sourceEpoch_;
     ++contentVersion_;
     ++metrologyInputVersion_;
     notifyChanged(true);
@@ -466,6 +469,7 @@ void ImageDocument::clear() {
     measurements_.clear();
     cnrReferenceId_ = 0;
     savedWorkingBufferId_ = 0;
+    ++sourceEpoch_;
     ++contentVersion_;
     ++metrologyInputVersion_;
     notifyChanged(true);
@@ -477,8 +481,9 @@ void ImageDocument::presentLiveFrameBundle(LiveFrameBundle bundle,
     if (!bundle.valid()) return;
     const bool transitioningToLive = (sourceKind_ != DocumentSourceKind::LiveStream);
     if (transitioningToLive) {
-        // Switching into LiveStream clears any prior static pixel history
+        // Switching into LiveStream clears any prior static pixel history and advances sourceEpoch
         history_.clear();
+        ++sourceEpoch_;
     }
     sourceKind_ = DocumentSourceKind::LiveStream;
     originalSourcePath_.clear();
@@ -603,7 +608,12 @@ void ImageDocument::restoreWorkingBufferDirect(ImageBuffer working,
     }
 }
 
-void ImageDocument::markSavedToFile(const QString &savedPath, std::uint64_t savedBufferId) {
+bool ImageDocument::markSavedToFile(const QString &savedPath,
+                                    std::uint64_t savedBufferId,
+                                    std::uint64_t expectedSourceEpoch) {
+    if (expectedSourceEpoch != 0 && expectedSourceEpoch != sourceEpoch_) {
+        return false;
+    }
     const QString abs = QFileInfo(savedPath).absoluteFilePath();
     workingOutputPath_ = abs;
     if (sourceKind_ == DocumentSourceKind::Memory || sourceKind_ == DocumentSourceKind::None) {
@@ -612,6 +622,7 @@ void ImageDocument::markSavedToFile(const QString &savedPath, std::uint64_t save
     }
     savedWorkingBufferId_ = savedBufferId;
     notifyChanged(false);
+    return true;
 }
 
 proc::MeasurementItem *ImageDocument::findMeasurementMutable(std::uint64_t id) noexcept {

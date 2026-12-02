@@ -1,5 +1,6 @@
 #include "ui/dialogs/DisplayAnalysisDialogs.h"
 
+#include "AppSettings.h"
 #include "imaging/DisplayPreparationService.h"
 #include "imaging/ImageProcessingRuntime.h"
 #include "ui/components/UiPrimitives.h"
@@ -490,7 +491,8 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
         auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
         if (!win || !win->canvas() || !win->hasImage()) return;
         const double maxV = win->canvas()->maximumRawValue();
-        win->canvas()->applyWindowLevel(maxV * 0.5, maxV + 1.0, 1.0, false);
+        const double defGamma = std::clamp(AppSettings::instance().defaultGamma(), 0.05, 10.0);
+        win->canvas()->applyWindowLevel(maxV * 0.5, maxV + 1.0, defGamma, false);
         syncFromActiveWindow();
     });
     connect(quickPresetCombo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
@@ -547,6 +549,7 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
         }
     }
 
+    const int histBins = std::clamp(AppSettings::instance().histogramBins(), 32, 1024);
     const std::uint64_t reqGen = ++histReqGen_;
     const std::uint64_t docInst = win->documentInstanceId();
     QPointer<WindowLevelHistogramDialog> guard(this);
@@ -555,7 +558,7 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
         docInst,
         reqGen,
         buf,
-        256,
+        histBins,
         std::move(selectedRoi),
         this,
         [guard, reqGen](imaging::PreparedHistogramResult res) {
@@ -574,6 +577,7 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
             hist.p95Val = res.p95Val;
             hist.saturatedRatio = res.saturatedRatio;
             hist.bins = std::move(res.bins);
+            guard->plot_->setProperty("histogramBinCount", static_cast<int>(hist.bins.size()));
             guard->plot_->setHistogram(hist);
             if (hist.valid) {
                 guard->statsSummaryLabel_->setText(

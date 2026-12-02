@@ -1012,7 +1012,13 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         syncActiveImageUi();
     };
     context.observeDocuments(shell_.window(), [this, refreshDocumentStatus](
-            workbench::DocumentEvent, const QString &) {
+            workbench::DocumentEvent ev, const QString &docId) {
+        if (ev == workbench::DocumentEvent::Closed) {
+            if (auto img = trackedImages_.take(docId)) {
+                img->cancelRunningFilter();
+                img->finishAllScopedTasks();
+            }
+        }
         refreshDocumentStatus();
         QTimer::singleShot(0, shell_.window(), refreshDocumentStatus);
     });
@@ -1021,6 +1027,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         [this](const QJsonObject &state, QWidget *parent) -> QWidget * {
             const auto id = state.value(QStringLiteral("id")).toString();
             auto *image = new ImageWindow(id, parent);
+            trackedImages_.insert(id, image);
             const auto source = state.value(QStringLiteral("source")).toObject();
             if (!source.isEmpty()) {
                 QString error;
@@ -1063,13 +1070,16 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             image->onToolModeRequested = [this](ImageCanvas::ToolMode mode) {
                 setActiveToolMode(mode);
             };
-            image->onTaskBegin = [this](const QString &title, int pct, std::function<void()> onCancel) {
-                return shell_.beginTask(title, pct, std::move(onCancel));
+            auto alive = alive_;
+            image->onTaskBegin = [this, alive](const QString &title, int pct, std::function<void()> onCancel) -> quint64 {
+                return *alive ? shell_.beginTask(title, pct, std::move(onCancel)) : 0;
             };
-            image->onTaskUpdate = [this](quint64 tid, int pct, const QString &detail) {
-                shell_.updateTask(tid, pct, detail);
+            image->onTaskUpdate = [this, alive](quint64 tid, int pct, const QString &detail) {
+                if (*alive) shell_.updateTask(tid, pct, detail);
             };
-            image->onTaskFinish = [this](quint64 tid) { shell_.finishTask(tid); };
+            image->onTaskFinish = [this, alive](quint64 tid) {
+                if (*alive) shell_.finishTask(tid);
+            };
             image->onFreezeLiveSnapshotRequested = [this](ImageWindow *liveWin) -> ImageWindow * {
                 return createFrozenSnapshotFromLive(liveWin);
             };
@@ -1636,6 +1646,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             report(shell_, ok ? QStringLiteral("布局已保存")
                 : QStringLiteral("布局保存失败：%1").arg(error), !ok);
         }, true);
+    shell_.commands().setShortcutLocked(QStringLiteral("ct.workspace.save"), true);
     registerAction(context, QStringLiteral("ct.workspace.restore"), QStringLiteral("恢复布局"),
         QStringLiteral("arrow_undo"), QKeySequence(QStringLiteral("Ctrl+Shift+R")),
         {QStringLiteral("工作区"), QStringLiteral("布局"), CommandSize::Small, {}},
@@ -2054,10 +2065,71 @@ void applySavedShortcuts(workbench::CommandRegistry &registry) {
     const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
     if (!doc.isObject()) return;
     const QJsonObject obj = doc.object();
+
+    const auto commands = registry.commands();
+    QHash<QString, QKeySequence> desired;
+    QSet<QString> customizedIds;
+    for (const auto &cmd : commands) {
+        if (!cmd.action) continue;
+        desired.insert(cmd.id, cmd.shortcutLocked ? cmd.defaultShortcut : cmd.action->shortcut());
+    }
+
     for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
-        if (it.value().isString()) {
-            registry.setShortcut(it.key(), QKeySequence::fromString(it.value().toString(), QKeySequence::PortableText));
+        if (!it.value().isString()) continue;
+        const QString id = it.key();
+        if (!desired.contains(id) || registry.isShortcutLocked(id)) continue;
+        const QKeySequence seq = QKeySequence::fromString(it.value().toString(), QKeySequence::PortableText);
+        if (!seq.isEmpty() && registry.isShortcutReserved(seq, id)) continue;
+        desired.insert(id, seq);
+        customizedIds.insert(id);
+    }
+
+    // Reject any customized shortcut that collides (exact or prefix) with another
+    // command in the final desired mapping so tampered config never creates
+    // ambiguous dead shortcuts.
+    QHash<QString, QKeySequence> accepted;
+    for (const auto &cmd : commands) {
+        if (cmd.action && cmd.shortcutLocked) {
+            accepted.insert(cmd.id, cmd.defaultShortcut);
         }
+    }
+    auto conflictsWithAccepted = [&](const QKeySequence &seq, const QString &selfId) {
+        if (seq.isEmpty()) return false;
+        for (auto it = accepted.constBegin(); it != accepted.constEnd(); ++it) {
+            if (it.key() == selfId) continue;
+            if (workbench::CommandRegistry::shortcutsConflict(it.value(), seq)) return true;
+        }
+        return false;
+    };
+    // First accept non-customized commands (using their current/default shortcuts)
+    // unless a clean swap vacated them, then validate customized entries against
+    // the whole desired set.
+    for (const auto &cmd : commands) {
+        if (!cmd.action || cmd.shortcutLocked) continue;
+        const QKeySequence seq = desired.value(cmd.id);
+        if (!customizedIds.contains(cmd.id)) {
+            if (!conflictsWithAccepted(seq, cmd.id)) {
+                accepted.insert(cmd.id, seq);
+            } else {
+                accepted.insert(cmd.id, QKeySequence());
+            }
+        }
+    }
+    for (const auto &cmd : commands) {
+        if (!cmd.action || cmd.shortcutLocked || !customizedIds.contains(cmd.id)) continue;
+        const QKeySequence seq = desired.value(cmd.id);
+        if (!conflictsWithAccepted(seq, cmd.id)) {
+            accepted.insert(cmd.id, seq);
+        } else if (!conflictsWithAccepted(cmd.defaultShortcut, cmd.id)) {
+            accepted.insert(cmd.id, cmd.defaultShortcut);
+        } else {
+            accepted.insert(cmd.id, QKeySequence());
+        }
+    }
+
+    for (const auto &cmd : commands) {
+        if (!cmd.action || cmd.shortcutLocked) continue;
+        registry.setShortcut(cmd.id, accepted.value(cmd.id, cmd.defaultShortcut));
     }
 }
 

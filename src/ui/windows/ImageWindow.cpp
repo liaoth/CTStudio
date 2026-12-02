@@ -245,6 +245,7 @@ ImageWindow::ImageWindow(QString id, QWidget *parent)
     buildUi();
 
     document_->onChanged = [this](bool pixelsChanged) {
+        if (pixelsChanged) clearFilterPreview();
         if (canvas_ && !syncingScrollBars_) {
             canvas_->refreshPresentationFromDocument(pixelsChanged);
         }
@@ -270,9 +271,57 @@ ImageWindow::ImageWindow(QString id, QWidget *parent)
 
 ImageWindow::~ImageWindow() {
     activeJobId_ = 0;
+    filterPreviewJob_.cancelToken.cancel();
+    finishAllScopedTasks();
     stopLivePipelineAsync();
     if (document_) {
         imaging::ImageProcessingRuntime::instance().unregisterDocument(document_->instanceId());
+    }
+}
+
+ImageWindow::ScopedTaskHandle ImageWindow::registerScopedTask(
+    const QString &title, int initialPercent, std::function<void()> onCancel) {
+    ScopedTaskHandle h;
+    if (!onTaskBegin) {
+        h.update = [](int, const QString &) {};
+        h.finishOnce = []() {};
+        return h;
+    }
+    const quint64 tid = onTaskBegin(title, initialPercent, std::move(onCancel));
+    if (tid == 0) {
+        h.update = [](int, const QString &) {};
+        h.finishOnce = []() {};
+        return h;
+    }
+    auto doneFlag = std::make_shared<std::atomic<bool>>(false);
+    auto updateCb = onTaskUpdate;
+    auto finishCb = onTaskFinish;
+    QPointer<ImageWindow> selfGuard(this);
+
+    h.id = tid;
+    h.update = [doneFlag, updateCb, tid](int pct, const QString &detail) {
+        if (doneFlag->load()) return;
+        if (updateCb) updateCb(tid, pct, detail);
+    };
+    h.finishOnce = [doneFlag, finishCb, tid, selfGuard]() {
+        if (doneFlag->exchange(true)) return;
+        if (finishCb) finishCb(tid);
+        if (selfGuard) {
+            auto &vec = selfGuard->activeProgressTasks_;
+            vec.erase(std::remove_if(vec.begin(), vec.end(),
+                                     [tid](const ActiveProgressTask &t) { return t.taskId == tid; }),
+                      vec.end());
+        }
+    };
+    activeProgressTasks_.push_back({tid, h.finishOnce});
+    return h;
+}
+
+void ImageWindow::finishAllScopedTasks() {
+    auto pending = std::move(activeProgressTasks_);
+    activeProgressTasks_.clear();
+    for (auto &t : pending) {
+        if (t.finishOnce) t.finishOnce();
     }
 }
 
@@ -734,6 +783,79 @@ void ImageWindow::commitFilterResultUndoable(const proc::FilterExecutionResult &
     document_->commitWorkingBufferUndoable(std::move(outBuf), res.algorithmName, res.summary, true);
 }
 
+void ImageWindow::clearFilterPreview() {
+    if (!filterPreviewJob_.valid() && (!canvas_ || !canvas_->hasFilterPreview())) return;
+    ++filterPreviewGeneration_;
+    filterPreviewJob_.cancelToken.cancel();
+    if (filterPreviewJob_.valid() && document_) {
+        imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(
+            QStringLiteral("filter-preview:%1").arg(document_->instanceId()));
+    }
+    filterPreviewJob_ = {};
+    if (canvas_) canvas_->setFilterPreviewBuffer({});
+}
+
+bool ImageWindow::requestFilterPreview(
+    const QString &algorithmId, const proc::FilterParameterMap &params,
+    bool applyOnRaw,
+    std::function<void(const proc::FilterExecutionResult &)> onFinished) {
+    clearFilterPreview();
+    if (!document_ || !document_->hasImage() || isLiveStream()) return false;
+    const auto algo = proc::ImageFilterRegistry::instance().find(algorithmId);
+    if (!algo || algo->isTemporalMultiFrame()) return false;
+    const auto input = applyOnRaw ? document_->rawBuffer() : document_->workingBuffer();
+    if (input.isNull()) return false;
+    const auto generation = filterPreviewGeneration_;
+    const auto version = document_->contentVersion();
+    const auto epoch = document_->sourceEpoch();
+    const int validBits = input.validBits();
+    QPointer<ImageWindow> guard(this);
+    imaging::JobSubmission sub;
+    sub.lane = imaging::JobLane::InteractiveAnalysis;
+    sub.documentId = id_;
+    sub.documentInstanceId = document_->instanceId();
+    sub.inputContentVersion = version;
+    sub.coalesceKey = QStringLiteral("filter-preview:%1").arg(document_->instanceId());
+    sub.inputBuffer = input;
+    sub.receiver = this;
+    sub.work = [algo, input, params](const imaging::JobExecutionContext &ctx,
+                                    imaging::JobOutcome &out) {
+        if (ctx.isCanceled()) { out.canceled = true; return; }
+        // Unverified algorithms receive their own copy, just like formal filters.
+        const cv::Mat src = algo->isInputReadOnly() ? input.readOnlyMatView() : input.cloneToCvMat();
+        auto result = std::make_shared<proc::FilterExecutionResult>(
+            algo->execute(src, params, ctx.toFilterContext(true)));
+        out.ok = result->ok && !result->canceled && !ctx.isCanceled();
+        out.canceled = result->canceled || ctx.isCanceled();
+        out.errorMessage = result->errorMessage;
+        out.payload = std::move(result);
+    };
+    sub.onCompleted = [guard, generation, version, epoch, validBits,
+                       onFinished = std::move(onFinished)](const imaging::JobOutcome &out) {
+        if (!guard || generation != guard->filterPreviewGeneration_ ||
+            guard->document_->contentVersion() != version ||
+            guard->document_->sourceEpoch() != epoch || guard->isLiveStream()) return;
+        guard->filterPreviewJob_ = {};
+        proc::FilterExecutionResult result;
+        if (out.payload) result = *std::static_pointer_cast<proc::FilterExecutionResult>(out.payload);
+        result.ok = out.ok && !out.canceled && result.ok;
+        result.canceled = out.canceled;
+        if (result.errorMessage.isEmpty()) result.errorMessage = out.errorMessage;
+        if (result.ok) {
+            auto buffer = !result.outputMat.empty()
+                ? imaging::ImageBuffer::fromCvMatCopy(result.outputMat, validBits,
+                                                     imaging::IntensitySemantics::NormalizedLinear)
+                : imaging::ImageBuffer::fromQImage(result.outputImage, validBits,
+                                                  imaging::IntensitySemantics::NormalizedLinear);
+            if (buffer.isNull()) result.ok = false;
+            else guard->canvas_->setFilterPreviewBuffer(std::move(buffer));
+        }
+        if (onFinished) onFinished(result);
+    };
+    filterPreviewJob_ = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
+    return filterPreviewJob_.valid();
+}
+
 bool ImageWindow::applyFilterAsync(
     const QString &algorithmId,
     const proc::FilterParameterMap &params,
@@ -756,6 +878,21 @@ bool ImageWindow::applyFilterAsync(
     const std::uint64_t expectedVer = document_->contentVersion();
     const int validBits = inputBuf.validBits();
     QPointer<ImageWindow> selfGuard(this);
+    auto handleBox = std::make_shared<imaging::JobHandle>();
+    const auto scoped = registerScopedTask(
+        algo->displayName(), 5,
+        [handleBox, selfGuard]() {
+            if (handleBox->valid()) {
+                handleBox->cancelToken.cancel();
+                if (handleBox->documentInstanceId != 0) {
+                    imaging::ImageProcessingRuntime::instance().cancelDocumentJobs(
+                        handleBox->documentInstanceId);
+                }
+            }
+            if (selfGuard) {
+                selfGuard->cancelRunningFilter();
+            }
+        });
 
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
@@ -764,7 +901,10 @@ bool ImageWindow::applyFilterAsync(
     sub.inputContentVersion = expectedVer;
     sub.inputBuffer = inputBuf;
     sub.receiver = this;
-    sub.onProgress = std::move(onProgress);
+    sub.onProgress = [scopedUpdate = scoped.update, onProgress = std::move(onProgress)](int pct) {
+        if (scopedUpdate) scopedUpdate(pct, QString());
+        if (onProgress) onProgress(pct);
+    };
     sub.work = [algo, inputBuf, params](const imaging::JobExecutionContext &ctx,
                                         imaging::JobOutcome &out) {
         imaging::ScratchBufferPool::Lease scratchLease;
@@ -797,7 +937,9 @@ bool ImageWindow::applyFilterAsync(
         out.payload = std::move(res);
     };
     sub.onCompleted = [selfGuard, algorithmId, expectedVer, validBits,
+                       finishOnce = scoped.finishOnce,
                        onFinished = std::move(onFinished)](const imaging::JobOutcome &out) {
+        if (finishOnce) finishOnce();
         if (!selfGuard || !selfGuard->document_) return;
         const bool isCurrent = (selfGuard->activeJobId_ == out.jobId);
         if (isCurrent) selfGuard->activeJobId_ = 0;
@@ -830,7 +972,11 @@ bool ImageWindow::applyFilterAsync(
     };
 
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
-    if (!handle.valid()) return false;
+    *handleBox = handle;
+    if (!handle.valid()) {
+        if (scoped.finishOnce) scoped.finishOnce();
+        return false;
+    }
     activeJobId_ = handle.jobId;
     return true;
 }
@@ -851,6 +997,21 @@ bool ImageWindow::applyMultiFrameRecursiveStackAsync(
     const std::uint64_t expectedVer = document_->contentVersion();
     const int validBits = document_->hasImage() ? document_->validBits() : 16;
     QPointer<ImageWindow> selfGuard(this);
+    auto handleBox = std::make_shared<imaging::JobHandle>();
+    const auto scoped = registerScopedTask(
+        QStringLiteral("多帧递归滤波"), 5,
+        [handleBox, selfGuard]() {
+            if (handleBox->valid()) {
+                handleBox->cancelToken.cancel();
+                if (handleBox->documentInstanceId != 0) {
+                    imaging::ImageProcessingRuntime::instance().cancelDocumentJobs(
+                        handleBox->documentInstanceId);
+                }
+            }
+            if (selfGuard) {
+                selfGuard->cancelRunningFilter();
+            }
+        });
 
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
@@ -858,7 +1019,10 @@ bool ImageWindow::applyMultiFrameRecursiveStackAsync(
     sub.documentInstanceId = document_->instanceId();
     sub.inputContentVersion = expectedVer;
     sub.receiver = this;
-    sub.onProgress = std::move(onProgress);
+    sub.onProgress = [scopedUpdate = scoped.update, onProgress = std::move(onProgress)](int pct) {
+        if (scopedUpdate) scopedUpdate(pct, QString());
+        if (onProgress) onProgress(pct);
+    };
     sub.work = [frames = std::move(frames), opts](const imaging::JobExecutionContext &ctx,
                                                   imaging::JobOutcome &out) {
         const auto fctx = ctx.toFilterContext(/*skipQImageCopy=*/true);
@@ -878,7 +1042,9 @@ bool ImageWindow::applyMultiFrameRecursiveStackAsync(
         out.payload = std::move(res);
     };
     sub.onCompleted = [selfGuard, expectedVer, validBits,
+                       finishOnce = scoped.finishOnce,
                        onFinished = std::move(onFinished)](const imaging::JobOutcome &out) {
+        if (finishOnce) finishOnce();
         if (!selfGuard || !selfGuard->document_) return;
         const bool isCurrent = (selfGuard->activeJobId_ == out.jobId);
         if (isCurrent) selfGuard->activeJobId_ = 0;
@@ -914,7 +1080,11 @@ bool ImageWindow::applyMultiFrameRecursiveStackAsync(
     };
 
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
-    if (!handle.valid()) return false;
+    *handleBox = handle;
+    if (!handle.valid()) {
+        if (scoped.finishOnce) scoped.finishOnce();
+        return false;
+    }
     activeJobId_ = handle.jobId;
     return true;
 }
@@ -923,13 +1093,15 @@ bool ImageWindow::applyCustomTaskAsync(
     std::function<proc::FilterExecutionResult(const cv::Mat &, const proc::FilterExecutionContext &)> task,
     bool applyOnRaw,
     std::function<void(int)> onProgress,
-    std::function<void(const proc::FilterExecutionResult &)> onFinished) {
+    std::function<void(const proc::FilterExecutionResult &)> onFinished,
+    const QString &taskTitle) {
     if (!document_ || !document_->hasImage() || !task) return false;
     if (isLiveStream()) {
         ImageWindow *target = resolveOfflineMutationTarget();
         if (!target || target == this) return false;
         return target->applyCustomTaskAsync(std::move(task), applyOnRaw,
-                                            std::move(onProgress), std::move(onFinished));
+                                            std::move(onProgress), std::move(onFinished),
+                                            taskTitle);
     }
 
     const auto inputBuf = applyOnRaw ? document_->rawBuffer() : document_->workingBuffer();
@@ -938,6 +1110,21 @@ bool ImageWindow::applyCustomTaskAsync(
     const std::uint64_t expectedVer = document_->contentVersion();
     const int validBits = inputBuf.validBits();
     QPointer<ImageWindow> selfGuard(this);
+    auto handleBox = std::make_shared<imaging::JobHandle>();
+    const auto scoped = registerScopedTask(
+        taskTitle.isEmpty() ? QStringLiteral("图像处理") : taskTitle, 5,
+        [handleBox, selfGuard]() {
+            if (handleBox->valid()) {
+                handleBox->cancelToken.cancel();
+                if (handleBox->documentInstanceId != 0) {
+                    imaging::ImageProcessingRuntime::instance().cancelDocumentJobs(
+                        handleBox->documentInstanceId);
+                }
+            }
+            if (selfGuard) {
+                selfGuard->cancelRunningFilter();
+            }
+        });
 
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
@@ -946,7 +1133,10 @@ bool ImageWindow::applyCustomTaskAsync(
     sub.inputContentVersion = expectedVer;
     sub.inputBuffer = inputBuf;
     sub.receiver = this;
-    sub.onProgress = std::move(onProgress);
+    sub.onProgress = [scopedUpdate = scoped.update, onProgress = std::move(onProgress)](int pct) {
+        if (scopedUpdate) scopedUpdate(pct, QString());
+        if (onProgress) onProgress(pct);
+    };
     sub.work = [task = std::move(task), inputBuf](const imaging::JobExecutionContext &ctx,
                                                   imaging::JobOutcome &out) {
         // Unaudited custom tasks receive an isolated pooled scratch copy on boundary
@@ -976,7 +1166,9 @@ bool ImageWindow::applyCustomTaskAsync(
         out.payload = std::move(res);
     };
     sub.onCompleted = [selfGuard, expectedVer, validBits,
+                       finishOnce = scoped.finishOnce,
                        onFinished = std::move(onFinished)](const imaging::JobOutcome &out) {
+        if (finishOnce) finishOnce();
         if (!selfGuard || !selfGuard->document_) return;
         const bool isCurrent = (selfGuard->activeJobId_ == out.jobId);
         if (isCurrent) selfGuard->activeJobId_ = 0;
@@ -1008,7 +1200,11 @@ bool ImageWindow::applyCustomTaskAsync(
     };
 
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
-    if (!handle.valid()) return false;
+    *handleBox = handle;
+    if (!handle.valid()) {
+        if (scoped.finishOnce) scoped.finishOnce();
+        return false;
+    }
     activeJobId_ = handle.jobId;
     return true;
 }
@@ -1032,6 +1228,21 @@ bool ImageWindow::applyRecipeAsync(
     const std::uint64_t expectedVer = document_->contentVersion();
     const int validBits = inputBuf.validBits();
     QPointer<ImageWindow> selfGuard(this);
+    auto handleBox = std::make_shared<imaging::JobHandle>();
+    const auto scoped = registerScopedTask(
+        QStringLiteral("配方：%1").arg(recipe.name), 5,
+        [handleBox, selfGuard]() {
+            if (handleBox->valid()) {
+                handleBox->cancelToken.cancel();
+                if (handleBox->documentInstanceId != 0) {
+                    imaging::ImageProcessingRuntime::instance().cancelDocumentJobs(
+                        handleBox->documentInstanceId);
+                }
+            }
+            if (selfGuard) {
+                selfGuard->cancelRunningFilter();
+            }
+        });
 
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
@@ -1040,7 +1251,10 @@ bool ImageWindow::applyRecipeAsync(
     sub.inputContentVersion = expectedVer;
     sub.inputBuffer = inputBuf;
     sub.receiver = this;
-    sub.onProgress = std::move(onProgress);
+    sub.onProgress = [scopedUpdate = scoped.update, onProgress = std::move(onProgress)](int pct) {
+        if (scopedUpdate) scopedUpdate(pct, QString());
+        if (onProgress) onProgress(pct);
+    };
     sub.work = [recipe, inputBuf](const imaging::JobExecutionContext &ctx,
                                   imaging::JobOutcome &out) {
         // executeRecipe handles read-only vs copy-boundary isolation per step
@@ -1062,7 +1276,9 @@ bool ImageWindow::applyRecipeAsync(
         out.payload = std::move(res);
     };
     sub.onCompleted = [selfGuard, recipeName = recipe.name, expectedVer, validBits,
+                       finishOnce = scoped.finishOnce,
                        onFinished = std::move(onFinished)](const imaging::JobOutcome &out) {
+        if (finishOnce) finishOnce();
         if (!selfGuard || !selfGuard->document_) return;
         const bool isCurrent = (selfGuard->activeJobId_ == out.jobId);
         if (isCurrent) selfGuard->activeJobId_ = 0;
@@ -1127,7 +1343,11 @@ bool ImageWindow::applyRecipeAsync(
     };
 
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
-    if (!handle.valid()) return false;
+    *handleBox = handle;
+    if (!handle.valid()) {
+        if (scoped.finishOnce) scoped.finishOnce();
+        return false;
+    }
     activeJobId_ = handle.jobId;
     return true;
 }
@@ -1395,6 +1615,7 @@ void ImageWindow::scheduleAsyncDisplayMapping(const ImageCanvas::ViewState &vs, 
     if (activeBuf.isNull()) return;
 
     const std::uint64_t mapGen = ++displayMapGen_;
+    const std::uint64_t mapVer = canvas_->displayMappingVersion();
     const std::uint64_t pixels =
         static_cast<std::uint64_t>(activeBuf.width()) * static_cast<std::uint64_t>(activeBuf.height());
     // Small images (< 512x512) map in < 0.2 ms directly; large CT frames coalesce off-UI!
@@ -1403,10 +1624,10 @@ void ImageWindow::scheduleAsyncDisplayMapping(const ImageCanvas::ViewState &vs, 
             activeBuf, {vs.center, vs.width, vs.gamma, vs.invert});
         if (computeStats) {
             const auto st = document_->statsForBuffer(activeBuf);
-            canvas_->presentPreparedDisplay(img, st, false, false);
+            canvas_->presentPreparedDisplay(img, st, false, false, mapVer);
             updateStatus();
         } else {
-            canvas_->setPreparedDisplayOnly(img, activeBuf.bufferId());
+            canvas_->setPreparedDisplayOnly(img, activeBuf.bufferId(), mapVer);
         }
         return;
     }
@@ -1422,16 +1643,17 @@ void ImageWindow::scheduleAsyncDisplayMapping(const ImageCanvas::ViewState &vs, 
         activeBuf,
         {vs.center, vs.width, vs.gamma, vs.invert},
         this,
-        [selfGuard, mapGen, contentVer, bufId](imaging::PreparedDisplayResult res) {
+        [selfGuard, mapGen, mapVer, contentVer, bufId](imaging::PreparedDisplayResult res) {
             if (!selfGuard || !selfGuard->canvas_ || !selfGuard->document_) return;
             if (!res.ok || res.mappingGeneration != selfGuard->displayMapGen_) return;
+            if (selfGuard->canvas_->displayMappingVersion() != mapVer) return;
             if (selfGuard->document_->contentVersion() != contentVer) return;
             if (selfGuard->canvas_->activeBuffer().bufferId() != bufId) return;
             if (res.hasStats) {
-                selfGuard->canvas_->presentPreparedDisplay(res.displayImage, res.stats, false, false);
+                selfGuard->canvas_->presentPreparedDisplay(res.displayImage, res.stats, false, false, mapVer);
                 selfGuard->updateStatus();
             } else {
-                selfGuard->canvas_->setPreparedDisplayOnly(res.displayImage, bufId);
+                selfGuard->canvas_->setPreparedDisplayOnly(res.displayImage, bufId, mapVer);
             }
         },
         computeStats);
@@ -1543,7 +1765,8 @@ void ImageWindow::applyInvert() {
 void ImageWindow::resetWindowLevel() {
     if (!canvas_ || !canvas_->hasImage()) return;
     const double maximum = canvas_->maximumRawValue();
-    canvas_->applyWindowLevel(maximum * 0.5, maximum + 1.0, 1.0,
+    const double defaultGamma = std::clamp(AppSettings::instance().defaultGamma(), 0.05, 10.0);
+    canvas_->applyWindowLevel(maximum * 0.5, maximum + 1.0, defaultGamma,
                               invert_ && invert_->isChecked());
 }
 
@@ -2355,12 +2578,13 @@ bool ImageWindow::saveWorkingLosslessSync(const QString &path, QString *error) {
     }
     const auto workingBuf = document_->workingBuffer();
     const std::uint64_t savedBufId = workingBuf.bufferId();
+    const std::uint64_t savedSourceEpoch = document_->sourceEpoch();
     if (!writeAndVerifyLosslessWorkingFile(path, workingBuf, document_->pixelSpacingMm(),
                                            canvas_->viewState(), document_->originalSourcePath(),
                                            error)) {
         return false;
     }
-    document_->markSavedToFile(path, savedBufId);
+    document_->markSavedToFile(path, savedBufId, savedSourceEpoch);
     ct::logging::info("image", "无损保存工作图并回读校验通过 window={} path={}",
                       id_.toStdString(), path.toStdString());
     return true;
@@ -2375,6 +2599,7 @@ void ImageWindow::saveWorkingLosslessAsync(
     }
     const auto workingBuf = document_->workingBuffer();
     const std::uint64_t savedBufId = workingBuf.bufferId();
+    const std::uint64_t savedSourceEpoch = document_->sourceEpoch();
     const double spacing = document_->pixelSpacingMm();
     const auto vs = canvas_->viewState();
     const QString origPath = document_->originalSourcePath();
@@ -2394,14 +2619,12 @@ void ImageWindow::saveWorkingLosslessAsync(
         out.ok = ok;
         out.errorMessage = err;
     };
-    const quint64 taskId = onTaskBegin
-                               ? onTaskBegin(QStringLiteral("保存 %1").arg(QFileInfo(path).fileName()), -1, {})
-                               : 0;
-    sub.onCompleted = [selfGuard, path, savedBufId, taskId, done = std::move(done)](
+    const auto scoped = registerScopedTask(
+        QStringLiteral("保存 %1").arg(QFileInfo(path).fileName()), -1, {});
+    sub.onCompleted = [selfGuard, path, savedBufId, savedSourceEpoch,
+                       finishOnce = scoped.finishOnce, done = std::move(done)](
                           const imaging::JobOutcome &out) {
-        if (selfGuard && taskId != 0 && selfGuard->onTaskFinish) {
-            selfGuard->onTaskFinish(taskId);
-        }
+        if (finishOnce) finishOnce();
         if (!out.ok || out.canceled) {
             if (done) {
                 done(false, out.errorMessage.isEmpty() ? QStringLiteral("保存已取消或失败")
@@ -2409,14 +2632,20 @@ void ImageWindow::saveWorkingLosslessAsync(
             }
             return;
         }
-        if (selfGuard && selfGuard->document_) {
-            selfGuard->document_->markSavedToFile(path, savedBufId);
-            ct::logging::info("image", "异步无损保存并校验完成 window={} path={}",
-                              selfGuard->id_.toStdString(), path.toStdString());
+        if (!selfGuard || !selfGuard->document_ ||
+            !selfGuard->document_->markSavedToFile(path, savedBufId, savedSourceEpoch)) {
+            ct::logging::info("image", "丢弃过期保存回调（窗口图像来源已替换）window={} path={}",
+                              selfGuard ? selfGuard->id_.toStdString() : std::string(),
+                              path.toStdString());
+            if (done) done(false, QStringLiteral("保存完成前窗口图像已替换"));
+            return;
         }
+        ct::logging::info("image", "异步无损保存并校验完成 window={} path={}",
+                          selfGuard->id_.toStdString(), path.toStdString());
         if (done) done(true, QString());
     };
     if (!imaging::ImageProcessingRuntime::instance().submit(std::move(sub)).valid()) {
+        if (scoped.finishOnce) scoped.finishOnce();
         if (done) done(false, QStringLiteral("I/O 调度队列不可用"));
     }
 }
@@ -2504,14 +2733,18 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
 
     const QFileInfo target(path);
     const QString suffix = target.suffix().toLower();
+    auto resolveCurrentDisplayedImage = [&]() -> QImage {
+        const auto vs = canvas_->viewState();
+        if (canvas_->isDisplayMappingCurrent()) {
+            return canvas_->displayImage();
+        }
+        return imaging::DisplayPreparationService::renderDisplayImage(
+            canvas_->activeBuffer(), {vs.center, vs.width, vs.gamma, vs.invert});
+    };
     if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
         // DisplayedImage exported to .tif — does NOT clear working-pixel dirty flag!
-        QImage image = canvas_->displayImage();
         const auto vs = canvas_->viewState();
-        if (image.isNull() || canvas_->displayedBufferId() != canvas_->activeBuffer().bufferId()) {
-            image = imaging::DisplayPreparationService::renderDisplayImage(
-                canvas_->activeBuffer(), {vs.center, vs.width, vs.gamma, vs.invert});
-        }
+        const QImage image = resolveCurrentDisplayedImage();
         io::SaveLosslessTiffOptions opts;
         opts.validBits = 8;
         opts.pixelSpacingMm = canvas_->pixelSpacingMm();
@@ -2539,12 +2772,7 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
     if (content == ImageSaveContent::SourcePixels) {
         image = document_->workingBuffer().toQImage();
     } else {
-        image = canvas_->displayImage();
-        if (image.isNull() || canvas_->displayedBufferId() != canvas_->activeBuffer().bufferId()) {
-            const auto vs = canvas_->viewState();
-            image = imaging::DisplayPreparationService::renderDisplayImage(
-                canvas_->activeBuffer(), {vs.center, vs.width, vs.gamma, vs.invert});
-        }
+        image = resolveCurrentDisplayedImage();
     }
     if (image.isNull()) {
         if (error) *error = QStringLiteral("图像数据为空");

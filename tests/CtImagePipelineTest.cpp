@@ -7,21 +7,34 @@
 #include "imaging/ImageDocument.h"
 #include "imaging/ImageProcessingRuntime.h"
 #include "imaging/LivePreviewPipeline.h"
+#include "io/CtImageCodec.h"
 #include "processing/CalibrationAlgorithms.h"
 #include "processing/CvQtBridge.h"
 #include "processing/ProcessingPresetStore.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/windows/ImageWindow.h"
+#include "ui/dialogs/ImageToolDialogs.h"
+#include "AppSettings.h"
 
 #include <workbench/WorkbenchShell.h>
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
+#include <QImageReader>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QCheckBox>
+#include <QDoubleSpinBox>
+#include <QPushButton>
+#include <QScopeGuard>
+#include <QDir>
+
+#include <opencv2/imgproc.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -2065,6 +2078,786 @@ TEST(CtImagePipeline, F2_RebindOrDetachRebindNeverLetsStaleEpochClearNewReceiver
     pipe->detachReceiver();
     pipe->requestStopAsync();
     rt.shutdownBlocking();
+}
+
+TEST(CtImagePipeline, P1_SaveCallbackRejectsStaleSourceEpochAfterImageReplacement) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString pathA = dir.filePath(QStringLiteral("src_a.tif"));
+    const QString pathB = dir.filePath(QStringLiteral("src_b.tif"));
+    const QString outA = dir.filePath(QStringLiteral("out_a.tif"));
+    const QString outB = dir.filePath(QStringLiteral("out_b.tif"));
+
+    QImage imgA(64, 64, QImage::Format_Grayscale16);
+    imgA.fill(12000);
+    QImage imgB(64, 64, QImage::Format_Grayscale16);
+    imgB.fill(42000);
+    QString err;
+    ASSERT_TRUE(ct::io::saveLosslessTiffFile(pathA, imgA, {}, &err)) << err.toStdString();
+    ASSERT_TRUE(ct::io::saveLosslessTiffFile(pathB, imgB, {}, &err)) << err.toStdString();
+
+    ct::ImageWindow win(QStringLiteral("p1-epoch-win"));
+    ASSERT_TRUE(win.openFile(pathA, QStringLiteral("A"), &err)) << err.toStdString();
+    const std::uint64_t epochA = win.document()->sourceEpoch();
+
+    // Block FileIo lane so A's async save stays in flight while we replace the window with B
+    auto gateEntered = std::make_shared<std::atomic<bool>>(false);
+    auto gateRelease = std::make_shared<std::atomic<bool>>(false);
+    ct::imaging::JobSubmission blocker;
+    blocker.lane = ct::imaging::JobLane::FileIo;
+    blocker.documentId = QStringLiteral("p1-blocker");
+    blocker.documentInstanceId = 999901ULL;
+    blocker.work = [gateEntered, gateRelease](const ct::imaging::JobExecutionContext &,
+                                              ct::imaging::JobOutcome &out) {
+        gateEntered->store(true);
+        while (!gateRelease->load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        out.ok = true;
+    };
+    ASSERT_TRUE(ct::imaging::ImageProcessingRuntime::instance().submit(std::move(blocker)).valid());
+    ASSERT_TRUE(pumpUntil([gateEntered]() { return gateEntered->load(); }, 3000));
+
+    auto saveADone = std::make_shared<std::atomic<bool>>(false);
+    auto saveAOk = std::make_shared<std::atomic<bool>>(true);
+    win.saveWorkingLosslessAsync(outA, [saveADone, saveAOk](bool ok, const QString &) {
+        saveAOk->store(ok);
+        saveADone->store(true);
+    });
+
+    // Replace image A with image B in the SAME ImageWindow before A's save callback runs!
+    ASSERT_TRUE(win.openFile(pathB, QStringLiteral("B"), &err)) << err.toStdString();
+    const std::uint64_t epochB = win.document()->sourceEpoch();
+    EXPECT_GT(epochB, epochA) << "Replacing image must advance document sourceEpoch";
+
+    gateRelease->store(true);
+    ASSERT_TRUE(pumpUntil([saveADone]() { return saveADone->load(); }, 5000));
+
+    EXPECT_FALSE(saveAOk->load()) << "Stale save callback for replaced image A must be rejected";
+    EXPECT_TRUE(win.workingOutputPath().isEmpty())
+        << "Stale save callback must NOT overwrite image B's workingOutputPath";
+    EXPECT_EQ(QFileInfo(win.sourceDescriptor().value(QStringLiteral("path")).toString()).canonicalFilePath(),
+              QFileInfo(pathB).canonicalFilePath())
+        << "Layout sourceDescriptor must still point to image B, not A's output";
+    EXPECT_FALSE(win.isDirty());
+
+    // Conversely, an ordinary in-place edit on B keeps the SAME sourceEpoch and allows B's save callback!
+    auto gate2Entered = std::make_shared<std::atomic<bool>>(false);
+    auto gate2Release = std::make_shared<std::atomic<bool>>(false);
+    ct::imaging::JobSubmission blocker2;
+    blocker2.lane = ct::imaging::JobLane::FileIo;
+    blocker2.documentId = QStringLiteral("p1-blocker-2");
+    blocker2.documentInstanceId = 999902ULL;
+    blocker2.work = [gate2Entered, gate2Release](const ct::imaging::JobExecutionContext &,
+                                                 ct::imaging::JobOutcome &out) {
+        gate2Entered->store(true);
+        while (!gate2Release->load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        out.ok = true;
+    };
+    ASSERT_TRUE(ct::imaging::ImageProcessingRuntime::instance().submit(std::move(blocker2)).valid());
+    ASSERT_TRUE(pumpUntil([gate2Entered]() { return gate2Entered->load(); }, 3000));
+
+    auto saveBDone = std::make_shared<std::atomic<bool>>(false);
+    auto saveBOk = std::make_shared<std::atomic<bool>>(false);
+    win.saveWorkingLosslessAsync(outB, [saveBDone, saveBOk](bool ok, const QString &) {
+        saveBOk->store(ok);
+        saveBDone->store(true);
+    });
+
+    // Apply an ordinary edit (same sourceEpoch!) while B's save is in flight
+    QImage editedB(64, 64, QImage::Format_Grayscale16);
+    editedB.fill(48000);
+    ASSERT_TRUE(win.document()->commitWorkingBufferUndoable(
+        ct::imaging::ImageBuffer::fromQImage(editedB, 16),
+        QStringLiteral("测试编辑"), QStringLiteral("编辑"), true));
+    EXPECT_EQ(win.document()->sourceEpoch(), epochB) << "Ordinary edit must preserve sourceEpoch";
+
+    gate2Release->store(true);
+    ASSERT_TRUE(pumpUntil([saveBDone]() { return saveBDone->load(); }, 5000));
+    EXPECT_TRUE(saveBOk->load()) << "Ordinary edit during save must still accept same-epoch save callback";
+    EXPECT_EQ(QFileInfo(win.workingOutputPath()).canonicalFilePath(),
+              QFileInfo(outB).canonicalFilePath());
+    EXPECT_TRUE(win.isDirty()) << "Newer edit after saved buffer stays dirty";
+    ASSERT_TRUE(win.undo());
+    EXPECT_FALSE(win.isDirty()) << "Undoing back to the saved buffer restores clean state";
+}
+
+TEST(CtImagePipeline, P2_ExportDisplayedImageChecksDisplayMappingVersionWhenAnalysisBlocked) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString outPng = dir.filePath(QStringLiteral("displayed_wl.png"));
+    const QString outTif = dir.filePath(QStringLiteral("displayed_wl.tif"));
+
+    // Large image (>= 512x512 = 262144 px) triggers asynchronous display mapping on Analysis lane
+    QImage large16(512, 512, QImage::Format_Grayscale16);
+    large16.fill(32768);
+
+    ct::ImageWindow win(QStringLiteral("p2-export-cache"));
+    win.openInMemoryImage(large16, QStringLiteral("Large16"), QStringLiteral("Mono16"));
+    ASSERT_TRUE(win.hasImage());
+    ASSERT_NE(win.canvas(), nullptr);
+
+    // Initial full-range W/L maps 32768 -> ~128
+    win.canvas()->applyWindowLevel(32768.0, 65536.0, 1.0, false);
+    ASSERT_TRUE(pumpUntil([&win]() { return win.canvas()->isDisplayMappingCurrent(); }, 3000));
+    ASSERT_FALSE(win.canvas()->displayImage().isNull());
+    EXPECT_NEAR(win.canvas()->displayImage().constScanLine(0)[0], 128, 2);
+
+    // Block InteractiveAnalysis lane so the next async W/L mapping cannot complete yet
+    auto gateEntered = std::make_shared<std::atomic<bool>>(false);
+    auto gateRelease = std::make_shared<std::atomic<bool>>(false);
+    ct::imaging::JobSubmission blocker;
+    blocker.lane = ct::imaging::JobLane::InteractiveAnalysis;
+    blocker.documentId = QStringLiteral("p2-analysis-blocker");
+    blocker.documentInstanceId = 999903ULL;
+    blocker.work = [gateEntered, gateRelease](const ct::imaging::JobExecutionContext &,
+                                              ct::imaging::JobOutcome &out) {
+        gateEntered->store(true);
+        while (!gateRelease->load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        out.ok = true;
+    };
+    ASSERT_TRUE(ct::imaging::ImageProcessingRuntime::instance().submit(std::move(blocker)).valid());
+    ASSERT_TRUE(pumpUntil([gateEntered]() { return gateEntered->load(); }, 3000));
+
+    // Adjust W/L so 32768 is far below window low (60000 - 500 = 59500) -> MUST map to 0!
+    win.canvas()->applyWindowLevel(60000.0, 1000.0, 1.0, false);
+    EXPECT_FALSE(win.canvas()->isDisplayMappingCurrent())
+        << "Cached display image must be marked stale immediately after W/L change";
+
+    QString err;
+    ASSERT_TRUE(win.saveImageToPath(outPng, ct::ImageSaveContent::DisplayedImage, &err))
+        << err.toStdString();
+    ASSERT_TRUE(win.saveImageToPath(outTif, ct::ImageSaveContent::DisplayedImage, &err))
+        << err.toStdString();
+
+    const QImage exportedPng(outPng);
+    ASSERT_FALSE(exportedPng.isNull());
+    EXPECT_EQ(qGray(exportedPng.pixel(0, 0)), 0)
+        << "Exported PNG must reflect current W/L (0), NOT stale cached display (128)";
+
+    ct::io::LoadedCtImage exportedTif;
+    ASSERT_TRUE(ct::io::loadCtImageFile(outTif, &exportedTif, &err)) << err.toStdString();
+    ASSERT_FALSE(exportedTif.image.isNull());
+    EXPECT_EQ(exportedTif.image.constScanLine(0)[0], 0)
+        << "Exported TIFF must reflect current W/L (0), NOT stale cached display (128)";
+
+    gateRelease->store(true);
+    ASSERT_TRUE(pumpUntil([&win]() { return win.canvas()->isDisplayMappingCurrent(); }, 3000));
+    EXPECT_EQ(win.canvas()->displayImage().constScanLine(0)[0], 0);
+
+    // Also verify invert + gamma while InteractiveAnalysis is blocked
+    auto gate2Entered = std::make_shared<std::atomic<bool>>(false);
+    auto gate2Release = std::make_shared<std::atomic<bool>>(false);
+    ct::imaging::JobSubmission blocker2;
+    blocker2.lane = ct::imaging::JobLane::InteractiveAnalysis;
+    blocker2.documentId = QStringLiteral("p2-analysis-blocker-2");
+    blocker2.documentInstanceId = 999904ULL;
+    blocker2.work = [gate2Entered, gate2Release](const ct::imaging::JobExecutionContext &,
+                                                 ct::imaging::JobOutcome &out) {
+        gate2Entered->store(true);
+        while (!gate2Release->load()) std::this_thread::sleep_for(5ms);
+        out.ok = true;
+    };
+    ASSERT_TRUE(ct::imaging::ImageProcessingRuntime::instance().submit(std::move(blocker2)).valid());
+    ASSERT_TRUE(pumpUntil([gate2Entered]() { return gate2Entered->load(); }, 3000));
+
+    // Invert = true on value=0 mapped output MUST yield 255!
+    win.canvas()->applyWindowLevel(60000.0, 1000.0, 1.8, true);
+    EXPECT_FALSE(win.canvas()->isDisplayMappingCurrent());
+    const QString outInvPng = dir.filePath(QStringLiteral("displayed_inv.png"));
+    ASSERT_TRUE(win.saveImageToPath(outInvPng, ct::ImageSaveContent::DisplayedImage, &err))
+        << err.toStdString();
+    const QImage invPng(outInvPng);
+    ASSERT_FALSE(invPng.isNull());
+    EXPECT_EQ(qGray(invPng.pixel(0, 0)), 255)
+        << "Inverted displayed export while analysis blocked must reflect invert=true (255)";
+
+    gate2Release->store(true);
+    ASSERT_TRUE(pumpUntil([&win]() { return win.canvas()->isDisplayMappingCurrent(); }, 3000));
+    EXPECT_EQ(win.canvas()->displayImage().constScanLine(0)[0], 255);
+}
+
+namespace {
+
+struct RawTiffEntry {
+    quint16 tag = 0;
+    quint16 type = 0;
+    quint32 count = 0;
+    quint32 valueOrOffset = 0;
+};
+
+QByteArray buildSyntheticTiff(bool bigEndian, const QVector<RawTiffEntry> &entries,
+                              const QByteArray &payloadAfterIfd) {
+    QByteArray out;
+    auto pushU16 = [&](quint16 v) {
+        if (bigEndian) {
+            out.append(static_cast<char>((v >> 8) & 0xFF));
+            out.append(static_cast<char>(v & 0xFF));
+        } else {
+            out.append(static_cast<char>(v & 0xFF));
+            out.append(static_cast<char>((v >> 8) & 0xFF));
+        }
+    };
+    auto pushU32 = [&](quint32 v) {
+        if (bigEndian) {
+            out.append(static_cast<char>((v >> 24) & 0xFF));
+            out.append(static_cast<char>((v >> 16) & 0xFF));
+            out.append(static_cast<char>((v >> 8) & 0xFF));
+            out.append(static_cast<char>(v & 0xFF));
+        } else {
+            out.append(static_cast<char>(v & 0xFF));
+            out.append(static_cast<char>((v >> 8) & 0xFF));
+            out.append(static_cast<char>((v >> 16) & 0xFF));
+            out.append(static_cast<char>((v >> 24) & 0xFF));
+        }
+    };
+    out.append(bigEndian ? "MM" : "II", 2);
+    pushU16(42);
+    pushU32(8); // IFD starts at offset 8
+    pushU16(static_cast<quint16>(entries.size()));
+    for (const auto &e : entries) {
+        pushU16(e.tag);
+        pushU16(e.type);
+        pushU32(e.count);
+        if (bigEndian && e.type == 3 && e.count == 1) {
+            pushU16(static_cast<quint16>(e.valueOrOffset & 0xFFFF));
+            pushU16(0);
+        } else {
+            pushU32(e.valueOrOffset);
+        }
+    }
+    pushU32(0); // next IFD = 0
+    out.append(payloadAfterIfd);
+    return out;
+}
+
+QByteArray buildGrayTiff(int w, int h, int bps, bool bigEndian, quint16 photometric,
+                         quint16 orientation, const QByteArray &pixelBytes,
+                         bool addBadDescOverflow = false,
+                         bool addBadRationalOffset = false,
+                         bool addUintMaxBoundary = false) {
+    QVector<RawTiffEntry> entries;
+    const int baseCount = 10 + (addBadDescOverflow ? 1 : 0)
+                             + (addBadRationalOffset ? 1 : 0)
+                             + (addUintMaxBoundary ? 1 : 0);
+    const quint32 stripOffset = static_cast<quint32>(8 + 2 + baseCount * 12 + 4);
+    entries.push_back({256, 4, 1, static_cast<quint32>(w)});
+    entries.push_back({257, 4, 1, static_cast<quint32>(h)});
+    entries.push_back({258, 3, 1, static_cast<quint32>(bps)});
+    entries.push_back({259, 3, 1, 1}); // uncompressed
+    entries.push_back({262, 3, 1, photometric});
+    if (addBadDescOverflow) {
+        entries.push_back({270, 2, 32, 0xfffffff0U}); // 32-bit wrap: 0xfffffff0 + 32 = 16!
+    }
+    if (addUintMaxBoundary) {
+        entries.push_back({270, 2, 5, 0xffffffffU}); // integer boundary (>4 bytes => external offset!)
+    }
+    entries.push_back({273, 4, 1, stripOffset});
+    entries.push_back({274, 3, 1, orientation});
+    entries.push_back({277, 3, 1, 1});
+    entries.push_back({278, 4, 1, static_cast<quint32>(h)});
+    entries.push_back({279, 4, 1, static_cast<quint32>(pixelBytes.size())});
+    if (addBadRationalOffset) {
+        entries.push_back({282, 5, 1, 0xfffffffcU}); // XResolution rational wrap
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const RawTiffEntry &a, const RawTiffEntry &b) { return a.tag < b.tag; });
+    return buildSyntheticTiff(bigEndian, entries, pixelBytes);
+}
+
+} // namespace
+
+TEST(CtImagePipeline, P1_CorruptTiffMetadataOverflowAndTruncationFailCleanlyWithoutCrash) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QByteArray px(4, '\x7f');
+
+    const QByteArray badDesc = buildGrayTiff(2, 2, 8, false, 1, 1, px, true, false, false);
+    const QByteArray badRat = buildGrayTiff(2, 2, 8, false, 1, 1, px, false, true, false);
+    const QByteArray badBoundary = buildGrayTiff(2, 2, 8, false, 1, 1, px, false, false, true);
+    QByteArray truncStrip = buildGrayTiff(2, 2, 8, false, 1, 1, px);
+    truncStrip.chop(2);
+    QByteArray truncIfd = badDesc.left(14);
+
+    const QVector<QPair<QString, QByteArray>> cases = {
+        {QStringLiteral("bad_desc_overflow.tif"), badDesc},
+        {QStringLiteral("bad_rational_overflow.tif"), badRat},
+        {QStringLiteral("bad_uintmax_boundary.tif"), badBoundary},
+        {QStringLiteral("trunc_strip.tif"), truncStrip},
+        {QStringLiteral("trunc_ifd.tif"), truncIfd},
+    };
+    for (const auto &c : cases) {
+        const QString p = dir.filePath(c.first);
+        QFile f(p);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write(c.second);
+        f.close();
+
+        ct::io::LoadedCtImage loaded;
+        QString err;
+        EXPECT_FALSE(ct::io::loadCtImageFile(p, &loaded, &err))
+            << "Corrupt TIFF must fail explicitly: " << c.first.toStdString();
+        EXPECT_FALSE(err.isEmpty())
+            << "Corrupt TIFF must populate error message: " << c.first.toStdString();
+    }
+
+    // Isolated subprocess check confirming zero access violation (0xC0000005) on corrupt TIFF
+    if (!qEnvironmentVariableIsSet("CTSTUDIO_SKIP_CORRUPT_TIFF_SUBPROCESS")) {
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("CTSTUDIO_SKIP_CORRUPT_TIFF_SUBPROCESS"), QStringLiteral("1"));
+        proc.setProcessEnvironment(env);
+        proc.start(QCoreApplication::applicationFilePath(),
+                   {QStringLiteral("--gtest_filter=CtImagePipeline.P1_CorruptTiffMetadataOverflowAndTruncationFailCleanlyWithoutCrash")});
+        ASSERT_TRUE(proc.waitForStarted(5000));
+        ASSERT_TRUE(proc.waitForFinished(15000));
+        EXPECT_EQ(proc.exitStatus(), QProcess::NormalExit);
+        EXPECT_EQ(proc.exitCode(), 0) << proc.readAllStandardError().toStdString();
+    }
+}
+
+TEST(CtImagePipeline, P2_TiffPhotometricPolarityAndOrientationMatchQtReference) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    // 1. WhiteIsZero vs BlackIsZero on 8-bit & 16-bit, LE & BE
+    for (bool bigEndian : {false, true}) {
+        const QByteArray px8 = QByteArray::fromHex("004080FF");
+        for (quint16 photo : {quint16(0), quint16(1)}) {
+            const QString p = dir.filePath(
+                QStringLiteral("p8_%1_%2.tif").arg(bigEndian ? "be" : "le").arg(photo));
+            QFile f(p);
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+            f.write(buildGrayTiff(2, 2, 8, bigEndian, photo, 1, px8));
+            f.close();
+
+            ct::io::LoadedCtImage loaded;
+            QString err;
+            ASSERT_TRUE(ct::io::loadCtImageFile(p, &loaded, &err)) << err.toStdString();
+            ASSERT_EQ(loaded.image.size(), QSize(2, 2));
+            const uchar p0 = loaded.image.constScanLine(0)[0];
+            const uchar p3 = loaded.image.constScanLine(1)[1];
+            EXPECT_EQ(p0, photo == 0 ? 255 : 0);
+            EXPECT_EQ(p3, photo == 0 ? 0 : 255);
+        }
+
+        // 16-bit WhiteIsZero & BlackIsZero
+        QByteArray px16;
+        const quint16 vals[4] = {0, 1000, 40000, 65535};
+        for (quint16 v : vals) {
+            if (bigEndian) {
+                px16.append(static_cast<char>((v >> 8) & 0xFF));
+                px16.append(static_cast<char>(v & 0xFF));
+            } else {
+                px16.append(static_cast<char>(v & 0xFF));
+                px16.append(static_cast<char>((v >> 8) & 0xFF));
+            }
+        }
+        for (quint16 photo : {quint16(0), quint16(1)}) {
+            const QString p = dir.filePath(
+                QStringLiteral("p16_%1_%2.tif").arg(bigEndian ? "be" : "le").arg(photo));
+            QFile f(p);
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+            f.write(buildGrayTiff(2, 2, 16, bigEndian, photo, 1, px16));
+            f.close();
+
+            ct::io::LoadedCtImage loaded;
+            QString err;
+            ASSERT_TRUE(ct::io::loadCtImageFile(p, &loaded, &err)) << err.toStdString();
+            ASSERT_EQ(loaded.image.format(), QImage::Format_Grayscale16);
+            const auto *r0 = reinterpret_cast<const quint16 *>(loaded.image.constScanLine(0));
+            const auto *r1 = reinterpret_cast<const quint16 *>(loaded.image.constScanLine(1));
+            EXPECT_EQ(r0[0], photo == 0 ? 65535 : 0);
+            EXPECT_EQ(r0[1], photo == 0 ? 64535 : 1000);
+            EXPECT_EQ(r1[1], photo == 0 ? 0 : 65535);
+        }
+    }
+
+    // 2. All 8 TIFF Orientations (1..8) on asymmetric 2x3 image MUST match QImageReader::setAutoTransform(true)
+    const QByteArray px2x3 = QByteArray::fromHex("0A141E28323C"); // [10,20; 30,40; 50,60]
+    for (quint16 orient = 1; orient <= 8; ++orient) {
+        const QString p = dir.filePath(QStringLiteral("orient_%1.tif").arg(orient));
+        QFile f(p);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write(buildGrayTiff(2, 3, 8, false, 1, orient, px2x3));
+        f.close();
+
+        ct::io::LoadedCtImage loaded;
+        QString err;
+        ASSERT_TRUE(ct::io::loadCtImageFile(p, &loaded, &err)) << err.toStdString();
+
+        const QSize expectedSize = (orient >= 5) ? QSize(3, 2) : QSize(2, 3);
+        EXPECT_EQ(loaded.image.size(), expectedSize) << "Orientation=" << orient;
+
+        QImageReader reader(p);
+        reader.setAutoTransform(true);
+        const QImage ref = reader.read();
+        if (!ref.isNull()) {
+            const QImage refGray = ref.convertToFormat(QImage::Format_Grayscale8);
+            ASSERT_EQ(loaded.image.size(), refGray.size()) << "Orientation=" << orient;
+            for (int y = 0; y < refGray.height(); ++y) {
+                for (int x = 0; x < refGray.width(); ++x) {
+                    EXPECT_EQ(loaded.image.constScanLine(y)[x], refGray.constScanLine(y)[x])
+                        << "Orientation=" << orient << " at (" << x << "," << y << ")";
+                }
+            }
+        }
+    }
+}
+
+TEST(CtImagePipeline, P2_ClosingDocumentMidFilterAndMidSaveClearsGlobalTaskProgress) {
+    workbench::ApplicationInfo appInfo{
+        QStringLiteral("ct-pipeline-tests"), QStringLiteral("i07-task-cleanup"),
+        QStringLiteral("CTStudio Test"), QStringLiteral("1.0"), {}, QStringLiteral("#3B82F6")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    QString docId;
+    ASSERT_TRUE(images.openSample(0, &docId));
+    shell.activateDocument(docId);
+    QApplication::processEvents();
+
+    auto *win = images.activeImage();
+    ASSERT_NE(win, nullptr);
+
+    auto gateEntered = std::make_shared<std::atomic<bool>>(false);
+    auto gateRelease = std::make_shared<std::atomic<bool>>(false);
+    win->applyCustomTaskAsync(
+        [gateEntered, gateRelease](const cv::Mat &src, const ct::proc::FilterExecutionContext &) {
+            gateEntered->store(true);
+            while (!gateRelease->load()) std::this_thread::sleep_for(5ms);
+            ct::proc::FilterExecutionResult res;
+            res.ok = true;
+            res.outputMat = src.clone();
+            res.summary = QStringLiteral("耗时测试滤波");
+            return res;
+        },
+        true, {}, {}, QStringLiteral("阻断重滤波"));
+
+    ASSERT_TRUE(pumpUntil([gateEntered]() { return gateEntered->load(); }, 3000));
+    EXPECT_EQ(shell.activeTaskCount(), 1) << "Running filter must register 1 active global task";
+
+    // Queue a second filter behind it to also verify replaced/queued pending tasks clean up
+    win->applyCustomTaskAsync(
+        [](const cv::Mat &src, const ct::proc::FilterExecutionContext &) {
+            ct::proc::FilterExecutionResult res;
+            res.ok = true;
+            res.outputMat = src.clone();
+            res.summary = QStringLiteral("排队任务");
+            return res;
+        },
+        true, {}, {}, QStringLiteral("排队重滤波"));
+    QApplication::processEvents();
+
+    // Close the document while the heavy job is still running!
+    bool closed = false;
+    shell.closeDocument(docId, [&closed](bool ok) { closed = ok; });
+    ASSERT_TRUE(pumpUntil([&closed]() { return closed; }, 3000));
+    QApplication::processEvents();
+
+    EXPECT_EQ(shell.activeTaskCount(), 0)
+        << "Closing document mid-filter MUST immediately finish/clear global task progress";
+
+    gateRelease->store(true);
+    ASSERT_TRUE(pumpUntil([]() {
+        return !ct::imaging::ImageProcessingRuntime::instance().hasActiveJobs();
+    }, 5000));
+    EXPECT_EQ(shell.activeTaskCount(), 0);
+}
+
+TEST(CtImagePipeline, P2_LiveStreamFrozenSnapshotCancelTargetsSnapshotJobAndRejectsCommit) {
+    workbench::ApplicationInfo appInfo{
+        QStringLiteral("ct-pipeline-tests"), QStringLiteral("i08-live-snapshot-cancel"),
+        QStringLiteral("CTStudio Test"), QStringLiteral("1.0"), {}, QStringLiteral("#3B82F6")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    QString liveId;
+    ASSERT_TRUE(images.openSample(0, &liveId));
+    shell.activateDocument(liveId);
+    QApplication::processEvents();
+
+    auto *liveWin = images.activeImage();
+    ASSERT_NE(liveWin, nullptr);
+    // Transition into LiveStream mode with deterministic 16-bit frame
+    std::vector<std::uint16_t> livePixels(64u * 64u, 12345u);
+    liveWin->updateLiveStreamFrame(64, 64, livePixels.data(), 16,
+                                   QStringLiteral("Live-Det"), QStringLiteral("Mono16"));
+    ASSERT_TRUE(liveWin->isLiveStream());
+    QApplication::processEvents();
+
+    // Launch uninterruptible custom task from liveWin -> forks frozen snapshot!
+    auto workerEntered = std::make_shared<std::atomic<bool>>(false);
+    auto workerRelease = std::make_shared<std::atomic<bool>>(false);
+    auto cancelObserved = std::make_shared<std::atomic<bool>>(false);
+
+    liveWin->applyCustomTaskAsync(
+        [workerEntered, workerRelease, cancelObserved](const cv::Mat &src,
+                                                       const ct::proc::FilterExecutionContext &ctx) {
+            workerEntered->store(true);
+            while (!workerRelease->load()) {
+                if (ctx.isCanceled()) {
+                    cancelObserved->store(true);
+                }
+                std::this_thread::sleep_for(5ms);
+            }
+            if (ctx.isCanceled()) {
+                cancelObserved->store(true);
+            }
+            // Deliberately ignore cancelFlag and return ok=true with modified pixels (55555)
+            // to verify the runtime REJECTS commit for canceled uninterruptible operators!
+            ct::proc::FilterExecutionResult res;
+            res.ok = true;
+            res.outputMat = cv::Mat(src.size(), src.type(), cv::Scalar(55555));
+            res.summary = QStringLiteral("冻结快照测试");
+            return res;
+        },
+        true, {}, {}, QStringLiteral("不可中断测试算子"));
+
+    ASSERT_TRUE(pumpUntil([workerEntered]() { return workerEntered->load(); }, 3000));
+    QApplication::processEvents();
+
+    // Verify a frozen snapshot document was forked and is active & busy
+    const QString snapId = shell.activeDocumentId();
+    ASSERT_NE(snapId, liveId) << "Offline task on LiveStream must fork a frozen snapshot document";
+    auto *snapWin = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(snapId));
+    ASSERT_NE(snapWin, nullptr);
+    EXPECT_TRUE(snapWin->isFilterRunning());
+    EXPECT_EQ(shell.activeTaskCount(), 1);
+
+    // Switch active document BACK to the original live window before cancelling!
+    shell.activateDocument(liveId);
+    QApplication::processEvents();
+    EXPECT_EQ(shell.activeDocumentId(), liveId);
+
+    // Cancel via the shell's unified progress bar (find active task ID by probing 1..256)
+    bool cancelled = false;
+    for (quint64 tid = 1; tid <= 256; ++tid) {
+        if (shell.cancelTask(tid)) {
+            cancelled = true;
+            break;
+        }
+    }
+    ASSERT_TRUE(cancelled) << "Unified progress bar must have an active cancelable task";
+
+    ASSERT_TRUE(pumpUntil([cancelObserved]() { return cancelObserved->load(); }, 2000))
+        << "Cancel callback MUST propagate to frozen snapshot's JobHandle even after switching back to live window";
+
+    workerRelease->store(true);
+    ASSERT_TRUE(pumpUntil([]() {
+        return !ct::imaging::ImageProcessingRuntime::instance().hasActiveJobs();
+    }, 5000));
+    QApplication::processEvents();
+
+    EXPECT_EQ(readPixel00(*snapWin), 12345u)
+        << "Uninterruptible operator result MUST be rejected on commit after cancellation";
+    EXPECT_EQ(shell.activeTaskCount(), 0);
+}
+
+namespace {
+
+QImage previewImpulse() {
+    QImage image = makeConstant16(65, 65, 0);
+    reinterpret_cast<quint16 *>(image.scanLine(32))[32] = 60000;
+    return image;
+}
+
+void pumpPreviewDebounce() {
+    // Longer than the 220 ms debounce; process real timer and queued UI events.
+    pumpUntil([]() { return false; }, 350);
+}
+
+class BlockingPreviewAlgorithm final : public ct::proc::IImageFilterAlgorithm {
+public:
+    QString algorithmId;
+    mutable std::atomic<bool> entered{false}, release{false};
+    explicit BlockingPreviewAlgorithm(QString id) : algorithmId(std::move(id)) {}
+    QString id() const override { return algorithmId; }
+    QString displayName() const override { return QStringLiteral("延迟预览测试"); }
+    QString ribbonGroup() const override { return QStringLiteral("测试"); }
+    QString iconName() const override { return QStringLiteral("filter"); }
+    QString description() const override { return QStringLiteral("忽略取消的受控算子"); }
+    std::vector<ct::proc::ParameterDescriptor> parameterSchema() const override {
+        return {{QStringLiteral("value"), QStringLiteral("值"), {},
+                 ct::proc::ParameterKind::Double, 1.0, 0.0, 10.0, 1.0, 1, {}, {}, {}}};
+    }
+    ct::proc::FilterExecutionResult execute(const cv::Mat &input,
+        const ct::proc::FilterParameterMap &, const ct::proc::FilterExecutionContext &) const override {
+        entered.store(true);
+        while (!release.load()) std::this_thread::sleep_for(1ms);
+        ct::proc::FilterExecutionResult result;
+        result.ok = true;
+        result.algorithmName = displayName();
+        result.outputMat = cv::Mat(input.size(), input.type(), cv::Scalar(5000));
+        return result;
+    }
+};
+
+} // namespace
+
+TEST(CtImagePipeline, FilterPreviewPreservesDocumentAndApplyCommitsExactlyOnce) {
+    auto &settings = ct::AppSettings::instance();
+    const bool oldPreview = settings.filterLivePreview(), oldRaw = settings.defaultApplyOnRaw();
+    const auto restore = qScopeGuard([&]() {
+        settings.setFilterLivePreview(oldPreview);
+        settings.setDefaultApplyOnRaw(oldRaw);
+    });
+    settings.setFilterLivePreview(true);
+    settings.setDefaultApplyOnRaw(false);
+    ct::ImageWindow win(QStringLiteral("preview-once"));
+    win.openInMemoryImage(previewImpulse(), QStringLiteral("Impulse"), {}, false);
+    const auto workingId = win.document()->workingBuffer().bufferId();
+    const auto rawId = win.document()->rawBuffer().bufferId();
+    const auto version = win.contentVersion();
+    const auto source = win.sourceDescriptor();
+    ct::FilterParameterDialog panel([&]() { return &win; });
+    panel.openForAlgorithm(QStringLiteral("denoise.gaussian"));
+    auto *sigma = panel.findChild<QDoubleSpinBox *>();
+    ASSERT_NE(sigma, nullptr);
+    sigma->setValue(2.0);
+    ASSERT_TRUE(pumpUntil([&]() { return win.canvas()->hasFilterPreview(); }));
+    EXPECT_NE(win.canvas()->activeBuffer().bufferId(), workingId);
+    EXPECT_EQ(win.document()->workingBuffer().bufferId(), workingId);
+    EXPECT_EQ(win.document()->rawBuffer().bufferId(), rawId);
+    EXPECT_EQ(win.contentVersion(), version);
+    EXPECT_TRUE(win.sourceDescriptor() == source);
+    EXPECT_FALSE(win.isDirty());
+    EXPECT_EQ(win.history().undoCount(), 0u);
+    EXPECT_EQ(win.history().redoCount(), 0u);
+
+    // Every parameter change previews against the unchanged working input.
+    sigma->setValue(3.0);
+    ASSERT_TRUE(pumpUntil([&]() { return win.canvas()->hasFilterPreview(); }));
+    sigma->setValue(2.0);
+    ASSERT_TRUE(pumpUntil([&]() { return win.canvas()->hasFilterPreview(); }));
+    cv::Mat expected;
+    cv::GaussianBlur(win.document()->workingBuffer().readOnlyMatView(), expected,
+                     cv::Size(0, 0), 2.0, 2.0, cv::BORDER_REFLECT_101);
+    EXPECT_EQ(cv::norm(win.canvas()->activeBuffer().readOnlyMatView(), expected, cv::NORM_INF), 0.0);
+
+    const QString captures = qEnvironmentVariable("CTSTUDIO_PREVIEW_CAPTURE_DIR");
+    if (!captures.isEmpty()) {
+        QDir().mkpath(captures);
+        win.resize(800, 650);
+        win.show();
+        QApplication::processEvents();
+        EXPECT_TRUE(win.grab().save(captures + QStringLiteral("/preview-window.png")));
+        EXPECT_TRUE(panel.grab().save(captures + QStringLiteral("/preview-panel.png")));
+    }
+    QPushButton *apply = nullptr;
+    for (auto *button : panel.findChildren<QPushButton *>()) {
+        if (button->text().startsWith(QStringLiteral("执行 "))) apply = button;
+    }
+    ASSERT_NE(apply, nullptr);
+    apply->click();
+    ASSERT_TRUE(pumpUntil([&]() { return win.contentVersion() > version; }));
+    ASSERT_TRUE(pumpUntil([]() { return !ct::imaging::ImageProcessingRuntime::instance().hasActiveJobs(); }));
+    EXPECT_FALSE(win.canvas()->hasFilterPreview());
+    EXPECT_EQ(cv::norm(win.document()->workingBuffer().readOnlyMatView(), expected, cv::NORM_INF), 0.0);
+    EXPECT_EQ(win.history().undoCount(), 1u);
+    EXPECT_TRUE(win.isDirty());
+    ASSERT_TRUE(win.undo());
+    EXPECT_EQ(win.document()->workingBuffer().bufferId(), workingId);
+    EXPECT_FALSE(win.isDirty());
+    ASSERT_TRUE(win.redo());
+    EXPECT_EQ(cv::norm(win.document()->workingBuffer().readOnlyMatView(), expected, cv::NORM_INF), 0.0);
+    ASSERT_TRUE(win.undo());
+    // Explicit Apply also cancels a preview that has not reached its timer yet.
+    sigma->setValue(3.0);
+    apply->click();
+    pumpPreviewDebounce();
+    ASSERT_TRUE(pumpUntil([]() { return !ct::imaging::ImageProcessingRuntime::instance().hasActiveJobs(); }));
+    cv::GaussianBlur(win.document()->rawBuffer().readOnlyMatView(), expected,
+                     cv::Size(0, 0), 3.0, 3.0, cv::BORDER_REFLECT_101);
+    EXPECT_EQ(cv::norm(win.document()->workingBuffer().readOnlyMatView(), expected, cv::NORM_INF), 0.0);
+    EXPECT_EQ(win.history().undoCount(), 1u);
+    EXPECT_FALSE(win.canvas()->hasFilterPreview());
+}
+
+TEST(CtImagePipeline, FilterPreviewDebounceIsInvalidatedByTargetHideCloseAndReplacement) {
+    auto &settings = ct::AppSettings::instance();
+    const bool oldPreview = settings.filterLivePreview();
+    const auto restore = qScopeGuard([&]() { settings.setFilterLivePreview(oldPreview); });
+    settings.setFilterLivePreview(true);
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        SCOPED_TRACE(scenario);
+        ct::ImageWindow a(QStringLiteral("preview-A")), b(QStringLiteral("preview-B"));
+        a.openInMemoryImage(previewImpulse(), {}, {}, false);
+        b.openInMemoryImage(previewImpulse(), {}, {}, false);
+        ct::ImageWindow *active = &a;
+        ct::FilterParameterDialog panel([&]() { return active; });
+        panel.openForAlgorithm(QStringLiteral("denoise.gaussian"));
+        panel.findChild<QDoubleSpinBox *>()->setValue(2.0);
+        if (scenario == 0) { active = &b; panel.syncActiveWindow(); }
+        if (scenario == 1) panel.hide();
+        if (scenario == 2) panel.close();
+        if (scenario == 3) a.openInMemoryImage(makeConstant16(65, 65, 12000), {}, {}, false);
+        if (scenario == 4) {
+            panel.findChild<QCheckBox *>(QStringLiteral("FilterLivePreviewCheck"))->setChecked(false);
+        }
+        pumpPreviewDebounce();
+        ASSERT_TRUE(pumpUntil([]() { return !ct::imaging::ImageProcessingRuntime::instance().hasActiveJobs(); }));
+        EXPECT_FALSE(a.canvas()->hasFilterPreview());
+        EXPECT_FALSE(b.canvas()->hasFilterPreview());
+        EXPECT_FALSE(a.isDirty());
+        EXPECT_FALSE(b.isDirty());
+        EXPECT_EQ(a.history().undoCount(), 0u);
+        EXPECT_EQ(b.history().undoCount(), 0u);
+        EXPECT_EQ(a.canvas()->workingImage(), scenario == 3 ? makeConstant16(65, 65, 12000) : previewImpulse());
+        EXPECT_EQ(b.canvas()->workingImage(), previewImpulse());
+    }
+}
+
+TEST(CtImagePipeline, FilterPreviewRejectsLateUninterruptibleResultsAndRestoresDisplay) {
+    auto &settings = ct::AppSettings::instance();
+    const bool oldPreview = settings.filterLivePreview();
+    const auto restore = qScopeGuard([&]() { settings.setFilterLivePreview(oldPreview); });
+    settings.setFilterLivePreview(true);
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        SCOPED_TRACE(scenario);
+        auto algo = std::make_shared<BlockingPreviewAlgorithm>(QStringLiteral("test.preview.late.%1").arg(scenario));
+        ct::proc::ImageFilterRegistry::instance().registerAlgorithm(algo);
+        const auto release = qScopeGuard([&]() { algo->release.store(true); });
+        ct::ImageWindow a(QStringLiteral("late-A")), b(QStringLiteral("late-B"));
+        a.openInMemoryImage(previewImpulse(), {}, {}, false);
+        b.openInMemoryImage(previewImpulse(), {}, {}, false);
+        ct::ImageWindow *active = &a;
+        ct::FilterParameterDialog panel([&]() { return active; });
+        panel.openForAlgorithm(algo->id());
+        panel.findChild<QDoubleSpinBox *>()->setValue(2.0);
+        ASSERT_TRUE(pumpUntil([&]() { return algo->entered.load(); }));
+        if (scenario == 0) { active = &b; panel.syncActiveWindow(); }
+        if (scenario == 1) panel.close();
+        if (scenario == 2) a.openInMemoryImage(makeConstant16(65, 65, 12000), {}, {}, false);
+        algo->release.store(true);
+        ASSERT_TRUE(pumpUntil([]() { return !ct::imaging::ImageProcessingRuntime::instance().hasActiveJobs(); }));
+        EXPECT_FALSE(a.canvas()->hasFilterPreview());
+        EXPECT_FALSE(b.canvas()->hasFilterPreview());
+        EXPECT_EQ(a.history().undoCount(), 0u);
+        EXPECT_EQ(b.history().undoCount(), 0u);
+        EXPECT_FALSE(a.isDirty());
+        EXPECT_FALSE(b.isDirty());
+        EXPECT_EQ(a.canvas()->activeBuffer().bufferId(), a.document()->workingBuffer().bufferId());
+    }
+    // Hiding a completed preview must restore the original mapped display too.
+    ct::ImageWindow win(QStringLiteral("restore-preview"));
+    win.openInMemoryImage(previewImpulse(), {}, {}, false);
+    const QImage originalDisplay = win.canvas()->displayImage();
+    ct::FilterParameterDialog panel([&]() { return &win; });
+    panel.openForAlgorithm(QStringLiteral("denoise.gaussian"));
+    panel.findChild<QDoubleSpinBox *>()->setValue(2.0);
+    ASSERT_TRUE(pumpUntil([&]() { return win.canvas()->hasFilterPreview(); }));
+    EXPECT_NE(win.canvas()->displayImage(), originalDisplay);
+    panel.hide();
+    EXPECT_FALSE(win.canvas()->hasFilterPreview());
+    EXPECT_EQ(win.canvas()->displayImage(), originalDisplay);
+    EXPECT_EQ(win.history().undoCount(), 0u);
 }
 
 int main(int argc, char **argv) {

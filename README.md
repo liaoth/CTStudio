@@ -4,12 +4,12 @@ CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 Open
 
 ## 当前状态与工程入口
 
-主程序、WorkbenchKit及两类独立设备库均已存在；采集流程可在模拟系统运行。SDK契约测试和模拟成功不等于真实硬件放行，真机能力仍须按硬件确认表验收。当前实现、目录地图和限制见[PROJECT_STATUS](docs/PROJECT_STATUS.md)，本次源码整理与验证见[推送准备记录](docs/SOURCE_READINESS_2026-12-01.md)。
+主程序、WorkbenchKit及两类独立设备库均已存在；采集流程可在模拟系统运行。SDK契约测试和模拟成功不等于真实硬件放行，真机能力仍须按硬件确认表验收。当前实现、目录地图和限制见[PROJECT_STATUS](docs/PROJECT_STATUS.md)，当前代码审查发现及修复状态见[问题汇总](docs/CODE_REVIEW_CONSOLIDATED_2026-12-02.md)。
 
 - [全部文档入口](docs/README.md)
 - [构建、测试、安装与发布](docs/BUILD_AND_RELEASE.md)
 - [清理与长期维护](docs/MAINTENANCE.md)、[工程契约](docs/contracts/execution_contract.md)
-- [本轮整理与交付验收](docs/REPOSITORY_MAINTENANCE_ACCEPTANCE.md)
+- [审查问题与验证证据](docs/CODE_REVIEW_CONSOLIDATED_2026-12-02.md)
 - [第三方依赖与许可](docs/contracts/dependency_registry.md)
 
 ## 工业 DR／CT 开发规范
@@ -88,6 +88,6 @@ Debug 对应使用 `windows-msvc-debug` 预设（日常体验与高帧率实时�
 - [工业 DR／CT 采集开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)
 - [VS 2026 Fluent UI 样式速查](docs/UI_STYLE_GUIDE.md)
 - [WorkbenchKit 框架说明](docs/WORKBENCHKIT.md) 与 [模块开发指南](docs/MODULE_GUIDE.md)
-- [历史框架验收记录](docs/WORKBENCHKIT_ACCEPTANCE.md)（最新UI专项见 [UI_DESIGN_ACCEPTANCE.md](docs/UI_DESIGN_ACCEPTANCE.md)）
-- [代码审阅与架构演进记录](docs/CODE_REVIEW.md)
+- [UI专项验收](docs/UI_DESIGN_ACCEPTANCE.md) 与 [历史验证摘要](docs/PROJECT_STATUS.md#历史验证与文档精简)
+- [代码审查问题汇总](docs/CODE_REVIEW_CONSOLIDATED_2026-12-02.md)
 - [WorkbenchKit 独立模板工程](templates/workbench-app/README.md)

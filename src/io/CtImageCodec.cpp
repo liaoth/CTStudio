@@ -629,84 +629,206 @@ bool loadMetaImage(const QString &path, LoadedCtImage *out, QString *error, int 
 // ============================================================================
 // 5. Industrial 8/16/32-bit Uncompressed Baseline TIFF Reader & Metadata Parser
 // ============================================================================
-bool tryLoadBaselineOrFloatTiff(const QString &path, LoadedCtImage *out,
-                                QString *error, bool metadataOnly = false) {
+enum class TiffLoadStatus {
+    Loaded,
+    UnsupportedFallback,
+    Corrupt,
+};
+
+bool sliceFits(std::uint64_t off, std::uint64_t len, std::size_t fileSize) noexcept {
+    const auto sz64 = static_cast<std::uint64_t>(fileSize);
+    return off <= sz64 && len <= (sz64 - off);
+}
+
+QImage applyTiffOrientation(const QImage &src, int orientation) {
+    if (src.isNull() || orientation <= 1 || orientation > 8) return src;
+    const int w = src.width();
+    const int h = src.height();
+    const bool swapDims = (orientation >= 5 && orientation <= 8);
+    const int dstW = swapDims ? h : w;
+    const int dstH = swapDims ? w : h;
+    QImage dst(dstW, dstH, src.format());
+    if (dst.isNull()) return src;
+
+    auto mapCoord = [w, h, orientation](int sx, int sy, int &dx, int &dy) {
+        switch (orientation) {
+        case 2: dx = w - 1 - sx; dy = sy; break;           // Mirror horizontal
+        case 3: dx = w - 1 - sx; dy = h - 1 - sy; break;   // Rotate 180
+        case 4: dx = sx; dy = h - 1 - sy; break;           // Mirror vertical
+        case 5: dx = sy; dy = sx; break;                   // Transpose
+        case 6: dx = h - 1 - sy; dy = sx; break;           // Rotate 90 CW
+        case 7: dx = h - 1 - sy; dy = w - 1 - sx; break;   // Transverse
+        case 8: dx = sy; dy = w - 1 - sx; break;           // Rotate 270 CW
+        default: dx = sx; dy = sy; break;
+        }
+    };
+
+    if (src.format() == QImage::Format_Grayscale16) {
+        for (int sy = 0; sy < h; ++sy) {
+            const auto *srow = reinterpret_cast<const quint16 *>(src.constScanLine(sy));
+            for (int sx = 0; sx < w; ++sx) {
+                int dx = 0, dy = 0;
+                mapCoord(sx, sy, dx, dy);
+                reinterpret_cast<quint16 *>(dst.scanLine(dy))[dx] = srow[sx];
+            }
+        }
+        return dst;
+    }
+    if (src.format() == QImage::Format_Grayscale8) {
+        for (int sy = 0; sy < h; ++sy) {
+            const auto *srow = src.constScanLine(sy);
+            for (int sx = 0; sx < w; ++sx) {
+                int dx = 0, dy = 0;
+                mapCoord(sx, sy, dx, dy);
+                dst.scanLine(dy)[dx] = srow[sx];
+            }
+        }
+        return dst;
+    }
+    return src;
+}
+
+TiffLoadStatus tryLoadBaselineOrFloatTiff(const QString &path, LoadedCtImage *out,
+                                          QString *error, bool metadataOnly = false) {
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return false;
+    if (!f.open(QIODevice::ReadOnly)) return TiffLoadStatus::UnsupportedFallback;
     const QByteArray bytes = f.readAll();
-    if (bytes.size() < 16) return false;
+    if (bytes.size() < 8) {
+        if (error) *error = QStringLiteral("TIFF 文件过小或已截断");
+        return TiffLoadStatus::Corrupt;
+    }
     const auto *d = reinterpret_cast<const std::uint8_t *>(bytes.constData());
     const std::size_t sz = static_cast<std::size_t>(bytes.size());
 
     bool bigEndian = false;
     if (d[0] == 'I' && d[1] == 'I') bigEndian = false;
     else if (d[0] == 'M' && d[1] == 'M') bigEndian = true;
-    else return false;
-    if (readU16(d + 2, bigEndian) != 42u) return false;
+    else return TiffLoadStatus::UnsupportedFallback;
 
-    const std::uint32_t ifdOffset = readU32(d + 4, bigEndian);
-    if (ifdOffset + 2u > sz) return false;
+    const std::uint16_t magic = readU16(d + 2, bigEndian);
+    if (magic == 43u) {
+        // BigTIFF — delegate to Qt/external reader
+        return TiffLoadStatus::UnsupportedFallback;
+    }
+    if (magic != 42u) {
+        if (error) *error = QStringLiteral("无效的 TIFF 魔数");
+        return TiffLoadStatus::Corrupt;
+    }
+
+    const std::uint64_t ifdOffset = readU32(d + 4, bigEndian);
+    if (!sliceFits(ifdOffset, 2u, sz)) {
+        if (error) *error = QStringLiteral("TIFF IFD 偏移越界或文件截断");
+        return TiffLoadStatus::Corrupt;
+    }
     const std::uint16_t numEntries = readU16(d + ifdOffset, bigEndian);
-    std::size_t entryPos = ifdOffset + 2u;
+    const std::uint64_t entriesStart = ifdOffset + 2u;
+    const std::uint64_t entriesBytes = static_cast<std::uint64_t>(numEntries) * 12u;
+    if (!sliceFits(entriesStart, entriesBytes, sz)) {
+        if (error) *error = QStringLiteral("TIFF IFD 目录项超出文件范围");
+        return TiffLoadStatus::Corrupt;
+    }
 
     int width = 0, height = 0, bps = 0, compression = 1, sampleFormat = 1, samplesPerPixel = 1;
+    int photometric = -1; // 0 = WhiteIsZero, 1 = BlackIsZero
+    int orientation = 1;  // 1..8 per TIFF/EXIF spec
+    bool hasTiles = false;
     std::vector<std::uint32_t> stripOffsets, stripCounts;
     double xRes = 0.0;
     int resUnit = 0;
     QByteArray imageDescription;
+    bool corruptTag = false;
+    QString corruptReason;
+
+    auto markCorrupt = [&](const QString &msg) {
+        if (!corruptTag) {
+            corruptTag = true;
+            corruptReason = msg;
+        }
+    };
 
     auto readValueArray = [&](std::uint16_t type, std::uint32_t count,
                               const std::uint8_t *valField) -> std::vector<std::uint32_t> {
         std::vector<std::uint32_t> res;
-        const int unitSz = (type == 3) ? 2 : (type == 4) ? 4 : 1;
-        const std::size_t totalBytes = static_cast<std::size_t>(count) * unitSz;
+        if (count == 0) return res;
+        std::uint64_t unitSz = 0;
+        if (type == 1 || type == 2 || type == 6 || type == 7) unitSz = 1;
+        else if (type == 3 || type == 8) unitSz = 2;
+        else if (type == 4 || type == 9) unitSz = 4;
+        else return res;
+
+        const std::uint64_t totalBytes = static_cast<std::uint64_t>(count) * unitSz;
+        if (totalBytes > sz && totalBytes > 4u) {
+            markCorrupt(QStringLiteral("TIFF 标签数组长度超出文件范围"));
+            return res;
+        }
         const std::uint8_t *src = valField;
-        if (totalBytes > 4) {
-            const std::uint32_t off = readU32(valField, bigEndian);
-            if (off + totalBytes > sz) return res;
+        if (totalBytes > 4u) {
+            const std::uint64_t off = readU32(valField, bigEndian);
+            if (!sliceFits(off, totalBytes, sz)) {
+                markCorrupt(QStringLiteral("TIFF 标签数据偏移越界"));
+                return res;
+            }
             src = d + off;
         }
         res.reserve(count);
         for (std::uint32_t i = 0; i < count; ++i) {
-            if (type == 3) res.push_back(readU16(src + i * 2u, bigEndian));
-            else if (type == 4) res.push_back(readU32(src + i * 4u, bigEndian));
+            if (unitSz == 2) res.push_back(readU16(src + static_cast<std::size_t>(i) * 2u, bigEndian));
+            else if (unitSz == 4) res.push_back(readU32(src + static_cast<std::size_t>(i) * 4u, bigEndian));
             else res.push_back(src[i]);
         }
         return res;
     };
 
-    for (std::uint16_t i = 0; i < numEntries && entryPos + 12 <= sz; ++i, entryPos += 12) {
+    std::uint64_t entryPos = entriesStart;
+    for (std::uint16_t i = 0; i < numEntries; ++i, entryPos += 12u) {
         const std::uint16_t tag = readU16(d + entryPos, bigEndian);
-        const std::uint16_t type = readU16(d + entryPos + 2, bigEndian);
-        const std::uint32_t count = readU32(d + entryPos + 4, bigEndian);
-        const std::uint8_t *vf = d + entryPos + 8;
+        const std::uint16_t type = readU16(d + entryPos + 2u, bigEndian);
+        const std::uint32_t count = readU32(d + entryPos + 4u, bigEndian);
+        const std::uint8_t *vf = d + entryPos + 8u;
 
         if (tag == 256) { auto v = readValueArray(type, count, vf); if (!v.empty()) width = static_cast<int>(v[0]); }
         else if (tag == 257) { auto v = readValueArray(type, count, vf); if (!v.empty()) height = static_cast<int>(v[0]); }
         else if (tag == 258) { auto v = readValueArray(type, count, vf); if (!v.empty()) bps = static_cast<int>(v[0]); }
         else if (tag == 259) { auto v = readValueArray(type, count, vf); if (!v.empty()) compression = static_cast<int>(v[0]); }
+        else if (tag == 262) { auto v = readValueArray(type, count, vf); if (!v.empty()) photometric = static_cast<int>(v[0]); }
         else if (tag == 270 && type == 2 && count > 0) {
-            if (count <= 4) {
+            if (count <= 4u) {
                 imageDescription = QByteArray(reinterpret_cast<const char *>(vf), static_cast<qsizetype>(count));
             } else {
-                const std::uint32_t off = readU32(vf, bigEndian);
-                if (off + count <= sz) {
+                const std::uint64_t off = readU32(vf, bigEndian);
+                if (!sliceFits(off, static_cast<std::uint64_t>(count), sz)) {
+                    markCorrupt(QStringLiteral("TIFF ImageDescription 偏移越界"));
+                } else {
                     imageDescription = QByteArray(reinterpret_cast<const char *>(d + off), static_cast<qsizetype>(count));
                 }
             }
         }
         else if (tag == 273) { stripOffsets = readValueArray(type, count, vf); }
+        else if (tag == 274) { auto v = readValueArray(type, count, vf); if (!v.empty()) orientation = static_cast<int>(v[0]); }
         else if (tag == 277) { auto v = readValueArray(type, count, vf); if (!v.empty()) samplesPerPixel = static_cast<int>(v[0]); }
         else if (tag == 279) { stripCounts = readValueArray(type, count, vf); }
-        else if (tag == 282 && type == 5 && count >= 1) {
-            const std::uint32_t off = readU32(vf, bigEndian);
-            if (off + 8u <= sz) {
+        else if (tag == 282 && type == 5 && count >= 1u) {
+            const std::uint64_t off = readU32(vf, bigEndian);
+            if (!sliceFits(off, 8u, sz)) {
+                markCorrupt(QStringLiteral("TIFF XResolution 偏移越界"));
+            } else {
                 const std::uint32_t num = readU32(d + off, bigEndian);
-                const std::uint32_t den = readU32(d + off + 4, bigEndian);
+                const std::uint32_t den = readU32(d + off + 4u, bigEndian);
                 if (den > 0) xRes = static_cast<double>(num) / static_cast<double>(den);
             }
+        } else if (tag == 283 && type == 5 && count >= 1u) {
+            const std::uint64_t off = readU32(vf, bigEndian);
+            if (!sliceFits(off, 8u, sz)) {
+                markCorrupt(QStringLiteral("TIFF YResolution 偏移越界"));
+            }
         } else if (tag == 296) { auto v = readValueArray(type, count, vf); if (!v.empty()) resUnit = static_cast<int>(v[0]); }
+        else if (tag == 322 || tag == 323 || tag == 324 || tag == 325) { hasTiles = true; }
         else if (tag == 339) { auto v = readValueArray(type, count, vf); if (!v.empty()) sampleFormat = static_cast<int>(v[0]); }
+    }
+
+    if (corruptTag) {
+        if (error) *error = corruptReason;
+        return TiffLoadStatus::Corrupt;
     }
 
     auto applyMeta = [&]() {
@@ -719,88 +841,135 @@ bool tryLoadBaselineOrFloatTiff(const QString &path, LoadedCtImage *out,
 
     if (metadataOnly) {
         applyMeta();
-        return true;
+        return TiffLoadStatus::Loaded;
     }
 
-    if (samplesPerPixel != 1 || compression != 1 || width <= 0 || height <= 0 || stripOffsets.empty()) {
-        return false;
+    // Unsupported-for-fast-path (compressed, multi-channel RGB, tiled, palette, etc.) -> delegate to Qt
+    if (hasTiles || samplesPerPixel != 1 || compression != 1) {
+        return TiffLoadStatus::UnsupportedFallback;
+    }
+    if (photometric != -1 && photometric != 0 && photometric != 1) {
+        return TiffLoadStatus::UnsupportedFallback;
+    }
+    if (orientation < 1 || orientation > 8) {
+        return TiffLoadStatus::UnsupportedFallback;
+    }
+    if (width <= 0 || height <= 0 || width > 65536 || height > 65536 || stripOffsets.empty()) {
+        if (error) *error = QStringLiteral("TIFF 图像尺寸或条带偏移无效");
+        return TiffLoadStatus::Corrupt;
+    }
+    if (!stripCounts.empty() && stripCounts.size() != stripOffsets.size()) {
+        if (error) *error = QStringLiteral("TIFF 条带偏移与长度数量不匹配");
+        return TiffLoadStatus::Corrupt;
     }
 
-    const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    const bool whiteIsZero = (photometric == 0);
+    const std::uint64_t pixelCount = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
 
     if (sampleFormat == 3 && bps == 32) {
         std::vector<double> vals;
-        vals.reserve(pixelCount);
+        vals.reserve(static_cast<std::size_t>(pixelCount));
         for (std::size_t s = 0; s < stripOffsets.size(); ++s) {
-            const std::size_t off = stripOffsets[s];
-            const std::size_t len = (s < stripCounts.size()) ? stripCounts[s] : (sz - off);
-            if (off + len > sz) {
-                if (error) *error = QStringLiteral("32-bit Float TIFF 数据条带截断");
-                return false;
+            const std::uint64_t off = stripOffsets[s];
+            if (off > sz) {
+                if (error) *error = QStringLiteral("32-bit Float TIFF 条带偏移越界");
+                return TiffLoadStatus::Corrupt;
             }
-            for (std::size_t p = 0; p + 4 <= len && vals.size() < pixelCount; p += 4) {
-                vals.push_back(static_cast<double>(readF32(d + off + p, bigEndian)));
+            const std::uint64_t len = (s < stripCounts.size())
+                                          ? static_cast<std::uint64_t>(stripCounts[s])
+                                          : (static_cast<std::uint64_t>(sz) - off);
+            if (!sliceFits(off, len, sz)) {
+                if (error) *error = QStringLiteral("32-bit Float TIFF 数据条带截断");
+                return TiffLoadStatus::Corrupt;
+            }
+            for (std::uint64_t p = 0; p + 4u <= len && vals.size() < pixelCount; p += 4u) {
+                const double v = static_cast<double>(readF32(d + off + p, bigEndian));
+                vals.push_back(whiteIsZero ? -v : v);
             }
         }
-        if (vals.size() < pixelCount) return false;
-        out->image = mapDoublesToGray16(vals, width, height);
+        if (vals.size() < pixelCount) {
+            if (error) *error = QStringLiteral("32-bit Float TIFF 像素数据不完整");
+            return TiffLoadStatus::Corrupt;
+        }
+        out->image = applyTiffOrientation(mapDoublesToGray16(vals, width, height), orientation);
         out->validBits = 16;
         out->formatDescription = QStringLiteral("TIFF Float32→16");
         applyMeta();
-        return !out->image.isNull();
+        return out->image.isNull() ? TiffLoadStatus::Corrupt : TiffLoadStatus::Loaded;
     }
 
     if (sampleFormat == 1 && bps == 16) {
         QImage img(width, height, QImage::Format_Grayscale16);
-        if (img.isNull()) return false;
-        std::size_t written = 0;
+        if (img.isNull()) return TiffLoadStatus::Corrupt;
+        std::uint64_t written = 0;
         for (std::size_t s = 0; s < stripOffsets.size() && written < pixelCount; ++s) {
-            const std::size_t off = stripOffsets[s];
-            const std::size_t len = (s < stripCounts.size()) ? stripCounts[s] : (sz - off);
-            if (off + len > sz) {
-                if (error) *error = QStringLiteral("16-bit TIFF 数据条带截断");
-                return false;
+            const std::uint64_t off = stripOffsets[s];
+            if (off > sz) {
+                if (error) *error = QStringLiteral("16-bit TIFF 条带偏移越界");
+                return TiffLoadStatus::Corrupt;
             }
-            for (std::size_t p = 0; p + 2 <= len && written < pixelCount; p += 2, ++written) {
-                const int y = static_cast<int>(written / static_cast<std::size_t>(width));
-                const int x = static_cast<int>(written % static_cast<std::size_t>(width));
-                reinterpret_cast<quint16 *>(img.scanLine(y))[x] = readU16(d + off + p, bigEndian);
+            const std::uint64_t len = (s < stripCounts.size())
+                                          ? static_cast<std::uint64_t>(stripCounts[s])
+                                          : (static_cast<std::uint64_t>(sz) - off);
+            if (!sliceFits(off, len, sz)) {
+                if (error) *error = QStringLiteral("16-bit TIFF 数据条带截断");
+                return TiffLoadStatus::Corrupt;
+            }
+            for (std::uint64_t p = 0; p + 2u <= len && written < pixelCount; p += 2u, ++written) {
+                const int y = static_cast<int>(written / static_cast<std::uint64_t>(width));
+                const int x = static_cast<int>(written % static_cast<std::uint64_t>(width));
+                const quint16 v = readU16(d + off + p, bigEndian);
+                reinterpret_cast<quint16 *>(img.scanLine(y))[x] =
+                    whiteIsZero ? static_cast<quint16>(65535u - v) : v;
             }
         }
-        if (written < pixelCount) return false;
-        out->image = std::move(img);
+        if (written < pixelCount) {
+            if (error) *error = QStringLiteral("16-bit TIFF 像素数据不完整");
+            return TiffLoadStatus::Corrupt;
+        }
+        out->image = applyTiffOrientation(img, orientation);
         out->validBits = 16;
         applyMeta();
         out->formatDescription = QStringLiteral("TIFF Mono%1").arg(out->validBits);
-        return true;
+        return TiffLoadStatus::Loaded;
     }
 
     if (sampleFormat == 1 && bps == 8) {
         QImage img(width, height, QImage::Format_Grayscale8);
-        if (img.isNull()) return false;
-        std::size_t written = 0;
+        if (img.isNull()) return TiffLoadStatus::Corrupt;
+        std::uint64_t written = 0;
         for (std::size_t s = 0; s < stripOffsets.size() && written < pixelCount; ++s) {
-            const std::size_t off = stripOffsets[s];
-            const std::size_t len = (s < stripCounts.size()) ? stripCounts[s] : (sz - off);
-            if (off + len > sz) {
-                if (error) *error = QStringLiteral("8-bit TIFF 数据条带截断");
-                return false;
+            const std::uint64_t off = stripOffsets[s];
+            if (off > sz) {
+                if (error) *error = QStringLiteral("8-bit TIFF 条带偏移越界");
+                return TiffLoadStatus::Corrupt;
             }
-            for (std::size_t p = 0; p < len && written < pixelCount; ++p, ++written) {
-                const int y = static_cast<int>(written / static_cast<std::size_t>(width));
-                const int x = static_cast<int>(written % static_cast<std::size_t>(width));
-                img.scanLine(y)[x] = d[off + p];
+            const std::uint64_t len = (s < stripCounts.size())
+                                          ? static_cast<std::uint64_t>(stripCounts[s])
+                                          : (static_cast<std::uint64_t>(sz) - off);
+            if (!sliceFits(off, len, sz)) {
+                if (error) *error = QStringLiteral("8-bit TIFF 数据条带截断");
+                return TiffLoadStatus::Corrupt;
+            }
+            for (std::uint64_t p = 0; p < len && written < pixelCount; ++p, ++written) {
+                const int y = static_cast<int>(written / static_cast<std::uint64_t>(width));
+                const int x = static_cast<int>(written % static_cast<std::uint64_t>(width));
+                const quint8 v = d[off + p];
+                img.scanLine(y)[x] = whiteIsZero ? static_cast<quint8>(255u - v) : v;
             }
         }
-        if (written < pixelCount) return false;
-        out->image = std::move(img);
+        if (written < pixelCount) {
+            if (error) *error = QStringLiteral("8-bit TIFF 像素数据不完整");
+            return TiffLoadStatus::Corrupt;
+        }
+        out->image = applyTiffOrientation(img, orientation);
         out->validBits = 8;
         applyMeta();
         out->formatDescription = QStringLiteral("TIFF Mono8");
-        return true;
+        return TiffLoadStatus::Loaded;
     }
 
-    return false;
+    return TiffLoadStatus::UnsupportedFallback;
 }
 
 } // namespace
@@ -1103,8 +1272,13 @@ bool loadCtImageFile(const QString &path,
     }
     if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
         QString tiffErr;
-        if (tryLoadBaselineOrFloatTiff(path, out, &tiffErr, false)) {
+        const TiffLoadStatus st = tryLoadBaselineOrFloatTiff(path, out, &tiffErr, false);
+        if (st == TiffLoadStatus::Loaded) {
             return true;
+        }
+        if (st == TiffLoadStatus::Corrupt) {
+            if (error) *error = tiffErr.isEmpty() ? QStringLiteral("TIFF 文件损坏或偏移越界") : tiffErr;
+            return false;
         }
     }
 
@@ -1118,7 +1292,7 @@ bool loadCtImageFile(const QString &path,
                                      ? QStringLiteral("Mono16")
                                      : QStringLiteral("Mono8");
         if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
-            tryLoadBaselineOrFloatTiff(path, out, nullptr, true);
+            (void)tryLoadBaselineOrFloatTiff(path, out, nullptr, true);
             out->formatDescription = (loaded.format() == QImage::Format_Grayscale16)
                                          ? QStringLiteral("TIFF Mono%1").arg(out->validBits)
                                          : QStringLiteral("TIFF Mono8");

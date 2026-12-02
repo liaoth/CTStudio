@@ -16,6 +16,7 @@ struct Command {
     QString group;
     QPointer<QAction> action;
     QKeySequence defaultShortcut;
+    bool shortcutLocked = false;
 };
 
 class WORKBENCH_WIDGETS_API CommandRegistry final : public QObject {
@@ -28,6 +29,11 @@ public:
     QVector<Command> commands() const;
     QKeySequence defaultShortcut(const QString &id) const;
     bool setShortcut(const QString &id, const QKeySequence &shortcut);
+    bool setShortcutLocked(const QString &id, bool locked);
+    bool isShortcutLocked(const QString &id) const;
+    bool isShortcutReserved(const QKeySequence &shortcut,
+                            const QString &excludeId = QString()) const;
+    static bool shortcutsConflict(const QKeySequence &a, const QKeySequence &b);
     void resetAllShortcuts();
     bool execute(const QString &id);
 signals:

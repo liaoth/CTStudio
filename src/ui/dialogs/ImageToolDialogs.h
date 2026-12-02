@@ -8,6 +8,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <cstdint>
 #include <memory>
 
 class QCheckBox;
@@ -19,6 +20,8 @@ class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
+class QTimer;
+class QHideEvent;
 
 namespace ct {
 
@@ -32,6 +35,7 @@ class FilterParameterDialog final : public QWidget {
 public:
     explicit FilterParameterDialog(std::function<ImageWindow *()> activeWindowGetter,
                                    QWidget *parent = nullptr);
+    ~FilterParameterDialog() override;
 
     void openForAlgorithm(const QString &algorithmId);
     void syncActiveWindow();
@@ -42,7 +46,13 @@ public:
     std::function<void(quint64)> onTaskFinish;
     std::function<void(const QString &)> onTitleChanged;
 
+protected:
+    void hideEvent(QHideEvent *event) override;
+
 private:
+    void scheduleLivePreview();
+    void cancelLivePreview();
+    void runLivePreview();
     void rebuildParameterForm();
     void rebuildPresetCombo();
     void applyParameterValues(const proc::FilterParameterMap &params);
@@ -67,6 +77,12 @@ private:
     QHash<QString, QWidget *> paramWidgets_;
 
     QCheckBox *applyOnRawCheck_ = nullptr;
+    QCheckBox *livePreviewCheck_ = nullptr;
+    QTimer *livePreviewTimer_ = nullptr;
+    bool suppressingLivePreview_ = false;
+    QPointer<ImageWindow> previewTarget_;
+    std::uint64_t previewContentVersion_ = 0;
+    std::uint64_t previewSourceEpoch_ = 0;
     QWidget *temporalBox_ = nullptr;
     QCheckBox *liveRecursiveCheck_ = nullptr;
     QPushButton *resetLiveBtn_ = nullptr;

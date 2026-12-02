@@ -13,6 +13,7 @@ class QDoubleSpinBox;
 class QKeySequenceEdit;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
@@ -44,6 +45,8 @@ private:
     bool saveToSettings();
     void exportDiagnostics();
     void populateShortcutsTable(const QString &filter = QString());
+    QStringList detectShortcutConflicts() const;
+    void refreshShortcutConflictBanner();
     void setColorButtonHex(QPushButton *btn, const QString &hex);
 
     QCheckBox *restoreLayoutCheck_ = nullptr;
@@ -112,6 +115,8 @@ private:
     QCheckBox *chShowCoordsCheck_ = nullptr;
 
     // Shortcuts page controls
+    QListWidget *nav_ = nullptr;
+    int shortcutsPageIndex_ = -1;
     QLineEdit *shortcutSearchEdit_ = nullptr;
     QTableWidget *shortcutTable_ = nullptr;
     QLabel *shortcutConflictLabel_ = nullptr;

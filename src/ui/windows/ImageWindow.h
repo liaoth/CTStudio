@@ -22,6 +22,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -105,6 +106,12 @@ public:
     std::uint64_t documentInstanceId() const noexcept;
     std::uint64_t contentVersion() const noexcept;
     void cancelRunningFilter();
+    void finishAllScopedTasks();
+    bool requestFilterPreview(
+        const QString &algorithmId, const proc::FilterParameterMap &params,
+        bool applyOnRaw,
+        std::function<void(const proc::FilterExecutionResult &)> onFinished = {});
+    void clearFilterPreview();
     bool applyFilterAsync(
         const QString &algorithmId,
         const proc::FilterParameterMap &params,
@@ -120,7 +127,8 @@ public:
         std::function<proc::FilterExecutionResult(const cv::Mat &, const proc::FilterExecutionContext &)> task,
         bool applyOnRaw,
         std::function<void(int)> onProgress = {},
-        std::function<void(const proc::FilterExecutionResult &)> onFinished = {});
+        std::function<void(const proc::FilterExecutionResult &)> onFinished = {},
+        const QString &taskTitle = QStringLiteral("图像处理"));
     bool applyRecipeAsync(
         const proc::ProcessingRecipePreset &recipe,
         bool applyOnRaw,
@@ -219,7 +227,20 @@ private:
     void scheduleAsyncDisplayMapping(const ImageCanvas::ViewState &vs, bool computeStats = false);
     void scheduleAsyncMetrologyRecompute();
 
+    struct ScopedTaskHandle {
+        quint64 id = 0;
+        std::function<void(int, const QString &)> update;
+        std::function<void()> finishOnce;
+    };
+    struct ActiveProgressTask {
+        quint64 taskId = 0;
+        std::function<void()> finishOnce;
+    };
+    ScopedTaskHandle registerScopedTask(const QString &title, int initialPercent,
+                                        std::function<void()> onCancel);
+
     QString id_;
+    std::vector<ActiveProgressTask> activeProgressTasks_;
     std::unique_ptr<imaging::ImageDocument> document_;
     std::shared_ptr<imaging::LivePreviewPipeline> livePipeline_;
     QString statusError_;
@@ -228,6 +249,8 @@ private:
     bool hasError_ = false;
     bool syncingScrollBars_ = false;
     std::uint64_t activeJobId_ = 0;
+    std::uint64_t filterPreviewGeneration_ = 0;
+    imaging::JobHandle filterPreviewJob_;
     std::uint64_t displayMapGen_ = 0;
     std::uint64_t metrologyGen_ = 0;
     // Strictly monotonic live-session token (NEVER reset to 0!) preventing late queued

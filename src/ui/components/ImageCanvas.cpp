@@ -46,36 +46,30 @@ Qt::PenStyle penStyleFromSetting(int v) {
     return Qt::DashLine;
 }
 
-QString formatMeasurementCallout(const proc::MeasurementItem &item, double pixelSpacingMm) {
+QString formatMeasurementCalloutImpl(const proc::MeasurementItem &item, double pixelSpacingMm) {
     const auto &s = AppSettings::instance();
     const int unitMode = s.measurementUnit(); // 0=Auto, 1=mm, 2=um, 3=px
     const int dec = s.measurementDecimals();
     const bool showStats = s.measurementShowStats();
 
+    const bool hasCalibration = (pixelSpacingMm > 1e-9);
     auto fmtLen = [&](double px) -> QString {
-        if (unitMode == 3 || (unitMode == 0 && pixelSpacingMm <= 0.0)) {
+        if (unitMode == 3 || !hasCalibration) {
             return QStringLiteral("%1 px").arg(px, 0, 'f', dec);
         }
-        const double sp = (pixelSpacingMm > 0.0) ? pixelSpacingMm : 1.0;
         if (unitMode == 2) {
-            return QStringLiteral("%1 µm").arg(px * sp * 1000.0, 0, 'f', dec);
+            return QStringLiteral("%1 µm").arg(px * pixelSpacingMm * 1000.0, 0, 'f', dec);
         }
-        if (pixelSpacingMm > 0.0) {
-            return QStringLiteral("%1 mm").arg(px * pixelSpacingMm, 0, 'f', dec);
-        }
-        return QStringLiteral("%1 px").arg(px, 0, 'f', dec);
+        return QStringLiteral("%1 mm").arg(px * pixelSpacingMm, 0, 'f', dec);
     };
     auto fmtArea = [&](double px2) -> QString {
-        if (unitMode == 3 || (unitMode == 0 && pixelSpacingMm <= 0.0)) {
+        if (unitMode == 3 || !hasCalibration) {
             return QStringLiteral("%1 px²").arg(px2, 0, 'f', dec);
         }
-        if (unitMode == 2 && pixelSpacingMm > 0.0) {
+        if (unitMode == 2) {
             return QStringLiteral("%1 µm²").arg(px2 * pixelSpacingMm * pixelSpacingMm * 1e6, 0, 'f', dec);
         }
-        if (pixelSpacingMm > 0.0) {
-            return QStringLiteral("%1 mm²").arg(px2 * pixelSpacingMm * pixelSpacingMm, 0, 'f', dec);
-        }
-        return QStringLiteral("%1 px²").arg(px2, 0, 'f', dec);
+        return QStringLiteral("%1 mm²").arg(px2 * pixelSpacingMm * pixelSpacingMm, 0, 'f', dec);
     };
 
     QString out;
@@ -152,6 +146,11 @@ void drawCalloutPill(QPainter &painter, const QPointF &anchor, const QString &te
 
 } // namespace
 
+QString ImageCanvas::formatMeasurementCallout(const proc::MeasurementItem &item,
+                                              double pixelSpacingMm) {
+    return formatMeasurementCalloutImpl(item, pixelSpacingMm);
+}
+
 ImageCanvas::ImageCanvas(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("ImageCanvas"));
     setMinimumSize(240, 180);
@@ -199,11 +198,14 @@ void ImageCanvas::applyStatsToFrameStats(const imaging::CachedBufferStats &cache
 }
 
 void ImageCanvas::syncFromDocument(bool resetView, const io::LoadedCtImage *viewPreset) {
+    filterPreviewBuffer_ = {};
     showingRawComparison_ = false;
     draft_.reset();
     selectedMeasurementId_ = 0;
     draggingHandle_ = false;
     displayedBufferId_ = 0;
+    ++displayMappingVersion_;
+    displayedMappingVersion_ = 0;
 
     if (!hasImage()) {
         display_ = QImage();
@@ -239,10 +241,15 @@ void ImageCanvas::syncFromDocument(bool resetView, const io::LoadedCtImage *view
 }
 
 void ImageCanvas::refreshPresentationFromDocument(bool pixelsChanged) {
+    if (pixelsChanged && !filterPreviewBuffer_.isNull()) {
+        filterPreviewBuffer_ = {};
+        ++displayMappingVersion_;
+    }
     if (!hasImage()) {
         display_ = QImage();
         stats_ = FrameStats{};
         displayedBufferId_ = 0;
+        displayedMappingVersion_ = 0;
         showingRawComparison_ = false;
         update();
         return;
@@ -267,14 +274,23 @@ void ImageCanvas::refreshPresentationFromDocument(bool pixelsChanged) {
     notifyStateChanged();
 }
 
+void ImageCanvas::setFilterPreviewBuffer(imaging::ImageBuffer buffer) {
+    if (filterPreviewBuffer_.isNull() && buffer.isNull()) return;
+    filterPreviewBuffer_ = std::move(buffer);
+    ++displayMappingVersion_;
+    refreshPresentationFromDocument(false);
+}
+
 void ImageCanvas::presentPreparedDisplay(const QImage &display,
                                          const imaging::CachedBufferStats &stats,
                                          bool wasEmptyBeforePresent,
-                                         bool sizeChanged) {
+                                         bool sizeChanged,
+                                         std::uint64_t mappingVersion) {
     if (!hasImage()) {
         display_ = QImage();
         stats_ = FrameStats{};
         displayedBufferId_ = 0;
+        displayedMappingVersion_ = 0;
         update();
         return;
     }
@@ -286,8 +302,11 @@ void ImageCanvas::presentPreparedDisplay(const QImage &display,
         applyStatsToFrameStats(stats);
     }
     if (!display.isNull()) {
-        display_ = display;
-        displayedBufferId_ = activeBuffer().bufferId();
+        if (mappingVersion == 0 || mappingVersion == displayMappingVersion_) {
+            display_ = display;
+            displayedBufferId_ = activeBuffer().bufferId();
+            displayedMappingVersion_ = (mappingVersion != 0) ? mappingVersion : displayMappingVersion_;
+        }
     } else {
         rebuildDisplay();
     }
@@ -311,12 +330,16 @@ void ImageCanvas::syncWindowStateWithoutRebuild(double center, double width,
     state_.width = clampWindowWidth(width, maximum);
     state_.gamma = std::clamp(gamma, 0.05, 10.0);
     state_.invert = invert;
+    ++displayMappingVersion_;
 }
 
-void ImageCanvas::setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId) {
+void ImageCanvas::setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId,
+                                         std::uint64_t mappingVersion) {
     if (display.isNull() || activeBuffer().bufferId() != bufferId) return;
+    if (mappingVersion != 0 && mappingVersion != displayMappingVersion_) return;
     display_ = display;
     displayedBufferId_ = bufferId;
+    displayedMappingVersion_ = (mappingVersion != 0) ? mappingVersion : displayMappingVersion_;
     update();
 }
 
@@ -456,6 +479,7 @@ void ImageCanvas::setCompareRaw(bool showRaw) {
     }
     if (showingRawComparison_ == showRaw) return;
     showingRawComparison_ = showRaw;
+    ++displayMappingVersion_;
     const auto &buf = activeBuffer();
     const std::uint64_t pixels =
         static_cast<std::uint64_t>(buf.width()) * static_cast<std::uint64_t>(buf.height());
@@ -473,6 +497,8 @@ void ImageCanvas::clear() {
     document()->clear();
     display_ = QImage();
     displayedBufferId_ = 0;
+    ++displayMappingVersion_;
+    displayedMappingVersion_ = 0;
     stats_ = FrameStats{};
     showingRawComparison_ = false;
     fitPending_ = false;
@@ -886,7 +912,7 @@ void ImageCanvas::resetWindowToImage() {
     const double maximum = maximumValue();
     state_.center = maximum * 0.5;
     state_.width = maximum + 1.0;
-    state_.gamma = 1.0;
+    state_.gamma = std::clamp(AppSettings::instance().defaultGamma(), 0.05, 10.0);
     state_.invert = false;
 }
 
@@ -895,6 +921,7 @@ void ImageCanvas::rebuildDisplay() {
     if (buf.isNull()) {
         display_ = QImage();
         displayedBufferId_ = 0;
+        displayedMappingVersion_ = 0;
         return;
     }
     const bool is16 = (buf.format() != imaging::PixelFormat::Gray8);
@@ -903,6 +930,7 @@ void ImageCanvas::rebuildDisplay() {
         std::abs(state_.width - 256.0) < 1e-6) {
         display_ = buf.toQImage();
         displayedBufferId_ = buf.bufferId();
+        displayedMappingVersion_ = displayMappingVersion_;
         return;
     }
     if (display_.size() != buf.size() ||
@@ -972,6 +1000,7 @@ void ImageCanvas::rebuildDisplay() {
         }
     }
     displayedBufferId_ = buf.bufferId();
+    displayedMappingVersion_ = displayMappingVersion_;
 }
 
 QRectF ImageCanvas::targetRect() const {
@@ -1053,6 +1082,7 @@ void ImageCanvas::setViewState(const ViewState &state, bool notify) {
     fitPending_ = false;
     clampPan();
     if (displayDirty) {
+        ++displayMappingVersion_;
         if (onDisplayMappingRequested) {
             onDisplayMappingRequested(state_);
         } else {
@@ -1103,6 +1133,7 @@ void ImageCanvas::applyWindowLevel(double center, double width, double gamma,
     state_.width = clampWindowWidth(width, maximum);
     state_.gamma = std::clamp(gamma, 0.05, 10.0);
     state_.invert = invert;
+    ++displayMappingVersion_;
     if (onDisplayMappingRequested) {
         onDisplayMappingRequested(state_);
     } else {
@@ -1876,6 +1907,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
         state_.width = clampWindowWidth(state_.width * std::exp(dx * 0.008), maximum);
         state_.center = std::clamp(
             state_.center + dy * (state_.width / std::max(1, height())), 0.0, maximum);
+        ++displayMappingVersion_;
         if (onDisplayMappingRequested) {
             onDisplayMappingRequested(state_);
         } else {

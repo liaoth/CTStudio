@@ -27,19 +27,31 @@ double elapsedMsSince(Clock::time_point t0) {
 }
 
 void fftShift(cv::Mat &mag) {
-    const int cx = mag.cols / 2;
-    const int cy = mag.rows / 2;
-    cv::Mat q0(mag, cv::Rect(0, 0, cx, cy));
-    cv::Mat q1(mag, cv::Rect(cx, 0, cx, cy));
-    cv::Mat q2(mag, cv::Rect(0, cy, cx, cy));
-    cv::Mat q3(mag, cv::Rect(cx, cy, cx, cy));
-    cv::Mat tmp;
-    q0.copyTo(tmp);
-    q3.copyTo(q0);
-    tmp.copyTo(q3);
-    q1.copyTo(tmp);
-    q2.copyTo(q1);
-    tmp.copyTo(q2);
+    if (mag.empty() || (mag.rows <= 1 && mag.cols <= 1)) return;
+    // Full 2D circular shift by (floor(rows/2), floor(cols/2)) so both odd and even
+    // DFT dimensions move DC (0,0) -> (cols/2, rows/2) and negative freq (N-1,0) -> (cols/2-1, rows/2)
+    // without leaving the last row/column stranded.
+    const int shiftX = mag.cols / 2;
+    const int shiftY = mag.rows / 2;
+    const int rightW = mag.cols - shiftX;
+    const int bottomH = mag.rows - shiftY;
+
+    cv::Mat shifted(mag.size(), mag.type());
+    mag(cv::Rect(0, 0, rightW, bottomH))
+        .copyTo(shifted(cv::Rect(shiftX, shiftY, rightW, bottomH)));
+    if (shiftX > 0) {
+        mag(cv::Rect(rightW, 0, shiftX, bottomH))
+            .copyTo(shifted(cv::Rect(0, shiftY, shiftX, bottomH)));
+    }
+    if (shiftY > 0) {
+        mag(cv::Rect(0, bottomH, rightW, shiftY))
+            .copyTo(shifted(cv::Rect(shiftX, 0, rightW, shiftY)));
+    }
+    if (shiftX > 0 && shiftY > 0) {
+        mag(cv::Rect(rightW, bottomH, shiftX, shiftY))
+            .copyTo(shifted(cv::Rect(0, 0, shiftX, shiftY)));
+    }
+    mag = std::move(shifted);
 }
 
 double radialResponse(double d, double d0, FftFilterProfile profile, int order) {
@@ -212,7 +224,7 @@ cv::Mat multiBandBlendPair32F(const cv::Mat &canvasImg,
 // FFT Frequency-Domain Filter Implementation
 // ============================================================================
 
-FftSpectrumPreview computeFftSpectrumPreview(const cv::Mat &src) {
+FftSpectrumPreview computeFftSpectrumPreview(const cv::Mat &src, bool logScale) {
     FftSpectrumPreview out;
     if (src.empty()) return out;
 
@@ -232,8 +244,10 @@ FftSpectrumPreview computeFftSpectrumPreview(const cv::Mat &src) {
 
     cv::Mat mag;
     cv::magnitude(planes[0], planes[1], mag);
-    mag += 1.0;
-    cv::log(mag, mag);
+    if (logScale) {
+        mag += 1.0;
+        cv::log(mag, mag);
+    }
     fftShift(mag);
 
     cv::Mat mag8;
