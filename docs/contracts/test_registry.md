@@ -18,3 +18,17 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
 最新数量和时长看实际CTest/GoogleTest输出；不得把69等历史数量写成固定验收门槛。UI专项证据见UI_DESIGN_ACCEPTANCE与本机out/acceptance；主程序验收不等于硬件验收。
 
 2026-12-02 补充 `CtImagePipeline.FilterPreviewPreservesDocumentAndApplyCommitsExactlyOnce`、`FilterPreviewDebounceIsInvalidatedByTargetHideCloseAndReplacement`、`FilterPreviewRejectsLateUninterruptibleResultsAndRestoresDisplay`：验证预览像素/历史/脏状态/来源隔离、固定输入、多次调参和正式执行一次、撤销/重做、未超时即执行、防抖期间切换目标/隐藏/关闭/换图/禁用，以及忽略取消的迟到结果和原显示恢复。`CTSTUDIO_PREVIEW_CAPTURE_DIR` 可指定该用例的真实 Qt 运行截图输出目录（不提交生成物）。
+
+2026-12-03 / `46fa92cc` 后续四项修复新增六项回归：
+
+- `CtAcquisition.SafetyCallbackTeardownWaitsForInflightAndAllowsSelfUnsubscribe`：受控在途联锁事件期间析构 DeviceManager，验证解除注册等待且 snapshot/自行解除注册可重入；不连接硬件。
+- `CtAcquisition.SafetyCallbackDrainsRetiredSlotsAcrossRepeatedAndSelfUnsubscribe`：验证旧回调自解除注册或被前一次替换移出当前槽后，后续第二次解除注册/析构仍同步等待该在途回调退出而不提前返回。
+- `CtAcquisition.SafetyCallbackCrossThreadSelfUnsubscribeDoesNotDeadlock`：验证旧回调安装新回调后两者在各自线程同时自解除注册绝不 AB-BA 死锁，且外部第三线程析构仍同步等待双回调退出。
+- `CtImageProcessing.CalibrationReferencesMergeBothOrdersWithoutMutatingOldSnapshots`：暗/平场两种提交顺序、真实并发合并、增益数值和旧快照不变性。
+- `CtImageProcessing.CalibrationReferenceRejectsSupersededCancelledClearAndImport`：同类请求被更新、取消、清空、导入以及旧版本坏点结果拒绝。
+- `CtImageProcessing.CalibrationDialogQueuedReferencesPreserveEachOtherAndRespectReplacement`：真实面板按钮排队合成两类参考、清空/导入后不回写旧值；`CTSTUDIO_CALIB_CAPTURE_DIR` 可指定测试截图目录。
+- `CtImageProcessing.CalibrationDefectUpdatesPreserveReferencesAndQueuedDarkSynthesis`：验证 BPM 导入与自动检测按坏点分量独立合并，不丢弃新暗/平场且不递增 epoch 取消较晚发起的暗场合成（覆盖工作区 API 与真实面板排队组合）。
+- `CtImageProcessing.CalibrationCancelOldTaskHandlePreservesQueuedNewDarkTask`：验证 `ImageProcessingRuntime::cancelJob(JobHandle)` 与真实 `CalibrationDialog` 取消旧胶囊时仅取消对应句柄，不误伤同 `coalesceKey` 的较新排队暗场任务。
+- `CtImageProcessing.CancelJobNeverDropsCompletionUnderDispatchRace`：验证 `cancelJob(JobHandle)` 在 80 轮调度临界竞态与直接 `handle.cancel()` 绕过路径下均严格投递 1 次 canceled 完成回调，绝不漏发或卡住进度胶囊。
+- `CtImagePipeline.MetaImageRelativeAndAbsolutePathsMatchWithoutAllowingTraversal`：合法相对/绝对路径一致，继续拒绝 `..`、盘符、UNC 与 ADS 数据路径。
+- `WorkbenchKitTest.UnicodeLogDirectoryWritesAndRotatesAtTheExpectedPath`：独立子进程在多级中文目录写入与轮转，避免日志 singleton 的初始化顺序影响结果（并在 `RemediationCloseGuardLoggingAndSettingsConcurrency` 中覆盖 `removeSink` 自移除后的二次解除等待）。

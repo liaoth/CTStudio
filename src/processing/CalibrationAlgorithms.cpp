@@ -186,6 +186,11 @@ CalibrationMapSet CalibrationWorkspace::maps() const {
 }
 
 void CalibrationWorkspace::setMaps(CalibrationMapSet maps) {
+    (void)setMapsIfVersion(std::move(maps), 0);
+}
+
+bool CalibrationWorkspace::setMapsIfVersion(CalibrationMapSet maps,
+                                            std::uint64_t expectedVersion) {
     // Deep-clone once into an immutable snapshot so readers never mutate or clone per frame
     auto immutable = std::make_shared<CalibrationMapSet>(std::move(maps));
     if (!immutable->darkMap32F.empty()) immutable->darkMap32F = immutable->darkMap32F.clone();
@@ -193,8 +198,11 @@ void CalibrationWorkspace::setMaps(CalibrationMapSet maps) {
     if (!immutable->gainMap32F.empty()) immutable->gainMap32F = immutable->gainMap32F.clone();
     if (!immutable->defectMask8U.empty()) immutable->defectMask8U = immutable->defectMask8U.clone();
     std::lock_guard<std::mutex> lock(workspaceMutex());
+    if (expectedVersion != 0 && version_ != expectedVersion) return false;
     snapshot_ = std::move(immutable);
     ++version_;
+    ++epoch_;
+    return true;
 }
 
 void CalibrationWorkspace::clear() {
@@ -202,6 +210,100 @@ void CalibrationWorkspace::clear() {
     std::lock_guard<std::mutex> lock(workspaceMutex());
     snapshot_ = std::move(emptySnap);
     ++version_;
+    ++epoch_;
+}
+
+CalibrationReferenceRequest CalibrationWorkspace::beginReferenceUpdate(CalibrationReferenceKind kind) {
+    std::lock_guard<std::mutex> lock(workspaceMutex());
+    const auto index = static_cast<std::size_t>(kind);
+    return {kind, epoch_, ++referenceSerials_.at(index)};
+}
+
+bool CalibrationWorkspace::commitReferenceUpdate(const CalibrationReferenceRequest &request,
+                                                const CalibrationReference &reference,
+                                                double targetMean,
+                                                const FilterExecutionContext &ctx) {
+    if (reference.pixels32F.empty() || reference.pixels32F.type() != CV_32FC1 ||
+        reference.frameCount <= 0) return false;
+    const auto index = static_cast<std::size_t>(request.kind);
+    // Own the new reference; existing snapshot matrices remain shared/read-only.
+    const cv::Mat pixels = reference.pixels32F.clone();
+    for (;;) {
+        std::shared_ptr<const CalibrationMapSet> base;
+        std::uint64_t baseVersion = 0;
+        {
+            std::lock_guard<std::mutex> lock(workspaceMutex());
+            if (ctx.isCanceled() || request.epoch != epoch_ ||
+                request.serial != referenceSerials_.at(index)) return false;
+            base = snapshot_;
+            baseVersion = version_;
+        }
+        auto updated = std::make_shared<CalibrationMapSet>(*base);
+        updated->imageSize = pixels.size();
+        updated->sourceDepth = reference.sourceDepth;
+        if (request.kind == CalibrationReferenceKind::Dark) {
+            updated->darkMap32F = pixels;
+            updated->darkFrameCount = reference.frameCount;
+            updated->darkSourceLabel = reference.sourceLabel;
+        } else {
+            updated->flatMap32F = pixels;
+            updated->flatFrameCount = reference.frameCount;
+            updated->flatSourceLabel = reference.sourceLabel;
+        }
+        // cv::divide may reuse its output allocation: detach from the old gain
+        // before rebuilding, so live readers of older snapshots never see writes.
+        updated->gainMap32F.release();
+        if (!updated->flatMap32F.empty()) updated->rebuildGainMap(targetMean);
+        {
+            std::lock_guard<std::mutex> lock(workspaceMutex());
+            if (ctx.isCanceled() || request.epoch != epoch_ ||
+                request.serial != referenceSerials_.at(index)) return false;
+            if (version_ != baseVersion) continue; // Rebase on an independent edit.
+            snapshot_ = std::move(updated);
+            ++version_;
+            return true;
+        }
+    }
+}
+
+CalibrationDefectRequest CalibrationWorkspace::beginDefectUpdate() {
+    std::lock_guard<std::mutex> lock(workspaceMutex());
+    return {epoch_, ++defectSerial_};
+}
+
+bool CalibrationWorkspace::commitDefectUpdate(const CalibrationDefectRequest &request,
+                                              const cv::Mat &defectMask8U,
+                                              const QString &sourceLabel,
+                                              const FilterExecutionContext &ctx) {
+    if (defectMask8U.empty() || defectMask8U.type() != CV_8UC1) return false;
+    CalibrationMapSet defectStats;
+    defectStats.defectMask8U = defectMask8U.clone();
+    defectStats.updateDefectCounts();
+
+    std::lock_guard<std::mutex> lock(workspaceMutex());
+    if (ctx.isCanceled() || request.epoch != epoch_ ||
+        request.serial != defectSerial_) {
+        return false;
+    }
+    auto updated = std::make_shared<CalibrationMapSet>(*snapshot_);
+    if (updated->imageSize.empty()) {
+        updated->imageSize = defectStats.defectMask8U.size();
+    }
+    updated->defectMask8U = std::move(defectStats.defectMask8U);
+    updated->defectSourceLabel = sourceLabel;
+    updated->defectPixelCount = defectStats.defectPixelCount;
+    updated->badRowCount = defectStats.badRowCount;
+    updated->badColCount = defectStats.badColCount;
+    snapshot_ = std::move(updated);
+    ++version_;
+    return true;
+}
+
+bool CalibrationWorkspace::setDefectMap(const cv::Mat &defectMask8U,
+                                        const QString &sourceLabel) {
+    if (defectMask8U.empty() || defectMask8U.type() != CV_8UC1) return false;
+    const auto request = beginDefectUpdate();
+    return commitDefectUpdate(request, defectMask8U, sourceLabel);
 }
 
 // ============================================================================

@@ -3,6 +3,8 @@
 #include "Logging.h"
 #include "ui/components/StatusPanels.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "SafetyMonitor.h"
+#include <QScopeGuard>
 
 #include <QApplication>
 #include <QDir>
@@ -1491,6 +1493,221 @@ TEST(CtAcquisition, T27_RemediationSafetyIntegrityAndPersistenceRegressions) {
         ASSERT_TRUE(env.rt->acquisition().requestStopOrAbort("P1-13 stop").ok());
         const auto doneSum = env.rt->acquisition().waitForCurrentRun(std::chrono::milliseconds(4000));
         EXPECT_EQ(doneSum.state, RunState::Aborted);
+    }
+}
+
+TEST(CtAcquisition, SafetyCallbackTeardownWaitsForInflightAndAllowsSelfUnsubscribe) {
+    SafetyMonitorAdapter safety(false);
+    CalibrationCatalog catalog;
+    AlarmAuditService alarms;
+    HardwareSuite suite{};
+    suite.safety = &safety;
+    auto manager = std::make_unique<DeviceManager>(suite, catalog, alarms);
+    std::promise<void> entered, teardownStarted;
+    std::atomic<bool> release{false};
+    manager->setEmergencyAbortHook([&](const ErrorInfo &) {
+        entered.set_value();
+        while (!release.load()) std::this_thread::yield();
+        (void)safety.snapshot(); // Must remain reentrant while teardown waits.
+    });
+    std::future<void> teardown;
+    std::thread event([&]() { safety.setDoorClosedAndLocked(false); });
+    const auto cleanup = qScopeGuard([&]() {
+        release.store(true);
+        if (event.joinable()) event.join();
+        if (teardown.valid()) teardown.wait();
+    });
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    teardown = std::async(std::launch::async, [&]() {
+        teardownStarted.set_value();
+        manager.reset();
+    });
+    teardownStarted.get_future().wait();
+    EXPECT_EQ(teardown.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout)
+        << "DeviceManager destruction must wait for its in-flight safety callback";
+    release.store(true);
+    event.join();
+    ASSERT_EQ(teardown.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    teardown.get();
+
+    int calls = 0;
+    safety.setEventCallback([&](const InterlockSnapshot &) {
+        ++calls;
+        (void)safety.snapshot();
+        safety.setEventCallback({});
+    });
+    safety.setCoolingOk(false);
+    safety.setDoorClosedAndLocked(false);
+    EXPECT_EQ(calls, 1) << "Self-unsubscription must not deadlock or leave a registered callback";
+}
+
+TEST(CtAcquisition, SafetyCallbackDrainsRetiredSlotsAcrossRepeatedAndSelfUnsubscribe) {
+    // Scenario 1: Callback self-unsubscribes (clearing impl_->callback), keeps running;
+    // a second setEventCallback({}) on another thread (e.g. destructor) must STILL wait
+    // until the in-flight callback completely exits.
+    {
+        SafetyMonitorAdapter safety(false);
+        std::promise<void> selfUnsubscribed, teardownStarted;
+        std::atomic<bool> release{false};
+        std::atomic<bool> alive{true};
+        std::atomic<int> uafHits{0};
+        safety.setEventCallback([&](const InterlockSnapshot &) {
+            safety.setEventCallback({});
+            selfUnsubscribed.set_value();
+            while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!alive.load(std::memory_order_acquire)) ++uafHits;
+        });
+        std::future<void> secondUnsub;
+        std::thread event([&]() { safety.setDoorClosedAndLocked(false); });
+        const auto cleanup = qScopeGuard([&]() {
+            release.store(true, std::memory_order_release);
+            if (event.joinable()) event.join();
+            if (secondUnsub.valid()) secondUnsub.wait();
+        });
+        ASSERT_EQ(selfUnsubscribed.get_future().wait_for(std::chrono::seconds(2)),
+                  std::future_status::ready);
+        secondUnsub = std::async(std::launch::async, [&]() {
+            teardownStarted.set_value();
+            safety.setEventCallback({});
+            alive.store(false, std::memory_order_release);
+        });
+        teardownStarted.get_future().wait();
+        EXPECT_EQ(secondUnsub.wait_for(std::chrono::milliseconds(50)),
+                  std::future_status::timeout)
+            << "Second unregistration must still wait for an in-flight callback that already self-unsubscribed";
+        release.store(true, std::memory_order_release);
+        event.join();
+        ASSERT_EQ(secondUnsub.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        secondUnsub.get();
+        EXPECT_EQ(uafHits.load(), 0);
+    }
+
+    // Scenario 2: First unregistration (or replacement) moves the old callback out of the
+    // active slot while it is still executing; a second unregistration on a third thread
+    // must ALSO wait until the old callback exits before returning to destroy the owner.
+    {
+        SafetyMonitorAdapter safety(false);
+        std::promise<void> entered, firstStarted, secondStarted;
+        std::atomic<bool> release{false};
+        std::atomic<bool> alive{true};
+        std::atomic<int> uafHits{0};
+        safety.setEventCallback([&](const InterlockSnapshot &) {
+            entered.set_value();
+            while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!alive.load(std::memory_order_acquire)) ++uafHits;
+        });
+        std::future<void> firstUnsub, secondUnsub;
+        std::thread event([&]() { safety.setEmergencyStopReleased(false); });
+        const auto cleanup = qScopeGuard([&]() {
+            release.store(true, std::memory_order_release);
+            if (event.joinable()) event.join();
+            if (firstUnsub.valid()) firstUnsub.wait();
+            if (secondUnsub.valid()) secondUnsub.wait();
+        });
+        ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)),
+                  std::future_status::ready);
+        firstUnsub = std::async(std::launch::async, [&]() {
+            firstStarted.set_value();
+            // Replace with another callback while the first is still running
+            safety.setEventCallback([](const InterlockSnapshot &) {});
+        });
+        firstStarted.get_future().wait();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        secondUnsub = std::async(std::launch::async, [&]() {
+            secondStarted.set_value();
+            safety.setEventCallback({});
+            alive.store(false, std::memory_order_release);
+        });
+        secondStarted.get_future().wait();
+        EXPECT_EQ(firstUnsub.wait_for(std::chrono::milliseconds(30)),
+                  std::future_status::timeout);
+        EXPECT_EQ(secondUnsub.wait_for(std::chrono::milliseconds(50)),
+                  std::future_status::timeout)
+            << "Subsequent teardown unregistration must wait for already-replaced in-flight callback";
+        release.store(true, std::memory_order_release);
+        event.join();
+        ASSERT_EQ(firstUnsub.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        ASSERT_EQ(secondUnsub.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        firstUnsub.get();
+        secondUnsub.get();
+        EXPECT_EQ(uafHits.load(), 0);
+    }
+}
+
+TEST(CtAcquisition, SafetyCallbackCrossThreadSelfUnsubscribeDoesNotDeadlock) {
+    // Old callback A installs new callback B; A (on thread 1) and B (on thread 2)
+    // both call setEventCallback({}) while still active. Must NEVER AB-BA deadlock,
+    // and an external teardown setEventCallback({}) on thread 3 must still block
+    // until both A and B have completely exited.
+    for (int iter = 0; iter < 5; ++iter) {
+        SCOPED_TRACE(iter);
+        SafetyMonitorAdapter safety(false);
+        std::promise<void> cbBInstalled, cbBEntered, cbAUnsubDone, cbBUnsubDone, teardownStarted;
+        std::atomic<bool> releaseBoth{false};
+        std::atomic<bool> alive{true};
+        std::atomic<int> uafHits{0};
+
+        std::atomic<bool> bTriggered{false};
+        auto cbB = [&](const InterlockSnapshot &) {
+            if (bTriggered.exchange(true, std::memory_order_acq_rel)) return;
+            cbBEntered.set_value();
+            safety.setEventCallback({});
+            cbBUnsubDone.set_value();
+            while (!releaseBoth.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!alive.load(std::memory_order_acquire)) ++uafHits;
+        };
+
+        std::atomic<bool> aTriggered{false};
+        safety.setEventCallback([&](const InterlockSnapshot &) {
+            if (aTriggered.exchange(true, std::memory_order_acq_rel)) return;
+            safety.setEventCallback(cbB);
+            cbBInstalled.set_value();
+            ASSERT_EQ(cbBEntered.get_future().wait_for(std::chrono::seconds(2)),
+                      std::future_status::ready);
+            safety.setEventCallback({});
+            cbAUnsubDone.set_value();
+            while (!releaseBoth.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!alive.load(std::memory_order_acquire)) ++uafHits;
+        });
+
+        std::future<void> teardown;
+        std::thread t1([&]() { safety.setDoorClosedAndLocked(false); });
+        std::thread t2([&]() {
+            if (cbBInstalled.get_future().wait_for(std::chrono::seconds(2)) ==
+                std::future_status::ready) {
+                safety.setCoolingOk(false);
+            }
+        });
+        const auto cleanup = qScopeGuard([&]() {
+            releaseBoth.store(true, std::memory_order_release);
+            if (t1.joinable()) t1.join();
+            if (t2.joinable()) t2.join();
+            if (teardown.valid()) teardown.wait();
+        });
+
+        ASSERT_EQ(cbAUnsubDone.get_future().wait_for(std::chrono::seconds(2)),
+                  std::future_status::ready)
+            << "Callback A self-unsubscription deadlocked against callback B";
+        ASSERT_EQ(cbBUnsubDone.get_future().wait_for(std::chrono::seconds(2)),
+                  std::future_status::ready)
+            << "Callback B self-unsubscription deadlocked against callback A";
+
+        teardown = std::async(std::launch::async, [&]() {
+            teardownStarted.set_value();
+            safety.setEventCallback({});
+            alive.store(false, std::memory_order_release);
+        });
+        teardownStarted.get_future().wait();
+        EXPECT_EQ(teardown.wait_for(std::chrono::milliseconds(50)),
+                  std::future_status::timeout)
+            << "External teardown must wait until both self-unsubscribed callbacks exit";
+
+        releaseBoth.store(true, std::memory_order_release);
+        t1.join();
+        t2.join();
+        ASSERT_EQ(teardown.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        teardown.get();
+        EXPECT_EQ(uafHits.load(), 0);
     }
 }
 

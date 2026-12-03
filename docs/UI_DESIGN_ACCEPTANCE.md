@@ -215,3 +215,12 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
   - `WorkbenchKit` 安装树隔离校验通过（CMake 仅导出 `WorkbenchKit`，6 份第三方许可齐全）+ `templates/workbench-app`（`WorkbenchNotes.exe --smoke`）通过；
   - `python tools/check-repository.py` 通过（22,090 文件、21,847 Fluent SVG，0 报错）。
 - **未验证边界**：未连接真实 X-RAY WorX / Varex 硬件出束或修改 Windows COM 注册；未进行多显示器混合 DPI 真机实测；Debug 模式未执行 `CtVisual`。
+
+
+## 2026-12-03 最近提交四项问题及二次复审补强验收
+
+- 基线为 `46fa92cc` 后工作区四项修复及二次复审两项 P1 补强，具体问题与新增回归见[提交复审记录](CODE_REVIEW_46FA92CC_2026-12-03.md)。暗场、平场与坏点图（BPM 导入及自动检测）均按各自独立序号合并到最新不可变快照且不递增 `epoch_`，既互不覆盖也不误取消较晚排队的暗平场合成；BPM 导入已迁至后台 `BackgroundBatch`，多任务进度胶囊按 `activeCalibTaskIds_` 独立跟踪；清空/整套导入仍递增 `epoch_` 使旧请求失效，取消或被新操作覆盖时在状态栏明确提示。
+- 首轮六项专项回归（Release 6/6 110.24 秒 / Debug 核心 5/5 145.35 秒）后，二次复审再补齐退休回调跨线程二次解除排空、日志 `removeSink` 同类排空与坏点独立合并回归；最终复验 Release 全量 CTest **6/6 通过（99.81 秒，含 CtVisual 8/8 45.74 秒）**、Debug 核心 **5/5 通过（`-E CtVisual`）**、`WorkbenchKit` 安装与 `WorkbenchNotes.exe --smoke` 通过、`python tools/check-repository.py` 0 报错。本轮没有运行 Debug CtVisual。
+- 真实 Qt 运行截图位于 `out/acceptance/commit-review-46fa92cc-20261203/`：`fix-targeted-captures/merged-calibration.png` 与 `fix-full-captures/merged-calibration.png` 展示两类参考同时保留；已查看专项图，均值 1000 / 扣暗平场目标均值 49000 可读，标签、按钮、状态提示未截断或重叠。
+- 主程序 `--ui-snapshot .../fix-app-snapshots-verified --no-restore` 观察到退出码 0，20/20 场景通过；已查看主程序深色滤波浮窗及浅色工作区，没有发现此次修改引入的布局或对比度问题。二次补强未修改控件布局、主题或样式。截图日志中的 Windows 窗口几何 1 像素调整提示保留。
+- 未新增颜色、图标或控件样式；使用隔离模拟项目，不连接硬件、不出束、不修改 COM 注册，未验证跨屏混合 DPI。

@@ -193,6 +193,9 @@ public:
     // Marks tokens canceled and advances active job generation so stale results are rejected.
     void cancelDocumentJobs(std::uint64_t documentInstanceId);
 
+    // Cancel a single submitted job by handle without affecting other jobs sharing a coalesceKey.
+    void cancelJob(JobHandle handle);
+
     // Cancel all jobs across ALL lanes matching a coalesceKey (e.g. display/analysis).
     void cancelCoalescedKey(const QString &coalesceKey);
 
@@ -258,8 +261,8 @@ private:
     void executeJobRecord(const std::shared_ptr<JobRecord> &rec);
     void removeRecordFromHeavyQueueLocked(const std::shared_ptr<JobRecord> &rec);
     static void releaseUnstartedPayload(const std::shared_ptr<JobRecord> &rec);
-    void scheduleHeavyDispatchLocked();
-    void scheduleAnalysisDispatchLocked();
+    void scheduleHeavyDispatchLocked(std::vector<std::shared_ptr<JobRecord>> *canceledSkipped = nullptr);
+    void scheduleAnalysisDispatchLocked(std::vector<std::shared_ptr<JobRecord>> *canceledSkipped = nullptr);
     void scheduleIoDispatchLocked();
     void checkDrainNotificationLocked(std::vector<std::pair<QPointer<QObject>, std::function<void()>>> &toNotify);
 

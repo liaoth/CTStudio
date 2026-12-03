@@ -18,6 +18,7 @@
 #include "processing/ItkAlgorithms.h"
 #include "processing/MetrologyFramework.h"
 #include "processing/ProcessingPresetStore.h"
+#include "imaging/ImageProcessingRuntime.h"
 
 #include <DockManager.h>
 #include <DockWidget.h>
@@ -39,6 +40,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTreeView>
+#include <QPushButton>
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
@@ -50,6 +52,9 @@
 #include <memory>
 #include <random>
 #include <vector>
+#include <atomic>
+#include <future>
+#include <thread>
 
 namespace {
 
@@ -1585,6 +1590,568 @@ TEST(CtImageProcessing, P1_Float32NaNSafetyItkCancelAndPresetAtomicity) {
         EXPECT_EQ(store.allRecipes().size(), beforeCount);
         ct::proc::ProcessingRecipePreset probe;
         EXPECT_FALSE(store.findRecipe(bad.id, &probe));
+    }
+}
+
+TEST(CtImageProcessing, CalibrationReferencesMergeBothOrdersWithoutMutatingOldSnapshots) {
+    auto &workspace = ct::proc::CalibrationWorkspace::instance();
+    const auto original = workspace.maps();
+    const auto restore = qScopeGuard([&]() { workspace.setMaps(original); });
+    using Kind = ct::proc::CalibrationReferenceKind;
+    const ct::proc::CalibrationReference dark{cv::Mat(32, 32, CV_32FC1, cv::Scalar(1000)), CV_16U, 2, QStringLiteral("dark")};
+    const ct::proc::CalibrationReference flat{cv::Mat(32, 32, CV_32FC1, cv::Scalar(50000)), CV_16U, 3, QStringLiteral("flat")};
+    for (bool flatFirst : {false, true}) {
+        workspace.clear();
+        const auto darkRequest = workspace.beginReferenceUpdate(Kind::Dark);
+        const auto flatRequest = workspace.beginReferenceUpdate(Kind::Flat);
+        ASSERT_TRUE(workspace.commitReferenceUpdate(flatFirst ? flatRequest : darkRequest,
+                                                   flatFirst ? flat : dark, 10000));
+        const auto before = workspace.snapshot();
+        cv::Mat previousGain = before.maps->gainMap32F.clone();
+        ASSERT_TRUE(workspace.commitReferenceUpdate(flatFirst ? darkRequest : flatRequest,
+                                                   flatFirst ? dark : flat, 10000));
+        const auto result = workspace.snapshot();
+        ASSERT_TRUE(result.maps->hasDark());
+        ASSERT_TRUE(result.maps->hasFlat());
+        EXPECT_FLOAT_EQ(result.maps->darkMap32F.at<float>(0, 0), 1000.0f);
+        EXPECT_FLOAT_EQ(result.maps->flatMap32F.at<float>(0, 0), 50000.0f);
+        EXPECT_NEAR(result.maps->gainMap32F.at<float>(0, 0), 10000.0 / 49000.0, 1e-6);
+        EXPECT_EQ(result.maps->darkFrameCount, 2);
+        EXPECT_EQ(result.maps->flatFrameCount, 3);
+        if (!previousGain.empty()) {
+            EXPECT_EQ(cv::norm(before.maps->gainMap32F, previousGain, cv::NORM_INF), 0.0);
+            EXPECT_FALSE(before.maps->hasDark());
+        }
+    }
+    workspace.clear();
+    const auto d = workspace.beginReferenceUpdate(Kind::Dark);
+    const auto f = workspace.beginReferenceUpdate(Kind::Flat);
+    auto darkWork = std::async(std::launch::async, [&]() { return workspace.commitReferenceUpdate(d, dark, 10000); });
+    auto flatWork = std::async(std::launch::async, [&]() { return workspace.commitReferenceUpdate(f, flat, 10000); });
+    EXPECT_TRUE(darkWork.get());
+    EXPECT_TRUE(flatWork.get());
+    const auto merged = workspace.snapshot();
+    EXPECT_TRUE(merged.maps->hasDark());
+    EXPECT_TRUE(merged.maps->hasFlat());
+    EXPECT_NEAR(merged.maps->gainMap32F.at<float>(0, 0), 10000.0 / 49000.0, 1e-6);
+}
+
+TEST(CtImageProcessing, CalibrationReferenceRejectsSupersededCancelledClearAndImport) {
+    auto &workspace = ct::proc::CalibrationWorkspace::instance();
+    const auto original = workspace.maps();
+    const auto restore = qScopeGuard([&]() { workspace.setMaps(original); });
+    workspace.clear();
+    using Kind = ct::proc::CalibrationReferenceKind;
+    const ct::proc::CalibrationReference reference{cv::Mat(16, 16, CV_32FC1, cv::Scalar(1000)), CV_16U, 1, {}};
+    const auto obsolete = workspace.beginReferenceUpdate(Kind::Dark);
+    const auto latest = workspace.beginReferenceUpdate(Kind::Dark);
+    EXPECT_FALSE(workspace.commitReferenceUpdate(obsolete, reference, 0));
+    EXPECT_TRUE(workspace.commitReferenceUpdate(latest, reference, 0));
+    const auto staleVersion = workspace.version();
+    const auto cleared = workspace.beginReferenceUpdate(Kind::Flat);
+    workspace.clear();
+    EXPECT_FALSE(workspace.commitReferenceUpdate(cleared, reference, 0));
+    EXPECT_FALSE(workspace.setMapsIfVersion(original, staleVersion));
+    const auto imported = workspace.beginReferenceUpdate(Kind::Dark);
+    ct::proc::CalibrationMapSet importedMaps;
+    importedMaps.darkMap32F = cv::Mat(16, 16, CV_32FC1, cv::Scalar(777));
+    workspace.setMaps(importedMaps);
+    EXPECT_FALSE(workspace.commitReferenceUpdate(imported, reference, 0));
+    std::atomic<bool> cancel{true};
+    ct::proc::FilterExecutionContext ctx;
+    ctx.cancel = &cancel;
+    const auto cancelled = workspace.beginReferenceUpdate(Kind::Dark);
+    EXPECT_FALSE(workspace.commitReferenceUpdate(cancelled, reference, 0, ctx));
+    EXPECT_FLOAT_EQ(workspace.snapshot().maps->darkMap32F.at<float>(0, 0), 777.0f);
+}
+
+TEST(CtImageProcessing, CalibrationDialogQueuedReferencesPreserveEachOtherAndRespectReplacement) {
+    auto &workspace = ct::proc::CalibrationWorkspace::instance();
+    const auto original = workspace.maps();
+    const auto restore = qScopeGuard([&]() { workspace.setMaps(original); });
+    auto &runtime = ct::imaging::ImageProcessingRuntime::instance();
+    auto pump = [](const std::function<bool()> &ready) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!ready() && timer.elapsed() < 5000) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        QApplication::processEvents();
+        return ready();
+    };
+    ct::ImageWindow dark(QStringLiteral("dark")), flat(QStringLiteral("flat"));
+    dark.openInMemoryImage(ct::proc::cvMatToQImageCopy(cv::Mat(32, 32, CV_16UC1, cv::Scalar(1000))), QStringLiteral("暗场"));
+    flat.openInMemoryImage(ct::proc::cvMatToQImageCopy(cv::Mat(32, 32, CV_16UC1, cv::Scalar(50000))), QStringLiteral("平场"));
+    ct::ImageWindow *active = &dark;
+    for (int scenario = 0; scenario < 4; ++scenario) {
+        SCOPED_TRACE(scenario);
+        workspace.clear();
+        auto entered = std::make_shared<std::atomic<bool>>(false);
+        auto release = std::make_shared<std::atomic<bool>>(false);
+        const auto unblock = qScopeGuard([&]() { release->store(true); });
+        ct::imaging::JobSubmission gate;
+        gate.lane = ct::imaging::JobLane::InteractiveAnalysis;
+        gate.work = [entered, release](const auto &, auto &out) {
+            entered->store(true);
+            while (!release->load()) std::this_thread::yield();
+            out.ok = true;
+        };
+        ASSERT_TRUE(runtime.submit(std::move(gate)).valid());
+        ASSERT_TRUE(pump([&]() { return entered->load(); }));
+        ct::CalibrationDialog panel([&]() { return active; }, []() { return std::vector<ct::OpenWindowEntry>{}; }, {});
+        QList<QPushButton *> buttons;
+        for (auto *button : panel.findChildren<QPushButton *>()) {
+            if (button->text() == QStringLiteral("设为当前图像")) buttons.append(button);
+        }
+        ASSERT_EQ(buttons.size(), 2);
+        active = scenario == 1 ? &flat : &dark;
+        buttons[scenario == 1 ? 1 : 0]->click();
+        active = scenario == 1 ? &dark : &flat;
+        buttons[scenario == 1 ? 0 : 1]->click();
+        if (scenario == 2) workspace.clear();
+        if (scenario == 3) {
+            ct::proc::CalibrationMapSet imported;
+            imported.darkMap32F = cv::Mat(32, 32, CV_32FC1, cv::Scalar(777));
+            workspace.setMaps(std::move(imported));
+        }
+        release->store(true);
+        ASSERT_TRUE(pump([&]() { return !runtime.hasActiveJobs(); }));
+        const auto result = workspace.snapshot();
+        if (scenario < 2) {
+            ASSERT_TRUE(result.maps->hasDark());
+            ASSERT_TRUE(result.maps->hasFlat());
+            EXPECT_FLOAT_EQ(result.maps->darkMap32F.at<float>(0, 0), 1000.0f);
+            EXPECT_FLOAT_EQ(result.maps->flatMap32F.at<float>(0, 0), 50000.0f);
+            EXPECT_NEAR(result.maps->gainMap32F.at<float>(0, 0), 1.0, 1e-6);
+            const QString captures = qEnvironmentVariable("CTSTUDIO_CALIB_CAPTURE_DIR");
+            if (scenario == 0 && !captures.isEmpty()) {
+                QDir().mkpath(captures);
+                panel.resize(650, 720);
+                panel.show();
+                QApplication::processEvents();
+                EXPECT_TRUE(panel.grab().save(captures + QStringLiteral("/merged-calibration.png")));
+            }
+        } else if (scenario == 2) {
+            EXPECT_FALSE(result.maps->hasDark());
+            EXPECT_FALSE(result.maps->hasFlat());
+        } else {
+            ASSERT_TRUE(result.maps->hasDark());
+            EXPECT_FLOAT_EQ(result.maps->darkMap32F.at<float>(0, 0), 777.0f);
+            EXPECT_FALSE(result.maps->hasFlat());
+        }
+    }
+}
+
+TEST(CtImageProcessing, CalibrationDefectUpdatesPreserveReferencesAndQueuedDarkSynthesis) {
+    auto &workspace = ct::proc::CalibrationWorkspace::instance();
+    const auto original = workspace.maps();
+    const auto restore = qScopeGuard([&]() { workspace.setMaps(original); });
+    using Kind = ct::proc::CalibrationReferenceKind;
+
+    // 1) Workspace API: BPM import and commitDefectUpdate never drop newer dark/flat
+    //    and never bump epoch_ to invalidate queued dark/flat requests.
+    {
+        workspace.clear();
+        const ct::proc::CalibrationReference dark1{
+            cv::Mat(32, 32, CV_32FC1, cv::Scalar(1000)), CV_16U, 1, QStringLiteral("dark1")};
+        const ct::proc::CalibrationReference dark2{
+            cv::Mat(32, 32, CV_32FC1, cv::Scalar(2000)), CV_16U, 2, QStringLiteral("dark2")};
+        const ct::proc::CalibrationReference flat{
+            cv::Mat(32, 32, CV_32FC1, cv::Scalar(50000)), CV_16U, 1, QStringLiteral("flat")};
+        cv::Mat bpm1 = cv::Mat::zeros(32, 32, CV_8UC1);
+        bpm1.at<std::uint8_t>(4, 4) = 255;
+        bpm1.at<std::uint8_t>(5, 5) = 255;
+        cv::Mat bpm2 = cv::Mat::zeros(32, 32, CV_8UC1);
+        bpm2.at<std::uint8_t>(6, 6) = 255;
+
+        const auto queuedDark = workspace.beginReferenceUpdate(Kind::Dark);
+        const auto queuedFlat = workspace.beginReferenceUpdate(Kind::Flat);
+        ASSERT_TRUE(workspace.setDefectMap(bpm1, QStringLiteral("imported.png")));
+        EXPECT_TRUE(workspace.commitReferenceUpdate(queuedDark, dark1, 10000));
+        EXPECT_TRUE(workspace.commitReferenceUpdate(queuedFlat, flat, 10000));
+        auto snap = workspace.snapshot();
+        ASSERT_TRUE(snap.maps->hasDark());
+        ASSERT_TRUE(snap.maps->hasFlat());
+        ASSERT_TRUE(snap.maps->hasDefectMap());
+        EXPECT_FLOAT_EQ(snap.maps->darkMap32F.at<float>(0, 0), 1000.0f);
+        EXPECT_EQ(snap.maps->defectPixelCount, 2);
+
+        // Concurrent defect update started before a new dark commits: must preserve
+        // the new dark AND keep a later queued dark valid!
+        const auto defectReq = workspace.beginDefectUpdate();
+        const auto newerDarkReq = workspace.beginReferenceUpdate(Kind::Dark);
+        ASSERT_TRUE(workspace.commitReferenceUpdate(newerDarkReq, dark2, 10000));
+        const auto laterDarkReq = workspace.beginReferenceUpdate(Kind::Dark);
+        ASSERT_TRUE(workspace.commitDefectUpdate(defectReq, bpm2, QStringLiteral("auto")));
+        snap = workspace.snapshot();
+        ASSERT_TRUE(snap.maps->hasDark());
+        ASSERT_TRUE(snap.maps->hasFlat());
+        ASSERT_TRUE(snap.maps->hasDefectMap());
+        EXPECT_FLOAT_EQ(snap.maps->darkMap32F.at<float>(0, 0), 2000.0f);
+        EXPECT_EQ(snap.maps->defectPixelCount, 1);
+        EXPECT_TRUE(workspace.commitReferenceUpdate(laterDarkReq, dark1, 10000));
+        EXPECT_FLOAT_EQ(workspace.snapshot().maps->darkMap32F.at<float>(0, 0), 1000.0f);
+        EXPECT_TRUE(workspace.snapshot().maps->hasDefectMap());
+
+        // Clear / setMaps / newer defect update still invalidate stale defect requests.
+        const auto staleByNewerBpm = workspace.beginDefectUpdate();
+        ASSERT_TRUE(workspace.setDefectMap(bpm1, QStringLiteral("override.png")));
+        EXPECT_FALSE(workspace.commitDefectUpdate(staleByNewerBpm, bpm2, QStringLiteral("stale")));
+        const auto staleByClear = workspace.beginDefectUpdate();
+        workspace.clear();
+        EXPECT_FALSE(workspace.commitDefectUpdate(staleByClear, bpm2, QStringLiteral("stale")));
+    }
+
+    // 2) Real CalibrationDialog UI: Auto-detect BPM queued BEFORE Dark (must not cancel
+    //    later Dark), Dark queued BEFORE Auto-detect BPM (must not drop new Dark), and
+    //    BPM import while Dark is queued (must preserve both).
+    {
+        auto &runtime = ct::imaging::ImageProcessingRuntime::instance();
+        auto pump = [](const std::function<bool()> &ready) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!ready() && timer.elapsed() < 5000) {
+                QApplication::processEvents();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            QApplication::processEvents();
+            return ready();
+        };
+
+        cv::Mat darkMat(32, 32, CV_16UC1, cv::Scalar(1000));
+        darkMat.at<std::uint16_t>(10, 10) = 65535; // hot pixel for auto-detect
+        ct::ImageWindow win(QStringLiteral("dark-with-hot"));
+        win.openInMemoryImage(ct::proc::cvMatToQImageCopy(darkMat), QStringLiteral("暗场"));
+        ct::ImageWindow *active = &win;
+
+        for (int mode = 0; mode < 3; ++mode) {
+            SCOPED_TRACE(mode);
+            workspace.clear();
+            auto entered = std::make_shared<std::atomic<bool>>(false);
+            auto release = std::make_shared<std::atomic<bool>>(false);
+            const auto unblock = qScopeGuard([&]() { release->store(true); });
+            ct::imaging::JobSubmission gate;
+            gate.lane = ct::imaging::JobLane::InteractiveAnalysis;
+            gate.work = [entered, release](const auto &, auto &out) {
+                entered->store(true);
+                while (!release->load()) std::this_thread::yield();
+                out.ok = true;
+            };
+            ASSERT_TRUE(runtime.submit(std::move(gate)).valid());
+            ASSERT_TRUE(pump([&]() { return entered->load(); }));
+
+            ct::CalibrationDialog panel(
+                [&]() { return active; },
+                []() { return std::vector<ct::OpenWindowEntry>{}; },
+                {});
+            QPushButton *darkFromWinBtn = nullptr;
+            QPushButton *detectBtn = nullptr;
+            for (auto *btn : panel.findChildren<QPushButton *>()) {
+                if (btn->text() == QStringLiteral("设为当前图像") && !darkFromWinBtn) {
+                    darkFromWinBtn = btn;
+                } else if (btn->text() == QStringLiteral("自动检测生成坏点图")) {
+                    detectBtn = btn;
+                }
+            }
+            ASSERT_NE(darkFromWinBtn, nullptr);
+            ASSERT_NE(detectBtn, nullptr);
+
+            if (mode == 0) {
+                // Auto-detect queued FIRST, Dark queued SECOND: must NOT invalidate Dark!
+                detectBtn->click();
+                darkFromWinBtn->click();
+            } else if (mode == 1) {
+                // Dark queued FIRST, Auto-detect queued SECOND: must NOT drop Dark!
+                darkFromWinBtn->click();
+                detectBtn->click();
+            } else {
+                // Dark queued FIRST, then BPM import runs before Dark commits: keep both!
+                darkFromWinBtn->click();
+                cv::Mat bpm = cv::Mat::zeros(32, 32, CV_8UC1);
+                bpm.at<std::uint8_t>(3, 3) = 255;
+                ASSERT_TRUE(workspace.setDefectMap(bpm, QStringLiteral("manual_bpm.png")));
+            }
+            release->store(true);
+            ASSERT_TRUE(pump([&]() { return !runtime.hasActiveJobs(); }));
+
+            const auto result = workspace.snapshot();
+            ASSERT_TRUE(result.maps->hasDark()) << "New dark reference must be preserved";
+            ASSERT_TRUE(result.maps->hasDefectMap()) << "Defect map must be preserved";
+            EXPECT_FLOAT_EQ(result.maps->darkMap32F.at<float>(0, 0), 1000.0f);
+            EXPECT_GT(result.maps->defectPixelCount, 0);
+        }
+    }
+}
+
+TEST(CtImageProcessing, CalibrationCancelOldTaskHandlePreservesQueuedNewDarkTask) {
+    auto &runtime = ct::imaging::ImageProcessingRuntime::instance();
+    auto pump = [](const std::function<bool()> &ready) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!ready() && timer.elapsed() < 5000) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        QApplication::processEvents();
+        return ready();
+    };
+
+    // 1) Runtime cancelJob(handle): running job1 + queued job2 on same coalesceKey.
+    //    Canceling job1 must NOT cancel queued job2; canceling queued job2 must
+    //    immediately deliver canceled completion without canceling running job1.
+    {
+        auto entered1 = std::make_shared<std::atomic<bool>>(false);
+        auto release1 = std::make_shared<std::atomic<bool>>(false);
+        const auto unblock1 = qScopeGuard([&]() { release1->store(true); });
+        std::atomic<int> job1State{0}; // 1=ok, 2=canceled
+        std::atomic<int> job2State{0};
+
+        ct::imaging::JobSubmission s1;
+        s1.lane = ct::imaging::JobLane::BackgroundBatch;
+        s1.coalesceKey = QStringLiteral("calib.dark");
+        s1.work = [entered1, release1](const ct::imaging::JobExecutionContext &ctx,
+                                       ct::imaging::JobOutcome &out) {
+            entered1->store(true);
+            while (!release1->load()) std::this_thread::yield();
+            out.canceled = ctx.isCanceled();
+            out.ok = !out.canceled;
+        };
+        s1.onCompleted = [&](const ct::imaging::JobOutcome &out) {
+            job1State.store(out.canceled ? 2 : (out.ok ? 1 : -1));
+        };
+        const auto h1 = runtime.submit(std::move(s1));
+        ASSERT_TRUE(h1.valid());
+        ASSERT_TRUE(pump([&]() { return entered1->load(); }));
+
+        ct::imaging::JobSubmission s2;
+        s2.lane = ct::imaging::JobLane::BackgroundBatch;
+        s2.coalesceKey = QStringLiteral("calib.dark");
+        s2.work = [](const ct::imaging::JobExecutionContext &ctx,
+                     ct::imaging::JobOutcome &out) {
+            out.canceled = ctx.isCanceled();
+            out.ok = !out.canceled;
+        };
+        s2.onCompleted = [&](const ct::imaging::JobOutcome &out) {
+            job2State.store(out.canceled ? 2 : (out.ok ? 1 : -1));
+        };
+        const auto h2 = runtime.submit(std::move(s2));
+        ASSERT_TRUE(h2.valid());
+
+        runtime.cancelJob(h1);
+        release1->store(true);
+        ASSERT_TRUE(pump([&]() { return job1State.load() != 0 && job2State.load() != 0; }));
+        EXPECT_EQ(job1State.load(), 2);
+        EXPECT_EQ(job2State.load(), 1) << "Canceling running handle1 must not cancel queued handle2";
+    }
+    {
+        auto entered3 = std::make_shared<std::atomic<bool>>(false);
+        auto release3 = std::make_shared<std::atomic<bool>>(false);
+        const auto unblock3 = qScopeGuard([&]() { release3->store(true); });
+        std::atomic<int> job3State{0};
+        std::atomic<int> job4State{0};
+
+        ct::imaging::JobSubmission s3;
+        s3.lane = ct::imaging::JobLane::BackgroundBatch;
+        s3.coalesceKey = QStringLiteral("calib.dark");
+        s3.work = [entered3, release3](const ct::imaging::JobExecutionContext &ctx,
+                                       ct::imaging::JobOutcome &out) {
+            entered3->store(true);
+            while (!release3->load()) std::this_thread::yield();
+            out.canceled = ctx.isCanceled();
+            out.ok = !out.canceled;
+        };
+        s3.onCompleted = [&](const ct::imaging::JobOutcome &out) {
+            job3State.store(out.canceled ? 2 : (out.ok ? 1 : -1));
+        };
+        const auto h3 = runtime.submit(std::move(s3));
+        ASSERT_TRUE(h3.valid());
+        ASSERT_TRUE(pump([&]() { return entered3->load(); }));
+
+        ct::imaging::JobSubmission s4;
+        s4.lane = ct::imaging::JobLane::BackgroundBatch;
+        s4.coalesceKey = QStringLiteral("calib.dark");
+        s4.work = [](const ct::imaging::JobExecutionContext &ctx,
+                     ct::imaging::JobOutcome &out) {
+            out.canceled = ctx.isCanceled();
+            out.ok = !out.canceled;
+        };
+        s4.onCompleted = [&](const ct::imaging::JobOutcome &out) {
+            job4State.store(out.canceled ? 2 : (out.ok ? 1 : -1));
+        };
+        const auto h4 = runtime.submit(std::move(s4));
+        ASSERT_TRUE(h4.valid());
+
+        runtime.cancelJob(h4);
+        ASSERT_TRUE(pump([&]() { return job4State.load() != 0; }));
+        EXPECT_EQ(job4State.load(), 2) << "Canceling queued handle4 must immediately deliver canceled completion";
+        release3->store(true);
+        ASSERT_TRUE(pump([&]() { return job3State.load() != 0; }));
+        EXPECT_EQ(job3State.load(), 1) << "Canceling queued handle4 must not cancel running handle3";
+    }
+
+    // 2) Real CalibrationDialog: invoking old dark capsule's cancel callback must NOT
+    //    cancel a newer dark task queued on the same coalesceKey ("calib.dark").
+    {
+        auto &workspace = ct::proc::CalibrationWorkspace::instance();
+        const auto original = workspace.maps();
+        const auto restore = qScopeGuard([&]() { workspace.setMaps(original); });
+        workspace.clear();
+
+        ct::ImageWindow dark1(QStringLiteral("dark1")), dark2(QStringLiteral("dark2"));
+        dark1.openInMemoryImage(ct::proc::cvMatToQImageCopy(cv::Mat(32, 32, CV_16UC1, cv::Scalar(1000))), QStringLiteral("暗场1"));
+        dark2.openInMemoryImage(ct::proc::cvMatToQImageCopy(cv::Mat(32, 32, CV_16UC1, cv::Scalar(2500))), QStringLiteral("暗场2"));
+        ct::ImageWindow *active = &dark1;
+
+        auto entered = std::make_shared<std::atomic<bool>>(false);
+        auto release = std::make_shared<std::atomic<bool>>(false);
+        const auto unblock = qScopeGuard([&]() { release->store(true); });
+        ct::imaging::JobSubmission gate;
+        gate.lane = ct::imaging::JobLane::InteractiveAnalysis;
+        gate.work = [entered, release](const auto &, auto &out) {
+            entered->store(true);
+            while (!release->load()) std::this_thread::yield();
+            out.ok = true;
+        };
+        ASSERT_TRUE(runtime.submit(std::move(gate)).valid());
+        ASSERT_TRUE(pump([&]() { return entered->load(); }));
+
+        ct::CalibrationDialog panel(
+            [&]() { return active; },
+            []() { return std::vector<ct::OpenWindowEntry>{}; },
+            {});
+        quint64 nextTaskId = 1;
+        QVector<std::pair<quint64, std::function<void()>>> started;
+        QVector<quint64> finished;
+        panel.onTaskBegin = [&](const QString &, int, std::function<void()> cancelFn) {
+            const quint64 id = nextTaskId++;
+            started.append({id, std::move(cancelFn)});
+            return id;
+        };
+        panel.onTaskFinish = [&](quint64 id) {
+            finished.append(id);
+        };
+
+        QPushButton *darkFromWinBtn = nullptr;
+        for (auto *btn : panel.findChildren<QPushButton *>()) {
+            if (btn->text() == QStringLiteral("设为当前图像")) {
+                darkFromWinBtn = btn;
+                break;
+            }
+        }
+        ASSERT_NE(darkFromWinBtn, nullptr);
+
+        active = &dark1;
+        darkFromWinBtn->click();
+        active = &dark2;
+        darkFromWinBtn->click();
+        ASSERT_EQ(started.size(), 2);
+
+        // Cancel the OLD capsule (started[0]); must NOT cancel newer dark2 (started[1])!
+        ASSERT_TRUE(static_cast<bool>(started[0].second));
+        started[0].second();
+
+        release->store(true);
+        ASSERT_TRUE(pump([&]() { return !runtime.hasActiveJobs(); }));
+        const auto snap = workspace.snapshot();
+        ASSERT_TRUE(snap.maps->hasDark()) << "Newer dark2 must survive canceling older dark1 capsule";
+        EXPECT_FLOAT_EQ(snap.maps->darkMap32F.at<float>(0, 0), 2500.0f);
+        EXPECT_TRUE(finished.contains(started[0].first));
+        EXPECT_TRUE(finished.contains(started[1].first));
+    }
+}
+
+TEST(CtImageProcessing, CancelJobNeverDropsCompletionUnderDispatchRace) {
+    auto &runtime = ct::imaging::ImageProcessingRuntime::instance();
+    auto pump = [](const std::function<bool()> &ready) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!ready() && timer.elapsed() < 5000) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        QApplication::processEvents();
+        return ready();
+    };
+
+    // Subtest A (80-iteration tight race): canceling a queued job right as the preceding
+    // worker completes must NEVER skip it in the dispatcher without delivering onCompleted.
+    for (int iter = 0; iter < 80; ++iter) {
+        SCOPED_TRACE(iter);
+        std::atomic<int> s1Done{0};
+        std::atomic<int> s2CompletedCount{0};
+        std::promise<void> s1Entered;
+
+        ct::imaging::JobSubmission s1;
+        s1.lane = ct::imaging::JobLane::BackgroundBatch;
+        s1.work = [&s1Entered](const ct::imaging::JobExecutionContext &, ct::imaging::JobOutcome &out) {
+            s1Entered.set_value();
+            out.ok = true;
+        };
+        s1.onCompleted = [&s1Done](const ct::imaging::JobOutcome &) {
+            ++s1Done;
+        };
+        const auto h1 = runtime.submit(std::move(s1));
+        ASSERT_TRUE(h1.valid());
+        ASSERT_EQ(s1Entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+        ct::imaging::JobSubmission s2;
+        s2.lane = ct::imaging::JobLane::BackgroundBatch;
+        s2.work = [](const ct::imaging::JobExecutionContext &ctx, ct::imaging::JobOutcome &out) {
+            out.canceled = ctx.isCanceled();
+            out.ok = !out.canceled;
+        };
+        s2.onCompleted = [&s2CompletedCount](const ct::imaging::JobOutcome &) {
+            ++s2CompletedCount;
+        };
+        const auto h2 = runtime.submit(std::move(s2));
+        ASSERT_TRUE(h2.valid());
+
+        runtime.cancelJob(h2);
+        ASSERT_TRUE(pump([&]() { return s1Done.load() == 1 && s2CompletedCount.load() == 1 && !runtime.hasActiveJobs(); }))
+            << "iter=" << iter << " s1Done=" << s1Done.load() << " s2Completed=" << s2CompletedCount.load();
+        EXPECT_EQ(s2CompletedCount.load(), 1);
+    }
+
+    // Subtest B (defense-in-depth): direct handle.cancel() while queued still delivers
+    // canceled completion exactly once when the dispatcher skips it.
+    {
+        auto entered = std::make_shared<std::atomic<bool>>(false);
+        auto release = std::make_shared<std::atomic<bool>>(false);
+        const auto unblock = qScopeGuard([&]() { release->store(true); });
+        std::atomic<int> s1Done{0};
+        std::atomic<int> s2CompletedCount{0};
+        std::atomic<bool> s2WasCanceled{false};
+
+        ct::imaging::JobSubmission s1;
+        s1.lane = ct::imaging::JobLane::BackgroundBatch;
+        s1.work = [entered, release](const ct::imaging::JobExecutionContext &, ct::imaging::JobOutcome &out) {
+            entered->store(true);
+            while (!release->load()) std::this_thread::yield();
+            out.ok = true;
+        };
+        s1.onCompleted = [&s1Done](const ct::imaging::JobOutcome &) { ++s1Done; };
+        ASSERT_TRUE(runtime.submit(std::move(s1)).valid());
+        ASSERT_TRUE(pump([&]() { return entered->load(); }));
+
+        ct::imaging::JobSubmission s2;
+        s2.lane = ct::imaging::JobLane::BackgroundBatch;
+        s2.work = [](const ct::imaging::JobExecutionContext &, ct::imaging::JobOutcome &out) { out.ok = true; };
+        s2.onCompleted = [&](const ct::imaging::JobOutcome &out) {
+            s2WasCanceled.store(out.canceled);
+            ++s2CompletedCount;
+        };
+        const auto h2 = runtime.submit(std::move(s2));
+        ASSERT_TRUE(h2.valid());
+
+        // Direct token cancel without cancelJob() -> dispatcher skips it and must still notify once.
+        auto mutableHandle = h2;
+        mutableHandle.cancel();
+        release->store(true);
+
+        ASSERT_TRUE(pump([&]() { return s1Done.load() == 1 && s2CompletedCount.load() == 1 && !runtime.hasActiveJobs(); }));
+        EXPECT_EQ(s2CompletedCount.load(), 1);
+        EXPECT_TRUE(s2WasCanceled.load());
     }
 }
 

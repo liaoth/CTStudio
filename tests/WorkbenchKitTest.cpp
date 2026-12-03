@@ -24,12 +24,16 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QProcess>
+#include <QDir>
+#include <QScopeGuard>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <thread>
 
 namespace {
@@ -659,6 +663,54 @@ TEST(WorkbenchKitTest, RemediationCloseGuardLoggingAndSettingsConcurrency) {
         stopLogging.store(true);
         writer.join();
         EXPECT_EQ(uafHits.load(), 0);
+
+        // Second removeSink(id) must still wait when an earlier self-removal already
+        // erased the sink from g_sinks while its callback is still executing.
+        {
+            std::promise<void> selfRemoved, teardownStarted;
+            std::atomic<bool> release{false};
+            std::atomic<bool> sinkAlive{true};
+            std::atomic<int> sinkUafHits{0};
+            std::atomic<std::size_t> idBox{0};
+            std::atomic<bool> triggered{false};
+            const std::size_t drainingId = workbench::logging::addSink(
+                [&](const workbench::logging::Entry &entry) {
+                    if (entry.category != "drain-test") return;
+                    if (triggered.exchange(true, std::memory_order_acq_rel)) return;
+                    workbench::logging::removeSink(idBox.load(std::memory_order_acquire));
+                    selfRemoved.set_value();
+                    while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+                    if (!sinkAlive.load(std::memory_order_acquire)) ++sinkUafHits;
+                });
+            idBox.store(drainingId, std::memory_order_release);
+            std::future<void> secondRemove;
+            std::thread emitter([]() {
+                workbench::logging::info("drain-test", "trigger self-remove");
+            });
+            const auto cleanup = qScopeGuard([&]() {
+                release.store(true, std::memory_order_release);
+                if (emitter.joinable()) emitter.join();
+                if (secondRemove.valid()) secondRemove.wait();
+            });
+            ASSERT_EQ(selfRemoved.get_future().wait_for(std::chrono::seconds(2)),
+                      std::future_status::ready);
+            secondRemove = std::async(std::launch::async, [&]() {
+                teardownStarted.set_value();
+                workbench::logging::removeSink(drainingId);
+                sinkAlive.store(false, std::memory_order_release);
+            });
+            teardownStarted.get_future().wait();
+            EXPECT_EQ(secondRemove.wait_for(std::chrono::milliseconds(50)),
+                      std::future_status::timeout)
+                << "Second removeSink must wait for an in-flight sink that already self-removed";
+            release.store(true, std::memory_order_release);
+            emitter.join();
+            ASSERT_EQ(secondRemove.wait_for(std::chrono::seconds(2)),
+                      std::future_status::ready);
+            secondRemove.get();
+            EXPECT_EQ(sinkUafHits.load(), 0);
+        }
+
         workbench::logging::shutdown();
     }
 
@@ -684,9 +736,35 @@ TEST(WorkbenchKitTest, RemediationCloseGuardLoggingAndSettingsConcurrency) {
     }
 }
 
+TEST(WorkbenchKitTest, UnicodeLogDirectoryWritesAndRotatesAtTheExpectedPath) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString logDir = dir.filePath(QStringLiteral("中文日志/子目录"));
+    QProcess child;
+    child.start(QCoreApplication::applicationFilePath(),
+                {QStringLiteral("--logging-path-child"), logDir});
+    ASSERT_TRUE(child.waitForFinished(20000)) << child.errorString().toStdString();
+    ASSERT_EQ(child.exitStatus(), QProcess::NormalExit) << child.readAllStandardError().toStdString();
+    ASSERT_EQ(child.exitCode(), 0) << child.readAllStandardError().toStdString();
+    QFile current(QDir(logDir).filePath(QStringLiteral("unicode.log")));
+    QFile rotated(QDir(logDir).filePath(QStringLiteral("unicode.1.log")));
+    ASSERT_TRUE(current.open(QIODevice::ReadOnly));
+    ASSERT_TRUE(rotated.open(QIODevice::ReadOnly));
+    EXPECT_TRUE(current.readAll().contains("unicode-path-regression"));
+    EXPECT_TRUE(rotated.readAll().contains("unicode-path-regression"));
+}
+
 int main(int argc, char **argv) {
     QApplication application(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
+    const auto args = application.arguments();
+    if (args.size() == 3 && args[1] == QStringLiteral("--logging-path-child")) {
+        workbench::logging::initialize(std::filesystem::path(args[2].toStdWString()), "unicode", false);
+        const std::string payload = "unicode-path-regression " + std::string(3500, 'x');
+        for (int i = 0; i < 1700; ++i) workbench::logging::info("test", "{}", payload);
+        workbench::logging::shutdown();
+        return 0;
+    }
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }

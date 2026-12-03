@@ -310,20 +310,75 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
             this, QStringLiteral("导入坏点掩膜"), AppSettings::instance().lastImageDirectory(),
             io::openImageDialogFilter());
         if (path.isEmpty()) return;
-        cv::Mat mask;
-        QString err;
-        if (!proc::loadDefectMaskFile(path, &mask, &err)) {
-            statusLabel_->setText(err);
-            return;
+        const QString fileName = QFileInfo(path).fileName();
+        // Acquire a defect-only serial immediately so older auto-detects are superseded
+        // without incrementing epoch_ or canceling queued dark/flat reference updates.
+        const auto request = proc::CalibrationWorkspace::instance().beginDefectUpdate();
+        statusLabel_->setText(QStringLiteral("正在后台导入坏点图：%1…").arg(fileName));
+
+        QPointer<CalibrationDialog> guard(this);
+        auto taskIdBox = std::make_shared<quint64>(0);
+        imaging::JobSubmission sub;
+        sub.lane = imaging::JobLane::BackgroundBatch;
+        sub.documentId = QStringLiteral("dialog.calibration");
+        sub.documentInstanceId = calibInstanceId_;
+        sub.coalesceKey = QStringLiteral("calib.defect");
+        sub.receiver = this;
+        sub.work = [path, fileName, request](
+                       const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
+            if (ctx.isCanceled()) {
+                out.canceled = true;
+                out.errorKind = imaging::JobErrorKind::Canceled;
+                return;
+            }
+            cv::Mat mask;
+            QString err;
+            if (!proc::loadDefectMaskFile(path, &mask, &err)) {
+                out.ok = false;
+                out.errorMessage = err;
+                return;
+            }
+            if (!proc::CalibrationWorkspace::instance().commitDefectUpdate(
+                    request, mask, fileName, ctx.toFilterContext())) {
+                out.ok = false;
+                out.canceled = true;
+                out.errorKind = imaging::JobErrorKind::Canceled;
+                return;
+            }
+            out.ok = true;
+        };
+        sub.onCompleted = [guard, taskIdBox, fileName, finishCb = onTaskFinish](
+                              const imaging::JobOutcome &out) {
+            if (*taskIdBox != 0 && finishCb) finishCb(*taskIdBox);
+            if (!guard) return;
+            guard->activeCalibTaskIds_.removeAll(*taskIdBox);
+            if (out.canceled) {
+                if (guard->activeCalibTaskIds_.isEmpty()) {
+                    guard->statusLabel_->setText(QStringLiteral("坏点导入已取消或工作区已变更"));
+                }
+                return;
+            }
+            if (!out.ok) {
+                guard->statusLabel_->setText(
+                    out.errorMessage.isEmpty() ? QStringLiteral("坏点掩膜导入失败") : out.errorMessage);
+                return;
+            }
+            guard->refreshMapSummary();
+            guard->updateDefectOverlayOnCanvas();
+            guard->statusLabel_->setText(QStringLiteral("已导入坏点图：%1").arg(fileName));
+            if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
+        };
+        const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
+        if (handle.valid()) {
+            *taskIdBox = onTaskBegin
+                             ? onTaskBegin(QStringLiteral("导入坏点图"), -1, [handle]() {
+                                   imaging::ImageProcessingRuntime::instance().cancelJob(handle);
+                               })
+                             : 0;
+            if (*taskIdBox != 0) activeCalibTaskIds_.append(*taskIdBox);
+        } else {
+            statusLabel_->setText(QStringLiteral("无法启动后台坏点导入任务"));
         }
-        auto maps = proc::CalibrationWorkspace::instance().maps();
-        maps.defectMask8U = mask;
-        maps.defectSourceLabel = QFileInfo(path).fileName();
-        maps.updateDefectCounts();
-        proc::CalibrationWorkspace::instance().setMaps(std::move(maps));
-        refreshMapSummary();
-        updateDefectOverlayOnCanvas();
-        statusLabel_->setText(QStringLiteral("已导入坏点图：%1").arg(QFileInfo(path).fileName()));
     });
     connect(saveBpmBtn, &QPushButton::clicked, this, [this]() {
         const auto maps = proc::CalibrationWorkspace::instance().maps();
@@ -366,10 +421,12 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
 }
 
 CalibrationDialog::~CalibrationDialog() {
-    if (activeCalibTaskId_ != 0 && onTaskFinish) {
-        onTaskFinish(activeCalibTaskId_);
-        activeCalibTaskId_ = 0;
+    for (const quint64 taskId : activeCalibTaskIds_) {
+        if (taskId != 0 && onTaskFinish) {
+            onTaskFinish(taskId);
+        }
     }
+    activeCalibTaskIds_.clear();
     imaging::ImageProcessingRuntime::instance().unregisterDocument(calibInstanceId_);
     clearOverlayWindow();
 }
@@ -472,14 +529,10 @@ void CalibrationDialog::loadOrBuildDark(bool fromActiveWindow) {
     }
     const auto mode = static_cast<proc::FrameAverageMode>(refSynthModeCombo_->currentData().toInt());
     const double targetMean = targetMeanSpin_->value();
-    const auto baseMaps = proc::CalibrationWorkspace::instance().maps();
+    const auto request = proc::CalibrationWorkspace::instance().beginReferenceUpdate(
+        proc::CalibrationReferenceKind::Dark);
     statusLabel_->setText(QStringLiteral("正在后台合成主暗场参考…"));
 
-    struct DarkBuildResult {
-        proc::CalibrationMapSet maps;
-        bool ok = false;
-        QString error;
-    };
     QPointer<CalibrationDialog> guard(this);
     auto taskIdBox = std::make_shared<quint64>(0);
     imaging::JobSubmission sub;
@@ -493,7 +546,7 @@ void CalibrationDialog::loadOrBuildDark(bool fromActiveWindow) {
             guard->onTaskUpdate(*taskIdBox, pct, QString());
         }
     };
-    sub.work = [memFrames = std::move(memFrames), filePaths, label, mode, targetMean, baseMaps](
+    sub.work = [memFrames = std::move(memFrames), filePaths, label, mode, targetMean, request](
                    const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
         std::vector<cv::Mat> frames;
         for (const auto &buf : memFrames) {
@@ -511,59 +564,45 @@ void CalibrationDialog::loadOrBuildDark(bool fromActiveWindow) {
             }
             ctx.reportProgress(((i + 1) * 70) / std::max<int>(1, filePaths.size()));
         }
-        auto payload = std::make_shared<DarkBuildResult>();
-        payload->maps = baseMaps;
         cv::Mat dark32;
         QString err;
         if (!proc::buildMasterReference32F(frames, mode, &dark32, &err)) {
-            payload->ok = false;
-            payload->error = err;
             out.ok = false;
             out.errorMessage = err;
-            out.payload = std::move(payload);
             return;
         }
-        payload->maps.imageSize = dark32.size();
-        payload->maps.sourceDepth = frames.front().depth();
-        payload->maps.darkMap32F = std::move(dark32);
-        payload->maps.darkFrameCount = static_cast<int>(frames.size());
-        payload->maps.darkSourceLabel =
-            filePaths.size() > 1 ? QStringLiteral("%1 帧合成").arg(frames.size()) : label;
-        if (payload->maps.hasFlat() &&
-            payload->maps.flatMap32F.size() == payload->maps.darkMap32F.size()) {
-            payload->maps.rebuildGainMap(targetMean);
-        }
+        const proc::CalibrationReference reference{
+            std::move(dark32), frames.front().depth(), static_cast<int>(frames.size()),
+            filePaths.size() > 1 ? QStringLiteral("%1 帧合成").arg(frames.size()) : label};
+        out.ok = proc::CalibrationWorkspace::instance().commitReferenceUpdate(
+            request, reference, targetMean, ctx.toFilterContext());
+        out.canceled = !out.ok;
         ctx.reportProgress(100);
-        payload->ok = true;
-        out.ok = true;
-        out.payload = std::move(payload);
     };
     sub.onCompleted = [guard, taskIdBox, finishCb = onTaskFinish](const imaging::JobOutcome &out) {
         if (*taskIdBox != 0 && finishCb) finishCb(*taskIdBox);
         if (!guard) return;
-        if (guard->activeCalibTaskId_ == *taskIdBox) guard->activeCalibTaskId_ = 0;
-        if (out.canceled) return;
-        if (!out.ok || !out.payload) {
+        guard->activeCalibTaskIds_.removeAll(*taskIdBox);
+        if (out.canceled) {
+            if (guard->activeCalibTaskIds_.isEmpty()) guard->statusLabel_->setText(QStringLiteral("参考合成已取消或工作区已变更"));
+            return;
+        }
+        if (!out.ok) {
             guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("主暗场合成失败") : out.errorMessage);
             return;
         }
-        auto payload = std::static_pointer_cast<DarkBuildResult>(out.payload);
-        proc::CalibrationWorkspace::instance().setMaps(std::move(payload->maps));
         guard->refreshMapSummary();
         guard->statusLabel_->setText(QStringLiteral("主暗场参考已更新"));
         if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
     };
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
     if (handle.valid()) {
-        if (activeCalibTaskId_ != 0 && onTaskFinish) onTaskFinish(activeCalibTaskId_);
         *taskIdBox = onTaskBegin
-                         ? onTaskBegin(QStringLiteral("合成主暗场"), 5, [id = calibInstanceId_]() {
-                               imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(
-                                   QStringLiteral("calib.dark"));
-                               (void)id;
+                         ? onTaskBegin(QStringLiteral("合成主暗场"), 5, [handle]() {
+                               imaging::ImageProcessingRuntime::instance().cancelJob(handle);
                            })
                          : 0;
-        activeCalibTaskId_ = *taskIdBox;
+        if (*taskIdBox != 0) activeCalibTaskIds_.append(*taskIdBox);
     } else {
         statusLabel_->setText(QStringLiteral("无法启动后台主暗场合成任务"));
     }
@@ -591,14 +630,10 @@ void CalibrationDialog::loadOrBuildFlat(bool fromActiveWindow) {
     }
     const auto mode = static_cast<proc::FrameAverageMode>(refSynthModeCombo_->currentData().toInt());
     const double targetMean = targetMeanSpin_->value();
-    const auto baseMaps = proc::CalibrationWorkspace::instance().maps();
+    const auto request = proc::CalibrationWorkspace::instance().beginReferenceUpdate(
+        proc::CalibrationReferenceKind::Flat);
     statusLabel_->setText(QStringLiteral("正在后台合成主平场参考…"));
 
-    struct FlatBuildResult {
-        proc::CalibrationMapSet maps;
-        bool ok = false;
-        QString error;
-    };
     QPointer<CalibrationDialog> guard(this);
     auto taskIdBox = std::make_shared<quint64>(0);
     imaging::JobSubmission sub;
@@ -612,7 +647,7 @@ void CalibrationDialog::loadOrBuildFlat(bool fromActiveWindow) {
             guard->onTaskUpdate(*taskIdBox, pct, QString());
         }
     };
-    sub.work = [memFrames = std::move(memFrames), filePaths, label, mode, targetMean, baseMaps](
+    sub.work = [memFrames = std::move(memFrames), filePaths, label, mode, targetMean, request](
                    const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
         std::vector<cv::Mat> frames;
         for (const auto &buf : memFrames) {
@@ -630,55 +665,45 @@ void CalibrationDialog::loadOrBuildFlat(bool fromActiveWindow) {
             }
             ctx.reportProgress(((i + 1) * 70) / std::max<int>(1, filePaths.size()));
         }
-        auto payload = std::make_shared<FlatBuildResult>();
-        payload->maps = baseMaps;
         cv::Mat flat32;
         QString err;
         if (!proc::buildMasterReference32F(frames, mode, &flat32, &err)) {
-            payload->ok = false;
-            payload->error = err;
             out.ok = false;
             out.errorMessage = err;
-            out.payload = std::move(payload);
             return;
         }
-        payload->maps.imageSize = flat32.size();
-        payload->maps.sourceDepth = frames.front().depth();
-        payload->maps.flatMap32F = std::move(flat32);
-        payload->maps.flatFrameCount = static_cast<int>(frames.size());
-        payload->maps.flatSourceLabel =
-            filePaths.size() > 1 ? QStringLiteral("%1 帧合成").arg(frames.size()) : label;
-        payload->maps.rebuildGainMap(targetMean);
+        const proc::CalibrationReference reference{
+            std::move(flat32), frames.front().depth(), static_cast<int>(frames.size()),
+            filePaths.size() > 1 ? QStringLiteral("%1 帧合成").arg(frames.size()) : label};
+        out.ok = proc::CalibrationWorkspace::instance().commitReferenceUpdate(
+            request, reference, targetMean, ctx.toFilterContext());
+        out.canceled = !out.ok;
         ctx.reportProgress(100);
-        payload->ok = true;
-        out.ok = true;
-        out.payload = std::move(payload);
     };
     sub.onCompleted = [guard, taskIdBox, finishCb = onTaskFinish](const imaging::JobOutcome &out) {
         if (*taskIdBox != 0 && finishCb) finishCb(*taskIdBox);
         if (!guard) return;
-        if (guard->activeCalibTaskId_ == *taskIdBox) guard->activeCalibTaskId_ = 0;
-        if (out.canceled) return;
-        if (!out.ok || !out.payload) {
+        guard->activeCalibTaskIds_.removeAll(*taskIdBox);
+        if (out.canceled) {
+            if (guard->activeCalibTaskIds_.isEmpty()) guard->statusLabel_->setText(QStringLiteral("参考合成已取消或工作区已变更"));
+            return;
+        }
+        if (!out.ok) {
             guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("主平场合成失败") : out.errorMessage);
             return;
         }
-        auto payload = std::static_pointer_cast<FlatBuildResult>(out.payload);
-        proc::CalibrationWorkspace::instance().setMaps(std::move(payload->maps));
         guard->refreshMapSummary();
         guard->statusLabel_->setText(QStringLiteral("主平场参考与增益图已更新"));
         if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
     };
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
     if (handle.valid()) {
-        if (activeCalibTaskId_ != 0 && onTaskFinish) onTaskFinish(activeCalibTaskId_);
         *taskIdBox = onTaskBegin
-                         ? onTaskBegin(QStringLiteral("合成主平场"), 5, []() {
-                               imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(
-                                   QStringLiteral("calib.flat"));
+                         ? onTaskBegin(QStringLiteral("合成主平场"), 5, [handle]() {
+                               imaging::ImageProcessingRuntime::instance().cancelJob(handle);
                            })
                          : 0;
-        activeCalibTaskId_ = *taskIdBox;
+        if (*taskIdBox != 0) activeCalibTaskIds_.append(*taskIdBox);
     } else {
         statusLabel_->setText(QStringLiteral("无法启动后台主平场合成任务"));
     }
@@ -709,12 +734,14 @@ void CalibrationDialog::exportMasterMap(bool isFlat) {
 }
 
 void CalibrationDialog::runDefectAutoDetect() {
-    auto baseMaps = proc::CalibrationWorkspace::instance().maps();
+    const auto initialSnapshot = proc::CalibrationWorkspace::instance().snapshot();
+    const bool hasCurrentRef =
+        initialSnapshot.maps && (initialSnapshot.maps->hasDark() || initialSnapshot.maps->hasFlat());
     imaging::ImageBuffer singleBuf;
     if (auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr) {
         if (win->hasImage() && win->document()) singleBuf = win->document()->rawBuffer();
     }
-    if (!baseMaps.hasDark() && !baseMaps.hasFlat() && singleBuf.isNull()) {
+    if (!hasCurrentRef && singleBuf.isNull() && activeCalibTaskIds_.isEmpty()) {
         statusLabel_->setText(QStringLiteral("请先加载暗场/平场或打开一幅活动图像再执行坏点检测"));
         return;
     }
@@ -726,10 +753,10 @@ void CalibrationDialog::runDefectAutoDetect() {
     opts.hotDarkSigma = detSigmaSpin_->value();
     opts.localResidualSigma = detSigmaSpin_->value();
     const double sigmaVal = detSigmaSpin_->value();
+    const auto request = proc::CalibrationWorkspace::instance().beginDefectUpdate();
     statusLabel_->setText(QStringLiteral("正在后台执行坏点与坏线检测…"));
 
     struct DefectDetectPayload {
-        proc::CalibrationMapSet maps;
         int defectCount = 0;
         int badRows = 0;
         int badCols = 0;
@@ -742,27 +769,41 @@ void CalibrationDialog::runDefectAutoDetect() {
     sub.documentInstanceId = calibInstanceId_;
     sub.coalesceKey = QStringLiteral("calib.defect");
     sub.receiver = this;
-    sub.work = [baseMaps = std::move(baseMaps), singleBuf = std::move(singleBuf), opts, sigmaVal](
+    sub.work = [singleBuf = std::move(singleBuf), opts, sigmaVal, request](
                    const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
         if (ctx.isCanceled()) {
             out.canceled = true;
             out.errorKind = imaging::JobErrorKind::Canceled;
             return;
         }
+        // Snapshot the latest immutable references when execution begins so any
+        // dark/flat update queued earlier is already visible, and commit only
+        // the BPM fields without replacing the workspace or bumping epoch_.
+        const auto snap = proc::CalibrationWorkspace::instance().snapshot();
+        const cv::Mat dark32 = snap.maps ? snap.maps->darkMap32F : cv::Mat();
+        const cv::Mat flat32 = snap.maps ? snap.maps->flatMap32F : cv::Mat();
         cv::Mat singleMat = singleBuf.isNull() ? cv::Mat() : singleBuf.readOnlyMatView();
+        if (dark32.empty() && flat32.empty() && singleMat.empty()) {
+            out.ok = false;
+            out.errorMessage = QStringLiteral("请先加载暗场/平场或打开一幅活动图像再执行坏点检测");
+            return;
+        }
         int badRows = 0, badCols = 0;
-        cv::Mat mask = proc::detectDefectMap(baseMaps.darkMap32F, baseMaps.flatMap32F,
-                                             singleMat, opts, &badRows, &badCols);
+        cv::Mat mask = proc::detectDefectMap(dark32, flat32, singleMat, opts, &badRows, &badCols);
         if (mask.empty()) {
             out.ok = false;
             out.errorMessage = QStringLiteral("坏点检测失败");
             return;
         }
+        const QString label = QStringLiteral("自动检测 (%1σ)").arg(sigmaVal, 0, 'f', 1);
+        if (!proc::CalibrationWorkspace::instance().commitDefectUpdate(
+                request, mask, label, ctx.toFilterContext())) {
+            out.ok = false;
+            out.canceled = true;
+            out.errorKind = imaging::JobErrorKind::Canceled;
+            return;
+        }
         auto payload = std::make_shared<DefectDetectPayload>();
-        payload->maps = baseMaps;
-        payload->maps.defectMask8U = mask;
-        payload->maps.defectSourceLabel = QStringLiteral("自动检测 (%1σ)").arg(sigmaVal, 0, 'f', 1);
-        payload->maps.updateDefectCounts();
         payload->defectCount = cv::countNonZero(mask);
         payload->badRows = badRows;
         payload->badCols = badCols;
@@ -772,14 +813,18 @@ void CalibrationDialog::runDefectAutoDetect() {
     sub.onCompleted = [guard, taskIdBox, finishCb = onTaskFinish](const imaging::JobOutcome &out) {
         if (*taskIdBox != 0 && finishCb) finishCb(*taskIdBox);
         if (!guard) return;
-        if (guard->activeCalibTaskId_ == *taskIdBox) guard->activeCalibTaskId_ = 0;
-        if (out.canceled) return;
+        guard->activeCalibTaskIds_.removeAll(*taskIdBox);
+        if (out.canceled) {
+            if (guard->activeCalibTaskIds_.isEmpty()) {
+                guard->statusLabel_->setText(QStringLiteral("坏点检测已取消或坏点图已更新"));
+            }
+            return;
+        }
         if (!out.ok || !out.payload) {
             guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("坏点检测失败") : out.errorMessage);
             return;
         }
         auto payload = std::static_pointer_cast<DefectDetectPayload>(out.payload);
-        proc::CalibrationWorkspace::instance().setMaps(std::move(payload->maps));
         guard->refreshMapSummary();
         guard->previewOverlayCheck_->setChecked(true);
         guard->updateDefectOverlayOnCanvas();
@@ -790,14 +835,12 @@ void CalibrationDialog::runDefectAutoDetect() {
     };
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
     if (handle.valid()) {
-        if (activeCalibTaskId_ != 0 && onTaskFinish) onTaskFinish(activeCalibTaskId_);
         *taskIdBox = onTaskBegin
-                         ? onTaskBegin(QStringLiteral("自动检测坏点"), -1, []() {
-                               imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(
-                                   QStringLiteral("calib.defect"));
+                         ? onTaskBegin(QStringLiteral("自动检测坏点"), -1, [handle]() {
+                               imaging::ImageProcessingRuntime::instance().cancelJob(handle);
                            })
                          : 0;
-        activeCalibTaskId_ = *taskIdBox;
+        if (*taskIdBox != 0) activeCalibTaskIds_.append(*taskIdBox);
     }
 }
 
@@ -975,7 +1018,7 @@ void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
                           const imaging::JobOutcome &out) {
         if (*taskIdBox != 0 && finishCb) finishCb(*taskIdBox);
         if (!guard) return;
-        if (guard->activeCalibTaskId_ == *taskIdBox) guard->activeCalibTaskId_ = 0;
+        guard->activeCalibTaskIds_.removeAll(*taskIdBox);
         if (out.canceled) return;
         if (!out.ok || !out.payload) {
             const QString msg = out.errorMessage.isEmpty() ? QStringLiteral("多帧平均失败") : out.errorMessage;
@@ -1004,14 +1047,12 @@ void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
     };
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
     if (handle.valid()) {
-        if (activeCalibTaskId_ != 0 && onTaskFinish) onTaskFinish(activeCalibTaskId_);
         *taskIdBox = onTaskBegin
-                         ? onTaskBegin(QStringLiteral("离线多帧平均"), 5, []() {
-                               imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(
-                                   QStringLiteral("calib.avg"));
+                         ? onTaskBegin(QStringLiteral("离线多帧平均"), 5, [handle]() {
+                               imaging::ImageProcessingRuntime::instance().cancelJob(handle);
                            })
                          : 0;
-        activeCalibTaskId_ = *taskIdBox;
+        if (*taskIdBox != 0) activeCalibTaskIds_.append(*taskIdBox);
     }
 }
 

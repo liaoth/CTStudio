@@ -14,3 +14,9 @@
 | 静态滤波实时预览 | `ImageWindow::requestFilterPreview/clearFilterPreview`、`ImageCanvas::setFilterPreviewBuffer/hasFilterPreview`、`FilterParameterDialog` | 预览使用独立显示缓冲与交互分析通道，不修改 `ImageDocument` 的 raw/working、脏状态、来源或撤销/重做历史；正式执行仅从文档输入提交一次。220 ms 防抖请求绑定目标窗口、contentVersion、sourceEpoch；隐藏/关闭/切换目标/换图/禁用预览/正式执行均取消并恢复显示，迟到结果按请求代次和文档版本拒绝；原实时采集流不执行此静态预览，不新增持久化键 |
 
 具体签名以对应头文件为准。公共破坏性变更须同时更新模块指南、独立模板/consumer、持久化兼容说明与回归测试；不得只改主程序使安装包失效。
+
+2026-12-03 / `46fa92cc` 后续修复：`ISafetyMonitor::setEventCallback` 在非回调线程替换/清空时必须通过条件变量等待所有仍未退出的旧回调（含已被前一次替换或自解除注册移出当前槽的退休回调）完全退出且不持有任何回调调用锁，在回调线程内调用则只更新槽位并退休旧槽而不交叉等待其他回调（杜绝新旧回调跨线程自解除注册 AB-BA 死锁），也不持有 snapshot 锁等待；`workbench::logging::removeSink` 同样跟踪 `g_drainingSinks` 等待在途回调退出。`DeviceManager` 与 `LogPanel` 析构依赖该契约收束回调。
+
+`ImageProcessingRuntime::cancelJob(JobHandle)` 支持按单个任务句柄精确取消在途或排队任务（取消标志更新与队列移除在 `mutex_` 内原子同步，且调度器跳过已取消排队任务时仍补投递 canceled 完成回调，绝不丢失完成回调），不误伤同 `coalesceKey` 的较新任务；`CalibrationDialog` 各任务胶囊均绑定各自 `JobHandle` 取消。
+
+`CalibrationWorkspace::beginReferenceUpdate/commitReferenceUpdate` 与 `beginDefectUpdate/commitDefectUpdate/setDefectMap` 以工作区 epoch 和各自独立分量序号分别跟踪暗场、平场与坏点图（BPM）更新；暗场/平场与坏点图均按最新不可变快照做分量级合并（不整体替换工作区、不递增 epoch），保证并发/排队的暗平场与坏点图互不覆盖或误取消。仅完整 `setMaps/clear` 递增 epoch 并使旧请求失效；同类请求只接受最新一次，取消后不提交。上述接口保持无 QWidget/ADS，未新增持久化格式或配置键。

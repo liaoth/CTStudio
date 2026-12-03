@@ -148,6 +148,8 @@ public:
     virtual InterlockSnapshot snapshot() const = 0;
     virtual CommandResult connect() = 0;
     virtual CommandResult disconnect() = 0;
+    // Replace/clear outside the snapshot lock and wait for prior in-flight calls
+    // before returning (excluding its own frame when unsubscribing itself).
     virtual void setEventCallback(InterlockEventCallback callback) = 0;
 };
 

@@ -158,3 +158,7 @@
   - 真机视觉验收：`CTStudio.exe --ui-snapshot out/acceptance/remediation-20261202-v2 --no-restore`（20/20 pass）与 `CtVisualTest.exe`（109 张多主题/对话框/150%/960×600 截图）二轮复检 **PASS（0 P0 / 0 P1）**，详见 [UI_DESIGN_ACCEPTANCE.md](UI_DESIGN_ACCEPTANCE.md#2026-12-03-全项目审查整改与视觉复检验收)。
   - 仓库守卫：`python tools/check-repository.py` 0 报错通过（22,090 文件、21,847 Fluent SVG）。
 - **未验证边界**：未连接真实硬件出束或修改 Windows COM 注册；未进行多显示器混合 DPI 真机实测；Debug 模式未跑 `CtVisual`；遗留非阻塞 P2 视觉备注见 [UI_DESIGN_ACCEPTANCE.md](UI_DESIGN_ACCEPTANCE.md)。
+
+## 46fa92cc 后续独立复审与二次补强（2026-12-03）
+
+首轮验收后，在提交 `46fa92cc` 中另确认两项 P1（联锁回调与析构并发、后台暗/平场合成覆盖）及两项 P2（MetaImage 相对路径、中文日志目录），并在二次复审中补强退休回调跨线程二次解除排空（含日志 `removeSink`）、坏点图（BPM 导入/自动检测）独立分量合并与后台导入/多任务进度跟踪。全部修复已在后续工作区落地并通过新增回归，最终复验 Release 6/6（99.81 秒）、Debug 核心 5/5 及 `WorkbenchKit` 安装 + `WorkbenchNotes.exe --smoke` 通过。原问题、修复策略与当前验证范围见[提交复审与四项修复](CODE_REVIEW_46FA92CC_2026-12-03.md)，不把新增发现并入首轮“全部通过”的历史结论。

@@ -81,7 +81,7 @@ private:
     OpenWindowsGetter openWindowsGetter_;
     CreateResultWindowCallback createWindowCb_;
     std::uint64_t calibInstanceId_ = 0;
-    quint64 activeCalibTaskId_ = 0;
+    QVector<quint64> activeCalibTaskIds_;
     QPointer<ImageWindow> overlayWindow_;
 
     QTabWidget *tabs_ = nullptr;

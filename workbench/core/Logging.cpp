@@ -24,6 +24,7 @@ struct SinkRecord {
     std::recursive_mutex callMutex;
     std::atomic<bool> active{true};
     std::uint64_t replayedMaxSeq = 0;
+    std::size_t pendingCalls = 0; // guarded by g_mutex
 };
 
 struct SequencedEntry {
@@ -34,12 +35,24 @@ struct SequencedEntry {
 std::mutex g_mutex;
 std::shared_ptr<spdlog::logger> g_logger;
 std::map<std::size_t, std::shared_ptr<SinkRecord>> g_sinks;
+std::map<std::size_t, std::shared_ptr<SinkRecord>> g_drainingSinks;
 std::size_t g_nextSink = 1;
 std::uint64_t g_nextSeq = 1;
 std::vector<SequencedEntry> g_history;
 std::filesystem::path g_logFile;
 std::once_flag g_once;
-thread_local std::size_t g_activeSinkCallId = 0;
+
+void releaseSinkPending(const std::shared_ptr<SinkRecord> &rec) {
+    if (!rec) return;
+    std::lock_guard lock(g_mutex);
+    if (rec->pendingCalls > 0) --rec->pendingCalls;
+    if (rec->pendingCalls == 0 && !rec->active.load(std::memory_order_acquire)) {
+        auto dit = g_drainingSinks.find(rec->id);
+        if (dit != g_drainingSinks.end() && dit->second == rec) {
+            g_drainingSinks.erase(dit);
+        }
+    }
+}
 
 spdlog::level::level_enum toSpdlog(Level level) {
     switch (level) {
@@ -122,7 +135,10 @@ public:
             seq = g_nextSeq++;
             sinks.reserve(g_sinks.size());
             for (const auto &item : g_sinks) {
-                sinks.push_back(item.second);
+                if (item.second && item.second->active.load(std::memory_order_acquire)) {
+                    ++item.second->pendingCalls;
+                    sinks.push_back(item.second);
+                }
             }
             g_history.push_back({seq, entry});
             if (g_history.size() > 600) {
@@ -131,18 +147,31 @@ public:
         }
         for (const auto &rec : sinks) {
             if (!rec) continue;
+            bool released = false;
+            auto done = [&]() {
+                if (released) return;
+                released = true;
+                releaseSinkPending(rec);
+            };
+            struct FallbackRelease {
+                decltype(done) &fn;
+                ~FallbackRelease() { fn(); }
+            } fallback{done};
+
             std::lock_guard callLock(rec->callMutex);
+            struct InLockRelease {
+                decltype(done) &fn;
+                ~InLockRelease() { fn(); }
+            } inLock{done};
+
             if (!rec->active.load(std::memory_order_acquire) || seq <= rec->replayedMaxSeq) {
                 continue;
             }
-            const std::size_t prevId = g_activeSinkCallId;
-            g_activeSinkCallId = rec->id;
             try {
                 rec->fn(entry);
             } catch (...) {
                 // A broken UI sink must never take down the logger.
             }
-            g_activeSinkCallId = prevId;
         }
     }
 
@@ -193,7 +222,10 @@ void initialize(const std::filesystem::path &directory,
         std::vector<spdlog::sink_ptr> sinks;
         if (!directory.empty()) {
             try {
-#if defined(SPDLOG_WCHAR_FILENAMES)
+#if defined(_WIN32)
+    #if !defined(SPDLOG_WCHAR_FILENAMES)
+    #error Windows file logging requires a consistently built wide-filename spdlog
+    #endif
                 sinks.push_back(
                     std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
                         base.wstring(), 5 * 1024 * 1024, 3));
@@ -259,10 +291,13 @@ std::size_t addSink(Sink sink) {
         rec->id = id;
         history = g_history;
         rec->replayedMaxSeq = history.empty() ? 0 : history.back().seq;
+        rec->pendingCalls = 1;
         g_sinks.emplace(id, rec);
     }
-    const std::size_t prevId = g_activeSinkCallId;
-    g_activeSinkCallId = id;
+    struct ReplayRelease {
+        std::shared_ptr<SinkRecord> rec;
+        ~ReplayRelease() { releaseSinkPending(rec); }
+    } replayRelease{rec};
     for (const auto &item : history) {
         if (!rec->active.load(std::memory_order_acquire)) break;
         try {
@@ -270,7 +305,6 @@ std::size_t addSink(Sink sink) {
         } catch (...) {
         }
     }
-    g_activeSinkCallId = prevId;
     return id;
 }
 
@@ -278,21 +312,35 @@ void removeSink(std::size_t id) {
     if (id == 0) {
         return;
     }
-    std::shared_ptr<SinkRecord> removed;
+    std::shared_ptr<SinkRecord> target;
+    std::shared_ptr<SinkRecord> droppedIdle;
     {
         std::lock_guard lock(g_mutex);
         auto it = g_sinks.find(id);
-        if (it == g_sinks.end()) return;
-        removed = std::move(it->second);
-        g_sinks.erase(it);
-    }
-    if (removed) {
-        removed->active.store(false, std::memory_order_release);
-        // P1-21: Synchronously wait for any in-flight sink invocation on another thread
-        // to complete BEFORE returning (prevents UAF on destroying UI sinks like LogPanel).
-        if (g_activeSinkCallId != id) {
-            std::lock_guard callLock(removed->callMutex);
+        if (it != g_sinks.end()) {
+            auto removed = std::move(it->second);
+            g_sinks.erase(it);
+            removed->active.store(false, std::memory_order_release);
+            if (removed->pendingCalls > 0) {
+                g_drainingSinks[id] = removed;
+                target = std::move(removed);
+            } else {
+                droppedIdle = std::move(removed);
+            }
+        } else {
+            // A previous removeSink(id) (e.g. re-entrant self-removal) may have
+            // removed id from g_sinks while its callback is still executing.
+            auto dit = g_drainingSinks.find(id);
+            if (dit != g_drainingSinks.end()) {
+                target = dit->second;
+            }
         }
+    }
+    droppedIdle.reset();
+    if (target) {
+        // P1-21: Synchronously wait for any in-flight sink invocation on another thread
+        // to complete BEFORE returning (recursive mutex allows self-removal without deadlock).
+        std::lock_guard callLock(target->callMutex);
     }
 }
 

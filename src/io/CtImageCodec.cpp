@@ -813,7 +813,7 @@ bool loadMetaImage(const QString &path, LoadedCtImage *out, QString *error, int 
         const QString baseCanon = headerInfo.dir().canonicalPath().isEmpty()
                                       ? headerInfo.absolutePath()
                                       : headerInfo.dir().canonicalPath();
-        const QString candidate = QDir::cleanPath(headerInfo.dir().filePath(normalizedRel));
+        const QString candidate = QDir::cleanPath(QDir(baseCanon).absoluteFilePath(normalizedRel));
         if (!isPathWithinDirectory(candidate, baseCanon)) {
             if (error) *error = QStringLiteral("MetaImage ElementDataFile 路径越界，已拒绝读取");
             return false;

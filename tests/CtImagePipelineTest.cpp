@@ -3046,6 +3046,43 @@ TEST(CtImagePipeline, P0_P1_CodecSecurityLivePipelineAndRuntimeConcurrencyRegres
     }
 }
 
+TEST(CtImagePipeline, MetaImageRelativeAndAbsolutePathsMatchWithoutAllowingTraversal) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(QDir(dir.path()).mkpath(QStringLiteral("data")));
+    QFile raw(dir.filePath(QStringLiteral("data/pixels.raw")));
+    ASSERT_TRUE(raw.open(QIODevice::WriteOnly));
+    ASSERT_EQ(raw.write(QByteArray::fromHex("0100020003000400")), 8);
+    raw.close();
+    const QString headerPath = dir.filePath(QStringLiteral("image.mhd"));
+    auto writeHeader = [&](const QByteArray &dataPath) {
+        QFile header(headerPath);
+        if (!header.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        const QByteArray bytes = "ObjectType = Image\nNDims = 2\nDimSize = 2 2\nElementType = MET_USHORT\nElementDataFile = " + dataPath + "\n";
+        return header.write(bytes) == bytes.size();
+    };
+    ASSERT_TRUE(writeHeader("data/pixels.raw"));
+    ct::io::LoadedCtImage absolute;
+    QString error;
+    ASSERT_TRUE(ct::io::loadCtImageFile(headerPath, &absolute, &error)) << error.toStdString();
+    const QString originalCwd = QDir::currentPath();
+    const auto restoreCwd = qScopeGuard([&]() { QDir::setCurrent(originalCwd); });
+    ASSERT_TRUE(QDir::setCurrent(dir.path()));
+    for (const QString &path : {QStringLiteral("image.mhd"), QStringLiteral("./image.mhd")}) {
+        ct::io::LoadedCtImage relative;
+        ASSERT_TRUE(ct::io::loadCtImageFile(path, &relative, &error)) << error.toStdString();
+        EXPECT_EQ(relative.image, absolute.image);
+        EXPECT_EQ(relative.validBits, absolute.validBits);
+    }
+    for (const QByteArray &bad : {QByteArray("../outside.raw"), QByteArray("C:/Windows/win.ini"),
+                                 QByteArray("//server/share/raw"), QByteArray("data/pixels.raw:stream")}) {
+        ASSERT_TRUE(writeHeader(bad));
+        ct::io::LoadedCtImage invalid;
+        EXPECT_FALSE(ct::io::loadCtImageFile(QStringLiteral("image.mhd"), &invalid, &error)) << bad.constData();
+        EXPECT_FALSE(error.isEmpty());
+    }
+}
+
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("ctstudio-pipeline-test"));
