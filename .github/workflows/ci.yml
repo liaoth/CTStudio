@@ -33,6 +33,7 @@ jobs:
         with:
           version: '6.10.2'
           arch: 'win64_msvc2022_64'
+          cache: true
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -58,7 +59,7 @@ jobs:
         with:
           version: '6.10.2'
           arch: 'win64_msvc2022_64'
-          modules: 'qtsvg'
+          cache: true
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -72,7 +73,12 @@ jobs:
         if: steps.cache-vcpkg.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet=x64-windows --x-install-root="$PWD\vcpkg_installed"
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          git -C "$env:VCPKG_INSTALLATION_ROOT" cat-file -e "$baseline^{commit}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            git -C "$env:VCPKG_INSTALLATION_ROOT" fetch origin
+          }
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet=x64-windows --x-manifest-root="$PWD" --x-install-root="$PWD\vcpkg_installed"
       - name: Configure CTStudio Release
         shell: cmd
         run: |
@@ -84,4 +90,5 @@ jobs:
       - name: Run CTStudio CTest (Serial)
         shell: cmd
         run: |
+          set "PATH=%Qt6_DIR%\bin;%CD%\vcpkg_installed\x64-windows\bin;%PATH%"
           ctest --preset windows-msvc-release -j 1 --output-on-failure
