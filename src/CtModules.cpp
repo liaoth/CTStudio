@@ -10,6 +10,7 @@
 #include "ui/components/LogPanel.h"
 #include "Logging.h"
 #include "NotificationManager.h"
+#include "ui/components/SafetyStatusBanner.h"
 #include "ui/dialogs/RawImportDialog.h"
 #include "ui/dialogs/SettingsDialog.h"
 #include "ui/components/StatusPanels.h"
@@ -1722,6 +1723,14 @@ DeviceModule::DeviceModule(workbench::WorkbenchShell &shell,
 
 DeviceModule::~DeviceModule() {
     alive_->store(false, std::memory_order_release);
+    if (safetyBanner_) {
+        safetyBanner_->onRequestBeamOff = {};
+        safetyBanner_->onRequestFaultReset = {};
+        if (shell_.topBannerWidget() == safetyBanner_.data()) {
+            shell_.setTopBannerWidget(nullptr);
+        }
+        safetyBanner_.clear();
+    }
     if (activeScanTaskId_ != 0) {
         shell_.finishTask(activeScanTaskId_);
         activeScanTaskId_ = 0;
@@ -1740,9 +1749,79 @@ DeviceModule::~DeviceModule() {
     if (beamOffWorker_.joinable()) {
         beamOffWorker_.join();
     }
+    if (faultResetWorker_.joinable()) {
+        faultResetWorker_.join();
+    }
 }
 
 QString DeviceModule::moduleId() const { return QStringLiteral("ct.devices"); }
+
+SafetyStatusBanner *DeviceModule::safetyBanner() const { return safetyBanner_.data(); }
+
+void DeviceModule::triggerAsyncBeamOff() {
+    if (!runtime_) return;
+    runtime_->acquisition().requestStopOrAbort("Operator emergency X-Ray OFF");
+    if (beamOffInFlight_.exchange(true, std::memory_order_acq_rel)) return;
+    if (safetyBanner_) {
+        safetyBanner_->setBusyFlags(true, faultResetInFlight_.load(std::memory_order_acquire));
+    }
+    if (beamOffWorker_.joinable()) {
+        beamOffWorker_.join();
+    }
+    auto alive = alive_;
+    acq::AcquisitionRuntime *rt = runtime_;
+    beamOffWorker_ = std::thread([this, alive, rt]() {
+        const auto res = rt->devices().manualXRayOffAll();
+        beamOffInFlight_.store(false, std::memory_order_release);
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(
+                app,
+                [this, alive, res]() {
+                    if (!alive->load(std::memory_order_acquire)) return;
+                    if (safetyBanner_) {
+                        safetyBanner_->setBusyFlags(false, faultResetInFlight_.load(std::memory_order_acquire));
+                    }
+                    report(shell_, res.ok() ? QStringLiteral("双源 X-Ray 已全部关束确认")
+                                            : QString::fromUtf8(res.error.message.c_str()),
+                           !res.ok());
+                    refreshPanelsAndLiveStream();
+                },
+                Qt::QueuedConnection);
+        }
+    });
+}
+
+void DeviceModule::triggerAsyncFaultReset() {
+    if (!runtime_) return;
+    if (faultResetInFlight_.exchange(true, std::memory_order_acq_rel)) return;
+    if (safetyBanner_) {
+        safetyBanner_->setBusyFlags(beamOffInFlight_.load(std::memory_order_acquire), true);
+    }
+    if (faultResetWorker_.joinable()) {
+        faultResetWorker_.join();
+    }
+    auto alive = alive_;
+    acq::AcquisitionRuntime *rt = runtime_;
+    faultResetWorker_ = std::thread([this, alive, rt]() {
+        const auto res = rt->devices().resetDeviceFaultsAndRecover();
+        faultResetInFlight_.store(false, std::memory_order_release);
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(
+                app,
+                [this, alive, res]() {
+                    if (!alive->load(std::memory_order_acquire)) return;
+                    if (safetyBanner_) {
+                        safetyBanner_->setBusyFlags(beamOffInFlight_.load(std::memory_order_acquire), false);
+                    }
+                    report(shell_, res.ok() ? QStringLiteral("硬件故障已复位")
+                                            : QString::fromUtf8(res.error.message.c_str()),
+                           !res.ok());
+                    refreshPanelsAndLiveStream();
+                },
+                Qt::QueuedConnection);
+        }
+    });
+}
 
 void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *context) {
     if (!runtime_) return;
@@ -1790,6 +1869,7 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
         if (detector_ && detector_->isVisible()) detector_->refreshFromRuntime();
         if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
         if (scan_ && scan_->isVisible()) scan_->refreshFromRuntime();
+        if (safetyBanner_) safetyBanner_->refreshFromRuntime();
     }
 
     // Coalesce queued preview frames down to the most recent frame (20 Hz UI budget)
@@ -1825,6 +1905,11 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
 }
 
 void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
+    safetyBanner_ = new SafetyStatusBanner(runtime_);
+    safetyBanner_->onRequestBeamOff = [this]() { triggerAsyncBeamOff(); };
+    safetyBanner_->onRequestFaultReset = [this]() { triggerAsyncFaultReset(); };
+    shell_.setTopBannerWidget(safetyBanner_);
+
     source_ = new SourceControlPanel(runtime_);
     detector_ = new DetectorAuxPanel(runtime_);
     motion_ = new MotionControlPanel(runtime_);
@@ -1959,30 +2044,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     auto *beamOff = action(shell_.window(), QStringLiteral("紧急关束"),
                            QStringLiteral("dismiss"), QKeySequence(QStringLiteral("F12")));
     QObject::connect(beamOff, &QAction::triggered, shell_.window(), [this]() {
-        if (!runtime_) return;
-        runtime_->acquisition().requestStopOrAbort("Operator emergency X-Ray OFF");
-        if (beamOffInFlight_.exchange(true, std::memory_order_acq_rel)) return;
-        if (beamOffWorker_.joinable()) {
-            beamOffWorker_.join();
-        }
-        auto alive = alive_;
-        acq::AcquisitionRuntime *rt = runtime_;
-        beamOffWorker_ = std::thread([this, alive, rt]() {
-            const auto res = rt->devices().manualXRayOffAll();
-            beamOffInFlight_.store(false, std::memory_order_release);
-            if (auto *app = QCoreApplication::instance()) {
-                QMetaObject::invokeMethod(
-                    app,
-                    [this, alive, res]() {
-                        if (!alive->load(std::memory_order_acquire)) return;
-                        report(shell_, res.ok() ? QStringLiteral("双源 X-Ray 已全部关束确认")
-                                                : QString::fromUtf8(res.error.message.c_str()),
-                               !res.ok());
-                        refreshPanelsAndLiveStream();
-                    },
-                    Qt::QueuedConnection);
-            }
-        });
+        triggerAsyncBeamOff();
     });
     registered_ &= context.addCommand(QStringLiteral("ct.acq.beamoff"), beamOff,
         {QStringLiteral("设备"), QStringLiteral("采集与安全"), CommandSize::Small, {}});
@@ -1999,6 +2061,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         runtime_->alarms().recordAudit(
             newRole, "RoleSwitch", "SYSTEM", {}, runtime_->devices().nextCommandId(),
             "setCurrentRole", maint ? "MaintenanceEngineer" : "Operator", true);
+        if (safetyBanner_) safetyBanner_->refreshFromRuntime();
         report(shell_, maint ? QStringLiteral("已切换至维护工程师权限（已记录审计）")
                              : QStringLiteral("已切换回操作员权限（已记录审计）"));
     });

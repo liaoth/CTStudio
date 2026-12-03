@@ -1,0 +1,40 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "local-debug",
+      "displayName": "Local Windows MSVC Debug",
+      "inherits": "windows-msvc-debug",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "C:/Qt/6.10.2/msvc2022_64;D:/vcpkg-work/installed/x64-windows",
+        "CMAKE_MAKE_PROGRAM": "C:/Qt/Tools/Ninja/ninja.exe"
+      }
+    },
+    {
+      "name": "local-release",
+      "displayName": "Local Windows MSVC Release",
+      "inherits": "windows-msvc-release",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "C:/Qt/6.10.2/msvc2022_64;D:/vcpkg-work/installed/x64-windows",
+        "CMAKE_MAKE_PROGRAM": "C:/Qt/Tools/Ninja/ninja.exe"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "local-debug", "configurePreset": "local-debug" },
+    { "name": "local-release", "configurePreset": "local-release" }
+  ],
+  "testPresets": [
+    {
+      "name": "local-debug",
+      "configurePreset": "local-debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "local-release",
+      "configurePreset": "local-release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

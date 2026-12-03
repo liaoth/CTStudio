@@ -233,6 +233,10 @@ struct WorkbenchShell::Impl {
     ads::CDockManager *outer = nullptr;
     ads::CDockManager *inner = nullptr;
     ads::CDockWidget *hostDock = nullptr;
+    QWidget *centralContainer = nullptr;
+    QWidget *topBannerHost = nullptr;
+    QVBoxLayout *topBannerLayout = nullptr;
+    QPointer<QWidget> topBanner;
     DocumentHost *documentHost = nullptr;
     DockFocusFrame *focus = nullptr;
     CommandSearch *search = nullptr;
@@ -425,8 +429,21 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
         | ads::CDockManager::AutoHideButtonTogglesArea
         | ads::CDockManager::AutoHideHasCloseButton
         | ads::CDockManager::AutoHideOpenOnDragHover);
-    d_->outer = new ads::CDockManager(d_->window);
-    d_->window->setCentralWidget(d_->outer);
+    d_->centralContainer = new QWidget(d_->window);
+    d_->centralContainer->setObjectName(QStringLiteral("WorkbenchCentralContainer"));
+    auto *centralLayout = new QVBoxLayout(d_->centralContainer);
+    centralLayout->setContentsMargins(0, 0, 0, 0);
+    centralLayout->setSpacing(0);
+    d_->topBannerHost = new QWidget(d_->centralContainer);
+    d_->topBannerHost->setObjectName(QStringLiteral("WorkbenchTopBannerHost"));
+    d_->topBannerLayout = new QVBoxLayout(d_->topBannerHost);
+    d_->topBannerLayout->setContentsMargins(0, 0, 0, 0);
+    d_->topBannerLayout->setSpacing(0);
+    d_->topBannerHost->setVisible(false);
+    d_->outer = new ads::CDockManager(d_->centralContainer);
+    centralLayout->addWidget(d_->topBannerHost, 0);
+    centralLayout->addWidget(d_->outer, 1);
+    d_->window->setCentralWidget(d_->centralContainer);
     connect(d_->outer, &ads::CDockManager::floatingWidgetCreated, this,
             [this](ads::CFloatingDockContainer *floating) {
         attachAllCommandsToFloatingWindow(floating);
@@ -1378,6 +1395,31 @@ void WorkbenchShell::setRibbonStyleSheet(const QString &styleSheet) {
     d_->window->ribbonBar()->setStyleSheet(styleSheet);
     if (auto *bar = d_->window->windowButtonBar())
         bar->setStyleSheet(styleSheet);
+}
+
+void WorkbenchShell::setTopBannerWidget(QWidget *banner) {
+    if (!d_->topBannerHost || !d_->topBannerLayout) return;
+    if (d_->topBanner == banner) return;
+    if (d_->topBanner) {
+        d_->topBannerLayout->removeWidget(d_->topBanner);
+        d_->topBanner->hide();
+        d_->topBanner->setParent(nullptr);
+        d_->topBanner->deleteLater();
+        d_->topBanner.clear();
+    }
+    if (banner) {
+        banner->setParent(d_->topBannerHost);
+        d_->topBannerLayout->addWidget(banner);
+        banner->show();
+        d_->topBanner = banner;
+        d_->topBannerHost->setVisible(true);
+    } else {
+        d_->topBannerHost->setVisible(false);
+    }
+}
+
+QWidget *WorkbenchShell::topBannerWidget() const {
+    return d_->topBanner.data();
 }
 
 void WorkbenchShell::setActiveDocumentDock(ads::CDockWidget *dock) {

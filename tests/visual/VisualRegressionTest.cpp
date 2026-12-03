@@ -6,6 +6,7 @@
 #include "processing/CvQtBridge.h"
 #include "processing/MetrologyFramework.h"
 #include "ui/components/ImageCanvas.h"
+#include "ui/components/SafetyStatusBanner.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/SettingsDialog.h"
 #include "ui/layouts/WorkspaceLayout.h"
@@ -137,7 +138,7 @@ TEST(CtVisual, DesignTokensAndExternalQssLoadedCleanly) {
         const auto p = palettes.value(name).toObject();
         for (const auto *role : {"shellBg", "panelBg", "canvasBg", "commandBg", "floatingBg",
              "controlBg", "textPrimary", "actionBg", "actionHover", "actionPressed", "actionText",
-             "selectionBg", "focus", "stopBg", "danger", "warn", "ok"})
+             "selectionBg", "focus", "stopBg", "bannerWarnBg", "danger", "warn", "ok"})
             EXPECT_TRUE(QColor(p.value(QLatin1String(role)).toString()).isValid()) << role;
     }
 
@@ -877,6 +878,119 @@ TEST(CtVisual, P1_25_LightDockArrowHighContrastCheckmarkAndRawPreviewContrast) {
     workbench::WorkbenchShell shell(appInfo);
     ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
     EXPECT_TRUE(shell.appearance().isDark());
+}
+
+TEST(CtVisual, SafetyStatusBannerStatesAndThemes) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &settings = ct::AppSettings::instance();
+    const int prevMode = tm.mode();
+    const bool prevContrast = settings.highContrast();
+    const auto restore = qScopeGuard([&]() {
+        settings.setHighContrast(prevContrast);
+        tm.applyAppearance(prevMode);
+    });
+
+    auto luminance = [](QColor c) {
+        auto channel = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        return .2126 * channel(c.redF()) + .7152 * channel(c.greenF()) + .0722 * channel(c.blueF());
+    };
+    auto contrastRatio = [&](QColor fg, QColor bg) {
+        const double a = luminance(fg), b = luminance(bg);
+        return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+    };
+
+    // Verify WCAG AA contrast (>= 4.5:1) of textPrimary on bannerWarnBg & stopBg across all 4 themes
+    QFile tokenFile(QStringLiteral(":/ct/design/design-tokens.json"));
+    ASSERT_TRUE(tokenFile.open(QIODevice::ReadOnly));
+    const auto palettes = QJsonDocument::fromJson(tokenFile.readAll())
+                              .object()
+                              .value(QStringLiteral("themes"))
+                              .toObject();
+    for (const QString &name : {QStringLiteral("dark"), QStringLiteral("light"),
+                               QStringLiteral("cool_breeze"), QStringLiteral("high_contrast")}) {
+        const auto p = palettes.value(name).toObject();
+        const QColor fg(p.value(QStringLiteral("textPrimary")).toString());
+        const QColor warnBg(p.value(QStringLiteral("bannerWarnBg")).toString());
+        const QColor stopBg(p.value(QStringLiteral("stopBg")).toString());
+        EXPECT_GE(contrastRatio(fg, warnBg), 4.5) << name.toStdString();
+        EXPECT_GE(contrastRatio(fg, stopBg), 4.5) << name.toStdString();
+    }
+
+    const QString outDir = visualOutputDir();
+    const auto projDir = std::filesystem::path(outDir.toStdWString()) / L"_safety_banner_proj";
+    std::error_code ec;
+    std::filesystem::remove_all(projDir, ec);
+    ct::acq::RuntimeOptions opts;
+    opts.projectRoot = projDir;
+    ct::acq::AcquisitionRuntime runtime(opts);
+
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::DeviceModule devices(shell, &runtime);
+    ASSERT_TRUE(shell.registerModule(devices));
+    auto *banner = devices.safetyBanner();
+    ASSERT_NE(banner, nullptr);
+    shell.window()->resize(1280, 720);
+    shell.window()->show();
+    pumpEvents(60);
+
+    // 1. Dark Idle/SIM
+    settings.setHighContrast(false);
+    tm.applyAppearance(2);
+    banner->refreshFromRuntime();
+    pumpEvents(40);
+    EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
+    EXPECT_GE(banner->height(), 30);
+    EXPECT_TRUE(banner->beamOffButton()->isVisible());
+    EXPECT_FALSE(banner->beamOffButton()->rect().isEmpty());
+    EXPECT_TRUE(banner->grab().save(QDir(outDir).filePath(QStringLiteral("safety-banner-dark-idle.png"))));
+
+    // 2. Dark X-RAY ON
+    ct::acq::DeviceLease lease;
+    ASSERT_TRUE(runtime.devices()
+                    .acquireLease("visual-banner", ct::acq::SystemState::Acquiring, true, false, false, &lease)
+                    .ok());
+    const ct::acq::CommandRequest req{runtime.devices().nextCommandId(), "S300", "visual", lease};
+    ASSERT_TRUE(runtime.s300().configure(130.0, 220.0, req).ok());
+    ASSERT_TRUE(runtime.s300().prepare(req).ok());
+    ASSERT_TRUE(runtime.s300().requestXRayOn(req).ok());
+    banner->refreshFromRuntime();
+    pumpEvents(40);
+    EXPECT_EQ(banner->bannerState(), QStringLiteral("xray"));
+    EXPECT_GE(banner->height(), 36);
+    EXPECT_TRUE(banner->grab().save(QDir(outDir).filePath(QStringLiteral("safety-banner-dark-xray.png"))));
+
+    // 3. Light X-RAY ON
+    tm.applyAppearance(1);
+    banner->refreshFromRuntime();
+    pumpEvents(40);
+    EXPECT_TRUE(banner->grab().save(QDir(outDir).filePath(QStringLiteral("safety-banner-light-xray.png"))));
+
+    // Stop beam cleanly before fault check
+    ASSERT_TRUE(runtime.s300().requestXRayOff(req.commandId).ok());
+    (void)runtime.devices().releaseLease(lease.leaseId, ct::acq::SystemState::Idle);
+
+    // 4. Dark FaultLocked
+    tm.applyAppearance(2);
+    runtime.safetyAdapter().setDoorClosedAndLocked(false);
+    for (int i = 0; i < 40 && runtime.devices().systemState() != ct::acq::SystemState::FaultLocked; ++i) {
+        pumpEvents(15);
+    }
+    banner->refreshFromRuntime();
+    pumpEvents(40);
+    EXPECT_EQ(banner->bannerState(), QStringLiteral("fault"));
+    EXPECT_TRUE(banner->faultResetButton()->isVisible());
+    EXPECT_TRUE(banner->grab().save(QDir(outDir).filePath(QStringLiteral("safety-banner-dark-fault.png"))));
+
+    // 5. High Contrast FaultLocked
+    settings.setHighContrast(true);
+    tm.applyAppearance(2);
+    banner->refreshFromRuntime();
+    pumpEvents(40);
+    EXPECT_TRUE(banner->grab().save(QDir(outDir).filePath(QStringLiteral("safety-banner-high_contrast-fault.png"))));
+
+    runtime.safetyAdapter().setDoorClosedAndLocked(true);
+    (void)runtime.devices().resetDeviceFaultsAndRecover();
 }
 
 int main(int argc, char **argv) {

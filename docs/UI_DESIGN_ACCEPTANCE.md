@@ -224,3 +224,15 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
 - 真实 Qt 运行截图位于 `out/acceptance/commit-review-46fa92cc-20261203/`：`fix-targeted-captures/merged-calibration.png` 与 `fix-full-captures/merged-calibration.png` 展示两类参考同时保留；已查看专项图，均值 1000 / 扣暗平场目标均值 49000 可读，标签、按钮、状态提示未截断或重叠。
 - 主程序 `--ui-snapshot .../fix-app-snapshots-verified --no-restore` 观察到退出码 0，20/20 场景通过；已查看主程序深色滤波浮窗及浅色工作区，没有发现此次修改引入的布局或对比度问题。二次补强未修改控件布局、主题或样式。截图日志中的 Windows 窗口几何 1 像素调整提示保留。
 - 未新增颜色、图标或控件样式；使用隔离模拟项目，不连接硬件、不出束、不修改 COM 注册，未验证跨屏混合 DPI。
+
+## 2026-12-03 Stage 0+1 依赖基线与全局安全状态横幅（SafetyStatusBanner）验收
+
+- **基线与分支**：在 `main@93cffa49`（PR #1 合并基线）上新建 `feat/stage0-1-env-safety`，完成 `vcpkg.json` + `.github/workflows/ci.yml` + 本机 `D:\vcpkg-work`（`opencv4 4.14.0` 含 `nonfree`、`wavelib`、`zlib`）基线搭建，并实现 `WorkbenchShell::setTopBannerWidget` 通用顶部横幅槽、`bannerWarnBg` 四主题令牌、`#SafetyStatusBanner` 组件及 `DeviceModule` 异步安全控制绑定。编译环境为 MSVC 14.43 + Qt 6.10.2 + `CT_HAVE_ITK=0`（ITK 可选，相关反卷积/2D 配准测试按设计跳过）。
+- **自动化验证**：
+  - Release 构建：`cmake --build --preset local-release --parallel 4` 通过（`/W4 /permissive-` 零告警）。
+  - 串行 CTest 门禁：`CTSTUDIO_VISUAL_OUT=D:\Agent\CTStudio\out\acceptance\stage1-safety-banner ctest --preset local-release -j 1 --output-on-failure` **6/6 全部通过**（`WorkbenchKit` 1.80s、`CtMigration` 83.14s、`CtAcquisition` 10.65s、`CtImageProcessing` 11.72s、`CtImagePipeline` 20.80s、`CtVisual` 71.43s；合计 199.57s；其中 `ItkDeconvolutionAnd2DRegistration` 因 `CT_HAVE_ITK=0` 按预期跳过）。
+  - 整包快照：`out\build\windows-msvc-release\CTStudio.exe --ui-snapshot out\acceptance\stage1-safety-banner\app-snapshot --no-restore` 退出码 0，生成 20 张全页截图（含 `设备.png` 等）。
+  - 独立 SDK 消费验证：`cmake --install out/build/windows-msvc-release --component Workbench --prefix .../install-workbench`、`templates/workbench-app` 独立配置编译与 `WorkbenchNotes.exe --smoke` 退出码 0。
+  - 仓库巡检：`python3 tools/check-repository.py`（22,097 文件、21,847 个 Fluent SVG、链接/密钥/边界 0 报错）与 `git diff --check` 0 报错。
+- **视觉截图审查**：已检视 `out/acceptance/stage1-safety-banner/` 下 `safety-banner-dark-xray.png`、`safety-banner-light-xray.png`、`safety-banner-dark-fault.png` 与 `app-snapshot/设备.png`：明暗主题出束/故障色条、状态徽标、等宽 `kV/µA` 读数、`SIM 模拟`、`联锁正常/阻断`、角色徽标、`故障复位` 条件显隐及 `软件关束 (F12)` 均清晰可读、垂直居中对齐、无截断或遮挡。
+- **边界说明**：全部设备与联锁验证均基于隔离模拟环境，未连接真实硬件、未出束、未修改 COM 注册，未实测跨屏混合 DPI；后续 Stage 2 将对 21,847 个散落 Fluent SVG 进行 `.rcc` 精简打包并补齐完整三角色 RBAC。

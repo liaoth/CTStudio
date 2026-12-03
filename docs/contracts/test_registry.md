@@ -32,3 +32,9 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
 - `CtImageProcessing.CancelJobNeverDropsCompletionUnderDispatchRace`：验证 `cancelJob(JobHandle)` 在 80 轮调度临界竞态与直接 `handle.cancel()` 绕过路径下均严格投递 1 次 canceled 完成回调，绝不漏发或卡住进度胶囊。
 - `CtImagePipeline.MetaImageRelativeAndAbsolutePathsMatchWithoutAllowingTraversal`：合法相对/绝对路径一致，继续拒绝 `..`、盘符、UNC 与 ADS 数据路径。
 - `WorkbenchKitTest.UnicodeLogDirectoryWritesAndRotatesAtTheExpectedPath`：独立子进程在多级中文目录写入与轮转，避免日志 singleton 的初始化顺序影响结果（并在 `RemediationCloseGuardLoggingAndSettingsConcurrency` 中覆盖 `removeSink` 自移除后的二次解除等待）。
+
+2026-12-03 / Stage 1 新增三项回归：
+
+- `WorkbenchKitTest.TopBannerSlotMountsReplacesAndClearsWithoutBreakingLayout`：验证 `WorkbenchShell::setTopBannerWidget` 挂载、替换（旧部件清理）、清空、以及配合文档水平分屏与 `toggleDocumentFocus()` 时顶部横幅与多区域布局均保持完整。
+- `CtAcquisitionTest.SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery`：验证 `SafetyStatusBanner` 在模拟采集下准确反映 `idle` / `xray` / `fault` 状态转换、高对比身份/联锁/千伏微安/操作员徽标、`故障复位` 按故障显隐以及异步 `软件关束 (F12)` 与异步故障复位恢复路径（不连真机、不出束）。
+- `VisualRegressionTest.SafetyStatusBannerStatesAndThemes`（含 `bannerWarnBg` 令牌校验）：校验 `design/design-tokens.json` 四套主题均定义 `bannerWarnBg`，并渲染深色出束、浅色出束与深色故障锁定的独立像素截图以供人工与视觉审查。

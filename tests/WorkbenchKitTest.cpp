@@ -736,6 +736,54 @@ TEST(WorkbenchKitTest, RemediationCloseGuardLoggingAndSettingsConcurrency) {
     }
 }
 
+TEST(WorkbenchKitTest, TopBannerSlotMountsReplacesAndClearsWithoutBreakingLayout) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("top-banner")));
+    TestModule module;
+    ASSERT_TRUE(shell.registerModule(module));
+    EXPECT_EQ(shell.topBannerWidget(), nullptr);
+
+    shell.window()->resize(960, 640);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"), QStringLiteral("doc1"),
+                                   QStringLiteral("Doc 1"),
+                                   {{QStringLiteral("text"), QStringLiteral("hello")}}));
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"), QStringLiteral("doc2"),
+                                   QStringLiteral("Doc 2"),
+                                   {{QStringLiteral("text"), QStringLiteral("world")}}));
+    ASSERT_TRUE(shell.splitDocument(QStringLiteral("doc2"), Qt::Horizontal));
+    EXPECT_EQ(shell.documentIds(), (QStringList{QStringLiteral("doc1"), QStringLiteral("doc2")}));
+
+    auto *banner1 = new QLabel(QStringLiteral("Banner One"));
+    banner1->setMinimumHeight(34);
+    shell.setTopBannerWidget(banner1);
+    QApplication::processEvents();
+    EXPECT_EQ(shell.topBannerWidget(), banner1);
+    EXPECT_TRUE(banner1->isVisible());
+    EXPECT_GE(banner1->width(), 400);
+
+    // Replacing banner schedules deletion of the old one and mounts the new one.
+    auto *banner2 = new QLabel(QStringLiteral("Banner Two"));
+    banner2->setMinimumHeight(38);
+    shell.setTopBannerWidget(banner2);
+    QApplication::processEvents();
+    EXPECT_EQ(shell.topBannerWidget(), banner2);
+    EXPECT_TRUE(banner2->isVisible());
+
+    // Focus mode and document state remain intact with top banner mounted.
+    EXPECT_TRUE(shell.toggleDocumentFocus());
+    EXPECT_TRUE(shell.isDocumentFocused());
+    EXPECT_EQ(shell.documentIds(), (QStringList{QStringLiteral("doc1"), QStringLiteral("doc2")}));
+    EXPECT_FALSE(shell.toggleDocumentFocus());
+    EXPECT_FALSE(shell.isDocumentFocused());
+
+    // Clearing removes and hides the host slot cleanly.
+    shell.setTopBannerWidget(nullptr);
+    QApplication::processEvents();
+    EXPECT_EQ(shell.topBannerWidget(), nullptr);
+}
+
 TEST(WorkbenchKitTest, UnicodeLogDirectoryWritesAndRotatesAtTheExpectedPath) {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());

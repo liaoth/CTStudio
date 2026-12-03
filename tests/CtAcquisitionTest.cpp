@@ -1,9 +1,12 @@
 #include "CtModules.h"
 #include "ui/windows/ImageWindow.h"
 #include "Logging.h"
+#include "ui/components/SafetyStatusBanner.h"
 #include "ui/components/StatusPanels.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "SafetyMonitor.h"
+#include <workbench/WorkbenchShell.h>
+#include <QPushButton>
 #include <QScopeGuard>
 
 #include <QApplication>
@@ -1709,6 +1712,75 @@ TEST(CtAcquisition, SafetyCallbackCrossThreadSelfUnsubscribeDoesNotDeadlock) {
         teardown.get();
         EXPECT_EQ(uafHits.load(), 0);
     }
+}
+
+TEST(CtAcquisition, SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery) {
+    TestEnv env;
+    workbench::ApplicationInfo info{
+        QStringLiteral("ctstudio-test"), QStringLiteral("safety-banner-test"),
+        QStringLiteral("CTStudio Test"), QStringLiteral("1.0"), QStringLiteral("ct.image")};
+    workbench::WorkbenchShell shell(info);
+    ct::DeviceModule devMod(shell, env.rt.get());
+    ASSERT_TRUE(shell.registerModule(devMod));
+
+    auto *banner = devMod.safetyBanner();
+    ASSERT_NE(banner, nullptr);
+    EXPECT_EQ(shell.topBannerWidget(), banner);
+    EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
+    ASSERT_NE(banner->beamOffButton(), nullptr);
+    ASSERT_NE(banner->faultResetButton(), nullptr);
+    EXPECT_FALSE(banner->faultResetButton()->isVisible());
+
+    shell.window()->resize(1100, 700);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    // Enter simulated X-RAY ON emission state
+    DeviceLease lease;
+    ASSERT_TRUE(env.rt->devices()
+                    .acquireLease("banner-test", SystemState::Acquiring, true, false, false, &lease)
+                    .ok());
+    const CommandRequest req{env.rt->devices().nextCommandId(), "S300", "bannerTest", lease};
+    ASSERT_TRUE(env.rt->s300().configure(110.0, 120.0, req).ok());
+    ASSERT_TRUE(env.rt->s300().prepare(req).ok());
+    ASSERT_TRUE(env.rt->s300().requestXRayOn(req).ok());
+    banner->refreshFromRuntime();
+    EXPECT_EQ(banner->bannerState(), QStringLiteral("xray"));
+
+    // Click async software beam-off button and wait for safe shutdown
+    banner->beamOffButton()->click();
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 3000) {
+        QApplication::processEvents();
+        if (!env.rt->s300().snapshot().xrayActualOn.value_or(false)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_FALSE(env.rt->s300().snapshot().xrayActualOn.value_or(false));
+    (void)env.rt->devices().releaseLease(lease.leaseId, SystemState::Idle);
+    banner->refreshFromRuntime();
+    EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
+
+    // Trigger door interlock -> FaultLocked -> fault banner + visible fault reset button
+    env.rt->safetyAdapter().setDoorClosedAndLocked(false);
+    ASSERT_TRUE(waitUntilSystemState(env.rt->devices(), SystemState::FaultLocked));
+    banner->refreshFromRuntime();
+    EXPECT_EQ(banner->bannerState(), QStringLiteral("fault"));
+    EXPECT_TRUE(banner->faultResetButton()->isVisible());
+
+    // Restore interlock and click async fault reset
+    env.rt->safetyAdapter().setDoorClosedAndLocked(true);
+    banner->faultResetButton()->click();
+    timer.restart();
+    while (timer.elapsed() < 3000) {
+        QApplication::processEvents();
+        if (env.rt->devices().systemState() == SystemState::Idle) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::Idle);
+    banner->refreshFromRuntime();
+    EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
+    EXPECT_FALSE(banner->faultResetButton()->isVisible());
 }
 
 } // namespace

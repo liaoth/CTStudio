@@ -40,6 +40,7 @@ class ScanRecipePanel;
 class AlarmPanel;
 class TaskQueuePanel;
 class LogPanel;
+class SafetyStatusBanner;
 
 class ImageModule final : public workbench::IWorkbenchModule {
 public:
@@ -146,8 +147,11 @@ public:
     bool registered() const { return registered_; }
     acq::AcquisitionRuntime *runtime() const { return runtime_; }
     void refreshPanelsAndLiveStream(workbench::WorkbenchContext *context = nullptr);
+    SafetyStatusBanner *safetyBanner() const;
 
 private:
+    void triggerAsyncBeamOff();
+    void triggerAsyncFaultReset();
     workbench::WorkbenchShell &shell_;
     std::unique_ptr<acq::AcquisitionRuntime> ownedRuntime_;
     acq::AcquisitionRuntime *runtime_ = nullptr;
@@ -155,11 +159,14 @@ private:
     bool registered_ = true;
     std::atomic<bool> switchingInFlight_{false};
     std::atomic<bool> beamOffInFlight_{false};
+    std::atomic<bool> faultResetInFlight_{false};
     std::thread switchWorker_;
     std::thread beamOffWorker_;
+    std::thread faultResetWorker_;
     QPointer<QTimer> pollTimer_;
     int telemetryDivider_ = 0;
     quint64 activeScanTaskId_ = 0;
+    QPointer<SafetyStatusBanner> safetyBanner_;
     QPointer<SourceControlPanel> source_;
     QPointer<DetectorAuxPanel> detector_;
     QPointer<MotionControlPanel> motion_;

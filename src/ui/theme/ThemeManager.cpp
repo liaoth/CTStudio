@@ -83,7 +83,7 @@ struct ThemePalette {
     QString scrollHandle;
     QString scrollHandleHover;
     bool dark = true;
-    QString actionBg, actionHover, actionPressed, actionText, stopBg, focus, commandBg, floatingBg;
+    QString actionBg, actionHover, actionPressed, actionText, stopBg, bannerWarnBg, focus, commandBg, floatingBg;
 };
 
 struct DesignSystemSpec {
@@ -194,6 +194,7 @@ void loadPaletteFromJson(const QJsonObject &obj, ThemePalette &out) {
     str("actionPressed", out.actionPressed);
     str("actionText", out.actionText);
     str("stopBg", out.stopBg);
+    str("bannerWarnBg", out.bannerWarnBg);
     str("focus", out.focus);
     str("commandBg", out.commandBg);
     str("floatingBg", out.floatingBg);
@@ -212,7 +213,7 @@ DesignSystemSpec loadDesignSystem() {
     for (auto *p : {&spec.dark, &spec.light, &spec.coolBreeze, &spec.highContrast}) {
         p->actionBg = p->accentPressed; p->actionHover = p->accent; p->actionPressed = p->accentPressed;
         p->actionText = p == &spec.highContrast ? QStringLiteral("#000000") : QStringLiteral("#FFFFFF");
-        p->stopBg = p->controlBg; p->focus = p->accent;
+        p->stopBg = p->controlBg; p->bannerWarnBg = p->stopBg; p->focus = p->accent;
         p->commandBg = p->panelBg; p->floatingBg = p->panelBg;
     }
     QFile file(QStringLiteral(":/ct/design/design-tokens.json"));
@@ -368,6 +369,7 @@ QString substituteTokens(QString tpl, const ThemePalette &p, double fontScale, i
     tpl.replace(QStringLiteral("@ACTION_BG"), p.actionBg);
     tpl.replace(QStringLiteral("@ACTION_TEXT"), p.actionText);
     tpl.replace(QStringLiteral("@STOP_BG"), p.stopBg);
+    tpl.replace(QStringLiteral("@BANNER_WARN_BG"), p.bannerWarnBg);
     tpl.replace(QStringLiteral("@FOCUS"), p.focus);
     tpl.replace(QStringLiteral("@COMMAND_BG"), p.commandBg);
     tpl.replace(QStringLiteral("@FLOATING_BG"), p.floatingBg);
