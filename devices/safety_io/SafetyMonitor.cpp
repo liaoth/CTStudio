@@ -17,13 +17,33 @@ struct SafetyMonitorAdapter::Impl {
                          !real, !real};
     }
 
-    void notifyChangedLocked() {
-        if (callback) {
-            InterlockSnapshot copy = snap;
-            if (staleOverride) copy.quality = DataQuality::Stale;
-            const auto cb = callback;
-            cb(copy);
+    void recomputeErrorLocked() {
+        if (!snap.emergencyStopReleased) {
+            snap.lastError = ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "EmergencyStop",
+                                             "硬件急停回路触发（E-Stop）", 902, true);
+        } else if (!snap.doorClosedAndLocked) {
+            snap.lastError = ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "DoorInterlock",
+                                             "防护舱门门禁联锁断开", 901, true);
+        } else if (!snap.dualSourceHardwareInterlockOk) {
+            snap.lastError = ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "DualSourceInterlock",
+                                             "双射线源硬件互锁故障", 904, true);
+        } else if (!snap.coolingOk) {
+            snap.lastError = ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "Cooling",
+                                             "冷却循环联锁异常", 903, true);
+        } else if (!snap.warningLampHealthy) {
+            snap.lastError = ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "WarningLamp",
+                                             "辐射警示灯状态异常", 905, true);
+        } else {
+            snap.lastError = ErrorInfo::none();
         }
+    }
+
+    std::pair<InterlockEventCallback, InterlockSnapshot> prepareNotificationLocked() const {
+        InterlockSnapshot copy = snap;
+        if (staleOverride && copy.connection == ConnectionState::Connected) {
+            copy.quality = DataQuality::Stale;
+        }
+        return {callback, copy};
     }
 };
 
@@ -37,6 +57,9 @@ InterlockSnapshot SafetyMonitorAdapter::snapshot() const {
     InterlockSnapshot copy = impl_->snap;
     if (impl_->staleOverride && copy.connection == ConnectionState::Connected) {
         copy.quality = DataQuality::Stale;
+    } else if (!impl_->realHw && copy.connection == ConnectionState::Connected &&
+               copy.quality == DataQuality::Fresh) {
+        copy.updatedAt = SteadyClock::now();
     }
     return copy;
 }
@@ -76,53 +99,66 @@ void SafetyMonitorAdapter::setEventCallback(InterlockEventCallback callback) {
 }
 
 void SafetyMonitorAdapter::setDoorClosedAndLocked(bool closed) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->snap.doorClosedAndLocked = closed;
-    impl_->snap.lastError = closed
-        ? ErrorInfo::none()
-        : ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "DoorInterlock",
-                          "防护舱门门禁联锁断开", 901, true);
-    impl_->snap.updatedAt = SteadyClock::now();
-    impl_->notifyChangedLocked();
+    InterlockEventCallback cb;
+    InterlockSnapshot copy;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->snap.doorClosedAndLocked = closed;
+        impl_->recomputeErrorLocked();
+        impl_->snap.updatedAt = SteadyClock::now();
+        std::tie(cb, copy) = impl_->prepareNotificationLocked();
+    }
+    if (cb) cb(copy);
 }
 
 void SafetyMonitorAdapter::setEmergencyStopReleased(bool released) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->snap.emergencyStopReleased = released;
-    impl_->snap.lastError = released
-        ? ErrorInfo::none()
-        : ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "EmergencyStop",
-                          "硬件急停回路触发（E-Stop）", 902, true);
-    impl_->snap.updatedAt = SteadyClock::now();
-    impl_->notifyChangedLocked();
+    InterlockEventCallback cb;
+    InterlockSnapshot copy;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->snap.emergencyStopReleased = released;
+        impl_->recomputeErrorLocked();
+        impl_->snap.updatedAt = SteadyClock::now();
+        std::tie(cb, copy) = impl_->prepareNotificationLocked();
+    }
+    if (cb) cb(copy);
 }
 
 void SafetyMonitorAdapter::setCoolingOk(bool ok) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->snap.coolingOk = ok;
-    impl_->snap.lastError = ok
-        ? ErrorInfo::none()
-        : ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "Cooling",
-                          "冷却循环联锁异常", 903, true);
-    impl_->snap.updatedAt = SteadyClock::now();
-    impl_->notifyChangedLocked();
+    InterlockEventCallback cb;
+    InterlockSnapshot copy;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->snap.coolingOk = ok;
+        impl_->recomputeErrorLocked();
+        impl_->snap.updatedAt = SteadyClock::now();
+        std::tie(cb, copy) = impl_->prepareNotificationLocked();
+    }
+    if (cb) cb(copy);
 }
 
 void SafetyMonitorAdapter::setDualSourceHardwareInterlockOk(bool ok) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->snap.dualSourceHardwareInterlockOk = ok;
-    impl_->snap.lastError = ok
-        ? ErrorInfo::none()
-        : ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "DualSourceInterlock",
-                          "双射线源硬件互锁故障", 904, true);
-    impl_->snap.updatedAt = SteadyClock::now();
-    impl_->notifyChangedLocked();
+    InterlockEventCallback cb;
+    InterlockSnapshot copy;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->snap.dualSourceHardwareInterlockOk = ok;
+        impl_->recomputeErrorLocked();
+        impl_->snap.updatedAt = SteadyClock::now();
+        std::tie(cb, copy) = impl_->prepareNotificationLocked();
+    }
+    if (cb) cb(copy);
 }
 
 void SafetyMonitorAdapter::injectStaleState(bool stale) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->staleOverride = stale;
-    impl_->notifyChangedLocked();
+    InterlockEventCallback cb;
+    InterlockSnapshot copy;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->staleOverride = stale;
+        std::tie(cb, copy) = impl_->prepareNotificationLocked();
+    }
+    if (cb) cb(copy);
 }
 
 } // namespace ct::acq

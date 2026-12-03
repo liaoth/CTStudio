@@ -27,6 +27,42 @@ RoiPixelStats computeMaskStats(const cv::Mat &src, const cv::Mat &mask) {
     const int count = cv::countNonZero(mask);
     if (count <= 0) return st;
 
+    // P1-19: Explicit Float32 / Float64 path filtering out NaN/Inf accurately!
+    if (src.depth() == CV_32F || src.depth() == CV_64F) {
+        std::vector<double> vals;
+        vals.reserve(static_cast<std::size_t>(count));
+        double sum = 0.0;
+        double sumSq = 0.0;
+        for (int y = 0; y < src.rows; ++y) {
+            const auto *mRow = mask.ptr<std::uint8_t>(y);
+            for (int x = 0; x < src.cols; ++x) {
+                if (!mRow[x]) continue;
+                const double v = (src.depth() == CV_32F)
+                                     ? static_cast<double>(src.ptr<float>(y)[x])
+                                     : src.ptr<double>(y)[x];
+                if (!std::isfinite(v)) continue;
+                vals.push_back(v);
+                sum += v;
+                sumSq += v * v;
+            }
+        }
+        if (vals.empty()) return st;
+        std::sort(vals.begin(), vals.end());
+        const std::size_t n = vals.size();
+        const double invN = 1.0 / static_cast<double>(n);
+        st.valid = true;
+        st.pixelCount = static_cast<std::uint64_t>(n);
+        st.minVal = vals.front();
+        st.maxVal = vals.back();
+        st.meanVal = sum * invN;
+        st.stdDev = std::sqrt(std::max(0.0, sumSq * invN - st.meanVal * st.meanVal));
+        st.p05Val = vals[static_cast<std::size_t>(0.05 * static_cast<double>(n - 1))];
+        st.medianVal = vals[n / 2];
+        st.p95Val = vals[static_cast<std::size_t>(0.95 * static_cast<double>(n - 1))];
+        st.snr = (st.stdDev > 1e-9) ? (st.meanVal / st.stdDev) : 0.0;
+        return st;
+    }
+
     double minV = 0.0, maxV = 0.0;
     cv::minMaxLoc(src, &minV, &maxV, nullptr, nullptr, mask);
     cv::Scalar meanS, stdS;
@@ -100,8 +136,11 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
     const double nx = -uy;
     const double ny = ux;
 
-    const double step = 0.5; // 0.5 px oversampling along line
-    const int nSamples = std::max(8, static_cast<int>(std::ceil(len / step)) + 1);
+    // Bounded 1D caliper sample count (cap at 8192 to prevent huge allocations on extreme lines)
+    constexpr int kMaxCaliperSamples = 8192;
+    const int nSamples =
+        std::clamp(static_cast<int>(std::ceil(len / 0.5)) + 1, 8, kMaxCaliperSamples);
+    const double step = len / static_cast<double>(nSamples - 1);
     const int halfBand = std::clamp(opts.bandWidthPx, 1, 21) / 2;
 
     cv::Mat f32;
@@ -250,6 +289,11 @@ bool detectEdgesSteger(const cv::Mat &src,
         QPointF pt;
     };
     std::vector<Hit> hits;
+    auto samplePatch8 = [&](double lx, double ly) -> double {
+        const int ix = std::clamp(static_cast<int>(std::lround(lx)), 0, patch8u.cols - 1);
+        const int iy = std::clamp(static_cast<int>(std::lround(ly)), 0, patch8u.rows - 1);
+        return static_cast<double>(patch8u.at<std::uint8_t>(iy, ix));
+    };
     for (const auto &c : contours) {
         for (const auto &pt : c.points) {
             const double gx = pt.x + x0;
@@ -259,6 +303,13 @@ bool detectEdgesSteger(const cv::Mat &src,
             const double t = rx * ux + ry * uy;
             const double perp = std::abs(-rx * uy + ry * ux);
             if (t >= 0.0 && t <= len && perp <= halfBand) {
+                if (opts.polarity != EdgePolarity::Any) {
+                    const double vFwd = samplePatch8(pt.x + ux * 1.5, pt.y + uy * 1.5);
+                    const double vBwd = samplePatch8(pt.x - ux * 1.5, pt.y - uy * 1.5);
+                    const double gAlong = vFwd - vBwd;
+                    if (opts.polarity == EdgePolarity::DarkToBright && gAlong <= 0.0) continue;
+                    if (opts.polarity == EdgePolarity::BrightToDark && gAlong >= 0.0) continue;
+                }
                 hits.push_back({t, perp, QPointF(gx, gy)});
             }
         }

@@ -46,7 +46,20 @@ LivePreviewPipeline::LivePreviewPipeline(ImageProcessingRuntime *runtime)
 
 LivePreviewPipeline::~LivePreviewPipeline() {
     requestStopAsync();
-    joinBlocking();
+    std::thread toJoin;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (worker_.joinable()) {
+            toJoin = std::move(worker_);
+        }
+    }
+    if (toJoin.joinable()) {
+        if (toJoin.get_id() == std::this_thread::get_id()) {
+            toJoin.detach();
+        } else {
+            toJoin.join();
+        }
+    }
 }
 
 void LivePreviewPipeline::setReceiver(QPointer<QObject> receiver, PresentCallback onPresented) {
@@ -164,8 +177,9 @@ void LivePreviewPipeline::ensureWorkerStartedLocked() {
     if (workerStarted_ || stopRequested_) return;
     workerStarted_ = true;
     workerExited_.store(false, std::memory_order_release);
-    auto self = shared_from_this();
-    worker_ = std::thread([self]() { self->workerLoop(); });
+    // P1-15: Do NOT capture shared_from_this() strongly here (breaks worker_ <-> self cycle
+    // that otherwise destroys joinable std::thread on itself -> std::terminate()!).
+    worker_ = std::thread([this]() { workerLoop(); });
 }
 
 void LivePreviewPipeline::submitFrame(LivePreviewInput input) {
@@ -370,10 +384,15 @@ void LivePreviewPipeline::workerLoop() {
 
             const bool anyCalib =
                 cfg.calibOpts.enableDark || cfg.calibOpts.enableFlat || cfg.calibOpts.enableDefect;
-            if (anyCalib || cfg.slidingAverageEnabled || cfg.recursiveEnabled) {
+            const bool calibActive =
+                anyCalib && cfg.calibSnapshot.valid() &&
+                ((cfg.calibOpts.enableDark && cfg.calibSnapshot.maps->hasDark()) ||
+                 (cfg.calibOpts.enableFlat && cfg.calibSnapshot.maps->hasFlat()) ||
+                 (cfg.calibOpts.enableDefect && cfg.calibSnapshot.maps->hasDefectMap()));
+            if (calibActive || cfg.slidingAverageEnabled || cfg.recursiveEnabled) {
                 cv::Mat curMat = input.rawBuffer.readOnlyMatView();
                 QStringList tags;
-                if (anyCalib && cfg.calibSnapshot.valid()) {
+                if (calibActive) {
                     curMat = proc::applyCalibrationPipeline(curMat, *cfg.calibSnapshot.maps, cfg.calibOpts);
                     tags << QStringLiteral("软校准");
                 }
@@ -387,7 +406,8 @@ void LivePreviewPipeline::workerLoop() {
                     curMat = recursiveFilter_.pushFrame(curMat);
                     tags << QStringLiteral("递归(%1帧)").arg(recursiveFilter_.frameCount());
                 }
-                if (!curMat.empty() && curMat.depth() == CV_16U) {
+                if (!tags.isEmpty() && !curMat.empty() &&
+                    (curMat.depth() == CV_8U || curMat.depth() == CV_16U || curMat.depth() == CV_32F)) {
                     const QString tagJoined = tags.join(QStringLiteral("+"));
                     bundle.processedBuffer = ImageBuffer::fromCvMatMove(
                         std::move(curMat), input.rawBuffer.validBits(),
@@ -490,7 +510,8 @@ void LivePreviewPipeline::workerLoop() {
             }
 
             if (postQtNotify && notifyRecv) {
-                std::weak_ptr<LivePreviewPipeline> weakSelf = shared_from_this();
+                std::weak_ptr<LivePreviewPipeline> weakSelf = weak_from_this();
+                if (weakSelf.expired()) break;
                 QMetaObject::invokeMethod(
                     notifyRecv,
                     [weakSelf, notifyRecv, expectedEpoch]() {
@@ -524,7 +545,12 @@ void LivePreviewPipeline::workerLoop() {
                     },
                     Qt::QueuedConnection);
             } else if (directCb) {
+                // Guard against directCb releasing the final shared_ptr on this worker thread!
+                const std::weak_ptr<LivePreviewPipeline> aliveCheck = weak_from_this();
                 directCb(std::move(pkt));
+                if (aliveCheck.expired()) {
+                    return;
+                }
             }
         } catch (const std::exception &ex) {
             ct::logging::warn("pipeline", "LivePreviewPipeline exception: {}", ex.what());

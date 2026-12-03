@@ -12,6 +12,7 @@ option(XRAYWORX_BUILD_SHARED "Build DLLs instead of static libraries" ON)
 option(XRAYWORX_BUILD_QT "Build Qt Core signal adapter" ON)
 option(XRAYWORX_BUILD_EXAMPLES "Build command line and Qt examples" ON)
 option(XRAYWORX_BUILD_TESTS "Build offline tests" ON)
+option(XRAYWORX_INSTALL "Install XRayWorX targets and documentation" ${PROJECT_IS_TOP_LEVEL})
 set(XRAYWORX_SDK_ROOT "$ENV{XRAYWORX_SDK_ROOT}" CACHE PATH
     "Vendor X-COM directory containing XRAYWorXBase.tlb and XRAYWorXBaseCOM.tlb")
 
@@ -62,13 +63,15 @@ if(MSVC)
     target_compile_options(xrayworx_core PRIVATE /W4 /permissive- /utf-8)
 endif()
 
-install(TARGETS xrayworx_core EXPORT XRayWorXCoreTargets
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(EXPORT XRayWorXCoreTargets NAMESPACE XRayWorX::
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XRayWorX)
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(XRAYWORX_INSTALL)
+    install(TARGETS xrayworx_core EXPORT XRayWorXCoreTargets
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(EXPORT XRayWorXCoreTargets NAMESPACE XRayWorX::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XRayWorX)
+    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
 
 if(XRAYWORX_BUILD_QT)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
@@ -82,12 +85,14 @@ if(XRAYWORX_BUILD_QT)
     if(MSVC)
         target_compile_options(xrayworx_qt PRIVATE /W4 /permissive- /utf-8)
     endif()
-    install(TARGETS xrayworx_qt EXPORT XRayWorXQtTargets
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    install(EXPORT XRayWorXQtTargets NAMESPACE XRayWorX::
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XRayWorX)
+    if(XRAYWORX_INSTALL)
+        install(TARGETS xrayworx_qt EXPORT XRayWorXQtTargets
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(EXPORT XRayWorXQtTargets NAMESPACE XRayWorX::
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XRayWorX)
+    endif()
 endif()
 
 if(XRAYWORX_BUILD_EXAMPLES)
@@ -100,16 +105,18 @@ if(XRAYWORX_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-configure_package_config_file(cmake/XRayWorXConfig.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/XRayWorXConfig.cmake
-    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XRayWorX)
-write_basic_package_version_file(
-    ${CMAKE_CURRENT_BINARY_DIR}/XRayWorXConfigVersion.cmake
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
-install(FILES
-    ${CMAKE_CURRENT_BINARY_DIR}/XRayWorXConfig.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/XRayWorXConfigVersion.cmake
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XRayWorX)
-install(DIRECTORY examples/ DESTINATION ${CMAKE_INSTALL_DATADIR}/XRayWorX/examples)
-install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DATADIR}/XRayWorX/docs)
-install(FILES README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/XRayWorX)
+if(XRAYWORX_INSTALL)
+    configure_package_config_file(cmake/XRayWorXConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/XRayWorXConfig.cmake
+        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XRayWorX)
+    write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/XRayWorXConfigVersion.cmake
+        VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/XRayWorXConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/XRayWorXConfigVersion.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XRayWorX)
+    install(DIRECTORY examples/ DESTINATION ${CMAKE_INSTALL_DATADIR}/XRayWorX/examples)
+    install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DATADIR}/XRayWorX/docs)
+    install(FILES README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/XRayWorX)
+endif()

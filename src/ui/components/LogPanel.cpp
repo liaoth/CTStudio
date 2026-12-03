@@ -1,4 +1,5 @@
 #include "ui/components/LogPanel.h"
+#include "AppSettings.h"
 #include "ui/theme/ThemeManager.h"
 
 #include <QComboBox>
@@ -90,7 +91,11 @@ void LogPanel::buildUi() {
     levelCombo_->addItem(QStringLiteral("信息及以上"), static_cast<int>(ct::logging::Level::Info));
     levelCombo_->addItem(QStringLiteral("警告及以上"), static_cast<int>(ct::logging::Level::Warn));
     levelCombo_->addItem(QStringLiteral("错误"), static_cast<int>(ct::logging::Level::Error));
-    levelCombo_->setCurrentIndex(1);
+    const auto initialLevel = static_cast<ct::logging::Level>(
+        AppSettings::instance().minimumLogLevel());
+    minimum_ = initialLevel;
+    const int initialIdx = levelCombo_->findData(static_cast<int>(initialLevel));
+    levelCombo_->setCurrentIndex(initialIdx >= 0 ? initialIdx : 1);
     levelCombo_->setMinimumWidth(120);
 
     auto *clearButton = new QPushButton(QStringLiteral("清空视图"), toolbar);

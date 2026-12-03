@@ -6,6 +6,7 @@
 #include <QVariant>
 
 #include <memory>
+#include <mutex>
 
 class QSettings;
 
@@ -26,16 +27,19 @@ public:
     void removeModule(const QString &moduleId);
     void clear();
     void sync();
+    bool hasError() const;
     QString storageDirectory() const { return storageDirectory_; }
     QString filePath() const { return filePath_; }
     const ApplicationInfo &application() const { return info_; }
 
 private:
     static QString checkedSegment(const QString &segment);
+    mutable std::mutex mutex_;
     ApplicationInfo info_;
     QString storageDirectory_;
     QString filePath_;
     std::unique_ptr<QSettings> settings_;
+    bool lastSyncFailed_ = false;
 };
 
 } // namespace workbench

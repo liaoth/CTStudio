@@ -112,9 +112,9 @@ void CalibrationMapSet::rebuildGainMap(double explicitTargetMean) {
     cv::Mat denom;
     cv::max(net, floorVal, denom);
     cv::divide(refMean, denom, gainMap32F);
-    // Clamp extreme gain multipliers to prevent blowing up dead pixels
-    cv::threshold(gainMap32F, gainMap32F, 8.0, 8.0, cv::THRESH_TRUNC);
-    cv::threshold(gainMap32F, gainMap32F, 0.05, 0.05, cv::THRESH_TOZERO);
+    // Clamp extreme gain multipliers to [0.05, 8.0] (use cv::max, NOT THRESH_TOZERO which zeroes <0.05!)
+    cv::min(gainMap32F, 8.0f, gainMap32F);
+    cv::max(gainMap32F, 0.05f, gainMap32F);
 }
 
 void CalibrationMapSet::updateDefectCounts() {
@@ -212,7 +212,8 @@ bool buildMasterReference32F(const std::vector<cv::Mat> &frames,
                              FrameAverageMode mode,
                              cv::Mat *out32F,
                              QString *error,
-                             const FilterExecutionContext &ctx) {
+                             const FilterExecutionContext &ctx,
+                             double trimRatio) {
     if (!out32F || frames.empty() || frames.front().empty()) {
         if (error) *error = QStringLiteral("输入图像序列为空");
         return false;
@@ -239,6 +240,7 @@ bool buildMasterReference32F(const std::vector<cv::Mat> &frames,
             }
             cv::Mat f64;
             valid[i].convertTo(f64, CV_64F);
+            sanitizeNonFinite(f64, 0.0);
             acc += f64;
             ctx.reportProgress(static_cast<int>(((i + 1) * 90) / valid.size()));
         }
@@ -248,11 +250,13 @@ bool buildMasterReference32F(const std::vector<cv::Mat> &frames,
         return true;
     }
 
-    // Per-pixel Median or Trimmed Mean across frame stack
+    // Per-pixel Median or Trimmed Mean across frame stack (supports 8U, 16U, and 32F!)
     const std::size_t n = valid.size();
-    const std::size_t trim = (mode == FrameAverageMode::TrimmedMean && n >= 4)
-                                 ? std::max<std::size_t>(1, static_cast<std::size_t>(std::floor(n * 0.15)))
-                                 : 0;
+    const double clampedTrim = std::clamp(trimRatio, 0.0, 0.45);
+    const std::size_t trim =
+        (mode == FrameAverageMode::TrimmedMean && n >= 4 && clampedTrim > 0.0)
+            ? std::max<std::size_t>(1, static_cast<std::size_t>(std::floor(n * clampedTrim)))
+            : 0;
     cv::Mat out(sz, CV_32FC1);
     std::vector<float> buf(n);
     for (int y = 0; y < sz.height; ++y) {
@@ -265,6 +269,11 @@ bool buildMasterReference32F(const std::vector<cv::Mat> &frames,
             if (depth == CV_16U) {
                 for (std::size_t i = 0; i < n; ++i) {
                     buf[i] = static_cast<float>(valid[i].ptr<std::uint16_t>(y)[x]);
+                }
+            } else if (depth == CV_32F) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    const float fv = valid[i].ptr<float>(y)[x];
+                    buf[i] = std::isfinite(fv) ? fv : 0.0f;
                 }
             } else {
                 for (std::size_t i = 0; i < n; ++i) {
@@ -311,7 +320,7 @@ FilterExecutionResult computeMultiFrameAverage(const std::vector<cv::Mat> &frame
     }
     cv::Mat avg32;
     QString err;
-    if (!buildMasterReference32F(frames, opts.mode, &avg32, &err, ctx)) {
+    if (!buildMasterReference32F(frames, opts.mode, &avg32, &err, ctx, opts.trimRatio)) {
         res.canceled = ctx.isCanceled();
         res.errorMessage = err;
         return res;
@@ -579,14 +588,21 @@ cv::Mat applyDefectCorrection(const cv::Mat &src,
     }
 
     auto readVal = [&](int y, int x) -> double {
-        return (src.depth() == CV_16U)
-                   ? static_cast<double>(src.ptr<std::uint16_t>(y)[x])
-                   : static_cast<double>(src.ptr<std::uint8_t>(y)[x]);
+        if (src.depth() == CV_16U) {
+            return static_cast<double>(src.ptr<std::uint16_t>(y)[x]);
+        }
+        if (src.depth() == CV_32F) {
+            const float fv = src.ptr<float>(y)[x];
+            return std::isfinite(fv) ? static_cast<double>(fv) : 0.0;
+        }
+        return static_cast<double>(src.ptr<std::uint8_t>(y)[x]);
     };
     auto writeVal = [&](int y, int x, double v) {
         if (src.depth() == CV_16U) {
             out.ptr<std::uint16_t>(y)[x] =
                 static_cast<std::uint16_t>(std::clamp(std::lround(v), 0L, 65535L));
+        } else if (src.depth() == CV_32F) {
+            out.ptr<float>(y)[x] = std::isfinite(v) ? static_cast<float>(v) : 0.0f;
         } else {
             out.ptr<std::uint8_t>(y)[x] =
                 static_cast<std::uint8_t>(std::clamp(std::lround(v), 0L, 255L));

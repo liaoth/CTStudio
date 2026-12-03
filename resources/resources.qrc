@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/ct">
         <file>icons/check.svg</file>
+        <file>icons/check_dark.svg</file>
         <file>icons/chevron-down.svg</file>
         <file>icons/chevron-left.svg</file>
         <file>icons/chevron-right.svg</file>

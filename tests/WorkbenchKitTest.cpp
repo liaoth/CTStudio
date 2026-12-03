@@ -1,6 +1,7 @@
 #include <workbench/CommandRegistry.h>
 #include <workbench/CommandSearch.h>
 #include <workbench/DockFocusFrame.h>
+#include <workbench/Logging.h>
 #include <workbench/SettingsStore.h>
 #include <workbench/Services.h>
 #include <workbench/WorkbenchShell.h>
@@ -25,6 +26,11 @@
 #include <QTimer>
 
 #include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <thread>
 
 namespace {
 workbench::ApplicationInfo app(const QString &id) {
@@ -546,6 +552,136 @@ TEST(WorkbenchKitTest, ShellShortcutsWorkAcrossRibbonPagesAndFloatingWindows) {
     // Focusing QLineEdit inside floating panel works cleanly without crash
     floatEdit->setFocus();
     QApplication::processEvents();
+}
+
+TEST(WorkbenchKitTest, RemediationCloseGuardLoggingAndSettingsConcurrency) {
+    // --- P1-22(a): Guard self-replacement & abandoned finish callback never deadlocks ---
+    {
+        workbench::WorkbenchShell shell(app(QStringLiteral("p1-22-guard")));
+        TestModule module;
+        ASSERT_TRUE(shell.registerModule(module));
+        ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                       QStringLiteral("doc.a"), QStringLiteral("Doc A")));
+
+        // P1-22(b): resetToDefaultLayout without captureDefaultLayout() fails immediately WITHOUT invoking guard!
+        int guardCalls = 0;
+        shell.setDocumentCloseGuard([&](const workbench::DocumentCloseRequest &,
+                                        std::function<void(bool)> finish) {
+            ++guardCalls;
+            finish(true);
+        });
+        bool resetDone = false;
+        bool resetOk = true;
+        shell.resetToDefaultLayout([&](bool ok) { resetDone = true; resetOk = ok; });
+        EXPECT_TRUE(resetDone);
+        EXPECT_FALSE(resetOk);
+        EXPECT_EQ(guardCalls, 0);
+
+        // Guard replaces itself AND deliberately drops `finish` without calling it!
+        bool abandonedCallbackCalled = false;
+        shell.setDocumentCloseGuard([&](const workbench::DocumentCloseRequest &,
+                                        std::function<void(bool)> /*droppedFinish*/) {
+            shell.setDocumentCloseGuard([](const workbench::DocumentCloseRequest &,
+                                           std::function<void(bool)> f) {
+                f(true);
+            });
+        });
+        shell.requestClosePrecheck({QStringLiteral("doc.a")},
+                                   workbench::DocumentCloseReason::SingleDocument,
+                                   [&](bool proceed) { abandonedCallbackCalled = !proceed; });
+        EXPECT_TRUE(abandonedCallbackCalled);
+
+        // A subsequent close MUST NOT be deadlocked by stale closeGuardInFlight!
+        bool secondClosed = false;
+        shell.closeDocument(QStringLiteral("doc.a"), [&](bool ok) { secondClosed = ok; });
+        EXPECT_TRUE(secondClosed);
+        EXPECT_TRUE(shell.documentIds().isEmpty());
+    }
+
+    // --- P1-22(c): Closing a floated document container invokes FloatingWindow close guard ---
+    {
+        workbench::WorkbenchShell shell(app(QStringLiteral("p1-22-float")));
+        TestModule module;
+        ASSERT_TRUE(shell.registerModule(module));
+        shell.window()->resize(1000, 700);
+        shell.window()->show();
+        QApplication::processEvents();
+        ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                       QStringLiteral("doc.f1"), QStringLiteral("Float 1")));
+        ASSERT_TRUE(shell.floatDocument(QStringLiteral("doc.f1")));
+        QApplication::processEvents();
+
+        auto *floating = qobject_cast<ads::CFloatingDockContainer *>(
+            shell.documentWidget(QStringLiteral("doc.f1"))->window());
+        ASSERT_NE(floating, nullptr);
+
+        workbench::DocumentCloseReason seenReason = workbench::DocumentCloseReason::SingleDocument;
+        bool allowFloatClose = false;
+        shell.setDocumentCloseGuard([&](const workbench::DocumentCloseRequest &req,
+                                        std::function<void(bool)> finish) {
+            seenReason = req.reason;
+            finish(allowFloatClose);
+        });
+        floating->close();
+        QApplication::processEvents();
+        EXPECT_EQ(seenReason, workbench::DocumentCloseReason::FloatingWindow);
+        EXPECT_EQ(shell.documentIds(), QStringList{QStringLiteral("doc.f1")});
+
+        allowFloatClose = true;
+        floating->close();
+        QApplication::processEvents();
+        EXPECT_TRUE(shell.documentIds().isEmpty());
+    }
+
+    // --- P1-21: Synchronous Logging::removeSink waits for concurrent worker log calls ---
+    {
+        QTemporaryDir logDir;
+        ASSERT_TRUE(logDir.isValid());
+        workbench::logging::initialize(std::filesystem::path(logDir.path().toStdWString()),
+                                       "wbkit-sync-sink-test", false);
+        auto alive = std::make_shared<std::atomic<bool>>(true);
+        std::atomic<int> uafHits{0};
+        const auto sinkId = workbench::logging::addSink(
+            [alive, &uafHits](const workbench::logging::Entry &) {
+                if (!alive->load(std::memory_order_acquire)) {
+                    ++uafHits;
+                }
+            });
+        std::atomic<bool> stopLogging{false};
+        std::thread writer([&]() {
+            for (int i = 0; i < 200 && !stopLogging.load(); ++i) {
+                workbench::logging::info("stress", "msg {}", i);
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        workbench::logging::removeSink(sinkId);
+        alive->store(false, std::memory_order_release);
+        stopLogging.store(true);
+        writer.join();
+        EXPECT_EQ(uafHits.load(), 0);
+        workbench::logging::shutdown();
+    }
+
+    // --- P2: Concurrent SettingsStore read/write safety ---
+    {
+        QTemporaryDir sdir;
+        ASSERT_TRUE(sdir.isValid());
+        workbench::SettingsStore store(app(QStringLiteral("concurrent-settings")), sdir.path());
+        std::thread t1([&]() {
+            for (int i = 0; i < 40; ++i) {
+                store.setValue(QStringLiteral("m1"), QStringLiteral("k%1").arg(i % 5), i);
+            }
+        });
+        std::thread t2([&]() {
+            for (int i = 0; i < 40; ++i) {
+                (void)store.value(QStringLiteral("m1"), QStringLiteral("k%1").arg(i % 5), -1);
+            }
+        });
+        t1.join();
+        t2.join();
+        store.sync();
+        EXPECT_FALSE(store.hasError());
+    }
 }
 
 int main(int argc, char **argv) {

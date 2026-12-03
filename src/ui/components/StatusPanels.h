@@ -7,6 +7,12 @@
 #include <QStringList>
 #include <QWidget>
 
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <thread>
+
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -22,18 +28,31 @@ class SourceControlPanel final : public QWidget {
 public:
     explicit SourceControlPanel(acq::AcquisitionRuntime *runtime,
                                 QWidget *parent = nullptr);
+    ~SourceControlPanel() override;
     void refreshFromRuntime();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
     std::function<bool(acq::PairId)> onRequestPairSwitch;
 
 private:
+    void runAsyncOp(const QString &busyMessage,
+                    std::function<acq::CommandResult()> work,
+                    const QString &successMessage,
+                    bool isMaintenance = false);
+
     acq::AcquisitionRuntime *runtime_ = nullptr;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::atomic<bool> opInFlight_{false};
+    std::atomic<bool> maintInFlight_{false};
+    std::atomic<bool> emergencyInFlight_{false};
+    std::thread opWorker_;
+    std::thread emergencyWorker_;
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
     QLabel *activePairLabel_ = nullptr;
     QLabel *interlockLabel_ = nullptr;
     QComboBox *pairCombo_ = nullptr;
+    QPushButton *switchBtn_ = nullptr;
     QComboBox *viewSourceCombo_ = nullptr;
     QComboBox *focusCombo_ = nullptr;
     QDoubleSpinBox *kvSpin_ = nullptr;
@@ -54,12 +73,20 @@ class DetectorAuxPanel final : public QWidget {
 public:
     explicit DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
                               QWidget *parent = nullptr);
+    ~DetectorAuxPanel() override;
     void refreshFromRuntime();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
 
 private:
+    void runAsyncOp(const QString &busyMessage,
+                    std::function<acq::CommandResult()> work,
+                    const QString &successMessage);
+
     acq::AcquisitionRuntime *runtime_ = nullptr;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::atomic<bool> opInFlight_{false};
+    std::thread opWorker_;
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
     QLabel *detNameLabel_ = nullptr;
@@ -81,6 +108,7 @@ class MotionControlPanel final : public QWidget {
 public:
     explicit MotionControlPanel(acq::AcquisitionRuntime *runtime,
                                 QWidget *parent = nullptr);
+    ~MotionControlPanel() override;
     void refreshFromRuntime();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
@@ -89,15 +117,29 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    void runAsyncOp(const QString &busyMessage,
+                    std::function<acq::CommandResult()> work,
+                    const QString &successMessage);
+    void stopActiveJog();
+
     acq::AcquisitionRuntime *runtime_ = nullptr;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::atomic<bool> opInFlight_{false};
+    std::atomic<bool> stopInFlight_{false};
+    std::thread opWorker_;
+    std::thread stopWorker_;
+    std::optional<acq::AxisId> activeJogAxis_;
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
     QTableWidget *axesTable_ = nullptr;
     QComboBox *axisCombo_ = nullptr;
     QDoubleSpinBox *targetSpin_ = nullptr;
     QDoubleSpinBox *speedSpin_ = nullptr;
+    QPushButton *moveBtn_ = nullptr;
+    QPushButton *homeBtn_ = nullptr;
     QPushButton *jogNegBtn_ = nullptr;
     QPushButton *jogPosBtn_ = nullptr;
+    QPushButton *stopBtn_ = nullptr;
 };
 
 // Right Dock: DR / CT 4-Workflow Scan Recipe & Execution Control
@@ -141,14 +183,19 @@ class AlarmPanel final : public QWidget {
 public:
     explicit AlarmPanel(acq::AcquisitionRuntime *runtime = nullptr,
                         QWidget *parent = nullptr);
+    ~AlarmPanel() override;
     void refreshFromRuntime();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
 
 private:
     acq::AcquisitionRuntime *runtime_ = nullptr;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::atomic<bool> opInFlight_{false};
+    std::thread opWorker_;
     QTableWidget *table_ = nullptr;
     QLabel *countLabel_ = nullptr;
+    QPushButton *resetBtn_ = nullptr;
 };
 
 // Bottom Dock: Live Scan Run & Task Queue (No static DEMO placeholders!)

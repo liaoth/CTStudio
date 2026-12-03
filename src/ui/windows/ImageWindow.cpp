@@ -258,8 +258,13 @@ ImageWindow::ImageWindow(QString id, QWidget *parent)
                 document_->measurements(), document_->edgeDetectOptions(), document_->cnrReferenceId());
         }
         if (canvas_) {
-            canvas_->update();
-            if (canvas_->onMeasurementsChanged) canvas_->onMeasurementsChanged();
+            const auto selId = canvas_->selectedMeasurementId();
+            if (selId != 0 && document_ && !document_->findMeasurementMutable(selId)) {
+                canvas_->setSelectedMeasurementId(0);
+            } else {
+                canvas_->update();
+                if (canvas_->onMeasurementsChanged) canvas_->onMeasurementsChanged();
+            }
         }
     };
     document_->onMetrologyRecomputeNeeded = [this]() {
@@ -342,6 +347,13 @@ void ImageWindow::buildUi() {
     toolbar_->setMinimumWidth(0);
     toolbar_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     toolbar_->setFixedHeight(theme::metrics().imageToolbarHeight);
+    connect(&theme::Events::instance(), &theme::Events::changed, this, [this](bool) {
+        if (toolbar_) {
+            toolbar_->setFixedHeight(theme::metrics().imageToolbarHeight);
+            toolbar_->updateGeometry();
+        }
+        updateStatusPresentation();
+    });
 
 
     auto addIconAction = [this](const QString &title, const QString &tip,
@@ -1780,15 +1792,18 @@ bool ImageWindow::openFile(const QString &path, const QString &title,
         if (error) *error = QStringLiteral("图像画布未初始化");
         return false;
     }
-    cancelRunningFilter();
-    stopLivePipelineAsync();
+    // Decode BEFORE disrupting any currently loaded document or live stream (P1-23).
     io::LoadedCtImage loaded;
     QString loadError;
     if (!io::loadCtImageFile(path, &loaded, &loadError)) {
-        setErrorStatus(loadError);
+        if (!hasImage()) {
+            setErrorStatus(loadError);
+        }
         if (error) *error = loadError;
         return false;
     }
+    cancelRunningFilter();
+    stopLivePipelineAsync();
     liveRecursiveFilter_.reset();
     liveSlidingAvgFilter_.reset();
     hasError_ = false;
@@ -1829,15 +1844,18 @@ bool ImageWindow::openRawFile(const QString &path, const io::RawImportOptions &o
         if (error) *error = QStringLiteral("图像画布未初始化");
         return false;
     }
-    cancelRunningFilter();
-    stopLivePipelineAsync();
+    // Decode BEFORE disrupting any currently loaded document or live stream (P1-23).
     io::LoadedCtImage loaded;
     QString loadError;
     if (!io::loadRawBinaryImage(path, opts, &loaded, &loadError)) {
-        setErrorStatus(loadError);
+        if (!hasImage()) {
+            setErrorStatus(loadError);
+        }
         if (error) *error = loadError;
         return false;
     }
+    cancelRunningFilter();
+    stopLivePipelineAsync();
     liveRecursiveFilter_.reset();
     liveSlidingAvgFilter_.reset();
     hasError_ = false;
@@ -1849,6 +1867,7 @@ bool ImageWindow::openRawFile(const QString &path, const io::RawImportOptions &o
     document_->loadFromLoadedImage(loaded, imaging::DocumentSourceKind::File,
                                    path, resolvedTitle, -1,
                                    AppSettings::instance().defaultPixelSpacingMm());
+    document_->setRawImportOptions(opts);
     canvas_->syncFromDocument(true, &loaded);
     syncingScrollBars_ = prevSync;
 
@@ -2111,7 +2130,25 @@ bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
     }
     if (kind == QStringLiteral("file")) {
         QString loadError;
-        if (openFile(path, title, &loadError)) return true;
+        const auto rawVal = source.value(QStringLiteral("rawOptions"));
+        if (rawVal.isObject()) {
+            const auto rawObj = rawVal.toObject();
+            io::RawImportOptions ro;
+            ro.width = rawObj.value(QStringLiteral("width")).toInt(ro.width);
+            ro.height = rawObj.value(QStringLiteral("height")).toInt(ro.height);
+            const int pt = rawObj.value(QStringLiteral("pixelType")).toInt(static_cast<int>(ro.pixelType));
+            if (pt >= static_cast<int>(io::RawPixelType::UInt8) &&
+                pt <= static_cast<int>(io::RawPixelType::Float32)) {
+                ro.pixelType = static_cast<io::RawPixelType>(pt);
+            }
+            ro.bigEndian = rawObj.value(QStringLiteral("bigEndian")).toBool(ro.bigEndian);
+            ro.headerBytes = rawObj.value(QStringLiteral("headerBytes")).toInt(ro.headerBytes);
+            ro.sliceIndex = rawObj.value(QStringLiteral("sliceIndex")).toInt(ro.sliceIndex);
+            ro.pixelSpacingMm = rawObj.value(QStringLiteral("pixelSpacingMm")).toDouble(ro.pixelSpacingMm);
+            if (openRawFile(path, ro, title, &loadError)) return true;
+        } else {
+            if (openFile(path, title, &loadError)) return true;
+        }
         setErrorStatus(loadError);
         if (document_) {
             document_->setErrorPlaceholder(
@@ -2234,7 +2271,8 @@ QString ImageWindow::statusText() const {
 }
 
 void ImageWindow::openFileDialog() {
-    auto proceedOpen = [this]() {
+    auto proceedOpen = [this, selfGuard = QPointer<ImageWindow>(this)]() {
+        if (!selfGuard) return;
         QString startDirectory = AppSettings::instance().lastImageDirectory();
         if (!startDirectory.isEmpty() && !QFileInfo(startDirectory).isDir()) {
             startDirectory.clear();
@@ -2242,14 +2280,16 @@ void ImageWindow::openFileDialog() {
         const QStringList paths = QFileDialog::getOpenFileNames(
             this, QStringLiteral("打开 CT / 图像（支持多选）"), startDirectory,
             io::openImageDialogFilter());
-        if (paths.isEmpty()) return;
+        if (!selfGuard || paths.isEmpty()) return;
 
         const QString first = paths.first();
         QString error;
         bool opened = false;
         if (io::isRawBinaryPath(first) || !io::isSupportedImagePath(first)) {
             RawImportDialog dlg(first, this);
-            if (dlg.exec() == QDialog::Accepted) {
+            const int rc = dlg.exec();
+            if (!selfGuard) return;
+            if (rc == QDialog::Accepted) {
                 opened = openRawFile(first, dlg.options(), QString(), &error);
             } else {
                 return;
@@ -2676,9 +2716,18 @@ void ImageWindow::saveWorkingAsInteractiveAsync(
     QString initialPath = suggestedLosslessSavePath();
     const QString filter = QStringLiteral(
         "无损 TIFF (*.tif *.tiff);;16/8-bit 无损 PNG (*.png)");
+    QPointer<ImageWindow> selfGuard(this);
     while (true) {
+        if (!selfGuard || !document_ || !hasImage()) {
+            if (done) done(false, true, QString());
+            return;
+        }
         QString selected = QFileDialog::getSaveFileName(
             this, QStringLiteral("无损保存工作图像（%1）").arg(rawTitle()), initialPath, filter);
+        if (!selfGuard || !document_ || !hasImage()) {
+            if (done) done(false, true, QString());
+            return;
+        }
         if (selected.isEmpty()) {
             if (done) done(false, true, QString());
             return;
@@ -2690,6 +2739,10 @@ void ImageWindow::saveWorkingAsInteractiveAsync(
             QMessageBox::warning(
                 this, QStringLiteral("保存工作图像"),
                 QStringLiteral("为避免丢失 16-bit 像素精度，保存修改必须使用无损格式（.tif / .png）。"));
+            if (!selfGuard) {
+                if (done) done(false, true, QString());
+                return;
+            }
             initialPath = selected;
             continue;
         }
@@ -2697,6 +2750,10 @@ void ImageWindow::saveWorkingAsInteractiveAsync(
             QMessageBox::warning(
                 this, QStringLiteral("保存工作图像"),
                 QStringLiteral("禁止覆盖原始导入源文件，请另存为新文件名或新目录。"));
+            if (!selfGuard) {
+                if (done) done(false, true, QString());
+                return;
+            }
             initialPath = suggestedLosslessSavePath();
             continue;
         }

@@ -27,6 +27,7 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QTimer>
@@ -276,6 +277,11 @@ int main(int argc, char *argv[]) {
     parser.process(application);
 
     const bool takingSnapshot = parser.isSet(snapshotOption);
+    // P1-20: Keep event loop alive when minimizing to tray or closing floating windows;
+    // exit is exclusively coordinated by closeHandler + safe shutdown sequence!
+    if (!takingSnapshot) {
+        application.setQuitOnLastWindowClosed(false);
+    }
 
     // Apply theme BEFORE creating SplashScreen so SplashScreen matches the user's
     // active VS 2026 theme from frame 0 and is never repolished/paused mid-startup.
@@ -304,6 +310,10 @@ int main(int argc, char *argv[]) {
                                ct::AppSettings::instance().logRetentionDays());
     ct::logging::initialize(logDirectory, "CTStudio", true);
     qInstallMessageHandler(routeQtMessages);
+    auto loggingCleanup = qScopeGuard([]() {
+        qInstallMessageHandler(nullptr);
+        ct::logging::shutdown();
+    });
 
     advanceSplash(28, QStringLiteral("正在初始化双源双探与安全联锁服务…"));
     ct::acq::RuntimeOptions runtimeOptions;
@@ -428,6 +438,8 @@ int main(int argc, char *argv[]) {
                              }
                          });
         trayIcon->show();
+        // Share the single application tray icon with NotificationService (no duplicate icons!)
+        shell.notifications().setExternalTrayIcon(trayIcon.get());
     }
 
     // #4 & Phase 5: Non-blocking exit flow:
@@ -452,6 +464,9 @@ int main(int argc, char *argv[]) {
                 QString error;
                 if (!shell.saveLayout(&error))
                     QMessageBox::warning(shell.window(), QStringLiteral("布局保存失败"), error);
+            }
+            if (!takingSnapshot) {
+                QTimer::singleShot(0, qApp, &QCoreApplication::quit);
             }
             return true;
         }
@@ -479,10 +494,14 @@ int main(int argc, char *argv[]) {
                 QStringLiteral("当前采集任务正在执行或处于暂停边界。\n"
                                "退出将安全中止当前任务、关闭双射线源并停止所有运动轴。\n"
                                "确定继续退出吗？"));
-            if (ans != QMessageBox::Yes) return false;
+            if (ans != QMessageBox::Yes) {
+                explicitQuitRequested = false;
+                return false;
+            }
         } else if (preferences.confirmExit() && !images.hasDirtyDocuments() &&
                    QMessageBox::question(shell.window(), QStringLiteral("退出 CTStudio"),
                        QStringLiteral("确定退出 CTStudio？")) != QMessageBox::Yes) {
+            explicitQuitRequested = false;
             return false;
         }
 
@@ -492,11 +511,13 @@ int main(int argc, char *argv[]) {
             shell.documentIds(),
             workbench::DocumentCloseReason::ApplicationExit,
             [&shell, &images, &runtime, wasRunning, winGuard,
-             &shutdownVerified, &shutdownInFlight, &exitPrecheckInFlight,
-             &hwShutdownDone, &rtShutdownDone, &shutdownWorker](bool proceed) {
+             &explicitQuitRequested, &shutdownVerified, &shutdownInFlight,
+             &exitPrecheckInFlight, &hwShutdownDone, &rtShutdownDone,
+             &shutdownWorker](bool proceed) {
                 exitPrecheckInFlight = false;
                 if (!proceed) {
-                    // User canceled or save failed: abort whole exit without stopping hardware or resuming X-rays
+                    // User canceled or save failed: reset explicitQuitRequested and abort exit!
+                    explicitQuitRequested = false;
                     return;
                 }
                 // Discard transient unsaved Memory/LiveStream windows so layout.json does not persist ghost tabs
@@ -513,13 +534,23 @@ int main(int argc, char *argv[]) {
 
                 auto hwOffRes = std::make_shared<ct::acq::CommandResult>(ct::acq::CommandResult::success());
                 auto hwStopRes = std::make_shared<ct::acq::CommandResult>(ct::acq::CommandResult::success());
+                auto finalizedOnce = std::make_shared<std::atomic<bool>>(false);
 
-                auto tryFinalizeShutdown = [winGuard, &shutdownVerified, &shutdownInFlight,
-                                            &hwShutdownDone, &rtShutdownDone, hwOffRes, hwStopRes]() {
+                auto tryFinalizeShutdown = [winGuard, finalizedOnce, &shutdownVerified,
+                                            &shutdownInFlight, &hwShutdownDone, &rtShutdownDone,
+                                            hwOffRes, hwStopRes]() {
                     if (!hwShutdownDone.load() || !rtShutdownDone.load()) return;
+                    bool expected = false;
+                    if (!finalizedOnce->compare_exchange_strong(expected, true,
+                                                                std::memory_order_acq_rel)) {
+                        return;
+                    }
                     shutdownVerified = true;
                     shutdownInFlight = false;
-                    if (!winGuard) return;
+                    if (!winGuard) {
+                        QCoreApplication::quit();
+                        return;
+                    }
                     winGuard->setEnabled(true);
                     if (!hwOffRes->ok() || !hwStopRes->ok()) {
                         QMessageBox::critical(
@@ -608,8 +639,10 @@ int main(int argc, char *argv[]) {
     if (shutdownWorker.joinable()) {
         shutdownWorker.join();
     }
+    shell.notifications().setExternalTrayIcon(nullptr);
+    trayIcon.reset();
+    trayMenu.reset();
     ct::imaging::ImageProcessingRuntime::instance().shutdownBlocking();
     ct::NotificationManager::instance().shutdown();
-    ct::logging::shutdown();
     return result;
 }

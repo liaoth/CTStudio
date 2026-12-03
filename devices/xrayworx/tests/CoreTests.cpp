@@ -184,6 +184,31 @@ void testFaultsAccessAndCancel() {
     EXPECT(!src.resetFault().get());
     ctrl->injectUnconfirmedXRayOff(false);
     EXPECT(static_cast<bool>(src.resetFault().get()));
+
+    // P1-06: Urgent requestXRayOff preempts a long ack-only requestXRayOn without starving
+    ctrl->injectCommandAcknowledgeOnly(true);
+    auto slowOnFut = src.requestXRayOn();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    const auto tOff0 = std::chrono::steady_clock::now();
+    auto urgentOff = src.requestXRayOff().get();
+    const auto offElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - tOff0).count();
+    EXPECT(static_cast<bool>(urgentOff));
+    EXPECT(offElapsedMs < 250);
+    auto slowOnRes = slowOnFut.get();
+    EXPECT(!slowOnRes);
+    ctrl->injectCommandAcknowledgeOnly(false);
+
+    // P1-07: Repeated maintenance after StartUp still runs full lifecycle and cancels cleanly
+    xrayworx::MaintenanceOptions fa2;
+    fa2.kind = xrayworx::AutoFunction::FilamentAdjust;
+    auto faFut = src.runMaintenance(fa2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT(static_cast<bool>(src.requestXRayOff().get()));
+    auto faRes = faFut.get();
+    EXPECT(!faRes);
+    EXPECT(faRes.code == xrayworx::ErrorCode::Canceled);
+    EXPECT(src.snapshot().telemetry.confirmedXRayOff());
 }
 
 } // namespace

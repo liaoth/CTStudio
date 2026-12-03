@@ -662,7 +662,8 @@ enum class AssociationKind {
     StaticPosition,
     StepSettledEncoder,
     HardwareTriggerId,
-    VerifiedEncoderSequence
+    VerifiedEncoderSequence,
+    BestEffortOrder
 };
 
 struct SampleAssociation {

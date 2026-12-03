@@ -530,6 +530,11 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!win || !win->canvas() || !win->hasImage()) {
         ++histReqGen_;
+        lastHistBufferId_ = 0;
+        lastHistBins_ = 0;
+        lastHistUseRoi_ = false;
+        lastHistRoiId_ = 0;
+        lastHistMetrologyVer_ = 0;
         plot_->setHistogram({});
         statsSummaryLabel_->setText(QStringLiteral("请先打开或选中一幅图像窗口"));
         return;
@@ -539,17 +544,36 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
     if (buf.isNull()) return;
 
     std::optional<proc::MeasurementItem> selectedRoi;
-    if (roiScopeCheck_->isChecked()) {
+    const bool useRoi = roiScopeCheck_->isChecked();
+    std::uint64_t roiId = 0;
+    if (useRoi) {
         const auto selId = win->canvas()->selectedMeasurementId();
         for (const auto &m : win->canvas()->measurements()) {
             if (m.id == selId) {
                 selectedRoi = m;
+                roiId = m.id;
                 break;
             }
         }
     }
 
     const int histBins = std::clamp(AppSettings::instance().histogramBins(), 32, 1024);
+    const std::uint64_t metrologyVer = win->document() ? win->document()->metrologyInputVersion() : 0;
+    // Skip redundant full histogram recomputation on pan/zoom/W-L view changes when
+    // source buffer, bin count, and ROI scope are unchanged (P1-24 / P2).
+    if (buf.bufferId() == lastHistBufferId_ &&
+        histBins == lastHistBins_ &&
+        useRoi == lastHistUseRoi_ &&
+        roiId == lastHistRoiId_ &&
+        (!useRoi || metrologyVer == lastHistMetrologyVer_)) {
+        return;
+    }
+    lastHistBufferId_ = buf.bufferId();
+    lastHistBins_ = histBins;
+    lastHistUseRoi_ = useRoi;
+    lastHistRoiId_ = roiId;
+    lastHistMetrologyVer_ = metrologyVer;
+
     const std::uint64_t reqGen = ++histReqGen_;
     const std::uint64_t docInst = win->documentInstanceId();
     QPointer<WindowLevelHistogramDialog> guard(this);
@@ -639,8 +663,8 @@ public:
         connect(&theme::Events::instance(), &theme::Events::changed, this, [this]() { update(); });
     }
 
-    void setProfile(const proc::LineProfileData &data) {
-        data_ = data;
+    void setProfile(const proc::LineProfileData &profile) {
+        data_ = profile;
         hoverIdx_ = -1;
         update();
     }

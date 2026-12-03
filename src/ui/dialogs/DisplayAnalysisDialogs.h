@@ -42,6 +42,11 @@ private:
     bool syncingUi_ = false;
     double currentMaxVal_ = 65535.0;
     std::uint64_t histReqGen_ = 0;
+    std::uint64_t lastHistBufferId_ = 0;
+    int lastHistBins_ = 0;
+    bool lastHistUseRoi_ = false;
+    std::uint64_t lastHistRoiId_ = 0;
+    std::uint64_t lastHistMetrologyVer_ = 0;
 
     QLabel *targetWindowLabel_ = nullptr;
     QLabel *statsSummaryLabel_ = nullptr;

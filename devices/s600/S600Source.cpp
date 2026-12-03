@@ -92,7 +92,12 @@ S600Source::~S600Source() = default;
 
 SourceSnapshot S600Source::snapshot() const {
     std::lock_guard<std::mutex> lock(impl_->stateMutex);
-    return impl_->snap;
+    SourceSnapshot copy = impl_->snap;
+    if (!impl_->opts.useRealHardware && copy.connection == ConnectionState::Connected &&
+        copy.quality == DataQuality::Fresh) {
+        copy.updatedAt = SteadyClock::now();
+    }
+    return copy;
 }
 
 CommandResult S600Source::connect() {
@@ -299,6 +304,14 @@ CommandResult S600Source::requestXRayOn(const CommandRequest &req) {
 CommandResult S600Source::requestXRayOff(std::uint64_t commandId) {
     return impl_->dispatch([this, commandId]() -> CommandResult {
         std::lock_guard<std::mutex> lock(impl_->stateMutex);
+        if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
+            impl_->snap.xrayActualOn = std::nullopt;
+            impl_->snap.quality = DataQuality::Unknown;
+            impl_->snap.lastError = ErrorInfo::make(
+                ErrorCategory::CapabilityUnsupported, "S600", "requestXRayOff",
+                "H01/H02 600kV 实机源协议未确认且未连接，无法确认关束状态", 0, true);
+            return CommandResult::failed(impl_->snap.lastError, commandId);
+        }
         impl_->snap.xrayCommandedOn = false;
         impl_->snap.xrayReady = false;
         impl_->snap.actualKv = 0.0;
@@ -320,6 +333,12 @@ CommandResult S600Source::requestXRayOff(std::uint64_t commandId) {
 CommandResult S600Source::resetFault(const CommandRequest &req) {
     return impl_->dispatch([this, req]() -> CommandResult {
         std::lock_guard<std::mutex> lock(impl_->stateMutex);
+        if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "S600", "resetFault",
+                                "H01/H02 600kV 实机源协议未确认，禁止模拟复位成功", 0, true),
+                req.commandId);
+        }
         impl_->unknownOffFeedback = false;
         impl_->failFocusSwitch = false;
         if (impl_->snap.connection == ConnectionState::Faulted) {

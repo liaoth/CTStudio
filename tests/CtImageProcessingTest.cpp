@@ -1508,6 +1508,86 @@ TEST(CtImageProcessing, P2_ProcessingSettingsDriveRuntimeConsumersAndCancelRever
     EXPECT_EQ(s.multiImageAlignMode(), 2);
 }
 
+TEST(CtImageProcessing, P1_Float32NaNSafetyItkCancelAndPresetAtomicity) {
+    // --- P1-19: Float32 (CV_32FC1) with NaN & +-Inf handled safely across operators, stats & histogram ---
+    cv::Mat f32(48, 48, CV_32FC1, cv::Scalar(1200.0f));
+    cv::rectangle(f32, cv::Rect(12, 12, 24, 24), cv::Scalar(4200.0f), cv::FILLED);
+    f32.at<float>(0, 0) = std::numeric_limits<float>::quiet_NaN();
+    f32.at<float>(0, 1) = std::numeric_limits<float>::infinity();
+    f32.at<float>(0, 2) = -std::numeric_limits<float>::infinity();
+
+    for (const QString &algoId : {QStringLiteral("enhance.hist_eq"),
+                                  QStringLiteral("enhance.clahe"),
+                                  QStringLiteral("enhance.invert"),
+                                  QStringLiteral("denoise.median"),
+                                  QStringLiteral("denoise.nlm")}) {
+        auto algo = ct::proc::ImageFilterRegistry::instance().find(algoId);
+        ASSERT_NE(algo, nullptr) << algoId.toStdString();
+        auto params = algo->defaultParameters();
+        if (algoId == QStringLiteral("denoise.median")) params.insert(QStringLiteral("ksize"), 7);
+        const auto res = algo->execute(f32, params, {});
+        ASSERT_TRUE(res.ok) << algoId.toStdString() << ": " << res.errorMessage.toStdString();
+        EXPECT_FALSE(res.outputMat.empty());
+        EXPECT_EQ(res.outputMat.size(), f32.size());
+    }
+
+    // Float32 NaN-safe ImageBuffer stats & ROI mask stats
+    const auto fBuf = ct::imaging::ImageBuffer::fromCvMatCopy(f32, 16);
+    const auto bStats = ct::imaging::computeBufferStats(fBuf, 64);
+    EXPECT_TRUE(bStats.valid);
+    EXPECT_TRUE(std::isfinite(bStats.meanVal));
+    EXPECT_TRUE(std::isfinite(bStats.minVal));
+    EXPECT_TRUE(std::isfinite(bStats.maxVal));
+
+    ct::proc::MeasurementItem rect;
+    rect.id = 1;
+    rect.kind = ct::proc::MeasurementKind::Rectangle;
+    rect.points = {QPointF(0, 0), QPointF(40, 40)};
+    ct::proc::recomputeMeasurement(rect, f32, {});
+    EXPECT_TRUE(rect.roiStats.valid);
+    EXPECT_TRUE(std::isfinite(rect.roiStats.meanVal));
+    EXPECT_TRUE(std::isfinite(rect.roiStats.stdDev));
+    EXPECT_TRUE(std::isfinite(rect.roiStats.minVal));
+    EXPECT_TRUE(std::isfinite(rect.roiStats.maxVal));
+
+    // --- P1-18: ITK 2D registration honors cancellation token cleanly ---
+    if (ct::proc::isItkBackendAvailable()) {
+        cv::Mat fixed16(96, 96, CV_16UC1, cv::Scalar(10000));
+        cv::circle(fixed16, cv::Point(48, 48), 22, cv::Scalar(46000), cv::FILLED);
+        cv::Mat moving16;
+        cv::Mat M = (cv::Mat_<double>(2, 3) << 1.0, 0.0, 5.0, 0.0, 1.0, -3.0);
+        cv::warpAffine(fixed16, moving16, M, fixed16.size());
+        ct::proc::RegistrationOptions ropt;
+        ropt.maxIterations = 200;
+        ropt.pyramidLevels = 3;
+        std::atomic<bool> cancelFlag{true};
+        ct::proc::FilterExecutionContext fctx;
+        fctx.cancel = &cancelFlag;
+        const auto canceledRes = ct::proc::registerImagesItk(fixed16, moving16, ropt, fctx);
+        EXPECT_TRUE(canceledRes.canceled);
+        EXPECT_FALSE(canceledRes.ok);
+    }
+
+    // --- R10: Preset store write failure preserves existing in-memory recipes ---
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        // Create a directory at the exact target file path so QSaveFile::open/commit fails deterministically!
+        const QString dirAsFile = tmp.filePath(QStringLiteral("recipes_dir_collision"));
+        ASSERT_TRUE(QDir().mkpath(dirAsFile));
+        ct::proc::ProcessingPresetStore store(dirAsFile);
+        const auto beforeCount = store.allRecipes().size();
+        ct::proc::ProcessingRecipePreset bad;
+        bad.id = QStringLiteral("r10.must.not.persist");
+        bad.name = QStringLiteral("R10 Failure Test");
+        QString err;
+        EXPECT_FALSE(store.saveRecipe(bad, &err));
+        EXPECT_EQ(store.allRecipes().size(), beforeCount);
+        ct::proc::ProcessingRecipePreset probe;
+        EXPECT_FALSE(store.findRecipe(bad.id, &probe));
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

@@ -15,6 +15,7 @@
 #include "ui/windows/SplashScreen.h"
 
 #include <DockManager.h>
+#include <workbench/Services.h>
 #include <workbench/WorkbenchShell.h>
 
 #include <QApplication>
@@ -22,6 +23,7 @@
 #include <QDir>
 #include <QImage>
 #include <QPixmap>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -845,6 +847,36 @@ TEST(CtVisual, UnifiedJointOutlineAcrossWorkspaceTransitions) {
         ASSERT_TRUE(shell.dockDocument(b));
     }
     tm.applyAppearance(2);
+}
+
+TEST(CtVisual, P1_25_LightDockArrowHighContrastCheckmarkAndRawPreviewContrast) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &settings = ct::AppSettings::instance();
+    const int prevMode = tm.mode();
+    const bool prevContrast = settings.highContrast();
+    const auto restore = qScopeGuard([&]() {
+        settings.setHighContrast(prevContrast);
+        tm.applyAppearance(prevMode);
+    });
+
+    // 1. Light mode ADS dock overlay cross must use dark arrow (not invisible white!)
+    settings.setHighContrast(false);
+    tm.applyAppearance(1); // Light
+    const QString lightDockQss = tm.dockStyleSheet();
+    EXPECT_TRUE(lightDockQss.contains(QStringLiteral("Arrow=#FF1F1F1F")));
+    EXPECT_FALSE(lightDockQss.contains(QStringLiteral("Arrow=#FFFFFFFF")));
+    EXPECT_TRUE(tm.styleSheet().contains(QStringLiteral("url(:/ct/icons/check.svg)")));
+
+    // 2. High-contrast mode (even when mode==1 Light!) uses dark checkmark SVG & syncs dark shell!
+    settings.setHighContrast(true);
+    tm.applyAppearance(1);
+    EXPECT_TRUE(tm.isDark());
+    EXPECT_TRUE(tm.styleSheet().contains(QStringLiteral("url(:/ct/icons/check_dark.svg)")));
+    auto appInfo = ct::ui::WorkspaceLayout::createApplicationInfo();
+    appInfo.applicationId = QStringLiteral("p1-25-hc-sync");
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    EXPECT_TRUE(shell.appearance().isDark());
 }
 
 int main(int argc, char **argv) {

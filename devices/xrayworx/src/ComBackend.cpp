@@ -20,8 +20,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cwchar>
 #include <functional>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -50,10 +52,18 @@ std::wstring toWide(const std::string &utf8) {
 
 std::string fromWide(const wchar_t *wide) {
     if (!wide || !*wide) return {};
-    const int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 1) return {};
-    std::string out(static_cast<std::size_t>(len - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), len - 1, nullptr, nullptr);
+    const std::size_t wlen = std::wcslen(wide);
+    if (wlen == 0 || wlen > static_cast<std::size_t>((std::numeric_limits<int>::max)())) {
+        return {};
+    }
+    const int srcLen = static_cast<int>(wlen);
+    const int len = WideCharToMultiByte(CP_UTF8, 0, wide, srcLen, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<std::size_t>(len), '\0');
+    const int written =
+        WideCharToMultiByte(CP_UTF8, 0, wide, srcLen, out.data(), len, nullptr, nullptr);
+    if (written <= 0) return {};
+    out.resize(static_cast<std::size_t>(written));
     return out;
 }
 
@@ -278,6 +288,14 @@ class ComBackend final : public Backend {
 public:
     ~ComBackend() override { (void)disconnect(); }
 
+    void requestInterrupt() noexcept override {
+        interruptRequested_.store(true, std::memory_order_release);
+    }
+
+    void clearInterrupt() noexcept override {
+        interruptRequested_.store(false, std::memory_order_release);
+    }
+
     Result connect(const ConnectionOptions &options,
                    DeviceInfo &info,
                    Telemetry &telemetry) override {
@@ -356,6 +374,11 @@ public:
             const auto deadline = Clock::now() + options.connectTimeout;
             while (!initializedEvent_ && tube_->IsInitialized != VARIANT_TRUE) {
                 pumpStaMessages();
+                if (interruptRequested_.load(std::memory_order_acquire)) {
+                    (void)disconnect();
+                    return fail(ErrorCode::Canceled, "connect",
+                                "X-COM connect interrupted by urgent stop/cancel");
+                }
                 if (interfaceErrorCode_ != 0) {
                     const auto code = interfaceErrorCode_;
                     const auto msg = lookupErrorInfo(code);
@@ -369,7 +392,7 @@ public:
                                 "Timed out waiting for X-COM TubeInterface IsInitialized for IP " +
                                     ip);
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
 
             subscribeSubObjectEvents();
@@ -382,10 +405,9 @@ public:
         } catch (const _com_error &ex) {
             const HRESULT hr = ex.Error();
             std::string msg = "X-COM COM exception during connect (" + formatHresult(hr) + ")";
-            if (const wchar_t *desc = ex.Description()) {
-                const auto d = fromWide(desc);
-                if (!d.empty()) msg += ": " + d;
-            }
+            const _bstr_t descBstr = ex.Description();
+            const auto d = fromBstr(descBstr);
+            if (!d.empty()) msg += ": " + d;
             (void)disconnect();
             return fail(ErrorCode::SdkError, "connect", std::move(msg), static_cast<int>(hr));
         }
@@ -531,6 +553,7 @@ public:
                             "Tube vacuum is insufficient");
             }
 
+            double initialProgress = 0.0;
             if (options.kind == AutoFunction::StartUp) {
                 auto cmd = tube_->StartUp;
                 if (!cmd || cmd->HasReadWriteAccess() != VARIANT_TRUE) {
@@ -541,12 +564,17 @@ public:
                     const double lim = *options.limitedKv;
                     const double lo = static_cast<double>(cmd->LimitedKVMin);
                     const double hi = static_cast<double>(cmd->LimitedKVMax);
-                    if (hi > 0.0 && (lim < lo - 1e-4 || lim > hi + 1e-4)) {
+                    if (!std::isfinite(lim) || lim <= 0.0 ||
+                        (hi > 0.0 && (lim < lo - 1e-4 || lim > hi + 1e-4))) {
                         return fail(ErrorCode::InvalidArgument, "StartUp",
-                                    "StartUp LimitedKV outside PLC LimitedKVMin..LimitedKVMax");
+                                    "StartUp LimitedKV invalid or outside PLC LimitedKVMin..LimitedKVMax");
                     }
                     cmd->LimitedKV = static_cast<float>(lim);
                 }
+                if (cmd->HasReadAccess() == VARIANT_TRUE) {
+                    initialProgress = static_cast<double>(cmd->MonitorValue);
+                }
+                activeMaint_ = ActiveMaintenance{options.kind, false, false, false, initialProgress};
                 cmd->PcDemandValue = VARIANT_TRUE;
             } else if (options.kind == AutoFunction::Refresh ||
                        options.kind == AutoFunction::SmartRefresh) {
@@ -555,9 +583,20 @@ public:
                     return fail(ErrorCode::PermissionDenied, "Refresh",
                                 "Refresh HasReadWriteAccess is false");
                 }
+                if (options.limitedKv.has_value()) {
+                    const double lim = *options.limitedKv;
+                    const double lo = static_cast<double>(cmd->LimitedKVMin);
+                    const double hi = static_cast<double>(cmd->LimitedKVMax);
+                    if (!std::isfinite(lim) || lim <= 0.0 ||
+                        (hi > 0.0 && (lim < lo - 1e-4 || lim > hi + 1e-4))) {
+                        return fail(ErrorCode::InvalidArgument, "Refresh",
+                                    "Refresh LimitedKV invalid or outside PLC LimitedKVMin..LimitedKVMax");
+                    }
+                }
                 if (options.kind == AutoFunction::SmartRefresh) {
                     const double targetKv = options.limitedKv.value_or(telemetry.demandKv + 10.0);
-                    if (info.limits.maxKv > 0.0 && targetKv > info.limits.maxKv + 1e-4) {
+                    if (!std::isfinite(targetKv) || targetKv <= 0.0 ||
+                        (info.limits.maxKv > 0.0 && targetKv > info.limits.maxKv + 1e-4)) {
                         return fail(ErrorCode::InvalidArgument, "SmartRefresh",
                                     "SmartRefresh (+10 kV) exceeds tube HighVoltage upper limit");
                     }
@@ -572,6 +611,10 @@ public:
                            tube_->IsRefreshLimitable == VARIANT_TRUE) {
                     cmd->LimitedKV = static_cast<float>(*options.limitedKv);
                 }
+                if (cmd->HasReadAccess() == VARIANT_TRUE) {
+                    initialProgress = static_cast<double>(cmd->MonitorValue);
+                }
+                activeMaint_ = ActiveMaintenance{options.kind, false, false, false, initialProgress};
                 cmd->PcDemandValue = VARIANT_TRUE;
             } else if (options.kind == AutoFunction::FilamentAdjust) {
                 auto cmd = tube_->FilamentAdjust;
@@ -579,6 +622,10 @@ public:
                     return fail(ErrorCode::PermissionDenied, "FilamentAdjust",
                                 "FilamentAdjust HasReadWriteAccess is false");
                 }
+                if (cmd->HasReadAccess() == VARIANT_TRUE) {
+                    initialProgress = static_cast<double>(cmd->MonitorValue);
+                }
+                activeMaint_ = ActiveMaintenance{options.kind, false, false, false, initialProgress};
                 cmd->PcDemandValue = VARIANT_TRUE;
             } else if (options.kind == AutoFunction::CenterActive) {
                 auto cmd = tube_->CenterActive;
@@ -586,6 +633,10 @@ public:
                     return fail(ErrorCode::PermissionDenied, "CenterActive",
                                 "CenterActive HasReadWriteAccess is false");
                 }
+                if (cmd->HasReadAccess() == VARIANT_TRUE) {
+                    initialProgress = static_cast<double>(cmd->MonitorValue);
+                }
+                activeMaint_ = ActiveMaintenance{options.kind, false, false, false, initialProgress};
                 cmd->PcDemandValue = VARIANT_TRUE;
             } else if (options.kind == AutoFunction::CenterAll) {
                 auto cmd = tube_->CenterAll;
@@ -593,13 +644,16 @@ public:
                     return fail(ErrorCode::PermissionDenied, "CenterAll",
                                 "CenterAll HasReadWriteAccess is false");
                 }
+                if (cmd->HasReadAccess() == VARIANT_TRUE) {
+                    initialProgress = static_cast<double>(cmd->MonitorValue);
+                }
+                activeMaint_ = ActiveMaintenance{options.kind, false, false, false, initialProgress};
                 cmd->PcDemandValue = VARIANT_TRUE;
             } else {
                 return fail(ErrorCode::Unsupported, "startMaintenance",
                             "Unsupported auto-function");
             }
 
-            activeMaint_ = ActiveMaintenance{options.kind, false, false};
             maintenance.kind = options.kind;
             maintenance.active = true;
             maintenance.commandState = CommandState::Acknowledged;
@@ -621,21 +675,14 @@ public:
         activeMaint_.reset();
         maintenance.active = false;
         if (!connected_ || !tube_) return Result::success();
-        try {
-            auto off = tube_->XRayOff;
-            if (off && off->HasReadWriteAccess() == VARIANT_TRUE) {
-                off->PcDemandValue = VARIANT_TRUE;
-            }
-            DeviceInfo info;
-            readDeviceInfo(info);
-            readTelemetry(info, telemetry);
-            return Result::success();
-        } catch (const _com_error &ex) {
-            return fail(ErrorCode::SdkError, "cancelMaintenance",
-                        "X-COM COM exception canceling maintenance (" +
-                            formatHresult(ex.Error()) + ")",
-                        static_cast<int>(ex.Error()));
+        const auto offRes = requestXRayOff(telemetry);
+        if (!offRes) {
+            maintenance.commandState = CommandState::Error;
+            maintenance.errorMessage = offRes.message;
+            return fail(offRes.code, "cancelMaintenance", offRes.message, offRes.nativeCode);
         }
+        maintenance.commandState = CommandState::Warning;
+        return Result::success();
     }
 
     Result requestXRayOn(Telemetry &telemetry) override {
@@ -674,6 +721,18 @@ public:
             const auto deadline = Clock::now() + opts_.commandTimeout;
             for (;;) {
                 pumpStaMessages();
+                if (interruptRequested_.load(std::memory_order_acquire)) {
+                    try {
+                        auto offCmd = tube_->XRayOff;
+                        if (offCmd && offCmd->HasReadWriteAccess() == VARIANT_TRUE) {
+                            offCmd->PcDemandValue = VARIANT_TRUE;
+                        }
+                    } catch (const _com_error &) {
+                    }
+                    telemetry.xrayCommandedOn = false;
+                    return fail(ErrorCode::Canceled, "requestXRayOn",
+                                "XRayOn interrupted by urgent XRayOff/cancel");
+                }
                 readTelemetry(info, telemetry);
                 const auto st = mapCommandState(
                     static_cast<XRAYWorXBase::CommandStates>(getDispLong(onCmd, L"State")));
@@ -698,7 +757,7 @@ public:
                                     ? "XRayOn stayed in Acknowledged state; XrayReady timeout"
                                     : "Timed out waiting for XrayReady after XRayOn");
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         } catch (const _com_error &ex) {
             return fail(ErrorCode::SdkError, "requestXRayOn",
@@ -798,10 +857,32 @@ private:
         ComEventSink *sink = nullptr;
     };
 
+    enum class MaintEventTarget {
+        StartUp,
+        Refresh,
+        FilamentAdjust,
+        CenterActive,
+        CenterAll
+    };
+
+    static MaintEventTarget targetFor(AutoFunction kind) noexcept {
+        switch (kind) {
+        case AutoFunction::StartUp: return MaintEventTarget::StartUp;
+        case AutoFunction::Refresh:
+        case AutoFunction::SmartRefresh: return MaintEventTarget::Refresh;
+        case AutoFunction::FilamentAdjust: return MaintEventTarget::FilamentAdjust;
+        case AutoFunction::CenterActive: return MaintEventTarget::CenterActive;
+        case AutoFunction::CenterAll: return MaintEventTarget::CenterAll;
+        }
+        return MaintEventTarget::StartUp;
+    }
+
     struct ActiveMaintenance {
         AutoFunction kind = AutoFunction::StartUp;
         bool sawNonOk = false;
-        bool sawEvent = false;
+        bool sawTargetEvent = false;
+        bool sawProgressReset = false;
+        double initialProgress = 0.0;
     };
 
     Result createLoader(const ConnectionOptions &options) {
@@ -945,14 +1026,19 @@ private:
     }
 
     void subscribeSubObjectEvents() {
-        auto markDirty = [this](DISPID id, unsigned long) {
+        auto markDirty = [this](DISPID, unsigned long) {
             dirtyEvent_ = true;
-            if (activeMaint_.has_value() &&
-                (id == XRAYWorXBaseCOM::DispIds_StateChanged ||
-                 id == XRAYWorXBaseCOM::DispIds_IsActiveChanged ||
-                 id == XRAYWorXBaseCOM::DispIds_MonitorValueChanged)) {
-                activeMaint_->sawEvent = true;
-            }
+        };
+        auto makeMaintSink = [this](MaintEventTarget target) {
+            return [this, target](DISPID id, unsigned long) {
+                dirtyEvent_ = true;
+                if (activeMaint_.has_value() && targetFor(activeMaint_->kind) == target &&
+                    (id == XRAYWorXBaseCOM::DispIds_StateChanged ||
+                     id == XRAYWorXBaseCOM::DispIds_IsActiveChanged ||
+                     id == XRAYWorXBaseCOM::DispIds_MonitorValueChanged)) {
+                    activeMaint_->sawTargetEvent = true;
+                }
+            };
         };
 
         adviseOptional(tube_->HighVoltage, __uuidof(XRAYWorXBaseCOM::ITubeCommandSingleEvents),
@@ -981,15 +1067,15 @@ private:
         adviseOptional(tube_->StatusWord, __uuidof(XRAYWorXBaseCOM::IStatusWordCOMEvents),
                        markDirty);
         adviseOptional(tube_->StartUp, __uuidof(XRAYWorXBaseCOM::ILimitableAutoCommandCOMEvents),
-                       markDirty);
+                       makeMaintSink(MaintEventTarget::StartUp));
         adviseOptional(tube_->Refresh, __uuidof(XRAYWorXBaseCOM::ILimitableAutoCommandCOMEvents),
-                       markDirty);
+                       makeMaintSink(MaintEventTarget::Refresh));
         adviseOptional(tube_->FilamentAdjust, __uuidof(XRAYWorXBaseCOM::IFilamentAdjustCOMEvents),
-                       markDirty);
+                       makeMaintSink(MaintEventTarget::FilamentAdjust));
         adviseOptional(tube_->CenterActive, __uuidof(XRAYWorXBaseCOM::ITubeAutoCommandCOMEvents),
-                       markDirty);
+                       makeMaintSink(MaintEventTarget::CenterActive));
         adviseOptional(tube_->CenterAll, __uuidof(XRAYWorXBaseCOM::ITubeAutoCommandCOMEvents),
-                       markDirty);
+                       makeMaintSink(MaintEventTarget::CenterAll));
     }
 
     std::string lookupErrorInfo(unsigned long code) {
@@ -1013,6 +1099,10 @@ private:
         const auto deadline = Clock::now() + opts_.commandTimeout;
         for (;;) {
             pumpStaMessages();
+            if (interruptRequested_.load(std::memory_order_acquire)) {
+                return fail(ErrorCode::Canceled, op,
+                            std::string(op) + " interrupted by urgent stop/cancel");
+            }
             const auto st = mapCommandState(
                 static_cast<XRAYWorXBase::CommandStates>(getDispLong(cmd, L"State")));
             if (st == CommandState::Ok) return Result::success();
@@ -1112,7 +1202,9 @@ private:
             t.activeControlMode = mapOutControl(
                 static_cast<XRAYWorXBase::XrayOutControls>(getDispLong(xoc, L"MonitorValue")));
         }
-        auto activeCur = (t.activeControlMode == OutControlMode::EmissionCurrent && ec) ? ec : tc;
+        auto activeCur = (t.activeControlMode == OutControlMode::EmissionCurrent && ec)
+                             ? ec
+                             : ((t.activeControlMode == OutControlMode::TargetPower && tp) ? tp : tc);
 
         t.hvAccess = hv ? mapAccessState(static_cast<XRAYWorXBase::AccessStates>(
                               getDispLong(hv, L"IsAccessible")))
@@ -1252,12 +1344,23 @@ private:
                         getDispLong(ca, L"ActionInfo")));
         }
 
-        t.fresh = t.isInitialized && t.hasReadAccess &&
-                  t.tubeState != TubeState::NotConnected;
-        if (t.fresh) {
-            lastFreshAt_ = Clock::now();
+        const bool baseFresh = t.isInitialized && t.hasReadAccess &&
+                               t.tubeState != TubeState::NotConnected;
+        const auto nowMono = Clock::now();
+        if (baseFresh) {
+            lastFreshAt_ = nowMono;
+            t.fresh = true;
+            t.updatedAtMono = nowMono;
+            t.updatedAt = std::chrono::system_clock::now();
+        } else {
+            const bool expired =
+                opts_.staleThreshold.count() > 0 && lastFreshAt_ != Clock::time_point{} &&
+                (nowMono - lastFreshAt_) > opts_.staleThreshold;
+            t.fresh = false;
+            if (expired) {
+                t.xrayActualOn = std::nullopt;
+            }
         }
-        t.updatedAt = std::chrono::system_clock::now();
     }
 
     template <typename AutoCmdPtr>
@@ -1288,15 +1391,22 @@ private:
             maintenance.active = true;
             return;
         }
+        if (prog < 99.5 &&
+            (activeMaint_->initialProgress >= 99.5 || prog < activeMaint_->initialProgress - 0.5)) {
+            activeMaint_->sawProgressReset = true;
+        }
         if (st == CommandState::Error || st == CommandState::Warning) {
             maintenance.active = false;
             maintenance.errorMessage = lookupErrorInfo(errCode);
             activeMaint_.reset();
             return;
         }
-        // CommandState::Ok: complete once we saw transition or completion progress/event.
-        if (st == CommandState::Ok &&
-            (activeMaint_->sawNonOk || activeMaint_->sawEvent || prog >= 99.5)) {
+        // CommandState::Ok: complete ONLY after observing a real transition away from
+        // the prior Ok state, a progress reset, or a targeted event from THIS auto-command
+        // (never from stale MonitorValue >= 99.5 or unrelated sub-object events).
+        if (st == CommandState::Ok && !isActive &&
+            (activeMaint_->sawNonOk || activeMaint_->sawTargetEvent ||
+             activeMaint_->sawProgressReset)) {
             maintenance.active = false;
             maintenance.progressPercent = 100.0;
             activeMaint_.reset();
@@ -1338,6 +1448,7 @@ private:
     std::string interfaceErrorText_;
     Clock::time_point lastFreshAt_{};
     std::optional<ActiveMaintenance> activeMaint_;
+    std::atomic<bool> interruptRequested_{false};
 };
 
 } // namespace

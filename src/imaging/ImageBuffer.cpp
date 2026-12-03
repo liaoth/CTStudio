@@ -186,7 +186,7 @@ ImageBuffer ImageBuffer::fromCvMatMove(cv::Mat &&mat,
                                        IntensitySemantics semantics) {
     if (mat.empty()) return {};
     const PixelFormat fmt = pixelFormatFromCvType(mat.type());
-    if (fmt == PixelFormat::Invalid || mat.u == nullptr) {
+    if (fmt == PixelFormat::Invalid || mat.u == nullptr || mat.u->refcount != 1) {
         return fromCvMatCopy(mat, validBits, semantics);
     }
     auto owned = std::make_shared<cv::Mat>(std::move(mat));
@@ -294,18 +294,22 @@ ScratchBufferPool::Lease::~Lease() {
 
 ImageBuffer ScratchBufferPool::Lease::releaseToImageBuffer(int validBits,
                                                            IntensitySemantics semantics) {
-    if (mat_.empty()) return {};
     if (pool_) {
         pool_->accountDetached(bytes_);
         pool_ = nullptr;
     }
     bytes_ = 0;
+    if (mat_.empty()) return {};
     return ImageBuffer::fromCvMatMove(std::move(mat_), validBits, semantics);
 }
 
 void ScratchBufferPool::Lease::reset() {
-    if (pool_ && !mat_.empty()) {
-        pool_->recycle(std::move(mat_), bytes_);
+    if (pool_) {
+        if (!mat_.empty()) {
+            pool_->recycle(std::move(mat_), bytes_);
+        } else {
+            pool_->accountDetached(bytes_);
+        }
     } else {
         mat_.release();
     }
@@ -360,15 +364,21 @@ void ScratchBufferPool::recycle(cv::Mat mat, std::size_t bytes) {
     else activeBytes_ = 0;
     if (activeCount_ > 0) --activeCount_;
 
-    // Oversized buffers or externally-shared buffers are released immediately instead of pooled
-    const bool uniqueOwner = (mat.u != nullptr && mat.u->refcount == 1);
-    if (!uniqueOwner || bytes == 0 || bytes > maxSinglePooledBytes_ || bytes > maxIdleBytes_) {
+    const std::size_t actualBytes =
+        (!mat.empty() && mat.rows > 0 && mat.cols > 0)
+            ? static_cast<std::size_t>(mat.rows) * static_cast<std::size_t>(mat.cols) *
+                  static_cast<std::size_t>(mat.elemSize())
+            : 0;
+    // Oversized, non-contiguous, or externally-shared buffers are released immediately
+    const bool uniqueOwner = (mat.u != nullptr && mat.u->refcount == 1 && mat.isContinuous());
+    if (!uniqueOwner || actualBytes == 0 || actualBytes > maxSinglePooledBytes_ ||
+        actualBytes > maxIdleBytes_) {
         ++oversizedReleases_;
         return; // mat destroyed outside idle pool
     }
 
-    idle_.push_back({mat.rows, mat.cols, mat.type(), bytes, std::move(mat)});
-    idleBytes_ += bytes;
+    idle_.push_back({mat.rows, mat.cols, mat.type(), actualBytes, std::move(mat)});
+    idleBytes_ += actualBytes;
     trimLocked();
 }
 

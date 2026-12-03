@@ -170,7 +170,6 @@ QWidget#ImageStatusBar {
     background: @SHELL_BG;
     border-top: 1px solid @BORDER_DEF;
     min-height: @IMG_STATpx;
-    max-height: @IMG_STATpx;
 }
 QLabel#ImageInfo {
     color: @TEXT_SEC;
@@ -376,7 +375,7 @@ QCheckBox::indicator:hover {
 QCheckBox::indicator:checked {
     background: @ACCENT;
     border-color: @ACCENT;
-    image: url(:/ct/icons/check.svg);
+    image: url(@CHECK_ICON);
 }
 QCheckBox::indicator:checked:hover {
     background: @ACCENT_HOVER;
@@ -697,9 +696,8 @@ QFrame#WorkbenchStatusPill {
     background: @SUBTLE_BG;
     border: 1px solid @BORDER_SUB;
     border-radius: @R_BADGEpx;
-    padding: 0px 6px;
-    min-height: 22px;
-    max-height: 22px;
+    padding: 1px 6px;
+    min-height: @PILL_Hpx;
 }
 QFrame#WorkbenchStatusPill[statusState="ready"] {
     border-color: @OK;
@@ -737,9 +735,8 @@ QFrame#WorkbenchProgressCapsule {
     background: @SUBTLE_BG;
     border: 1px solid @BORDER_DEF;
     border-radius: @R_CONTROLpx;
-    min-height: 24px;
-    max-height: 24px;
-    padding: 0px 6px;
+    min-height: @CAPSULE_Hpx;
+    padding: 1px 6px;
 }
 QFrame#WorkbenchProgressCapsule:hover {
     border-color: @ACCENT;
@@ -801,10 +798,8 @@ QFrame#WorkbenchProgressPopup {
 
 /* Compact inline Crosshair X/Y controls in ImageStatusBar */
 QSpinBox#ImageCrosshairSpin {
-    min-height: 20px;
-    max-height: 20px;
-    min-width: 64px;
-    max-width: 74px;
+    min-height: @COMPACT_CTRLpx;
+    min-width: 68px;
     padding: 0px 16px 0px 4px;
     font-family: "Cascadia Mono", "Consolas";
     font-size: @PT_SMALLpt;
@@ -816,8 +811,7 @@ QSpinBox#ImageCrosshairSpin::up-button, QSpinBox#ImageCrosshairSpin::down-button
     width: 14px;
 }
 QToolButton#ImageCrosshairCenterBtn {
-    min-height: 20px;
-    max-height: 20px;
+    min-height: @COMPACT_CTRLpx;
     padding: 0px 6px;
     font-size: @PT_SMALLpt;
     background: @CTRL_BG;

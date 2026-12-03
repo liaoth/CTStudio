@@ -51,7 +51,7 @@ public:
     }
 protected:
     void paintEvent(QPaintEvent *) override {
-        if (!area_) return;
+        if (!area_ || !owner_) return;
         if (!hasKey_) refresh(false);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
@@ -73,6 +73,7 @@ private:
     OutlineKey currentKey() const {
         OutlineKey key;
         key.size = size();
+        if (!owner_) return key;
         key.panelRadius = owner_->panelRadius();
         key.tabRadius = owner_->tabRadius();
         if (!area_) return key;
@@ -125,7 +126,7 @@ private:
         return outline;
     }
     QPointer<ads::CDockAreaWidget> area_;
-    DockFocusFrame *owner_ = nullptr;
+    QPointer<DockFocusFrame> owner_;
     OutlineKey lastKey_;
     bool hasKey_ = false;
     QPainterPath cachedPath_;
@@ -148,6 +149,12 @@ DockFocusFrame::DockFocusFrame(ads::CDockManager *outer,
 
 DockFocusFrame::~DockFocusFrame() {
     if (qApp) qApp->removeEventFilter(this);
+    if (area_) area_->removeEventFilter(this);
+    if (frame_) {
+        frame_->hide();
+        delete frame_;
+        frame_ = nullptr;
+    }
 }
 
 void DockFocusFrame::setAccent(QColor color) {

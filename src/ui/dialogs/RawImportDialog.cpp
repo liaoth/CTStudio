@@ -1,6 +1,7 @@
 #include "ui/dialogs/RawImportDialog.h"
 
 #include "AppSettings.h"
+#include "imaging/ImageProcessingRuntime.h"
 #include "ui/components/UiPrimitives.h"
 
 #include <QCheckBox>
@@ -18,6 +19,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -191,7 +193,7 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
     previewLabel_ = new QLabel(QStringLiteral("等待有效参数…"), previewFrame);
     previewLabel_->setAlignment(Qt::AlignCenter);
     previewLabel_->setFixedSize(232, 232);
-    previewLabel_->setStyleSheet(QStringLiteral("background: #101216; border: 1px solid #3D3D3D; border-radius: 4px;"));
+    previewLabel_->setStyleSheet(QStringLiteral("background: #101216; color: #E6EAF0; border: 1px solid #3D3D3D; border-radius: 4px;"));
     previewInfoLabel_ = new QLabel(previewFrame);
     previewInfoLabel_->setObjectName(QStringLiteral("PanelNote"));
     previewInfoLabel_->setWordWrap(true);
@@ -279,7 +281,15 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
 
     runDimensionGuess(/*autoApplyTop=*/true);
     updateFileFitHint();
+    previewInstanceId_ = imaging::ImageProcessingRuntime::allocateDocumentInstanceId();
     updatePreview();
+}
+
+RawImportDialog::~RawImportDialog() {
+    ++previewReqGen_;
+    if (previewInstanceId_ != 0) {
+        imaging::ImageProcessingRuntime::instance().unregisterDocument(previewInstanceId_);
+    }
 }
 
 io::RawImportOptions RawImportDialog::options() const {
@@ -454,28 +464,83 @@ void RawImportDialog::updatePreview() {
     const qint64 frameBytes = static_cast<qint64>(opts.width) * opts.height * elemBytes;
     if (frameBytes <= 0 || frameBytes > 64LL * 1024 * 1024 ||
         opts.headerBytes + frameBytes > fileSizeBytes_) {
+        ++previewReqGen_;
         previewLabel_->setPixmap(QPixmap());
         previewLabel_->setText(QStringLiteral("参数超出载荷范围\n无法预览"));
         previewInfoLabel_->setText(QString());
         return;
     }
-    io::LoadedCtImage loaded;
-    QString err;
-    if (!io::loadRawBinaryImage(filePath_, opts, &loaded, &err) || loaded.image.isNull()) {
-        previewLabel_->setPixmap(QPixmap());
-        previewLabel_->setText(QStringLiteral("预览失败"));
-        previewInfoLabel_->setText(err);
-        return;
-    }
-    const QImage disp = autoStretchForPreview(loaded.image);
-    const QPixmap pm = QPixmap::fromImage(disp).scaled(
-        previewLabel_->size() - QSize(4, 4), Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    previewLabel_->setPixmap(pm);
-    previewInfoLabel_->setText(
-        QStringLiteral("%1 × %2 · %3 · 第 %4/%5 层")
-            .arg(opts.width).arg(opts.height)
-            .arg(loaded.formatDescription)
-            .arg(opts.sliceIndex + 1).arg(loaded.sliceCount));
+
+    struct RawPreviewPayload {
+        QImage display;
+        QString formatDesc;
+        int sliceCount = 1;
+    };
+    const std::uint64_t reqGen = ++previewReqGen_;
+    const QString path = filePath_;
+    const QSize targetSize = previewLabel_->size() - QSize(4, 4);
+    previewInfoLabel_->setText(QStringLiteral("正在后台生成预览…"));
+
+    QPointer<RawImportDialog> guard(this);
+    imaging::JobSubmission sub;
+    sub.lane = imaging::JobLane::InteractiveAnalysis;
+    sub.documentId = QStringLiteral("dialog.raw_import");
+    sub.documentInstanceId = previewInstanceId_;
+    sub.coalesceKey = QStringLiteral("raw.preview.%1").arg(previewInstanceId_);
+    sub.receiver = this;
+    sub.work = [path, opts, targetSize](const imaging::JobExecutionContext &ctx,
+                                        imaging::JobOutcome &out) {
+        if (ctx.isCanceled()) {
+            out.canceled = true;
+            out.errorKind = imaging::JobErrorKind::Canceled;
+            return;
+        }
+        io::LoadedCtImage loaded;
+        QString err;
+        if (!io::loadRawBinaryImage(path, opts, &loaded, &err) || loaded.image.isNull()) {
+            out.ok = false;
+            out.errorMessage = err;
+            return;
+        }
+        if (ctx.isCanceled()) {
+            out.canceled = true;
+            out.errorKind = imaging::JobErrorKind::Canceled;
+            return;
+        }
+        QImage disp = autoStretchForPreview(loaded.image);
+        if (!disp.isNull() && targetSize.isValid()) {
+            disp = disp.scaled(targetSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+        auto payload = std::make_shared<RawPreviewPayload>();
+        payload->display = std::move(disp);
+        payload->formatDesc = loaded.formatDescription;
+        payload->sliceCount = loaded.sliceCount;
+        out.ok = true;
+        out.payload = std::move(payload);
+    };
+    sub.onCompleted = [guard, reqGen, opts](const imaging::JobOutcome &out) {
+        if (!guard || reqGen != guard->previewReqGen_ || out.canceled) return;
+        if (!out.ok || !out.payload) {
+            guard->previewLabel_->setPixmap(QPixmap());
+            guard->previewLabel_->setText(QStringLiteral("预览失败"));
+            guard->previewInfoLabel_->setText(out.errorMessage);
+            return;
+        }
+        auto payload = std::static_pointer_cast<RawPreviewPayload>(out.payload);
+        if (payload->display.isNull()) {
+            guard->previewLabel_->setPixmap(QPixmap());
+            guard->previewLabel_->setText(QStringLiteral("预览失败"));
+            guard->previewInfoLabel_->setText(QString());
+            return;
+        }
+        guard->previewLabel_->setPixmap(QPixmap::fromImage(payload->display));
+        guard->previewInfoLabel_->setText(
+            QStringLiteral("%1 × %2 · %3 · 第 %4/%5 层")
+                .arg(opts.width).arg(opts.height)
+                .arg(payload->formatDesc)
+                .arg(opts.sliceIndex + 1).arg(payload->sliceCount));
+    };
+    (void)imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
 }
 
 } // namespace ct

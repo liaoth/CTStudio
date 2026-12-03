@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <future>
 #include <iomanip>
 #include <limits>
 #include <mutex>
@@ -18,7 +19,8 @@ std::uint64_t calcPlannedSamples(const ScanRecipe &r) {
     case ScanKind::AreaPreview:
         return r.frameCount > 0 ? r.frameCount : 30;
     case ScanKind::AreaDR:
-        return std::max<std::uint32_t>(1, r.frameCount);
+        return static_cast<std::uint64_t>(std::max<std::uint32_t>(1, r.frameCount)) *
+               static_cast<std::uint64_t>(std::max<std::uint32_t>(1, r.averageFrames));
     case ScanKind::LineDR: {
         const double span =
             std::abs(r.lineTrajectory.validSzEndMm - r.lineTrajectory.validSzStartMm);
@@ -65,8 +67,9 @@ struct AcquisitionService::Impl {
     std::atomic<bool> pauseRequested{false};
     std::string abortReason;
     ErrorInfo injectedAbortError;
-    bool injectDiskFail = false;
+    std::atomic<bool> injectDiskFail{false};
 
+    std::mutex workerMutex;
     std::thread worker;
     std::function<void()> onStateChanged;
 
@@ -88,8 +91,44 @@ struct AcquisitionService::Impl {
 
     ~Impl() {
         abortRequested = true;
+        pauseRequested = false;
         pauseCv.notify_all();
+        std::lock_guard<std::mutex> wlock(workerMutex);
         if (worker.joinable()) worker.join();
+    }
+
+    ErrorInfo checkRecipeHardwareMatch(const ScanRecipe &recipe,
+                                       const SourceSnapshot &srcSnap,
+                                       const CollimatorSnapshot &colSnap,
+                                       const FilterSnapshot &fltSnap) const {
+        if (pairSource(recipe.pair) == SourceId::S600) {
+            if (recipe.focalSpot != srcSnap.actualFocus) {
+                return ErrorInfo::make(
+                    ErrorCategory::NotReady, "S600", "RecipeFocusMismatch",
+                    "配方焦点（" + std::string(toString(recipe.focalSpot)) +
+                        "）与 S600 当前实际焦点（" +
+                        std::string(toString(srcSnap.actualFocus)) +
+                        "）不一致，请先切换焦点并复核校准（R11）");
+            }
+            if (devices.collimator() != nullptr &&
+                (std::abs(recipe.collimatorHorizMm - colSnap.actualHorizontalMm) > 1e-3 ||
+                 std::abs(recipe.collimatorVertMm - colSnap.actualVerticalMm) > 1e-3)) {
+                return ErrorInfo::make(
+                    ErrorCategory::NotReady, "COL600", "RecipeCollimatorMismatch",
+                    "配方准直开口与 COL600 当前实际开口不一致，请先调整光阑并复核校准（R11）");
+            }
+        } else {
+            if (devices.filterChanger() != nullptr &&
+                recipe.filterSlot != fltSnap.actualSlot) {
+                return ErrorInfo::make(
+                    ErrorCategory::NotReady, "FILTER300", "RecipeFilterMismatch",
+                    "配方滤波片档位（#" + std::to_string(recipe.filterSlot) +
+                        "）与 FILTER300 当前实际档位（#" +
+                        std::to_string(fltSnap.actualSlot) +
+                        "）不一致，请先切换滤片并复核校准（R11）");
+            }
+        }
+        return ErrorInfo::none();
     }
 
     void notifyUi() {
@@ -159,7 +198,11 @@ struct AcquisitionService::Impl {
                              .value_or(CalibrationRecord{});
 
         RunStore store(4ULL * 1024ULL * 1024ULL);
-        store.injectWriteFailure(injectDiskFail);
+        store.injectWriteFailure(injectDiskFail.load());
+
+        const bool needMotion =
+            (frozenRecipe.kind != ScanKind::AreaDR &&
+             frozenRecipe.kind != ScanKind::AreaPreview);
 
         ErrorInfo runErr;
         if (persistFormal) {
@@ -179,14 +222,39 @@ struct AcquisitionService::Impl {
             runErr = store.createRun(projRoot, runId, frozenRecipe, snaps, planned);
             if (!runErr.ok()) {
                 finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
-                          runErr.message, runErr, lease.leaseId, store, false);
+                          runErr.message, runErr, lease.leaseId, store, false, false);
                 return;
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (currentRun) currentRun->runDirectory = store.currentRunDirectory();
             }
-            store.recordEvent("RunCreated", "Immutable recipe & device snapshots committed");
+            if (const auto evErr = store.recordEvent(
+                    "RunCreated", "Immutable recipe & device snapshots committed");
+                !evErr.ok()) {
+                finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
+                          evErr.message, evErr, lease.leaseId, store, true, false);
+                return;
+            }
+        }
+
+        // Re-verify recipe vs live hardware focalSpot/filterSlot/collimator before emission (R11)
+        if (src) {
+            const auto preSrcSnap = src->snapshot();
+            const auto preColSnap = devices.collimator()
+                                        ? devices.collimator()->snapshot()
+                                        : CollimatorSnapshot{};
+            const auto preFltSnap = devices.filterChanger()
+                                        ? devices.filterChanger()->snapshot()
+                                        : FilterSnapshot{};
+            if (const auto hwMatch = checkRecipeHardwareMatch(
+                    frozenRecipe, preSrcSnap, preColSnap, preFltSnap);
+                !hwMatch.ok()) {
+                finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
+                          hwMatch.message, hwMatch, lease.leaseId, store, persistFormal,
+                          false);
+                return;
+            }
         }
 
         // Configure source & explicitly execute StartUp prepare when required (Section 9.1)
@@ -199,7 +267,7 @@ struct AcquisitionService::Impl {
             if (!cfgRes.ok()) {
                 finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
                           cfgRes.error.message, cfgRes.error, lease.leaseId,
-                          store, persistFormal);
+                          store, persistFormal, false);
                 return;
             }
             if (!src->snapshot().startupCompleted) {
@@ -210,7 +278,7 @@ struct AcquisitionService::Impl {
                 if (!prepRes.ok()) {
                     finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
                               prepRes.error.message, prepRes.error, lease.leaseId,
-                              store, persistFormal);
+                              store, persistFormal, false);
                     return;
                 }
             }
@@ -250,12 +318,55 @@ struct AcquisitionService::Impl {
             break;
         }
 
-        // Always stop detector, motion, and X-Ray before finalizing!
+        // Always stop detector, motion, and X-Ray AND verify all 3 stop feedbacks (R03)!
         devices.forceSystemStateForCoordinator(SystemState::Stopping);
-        if (det) (void)det->stop(devices.nextCommandId());
-        if (mot) (void)mot->stopAll(false);
+        const auto detStopRes =
+            det ? det->stop(devices.nextCommandId()) : CommandResult::success();
+        const bool checkMotionStop =
+            mot != nullptr &&
+            (needMotion || mot->snapshot().connection == ConnectionState::Connected);
+        const auto motStopRes =
+            checkMotionStop ? mot->stopAll(false) : CommandResult::success();
         const auto offRes = src ? src->requestXRayOff(devices.nextCommandId())
                                 : CommandResult::success();
+
+        const bool srcOffConfirmed =
+            !src || (offRes.ok() && src->snapshot().confirmedXRayOff());
+        const bool detStopConfirmed =
+            !det || (detStopRes.ok() && !det->snapshot().acquiring);
+        const bool motStopConfirmed =
+            !checkMotionStop || (motStopRes.ok() && mot->snapshot().allAxesStopped());
+
+        ErrorInfo stopVerifyErr;
+        if (!srcOffConfirmed) {
+            (void)devices.manualXRayOffAll();
+            stopVerifyErr = !offRes.ok()
+                                ? offRes.error
+                                : ErrorInfo::make(
+                                      ErrorCategory::Interlock,
+                                      toString(pairSource(frozenRecipe.pair)),
+                                      "StopVerifyXRayOff",
+                                      "采集收尾未能确认射线源已实际关束，系统锁存 FaultLocked（R03）",
+                                      903, true);
+        } else if (!motStopConfirmed) {
+            stopVerifyErr = !motStopRes.ok()
+                                ? motStopRes.error
+                                : ErrorInfo::make(
+                                      ErrorCategory::Interlock, "MOTION",
+                                      "StopVerifyMotion",
+                                      "采集收尾未能确认运动轴全部静止，系统锁存 FaultLocked（R03）",
+                                      904, true);
+        } else if (!detStopConfirmed) {
+            stopVerifyErr = !detStopRes.ok()
+                                ? detStopRes.error
+                                : ErrorInfo::make(
+                                      ErrorCategory::HardwareFault,
+                                      toString(pairDetector(frozenRecipe.pair)),
+                                      "StopVerifyDetector",
+                                      "采集收尾未能确认探测器已停止采集，系统锁存 FaultLocked（R03）",
+                                      905, true);
+        }
+        const bool lockFault = !stopVerifyErr.ok();
 
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -265,8 +376,16 @@ struct AcquisitionService::Impl {
             }
         }
 
-        if (!offRes.ok() && runErr.ok()) {
-            runErr = offRes.error;
+        if (lockFault) {
+            alarms.raiseAlarm(AlarmSeverity::Critical,
+                              stopVerifyErr.deviceId.empty() ? "ScanExecutor"
+                                                             : stopVerifyErr.deviceId,
+                              runId, 0, stopVerifyErr.nativeCode,
+                              stopVerifyErr.message);
+            const ErrorInfo finalErr = runErr.ok() ? stopVerifyErr : runErr;
+            finishRun(runId, RunState::Failed, counts, stopVerifyErr.message,
+                      finalErr, lease.leaseId, store, persistFormal, true);
+            return;
         }
 
         if (abortRequested.load()) {
@@ -279,13 +398,13 @@ struct AcquisitionService::Impl {
             }
             const RunState term = abErr.ok() ? RunState::Aborted : RunState::Failed;
             finishRun(runId, term, counts, why, abErr.ok() ? runErr : abErr,
-                      lease.leaseId, store, persistFormal);
+                      lease.leaseId, store, persistFormal, false);
             return;
         }
 
         if (!runErr.ok()) {
             finishRun(runId, RunState::Failed, counts, runErr.message, runErr,
-                      lease.leaseId, store, persistFormal);
+                      lease.leaseId, store, persistFormal, false);
             return;
         }
 
@@ -294,7 +413,7 @@ struct AcquisitionService::Impl {
             const auto finErr = store.finalizeCompleted(counts);
             if (!finErr.ok()) {
                 finishRun(runId, RunState::Failed, counts, finErr.message,
-                          finErr, lease.leaseId, store, persistFormal);
+                          finErr, lease.leaseId, store, persistFormal, false);
                 return;
             }
             counts.persistedSamples = store.committedSampleCount();
@@ -303,7 +422,7 @@ struct AcquisitionService::Impl {
         }
 
         finishRun(runId, RunState::Completed, counts, "Completed", {},
-                  lease.leaseId, store, false);
+                  lease.leaseId, store, false, false);
     }
 
     // -----------------------------------------------------------------------
@@ -313,8 +432,9 @@ struct AcquisitionService::Impl {
                         const DeviceLease &lease, IXRaySource *src,
                         IDetector *det, RunStore &store, bool persistFormal,
                         RunCounts &counts) {
-        const std::uint64_t totalToGrab =
-            calcPlannedSamples(r) * std::max<std::uint32_t>(1, r.averageFrames);
+        const std::uint32_t avgN =
+            (r.kind == ScanKind::AreaDR) ? std::max<std::uint32_t>(1, r.averageFrames) : 1u;
+        const std::uint64_t totalToGrab = counts.plannedSamples;
         DetectorConfigureParams dcfg;
         dcfg.modeId = r.detectorModeId;
         dcfg.trigger = TriggerMode::FreeRunning;
@@ -336,52 +456,54 @@ struct AcquisitionService::Impl {
         const auto epoch = devices.allocateNextAcquisitionEpoch();
         if (const auto sr = det->start(epoch, req); !sr.ok()) return sr.error;
 
-        const std::uint32_t avgN = std::max<std::uint32_t>(1, r.averageFrames);
         std::vector<std::uint64_t> accum;
         int imgW = 0;
         int imgH = 0;
 
-        for (std::uint64_t i = 0; i < counts.plannedSamples; ++i) {
+        // R04: Persist EVERY raw frame in AreaDR (plannedSamples = frameCount * averageFrames),
+        // preserving hardware sequence, while also generating the averaged-dr derived artifact.
+        for (std::uint64_t i = 0; i < totalToGrab; ++i) {
             if (abortRequested.load()) break;
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
-            ImageFrame lastFrame;
-            for (std::uint32_t k = 0; k < avgN; ++k) {
-                auto f = det->pollFrame(std::chrono::milliseconds(3000));
-                if (!f.has_value()) {
-                    const auto ds = det->snapshot();
-                    return ds.lastError.ok()
-                               ? ErrorInfo::make(ErrorCategory::Transport, "D4343",
-                                                 "pollFrame", "面阵 DR 帧超时或掉帧（T17）")
-                               : ds.lastError;
-                }
-                if (f->identity.acquisitionEpoch != epoch) {
-                    return ErrorInfo::make(ErrorCategory::Protocol, "D4343",
-                                           "EpochCheck", "检测到非当前代次帧混入");
-                }
-                const auto ss = src->snapshot();
-                f->context.actualKv = ss.actualKv;
-                f->context.actualMicroAmp = ss.actualMicroAmp;
-                f->context.xrayReadyThroughout = ss.xrayReady;
-                f->association.kind = AssociationKind::StaticPosition;
-                f->association.trusted = true;
+            auto f = det->pollFrame(std::chrono::milliseconds(3000));
+            if (!f.has_value()) {
+                const auto ds = det->snapshot();
+                return ds.lastError.ok()
+                           ? ErrorInfo::make(ErrorCategory::Transport, "D4343",
+                                             "pollFrame", "面阵 DR 帧超时或掉帧（T17）")
+                           : ds.lastError;
+            }
+            if (f->identity.acquisitionEpoch != epoch) {
+                return ErrorInfo::make(ErrorCategory::Protocol, "D4343",
+                                       "EpochCheck", "检测到非当前代次帧混入");
+            }
+            const auto ss = src->snapshot();
+            f->context.actualKv = ss.actualKv;
+            f->context.actualMicroAmp = ss.actualMicroAmp;
+            f->context.xrayReadyThroughout = ss.xrayReady;
+            f->context.focalSpot = ss.actualFocus;
+            f->association.kind = AssociationKind::StaticPosition;
+            f->association.trusted = true;
 
-                if (avgN > 1 && f->pixels) {
-                    imgW = f->width;
-                    imgH = f->height;
-                    if (accum.empty()) accum.assign(f->pixels->size(), 0ULL);
-                    for (std::size_t p = 0; p < f->pixels->size() && p < accum.size(); ++p) {
-                        accum[p] += (*f->pixels)[p];
-                    }
+            if (avgN > 1 && f->pixels) {
+                imgW = f->width;
+                imgH = f->height;
+                if (accum.empty()) accum.assign(f->pixels->size(), 0ULL);
+                for (std::size_t p = 0; p < f->pixels->size() && p < accum.size(); ++p) {
+                    accum[p] += (*f->pixels)[p];
                 }
-                lastFrame = std::move(*f);
             }
 
+            if (!f->identity.deviceHardwareSequence.has_value() &&
+                f->identity.sequence != 0) {
+                f->identity.deviceHardwareSequence = f->identity.sequence;
+            }
             ++counts.receivedSamples;
             if (persistFormal) {
-                lastFrame.identity.sequence = counts.receivedSamples;
-                if (const auto we = store.appendFrame(lastFrame); !we.ok()) return we;
-                counts.persistedSamples = counts.receivedSamples;
+                f->identity.sequence = counts.receivedSamples;
+                if (const auto we = store.appendFrame(*f); !we.ok()) return we;
+                counts.persistedSamples = store.committedSampleCount();
             }
 
             {
@@ -389,13 +511,14 @@ struct AcquisitionService::Impl {
                 if (currentRun) currentRun->counts = counts;
             }
             pushPreview({runId, r.pair, r.kind, epoch, counts.receivedSamples,
-                         lastFrame.width, lastFrame.height, lastFrame.validBits,
-                         0.0, true, "面阵 DR 实时预览", lastFrame.pixels});
+                         f->width, f->height, f->validBits,
+                         0.0, true, "面阵 DR 实时预览", f->pixels});
             notifyUi();
         }
 
-        if (!abortRequested.load() && persistFormal && avgN > 1 && !accum.empty()) {
-            const std::uint64_t denom = counts.plannedSamples * avgN;
+        if (!abortRequested.load() && persistFormal && avgN > 1 && !accum.empty() &&
+            counts.receivedSamples > 0) {
+            const std::uint64_t denom = counts.receivedSamples;
             DerivedImageArtifact art;
             art.artifactName = "averaged-dr";
             art.width = imgW;
@@ -415,7 +538,8 @@ struct AcquisitionService::Impl {
                          "面阵 DR 多帧平均结果", std::move(sharedAvg)});
         }
         if (persistFormal) {
-            return store.flushAndCommitChunk();
+            if (const auto ce = store.flushAndCommitChunk(); !ce.ok()) return ce;
+            counts.persistedSamples = store.committedSampleCount();
         }
         return ErrorInfo::none();
     }
@@ -459,62 +583,124 @@ struct AcquisitionService::Impl {
         const auto epoch = devices.allocateNextAcquisitionEpoch();
         if (const auto sr = det->start(epoch, dreq); !sr.ok()) return sr.error;
 
+        // P1-12: Run motion trajectory concurrently while draining LineBlocks & persisting!
+        std::mutex trigErrMutex;
         ErrorInfo trigForwardErr;
-        const auto trajRes = mot->startSzDzTrajectory(
-            [&](std::uint64_t trigId, double angleDeg, double szMm, double dzMm) {
-                if (abortRequested.load()) {
-                    (void)mot->stopAll(false);
-                    return;
-                }
-                if (const auto g = verifyLiveXRayGate(src); !g.ok()) {
-                    trigForwardErr = g;
-                    (void)mot->stopAll(false);
-                    return;
-                }
-                const auto tr = det->onHardwareTrigger(trigId, angleDeg, szMm, dzMm);
-                if (!tr.ok() && trigForwardErr.ok()) {
-                    trigForwardErr = tr.error;
-                    (void)mot->stopAll(false);
-                }
-            },
-            mreq);
+        std::atomic<bool> motionDone{false};
+        auto motionFut = std::async(std::launch::async, [&]() -> CommandResult {
+            const auto res = mot->startSzDzTrajectory(
+                [&](std::uint64_t trigId, double angleDeg, double szMm, double dzMm) {
+                    if (abortRequested.load()) {
+                        (void)mot->stopAll(false);
+                        return;
+                    }
+                    if (const auto g = verifyLiveXRayGate(src); !g.ok()) {
+                        {
+                            std::lock_guard<std::mutex> lk(trigErrMutex);
+                            if (trigForwardErr.ok()) trigForwardErr = g;
+                        }
+                        (void)mot->stopAll(false);
+                        return;
+                    }
+                    const auto tr = det->onHardwareTrigger(trigId, angleDeg, szMm, dzMm);
+                    if (!tr.ok()) {
+                        {
+                            std::lock_guard<std::mutex> lk(trigErrMutex);
+                            if (trigForwardErr.ok()) trigForwardErr = tr.error;
+                        }
+                        (void)mot->stopAll(false);
+                    }
+                },
+                mreq);
+            motionDone.store(true);
+            return res;
+        });
 
-        counts.hardwareTriggers = mot->snapshot().emittedTriggerCount;
-        if (!trigForwardErr.ok()) return trigForwardErr;
-        if (!trajRes.ok()) return trajRes.error;
-
-        // Drain all LineBlocks, verify strict per-line sequence without missing/duplicate lines!
+        // Drain all LineBlocks concurrently, verifying strict per-line continuity!
         std::uint64_t expectedLineSeq = 1;
         int channels = 0;
         int detRows = 1;
         std::vector<std::uint16_t> stitched;
+        ErrorInfo drainErr;
+        int idlePollsAfterMotion = 0;
 
         while (counts.receivedSamples < counts.plannedSamples) {
-            auto blk = det->pollLineBlock(std::chrono::milliseconds(500));
-            if (!blk.has_value()) break;
+            if (abortRequested.load()) {
+                (void)mot->stopAll(false);
+                break;
+            }
+            auto blk = det->pollLineBlock(std::chrono::milliseconds(50));
+            if (!blk.has_value()) {
+                if (motionDone.load()) {
+                    if (++idlePollsAfterMotion >= 10) break;
+                }
+                continue;
+            }
+            idlePollsAfterMotion = 0;
             if (blk->identity.acquisitionEpoch != epoch) continue;
+
+            if (!blk->pixels || blk->channels <= 0 || blk->detectorRows <= 0 ||
+                blk->lineCount <= 0 ||
+                blk->perLineAssociation.size() !=
+                    static_cast<std::size_t>(blk->lineCount) ||
+                blk->pixels->size() <
+                    static_cast<std::size_t>(blk->lineCount) *
+                        static_cast<std::size_t>(blk->channels) *
+                        static_cast<std::size_t>(blk->detectorRows)) {
+                drainErr = ErrorInfo::make(
+                    ErrorCategory::Protocol, "DLINE", "LineBlockShape",
+                    "线阵数据块尺寸或元信息不完整，拒绝写入（P1-12）");
+                (void)mot->stopAll(false);
+                break;
+            }
 
             channels = blk->channels;
             detRows = blk->detectorRows;
             for (int li = 0; li < blk->lineCount; ++li) {
                 const auto &meta = blk->perLineAssociation[static_cast<std::size_t>(li)];
                 if (meta.lineSequence != expectedLineSeq || !meta.actualSzMm.has_value()) {
-                    return ErrorInfo::make(
+                    drainErr = ErrorInfo::make(
                         ErrorCategory::HardwareFault, "DLINE", "LineContinuity",
                         "检测到线阵缺线、重复序号或位置关联缺失，禁止静默插值补线（T13/T17）",
                         513, false);
+                    break;
                 }
                 ++expectedLineSeq;
                 const auto *linePtr =
-                    blk->pixels->data() + static_cast<std::size_t>(li * channels * detRows);
+                    blk->pixels->data() +
+                    static_cast<std::size_t>(li) *
+                        static_cast<std::size_t>(channels) *
+                        static_cast<std::size_t>(detRows);
                 // First row used for primary 2D stitched preview; raw block preserves all rows!
                 stitched.insert(stitched.end(), linePtr, linePtr + channels);
             }
+            if (!drainErr.ok()) {
+                (void)mot->stopAll(false);
+                break;
+            }
 
             counts.receivedSamples += static_cast<std::uint64_t>(blk->lineCount);
-            if (const auto we = store.appendLineBlock(*blk); !we.ok()) return we;
-            counts.persistedSamples = counts.receivedSamples;
+            if (const auto we = store.appendLineBlock(*blk); !we.ok()) {
+                drainErr = we;
+                (void)mot->stopAll(false);
+                break;
+            }
+            counts.persistedSamples = store.committedSampleCount();
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (currentRun) currentRun->counts = counts;
+            }
         }
+
+        const auto trajRes = motionFut.get();
+        counts.hardwareTriggers = mot->snapshot().emittedTriggerCount;
+        if (!drainErr.ok()) return drainErr;
+        {
+            std::lock_guard<std::mutex> lk(trigErrMutex);
+            if (!trigForwardErr.ok()) return trigForwardErr;
+        }
+        if (abortRequested.load()) return ErrorInfo::none();
+        if (!trajRes.ok()) return trajRes.error;
 
         if (counts.receivedSamples != counts.plannedSamples ||
             counts.hardwareTriggers.value_or(0) != counts.plannedSamples) {
@@ -549,7 +735,9 @@ struct AcquisitionService::Impl {
                          true, "线阵 DR 逐线展开二维图像", std::move(sharedImg)});
             notifyUi();
         }
-        return store.flushAndCommitChunk();
+        if (const auto ce = store.flushAndCommitChunk(); !ce.ok()) return ce;
+        counts.persistedSamples = store.committedSampleCount();
+        return ErrorInfo::none();
     }
 
     // -----------------------------------------------------------------------
@@ -626,14 +814,20 @@ struct AcquisitionService::Impl {
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
             if (const auto cr = det->configure(dcfg, dreq); !cr.ok()) return cr.error;
+            if (const auto pr = det->prepare(dreq); !pr.ok()) return pr.error;
             const auto epoch = devices.allocateNextAcquisitionEpoch();
             if (const auto sr = det->start(epoch, dreq); !sr.ok()) return sr.error;
 
             // Discard lag dummy frames first (Section 8.4)
             for (std::uint32_t d = 0; d < r.discardFrames; ++d) {
-                if (!det->pollFrame(std::chrono::milliseconds(2000)).has_value()) {
+                auto dummy = det->pollFrame(std::chrono::milliseconds(2000));
+                if (!dummy.has_value()) {
                     return ErrorInfo::make(ErrorCategory::Transport, "D4343",
                                            "discardFrames", "步进 CT 残影丢弃帧超时");
+                }
+                if (dummy->identity.acquisitionEpoch != epoch) {
+                    return ErrorInfo::make(ErrorCategory::Protocol, "D4343",
+                                           "EpochCheck", "步进 CT 残影丢弃阶段检测到非当前代次帧");
                 }
             }
 
@@ -643,7 +837,15 @@ struct AcquisitionService::Impl {
                     return ErrorInfo::make(ErrorCategory::Transport, "D4343",
                                            "pollFrame", "步进 CT 投影帧超时");
                 }
+                if (frame->identity.acquisitionEpoch != epoch) {
+                    return ErrorInfo::make(ErrorCategory::Protocol, "D4343",
+                                           "EpochCheck", "步进 CT 检测到非当前代次帧混入");
+                }
                 const auto ss = src->snapshot();
+                if (!frame->identity.deviceHardwareSequence.has_value() &&
+                    frame->identity.sequence != 0) {
+                    frame->identity.deviceHardwareSequence = frame->identity.sequence;
+                }
                 frame->identity.sequence = counts.receivedSamples + 1;
                 frame->context.actualKv = ss.actualKv;
                 frame->context.actualMicroAmp = ss.actualMicroAmp;
@@ -678,8 +880,12 @@ struct AcquisitionService::Impl {
                 if (const auto off = src->requestXRayOff(devices.nextCommandId()); !off.ok())
                     return off.error;
                 if (const auto st = mot->stopAll(false); !st.ok()) return st.error;
-                store.recordEvent("RunPaused",
-                                  "Paused safely after projection " + std::to_string(idx + 1));
+                if (const auto evErr = store.recordEvent(
+                        "RunPaused",
+                        "Paused safely after projection " + std::to_string(idx + 1));
+                    !evErr.ok()) {
+                    return evErr;
+                }
                 {
                     std::unique_lock<std::mutex> lock(mutex);
                     if (currentRun) currentRun->state = RunState::Paused;
@@ -696,7 +902,11 @@ struct AcquisitionService::Impl {
                 }
                 // Re-verify pre-flight safety & calibration before resuming!
                 if (const auto g = devices.checkRuntimeSafetyGate(); !g.ok()) return g;
-                store.recordEvent("RunResumed", "Re-verified hardware & safety on resume");
+                if (const auto evErr = store.recordEvent(
+                        "RunResumed", "Re-verified hardware & safety on resume");
+                    !evErr.ok()) {
+                    return evErr;
+                }
                 if (r.keepXRayOnBetweenSteps) {
                     if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
                 }
@@ -746,47 +956,79 @@ struct AcquisitionService::Impl {
         const auto epoch = devices.allocateNextAcquisitionEpoch();
         if (const auto sr = det->start(epoch, dreq); !sr.ok()) return sr.error;
 
+        // P1-12: Run continuous rotation concurrently with lossless frame draining & disk writes!
+        std::mutex trigErrMutex;
         ErrorInfo trigErr;
-        const auto scanRes = mot->startTrContinuousScan(
-            [&](std::uint64_t trigId, double angleDeg, double szMm, double dzMm) {
-                if (abortRequested.load()) {
-                    (void)mot->stopAll(false);
-                    return;
-                }
-                if (const auto g = verifyLiveXRayGate(src); !g.ok()) {
-                    trigErr = g;
-                    (void)mot->stopAll(false);
-                    return;
-                }
-                const auto tr = det->onHardwareTrigger(trigId, angleDeg, szMm, dzMm);
-                if (!tr.ok() && trigErr.ok()) {
-                    trigErr = tr.error;
-                    (void)mot->stopAll(false);
-                }
-            },
-            mreq);
-
-        counts.hardwareTriggers = mot->snapshot().emittedTriggerCount;
-        if (!trigErr.ok()) return trigErr;
-        if (!scanRes.ok()) return scanRes.error;
+        std::atomic<bool> motionDone{false};
+        auto motionFut = std::async(std::launch::async, [&]() -> CommandResult {
+            const auto res = mot->startTrContinuousScan(
+                [&](std::uint64_t trigId, double angleDeg, double szMm, double dzMm) {
+                    if (abortRequested.load()) {
+                        (void)mot->stopAll(false);
+                        return;
+                    }
+                    if (const auto g = verifyLiveXRayGate(src); !g.ok()) {
+                        {
+                            std::lock_guard<std::mutex> lk(trigErrMutex);
+                            if (trigErr.ok()) trigErr = g;
+                        }
+                        (void)mot->stopAll(false);
+                        return;
+                    }
+                    const auto tr = det->onHardwareTrigger(trigId, angleDeg, szMm, dzMm);
+                    if (!tr.ok()) {
+                        {
+                            std::lock_guard<std::mutex> lk(trigErrMutex);
+                            if (trigErr.ok()) trigErr = tr.error;
+                        }
+                        (void)mot->stopAll(false);
+                    }
+                },
+                mreq);
+            motionDone.store(true);
+            return res;
+        });
 
         const double blurDeg = plan.angularVelocityDegPerSec / std::max(1.0, r.rateHz);
+        ErrorInfo drainErr;
+        int idlePollsAfterMotion = 0;
         while (counts.receivedSamples < counts.plannedSamples) {
-            auto frame = det->pollFrame(std::chrono::milliseconds(500));
-            if (!frame.has_value()) break;
+            if (abortRequested.load()) {
+                (void)mot->stopAll(false);
+                break;
+            }
+            auto frame = det->pollFrame(std::chrono::milliseconds(50));
+            if (!frame.has_value()) {
+                if (motionDone.load()) {
+                    if (++idlePollsAfterMotion >= 10) break;
+                }
+                continue;
+            }
+            idlePollsAfterMotion = 0;
             if (frame->identity.acquisitionEpoch != epoch) continue;
             if (!frame->association.trusted || !frame->association.actualAngleDeg.has_value()) {
-                return ErrorInfo::make(
+                drainErr = ErrorInfo::make(
                     ErrorCategory::Protocol, "D4343", "AngleAssociation",
                     "连续 CT 投影缺少可信实测触发角度关联（Section 6.3/8.5）");
+                (void)mot->stopAll(false);
+                break;
             }
             const auto ss = src->snapshot();
+            if (!frame->identity.deviceHardwareSequence.has_value() &&
+                frame->identity.sequence != 0) {
+                frame->identity.deviceHardwareSequence = frame->identity.sequence;
+            }
+            frame->identity.sequence = counts.receivedSamples + 1;
             frame->context.actualKv = ss.actualKv;
             frame->context.actualMicroAmp = ss.actualMicroAmp;
             frame->association.exposureAngleSpanDeg = blurDeg;
 
             ++counts.receivedSamples;
-            if (const auto we = store.appendFrame(*frame); !we.ok()) return we;
+            if (const auto we = store.appendFrame(*frame); !we.ok()) {
+                drainErr = we;
+                (void)mot->stopAll(false);
+                break;
+            }
 
             if (counts.receivedSamples == counts.plannedSamples ||
                 counts.receivedSamples % 4 == 0) {
@@ -794,8 +1036,23 @@ struct AcquisitionService::Impl {
                              frame->width, frame->height, frame->validBits,
                              *frame->association.actualAngleDeg, true,
                              "连续旋转 CT 投影", frame->pixels});
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (currentRun) currentRun->counts = counts;
+                }
+                notifyUi();
             }
         }
+
+        const auto scanRes = motionFut.get();
+        counts.hardwareTriggers = mot->snapshot().emittedTriggerCount;
+        if (!drainErr.ok()) return drainErr;
+        {
+            std::lock_guard<std::mutex> lk(trigErrMutex);
+            if (!trigErr.ok()) return trigErr;
+        }
+        if (abortRequested.load()) return ErrorInfo::none();
+        if (!scanRes.ok()) return scanRes.error;
 
         if (const auto ce = store.flushAndCommitChunk(); !ce.ok()) return ce;
         counts.persistedSamples = store.committedSampleCount();
@@ -843,11 +1100,14 @@ struct AcquisitionService::Impl {
                     "SliceMoveXRayGuard",
                     "层间移动 SZ/DZ 前未能核实射线源已实际关束，禁止移轴（T16）");
             }
-            store.recordEvent(
-                "SliceMoveVerifiedXRayOff",
-                "slice=" + std::to_string(sIdx) +
-                    ", targetZ=" + std::to_string(slices[sIdx]) +
-                    ", xrayActualOn=false");
+            if (const auto evErr = store.recordEvent(
+                    "SliceMoveVerifiedXRayOff",
+                    "slice=" + std::to_string(sIdx) +
+                        ", targetZ=" + std::to_string(slices[sIdx]) +
+                        ", xrayActualOn=false");
+                !evErr.ok()) {
+                return evErr;
+            }
             if (const auto mvSz = mot->moveAbsolute(AxisId::SZ, slices[sIdx], 30.0, mreq);
                 !mvSz.ok())
                 return mvSz.error;
@@ -863,6 +1123,7 @@ struct AcquisitionService::Impl {
             dcfg.policy = QueuePolicy::Lossless;
             dcfg.maxQueueItems = std::max<std::size_t>(64, nAngles * linesPerAng + 16);
             if (const auto cr = det->configure(dcfg, dreq); !cr.ok()) return cr.error;
+            if (const auto pr = det->prepare(dreq); !pr.ok()) return pr.error;
 
             if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
@@ -871,38 +1132,33 @@ struct AcquisitionService::Impl {
             if (const auto sr = det->start(epoch, dreq); !sr.ok()) return sr.error;
 
             int channels = 0;
-            int detRows = 1;
             std::vector<std::uint16_t> sinogramPixels;
-
-            for (std::uint32_t aIdx = 0; aIdx < nAngles; ++aIdx) {
-                if (abortRequested.load()) break;
-                const double targetAng =
-                    r.startAngleDeg + (static_cast<double>(aIdx) * r.scanSpanDeg / nAngles);
-                if (const auto mvTr = mot->moveAbsolute(AxisId::TR, targetAng, 60.0, mreq);
-                    !mvTr.ok())
-                    return mvTr.error;
-
-                const auto ms = mot->snapshot();
-                const double actualAng = ms.axis(AxisId::TR)->position;
-                const double actualSz = ms.axis(AxisId::SZ)->position;
-                const double actualDz = ms.axis(AxisId::DZ)->position;
-
-                for (std::uint32_t l = 0; l < linesPerAng; ++l) {
-                    if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
-                    const auto tr = det->onHardwareTrigger(++globalTrigId, actualAng,
-                                                           actualSz, actualDz);
-                    if (!tr.ok()) return tr.error;
-                }
-            }
-            counts.hardwareTriggers = globalTrigId;
-
             std::uint64_t sliceReceived = 0;
             std::uint64_t expectedSeq = 1;
-            while (sliceReceived < nAngles * linesPerAng) {
-                auto blk = det->pollLineBlock(std::chrono::milliseconds(500));
-                if (!blk.has_value()) break;
+            const std::uint64_t sliceTarget =
+                static_cast<std::uint64_t>(nAngles) * static_cast<std::uint64_t>(linesPerAng);
+
+            auto drainBlock = [&](std::chrono::milliseconds waitMs, bool *gotAny) -> ErrorInfo {
+                auto blk = det->pollLineBlock(waitMs);
+                if (!blk.has_value()) {
+                    if (gotAny) *gotAny = false;
+                    return ErrorInfo::none();
+                }
+                if (gotAny) *gotAny = true;
+                if (blk->identity.acquisitionEpoch != epoch) return ErrorInfo::none();
+                if (!blk->pixels || blk->channels <= 0 || blk->detectorRows <= 0 ||
+                    blk->lineCount <= 0 ||
+                    blk->perLineAssociation.size() !=
+                        static_cast<std::size_t>(blk->lineCount) ||
+                    blk->pixels->size() <
+                        static_cast<std::size_t>(blk->lineCount) *
+                            static_cast<std::size_t>(blk->channels) *
+                            static_cast<std::size_t>(blk->detectorRows)) {
+                    return ErrorInfo::make(
+                        ErrorCategory::Protocol, "DLINE", "LineBlockShape",
+                        "线阵 CT 数据块尺寸或元信息不完整，拒绝写入（P1-12）");
+                }
                 channels = blk->channels;
-                detRows = blk->detectorRows;
                 for (int li = 0; li < blk->lineCount; ++li) {
                     if (blk->perLineAssociation[static_cast<std::size_t>(li)].lineSequence !=
                         expectedSeq++) {
@@ -916,13 +1172,64 @@ struct AcquisitionService::Impl {
                                       blk->pixels->begin(), blk->pixels->end());
                 sliceReceived += static_cast<std::uint64_t>(blk->lineCount);
                 counts.receivedSamples += static_cast<std::uint64_t>(blk->lineCount);
-                if (const auto we = store.appendLineBlock(*blk); !we.ok()) return we;
+                return store.appendLineBlock(*blk);
+            };
+
+            for (std::uint32_t aIdx = 0; aIdx < nAngles; ++aIdx) {
+                if (abortRequested.load()) break;
+                const double targetAng =
+                    r.startAngleDeg + (static_cast<double>(aIdx) * r.scanSpanDeg / nAngles);
+                if (const auto mvTr = mot->moveAbsolute(AxisId::TR, targetAng, 60.0, mreq);
+                    !mvTr.ok())
+                    return mvTr.error;
+
+                const auto ms = mot->snapshot();
+                const auto *trAx = ms.axis(AxisId::TR);
+                const auto *szAx = ms.axis(AxisId::SZ);
+                const auto *dzAx = ms.axis(AxisId::DZ);
+                if (ms.quality != DataQuality::Fresh || !trAx || !szAx || !dzAx) {
+                    return ErrorInfo::make(
+                        ErrorCategory::NotReady, "MOTION", "LineCtAxisCheck",
+                        "线阵 CT 无法获取新鲜的 TR/SZ/DZ 实测轴坐标，拒绝采集（P1-12）");
+                }
+                const double actualAng = trAx->position;
+                const double actualSz = szAx->position;
+                const double actualDz = dzAx->position;
+
+                for (std::uint32_t l = 0; l < linesPerAng; ++l) {
+                    if (abortRequested.load()) break;
+                    if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
+                    const auto tr = det->onHardwareTrigger(++globalTrigId, actualAng,
+                                                           actualSz, actualDz);
+                    if (!tr.ok()) return tr.error;
+                }
+
+                // Incrementally drain ready line blocks to avoid unbounded queue buildup
+                bool got = false;
+                do {
+                    if (const auto de = drainBlock(std::chrono::milliseconds(0), &got);
+                        !de.ok()) {
+                        return de;
+                    }
+                } while (got && sliceReceived < sliceTarget);
+            }
+            counts.hardwareTriggers = globalTrigId;
+
+            while (!abortRequested.load() && sliceReceived < sliceTarget) {
+                bool got = false;
+                if (const auto de = drainBlock(std::chrono::milliseconds(500), &got);
+                    !de.ok()) {
+                    return de;
+                }
+                if (!got) break;
             }
             (void)det->stop(devices.nextCommandId());
             if (const auto off = src->requestXRayOff(devices.nextCommandId()); !off.ok())
                 return off.error;
 
-            if (sliceReceived != nAngles * linesPerAng) {
+            if (abortRequested.load()) break;
+
+            if (sliceReceived != sliceTarget) {
                 return ErrorInfo::make(ErrorCategory::HardwareFault, "DLINE",
                                        "LineCtSliceCount", "单层线阵 CT 采线数不完整");
             }
@@ -978,15 +1285,24 @@ struct AcquisitionService::Impl {
     void finishRun(const std::string &runId, RunState terminal,
                    const RunCounts &counts, const std::string &reason,
                    const ErrorInfo &err, std::uint64_t leaseId,
-                   RunStore &store, bool finalizeStoreNonCompleted) {
+                   RunStore &store, bool finalizeStoreNonCompleted,
+                   bool lockFault) {
+        ErrorInfo effectiveErr = err;
         if (finalizeStoreNonCompleted) {
-            store.finalizeNonCompleted(terminal, counts, reason, err);
+            const auto finErr =
+                store.finalizeNonCompleted(terminal, counts, reason, err);
+            if (!finErr.ok() && effectiveErr.ok()) {
+                effectiveErr = finErr;
+            }
         }
-        devices.releaseLease(leaseId, SystemState::Idle);
-        if (!err.ok()) {
+        devices.releaseLease(
+            leaseId, lockFault ? SystemState::FaultLocked : SystemState::Idle);
+        if (!effectiveErr.ok()) {
             alarms.raiseAlarm(AlarmSeverity::Error,
-                              err.deviceId.empty() ? "ScanExecutor" : err.deviceId,
-                              runId, 0, err.nativeCode, err.message);
+                              effectiveErr.deviceId.empty() ? "ScanExecutor"
+                                                            : effectiveErr.deviceId,
+                              runId, 0, effectiveErr.nativeCode,
+                              effectiveErr.message);
         }
         alarms.recordAudit(devices.currentRole(), "ScanRun",
                            toString(devices.activePair()), runId, 0,
@@ -1000,7 +1316,7 @@ struct AcquisitionService::Impl {
                 currentRun->counts = counts;
                 currentRun->finishedAt = SystemClock::now();
                 currentRun->terminationReason = reason;
-                currentRun->terminalError = err;
+                currentRun->terminalError = effectiveErr;
                 if (currentRun->runDirectory.empty()) {
                     currentRun->runDirectory = store.currentRunDirectory();
                 }
@@ -1098,6 +1414,19 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
         rep.estimatedSamples * static_cast<std::uint64_t>(pxW) *
         static_cast<std::uint64_t>(pxH) * sizeof(std::uint16_t);
 
+    if (srcSnap.has_value() && !srcSnap->identity.simulated) {
+        const auto safeSnap = impl_->devices.safetyMonitor()
+                                  ? impl_->devices.safetyMonitor()->snapshot()
+                                  : InterlockSnapshot{};
+        if (!srcSnap->identity.hardwareConfirmed ||
+            safeSnap.connection != ConnectionState::Connected ||
+            safeSnap.identity.simulated ||
+            !safeSnap.identity.hardwareConfirmed) {
+            rep.blockingReasons.push_back(
+                "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源启动出束采集（R01）");
+        }
+    }
+
     if (srcSnap.has_value() && detSnap.has_value()) {
         const auto cs = impl_->devices.collimator()
                             ? impl_->devices.collimator()->snapshot()
@@ -1105,6 +1434,11 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
         const auto fs = impl_->devices.filterChanger()
                             ? impl_->devices.filterChanger()->snapshot()
                             : FilterSnapshot{};
+        const auto hwMatch =
+            impl_->checkRecipeHardwareMatch(recipe, *srcSnap, cs, fs);
+        if (!hwMatch.ok()) {
+            rep.blockingReasons.push_back(hwMatch.message);
+        }
         const auto compat = impl_->catalog.verifyCompatibility(
             recipe.pair, srcSnap->identity.serialNumber, detSnap->identity.serialNumber,
             recipe.detectorModeId, srcSnap->actualFocus, fs.actualSlot,
@@ -1175,9 +1509,14 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
                 diskOk = false;
                 diskErr = ec.message();
             } else {
-                diskOk = true;
                 const auto sp = std::filesystem::space(outRoot, ec);
-                availBytes = ec ? std::numeric_limits<std::uint64_t>::max() : sp.available;
+                if (ec) {
+                    diskOk = false;
+                    diskErr = "无法查询剩余磁盘空间：" + ec.message();
+                } else {
+                    diskOk = true;
+                    availBytes = sp.available;
+                }
             }
             std::lock_guard<std::mutex> lk(impl_->diskCacheMutex);
             impl_->cachedDiskRoot = outRoot;
@@ -1213,6 +1552,7 @@ CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
             cmdId);
     }
 
+    std::lock_guard<std::mutex> workerLock(impl_->workerMutex);
     if (impl_->worker.joinable()) {
         if (isRunningOrPaused()) {
             return CommandResult::rejected(
@@ -1265,14 +1605,22 @@ CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
 }
 
 RunSummary AcquisitionService::waitForCurrentRun(std::chrono::milliseconds timeout) {
+    bool finished = false;
     {
         std::unique_lock<std::mutex> lock(impl_->mutex);
-        impl_->runCv.wait_for(lock, timeout, [this]() {
+        finished = impl_->runCv.wait_for(lock, timeout, [this]() {
             return !impl_->currentRun.has_value();
         });
+        if (!finished) {
+            return impl_->currentRun.value_or(RunSummary{});
+        }
     }
-    if (impl_->worker.joinable()) {
-        impl_->worker.join();
+    {
+        std::lock_guard<std::mutex> workerLock(impl_->workerMutex);
+        if (impl_->worker.joinable() &&
+            impl_->worker.get_id() != std::this_thread::get_id()) {
+            impl_->worker.join();
+        }
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->history.empty() ? RunSummary{} : impl_->history.back();
@@ -1362,8 +1710,7 @@ std::filesystem::path AcquisitionService::defaultProjectRoot() const {
 }
 
 void AcquisitionService::setRunStoreWriteFailureForTest(bool fail) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->injectDiskFail = fail;
+    impl_->injectDiskFail.store(fail);
 }
 
 void AcquisitionService::setStateChangedCallback(std::function<void()> cb) {

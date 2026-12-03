@@ -81,6 +81,42 @@ void writeU32LE(std::uint8_t *dst, std::uint32_t v) {
     dst[3] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
 }
 
+constexpr std::uint64_t kMaxSingleFramePixels = 256'000'000ULL;
+constexpr std::size_t kMaxGzipBytes = 1024ULL * 1024ULL * 1024ULL; // 1 GiB
+constexpr qint64 kMaxMetaHeaderBytes = 1024LL * 1024LL;            // 1 MiB
+
+bool checkedMulU64(std::uint64_t a, std::uint64_t b, std::uint64_t *out) noexcept {
+    if (a == 0 || b == 0) {
+        *out = 0;
+        return true;
+    }
+    if (a > (std::numeric_limits<std::uint64_t>::max)() / b) return false;
+    *out = a * b;
+    return true;
+}
+
+bool checkedAddU64(std::uint64_t a, std::uint64_t b, std::uint64_t *out) noexcept {
+    if (a > (std::numeric_limits<std::uint64_t>::max)() - b) return false;
+    *out = a + b;
+    return true;
+}
+
+bool sliceFits(std::uint64_t off, std::uint64_t len, std::uint64_t totalSize) noexcept {
+    return off <= totalSize && len <= (totalSize - off);
+}
+
+bool isPathWithinDirectory(const QString &candidatePath, const QString &baseDirPath) {
+    QString base = QDir::cleanPath(baseDirPath);
+    QString cand = QDir::cleanPath(candidatePath);
+    if (base.isEmpty() || cand.isEmpty()) return false;
+    if (!base.endsWith(QLatin1Char('/'))) base.append(QLatin1Char('/'));
+#ifdef _WIN32
+    return cand.startsWith(base, Qt::CaseInsensitive);
+#else
+    return cand.startsWith(base, Qt::CaseSensitive);
+#endif
+}
+
 QImage mapDoublesToGray16(const std::vector<double> &vals, int w, int h,
                           double *outMin = nullptr, double *outMax = nullptr) {
     QImage img(w, h, QImage::Format_Grayscale16);
@@ -102,14 +138,23 @@ QImage mapDoublesToGray16(const std::vector<double> &vals, int w, int h,
     }
     if (outMin) *outMin = mn;
     if (outMax) *outMax = mx;
-    const double span = (mx - mn) > 1e-12 ? (mx - mn) : 1.0;
+    const double rawSpan = mx - mn;
+    const bool useHalfScale = !std::isfinite(rawSpan);
+    const double halfMn = mn * 0.5;
+    const double halfSpan = useHalfScale ? ((mx * 0.5) - halfMn) : 0.0;
+    const double span = useHalfScale
+                            ? (halfSpan > 1e-12 ? halfSpan : 1.0)
+                            : (rawSpan > 1e-12 ? rawSpan : 1.0);
     const double scale = 65535.0 / span;
     for (int y = 0; y < h; ++y) {
         auto *dst = reinterpret_cast<quint16 *>(img.scanLine(y));
         const std::size_t rowOff = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
         for (int x = 0; x < w; ++x) {
             const double v = vals[rowOff + static_cast<std::size_t>(x)];
-            const double mapped = std::isfinite(v) ? (v - mn) * scale : 0.0;
+            double mapped = 0.0;
+            if (std::isfinite(v)) {
+                mapped = useHalfScale ? ((v * 0.5) - halfMn) * scale : (v - mn) * scale;
+            }
             dst[x] = static_cast<quint16>(std::clamp(std::lround(mapped), 0L, 65535L));
         }
     }
@@ -117,18 +162,30 @@ QImage mapDoublesToGray16(const std::vector<double> &vals, int w, int h,
 }
 
 bool gunzipBytes(const QByteArray &compressed, QByteArray *out, QString *error) {
+    if (compressed.isEmpty()) {
+        if (error) *error = QStringLiteral("GZip 输入数据为空");
+        return false;
+    }
     z_stream zs{};
     if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) {
         if (error) *error = QStringLiteral("zlib 解压初始化失败");
         return false;
     }
-    zs.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(compressed.constData()));
-    zs.avail_in = static_cast<uInt>(compressed.size());
+    const auto *inPtr = reinterpret_cast<const Bytef *>(compressed.constData());
+    std::size_t inRemaining = static_cast<std::size_t>(compressed.size());
 
     QByteArray result;
     std::array<char, 65536> chunk{};
     int ret = Z_OK;
     while (ret == Z_OK) {
+        if (zs.avail_in == 0 && inRemaining > 0) {
+            const std::size_t feed = std::min<std::size_t>(
+                inRemaining, static_cast<std::size_t>((std::numeric_limits<uInt>::max)()));
+            zs.next_in = const_cast<Bytef *>(inPtr);
+            zs.avail_in = static_cast<uInt>(feed);
+            inPtr += feed;
+            inRemaining -= feed;
+        }
         zs.next_out = reinterpret_cast<Bytef *>(chunk.data());
         zs.avail_out = static_cast<uInt>(chunk.size());
         ret = inflate(&zs, Z_NO_FLUSH);
@@ -138,9 +195,26 @@ bool gunzipBytes(const QByteArray &compressed, QByteArray *out, QString *error) 
             return false;
         }
         const std::size_t have = chunk.size() - zs.avail_out;
-        if (have > 0) result.append(chunk.data(), static_cast<qsizetype>(have));
+        if (have > 0) {
+            if (static_cast<std::size_t>(result.size()) > kMaxGzipBytes ||
+                have > kMaxGzipBytes - static_cast<std::size_t>(result.size())) {
+                inflateEnd(&zs);
+                if (error) *error = QStringLiteral("GZip 解压后体素数据超过 1 GiB 安全上限");
+                return false;
+            }
+            result.append(chunk.data(), static_cast<qsizetype>(have));
+        }
+        if (ret == Z_OK && zs.avail_in == 0 && inRemaining == 0 && have == 0) {
+            inflateEnd(&zs);
+            if (error) *error = QStringLiteral("GZip 数据流不完整或已截断");
+            return false;
+        }
     }
     inflateEnd(&zs);
+    if (ret != Z_STREAM_END) {
+        if (error) *error = QStringLiteral("GZip 数据流未正常结束");
+        return false;
+    }
     *out = std::move(result);
     return true;
 }
@@ -281,26 +355,60 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
             break;
         }
 
-        // Undefined length sequence (skip safely until sequence delimitation 0xFFFE,0xE0DD)
+        // Undefined length sequence (skip safely until sequence delimitation 0xFFFE,0xE0DD,
+        // respecting Explicit-VR element headers inside nested items)
         if (vl == 0xFFFFFFFFu) {
             int depth = 1;
             while (pos + 8 <= size && depth > 0) {
                 const std::uint16_t g = readU16(data + pos, curBE);
                 const std::uint16_t e = readU16(data + pos + 2, curBE);
-                const std::uint32_t l = readU32(data + pos + 4, curBE);
-                pos += 8;
-                if (g == 0xFFFEu && e == 0xE000u && l == 0xFFFFFFFFu) {
+                pos += 4;
+                if (g == 0xFFFEu) {
+                    const std::uint32_t l = readU32(data + pos, curBE);
+                    pos += 4;
+                    if (e == 0xE000u && l == 0xFFFFFFFFu) {
+                        ++depth;
+                    } else if (e == 0xE00Du || e == 0xE0DDu) {
+                        --depth;
+                    } else if (l != 0xFFFFFFFFu) {
+                        if (!sliceFits(pos, l, size)) {
+                            pos = size;
+                            break;
+                        }
+                        pos += l;
+                    }
+                    continue;
+                }
+                std::uint32_t l = 0;
+                if (curExplicit && pos + 4 <= size && isValidExplicitVr(data + pos)) {
+                    char itemVr[2] = {static_cast<char>(data[pos]), static_cast<char>(data[pos + 1])};
+                    if (isLongVr(itemVr)) {
+                        if (pos + 8 > size) { pos = size; break; }
+                        l = readU32(data + pos + 4, curBE);
+                        pos += 8;
+                    } else {
+                        l = readU16(data + pos + 2, curBE);
+                        pos += 4;
+                    }
+                } else {
+                    if (pos + 4 > size) { pos = size; break; }
+                    l = readU32(data + pos, curBE);
+                    pos += 4;
+                }
+                if (l == 0xFFFFFFFFu) {
                     ++depth;
-                } else if (g == 0xFFFEu && (e == 0xE00Du || e == 0xE0DDu)) {
-                    --depth;
-                } else if (l != 0xFFFFFFFFu && pos + l <= size) {
+                } else {
+                    if (!sliceFits(pos, l, size)) {
+                        pos = size;
+                        break;
+                    }
                     pos += l;
                 }
             }
             continue;
         }
 
-        if (pos + vl > size) break;
+        if (!sliceFits(pos, vl, size)) break;
         const std::uint8_t *valPtr = data + pos;
         const QByteArray valBytes(reinterpret_cast<const char *>(valPtr),
                                   static_cast<qsizetype>(vl));
@@ -355,22 +463,47 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
                                 .arg(samplesPerPixel);
         return false;
     }
-    const int bytesPerSample = (bitsAllocated <= 8) ? 1 : 2;
-    const std::size_t frameBytes =
-        static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols) * bytesPerSample;
-    const int availFrames = static_cast<int>(pixelDataLen / std::max<std::size_t>(1, frameBytes));
+    if (bitsAllocated != 8 && bitsAllocated != 16) {
+        if (error) *error = QStringLiteral("不支持的 DICOM BitsAllocated=%1（仅支持 8 或 16 位）")
+                                .arg(bitsAllocated);
+        return false;
+    }
+    std::uint64_t pixelCount = 0;
+    if (!checkedMulU64(static_cast<std::uint64_t>(rows), static_cast<std::uint64_t>(cols), &pixelCount) ||
+        pixelCount == 0 || pixelCount > kMaxSingleFramePixels) {
+        if (error) *error = QStringLiteral("DICOM 单帧像素数超出安全上限（256M 像素）");
+        return false;
+    }
+    const int bytesPerSample = (bitsAllocated == 8) ? 1 : 2;
+    std::uint64_t frameBytes = 0;
+    if (!checkedMulU64(pixelCount, static_cast<std::uint64_t>(bytesPerSample), &frameBytes) ||
+        frameBytes == 0) {
+        if (error) *error = QStringLiteral("DICOM 帧字节数溢出");
+        return false;
+    }
+    const std::uint64_t availFrames64 = static_cast<std::uint64_t>(pixelDataLen) / frameBytes;
+    const int availFrames = static_cast<int>(
+        std::min<std::uint64_t>(availFrames64, static_cast<std::uint64_t>((std::numeric_limits<int>::max)())));
     const int totalFrames = std::max(1, std::min(numFrames, std::max(1, availFrames)));
     const int frameIdx = (requestedSlice >= 0)
                              ? std::clamp(requestedSlice, 0, totalFrames - 1)
                              : (totalFrames / 2);
-    if (pixelDataOffset + static_cast<std::size_t>(frameIdx + 1) * frameBytes > size) {
+    std::uint64_t frameRelOff = 0;
+    std::uint64_t frameAbsOff = 0;
+    if (!checkedMulU64(static_cast<std::uint64_t>(frameIdx), frameBytes, &frameRelOff) ||
+        !checkedAddU64(static_cast<std::uint64_t>(pixelDataOffset), frameRelOff, &frameAbsOff) ||
+        !sliceFits(frameAbsOff, frameBytes, static_cast<std::uint64_t>(size))) {
         if (error) *error = QStringLiteral("DICOM 像素数据长度不足");
         return false;
     }
 
-    const std::uint8_t *framePtr = data + pixelDataOffset + static_cast<std::size_t>(frameIdx) * frameBytes;
+    const std::uint8_t *framePtr = data + static_cast<std::size_t>(frameAbsOff);
     if (bytesPerSample == 1) {
         QImage img(cols, rows, QImage::Format_Grayscale8);
+        if (img.isNull()) {
+            if (error) *error = QStringLiteral("DICOM 图像内存分配失败");
+            return false;
+        }
         for (int y = 0; y < rows; ++y) {
             std::memcpy(img.scanLine(y),
                         framePtr + static_cast<std::size_t>(y) * static_cast<std::size_t>(cols),
@@ -382,6 +515,10 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
                                      .arg(modality.isEmpty() ? QString() : QStringLiteral(" ") + modality);
     } else {
         QImage img(cols, rows, QImage::Format_Grayscale16);
+        if (img.isNull()) {
+            if (error) *error = QStringLiteral("DICOM 16-bit 图像内存分配失败");
+            return false;
+        }
         const int signedShift = (pixelRep != 0) ? 32768 : 0;
         for (int y = 0; y < rows; ++y) {
             auto *dst = reinterpret_cast<quint16 *>(img.scanLine(y));
@@ -401,10 +538,13 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
         out->formatDescription = QStringLiteral("DICOM%1 Mono%2")
                                      .arg(modality.isEmpty() ? QString() : QStringLiteral(" ") + modality)
                                      .arg(out->validBits);
-        if (hasWin && winWidth > 1.0 && std::abs(rescaleSlope) > 1e-9) {
+        if (hasWin && std::isfinite(winCenter) && std::isfinite(winWidth) &&
+            std::isfinite(rescaleSlope) && std::isfinite(rescaleIntercept) &&
+            winWidth > 1.0 && std::abs(rescaleSlope) > 1e-9) {
             const double rawCenter = (winCenter - rescaleIntercept) / rescaleSlope + signedShift;
             const double rawWidth = winWidth / std::abs(rescaleSlope);
-            if (rawCenter >= 0.0 && rawCenter <= 65535.0 && rawWidth >= 1.0) {
+            if (std::isfinite(rawCenter) && std::isfinite(rawWidth) &&
+                rawCenter >= 0.0 && rawCenter <= 65535.0 && rawWidth >= 1.0) {
                 out->hasWindowPreset = true;
                 out->windowCenter = rawCenter;
                 out->windowWidth = rawWidth;
@@ -466,7 +606,17 @@ bool loadNifti(const QString &path, LoadedCtImage *out, QString *error, int requ
         if (error) *error = QStringLiteral("NIfTI 图像尺寸无效");
         return false;
     }
-    const std::size_t dataOffset = static_cast<std::size_t>(std::max(348.0f, voxOffset));
+    if (!std::isfinite(voxOffset) || voxOffset < 0.0f) {
+        if (error) *error = QStringLiteral("NIfTI vox_offset 偏移无效");
+        return false;
+    }
+    const std::uint64_t totalRawBytes = static_cast<std::uint64_t>(rawBytes.size());
+    const double clampedOffsetD = std::max<double>(348.0, static_cast<double>(voxOffset));
+    if (clampedOffsetD > static_cast<double>(totalRawBytes)) {
+        if (error) *error = QStringLiteral("NIfTI vox_offset 超出文件大小");
+        return false;
+    }
+    const std::uint64_t dataOffset = static_cast<std::uint64_t>(clampedOffsetD);
     const int sliceIdx = (requestedSlice >= 0) ? std::clamp(requestedSlice, 0, dimZ - 1)
                                                : (dimZ / 2);
 
@@ -484,17 +634,27 @@ bool loadNifti(const QString &path, LoadedCtImage *out, QString *error, int requ
         return false;
     }
 
-    const std::size_t slicePixels = static_cast<std::size_t>(dimX) * static_cast<std::size_t>(dimY);
-    const std::size_t sliceBytes = slicePixels * static_cast<std::size_t>(elemBytes);
-    const std::size_t sliceStart = dataOffset + static_cast<std::size_t>(sliceIdx) * sliceBytes;
-    if (sliceStart + sliceBytes > static_cast<std::size_t>(rawBytes.size())) {
-        if (error) *error = QStringLiteral("NIfTI 体素数据长度不足");
+    std::uint64_t slicePixels64 = 0;
+    std::uint64_t sliceBytes64 = 0;
+    std::uint64_t sliceOffset64 = 0;
+    std::uint64_t sliceStart64 = 0;
+    if (!checkedMulU64(static_cast<std::uint64_t>(dimX), static_cast<std::uint64_t>(dimY), &slicePixels64) ||
+        slicePixels64 == 0 || slicePixels64 > kMaxSingleFramePixels ||
+        !checkedMulU64(slicePixels64, static_cast<std::uint64_t>(elemBytes), &sliceBytes64) ||
+        !checkedMulU64(static_cast<std::uint64_t>(sliceIdx), sliceBytes64, &sliceOffset64) ||
+        !checkedAddU64(dataOffset, sliceOffset64, &sliceStart64) ||
+        !sliceFits(sliceStart64, sliceBytes64, totalRawBytes)) {
+        if (error) *error = QStringLiteral("NIfTI 体素数据偏移溢出或长度不足");
         return false;
     }
-
-    const std::uint8_t *p = h + sliceStart;
+    const std::size_t slicePixels = static_cast<std::size_t>(slicePixels64);
+    const std::uint8_t *p = h + static_cast<std::size_t>(sliceStart64);
     if (datatype == 2) {
         QImage img(dimX, dimY, QImage::Format_Grayscale8);
+        if (img.isNull()) {
+            if (error) *error = QStringLiteral("NIfTI 8-bit 图像内存分配失败");
+            return false;
+        }
         for (int y = 0; y < dimY; ++y) {
             std::memcpy(img.scanLine(y), p + static_cast<std::size_t>(y) * dimX, dimX);
         }
@@ -502,6 +662,10 @@ bool loadNifti(const QString &path, LoadedCtImage *out, QString *error, int requ
         out->validBits = 8;
     } else if (datatype == 512) {
         QImage img(dimX, dimY, QImage::Format_Grayscale16);
+        if (img.isNull()) {
+            if (error) *error = QStringLiteral("NIfTI 16-bit 图像内存分配失败");
+            return false;
+        }
         for (int y = 0; y < dimY; ++y) {
             auto *dst = reinterpret_cast<quint16 *>(img.scanLine(y));
             const std::uint8_t *srcRow = p + static_cast<std::size_t>(y) * dimX * 2u;
@@ -519,6 +683,10 @@ bool loadNifti(const QString &path, LoadedCtImage *out, QString *error, int requ
             else vals[i] = readF64(ep, bigEndian);
         }
         out->image = mapDoublesToGray16(vals, dimX, dimY);
+        if (out->image.isNull()) {
+            if (error) *error = QStringLiteral("NIfTI 图像内存分配失败");
+            return false;
+        }
         out->validBits = 16;
     }
 
@@ -551,8 +719,14 @@ bool loadMetaImage(const QString &path, LoadedCtImage *out, QString *error, int 
     double spacingMm = 0.0;
     qint64 inlineDataPos = -1;
 
+    qint64 headerReadBytes = 0;
     while (!f.atEnd()) {
-        const QByteArray lineBytes = f.readLine();
+        const QByteArray lineBytes = f.readLine(65536);
+        headerReadBytes += lineBytes.size();
+        if (headerReadBytes > kMaxMetaHeaderBytes) {
+            if (error) *error = QStringLiteral("MetaImage 头部超出 1 MiB 安全上限");
+            return false;
+        }
         const QString line = QString::fromUtf8(lineBytes).trimmed();
         const int eq = line.indexOf(QLatin1Char('='));
         if (eq <= 0) continue;
@@ -613,8 +787,48 @@ bool loadMetaImage(const QString &path, LoadedCtImage *out, QString *error, int 
     if (inlineDataPos >= 0) {
         opts.headerBytes = static_cast<int>(inlineDataPos);
     } else {
-        const QFileInfo fi(path);
-        targetPath = QFileInfo(dataFile).isAbsolute() ? dataFile : fi.dir().filePath(dataFile);
+        // Security boundary (P1-14): strictly confine ElementDataFile to the .mhd
+        // directory or its subdirectories. Reject absolute paths, drive prefixes,
+        // UNC paths (\\server\share), NTFS ADS (:), and any '..' traversal or symlink escape.
+        const QString normalizedRel = QString(dataFile).replace(QLatin1Char('\\'), QLatin1Char('/'));
+        if (normalizedRel.isEmpty() ||
+            normalizedRel.startsWith(QLatin1Char('/')) ||
+            normalizedRel.contains(QLatin1Char(':')) ||
+            QFileInfo(dataFile).isAbsolute()) {
+            if (error) *error = QStringLiteral("MetaImage ElementDataFile 禁止绝对路径、UNC 或驱动器前缀");
+            return false;
+        }
+        const QStringList segments = normalizedRel.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        if (segments.isEmpty()) {
+            if (error) *error = QStringLiteral("MetaImage ElementDataFile 路径无效");
+            return false;
+        }
+        for (const QString &seg : segments) {
+            if (seg == QStringLiteral("..")) {
+                if (error) *error = QStringLiteral("MetaImage ElementDataFile 禁止上级目录遍历（..）");
+                return false;
+            }
+        }
+        const QFileInfo headerInfo(path);
+        const QString baseCanon = headerInfo.dir().canonicalPath().isEmpty()
+                                      ? headerInfo.absolutePath()
+                                      : headerInfo.dir().canonicalPath();
+        const QString candidate = QDir::cleanPath(headerInfo.dir().filePath(normalizedRel));
+        if (!isPathWithinDirectory(candidate, baseCanon)) {
+            if (error) *error = QStringLiteral("MetaImage ElementDataFile 路径越界，已拒绝读取");
+            return false;
+        }
+        const QFileInfo targetInfo(candidate);
+        if (targetInfo.exists()) {
+            const QString targetCanon = targetInfo.canonicalFilePath();
+            if (!isPathWithinDirectory(targetCanon, baseCanon)) {
+                if (error) *error = QStringLiteral("MetaImage ElementDataFile 符号链接目标越界，已拒绝读取");
+                return false;
+            }
+            targetPath = targetCanon;
+        } else {
+            targetPath = candidate;
+        }
         opts.headerBytes = 0;
     }
 
@@ -634,11 +848,6 @@ enum class TiffLoadStatus {
     UnsupportedFallback,
     Corrupt,
 };
-
-bool sliceFits(std::uint64_t off, std::uint64_t len, std::size_t fileSize) noexcept {
-    const auto sz64 = static_cast<std::uint64_t>(fileSize);
-    return off <= sz64 && len <= (sz64 - off);
-}
 
 QImage applyTiffOrientation(const QImage &src, int orientation) {
     if (src.isNull() || orientation <= 1 || orientation > 8) return src;
@@ -864,7 +1073,53 @@ TiffLoadStatus tryLoadBaselineOrFloatTiff(const QString &path, LoadedCtImage *ou
     }
 
     const bool whiteIsZero = (photometric == 0);
-    const std::uint64_t pixelCount = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
+    std::uint64_t pixelCount = 0;
+    if (!checkedMulU64(static_cast<std::uint64_t>(width), static_cast<std::uint64_t>(height),
+                       &pixelCount) ||
+        pixelCount == 0 || pixelCount > kMaxSingleFramePixels) {
+        if (error) *error = QStringLiteral("TIFF 单帧像素数超出安全上限（256M 像素）");
+        return TiffLoadStatus::Corrupt;
+    }
+
+    const bool supportedFastPath =
+        (sampleFormat == 3 && bps == 32) ||
+        (sampleFormat == 1 && (bps == 16 || bps == 8));
+    if (!supportedFastPath) {
+        return TiffLoadStatus::UnsupportedFallback;
+    }
+
+    // Validate strip offsets, bounds, and total pixel byte coverage BEFORE allocating
+    // QImage or std::vector<double> to defeat tiny-file multi-GiB preallocation bombs (P1-14).
+    const std::uint64_t bytesPerSample = static_cast<std::uint64_t>(bps / 8);
+    std::uint64_t requiredBytes = 0;
+    if (!checkedMulU64(pixelCount, bytesPerSample, &requiredBytes)) {
+        if (error) *error = QStringLiteral("TIFF 像素字节数溢出");
+        return TiffLoadStatus::Corrupt;
+    }
+    std::uint64_t availableBytes = 0;
+    for (std::size_t s = 0; s < stripOffsets.size(); ++s) {
+        const std::uint64_t off = stripOffsets[s];
+        if (off > static_cast<std::uint64_t>(sz)) {
+            if (error) *error = QStringLiteral("TIFF 条带偏移越界");
+            return TiffLoadStatus::Corrupt;
+        }
+        const std::uint64_t len = (s < stripCounts.size())
+                                      ? static_cast<std::uint64_t>(stripCounts[s])
+                                      : (static_cast<std::uint64_t>(sz) - off);
+        if (!sliceFits(off, len, static_cast<std::uint64_t>(sz))) {
+            if (error) *error = QStringLiteral("TIFF 数据条带截断");
+            return TiffLoadStatus::Corrupt;
+        }
+        const std::uint64_t usable = (len / bytesPerSample) * bytesPerSample;
+        if (!checkedAddU64(availableBytes, usable, &availableBytes)) {
+            availableBytes = requiredBytes;
+            break;
+        }
+    }
+    if (availableBytes < requiredBytes) {
+        if (error) *error = QStringLiteral("TIFF 像素数据不完整（条带总有效字节数不足）");
+        return TiffLoadStatus::Corrupt;
+    }
 
     if (sampleFormat == 3 && bps == 32) {
         std::vector<double> vals;
@@ -1021,8 +1276,9 @@ bool loadRawBinaryImage(const QString &path,
                         const RawImportOptions &opts,
                         LoadedCtImage *out,
                         QString *error) {
-    if (!out || opts.width <= 0 || opts.height <= 0) {
-        if (error) *error = QStringLiteral("RAW 图像尺寸参数无效");
+    if (!out || opts.width <= 0 || opts.height <= 0 ||
+        opts.headerBytes < 0 || opts.sliceIndex < 0) {
+        if (error) *error = QStringLiteral("RAW 图像尺寸或偏移参数无效");
         return false;
     }
     QFile f(path);
@@ -1030,6 +1286,12 @@ bool loadRawBinaryImage(const QString &path,
         if (error) *error = QStringLiteral("无法打开 RAW 文件：%1").arg(f.errorString());
         return false;
     }
+    const qint64 fileSizeRaw = f.size();
+    if (fileSizeRaw < 0) {
+        if (error) *error = QStringLiteral("无法读取 RAW 文件大小");
+        return false;
+    }
+    const std::uint64_t fileSize64 = static_cast<std::uint64_t>(fileSizeRaw);
     int elemBytes = 2;
     QString label = QStringLiteral("RAW UInt16");
     switch (opts.pixelType) {
@@ -1039,18 +1301,32 @@ bool loadRawBinaryImage(const QString &path,
     case RawPixelType::Float32: elemBytes = 4; label = QStringLiteral("RAW Float32→16"); break;
     }
 
-    const qint64 sliceBytes =
-        static_cast<qint64>(opts.width) * static_cast<qint64>(opts.height) * elemBytes;
-    const qint64 offset = static_cast<qint64>(std::max(0, opts.headerBytes)) +
-                          static_cast<qint64>(std::max(0, opts.sliceIndex)) * sliceBytes;
-    if (offset + sliceBytes > f.size()) {
+    std::uint64_t pixelCount64 = 0;
+    std::uint64_t sliceBytes64 = 0;
+    std::uint64_t sliceOff64 = 0;
+    std::uint64_t offset64 = 0;
+    if (!checkedMulU64(static_cast<std::uint64_t>(opts.width),
+                       static_cast<std::uint64_t>(opts.height), &pixelCount64) ||
+        pixelCount64 == 0 || pixelCount64 > kMaxSingleFramePixels ||
+        !checkedMulU64(pixelCount64, static_cast<std::uint64_t>(elemBytes), &sliceBytes64) ||
+        sliceBytes64 > static_cast<std::uint64_t>((std::numeric_limits<qint64>::max)()) ||
+        !checkedMulU64(static_cast<std::uint64_t>(opts.sliceIndex), sliceBytes64, &sliceOff64) ||
+        !checkedAddU64(static_cast<std::uint64_t>(opts.headerBytes), sliceOff64, &offset64) ||
+        offset64 > static_cast<std::uint64_t>((std::numeric_limits<qint64>::max)())) {
+        if (error) *error = QStringLiteral("RAW 尺寸或切片偏移超出安全上限（256M 像素）");
+        return false;
+    }
+    if (!sliceFits(offset64, sliceBytes64, fileSize64)) {
         if (error) {
-            *error = QStringLiteral("RAW 文件字节数不足（需要 %1 字节，实际 %2 字节）")
-                         .arg(offset + sliceBytes)
-                         .arg(f.size());
+            *error = QStringLiteral("RAW 文件字节数不足（偏移 %1 + 切片 %2 超出实际 %3 字节）")
+                         .arg(offset64)
+                         .arg(sliceBytes64)
+                         .arg(fileSize64);
         }
         return false;
     }
+    const qint64 sliceBytes = static_cast<qint64>(sliceBytes64);
+    const qint64 offset = static_cast<qint64>(offset64);
     if (!f.seek(offset)) {
         if (error) *error = QStringLiteral("RAW 文件定位失败");
         return false;
@@ -1061,10 +1337,14 @@ bool loadRawBinaryImage(const QString &path,
         return false;
     }
     const auto *p = reinterpret_cast<const std::uint8_t *>(buf.constData());
-    const std::size_t n = static_cast<std::size_t>(opts.width) * static_cast<std::size_t>(opts.height);
+    const std::size_t n = static_cast<std::size_t>(pixelCount64);
 
     if (opts.pixelType == RawPixelType::UInt8) {
         QImage img(opts.width, opts.height, QImage::Format_Grayscale8);
+        if (img.isNull()) {
+            if (error) *error = QStringLiteral("RAW 8-bit 图像内存分配失败");
+            return false;
+        }
         for (int y = 0; y < opts.height; ++y) {
             std::memcpy(img.scanLine(y), p + static_cast<std::size_t>(y) * opts.width, opts.width);
         }
@@ -1072,6 +1352,10 @@ bool loadRawBinaryImage(const QString &path,
         out->validBits = 8;
     } else if (opts.pixelType == RawPixelType::UInt16) {
         QImage img(opts.width, opts.height, QImage::Format_Grayscale16);
+        if (img.isNull()) {
+            if (error) *error = QStringLiteral("RAW 16-bit 图像内存分配失败");
+            return false;
+        }
         for (int y = 0; y < opts.height; ++y) {
             auto *dst = reinterpret_cast<quint16 *>(img.scanLine(y));
             const std::uint8_t *row = p + static_cast<std::size_t>(y) * opts.width * 2u;
@@ -1089,14 +1373,23 @@ bool loadRawBinaryImage(const QString &path,
             }
         }
         out->image = mapDoublesToGray16(vals, opts.width, opts.height);
+        if (out->image.isNull()) {
+            if (error) *error = QStringLiteral("RAW 图像内存分配失败");
+            return false;
+        }
         out->validBits = 16;
     }
 
     out->formatDescription = label;
     out->pixelSpacingMm = std::max(0.0, opts.pixelSpacingMm);
-    out->sliceCount = static_cast<int>(
-        std::max<qint64>(1, (f.size() - std::max(0, opts.headerBytes)) / std::max<qint64>(1, sliceBytes)));
-    out->sliceIndex = std::max(0, opts.sliceIndex);
+    const std::uint64_t payload64 =
+        fileSize64 >= static_cast<std::uint64_t>(opts.headerBytes)
+            ? (fileSize64 - static_cast<std::uint64_t>(opts.headerBytes))
+            : 0ULL;
+    const std::uint64_t sliceCnt64 = std::max<std::uint64_t>(1ULL, payload64 / sliceBytes64);
+    out->sliceCount = static_cast<int>(std::min<std::uint64_t>(
+        sliceCnt64, static_cast<std::uint64_t>((std::numeric_limits<int>::max)())));
+    out->sliceIndex = opts.sliceIndex;
     return !out->image.isNull();
 }
 

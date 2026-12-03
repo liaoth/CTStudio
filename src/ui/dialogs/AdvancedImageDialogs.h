@@ -5,6 +5,7 @@
 #include "processing/ItkAlgorithms.h"
 #include "processing/ProcessingPresetStore.h"
 
+#include <QPointer>
 #include <QVector>
 #include <QWidget>
 
@@ -16,6 +17,7 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QHideEvent;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -60,7 +62,11 @@ public:
     std::function<void(quint64, int, const QString &)> onTaskUpdate;
     std::function<void(quint64)> onTaskFinish;
 
+protected:
+    void hideEvent(QHideEvent *event) override;
+
 private:
+    void clearOverlayWindow();
     void refreshMapSummary();
     void loadOrBuildDark(bool fromActiveWindow);
     void loadOrBuildFlat(bool fromActiveWindow);
@@ -74,6 +80,9 @@ private:
     ActiveWindowGetter activeWindowGetter_;
     OpenWindowsGetter openWindowsGetter_;
     CreateResultWindowCallback createWindowCb_;
+    std::uint64_t calibInstanceId_ = 0;
+    quint64 activeCalibTaskId_ = 0;
+    QPointer<ImageWindow> overlayWindow_;
 
     QTabWidget *tabs_ = nullptr;
     QLabel *targetWindowLabel_ = nullptr;

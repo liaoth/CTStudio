@@ -463,14 +463,31 @@ FilterExecutionResult fuseHdrImages(const std::vector<cv::Mat> &frames,
         return res;
     }
 
-    const cv::Size sz = frames.front().size();
-    const int depth = frames.front().depth();
-    const double maxVal = dynamicRangeMax(frames.front());
+    const cv::Mat *firstValid = nullptr;
+    for (const auto &f : frames) {
+        if (!f.empty()) {
+            firstValid = &f;
+            break;
+        }
+    }
+    if (!firstValid) {
+        res.errorMessage = QStringLiteral("有效输入图像为空");
+        return res;
+    }
+    const cv::Size sz = firstValid->size();
+    const int depth = firstValid->depth();
+    const double maxVal = dynamicRangeMax(*firstValid);
 
     std::vector<cv::Mat> valid;
     for (const auto &f : frames) {
         if (!f.empty() && f.size() == sz && f.depth() == depth) {
-            valid.push_back(f);
+            if (f.channels() == 1) {
+                valid.push_back(f);
+            } else {
+                cv::Mat g;
+                cv::cvtColor(f, g, f.channels() == 4 ? cv::COLOR_BGRA2GRAY : cv::COLOR_BGR2GRAY);
+                valid.push_back(std::move(g));
+            }
         }
     }
     if (valid.size() < 2) {
@@ -591,17 +608,32 @@ FilterExecutionResult fuseHdrImages(const std::vector<cv::Mat> &frames,
             cv::divide(scaled, scaled + 1.0, mapped64);
             cv::normalize(mapped64, mapped64, 0.0, 1.0, cv::NORM_MINMAX);
         } else if (opts.toneCurve == HdrToneCurve::Drago) {
-            // Drago adaptive logarithmic mapping
+            // Drago adaptive logarithmic mapping (guard against NaN/Inf on flat/zero radiance)
             cv::Mat hdr32C3;
             cv::Mat hdr32;
             hdr64.convertTo(hdr32, CV_32F);
-            cv::cvtColor(hdr32, hdr32C3, cv::COLOR_GRAY2BGR);
-            auto drago = cv::createTonemapDrago(static_cast<float>(std::clamp(opts.toneGamma, 0.5, 3.0)), 1.0f, 0.85f);
-            cv::Mat tm32C3, tm32;
-            drago->process(hdr32C3, tm32C3);
-            cv::cvtColor(tm32C3, tm32, cv::COLOR_BGR2GRAY);
-            tm32.convertTo(mapped64, CV_64F);
-            cv::normalize(mapped64, mapped64, 0.0, 1.0, cv::NORM_MINMAX);
+            cv::patchNaNs(hdr32, 0.0);
+            cv::max(hdr32, 0.0f, hdr32);
+            double dMin = 0.0, dMax = 0.0;
+            cv::minMaxLoc(hdr32, &dMin, &dMax);
+            if (dMax - dMin <= 1e-9 || !std::isfinite(dMax)) {
+                mapped64 = cv::Mat(hdr64.size(), CV_64F, cv::Scalar(0.5));
+            } else {
+                cv::cvtColor(hdr32, hdr32C3, cv::COLOR_GRAY2BGR);
+                auto drago = cv::createTonemapDrago(static_cast<float>(std::clamp(opts.toneGamma, 0.5, 3.0)), 1.0f, 0.85f);
+                cv::Mat tm32C3, tm32;
+                drago->process(hdr32C3, tm32C3);
+                cv::cvtColor(tm32C3, tm32, cv::COLOR_BGR2GRAY);
+                cv::patchNaNs(tm32, 0.0);
+                tm32.convertTo(mapped64, CV_64F);
+                double tMin = 0.0, tMax = 0.0;
+                cv::minMaxLoc(mapped64, &tMin, &tMax);
+                if (tMax - tMin > 1e-9 && std::isfinite(tMin) && std::isfinite(tMax)) {
+                    cv::normalize(mapped64, mapped64, 0.0, 1.0, cv::NORM_MINMAX);
+                } else {
+                    mapped64.setTo(0.5);
+                }
+            }
         } else {
             cv::normalize(hdr64, mapped64, 0.0, 1.0, cv::NORM_MINMAX);
         }
@@ -639,16 +671,33 @@ FilterExecutionResult stitchImages(const std::vector<cv::Mat> &frames,
         return res;
     }
 
-    std::vector<cv::Mat> valid;
-    const int targetDepth = frames.front().depth();
+    const cv::Mat *firstNonEmpty = nullptr;
     for (const auto &f : frames) {
         if (!f.empty()) {
-            if (f.depth() == targetDepth) {
-                valid.push_back(f);
+            firstNonEmpty = &f;
+            break;
+        }
+    }
+    if (!firstNonEmpty) {
+        res.errorMessage = QStringLiteral("有效输入图像不足 2 幅");
+        return res;
+    }
+
+    std::vector<cv::Mat> valid;
+    const int targetDepth = firstNonEmpty->depth();
+    const double targetMax = dynamicRangeMax(*firstNonEmpty);
+    for (const auto &f : frames) {
+        if (!f.empty()) {
+            cv::Mat mono = f;
+            if (mono.channels() > 1) {
+                cv::cvtColor(mono, mono, mono.channels() == 4 ? cv::COLOR_BGRA2GRAY : cv::COLOR_BGR2GRAY);
+            }
+            if (mono.depth() == targetDepth) {
+                valid.push_back(std::move(mono));
             } else {
                 cv::Mat conv;
-                const double s = (targetDepth == CV_16U) ? 257.0 : (1.0 / 257.0);
-                f.convertTo(conv, targetDepth, s);
+                const double srcMax = std::max(1e-6, dynamicRangeMax(mono));
+                mono.convertTo(conv, targetDepth, targetMax / srcMax);
                 valid.push_back(std::move(conv));
             }
         }
@@ -745,7 +794,7 @@ FilterExecutionResult stitchImages(const std::vector<cv::Mat> &frames,
         ctx.reportProgress(10 + static_cast<int>((i * 35) / n));
     }
 
-    // Compute global bounding box
+    // Compute global bounding box with overflow-safe finite bounds BEFORE int cast
     double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         minX = std::min(minX, positions[i].x);
@@ -753,17 +802,21 @@ FilterExecutionResult stitchImages(const std::vector<cv::Mat> &frames,
         maxX = std::max(maxX, positions[i].x + valid[i].cols);
         maxY = std::max(maxY, positions[i].y + valid[i].rows);
     }
-    const int canvasW = std::max(1, static_cast<int>(std::ceil(maxX - minX)));
-    const int canvasH = std::max(1, static_cast<int>(std::ceil(maxY - minY)));
-    if (static_cast<std::int64_t>(canvasW) * static_cast<std::int64_t>(canvasH) > 200000000LL) {
-        res.errorMessage = QStringLiteral("拼接结果画布尺寸过大（%1×%2），请检查重叠比例或输入顺序")
-                               .arg(canvasW).arg(canvasH);
+    const double spanW = maxX - minX;
+    const double spanH = maxY - minY;
+    if (!std::isfinite(spanW) || !std::isfinite(spanH) ||
+        spanW <= 0.0 || spanH <= 0.0 ||
+        spanW > 32768.0 || spanH > 32768.0 ||
+        spanW * spanH > 200000000.0) {
+        res.errorMessage = QStringLiteral("拼接结果画布尺寸非法或过大，请检查重叠比例或输入顺序");
         return res;
     }
+    const int canvasW = std::max(1, static_cast<int>(std::ceil(spanW)));
+    const int canvasH = std::max(1, static_cast<int>(std::ceil(spanH)));
 
     cv::Mat canvas32 = cv::Mat::zeros(canvasH, canvasW, CV_32FC1);
     cv::Mat canvasMask = cv::Mat::zeros(canvasH, canvasW, CV_8UC1);
-    const double maxVal = (targetDepth == CV_16U) ? 65535.0 : 255.0;
+    const double maxVal = targetMax;
 
     for (std::size_t i = 0; i < n; ++i) {
         if (ctx.isCanceled()) {

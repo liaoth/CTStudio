@@ -127,6 +127,12 @@ public:
         return !workingOutputPath_.isEmpty() ? workingOutputPath_ : originalSourcePath_;
     }
     int sampleIndex() const noexcept { return sampleIndex_; }
+    const std::optional<io::RawImportOptions> &rawImportOptions() const noexcept {
+        return rawImportOptions_;
+    }
+    void setRawImportOptions(std::optional<io::RawImportOptions> opts) {
+        rawImportOptions_ = std::move(opts);
+    }
     QString title() const { return title_; }
     void setTitle(const QString &title);
     QString formatDescription() const { return formatDescription_; }
@@ -266,6 +272,7 @@ private:
     QString originalSourcePath_;
     QString workingOutputPath_;
     int sampleIndex_ = -1;
+    std::optional<io::RawImportOptions> rawImportOptions_;
     QString title_;
     QString formatDescription_;
     QString activeFilterLabel_;

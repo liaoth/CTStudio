@@ -33,6 +33,13 @@ endif()
 include(FetchContent)
 include(CMakePackageConfigHelpers)
 
+# Exclude fetched third-party dependencies from top-level install rules so their
+# private static libraries / CMake exports do not pollute CTStudio's install tree.
+set(_ct_fc_exclude "")
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+    set(_ct_fc_exclude EXCLUDE_FROM_ALL)
+endif()
+
 # ---------------------------------------------------------------------------
 # QWindowKit 1.5.1 (Apache-2.0), pinned to the merged #258 fix.
 #
@@ -45,12 +52,15 @@ set(QWINDOWKIT_BUILD_WIDGETS ON CACHE BOOL "" FORCE)
 set(QWINDOWKIT_BUILD_QUICK OFF CACHE BOOL "" FORCE)
 set(QWINDOWKIT_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(QWINDOWKIT_BUILD_DOCUMENTATIONS OFF CACHE BOOL "" FORCE)
+# Keep export metadata enabled for SARibbon's internal CMake validation while
+# EXCLUDE_FROM_ALL suppresses third-party install rules from our install tree.
 set(QWINDOWKIT_INSTALL ON CACHE BOOL "" FORCE)
 set(QWINDOWKIT_ENABLE_WINDOWS_SYSTEM_BORDERS ON CACHE BOOL "" FORCE)
 FetchContent_Declare(qwindowkit
     GIT_REPOSITORY https://github.com/stdware/qwindowkit.git
     GIT_TAG 99f08b16f74b957fd1c66919db48e949475e344f
-    GIT_PROGRESS TRUE)
+    GIT_PROGRESS TRUE
+    ${_ct_fc_exclude})
 FetchContent_MakeAvailable(qwindowkit)
 
 # ---------------------------------------------------------------------------
@@ -63,7 +73,8 @@ set(QTADS_VERSION 5.1.1)
 FetchContent_Declare(qt_advanced_docking
     URL https://codeload.github.com/githubuser0xFFFF/Qt-Advanced-Docking-System/tar.gz/refs/tags/v5.1.1
     URL_HASH SHA256=9ce947acbb1984946f9145c976e42e6984f99b98fb414dd7354a290af6d4ff04
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    ${_ct_fc_exclude})
 FetchContent_MakeAvailable(qt_advanced_docking)
 
 # ---------------------------------------------------------------------------
@@ -86,7 +97,8 @@ set(CMAKE_DEBUG_POSTFIX "d" CACHE STRING "Debug postfix for dependency targets" 
 FetchContent_Declare(saribbon
     GIT_REPOSITORY https://github.com/czyt1988/SARibbon.git
     GIT_TAG 959e2049197ba1a5561e42832c2f9c1671196df7
-    GIT_PROGRESS TRUE)
+    GIT_PROGRESS TRUE
+    ${_ct_fc_exclude})
 FetchContent_MakeAvailable(saribbon)
 
 # ---------------------------------------------------------------------------
@@ -100,7 +112,8 @@ set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(spdlog
     URL https://codeload.github.com/gabime/spdlog/tar.gz/refs/tags/v1.17.0
     URL_HASH SHA256=d8862955c6d74e5846b3f580b1605d2428b11d97a410d86e2fb13e857cd3a744
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    ${_ct_fc_exclude})
 FetchContent_MakeAvailable(spdlog)
 
 # Resolve the ADS target and put the shared DLL next to the application and
@@ -121,7 +134,8 @@ endif()
 
 function(ct_enable_utf8 target)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /utf-8)
+        target_compile_options(${target} PRIVATE
+            /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
     endif()
 endfunction()
 
@@ -309,8 +323,13 @@ add_library(ct_image_processing STATIC
     third_party/edges_subpix/EdgesSubPix.cpp)
 target_include_directories(ct_image_processing PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/edges_subpix
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/edges_subpix)
+target_include_directories(ct_image_processing SYSTEM PUBLIC
     ${OpenCV_INCLUDE_DIRS})
+if(MSVC)
+    set_source_files_properties(third_party/edges_subpix/EdgesSubPix.cpp
+        PROPERTIES COMPILE_OPTIONS "/W3")
+endif()
 target_compile_definitions(ct_image_processing PRIVATE CT_HAVE_OPENCV_STITCHING=1)
 target_link_libraries(ct_image_processing
     PUBLIC Qt6::Gui ct_image_io
@@ -320,7 +339,7 @@ target_link_libraries(ct_image_processing
 if(CT_HAVE_ITK_BACKEND)
     target_compile_definitions(ct_image_processing PRIVATE CT_HAVE_ITK=1)
     target_link_libraries(ct_image_processing PRIVATE ${ITK_LIBRARIES})
-    target_include_directories(ct_image_processing PRIVATE ${ITK_INCLUDE_DIRS})
+    target_include_directories(ct_image_processing SYSTEM PRIVATE ${ITK_INCLUDE_DIRS})
     if(MSVC)
         set_source_files_properties(src/processing/ItkAlgorithms.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
     endif()
@@ -351,46 +370,89 @@ target_link_libraries(ct_image_pipeline
 ct_enable_utf8(ct_image_pipeline)
 set_target_properties(ct_image_pipeline PROPERTIES DEBUG_POSTFIX "")
 
-# Copy OpenCV, ZLIB, and (if present) ITK runtime DLLs next to executables in the build tree once
+# Copy ONLY *.dll runtime binaries for OpenCV, config-matched ZLIB, ITK, and
+# (when testing) Qt6::Test next to build-tree executables (no PDBs or junk).
 set(CT_RUNTIME_DLL_STAMP "${CMAKE_BINARY_DIR}/runtime-dlls.stamp")
-get_filename_component(_ct_zlib_lib_dir "${ZLIB_LIBRARY_RELEASE}" DIRECTORY)
-if(NOT _ct_zlib_lib_dir)
-    get_filename_component(_ct_zlib_lib_dir "${ZLIB_LIBRARIES}" DIRECTORY)
+set(_ct_is_debug FALSE)
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(_ct_is_debug TRUE)
 endif()
-get_filename_component(_ct_vcpkg_root "${_ct_zlib_lib_dir}" DIRECTORY)
-set(_ct_zlib_dll_rel "${_ct_vcpkg_root}/bin/z.dll")
-set(_ct_zlib_dll_dbg "${_ct_vcpkg_root}/debug/bin/zd.dll")
-set(_ct_extra_dll_cmds "")
-if(EXISTS "${_ct_zlib_dll_rel}")
-    list(APPEND _ct_extra_dll_cmds
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ct_zlib_dll_rel}" "${CMAKE_BINARY_DIR}")
+
+set(_ct_zlib_lib_dir "")
+if(_ct_is_debug AND ZLIB_LIBRARY_DEBUG AND EXISTS "${ZLIB_LIBRARY_DEBUG}")
+    get_filename_component(_ct_zlib_lib_dir "${ZLIB_LIBRARY_DEBUG}" DIRECTORY)
+elseif(ZLIB_LIBRARY_RELEASE AND EXISTS "${ZLIB_LIBRARY_RELEASE}")
+    get_filename_component(_ct_zlib_lib_dir "${ZLIB_LIBRARY_RELEASE}" DIRECTORY)
+elseif(ZLIB_LIBRARIES)
+    list(GET ZLIB_LIBRARIES 0 _ct_zlib_first)
+    get_filename_component(_ct_zlib_lib_dir "${_ct_zlib_first}" DIRECTORY)
 endif()
-if(EXISTS "${_ct_zlib_dll_dbg}")
-    list(APPEND _ct_extra_dll_cmds
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ct_zlib_dll_dbg}" "${CMAKE_BINARY_DIR}")
+
+set(_ct_vcpkg_root "")
+if(_ct_zlib_lib_dir)
+    get_filename_component(_ct_parent1 "${_ct_zlib_lib_dir}" DIRECTORY)
+    get_filename_component(_ct_parent1_name "${_ct_parent1}" NAME)
+    if(_ct_parent1_name STREQUAL "debug")
+        get_filename_component(_ct_vcpkg_root "${_ct_parent1}" DIRECTORY)
+    else()
+        set(_ct_vcpkg_root "${_ct_parent1}")
+    endif()
 endif()
+
+set(_ct_zlib_dll_rel "")
+foreach(_cand IN ITEMS "zlib1.dll" "z.dll")
+    if(_ct_vcpkg_root AND EXISTS "${_ct_vcpkg_root}/bin/${_cand}")
+        set(_ct_zlib_dll_rel "${_ct_vcpkg_root}/bin/${_cand}")
+        break()
+    endif()
+endforeach()
+
+set(_ct_zlib_dll_dbg "")
+foreach(_cand IN ITEMS "zlibd1.dll" "zd.dll" "zlib1.dll" "z.dll")
+    if(_ct_vcpkg_root AND EXISTS "${_ct_vcpkg_root}/debug/bin/${_cand}")
+        set(_ct_zlib_dll_dbg "${_ct_vcpkg_root}/debug/bin/${_cand}")
+        break()
+    endif()
+endforeach()
+
+if(_ct_is_debug AND _ct_zlib_dll_dbg)
+    set(_ct_zlib_dll_active "${_ct_zlib_dll_dbg}")
+else()
+    set(_ct_zlib_dll_active "${_ct_zlib_dll_rel}")
+endif()
+
+set(_ct_itk_prefix "")
+set(_ct_itk_bin_active "")
 if(CT_HAVE_ITK_BACKEND AND ITK_DIR)
     get_filename_component(_ct_itk_share "${ITK_DIR}" DIRECTORY)
     get_filename_component(_ct_itk_prefix "${_ct_itk_share}" DIRECTORY)
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND EXISTS "${_ct_itk_prefix}/debug/bin")
-        list(APPEND _ct_extra_dll_cmds
-            COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_ct_itk_prefix}/debug/bin" "${CMAKE_BINARY_DIR}")
+    if(_ct_is_debug AND EXISTS "${_ct_itk_prefix}/debug/bin")
+        set(_ct_itk_bin_active "${_ct_itk_prefix}/debug/bin")
     elseif(EXISTS "${_ct_itk_prefix}/bin")
-        list(APPEND _ct_extra_dll_cmds
-            COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_ct_itk_prefix}/bin" "${CMAKE_BINARY_DIR}")
+        set(_ct_itk_bin_active "${_ct_itk_prefix}/bin")
     endif()
 endif()
+
+set(_ct_qt_test_dll_arg "")
+if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    set(_ct_qt_test_dll_arg "-DCT_QT_TEST_DLL=$<TARGET_FILE:Qt6::Test>")
+endif()
+
 set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
 file(WRITE "${_ct_dll_manifest}"
-    "OPENCV=${OpenCV_DIR}\nITK=${CT_HAVE_ITK_BACKEND}:${ITK_DIR}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\n")
+    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
-            "$<TARGET_FILE_DIR:opencv_core>"
-            "${CMAKE_BINARY_DIR}"
-    ${_ct_extra_dll_cmds}
+    COMMAND "${CMAKE_COMMAND}"
+            "-DCT_OUT_DIR=${CMAKE_BINARY_DIR}"
+            "-DCT_OPENCV_BIN_DIR=$<TARGET_FILE_DIR:opencv_core>"
+            "-DCT_ITK_BIN_DIR=${_ct_itk_bin_active}"
+            "-DCT_ZLIB_DLL=${_ct_zlib_dll_active}"
+            ${_ct_qt_test_dll_arg}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyRuntimeDlls.cmake"
     COMMAND ${CMAKE_COMMAND} -E touch "${CT_RUNTIME_DLL_STAMP}"
-    DEPENDS "${CMAKE_CURRENT_LIST_FILE}" "${_ct_dll_manifest}"
-    COMMENT "Copying OpenCV, ZLIB, and ITK runtime DLLs to build directory")
+    DEPENDS "${CMAKE_CURRENT_LIST_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyRuntimeDlls.cmake" "${_ct_dll_manifest}"
+    COMMENT "Copying config-matched OpenCV, ZLIB, ITK, and Qt6::Test runtime DLLs")
 add_custom_target(ct_opencv_dlls DEPENDS "${CT_RUNTIME_DLL_STAMP}")
 
 add_library(ct_image_core STATIC
@@ -521,6 +583,7 @@ if(BUILD_TESTING)
     target_link_libraries(WorkbenchKitTest PRIVATE
         WorkbenchWidgets ${CT_ADS_TARGET} GTest::gtest Qt6::Widgets)
     ct_enable_utf8(WorkbenchKitTest)
+    set_target_properties(WorkbenchKitTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME WorkbenchKit COMMAND WorkbenchKitTest)
     set_tests_properties(WorkbenchKit PROPERTIES TIMEOUT 90)
 
@@ -610,11 +673,13 @@ install(TARGETS CTStudio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY "$<TARGET_FILE_DIR:opencv_core>/"
     DESTINATION ${CMAKE_INSTALL_BINDIR}
     FILES_MATCHING PATTERN "*.dll")
-if(EXISTS "${_ct_zlib_dll_rel}")
+if(_ct_zlib_dll_active AND EXISTS "${_ct_zlib_dll_active}")
+    install(FILES "${_ct_zlib_dll_active}" DESTINATION ${CMAKE_INSTALL_BINDIR})
+elseif(_ct_zlib_dll_rel AND EXISTS "${_ct_zlib_dll_rel}")
     install(FILES "${_ct_zlib_dll_rel}" DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
-if(CT_HAVE_ITK_BACKEND AND DEFINED _ct_itk_prefix AND EXISTS "${_ct_itk_prefix}/bin")
-    install(DIRECTORY "${_ct_itk_prefix}/bin/"
+if(CT_HAVE_ITK_BACKEND AND _ct_itk_bin_active AND EXISTS "${_ct_itk_bin_active}")
+    install(DIRECTORY "${_ct_itk_bin_active}/"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         FILES_MATCHING PATTERN "*.dll")
 endif()
@@ -624,6 +689,26 @@ install(FILES README.md DESTINATION .)
 if(EXISTS "${qwindowkit_SOURCE_DIR}/LICENSE")
     install(FILES "${qwindowkit_SOURCE_DIR}/LICENSE"
         DESTINATION share/licenses/QWindowKit)
+endif()
+if(EXISTS "${qt_advanced_docking_SOURCE_DIR}/LICENSE")
+    install(FILES "${qt_advanced_docking_SOURCE_DIR}/LICENSE"
+        DESTINATION share/licenses/QtAdvancedDockingSystem)
+endif()
+if(EXISTS "${qt_advanced_docking_SOURCE_DIR}/gnu-lgpl-v2.1.md")
+    install(FILES "${qt_advanced_docking_SOURCE_DIR}/gnu-lgpl-v2.1.md"
+        DESTINATION share/licenses/QtAdvancedDockingSystem)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/edges_subpix/LICENSE")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/edges_subpix/LICENSE"
+        DESTINATION share/licenses/EdgesSubPix)
+endif()
+if(EXISTS "${saribbon_SOURCE_DIR}/LICENSE")
+    install(FILES "${saribbon_SOURCE_DIR}/LICENSE"
+        DESTINATION share/licenses/SARibbon)
+endif()
+if(EXISTS "${spdlog_SOURCE_DIR}/LICENSE")
+    install(FILES "${spdlog_SOURCE_DIR}/LICENSE"
+        DESTINATION share/licenses/spdlog)
 endif()
 
 qt_generate_deploy_app_script(

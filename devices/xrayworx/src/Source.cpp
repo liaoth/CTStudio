@@ -48,6 +48,7 @@ struct Source::Impl {
         std::function<Result()> run;
         std::promise<Result> result;
         bool deferredPromise = false;
+        bool urgent = false;
     };
 
     std::unique_ptr<Backend> backend;
@@ -58,6 +59,9 @@ struct Source::Impl {
     Snapshot published;
     Snapshot current; // Accessed exclusively by the STA worker thread.
     bool shuttingDown = false;
+    std::atomic<int> urgentPending{0};
+    std::chrono::milliseconds staleThreshold{3000};
+    Clock::time_point lastFreshMono{};
     std::thread worker;
 
     std::optional<std::promise<Result>> activeMaintenancePromise;
@@ -77,23 +81,35 @@ struct Source::Impl {
             std::lock_guard lock(mutex);
             shuttingDown = true;
         }
+        if (backend) {
+            backend->requestInterrupt();
+        }
         changed.notify_all();
         if (worker.joinable()) {
             worker.join();
         }
     }
 
-    std::future<Result> submit(std::function<Result()> action, bool deferredPromise = false) {
-        Command cmd{std::move(action), {}, deferredPromise};
+    std::future<Result> submit(std::function<Result()> action, bool deferredPromise = false,
+                               bool urgent = false) {
+        Command cmd{std::move(action), {}, deferredPromise, urgent};
         auto fut = cmd.result.get_future();
         {
             std::lock_guard lock(mutex);
-            if (shuttingDown || commands.size() >= 128) {
+            if (shuttingDown || (!urgent && commands.size() >= 128)) {
                 cmd.result.set_value(
                     failure(ErrorCode::Busy, "submit", "command queue unavailable"));
                 return fut;
             }
-            commands.push_back(std::move(cmd));
+            if (urgent) {
+                urgentPending.fetch_add(1, std::memory_order_acq_rel);
+                if (backend) {
+                    backend->requestInterrupt();
+                }
+                commands.push_front(std::move(cmd));
+            } else {
+                commands.push_back(std::move(cmd));
+            }
         }
         changed.notify_all();
         return fut;
@@ -158,28 +174,38 @@ struct Source::Impl {
             }
         }
 
-        if (current.state == State::Emitting) {
+        if (current.state == State::Emitting || current.state == State::Maintenance) {
+            const bool isMaint = (current.state == State::Maintenance);
+            auto abortActive = [&](Result err) {
+                if (isMaint) {
+                    (void)backend->cancelMaintenance(current.maintenance, current.telemetry);
+                }
+                enterFault(std::move(err));
+            };
             if (!t.fresh) {
-                enterFault(failure(ErrorCode::StaleState, "monitor",
-                                   "Telemetry became stale during X-ray emission"));
+                abortActive(failure(ErrorCode::StaleState, "monitor",
+                                    isMaint ? "Telemetry became stale during tube maintenance"
+                                            : "Telemetry became stale during X-ray emission"));
                 return;
             }
             if (!t.interlockOk) {
-                enterFault(failure(ErrorCode::Interlock, "monitor",
-                                   "Tube interlock opened during X-ray emission"));
+                abortActive(failure(ErrorCode::Interlock, "monitor",
+                                    isMaint ? "Tube interlock opened during tube maintenance"
+                                            : "Tube interlock opened during X-ray emission"));
                 return;
             }
             if (current.device.configuredVacuum && !t.vacuumOk) {
-                enterFault(failure(ErrorCode::SdkError, "monitor",
-                                   "Vacuum fault detected during X-ray emission"));
+                abortActive(failure(ErrorCode::SdkError, "monitor",
+                                    isMaint ? "Vacuum fault detected during tube maintenance"
+                                            : "Vacuum fault detected during X-ray emission"));
                 return;
             }
             if (!t.xrayActualOn.has_value()) {
-                enterFault(failure(ErrorCode::SdkError, "monitor",
-                                   "X-ray actual emission feedback became unreadable"));
+                abortActive(failure(ErrorCode::SdkError, "monitor",
+                                    "X-ray actual emission feedback became unreadable"));
                 return;
             }
-            if (!(*t.xrayActualOn) && !t.xrayCommandedOn) {
+            if (!isMaint && !(*t.xrayActualOn) && !t.xrayCommandedOn) {
                 setState(State::Ready);
             }
         }
@@ -202,6 +228,15 @@ struct Source::Impl {
         if (!pollRes) {
             enterFault(std::move(pollRes));
             return;
+        }
+        if (current.telemetry.fresh) {
+            lastFreshMono = Clock::now();
+            if (current.telemetry.updatedAtMono == Clock::time_point{}) {
+                current.telemetry.updatedAtMono = lastFreshMono;
+            }
+        } else if (staleThreshold.count() > 0 && lastFreshMono != Clock::time_point{} &&
+                   (Clock::now() - lastFreshMono) > staleThreshold) {
+            current.telemetry.fresh = false;
         }
 
         observeTelemetryTransitions();
@@ -291,6 +326,13 @@ struct Source::Impl {
 
             try {
                 if (cmd) {
+                    if (cmd->urgent) {
+                        if (urgentPending.fetch_sub(1, std::memory_order_acq_rel) <= 1) {
+                            backend->clearInterrupt();
+                        }
+                    } else if (urgentPending.load(std::memory_order_acquire) == 0) {
+                        backend->clearInterrupt();
+                    }
                     if (cmd->deferredPromise) {
                         // Start maintenance asynchronously so XRayOff/cancel remain responsive.
                         auto startRes = cmd->run();
@@ -397,6 +439,11 @@ std::future<Result> Source::connect(ConnectionOptions options) {
             p->setState(State::Disconnected);
             return res;
         }
+        p->staleThreshold = options.staleThreshold;
+        p->lastFreshMono = tel.fresh ? Clock::now() : Clock::time_point{};
+        if (tel.fresh && tel.updatedAtMono == Clock::time_point{}) {
+            tel.updatedAtMono = p->lastFreshMono;
+        }
         p->current.device = std::move(info);
         p->current.telemetry = std::move(tel);
         p->current.maintenance = {};
@@ -413,25 +460,33 @@ std::future<Result> Source::connect(ConnectionOptions options) {
 }
 
 std::future<Result> Source::disconnect() {
-    return impl_->submit([p = impl_.get()]() -> Result {
-        if (p->current.state == State::Disconnected) {
-            return Result::success();
-        }
-        if (p->current.state == State::Maintenance) {
-            (void)p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
-            p->resolveActiveMaintenance(
-                failure(ErrorCode::Canceled, "disconnect", "canceled by disconnect"));
-        }
-        (void)p->backend->requestXRayOff(p->current.telemetry);
-        auto res = p->backend->disconnect();
-        p->current.device = {};
-        p->current.telemetry = {};
-        p->current.maintenance = {};
-        p->lastFlashoverCount = 0;
-        p->lastLockingXray = false;
-        p->setState(res ? State::Disconnected : State::Faulted);
-        return res;
-    });
+    return impl_->submit(
+        [p = impl_.get()]() -> Result {
+            if (p->current.state == State::Disconnected) {
+                return Result::success();
+            }
+            if (p->current.state == State::Maintenance) {
+                (void)p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
+                p->resolveActiveMaintenance(
+                    failure(ErrorCode::Canceled, "disconnect", "canceled by disconnect"));
+            }
+            auto offRes = p->backend->requestXRayOff(p->current.telemetry);
+            auto discRes = p->backend->disconnect();
+            p->current.device = {};
+            p->current.telemetry = {};
+            p->current.maintenance = {};
+            p->lastFlashoverCount = 0;
+            p->lastLockingXray = false;
+            p->lastFreshMono = Clock::time_point{};
+            if (!offRes) {
+                p->current.lastError = offRes;
+                p->setState(State::Disconnected);
+                return offRes;
+            }
+            p->setState(discRes ? State::Disconnected : State::Faulted);
+            return discRes;
+        },
+        false, true);
 }
 
 std::future<Result> Source::query() {
@@ -491,17 +546,19 @@ std::future<Result> Source::runMaintenance(MaintenanceOptions options) {
 }
 
 std::future<Result> Source::cancelMaintenance() {
-    return impl_->submit([p = impl_.get()]() -> Result {
-        if (p->current.state != State::Maintenance) {
-            return Result::success();
-        }
-        auto res = p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
-        p->current.maintenance.active = false;
-        p->resolveActiveMaintenance(
-            failure(ErrorCode::Canceled, "cancelMaintenance", "maintenance canceled"));
-        p->setState(res ? State::Ready : State::Faulted);
-        return res;
-    });
+    return impl_->submit(
+        [p = impl_.get()]() -> Result {
+            if (p->current.state != State::Maintenance) {
+                return Result::success();
+            }
+            auto res = p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
+            p->current.maintenance.active = false;
+            p->resolveActiveMaintenance(
+                failure(ErrorCode::Canceled, "cancelMaintenance", "maintenance canceled"));
+            p->setState(res ? State::Ready : State::Faulted);
+            return res;
+        },
+        false, true);
 }
 
 std::future<Result> Source::requestXRayOn() {
@@ -521,26 +578,28 @@ std::future<Result> Source::requestXRayOn() {
 }
 
 std::future<Result> Source::requestXRayOff() {
-    return impl_->submit([p = impl_.get()]() -> Result {
-        if (p->current.state == State::Disconnected) {
+    return impl_->submit(
+        [p = impl_.get()]() -> Result {
+            if (p->current.state == State::Disconnected) {
+                return Result::success();
+            }
+            if (p->current.state == State::Maintenance) {
+                (void)p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
+                p->resolveActiveMaintenance(
+                    failure(ErrorCode::Canceled, "requestXRayOff",
+                            "maintenance aborted by X-ray OFF"));
+            }
+            auto res = p->backend->requestXRayOff(p->current.telemetry);
+            if (!res) {
+                p->enterFault(res);
+                return res;
+            }
+            if (p->current.state != State::Faulted) {
+                p->setState(State::Ready);
+            }
             return Result::success();
-        }
-        if (p->current.state == State::Maintenance) {
-            (void)p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
-            p->resolveActiveMaintenance(
-                failure(ErrorCode::Canceled, "requestXRayOff",
-                        "maintenance aborted by X-ray OFF"));
-        }
-        auto res = p->backend->requestXRayOff(p->current.telemetry);
-        if (!res) {
-            p->enterFault(res);
-            return res;
-        }
-        if (p->current.state != State::Faulted) {
-            p->setState(State::Ready);
-        }
-        return Result::success();
-    });
+        },
+        false, true);
 }
 
 std::future<Result> Source::resetFault() {

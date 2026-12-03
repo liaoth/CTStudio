@@ -23,6 +23,7 @@ public:
     void bind(QAction *action, const QString &name, int size = 20);
     void bind(QAbstractButton *button, const QString &name, int size = 20);
     void setDark(bool dark);
+    void syncTheme(bool dark, bool forceEmit = false);
     void refresh();
     bool isDark() const { return dark_; }
 

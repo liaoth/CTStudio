@@ -212,6 +212,7 @@ CachedBufferStats computeBufferStats(const ImageBuffer &buffer, int numBins) {
                         const int b = std::clamp(static_cast<int>(v * invMax * (bins - 1)), 0, bins - 1);
                         ++stripeHist[static_cast<std::size_t>(b)];
                     }
+                    acc.count += static_cast<std::uint64_t>(w);
                 } else if (fmt == PixelFormat::Gray8) {
                     for (int x = 0; x < w; ++x) {
                         const double v = static_cast<double>(row[x]);
@@ -223,20 +224,23 @@ CachedBufferStats computeBufferStats(const ImageBuffer &buffer, int numBins) {
                         const int b = std::clamp(static_cast<int>(v * invMax * (bins - 1)), 0, bins - 1);
                         ++stripeHist[static_cast<std::size_t>(b)];
                     }
+                    acc.count += static_cast<std::uint64_t>(w);
                 } else {
                     const auto *pf = reinterpret_cast<const float *>(row);
                     for (int x = 0; x < w; ++x) {
                         const double v = static_cast<double>(pf[x]);
+                        if (!std::isfinite(v)) continue;
                         acc.minV = std::min(acc.minV, v);
                         acc.maxV = std::max(acc.maxV, v);
                         acc.sum += v;
                         acc.sumSq += v * v;
                         if (v >= satThresh) ++acc.sat;
-                        const int b = std::clamp(static_cast<int>(v * invMax * (bins - 1)), 0, bins - 1);
+                        const double norm = std::clamp(v * invMax, 0.0, 1.0);
+                        const int b = std::clamp(static_cast<int>(norm * (bins - 1)), 0, bins - 1);
                         ++stripeHist[static_cast<std::size_t>(b)];
+                        ++acc.count;
                     }
                 }
-                acc.count += static_cast<std::uint64_t>(w);
             }
         }
     });
@@ -346,6 +350,7 @@ void ImageDocument::loadFromLoadedImage(const io::LoadedCtImage &loaded,
                               : QString();
     workingOutputPath_.clear();
     sampleIndex_ = (kind == DocumentSourceKind::Sample) ? sampleIndex : -1;
+    rawImportOptions_.reset();
     title_ = !title.isEmpty() ? title
                               : (!sourcePath.isEmpty() ? QFileInfo(sourcePath).completeBaseName()
                                                        : QStringLiteral("未命名图像"));
@@ -402,6 +407,7 @@ void ImageDocument::loadFromMemoryBuffer(ImageBuffer buffer,
     originalSourcePath_.clear();
     workingOutputPath_.clear();
     sampleIndex_ = -1;
+    rawImportOptions_.reset();
     title_ = title.isEmpty() ? QStringLiteral("处理结果") : title;
     formatDescription_ = !formatDescription.isEmpty()
                              ? formatDescription
@@ -431,6 +437,7 @@ void ImageDocument::loadFromFrozenSnapshot(const FrozenSnapshotData &snapshot) {
     originalSourcePath_.clear();
     workingOutputPath_.clear();
     sampleIndex_ = -1;
+    rawImportOptions_.reset();
     title_ = snapshot.title.isEmpty() ? QStringLiteral("实时快照") : snapshot.title;
     formatDescription_ = snapshot.formatDescription.isEmpty()
                              ? (isSixteenBit() ? QStringLiteral("Mono16 Snapshot") : QStringLiteral("Mono8 Snapshot"))
@@ -464,6 +471,7 @@ void ImageDocument::clear() {
     originalSourcePath_.clear();
     workingOutputPath_.clear();
     sampleIndex_ = -1;
+    rawImportOptions_.reset();
     formatDescription_.clear();
     liveStreamMeta_.clear();
     measurements_.clear();
@@ -489,6 +497,7 @@ void ImageDocument::presentLiveFrameBundle(LiveFrameBundle bundle,
     originalSourcePath_.clear();
     workingOutputPath_.clear();
     sampleIndex_ = -1;
+    rawImportOptions_.reset();
     if (!bundle.streamTitle.isEmpty()) title_ = bundle.streamTitle;
     liveStreamMeta_ = bundle.streamMeta;
     formatDescription_ = bundle.formatDescription.isEmpty()
@@ -616,6 +625,7 @@ bool ImageDocument::markSavedToFile(const QString &savedPath,
     }
     const QString abs = QFileInfo(savedPath).absoluteFilePath();
     workingOutputPath_ = abs;
+    rawImportOptions_.reset();
     if (sourceKind_ == DocumentSourceKind::Memory || sourceKind_ == DocumentSourceKind::None) {
         sourceKind_ = DocumentSourceKind::File;
         title_ = QFileInfo(abs).completeBaseName();
@@ -938,6 +948,17 @@ QJsonObject ImageDocument::sourceDescriptor() const {
     source.insert(QStringLiteral("title"), title_);
     if (sourceKind_ == DocumentSourceKind::Sample) {
         source.insert(QStringLiteral("index"), sampleIndex_);
+    } else if (sourceKind_ == DocumentSourceKind::File && rawImportOptions_.has_value()) {
+        const auto &ro = *rawImportOptions_;
+        QJsonObject rawObj;
+        rawObj.insert(QStringLiteral("width"), ro.width);
+        rawObj.insert(QStringLiteral("height"), ro.height);
+        rawObj.insert(QStringLiteral("pixelType"), static_cast<int>(ro.pixelType));
+        rawObj.insert(QStringLiteral("bigEndian"), ro.bigEndian);
+        rawObj.insert(QStringLiteral("headerBytes"), ro.headerBytes);
+        rawObj.insert(QStringLiteral("sliceIndex"), ro.sliceIndex);
+        rawObj.insert(QStringLiteral("pixelSpacingMm"), ro.pixelSpacingMm);
+        source.insert(QStringLiteral("rawOptions"), rawObj);
     }
     return source;
 }

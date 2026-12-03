@@ -3,14 +3,14 @@
 | 依赖 | 固定方式/许可来源 | 交付要求 |
 | --- | --- | --- |
 | Qt6 Widgets/Core/Gui/Svg（测试附加 Test） | 外部安装，支持范围由CMake声明；实际验收Qt6.11（`Qt6::Test` 仅在 `BUILD_TESTING=ON` 时用于测试目标，如 `CtMigrationTest`） | QWindowKit需要匹配private headers；使用者核对所用Qt许可和部署插件 |
-| ADS 5.1.1 | 根CMake URL + SHA256；LGPL-2.1，上游LICENSE | 保持共享库及所用版本许可/重链接条件，不能只复制DLL而遗漏义务 |
-| SARibbon 2.9.7 | 固定Git提交；MIT | 保留上游许可 |
-| QWindowKit 1.5.1修复提交 | 固定Git提交；Apache-2.0 | 不回退已确认的Qt6.10+原生子窗口修复；保留许可 |
-| spdlog 1.17.0 | URL + SHA256；MIT | 保留许可 |
-| OpenCV 4.12（含contrib模块） | 外部find_package；Apache-2.0（含core/imgproc/photo/ximgproc/xphoto/features2d/calib3d/video/stitching/reg） | 记录安装版本与模块，部署匹配运行库 |
-| ITK 5.4.4 | 外部find_package（独立vcpkg清单`E:/Code/_deps/itk-5.4-vcpkg`，避免影响共享vcpkg中的VTK）；Apache-2.0 | 可选后端：启用时提供反卷积与2D多尺度配准并部署ITK运行库DLL；缺失时明确返回Unavailable，不静默回落 |
-| wavelib / ZLIB | 外部find_package；上游BSD-3-Clause / Zlib | 当前工程不固定包管理器baseline，发布时记录实际版本，不虚称完全锁定 |
-| EdgesSubPix | third_party/edges_subpix；MIT LICENSE | 原始许可必须保留，项目清理不得删除归属文件 |
+| ADS 5.1.1 | 根CMake URL + SHA256；LGPL-2.1，上游LICENSE | 保持共享库及所用版本许可/重链接条件，`install()` 打包 `share/licenses/QtAdvancedDockingSystem/`（LICENSE + gnu-lgpl-v2.1.md） |
+| SARibbon 2.9.7 | 固定Git提交；MIT | `install()` 打包 `share/licenses/SARibbon/LICENSE` |
+| QWindowKit 1.5.1修复提交 | 固定Git提交；Apache-2.0 | 不回退已确认的Qt6.10+原生子窗口修复；`install()` 打包 `share/licenses/QWindowKit/LICENSE` |
+| spdlog 1.17.0 | URL + SHA256；MIT | `install()` 打包 `share/licenses/spdlog/LICENSE` |
+| OpenCV 4.12（含contrib模块） | 外部find_package；Apache-2.0（实际链接 9 个模块：core/imgproc/photo/ximgproc/xphoto/features2d/calib3d/video/stitching） | 记录安装版本与模块，部署匹配运行库 |
+| ITK 5.4.4 | 外部find_package（独立 vcpkg 前缀，经环境变量或 gitignored `CMakeUserPresets.json` 指定）；Apache-2.0 | 可选后端：启用时提供反卷积与2D多尺度配准并按配置部署匹配 ITK 运行库 DLL；缺失时明确返回 Unavailable，不静默回落 |
+| wavelib / ZLIB | 外部find_package；上游BSD-3-Clause / Zlib | 当前工程不固定包管理器baseline，构建与安装自动匹配配置对应的 `zlib1.dll`/`zlibd1.dll`/`z.dll`/`zd.dll` |
+| EdgesSubPix | third_party/edges_subpix；BSD-3-Clause（`third_party/edges_subpix/LICENSE`） | 原始许可必须保留并由 `install()` 打包至 `share/licenses/EdgesSubPix/LICENSE`，项目清理不得删除归属文件 |
 | Fluent SVG 1.1.347 | resources/icons/fluent固定资源及LICENSE | 完整SVG和许可是源码资源，不是生成物 |
 | GoogleTest | CMake固定提交；BSD-3-Clause | 仅测试，保留来源说明 |
 | Varex SDK / X-COM TLB/COM Server | 用户本机提供，版本/hash见设备SDK_REVIEW | 不随Git上传厂商头文件、TLB、DLL、设备配置或校准模板；发布前取得合法部署许可 |

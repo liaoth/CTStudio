@@ -29,11 +29,11 @@ workbench::ApplicationInfo WorkspaceLayout::createApplicationInfo() {
 void WorkspaceLayout::syncShellAppearance(workbench::WorkbenchShell &shell, bool dark) {
     auto &tm = ThemeManager::instance();
     const int rawMode = tm.mode();
+    // High-contrast mode forces effectiveDark()=true even when rawMode==1 (Light),
+    // so respect effective `dark` first before falling back to rawMode==1 (P2).
     const auto targetMode =
-        (rawMode == 1) ? workbench::ThemeMode::Light
-                       : (rawMode == 2 || rawMode == 3 || dark)
-                             ? workbench::ThemeMode::Dark
-                             : workbench::ThemeMode::System;
+        dark ? workbench::ThemeMode::Dark
+             : (rawMode == 1 ? workbench::ThemeMode::Light : workbench::ThemeMode::System);
     const QColor targetAccent = tm.tokens(dark).accent;
     shell.appearance().setAppearance(targetMode, targetAccent);
     shell.setRibbonStyleSheet(tm.ribbonStyleSheet());

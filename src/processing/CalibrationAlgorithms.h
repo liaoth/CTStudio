@@ -86,7 +86,8 @@ bool buildMasterReference32F(const std::vector<cv::Mat> &frames,
                              FrameAverageMode mode,
                              cv::Mat *out32F,
                              QString *error = nullptr,
-                             const FilterExecutionContext &ctx = {});
+                             const FilterExecutionContext &ctx = {},
+                             double trimRatio = 0.15);
 
 // Software dark-field subtraction: clamp(I - D, 0, maxVal)
 cv::Mat applyDarkCorrection(const cv::Mat &src, const cv::Mat &dark32F);

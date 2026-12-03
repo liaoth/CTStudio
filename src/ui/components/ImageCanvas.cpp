@@ -571,6 +571,9 @@ void ImageCanvas::removeMeasurementDirect(std::uint64_t id) {
 
 void ImageCanvas::setMeasurementsDirect(std::vector<proc::MeasurementItem> items) {
     document()->setMeasurementsDirect(std::move(items));
+    if (selectedMeasurementId_ != 0 && !document()->findMeasurementMutable(selectedMeasurementId_)) {
+        selectedMeasurementId_ = 0;
+    }
     update();
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
@@ -707,6 +710,27 @@ bool ImageCanvas::autoWindowLevelFromSelectedRoi(double lowPct, double highPct) 
     const cv::Mat mask = proc::buildMeasurementMask(*roi, mat.size());
     if (mask.empty() || cv::countNonZero(mask) <= 0) return false;
 
+    if (mat.depth() == CV_32F) {
+        std::vector<double> vals;
+        for (int y = 0; y < mat.rows; ++y) {
+            const auto *mRow = mask.ptr<std::uint8_t>(y);
+            const auto *sRow = mat.ptr<float>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow[x] && std::isfinite(sRow[x])) {
+                    vals.push_back(static_cast<double>(sRow[x]));
+                }
+            }
+        }
+        if (vals.empty()) return false;
+        std::sort(vals.begin(), vals.end());
+        const std::size_t n = vals.size();
+        const double lo = vals[static_cast<std::size_t>(std::clamp(lowPct, 0.0, 1.0) * static_cast<double>(n - 1))];
+        const double hi = vals[static_cast<std::size_t>(std::clamp(highPct, 0.0, 1.0) * static_cast<double>(n - 1))];
+        const double span = std::max(16.0, hi - lo);
+        applyWindowLevel(lo + span * 0.5, span, state_.gamma, state_.invert);
+        return true;
+    }
+
     const int nBins = (mat.depth() == CV_16U) ? 65536 : 256;
     std::vector<std::uint64_t> hist(static_cast<std::size_t>(nBins), 0);
     std::uint64_t total = 0;
@@ -787,6 +811,46 @@ ImageCanvas::DetailedHistogram ImageCanvas::computeDetailedHistogram(int numBins
     }
     if (!out.usingRoi) {
         out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(mat.cols).arg(mat.rows);
+    }
+
+    if (mat.depth() == CV_32F) {
+        std::vector<double> vals;
+        double sumF = 0.0;
+        double sumSqF = 0.0;
+        std::uint64_t satCountF = 0;
+        const double satThreshF = out.rangeMax * 0.995;
+        const double invRange = 1.0 / std::max(1.0, out.rangeMax);
+        for (int y = 0; y < mat.rows; ++y) {
+            const auto *mRow = out.usingRoi ? mask.ptr<std::uint8_t>(y) : nullptr;
+            const auto *sRow = mat.ptr<float>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow && !mRow[x]) continue;
+                const float fv = sRow[x];
+                if (!std::isfinite(fv)) continue;
+                const double dv = static_cast<double>(fv);
+                vals.push_back(dv);
+                sumF += dv;
+                sumSqF += dv * dv;
+                if (dv >= satThreshF) ++satCountF;
+                const double norm = std::clamp(dv * invRange, 0.0, 1.0);
+                const int b = std::clamp(static_cast<int>(norm * (bins - 1)), 0, bins - 1);
+                ++out.bins[static_cast<std::size_t>(b)];
+            }
+        }
+        if (vals.empty()) return out;
+        std::sort(vals.begin(), vals.end());
+        const std::size_t n = vals.size();
+        const double invN = 1.0 / static_cast<double>(n);
+        out.valid = true;
+        out.minVal = vals.front();
+        out.maxVal = vals.back();
+        out.meanVal = sumF * invN;
+        out.stdDev = std::sqrt(std::max(0.0, sumSqF * invN - out.meanVal * out.meanVal));
+        out.p05Val = vals[static_cast<std::size_t>(0.05 * static_cast<double>(n - 1))];
+        out.medianVal = vals[n / 2];
+        out.p95Val = vals[static_cast<std::size_t>(0.95 * static_cast<double>(n - 1))];
+        out.saturatedRatio = static_cast<double>(satCountF) / static_cast<double>(n);
+        return out;
     }
 
     const int fullLevels = (mat.depth() == CV_16U) ? 65536 : 256;
@@ -1934,13 +1998,25 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
             draggingHandle_ = false;
             updateCursorForMode();
             if (auto *m = document()->findMeasurementMutable(draggingId_)) {
-                if (onInteractiveMetrologyUpdated) {
-                    onInteractiveMetrologyUpdated();
-                } else {
-                    proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+                bool geometryChanged = (m->points.size() != dragStartSnapshot_.points.size());
+                if (!geometryChanged) {
+                    for (int i = 0; i < m->points.size(); ++i) {
+                        if (std::hypot(m->points[i].x() - dragStartSnapshot_.points[i].x(),
+                                       m->points[i].y() - dragStartSnapshot_.points[i].y()) > 1e-6) {
+                            geometryChanged = true;
+                            break;
+                        }
+                    }
                 }
-                if (onMeasurementModified) {
-                    onMeasurementModified(dragStartSnapshot_, *m);
+                if (geometryChanged) {
+                    if (onInteractiveMetrologyUpdated) {
+                        onInteractiveMetrologyUpdated();
+                    } else {
+                        proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+                    }
+                    if (onMeasurementModified) {
+                        onMeasurementModified(dragStartSnapshot_, *m);
+                    }
                 }
             }
             event->accept();

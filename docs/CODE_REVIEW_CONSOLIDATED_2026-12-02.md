@@ -174,10 +174,10 @@ python out/acceptance/commit-review-2a1d259e-20261202/build_probes.py io_probe u
 
 探针编译需 MSVC x64 环境；脚本使用本机依赖路径。所有探针、独立源码副本、构建、日志和截图均位于被 Git 忽略的 `out/acceptance`，不提交生成物：
 
-- [第一轮探针源码](../out/acceptance/commit-review-1075b77c-20261202/probe.cpp)：I01/I03/I04 的原始控制台数值见本次对话执行输出。
-- [TIFF 正常文件对照](../out/acceptance/commit-review-2a1d259e-20261202/io_probe.log)、[父版本对照](../out/acceptance/commit-review-2a1d259e-20261202/io_probe_parent.log)、[损坏文件退出码](../out/acceptance/commit-review-2a1d259e-20261202/io_probe-corrupt.log)。
-- [任务与设置探针](../out/acceptance/commit-review-2a1d259e-20261202/ui_probe.log)、[未标定测量截图](../out/acceptance/commit-review-2a1d259e-20261202/ui_probe.exe-unit.png)。
-- [快捷键专项日志](../out/acceptance/commit-review-2a1d259e-20261202/shortcuts_probe.log)、[39 个绑定完整矩阵](../out/acceptance/commit-review-2a1d259e-20261202/shortcut_matrix.exe.json)、[矩阵日志](../out/acceptance/commit-review-2a1d259e-20261202/shortcut_matrix.log)。
+- 第一轮探针源码（`out/acceptance/commit-review-1075b77c-20261202/probe.cpp`）：I01/I03/I04 的原始控制台数值见本次对话执行输出。
+- TIFF 正常文件对照（`out/acceptance/commit-review-2a1d259e-20261202/io_probe.log`）、父版本对照（`out/acceptance/commit-review-2a1d259e-20261202/io_probe_parent.log`）、损坏文件退出码（`out/acceptance/commit-review-2a1d259e-20261202/io_probe-corrupt.log`）。
+- 任务与设置探针（`out/acceptance/commit-review-2a1d259e-20261202/ui_probe.log`）、未标定测量截图（`out/acceptance/commit-review-2a1d259e-20261202/ui_probe.exe-unit.png`）。
+- 快捷键专项日志（`out/acceptance/commit-review-2a1d259e-20261202/shortcuts_probe.log`）、39 个绑定完整矩阵（`out/acceptance/commit-review-2a1d259e-20261202/shortcut_matrix.exe.json`）、矩阵日志（`out/acceptance/commit-review-2a1d259e-20261202/shortcut_matrix.log`）。
 
 ## 初次审查的建议处理顺序（历史）
 
@@ -222,7 +222,7 @@ python out/acceptance/commit-review-2a1d259e-20261202/build_probes.py io_probe u
 
 ## 实时预览补充复审与修复（2026-12-02）
 
-基线为 `2a1d259e` 加工作区首轮修复；修复前 Release 六组 CTest 全通过（95.39 秒），补充探针仍稳定复现以下两项 P2，证明原有测试覆盖不足。原始日志：[独立复审探针](../out/acceptance/review-fixes-rereview-20261202/preview_probe.log)。
+基线为 `2a1d259e` 加工作区首轮修复；修复前 Release 六组 CTest 全通过（95.39 秒），补充探针仍稳定复现以下两项 P2，证明原有测试覆盖不足。原始日志：`out/acceptance/review-fixes-rereview-20261202/preview_probe.log`（gitignored）。
 
 | 编号 | 复审发现与实际复现 | 本轮修复 |
 | --- | --- | --- |
@@ -239,10 +239,10 @@ python out/acceptance/commit-review-2a1d259e-20261202/build_probes.py io_probe u
 
 I09a/I09b 均已修复并在 Windows x64 / MSVC 14.44 / Qt 6.11.0 / OpenCV 4.12.0 / ITK 5.4.4 的隔离 Release 构建复验通过，修改尚未提交。
 
-- **构建**：隔离目录 `out/acceptance/filter-preview-fix-20261202/build` 完整重编通过；最终增量构建通过，[构建日志](../out/acceptance/filter-preview-fix-20261202/build-final.log)。首次在标准 Release 目录尝试增量构建时，既有 Ninja 缓存对 `CtModules.cpp` 记录 0 项头文件依赖，混入旧对象导致重复析构符号；运行中的 `CTStudio.exe` 还阻止了原路径链接。原应用未被强制关闭，改用隔离完整构建；新目录确认 `ImageWindow.cpp` 的头文件依赖正确登记（339 项）。这次失败未计作修复验证通过。
-- **新增回归**：上述三项测试 3/3 通过，9.21 秒；[测试日志](../out/acceptance/filter-preview-fix-20261202/targeted-tests.log)、[结构化结果](../out/acceptance/filter-preview-fix-20261202/targeted-tests.json)。
-- **全量回归**：`ctest --test-dir out/acceptance/filter-preview-fix-20261202/build --output-on-failure --parallel 1`，六组 6/6 通过，0 失败，124.03 秒；包括 `CtImagePipeline` 42 个用例和 `CtVisual`（67.91 秒）。[CTest 汇总](../out/acceptance/filter-preview-fix-20261202/ctest-release.log)、[用例日志](../out/acceptance/filter-preview-fix-20261202/ctest-detail-release.log)。
-- **真实运行与视觉检查**：新增用例分别在专项和全量测试中生成 `targeted-captures/`、`full-captures/` 的预览面板及图像窗口截图；已查看两次面板截图，预览提示可读、参数与按钮未截断/重叠。主程序 `--ui-snapshot .../app-snapshots --no-restore` 退出码 0，20/20 场景通过；已查看主程序深色滤波浮窗和浅色工作区截图。[场景结果](../out/acceptance/filter-preview-fix-20261202/app-snapshots/report.txt)。
+- **构建**：隔离目录 `out/acceptance/filter-preview-fix-20261202/build` 完整重编通过；最终增量构建通过（日志 `out/acceptance/filter-preview-fix-20261202/build-final.log`）。首次在标准 Release 目录尝试增量构建时，既有 Ninja 缓存对 `CtModules.cpp` 记录 0 项头文件依赖，混入旧对象导致重复析构符号；运行中的 `CTStudio.exe` 还阻止了原路径链接。原应用未被强制关闭，改用隔离完整构建；新目录确认 `ImageWindow.cpp` 的头文件依赖正确登记（339 项）。这次失败未计作修复验证通过。
+- **新增回归**：上述三项测试 3/3 通过，9.21 秒（`out/acceptance/filter-preview-fix-20261202/targeted-tests.log`、`out/acceptance/filter-preview-fix-20261202/targeted-tests.json`）。
+- **全量回归**：`ctest --test-dir out/acceptance/filter-preview-fix-20261202/build --output-on-failure --parallel 1`，六组 6/6 通过，0 失败，124.03 秒；包括 `CtImagePipeline` 42 个用例和 `CtVisual`（67.91 秒）；日志见 `out/acceptance/filter-preview-fix-20261202/ctest-release.log` 与 `ctest-detail-release.log`。
+- **真实运行与视觉检查**：新增用例分别在专项和全量测试中生成 `targeted-captures/`、`full-captures/` 的预览面板及图像窗口截图；已查看两次面板截图，预览提示可读、参数与按钮未截断/重叠。主程序 `--ui-snapshot .../app-snapshots --no-restore` 退出码 0，20/20 场景通过；已查看主程序深色滤波浮窗和浅色工作区截图（`out/acceptance/filter-preview-fix-20261202/app-snapshots/report.txt`）。
 - **边界**：本轮仅复验 Release，不将首轮 Debug 通过套用到追加修改；未执行跨屏混合 DPI 或真实硬件操作。截图使用隔离模拟项目；未新增依赖、持久化配置键或硬件访问。
 
 复验命令（MSVC 14.44 x64 环境，Qt 运行库可用；Qt 测试串行）：

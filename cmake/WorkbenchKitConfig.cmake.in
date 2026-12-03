@@ -1,6 +1,12 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
-find_dependency(Qt6 6.5 COMPONENTS Core Gui Widgets)
+find_dependency(Qt6 6.5 COMPONENTS Core Gui Widgets Svg)
 include("${CMAKE_CURRENT_LIST_DIR}/WorkbenchKitTargets.cmake")
+if(TARGET WorkbenchKit::Core)
+    set(WorkbenchKit_Core_FOUND TRUE)
+endif()
+if(TARGET WorkbenchKit::Widgets)
+    set(WorkbenchKit_Widgets_FOUND TRUE)
+endif()
 set(WorkbenchKit_RUNTIME_DIR "${PACKAGE_PREFIX_DIR}/bin")
 check_required_components(WorkbenchKit)

@@ -485,12 +485,12 @@ void FilterParameterDialog::rebuildParameterForm() {
             browse->setProperty("variant", QStringLiteral("secondary"));
             h->addWidget(edit, 1);
             h->addWidget(browse);
-            connect(browse, &QPushButton::clicked, this, [this, edit]() {
+            connect(browse, &QPushButton::clicked, this, [this, editGuard = QPointer<QLineEdit>(edit)]() {
                 const QString path = QFileDialog::getOpenFileName(
                     this, QStringLiteral("选择参考图像文件"),
                     AppSettings::instance().lastImageDirectory(),
                     io::openImageDialogFilter());
-                if (!path.isEmpty()) edit->setText(path);
+                if (editGuard && !path.isEmpty()) editGuard->setText(path);
             });
             edit->setToolTip(desc.tooltip);
             paramWidgets_.insert(desc.key, edit);
@@ -626,15 +626,17 @@ void FilterParameterDialog::runCurrentAlgorithm() {
 }
 
 void FilterParameterDialog::runOfflineMultiFrameFiles() {
-    auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
-    if (!win) {
+    QPointer<ImageWindow> winGuard(activeWindowGetter_ ? activeWindowGetter_() : nullptr);
+    if (!winGuard) {
         resultLabel_->setText(QStringLiteral("请先打开或新建一个图像窗口"));
         return;
     }
+    QPointer<FilterParameterDialog> selfGuard(this);
     const QStringList paths = QFileDialog::getOpenFileNames(
         this, QStringLiteral("选择多帧图像序列（按顺序执行递归滤波）"),
         AppSettings::instance().lastImageDirectory(),
         io::openImageDialogFilter());
+    if (!selfGuard || !winGuard) return;
     if (paths.size() < 2) {
         resultLabel_->setText(QStringLiteral("请至少选择 2 张图像组成多帧序列"));
         return;
@@ -664,7 +666,7 @@ void FilterParameterDialog::runOfflineMultiFrameFiles() {
 
     resultLabel_->setText(QStringLiteral("正在对 %1 帧执行多帧递归滤波…").arg(frames.size()));
     QPointer<FilterParameterDialog> guard(this);
-    (void)win->applyMultiFrameRecursiveStackAsync(
+    (void)winGuard->applyMultiFrameRecursiveStackAsync(
         std::move(frames), opts,
         {},
         [guard](const proc::FilterExecutionResult &res) {
@@ -945,18 +947,19 @@ MeasurementListDialog::MeasurementListDialog(
         }
     });
     connect(exportBtn_, &QPushButton::clicked, this, [this]() {
-        auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
-        if (!win || !win->canvas() || win->canvas()->measurements().empty()) return;
+        QPointer<ImageWindow> winGuard(activeWindowGetter_ ? activeWindowGetter_() : nullptr);
+        if (!winGuard || !winGuard->canvas() || winGuard->canvas()->measurements().empty()) return;
+        QPointer<MeasurementListDialog> selfGuard(this);
         const QString path = QFileDialog::getSaveFileName(
             this, QStringLiteral("导出测量结果 CSV"),
             QStringLiteral("measurements.csv"),
             QStringLiteral("CSV (*.csv)"));
-        if (path.isEmpty()) return;
+        if (!selfGuard || !winGuard || !winGuard->canvas() || path.isEmpty()) return;
         QFile f(path);
         if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
             f.write("\xEF\xBB\xBF"); // UTF-8 BOM for Excel Chinese display
-            f.write(proc::exportMeasurementsCsv(win->canvas()->measurements(),
-                                                win->canvas()->pixelSpacingMm()).toUtf8());
+            f.write(proc::exportMeasurementsCsv(winGuard->canvas()->measurements(),
+                                                winGuard->canvas()->pixelSpacingMm()).toUtf8());
             if (onStatusFeedback) {
                 onStatusFeedback(QStringLiteral("已导出测量结果至 %1").arg(path), false);
             }

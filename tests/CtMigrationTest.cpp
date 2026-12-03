@@ -1018,6 +1018,81 @@ TEST(CtMigration, P2_ShortcutConflictBlockingAndReservedCtrlSContract) {
 
     shell.commands().resetAllShortcuts();
 }
+TEST(CtMigration, P1_23_RawLayoutPersistenceSkipTransientWindowsAndFailedOpenKeepsDoc) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    workbench::WorkbenchShell shell(info(QStringLiteral("p1-23-raw-persist")));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->resize(1200, 800);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    // Create a 24x16 UInt16 .raw image with known pixel value 4321
+    const QString rawPath = dir.filePath(QStringLiteral("volume_slice.raw"));
+    {
+        QFile rf(rawPath);
+        ASSERT_TRUE(rf.open(QIODevice::WriteOnly));
+        for (int i = 0; i < 24 * 16; ++i) {
+            const quint16 v = 4321;
+            rf.write(reinterpret_cast<const char *>(&v), 2);
+        }
+    }
+    ct::io::RawImportOptions rawOpts;
+    rawOpts.width = 24;
+    rawOpts.height = 16;
+    rawOpts.pixelType = ct::io::RawPixelType::UInt16;
+    rawOpts.pixelSpacingMm = 0.12;
+
+    const QString rawId = images.newImage();
+    ASSERT_FALSE(rawId.isEmpty());
+    auto *rawWin = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(rawId));
+    ASSERT_NE(rawWin, nullptr);
+    QString err;
+    ASSERT_TRUE(rawWin->openRawFile(rawPath, rawOpts, QStringLiteral("RawSlice"), &err)) << err.toStdString();
+    ASSERT_TRUE(rawWin->sourceDescriptor().contains(QStringLiteral("rawOptions")));
+
+    // P1-23(b): Failing openFile on an already-loaded window MUST keep existing image intact!
+    EXPECT_FALSE(rawWin->openFile(dir.filePath(QStringLiteral("does_not_exist.tif")), QString(), &err));
+    EXPECT_TRUE(rawWin->hasImage());
+    EXPECT_FALSE(rawWin->hasError());
+    EXPECT_EQ(rawWin->canvas()->imageSize(), QSize(24, 16));
+
+    // Open an unsaved transient Memory window alongside the .raw window
+    QImage memImg(16, 16, QImage::Format_Grayscale16);
+    memImg.fill(0);
+    const QString memId = images.openInMemoryResultImage(memImg, QStringLiteral("TransientMem"));
+    ASSERT_FALSE(memId.isEmpty());
+    EXPECT_EQ(shell.documentIds().size(), 2);
+
+    // Trigger manual Ctrl+S ("ct.workspace.save") -> skips transient Memory window & persists .raw options!
+    ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.workspace.save")));
+    QApplication::processEvents();
+
+    // Discard transient memory window and restore layout
+    images.discardTransientMemoryDocumentsForExit();
+    bool closed = false;
+    shell.closeDocument(rawId, [&](bool ok) { closed = ok; });
+    EXPECT_TRUE(closed);
+    EXPECT_TRUE(shell.documentIds().isEmpty());
+
+    bool restored = false;
+    shell.restoreLayout([&](bool ok, const QString &e) {
+        restored = ok;
+        err = e;
+    });
+    ASSERT_TRUE(restored) << err.toStdString();
+    EXPECT_EQ(shell.documentIds(), QStringList{rawId});
+    auto *restoredWin = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(rawId));
+    ASSERT_NE(restoredWin, nullptr);
+    EXPECT_TRUE(restoredWin->hasImage());
+    EXPECT_EQ(restoredWin->canvas()->imageSize(), QSize(24, 16));
+    EXPECT_NEAR(restoredWin->document()->pixelSpacingMm(), 0.12, 1e-6);
+    const QImage restoredImg = restoredWin->canvas()->workingImage();
+    ASSERT_EQ(restoredImg.format(), QImage::Format_Grayscale16);
+    EXPECT_EQ(reinterpret_cast<const quint16 *>(restoredImg.constScanLine(0))[0], 4321u);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

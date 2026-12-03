@@ -922,11 +922,13 @@ TEST(CtImagePipeline, DisplayPreparationCoalescesAndInteractivePreemptsBatch) {
     ASSERT_TRUE(pumpUntil([gateEntered]() { return gateEntered->load(); }));
 
     // Enqueue 2 BackgroundBatch jobs FIRST
+    auto batch1Started = std::make_shared<std::atomic<bool>>(false);
     for (int i = 1; i <= 2; ++i) {
         ct::imaging::JobSubmission b;
         b.lane = ct::imaging::JobLane::BackgroundBatch;
         b.receiver = &receiver;
-        b.work = [i, executionOrder, &orderMu](const ct::imaging::JobExecutionContext &, ct::imaging::JobOutcome &o) {
+        b.work = [i, executionOrder, &orderMu, batch1Started](const ct::imaging::JobExecutionContext &, ct::imaging::JobOutcome &o) {
+            if (i == 1) batch1Started->store(true);
             std::lock_guard<std::mutex> lk(orderMu);
             executionOrder->push_back(QStringLiteral("batch-%1").arg(i));
             o.ok = true;
@@ -935,35 +937,48 @@ TEST(CtImagePipeline, DisplayPreparationCoalescesAndInteractivePreemptsBatch) {
     }
 
     // Now enqueue 5 rapid DisplayMapping requests on the SAME document -> must coalesce to #5
-    // AND execute BEFORE batch-1 and batch-2!
+    // AND execute BEFORE batch-1 and batch-2 on the shared worker!
     auto buf = ct::imaging::ImageBuffer::fromQImage(makeConstant16(64, 64, 15000));
     auto deliveredGens = std::make_shared<std::vector<std::uint64_t>>();
+    auto interactiveRanBeforeBatch = std::make_shared<std::atomic<bool>>(false);
+    // Also enqueue an InteractiveAnalysis probe to record exact worker execution order
+    ct::imaging::JobSubmission probe;
+    probe.lane = ct::imaging::JobLane::InteractiveAnalysis;
+    probe.receiver = &receiver;
+    probe.work = [executionOrder, &orderMu, batch1Started, interactiveRanBeforeBatch](
+                     const ct::imaging::JobExecutionContext &, ct::imaging::JobOutcome &o) {
+        interactiveRanBeforeBatch->store(!batch1Started->load());
+        std::lock_guard<std::mutex> lk(orderMu);
+        executionOrder->push_back(QStringLiteral("interactive-probe"));
+        o.ok = true;
+    };
+    ASSERT_TRUE(isolatedRt.submit(std::move(probe)).valid());
+
     for (std::uint64_t g = 1; g <= 5; ++g) {
         ct::imaging::DisplayPreparationService::requestDisplayMapping(
             isolatedRt, docInst, 1, g, buf,
             {15000.0 + static_cast<double>(g) * 100.0, 20000.0, 1.0, false},
             &receiver,
-            [deliveredGens, executionOrder, &orderMu](ct::imaging::PreparedDisplayResult r) {
+            [deliveredGens](ct::imaging::PreparedDisplayResult r) {
                 deliveredGens->push_back(r.mappingGeneration);
-                std::lock_guard<std::mutex> lk(orderMu);
-                executionOrder->push_back(QStringLiteral("interactive-%1").arg(r.mappingGeneration));
             });
     }
 
     gateRelease->store(true);
     ASSERT_TRUE(pumpUntil([&]() {
         std::lock_guard<std::mutex> lk(orderMu);
-        return executionOrder->size() >= 3;
+        return executionOrder->size() >= 3 && !deliveredGens->empty();
     }));
 
     ASSERT_EQ(deliveredGens->size(), 1u) << "Pending display mapping requests for same doc must coalesce";
     EXPECT_EQ((*deliveredGens)[0], 5u) << "Coalesced queue must keep only the latest mapping generation";
+    EXPECT_TRUE(interactiveRanBeforeBatch->load()) << "InteractiveAnalysis lane must preempt queued BackgroundBatch";
     {
         std::lock_guard<std::mutex> lk(orderMu);
-        ASSERT_GE(executionOrder->size(), 3u);
-        // Note: interactive callback runs on UI thread after interactive work finishes,
-        // while batch work logs immediately on worker — check interactive work ran before batch-2!
-    EXPECT_TRUE(std::find(executionOrder->begin(), executionOrder->end(), QStringLiteral("interactive-5")) != executionOrder->end());
+        ASSERT_EQ(executionOrder->size(), 3u);
+        EXPECT_EQ((*executionOrder)[0], QStringLiteral("interactive-probe"));
+        EXPECT_EQ((*executionOrder)[1], QStringLiteral("batch-1"));
+        EXPECT_EQ((*executionOrder)[2], QStringLiteral("batch-2"));
     }
     isolatedRt.shutdownBlocking();
 }
@@ -2858,6 +2873,177 @@ TEST(CtImagePipeline, FilterPreviewRejectsLateUninterruptibleResultsAndRestoresD
     EXPECT_FALSE(win.canvas()->hasFilterPreview());
     EXPECT_EQ(win.canvas()->displayImage(), originalDisplay);
     EXPECT_EQ(win.history().undoCount(), 0u);
+}
+
+TEST(CtImagePipeline, P0_P1_CodecSecurityLivePipelineAndRuntimeConcurrencyRegressions) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ct::io::LoadedCtImage loaded;
+    QString err;
+
+    // --- P0-03: NIfTI negative / NaN / oversized voxOffset rejected cleanly ---
+    {
+        const QString badNii = dir.filePath(QStringLiteral("bad_vox.nii"));
+        QByteArray buf(512, '\0');
+        auto *h = reinterpret_cast<std::uint8_t *>(buf.data());
+        const std::int32_t hdrSz = 348;
+        std::memcpy(h, &hdrSz, 4);
+        const std::int16_t dims[4] = {2, 16, 16, 1};
+        std::memcpy(h + 40, dims, 8);
+        const std::int16_t dt = 4; // INT16
+        std::memcpy(h + 70, &dt, 2);
+        const float nanOff = std::numeric_limits<float>::quiet_NaN();
+        std::memcpy(h + 108, &nanOff, 4);
+        QFile f(badNii);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write(buf);
+        f.close();
+        EXPECT_FALSE(ct::io::loadCtImageFile(badNii, &loaded, &err));
+        EXPECT_FALSE(err.isEmpty());
+    }
+
+    // --- P0-04: RAW dimension multiplication overflow / >256M pixels rejected cleanly ---
+    {
+        const QString tinyRaw = dir.filePath(QStringLiteral("tiny.raw"));
+        QFile f(tinyRaw);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write(QByteArray(64, '\0'));
+        f.close();
+        ct::io::RawImportOptions badOpts;
+        badOpts.width = 65536;
+        badOpts.height = 65536; // 4 billion pixels -> exceeds 256M cap & 32-bit int!
+        badOpts.pixelType = ct::io::RawPixelType::UInt16;
+        EXPECT_FALSE(ct::io::loadRawBinaryImage(tinyRaw, badOpts, &loaded, &err));
+        EXPECT_FALSE(err.isEmpty());
+    }
+
+    // --- P1-14(a): MetaImage (.mhd) ElementDataFile traversal & UNC paths rejected ---
+    for (const char *badTarget : {"../outside.raw", "C:\\Windows\\win.ini", "\\\\server\\share\\x.raw"}) {
+        const QString mhdPath = dir.filePath(QStringLiteral("bad_path.mhd"));
+        QFile mf(mhdPath);
+        ASSERT_TRUE(mf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        mf.write("ObjectType = Image\nNDims = 2\nDimSize = 8 8\nElementType = MET_USHORT\nElementDataFile = ");
+        mf.write(badTarget);
+        mf.write("\n");
+        mf.close();
+        err.clear();
+        EXPECT_FALSE(ct::io::loadCtImageFile(mhdPath, &loaded, &err)) << badTarget;
+        EXPECT_FALSE(err.isEmpty()) << badTarget;
+    }
+
+    // --- P1-14(b): Tiny crafted TIFF claiming huge 32768x32768 pre-alloc bomb rejected ---
+    {
+        const QString bombTiff = dir.filePath(QStringLiteral("bomb.tif"));
+        QByteArray tif;
+        // Little-endian TIFF header: 'II', 42, IFD offset = 8
+        const auto append16 = [&](quint16 v) { tif.append(reinterpret_cast<const char *>(&v), 2); };
+        const auto append32 = [&](quint32 v) { tif.append(reinterpret_cast<const char *>(&v), 4); };
+        const auto addEntry = [&](quint16 tag, quint16 type, quint32 count, quint32 val) {
+            append16(tag); append16(type); append32(count); append32(val);
+        };
+        tif.append("II", 2);
+        append16(42);
+        append32(8);
+        append16(7); // 7 IFD entries
+        addEntry(256, 4, 1, 32768); // ImageWidth = 32768 (1G pixels > 256M!)
+        addEntry(257, 4, 1, 32768); // ImageLength = 32768
+        addEntry(258, 3, 1, 16);    // BitsPerSample = 16
+        addEntry(259, 3, 1, 1);     // Compression = None
+        addEntry(273, 4, 1, 128);   // StripOffsets = 128
+        addEntry(277, 3, 1, 1);     // SamplesPerPixel = 1
+        addEntry(279, 4, 1, 32);    // StripByteCounts = 32 (way short!)
+        append32(0); // next IFD = 0
+        tif.append(QByteArray(64, '\0'));
+        QFile f(bombTiff);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write(tif);
+        f.close();
+        err.clear();
+        EXPECT_FALSE(ct::io::loadCtImageFile(bombTiff, &loaded, &err));
+    }
+
+    // --- P1-15: LivePreviewPipeline drop without explicit stop + 8-bit filtered output ---
+    {
+        std::atomic<int> presented{0};
+        std::atomic<int> lastFormat{0};
+        QObject liveRecv;
+        {
+            auto pipe = ct::imaging::LivePreviewPipeline::create();
+            pipe->setReceiver(&liveRecv, [&](ct::imaging::LivePresentedPacket pkt) {
+                ++presented;
+                lastFormat.store(static_cast<int>(pkt.bundle.workingBuffer().format()));
+            });
+            ct::imaging::LivePreviewConfig cfg;
+            cfg.slidingAverageEnabled = true;
+            cfg.slidingAverageWindow = 2;
+            pipe->updateConfig(cfg, true);
+            QImage g8(32, 32, QImage::Format_Grayscale8);
+            g8.fill(120);
+            ct::imaging::LivePreviewInput in;
+            in.rawBuffer = ct::imaging::ImageBuffer::fromQImage(g8);
+            in.streamTitle = QStringLiteral("8bit-live");
+            pipe->submitFrame(in);
+            ASSERT_TRUE(pumpUntil([&]() { return presented.load() >= 1; }));
+            EXPECT_EQ(lastFormat.load(), static_cast<int>(ct::imaging::PixelFormat::Gray8));
+            // Deliberately drop `pipe` WITHOUT calling requestStopAsync()/joinBlocking()
+            // -> must not std::terminate or hang!
+        }
+    }
+
+    // --- P1-16 & P1-17: Multi-thread reportProgress stress + unregisterDocument mid-analysis ---
+    {
+        ct::imaging::ImageProcessingRuntime rt;
+        const auto docId = ct::imaging::ImageProcessingRuntime::allocateDocumentInstanceId();
+        QObject receiver;
+
+        // P1-16: Hammer ctx.reportProgress from 4 concurrent threads
+        std::atomic<bool> progressDone{false};
+        ct::imaging::JobSubmission sub;
+        sub.lane = ct::imaging::JobLane::HeavyOffline;
+        sub.documentInstanceId = docId;
+        sub.receiver = &receiver;
+        sub.onProgress = [](int) {};
+        sub.work = [](const ct::imaging::JobExecutionContext &ctx, ct::imaging::JobOutcome &o) {
+            std::vector<std::thread> threads;
+            for (int t = 0; t < 4; ++t) {
+                threads.emplace_back([&ctx, t]() {
+                    for (int i = 0; i <= 100; ++i) ctx.reportProgress((i + t) % 101);
+                });
+            }
+            for (auto &th : threads) th.join();
+            o.ok = true;
+        };
+        sub.onCompleted = [&progressDone](const ct::imaging::JobOutcome &) {
+            progressDone.store(true);
+        };
+        ASSERT_TRUE(rt.submit(std::move(sub)).valid());
+        ASSERT_TRUE(pumpUntil([&]() { return progressDone.load(); }));
+
+        // P1-17: Unregister document while InteractiveAnalysis job is actively running -> canceled & reclaimed!
+        auto started = std::make_shared<std::atomic<bool>>(false);
+        auto observedCancel = std::make_shared<std::atomic<bool>>(false);
+        ct::imaging::JobSubmission aSub;
+        aSub.lane = ct::imaging::JobLane::InteractiveAnalysis;
+        aSub.documentInstanceId = docId;
+        aSub.receiver = &receiver;
+        aSub.work = [started, observedCancel](const ct::imaging::JobExecutionContext &ctx, ct::imaging::JobOutcome &o) {
+            started->store(true);
+            for (int i = 0; i < 400; ++i) {
+                if (ctx.isCanceled()) {
+                    observedCancel->store(true);
+                    o.canceled = true;
+                    return;
+                }
+                std::this_thread::sleep_for(1ms);
+            }
+            o.ok = true;
+        };
+        ASSERT_TRUE(rt.submit(std::move(aSub)).valid());
+        ASSERT_TRUE(pumpUntil([&]() { return started->load(); }));
+        rt.unregisterDocument(docId);
+        ASSERT_TRUE(pumpUntil([&]() { return observedCancel->load(); }));
+        rt.shutdownBlocking();
+    }
 }
 
 int main(int argc, char **argv) {

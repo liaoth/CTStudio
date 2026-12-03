@@ -1,6 +1,6 @@
 # CTStudio 项目现状与源码地图
 
-整理日期：2026-12-02；已提交源码基线为 `2a1d259e`，工作区修复的验收状态见[代码审查问题汇总](CODE_REVIEW_CONSOLIDATED_2026-12-02.md)。面向Windows x64的工业DR/CT采集、图像处理与计量软件。这里描述实现与边界，不把模拟结果等同真机能力。
+整理日期：2026-12-03；已提交检查点基线为 `fb9eff25`，全项目审查修复施工方案与进展见 [PROJECT_REMEDIATION_PLAN_2026-12-02.md](PROJECT_REMEDIATION_PLAN_2026-12-02.md) 与 [代码审查问题汇总](CODE_REVIEW_CONSOLIDATED_2026-12-02.md)。面向Windows x64的工业DR/CT采集、图像处理与计量软件。这里描述实现与边界，不把模拟结果等同真机能力。
 
 ## 交付组成
 
@@ -40,11 +40,11 @@
 
 ## 已知环境限制
 
-当前图像、任务、设置与快捷键问题见[代码审查问题汇总](CODE_REVIEW_CONSOLIDATED_2026-12-02.md)，历史图像管线修复验证见下节。R1–R6 与 F1/F2 的历史验证不代表全项目缺陷全部关闭；采集授权、故障锁存、停机及原始数据完整性等问题仍需按[全项目历史审查](PROJECT_CODE_REVIEW_2026-11-30.md)逐项完成修复验收。
+当前图像、任务、设置与快捷键及全项目审查修复方案见[代码审查问题汇总](CODE_REVIEW_CONSOLIDATED_2026-12-02.md)与[全项目整改施工方案](PROJECT_REMEDIATION_PLAN_2026-12-02.md)。2026-12-03 已完成该方案的 Phase A–D 全部修复与全量离线验收（含安全互锁/编解码防护/采集落盘/成像并发与算法/WorkbenchKit 退出与并发/UI 布局持久化与离主线程对话框/CMake `/W4` 与第三方许可打包，以及 150% 字号和 960×600 窄窗两轮视觉复检闭环），详细测试与视觉结论见[UI验收记录](UI_DESIGN_ACCEPTANCE.md)。
 
-当前根CMakePresets是本机便利预设，包含本机Qt与依赖路径；新机器使用构建指南中的显式配置。根应用目前需要两类设备Core目标，关闭相应根开关不是已验证产品配置。独立库可以不提供SDK构建模拟后端。
+当前根 `CMakePresets.json` 已移除个人绝对路径，保持跨机器可移植；本机依赖路径写入 gitignored `CMakeUserPresets.json` 或由 `CMAKE_PREFIX_PATH` 环境变量提供。根工程与测试目标开启 `/W4 /permissive-`，构建与安装按配置匹配部署 Qt、OpenCV、ITK、ZLIB 与 `Qt6::Test` DLL 并完整打包第三方许可。根应用目前需要两类设备 Core 目标，独立设备库可不提供 SDK 构建模拟后端。
 
-已记录的完整根回归（2026-12-01 二次复核 F1/F2 修复后）：6个CTest程序、111个GoogleTest用例（11/17/26/17/33/7），启用 OpenCV 4.12 与 ITK 5.4.4，Release（61.63s）/Debug（242.76s）串行通过；`WorkbenchKit` 安装包与独立模板 `templates/workbench-app`（`WorkbenchNotes.exe`）Release 消费方构建通过。2026-12-02 的 UI 专项与整套回归记录见[UI验收记录](UI_DESIGN_ACCEPTANCE.md)，独立提交审查回归见当前问题汇总；这些历史结果不作为当前未提交修复的验收。UI跨显示器DPI、屏幕阅读器和真实硬件（含4343HE/S300/S600/DLine实机标定、拼接、多kV采样与真实帧率）仍待专项验收。
+最新离线全量回归（2026-12-03，MSVC 14.44 + Qt 6.11.0 + OpenCV 4.12.0 + ITK 5.4.4，`/W4 /permissive-` 零告警，串行 `-j 1`）：Release CTest 6/6 全部通过（含 `CtVisual` 8/8）；Debug 核心 5/5（`WorkbenchKit`/`CtMigration`/`CtAcquisition`/`CtImageProcessing`/`CtImagePipeline`）全部通过；独立设备库 `devices/xrayworx`（3/3）与 `devices/varex4343he`（3/3）在对应厂商 SDK 头文件/TLB 契约下通过；`WorkbenchKit` 安装与独立模板 `templates/workbench-app`（`WorkbenchNotes.exe --smoke`）通过；`CTStudio.exe --ui-snapshot`（20/20）与 `CtVisualTest.exe`（109 张多主题/对话框/150%/960×600 截图）经两轮视觉审阅通过（0 P0 / 0 P1）；`python tools/check-repository.py` 0 报错。UI 跨显示器混合 DPI、屏幕阅读器、Debug `CtVisual` 和真实硬件（含 4343HE/S300/S600/DLine 实机标定、拼接、多 kV 采样与真实出束安全回路）仍待专项实机验收。
 
 ## 历史验证与文档精简
 

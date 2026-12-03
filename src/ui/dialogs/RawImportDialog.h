@@ -21,6 +21,7 @@ class RawImportDialog final : public QDialog {
     Q_OBJECT
 public:
     explicit RawImportDialog(const QString &filePath, QWidget *parent = nullptr);
+    ~RawImportDialog() override;
 
     io::RawImportOptions options() const;
 
@@ -39,6 +40,8 @@ private:
     qint64 fileSizeBytes_ = 0;
     std::vector<io::RawDimensionCandidate> candidates_;
     bool applyingGuess_ = false;
+    std::uint64_t previewInstanceId_ = 0;
+    std::uint64_t previewReqGen_ = 0;
 
     QComboBox *presetCombo_ = nullptr;
     QPushButton *savePresetBtn_ = nullptr;

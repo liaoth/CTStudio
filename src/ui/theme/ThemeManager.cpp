@@ -339,7 +339,30 @@ QString substituteTokens(QString tpl, const ThemePalette &p, double fontScale, i
     const double ptSmall = spec.smallPt * fontScale;
     const double ptTitle = spec.titlePt * fontScale;
     const double ptPageTitle = spec.pageTitlePt * fontScale;
+    const int pillH = qMax(22, qRound(22 * fontScale));
+    const int capsuleH = qMax(24, qRound(24 * fontScale));
+    const int compactCtrlH = qMax(20, qRound(20 * fontScale));
 
+    // Theme-aware ADS dock overlay & high-contrast checkbox checkmark tokens (P1-25)
+    const QColor accentCol(p.accent);
+    const QString dockOverlay = QStringLiteral("#%1%2")
+                                    .arg(p.key == QStringLiteral("high_contrast") ? QStringLiteral("66") : QStringLiteral("55"))
+                                    .arg(accentCol.name(QColor::HexRgb).mid(1).toUpper());
+    const QString dockArrow = p.dark ? QStringLiteral("#FFFFFFFF") : QStringLiteral("#FF1F1F1F");
+    const QString dockShadow = p.dark ? QStringLiteral("#60000000") : QStringLiteral("#40000000");
+    // Choose dark checkmark SVG when accent background is bright (e.g. High Contrast #1AEBFF)
+    const double accentLuma = 0.2126 * accentCol.redF() + 0.7152 * accentCol.greenF() + 0.0722 * accentCol.blueF();
+    const QString checkIcon = (accentLuma > 0.55)
+                                  ? QStringLiteral(":/ct/icons/check_dark.svg")
+                                  : QStringLiteral(":/ct/icons/check.svg");
+
+    tpl.replace(QStringLiteral("@DOCK_OVERLAY"), dockOverlay);
+    tpl.replace(QStringLiteral("@DOCK_ARROW"), dockArrow);
+    tpl.replace(QStringLiteral("@DOCK_SHADOW"), dockShadow);
+    tpl.replace(QStringLiteral("@CHECK_ICON"), checkIcon);
+    tpl.replace(QStringLiteral("@PILL_H"), QString::number(pillH));
+    tpl.replace(QStringLiteral("@CAPSULE_H"), QString::number(capsuleH));
+    tpl.replace(QStringLiteral("@COMPACT_CTRL"), QString::number(compactCtrlH));
     tpl.replace(QStringLiteral("@ACTION_HOVER"), p.actionHover);
     tpl.replace(QStringLiteral("@ACTION_PRESS"), p.actionPressed);
     tpl.replace(QStringLiteral("@ACTION_BG"), p.actionBg);
@@ -653,8 +676,8 @@ void ThemeManager::applyAppearance(int mode) {
         }
     });
 
-    IconManager::instance().setDark(effDark);
-    if (paletteChanged) IconManager::instance().refresh();
+    // Emit iconsChanged() at most once per theme transition (P2).
+    IconManager::instance().syncTheme(effDark, paletteChanged);
     if (application) {
         const qreal targetPt = designSpec().bodyPt * scale / 100.0;
         if (scaleChanged || qAbs(application->font().pointSizeF() - targetPt) > 0.01) {
@@ -792,8 +815,14 @@ void ThemeManager::apply(QApplication &application) {
 
 void ThemeManager::applyNativeDarkFrame(QWidget *window) const {
 #ifdef _WIN32
-    if (!window || window->objectName() == QStringLiteral("CTStudioSplashScreen") ||
-        (window->windowFlags() & Qt::FramelessWindowHint)) {
+    if (!window) return;
+    const Qt::WindowFlags flags = window->windowFlags();
+    const Qt::WindowType type = window->windowType();
+    // Never call winId() on hidden, uncreated, frameless, or popup/tooltip windows (P2).
+    if (!window->isVisible() || !window->testAttribute(Qt::WA_WState_Created) ||
+        window->objectName() == QStringLiteral("CTStudioSplashScreen") ||
+        (flags & Qt::FramelessWindowHint) ||
+        type == Qt::Popup || type == Qt::ToolTip || type == Qt::SubWindow) {
         return;
     }
     HWND hwnd = reinterpret_cast<HWND>(window->winId());

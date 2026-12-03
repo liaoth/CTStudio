@@ -144,3 +144,17 @@
    - `WorkbenchKit` 安装与独立模板 `templates/workbench-app`（`WorkbenchNotes`）构建冒烟通过
    - `CTStudio.exe --ui-snapshot` 真实界面截图（含浅色、深色、高对比度、RAW 预览、停靠指示与悬浮窗）视觉复检通过
    - `python tools/check-repository.py` 仓库规范检查通过
+
+---
+
+## 执行完成与验收记录（2026-12-03）
+
+- **基线检查点**：Step 0 检查点提交 `fb9eff25`，随后完成 Phase A–D 全部改造并追加解决视觉首轮检视发现的 4 项 P1 排版缺陷（150% 字号 Ribbon 组标题高度、`采集配方` 嵌套滚动与固定主操作栏、`文件浏览` 弹性工具栏与底栏复选框、`任务队列`/`告警` 动态列宽）。
+- **离线全量门禁实测结果（全部针对最终提交前代码通过）**：
+  - Release 全量构建（`/W4 /permissive-` 零告警）+ CTest **6/6 通过**（含 `CtVisual` 8/8）。
+  - Debug 全量构建 + CTest **5/5 通过**（`-E CtVisual`：`WorkbenchKit`、`CtMigration`、`CtAcquisition`、`CtImageProcessing`、`CtImagePipeline`）。
+  - 独立设备库：`devices/xrayworx`（`XRAYWORX_SDK_ROOT`）**3/3 通过**、`devices/varex4343he`（`VAREX_SDK_ROOT`）**3/3 通过**。
+  - 安装与消费者验证：`install-ctstudio`（CMake 仅导出 `WorkbenchKit`，完整打包 6 份第三方许可文件）与 `install-wb` + `templates/workbench-app`（`WorkbenchNotes.exe --smoke`）通过。
+  - 真机视觉验收：`CTStudio.exe --ui-snapshot out/acceptance/remediation-20261202-v2 --no-restore`（20/20 pass）与 `CtVisualTest.exe`（109 张多主题/对话框/150%/960×600 截图）二轮复检 **PASS（0 P0 / 0 P1）**，详见 [UI_DESIGN_ACCEPTANCE.md](UI_DESIGN_ACCEPTANCE.md#2026-12-03-全项目审查整改与视觉复检验收)。
+  - 仓库守卫：`python tools/check-repository.py` 0 报错通过（22,090 文件、21,847 Fluent SVG）。
+- **未验证边界**：未连接真实硬件出束或修改 Windows COM 注册；未进行多显示器混合 DPI 真机实测；Debug 模式未跑 `CtVisual`；遗留非阻塞 P2 视觉备注见 [UI_DESIGN_ACCEPTANCE.md](UI_DESIGN_ACCEPTANCE.md)。

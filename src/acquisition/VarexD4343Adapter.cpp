@@ -119,6 +119,7 @@ struct VarexD4343Adapter::Impl {
     std::string activeRunId;
     PairId activePair = PairId::P300_AREA;
     bool staleOverride = false;
+    SteadyClock::time_point lastFreshAt{};
 
     double simKv = 120.0;
     double simMicroAmp = 150.0;
@@ -164,13 +165,15 @@ DetectorSnapshot VarexD4343Adapter::snapshot() const {
     snap.identity.logicalId = "D4343";
     snap.identity.vendor = "Varex Imaging";
     snap.identity.model = "PaxScan 4343HE";
+    // Never backfill expectedSerial when real VCP reports an empty identity.
+    // Simulated mode uses configured expectedSerial to match simulated catalog defaults.
     snap.identity.serialNumber =
-        (!impl_->opts.useRealHardware || raw.device.identity.empty())
-            ? impl_->opts.expectedSerial
-            : raw.device.identity;
+        impl_->opts.useRealHardware ? raw.device.identity : impl_->opts.expectedSerial;
     snap.identity.sdkOrFirmwareVersion = raw.device.sdkVersion;
     snap.identity.simulated = !impl_->opts.useRealHardware;
-    snap.identity.hardwareConfirmed = !impl_->opts.useRealHardware || !raw.device.modes.empty();
+    snap.identity.hardwareConfirmed =
+        !impl_->opts.useRealHardware ||
+        (!raw.device.identity.empty() && !raw.device.modes.empty());
 
     switch (raw.state) {
     case varex4343he::State::Disconnected:
@@ -192,7 +195,14 @@ DetectorSnapshot VarexD4343Adapter::snapshot() const {
         snap.quality = DataQuality::Stale;
         break;
     }
-    snap.updatedAt = SteadyClock::now();
+    if (snap.connection == ConnectionState::Connected && snap.quality == DataQuality::Fresh) {
+        if (!impl_->opts.useRealHardware || impl_->lastFreshAt == SteadyClock::time_point{}) {
+            impl_->lastFreshAt = SteadyClock::now();
+        }
+        snap.updatedAt = impl_->lastFreshAt;
+    } else {
+        snap.updatedAt = impl_->lastFreshAt;
+    }
     snap.acquiring = (raw.state == varex4343he::State::Acquiring);
     snap.calibrating = (raw.state == varex4343he::State::Calibrating);
     snap.acquisitionEpoch = impl_->currentEpoch;
@@ -249,6 +259,10 @@ CommandResult VarexD4343Adapter::connect() {
     if (!res) {
         return CommandResult::failed(mapVarexError(res));
     }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->lastFreshAt = SteadyClock::now();
+    }
     return CommandResult::success();
 }
 
@@ -295,6 +309,7 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->activeCfg = params;
+    impl_->lastFreshAt = SteadyClock::now();
     impl_->corrState.rawUncorrected =
         !params.enableOffsetCorr && !params.enableGainCorr && !params.enableDefectCorr;
     impl_->corrState.hardwareOffset = params.enableOffsetCorr;
@@ -317,6 +332,7 @@ CommandResult VarexD4343Adapter::prepare(const CommandRequest &req) {
 
 CommandResult VarexD4343Adapter::start(std::uint64_t acquisitionEpoch,
                                        const CommandRequest &req) {
+    TriggerMode trigMode = TriggerMode::FreeRunning;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->currentEpoch = acquisitionEpoch;
@@ -324,16 +340,21 @@ CommandResult VarexD4343Adapter::start(std::uint64_t acquisitionEpoch,
         impl_->activePair = req.lease.pair;
         impl_->pendingHwTriggers.clear();
         impl_->externalTrigFrames.clear();
+        trigMode = impl_->activeCfg.trigger;
     }
     // In simulated ExternalHardware trigger mode, frames are synthesized strictly
     // when onHardwareTrigger pulses arrive so trigger count == received frames!
     if (!impl_->opts.useRealHardware &&
-        impl_->activeCfg.trigger == TriggerMode::ExternalHardware) {
+        trigMode == TriggerMode::ExternalHardware) {
         return CommandResult::success(req.commandId);
     }
     const auto res = impl_->detector->start().get();
     if (!res) {
         return CommandResult::failed(mapVarexError(res), req.commandId);
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->lastFreshAt = SteadyClock::now();
     }
     return CommandResult::success(req.commandId);
 }
@@ -427,6 +448,7 @@ std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds
     }
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->lastFreshAt = SteadyClock::now();
     if (impl_->currentEpoch == 0) {
         // Late frame arriving after stop/switch: discard via epoch barrier (T05)!
         return std::nullopt;
@@ -467,8 +489,15 @@ std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds
         out.association.actualAngleDeg = trig.angleDeg;
         out.association.actualSzMm = trig.szMm;
         out.association.actualDzMm = trig.dzMm;
-        out.association.kind = AssociationKind::VerifiedEncoderSequence;
-        out.association.trusted = true;
+        // 4343HE VCP SDK does not report hardware trigger IDs per frame: FIFO
+        // pairing on real hardware cannot claim VerifiedEncoderSequence / trusted=true.
+        if (impl_->opts.useRealHardware) {
+            out.association.kind = AssociationKind::BestEffortOrder;
+            out.association.trusted = false;
+        } else {
+            out.association.kind = AssociationKind::VerifiedEncoderSequence;
+            out.association.trusted = true;
+        }
     }
     return out;
 }

@@ -240,6 +240,10 @@ private:
         std::atomic<bool> completedDelivered{false};
         std::atomic<bool> running{false};
         bool inHeavyQueue = false;
+        std::mutex progressMutex;
+        std::chrono::steady_clock::time_point lastProgressEmit =
+            std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        int lastProgressPercent = -1;
     };
 
     struct DocState {
@@ -250,10 +254,7 @@ private:
     };
 
     void deliverCompletionOnce(const std::shared_ptr<JobRecord> &rec, JobOutcome outcome);
-    void deliverProgressThrottled(const std::shared_ptr<JobRecord> &rec,
-                                  int percent,
-                                  std::chrono::steady_clock::time_point &lastEmit,
-                                  int &lastPercent);
+    void deliverProgressThrottled(const std::shared_ptr<JobRecord> &rec, int percent);
     void executeJobRecord(const std::shared_ptr<JobRecord> &rec);
     void removeRecordFromHeavyQueueLocked(const std::shared_ptr<JobRecord> &rec);
     static void releaseUnstartedPayload(const std::shared_ptr<JobRecord> &rec);
@@ -279,6 +280,7 @@ private:
 
     // Display / InteractiveAnalysis + BackgroundBatch queue (concurrency 1, interactive first)
     bool analysisWorkerActive_ = false;
+    std::shared_ptr<JobRecord> runningAnalysis_;
     std::deque<std::shared_ptr<JobRecord>> interactiveQueue_;
     std::deque<std::shared_ptr<JobRecord>> batchQueue_;
 
@@ -286,6 +288,7 @@ private:
     bool ioWorkerActive_ = false;
     std::deque<std::shared_ptr<JobRecord>> ioQueue_;
 
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     int activeTotalJobs_ = 0;
     std::vector<std::shared_ptr<IManagedPipelineStream>> managedStreams_;
     std::vector<std::pair<QPointer<QObject>, std::function<void()>>> drainWaiters_;

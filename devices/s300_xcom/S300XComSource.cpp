@@ -131,10 +131,9 @@ SourceSnapshot S300XComSource::snapshot() const {
     snap.identity.logicalId = "S300";
     snap.identity.vendor = "X-RAY WorX";
     snap.identity.model = "XWT-300-CT (X-COM)";
+    // Never fabricate a serial number from expectedSerial when real COM reports empty.
     snap.identity.serialNumber =
-        (!impl_->opts.useRealCom || raw.device.serialNumber.empty())
-            ? impl_->opts.expectedSerial
-            : raw.device.serialNumber;
+        impl_->opts.useRealCom ? raw.device.serialNumber : impl_->opts.expectedSerial;
     if (!raw.device.baseVersion.empty() || !raw.device.plcVersion.empty()) {
         snap.identity.sdkOrFirmwareVersion =
             raw.device.baseVersion + " / " + raw.device.plcVersion;
@@ -172,7 +171,8 @@ SourceSnapshot S300XComSource::snapshot() const {
         break;
     }
 
-    snap.updatedAt = SteadyClock::now();
+    // Preserve real backend telemetry timestamp instead of overwriting with SteadyClock::now().
+    snap.updatedAt = raw.telemetry.updatedAtMono;
     snap.capabilities.known =
         !impl_->opts.useRealCom || (snap.connection == ConnectionState::Connected);
     snap.capabilities.supportsFocusSelection = false;

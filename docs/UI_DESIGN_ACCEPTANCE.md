@@ -195,3 +195,23 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
 - 回归：新增三项 `CtImagePipeline.FilterPreview*` 3/3 通过；全量 CTest 6/6 通过（124.03 秒），含 `CtVisual` 67.91 秒。具体测试与命令见[审查文档追加记录](CODE_REVIEW_CONSOLIDATED_2026-12-02.md#实时预览补充复审与修复2026-12-02)。
 - 实际截图：`out/acceptance/filter-preview-fix-20261202/targeted-captures/` 与 `full-captures/` 分别保存专项及全量运行的 `preview-panel.png`、`preview-window.png`；已目视检查两次面板，提示完整、控件对齐、按钮可读，无截断或重叠。主程序 `CTStudio.exe --ui-snapshot .../app-snapshots --no-restore` 退出码 0、20/20 场景通过；已查看深色滤波浮窗及浅色工作区，布局/工具栏/面板/状态栏保持协调。
 - 范围：未增加主题令牌或控件样式；本轮未运行 Debug 或跨屏混合 DPI；采用隔离模拟项目，不连接真实设备。
+
+## 2026-12-03 全项目审查整改与视觉复检验收
+
+- **验收基线**：在检查点 `fb9eff25` 基础上完成 [PROJECT_REMEDIATION_PLAN_2026-12-02.md](PROJECT_REMEDIATION_PLAN_2026-12-02.md) 全部 Phase A–D 改造，MSVC 14.44 + Qt 6.11.0 + OpenCV 4.12.0 + ITK 5.4.4（`/W4 /permissive-` 零告警）。
+- **两轮真机截图视觉审阅闭环**：
+  - 采集命令：`CTStudio.exe --ui-snapshot out/acceptance/remediation-20261202-v2 --no-restore`（20/20 pass）及 `CTSTUDIO_VISUAL_OUT=.../visual-tests CtVisualTest.exe`（8/8 pass，生成 109 张多主题/高对比度/150% 字号/960×600 窄窗/对话框/分屏截图）。
+  - **首轮检视验证通过项**：高对比度深色壳同步与深色勾选 SVG（`check_dark.svg`）、浅色主题对比度及停靠箭头令牌、150% 字号下状态栏胶囊与设置对话框缩放、RAW 导入深底预览文字 `#E6EAF0` 对比度、离主线程异步校准/多图融合对话框，以及深/浅/冷风/浮动/实时预览/启动页整体质感。
+  - **首轮发现并完成修复的 4 项 P1 排版/截断缺陷**：
+    1. 150% 字号下 Ribbon 底部组标题（`停靠面板`/`采集与安全`/`日志`）垂直裁切：在 `WorkbenchShell::setInterfaceScale` 联动缩放 `SARibbonBar::setPanelTitleHeight` 并触发 `updateRibbonGeometry()`。
+    2. 960×600 窄窗与 150% 字号下右侧 `采集配方` 面板截断底部表单与 `启动采集` 主按钮且无可见滚动条：在 `WorkbenchShell::addPanel` 对自滚动面板使用 `ForceNoScrollArea` 消除双重嵌套 `QScrollArea`，将侧栏下拉框设为弹性收缩，并将 `启动采集`/`停止/中止`/`边界暂停`/`复核继续` 固定于滚动视口底部。
+    3. 150% 字号下左侧 `文件浏览` 顶部刷新/过滤按钮被下拉框挤出右缘，且 960×600 下底部 `单击直接打开图像` 复选框被截断：为 `quickRootCombo_` 启用 `AdjustToMinimumContentsLengthWithIcon` + `Ignored` 策略、收敛最小宽度并设定 `QTreeView` 最小高度，消除外层冗余滚动包装。
+    4. 150% 字号下底部 `任务队列` 表头 `已保存 / 计划` 两端裁切：为 `TaskQueuePanel` 与 `AlarmPanel` 按表头 `fontMetrics` 与字号缩放动态计算列宽。
+  - **二轮复检结论（`remediation-20261202-v2`）**：**PASS（0 P0 / 0 P1）**，上述 4 项 P1 全部闭环解决，深/浅/高对比度/独立设备面板无回归。遗留非阻塞 P2 备注：① `四图分屏.png` 窄分屏激活标签 `图像 A` 在带钉选/关闭图标时仍有轻微截断；② 右侧设备面板 4 标签页在显示关闭按钮或 150% 字号下存在横向溢出滚动（既有现象）；③ 默认左栏宽下 `文件浏览` 下拉框文字按弹性宽度省略以保障右侧工具按钮可见。
+- **全量自动化门禁**：
+  - Release CTest **6/6 通过**（`WorkbenchKit`、`CtMigration`、`CtAcquisition`、`CtImageProcessing`、`CtImagePipeline`、`CtVisual` 8/8）；
+  - Debug 核心 **5/5 通过**（`-E CtVisual`）；
+  - 独立设备库 `devices/xrayworx` **3/3 通过**（`XRAYWORX_SDK_ROOT`）、`devices/varex4343he` **3/3 通过**（`VAREX_SDK_ROOT`）；
+  - `WorkbenchKit` 安装树隔离校验通过（CMake 仅导出 `WorkbenchKit`，6 份第三方许可齐全）+ `templates/workbench-app`（`WorkbenchNotes.exe --smoke`）通过；
+  - `python tools/check-repository.py` 通过（22,090 文件、21,847 Fluent SVG，0 报错）。
+- **未验证边界**：未连接真实 X-RAY WorX / Varex 硬件出束或修改 Windows COM 注册；未进行多显示器混合 DPI 真机实测；Debug 模式未执行 `CtVisual`。

@@ -41,32 +41,32 @@ CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 Open
   - 直线测量（支持自动识别边界：`EdgesSubPix` Steger 亚像素寻边 + 梯度卡尺模式）、角度测量、圆/椭圆面积测量（合二为一，按住 `Shift` 锁定正圆）、矩形面积测量、多边形面积测量。
   - 每个图像窗口独立维护撤销／重做栈（`Ctrl+Z` / `Ctrl+Y`），像素物理尺寸（`mm/px`）支持全局与单窗持久化。
 - **扩展 CT 图像格式与系统文件浏览**：
-  - 原生 Windows 多选文件对话框，支持 PNG / JPG / BMP / 8-16-32bit Float TIFF、DICOM（`.dcm`/`.dicom`）、NIfTI-1（`.nii`/`.nii.gz`）、MetaImage（`.mhd`/`.mha`）、原始二进制 `.raw`/`.bin`（交互式导入向导）以及带 CRC32 校验的自定义 `.ctimg` 格式。
+  - 原生 Windows 多选文件对话框，支持 PNG / JPG / BMP / 8-16-32bit Float TIFF、DICOM（`.dcm`/`.dicom`）、NIfTI-1（`.nii`/`.nii.gz`）、MetaImage（`.mhd`/`.mha`）及原始二进制 `.raw`/`.bin`（交互式导入向导与 `.raw` 布局参数持久化）；默认无损保存为 16-bit 无压缩 Baseline TIFF（`.tif`）。
   - 左侧可停靠/自动隐藏的系统文件浏览器（`FileExplorerPanel`），支持浏览本机全部磁盘与目录，单击或双击直接打开图像。
 - **低延迟 UI 与实时采集性能保障**：
   - 采集运行态与空闲态采用自适应轮询与帧流/遥测解耦（实时预览 20 Hz、遥测面板 5 Hz、空闲 2.5 Hz），预检磁盘空间校验短期缓存，所有状态标签与任务/告警表格采用脏检查原位差量更新；实时帧零 CoW 深拷贝、LUT 缓存、整数直方图与缓存焦点轮廓，确保空闲与采集运行期间均流畅不卡顿。
 
 ## 构建与测试
 
-需要 Windows x64、Qt 6.5+、CMake 3.25+、Ninja、MSVC 与 vcpkg（提供 OpenCV 4.12、wavelib、ZLIB）。本机预设使用 `C:/Qt/6.11.0/msvc2022_64` 与 VS 18 的 MSVC 14.44。
+需要 Windows x64、Qt 6.5+、CMake 3.25+、Ninja、MSVC 与 vcpkg（提供 OpenCV 4.12、wavelib、ZLIB，及可选 ITK 5.4）。`CMakePresets.json` 不含个人硬编码路径，新机器通过 `CMAKE_PREFIX_PATH` 环境变量或 gitignored `CMakeUserPresets.json` 指向本机 Qt 与依赖前缀。
 
 ```powershell
 cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && cmake --preset windows-msvc-release'
-cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && cmake --build --preset windows-msvc-release --parallel 6'
-cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && ctest --test-dir out/build/windows-msvc-release --output-on-failure'
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && cmake --build --preset windows-msvc-release --parallel 4'
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 >nul && ctest --preset windows-msvc-release -j 1 --output-on-failure'
 ```
 
-Debug 对应使用 `windows-msvc-debug` 预设（日常体验与高帧率实时成像强烈推荐使用 **Release** 版本）。构建会自动部署 Qt、OpenCV、ZLIB 运行库以及固定版本的 Fluent SVG 图标目录，运行时无需联网。
+Debug 对应使用 `windows-msvc-debug` 预设（日常体验与高帧率实时成像强烈推荐使用 **Release** 版本）。根目标开启 `/W4 /permissive-`；构建按配置仅部署匹配的 Qt、OpenCV、ITK、ZLIB 与 `Qt6::Test` 运行库 DLL 及固定版本的 Fluent SVG 图标目录，运行时无需联网。
 
 | 依赖 | 版本来源 | 许可 |
 | --- | --- | --- |
 | Qt Advanced Docking System | 5.1.1 | LGPL-2.1（共享库） |
 | SARibbon | 2.9.7 | MIT |
 | QWindowKit | 1.5.1 | Apache-2.0 |
-| OpenCV（`core/imgproc/photo/ximgproc/xphoto`） | 4.12 | Apache-2.0 |
+| OpenCV（`core/imgproc/photo/ximgproc/xphoto/features2d/calib3d/video/stitching`） | 4.12 | Apache-2.0 |
 | ITK（可选复原/配准后端） | 5.4.4 验收 | Apache-2.0 |
 | wavelib (`rafat/wavelib`) | 外部包，发布时记录实际版本 | BSD-3-Clause |
-| EdgesSubPix | 内置源码（`third_party/edges_subpix`） | MIT |
+| EdgesSubPix | 内置源码（`third_party/edges_subpix`） | BSD-3-Clause |
 | ZLIB | 外部包，发布时记录实际版本 | Zlib |
 | spdlog | 1.17.0 | MIT |
 | Fluent UI System Icons SVG | 1.1.347 | MIT |

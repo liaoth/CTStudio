@@ -151,9 +151,12 @@ private:
     workbench::WorkbenchShell &shell_;
     std::unique_ptr<acq::AcquisitionRuntime> ownedRuntime_;
     acq::AcquisitionRuntime *runtime_ = nullptr;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     bool registered_ = true;
     std::atomic<bool> switchingInFlight_{false};
+    std::atomic<bool> beamOffInFlight_{false};
     std::thread switchWorker_;
+    std::thread beamOffWorker_;
     QPointer<QTimer> pollTimer_;
     int telemetryDivider_ = 0;
     quint64 activeScanTaskId_ = 0;

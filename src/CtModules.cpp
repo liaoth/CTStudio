@@ -898,16 +898,24 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
 
     auto stepFn = std::make_shared<std::function<void(std::size_t)>>();
     auto finishCb = std::make_shared<std::function<void(bool)>>(std::move(finish));
-    *stepFn = [this, targets, saveQueue, verifyAllTargetsSafeToClose, stepFn, finishCb](std::size_t idx) {
+    // Always clear *stepFn on exit to break the shared_ptr self-capture cycle (P1-23).
+    auto completeGuard = [stepFn, finishCb](bool proceed) {
+        auto keepFn = std::move(*stepFn);
+        *stepFn = nullptr;
+        auto cb = std::move(*finishCb);
+        *finishCb = nullptr;
+        if (cb) cb(proceed);
+    };
+    *stepFn = [this, targets, saveQueue, verifyAllTargetsSafeToClose, stepFn, completeGuard](std::size_t idx) {
         if (idx >= saveQueue->size()) {
             if (!verifyAllTargetsSafeToClose()) {
                 report(shell_,
                        QStringLiteral("关闭前检测到图像内容再次修改，已中止关闭以防丢失最新像素（已保存文件已保留）"),
                        true);
-                if (*finishCb) (*finishCb)(false);
+                completeGuard(false);
                 return;
             }
-            if (*finishCb) (*finishCb)(true);
+            completeGuard(true);
             return;
         }
         const std::size_t targetIdx = (*saveQueue)[idx];
@@ -915,14 +923,14 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
         auto win = target.window;
         if (!win || !win->document()) {
             report(shell_, QStringLiteral("目标图像窗口状态已变更，已中止关闭"), true);
-            if (*finishCb) (*finishCb)(false);
+            completeGuard(false);
             return;
         }
         if (win->documentInstanceId() != target.instanceId ||
             win->contentVersion() != target.initialContentVersion ||
             win->document()->workingBuffer().bufferId() != target.initialWorkingBufferId) {
             report(shell_, QStringLiteral("等待保存期间图像内容已变更，已中止关闭以保留最新修改"), true);
-            if (*finishCb) (*finishCb)(false);
+            completeGuard(false);
             return;
         }
 
@@ -931,10 +939,10 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
         const std::uint64_t expectedInstId = target.instanceId;
 
         auto afterSave = [this, targets, targetIdx, expectedVer, expectedBufId, expectedInstId,
-                          idx, stepFn, finishCb](bool saved, bool canceled, const QString &err) {
+                          idx, stepFn, completeGuard](bool saved, bool canceled, const QString &err) {
             if (canceled) {
                 report(shell_, QStringLiteral("已取消保存，关闭操作已中止（此前已保存的文件已保留）"));
-                if (*finishCb) (*finishCb)(false);
+                completeGuard(false);
                 return;
             }
             if (!saved) {
@@ -943,7 +951,7 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
                 if (!onUnsavedPromptOverride && !onSaveDocumentOverride) {
                     QMessageBox::warning(shell_.window(), QStringLiteral("保存图像失败"), msg);
                 }
-                if (*finishCb) (*finishCb)(false);
+                completeGuard(false);
                 return;
             }
             auto &t = (*targets)[targetIdx];
@@ -957,7 +965,7 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
                     report(shell_,
                            QStringLiteral("保存期间图像产生了新修改，已中止关闭以防丢失最新像素（已写入磁盘的旧版本已保留）"),
                            true);
-                    if (*finishCb) (*finishCb)(false);
+                    completeGuard(false);
                     return;
                 }
                 t.savedVerified = true;
@@ -966,7 +974,8 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
             } else {
                 t.savedVerified = true;
             }
-            (*stepFn)(idx + 1);
+            if (*stepFn) (*stepFn)(idx + 1);
+            else completeGuard(false);
         };
         if (onSaveDocumentOverride) {
             onSaveDocumentOverride(win.data(), std::move(afterSave));
@@ -1123,20 +1132,23 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             });
             auto *save = menu->addAction(QStringLiteral("另存为／导出图像…"));
             save->setEnabled(image->hasImage());
-            QObject::connect(save, &QAction::triggered, menu, [this, image]() {
+            QObject::connect(save, &QAction::triggered, menu, [this, image = QPointer(image)]() {
+                if (!image) return;
                 QString error;
                 if (!image->saveImageAs(&error) && !error.isEmpty())
                     report(shell_, QStringLiteral("保存图像失败：%1").arg(error), true);
             });
             if (!image->sourcePath().isEmpty()) {
                 auto *copy = menu->addAction(QStringLiteral("复制完整路径"));
-                QObject::connect(copy, &QAction::triggered, menu, [this, image]() {
+                QObject::connect(copy, &QAction::triggered, menu, [this, image = QPointer(image)]() {
+                    if (!image) return;
                     QApplication::clipboard()->setText(image->sourcePath());
                     if (QApplication::clipboard()->text() != image->sourcePath())
                         report(shell_, QStringLiteral("系统剪贴板不可用"), true);
                 });
                 auto *folder = menu->addAction(QStringLiteral("打开所在文件夹"));
-                QObject::connect(folder, &QAction::triggered, menu, [image]() {
+                QObject::connect(folder, &QAction::triggered, menu, [image = QPointer(image)]() {
+                    if (!image) return;
                     QDesktopServices::openUrl(QUrl::fromLocalFile(
                         QFileInfo(image->sourcePath()).absolutePath()));
                 });
@@ -1150,6 +1162,11 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             QObject::connect(all, &QAction::triggered, menu, [this]() {
                 shell_.commands().execute(QStringLiteral("ct.image.close.all"));
             });
+        },
+        // R06 / P1-23: Skip unsaved Memory / LiveStream / empty windows during layout save.
+        [](QWidget *widget) {
+            auto *image = dynamic_cast<ImageWindow *>(widget);
+            return image && !image->sourceDescriptor().isEmpty();
         }});
 
     fileExplorer_ = new FileExplorerPanel;
@@ -1641,10 +1658,25 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         QStringLiteral("save"), QKeySequence(QStringLiteral("Ctrl+S")),
         {QStringLiteral("工作区"), QStringLiteral("布局"), CommandSize::Large, {}},
         [this]() {
+            int skippedTransient = 0;
+            for (const auto &id : shell_.documentIds()) {
+                if (auto *img = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
+                    img && img->sourceDescriptor().isEmpty()) {
+                    ++skippedTransient;
+                }
+            }
             QString error;
             const bool ok = shell_.saveLayout(&error);
-            report(shell_, ok ? QStringLiteral("布局已保存")
-                : QStringLiteral("布局保存失败：%1").arg(error), !ok);
+            if (!ok) {
+                report(shell_, QStringLiteral("布局保存失败：%1").arg(error), true);
+            } else if (skippedTransient > 0) {
+                report(shell_,
+                       QStringLiteral("布局已保存（已自动跳过 %1 个未保存的临时/实时图像窗口）")
+                           .arg(skippedTransient),
+                       false);
+            } else {
+                report(shell_, QStringLiteral("布局已保存"), false);
+            }
         }, true);
     shell_.commands().setShortcutLocked(QStringLiteral("ct.workspace.save"), true);
     registerAction(context, QStringLiteral("ct.workspace.restore"), QStringLiteral("恢复布局"),
@@ -1689,6 +1721,7 @@ DeviceModule::DeviceModule(workbench::WorkbenchShell &shell,
 }
 
 DeviceModule::~DeviceModule() {
+    alive_->store(false, std::memory_order_release);
     if (activeScanTaskId_ != 0) {
         shell_.finishTask(activeScanTaskId_);
         activeScanTaskId_ = 0;
@@ -1703,6 +1736,9 @@ DeviceModule::~DeviceModule() {
     }
     if (switchWorker_.joinable()) {
         switchWorker_.join();
+    }
+    if (beamOffWorker_.joinable()) {
+        beamOffWorker_.join();
     }
 }
 
@@ -1831,15 +1867,16 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         report(shell_, QStringLiteral("正在安全停止设备并切换至 %1…")
                            .arg(QString::fromLatin1(acq::toString(target))));
 
-        QPointer<QWidget> winGuard(shell_.window());
+        auto alive = alive_;
         acq::AcquisitionRuntime *rt = runtime_;
-        switchWorker_ = std::thread([this, rt, target, winGuard]() {
+        switchWorker_ = std::thread([this, alive, rt, target]() {
             const auto res = rt->devices().requestSwitchPair(target, true);
             switchingInFlight_ = false;
-            if (winGuard) {
+            if (auto *app = QCoreApplication::instance()) {
                 QMetaObject::invokeMethod(
-                    winGuard,
-                    [this, target, res]() {
+                    app,
+                    [this, alive, target, res]() {
+                        if (!alive->load(std::memory_order_acquire)) return;
                         if (source_) source_->setEnabled(true);
                         if (scan_) scan_->setEnabled(true);
                         report(shell_,
@@ -1924,11 +1961,28 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     QObject::connect(beamOff, &QAction::triggered, shell_.window(), [this]() {
         if (!runtime_) return;
         runtime_->acquisition().requestStopOrAbort("Operator emergency X-Ray OFF");
-        const auto res = runtime_->devices().manualXRayOffAll();
-        report(shell_, res.ok() ? QStringLiteral("双源 X-Ray 已全部关束确认")
-                                : QString::fromUtf8(res.error.message.c_str()),
-               !res.ok());
-        refreshPanelsAndLiveStream();
+        if (beamOffInFlight_.exchange(true, std::memory_order_acq_rel)) return;
+        if (beamOffWorker_.joinable()) {
+            beamOffWorker_.join();
+        }
+        auto alive = alive_;
+        acq::AcquisitionRuntime *rt = runtime_;
+        beamOffWorker_ = std::thread([this, alive, rt]() {
+            const auto res = rt->devices().manualXRayOffAll();
+            beamOffInFlight_.store(false, std::memory_order_release);
+            if (auto *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(
+                    app,
+                    [this, alive, res]() {
+                        if (!alive->load(std::memory_order_acquire)) return;
+                        report(shell_, res.ok() ? QStringLiteral("双源 X-Ray 已全部关束确认")
+                                                : QString::fromUtf8(res.error.message.c_str()),
+                               !res.ok());
+                        refreshPanelsAndLiveStream();
+                    },
+                    Qt::QueuedConnection);
+            }
+        });
     });
     registered_ &= context.addCommand(QStringLiteral("ct.acq.beamoff"), beamOff,
         {QStringLiteral("设备"), QStringLiteral("采集与安全"), CommandSize::Small, {}});
@@ -1939,10 +1993,14 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     roleToggle->setChecked(false);
     QObject::connect(roleToggle, &QAction::toggled, shell_.window(), [this](bool maint) {
         if (!runtime_) return;
-        runtime_->devices().setCurrentRole(
-            maint ? acq::UserRole::MaintenanceEngineer : acq::UserRole::Operator);
+        const auto newRole =
+            maint ? acq::UserRole::MaintenanceEngineer : acq::UserRole::Operator;
+        runtime_->devices().setCurrentRole(newRole);
+        runtime_->alarms().recordAudit(
+            newRole, "RoleSwitch", "SYSTEM", {}, runtime_->devices().nextCommandId(),
+            "setCurrentRole", maint ? "MaintenanceEngineer" : "Operator", true);
         report(shell_, maint ? QStringLiteral("已切换至维护工程师权限（已记录审计）")
-                             : QStringLiteral("已切换回操作员权限"));
+                             : QStringLiteral("已切换回操作员权限（已记录审计）"));
     });
     registered_ &= context.addCommand(QStringLiteral("ct.acq.role"), roleToggle,
         {QStringLiteral("设备"), QStringLiteral("采集与安全"), CommandSize::Small, {}});
@@ -1963,16 +2021,19 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     pollTimer_->start();
 
     // Wake UI timer immediately when an acquisition starts/transitions on any thread
-    QPointer<QWidget> winWakeGuard(shell_.window());
-    runtime_->acquisition().setStateChangedCallback([this, winWakeGuard]() {
-        if (!winWakeGuard) return;
-        QMetaObject::invokeMethod(
-            winWakeGuard,
-            [this]() {
-                telemetryDivider_ = 0;
-                refreshPanelsAndLiveStream();
-            },
-            Qt::QueuedConnection);
+    auto aliveWake = alive_;
+    runtime_->acquisition().setStateChangedCallback([this, aliveWake]() {
+        if (!aliveWake->load(std::memory_order_acquire)) return;
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(
+                app,
+                [this, aliveWake]() {
+                    if (!aliveWake->load(std::memory_order_acquire)) return;
+                    telemetryDivider_ = 0;
+                    refreshPanelsAndLiveStream();
+                },
+                Qt::QueuedConnection);
+        }
     });
 }
 
@@ -2045,6 +2106,14 @@ void SettingsModule::registerWith(workbench::WorkbenchContext &context) {
         SettingsDialog dialog(shell_.window(), runtime_, &shell_.commands());
         if (dialog.exec() != QDialog::Accepted) return;
         NotificationManager::instance().syncPreferences();
+        const auto minLogLevel = static_cast<logging::Level>(
+            AppSettings::instance().minimumLogLevel());
+        for (auto *top : QApplication::topLevelWidgets()) {
+            if (!top) continue;
+            for (auto *panel : top->findChildren<LogPanel *>()) {
+                panel->setMinimumLevel(minLogLevel);
+            }
+        }
         for (const auto &id : shell_.documentIds()) {
             if (auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id))) {
                 image->applyDisplaySettings();

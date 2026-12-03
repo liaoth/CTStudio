@@ -20,7 +20,7 @@
 
 `accent` 是品牌/选中标识；`actionBg/actionHover/actionPressed/actionText` 专用于主按钮；`selectionBg` 是选中浅底；`focus` 是键盘焦点边界。不得互相代用。暗色主按钮为 #6750B8，悬停 #745DC6，按下 #58429E，白字。正常、悬停、按下文字对比度目标均至少 4.5:1。
 
-深色、浅色、Cool Breeze、高对比度通过同一令牌结构映射。禁止局部组件按 dark 布尔值另选一套常量；在同属深色的两种主题之间切换时，图标缓存也必须失效。
+深色、浅色、Cool Breeze、高对比度通过同一令牌结构映射。禁止局部组件按 dark 布尔值另选一套常量；`IconManager` 缓存键纳入 `activeThemeKey()`，在同属深色的主题之间切换时图标缓存准确区分且单次触发 `iconsChanged()`。ADS 停靠指示箭头（`@DOCK_ARROW`/`@DOCK_OVERLAY`）在浅色主题下使用高对比深色，高对比度模式下复选框依据强调色亮度切换为深色勾选图标（`check_dark.svg`），RAW 预览容器显式指定浅色前景文字，状态栏徽标与十字线坐标微调框在 125%–150% 字号下采用可伸缩 `min-height` 而非硬编码截断上限。
 
 ## 3. 文字、尺寸、形状
 
