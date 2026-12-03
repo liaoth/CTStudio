@@ -1,5 +1,6 @@
 #include "ui/dialogs/DisplayAnalysisDialogs.h"
 
+#include "AppSettings.h"
 #include "imaging/DisplayPreparationService.h"
 #include "imaging/ImageProcessingRuntime.h"
 #include "ui/components/UiPrimitives.h"
@@ -88,7 +89,7 @@ protected:
         const auto &pal = theme::visualPalette();
 
         const QRectF frame = rect().adjusted(0.5, 0.5, -0.5, -0.5);
-        p.fillRect(frame, pal.canvas);
+        p.fillRect(frame, theme::isDark() ? pal.canvas : tok.surface);
         p.setPen(QPen(tok.border, 1.0));
         p.drawRoundedRect(frame, 4.0, 4.0);
 
@@ -265,12 +266,11 @@ private:
 
 WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     std::function<ImageWindow *()> activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("WindowLevelHistogramDialog"));
-    setWindowTitle(QStringLiteral("窗宽窗位 · Gamma · 交互式灰度直方图"));
-    setMinimumWidth(520);
-    setModal(false);
+    setWindowTitle(QStringLiteral("窗宽映射"));
+    setMinimumWidth(340);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -491,7 +491,8 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
         auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
         if (!win || !win->canvas() || !win->hasImage()) return;
         const double maxV = win->canvas()->maximumRawValue();
-        win->canvas()->applyWindowLevel(maxV * 0.5, maxV + 1.0, 1.0, false);
+        const double defGamma = std::clamp(AppSettings::instance().defaultGamma(), 0.05, 10.0);
+        win->canvas()->applyWindowLevel(maxV * 0.5, maxV + 1.0, defGamma, false);
         syncFromActiveWindow();
     });
     connect(quickPresetCombo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
@@ -529,6 +530,11 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!win || !win->canvas() || !win->hasImage()) {
         ++histReqGen_;
+        lastHistBufferId_ = 0;
+        lastHistBins_ = 0;
+        lastHistUseRoi_ = false;
+        lastHistRoiId_ = 0;
+        lastHistMetrologyVer_ = 0;
         plot_->setHistogram({});
         statsSummaryLabel_->setText(QStringLiteral("请先打开或选中一幅图像窗口"));
         return;
@@ -538,15 +544,35 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
     if (buf.isNull()) return;
 
     std::optional<proc::MeasurementItem> selectedRoi;
-    if (roiScopeCheck_->isChecked()) {
+    const bool useRoi = roiScopeCheck_->isChecked();
+    std::uint64_t roiId = 0;
+    if (useRoi) {
         const auto selId = win->canvas()->selectedMeasurementId();
         for (const auto &m : win->canvas()->measurements()) {
             if (m.id == selId) {
                 selectedRoi = m;
+                roiId = m.id;
                 break;
             }
         }
     }
+
+    const int histBins = std::clamp(AppSettings::instance().histogramBins(), 32, 1024);
+    const std::uint64_t metrologyVer = win->document() ? win->document()->metrologyInputVersion() : 0;
+    // Skip redundant full histogram recomputation on pan/zoom/W-L view changes when
+    // source buffer, bin count, and ROI scope are unchanged (P1-24 / P2).
+    if (buf.bufferId() == lastHistBufferId_ &&
+        histBins == lastHistBins_ &&
+        useRoi == lastHistUseRoi_ &&
+        roiId == lastHistRoiId_ &&
+        (!useRoi || metrologyVer == lastHistMetrologyVer_)) {
+        return;
+    }
+    lastHistBufferId_ = buf.bufferId();
+    lastHistBins_ = histBins;
+    lastHistUseRoi_ = useRoi;
+    lastHistRoiId_ = roiId;
+    lastHistMetrologyVer_ = metrologyVer;
 
     const std::uint64_t reqGen = ++histReqGen_;
     const std::uint64_t docInst = win->documentInstanceId();
@@ -556,7 +582,7 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
         docInst,
         reqGen,
         buf,
-        256,
+        histBins,
         std::move(selectedRoi),
         this,
         [guard, reqGen](imaging::PreparedHistogramResult res) {
@@ -575,6 +601,7 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
             hist.p95Val = res.p95Val;
             hist.saturatedRatio = res.saturatedRatio;
             hist.bins = std::move(res.bins);
+            guard->plot_->setProperty("histogramBinCount", static_cast<int>(hist.bins.size()));
             guard->plot_->setHistogram(hist);
             if (hist.valid) {
                 guard->statsSummaryLabel_->setText(
@@ -636,8 +663,8 @@ public:
         connect(&theme::Events::instance(), &theme::Events::changed, this, [this]() { update(); });
     }
 
-    void setProfile(const proc::LineProfileData &data) {
-        data_ = data;
+    void setProfile(const proc::LineProfileData &profile) {
+        data_ = profile;
         hoverIdx_ = -1;
         update();
     }
@@ -660,7 +687,7 @@ protected:
         const auto &pal = theme::visualPalette();
 
         const QRectF frame = rect().adjusted(0.5, 0.5, -0.5, -0.5);
-        p.fillRect(frame, pal.canvas);
+        p.fillRect(frame, theme::isDark() ? pal.canvas : tok.surface);
         p.setPen(QPen(tok.border, 1.0));
         p.drawRoundedRect(frame, 4.0, 4.0);
 
@@ -809,13 +836,11 @@ private:
 
 LineProfileDialog::LineProfileDialog(
     std::function<ImageWindow *()> activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("LineProfileDialog"));
-    setWindowTitle(QStringLiteral("灰度剖面分析"));
-    setMinimumSize(580, 360);
-    resize(600, 370);
-    setModal(false);
+    setWindowTitle(QStringLiteral("灰度剖面"));
+    setMinimumSize(340, 260);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);

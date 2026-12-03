@@ -6,6 +6,7 @@
 #include <QStringList>
 
 #include <cstdint>
+#include <vector>
 
 namespace ct::io {
 
@@ -28,7 +29,7 @@ struct RawImportOptions {
 
 struct LoadedCtImage {
     QImage image;                    // Format_Grayscale8 or Format_Grayscale16
-    QString formatDescription;       // e.g. "DICOM Mono16", "NIfTI Float32→16", "CTIMG Mono16"
+    QString formatDescription;       // e.g. "DICOM Mono16", "NIfTI Float32→16", "TIFF Mono16"
     int validBits = 16;
     double pixelSpacingMm = 0.0;     // 0.0 if absent in file
     bool hasWindowPreset = false;
@@ -42,7 +43,7 @@ struct LoadedCtImage {
     QJsonObject metadata;
 };
 
-struct SaveCtImgOptions {
+struct SaveLosslessTiffOptions {
     int validBits = 16;
     double pixelSpacingMm = 0.0;
     double windowCenter = 0.0;
@@ -52,7 +53,15 @@ struct SaveCtImgOptions {
     QJsonObject sourceMeta;
 };
 
-// All recognized extensions (standard + common CT + custom .ctimg)
+struct RawDimensionCandidate {
+    int width = 0;
+    int height = 0;
+    int slices = 1;
+    int score = 0;
+    QString source;
+};
+
+// All recognized extensions (standard + common CT)
 QStringList supportedImageExtensions();
 QStringList supportedRawExtensions();
 bool isSupportedImagePath(const QString &path);
@@ -62,22 +71,31 @@ bool isRawBinaryPath(const QString &path);
 QString openImageDialogFilter();
 QString saveImageDialogFilter();
 
-// Unified loader (PNG/TIFF/32F-TIFF/BMP/JPEG/WEBP/PGM/DICOM/NIfTI/MetaImage/CTIMG)
+// Unified loader (TIFF/32F-TIFF/PNG/BMP/JPEG/WEBP/PGM/DICOM/NIfTI/MetaImage)
 bool loadCtImageFile(const QString &path,
                      LoadedCtImage *out,
                      QString *error = nullptr,
                      int sliceIndex = -1);
 
-// Headless raw binary CT loader (.raw/.bin/.img/.vol or arbitrary binary file)
+// Headless raw binary / custom format CT loader
 bool loadRawBinaryImage(const QString &path,
                         const RawImportOptions &opts,
                         LoadedCtImage *out,
                         QString *error = nullptr);
 
-// CTStudio custom lossless format (.ctimg) writer with CRC32 verification
-bool saveCtImgFile(const QString &path,
-                   const QImage &image,
-                   const SaveCtImgOptions &opts,
-                   QString *error = nullptr);
+// Guess plausible (width, height) pairs by prioritizing header bytes (binary pairs + ASCII text)
+// and validating against payload byte count.
+std::vector<RawDimensionCandidate> guessRawImageDimensions(
+    const QString &path,
+    int headerBytes,
+    RawPixelType pixelType,
+    bool bigEndian);
+
+// Standard Baseline uncompressed lossless TIFF writer (8-bit or 16-bit grayscale)
+// with standard XResolution/YResolution/ResolutionUnit and non-destructive ImageDescription JSON.
+bool saveLosslessTiffFile(const QString &path,
+                          const QImage &image,
+                          const SaveLosslessTiffOptions &opts = {},
+                          QString *error = nullptr);
 
 } // namespace ct::io

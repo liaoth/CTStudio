@@ -33,6 +33,8 @@ struct PanelPlacement {
     QString tabGroup;
     int initialWidth = 0;
     int initialHeight = 0;
+    bool floatingByDefault = false;
+    bool visibleByDefault = true;
 };
 struct ChromeIcons {
     QIcon application;
@@ -50,6 +52,9 @@ struct DocumentType {
     std::function<QWidget *(const QJsonObject &, QWidget *)> create;
     std::function<QJsonObject(QWidget *)> save;
     std::function<void(QWidget *, QMenu *)> populateContextMenu;
+    // Optional predicate returning false for transient documents that should be
+    // skipped during layout persistence (defaults to persisting every document).
+    std::function<bool(QWidget *)> canPersist;
 };
 
 class WorkbenchContext {

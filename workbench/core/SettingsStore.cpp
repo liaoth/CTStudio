@@ -1,4 +1,5 @@
 #include <workbench/SettingsStore.h>
+#include <workbench/Logging.h>
 
 #include <QDir>
 #include <QSettings>
@@ -52,21 +53,49 @@ SettingsStore::~SettingsStore() = default;
 
 QVariant SettingsStore::value(const QString &moduleId, const QString &key,
                               const QVariant &fallback) const {
-    return settings_->value(checkedSegment(moduleId) + QLatin1Char('/') +
-                            checkedSegment(key), fallback);
+    const QString fullKey = checkedSegment(moduleId) + QLatin1Char('/') + checkedSegment(key);
+    std::lock_guard<std::mutex> lock(mutex_);
+    return settings_->value(fullKey, fallback);
 }
 
 void SettingsStore::setValue(const QString &moduleId, const QString &key,
                              const QVariant &value) {
-    settings_->setValue(checkedSegment(moduleId) + QLatin1Char('/') +
-                        checkedSegment(key), value);
+    const QString fullKey = checkedSegment(moduleId) + QLatin1Char('/') + checkedSegment(key);
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_->setValue(fullKey, value);
 }
 
 void SettingsStore::removeModule(const QString &moduleId) {
-    settings_->remove(checkedSegment(moduleId));
+    const QString mod = checkedSegment(moduleId);
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_->remove(mod);
 }
 
-void SettingsStore::clear() { settings_->clear(); }
-void SettingsStore::sync() { settings_->sync(); }
+void SettingsStore::clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_->clear();
+}
+
+void SettingsStore::sync() {
+    QSettings::Status st = QSettings::NoError;
+    QString pathCopy;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        settings_->sync();
+        st = settings_->status();
+        lastSyncFailed_ = (st != QSettings::NoError);
+        pathCopy = filePath_;
+    }
+    if (st != QSettings::NoError) {
+        workbench::logging::warn(
+            "settings", "SettingsStore::sync failed (status={}) path={}",
+            static_cast<int>(st), pathCopy.toStdString());
+    }
+}
+
+bool SettingsStore::hasError() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return lastSyncFailed_ || (settings_ && settings_->status() != QSettings::NoError);
+}
 
 } // namespace workbench

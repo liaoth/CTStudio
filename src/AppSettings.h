@@ -29,6 +29,10 @@ public:
     void setConfirmCloseMultipleImages(bool value);
     bool confirmExit() const;
     void setConfirmExit(bool value);
+    bool minimizeToTrayOnClose() const;
+    void setMinimizeToTrayOnClose(bool value);
+    bool trayMinimizeNotice() const;
+    void setTrayMinimizeNotice(bool value);
     bool fitNewImageWindow() const;
     void setFitNewImageWindow(bool value);
     ThemeMode themeMode() const;
@@ -91,6 +95,76 @@ public:
 
     bool fileExplorerSingleClickOpen() const;
     void setFileExplorerSingleClickOpen(bool enabled);
+
+    // Image enhancement, calibration, restoration & fusion defaults
+    bool defaultApplyOnRaw() const;
+    void setDefaultApplyOnRaw(bool value);
+    double autoWlLowPercent() const;
+    void setAutoWlLowPercent(double pct);
+    double autoWlHighPercent() const;
+    void setAutoWlHighPercent(double pct);
+    double defaultGamma() const;
+    void setDefaultGamma(double gamma);
+    int histogramBins() const;
+    void setHistogramBins(int bins);
+    bool filterLivePreview() const;
+    void setFilterLivePreview(bool enabled);
+    QString defectOverlayColor() const;
+    void setDefectOverlayColor(const QString &hex);
+    int defectOverlayOpacity() const;
+    void setDefectOverlayOpacity(int percent);
+    bool fftLogScaleDefault() const;
+    void setFftLogScaleDefault(bool enabled);
+    int multiImageAlignMode() const;
+    void setMultiImageAlignMode(int mode);
+
+    // Measurement appearance & units
+    QString measurementColor() const;
+    void setMeasurementColor(const QString &hex);
+    QString measurementSelectedColor() const;
+    void setMeasurementSelectedColor(const QString &hex);
+    QString measurementTextColor() const;
+    void setMeasurementTextColor(const QString &hex);
+    QString measurementLabelBgColor() const;
+    void setMeasurementLabelBgColor(const QString &hex);
+    int measurementLineWidth() const;
+    void setMeasurementLineWidth(int px);
+    int measurementFontSize() const;
+    void setMeasurementFontSize(int pt);
+    int measurementOpacity() const;
+    void setMeasurementOpacity(int percent);
+    int measurementLabelBgOpacity() const;
+    void setMeasurementLabelBgOpacity(int percent);
+    int measurementHandleSize() const;
+    void setMeasurementHandleSize(int px);
+    int measurementUnit() const; // 0=Auto(mm/px), 1=mm, 2=um, 3=px
+    void setMeasurementUnit(int unit);
+    int measurementDecimals() const;
+    void setMeasurementDecimals(int decimals);
+    bool measurementShowStats() const;
+    void setMeasurementShowStats(bool enabled);
+
+    // Image crosshair defaults
+    bool crosshairEnabledByDefault() const;
+    void setCrosshairEnabledByDefault(bool enabled);
+    QString crosshairColor() const;
+    void setCrosshairColor(const QString &hex);
+    int crosshairLineWidth() const;
+    void setCrosshairLineWidth(int px);
+    int crosshairLineStyle() const; // 0=Solid, 1=Dash, 2=DashDot
+    void setCrosshairLineStyle(int style);
+    int crosshairOpacity() const;
+    void setCrosshairOpacity(int percent);
+    int crosshairCenterGap() const;
+    void setCrosshairCenterGap(int px);
+    bool crosshairShowCoords() const;
+    void setCrosshairShowCoords(bool enabled);
+
+    // Custom RAW customer presets & custom user shortcuts (JSON strings)
+    QString customRawPresetsJson() const;
+    void setCustomRawPresetsJson(const QString &json);
+    QString customShortcutsJson() const;
+    void setCustomShortcutsJson(const QString &json);
 
     void save();
     void reset();

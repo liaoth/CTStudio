@@ -16,6 +16,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHideEvent>
 #include <QImageReader>
 #include <QInputDialog>
 #include <QLabel>
@@ -25,6 +26,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -37,12 +39,11 @@ namespace ct {
 
 FilterParameterDialog::FilterParameterDialog(
     std::function<ImageWindow *()> activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("FilterParameterDialog"));
     setWindowTitle(QStringLiteral("图像处理参数"));
-    setMinimumWidth(360);
-    setModal(false);
+    setMinimumWidth(380);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -68,15 +69,21 @@ FilterParameterDialog::FilterParameterDialog(
 
     // Single-algorithm named preset bar (Layer 1 presets)
     auto *presetRow = new QHBoxLayout;
+    presetRow->setSpacing(6);
     auto *presetLbl = new QLabel(QStringLiteral("参数预设："), card);
     presetCombo_ = new QComboBox(card);
-    presetCombo_->setMinimumWidth(140);
+    presetCombo_->setMinimumWidth(96);
+    presetCombo_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    const QString compactBtnCss = QStringLiteral("padding: 2px 8px; min-width: 42px;");
     savePresetBtn_ = new QPushButton(QStringLiteral("保存"), card);
     savePresetBtn_->setProperty("variant", QStringLiteral("secondary"));
+    savePresetBtn_->setStyleSheet(compactBtnCss);
     deletePresetBtn_ = new QPushButton(QStringLiteral("删除"), card);
     deletePresetBtn_->setProperty("variant", QStringLiteral("secondary"));
+    deletePresetBtn_->setStyleSheet(compactBtnCss);
     resetDefaultBtn_ = new QPushButton(QStringLiteral("默认"), card);
     resetDefaultBtn_->setProperty("variant", QStringLiteral("secondary"));
+    resetDefaultBtn_->setStyleSheet(compactBtnCss);
     presetRow->addWidget(presetLbl);
     presetRow->addWidget(presetCombo_, 1);
     presetRow->addWidget(savePresetBtn_);
@@ -92,8 +99,25 @@ FilterParameterDialog::FilterParameterDialog(
     cardLayout->addWidget(formContainer_);
 
     applyOnRawCheck_ = new QCheckBox(QStringLiteral("基于原始图像执行（推荐，避免重复叠加失真）"), card);
-    applyOnRawCheck_->setChecked(true);
+    applyOnRawCheck_->setChecked(AppSettings::instance().defaultApplyOnRaw());
     cardLayout->addWidget(applyOnRawCheck_);
+
+    livePreviewCheck_ = new QCheckBox(QStringLiteral("调整参数时实时预览"), card);
+    livePreviewCheck_->setObjectName(QStringLiteral("FilterLivePreviewCheck"));
+    livePreviewCheck_->setChecked(AppSettings::instance().filterLivePreview());
+    cardLayout->addWidget(livePreviewCheck_);
+
+    livePreviewTimer_ = new QTimer(this);
+    livePreviewTimer_->setSingleShot(true);
+    livePreviewTimer_->setInterval(220);
+    connect(livePreviewTimer_, &QTimer::timeout, this, &FilterParameterDialog::runLivePreview);
+    connect(livePreviewCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
+        if (enabled) scheduleLivePreview();
+        else cancelLivePreview();
+        syncButtons();
+    });
+    connect(applyOnRawCheck_, &QCheckBox::toggled, this,
+            [this]() { scheduleLivePreview(); });
     root->addWidget(card);
 
     // Extra controls shown ONLY for Temporal Multi-Frame Recursive Filter
@@ -115,13 +139,7 @@ FilterParameterDialog::FilterParameterDialog(
     temporalBox_->setVisible(false);
     root->addWidget(temporalBox_);
 
-    progressBar_ = new QProgressBar(this);
-    progressBar_->setRange(0, 100);
-    progressBar_->setValue(0);
-    progressBar_->setVisible(false);
-    root->addWidget(progressBar_);
-
-    resultLabel_ = new QLabel(QStringLiteral("就绪（仅作用于当前活动图像窗口，支持独立撤销/重做）"), this);
+    resultLabel_ = new QLabel(QStringLiteral("就绪"), this);
     resultLabel_->setObjectName(QStringLiteral("PanelNote"));
     resultLabel_->setWordWrap(true);
     root->addWidget(resultLabel_);
@@ -154,9 +172,11 @@ FilterParameterDialog::FilterParameterDialog(
 
     connect(applyBtn_, &QPushButton::clicked, this, &FilterParameterDialog::runCurrentAlgorithm);
     connect(cancelBtn_, &QPushButton::clicked, this, [this]() {
+        cancelLivePreview();
         if (auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr) {
             win->cancelRunningFilter();
         }
+        syncButtons();
     });
     connect(compareBtn_, &QPushButton::toggled, this, [this](bool on) {
         if (auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr) {
@@ -262,16 +282,87 @@ FilterParameterDialog::FilterParameterDialog(
     });
 }
 
+FilterParameterDialog::~FilterParameterDialog() { cancelLivePreview(); }
+
+void FilterParameterDialog::hideEvent(QHideEvent *event) {
+    cancelLivePreview();
+    QWidget::hideEvent(event);
+}
+
+void FilterParameterDialog::cancelLivePreview() {
+    if (livePreviewTimer_) livePreviewTimer_->stop();
+    if (previewTarget_) previewTarget_->clearFilterPreview();
+    previewTarget_.clear();
+    if (resultLabel_ && (resultLabel_->text().startsWith(QStringLiteral("预览")) ||
+                         resultLabel_->text().startsWith(QStringLiteral("正在生成预览")))) {
+        resultLabel_->setText(QStringLiteral("就绪"));
+    }
+}
+
+void FilterParameterDialog::scheduleLivePreview() {
+    if (suppressingLivePreview_) return;
+    cancelLivePreview();
+    if (!isVisible() || !currentAlgo_ || currentAlgo_->isTemporalMultiFrame() ||
+        !livePreviewCheck_ || !livePreviewCheck_->isChecked()) return;
+    auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
+    if (!win || !win->hasImage() || win->isLiveStream()) return;
+    previewTarget_ = win;
+    previewContentVersion_ = win->contentVersion();
+    previewSourceEpoch_ = win->document()->sourceEpoch();
+    livePreviewTimer_->start();
+    syncButtons();
+}
+
+void FilterParameterDialog::runLivePreview() {
+    auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
+    if (!isVisible() || !previewTarget_ || win != previewTarget_ ||
+        win->contentVersion() != previewContentVersion_ ||
+        win->document()->sourceEpoch() != previewSourceEpoch_) {
+        cancelLivePreview();
+        syncButtons();
+        return;
+    }
+    QPointer<FilterParameterDialog> guard(this);
+    QPointer<ImageWindow> target(win);
+    resultLabel_->setText(QStringLiteral("正在生成预览…"));
+    const bool started = win->requestFilterPreview(currentAlgo_->id(), collectParameters(),
+        applyOnRawCheck_->isChecked(), [guard, target](const proc::FilterExecutionResult &res) {
+            if (!guard || !target) return;
+            auto *active = guard->activeWindowGetter_ ? guard->activeWindowGetter_() : nullptr;
+            if (!guard->isVisible() || guard->previewTarget_ != target || active != target) {
+                guard->cancelLivePreview();
+                return;
+            }
+            guard->resultLabel_->setText(res.ok
+                ? QStringLiteral("预览：%1；点击执行应用，取消可还原显示").arg(res.algorithmName)
+                : QStringLiteral("预览失败：%1").arg(res.errorMessage));
+            guard->syncButtons();
+        });
+    if (!started) {
+        cancelLivePreview();
+        resultLabel_->setText(QStringLiteral("预览不可用"));
+        syncButtons();
+    }
+}
+
 void FilterParameterDialog::openForAlgorithm(const QString &algorithmId) {
     auto algo = proc::ImageFilterRegistry::instance().find(algorithmId);
     if (!algo) return;
+    cancelLivePreview();
     if (currentAlgo_) {
         savedParamsByAlgo_.insert(currentAlgo_->id(), collectParameters());
     }
     currentAlgo_ = std::move(algo);
-    setWindowTitle(QStringLiteral("图像处理 · %1").arg(currentAlgo_->displayName()));
+    const QString panelTitle = QStringLiteral("图像处理 · %1").arg(currentAlgo_->displayName());
+    setWindowTitle(panelTitle);
+    if (onTitleChanged) onTitleChanged(panelTitle);
     titleLabel_->setText(currentAlgo_->displayName());
     descLabel_->setText(currentAlgo_->description());
+    const QSignalBlocker rawBlock(applyOnRawCheck_);
+    const QSignalBlocker previewBlock(livePreviewCheck_);
+    if (applyOnRawCheck_) applyOnRawCheck_->setChecked(AppSettings::instance().defaultApplyOnRaw());
+    if (livePreviewCheck_) livePreviewCheck_->setChecked(AppSettings::instance().filterLivePreview());
+    if (livePreviewTimer_) livePreviewTimer_->stop();
     temporalBox_->setVisible(currentAlgo_->isTemporalMultiFrame());
     applyBtn_->setText(currentAlgo_->isTemporalMultiFrame()
                            ? QStringLiteral("应用当前参数")
@@ -279,17 +370,19 @@ void FilterParameterDialog::openForAlgorithm(const QString &algorithmId) {
     rebuildParameterForm();
     rebuildPresetCombo();
     syncActiveWindow();
-    adjustSize();
-    show();
-    raise();
-    activateWindow();
+    if (!parentWidget()) {
+        adjustSize();
+        show();
+        raise();
+        activateWindow();
+    }
 }
 
 void FilterParameterDialog::rebuildPresetCombo() {
     if (!presetCombo_ || !currentAlgo_) return;
     const QSignalBlocker block(presetCombo_);
     presetCombo_->clear();
-    presetCombo_->addItem(QStringLiteral("（当前/自定义）"), QString());
+    presetCombo_->addItem(QStringLiteral("自定义"), QString());
     const auto list = proc::ProcessingPresetStore::instance().algorithmPresets(currentAlgo_->id());
     for (const auto &p : list) {
         const QString label = p.builtIn ? (p.name + QStringLiteral(" [内置]")) : p.name;
@@ -300,6 +393,7 @@ void FilterParameterDialog::rebuildPresetCombo() {
 
 void FilterParameterDialog::applyParameterValues(const proc::FilterParameterMap &params) {
     if (!currentAlgo_) return;
+    suppressingLivePreview_ = true;
     for (const auto &desc : currentAlgo_->parameterSchema()) {
         QWidget *w = paramWidgets_.value(desc.key, nullptr);
         if (!w) continue;
@@ -325,6 +419,8 @@ void FilterParameterDialog::applyParameterValues(const proc::FilterParameterMap 
             break;
         }
     }
+    suppressingLivePreview_ = false;
+    scheduleLivePreview();
 }
 
 void FilterParameterDialog::rebuildParameterForm() {
@@ -389,12 +485,12 @@ void FilterParameterDialog::rebuildParameterForm() {
             browse->setProperty("variant", QStringLiteral("secondary"));
             h->addWidget(edit, 1);
             h->addWidget(browse);
-            connect(browse, &QPushButton::clicked, this, [this, edit]() {
+            connect(browse, &QPushButton::clicked, this, [this, editGuard = QPointer<QLineEdit>(edit)]() {
                 const QString path = QFileDialog::getOpenFileName(
                     this, QStringLiteral("选择参考图像文件"),
                     AppSettings::instance().lastImageDirectory(),
                     io::openImageDialogFilter());
-                if (!path.isEmpty()) edit->setText(path);
+                if (editGuard && !path.isEmpty()) editGuard->setText(path);
             });
             edit->setToolTip(desc.tooltip);
             paramWidgets_.insert(desc.key, edit);
@@ -407,6 +503,16 @@ void FilterParameterDialog::rebuildParameterForm() {
             editor->setToolTip(desc.tooltip);
             paramWidgets_.insert(desc.key, editor);
             paramForm_->addRow(desc.label + QStringLiteral("："), editor);
+            auto scheduleLive = [this]() { scheduleLivePreview(); };
+            if (auto *s = qobject_cast<QSpinBox *>(editor)) {
+                connect(s, &QSpinBox::valueChanged, this, [scheduleLive](int) { scheduleLive(); });
+            } else if (auto *ds = qobject_cast<QDoubleSpinBox *>(editor)) {
+                connect(ds, &QDoubleSpinBox::valueChanged, this, [scheduleLive](double) { scheduleLive(); });
+            } else if (auto *chk = qobject_cast<QCheckBox *>(editor)) {
+                connect(chk, &QCheckBox::toggled, this, [scheduleLive](bool) { scheduleLive(); });
+            } else if (auto *cb = qobject_cast<QComboBox *>(editor)) {
+                connect(cb, &QComboBox::currentIndexChanged, this, [scheduleLive](int) { scheduleLive(); });
+            }
         }
     }
 }
@@ -440,6 +546,9 @@ proc::FilterParameterMap FilterParameterDialog::collectParameters() const {
 
 void FilterParameterDialog::syncActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
+    if (previewTarget_ && (win != previewTarget_ ||
+        win->contentVersion() != previewContentVersion_ ||
+        win->document()->sourceEpoch() != previewSourceEpoch_)) cancelLivePreview();
     if (!win) {
         targetWindowLabel_->setText(QStringLiteral("无活动图像"));
     } else {
@@ -457,7 +566,7 @@ void FilterParameterDialog::syncButtons() {
     const bool hasImg = win && win->hasImage();
     const bool busy = win && win->isFilterRunning();
     applyBtn_->setEnabled(hasImg && !busy);
-    cancelBtn_->setEnabled(busy);
+    cancelBtn_->setEnabled(busy || !previewTarget_.isNull());
     if (compareBtn_) {
         const QSignalBlocker block(compareBtn_);
         compareBtn_->setEnabled(hasImg && win->canvas()->hasProcessedImage());
@@ -475,6 +584,7 @@ void FilterParameterDialog::syncButtons() {
 }
 
 void FilterParameterDialog::runCurrentAlgorithm() {
+    cancelLivePreview();
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!currentAlgo_ || !win || !win->hasImage()) {
         resultLabel_->setText(QStringLiteral("请先打开或选中一幅图像窗口"));
@@ -494,20 +604,15 @@ void FilterParameterDialog::runCurrentAlgorithm() {
         return;
     }
 
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
-    resultLabel_->setText(QStringLiteral("后台线程执行 %1 中…").arg(currentAlgo_->displayName()));
+    resultLabel_->setText(QStringLiteral("正在执行 %1…").arg(currentAlgo_->displayName()));
     QPointer<FilterParameterDialog> guard(this);
-    const bool started = win->applyFilterAsync(
+    (void)win->applyFilterAsync(
         currentAlgo_->id(), params, applyOnRawCheck_->isChecked(),
-        [guard](int pct) {
-            if (guard) guard->progressBar_->setValue(pct);
-        },
+        {},
         [guard](const proc::FilterExecutionResult &res) {
             if (!guard) return;
-            guard->progressBar_->setVisible(false);
             if (res.canceled) {
-                guard->resultLabel_->setText(QStringLiteral("已取消 %1").arg(res.algorithmName));
+                guard->resultLabel_->setText(QStringLiteral("已终止 %1").arg(res.algorithmName));
             } else if (!res.ok) {
                 guard->resultLabel_->setText(QStringLiteral("失败：%1").arg(res.errorMessage));
                 if (guard->onStatusFeedback) guard->onStatusFeedback(res.errorMessage, true);
@@ -517,22 +622,21 @@ void FilterParameterDialog::runCurrentAlgorithm() {
             }
             guard->syncButtons();
         });
-    if (!started) {
-        progressBar_->setVisible(false);
-    }
     syncButtons();
 }
 
 void FilterParameterDialog::runOfflineMultiFrameFiles() {
-    auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
-    if (!win) {
+    QPointer<ImageWindow> winGuard(activeWindowGetter_ ? activeWindowGetter_() : nullptr);
+    if (!winGuard) {
         resultLabel_->setText(QStringLiteral("请先打开或新建一个图像窗口"));
         return;
     }
+    QPointer<FilterParameterDialog> selfGuard(this);
     const QStringList paths = QFileDialog::getOpenFileNames(
         this, QStringLiteral("选择多帧图像序列（按顺序执行递归滤波）"),
         AppSettings::instance().lastImageDirectory(),
         io::openImageDialogFilter());
+    if (!selfGuard || !winGuard) return;
     if (paths.size() < 2) {
         resultLabel_->setText(QStringLiteral("请至少选择 2 张图像组成多帧序列"));
         return;
@@ -560,16 +664,13 @@ void FilterParameterDialog::runOfflineMultiFrameFiles() {
     opts.motionThresholdNorm = params.value(QStringLiteral("motionThresholdNorm"), 0.06).toDouble();
     opts.motionBoostFactor = params.value(QStringLiteral("motionBoost"), 3.0).toDouble();
 
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
     resultLabel_->setText(QStringLiteral("正在对 %1 帧执行多帧递归滤波…").arg(frames.size()));
     QPointer<FilterParameterDialog> guard(this);
-    win->applyMultiFrameRecursiveStackAsync(
+    (void)winGuard->applyMultiFrameRecursiveStackAsync(
         std::move(frames), opts,
-        [guard](int pct) { if (guard) guard->progressBar_->setValue(pct); },
+        {},
         [guard](const proc::FilterExecutionResult &res) {
             if (!guard) return;
-            guard->progressBar_->setVisible(false);
             guard->resultLabel_->setText(res.ok ? res.summary : res.errorMessage);
             if (guard->onStatusFeedback) {
                 guard->onStatusFeedback(res.ok ? res.summary : res.errorMessage, !res.ok);
@@ -585,12 +686,11 @@ void FilterParameterDialog::runOfflineMultiFrameFiles() {
 
 MetrologySettingsDialog::MetrologySettingsDialog(
     std::function<ImageWindow *()> activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("MetrologySettingsDialog"));
-    setWindowTitle(QStringLiteral("自动寻边与物理尺寸标定"));
-    setMinimumWidth(360);
-    setModal(false);
+    setWindowTitle(QStringLiteral("寻边标定"));
+    setMinimumWidth(300);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -764,12 +864,11 @@ void MetrologySettingsDialog::calibrateFromSelectedLine() {
 
 MeasurementListDialog::MeasurementListDialog(
     std::function<ImageWindow *()> activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("MeasurementListDialog"));
-    setWindowTitle(QStringLiteral("当前图像测量结果"));
-    resize(620, 340);
-    setModal(false);
+    setWindowTitle(QStringLiteral("测量列表"));
+    setMinimumWidth(320);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -848,18 +947,19 @@ MeasurementListDialog::MeasurementListDialog(
         }
     });
     connect(exportBtn_, &QPushButton::clicked, this, [this]() {
-        auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
-        if (!win || !win->canvas() || win->canvas()->measurements().empty()) return;
+        QPointer<ImageWindow> winGuard(activeWindowGetter_ ? activeWindowGetter_() : nullptr);
+        if (!winGuard || !winGuard->canvas() || winGuard->canvas()->measurements().empty()) return;
+        QPointer<MeasurementListDialog> selfGuard(this);
         const QString path = QFileDialog::getSaveFileName(
             this, QStringLiteral("导出测量结果 CSV"),
             QStringLiteral("measurements.csv"),
             QStringLiteral("CSV (*.csv)"));
-        if (path.isEmpty()) return;
+        if (!selfGuard || !winGuard || !winGuard->canvas() || path.isEmpty()) return;
         QFile f(path);
         if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
             f.write("\xEF\xBB\xBF"); // UTF-8 BOM for Excel Chinese display
-            f.write(proc::exportMeasurementsCsv(win->canvas()->measurements(),
-                                                win->canvas()->pixelSpacingMm()).toUtf8());
+            f.write(proc::exportMeasurementsCsv(winGuard->canvas()->measurements(),
+                                                winGuard->canvas()->pixelSpacingMm()).toUtf8());
             if (onStatusFeedback) {
                 onStatusFeedback(QStringLiteral("已导出测量结果至 %1").arg(path), false);
             }

@@ -53,6 +53,48 @@ RecipeDisplayOptions displayFromJson(const QJsonObject &o) {
     return d;
 }
 
+bool writePresetPayloadAtomic(const QString &filePath,
+                              const std::vector<AlgorithmPreset> &algos,
+                              const std::vector<ProcessingRecipePreset> &recipes,
+                              QString *error) {
+    if (error) error->clear();
+    const QFileInfo fi(filePath);
+    if (!QDir().mkpath(fi.absolutePath())) {
+        if (error) *error = QStringLiteral("无法创建预设目录：%1").arg(fi.absolutePath());
+        return false;
+    }
+
+    QJsonObject root;
+    root.insert(QStringLiteral("formatVersion"), kPresetFormatVersion);
+
+    QJsonArray algoArr;
+    for (const auto &p : algos) {
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), p.id);
+        o.insert(QStringLiteral("name"), p.name);
+        o.insert(QStringLiteral("algorithmId"), p.algorithmId);
+        o.insert(QStringLiteral("params"), mapToJson(p.params));
+        algoArr.append(o);
+    }
+    root.insert(QStringLiteral("algorithmPresets"), algoArr);
+
+    QJsonArray recArr;
+    for (const auto &r : recipes) {
+        recArr.append(ProcessingPresetStore::recipeToJson(r));
+    }
+    root.insert(QStringLiteral("recipes"), recArr);
+
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    QSaveFile out(filePath);
+    if (!out.open(QIODevice::WriteOnly) ||
+        out.write(payload) != payload.size() ||
+        !out.commit()) {
+        if (error) *error = QStringLiteral("保存预设失败：%1").arg(out.errorString());
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 QString ProcessingPresetStore::defaultStoragePath() {
@@ -354,41 +396,7 @@ bool ProcessingPresetStore::load(QString *error) {
 }
 
 bool ProcessingPresetStore::save(QString *error) const {
-    if (error) error->clear();
-    const QFileInfo fi(filePath_);
-    if (!QDir().mkpath(fi.absolutePath())) {
-        if (error) *error = QStringLiteral("无法创建预设目录：%1").arg(fi.absolutePath());
-        return false;
-    }
-
-    QJsonObject root;
-    root.insert(QStringLiteral("formatVersion"), kPresetFormatVersion);
-
-    QJsonArray algoArr;
-    for (const auto &p : userAlgoPresets_) {
-        QJsonObject o;
-        o.insert(QStringLiteral("id"), p.id);
-        o.insert(QStringLiteral("name"), p.name);
-        o.insert(QStringLiteral("algorithmId"), p.algorithmId);
-        o.insert(QStringLiteral("params"), mapToJson(p.params));
-        algoArr.append(o);
-    }
-    root.insert(QStringLiteral("algorithmPresets"), algoArr);
-
-    QJsonArray recArr;
-    for (const auto &r : userRecipes_) {
-        recArr.append(recipeToJson(r));
-    }
-    root.insert(QStringLiteral("recipes"), recArr);
-
-    QSaveFile out(filePath_);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Text) ||
-        out.write(QJsonDocument(root).toJson(QJsonDocument::Indented)) < 0 ||
-        !out.commit()) {
-        if (error) *error = QStringLiteral("保存预设失败：%1").arg(out.errorString());
-        return false;
-    }
-    return true;
+    return writePresetPayloadAtomic(filePath_, userAlgoPresets_, userRecipes_, error);
 }
 
 std::vector<AlgorithmPreset> ProcessingPresetStore::algorithmPresets(
@@ -421,8 +429,10 @@ bool ProcessingPresetStore::saveAlgorithmPreset(const AlgorithmPreset &preset,
         copy.id = QStringLiteral("user.algo.") +
                   QUuid::createUuid().toString(QUuid::WithoutBraces);
     }
+    // R10: Stage candidate copy and commit to disk atomically BEFORE mutating in-memory state!
+    auto candidate = userAlgoPresets_;
     bool updated = false;
-    for (auto &existing : userAlgoPresets_) {
+    for (auto &existing : candidate) {
         if (existing.id == copy.id ||
             (existing.algorithmId == copy.algorithmId &&
              existing.name == copy.name)) {
@@ -431,21 +441,30 @@ bool ProcessingPresetStore::saveAlgorithmPreset(const AlgorithmPreset &preset,
             break;
         }
     }
-    if (!updated) userAlgoPresets_.push_back(std::move(copy));
-    return save(error);
+    if (!updated) candidate.push_back(std::move(copy));
+    if (!writePresetPayloadAtomic(filePath_, candidate, userRecipes_, error)) {
+        return false;
+    }
+    userAlgoPresets_ = std::move(candidate);
+    return true;
 }
 
 bool ProcessingPresetStore::deleteAlgorithmPreset(const QString &presetId,
                                                   QString *error) {
+    auto candidate = userAlgoPresets_;
     const auto it = std::remove_if(
-        userAlgoPresets_.begin(), userAlgoPresets_.end(),
+        candidate.begin(), candidate.end(),
         [&](const AlgorithmPreset &p) { return p.id == presetId; });
-    if (it == userAlgoPresets_.end()) {
+    if (it == candidate.end()) {
         if (error) *error = QStringLiteral("内置预设不可删除或未找到指定预设");
         return false;
     }
-    userAlgoPresets_.erase(it, userAlgoPresets_.end());
-    return save(error);
+    candidate.erase(it, candidate.end());
+    if (!writePresetPayloadAtomic(filePath_, candidate, userRecipes_, error)) {
+        return false;
+    }
+    userAlgoPresets_ = std::move(candidate);
+    return true;
 }
 
 std::vector<ProcessingRecipePreset> ProcessingPresetStore::allRecipes() const {
@@ -483,36 +502,48 @@ bool ProcessingPresetStore::saveRecipe(const ProcessingRecipePreset &recipe,
         copy.id = QStringLiteral("user.recipe.") +
                   QUuid::createUuid().toString(QUuid::WithoutBraces);
     }
+    // R10: Stage candidate copy and commit to disk atomically BEFORE mutating in-memory state!
+    auto candidate = userRecipes_;
     bool updated = false;
-    for (auto &existing : userRecipes_) {
+    for (auto &existing : candidate) {
         if (existing.id == copy.id || existing.name == copy.name) {
             existing = copy;
             updated = true;
             break;
         }
     }
-    if (!updated) userRecipes_.push_back(std::move(copy));
-    return save(error);
+    if (!updated) candidate.push_back(std::move(copy));
+    if (!writePresetPayloadAtomic(filePath_, userAlgoPresets_, candidate, error)) {
+        return false;
+    }
+    userRecipes_ = std::move(candidate);
+    return true;
 }
 
 bool ProcessingPresetStore::deleteRecipe(const QString &recipeId, QString *error) {
+    auto candidate = userRecipes_;
     const auto it = std::remove_if(
-        userRecipes_.begin(), userRecipes_.end(),
+        candidate.begin(), candidate.end(),
         [&](const ProcessingRecipePreset &r) { return r.id == recipeId; });
-    if (it == userRecipes_.end()) {
+    if (it == candidate.end()) {
         if (error) *error = QStringLiteral("内置配方不可删除或未找到指定配方");
         return false;
     }
-    userRecipes_.erase(it, userRecipes_.end());
-    return save(error);
+    candidate.erase(it, candidate.end());
+    if (!writePresetPayloadAtomic(filePath_, userAlgoPresets_, candidate, error)) {
+        return false;
+    }
+    userRecipes_ = std::move(candidate);
+    return true;
 }
 
 bool ProcessingPresetStore::exportRecipeToFile(const ProcessingRecipePreset &recipe,
                                                const QString &path,
                                                QString *error) const {
+    const QByteArray payload = QJsonDocument(recipeToJson(recipe)).toJson(QJsonDocument::Indented);
     QSaveFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Text) ||
-        out.write(QJsonDocument(recipeToJson(recipe)).toJson(QJsonDocument::Indented)) < 0 ||
+    if (!out.open(QIODevice::WriteOnly) ||
+        out.write(payload) != payload.size() ||
         !out.commit()) {
         if (error) *error = QStringLiteral("导出配方失败：%1").arg(out.errorString());
         return false;

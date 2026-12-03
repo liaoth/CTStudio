@@ -83,8 +83,9 @@ QPixmap IconManager::render(const QString &path, int size, qreal dpr,
 
 QIcon IconManager::icon(const QString &name, int size, qreal dpr) {
     const qreal scale = qMax<qreal>(1.0, dpr > 0 ? dpr : (qGuiApp ? qGuiApp->devicePixelRatio() : 1.0));
-    const QString key = QStringLiteral("%1|%2|%3|%4")
-                            .arg(name).arg(size).arg(qRound(scale * 100.0)).arg(dark_ ? 1 : 0);
+    const QString themeKey = ui::ThemeManager::instance().activeThemeKey();
+    const QString key = QStringLiteral("%1|%2|%3|%4|%5")
+                            .arg(name).arg(size).arg(qRound(scale * 100.0)).arg(dark_ ? 1 : 0).arg(themeKey);
     if (const auto it = cache_.constFind(key); it != cache_.cend()) {
         return it.value();
     }
@@ -161,6 +162,14 @@ void IconManager::setDark(bool dark) {
     if (dark_ == dark) return;
     dark_ = dark;
     emit iconsChanged();
+}
+
+void IconManager::syncTheme(bool dark, bool forceEmit) {
+    const bool changed = (dark_ != dark) || forceEmit;
+    dark_ = dark;
+    if (changed) {
+        emit iconsChanged();
+    }
 }
 
 } // namespace ct

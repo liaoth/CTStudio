@@ -171,16 +171,24 @@ public:
         ctx.reportProgress(20);
         cv::Mat dst;
         if (input.depth() == CV_8U || ksize <= 5) {
-            cv::medianBlur(input, dst, ksize);
+            cv::Mat cleanIn = input;
+            if (input.depth() == CV_32F) {
+                cleanIn = input.clone();
+                cv::patchNaNs(cleanIn, 0.0);
+            }
+            cv::medianBlur(cleanIn, dst, ksize);
             ctx.reportProgress(100);
             return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
         }
-        // OpenCV cv::medianBlur restricts CV_16U to ksize <= 5; preserve full 16-bit
-        // for ksize >= 7 with controlled cv::parallel_for_ stripes honoring the global
-        // OpenCV operator thread cap (max(1, floor((H-2)/3))) and cancellation checks.
+        // OpenCV cv::medianBlur restricts CV_16U and CV_32F to ksize <= 5; preserve full native
+        // precision for ksize >= 7 with controlled cv::parallel_for_ stripes and cancel checks.
         cv::Mat padded;
         cv::copyMakeBorder(input, padded, r, r, r, r, cv::BORDER_REFLECT_101);
-        dst.create(input.size(), CV_16UC1);
+        const bool isFloat = (input.depth() == CV_32F);
+        if (isFloat) {
+            cv::patchNaNs(padded, 0.0);
+        }
+        dst.create(input.size(), isFloat ? CV_32FC1 : CV_16UC1);
         const int winArea = ksize * ksize;
         const int mid = winArea / 2;
         const int numStripes = std::max(1, std::min(input.rows, cv::getNumThreads() * 2));
@@ -188,23 +196,39 @@ public:
         std::atomic<int> doneRows{0};
 
         cv::parallel_for_(cv::Range(0, numStripes), [&](const cv::Range &range) {
-            std::vector<std::uint16_t> buf(static_cast<std::size_t>(winArea));
+            std::vector<std::uint16_t> buf16(isFloat ? 0 : static_cast<std::size_t>(winArea));
+            std::vector<float> bufF(isFloat ? static_cast<std::size_t>(winArea) : 0);
             for (int s = range.start; s < range.end; ++s) {
                 const int y0 = s * rowsPerStripe;
                 const int y1 = std::min(input.rows, y0 + rowsPerStripe);
                 for (int y = y0; y < y1; ++y) {
                     if (ctx.isCanceled()) return;
-                    auto *outRow = dst.ptr<std::uint16_t>(y);
-                    for (int x = 0; x < input.cols; ++x) {
-                        std::size_t idx = 0;
-                        for (int dy = 0; dy < ksize; ++dy) {
-                            const auto *pRow = padded.ptr<std::uint16_t>(y + dy) + x;
-                            for (int dx = 0; dx < ksize; ++dx) {
-                                buf[idx++] = pRow[dx];
+                    if (isFloat) {
+                        auto *outRow = dst.ptr<float>(y);
+                        for (int x = 0; x < input.cols; ++x) {
+                            std::size_t idx = 0;
+                            for (int dy = 0; dy < ksize; ++dy) {
+                                const auto *pRow = padded.ptr<float>(y + dy) + x;
+                                for (int dx = 0; dx < ksize; ++dx) {
+                                    bufF[idx++] = pRow[dx];
+                                }
                             }
+                            std::nth_element(bufF.begin(), bufF.begin() + mid, bufF.end());
+                            outRow[x] = bufF[static_cast<std::size_t>(mid)];
                         }
-                        std::nth_element(buf.begin(), buf.begin() + mid, buf.end());
-                        outRow[x] = buf[static_cast<std::size_t>(mid)];
+                    } else {
+                        auto *outRow = dst.ptr<std::uint16_t>(y);
+                        for (int x = 0; x < input.cols; ++x) {
+                            std::size_t idx = 0;
+                            for (int dy = 0; dy < ksize; ++dy) {
+                                const auto *pRow = padded.ptr<std::uint16_t>(y + dy) + x;
+                                for (int dx = 0; dx < ksize; ++dx) {
+                                    buf16[idx++] = pRow[dx];
+                                }
+                            }
+                            std::nth_element(buf16.begin(), buf16.begin() + mid, buf16.end());
+                            outRow[x] = buf16[static_cast<std::size_t>(mid)];
+                        }
                     }
                     const int done = ++doneRows;
                     if ((done & 31) == 0) {
@@ -351,13 +375,31 @@ public:
         if (srch < tmpl) srch = tmpl + 2;
 
         ctx.reportProgress(20);
-        const double maxVal = dynamicRangeMax(input);
-        const float h = static_cast<float>(std::max(1.0, hNorm * maxVal));
         cv::Mat dst;
-        const std::vector<float> hVec{h};
-        // OpenCV fastNlMeansDenoising natively supports CV_16U with NORM_L1 and CV_8U with NORM_L2
-        const int normType = (input.depth() == CV_16U) ? cv::NORM_L1 : cv::NORM_L2;
-        cv::fastNlMeansDenoising(input, dst, hVec, tmpl, srch, normType);
+        if (input.depth() == CV_32F) {
+            // P1-19: fastNlMeansDenoising only accepts 8U/16U -> map finite Float32 via 16U cleanly
+            cv::Mat clean = input.clone();
+            cv::patchNaNs(clean, 0.0);
+            double mn = 0.0, mx = 0.0;
+            cv::minMaxLoc(clean, &mn, &mx);
+            const double span = mx - mn;
+            if (span > 1e-12 && std::isfinite(span)) {
+                cv::Mat u16, out16;
+                clean.convertTo(u16, CV_16U, 65535.0 / span, -mn * 65535.0 / span);
+                const float h16 = static_cast<float>(std::max(1.0, hNorm * 65535.0));
+                cv::fastNlMeansDenoising(u16, out16, std::vector<float>{h16}, tmpl, srch, cv::NORM_L1);
+                out16.convertTo(dst, CV_32F, span / 65535.0, mn);
+            } else {
+                dst = std::move(clean);
+            }
+        } else {
+            const double maxVal = dynamicRangeMax(input);
+            const float h = static_cast<float>(std::max(1.0, hNorm * maxVal));
+            const std::vector<float> hVec{h};
+            // OpenCV fastNlMeansDenoising natively supports CV_16U with NORM_L1 and CV_8U with NORM_L2
+            const int normType = (input.depth() == CV_16U) ? cv::NORM_L1 : cv::NORM_L2;
+            cv::fastNlMeansDenoising(input, dst, hVec, tmpl, srch, normType);
+        }
         ctx.reportProgress(100);
         return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }
@@ -626,6 +668,9 @@ public:
                                   const FilterExecutionContext &ctx) const override {
         const auto t0 = Clock::now();
         if (input.empty()) return errorResult(*this, QStringLiteral("输入图像为空"));
+        if (input.rows < 8 || input.cols < 8) {
+            return errorResult(*this, QStringLiteral("小波降噪要求图像尺寸至少为 8×8 像素"));
+        }
         const QString fam =
             params.value(QStringLiteral("family"), QStringLiteral("db4")).toString();
         const int maxPossibleLevel =
@@ -648,6 +693,7 @@ public:
 
         cv::Mat f64, padded;
         input.convertTo(f64, CV_64F, 1.0 / maxVal);
+        sanitizeNonFinite(f64, 0.0);
         cv::copyMakeBorder(f64, padded, 0, padH - input.rows, 0, padW - input.cols,
                            cv::BORDER_REFLECT_101);
 
@@ -658,28 +704,37 @@ public:
                         static_cast<std::size_t>(padW) * sizeof(double));
         }
 
+        // RAII guards for wavelib C handles (exception-safe, zero leaks on early exit)
+        struct WaveGuard {
+            wave_object obj = nullptr;
+            wt2_object wt = nullptr;
+            double *coeffs = nullptr;
+            ~WaveGuard() {
+                if (coeffs) free(coeffs);
+                if (wt) wt2_free(wt);
+                if (obj) wave_free(obj);
+            }
+        } wg;
+
         const QByteArray famBytes = fam.toLatin1();
-        wave_object obj = wave_init(famBytes.data());
-        if (!obj) {
+        wg.obj = wave_init(famBytes.data());
+        if (!wg.obj) {
             return errorResult(*this, QStringLiteral("wavelib 初始化小波基失败：%1").arg(fam));
         }
-        wt2_object wt = wt2_init(obj, "dwt", padH, padW, levels);
-        if (!wt) {
-            wave_free(obj);
+        wg.wt = wt2_init(wg.obj, "dwt", padH, padW, levels);
+        if (!wg.wt) {
             return errorResult(*this, QStringLiteral("wavelib 创建 2D DWT 上下文失败"));
         }
 
         ctx.reportProgress(35);
-        double *coeffs = dwt2(wt, signal.data());
-        if (!coeffs) {
-            wt2_free(wt);
-            wave_free(obj);
+        wg.coeffs = dwt2(wg.wt, signal.data());
+        if (!wg.coeffs) {
             return errorResult(*this, QStringLiteral("wavelib dwt2 分解失败"));
         }
 
         // Estimate noise sigma from finest diagonal subband HH1 (level = 1, "D") via MAD!
         int hhRows = 0, hhCols = 0;
-        double *hh1 = getWT2Coeffs(wt, coeffs, 1, const_cast<char *>("D"), &hhRows, &hhCols);
+        double *hh1 = getWT2Coeffs(wg.wt, wg.coeffs, 1, const_cast<char *>("D"), &hhRows, &hhCols);
         double sigmaN = 0.0;
         if (hh1 && hhRows > 0 && hhCols > 0) {
             const std::size_t n = static_cast<std::size_t>(hhRows) * static_cast<std::size_t>(hhCols);
@@ -700,14 +755,11 @@ public:
         const char *detailBands[] = {"H", "V", "D"};
         for (int lev = 1; lev <= levels; ++lev) {
             if (ctx.isCanceled()) {
-                free(coeffs);
-                wt2_free(wt);
-                wave_free(obj);
                 return canceledResult(*this, t0);
             }
             for (const char *band : detailBands) {
                 int br = 0, bc = 0;
-                double *sub = getWT2Coeffs(wt, coeffs, lev, const_cast<char *>(band), &br, &bc);
+                double *sub = getWT2Coeffs(wg.wt, wg.coeffs, lev, const_cast<char *>(band), &br, &bc);
                 if (!sub || br <= 0 || bc <= 0) continue;
                 const std::size_t n = static_cast<std::size_t>(br) * static_cast<std::size_t>(bc);
                 double sumSq = 0.0;
@@ -732,10 +784,7 @@ public:
 
         ctx.reportProgress(80);
         std::vector<double> recon(signal.size(), 0.0);
-        idwt2(wt, coeffs, recon.data());
-        free(coeffs);
-        wt2_free(wt);
-        wave_free(obj);
+        idwt2(wg.wt, wg.coeffs, recon.data());
 
         cv::Mat reconMat(padH, padW, CV_64F, recon.data());
         cv::Mat cropped = reconMat(cv::Rect(0, 0, input.cols, input.rows)).clone();
@@ -817,17 +866,40 @@ public:
                 ? cv::xphoto::BM3D_STEP1
                 : cv::xphoto::BM3D_STEPALL;
 
-        // OpenCV bm3dDenoising natively supports CV_16U with NORM_L1 and CV_8U with NORM_L2.
-        const int normType = (input.depth() == CV_16U) ? cv::NORM_L1 : cv::NORM_L2;
-        const int bmStep1 = (input.depth() == CV_16U) ? 250000 : 2500;
-        const int bmStep2 = (input.depth() == CV_16U) ? 40000 : 400;
-
         ctx.reportProgress(20);
         cv::Mat dst;
-        cv::xphoto::bm3dDenoising(
-            input, dst, static_cast<float>(hVal), tmpl, srch,
-            bmStep1, bmStep2, 8, step, 2.0f, normType,
-            bm3dStep, cv::xphoto::HAAR);
+        if (input.depth() == CV_32F) {
+            // P1-19: bm3dDenoising only accepts 8U/16U -> map finite Float32 via 16U cleanly
+            cv::Mat clean = input.clone();
+            cv::patchNaNs(clean, 0.0);
+            double mn = 0.0, mx = 0.0;
+            cv::minMaxLoc(clean, &mn, &mx);
+            const double span = mx - mn;
+            if (span > 1e-12 && std::isfinite(span)) {
+                cv::Mat u16, out16;
+                clean.convertTo(u16, CV_16U, 65535.0 / span, -mn * 65535.0 / span);
+                const double h16 = autoH
+                                       ? std::max(25.0, estimateNoiseSigma(u16) * 1.15)
+                                       : (std::clamp(params.value(QStringLiteral("hNorm"), 0.035).toDouble(),
+                                                     0.002, 0.25) * 65535.0);
+                cv::xphoto::bm3dDenoising(
+                    u16, out16, static_cast<float>(h16), tmpl, srch,
+                    250000, 40000, 8, step, 2.0f, cv::NORM_L1,
+                    bm3dStep, cv::xphoto::HAAR);
+                out16.convertTo(dst, CV_32F, span / 65535.0, mn);
+            } else {
+                dst = std::move(clean);
+            }
+        } else {
+            // OpenCV bm3dDenoising natively supports CV_16U with NORM_L1 and CV_8U with NORM_L2.
+            const int normType = (input.depth() == CV_16U) ? cv::NORM_L1 : cv::NORM_L2;
+            const int bmStep1 = (input.depth() == CV_16U) ? 250000 : 2500;
+            const int bmStep2 = (input.depth() == CV_16U) ? 40000 : 400;
+            cv::xphoto::bm3dDenoising(
+                input, dst, static_cast<float>(hVal), tmpl, srch,
+                bmStep1, bmStep2, 8, step, 2.0f, normType,
+                bm3dStep, cv::xphoto::HAAR);
+        }
         ctx.reportProgress(100);
         return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
     }

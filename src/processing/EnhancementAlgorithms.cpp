@@ -93,6 +93,60 @@ public:
         cv::Mat eq;
         if (input.depth() == CV_8U) {
             cv::equalizeHist(input, eq);
+        } else if (input.depth() == CV_32F) {
+            // P1-19: Float32 histogram equalization via finite-range 65536-bin CDF preserving float range
+            double mn = 0.0, mx = 0.0;
+            bool hasFinite = false;
+            for (int y = 0; y < input.rows; ++y) {
+                const float *row = input.ptr<float>(y);
+                for (int x = 0; x < input.cols; ++x) {
+                    if (!std::isfinite(row[x])) continue;
+                    const double v = static_cast<double>(row[x]);
+                    if (!hasFinite) { mn = mx = v; hasFinite = true; }
+                    else { mn = std::min(mn, v); mx = std::max(mx, v); }
+                }
+            }
+            const double span = mx - mn;
+            if (!hasFinite || span <= 1e-12 || !std::isfinite(span)) {
+                eq = input.clone();
+                cv::patchNaNs(eq, 0.0);
+            } else {
+                std::vector<std::uint64_t> hist(65536, 0);
+                std::uint64_t total = 0;
+                const double scale = 65535.0 / span;
+                for (int y = 0; y < input.rows; ++y) {
+                    const float *row = input.ptr<float>(y);
+                    for (int x = 0; x < input.cols; ++x) {
+                        if (!std::isfinite(row[x])) continue;
+                        const int idx = std::clamp(static_cast<int>(std::lround((row[x] - mn) * scale)), 0, 65535);
+                        ++hist[static_cast<std::size_t>(idx)];
+                        ++total;
+                    }
+                }
+                ctx.reportProgress(60);
+                std::vector<float> lut(65536, static_cast<float>(mn));
+                std::uint64_t cdf = 0, cdfMin = 0;
+                bool foundMin = false;
+                for (std::size_t i = 0; i < 65536; ++i) {
+                    if (hist[i] > 0) {
+                        cdf += hist[i];
+                        if (!foundMin) { cdfMin = cdf; foundMin = true; }
+                        const std::uint64_t denom = (total > cdfMin) ? (total - cdfMin) : 1ULL;
+                        const double norm = static_cast<double>(cdf - cdfMin) / static_cast<double>(denom);
+                        lut[i] = static_cast<float>(mn + norm * span);
+                    }
+                }
+                eq.create(input.size(), CV_32FC1);
+                for (int y = 0; y < input.rows; ++y) {
+                    const float *srcRow = input.ptr<float>(y);
+                    float *dstRow = eq.ptr<float>(y);
+                    for (int x = 0; x < input.cols; ++x) {
+                        if (!std::isfinite(srcRow[x])) { dstRow[x] = static_cast<float>(mn); continue; }
+                        const int idx = std::clamp(static_cast<int>(std::lround((srcRow[x] - mn) * scale)), 0, 65535);
+                        dstRow[x] = lut[static_cast<std::size_t>(idx)];
+                    }
+                }
+            }
         } else {
             // Exact 65536-bin 16-bit histogram & CDF without 8-bit downsampling
             std::vector<std::uint64_t> hist(65536, 0);
@@ -170,7 +224,23 @@ public:
         ctx.reportProgress(30);
         auto clahe = cv::createCLAHE(clip, cv::Size(grid, grid));
         cv::Mat eq;
-        clahe->apply(input, eq);
+        if (input.depth() == CV_32F) {
+            cv::Mat clean = input.clone();
+            cv::patchNaNs(clean, 0.0);
+            double mn = 0.0, mx = 0.0;
+            cv::minMaxLoc(clean, &mn, &mx);
+            const double span = mx - mn;
+            if (span > 1e-12 && std::isfinite(span)) {
+                cv::Mat u16, eq16;
+                clean.convertTo(u16, CV_16U, 65535.0 / span, -mn * 65535.0 / span);
+                clahe->apply(u16, eq16);
+                eq16.convertTo(eq, CV_32F, span / 65535.0, mn);
+            } else {
+                eq = std::move(clean);
+            }
+        } else {
+            clahe->apply(input, eq);
+        }
         cv::Mat dst = blendWithOriginal(input, eq, blend);
         ctx.reportProgress(100);
         return finalizeResult(*this, input, std::move(dst), t0, ctx.skipQImageCopy);
@@ -202,6 +272,13 @@ public:
         cv::Mat dst;
         if (input.depth() == CV_16U) {
             cv::subtract(cv::Scalar(65535), input, dst);
+        } else if (input.depth() == CV_32F) {
+            cv::Mat clean = input.clone();
+            cv::patchNaNs(clean, 0.0);
+            const double maxV = dynamicRangeMax(clean);
+            cv::subtract(cv::Scalar(maxV), clean, dst);
+            cv::max(dst, 0.0f, dst);
+            cv::min(dst, static_cast<float>(maxV), dst);
         } else {
             cv::bitwise_not(input, dst);
         }
@@ -345,6 +422,13 @@ public:
 
         // Reconstruct bottom-up with frequency-dependent gain + soft noise gate on finest levels
         for (int l = levels - 1; l >= 0; --l) {
+            if (ctx.isCanceled()) {
+                FilterExecutionResult c;
+                c.canceled = true;
+                c.algorithmId = id();
+                c.algorithmName = displayName();
+                return c;
+            }
             const double t = (levels > 1) ? (static_cast<double>(l) / static_cast<double>(levels - 1)) : 0.0;
             // l = 0 is finest detail, l = levels-1 is coarsest detail
             const float gain = static_cast<float>(fineGain * (1.0 - t) + midGain * t);
@@ -420,6 +504,8 @@ public:
         const double maxVal = dynamicRangeMax(input);
         cv::Mat f64;
         input.convertTo(f64, CV_64F, 1.0 / maxVal);
+        sanitizeNonFinite(f64, 0.0);
+        cv::max(f64, 0.0, f64); // Guard against negative Float32 inputs before log
         cv::Mat logImg;
         cv::log(f64 + 1e-3, logImg);
 
@@ -439,6 +525,13 @@ public:
                                                             static_cast<double>(optH) * 0.5));
         const double invD02 = 1.0 / (d0 * d0);
         for (int y = 0; y < optH; ++y) {
+            if (ctx.isCanceled()) {
+                FilterExecutionResult c;
+                c.canceled = true;
+                c.algorithmId = id();
+                c.algorithmName = displayName();
+                return c;
+            }
             const double dy = (y <= optH / 2) ? static_cast<double>(y) : static_cast<double>(y - optH);
             auto *reRow = planes[0].ptr<double>(y);
             auto *imRow = planes[1].ptr<double>(y);
@@ -589,26 +682,39 @@ public:
                 }
             }
             const int nSamples = static_cast<int>(bVals.size());
-            cv::Mat A(nSamples, nTerms, CV_64F, aRows.data());
-            cv::Mat B(nSamples, 1, CV_64F, bVals.data());
-            cv::Mat coeffs;
-            cv::solve(A, B, coeffs, cv::DECOMP_SVD);
-
-            bg32.create(f32.size(), CV_32F);
-            for (int y = 0; y < f32.rows; ++y) {
-                const double ny = (2.0 * y / std::max(1, f32.rows - 1)) - 1.0;
-                float *outRow = bg32.ptr<float>(y);
-                for (int x = 0; x < f32.cols; ++x) {
-                    const double nx = (2.0 * x / std::max(1, f32.cols - 1)) - 1.0;
-                    double val = 0.0;
-                    int idx = 0;
-                    for (int deg = 0; deg <= polyOrder; ++deg) {
-                        for (int px = 0; px <= deg; ++px) {
-                            const int py = deg - px;
-                            val += coeffs.at<double>(idx++, 0) * std::pow(nx, px) * std::pow(ny, py);
+            if (nSamples < nTerms) {
+                bg32 = cv::Mat(f32.size(), CV_32F, cv::Scalar(cv::mean(f32)[0]));
+            } else {
+                cv::Mat A(nSamples, nTerms, CV_64F, aRows.data());
+                cv::Mat B(nSamples, 1, CV_64F, bVals.data());
+                cv::Mat coeffs;
+                if (!cv::solve(A, B, coeffs, cv::DECOMP_SVD) || coeffs.rows < nTerms) {
+                    bg32 = cv::Mat(f32.size(), CV_32F, cv::Scalar(cv::mean(f32)[0]));
+                } else {
+                    bg32.create(f32.size(), CV_32F);
+                    for (int y = 0; y < f32.rows; ++y) {
+                        if (ctx.isCanceled()) {
+                            FilterExecutionResult c;
+                            c.canceled = true;
+                            c.algorithmId = id();
+                            c.algorithmName = displayName();
+                            return c;
+                        }
+                        const double ny = (2.0 * y / std::max(1, f32.rows - 1)) - 1.0;
+                        float *outRow = bg32.ptr<float>(y);
+                        for (int x = 0; x < f32.cols; ++x) {
+                            const double nx = (2.0 * x / std::max(1, f32.cols - 1)) - 1.0;
+                            double val = 0.0;
+                            int idx = 0;
+                            for (int deg = 0; deg <= polyOrder; ++deg) {
+                                for (int px = 0; px <= deg; ++px) {
+                                    const int py = deg - px;
+                                    val += coeffs.at<double>(idx++, 0) * std::pow(nx, px) * std::pow(ny, py);
+                                }
+                            }
+                            outRow[x] = static_cast<float>(val);
                         }
                     }
-                    outRow[x] = static_cast<float>(val);
                 }
             }
         }

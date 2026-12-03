@@ -17,18 +17,22 @@
 #include "processing/ImageFilterFramework.h"
 #include "processing/ProcessingPresetStore.h"
 
+#include <QHash>
 #include <QJsonObject>
 #include <QString>
 #include <QWidget>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
 
+class QAction;
 class QLabel;
 class QScrollBar;
 class QResizeEvent;
+class QSpinBox;
 class QToolBar;
 class QToolButton;
 
@@ -102,6 +106,12 @@ public:
     std::uint64_t documentInstanceId() const noexcept;
     std::uint64_t contentVersion() const noexcept;
     void cancelRunningFilter();
+    void finishAllScopedTasks();
+    bool requestFilterPreview(
+        const QString &algorithmId, const proc::FilterParameterMap &params,
+        bool applyOnRaw,
+        std::function<void(const proc::FilterExecutionResult &)> onFinished = {});
+    void clearFilterPreview();
     bool applyFilterAsync(
         const QString &algorithmId,
         const proc::FilterParameterMap &params,
@@ -117,7 +127,8 @@ public:
         std::function<proc::FilterExecutionResult(const cv::Mat &, const proc::FilterExecutionContext &)> task,
         bool applyOnRaw,
         std::function<void(int)> onProgress = {},
-        std::function<void(const proc::FilterExecutionResult &)> onFinished = {});
+        std::function<void(const proc::FilterExecutionResult &)> onFinished = {},
+        const QString &taskTitle = QStringLiteral("图像处理"));
     bool applyRecipeAsync(
         const proc::ProcessingRecipePreset &recipe,
         bool applyOnRaw,
@@ -182,6 +193,11 @@ public:
     std::function<void()> onHistoryChanged;
     std::function<void()> onViewChanged;
     std::function<void(const QStringList &)> onOpenAdditionalFiles;
+    std::function<void()> onWindowLevelPanelRequested;
+    std::function<void(ImageCanvas::ToolMode)> onToolModeRequested;
+    std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
+    std::function<void(quint64, int, const QString &)> onTaskUpdate;
+    std::function<void(quint64)> onTaskFinish;
     // Invoked when an offline pixel-modifying operation is triggered on a LiveStream
     // window: freezes latest presented LiveFrameBundle into a new static document tab.
     std::function<ImageWindow *(ImageWindow *)> onFreezeLiveSnapshotRequested;
@@ -196,6 +212,9 @@ private:
     void updateStatus();
     void updateScrollBars();
     void updateStatusPresentation();
+    void syncToolbarToolButtons();
+    void syncCrosshairControls();
+    void populateCrosshairMenu(QToolButton *button);
     void setErrorStatus(const QString &detail);
     void notifyTitleChanged();
     ImageWindow *resolveOfflineMutationTarget();
@@ -208,7 +227,20 @@ private:
     void scheduleAsyncDisplayMapping(const ImageCanvas::ViewState &vs, bool computeStats = false);
     void scheduleAsyncMetrologyRecompute();
 
+    struct ScopedTaskHandle {
+        quint64 id = 0;
+        std::function<void(int, const QString &)> update;
+        std::function<void()> finishOnce;
+    };
+    struct ActiveProgressTask {
+        quint64 taskId = 0;
+        std::function<void()> finishOnce;
+    };
+    ScopedTaskHandle registerScopedTask(const QString &title, int initialPercent,
+                                        std::function<void()> onCancel);
+
     QString id_;
+    std::vector<ActiveProgressTask> activeProgressTasks_;
     std::unique_ptr<imaging::ImageDocument> document_;
     std::shared_ptr<imaging::LivePreviewPipeline> livePipeline_;
     QString statusError_;
@@ -217,6 +249,8 @@ private:
     bool hasError_ = false;
     bool syncingScrollBars_ = false;
     std::uint64_t activeJobId_ = 0;
+    std::uint64_t filterPreviewGeneration_ = 0;
+    imaging::JobHandle filterPreviewJob_;
     std::uint64_t displayMapGen_ = 0;
     std::uint64_t metrologyGen_ = 0;
     // Strictly monotonic live-session token (NEVER reset to 0!) preventing late queued
@@ -245,6 +279,11 @@ private:
     QToolButton *invert_ = nullptr;
     QToolButton *histToggle_ = nullptr;
     QToolButton *compareRawBtn_ = nullptr;
+    QToolButton *crosshairBtn_ = nullptr;
+    QHash<int, QAction *> toolbarToolActions_;
+    QWidget *crosshairBar_ = nullptr;
+    QSpinBox *crosshairXSpin_ = nullptr;
+    QSpinBox *crosshairYSpin_ = nullptr;
     QLabel *infoLabel_ = nullptr;
     QLabel *wlLabel_ = nullptr;
     QLabel *satLabel_ = nullptr;

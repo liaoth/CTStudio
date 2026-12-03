@@ -138,7 +138,7 @@ ads--CAutoHideDockContainer ads--CDockAreaTitleBar {
     border-bottom: 1px solid @BORDER_DEF;
 }
 ads--CDockOverlayCross {
-    qproperty-iconColors: "Frame=@ACCENT Background=@PANEL_BG Overlay=#559184EE Arrow=#FFFFFFFF Shadow=#60000000";
+    qproperty-iconColors: "Frame=@ACCENT Background=@PANEL_BG Overlay=@DOCK_OVERLAY Arrow=@DOCK_ARROW Shadow=@DOCK_SHADOW";
 }
 QScrollArea#dockWidgetScrollArea {
     padding: 0px;

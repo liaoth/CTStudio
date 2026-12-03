@@ -15,6 +15,7 @@
 #include "ui/windows/SplashScreen.h"
 
 #include <DockManager.h>
+#include <workbench/Services.h>
 #include <workbench/WorkbenchShell.h>
 
 #include <QApplication>
@@ -22,6 +23,7 @@
 #include <QDir>
 #include <QImage>
 #include <QPixmap>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -276,70 +278,70 @@ TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
     EXPECT_GT(filterImg.width(), 240);
     EXPECT_GT(filterImg.height(), 160);
     EXPECT_GT(meanLuminance(filterImg), 10.0);
-    images.filterDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.filter"), false);
 
-    // Capture new interactive studio dialogs for visual inspection
+    // Capture new interactive dockable studio panels for visual inspection
     images.openWindowLevelHistogramDialog();
     pumpEvents(50);
     ASSERT_NE(images.windowLevelDialog(), nullptr);
     ASSERT_TRUE(images.windowLevelDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-wl-histogram.png"))));
-    images.windowLevelDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.wl_hist"), false);
 
     images.openLineProfileDialog();
     pumpEvents(50);
     ASSERT_NE(images.lineProfileDialog(), nullptr);
     ASSERT_TRUE(images.lineProfileDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-line-profile.png"))));
-    images.lineProfileDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.line_profile"), false);
 
     images.openCalibrationDialog(0);
     pumpEvents(50);
     ASSERT_NE(images.calibrationDialog(), nullptr);
     ASSERT_TRUE(images.calibrationDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-calibration.png"))));
-    images.calibrationDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.calibration"), false);
 
     images.openFftFilterDialog();
     pumpEvents(50);
     ASSERT_NE(images.fftDialog(), nullptr);
     ASSERT_TRUE(images.fftDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-fft-spectrum.png"))));
-    images.fftDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.fft"), false);
 
     images.openPresetRecipeDialog();
     pumpEvents(50);
     ASSERT_NE(images.presetRecipeDialog(), nullptr);
     ASSERT_TRUE(images.presetRecipeDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-preset-recipes.png"))));
-    images.presetRecipeDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.presets"), false);
 
     images.openMultiImageStudioDialog(0);
     pumpEvents(50);
     ASSERT_NE(images.multiImageDialog(), nullptr);
     ASSERT_TRUE(images.multiImageDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-multi-image.png"))));
-    images.multiImageDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.multi_image"), false);
 
-    // Verify Light theme rendering of custom painted plot dialogs as well
+    // Verify Light theme rendering of custom painted plot panels as well
     tm.applyAppearance(1);
     pumpEvents(60);
     images.openWindowLevelHistogramDialog();
     pumpEvents(50);
     ASSERT_TRUE(images.windowLevelDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-wl-histogram-light.png"))));
-    images.windowLevelDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.wl_hist"), false);
 
     images.openFftFilterDialog();
     pumpEvents(50);
     ASSERT_TRUE(images.fftDialog()->grab().save(
         QDir(outDir).filePath(QStringLiteral("dialog-fft-spectrum-light.png"))));
-    images.fftDialog()->close();
+    shell.setPanelVisible(QStringLiteral("tool.fft"), false);
     tm.applyAppearance(2);
     pumpEvents(60);
 
     // 5. Settings Dialog
-    ct::SettingsDialog dlg(shell.window(), &runtime);
+    ct::SettingsDialog dlg(shell.window(), &runtime, &shell.commands());
     dlg.show();
     pumpEvents(60);
     const QImage settingsImg = dlg.grab().toImage();
@@ -845,6 +847,36 @@ TEST(CtVisual, UnifiedJointOutlineAcrossWorkspaceTransitions) {
         ASSERT_TRUE(shell.dockDocument(b));
     }
     tm.applyAppearance(2);
+}
+
+TEST(CtVisual, P1_25_LightDockArrowHighContrastCheckmarkAndRawPreviewContrast) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &settings = ct::AppSettings::instance();
+    const int prevMode = tm.mode();
+    const bool prevContrast = settings.highContrast();
+    const auto restore = qScopeGuard([&]() {
+        settings.setHighContrast(prevContrast);
+        tm.applyAppearance(prevMode);
+    });
+
+    // 1. Light mode ADS dock overlay cross must use dark arrow (not invisible white!)
+    settings.setHighContrast(false);
+    tm.applyAppearance(1); // Light
+    const QString lightDockQss = tm.dockStyleSheet();
+    EXPECT_TRUE(lightDockQss.contains(QStringLiteral("Arrow=#FF1F1F1F")));
+    EXPECT_FALSE(lightDockQss.contains(QStringLiteral("Arrow=#FFFFFFFF")));
+    EXPECT_TRUE(tm.styleSheet().contains(QStringLiteral("url(:/ct/icons/check.svg)")));
+
+    // 2. High-contrast mode (even when mode==1 Light!) uses dark checkmark SVG & syncs dark shell!
+    settings.setHighContrast(true);
+    tm.applyAppearance(1);
+    EXPECT_TRUE(tm.isDark());
+    EXPECT_TRUE(tm.styleSheet().contains(QStringLiteral("url(:/ct/icons/check_dark.svg)")));
+    auto appInfo = ct::ui::WorkspaceLayout::createApplicationInfo();
+    appInfo.applicationId = QStringLiteral("p1-25-hc-sync");
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    EXPECT_TRUE(shell.appearance().isDark());
 }
 
 int main(int argc, char **argv) {

@@ -9,6 +9,7 @@ option(VAREX4343HE_BUILD_SHARED "Build DLLs instead of static libraries" ON)
 option(VAREX4343HE_BUILD_QT "Build Qt Core signal adapter" ON)
 option(VAREX4343HE_BUILD_EXAMPLES "Build command line examples" ON)
 option(VAREX4343HE_BUILD_TESTS "Build offline tests" ON)
+option(VAREX4343HE_INSTALL "Install Varex4343HE targets and documentation" ${PROJECT_IS_TOP_LEVEL})
 set(VAREX_SDK_ROOT "" CACHE PATH "Vendor developer directory (contains Includes and VirtCpRel64)")
 set(_kind STATIC)
 if(VAREX4343HE_BUILD_SHARED)
@@ -38,13 +39,15 @@ endif()
 if(MSVC)
     target_compile_options(varex4343he_core PRIVATE /W4 /permissive- /utf-8)
 endif()
-install(TARGETS varex4343he_core EXPORT Varex4343HECoreTargets
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(EXPORT Varex4343HECoreTargets NAMESPACE Varex4343HE::
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Varex4343HE)
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(VAREX4343HE_INSTALL)
+    install(TARGETS varex4343he_core EXPORT Varex4343HECoreTargets
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(EXPORT Varex4343HECoreTargets NAMESPACE Varex4343HE::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Varex4343HE)
+    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
 if(VAREX4343HE_BUILD_QT)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
     add_library(varex4343he_qt ${_kind} src/QtDetector.cpp include/varex4343he/QtDetector.h)
@@ -55,11 +58,13 @@ if(VAREX4343HE_BUILD_QT)
     if(MSVC)
         target_compile_options(varex4343he_qt PRIVATE /W4 /permissive- /utf-8)
     endif()
-    install(TARGETS varex4343he_qt EXPORT Varex4343HEQtTargets
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    install(EXPORT Varex4343HEQtTargets NAMESPACE Varex4343HE::
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Varex4343HE)
+    if(VAREX4343HE_INSTALL)
+        install(TARGETS varex4343he_qt EXPORT Varex4343HEQtTargets
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(EXPORT Varex4343HEQtTargets NAMESPACE Varex4343HE::
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Varex4343HE)
+    endif()
 endif()
 if(VAREX4343HE_BUILD_EXAMPLES)
     add_subdirectory(examples)
@@ -68,14 +73,16 @@ if(VAREX4343HE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
-configure_package_config_file(cmake/Varex4343HEConfig.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/Varex4343HEConfig.cmake
-    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Varex4343HE)
-write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/Varex4343HEConfigVersion.cmake
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/Varex4343HEConfig.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/Varex4343HEConfigVersion.cmake
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Varex4343HE)
-install(DIRECTORY examples/ DESTINATION ${CMAKE_INSTALL_DATADIR}/Varex4343HE/examples)
-install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DATADIR}/Varex4343HE/docs)
-install(FILES README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/Varex4343HE)
+if(VAREX4343HE_INSTALL)
+    configure_package_config_file(cmake/Varex4343HEConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/Varex4343HEConfig.cmake
+        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Varex4343HE)
+    write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/Varex4343HEConfigVersion.cmake
+        VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/Varex4343HEConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/Varex4343HEConfigVersion.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Varex4343HE)
+    install(DIRECTORY examples/ DESTINATION ${CMAKE_INSTALL_DATADIR}/Varex4343HE/examples)
+    install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DATADIR}/Varex4343HE/docs)
+    install(FILES README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/Varex4343HE)
+endif()

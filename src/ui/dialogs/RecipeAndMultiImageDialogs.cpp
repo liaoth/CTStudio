@@ -21,10 +21,12 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTabWidget>
@@ -32,6 +34,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <optional>
 
 namespace ct {
 namespace {
@@ -147,13 +150,11 @@ bool editStepParametersModal(const proc::IImageFilterAlgorithm &algo,
 // ============================================================================
 
 PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("PresetRecipeDialog"));
-    setWindowTitle(QStringLiteral("处理参数预设与多步配方管理器"));
-    setMinimumSize(820, 520);
-    resize(840, 540);
-    setModal(false);
+    setWindowTitle(QStringLiteral("预设配方"));
+    setMinimumSize(420, 340);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -266,12 +267,7 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     splitRow->addWidget(rightCard, 1);
     root->addLayout(splitRow, 1);
 
-    progressBar_ = new QProgressBar(this);
-    progressBar_->setRange(0, 100);
-    progressBar_->setVisible(false);
-    root->addWidget(progressBar_);
-
-    statusLabel_ = new QLabel(QStringLiteral("就绪（单次配方执行合并为一步独立撤销）"), this);
+    statusLabel_ = new QLabel(QStringLiteral("就绪"), this);
     statusLabel_->setObjectName(QStringLiteral("PanelNote"));
     root->addWidget(statusLabel_);
 
@@ -309,6 +305,27 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     });
     connect(saveBtn, &QPushButton::clicked, this, [this]() {
         auto r = collectRecipeFromEditor();
+        if (r.builtIn) {
+            r.id.clear();
+            r.builtIn = false;
+        }
+        // Prevent accidental overwrite or ambiguous duplicate recipe names (P1-23).
+        for (const auto &existing : proc::ProcessingPresetStore::instance().allRecipes()) {
+            if (!existing.builtIn && existing.id != r.id &&
+                existing.name.compare(r.name, Qt::CaseInsensitive) == 0) {
+                const auto ans = QMessageBox::question(
+                    this, QStringLiteral("配方名称已存在"),
+                    QStringLiteral("已存在同名用户配方「%1」，是否覆盖已有配方？\n选择「否」将保留原配方并中止保存。")
+                        .arg(r.name),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                if (ans != QMessageBox::Yes) {
+                    statusLabel_->setText(QStringLiteral("已取消保存，请修改配方名称后重试"));
+                    return;
+                }
+                r.id = existing.id;
+                break;
+            }
+        }
         QString err;
         if (proc::ProcessingPresetStore::instance().saveRecipe(r, &err)) {
             reloadRecipeList(r.id);
@@ -405,6 +422,17 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     reloadRecipeList();
 }
 
+PresetRecipeDialog::~PresetRecipeDialog() {
+    if (batchJobId_ != 0) {
+        imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(QStringLiteral("recipe.batch"));
+        batchJobId_ = 0;
+    }
+    if (batchTaskId_ != 0 && onTaskFinish) {
+        onTaskFinish(batchTaskId_);
+        batchTaskId_ = 0;
+    }
+}
+
 void PresetRecipeDialog::syncActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     targetWindowLabel_->setText(win ? win->displayTitle() : QStringLiteral("无活动图像"));
@@ -493,16 +521,13 @@ void PresetRecipeDialog::applyCurrentRecipeToActiveWindow() {
         return;
     }
     const auto recipe = collectRecipeFromEditor();
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
-    statusLabel_->setText(QStringLiteral("正在后台顺序执行配方「%1」…").arg(recipe.name));
+    statusLabel_->setText(QStringLiteral("正在执行配方「%1」…").arg(recipe.name));
     QPointer<PresetRecipeDialog> guard(this);
-    win->applyRecipeAsync(
+    (void)win->applyRecipeAsync(
         recipe, applyOnRawCheck_->isChecked(),
-        [guard](int pct) { if (guard) guard->progressBar_->setValue(pct); },
+        {},
         [guard](const proc::RecipeExecutionResult &res) {
             if (!guard) return;
-            guard->progressBar_->setVisible(false);
             guard->statusLabel_->setText(res.ok ? res.summary : res.errorMessage);
             if (guard->onStatusFeedback) {
                 guard->onStatusFeedback(res.ok ? res.summary : res.errorMessage, !res.ok && !res.canceled);
@@ -522,21 +547,34 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
     if (outDir.isEmpty()) return;
 
     const auto recipe = collectRecipeFromEditor();
-    progressBar_->setValue(0);
-    progressBar_->setVisible(true);
-    statusLabel_->setText(QStringLiteral("后台批量执行配方中（0 / %1）…").arg(paths.size()));
+    statusLabel_->setText(QStringLiteral("批量执行配方中（共 %1 张）…").arg(paths.size()));
 
+    if (batchTaskId_ != 0 && onTaskFinish) {
+        onTaskFinish(batchTaskId_);
+        batchTaskId_ = 0;
+    }
     QPointer<PresetRecipeDialog> guard(this);
+    const quint64 taskId = onTaskBegin
+                               ? onTaskBegin(QStringLiteral("批量配方 (%1张)").arg(paths.size()), 0,
+                                             [guard]() {
+                                                 if (guard && guard->batchJobId_ != 0) {
+                                                     imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(
+                                                         QStringLiteral("recipe.batch"));
+                                                 }
+                                             })
+                               : 0;
+    batchTaskId_ = taskId;
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::BackgroundBatch;
     sub.coalesceKey = QStringLiteral("recipe.batch");
     sub.receiver = this;
-    sub.onProgress = [guard](int pct) {
-        if (guard) guard->progressBar_->setValue(pct);
+    sub.onProgress = [guard, taskId](int pct) {
+        if (guard && taskId != 0 && guard->onTaskUpdate) guard->onTaskUpdate(taskId, pct, QString());
     };
     sub.work = [paths, outDir, recipe](const imaging::JobExecutionContext &ctx,
                                        imaging::JobOutcome &out) {
         int okCount = 0;
+        QSet<QString> usedLowerOutputs;
         for (int i = 0; i < paths.size(); ++i) {
             if (ctx.isCanceled()) {
                 out.canceled = true;
@@ -559,21 +597,32 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
                 return;
             }
             if (res.ok && !res.outputImage.isNull()) {
-                const QString outPath = QDir(outDir).filePath(
-                    QFileInfo(paths[i]).completeBaseName() + QStringLiteral("_processed.ctimg"));
-                io::SaveCtImgOptions sopts;
+                const QString base = QFileInfo(paths[i]).completeBaseName();
+                QString candidateName = base + QStringLiteral("_processed.tif");
+                QString outPath = QDir(outDir).filePath(candidateName);
+                int suffix = 1;
+                while (usedLowerOutputs.contains(candidateName.toLower()) ||
+                       QFileInfo::exists(outPath)) {
+                    candidateName = QStringLiteral("%1_processed_%2.tif").arg(base).arg(suffix++);
+                    outPath = QDir(outDir).filePath(candidateName);
+                }
+                usedLowerOutputs.insert(candidateName.toLower());
+                io::SaveLosslessTiffOptions sopts;
                 sopts.validBits = (res.outputImage.format() == QImage::Format_Grayscale16) ? 16 : 8;
                 sopts.pixelSpacingMm = loaded.pixelSpacingMm;
-                if (io::saveCtImgFile(outPath, res.outputImage, sopts)) ++okCount;
+                if (io::saveLosslessTiffFile(outPath, res.outputImage, sopts)) ++okCount;
             }
             ctx.reportProgress(((i + 1) * 100) / paths.size());
         }
         out.ok = true;
         out.payload = std::make_shared<int>(okCount);
     };
-    sub.onCompleted = [guard, total = paths.size(), outDir](const imaging::JobOutcome &out) {
+    sub.onCompleted = [guard, taskId, finishCb = onTaskFinish, total = paths.size(), outDir](const imaging::JobOutcome &out) {
+        if (taskId != 0 && finishCb) finishCb(taskId);
         if (!guard) return;
-        guard->progressBar_->setVisible(false);
+        if (guard->batchTaskId_ == taskId) guard->batchTaskId_ = 0;
+        if (guard->batchJobId_ != out.jobId) return;
+        guard->batchJobId_ = 0;
         if (out.canceled) {
             guard->statusLabel_->setText(QStringLiteral("批量配方执行已取消"));
             if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
@@ -585,7 +634,12 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
                 .arg(okCount).arg(total).arg(outDir));
         if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), okCount == 0);
     };
-    imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
+    const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
+    batchJobId_ = handle.jobId;
+    if (!handle.valid() && taskId != 0 && onTaskFinish) {
+        if (batchTaskId_ == taskId) batchTaskId_ = 0;
+        onTaskFinish(taskId);
+    }
 }
 
 // ============================================================================
@@ -596,14 +650,13 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
                                                OpenWindowsGetter openWindowsGetter,
                                                CreateResultWindowCallback createWindowCb,
                                                QWidget *parent)
-    : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)),
       openWindowsGetter_(std::move(openWindowsGetter)),
       createWindowCb_(std::move(createWindowCb)) {
     setObjectName(QStringLiteral("MultiImageStudioDialog"));
-    setWindowTitle(QStringLiteral("多图几何与融合工作台（ITK 配准 · 图像拼接 · HDR 融合）"));
-    resize(660, 540);
-    setModal(false);
+    setWindowTitle(QStringLiteral("多图配准与融合"));
+    setMinimumSize(360, 340);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
@@ -657,11 +710,20 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
     rf->addRow(QStringLiteral("待配准图 (Moving)："), movRow);
 
     regTransformCombo_ = new QComboBox(regCard);
+    regTransformCombo_->setObjectName(QStringLiteral("MultiImageRegTransformCombo"));
     regTransformCombo_->addItem(QStringLiteral("平移配准 (ITK Translation)"), static_cast<int>(proc::RegistrationTransformKind::Translation));
     regTransformCombo_->addItem(QStringLiteral("刚体配准 (ITK Euler2D 平移+旋转)"), static_cast<int>(proc::RegistrationTransformKind::RigidEuler2D));
     regTransformCombo_->addItem(QStringLiteral("仿射配准 (ITK Affine 缩放/剪切/旋转)"), static_cast<int>(proc::RegistrationTransformKind::Affine));
     regTransformCombo_->addItem(QStringLiteral("弹性配准 (ITK B-Spline 非刚性)"), static_cast<int>(proc::RegistrationTransformKind::BSplineDeformable));
-    regTransformCombo_->setCurrentIndex(1);
+    {
+        const int alignSetting = std::clamp(AppSettings::instance().multiImageAlignMode(), 0, 2);
+        const proc::RegistrationTransformKind defaultKind =
+            (alignSetting == 0) ? proc::RegistrationTransformKind::Translation
+            : (alignSetting == 2) ? proc::RegistrationTransformKind::Affine
+                                  : proc::RegistrationTransformKind::RigidEuler2D;
+        const int defIdx = regTransformCombo_->findData(static_cast<int>(defaultKind));
+        regTransformCombo_->setCurrentIndex(defIdx >= 0 ? defIdx : 1);
+    }
     rf->addRow(QStringLiteral("变换模型："), regTransformCombo_);
 
     regMetricCombo_ = new QComboBox(regCard);
@@ -866,11 +928,6 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
 
     root->addWidget(tabs_, 1);
 
-    progressBar_ = new QProgressBar(this);
-    progressBar_->setRange(0, 100);
-    progressBar_->setVisible(false);
-    root->addWidget(progressBar_);
-
     auto *bottomRow = new QHBoxLayout;
     statusLabel_ = new QLabel(
         proc::isItkBackendAvailable()
@@ -937,13 +994,20 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
 
 MultiImageStudioDialog::~MultiImageStudioDialog() {
     activeJobId_ = 0;
+    if (activeTaskId_ != 0 && onTaskFinish) {
+        onTaskFinish(activeTaskId_);
+        activeTaskId_ = 0;
+    }
     imaging::ImageProcessingRuntime::instance().unregisterDocument(studioInstanceId_);
 }
 
 void MultiImageStudioDialog::stopWorker() {
     activeJobId_ = 0;
+    if (activeTaskId_ != 0 && onTaskFinish) {
+        onTaskFinish(activeTaskId_);
+        activeTaskId_ = 0;
+    }
     imaging::ImageProcessingRuntime::instance().cancelDocumentJobs(studioInstanceId_);
-    progressBar_->setVisible(false);
     cancelBtn_->setEnabled(false);
     regRunBtn_->setEnabled(true);
     stitchRunBtn_->setEnabled(true);
@@ -1037,11 +1101,42 @@ void MultiImageStudioDialog::runRegistration() {
         movItem = {regMovingCombo_->currentText(), false, {}, regMovingCombo_->currentData().toString()};
     }
 
+    // Snapshot window buffers on UI thread; defer disk file decoding to worker thread (P1-24).
+    struct PreparedInput {
+        QString label;
+        bool isFile = false;
+        QString filePath;
+        imaging::ImageBuffer buffer;
+    };
+    auto prepareOne = [this](const InputItem &item, QString *err) -> std::optional<PreparedInput> {
+        PreparedInput p;
+        p.label = item.label;
+        p.isFile = item.isFile;
+        p.filePath = item.filePath;
+        if (item.isFile) {
+            if (item.filePath.isEmpty()) {
+                if (err) *err = QStringLiteral("输入文件路径为空");
+                return std::nullopt;
+            }
+            return p;
+        }
+        if (openWindowsGetter_) {
+            for (const auto &w : openWindowsGetter_()) {
+                if (w.id == item.windowId && w.window && w.window->hasImage() && w.window->document()) {
+                    p.buffer = w.window->document()->workingBuffer();
+                    return p;
+                }
+            }
+        }
+        if (err) *err = QStringLiteral("图像窗口已关闭或为空：%1").arg(item.label);
+        return std::nullopt;
+    };
+
     QString err;
-    cv::Mat fixed = resolveInputMat(fixItem, &err);
-    if (fixed.empty()) { statusLabel_->setText(QStringLiteral("基准图无效：") + err); return; }
-    cv::Mat moving = resolveInputMat(movItem, &err);
-    if (moving.empty()) { statusLabel_->setText(QStringLiteral("待配准图无效：") + err); return; }
+    auto fixPrep = prepareOne(fixItem, &err);
+    if (!fixPrep) { statusLabel_->setText(QStringLiteral("基准图无效：") + err); return; }
+    auto movPrep = prepareOne(movItem, &err);
+    if (!movPrep) { statusLabel_->setText(QStringLiteral("待配准图无效：") + err); return; }
 
     proc::RegistrationOptions opts;
     opts.transform = static_cast<proc::RegistrationTransformKind>(regTransformCombo_->currentData().toInt());
@@ -1049,50 +1144,83 @@ void MultiImageStudioDialog::runRegistration() {
     opts.maxIterations = regItersSpin_->value();
     opts.pyramidLevels = regLevelsSpin_->value();
 
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
     cancelBtn_->setEnabled(true);
     regRunBtn_->setEnabled(false);
     statusLabel_->setText(QStringLiteral("ITK 多分辨率配准计算中…"));
 
+    struct RegJobPayload {
+        cv::Mat fixed;
+        proc::RegistrationResult res;
+    };
     QPointer<MultiImageStudioDialog> guard(this);
+    auto taskIdBox = std::make_shared<quint64>(0);
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
     sub.documentId = QStringLiteral("studio.multi_image");
     sub.documentInstanceId = studioInstanceId_;
     sub.receiver = this;
-    sub.onProgress = [guard](int pct) {
-        if (guard) guard->progressBar_->setValue(pct);
+    sub.onProgress = [guard, taskIdBox](int pct) {
+        if (guard && *taskIdBox != 0 && guard->onTaskUpdate) guard->onTaskUpdate(*taskIdBox, pct, QString());
     };
-    sub.work = [fixed, moving, opts](const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
-        auto res = std::make_shared<proc::RegistrationResult>(
-            proc::registerImagesItk(fixed, moving, opts, ctx.toFilterContext()));
-        if (ctx.isCanceled() || res->canceled) {
+    sub.work = [fixPrep = *fixPrep, movPrep = *movPrep, opts](
+                   const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
+        auto decodeOne = [](const PreparedInput &p, QString *e) -> cv::Mat {
+            if (p.isFile) {
+                io::LoadedCtImage loaded;
+                if (!io::loadCtImageFile(p.filePath, &loaded, e) || loaded.image.isNull()) return {};
+                return proc::qImageToCvMatCopy(loaded.image);
+            }
+            return p.buffer.isNull() ? cv::Mat() : p.buffer.readOnlyMatView().clone();
+        };
+        QString loadErr;
+        cv::Mat fixed = decodeOne(fixPrep, &loadErr);
+        if (fixed.empty()) {
+            out.ok = false;
+            out.errorMessage = QStringLiteral("基准图解码失败：") + loadErr;
+            return;
+        }
+        if (ctx.isCanceled()) {
+            out.canceled = true;
+            out.errorKind = imaging::JobErrorKind::Canceled;
+            return;
+        }
+        cv::Mat moving = decodeOne(movPrep, &loadErr);
+        if (moving.empty()) {
+            out.ok = false;
+            out.errorMessage = QStringLiteral("待配准图解码失败：") + loadErr;
+            return;
+        }
+        auto payload = std::make_shared<RegJobPayload>();
+        payload->fixed = fixed;
+        payload->res = proc::registerImagesItk(fixed, moving, opts, ctx.toFilterContext());
+        if (ctx.isCanceled() || payload->res.canceled) {
             out.ok = false;
             out.canceled = true;
             out.errorKind = imaging::JobErrorKind::Canceled;
             out.errorMessage = QStringLiteral("ITK 配准已取消");
             return;
         }
-        out.ok = res->ok;
-        out.errorMessage = res->errorMessage;
-        out.payload = std::move(res);
+        out.ok = payload->res.ok;
+        out.errorMessage = payload->res.errorMessage;
+        out.payload = std::move(payload);
     };
-    sub.onCompleted = [guard, fixed](const imaging::JobOutcome &out) {
-        if (!guard || guard->activeJobId_ != out.jobId) return;
+    sub.onCompleted = [guard, taskIdBox, finishCb = onTaskFinish](const imaging::JobOutcome &out) {
+        if (*taskIdBox != 0 && finishCb) finishCb(*taskIdBox);
+        if (!guard) return;
+        if (guard->activeTaskId_ == *taskIdBox) guard->activeTaskId_ = 0;
+        if (guard->activeJobId_ != out.jobId) return;
         guard->activeJobId_ = 0;
-        guard->progressBar_->setVisible(false);
         guard->cancelBtn_->setEnabled(false);
         guard->regRunBtn_->setEnabled(true);
         if (out.ok && !out.canceled && out.payload) {
-            const auto res = *std::static_pointer_cast<proc::RegistrationResult>(out.payload);
-            guard->lastRegFixed_ = fixed;
-            guard->lastRegAligned_ = res.alignedMat;
-            guard->lastRegSummary_ = res.summary;
+            const auto payload = std::static_pointer_cast<RegJobPayload>(out.payload);
+            guard->lastRegFixed_ = payload->fixed;
+            guard->lastRegAligned_ = payload->res.alignedMat;
+            guard->lastRegSummary_ = payload->res.summary;
             guard->regOpenNewBtn_->setEnabled(true);
             guard->regApplyActiveBtn_->setEnabled(true);
             guard->updateRegComparisonPreview();
-            guard->statusLabel_->setText(res.summary);
+            guard->statusLabel_->setText(payload->res.summary);
         } else {
             guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("配准已取消") : out.errorMessage);
         }
@@ -1100,7 +1228,18 @@ void MultiImageStudioDialog::runRegistration() {
             guard->onStatusFeedback(guard->statusLabel_->text(), !out.ok && !out.canceled);
         }
     };
-    activeJobId_ = imaging::ImageProcessingRuntime::instance().submit(std::move(sub)).jobId;
+    const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
+    if (!handle.valid()) {
+        cancelBtn_->setEnabled(false);
+        regRunBtn_->setEnabled(true);
+        statusLabel_->setText(QStringLiteral("无法启动配准任务"));
+        return;
+    }
+    activeJobId_ = handle.jobId;
+    *taskIdBox = onTaskBegin
+                     ? onTaskBegin(QStringLiteral("图像配准"), 5, [guard]() { if (guard) guard->stopWorker(); })
+                     : 0;
+    activeTaskId_ = *taskIdBox;
 }
 
 void MultiImageStudioDialog::updateRegComparisonPreview() {
@@ -1140,12 +1279,36 @@ void MultiImageStudioDialog::runStitching() {
         statusLabel_->setText(QStringLiteral("请至少添加 2 幅待拼接图像"));
         return;
     }
-    std::vector<cv::Mat> frames;
-    QString err;
+    struct PreparedStitchInput {
+        QString label;
+        bool isFile = false;
+        QString filePath;
+        imaging::ImageBuffer buffer;
+    };
+    std::vector<PreparedStitchInput> prepared;
+    prepared.reserve(stitchItems_.size());
     for (const auto &it : stitchItems_) {
-        cv::Mat m = resolveInputMat(it, &err);
-        if (m.empty()) { statusLabel_->setText(err); return; }
-        frames.push_back(std::move(m));
+        PreparedStitchInput p;
+        p.label = it.label;
+        p.isFile = it.isFile;
+        p.filePath = it.filePath;
+        if (!it.isFile) {
+            bool found = false;
+            if (openWindowsGetter_) {
+                for (const auto &w : openWindowsGetter_()) {
+                    if (w.id == it.windowId && w.window && w.window->hasImage() && w.window->document()) {
+                        p.buffer = w.window->document()->workingBuffer();
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found) {
+                statusLabel_->setText(QStringLiteral("图像窗口已关闭或为空：%1").arg(it.label));
+                return;
+            }
+        }
+        prepared.push_back(std::move(p));
     }
     proc::StitchOptions opts;
     opts.mode = static_cast<proc::StitchMode>(stitchModeCombo_->currentData().toInt());
@@ -1157,22 +1320,43 @@ void MultiImageStudioDialog::runStitching() {
     opts.manualStepX = stitchStepXSpin_->value();
     opts.manualStepY = stitchStepYSpin_->value();
 
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
     cancelBtn_->setEnabled(true);
     stitchRunBtn_->setEnabled(false);
-    statusLabel_->setText(QStringLiteral("后台执行图像拼接中…"));
+    statusLabel_->setText(QStringLiteral("正在执行图像拼接…"));
 
     QPointer<MultiImageStudioDialog> guard(this);
+    auto taskIdBox = std::make_shared<quint64>(0);
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
     sub.documentId = QStringLiteral("studio.multi_image");
     sub.documentInstanceId = studioInstanceId_;
     sub.receiver = this;
-    sub.onProgress = [guard](int pct) {
-        if (guard) guard->progressBar_->setValue(pct);
+    sub.onProgress = [guard, taskIdBox](int pct) {
+        if (guard && *taskIdBox != 0 && guard->onTaskUpdate) guard->onTaskUpdate(*taskIdBox, pct, QString());
     };
-    sub.work = [frames = std::move(frames), opts](const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
+    sub.work = [prepared = std::move(prepared), opts](
+                   const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
+        std::vector<cv::Mat> frames;
+        frames.reserve(prepared.size());
+        for (const auto &p : prepared) {
+            if (ctx.isCanceled()) {
+                out.canceled = true;
+                out.errorKind = imaging::JobErrorKind::Canceled;
+                return;
+            }
+            if (p.isFile) {
+                io::LoadedCtImage loaded;
+                QString err;
+                if (!io::loadCtImageFile(p.filePath, &loaded, &err) || loaded.image.isNull()) {
+                    out.ok = false;
+                    out.errorMessage = err.isEmpty() ? QStringLiteral("输入图像解码失败：%1").arg(p.label) : err;
+                    return;
+                }
+                frames.push_back(proc::qImageToCvMatCopy(loaded.image));
+            } else {
+                frames.push_back(p.buffer.readOnlyMatView().clone());
+            }
+        }
         auto res = std::make_shared<proc::FilterExecutionResult>(
             proc::stitchImages(frames, opts, ctx.toFilterContext()));
         if (ctx.isCanceled() || res->canceled) {
@@ -1186,10 +1370,12 @@ void MultiImageStudioDialog::runStitching() {
         out.errorMessage = res->errorMessage;
         out.payload = std::move(res);
     };
-    sub.onCompleted = [guard](const imaging::JobOutcome &out) {
-        if (!guard || guard->activeJobId_ != out.jobId) return;
+    sub.onCompleted = [guard, taskIdBox, finishCb = onTaskFinish](const imaging::JobOutcome &out) {
+        if (*taskIdBox != 0 && finishCb) finishCb(*taskIdBox);
+        if (!guard) return;
+        if (guard->activeTaskId_ == *taskIdBox) guard->activeTaskId_ = 0;
+        if (guard->activeJobId_ != out.jobId) return;
         guard->activeJobId_ = 0;
-        guard->progressBar_->setVisible(false);
         guard->cancelBtn_->setEnabled(false);
         guard->stitchRunBtn_->setEnabled(true);
         if (out.ok && !out.canceled && out.payload) {
@@ -1205,7 +1391,18 @@ void MultiImageStudioDialog::runStitching() {
             guard->onStatusFeedback(guard->statusLabel_->text(), !out.ok && !out.canceled);
         }
     };
-    activeJobId_ = imaging::ImageProcessingRuntime::instance().submit(std::move(sub)).jobId;
+    const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
+    if (!handle.valid()) {
+        cancelBtn_->setEnabled(false);
+        stitchRunBtn_->setEnabled(true);
+        statusLabel_->setText(QStringLiteral("无法启动图像拼接任务"));
+        return;
+    }
+    activeJobId_ = handle.jobId;
+    *taskIdBox = onTaskBegin
+                     ? onTaskBegin(QStringLiteral("图像拼接"), 5, [guard]() { if (guard) guard->stopWorker(); })
+                     : 0;
+    activeTaskId_ = *taskIdBox;
 }
 
 void MultiImageStudioDialog::runHdrFusion() {
@@ -1214,12 +1411,36 @@ void MultiImageStudioDialog::runHdrFusion() {
         statusLabel_->setText(QStringLiteral("请至少添加 2 幅不同曝光/kV 的同尺寸图像"));
         return;
     }
-    std::vector<cv::Mat> frames;
-    QString err;
+    struct PreparedHdrInput {
+        QString label;
+        bool isFile = false;
+        QString filePath;
+        imaging::ImageBuffer buffer;
+    };
+    std::vector<PreparedHdrInput> prepared;
+    prepared.reserve(hdrItems_.size());
     for (const auto &it : hdrItems_) {
-        cv::Mat m = resolveInputMat(it, &err);
-        if (m.empty()) { statusLabel_->setText(err); return; }
-        frames.push_back(std::move(m));
+        PreparedHdrInput p;
+        p.label = it.label;
+        p.isFile = it.isFile;
+        p.filePath = it.filePath;
+        if (!it.isFile) {
+            bool found = false;
+            if (openWindowsGetter_) {
+                for (const auto &w : openWindowsGetter_()) {
+                    if (w.id == it.windowId && w.window && w.window->hasImage() && w.window->document()) {
+                        p.buffer = w.window->document()->workingBuffer();
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found) {
+                statusLabel_->setText(QStringLiteral("图像窗口已关闭或为空：%1").arg(it.label));
+                return;
+            }
+        }
+        prepared.push_back(std::move(p));
     }
     proc::HdrFusionOptions opts;
     opts.mode = static_cast<proc::HdrFusionMode>(hdrModeCombo_->currentData().toInt());
@@ -1228,22 +1449,43 @@ void MultiImageStudioDialog::runHdrFusion() {
     opts.saturationCeilNorm = hdrSatSpin_->value();
     opts.toneGamma = hdrGammaSpin_->value();
 
-    progressBar_->setValue(5);
-    progressBar_->setVisible(true);
     cancelBtn_->setEnabled(true);
     hdrRunBtn_->setEnabled(false);
-    statusLabel_->setText(QStringLiteral("后台执行 HDR 多曝光融合中…"));
+    statusLabel_->setText(QStringLiteral("正在执行 HDR 多曝光融合…"));
 
     QPointer<MultiImageStudioDialog> guard(this);
+    auto taskIdBox = std::make_shared<quint64>(0);
     imaging::JobSubmission sub;
     sub.lane = imaging::JobLane::HeavyOffline;
     sub.documentId = QStringLiteral("studio.multi_image");
     sub.documentInstanceId = studioInstanceId_;
     sub.receiver = this;
-    sub.onProgress = [guard](int pct) {
-        if (guard) guard->progressBar_->setValue(pct);
+    sub.onProgress = [guard, taskIdBox](int pct) {
+        if (guard && *taskIdBox != 0 && guard->onTaskUpdate) guard->onTaskUpdate(*taskIdBox, pct, QString());
     };
-    sub.work = [frames = std::move(frames), opts](const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
+    sub.work = [prepared = std::move(prepared), opts](
+                   const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
+        std::vector<cv::Mat> frames;
+        frames.reserve(prepared.size());
+        for (const auto &p : prepared) {
+            if (ctx.isCanceled()) {
+                out.canceled = true;
+                out.errorKind = imaging::JobErrorKind::Canceled;
+                return;
+            }
+            if (p.isFile) {
+                io::LoadedCtImage loaded;
+                QString err;
+                if (!io::loadCtImageFile(p.filePath, &loaded, &err) || loaded.image.isNull()) {
+                    out.ok = false;
+                    out.errorMessage = err.isEmpty() ? QStringLiteral("输入图像解码失败：%1").arg(p.label) : err;
+                    return;
+                }
+                frames.push_back(proc::qImageToCvMatCopy(loaded.image));
+            } else {
+                frames.push_back(p.buffer.readOnlyMatView().clone());
+            }
+        }
         auto res = std::make_shared<proc::FilterExecutionResult>(
             proc::fuseHdrImages(frames, opts, ctx.toFilterContext()));
         if (ctx.isCanceled() || res->canceled) {
@@ -1257,10 +1499,12 @@ void MultiImageStudioDialog::runHdrFusion() {
         out.errorMessage = res->errorMessage;
         out.payload = std::move(res);
     };
-    sub.onCompleted = [guard](const imaging::JobOutcome &out) {
-        if (!guard || guard->activeJobId_ != out.jobId) return;
+    sub.onCompleted = [guard, taskIdBox, finishCb = onTaskFinish](const imaging::JobOutcome &out) {
+        if (*taskIdBox != 0 && finishCb) finishCb(*taskIdBox);
+        if (!guard) return;
+        if (guard->activeTaskId_ == *taskIdBox) guard->activeTaskId_ = 0;
+        if (guard->activeJobId_ != out.jobId) return;
         guard->activeJobId_ = 0;
-        guard->progressBar_->setVisible(false);
         guard->cancelBtn_->setEnabled(false);
         guard->hdrRunBtn_->setEnabled(true);
         if (out.ok && !out.canceled && out.payload) {
@@ -1276,7 +1520,18 @@ void MultiImageStudioDialog::runHdrFusion() {
             guard->onStatusFeedback(guard->statusLabel_->text(), !out.ok && !out.canceled);
         }
     };
-    activeJobId_ = imaging::ImageProcessingRuntime::instance().submit(std::move(sub)).jobId;
+    const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
+    if (!handle.valid()) {
+        cancelBtn_->setEnabled(false);
+        hdrRunBtn_->setEnabled(true);
+        statusLabel_->setText(QStringLiteral("无法启动 HDR 融合任务"));
+        return;
+    }
+    activeJobId_ = handle.jobId;
+    *taskIdBox = onTaskBegin
+                     ? onTaskBegin(QStringLiteral("HDR 融合"), 5, [guard]() { if (guard) guard->stopWorker(); })
+                     : 0;
+    activeTaskId_ = *taskIdBox;
 }
 
 } // namespace ct

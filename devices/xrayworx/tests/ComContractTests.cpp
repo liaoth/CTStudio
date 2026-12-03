@@ -215,6 +215,18 @@ int main(int argc, char **argv) {
         EXPECT(static_cast<bool>(src.requestXRayOff().get()));
         EXPECT(src.snapshot().telemetry.confirmedXRayOff());
 
+        // P1-06: Urgent requestXRayOff preempts a slow ack-only XRayOn over real COM
+        fake.configure(0, 0, 1, 0);
+        auto pendingOn = src.requestXRayOn();
+        const auto tPreempt0 = std::chrono::steady_clock::now();
+        auto urgentOff = src.requestXRayOff().get();
+        const auto preemptMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - tPreempt0).count();
+        EXPECT(static_cast<bool>(urgentOff));
+        EXPECT(preemptMs < 400);
+        EXPECT(!pendingOn.get());
+        fake.configure(0, 0, 0, 0);
+
         // Disconnect must unadvise and release EVERY COM sink
         EXPECT(static_cast<bool>(src.disconnect().get()));
         EXPECT(src.snapshot().state == xrayworx::State::Disconnected);

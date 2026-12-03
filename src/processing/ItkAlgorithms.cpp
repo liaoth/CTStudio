@@ -47,6 +47,22 @@ double elapsedMsSince(Clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
 
+cv::Mat ensureSingleChannelGray(const cv::Mat &src) {
+    if (src.empty()) return {};
+    if (src.channels() == 1) return src;
+    cv::Mat gray;
+    if (src.channels() == 3) {
+        cv::cvtColor(src, gray, cv::COLOR_BGR2GRAY);
+    } else if (src.channels() == 4) {
+        cv::cvtColor(src, gray, cv::COLOR_BGRA2GRAY);
+    } else {
+        std::vector<cv::Mat> ch;
+        cv::split(src, ch);
+        gray = ch.empty() ? cv::Mat{} : ch.front();
+    }
+    return gray;
+}
+
 // Build normalized zero-centered odd-sized CV_32F PSF kernel
 cv::Mat buildPsfKernel32F(const DeconvolutionOptions &opts, QString *error) {
     if (opts.psfKind == PsfKind::ExternalImage) {
@@ -142,7 +158,11 @@ void ensureItkFactoriesRegistered() {
 using ItkFloatImage2D = itk::Image<float, 2>;
 
 ItkFloatImage2D::Pointer cvMatToItkFloat(const cv::Mat &srcNorm32F) {
-    cv::Mat cont = srcNorm32F.isContinuous() ? srcNorm32F : srcNorm32F.clone();
+    cv::Mat single = ensureSingleChannelGray(srcNorm32F);
+    if (single.type() != CV_32FC1) {
+        single.convertTo(single, CV_32FC1);
+    }
+    cv::Mat cont = single.isContinuous() ? single : single.clone();
     auto img = ItkFloatImage2D::New();
     ItkFloatImage2D::RegionType region;
     ItkFloatImage2D::IndexType start{{0, 0}};
@@ -177,6 +197,8 @@ public:
     const FilterExecutionContext *ctx = nullptr;
     int basePercent = 10;
     int spanPercent = 85;
+    int expectedIterations = 0;
+    int completedIterations = 0;
 
     void Execute(itk::Object *caller, const itk::EventObject &event) override {
         Execute(static_cast<const itk::Object *>(caller), event);
@@ -187,6 +209,10 @@ public:
             if (auto *proc = const_cast<itk::ProcessObject *>(dynamic_cast<const itk::ProcessObject *>(caller))) {
                 proc->SetAbortGenerateData(true);
             }
+            if (itk::IterationEvent().CheckEvent(&event) ||
+                itk::MultiResolutionIterationEvent().CheckEvent(&event)) {
+                throw itk::ProcessAborted(__FILE__, __LINE__);
+            }
             return;
         }
         if (itk::ProgressEvent().CheckEvent(&event)) {
@@ -194,6 +220,13 @@ public:
                 const int pct = basePercent + static_cast<int>(proc->GetProgress() * spanPercent);
                 ctx->reportProgress(std::clamp(pct, 0, 99));
             }
+        } else if (itk::IterationEvent().CheckEvent(&event) && expectedIterations > 0) {
+            ++completedIterations;
+            const double frac = std::clamp(
+                static_cast<double>(completedIterations) / static_cast<double>(expectedIterations),
+                0.0, 1.0);
+            const int pct = basePercent + static_cast<int>(frac * spanPercent);
+            ctx->reportProgress(std::clamp(pct, 0, 99));
         }
     }
 };
@@ -249,9 +282,11 @@ FilterExecutionResult deconvolveImageItk(const cv::Mat &input,
         return res;
     }
 
-    const double maxVal = dynamicRangeMax(input);
+    const cv::Mat monoIn = ensureSingleChannelGray(input);
+    const double maxVal = dynamicRangeMax(monoIn);
     cv::Mat f32;
-    input.convertTo(f32, CV_32F, 1.0 / maxVal);
+    monoIn.convertTo(f32, CV_32F, 1.0 / maxVal);
+    cv::patchNaNs(f32, 0.0);
     // Avoid strict zeros in Richardson-Lucy multiplicative updates
     if (opts.method == DeconvMethod::RichardsonLucy) {
         cv::max(f32, 1e-4f, f32);
@@ -353,11 +388,20 @@ RegistrationResult registerImagesItk(const cv::Mat &fixed,
     return res;
 #else
     ensureItkFactoriesRegistered();
-    const double maxF = dynamicRangeMax(fixed);
-    const double maxM = dynamicRangeMax(moving);
+    if (ctx.isCanceled()) {
+        res.canceled = true;
+        res.errorMessage = QStringLiteral("操作已取消");
+        return res;
+    }
+    const cv::Mat fixedMono = ensureSingleChannelGray(fixed);
+    const cv::Mat movingMono = ensureSingleChannelGray(moving);
+    const double maxF = dynamicRangeMax(fixedMono);
+    const double maxM = dynamicRangeMax(movingMono);
     cv::Mat fix32, mov32;
-    fixed.convertTo(fix32, CV_32F, 1.0 / maxF);
-    moving.convertTo(mov32, CV_32F, 1.0 / maxM);
+    fixedMono.convertTo(fix32, CV_32F, 1.0 / maxF);
+    movingMono.convertTo(mov32, CV_32F, 1.0 / maxM);
+    cv::patchNaNs(fix32, 0.0);
+    cv::patchNaNs(mov32, 0.0);
     // Estimate moving-image border background so shifted/rotated borders don't introduce harsh 0-valued wedges
     float borderFillVal = 0.0f;
     {
@@ -427,6 +471,9 @@ RegistrationResult registerImagesItk(const cv::Mat &fixed,
         };
 
         auto resampleWith = [&](const itk::Transform<double, 2, 2> *tf) -> cv::Mat {
+            if (ctx.isCanceled()) {
+                throw itk::ProcessAborted(__FILE__, __LINE__);
+            }
             using ResampleType = itk::ResampleImageFilter<ItkFloatImage2D, ItkFloatImage2D>;
             auto resampler = ResampleType::New();
             resampler->SetInput(itkMoving);
@@ -436,11 +483,32 @@ RegistrationResult registerImagesItk(const cv::Mat &fixed,
             resampler->SetDefaultPixelValue(borderFillVal);
             auto interp = itk::LinearInterpolateImageFunction<ItkFloatImage2D, double>::New();
             resampler->SetInterpolator(interp);
+            auto resObs = ItkProgressCancelObserver::New();
+            resObs->ctx = &ctx;
+            resObs->basePercent = 85;
+            resObs->spanPercent = 14;
+            resampler->AddObserver(itk::ProgressEvent(), resObs);
             resampler->Update();
             return itkFloatToCvMat(resampler->GetOutput());
         };
 
+        auto attachCancelObservers = [&](auto &reg, auto &optimizer, int totalExpectedIters) {
+            auto obs = ItkProgressCancelObserver::New();
+            obs->ctx = &ctx;
+            obs->basePercent = 12;
+            obs->spanPercent = 72;
+            obs->expectedIterations = std::max(1, totalExpectedIters);
+            optimizer->AddObserver(itk::IterationEvent(), obs);
+            reg->AddObserver(itk::IterationEvent(), obs);
+            reg->AddObserver(itk::MultiResolutionIterationEvent(), obs);
+            reg->AddObserver(itk::ProgressEvent(), obs);
+        };
+
         cv::Mat aligned32;
+
+        if (ctx.isCanceled()) {
+            throw itk::ProcessAborted(__FILE__, __LINE__);
+        }
 
         if (opts.transform == RegistrationTransformKind::Translation) {
             using TransformType = itk::TranslationTransform<double, 2>;
@@ -456,6 +524,7 @@ RegistrationResult registerImagesItk(const cv::Mat &fixed,
             reg->SetOptimizer(optimizer);
             configureMetric(reg);
             configurePyramids(reg);
+            attachCancelObservers(reg, optimizer, maxIters * levels);
             reg->Update();
             const auto *tf = reg->GetTransform();
             const auto off = tf->GetOffset();
@@ -497,6 +566,7 @@ RegistrationResult registerImagesItk(const cv::Mat &fixed,
             scalesEst->SetTransformForward(true);
             optimizer->SetScalesEstimator(scalesEst);
             configurePyramids(reg);
+            attachCancelObservers(reg, optimizer, maxIters * levels);
             reg->Update();
 
             const auto *tf = reg->GetTransform();
@@ -541,6 +611,7 @@ RegistrationResult registerImagesItk(const cv::Mat &fixed,
             scalesEst->SetTransformForward(true);
             optimizer->SetScalesEstimator(scalesEst);
             configurePyramids(reg);
+            attachCancelObservers(reg, optimizer, maxIters * levels);
             reg->Update();
 
             const auto *tf = reg->GetTransform();
@@ -592,6 +663,7 @@ RegistrationResult registerImagesItk(const cv::Mat &fixed,
             reg->SetNumberOfLevels(1);
             reg->SetShrinkFactorsPerLevel(shrink);
             reg->SetSmoothingSigmasPerLevel(sigmas);
+            attachCancelObservers(reg, optimizer, maxIters);
             reg->Update();
 
             const auto *tf = reg->GetTransform();
@@ -601,9 +673,14 @@ RegistrationResult registerImagesItk(const cv::Mat &fixed,
             aligned32 = resampleWith(tf);
         }
 
+        if (ctx.isCanceled()) {
+            res.canceled = true;
+            res.errorMessage = QStringLiteral("操作已取消");
+            return res;
+        }
         cv::threshold(aligned32, aligned32, 0.0, 0.0, cv::THRESH_TOZERO);
         cv::threshold(aligned32, aligned32, 1.0, 1.0, cv::THRESH_TRUNC);
-        aligned32.convertTo(res.alignedMat, moving.depth(), maxM);
+        aligned32.convertTo(res.alignedMat, movingMono.depth(), maxM);
         res.alignedImage = cvMatToQImageCopy(res.alignedMat);
         res.elapsedMs = elapsedMsSince(t0);
         res.ok = !res.alignedMat.empty();
@@ -612,6 +689,10 @@ RegistrationResult registerImagesItk(const cv::Mat &fixed,
                           .arg(res.finalMetricValue, 0, 'f', 4)
                           .arg(res.elapsedMs, 0, 'f', 1);
         ctx.reportProgress(100);
+        return res;
+    } catch (const itk::ProcessAborted &) {
+        res.canceled = true;
+        res.errorMessage = QStringLiteral("操作已取消");
         return res;
     } catch (const std::exception &e) {
         res.errorMessage = QStringLiteral("ITK 配准异常：%1").arg(QString::fromUtf8(e.what()));

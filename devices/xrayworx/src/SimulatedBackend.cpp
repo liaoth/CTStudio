@@ -1,6 +1,7 @@
 #include <xrayworx/Backend.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <mutex>
@@ -104,6 +105,14 @@ public:
         ctrl_->writeAccess = opts_.initialWriteAccess;
     }
 
+    void requestInterrupt() noexcept override {
+        interruptRequested_.store(true, std::memory_order_release);
+    }
+
+    void clearInterrupt() noexcept override {
+        interruptRequested_.store(false, std::memory_order_release);
+    }
+
     Result connect(const ConnectionOptions &options,
                    DeviceInfo &info,
                    Telemetry &telemetry) override {
@@ -172,7 +181,10 @@ public:
         telemetry.cooling2Ok = true;
         telemetry.lastCommandState = CommandState::Ok;
         applyControlOverrides(telemetry);
-        telemetry.updatedAt = std::chrono::system_clock::now();
+        if (telemetry.fresh) {
+            telemetry.updatedAt = std::chrono::system_clock::now();
+            telemetry.updatedAtMono = Clock::now();
+        }
         return Result::success();
     }
 
@@ -249,7 +261,10 @@ public:
             }
         }
 
-        telemetry.updatedAt = std::chrono::system_clock::now();
+        if (telemetry.fresh) {
+            telemetry.updatedAt = std::chrono::system_clock::now();
+            telemetry.updatedAtMono = Clock::now();
+        }
         return Result::success();
     }
 
@@ -295,6 +310,7 @@ public:
         }
         telemetry.lastCommandState = CommandState::Ok;
         telemetry.updatedAt = std::chrono::system_clock::now();
+        telemetry.updatedAtMono = Clock::now();
         return Result::success();
     }
 
@@ -422,7 +438,16 @@ public:
 
         telemetry.xrayCommandedOn = true;
         if (opts_.commandSettleMs > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(opts_.commandSettleMs));
+            const auto deadline =
+                Clock::now() + std::chrono::milliseconds(opts_.commandSettleMs);
+            while (Clock::now() < deadline) {
+                if (interruptRequested_.load(std::memory_order_acquire)) {
+                    telemetry.xrayCommandedOn = false;
+                    return fail(ErrorCode::Canceled, "requestXRayOn",
+                                "XRayOn interrupted by urgent XRayOff/cancel");
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
         }
         applyControlOverrides(telemetry);
         if (telemetry.isLockingXray) {
@@ -442,6 +467,7 @@ public:
         telemetry.lastCommandState = CommandState::Ok;
         telemetry.tubeState = TubeState::Operational;
         telemetry.updatedAt = std::chrono::system_clock::now();
+        telemetry.updatedAtMono = Clock::now();
         return Result::success();
     }
 
@@ -473,6 +499,7 @@ public:
         }
         telemetry.xrayActualOn = false;
         telemetry.lastCommandState = CommandState::Ok;
+        telemetry.updatedAtMono = Clock::now();
         return Result::success();
     }
 
@@ -511,6 +538,7 @@ public:
         }
         telemetry.lastCommandState = CommandState::Ok;
         telemetry.updatedAt = std::chrono::system_clock::now();
+        telemetry.updatedAtMono = Clock::now();
         return Result::success();
     }
 
@@ -562,6 +590,7 @@ private:
     bool connected_ = false;
     bool maintActive_ = false;
     Clock::time_point maintStartedAt_{};
+    std::atomic<bool> interruptRequested_{false};
 };
 
 } // namespace

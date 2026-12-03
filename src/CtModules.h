@@ -77,6 +77,7 @@ public:
     std::function<void(ImageWindow *,
                        std::function<void(bool saved, bool canceled, const QString &error)>)>
         onSaveDocumentOverride;
+    std::function<void()> onQuitRequested;
 
     FilterParameterDialog *filterDialog() const;
     MetrologySettingsDialog *metrologyDialog() const;
@@ -96,6 +97,7 @@ private:
     void runDocumentCloseGuard(const workbench::DocumentCloseRequest &request,
                                std::function<void(bool proceed)> finish);
     void setActiveToolMode(ImageCanvas::ToolMode mode);
+    void ensureToolPanelsRegistered(workbench::WorkbenchContext &context);
     QAction *registerAction(workbench::WorkbenchContext &context,
                             const QString &id, const QString &text,
                             const QString &icon, const QKeySequence &shortcut,
@@ -103,6 +105,7 @@ private:
                             const std::function<void()> &callback,
                             bool titleAction = false);
     workbench::WorkbenchShell &shell_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     int nextSequence_ = 0;
     int nextSnapshotSequence_ = 0;
     bool registered_ = true;
@@ -117,6 +120,7 @@ private:
     QPointer<FftFilterDialog> fftDialog_;
     QPointer<PresetRecipeDialog> presetRecipeDialog_;
     QPointer<MultiImageStudioDialog> multiImageDialog_;
+    QHash<QString, std::function<void()>> toolInitializers_;
     ImageCanvas::ToolMode activeToolMode_ = ImageCanvas::ToolMode::Pan;
 
     QPointer<QAction> undoAction_;
@@ -128,6 +132,7 @@ private:
     QPointer<QAction> compareRawAction_;
     QPointer<QAction> advCompareRawAction_;
     QHash<int, QPointer<QAction>> toolActions_;
+    QHash<QString, QPointer<ImageWindow>> trackedImages_;
 };
 
 class DeviceModule final : public workbench::IWorkbenchModule {
@@ -146,11 +151,15 @@ private:
     workbench::WorkbenchShell &shell_;
     std::unique_ptr<acq::AcquisitionRuntime> ownedRuntime_;
     acq::AcquisitionRuntime *runtime_ = nullptr;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     bool registered_ = true;
     std::atomic<bool> switchingInFlight_{false};
+    std::atomic<bool> beamOffInFlight_{false};
     std::thread switchWorker_;
+    std::thread beamOffWorker_;
     QPointer<QTimer> pollTimer_;
     int telemetryDivider_ = 0;
+    quint64 activeScanTaskId_ = 0;
     QPointer<SourceControlPanel> source_;
     QPointer<DetectorAuxPanel> detector_;
     QPointer<MotionControlPanel> motion_;
@@ -189,5 +198,7 @@ private:
     acq::AcquisitionRuntime *runtime_ = nullptr;
     bool registered_ = true;
 };
+
+void applySavedShortcuts(workbench::CommandRegistry &registry);
 
 } // namespace ct

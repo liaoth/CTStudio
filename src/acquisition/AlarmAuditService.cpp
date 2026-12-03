@@ -213,7 +213,13 @@ std::string AlarmAuditService::redactSensitiveText(const std::string &input) {
         QRegularExpression::CaseInsensitiveOption);
     s.replace(winUserRe, QStringLiteral("\\1<USER>"));
 
-    // Redact credential key-values (password, token, secret, api_key)
+    // Redact JSON-quoted credentials ("token": "...") while preserving valid JSON syntax
+    static const QRegularExpression jsonSecretRe(
+        QStringLiteral(R"((["'](?:password|passwd|secret|token|api[_-]?key|credential)["']\s*:\s*)(["'])(?:\\.|[^"'])*\2)"),
+        QRegularExpression::CaseInsensitiveOption);
+    s.replace(jsonSecretRe, QStringLiteral("\\1\\2<REDACTED>\\2"));
+
+    // Redact plain key-values (password=..., token: ...)
     static const QRegularExpression secretRe(
         QStringLiteral(R"(((?:password|passwd|secret|token|api[_-]?key|credential)\s*[:=]\s*)([^\s,"';]+))"),
         QRegularExpression::CaseInsensitiveOption);

@@ -92,23 +92,31 @@ QIcon IconProvider::icon(const QString &relativeName, QSize size, QColor color) 
 NotificationService::NotificationService(QString applicationName, QObject *parent)
     : QObject(parent), applicationName_(std::move(applicationName)) {
     if (!QSystemTrayIcon::isSystemTrayAvailable()) return;
-    tray_ = new QSystemTrayIcon(this);
-    tray_->setToolTip(applicationName_);
+    ownedTray_ = new QSystemTrayIcon(this);
+    ownedTray_->setToolTip(applicationName_);
     if (auto *app = qobject_cast<QApplication *>(QApplication::instance()))
-        tray_->setIcon(app->style()->standardIcon(QStyle::SP_ComputerIcon));
+        ownedTray_->setIcon(app->style()->standardIcon(QStyle::SP_ComputerIcon));
 }
 
 NotificationService::~NotificationService() {
     if (hideTimer_) hideTimer_->stop();
-    if (tray_) tray_->hide();
+    if (ownedTray_) ownedTray_->hide();
 }
 
 void NotificationService::setIcon(const QIcon &icon) {
-    if (tray_ && !icon.isNull()) tray_->setIcon(icon);
+    if (ownedTray_ && !icon.isNull()) ownedTray_->setIcon(icon);
+}
+
+void NotificationService::setExternalTrayIcon(QSystemTrayIcon *tray) {
+    externalTray_ = tray;
+    if (externalTray_) {
+        if (hideTimer_) hideTimer_->stop();
+        if (ownedTray_) ownedTray_->hide();
+    }
 }
 
 bool NotificationService::isAvailable() const {
-    return tray_ && QSystemTrayIcon::supportsMessages();
+    return (externalTray_ || ownedTray_) && QSystemTrayIcon::supportsMessages();
 }
 
 bool NotificationService::warn(const QString &title, const QString &message) {
@@ -121,15 +129,20 @@ bool NotificationService::testNotification(const QString &title, const QString &
 
 bool NotificationService::deliver(const QString &title, const QString &message) {
     if (!isAvailable()) return false;
+    if (externalTray_) {
+        if (!externalTray_->isVisible()) externalTray_->show();
+        externalTray_->showMessage(title, message, QSystemTrayIcon::Warning, 7000);
+        return true;
+    }
     if (!hideTimer_) {
         hideTimer_ = new QTimer(this);
         hideTimer_->setSingleShot(true);
         connect(hideTimer_, &QTimer::timeout, this, [this]() {
-            if (tray_) tray_->hide();
+            if (ownedTray_) ownedTray_->hide();
         });
     }
-    if (!tray_->isVisible()) tray_->show();
-    tray_->showMessage(title, message, QSystemTrayIcon::Warning, 7000);
+    if (!ownedTray_->isVisible()) ownedTray_->show();
+    ownedTray_->showMessage(title, message, QSystemTrayIcon::Warning, 7000);
     hideTimer_->start(8000);
     return true;
 }

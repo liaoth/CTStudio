@@ -23,10 +23,13 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QStandardPaths>
+#include <QSystemTrayIcon>
 #include <QTimer>
 
 #include <array>
@@ -102,21 +105,23 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
                             {QPointF(w * 0.50, h * 0.50), QPointF(w * 0.62, h * 0.50)});
                 addDemoItem(ct::proc::MeasurementKind::Rectangle,
                             {QPointF(w * 0.65, h * 0.64), QPointF(w * 0.84, h * 0.82)});
+                cv->setCrosshairEnabled(true);
+                cv->setCrosshairPosition(QPointF(w * 0.50, h * 0.50));
                 QApplication::processEvents();
                 const bool metSaved = window->grab().save(
                     QDir(directory).filePath(QStringLiteral("测量与降噪演示.png")));
                 results << QStringLiteral("测量与降噪演示: %1").arg(metSaved ? "pass" : "fail");
                 failures += !metSaved;
 
-                // Capture floating parameter dialog on top of 图像增强与校准 page
+                // Capture floating dockable parameter panel on top of 图像增强与校准 page
                 shell.setCurrentPage(QStringLiteral("图像增强与校准"));
                 images.openFilterDialog(QStringLiteral("denoise.bm3d"));
                 QApplication::processEvents();
                 bool dlgSaved = false;
                 if (auto *fd = images.filterDialog()) {
-                    dlgSaved = fd->grab().save(
+                    dlgSaved = fd->window()->grab().save(
                         QDir(directory).filePath(QStringLiteral("滤波参数悬浮窗.png")));
-                    fd->close();
+                    shell.setPanelVisible(QStringLiteral("tool.filter"), false);
                 }
                 results << QStringLiteral("滤波参数悬浮窗: %1").arg(dlgSaved ? "pass" : "fail");
                 failures += !dlgSaved;
@@ -178,7 +183,7 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     results << QStringLiteral("浮动窗口: %1").arg(floatSaved ? "pass" : "fail");
     failures += !floatSaved;
     if (floated) shell.dockDocument(floatingId);
-    ct::SettingsDialog dialog(window, &runtime);
+    ct::SettingsDialog dialog(window, &runtime, &shell.commands());
     bool settingsSaved = false;
     QTimer::singleShot(0, &dialog, [&]() {
         QApplication::processEvents();
@@ -272,6 +277,11 @@ int main(int argc, char *argv[]) {
     parser.process(application);
 
     const bool takingSnapshot = parser.isSet(snapshotOption);
+    // P1-20: Keep event loop alive when minimizing to tray or closing floating windows;
+    // exit is exclusively coordinated by closeHandler + safe shutdown sequence!
+    if (!takingSnapshot) {
+        application.setQuitOnLastWindowClosed(false);
+    }
 
     // Apply theme BEFORE creating SplashScreen so SplashScreen matches the user's
     // active VS 2026 theme from frame 0 and is never repolished/paused mid-startup.
@@ -300,6 +310,10 @@ int main(int argc, char *argv[]) {
                                ct::AppSettings::instance().logRetentionDays());
     ct::logging::initialize(logDirectory, "CTStudio", true);
     qInstallMessageHandler(routeQtMessages);
+    auto loggingCleanup = qScopeGuard([]() {
+        qInstallMessageHandler(nullptr);
+        ct::logging::shutdown();
+    });
 
     advanceSplash(28, QStringLiteral("正在初始化双源双探与安全联锁服务…"));
     ct::acq::RuntimeOptions runtimeOptions;
@@ -384,6 +398,49 @@ int main(int argc, char *argv[]) {
         return 2;
     }
     shell.setFrameworkSettingsCommandVisible(false);
+    ct::applySavedShortcuts(shell.commands());
+
+    // System tray icon for minimize-to-tray on close (Requirement 6)
+    std::unique_ptr<QSystemTrayIcon> trayIcon;
+    std::unique_ptr<QMenu> trayMenu;
+    std::atomic<bool> explicitQuitRequested{false};
+    bool trayNoticeShown = false;
+    auto restoreFromTray = [&shell]() {
+        if (auto *w = shell.window()) {
+            w->show();
+            if (w->isMinimized()) w->showNormal();
+            w->raise();
+            w->activateWindow();
+        }
+    };
+    auto requestFullQuit = [&shell, &explicitQuitRequested, restoreFromTray]() {
+        explicitQuitRequested = true;
+        restoreFromTray();
+        if (auto *w = shell.window()) w->close();
+    };
+    images.onQuitRequested = requestFullQuit;
+    if (!takingSnapshot && QSystemTrayIcon::isSystemTrayAvailable()) {
+        trayIcon = std::make_unique<QSystemTrayIcon>(shell.window()->windowIcon());
+        trayIcon->setToolTip(QStringLiteral("CTStudio 工业射线与CT工作站"));
+        trayMenu = std::make_unique<QMenu>();
+        trayMenu->addAction(QStringLiteral("显示主窗口"), restoreFromTray);
+        trayMenu->addAction(QStringLiteral("隐藏到托盘"), [&shell]() {
+            if (auto *w = shell.window()) w->hide();
+        });
+        trayMenu->addSeparator();
+        trayMenu->addAction(QStringLiteral("退出软件"), requestFullQuit);
+        trayIcon->setContextMenu(trayMenu.get());
+        QObject::connect(trayIcon.get(), &QSystemTrayIcon::activated, shell.window(),
+                         [restoreFromTray](QSystemTrayIcon::ActivationReason reason) {
+                             if (reason == QSystemTrayIcon::Trigger ||
+                                 reason == QSystemTrayIcon::DoubleClick) {
+                                 restoreFromTray();
+                             }
+                         });
+        trayIcon->show();
+        // Share the single application tray icon with NotificationService (no duplicate icons!)
+        shell.notifications().setExternalTrayIcon(trayIcon.get());
+    }
 
     // #4 & Phase 5: Non-blocking exit flow:
     //   1. Confirm active acquisition stop (if running/paused)
@@ -398,6 +455,7 @@ int main(int argc, char *argv[]) {
     std::thread shutdownWorker;
 
     shell.setCloseHandler([&shell, &images, &runtime, takingSnapshot,
+                           &trayIcon, &explicitQuitRequested, &trayNoticeShown,
                            &shutdownVerified, &shutdownInFlight, &exitPrecheckInFlight,
                            &hwShutdownDone, &rtShutdownDone, &shutdownWorker]() {
         const auto &preferences = ct::AppSettings::instance();
@@ -407,7 +465,22 @@ int main(int argc, char *argv[]) {
                 if (!shell.saveLayout(&error))
                     QMessageBox::warning(shell.window(), QStringLiteral("布局保存失败"), error);
             }
+            if (!takingSnapshot) {
+                QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+            }
             return true;
+        }
+        if (!explicitQuitRequested.load() && preferences.minimizeToTrayOnClose() &&
+            trayIcon && trayIcon->isVisible()) {
+            if (auto *w = shell.window()) w->hide();
+            if (preferences.trayMinimizeNotice() && !trayNoticeShown) {
+                trayNoticeShown = true;
+                trayIcon->showMessage(
+                    QStringLiteral("CTStudio"),
+                    QStringLiteral("已最小化到系统托盘，点击托盘图标可重新打开主窗口。"),
+                    QSystemTrayIcon::Information, 3000);
+            }
+            return false;
         }
         if (shutdownInFlight.load() || exitPrecheckInFlight.load()) {
             return false;
@@ -421,10 +494,14 @@ int main(int argc, char *argv[]) {
                 QStringLiteral("当前采集任务正在执行或处于暂停边界。\n"
                                "退出将安全中止当前任务、关闭双射线源并停止所有运动轴。\n"
                                "确定继续退出吗？"));
-            if (ans != QMessageBox::Yes) return false;
+            if (ans != QMessageBox::Yes) {
+                explicitQuitRequested = false;
+                return false;
+            }
         } else if (preferences.confirmExit() && !images.hasDirtyDocuments() &&
                    QMessageBox::question(shell.window(), QStringLiteral("退出 CTStudio"),
                        QStringLiteral("确定退出 CTStudio？")) != QMessageBox::Yes) {
+            explicitQuitRequested = false;
             return false;
         }
 
@@ -434,11 +511,13 @@ int main(int argc, char *argv[]) {
             shell.documentIds(),
             workbench::DocumentCloseReason::ApplicationExit,
             [&shell, &images, &runtime, wasRunning, winGuard,
-             &shutdownVerified, &shutdownInFlight, &exitPrecheckInFlight,
-             &hwShutdownDone, &rtShutdownDone, &shutdownWorker](bool proceed) {
+             &explicitQuitRequested, &shutdownVerified, &shutdownInFlight,
+             &exitPrecheckInFlight, &hwShutdownDone, &rtShutdownDone,
+             &shutdownWorker](bool proceed) {
                 exitPrecheckInFlight = false;
                 if (!proceed) {
-                    // User canceled or save failed: abort whole exit without stopping hardware or resuming X-rays
+                    // User canceled or save failed: reset explicitQuitRequested and abort exit!
+                    explicitQuitRequested = false;
                     return;
                 }
                 // Discard transient unsaved Memory/LiveStream windows so layout.json does not persist ghost tabs
@@ -455,13 +534,23 @@ int main(int argc, char *argv[]) {
 
                 auto hwOffRes = std::make_shared<ct::acq::CommandResult>(ct::acq::CommandResult::success());
                 auto hwStopRes = std::make_shared<ct::acq::CommandResult>(ct::acq::CommandResult::success());
+                auto finalizedOnce = std::make_shared<std::atomic<bool>>(false);
 
-                auto tryFinalizeShutdown = [winGuard, &shutdownVerified, &shutdownInFlight,
-                                            &hwShutdownDone, &rtShutdownDone, hwOffRes, hwStopRes]() {
+                auto tryFinalizeShutdown = [winGuard, finalizedOnce, &shutdownVerified,
+                                            &shutdownInFlight, &hwShutdownDone, &rtShutdownDone,
+                                            hwOffRes, hwStopRes]() {
                     if (!hwShutdownDone.load() || !rtShutdownDone.load()) return;
+                    bool expected = false;
+                    if (!finalizedOnce->compare_exchange_strong(expected, true,
+                                                                std::memory_order_acq_rel)) {
+                        return;
+                    }
                     shutdownVerified = true;
                     shutdownInFlight = false;
-                    if (!winGuard) return;
+                    if (!winGuard) {
+                        QCoreApplication::quit();
+                        return;
+                    }
                     winGuard->setEnabled(true);
                     if (!hwOffRes->ok() || !hwStopRes->ok()) {
                         QMessageBox::critical(
@@ -550,8 +639,10 @@ int main(int argc, char *argv[]) {
     if (shutdownWorker.joinable()) {
         shutdownWorker.join();
     }
+    shell.notifications().setExternalTrayIcon(nullptr);
+    trayIcon.reset();
+    trayMenu.reset();
     ct::imaging::ImageProcessingRuntime::instance().shutdownBlocking();
     ct::NotificationManager::instance().shutdown();
-    ct::logging::shutdown();
     return result;
 }

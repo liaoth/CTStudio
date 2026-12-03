@@ -161,3 +161,66 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
   - 接入 `ScratchBufferPool` 后更新 Release 性能基准（`out/acceptance/pipeline-refactor-bench-20261130/benchmark_report.md`）：`1536×1536` 基础实时预览 `205.5 FPS`（p50 `4.67 ms`），`3072×3072` 基础实时预览 `51.6 FPS`（p50 `18.62 ms`），`3072×3072` 融合暗平场 + 并发 11×11 中值 `33.3 FPS`（UI 抖动 p95 `0.76 ms`）。
   - `WorkbenchKit` Release 安装包与独立模板 `templates/workbench-app`（`WorkbenchNotes.exe`）构建通过，未引入任何 CT 业务依赖。
 - 未验证边界：真实硬件联机采集（Varex 4343HE、X-RAY WorX S300、S600、DLine、真实运动与安全 IO）、真实硬件帧率与出束安全回路未在本次模拟环境中验收；多显示器跨 DPI 拖动与屏幕阅读器完整遍历仍待专项验收。
+
+
+## 交互体验与工作台专项升级验收（2026-12-02）
+
+本次围绕 12 项桌面工作台与影像交互升级完成实现与三轮实窗截图验收：整窗拖拽打开多文件（未知扩展名自动唤起自定义格式导入）、全面移除 `.ctimg` 并将默认无损保存迁移至 16-bit 无压缩 Baseline TIFF（`.tif`，兼容第三方看图与元数据回读）、客户自定义二进制格式导入（支持跳过文件头字节智能推断二进制/ASCII 长宽、候选列表、预设管理与实时缩略图预览）、主状态栏统一任务进度胶囊（支持取消与多任务弹窗，移除各面板分散 `QProgressBar`）、应用设置新增「图像处理」「测量与十字线」「快捷键」页面与「关闭按钮最小化到系统托盘」选项、全量 `Ctrl`/`Alt` 组合快捷键及冲突检测、可配置图像十字焦点与底栏就地 `X`/`Y` 调整、图像窗左上角工具栏全量补齐并支持窄窗自动折叠、9 个处理/复原/测量工具窗接入 ADS 默认悬浮可四向停靠与延迟实例化、暗色/浅色/冷风三套主题辅助文字提亮、以及状态栏分段状态徽标与设备面板去枚举化精简。
+
+### 三轮截图检视发现与修复
+
+- **首轮检视（`grill_me_visual` / `grill_me_snap`）发现并修复**：
+  - `SettingsDialog` 快捷键页「操作」列过窄导致「清空」按钮文字裁切，且空快捷键显示英文 `Press shortcut`：固定「操作」列宽 76 px、压缩表内按钮内边距，并将内置 `QLineEdit` 占位文案中文化为「按下组合键…」。
+  - `CalibrationDialog` 默认宽下「合成方式」下拉、「平场目标均值」数值框与「一键联合校准」主按钮出现边缘裁切：将默认浮窗宽增至 640 px、精简标签与 `自动(中值)` 特殊文本，完整说明保留 tooltip。
+  - `WindowLevelHistogramDialog` / `LineProfileDialog` 浅色主题下绘图画布仍为深底导致坐标轴刻度对比度偏低：浅色主题改为 `tok.surface` 浅底渲染，深浅主题刻度与曲线均高对比清晰。
+  - `FilterParameterDialog` 参数预设行下拉框与「保存」按钮重叠、底部按钮裁切：压缩预设行按钮并赋予下拉框 `Expanding` 策略、将默认尺寸调至 `460×540` 并精简项为「自定义」。
+  - `ImageCanvas` 测量标注气泡在靠近画布右缘时溢出裁切：在 `drawCalloutPill` 中对气泡矩形按 `painter.viewport()` 边界钳位。
+  - `RawImportDialog` 在 0 字节无效载荷下「导入图像」主按钮仍可点击：接入载荷校验实时控制确认按钮启用状态。
+- **二轮与三轮复核（`grill_me_visual_v2` -> `grill_me_visual_v3` / `grill_me_snap_v3`）发现并修复**：
+  - 窄视口下 `ImageToolbar` 隐藏溢出工具后未显示可见 `>>` 按钮：为 `toolbar_` 设置 `Ignored` 水平策略与 `minWidth(0)`，在 `ImageToolbarStyle` 扩展 `PM_ToolBarExtensionExtent` 至 22 px，并在 `main.qss` 与 `ImageWindow` 中为 `qt_toolbar_ext_button` 绑定 Fluent `chevron_double_right` 主题自适应图标；三轮复查确认 `09-narrow-960x600.png` 与 `测量与降噪演示.png` 均清晰显示 `>>`。
+  - `MotionControlPanel` 目标位置与速度数值框缺单位且偏窄：拆分为独立行并按所选轴动态切换 `°`/`°/s`（转台）与 `mm`/`mm/s`（直线轴）；三轮复查确认 `panel.motion.png` 清晰显示 `0.00 °` 与 `20.0 °/s`。
+
+### 验收证据与边界
+
+- 最终视觉产物：`out/acceptance/grill_me_visual_v3/`（100+ 项多主题/对话框/面板/响应式截图）与 `out/acceptance/grill_me_snap_v3/`（`CTStudio.exe --ui-snapshot` 20/20 全部 pass）。
+- 自动化回归（MSVC 14.44 + Qt 6.11.0 + OpenCV 4.12.0 + ITK 5.4.4，串行 `-j 1`）：
+  - Release 构建 0 错误；Release CTest **6/6 全部通过**（`WorkbenchKit` 3.05s、`CtMigration` 11.38s、`CtAcquisition` 7.42s、`CtImageProcessing` 4.88s、`CtImagePipeline` 7.25s、`CtVisual` 49.63s）。
+  - Debug 构建 0 错误；Debug 核心 5 套 CTest（`WorkbenchKit`、`CtMigration`、`CtAcquisition`、`CtImageProcessing`、`CtImagePipeline`）全部 100% 通过。
+- 未验证边界：Windows 资源管理器真实外部文件拖拽投放事件、Windows 系统托盘气球通知/任务栏交互与真实硬件联机采集受自动化测试环境限制未进行实机人工点击验收；已通过单元测试验证对应逻辑路径。
+
+## 2026-12-02 静态滤波实时预览补充验收
+
+- 版本：`2a1d259e` 加工作区首轮修复与 I09a/I09b 追加修改；MSVC 14.44、Qt 6.11.0、OpenCV 4.12.0、ITK 5.4.4，隔离 Release 完整构建。
+- 交互：预览仅使用独立显示缓冲，参数调整不提交像素和历史；状态文字提示“预览”“点击执行应用”。确认执行只提交一次；取消、关闭/隐藏、切换目标和换图均恢复工作图显示，并拒绝迟到结果。
+- 回归：新增三项 `CtImagePipeline.FilterPreview*` 3/3 通过；全量 CTest 6/6 通过（124.03 秒），含 `CtVisual` 67.91 秒。具体测试与命令见[审查文档追加记录](CODE_REVIEW_CONSOLIDATED_2026-12-02.md#实时预览补充复审与修复2026-12-02)。
+- 实际截图：`out/acceptance/filter-preview-fix-20261202/targeted-captures/` 与 `full-captures/` 分别保存专项及全量运行的 `preview-panel.png`、`preview-window.png`；已目视检查两次面板，提示完整、控件对齐、按钮可读，无截断或重叠。主程序 `CTStudio.exe --ui-snapshot .../app-snapshots --no-restore` 退出码 0、20/20 场景通过；已查看深色滤波浮窗及浅色工作区，布局/工具栏/面板/状态栏保持协调。
+- 范围：未增加主题令牌或控件样式；本轮未运行 Debug 或跨屏混合 DPI；采用隔离模拟项目，不连接真实设备。
+
+## 2026-12-03 全项目审查整改与视觉复检验收
+
+- **验收基线**：在检查点 `fb9eff25` 基础上完成 [PROJECT_REMEDIATION_PLAN_2026-12-02.md](PROJECT_REMEDIATION_PLAN_2026-12-02.md) 全部 Phase A–D 改造，MSVC 14.44 + Qt 6.11.0 + OpenCV 4.12.0 + ITK 5.4.4（`/W4 /permissive-` 零告警）。
+- **两轮真机截图视觉审阅闭环**：
+  - 采集命令：`CTStudio.exe --ui-snapshot out/acceptance/remediation-20261202-v2 --no-restore`（20/20 pass）及 `CTSTUDIO_VISUAL_OUT=.../visual-tests CtVisualTest.exe`（8/8 pass，生成 109 张多主题/高对比度/150% 字号/960×600 窄窗/对话框/分屏截图）。
+  - **首轮检视验证通过项**：高对比度深色壳同步与深色勾选 SVG（`check_dark.svg`）、浅色主题对比度及停靠箭头令牌、150% 字号下状态栏胶囊与设置对话框缩放、RAW 导入深底预览文字 `#E6EAF0` 对比度、离主线程异步校准/多图融合对话框，以及深/浅/冷风/浮动/实时预览/启动页整体质感。
+  - **首轮发现并完成修复的 4 项 P1 排版/截断缺陷**：
+    1. 150% 字号下 Ribbon 底部组标题（`停靠面板`/`采集与安全`/`日志`）垂直裁切：在 `WorkbenchShell::setInterfaceScale` 联动缩放 `SARibbonBar::setPanelTitleHeight` 并触发 `updateRibbonGeometry()`。
+    2. 960×600 窄窗与 150% 字号下右侧 `采集配方` 面板截断底部表单与 `启动采集` 主按钮且无可见滚动条：在 `WorkbenchShell::addPanel` 对自滚动面板使用 `ForceNoScrollArea` 消除双重嵌套 `QScrollArea`，将侧栏下拉框设为弹性收缩，并将 `启动采集`/`停止/中止`/`边界暂停`/`复核继续` 固定于滚动视口底部。
+    3. 150% 字号下左侧 `文件浏览` 顶部刷新/过滤按钮被下拉框挤出右缘，且 960×600 下底部 `单击直接打开图像` 复选框被截断：为 `quickRootCombo_` 启用 `AdjustToMinimumContentsLengthWithIcon` + `Ignored` 策略、收敛最小宽度并设定 `QTreeView` 最小高度，消除外层冗余滚动包装。
+    4. 150% 字号下底部 `任务队列` 表头 `已保存 / 计划` 两端裁切：为 `TaskQueuePanel` 与 `AlarmPanel` 按表头 `fontMetrics` 与字号缩放动态计算列宽。
+  - **二轮复检结论（`remediation-20261202-v2`）**：**PASS（0 P0 / 0 P1）**，上述 4 项 P1 全部闭环解决，深/浅/高对比度/独立设备面板无回归。遗留非阻塞 P2 备注：① `四图分屏.png` 窄分屏激活标签 `图像 A` 在带钉选/关闭图标时仍有轻微截断；② 右侧设备面板 4 标签页在显示关闭按钮或 150% 字号下存在横向溢出滚动（既有现象）；③ 默认左栏宽下 `文件浏览` 下拉框文字按弹性宽度省略以保障右侧工具按钮可见。
+- **全量自动化门禁**：
+  - Release CTest **6/6 通过**（`WorkbenchKit`、`CtMigration`、`CtAcquisition`、`CtImageProcessing`、`CtImagePipeline`、`CtVisual` 8/8）；
+  - Debug 核心 **5/5 通过**（`-E CtVisual`）；
+  - 独立设备库 `devices/xrayworx` **3/3 通过**（`XRAYWORX_SDK_ROOT`）、`devices/varex4343he` **3/3 通过**（`VAREX_SDK_ROOT`）；
+  - `WorkbenchKit` 安装树隔离校验通过（CMake 仅导出 `WorkbenchKit`，6 份第三方许可齐全）+ `templates/workbench-app`（`WorkbenchNotes.exe --smoke`）通过；
+  - `python tools/check-repository.py` 通过（22,090 文件、21,847 Fluent SVG，0 报错）。
+- **未验证边界**：未连接真实 X-RAY WorX / Varex 硬件出束或修改 Windows COM 注册；未进行多显示器混合 DPI 真机实测；Debug 模式未执行 `CtVisual`。
+
+
+## 2026-12-03 最近提交四项问题及二次复审补强验收
+
+- 基线为 `46fa92cc` 后工作区四项修复及二次复审两项 P1 补强，具体问题与新增回归见[提交复审记录](CODE_REVIEW_46FA92CC_2026-12-03.md)。暗场、平场与坏点图（BPM 导入及自动检测）均按各自独立序号合并到最新不可变快照且不递增 `epoch_`，既互不覆盖也不误取消较晚排队的暗平场合成；BPM 导入已迁至后台 `BackgroundBatch`，多任务进度胶囊按 `activeCalibTaskIds_` 独立跟踪；清空/整套导入仍递增 `epoch_` 使旧请求失效，取消或被新操作覆盖时在状态栏明确提示。
+- 首轮六项专项回归（Release 6/6 110.24 秒 / Debug 核心 5/5 145.35 秒）后，二次复审再补齐退休回调跨线程二次解除排空、日志 `removeSink` 同类排空与坏点独立合并回归；最终复验 Release 全量 CTest **6/6 通过（99.81 秒，含 CtVisual 8/8 45.74 秒）**、Debug 核心 **5/5 通过（`-E CtVisual`）**、`WorkbenchKit` 安装与 `WorkbenchNotes.exe --smoke` 通过、`python tools/check-repository.py` 0 报错。本轮没有运行 Debug CtVisual。
+- 真实 Qt 运行截图位于 `out/acceptance/commit-review-46fa92cc-20261203/`：`fix-targeted-captures/merged-calibration.png` 与 `fix-full-captures/merged-calibration.png` 展示两类参考同时保留；已查看专项图，均值 1000 / 扣暗平场目标均值 49000 可读，标签、按钮、状态提示未截断或重叠。
+- 主程序 `--ui-snapshot .../fix-app-snapshots-verified --no-restore` 观察到退出码 0，20/20 场景通过；已查看主程序深色滤波浮窗及浅色工作区，没有发现此次修改引入的布局或对比度问题。二次补强未修改控件布局、主题或样式。截图日志中的 Windows 窗口几何 1 像素调整提示保留。
+- 未新增颜色、图标或控件样式；使用隔离模拟项目，不连接硬件、不出束、不修改 COM 注册，未验证跨屏混合 DPI。

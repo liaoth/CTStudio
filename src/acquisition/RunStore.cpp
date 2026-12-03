@@ -24,7 +24,7 @@ std::uint32_t computeCrc32(const std::uint8_t *data, std::size_t len,
     for (std::size_t i = 0; i < len; ++i) {
         crc ^= data[i];
         for (int b = 0; b < 8; ++b) {
-            const std::uint32_t mask = -(crc & 1U);
+            const std::uint32_t mask = (crc & 1U) ? 0xFFFFFFFFU : 0U;
             crc = (crc >> 1) ^ (0xEDB88320U & mask);
         }
     }
@@ -54,7 +54,7 @@ std::string sha256Bytes(const QByteArray &bytes) {
 bool atomicWriteJson(const std::filesystem::path &target, const QJsonObject &obj,
                      std::string *errOut = nullptr) {
     QSaveFile file(QString::fromStdWString(target.wstring()));
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::WriteOnly)) {
         if (errOut) *errOut = file.errorString().toStdString();
         return false;
     }
@@ -74,6 +74,70 @@ QJsonObject correctionJson(const CorrectionState &c) {
         {QStringLiteral("hardwareDefect"), c.hardwareDefect},
         {QStringLiteral("hostDarkSubtracted"), c.hostDarkSubtracted},
         {QStringLiteral("hostGainNormalized"), c.hostGainNormalized}};
+}
+
+const char *triggerModeName(TriggerMode mode) noexcept {
+    switch (mode) {
+    case TriggerMode::FreeRunning: return "FreeRunning";
+    case TriggerMode::SoftwareHandshake: return "SoftwareHandshake";
+    case TriggerMode::ExternalHardware: return "ExternalHardware";
+    }
+    return "FreeRunning";
+}
+
+bool isSafeRelativeFileName(const QString &name) {
+    if (name.isEmpty()) return false;
+    if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')) ||
+        name.contains(QLatin1Char(':')) || name == QStringLiteral(".") ||
+        name == QStringLiteral("..") || name.contains(QStringLiteral(".."))) {
+        return false;
+    }
+    return true;
+}
+
+bool parsePairString(const QString &s, PairId *out) {
+    if (s == QStringLiteral("P600_AREA")) { *out = PairId::P600_AREA; return true; }
+    if (s == QStringLiteral("P600_LINE")) { *out = PairId::P600_LINE; return true; }
+    if (s == QStringLiteral("P300_AREA")) { *out = PairId::P300_AREA; return true; }
+    if (s == QStringLiteral("P300_LINE")) { *out = PairId::P300_LINE; return true; }
+    return false;
+}
+
+bool parseScanKindString(const QString &s, ScanKind *out) {
+    if (s == QStringLiteral("AreaPreview")) { *out = ScanKind::AreaPreview; return true; }
+    if (s == QStringLiteral("AreaDR")) { *out = ScanKind::AreaDR; return true; }
+    if (s == QStringLiteral("LineDR")) { *out = ScanKind::LineDR; return true; }
+    if (s == QStringLiteral("AreaStepCT")) { *out = ScanKind::AreaStepCT; return true; }
+    if (s == QStringLiteral("AreaContinuousCT")) { *out = ScanKind::AreaContinuousCT; return true; }
+    if (s == QStringLiteral("LineCT")) { *out = ScanKind::LineCT; return true; }
+    return false;
+}
+
+bool countJsonlIndexSamples(const std::filesystem::path &indexPath,
+                            std::uint64_t *outSamples) {
+    QFile f(QString::fromStdWString(indexPath.wstring()));
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+    std::uint64_t total = 0;
+    while (!f.atEnd()) {
+        const QByteArray line = f.readLine().trimmed();
+        if (line.isEmpty()) continue;
+        QJsonParseError pe{};
+        const auto doc = QJsonDocument::fromJson(line, &pe);
+        if (pe.error != QJsonParseError::NoError || !doc.isObject()) return false;
+        const auto obj = doc.object();
+        const QString kind = obj.value(QStringLiteral("kind")).toString();
+        if (kind == QStringLiteral("LineBlock")) {
+            const int lc = obj.value(QStringLiteral("lineCount")).toInt(0);
+            if (lc <= 0) return false;
+            total += static_cast<std::uint64_t>(lc);
+        } else if (kind == QStringLiteral("ImageFrame")) {
+            ++total;
+        } else {
+            return false;
+        }
+    }
+    if (outSamples) *outSamples = total;
+    return true;
 }
 
 } // namespace
@@ -242,6 +306,12 @@ struct RunStore::Impl {
                                    "renameIndex", ec.message());
         }
 
+        const std::string chunkSha = sha256File(finalChunkPath);
+        if (chunkSha.empty()) {
+            return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                                   "hashChunk", "计算已提交分块 SHA-256 失败");
+        }
+
         CommittedChunk cc;
         cc.index = openChunkIndex;
         cc.fileName = cName.str();
@@ -249,23 +319,27 @@ struct RunStore::Impl {
         cc.bytes = openChunkBytes;
         cc.sampleCount = openChunkSamples;
         cc.crc32Hex = toHex32(~runningCrcSeed);
-        cc.sha256Hex = sha256File(finalChunkPath);
+        cc.sha256Hex = chunkSha;
 
+        const std::uint64_t addedSamples = openChunkSamples;
         committedChunks.push_back(std::move(cc));
-        committedSamples += openChunkSamples;
-        openChunkBytes = 0;
-        openChunkSamples = 0;
+        committedSamples += addedSamples;
 
-        // Atomic manifest update strictly at chunk commit boundary!
+        // Atomic manifest update strictly at chunk commit boundary (R09: roll back in-memory
+        // counters if manifest commit fails so committedSampleCount never over-reports)!
         RunCounts interim{plannedSamples, std::nullopt, committedSamples,
                           committedSamples, 0};
         std::string errStr;
         if (!atomicWriteJson(runDir / "manifest.json",
                              buildManifestLocked(RunState::Running, interim, {}, {}),
                              &errStr)) {
+            committedChunks.pop_back();
+            committedSamples -= addedSamples;
             return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
                                    "updateManifest", errStr);
         }
+        openChunkBytes = 0;
+        openChunkSamples = 0;
         return ErrorInfo::none();
     }
 };
@@ -307,12 +381,16 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
         }
     }
 
-    // Ensure project.json exists with formatVersion=1
+    // Ensure project.json exists with formatVersion=1 (R09: propagate write failure!)
     const auto projJsonPath = projectRoot / "project.json";
     if (!std::filesystem::exists(projJsonPath, ec)) {
         QJsonObject proj{{QStringLiteral("formatVersion"), 1},
                          {QStringLiteral("application"), QStringLiteral("CTStudio")}};
-        atomicWriteJson(projJsonPath, proj);
+        std::string projErr;
+        if (!atomicWriteJson(projJsonPath, proj, &projErr)) {
+            return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                                   "writeProjectJson", projErr);
+        }
     }
 
     auto writeSnapshotDoc = [&](const char *fileName, const QJsonObject &obj,
@@ -320,12 +398,31 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
         const QByteArray raw = QJsonDocument(obj).toJson(QJsonDocument::Indented);
         digestOut = sha256Bytes(raw);
         QSaveFile f(QString::fromStdWString((targetRunDir / fileName).wstring()));
-        return f.open(QIODevice::WriteOnly | QIODevice::Text) &&
+        return f.open(QIODevice::WriteOnly) &&
                f.write(raw) == raw.size() && f.commit();
     };
 
+    // R12: Complete versioned recipe.json serialization covering all active scan fields
+    QJsonArray explicitAnglesArr;
+    for (double a : frozenRecipe.explicitAnglesDeg) explicitAnglesArr.append(a);
+    QJsonArray slicePosArr;
+    for (double z : frozenRecipe.slicePositionsMm) slicePosArr.append(z);
+    QJsonObject lineTrajObj{
+        {QStringLiteral("trajectoryVersion"),
+         QString::fromStdString(frozenRecipe.lineTrajectory.trajectoryVersion)},
+        {QStringLiteral("szStartMm"), frozenRecipe.lineTrajectory.szStartMm},
+        {QStringLiteral("szEndMm"), frozenRecipe.lineTrajectory.szEndMm},
+        {QStringLiteral("dzStartMm"), frozenRecipe.lineTrajectory.dzStartMm},
+        {QStringLiteral("dzEndMm"), frozenRecipe.lineTrajectory.dzEndMm},
+        {QStringLiteral("validSzStartMm"), frozenRecipe.lineTrajectory.validSzStartMm},
+        {QStringLiteral("validSzEndMm"), frozenRecipe.lineTrajectory.validSzEndMm},
+        {QStringLiteral("velocityMmPerSec"), frozenRecipe.lineTrajectory.velocityMmPerSec},
+        {QStringLiteral("accelerationMmPerSec2"), frozenRecipe.lineTrajectory.accelerationMmPerSec2},
+        {QStringLiteral("maxSyncErrorMm"), frozenRecipe.lineTrajectory.maxSyncErrorMm},
+        {QStringLiteral("triggerPitchMm"), frozenRecipe.lineTrajectory.triggerPitchMm}};
+
     QJsonObject recipeObj{
-        {QStringLiteral("formatVersion"), 1},
+        {QStringLiteral("formatVersion"), 2},
         {QStringLiteral("recipeId"), QString::fromStdString(frozenRecipe.recipeId)},
         {QStringLiteral("name"), QString::fromStdString(frozenRecipe.name)},
         {QStringLiteral("pair"), QString::fromLatin1(toString(frozenRecipe.pair))},
@@ -338,14 +435,26 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
         {QStringLiteral("collimatorVertMm"), frozenRecipe.collimatorVertMm},
         {QStringLiteral("detectorModeId"), frozenRecipe.detectorModeId},
         {QStringLiteral("rateHz"), frozenRecipe.rateHz},
+        {QStringLiteral("trigger"), QString::fromLatin1(triggerModeName(frozenRecipe.trigger))},
         {QStringLiteral("frameCount"), static_cast<qint64>(frozenRecipe.frameCount)},
         {QStringLiteral("averageFrames"), static_cast<qint64>(frozenRecipe.averageFrames)},
+        {QStringLiteral("savePreviewData"), frozenRecipe.savePreviewData},
+        {QStringLiteral("lineTrajectory"), lineTrajObj},
+        {QStringLiteral("objectSamplePitchMm"), frozenRecipe.objectSamplePitchMm},
+        {QStringLiteral("stitchReverseDirection"), frozenRecipe.stitchReverseDirection},
         {QStringLiteral("startAngleDeg"), frozenRecipe.startAngleDeg},
         {QStringLiteral("scanSpanDeg"), frozenRecipe.scanSpanDeg},
         {QStringLiteral("projectionCount"), static_cast<qint64>(frozenRecipe.projectionCount)},
+        {QStringLiteral("rotationDirection"), frozenRecipe.rotationDirection},
+        {QStringLiteral("framesPerProjection"), static_cast<qint64>(frozenRecipe.framesPerProjection)},
         {QStringLiteral("settleTimeMs"), frozenRecipe.settleTimeMs},
         {QStringLiteral("discardFrames"), static_cast<qint64>(frozenRecipe.discardFrames)},
-        {QStringLiteral("detectorOffsetXMm"), frozenRecipe.detectorOffsetXMm}};
+        {QStringLiteral("detectorOffsetXMm"), frozenRecipe.detectorOffsetXMm},
+        {QStringLiteral("keepXRayOnBetweenSteps"), frozenRecipe.keepXRayOnBetweenSteps},
+        {QStringLiteral("continuousAngularVelDegPerSec"), frozenRecipe.continuousAngularVelDegPerSec},
+        {QStringLiteral("explicitAnglesDeg"), explicitAnglesArr},
+        {QStringLiteral("slicePositionsMm"), slicePosArr},
+        {QStringLiteral("linesPerAngle"), static_cast<qint64>(frozenRecipe.linesPerAngle)}};
 
     QJsonObject devicesObj{
         {QStringLiteral("formatVersion"), 1},
@@ -469,8 +578,16 @@ ErrorInfo RunStore::appendFrame(const ImageFrame &frame) {
                    *frame.association.actualAngleDeg);
     }
 
+    if (frame.identity.deviceHardwareSequence.has_value()) {
+        idx.insert(QStringLiteral("deviceHardwareSequence"),
+                   static_cast<qint64>(*frame.identity.deviceHardwareSequence));
+    }
     const QByteArray line = QJsonDocument(idx).toJson(QJsonDocument::Compact) + '\n';
     impl_->indexStream.write(line.constData(), line.size());
+    if (impl_->indexStream.fail()) {
+        return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                               "writeFrameIndex", "写入帧索引 JSONL 失败");
+    }
 
     impl_->openChunkBytes += byteLen;
     ++impl_->openChunkSamples;
@@ -540,6 +657,10 @@ ErrorInfo RunStore::appendLineBlock(const LineBlock &block) {
 
     const QByteArray line = QJsonDocument(idx).toJson(QJsonDocument::Compact) + '\n';
     impl_->indexStream.write(line.constData(), line.size());
+    if (impl_->indexStream.fail()) {
+        return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                               "writeLineIndex", "写入线块索引 JSONL 失败");
+    }
 
     impl_->openChunkBytes += byteLen;
     impl_->openChunkSamples += static_cast<std::uint64_t>(block.lineCount);
@@ -568,6 +689,11 @@ ErrorInfo RunStore::recordEvent(const std::string &eventType,
                   {QStringLiteral("details"), QString::fromStdString(details)}};
     const QByteArray row = QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n';
     ev.write(row.constData(), row.size());
+    ev.flush();
+    if (!ev.good()) {
+        return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                               "recordEvent", "写入 events.jsonl 失败或磁盘已满");
+    }
     return ErrorInfo::none();
 }
 
@@ -578,6 +704,10 @@ ErrorInfo RunStore::writeReferenceFrame(const std::string &refName,
     if (impl_->runDir.empty()) {
         return ErrorInfo::make(ErrorCategory::NotReady, "RunStore",
                                "writeReferenceFrame", "Run 尚未初始化");
+    }
+    if (impl_->injectedWriteFail) {
+        return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                               "writeReferenceFrame", "注入的磁盘写失败（R09）");
     }
     const auto binPath = impl_->runDir / "references" / (refName + ".bin");
     std::ofstream out(binPath, std::ios::binary | std::ios::trunc);
@@ -596,7 +726,11 @@ ErrorInfo RunStore::writeReferenceFrame(const std::string &refName,
                      {QStringLiteral("height"), height},
                      {QStringLiteral("pixelFormat"), QStringLiteral("Mono16LittleEndian")},
                      {QStringLiteral("sha256"), QString::fromStdString(sha256File(binPath))}};
-    atomicWriteJson(impl_->runDir / "references" / (refName + ".json"), meta);
+    std::string metaErr;
+    if (!atomicWriteJson(impl_->runDir / "references" / (refName + ".json"), meta, &metaErr)) {
+        return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                               "writeReferenceFrameMeta", metaErr);
+    }
     return ErrorInfo::none();
 }
 
@@ -605,6 +739,10 @@ ErrorInfo RunStore::writeDerivedArtifact(const DerivedImageArtifact &artifact) {
     if (impl_->runDir.empty()) {
         return ErrorInfo::make(ErrorCategory::NotReady, "RunStore",
                                "writeDerivedArtifact", "Run 尚未初始化");
+    }
+    if (impl_->injectedWriteFail) {
+        return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                               "writeDerivedArtifact", "注入的磁盘写失败（R09）");
     }
     const auto binPath = impl_->runDir / "derived" / (artifact.artifactName + ".bin");
     std::ofstream out(binPath, std::ios::binary | std::ios::trunc);
@@ -626,7 +764,12 @@ ErrorInfo RunStore::writeDerivedArtifact(const DerivedImageArtifact &artifact) {
         {QStringLiteral("validBits"), artifact.validBits},
         {QStringLiteral("sourceSampleCount"), static_cast<qint64>(artifact.sourceSampleCount)},
         {QStringLiteral("sha256"), QString::fromStdString(sha256File(binPath))}};
-    atomicWriteJson(impl_->runDir / "derived" / (artifact.artifactName + ".json"), meta);
+    std::string metaErr;
+    if (!atomicWriteJson(impl_->runDir / "derived" / (artifact.artifactName + ".json"),
+                         meta, &metaErr)) {
+        return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                               "writeDerivedArtifactMeta", metaErr);
+    }
     return ErrorInfo::none();
 }
 
@@ -671,18 +814,25 @@ ErrorInfo RunStore::finalizeNonCompleted(RunState terminalState,
                                          const ErrorInfo &err) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->runDir.empty()) return ErrorInfo::none();
+    ErrorInfo firstErr;
     if (!impl_->injectedWriteFail) {
-        (void)impl_->commitOpenChunkLocked();
+        firstErr = impl_->commitOpenChunkLocked();
     } else {
         if (impl_->chunkStream.is_open()) impl_->chunkStream.close();
         if (impl_->indexStream.is_open()) impl_->indexStream.close();
     }
     RunCounts adjusted = counts;
     adjusted.persistedSamples = impl_->committedSamples;
-    atomicWriteJson(impl_->runDir / "manifest.json",
-                    impl_->buildManifestLocked(terminalState, adjusted, reason, err));
+    std::string manifestErr;
+    if (!atomicWriteJson(impl_->runDir / "manifest.json",
+                         impl_->buildManifestLocked(terminalState, adjusted, reason, err),
+                         &manifestErr)) {
+        impl_->active = false;
+        return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
+                               "finalizeNonCompleted", manifestErr);
+    }
     impl_->active = false;
-    return ErrorInfo::none();
+    return firstErr;
 }
 
 std::filesystem::path RunStore::currentRunDirectory() const {
@@ -731,29 +881,113 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
              stateStr == QStringLiteral("Failed") ||
              stateStr == QStringLiteral("Interrupted"));
 
-        // Verify committed chunks only; leave `.part` files untouched!
+        // R05: Verify config snapshot SHAs, every committed chunk SHA-256,
+        // safe filename containment, and index file existence + sample count!
+        std::vector<std::string> integrityErrors;
+        auto checkSnapshot = [&](const char *fileName, const QString &shaKey) {
+            const std::string expected = obj.value(shaKey).toString().toStdString();
+            if (expected.empty()) return;
+            const auto p = entry.path() / fileName;
+            if (!std::filesystem::exists(p, ec)) {
+                integrityErrors.push_back(std::string("缺少配置快照 ") + fileName);
+                return;
+            }
+            const std::string actual = sha256File(p);
+            if (actual.empty() || actual != expected) {
+                integrityErrors.push_back(std::string("配置快照校验不匹配 ") + fileName);
+            }
+        };
+        checkSnapshot("recipe.json", QStringLiteral("recipeSha256"));
+        checkSnapshot("devices.json", QStringLiteral("devicesSha256"));
+        checkSnapshot("geometry.json", QStringLiteral("geometrySha256"));
+        checkSnapshot("calibration.json", QStringLiteral("calibrationSha256"));
+
         std::uint64_t verifiedSamples = 0;
         const auto chunks = obj.value(QStringLiteral("committedChunks")).toArray();
         for (const auto &cv : chunks) {
-            const auto co = cv.toObject();
-            const auto cPath =
-                entry.path() / "data" / co.value(QStringLiteral("file")).toString().toStdString();
-            const auto expectedSha = co.value(QStringLiteral("sha256")).toString().toStdString();
-            if (std::filesystem::exists(cPath, ec) && sha256File(cPath) == expectedSha) {
-                verifiedSamples += static_cast<std::uint64_t>(
-                    co.value(QStringLiteral("samples")).toInteger(0));
+            if (!cv.isObject()) {
+                integrityErrors.push_back("manifest committedChunks 包含非法条目");
+                continue;
             }
+            const auto co = cv.toObject();
+            const QString fileQ = co.value(QStringLiteral("file")).toString();
+            const QString idxQ = co.value(QStringLiteral("indexFile")).toString();
+            if (!isSafeRelativeFileName(fileQ) || !isSafeRelativeFileName(idxQ)) {
+                integrityErrors.push_back("分块或索引文件名包含非法路径字符");
+                continue;
+            }
+            const auto cPath = entry.path() / "data" / fileQ.toStdString();
+            const auto iPath = entry.path() / "index" / idxQ.toStdString();
+            const auto expectedSha = co.value(QStringLiteral("sha256")).toString().toStdString();
+            const std::uint64_t expectedSamples = static_cast<std::uint64_t>(
+                std::max<qint64>(0, co.value(QStringLiteral("samples")).toInteger(0)));
+
+            if (!std::filesystem::exists(cPath, ec)) {
+                integrityErrors.push_back("分块数据缺失：" + fileQ.toStdString());
+                continue;
+            }
+            const std::string actualSha = sha256File(cPath);
+            if (expectedSha.empty() || actualSha != expectedSha) {
+                integrityErrors.push_back("分块 SHA-256 校验损坏：" + fileQ.toStdString());
+                continue;
+            }
+            std::uint64_t indexedSamples = 0;
+            if (!std::filesystem::exists(iPath, ec) ||
+                !countJsonlIndexSamples(iPath, &indexedSamples) ||
+                indexedSamples != expectedSamples) {
+                integrityErrors.push_back("索引文件缺失或样本数不匹配：" + idxQ.toStdString());
+                continue;
+            }
+            verifiedSamples += expectedSamples;
         }
 
         RunSummary sum;
         sum.runId = obj.value(QStringLiteral("runId")).toString().toStdString();
         sum.recipeName = obj.value(QStringLiteral("recipeName")).toString().toStdString();
+        PairId parsedPair = PairId::P300_AREA;
+        if (parsePairString(obj.value(QStringLiteral("pair")).toString(), &parsedPair)) {
+            sum.pair = parsedPair;
+        }
+        ScanKind parsedKind = ScanKind::AreaDR;
+        if (parseScanKindString(obj.value(QStringLiteral("scanKind")).toString(), &parsedKind)) {
+            sum.kind = parsedKind;
+        }
         sum.runDirectory = entry.path();
         sum.counts.plannedSamples = static_cast<std::uint64_t>(
-            obj.value(QStringLiteral("plannedSamples")).toInteger(0));
+            std::max<qint64>(0, obj.value(QStringLiteral("plannedSamples")).toInteger(0)));
+        sum.counts.receivedSamples = static_cast<std::uint64_t>(
+            std::max<qint64>(0, obj.value(QStringLiteral("receivedSamples")).toInteger(0)));
         sum.counts.persistedSamples = verifiedSamples;
+        sum.counts.previewDroppedSamples = static_cast<std::uint64_t>(
+            std::max<qint64>(0, obj.value(QStringLiteral("previewDroppedSamples")).toInteger(0)));
+        if (obj.value(QStringLiteral("hardwareTriggers")).isDouble()) {
+            sum.counts.hardwareTriggers = static_cast<std::uint64_t>(
+                std::max<qint64>(0, obj.value(QStringLiteral("hardwareTriggers")).toInteger(0)));
+        }
+        const qint64 startMs = obj.value(QStringLiteral("startedAtEpochMs")).toInteger(0);
+        if (startMs > 0) sum.startedAt = SystemClock::time_point(std::chrono::milliseconds(startMs));
+        const qint64 endMs = obj.value(QStringLiteral("finishedAtEpochMs")).toInteger(0);
+        if (endMs > 0) sum.finishedAt = SystemClock::time_point(std::chrono::milliseconds(endMs));
+        sum.terminationReason =
+            obj.value(QStringLiteral("terminationReason")).toString().toStdString();
 
-        if (!isTerminal) {
+        if (stateStr == QStringLiteral("Completed") &&
+            verifiedSamples != sum.counts.plannedSamples) {
+            integrityErrors.push_back("Completed 清单有效样本数与计划数不一致");
+        }
+
+        if (!integrityErrors.empty()) {
+            std::ostringstream oss;
+            oss << "数据完整性校验失败（R05）：";
+            for (std::size_t i = 0; i < integrityErrors.size(); ++i) {
+                if (i > 0) oss << "；";
+                oss << integrityErrors[i];
+            }
+            sum.state = RunState::Failed;
+            sum.terminationReason = oss.str();
+            sum.terminalError = ErrorInfo::make(
+                ErrorCategory::Storage, "RunStore", "IntegrityCheck", oss.str(), 0, true);
+        } else if (!isTerminal) {
             // Section 10.3 / T19: Non-terminal run found on restart -> mark Interrupted!
             obj.insert(QStringLiteral("state"), QStringLiteral("Interrupted"));
             obj.insert(QStringLiteral("persistedSamples"),

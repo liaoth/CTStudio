@@ -193,6 +193,9 @@ public:
     // Marks tokens canceled and advances active job generation so stale results are rejected.
     void cancelDocumentJobs(std::uint64_t documentInstanceId);
 
+    // Cancel a single submitted job by handle without affecting other jobs sharing a coalesceKey.
+    void cancelJob(JobHandle handle);
+
     // Cancel all jobs across ALL lanes matching a coalesceKey (e.g. display/analysis).
     void cancelCoalescedKey(const QString &coalesceKey);
 
@@ -240,6 +243,10 @@ private:
         std::atomic<bool> completedDelivered{false};
         std::atomic<bool> running{false};
         bool inHeavyQueue = false;
+        std::mutex progressMutex;
+        std::chrono::steady_clock::time_point lastProgressEmit =
+            std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        int lastProgressPercent = -1;
     };
 
     struct DocState {
@@ -250,15 +257,12 @@ private:
     };
 
     void deliverCompletionOnce(const std::shared_ptr<JobRecord> &rec, JobOutcome outcome);
-    void deliverProgressThrottled(const std::shared_ptr<JobRecord> &rec,
-                                  int percent,
-                                  std::chrono::steady_clock::time_point &lastEmit,
-                                  int &lastPercent);
+    void deliverProgressThrottled(const std::shared_ptr<JobRecord> &rec, int percent);
     void executeJobRecord(const std::shared_ptr<JobRecord> &rec);
     void removeRecordFromHeavyQueueLocked(const std::shared_ptr<JobRecord> &rec);
     static void releaseUnstartedPayload(const std::shared_ptr<JobRecord> &rec);
-    void scheduleHeavyDispatchLocked();
-    void scheduleAnalysisDispatchLocked();
+    void scheduleHeavyDispatchLocked(std::vector<std::shared_ptr<JobRecord>> *canceledSkipped = nullptr);
+    void scheduleAnalysisDispatchLocked(std::vector<std::shared_ptr<JobRecord>> *canceledSkipped = nullptr);
     void scheduleIoDispatchLocked();
     void checkDrainNotificationLocked(std::vector<std::pair<QPointer<QObject>, std::function<void()>>> &toNotify);
 
@@ -279,6 +283,7 @@ private:
 
     // Display / InteractiveAnalysis + BackgroundBatch queue (concurrency 1, interactive first)
     bool analysisWorkerActive_ = false;
+    std::shared_ptr<JobRecord> runningAnalysis_;
     std::deque<std::shared_ptr<JobRecord>> interactiveQueue_;
     std::deque<std::shared_ptr<JobRecord>> batchQueue_;
 
@@ -286,6 +291,7 @@ private:
     bool ioWorkerActive_ = false;
     std::deque<std::shared_ptr<JobRecord>> ioQueue_;
 
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     int activeTotalJobs_ = 0;
     std::vector<std::shared_ptr<IManagedPipelineStream>> managedStreams_;
     std::vector<std::pair<QPointer<QObject>, std::function<void()>>> drainWaiters_;

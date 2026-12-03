@@ -118,7 +118,12 @@ MotionControllerAdapter::~MotionControllerAdapter() = default;
 
 MotionSnapshot MotionControllerAdapter::snapshot() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->snap;
+    MotionSnapshot copy = impl_->snap;
+    if (!impl_->opts.useRealHardware && copy.connection == ConnectionState::Connected &&
+        copy.quality == DataQuality::Fresh) {
+        copy.updatedAt = SteadyClock::now();
+    }
+    return copy;
 }
 
 AxisConfig MotionControllerAdapter::axisConfig(AxisId id) const {
@@ -176,6 +181,12 @@ CommandResult MotionControllerAdapter::disconnect() {
 CommandResult MotionControllerAdapter::setAxisEnabled(AxisId axis, bool enabled,
                                                       const CommandRequest &req) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(axis),
+                            "setAxisEnabled", "H06/H07 实机运动控制器未确认且未连接"),
+            req.commandId);
+    }
     const auto idx = axisIndex(axis);
     if (!impl_->configs[idx].configured) {
         return CommandResult::rejected(
@@ -191,6 +202,12 @@ CommandResult MotionControllerAdapter::setAxisEnabled(AxisId axis, bool enabled,
 CommandResult MotionControllerAdapter::homeAxis(AxisId axis,
                                                 const CommandRequest &req) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(axis),
+                            "homeAxis", "H06/H07 实机运动控制器未确认且未连接"),
+            req.commandId);
+    }
     const auto idx = axisIndex(axis);
     if (!impl_->configs[idx].configured || !impl_->snap.axes[idx].enabled) {
         return CommandResult::rejected(
@@ -224,6 +241,11 @@ CommandResult MotionControllerAdapter::jogStart(AxisId axis, int direction,
 
 CommandResult MotionControllerAdapter::jogStop(AxisId axis) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::failed(
+            ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(axis),
+                            "jogStop", "H06/H07 实机运动控制器未确认且未连接", 0, true));
+    }
     const auto idx = axisIndex(axis);
     impl_->snap.axes[idx].moving = false;
     impl_->snap.axes[idx].velocity = 0.0;
@@ -335,9 +357,19 @@ CommandResult MotionControllerAdapter::prepareSzDzTrajectory(
                             "prepareSzDzTrajectory", "SZ/DZ 未全部使能回零或存在故障"),
             req.commandId);
     }
-    if (traj.szStartMm < szCfg.minSoftLimit || traj.szEndMm > szCfg.maxSoftLimit ||
-        traj.dzStartMm < dzCfg.minSoftLimit || traj.dzEndMm > dzCfg.maxSoftLimit ||
-        traj.triggerPitchMm <= 0.0) {
+    const double szMin = std::min(traj.szStartMm, traj.szEndMm);
+    const double szMax = std::max(traj.szStartMm, traj.szEndMm);
+    const double dzMin = std::min(traj.dzStartMm, traj.dzEndMm);
+    const double dzMax = std::max(traj.dzStartMm, traj.dzEndMm);
+    const double validMin = std::min(traj.validSzStartMm, traj.validSzEndMm);
+    const double validMax = std::max(traj.validSzStartMm, traj.validSzEndMm);
+    if (!std::isfinite(traj.szStartMm) || !std::isfinite(traj.szEndMm) ||
+        !std::isfinite(traj.dzStartMm) || !std::isfinite(traj.dzEndMm) ||
+        !std::isfinite(traj.validSzStartMm) || !std::isfinite(traj.validSzEndMm) ||
+        !std::isfinite(traj.triggerPitchMm) || traj.triggerPitchMm <= 0.0 ||
+        szMin < szCfg.minSoftLimit - 1e-6 || szMax > szCfg.maxSoftLimit + 1e-6 ||
+        dzMin < dzCfg.minSoftLimit - 1e-6 || dzMax > dzCfg.maxSoftLimit + 1e-6 ||
+        validMin < szMin - 1e-6 || validMax > szMax + 1e-6) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::InvalidArgument, "MOTION",
                             "prepareSzDzTrajectory", "SZ/DZ 联动轨迹越过软限位或采样步距无效"),
@@ -458,8 +490,11 @@ CommandResult MotionControllerAdapter::prepareTrContinuousScan(
                             "prepareTrContinuousScan", "TR 转台未就绪"),
             req.commandId);
     }
-    if (!cfg.unlimitedRotarySlipRing &&
-        (plan.stopAngleDeg > cfg.maxSoftLimit || plan.startAngleDeg < cfg.minSoftLimit)) {
+    const double trMin = std::min(plan.startAngleDeg, plan.stopAngleDeg);
+    const double trMax = std::max(plan.startAngleDeg, plan.stopAngleDeg);
+    if (!std::isfinite(plan.startAngleDeg) || !std::isfinite(plan.stopAngleDeg) ||
+        (!cfg.unlimitedRotarySlipRing &&
+         (trMax > cfg.maxSoftLimit + 1e-6 || trMin < cfg.minSoftLimit - 1e-6))) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::InvalidArgument, "TR",
                             "prepareTrContinuousScan", "连续旋转行程超出非滑环转台限位（H07）"),
@@ -548,6 +583,13 @@ CommandResult MotionControllerAdapter::startTrContinuousScan(
 
 CommandResult MotionControllerAdapter::stopAll(bool) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
+        impl_->snap.quality = DataQuality::Unknown;
+        impl_->snap.lastError = ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "MOTION", "stopAll",
+            "H06/H07 实机运动控制器未确认且未连接，无法确认轴停止", 0, true);
+        return CommandResult::failed(impl_->snap.lastError);
+    }
     impl_->cancelRequested = true;
     impl_->snap.encoderTriggerArmed = false;
     if (impl_->unconfirmedStop) {
@@ -569,6 +611,12 @@ CommandResult MotionControllerAdapter::stopAll(bool) {
 
 CommandResult MotionControllerAdapter::resetFault(const CommandRequest &req) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "resetFault",
+                            "H06/H07 实机运动控制器未确认，禁止模拟复位成功", 0, true),
+            req.commandId);
+    }
     impl_->injectedSyncErrorMm = 0.0;
     impl_->unconfirmedStop = false;
     for (auto &a : impl_->snap.axes) {
@@ -697,12 +745,23 @@ CommandResult CollimatorAdapter::setAperture(double horizontalMm,
 
 CommandResult CollimatorAdapter::stop() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->realHw && impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::failed(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "COL600", "stop",
+            "H10 准直钨门实机未确认且未连接", 0, true));
+    }
     impl_->snap.moving = false;
     return CommandResult::success();
 }
 
 CommandResult CollimatorAdapter::resetFault(const CommandRequest &req) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->realHw && impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "COL600", "resetFault",
+                            "H10 准直钨门实机未确认，禁止模拟复位成功", 0, true),
+            req.commandId);
+    }
     impl_->failFeedback = false;
     impl_->snap.faulted = false;
     impl_->snap.inPosition = true;
@@ -812,6 +871,12 @@ CommandResult FilterChangerAdapter::selectSlot(int slotIndex,
 
 CommandResult FilterChangerAdapter::resetFault(const CommandRequest &req) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->realHw && impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "FILTER300", "resetFault",
+                            "H11 滤波片换档机构实机未确认，禁止模拟复位成功", 0, true),
+            req.commandId);
+    }
     impl_->jammed = false;
     impl_->snap.faulted = false;
     impl_->snap.inPosition = true;

@@ -232,6 +232,7 @@ struct Telemetry {
     ActionInfo centerActiveAction = ActionInfo::Ok;
 
     std::chrono::system_clock::time_point updatedAt{};
+    std::chrono::steady_clock::time_point updatedAtMono{};
 
     bool confirmedXRayOff() const noexcept {
         return fresh && hasReadAccess && xrayActualOn.has_value() && !(*xrayActualOn);

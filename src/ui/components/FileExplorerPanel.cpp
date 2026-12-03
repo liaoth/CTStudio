@@ -41,7 +41,9 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
 
     quickRootCombo_ = new QComboBox(this);
     quickRootCombo_->setObjectName(QStringLiteral("FileExplorerQuickRoot"));
-    quickRootCombo_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    quickRootCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    quickRootCombo_->setMinimumContentsLength(6);
+    quickRootCombo_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 
     upBtn_ = new QToolButton(this);
     upBtn_->setToolTip(QStringLiteral("上一级目录"));
@@ -67,8 +69,7 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     root->addLayout(navRow);
     const auto updateMinimum = [this]() {
         const auto m = theme::metrics();
-        setMinimumWidth(quickRootCombo_->fontMetrics().horizontalAdvance(QStringLiteral("此电脑（全部磁盘）"))
-                        + 3 * m.imageButtonSize + 2 * m.panelPadding + 44);
+        setMinimumWidth(qMax(190, 3 * m.imageButtonSize + 2 * m.panelPadding + 96));
     };
     updateMinimum();
     connect(&theme::Events::instance(), &theme::Events::changed, this, updateMinimum);
@@ -107,6 +108,7 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     tree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     tree_->setColumnHidden(2, true);
     tree_->setColumnHidden(3, true);
+    tree_->setMinimumHeight(48);
     root->addWidget(tree_, 1);
 
     // Row 4: Click behavior toggle

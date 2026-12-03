@@ -59,7 +59,7 @@ CTStudio 的目标是工业成像采集软件，承担设备操作、状态读�
 | 子系统 | 状态 | 已有能力 | 主要缺口／证据 |
 | --- | --- | --- | --- |
 | WorkbenchKit | 已实现并沿用 | 七页 Ribbon 承载、命令搜索、双层停靠与全停靠自动隐藏（Auto-Hide）、缓存连体焦点轮廓、拖拽起点守卫、布局与设置服务 | 作为外壳继续使用；[公开上下文](../include/workbench/WorkbenchContext.h)、[Shell](../include/workbench/WorkbenchShell.h) |
-| CT 图像工作区与多格式编解码 | 已实现（含实时流） | 多图、16-bit 实时流零 CoW 拷贝刷新、缓存 W/L LUT、整数 64-bin 直方图／统计 HUD、过饱和徽标、像素探针、左侧系统文件浏览器、DICOM/NIfTI/MetaImage/Float32 TIFF/RAW/`.ctimg` 编解码 | 已接入采集预览流；[画布](../src/ui/components/ImageCanvas.h)、[图像窗口](../src/ui/windows/ImageWindow.h)、[编解码器](../src/io/CtImageCodec.h) |
+| CT 图像工作区与多格式编解码 | 已实现（含实时流） | 多图、16-bit 实时流零 CoW 拷贝刷新、缓存 W/L LUT、整数 64-bin 直方图／统计 HUD、过饱和徽标、像素探针、左侧系统文件浏览器、DICOM/NIfTI/MetaImage/Float32 TIFF/RAW 编解码（默认无损 Baseline TIFF 持久化，`.raw` 导入参数随布局持久化，带 256M 像素 / 1 GiB gzip / `.mhd` 同目录安全上限） | 已接入采集预览流；[画布](../src/ui/components/ImageCanvas.h)、[图像窗口](../src/ui/windows/ImageWindow.h)、[编解码器](../src/io/CtImageCodec.h) |
 | 16-bit 图像处理与亚像素计量 | 已实现并验收 | OpenCV 4.12 + `wavelib` + `EdgesSubPix` 12 种降噪算法（后台异步＋进度取消＋原图对比）、自动寻边直线/角度/圆-椭圆/矩形/多边形测量、物理像素标定持久化、单窗独立撤销／重做栈 | 独立顶层 Ribbon 页与按需悬浮对话框；[降噪框架](../src/processing/ImageFilterFramework.h)、[计量框架](../src/processing/MetrologyFramework.h)、[处理测试](../tests/CtImageProcessingTest.cpp) |
 | 通用设置／主题／日志／审计 | 已实现 | VS 2026 Fluent UI（Dark/Light/Cool Breeze/高对比度）、极简自绘启动页、默认最大化、路径、通知、日志、布局、告警确认与硬件复位分离、脱敏诊断导出 | [主题](../src/ui/theme/ThemeManager.cpp)、[设置](../src/AppSettings.h)、[告警审计](../src/acquisition/AlarmAuditService.h) |
 | 源／探／运动／配方／告警／任务面板 | 已实现（低延迟优化） | 4 组合切换、源参／预热／关束、辅件控制、7 轴安全点动（失焦停轴）、DR/CT 配方执行与实时队列；20 Hz 预览与 5 Hz 遥测解耦、磁盘预检缓存、全脏检查原位差量刷新 | 均接入非单例 `AcquisitionRuntime`；[模块](../src/CtModules.cpp)、[控制面板](../src/ui/components/StatusPanels.cpp) |
@@ -554,7 +554,7 @@ project/
     derived/                 # 可再生成的预览、平均图、线阵组图、正弦图
 ```
 
-项目和清单设置formatVersion=1，runId不可复用；输出使用新目录，拒绝覆盖既有Run。manifest记录流程、组合、当前状态、数据校正状态（`correctionState`）、预期／已保存计数、已提交块及其校验摘要、参数文件摘要、开始结束时间和终止原因。recipe、devices、geometry、calibration为该Run快照；校准载荷及 `references/` 参考帧引用可解析且有摘要，不能只记一个后来可能被覆盖的路径。
+项目和清单设置formatVersion=1，`recipe.json` 升级至 `formatVersion=2` 全量持久化活跃扫描字段（`trigger`、`lineTrajectory`、`framesPerProjection`、`explicitAnglesDeg`、`keepXRayOnBetweenSteps`、`continuousAngularVelDegPerSec`、`slicePositionsMm`、`linesPerAngle` 等）；runId不可复用，输出使用新目录，拒绝覆盖既有Run。manifest记录流程、组合、当前状态、数据校正状态（`correctionState`）、预期／已保存计数、已提交块及其校验摘要、参数文件摘要、开始结束时间和终止原因；恢复检查（`inspectAndRecoverProject`）强制校验全部已提交块 SHA-256、索引文件存在性与样本数匹配及快照摘要。recipe、devices、geometry、calibration为该Run快照；校准载荷及 `references/` 参考帧引用可解析且有摘要，不能只记一个后来可能被覆盖的路径。
 
 采样索引包含DataIdentity、块内offset／length、帧或线块描述、实际位置／角度、时间来源、源状态区间与数据有效性。原始数据不可变；显示效果、平均、重采样和组图是带算法版本与来源索引的派生输出。原始完整数据足以重新生成派生结果。
 

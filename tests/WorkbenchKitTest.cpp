@@ -1,6 +1,7 @@
 #include <workbench/CommandRegistry.h>
 #include <workbench/CommandSearch.h>
 #include <workbench/DockFocusFrame.h>
+#include <workbench/Logging.h>
 #include <workbench/SettingsStore.h>
 #include <workbench/Services.h>
 #include <workbench/WorkbenchShell.h>
@@ -8,6 +9,7 @@
 #include <DockManager.h>
 #include <DockWidget.h>
 #include <DockWidgetTab.h>
+#include <FloatingDockContainer.h>
 
 #include <QAction>
 #include <QApplication>
@@ -15,13 +17,24 @@
 #include <QDialog>
 #include <QFile>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QProcess>
+#include <QDir>
+#include <QScopeGuard>
 
 #include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <future>
+#include <thread>
 
 namespace {
 workbench::ApplicationInfo app(const QString &id) {
@@ -425,9 +438,333 @@ TEST(WorkbenchKitTest, MultiTabSplitSplitsOneToOne) {
                    shell.documentPaneSize(QStringLiteral("tab.3")).height()), 2);
 }
 
+TEST(WorkbenchKitTest, CommandRegistryLockAndConflictChecks) {
+    workbench::CommandRegistry registry;
+    QAction saveAct(QStringLiteral("保存布局"));
+    saveAct.setShortcut(QKeySequence(QStringLiteral("Ctrl+S")));
+    QAction openAct(QStringLiteral("打开"));
+    openAct.setShortcut(QKeySequence(QStringLiteral("Ctrl+O")));
+    QAction searchAct(QStringLiteral("命令搜索"));
+    searchAct.setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
+
+    ASSERT_TRUE(registry.registerAction(QStringLiteral("ws.save"), &saveAct,
+                                        QStringLiteral("工作区"), QStringLiteral("布局")));
+    ASSERT_TRUE(registry.registerAction(QStringLiteral("file.open"), &openAct,
+                                        QStringLiteral("文件"), QStringLiteral("文件")));
+    ASSERT_TRUE(registry.registerAction(QStringLiteral("ws.search"), &searchAct,
+                                        QStringLiteral("工作区"), QStringLiteral("导航")));
+
+    EXPECT_TRUE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(QStringLiteral("Ctrl+K")), QKeySequence(QStringLiteral("Ctrl+K"))));
+    EXPECT_TRUE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(QStringLiteral("Ctrl+K")), QKeySequence(QStringLiteral("Ctrl+K, Ctrl+S"))));
+    EXPECT_TRUE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(QStringLiteral("Ctrl+K, Ctrl+S")), QKeySequence(QStringLiteral("Ctrl+K"))));
+    EXPECT_FALSE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(QStringLiteral("Ctrl+S")), QKeySequence(QStringLiteral("Ctrl+Shift+S"))));
+    EXPECT_FALSE(workbench::CommandRegistry::shortcutsConflict(
+        QKeySequence(), QKeySequence(QStringLiteral("Ctrl+S"))));
+
+    ASSERT_TRUE(registry.setShortcutLocked(QStringLiteral("ws.save"), true));
+    EXPECT_TRUE(registry.isShortcutLocked(QStringLiteral("ws.save")));
+    EXPECT_FALSE(registry.setShortcut(QStringLiteral("ws.save"), QKeySequence()));
+    EXPECT_FALSE(registry.setShortcut(QStringLiteral("ws.save"), QKeySequence(QStringLiteral("Ctrl+Alt+S"))));
+    EXPECT_EQ(saveAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+S")));
+
+    EXPECT_TRUE(registry.isShortcutReserved(QKeySequence(QStringLiteral("Ctrl+S")), QStringLiteral("file.open")));
+    EXPECT_TRUE(registry.isShortcutReserved(QKeySequence(QStringLiteral("Ctrl+S, Ctrl+A")), QStringLiteral("file.open")));
+    EXPECT_FALSE(registry.setShortcut(QStringLiteral("file.open"), QKeySequence(QStringLiteral("Ctrl+S"))));
+    EXPECT_FALSE(registry.setShortcut(QStringLiteral("file.open"), QKeySequence(QStringLiteral("Ctrl+S, Ctrl+A"))));
+    EXPECT_EQ(openAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+O")));
+
+    EXPECT_TRUE(registry.setShortcut(QStringLiteral("file.open"), QKeySequence(QStringLiteral("Ctrl+Alt+O"))));
+    EXPECT_EQ(openAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+Alt+O")));
+    registry.resetAllShortcuts();
+    EXPECT_EQ(openAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+O")));
+    EXPECT_EQ(saveAct.shortcut(), QKeySequence(QStringLiteral("Ctrl+S")));
+}
+
+TEST(WorkbenchKitTest, ShellShortcutsWorkAcrossRibbonPagesAndFloatingWindows) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("shortcut-scope")));
+    TestModule module;
+    ASSERT_TRUE(shell.registerModule(module));
+
+    int pageBCount = 0;
+    int menuCount = 0;
+    auto *pageBAct = new QAction(QStringLiteral("页面B命令"), shell.window());
+    pageBAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+B")));
+    QObject::connect(pageBAct, &QAction::triggered, [&pageBCount]() { ++pageBCount; });
+    ASSERT_TRUE(shell.addCommand(QStringLiteral("test.pageb"), pageBAct,
+                                 {QStringLiteral("工具页"), QStringLiteral("操作"),
+                                  workbench::CommandSize::Small, {}}));
+
+    auto *menuAct = new QAction(QStringLiteral("菜单命令"), shell.window());
+    menuAct->setShortcut(QKeySequence(QStringLiteral("F12")));
+    QObject::connect(menuAct, &QAction::triggered, [&menuCount]() { ++menuCount; });
+    ASSERT_TRUE(shell.addCommand(QStringLiteral("test.menu"), menuAct,
+                                 {QStringLiteral("设备页"), QStringLiteral("急停"),
+                                  workbench::CommandSize::MenuOnly, QStringLiteral("菜单")}));
+
+    auto *floatContent = new QWidget;
+    auto *floatEdit = new QLineEdit(floatContent);
+    ASSERT_TRUE(shell.addPanel(QStringLiteral("test.float"), QStringLiteral("浮动工具"),
+                               floatContent, {workbench::DockLocation::Right, {}, 0, 0, true, false}));
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"), QStringLiteral("doc.s1"),
+                                   QStringLiteral("Doc S1")));
+    shell.window()->resize(1000, 700);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    // Verify shell registers command search (Ctrl+K) in CommandRegistry
+    ASSERT_NE(shell.commands().action(QStringLiteral("workbench.command_search")), nullptr);
+    EXPECT_EQ(shell.commands().action(QStringLiteral("workbench.command_search"))->shortcut(),
+              QKeySequence(QStringLiteral("Ctrl+K")));
+
+    // Verify actions are attached to main window with WindowShortcut context
+    EXPECT_TRUE(shell.window()->actions().contains(pageBAct));
+    EXPECT_TRUE(shell.window()->actions().contains(menuAct));
+    EXPECT_EQ(pageBAct->shortcutContext(), Qt::WindowShortcut);
+    EXPECT_EQ(menuAct->shortcutContext(), Qt::WindowShortcut);
+
+    // Open floating tool panel and float the document -> both floating windows must receive all actions
+    ASSERT_TRUE(shell.showPanel(QStringLiteral("test.float"), true));
+    ASSERT_TRUE(shell.floatDocument(QStringLiteral("doc.s1")));
+    QApplication::processEvents();
+
+    auto *toolFloat = qobject_cast<ads::CFloatingDockContainer *>(floatContent->window());
+    auto *docFloat = qobject_cast<ads::CFloatingDockContainer *>(
+        shell.documentWidget(QStringLiteral("doc.s1"))->window());
+    ASSERT_NE(toolFloat, nullptr);
+    ASSERT_NE(docFloat, nullptr);
+    EXPECT_TRUE(toolFloat->actions().contains(pageBAct));
+    EXPECT_TRUE(toolFloat->actions().contains(menuAct));
+    EXPECT_TRUE(toolFloat->actions().contains(
+        shell.commands().action(QStringLiteral("workbench.command_search"))));
+    EXPECT_TRUE(docFloat->actions().contains(pageBAct));
+    EXPECT_TRUE(docFloat->actions().contains(menuAct));
+    EXPECT_TRUE(docFloat->actions().contains(
+        shell.commands().action(QStringLiteral("workbench.command_search"))));
+
+    // Disabled action must not execute
+    menuAct->setEnabled(false);
+    EXPECT_FALSE(shell.commands().execute(QStringLiteral("test.menu")));
+    EXPECT_EQ(menuCount, 0);
+    menuAct->setEnabled(true);
+    EXPECT_TRUE(shell.commands().execute(QStringLiteral("test.menu")));
+    EXPECT_EQ(menuCount, 1);
+
+    // Focusing QLineEdit inside floating panel works cleanly without crash
+    floatEdit->setFocus();
+    QApplication::processEvents();
+}
+
+TEST(WorkbenchKitTest, RemediationCloseGuardLoggingAndSettingsConcurrency) {
+    // --- P1-22(a): Guard self-replacement & abandoned finish callback never deadlocks ---
+    {
+        workbench::WorkbenchShell shell(app(QStringLiteral("p1-22-guard")));
+        TestModule module;
+        ASSERT_TRUE(shell.registerModule(module));
+        ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                       QStringLiteral("doc.a"), QStringLiteral("Doc A")));
+
+        // P1-22(b): resetToDefaultLayout without captureDefaultLayout() fails immediately WITHOUT invoking guard!
+        int guardCalls = 0;
+        shell.setDocumentCloseGuard([&](const workbench::DocumentCloseRequest &,
+                                        std::function<void(bool)> finish) {
+            ++guardCalls;
+            finish(true);
+        });
+        bool resetDone = false;
+        bool resetOk = true;
+        shell.resetToDefaultLayout([&](bool ok) { resetDone = true; resetOk = ok; });
+        EXPECT_TRUE(resetDone);
+        EXPECT_FALSE(resetOk);
+        EXPECT_EQ(guardCalls, 0);
+
+        // Guard replaces itself AND deliberately drops `finish` without calling it!
+        bool abandonedCallbackCalled = false;
+        shell.setDocumentCloseGuard([&](const workbench::DocumentCloseRequest &,
+                                        std::function<void(bool)> /*droppedFinish*/) {
+            shell.setDocumentCloseGuard([](const workbench::DocumentCloseRequest &,
+                                           std::function<void(bool)> f) {
+                f(true);
+            });
+        });
+        shell.requestClosePrecheck({QStringLiteral("doc.a")},
+                                   workbench::DocumentCloseReason::SingleDocument,
+                                   [&](bool proceed) { abandonedCallbackCalled = !proceed; });
+        EXPECT_TRUE(abandonedCallbackCalled);
+
+        // A subsequent close MUST NOT be deadlocked by stale closeGuardInFlight!
+        bool secondClosed = false;
+        shell.closeDocument(QStringLiteral("doc.a"), [&](bool ok) { secondClosed = ok; });
+        EXPECT_TRUE(secondClosed);
+        EXPECT_TRUE(shell.documentIds().isEmpty());
+    }
+
+    // --- P1-22(c): Closing a floated document container invokes FloatingWindow close guard ---
+    {
+        workbench::WorkbenchShell shell(app(QStringLiteral("p1-22-float")));
+        TestModule module;
+        ASSERT_TRUE(shell.registerModule(module));
+        shell.window()->resize(1000, 700);
+        shell.window()->show();
+        QApplication::processEvents();
+        ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                       QStringLiteral("doc.f1"), QStringLiteral("Float 1")));
+        ASSERT_TRUE(shell.floatDocument(QStringLiteral("doc.f1")));
+        QApplication::processEvents();
+
+        auto *floating = qobject_cast<ads::CFloatingDockContainer *>(
+            shell.documentWidget(QStringLiteral("doc.f1"))->window());
+        ASSERT_NE(floating, nullptr);
+
+        workbench::DocumentCloseReason seenReason = workbench::DocumentCloseReason::SingleDocument;
+        bool allowFloatClose = false;
+        shell.setDocumentCloseGuard([&](const workbench::DocumentCloseRequest &req,
+                                        std::function<void(bool)> finish) {
+            seenReason = req.reason;
+            finish(allowFloatClose);
+        });
+        floating->close();
+        QApplication::processEvents();
+        EXPECT_EQ(seenReason, workbench::DocumentCloseReason::FloatingWindow);
+        EXPECT_EQ(shell.documentIds(), QStringList{QStringLiteral("doc.f1")});
+
+        allowFloatClose = true;
+        floating->close();
+        QApplication::processEvents();
+        EXPECT_TRUE(shell.documentIds().isEmpty());
+    }
+
+    // --- P1-21: Synchronous Logging::removeSink waits for concurrent worker log calls ---
+    {
+        QTemporaryDir logDir;
+        ASSERT_TRUE(logDir.isValid());
+        workbench::logging::initialize(std::filesystem::path(logDir.path().toStdWString()),
+                                       "wbkit-sync-sink-test", false);
+        auto alive = std::make_shared<std::atomic<bool>>(true);
+        std::atomic<int> uafHits{0};
+        const auto sinkId = workbench::logging::addSink(
+            [alive, &uafHits](const workbench::logging::Entry &) {
+                if (!alive->load(std::memory_order_acquire)) {
+                    ++uafHits;
+                }
+            });
+        std::atomic<bool> stopLogging{false};
+        std::thread writer([&]() {
+            for (int i = 0; i < 200 && !stopLogging.load(); ++i) {
+                workbench::logging::info("stress", "msg {}", i);
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        workbench::logging::removeSink(sinkId);
+        alive->store(false, std::memory_order_release);
+        stopLogging.store(true);
+        writer.join();
+        EXPECT_EQ(uafHits.load(), 0);
+
+        // Second removeSink(id) must still wait when an earlier self-removal already
+        // erased the sink from g_sinks while its callback is still executing.
+        {
+            std::promise<void> selfRemoved, teardownStarted;
+            std::atomic<bool> release{false};
+            std::atomic<bool> sinkAlive{true};
+            std::atomic<int> sinkUafHits{0};
+            std::atomic<std::size_t> idBox{0};
+            std::atomic<bool> triggered{false};
+            const std::size_t drainingId = workbench::logging::addSink(
+                [&](const workbench::logging::Entry &entry) {
+                    if (entry.category != "drain-test") return;
+                    if (triggered.exchange(true, std::memory_order_acq_rel)) return;
+                    workbench::logging::removeSink(idBox.load(std::memory_order_acquire));
+                    selfRemoved.set_value();
+                    while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+                    if (!sinkAlive.load(std::memory_order_acquire)) ++sinkUafHits;
+                });
+            idBox.store(drainingId, std::memory_order_release);
+            std::future<void> secondRemove;
+            std::thread emitter([]() {
+                workbench::logging::info("drain-test", "trigger self-remove");
+            });
+            const auto cleanup = qScopeGuard([&]() {
+                release.store(true, std::memory_order_release);
+                if (emitter.joinable()) emitter.join();
+                if (secondRemove.valid()) secondRemove.wait();
+            });
+            ASSERT_EQ(selfRemoved.get_future().wait_for(std::chrono::seconds(2)),
+                      std::future_status::ready);
+            secondRemove = std::async(std::launch::async, [&]() {
+                teardownStarted.set_value();
+                workbench::logging::removeSink(drainingId);
+                sinkAlive.store(false, std::memory_order_release);
+            });
+            teardownStarted.get_future().wait();
+            EXPECT_EQ(secondRemove.wait_for(std::chrono::milliseconds(50)),
+                      std::future_status::timeout)
+                << "Second removeSink must wait for an in-flight sink that already self-removed";
+            release.store(true, std::memory_order_release);
+            emitter.join();
+            ASSERT_EQ(secondRemove.wait_for(std::chrono::seconds(2)),
+                      std::future_status::ready);
+            secondRemove.get();
+            EXPECT_EQ(sinkUafHits.load(), 0);
+        }
+
+        workbench::logging::shutdown();
+    }
+
+    // --- P2: Concurrent SettingsStore read/write safety ---
+    {
+        QTemporaryDir sdir;
+        ASSERT_TRUE(sdir.isValid());
+        workbench::SettingsStore store(app(QStringLiteral("concurrent-settings")), sdir.path());
+        std::thread t1([&]() {
+            for (int i = 0; i < 40; ++i) {
+                store.setValue(QStringLiteral("m1"), QStringLiteral("k%1").arg(i % 5), i);
+            }
+        });
+        std::thread t2([&]() {
+            for (int i = 0; i < 40; ++i) {
+                (void)store.value(QStringLiteral("m1"), QStringLiteral("k%1").arg(i % 5), -1);
+            }
+        });
+        t1.join();
+        t2.join();
+        store.sync();
+        EXPECT_FALSE(store.hasError());
+    }
+}
+
+TEST(WorkbenchKitTest, UnicodeLogDirectoryWritesAndRotatesAtTheExpectedPath) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString logDir = dir.filePath(QStringLiteral("中文日志/子目录"));
+    QProcess child;
+    child.start(QCoreApplication::applicationFilePath(),
+                {QStringLiteral("--logging-path-child"), logDir});
+    ASSERT_TRUE(child.waitForFinished(20000)) << child.errorString().toStdString();
+    ASSERT_EQ(child.exitStatus(), QProcess::NormalExit) << child.readAllStandardError().toStdString();
+    ASSERT_EQ(child.exitCode(), 0) << child.readAllStandardError().toStdString();
+    QFile current(QDir(logDir).filePath(QStringLiteral("unicode.log")));
+    QFile rotated(QDir(logDir).filePath(QStringLiteral("unicode.1.log")));
+    ASSERT_TRUE(current.open(QIODevice::ReadOnly));
+    ASSERT_TRUE(rotated.open(QIODevice::ReadOnly));
+    EXPECT_TRUE(current.readAll().contains("unicode-path-regression"));
+    EXPECT_TRUE(rotated.readAll().contains("unicode-path-regression"));
+}
+
 int main(int argc, char **argv) {
     QApplication application(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
+    const auto args = application.arguments();
+    if (args.size() == 3 && args[1] == QStringLiteral("--logging-path-child")) {
+        workbench::logging::initialize(std::filesystem::path(args[2].toStdWString()), "unicode", false);
+        const std::string payload = "unicode-path-regression " + std::string(3500, 'x');
+        for (int i = 0; i < 1700; ++i) workbench::logging::info("test", "{}", payload);
+        workbench::logging::shutdown();
+        return 0;
+    }
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }

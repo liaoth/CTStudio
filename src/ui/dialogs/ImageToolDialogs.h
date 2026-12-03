@@ -3,11 +3,12 @@
 #include "processing/ImageFilterFramework.h"
 #include "processing/MetrologyFramework.h"
 
-#include <QDialog>
 #include <QHash>
 #include <QPointer>
+#include <QWidget>
 
 #include <functional>
+#include <cstdint>
 #include <memory>
 
 class QCheckBox;
@@ -16,10 +17,11 @@ class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
 class QLineEdit;
-class QProgressBar;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
+class QTimer;
+class QHideEvent;
 
 namespace ct {
 
@@ -28,18 +30,29 @@ class ImageWindow;
 // On-demand floating parameter window for ANY registered IImageFilterAlgorithm!
 // Dynamically builds parameter widgets directly from algorithm->parameterSchema(),
 // so future algorithms require ZERO UI boilerplate changes.
-class FilterParameterDialog final : public QDialog {
+class FilterParameterDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit FilterParameterDialog(std::function<ImageWindow *()> activeWindowGetter,
                                    QWidget *parent = nullptr);
+    ~FilterParameterDialog() override;
 
     void openForAlgorithm(const QString &algorithmId);
     void syncActiveWindow();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
+    std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
+    std::function<void(quint64, int, const QString &)> onTaskUpdate;
+    std::function<void(quint64)> onTaskFinish;
+    std::function<void(const QString &)> onTitleChanged;
+
+protected:
+    void hideEvent(QHideEvent *event) override;
 
 private:
+    void scheduleLivePreview();
+    void cancelLivePreview();
+    void runLivePreview();
     void rebuildParameterForm();
     void rebuildPresetCombo();
     void applyParameterValues(const proc::FilterParameterMap &params);
@@ -64,12 +77,17 @@ private:
     QHash<QString, QWidget *> paramWidgets_;
 
     QCheckBox *applyOnRawCheck_ = nullptr;
+    QCheckBox *livePreviewCheck_ = nullptr;
+    QTimer *livePreviewTimer_ = nullptr;
+    bool suppressingLivePreview_ = false;
+    QPointer<ImageWindow> previewTarget_;
+    std::uint64_t previewContentVersion_ = 0;
+    std::uint64_t previewSourceEpoch_ = 0;
     QWidget *temporalBox_ = nullptr;
     QCheckBox *liveRecursiveCheck_ = nullptr;
     QPushButton *resetLiveBtn_ = nullptr;
     QPushButton *offlineStackBtn_ = nullptr;
 
-    QProgressBar *progressBar_ = nullptr;
     QLabel *resultLabel_ = nullptr;
     QPushButton *applyBtn_ = nullptr;
     QPushButton *cancelBtn_ = nullptr;
@@ -79,8 +97,8 @@ private:
     QPushButton *redoBtn_ = nullptr;
 };
 
-// On-demand floating window for Auto-Edge Caliper & Physical mm/px Calibration
-class MetrologySettingsDialog final : public QDialog {
+// On-demand dockable window for Auto-Edge Caliper & Physical mm/px Calibration
+class MetrologySettingsDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit MetrologySettingsDialog(std::function<ImageWindow *()> activeWindowGetter,
@@ -107,8 +125,8 @@ private:
     QPushButton *calibrateLineBtn_ = nullptr;
 };
 
-// On-demand floating window for per-window Measurement Table & CSV Export
-class MeasurementListDialog final : public QDialog {
+// On-demand dockable window for per-window Measurement Table & CSV Export
+class MeasurementListDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit MeasurementListDialog(std::function<ImageWindow *()> activeWindowGetter,

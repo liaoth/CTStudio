@@ -6,6 +6,7 @@
 #include <opencv2/core.hpp>
 
 #include <cstdint>
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -86,7 +87,8 @@ bool buildMasterReference32F(const std::vector<cv::Mat> &frames,
                              FrameAverageMode mode,
                              cv::Mat *out32F,
                              QString *error = nullptr,
-                             const FilterExecutionContext &ctx = {});
+                             const FilterExecutionContext &ctx = {},
+                             double trimRatio = 0.15);
 
 // Software dark-field subtraction: clamp(I - D, 0, maxVal)
 cv::Mat applyDarkCorrection(const cv::Mat &src, const cv::Mat &dark32F);
@@ -114,7 +116,7 @@ cv::Mat applyCalibrationPipeline(const cv::Mat &src,
                                  const CalibrationMapSet &maps,
                                  const LiveCalibrationOptions &opts);
 
-// Persistence for Defect Mask (.png / .ctimg) & Master Dark/Flat (.ctimg / .tif)
+// Persistence for Defect Mask (.png / .tif) & Master Dark/Flat (.tif)
 bool saveDefectMaskFile(const cv::Mat &mask8U, const QString &path, QString *error = nullptr);
 bool loadDefectMaskFile(const QString &path, cv::Mat *outMask8U, QString *error = nullptr);
 
@@ -128,6 +130,26 @@ struct CalibrationSnapshot {
 
 // Global shared calibration workspace state (accessible by CalibrationDialog,
 // ImageWindow live-preview pipeline, and calibration filter recipes)
+enum class CalibrationReferenceKind { Dark, Flat };
+
+struct CalibrationReferenceRequest {
+    CalibrationReferenceKind kind = CalibrationReferenceKind::Dark;
+    std::uint64_t epoch = 0;
+    std::uint64_t serial = 0;
+};
+
+struct CalibrationReference {
+    cv::Mat pixels32F;
+    int sourceDepth = CV_16U;
+    int frameCount = 0;
+    QString sourceLabel;
+};
+
+struct CalibrationDefectRequest {
+    std::uint64_t epoch = 0;
+    std::uint64_t serial = 0;
+};
+
 class CalibrationWorkspace final {
 public:
     static CalibrationWorkspace &instance();
@@ -139,12 +161,34 @@ public:
     // Legacy deep-copy accessor for mutating dialog workflows
     CalibrationMapSet maps() const;
     void setMaps(CalibrationMapSet maps);
+    bool setMapsIfVersion(CalibrationMapSet maps, std::uint64_t expectedVersion);
     void clear();
+
+    // Independent dark/flat edits merge with the latest immutable snapshot.
+    // Full replacement/clear invalidates pending requests; latest request wins per kind.
+    CalibrationReferenceRequest beginReferenceUpdate(CalibrationReferenceKind kind);
+    bool commitReferenceUpdate(const CalibrationReferenceRequest &request,
+                               const CalibrationReference &reference,
+                               double targetMean,
+                               const FilterExecutionContext &ctx = {});
+
+    // Independent defect-map (BPM) updates merge into the latest immutable snapshot
+    // without incrementing epoch_, so concurrent/queued dark or flat reference updates
+    // are never dropped or invalidated. Full setMaps/clear invalidates pending requests.
+    CalibrationDefectRequest beginDefectUpdate();
+    bool commitDefectUpdate(const CalibrationDefectRequest &request,
+                            const cv::Mat &defectMask8U,
+                            const QString &sourceLabel,
+                            const FilterExecutionContext &ctx = {});
+    bool setDefectMap(const cv::Mat &defectMask8U, const QString &sourceLabel);
 
 private:
     CalibrationWorkspace();
     std::shared_ptr<const CalibrationMapSet> snapshot_;
     std::uint64_t version_ = 1;
+    std::uint64_t epoch_ = 1;
+    std::array<std::uint64_t, 2> referenceSerials_{};
+    std::uint64_t defectSerial_ = 0;
 };
 
 } // namespace ct::proc

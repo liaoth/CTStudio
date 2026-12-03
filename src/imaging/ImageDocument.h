@@ -108,6 +108,8 @@ public:
     std::uint64_t instanceId() const noexcept { return instanceId_; }
 
     // Versions & dirty state (based on working buffer identity — undoing back to saved restores clean!)
+    // sourceEpoch() advances ONLY when replacing/loading/clearing the document source (never on in-place edits).
+    std::uint64_t sourceEpoch() const noexcept { return sourceEpoch_; }
     std::uint64_t contentVersion() const noexcept { return contentVersion_; }
     std::uint64_t metrologyInputVersion() const noexcept { return metrologyInputVersion_; }
     std::uint64_t savedWorkingBufferId() const noexcept { return savedWorkingBufferId_; }
@@ -125,6 +127,12 @@ public:
         return !workingOutputPath_.isEmpty() ? workingOutputPath_ : originalSourcePath_;
     }
     int sampleIndex() const noexcept { return sampleIndex_; }
+    const std::optional<io::RawImportOptions> &rawImportOptions() const noexcept {
+        return rawImportOptions_;
+    }
+    void setRawImportOptions(std::optional<io::RawImportOptions> opts) {
+        rawImportOptions_ = std::move(opts);
+    }
     QString title() const { return title_; }
     void setTitle(const QString &title);
     QString formatDescription() const { return formatDescription_; }
@@ -190,7 +198,10 @@ public:
                                     bool isProcessed);
 
     // Lossless save bookkeeping: called ONLY after atomic write + read-back verification succeeds!
-    void markSavedToFile(const QString &savedPath, std::uint64_t savedBufferId);
+    // When expectedSourceEpoch != 0, rejects stale save callbacks whose document source was replaced.
+    bool markSavedToFile(const QString &savedPath,
+                         std::uint64_t savedBufferId,
+                         std::uint64_t expectedSourceEpoch = 0);
 
     // Metrology & pixel spacing (undoable on BOTH static and live documents)
     double pixelSpacingMm() const noexcept { return pixelSpacingMm_; }
@@ -261,6 +272,7 @@ private:
     QString originalSourcePath_;
     QString workingOutputPath_;
     int sampleIndex_ = -1;
+    std::optional<io::RawImportOptions> rawImportOptions_;
     QString title_;
     QString formatDescription_;
     QString activeFilterLabel_;
@@ -270,6 +282,7 @@ private:
     ImageBuffer workingBuffer_;
     bool hasProcessedWorking_ = false;
 
+    std::uint64_t sourceEpoch_ = 1;
     std::uint64_t contentVersion_ = 1;
     std::uint64_t metrologyInputVersion_ = 1;
     std::uint64_t savedWorkingBufferId_ = 0;

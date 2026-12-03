@@ -1,6 +1,6 @@
 # CTStudio 项目现状与源码地图
 
-整理日期：2026-12-01。面向Windows x64的工业DR/CT采集、图像处理与计量软件。这里描述当前源码，不把模拟结果等同真机能力。
+整理日期：2026-12-03；已提交检查点基线为 `fb9eff25`，全项目审查修复施工方案与进展见 [PROJECT_REMEDIATION_PLAN_2026-12-02.md](PROJECT_REMEDIATION_PLAN_2026-12-02.md) 与 [代码审查问题汇总](CODE_REVIEW_CONSOLIDATED_2026-12-02.md)。面向Windows x64的工业DR/CT采集、图像处理与计量软件。这里描述实现与边界，不把模拟结果等同真机能力。
 
 ## 交付组成
 
@@ -10,7 +10,7 @@
 | `workbench/core`、`include/workbench` | 通用应用身份、设置、日志、命令/模块/文档及异步关闭预审（`DocumentCloseGuard`）公开契约 |
 | `workbench/widgets` | Shell、命令搜索、双层ADS、分屏、固定、专注、焦点轮廓、异步批量关闭/布局替换预审及布局；禁止CT业务类型 |
 | `src/ui/theme`、`design`、`resources/themes` | 主题与图标管理、唯一设计令牌、QSS模板 |
-| `src/ui/components`、`dialogs`、`layouts`、`windows` | 可复用控件、绑定 `ImageDocument` 的无冗余画布、文件浏览、设备表单、设置、`UnsavedDocumentsDialog` 批量保存确认框、6个非模态图像处理/校准/分析浮窗、主窗口适配、图像窗及启动页 |
+| `src/ui/components`、`dialogs`、`layouts`、`windows` | 可复用控件、绑定 `ImageDocument` 的无冗余画布、文件浏览、设备表单、设置、`UnsavedDocumentsDialog` 批量保存确认框、9个默认悬浮且可停靠的处理/校准/分析工具面板、主窗口适配、图像窗及启动页 |
 | `src/acquisition` | 设备身份/组合、租约、预检、采集执行、安全看门狗、校准目录、告警审计、项目及数据存储 |
 | `src/imaging` | 无Widget的CPU图像处理管线静态库（`ct_image_pipeline`）：`ImageBuffer`/`ScratchBufferPool`、`ImageDocument`、`ImageProcessingRuntime` 多车道调度与异常/取消隔离、`LivePreviewPipeline` 有界单流实时处理、`DisplayPreparationService` 异步显示映射与交互分析合并 |
 | `src/io`、`src/processing` | 无Widget的图像格式编解码（`ct_image_io`）、OpenCV 4.12 + ITK 5.4.4 16位校准（不可变快照+并行融合暗平场）/增强/降噪（受控并行大核中值）/频域/散射/复原/配准/拼接/HDR、版本化预设配方、亚像素测量/剖面/CNR及撤销状态 |
@@ -26,7 +26,7 @@
 ## 当前能力与边界
 
 - 主程序已使用WorkbenchShell；旧MainWindow、ImageWorkspaceManager与src/Theme实现已退役。公开框架不读取CT图像或设备协议。
-- 八页为文件、图像、图像增强与校准、高级复原与融合、测量工具、工作区、设备、设置。已支持独立图像视图、固定顺序、初始均分、浮动/停靠、专注、布局保存恢复、搜索、通知与设置，以及 6 个与活动图像同步的非模态处理/校准/分析浮窗。
+- 八页为文件、图像、图像增强与校准、高级复原与融合、测量工具、工作区、设备、设置。已支持独立图像视图、固定顺序、初始均分、浮动/停靠、专注、布局保存恢复、搜索、通知与设置，以及 9 个与活动图像同步的可停靠处理/校准/分析工具面板。已加入拖拽导入、自定义 RAW 尺寸推断、默认无损 TIFF、统一任务进度和快捷键设置；实际缺陷及未生效设置见当前问题汇总，不能将界面入口存在视为验收通过。
 - 四主题、正文11pt/辅助10pt/标题12pt、三档密度、字号预览及取消回滚；UI规则统一维护于设计规范。连体焦点框只沿当前标签和内容外围绘制，连接处不画紫线。
 - 图像读写、16位工业 DR/CT 校准（暗场/平场/坏点图/多帧平均/实时预览软校准/散射校正）、对比与增强（窗宽窗位/百分位与ROI自动窗/Gamma/显示与像素反相/直方图均衡/CLAHE/USM/多频带/背景减除/同态/形态学）、降噪（均值/高斯/中值/双边/导向/各向异性/NLM/维纳/小波/BM3D/TV/实时递归）、频域 FFT 交互陷波、ITK 5.4.4 反卷积复原与 2D 多尺度配准、16位拼接与 OpenCV Stitcher、HDR 多曝光融合、双层版本化 JSON 预设配方，以及亚像素测量/1D 灰度剖面/ROI 统计与 CNR 均已实现并有离线测试；支持格式的具体限制以CtImageCodec及API实际返回为准，不承诺任意厂商DICOM/NIfTI变体均可读。
 - CPU 图像处理管线重构（`ct_image_pipeline`）已完成五阶段落地：应用级 `ImageProcessingRuntime` 统一托管重型离线（并发1）、交互分析/后台批处理（并发1，交互优先并按目标合并）、串行无损文件 I/O（并发1）及按流独立线程的 `LivePreviewPipeline`（1在途+1最新待处理，不取消在途帧），启动时一次性设定 OpenCV/ITK 算子线程上限 `max(1, floor((H-2)/3))`；`ImageDocument` 独立持有原图/工作缓冲、25步去重计费历史与脏状态；实时流执行离线操作自动克隆冻结快照文档继续预览；关闭标签/浮动窗/批量关闭/布局替换/退出统一经 `WorkbenchShell` 异步 `DocumentCloseGuard` 预审，支持无损原子写盘+回读校验且永不覆盖原始源文件，非法示例索引恢复显示显式错误占位。
@@ -40,8 +40,26 @@
 
 ## 已知环境限制
 
-本轮源码整理与管线问题闭环见 [推送准备记录](SOURCE_READINESS_2026-12-01.md)。图像管线 R1–R6 与 F1/F2 的验证不代表全项目历史缺陷全部关闭；采集授权、故障锁存、停机及原始数据完整性等问题仍需按 [全项目审查](PROJECT_CODE_REVIEW_2026-11-30.md)逐项完成修复验收。
+当前图像、任务、设置与快捷键及全项目审查修复方案见[代码审查问题汇总](CODE_REVIEW_CONSOLIDATED_2026-12-02.md)与[全项目整改施工方案](PROJECT_REMEDIATION_PLAN_2026-12-02.md)。2026-12-03 已完成该方案的 Phase A–D 全部修复与全量离线验收（含安全互锁/编解码防护/采集落盘/成像并发与算法/WorkbenchKit 退出与并发/UI 布局持久化与离主线程对话框/CMake `/W4` 与第三方许可打包，以及 150% 字号和 960×600 窄窗两轮视觉复检闭环），详细测试与视觉结论见[UI验收记录](UI_DESIGN_ACCEPTANCE.md)。
 
-当前根CMakePresets是本机便利预设，包含本机Qt与依赖路径；新机器使用构建指南中的显式配置。根应用目前需要两类设备Core目标，关闭相应根开关不是已验证产品配置。独立库可以不提供SDK构建模拟后端。
+当前根 `CMakePresets.json` 已移除个人绝对路径，保持跨机器可移植；本机依赖路径写入 gitignored `CMakeUserPresets.json` 或由 `CMAKE_PREFIX_PATH` 环境变量提供。根工程与测试目标开启 `/W4 /permissive-`，构建与安装按配置匹配部署 Qt、OpenCV、ITK、ZLIB 与 `Qt6::Test` DLL 并完整打包第三方许可。根应用目前需要两类设备 Core 目标，独立设备库可不提供 SDK 构建模拟后端。
 
-最近完整根回归（2026-12-01 二次复核 F1/F2 修复后）：6个CTest程序、111个GoogleTest用例（11/17/26/17/33/7），启用 OpenCV 4.12 与 ITK 5.4.4，Release（61.63s）/Debug（242.76s）串行通过；`WorkbenchKit` 安装包与独立模板 `templates/workbench-app`（`WorkbenchNotes.exe`）Release 消费方构建通过；最新UI与Release性能验收见[UI验收记录](UI_DESIGN_ACCEPTANCE.md)，不沿用历史数量作为永恒门槛。UI跨显示器DPI、屏幕阅读器和真实硬件（含4343HE/S300/S600/DLine实机标定、拼接、多kV采样与真实帧率）仍待专项验收。
+最新离线全量回归（2026-12-03，MSVC 14.44 + Qt 6.11.0 + OpenCV 4.12.0 + ITK 5.4.4，`/W4 /permissive-` 零告警，串行 `-j 1`）：Release CTest 6/6 全部通过（含 `CtVisual` 8/8）；Debug 核心 5/5（`WorkbenchKit`/`CtMigration`/`CtAcquisition`/`CtImageProcessing`/`CtImagePipeline`）全部通过；独立设备库 `devices/xrayworx`（3/3）与 `devices/varex4343he`（3/3）在对应厂商 SDK 头文件/TLB 契约下通过；`WorkbenchKit` 安装与独立模板 `templates/workbench-app`（`WorkbenchNotes.exe --smoke`）通过；`CTStudio.exe --ui-snapshot`（20/20）与 `CtVisualTest.exe`（109 张多主题/对话框/150%/960×600 截图）经两轮视觉审阅通过（0 P0 / 0 P1）；`python tools/check-repository.py` 0 报错。UI 跨显示器混合 DPI、屏幕阅读器、Debug `CtVisual` 和真实硬件（含 4343HE/S300/S600/DLine 实机标定、拼接、多 kV 采样与真实出束安全回路）仍待专项实机验收。
+
+## 历史验证与文档精简
+
+2026-12-03 后续独立复审在 `46fa92cc` 中发现并追加修复四项问题（联锁回调析构竞态、异步暗/平场互相覆盖、MetaImage 相对路径误拒绝、Windows 中文日志路径），随后在二次复审中补强退休回调跨线程二次解除排空（含 `Logging::removeSink` 同类排空）、坏点图（BPM 导入/自动检测）独立分量合并及后台导入/多任务胶囊跟踪。全部新增与补强回归通过；最终复验 Release CTest 6/6（99.81 秒，含 CtVisual 8/8）、Debug 核心 5/5（`-E CtVisual`）及 `WorkbenchKit` 安装 + `WorkbenchNotes.exe --smoke` 通过。具体修复、证据与本轮未覆盖边界见[提交复审与四项修复](CODE_REVIEW_46FA92CC_2026-12-03.md)。上文独立 SDK 及首轮视觉“0 P0 / 0 P1”等记录属于首轮整改验证，不替代本轮追加修改的验收。
+
+下表保留被替代文档中的验证摘要；均为当时版本、环境和范围的结果，不是本次文档清理重新执行的测试。原始报告可从 `2a1d259e` 的 Git 历史查阅。
+
+| 日期与范围 | 已记录结果与边界 |
+| --- | --- |
+| 2026-11-26 至 11-29 WorkbenchKit 迁移 | 旧 MainWindow/ImageWorkspaceManager 与旧测试入口已退役；通用框架、独立模板和安装消费者已建立。当前接口、源码地图和执行入口分别以 contracts、本页及 BUILD_AND_RELEASE 为准 |
+| 2026-11-29 设备库与安装消费者 | Varex、XRayWorX 独立 Debug/Release 各记录 3/3 测试通过，含自制 SDK/COM 契约；两库及 WorkbenchKit 安装消费者模拟运行通过。不代表真实硬件能力；各库 VALIDATION 与 HARDWARE_ACCEPTANCE 仍保留 |
+| 2026-12-01 图像管线 R1–R6、F1/F2 | 已对保存关闭并发修改、旧实时回调、跨文档 pending、旧显示映射、输出邮箱背压、UI 同步计算，以及实时刷新关闭和接收端重绑定补充回归；最终受控探针在已测场景符合预期。后续发现的新保存回调/显示导出/FFT 等问题仍按当前问题汇总处理 |
+| 2026-12-01 较早一次 Debug 全量运行 | 前五组 104 个用例通过，CtVisual 完成六项后触及原 180 秒总预算；总计 263.86 秒。最后焦点用例独立复跑约 26.85 秒；完整视觉组在 300 秒预算下 7 项通过，212.16 秒。原始超时不改写为首次通过，后续完整复验结果另见上节 |
+| 2026-12-01 源码整理与安装验证 | 当轮 Release 6/6、111 用例通过（71.20 秒）；WorkbenchKit 重新安装、独立模板构建及 `--smoke` 返回 0。后续 main 普通快进、推送及临时分支清理已完成，过程性的 403/分支记录不再作为开发入口 |
+
+历史管线探针的关键结果：`pendingB=1 executedB=1`；换图后像素保持 9000 且非实时来源；并发保存关闭 `closed=0 exists=1`；旧 UI 回调未覆盖新像素；4K/8 ROI 提交低于当次毫秒计时分辨率；重绑定 `oldCount=0 newCount=1`；实时刷新关闭 `proceed=1 liveDirty=0`。这些是局部正确性证据，不是零成本、端到端帧率或真机安全保证。
+
+2026-12-02 按用户清理授权删除 8 份已被现行规范、源码地图和审查结果覆盖的早期文档。清理前 25 个 docs 文件及根 README 已备份到 `out/acceptance/docs-cleanup-20261202/docs-before.zip`，逐文件 SHA-256 清单位于同目录 `manifest.json`；删除名单与替代关系见同目录 `cleanup-result.json`。未闭环的设备与采集历史审查、当前问题汇总、UI 验收及所有契约保留。历史失败原文仍可由备份或 Git 恢复。

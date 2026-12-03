@@ -72,6 +72,17 @@ public:
         std::array<std::uint32_t, 64> histogram{};
     };
 
+    struct CrosshairConfig {
+        bool enabled = false;
+        QPointF position = QPointF(-1.0, -1.0); // image pixel coordinates; <0 => center
+        QColor color = QColor(QStringLiteral("#00E5A0"));
+        int lineWidth = 1;
+        Qt::PenStyle lineStyle = Qt::DashLine;
+        int opacity = 85;
+        int centerGap = 8;
+        bool showCoords = true;
+    };
+
     explicit ImageCanvas(QWidget *parent = nullptr);
 
     // Bind to an external ImageDocument (owned by ImageWindow). If never bound,
@@ -88,11 +99,21 @@ public:
     void presentPreparedDisplay(const QImage &display,
                                 const imaging::CachedBufferStats &stats,
                                 bool wasEmptyBeforePresent = false,
-                                bool sizeChanged = false);
+                                bool sizeChanged = false,
+                                std::uint64_t mappingVersion = 0);
     void syncWindowStateWithoutRebuild(double center, double width, double gamma, bool invert);
-    void setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId);
+    void setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId,
+                                std::uint64_t mappingVersion = 0);
     void injectPreparedStats(const imaging::CachedBufferStats &stats);
     std::uint64_t displayedBufferId() const noexcept { return displayedBufferId_; }
+    std::uint64_t displayMappingVersion() const noexcept { return displayMappingVersion_; }
+    std::uint64_t displayedMappingVersion() const noexcept { return displayedMappingVersion_; }
+    bool isDisplayMappingCurrent() const noexcept {
+        return !display_.isNull() &&
+               displayedBufferId_ != 0 &&
+               displayedBufferId_ == activeBuffer().bufferId() &&
+               displayedMappingVersion_ == displayMappingVersion_;
+    }
 
     bool loadImage(const QString &path, QString *error = nullptr);
     bool loadRawImage(const QString &path, const io::RawImportOptions &opts,
@@ -114,7 +135,11 @@ public:
     bool isComparingRaw() const noexcept { return showingRawComparison_; }
     bool hasProcessedImage() const noexcept { return document()->hasProcessedWorking(); }
     QString activeFilterLabel() const { return document()->activeFilterLabel(); }
+    // Transient presentation only: never replaces ImageDocument working pixels.
+    void setFilterPreviewBuffer(imaging::ImageBuffer buffer);
+    bool hasFilterPreview() const noexcept { return !filterPreviewBuffer_.isNull(); }
     const imaging::ImageBuffer &activeBuffer() const noexcept {
+        if (!showingRawComparison_ && !filterPreviewBuffer_.isNull()) return filterPreviewBuffer_;
         return document()->activeBuffer(showingRawComparison_);
     }
     QImage rawSourceImage() const { return document()->rawBuffer().toQImage(); }
@@ -136,6 +161,8 @@ public:
     const std::vector<proc::MeasurementItem> &measurements() const noexcept {
         return document()->measurements();
     }
+    static QString formatMeasurementCallout(const proc::MeasurementItem &item,
+                                            double pixelSpacingMm);
     std::uint64_t selectedMeasurementId() const noexcept { return selectedMeasurementId_; }
     void setSelectedMeasurementId(std::uint64_t id);
     std::uint64_t allocateMeasurementId() noexcept { return document()->allocateMeasurementId(); }
@@ -161,9 +188,18 @@ public:
         return document()->cnrReferenceId();
     }
 
-    // Calibration defect pixel overlay preview (red highlight on canvas, non-destructive)
+    // Calibration defect pixel overlay preview (non-destructive)
     void setDefectOverlayMask(const QImage &mask8U, bool visible);
     bool isDefectOverlayVisible() const noexcept { return showDefectOverlay_ && !defectOverlayMask_.isNull(); }
+
+    // Configurable image crosshair focus overlay
+    CrosshairConfig crosshairConfig() const noexcept { return crosshair_; }
+    void setCrosshairEnabled(bool enabled);
+    void setCrosshairPosition(const QPointF &imgPos);
+    void centerCrosshair();
+    void setCrosshairStyle(const QColor &color, int lineWidth, Qt::PenStyle style,
+                           int opacity, int centerGap, bool showCoords);
+    void reloadAppearanceFromSettings();
 
     void setHistogramOverlayVisible(bool visible);
     bool isHistogramOverlayVisible() const { return showHistogramOverlay_; }
@@ -197,6 +233,7 @@ public:
     std::function<void(const QString &)> onProbe;
     std::function<void(ToolMode)> onToolModeChanged;
     std::function<void()> onMeasurementsChanged;
+    std::function<void()> onCrosshairChanged;
 
     // Undoable interaction hooks handled by owning ImageWindow
     std::function<void(proc::MeasurementItem)> onMeasurementCommitted;
@@ -228,6 +265,8 @@ private:
     void drawMeasurements(QPainter &painter) const;
     void drawSingleMeasurement(QPainter &painter, const proc::MeasurementItem &item,
                                bool selected, bool isDraft) const;
+    void drawCrosshair(QPainter &painter) const;
+    bool hitTestCrosshair(const QPointF &widgetPos) const;
     bool hitTestHandle(const QPointF &widgetPos, std::uint64_t *outId,
                        int *outHandleIdx) const;
     std::uint64_t hitTestMeasurementBody(const QPointF &widgetPos) const;
@@ -238,7 +277,10 @@ private:
     std::unique_ptr<imaging::ImageDocument> ownedFallbackDoc_;
 
     QImage display_;
+    imaging::ImageBuffer filterPreviewBuffer_;
     std::uint64_t displayedBufferId_ = 0;
+    std::uint64_t displayMappingVersion_ = 1;
+    std::uint64_t displayedMappingVersion_ = 0;
 
     // Cached W/L/gamma/invert lookup table (avoids rebuilding 65536-entry LUT on every frame)
     std::vector<quint8> cachedLut_;
@@ -271,6 +313,9 @@ private:
     QImage defectOverlayMask_;
     QImage defectOverlayRgba_;
     bool showDefectOverlay_ = false;
+
+    CrosshairConfig crosshair_;
+    bool draggingCrosshair_ = false;
 };
 
 } // namespace ct

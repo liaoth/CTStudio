@@ -63,6 +63,11 @@ public:
     virtual Result requestXRayOn(Telemetry &telemetry) = 0;
     virtual Result requestXRayOff(Telemetry &telemetry) = 0;
     virtual Result resetFault(Telemetry &telemetry) = 0;
+
+    // Cooperative urgent-stop hook safe to call from any thread so an active
+    // ramp-up/connect/parameter wait yields the STA thread immediately for XRayOff.
+    virtual void requestInterrupt() noexcept {}
+    virtual void clearInterrupt() noexcept {}
 };
 
 XRAYWORX_API std::unique_ptr<Backend> makeSimulatedBackend(

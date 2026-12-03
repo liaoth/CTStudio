@@ -1,6 +1,6 @@
 # Varex4343HE
 
-面向 Windows x64 的 Varex 4343HE / Virtual CP 独立 C++20 设备库。CTStudio 仅提供源码存放位置，主程序没有链接或调用本库。
+面向 Windows x64 的 Varex 4343HE / Virtual CP 独立 C++20 设备库。可独立构建安装，也被 CTStudio `ct_acquisition_core` 通过 `VarexD4343Adapter` 链接接入；库本身不依赖 Qt Widgets、WorkbenchKit 或 CTStudio 业务代码。
 
 - `Varex4343HE::Core`：串行 SDK 工作线程、状态机、异步命令、有界帧队列、校准和模板事务。
 - `Varex4343HE::Qt`：可选 Qt Core 适配；不依赖 Widgets、WorkbenchKit 或 CTStudio。
@@ -14,8 +14,8 @@
 ```powershell
 cmake -S devices/varex4343he -B out/build/windows-msvc-debug/validation/varex4343he -G Ninja `
   -DCMAKE_BUILD_TYPE=Debug `
-  -DCMAKE_PREFIX_PATH=C:/Qt/6.11.0/msvc2022_64 `
-  -DVAREX_SDK_ROOT="D:/System/桌面/4343HE/developer" `
+  -DCMAKE_PREFIX_PATH=<path-to-qt6> `
+  -DVAREX_SDK_ROOT="<path-to-4343he-developer>" `
   -DCMAKE_INSTALL_PREFIX=out/build/windows-msvc-debug/validation/install-varex4343he
 cmake --build out/build/windows-msvc-debug/validation/varex4343he
 ctest --test-dir out/build/windows-msvc-debug/validation/varex4343he --output-on-failure
@@ -34,7 +34,7 @@ Release 使用 `out/release`、`-DCMAKE_BUILD_TYPE=Release` 和不同安装目�
 | `VAREX4343HE_BUILD_EXAMPLES` | ON | CLI 与可选 Qt 示例 |
 | `VAREX4343HE_BUILD_TESTS` | ON | 离线测试，不访问真实设备 |
 
-未指定 SDK 时仍可构建并使用模拟设备，`makeVcpBackend()->connect` 明确返回 `Unsupported`，不会悄悄替换为模拟设备。根项目开关 `CTSTUDIO_BUILD_VAREX4343HE` 默认 OFF；打开后仅增加库和测试目标，不接入 CTStudio 功能。
+未指定 SDK 时仍可构建并使用模拟设备，`makeVcpBackend()->connect` 明确返回 `Unsupported`，不会悄悄替换为模拟设备。根项目开关 `CTSTUDIO_BUILD_VAREX4343HE` 默认 ON（供 `ct_acquisition_core` 链接 `Varex4343HE::Core`）；子工程安装开关 `VAREX4343HE_INSTALL` 默认 `${PROJECT_IS_TOP_LEVEL}`，避免污染主产品安装目录。
 
 ## 使用安装包
 

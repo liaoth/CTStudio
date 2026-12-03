@@ -66,11 +66,9 @@ ImageSaveDialog::ImageSaveDialog(const QString &suggestedPath,
     form->addRow(QStringLiteral("文件"), pathRow);
 
     formatCombo_ = new QComboBox(this);
-    formatCombo_->addItem(QStringLiteral("PNG (*.png)"), QStringLiteral("png"));
-    formatCombo_->addItem(QStringLiteral("TIFF (*.tif)"),
+    formatCombo_->addItem(QStringLiteral("无损 TIFF (*.tif)"),
                           QStringLiteral("tiff"));
-    formatCombo_->addItem(QStringLiteral("CTStudio 无损 CT (*.ctimg)"),
-                          QStringLiteral("ctimg"));
+    formatCombo_->addItem(QStringLiteral("PNG (*.png)"), QStringLiteral("png"));
     formatCombo_->addItem(QStringLiteral("BMP (*.bmp)"), QStringLiteral("bmp"));
     formatCombo_->addItem(QStringLiteral("JPEG (*.jpg)"),
                           QStringLiteral("jpeg"));
@@ -157,16 +155,14 @@ void ImageSaveDialog::syncFormatFromPath() {
     }
     const QString suffix = normalizedSuffix(selectedPath());
     int index = -1;
-    if (suffix == QStringLiteral("png")) {
+    if (suffix == QStringLiteral("tif")) {
         index = 0;
-    } else if (suffix == QStringLiteral("tif")) {
+    } else if (suffix == QStringLiteral("png")) {
         index = 1;
-    } else if (suffix == QStringLiteral("ctimg")) {
-        index = 2;
     } else if (suffix == QStringLiteral("bmp")) {
-        index = 3;
+        index = 2;
     } else if (suffix == QStringLiteral("jpg")) {
-        index = 4;
+        index = 3;
     }
     if (index >= 0 && index != formatCombo_->currentIndex()) {
         formatCombo_->setCurrentIndex(index);
@@ -189,8 +185,7 @@ void ImageSaveDialog::validateAndAccept() {
         pathEdit_->setText(path);
     }
     if (suffix != QStringLiteral("png") && suffix != QStringLiteral("tif") &&
-        suffix != QStringLiteral("ctimg") && suffix != QStringLiteral("bmp") &&
-        suffix != QStringLiteral("jpg")) {
+        suffix != QStringLiteral("bmp") && suffix != QStringLiteral("jpg")) {
         QMessageBox::warning(this, QStringLiteral("保存图像"),
                              QStringLiteral("不支持的图像扩展名：%1").arg(suffix));
         return;

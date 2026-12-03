@@ -143,6 +143,7 @@ ImageProcessingRuntime::ImageProcessingRuntime(std::unique_ptr<IJobExecutor> cus
 }
 
 ImageProcessingRuntime::~ImageProcessingRuntime() {
+    alive_->store(false, std::memory_order_release);
     shutdownBlocking();
 }
 
@@ -170,6 +171,7 @@ JobHandle ImageProcessingRuntime::submit(JobSubmission submission) {
     handle.cancelToken = rec->cancelToken;
 
     std::vector<std::shared_ptr<JobRecord>> replacedPending;
+    std::vector<std::shared_ptr<JobRecord>> skippedCanceled;
     bool rejectImmediately = false;
 
     {
@@ -199,7 +201,7 @@ JobHandle ImageProcessingRuntime::submit(JobSubmission submission) {
                     if (!ds.runningHeavy) {
                         rec->inHeavyQueue = true;
                         heavyQueue_.push_back(rec);
-                        scheduleHeavyDispatchLocked();
+                        scheduleHeavyDispatchLocked(&skippedCanceled);
                     }
                 }
             } else {
@@ -219,7 +221,7 @@ JobHandle ImageProcessingRuntime::submit(JobSubmission submission) {
                 }
                 rec->inHeavyQueue = true;
                 heavyQueue_.push_back(rec);
-                scheduleHeavyDispatchLocked();
+                scheduleHeavyDispatchLocked(&skippedCanceled);
             }
         } else if (rec->lane == JobLane::InteractiveAnalysis ||
                    rec->lane == JobLane::BackgroundBatch) {
@@ -246,7 +248,7 @@ JobHandle ImageProcessingRuntime::submit(JobSubmission submission) {
                     }
                 }
                 q.push_back(rec);
-                scheduleAnalysisDispatchLocked();
+                scheduleAnalysisDispatchLocked(&skippedCanceled);
             }
         } else { // JobLane::FileIo
             ioQueue_.push_back(rec);
@@ -254,18 +256,29 @@ JobHandle ImageProcessingRuntime::submit(JobSubmission submission) {
         }
     }
 
+    auto buildCanceledOutcome = [](const JobRecord &item, const QString &msg) {
+        JobOutcome out;
+        out.jobId = item.jobId;
+        out.documentInstanceId = item.documentInstanceId;
+        out.inputContentVersion = item.inputContentVersion;
+        out.configVersion = item.configVersion;
+        out.documentId = item.documentId;
+        out.ok = false;
+        out.canceled = true;
+        out.errorKind = JobErrorKind::Canceled;
+        out.errorMessage = msg;
+        return out;
+    };
+
     for (const auto &oldRec : replacedPending) {
-        JobOutcome canceledOut;
-        canceledOut.jobId = oldRec->jobId;
-        canceledOut.documentInstanceId = oldRec->documentInstanceId;
-        canceledOut.inputContentVersion = oldRec->inputContentVersion;
-        canceledOut.configVersion = oldRec->configVersion;
-        canceledOut.documentId = oldRec->documentId;
-        canceledOut.ok = false;
-        canceledOut.canceled = true;
-        canceledOut.errorKind = JobErrorKind::Canceled;
-        canceledOut.errorMessage = QStringLiteral("请求已被更新任务替代");
-        deliverCompletionOnce(oldRec, std::move(canceledOut));
+        if (oldRec) {
+            deliverCompletionOnce(oldRec, buildCanceledOutcome(*oldRec, QStringLiteral("请求已被更新任务替代")));
+        }
+    }
+    for (const auto &skipped : skippedCanceled) {
+        if (skipped) {
+            deliverCompletionOnce(skipped, buildCanceledOutcome(*skipped, QStringLiteral("操作已取消")));
+        }
     }
 
     if (rejectImmediately) {
@@ -354,15 +367,86 @@ void ImageProcessingRuntime::cancelDocumentJobs(std::uint64_t documentInstanceId
     }
 }
 
+void ImageProcessingRuntime::cancelJob(JobHandle handle) {
+    if (!handle.valid()) return;
+    std::shared_ptr<JobRecord> canceledPending;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Synchronize setting the cancel flag with queue removal so a dispatcher
+        // cannot observe the flag before cancelJob() inspects/removes the queued record.
+        handle.cancel();
+        if (runningAnalysis_ && runningAnalysis_->jobId == handle.jobId) {
+            runningAnalysis_->cancelToken.cancel();
+        }
+        for (auto &kv : docs_) {
+            if (kv.second.runningHeavy && kv.second.runningHeavy->jobId == handle.jobId) {
+                kv.second.runningHeavy->cancelToken.cancel();
+            }
+            if (kv.second.pendingHeavy && kv.second.pendingHeavy->jobId == handle.jobId) {
+                kv.second.pendingHeavy->cancelToken.cancel();
+                removeRecordFromHeavyQueueLocked(kv.second.pendingHeavy);
+                releaseUnstartedPayload(kv.second.pendingHeavy);
+                canceledPending = std::move(kv.second.pendingHeavy);
+            }
+        }
+        auto sweep = [&](std::deque<std::shared_ptr<JobRecord>> &q) {
+            for (auto it = q.begin(); it != q.end(); ) {
+                if (*it && (*it)->jobId == handle.jobId) {
+                    (*it)->cancelToken.cancel();
+                    (*it)->inHeavyQueue = false;
+                    releaseUnstartedPayload(*it);
+                    if (!canceledPending) canceledPending = std::move(*it);
+                    it = q.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        };
+        sweep(heavyQueue_);
+        sweep(interactiveQueue_);
+        sweep(batchQueue_);
+    }
+    if (canceledPending) {
+        JobOutcome out;
+        out.jobId = canceledPending->jobId;
+        out.documentInstanceId = canceledPending->documentInstanceId;
+        out.inputContentVersion = canceledPending->inputContentVersion;
+        out.configVersion = canceledPending->configVersion;
+        out.documentId = canceledPending->documentId;
+        out.ok = false;
+        out.canceled = true;
+        out.errorKind = JobErrorKind::Canceled;
+        out.errorMessage = QStringLiteral("操作已取消");
+        deliverCompletionOnce(canceledPending, std::move(out));
+    }
+}
+
 void ImageProcessingRuntime::cancelCoalescedKey(const QString &coalesceKey) {
     if (coalesceKey.isEmpty()) return;
     std::vector<std::shared_ptr<JobRecord>> canceledPending;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // Also cancel any in-flight job matching coalesceKey and pendingHeavy waiting behind runningHeavy
+        if (runningAnalysis_ && runningAnalysis_->coalesceKey == coalesceKey) {
+            runningAnalysis_->cancelToken.cancel();
+        }
+        for (auto &kv : docs_) {
+            if (kv.second.runningHeavy && kv.second.runningHeavy->coalesceKey == coalesceKey) {
+                kv.second.runningHeavy->cancelToken.cancel();
+            }
+            if (kv.second.pendingHeavy && kv.second.pendingHeavy->coalesceKey == coalesceKey) {
+                kv.second.pendingHeavy->cancelToken.cancel();
+                removeRecordFromHeavyQueueLocked(kv.second.pendingHeavy);
+                releaseUnstartedPayload(kv.second.pendingHeavy);
+                canceledPending.push_back(std::move(kv.second.pendingHeavy));
+            }
+        }
         auto sweep = [&](std::deque<std::shared_ptr<JobRecord>> &q) {
             for (auto it = q.begin(); it != q.end(); ) {
                 if (*it && (*it)->coalesceKey == coalesceKey) {
                     (*it)->cancelToken.cancel();
+                    (*it)->inHeavyQueue = false;
+                    releaseUnstartedPayload(*it);
                     canceledPending.push_back(std::move(*it));
                     it = q.erase(it);
                 } else {
@@ -407,6 +491,13 @@ void ImageProcessingRuntime::unregisterDocument(std::uint64_t documentInstanceId
             releaseUnstartedPayload(ds.pendingHeavy);
             ds.pendingHeavy.reset();
         }
+        // P1-17: Also cancel any in-flight InteractiveAnalysis / BackgroundBatch job for this document!
+        const bool analysisRunningForDoc =
+            runningAnalysis_ && runningAnalysis_->documentInstanceId == documentInstanceId;
+        if (analysisRunningForDoc) {
+            runningAnalysis_->cancelToken.cancel();
+            runningAnalysis_->completedDelivered.store(true, std::memory_order_release);
+        }
         auto dropFromQueue = [&](std::deque<std::shared_ptr<JobRecord>> &q) {
             for (auto it = q.begin(); it != q.end(); ) {
                 if (*it && (*it)->documentInstanceId == documentInstanceId) {
@@ -423,6 +514,10 @@ void ImageProcessingRuntime::unregisterDocument(std::uint64_t documentInstanceId
         dropFromQueue(heavyQueue_);
         dropFromQueue(interactiveQueue_);
         dropFromQueue(batchQueue_);
+        // Reclaim tombstone immediately if zero jobs remain active across all lanes
+        if (!ds.runningHeavy && !ds.pendingHeavy && !analysisRunningForDoc) {
+            docs_.erase(documentInstanceId);
+        }
     }
     // Never joins! Running worker finishes naturally and drops its shared_ptr cleanly.
 }
@@ -456,14 +551,31 @@ std::uint64_t ImageProcessingRuntime::activeDocumentJobId(std::uint64_t document
     return it->second.latestJobId;
 }
 
-void ImageProcessingRuntime::scheduleHeavyDispatchLocked() {
+void ImageProcessingRuntime::scheduleHeavyDispatchLocked(
+    std::vector<std::shared_ptr<JobRecord>> *canceledSkipped) {
     if (heavyWorkerActive_ || !executor_) return;
     while (!heavyQueue_.empty()) {
         auto next = std::move(heavyQueue_.front());
         heavyQueue_.pop_front();
         if (!next) continue;
         next->inHeavyQueue = false;
-        if (next->cancelToken.isCanceled()) continue;
+        if (next->cancelToken.isCanceled()) {
+            bool docUnregistered = false;
+            if (next->documentInstanceId != 0) {
+                auto it = docs_.find(next->documentInstanceId);
+                if (it != docs_.end()) {
+                    docUnregistered = it->second.unregistered;
+                    if (it->second.pendingHeavy == next) {
+                        it->second.pendingHeavy.reset();
+                    }
+                }
+            }
+            releaseUnstartedPayload(next);
+            if (!docUnregistered && canceledSkipped) {
+                canceledSkipped->push_back(std::move(next));
+            }
+            continue;
+        }
 
         if (next->documentInstanceId != 0) {
             auto it = docs_.find(next->documentInstanceId);
@@ -490,28 +602,45 @@ void ImageProcessingRuntime::scheduleHeavyDispatchLocked() {
     }
 }
 
-void ImageProcessingRuntime::scheduleAnalysisDispatchLocked() {
+void ImageProcessingRuntime::scheduleAnalysisDispatchLocked(
+    std::vector<std::shared_ptr<JobRecord>> *canceledSkipped) {
     if (analysisWorkerActive_ || !executor_) return;
-    std::shared_ptr<JobRecord> next;
-    // InteractiveAnalysis strictly preempts BackgroundBatch!
-    if (!interactiveQueue_.empty()) {
-        next = std::move(interactiveQueue_.front());
-        interactiveQueue_.pop_front();
-    } else if (!batchQueue_.empty()) {
-        next = std::move(batchQueue_.front());
-        batchQueue_.pop_front();
-    } else {
+    while (!interactiveQueue_.empty() || !batchQueue_.empty()) {
+        std::shared_ptr<JobRecord> next;
+        // InteractiveAnalysis strictly preempts BackgroundBatch!
+        if (!interactiveQueue_.empty()) {
+            next = std::move(interactiveQueue_.front());
+            interactiveQueue_.pop_front();
+        } else {
+            next = std::move(batchQueue_.front());
+            batchQueue_.pop_front();
+        }
+        if (!next) continue;
+        if (next->documentInstanceId != 0) {
+            auto it = docs_.find(next->documentInstanceId);
+            if (it != docs_.end() && it->second.unregistered) {
+                releaseUnstartedPayload(next);
+                continue;
+            }
+        }
+        if (next->cancelToken.isCanceled()) {
+            releaseUnstartedPayload(next);
+            if (canceledSkipped) {
+                canceledSkipped->push_back(std::move(next));
+            }
+            continue;
+        }
+
+        analysisWorkerActive_ = true;
+        runningAnalysis_ = next;
+        ++activeTotalJobs_;
+        next->running.store(true, std::memory_order_release);
+
+        executor_->enqueue(next->lane, [this, next]() {
+            executeJobRecord(next);
+        });
         return;
     }
-    if (!next) return;
-
-    analysisWorkerActive_ = true;
-    ++activeTotalJobs_;
-    next->running.store(true, std::memory_order_release);
-
-    executor_->enqueue(next->lane, [this, next]() {
-        executeJobRecord(next);
-    });
 }
 
 void ImageProcessingRuntime::scheduleIoDispatchLocked() {
@@ -531,18 +660,23 @@ void ImageProcessingRuntime::scheduleIoDispatchLocked() {
 
 void ImageProcessingRuntime::deliverProgressThrottled(
     const std::shared_ptr<JobRecord> &rec,
-    int percent,
-    std::chrono::steady_clock::time_point &lastEmit,
-    int &lastPercent) {
+    int percent) {
     if (!rec || !rec->onProgress || rec->cancelToken.isCanceled()) return;
     const int clamped = std::clamp(percent, 0, 100);
     const auto now = std::chrono::steady_clock::now();
     const bool isBoundary = (clamped == 0 || clamped == 100);
-    if (!isBoundary && lastPercent >= 0 &&
-        (now - lastEmit) < std::chrono::milliseconds(100)) {
-        return;
+
+    // P1-16: Synchronize throttle state per JobRecord so cv::parallel_for_ workers never data-race!
+    {
+        std::lock_guard<std::mutex> pLock(rec->progressMutex);
+        if (!isBoundary && rec->lastProgressPercent >= 0 &&
+            (now - rec->lastProgressEmit) < std::chrono::milliseconds(100)) {
+            return;
+        }
+        if (clamped == rec->lastProgressPercent) return;
+        rec->lastProgressEmit = now;
+        rec->lastProgressPercent = clamped;
     }
-    if (clamped == lastPercent) return;
 
     // Suppress stale progress from superseded or unregistered documents
     if (rec->documentInstanceId != 0 && rec->lane == JobLane::HeavyOffline) {
@@ -554,21 +688,19 @@ void ImageProcessingRuntime::deliverProgressThrottled(
         }
     }
 
-    lastEmit = now;
-    lastPercent = clamped;
-
     if (rec->hasReceiver) {
         QPointer<QObject> guard = rec->receiver;
         if (!guard) return;
         auto cb = rec->onProgress;
+        auto alive = alive_;
         const std::uint64_t docInst = rec->documentInstanceId;
         const std::uint64_t jid = rec->jobId;
         const JobLane lane = rec->lane;
         const JobCancelToken tok = rec->cancelToken;
         QMetaObject::invokeMethod(
             guard,
-            [this, guard, cb = std::move(cb), clamped, docInst, jid, lane, tok]() {
-                if (!guard || tok.isCanceled()) return;
+            [this, alive, guard, cb = std::move(cb), clamped, docInst, jid, lane, tok]() {
+                if (!alive->load(std::memory_order_acquire) || !guard || tok.isCanceled()) return;
                 if (docInst != 0 && lane == JobLane::HeavyOffline &&
                     activeDocumentJobId(docInst) != jid) {
                     return;
@@ -594,11 +726,12 @@ void ImageProcessingRuntime::deliverCompletionOnce(const std::shared_ptr<JobReco
         QPointer<QObject> guard = rec->receiver;
         if (!guard) return;
         auto cb = rec->onCompleted;
+        auto alive = alive_;
         const std::uint64_t docInst = rec->documentInstanceId;
         QMetaObject::invokeMethod(
             guard,
-            [this, guard, cb = std::move(cb), outcome = std::move(outcome), docInst]() mutable {
-                if (!guard) return;
+            [this, alive, guard, cb = std::move(cb), outcome = std::move(outcome), docInst]() mutable {
+                if (!alive->load(std::memory_order_acquire) || !guard) return;
                 if (docInst != 0) {
                     std::lock_guard<std::mutex> lock(mutex_);
                     auto it = docs_.find(docInst);
@@ -620,9 +753,6 @@ void ImageProcessingRuntime::executeJobRecord(const std::shared_ptr<JobRecord> &
     outcome.configVersion = rec->configVersion;
     outcome.documentId = rec->documentId;
 
-    auto lastProgressTime = std::chrono::steady_clock::now() - std::chrono::seconds(1);
-    int lastProgressVal = -1;
-
     if (rec->cancelToken.isCanceled()) {
         outcome.ok = false;
         outcome.canceled = true;
@@ -636,8 +766,8 @@ void ImageProcessingRuntime::executeJobRecord(const std::shared_ptr<JobRecord> &
         ctx.configVersion = rec->configVersion;
         ctx.documentId = rec->documentId;
         ctx.cancelToken = rec->cancelToken;
-        ctx.reportProgress = [this, rec, &lastProgressTime, &lastProgressVal](int pct) {
-            deliverProgressThrottled(rec, pct, lastProgressTime, lastProgressVal);
+        ctx.reportProgress = [this, rec](int pct) {
+            deliverProgressThrottled(rec, pct);
         };
 
         try {
@@ -675,6 +805,7 @@ void ImageProcessingRuntime::executeJobRecord(const std::shared_ptr<JobRecord> &
     }
 
     std::vector<std::pair<QPointer<QObject>, std::function<void()>>> drainNotify;
+    std::vector<std::shared_ptr<JobRecord>> skippedCanceled;
     bool docUnregistered = false;
 
     {
@@ -704,31 +835,41 @@ void ImageProcessingRuntime::executeJobRecord(const std::shared_ptr<JobRecord> &
                         auto &nextPending = it->second.pendingHeavy;
                         if (nextPending->cancelToken.isCanceled()) {
                             removeRecordFromHeavyQueueLocked(nextPending);
-                            nextPending.reset();
+                            releaseUnstartedPayload(nextPending);
+                            skippedCanceled.push_back(std::move(nextPending));
                         } else if (!nextPending->inHeavyQueue) {
                             nextPending->inHeavyQueue = true;
                             heavyQueue_.push_back(nextPending);
                         }
                     }
-                    if (docUnregistered && !it->second.runningHeavy && !it->second.pendingHeavy) {
+                    const bool analysisStillForDoc =
+                        runningAnalysis_ && runningAnalysis_->documentInstanceId == rec->documentInstanceId;
+                    if (docUnregistered && !it->second.runningHeavy && !it->second.pendingHeavy &&
+                        !analysisStillForDoc) {
                         docs_.erase(it);
                     }
                 }
             }
             if (!shuttingDown_.load(std::memory_order_acquire)) {
-                scheduleHeavyDispatchLocked();
+                scheduleHeavyDispatchLocked(&skippedCanceled);
             }
         } else if (rec->lane == JobLane::InteractiveAnalysis ||
                    rec->lane == JobLane::BackgroundBatch) {
             analysisWorkerActive_ = false;
+            if (runningAnalysis_ == rec) {
+                runningAnalysis_.reset();
+            }
             if (rec->documentInstanceId != 0) {
                 auto it = docs_.find(rec->documentInstanceId);
                 if (it != docs_.end() && it->second.unregistered) {
                     docUnregistered = true;
+                    if (!it->second.runningHeavy && !it->second.pendingHeavy) {
+                        docs_.erase(it);
+                    }
                 }
             }
             if (!shuttingDown_.load(std::memory_order_acquire)) {
-                scheduleAnalysisDispatchLocked();
+                scheduleAnalysisDispatchLocked(&skippedCanceled);
             }
         } else {
             ioWorkerActive_ = false;
@@ -742,6 +883,20 @@ void ImageProcessingRuntime::executeJobRecord(const std::shared_ptr<JobRecord> &
 
     if (!docUnregistered) {
         deliverCompletionOnce(rec, std::move(outcome));
+    }
+    for (const auto &skipped : skippedCanceled) {
+        if (!skipped) continue;
+        JobOutcome skippedOut;
+        skippedOut.jobId = skipped->jobId;
+        skippedOut.documentInstanceId = skipped->documentInstanceId;
+        skippedOut.inputContentVersion = skipped->inputContentVersion;
+        skippedOut.configVersion = skipped->configVersion;
+        skippedOut.documentId = skipped->documentId;
+        skippedOut.ok = false;
+        skippedOut.canceled = true;
+        skippedOut.errorKind = JobErrorKind::Canceled;
+        skippedOut.errorMessage = QStringLiteral("操作已取消");
+        deliverCompletionOnce(skipped, std::move(skippedOut));
     }
 
     for (auto &waiter : drainNotify) {
@@ -764,7 +919,7 @@ void ImageProcessingRuntime::executeJobRecord(const std::shared_ptr<JobRecord> &
 void ImageProcessingRuntime::registerManagedStream(std::shared_ptr<IManagedPipelineStream> stream) {
     if (!stream) return;
     std::vector<std::shared_ptr<IManagedPipelineStream>> exitedToReap;
-    bool stopImmediately = false;
+    std::shared_ptr<IManagedPipelineStream> streamToStop;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = managedStreams_.begin(); it != managedStreams_.end(); ) {
@@ -776,18 +931,15 @@ void ImageProcessingRuntime::registerManagedStream(std::shared_ptr<IManagedPipel
             }
         }
         if (shuttingDown_.load(std::memory_order_acquire)) {
-            stopImmediately = true;
+            streamToStop = stream;
         }
         managedStreams_.push_back(std::move(stream));
     }
     for (auto &s : exitedToReap) {
         if (s) s->joinBlocking();
     }
-    if (stopImmediately) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!managedStreams_.empty() && managedStreams_.back()) {
-            managedStreams_.back()->requestStopAsync();
-        }
+    if (streamToStop) {
+        streamToStop->requestStopAsync();
     }
 }
 
@@ -838,6 +990,9 @@ void ImageProcessingRuntime::beginShutdownAsync(QPointer<QObject> receiver,
         std::lock_guard<std::mutex> lock(mutex_);
         shuttingDown_.store(true, std::memory_order_release);
 
+        if (runningAnalysis_) {
+            runningAnalysis_->cancelToken.cancel();
+        }
         for (auto &kv : docs_) {
             kv.second.latestJobId = 0;
             if (kv.second.runningHeavy) kv.second.runningHeavy->cancelToken.cancel();

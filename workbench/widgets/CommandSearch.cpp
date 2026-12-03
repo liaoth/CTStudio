@@ -19,6 +19,20 @@ CommandSearch::CommandSearch(QWidget *parent) : QLineEdit(parent) {
     completer_->setCaseSensitivity(Qt::CaseInsensitive);
     setCompleter(completer_);
     connect(this, &QLineEdit::textEdited, this, &CommandSearch::refreshResults);
+    connect(this, &QLineEdit::returnPressed, this, [this]() {
+        if (model_->rowCount() <= 0) return;
+        int row = 0;
+        if (auto *popup = completer_->popup(); popup && popup->isVisible()) {
+            const auto cur = popup->currentIndex();
+            if (cur.isValid() && cur.row() >= 0 && cur.row() < model_->rowCount()) {
+                row = cur.row();
+            }
+        }
+        for (int i = 0; i < model_->rowCount(); ++i) {
+            const int candidate = (row + i) % model_->rowCount();
+            if (executeResult(candidate)) return;
+        }
+    });
     connect(completer_, QOverload<const QModelIndex &>::of(&QCompleter::activated),
             this, [this](const QModelIndex &index) {
         executeResult(index.row());
@@ -75,7 +89,12 @@ void CommandSearch::openSearch() {
 void CommandSearch::refreshResults(const QString &query) {
     model_->clear();
     const QString needle = query.trimmed();
-    if (needle.isEmpty()) return;
+    if (needle.isEmpty()) {
+        if (completer_ && completer_->popup()) {
+            completer_->popup()->hide();
+        }
+        return;
+    }
     for (int index = 0; index < entries_.size(); ++index) {
         const auto &entry = entries_.at(index);
         if (!entry.action || !entry.action->isVisible()) continue;

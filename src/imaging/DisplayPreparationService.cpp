@@ -77,7 +77,13 @@ QImage DisplayPreparationService::renderDisplayImage(const ImageBuffer &buffer,
             } else {
                 const auto *in = reinterpret_cast<const float *>(srcRaw);
                 for (int x = 0; x < w; ++x) {
-                    const int idx = std::clamp(static_cast<int>(std::lround(in[x])), 0, 65535);
+                    const float fv = in[x];
+                    if (!std::isfinite(fv)) {
+                        dst[x] = lutRead[0];
+                        continue;
+                    }
+                    const double clamped = std::clamp(static_cast<double>(fv), 0.0, 65535.0);
+                    const int idx = static_cast<int>(clamped + 0.5);
                     dst[x] = lutRead[idx];
                 }
             }
@@ -128,25 +134,34 @@ DisplayMappingParams DisplayPreparationService::computeAutoWindowLevel(
     localHists.setTo(0);
     const int rowsPerStripe = (h + numStripes - 1) / numStripes;
 
+    std::vector<std::uint64_t> stripeTotals(static_cast<std::size_t>(numStripes), 0ULL);
     auto accumStripe = [&](int s) {
         const int y0 = s * rowsPerStripe;
         const int y1 = std::min(h, y0 + rowsPerStripe);
         if (y0 >= y1) return;
         auto *hist = reinterpret_cast<std::uint32_t *>(localHists.ptr<std::int32_t>(s));
+        std::uint64_t localCount = 0;
         for (int y = y0; y < y1; ++y) {
             const auto *row = buffer.constRowPtr(y);
             if (fmt == PixelFormat::Gray16) {
                 const auto *p16 = reinterpret_cast<const std::uint16_t *>(row);
                 for (int x = 0; x < w; ++x) ++hist[p16[x]];
+                localCount += static_cast<std::uint64_t>(w);
             } else if (fmt == PixelFormat::Gray8) {
                 for (int x = 0; x < w; ++x) ++hist[row[x]];
+                localCount += static_cast<std::uint64_t>(w);
             } else {
                 const auto *pf = reinterpret_cast<const float *>(row);
                 for (int x = 0; x < w; ++x) {
-                    ++hist[static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(pf[x])), 0, 65535))];
+                    const float fv = pf[x];
+                    if (!std::isfinite(fv)) continue;
+                    const double clamped = std::clamp(static_cast<double>(fv), 0.0, 65535.0);
+                    ++hist[static_cast<std::size_t>(static_cast<int>(clamped + 0.5))];
+                    ++localCount;
                 }
             }
         }
+        stripeTotals[static_cast<std::size_t>(s)] = localCount;
     };
 
     if (numStripes <= 1) {
@@ -157,16 +172,19 @@ DisplayMappingParams DisplayPreparationService::computeAutoWindowLevel(
         });
     }
 
+    std::uint64_t validTotal = 0;
     std::vector<std::uint64_t> hist(static_cast<std::size_t>(nBins), 0ULL);
     for (int s = 0; s < numStripes; ++s) {
+        validTotal += stripeTotals[static_cast<std::size_t>(s)];
         const auto *lh = reinterpret_cast<const std::uint32_t *>(localHists.ptr<std::int32_t>(s));
         for (int i = 0; i < nBins; ++i) {
             hist[static_cast<std::size_t>(i)] += lh[i];
         }
     }
+    if (validTotal == 0) return out;
 
     auto findQuantile = [&](double q) -> double {
-        const std::uint64_t target = static_cast<std::uint64_t>(q * static_cast<double>(total - 1));
+        const std::uint64_t target = static_cast<std::uint64_t>(q * static_cast<double>(validTotal - 1));
         std::uint64_t acc = 0;
         for (int i = 0; i < nBins; ++i) {
             acc += hist[static_cast<std::size_t>(i)];
@@ -326,15 +344,18 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
             const auto *sRow = mat.ptr<float>(y);
             for (int x = 0; x < mat.cols; ++x) {
                 if (mRow && !mRow[x]) continue;
-                const int v = std::clamp(static_cast<int>(std::lround(sRow[x])), 0, 65535);
+                const float fv = sRow[x];
+                if (!std::isfinite(fv)) continue;
+                const double dv = static_cast<double>(fv);
+                const int v = static_cast<int>(std::clamp(dv, 0.0, 65535.0) + 0.5);
                 ++fullHist[static_cast<std::size_t>(v)];
                 const int b = std::min(bins - 1, static_cast<int>((static_cast<std::uint64_t>(v) * bins) / 65536ULL));
                 ++out.bins[static_cast<std::size_t>(b)];
-                if (v < minV) minV = v;
-                if (v > maxV) maxV = v;
-                sum += v;
-                sumSq += static_cast<double>(v) * static_cast<double>(v);
-                if (v >= satThresh) ++satCount;
+                if (dv < minV) minV = dv;
+                if (dv > maxV) maxV = dv;
+                sum += dv;
+                sumSq += dv * dv;
+                if (dv >= satThresh) ++satCount;
                 ++total;
             }
         }
@@ -552,7 +573,8 @@ JobHandle DisplayPreparationService::requestFftSpectrumPreview(
     std::uint64_t requestGeneration,
     ImageBuffer buffer,
     QPointer<QObject> receiver,
-    std::function<void(PreparedFftSpectrumResult)> onReady) {
+    std::function<void(PreparedFftSpectrumResult)> onReady,
+    bool logScale) {
     if (buffer.isNull() || !onReady) return {};
 
     const std::uint64_t bufId = buffer.bufferId();
@@ -563,7 +585,7 @@ JobHandle DisplayPreparationService::requestFftSpectrumPreview(
     sub.coalesceKey = QStringLiteral("fft:%1").arg(documentInstanceId);
     sub.inputBuffer = buffer;
     sub.receiver = receiver;
-    sub.work = [buffer, bufId, requestGeneration](const JobExecutionContext &ctx, JobOutcome &out) {
+    sub.work = [buffer, bufId, requestGeneration, logScale](const JobExecutionContext &ctx, JobOutcome &out) {
         if (ctx.isCanceled()) {
             out.canceled = true;
             out.errorKind = JobErrorKind::Canceled;
@@ -572,7 +594,7 @@ JobHandle DisplayPreparationService::requestFftSpectrumPreview(
         auto res = std::make_shared<PreparedFftSpectrumResult>();
         res->bufferId = bufId;
         res->requestGeneration = requestGeneration;
-        res->preview = proc::computeFftSpectrumPreview(buffer.readOnlyMatView());
+        res->preview = proc::computeFftSpectrumPreview(buffer.readOnlyMatView(), logScale);
         out.ok = !res->preview.magnitudeImage.isNull() && !ctx.isCanceled();
         out.payload = std::move(res);
     };

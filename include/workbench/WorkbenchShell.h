@@ -10,7 +10,7 @@
 #include <memory>
 
 class QWidget;
-namespace ads { class CDockAreaWidget; class CDockWidget; }
+namespace ads { class CDockAreaWidget; class CDockWidget; class CFloatingDockContainer; }
 
 namespace workbench {
 
@@ -74,7 +74,10 @@ public:
     bool isDocumentFocused() const;
     void setDocumentHostAddAction(QAction *action);
     void setCloseHandler(std::function<bool()> handler);
+    void setFileDropHandler(std::function<void(const QStringList &)> handler);
     bool setPanelVisible(const QString &id, bool visible);
+    bool showPanel(const QString &id, bool raiseAndActivate = true);
+    bool setPanelTitle(const QString &id, const QString &title);
     bool isPanelVisible(const QString &id) const;
     void resetToDefaultLayout(std::function<void(bool ok)> done = {});
     void captureDefaultLayout();
@@ -89,6 +92,21 @@ public:
     void setChromeIcons(const ChromeIcons &icons);
     void showStatusMessage(const QString &message, bool error = false,
                            int timeoutMs = 5000);
+    void addStatusPill(const QString &id, bool permanent = true, bool withDot = false);
+    void setStatusFieldRich(const QString &id, const QString &text,
+                            const QString &tooltip = QString(),
+                            const QString &statusState = QString());
+    void setStatusFieldVisible(const QString &id, bool visible);
+
+    // Unified task progress bar in the shell status bar (supports cancellation)
+    using TaskCancelCallback = std::function<void()>;
+    quint64 beginTask(const QString &title, int initialPercent = -1,
+                      TaskCancelCallback onCancel = {});
+    void updateTask(quint64 taskId, int percent,
+                    const QString &detail = QString());
+    void finishTask(quint64 taskId);
+    bool cancelTask(quint64 taskId);
+    int activeTaskCount() const;
 
     const ApplicationInfo &application() const override;
     SettingsStore &settings() override;
@@ -131,6 +149,10 @@ private:
     void reorderPinnedTabs(ads::CDockAreaWidget *area);
     void schedulePinnedReorder();
     void forceCloseDocumentNow(const QString &instanceId);
+    void refreshProgressUi();
+    void toggleProgressPopup();
+    void attachActionToShellWindows(QAction *action);
+    void attachAllCommandsToFloatingWindow(ads::CFloatingDockContainer *floating);
     struct Impl;
     std::unique_ptr<Impl> d_;
 };

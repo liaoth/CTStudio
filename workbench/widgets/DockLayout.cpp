@@ -47,10 +47,11 @@ void equalizeSplitPair(ads::CDockAreaWidget *target,
     int available = 0;
     for (int size : sizes) available += size;
     for (int i = 0; i < sizes.size(); ++i) {
-        if (i != first && i != second && priorSizes.contains(splitter->widget(i))) {
+        if (i == first || i == second) continue;
+        if (priorSizes.contains(splitter->widget(i))) {
             sizes[i] = priorSizes.value(splitter->widget(i));
-            available -= sizes[i];
         }
+        available -= sizes[i];
     }
     if (available <= 0) return;
     sizes[first] = available / 2;
@@ -214,11 +215,12 @@ private:
     bool isToolRegion(const QPoint &globalPos) const {
         if (!outer_) return false;
         auto *hostArea = hostDock_ ? hostDock_->dockAreaWidget() : nullptr;
+        // Check floating containers first (higher Z-order above main window)
         for (auto *container : outer_->dockContainers()) {
-            if (!container || !container->isVisible()) continue;
-            auto *area = container->dockAreaAt(globalPos);
-            if (!area) continue;
-            if (container != outer_) return true;
+            if (!container || !container->isVisible() || container == outer_) continue;
+            if (container->dockAreaAt(globalPos)) return true;
+        }
+        if (auto *area = outer_->dockAreaAt(globalPos)) {
             if (area != hostArea) return true;
         }
         return false;
@@ -226,9 +228,23 @@ private:
 
     ads::CDockAreaWidget *areaAt(const QPoint &globalPos) const {
         if (!inner_) return nullptr;
+        // Check top-level window under cursor first for accurate floating Z-order
+        if (auto *top = QApplication::topLevelAt(globalPos)) {
+            if (auto *floating = qobject_cast<ads::CFloatingDockContainer *>(top)) {
+                if (floating->dockContainer() &&
+                    floating->dockContainer()->dockManager() == inner_) {
+                    if (auto *area = floating->dockContainer()->dockAreaAt(globalPos)) {
+                        return area;
+                    }
+                }
+            }
+        }
         for (auto *container : inner_->dockContainers()) {
-            if (!container || !container->isVisible()) continue;
+            if (!container || !container->isVisible() || container == inner_) continue;
             if (auto *area = container->dockAreaAt(globalPos)) return area;
+        }
+        if (inner_->isVisible()) {
+            if (auto *area = inner_->dockAreaAt(globalPos)) return area;
         }
         return nullptr;
     }

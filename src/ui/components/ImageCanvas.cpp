@@ -40,26 +40,116 @@ double pointToSegmentDistance(const QPointF &p, const QPointF &a, const QPointF 
     return std::hypot(p.x() - proj.x(), p.y() - proj.y());
 }
 
+Qt::PenStyle penStyleFromSetting(int v) {
+    if (v == 0) return Qt::SolidLine;
+    if (v == 2) return Qt::DashDotLine;
+    return Qt::DashLine;
+}
+
+QString formatMeasurementCalloutImpl(const proc::MeasurementItem &item, double pixelSpacingMm) {
+    const auto &s = AppSettings::instance();
+    const int unitMode = s.measurementUnit(); // 0=Auto, 1=mm, 2=um, 3=px
+    const int dec = s.measurementDecimals();
+    const bool showStats = s.measurementShowStats();
+
+    const bool hasCalibration = (pixelSpacingMm > 1e-9);
+    auto fmtLen = [&](double px) -> QString {
+        if (unitMode == 3 || !hasCalibration) {
+            return QStringLiteral("%1 px").arg(px, 0, 'f', dec);
+        }
+        if (unitMode == 2) {
+            return QStringLiteral("%1 µm").arg(px * pixelSpacingMm * 1000.0, 0, 'f', dec);
+        }
+        return QStringLiteral("%1 mm").arg(px * pixelSpacingMm, 0, 'f', dec);
+    };
+    auto fmtArea = [&](double px2) -> QString {
+        if (unitMode == 3 || !hasCalibration) {
+            return QStringLiteral("%1 px²").arg(px2, 0, 'f', dec);
+        }
+        if (unitMode == 2) {
+            return QStringLiteral("%1 µm²").arg(px2 * pixelSpacingMm * pixelSpacingMm * 1e6, 0, 'f', dec);
+        }
+        return QStringLiteral("%1 mm²").arg(px2 * pixelSpacingMm * pixelSpacingMm, 0, 'f', dec);
+    };
+
+    QString out;
+    switch (item.kind) {
+    case proc::MeasurementKind::Line: {
+        const double len = (item.autoEdgeEnabled && item.edgeDetected)
+                               ? item.edgeDistancePx : item.fullLengthPx;
+        out = fmtLen(len);
+        if (item.autoEdgeEnabled && item.edgeDetected) out += QStringLiteral(" (寻边)");
+        break;
+    }
+    case proc::MeasurementKind::Profile:
+        out = QStringLiteral("剖面 %1").arg(fmtLen(item.fullLengthPx));
+        break;
+    case proc::MeasurementKind::Angle:
+        out = QStringLiteral("%1°").arg(item.angleDeg, 0, 'f', dec);
+        break;
+    case proc::MeasurementKind::Circle:
+        out = QStringLiteral("Ø %1 · A %2").arg(fmtLen(item.radiusPx * 2.0), fmtArea(item.areaPx2));
+        break;
+    case proc::MeasurementKind::Ellipse:
+    case proc::MeasurementKind::Rectangle:
+        out = QStringLiteral("%1 × %2 · A %3")
+                  .arg(fmtLen(item.widthPx), fmtLen(item.heightPx), fmtArea(item.areaPx2));
+        break;
+    case proc::MeasurementKind::Polygon:
+        out = QStringLiteral("A %1 · P %2").arg(fmtArea(item.areaPx2), fmtLen(item.perimeterPx));
+        break;
+    }
+    if (showStats && item.roiStats.valid) {
+        out += QStringLiteral(" · μ %1").arg(item.roiStats.meanVal, 0, 'f', 1);
+    }
+    return out;
+}
+
 void drawCalloutPill(QPainter &painter, const QPointF &anchor, const QString &text,
                      bool selected) {
     if (text.isEmpty()) return;
+    const auto &s = AppSettings::instance();
     QFont font(QStringLiteral("Cascadia Mono"));
-    font.setPointSizeF(8.5);
+    font.setPointSizeF(static_cast<double>(s.measurementFontSize()));
     font.setWeight(QFont::Medium);
     painter.setFont(font);
     const QFontMetricsF fm(font);
     const QRectF textRect = fm.boundingRect(text);
-    const QRectF box(anchor.x() + 8.0, anchor.y() - textRect.height() - 10.0,
-                     textRect.width() + 12.0, textRect.height() + 6.0);
-    const auto &tok = theme::tokens();
-    painter.setBrush(QColor(24, 24, 24, 232));
-    painter.setPen(QPen(selected ? QColor(QStringLiteral("#CCA700")) : tok.accent, 1.0));
+    const qreal bw = textRect.width() + 12.0;
+    const qreal bh = textRect.height() + 6.0;
+    const QRect vp = painter.viewport();
+    qreal bx = anchor.x() + 8.0;
+    qreal by = anchor.y() - textRect.height() - 10.0;
+    if (vp.width() > bw + 8.0) {
+        bx = std::clamp(bx, 4.0, static_cast<qreal>(vp.width()) - bw - 4.0);
+    }
+    if (vp.height() > bh + 8.0) {
+        by = std::clamp(by, 4.0, static_cast<qreal>(vp.height()) - bh - 4.0);
+    }
+    const QRectF box(bx, by, bw, bh);
+    QColor bg(s.measurementLabelBgColor());
+    if (!bg.isValid()) bg = QColor(24, 24, 24);
+    bg.setAlpha(qRound(s.measurementLabelBgOpacity() * 2.55));
+    QColor border(selected ? s.measurementSelectedColor() : s.measurementColor());
+    if (!border.isValid()) border = selected ? QColor(QStringLiteral("#FFBE32")) : QColor(QStringLiteral("#3CE1FF"));
+    border.setAlpha(qRound(s.measurementOpacity() * 2.55));
+    QColor fg(s.measurementTextColor());
+    if (!fg.isValid()) fg = QColor(QStringLiteral("#F5F7FA"));
+    fg.setAlpha(qRound(s.measurementOpacity() * 2.55));
+
+    painter.setBrush(bg);
+    painter.setPen(QPen(border, 1.0));
     painter.drawRoundedRect(box, 3.0, 3.0);
-    painter.setPen(QColor(QStringLiteral("#F0F0F0")));
+    painter.setPen(fg);
     painter.drawText(box, Qt::AlignCenter, text);
 }
 
 } // namespace
+
+QString ImageCanvas::formatMeasurementCallout(const proc::MeasurementItem &item,
+                                              double pixelSpacingMm) {
+    return formatMeasurementCalloutImpl(item, pixelSpacingMm);
+}
 
 ImageCanvas::ImageCanvas(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("ImageCanvas"));
@@ -82,6 +172,8 @@ ImageCanvas::ImageCanvas(QWidget *parent) : QWidget(parent) {
     eo.gradientThresholdRatio = s.edgeDetectThresholdRatio();
     eo.polarity = static_cast<proc::EdgePolarity>(s.edgeDetectPolarity());
     ownedFallbackDoc_->setEdgeDetectOptionsDirect(eo);
+    crosshair_.enabled = s.crosshairEnabledByDefault();
+    reloadAppearanceFromSettings();
 }
 
 void ImageCanvas::bindDocument(imaging::ImageDocument *document) {
@@ -106,11 +198,14 @@ void ImageCanvas::applyStatsToFrameStats(const imaging::CachedBufferStats &cache
 }
 
 void ImageCanvas::syncFromDocument(bool resetView, const io::LoadedCtImage *viewPreset) {
+    filterPreviewBuffer_ = {};
     showingRawComparison_ = false;
     draft_.reset();
     selectedMeasurementId_ = 0;
     draggingHandle_ = false;
     displayedBufferId_ = 0;
+    ++displayMappingVersion_;
+    displayedMappingVersion_ = 0;
 
     if (!hasImage()) {
         display_ = QImage();
@@ -146,10 +241,15 @@ void ImageCanvas::syncFromDocument(bool resetView, const io::LoadedCtImage *view
 }
 
 void ImageCanvas::refreshPresentationFromDocument(bool pixelsChanged) {
+    if (pixelsChanged && !filterPreviewBuffer_.isNull()) {
+        filterPreviewBuffer_ = {};
+        ++displayMappingVersion_;
+    }
     if (!hasImage()) {
         display_ = QImage();
         stats_ = FrameStats{};
         displayedBufferId_ = 0;
+        displayedMappingVersion_ = 0;
         showingRawComparison_ = false;
         update();
         return;
@@ -174,14 +274,23 @@ void ImageCanvas::refreshPresentationFromDocument(bool pixelsChanged) {
     notifyStateChanged();
 }
 
+void ImageCanvas::setFilterPreviewBuffer(imaging::ImageBuffer buffer) {
+    if (filterPreviewBuffer_.isNull() && buffer.isNull()) return;
+    filterPreviewBuffer_ = std::move(buffer);
+    ++displayMappingVersion_;
+    refreshPresentationFromDocument(false);
+}
+
 void ImageCanvas::presentPreparedDisplay(const QImage &display,
                                          const imaging::CachedBufferStats &stats,
                                          bool wasEmptyBeforePresent,
-                                         bool sizeChanged) {
+                                         bool sizeChanged,
+                                         std::uint64_t mappingVersion) {
     if (!hasImage()) {
         display_ = QImage();
         stats_ = FrameStats{};
         displayedBufferId_ = 0;
+        displayedMappingVersion_ = 0;
         update();
         return;
     }
@@ -193,8 +302,11 @@ void ImageCanvas::presentPreparedDisplay(const QImage &display,
         applyStatsToFrameStats(stats);
     }
     if (!display.isNull()) {
-        display_ = display;
-        displayedBufferId_ = activeBuffer().bufferId();
+        if (mappingVersion == 0 || mappingVersion == displayMappingVersion_) {
+            display_ = display;
+            displayedBufferId_ = activeBuffer().bufferId();
+            displayedMappingVersion_ = (mappingVersion != 0) ? mappingVersion : displayMappingVersion_;
+        }
     } else {
         rebuildDisplay();
     }
@@ -218,12 +330,16 @@ void ImageCanvas::syncWindowStateWithoutRebuild(double center, double width,
     state_.width = clampWindowWidth(width, maximum);
     state_.gamma = std::clamp(gamma, 0.05, 10.0);
     state_.invert = invert;
+    ++displayMappingVersion_;
 }
 
-void ImageCanvas::setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId) {
+void ImageCanvas::setPreparedDisplayOnly(const QImage &display, std::uint64_t bufferId,
+                                         std::uint64_t mappingVersion) {
     if (display.isNull() || activeBuffer().bufferId() != bufferId) return;
+    if (mappingVersion != 0 && mappingVersion != displayMappingVersion_) return;
     display_ = display;
     displayedBufferId_ = bufferId;
+    displayedMappingVersion_ = (mappingVersion != 0) ? mappingVersion : displayMappingVersion_;
     update();
 }
 
@@ -363,6 +479,7 @@ void ImageCanvas::setCompareRaw(bool showRaw) {
     }
     if (showingRawComparison_ == showRaw) return;
     showingRawComparison_ = showRaw;
+    ++displayMappingVersion_;
     const auto &buf = activeBuffer();
     const std::uint64_t pixels =
         static_cast<std::uint64_t>(buf.width()) * static_cast<std::uint64_t>(buf.height());
@@ -380,6 +497,8 @@ void ImageCanvas::clear() {
     document()->clear();
     display_ = QImage();
     displayedBufferId_ = 0;
+    ++displayMappingVersion_;
+    displayedMappingVersion_ = 0;
     stats_ = FrameStats{};
     showingRawComparison_ = false;
     fitPending_ = false;
@@ -452,6 +571,9 @@ void ImageCanvas::removeMeasurementDirect(std::uint64_t id) {
 
 void ImageCanvas::setMeasurementsDirect(std::vector<proc::MeasurementItem> items) {
     document()->setMeasurementsDirect(std::move(items));
+    if (selectedMeasurementId_ != 0 && !document()->findMeasurementMutable(selectedMeasurementId_)) {
+        selectedMeasurementId_ = 0;
+    }
     update();
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
@@ -478,7 +600,11 @@ void ImageCanvas::setDefectOverlayMask(const QImage &mask8U, bool visible) {
                        : mask8U.convertToFormat(QImage::Format_Grayscale8);
         QImage rgba(g.size(), QImage::Format_ARGB32_Premultiplied);
         rgba.fill(Qt::transparent);
-        const QRgb redPx = qPremultiply(qRgba(239, 68, 68, 196));
+        const auto &s = AppSettings::instance();
+        QColor dc(s.defectOverlayColor());
+        if (!dc.isValid()) dc = QColor(239, 68, 68);
+        const int alpha = qRound(s.defectOverlayOpacity() * 2.55);
+        const QRgb redPx = qPremultiply(qRgba(dc.red(), dc.green(), dc.blue(), alpha));
         for (int y = 0; y < g.height(); ++y) {
             const auto *srcRow = g.constScanLine(y);
             auto *dstRow = reinterpret_cast<QRgb *>(rgba.scanLine(y));
@@ -584,6 +710,27 @@ bool ImageCanvas::autoWindowLevelFromSelectedRoi(double lowPct, double highPct) 
     const cv::Mat mask = proc::buildMeasurementMask(*roi, mat.size());
     if (mask.empty() || cv::countNonZero(mask) <= 0) return false;
 
+    if (mat.depth() == CV_32F) {
+        std::vector<double> vals;
+        for (int y = 0; y < mat.rows; ++y) {
+            const auto *mRow = mask.ptr<std::uint8_t>(y);
+            const auto *sRow = mat.ptr<float>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow[x] && std::isfinite(sRow[x])) {
+                    vals.push_back(static_cast<double>(sRow[x]));
+                }
+            }
+        }
+        if (vals.empty()) return false;
+        std::sort(vals.begin(), vals.end());
+        const std::size_t n = vals.size();
+        const double lo = vals[static_cast<std::size_t>(std::clamp(lowPct, 0.0, 1.0) * static_cast<double>(n - 1))];
+        const double hi = vals[static_cast<std::size_t>(std::clamp(highPct, 0.0, 1.0) * static_cast<double>(n - 1))];
+        const double span = std::max(16.0, hi - lo);
+        applyWindowLevel(lo + span * 0.5, span, state_.gamma, state_.invert);
+        return true;
+    }
+
     const int nBins = (mat.depth() == CV_16U) ? 65536 : 256;
     std::vector<std::uint64_t> hist(static_cast<std::size_t>(nBins), 0);
     std::uint64_t total = 0;
@@ -664,6 +811,46 @@ ImageCanvas::DetailedHistogram ImageCanvas::computeDetailedHistogram(int numBins
     }
     if (!out.usingRoi) {
         out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(mat.cols).arg(mat.rows);
+    }
+
+    if (mat.depth() == CV_32F) {
+        std::vector<double> vals;
+        double sumF = 0.0;
+        double sumSqF = 0.0;
+        std::uint64_t satCountF = 0;
+        const double satThreshF = out.rangeMax * 0.995;
+        const double invRange = 1.0 / std::max(1.0, out.rangeMax);
+        for (int y = 0; y < mat.rows; ++y) {
+            const auto *mRow = out.usingRoi ? mask.ptr<std::uint8_t>(y) : nullptr;
+            const auto *sRow = mat.ptr<float>(y);
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow && !mRow[x]) continue;
+                const float fv = sRow[x];
+                if (!std::isfinite(fv)) continue;
+                const double dv = static_cast<double>(fv);
+                vals.push_back(dv);
+                sumF += dv;
+                sumSqF += dv * dv;
+                if (dv >= satThreshF) ++satCountF;
+                const double norm = std::clamp(dv * invRange, 0.0, 1.0);
+                const int b = std::clamp(static_cast<int>(norm * (bins - 1)), 0, bins - 1);
+                ++out.bins[static_cast<std::size_t>(b)];
+            }
+        }
+        if (vals.empty()) return out;
+        std::sort(vals.begin(), vals.end());
+        const std::size_t n = vals.size();
+        const double invN = 1.0 / static_cast<double>(n);
+        out.valid = true;
+        out.minVal = vals.front();
+        out.maxVal = vals.back();
+        out.meanVal = sumF * invN;
+        out.stdDev = std::sqrt(std::max(0.0, sumSqF * invN - out.meanVal * out.meanVal));
+        out.p05Val = vals[static_cast<std::size_t>(0.05 * static_cast<double>(n - 1))];
+        out.medianVal = vals[n / 2];
+        out.p95Val = vals[static_cast<std::size_t>(0.95 * static_cast<double>(n - 1))];
+        out.saturatedRatio = static_cast<double>(satCountF) / static_cast<double>(n);
+        return out;
     }
 
     const int fullLevels = (mat.depth() == CV_16U) ? 65536 : 256;
@@ -789,7 +976,7 @@ void ImageCanvas::resetWindowToImage() {
     const double maximum = maximumValue();
     state_.center = maximum * 0.5;
     state_.width = maximum + 1.0;
-    state_.gamma = 1.0;
+    state_.gamma = std::clamp(AppSettings::instance().defaultGamma(), 0.05, 10.0);
     state_.invert = false;
 }
 
@@ -798,6 +985,7 @@ void ImageCanvas::rebuildDisplay() {
     if (buf.isNull()) {
         display_ = QImage();
         displayedBufferId_ = 0;
+        displayedMappingVersion_ = 0;
         return;
     }
     const bool is16 = (buf.format() != imaging::PixelFormat::Gray8);
@@ -806,6 +994,7 @@ void ImageCanvas::rebuildDisplay() {
         std::abs(state_.width - 256.0) < 1e-6) {
         display_ = buf.toQImage();
         displayedBufferId_ = buf.bufferId();
+        displayedMappingVersion_ = displayMappingVersion_;
         return;
     }
     if (display_.size() != buf.size() ||
@@ -875,6 +1064,7 @@ void ImageCanvas::rebuildDisplay() {
         }
     }
     displayedBufferId_ = buf.bufferId();
+    displayedMappingVersion_ = displayMappingVersion_;
 }
 
 QRectF ImageCanvas::targetRect() const {
@@ -956,6 +1146,7 @@ void ImageCanvas::setViewState(const ViewState &state, bool notify) {
     fitPending_ = false;
     clampPan();
     if (displayDirty) {
+        ++displayMappingVersion_;
         if (onDisplayMappingRequested) {
             onDisplayMappingRequested(state_);
         } else {
@@ -1006,6 +1197,7 @@ void ImageCanvas::applyWindowLevel(double center, double width, double gamma,
     state_.width = clampWindowWidth(width, maximum);
     state_.gamma = std::clamp(gamma, 0.05, 10.0);
     state_.invert = invert;
+    ++displayMappingVersion_;
     if (onDisplayMappingRequested) {
         onDisplayMappingRequested(state_);
     } else {
@@ -1015,19 +1207,144 @@ void ImageCanvas::applyWindowLevel(double center, double width, double gamma,
     notifyStateChanged();
 }
 
+void ImageCanvas::setCrosshairEnabled(bool enabled) {
+    if (crosshair_.enabled == enabled) return;
+    crosshair_.enabled = enabled;
+    if (enabled && hasImage() && (crosshair_.position.x() < 0.0 || crosshair_.position.y() < 0.0)) {
+        const QSize sz = imageSize();
+        crosshair_.position = QPointF(sz.width() * 0.5, sz.height() * 0.5);
+    }
+    update();
+    if (onCrosshairChanged) onCrosshairChanged();
+}
+
+void ImageCanvas::setCrosshairPosition(const QPointF &imgPos) {
+    QPointF clamped = imgPos;
+    if (hasImage()) {
+        const QSize sz = imageSize();
+        clamped.setX(std::clamp(clamped.x(), 0.0, static_cast<double>(std::max(0, sz.width() - 1))));
+        clamped.setY(std::clamp(clamped.y(), 0.0, static_cast<double>(std::max(0, sz.height() - 1))));
+    }
+    if (std::abs(crosshair_.position.x() - clamped.x()) < 1e-4 &&
+        std::abs(crosshair_.position.y() - clamped.y()) < 1e-4) {
+        return;
+    }
+    crosshair_.position = clamped;
+    update();
+    if (onCrosshairChanged) onCrosshairChanged();
+}
+
+void ImageCanvas::centerCrosshair() {
+    if (!hasImage()) return;
+    const QSize sz = imageSize();
+    setCrosshairPosition(QPointF(sz.width() * 0.5, sz.height() * 0.5));
+}
+
+void ImageCanvas::setCrosshairStyle(const QColor &color, int lineWidth, Qt::PenStyle style,
+                                    int opacity, int centerGap, bool showCoords) {
+    if (color.isValid()) crosshair_.color = color;
+    crosshair_.lineWidth = std::clamp(lineWidth, 1, 8);
+    crosshair_.lineStyle = style;
+    crosshair_.opacity = std::clamp(opacity, 15, 100);
+    crosshair_.centerGap = std::clamp(centerGap, 0, 40);
+    crosshair_.showCoords = showCoords;
+    update();
+    if (onCrosshairChanged) onCrosshairChanged();
+}
+
+void ImageCanvas::reloadAppearanceFromSettings() {
+    const auto &s = AppSettings::instance();
+    QColor cc(s.crosshairColor());
+    if (!cc.isValid()) cc = QColor(QStringLiteral("#00E5A0"));
+    crosshair_.color = cc;
+    crosshair_.lineWidth = s.crosshairLineWidth();
+    crosshair_.lineStyle = penStyleFromSetting(s.crosshairLineStyle());
+    crosshair_.opacity = s.crosshairOpacity();
+    crosshair_.centerGap = s.crosshairCenterGap();
+    crosshair_.showCoords = s.crosshairShowCoords();
+    if (showDefectOverlay_ && !defectOverlayMask_.isNull()) {
+        setDefectOverlayMask(defectOverlayMask_, true);
+    }
+    update();
+}
+
+bool ImageCanvas::hitTestCrosshair(const QPointF &widgetPos) const {
+    if (!crosshair_.enabled || !hasImage()) return false;
+    const QPointF center = imageToWidget(crosshair_.position);
+    return std::hypot(widgetPos.x() - center.x(), widgetPos.y() - center.y()) <= 12.0;
+}
+
+void ImageCanvas::drawCrosshair(QPainter &painter) const {
+    if (!crosshair_.enabled || !hasImage()) return;
+    QPointF pos = crosshair_.position;
+    if (pos.x() < 0.0 || pos.y() < 0.0) {
+        const QSize sz = imageSize();
+        pos = QPointF(sz.width() * 0.5, sz.height() * 0.5);
+    }
+    const QRectF target = targetRect();
+    const QPointF c = imageToWidget(pos);
+
+    QColor col = crosshair_.color.isValid() ? crosshair_.color : QColor(QStringLiteral("#00E5A0"));
+    col.setAlpha(qRound(crosshair_.opacity * 2.55));
+    QPen pen(col, static_cast<qreal>(crosshair_.lineWidth), crosshair_.lineStyle);
+    pen.setCosmetic(true);
+
+    painter.save();
+    painter.setClipRect(target);
+    painter.setPen(pen);
+    const double gap = static_cast<double>(crosshair_.centerGap);
+    if (gap <= 0.5) {
+        painter.drawLine(QPointF(target.left(), c.y()), QPointF(target.right(), c.y()));
+        painter.drawLine(QPointF(c.x(), target.top()), QPointF(c.x(), target.bottom()));
+    } else {
+        painter.drawLine(QPointF(target.left(), c.y()), QPointF(c.x() - gap, c.y()));
+        painter.drawLine(QPointF(c.x() + gap, c.y()), QPointF(target.right(), c.y()));
+        painter.drawLine(QPointF(c.x(), target.top()), QPointF(c.x(), c.y() - gap));
+        painter.drawLine(QPointF(c.x(), c.y() + gap), QPointF(c.x(), target.bottom()));
+        QPen dotPen(col, 1.0, Qt::SolidLine);
+        painter.setPen(dotPen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(c, 2.5, 2.5);
+    }
+    if (crosshair_.showCoords) {
+        painter.setClipping(false);
+        const QString coordText = QStringLiteral("(%1, %2)")
+                                      .arg(std::lround(pos.x()))
+                                      .arg(std::lround(pos.y()));
+        QFont cf(QStringLiteral("Cascadia Mono"));
+        cf.setPointSizeF(8.5);
+        painter.setFont(cf);
+        const QRectF tr = QFontMetricsF(cf).boundingRect(coordText);
+        const QRectF pill(c.x() + 10.0, c.y() + 10.0, tr.width() + 10.0, tr.height() + 4.0);
+        painter.setBrush(QColor(16, 20, 28, 210));
+        painter.setPen(QPen(col, 1.0));
+        painter.drawRoundedRect(pill, 3.0, 3.0);
+        painter.setPen(QColor(QStringLiteral("#F0F4F8")));
+        painter.drawText(pill, Qt::AlignCenter, coordText);
+    }
+    painter.restore();
+}
+
 void ImageCanvas::drawSingleMeasurement(QPainter &painter,
                                         const proc::MeasurementItem &item,
                                         bool selected,
                                         bool isDraft) const {
     if (item.points.isEmpty()) return;
-    const QColor mainColor = selected
-                                 ? QColor(QStringLiteral("#F59E0B"))
-                                 : (isDraft ? QColor(QStringLiteral("#38BDF8"))
-                                            : QColor(QStringLiteral("#4F94FF")));
-    const QColor fillColor = selected ? QColor(245, 158, 11, 32)
-                                      : QColor(56, 189, 248, 28);
-    QPen mainPen(mainColor, selected ? 2.2 : 1.7);
+    const auto &s = AppSettings::instance();
+    const int alpha = qRound(s.measurementOpacity() * 2.55);
+    QColor baseColor(selected ? s.measurementSelectedColor() : s.measurementColor());
+    if (!baseColor.isValid()) {
+        baseColor = selected ? QColor(QStringLiteral("#FFBE32")) : QColor(QStringLiteral("#3CE1FF"));
+    }
+    if (isDraft && !selected) baseColor = baseColor.lighter(115);
+    baseColor.setAlpha(alpha);
+    const QColor mainColor = baseColor;
+    QColor fillColor = mainColor;
+    fillColor.setAlpha(std::min(alpha, 34));
+    const double baseW = static_cast<double>(s.measurementLineWidth());
+    QPen mainPen(mainColor, selected ? baseW + 0.6 : baseW);
     if (isDraft) mainPen.setStyle(Qt::DashLine);
+    const QString calloutText = formatMeasurementCallout(item, pixelSpacingMm());
 
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
@@ -1070,8 +1387,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
             painter.drawEllipse(e1, 3.0, 3.0);
             painter.drawEllipse(e2, 3.0, 3.0);
         }
-        drawCalloutPill(painter, (w1 + w2) * 0.5,
-                        item.primaryDisplayText(pixelSpacingMm()), selected);
+        drawCalloutPill(painter, (w1 + w2) * 0.5, calloutText, selected);
         break;
     }
     case proc::MeasurementKind::Profile: {
@@ -1105,8 +1421,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
             painter.setBrush(profColor);
             painter.drawPolygon(arrow);
         }
-        drawCalloutPill(painter, (w1 + w2) * 0.5,
-                        item.primaryDisplayText(pixelSpacingMm()), selected);
+        drawCalloutPill(painter, (w1 + w2) * 0.5, calloutText, selected);
         break;
     }
     case proc::MeasurementKind::Angle: {
@@ -1129,8 +1444,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
                 painter.setPen(QPen(QColor(QStringLiteral("#22D3EE")), 1.6));
                 painter.drawArc(arcRect, static_cast<int>(std::lround(a1 * 16.0)),
                                 static_cast<int>(std::lround(span * 16.0)));
-                drawCalloutPill(painter, wv,
-                                item.primaryDisplayText(pixelSpacingMm()), selected);
+                drawCalloutPill(painter, wv, calloutText, selected);
             }
         }
         break;
@@ -1145,8 +1459,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
         painter.drawEllipse(wc, rW, rW);
         painter.setPen(QPen(mainColor, 1.0, Qt::DotLine));
         painter.drawLine(wc, wr);
-        drawCalloutPill(painter, QPointF(wc.x(), wc.y() - rW),
-                        item.primaryDisplayText(pixelSpacingMm()), selected);
+        drawCalloutPill(painter, QPointF(wc.x(), wc.y() - rW), calloutText, selected);
         break;
     }
     case proc::MeasurementKind::Ellipse: {
@@ -1156,8 +1469,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
         painter.setPen(mainPen);
         painter.setBrush(fillColor);
         painter.drawEllipse(r);
-        drawCalloutPill(painter, QPointF(r.center().x(), r.top()),
-                        item.primaryDisplayText(pixelSpacingMm()), selected);
+        drawCalloutPill(painter, QPointF(r.center().x(), r.top()), calloutText, selected);
         break;
     }
     case proc::MeasurementKind::Rectangle: {
@@ -1167,8 +1479,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
         painter.setPen(mainPen);
         painter.setBrush(fillColor);
         painter.drawRect(r);
-        drawCalloutPill(painter, QPointF(r.left(), r.top()),
-                        item.primaryDisplayText(pixelSpacingMm()), selected);
+        drawCalloutPill(painter, QPointF(r.left(), r.top()), calloutText, selected);
         break;
     }
     case proc::MeasurementKind::Polygon: {
@@ -1184,8 +1495,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
             painter.setBrush(fillColor);
             painter.drawPolygon(poly);
             if (!poly.isEmpty()) {
-                drawCalloutPill(painter, poly.boundingRect().topLeft(),
-                                item.primaryDisplayText(pixelSpacingMm()), selected);
+                drawCalloutPill(painter, poly.boundingRect().topLeft(), calloutText, selected);
             }
         }
         break;
@@ -1193,12 +1503,12 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
     }
 
     // Draw crisp control handles
+    const double hr = static_cast<double>(s.measurementHandleSize());
     painter.setPen(QPen(QColor(QStringLiteral("#0F172A")), 1.2));
-    painter.setBrush(selected ? QColor(QStringLiteral("#F59E0B"))
-                              : QColor(QStringLiteral("#E2E8F0")));
+    painter.setBrush(selected ? mainColor : QColor(QStringLiteral("#E2E8F0")));
     for (const auto &p : item.points) {
-        painter.drawEllipse(imageToWidget(p), selected ? 4.5 : 3.5,
-                            selected ? 4.5 : 3.5);
+        painter.drawEllipse(imageToWidget(p), selected ? hr : std::max(2.5, hr - 1.0),
+                            selected ? hr : std::max(2.5, hr - 1.0));
     }
     painter.restore();
 }
@@ -1242,8 +1552,9 @@ void ImageCanvas::paintEvent(QPaintEvent *) {
     painter.setPen(QPen(QColor(255, 255, 255, 32), 1));
     painter.drawRect(target.adjusted(-0.5, -0.5, 0.5, 0.5));
 
-    // Overlay measurements in image coordinates
+    // Overlay measurements & configurable crosshair in image coordinates
     drawMeasurements(painter);
+    drawCrosshair(painter);
 
     // Non-destructive raw/filtered badge at top-left when processed
     if (hasProcessedImage()) {
@@ -1458,7 +1769,21 @@ void ImageCanvas::mousePressEvent(QMouseEvent *event) {
         return;
     }
 
+    if (crosshair_.enabled && (event->modifiers() & Qt::AltModifier)) {
+        draggingCrosshair_ = true;
+        setCrosshairPosition(QPointF(std::floor(imgPos.x()), std::floor(imgPos.y())));
+        setCursor(Qt::CrossCursor);
+        event->accept();
+        return;
+    }
+
     if (toolMode_ == ToolMode::Pan) {
+        if (hitTestCrosshair(wPos)) {
+            draggingCrosshair_ = true;
+            setCursor(Qt::CrossCursor);
+            event->accept();
+            return;
+        }
         std::uint64_t hitId = 0;
         int handleIdx = -1;
         if (hitTestHandle(wPos, &hitId, &handleIdx)) {
@@ -1552,6 +1877,13 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
     const QPointF imgPos = widgetToImage(position);
     hoverImagePt_ = imgPos;
 
+    if (draggingCrosshair_) {
+        setCrosshairPosition(QPointF(std::floor(imgPos.x()), std::floor(imgPos.y())));
+        updateProbe(position);
+        event->accept();
+        return;
+    }
+
     if (draggingHandle_) {
         if (auto *m = document()->findMeasurementMutable(draggingId_);
             m && draggingHandleIdx_ >= 0 && draggingHandleIdx_ < m->points.size()) {
@@ -1639,6 +1971,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
         state_.width = clampWindowWidth(state_.width * std::exp(dx * 0.008), maximum);
         state_.center = std::clamp(
             state_.center + dy * (state_.width / std::max(1, height())), 0.0, maximum);
+        ++displayMappingVersion_;
         if (onDisplayMappingRequested) {
             onDisplayMappingRequested(state_);
         } else {
@@ -1655,17 +1988,35 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
 
 void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton) {
+        if (draggingCrosshair_) {
+            draggingCrosshair_ = false;
+            updateCursorForMode();
+            event->accept();
+            return;
+        }
         if (draggingHandle_) {
             draggingHandle_ = false;
             updateCursorForMode();
             if (auto *m = document()->findMeasurementMutable(draggingId_)) {
-                if (onInteractiveMetrologyUpdated) {
-                    onInteractiveMetrologyUpdated();
-                } else {
-                    proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+                bool geometryChanged = (m->points.size() != dragStartSnapshot_.points.size());
+                if (!geometryChanged) {
+                    for (int i = 0; i < m->points.size(); ++i) {
+                        if (std::hypot(m->points[i].x() - dragStartSnapshot_.points[i].x(),
+                                       m->points[i].y() - dragStartSnapshot_.points[i].y()) > 1e-6) {
+                            geometryChanged = true;
+                            break;
+                        }
+                    }
                 }
-                if (onMeasurementModified) {
-                    onMeasurementModified(dragStartSnapshot_, *m);
+                if (geometryChanged) {
+                    if (onInteractiveMetrologyUpdated) {
+                        onInteractiveMetrologyUpdated();
+                    } else {
+                        proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+                    }
+                    if (onMeasurementModified) {
+                        onMeasurementModified(dragStartSnapshot_, *m);
+                    }
                 }
             }
             event->accept();
@@ -1759,16 +2110,6 @@ void ImageCanvas::keyPressEvent(QKeyEvent *event) {
                 event->accept();
                 return;
             }
-        }
-        if (event->key() == Qt::Key_F) {
-            fitToWindow();
-            event->accept();
-            return;
-        }
-        if (event->key() == Qt::Key_1) {
-            actualSize();
-            event->accept();
-            return;
         }
     }
     QWidget::keyPressEvent(event);

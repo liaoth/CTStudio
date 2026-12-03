@@ -231,7 +231,12 @@ DLineDetector::~DLineDetector() = default;
 
 DetectorSnapshot DLineDetector::snapshot() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->snap;
+    DetectorSnapshot copy = impl_->snap;
+    if (!impl_->opts.useRealHardware && copy.connection == ConnectionState::Connected &&
+        copy.quality == DataQuality::Fresh) {
+        copy.updatedAt = SteadyClock::now();
+    }
+    return copy;
 }
 
 CommandResult DLineDetector::connect() {
@@ -431,12 +436,31 @@ std::optional<LineBlock> DLineDetector::pollLineBlock(std::chrono::milliseconds 
 CommandResult DLineDetector::runInternalCalibration(bool, int,
                                                     const CommandRequest &req) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->opts.useRealHardware || impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::rejected(
+            ErrorInfo::make(impl_->opts.useRealHardware ? ErrorCategory::CapabilityUnsupported
+                                                        : ErrorCategory::NotReady,
+                            "DLINE", "runInternalCalibration",
+                            impl_->opts.useRealHardware
+                                ? "H04 线阵探测器实机 SDK 未确认，禁止模拟内部校准成功"
+                                : "DLINE 未连接，无法执行内部校准",
+                            0, impl_->opts.useRealHardware),
+            req.commandId);
+    }
     impl_->snap.internalCalibrationAvailable = true;
     impl_->snap.updatedAt = SteadyClock::now();
     return CommandResult::success(req.commandId);
 }
 
 CommandResult DLineDetector::confirmCalibrationXRay(bool) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->opts.useRealHardware || impl_->snap.connection != ConnectionState::Connected) {
+        return CommandResult::rejected(
+            ErrorInfo::make(impl_->opts.useRealHardware ? ErrorCategory::CapabilityUnsupported
+                                                        : ErrorCategory::NotReady,
+                            "DLINE", "confirmCalibrationXRay",
+                            "DLINE 未连接或实机协议未确认"));
+    }
     return CommandResult::success();
 }
 

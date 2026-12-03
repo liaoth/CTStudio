@@ -115,7 +115,7 @@ struct DesignSystemSpec {
         QStringLiteral("#252526"), QStringLiteral("#2B2B2B"), QStringLiteral("#343434"),
         QStringLiteral("#232323"), QStringLiteral("#222222"), QStringLiteral("#3D3D3D"),
         QStringLiteral("#525252"), QStringLiteral("#2C2C2C"), QStringLiteral("#F0F0F0"),
-        QStringLiteral("#A6A6A6"), QStringLiteral("#666666"), QStringLiteral("#9184EE"),
+        QStringLiteral("#D0D0D0"), QStringLiteral("#8E8E8E"), QStringLiteral("#9184EE"),
         QStringLiteral("#A397F2"), QStringLiteral("#7D6FDF"), QStringLiteral("#312D4B"),
         QStringLiteral("#F14C4C"), QStringLiteral("#CCA700"), QStringLiteral("#4EC9B0"),
         QStringLiteral("rgba(240, 240, 240, 0.22)"), QStringLiteral("rgba(240, 240, 240, 0.42)"),
@@ -127,7 +127,7 @@ struct DesignSystemSpec {
         QStringLiteral("#F8F8F8"), QStringLiteral("#FFFFFF"), QStringLiteral("#F5F5F5"),
         QStringLiteral("#EAEAEA"), QStringLiteral("#F5F5F5"), QStringLiteral("#E1DFDD"),
         QStringLiteral("#C8C6C4"), QStringLiteral("#EDECEA"), QStringLiteral("#1F1F1F"),
-        QStringLiteral("#616161"), QStringLiteral("#A19F9D"), QStringLiteral("#5649B0"),
+        QStringLiteral("#4A4A4A"), QStringLiteral("#848280"), QStringLiteral("#5649B0"),
         QStringLiteral("#6658C4"), QStringLiteral("#473B99"), QStringLiteral("#ECEAF8"),
         QStringLiteral("#C42B1C"), QStringLiteral("#9D5D00"), QStringLiteral("#107C10"),
         QStringLiteral("rgba(31, 31, 31, 0.22)"), QStringLiteral("rgba(31, 31, 31, 0.44)"),
@@ -139,7 +139,7 @@ struct DesignSystemSpec {
         QStringLiteral("#272E38"), QStringLiteral("#2D3542"), QStringLiteral("#36404F"),
         QStringLiteral("#252C36"), QStringLiteral("#242932"), QStringLiteral("#3A4352"),
         QStringLiteral("#4F5B6E"), QStringLiteral("#2E3643"), QStringLiteral("#EDF2F7"),
-        QStringLiteral("#9CA8B8"), QStringLiteral("#5C6675"), QStringLiteral("#4CA3E8"),
+        QStringLiteral("#C6D2E0"), QStringLiteral("#8291A3"), QStringLiteral("#4CA3E8"),
         QStringLiteral("#64B2EE"), QStringLiteral("#3A8FD4"), QStringLiteral("#24384D"),
         QStringLiteral("#F14C4C"), QStringLiteral("#CCA700"), QStringLiteral("#4EC9B0"),
         QStringLiteral("rgba(237, 242, 247, 0.22)"), QStringLiteral("rgba(237, 242, 247, 0.42)"),
@@ -339,7 +339,30 @@ QString substituteTokens(QString tpl, const ThemePalette &p, double fontScale, i
     const double ptSmall = spec.smallPt * fontScale;
     const double ptTitle = spec.titlePt * fontScale;
     const double ptPageTitle = spec.pageTitlePt * fontScale;
+    const int pillH = qMax(22, qRound(22 * fontScale));
+    const int capsuleH = qMax(24, qRound(24 * fontScale));
+    const int compactCtrlH = qMax(20, qRound(20 * fontScale));
 
+    // Theme-aware ADS dock overlay & high-contrast checkbox checkmark tokens (P1-25)
+    const QColor accentCol(p.accent);
+    const QString dockOverlay = QStringLiteral("#%1%2")
+                                    .arg(p.key == QStringLiteral("high_contrast") ? QStringLiteral("66") : QStringLiteral("55"))
+                                    .arg(accentCol.name(QColor::HexRgb).mid(1).toUpper());
+    const QString dockArrow = p.dark ? QStringLiteral("#FFFFFFFF") : QStringLiteral("#FF1F1F1F");
+    const QString dockShadow = p.dark ? QStringLiteral("#60000000") : QStringLiteral("#40000000");
+    // Choose dark checkmark SVG when accent background is bright (e.g. High Contrast #1AEBFF)
+    const double accentLuma = 0.2126 * accentCol.redF() + 0.7152 * accentCol.greenF() + 0.0722 * accentCol.blueF();
+    const QString checkIcon = (accentLuma > 0.55)
+                                  ? QStringLiteral(":/ct/icons/check_dark.svg")
+                                  : QStringLiteral(":/ct/icons/check.svg");
+
+    tpl.replace(QStringLiteral("@DOCK_OVERLAY"), dockOverlay);
+    tpl.replace(QStringLiteral("@DOCK_ARROW"), dockArrow);
+    tpl.replace(QStringLiteral("@DOCK_SHADOW"), dockShadow);
+    tpl.replace(QStringLiteral("@CHECK_ICON"), checkIcon);
+    tpl.replace(QStringLiteral("@PILL_H"), QString::number(pillH));
+    tpl.replace(QStringLiteral("@CAPSULE_H"), QString::number(capsuleH));
+    tpl.replace(QStringLiteral("@COMPACT_CTRL"), QString::number(compactCtrlH));
     tpl.replace(QStringLiteral("@ACTION_HOVER"), p.actionHover);
     tpl.replace(QStringLiteral("@ACTION_PRESS"), p.actionPressed);
     tpl.replace(QStringLiteral("@ACTION_BG"), p.actionBg);
@@ -653,8 +676,8 @@ void ThemeManager::applyAppearance(int mode) {
         }
     });
 
-    IconManager::instance().setDark(effDark);
-    if (paletteChanged) IconManager::instance().refresh();
+    // Emit iconsChanged() at most once per theme transition (P2).
+    IconManager::instance().syncTheme(effDark, paletteChanged);
     if (application) {
         const qreal targetPt = designSpec().bodyPt * scale / 100.0;
         if (scaleChanged || qAbs(application->font().pointSizeF() - targetPt) > 0.01) {
@@ -792,8 +815,14 @@ void ThemeManager::apply(QApplication &application) {
 
 void ThemeManager::applyNativeDarkFrame(QWidget *window) const {
 #ifdef _WIN32
-    if (!window || window->objectName() == QStringLiteral("CTStudioSplashScreen") ||
-        (window->windowFlags() & Qt::FramelessWindowHint)) {
+    if (!window) return;
+    const Qt::WindowFlags flags = window->windowFlags();
+    const Qt::WindowType type = window->windowType();
+    // Never call winId() on hidden, uncreated, frameless, or popup/tooltip windows (P2).
+    if (!window->isVisible() || !window->testAttribute(Qt::WA_WState_Created) ||
+        window->objectName() == QStringLiteral("CTStudioSplashScreen") ||
+        (flags & Qt::FramelessWindowHint) ||
+        type == Qt::Popup || type == Qt::ToolTip || type == Qt::SubWindow) {
         return;
     }
     HWND hwnd = reinterpret_cast<HWND>(window->winId());

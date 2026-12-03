@@ -5,6 +5,7 @@
 #include <QColor>
 #include <QIcon>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QSize>
 
@@ -50,6 +51,7 @@ public:
     explicit NotificationService(QString applicationName, QObject *parent = nullptr);
     ~NotificationService() override;
     void setIcon(const QIcon &icon);
+    void setExternalTrayIcon(QSystemTrayIcon *tray);
     void setEnabled(bool enabled) { enabled_ = enabled; }
     bool isEnabled() const { return enabled_; }
     bool isAvailable() const;
@@ -58,7 +60,8 @@ public:
 private:
     bool deliver(const QString &title, const QString &message);
     QString applicationName_;
-    QSystemTrayIcon *tray_ = nullptr;
+    QSystemTrayIcon *ownedTray_ = nullptr;
+    QPointer<QSystemTrayIcon> externalTray_;
     QTimer *hideTimer_ = nullptr;
     bool enabled_ = true;
 };

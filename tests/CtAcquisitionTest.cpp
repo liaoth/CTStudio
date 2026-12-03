@@ -3,6 +3,8 @@
 #include "Logging.h"
 #include "ui/components/StatusPanels.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "SafetyMonitor.h"
+#include <QScopeGuard>
 
 #include <QApplication>
 #include <QDir>
@@ -547,7 +549,8 @@ TEST(CtAcquisition, T12_AreaDrMultiFrameAveragingPreviewIsolationAndExposureUnsu
     EXPECT_GE(prevSum.counts.previewDroppedSamples, 1u);
     (void)acq.takeLatestPreview();
 
-    // 3. Formal Area DR persists ALL 4 lossless frames even when UI drops preview frames!
+    // 3. Formal Area DR (R04) persists ALL frameCount * averageFrames (16) raw lossless frames
+    //    even when UI drops preview frames, AND generates the averaged-dr derived artifact!
     ScanRecipe r;
     r.pair = PairId::P300_AREA;
     r.kind = ScanKind::AreaDR;
@@ -560,8 +563,8 @@ TEST(CtAcquisition, T12_AreaDrMultiFrameAveragingPreviewIsolationAndExposureUnsu
     ASSERT_TRUE(acq.startRun(r, &runId).ok());
     const auto sum = acq.waitForCurrentRun();
     ASSERT_EQ(sum.state, RunState::Completed) << sum.terminationReason;
-    EXPECT_EQ(sum.counts.plannedSamples, 4u);
-    EXPECT_EQ(sum.counts.persistedSamples, 4u);
+    EXPECT_EQ(sum.counts.plannedSamples, 16u);
+    EXPECT_EQ(sum.counts.persistedSamples, 16u);
     EXPECT_GE(sum.counts.previewDroppedSamples, 1u);
 
     const auto runDir = acq.defaultProjectRoot() / "runs" / runId;
@@ -1219,6 +1222,493 @@ TEST(CtAcquisition, T26_HardwareDeploymentConfigAndXRayWorXIntegration) {
     S300XComSource realS300(realOpts);
     EXPECT_FALSE(realS300.connect().ok());
     EXPECT_FALSE(realS300.snapshot().identity.simulated);
+}
+
+// ============================================================================
+// T27: Full Remediation Safety, Integrity, Concurrency & Persistence Regressions
+// (R01, R02, R03, R05, R09, R11, R12, P1-04, P1-05, P1-08, P1-09, P1-13)
+// ============================================================================
+TEST(CtAcquisition, T27_RemediationSafetyIntegrityAndPersistenceRegressions) {
+    // --- P1-04: Safety callback non-deadlock + multi-interlock error preservation ---
+    {
+        SafetyMonitorAdapter safety(false);
+        ASSERT_TRUE(safety.connect().ok());
+        bool callbackInvoked = false;
+        bool callbackReadSnap = false;
+        safety.setEventCallback([&](const InterlockSnapshot &cbSnap) {
+            callbackInvoked = true;
+            // Re-entering safety.snapshot() from inside the event callback MUST NOT deadlock!
+            const auto again = safety.snapshot();
+            callbackReadSnap = !again.doorClosedAndLocked;
+            (void)cbSnap;
+        });
+        safety.setDoorClosedAndLocked(false);
+        safety.setEmergencyStopReleased(false);
+        EXPECT_TRUE(callbackInvoked);
+        EXPECT_TRUE(callbackReadSnap);
+        // Clearing ONLY door interlock while E-Stop remains active MUST NOT erase lastError!
+        safety.setDoorClosedAndLocked(true);
+        const auto afterDoorClear = safety.snapshot();
+        EXPECT_FALSE(afterDoorClear.allClear());
+        EXPECT_FALSE(afterDoorClear.lastError.ok());
+        safety.setEmergencyStopReleased(true);
+        EXPECT_TRUE(safety.snapshot().allClear());
+    }
+
+    // --- P1-09: Empty real serial rejected by CalibrationCatalog::verifyCompatibility ---
+    {
+        CalibrationCatalog cat;
+        cat.initializeSimulationDefaults();
+        const auto res = cat.verifyCompatibility(
+            PairId::P300_AREA,
+            "SIM-XRW300-001",
+            "", // empty detector serial!
+            0, FocalSpot::Small, 0, 20.0, 20.0, 120.0);
+        EXPECT_FALSE(res.ok());
+    }
+
+    // --- R01: Connected real source (!simulated) + simulated SafetyMonitor rejects allowXRay=true ---
+    {
+        class RealConnectedStubSource final : public IXRaySource {
+        public:
+            SourceId sourceId() const noexcept override { return SourceId::S300; }
+            SourceSnapshot snapshot() const override {
+                SourceSnapshot s;
+                s.identity.logicalId = "S300";
+                s.identity.serialNumber = "XRW-REAL-300";
+                s.identity.simulated = false;
+                s.identity.hardwareConfirmed = true;
+                s.connection = ConnectionState::Connected;
+                s.quality = DataQuality::Fresh;
+                s.updatedAt = SteadyClock::now();
+                s.xrayActualOn = false;
+                s.startupCompleted = true;
+                s.capabilities.known = true;
+                return s;
+            }
+            CommandResult connect() override { return CommandResult::success(0); }
+            CommandResult disconnect() override { return CommandResult::success(0); }
+            CommandResult configure(double, double, const CommandRequest &r) override { return CommandResult::success(r.commandId); }
+            CommandResult selectFocus(FocalSpot, const CommandRequest &r) override { return CommandResult::success(r.commandId); }
+            CommandResult prepare(const CommandRequest &r) override { return CommandResult::success(r.commandId); }
+            CommandResult runMaintenance(SourceMaintenanceKind, const CommandRequest &r) override { return CommandResult::success(r.commandId); }
+            CommandResult requestXRayOn(const CommandRequest &r) override { return CommandResult::success(r.commandId); }
+            CommandResult requestXRayOff(std::uint64_t id) override { return CommandResult::success(id); }
+            CommandResult resetFault(const CommandRequest &r) override { return CommandResult::success(r.commandId); }
+        };
+
+        RealConnectedStubSource realS300;
+        S600Source simS600;
+        VarexD4343Adapter sim4343;
+        DLineDetector simDline;
+        MotionControllerAdapter simMotion;
+        CollimatorAdapter simCol;
+        FilterChangerAdapter simFlt;
+        SafetyMonitorAdapter simSafety(false);
+        CalibrationCatalog cat;
+        cat.initializeSimulationDefaults();
+        AlarmAuditService alarms;
+        HardwareSuite suite{&simS600, &realS300, &sim4343, &simDline,
+                            &simMotion, &simCol, &simFlt, &simSafety};
+        DeviceManager dm(suite, cat, alarms);
+        ASSERT_TRUE(dm.connectAll().ok());
+
+        DeviceLease lease{};
+        const auto denyXray = dm.acquireLease(
+            "r01-test", SystemState::Preparing, /*allowXRay=*/true, false, false, &lease);
+        EXPECT_FALSE(denyXray.ok());
+        EXPECT_EQ(denyXray.error.category, ErrorCategory::Interlock);
+        EXPECT_EQ(denyXray.error.nativeCode, 901);
+
+        // Read-only telemetry/debug lease (allowXRay=false) stays permitted!
+        const auto allowReadOnly = dm.acquireLease(
+            "r01-ro", SystemState::Preparing, /*allowXRay=*/false, false, false, &lease);
+        EXPECT_TRUE(allowReadOnly.ok());
+        if (allowReadOnly.ok()) {
+            dm.releaseLease(lease.leaseId, SystemState::Idle);
+        }
+
+        // Mixed real-mode AcquisitionRuntime validateRecipe() also blocks emission
+        QTemporaryDir r01Dir;
+        ASSERT_TRUE(r01Dir.isValid());
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.s300UseRealCom = true;
+        opts.projectRoot = std::filesystem::path(r01Dir.path().toStdWString()) / L"r01";
+        AcquisitionRuntime mixedRt(opts);
+        ScanRecipe r;
+        r.pair = PairId::P300_AREA;
+        r.kind = ScanKind::AreaDR;
+        const auto vrep = mixedRt.acquisition().validateRecipe(r);
+        EXPECT_FALSE(vrep.passed);
+    }
+
+    // --- R11: Recipe vs live hardware mismatch fail-fast rejected ---
+    {
+        TestEnv env;
+        env.homeRequiredAxes();
+        ASSERT_TRUE(env.rt->devices().requestSwitchPair(PairId::P300_AREA, true).ok());
+        ScanRecipe r300;
+        r300.pair = PairId::P300_AREA;
+        r300.kind = ScanKind::AreaDR;
+        r300.filterSlot = env.rt->devices().filterChanger()->snapshot().actualSlot + 2;
+        const auto rep300 = env.rt->acquisition().validateRecipe(r300);
+        EXPECT_FALSE(rep300.passed);
+
+        ASSERT_TRUE(env.rt->devices().requestSwitchPair(PairId::P600_AREA, true).ok());
+        const FocalSpot liveFocus = env.rt->s600().snapshot().actualFocus;
+        const FocalSpot wrongFocus =
+            (liveFocus == FocalSpot::Small) ? FocalSpot::Large : FocalSpot::Small;
+        ScanRecipe r600;
+        r600.pair = PairId::P600_AREA;
+        r600.kind = ScanKind::AreaDR;
+        r600.focalSpot = wrongFocus;
+        const auto rep600Focus = env.rt->acquisition().validateRecipe(r600);
+        EXPECT_FALSE(rep600Focus.passed);
+
+        r600.focalSpot = liveFocus;
+        r600.collimatorHorizMm = env.rt->devices().collimator()->snapshot().actualHorizontalMm + 15.0;
+        const auto rep600Coll = env.rt->acquisition().validateRecipe(r600);
+        EXPECT_FALSE(rep600Coll.passed);
+    }
+
+    // --- P1-08: setSourceParameters rejected when system state is non-Idle ---
+    {
+        TestEnv env;
+        auto &dm = env.rt->devices();
+        env.rt->safetyAdapter().setEmergencyStopReleased(false);
+        ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked));
+        EXPECT_FALSE(dm.setSourceParameters(SourceId::S300, 120.0, 100.0).ok());
+        env.rt->safetyAdapter().setEmergencyStopReleased(true);
+        ASSERT_TRUE(dm.resetDeviceFaultsAndRecover().ok());
+        EXPECT_TRUE(dm.setSourceParameters(SourceId::S300, 120.0, 100.0).ok());
+    }
+
+    // --- R02: FaultLocked during switch is never overwritten back to Idle ---
+    {
+        TestEnv env;
+        auto &dm = env.rt->devices();
+        env.rt->safetyAdapter().setEmergencyStopReleased(false);
+        ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked));
+        const auto swRes = dm.requestSwitchPair(PairId::P600_AREA, false);
+        EXPECT_FALSE(swRes.ok());
+        EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
+    }
+
+    // --- R03: Unconfirmed X-Ray OFF during scan stop latches FaultLocked ---
+    {
+        TestEnv env(2, 2);
+        env.homeRequiredAxes();
+        env.rt->s300().injectUnconfirmedXRayOff(true);
+        ScanRecipe r;
+        r.pair = PairId::P300_AREA;
+        r.kind = ScanKind::AreaDR;
+        r.frameCount = 2;
+        r.averageFrames = 1;
+        ASSERT_TRUE(env.rt->acquisition().startRun(r).ok());
+        const auto sum = env.rt->acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
+        EXPECT_EQ(sum.state, RunState::Failed);
+        EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+        env.rt->s300().injectUnconfirmedXRayOff(false);
+    }
+
+    // --- R05 & R12: Corrupted chunk SHA fails recovery + recipe.json v2 full roundtrip ---
+    {
+        TestEnv env(1, 2);
+        env.homeRequiredAxes();
+        ScanRecipe r;
+        r.pair = PairId::P300_AREA;
+        r.kind = ScanKind::AreaStepCT;
+        r.projectionCount = 4;
+        r.framesPerProjection = 2;
+        r.settleTimeMs = 2;
+        r.keepXRayOnBetweenSteps = true;
+        r.explicitAnglesDeg = {0.0, 90.0, 180.0, 270.0};
+        r.trigger = TriggerMode::SoftwareHandshake;
+        r.lineTrajectory.szStartMm = 10.0;
+        r.lineTrajectory.szEndMm = 40.0;
+        r.lineTrajectory.triggerPitchMm = 0.5;
+        r.continuousAngularVelDegPerSec = 12.5;
+        r.slicePositionsMm = {5.0, 15.0};
+        r.linesPerAngle = 16;
+        ASSERT_TRUE(env.rt->acquisition().startRun(r).ok());
+        const auto sum = env.rt->acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
+        ASSERT_EQ(sum.state, RunState::Completed);
+
+        // R12: Verify recipe.json persists all active fields with formatVersion == 2
+        const auto recipeJson = readJsonFile(sum.runDirectory / "recipe.json");
+        EXPECT_EQ(recipeJson.value("formatVersion").toInt(), 2);
+        EXPECT_EQ(recipeJson.value("framesPerProjection").toInt(), 2);
+        EXPECT_TRUE(recipeJson.value("keepXRayOnBetweenSteps").toBool());
+        EXPECT_EQ(recipeJson.value("explicitAnglesDeg").toArray().size(), 4);
+        EXPECT_DOUBLE_EQ(recipeJson.value("continuousAngularVelDegPerSec").toDouble(), 12.5);
+        EXPECT_EQ(recipeJson.value("slicePositionsMm").toArray().size(), 2);
+        EXPECT_EQ(recipeJson.value("linesPerAngle").toInt(), 16);
+        EXPECT_FALSE(recipeJson.value("trigger").toString().isEmpty());
+        EXPECT_TRUE(recipeJson.value("lineTrajectory").isObject());
+
+        // R05(a): Healthy project recovers cleanly as Completed
+        const auto projectRoot = sum.runDirectory.parent_path().parent_path();
+        const auto healthy = RunStore::inspectAndRecoverProject(projectRoot);
+        ASSERT_EQ(healthy.size(), 1u);
+        EXPECT_EQ(healthy[0].state, RunState::Completed);
+
+        // R05(b): Tampering a byte in committed chunk MUST fail integrity check!
+        const auto chunkPath = sum.runDirectory / "data" / "chunk-000001.bin";
+        ASSERT_TRUE(std::filesystem::exists(chunkPath));
+        {
+            std::fstream f(chunkPath, std::ios::in | std::ios::out | std::ios::binary);
+            ASSERT_TRUE(f.is_open());
+            char byte = 0;
+            f.read(&byte, 1);
+            byte ^= static_cast<char>(0xFF);
+            f.seekp(0);
+            f.write(&byte, 1);
+        }
+        const auto tampered = RunStore::inspectAndRecoverProject(projectRoot);
+        ASSERT_EQ(tampered.size(), 1u);
+        EXPECT_EQ(tampered[0].state, RunState::Failed);
+        EXPECT_EQ(tampered[0].terminalError.category, ErrorCategory::Storage);
+    }
+
+    // --- P1-13: waitForCurrentRun(shortTimeout) returns promptly without blocking ---
+    {
+        TestEnv env(15, 2);
+        env.homeRequiredAxes();
+        ScanRecipe r;
+        r.pair = PairId::P300_AREA;
+        r.kind = ScanKind::AreaStepCT;
+        r.projectionCount = 30;
+        r.settleTimeMs = 25;
+        ASSERT_TRUE(env.rt->acquisition().startRun(r).ok());
+        ASSERT_TRUE(waitUntilRunState(env.rt->acquisition(), RunState::Running));
+
+        const auto t0 = SteadyClock::now();
+        const auto partial = env.rt->acquisition().waitForCurrentRun(std::chrono::milliseconds(20));
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   SteadyClock::now() - t0).count();
+        EXPECT_LT(elapsedMs, 250);
+        EXPECT_NE(partial.state, RunState::Completed);
+
+        ASSERT_TRUE(env.rt->acquisition().requestStopOrAbort("P1-13 stop").ok());
+        const auto doneSum = env.rt->acquisition().waitForCurrentRun(std::chrono::milliseconds(4000));
+        EXPECT_EQ(doneSum.state, RunState::Aborted);
+    }
+}
+
+TEST(CtAcquisition, SafetyCallbackTeardownWaitsForInflightAndAllowsSelfUnsubscribe) {
+    SafetyMonitorAdapter safety(false);
+    CalibrationCatalog catalog;
+    AlarmAuditService alarms;
+    HardwareSuite suite{};
+    suite.safety = &safety;
+    auto manager = std::make_unique<DeviceManager>(suite, catalog, alarms);
+    std::promise<void> entered, teardownStarted;
+    std::atomic<bool> release{false};
+    manager->setEmergencyAbortHook([&](const ErrorInfo &) {
+        entered.set_value();
+        while (!release.load()) std::this_thread::yield();
+        (void)safety.snapshot(); // Must remain reentrant while teardown waits.
+    });
+    std::future<void> teardown;
+    std::thread event([&]() { safety.setDoorClosedAndLocked(false); });
+    const auto cleanup = qScopeGuard([&]() {
+        release.store(true);
+        if (event.joinable()) event.join();
+        if (teardown.valid()) teardown.wait();
+    });
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    teardown = std::async(std::launch::async, [&]() {
+        teardownStarted.set_value();
+        manager.reset();
+    });
+    teardownStarted.get_future().wait();
+    EXPECT_EQ(teardown.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout)
+        << "DeviceManager destruction must wait for its in-flight safety callback";
+    release.store(true);
+    event.join();
+    ASSERT_EQ(teardown.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    teardown.get();
+
+    int calls = 0;
+    safety.setEventCallback([&](const InterlockSnapshot &) {
+        ++calls;
+        (void)safety.snapshot();
+        safety.setEventCallback({});
+    });
+    safety.setCoolingOk(false);
+    safety.setDoorClosedAndLocked(false);
+    EXPECT_EQ(calls, 1) << "Self-unsubscription must not deadlock or leave a registered callback";
+}
+
+TEST(CtAcquisition, SafetyCallbackDrainsRetiredSlotsAcrossRepeatedAndSelfUnsubscribe) {
+    // Scenario 1: Callback self-unsubscribes (clearing impl_->callback), keeps running;
+    // a second setEventCallback({}) on another thread (e.g. destructor) must STILL wait
+    // until the in-flight callback completely exits.
+    {
+        SafetyMonitorAdapter safety(false);
+        std::promise<void> selfUnsubscribed, teardownStarted;
+        std::atomic<bool> release{false};
+        std::atomic<bool> alive{true};
+        std::atomic<int> uafHits{0};
+        safety.setEventCallback([&](const InterlockSnapshot &) {
+            safety.setEventCallback({});
+            selfUnsubscribed.set_value();
+            while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!alive.load(std::memory_order_acquire)) ++uafHits;
+        });
+        std::future<void> secondUnsub;
+        std::thread event([&]() { safety.setDoorClosedAndLocked(false); });
+        const auto cleanup = qScopeGuard([&]() {
+            release.store(true, std::memory_order_release);
+            if (event.joinable()) event.join();
+            if (secondUnsub.valid()) secondUnsub.wait();
+        });
+        ASSERT_EQ(selfUnsubscribed.get_future().wait_for(std::chrono::seconds(2)),
+                  std::future_status::ready);
+        secondUnsub = std::async(std::launch::async, [&]() {
+            teardownStarted.set_value();
+            safety.setEventCallback({});
+            alive.store(false, std::memory_order_release);
+        });
+        teardownStarted.get_future().wait();
+        EXPECT_EQ(secondUnsub.wait_for(std::chrono::milliseconds(50)),
+                  std::future_status::timeout)
+            << "Second unregistration must still wait for an in-flight callback that already self-unsubscribed";
+        release.store(true, std::memory_order_release);
+        event.join();
+        ASSERT_EQ(secondUnsub.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        secondUnsub.get();
+        EXPECT_EQ(uafHits.load(), 0);
+    }
+
+    // Scenario 2: First unregistration (or replacement) moves the old callback out of the
+    // active slot while it is still executing; a second unregistration on a third thread
+    // must ALSO wait until the old callback exits before returning to destroy the owner.
+    {
+        SafetyMonitorAdapter safety(false);
+        std::promise<void> entered, firstStarted, secondStarted;
+        std::atomic<bool> release{false};
+        std::atomic<bool> alive{true};
+        std::atomic<int> uafHits{0};
+        safety.setEventCallback([&](const InterlockSnapshot &) {
+            entered.set_value();
+            while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!alive.load(std::memory_order_acquire)) ++uafHits;
+        });
+        std::future<void> firstUnsub, secondUnsub;
+        std::thread event([&]() { safety.setEmergencyStopReleased(false); });
+        const auto cleanup = qScopeGuard([&]() {
+            release.store(true, std::memory_order_release);
+            if (event.joinable()) event.join();
+            if (firstUnsub.valid()) firstUnsub.wait();
+            if (secondUnsub.valid()) secondUnsub.wait();
+        });
+        ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)),
+                  std::future_status::ready);
+        firstUnsub = std::async(std::launch::async, [&]() {
+            firstStarted.set_value();
+            // Replace with another callback while the first is still running
+            safety.setEventCallback([](const InterlockSnapshot &) {});
+        });
+        firstStarted.get_future().wait();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        secondUnsub = std::async(std::launch::async, [&]() {
+            secondStarted.set_value();
+            safety.setEventCallback({});
+            alive.store(false, std::memory_order_release);
+        });
+        secondStarted.get_future().wait();
+        EXPECT_EQ(firstUnsub.wait_for(std::chrono::milliseconds(30)),
+                  std::future_status::timeout);
+        EXPECT_EQ(secondUnsub.wait_for(std::chrono::milliseconds(50)),
+                  std::future_status::timeout)
+            << "Subsequent teardown unregistration must wait for already-replaced in-flight callback";
+        release.store(true, std::memory_order_release);
+        event.join();
+        ASSERT_EQ(firstUnsub.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        ASSERT_EQ(secondUnsub.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        firstUnsub.get();
+        secondUnsub.get();
+        EXPECT_EQ(uafHits.load(), 0);
+    }
+}
+
+TEST(CtAcquisition, SafetyCallbackCrossThreadSelfUnsubscribeDoesNotDeadlock) {
+    // Old callback A installs new callback B; A (on thread 1) and B (on thread 2)
+    // both call setEventCallback({}) while still active. Must NEVER AB-BA deadlock,
+    // and an external teardown setEventCallback({}) on thread 3 must still block
+    // until both A and B have completely exited.
+    for (int iter = 0; iter < 5; ++iter) {
+        SCOPED_TRACE(iter);
+        SafetyMonitorAdapter safety(false);
+        std::promise<void> cbBInstalled, cbBEntered, cbAUnsubDone, cbBUnsubDone, teardownStarted;
+        std::atomic<bool> releaseBoth{false};
+        std::atomic<bool> alive{true};
+        std::atomic<int> uafHits{0};
+
+        std::atomic<bool> bTriggered{false};
+        auto cbB = [&](const InterlockSnapshot &) {
+            if (bTriggered.exchange(true, std::memory_order_acq_rel)) return;
+            cbBEntered.set_value();
+            safety.setEventCallback({});
+            cbBUnsubDone.set_value();
+            while (!releaseBoth.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!alive.load(std::memory_order_acquire)) ++uafHits;
+        };
+
+        std::atomic<bool> aTriggered{false};
+        safety.setEventCallback([&](const InterlockSnapshot &) {
+            if (aTriggered.exchange(true, std::memory_order_acq_rel)) return;
+            safety.setEventCallback(cbB);
+            cbBInstalled.set_value();
+            ASSERT_EQ(cbBEntered.get_future().wait_for(std::chrono::seconds(2)),
+                      std::future_status::ready);
+            safety.setEventCallback({});
+            cbAUnsubDone.set_value();
+            while (!releaseBoth.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!alive.load(std::memory_order_acquire)) ++uafHits;
+        });
+
+        std::future<void> teardown;
+        std::thread t1([&]() { safety.setDoorClosedAndLocked(false); });
+        std::thread t2([&]() {
+            if (cbBInstalled.get_future().wait_for(std::chrono::seconds(2)) ==
+                std::future_status::ready) {
+                safety.setCoolingOk(false);
+            }
+        });
+        const auto cleanup = qScopeGuard([&]() {
+            releaseBoth.store(true, std::memory_order_release);
+            if (t1.joinable()) t1.join();
+            if (t2.joinable()) t2.join();
+            if (teardown.valid()) teardown.wait();
+        });
+
+        ASSERT_EQ(cbAUnsubDone.get_future().wait_for(std::chrono::seconds(2)),
+                  std::future_status::ready)
+            << "Callback A self-unsubscription deadlocked against callback B";
+        ASSERT_EQ(cbBUnsubDone.get_future().wait_for(std::chrono::seconds(2)),
+                  std::future_status::ready)
+            << "Callback B self-unsubscription deadlocked against callback A";
+
+        teardown = std::async(std::launch::async, [&]() {
+            teardownStarted.set_value();
+            safety.setEventCallback({});
+            alive.store(false, std::memory_order_release);
+        });
+        teardownStarted.get_future().wait();
+        EXPECT_EQ(teardown.wait_for(std::chrono::milliseconds(50)),
+                  std::future_status::timeout)
+            << "External teardown must wait until both self-unsubscribed callbacks exit";
+
+        releaseBoth.store(true, std::memory_order_release);
+        t1.join();
+        t2.join();
+        ASSERT_EQ(teardown.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        teardown.get();
+        EXPECT_EQ(uafHits.load(), 0);
+    }
 }
 
 } // namespace

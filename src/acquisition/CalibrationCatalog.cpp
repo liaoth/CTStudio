@@ -166,18 +166,20 @@ ErrorInfo CalibrationCatalog::verifyCompatibility(
     const auto &prof = impl_->profiles[pairIdx(pair)];
 
     if (!prof.expectedSourceSerial.empty() &&
-        !actualSourceSerial.empty() &&
-        prof.expectedSourceSerial != actualSourceSerial) {
+        (actualSourceSerial.empty() || prof.expectedSourceSerial != actualSourceSerial)) {
         return ErrorInfo::make(
             ErrorCategory::NotReady, toString(pairSource(pair)), "IdentityMatch",
-            "源物理序列号与当前组合部署配置不符，禁止沿用旧设备校准（T01/T06）");
+            actualSourceSerial.empty()
+                ? "源物理序列号为空或未确认，禁止沿用旧设备校准（P1-09）"
+                : "源物理序列号与当前组合部署配置不符，禁止沿用旧设备校准（T01/T06）");
     }
     if (!prof.expectedDetectorSerial.empty() &&
-        !actualDetectorSerial.empty() &&
-        prof.expectedDetectorSerial != actualDetectorSerial) {
+        (actualDetectorSerial.empty() || prof.expectedDetectorSerial != actualDetectorSerial)) {
         return ErrorInfo::make(
             ErrorCategory::NotReady, toString(pairDetector(pair)), "IdentityMatch",
-            "探测器物理标识与当前组合部署配置不符，必须重新核对校准（T01/T20）");
+            actualDetectorSerial.empty()
+                ? "探测器物理标识为空或未确认，禁止沿用旧设备校准（P1-09）"
+                : "探测器物理标识与当前组合部署配置不符，必须重新核对校准（T01/T20）");
     }
 
     const auto geomIt = impl_->geometries.find({pair, prof.geometryVersion});
@@ -195,13 +197,13 @@ ErrorInfo CalibrationCatalog::verifyCompatibility(
             "当前组合暗场/空场参考校准缺失或已失效（T20）");
     }
     const auto &cal = calIt->second;
-    if ((!cal.sourceSerial.empty() && !actualSourceSerial.empty() &&
-         cal.sourceSerial != actualSourceSerial) ||
-        (!cal.detectorSerial.empty() && !actualDetectorSerial.empty() &&
-         cal.detectorSerial != actualDetectorSerial)) {
+    if ((!cal.sourceSerial.empty() &&
+         (actualSourceSerial.empty() || cal.sourceSerial != actualSourceSerial)) ||
+        (!cal.detectorSerial.empty() &&
+         (actualDetectorSerial.empty() || cal.detectorSerial != actualDetectorSerial))) {
         return ErrorInfo::make(
             ErrorCategory::NotReady, toString(pair), "CalibrationDeviceBinding",
-            "当前校准记录绑定的源/探测器序列号与在线硬件标识不一致（T01/T20）");
+            "当前校准记录绑定的源/探测器序列号为空或与在线硬件标识不一致（T01/T20）");
     }
     if (cal.detectorModeId != detectorModeId) {
         return ErrorInfo::make(
@@ -300,30 +302,43 @@ ErrorInfo CalibrationCatalog::loadFromFile(const std::filesystem::path &path) {
     }
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto staged = impl_->profiles;
+    auto readStringOrKeep = [](const QJsonObject &o, const QString &key, std::string &target) {
+        if (o.contains(key) && o.value(key).isString()) {
+            target = o.value(key).toString().toStdString();
+        }
+    };
     for (const auto &v : arr) {
+        if (!v.isObject()) {
+            return ErrorInfo::make(ErrorCategory::Protocol, "CalibrationCatalog",
+                                   "loadFromFile", "pairProfiles 包含非对象条目");
+        }
         const auto o = v.toObject();
         PairId pid{};
         if (!parsePairId(o.value(QStringLiteral("pair")).toString(), &pid)) {
             return ErrorInfo::make(ErrorCategory::Protocol, "CalibrationCatalog",
                                    "loadFromFile", "包含未知组合 ID");
         }
-        auto &prof = impl_->profiles[pairIdx(pid)];
-        prof.profileVersion = o.value(QStringLiteral("profileVersion")).toString().toStdString();
-        prof.expectedSourceSerial = o.value(QStringLiteral("expectedSourceSerial")).toString().toStdString();
-        prof.expectedDetectorSerial = o.value(QStringLiteral("expectedDetectorSerial")).toString().toStdString();
+        auto &prof = staged[pairIdx(pid)];
+        readStringOrKeep(o, QStringLiteral("profileVersion"), prof.profileVersion);
+        readStringOrKeep(o, QStringLiteral("expectedSourceSerial"), prof.expectedSourceSerial);
+        readStringOrKeep(o, QStringLiteral("expectedDetectorSerial"), prof.expectedDetectorSerial);
         prof.defaultKv = o.value(QStringLiteral("defaultKv")).toDouble(prof.defaultKv);
         prof.defaultMicroAmp = o.value(QStringLiteral("defaultMicroAmp")).toDouble(prof.defaultMicroAmp);
-        prof.focalSpot = o.value(QStringLiteral("focalSpot")).toString() == QStringLiteral("Large")
-                             ? FocalSpot::Large
-                             : FocalSpot::Small;
+        if (o.contains(QStringLiteral("focalSpot")) && o.value(QStringLiteral("focalSpot")).isString()) {
+            prof.focalSpot = o.value(QStringLiteral("focalSpot")).toString() == QStringLiteral("Large")
+                                 ? FocalSpot::Large
+                                 : FocalSpot::Small;
+        }
         prof.filterSlot = o.value(QStringLiteral("filterSlot")).toInt(prof.filterSlot);
         prof.collimatorHorizMm = o.value(QStringLiteral("collimatorHorizMm")).toDouble(prof.collimatorHorizMm);
         prof.collimatorVertMm = o.value(QStringLiteral("collimatorVertMm")).toDouble(prof.collimatorVertMm);
         prof.detectorModeId = o.value(QStringLiteral("detectorModeId")).toInt(prof.detectorModeId);
         prof.defaultRateHz = o.value(QStringLiteral("defaultRateHz")).toDouble(prof.defaultRateHz);
-        prof.geometryVersion = o.value(QStringLiteral("geometryVersion")).toString().toStdString();
-        prof.calibrationVersion = o.value(QStringLiteral("calibrationVersion")).toString().toStdString();
+        readStringOrKeep(o, QStringLiteral("geometryVersion"), prof.geometryVersion);
+        readStringOrKeep(o, QStringLiteral("calibrationVersion"), prof.calibrationVersion);
     }
+    impl_->profiles = std::move(staged);
     return ErrorInfo::none();
 }
 

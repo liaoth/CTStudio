@@ -2,8 +2,10 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace ct::acq {
 
@@ -17,6 +19,7 @@ struct DeviceManager::Impl {
     PairId activePair = PairId::P300_AREA;
     std::optional<PairId> pendingPair;
     std::uint64_t pairGen = 1;
+    std::uint64_t switchEpoch = 0;
     std::uint64_t epochCounter = 0;
     std::atomic<std::uint64_t> cmdCounter{0};
     std::uint64_t nextLeaseId = 0;
@@ -91,7 +94,16 @@ DeviceManager::DeviceManager(HardwareSuite suite,
             if (armed) {
                 const auto st = systemState();
                 if (st != SystemState::Unconfigured && st != SystemState::Switching) {
-                    (void)checkRuntimeSafetyGate();
+                    if (st == SystemState::FaultLocked) {
+                        // Even when already FaultLocked, enforce immediate beam-off if any source is still emitting.
+                        for (auto *s : {impl_->suite.s600, impl_->suite.s300}) {
+                            if (s && s->snapshot().xrayActualOn.value_or(false)) {
+                                (void)s->requestXRayOff(nextCommandId());
+                            }
+                        }
+                    } else {
+                        (void)checkRuntimeSafetyGate();
+                    }
                 }
             }
         }
@@ -100,6 +112,11 @@ DeviceManager::DeviceManager(HardwareSuite suite,
 
 DeviceManager::~DeviceManager() {
     if (impl_) {
+        // Clear external safety callback FIRST so no new interlock events enter
+        // DeviceManager while the watchdog and state are being torn down (P1-04).
+        if (impl_->suite.safety) {
+            impl_->suite.safety->setEventCallback({});
+        }
         {
             std::lock_guard<std::mutex> lk(impl_->watchdogMutex);
             impl_->watchdogArmed = false;
@@ -108,9 +125,6 @@ DeviceManager::~DeviceManager() {
         impl_->watchdogCv.notify_all();
         if (impl_->watchdogThread.joinable()) {
             impl_->watchdogThread.join();
-        }
-        if (impl_->suite.safety) {
-            impl_->suite.safety->setEventCallback({});
         }
     }
 }
@@ -139,11 +153,13 @@ CommandResult DeviceManager::connectAll() {
     if (impl_->suite.collimator) tryConn("COL600", impl_->suite.collimator->connect());
     if (impl_->suite.filter) tryConn("FILTER300", impl_->suite.filter->connect());
 
-    // Never auto-enable X-ray or motion on connect (Section 2.3)!
+    // Never auto-enable X-ray or motion on connect (Section 2.3), and never clear FaultLocked!
     if (anyFailed) {
         {
             std::lock_guard<std::mutex> lock(impl_->mutex);
-            impl_->state = SystemState::Unconfigured;
+            if (impl_->state != SystemState::FaultLocked) {
+                impl_->state = SystemState::Unconfigured;
+            }
         }
         impl_->alarms.raiseAlarm(AlarmSeverity::Error, firstErr.deviceId, {},
                                  cmdId, firstErr.nativeCode, firstErr.message);
@@ -167,7 +183,9 @@ CommandResult DeviceManager::connectAll() {
 
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->state = SystemState::Idle;
+        if (impl_->state != SystemState::FaultLocked) {
+            impl_->state = SystemState::Idle;
+        }
     }
     {
         std::lock_guard<std::mutex> lk(impl_->watchdogMutex);
@@ -265,9 +283,11 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
                                           bool allowMotion,
                                           DeviceLease *outLease) {
     const auto cmdId = nextCommandId();
-    const auto gateErr = checkRuntimeSafetyGate();
-    if (allowXRay && !gateErr.ok()) {
-        return CommandResult::rejected(gateErr, cmdId);
+    if (allowXRay) {
+        const auto gateErr = checkRuntimeSafetyGate();
+        if (!gateErr.ok()) {
+            return CommandResult::rejected(gateErr, cmdId);
+        }
     }
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -284,11 +304,35 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
             cmdId);
     }
 
-    // Verify inactive source is confirmed X-Ray OFF before granting X-Ray lease!
+    // Verify real-source safety interlock contract (R01) and inactive source OFF before granting X-Ray lease!
     if (allowXRay) {
+        const SourceId activeId = pairSource(impl_->activePair);
+        auto *actSrc = impl_->src(activeId);
+        if (!actSrc) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::NotReady, toString(activeId),
+                                "acquireLease", "当前活动射线源未注册"),
+                cmdId);
+        }
+        const auto actSnap = actSrc->snapshot();
+        if (!actSnap.identity.simulated) {
+            const auto safeSnap = impl_->suite.safety ? impl_->suite.safety->snapshot()
+                                                      : InterlockSnapshot{};
+            if (!actSnap.identity.hardwareConfirmed ||
+                safeSnap.connection != ConnectionState::Connected ||
+                safeSnap.identity.simulated ||
+                !safeSnap.identity.hardwareConfirmed) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(
+                        ErrorCategory::Interlock, toString(activeId),
+                        "acquireLease",
+                        "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源授予出束或维护租约（R01）",
+                        901, true),
+                    cmdId);
+            }
+        }
         const SourceId otherId =
-            pairSource(impl_->activePair) == SourceId::S600 ? SourceId::S300
-                                                            : SourceId::S600;
+            activeId == SourceId::S600 ? SourceId::S300 : SourceId::S600;
         if (auto *other = impl_->src(otherId)) {
             const auto otherSnap = other->snapshot();
             if (!otherSnap.confirmedXRayOff()) {
@@ -338,11 +382,12 @@ CommandResult DeviceManager::setSourceParameters(SourceId id, double kv,
                                                  double microAmp) {
     const auto cmdId = nextCommandId();
     const auto state = systemState();
-    if (state == SystemState::Acquiring || state == SystemState::Preparing) {
+    if (state != SystemState::Idle) {
         return CommandResult::rejected(
-            ErrorInfo::make(ErrorCategory::Busy, toString(id),
-                            "setSourceParameters",
-                            "正式采集运行期间禁止修改射线源电压/电流（Section 8.1）"),
+            ErrorInfo::make(
+                state == SystemState::FaultLocked ? ErrorCategory::Interlock : ErrorCategory::Busy,
+                toString(id), "setSourceParameters",
+                "仅系统处于待机（Idle）状态时允许修改射线源电压/电流（P1-08）"),
             cmdId);
     }
     if (pairSource(activePair()) != id) {
@@ -379,6 +424,12 @@ CommandResult DeviceManager::selectS600Focus(FocalSpot spot) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::LeaseConflict, "S600", "selectFocus",
                             "S600 非当前活动源"),
+            cmdId);
+    }
+    if (!impl_->suite.s600) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, "S600", "selectFocus",
+                            "S600 射线源未注册"),
             cmdId);
     }
     CommandRequest req{cmdId, "S600", "manual", {}};
@@ -455,6 +506,13 @@ CommandResult DeviceManager::runSourceMaintenance(SourceId id,
                             "禁止对非活动射线源执行预热/刷新/维护操作（T02/T09）"),
             cmdId);
     }
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, toString(id),
+                            "runSourceMaintenance", "射线源实例未注册"),
+            cmdId);
+    }
     DeviceLease lease{};
     const auto leaseRes = acquireLease("maintenance", SystemState::Maintenance,
                                        true, false, false, &lease);
@@ -463,8 +521,22 @@ CommandResult DeviceManager::runSourceMaintenance(SourceId id,
     }
 
     CommandRequest req{cmdId, toString(id), "maintenance", lease};
-    const auto res = impl_->src(id)->runMaintenance(kind, req);
-    (void)impl_->src(id)->requestXRayOff(nextCommandId());
+    const auto res = src->runMaintenance(kind, req);
+    const auto offRes = src->requestXRayOff(nextCommandId());
+    const bool confirmedOff = src->snapshot().confirmedXRayOff();
+    if (!offRes.ok() || !confirmedOff) {
+        const ErrorInfo offErr = !offRes.ok()
+            ? offRes.error
+            : ErrorInfo::make(ErrorCategory::Unknown, toString(id),
+                              "runSourceMaintenance",
+                              "维护结束无法核实射线源已安全关束，已进入 FaultLocked（R03）",
+                              0, true);
+        impl_->enterFaultLocked(offErr);
+        releaseLease(lease.leaseId, SystemState::FaultLocked);
+        impl_->alarms.recordAudit(currentRole(), "Maintenance", toString(id), {},
+                                  cmdId, "runMaintenance", offErr.message, false);
+        return CommandResult::failed(offErr, cmdId);
+    }
     releaseLease(lease.leaseId, SystemState::Idle);
 
     impl_->alarms.recordAudit(currentRole(), "Maintenance", toString(id), {},
@@ -509,12 +581,38 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
         hook = impl_->emergencyHook;
     }
     impl_->enterFaultLocked(err);
-    if (impl_->suite.s600) (void)impl_->suite.s600->requestXRayOff(cmdId);
-    if (impl_->suite.s300) (void)impl_->suite.s300->requestXRayOff(cmdId);
-    if (impl_->suite.motion) (void)impl_->suite.motion->stopAll(true);
-    if (impl_->suite.d4343) (void)impl_->suite.d4343->stop(cmdId);
-    if (impl_->suite.dline) (void)impl_->suite.dline->stop(cmdId);
+    // Notify active acquisition thread FIRST so it stops issuing commands before
+    // blocking hardware stop RPCs complete (P1-06), then stop all devices in parallel.
     if (hook) hook(err);
+    std::vector<std::future<void>> stopJobs;
+    if (impl_->suite.s600) {
+        stopJobs.push_back(std::async(std::launch::async, [s = impl_->suite.s600, cmdId]() {
+            (void)s->requestXRayOff(cmdId);
+        }));
+    }
+    if (impl_->suite.s300) {
+        stopJobs.push_back(std::async(std::launch::async, [s = impl_->suite.s300, cmdId]() {
+            (void)s->requestXRayOff(cmdId);
+        }));
+    }
+    if (impl_->suite.motion) {
+        stopJobs.push_back(std::async(std::launch::async, [m = impl_->suite.motion]() {
+            (void)m->stopAll(true);
+        }));
+    }
+    if (impl_->suite.d4343) {
+        stopJobs.push_back(std::async(std::launch::async, [d = impl_->suite.d4343, cmdId]() {
+            (void)d->stop(cmdId);
+        }));
+    }
+    if (impl_->suite.dline) {
+        stopJobs.push_back(std::async(std::launch::async, [d = impl_->suite.dline, cmdId]() {
+            (void)d->stop(cmdId);
+        }));
+    }
+    for (auto &job : stopJobs) {
+        if (job.valid()) job.wait();
+    }
     return CommandResult::success(cmdId);
 }
 
@@ -584,6 +682,7 @@ CommandResult DeviceManager::requestSwitchPair(
     const std::function<void(const std::string &reason)> &abortRunningTaskHook) {
     const auto cmdId = nextCommandId();
     PairId previousPair{};
+    std::uint64_t mySwitchEpoch = 0;
     std::function<void(const std::string &)> fallbackAbortHook;
     bool wasRunning = false;
     {
@@ -623,6 +722,7 @@ CommandResult DeviceManager::requestSwitchPair(
         impl_->pendingPair = targetPair;
         impl_->currentLease.reset();
         impl_->state = SystemState::Switching;
+        mySwitchEpoch = ++impl_->switchEpoch;
         ++impl_->epochCounter; // Invalidate old epoch immediately!
         fallbackAbortHook = impl_->abortActiveRunHook;
     }
@@ -734,11 +834,18 @@ CommandResult DeviceManager::requestSwitchPair(
     }
 
     if (!checkErr.ok()) {
-        // Section 7.2: Old hardware is safely stopped, but new pair config is invalid ->
-        // keep previousPair, return to Idle, report explicit failure reason!
+        // Section 7.2 / R02: Only return to Idle if we STILL own this switch transaction
+        // and no concurrent FaultLocked/emergencyStop occurred while unlocked!
         {
             std::lock_guard<std::mutex> lock(impl_->mutex);
             impl_->pendingPair.reset();
+            if (impl_->state != SystemState::Switching || impl_->switchEpoch != mySwitchEpoch) {
+                const ErrorInfo lockErr = ErrorInfo::make(
+                    ErrorCategory::Interlock, "SwitchingCoordinator", "requestSwitchPair",
+                    "组合切换期间触发安全锁定或状态变更，禁止覆盖 FaultLocked（R02）",
+                    705, true);
+                return CommandResult::failed(lockErr, cmdId);
+            }
             impl_->state = SystemState::Idle;
         }
         impl_->alarms.raiseAlarm(AlarmSeverity::Warning, checkErr.deviceId, {},
@@ -753,8 +860,15 @@ CommandResult DeviceManager::requestSwitchPair(
 
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->activePair = targetPair;
         impl_->pendingPair.reset();
+        if (impl_->state != SystemState::Switching || impl_->switchEpoch != mySwitchEpoch) {
+            const ErrorInfo lockErr = ErrorInfo::make(
+                ErrorCategory::Interlock, "SwitchingCoordinator", "requestSwitchPair",
+                "组合切换提交前触发安全锁定或状态变更，已拒绝提交并保持 FaultLocked（R02）",
+                705, true);
+            return CommandResult::failed(lockErr, cmdId);
+        }
+        impl_->activePair = targetPair;
         ++impl_->pairGen;
         ++impl_->epochCounter;
         impl_->state = SystemState::Idle;
@@ -827,7 +941,14 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
 }
 
 ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
-    std::chrono::milliseconds) const {
+    std::chrono::milliseconds maxStaleAge) const {
+    auto isTimestampStale = [&](SteadyClock::time_point tp) -> bool {
+        if (maxStaleAge.count() <= 0) return false;
+        if (tp == SteadyClock::time_point{}) return true;
+        const auto now = SteadyClock::now();
+        return now > tp && (now - tp) > maxStaleAge;
+    };
+
     if (!impl_->suite.safety) {
         return ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "SafetyGate",
                                "安全联锁监测器未接入");
@@ -843,18 +964,30 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
                                      "SafetyGate", "安全联锁未通过或已断开")
                    : safeSnap.lastError;
     }
+    if (isTimestampStale(safeSnap.updatedAt)) {
+        return ErrorInfo::make(ErrorCategory::StaleSnapshot, "SAFETY",
+                               "SafetyGate", "安全联锁状态时间戳超过允许最大新鲜度");
+    }
 
     // T06: Verify active source & active detector connection and snapshot freshness!
     const PairId curPair = activePair();
     if (auto *actSrc = impl_->src(pairSource(curPair))) {
         const auto sSnap = actSrc->snapshot();
+        if (!sSnap.identity.simulated && sSnap.xrayActualOn.value_or(false) &&
+            (safeSnap.identity.simulated || !safeSnap.identity.hardwareConfirmed)) {
+            return ErrorInfo::make(
+                ErrorCategory::Interlock, toString(pairSource(curPair)),
+                "MixedModeLiveEmission",
+                "检测到真实射线源在模拟安全联锁下出束！立即执行紧急关束锁定（R01）",
+                901, true);
+        }
         if (sSnap.connection != ConnectionState::Connected) {
             return ErrorInfo::make(ErrorCategory::NotReady,
                                    toString(pairSource(curPair)),
                                    "ActiveSourceHealth",
                                    "当前活动射线源未连接");
         }
-        if (sSnap.quality != DataQuality::Fresh) {
+        if (sSnap.quality != DataQuality::Fresh || isTimestampStale(sSnap.updatedAt)) {
             return ErrorInfo::make(ErrorCategory::StaleSnapshot,
                                    toString(pairSource(curPair)),
                                    "ActiveSourceHealth",
@@ -875,7 +1008,7 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
                                    "ActiveDetectorHealth",
                                    "当前活动探测器未连接");
         }
-        if (dSnap.quality != DataQuality::Fresh) {
+        if (dSnap.quality != DataQuality::Fresh || isTimestampStale(dSnap.updatedAt)) {
             return ErrorInfo::make(ErrorCategory::StaleSnapshot,
                                    toString(pairDetector(curPair)),
                                    "ActiveDetectorHealth",
@@ -883,7 +1016,7 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
         }
     }
 
-    // T21: Detect unauthorized emission on the INACTIVE X-ray source!
+    // T21 / P1-05: Detect unauthorized emission OR unconfirmed OFF state on the INACTIVE source!
     const SourceId inactiveId =
         pairSource(curPair) == SourceId::S600 ? SourceId::S300 : SourceId::S600;
     if (auto *inact = impl_->src(inactiveId)) {
@@ -895,6 +1028,14 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
                 "检测到非活动射线源异常出束！立即执行双源紧急关束并锁定（T21）",
                 921, true);
         }
+        if (inactSnap.connection != ConnectionState::Disconnected &&
+            !inactSnap.confirmedXRayOff()) {
+            return ErrorInfo::make(
+                ErrorCategory::Interlock, toString(inactiveId),
+                "InactiveSourceUnconfirmedOff",
+                "非活动射线源关束状态未知或已过期，无法确认安全关束（P1-05）",
+                922, true);
+        }
     }
     return ErrorInfo::none();
 }
@@ -902,10 +1043,18 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
 ErrorInfo DeviceManager::checkRuntimeSafetyGate(
     std::chrono::milliseconds maxStaleAge) {
     const auto err = evaluateRuntimeSafetyGate(maxStaleAge);
-    if (!err.ok() && err.category == ErrorCategory::Interlock &&
-        err.operation == "RogueEmissionGuard") {
-        // Active hazard detected on inactive source -> enforce immediate emergency shutdown!
-        (void)emergencyStopAll(err.message);
+    if (!err.ok()) {
+        const auto st = systemState();
+        const bool activeState =
+            (st == SystemState::Preparing || st == SystemState::Acquiring ||
+             st == SystemState::Maintenance || st == SystemState::Stopping);
+        const bool criticalHazard =
+            (err.category == ErrorCategory::Interlock ||
+             err.category == ErrorCategory::StaleSnapshot ||
+             err.category == ErrorCategory::HardwareFault);
+        if (st != SystemState::FaultLocked && (activeState || criticalHazard)) {
+            (void)emergencyStopAll(err.message);
+        }
     }
     return err;
 }
@@ -928,7 +1077,8 @@ void DeviceManager::setSwitchDelayForTestMs(int delayMs) {
 
 void DeviceManager::forceSystemStateForCoordinator(SystemState state) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->state != SystemState::FaultLocked) {
+    if (impl_->state != SystemState::FaultLocked &&
+        impl_->state != SystemState::Switching) {
         impl_->state = state;
     }
 }
