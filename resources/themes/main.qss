@@ -846,3 +846,91 @@ QToolBar#ImageToolbar QToolButton#qt_toolbar_ext_button {
     padding: 0px;
 }
 QWidget#StatusPanel { border-radius: @R_PANELpx; }
+
+/* ============================================================================
+ * Global Industrial Safety Status Banner (Top Shell Slot)
+ * ============================================================================ */
+QWidget#WorkbenchTopBannerHost {
+    background: @SHELL_BG;
+}
+QFrame#SafetyStatusBanner {
+    background: @SUBTLE_BG;
+    border: none;
+    border-bottom: 1px solid @BORDER_DEF;
+    min-height: 32px;
+}
+QFrame#SafetyStatusBanner[bannerState="xray"] {
+    background: @BANNER_WARN_BG;
+    border-left: 4px solid @WARN;
+    border-bottom: 2px solid @WARN;
+    min-height: 38px;
+}
+QFrame#SafetyStatusBanner[bannerState="fault"] {
+    background: @STOP_BG;
+    border-left: 4px solid @DANGER;
+    border-bottom: 2px solid @DANGER;
+    min-height: 38px;
+}
+QLabel#SafetyEmissionBadge {
+    background: @PANEL_BG;
+    color: @TEXT_PRI;
+    border: 2px solid @BORDER_STRONG;
+    border-radius: @R_BADGEpx;
+    padding: 1px 8px;
+    font-size: @PT_SMALLpt;
+    font-weight: 700;
+}
+QLabel#SafetyEmissionBadge[bannerState="xray"] {
+    border-color: @WARN;
+}
+QLabel#SafetyEmissionBadge[bannerState="fault"] {
+    border-color: @DANGER;
+}
+QLabel#SafetyModeBadge, QLabel#SafetyInterlockBadge, QLabel#SafetyRoleBadge {
+    background: @PANEL_BG;
+    color: @TEXT_PRI;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_BADGEpx;
+    padding: 1px 7px;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QLabel#SafetyModeBadge[modeKind="sim"] {
+    border-color: @WARN;
+}
+QLabel#SafetyModeBadge[modeKind="real"] {
+    border-color: @OK;
+}
+QLabel#SafetyInterlockBadge[interlockState="ready"] {
+    border-color: @OK;
+}
+QLabel#SafetyInterlockBadge[interlockState="fault"] {
+    border-color: @DANGER;
+}
+QLabel#SafetyPairLabel, QLabel#SafetyStateLabel {
+    color: @TEXT_PRI;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QLabel#SafetyDetailLabel {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+}
+QFrame#SafetyStatusBanner[bannerState="fault"] QLabel#SafetyDetailLabel {
+    color: @TEXT_PRI;
+    font-weight: 500;
+}
+QLabel#SafetyReadoutLabel {
+    color: @TEXT_PRI;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_BODYpt;
+    font-weight: 600;
+}
+QLabel#SafetyReadoutLabel[bannerState="xray"] {
+    font-size: @PT_TITLEpt;
+    font-weight: 700;
+}
+QFrame#SafetyStatusBanner QPushButton {
+    min-height: @CAPSULE_Hpx;
+    padding: 2px 10px;
+}

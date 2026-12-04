@@ -4,7 +4,7 @@
 
 Windows x64、C++20 MSVC、CMake>=3.25、Ninja、Qt>=6.5（含相同版本private headers）、OpenCV及contrib（core/imgproc/photo/ximgproc/xphoto）、wavelib、ZLIB。当前验收环境Qt6.11与MSVC14.44，不保证其他组合无需调整。
 
-首次configure需要获取CMake固定的ADS/SARibbon/QWindowKit/spdlog/GoogleTest依赖；运行时不联网。OpenCV/wavelib/ZLIB由本机安装提供，工程未提供完全锁定的vcpkg baseline。
+首次configure需要获取CMake固定的ADS/SARibbon/QWindowKit/spdlog/GoogleTest依赖；运行时不联网。OpenCV/wavelib/ZLIB（及可选ITK feature）已通过根目录 `vcpkg.json` 锁定基线，可直接使用 `vcpkg install --triplet=x64-windows` 安装，或由本机已安装的兼容前缀提供。
 
 ## 主工程
 
@@ -20,7 +20,7 @@ $env:CTSTUDIO_VISUAL_OUT="$PWD/out/acceptance/latest/release-ui"
 ctest --test-dir out/build/windows-msvc-release --output-on-failure
 ```
 
-Debug替换目录与CMAKE_BUILD_TYPE。现有`windows-msvc-debug/release`预设保留本机路径，适合原开发机；新机器使用上面显式配置或创建被忽略的CMakeUserPresets.json。禁止在源码目录内构建。Qt UI测试必须串行，Debug/Release不要同时抢占桌面。
+Debug替换目录与CMAKE_BUILD_TYPE。`CMakePresets.json` 不含个人绝对路径；新机器可使用上面显式配置，或复制 `CMakeUserPresets.json.example` 为被忽略的 `CMakeUserPresets.json` 指向本机 Qt 与 `vcpkg` 安装前缀。禁止在源码目录内构建。Qt UI测试必须串行，Debug/Release不要同时抢占桌面。
 
 根工程目前默认开启并使用Varex与XRayWorX Core，关闭这两个根开关不是已验收配置。真实后端可通过`VAREX_SDK_ROOT`、`XRAYWORX_SDK_ROOT`在本机提供SDK；不提供时编入模拟及显式Unavailable后端。SDK不会被自动下载或上传。
 

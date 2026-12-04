@@ -106,6 +106,7 @@
       "actionPressed": "#58429E",
       "actionText": "#FFFFFF",
       "stopBg": "#332225",
+      "bannerWarnBg": "#3A2B0E",
       "focus": "#9184EE",
       "commandBg": "#1F1F1F",
       "floatingBg": "#1F1F1F"
@@ -140,6 +141,7 @@
       "actionPressed": "#473B99",
       "actionText": "#FFFFFF",
       "stopBg": "#FFF1F0",
+      "bannerWarnBg": "#FFF4CE",
       "focus": "#5649B0",
       "commandBg": "#FFFFFF",
       "floatingBg": "#FFFFFF"
@@ -174,6 +176,7 @@
       "actionPressed": "#1C5482",
       "actionText": "#FFFFFF",
       "stopBg": "#35262B",
+      "bannerWarnBg": "#3B2D12",
       "focus": "#4CA3E8",
       "commandBg": "#212730",
       "floatingBg": "#212730"
@@ -208,6 +211,7 @@
       "actionPressed": "#00C8DB",
       "actionText": "#000000",
       "stopBg": "#000000",
+      "bannerWarnBg": "#000000",
       "focus": "#1AEBFF",
       "commandBg": "#0A0A0A",
       "floatingBg": "#0A0A0A"

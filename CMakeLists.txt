@@ -507,6 +507,8 @@ add_library(ct_application_modules STATIC
     src/ui/components/FileExplorerPanel.h
     src/ui/components/LogPanel.cpp
     src/ui/components/LogPanel.h
+    src/ui/components/SafetyStatusBanner.cpp
+    src/ui/components/SafetyStatusBanner.h
     src/ui/components/StatusPanels.cpp
     src/ui/components/StatusPanels.h
     src/ui/layouts/WorkspaceLayout.cpp

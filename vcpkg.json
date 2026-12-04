@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "ctstudio",
+  "version-semver": "1.0.0",
+  "builtin-baseline": "aa51188912cc6622d21fef9663697914f94e2855",
+  "dependencies": [
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": [
+        "calib3d",
+        "contrib",
+        "fs",
+        "intrinsics",
+        "nonfree",
+        "thread"
+      ]
+    },
+    "wavelib",
+    "zlib"
+  ],
+  "features": {
+    "itk": {
+      "description": "Optional ITK deconvolution and 2D multi-scale registration backend",
+      "dependencies": [
+        "itk"
+      ]
+    }
+  }
+}

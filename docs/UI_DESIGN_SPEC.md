@@ -102,3 +102,11 @@ DockFocusFrame是文档/工具窗格外围强调色的唯一绘制者；ADS标�
 - 图像窗口顶部工具栏集成窗宽映射、可配置十字焦点（含下拉菜单）与全部 7 项几何测量按钮；窄视口下 `QToolBar` 自动折叠溢出按钮并通过 Fluent `chevron_double_right` 图标提供展开菜单。开启十字焦点时，图像底栏就地显示紧凑 `X`/`Y` 数值框与 `居中` 按钮；测量标注气泡自动钳位在画布可视区域内。
 - 9 个图像增强、复原与测量辅助工具窗口统一通过外层 ADS 注册为默认悬浮、可自由停靠至主窗体上下左右及分组标签页的延迟实例化面板，并随 `layout.json` 保存/恢复停靠位置。
 - 静态滤波参数的实时预览只改变独立显示缓冲，状态文字明确提示“预览”与“点击执行应用”。取消、关闭/隐藏或切换目标后恢复工作图显示；正式执行才提交一次可撤销的像素修改。防抖和异步回调必须绑定目标及内容版本，不得在切换后沿用当前活动窗口作为旧请求的目标。
+
+## 10. 全局顶部安全状态横幅（Stage 1）
+
+- 新增状态告警表面令牌 `bannerWarnBg`（QSS 占位符 `@BANNER_WARN_BG`），在 `dark`、`light`、`cool_breeze`、`high_contrast` 四套主题中统一定义，专用于出束/告警状态的横幅底色，不复用普通 `panelBg`。
+- `#SafetyStatusBanner` 挂载于 `WorkbenchShell::setTopBannerWidget()` 提供的顶部插槽（主窗口中心容器顶端、`ads::CDockManager` 上方），跨全窗口宽度常驻可见，不遮挡中心文档区，支持 `state=idle|xray|fault` 动态属性切换与 `repolishWidget` 刷新：
+  - 状态徽标（`#SafetyEmissionBadge`）使用 `panelBg` + 2px `ready`/`warn`/`danger` 边框，与内部可读文字构成高对比（`>12:1`），搭配状态色点（`#SafetyStatusDot`）。
+  - 独立显示模式标识（`SIM 模拟` / `REAL 实机`、`#SafetyModeBadge`）、设备组合、`#SafetyInterlockBadge`、等宽 `kV / µA` 实时读数与引导摘要，以及当前登录角色徽标（`#SafetyRoleBadge`）。
+  - `故障复位` 按钮仅在 `fault` 锁定态显示，采用中性按钮异步复位联锁状态；右侧常驻 `软件关束 (F12)` 按钮采用 `variant=stop` 红框停止样式，显式标注软件关束命令而非硬件急停，点击与 `F12` 快捷键均通过异步管线执行。

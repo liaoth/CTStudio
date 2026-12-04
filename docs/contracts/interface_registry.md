@@ -20,3 +20,5 @@
 `ImageProcessingRuntime::cancelJob(JobHandle)` 支持按单个任务句柄精确取消在途或排队任务（取消标志更新与队列移除在 `mutex_` 内原子同步，且调度器跳过已取消排队任务时仍补投递 canceled 完成回调，绝不丢失完成回调），不误伤同 `coalesceKey` 的较新任务；`CalibrationDialog` 各任务胶囊均绑定各自 `JobHandle` 取消。
 
 `CalibrationWorkspace::beginReferenceUpdate/commitReferenceUpdate` 与 `beginDefectUpdate/commitDefectUpdate/setDefectMap` 以工作区 epoch 和各自独立分量序号分别跟踪暗场、平场与坏点图（BPM）更新；暗场/平场与坏点图均按最新不可变快照做分量级合并（不整体替换工作区、不递增 epoch），保证并发/排队的暗平场与坏点图互不覆盖或误取消。仅完整 `setMaps/clear` 递增 epoch 并使旧请求失效；同类请求只接受最新一次，取消后不提交。上述接口保持无 QWidget/ADS，未新增持久化格式或配置键。
+
+2026-12-03 / Stage 1 安全状态横幅升级：`workbench::WorkbenchShell` 新增 `setTopBannerWidget(QWidget *)` 与 `topBannerWidget() const`（见 `include/workbench/WorkbenchShell.h`），在主窗口中心容器内、`ads::CDockManager` 上方提供通用顶部横幅插槽；替换自动 `deleteLater()` 旧横幅，传 `nullptr` 清空并隐藏插槽，不侵入 `WorkbenchKit`（无任何 CT 业务语义或枚举）。应用层新增 `ct::ui::SafetyStatusBanner`（`src/ui/components/SafetyStatusBanner.h`），由 `DeviceModule` 挂载并绑定 `DeviceManager` 安全/实时状态与异步 `triggerAsyncBeamOff()`、`triggerAsyncFaultReset()` 命令，禁止硬件阻塞。

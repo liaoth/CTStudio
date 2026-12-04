@@ -7,9 +7,9 @@
 | SARibbon 2.9.7 | 固定Git提交；MIT | `install()` 打包 `share/licenses/SARibbon/LICENSE` |
 | QWindowKit 1.5.1修复提交 | 固定Git提交；Apache-2.0 | 不回退已确认的Qt6.10+原生子窗口修复；`install()` 打包 `share/licenses/QWindowKit/LICENSE` |
 | spdlog 1.17.0 | URL + SHA256；MIT | Windows 在 FetchContent 创建目标前强制 `SPDLOG_WCHAR_FILENAMES=ON`，库与消费者统一 filename_t，使用宽字符日志路径；非 Windows 仍用 UTF-8。`install()` 打包 `share/licenses/spdlog/LICENSE` |
-| OpenCV 4.12（含contrib模块） | 外部find_package；Apache-2.0（实际链接 9 个模块：core/imgproc/photo/ximgproc/xphoto/features2d/calib3d/video/stitching） | 记录安装版本与模块，部署匹配运行库 |
-| ITK 5.4.4 | 外部find_package（独立 vcpkg 前缀，经环境变量或 gitignored `CMakeUserPresets.json` 指定）；Apache-2.0 | 可选后端：启用时提供反卷积与2D多尺度配准并按配置部署匹配 ITK 运行库 DLL；缺失时明确返回 Unavailable，不静默回落 |
-| wavelib / ZLIB | 外部find_package；上游BSD-3-Clause / Zlib | 当前工程不固定包管理器baseline，构建与安装自动匹配配置对应的 `zlib1.dll`/`zlibd1.dll`/`z.dll`/`zd.dll` |
+| OpenCV 4.12+（含contrib模块） | 根目录 `vcpkg.json`（`opencv4[calib3d,contrib,fs,intrinsics,nonfree,thread]`）或外部find_package；Apache-2.0（`nonfree` 用于 `cv::xphoto::bm3dDenoising`，商业分发需核对专利/许可合规；实际链接 9 个模块：core/imgproc/photo/ximgproc/xphoto/features2d/calib3d/video/stitching） | 记录安装版本与模块，部署匹配运行库 |
+| ITK 5.4.4 | 根目录 `vcpkg.json` 可选 `itk` feature 或外部find_package（经环境变量或 gitignored `CMakeUserPresets.json` 指定）；Apache-2.0 | 可选后端：启用时提供反卷积与2D多尺度配准并按配置部署匹配 ITK 运行库 DLL；缺失时明确返回 Unavailable，不静默回落 |
+| wavelib / ZLIB | 根目录 `vcpkg.json`（baseline `aa51188912cc6622d21fef9663697914f94e2855`）；上游BSD-3-Clause / Zlib | 构建与安装自动匹配配置对应的 `zlib1.dll`/`zlibd1.dll`/`z.dll`/`zd.dll` |
 | EdgesSubPix | third_party/edges_subpix；BSD-3-Clause（`third_party/edges_subpix/LICENSE`） | 原始许可必须保留并由 `install()` 打包至 `share/licenses/EdgesSubPix/LICENSE`，项目清理不得删除归属文件 |
 | Fluent SVG 1.1.347 | resources/icons/fluent固定资源及LICENSE | 完整SVG和许可是源码资源，不是生成物 |
 | GoogleTest | CMake固定提交；BSD-3-Clause | 仅测试，保留来源说明 |
