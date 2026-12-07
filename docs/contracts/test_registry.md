@@ -38,3 +38,26 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
 - `WorkbenchKitTest.TopBannerSlotMountsReplacesAndClearsWithoutBreakingLayout`：验证 `WorkbenchShell::setTopBannerWidget` 挂载、替换（旧部件清理）、清空、以及配合文档水平分屏与 `toggleDocumentFocus()` 时顶部横幅与多区域布局均保持完整。
 - `CtAcquisitionTest.SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery`：验证 `SafetyStatusBanner` 在模拟采集下准确反映 `idle` / `xray` / `fault` 状态转换、高对比身份/联锁/千伏微安/操作员徽标、`故障复位` 按故障显隐以及异步 `软件关束 (F12)` 与异步故障复位恢复路径（不连真机、不出束）。
 - `VisualRegressionTest.SafetyStatusBannerStatesAndThemes`（含 `bannerWarnBg` 令牌校验）：校验 `design/design-tokens.json` 四套主题均定义 `bannerWarnBg`，并渲染深色出束、浅色出束与深色故障锁定的独立像素截图以供人工与视觉审查。
+- Stage 2 新增自动化验证：
+  - `WorkbenchKitTest.LoggingCrossThreadDualSinkSelfAndCrossRemovalDoesNotDeadlock`：验证双 sink 并发日志期间互相移除/自移除与外部线程注销不发生 AB-BA 死锁或 UAF。
+  - `CtAcquisitionTest.RbacAuthLockoutAuditBindingAndPrivilegeEnforcement`：验证 PBKDF2 散列与默认账户懒种子、`admin` 首次改密、900 s 闲置锁屏、5 次失败防暴力锁定（300 s 恢复）、最后活跃 Admin 保护、`DeviceManager` 对 Operator 越权调参/运动/切换的硬拒绝与 `actorUserId` 审计绑定，以及软件关束/停轴无条件放行。
+  - `CtAcquisitionTest.DiagnosticBundleExportsRedactedArchiveWithoutCredentialsOrRawImages`：验证 `exportDiagnosticBundle` + `inspectZipArchive` 导出标准 ZLIB `.zip` 离线诊断包，对口令/Token/`<USER_HOME>` 脱敏且强制排除 `users.json`、`.raw` 与 `.tif`。
+  - `CtVisual.CuratedFluentIconsAndRbacDialogsRenderCleanly`：验证全部已注册 `ct.*` 命令均从 `:/icons/fluent` `.rcc` 解析非空 Fluent 图标，并渲染 `LoginDialog`（`login-dialog-dark.png`）与 `SettingsDialog` RBAC 管理页（`settings-rbac-dark.png`）。
+- Stage 3 新增自动化验证（`tests/CtImagePipelineTest.cpp`）：
+  - `CtImagePipeline.ViewportGpuAndSoftwareRenderParityWithinOneLevel`：验证 `Gray8` / `Gray16` / `Float32` 与 default / narrow-gamma-invert / `HotIron` LUT 组合下 OpenGL 3.3 Core 与 `SoftwareImageViewport` 像素一致（最大差异 $\le 1/255$），且连续调节 W/L/LUT 时源纹理不发生额外重传。
+  - `CtImagePipeline.ViewportAdsFloatDockStressPreservesPixelsAndRecoversContext`：验证 `WorkbenchShell` + ADS 对浮动/停靠反复切换 5 轮时保留源图像与测量状态、重建 GL 上下文后渲染一致，并可手动无缝降级至 CPU 软件后端。
+  - `CtImagePipeline.ViewportHighRes3072WindowLevelAndLivePreviewBenchmark`：对 `3072×3072 Mono16` 执行 60 帧连续 W/L 拖拽与 30 帧实时帧上传渲染，输出性能报告 `benchmark_report.md`。
+- Stage 4 新增自动化验证（`tests/CtPluginHostTest.cpp` + `CtVisual` 扩展）：
+  - `CtPluginHost.AlgorithmPluginLoadsExecutesCancelsAndIsolatesFaults`：验证外部纯 C ABI 算法 DLL 加载至 `ImageFilterRegistry`、16-bit 线性增益计算精度、协同取消中断，以及 `simulate_fault` 触发 Windows SEH 异常被隔离标记为 `Faulted` 而不崩溃宿主。
+  - `CtPluginHost.DetectorPluginBridgesToDeviceManagerAndObeysInterlockGate`：验证外部探测器 DLL 挂载至 `DeviceManager`、安全联锁正常时采集 256×192 `Mono16` 体模帧，门锁打开触发联锁后硬拒绝采帧。
+  - `CtPluginHost.SecurityRejectsAbiMismatchCorruptDllBadSha256AndUnlistedPlugin`：验证真实不兼容主 ABI DLL（`RejectedAbiMismatch`）、损坏非 PE DLL（`LoadFailed`）、路径穿越（`RejectedSignature`）、SHA-256 失配及白名单外插件（`BlockedByAllowlist`）全部安全拦截。
+  - `CtPluginHost.RbacGatesPluginEnableDisableToAdminOnlyAndPersistsRestartFlag`：验证 Operator/Engineer 越权启停被拒绝并记入 RBAC 审计，Admin 禁用后持久化 `disabledPluginIds()`、标记 `restartRequired()` 且重扫不加载。
+  - `CtPluginHost.HardwareConfigParsesPluginsBlockAndRollsBackOnError`：验证 `hardware.json` `plugins` 白名单/SHA-256/目录字段严格校验与异常输入原子回滚。
+  - `CtVisual.CuratedFluentIconsAndRbacDialogsRenderCleanly`（扩展）：加载示例算法/探测器插件并输出 `settings-plugins-admin-dark.png` 与 `settings-plugins-operator-dark.png`。
+- Stage 5 新增自动化验证（`WorkbenchKitTest` + `CtVisual` + `CtMigration` 适配 + `tools/check-repository.py`）：
+  - `WorkbenchKitTest.StablePageIdsAndTranslatorSwitch`：验证独立应用安装 `WorkbenchKit` `zh_CN`/`en_US` 翻译器与稳定 `pageId` 切换（`pageIds()` / `setCurrentPageById()`），不受本地化展示标题变化影响。
+  - `CtVisual.TokensV2SchemaAndZeroUnsubstitutedPlaceholders`：校验 `design/design-tokens.json` `ctstudio-design-tokens/v2`（`2.0.0`）`motion` 与 8 态完整键集合，并断言 4 套主题编译后的 `main` / `dock` / `ribbon` QSS 不含任何未替换 `@TOKEN` 占位符。
+  - `CtVisual.EightStateWidgetGalleryZeroJitterAllFourThemes`：在 Light / Dark / Cool Breeze / High Contrast 4 套主题渲染 Normal / Hover / Pressed / Focus / Checked / ReadOnly / Error（`validationState="error"`） / Disabled 全 8 态控件画廊（`gallery-8state-*.png`），断言切换状态期间按钮、输入框与标签栏几何尺寸严格零跳动。
+  - `CtVisual.BilingualRibbonAndStablePageIds`：分别以 `zh_CN` 与 `en_US` 加载双翻译器，验证 8 页 Ribbon 稳定 `pageId` 一致性及中英文双语界面输出（`ribbon-{zh_CN,en_US}-device.png`、`login-en.png`、`settings-en-appearance.png`）。
+  - `CtVisual.ReducedMotionSnapsImmediately`：验证开启 `AppSettings::reducedMotion(true)` 后 `ThemeManager::motionDurationMs()` 归零且 `SmoothTransitionHelper` 同步瞬时到位。
+  - `CtMigration` 状态栏错误契约更新与 `tools/check-repository.py`（566 文件 / 15 个已迁移 UI 文件裸中文检查 + 4 套 `.ts` XML 解析 + `lrelease` 540/540 完成验证）。

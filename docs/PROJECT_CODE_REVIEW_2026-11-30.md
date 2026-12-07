@@ -78,7 +78,7 @@ Runtime允许单独设置`s300UseRealCom=true`，而安全IO、运动及其他�
 
 ### R08 · P1：长任务仍同步阻塞UI，源维护尤其影响停止入口
 
-位置：[StatusPanels.cpp:214](../src/ui/components/StatusPanels.cpp#L214)、[S300XComSource.cpp:293](../devices/s300_xcom/S300XComSource.cpp#L293)、[ImageWindow.cpp:541](../src/ui/windows/ImageWindow.cpp#L541)。
+位置：[StatusPanels.h](../src/ui/components/StatusPanels.h)、[S300XComSource.cpp:293](../devices/s300_xcom/S300XComSource.cpp#L293)、[ImageWindow.cpp:541](../src/ui/windows/ImageWindow.cpp#L541)。
 
 预热按钮直接调用DeviceManager维护，再等待厂商库future.get，直到维护完成/超时才返回UI。真实维护较长时，同一UI上的停止/关束按钮无法处理输入。图像worker的析构及新任务入口也同步join；多图工作台关闭同样等待。
 

@@ -43,14 +43,14 @@ SARibbonTabBar::tab {
     border-bottom: 2px solid transparent;
 }
 SARibbonTabBar::tab:hover {
-    background: @CTRL_HOVER;
+    background: @TAB_HOVER;
     color: @TEXT_PRI;
 }
 SARibbonTabBar::tab:selected {
-    background: @PANEL_BG;
+    background: @TAB_ACTIVE;
     color: @TEXT_PRI;
     font-weight: 600;
-    border-bottom: 1px solid @FOCUS;
+    border-bottom: 2px solid @FOCUS;
 }
 SARibbonToolButton {
     color: @TEXT_PRI;
@@ -76,6 +76,11 @@ SARibbonToolButton:checked {
 SARibbonToolButton:disabled {
     color: @TEXT_DIS;
 }
+QLabel#WorkbenchTitleContext {
+    color: @TEXT_SEC;
+    background: transparent;
+    font-weight: 500;
+}
 QLineEdit#CommandSearch {
     color: @TEXT_PRI;
     background: @CTRL_BG;
@@ -86,12 +91,11 @@ QLineEdit#CommandSearch {
 }
 QLineEdit#CommandSearch:hover {
     background: @CTRL_HOVER;
-    border-color: @BORDER_STRONG;
+    border-color: @BORDER_HOVER;
 }
 QLineEdit#CommandSearch:focus {
     background: @PANEL_BG;
-    border: 1px solid @BORDER_STRONG;
-    border-bottom: 1px solid @FOCUS;
+    border: 1px solid @BORDER_FOCUS;
 }
 QToolBar#TitleQuickBar {
     background: transparent;
@@ -128,9 +132,9 @@ SARibbonSystemToolButton#SACloseWindowButton:hover {
     qproperty-glyphColor: #FFFFFF;
 }
 
-SARibbonTabBar::tab:selected:hover { background: @CTRL_HOVER; }
-SARibbonTabBar::tab:pressed { background: @CTRL_PRESS; }
-SARibbonTabBar:focus { border-bottom: 1px dashed @FOCUS; }
-SARibbonToolButton:focus { border: 1px dashed @FOCUS; }
-SARibbonToolButton:checked:hover { background: @CTRL_HOVER; }
+SARibbonTabBar::tab:selected:hover { background: @TAB_HOVER; }
+SARibbonTabBar::tab:pressed { background: @TAB_PRESSED; }
+SARibbonTabBar:focus { border-bottom: 2px dashed @FOCUS; }
+SARibbonToolButton:focus { border: 1px dashed @BORDER_FOCUS; }
+SARibbonToolButton:checked:hover { background: @ROW_SEL_HOVER; }
 SARibbonToolButton:checked:pressed { background: @CTRL_PRESS; }

@@ -22,7 +22,7 @@ workbench::ApplicationInfo WorkspaceLayout::createApplicationInfo() {
         QStringLiteral("1.0.0"),
         {},
         initialAccent.name(QColor::HexRgb),
-        QCoreApplication::applicationDirPath() + QStringLiteral("/resources/icons/fluent")
+        QStringLiteral(":/icons/fluent")
     };
 }
 

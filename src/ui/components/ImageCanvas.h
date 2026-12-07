@@ -10,6 +10,7 @@
 #include "imaging/ImageDocument.h"
 #include "io/CtImageCodec.h"
 #include "processing/MetrologyFramework.h"
+#include "ui/viewport/IImageViewportRenderer.h"
 
 #include <QImage>
 #include <QWidget>
@@ -84,6 +85,17 @@ public:
     };
 
     explicit ImageCanvas(QWidget *parent = nullptr);
+    ~ImageCanvas() override;
+
+    ui::ViewportBackendKind activeBackendKind() const noexcept;
+    bool isHardwareAccelerated() const noexcept;
+    ui::IImageViewportRenderer *viewportRenderer() const noexcept { return renderer_.get(); }
+    void setPseudocolorLut(ui::PseudocolorLut lut);
+    ui::PseudocolorLut pseudocolorLut() const noexcept { return pseudocolorLut_; }
+    void setHighlightSaturation(bool enabled);
+    bool highlightSaturation() const noexcept { return highlightSaturation_; }
+    QImage captureRenderedViewport();
+    void forceSoftwareBackendForCurrentCanvas();
 
     // Bind to an external ImageDocument (owned by ImageWindow). If never bound,
     // ImageCanvas uses an internal fallback document so standalone tests use the
@@ -210,7 +222,7 @@ public:
     QString sourcePath() const { return document()->effectiveFilePath(); }
     QString formatDescription() const { return document()->formatDescription(); }
     double maximumRawValue() const { return document()->maximumRawValue(); }
-    QImage displayImage() const { return display_; }
+    QImage displayImage() const;
     QImage sourceImage() const { return activeBuffer().toQImage(); }
     QRectF imageRect() const { return targetRect(); }
     QPointF pan() const { return QPointF(state_.panX, state_.panY); }
@@ -241,7 +253,6 @@ public:
     std::function<void(std::uint64_t)> onMeasurementDeleteRequested;
 
 protected:
-    void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
@@ -251,6 +262,10 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
+    void installRenderer(bool forceSoftware);
+    void syncRendererState(bool bufferChanged);
+    void requestViewportRepaint(bool bufferChanged = false, bool overlayChanged = true);
+    void paintOverlays(QPainter &painter, const QSize &viewportSize) const;
     double maximumValue() const;
     void applyStatsToFrameStats(const imaging::CachedBufferStats &cached);
     void rebuildDisplay();
@@ -277,10 +292,12 @@ private:
     std::unique_ptr<imaging::ImageDocument> ownedFallbackDoc_;
 
     QImage display_;
+    bool displayDirty_ = true;
     imaging::ImageBuffer filterPreviewBuffer_;
     std::uint64_t displayedBufferId_ = 0;
     std::uint64_t displayMappingVersion_ = 1;
     std::uint64_t displayedMappingVersion_ = 0;
+    std::uint64_t overlayRevision_ = 1;
 
     // Cached W/L/gamma/invert lookup table (avoids rebuilding 65536-entry LUT on every frame)
     std::vector<quint8> cachedLut_;
@@ -316,6 +333,10 @@ private:
 
     CrosshairConfig crosshair_;
     bool draggingCrosshair_ = false;
+
+    std::unique_ptr<ui::IImageViewportRenderer> renderer_;
+    ui::PseudocolorLut pseudocolorLut_ = ui::PseudocolorLut::Grayscale;
+    bool highlightSaturation_ = false;
 };
 
 } // namespace ct

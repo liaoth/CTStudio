@@ -5,7 +5,9 @@
 #include "DeviceInterfaces.h"
 
 #include <functional>
+#include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace ct::acq {
@@ -42,7 +44,9 @@ public:
     std::uint64_t nextCommandId();
 
     UserRole currentRole() const;
+    std::string currentUserId() const;
     void setCurrentRole(UserRole role);
+    void setActiveUser(const std::string &userId, UserRole role);
 
     IXRaySource *source(SourceId id) const;
     IDetector *detector(DetectorId id) const;
@@ -53,6 +57,16 @@ public:
     ICollimator *collimator() const;
     IFilterChanger *filterChanger() const;
     ISafetyMonitor *safetyMonitor() const;
+
+    // External pure-C-ABI detector plugin adapters (obey runtime safety & interlock gates)
+    CommandResult registerPluginDetector(std::string pluginId,
+                                         std::shared_ptr<IDetector> detector);
+    void unregisterPluginDetector(const std::string &pluginId);
+    std::shared_ptr<IDetector> pluginDetector(const std::string &pluginId) const;
+    std::vector<std::string> pluginDetectorIds() const;
+    CommandResult acquirePluginDetectorFrame(const std::string &pluginId,
+                                             std::chrono::milliseconds timeout,
+                                             ImageFrame *outFrame);
 
     // Exclusive Lease Management (REQ-01 / T02)
     CommandResult acquireLease(const std::string &ownerId,

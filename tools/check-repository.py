@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 raw = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT)
@@ -34,13 +35,68 @@ for name in files:
                 continue
             if not (path.parent / link).exists():
                 errors.append(f"missing Markdown target: {name} -> {link}")
-meta = json.loads((ROOT / "resources/icons/fluent/UPSTREAM.json").read_text(encoding="utf-8"))
-svg_count = sum(1 for p in files if p.startswith("resources/icons/fluent/") and p.endswith(".svg"))
-if svg_count != meta["svgCount"]:
-    errors.append(f"Fluent SVG count {svg_count}, expected {meta['svgCount']}")
-if not (ROOT / "resources/icons/fluent/LICENSE").is_file():
-    errors.append("Fluent LICENSE is missing")
+legacy_fluent = [p for p in files if p.startswith("resources/icons/fluent/")]
+if legacy_fluent:
+    errors.append(f"legacy uncurated Fluent SVG files still tracked ({len(legacy_fluent)}); run tools/sync-fluent-icons.py and remove resources/icons/fluent/")
+curated_dir = ROOT / "resources/icons/curated"
+if not (curated_dir / "UPSTREAM.json").is_file():
+    errors.append("curated Fluent UPSTREAM.json is missing")
+else:
+    meta = json.loads((curated_dir / "UPSTREAM.json").read_text(encoding="utf-8"))
+    svg_count = sum(1 for p in files if p.startswith("resources/icons/curated/") and p.endswith(".svg"))
+    if svg_count != meta["svgCount"]:
+        errors.append(f"Curated Fluent SVG count {svg_count}, expected {meta['svgCount']}")
+    if svg_count > 500:
+        errors.append(f"Curated Fluent SVG count {svg_count} exceeds 500 budget")
+if not (curated_dir / "LICENSE").is_file():
+    errors.append("Curated Fluent LICENSE is missing")
+
+migrated_i18n_files = [
+    "workbench/widgets/WorkbenchShell.cpp",
+    "workbench/widgets/TaskProgressController.cpp",
+    "workbench/widgets/CommandSearch.cpp",
+    "workbench/widgets/DockKeyboardNavigator.cpp",
+    "workbench/widgets/LayoutPersistenceCoordinator.cpp",
+    "src/modules/RibbonBuilder.cpp",
+    "src/ui/components/SafetyStatusBanner.cpp",
+    "src/ui/dialogs/LoginDialog.cpp",
+    "src/ui/dialogs/RawImportDialog.cpp",
+    "src/ui/dialogs/ImageSaveDialog.cpp",
+    "src/ui/dialogs/UnsavedDocumentsDialog.cpp",
+    "src/ui/theme/ThemeManager.cpp",
+    "src/ui/components/FileExplorerPanel.cpp",
+    "src/ui/components/AcquisitionControlPanel.cpp",
+    "src/ui/components/StatusPanelsInternal.h",
+]
+cjk_in_qstr = re.compile(r'QStringLiteral\("[^"\n]*[\u4e00-\u9fff][^"\n]*"\)')
+for rel in migrated_i18n_files:
+    p = ROOT / rel
+    if not p.is_file():
+        errors.append(f"migrated i18n file missing: {rel}")
+        continue
+    src = p.read_text(encoding="utf-8-sig")
+    stripped = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    stripped = re.sub(r"//[^\n]*", "", stripped)
+    m = cjk_in_qstr.search(stripped)
+    if m:
+        errors.append(f"bare CJK QStringLiteral in migrated UI file {rel}: {m.group(0)}")
+
+for ts_rel in [
+    "translations/workbenchkit_zh_CN.ts",
+    "translations/workbenchkit_en_US.ts",
+    "translations/ctstudio_zh_CN.ts",
+    "translations/ctstudio_en_US.ts",
+]:
+    ts_path = ROOT / ts_rel
+    if not ts_path.is_file():
+        errors.append(f"missing translation catalog: {ts_rel}")
+    else:
+        try:
+            ET.parse(ts_path)
+        except ET.ParseError as exc:
+            errors.append(f"malformed Qt .ts XML {ts_rel}: {exc}")
+
 if errors:
     print("\n".join(errors))
     raise SystemExit(1)
-print(f"Repository checks passed: {len(files)} files, {svg_count} Fluent SVGs; links, credential patterns and artifact boundaries OK.")
+print(f"Repository checks passed: {len(files)} files, {svg_count} curated Fluent SVGs; links, credential patterns and artifact boundaries OK.")

@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -24,7 +25,7 @@ struct SinkRecord {
     std::recursive_mutex callMutex;
     std::atomic<bool> active{true};
     std::uint64_t replayedMaxSeq = 0;
-    std::size_t pendingCalls = 0; // guarded by g_mutex
+    std::size_t inFlightCount = 0; // guarded by g_mutex
 };
 
 struct SequencedEntry {
@@ -33,6 +34,7 @@ struct SequencedEntry {
 };
 
 std::mutex g_mutex;
+std::condition_variable g_drainCv;
 std::shared_ptr<spdlog::logger> g_logger;
 std::map<std::size_t, std::shared_ptr<SinkRecord>> g_sinks;
 std::map<std::size_t, std::shared_ptr<SinkRecord>> g_drainingSinks;
@@ -42,15 +44,38 @@ std::vector<SequencedEntry> g_history;
 std::filesystem::path g_logFile;
 std::once_flag g_once;
 
+thread_local std::vector<std::size_t> t_activeSinkStack;
+
+struct ActiveSinkScope {
+    explicit ActiveSinkScope(std::size_t id) : id_(id) {
+        t_activeSinkStack.push_back(id_);
+    }
+    ~ActiveSinkScope() {
+        if (!t_activeSinkStack.empty() && t_activeSinkStack.back() == id_) {
+            t_activeSinkStack.pop_back();
+        }
+    }
+    std::size_t id_;
+};
+
 void releaseSinkPending(const std::shared_ptr<SinkRecord> &rec) {
     if (!rec) return;
-    std::lock_guard lock(g_mutex);
-    if (rec->pendingCalls > 0) --rec->pendingCalls;
-    if (rec->pendingCalls == 0 && !rec->active.load(std::memory_order_acquire)) {
-        auto dit = g_drainingSinks.find(rec->id);
-        if (dit != g_drainingSinks.end() && dit->second == rec) {
-            g_drainingSinks.erase(dit);
+    bool notify = false;
+    {
+        std::lock_guard lock(g_mutex);
+        if (rec->inFlightCount > 0) --rec->inFlightCount;
+        if (rec->inFlightCount == 0) {
+            if (!rec->active.load(std::memory_order_acquire)) {
+                auto dit = g_drainingSinks.find(rec->id);
+                if (dit != g_drainingSinks.end() && dit->second == rec) {
+                    g_drainingSinks.erase(dit);
+                }
+            }
+            notify = true;
         }
+    }
+    if (notify) {
+        g_drainCv.notify_all();
     }
 }
 
@@ -136,7 +161,7 @@ public:
             sinks.reserve(g_sinks.size());
             for (const auto &item : g_sinks) {
                 if (item.second && item.second->active.load(std::memory_order_acquire)) {
-                    ++item.second->pendingCalls;
+                    ++item.second->inFlightCount;
                     sinks.push_back(item.second);
                 }
             }
@@ -147,26 +172,16 @@ public:
         }
         for (const auto &rec : sinks) {
             if (!rec) continue;
-            bool released = false;
-            auto done = [&]() {
-                if (released) return;
-                released = true;
-                releaseSinkPending(rec);
-            };
-            struct FallbackRelease {
-                decltype(done) &fn;
-                ~FallbackRelease() { fn(); }
-            } fallback{done};
+            struct PendingGuard {
+                std::shared_ptr<SinkRecord> rec;
+                ~PendingGuard() { releaseSinkPending(rec); }
+            } pendingGuard{rec};
 
             std::lock_guard callLock(rec->callMutex);
-            struct InLockRelease {
-                decltype(done) &fn;
-                ~InLockRelease() { fn(); }
-            } inLock{done};
-
             if (!rec->active.load(std::memory_order_acquire) || seq <= rec->replayedMaxSeq) {
                 continue;
             }
+            ActiveSinkScope scope(rec->id);
             try {
                 rec->fn(entry);
             } catch (...) {
@@ -291,13 +306,14 @@ std::size_t addSink(Sink sink) {
         rec->id = id;
         history = g_history;
         rec->replayedMaxSeq = history.empty() ? 0 : history.back().seq;
-        rec->pendingCalls = 1;
+        rec->inFlightCount = 1;
         g_sinks.emplace(id, rec);
     }
     struct ReplayRelease {
         std::shared_ptr<SinkRecord> rec;
         ~ReplayRelease() { releaseSinkPending(rec); }
     } replayRelease{rec};
+    ActiveSinkScope replayScope(id);
     for (const auto &item : history) {
         if (!rec->active.load(std::memory_order_acquire)) break;
         try {
@@ -312,36 +328,33 @@ void removeSink(std::size_t id) {
     if (id == 0) {
         return;
     }
-    std::shared_ptr<SinkRecord> target;
     std::shared_ptr<SinkRecord> droppedIdle;
-    {
-        std::lock_guard lock(g_mutex);
-        auto it = g_sinks.find(id);
-        if (it != g_sinks.end()) {
-            auto removed = std::move(it->second);
-            g_sinks.erase(it);
-            removed->active.store(false, std::memory_order_release);
-            if (removed->pendingCalls > 0) {
-                g_drainingSinks[id] = removed;
-                target = std::move(removed);
-            } else {
-                droppedIdle = std::move(removed);
-            }
+    std::unique_lock lock(g_mutex);
+    std::shared_ptr<SinkRecord> target;
+    auto it = g_sinks.find(id);
+    if (it != g_sinks.end()) {
+        auto removed = std::move(it->second);
+        g_sinks.erase(it);
+        removed->active.store(false, std::memory_order_release);
+        if (removed->inFlightCount > 0) {
+            g_drainingSinks[id] = removed;
+            target = std::move(removed);
         } else {
-            // A previous removeSink(id) (e.g. re-entrant self-removal) may have
-            // removed id from g_sinks while its callback is still executing.
-            auto dit = g_drainingSinks.find(id);
-            if (dit != g_drainingSinks.end()) {
-                target = dit->second;
-            }
+            droppedIdle = std::move(removed);
+        }
+    } else {
+        auto dit = g_drainingSinks.find(id);
+        if (dit != g_drainingSinks.end()) {
+            target = dit->second;
         }
     }
-    droppedIdle.reset();
-    if (target) {
-        // P1-21: Synchronously wait for any in-flight sink invocation on another thread
-        // to complete BEFORE returning (recursive mutex allows self-removal without deadlock).
-        std::lock_guard callLock(target->callMutex);
+    // Wait for in-flight sink callbacks ONLY from non-callback threads so dual-sink
+    // cross-thread self/mutual removal can never enter an AB-BA wait cycle!
+    if (target && t_activeSinkStack.empty()) {
+        g_drainCv.wait(lock, [&target]() { return target->inFlightCount == 0; });
     }
+    lock.unlock();
+    droppedIdle.reset();
 }
 
 void log(Level level, std::string_view category, std::string_view message) {

@@ -1260,6 +1260,15 @@ void ImageFilterRegistry::registerAlgorithm(
     algorithms_.push_back(std::move(algorithm));
 }
 
+bool ImageFilterRegistry::unregisterAlgorithm(const QString &id) {
+    const auto prevSize = algorithms_.size();
+    algorithms_.erase(
+        std::remove_if(algorithms_.begin(), algorithms_.end(),
+                       [&id](const auto &algo) { return algo && algo->id() == id; }),
+        algorithms_.end());
+    return algorithms_.size() != prevSize;
+}
+
 std::vector<std::shared_ptr<IImageFilterAlgorithm>> ImageFilterRegistry::all() const {
     return algorithms_;
 }

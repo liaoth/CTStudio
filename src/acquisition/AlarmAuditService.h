@@ -38,6 +38,9 @@ public:
     std::vector<AlarmRecord> alarms() const;
     std::size_t activeAlarmCount() const;
 
+    void setActiveActor(const std::string &userId, UserRole role);
+    std::string activeActorUserId() const;
+
     void recordAudit(UserRole role,
                      const std::string &category,
                      const std::string &deviceId,

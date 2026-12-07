@@ -2,9 +2,9 @@
 
 ## 1. 唯一来源与边界
 
-设计数值唯一来源为 [`design/design-tokens.json`](../design/design-tokens.json)。本文规定组件如何使用这些值，不复制四套调色板。Qt 逻辑像素由 Qt 处理系统 DPI；用户字号缩放只在 ThemeManager 中应用一次。正文不随密度降低。
+设计数值唯一来源为 [`design/design-tokens.json`](../design/design-tokens.json)（v2.0.0，`ctstudio-design-tokens/v2`）。本文规定组件如何使用这些值，不复制四套调色板。Qt 逻辑像素由 Qt 处理系统 DPI；用户字号缩放只在 ThemeManager 中应用一次。正文不随密度降低。
 
-保留 Qt Widgets、SARibbon、ADS、WorkbenchKit、七页 Ribbon、快捷键和业务流程。主题适配在 CTStudio 完成；WorkbenchKit 接受通用样式、图标、比例配置，不包含 CT 品牌色或设备文案。原生文件对话框遵循 Windows 外观。
+保留 Qt Widgets、SARibbon、ADS、WorkbenchKit、八页 Ribbon（固定 ID：`page.file`、`page.image`、`page.enhance`、`page.restore`、`page.measure`、`page.workspace`、`page.device`、`page.settings`，支持 `zh_CN` / `en_US` 双语本地化）、快捷键和业务流程。主题适配在 CTStudio 完成；WorkbenchKit 接受通用样式、图标、比例配置，不包含 CT 品牌色或设备文案。原生文件对话框遵循 Windows 外观。
 
 ## 2. 设计令牌与表面
 
@@ -110,3 +110,10 @@ DockFocusFrame是文档/工具窗格外围强调色的唯一绘制者；ADS标�
   - 状态徽标（`#SafetyEmissionBadge`）使用 `panelBg` + 2px `ready`/`warn`/`danger` 边框，与内部可读文字构成高对比（`>12:1`），搭配状态色点（`#SafetyStatusDot`）。
   - 独立显示模式标识（`SIM 模拟` / `REAL 实机`、`#SafetyModeBadge`）、设备组合、`#SafetyInterlockBadge`、等宽 `kV / µA` 实时读数与引导摘要，以及当前登录角色徽标（`#SafetyRoleBadge`）。
   - `故障复位` 按钮仅在 `fault` 锁定态显示，采用中性按钮异步复位联锁状态；右侧常驻 `软件关束 (F12)` 按钮采用 `variant=stop` 红框停止样式，显式标注软件关束命令而非硬件急停，点击与 `F12` 快捷键均通过异步管线执行。
+
+## 11. 设计令牌 v2.0 完整 8 态矩阵、零抖动与微动效契约（Stage 5）
+
+- **`design-tokens.json` v2.0.0**：新增顶层 `"motion": { "fastMs": 80, "normalMs": 120, "reducedMs": 0 }` 与四套主题全量 8 态令牌（`Normal`、`Hover`、`Pressed`、`Focus`、`Checked/Active`、`Disabled`、`ReadOnly`、`Error`），涵盖 `controlReadOnly*`、`controlError*`、`border{Hover,Pressed,Focus,Checked,Disabled}`、`row{Hover,Selected,SelectedHover}Bg`、`tab{Hover,Active,Pressed}Bg`、`splitter{Idle,Hover,Pressed}`、`stop{Hover,Pressed}Bg`、`icon*`，并提高深色模式滚动条手柄不透明度（`0.30` / `0.52`）。
+- **零 1px 几何抖动**：所有交互控件及 `QTabBar::tab` / `SARibbonTabBar::tab` 在全部 8 个状态下保持恒定边框宽度（如输入框/按钮恒定 `1px`、标签页底边恒定 `2px`），禁止在 `:selected` / `:hover` / `:focus` 间切换不同线宽导致布局重排。
+- **主题感知箭头与颜色控件**：SpinBox/ComboBox 箭头通过 `@CHEVRON_UP_ICON` / `@CHEVRON_DOWN_ICON` 自动随深浅主题切换高对比 SVG；颜色选择器复用 `ct::ui::ColorSwatchButton`（替代内联 QSS），业务页面零散内联 `setStyleSheet()` 全部收敛到全局 QSS 与动态属性。
+- **微动效与 Reduced Motion**：`ct::ui::SmoothTransitionHelper` 通过 `ThemeManager::motionDurationMs()` 统一驱动 `80 ms`（悬停）与 `120 ms`（状态横幅脉冲）`OutCubic` 过渡；当开启「减少动效 (Reduced Motion)」后持续时间为 `0 ms`，同步瞬时完成状态切换，不触发计时器轮询。

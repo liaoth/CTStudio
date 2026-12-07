@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QMenu>
 #include <QAction>
@@ -83,11 +84,21 @@ struct ThemePalette {
     QString scrollHandle;
     QString scrollHandleHover;
     bool dark = true;
-    QString actionBg, actionHover, actionPressed, actionText, stopBg, bannerWarnBg, focus, commandBg, floatingBg;
+    QString controlReadOnlyBg, controlReadOnlyFg, controlReadOnlyBorder;
+    QString controlErrorBg, controlErrorBorder, controlErrorFg;
+    QString borderHover, borderPressed, borderFocus, borderChecked, borderDisabled;
+    QString rowHoverBg, rowSelectedBg, rowSelectedHoverBg;
+    QString tabHoverBg, tabActiveBg, tabPressedBg;
+    QString splitterIdle, splitterHover, splitterPressed;
+    QString actionBg, actionHover, actionPressed, actionText, stopBg, stopHoverBg, stopPressedBg, bannerWarnBg, focus, commandBg, floatingBg;
+    QString iconPrimary, iconMuted, iconDisabled, iconAccent;
 };
 
 struct DesignSystemSpec {
     bool loadedFromJson = false;
+    int motionFastMs = 80;
+    int motionNormalMs = 120;
+    int motionReducedMs = 0;
     QStringList uiFamilies{QStringLiteral("Segoe UI"), QStringLiteral("Microsoft YaHei UI")};
     double bodyPt = 11.0;
     double smallPt = 10.0;
@@ -118,7 +129,7 @@ struct DesignSystemSpec {
         QStringLiteral("#D0D0D0"), QStringLiteral("#8E8E8E"), QStringLiteral("#9184EE"),
         QStringLiteral("#A397F2"), QStringLiteral("#7D6FDF"), QStringLiteral("#312D4B"),
         QStringLiteral("#F14C4C"), QStringLiteral("#CCA700"), QStringLiteral("#4EC9B0"),
-        QStringLiteral("rgba(240, 240, 240, 0.22)"), QStringLiteral("rgba(240, 240, 240, 0.42)"),
+        QStringLiteral("rgba(240, 240, 240, 0.30)"), QStringLiteral("rgba(240, 240, 240, 0.52)"),
         true
     };
     ThemePalette light{
@@ -130,7 +141,7 @@ struct DesignSystemSpec {
         QStringLiteral("#4A4A4A"), QStringLiteral("#848280"), QStringLiteral("#5649B0"),
         QStringLiteral("#6658C4"), QStringLiteral("#473B99"), QStringLiteral("#ECEAF8"),
         QStringLiteral("#C42B1C"), QStringLiteral("#9D5D00"), QStringLiteral("#107C10"),
-        QStringLiteral("rgba(31, 31, 31, 0.22)"), QStringLiteral("rgba(31, 31, 31, 0.44)"),
+        QStringLiteral("rgba(31, 31, 31, 0.36)"), QStringLiteral("rgba(31, 31, 31, 0.58)"),
         false
     };
     ThemePalette coolBreeze{
@@ -142,7 +153,7 @@ struct DesignSystemSpec {
         QStringLiteral("#C6D2E0"), QStringLiteral("#8291A3"), QStringLiteral("#4CA3E8"),
         QStringLiteral("#64B2EE"), QStringLiteral("#3A8FD4"), QStringLiteral("#24384D"),
         QStringLiteral("#F14C4C"), QStringLiteral("#CCA700"), QStringLiteral("#4EC9B0"),
-        QStringLiteral("rgba(237, 242, 247, 0.22)"), QStringLiteral("rgba(237, 242, 247, 0.42)"),
+        QStringLiteral("rgba(237, 242, 247, 0.30)"), QStringLiteral("rgba(237, 242, 247, 0.52)"),
         true
     };
     ThemePalette highContrast{
@@ -174,9 +185,20 @@ void loadPaletteFromJson(const QJsonObject &obj, ThemePalette &out) {
     str("controlHover", out.controlHover);
     str("controlPressed", out.controlPressed);
     str("controlDisabled", out.controlDisabled);
+    str("controlReadOnlyBg", out.controlReadOnlyBg);
+    str("controlReadOnlyFg", out.controlReadOnlyFg);
+    str("controlReadOnlyBorder", out.controlReadOnlyBorder);
+    str("controlErrorBg", out.controlErrorBg);
+    str("controlErrorBorder", out.controlErrorBorder);
+    str("controlErrorFg", out.controlErrorFg);
     str("borderDefault", out.borderDefault);
     str("borderStrong", out.borderStrong);
     str("borderSubtle", out.borderSubtle);
+    str("borderHover", out.borderHover);
+    str("borderPressed", out.borderPressed);
+    str("borderFocus", out.borderFocus);
+    str("borderChecked", out.borderChecked);
+    str("borderDisabled", out.borderDisabled);
     str("textPrimary", out.textPrimary);
     str("textSecondary", out.textSecondary);
     str("textDisabled", out.textDisabled);
@@ -184,6 +206,15 @@ void loadPaletteFromJson(const QJsonObject &obj, ThemePalette &out) {
     str("accentHover", out.accentHover);
     str("accentPressed", out.accentPressed);
     str("selectionBg", out.selectionBg);
+    str("rowHoverBg", out.rowHoverBg);
+    str("rowSelectedBg", out.rowSelectedBg);
+    str("rowSelectedHoverBg", out.rowSelectedHoverBg);
+    str("tabHoverBg", out.tabHoverBg);
+    str("tabActiveBg", out.tabActiveBg);
+    str("tabPressedBg", out.tabPressedBg);
+    str("splitterIdle", out.splitterIdle);
+    str("splitterHover", out.splitterHover);
+    str("splitterPressed", out.splitterPressed);
     str("danger", out.danger);
     str("warn", out.warn);
     str("ok", out.ok);
@@ -194,10 +225,16 @@ void loadPaletteFromJson(const QJsonObject &obj, ThemePalette &out) {
     str("actionPressed", out.actionPressed);
     str("actionText", out.actionText);
     str("stopBg", out.stopBg);
+    str("stopHoverBg", out.stopHoverBg);
+    str("stopPressedBg", out.stopPressedBg);
     str("bannerWarnBg", out.bannerWarnBg);
     str("focus", out.focus);
     str("commandBg", out.commandBg);
     str("floatingBg", out.floatingBg);
+    str("iconPrimary", out.iconPrimary);
+    str("iconMuted", out.iconMuted);
+    str("iconDisabled", out.iconDisabled);
+    str("iconAccent", out.iconAccent);
 }
 
 void loadDensityTriple(const QJsonObject &obj, int out[3]) {
@@ -213,8 +250,18 @@ DesignSystemSpec loadDesignSystem() {
     for (auto *p : {&spec.dark, &spec.light, &spec.coolBreeze, &spec.highContrast}) {
         p->actionBg = p->accentPressed; p->actionHover = p->accent; p->actionPressed = p->accentPressed;
         p->actionText = p == &spec.highContrast ? QStringLiteral("#000000") : QStringLiteral("#FFFFFF");
-        p->stopBg = p->controlBg; p->bannerWarnBg = p->stopBg; p->focus = p->accent;
+        p->stopBg = p->controlBg; p->stopHoverBg = p->controlHover; p->stopPressedBg = p->controlPressed;
+        p->bannerWarnBg = p->stopBg; p->focus = p->accent;
         p->commandBg = p->panelBg; p->floatingBg = p->panelBg;
+        p->controlReadOnlyBg = p->surfaceSubtle; p->controlReadOnlyFg = p->textSecondary; p->controlReadOnlyBorder = p->borderSubtle;
+        p->controlErrorBg = p->stopBg; p->controlErrorBorder = p->danger; p->controlErrorFg = p->textPrimary;
+        p->borderHover = p->borderStrong; p->borderPressed = p->borderStrong;
+        p->borderFocus = p->accent; p->borderChecked = p->accent; p->borderDisabled = p->borderSubtle;
+        p->rowHoverBg = p->controlHover; p->rowSelectedBg = p->selectionBg; p->rowSelectedHoverBg = p->selectionBg;
+        p->tabHoverBg = p->controlHover; p->tabActiveBg = p->panelBg; p->tabPressedBg = p->controlPressed;
+        p->splitterIdle = p->borderSubtle; p->splitterHover = p->accent; p->splitterPressed = p->accentPressed;
+        p->iconPrimary = p->textPrimary; p->iconMuted = p->textSecondary;
+        p->iconDisabled = p->textDisabled; p->iconAccent = p->accent;
     }
     QFile file(QStringLiteral(":/ct/design/design-tokens.json"));
     if (!file.open(QIODevice::ReadOnly)) return spec;
@@ -224,6 +271,12 @@ DesignSystemSpec loadDesignSystem() {
     if (err.error != QJsonParseError::NoError || !doc.isObject()) return spec;
 
     const QJsonObject root = doc.object();
+    const QJsonObject motion = root.value(QStringLiteral("motion")).toObject();
+    if (!motion.isEmpty()) {
+        spec.motionFastMs = qMax(0, motion.value(QStringLiteral("fastMs")).toInt(spec.motionFastMs));
+        spec.motionNormalMs = qMax(0, motion.value(QStringLiteral("normalMs")).toInt(spec.motionNormalMs));
+        spec.motionReducedMs = qMax(0, motion.value(QStringLiteral("reducedMs")).toInt(spec.motionReducedMs));
+    }
     const QJsonObject typo = root.value(QStringLiteral("typography")).toObject();
     if (!typo.isEmpty()) {
         const QJsonArray fams = typo.value(QStringLiteral("uiFamilies")).toArray();
@@ -356,11 +409,19 @@ QString substituteTokens(QString tpl, const ThemePalette &p, double fontScale, i
     const QString checkIcon = (accentLuma > 0.55)
                                   ? QStringLiteral(":/ct/icons/check_dark.svg")
                                   : QStringLiteral(":/ct/icons/check.svg");
+    const QString chevronUpIcon = p.dark
+                                      ? QStringLiteral(":/ct/icons/chevron-up-light.svg")
+                                      : QStringLiteral(":/ct/icons/chevron-up-dark.svg");
+    const QString chevronDownIcon = p.dark
+                                        ? QStringLiteral(":/ct/icons/chevron-down-light.svg")
+                                        : QStringLiteral(":/ct/icons/chevron-down-dark.svg");
 
     tpl.replace(QStringLiteral("@DOCK_OVERLAY"), dockOverlay);
     tpl.replace(QStringLiteral("@DOCK_ARROW"), dockArrow);
     tpl.replace(QStringLiteral("@DOCK_SHADOW"), dockShadow);
     tpl.replace(QStringLiteral("@CHECK_ICON"), checkIcon);
+    tpl.replace(QStringLiteral("@CHEVRON_UP_ICON"), chevronUpIcon);
+    tpl.replace(QStringLiteral("@CHEVRON_DOWN_ICON"), chevronDownIcon);
     tpl.replace(QStringLiteral("@PILL_H"), QString::number(pillH));
     tpl.replace(QStringLiteral("@CAPSULE_H"), QString::number(capsuleH));
     tpl.replace(QStringLiteral("@COMPACT_CTRL"), QString::number(compactCtrlH));
@@ -368,6 +429,8 @@ QString substituteTokens(QString tpl, const ThemePalette &p, double fontScale, i
     tpl.replace(QStringLiteral("@ACTION_PRESS"), p.actionPressed);
     tpl.replace(QStringLiteral("@ACTION_BG"), p.actionBg);
     tpl.replace(QStringLiteral("@ACTION_TEXT"), p.actionText);
+    tpl.replace(QStringLiteral("@STOP_PRESSED"), p.stopPressedBg);
+    tpl.replace(QStringLiteral("@STOP_HOVER"), p.stopHoverBg);
     tpl.replace(QStringLiteral("@STOP_BG"), p.stopBg);
     tpl.replace(QStringLiteral("@BANNER_WARN_BG"), p.bannerWarnBg);
     tpl.replace(QStringLiteral("@FOCUS"), p.focus);
@@ -385,13 +448,37 @@ QString substituteTokens(QString tpl, const ThemePalette &p, double fontScale, i
     tpl.replace(QStringLiteral("@PANEL_BG"), p.panelBg);
     tpl.replace(QStringLiteral("@CANVAS_BG"), p.canvasBg);
     tpl.replace(QStringLiteral("@SUBTLE_BG"), p.surfaceSubtle);
+    tpl.replace(QStringLiteral("@CTRL_RO_BORDER"), p.controlReadOnlyBorder);
+    tpl.replace(QStringLiteral("@CTRL_RO_BG"), p.controlReadOnlyBg);
+    tpl.replace(QStringLiteral("@CTRL_RO_FG"), p.controlReadOnlyFg);
+    tpl.replace(QStringLiteral("@CTRL_ERR_BORDER"), p.controlErrorBorder);
+    tpl.replace(QStringLiteral("@CTRL_ERR_BG"), p.controlErrorBg);
+    tpl.replace(QStringLiteral("@CTRL_ERR_FG"), p.controlErrorFg);
     tpl.replace(QStringLiteral("@CTRL_BG"), p.controlBg);
     tpl.replace(QStringLiteral("@CTRL_HOVER"), p.controlHover);
     tpl.replace(QStringLiteral("@CTRL_PRESS"), p.controlPressed);
     tpl.replace(QStringLiteral("@CTRL_DIS"), p.controlDisabled);
+    tpl.replace(QStringLiteral("@BORDER_PRESSED"), p.borderPressed);
+    tpl.replace(QStringLiteral("@BORDER_DISABLED"), p.borderDisabled);
+    tpl.replace(QStringLiteral("@BORDER_CHECKED"), p.borderChecked);
+    tpl.replace(QStringLiteral("@BORDER_HOVER"), p.borderHover);
+    tpl.replace(QStringLiteral("@BORDER_FOCUS"), p.borderFocus);
     tpl.replace(QStringLiteral("@BORDER_DEF"), p.borderDefault);
     tpl.replace(QStringLiteral("@BORDER_STRONG"), p.borderStrong);
     tpl.replace(QStringLiteral("@BORDER_SUB"), p.borderSubtle);
+    tpl.replace(QStringLiteral("@ROW_SEL_HOVER"), p.rowSelectedHoverBg);
+    tpl.replace(QStringLiteral("@ROW_SEL"), p.rowSelectedBg);
+    tpl.replace(QStringLiteral("@ROW_HOVER"), p.rowHoverBg);
+    tpl.replace(QStringLiteral("@TAB_PRESSED"), p.tabPressedBg);
+    tpl.replace(QStringLiteral("@TAB_ACTIVE"), p.tabActiveBg);
+    tpl.replace(QStringLiteral("@TAB_HOVER"), p.tabHoverBg);
+    tpl.replace(QStringLiteral("@SPLITTER_PRESSED"), p.splitterPressed);
+    tpl.replace(QStringLiteral("@SPLITTER_HOVER"), p.splitterHover);
+    tpl.replace(QStringLiteral("@SPLITTER_IDLE"), p.splitterIdle);
+    tpl.replace(QStringLiteral("@ICON_DISABLED"), p.iconDisabled);
+    tpl.replace(QStringLiteral("@ICON_PRIMARY"), p.iconPrimary);
+    tpl.replace(QStringLiteral("@ICON_ACCENT"), p.iconAccent);
+    tpl.replace(QStringLiteral("@ICON_MUTED"), p.iconMuted);
     tpl.replace(QStringLiteral("@TEXT_PRI"), p.textPrimary);
     tpl.replace(QStringLiteral("@TEXT_SEC"), p.textSecondary);
     tpl.replace(QStringLiteral("@TEXT_DIS"), p.textDisabled);
@@ -521,17 +608,23 @@ protected:
             for (auto *parent=menu->parent(); parent; parent=parent->parent())
                 if (QByteArray(parent->metaObject()->className()).startsWith("ads::")) { adsOwned=true; break; }
             if (adsOwned) {
-                static const QHash<QString,QString> labels{
-                    {QStringLiteral("Detach"),QStringLiteral("浮动窗口")},
-                    {QStringLiteral("Pin"),QStringLiteral("自动隐藏")},
-                    {QStringLiteral("Pin To..."),QStringLiteral("自动隐藏到…")},
-                    {QStringLiteral("Unpin (Dock)"),QStringLiteral("恢复停靠")},
-                    {QStringLiteral("Close"),QStringLiteral("关闭")},
-                    {QStringLiteral("Close Others"),QStringLiteral("关闭其他标签")},
-                    {QStringLiteral("Top"),QStringLiteral("顶部")}, {QStringLiteral("Bottom"),QStringLiteral("底部")},
-                    {QStringLiteral("Left"),QStringLiteral("左侧")}, {QStringLiteral("Right"),QStringLiteral("右侧")}};
-                for (auto *action : menu->actions())
-                    if (labels.contains(action->text())) action->setText(labels.value(action->text()));
+                static const QHash<QString, const char *> labels{
+                    {QStringLiteral("Detach"), "Detach"},
+                    {QStringLiteral("Pin"), "Pin"},
+                    {QStringLiteral("Pin To..."), "Pin To..."},
+                    {QStringLiteral("Unpin (Dock)"), "Unpin (Dock)"},
+                    {QStringLiteral("Close"), "Close"},
+                    {QStringLiteral("Close Others"), "Close Others"},
+                    {QStringLiteral("Top"), "Top"},
+                    {QStringLiteral("Bottom"), "Bottom"},
+                    {QStringLiteral("Left"), "Left"},
+                    {QStringLiteral("Right"), "Right"}};
+                for (auto *action : menu->actions()) {
+                    const auto it = labels.constFind(action->text());
+                    if (it != labels.constEnd()) {
+                        action->setText(QCoreApplication::translate("CtStudio", it.value()));
+                    }
+                }
             }
         }
         auto *widget = qobject_cast<QWidget *>(watched);
@@ -579,6 +672,14 @@ bool ThemeManager::tokensLoadedFromJson() const {
 
 QString ThemeManager::activeThemeKey() const {
     return activePalette().key;
+}
+
+int ThemeManager::motionDurationMs(bool normal) const {
+    const auto &spec = designSpec();
+    if (AppSettings::instance().reducedMotion()) {
+        return spec.motionReducedMs;
+    }
+    return normal ? spec.motionNormalMs : spec.motionFastMs;
 }
 
 const ct::theme::Tokens &ThemeManager::tokens(bool dark) const {

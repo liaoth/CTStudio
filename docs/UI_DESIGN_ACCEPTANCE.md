@@ -236,3 +236,59 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
   - 仓库巡检：`python3 tools/check-repository.py`（22,097 文件、21,847 个 Fluent SVG、链接/密钥/边界 0 报错）与 `git diff --check` 0 报错。
 - **视觉截图审查**：已检视 `out/acceptance/stage1-safety-banner/` 下 `safety-banner-dark-xray.png`、`safety-banner-light-xray.png`、`safety-banner-dark-fault.png` 与 `app-snapshot/设备.png`：明暗主题出束/故障色条、状态徽标、等宽 `kV/µA` 读数、`SIM 模拟`、`联锁正常/阻断`、角色徽标、`故障复位` 条件显隐及 `软件关束 (F12)` 均清晰可读、垂直居中对齐、无截断或遮挡。
 - **边界说明**：全部设备与联锁验证均基于隔离模拟环境，未连接真实硬件、未出束、未修改 COM 注册，未实测跨屏混合 DPI；后续 Stage 2 将对 21,847 个散落 Fluent SVG 进行 `.rcc` 精简打包并补齐完整三角色 RBAC。
+
+## 2026-12-07 Stage 2 图标精简、三角色 RBAC、大类拆解与崩溃诊断验收
+
+- **基线与分支**：在 `feat/stage2-5-full-upgrade` 完成 Stage 2 全部工程项（Fluent 261 枚精选 `.rcc` 图标、`UserAuthService` 三角色 RBAC 与审计绑定、`Logging::removeSink` 双 sink 排空加固、四大文件模块化拆解及 `CrashHandler` Windows Minidump + ZLIB 脱敏诊断包 `.zip`）；编译环境为 MSVC 14.43 + Qt 6.10.2 + `CT_HAVE_ITK=0`（相关 ITK 反卷积/2D 配准按设计跳过）。
+- **自动化验证**：
+  - Release 构建：`cmake --build --preset local-release --parallel 4` 通过（`/W4 /permissive-` 零新增告警）。
+  - 串行 CTest 门禁：`CTSTUDIO_VISUAL_OUT=D:\Agent\CTStudio\out\acceptance\stage2-rbac-icons ctest --preset local-release -j 1 --output-on-failure` **6/6 全部通过**（`WorkbenchKit` 2.27 s、`CtMigration` 79.06 s、`CtAcquisition` 10.88 s、`CtImageProcessing` 11.01 s、`CtImagePipeline` 18.92 s、`CtVisual` 71.21 s；合计 193.37 s；包含新增 `LoggingCrossThreadDualSinkSelfAndCrossRemovalDoesNotDeadlock`、`RbacAuthLockoutAuditBindingAndPrivilegeEnforcement`、`DiagnosticBundleExportsRedactedArchiveWithoutCredentialsOrRawImages` 与 `CuratedFluentIconsAndRbacDialogsRenderCleanly`）。
+  - 整包快照：`CTStudio.exe --ui-snapshot out/acceptance/stage2-rbac-icons/app-snapshot --no-restore` 退出码 0。
+  - 独立 SDK 消费验证：`cmake --install ... --component Workbench`、`templates/workbench-app` 独立编译与 `WorkbenchNotes.exe --smoke` 退出码 0（私有的 `WorkbenchShellImpl.h` 未泄露进 `include/workbench/`）。
+  - 仓库巡检：`tools/check-repository.py`（532 文件、261 精选 Fluent SVG、链接/凭据/产物边界 0 报错）与 `git diff --check` 0 报错。
+- **视觉截图审查（`out/acceptance/stage2-rbac-icons/`）**：
+  - 首轮巡检定位并修复：`LoginDialog` 盾牌图标改与标题行垂直居中对齐；`SettingsDialog` RBAC「安全策略」改紧凑横向行、「当前会话」合并排版及调整列表高度使 3 名用户与 6 枚操作按钮处于首屏可视区域；`AcquisitionControlPanel` 紧缩内边距使「多帧平均」与 4 个采集按钮完整可见；`FileExplorerPanel` 根选择器缩为「全部磁盘」避免窄栏截断；`DeviceModule` 紧急关束改用高辨识 `flash` 图标。
+  - 复检确认 `login-dialog-dark.png` 与 `app-snapshot/设备.png` 全项通过；`settings-rbac-dark.png` 全 6 枚管理按钮已处于首屏无裁切（第三行 `admin` 底缘留有约 2–3 px 滚条余量，深色 spinbox 箭头/滚动条对比度留待 Stage 5 统一升级至 v2.0 8 态设计令牌）。
+- **边界说明**：全部设备与联锁验证基于隔离模拟环境，未连接真实硬件或触发真实崩溃进程采样（诊断包以受控测试 `.dmp` + 脱敏日志验证）；按用户指令后续将随 Stage 3–5 联合压平为单一提交与 PR #3。
+
+## 2026-12-07 Stage 3 GPU 视口渲染重构（OpenGL 3.3 Core + 双 PBO + 缓存叠加 + CPU 回退）验收
+
+- **基线与分支**：在 `feat/stage2-5-full-upgrade`（Stage 2 检查点 `695882f2` 之上）完成 Stage 3 全部工程项；本机硬件 OpenGL 上下文实测为 `OpenGL 3.3 (Intel(R) Iris(R) Xe Graphics)`，`CT_HAVE_ITK=0`（ITK 相关测试按设计跳过）。
+- **自动化验证与性能基准**：
+  - Release 构建：`cmake --build --preset local-release --parallel 4` 通过（`/W4 /permissive-` 零新增告警，`windeployqt` 自动部署 `Qt6OpenGL.dll` 与 `Qt6OpenGLWidgets.dll`）。
+  - 串行 CTest 门禁：`CTSTUDIO_VISUAL_OUT=D:\Agent\CTStudio\out\acceptance\stage3-gpu-viewport` `CTSTUDIO_BENCH_OUT=D:\Agent\CTStudio\out\acceptance\stage3-gpu-viewport` `ctest --preset local-release -j 1 --output-on-failure` **6/6 全部通过（220.91 s）**：`WorkbenchKit` `1.86 s`、`CtMigration` `85.56 s`、`CtAcquisition` `17.47 s`、`CtImageProcessing` `11.58 s`、`CtImagePipeline` `28.53 s`（47/47，含 3 项新增 `Viewport*` 用例）、`CtVisual` `75.87 s`。
+  - `3072×3072 Mono16` 基准（`out/acceptance/stage3-gpu-viewport/benchmark_report.md`）：连续 W/L 拖拽（60 帧）`p50=5.19 ms`、`p95=6.90 ms`、`mean=4.79 ms`（`~208.6 FPS`）；实时帧上传+渲染（30 帧）`p50=29.27 ms`、`p95=43.58 ms`、`mean=29.28 ms`（`~34.2 FPS`）。
+  - 双渲染后端全页快照：`CTStudio.exe --ui-snapshot out/acceptance/stage3-gpu-viewport/app-snapshot --no-restore` 与 `CTStudio.exe --software-render --ui-snapshot out/acceptance/stage3-gpu-viewport/app-snapshot-sw --no-restore` 均退出码 `0`（20/20 pass）。
+  - 独立 SDK 消费验证：`cmake --install ... --component Workbench`、`templates/workbench-app` 独立编译与 `WorkbenchNotes.exe --smoke` 退出码 `0`（`WorkbenchKit` 保持零 OpenGL 依赖）。
+- **视觉截图审查与闭环修复**：
+  - 首轮视觉核查发现 GPU `app-snapshot/测量与降噪演示.png` 右缘两枚长测量气泡被视口右边界截断（原因：`ImageCanvasOverlayPainter::drawCalloutPill` 读取了离屏 HiDPI `overlayImage_` 上返回物理像素宽度的 `painter.viewport()`，而 CPU 软件视口返回逻辑像素宽度）。
+  - 已改为向 `drawCalloutPill` 显式传入逻辑视口 `size()` 并重跑全套构建、CTest 6/6 与双快照；二轮复检确认 GPU 与 CPU 版 `测量与降噪演示.png`、`实时采集预览.png` 亮度、对比度、锐度、朝向与右边界夹紧完全一致，PASS（仅保留既有 demo 预设中圆与角读数局部重叠的原有非回归现象）。
+- **边界说明**：ITK 后端未在本机构建启用；全部验证使用模拟采集流；按用户指令 Stage 2–5 最终将压平合并为单一提交与 PR #3。
+
+## 2026-12-07 Stage 4 纯 C ABI 动态插件体系（SDK + 示例 DLL + PluginManager）验收
+
+- **基线与分支**：在 `feat/stage2-5-full-upgrade`（Stage 3 检查点 `a8afcb01` 之上）完成 Stage 4 全部工程项；`WorkbenchKit` 保持 100% 零动态插件与零 CT 耦合，`CT_HAVE_ITK=0`。
+- **自动化验证**：
+  - Release 全量构建：`cmake --build --preset local-release --parallel 4` 通过（`/W4 /permissive-` 零新增告警）。
+  - 独立第三方 SDK 编译验证：`cmake -S examples/plugins -B out/example-plugins-standalone -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out/example-plugins-standalone`（零 Qt/OpenCV/CTStudio 内部源码依赖）编译通过，产物为 `ct_plugin_algo_gain_offset.dll` 与 `ct_plugin_sim_detector.dll`。
+  - 串行 CTest 门禁：`CTSTUDIO_VISUAL_OUT=D:\Agent\CTStudio\out\acceptance\stage4-plugins ctest --preset local-release -j 1 --output-on-failure` **7/7 全部通过（205.57 s）**：`WorkbenchKit` `1.56 s`、`CtMigration` `83.11 s`、`CtAcquisition` `10.61 s`、`CtImageProcessing` `10.91 s`、`CtImagePipeline` `23.70 s`、`CtVisual` `73.84 s`、`CtPluginHost` `1.82 s`。
+  - 整包快照：`CTStudio.exe --ui-snapshot out/acceptance/stage4-plugins/app-snapshot --no-restore` 退出码 `0`。
+  - 独立 SDK 消费验证：`cmake --install ... --component Workbench`、`templates/workbench-app` 独立编译与 `WorkbenchNotes.exe --smoke` 退出码 `0`。
+- **视觉截图审查（`out/acceptance/stage4-plugins/`）**：
+  - 首轮审查发现 `settings-plugins-admin-dark.png` 第二行 `说明` 存在微弱省略号截断，且左导航图标与「通知」接近；随后将左栏图标改为高辨识 `plug_connected` 并精简两行 `说明` 文案（`已挂载至滤波注册表` / `已受控挂载至设备管理器`）。
+  - 二轮重跑 7/7 CTest 后复检 `settings-plugins-admin-dark.png` 与 `settings-plugins-operator-dark.png` 确认：**PASS**——`plug_connected` 图标清晰独立、5 列表格无任何文字截断/重叠、Admin 按钮高亮可点击、Operator 呈只读提示且操作按钮灰显禁用。
+- **边界说明**：外部探测器插件以模拟体模帧及软件门锁触发验证；按用户指令 Stage 2–5 将于 Stage 5 完成后统一压平为单一提交与 PR #3。
+
+## 2026-12-07 Stage 5 国际化（`tr`/Linguist）与 Design System v2.0 八态动作精修验收
+
+- **基线与分支**：在 `feat/stage2-5-full-upgrade` 上完成 Stage 5（P2-C 与 P2-D）全部改造；`WorkbenchKit` 保持 100% 通用（无 CT 业务、OpenGL 或动态插件耦合），`CT_HAVE_ITK=0`。
+- **自动化验证**：
+  - Release 全量与增量构建：`cmake --build --preset local-release --parallel 4` 通过（`/W4 /permissive-` 零新增告警，`lrelease` 生成 `workbenchkit_{zh_CN,en_US}.qm` 与 `ctstudio_{zh_CN,en_US}.qm` 540/540 完成）。
+  - 串行 CTest 门禁：`ctest --preset local-release -j 1 --output-on-failure` **7/7 全部通过（234.22 s）**：`WorkbenchKit` `1.83 s`、`CtMigration` `84.36 s`、`CtAcquisition` `18.07 s`、`CtImageProcessing` `11.01 s`、`CtImagePipeline` `27.83 s`、`CtVisual` `89.09 s`（含新增 Tokens v2 / 4 主题×8 态零抖动画廊 / 双语 Ribbon / 减少动效断言）、`CtPluginHost` `1.99 s`。
+  - 真实应用多环境快照：`CTStudio.exe --ui-snapshot` 覆盖默认 `zh_CN`、`--lang en_US` 与 `QT_SCALE_FACTOR=1.5`（150% DPI），三次均输出完整 20 张 PNG 且退出码 `0`。
+  - 下游集成冒烟与仓库审计：独立 `examples/plugins` 编译通过；`cmake --install ... --component Workbench`、`templates/workbench-app` 独立编译与 `WorkbenchNotes.exe --smoke` 退出码 `0`；`tools/check-repository.py`（566 文件、261 SVG、15 个已迁移 UI 文件裸中文校验与 4 套 `.ts` XML 检验）退出码 `0`。
+- **多轮视觉截图审查**：
+  - 首轮审计发现四类体验瑕疵：`&` 助记符在标签/按钮渲染为 `_`（`Enhancement & Calibration`、`Restoration & Fusion`、`Spin & Combo`、`Check & Radio`、`Verify & Resume`）、英文 Ribbon 大按钮（`File Explorer`、`X-Ray Source`、`Motion Control`、`Scan Recipe`）出现省略号截断、`FileExplorer` / `ScanRecipe` / `TaskQueue` 与状态栏文档计数未完整英文译制，以及 `150% DPI` 下右侧「采集配方」表单滚动条不够醒目。
+  - 修复方案：统一将易触发助记符下划线的标题/按钮文案规范为斜杠分隔（`Enhancement / Calibration`、`Restoration / Fusion`、`Spin / Combo`、`Check / Radio`、`Verify / Resume`），设置 `SARibbonBar::setButtonMaximumAspectRatio(2.2)`，补全状态栏与面板 `QCoreApplication::translate("CtStudio", ...)` 翻译，并强化 `@SUBTLE_BG` 滚动条轨道对比度与 `ScanRecipePanel` 紧凑边距。
+  - 终轮视觉与双语复检确认：**PASS**——4 套主题 8 态画廊对比度/状态区分清晰且无几何抖动，`en_US` 全页 Ribbon、停靠面板与状态栏无任何中文残留与按钮截断，且 `150% DPI` 下「采集配方」滚动条清晰可见、排版整齐。
+- **边界说明**：按用户指令 Stage 2–5 合并为单一提交并发起单一 PR #3 合入 `main`。

@@ -2,20 +2,26 @@
 
 #include "AppSettings.h"
 #include "CtModules.h"
+#include "i18n/TranslatorLoader.h"
+#include "modules/ModuleHelpers.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "processing/CvQtBridge.h"
 #include "processing/MetrologyFramework.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/dialogs/ImageToolDialogs.h"
+#include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/SettingsDialog.h"
+#include "security/UserAuthService.h"
 #include "ui/layouts/WorkspaceLayout.h"
+#include "plugins/PluginManager.h"
 #include "ui/theme/IconManager.h"
 #include "ui/theme/ThemeManager.h"
 #include "ui/windows/ImageWindow.h"
 #include "ui/windows/SplashScreen.h"
 
 #include <DockManager.h>
+#include <workbench/CommandRegistry.h>
 #include <workbench/Services.h>
 #include <workbench/WorkbenchShell.h>
 
@@ -36,6 +42,14 @@
 #include <QHeaderView>
 #include <QToolBar>
 #include <QListWidget>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QLabel>
+#include <QRadioButton>
+#include <QSpinBox>
+#include <QTabBar>
+#include <QTabWidget>
 #include "ui/dialogs/RawImportDialog.h"
 #include "ui/dialogs/AdvancedImageDialogs.h"
 #include "ui/dialogs/DisplayAnalysisDialogs.h"
@@ -59,6 +73,13 @@
 #include <QCompleter>
 #include <workbench/CommandSearch.h>
 #include "ui/components/UiPrimitives.h"
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QRadioButton>
+#include <QSpinBox>
+#include <QTabWidget>
 
 #include <cmath>
 #include <filesystem>
@@ -467,28 +488,28 @@ TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
     EXPECT_GT(meanLuminance(splashImg), 12.0);
     splash.close();
 
-    // 7. Capture maximized 图像增强与校准, 高级复原与融合 & 设备 Ribbon pages as well
+    // 7. Capture maximized enhance, restore & device Ribbon pages using stable pageIds
     tm.applyAppearance(2);
-    shell.setCurrentPage(QStringLiteral("图像增强与校准"));
+    shell.setCurrentPageById(QString::fromLatin1(ct::pages::kEnhance));
     pumpEvents(80);
     ASSERT_TRUE(shell.window()->grab().toImage().save(
         QDir(outDir).filePath(QStringLiteral("07-dark-imgproc-maximized.png"))));
 
-    shell.setCurrentPage(QStringLiteral("高级复原与融合"));
+    shell.setCurrentPageById(QString::fromLatin1(ct::pages::kRestore));
     pumpEvents(80);
     ASSERT_TRUE(shell.window()->grab().toImage().save(
         QDir(outDir).filePath(QStringLiteral("07b-dark-advanced-maximized.png"))));
 
-    shell.setCurrentPage(QStringLiteral("设备"));
+    shell.setCurrentPageById(QString::fromLatin1(ct::pages::kDevice));
     pumpEvents(80);
     ASSERT_TRUE(shell.window()->grab().toImage().save(
         QDir(outDir).filePath(QStringLiteral("08-dark-device-maximized.png"))));
 
-    for (const QString &page : shell.pageTitles()) {
-        ASSERT_TRUE(shell.setCurrentPage(page)); pumpEvents(40);
-        ASSERT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("page-") + page + QStringLiteral(".png"))));
+    for (const QString &pageId : shell.pageIds()) {
+        ASSERT_TRUE(shell.setCurrentPageById(pageId)); pumpEvents(40);
+        ASSERT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("page-") + pageId + QStringLiteral(".png"))));
     }
-    shell.setCurrentPage(QStringLiteral("设备"));
+    shell.setCurrentPageById(QString::fromLatin1(ct::pages::kDevice));
 
     for (const auto *id : {"panel.source", "panel.detector", "panel.motion", "panel.scan"}) {
         ASSERT_TRUE(shell.setPanelVisible(QString::fromLatin1(id), true)); pumpEvents(30);
@@ -993,13 +1014,423 @@ TEST(CtVisual, SafetyStatusBannerStatesAndThemes) {
     (void)runtime.devices().resetDeviceFaultsAndRecover();
 }
 
+TEST(CtVisual, CuratedFluentIconsAndRbacDialogsRenderCleanly) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &settings = ct::AppSettings::instance();
+    const int prevMode = tm.mode();
+    const bool prevContrast = settings.highContrast();
+    const auto restore = qScopeGuard([&]() {
+        settings.setHighContrast(prevContrast);
+        tm.applyAppearance(prevMode);
+    });
+    settings.setHighContrast(false);
+    tm.applyAppearance(2);
+
+    const QString outDir = visualOutputDir();
+    QTemporaryDir tempRbacDir;
+    ASSERT_TRUE(tempRbacDir.isValid());
+    const auto tempRoot = std::filesystem::path(tempRbacDir.path().toStdWString());
+
+    ct::acq::RuntimeOptions opts;
+    opts.projectRoot = tempRoot / L"project";
+    opts.authStorePath = tempRoot / L"security" / L"users.json";
+    ct::acq::AcquisitionRuntime runtime(opts);
+
+    // Register full app module suite and verify EVERY registered command icon resolves cleanly from :/icons/fluent.
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ct::DeviceModule devices(shell, &runtime);
+    ct::LogModule logs(shell, &runtime);
+    ct::SettingsModule appSettings(shell, &runtime);
+    ASSERT_TRUE(shell.registerModule(images));
+    ASSERT_TRUE(shell.registerModule(devices));
+    ASSERT_TRUE(shell.registerModule(logs));
+    ASSERT_TRUE(shell.registerModule(appSettings));
+
+    auto &icons = ct::IconManager::instance();
+    EXPECT_EQ(icons.iconDirectory(), QStringLiteral(":/icons/fluent"));
+    EXPECT_FALSE(icons.icon(QStringLiteral("archive"), 24).isNull());
+
+    int checkedCommands = 0;
+    for (const auto &cmd : shell.commands().commands()) {
+        if (!cmd.id.startsWith(QStringLiteral("ct.")) || !cmd.action) continue;
+        EXPECT_FALSE(cmd.action->icon().isNull())
+            << "Command icon missing for " << cmd.id.toStdString();
+        ++checkedCommands;
+    }
+    EXPECT_GE(checkedCommands, 40);
+
+    // Authenticate as Admin so SettingsDialog displays the full RBAC management tab.
+    ASSERT_TRUE(runtime.auth().authenticate("admin", "admin").ok);
+    ASSERT_TRUE(runtime.auth().changePassword("admin", "admin", "Stage2Admin#2026").ok);
+    runtime.devices().setActiveUser("admin", ct::acq::UserRole::Admin);
+    runtime.alarms().setActiveActor("admin", ct::acq::UserRole::Admin);
+
+    // 1. Render & capture LoginDialog in Dark theme
+    {
+        ct::ui::LoginDialog login(&runtime.auth(), false);
+        login.resize(420, 320);
+        login.show();
+        pumpEvents(60);
+        EXPECT_TRUE(login.grab().save(QDir(outDir).filePath(QStringLiteral("login-dialog-dark.png"))));
+    }
+
+    // 2. Render & capture SettingsDialog on "用户与权限" tab in Dark theme
+    {
+        ct::SettingsDialog dlg(nullptr, &runtime, &shell.commands());
+        dlg.resize(960, 660);
+        for (auto *nav : dlg.findChildren<QListWidget *>()) {
+            for (int r = 0; r < nav->count(); ++r) {
+                if (nav->item(r) && nav->item(r)->text().contains(QStringLiteral("用户"))) {
+                    nav->setCurrentRow(r);
+                    break;
+                }
+            }
+        }
+        dlg.show();
+        pumpEvents(60);
+        EXPECT_TRUE(dlg.grab().save(QDir(outDir).filePath(QStringLiteral("settings-rbac-dark.png"))));
+    }
+
+    // 3. Stage 4 Plugin Manager UI gallery (Admin vs Operator read-only view)
+#ifdef CT_EXAMPLE_PLUGINS_DIR
+    {
+        auto &pluginMgr = ct::plugins::PluginManager::instance();
+        ct::plugins::PluginHostConfig pcfg;
+        pcfg.directories.emplace_back(
+            QString::fromUtf8(CT_EXAMPLE_PLUGINS_DIR).toStdWString());
+        pluginMgr.scanAndLoad(pcfg, &runtime.devices(), &runtime.alarms());
+        EXPECT_GE(pluginMgr.records().size(), 2u);
+
+        const auto capturePluginsTab = [&](const QString &fileName) {
+            ct::SettingsDialog dlg(nullptr, &runtime, &shell.commands());
+            dlg.resize(960, 660);
+            for (auto *nav : dlg.findChildren<QListWidget *>()) {
+                for (int r = 0; r < nav->count(); ++r) {
+                    if (nav->item(r) && nav->item(r)->text().contains(QStringLiteral("插件"))) {
+                        nav->setCurrentRow(r);
+                        break;
+                    }
+                }
+            }
+            dlg.show();
+            pumpEvents(60);
+            EXPECT_TRUE(dlg.grab().save(QDir(outDir).filePath(fileName)));
+        };
+
+        // Admin view: Enable/Disable/Rescan buttons active
+        capturePluginsTab(QStringLiteral("settings-plugins-admin-dark.png"));
+
+        // Operator view: controls disabled & read-only notice visible
+        ASSERT_TRUE(runtime.auth().authenticate("operator", "operator").ok);
+        capturePluginsTab(QStringLiteral("settings-plugins-operator-dark.png"));
+
+        pluginMgr.unloadAll(&runtime.devices());
+    }
+#endif
+}
+
+TEST(CtVisual, TokensV2SchemaAndZeroUnsubstitutedPlaceholders) {
+    QFile f(QStringLiteral(":/ct/design/design-tokens.json"));
+    ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+    ASSERT_EQ(err.error, QJsonParseError::NoError);
+    const QJsonObject root = doc.object();
+    EXPECT_EQ(root.value(QStringLiteral("$schema")).toString(),
+              QStringLiteral("ctstudio-design-tokens/v2"));
+    EXPECT_EQ(root.value(QStringLiteral("meta")).toObject().value(QStringLiteral("version")).toString(),
+              QStringLiteral("2.0.0"));
+
+    const QJsonObject motion = root.value(QStringLiteral("motion")).toObject();
+    EXPECT_EQ(motion.value(QStringLiteral("fastMs")).toInt(), 80);
+    EXPECT_EQ(motion.value(QStringLiteral("normalMs")).toInt(), 120);
+    EXPECT_EQ(motion.value(QStringLiteral("reducedMs")).toInt(), 0);
+
+    const QStringList requiredV2Keys{
+        QStringLiteral("controlReadOnlyBg"), QStringLiteral("controlReadOnlyFg"), QStringLiteral("controlReadOnlyBorder"),
+        QStringLiteral("controlErrorBg"), QStringLiteral("controlErrorBorder"), QStringLiteral("controlErrorFg"),
+        QStringLiteral("borderHover"), QStringLiteral("borderPressed"), QStringLiteral("borderFocus"),
+        QStringLiteral("borderChecked"), QStringLiteral("borderDisabled"),
+        QStringLiteral("rowHoverBg"), QStringLiteral("rowSelectedBg"), QStringLiteral("rowSelectedHoverBg"),
+        QStringLiteral("tabHoverBg"), QStringLiteral("tabActiveBg"), QStringLiteral("tabPressedBg"),
+        QStringLiteral("splitterIdle"), QStringLiteral("splitterHover"), QStringLiteral("splitterPressed"),
+        QStringLiteral("stopHoverBg"), QStringLiteral("stopPressedBg"),
+        QStringLiteral("iconPrimary"), QStringLiteral("iconMuted"), QStringLiteral("iconDisabled"), QStringLiteral("iconAccent")
+    };
+    const QJsonObject themes = root.value(QStringLiteral("themes")).toObject();
+    for (const QString &tKey : {QStringLiteral("dark"), QStringLiteral("light"),
+                                QStringLiteral("cool_breeze"), QStringLiteral("high_contrast")}) {
+        const QJsonObject pal = themes.value(tKey).toObject();
+        ASSERT_FALSE(pal.isEmpty()) << tKey.toStdString();
+        for (const QString &k : requiredV2Keys) {
+            EXPECT_FALSE(pal.value(k).toString().isEmpty())
+                << "Missing token " << k.toStdString() << " in theme " << tKey.toStdString();
+        }
+    }
+
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &settings = ct::AppSettings::instance();
+    const int prevMode = tm.mode();
+    const bool prevContrast = settings.highContrast();
+    const auto restore = qScopeGuard([&]() {
+        settings.setHighContrast(prevContrast);
+        tm.applyAppearance(prevMode);
+    });
+    const QRegularExpression tokenPattern(QStringLiteral("@[A-Z0-9_]+"));
+    for (int theme : {1, 2, 3, 4}) {
+        settings.setHighContrast(theme == 4);
+        tm.applyAppearance(theme == 4 ? 2 : theme);
+        EXPECT_FALSE(tm.styleSheet().contains(tokenPattern)) << "main stylesheet theme " << theme;
+        EXPECT_FALSE(tm.dockStyleSheet().contains(tokenPattern)) << "dock stylesheet theme " << theme;
+        EXPECT_FALSE(tm.ribbonStyleSheet().contains(tokenPattern)) << "ribbon stylesheet theme " << theme;
+    }
+}
+
+TEST(CtVisual, EightStateWidgetGalleryZeroJitterAllFourThemes) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &settings = ct::AppSettings::instance();
+    const int prevMode = tm.mode();
+    const bool prevContrast = settings.highContrast();
+    const auto restore = qScopeGuard([&]() {
+        settings.setHighContrast(prevContrast);
+        tm.applyAppearance(prevMode);
+    });
+
+    const QString outDir = visualOutputDir();
+    struct ThemeCase { int id; const char *name; };
+    for (const ThemeCase tc : {ThemeCase{1, "light"}, ThemeCase{2, "dark"},
+                               ThemeCase{3, "cool_breeze"}, ThemeCase{4, "high_contrast"}}) {
+        settings.setHighContrast(tc.id == 4);
+        tm.applyAppearance(tc.id == 4 ? 2 : tc.id);
+
+        QWidget gallery;
+        gallery.setObjectName(QStringLiteral("EightStateGallery"));
+        auto *root = new QVBoxLayout(&gallery);
+        ct::ui::bindStandardLayout(root);
+
+        auto *form = new QFormLayout();
+        ct::ui::bindStandardLayout(form, false);
+
+        auto *btnRow = new QHBoxLayout();
+        auto *primaryBtn = new QPushButton(QStringLiteral("Primary"), &gallery);
+        primaryBtn->setProperty("variant", QStringLiteral("primary"));
+        auto *secondaryBtn = new QPushButton(QStringLiteral("Secondary"), &gallery);
+        secondaryBtn->setProperty("variant", QStringLiteral("secondary"));
+        auto *compactBtn = new QPushButton(QStringLiteral("Compact"), &gallery);
+        compactBtn->setProperty("variant", QStringLiteral("secondary"));
+        compactBtn->setProperty("sizeVariant", QStringLiteral("compact"));
+        auto *stopBtn = new QPushButton(QStringLiteral("Stop"), &gallery);
+        ct::ui::styleStopButton(stopBtn);
+        auto *disabledBtn = new QPushButton(QStringLiteral("Disabled"), &gallery);
+        disabledBtn->setEnabled(false);
+        auto *swatchBtn = new ct::ui::ColorSwatchButton(&gallery);
+        swatchBtn->setColorHex(QStringLiteral("#9184EE"));
+        btnRow->addWidget(primaryBtn);
+        btnRow->addWidget(secondaryBtn);
+        btnRow->addWidget(compactBtn);
+        btnRow->addWidget(stopBtn);
+        btnRow->addWidget(disabledBtn);
+        btnRow->addWidget(swatchBtn);
+        form->addRow(QStringLiteral("Buttons"), btnRow);
+
+        auto *leNorm = new QLineEdit(QStringLiteral("Normal editable"), &gallery);
+        auto *leRo = new QLineEdit(QStringLiteral("Read-only text"), &gallery);
+        leRo->setReadOnly(true);
+        auto *leErr = new QLineEdit(QStringLiteral("Invalid entry"), &gallery);
+        leErr->setProperty("validationState", QStringLiteral("error"));
+        auto *leDis = new QLineEdit(QStringLiteral("Disabled field"), &gallery);
+        leDis->setEnabled(false);
+        form->addRow(QStringLiteral("Normal Input"), leNorm);
+        form->addRow(QStringLiteral("ReadOnly Input"), leRo);
+        form->addRow(QStringLiteral("Error Input"), leErr);
+        form->addRow(QStringLiteral("Disabled Input"), leDis);
+
+        auto *spin = new QSpinBox(&gallery);
+        spin->setRange(0, 1000);
+        spin->setValue(120);
+        auto *combo = new QComboBox(&gallery);
+        combo->addItems({QStringLiteral("300kV Area"), QStringLiteral("600kV Line")});
+        auto *check = new QCheckBox(QStringLiteral("Checked Option"), &gallery);
+        check->setChecked(true);
+        auto *radio = new QRadioButton(QStringLiteral("Radio Selected"), &gallery);
+        radio->setChecked(true);
+        form->addRow(QStringLiteral("Spin / Combo"), spin);
+        form->addRow(QStringLiteral("Selector"), combo);
+        form->addRow(QStringLiteral("Check / Radio"), check);
+        form->addRow(QStringLiteral("Radio"), radio);
+        root->addLayout(form);
+
+        auto *tabs = new QTabWidget(&gallery);
+        tabs->addTab(new QLabel(QStringLiteral("Active Tab Body"), tabs), QStringLiteral("Tab One"));
+        tabs->addTab(new QLabel(QStringLiteral("Second Tab"), tabs), QStringLiteral("Tab Two"));
+        root->addWidget(tabs);
+
+        gallery.resize(620, 480);
+        gallery.show();
+        pumpEvents(60);
+
+        // Assert exact zero-jitter geometry across Normal -> Checked/Focus/ReadOnly/Error/Disabled!
+        const QSize baseBtnSize = secondaryBtn->size();
+        const QSize baseEditSize = leNorm->size();
+        const QSize baseTabSize = tabs->tabBar()->size();
+        EXPECT_GE(baseBtnSize.height(), 20);
+
+        secondaryBtn->setCheckable(true);
+        secondaryBtn->setChecked(true);
+        secondaryBtn->setFocus(Qt::TabFocusReason);
+        ct::ui::repolishWidget(secondaryBtn);
+        pumpEvents(25);
+        EXPECT_EQ(secondaryBtn->size(), baseBtnSize) << tc.name;
+
+        secondaryBtn->setChecked(false);
+        secondaryBtn->setEnabled(false);
+        ct::ui::repolishWidget(secondaryBtn);
+        pumpEvents(25);
+        EXPECT_EQ(secondaryBtn->size(), baseBtnSize) << tc.name;
+
+        leNorm->setFocus(Qt::TabFocusReason);
+        ct::ui::repolishWidget(leNorm);
+        pumpEvents(25);
+        EXPECT_EQ(leNorm->size(), baseEditSize) << tc.name;
+
+        leNorm->setProperty("validationState", QStringLiteral("error"));
+        ct::ui::repolishWidget(leNorm);
+        pumpEvents(25);
+        EXPECT_EQ(leNorm->size(), baseEditSize) << tc.name;
+        leNorm->setProperty("validationState", QVariant());
+        ct::ui::repolishWidget(leNorm);
+
+        tabs->setCurrentIndex(1);
+        pumpEvents(25);
+        EXPECT_EQ(tabs->tabBar()->size(), baseTabSize) << tc.name;
+        tabs->setCurrentIndex(0);
+        pumpEvents(25);
+        EXPECT_EQ(tabs->tabBar()->size(), baseTabSize) << tc.name;
+
+        EXPECT_TRUE(gallery.grab().save(
+            QDir(outDir).filePath(QStringLiteral("gallery-8state-%1.png").arg(QString::fromLatin1(tc.name)))));
+    }
+}
+
+TEST(CtVisual, BilingualRibbonAndStablePageIds) {
+    const QString outDir = visualOutputDir();
+    auto restoreLang = qScopeGuard([]() {
+        ct::i18n::installTranslators(*qApp, QStringLiteral("zh_CN"));
+    });
+
+    const QStringList expectedIds{
+        QString::fromLatin1(ct::pages::kFile),
+        QString::fromLatin1(ct::pages::kImage),
+        QString::fromLatin1(ct::pages::kEnhance),
+        QString::fromLatin1(ct::pages::kRestore),
+        QString::fromLatin1(ct::pages::kMeasure),
+        QString::fromLatin1(ct::pages::kWorkspace),
+        QString::fromLatin1(ct::pages::kDevice),
+        QString::fromLatin1(ct::pages::kSettings)
+    };
+
+    auto runForLocale = [&](const QString &locale, QStringList *outTitles, QStringList *outIds) {
+        ASSERT_TRUE(ct::i18n::installTranslators(*qApp, locale));
+        QTemporaryDir dir;
+        ASSERT_TRUE(dir.isValid());
+        ct::acq::RuntimeOptions opts;
+        opts.projectRoot = std::filesystem::path(dir.path().toStdWString());
+        ct::acq::AcquisitionRuntime runtime(opts);
+
+        workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+        ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+        ct::ImageModule images(shell);
+        ct::DeviceModule devices(shell, &runtime);
+        ct::LogModule logs(shell, &runtime);
+        ct::SettingsModule settings(shell, &runtime);
+        ASSERT_TRUE(shell.registerModule(images));
+        ASSERT_TRUE(shell.registerModule(devices));
+        ASSERT_TRUE(shell.registerModule(logs));
+        ASSERT_TRUE(shell.registerModule(settings));
+        shell.setFrameworkSettingsCommandVisible(false);
+
+        *outTitles = shell.pageTitles();
+        *outIds = shell.pageIds();
+        ASSERT_TRUE(shell.setCurrentPageById(QString::fromLatin1(ct::pages::kDevice)));
+        shell.window()->resize(1280, 760);
+        shell.window()->show();
+        pumpEvents(60);
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("ribbon-%1-device.png").arg(locale))));
+
+        if (locale == QStringLiteral("en_US")) {
+            ct::ui::LoginDialog login(&runtime.auth(), false);
+            login.resize(420, 320);
+            login.show();
+            pumpEvents(40);
+            EXPECT_TRUE(login.grab().save(QDir(outDir).filePath(QStringLiteral("login-en.png"))));
+
+            ct::SettingsDialog dlg(shell.window(), &runtime, &shell.commands());
+            dlg.resize(960, 660);
+            dlg.show();
+            pumpEvents(40);
+            EXPECT_TRUE(dlg.grab().save(QDir(outDir).filePath(QStringLiteral("settings-en-appearance.png"))));
+        }
+        shell.window()->close();
+        pumpEvents(30);
+    };
+
+    QStringList zhTitles, zhIds, enTitles, enIds;
+    runForLocale(QStringLiteral("zh_CN"), &zhTitles, &zhIds);
+    runForLocale(QStringLiteral("en_US"), &enTitles, &enIds);
+
+    EXPECT_EQ(zhIds, expectedIds);
+    EXPECT_EQ(enIds, expectedIds);
+    EXPECT_EQ(zhTitles, (QStringList{
+        QStringLiteral("文件"), QStringLiteral("图像"),
+        QStringLiteral("图像增强与校准"), QStringLiteral("高级复原与融合"),
+        QStringLiteral("测量工具"), QStringLiteral("工作区"),
+        QStringLiteral("设备"), QStringLiteral("设置")
+    }));
+    EXPECT_EQ(enTitles, (QStringList{
+        QStringLiteral("File"), QStringLiteral("Image"),
+        QStringLiteral("Enhancement / Calibration"), QStringLiteral("Restoration / Fusion"),
+        QStringLiteral("Measurement Tools"), QStringLiteral("Workspace"),
+        QStringLiteral("Device"), QStringLiteral("Settings")
+    }));
+}
+
+TEST(CtVisual, ReducedMotionSnapsImmediately) {
+    auto &settings = ct::AppSettings::instance();
+    const bool prevReduced = settings.reducedMotion();
+    const auto restore = qScopeGuard([&]() {
+        settings.setReducedMotion(prevReduced);
+    });
+
+    auto &tm = ct::ui::ThemeManager::instance();
+    settings.setReducedMotion(false);
+    EXPECT_EQ(tm.motionDurationMs(false), 80);
+    EXPECT_EQ(tm.motionDurationMs(true), 120);
+
+    settings.setReducedMotion(true);
+    EXPECT_EQ(tm.motionDurationMs(false), 0);
+    EXPECT_EQ(tm.motionDurationMs(true), 0);
+
+    QObject host;
+    ct::ui::SmoothTransitionHelper anim(&host);
+    double observed = -1.0;
+    anim.animateTo(1.0, true, [&](double v) { observed = v; });
+    EXPECT_FALSE(anim.isRunning());
+    EXPECT_DOUBLE_EQ(observed, 1.0);
+    EXPECT_DOUBLE_EQ(anim.value(), 1.0);
+}
+
 int main(int argc, char **argv) {
     QGuiApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
     workbench::WorkbenchShell::prepareHighDpi();
+    ct::ui::ViewportRenderSettings::configureApplicationOpenGL(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("CTStudioVisualTest"));
     QApplication::setApplicationName(QStringLiteral("CTStudioVisualTest"));
+    ct::i18n::installTranslators(app, QStringLiteral("zh_CN"));
     ads::CDockManager::setConfigFlag(ads::CDockManager::DisableStylesheet, true);
     ct::AppSettings::instance().setFontScale(100);
     ct::AppSettings::instance().setInterfaceDensity(1);

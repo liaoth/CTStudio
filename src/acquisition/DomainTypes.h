@@ -302,8 +302,18 @@ inline const char *toString(RunState s) noexcept {
 
 enum class UserRole {
     Operator,
-    MaintenanceEngineer
+    MaintenanceEngineer,
+    Admin
 };
+
+inline const char *toString(UserRole role) noexcept {
+    switch (role) {
+    case UserRole::Operator: return "Operator";
+    case UserRole::MaintenanceEngineer: return "Engineer";
+    case UserRole::Admin: return "Admin";
+    }
+    return "Operator";
+}
 
 // ---------------------------------------------------------------------------
 // Device Capabilities & Snapshots
@@ -907,6 +917,7 @@ struct AlarmRecord {
 struct AuditRecord {
     std::uint64_t sequence = 0;
     SystemClock::time_point timestamp{};
+    std::string actorUserId;
     std::string actorRole;
     std::string category;
     std::string deviceId;

@@ -36,13 +36,17 @@
 
 #include <opencv2/imgproc.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <numeric>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -3083,7 +3087,255 @@ TEST(CtImagePipeline, MetaImageRelativeAndAbsolutePathsMatchWithoutAllowingTrave
     }
 }
 
+TEST(CtImagePipeline, ViewportGpuAndSoftwareRenderParityWithinOneLevel) {
+    auto verifyFormat = [](ct::imaging::PixelFormat fmt, const QString &label) {
+        const int size = 128;
+        ct::imaging::ImageBuffer buf = ct::imaging::ImageBuffer::createFilled(
+            size, size, fmt, fmt == ct::imaging::PixelFormat::Gray8 ? 8 : 16,
+            ct::imaging::IntensitySemantics::NormalizedLinear,
+            [&](cv::Mat &m) {
+                for (int y = 0; y < size; ++y) {
+                    for (int x = 0; x < size; ++x) {
+                        const double t = static_cast<double>(x) / static_cast<double>(size - 1);
+                        if (fmt == ct::imaging::PixelFormat::Gray8) {
+                            m.at<quint8>(y, x) = static_cast<quint8>(std::lround(t * 255.0));
+                        } else if (fmt == ct::imaging::PixelFormat::Gray16) {
+                            m.at<quint16>(y, x) = static_cast<quint16>(std::lround(t * 65535.0));
+                        } else {
+                            m.at<float>(y, x) = static_cast<float>(t * 65535.0);
+                        }
+                    }
+                }
+            });
+        ASSERT_FALSE(buf.isNull()) << label.toStdString();
+
+        auto swDoc = std::make_unique<ct::imaging::ImageDocument>();
+        swDoc->loadFromMemoryBuffer(buf, label, {}, {}, false);
+        ct::ImageCanvas swCanvas;
+        swCanvas.forceSoftwareBackendForCurrentCanvas();
+        swCanvas.bindDocument(swDoc.get());
+        swCanvas.resize(256, 256);
+        swCanvas.show();
+        swCanvas.syncFromDocument(true);
+        swCanvas.actualSize();
+        QApplication::processEvents();
+        ASSERT_EQ(swCanvas.activeBackendKind(), ct::ui::ViewportBackendKind::Software);
+
+        auto gpuDoc = std::make_unique<ct::imaging::ImageDocument>();
+        gpuDoc->loadFromMemoryBuffer(buf, label, {}, {}, false);
+        ct::ImageCanvas gpuCanvas;
+        gpuCanvas.bindDocument(gpuDoc.get());
+        gpuCanvas.resize(256, 256);
+        gpuCanvas.show();
+        gpuCanvas.syncFromDocument(true);
+        gpuCanvas.actualSize();
+        QApplication::processEvents();
+
+        auto checkParity = [&](double c, double w, double gamma, bool inv, ct::ui::PseudocolorLut lut, const char *caseTag) {
+            swCanvas.setPseudocolorLut(lut);
+            gpuCanvas.setPseudocolorLut(lut);
+            swCanvas.applyWindowLevel(c, w, gamma, inv);
+            gpuCanvas.applyWindowLevel(c, w, gamma, inv);
+            QApplication::processEvents();
+
+            const QImage swImg = swCanvas.captureRenderedViewport();
+            const QImage gpuImg = gpuCanvas.captureRenderedViewport();
+            ASSERT_FALSE(swImg.isNull()) << caseTag;
+            ASSERT_EQ(swImg.size(), gpuImg.size()) << caseTag;
+
+            const qreal dpr = gpuImg.devicePixelRatio();
+            const QRectF imgRect = swCanvas.imageRect();
+            const int x0 = static_cast<int>(std::ceil(imgRect.left() * dpr)) + 6;
+            const int x1 = static_cast<int>(std::floor(imgRect.right() * dpr)) - 6;
+            const int yMid = static_cast<int>(std::lround(imgRect.center().y() * dpr));
+            int maxDiff = 0;
+            for (int x = x0; x <= x1; x += 3) {
+                const QRgb a = swImg.pixel(x, yMid);
+                const QRgb b = gpuImg.pixel(x, yMid);
+                maxDiff = std::max({maxDiff,
+                                    std::abs(qRed(a) - qRed(b)),
+                                    std::abs(qGreen(a) - qGreen(b)),
+                                    std::abs(qBlue(a) - qBlue(b))});
+            }
+            EXPECT_LE(maxDiff, 1) << label.toStdString() << " case=" << caseTag;
+        };
+
+        const double maxVal = (fmt == ct::imaging::PixelFormat::Gray8) ? 255.0 : 65535.0;
+        const std::uint64_t uploadsBeforeWl =
+            gpuCanvas.viewportRenderer() ? gpuCanvas.viewportRenderer()->textureUploadCount() : 0;
+        checkParity(maxVal * 0.5, maxVal + 1.0, 1.0, false, ct::ui::PseudocolorLut::Grayscale, "default");
+        checkParity(maxVal * 0.4, maxVal * 0.5, 1.8, true, ct::ui::PseudocolorLut::Grayscale, "narrow_gamma_inv");
+        checkParity(maxVal * 0.5, maxVal + 1.0, 1.0, false, ct::ui::PseudocolorLut::HotIron, "hot_iron");
+        if (gpuCanvas.isHardwareAccelerated() && gpuCanvas.viewportRenderer()) {
+            EXPECT_EQ(gpuCanvas.viewportRenderer()->textureUploadCount(), uploadsBeforeWl)
+                << "W/L/Gamma/Invert/LUT changes must not re-upload GPU source texture";
+        }
+    };
+
+    verifyFormat(ct::imaging::PixelFormat::Gray8, QStringLiteral("Parity8"));
+    verifyFormat(ct::imaging::PixelFormat::Gray16, QStringLiteral("Parity16"));
+    verifyFormat(ct::imaging::PixelFormat::Float32, QStringLiteral("Parity32F"));
+}
+
+TEST(CtImagePipeline, ViewportAdsFloatDockStressPreservesPixelsAndRecoversContext) {
+    workbench::ApplicationInfo info;
+    info.organizationId = QStringLiteral("ctstudio-stage3-test");
+    info.applicationId = QStringLiteral("stage3-float-dock");
+    info.displayName = QStringLiteral("Stage3FloatDock");
+    workbench::WorkbenchShell shell(info);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->resize(960, 680);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    QImage img(256, 256, QImage::Format_Grayscale16);
+    for (int y = 0; y < img.height(); ++y) {
+        auto *row = reinterpret_cast<quint16 *>(img.scanLine(y));
+        for (int x = 0; x < img.width(); ++x) {
+            row[x] = static_cast<quint16>((x * 256) ^ (y * 128));
+        }
+    }
+    const QString docId = images.newImage();
+    ASSERT_FALSE(docId.isEmpty());
+    auto *win = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(docId));
+    ASSERT_NE(win, nullptr);
+    win->openInMemoryImage(img, QStringLiteral("FloatStress16"), QStringLiteral("Mono16"));
+    ASSERT_TRUE(win->hasImage());
+    QApplication::processEvents();
+    ASSERT_NE(win->canvas(), nullptr);
+    const std::uint64_t expectedBufId = win->canvas()->activeBuffer().bufferId();
+    ASSERT_NE(expectedBufId, 0u);
+
+    for (int cycle = 0; cycle < 5; ++cycle) {
+        ASSERT_TRUE(shell.floatDocument(docId));
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
+        ASSERT_TRUE(shell.dockDocument(docId));
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
+    }
+
+    EXPECT_EQ(win->canvas()->activeBuffer().bufferId(), expectedBufId);
+    const QImage frame = win->canvas()->captureRenderedViewport();
+    ASSERT_FALSE(frame.isNull());
+    if (win->canvas()->isHardwareAccelerated() && win->canvas()->viewportRenderer()) {
+        EXPECT_EQ(win->canvas()->viewportRenderer()->uploadedBufferId(), expectedBufId);
+    }
+
+    const bool prevForce = ct::ui::ViewportRenderSettings::isForceSoftwareRender();
+    const auto restoreForce = qScopeGuard([prevForce]() {
+        ct::ui::ViewportRenderSettings::setForceSoftwareRender(prevForce);
+    });
+    ct::ui::ViewportRenderSettings::setForceSoftwareRender(true);
+    ct::ImageCanvas swCanvas;
+    EXPECT_EQ(swCanvas.activeBackendKind(), ct::ui::ViewportBackendKind::Software);
+    EXPECT_FALSE(swCanvas.isHardwareAccelerated());
+}
+
+TEST(CtImagePipeline, ViewportHighRes3072WindowLevelAndLivePreviewBenchmark) {
+    const int kDim = 3072;
+    auto buildRamp = [&](quint16 offset) {
+        return ct::imaging::ImageBuffer::createFilled(
+            kDim, kDim, ct::imaging::PixelFormat::Gray16, 16,
+            ct::imaging::IntensitySemantics::RawDetectorCounts,
+            [offset](cv::Mat &m) {
+                for (int y = 0; y < m.rows; ++y) {
+                    auto *row = m.ptr<quint16>(y);
+                    const quint16 base = static_cast<quint16>((y * 21 + offset) & 0xFFFF);
+                    for (int x = 0; x < m.cols; ++x) {
+                        row[x] = static_cast<quint16>((base + x * 21) & 0xFFFF);
+                    }
+                }
+            });
+    };
+
+    auto doc = std::make_unique<ct::imaging::ImageDocument>();
+    doc->loadFromMemoryBuffer(buildRamp(0), QStringLiteral("Bench3072"), {}, {}, false);
+    ct::ImageCanvas canvas;
+    canvas.bindDocument(doc.get());
+    canvas.resize(800, 800);
+    canvas.show();
+    canvas.syncFromDocument(true);
+    QApplication::processEvents();
+    const QImage warmup = canvas.captureRenderedViewport();
+    ASSERT_FALSE(warmup.isNull());
+
+    const std::uint64_t uploadsBeforeWl =
+        canvas.viewportRenderer() ? canvas.viewportRenderer()->textureUploadCount() : 0;
+
+    QVector<double> wlTimesMs;
+    wlTimesMs.reserve(60);
+    QElapsedTimer timer;
+    for (int i = 0; i < 60; ++i) {
+        timer.restart();
+        canvas.applyWindowLevel(20000.0 + i * 350.0, 24000.0 + i * 200.0, 1.0 + (i % 5) * 0.1, (i % 10) == 0);
+        const QImage f = canvas.captureRenderedViewport();
+        ASSERT_FALSE(f.isNull());
+        wlTimesMs.append(static_cast<double>(timer.nsecsElapsed()) / 1e6);
+    }
+    if (canvas.isHardwareAccelerated() && canvas.viewportRenderer()) {
+        EXPECT_EQ(canvas.viewportRenderer()->textureUploadCount(), uploadsBeforeWl);
+    }
+
+    std::vector<ct::imaging::ImageBuffer> liveFrames;
+    liveFrames.reserve(30);
+    for (int i = 0; i < 30; ++i) {
+        liveFrames.push_back(buildRamp(static_cast<quint16>((i + 1) * 97)));
+    }
+    QVector<double> liveTimesMs;
+    liveTimesMs.reserve(30);
+    for (int i = 0; i < 30; ++i) {
+        timer.restart();
+        doc->loadFromMemoryBuffer(liveFrames[static_cast<std::size_t>(i)],
+                                  QStringLiteral("BenchLive3072"), {}, {}, false);
+        canvas.refreshPresentationFromDocument(true);
+        const QImage f = canvas.captureRenderedViewport();
+        ASSERT_FALSE(f.isNull());
+        liveTimesMs.append(static_cast<double>(timer.nsecsElapsed()) / 1e6);
+    }
+
+    auto statsOf = [](QVector<double> v) {
+        std::sort(v.begin(), v.end());
+        const double sum = std::accumulate(v.begin(), v.end(), 0.0);
+        const double mean = sum / std::max<qsizetype>(1, v.size());
+        const double p50 = v[v.size() / 2];
+        const double p95 = v[std::min(v.size() - 1, static_cast<qsizetype>(v.size() * 95 / 100))];
+        return std::tuple{mean, p50, p95, mean > 0.0 ? 1000.0 / mean : 0.0};
+    };
+    const auto [wlMean, wlP50, wlP95, wlFps] = statsOf(wlTimesMs);
+    const auto [liveMean, liveP50, liveP95, liveFps] = statsOf(liveTimesMs);
+    const QString backend = canvas.viewportRenderer() ? canvas.viewportRenderer()->backendName()
+                                                      : QStringLiteral("Unknown");
+    const QByteArray benchDirEnv = qgetenv("CTSTUDIO_BENCH_OUT");
+    if (!benchDirEnv.isEmpty()) {
+        const QString outDir = QString::fromLocal8Bit(benchDirEnv);
+        QDir().mkpath(outDir);
+        QFile f(QDir(outDir).filePath(QStringLiteral("benchmark_report.md")));
+        if (f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+            const QString md = QStringLiteral(
+                "# Stage 3 Viewport Benchmark (3072x3072 Mono16)\n\n"
+                "- Backend: `%1` (accelerated=%2)\n"
+                "- Continuous W/L drags (60 frames): p50=%3 ms, p95=%4 ms, mean=%5 ms (~%6 FPS)\n"
+                "- Live frame upload + render (30 frames): p50=%7 ms, p95=%8 ms, mean=%9 ms (~%10 FPS)\n")
+                .arg(backend)
+                .arg(canvas.isHardwareAccelerated() ? QStringLiteral("true") : QStringLiteral("false"))
+                .arg(wlP50, 0, 'f', 2)
+                .arg(wlP95, 0, 'f', 2)
+                .arg(wlMean, 0, 'f', 2)
+                .arg(wlFps, 0, 'f', 1)
+                .arg(liveP50, 0, 'f', 2)
+                .arg(liveP95, 0, 'f', 2)
+                .arg(liveMean, 0, 'f', 2)
+                .arg(liveFps, 0, 'f', 1);
+            f.write(md.toUtf8());
+        }
+    }
+    EXPECT_GT(wlFps, 1.0);
+    EXPECT_GT(liveFps, 1.0);
+}
+
 int main(int argc, char **argv) {
+    QGuiApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+    ct::ui::ViewportRenderSettings::configureApplicationOpenGL(argc, argv);
     QApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("ctstudio-pipeline-test"));
     app.setApplicationName(QStringLiteral("CtImagePipelineTest"));

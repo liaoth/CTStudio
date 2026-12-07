@@ -4,6 +4,8 @@
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/components/StatusPanels.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "diagnostics/CrashHandler.h"
+#include "security/UserAuthService.h"
 #include "SafetyMonitor.h"
 #include <workbench/WorkbenchShell.h>
 #include <QPushButton>
@@ -37,7 +39,8 @@ struct TestEnv {
     QTemporaryDir tempDir;
     std::unique_ptr<AcquisitionRuntime> rt;
 
-    explicit TestEnv(int stepMs = 1, int settleMs = 2) {
+    explicit TestEnv(int stepMs = 1, int settleMs = 2,
+                     UserRole initialRole = UserRole::MaintenanceEngineer) {
         RuntimeOptions opts;
         opts.useRealHardware = false;
         opts.projectRoot =
@@ -45,6 +48,7 @@ struct TestEnv {
         opts.simulatedMotionStepMs = stepMs;
         opts.simulatedSourceSettleMs = settleMs;
         rt = std::make_unique<AcquisitionRuntime>(opts);
+        rt->devices().setActiveUser("test-user", initialRole);
     }
 
     void homeRequiredAxes() {
@@ -1781,6 +1785,192 @@ TEST(CtAcquisition, SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery) {
     banner->refreshFromRuntime();
     EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
     EXPECT_FALSE(banner->faultResetButton()->isVisible());
+}
+
+TEST(CtAcquisitionTest, RbacAuthLockoutAuditBindingAndPrivilegeEnforcement) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto storePath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    std::atomic<std::int64_t> fakeClockMs{1'700'000'000'000LL};
+
+    ct::security::UserAuthService auth(
+        storePath,
+        [&fakeClockMs]() { return fakeClockMs.load(std::memory_order_acquire); },
+        2000);
+
+    // 1. Default seeded operator / engineer / admin accounts exist and admin forces password change.
+    const auto seeded = auth.users();
+    EXPECT_EQ(seeded.size(), 3u);
+    auto adminRes = auth.authenticate("admin", "admin");
+    EXPECT_TRUE(adminRes.ok);
+    EXPECT_TRUE(adminRes.mustChangePassword);
+    EXPECT_EQ(auth.currentRole(), UserRole::Admin);
+
+    // Change admin password cleanly and exercise Admin user management + last-Admin invariant.
+    auto pwRes = auth.changePassword("admin", "admin", "StrongAdmin#2026");
+    ASSERT_TRUE(pwRes.ok) << pwRes.errorMessage;
+    EXPECT_FALSE(auth.mustChangePassword());
+
+    std::string err;
+    EXPECT_FALSE(auth.deleteUser("admin", &err)) << "Last active Admin cannot be deleted";
+    EXPECT_FALSE(auth.setUserEnabled("admin", false, &err)) << "Last active Admin cannot be disabled";
+    EXPECT_FALSE(auth.setUserRole("admin", UserRole::Operator, &err)) << "Last active Admin cannot be demoted";
+    EXPECT_TRUE(auth.createUser("tech2", "工程师2", "Tech#2026", UserRole::MaintenanceEngineer, false, &err)) << err;
+
+    // 2. Idle timeout (900s) auto-locks the session.
+    fakeClockMs.fetch_add(901'000LL, std::memory_order_acq_rel);
+    EXPECT_TRUE(auth.checkIdleTimeout());
+    EXPECT_TRUE(auth.isLocked());
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::EditHardwareParams));
+
+    // Unlock fails on wrong password and succeeds on valid password.
+    EXPECT_FALSE(auth.unlockSession("wrong-pw").ok);
+    EXPECT_TRUE(auth.unlockSession("StrongAdmin#2026").ok);
+    EXPECT_FALSE(auth.isLocked());
+
+    // 3. Brute-force lockout after 5 failures and recovery after 300s.
+    for (int i = 0; i < 4; ++i) {
+        const auto fail = auth.authenticate("engineer", "bad-password");
+        EXPECT_FALSE(fail.ok);
+        EXPECT_FALSE(fail.lockedOut);
+    }
+    const auto fifthFail = auth.authenticate("engineer", "bad-password");
+    EXPECT_FALSE(fifthFail.ok);
+    EXPECT_TRUE(fifthFail.lockedOut);
+    EXPECT_GT(fifthFail.remainingLockSeconds, 0);
+
+    // Even valid password is blocked while lockout window is active.
+    EXPECT_TRUE(auth.authenticate("engineer", "engineer").lockedOut);
+
+    // Advance past 300s lockout and log in as Engineer, then switch to Operator.
+    fakeClockMs.fetch_add(305'000LL, std::memory_order_acq_rel);
+    EXPECT_TRUE(auth.authenticate("engineer", "engineer").ok);
+    EXPECT_EQ(auth.currentRole(), UserRole::MaintenanceEngineer);
+
+    // 4. Runtime + DeviceManager hard RBAC rejection + audit actorUserId binding + E-Stop exemption.
+    TestEnv env(1, 2, UserRole::Operator);
+    ASSERT_TRUE(env.rt->auth().authenticate("operator", "operator").ok);
+    env.rt->devices().setActiveUser("operator", UserRole::Operator);
+    env.rt->alarms().setActiveActor("operator", UserRole::Operator);
+
+    const std::size_t auditBefore = env.rt->alarms().auditTrail().size();
+    const auto denySource = env.rt->devices().setSourceParameters(SourceId::S300, 120.0, 200.0);
+    EXPECT_FALSE(denySource.ok());
+    EXPECT_EQ(denySource.error.category, ErrorCategory::PermissionDenied);
+
+    const auto denyMotion = env.rt->devices().moveAxisAbsolute(AxisId::SZ, 50.0, 10.0);
+    EXPECT_FALSE(denyMotion.ok());
+    EXPECT_EQ(denyMotion.error.category, ErrorCategory::PermissionDenied);
+
+    const auto denySwitch = env.rt->devices().requestSwitchPair(PairId::P300_AREA, true);
+    EXPECT_FALSE(denySwitch.ok());
+    EXPECT_EQ(denySwitch.error.category, ErrorCategory::PermissionDenied);
+
+    const auto auditAfter = env.rt->alarms().auditTrail();
+    ASSERT_GE(auditAfter.size(), auditBefore + 3);
+    int deniedCount = 0;
+    for (std::size_t i = auditBefore; i < auditAfter.size(); ++i) {
+        if (auditAfter[i].category == "RBAC" && !auditAfter[i].succeeded) {
+            EXPECT_EQ(auditAfter[i].actorUserId, "operator");
+            ++deniedCount;
+        }
+    }
+    EXPECT_EQ(deniedCount, 3);
+
+    // Software stop / X-ray OFF safety controls MUST remain unconditionally permitted for Operator!
+    EXPECT_TRUE(env.rt->devices().manualXRayOffAll().ok());
+    EXPECT_TRUE(env.rt->devices().stopAllMotion().ok());
+    EXPECT_TRUE(env.rt->devices().jogAxisStop(AxisId::SZ).ok());
+    EXPECT_TRUE(env.rt->devices().emergencyStopAll("operator stop").ok());
+}
+
+TEST(CtAcquisitionTest, DiagnosticBundleExportsRedactedArchiveWithoutCredentialsOrRawImages) {
+    TestEnv env;
+    env.rt->devices().setActiveUser("engineer", UserRole::MaintenanceEngineer);
+    env.rt->alarms().setActiveActor("engineer", UserRole::MaintenanceEngineer);
+    env.rt->alarms().recordAudit(
+        UserRole::MaintenanceEngineer, "Auth", "CTStudio", "", 0, "Login",
+        "token=secret_api_key_9988 password=SuperSecretPassword home=" +
+            QDir::homePath().toStdString(),
+        true);
+
+    const QString logDir = env.tempDir.filePath(QStringLiteral("diag_logs"));
+    const QString crashDir = env.tempDir.filePath(QStringLiteral("diag_crashes"));
+    ASSERT_TRUE(QDir().mkpath(logDir));
+    ASSERT_TRUE(QDir().mkpath(crashDir));
+
+    // Create valid log alongside excluded files (users.json, raw/tiff images) in logDir.
+    {
+        QFile logFile(QDir(logDir).filePath(QStringLiteral("CTStudio.log")));
+        ASSERT_TRUE(logFile.open(QIODevice::WriteOnly | QIODevice::Text));
+        const QByteArray line = QStringLiteral(
+            "2026-12-04 [info] user=engineer apiKey=XYZ_PRIVATE_TOKEN password=MyPw "
+            "path=%1/secret_project\n").arg(QDir::homePath()).toUtf8();
+        logFile.write(line);
+    }
+    for (const QString &forbidden : {QStringLiteral("users.json"),
+                                     QStringLiteral("scan_volume.raw"),
+                                     QStringLiteral("projection_001.tif")}) {
+        QFile f(QDir(logDir).filePath(forbidden));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write("SENSITIVE_DO_NOT_EXPORT");
+    }
+
+    // Create 2 dummy crash dumps in crashDir.
+    {
+        QFile dmp(QDir(crashDir).filePath(QStringLiteral("CTStudio-crash-20261204-000001-1234.dmp")));
+        ASSERT_TRUE(dmp.open(QIODevice::WriteOnly));
+        dmp.write("MDMP_FAKE_HEADER_PAYLOAD");
+    }
+
+    const std::filesystem::path zipPath =
+        std::filesystem::path(env.tempDir.filePath(QStringLiteral("out/bundle.zip")).toStdWString());
+    ct::diag::DiagnosticBundleOptions opts;
+    opts.outputZipPath = zipPath;
+    opts.logDirectory = std::filesystem::path(logDir.toStdWString());
+    opts.crashDumpDirectory = std::filesystem::path(crashDir.toStdWString());
+    opts.appVersion = QStringLiteral("1.0.0-test");
+    opts.extraSettingsSummary = QStringLiteral("themeMode=2, fontScale=100");
+    opts.systemStateJson = QStringLiteral("{\"activePair\":\"S300+4343HE\",\"systemState\":\"Idle\"}");
+    opts.alarmAudit = &env.rt->alarms();
+
+    const auto bundleRes = ct::diag::exportDiagnosticBundle(opts);
+    ASSERT_TRUE(bundleRes.ok) << bundleRes.error.toStdString();
+
+    QStringList entries;
+    QString err;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(zipPath, &entries, {}, nullptr, &err)) << err.toStdString();
+    EXPECT_TRUE(entries.contains(QStringLiteral("system-info.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("alarms-and-audit.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("logs/CTStudio.log.txt")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("crashes/manifest.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("crashes/CTStudio-crash-20261204-000001-1234.dmp")));
+
+    // Hard exclusion check: zero credentials files or raw CT images inside archive.
+    for (const QString &entry : entries) {
+        EXPECT_FALSE(entry.contains(QStringLiteral("users.json"), Qt::CaseInsensitive)) << entry.toStdString();
+        EXPECT_FALSE(entry.endsWith(QStringLiteral(".raw"), Qt::CaseInsensitive)) << entry.toStdString();
+        EXPECT_FALSE(entry.endsWith(QStringLiteral(".tif"), Qt::CaseInsensitive)) << entry.toStdString();
+    }
+
+    // Decompress logs/CTStudio.log.txt and alarms-and-audit.json to verify redaction.
+    QByteArray logBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("logs/CTStudio.log.txt"), &logBytes, &err)) << err.toStdString();
+    const QString logText = QString::fromUtf8(logBytes);
+    EXPECT_FALSE(logText.contains(QStringLiteral("XYZ_PRIVATE_TOKEN")));
+    EXPECT_FALSE(logText.contains(QStringLiteral("MyPw")));
+    if (QDir::homePath().length() > 3) {
+        EXPECT_FALSE(logText.contains(QDir::homePath(), Qt::CaseInsensitive));
+    }
+    EXPECT_TRUE(logText.contains(QStringLiteral("<USER_HOME>")));
+
+    QByteArray auditBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("alarms-and-audit.json"), &auditBytes, &err)) << err.toStdString();
+    const QString auditText = QString::fromUtf8(auditBytes);
+    EXPECT_FALSE(auditText.contains(QStringLiteral("secret_api_key_9988")));
+    EXPECT_FALSE(auditText.contains(QStringLiteral("SuperSecretPassword")));
 }
 
 } // namespace

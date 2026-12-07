@@ -4,6 +4,7 @@
 #include "io/CtImageCodec.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
@@ -45,7 +46,7 @@ QString normalizedSuffix(const QString &path) {
 ImageSaveDialog::ImageSaveDialog(const QString &suggestedPath,
                                  const QString &sourcePath, QWidget *parent)
     : QDialog(parent), sourcePath_(sourcePath) {
-    setWindowTitle(QStringLiteral("保存图像"));
+    setWindowTitle(QCoreApplication::translate("CtStudio", "Save Image"));
     setMinimumWidth(560);
 
     auto *root = new QVBoxLayout(this);
@@ -59,33 +60,33 @@ ImageSaveDialog::ImageSaveDialog(const QString &suggestedPath,
     pathLayout->setContentsMargins(0, 0, 0, 0);
     pathLayout->setSpacing(6);
     pathEdit_ = new QLineEdit(suggestedPath, pathRow);
-    auto *browseButton = new QPushButton(QStringLiteral("浏览…"), pathRow);
+    auto *browseButton = new QPushButton(QCoreApplication::translate("CtStudio", "Browse..."), pathRow);
     browseButton->setProperty("variant", QStringLiteral("secondary"));
     pathLayout->addWidget(pathEdit_, 1);
     pathLayout->addWidget(browseButton);
-    form->addRow(QStringLiteral("文件"), pathRow);
+    form->addRow(QCoreApplication::translate("CtStudio", "File"), pathRow);
 
     formatCombo_ = new QComboBox(this);
-    formatCombo_->addItem(QStringLiteral("无损 TIFF (*.tif)"),
+    formatCombo_->addItem(QCoreApplication::translate("CtStudio", "Lossless TIFF (*.tif)"),
                           QStringLiteral("tiff"));
     formatCombo_->addItem(QStringLiteral("PNG (*.png)"), QStringLiteral("png"));
     formatCombo_->addItem(QStringLiteral("BMP (*.bmp)"), QStringLiteral("bmp"));
     formatCombo_->addItem(QStringLiteral("JPEG (*.jpg)"),
                           QStringLiteral("jpeg"));
-    form->addRow(QStringLiteral("格式"), formatCombo_);
+    form->addRow(QCoreApplication::translate("CtStudio", "Format"), formatCombo_);
 
     contentCombo_ = new QComboBox(this);
-    contentCombo_->addItem(QStringLiteral("原始像素（不改变源文件）"),
+    contentCombo_->addItem(QCoreApplication::translate("CtStudio", "Source Pixels (preserves source file)"),
                            static_cast<int>(ImageSaveContent::SourcePixels));
-    contentCombo_->addItem(QStringLiteral("当前显示效果（窗宽窗位/反相）"),
+    contentCombo_->addItem(QCoreApplication::translate("CtStudio", "Displayed Image (Window/Level & Invert)"),
                            static_cast<int>(ImageSaveContent::DisplayedImage));
     contentCombo_->setCurrentIndex(AppSettings::instance().exportContent());
-    form->addRow(QStringLiteral("内容"), contentCombo_);
+    form->addRow(QCoreApplication::translate("CtStudio", "Content"), contentCombo_);
     root->addLayout(form);
 
     auto *note = new QLabel(
-        QStringLiteral("图像始终另存为新文件；源文件不会被覆盖。\n"
-                       "原始像素在 PNG/TIFF 中保留 Mono8/Mono16 数据，导出为 BMP/JPEG 时自动将 16 位动态范围线性映射到 8 位；当前显示效果使用 8 位显示缓存。"),
+        QCoreApplication::translate("CtStudio", "Images are always saved as new files; the original source file is never overwritten.\n"
+                       "Source pixels preserve Mono8/Mono16 in PNG/TIFF, and map 16-bit dynamic range linearly to 8-bit for BMP/JPEG; Displayed Image uses the 8-bit display cache."),
         this);
     note->setObjectName(QStringLiteral("PanelNote"));
     note->setWordWrap(true);
@@ -94,10 +95,10 @@ ImageSaveDialog::ImageSaveDialog(const QString &suggestedPath,
     auto *buttons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     if (auto *ok = buttons->button(QDialogButtonBox::Ok)) {
-        ok->setText(QStringLiteral("保存"));
+        ok->setText(QCoreApplication::translate("CtStudio", "Save"));
     }
     if (auto *cancel = buttons->button(QDialogButtonBox::Cancel)) {
-        cancel->setText(QStringLiteral("取消"));
+        cancel->setText(QCoreApplication::translate("CtStudio", "Cancel"));
     }
     root->addWidget(buttons);
 
@@ -142,7 +143,7 @@ void ImageSaveDialog::browse() {
     const QString startDirectory =
         path.isEmpty() ? QDir::homePath() : QFileInfo(path).absolutePath();
     const QString selected = QFileDialog::getSaveFileName(
-        this, QStringLiteral("保存图像"), startDirectory,
+        this, QCoreApplication::translate("CtStudio", "Save Image"), startDirectory,
         io::saveImageDialogFilter());
     if (!selected.isEmpty()) {
         pathEdit_->setText(selected);
@@ -172,8 +173,8 @@ void ImageSaveDialog::syncFormatFromPath() {
 void ImageSaveDialog::validateAndAccept() {
     QString path = selectedPath();
     if (path.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("保存图像"),
-                             QStringLiteral("请选择保存文件。"));
+        QMessageBox::warning(this, QCoreApplication::translate("CtStudio", "Save Image"),
+                             QCoreApplication::translate("CtStudio", "Please select a destination file."));
         return;
     }
 
@@ -186,8 +187,8 @@ void ImageSaveDialog::validateAndAccept() {
     }
     if (suffix != QStringLiteral("png") && suffix != QStringLiteral("tif") &&
         suffix != QStringLiteral("bmp") && suffix != QStringLiteral("jpg")) {
-        QMessageBox::warning(this, QStringLiteral("保存图像"),
-                             QStringLiteral("不支持的图像扩展名：%1").arg(suffix));
+        QMessageBox::warning(this, QCoreApplication::translate("CtStudio", "Save Image"),
+                             QCoreApplication::translate("CtStudio", "Unsupported image extension: %1").arg(suffix));
         return;
     }
 
@@ -195,21 +196,21 @@ void ImageSaveDialog::validateAndAccept() {
     const QFileInfo source(sourcePath_);
     if (!sourcePath_.isEmpty() &&
         target.absoluteFilePath() == source.absoluteFilePath()) {
-        QMessageBox::warning(this, QStringLiteral("保存图像"),
-                             QStringLiteral("不能覆盖源文件，请选择其他文件名。"));
+        QMessageBox::warning(this, QCoreApplication::translate("CtStudio", "Save Image"),
+                             QCoreApplication::translate("CtStudio", "Cannot overwrite source file; choose another filename."));
         return;
     }
     if (!sourcePath_.isEmpty() && target.exists() &&
         !source.canonicalFilePath().isEmpty() &&
         target.canonicalFilePath() == source.canonicalFilePath()) {
-        QMessageBox::warning(this, QStringLiteral("保存图像"),
-                             QStringLiteral("不能覆盖源文件，请选择其他文件名。"));
+        QMessageBox::warning(this, QCoreApplication::translate("CtStudio", "Save Image"),
+                             QCoreApplication::translate("CtStudio", "Cannot overwrite source file; choose another filename."));
         return;
     }
     if (target.exists()) {
         const auto answer = QMessageBox::question(
-            this, QStringLiteral("保存图像"),
-            QStringLiteral("文件已存在，是否覆盖？\n%1").arg(path),
+            this, QCoreApplication::translate("CtStudio", "Save Image"),
+            QCoreApplication::translate("CtStudio", "File already exists. Overwrite?\n%1").arg(path),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer != QMessageBox::Yes) {
             return;

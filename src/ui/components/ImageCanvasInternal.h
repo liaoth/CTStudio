@@ -1,0 +1,35 @@
+#pragma once
+
+#include <QPointF>
+#include <Qt>
+
+#include <algorithm>
+#include <cmath>
+
+namespace ct::detail::canvas {
+
+inline constexpr double kMinimumZoom = 0.02;
+inline constexpr double kMaximumZoom = 64.0;
+inline constexpr double kHandleHitRadiusPx = 9.0;
+
+inline double clampWindowWidth(double width, double maximum) {
+    return std::clamp(width, 1.0, std::max(1.0, maximum * 4.0));
+}
+
+inline double pointToSegmentDistance(const QPointF &p, const QPointF &a, const QPointF &b) {
+    const QPointF ab = b - a;
+    const double len2 = ab.x() * ab.x() + ab.y() * ab.y();
+    if (len2 < 1e-9) return std::hypot(p.x() - a.x(), p.y() - a.y());
+    const double t = std::clamp(
+        ((p.x() - a.x()) * ab.x() + (p.y() - a.y()) * ab.y()) / len2, 0.0, 1.0);
+    const QPointF proj(a.x() + t * ab.x(), a.y() + t * ab.y());
+    return std::hypot(p.x() - proj.x(), p.y() - proj.y());
+}
+
+inline Qt::PenStyle penStyleFromSetting(int v) {
+    if (v == 0) return Qt::SolidLine;
+    if (v == 2) return Qt::DashDotLine;
+    return Qt::DashLine;
+}
+
+} // namespace ct::detail::canvas

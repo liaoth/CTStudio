@@ -24,10 +24,12 @@ struct DeviceManager::Impl {
     std::atomic<std::uint64_t> cmdCounter{0};
     std::uint64_t nextLeaseId = 0;
     std::optional<DeviceLease> currentLease;
+    std::string userId = "operator";
     UserRole role = UserRole::Operator;
     std::function<void(const ErrorInfo &)> emergencyHook;
     std::function<void(const std::string &)> abortActiveRunHook;
     std::atomic<int> switchDelayForTestMs{0};
+    std::map<std::string, std::shared_ptr<IDetector>> pluginDetectors;
 
     // Independent safety watchdog thread (not dependent on UI timers!)
     std::mutex watchdogMutex;
@@ -59,6 +61,26 @@ struct DeviceManager::Impl {
                           err.deviceId.empty() ? "SYSTEM" : err.deviceId,
                           {}, 0, err.nativeCode,
                           "进入 FaultLocked 安全锁定：" + err.message);
+    }
+
+    CommandResult requireEngineerAccess(const char *device, const char *op,
+                                        std::uint64_t cmdId) {
+        UserRole current{};
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            current = role;
+        }
+        if (current == UserRole::Operator) {
+            alarms.recordAudit(
+                current, "RBAC", device, {}, cmdId, op,
+                "权限拒绝：操作员无权执行工程师/管理员控制指令", false);
+            return CommandResult::rejected(
+                ErrorInfo::make(
+                    ErrorCategory::PermissionDenied, device, op,
+                    "当前账号权限不足（需要工程师或管理员权限）"),
+                cmdId);
+        }
+        return CommandResult::success(cmdId);
     }
 };
 
@@ -254,9 +276,29 @@ UserRole DeviceManager::currentRole() const {
     return impl_->role;
 }
 
-void DeviceManager::setCurrentRole(UserRole role) {
+std::string DeviceManager::currentUserId() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->role = role;
+    return impl_->userId;
+}
+
+void DeviceManager::setCurrentRole(UserRole role) {
+    std::string activeId;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->role = role;
+        activeId = impl_->userId;
+    }
+    impl_->alarms.setActiveActor(activeId, role);
+}
+
+void DeviceManager::setActiveUser(const std::string &userId, UserRole role) {
+    const std::string normalized = userId.empty() ? "operator" : userId;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->userId = normalized;
+        impl_->role = role;
+    }
+    impl_->alarms.setActiveActor(normalized, role);
 }
 
 IXRaySource *DeviceManager::source(SourceId id) const { return impl_->src(id); }
@@ -275,6 +317,144 @@ IMotionController *DeviceManager::motion() const { return impl_->suite.motion; }
 ICollimator *DeviceManager::collimator() const { return impl_->suite.collimator; }
 IFilterChanger *DeviceManager::filterChanger() const { return impl_->suite.filter; }
 ISafetyMonitor *DeviceManager::safetyMonitor() const { return impl_->suite.safety; }
+
+CommandResult DeviceManager::registerPluginDetector(
+    std::string pluginId,
+    std::shared_ptr<IDetector> detector) {
+    const auto cmdId = nextCommandId();
+    if (pluginId.empty() || !detector) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "PluginDetector",
+                            "registerPluginDetector", "插件探测器 ID 与实例不能为空"),
+            cmdId);
+    }
+    UserRole actorRole{};
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        actorRole = impl_->role;
+        impl_->pluginDetectors[pluginId] = std::move(detector);
+    }
+    impl_->alarms.recordAudit(actorRole, "Plugin", pluginId, {}, cmdId,
+                              "registerPluginDetector",
+                              "已注册外部探测器插件", true);
+    return CommandResult::success(cmdId);
+}
+
+void DeviceManager::unregisterPluginDetector(const std::string &pluginId) {
+    std::shared_ptr<IDetector> removed;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        const auto it = impl_->pluginDetectors.find(pluginId);
+        if (it != impl_->pluginDetectors.end()) {
+            removed = std::move(it->second);
+            impl_->pluginDetectors.erase(it);
+        }
+    }
+    if (removed) {
+        (void)removed->disconnect();
+    }
+}
+
+std::shared_ptr<IDetector> DeviceManager::pluginDetector(
+    const std::string &pluginId) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto it = impl_->pluginDetectors.find(pluginId);
+    return it != impl_->pluginDetectors.end() ? it->second : nullptr;
+}
+
+std::vector<std::string> DeviceManager::pluginDetectorIds() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<std::string> ids;
+    ids.reserve(impl_->pluginDetectors.size());
+    for (const auto &[id, _] : impl_->pluginDetectors) {
+        ids.push_back(id);
+    }
+    return ids;
+}
+
+CommandResult DeviceManager::acquirePluginDetectorFrame(
+    const std::string &pluginId,
+    std::chrono::milliseconds timeout,
+    ImageFrame *outFrame) {
+    const auto cmdId = nextCommandId();
+    if (pluginId.empty() || !outFrame) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "PluginDetector",
+                            "acquirePluginDetectorFrame", "探测器 ID 或输出帧指针无效"),
+            cmdId);
+    }
+
+    std::shared_ptr<IDetector> det;
+    SystemState st{};
+    UserRole actorRole{};
+    std::string userId;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        st = impl_->state;
+        actorRole = impl_->role;
+        userId = impl_->userId;
+        const auto it = impl_->pluginDetectors.find(pluginId);
+        if (it != impl_->pluginDetectors.end()) det = it->second;
+    }
+    if (!det) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, pluginId,
+                            "acquirePluginDetectorFrame", "探测器插件未加载或未就绪"),
+            cmdId);
+    }
+    if (st == SystemState::FaultLocked) {
+        impl_->alarms.recordAudit(actorRole, "Plugin", pluginId, {}, cmdId,
+                                  "acquirePluginDetectorFrame",
+                                  "系统处于 FaultLocked 安全锁定，禁止插件采帧", false);
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::Interlock, pluginId,
+                            "acquirePluginDetectorFrame",
+                            "系统处于 FaultLocked 安全锁定，禁止探测器采帧"),
+            cmdId);
+    }
+
+    const ErrorInfo gateErr = evaluateRuntimeSafetyGate();
+    if (!gateErr.ok()) {
+        impl_->alarms.recordAudit(actorRole, "Plugin", pluginId, {}, cmdId,
+                                  "acquirePluginDetectorFrame",
+                                  "安全联锁门禁拦截：" + gateErr.message, false);
+        return CommandResult::rejected(gateErr, cmdId);
+    }
+
+    CommandRequest req;
+    req.commandId = cmdId;
+    req.deviceId = pluginId;
+
+    const auto snap = det->snapshot();
+    if (snap.connection != ConnectionState::Connected) {
+        const auto connRes = det->connect();
+        if (!connRes.ok()) {
+            return connRes;
+        }
+    }
+    const auto epoch = allocateNextAcquisitionEpoch();
+    const auto startRes = det->start(epoch, req);
+    if (!startRes.ok()) {
+        return startRes;
+    }
+    const auto trigRes = det->softwareTrigger(req);
+    if (!trigRes.ok()) {
+        (void)det->stop(cmdId);
+        return trigRes;
+    }
+    auto frame = det->pollFrame(timeout);
+    (void)det->stop(cmdId);
+    if (!frame.has_value()) {
+        return CommandResult::failed(
+            ErrorInfo::make(ErrorCategory::Timeout, pluginId,
+                            "pollFrame", "插件探测器超时未返回帧数据"),
+            cmdId);
+    }
+    *outFrame = std::move(*frame);
+    impl_->alarms.recordAudit(actorRole, "Plugin", pluginId, {}, cmdId,
+                              "acquirePluginDetectorFrame", "外部探测器插件采帧完成", true);
+    return CommandResult::success(cmdId);
+}
 
 CommandResult DeviceManager::acquireLease(const std::string &ownerId,
                                           SystemState targetState,
@@ -381,6 +561,8 @@ std::optional<DeviceLease> DeviceManager::activeLease() const {
 CommandResult DeviceManager::setSourceParameters(SourceId id, double kv,
                                                  double microAmp) {
     const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "setSourceParameters", cmdId);
+    if (!authRes.ok()) return authRes;
     const auto state = systemState();
     if (state != SystemState::Idle) {
         return CommandResult::rejected(
@@ -414,6 +596,8 @@ CommandResult DeviceManager::setSourceParameters(SourceId id, double kv,
 
 CommandResult DeviceManager::selectS600Focus(FocalSpot spot) {
     const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess("S600", "selectFocus", cmdId);
+    if (!authRes.ok()) return authRes;
     if (systemState() != SystemState::Idle) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, "S600", "selectFocus",
@@ -446,6 +630,8 @@ CommandResult DeviceManager::selectS600Focus(FocalSpot spot) {
 CommandResult DeviceManager::setCollimatorAperture(double horizMm,
                                                    double vertMm) {
     const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess("COL600", "setAperture", cmdId);
+    if (!authRes.ok()) return authRes;
     if (systemState() != SystemState::Idle) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, "COL600", "setAperture",
@@ -472,6 +658,8 @@ CommandResult DeviceManager::setCollimatorAperture(double horizMm,
 
 CommandResult DeviceManager::selectS300FilterSlot(int slotIndex) {
     const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess("FILTER300", "selectSlot", cmdId);
+    if (!authRes.ok()) return authRes;
     if (systemState() != SystemState::Idle) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, "FILTER300", "selectSlot",
@@ -498,6 +686,8 @@ CommandResult DeviceManager::selectS300FilterSlot(int slotIndex) {
 CommandResult DeviceManager::runSourceMaintenance(SourceId id,
                                                   SourceMaintenanceKind kind) {
     const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "runSourceMaintenance", cmdId);
+    if (!authRes.ok()) return authRes;
     if (pairSource(activePair()) != id) {
         // Section 2.3 / T02 / T09: Maintenance may emit X-rays and MUST NOT bypass active source authorization!
         return CommandResult::rejected(
@@ -619,6 +809,8 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
 CommandResult DeviceManager::moveAxisAbsolute(AxisId axis, double targetPos,
                                               double speed) {
     const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(axis), "moveAxisAbsolute", cmdId);
+    if (!authRes.ok()) return authRes;
     if (systemState() != SystemState::Idle) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, toString(axis),
@@ -640,6 +832,8 @@ CommandResult DeviceManager::moveAxisAbsolute(AxisId axis, double targetPos,
 
 CommandResult DeviceManager::jogAxisStart(AxisId axis, int dir, double speed) {
     const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(axis), "jogAxisStart", cmdId);
+    if (!authRes.ok()) return authRes;
     if (systemState() != SystemState::Idle || !impl_->suite.motion) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, toString(axis), "jogStart",
@@ -657,6 +851,8 @@ CommandResult DeviceManager::jogAxisStop(AxisId axis) {
 
 CommandResult DeviceManager::homeAxis(AxisId axis) {
     const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(axis), "homeAxis", cmdId);
+    if (!authRes.ok()) return authRes;
     if (systemState() != SystemState::Idle || !impl_->suite.motion) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, toString(axis), "homeAxis",
@@ -681,6 +877,8 @@ CommandResult DeviceManager::requestSwitchPair(
     bool confirmAbortRunningTask,
     const std::function<void(const std::string &reason)> &abortRunningTaskHook) {
     const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess("SwitchingCoordinator", "requestSwitchPair", cmdId);
+    if (!authRes.ok()) return authRes;
     PairId previousPair{};
     std::uint64_t mySwitchEpoch = 0;
     std::function<void(const std::string &)> fallbackAbortHook;

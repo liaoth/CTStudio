@@ -6,6 +6,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
@@ -82,14 +83,14 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
     : QDialog(parent), filePath_(filePath) {
     const QFileInfo fi(filePath);
     fileSizeBytes_ = fi.size();
-    setWindowTitle(QStringLiteral("自定义 / RAW 图像导入"));
+    setWindowTitle(QCoreApplication::translate("CtStudio", "Custom / RAW Image Import"));
     setMinimumWidth(680);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
 
     auto *fileLbl = new QLabel(
-        QStringLiteral("文件：%1  (%2 字节)")
+        QCoreApplication::translate("CtStudio", "File: %1  (%2 bytes)")
             .arg(fi.fileName())
             .arg(fileSizeBytes_),
         this);
@@ -107,10 +108,10 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
     auto *presetRow = new QHBoxLayout;
     presetRow->setSpacing(6);
     presetCombo_ = new QComboBox(this);
-    presetCombo_->setToolTip(QStringLiteral("选择已保存的客户自定义格式模板"));
-    savePresetBtn_ = new QPushButton(QStringLiteral("保存预设"), this);
+    presetCombo_->setToolTip(QCoreApplication::translate("CtStudio", "Select a saved custom format preset"));
+    savePresetBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Save Preset"), this);
     savePresetBtn_->setProperty("variant", QStringLiteral("secondary"));
-    delPresetBtn_ = new QPushButton(QStringLiteral("删除"), this);
+    delPresetBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Delete"), this);
     delPresetBtn_->setProperty("variant", QStringLiteral("secondary"));
     presetRow->addWidget(presetCombo_, 1);
     presetRow->addWidget(savePresetBtn_);
@@ -118,7 +119,7 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
 
     auto *form = new QFormLayout;
     ui::bindStandardLayout(form, false);
-    form->addRow(QStringLiteral("客户格式预设"), presetRow);
+    form->addRow(QCoreApplication::translate("CtStudio", "Format Preset"), presetRow);
 
     auto &s = AppSettings::instance();
 
@@ -126,45 +127,45 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
     headerSpin_->setRange(0, 16777216);
     headerSpin_->setValue(s.lastRawHeaderBytes());
     headerSpin_->setSuffix(QStringLiteral(" B"));
-    headerSpin_->setToolTip(QStringLiteral("修改跳过字节数后将优先从文件头解析图像宽高"));
-    form->addRow(QStringLiteral("跳过字节数"), headerSpin_);
+    headerSpin_->setToolTip(QCoreApplication::translate("CtStudio", "When header skip bytes change, dimensions are preferentially parsed from file header"));
+    form->addRow(QCoreApplication::translate("CtStudio", "Header Skip"), headerSpin_);
 
     typeCombo_ = new QComboBox(this);
-    typeCombo_->addItem(QStringLiteral("8-bit 无符号 (UInt8)"),
+    typeCombo_->addItem(QCoreApplication::translate("CtStudio", "8-bit Unsigned (UInt8)"),
                         static_cast<int>(io::RawPixelType::UInt8));
-    typeCombo_->addItem(QStringLiteral("16-bit 无符号 (UInt16)"),
+    typeCombo_->addItem(QCoreApplication::translate("CtStudio", "16-bit Unsigned (UInt16)"),
                         static_cast<int>(io::RawPixelType::UInt16));
-    typeCombo_->addItem(QStringLiteral("16-bit 有符号 (Int16)"),
+    typeCombo_->addItem(QCoreApplication::translate("CtStudio", "16-bit Signed (Int16)"),
                         static_cast<int>(io::RawPixelType::Int16));
-    typeCombo_->addItem(QStringLiteral("32-bit 浮点 (Float32)"),
+    typeCombo_->addItem(QCoreApplication::translate("CtStudio", "32-bit Float (Float32)"),
                         static_cast<int>(io::RawPixelType::Float32));
     typeCombo_->setCurrentIndex(std::clamp(s.lastRawPixelType(), 0, 3));
-    form->addRow(QStringLiteral("数据类型"), typeCombo_);
+    form->addRow(QCoreApplication::translate("CtStudio", "Pixel Type"), typeCombo_);
 
-    bigEndianCheck_ = new QCheckBox(QStringLiteral("大端字节序 (Big-Endian / MSB)"), this);
+    bigEndianCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Big-Endian (MSB)"), this);
     bigEndianCheck_->setChecked(s.lastRawBigEndian());
-    form->addRow(QStringLiteral("字节序"), bigEndianCheck_);
+    form->addRow(QCoreApplication::translate("CtStudio", "Byte Order"), bigEndianCheck_);
 
     guessCombo_ = new QComboBox(this);
-    guessCombo_->setToolTip(QStringLiteral("优先从文件头跳过字节中猜测的宽高候选"));
-    form->addRow(QStringLiteral("头信息猜测"), guessCombo_);
+    guessCombo_->setToolTip(QCoreApplication::translate("CtStudio", "Candidate dimensions inferred from header bytes or file size"));
+    form->addRow(QCoreApplication::translate("CtStudio", "Header Guess"), guessCombo_);
 
     widthSpin_ = new QSpinBox(this);
     widthSpin_->setRange(1, 32768);
     widthSpin_->setValue(s.lastRawWidth());
     widthSpin_->setSuffix(QStringLiteral(" px"));
-    form->addRow(QStringLiteral("图像宽度"), widthSpin_);
+    form->addRow(QCoreApplication::translate("CtStudio", "Width"), widthSpin_);
 
     heightSpin_ = new QSpinBox(this);
     heightSpin_->setRange(1, 32768);
     heightSpin_->setValue(s.lastRawHeight());
     heightSpin_->setSuffix(QStringLiteral(" px"));
-    form->addRow(QStringLiteral("图像高度"), heightSpin_);
+    form->addRow(QCoreApplication::translate("CtStudio", "Height"), heightSpin_);
 
     sliceSpin_ = new QSpinBox(this);
     sliceSpin_->setRange(0, 65535);
     sliceSpin_->setValue(0);
-    form->addRow(QStringLiteral("切片索引 (Z)"), sliceSpin_);
+    form->addRow(QCoreApplication::translate("CtStudio", "Slice Index (Z)"), sliceSpin_);
 
     spacingSpin_ = new QDoubleSpinBox(this);
     spacingSpin_->setRange(0.0, 10.0);
@@ -172,7 +173,7 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
     spacingSpin_->setSingleStep(0.01);
     spacingSpin_->setValue(s.defaultPixelSpacingMm());
     spacingSpin_->setSuffix(QStringLiteral(" mm/px"));
-    form->addRow(QStringLiteral("像素尺寸"), spacingSpin_);
+    form->addRow(QCoreApplication::translate("CtStudio", "Pixel Size"), spacingSpin_);
 
     leftCol->addLayout(form);
 
@@ -188,12 +189,12 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
     auto *previewLay = new QVBoxLayout(previewFrame);
     previewLay->setContentsMargins(10, 10, 10, 10);
     previewLay->setSpacing(8);
-    auto *prevHdr = new QLabel(QStringLiteral("实时预览"), previewFrame);
+    auto *prevHdr = new QLabel(QCoreApplication::translate("CtStudio", "Live Preview"), previewFrame);
     prevHdr->setObjectName(QStringLiteral("PanelTitle"));
-    previewLabel_ = new QLabel(QStringLiteral("等待有效参数…"), previewFrame);
+    previewLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "Waiting for valid parameters..."), previewFrame);
+    previewLabel_->setObjectName(QStringLiteral("RawPreviewLabel"));
     previewLabel_->setAlignment(Qt::AlignCenter);
     previewLabel_->setFixedSize(232, 232);
-    previewLabel_->setStyleSheet(QStringLiteral("background: #101216; color: #E6EAF0; border: 1px solid #3D3D3D; border-radius: 4px;"));
     previewInfoLabel_ = new QLabel(previewFrame);
     previewInfoLabel_->setObjectName(QStringLiteral("PanelNote"));
     previewInfoLabel_->setWordWrap(true);
@@ -210,11 +211,11 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     if (auto *ok = buttons->button(QDialogButtonBox::Ok)) {
         okButton_ = ok;
-        ok->setText(QStringLiteral("导入图像"));
+        ok->setText(QCoreApplication::translate("CtStudio", "Import Image"));
         ok->setProperty("variant", QStringLiteral("primary"));
     }
     if (auto *cancel = buttons->button(QDialogButtonBox::Cancel)) {
-        cancel->setText(QStringLiteral("取消"));
+        cancel->setText(QCoreApplication::translate("CtStudio", "Cancel"));
         cancel->setProperty("variant", QStringLiteral("secondary"));
     }
     root->addWidget(buttons);
@@ -307,7 +308,7 @@ io::RawImportOptions RawImportDialog::options() const {
 void RawImportDialog::loadPresets() {
     const QSignalBlocker block(presetCombo_);
     presetCombo_->clear();
-    presetCombo_->addItem(QStringLiteral("— 选择已保存预设 —"));
+    presetCombo_->addItem(QCoreApplication::translate("CtStudio", "— Select Saved Preset —"));
     const QString rawJson = AppSettings::instance().customRawPresetsJson();
     if (rawJson.isEmpty()) return;
     const QJsonDocument doc = QJsonDocument::fromJson(rawJson.toUtf8());
@@ -359,8 +360,8 @@ void RawImportDialog::applySelectedPreset() {
 void RawImportDialog::saveCurrentAsPreset() {
     bool ok = false;
     const QString name = QInputDialog::getText(
-        this, QStringLiteral("保存客户格式预设"),
-        QStringLiteral("预设名称（例如：客户A_HIS_100B）："),
+        this, QCoreApplication::translate("CtStudio", "Save Format Preset"),
+        QCoreApplication::translate("CtStudio", "Preset name (e.g. CustomerA_HIS_100B):"),
         QLineEdit::Normal, QString(), &ok).trimmed();
     if (!ok || name.isEmpty()) return;
 
@@ -404,12 +405,12 @@ void RawImportDialog::runDimensionGuess(bool autoApplyTop) {
     applyingGuess_ = true;
     guessCombo_->clear();
     if (candidates_.empty()) {
-        guessCombo_->addItem(QStringLiteral("未检测到匹配尺寸，请手动输入"));
+        guessCombo_->addItem(QCoreApplication::translate("CtStudio", "No matching dimensions found; enter manually"));
         guessCombo_->setEnabled(false);
     } else {
         guessCombo_->setEnabled(true);
         for (const auto &c : candidates_) {
-            const QString text = QStringLiteral("%1 × %2 (%3层) · %4")
+            const QString text = QCoreApplication::translate("CtStudio", "%1 × %2 (%3 slices) · %4")
                                      .arg(c.width).arg(c.height).arg(c.slices).arg(c.source);
             guessCombo_->addItem(text);
         }
@@ -438,14 +439,14 @@ void RawImportDialog::updateFileFitHint() {
         fitHintLabel_->setProperty("semanticRole", remainder == 0 ? QStringLiteral("ready") : QString());
         fitHintLabel_->setText(
             remainder == 0
-                ? QStringLiteral("精确匹配：单帧 %1 字节 · 共 %2 层切片（无多余字节）")
+                ? QCoreApplication::translate("CtStudio", "Exact match: %1 bytes/frame · %2 slices (0 extra bytes)")
                       .arg(frameBytes).arg(slices)
-                : QStringLiteral("单帧 %1 字节 · 可读 %2 层（剩余 %3 字节）")
+                : QCoreApplication::translate("CtStudio", "%1 bytes/frame · %2 readable slices (%3 extra bytes)")
                       .arg(frameBytes).arg(slices).arg(remainder));
     } else {
         fitHintLabel_->setProperty("semanticRole", QStringLiteral("warning"));
         fitHintLabel_->setText(
-            QStringLiteral("单帧需 %1 字节，超过可用载荷（%2 字节）")
+            QCoreApplication::translate("CtStudio", "Frame requires %1 bytes, exceeding available payload (%2 bytes)")
                 .arg(frameBytes).arg(payload));
     }
     if (okButton_) okButton_->setEnabled(slices >= 1);
@@ -466,7 +467,7 @@ void RawImportDialog::updatePreview() {
         opts.headerBytes + frameBytes > fileSizeBytes_) {
         ++previewReqGen_;
         previewLabel_->setPixmap(QPixmap());
-        previewLabel_->setText(QStringLiteral("参数超出载荷范围\n无法预览"));
+        previewLabel_->setText(QCoreApplication::translate("CtStudio", "Parameters exceed payload\nUnable to preview"));
         previewInfoLabel_->setText(QString());
         return;
     }
@@ -479,7 +480,7 @@ void RawImportDialog::updatePreview() {
     const std::uint64_t reqGen = ++previewReqGen_;
     const QString path = filePath_;
     const QSize targetSize = previewLabel_->size() - QSize(4, 4);
-    previewInfoLabel_->setText(QStringLiteral("正在后台生成预览…"));
+    previewInfoLabel_->setText(QCoreApplication::translate("CtStudio", "Generating preview in background..."));
 
     QPointer<RawImportDialog> guard(this);
     imaging::JobSubmission sub;
@@ -522,20 +523,20 @@ void RawImportDialog::updatePreview() {
         if (!guard || reqGen != guard->previewReqGen_ || out.canceled) return;
         if (!out.ok || !out.payload) {
             guard->previewLabel_->setPixmap(QPixmap());
-            guard->previewLabel_->setText(QStringLiteral("预览失败"));
+            guard->previewLabel_->setText(QCoreApplication::translate("CtStudio", "Preview failed"));
             guard->previewInfoLabel_->setText(out.errorMessage);
             return;
         }
         auto payload = std::static_pointer_cast<RawPreviewPayload>(out.payload);
         if (payload->display.isNull()) {
             guard->previewLabel_->setPixmap(QPixmap());
-            guard->previewLabel_->setText(QStringLiteral("预览失败"));
+            guard->previewLabel_->setText(QCoreApplication::translate("CtStudio", "Preview failed"));
             guard->previewInfoLabel_->setText(QString());
             return;
         }
         guard->previewLabel_->setPixmap(QPixmap::fromImage(payload->display));
         guard->previewInfoLabel_->setText(
-            QStringLiteral("%1 × %2 · %3 · 第 %4/%5 层")
+            QCoreApplication::translate("CtStudio", "%1 × %2 · %3 · Slice %4/%5")
                 .arg(opts.width).arg(opts.height)
                 .arg(payload->formatDesc)
                 .arg(opts.sliceIndex + 1).arg(payload->sliceCount));

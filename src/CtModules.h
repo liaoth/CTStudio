@@ -95,6 +95,7 @@ public:
 private:
     QString nextId();
     void closeOtherImages(const QString &keepId);
+    void buildImageRibbon(workbench::WorkbenchContext &context);
     void runDocumentCloseGuard(const workbench::DocumentCloseRequest &request,
                                std::function<void(bool proceed)> finish);
     void setActiveToolMode(ImageCanvas::ToolMode mode);
@@ -152,6 +153,8 @@ public:
 private:
     void triggerAsyncBeamOff();
     void triggerAsyncFaultReset();
+    void openAccountLoginDialog();
+    void lockAuthSession();
     workbench::WorkbenchShell &shell_;
     std::unique_ptr<acq::AcquisitionRuntime> ownedRuntime_;
     acq::AcquisitionRuntime *runtime_ = nullptr;

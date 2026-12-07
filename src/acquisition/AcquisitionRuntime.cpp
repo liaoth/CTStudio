@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -199,6 +200,70 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
         }
     }
 
+    if (root.contains(QStringLiteral("plugins"))) {
+        const auto pVal = root.value(QStringLiteral("plugins"));
+        if (!pVal.isObject()) {
+            return CommandResult::rejected(ErrorInfo::make(
+                ErrorCategory::InvalidArgument, "HardwareConfig", "plugins",
+                "plugins 配置节点必须为 JSON 对象"));
+        }
+        const QJsonObject pObj = pVal.toObject();
+        if (pObj.contains(QStringLiteral("enforceAllowlist"))) {
+            const auto v = pObj.value(QStringLiteral("enforceAllowlist"));
+            if (!v.isBool()) {
+                return CommandResult::rejected(ErrorInfo::make(
+                    ErrorCategory::InvalidArgument, "HardwareConfig", "plugins.enforceAllowlist",
+                    "plugins.enforceAllowlist 必须为布尔值"));
+            }
+            staged.plugins.enforceAllowlist = v.toBool();
+        }
+        if (pObj.contains(QStringLiteral("requireSha256"))) {
+            const auto v = pObj.value(QStringLiteral("requireSha256"));
+            if (!v.isBool()) {
+                return CommandResult::rejected(ErrorInfo::make(
+                    ErrorCategory::InvalidArgument, "HardwareConfig", "plugins.requireSha256",
+                    "plugins.requireSha256 必须为布尔值"));
+            }
+            staged.plugins.requireSha256 = v.toBool();
+        }
+        if (pObj.contains(QStringLiteral("allowedIds"))) {
+            const auto v = pObj.value(QStringLiteral("allowedIds"));
+            if (!v.isArray()) {
+                return CommandResult::rejected(ErrorInfo::make(
+                    ErrorCategory::InvalidArgument, "HardwareConfig", "plugins.allowedIds",
+                    "plugins.allowedIds 必须为字符串数组"));
+            }
+            staged.plugins.allowedIds.clear();
+            for (const auto &elem : v.toArray()) {
+                const QString id = elem.toString().trimmed();
+                if (!elem.isString() || id.isEmpty()) {
+                    return CommandResult::rejected(ErrorInfo::make(
+                        ErrorCategory::InvalidArgument, "HardwareConfig", "plugins.allowedIds",
+                        "plugins.allowedIds 数组元素必须为非空字符串"));
+                }
+                staged.plugins.allowedIds.push_back(id.toStdString());
+            }
+        }
+        if (pObj.contains(QStringLiteral("directories"))) {
+            const auto v = pObj.value(QStringLiteral("directories"));
+            if (!v.isArray()) {
+                return CommandResult::rejected(ErrorInfo::make(
+                    ErrorCategory::InvalidArgument, "HardwareConfig", "plugins.directories",
+                    "plugins.directories 必须为字符串数组"));
+            }
+            staged.plugins.directories.clear();
+            for (const auto &elem : v.toArray()) {
+                const QString dir = elem.toString().trimmed();
+                if (!elem.isString() || dir.isEmpty()) {
+                    return CommandResult::rejected(ErrorInfo::make(
+                        ErrorCategory::InvalidArgument, "HardwareConfig", "plugins.directories",
+                        "plugins.directories 数组元素必须为非空字符串"));
+                }
+                staged.plugins.directories.emplace_back(dir.toStdWString());
+            }
+        }
+    }
+
     outOptions = std::move(staged);
     return CommandResult::success();
 }
@@ -211,6 +276,12 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
         options.projectRoot = std::filesystem::path(
             (base + QStringLiteral("/projects/default")).toStdWString());
     }
+
+    if (options.authStorePath.empty()) {
+        options.authStorePath = options.projectRoot.parent_path() / L"security" / L"users.json";
+    }
+    auth_ = std::make_unique<security::UserAuthService>(
+        options.authStorePath, options.authClockMsFn);
 
     safety_ = std::make_unique<SafetyMonitorAdapter>(options.useRealHardware);
 
@@ -246,6 +317,16 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
                         dline_.get(),     motion_.get(), collimator_.get(),
                         filter_.get(),    safety_.get()};
     deviceManager_ = std::make_unique<DeviceManager>(suite, catalog_, alarms_);
+    deviceManager_->setActiveUser(auth_->currentUserId(), auth_->currentRole());
+    auth_->setSessionChangeCallback([this]() {
+        if (!deviceManager_ || !auth_) return;
+        const auto uid = auth_->currentUserId();
+        const auto role = auth_->isLocked() ? UserRole::Operator : auth_->currentRole();
+        deviceManager_->setActiveUser(uid, role);
+        alarms_.recordAudit(role, "RBAC", "SYSTEM", {}, deviceManager_->nextCommandId(),
+                            auth_->isLocked() ? "sessionLocked" : "sessionChanged",
+                            uid + " (" + std::string(toString(role)) + ")", true);
+    });
     const bool anyReal = options.useRealHardware || o300.useRealCom || o4343.useRealHardware;
     if (!anyReal) {
         (void)deviceManager_->connectAll();
@@ -255,6 +336,9 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
 }
 
 AcquisitionRuntime::~AcquisitionRuntime() {
+    if (auth_) {
+        auth_->setSessionChangeCallback({});
+    }
     if (acquisitionService_ && acquisitionService_->isRunningOrPaused()) {
         (void)acquisitionService_->requestStopOrAbort("Application shutdown");
         (void)acquisitionService_->waitForCurrentRun(std::chrono::milliseconds(3000));

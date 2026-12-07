@@ -1,0 +1,2046 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE TS>
+<TS version="2.1" language="en_US">
+<context>
+    <name>CtStudio</name>
+    <message>
+        <source> (%1 s remaining)</source>
+        <translation> (%1 s remaining)</translation>
+    </message>
+    <message>
+        <source>%1 acquisition run(s)</source>
+        <translation>%1 acquisition run(s)</translation>
+    </message>
+    <message>
+        <source>%1 bytes/frame · %2 readable slices (%3 extra bytes)</source>
+        <translation>%1 bytes/frame · %2 readable slices (%3 extra bytes)</translation>
+    </message>
+    <message>
+        <source>%1 windows</source>
+        <translation>%1 windows</translation>
+    </message>
+    <message>
+        <source>%1 × %2 (%3 slices) · %4</source>
+        <translation>%1 × %2 (%3 slices) · %4</translation>
+    </message>
+    <message>
+        <source>%1 × %2 · %3 · Slice %4/%5</source>
+        <translation>%1 × %2 · %3 · Slice %4/%5</translation>
+    </message>
+    <message>
+        <source>0 windows</source>
+        <translation>0 windows</translation>
+    </message>
+    <message>
+        <source>16-bit Signed (Int16)</source>
+        <translation>16-bit Signed (Int16)</translation>
+    </message>
+    <message>
+        <source>16-bit Unsigned (UInt16)</source>
+        <translation>16-bit Unsigned (UInt16)</translation>
+    </message>
+    <message>
+        <source>2D Fourier spectrum &amp; notch/bandpass frequency filtering</source>
+        <translation>2D Fourier spectrum &amp; notch/bandpass frequency filtering</translation>
+    </message>
+    <message>
+        <source>300kV Area</source>
+        <translation>300kV Area</translation>
+    </message>
+    <message>
+        <source>300kV Line</source>
+        <translation>300kV Line</translation>
+    </message>
+    <message>
+        <source>32-bit Float (Float32)</source>
+        <translation>32-bit Float (Float32)</translation>
+    </message>
+    <message>
+        <source>600kV Area</source>
+        <translation>600kV Area</translation>
+    </message>
+    <message>
+        <source>600kV Line</source>
+        <translation>600kV Line</translation>
+    </message>
+    <message>
+        <source>8-bit Unsigned (UInt8)</source>
+        <translation>8-bit Unsigned (UInt8)</translation>
+    </message>
+    <message>
+        <source>; </source>
+        <translation>; </translation>
+    </message>
+    <message>
+        <source>Aborted</source>
+        <translation>Aborted</translation>
+    </message>
+    <message>
+        <source>Acknowledge</source>
+        <translation>Acknowledge</translation>
+    </message>
+    <message>
+        <source>Acknowledged</source>
+        <translation>Acknowledged</translation>
+    </message>
+    <message>
+        <source>Acquiring</source>
+        <translation>Acquiring</translation>
+    </message>
+    <message>
+        <source>Acquiring · %1 / %2</source>
+        <translation>Acquiring · %1 / %2</translation>
+    </message>
+    <message>
+        <source>Acquisition &amp; Safety</source>
+        <translation>Acquisition &amp; Safety</translation>
+    </message>
+    <message>
+        <source>Acquisition History</source>
+        <translation>Acquisition History</translation>
+    </message>
+    <message>
+        <source>Acquisition Log</source>
+        <translation>Acquisition Log</translation>
+    </message>
+    <message>
+        <source>Active</source>
+        <translation>Active</translation>
+    </message>
+    <message>
+        <source>Active Alarms: %1</source>
+        <translation>Active Alarms: %1</translation>
+    </message>
+    <message>
+        <source>Active Alarms: %1 · Total History: %2</source>
+        <translation>Active Alarms: %1 · Total History: %2</translation>
+    </message>
+    <message>
+        <source>Active account &amp; role. Click to switch account or sign in to a privileged role</source>
+        <translation>Active account &amp; role. Click to switch account or sign in to a privileged role</translation>
+    </message>
+    <message>
+        <source>Active account switched to %1</source>
+        <translation>Active account switched to %1</translation>
+    </message>
+    <message>
+        <source>Active optical pair: %1 (%2)</source>
+        <translation>Active optical pair: %1 (%2)</translation>
+    </message>
+    <message>
+        <source>Adjust theme palette, UI font scale, density, language and accessibility options; theme changes preview immediately.</source>
+        <translation>Adjust theme palette, UI font scale, density, language and accessibility options; theme changes preview immediately.</translation>
+    </message>
+    <message>
+        <source>Admin</source>
+        <translation>Admin</translation>
+    </message>
+    <message>
+        <source>Alarm Details</source>
+        <translation>Alarm Details</translation>
+    </message>
+    <message>
+        <source>All Drives</source>
+        <translation>All Drives</translation>
+    </message>
+    <message>
+        <source>All Files (*.*);;Raw Binary (*.raw *.bin *.img *.vol)</source>
+        <translation>All Files (*.*);;Raw Binary (*.raw *.bin *.img *.vol)</translation>
+    </message>
+    <message>
+        <source>All Samples</source>
+        <translation>All Samples</translation>
+    </message>
+    <message>
+        <source>An acquisition task is currently running or paused.
+Exiting will safely abort the task, shut down both X-ray sources, and stop all motion axes.
+Continue exiting?</source>
+        <translation>An acquisition task is currently running or paused.
+Exiting will safely abort the task, shut down both X-ray sources, and stop all motion axes.
+Continue exiting?</translation>
+    </message>
+    <message>
+        <source>An acquisition task is currently running.
+Before switching pairs, the active task must stop, both sources beam off, and all axes halt.
+Stop safely and switch to %1 now?</source>
+        <translation>An acquisition task is currently running.
+Before switching pairs, the active task must stop, both sources beam off, and all axes halt.
+Stop safely and switch to %1 now?</translation>
+    </message>
+    <message>
+        <source>App Settings</source>
+        <translation>App Settings</translation>
+    </message>
+    <message>
+        <source>Appearance &amp; Accessibility</source>
+        <translation>Appearance &amp; Accessibility</translation>
+    </message>
+    <message>
+        <source>Application</source>
+        <translation>Application</translation>
+    </message>
+    <message>
+        <source>Application Settings</source>
+        <translation>Application Settings</translation>
+    </message>
+    <message>
+        <source>Are you sure you want to exit CTStudio?</source>
+        <translation>Are you sure you want to exit CTStudio?</translation>
+    </message>
+    <message>
+        <source>Area Continuous CT (Cont. CT)</source>
+        <translation>Area Continuous CT (Cont. CT)</translation>
+    </message>
+    <message>
+        <source>Area DR</source>
+        <translation>Area DR</translation>
+    </message>
+    <message>
+        <source>Area DR Exposure (Area DR)</source>
+        <translation>Area DR Exposure (Area DR)</translation>
+    </message>
+    <message>
+        <source>Area Live Preview (Preview)</source>
+        <translation>Area Live Preview (Preview)</translation>
+    </message>
+    <message>
+        <source>Area Preview</source>
+        <translation>Area Preview</translation>
+    </message>
+    <message>
+        <source>Area Step CT (Step CT)</source>
+        <translation>Area Step CT (Step CT)</translation>
+    </message>
+    <message>
+        <source>At least 6 characters</source>
+        <translation>At least 6 characters</translation>
+    </message>
+    <message>
+        <source>Attempt to reset FaultLocked latch after confirming interlock recovery</source>
+        <translation>Attempt to reset FaultLocked latch after confirming interlock recovery</translation>
+    </message>
+    <message>
+        <source>Auto W/L</source>
+        <translation>Auto W/L</translation>
+    </message>
+    <message>
+        <source>Balanced</source>
+        <translation>Balanced</translation>
+    </message>
+    <message>
+        <source>Beam Off (F12)</source>
+        <translation>Beam Off (F12)</translation>
+    </message>
+    <message>
+        <source>Big-Endian (MSB)</source>
+        <translation>Big-Endian (MSB)</translation>
+    </message>
+    <message>
+        <source>Blocked: %1</source>
+        <translation>Blocked: %1</translation>
+    </message>
+    <message>
+        <source>Both X-ray sources confirmed beam-off</source>
+        <translation>Both X-ray sources confirmed beam-off</translation>
+    </message>
+    <message>
+        <source>Bottom</source>
+        <translation>Bottom</translation>
+    </message>
+    <message>
+        <source>Boundary Pause</source>
+        <translation>Boundary Pause</translation>
+    </message>
+    <message>
+        <source>Browse / Select</source>
+        <translation>Browse / Select</translation>
+    </message>
+    <message>
+        <source>Browse...</source>
+        <translation>Browse...</translation>
+    </message>
+    <message>
+        <source>Building multi-view dockable workbench...</source>
+        <translation>Building multi-view dockable workbench...</translation>
+    </message>
+    <message>
+        <source>Built-in demo accounts: operator / engineer / admin (Admin must change password on first sign-in)</source>
+        <translation>Built-in demo accounts: operator / engineer / admin (Admin must change password on first sign-in)</translation>
+    </message>
+    <message>
+        <source>Byte Order</source>
+        <translation>Byte Order</translation>
+    </message>
+    <message>
+        <source>CTStudio Image and Device Workspace Settings</source>
+        <translation>CTStudio Image and Device Workspace Settings</translation>
+    </message>
+    <message>
+        <source>CTStudio Industrial X-Ray &amp; CT Workstation</source>
+        <translation>CTStudio Industrial X-Ray &amp; CT Workstation</translation>
+    </message>
+    <message>
+        <source>CTStudio Settings</source>
+        <translation>CTStudio Settings</translation>
+    </message>
+    <message>
+        <source>CTStudio Workstation Configuration</source>
+        <translation>CTStudio Workstation Configuration</translation>
+    </message>
+    <message>
+        <source>CTStudio modules contain duplicate command or panel IDs.</source>
+        <translation>CTStudio modules contain duplicate command or panel IDs.</translation>
+    </message>
+    <message>
+        <source>Calibration &amp; Averaging</source>
+        <translation>Calibration &amp; Averaging</translation>
+    </message>
+    <message>
+        <source>Calibration &amp; Results</source>
+        <translation>Calibration &amp; Results</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>Candidate dimensions inferred from header bytes or file size</source>
+        <translation>Candidate dimensions inferred from header bytes or file size</translation>
+    </message>
+    <message>
+        <source>Cannot overwrite source file; choose another filename.</source>
+        <translation>Cannot overwrite source file; choose another filename.</translation>
+    </message>
+    <message>
+        <source>Change Password</source>
+        <translation>Change Password</translation>
+    </message>
+    <message>
+        <source>Change Password (%1)</source>
+        <translation>Change Password (%1)</translation>
+    </message>
+    <message>
+        <source>Change Sign-In Password</source>
+        <translation>Change Sign-In Password</translation>
+    </message>
+    <message>
+        <source>Check the images to save losslessly; saving writes the working pixels without modifying source files.</source>
+        <translation>Check the images to save losslessly; saving writes the working pixels without modifying source files.</translation>
+    </message>
+    <message>
+        <source>Clear</source>
+        <translation>Clear</translation>
+    </message>
+    <message>
+        <source>Clear Cleared History</source>
+        <translation>Clear Cleared History</translation>
+    </message>
+    <message>
+        <source>Clear Log View</source>
+        <translation>Clear Log View</translation>
+    </message>
+    <message>
+        <source>Clear Measurements</source>
+        <translation>Clear Measurements</translation>
+    </message>
+    <message>
+        <source>Cleared</source>
+        <translation>Cleared</translation>
+    </message>
+    <message>
+        <source>Cleared all measurements in active image window (Ctrl+Z to undo)</source>
+        <translation>Cleared all measurements in active image window (Ctrl+Z to undo)</translation>
+    </message>
+    <message>
+        <source>Clears resolved alarm history only; active hardware faults remain latched (T23)</source>
+        <translation>Clears resolved alarm history only; active hardware faults remain latched (T23)</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>Close All</source>
+        <translation>Close All</translation>
+    </message>
+    <message>
+        <source>Close Current</source>
+        <translation>Close Current</translation>
+    </message>
+    <message>
+        <source>Close Image</source>
+        <translation>Close Image</translation>
+    </message>
+    <message>
+        <source>Close Images</source>
+        <translation>Close Images</translation>
+    </message>
+    <message>
+        <source>Close Others</source>
+        <translation>Close Others</translation>
+    </message>
+    <message>
+        <source>Close all %1 image windows?</source>
+        <translation>Close all %1 image windows?</translation>
+    </message>
+    <message>
+        <source>Color Theme</source>
+        <translation>Color Theme</translation>
+    </message>
+    <message>
+        <source>Comfortable</source>
+        <translation>Comfortable</translation>
+    </message>
+    <message>
+        <source>Compact</source>
+        <translation>Compact</translation>
+    </message>
+    <message>
+        <source>Compare Original</source>
+        <translation>Compare Original</translation>
+    </message>
+    <message>
+        <source>Completed</source>
+        <translation>Completed</translation>
+    </message>
+    <message>
+        <source>Configure default image paths, initial viewer scaling, and export formats.</source>
+        <translation>Configure default image paths, initial viewer scaling, and export formats.</translation>
+    </message>
+    <message>
+        <source>Configure defaults for enhancement, calibration, W/L mapping, FFT filtering, and multi-image fusion.</source>
+        <translation>Configure defaults for enhancement, calibration, W/L mapping, FFT filtering, and multi-image fusion.</translation>
+    </message>
+    <message>
+        <source>Configure log filtering and retention, export diagnostic bundles, and view version information.</source>
+        <translation>Configure log filtering and retention, export diagnostic bundles, and view version information.</translation>
+    </message>
+    <message>
+        <source>Confirm Exit During Acquisition</source>
+        <translation>Confirm Exit During Acquisition</translation>
+    </message>
+    <message>
+        <source>Confirm New Password</source>
+        <translation>Confirm New Password</translation>
+    </message>
+    <message>
+        <source>Confirm Pair Switch</source>
+        <translation>Confirm Pair Switch</translation>
+    </message>
+    <message>
+        <source>Confirm Password Change</source>
+        <translation>Confirm Password Change</translation>
+    </message>
+    <message>
+        <source>Confirmed OFF</source>
+        <translation>Confirmed OFF</translation>
+    </message>
+    <message>
+        <source>Confirmed Stopped</source>
+        <translation>Confirmed Stopped</translation>
+    </message>
+    <message>
+        <source>Connected to real hardware devices</source>
+        <translation>Connected to real hardware devices</translation>
+    </message>
+    <message>
+        <source>Cont. CT</source>
+        <translation>Cont. CT</translation>
+    </message>
+    <message>
+        <source>Content</source>
+        <translation>Content</translation>
+    </message>
+    <message>
+        <source>Control vertical spacing of buttons, tables, and tab strips</source>
+        <translation>Control vertical spacing of buttons, tables, and tab strips</translation>
+    </message>
+    <message>
+        <source>Copy Full Path</source>
+        <translation>Copy Full Path</translation>
+    </message>
+    <message>
+        <source>Count</source>
+        <translation>Count</translation>
+    </message>
+    <message>
+        <source>Critical</source>
+        <translation>Critical</translation>
+    </message>
+    <message>
+        <source>Crosshair</source>
+        <translation>Crosshair</translation>
+    </message>
+    <message>
+        <source>Current Password</source>
+        <translation>Current Password</translation>
+    </message>
+    <message>
+        <source>Custom / RAW Image Import</source>
+        <translation>Custom / RAW Image Import</translation>
+    </message>
+    <message>
+        <source>Customize keyboard shortcuts (Ctrl+S Save Layout is reserved); changes take effect immediately on save.</source>
+        <translation>Customize keyboard shortcuts (Ctrl+S Save Layout is reserved); changes take effect immediately on save.</translation>
+    </message>
+    <message>
+        <source>Customize measurement annotation styling, units, precision, edge detection, and crosshair defaults.</source>
+        <translation>Customize measurement annotation styling, units, precision, edge detection, and crosshair defaults.</translation>
+    </message>
+    <message>
+        <source>Dark Field Calibration</source>
+        <translation>Dark Field Calibration</translation>
+    </message>
+    <message>
+        <source>Deconvolution</source>
+        <translation>Deconvolution</translation>
+    </message>
+    <message>
+        <source>Default layout restored</source>
+        <translation>Default layout restored</translation>
+    </message>
+    <message>
+        <source>Defect Correction</source>
+        <translation>Defect Correction</translation>
+    </message>
+    <message>
+        <source>Delete</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <source>Desktop</source>
+        <translation>Desktop</translation>
+    </message>
+    <message>
+        <source>Detach</source>
+        <translation>Detach</translation>
+    </message>
+    <message>
+        <source>Details</source>
+        <translation>Details</translation>
+    </message>
+    <message>
+        <source>Detector</source>
+        <translation>Detector</translation>
+    </message>
+    <message>
+        <source>Device</source>
+        <translation>Device</translation>
+    </message>
+    <message>
+        <source>Device Alarms</source>
+        <translation>Device Alarms</translation>
+    </message>
+    <message>
+        <source>Devices and interlock status refreshed</source>
+        <translation>Devices and interlock status refreshed</translation>
+    </message>
+    <message>
+        <source>Diagnostics</source>
+        <translation>Diagnostics</translation>
+    </message>
+    <message>
+        <source>Diagnostics &amp; About</source>
+        <translation>Diagnostics &amp; About</translation>
+    </message>
+    <message>
+        <source>Disable 80-120 ms smooth hover and banner transitions for instant feedback</source>
+        <translation>Disable 80-120 ms smooth hover and banner transitions for instant feedback</translation>
+    </message>
+    <message>
+        <source>Disable Plugin</source>
+        <translation>Disable Plugin</translation>
+    </message>
+    <message>
+        <source>Discard All</source>
+        <translation>Discard All</translation>
+    </message>
+    <message>
+        <source>Discard Changes</source>
+        <translation>Discard Changes</translation>
+    </message>
+    <message>
+        <source>Discard Frames</source>
+        <translation>Discard Frames</translation>
+    </message>
+    <message>
+        <source>Discovered Plugins &amp; Status</source>
+        <translation>Discovered Plugins &amp; Status</translation>
+    </message>
+    <message>
+        <source>Display &amp; Histogram</source>
+        <translation>Display &amp; Histogram</translation>
+    </message>
+    <message>
+        <source>Display Language</source>
+        <translation>Display Language</translation>
+    </message>
+    <message>
+        <source>Displayed Image (Window/Level &amp; Invert)</source>
+        <translation>Displayed Image (Window/Level &amp; Invert)</translation>
+    </message>
+    <message>
+        <source>Dock Again</source>
+        <translation>Dock Again</translation>
+    </message>
+    <message>
+        <source>Dock Panels</source>
+        <translation>Dock Panels</translation>
+    </message>
+    <message>
+        <source>Documents</source>
+        <translation>Documents</translation>
+    </message>
+    <message>
+        <source>Draft</source>
+        <translation>Draft</translation>
+    </message>
+    <message>
+        <source>Drive %1</source>
+        <translation>Drive %1</translation>
+    </message>
+    <message>
+        <source>Edge Calibration</source>
+        <translation>Edge Calibration</translation>
+    </message>
+    <message>
+        <source>Emergency Beam Off</source>
+        <translation>Emergency Beam Off</translation>
+    </message>
+    <message>
+        <source>Enable High Contrast</source>
+        <translation>Enable High Contrast</translation>
+    </message>
+    <message>
+        <source>Enable Plugin</source>
+        <translation>Enable Plugin</translation>
+    </message>
+    <message>
+        <source>Engineer</source>
+        <translation>Engineer</translation>
+    </message>
+    <message>
+        <source>Enhance text and control boundary contrast for low-light or accessibility needs</source>
+        <translation>Enhance text and control boundary contrast for low-light or accessibility needs</translation>
+    </message>
+    <message>
+        <source>Enhancement / Calibration</source>
+        <translation>Enhancement / Calibration</translation>
+    </message>
+    <message>
+        <source>Enter current and new password (at least 6 characters and different from current).</source>
+        <translation>Enter current and new password (at least 6 characters and different from current).</translation>
+    </message>
+    <message>
+        <source>Enter directory path and press Enter</source>
+        <translation>Enter directory path and press Enter</translation>
+    </message>
+    <message>
+        <source>Enter directory path and press Enter; leave blank to show all drives.</source>
+        <translation>Enter directory path and press Enter; leave blank to show all drives.</translation>
+    </message>
+    <message>
+        <source>Enter password</source>
+        <translation>Enter password</translation>
+    </message>
+    <message>
+        <source>Error</source>
+        <translation>Error</translation>
+    </message>
+    <message>
+        <source>Exact match: %1 bytes/frame · %2 slices (0 extra bytes)</source>
+        <translation>Exact match: %1 bytes/frame · %2 slices (0 extra bytes)</translation>
+    </message>
+    <message>
+        <source>Exit</source>
+        <translation>Exit</translation>
+    </message>
+    <message>
+        <source>Exit Application</source>
+        <translation>Exit Application</translation>
+    </message>
+    <message>
+        <source>Exit CTStudio</source>
+        <translation>Exit CTStudio</translation>
+    </message>
+    <message>
+        <source>Export Diagnostics...</source>
+        <translation>Export Diagnostics...</translation>
+    </message>
+    <message>
+        <source>Exported offline diagnostics bundle: %1</source>
+        <translation>Exported offline diagnostics bundle: %1</translation>
+    </message>
+    <message>
+        <source>FFT Filter</source>
+        <translation>FFT Filter</translation>
+    </message>
+    <message>
+        <source>FFT Frequency Filter</source>
+        <translation>FFT Frequency Filter</translation>
+    </message>
+    <message>
+        <source>Failed</source>
+        <translation>Failed</translation>
+    </message>
+    <message>
+        <source>Failed to Restore Layout</source>
+        <translation>Failed to Restore Layout</translation>
+    </message>
+    <message>
+        <source>Failed to Save Layout</source>
+        <translation>Failed to Save Layout</translation>
+    </message>
+    <message>
+        <source>Failed to restore layout: %1</source>
+        <translation>Failed to restore layout: %1</translation>
+    </message>
+    <message>
+        <source>Failed to save image: %1</source>
+        <translation>Failed to save image: %1</translation>
+    </message>
+    <message>
+        <source>Failed to save layout: %1</source>
+        <translation>Failed to save layout: %1</translation>
+    </message>
+    <message>
+        <source>Fault Locked</source>
+        <translation>Fault Locked</translation>
+    </message>
+    <message>
+        <source>Field Hardware Safety Alert</source>
+        <translation>Field Hardware Safety Alert</translation>
+    </message>
+    <message>
+        <source>File</source>
+        <translation>File</translation>
+    </message>
+    <message>
+        <source>File Explorer</source>
+        <translation>File Explorer</translation>
+    </message>
+    <message>
+        <source>File already exists. Overwrite?
+%1</source>
+        <translation>File already exists. Overwrite?
+%1</translation>
+    </message>
+    <message>
+        <source>File: %1  (%2 bytes)</source>
+        <translation>File: %1  (%2 bytes)</translation>
+    </message>
+    <message>
+        <source>Files &amp; Images</source>
+        <translation>Files &amp; Images</translation>
+    </message>
+    <message>
+        <source>Finalizing</source>
+        <translation>Finalizing</translation>
+    </message>
+    <message>
+        <source>First Sign-In Security Policy: Please Change Default Password</source>
+        <translation>First Sign-In Security Policy: Please Change Default Password</translation>
+    </message>
+    <message>
+        <source>Fit Window</source>
+        <translation>Fit Window</translation>
+    </message>
+    <message>
+        <source>Flat Field Calibration</source>
+        <translation>Flat Field Calibration</translation>
+    </message>
+    <message>
+        <source>Float Current</source>
+        <translation>Float Current</translation>
+    </message>
+    <message>
+        <source>Flow</source>
+        <translation>Flow</translation>
+    </message>
+    <message>
+        <source>Focus Image</source>
+        <translation>Focus Image</translation>
+    </message>
+    <message>
+        <source>Follow System</source>
+        <translation>Follow System</translation>
+    </message>
+    <message>
+        <source>For live acquisition preview, take a snapshot first or use "Save As / Export"</source>
+        <translation>For live acquisition preview, take a snapshot first or use "Save As / Export"</translation>
+    </message>
+    <message>
+        <source>Format</source>
+        <translation>Format</translation>
+    </message>
+    <message>
+        <source>Format Preset</source>
+        <translation>Format Preset</translation>
+    </message>
+    <message>
+        <source>Frame Average</source>
+        <translation>Frame Average</translation>
+    </message>
+    <message>
+        <source>Frame Averaging</source>
+        <translation>Frame Averaging</translation>
+    </message>
+    <message>
+        <source>Frame requires %1 bytes, exceeding available payload (%2 bytes)</source>
+        <translation>Frame requires %1 bytes, exceeding available payload (%2 bytes)</translation>
+    </message>
+    <message>
+        <source>Frames / Projections</source>
+        <translation>Frames / Projections</translation>
+    </message>
+    <message>
+        <source>Frequency &amp; Morphology</source>
+        <translation>Frequency &amp; Morphology</translation>
+    </message>
+    <message>
+        <source>Generating preview in background...</source>
+        <translation>Generating preview in background...</translation>
+    </message>
+    <message>
+        <source>Geometric Measurement</source>
+        <translation>Geometric Measurement</translation>
+    </message>
+    <message>
+        <source>Grayscale Profile</source>
+        <translation>Grayscale Profile</translation>
+    </message>
+    <message>
+        <source>HDR Fusion</source>
+        <translation>HDR Fusion</translation>
+    </message>
+    <message>
+        <source>HV emission active · Click button on right or press F12 for Beam Off</source>
+        <translation>HV emission active · Click button on right or press F12 for Beam Off</translation>
+    </message>
+    <message>
+        <source>Hardware fault reset completed</source>
+        <translation>Hardware fault reset completed</translation>
+    </message>
+    <message>
+        <source>Header Guess</source>
+        <translation>Header Guess</translation>
+    </message>
+    <message>
+        <source>Header Skip</source>
+        <translation>Header Skip</translation>
+    </message>
+    <message>
+        <source>Height</source>
+        <translation>Height</translation>
+    </message>
+    <message>
+        <source>Hide to Tray</source>
+        <translation>Hide to Tray</translation>
+    </message>
+    <message>
+        <source>High Contrast Mode</source>
+        <translation>High Contrast Mode</translation>
+    </message>
+    <message>
+        <source>ID</source>
+        <translation>ID</translation>
+    </message>
+    <message>
+        <source>Idle</source>
+        <translation>Idle</translation>
+    </message>
+    <message>
+        <source>Image</source>
+        <translation>Image</translation>
+    </message>
+    <message>
+        <source>Image Acquisition</source>
+        <translation>Image Acquisition</translation>
+    </message>
+    <message>
+        <source>Image Name</source>
+        <translation>Image Name</translation>
+    </message>
+    <message>
+        <source>Image Processing</source>
+        <translation>Image Processing</translation>
+    </message>
+    <message>
+        <source>Image Processing Parameters</source>
+        <translation>Image Processing Parameters</translation>
+    </message>
+    <message>
+        <source>Image Registration</source>
+        <translation>Image Registration</translation>
+    </message>
+    <message>
+        <source>Image Stitching</source>
+        <translation>Image Stitching</translation>
+    </message>
+    <message>
+        <source>Image Window</source>
+        <translation>Image Window</translation>
+    </message>
+    <message>
+        <source>Images are always saved as new files; the original source file is never overwritten.
+Source pixels preserve Mono8/Mono16 in PNG/TIFF, and map 16-bit dynamic range linearly to 8-bit for BMP/JPEG; Displayed Image uses the 8-bit display cache.</source>
+        <translation>Images are always saved as new files; the original source file is never overwritten.
+Source pixels preserve Mono8/Mono16 in PNG/TIFF, and map 16-bit dynamic range linearly to 8-bit for BMP/JPEG; Displayed Image uses the 8-bit display cache.</translation>
+    </message>
+    <message>
+        <source>Import Custom/RAW</source>
+        <translation>Import Custom/RAW</translation>
+    </message>
+    <message>
+        <source>Import Image</source>
+        <translation>Import Image</translation>
+    </message>
+    <message>
+        <source>Import as Custom / RAW...</source>
+        <translation>Import as Custom / RAW...</translation>
+    </message>
+    <message>
+        <source>Info</source>
+        <translation>Info</translation>
+    </message>
+    <message>
+        <source>Initializing dual-source/dual-detector &amp; safety interlock services...</source>
+        <translation>Initializing dual-source/dual-detector &amp; safety interlock services...</translation>
+    </message>
+    <message>
+        <source>Initializing logging and settings...</source>
+        <translation>Initializing logging and settings...</translation>
+    </message>
+    <message>
+        <source>Initializing workstation...</source>
+        <translation>Initializing workstation...</translation>
+    </message>
+    <message>
+        <source>Inspect discovered pure C ABI algorithm and detector plugins; only Admin can enable/disable plugins (restart required).</source>
+        <translation>Inspect discovered pure C ABI algorithm and detector plugins; only Admin can enable/disable plugins (restart required).</translation>
+    </message>
+    <message>
+        <source>Interface Density</source>
+        <translation>Interface Density</translation>
+    </message>
+    <message>
+        <source>Interface Scale</source>
+        <translation>Interface Scale</translation>
+    </message>
+    <message>
+        <source>Interlock Blocked</source>
+        <translation>Interlock Blocked</translation>
+    </message>
+    <message>
+        <source>Interlock OK</source>
+        <translation>Interlock OK</translation>
+    </message>
+    <message>
+        <source>Invalid Hardware Deployment Config</source>
+        <translation>Invalid Hardware Deployment Config</translation>
+    </message>
+    <message>
+        <source>Invert Display</source>
+        <translation>Invert Display</translation>
+    </message>
+    <message>
+        <source>Invert Pixels</source>
+        <translation>Invert Pixels</translation>
+    </message>
+    <message>
+        <source>Kind</source>
+        <translation>Kind</translation>
+    </message>
+    <message>
+        <source>Language changes apply on next startup of CTStudio.</source>
+        <translation>Language changes apply on next startup of CTStudio.</translation>
+    </message>
+    <message>
+        <source>Large Focus</source>
+        <translation>Large Focus</translation>
+    </message>
+    <message>
+        <source>Layout</source>
+        <translation>Layout</translation>
+    </message>
+    <message>
+        <source>Layout restored</source>
+        <translation>Layout restored</translation>
+    </message>
+    <message>
+        <source>Layout saved</source>
+        <translation>Layout saved</translation>
+    </message>
+    <message>
+        <source>Layout saved (skipped %1 unsaved transient/live image windows)</source>
+        <translation>Layout saved (skipped %1 unsaved transient/live image windows)</translation>
+    </message>
+    <message>
+        <source>Left</source>
+        <translation>Left</translation>
+    </message>
+    <message>
+        <source>Line CT</source>
+        <translation>Line CT</translation>
+    </message>
+    <message>
+        <source>Line DR</source>
+        <translation>Line DR</translation>
+    </message>
+    <message>
+        <source>Line Tomography CT (Line CT)</source>
+        <translation>Line Tomography CT (Line CT)</translation>
+    </message>
+    <message>
+        <source>Live Preview</source>
+        <translation>Live Preview</translation>
+    </message>
+    <message>
+        <source>Live Stream · %1</source>
+        <translation>Live Stream · %1</translation>
+    </message>
+    <message>
+        <source>Live acquisition window does not support pixel restore (disable live preview processing in Calibration/Filter panel)</source>
+        <translation>Live acquisition window does not support pixel restore (disable live preview processing in Calibration/Filter panel)</translation>
+    </message>
+    <message>
+        <source>Lock</source>
+        <translation>Lock</translation>
+    </message>
+    <message>
+        <source>Lock Session</source>
+        <translation>Lock Session</translation>
+    </message>
+    <message>
+        <source>Lock privileged session immediately and drop to Operator role</source>
+        <translation>Lock privileged session immediately and drop to Operator role</translation>
+    </message>
+    <message>
+        <source>Locked</source>
+        <translation>Locked</translation>
+    </message>
+    <message>
+        <source>Locked · %1</source>
+        <translation>Locked · %1</translation>
+    </message>
+    <message>
+        <source>Logs</source>
+        <translation>Logs</translation>
+    </message>
+    <message>
+        <source>Lossless TIFF (*.tif)</source>
+        <translation>Lossless TIFF (*.tif)</translation>
+    </message>
+    <message>
+        <source>Maintenance</source>
+        <translation>Maintenance</translation>
+    </message>
+    <message>
+        <source>Manage Windows system warning notifications and alert sounds; critical errors always appear in-app.</source>
+        <translation>Manage Windows system warning notifications and alert sounds; critical errors always appear in-app.</translation>
+    </message>
+    <message>
+        <source>Manage accounts, 3-role RBAC policies (Operator / Engineer / Admin), and audit log exports.</source>
+        <translation>Manage accounts, 3-role RBAC policies (Operator / Engineer / Admin), and audit log exports.</translation>
+    </message>
+    <message>
+        <source>Manage multi-image layout persistence and accidental-close confirmations.</source>
+        <translation>Manage multi-image layout persistence and accidental-close confirmations.</translation>
+    </message>
+    <message>
+        <source>Measurement List</source>
+        <translation>Measurement List</translation>
+    </message>
+    <message>
+        <source>Measurement Tools</source>
+        <translation>Measurement Tools</translation>
+    </message>
+    <message>
+        <source>Metrology &amp; Crosshair</source>
+        <translation>Metrology &amp; Crosshair</translation>
+    </message>
+    <message>
+        <source>Minimized to system tray. Click the tray icon to restore the main window.</source>
+        <translation>Minimized to system tray. Click the tray icon to restore the main window.</translation>
+    </message>
+    <message>
+        <source>Module Registration Failed</source>
+        <translation>Module Registration Failed</translation>
+    </message>
+    <message>
+        <source>Morphology</source>
+        <translation>Morphology</translation>
+    </message>
+    <message>
+        <source>Motion Control</source>
+        <translation>Motion Control</translation>
+    </message>
+    <message>
+        <source>Multi-Image Registration &amp; Fusion</source>
+        <translation>Multi-Image Registration &amp; Fusion</translation>
+    </message>
+    <message>
+        <source>New</source>
+        <translation>New</translation>
+    </message>
+    <message>
+        <source>New Password</source>
+        <translation>New Password</translation>
+    </message>
+    <message>
+        <source>New passwords do not match</source>
+        <translation>New passwords do not match</translation>
+    </message>
+    <message>
+        <source>Next Image Window</source>
+        <translation>Next Image Window</translation>
+    </message>
+    <message>
+        <source>No acquisition runs</source>
+        <translation>No acquisition runs</translation>
+    </message>
+    <message>
+        <source>No image</source>
+        <translation>No image</translation>
+    </message>
+    <message>
+        <source>No matching dimensions found; enter manually</source>
+        <translation>No matching dimensions found; enter manually</translation>
+    </message>
+    <message>
+        <source>No redoable operation in current image window</source>
+        <translation>No redoable operation in current image window</translation>
+    </message>
+    <message>
+        <source>No undoable operation in current image window</source>
+        <translation>No undoable operation in current image window</translation>
+    </message>
+    <message>
+        <source>Notifications</source>
+        <translation>Notifications</translation>
+    </message>
+    <message>
+        <source>Online</source>
+        <translation>Online</translation>
+    </message>
+    <message>
+        <source>Only Admin accounts can enable/disable plugins; current account is read-only.</source>
+        <translation>Only Admin accounts can enable/disable plugins; current account is read-only.</translation>
+    </message>
+    <message>
+        <source>Open</source>
+        <translation>Open</translation>
+    </message>
+    <message>
+        <source>Open CT / Image (Multi-Select)</source>
+        <translation>Open CT / Image (Multi-Select)</translation>
+    </message>
+    <message>
+        <source>Open Directory</source>
+        <translation>Open Directory</translation>
+    </message>
+    <message>
+        <source>Open Image</source>
+        <translation>Open Image</translation>
+    </message>
+    <message>
+        <source>Open Log Folder</source>
+        <translation>Open Log Folder</translation>
+    </message>
+    <message>
+        <source>Opening images specified on command line...</source>
+        <translation>Opening images specified on command line...</translation>
+    </message>
+    <message>
+        <source>Operator</source>
+        <translation>Operator</translation>
+    </message>
+    <message>
+        <source>Operator (operator)</source>
+        <translation>Operator (operator)</translation>
+    </message>
+    <message>
+        <source>Operator manual stop</source>
+        <translation>Operator manual stop</translation>
+    </message>
+    <message>
+        <source>Operators can run approved recipes and beam-off; Engineers/Admins can tune, calibrate, and manage permissions.</source>
+        <translation>Operators can run approved recipes and beam-off; Engineers/Admins can tune, calibrate, and manage permissions.</translation>
+    </message>
+    <message>
+        <source>Original Scale</source>
+        <translation>Original Scale</translation>
+    </message>
+    <message>
+        <source>Pair</source>
+        <translation>Pair</translation>
+    </message>
+    <message>
+        <source>Pair switch canceled; current task continues</source>
+        <translation>Pair switch canceled; current task continues</translation>
+    </message>
+    <message>
+        <source>Pair switching in progress, please wait...</source>
+        <translation>Pair switching in progress, please wait...</translation>
+    </message>
+    <message>
+        <source>Parameters exceed payload
+Unable to preview</source>
+        <translation>Parameters exceed payload
+Unable to preview</translation>
+    </message>
+    <message>
+        <source>Parent Directory</source>
+        <translation>Parent Directory</translation>
+    </message>
+    <message>
+        <source>Password</source>
+        <translation>Password</translation>
+    </message>
+    <message>
+        <source>Path / Termination Reason</source>
+        <translation>Path / Termination Reason</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <translation>Paused</translation>
+    </message>
+    <message>
+        <source>Pausing</source>
+        <translation>Pausing</translation>
+    </message>
+    <message>
+        <source>Pictures</source>
+        <translation>Pictures</translation>
+    </message>
+    <message>
+        <source>Pin</source>
+        <translation>Pin</translation>
+    </message>
+    <message>
+        <source>Pin To...</source>
+        <translation>Pin To...</translation>
+    </message>
+    <message>
+        <source>Pixel Size</source>
+        <translation>Pixel Size</translation>
+    </message>
+    <message>
+        <source>Pixel Type</source>
+        <translation>Pixel Type</translation>
+    </message>
+    <message>
+        <source>Please enter username and password</source>
+        <translation>Please enter username and password</translation>
+    </message>
+    <message>
+        <source>Please select a destination file.</source>
+        <translation>Please select a destination file.</translation>
+    </message>
+    <message>
+        <source>Plugin Manager</source>
+        <translation>Plugin Manager</translation>
+    </message>
+    <message>
+        <source>Plugin Name</source>
+        <translation>Plugin Name</translation>
+    </message>
+    <message>
+        <source>Plugin enable state changed. Restart CTStudio to apply changes.</source>
+        <translation>Plugin enable state changed. Restart CTStudio to apply changes.</translation>
+    </message>
+    <message>
+        <source>Preflight OK · Est. %1 samples · ~%2 MB</source>
+        <translation>Preflight OK · Est. %1 samples · ~%2 MB</translation>
+    </message>
+    <message>
+        <source>Preparing</source>
+        <translation>Preparing</translation>
+    </message>
+    <message>
+        <source>Preparing main window...</source>
+        <translation>Preparing main window...</translation>
+    </message>
+    <message>
+        <source>Preset Recipes</source>
+        <translation>Preset Recipes</translation>
+    </message>
+    <message>
+        <source>Preset name (e.g. CustomerA_HIS_100B):</source>
+        <translation>Preset name (e.g. CustomerA_HIS_100B):</translation>
+    </message>
+    <message>
+        <source>Presets &amp; History</source>
+        <translation>Presets &amp; History</translation>
+    </message>
+    <message>
+        <source>Preview failed</source>
+        <translation>Preview failed</translation>
+    </message>
+    <message>
+        <source>Profile Chart</source>
+        <translation>Profile Chart</translation>
+    </message>
+    <message>
+        <source>Proportionally scale interface text, title bar, and status bar metrics</source>
+        <translation>Proportionally scale interface text, title bar, and status bar metrics</translation>
+    </message>
+    <message>
+        <source>REAL</source>
+        <translation>REAL</translation>
+    </message>
+    <message>
+        <source>Real hardware mode: S/N %1</source>
+        <translation>Real hardware mode: S/N %1</translation>
+    </message>
+    <message>
+        <source>Recent Image Folder</source>
+        <translation>Recent Image Folder</translation>
+    </message>
+    <message>
+        <source>Redo</source>
+        <translation>Redo</translation>
+    </message>
+    <message>
+        <source>Reduce motion animations</source>
+        <translation>Reduce motion animations</translation>
+    </message>
+    <message>
+        <source>Reduced Motion</source>
+        <translation>Reduced Motion</translation>
+    </message>
+    <message>
+        <source>Refresh File List</source>
+        <translation>Refresh File List</translation>
+    </message>
+    <message>
+        <source>Refresh Panels</source>
+        <translation>Refresh Panels</translation>
+    </message>
+    <message>
+        <source>Registering image, device, and log modules...</source>
+        <translation>Registering image, device, and log modules...</translation>
+    </message>
+    <message>
+        <source>Requested pause at safe projection/slice boundary</source>
+        <translation>Requested pause at safe projection/slice boundary</translation>
+    </message>
+    <message>
+        <source>Rescan</source>
+        <translation>Rescan</translation>
+    </message>
+    <message>
+        <source>Reset Fault</source>
+        <translation>Reset Fault</translation>
+    </message>
+    <message>
+        <source>Reset Layout</source>
+        <translation>Reset Layout</translation>
+    </message>
+    <message>
+        <source>Restoration &amp; Multi-Image Fusion</source>
+        <translation>Restoration &amp; Multi-Image Fusion</translation>
+    </message>
+    <message>
+        <source>Restoration / Fusion</source>
+        <translation>Restoration / Fusion</translation>
+    </message>
+    <message>
+        <source>Restore Defaults</source>
+        <translation>Restore Defaults</translation>
+    </message>
+    <message>
+        <source>Restore Layout</source>
+        <translation>Restore Layout</translation>
+    </message>
+    <message>
+        <source>Restore Original</source>
+        <translation>Restore Original</translation>
+    </message>
+    <message>
+        <source>Restored current image to raw pixels (Ctrl+Z to undo)</source>
+        <translation>Restored current image to raw pixels (Ctrl+Z to undo)</translation>
+    </message>
+    <message>
+        <source>Restoring workspace layout and images...</source>
+        <translation>Restoring workspace layout and images...</translation>
+    </message>
+    <message>
+        <source>Right</source>
+        <translation>Right</translation>
+    </message>
+    <message>
+        <source>Rotation Span</source>
+        <translation>Rotation Span</translation>
+    </message>
+    <message>
+        <source>Run ID</source>
+        <translation>Run ID</translation>
+    </message>
+    <message>
+        <source>Running in local simulated hardware mode</source>
+        <translation>Running in local simulated hardware mode</translation>
+    </message>
+    <message>
+        <source>SIM</source>
+        <translation>SIM</translation>
+    </message>
+    <message>
+        <source>SZ/DZ Line DR (Line DR)</source>
+        <translation>SZ/DZ Line DR (Line DR)</translation>
+    </message>
+    <message>
+        <source>Safely stopping acquisition, confirming dual-source beam off, and draining image tasks...</source>
+        <translation>Safely stopping acquisition, confirming dual-source beam off, and draining image tasks...</translation>
+    </message>
+    <message>
+        <source>Safely stopping and draining acquisition data...</source>
+        <translation>Safely stopping and draining acquisition data...</translation>
+    </message>
+    <message>
+        <source>Safely stopping devices and switching to %1...</source>
+        <translation>Safely stopping devices and switching to %1...</translation>
+    </message>
+    <message>
+        <source>Safety interlocks OK (Door · E-Stop · Cooling normal)</source>
+        <translation>Safety interlocks OK (Door · E-Stop · Cooling normal)</translation>
+    </message>
+    <message>
+        <source>Safety interlocks passed (Door closed · E-Stop released · Cooling normal)</source>
+        <translation>Safety interlocks passed (Door closed · E-Stop released · Cooling normal)</translation>
+    </message>
+    <message>
+        <source>Safety preflight passed; acquisition resumed</source>
+        <translation>Safety preflight passed; acquisition resumed</translation>
+    </message>
+    <message>
+        <source>Safety stop request sent</source>
+        <translation>Safety stop request sent</translation>
+    </message>
+    <message>
+        <source>Sample %1</source>
+        <translation>Sample %1</translation>
+    </message>
+    <message>
+        <source>Sample Images</source>
+        <translation>Sample Images</translation>
+    </message>
+    <message>
+        <source>Save</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <source>Save As</source>
+        <translation>Save As</translation>
+    </message>
+    <message>
+        <source>Save Format Preset</source>
+        <translation>Save Format Preset</translation>
+    </message>
+    <message>
+        <source>Save Image</source>
+        <translation>Save Image</translation>
+    </message>
+    <message>
+        <source>Save Layout</source>
+        <translation>Save Layout</translation>
+    </message>
+    <message>
+        <source>Save Preset</source>
+        <translation>Save Preset</translation>
+    </message>
+    <message>
+        <source>Save Selected and Close</source>
+        <translation>Save Selected and Close</translation>
+    </message>
+    <message>
+        <source>Save Settings</source>
+        <translation>Save Settings</translation>
+    </message>
+    <message>
+        <source>Save Unsaved Image Changes</source>
+        <translation>Save Unsaved Image Changes</translation>
+    </message>
+    <message>
+        <source>Save and Close</source>
+        <translation>Save and Close</translation>
+    </message>
+    <message>
+        <source>Saved / Planned</source>
+        <translation>Saved / Planned</translation>
+    </message>
+    <message>
+        <source>Scan</source>
+        <translation>Scan</translation>
+    </message>
+    <message>
+        <source>Scan Flow</source>
+        <translation>Scan Flow</translation>
+    </message>
+    <message>
+        <source>Scan Recipe</source>
+        <translation>Scan Recipe</translation>
+    </message>
+    <message>
+        <source>Scanning and verifying pure C ABI extension plugins...</source>
+        <translation>Scanning and verifying pure C ABI extension plugins...</translation>
+    </message>
+    <message>
+        <source>Select All</source>
+        <translation>Select All</translation>
+    </message>
+    <message>
+        <source>Select Custom Format / RAW Image</source>
+        <translation>Select Custom Format / RAW Image</translation>
+    </message>
+    <message>
+        <source>Select None</source>
+        <translation>Select None</translation>
+    </message>
+    <message>
+        <source>Select a saved custom format preset</source>
+        <translation>Select a saved custom format preset</translation>
+    </message>
+    <message>
+        <source>Select interface language (zh_CN / en_US)</source>
+        <translation>Select interface language (zh_CN / en_US)</translation>
+    </message>
+    <message>
+        <source>Session Locked — Authenticate to Unlock</source>
+        <translation>Session Locked — Authenticate to Unlock</translation>
+    </message>
+    <message>
+        <source>Session idle timeout reached; automatically locked to Operator role</source>
+        <translation>Session idle timeout reached; automatically locked to Operator role</translation>
+    </message>
+    <message>
+        <source>Session locked: privileged controls disabled</source>
+        <translation>Session locked: privileged controls disabled</translation>
+    </message>
+    <message>
+        <source>Session locked: privileged controls disabled. Click to enter password or switch account</source>
+        <translation>Session locked: privileged controls disabled. Click to enter password or switch account</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>Settings</translation>
+    </message>
+    <message>
+        <source>Settings...</source>
+        <translation>Settings...</translation>
+    </message>
+    <message>
+        <source>Severity</source>
+        <translation>Severity</translation>
+    </message>
+    <message>
+        <source>Shortcuts</source>
+        <translation>Shortcuts</translation>
+    </message>
+    <message>
+        <source>Show Main Window</source>
+        <translation>Show Main Window</translation>
+    </message>
+    <message>
+        <source>Show in System Explorer</source>
+        <translation>Show in System Explorer</translation>
+    </message>
+    <message>
+        <source>Show supported CT and image files only (all system files by default)</source>
+        <translation>Show supported CT and image files only (all system files by default)</translation>
+    </message>
+    <message>
+        <source>Sign In</source>
+        <translation>Sign In</translation>
+    </message>
+    <message>
+        <source>Sign In &amp; Switch Role</source>
+        <translation>Sign In &amp; Switch Role</translation>
+    </message>
+    <message>
+        <source>Sign In or Switch Operator Role</source>
+        <translation>Sign In or Switch Operator Role</translation>
+    </message>
+    <message>
+        <source>Simulated device mode: cannot substitute for real hardware or safety interlock acceptance</source>
+        <translation>Simulated device mode: cannot substitute for real hardware or safety interlock acceptance</translation>
+    </message>
+    <message>
+        <source>Single-click to open image</source>
+        <translation>Single-click to open image</translation>
+    </message>
+    <message>
+        <source>Slice Index (Z)</source>
+        <translation>Slice Index (Z)</translation>
+    </message>
+    <message>
+        <source>Small Focus</source>
+        <translation>Small Focus</translation>
+    </message>
+    <message>
+        <source>Software beam-off command (F12), not a hardware E-Stop circuit</source>
+        <translation>Software beam-off command (F12), not a hardware E-Stop circuit</translation>
+    </message>
+    <message>
+        <source>Source Pixels (preserves source file)</source>
+        <translation>Source Pixels (preserves source file)</translation>
+    </message>
+    <message>
+        <source>Source Type</source>
+        <translation>Source Type</translation>
+    </message>
+    <message>
+        <source>Specification &amp; Status</source>
+        <translation>Specification &amp; Status</translation>
+    </message>
+    <message>
+        <source>Split &amp; Windows</source>
+        <translation>Split &amp; Windows</translation>
+    </message>
+    <message>
+        <source>Split Horizontal</source>
+        <translation>Split Horizontal</translation>
+    </message>
+    <message>
+        <source>Split Vertical</source>
+        <translation>Split Vertical</translation>
+    </message>
+    <message>
+        <source>Stale</source>
+        <translation>Stale</translation>
+    </message>
+    <message>
+        <source>Start Scan</source>
+        <translation>Start Scan</translation>
+    </message>
+    <message>
+        <source>Started acquisition run %1</source>
+        <translation>Started acquisition run %1</translation>
+    </message>
+    <message>
+        <source>Status</source>
+        <translation>Status</translation>
+    </message>
+    <message>
+        <source>Step CT</source>
+        <translation>Step CT</translation>
+    </message>
+    <message>
+        <source>Stop / Abort</source>
+        <translation>Stop / Abort</translation>
+    </message>
+    <message>
+        <source>Stop Scan</source>
+        <translation>Stop Scan</translation>
+    </message>
+    <message>
+        <source>Stopping</source>
+        <translation>Stopping</translation>
+    </message>
+    <message>
+        <source>Switch Account</source>
+        <translation>Switch Account</translation>
+    </message>
+    <message>
+        <source>Switched to operating pair %1</source>
+        <translation>Switched to operating pair %1</translation>
+    </message>
+    <message>
+        <source>Switching</source>
+        <translation>Switching</translation>
+    </message>
+    <message>
+        <source>System is fault-locked; reset after confirming safety recovery</source>
+        <translation>System is fault-locked; reset after confirming safety recovery</translation>
+    </message>
+    <message>
+        <source>System state: %1</source>
+        <translation>System state: %1</translation>
+    </message>
+    <message>
+        <source>Task Queue</source>
+        <translation>Task Queue</translation>
+    </message>
+    <message>
+        <source>The following %1 images have unsaved pixel modifications or in-memory results</source>
+        <translation>The following %1 images have unsaved pixel modifications or in-memory results</translation>
+    </message>
+    <message>
+        <source>The following image has unsaved pixel modifications</source>
+        <translation>The following image has unsaved pixel modifications</translation>
+    </message>
+    <message>
+        <source>Theme &amp; Typography</source>
+        <translation>Theme &amp; Typography</translation>
+    </message>
+    <message>
+        <source>This Admin account still uses its initial password. Update and confirm it before entering privileged management.</source>
+        <translation>This Admin account still uses its initial password. Update and confirm it before entering privileged management.</translation>
+    </message>
+    <message>
+        <source>Time</source>
+        <translation>Time</translation>
+    </message>
+    <message>
+        <source>Top</source>
+        <translation>Top</translation>
+    </message>
+    <message>
+        <source>Tube Current</source>
+        <translation>Tube Current</translation>
+    </message>
+    <message>
+        <source>Tube Voltage</source>
+        <translation>Tube Voltage</translation>
+    </message>
+    <message>
+        <source>Unable to load hardware deployment config %1:
+%2</source>
+        <translation>Unable to load hardware deployment config %1:
+%2</translation>
+    </message>
+    <message>
+        <source>Unable to register module: %1</source>
+        <translation>Unable to register module: %1</translation>
+    </message>
+    <message>
+        <source>Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!
+Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
+
+Beam-off status: %1
+Motion status: %2</source>
+        <translation>Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!
+Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
+
+Beam-off status: %1
+Motion status: %2</translation>
+    </message>
+    <message>
+        <source>Unacknowledged</source>
+        <translation>Unacknowledged</translation>
+    </message>
+    <message>
+        <source>Unconfigured</source>
+        <translation>Unconfigured</translation>
+    </message>
+    <message>
+        <source>Undo</source>
+        <translation>Undo</translation>
+    </message>
+    <message>
+        <source>Undo &amp; Redo</source>
+        <translation>Undo &amp; Redo</translation>
+    </message>
+    <message>
+        <source>Unknown</source>
+        <translation>Unknown</translation>
+    </message>
+    <message>
+        <source>Unknown Pair</source>
+        <translation>Unknown Pair</translation>
+    </message>
+    <message>
+        <source>Unpin (Dock)</source>
+        <translation>Unpin (Dock)</translation>
+    </message>
+    <message>
+        <source>Unsupported image extension: %1</source>
+        <translation>Unsupported image extension: %1</translation>
+    </message>
+    <message>
+        <source>Username</source>
+        <translation>Username</translation>
+    </message>
+    <message>
+        <source>Users &amp; Permissions</source>
+        <translation>Users &amp; Permissions</translation>
+    </message>
+    <message>
+        <source>VS 2026 Cool Breeze</source>
+        <translation>VS 2026 Cool Breeze</translation>
+    </message>
+    <message>
+        <source>VS 2026 Dark</source>
+        <translation>VS 2026 Dark</translation>
+    </message>
+    <message>
+        <source>VS 2026 Light</source>
+        <translation>VS 2026 Light</translation>
+    </message>
+    <message>
+        <source>Validated</source>
+        <translation>Validated</translation>
+    </message>
+    <message>
+        <source>Verify / Resume</source>
+        <translation>Verify / Resume</translation>
+    </message>
+    <message>
+        <source>Version / ABI</source>
+        <translation>Version / ABI</translation>
+    </message>
+    <message>
+        <source>View</source>
+        <translation>View</translation>
+    </message>
+    <message>
+        <source>Visual Studio 2026 Fluent UI Dark, Light, or Cool Breeze engineering theme</source>
+        <translation>Visual Studio 2026 Fluent UI Dark, Light, or Cool Breeze engineering theme</translation>
+    </message>
+    <message>
+        <source>Waiting for valid parameters...</source>
+        <translation>Waiting for valid parameters...</translation>
+    </message>
+    <message>
+        <source>Warning</source>
+        <translation>Warning</translation>
+    </message>
+    <message>
+        <source>When header skip bytes change, dimensions are preferentially parsed from file header</source>
+        <translation>When header skip bytes change, dimensions are preferentially parsed from file header</translation>
+    </message>
+    <message>
+        <source>Width</source>
+        <translation>Width</translation>
+    </message>
+    <message>
+        <source>Window Placement</source>
+        <translation>Window Placement</translation>
+    </message>
+    <message>
+        <source>Window/Level Map</source>
+        <translation>Window/Level Map</translation>
+    </message>
+    <message>
+        <source>Window/Level · Gamma · Interactive Grayscale Histogram</source>
+        <translation>Window/Level · Gamma · Interactive Grayscale Histogram</translation>
+    </message>
+    <message>
+        <source>Working image saved losslessly and verified</source>
+        <translation>Working image saved losslessly and verified</translation>
+    </message>
+    <message>
+        <source>Workspace</source>
+        <translation>Workspace</translation>
+    </message>
+    <message>
+        <source>X-RAY ON · EMISSION ACTIVE</source>
+        <translation>X-RAY ON · EMISSION ACTIVE</translation>
+    </message>
+    <message>
+        <source>X-RAY ON · INTERLOCK FAULT</source>
+        <translation>X-RAY ON · INTERLOCK FAULT</translation>
+    </message>
+    <message>
+        <source>X-Ray Source</source>
+        <translation>X-Ray Source</translation>
+    </message>
+    <message>
+        <source>Zoom In</source>
+        <translation>Zoom In</translation>
+    </message>
+    <message>
+        <source>Zoom Out</source>
+        <translation>Zoom Out</translation>
+    </message>
+    <message>
+        <source>e.g. operator / engineer / admin</source>
+        <translation>e.g. operator / engineer / admin</translation>
+    </message>
+    <message>
+        <source>— Select Saved Preset —</source>
+        <translation>— Select Saved Preset —</translation>
+    </message>
+</context>
+<context>
+    <name>CtDynamic</name>
+    <message>
+        <source>BM3D 降噪</source>
+        <translation>BM3D Denoise</translation>
+    </message>
+    <message>
+        <source>CLAHE 增强</source>
+        <translation>CLAHE Enhancement</translation>
+    </message>
+    <message>
+        <source>FFT 频域滤波</source>
+        <translation>FFT Filter</translation>
+    </message>
+    <message>
+        <source>USM 锐化</source>
+        <translation>USM Sharpen</translation>
+    </message>
+    <message>
+        <source>三点角度测量（起点 → 顶点 → 终点）</source>
+        <translation>Measure angle using three points (start -&gt; vertex -&gt; end)</translation>
+    </message>
+    <message>
+        <source>两点直线测距，支持自动亚像素边界识别</source>
+        <translation>Measure point-to-point distance with optional subpixel edge detection</translation>
+    </message>
+    <message>
+        <source>中值滤波</source>
+        <translation>Median Filter</translation>
+    </message>
+    <message>
+        <source>像素灰度反转</source>
+        <translation>Invert Pixels</translation>
+    </message>
+    <message>
+        <source>双边滤波</source>
+        <translation>Bilateral Filter</translation>
+    </message>
+    <message>
+        <source>反卷积复原</source>
+        <translation>Deconvolution</translation>
+    </message>
+    <message>
+        <source>各向异性扩散</source>
+        <translation>Anisotropic Diffusion</translation>
+    </message>
+    <message>
+        <source>同态滤波</source>
+        <translation>Homomorphic Filter</translation>
+    </message>
+    <message>
+        <source>圆形面积</source>
+        <translation>Circle Area</translation>
+    </message>
+    <message>
+        <source>圆心拖动测圆面积、直径、周长与 ROI 灰度统计</source>
+        <translation>Drag from center to measure circle area, diameter, perimeter, and ROI statistics</translation>
+    </message>
+    <message>
+        <source>均值滤波</source>
+        <translation>Mean Filter</translation>
+    </message>
+    <message>
+        <source>坏点校正</source>
+        <translation>Defect Correction</translation>
+    </message>
+    <message>
+        <source>基础与保边降噪</source>
+        <translation>Basic &amp; Edge-Preserving Denoise</translation>
+    </message>
+    <message>
+        <source>多帧递归滤波</source>
+        <translation>Temporal Recursive Filter</translation>
+    </message>
+    <message>
+        <source>多边形面积</source>
+        <translation>Polygon Area</translation>
+    </message>
+    <message>
+        <source>多频带增强</source>
+        <translation>Multiband Enhancement</translation>
+    </message>
+    <message>
+        <source>对比与锐化</source>
+        <translation>Contrast &amp; Sharpening</translation>
+    </message>
+    <message>
+        <source>对角拖动测矩形面积、宽高、周长与 ROI 灰度统计</source>
+        <translation>Drag diagonally to measure rectangle area, width/height, perimeter, and ROI stats</translation>
+    </message>
+    <message>
+        <source>导向滤波</source>
+        <translation>Guided Filter</translation>
+    </message>
+    <message>
+        <source>小波降噪</source>
+        <translation>Wavelet Denoise</translation>
+    </message>
+    <message>
+        <source>平场校正</source>
+        <translation>Flat Field Calibration</translation>
+    </message>
+    <message>
+        <source>形态学处理</source>
+        <translation>Morphology</translation>
+    </message>
+    <message>
+        <source>总变分降噪</source>
+        <translation>Total Variation Denoise</translation>
+    </message>
+    <message>
+        <source>拖动测椭圆面积，按住 Shift 保持正圆；自动计算周长与 ROI 灰度统计</source>
+        <translation>Drag to measure ellipse area (hold Shift for circle), perimeter, and ROI stats</translation>
+    </message>
+    <message>
+        <source>插件扩展</source>
+        <translation>Extension Plugins</translation>
+    </message>
+    <message>
+        <source>散射校正</source>
+        <translation>Scatter Correction</translation>
+    </message>
+    <message>
+        <source>显示与直方图</source>
+        <translation>Display &amp; Histogram</translation>
+    </message>
+    <message>
+        <source>暗场校正</source>
+        <translation>Dark Field Calibration</translation>
+    </message>
+    <message>
+        <source>校准与平均</source>
+        <translation>Calibration &amp; Averaging</translation>
+    </message>
+    <message>
+        <source>椭圆/圆面积</source>
+        <translation>Ellipse/Circle Area</translation>
+    </message>
+    <message>
+        <source>灰度剖面</source>
+        <translation>Grayscale Profile</translation>
+    </message>
+    <message>
+        <source>直方图均衡化</source>
+        <translation>Histogram Equalization</translation>
+    </message>
+    <message>
+        <source>直线测量</source>
+        <translation>Line Measurement</translation>
+    </message>
+    <message>
+        <source>矩形面积</source>
+        <translation>Rectangle Area</translation>
+    </message>
+    <message>
+        <source>绘制剖面线，实时查看沿线 8/16-bit 原始灰度剖面曲线与梯度统计</source>
+        <translation>Draw a profile line to inspect live 8/16-bit intensity profile and gradient statistics</translation>
+    </message>
+    <message>
+        <source>维纳滤波</source>
+        <translation>Wiener Filter</translation>
+    </message>
+    <message>
+        <source>背景减除</source>
+        <translation>Background Subtraction</translation>
+    </message>
+    <message>
+        <source>角度测量</source>
+        <translation>Angle Measurement</translation>
+    </message>
+    <message>
+        <source>连续点击添加顶点、双击或右键闭合测任意多边形面积与 ROI 统计</source>
+        <translation>Click vertices, double-click or right-click to close polygon area and ROI stats</translation>
+    </message>
+    <message>
+        <source>非局部均值</source>
+        <translation>Non-Local Means</translation>
+    </message>
+    <message>
+        <source>频域与形态学</source>
+        <translation>Frequency &amp; Morphology</translation>
+    </message>
+    <message>
+        <source>高斯滤波</source>
+        <translation>Gaussian Filter</translation>
+    </message>
+    <message>
+        <source>高级与时域降噪</source>
+        <translation>Advanced &amp; Temporal Denoise</translation>
+    </message>
+</context>
+</TS>

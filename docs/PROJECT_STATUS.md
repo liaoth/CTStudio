@@ -20,7 +20,7 @@
 | `templates`、`cmake` | 可安装WorkbenchKit的find_package配置与独立应用模板 |
 | `tests`、`tests/visual` | 框架、迁移、采集、处理、视觉/交互回归 |
 | `third_party/edges_subpix` | 保留许可的第三方源码，禁止与本项目代码混淆归属 |
-| `resources/icons/fluent` | 固定版本1.1.347完整SVG及许可；不得作为清理对象 |
+| `resources/icons/curated` | 由 `tools/sync-fluent-icons.py` 精选并经 Qt `.rcc` 编译入库的 Fluent 1.1.347 SVG 与许可；不得作为清理对象 |
 | `out` | 被Git忽略的构建、测试和本机验收产物；不是源码输入 |
 
 ## 当前能力与边界

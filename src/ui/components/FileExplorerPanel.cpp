@@ -10,6 +10,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
@@ -46,19 +47,19 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     quickRootCombo_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 
     upBtn_ = new QToolButton(this);
-    upBtn_->setToolTip(QStringLiteral("上一级目录"));
+    upBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Parent Directory"));
     upBtn_->setAutoRaise(true);
     IconManager::instance().bind(upBtn_, QStringLiteral("arrow_up"), 16);
 
     refreshBtn_ = new QToolButton(this);
-    refreshBtn_->setToolTip(QStringLiteral("刷新文件列表"));
+    refreshBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Refresh File List"));
     refreshBtn_->setAutoRaise(true);
     IconManager::instance().bind(refreshBtn_, QStringLiteral("arrow_sync"), 16);
 
     filterImagesBtn_ = new QToolButton(this);
     filterImagesBtn_->setCheckable(true);
     filterImagesBtn_->setChecked(false);
-    filterImagesBtn_->setToolTip(QStringLiteral("仅显示支持的 CT 与图像文件（默认显示全部系统文件）"));
+    filterImagesBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Show supported CT and image files only (all system files by default)"));
     filterImagesBtn_->setAutoRaise(true);
     IconManager::instance().bind(filterImagesBtn_, QStringLiteral("filter"), 16);
 
@@ -77,8 +78,8 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     // Row 2: Editable path bar
     pathEdit_ = new QLineEdit(this);
     pathEdit_->setObjectName(QStringLiteral("FileExplorerPathEdit"));
-    pathEdit_->setPlaceholderText(QStringLiteral("输入目录路径并回车"));
-    pathEdit_->setToolTip(QStringLiteral("输入目录路径并回车；留空显示此电脑全部磁盘。"));
+    pathEdit_->setPlaceholderText(QCoreApplication::translate("CtStudio", "Enter directory path and press Enter"));
+    pathEdit_->setToolTip(QCoreApplication::translate("CtStudio", "Enter directory path and press Enter; leave blank to show all drives."));
     root->addWidget(pathEdit_);
 
     // Row 3: System file tree (shows all drives, folders, and files)
@@ -115,7 +116,7 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     auto *footRow = new QHBoxLayout;
     footRow->setContentsMargins(2, 0, 2, 0);
     footRow->setSpacing(6);
-    singleClickCheck_ = new QCheckBox(QStringLiteral("单击直接打开图像"), this);
+    singleClickCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Single-click to open image"), this);
     singleClickCheck_->setChecked(AppSettings::instance().fileExplorerSingleClickOpen());
     footRow->addWidget(singleClickCheck_);
     footRow->addStretch(1);
@@ -173,22 +174,22 @@ void FileExplorerPanel::populateQuickRoots() {
     const QSignalBlocker block(quickRootCombo_);
     const QString previous = quickRootCombo_->currentData().toString();
     quickRootCombo_->clear();
-    quickRootCombo_->addItem(QStringLiteral("此电脑（全部磁盘）"), QString());
+    quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "All Drives"), QString());
 
     const QString lastDir = AppSettings::instance().lastImageDirectory();
     if (!lastDir.isEmpty() && QDir(lastDir).exists()) {
-        quickRootCombo_->addItem(QStringLiteral("最近图像目录"), lastDir);
+        quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "Recent Image Folder"), lastDir);
     }
     const QString desktop = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
-    if (!desktop.isEmpty()) quickRootCombo_->addItem(QStringLiteral("桌面"), desktop);
+    if (!desktop.isEmpty()) quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "Desktop"), desktop);
     const QString docs = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    if (!docs.isEmpty()) quickRootCombo_->addItem(QStringLiteral("文档"), docs);
+    if (!docs.isEmpty()) quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "Documents"), docs);
     const QString pics = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
-    if (!pics.isEmpty()) quickRootCombo_->addItem(QStringLiteral("图片"), pics);
+    if (!pics.isEmpty()) quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "Pictures"), pics);
 
     for (const QFileInfo &drive : QDir::drives()) {
         const QString p = drive.absoluteFilePath();
-        quickRootCombo_->addItem(QStringLiteral("磁盘 %1").arg(QDir::toNativeSeparators(p)), p);
+        quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "Drive %1").arg(QDir::toNativeSeparators(p)), p);
     }
 
     const int prevIdx = quickRootCombo_->findData(previous);
@@ -266,22 +267,22 @@ void FileExplorerPanel::showContextMenu(const QPoint &pos) {
 
     QMenu menu(this);
     if (fi.isDir()) {
-        menu.addAction(QStringLiteral("进入该目录"), this,
+        menu.addAction(QCoreApplication::translate("CtStudio", "Open Directory"), this,
                        [this, filePath]() { setRootDirectory(filePath); });
     } else {
-        menu.addAction(QStringLiteral("打开图像"), this, [this, filePath]() {
+        menu.addAction(QCoreApplication::translate("CtStudio", "Open Image"), this, [this, filePath]() {
             if (onOpenImageRequested) onOpenImageRequested(filePath);
         });
-        menu.addAction(QStringLiteral("按 RAW 参数导入…"), this, [this, filePath]() {
+        menu.addAction(QCoreApplication::translate("CtStudio", "Import as Custom / RAW..."), this, [this, filePath]() {
             if (onOpenAsRawRequested) onOpenAsRawRequested(filePath);
         });
         menu.addSeparator();
     }
-    menu.addAction(QStringLiteral("在系统资源管理器中显示"), this, [fi]() {
+    menu.addAction(QCoreApplication::translate("CtStudio", "Show in System Explorer"), this, [fi]() {
         const QString dirPath = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
         QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
     });
-    menu.addAction(QStringLiteral("复制完整路径"), this, [filePath]() {
+    menu.addAction(QCoreApplication::translate("CtStudio", "Copy Full Path"), this, [filePath]() {
         QApplication::clipboard()->setText(QDir::toNativeSeparators(filePath));
     });
     menu.exec(tree_->viewport()->mapToGlobal(pos));

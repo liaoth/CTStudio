@@ -1,0 +1,119 @@
+/* ============================================================================
+ * WorkbenchKit Default SARibbon Stylesheet Template
+ * Fallback chrome stylesheet when the host application does not supply custom QSS.
+ * ============================================================================ */
+
+SARibbonBar, SARibbonTabBar {
+  background: @TOP;
+  color: @TEXT;
+  border: none;
+}
+SARibbonStackedWidget, SARibbonCategory {
+  background: @PANEL;
+  color: @TEXT;
+  border: none;
+  border-bottom: 1px solid @BORDER;
+}
+SARibbonPanel {
+  background: @PANEL;
+  color: @TEXT;
+  border: none;
+  border-right: 1px solid @BORDER;
+  margin: 2px 0px;
+}
+SARibbonPanelLabel {
+  color: @MUTED;
+  background: transparent;
+  border: none;
+  font-size: 9pt;
+  padding-top: 1px;
+}
+SARibbonSeparatorWidget {
+  background: @BORDER;
+}
+SARibbonTabBar::tab {
+  color: @MUTED;
+  background: transparent;
+  padding: 3px 14px;
+  min-width: 58px;
+  margin: 0px 2px 0px 0px;
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+  border-bottom: 2px solid transparent;
+}
+SARibbonTabBar::tab:hover {
+  background: @HOVER;
+  color: @TEXT;
+}
+SARibbonTabBar::tab:selected {
+  background: @PANEL;
+  color: @TEXT;
+  font-weight: 600;
+  border-bottom: 2px solid @ACCENT;
+}
+SARibbonToolButton {
+  color: @TEXT;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+SARibbonToolButton:hover {
+  background: @HOVER;
+  border-color: @BORDER;
+}
+SARibbonToolButton:pressed {
+  background: @BORDER;
+}
+QLabel#WorkbenchTitleContext {
+  color: @CONTEXT_TEXT;
+  background: transparent;
+  font-weight: 500;
+}
+QLineEdit#CommandSearch {
+  color: @TEXT;
+  background: @SEARCH_BG;
+  border: 1px solid @BORDER;
+  border-radius: 7px;
+  padding: 2px 10px;
+}
+QLineEdit#CommandSearch:hover {
+  border-color: @MUTED;
+}
+QLineEdit#CommandSearch:focus {
+  border-color: @ACCENT;
+  background: @PANEL;
+}
+QToolBar#TitleQuickBar {
+  background: transparent;
+  border: none;
+  spacing: 3px;
+}
+QToolBar#TitleQuickBar QToolButton, QToolButton#TitleSearchButton {
+  background: transparent;
+  color: @TEXT;
+  border: none;
+  border-radius: 6px;
+  padding: 2px;
+}
+QToolBar#TitleQuickBar QToolButton:hover, QToolButton#TitleSearchButton:hover {
+  background: @HOVER;
+}
+QToolBar#TitleQuickBar QToolButton:pressed, QToolButton#TitleSearchButton:pressed {
+  background: @BORDER;
+}
+SARibbonSystemToolButton {
+  color: @TEXT;
+  qproperty-glyphColor: @TEXT;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+}
+SARibbonSystemToolButton:hover {
+  background: @HOVER;
+}
+SARibbonSystemToolButton#SACloseWindowButton:hover {
+  background: #C42B1C;
+  color: #FFFFFF;
+  qproperty-glyphColor: #FFFFFF;
+}

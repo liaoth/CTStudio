@@ -38,6 +38,8 @@ struct AlarmAuditService::Impl {
     mutable std::mutex mutex;
     std::uint64_t nextAlarmId = 0;
     std::uint64_t nextAuditSeq = 0;
+    std::string activeUserId = "operator";
+    UserRole activeRole = UserRole::Operator;
     std::vector<AlarmRecord> alarms;
     std::vector<AuditRecord> audits;
     std::function<void()> onChange;
@@ -160,6 +162,17 @@ std::size_t AlarmAuditService::activeAlarmCount() const {
         [](const AlarmRecord &a) { return a.active; }));
 }
 
+void AlarmAuditService::setActiveActor(const std::string &userId, UserRole role) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->activeUserId = userId.empty() ? "operator" : userId;
+    impl_->activeRole = role;
+}
+
+std::string AlarmAuditService::activeActorUserId() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->activeUserId;
+}
+
 void AlarmAuditService::recordAudit(UserRole role,
                                     const std::string &category,
                                     const std::string &deviceId,
@@ -174,8 +187,10 @@ void AlarmAuditService::recordAudit(UserRole role,
         AuditRecord rec;
         rec.sequence = ++impl_->nextAuditSeq;
         rec.timestamp = SystemClock::now();
-        rec.actorRole =
-            (role == UserRole::MaintenanceEngineer) ? "Maintenance" : "Operator";
+        rec.actorUserId = (role == impl_->activeRole && !impl_->activeUserId.empty())
+                              ? impl_->activeUserId
+                              : std::string(toString(role));
+        rec.actorRole = toString(role);
         rec.category = category;
         rec.deviceId = deviceId;
         rec.runId = runId;
@@ -260,6 +275,7 @@ std::string AlarmAuditService::exportRedactedDiagnosticsJson(
         QJsonObject obj;
         obj.insert(QStringLiteral("sequence"), static_cast<qint64>(e.sequence));
         obj.insert(QStringLiteral("timestampEpochMs"), isoTimestamp(e.timestamp));
+        obj.insert(QStringLiteral("actorUserId"), QString::fromStdString(e.actorUserId));
         obj.insert(QStringLiteral("actorRole"), QString::fromStdString(e.actorRole));
         obj.insert(QStringLiteral("category"), QString::fromStdString(e.category));
         obj.insert(QStringLiteral("deviceId"), QString::fromStdString(e.deviceId));
