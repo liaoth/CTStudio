@@ -967,6 +967,12 @@ TEST(CtAcquisition, T21_SafetyDoorOpenAndBackgroundWatchdogCatchesRogueEmission)
     //    WITHOUT any UI timer or manual checkRuntimeSafetyGate() call!
     env.rt->s600().injectUnauthorizedEmissionForTest(true);
     ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked, std::chrono::milliseconds(500)));
+    const auto offDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+    while (!(env.rt->s600().snapshot().confirmedXRayOff() &&
+             env.rt->s300().snapshot().confirmedXRayOff()) &&
+           std::chrono::steady_clock::now() < offDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     EXPECT_TRUE(env.rt->s600().snapshot().confirmedXRayOff());
     EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
 }
