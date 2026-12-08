@@ -14,6 +14,7 @@
 #include "ui/windows/SplashScreen.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "diagnostics/CrashHandler.h"
+#include "security/OfflineAuthRecovery.h"
 #include "imaging/ImageProcessingRuntime.h"
 #include "plugins/PluginManager.h"
 #include "processing/CvQtBridge.h"
@@ -39,6 +40,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -136,11 +138,16 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     // Verify live Area DR stream into ImageWindow viewport (uses isolated snapshot project dir!)
     {
         ct::acq::ScanRecipe previewRecipe;
-        previewRecipe.pair = runtime.devices().activePair();
-        previewRecipe.kind = ct::acq::ScanKind::AreaDR;
-        previewRecipe.tubeKv = 120.0;
-        previewRecipe.tubeMicroAmp = 150.0;
-        previewRecipe.frameCount = 2;
+        if (const auto approved = runtime.acquisition().defaultApprovedRecipe(
+                runtime.devices().activePair(), ct::acq::ScanKind::AreaDR)) {
+            previewRecipe = *approved;
+        } else {
+            previewRecipe.pair = runtime.devices().activePair();
+            previewRecipe.kind = ct::acq::ScanKind::AreaDR;
+            previewRecipe.tubeKv = 120.0;
+            previewRecipe.tubeMicroAmp = 150.0;
+            previewRecipe.frameCount = 2;
+        }
         if (runtime.acquisition().startRun(previewRecipe).ok()) {
             runtime.acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
             devices.refreshPanelsAndLiveStream();
@@ -268,6 +275,12 @@ int main(int argc, char *argv[]) {
         QStringLiteral("Override 4343HE read-only config directory."), QStringLiteral("dir"));
     QCommandLineOption varexWorkDirOption(QStringLiteral("varex-work-dir"),
         QStringLiteral("Override 4343HE working copy config directory."), QStringLiteral("dir"));
+    QCommandLineOption recoverAuthStoreOption(QStringLiteral("recover-auth-store"),
+        QStringLiteral("Offline maintenance recovery for a confirmed corrupted users.json file."),
+        QStringLiteral("path"));
+    QCommandLineOption recoveryReasonOption(QStringLiteral("recovery-reason"),
+        QStringLiteral("Audit reason recorded during offline credential store recovery."),
+        QStringLiteral("reason"));
     parser.addOption(langOption);
     parser.addOption(snapshotOption);
     parser.addOption(noRestoreOption);
@@ -281,9 +294,24 @@ int main(int argc, char *argv[]) {
     parser.addOption(varexSdkDirOption);
     parser.addOption(varexConfigDirOption);
     parser.addOption(varexWorkDirOption);
+    parser.addOption(recoverAuthStoreOption);
+    parser.addOption(recoveryReasonOption);
     parser.addPositionalArgument(QStringLiteral("images"),
         QStringLiteral("Image files to open on startup."), QStringLiteral("[images...]"));
     parser.process(application);
+    if (parser.isSet(recoverAuthStoreOption)) {
+        const std::filesystem::path storePath(
+            parser.value(recoverAuthStoreOption).toStdWString());
+        const std::string reason = parser.value(recoveryReasonOption).toStdString();
+        std::string recErr;
+        if (!ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+                storePath, reason, &recErr)) {
+            std::fprintf(stderr, "Offline auth recovery rejected: %s\n", recErr.c_str());
+            return 2;
+        }
+        std::fprintf(stdout, "Recovered corrupted auth store with backup and audit log.\n");
+        return 0;
+    }
     const QString requestedLang = parser.isSet(langOption)
                                       ? parser.value(langOption)
                                       : ct::AppSettings::instance().language();

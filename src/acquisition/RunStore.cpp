@@ -424,6 +424,8 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
     QJsonObject recipeObj{
         {QStringLiteral("formatVersion"), 2},
         {QStringLiteral("recipeId"), QString::fromStdString(frozenRecipe.recipeId)},
+        {QStringLiteral("recipeVersion"), static_cast<qint64>(frozenRecipe.recipeVersion)},
+        {QStringLiteral("approvedBy"), QString::fromStdString(frozenRecipe.approvedBy)},
         {QStringLiteral("name"), QString::fromStdString(frozenRecipe.name)},
         {QStringLiteral("pair"), QString::fromLatin1(toString(frozenRecipe.pair))},
         {QStringLiteral("kind"), QString::fromLatin1(toString(frozenRecipe.kind))},

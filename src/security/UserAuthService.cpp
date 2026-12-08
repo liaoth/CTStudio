@@ -1,4 +1,5 @@
 #include "UserAuthService.h"
+#include "OfflineAuthRecovery.h"
 
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <map>
 #include <mutex>
 
 namespace ct::security {
@@ -107,6 +109,11 @@ std::filesystem::path defaultStoreLocation() {
 } // namespace
 
 struct UserAuthService::Impl {
+    struct RuntimeLockoutState {
+        int failedAttempts = 0;
+        std::int64_t lockedUntilEpochMs = 0;
+    };
+
     std::filesystem::path storePath;
     std::function<std::int64_t()> clockMsFn;
     int kdfIterations = 100000;
@@ -117,6 +124,8 @@ struct UserAuthService::Impl {
     std::string storeError;
     SecurityPolicy policy;
     std::vector<StoredAccount> accounts;
+    // Monotonic runtime lockout state surviving failed disk writes & mutation rollbacks.
+    std::map<std::string, RuntimeLockoutState> runtimeLockout;
 
     std::string sessionUserId = "operator";
     acq::UserRole sessionRole = acq::UserRole::Operator;
@@ -125,6 +134,40 @@ struct UserAuthService::Impl {
     std::string pendingPasswordChangeUserId;
     std::int64_t lastActivityMs = 0;
     std::function<void()> onChange;
+
+    std::filesystem::path recoveryVerifierPath() const {
+        if (storePath.empty()) return {};
+        return std::filesystem::path(storePath.wstring() + L".recovery.json");
+    }
+
+    std::filesystem::path recoveryAuditPath() const {
+        if (storePath.empty()) return {};
+        return std::filesystem::path(storePath.wstring() + L".recovery.audit.jsonl");
+    }
+
+    void appendRecoveryAuditLocked(const std::string &mode, const std::string &reason) const {
+        const auto auditPath = recoveryAuditPath();
+        if (auditPath.empty()) return;
+        QJsonObject ev{
+            {QStringLiteral("timestampEpochMs"), static_cast<qint64>(nowMs())},
+            {QStringLiteral("mode"), QString::fromStdString(mode)},
+            {QStringLiteral("reason"), QString::fromStdString(reason)}};
+        QFile f(QString::fromStdWString(auditPath.wstring()));
+        if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+            f.write(QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
+        }
+    }
+
+    void mergeRuntimeLockoutInto(std::vector<StoredAccount> &vec,
+                                 const std::string &skipUserId = {}) const {
+        for (auto &acc : vec) {
+            if (!skipUserId.empty() && acc.userId == skipUserId) continue;
+            const auto it = runtimeLockout.find(acc.userId);
+            if (it == runtimeLockout.end()) continue;
+            acc.failedAttempts = std::max(acc.failedAttempts, it->second.failedAttempts);
+            acc.lockedUntilEpochMs = std::max(acc.lockedUntilEpochMs, it->second.lockedUntilEpochMs);
+        }
+    }
 
     std::int64_t nowMs() const {
         return clockMsFn ? clockMsFn() : systemClockNowMs();
@@ -441,7 +484,7 @@ AuthResult UserAuthService::authenticate(const std::string &userId,
             return result;
         }
         const std::int64_t now = impl_->nowMs();
-        const auto *acc = impl_->findConst(userId);
+        auto *acc = impl_->findMutable(userId);
         if (!acc) {
             result.errorMessage = "用户名或密码错误";
             return result;
@@ -450,8 +493,17 @@ AuthResult UserAuthService::authenticate(const std::string &userId,
             result.errorMessage = "该账号已被管理员禁用";
             return result;
         }
-        if (acc->lockedUntilEpochMs > now) {
-            const int remSec = static_cast<int>((acc->lockedUntilEpochMs - now + 999) / 1000);
+        int effectiveFailed = acc->failedAttempts;
+        std::int64_t effectiveLockedUntil = acc->lockedUntilEpochMs;
+        if (const auto rlIt = impl_->runtimeLockout.find(userId);
+            rlIt != impl_->runtimeLockout.end()) {
+            effectiveFailed = std::max(effectiveFailed, rlIt->second.failedAttempts);
+            effectiveLockedUntil = std::max(effectiveLockedUntil, rlIt->second.lockedUntilEpochMs);
+            acc->failedAttempts = effectiveFailed;
+            acc->lockedUntilEpochMs = effectiveLockedUntil;
+        }
+        if (effectiveLockedUntil > now) {
+            const int remSec = static_cast<int>((effectiveLockedUntil - now + 999) / 1000);
             result.lockedOut = true;
             result.remainingLockSeconds = std::max(1, remSec);
             result.errorMessage = "连续密码错误次数过多，账号已锁定";
@@ -462,36 +514,32 @@ AuthResult UserAuthService::authenticate(const std::string &userId,
             QByteArray(password.data(), static_cast<qsizetype>(password.size())),
             acc->salt, acc->iterations, kDerivedBytes);
         if (!constantTimeEquals(candidate, acc->hash)) {
-            auto stagedAccounts = impl_->accounts;
-            auto *stagedAcc = Impl::findIn(stagedAccounts, userId);
-            if (stagedAcc) {
-                ++stagedAcc->failedAttempts;
-                if (stagedAcc->failedAttempts >= impl_->policy.maxFailedAttempts) {
-                    stagedAcc->lockedUntilEpochMs =
-                        now + static_cast<std::int64_t>(impl_->policy.lockoutSeconds) * 1000;
-                    result.lockedOut = true;
-                    result.remainingLockSeconds = impl_->policy.lockoutSeconds;
-                    result.errorMessage = "密码错误次数超限，账号已临时锁定";
-                } else {
-                    result.errorMessage = "用户名或密码错误";
-                }
-                if (impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts)) {
-                    impl_->accounts = std::move(stagedAccounts);
-                }
+            // Update monotonic runtime lockout & failure count unconditionally in memory
+            // so disk write failures or transaction rollbacks NEVER disable account lockout.
+            const int nextFailed = effectiveFailed + 1;
+            std::int64_t nextLockedUntil = effectiveLockedUntil;
+            if (nextFailed >= impl_->policy.maxFailedAttempts) {
+                nextLockedUntil = std::max(
+                    nextLockedUntil,
+                    now + static_cast<std::int64_t>(impl_->policy.lockoutSeconds) * 1000);
+                result.lockedOut = true;
+                result.remainingLockSeconds = impl_->policy.lockoutSeconds;
+                result.errorMessage = "密码错误次数超限，账号已临时锁定";
+            } else {
+                result.errorMessage = "用户名或密码错误";
             }
+            acc->failedAttempts = nextFailed;
+            acc->lockedUntilEpochMs = nextLockedUntil;
+            impl_->runtimeLockout[userId] = Impl::RuntimeLockoutState{nextFailed, nextLockedUntil};
+            (void)impl_->writeStoreToDiskLocked(impl_->policy, impl_->accounts);
             return result;
         }
 
-        if (acc->failedAttempts != 0 || acc->lockedUntilEpochMs != 0) {
-            auto stagedAccounts = impl_->accounts;
-            if (auto *stagedAcc = Impl::findIn(stagedAccounts, userId)) {
-                stagedAcc->failedAttempts = 0;
-                stagedAcc->lockedUntilEpochMs = 0;
-            }
-            if (impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts)) {
-                impl_->accounts = std::move(stagedAccounts);
-                acc = impl_->findConst(userId);
-            }
+        if (effectiveFailed != 0 || effectiveLockedUntil != 0) {
+            impl_->runtimeLockout.erase(userId);
+            acc->failedAttempts = 0;
+            acc->lockedUntilEpochMs = 0;
+            (void)impl_->writeStoreToDiskLocked(impl_->policy, impl_->accounts);
         }
 
         if (acc->mustChangePassword) {
@@ -575,6 +623,8 @@ AuthResult UserAuthService::changePassword(const std::string &userId,
         stagedAcc->failedAttempts = 0;
         stagedAcc->lockedUntilEpochMs = 0;
 
+        impl_->mergeRuntimeLockoutInto(stagedAccounts, stagedAcc->userId);
+
         std::string saveErr;
         if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, &saveErr)) {
             result.errorMessage = "保存密码失败：" + saveErr;
@@ -585,6 +635,7 @@ AuthResult UserAuthService::changePassword(const std::string &userId,
         const bool activeMatch = (impl_->sessionUserId == stagedAcc->userId);
         const auto targetRole = stagedAcc->role;
         const auto targetUser = stagedAcc->userId;
+        impl_->runtimeLockout.erase(targetUser);
         impl_->accounts = std::move(stagedAccounts);
         if (promotePending || activeMatch) {
             impl_->pendingPasswordChangeUserId.clear();
@@ -702,16 +753,113 @@ std::string UserAuthService::storeError() const {
     return impl_->storeError;
 }
 
+std::string UserAuthService::provisionRecoveryKey(std::string *error) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->ensureLoadedLocked();
+    if (impl_->storeUnavailable) {
+        if (error) *error = "凭据库已处于不可用状态，无法生成恢复密钥";
+        return {};
+    }
+    if (!impl_->currentHasPermissionLocked(Permission::ManageUsers)) {
+        if (error) *error = "权限不足：仅已解锁管理员可生成恢复密钥";
+        return {};
+    }
+    const auto recPath = impl_->recoveryVerifierPath();
+    if (recPath.empty()) {
+        if (error) *error = "内存凭据库不支持离线恢复密钥预置";
+        return {};
+    }
+
+    const QByteArray rawKey = generateSalt(); // 16 random bytes -> 32 hex chars
+    const std::string keyString = "CTREC-" + rawKey.toHex().toUpper().toStdString();
+    const QByteArray salt = generateSalt();
+    const int iterations = impl_->kdfIterations;
+    const QByteArray digest = pbkdf2Sha256(
+        QByteArray(keyString.data(), static_cast<qsizetype>(keyString.size())),
+        salt, iterations, kDerivedBytes);
+
+    QJsonObject obj{
+        {QStringLiteral("formatVersion"), 1},
+        {QStringLiteral("iterations"), iterations},
+        {QStringLiteral("saltHex"), QString::fromLatin1(salt.toHex())},
+        {QStringLiteral("hashHex"), QString::fromLatin1(digest.toHex())},
+        {QStringLiteral("provisionedBy"), QString::fromStdString(impl_->sessionUserId)},
+        {QStringLiteral("provisionedAtEpochMs"), static_cast<qint64>(impl_->nowMs())}};
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+
+    const QString qRecPath = QString::fromStdWString(recPath.wstring());
+    const QFileInfo fi(qRecPath);
+    if (!QDir().mkpath(fi.absolutePath())) {
+        if (error) *error = "无法创建恢复密钥目录";
+        return {};
+    }
+    QSaveFile out(qRecPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Text) ||
+        out.write(payload) != payload.size() || !out.commit()) {
+        if (error) *error = out.errorString().toStdString();
+        return {};
+    }
+    return keyString;
+}
+
 bool UserAuthService::resetCorruptedStoreForRecovery(const std::string &reason,
+                                                     const std::string &recoveryKey,
                                                      std::string *error) {
-    if (reason.empty()) {
+    const QString cleanReason = QString::fromStdString(reason).trimmed();
+    if (cleanReason.isEmpty()) {
         if (error) *error = "必须提供恢复原因";
+        return false;
+    }
+    const QString cleanKey = QString::fromStdString(recoveryKey).trimmed();
+    if (cleanKey.isEmpty()) {
+        if (error) *error = "必须提供有效的恢复授权密钥";
         return false;
     }
     std::function<void()> cb;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->ensureLoadedLocked();
+        if (!impl_->storeUnavailable) {
+            if (error) *error = "凭据库当前处于健康状态，拒绝执行损坏恢复重置";
+            return false;
+        }
+        const auto recPath = impl_->recoveryVerifierPath();
+        if (recPath.empty()) {
+            if (error) *error = "内存凭据库不支持恢复重置";
+            return false;
+        }
+        QFile rf(QString::fromStdWString(recPath.wstring()));
+        if (!rf.open(QIODevice::ReadOnly)) {
+            if (error) *error = "未找到预置恢复密钥凭据（请使用离线维护恢复工具）";
+            return false;
+        }
+        QJsonParseError pe{};
+        const QJsonDocument rdoc = QJsonDocument::fromJson(rf.readAll(), &pe);
+        if (pe.error != QJsonParseError::NoError || !rdoc.isObject()) {
+            if (error) *error = "预置恢复密钥文件格式损坏";
+            return false;
+        }
+        const QJsonObject robj = rdoc.object();
+        if (robj.value(QStringLiteral("formatVersion")).toInt(-1) != 1) {
+            if (error) *error = "预置恢复密钥文件版本无效";
+            return false;
+        }
+        const int iters = robj.value(QStringLiteral("iterations")).toInt(0);
+        const QByteArray salt = QByteArray::fromHex(
+            robj.value(QStringLiteral("saltHex")).toString().toLatin1());
+        const QByteArray expectedHash = QByteArray::fromHex(
+            robj.value(QStringLiteral("hashHex")).toString().toLatin1());
+        if (iters < kMinIterations || salt.isEmpty() || expectedHash.isEmpty()) {
+            if (error) *error = "预置恢复密钥凭据参数损坏";
+            return false;
+        }
+        const QByteArray candidateHash = pbkdf2Sha256(
+            cleanKey.toUtf8(), salt, iters, static_cast<int>(expectedHash.size()));
+        if (!constantTimeEquals(candidateHash, expectedHash)) {
+            if (error) *error = "恢复授权密钥验证失败";
+            return false;
+        }
+
         if (!impl_->storePath.empty()) {
             std::error_code ec;
             if (std::filesystem::exists(impl_->storePath, ec)) {
@@ -730,8 +878,10 @@ bool UserAuthService::resetCorruptedStoreForRecovery(const std::string &reason,
         if (!impl_->writeStoreToDiskLocked(freshPolicy, defaults, error)) {
             return false;
         }
+        impl_->appendRecoveryAuditLocked("authorized-recovery-key", cleanReason.toStdString());
         impl_->policy = freshPolicy;
         impl_->accounts = std::move(defaults);
+        impl_->runtimeLockout.clear();
         impl_->storeUnavailable = false;
         impl_->storeError.clear();
         impl_->pendingPasswordChangeUserId.clear();
@@ -772,10 +922,13 @@ bool UserAuthService::setSecurityPolicy(const SecurityPolicy &policy, std::strin
     clean.maxFailedAttempts = std::clamp(clean.maxFailedAttempts, 1, 50);
     clean.lockoutSeconds = std::clamp(clean.lockoutSeconds, 1, 86400);
     clean.idleTimeoutSeconds = std::clamp(clean.idleTimeoutSeconds, 0, 86400);
-    if (!impl_->writeStoreToDiskLocked(clean, impl_->accounts, error)) {
+    auto stagedAccounts = impl_->accounts;
+    impl_->mergeRuntimeLockoutInto(stagedAccounts);
+    if (!impl_->writeStoreToDiskLocked(clean, stagedAccounts, error)) {
         return false;
     }
     impl_->policy = clean;
+    impl_->accounts = std::move(stagedAccounts);
     return true;
 }
 
@@ -786,7 +939,13 @@ std::vector<UserAccountInfo> UserAuthService::users() const {
     std::vector<UserAccountInfo> out;
     out.reserve(impl_->accounts.size());
     for (const auto &acc : impl_->accounts) {
-        out.push_back(acc.toPublic());
+        UserAccountInfo info = acc.toPublic();
+        if (const auto rlIt = impl_->runtimeLockout.find(acc.userId);
+            rlIt != impl_->runtimeLockout.end()) {
+            info.failedAttempts = std::max(info.failedAttempts, rlIt->second.failedAttempts);
+            info.lockedUntilEpochMs = std::max(info.lockedUntilEpochMs, rlIt->second.lockedUntilEpochMs);
+        }
+        out.push_back(std::move(info));
     }
     return out;
 }
@@ -835,6 +994,7 @@ bool UserAuthService::createUser(const std::string &userId,
         QByteArray(initialPassword.data(), static_cast<qsizetype>(initialPassword.size())),
         acc.salt, acc.iterations, kDerivedBytes);
     stagedAccounts.push_back(std::move(acc));
+    impl_->mergeRuntimeLockoutInto(stagedAccounts);
     if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
         return false;
     }
@@ -869,6 +1029,7 @@ bool UserAuthService::setUserRole(const std::string &userId,
             return false;
         }
         stagedAcc->role = role;
+        impl_->mergeRuntimeLockoutInto(stagedAccounts);
         if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
             return false;
         }
@@ -913,8 +1074,12 @@ bool UserAuthService::setUserEnabled(const std::string &userId,
             stagedAcc->failedAttempts = 0;
             stagedAcc->lockedUntilEpochMs = 0;
         }
+        impl_->mergeRuntimeLockoutInto(stagedAccounts, enabled ? userId : std::string{});
         if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
             return false;
+        }
+        if (enabled) {
+            impl_->runtimeLockout.erase(userId);
         }
         impl_->accounts = std::move(stagedAccounts);
         if (!enabled && impl_->sessionUserId == userId) {
@@ -962,9 +1127,11 @@ bool UserAuthService::resetUserPassword(const std::string &userId,
     stagedAcc->mustChangePassword = mustChangeOnLogin;
     stagedAcc->failedAttempts = 0;
     stagedAcc->lockedUntilEpochMs = 0;
+    impl_->mergeRuntimeLockoutInto(stagedAccounts, userId);
     if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
         return false;
     }
+    impl_->runtimeLockout.erase(userId);
     impl_->accounts = std::move(stagedAccounts);
     return true;
 }
@@ -998,9 +1165,11 @@ bool UserAuthService::deleteUser(const std::string &userId, std::string *error) 
         std::remove_if(stagedAccounts.begin(), stagedAccounts.end(),
                        [&](const StoredAccount &a) { return a.userId == userId; }),
         stagedAccounts.end());
+    impl_->mergeRuntimeLockoutInto(stagedAccounts);
     if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
         return false;
     }
+    impl_->runtimeLockout.erase(userId);
     impl_->accounts = std::move(stagedAccounts);
     return true;
 }
@@ -1016,3 +1185,102 @@ void UserAuthService::setSessionChangeCallback(std::function<void()> cb) {
 }
 
 } // namespace ct::security
+
+namespace ct::security::offline {
+
+bool recoverCorruptedStoreViaOfflineMaintenance(const std::filesystem::path &storePath,
+                                                 const std::string &reason,
+                                                 std::string *error) {
+    if (storePath.empty()) {
+        if (error) *error = "Credential store path must not be empty";
+        return false;
+    }
+    const QString cleanReason = QString::fromStdString(reason).trimmed();
+    if (cleanReason.isEmpty()) {
+        if (error) *error = "Offline recovery requires a non-empty audit reason";
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(storePath, ec) || ec) {
+        if (error) *error = "Refusing offline recovery: target store file does not exist or cannot be stat'd";
+        return false;
+    }
+
+    UserAuthService probe(storePath);
+    if (probe.isStoreAvailable()) {
+        if (error) *error = "Refusing offline recovery: credential store is healthy";
+        return false;
+    }
+
+    const auto nowMs = systemClockNowMs();
+    const QString qPath = QString::fromStdWString(storePath.wstring());
+    const QString backupPath = QStringLiteral("%1.corrupt.%2.bak").arg(qPath).arg(nowMs);
+    QFile::remove(backupPath);
+    if (!QFile::copy(qPath, backupPath)) {
+        if (error) *error = "Failed to back up corrupted credential store before offline recovery";
+        return false;
+    }
+
+    // Build & persist defaults via a temporary fresh Impl without invoking UI/session callbacks.
+    std::vector<StoredAccount> defaults;
+    auto makeDefault = [&defaults](const std::string &id, const std::string &display,
+                                   acq::UserRole role, const char *pw, bool mustChange) {
+        StoredAccount acc;
+        acc.userId = id;
+        acc.displayName = display;
+        acc.role = role;
+        acc.enabled = true;
+        acc.mustChangePassword = mustChange;
+        acc.iterations = 100000;
+        acc.salt = generateSalt();
+        acc.hash = UserAuthService::pbkdf2Sha256(QByteArray(pw), acc.salt, acc.iterations);
+        defaults.push_back(std::move(acc));
+    };
+    makeDefault("operator", "操作员", acq::UserRole::Operator, "operator", false);
+    makeDefault("engineer", "工程师", acq::UserRole::MaintenanceEngineer, "engineer", false);
+    makeDefault("admin", "系统管理员", acq::UserRole::Admin, "admin", true);
+
+    QJsonObject root;
+    root.insert(QStringLiteral("formatVersion"), kFormatVersion);
+    root.insert(QStringLiteral("policy"), QJsonObject{
+        {QStringLiteral("maxFailedAttempts"), 5},
+        {QStringLiteral("lockoutSeconds"), 300},
+        {QStringLiteral("idleTimeoutSeconds"), 900}});
+    QJsonArray arr;
+    for (const auto &acc : defaults) {
+        QJsonObject u;
+        u.insert(QStringLiteral("userId"), QString::fromStdString(acc.userId));
+        u.insert(QStringLiteral("displayName"), QString::fromStdString(acc.displayName));
+        u.insert(QStringLiteral("role"), QString::fromStdString(roleToJson(acc.role)));
+        u.insert(QStringLiteral("enabled"), acc.enabled);
+        u.insert(QStringLiteral("mustChangePassword"), acc.mustChangePassword);
+        u.insert(QStringLiteral("iterations"), acc.iterations);
+        u.insert(QStringLiteral("saltHex"), QString::fromLatin1(acc.salt.toHex()));
+        u.insert(QStringLiteral("hashHex"), QString::fromLatin1(acc.hash.toHex()));
+        u.insert(QStringLiteral("failedAttempts"), 0);
+        u.insert(QStringLiteral("lockedUntilEpochMs"), static_cast<qint64>(0));
+        arr.append(u);
+    }
+    root.insert(QStringLiteral("users"), arr);
+
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    QSaveFile out(qPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Text) ||
+        out.write(payload) != payload.size() || !out.commit()) {
+        if (error) *error = out.errorString().toStdString();
+        return false;
+    }
+
+    const std::filesystem::path auditPath(storePath.wstring() + L".recovery.audit.jsonl");
+    QJsonObject ev{
+        {QStringLiteral("timestampEpochMs"), static_cast<qint64>(nowMs)},
+        {QStringLiteral("mode"), QStringLiteral("offline-cli")},
+        {QStringLiteral("reason"), cleanReason}};
+    QFile af(QString::fromStdWString(auditPath.wstring()));
+    if (af.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        af.write(QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
+    }
+    return true;
+}
+
+} // namespace ct::security::offline

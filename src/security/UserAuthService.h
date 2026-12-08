@@ -98,7 +98,10 @@ public:
 
     bool isStoreAvailable() const;
     std::string storeError() const;
-    bool resetCorruptedStoreForRecovery(const std::string &reason, std::string *error = nullptr);
+    std::string provisionRecoveryKey(std::string *error = nullptr);
+    bool resetCorruptedStoreForRecovery(const std::string &reason,
+                                        const std::string &recoveryKey,
+                                        std::string *error = nullptr);
 
     std::string currentUserId() const;
     acq::UserRole currentRole() const;

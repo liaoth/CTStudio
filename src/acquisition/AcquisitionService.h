@@ -56,6 +56,9 @@ public:
     std::optional<ScanRecipe> defaultApprovedRecipe(PairId pair, ScanKind kind) const;
     CommandResult approveRecipe(const ScanRecipe &recipe, ScanRecipe *outApproved = nullptr);
     bool isApprovedRecipeExactMatch(const ScanRecipe &candidate) const;
+    bool isApprovedCatalogAvailable() const;
+    std::string approvedCatalogError() const;
+    void setApprovedCatalogWriteFailureForTest(bool fail);
 
     // Starts execution asynchronously on dedicated ScanExecutor worker thread.
     CommandResult startRun(const ScanRecipe &recipe, std::string *outRunId = nullptr);

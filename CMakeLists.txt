@@ -294,6 +294,7 @@ add_library(ct_acquisition_core STATIC
     src/acquisition/AcquisitionService.h
     src/acquisition/AcquisitionRuntime.cpp
     src/acquisition/AcquisitionRuntime.h
+    src/security/OfflineAuthRecovery.h
     src/security/UserAuthService.cpp
     src/security/UserAuthService.h
     src/diagnostics/CrashHandler.cpp
