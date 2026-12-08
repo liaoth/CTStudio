@@ -1,5 +1,13 @@
 # 公共接口登记
 
+2026-12-08 AEOS 集成：`AcquisitionService::autoExposure()` 持有无 QWidget 的 `AutoExposureSession`；所有控制入口与在途步骤强制未锁屏 Engineer/Admin，停止/取消不要求权限。`CalibrationCatalog` 提供签发档案导入与语义摘要；`DetectorSnapshot::contextRevision` 跟踪连接/配置/启动上下文，正常停止不清零；`RunStore` 保存 AEOS 上下文、结果报告及摘要。UI 在 `DeviceModule`、`AcquisitionControlPanel` 及 `ImageCanvasOverlayPainter` 接线，配方应用不等于审批或启动。详见 [AEOS 实现](../AEOS_IMPLEMENTATION.md)。
+
+AEOS 复审追加 `DetectorSnapshot::contextRevision`（Varex 连接/配置/启动尝试递增，stop 不清零；不支持时为 0，AEOS 拒绝使用），Measurement 的 detectorContextRevision/purpose 与 Metrics 的 maxTransmission/validStatistics。完整搜索不得以电流外推失败当排除证明；ROI 通过记录按坐标/版本/参考帧及参数重新匹配。Profile 可选 minLowSignalAreaPixels 默认 4，须按工艺目标标定。详见 [复审](../AEOS_REVIEW_2026-12-03.md)。
+
+AEOS 新增 `AutoExposure.*` profile/reference/result schemaVersion=1、`AutoExposureSession` 准备/ROI/移动/刷新/搜索/复核/应用/取消，以及 `AcquisitionService::autoExposure()`，共用租约/联锁且无 QWidget。CalibrationCatalog 新增档案导入/语义摘要；几何/标定内容变化使证据失效。RunStore 新增固定报告写入，manifest 附加 sessionType 及报告/上下文 SHA-256，恢复校验，旧格式兼容。详见 [AEOS](../AEOS_IMPLEMENTATION.md)。
+
+ImageCanvas 可选 `onFormatMeasurementCallout` 仅替换 ROI 的呈现文字，不改原始数据、坐标或测量统计。AEOS 档案首版绑定步进 CT 的投影数/角度范围及固定探测器条件，应用前显示；配方修改清除绑定。
+
 | 契约 | 真源 | 约束 |
 | --- | --- | --- |
 | 模块注册/文档工厂/命令放置 | include/workbench/WorkbenchContext.h、CommandRegistry.h | 稳定命令ID绑定同一个QAction；支持 `defaultShortcut`/`setShortcut`/`setShortcutLocked`/`isShortcutLocked`/`isShortcutReserved`/`shortcutsConflict`/`resetAllShortcuts`/`shortcutChanged` 自定义、保留键锁定与冲突/前缀检测；`PanelPlacement` 支持 `floatingByDefault`/`visibleByDefault`；`DocumentType` 支持可选 `canPersist` 谓词跳过瞬态文档并同步裁剪 ADS 内层 XML；`WorkbenchKitConfig.cmake` 显式声明 `WorkbenchKit_Core_FOUND`/`WorkbenchKit_Widgets_FOUND` 并携带 `Qt6::Svg` 依赖 |

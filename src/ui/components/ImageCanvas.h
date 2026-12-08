@@ -249,6 +249,9 @@ public:
 
     // Undoable interaction hooks handled by owning ImageWindow
     std::function<void(proc::MeasurementItem)> onMeasurementCommitted;
+    // Optional presentation formatter for task-specific ROI labels; pixels and
+    // measurements retain the normal ImageDocument ownership and coordinates.
+    std::function<QString(const proc::MeasurementItem &)> onFormatMeasurementCallout;
     std::function<void(proc::MeasurementItem, proc::MeasurementItem)> onMeasurementModified;
     std::function<void(std::uint64_t)> onMeasurementDeleteRequested;
 

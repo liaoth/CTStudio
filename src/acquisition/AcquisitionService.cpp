@@ -1,4 +1,5 @@
 #include "AcquisitionService.h"
+#include "AutoExposureSession.h"
 
 #include <QDir>
 #include <QFile>
@@ -389,6 +390,7 @@ struct AcquisitionService::Impl {
     std::mutex workerMutex;
     std::thread worker;
     std::function<void()> onStateChanged;
+    std::unique_ptr<AutoExposureSession> aeos;
 
     // Cached disk space check for non-blocking UI preflight queries
     mutable std::mutex diskCacheMutex;
@@ -600,6 +602,7 @@ struct AcquisitionService::Impl {
     }
 
     ~Impl() {
+        if(aeos) {aeos->setOnChanged({});aeos->cancel(QStringLiteral("采集服务关闭"));aeos.reset();}
         abortRequested = true;
         pauseRequested = false;
         pauseCv.notify_all();
@@ -1845,7 +1848,10 @@ AcquisitionService::AcquisitionService(DeviceManager &devices,
                                        std::filesystem::path defaultProjectRoot)
     : impl_(std::make_unique<Impl>(devices, catalog, alarms,
                                    std::move(defaultProjectRoot))) {
+    impl_->aeos=std::make_unique<AutoExposureSession>(devices,catalog,alarms,impl_->defaultRoot);
+    impl_->aeos->setOnChanged([this]{impl_->notifyUi();});
     impl_->devices.setEmergencyAbortHook([this](const ErrorInfo &err) {
+        impl_->aeos->cancel(QString::fromStdString(err.message));
         {
             std::lock_guard<std::mutex> lock(impl_->mutex);
             impl_->injectedAbortError = err;
@@ -2319,6 +2325,12 @@ CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
 }
 
 RunSummary AcquisitionService::waitForCurrentRun(std::chrono::milliseconds timeout) {
+    if(impl_->aeos->active()) {
+        if(!impl_->aeos->waitUntilStopped(timeout)) {
+            RunSummary summary;summary.runId=impl_->aeos->snapshot().sessionId.toStdString();summary.state=RunState::Running;
+            summary.terminationReason="AEOS stop still pending";return summary;
+        }
+    }
     bool finished = false;
     {
         std::unique_lock<std::mutex> lock(impl_->mutex);
@@ -2380,6 +2392,7 @@ CommandResult AcquisitionService::requestResume() {
 }
 
 CommandResult AcquisitionService::requestStopOrAbort(const std::string &reason) {
+    impl_->aeos->cancel(QString::fromStdString(reason));
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->abortReason = reason;
@@ -2393,7 +2406,7 @@ CommandResult AcquisitionService::requestStopOrAbort(const std::string &reason) 
 
 bool AcquisitionService::isRunningOrPaused() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->currentRun.has_value();
+    return impl_->currentRun.has_value() || impl_->aeos->active();
 }
 
 std::optional<RunSummary> AcquisitionService::activeRunSummary() const {
@@ -2414,6 +2427,7 @@ std::optional<PreviewImagePacket> AcquisitionService::takeLatestPreview() {
 }
 
 void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
+    impl_->aeos->setProjectRoot(root);
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->defaultRoot = std::move(root);
     impl_->loadOrInitializeApprovedRecipesLocked();
@@ -2425,6 +2439,7 @@ std::filesystem::path AcquisitionService::defaultProjectRoot() const {
 }
 
 void AcquisitionService::setRunStoreWriteFailureForTest(bool fail) {
+    impl_->aeos->setWriteFailureForTest(fail);
     impl_->injectDiskFail.store(fail);
 }
 
@@ -2432,5 +2447,7 @@ void AcquisitionService::setStateChangedCallback(std::function<void()> cb) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->onStateChanged = std::move(cb);
 }
+
+AutoExposureSession &AcquisitionService::autoExposure() {return *impl_->aeos;}
 
 } // namespace ct::acq

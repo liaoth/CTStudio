@@ -54,7 +54,8 @@ public:
     CommandResult confirmCalibrationXRay(bool xrayOn) override;
 
     // Test & fault-injection helpers
-    void setSimulatedPhantomContext(double kv, double microAmp, double angleDeg);
+    void setSimulatedPhantomContext(double kv, double microAmp, double angleDeg,
+                                   bool calibratedExposureModel = false);
     void setSimulateStaleSnapshot(bool stale);
     void setSimLoseFrameForTest(bool lose);
     std::size_t currentQueuedBytes() const;
