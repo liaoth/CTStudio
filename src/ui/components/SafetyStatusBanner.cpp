@@ -66,13 +66,13 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     : QFrame(parent), runtime_(runtime) {
     setObjectName(QStringLiteral("SafetyStatusBanner"));
     setFrameShape(QFrame::NoFrame);
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Expanding);
     setProperty("bannerState", QStringLiteral("idle"));
     statePulse_ = new ui::SmoothTransitionHelper(this);
 
     auto *row = new QHBoxLayout(this);
-    row->setContentsMargins(10, 4, 10, 4);
-    row->setSpacing(8);
+    row->setContentsMargins(6, 2, 6, 2);
+    row->setSpacing(6);
 
     led_ = new QLabel(this);
     led_->setObjectName(QStringLiteral("StatusLed"));
@@ -81,39 +81,47 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
 
     emissionBadge_ = new QLabel(this);
     emissionBadge_->setObjectName(QStringLiteral("SafetyEmissionBadge"));
+    emissionBadge_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     emissionBadge_->setVisible(false);
     row->addWidget(emissionBadge_);
 
     modeBadge_ = new QLabel(QCoreApplication::translate("CtStudio", "SIM"), this);
     modeBadge_->setObjectName(QStringLiteral("SafetyModeBadge"));
+    modeBadge_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     modeBadge_->setProperty("modeKind", QStringLiteral("sim"));
     row->addWidget(modeBadge_);
 
     pairLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "300kV Area"), this);
     pairLabel_->setObjectName(QStringLiteral("SafetyPairLabel"));
+    pairLabel_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     row->addWidget(pairLabel_);
 
     interlockBadge_ = new QLabel(QCoreApplication::translate("CtStudio", "Interlock OK"), this);
     interlockBadge_->setObjectName(QStringLiteral("SafetyInterlockBadge"));
+    interlockBadge_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     interlockBadge_->setProperty("interlockState", QStringLiteral("ready"));
     row->addWidget(interlockBadge_);
 
     stateLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "Idle"), this);
     stateLabel_->setObjectName(QStringLiteral("SafetyStateLabel"));
+    stateLabel_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     row->addWidget(stateLabel_);
 
     readoutLabel_ = new QLabel(QStringLiteral("0.0 kV · 0.0 µA"), this);
     readoutLabel_->setObjectName(QStringLiteral("SafetyReadoutLabel"));
+    readoutLabel_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     readoutLabel_->setProperty("bannerState", QStringLiteral("idle"));
     row->addWidget(readoutLabel_);
 
     detailLabel_ = new QLabel(this);
     detailLabel_->setObjectName(QStringLiteral("SafetyDetailLabel"));
-    detailLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    row->addWidget(detailLabel_, 1);
+    detailLabel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    detailLabel_->setVisible(false);
+    row->addWidget(detailLabel_);
 
     roleButton_ = new QPushButton(QCoreApplication::translate("CtStudio", "Operator (operator)"), this);
     roleButton_->setObjectName(QStringLiteral("SafetyRoleButton"));
+    roleButton_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     roleButton_->setProperty("roleKind", QStringLiteral("operator"));
     IconManager::instance().bind(roleButton_, QStringLiteral("person"), 16);
     connect(roleButton_, &QPushButton::clicked, this, [this]() {
@@ -124,6 +132,7 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     lockBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Lock"), this);
     lockBtn_->setObjectName(QStringLiteral("SafetyLockBtn"));
     lockBtn_->setProperty("variant", QStringLiteral("secondary"));
+    lockBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     lockBtn_->setVisible(false);
     lockBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Lock privileged session immediately and drop to Operator role"));
     IconManager::instance().bind(lockBtn_, QStringLiteral("lock_closed"), 16);
@@ -135,6 +144,7 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     faultResetBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Reset Fault"), this);
     faultResetBtn_->setObjectName(QStringLiteral("SafetyFaultResetBtn"));
     faultResetBtn_->setProperty("variant", QStringLiteral("secondary"));
+    faultResetBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     faultResetBtn_->setVisible(false);
     faultResetBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Attempt to reset FaultLocked latch after confirming interlock recovery"));
     connect(faultResetBtn_, &QPushButton::clicked, this, [this]() {
@@ -145,6 +155,7 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     beamOffBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Beam Off (F12)"), this);
     beamOffBtn_->setObjectName(QStringLiteral("SafetyBeamOffBtn"));
     ui::styleStopButton(beamOffBtn_);
+    beamOffBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     beamOffBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Software beam-off command (F12), not a hardware E-Stop circuit"));
     connect(beamOffBtn_, &QPushButton::clicked, this, [this]() {
         if (onRequestBeamOff) onRequestBeamOff();
@@ -226,9 +237,10 @@ void SafetyStatusBanner::refreshFromRuntime() {
     setDynamicPropertyIfChanged(emissionBadge_, "bannerState", nextBannerState);
     setDynamicPropertyIfChanged(readoutLabel_, "bannerState", nextBannerState);
 
+    bool layoutChanged = false;
     if (nextBannerState == QStringLiteral("xray")) {
         ui::setTextIfChanged(emissionBadge_, QCoreApplication::translate("CtStudio", "X-RAY ON · EMISSION ACTIVE"));
-        if (!emissionBadge_->isVisible()) emissionBadge_->setVisible(true);
+        if (!emissionBadge_->isVisible()) { emissionBadge_->setVisible(true); layoutChanged = true; }
     } else if (nextBannerState == QStringLiteral("fault")) {
         const QString badgeTxt =
             xrayOn ? QCoreApplication::translate("CtStudio", "X-RAY ON · INTERLOCK FAULT")
@@ -236,9 +248,9 @@ void SafetyStatusBanner::refreshFromRuntime() {
                           ? QCoreApplication::translate("CtStudio", "Fault Locked")
                           : QCoreApplication::translate("CtStudio", "Interlock Blocked"));
         ui::setTextIfChanged(emissionBadge_, badgeTxt);
-        if (!emissionBadge_->isVisible()) emissionBadge_->setVisible(true);
+        if (!emissionBadge_->isVisible()) { emissionBadge_->setVisible(true); layoutChanged = true; }
     } else {
-        if (emissionBadge_->isVisible()) emissionBadge_->setVisible(false);
+        if (emissionBadge_->isVisible()) { emissionBadge_->setVisible(false); layoutChanged = true; }
     }
 
     ui::setTextIfChanged(modeBadge_, sim ? QCoreApplication::translate("CtStudio", "SIM")
@@ -263,12 +275,24 @@ void SafetyStatusBanner::refreshFromRuntime() {
     setDynamicPropertyIfChanged(interlockBadge_, "interlockState",
                                 gateOk ? QStringLiteral("ready") : QStringLiteral("fault"));
 
-    ui::setTextIfChanged(stateLabel_, sysStateDisplayName(sysState));
+    const QString stateTxt = sysStateDisplayName(sysState);
+    ui::setTextIfChanged(stateLabel_, stateTxt);
+    const bool showStateLabel = !(emissionBadge_->isVisible() && emissionBadge_->text() == stateTxt);
+    if (stateLabel_->isVisible() != showStateLabel) {
+        stateLabel_->setVisible(showStateLabel);
+        layoutChanged = true;
+    }
 
     const QString readout = QStringLiteral("%1 kV · %2 µA")
                                 .arg(srcSnap.actualKv, 0, 'f', 1)
                                 .arg(srcSnap.actualMicroAmp, 0, 'f', 1);
     ui::setTextIfChanged(readoutLabel_, readout);
+
+    const bool compact = property("compactBanner").toBool();
+    if (pairLabel_->isVisible() == compact) {
+        pairLabel_->setVisible(!compact);
+        layoutChanged = true;
+    }
 
     QString detailText;
     if (!gateOk) {
@@ -278,35 +302,58 @@ void SafetyStatusBanner::refreshFromRuntime() {
     } else if (xrayOn) {
         detailText = QCoreApplication::translate("CtStudio", "HV emission active · Click button on right or press F12 for Beam Off");
     }
-    ui::setTextIfChanged(detailLabel_, detailText);
+    if (faulted) {
+        const QString elidedDetail = detailLabel_->fontMetrics().elidedText(
+            detailText, Qt::ElideRight, compact ? 110 : 160);
+        ui::setTextIfChanged(detailLabel_, elidedDetail);
+        if (detailLabel_->isVisible() != !elidedDetail.isEmpty()) {
+            detailLabel_->setVisible(!elidedDetail.isEmpty());
+            layoutChanged = true;
+        }
+    } else {
+        if (!detailLabel_->text().isEmpty()) detailLabel_->clear();
+        if (detailLabel_->isVisible()) {
+            detailLabel_->setVisible(false);
+            layoutChanged = true;
+        }
+    }
+    ui::setToolTipIfChanged(emissionBadge_, detailText);
     ui::setToolTipIfChanged(detailLabel_, detailText);
+    ui::setToolTipIfChanged(stateLabel_, detailText);
 
     const bool locked = runtime_->auth().isLocked();
     const auto userId = QString::fromStdString(dm.currentUserId());
-    const QString roleText = locked
+    const QString fullRoleText = locked
         ? QCoreApplication::translate("CtStudio", "Locked · %1").arg(userId)
         : QStringLiteral("%1 (%2)").arg(roleDisplayName(role), userId);
+    const QString roleText = compact
+        ? (locked ? QCoreApplication::translate("CtStudio", "Locked") : roleDisplayName(role))
+        : fullRoleText;
     ui::setTextIfChanged(roleButton_, roleText);
     ui::setToolTipIfChanged(
         roleButton_,
-        locked ? QCoreApplication::translate("CtStudio", "Session locked: privileged controls disabled. Click to enter password or switch account")
-               : QCoreApplication::translate("CtStudio", "Active account & role. Click to switch account or sign in to a privileged role"));
+        QStringLiteral("%1 — %2").arg(
+            fullRoleText,
+            locked ? QCoreApplication::translate("CtStudio", "Session locked: privileged controls disabled. Click to enter password or switch account")
+                   : QCoreApplication::translate("CtStudio", "Active account & role. Click to switch account or sign in to a privileged role")));
     setDynamicPropertyIfChanged(roleButton_, "roleKind", roleKindKey(role, locked));
 
     const bool showLock = !locked && (role != acq::UserRole::Operator);
     if (lockBtn_->isVisible() != showLock) {
         lockBtn_->setVisible(showLock);
+        layoutChanged = true;
     }
 
     const bool showReset = (sysState == acq::SystemState::FaultLocked);
     if (faultResetBtn_->isVisible() != showReset) {
         faultResetBtn_->setVisible(showReset);
+        layoutChanged = true;
     }
     ui::setEnabledIfChanged(faultResetBtn_, !faultResetBusy_);
     ui::setEnabledIfChanged(beamOffBtn_, !beamOffBusy_);
 
-    if (bannerChanged) {
-        if (statePulse_) {
+    if (bannerChanged || layoutChanged) {
+        if (bannerChanged && statePulse_) {
             statePulse_->setValue(1.0);
             pulseAlpha_ = 1.0;
             statePulse_->animateTo(0.0, true, [this](double v) {
@@ -314,8 +361,24 @@ void SafetyStatusBanner::refreshFromRuntime() {
                 update();
             });
         }
+        if (layout()) {
+            layout()->invalidate();
+            layout()->activate();
+        }
         updateGeometry();
     }
+}
+
+bool SafetyStatusBanner::event(QEvent *ev) {
+    const bool handled = QFrame::event(ev);
+    if (ev && ev->type() == QEvent::DynamicPropertyChange) {
+        auto *dpe = static_cast<QDynamicPropertyChangeEvent *>(ev);
+        if (dpe->propertyName() == "compactBanner") {
+            refreshFromRuntime();
+            if (layout()) layout()->activate();
+        }
+    }
+    return handled;
 }
 
 void SafetyStatusBanner::paintEvent(QPaintEvent *event) {

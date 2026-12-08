@@ -46,7 +46,7 @@ void bindStandardLayout(QLayout *layout, bool inset) {
 
 void styleStopButton(QAbstractButton *button) {
     button->setProperty("variant", QStringLiteral("stop"));
-    IconManager::instance().bind(button, QStringLiteral("stop"), 16);
+    IconManager::instance().bind(button, QStringLiteral("error_circle"), 16);
 }
 
 void repolishWidget(QWidget *widget) {

@@ -112,6 +112,8 @@ struct WorkbenchShell::Impl {
     QWidget *topBannerHost = nullptr;
     QVBoxLayout *topBannerLayout = nullptr;
     QPointer<QWidget> topBanner;
+    QPointer<QWidget> titleRightWidget;
+    QPointer<QWidget> prewarmWidget;
     DocumentHost *documentHost = nullptr;
     DockFocusFrame *focus = nullptr;
     CommandSearch *search = nullptr;

@@ -12,6 +12,7 @@
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/RawImportDialog.h"
 #include "ui/dialogs/UnsavedDocumentsDialog.h"
+#include "ui/viewport/IImageViewportRenderer.h"
 #include "ui/windows/ImageWindow.h"
 
 #include <workbench/CommandRegistry.h>
@@ -25,6 +26,7 @@
 #include <QLayout>
 #include <QMenu>
 #include <QMessageBox>
+#include <QOpenGLWidget>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
@@ -858,6 +860,12 @@ void ImageModule::closeOtherImages(const QString &keepId) {
 }
 
 void ImageModule::registerWith(workbench::WorkbenchContext &context) {
+    if (!ui::ViewportRenderSettings::isForceSoftwareRender() &&
+        shell_.window() && !shell_.window()->isVisible()) {
+        auto *glPrewarm = new QOpenGLWidget;
+        glPrewarm->setObjectName(QStringLiteral("OpenGLSurfacePrewarm"));
+        shell_.installPrewarmWidget(glPrewarm);
+    }
     NotificationManager::instance().bind(shell_.notifications());
     shell_.setDocumentCloseGuard([this](const workbench::DocumentCloseRequest &req,
                                         std::function<void(bool)> finish) {

@@ -731,9 +731,10 @@ QPushButton[variant="stop"]:pressed { background: @STOP_PRESSED; }
 QPushButton[variant="secondary"]:disabled, QPushButton[variant="stop"]:disabled {
     background: @CTRL_DIS; color: @TEXT_DIS; border-color: @BORDER_DISABLED;
 }
-QPushButton:focus, QPushButton[variant="primary"]:focus,
-QPushButton[variant="secondary"]:focus, QPushButton[variant="stop"]:focus,
-QToolButton:focus, QCheckBox:focus, QRadioButton:focus {
+QPushButton[uiKeyboardFocus="true"]:focus, QPushButton[variant="primary"][uiKeyboardFocus="true"]:focus,
+QPushButton[variant="secondary"][uiKeyboardFocus="true"]:focus, QPushButton[variant="stop"][uiKeyboardFocus="true"]:focus,
+QToolButton[uiKeyboardFocus="true"]:focus, QCheckBox[uiKeyboardFocus="true"]:focus,
+QRadioButton[uiKeyboardFocus="true"]:focus {
     border: 1px dashed @BORDER_FOCUS;
 }
 QLabel[semanticRole="error"] { color: @DANGER; }
@@ -741,7 +742,9 @@ QLabel[semanticRole="warning"] { color: @WARN; }
 QLabel[semanticRole="ready"] { color: @OK; }
 QMenu { background: @FLOATING_BG; }
 
-QTableView::item:focus, QTreeView::item:focus, QListView::item:focus { outline: 1px dashed @FOCUS; }
+QTableView[uiKeyboardFocus="true"]::item:focus,
+QTreeView[uiKeyboardFocus="true"]::item:focus,
+QListView[uiKeyboardFocus="true"]::item:focus { outline: 1px dashed @FOCUS; }
 QStatusBar#WorkbenchStatusBar {
     background: @SHELL_BG;
     border-top: 1px solid @BORDER_DEF;
@@ -916,22 +919,22 @@ QWidget#WorkbenchTopBannerHost {
     background: @SHELL_BG;
 }
 QFrame#SafetyStatusBanner {
-    background: @SUBTLE_BG;
+    background: transparent;
     border: none;
-    border-bottom: 1px solid @BORDER_DEF;
-    min-height: 32px;
+    border-radius: @R_CONTROLpx;
+    min-height: 28px;
 }
 QFrame#SafetyStatusBanner[bannerState="xray"] {
     background: @BANNER_WARN_BG;
+    border: 1px solid @WARN;
     border-left: 4px solid @WARN;
-    border-bottom: 2px solid @WARN;
-    min-height: 38px;
+    min-height: 36px;
 }
 QFrame#SafetyStatusBanner[bannerState="fault"] {
     background: @STOP_BG;
+    border: 1px solid @DANGER;
     border-left: 4px solid @DANGER;
-    border-bottom: 2px solid @DANGER;
-    min-height: 38px;
+    min-height: 36px;
 }
 QLabel#SafetyEmissionBadge {
     background: @PANEL_BG;

@@ -58,6 +58,8 @@
 #include <QToolButton>
 #include <QFile>
 #include <QJsonDocument>
+#include <QMouseEvent>
+#include <QOpenGLWidget>
 #include <QJsonObject>
 #include <DockWidget.h>
 #include <DockAreaWidget.h>
@@ -68,7 +70,6 @@
 #include <AutoHideTab.h>
 #include <AutoHideDockContainer.h>
 #include <QKeyEvent>
-#include <QMouseEvent>
 #include <QMenu>
 #include <QCompleter>
 #include <workbench/CommandSearch.h>
@@ -1420,6 +1421,80 @@ TEST(CtVisual, ReducedMotionSnapsImmediately) {
     EXPECT_FALSE(anim.isRunning());
     EXPECT_DOUBLE_EQ(observed, 1.0);
     EXPECT_DOUBLE_EQ(anim.value(), 1.0);
+}
+
+TEST(CtVisual, OpenGLPrewarmPreventsFirstImageWindowRecreation) {
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    auto *glPrewarm = new QOpenGLWidget;
+    glPrewarm->setObjectName(QStringLiteral("OpenGLSurfacePrewarm"));
+    shell.installPrewarmWidget(glPrewarm);
+
+    shell.window()->resize(1280, 720);
+    shell.window()->show();
+    pumpEvents(60);
+    const WId beforeId = shell.window()->winId();
+    EXPECT_NE(beforeId, WId(0));
+
+    QString docId;
+    ASSERT_TRUE(images.openSample(0, &docId));
+    pumpEvents(80);
+    EXPECT_EQ(shell.window()->winId(), beforeId)
+        << "Opening first QOpenGLWidget image must not destroy/recreate top-level HWND";
+    shell.closeDocument(docId);
+    pumpEvents(40);
+}
+
+TEST(CtVisual, MouseClickDoesNotLeavePurpleFocusBorder) {
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->resize(1280, 720);
+    shell.window()->show();
+    pumpEvents(50);
+
+    QTabBar *tabBar = nullptr;
+    for (QTabBar *candidate : shell.window()->findChildren<QTabBar *>()) {
+        if (candidate && candidate->inherits("SARibbonTabBar")) {
+            tabBar = candidate;
+            break;
+        }
+    }
+    ASSERT_NE(tabBar, nullptr);
+    const QPoint tabPos = tabBar->rect().center();
+    QMouseEvent pressTab(QEvent::MouseButtonPress, tabPos, tabBar->mapToGlobal(tabPos),
+                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent relTab(QEvent::MouseButtonRelease, tabPos, tabBar->mapToGlobal(tabPos),
+                       Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(tabBar, &pressTab);
+    QApplication::sendEvent(tabBar, &relTab);
+    pumpEvents(20);
+    EXPECT_FALSE(tabBar->property("uiKeyboardFocus").toBool());
+
+    auto *btn = new QPushButton(QStringLiteral("AuditBtn"), shell.window());
+    btn->setProperty("variant", QStringLiteral("secondary"));
+    btn->show();
+    QMouseEvent pressBtn(QEvent::MouseButtonPress, btn->rect().center(),
+                         btn->mapToGlobal(btn->rect().center()),
+                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(btn, &pressBtn);
+    btn->setFocus(Qt::MouseFocusReason);
+    pumpEvents(20);
+    EXPECT_FALSE(btn->property("uiKeyboardFocus").toBool());
+
+    btn->clearFocus();
+    pumpEvents(10);
+    btn->setFocus(Qt::TabFocusReason);
+    pumpEvents(20);
+    EXPECT_TRUE(btn->property("uiKeyboardFocus").toBool());
+
+    btn->clearFocus();
+    pumpEvents(20);
+    EXPECT_FALSE(btn->property("uiKeyboardFocus").toBool());
 }
 
 int main(int argc, char **argv) {

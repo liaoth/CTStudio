@@ -24,6 +24,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 #include <QProcess>
 #include <QDir>
 #include <QScopeGuard>
@@ -895,6 +896,51 @@ TEST(WorkbenchKitTest, StablePageIdsAndTranslatorSwitch) {
     EXPECT_TRUE(zhShell.pageIds().contains(QStringLiteral("page.file")));
     EXPECT_TRUE(zhShell.pageTitles().contains(QStringLiteral("设置")));
     EXPECT_TRUE(zhShell.setCurrentPageById(QStringLiteral("page.file")));
+}
+
+TEST(WorkbenchKitTest, TitleBarRightWidgetAndPrewarmNonOverlap) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("titlebar-slot")));
+    auto *prewarm = new QWidget;
+    shell.installPrewarmWidget(prewarm);
+    EXPECT_TRUE(prewarm->testAttribute(Qt::WA_TransparentForMouseEvents));
+    EXPECT_EQ(prewarm->focusPolicy(), Qt::NoFocus);
+    EXPECT_EQ(prewarm->size(), QSize(1, 1));
+
+    auto *rightStrip = new QWidget;
+    rightStrip->setMinimumWidth(260);
+    rightStrip->setFixedHeight(32);
+    shell.setTitleBarRightWidget(rightStrip);
+    EXPECT_EQ(shell.titleBarRightWidget(), rightStrip);
+
+    shell.window()->resize(1280, 720);
+    shell.window()->show();
+    QApplication::processEvents();
+    EXPECT_TRUE(rightStrip->isVisible());
+    EXPECT_GE(rightStrip->width(), 240);
+
+    auto *searchEdit = shell.window()->findChild<QLineEdit *>(QStringLiteral("CommandSearch"));
+    auto *searchBtn = shell.window()->findChild<QToolButton *>(QStringLiteral("TitleSearchButton"));
+    ASSERT_NE(searchEdit, nullptr);
+    ASSERT_NE(searchBtn, nullptr);
+    if (searchEdit->isVisible()) {
+        EXPECT_FALSE(searchEdit->geometry().intersects(rightStrip->geometry()));
+    }
+    if (searchBtn->isVisible()) {
+        EXPECT_FALSE(searchBtn->geometry().intersects(rightStrip->geometry()));
+    }
+
+    shell.window()->resize(960, 600);
+    QApplication::processEvents();
+    if (searchEdit->isVisible()) {
+        EXPECT_FALSE(searchEdit->geometry().intersects(rightStrip->geometry()));
+    }
+    if (searchBtn->isVisible()) {
+        EXPECT_FALSE(searchBtn->geometry().intersects(rightStrip->geometry()));
+    }
+
+    shell.setTitleBarRightWidget(nullptr);
+    QApplication::processEvents();
+    EXPECT_EQ(shell.titleBarRightWidget(), nullptr);
 }
 
 int main(int argc, char **argv) {

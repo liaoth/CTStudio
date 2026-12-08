@@ -1,5 +1,7 @@
 #include "WorkbenchShellImpl.h"
 
+#include <QAbstractItemView>
+
 namespace workbench {
 
 void WorkbenchShell::setActiveDocumentDock(ads::CDockWidget *dock) {
@@ -85,6 +87,15 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
         if (qobject_cast<QAbstractButton *>(widget) && qobject_cast<ads::CDockAreaTitleBar *>(widget->parentWidget()))
             widget->setFocusPolicy(Qt::StrongFocus);
     }
+    auto setUiKeyboardFocus = [](QWidget *target, bool value) {
+        if (!target || target->property("uiKeyboardFocus").toBool() == value) return;
+        target->setProperty("uiKeyboardFocus", value);
+        if (target->style()) {
+            target->style()->unpolish(target);
+            target->style()->polish(target);
+        }
+        target->update();
+    };
     if (ownsDock) {
         if (event->type() == QEvent::Show) {
             widget->setFocusPolicy(Qt::StrongFocus);
@@ -102,9 +113,26 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
             state("uiPressed", false);
         if (event->type() == QEvent::FocusIn) {
             const auto reason = static_cast<QFocusEvent *>(event)->reason();
-            state("uiKeyboardFocus", reason != Qt::MouseFocusReason && reason != Qt::ActiveWindowFocusReason);
+            state("uiKeyboardFocus",
+                  reason == Qt::TabFocusReason ||
+                      reason == Qt::BacktabFocusReason ||
+                      reason == Qt::ShortcutFocusReason);
         }
         if (event->type() == QEvent::FocusOut) state("uiKeyboardFocus", false);
+    } else if (widget && (qobject_cast<QAbstractButton *>(widget) ||
+                          qobject_cast<QTabBar *>(widget) ||
+                          qobject_cast<QAbstractItemView *>(widget))) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            setUiKeyboardFocus(widget, false);
+        } else if (event->type() == QEvent::FocusIn) {
+            const auto reason = static_cast<QFocusEvent *>(event)->reason();
+            setUiKeyboardFocus(widget,
+                               reason == Qt::TabFocusReason ||
+                                   reason == Qt::BacktabFocusReason ||
+                                   reason == Qt::ShortcutFocusReason);
+        } else if (event->type() == QEvent::FocusOut) {
+            setUiKeyboardFocus(widget, false);
+        }
     }
     if (event->type() == QEvent::ShortcutOverride) {
         if (widget && (qobject_cast<QDialog *>(widget->window()) ||
@@ -280,6 +308,10 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
     }
     if (watched == d_->ribbon && event->type() == QEvent::Resize)
         layoutTitleSearch();
+    if (d_->titleRightWidget && watched == d_->titleRightWidget &&
+        event->type() == QEvent::LayoutRequest) {
+        QTimer::singleShot(0, this, [this]() { layoutTitleSearch(); });
+    }
     if (watched == d_->window && event->type() == QEvent::Close &&
         d_->closeHandler && !d_->closeHandler()) {
         event->ignore();
@@ -303,6 +335,73 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
             }
         }
     }
+    if (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show) {
+        ads::CDockAreaTitleBar *titleBar = qobject_cast<ads::CDockAreaTitleBar *>(watched);
+        ads::CDockAreaTabBar *tabBar = titleBar ? titleBar->tabBar()
+                                                : qobject_cast<ads::CDockAreaTabBar *>(watched);
+        if (tabBar && !titleBar) {
+            titleBar = qobject_cast<ads::CDockAreaTitleBar *>(tabBar->parentWidget());
+        }
+        ads::CDockWidget *firstDoc = (tabBar && tabBar->count() > 0 && tabBar->tab(0))
+            ? tabBar->tab(0)->dockWidget() : nullptr;
+        const bool isDocArea = firstDoc && firstDoc->dockManager() == d_->inner;
+        if (tabBar && titleBar && isDocArea) {
+            int availW = titleBar->width();
+            for (auto *btn : titleBar->findChildren<QAbstractButton *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (!btn->isHidden()) availW -= qMax(btn->width(), btn->sizeHint().width());
+            }
+            availW -= 8;
+            if (availW > 20) {
+                struct Entry { ads::CDockWidgetTab *tab; QLabel *label; int idealLabelW; };
+                QList<Entry> entries;
+                int totalIdeal = 0;
+                int totalOverhead = 0;
+                for (int i = 0; i < tabBar->count(); ++i) {
+                    auto *t = tabBar->tab(i);
+                    if (!t || t->isHidden()) continue;
+                    auto *lbl = t->findChild<QLabel *>(QStringLiteral("dockWidgetTabLabel"));
+                    if (!lbl) continue;
+                    lbl->ensurePolished();
+                    const QFontMetrics fm(lbl->font());
+                    const QString fullText = t->dockWidget() ? t->dockWidget()->windowTitle() : lbl->text();
+                    const int idealLbl = qMax(fm.horizontalAdvance(fullText),
+                                              fm.boundingRect(fullText).width()) + 8;
+                    int overhead = 16;
+                    if (auto *ly = t->layout()) {
+                        const auto m = ly->contentsMargins();
+                        overhead = m.left() + m.right() + qMax(0, ly->spacing()) * 2 + 8;
+                    }
+                    for (auto *btn : t->findChildren<QAbstractButton *>()) {
+                        if (!btn->isHidden()) {
+                            overhead += qMax(btn->width(), btn->sizeHint().width());
+                        }
+                    }
+                    entries.append({t, lbl, idealLbl});
+                    totalIdeal += idealLbl + overhead;
+                    totalOverhead += overhead;
+                }
+                if (!entries.isEmpty()) {
+                    const bool fitsAll = (totalIdeal <= availW);
+                    const int perTabBudget = qMax(0, (availW - totalOverhead) / static_cast<int>(entries.size()));
+                    bool anyChanged = false;
+                    for (const auto &e : entries) {
+                        const int targetMin = fitsAll
+                            ? qMin(e.idealLabelW, 180)
+                            : qMin(e.idealLabelW, perTabBudget);
+                        if (e.label->minimumWidth() != targetMin) {
+                            e.label->setMinimumWidth(targetMin);
+                            e.tab->updateGeometry();
+                            anyChanged = true;
+                        }
+                    }
+                    if (anyChanged) {
+                        tabBar->updateGeometry();
+                        titleBar->updateGeometry();
+                    }
+                }
+            }
+        }
+    }
     if (event->type() == QEvent::MouseButtonRelease) {
         if (auto *relTab = qobject_cast<ads::CDockWidgetTab *>(watched)) {
             QTimer::singleShot(0, this, [this, area = QPointer(relTab->dockAreaWidget())]() {
@@ -319,9 +418,8 @@ void WorkbenchShell::layoutTitleSearch() {
     auto *ribbon = d_->window->ribbonBar();
     const int width = ribbon->width();
     const int height = qMax(24, ribbon->titleBarHeight());
-    const int control = qRound(27 * d_->interfaceScale / 100.0);
-    const int searchWidth = qMin(380, qMax(260, width / 4));
-    const int x = (width - searchWidth) / 2;
+    const qreal scale = d_->interfaceScale / 100.0;
+    const int control = qRound(27 * scale);
     const int y = (height - control) / 2;
     const int quickX = height;
     if (d_->applicationIcon)
@@ -329,24 +427,77 @@ void WorkbenchShell::layoutTitleSearch() {
     const int quickWidth = d_->titleQuickBar ? d_->titleQuickBar->sizeHint().width() : 0;
     if (d_->titleQuickBar)
         d_->titleQuickBar->setGeometry(quickX, y, quickWidth, control);
-    if (d_->titleContext) {
-        const int labelX = quickX + quickWidth + 8;
-        const int labelWidth = qMax(0, x - labelX - 12);
-        d_->titleContext->setGeometry(labelX, y, labelWidth, control);
-        d_->titleContext->setText(d_->titleContext->fontMetrics().elidedText(
-            d_->titleContext->toolTip(), Qt::ElideRight, labelWidth));
-        d_->titleContext->setVisible(labelWidth >= 80);
+
+    const int labelX = quickX + quickWidth + 8;
+    int winBtnsW = qRound(108 * scale);
+    if (auto *winButtons = d_->window ? d_->window->windowButtonBar() : nullptr) {
+        winBtnsW = qMax(winBtnsW, winButtons->width());
     }
-    if (width < 1100 && !d_->search->hasFocus()) {
-        d_->search->hide();
-        d_->searchButton->setGeometry(width / 2 - control / 2, y,
-                                      control, control);
-        d_->searchButton->show();
-    } else {
+
+    int rightLimit = width - winBtnsW - 10;
+    if (d_->titleRightWidget && !d_->titleRightWidget->isHidden()) {
+        const int minLeftW = qRound(76 * scale) + control + 16;
+        const int maxBannerW = qMax(180, width - winBtnsW - labelX - minLeftW - 8);
+        bool needCompact = (width < 1120);
+        if (!needCompact) {
+            if (d_->titleRightWidget->property("compactBanner").toBool()) {
+                d_->titleRightWidget->setProperty("compactBanner", false);
+            }
+            const int fullHintW = qMax(d_->titleRightWidget->minimumSizeHint().width(),
+                                       d_->titleRightWidget->sizeHint().width());
+            needCompact = (fullHintW > maxBannerW);
+        }
+        if (d_->titleRightWidget->property("compactBanner").toBool() != needCompact) {
+            d_->titleRightWidget->setProperty("compactBanner", needCompact);
+        }
+        const int hintW = qMax(d_->titleRightWidget->minimumSizeHint().width(),
+                               d_->titleRightWidget->sizeHint().width());
+        const int bannerW = qMin(hintW, qMax(d_->titleRightWidget->minimumSizeHint().width(), maxBannerW));
+        const int bannerX = qMax(labelX + control + 8, width - winBtnsW - bannerW - 6);
+        const QRect targetGeo(bannerX, 0, bannerW, height);
+        if (d_->titleRightWidget->geometry() != targetGeo) {
+            d_->titleRightWidget->setGeometry(targetGeo);
+        }
+        d_->titleRightWidget->raise();
+        rightLimit = bannerX - 8;
+    }
+
+    const int availSpace = qMax(0, rightLimit - labelX);
+    const int idealSearchW = qMin(300, qMax(190, width / 5));
+    const bool showFullSearch =
+        (d_->search->hasFocus() && availSpace >= 180) ||
+        (width >= 1100 && availSpace >= 260);
+    if (showFullSearch) {
+        const int searchW = d_->search->hasFocus()
+            ? qMin(320, qMax(160, availSpace - 8))
+            : qMin(idealSearchW, qMax(180, availSpace - 96));
+        const int centeredX = (width - searchW) / 2;
+        const int searchX = (centeredX >= labelX + 96 && centeredX + searchW <= rightLimit)
+            ? centeredX
+            : (rightLimit - searchW);
+        if (d_->titleContext) {
+            const int labelWidth = qMax(0, searchX - labelX - 10);
+            d_->titleContext->setGeometry(labelX, y, labelWidth, control);
+            d_->titleContext->setText(d_->titleContext->fontMetrics().elidedText(
+                d_->titleContext->toolTip(), Qt::ElideRight, labelWidth));
+            d_->titleContext->setVisible(labelWidth >= 72);
+        }
         d_->searchButton->hide();
-        d_->search->setGeometry(x, y, searchWidth, control);
+        d_->search->setGeometry(searchX, y, searchW, control);
         d_->search->show();
         d_->search->raise();
+    } else {
+        d_->search->hide();
+        const int btnX = qMax(labelX, rightLimit - control);
+        if (d_->titleContext) {
+            const int labelWidth = qMax(0, btnX - labelX - 8);
+            d_->titleContext->setGeometry(labelX, y, labelWidth, control);
+            d_->titleContext->setText(d_->titleContext->fontMetrics().elidedText(
+                d_->titleContext->toolTip(), Qt::ElideRight, labelWidth));
+            d_->titleContext->setVisible(labelWidth >= 72);
+        }
+        d_->searchButton->setGeometry(btnX, y, control, control);
+        d_->searchButton->show();
     }
 }
 

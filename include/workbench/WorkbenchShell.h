@@ -94,6 +94,9 @@ public:
     void setRibbonStyleSheet(const QString &styleSheet);
     void setTopBannerWidget(QWidget *banner);
     QWidget *topBannerWidget() const;
+    void setTitleBarRightWidget(QWidget *widget);
+    QWidget *titleBarRightWidget() const;
+    void installPrewarmWidget(QWidget *widget);
     void setInterfaceScale(int percent);
     void setChromeIcons(const ChromeIcons &icons);
     void showStatusMessage(const QString &message, bool error = false,

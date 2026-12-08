@@ -73,3 +73,8 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
   - `CtAcquisitionTest.RecoveryAuditFailureMustNotSilentlyResetCredentials`：将 `users.json.recovery.audit.jsonl` 设为目录及注入提交后审计失败，验证恢复密钥、离线 API 与 `CTStudio --recover-auth-store` CLI 均传播失败、拒绝静默重置或明确诊断含备份路径的部分恢复，并在审计恢复可写后正常生成含 `backupPath` 的审计条目。
   - `CtPluginHost.UnloadAndRescanWaitForInFlightAlgorithmExecutionWithoutCrash`：在示例插件进度回调阻塞在途调用期间并发执行 `unloadAll()` 与 `scanAndLoad()`，验证卸载严格阻塞等待在途调用退出且无 0xC0000005 崩溃。
   - `CtImagePipeline.ViewportVramLruEvictionPreservesActiveContextAndFirstFramePixels`：在 16 MiB 预算下从隐藏 `3072×3072 Mono16` 触发首帧 LRU 显存回收，验证当前 OpenGL 上下文保留且首帧渲染像素正确。
+- 第一批桌面交互与视觉精修新增自动化验证（`WorkbenchKitTest` + `CtVisual` + `CtAcquisition`）：
+  - `WorkbenchKitTest.TitleBarRightWidgetAndPrewarmNonOverlap`：验证标题栏右侧通用插槽、`1×1` 透明预热组件以及 `1280px`/`960px` 下搜索框与右侧栏严格无重叠。
+  - `CtVisual.OpenGLPrewarmPreventsFirstImageWindowRecreation`：验证 `QOpenGLWidget` 预热后打开首张图像主窗体 `winId()` 保持不变（零顶层 HWND 销毁重建闪烁）。
+  - `CtVisual.MouseClickDoesNotLeavePurpleFocusBorder`：验证鼠标点击 `SARibbonTabBar` 与按钮不激活 `uiKeyboardFocus`，仅 `Qt::TabFocusReason` 触发并在失焦后清零。
+  - `CtAcquisitionTest.RbacAuthLockoutAuditBindingAndPrivilegeEnforcement`（扩展）：验证 `checkIdleTimeout()` 边沿触发（锁定后重复调用返回 `false`）及基础 `Operator` 角色不误触发闲置锁屏。

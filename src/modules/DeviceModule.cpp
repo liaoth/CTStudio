@@ -76,6 +76,9 @@ DeviceModule::~DeviceModule() {
         safetyBanner_->onRequestFaultReset = {};
         safetyBanner_->onRequestSwitchAccount = {};
         safetyBanner_->onRequestLockSession = {};
+        if (shell_.titleBarRightWidget() == safetyBanner_.data()) {
+            shell_.setTitleBarRightWidget(nullptr);
+        }
         if (shell_.topBannerWidget() == safetyBanner_.data()) {
             shell_.setTopBannerWidget(nullptr);
         }
@@ -285,7 +288,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     safetyBanner_->onRequestFaultReset = [this]() { triggerAsyncFaultReset(); };
     safetyBanner_->onRequestSwitchAccount = [this]() { openAccountLoginDialog(); };
     safetyBanner_->onRequestLockSession = [this]() { lockAuthSession(); };
-    shell_.setTopBannerWidget(safetyBanner_);
+    shell_.setTitleBarRightWidget(safetyBanner_);
 
     source_ = new SourceControlPanel(runtime_);
     detector_ = new DetectorAuxPanel(runtime_);
@@ -458,11 +461,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     registered_ &= context.addCommand(QStringLiteral("ct.auth.lock"), lockSession,
         {pDevice, grpAcqSafety, CommandSize::Small, {}, idDevice});
 
-    shell_.setStatusFieldVisible(QStringLiteral("product"), false);
-    shell_.addStatusPill(QStringLiteral("workflow"), true, true);
-    shell_.addStatusPill(QStringLiteral("pair"), true, false);
-    shell_.addStatusPill(QStringLiteral("interlock"), true, true);
-    shell_.addStatusPill(QStringLiteral("runmode"), true, false);
+    shell_.setStatusFieldVisible(QStringLiteral("product"), true);
     detail::updateHardwareStatusPills(shell_, *runtime_);
 
     pollTimer_ = new QTimer(shell_.window());
