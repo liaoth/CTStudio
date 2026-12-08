@@ -78,3 +78,6 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
   - `CtVisual.OpenGLPrewarmPreventsFirstImageWindowRecreation`：验证 `QOpenGLWidget` 预热后打开首张图像主窗体 `winId()` 保持不变（零顶层 HWND 销毁重建闪烁）。
   - `CtVisual.MouseClickDoesNotLeavePurpleFocusBorder`：验证鼠标点击 `SARibbonTabBar` 与按钮不激活 `uiKeyboardFocus`，仅 `Qt::TabFocusReason` 触发并在失焦后清零。
   - `CtAcquisitionTest.RbacAuthLockoutAuditBindingAndPrivilegeEnforcement`（扩展）：验证 `checkIdleTimeout()` 边沿触发（锁定后重复调用返回 `false`）及基础 `Operator` 角色不误触发闲置锁屏。
+- 第二批界面打磨与 i18n 收口新增验证（`WorkbenchKitTest` + `tools/check-repository.py`）：
+  - `WorkbenchKitTest.EmptyWorkspacePlaceholderFollowsDocumentLifecycle`：验证空工作区引导占位控件在 0 文档显示、打开文档隐藏、关至 0 文档恢复及同步隐藏 `+` 按钮。
+  - `tools/check-repository.py`：`migrated_i18n_files` 扩展覆盖工作区/窗体/画布/设备控制面板，验证零新增裸中文与 `zh_CN`/`en_US` 双语 `.ts` 目录编译完整性。

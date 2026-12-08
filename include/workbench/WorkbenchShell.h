@@ -75,6 +75,8 @@ public:
     bool toggleDocumentFocus();
     bool isDocumentFocused() const;
     void setDocumentHostAddAction(QAction *action);
+    void setEmptyWorkspaceWidget(QWidget *widget);
+    QWidget *emptyWorkspaceWidget() const;
     void setCloseHandler(std::function<bool()> handler);
     void setFileDropHandler(std::function<void(const QStringList &)> handler);
     bool setPanelVisible(const QString &id, bool visible);

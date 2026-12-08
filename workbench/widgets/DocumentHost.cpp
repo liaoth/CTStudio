@@ -32,16 +32,48 @@ DocumentHost::DocumentHost(ads::CDockManager *manager, QWidget *parent)
     updateEmptyState();
 }
 
+void DocumentHost::setEmptyPlaceholderWidget(QWidget *widget) {
+    if (placeholder_ == widget) return;
+    if (placeholder_) {
+        placeholder_->hide();
+        placeholder_->setParent(nullptr);
+        placeholder_->deleteLater();
+        placeholder_.clear();
+    }
+    if (widget) {
+        widget->setParent(this);
+        widget->setGeometry(rect());
+        placeholder_ = widget;
+    }
+    updateEmptyState();
+}
+
 void DocumentHost::updateEmptyState() {
     const bool empty = manager_->dockAreaCount() == 0;
-    addButton_->setVisible(empty);
-    if (empty) addButton_->raise();
+    if (placeholder_) {
+        addButton_->setVisible(false);
+        placeholder_->setVisible(empty);
+        if (empty) {
+            placeholder_->setGeometry(rect());
+            placeholder_->raise();
+        }
+    } else {
+        addButton_->setVisible(empty);
+        if (empty) addButton_->raise();
+    }
 }
 
 void DocumentHost::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
     addButton_->move(10, 10);
-    addButton_->raise();
+    if (placeholder_) {
+        placeholder_->setGeometry(rect());
+        if (!placeholder_->isHidden()) {
+            placeholder_->raise();
+        }
+    } else {
+        addButton_->raise();
+    }
 }
 
 void sanitizeDocumentHostArea(ads::CDockManager *toolManager,

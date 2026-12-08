@@ -1035,3 +1035,30 @@ QFrame#SafetyStatusBanner QPushButton {
     min-height: @CAPSULE_Hpx;
     padding: 2px 10px;
 }
+QWidget#EmptyWorkspaceGuide {
+    background: @CANVAS_BG;
+}
+QFrame#EmptyWorkspaceBox {
+    background: @PANEL_BG;
+    border: 1px solid @BORDER_SUB;
+    border-radius: @R_PANELpx;
+}
+QFrame#EmptyWorkspaceBox QPushButton {
+    padding: 6px 14px;
+    min-height: 30px;
+}
+QToolButton#EmptyWorkspaceHeroIcon {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_PANELpx;
+}
+QLabel#EmptyWorkspaceTitle {
+    color: @TEXT_PRI;
+    font-size: @PT_TITLEpt;
+    font-weight: 600;
+}
+QLabel#EmptyWorkspaceHint {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+    padding: 4px 0px;
+}

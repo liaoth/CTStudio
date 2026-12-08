@@ -1,5 +1,6 @@
 #include "TestImages.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QFont>
@@ -85,7 +86,7 @@ void paintOverlay(QImage &image, int index) {
                           QFont::DemiBold));
     painter.drawText(image.rect().adjusted(28, 0, -28, -28),
                      Qt::AlignLeft | Qt::AlignBottom,
-                     QStringLiteral("CTStudio 示例图像 %1 · TEST PATTERN")
+                     QStringLiteral("CTStudio SAMPLE %1 · TEST PATTERN")
                          .arg(sampleLetter(index)));
     painter.setFont(QFont(QStringLiteral("Consolas"), 13));
     painter.drawText(image.rect().adjusted(28, 28, -28, 0),
@@ -98,7 +99,7 @@ void paintOverlay(QImage &image, int index) {
 } // namespace
 
 QString sampleTitle(int index) {
-    return QStringLiteral("图像 %1").arg(sampleLetter(index));
+    return QCoreApplication::translate("CtStudio", "Image %1").arg(sampleLetter(index));
 }
 
 QString sampleFileName(int index) {
@@ -116,12 +117,12 @@ QImage createSampleImage(int index, int width, int height) {
 
 QStringList ensureSampleImages(const QString &directory, QString *error) {
     if (directory.isEmpty()) {
-        if (error) *error = QStringLiteral("示例图像目录为空");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Sample image directory is empty");
         return {};
     }
     QDir dir(directory);
     if (!dir.exists() && !QDir().mkpath(directory)) {
-        if (error) *error = QStringLiteral("无法创建示例图像目录：%1").arg(directory);
+        if (error) *error = QCoreApplication::translate("CtStudio", "Failed to create sample image directory: %1").arg(directory);
         return {};
     }
     QStringList paths;
@@ -139,7 +140,7 @@ QStringList ensureSampleImages(const QString &directory, QString *error) {
                 QImage::Format_Grayscale8);
             if (!image.save(path, "PNG")) {
                 if (error) {
-                    *error = QStringLiteral("无法写入示例图像：%1").arg(path);
+                    *error = QCoreApplication::translate("CtStudio", "Failed to write sample image: %1").arg(path);
                 }
                 return {};
             }

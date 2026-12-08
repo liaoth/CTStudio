@@ -15,6 +15,7 @@
 #include "ui/windows/ImageWindow.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "AppSettings.h"
+#include "i18n/TranslatorLoader.h"
 
 #include <workbench/WorkbenchShell.h>
 
@@ -3407,6 +3408,7 @@ int main(int argc, char **argv) {
     app.setOrganizationName(QStringLiteral("ctstudio-pipeline-test"));
     app.setApplicationName(QStringLiteral("CtImagePipelineTest"));
     QStandardPaths::setTestModeEnabled(true);
+    ct::i18n::installTranslators(app, QStringLiteral("zh_CN"));
     QTemporaryDir logDir;
     ct::logging::initialize(std::filesystem::path(logDir.path().toStdWString()),
                             "pipeline-test", false);

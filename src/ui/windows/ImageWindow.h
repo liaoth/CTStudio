@@ -128,7 +128,7 @@ public:
         bool applyOnRaw,
         std::function<void(int)> onProgress = {},
         std::function<void(const proc::FilterExecutionResult &)> onFinished = {},
-        const QString &taskTitle = QStringLiteral("图像处理"));
+        const QString &taskTitle = {});
     bool applyRecipeAsync(
         const proc::ProcessingRecipePreset &recipe,
         bool applyOnRaw,

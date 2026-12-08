@@ -58,3 +58,7 @@
 2026-12-08 / 第一批桌面交互与视觉精修（`feat/ux-polish-phase1`）：
 - `WorkbenchShell`（`WorkbenchKit` 通用扩展）：新增 `setTitleBarRightWidget(QWidget *)` / `titleBarRightWidget()` 与 `installPrewarmWidget(QWidget *)`，移除构造期过早固定顶层 `RasterSurface` 的 `(void)winId()` 调用；关闭 `DisableTabTextEliding` 恢复 Dock 标签右端规范省略号；扩展 `DockKeyboardNavigator` 事件过滤器，按 `:focus-visible` 语义全局维护 `uiKeyboardFocus`（仅 `Tab`/`Backtab`/`Shortcut` 触发键盘焦点框，鼠标点击清零）。
 - `SafetyStatusBanner` / `DeviceModule` / `UserAuthService` / `Theme QSS`：`SafetyStatusBanner` 接入顶部标题栏右侧（空详情自动收缩，仅 `xray`/`fault` 展开），移除底部状态栏重复的 4 个硬件状态胶囊；`src/main.cpp` 在主窗体首次 `show()` 前挂载 `1×1` `QOpenGLWidget` 预热避免首图闪现重建；`UserAuthService::checkIdleTimeout()` 改为边沿触发且豁免基础 `Operator` 角色；`styleStopButton()` 改用高辨识度 `error_circle` 图标；`{ribbon,dock,main}.qss` 移除 `SARibbonTabBar:focus` 通栏虚线并将按钮/标签焦点框统一约束于 `[uiKeyboardFocus="true"]`。
+
+2026-12-08 / 第二批界面打磨与 i18n 收口（`feat/ux-polish-phase1`）：
+- `DocumentHost` / `WorkbenchShell`（`WorkbenchKit` 通用扩展）：新增 `DocumentHost::setEmptyPlaceholderWidget(QWidget *)` / `emptyPlaceholderWidget()` 与 `WorkbenchShell::setEmptyWorkspaceWidget(QWidget *)` / `emptyWorkspaceWidget()`，零文档时展示居中占位引导并隐藏角落 `+` 按钮，拖放及开闭文档生命周期自动切换显隐。
+- `ImageModule` / `RibbonBuilder` / `ImageWindowToolbarController`：新增空工作区引导页（#6）、将常用 `ct.display.{wl_hist,auto_wl,invert}` 迁入默认 `page.image` 页签并新增 `ct.display.reset_wl`（#7）、同步视口底部状态条按十字焦点栏占用自适应避让防裁切，完成工作区/窗体/面板剩余硬编码中文 i18n 迁移（#8）。

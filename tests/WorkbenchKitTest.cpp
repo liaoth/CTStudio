@@ -1,6 +1,7 @@
 #include <workbench/CommandRegistry.h>
 #include <workbench/CommandSearch.h>
 #include <workbench/DockFocusFrame.h>
+#include <workbench/DocumentHost.h>
 #include <workbench/Logging.h>
 #include <workbench/SettingsStore.h>
 #include <workbench/Services.h>
@@ -941,6 +942,38 @@ TEST(WorkbenchKitTest, TitleBarRightWidgetAndPrewarmNonOverlap) {
     shell.setTitleBarRightWidget(nullptr);
     QApplication::processEvents();
     EXPECT_EQ(shell.titleBarRightWidget(), nullptr);
+}
+
+TEST(WorkbenchKitTest, EmptyWorkspacePlaceholderFollowsDocumentLifecycle) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("empty-placeholder")));
+    TestModule module;
+    ASSERT_TRUE(shell.registerModule(module));
+
+    auto *placeholder = new QLabel(QStringLiteral("Workspace Empty Placeholder"));
+    shell.setEmptyWorkspaceWidget(placeholder);
+    EXPECT_EQ(shell.emptyWorkspaceWidget(), placeholder);
+
+    shell.window()->resize(1000, 680);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    auto *host = shell.window()->findChild<workbench::DocumentHost *>();
+    ASSERT_NE(host, nullptr);
+    EXPECT_TRUE(placeholder->isVisible());
+    EXPECT_FALSE(host->addButton()->isVisible());
+    EXPECT_EQ(placeholder->geometry(), host->rect());
+
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("doc.1"), QStringLiteral("Doc 1")));
+    QApplication::processEvents();
+    EXPECT_FALSE(placeholder->isVisible());
+
+    bool closed = false;
+    shell.closeDocument(QStringLiteral("doc.1"), [&closed](bool ok) { closed = ok; });
+    EXPECT_TRUE(closed);
+    QApplication::processEvents();
+    EXPECT_TRUE(placeholder->isVisible());
+    EXPECT_FALSE(host->addButton()->isVisible());
 }
 
 int main(int argc, char **argv) {

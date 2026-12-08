@@ -13,6 +13,7 @@
 
 #include <QAction>
 #include <QColorDialog>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -100,12 +101,12 @@ void ImageWindow::buildUi() {
         return action;
     };
 
-    auto *openAction = addIconAction(QStringLiteral("打开"),
-        QStringLiteral("打开图像（在此窗口替换当前图像）"), QStringLiteral("open"));
+    auto *openAction = addIconAction(QCoreApplication::translate("CtStudio", "Open"),
+        QCoreApplication::translate("CtStudio", "Open image (replace image in this window)"), QStringLiteral("open"));
     connect(openAction, &QAction::triggered, this, [this]() { openFileDialog(); });
 
-    auto *panAction = addIconAction(QStringLiteral("平移"),
-        QStringLiteral("浏览 / 平移与选择控制点（Esc）"), QStringLiteral("hand_draw"));
+    auto *panAction = addIconAction(QCoreApplication::translate("CtStudio", "Pan"),
+        QCoreApplication::translate("CtStudio", "Browse / Pan and select control points (Esc)"), QStringLiteral("hand_draw"));
     panAction->setCheckable(true);
     panAction->setChecked(true);
     toolbarToolActions_.insert(static_cast<int>(ImageCanvas::ToolMode::Pan), panAction);
@@ -120,44 +121,44 @@ void ImageWindow::buildUi() {
     });
     toolbar_->addSeparator();
 
-    auto *zoomIn = addIconAction(QStringLiteral("放大"),
-        QStringLiteral("放大图像"), QStringLiteral("zoom_in"));
+    auto *zoomIn = addIconAction(QCoreApplication::translate("CtStudio", "Zoom In"),
+        QCoreApplication::translate("CtStudio", "Zoom in"), QStringLiteral("zoom_in"));
     connect(zoomIn, &QAction::triggered, this, [this]() {
         auto state = canvas_->viewState();
         state.zoom = std::min(64.0, state.zoom * 1.25);
         canvas_->setViewState(state);
     });
-    auto *zoomOut = addIconAction(QStringLiteral("缩小"),
-        QStringLiteral("缩小图像"), QStringLiteral("zoom_out"));
+    auto *zoomOut = addIconAction(QCoreApplication::translate("CtStudio", "Zoom Out"),
+        QCoreApplication::translate("CtStudio", "Zoom out"), QStringLiteral("zoom_out"));
     connect(zoomOut, &QAction::triggered, this, [this]() {
         auto state = canvas_->viewState();
         state.zoom = std::max(0.02, state.zoom / 1.25);
         canvas_->setViewState(state);
     });
 
-    auto *fitAction = addIconAction(QStringLiteral("适应窗口"),
-        QStringLiteral("适应窗口"), QStringLiteral("resize_image"));
+    auto *fitAction = addIconAction(QCoreApplication::translate("CtStudio", "Fit Window"),
+        QCoreApplication::translate("CtStudio", "Fit Window"), QStringLiteral("resize_image"));
     connect(fitAction, &QAction::triggered, this, [this]() {
         canvas_->fitToWindow();
         updateStatus();
     });
 
     auto *actualAction = addIconAction(QStringLiteral("1:1"),
-        QStringLiteral("原始像素比例 (1:1)"), QStringLiteral("full_screen_maximize"));
+        QCoreApplication::translate("CtStudio", "Original pixel ratio (1:1)"), QStringLiteral("full_screen_maximize"));
     connect(actualAction, &QAction::triggered, this, [this]() {
         canvas_->actualSize();
         updateStatus();
     });
 
     toolbar_->addSeparator();
-    auto *wlPanelAction = addIconAction(QStringLiteral("窗宽映射"),
-        QStringLiteral("打开窗宽窗位与直方图映射面板"), QStringLiteral("data_histogram"));
+    auto *wlPanelAction = addIconAction(QCoreApplication::translate("CtStudio", "Window/Level"),
+        QCoreApplication::translate("CtStudio", "Open Window/Level and Histogram Mapping panel"), QStringLiteral("data_histogram"));
     connect(wlPanelAction, &QAction::triggered, this, [this]() {
         if (onWindowLevelPanelRequested) onWindowLevelPanelRequested();
     });
 
-    auto *autoWlAction = addIconAction(QStringLiteral("自动窗宽窗位"),
-        QStringLiteral("按设置百分位自动拉伸窗宽窗位（避开坏点极值）"),
+    auto *autoWlAction = addIconAction(QCoreApplication::translate("CtStudio", "Auto W/L"),
+        QCoreApplication::translate("CtStudio", "Auto-stretch Window/Level by configured percentiles (avoiding defective pixel extremes)"),
         QStringLiteral("wand"));
     connect(autoWlAction, &QAction::triggered, this, [this]() {
         if (canvas_) {
@@ -167,15 +168,15 @@ void ImageWindow::buildUi() {
         }
     });
 
-    auto *resetWindowAction = addIconAction(QStringLiteral("重置窗宽窗位"),
-        QStringLiteral("重置窗宽窗位（也可在画布上右键拖动调整）"),
+    auto *resetWindowAction = addIconAction(QCoreApplication::translate("CtStudio", "Reset W/L"),
+        QCoreApplication::translate("CtStudio", "Reset Window/Level (also right-drag on canvas to adjust)"),
         QStringLiteral("brightness_high"));
     connect(resetWindowAction, &QAction::triggered, this, [this]() { resetWindowLevel(); });
 
     invert_ = new QToolButton(toolbar_);
     invert_->setObjectName(QStringLiteral("ImageInvertButton"));
     invert_->setCheckable(true);
-    invert_->setToolTip(QStringLiteral("反相显示（只改显示，不改源像素）"));
+    invert_->setToolTip(QCoreApplication::translate("CtStudio", "Invert display (display only, source pixels untouched)"));
     IconManager::instance().bind(invert_, QStringLiteral("color"), 20);
     toolbar_->addWidget(invert_);
     connect(invert_, &QToolButton::toggled, this, [this](bool) { applyInvert(); });
@@ -183,7 +184,7 @@ void ImageWindow::buildUi() {
     histToggle_ = new QToolButton(toolbar_);
     histToggle_->setObjectName(QStringLiteral("ImageHistogramButton"));
     histToggle_->setCheckable(true);
-    histToggle_->setToolTip(QStringLiteral("显示/隐藏实时灰度直方图、均值标准差与过饱和统计"));
+    histToggle_->setToolTip(QCoreApplication::translate("CtStudio", "Show/hide live grayscale histogram, mean/std-dev and saturation statistics"));
     IconManager::instance().bind(histToggle_, QStringLiteral("text_bullet_list"), 20);
     toolbar_->addWidget(histToggle_);
     connect(histToggle_, &QToolButton::toggled, this, [this](bool on) {
@@ -194,7 +195,7 @@ void ImageWindow::buildUi() {
     compareRawBtn_->setObjectName(QStringLiteral("ImageCompareRawButton"));
     compareRawBtn_->setCheckable(true);
     compareRawBtn_->setEnabled(false);
-    compareRawBtn_->setToolTip(QStringLiteral("原图/滤波结果即时对比"));
+    compareRawBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Instant comparison between raw and filtered image"));
     IconManager::instance().bind(compareRawBtn_, QStringLiteral("eye"), 20);
     toolbar_->addWidget(compareRawBtn_);
     connect(compareRawBtn_, &QToolButton::toggled, this, [this](bool on) {
@@ -206,7 +207,7 @@ void ImageWindow::buildUi() {
     crosshairBtn_->setObjectName(QStringLiteral("ImageCrosshairButton"));
     crosshairBtn_->setCheckable(true);
     crosshairBtn_->setPopupMode(QToolButton::MenuButtonPopup);
-    crosshairBtn_->setToolTip(QStringLiteral("图像十字焦点（拖动交点或 Alt+单击定位，点下拉可配粗细/颜色/线型）"));
+    crosshairBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Image crosshair focus (drag intersection or Alt+Click to position; use dropdown to configure width/color/style)"));
     IconManager::instance().bind(crosshairBtn_, QStringLiteral("my_location"), 20);
     populateCrosshairMenu(crosshairBtn_);
     toolbar_->addWidget(crosshairBtn_);
@@ -233,34 +234,34 @@ void ImageWindow::buildUi() {
             syncToolbarToolButtons();
         });
     };
-    addToolModeBtn(ImageCanvas::ToolMode::Line, QStringLiteral("直线测量"),
-                   QStringLiteral("直线测距（支持亚像素自动寻边）"), QStringLiteral("ruler"));
-    addToolModeBtn(ImageCanvas::ToolMode::Profile, QStringLiteral("灰度剖面"),
-                   QStringLiteral("绘制灰度剖面线并查看剖面曲线"), QStringLiteral("data_line"));
-    addToolModeBtn(ImageCanvas::ToolMode::Angle, QStringLiteral("角度测量"),
-                   QStringLiteral("三点角度测量"), QStringLiteral("triangle"));
-    addToolModeBtn(ImageCanvas::ToolMode::Circle, QStringLiteral("圆形测量"),
-                   QStringLiteral("圆心-半径圆形测量"), QStringLiteral("circle"));
-    addToolModeBtn(ImageCanvas::ToolMode::Ellipse, QStringLiteral("椭圆测量"),
-                   QStringLiteral("椭圆区域测量（按住 Shift 绘制正圆）"), QStringLiteral("oval"));
-    addToolModeBtn(ImageCanvas::ToolMode::Rectangle, QStringLiteral("矩形测量"),
-                   QStringLiteral("矩形区域测量与灰度统计"), QStringLiteral("rectangle_landscape"));
-    addToolModeBtn(ImageCanvas::ToolMode::Polygon, QStringLiteral("多边形测量"),
-                   QStringLiteral("多边形区域测量（双击或回车闭合）"), QStringLiteral("pentagon"));
+    addToolModeBtn(ImageCanvas::ToolMode::Line, QCoreApplication::translate("CtStudio", "Line Measurement"),
+                   QCoreApplication::translate("CtStudio", "Line distance measurement (supports subpixel auto-edge detection)"), QStringLiteral("ruler"));
+    addToolModeBtn(ImageCanvas::ToolMode::Profile, QCoreApplication::translate("CtStudio", "Grayscale Profile"),
+                   QCoreApplication::translate("CtStudio", "Draw grayscale profile line and inspect intensity curve"), QStringLiteral("data_line"));
+    addToolModeBtn(ImageCanvas::ToolMode::Angle, QCoreApplication::translate("CtStudio", "Angle Measurement"),
+                   QCoreApplication::translate("CtStudio", "Three-point angle measurement"), QStringLiteral("triangle"));
+    addToolModeBtn(ImageCanvas::ToolMode::Circle, QCoreApplication::translate("CtStudio", "Circle Measurement"),
+                   QCoreApplication::translate("CtStudio", "Center-radius circle measurement"), QStringLiteral("circle"));
+    addToolModeBtn(ImageCanvas::ToolMode::Ellipse, QCoreApplication::translate("CtStudio", "Ellipse Measurement"),
+                   QCoreApplication::translate("CtStudio", "Ellipse ROI measurement (hold Shift for circle)"), QStringLiteral("oval"));
+    addToolModeBtn(ImageCanvas::ToolMode::Rectangle, QCoreApplication::translate("CtStudio", "Rectangle Measurement"),
+                   QCoreApplication::translate("CtStudio", "Rectangle ROI measurement and intensity statistics"), QStringLiteral("rectangle_landscape"));
+    addToolModeBtn(ImageCanvas::ToolMode::Polygon, QCoreApplication::translate("CtStudio", "Polygon Measurement"),
+                   QCoreApplication::translate("CtStudio", "Polygon ROI measurement (double-click or Enter to close)"), QStringLiteral("pentagon"));
 
     auto *spacer = new QWidget(toolbar_);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolbar_->addWidget(spacer);
 
-    auto *focusAction = addIconAction(QStringLiteral("专注图像"),
-        QStringLiteral("专注当前图像／恢复分屏（也可双击标签）"),
+    auto *focusAction = addIconAction(QCoreApplication::translate("CtStudio", "Focus Image"),
+        QCoreApplication::translate("CtStudio", "Focus current image / restore split view (or double-click tab)"),
         QStringLiteral("arrow_maximize"));
     connect(focusAction, &QAction::triggered, this, [this]() {
         if (onFocusRequested) onFocusRequested();
     });
 
     if (auto *extBtn = toolbar_->findChild<QToolButton *>(QStringLiteral("qt_toolbar_ext_button"))) {
-        extBtn->setToolTip(QStringLiteral("展开更多工具"));
+        extBtn->setToolTip(QCoreApplication::translate("CtStudio", "Show more tools"));
         IconManager::instance().bind(extBtn, QStringLiteral("chevron_double_right"), 16);
     }
 
@@ -349,20 +350,25 @@ void ImageWindow::buildUi() {
     auto *chLay = new QHBoxLayout(crosshairBar_);
     chLay->setContentsMargins(2, 0, 2, 0);
     chLay->setSpacing(4);
-    auto *xLbl = new QLabel(QStringLiteral("十字 X"), crosshairBar_);
+    auto *xLbl = new QLabel(QCoreApplication::translate("CtStudio", "X"), crosshairBar_);
     xLbl->setObjectName(QStringLiteral("ImageInfo"));
+    xLbl->setToolTip(QCoreApplication::translate("CtStudio", "Crosshair X"));
+    xLbl->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     crosshairXSpin_ = new QSpinBox(crosshairBar_);
     crosshairXSpin_->setObjectName(QStringLiteral("ImageCrosshairSpin"));
     crosshairXSpin_->setRange(0, 32768);
     auto *yLbl = new QLabel(QStringLiteral("Y"), crosshairBar_);
     yLbl->setObjectName(QStringLiteral("ImageInfo"));
+    yLbl->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     crosshairYSpin_ = new QSpinBox(crosshairBar_);
     crosshairYSpin_->setObjectName(QStringLiteral("ImageCrosshairSpin"));
     crosshairYSpin_->setRange(0, 32768);
     auto *centerBtn = new QToolButton(crosshairBar_);
     centerBtn->setObjectName(QStringLiteral("ImageCrosshairCenterBtn"));
-    centerBtn->setText(QStringLiteral("居中"));
-    centerBtn->setToolTip(QStringLiteral("将十字焦点重置到图像中心"));
+    centerBtn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    centerBtn->setText(QCoreApplication::translate("CtStudio", "Center"));
+    centerBtn->setMinimumWidth(centerBtn->fontMetrics().horizontalAdvance(centerBtn->text()) + 20);
+    centerBtn->setToolTip(QCoreApplication::translate("CtStudio", "Reset crosshair focus to image center"));
     chLay->addWidget(xLbl);
     chLay->addWidget(crosshairXSpin_);
     chLay->addWidget(yLbl);
@@ -495,11 +501,11 @@ void ImageWindow::populateCrosshairMenu(QToolButton *button) {
         syncCrosshairControls();
     };
 
-    auto *styleMenu = menu->addMenu(QStringLiteral("线型"));
+    auto *styleMenu = menu->addMenu(QCoreApplication::translate("CtStudio", "Style"));
     const QList<QPair<QString, Qt::PenStyle>> styles = {
-        {QStringLiteral("实线"), Qt::SolidLine},
-        {QStringLiteral("虚线"), Qt::DashLine},
-        {QStringLiteral("点划线"), Qt::DashDotLine}
+        {QCoreApplication::translate("CtStudio", "Solid"), Qt::SolidLine},
+        {QCoreApplication::translate("CtStudio", "Dashed"), Qt::DashLine},
+        {QCoreApplication::translate("CtStudio", "Dash-Dot"), Qt::DashDotLine}
     };
     for (const auto &[label, penStyle] : styles) {
         styleMenu->addAction(label, this, [this, penStyle, applyAndSave]() {
@@ -509,7 +515,7 @@ void ImageWindow::populateCrosshairMenu(QToolButton *button) {
         });
     }
 
-    auto *widthMenu = menu->addMenu(QStringLiteral("粗细"));
+    auto *widthMenu = menu->addMenu(QCoreApplication::translate("CtStudio", "Width"));
     for (int w = 1; w <= 5; ++w) {
         widthMenu->addAction(QStringLiteral("%1 px").arg(w), this, [this, w, applyAndSave]() {
             if (!canvas_) return;
@@ -518,13 +524,13 @@ void ImageWindow::populateCrosshairMenu(QToolButton *button) {
         });
     }
 
-    auto *colorMenu = menu->addMenu(QStringLiteral("颜色"));
+    auto *colorMenu = menu->addMenu(QCoreApplication::translate("CtStudio", "Color"));
     const QList<QPair<QString, QString>> presets = {
-        {QStringLiteral("翡翠绿"), QStringLiteral("#00E5A0")},
-        {QStringLiteral("亮青色"), QStringLiteral("#38BDF8")},
-        {QStringLiteral("警戒黄"), QStringLiteral("#FACC15")},
-        {QStringLiteral("朱红色"), QStringLiteral("#F87171")},
-        {QStringLiteral("纯白色"), QStringLiteral("#FFFFFF")}
+        {QCoreApplication::translate("CtStudio", "Emerald"), QStringLiteral("#00E5A0")},
+        {QCoreApplication::translate("CtStudio", "Bright Cyan"), QStringLiteral("#38BDF8")},
+        {QCoreApplication::translate("CtStudio", "Warning Yellow"), QStringLiteral("#FACC15")},
+        {QCoreApplication::translate("CtStudio", "Vermilion"), QStringLiteral("#F87171")},
+        {QCoreApplication::translate("CtStudio", "Pure White"), QStringLiteral("#FFFFFF")}
     };
     for (const auto &[name, hex] : presets) {
         colorMenu->addAction(name, this, [this, hex, applyAndSave]() {
@@ -534,17 +540,17 @@ void ImageWindow::populateCrosshairMenu(QToolButton *button) {
         });
     }
     colorMenu->addSeparator();
-    colorMenu->addAction(QStringLiteral("自定义颜色…"), this, [this, applyAndSave]() {
+    colorMenu->addAction(QCoreApplication::translate("CtStudio", "Custom Color..."), this, [this, applyAndSave]() {
         if (!canvas_) return;
         const auto cfg = canvas_->crosshairConfig();
-        const QColor picked = QColorDialog::getColor(cfg.color, this, QStringLiteral("选择十字焦点颜色"));
+        const QColor picked = QColorDialog::getColor(cfg.color, this, QCoreApplication::translate("CtStudio", "Select Crosshair Focus Color"));
         if (picked.isValid()) {
             applyAndSave(picked, cfg.lineWidth, cfg.lineStyle, cfg.opacity, cfg.centerGap, cfg.showCoords);
         }
     });
 
     menu->addSeparator();
-    menu->addAction(QStringLiteral("重置到图像中心"), this, [this]() {
+    menu->addAction(QCoreApplication::translate("CtStudio", "Reset to Image Center"), this, [this]() {
         if (canvas_) {
             if (!canvas_->crosshairConfig().enabled) canvas_->setCrosshairEnabled(true);
             canvas_->centerCrosshair();
@@ -561,22 +567,28 @@ void ImageWindow::resizeEvent(QResizeEvent *event) {
 void ImageWindow::updateStatusPresentation() {
     if (!infoLabel_ || !probeLabel_) return;
     const int available = width();
+    const bool showCrosshairBar = hasImage() && canvas_ && canvas_->crosshairConfig().enabled && available >= 620;
+    if (crosshairBar_ && crosshairBar_->isVisible() != showCrosshairBar) {
+        crosshairBar_->setVisible(showCrosshairBar);
+    }
+    const int crosshairW = crosshairBar_ ? (crosshairBar_->sizeHint().width() + 14) : 230;
+    const int effectiveW = available - (showCrosshairBar ? crosshairW : 0);
     QString info = infoText_;
-    if (hasImage() && available < 520)
+    if (hasImage() && effectiveW < 480)
         info = QStringLiteral("%1×%2")
                    .arg(canvas_->imageSize().width())
                    .arg(canvas_->imageSize().height());
     if (wlLabel_) {
-        const bool showWl = hasImage() && available >= 480;
+        const bool showWl = hasImage() && effectiveW >= 420;
         if (wlLabel_->isVisible() != showWl) wlLabel_->setVisible(showWl);
     }
-    const bool showInfo = available >= 260;
+    const bool showInfo = effectiveW >= 240;
     if (infoLabel_->isVisible() != showInfo) infoLabel_->setVisible(showInfo);
     if (infoLabel_->text() != info) infoLabel_->setText(info);
     QString probe = probeText_.isEmpty() && hasImage()
-                        ? QStringLiteral("像素 —") : probeText_;
-    if (available < 420 && !probe.isEmpty())
-        probe = probe.section(QStringLiteral(" · "), 0, 0).remove(QStringLiteral("像素 "));
+                        ? QCoreApplication::translate("CtStudio", "Pixel —") : probeText_;
+    if (effectiveW < 400 && !probe.isEmpty())
+        probe = probe.section(QStringLiteral(" · "), 0, 0).remove(QCoreApplication::translate("CtStudio", "Pixel "));
     if (probeLabel_->text() != probe) probeLabel_->setText(probe);
     if (probeLabel_->toolTip() != probeText_) probeLabel_->setToolTip(probeText_);
 }
@@ -599,16 +611,19 @@ void ImageWindow::updateStatus() {
         ? QStringLiteral("%1 × %2 · %3%4")
               .arg(canvas_->imageSize().width())
               .arg(canvas_->imageSize().height())
-              .arg(canvas_->formatDescription().section(QStringLiteral("（"), 0, 0).trimmed())
+              .arg(canvas_->formatDescription()
+                       .section(QStringLiteral("（"), 0, 0)
+                       .section(QStringLiteral(" ("), 0, 0)
+                       .trimmed())
               .arg(meta.isEmpty() ? QString()
                                   : QStringLiteral(" · ") + meta)
-        : (hasError_ ? statusError_ : QStringLiteral("未打开图像"));
+        : (hasError_ ? statusError_ : QCoreApplication::translate("CtStudio", "No image opened"));
     if (satLabel_ && canvas_) {
         const auto st = canvas_->frameStats();
         const bool saturated = hasImg && st.valid && st.saturatedRatio > 0.001;
         if (satLabel_->isVisible() != saturated) satLabel_->setVisible(saturated);
         if (saturated) {
-            const QString txt = QStringLiteral("过饱和 %1%")
+            const QString txt = QCoreApplication::translate("CtStudio", "Sat %1%")
                                     .arg(st.saturatedRatio * 100.0, 0, 'f', 1);
             if (satLabel_->text() != txt) satLabel_->setText(txt);
         }

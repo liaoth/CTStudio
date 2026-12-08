@@ -3,6 +3,7 @@
 #include "AppSettings.h"
 #include "ui/theme/ThemeManager.h"
 
+#include <QCoreApplication>
 #include <QPainter>
 #include <QPainterPath>
 
@@ -44,11 +45,11 @@ QString formatMeasurementCalloutImpl(const proc::MeasurementItem &item, double p
         const double len = (item.autoEdgeEnabled && item.edgeDetected)
                                ? item.edgeDistancePx : item.fullLengthPx;
         out = fmtLen(len);
-        if (item.autoEdgeEnabled && item.edgeDetected) out += QStringLiteral(" (寻边)");
+        if (item.autoEdgeEnabled && item.edgeDetected) out += QCoreApplication::translate("CtStudio", " (Edge)");
         break;
     }
     case proc::MeasurementKind::Profile:
-        out = QStringLiteral("剖面 %1").arg(fmtLen(item.fullLengthPx));
+        out = QCoreApplication::translate("CtStudio", "Profile %1").arg(fmtLen(item.fullLengthPx));
         break;
     case proc::MeasurementKind::Angle:
         out = QStringLiteral("%1°").arg(item.angleDeg, 0, 'f', dec);
@@ -381,13 +382,13 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
         painter.setFont(titleFont);
         const QRect centerBox = vpRect.adjusted(24, -14, -24, -14);
         painter.drawText(centerBox, Qt::AlignCenter,
-                         QStringLiteral("打开图像或从「文件 → 示例图像」加载"));
+                         QCoreApplication::translate("CtStudio", "Open an image or load from File -> Sample Images"));
         painter.setPen(QColor(QStringLiteral("#64748B")));
         QFont hintFont = painter.font();
         hintFont.setPointSize(9);
         painter.setFont(hintFont);
         painter.drawText(vpRect.adjusted(24, 24, -24, 24), Qt::AlignCenter,
-                         QStringLiteral("左键拖动平移 · 滚轮缩放 · 右键拖动调节窗宽窗位 · 双击适应窗口"));
+                         QCoreApplication::translate("CtStudio", "Left-drag to pan · Wheel to zoom · Right-drag for W/L · Double-click to fit"));
         return;
     }
 
@@ -398,8 +399,8 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
     // Non-destructive raw/filtered badge at top-left when processed
     if (hasProcessedImage()) {
         const QString badgeText = showingRawComparison_
-                                      ? QStringLiteral("原图对比中（未修改源像素）")
-                                      : QStringLiteral("已滤波：%1").arg(activeFilterLabel());
+                                      ? QCoreApplication::translate("CtStudio", "Comparing Raw (source pixels untouched)")
+                                      : QCoreApplication::translate("CtStudio", "Filtered: %1").arg(activeFilterLabel());
         QFont bf(QStringLiteral("Microsoft YaHei UI"));
         bf.setPointSizeF(8.5);
         painter.setFont(bf);

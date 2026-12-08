@@ -13,6 +13,7 @@
 
 #include <QAction>
 #include <QColorDialog>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -271,7 +272,9 @@ bool ImageWindow::applyFilterAsync(
             out.ok = false;
             out.canceled = true;
             out.errorKind = imaging::JobErrorKind::Canceled;
-            out.errorMessage = res->errorMessage.isEmpty() ? QStringLiteral("操作已取消") : res->errorMessage;
+            out.errorMessage = res->errorMessage.isEmpty()
+                                   ? QCoreApplication::translate("CtStudio", "Operation canceled")
+                                   : res->errorMessage;
             return;
         }
         out.ok = res->ok;
@@ -306,7 +309,7 @@ bool ImageWindow::applyFilterAsync(
             if (out.canceled || !isCurrent || selfGuard->document_->contentVersion() != expectedVer) {
                 finalRes.canceled = true;
                 if (finalRes.errorMessage.isEmpty()) {
-                    finalRes.errorMessage = QStringLiteral("操作已取消或图像内容已变更");
+                    finalRes.errorMessage = QCoreApplication::translate("CtStudio", "Operation canceled or image content changed");
                 }
             }
         }
@@ -341,7 +344,7 @@ bool ImageWindow::applyMultiFrameRecursiveStackAsync(
     QPointer<ImageWindow> selfGuard(this);
     auto handleBox = std::make_shared<imaging::JobHandle>();
     const auto scoped = registerScopedTask(
-        QStringLiteral("多帧递归滤波"), 5,
+        QCoreApplication::translate("CtStudio", "Multi-frame Recursive Filter"), 5,
         [handleBox, selfGuard]() {
             if (handleBox->valid()) {
                 handleBox->cancelToken.cancel();
@@ -376,7 +379,9 @@ bool ImageWindow::applyMultiFrameRecursiveStackAsync(
             out.ok = false;
             out.canceled = true;
             out.errorKind = imaging::JobErrorKind::Canceled;
-            out.errorMessage = res->errorMessage.isEmpty() ? QStringLiteral("操作已取消") : res->errorMessage;
+            out.errorMessage = res->errorMessage.isEmpty()
+                                   ? QCoreApplication::translate("CtStudio", "Operation canceled")
+                                   : res->errorMessage;
             return;
         }
         out.ok = res->ok;
@@ -408,7 +413,7 @@ bool ImageWindow::applyMultiFrameRecursiveStackAsync(
                 auto buf = !finalRes.outputMat.empty()
                                ? imaging::ImageBuffer::fromCvMatCopy(finalRes.outputMat, validBits)
                                : imaging::ImageBuffer::fromQImage(finalRes.outputImage, validBits);
-                selfGuard->openInMemoryBuffer(std::move(buf), QStringLiteral("多帧递归结果"));
+                selfGuard->openInMemoryBuffer(std::move(buf), QCoreApplication::translate("CtStudio", "Multi-frame Recursive Result"));
             } else {
                 selfGuard->commitFilterResultUndoable(finalRes, validBits);
             }
@@ -454,7 +459,7 @@ bool ImageWindow::applyCustomTaskAsync(
     QPointer<ImageWindow> selfGuard(this);
     auto handleBox = std::make_shared<imaging::JobHandle>();
     const auto scoped = registerScopedTask(
-        taskTitle.isEmpty() ? QStringLiteral("图像处理") : taskTitle, 5,
+        taskTitle.isEmpty() ? QCoreApplication::translate("CtStudio", "Image Processing") : taskTitle, 5,
         [handleBox, selfGuard]() {
             if (handleBox->valid()) {
                 handleBox->cancelToken.cancel();
@@ -500,7 +505,9 @@ bool ImageWindow::applyCustomTaskAsync(
             out.ok = false;
             out.canceled = true;
             out.errorKind = imaging::JobErrorKind::Canceled;
-            out.errorMessage = res->errorMessage.isEmpty() ? QStringLiteral("操作已取消") : res->errorMessage;
+            out.errorMessage = res->errorMessage.isEmpty()
+                                   ? QCoreApplication::translate("CtStudio", "Operation canceled")
+                                   : res->errorMessage;
             return;
         }
         out.ok = res->ok;
@@ -534,7 +541,7 @@ bool ImageWindow::applyCustomTaskAsync(
             if (out.canceled || !isCurrent || selfGuard->document_->contentVersion() != expectedVer) {
                 finalRes.canceled = true;
                 if (finalRes.errorMessage.isEmpty()) {
-                    finalRes.errorMessage = QStringLiteral("操作已取消或图像内容已变更");
+                    finalRes.errorMessage = QCoreApplication::translate("CtStudio", "Operation canceled or image content changed");
                 }
             }
         }
@@ -572,7 +579,7 @@ bool ImageWindow::applyRecipeAsync(
     QPointer<ImageWindow> selfGuard(this);
     auto handleBox = std::make_shared<imaging::JobHandle>();
     const auto scoped = registerScopedTask(
-        QStringLiteral("配方：%1").arg(recipe.name), 5,
+        QCoreApplication::translate("CtStudio", "Recipe: %1").arg(recipe.name), 5,
         [handleBox, selfGuard]() {
             if (handleBox->valid()) {
                 handleBox->cancelToken.cancel();
@@ -610,7 +617,9 @@ bool ImageWindow::applyRecipeAsync(
             out.ok = false;
             out.canceled = true;
             out.errorKind = imaging::JobErrorKind::Canceled;
-            out.errorMessage = res->errorMessage.isEmpty() ? QStringLiteral("操作已取消") : res->errorMessage;
+            out.errorMessage = res->errorMessage.isEmpty()
+                                   ? QCoreApplication::translate("CtStudio", "Operation canceled")
+                                   : res->errorMessage;
             return;
         }
         out.ok = res->ok;
@@ -651,7 +660,7 @@ bool ImageWindow::applyRecipeAsync(
                 if (!outBuf.isNull()) {
                     selfGuard->commitExternalBufferUndoable(
                         std::move(outBuf),
-                        QStringLiteral("配方：%1").arg(finalRes.recipeName),
+                        QCoreApplication::translate("CtStudio", "Recipe: %1").arg(finalRes.recipeName),
                         finalRes.summary);
                 }
             }
@@ -677,7 +686,7 @@ bool ImageWindow::applyRecipeAsync(
             if (out.canceled || !isCurrent || selfGuard->document_->contentVersion() != expectedVer) {
                 finalRes.canceled = true;
                 if (finalRes.errorMessage.isEmpty()) {
-                    finalRes.errorMessage = QStringLiteral("操作已取消或图像内容已变更");
+                    finalRes.errorMessage = QCoreApplication::translate("CtStudio", "Operation canceled or image content changed");
                 }
             }
         }

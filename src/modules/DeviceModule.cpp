@@ -276,7 +276,15 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
             liveIn.identity.sampleSequence = latest->sampleSequence;
             liveIn.identity.positionOrAngle = latest->positionOrAngle;
             liveIn.streamTitle = liveTitle;
-            liveIn.streamMeta = QString::fromUtf8(latest->caption.c_str());
+            const QString rawCap = QString::fromUtf8(latest->caption.c_str());
+            const int sliceIdx = rawCap.indexOf(QStringLiteral(" (Slice "));
+            if (sliceIdx > 0) {
+                liveIn.streamMeta =
+                    QCoreApplication::translate("CtDynamic", rawCap.left(sliceIdx).toUtf8().constData()) +
+                    rawCap.mid(sliceIdx);
+            } else {
+                liveIn.streamMeta = QCoreApplication::translate("CtDynamic", latest->caption.c_str());
+            }
             liveWindow->submitLiveStreamPacket(std::move(liveIn));
         }
     }

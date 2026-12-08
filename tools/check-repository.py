@@ -67,6 +67,20 @@ migrated_i18n_files = [
     "src/ui/components/FileExplorerPanel.cpp",
     "src/ui/components/AcquisitionControlPanel.cpp",
     "src/ui/components/StatusPanelsInternal.h",
+    "src/ui/windows/ImageWindow.h",
+    "src/ui/windows/ImageWindow.cpp",
+    "src/ui/windows/ImageWindowProcessingCoordinator.cpp",
+    "src/ui/windows/ImageWindowToolbarController.cpp",
+    "src/ui/windows/SplashScreen.cpp",
+    "src/ui/components/ImageCanvas.cpp",
+    "src/ui/components/ImageCanvasOverlayPainter.cpp",
+    "src/ui/components/ImageViewportController.cpp",
+    "src/ui/components/LogPanel.cpp",
+    "src/ui/components/SourceControlPanel.cpp",
+    "src/ui/components/DetectorAuxPanel.cpp",
+    "src/ui/components/MotionControlPanel.cpp",
+    "src/modules/ImageModule.cpp",
+    "src/TestImages.cpp",
 ]
 cjk_in_qstr = re.compile(r'QStringLiteral\("[^"\n]*[\u4e00-\u9fff][^"\n]*"\)')
 for rel in migrated_i18n_files:

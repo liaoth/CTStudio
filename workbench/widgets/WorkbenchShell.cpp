@@ -912,6 +912,14 @@ void WorkbenchShell::setRibbonStyleSheet(const QString &styleSheet) {
         bar->setStyleSheet(styleSheet);
 }
 
+void WorkbenchShell::setEmptyWorkspaceWidget(QWidget *widget) {
+    if (d_->documentHost) d_->documentHost->setEmptyPlaceholderWidget(widget);
+}
+
+QWidget *WorkbenchShell::emptyWorkspaceWidget() const {
+    return d_->documentHost ? d_->documentHost->emptyPlaceholderWidget() : nullptr;
+}
+
 void WorkbenchShell::setTopBannerWidget(QWidget *banner) {
     if (!d_->topBannerHost || !d_->topBannerLayout) return;
     if (d_->topBanner == banner) return;

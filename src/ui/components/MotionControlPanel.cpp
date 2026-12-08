@@ -24,24 +24,28 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime,
     ui::bindStandardLayout(layout);
 
     layout->addWidget(ui::buildPanelHeader(
-        QStringLiteral("运动控制"),
+        QCoreApplication::translate("CtStudio", "Motion Control"),
         QString(),
         &led_, &identityBadge_, this));
 
     axesTable_ = ui::createStandardTable(
-        {QStringLiteral("逻辑轴"), QStringLiteral("实测位置"),
-         QStringLiteral("状态")},
+        {QCoreApplication::translate("CtStudio", "Axis"),
+         QCoreApplication::translate("CtStudio", "Actual Pos"),
+         QCoreApplication::translate("CtStudio", "State")},
         this);
     axesTable_->setRowCount(static_cast<int>(acq::kAllAxes.size()));
     const QStringList names = {
-        QStringLiteral("TR 转台旋转"), QStringLiteral("TX 转台左右"),
-        QStringLiteral("TY 转台前后"), QStringLiteral("DX 探测器左右"),
-        QStringLiteral("DY 探测器前后"), QStringLiteral("DZ 探测器升降"),
-        QStringLiteral("SZ 射线源升降")};
+        QCoreApplication::translate("CtStudio", "TR Rotary Stage"),
+        QCoreApplication::translate("CtStudio", "TX Stage L/R"),
+        QCoreApplication::translate("CtStudio", "TY Stage F/B"),
+        QCoreApplication::translate("CtStudio", "DX Detector L/R"),
+        QCoreApplication::translate("CtStudio", "DY Detector F/B"),
+        QCoreApplication::translate("CtStudio", "DZ Detector Z"),
+        QCoreApplication::translate("CtStudio", "SZ Source Z")};
     for (int r = 0; r < names.size(); ++r) {
         axesTable_->setItem(r, 0, detail::panels::roItem(names[r]));
         axesTable_->setItem(r, 1, detail::panels::roItem(QStringLiteral("0.00")));
-        axesTable_->setItem(r, 2, detail::panels::roItem(QStringLiteral("未连接")));
+        axesTable_->setItem(r, 2, detail::panels::roItem(QCoreApplication::translate("CtStudio", "Disconnected")));
     }
     axesTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     axesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
@@ -76,14 +80,14 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime,
         syncAxisUnits();
     });
 
-    moveBtn_ = new QPushButton(QStringLiteral("定位"), ctrlCard);
-    homeBtn_ = new QPushButton(QStringLiteral("回零"), ctrlCard);
+    moveBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Move"), ctrlCard);
+    homeBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Home"), ctrlCard);
     homeBtn_->setProperty("variant", QStringLiteral("secondary"));
-    jogNegBtn_ = new QPushButton(QStringLiteral("点动 -"), ctrlCard);
+    jogNegBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Jog -"), ctrlCard);
     jogNegBtn_->setProperty("variant", QStringLiteral("secondary"));
-    jogPosBtn_ = new QPushButton(QStringLiteral("点动 +"), ctrlCard);
+    jogPosBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Jog +"), ctrlCard);
     jogPosBtn_->setProperty("variant", QStringLiteral("secondary"));
-    stopBtn_ = new QPushButton(QStringLiteral("停止全部轴"), ctrlCard);
+    stopBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Stop All Axes"), ctrlCard);
     ui::styleStopButton(stopBtn_);
 
     jogNegBtn_->installEventFilter(this);
@@ -91,9 +95,9 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime,
     installEventFilter(this);
 
     grid->addWidget(axisCombo_, 0, 0, 1, 4);
-    grid->addWidget(new QLabel(QStringLiteral("目标"), ctrlCard), 1, 0);
+    grid->addWidget(new QLabel(QCoreApplication::translate("CtStudio", "Target"), ctrlCard), 1, 0);
     grid->addWidget(targetSpin_, 1, 1);
-    grid->addWidget(new QLabel(QStringLiteral("速度"), ctrlCard), 1, 2);
+    grid->addWidget(new QLabel(QCoreApplication::translate("CtStudio", "Speed"), ctrlCard), 1, 2);
     grid->addWidget(speedSpin_, 1, 3);
     grid->addWidget(moveBtn_, 2, 0);
     grid->addWidget(homeBtn_, 2, 1);
@@ -108,20 +112,20 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime,
         const double targetPos = targetSpin_->value();
         const double speed = speedSpin_->value();
         runAsyncOp(
-            QStringLiteral("正在定位轴 %1…").arg(QString::fromLatin1(acq::toString(ax))),
+            QCoreApplication::translate("CtStudio", "Moving axis %1...").arg(QString::fromLatin1(acq::toString(ax))),
             [rt = runtime_, ax, targetPos, speed]() {
                 return rt->devices().moveAxisAbsolute(ax, targetPos, speed);
             },
-            QStringLiteral("轴 %1 已到位").arg(QString::fromLatin1(acq::toString(ax))));
+            QCoreApplication::translate("CtStudio", "Axis %1 reached target").arg(QString::fromLatin1(acq::toString(ax))));
     });
 
     connect(homeBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
         const auto ax = static_cast<acq::AxisId>(axisCombo_->currentData().toInt());
         runAsyncOp(
-            QStringLiteral("正在执行轴 %1 回零…").arg(QString::fromLatin1(acq::toString(ax))),
+            QCoreApplication::translate("CtStudio", "Homing axis %1...").arg(QString::fromLatin1(acq::toString(ax))),
             [rt = runtime_, ax]() { return rt->devices().homeAxis(ax); },
-            QStringLiteral("轴 %1 回零完成").arg(QString::fromLatin1(acq::toString(ax))));
+            QCoreApplication::translate("CtStudio", "Axis %1 homing completed").arg(QString::fromLatin1(acq::toString(ax))));
     });
 
     auto startJog = [this](int dir) {
@@ -166,7 +170,7 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime,
                         if (!alive->load(std::memory_order_acquire)) return;
                         if (onStatusFeedback) {
                             onStatusFeedback(
-                                res.ok() ? QStringLiteral("已下发全轴停止请求")
+                                res.ok() ? QCoreApplication::translate("CtStudio", "Stop-all-axes request issued")
                                          : QString::fromStdString(res.error.message),
                                 !res.ok());
                         }
@@ -197,7 +201,7 @@ void MotionControlPanel::runAsyncOp(const QString &busyMessage,
     if (!runtime_) return;
     if (opInFlight_.exchange(true, std::memory_order_acq_rel)) {
         if (onStatusFeedback && !busyMessage.isEmpty()) {
-            onStatusFeedback(QStringLiteral("当前已有运动指令正在执行，请稍候…"), true);
+            onStatusFeedback(QCoreApplication::translate("CtStudio", "A motion command is already executing, please wait..."), true);
         }
         return;
     }
@@ -268,8 +272,8 @@ void MotionControlPanel::refreshFromRuntime() {
     ui::setEnabledIfChanged(jogPosBtn_, canControl && idle);
     ui::setEnabledIfChanged(stopBtn_, true);
     ui::setTextIfChanged(identityBadge_,
-                         ms.identity.simulated ? QStringLiteral("模拟七轴")
-                                               : QStringLiteral("实机控制"));
+                         ms.identity.simulated ? QCoreApplication::translate("CtStudio", "Sim 7-Axis")
+                                               : QCoreApplication::translate("CtStudio", "Hardware Control"));
     for (std::size_t i = 0; i < acq::kAllAxes.size(); ++i) {
         const auto &st = ms.axes[i];
         const QString unit = (st.id == acq::AxisId::TR) ? QStringLiteral("°")
@@ -278,19 +282,19 @@ void MotionControlPanel::refreshFromRuntime() {
             !st.configured
                 ? QStringLiteral("—")
                 : (st.id == acq::AxisId::TR
-                       ? QStringLiteral("%1° (显示 %2°)")
+                       ? QCoreApplication::translate("CtStudio", "%1° (disp %2°)")
                              .arg(st.position, 0, 'f', 2)
                              .arg(st.displayAngleDeg, 0, 'f', 1)
                        : QStringLiteral("%1%2").arg(st.position, 0, 'f', 2).arg(unit));
         const QString stateText =
             !st.configured
-                ? QStringLiteral("未配置")
+                ? QCoreApplication::translate("CtStudio", "Unconfigured")
                 : st.faulted
-                      ? QStringLiteral("故障")
+                      ? QCoreApplication::translate("CtStudio", "Fault")
                       : st.moving
-                            ? QStringLiteral("运动中")
-                            : (st.homed ? QStringLiteral("已回零·就绪")
-                                        : QStringLiteral("未回零"));
+                            ? QCoreApplication::translate("CtStudio", "Moving")
+                            : (st.homed ? QCoreApplication::translate("CtStudio", "Homed · Ready")
+                                        : QCoreApplication::translate("CtStudio", "Not Homed"));
         ui::setCellTextIfChanged(axesTable_, static_cast<int>(i), 1, posText);
         ui::setCellTextIfChanged(axesTable_, static_cast<int>(i), 2, stateText);
     }

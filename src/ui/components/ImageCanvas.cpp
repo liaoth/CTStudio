@@ -6,6 +6,7 @@
 #include "io/CtImageCodec.h"
 #include "processing/CvQtBridge.h"
 
+#include <QCoreApplication>
 #include <QImageReader>
 #include <QMetaEnum>
 #include <QPointer>
@@ -375,9 +376,10 @@ void ImageCanvas::applyLoadedCtImage(const io::LoadedCtImage &loaded,
             normalized.formatDescription == QStringLiteral("Mono8") ||
             normalized.formatDescription == QStringLiteral("Mono16")) {
             const char *rawName = QMetaEnum::fromType<QImage::Format>().valueToKey(fmt);
-            QString sourceName = rawName ? QString::fromLatin1(rawName) : QStringLiteral("源格式");
+            QString sourceName = rawName ? QString::fromLatin1(rawName)
+                                       : QCoreApplication::translate("CtStudio", "Source format");
             sourceName.remove(QStringLiteral("Format_"));
-            normalized.formatDescription = QStringLiteral("Mono8（由 %1 转换）").arg(sourceName);
+            normalized.formatDescription = QCoreApplication::translate("CtStudio", "Mono8 (converted from %1)").arg(sourceName);
         }
     }
     document()->loadFromLoadedImage(normalized,
@@ -402,9 +404,10 @@ void ImageCanvas::setImage(const QImage &image) {
         desc = QStringLiteral("Mono8");
     } else {
         const char *rawName = QMetaEnum::fromType<QImage::Format>().valueToKey(fmt);
-        QString sourceName = rawName ? QString::fromLatin1(rawName) : QStringLiteral("源格式");
+        QString sourceName = rawName ? QString::fromLatin1(rawName)
+                                   : QCoreApplication::translate("CtStudio", "Source format");
         sourceName.remove(QStringLiteral("Format_"));
-        desc = QStringLiteral("Mono8（由 %1 转换）").arg(sourceName);
+        desc = QCoreApplication::translate("CtStudio", "Mono8 (converted from %1)").arg(sourceName);
     }
     auto buf = imaging::ImageBuffer::fromQImage(image);
     document()->loadFromMemoryBuffer(std::move(buf), QString(), desc, QString(), true);
@@ -774,7 +777,7 @@ ImageCanvas::DetailedHistogram ImageCanvas::computeDetailedHistogram(int numBins
         if (cached.valid && static_cast<int>(cached.hist256.size()) == 256) {
             out.valid = true;
             out.usingRoi = false;
-            out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(buf.width()).arg(buf.height());
+            out.scopeLabel = QCoreApplication::translate("CtStudio", "Full Image (%1×%2)").arg(buf.width()).arg(buf.height());
             out.rangeMax = cached.rangeMax;
             out.minVal = cached.minVal;
             out.maxVal = cached.maxVal;
@@ -807,7 +810,7 @@ ImageCanvas::DetailedHistogram ImageCanvas::computeDetailedHistogram(int numBins
         }
     }
     if (!out.usingRoi) {
-        out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(mat.cols).arg(mat.rows);
+        out.scopeLabel = QCoreApplication::translate("CtStudio", "Full Image (%1×%2)").arg(mat.cols).arg(mat.rows);
     }
 
     if (mat.depth() == CV_32F) {

@@ -316,14 +316,14 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
         {pEnhance, grpCalib, CommandSize::Small, {}, idEnhance},
         [this]() { openCalibrationDialog(2); });
 
-    auto *wlHistAct = registerAction(context, QStringLiteral("ct.display.wl_hist"), QCoreApplication::translate("CtStudio", "Window/Level Map"),
+    auto *wlHistAct = registerAction(context, QStringLiteral("ct.display.wl_hist"), QCoreApplication::translate("CtStudio", "W/L Map"),
         QStringLiteral("data_histogram"), QKeySequence(QStringLiteral("Ctrl+Alt+W")),
-        {pEnhance, grpDisplay, CommandSize::Large, {}, idEnhance},
+        {pImage, grpDisplay, CommandSize::Large, {}, idImage},
         [this]() { openWindowLevelHistogramDialog(); });
     if (wlHistAct) wlHistAct->setToolTip(QCoreApplication::translate("CtStudio", "Window/Level · Gamma · Interactive Grayscale Histogram"));
     registerAction(context, QStringLiteral("ct.display.auto_wl"), QCoreApplication::translate("CtStudio", "Auto W/L"),
         QStringLiteral("wand"), QKeySequence(QStringLiteral("Ctrl+Alt+A")),
-        {pEnhance, grpDisplay, CommandSize::Small, {}, idEnhance},
+        {pImage, grpDisplay, CommandSize::Small, {}, idImage},
         [this]() {
             if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
                 const auto &s = AppSettings::instance();
@@ -333,11 +333,20 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
         });
     registerAction(context, QStringLiteral("ct.display.invert"), QCoreApplication::translate("CtStudio", "Invert Display"),
         QStringLiteral("color"), QKeySequence(QStringLiteral("Ctrl+Alt+I")),
-        {pEnhance, grpDisplay, CommandSize::Small, {}, idEnhance},
+        {pImage, grpDisplay, CommandSize::Small, {}, idImage},
         [this]() {
             if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
                 const auto st = img->canvas()->viewState();
                 img->canvas()->applyWindowLevel(st.center, st.width, st.gamma, !st.invert);
+                syncActiveImageUi();
+            }
+        });
+    registerAction(context, QStringLiteral("ct.display.reset_wl"), QCoreApplication::translate("CtStudio", "Reset W/L"),
+        QStringLiteral("arrow_sync"), {},
+        {pImage, grpDisplay, CommandSize::Small, {}, idImage},
+        [this]() {
+            if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
+                img->canvas()->autoWindowLevelMinMax();
                 syncActiveImageUi();
             }
         });

@@ -1,6 +1,7 @@
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/ImageCanvasInternal.h"
 
+#include <QCoreApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -526,7 +527,7 @@ void ImageCanvas::updateProbe(const QPointF &position) {
         if (state_.invert) m = 1.0 - m;
         displayed = static_cast<int>(m * 255.0 + 0.5);
     }
-    onProbe(QStringLiteral("像素 (%1, %2) · 原值 %3 · 显示值 %4")
+    onProbe(QCoreApplication::translate("CtStudio", "Pixel (%1, %2) · Raw %3 · Display %4")
                 .arg(x)
                 .arg(y)
                 .arg(std::lround(raw))
