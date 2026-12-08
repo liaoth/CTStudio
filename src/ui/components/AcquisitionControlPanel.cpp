@@ -13,6 +13,7 @@
 #include <QMetaObject>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -204,6 +205,18 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
 }
 
 acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
+    const auto selectedKind = static_cast<acq::ScanKind>(kindCombo_->currentData().toInt());
+    if (runtime_) {
+        const bool canEdit =
+            !runtime_->devices().isSessionLocked() &&
+            runtime_->devices().currentRole() != acq::UserRole::Operator;
+        if (!canEdit) {
+            if (const auto approved = runtime_->acquisition().defaultApprovedRecipe(
+                    runtime_->devices().activePair(), selectedKind)) {
+                return *approved;
+            }
+        }
+    }
     acq::ScanRecipe r;
     if (runtime_) {
         r.pair = runtime_->devices().activePair();
@@ -214,7 +227,7 @@ acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
         r.collimatorVertMm = prof.collimatorVertMm;
         r.rateHz = prof.defaultRateHz;
     }
-    r.kind = static_cast<acq::ScanKind>(kindCombo_->currentData().toInt());
+    r.kind = selectedKind;
     r.name = kindCombo_->currentText().toStdString();
     r.tubeKv = kvSpin_->value();
     r.tubeMicroAmp = uaSpin_->value();
@@ -236,6 +249,33 @@ acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
 void ScanRecipePanel::refreshFromRuntime() {
     if (!runtime_) return;
     const bool running = runtime_->acquisition().isRunningOrPaused();
+    const bool locked = runtime_->devices().isSessionLocked();
+    const auto role = runtime_->devices().currentRole();
+    const bool canEditRecipe = !running && !locked && (role != acq::UserRole::Operator);
+
+    ui::setEnabledIfChanged(kindCombo_, !running && !locked);
+    ui::setEnabledIfChanged(kvSpin_, canEditRecipe);
+    ui::setEnabledIfChanged(uaSpin_, canEditRecipe);
+    ui::setEnabledIfChanged(countSpin_, canEditRecipe);
+    ui::setEnabledIfChanged(avgSpin_, canEditRecipe);
+    ui::setEnabledIfChanged(spanSpin_, canEditRecipe);
+    ui::setEnabledIfChanged(discardSpin_, canEditRecipe);
+
+    if (!running && (locked || role == acq::UserRole::Operator)) {
+        const auto selectedKind = static_cast<acq::ScanKind>(kindCombo_->currentData().toInt());
+        if (const auto approved = runtime_->acquisition().defaultApprovedRecipe(
+                runtime_->devices().activePair(), selectedKind)) {
+            const QSignalBlocker bKv(kvSpin_), bUa(uaSpin_), bCnt(countSpin_),
+                bAvg(avgSpin_), bSpan(spanSpin_), bDisc(discardSpin_);
+            kvSpin_->setValue(approved->tubeKv);
+            uaSpin_->setValue(approved->tubeMicroAmp);
+            countSpin_->setValue(static_cast<int>(approved->frameCount));
+            avgSpin_->setValue(static_cast<int>(approved->averageFrames));
+            spanSpin_->setValue(approved->scanSpanDeg);
+            discardSpin_->setValue(static_cast<int>(approved->discardFrames));
+        }
+    }
+
     const auto activeSum = runtime_->acquisition().activeRunSummary();
     ui::setTextIfChanged(
         stateBadge_,
@@ -257,10 +297,12 @@ void ScanRecipePanel::refreshFromRuntime() {
         const auto activePair = runtime_->devices().activePair();
         const auto sysState = runtime_->devices().systemState();
         const auto pairGen = runtime_->devices().pairGeneration();
-        const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10")
+        const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12")
                                 .arg(static_cast<int>(activePair))
                                 .arg(static_cast<int>(sysState))
                                 .arg(pairGen)
+                                .arg(static_cast<int>(role))
+                                .arg(locked ? 1 : 0)
                                 .arg(kindCombo_->currentIndex())
                                 .arg(kvSpin_->value(), 0, 'f', 2)
                                 .arg(uaSpin_->value(), 0, 'f', 2)

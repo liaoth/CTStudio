@@ -3,11 +3,15 @@
 #include "Logging.h"
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/components/StatusPanels.h"
+#include "ui/dialogs/LoginDialog.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "diagnostics/CrashHandler.h"
 #include "security/UserAuthService.h"
 #include "SafetyMonitor.h"
 #include <workbench/WorkbenchShell.h>
+#include <QDoubleSpinBox>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QScopeGuard>
 
@@ -1804,12 +1808,15 @@ TEST(CtAcquisitionTest, RbacAuthLockoutAuditBindingAndPrivilegeEnforcement) {
     auto adminRes = auth.authenticate("admin", "admin");
     EXPECT_TRUE(adminRes.ok);
     EXPECT_TRUE(adminRes.mustChangePassword);
-    EXPECT_EQ(auth.currentRole(), UserRole::Admin);
+    EXPECT_EQ(auth.currentRole(), UserRole::Operator);
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::ManagePlugins));
 
     // Change admin password cleanly and exercise Admin user management + last-Admin invariant.
     auto pwRes = auth.changePassword("admin", "admin", "StrongAdmin#2026");
     ASSERT_TRUE(pwRes.ok) << pwRes.errorMessage;
     EXPECT_FALSE(auth.mustChangePassword());
+    EXPECT_EQ(auth.currentRole(), UserRole::Admin);
+    EXPECT_TRUE(auth.hasPermission(ct::security::Permission::ManagePlugins));
 
     std::string err;
     EXPECT_FALSE(auth.deleteUser("admin", &err)) << "Last active Admin cannot be deleted";
@@ -1971,6 +1978,259 @@ TEST(CtAcquisitionTest, DiagnosticBundleExportsRedactedArchiveWithoutCredentials
     const QString auditText = QString::fromUtf8(auditBytes);
     EXPECT_FALSE(auditText.contains(QStringLiteral("secret_api_key_9988")));
     EXPECT_FALSE(auditText.contains(QStringLiteral("SuperSecretPassword")));
+}
+
+TEST(CtAcquisitionTest, AdminFirstLoginCancelMustNotGrantPrivilege) {
+    TestEnv env(1, 2, UserRole::Operator);
+    auto &auth = env.rt->auth();
+    EXPECT_EQ(auth.currentRole(), UserRole::Operator);
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+
+    ct::ui::LoginDialog dlg(&auth, false);
+    auto *userEdit = dlg.findChild<QLineEdit *>(QStringLiteral("LoginUserEdit"));
+    auto *pwEdit = dlg.findChild<QLineEdit *>(QStringLiteral("LoginPasswordEdit"));
+    auto *submitBtn = dlg.findChild<QPushButton *>(QStringLiteral("LoginSubmitBtn"));
+    auto *newPwEdit = dlg.findChild<QLineEdit *>(QStringLiteral("LoginNewPasswordEdit"));
+    auto *confirmPwEdit = dlg.findChild<QLineEdit *>(QStringLiteral("LoginConfirmPasswordEdit"));
+    auto *applyPwBtn = dlg.findChild<QPushButton *>(QStringLiteral("LoginChangePasswordBtn"));
+    ASSERT_NE(userEdit, nullptr);
+    ASSERT_NE(pwEdit, nullptr);
+    ASSERT_NE(submitBtn, nullptr);
+    ASSERT_NE(newPwEdit, nullptr);
+    ASSERT_NE(confirmPwEdit, nullptr);
+    ASSERT_NE(applyPwBtn, nullptr);
+
+    userEdit->setText(QStringLiteral("admin"));
+    pwEdit->setText(QStringLiteral("admin"));
+    submitBtn->click();
+    QApplication::processEvents();
+
+    // Must still be in pending forced-password-change state without ANY Admin privileges!
+    EXPECT_EQ(auth.pendingPasswordChangeUserId(), "admin");
+    EXPECT_EQ(auth.currentRole(), UserRole::Operator);
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::EditHardwareParams));
+    EXPECT_EQ(env.rt->devices().setSourceParameters(SourceId::S300, 140.0, 220.0).error.category,
+              ErrorCategory::PermissionDenied);
+
+    // Cancel / Esc / close dialog must clear pending state cleanly without granting privileges.
+    dlg.reject();
+    QApplication::processEvents();
+    EXPECT_TRUE(auth.pendingPasswordChangeUserId().empty());
+    EXPECT_EQ(auth.currentRole(), UserRole::Operator);
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+    EXPECT_EQ(env.rt->devices().setSourceParameters(SourceId::S300, 140.0, 220.0).error.category,
+              ErrorCategory::PermissionDenied);
+
+    // Completing forced password change via UI grants Admin cleanly.
+    ct::ui::LoginDialog dlg2(&auth, false);
+    dlg2.findChild<QLineEdit *>(QStringLiteral("LoginUserEdit"))->setText(QStringLiteral("admin"));
+    dlg2.findChild<QLineEdit *>(QStringLiteral("LoginPasswordEdit"))->setText(QStringLiteral("admin"));
+    dlg2.findChild<QPushButton *>(QStringLiteral("LoginSubmitBtn"))->click();
+    dlg2.findChild<QLineEdit *>(QStringLiteral("LoginNewPasswordEdit"))->setText(QStringLiteral("AdminFirst#2026"));
+    dlg2.findChild<QLineEdit *>(QStringLiteral("LoginConfirmPasswordEdit"))->setText(QStringLiteral("AdminFirst#2026"));
+    dlg2.findChild<QPushButton *>(QStringLiteral("LoginChangePasswordBtn"))->click();
+    QApplication::processEvents();
+
+    EXPECT_EQ(auth.currentRole(), UserRole::Admin);
+    EXPECT_TRUE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+    EXPECT_TRUE(env.rt->devices().setSourceParameters(SourceId::S300, 140.0, 220.0).ok());
+}
+
+TEST(CtAcquisitionTest, OperatorRecipeRbacAndLockedSessionEnforcement) {
+    TestEnv env(1, 2, UserRole::Operator);
+    auto &auth = env.rt->auth();
+    auto &acq = env.rt->acquisition();
+    ASSERT_TRUE(auth.authenticate("operator", "operator").ok);
+
+    // 1. Operator submitting arbitrary modified AreaDR 175 kV / 220 uA recipe must be rejected!
+    ScanRecipe tampered;
+    tampered.pair = PairId::P300_AREA;
+    tampered.kind = ScanKind::AreaDR;
+    tampered.tubeKv = 175.0;
+    tampered.tubeMicroAmp = 220.0;
+    tampered.frameCount = 2;
+    tampered.averageFrames = 1;
+    EXPECT_FALSE(acq.validateRecipe(tampered).passed);
+    const auto denyRes = acq.startRun(tampered);
+    EXPECT_FALSE(denyRes.ok());
+    EXPECT_EQ(denyRes.error.category, ErrorCategory::PermissionDenied);
+
+    // Even attempting to forge approvedBy or copy an ID with altered tubeKv fails!
+    auto approvedV1 = acq.defaultApprovedRecipe(PairId::P300_AREA, ScanKind::AreaDR);
+    ASSERT_TRUE(approvedV1.has_value());
+    ScanRecipe tamperedApproved = *approvedV1;
+    tamperedApproved.tubeKv = 175.0;
+    tamperedApproved.approvedBy = "admin";
+    EXPECT_EQ(acq.startRun(tamperedApproved).error.category, ErrorCategory::PermissionDenied);
+
+    // 2. Operator CAN run the exact service-approved immutable recipe!
+    ASSERT_TRUE(acq.startRun(*approvedV1).ok());
+    EXPECT_EQ(acq.waitForCurrentRun().state, RunState::Completed);
+
+    // 3. Operator cannot approve new recipes; unlocked Engineer CAN approve versioned recipes.
+    EXPECT_EQ(acq.approveRecipe(tampered).error.category, ErrorCategory::PermissionDenied);
+    ASSERT_TRUE(auth.authenticate("engineer", "engineer").ok);
+    ScanRecipe approvedV2;
+    tampered.recipeId = "approved.custom.area_dr";
+    ASSERT_TRUE(acq.approveRecipe(tampered, &approvedV2).ok());
+    EXPECT_GE(approvedV2.recipeVersion, 1u);
+    EXPECT_EQ(approvedV2.approvedBy, "engineer");
+
+    // Switching back to Operator allows executing exact v2, while edited v2 fails.
+    ASSERT_TRUE(auth.authenticate("operator", "operator").ok);
+    ASSERT_TRUE(acq.startRun(approvedV2).ok());
+    EXPECT_EQ(acq.waitForCurrentRun().state, RunState::Completed);
+    ScanRecipe editedV2 = approvedV2;
+    editedV2.tubeMicroAmp = 260.0;
+    EXPECT_EQ(acq.startRun(editedV2).error.category, ErrorCategory::PermissionDenied);
+
+    // 4. ScanRecipePanel disables parameter spinboxes for Operator and yields exact approved recipe.
+    ct::ScanRecipePanel panel(env.rt.get());
+    for (auto *sb : panel.findChildren<QDoubleSpinBox *>()) {
+        EXPECT_FALSE(sb->isEnabled());
+    }
+    const auto uiRecipe = panel.buildRecipeFromUi();
+    EXPECT_TRUE(acq.isApprovedRecipeExactMatch(uiRecipe));
+
+    // 5. Locked high-privilege session blocks starting even approved recipes, while Beam-Off stays allowed.
+    ASSERT_TRUE(auth.authenticate("engineer", "engineer").ok);
+    auth.lockSession();
+    EXPECT_TRUE(env.rt->devices().isSessionLocked());
+    EXPECT_FALSE(acq.validateRecipe(*approvedV1).passed);
+    EXPECT_EQ(acq.startRun(*approvedV1).error.category, ErrorCategory::PermissionDenied);
+    EXPECT_TRUE(env.rt->devices().manualXRayOffAll().ok());
+}
+
+TEST(CtAcquisitionTest, CorruptedCredentialStoreFailsClosedWithoutOverwritingDisk) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto storePath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    {
+        ct::security::UserAuthService seed(storePath, {}, 1000);
+        ASSERT_TRUE(seed.isStoreAvailable());
+        ASSERT_TRUE(seed.authenticate("admin", "admin").ok);
+        ASSERT_TRUE(seed.changePassword("admin", "admin", "ProdAdmin#2026").ok);
+    }
+
+    const QString qStore = QString::fromStdWString(storePath.wstring());
+    const QByteArray rawCorrupt("{\"formatVersion\": 1, \"users\": [ CORRUPTED");
+    {
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(rawCorrupt), rawCorrupt.size());
+    }
+
+    {
+        ct::security::UserAuthService broken(storePath, {}, 1000);
+        EXPECT_FALSE(broken.isStoreAvailable());
+        EXPECT_FALSE(broken.storeError().empty());
+        EXPECT_FALSE(broken.authenticate("admin", "admin").ok);
+        EXPECT_FALSE(broken.authenticate("admin", "ProdAdmin#2026").ok);
+        EXPECT_FALSE(broken.authenticate("operator", "operator").ok);
+        EXPECT_TRUE(broken.users().empty());
+
+        // Existing corrupted bytes on disk MUST remain completely intact!
+        {
+            QFile f(qStore);
+            ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+            EXPECT_EQ(f.readAll(), rawCorrupt);
+        }
+
+        // Recovery only happens through explicit controlled API with backup creation.
+        std::string err;
+        EXPECT_TRUE(broken.resetCorruptedStoreForRecovery("unit-test explicit recovery", &err)) << err;
+        EXPECT_TRUE(broken.isStoreAvailable());
+        EXPECT_TRUE(broken.authenticate("operator", "operator").ok);
+    }
+
+    const QDir secDir(QFileInfo(qStore).absolutePath());
+    EXPECT_FALSE(secDir.entryList({QStringLiteral("users.json.corrupt.*.bak")}, QDir::Files).isEmpty());
+}
+
+TEST(CtAcquisitionTest, PersistenceFailureRollsBackCredentialsPolicyAndSessionState) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto storePath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    ct::security::UserAuthService auth(storePath, {}, 1000);
+    ASSERT_TRUE(auth.authenticate("admin", "admin").ok);
+    ASSERT_TRUE(auth.changePassword("admin", "admin", "OldAdmin#2026").ok);
+    ASSERT_EQ(auth.currentRole(), UserRole::Admin);
+
+    // Turn target users.json into a directory so QSaveFile::commit fails deterministically on Windows!
+    const QString qStore = QString::fromStdWString(storePath.wstring());
+    ASSERT_TRUE(QFile::remove(qStore));
+    ASSERT_TRUE(QDir().mkpath(qStore));
+    const auto cleanupDir = qScopeGuard([&qStore]() { QDir().rmdir(qStore); });
+
+    // 1. Failed password change leaves old password valid and rejects new password!
+    const auto failPw = auth.changePassword("admin", "OldAdmin#2026", "NewAdmin#9999");
+    EXPECT_FALSE(failPw.ok);
+    std::string err;
+    EXPECT_FALSE(auth.setSecurityPolicy({2, 60, 120}, &err));
+    EXPECT_FALSE(auth.setUserRole("operator", UserRole::MaintenanceEngineer, &err));
+    EXPECT_FALSE(auth.createUser("tempuser", "Temp", "Temp#2026", UserRole::Operator, false, &err));
+
+    // Old password still authenticates; new password fails; policy & role unchanged!
+    EXPECT_TRUE(auth.authenticate("admin", "OldAdmin#2026").ok);
+    EXPECT_FALSE(auth.authenticate("admin", "NewAdmin#9999").ok);
+    EXPECT_EQ(auth.securityPolicy().maxFailedAttempts, 5);
+    EXPECT_EQ(auth.securityPolicy().idleTimeoutSeconds, 900);
+    bool opUnchanged = false;
+    for (const auto &u : auth.users()) {
+        if (u.userId == "operator") opUnchanged = (u.role == UserRole::Operator);
+    }
+    EXPECT_TRUE(opUnchanged);
+}
+
+TEST(CtAcquisitionTest, UserInputEventsRenewIdleTimeoutWhileBackgroundPollingDoesNot) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::atomic<std::int64_t> fakeClockMs{1'700'000'000'000LL};
+
+    ct::acq::RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.projectRoot = std::filesystem::path(dir.path().toStdWString()) / L"project";
+    opts.authStorePath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    opts.authClockMsFn = [&fakeClockMs]() { return fakeClockMs.load(std::memory_order_acquire); };
+    opts.simulatedMotionStepMs = 1;
+    opts.simulatedSourceSettleMs = 2;
+    ct::acq::AcquisitionRuntime rt(opts);
+
+    workbench::ApplicationInfo appInfo;
+    appInfo.organizationId = QStringLiteral("ctstudio-idle-test");
+    appInfo.applicationId = QStringLiteral("idle-activity-test");
+    appInfo.displayName = QStringLiteral("IdleActivityTest");
+    workbench::WorkbenchShell shell(appInfo);
+    ct::DeviceModule devMod(shell, &rt);
+    ASSERT_TRUE(shell.registerModule(devMod));
+
+    ASSERT_TRUE(rt.auth().authenticate("engineer", "engineer").ok);
+    EXPECT_EQ(rt.devices().currentRole(), UserRole::MaintenanceEngineer);
+    EXPECT_FALSE(rt.auth().isLocked());
+
+    // Advance 899s with only background polling (no user input) -> still unlocked, but idle clock is near 900s.
+    fakeClockMs.fetch_add(899'000LL, std::memory_order_acq_rel);
+    devMod.refreshPanelsAndLiveStream();
+    EXPECT_FALSE(rt.auth().isLocked());
+
+    // Genuine keyboard input on a widget renews idle activity via DeviceModule's application event filter!
+    ct::ui::LoginDialog targetWidget(&rt.auth(), false, shell.window());
+    QKeyEvent keyEv(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+    QCoreApplication::sendEvent(&targetWidget, &keyEv);
+
+    // Advance past 900s from login (t = 901s, only 2s after real key event) -> MUST stay unlocked!
+    fakeClockMs.fetch_add(2'000LL, std::memory_order_acq_rel);
+    devMod.refreshPanelsAndLiveStream();
+    EXPECT_FALSE(rt.auth().isLocked());
+    EXPECT_EQ(rt.devices().currentRole(), UserRole::MaintenanceEngineer);
+
+    // Background polling only, no user input for 901s -> locks to Operator cleanly!
+    fakeClockMs.fetch_add(901'000LL, std::memory_order_acq_rel);
+    devMod.refreshPanelsAndLiveStream();
+    EXPECT_TRUE(rt.auth().isLocked());
+    EXPECT_TRUE(rt.devices().isSessionLocked());
+    EXPECT_EQ(rt.devices().currentRole(), UserRole::Operator);
 }
 
 } // namespace

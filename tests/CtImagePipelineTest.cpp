@@ -24,6 +24,8 @@
 #include <QFile>
 #include <QImage>
 #include <QImageReader>
+#include <QOpenGLContext>
+#include <QOpenGLWidget>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -3331,6 +3333,71 @@ TEST(CtImagePipeline, ViewportHighRes3072WindowLevelAndLivePreviewBenchmark) {
     }
     EXPECT_GT(wlFps, 1.0);
     EXPECT_GT(liveFps, 1.0);
+}
+
+TEST(CtImagePipeline, ViewportVramLruEvictionPreservesActiveContextAndFirstFramePixels) {
+    const std::size_t prevBudget = ct::ui::ViewportRenderSettings::vramBudgetBytes();
+    const auto restoreBudget = qScopeGuard([prevBudget]() {
+        ct::ui::ViewportRenderSettings::setVramBudgetBytes(prevBudget);
+    });
+    ct::ui::ViewportRenderSettings::setVramBudgetBytes(16ULL * 1024ULL * 1024ULL);
+
+    // 1. Load a 3072x3072 Mono16 texture (~18 MiB) on viewport 1, then hide it so it is LRU-evictable.
+    auto doc1 = std::make_unique<ct::imaging::ImageDocument>();
+    auto buf1 = ct::imaging::ImageBuffer::createFilled(
+        3072, 3072, ct::imaging::PixelFormat::Gray16, 16,
+        ct::imaging::IntensitySemantics::RawDetectorCounts,
+        [](cv::Mat &m) { m.setTo(cv::Scalar(12000)); });
+    doc1->loadFromMemoryBuffer(std::move(buf1), QStringLiteral("LruHidden3072"), {}, {}, false);
+    ct::ImageCanvas canvas1;
+    canvas1.bindDocument(doc1.get());
+    canvas1.resize(256, 256);
+    canvas1.show();
+    canvas1.syncFromDocument(true);
+    QApplication::processEvents();
+    const QImage first1 = canvas1.captureRenderedViewport();
+    ASSERT_FALSE(first1.isNull());
+    canvas1.hide();
+    QApplication::processEvents();
+
+    // 2. Load bright uniform Mono16 texture on viewport 2, verify GL context preservation and first-frame pixels.
+    auto doc2 = std::make_unique<ct::imaging::ImageDocument>();
+    auto buf2 = ct::imaging::ImageBuffer::createFilled(
+        512, 512, ct::imaging::PixelFormat::Gray16, 16,
+        ct::imaging::IntensitySemantics::RawDetectorCounts,
+        [](cv::Mat &m) { m.setTo(cv::Scalar(60000)); });
+    doc2->loadFromMemoryBuffer(std::move(buf2), QStringLiteral("LruActive512"), {}, {}, false);
+    ct::ImageCanvas canvas2;
+    canvas2.bindDocument(doc2.get());
+    canvas2.resize(320, 320);
+    canvas2.show();
+    canvas2.syncFromDocument(true);
+    QApplication::processEvents();
+
+    const QImage first2 = canvas2.captureRenderedViewport();
+    ASSERT_FALSE(first2.isNull());
+    const QColor center = first2.pixelColor(first2.width() / 2, first2.height() / 2);
+    EXPECT_GE(center.red(), 190);
+    EXPECT_GE(center.green(), 190);
+    EXPECT_GE(center.blue(), 190);
+
+    if (canvas2.isHardwareAccelerated() && canvas2.viewportRenderer()) {
+        // Explicit mid-context check: crossing VRAM budget while caller GL context is current must NOT clear it!
+        auto *glWidget = qobject_cast<QOpenGLWidget *>(canvas2.viewportRenderer()->surfaceWidget());
+        if (glWidget && glWidget->context()) {
+            glWidget->makeCurrent();
+            QOpenGLContext *before = QOpenGLContext::currentContext();
+            ASSERT_EQ(before, glWidget->context());
+            if (auto *r1 = canvas1.viewportRenderer()) {
+                ct::ui::ViewportRenderSettings::notifyViewportTextureBytes(
+                    r1, 18ULL * 1024ULL * 1024ULL, false);
+                ct::ui::ViewportRenderSettings::notifyViewportTextureBytes(
+                    canvas2.viewportRenderer(), 1ULL * 1024ULL * 1024ULL, true);
+            }
+            EXPECT_EQ(QOpenGLContext::currentContext(), before);
+            glWidget->doneCurrent();
+        }
+    }
 }
 
 int main(int argc, char **argv) {

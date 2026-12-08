@@ -89,10 +89,16 @@ public:
     AuthResult changePassword(const std::string &userId,
                               const std::string &oldPassword,
                               const std::string &newPassword);
+    void cancelPendingPasswordChange();
+    std::string pendingPasswordChangeUserId() const;
     void logout();
     void lockSession();
     void notifyActivity();
     bool checkIdleTimeout();
+
+    bool isStoreAvailable() const;
+    std::string storeError() const;
+    bool resetCorruptedStoreForRecovery(const std::string &reason, std::string *error = nullptr);
 
     std::string currentUserId() const;
     acq::UserRole currentRole() const;

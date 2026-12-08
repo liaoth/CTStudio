@@ -6,6 +6,7 @@
 #include "RunStore.h"
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -48,6 +49,13 @@ public:
 
     PreFlightReport validateRecipe(const ScanRecipe &recipe,
                                    bool forceDiskCheck = true) const;
+
+    // Immutable, version-controlled approved recipe catalog (Operator may ONLY run these).
+    std::vector<ScanRecipe> approvedRecipes(std::optional<PairId> pairFilter = std::nullopt) const;
+    std::optional<ScanRecipe> approvedRecipe(const std::string &recipeId) const;
+    std::optional<ScanRecipe> defaultApprovedRecipe(PairId pair, ScanKind kind) const;
+    CommandResult approveRecipe(const ScanRecipe &recipe, ScanRecipe *outApproved = nullptr);
+    bool isApprovedRecipeExactMatch(const ScanRecipe &candidate) const;
 
     // Starts execution asynchronously on dedicated ScanExecutor worker thread.
     CommandResult startRun(const ScanRecipe &recipe, std::string *outRunId = nullptr);

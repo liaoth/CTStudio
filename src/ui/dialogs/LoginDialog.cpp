@@ -160,6 +160,13 @@ void LoginDialog::buildUi() {
     connect(confirmPwEdit_, &QLineEdit::returnPressed, this, &LoginDialog::handleChangePassword);
 }
 
+void LoginDialog::reject() {
+    if (auth_ && !changePasswordOnly_ && inPasswordChangeMode_) {
+        auth_->cancelPendingPasswordChange();
+    }
+    QDialog::reject();
+}
+
 void LoginDialog::enterPasswordChangeMode(const QString &userId,
                                           const QString &currentPw,
                                           bool forced) {

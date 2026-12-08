@@ -46,6 +46,65 @@ std::uint64_t calcPlannedSamples(const ScanRecipe &r) {
     return 1;
 }
 
+std::string canonicalApprovedId(PairId pair, ScanKind kind) {
+    return std::string("approved.") + toString(pair) + "." + toString(kind);
+}
+
+bool nearEq(double a, double b) noexcept {
+    return std::abs(a - b) <= 1e-6;
+}
+
+bool vecNearEq(const std::vector<double> &a, const std::vector<double> &b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!nearEq(a[i], b[i])) return false;
+    }
+    return true;
+}
+
+bool recipeParametersMatch(const ScanRecipe &cand, const ScanRecipe &ref) {
+    return cand.recipeId == ref.recipeId &&
+           cand.recipeVersion > 0 &&
+           cand.recipeVersion == ref.recipeVersion &&
+           cand.pair == ref.pair &&
+           cand.kind == ref.kind &&
+           nearEq(cand.tubeKv, ref.tubeKv) &&
+           nearEq(cand.tubeMicroAmp, ref.tubeMicroAmp) &&
+           cand.focalSpot == ref.focalSpot &&
+           cand.filterSlot == ref.filterSlot &&
+           nearEq(cand.collimatorHorizMm, ref.collimatorHorizMm) &&
+           nearEq(cand.collimatorVertMm, ref.collimatorVertMm) &&
+           cand.detectorModeId == ref.detectorModeId &&
+           nearEq(cand.rateHz, ref.rateHz) &&
+           cand.trigger == ref.trigger &&
+           cand.frameCount == ref.frameCount &&
+           cand.averageFrames == ref.averageFrames &&
+           cand.savePreviewData == ref.savePreviewData &&
+           nearEq(cand.lineTrajectory.szStartMm, ref.lineTrajectory.szStartMm) &&
+           nearEq(cand.lineTrajectory.szEndMm, ref.lineTrajectory.szEndMm) &&
+           nearEq(cand.lineTrajectory.validSzStartMm, ref.lineTrajectory.validSzStartMm) &&
+           nearEq(cand.lineTrajectory.validSzEndMm, ref.lineTrajectory.validSzEndMm) &&
+           nearEq(cand.lineTrajectory.dzStartMm, ref.lineTrajectory.dzStartMm) &&
+           nearEq(cand.lineTrajectory.dzEndMm, ref.lineTrajectory.dzEndMm) &&
+           nearEq(cand.lineTrajectory.triggerPitchMm, ref.lineTrajectory.triggerPitchMm) &&
+           nearEq(cand.objectSamplePitchMm, ref.objectSamplePitchMm) &&
+           cand.stitchReverseDirection == ref.stitchReverseDirection &&
+           nearEq(cand.startAngleDeg, ref.startAngleDeg) &&
+           nearEq(cand.scanSpanDeg, ref.scanSpanDeg) &&
+           cand.projectionCount == ref.projectionCount &&
+           cand.rotationDirection == ref.rotationDirection &&
+           cand.framesPerProjection == ref.framesPerProjection &&
+           cand.settleTimeMs == ref.settleTimeMs &&
+           cand.discardFrames == ref.discardFrames &&
+           nearEq(cand.detectorOffsetXMm, ref.detectorOffsetXMm) &&
+           cand.keepXRayOnBetweenSteps == ref.keepXRayOnBetweenSteps &&
+           nearEq(cand.continuousAngularVelDegPerSec, ref.continuousAngularVelDegPerSec) &&
+           vecNearEq(cand.explicitAnglesDeg, ref.explicitAnglesDeg) &&
+           vecNearEq(cand.slicePositionsMm, ref.slicePositionsMm) &&
+           cand.linesPerAngle == ref.linesPerAngle &&
+           (cand.projectRoot.empty() || cand.projectRoot == ref.projectRoot);
+}
+
 } // namespace
 
 struct AcquisitionService::Impl {
@@ -59,6 +118,7 @@ struct AcquisitionService::Impl {
 
     std::filesystem::path defaultRoot;
     std::uint64_t runSeq = 0;
+    std::map<std::string, ScanRecipe> approvedById;
     std::vector<RunSummary> history;
     std::optional<RunSummary> currentRun;
     std::optional<PreviewImagePacket> latestPreview;
@@ -86,6 +146,50 @@ struct AcquisitionService::Impl {
         : devices(dev), catalog(cat), alarms(alm), defaultRoot(std::move(root)) {
         if (!defaultRoot.empty()) {
             history = RunStore::inspectAndRecoverProject(defaultRoot);
+        }
+        seedApprovedRecipesLocked();
+    }
+
+    void seedApprovedRecipesLocked() {
+        auto addDefault = [this](PairId pair, ScanKind kind, const char *displayName) {
+            const auto prof = catalog.pairProfile(pair);
+            ScanRecipe r;
+            r.recipeId = canonicalApprovedId(pair, kind);
+            r.recipeVersion = 1;
+            r.approvedBy = "system";
+            r.name = displayName;
+            r.pair = pair;
+            r.kind = kind;
+            r.focalSpot = prof.focalSpot;
+            r.filterSlot = prof.filterSlot;
+            r.collimatorHorizMm = prof.collimatorHorizMm;
+            r.collimatorVertMm = prof.collimatorVertMm;
+            r.rateHz = prof.defaultRateHz;
+            r.tubeKv = 120.0;
+            r.tubeMicroAmp = 150.0;
+            r.frameCount = 8;
+            r.projectionCount = 8;
+            r.averageFrames = 2;
+            r.scanSpanDeg = 360.0;
+            r.discardFrames = 0;
+            r.lineTrajectory.validSzStartMm = 10.0;
+            r.lineTrajectory.validSzEndMm = 14.0;
+            r.lineTrajectory.szStartMm = 8.0;
+            r.lineTrajectory.szEndMm = 16.0;
+            r.lineTrajectory.dzStartMm = 8.0;
+            r.lineTrajectory.dzEndMm = 16.0;
+            r.lineTrajectory.triggerPitchMm = 0.5;
+            approvedById.insert_or_assign(r.recipeId, std::move(r));
+        };
+        for (const auto pair : {PairId::P300_AREA, PairId::P600_AREA}) {
+            addDefault(pair, ScanKind::AreaPreview, "Standard Area Preview");
+            addDefault(pair, ScanKind::AreaDR, "Standard Area DR");
+            addDefault(pair, ScanKind::AreaStepCT, "Standard Area Step CT");
+            addDefault(pair, ScanKind::AreaContinuousCT, "Standard Area Cont. CT");
+        }
+        for (const auto pair : {PairId::P300_LINE, PairId::P600_LINE}) {
+            addDefault(pair, ScanKind::LineDR, "Standard Line DR");
+            addDefault(pair, ScanKind::LineCT, "Standard Line CT");
         }
     }
 
@@ -1365,6 +1469,15 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
     PreFlightReport rep;
     rep.estimatedSamples = calcPlannedSamples(recipe);
 
+    if (impl_->devices.isSessionLocked()) {
+        rep.blockingReasons.push_back(
+            "当前高权限会话已锁定，禁止启动采集或修改配方，请先解锁或切换账号");
+    }
+    if (impl_->devices.currentRole() == UserRole::Operator &&
+        !isApprovedRecipeExactMatch(recipe)) {
+        rep.blockingReasons.push_back(
+            "权限不足：操作员仅可执行未篡改且版本受控的已批准采集配方");
+    }
     if (impl_->devices.systemState() != SystemState::Idle) {
         rep.blockingReasons.push_back("系统当前非 Idle 空闲状态（可能正在采集、切换或处于 FaultLocked）");
     }
@@ -1536,9 +1649,113 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
     return rep;
 }
 
+std::vector<ScanRecipe> AcquisitionService::approvedRecipes(
+    std::optional<PairId> pairFilter) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<ScanRecipe> out;
+    for (const auto &kv : impl_->approvedById) {
+        if (!pairFilter.has_value() || kv.second.pair == *pairFilter) {
+            out.push_back(kv.second);
+        }
+    }
+    return out;
+}
+
+std::optional<ScanRecipe> AcquisitionService::approvedRecipe(
+    const std::string &recipeId) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto it = impl_->approvedById.find(recipeId);
+    if (it == impl_->approvedById.end()) return std::nullopt;
+    return it->second;
+}
+
+std::optional<ScanRecipe> AcquisitionService::defaultApprovedRecipe(
+    PairId pair, ScanKind kind) const {
+    return approvedRecipe(canonicalApprovedId(pair, kind));
+}
+
+CommandResult AcquisitionService::approveRecipe(const ScanRecipe &recipe,
+                                              ScanRecipe *outApproved) {
+    const auto cmdId = impl_->devices.nextCommandId();
+    const bool locked = impl_->devices.isSessionLocked();
+    const UserRole role = impl_->devices.currentRole();
+    if (locked || role == UserRole::Operator) {
+        impl_->alarms.recordAudit(
+            role, "RBAC", "AcquisitionService", {}, cmdId, "approveRecipe",
+            locked ? "权限拒绝：高权限会话已锁定，无法批准配方"
+                   : "权限拒绝：操作员无权审批或修订采集配方",
+            false);
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::PermissionDenied, "AcquisitionService",
+                            "approveRecipe",
+                            locked ? "会话已锁定：请先解锁后再审批配方"
+                                   : "权限不足：仅工程师或管理员可审批采集配方"),
+            cmdId);
+    }
+    if (recipe.recipeId.empty() || recipe.tubeKv <= 0.0 || recipe.tubeMicroAmp <= 0.0) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "AcquisitionService",
+                            "approveRecipe", "配方 ID 或管电压/管电流参数无效"),
+            cmdId);
+    }
+    const bool linePair = isLinePair(recipe.pair);
+    const bool lineScan = (recipe.kind == ScanKind::LineDR || recipe.kind == ScanKind::LineCT);
+    if (linePair != lineScan) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "AcquisitionService",
+                            "approveRecipe", "配方扫描类型与源探组合不匹配"),
+            cmdId);
+    }
+
+    ScanRecipe stored = recipe;
+    stored.approvedBy = impl_->devices.currentUserId();
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        const auto it = impl_->approvedById.find(stored.recipeId);
+        const std::uint32_t prevVer = (it != impl_->approvedById.end()) ? it->second.recipeVersion : 0;
+        stored.recipeVersion = std::max<std::uint32_t>(prevVer + 1, std::max<std::uint32_t>(1, recipe.recipeVersion));
+        impl_->approvedById.insert_or_assign(stored.recipeId, stored);
+    }
+    if (outApproved) *outApproved = stored;
+    impl_->alarms.recordAudit(
+        role, "RecipeApprove", "AcquisitionService", stored.recipeId, cmdId,
+        "approveRecipe",
+        stored.recipeId + " v" + std::to_string(stored.recipeVersion) +
+            " (" + std::to_string(static_cast<int>(stored.tubeKv)) + "kV/" +
+            std::to_string(static_cast<int>(stored.tubeMicroAmp)) + "uA)",
+        true);
+    return CommandResult::success(cmdId);
+}
+
+bool AcquisitionService::isApprovedRecipeExactMatch(const ScanRecipe &candidate) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto it = impl_->approvedById.find(candidate.recipeId);
+    if (it == impl_->approvedById.end()) return false;
+    return recipeParametersMatch(candidate, it->second);
+}
+
 CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
                                            std::string *outRunId) {
     const auto cmdId = impl_->devices.nextCommandId();
+    if (impl_->devices.isSessionLocked()) {
+        impl_->alarms.recordAudit(
+            impl_->devices.currentRole(), "RBAC", "AcquisitionService", recipe.recipeId, cmdId,
+            "startRun", "权限拒绝：高权限会话已锁定，禁止启动采集任务", false);
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::PermissionDenied, "AcquisitionService",
+                            "startRun", "会话已锁定：请先解锁后再启动采集"),
+            cmdId);
+    }
+    if (impl_->devices.currentRole() == UserRole::Operator &&
+        !isApprovedRecipeExactMatch(recipe)) {
+        impl_->alarms.recordAudit(
+            impl_->devices.currentRole(), "RBAC", "AcquisitionService", recipe.recipeId, cmdId,
+            "startRun", "权限拒绝：操作员禁止提交未批准或已篡改的采集配方", false);
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::PermissionDenied, "AcquisitionService",
+                            "startRun", "权限不足：操作员仅可执行未篡改的已批准配方"),
+            cmdId);
+    }
     const auto pre = validateRecipe(recipe);
     if (!pre.passed) {
         std::ostringstream oss;

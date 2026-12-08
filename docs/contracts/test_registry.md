@@ -61,3 +61,11 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
   - `CtVisual.BilingualRibbonAndStablePageIds`：分别以 `zh_CN` 与 `en_US` 加载双翻译器，验证 8 页 Ribbon 稳定 `pageId` 一致性及中英文双语界面输出（`ribbon-{zh_CN,en_US}-device.png`、`login-en.png`、`settings-en-appearance.png`）。
   - `CtVisual.ReducedMotionSnapsImmediately`：验证开启 `AppSettings::reducedMotion(true)` 后 `ThemeManager::motionDurationMs()` 归零且 `SmoothTransitionHelper` 同步瞬时到位。
   - `CtMigration` 状态栏错误契约更新与 `tools/check-repository.py`（566 文件 / 15 个已迁移 UI 文件裸中文检查 + 4 套 `.ts` XML 解析 + `lrelease` 540/540 完成验证）。
+- PR #3 审阅整改新增专项回归测试（`CtAcquisitionTest` + `CtPluginHostTest` + `CtImagePipelineTest`）：
+  - `CtAcquisitionTest.AdminFirstLoginCancelMustNotGrantPrivilege`：验证默认 `admin/admin` 触发强制改密时未提前授予高权限、取消/拒绝后清零待认证状态且 `ManagePlugins`/`setSourceParameters` 均被拒绝，完成改密后正常授权。
+  - `CtAcquisitionTest.OperatorRecipeRbacAndLockedSessionEnforcement`：验证操作员提交篡改管电压/电流或伪造 `approvedBy` 配方被服务层 `PermissionDenied` 拒绝、可执行精确匹配已批准 v1/v2 配方、工程师批准新版本配方，以及锁定会话禁止启动任务且保留关束例外。
+  - `CtAcquisitionTest.CorruptedCredentialStoreFailsClosedWithoutOverwritingDisk`：验证已有损坏 `users.json` 保持磁盘原字节不被覆盖并拒绝认证，仅通过显式 `resetCorruptedStoreForRecovery` 生成 `.corrupt.*.bak` 备份后恢复。
+  - `CtAcquisitionTest.PersistenceFailureRollsBackCredentialsPolicyAndSessionState`：注入目录冲突导致 `QSaveFile` 保存失败时，验证旧密码/原角色/原策略与运行时会话保持完全一致。
+  - `CtAcquisitionTest.UserInputEventsRenewIdleTimeoutWhileBackgroundPollingDoesNot`：集成验证真实按键事件续期闲置计时（901s 未锁），仅后台遥测轮询无用户输入至超时后锁定降权至 `Operator`。
+  - `CtPluginHost.UnloadAndRescanWaitForInFlightAlgorithmExecutionWithoutCrash`：在示例插件进度回调阻塞在途调用期间并发执行 `unloadAll()` 与 `scanAndLoad()`，验证卸载严格阻塞等待在途调用退出且无 0xC0000005 崩溃。
+  - `CtImagePipeline.ViewportVramLruEvictionPreservesActiveContextAndFirstFramePixels`：在 16 MiB 预算下从隐藏 `3072×3072 Mono16` 触发首帧 LRU 显存回收，验证当前 OpenGL 上下文保留且首帧渲染像素正确。

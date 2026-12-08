@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -291,10 +292,12 @@ public:
         }
     }
 
-    void invalidate() noexcept {
-        std::lock_guard<std::mutex> lock(execMutex_);
+    void invalidateAndDrain() noexcept {
+        std::unique_lock<std::mutex> lock(gateMutex_);
+        closing_ = true;
         api_ = nullptr;
         owner_ = nullptr;
+        gateCv_.wait(lock, [this]() { return activeCalls_ == 0; });
     }
 
     QString id() const override { return id_; }
@@ -314,22 +317,43 @@ public:
         res.algorithmId = id_;
         res.algorithmName = name_;
 
-        const CtAlgorithmPluginV1 *api = nullptr;
-        PluginManager *owner = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(execMutex_);
-            if (faulted_) {
-                res.errorMessage = QStringLiteral("插件先前发生异常，已被宿主安全隔离");
-                return res;
-            }
-            api = api_;
-            owner = owner_;
-        }
+        struct CallLease {
+            const PluginAlgorithmAdapter *self = nullptr;
+            const CtAlgorithmPluginV1 *api = nullptr;
+            PluginManager *owner = nullptr;
+            bool wasFaulted = false;
+            bool active = false;
 
-        if (!api || !api->execute) {
+            explicit CallLease(const PluginAlgorithmAdapter *w) : self(w) {
+                std::lock_guard<std::mutex> lock(self->gateMutex_);
+                wasFaulted = self->faulted_;
+                if (!self->closing_ && !self->faulted_ && self->api_ && self->api_->execute) {
+                    api = self->api_;
+                    owner = self->owner_;
+                    ++self->activeCalls_;
+                    active = true;
+                }
+            }
+            ~CallLease() {
+                if (!active) return;
+                std::lock_guard<std::mutex> lock(self->gateMutex_);
+                --self->activeCalls_;
+                if (self->activeCalls_ == 0 && self->closing_) {
+                    self->gateCv_.notify_all();
+                }
+            }
+        } lease(this);
+
+        if (lease.wasFaulted) {
+            res.errorMessage = QStringLiteral("插件先前发生异常，已被宿主安全隔离");
+            return res;
+        }
+        if (!lease.active) {
             res.errorMessage = QStringLiteral("插件接口未就绪或已卸载");
             return res;
         }
+        const CtAlgorithmPluginV1 *api = lease.api;
+        PluginManager *owner = lease.owner;
         if (input.empty() || input.channels() != 1) {
             res.errorMessage = QStringLiteral("插件仅支持单通道灰度图像");
             return res;
@@ -428,7 +452,7 @@ public:
         }
         if (rc == CT_PLUGIN_ERR_FAULT) {
             {
-                std::lock_guard<std::mutex> lock(execMutex_);
+                std::lock_guard<std::mutex> lock(gateMutex_);
                 faulted_ = true;
             }
             const QString msg = QStringLiteral("算法插件触发 OS/SEH 异常，已自动隔离不再调用");
@@ -455,7 +479,10 @@ public:
     }
 
 private:
-    mutable std::mutex execMutex_;
+    mutable std::mutex gateMutex_;
+    mutable std::condition_variable gateCv_;
+    mutable std::size_t activeCalls_ = 0;
+    bool closing_ = false;
     PluginManager *owner_ = nullptr;
     QString id_;
     QString name_;
@@ -499,16 +526,24 @@ public:
         }
     }
 
-    ~PluginDetectorAdapter() override { invalidate(); }
+    ~PluginDetectorAdapter() override { invalidateAndDrain(); }
 
-    void invalidate() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (api_ && api_->destroy && inst_) {
-            sehDetVoid(api_->destroy, inst_);
+    void invalidateAndDrain() {
+        const CtDetectorPluginV1 *savedApi = nullptr;
+        void *savedInst = nullptr;
+        {
+            std::unique_lock<std::mutex> lock(gateMutex_);
+            closing_ = true;
+            gateCv_.wait(lock, [this]() { return activeCalls_ == 0; });
+            savedApi = api_;
+            savedInst = inst_;
+            inst_ = nullptr;
+            api_ = nullptr;
+            owner_ = nullptr;
         }
-        inst_ = nullptr;
-        api_ = nullptr;
-        owner_ = nullptr;
+        if (savedApi && savedApi->destroy && savedInst) {
+            sehDetVoid(savedApi->destroy, savedInst);
+        }
     }
 
     ct::acq::DetectorId detectorId() const noexcept override {
@@ -516,28 +551,29 @@ public:
     }
 
     ct::acq::DetectorSnapshot snapshot() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
+        CallLease lease(this);
+        std::lock_guard<std::mutex> lock(ioMutex_);
         ct::acq::DetectorSnapshot snap;
         snap.identity.logicalId = pluginId_.toStdString();
         snap.identity.vendor = vendor_.toStdString();
-        snap.identity.model = (api_ && api_->device_model)
-                                  ? std::string(api_->device_model)
+        snap.identity.model = (lease.api && lease.api->device_model)
+                                  ? std::string(lease.api->device_model)
                                   : pluginId_.toStdString();
         snap.identity.sdkOrFirmwareVersion = version_.toStdString();
         snap.identity.simulated = true;
         snap.updatedAt = ct::acq::SteadyClock::now();
         snap.quality = ct::acq::DataQuality::Fresh;
         snap.activeConfig = lastCfg_;
-        if (faulted_ || !api_ || !inst_) {
+        if (!lease.active) {
             snap.connection = ct::acq::ConnectionState::Faulted;
             return snap;
         }
-        if (api_->get_status) {
+        if (lease.api->get_status) {
             CtDetectorStatus st{};
             st.struct_size = sizeof(CtDetectorStatus);
-            const int32_t rc = sehInvokeDet(api_->get_status, inst_, &st);
+            const int32_t rc = sehInvokeDet(lease.api->get_status, lease.inst, &st);
             if (rc == CT_PLUGIN_ERR_FAULT) {
-                faulted_ = true;
+                markFaulted();
                 snap.connection = ct::acq::ConnectionState::Faulted;
                 return snap;
             }
@@ -554,17 +590,18 @@ public:
     }
 
     ct::acq::CommandResult connect() override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!api_ || !api_->connect || !inst_ || faulted_) {
+        CallLease lease(this);
+        std::lock_guard<std::mutex> lock(ioMutex_);
+        if (!lease.active || !lease.api->connect) {
             return ct::acq::CommandResult::failed(ct::acq::ErrorInfo::make(
                 ct::acq::ErrorCategory::HardwareFault, pluginId_.toStdString(),
                 "connect", "探测器插件不可用"));
         }
         char err[256]{};
-        const int32_t rc = sehInvokeDet(api_->connect, inst_, err, sizeof(err));
+        const int32_t rc = sehInvokeDet(lease.api->connect, lease.inst, err, sizeof(err));
         if (rc == CT_PLUGIN_ERR_FAULT) {
-            faulted_ = true;
-            if (owner_) owner_->markPluginFaulted(pluginId_, QStringLiteral("connect SEH 故障"));
+            markFaulted();
+            if (lease.owner) lease.owner->markPluginFaulted(pluginId_, QStringLiteral("connect SEH 故障"));
             return ct::acq::CommandResult::failed(ct::acq::ErrorInfo::make(
                 ct::acq::ErrorCategory::HardwareFault, pluginId_.toStdString(),
                 "connect", "探测器插件触发异常已隔离"));
@@ -578,18 +615,20 @@ public:
     }
 
     ct::acq::CommandResult disconnect() override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (api_ && api_->disconnect && inst_ && !faulted_) {
-            (void)sehInvokeDet(api_->disconnect, inst_);
+        CallLease lease(this);
+        std::lock_guard<std::mutex> lock(ioMutex_);
+        if (lease.active && lease.api->disconnect) {
+            (void)sehInvokeDet(lease.api->disconnect, lease.inst);
         }
         return ct::acq::CommandResult::success();
     }
 
     ct::acq::CommandResult configure(const ct::acq::DetectorConfigureParams &params,
                                      const ct::acq::CommandRequest &req) override {
-        std::lock_guard<std::mutex> lock(mutex_);
+        CallLease lease(this);
+        std::lock_guard<std::mutex> lock(ioMutex_);
         lastCfg_ = params;
-        if (!api_ || !api_->configure || !inst_ || faulted_) {
+        if (!lease.active || !lease.api->configure) {
             return ct::acq::CommandResult::failed(ct::acq::ErrorInfo::make(
                 ct::acq::ErrorCategory::NotReady, pluginId_.toStdString(),
                 "configure", "探测器插件未就绪"), req.commandId);
@@ -603,9 +642,9 @@ public:
             192,
             16};
         char err[256]{};
-        const int32_t rc = sehInvokeDet(api_->configure, inst_, &cfg, err, sizeof(err));
+        const int32_t rc = sehInvokeDet(lease.api->configure, lease.inst, &cfg, err, sizeof(err));
         if (rc == CT_PLUGIN_ERR_FAULT) {
-            faulted_ = true;
+            markFaulted();
             return ct::acq::CommandResult::failed(ct::acq::ErrorInfo::make(
                 ct::acq::ErrorCategory::HardwareFault, pluginId_.toStdString(),
                 "configure", "探测器插件触发异常已隔离"), req.commandId);
@@ -623,17 +662,18 @@ public:
 
     ct::acq::CommandResult start(std::uint64_t epoch,
                                  const ct::acq::CommandRequest &req) override {
-        std::lock_guard<std::mutex> lock(mutex_);
+        CallLease lease(this);
+        std::lock_guard<std::mutex> lock(ioMutex_);
         epoch_ = epoch;
-        if (!api_ || !api_->start || !inst_ || faulted_) {
+        if (!lease.active || !lease.api->start) {
             return ct::acq::CommandResult::failed(ct::acq::ErrorInfo::make(
                 ct::acq::ErrorCategory::NotReady, pluginId_.toStdString(),
                 "start", "探测器插件未就绪"), req.commandId);
         }
         char err[256]{};
-        const int32_t rc = sehInvokeDet(api_->start, inst_, static_cast<uint64_t>(epoch), err, sizeof(err));
+        const int32_t rc = sehInvokeDet(lease.api->start, lease.inst, static_cast<uint64_t>(epoch), err, sizeof(err));
         if (rc == CT_PLUGIN_ERR_FAULT) {
-            faulted_ = true;
+            markFaulted();
             return ct::acq::CommandResult::failed(ct::acq::ErrorInfo::make(
                 ct::acq::ErrorCategory::HardwareFault, pluginId_.toStdString(),
                 "start", "探测器启动触发异常已隔离"), req.commandId);
@@ -646,14 +686,15 @@ public:
     }
 
     ct::acq::CommandResult softwareTrigger(const ct::acq::CommandRequest &req) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!api_ || !api_->trigger || !inst_ || faulted_) {
+        CallLease lease(this);
+        std::lock_guard<std::mutex> lock(ioMutex_);
+        if (!lease.active || !lease.api->trigger) {
             return ct::acq::CommandResult::failed(ct::acq::ErrorInfo::make(
                 ct::acq::ErrorCategory::NotReady, pluginId_.toStdString(),
                 "trigger", "探测器插件未就绪"), req.commandId);
         }
         char err[256]{};
-        const int32_t rc = sehInvokeDet(api_->trigger, inst_, ++triggerCounter_, err, sizeof(err));
+        const int32_t rc = sehInvokeDet(lease.api->trigger, lease.inst, ++triggerCounter_, err, sizeof(err));
         return rc == CT_PLUGIN_OK
                    ? ct::acq::CommandResult::success(req.commandId)
                    : ct::acq::CommandResult::failed(ct::acq::ErrorInfo::make(
@@ -668,20 +709,22 @@ public:
     }
 
     ct::acq::CommandResult stop(std::uint64_t commandId) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (api_ && api_->stop && inst_ && !faulted_) {
-            (void)sehInvokeDet(api_->stop, inst_);
+        CallLease lease(this);
+        std::lock_guard<std::mutex> lock(ioMutex_);
+        if (lease.active && lease.api->stop) {
+            (void)sehInvokeDet(lease.api->stop, lease.inst);
         }
         return ct::acq::CommandResult::success(commandId);
     }
 
     std::optional<ct::acq::ImageFrame> pollFrame(std::chrono::milliseconds timeout) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!api_ || !api_->poll_frame || !inst_ || faulted_) return std::nullopt;
+        CallLease lease(this);
+        std::lock_guard<std::mutex> lock(ioMutex_);
+        if (!lease.active || !lease.api->poll_frame) return std::nullopt;
         CtDetectorFrame frame{};
         frame.struct_size = sizeof(CtDetectorFrame);
         char err[256]{};
-        const int32_t rc = sehInvokeDet(api_->poll_frame, inst_,
+        const int32_t rc = sehInvokeDet(lease.api->poll_frame, lease.inst,
                                         static_cast<int32_t>(timeout.count()),
                                         &frame, err, sizeof(err));
         const auto releaseGuard = qScopeGuard([&frame]() {
@@ -690,8 +733,8 @@ public:
             }
         });
         if (rc == CT_PLUGIN_ERR_FAULT) {
-            faulted_ = true;
-            if (owner_) owner_->markPluginFaulted(pluginId_, QStringLiteral("poll_frame SEH 故障"));
+            markFaulted();
+            if (lease.owner) lease.owner->markPluginFaulted(pluginId_, QStringLiteral("poll_frame SEH 故障"));
             return std::nullopt;
         }
         if (rc != CT_PLUGIN_OK || !frame.pixels || frame.width <= 0 || frame.height <= 0) {
@@ -754,7 +797,43 @@ public:
     }
 
 private:
-    mutable std::mutex mutex_;
+    struct CallLease {
+        const PluginDetectorAdapter *self = nullptr;
+        const CtDetectorPluginV1 *api = nullptr;
+        void *inst = nullptr;
+        PluginManager *owner = nullptr;
+        bool active = false;
+
+        explicit CallLease(const PluginDetectorAdapter *d) : self(d) {
+            std::lock_guard<std::mutex> lock(self->gateMutex_);
+            if (!self->closing_ && !self->faulted_ && self->api_ && self->inst_) {
+                api = self->api_;
+                inst = self->inst_;
+                owner = self->owner_;
+                ++self->activeCalls_;
+                active = true;
+            }
+        }
+        ~CallLease() {
+            if (!active) return;
+            std::lock_guard<std::mutex> lock(self->gateMutex_);
+            --self->activeCalls_;
+            if (self->activeCalls_ == 0 && self->closing_) {
+                self->gateCv_.notify_all();
+            }
+        }
+    };
+
+    void markFaulted() const noexcept {
+        std::lock_guard<std::mutex> lock(gateMutex_);
+        faulted_ = true;
+    }
+
+    mutable std::mutex gateMutex_;
+    mutable std::condition_variable gateCv_;
+    mutable std::size_t activeCalls_ = 0;
+    bool closing_ = false;
+    mutable std::mutex ioMutex_;
     PluginManager *owner_ = nullptr;
     QString pluginId_;
     QString vendor_;
@@ -819,15 +898,15 @@ void PluginManager::unloadAll(ct::acq::DeviceManager *devices) {
     for (auto &mod : mods) {
         if (!mod) continue;
         if (mod->algoAdapter) {
-            mod->algoAdapter->invalidate();
             (void)filterReg.unregisterAlgorithm(mod->id);
+            mod->algoAdapter->invalidateAndDrain();
             mod->algoAdapter.reset();
         }
         if (mod->detectorAdapter) {
             if (devTarget) {
                 devTarget->unregisterPluginDetector(mod->id.toStdString());
             }
-            mod->detectorAdapter->invalidate();
+            mod->detectorAdapter->invalidateAndDrain();
             mod->detectorAdapter.reset();
         }
         if (mod->library && mod->library->isLoaded()) {

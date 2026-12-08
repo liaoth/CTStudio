@@ -821,6 +821,8 @@ inline const char *toString(ScanKind k) noexcept {
 
 struct ScanRecipe {
     std::string recipeId = "recipe-default";
+    std::uint32_t recipeVersion = 0;
+    std::string approvedBy;
     std::string name = "默认采集配方";
     PairId pair = PairId::P300_AREA;
     ScanKind kind = ScanKind::AreaDR;

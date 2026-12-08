@@ -11,6 +11,7 @@
 
 #include <QAction>
 #include <QCoreApplication>
+#include <QEvent>
 #include <QKeySequence>
 #include <QMessageBox>
 #include <QMetaObject>
@@ -19,6 +20,42 @@
 #include <algorithm>
 
 namespace ct {
+
+namespace {
+
+class UserActivityEventFilter final : public QObject {
+public:
+    explicit UserActivityEventFilter(acq::AcquisitionRuntime *runtime, QObject *parent = nullptr)
+        : QObject(parent), runtime_(runtime) {}
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (runtime_ && event) {
+            switch (event->type()) {
+            case QEvent::KeyPress:
+            case QEvent::KeyRelease:
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonRelease:
+            case QEvent::MouseButtonDblClick:
+            case QEvent::MouseMove:
+            case QEvent::Wheel:
+            case QEvent::Shortcut:
+            case QEvent::TouchBegin:
+            case QEvent::TouchUpdate:
+                runtime_->auth().notifyActivity();
+                break;
+            default:
+                break;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    acq::AcquisitionRuntime *runtime_ = nullptr;
+};
+
+} // namespace
 
 using workbench::CommandSize;
 using workbench::DockLocation;
@@ -55,6 +92,12 @@ DeviceModule::~DeviceModule() {
         pollTimer_->stop();
         pollTimer_->disconnect();
         delete pollTimer_;
+    }
+    if (userActivityFilter_) {
+        if (auto *app = QCoreApplication::instance()) {
+            app->removeEventFilter(userActivityFilter_.data());
+        }
+        delete userActivityFilter_.data();
     }
     if (switchWorker_.joinable()) {
         switchWorker_.join();
@@ -428,6 +471,12 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         refreshPanelsAndLiveStream();
     });
     pollTimer_->start();
+
+    if (auto *app = QCoreApplication::instance(); app && !userActivityFilter_) {
+        auto *filter = new UserActivityEventFilter(runtime_, shell_.window());
+        app->installEventFilter(filter);
+        userActivityFilter_ = filter;
+    }
 
     auto aliveWake = alive_;
     runtime_->acquisition().setStateChangedCallback([this, aliveWake]() {

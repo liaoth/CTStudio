@@ -26,6 +26,7 @@ struct DeviceManager::Impl {
     std::optional<DeviceLease> currentLease;
     std::string userId = "operator";
     UserRole role = UserRole::Operator;
+    bool sessionLocked = false;
     std::function<void(const ErrorInfo &)> emergencyHook;
     std::function<void(const std::string &)> abortActiveRunHook;
     std::atomic<int> switchDelayForTestMs{0};
@@ -66,18 +67,23 @@ struct DeviceManager::Impl {
     CommandResult requireEngineerAccess(const char *device, const char *op,
                                         std::uint64_t cmdId) {
         UserRole current{};
+        bool locked = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
             current = role;
+            locked = sessionLocked;
         }
-        if (current == UserRole::Operator) {
+        if (locked || current == UserRole::Operator) {
             alarms.recordAudit(
                 current, "RBAC", device, {}, cmdId, op,
-                "权限拒绝：操作员无权执行工程师/管理员控制指令", false);
+                locked ? "权限拒绝：高权限会话已锁定，请先解锁再执行控制指令"
+                       : "权限拒绝：操作员无权执行工程师/管理员控制指令",
+                false);
             return CommandResult::rejected(
                 ErrorInfo::make(
                     ErrorCategory::PermissionDenied, device, op,
-                    "当前账号权限不足（需要工程师或管理员权限）"),
+                    locked ? "会话已锁定，请先解锁后再操作设备"
+                           : "当前账号权限不足（需要工程师或管理员权限）"),
                 cmdId);
         }
         return CommandResult::success(cmdId);
@@ -281,6 +287,11 @@ std::string DeviceManager::currentUserId() const {
     return impl_->userId;
 }
 
+bool DeviceManager::isSessionLocked() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->sessionLocked;
+}
+
 void DeviceManager::setCurrentRole(UserRole role) {
     std::string activeId;
     {
@@ -291,12 +302,13 @@ void DeviceManager::setCurrentRole(UserRole role) {
     impl_->alarms.setActiveActor(activeId, role);
 }
 
-void DeviceManager::setActiveUser(const std::string &userId, UserRole role) {
+void DeviceManager::setActiveUser(const std::string &userId, UserRole role, bool sessionLocked) {
     const std::string normalized = userId.empty() ? "operator" : userId;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->userId = normalized;
         impl_->role = role;
+        impl_->sessionLocked = sessionLocked;
     }
     impl_->alarms.setActiveActor(normalized, role);
 }

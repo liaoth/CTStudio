@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <thread>
 
 namespace {
@@ -444,6 +445,103 @@ TEST(CtPluginHost, HardwareConfigParsesPluginsBlockAndRollsBackOnError) {
     EXPECT_FALSE(opts.useRealHardware);
     EXPECT_TRUE(opts.plugins.enforceAllowlist);
     EXPECT_EQ(opts.plugins.allowedIds.size(), 1u);
+}
+
+TEST(CtPluginHost, UnloadAndRescanWaitForInFlightAlgorithmExecutionWithoutCrash) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(stageBuiltExample(QStringLiteral("algo_gain_offset"),
+                                  QStringLiteral("ct_plugin_algo_gain_offset.dll"),
+                                  dir.path()));
+
+    ct::plugins::PluginManager mgr;
+    ct::plugins::PluginHostConfig cfg;
+    cfg.directories.emplace_back(dir.path().toStdWString());
+    mgr.scanAndLoad(cfg);
+
+    auto algo = ct::proc::ImageFilterRegistry::instance().find(
+        QStringLiteral("com.ctstudio.example.gain_offset"));
+    ASSERT_NE(algo, nullptr);
+
+    cv::Mat src(64, 64, CV_16UC1, cv::Scalar(1000));
+    auto params = algo->defaultParameters();
+    params.insert(QStringLiteral("delay_ms"), 50);
+
+    std::promise<void> enteredPromise;
+    auto enteredFuture = enteredPromise.get_future();
+    std::promise<void> releasePromise;
+    auto releaseFuture = releasePromise.get_future().share();
+    std::atomic<bool> signaled{false};
+
+    ct::proc::FilterExecutionContext ctx;
+    ctx.onProgress = [&](int) {
+        if (!signaled.exchange(true, std::memory_order_acq_rel)) {
+            enteredPromise.set_value();
+            releaseFuture.wait();
+        }
+    };
+
+    auto execFut = std::async(std::launch::async, [&]() {
+        return algo->execute(src, params, ctx);
+    });
+    ASSERT_EQ(enteredFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    // Concurrent unloadAll MUST block until the in-flight DLL invocation exits!
+    std::atomic<bool> unloadFinished{false};
+    std::thread unloadThread([&]() {
+        mgr.unloadAll();
+        unloadFinished.store(true, std::memory_order_release);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    EXPECT_FALSE(unloadFinished.load(std::memory_order_acquire));
+
+    // New calls while unloading/closing must fail gracefully without invoking unloaded code.
+    auto rejected = algo->execute(src, params, {});
+    EXPECT_FALSE(rejected.ok);
+
+    releasePromise.set_value();
+    const auto res = execFut.get();
+    EXPECT_TRUE(res.ok) << res.errorMessage.toStdString();
+    unloadThread.join();
+    EXPECT_TRUE(unloadFinished.load(std::memory_order_acquire));
+
+    // Verify scanAndLoad rescan drain under the same concurrent pause condition.
+    mgr.scanAndLoad(cfg);
+    auto algo2 = ct::proc::ImageFilterRegistry::instance().find(
+        QStringLiteral("com.ctstudio.example.gain_offset"));
+    ASSERT_NE(algo2, nullptr);
+
+    std::promise<void> enteredPromise2;
+    auto enteredFuture2 = enteredPromise2.get_future();
+    std::promise<void> releasePromise2;
+    auto releaseFuture2 = releasePromise2.get_future().share();
+    std::atomic<bool> signaled2{false};
+    ct::proc::FilterExecutionContext ctx2;
+    ctx2.onProgress = [&](int) {
+        if (!signaled2.exchange(true, std::memory_order_acq_rel)) {
+            enteredPromise2.set_value();
+            releaseFuture2.wait();
+        }
+    };
+    auto execFut2 = std::async(std::launch::async, [&]() {
+        return algo2->execute(src, params, ctx2);
+    });
+    ASSERT_EQ(enteredFuture2.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    std::atomic<bool> rescanFinished{false};
+    std::thread rescanThread([&]() {
+        mgr.scanAndLoad(cfg);
+        rescanFinished.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    EXPECT_FALSE(rescanFinished.load(std::memory_order_acquire));
+
+    releasePromise2.set_value();
+    const auto res2 = execFut2.get();
+    EXPECT_TRUE(res2.ok) << res2.errorMessage.toStdString();
+    rescanThread.join();
+    EXPECT_TRUE(rescanFinished.load(std::memory_order_acquire));
 }
 
 int main(int argc, char **argv) {

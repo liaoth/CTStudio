@@ -4,6 +4,8 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QOpenGLContext>
+#include <QSurface>
 #include <QSurfaceFormat>
 
 #include <algorithm>
@@ -212,8 +214,15 @@ void ViewportRenderSettings::notifyViewportTextureBytes(IImageViewportRenderer *
             }
         }
     }
-    for (auto *victim : toEvict) {
-        if (victim) victim->releaseGpuResources();
+    if (!toEvict.empty()) {
+        QOpenGLContext *prevCtx = QOpenGLContext::currentContext();
+        QSurface *prevSurface = prevCtx ? prevCtx->surface() : nullptr;
+        for (auto *victim : toEvict) {
+            if (victim) victim->releaseGpuResources();
+        }
+        if (prevCtx && prevSurface && QOpenGLContext::currentContext() != prevCtx) {
+            prevCtx->makeCurrent(prevSurface);
+        }
     }
 }
 

@@ -45,8 +45,9 @@ public:
 
     UserRole currentRole() const;
     std::string currentUserId() const;
+    bool isSessionLocked() const;
     void setCurrentRole(UserRole role);
-    void setActiveUser(const std::string &userId, UserRole role);
+    void setActiveUser(const std::string &userId, UserRole role, bool sessionLocked = false);
 
     IXRaySource *source(SourceId id) const;
     IDetector *detector(DetectorId id) const;

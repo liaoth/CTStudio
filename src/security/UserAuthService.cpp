@@ -113,6 +113,8 @@ struct UserAuthService::Impl {
 
     mutable std::mutex mutex;
     bool loaded = false;
+    bool storeUnavailable = false;
+    std::string storeError;
     SecurityPolicy policy;
     std::vector<StoredAccount> accounts;
 
@@ -120,6 +122,7 @@ struct UserAuthService::Impl {
     acq::UserRole sessionRole = acq::UserRole::Operator;
     bool sessionLocked = false;
     bool sessionMustChange = false;
+    std::string pendingPasswordChangeUserId;
     std::int64_t lastActivityMs = 0;
     std::function<void()> onChange;
 
@@ -127,51 +130,64 @@ struct UserAuthService::Impl {
         return clockMsFn ? clockMsFn() : systemClockNowMs();
     }
 
-    StoredAccount *findMutable(const std::string &id) {
-        for (auto &acc : accounts) {
+    static StoredAccount *findIn(std::vector<StoredAccount> &vec, const std::string &id) {
+        for (auto &acc : vec) {
             if (acc.userId == id) return &acc;
         }
         return nullptr;
     }
 
-    const StoredAccount *findConst(const std::string &id) const {
-        for (const auto &acc : accounts) {
+    static const StoredAccount *findConstIn(const std::vector<StoredAccount> &vec, const std::string &id) {
+        for (const auto &acc : vec) {
             if (acc.userId == id) return &acc;
         }
         return nullptr;
     }
 
-    int countActiveAdmins(const std::string &excludingId = {}) const {
+    StoredAccount *findMutable(const std::string &id) { return findIn(accounts, id); }
+    const StoredAccount *findConst(const std::string &id) const { return findConstIn(accounts, id); }
+
+    static int countActiveAdminsIn(const std::vector<StoredAccount> &vec,
+                                   const std::string &excludingId = {}) {
         int count = 0;
-        for (const auto &acc : accounts) {
+        for (const auto &acc : vec) {
             if (acc.userId == excludingId) continue;
             if (acc.enabled && acc.role == acq::UserRole::Admin) ++count;
         }
         return count;
     }
 
+    int countActiveAdmins(const std::string &excludingId = {}) const {
+        return countActiveAdminsIn(accounts, excludingId);
+    }
+
     bool currentHasPermissionLocked(Permission perm) const {
-        if (sessionLocked) return false;
+        if (storeUnavailable || sessionLocked || sessionMustChange) return false;
         return UserAuthService::roleHasPermission(sessionRole, perm);
     }
 
-    bool saveLocked(std::string *error = nullptr) const {
+    bool writeStoreToDiskLocked(const SecurityPolicy &pol,
+                                const std::vector<StoredAccount> &accs,
+                                std::string *error = nullptr) const {
         if (storePath.empty()) return true;
         const QString qPath = QString::fromStdWString(storePath.wstring());
         const QFileInfo fi(qPath);
-        QDir().mkpath(fi.absolutePath());
+        if (!QDir().mkpath(fi.absolutePath())) {
+            if (error) *error = "无法创建凭据目录";
+            return false;
+        }
 
         QJsonObject root;
         root.insert(QStringLiteral("formatVersion"), kFormatVersion);
 
         QJsonObject polObj;
-        polObj.insert(QStringLiteral("maxFailedAttempts"), policy.maxFailedAttempts);
-        polObj.insert(QStringLiteral("lockoutSeconds"), policy.lockoutSeconds);
-        polObj.insert(QStringLiteral("idleTimeoutSeconds"), policy.idleTimeoutSeconds);
+        polObj.insert(QStringLiteral("maxFailedAttempts"), pol.maxFailedAttempts);
+        polObj.insert(QStringLiteral("lockoutSeconds"), pol.lockoutSeconds);
+        polObj.insert(QStringLiteral("idleTimeoutSeconds"), pol.idleTimeoutSeconds);
         root.insert(QStringLiteral("policy"), polObj);
 
         QJsonArray arr;
-        for (const auto &acc : accounts) {
+        for (const auto &acc : accs) {
             QJsonObject u;
             u.insert(QStringLiteral("userId"), QString::fromStdString(acc.userId));
             u.insert(QStringLiteral("displayName"), QString::fromStdString(acc.displayName));
@@ -197,10 +213,10 @@ struct UserAuthService::Impl {
         return true;
     }
 
-    void seedDefaultsLocked() {
-        accounts.clear();
-        auto makeDefault = [this](const std::string &id, const std::string &display,
-                                  acq::UserRole role, const char *pw, bool mustChange) {
+    std::vector<StoredAccount> buildDefaultAccounts() const {
+        std::vector<StoredAccount> out;
+        auto makeDefault = [this, &out](const std::string &id, const std::string &display,
+                                        acq::UserRole role, const char *pw, bool mustChange) {
             StoredAccount acc;
             acc.userId = id;
             acc.displayName = display;
@@ -210,11 +226,12 @@ struct UserAuthService::Impl {
             acc.iterations = kdfIterations;
             acc.salt = generateSalt();
             acc.hash = UserAuthService::pbkdf2Sha256(QByteArray(pw), acc.salt, acc.iterations);
-            accounts.push_back(std::move(acc));
+            out.push_back(std::move(acc));
         };
         makeDefault("operator", "操作员", acq::UserRole::Operator, "operator", false);
         makeDefault("engineer", "工程师", acq::UserRole::MaintenanceEngineer, "engineer", false);
         makeDefault("admin", "系统管理员", acq::UserRole::Admin, "admin", true);
+        return out;
     }
 
     void ensureLoadedLocked() {
@@ -222,56 +239,121 @@ struct UserAuthService::Impl {
         loaded = true;
         if (lastActivityMs == 0) lastActivityMs = nowMs();
 
-        if (!storePath.empty()) {
-            QFile f(QString::fromStdWString(storePath.wstring()));
-            if (f.exists() && f.open(QIODevice::ReadOnly)) {
-                QJsonParseError err{};
-                const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
-                if (err.error == QJsonParseError::NoError && doc.isObject()) {
-                    const QJsonObject root = doc.object();
-                    if (root.value(QStringLiteral("formatVersion")).toInt(-1) == kFormatVersion) {
-                        const QJsonObject pol = root.value(QStringLiteral("policy")).toObject();
-                        policy.maxFailedAttempts = std::clamp(
-                            pol.value(QStringLiteral("maxFailedAttempts")).toInt(5), 1, 50);
-                        policy.lockoutSeconds = std::clamp(
-                            pol.value(QStringLiteral("lockoutSeconds")).toInt(300), 1, 86400);
-                        policy.idleTimeoutSeconds = std::clamp(
-                            pol.value(QStringLiteral("idleTimeoutSeconds")).toInt(900), 0, 86400);
-
-                        const QJsonArray arr = root.value(QStringLiteral("users")).toArray();
-                        accounts.clear();
-                        for (const auto &v : arr) {
-                            const QJsonObject u = v.toObject();
-                            const QString id = u.value(QStringLiteral("userId")).toString().trimmed();
-                            if (id.isEmpty()) continue;
-                            StoredAccount acc;
-                            acc.userId = id.toStdString();
-                            acc.displayName = u.value(QStringLiteral("displayName")).toString(id).toStdString();
-                            acc.role = roleFromJson(u.value(QStringLiteral("role")).toString());
-                            acc.enabled = u.value(QStringLiteral("enabled")).toBool(true);
-                            acc.mustChangePassword = u.value(QStringLiteral("mustChangePassword")).toBool(false);
-                            acc.iterations = std::max(
-                                kMinIterations,
-                                u.value(QStringLiteral("iterations")).toInt(kdfIterations));
-                            acc.salt = QByteArray::fromHex(
-                                u.value(QStringLiteral("saltHex")).toString().toLatin1());
-                            acc.hash = QByteArray::fromHex(
-                                u.value(QStringLiteral("hashHex")).toString().toLatin1());
-                            acc.failedAttempts = std::max(0, u.value(QStringLiteral("failedAttempts")).toInt(0));
-                            acc.lockedUntilEpochMs = static_cast<std::int64_t>(
-                                u.value(QStringLiteral("lockedUntilEpochMs")).toDouble(0.0));
-                            if (acc.salt.isEmpty() || acc.hash.isEmpty()) continue;
-                            accounts.push_back(std::move(acc));
-                        }
-                        if (countActiveAdmins() > 0) {
-                            return;
-                        }
-                    }
-                }
-            }
+        if (storePath.empty()) {
+            accounts = buildDefaultAccounts();
+            storeUnavailable = false;
+            storeError.clear();
+            return;
         }
-        seedDefaultsLocked();
-        (void)saveLocked();
+
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(storePath, ec);
+        if (ec) {
+            accounts.clear();
+            storeUnavailable = true;
+            storeError = "无法访问凭据库文件：" + ec.message();
+            return;
+        }
+
+        if (!exists) {
+            // Genuine fresh initialization: credential store does not exist yet.
+            auto defaults = buildDefaultAccounts();
+            std::string saveErr;
+            if (!writeStoreToDiskLocked(policy, defaults, &saveErr)) {
+                accounts.clear();
+                storeUnavailable = true;
+                storeError = "初始化凭据库失败：" + saveErr;
+                return;
+            }
+            accounts = std::move(defaults);
+            storeUnavailable = false;
+            storeError.clear();
+            return;
+        }
+
+        // Existing store must parse cleanly and retain an active Admin; NEVER overwrite corrupted stores!
+        QFile f(QString::fromStdWString(storePath.wstring()));
+        if (!f.open(QIODevice::ReadOnly)) {
+            accounts.clear();
+            storeUnavailable = true;
+            storeError = "现有凭据库不可读：" + f.errorString().toStdString();
+            return;
+        }
+
+        QJsonParseError err{};
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+        if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+            accounts.clear();
+            storeUnavailable = true;
+            storeError = "现有凭据库 JSON 解析损坏：" + err.errorString().toStdString();
+            return;
+        }
+
+        const QJsonObject root = doc.object();
+        if (root.value(QStringLiteral("formatVersion")).toInt(-1) != kFormatVersion ||
+            !root.value(QStringLiteral("users")).isArray()) {
+            accounts.clear();
+            storeUnavailable = true;
+            storeError = "现有凭据库版本或结构无效";
+            return;
+        }
+
+        SecurityPolicy parsedPolicy = policy;
+        const QJsonObject pol = root.value(QStringLiteral("policy")).toObject();
+        parsedPolicy.maxFailedAttempts = std::clamp(
+            pol.value(QStringLiteral("maxFailedAttempts")).toInt(5), 1, 50);
+        parsedPolicy.lockoutSeconds = std::clamp(
+            pol.value(QStringLiteral("lockoutSeconds")).toInt(300), 1, 86400);
+        parsedPolicy.idleTimeoutSeconds = std::clamp(
+            pol.value(QStringLiteral("idleTimeoutSeconds")).toInt(900), 0, 86400);
+
+        const QJsonArray arr = root.value(QStringLiteral("users")).toArray();
+        std::vector<StoredAccount> parsedAccounts;
+        for (const auto &v : arr) {
+            if (!v.isObject()) {
+                accounts.clear();
+                storeUnavailable = true;
+                storeError = "现有凭据库存在损坏的账号条目";
+                return;
+            }
+            const QJsonObject u = v.toObject();
+            const QString id = u.value(QStringLiteral("userId")).toString().trimmed();
+            if (id.isEmpty()) continue;
+            StoredAccount acc;
+            acc.userId = id.toStdString();
+            acc.displayName = u.value(QStringLiteral("displayName")).toString(id).toStdString();
+            acc.role = roleFromJson(u.value(QStringLiteral("role")).toString());
+            acc.enabled = u.value(QStringLiteral("enabled")).toBool(true);
+            acc.mustChangePassword = u.value(QStringLiteral("mustChangePassword")).toBool(false);
+            acc.iterations = std::max(
+                kMinIterations,
+                u.value(QStringLiteral("iterations")).toInt(kdfIterations));
+            acc.salt = QByteArray::fromHex(
+                u.value(QStringLiteral("saltHex")).toString().toLatin1());
+            acc.hash = QByteArray::fromHex(
+                u.value(QStringLiteral("hashHex")).toString().toLatin1());
+            acc.failedAttempts = std::max(0, u.value(QStringLiteral("failedAttempts")).toInt(0));
+            acc.lockedUntilEpochMs = static_cast<std::int64_t>(
+                u.value(QStringLiteral("lockedUntilEpochMs")).toDouble(0.0));
+            if (acc.salt.isEmpty() || acc.hash.isEmpty()) {
+                accounts.clear();
+                storeUnavailable = true;
+                storeError = "现有凭据库账号盐值或哈希缺失";
+                return;
+            }
+            parsedAccounts.push_back(std::move(acc));
+        }
+        if (countActiveAdminsIn(parsedAccounts) <= 0) {
+            accounts.clear();
+            storeUnavailable = true;
+            storeError = "现有凭据库不包含有效管理员账号";
+            return;
+        }
+
+        policy = parsedPolicy;
+        accounts = std::move(parsedAccounts);
+        storeUnavailable = false;
+        storeError.clear();
     }
 };
 
@@ -354,8 +436,12 @@ AuthResult UserAuthService::authenticate(const std::string &userId,
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->ensureLoadedLocked();
+        if (impl_->storeUnavailable) {
+            result.errorMessage = "凭据库不可用：" + impl_->storeError;
+            return result;
+        }
         const std::int64_t now = impl_->nowMs();
-        auto *acc = impl_->findMutable(userId);
+        const auto *acc = impl_->findConst(userId);
         if (!acc) {
             result.errorMessage = "用户名或密码错误";
             return result;
@@ -376,31 +462,54 @@ AuthResult UserAuthService::authenticate(const std::string &userId,
             QByteArray(password.data(), static_cast<qsizetype>(password.size())),
             acc->salt, acc->iterations, kDerivedBytes);
         if (!constantTimeEquals(candidate, acc->hash)) {
-            ++acc->failedAttempts;
-            if (acc->failedAttempts >= impl_->policy.maxFailedAttempts) {
-                acc->lockedUntilEpochMs =
-                    now + static_cast<std::int64_t>(impl_->policy.lockoutSeconds) * 1000;
-                result.lockedOut = true;
-                result.remainingLockSeconds = impl_->policy.lockoutSeconds;
-                result.errorMessage = "密码错误次数超限，账号已临时锁定";
-            } else {
-                result.errorMessage = "用户名或密码错误";
+            auto stagedAccounts = impl_->accounts;
+            auto *stagedAcc = Impl::findIn(stagedAccounts, userId);
+            if (stagedAcc) {
+                ++stagedAcc->failedAttempts;
+                if (stagedAcc->failedAttempts >= impl_->policy.maxFailedAttempts) {
+                    stagedAcc->lockedUntilEpochMs =
+                        now + static_cast<std::int64_t>(impl_->policy.lockoutSeconds) * 1000;
+                    result.lockedOut = true;
+                    result.remainingLockSeconds = impl_->policy.lockoutSeconds;
+                    result.errorMessage = "密码错误次数超限，账号已临时锁定";
+                } else {
+                    result.errorMessage = "用户名或密码错误";
+                }
+                if (impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts)) {
+                    impl_->accounts = std::move(stagedAccounts);
+                }
             }
-            (void)impl_->saveLocked();
             return result;
         }
 
-        acc->failedAttempts = 0;
-        acc->lockedUntilEpochMs = 0;
+        if (acc->failedAttempts != 0 || acc->lockedUntilEpochMs != 0) {
+            auto stagedAccounts = impl_->accounts;
+            if (auto *stagedAcc = Impl::findIn(stagedAccounts, userId)) {
+                stagedAcc->failedAttempts = 0;
+                stagedAcc->lockedUntilEpochMs = 0;
+            }
+            if (impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts)) {
+                impl_->accounts = std::move(stagedAccounts);
+                acc = impl_->findConst(userId);
+            }
+        }
+
+        if (acc->mustChangePassword) {
+            // Do NOT elevate sessionRole or clear sessionLocked before forced password change persists!
+            impl_->pendingPasswordChangeUserId = acc->userId;
+            result.ok = true;
+            result.mustChangePassword = true;
+            return result;
+        }
+
+        impl_->pendingPasswordChangeUserId.clear();
         impl_->sessionUserId = acc->userId;
         impl_->sessionRole = acc->role;
         impl_->sessionLocked = false;
-        impl_->sessionMustChange = acc->mustChangePassword;
+        impl_->sessionMustChange = false;
         impl_->lastActivityMs = now;
-        (void)impl_->saveLocked();
-
         result.ok = true;
-        result.mustChangePassword = acc->mustChangePassword;
+        result.mustChangePassword = false;
         cb = impl_->onChange;
     }
     if (cb) cb();
@@ -428,45 +537,85 @@ AuthResult UserAuthService::changePassword(const std::string &userId,
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->ensureLoadedLocked();
-        auto *acc = impl_->findMutable(userId);
-        if (!acc || !acc->enabled) {
+        if (impl_->storeUnavailable) {
+            result.errorMessage = "凭据库不可用：" + impl_->storeError;
+            return result;
+        }
+        const bool isPendingSelf =
+            (!impl_->pendingPasswordChangeUserId.empty() &&
+             impl_->pendingPasswordChangeUserId == userId);
+        const bool isActiveSelf =
+            (!impl_->sessionLocked && !impl_->sessionMustChange &&
+             impl_->sessionUserId == userId);
+        const bool isAdmin = impl_->currentHasPermissionLocked(Permission::ManageUsers);
+        if (!isPendingSelf && !isActiveSelf && !isAdmin) {
+            result.errorMessage = "权限不足：当前会话无权修改该账号密码";
+            return result;
+        }
+
+        auto stagedAccounts = impl_->accounts;
+        auto *stagedAcc = Impl::findIn(stagedAccounts, userId);
+        if (!stagedAcc || !stagedAcc->enabled) {
             result.errorMessage = "目标账号不存在或已禁用";
             return result;
         }
         const QByteArray oldDerived = pbkdf2Sha256(
             QByteArray(oldPassword.data(), static_cast<qsizetype>(oldPassword.size())),
-            acc->salt, acc->iterations, kDerivedBytes);
-        if (!constantTimeEquals(oldDerived, acc->hash)) {
+            stagedAcc->salt, stagedAcc->iterations, kDerivedBytes);
+        if (!constantTimeEquals(oldDerived, stagedAcc->hash)) {
             result.errorMessage = "原密码验证失败";
             return result;
         }
-        acc->salt = generateSalt();
-        acc->iterations = impl_->kdfIterations;
-        acc->hash = pbkdf2Sha256(
+        stagedAcc->salt = generateSalt();
+        stagedAcc->iterations = impl_->kdfIterations;
+        stagedAcc->hash = pbkdf2Sha256(
             QByteArray(newPassword.data(), static_cast<qsizetype>(newPassword.size())),
-            acc->salt, acc->iterations, kDerivedBytes);
-        acc->mustChangePassword = false;
-        acc->failedAttempts = 0;
-        acc->lockedUntilEpochMs = 0;
-        if (impl_->sessionUserId == acc->userId) {
-            impl_->sessionMustChange = false;
-        }
+            stagedAcc->salt, stagedAcc->iterations, kDerivedBytes);
+        stagedAcc->mustChangePassword = false;
+        stagedAcc->failedAttempts = 0;
+        stagedAcc->lockedUntilEpochMs = 0;
+
         std::string saveErr;
-        if (!impl_->saveLocked(&saveErr)) {
+        if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, &saveErr)) {
             result.errorMessage = "保存密码失败：" + saveErr;
             return result;
         }
+
+        const bool promotePending = isPendingSelf;
+        const bool activeMatch = (impl_->sessionUserId == stagedAcc->userId);
+        const auto targetRole = stagedAcc->role;
+        const auto targetUser = stagedAcc->userId;
+        impl_->accounts = std::move(stagedAccounts);
+        if (promotePending || activeMatch) {
+            impl_->pendingPasswordChangeUserId.clear();
+            impl_->sessionUserId = targetUser;
+            impl_->sessionRole = targetRole;
+            impl_->sessionLocked = false;
+            impl_->sessionMustChange = false;
+            impl_->lastActivityMs = impl_->nowMs();
+            cb = impl_->onChange;
+        }
         result.ok = true;
-        cb = impl_->onChange;
     }
     if (cb) cb();
     return result;
+}
+
+void UserAuthService::cancelPendingPasswordChange() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->pendingPasswordChangeUserId.clear();
+}
+
+std::string UserAuthService::pendingPasswordChangeUserId() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->pendingPasswordChangeUserId;
 }
 
 void UserAuthService::logout() {
     std::function<void()> cb;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->pendingPasswordChangeUserId.clear();
         impl_->sessionUserId = "operator";
         impl_->sessionRole = acq::UserRole::Operator;
         impl_->sessionLocked = false;
@@ -481,6 +630,7 @@ void UserAuthService::lockSession() {
     std::function<void()> cb;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->pendingPasswordChangeUserId.clear();
         if (impl_->sessionLocked) return;
         impl_->sessionLocked = true;
         cb = impl_->onChange;
@@ -537,7 +687,63 @@ bool UserAuthService::isLocked() const {
 
 bool UserAuthService::mustChangePassword() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->sessionMustChange;
+    return impl_->sessionMustChange || !impl_->pendingPasswordChangeUserId.empty();
+}
+
+bool UserAuthService::isStoreAvailable() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->ensureLoadedLocked();
+    return !impl_->storeUnavailable;
+}
+
+std::string UserAuthService::storeError() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->ensureLoadedLocked();
+    return impl_->storeError;
+}
+
+bool UserAuthService::resetCorruptedStoreForRecovery(const std::string &reason,
+                                                     std::string *error) {
+    if (reason.empty()) {
+        if (error) *error = "必须提供恢复原因";
+        return false;
+    }
+    std::function<void()> cb;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->ensureLoadedLocked();
+        if (!impl_->storePath.empty()) {
+            std::error_code ec;
+            if (std::filesystem::exists(impl_->storePath, ec)) {
+                const QString qPath = QString::fromStdWString(impl_->storePath.wstring());
+                const QString backupPath =
+                    QStringLiteral("%1.corrupt.%2.bak").arg(qPath).arg(impl_->nowMs());
+                QFile::remove(backupPath);
+                if (!QFile::copy(qPath, backupPath)) {
+                    if (error) *error = "备份损坏凭据库失败";
+                    return false;
+                }
+            }
+        }
+        const SecurityPolicy freshPolicy{};
+        auto defaults = impl_->buildDefaultAccounts();
+        if (!impl_->writeStoreToDiskLocked(freshPolicy, defaults, error)) {
+            return false;
+        }
+        impl_->policy = freshPolicy;
+        impl_->accounts = std::move(defaults);
+        impl_->storeUnavailable = false;
+        impl_->storeError.clear();
+        impl_->pendingPasswordChangeUserId.clear();
+        impl_->sessionUserId = "operator";
+        impl_->sessionRole = acq::UserRole::Operator;
+        impl_->sessionLocked = false;
+        impl_->sessionMustChange = false;
+        impl_->lastActivityMs = impl_->nowMs();
+        cb = impl_->onChange;
+    }
+    if (cb) cb();
+    return true;
 }
 
 bool UserAuthService::hasPermission(Permission perm) const {
@@ -554,6 +760,10 @@ SecurityPolicy UserAuthService::securityPolicy() const {
 bool UserAuthService::setSecurityPolicy(const SecurityPolicy &policy, std::string *error) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->ensureLoadedLocked();
+    if (impl_->storeUnavailable) {
+        if (error) *error = "凭据库不可用：" + impl_->storeError;
+        return false;
+    }
     if (!impl_->currentHasPermissionLocked(Permission::ManageSecurityPolicy)) {
         if (error) *error = "权限不足：仅管理员可修改安全策略";
         return false;
@@ -562,13 +772,17 @@ bool UserAuthService::setSecurityPolicy(const SecurityPolicy &policy, std::strin
     clean.maxFailedAttempts = std::clamp(clean.maxFailedAttempts, 1, 50);
     clean.lockoutSeconds = std::clamp(clean.lockoutSeconds, 1, 86400);
     clean.idleTimeoutSeconds = std::clamp(clean.idleTimeoutSeconds, 0, 86400);
+    if (!impl_->writeStoreToDiskLocked(clean, impl_->accounts, error)) {
+        return false;
+    }
     impl_->policy = clean;
-    return impl_->saveLocked(error);
+    return true;
 }
 
 std::vector<UserAccountInfo> UserAuthService::users() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->ensureLoadedLocked();
+    if (impl_->storeUnavailable) return {};
     std::vector<UserAccountInfo> out;
     out.reserve(impl_->accounts.size());
     for (const auto &acc : impl_->accounts) {
@@ -585,6 +799,10 @@ bool UserAuthService::createUser(const std::string &userId,
                                  std::string *error) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->ensureLoadedLocked();
+    if (impl_->storeUnavailable) {
+        if (error) *error = "凭据库不可用：" + impl_->storeError;
+        return false;
+    }
     if (!impl_->currentHasPermissionLocked(Permission::ManageUsers)) {
         if (error) *error = "权限不足：仅管理员可新建账号";
         return false;
@@ -604,6 +822,7 @@ bool UserAuthService::createUser(const std::string &userId,
         return false;
     }
 
+    auto stagedAccounts = impl_->accounts;
     StoredAccount acc;
     acc.userId = cleanId;
     acc.displayName = displayName.empty() ? cleanId : displayName;
@@ -615,8 +834,12 @@ bool UserAuthService::createUser(const std::string &userId,
     acc.hash = pbkdf2Sha256(
         QByteArray(initialPassword.data(), static_cast<qsizetype>(initialPassword.size())),
         acc.salt, acc.iterations, kDerivedBytes);
-    impl_->accounts.push_back(std::move(acc));
-    return impl_->saveLocked(error);
+    stagedAccounts.push_back(std::move(acc));
+    if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
+        return false;
+    }
+    impl_->accounts = std::move(stagedAccounts);
+    return true;
 }
 
 bool UserAuthService::setUserRole(const std::string &userId,
@@ -626,26 +849,34 @@ bool UserAuthService::setUserRole(const std::string &userId,
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->ensureLoadedLocked();
+        if (impl_->storeUnavailable) {
+            if (error) *error = "凭据库不可用：" + impl_->storeError;
+            return false;
+        }
         if (!impl_->currentHasPermissionLocked(Permission::ManageUsers)) {
             if (error) *error = "权限不足：仅管理员可修改账号角色";
             return false;
         }
-        auto *acc = impl_->findMutable(userId);
-        if (!acc) {
+        auto stagedAccounts = impl_->accounts;
+        auto *stagedAcc = Impl::findIn(stagedAccounts, userId);
+        if (!stagedAcc) {
             if (error) *error = "账号不存在";
             return false;
         }
-        if (acc->role == acq::UserRole::Admin && role != acq::UserRole::Admin &&
-            impl_->countActiveAdmins(acc->userId) == 0) {
+        if (stagedAcc->role == acq::UserRole::Admin && role != acq::UserRole::Admin &&
+            Impl::countActiveAdminsIn(stagedAccounts, stagedAcc->userId) == 0) {
             if (error) *error = "不能降级系统中最后一个有效管理员";
             return false;
         }
-        acc->role = role;
-        if (impl_->sessionUserId == acc->userId) {
+        stagedAcc->role = role;
+        if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
+            return false;
+        }
+        impl_->accounts = std::move(stagedAccounts);
+        if (impl_->sessionUserId == userId) {
             impl_->sessionRole = role;
             cb = impl_->onChange;
         }
-        if (!impl_->saveLocked(error)) return false;
     }
     if (cb) cb();
     return true;
@@ -658,33 +889,42 @@ bool UserAuthService::setUserEnabled(const std::string &userId,
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->ensureLoadedLocked();
+        if (impl_->storeUnavailable) {
+            if (error) *error = "凭据库不可用：" + impl_->storeError;
+            return false;
+        }
         if (!impl_->currentHasPermissionLocked(Permission::ManageUsers)) {
             if (error) *error = "权限不足：仅管理员可启停账号";
             return false;
         }
-        auto *acc = impl_->findMutable(userId);
-        if (!acc) {
+        auto stagedAccounts = impl_->accounts;
+        auto *stagedAcc = Impl::findIn(stagedAccounts, userId);
+        if (!stagedAcc) {
             if (error) *error = "账号不存在";
             return false;
         }
-        if (!enabled && acc->role == acq::UserRole::Admin &&
-            impl_->countActiveAdmins(acc->userId) == 0) {
+        if (!enabled && stagedAcc->role == acq::UserRole::Admin &&
+            Impl::countActiveAdminsIn(stagedAccounts, stagedAcc->userId) == 0) {
             if (error) *error = "不能禁用系统中最后一个有效管理员";
             return false;
         }
-        acc->enabled = enabled;
+        stagedAcc->enabled = enabled;
         if (enabled) {
-            acc->failedAttempts = 0;
-            acc->lockedUntilEpochMs = 0;
+            stagedAcc->failedAttempts = 0;
+            stagedAcc->lockedUntilEpochMs = 0;
         }
-        if (!enabled && impl_->sessionUserId == acc->userId) {
+        if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
+            return false;
+        }
+        impl_->accounts = std::move(stagedAccounts);
+        if (!enabled && impl_->sessionUserId == userId) {
+            impl_->pendingPasswordChangeUserId.clear();
             impl_->sessionUserId = "operator";
             impl_->sessionRole = acq::UserRole::Operator;
             impl_->sessionLocked = false;
             impl_->sessionMustChange = false;
             cb = impl_->onChange;
         }
-        if (!impl_->saveLocked(error)) return false;
     }
     if (cb) cb();
     return true;
@@ -696,6 +936,10 @@ bool UserAuthService::resetUserPassword(const std::string &userId,
                                         std::string *error) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->ensureLoadedLocked();
+    if (impl_->storeUnavailable) {
+        if (error) *error = "凭据库不可用：" + impl_->storeError;
+        return false;
+    }
     if (!impl_->currentHasPermissionLocked(Permission::ManageUsers)) {
         if (error) *error = "权限不足：仅管理员可重置密码";
         return false;
@@ -704,25 +948,34 @@ bool UserAuthService::resetUserPassword(const std::string &userId,
         if (error) *error = "重置密码长度不能少于 6 个字符";
         return false;
     }
-    auto *acc = impl_->findMutable(userId);
-    if (!acc) {
+    auto stagedAccounts = impl_->accounts;
+    auto *stagedAcc = Impl::findIn(stagedAccounts, userId);
+    if (!stagedAcc) {
         if (error) *error = "账号不存在";
         return false;
     }
-    acc->salt = generateSalt();
-    acc->iterations = impl_->kdfIterations;
-    acc->hash = pbkdf2Sha256(
+    stagedAcc->salt = generateSalt();
+    stagedAcc->iterations = impl_->kdfIterations;
+    stagedAcc->hash = pbkdf2Sha256(
         QByteArray(newPassword.data(), static_cast<qsizetype>(newPassword.size())),
-        acc->salt, acc->iterations, kDerivedBytes);
-    acc->mustChangePassword = mustChangeOnLogin;
-    acc->failedAttempts = 0;
-    acc->lockedUntilEpochMs = 0;
-    return impl_->saveLocked(error);
+        stagedAcc->salt, stagedAcc->iterations, kDerivedBytes);
+    stagedAcc->mustChangePassword = mustChangeOnLogin;
+    stagedAcc->failedAttempts = 0;
+    stagedAcc->lockedUntilEpochMs = 0;
+    if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
+        return false;
+    }
+    impl_->accounts = std::move(stagedAccounts);
+    return true;
 }
 
 bool UserAuthService::deleteUser(const std::string &userId, std::string *error) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->ensureLoadedLocked();
+    if (impl_->storeUnavailable) {
+        if (error) *error = "凭据库不可用：" + impl_->storeError;
+        return false;
+    }
     if (!impl_->currentHasPermissionLocked(Permission::ManageUsers)) {
         if (error) *error = "权限不足：仅管理员可删除账号";
         return false;
@@ -740,11 +993,16 @@ bool UserAuthService::deleteUser(const std::string &userId, std::string *error) 
         if (error) *error = "不能删除系统中最后一个有效管理员";
         return false;
     }
-    impl_->accounts.erase(
-        std::remove_if(impl_->accounts.begin(), impl_->accounts.end(),
+    auto stagedAccounts = impl_->accounts;
+    stagedAccounts.erase(
+        std::remove_if(stagedAccounts.begin(), stagedAccounts.end(),
                        [&](const StoredAccount &a) { return a.userId == userId; }),
-        impl_->accounts.end());
-    return impl_->saveLocked(error);
+        stagedAccounts.end());
+    if (!impl_->writeStoreToDiskLocked(impl_->policy, stagedAccounts, error)) {
+        return false;
+    }
+    impl_->accounts = std::move(stagedAccounts);
+    return true;
 }
 
 std::filesystem::path UserAuthService::storePath() const {

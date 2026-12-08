@@ -137,6 +137,8 @@ void OpenGLImageViewport::requestRepaint() {
 void OpenGLImageViewport::releaseGpuResources() {
     if (!glInitialized_) return;
     if (isValid() && context()) {
+        QOpenGLContext *prevCtx = QOpenGLContext::currentContext();
+        QSurface *prevSurface = prevCtx ? prevCtx->surface() : nullptr;
         makeCurrent();
         if (imageTex_ != 0) {
             glBindTexture(GL_TEXTURE_2D, imageTex_);
@@ -149,6 +151,9 @@ void OpenGLImageViewport::releaseGpuResources() {
         uploadedFormat_ = imaging::PixelFormat::Invalid;
         allocatedTexBytes_ = 0;
         doneCurrent();
+        if (prevCtx && prevSurface && prevCtx != context()) {
+            prevCtx->makeCurrent(prevSurface);
+        }
     }
     ViewportRenderSettings::notifyViewportTextureBytes(this, 0, isVisible());
 }

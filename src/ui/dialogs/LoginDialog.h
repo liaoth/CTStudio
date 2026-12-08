@@ -24,6 +24,9 @@ public:
 
     QString loggedInUserId() const;
 
+public slots:
+    void reject() override;
+
 private slots:
     void handleLogin();
     void handleChangePassword();

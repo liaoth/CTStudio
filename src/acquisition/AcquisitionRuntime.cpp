@@ -317,14 +317,15 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
                         dline_.get(),     motion_.get(), collimator_.get(),
                         filter_.get(),    safety_.get()};
     deviceManager_ = std::make_unique<DeviceManager>(suite, catalog_, alarms_);
-    deviceManager_->setActiveUser(auth_->currentUserId(), auth_->currentRole());
+    deviceManager_->setActiveUser(auth_->currentUserId(), auth_->currentRole(), auth_->isLocked());
     auth_->setSessionChangeCallback([this]() {
         if (!deviceManager_ || !auth_) return;
         const auto uid = auth_->currentUserId();
-        const auto role = auth_->isLocked() ? UserRole::Operator : auth_->currentRole();
-        deviceManager_->setActiveUser(uid, role);
+        const bool locked = auth_->isLocked();
+        const auto role = locked ? UserRole::Operator : auth_->currentRole();
+        deviceManager_->setActiveUser(uid, role, locked);
         alarms_.recordAudit(role, "RBAC", "SYSTEM", {}, deviceManager_->nextCommandId(),
-                            auth_->isLocked() ? "sessionLocked" : "sessionChanged",
+                            locked ? "sessionLocked" : "sessionChanged",
                             uid + " (" + std::string(toString(role)) + ")", true);
     });
     const bool anyReal = options.useRealHardware || o300.useRealCom || o4343.useRealHardware;

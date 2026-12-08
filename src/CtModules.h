@@ -167,6 +167,7 @@ private:
     std::thread beamOffWorker_;
     std::thread faultResetWorker_;
     QPointer<QTimer> pollTimer_;
+    QPointer<QObject> userActivityFilter_;
     int telemetryDivider_ = 0;
     quint64 activeScanTaskId_ = 0;
     QPointer<SafetyStatusBanner> safetyBanner_;
