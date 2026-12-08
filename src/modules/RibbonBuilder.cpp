@@ -1,0 +1,724 @@
+#include "CtModules.h"
+#include "modules/ModuleHelpers.h"
+
+#include "AppSettings.h"
+#include "NotificationManager.h"
+#include "TestImages.h"
+#include "io/CtImageCodec.h"
+#include "processing/ImageFilterFramework.h"
+#include "processing/MetrologyFramework.h"
+#include "ui/theme/IconManager.h"
+#include "ui/windows/ImageWindow.h"
+
+#include <workbench/CommandRegistry.h>
+#include <workbench/Services.h>
+
+#include <QAction>
+#include <QCoreApplication>
+#include <QFileDialog>
+#include <QKeySequence>
+#include <QMessageBox>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+namespace ct::detail {
+
+namespace {
+QString translateDynamic(const QString &source) {
+    return source.isEmpty() ? source
+                            : QCoreApplication::translate("CtDynamic", source.toUtf8().constData());
+}
+} // namespace
+
+QAction *makeModuleAction(QWidget *owner, const QString &text, const QString &icon,
+                          const QKeySequence &shortcut) {
+    auto *created = new QAction(text, owner);
+    created->setShortcut(shortcut);
+    created->setToolTip(text);
+    IconManager::instance().bind(created, icon, 20);
+    return created;
+}
+
+void reportModuleStatus(workbench::WorkbenchShell &shell, const QString &message,
+                        bool error) {
+    shell.showStatusMessage(message, error, error ? 10000 : 5000);
+    if (error) NotificationManager::instance().notify(QStringLiteral("CTStudio"), message);
+}
+
+QString friendlyPairShort(acq::PairId pair) {
+    switch (pair) {
+    case acq::PairId::P300_AREA: return QCoreApplication::translate("CtStudio", "300kV Area");
+    case acq::PairId::P300_LINE: return QCoreApplication::translate("CtStudio", "300kV Line");
+    case acq::PairId::P600_AREA: return QCoreApplication::translate("CtStudio", "600kV Area");
+    case acq::PairId::P600_LINE: return QCoreApplication::translate("CtStudio", "600kV Line");
+    }
+    return QCoreApplication::translate("CtStudio", "Unknown Pair");
+}
+
+QString friendlySysStateShort(acq::SystemState st, QString *outVisualState) {
+    switch (st) {
+    case acq::SystemState::Idle:
+        if (outVisualState) *outVisualState = QStringLiteral("ready");
+        return QCoreApplication::translate("CtStudio", "Idle");
+    case acq::SystemState::Preparing:
+    case acq::SystemState::Acquiring:
+        if (outVisualState) *outVisualState = QStringLiteral("busy");
+        return QCoreApplication::translate("CtStudio", "Acquiring");
+    case acq::SystemState::Switching:
+        if (outVisualState) *outVisualState = QStringLiteral("busy");
+        return QCoreApplication::translate("CtStudio", "Switching");
+    case acq::SystemState::Stopping:
+        if (outVisualState) *outVisualState = QStringLiteral("warn");
+        return QCoreApplication::translate("CtStudio", "Stopping");
+    case acq::SystemState::Maintenance:
+        if (outVisualState) *outVisualState = QStringLiteral("warn");
+        return QCoreApplication::translate("CtStudio", "Maintenance");
+    case acq::SystemState::FaultLocked:
+        if (outVisualState) *outVisualState = QStringLiteral("fault");
+        return QCoreApplication::translate("CtStudio", "Fault Locked");
+    default:
+        if (outVisualState) *outVisualState = QStringLiteral("idle");
+        return QCoreApplication::translate("CtStudio", "Unconfigured");
+    }
+}
+
+void updateHardwareStatusPills(workbench::WorkbenchShell &shell,
+                               acq::AcquisitionRuntime &rt) {
+    const auto pair = rt.devices().activePair();
+    const auto sys = rt.devices().systemState();
+    const auto gate = rt.devices().evaluateRuntimeSafetyGate();
+    const auto srcSnap = rt.devices().activeSource()
+                             ? rt.devices().activeSource()->snapshot()
+                             : acq::SourceSnapshot{};
+
+    QString sysVisual;
+    const QString sysText = friendlySysStateShort(sys, &sysVisual);
+    shell.setStatusFieldRich(
+        QStringLiteral("workflow"), sysText,
+        QCoreApplication::translate("CtStudio", "System state: %1").arg(sysText), sysVisual);
+
+    const QString pairText = friendlyPairShort(pair);
+    shell.setStatusFieldRich(
+        QStringLiteral("pair"), pairText,
+        QCoreApplication::translate("CtStudio", "Active optical pair: %1 (%2)")
+            .arg(pairText, QString::fromLatin1(acq::toString(pair))));
+
+    const bool safeOk = gate.ok();
+    const QString ilockText = safeOk
+        ? QCoreApplication::translate("CtStudio", "Interlock OK")
+        : QCoreApplication::translate("CtStudio", "Interlock Blocked");
+    shell.setStatusFieldRich(
+        QStringLiteral("interlock"),
+        ilockText,
+        safeOk ? QCoreApplication::translate("CtStudio", "Safety interlocks passed (Door closed · E-Stop released · Cooling normal)")
+               : QString::fromStdString(gate.message),
+        safeOk ? QStringLiteral("ready") : QStringLiteral("fault"));
+
+    const bool sim = srcSnap.identity.simulated;
+    shell.setStatusFieldRich(
+        QStringLiteral("runmode"),
+        sim ? QCoreApplication::translate("CtStudio", "SIM")
+            : QCoreApplication::translate("CtStudio", "REAL"),
+        sim ? QCoreApplication::translate("CtStudio", "Running in local simulated hardware mode")
+            : QCoreApplication::translate("CtStudio", "Connected to real hardware devices"),
+        sim ? QStringLiteral("warn") : QStringLiteral("ready"));
+    shell.setStatusField(
+        QStringLiteral("product"),
+        QStringLiteral("%1 · %2 · %3 · [%4]")
+            .arg(pairText, sysText, ilockText,
+                 sim ? QStringLiteral("SIM") : QStringLiteral("REAL")));
+}
+
+LazyPanelHost::LazyPanelHost(std::function<void()> ensureFn, QWidget *parent)
+    : QWidget(parent), ensureFn_(std::move(ensureFn)) {
+    auto *lay = new QVBoxLayout(this);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+}
+
+void LazyPanelHost::setHostedWidget(QWidget *w) {
+    if (!w || hosted_) return;
+    hosted_ = w;
+    layout()->addWidget(w);
+}
+
+void LazyPanelHost::ensureInitialized() {
+    if (!hosted_ && ensureFn_) {
+        ensureFn_();
+    }
+}
+
+void LazyPanelHost::showEvent(QShowEvent *ev) {
+    ensureInitialized();
+    QWidget::showEvent(ev);
+}
+
+} // namespace ct::detail
+
+namespace ct {
+
+using workbench::CommandSize;
+
+void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
+    const QString pFile = QCoreApplication::translate("CtStudio", "File");
+    const QString pImage = QCoreApplication::translate("CtStudio", "Image");
+    const QString pEnhance = QCoreApplication::translate("CtStudio", "Enhancement / Calibration");
+    const QString pRestore = QCoreApplication::translate("CtStudio", "Restoration / Fusion");
+    const QString pMeasure = QCoreApplication::translate("CtStudio", "Measurement Tools");
+    const QString pWorkspace = QCoreApplication::translate("CtStudio", "Workspace");
+
+    const QString idFile = QString::fromLatin1(pages::kFile);
+    const QString idImage = QString::fromLatin1(pages::kImage);
+    const QString idEnhance = QString::fromLatin1(pages::kEnhance);
+    const QString idRestore = QString::fromLatin1(pages::kRestore);
+    const QString idMeasure = QString::fromLatin1(pages::kMeasure);
+    const QString idWorkspace = QString::fromLatin1(pages::kWorkspace);
+
+    const QString grpWindow = QCoreApplication::translate("CtStudio", "Image Window");
+    const QString grpSamples = QCoreApplication::translate("CtStudio", "Sample Images");
+    const QString grpView = QCoreApplication::translate("CtStudio", "View");
+    const QString grpCalib = QCoreApplication::translate("CtStudio", "Calibration & Averaging");
+    const QString grpDisplay = QCoreApplication::translate("CtStudio", "Display & Histogram");
+    const QString grpPresets = QCoreApplication::translate("CtStudio", "Presets & History");
+    const QString grpFreq = QCoreApplication::translate("CtStudio", "Frequency & Morphology");
+    const QString grpFusion = QCoreApplication::translate("CtStudio", "Restoration & Multi-Image Fusion");
+    const QString grpGeom = QCoreApplication::translate("CtStudio", "Geometric Measurement");
+    const QString grpMetRes = QCoreApplication::translate("CtStudio", "Calibration & Results");
+    const QString grpUndoRedo = QCoreApplication::translate("CtStudio", "Undo & Redo");
+    const QString grpSplitWin = QCoreApplication::translate("CtStudio", "Split & Windows");
+    const QString grpLayout = QCoreApplication::translate("CtStudio", "Layout");
+
+    registerAction(context, QStringLiteral("ct.image.new"), QCoreApplication::translate("CtStudio", "New"),
+        QStringLiteral("add"), QKeySequence(QStringLiteral("Ctrl+N")),
+        {pFile, grpWindow, CommandSize::Large, {}, idFile},
+        [this]() { newImage(); }, true);
+    registerAction(context, QStringLiteral("ct.image.open"), QCoreApplication::translate("CtStudio", "Open"),
+        QStringLiteral("open"), QKeySequence(QStringLiteral("Ctrl+O")),
+        {pFile, grpWindow, CommandSize::Large, {}, idFile},
+        [this]() {
+            const auto paths = QFileDialog::getOpenFileNames(shell_.window(),
+                QCoreApplication::translate("CtStudio", "Open CT / Image (Multi-Select)"),
+                AppSettings::instance().lastImageDirectory(),
+                io::openImageDialogFilter());
+            for (const auto &path : paths) openFile(path);
+        }, true);
+    registerAction(context, QStringLiteral("ct.image.open_raw"), QCoreApplication::translate("CtStudio", "Import Custom/RAW"),
+        QStringLiteral("document_table"), QKeySequence(QStringLiteral("Ctrl+Shift+O")),
+        {pFile, grpWindow, CommandSize::Small, {}, idFile},
+        [this]() {
+            const QString path = QFileDialog::getOpenFileName(shell_.window(),
+                QCoreApplication::translate("CtStudio", "Select Custom Format / RAW Image"),
+                AppSettings::instance().lastImageDirectory(),
+                QCoreApplication::translate("CtStudio", "All Files (*.*);;Raw Binary (*.raw *.bin *.img *.vol)"));
+            if (!path.isEmpty()) openRawFile(path);
+        });
+    registerAction(context, QStringLiteral("ct.image.files"), QCoreApplication::translate("CtStudio", "File Explorer"),
+        QStringLiteral("folder_open"), {},
+        {pFile, grpWindow, CommandSize::Large, {}, idFile},
+        [this]() {
+            shell_.setPanelVisible(QStringLiteral("panel.files"),
+                                   !shell_.isPanelVisible(QStringLiteral("panel.files")));
+        });
+    registerAction(context, QStringLiteral("ct.image.demo"), QCoreApplication::translate("CtStudio", "All Samples"),
+        QStringLiteral("image"), {},
+        {pFile, grpSamples, CommandSize::MenuOnly, grpSamples, idFile},
+        [this]() { openDemoImages(); });
+    for (int i = 0; i < demo::kSampleCount; ++i)
+        registerAction(context, QStringLiteral("ct.image.sample.%1").arg(i),
+            QCoreApplication::translate("CtStudio", "Sample %1").arg(QChar('A' + i)),
+            QStringLiteral("image"), {},
+            {pFile, grpSamples, CommandSize::MenuOnly, grpSamples, idFile},
+            [this, i]() { openSample(i); });
+    registerAction(context, QStringLiteral("ct.image.save"), QCoreApplication::translate("CtStudio", "Save Image"),
+        QStringLiteral("save"), QKeySequence(QStringLiteral("Ctrl+Shift+S")),
+        {pFile, grpWindow, CommandSize::Small, {}, idFile},
+        [this]() {
+            if (auto *img = activeImage(); img && img->hasImage()) {
+                if (img->isLiveStream()) {
+                    detail::reportModuleStatus(
+                        shell_, QCoreApplication::translate("CtStudio", "For live acquisition preview, take a snapshot first or use \"Save As / Export\""));
+                    return;
+                }
+                img->saveWorkingInteractiveAsync([this](bool saved, bool canceled, const QString &err) {
+                    if (canceled) return;
+                    if (saved) {
+                        detail::reportModuleStatus(
+                            shell_, QCoreApplication::translate("CtStudio", "Working image saved losslessly and verified"));
+                    } else if (!err.isEmpty()) {
+                        detail::reportModuleStatus(
+                            shell_, QCoreApplication::translate("CtStudio", "Failed to save image: %1").arg(err), true);
+                    }
+                });
+            }
+        });
+    registerAction(context, QStringLiteral("ct.image.save_as"), QCoreApplication::translate("CtStudio", "Save As"),
+        QStringLiteral("save_copy"), {},
+        {pFile, grpWindow, CommandSize::Small, {}, idFile},
+        [this]() {
+            if (auto *img = activeImage(); img && img->hasImage()) {
+                QString err;
+                if (!img->saveImageAs(&err) && !err.isEmpty()) {
+                    detail::reportModuleStatus(
+                        shell_, QCoreApplication::translate("CtStudio", "Failed to save image: %1").arg(err), true);
+                }
+            }
+        });
+    const QString menuClose = QCoreApplication::translate("CtStudio", "Close Image");
+    registerAction(context, QStringLiteral("ct.image.close"), QCoreApplication::translate("CtStudio", "Close Current"),
+        QStringLiteral("dismiss"), QKeySequence(QStringLiteral("Ctrl+W")),
+        {pFile, grpWindow, CommandSize::MenuOnly, menuClose, idFile},
+        [this]() { shell_.closeDocument(shell_.activeDocumentId()); });
+    registerAction(context, QStringLiteral("ct.image.close.all"), QCoreApplication::translate("CtStudio", "Close All"),
+        QStringLiteral("dismiss"), {},
+        {pFile, grpWindow, CommandSize::MenuOnly, menuClose, idFile}, [this]() {
+            QStringList targets;
+            for (const auto &id : shell_.documentIds()) {
+                if (!shell_.isDocumentPinned(id)) targets.append(id);
+            }
+            if (targets.isEmpty()) return;
+            if (targets.size() > 1 && AppSettings::instance().confirmCloseMultipleImages() &&
+                !hasDirtyDocuments() &&
+                QMessageBox::question(shell_.window(),
+                    QCoreApplication::translate("CtStudio", "Close Images"),
+                    QCoreApplication::translate("CtStudio", "Close all %1 image windows?").arg(targets.size()))
+                    != QMessageBox::Yes) return;
+            shell_.closeDocuments(targets, workbench::DocumentCloseReason::BatchDocuments);
+        });
+    registerAction(context, QStringLiteral("ct.image.close.others"), QCoreApplication::translate("CtStudio", "Close Others"),
+        QStringLiteral("dismiss"), {},
+        {pFile, grpWindow, CommandSize::MenuOnly, menuClose, idFile}, [this]() {
+            closeOtherImages(shell_.activeDocumentId());
+        });
+    registerAction(context, QStringLiteral("ct.image.fit"), QCoreApplication::translate("CtStudio", "Fit Window"),
+        QStringLiteral("resize_image"), QKeySequence(QStringLiteral("Ctrl+0")),
+        {pImage, grpView, CommandSize::Large, {}, idImage},
+        [this]() { if (auto *image = activeImage()) image->canvas()->fitToWindow(); });
+    registerAction(context, QStringLiteral("ct.image.actual"), QCoreApplication::translate("CtStudio", "Original Scale"),
+        QStringLiteral("full_screen_maximize"), QKeySequence(QStringLiteral("Ctrl+1")),
+        {pImage, grpView, CommandSize::Large, {}, idImage},
+        [this]() { if (auto *image = activeImage()) image->canvas()->actualSize(); });
+    registerAction(context, QStringLiteral("ct.image.zoom_in"), QCoreApplication::translate("CtStudio", "Zoom In"),
+        QStringLiteral("zoom_in"), QKeySequence(QStringLiteral("Ctrl+=")),
+        {pImage, grpView, CommandSize::Small, {}, idImage},
+        [this]() {
+            if (auto *image = activeImage(); image && image->canvas() && image->hasImage()) {
+                auto st = image->canvas()->viewState();
+                st.zoom = std::min(64.0, st.zoom * 1.25);
+                image->canvas()->setViewState(st);
+            }
+        });
+    registerAction(context, QStringLiteral("ct.image.zoom_out"), QCoreApplication::translate("CtStudio", "Zoom Out"),
+        QStringLiteral("zoom_out"), QKeySequence(QStringLiteral("Ctrl+-")),
+        {pImage, grpView, CommandSize::Small, {}, idImage},
+        [this]() {
+            if (auto *image = activeImage(); image && image->canvas() && image->hasImage()) {
+                auto st = image->canvas()->viewState();
+                st.zoom = std::max(0.02, st.zoom / 1.25);
+                image->canvas()->setViewState(st);
+            }
+        });
+    registerAction(context, QStringLiteral("ct.image.crosshair"), QCoreApplication::translate("CtStudio", "Crosshair"),
+        QStringLiteral("my_location"), QKeySequence(QStringLiteral("Ctrl+Alt+X")),
+        {pImage, grpView, CommandSize::Small, {}, idImage},
+        [this]() {
+            if (auto *image = activeImage(); image && image->canvas() && image->hasImage()) {
+                image->canvas()->setCrosshairEnabled(!image->canvas()->crosshairConfig().enabled);
+            }
+        });
+    registerAction(context, QStringLiteral("ct.image.focus"), QCoreApplication::translate("CtStudio", "Focus Image"),
+        QStringLiteral("arrow_maximize"), QKeySequence(QStringLiteral("F11")),
+        {pImage, grpView, CommandSize::Small, {}, idImage},
+        [this]() { shell_.toggleDocumentFocus(); });
+
+    registerAction(context, QStringLiteral("ct.calib.dark"), QCoreApplication::translate("CtStudio", "Dark Field Calibration"),
+        QStringLiteral("brightness_low"), QKeySequence(QStringLiteral("Ctrl+Alt+D")),
+        {pEnhance, grpCalib, CommandSize::Small, {}, idEnhance},
+        [this]() { openCalibrationDialog(0); });
+    registerAction(context, QStringLiteral("ct.calib.flat"), QCoreApplication::translate("CtStudio", "Flat Field Calibration"),
+        QStringLiteral("brightness_high"), {},
+        {pEnhance, grpCalib, CommandSize::Small, {}, idEnhance},
+        [this]() { openCalibrationDialog(0); });
+    registerAction(context, QStringLiteral("ct.calib.defect"), QCoreApplication::translate("CtStudio", "Defect Correction"),
+        QStringLiteral("border_all"), {},
+        {pEnhance, grpCalib, CommandSize::Small, {}, idEnhance},
+        [this]() { openCalibrationDialog(1); });
+    registerAction(context, QStringLiteral("ct.calib.average"), QCoreApplication::translate("CtStudio", "Frame Average"),
+        QStringLiteral("image_multiple"), {},
+        {pEnhance, grpCalib, CommandSize::Small, {}, idEnhance},
+        [this]() { openCalibrationDialog(2); });
+
+    auto *wlHistAct = registerAction(context, QStringLiteral("ct.display.wl_hist"), QCoreApplication::translate("CtStudio", "Window/Level Map"),
+        QStringLiteral("data_histogram"), QKeySequence(QStringLiteral("Ctrl+Alt+W")),
+        {pEnhance, grpDisplay, CommandSize::Large, {}, idEnhance},
+        [this]() { openWindowLevelHistogramDialog(); });
+    if (wlHistAct) wlHistAct->setToolTip(QCoreApplication::translate("CtStudio", "Window/Level · Gamma · Interactive Grayscale Histogram"));
+    registerAction(context, QStringLiteral("ct.display.auto_wl"), QCoreApplication::translate("CtStudio", "Auto W/L"),
+        QStringLiteral("wand"), QKeySequence(QStringLiteral("Ctrl+Alt+A")),
+        {pEnhance, grpDisplay, CommandSize::Small, {}, idEnhance},
+        [this]() {
+            if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
+                const auto &s = AppSettings::instance();
+                img->canvas()->autoWindowLevel(s.autoWlLowPercent() / 100.0, s.autoWlHighPercent() / 100.0);
+                syncActiveImageUi();
+            }
+        });
+    registerAction(context, QStringLiteral("ct.display.invert"), QCoreApplication::translate("CtStudio", "Invert Display"),
+        QStringLiteral("color"), QKeySequence(QStringLiteral("Ctrl+Alt+I")),
+        {pEnhance, grpDisplay, CommandSize::Small, {}, idEnhance},
+        [this]() {
+            if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
+                const auto st = img->canvas()->viewState();
+                img->canvas()->applyWindowLevel(st.center, st.width, st.gamma, !st.invert);
+                syncActiveImageUi();
+            }
+        });
+    registerAction(context, QStringLiteral("ct.proc.enhance.invert"), QCoreApplication::translate("CtStudio", "Invert Pixels"),
+        QStringLiteral("image_edit"), {},
+        {pEnhance, grpDisplay, CommandSize::Small, {}, idEnhance},
+        [this]() {
+            if (auto *img = activeImage(); img && img->hasImage()) {
+                img->applyFilterAsync(QStringLiteral("enhance.invert"), {}, false, {},
+                                      [this](const proc::FilterExecutionResult &res) {
+                                          detail::reportModuleStatus(
+                                              shell_, res.ok ? res.summary : res.errorMessage, !res.ok);
+                                          syncActiveImageUi();
+                                      });
+            }
+        });
+
+    for (const auto &algo : proc::ImageFilterRegistry::instance().all()) {
+        if (!algo || !algo->exposeInGenericRibbon()) continue;
+        if (!proc::isEnhanceRibbonPage(algo->ribbonPage()) && algo->ribbonPage() != pEnhance) continue;
+        const QString cmdId = QStringLiteral("ct.proc.") + algo->id();
+        const QString dispName = detail::translateDynamic(algo->displayName());
+        const QString grpName = detail::translateDynamic(algo->ribbonGroup());
+        const QString descText = detail::translateDynamic(algo->description());
+        auto *algoAct = registerAction(
+            context, cmdId, dispName, algo->iconName(), {},
+            {pEnhance, grpName, CommandSize::Small, {}, idEnhance},
+            [this, id = algo->id()]() { openFilterDialog(id); });
+        if (algoAct) {
+            algoAct->setToolTip(dispName + QStringLiteral(" — ") + descText);
+        }
+    }
+
+    registerAction(
+        context, QStringLiteral("ct.proc.presets"), QCoreApplication::translate("CtStudio", "Preset Recipes"),
+        QStringLiteral("bookmark_multiple"), QKeySequence(QStringLiteral("Ctrl+Alt+B")),
+        {pEnhance, grpPresets, CommandSize::Large, {}, idEnhance},
+        [this]() { openPresetRecipeDialog(); });
+    undoAction_ = registerAction(
+        context, QStringLiteral("ct.proc.undo"), QCoreApplication::translate("CtStudio", "Undo"),
+        QStringLiteral("arrow_undo"), QKeySequence::Undo,
+        {pEnhance, grpPresets, CommandSize::Small, {}, idEnhance},
+        [this]() {
+            if (auto *img = activeImage()) {
+                if (!img->undo()) {
+                    detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "No undoable operation in current image window"));
+                }
+                syncActiveImageUi();
+            }
+        });
+    redoAction_ = registerAction(
+        context, QStringLiteral("ct.proc.redo"), QCoreApplication::translate("CtStudio", "Redo"),
+        QStringLiteral("arrow_redo"), QKeySequence::Redo,
+        {pEnhance, grpPresets, CommandSize::Small, {}, idEnhance},
+        [this]() {
+            if (auto *img = activeImage()) {
+                if (!img->redo()) {
+                    detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "No redoable operation in current image window"));
+                }
+                syncActiveImageUi();
+            }
+        });
+    compareRawAction_ = registerAction(
+        context, QStringLiteral("ct.proc.compare"), QCoreApplication::translate("CtStudio", "Compare Original"),
+        QStringLiteral("eye"), QKeySequence(QStringLiteral("Ctrl+Alt+C")),
+        {pEnhance, grpPresets, CommandSize::Small, {}, idEnhance},
+        [this]() {
+            if (auto *img = activeImage()) {
+                img->toggleCompareRaw();
+                syncActiveImageUi();
+            }
+        });
+    if (compareRawAction_) compareRawAction_->setCheckable(true);
+
+    registerAction(
+        context, QStringLiteral("ct.proc.reset"), QCoreApplication::translate("CtStudio", "Restore Original"),
+        QStringLiteral("arrow_reset"), {},
+        {pEnhance, grpPresets, CommandSize::Small, {}, idEnhance},
+        [this]() {
+            if (auto *img = activeImage()) {
+                if (img->isLiveStream()) {
+                    detail::reportModuleStatus(
+                        shell_,
+                        QCoreApplication::translate("CtStudio", "Live acquisition window does not support pixel restore (disable live preview processing in Calibration/Filter panel)"));
+                    return;
+                }
+                img->resetToRawUndoable();
+                detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Restored current image to raw pixels (Ctrl+Z to undo)"));
+                syncActiveImageUi();
+            }
+        });
+
+    for (const auto &algo : proc::ImageFilterRegistry::instance().all()) {
+        if (!algo || !algo->exposeInGenericRibbon()) continue;
+        if (!proc::isAdvancedRibbonPage(algo->ribbonPage()) && algo->ribbonPage() != pRestore) continue;
+        const QString cmdId = QStringLiteral("ct.proc.") + algo->id();
+        const CommandSize sz =
+            (algo->id() == QStringLiteral("restore.deconv") ||
+             algo->id() == QStringLiteral("morph.ops"))
+                ? CommandSize::Large
+                : CommandSize::Small;
+        QString label = detail::translateDynamic(algo->displayName());
+        if (algo->id() == QStringLiteral("morph.ops")) label = QCoreApplication::translate("CtStudio", "Morphology");
+        else if (algo->id() == QStringLiteral("restore.deconv")) label = QCoreApplication::translate("CtStudio", "Deconvolution");
+        const QString grpName = detail::translateDynamic(algo->ribbonGroup());
+        const QString descText = detail::translateDynamic(algo->description());
+        auto *algoAct = registerAction(
+            context, cmdId, label, algo->iconName(), {},
+            {pRestore, grpName, sz, {}, idRestore},
+            [this, id = algo->id()]() { openFilterDialog(id); });
+        if (algoAct) {
+            algoAct->setToolTip(detail::translateDynamic(algo->displayName()) + QStringLiteral(" — ") + descText);
+        }
+    }
+
+    auto *fftAct = registerAction(
+        context, QStringLiteral("ct.proc.freq.fft"), QCoreApplication::translate("CtStudio", "FFT Filter"),
+        QStringLiteral("pulse"), QKeySequence(QStringLiteral("Ctrl+Alt+F")),
+        {pRestore, grpFreq, CommandSize::Large, {}, idRestore},
+        [this]() { openFftFilterDialog(); });
+    if (fftAct) fftAct->setToolTip(QCoreApplication::translate("CtStudio", "2D Fourier spectrum & notch/bandpass frequency filtering"));
+    registerAction(
+        context, QStringLiteral("ct.multi.register"), QCoreApplication::translate("CtStudio", "Image Registration"),
+        QStringLiteral("dual_screen"), {},
+        {pRestore, grpFusion, CommandSize::Large, {}, idRestore},
+        [this]() { openMultiImageStudioDialog(0); });
+    registerAction(
+        context, QStringLiteral("ct.multi.stitch"), QCoreApplication::translate("CtStudio", "Image Stitching"),
+        QStringLiteral("slide_grid"), {},
+        {pRestore, grpFusion, CommandSize::Large, {}, idRestore},
+        [this]() { openMultiImageStudioDialog(1); });
+    registerAction(
+        context, QStringLiteral("ct.multi.hdr"), QCoreApplication::translate("CtStudio", "HDR Fusion"),
+        QStringLiteral("merge"), {},
+        {pRestore, grpFusion, CommandSize::Large, {}, idRestore},
+        [this]() { openMultiImageStudioDialog(2); });
+
+    registerAction(
+        context, QStringLiteral("ct.proc.adv.presets"), QCoreApplication::translate("CtStudio", "Preset Recipes"),
+        QStringLiteral("bookmark_multiple"), {},
+        {pRestore, grpPresets, CommandSize::Large, {}, idRestore},
+        [this]() { openPresetRecipeDialog(); });
+    advUndoAction_ = registerAction(
+        context, QStringLiteral("ct.proc.adv.undo"), QCoreApplication::translate("CtStudio", "Undo"),
+        QStringLiteral("arrow_undo"), {},
+        {pRestore, grpPresets, CommandSize::Small, {}, idRestore},
+        [this]() {
+            if (auto *img = activeImage()) { img->undo(); syncActiveImageUi(); }
+        });
+    advRedoAction_ = registerAction(
+        context, QStringLiteral("ct.proc.adv.redo"), QCoreApplication::translate("CtStudio", "Redo"),
+        QStringLiteral("arrow_redo"), {},
+        {pRestore, grpPresets, CommandSize::Small, {}, idRestore},
+        [this]() {
+            if (auto *img = activeImage()) { img->redo(); syncActiveImageUi(); }
+        });
+    advCompareRawAction_ = registerAction(
+        context, QStringLiteral("ct.proc.adv.compare"), QCoreApplication::translate("CtStudio", "Compare Original"),
+        QStringLiteral("eye"), {},
+        {pRestore, grpPresets, CommandSize::Small, {}, idRestore},
+        [this]() {
+            if (auto *img = activeImage()) { img->toggleCompareRaw(); syncActiveImageUi(); }
+        });
+    if (advCompareRawAction_) advCompareRawAction_->setCheckable(true);
+
+    auto *panAct = registerAction(
+        context, QStringLiteral("ct.measure.pan"), QCoreApplication::translate("CtStudio", "Browse / Select"),
+        QStringLiteral("cursor"), QKeySequence(Qt::Key_Escape),
+        {pMeasure, grpGeom, CommandSize::Large, {}, idMeasure},
+        [this]() { setActiveToolMode(ImageCanvas::ToolMode::Pan); });
+    if (panAct) {
+        panAct->setCheckable(true);
+        panAct->setChecked(true);
+        toolActions_.insert(static_cast<int>(ImageCanvas::ToolMode::Pan), panAct);
+    }
+
+    const auto kindToToolMode = [](proc::MeasurementKind kind) -> ImageCanvas::ToolMode {
+        switch (kind) {
+        case proc::MeasurementKind::Line: return ImageCanvas::ToolMode::Line;
+        case proc::MeasurementKind::Profile: return ImageCanvas::ToolMode::Profile;
+        case proc::MeasurementKind::Angle: return ImageCanvas::ToolMode::Angle;
+        case proc::MeasurementKind::Circle: return ImageCanvas::ToolMode::Circle;
+        case proc::MeasurementKind::Ellipse: return ImageCanvas::ToolMode::Ellipse;
+        case proc::MeasurementKind::Rectangle: return ImageCanvas::ToolMode::Rectangle;
+        case proc::MeasurementKind::Polygon: return ImageCanvas::ToolMode::Polygon;
+        }
+        return ImageCanvas::ToolMode::Pan;
+    };
+
+    for (const auto &tool : proc::MeasurementToolRegistry::instance().all()) {
+        if (!tool) continue;
+        const auto mode = kindToToolMode(tool->kind());
+        const CommandSize sz =
+            (tool->kind() == proc::MeasurementKind::Line ||
+             tool->kind() == proc::MeasurementKind::Profile ||
+             tool->kind() == proc::MeasurementKind::Angle)
+                ? CommandSize::Large
+                : CommandSize::Small;
+        QKeySequence toolShortcut;
+        switch (tool->kind()) {
+        case proc::MeasurementKind::Line: toolShortcut = QKeySequence(QStringLiteral("Ctrl+Alt+L")); break;
+        case proc::MeasurementKind::Profile: toolShortcut = QKeySequence(QStringLiteral("Ctrl+Alt+P")); break;
+        case proc::MeasurementKind::Angle: toolShortcut = QKeySequence(QStringLiteral("Ctrl+Alt+N")); break;
+        case proc::MeasurementKind::Circle: toolShortcut = QKeySequence(QStringLiteral("Ctrl+Alt+O")); break;
+        case proc::MeasurementKind::Ellipse: toolShortcut = QKeySequence(QStringLiteral("Ctrl+Alt+E")); break;
+        case proc::MeasurementKind::Rectangle: toolShortcut = QKeySequence(QStringLiteral("Ctrl+Alt+R")); break;
+        case proc::MeasurementKind::Polygon: toolShortcut = QKeySequence(QStringLiteral("Ctrl+Alt+G")); break;
+        }
+        auto *toolAct = registerAction(
+            context, QStringLiteral("ct.") + tool->id(),
+            detail::translateDynamic(tool->displayName()),
+            tool->iconName(), toolShortcut,
+            {pMeasure, grpGeom, sz, {}, idMeasure},
+            [this, mode]() { setActiveToolMode(mode); });
+        if (toolAct) {
+            toolAct->setCheckable(true);
+            toolAct->setToolTip(detail::translateDynamic(tool->tooltip()));
+            toolActions_.insert(static_cast<int>(mode), toolAct);
+        }
+    }
+
+    registerAction(
+        context, QStringLiteral("ct.measure.settings"), QCoreApplication::translate("CtStudio", "Edge Calibration"),
+        QStringLiteral("wrench"), QKeySequence(QStringLiteral("Ctrl+Alt+K")),
+        {pMeasure, grpMetRes, CommandSize::Large, {}, idMeasure},
+        [this]() { openMetrologySettingsDialog(); });
+    registerAction(
+        context, QStringLiteral("ct.measure.list"), QCoreApplication::translate("CtStudio", "Measurement List"),
+        QStringLiteral("document_table"), QKeySequence(QStringLiteral("Ctrl+Alt+M")),
+        {pMeasure, grpMetRes, CommandSize::Large, {}, idMeasure},
+        [this]() { openMeasurementListDialog(); });
+    registerAction(
+        context, QStringLiteral("ct.measure.profile_chart"), QCoreApplication::translate("CtStudio", "Profile Chart"),
+        QStringLiteral("data_trending"), {},
+        {pMeasure, grpMetRes, CommandSize::Small, {}, idMeasure},
+        [this]() { openLineProfileDialog(); });
+    registerAction(
+        context, QStringLiteral("ct.measure.clear"), QCoreApplication::translate("CtStudio", "Clear Measurements"),
+        QStringLiteral("eraser"), {},
+        {pMeasure, grpMetRes, CommandSize::Small, {}, idMeasure},
+        [this]() {
+            if (auto *img = activeImage()) {
+                img->clearMeasurementsUndoable();
+                detail::reportModuleStatus(
+                    shell_, QCoreApplication::translate("CtStudio", "Cleared all measurements in active image window (Ctrl+Z to undo)"));
+                syncActiveImageUi();
+            }
+        });
+
+    measureUndoAction_ = registerAction(
+        context, QStringLiteral("ct.measure.undo"), QCoreApplication::translate("CtStudio", "Undo"),
+        QStringLiteral("arrow_undo"), {},
+        {pMeasure, grpUndoRedo, CommandSize::Large, {}, idMeasure},
+        [this]() {
+            if (auto *img = activeImage()) {
+                img->undo();
+                syncActiveImageUi();
+            }
+        });
+    measureRedoAction_ = registerAction(
+        context, QStringLiteral("ct.measure.redo"), QCoreApplication::translate("CtStudio", "Redo"),
+        QStringLiteral("arrow_redo"), {},
+        {pMeasure, grpUndoRedo, CommandSize::Large, {}, idMeasure},
+        [this]() {
+            if (auto *img = activeImage()) {
+                img->redo();
+                syncActiveImageUi();
+            }
+        });
+
+    const QString menuWinPos = QCoreApplication::translate("CtStudio", "Window Placement");
+    registerAction(context, QStringLiteral("ct.workspace.split.right"), QCoreApplication::translate("CtStudio", "Split Horizontal"),
+        QStringLiteral("split_horizontal"), {},
+        {pWorkspace, grpSplitWin, CommandSize::Large, {}, idWorkspace},
+        [this]() { shell_.splitDocument(shell_.activeDocumentId(), Qt::Horizontal); });
+    registerAction(context, QStringLiteral("ct.workspace.split.bottom"), QCoreApplication::translate("CtStudio", "Split Vertical"),
+        QStringLiteral("split_vertical"), {},
+        {pWorkspace, grpSplitWin, CommandSize::Large, {}, idWorkspace},
+        [this]() { shell_.splitDocument(shell_.activeDocumentId(), Qt::Vertical); });
+    registerAction(context, QStringLiteral("ct.workspace.float"), QCoreApplication::translate("CtStudio", "Float Current"),
+        QStringLiteral("window_new"), {},
+        {pWorkspace, grpSplitWin, CommandSize::MenuOnly, menuWinPos, idWorkspace},
+        [this]() { shell_.floatDocument(shell_.activeDocumentId()); });
+    registerAction(context, QStringLiteral("ct.workspace.dock"), QCoreApplication::translate("CtStudio", "Dock Again"),
+        QStringLiteral("window"), {},
+        {pWorkspace, grpSplitWin, CommandSize::MenuOnly, menuWinPos, idWorkspace},
+        [this]() { shell_.dockDocument(shell_.activeDocumentId()); });
+    registerAction(context, QStringLiteral("ct.image.next_tab"), QCoreApplication::translate("CtStudio", "Next Image Window"),
+        QStringLiteral("arrow_sync"), QKeySequence(QStringLiteral("Ctrl+Tab")),
+        {pWorkspace, grpSplitWin, CommandSize::MenuOnly, menuWinPos, idWorkspace},
+        [this]() {
+            const auto ids = shell_.documentIds();
+            if (ids.size() < 2) return;
+            const int cur = ids.indexOf(shell_.activeDocumentId());
+            shell_.activateDocument(ids[(cur + 1) % ids.size()]);
+        });
+    registerAction(context, QStringLiteral("ct.workspace.save"), QCoreApplication::translate("CtStudio", "Save Layout"),
+        QStringLiteral("save"), QKeySequence(QStringLiteral("Ctrl+S")),
+        {pWorkspace, grpLayout, CommandSize::Large, {}, idWorkspace},
+        [this]() {
+            int skippedTransient = 0;
+            for (const auto &id : shell_.documentIds()) {
+                if (auto *img = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
+                    img && img->sourceDescriptor().isEmpty()) {
+                    ++skippedTransient;
+                }
+            }
+            QString error;
+            const bool ok = shell_.saveLayout(&error);
+            if (!ok) {
+                detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to save layout: %1").arg(error), true);
+            } else if (skippedTransient > 0) {
+                detail::reportModuleStatus(
+                    shell_,
+                    QCoreApplication::translate("CtStudio", "Layout saved (skipped %1 unsaved transient/live image windows)")
+                        .arg(skippedTransient),
+                    false);
+            } else {
+                detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Layout saved"), false);
+            }
+        }, true);
+    shell_.commands().setShortcutLocked(QStringLiteral("ct.workspace.save"), true);
+    registerAction(context, QStringLiteral("ct.workspace.restore"), QCoreApplication::translate("CtStudio", "Restore Layout"),
+        QStringLiteral("arrow_undo"), QKeySequence(QStringLiteral("Ctrl+Shift+R")),
+        {pWorkspace, grpLayout, CommandSize::Small, {}, idWorkspace},
+        [this]() {
+            shell_.restoreLayout([this](bool ok, const QString &error) {
+                if (ok) {
+                    detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Layout restored"), false);
+                } else if (!error.isEmpty()) {
+                    detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to restore layout: %1").arg(error), true);
+                }
+            });
+        });
+    registerAction(context, QStringLiteral("ct.workspace.reset"), QCoreApplication::translate("CtStudio", "Reset Layout"),
+        QStringLiteral("arrow_undo"), {},
+        {pWorkspace, grpLayout, CommandSize::Small, {}, idWorkspace},
+        [this]() {
+            shell_.resetToDefaultLayout([this](bool ok) {
+                if (ok) detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Default layout restored"), false);
+            });
+        });
+    registerAction(context, QStringLiteral("ct.app.quit"), QCoreApplication::translate("CtStudio", "Exit"),
+        QStringLiteral("dismiss"), QKeySequence(QStringLiteral("Ctrl+Q")),
+        {pFile, QCoreApplication::translate("CtStudio", "Application"), CommandSize::Small, {}, idFile},
+        [this]() {
+            if (onQuitRequested) onQuitRequested();
+            else shell_.window()->close();
+        });
+}
+
+} // namespace ct

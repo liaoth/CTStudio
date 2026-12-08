@@ -2,9 +2,9 @@
 
 - **制定日期**：2026-12-03
 - **持久化契约**：本文件作为本地持久化施工总纲，随 **Stage 0 → Stage 5** 推进持续更新勾选状态与验证证据，**直至全部阶段完成并通过最终审核**；未经完整验收不得标记为完成。
-- **Git 基线核查（2026-12-03）**：
-  - `main` / `origin/main`：`93cffa49`（PR #1 `完善工作台交互、图像 IO 与采集安全整改` 已由 `liaoagent123` 批准并 Squash 合并，包含原 `codex/review-remediation-20261203` 全部 4 个提交、124 个文件 `+14,793 / -3,193`）
-  - **里程碑 1（Stage 0 + Stage 1）开发分支**：`feat/stage0-1-env-safety`（基于 `main@93cffa49` 切出）
+- **Git 基线核查（2026-12-07 更新）**：
+  - `main` / `origin/main`：`ff47976e`（PR #1 `93cffa49` + PR #2 Stage 0/1 由 `liaoagent123` 批准并 Squash 合并）
+  - **里程碑 2（Stage 2 + Stage 3 + Stage 4 + Stage 5 合并交付）开发分支**：`feat/stage2-5-full-upgrade`（各阶段在本地保留增量检查点提交，全部完成并经完整验证后按最新 `origin/main` 压缩为单一提交并发起单一 PR #3）
 
 ---
 
@@ -52,7 +52,7 @@
 
 | 决策域 | 已锁定方案 |
 | :--- | :--- |
-| **大里程碑 PR 节奏** | **PR #2**：Stage 0 + Stage 1 → **PR #3**：Stage 2 → **PR #4**：Stage 3 → **PR #5**：Stage 4 → **PR #6**：Stage 5；每个里程碑经测试/视觉审阅与 `liaoagent123` 审批后 Squash 合并进 `main` |
+| **大里程碑 PR 节奏** | **PR #2**（已合并 `ff47976e`）：Stage 0 + Stage 1 → **PR #3**（按用户指令将 Stage 2 + Stage 3 + Stage 4 + Stage 5 合并为单一提交与单一 PR 交付），经全量测试/视觉审阅与 `liaoagent123` 审批后 Squash 合并进 `main` |
 | **混合模式安全策略** | 严格 Fail-Closed：任一安全联锁为模拟或未硬件确认时，严禁真实源申请出束与可能出束的维护，仅允许只读遥测与通信诊断 |
 | **全局安全横幅** | `WorkbenchShell` 暴露通用顶部插槽（Ribbon 下方），CTStudio 注入常驻紧凑安全条（30–34px）；出束/联锁断开/`FaultLocked` 自动展开高危醒目态 + 大号等宽 `kV/µA` + 一键软件关束 |
 | **Fluent 图标管理** | 脚本扫描源码引用与显式白名单，精简保留 ~150–300 个 SVG（含 `LICENSE` 与 `UPSTREAM.json`）编译入 Qt `.rcc`，从 Git 与部署目录移除剩余 2.1 万散文件 |
@@ -96,74 +96,70 @@
 
 ---
 
-### Stage 2（P1）：图标精简、三角色 RBAC、大类拆解与崩溃诊断 — 归属 PR #3
+### Stage 2（P1）：图标精简、三角色 RBAC、大类拆解与崩溃诊断 — 归属 PR #3（阶段检查点已完成）
 
-- [ ] **Step 2.1 · Fluent SVG 精简入库与 `.rcc` 打包**
-  - 新增 `tools/sync-fluent-icons.py`：自动扫描源码 `IconManager::bind`/`icon`、QSS 引用及显式白名单，提取实际使用到的 ~150–300 个 SVG（保留 `LICENSE` 与 `UPSTREAM.json`）至 `resources/icons/curated/`。
-  - 通过 `qt_add_resources` 将精选图标编译进二进制 `.rcc` 资源；更新 `src/ui/theme/IconManager.cpp`、`CMakeLists.txt`、`tools/check-repository.py`、`docs/MAINTENANCE.md` 与 `docs/PROJECT_STATUS.md`。
-  - 从 Git 源码树及部署目录移除剩余 2.1 万个未引用 SVG 散文件，确保 0 图标缺失回归。
-- [ ] **Step 2.2 · 完整三角色 RBAC（操作员 / 工程师 / 管理员）**
-  - 新增 Widget-Free 安全认证服务 `src/security/UserAuthService.{h,cpp}`：加盐 PBKDF2-SHA256 凭据库、防暴力锁定、闲置自动锁屏、默认管理员首次改密引导及测试隔离夹具。
-  - 建立 UI + 服务层双层权限拦截：
-    - **Operator（操作员）**：浏览图像、执行已批准配方扫描、基础测量；隐藏且在服务层硬拦截参数修改/标定/高级算法/插件与用户管理。
-    - **Engineer（工程师）**：含 Operator 全部权限 + 源/运动/标定调参、配方编辑、全部图像处理与分析工具。
-    - **Admin（管理员）**：含 Engineer 全部权限 + 插件启停管理、安全策略、用户账号/角色管理、审计日志导出。
-  - 将 `AlarmAuditService` 所有操作日志全部绑定 `userId + role`；升级替换 `StatusPanels` 原有的 `ct.acq.role` 模拟切换下拉框；新增 `LoginDialog`、安全条账号切换/锁屏胶囊、设置页「用户与权限管理」面板。
-- [ ] **Step 2.3 · God-Class 模块化拆解与历史细节加固（零行为退化）**
-  - `src/CtModules.cpp` (2,085 行) → 拆分为 `ImageModule.cpp`、`DeviceModule.cpp`、`LogAndSettingsModules.cpp`、`RibbonBuilder.cpp`。
-  - `src/ui/windows/ImageWindow.cpp` (2,761 行) → 抽离 `ImageWindowToolbarController` 与 `ImageWindowProcessingCoordinator`。
-  - `src/ui/components/StatusPanels.cpp` (1,365 行) → 拆分为 `SourceControlPanel.cpp`、`DetectorAuxPanel.cpp`、`MotionControlPanel.cpp`、`AcquisitionControlPanel.cpp`。
-  - `workbench/widgets/WorkbenchShell.cpp` (2,684 行) → 抽离 `TaskProgressController`、`DockKeyboardNavigator`、`LayoutPersistenceCoordinator`。
-  - 顺带补强 `workbench/core/Logging.cpp` `removeSink` 线程局部活动栈（与 `SafetyMonitor.cpp` 对齐消除双 sink 跨线程自移除 AB-BA 理论边界）。
-- [ ] **Step 2.4 · 崩溃捕获与离线诊断包**
-  - 新增 `src/diagnostics/CrashHandler.{h,cpp}`（Windows `SetUnhandledExceptionFilter` + `MiniDumpWriteDump`）及设置/帮助入口「一键导出离线诊断包」。
-- [ ] **Step 2.5 · Stage 2（PR #3）验收门槛**
-  - 新增 RBAC 越权硬拒绝、审计绑定、命令图标完整性、双 sink 自移除并发与诊断包测试；全量 CTest、安装消费方与视觉检查全绿。
+- [x] **Step 2.1 · Fluent SVG 精简入库与 `.rcc` 打包**
+  - 新增 `tools/sync-fluent-icons.py`：自动扫描源码 `IconManager::bind`/`icon`、QSS 引用及显式白名单，提取实际使用到的 261 个 SVG（保留 `LICENSE` 与 `UPSTREAM.json`）至 `resources/icons/curated/`。
+  - 通过 `qt_add_resources` 将精选图标编译进 `.rcc` 资源；更新 `src/ui/theme/IconManager.cpp`、`src/ui/layouts/WorkspaceLayout.cpp`、`CMakeLists.txt`、`tools/check-repository.py`、`tests/CtMigrationTest.cpp`、`docs/contracts/dependency_registry.md` 与 `docs/PROJECT_STATUS.md`。
+  - 从 Git 源码树及构建目录移除剩余 2.1 万个未引用 SVG 散文件，确保 0 图标缺失回归。
+- [x] **Step 2.2 · 完整三角色 RBAC（操作员 / 工程师 / 管理员）**
+  - 新增 Widget-Free 安全认证服务 `src/security/UserAuthService.{h,cpp}`：加盐 PBKDF2-HMAC-SHA256（100,000 次迭代）凭据库、5 次失败防暴力锁定（300 s）、900 s 闲置自动锁屏、默认 `admin` 首次改密拦截及最后活跃 Admin 保护。
+  - 建立 UI + 服务层双层权限拦截，将 `AlarmAuditService` 所有审计日志绑定 `actorUserId + role`，保留软件关束/全轴停止无条件放行；升级替换 `ct.acq.role`，新增 `LoginDialog`、`#SafetyRoleButton` / `#SafetyLockBtn` 胶囊与设置页「用户与权限」面板。
+- [x] **Step 2.3 · God-Class 模块化拆解与历史细节加固（零行为退化）**
+  - `src/CtModules.cpp` → 拆分为 `src/modules/{ModuleHelpers.h,RibbonBuilder.cpp,ImageModule.cpp,DeviceModule.cpp,LogAndSettingsModules.cpp}`。
+  - `src/ui/windows/ImageWindow.cpp` → 抽离 `ImageWindowToolbarController.cpp` 与 `ImageWindowProcessingCoordinator.cpp`。
+  - `src/ui/components/StatusPanels.cpp` → 拆分为 `StatusPanelsInternal.h` + `SourceControlPanel.cpp`、`DetectorAuxPanel.cpp`、`MotionControlPanel.cpp`、`AcquisitionControlPanel.cpp`。
+  - `workbench/widgets/WorkbenchShell.cpp` → 抽离私有 `WorkbenchShellImpl.h`（不进入安装树）、`TaskProgressController.cpp`、`DockKeyboardNavigator.cpp`、`LayoutPersistenceCoordinator.cpp`。
+  - 补强 `workbench/core/Logging.cpp` `removeSink` 线程局部活动栈与条件变量排空，消除双 sink 跨线程自移除 AB-BA 边界。
+- [x] **Step 2.4 · 崩溃捕获与离线诊断包**
+  - 新增 Widget-Free `src/diagnostics/CrashHandler.{h,cpp}`（Windows `SetUnhandledExceptionFilter` + `MiniDumpWriteDump` 保留近 10 份，及 ZLIB 标准 `.zip` 离线诊断包，强制排除原始 CT 图像、`users.json` 及凭据），接入 `main.cpp`、`SettingsDialog::exportDiagnostics()` 与 Ribbon `ct.diag.bundle`。
+- [x] **Step 2.5 · Stage 2 验收门槛**
+  - 新增 4 项专项回归（双 sink 自移除并发、RBAC 越权硬拒与锁定/审计、脱敏诊断包 `.zip`、`.rcc` 全命令图标与 RBAC 弹窗视觉）；Release 6/6 CTest（193.37 s）、`--ui-snapshot`、`WorkbenchKit` 安装与 `WorkbenchNotes.exe --smoke`、`check-repository.py` 及视觉检视全部通过。
 
 ---
 
-### Stage 3（P2-A）：GPU 渲染层重构（高帧率纹理直传与 Shader 映射）— 归属 PR #4
+### Stage 3（P2-A）：GPU 渲染层重构（高帧率纹理直传与 Shader 映射）— 归属 PR #3 (合并)
 
-- [ ] **Step 3.1 · `ImageCanvas` 渲染解耦**
-  - 拆解 `src/ui/components/ImageCanvas.cpp` (2,012 行) 为 `ImageViewportController` + `IImageViewportRenderer` 抽象后端接口（预留 `QRhiWidget` 扩展槽位）。
-- [ ] **Step 3.2 · `OpenGLImageViewport`（OpenGL 3.3 Core）**
-  - 初始化 `Qt::AA_ShareOpenGLContexts` 与 OpenGL 3.3 Core 默认格式；GPU 纹理仅作显示缓存，像素唯一真相保留在 `ImageDocument::ImageBuffer`（ADS 浮动/停靠上下文重建自动按 `bufferId` 重传）。
-  - `GL_R16` / `GL_R32F` 原始像素直传 + 双 PBO 异步 DMA 上传 + GLSL 330 Shader 实时窗宽/窗位、Gamma、反相、1D LUT 伪彩与过/欠曝高亮。
-  - `paintGL()` 后直接使用 `QPainter(this)` 叠画高 DPI 抗锯齿 2D 亚像素轮廓、测量标尺、ROI 与手柄；隐藏标签按显存 LRU 回收。
-- [ ] **Step 3.3 · `SoftwareImageViewport` 自动回退**
-  - OpenGL 3.3 Core 不可用或传入 `--software-render` 时无缝降级到 CPU `QPainter` 渲染。
-- [ ] **Step 3.4 · Stage 3（PR #4）验证与性能基准**
-  - GPU/CPU 渲染一致性回归（误差 $\le 1/255$）、ADS 反复浮动/停靠压力测试、`3072×3072` 连续 W/L 拖拽与实时预览 FPS 基准报告。
-
----
-
-### Stage 4（P2-B）：动态插件与扩展体系（纯 C 稳定 ABI + SDK）— 归属 PR #5
-
-- [ ] **Step 4.1 · 纯 C 稳定 ABI 契约定义（仅隶属 CTStudio）**
-  - 同步更新 `docs/contracts/execution_contract.md` 与 `interface_registry.md`，明确动态插件体系仅限 CTStudio 业务层（`src/plugins/`），保持 `WorkbenchKit` 编译时注册纯洁性。
-  - 新建 `include/ctstudio_plugin_abi/`（`ct_plugin_common.h`、`ct_algorithm_plugin.h`、`ct_device_plugin.h`）。
-- [ ] **Step 4.2 · Header-Only C++ SDK 与独立示例工程**
-  - 新建 `include/ctstudio_plugin_sdk/` 与 `examples/plugins/`（1 个算法插件 DLL + 1 个模拟探测器插件 DLL）。
-- [ ] **Step 4.3 · 宿主 `PluginManager` 与安全隔离**
-  - 新增 `src/plugins/PluginManager.{h,cpp}`：扫描 `manifest.json`（ABI 版本/x64 架构/可选 SHA-256），桥接至 `ImageFilterRegistry` 与 `DeviceManager`（强制服从联锁门禁与 `hardware.json` 管理员白名单）。
-- [ ] **Step 4.4 · 插件管理器 UI 与集成验收（PR #5）**
-  - 设置页新增「插件管理器」（仅 Admin 可启停，变更后重启生效）+ 全链路集成测试（ABI 失配、损坏 DLL、异常隔离、取消与越权拦截）。
+- [x] **Step 3.1 · `ImageCanvas` 渲染解耦**
+  - 拆解 `src/ui/components/ImageCanvas.cpp` 为 `ImageCanvas.cpp`、`ImageCanvasOverlayPainter.cpp` 与 `ImageViewportController.cpp`，引入 `ImageCanvasInternal.h` 与 `IImageViewportRenderer` 抽象后端接口（预留 `RhiReserved` 扩展槽位），保持 `WorkbenchKit` 零 OpenGL 依赖。
+- [x] **Step 3.2 · `OpenGLImageViewport`（OpenGL 3.3 Core）**
+  - 初始化 `Qt::AA_ShareOpenGLContexts` 与 OpenGL 3.3 Core 默认格式（先实化 `WorkbenchShell` 顶层 `HWND` 避免首次 OpenGLSurface 污染 QWindowKit WndProc）；GPU 纹理仅作显示缓存，像素唯一真相保留在 `ImageDocument::ImageBuffer`。
+  - `GL_R8` / `GL_R16` / `GL_R32F` 原始像素直传 + 双 ping-pong PBO 异步 DMA 上传 + GLSL 330 Shader 实时窗宽/窗位、Gamma、反相、1D LUT 伪彩（`Grayscale`/`HotIron`/`Viridis`/`Rainbow`）与过/欠曝高亮。
+  - 纯 OpenGL 3.3 Core 离屏 HiDPI 预乘 `RGBA8888_Premultiplied` 叠加纹理缓存（消除 `QOpenGLWidget` 上 `QPainter(this)` 引发的 Core Profile `QOpenGL2PaintEngineEx` 退出崩溃），保留亚像素矢量测量、十字准星与直方图 HUD；隐藏标签按 `512 MiB` 显存 LRU 回收。
+- [x] **Step 3.3 · `SoftwareImageViewport` 自动回退**
+  - OpenGL 3.3 Core 不可用或传入 `--software-render` / `CTSTUDIO_SOFTWARE_RENDER=1` 时无缝降级到 CPU `QPainter` (`Format_ARGB32`) 渲染与 HiDPI `captureRenderedFrame()`。
+- [x] **Step 3.4 · Stage 3（PR #3 合并）验证与性能基准**
+  - GPU/CPU 渲染一致性回归（Diff $\le 1/255$）、ADS 反复浮动/停靠上下文恢复压力测试、`3072×3072 Mono16` 连续 W/L 拖拽（mean `4.79 ms` / `~208.6 FPS`）与实时帧上传渲染（mean `29.28 ms` / `~34.2 FPS`），Release 6/6 CTest（`220.91 s`）与 GPU/CPU 双 `--ui-snapshot`（20/20 pass）及视觉核查全部通过。
 
 ---
 
-### Stage 5（P2-C & P2-D）：`tr()` 国际化与 UI/UX 动作级精修 — 归属 PR #6
+### Stage 4（P2-B）：动态插件与扩展体系（纯 C 稳定 ABI + SDK）— 归属 PR #3 (合并)
 
-- [ ] **Step 5.1 · 稳定 Ribbon 路由 ID + `tr()` + Qt Linguist**
-  - 先将 `WorkbenchShell` / `CtModules` 中以中文标题为键的 Ribbon 页切换与路由（如 `setCurrentPage`、`--ui-snapshot` 等）重构为稳定非翻译 ID，再全面迁移至英文规范 `tr()` / `QT_TRANSLATE_NOOP` 源码键。
-  - `CMakeLists.txt` 接入 `Qt6::LinguistTools`（`qt_add_translations`），维护 `ctstudio_zh_CN.ts` / `ctstudio_en_US.ts` 与独立 `workbenchkit_*.ts/.qm`；设置页支持切换语言并提示重启生效；`tools/check-repository.py` 增设裸中文提示检查。
-- [ ] **Step 5.2 · 扩展 `design/design-tokens.json` 至 v2.0 全 8 态矩阵**
-  - 补齐 4 套主题全状态边框/表面/行/标签/分隔条/动效令牌，同步更新 `resources/themes/*.qss` 与 `docs/UI_DESIGN_SPEC.md`（修正“七页→八页 Ribbon”等过时表述）。
-- [ ] **Step 5.3 · 落地全控件动作级视觉规格（零 1px 几何抖动）**
-  - 严格落地 **Normal / Hover / Pressed / Focus / Checked-Active / Disabled / ReadOnly / Error** 8 态反馈，零几何跳动，为关键自定义控件增加 80–120ms 轻动效与「减少动效」开关。
-- [ ] **Step 5.4 · 内联 QSS 清零与细节打磨**
-  - 清零 `workbench/widgets/WorkbenchShell.cpp` 全部 13 处及 `RawImportDialog.cpp`/`SettingsDialog.cpp` 3 处内联 `setStyleSheet()`，统一收拢至令牌化模板 QSS，并解决 `UI_DESIGN_ACCEPTANCE.md` 遗留 P2 排版备注。
-- [ ] **Step 5.5 · Stage 5（PR #6）视觉与双语终极验收**
-  - 4 主题 × 8 态控件画廊自动截图与对比度/像素边界断言 + `zh_CN`/`en_US` 双语全页截图 + 100%/150% DPI 复核。
+- [x] **Step 4.1 · 纯 C 稳定 ABI 契约定义（仅隶属 CTStudio）**
+  - 已同步更新 `docs/contracts/execution_contract.md` 第 3 条与 `interface_registry.md`，明确动态插件体系仅限 CTStudio 业务层（`src/plugins/`），保持 `WorkbenchKit` 编译时注册纯洁性。
+  - 新建 `include/ctstudio_plugin_abi/`（`ct_plugin_common.h`、`ct_algorithm_plugin.h`、`ct_device_plugin.h`，纯 C v1.0 稳定 ABI）。
+- [x] **Step 4.2 · Header-Only C++ SDK 与独立示例工程**
+  - 新建无 Qt/OpenCV/CTStudio 内部依赖的 `include/ctstudio_plugin_sdk/PluginSdk.hpp` 与独立可编译的 `examples/plugins/`（`ct_plugin_algo_gain_offset.dll` + `ct_plugin_sim_detector.dll`）及 ABI 失配测试 DLL。
+- [x] **Step 4.3 · 宿主 `PluginManager` 与安全隔离**
+  - 新增无 QtWidgets 依赖的 `ct_plugin_host`（`src/plugins/PluginManager.{h,cpp}`）：扫描校验 `manifest.json`（`formatVersion==1`/ABI 主次版本/`x64`/防路径穿越/可选白名单与 SHA-256），Windows SEH + C++ 异常隔离封装，`ImageFilterRegistry::unregisterAlgorithm` 与 `DeviceManager::registerPluginDetector` / `acquirePluginDetectorFrame`（强制校验联锁门禁与 `hardware.json` `plugins` 白名单策略）。
+- [x] **Step 4.4 · 插件管理器 UI 与集成验收（PR #3 合并）**
+  - `SettingsDialog` 新增「插件管理」页签（`plug_connected` 图标，仅 `Admin` 可启停/重扫且持久化 `AppSettings::disabledPluginIds()` 与重启生效横幅）；新增 `CtPluginHost`（5 项全链路安全/SEH/RBAC/联锁用例）及 `CtVisual` 管理员/操作员双态截图，Release 7/7 CTest（`205.57 s`）与独立 `examples/plugins` 编译全部通过。
+
+---
+
+### Stage 5（P2-C & P2-D）：`tr()` 国际化与 UI/UX 动作级精修 — 归属 PR #3 (合并)
+
+- [x] **Step 5.1 · 稳定 Ribbon 路由 ID + `tr()` + Qt Linguist**
+  - 已为 `workbench::CommandPlacement` 新增 `pageId`，`WorkbenchShell` 新增 `pageIds()`、`setCurrentPageById()` 与 `installWorkbenchTranslator()`；CTStudio 定义 `ct::pages::*` 稳定页 ID 与 `--ui-snapshot` 英文文件命名（`<pageId>.png` 等），消除以中文标题作路由键的脆性耦合。
+  - `CMakeLists.txt` 接入 `Qt6::LinguistTools`（`qt_add_lrelease` + `qt_add_resources`），交付 `translations/{workbenchkit,ctstudio}_{zh_CN,en_US}.ts`（`lrelease` 编译 540 条全部 `finished` / 0 `unfinished`），新增 `--lang <locale>` 与 `SettingsDialog` 语言选择；`tools/check-repository.py` 对 15 个已迁移 UI 文件执行裸中文 `QStringLiteral` 与 TS XML 完整性校验。
+- [x] **Step 5.2 · 扩展 `design/design-tokens.json` 至 v2.0 全 8 态矩阵**
+  - 已升级至 `ctstudio-design-tokens/v2`（`version: 2.0.0`），补齐 4 套主题全状态表面/边框/表格行/标签/分隔条/滚动条与 `motion`（`fastMs=80`, `normalMs=120`, `reducedMs=0`）令牌；同步更新 `resources/themes/*.qss`（含 Light 滚动条高可见度与 150% DPI 自适应）及 `docs/UI_DESIGN_SPEC.md`（修正八页 Ribbon 与 Section 11 规格）。
+- [x] **Step 5.3 · 落地全控件动作级视觉规格（零 1px 几何抖动）**
+  - 已严格落地 **Normal / Hover / Pressed / Focus / Checked-Active / Disabled / ReadOnly / Error** 8 态视觉样式（含 `[validationState="error"]`、`:read-only`、tab 恒定 `border-bottom` 零跳动），新增 `SmoothTransitionHelper`（80/120 ms `OutCubic`）、`ColorSwatchButton` 及 `AppSettings::reducedMotion()` 开关。
+- [x] **Step 5.4 · 内联 QSS 清零与细节打磨**
+  - 已彻底清零 `workbench/` 全部内联 `setStyleSheet()`（提取 `default_ribbon.qss` / `default_sysbuttons.qss` 资源与 `statusState="error"` 动态属性）及 `src/` 非主题内联样式（仅保留 `ThemeManager.cpp` 全局模板入口）；`WorkbenchShell` 设置 `setButtonMaximumAspectRatio(2.2)` 消除英文 Ribbon 按钮截断，重构 `ScanRecipePanel` / `FileExplorerPanel` / `TaskQueuePanel` 紧凑留白与 `&` 助记符文本（避免 `_` 下划线）。
+- [x] **Step 5.5 · Stage 5（PR #3 联合交付）视觉与双语终极验收**
+  - Release 7/7 CTest 全部通过（`234.22 s`，`CT_HAVE_ITK=0`）；`zh_CN` / `en_US` / `150% DPI` `--ui-snapshot`（各 20 张）、独立 `examples/plugins` 编译及 `WorkbenchNotes.exe --smoke` 退出码 `0`；只读视觉审校子代理对 4 主题×8 态控件画廊、双语全页/弹窗与 150% DPI 截图二次复核全部 **PASS**。
 
 ---
 
@@ -171,9 +167,9 @@
 
 | 阶段 | 归属 PR | 核心范围 | 状态 | 分支 / 提交 | 自动化测试 | 视觉审阅 | 审核签字 |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Stage 0** | **PR #2** | `vcpkg.json` + CI + 本地 `D:\vcpkg-work` 就绪 + 基线 6/6 CTest | `[x] 已完成` | `feat/stage0-1-env-safety` | Release 6/6 (178.66s, `CT_HAVE_ITK=0`) + `check-repository.py` 0错 | — | 已通过（待随 PR #2 审核） |
-| **Stage 1 (P0)** | **PR #2** | `WorkbenchShell::setTopBannerWidget` + `SafetyStatusBanner` | `[x] 已完成` | `feat/stage0-1-env-safety` | Release CTest 6/6 (199.57s, `CT_HAVE_ITK=0`) + `--ui-snapshot` 0错 + `WorkbenchNotes --smoke` 0错 + `check-repository.py` 0错 | `out/acceptance/stage1-safety-banner` | 已验证（待 PR #2 合并） |
-| **Stage 2 (P1)** | **PR #3** | `.rcc` 精简图标 + 三角色 RBAC + 大类拆解 + `Logging` + Crash/诊断包 | `[ ] 进行中` | — | — | — | 待审核 |
-| **Stage 3 (P2-A)** | **PR #4** | `QOpenGLWidget` (R16/R32F + PBO + GLSL) + `QPainter` 矢量 + CPU 回退 | `[ ] 未开始` | — | — | — | 待审核 |
-| **Stage 4 (P2-B)** | **PR #5** | CTStudio 专属纯 C 稳定 ABI + SDK + 示例插件 + `PluginManager` | `[ ] 未开始` | — | — | — | 待审核 |
-| **Stage 5 (P2-C/D)** | **PR #6** | 稳定页 ID + `tr()` + Linguist + 8 态 Token + 动作微规范 + 内联 QSS 清零 | `[ ] 未开始` | — | — | — | 待审核 |
+| **Stage 0** | **PR #2** | `vcpkg.json` + CI + 本地 `D:\vcpkg-work` 就绪 + 基线 6/6 CTest | `[x] 已合并` | `main@ff47976e` | Release 6/6 + `check-repository.py` 0错 | — | 已通过（`liaoagent123` 批准合并） |
+| **Stage 1 (P0)** | **PR #2** | `WorkbenchShell::setTopBannerWidget` + `SafetyStatusBanner` | `[x] 已合并` | `main@ff47976e` | Release CTest 6/6 (199.57s, `CT_HAVE_ITK=0`) + `--ui-snapshot` 0错 + `WorkbenchNotes --smoke` 0错 + CI 3/3 绿 | `out/acceptance/stage1-safety-banner` | 已验证（`liaoagent123` 批准合并） |
+| **Stage 2 (P1)** | **PR #3 (合并)** | `.rcc` 精简图标 + 三角色 RBAC + 大类拆解 + `Logging` + Crash/诊断包 | `[x] 已完成` | `feat/stage2-5-full-upgrade` | Release CTest 6/6 (193.37s, `CT_HAVE_ITK=0`) + `--ui-snapshot` 0错 + `WorkbenchNotes --smoke` 0错 + `check-repository.py` 0错 | `out/acceptance/stage2-rbac-icons` | 本地检查点已验收（随 Stage 3–5 合并入 PR #3） |
+| **Stage 3 (P2-A)** | **PR #3 (合并)** | `QOpenGLWidget` (R8/R16/R32F + 双PBO + GLSL) + 缓存RGBA叠加 + CPU回退 | `[x] 已完成` | `feat/stage2-5-full-upgrade` | Release CTest 6/6 (`220.91s`, `CT_HAVE_ITK=0`) + GPU/CPU双`--ui-snapshot` 0错 + `WorkbenchNotes --smoke` 0错 + `3072×3072` W/L `4.79ms` (`~208.6 FPS`) | `out/acceptance/stage3-gpu-viewport` | 本地检查点已验收（随 Stage 4–5 合并入 PR #3） |
+| **Stage 4 (P2-B)** | **PR #3 (合并)** | CTStudio 专属纯 C 稳定 ABI + SDK + 示例插件 + `PluginManager` | `[x] 已完成` | `feat/stage2-5-full-upgrade` | Release CTest 7/7 (`205.57s`, `CT_HAVE_ITK=0`) + 独立 SDK 构建 + `--ui-snapshot` 0错 + `WorkbenchNotes --smoke` 0错 | `out/acceptance/stage4-plugins` | 本地检查点已验收（随 Stage 5 合并入 PR #3） |
+| **Stage 5 (P2-C/D)** | **PR #3 (合并)** | 稳定页 ID + `tr()` + Linguist + 8 态 Token + 动作微规范 + 内联 QSS 清零 | `[x] 已完成` | `feat/stage2-5-full-upgrade` | Release CTest 7/7 (`234.22s`, `CT_HAVE_ITK=0`) + `lrelease` 540/540 + `zh_CN`/`en_US`/`150% DPI` `--ui-snapshot` 0错 + `WorkbenchNotes --smoke` 0错 | 4 主题 8 态画廊 + 双语 + 150% DPI 二轮审校 **PASS** | 本地检查点已验收（随 Stage 2–4 压平合并入 PR #3） |

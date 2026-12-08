@@ -110,7 +110,7 @@ I05 将同一 TIFF 快速读取路径的灰度极性和方向问题合并。I10 
 
 ### I10 P2 跨页与浮窗快捷键作用域错误
 
-- 定位：[CtModules.cpp](../src/CtModules.cpp) 的命令绑定；[WorkbenchShell.cpp](../workbench/widgets/WorkbenchShell.cpp) 的 `addCommand()` / `showPanel()` 及浮窗命令关联。
+- 定位：[CtModules.h](../src/CtModules.h) 的命令绑定；[WorkbenchShell.cpp](../workbench/widgets/WorkbenchShell.cpp) 的 `addCommand()` / `showPanel()` 及浮窗命令关联。
 - 完整矩阵：39 个绑定 × 8 个主窗口页面，加两类浮窗各 39 个场景，共 390 个按键场景。
 - 主窗口中只有 `Ctrl+N`、`Ctrl+O`、`Ctrl+S`、`Ctrl+K` 的命令跨页触发；`Esc` 由画布自身逻辑兜底；其他 34 个仅在所属 Ribbon 页触发。
 - 浮动工具面板获得焦点时，39 个绑定均不触发；浮动图像中只有画布自身处理的 `Esc` 生效。所有浮窗场景都核对了实际活动窗口。

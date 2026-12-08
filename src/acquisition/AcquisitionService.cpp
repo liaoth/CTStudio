@@ -1,5 +1,13 @@
 #include "AcquisitionService.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -46,6 +54,311 @@ std::uint64_t calcPlannedSamples(const ScanRecipe &r) {
     return 1;
 }
 
+std::string canonicalApprovedId(PairId pair, ScanKind kind) {
+    return std::string("approved.") + toString(pair) + "." + toString(kind);
+}
+
+bool nearEq(double a, double b) noexcept {
+    return std::isfinite(a) && std::isfinite(b) && std::abs(a - b) <= 1e-6;
+}
+
+bool vecNearEq(const std::vector<double> &a, const std::vector<double> &b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!nearEq(a[i], b[i])) return false;
+    }
+    return true;
+}
+
+bool recipeParametersMatch(const ScanRecipe &cand, const ScanRecipe &ref) {
+    return cand.recipeId == ref.recipeId &&
+           cand.recipeVersion > 0 &&
+           cand.recipeVersion == ref.recipeVersion &&
+           cand.name == ref.name &&
+           cand.pair == ref.pair &&
+           cand.kind == ref.kind &&
+           nearEq(cand.tubeKv, ref.tubeKv) &&
+           nearEq(cand.tubeMicroAmp, ref.tubeMicroAmp) &&
+           cand.focalSpot == ref.focalSpot &&
+           cand.filterSlot == ref.filterSlot &&
+           nearEq(cand.collimatorHorizMm, ref.collimatorHorizMm) &&
+           nearEq(cand.collimatorVertMm, ref.collimatorVertMm) &&
+           cand.detectorModeId == ref.detectorModeId &&
+           nearEq(cand.rateHz, ref.rateHz) &&
+           cand.trigger == ref.trigger &&
+           cand.frameCount == ref.frameCount &&
+           cand.averageFrames == ref.averageFrames &&
+           cand.savePreviewData == ref.savePreviewData &&
+           cand.lineTrajectory.trajectoryVersion == ref.lineTrajectory.trajectoryVersion &&
+           nearEq(cand.lineTrajectory.szStartMm, ref.lineTrajectory.szStartMm) &&
+           nearEq(cand.lineTrajectory.szEndMm, ref.lineTrajectory.szEndMm) &&
+           nearEq(cand.lineTrajectory.dzStartMm, ref.lineTrajectory.dzStartMm) &&
+           nearEq(cand.lineTrajectory.dzEndMm, ref.lineTrajectory.dzEndMm) &&
+           nearEq(cand.lineTrajectory.validSzStartMm, ref.lineTrajectory.validSzStartMm) &&
+           nearEq(cand.lineTrajectory.validSzEndMm, ref.lineTrajectory.validSzEndMm) &&
+           nearEq(cand.lineTrajectory.velocityMmPerSec, ref.lineTrajectory.velocityMmPerSec) &&
+           nearEq(cand.lineTrajectory.accelerationMmPerSec2, ref.lineTrajectory.accelerationMmPerSec2) &&
+           nearEq(cand.lineTrajectory.maxSyncErrorMm, ref.lineTrajectory.maxSyncErrorMm) &&
+           nearEq(cand.lineTrajectory.triggerPitchMm, ref.lineTrajectory.triggerPitchMm) &&
+           nearEq(cand.objectSamplePitchMm, ref.objectSamplePitchMm) &&
+           cand.stitchReverseDirection == ref.stitchReverseDirection &&
+           nearEq(cand.startAngleDeg, ref.startAngleDeg) &&
+           nearEq(cand.scanSpanDeg, ref.scanSpanDeg) &&
+           cand.projectionCount == ref.projectionCount &&
+           cand.rotationDirection == ref.rotationDirection &&
+           cand.framesPerProjection == ref.framesPerProjection &&
+           cand.settleTimeMs == ref.settleTimeMs &&
+           cand.discardFrames == ref.discardFrames &&
+           nearEq(cand.detectorOffsetXMm, ref.detectorOffsetXMm) &&
+           cand.keepXRayOnBetweenSteps == ref.keepXRayOnBetweenSteps &&
+           nearEq(cand.continuousAngularVelDegPerSec, ref.continuousAngularVelDegPerSec) &&
+           vecNearEq(cand.explicitAnglesDeg, ref.explicitAnglesDeg) &&
+           vecNearEq(cand.slicePositionsMm, ref.slicePositionsMm) &&
+           cand.linesPerAngle == ref.linesPerAngle &&
+           (cand.projectRoot.empty() || cand.projectRoot == ref.projectRoot);
+}
+
+bool parsePairJson(const QString &s, PairId *out) {
+    if (s == QStringLiteral("P600_AREA")) { *out = PairId::P600_AREA; return true; }
+    if (s == QStringLiteral("P600_LINE")) { *out = PairId::P600_LINE; return true; }
+    if (s == QStringLiteral("P300_AREA")) { *out = PairId::P300_AREA; return true; }
+    if (s == QStringLiteral("P300_LINE")) { *out = PairId::P300_LINE; return true; }
+    return false;
+}
+
+bool parseScanKindJson(const QString &s, ScanKind *out) {
+    if (s == QStringLiteral("AreaPreview")) { *out = ScanKind::AreaPreview; return true; }
+    if (s == QStringLiteral("AreaDR")) { *out = ScanKind::AreaDR; return true; }
+    if (s == QStringLiteral("LineDR")) { *out = ScanKind::LineDR; return true; }
+    if (s == QStringLiteral("AreaStepCT")) { *out = ScanKind::AreaStepCT; return true; }
+    if (s == QStringLiteral("AreaContinuousCT")) { *out = ScanKind::AreaContinuousCT; return true; }
+    if (s == QStringLiteral("LineCT")) { *out = ScanKind::LineCT; return true; }
+    return false;
+}
+
+bool parseFocalSpotJson(const QString &s, FocalSpot *out) {
+    if (s == QStringLiteral("Small")) { *out = FocalSpot::Small; return true; }
+    if (s == QStringLiteral("Large")) { *out = FocalSpot::Large; return true; }
+    return false;
+}
+
+const char *triggerModeToJson(TriggerMode mode) noexcept {
+    switch (mode) {
+    case TriggerMode::FreeRunning: return "FreeRunning";
+    case TriggerMode::SoftwareHandshake: return "SoftwareHandshake";
+    case TriggerMode::ExternalHardware: return "ExternalHardware";
+    }
+    return "FreeRunning";
+}
+
+bool parseTriggerModeJson(const QString &s, TriggerMode *out) {
+    if (s == QStringLiteral("FreeRunning")) { *out = TriggerMode::FreeRunning; return true; }
+    if (s == QStringLiteral("SoftwareHandshake")) { *out = TriggerMode::SoftwareHandshake; return true; }
+    if (s == QStringLiteral("ExternalHardware")) { *out = TriggerMode::ExternalHardware; return true; }
+    return false;
+}
+
+QJsonObject recipeToJson(const ScanRecipe &r) {
+    QJsonArray explicitAnglesArr;
+    for (double a : r.explicitAnglesDeg) explicitAnglesArr.append(a);
+    QJsonArray slicePosArr;
+    for (double z : r.slicePositionsMm) slicePosArr.append(z);
+    QJsonObject lineTrajObj{
+        {QStringLiteral("trajectoryVersion"), QString::fromStdString(r.lineTrajectory.trajectoryVersion)},
+        {QStringLiteral("szStartMm"), r.lineTrajectory.szStartMm},
+        {QStringLiteral("szEndMm"), r.lineTrajectory.szEndMm},
+        {QStringLiteral("dzStartMm"), r.lineTrajectory.dzStartMm},
+        {QStringLiteral("dzEndMm"), r.lineTrajectory.dzEndMm},
+        {QStringLiteral("validSzStartMm"), r.lineTrajectory.validSzStartMm},
+        {QStringLiteral("validSzEndMm"), r.lineTrajectory.validSzEndMm},
+        {QStringLiteral("velocityMmPerSec"), r.lineTrajectory.velocityMmPerSec},
+        {QStringLiteral("accelerationMmPerSec2"), r.lineTrajectory.accelerationMmPerSec2},
+        {QStringLiteral("maxSyncErrorMm"), r.lineTrajectory.maxSyncErrorMm},
+        {QStringLiteral("triggerPitchMm"), r.lineTrajectory.triggerPitchMm}};
+    return QJsonObject{
+        {QStringLiteral("recipeId"), QString::fromStdString(r.recipeId)},
+        {QStringLiteral("recipeVersion"), static_cast<qint64>(r.recipeVersion)},
+        {QStringLiteral("approvedBy"), QString::fromStdString(r.approvedBy)},
+        {QStringLiteral("name"), QString::fromStdString(r.name)},
+        {QStringLiteral("pair"), QString::fromLatin1(toString(r.pair))},
+        {QStringLiteral("kind"), QString::fromLatin1(toString(r.kind))},
+        {QStringLiteral("tubeKv"), r.tubeKv},
+        {QStringLiteral("tubeMicroAmp"), r.tubeMicroAmp},
+        {QStringLiteral("focalSpot"), QString::fromLatin1(toString(r.focalSpot))},
+        {QStringLiteral("filterSlot"), r.filterSlot},
+        {QStringLiteral("collimatorHorizMm"), r.collimatorHorizMm},
+        {QStringLiteral("collimatorVertMm"), r.collimatorVertMm},
+        {QStringLiteral("detectorModeId"), r.detectorModeId},
+        {QStringLiteral("rateHz"), r.rateHz},
+        {QStringLiteral("trigger"), QString::fromLatin1(triggerModeToJson(r.trigger))},
+        {QStringLiteral("frameCount"), static_cast<qint64>(r.frameCount)},
+        {QStringLiteral("averageFrames"), static_cast<qint64>(r.averageFrames)},
+        {QStringLiteral("savePreviewData"), r.savePreviewData},
+        {QStringLiteral("lineTrajectory"), lineTrajObj},
+        {QStringLiteral("objectSamplePitchMm"), r.objectSamplePitchMm},
+        {QStringLiteral("stitchReverseDirection"), r.stitchReverseDirection},
+        {QStringLiteral("startAngleDeg"), r.startAngleDeg},
+        {QStringLiteral("scanSpanDeg"), r.scanSpanDeg},
+        {QStringLiteral("projectionCount"), static_cast<qint64>(r.projectionCount)},
+        {QStringLiteral("rotationDirection"), r.rotationDirection},
+        {QStringLiteral("framesPerProjection"), static_cast<qint64>(r.framesPerProjection)},
+        {QStringLiteral("settleTimeMs"), r.settleTimeMs},
+        {QStringLiteral("discardFrames"), static_cast<qint64>(r.discardFrames)},
+        {QStringLiteral("detectorOffsetXMm"), r.detectorOffsetXMm},
+        {QStringLiteral("keepXRayOnBetweenSteps"), r.keepXRayOnBetweenSteps},
+        {QStringLiteral("continuousAngularVelDegPerSec"), r.continuousAngularVelDegPerSec},
+        {QStringLiteral("explicitAnglesDeg"), explicitAnglesArr},
+        {QStringLiteral("slicePositionsMm"), slicePosArr},
+        {QStringLiteral("linesPerAngle"), static_cast<qint64>(r.linesPerAngle)},
+        {QStringLiteral("projectRoot"), QString::fromStdWString(r.projectRoot.wstring())}};
+}
+
+bool recipeFromJson(const QJsonObject &obj, ScanRecipe *out, std::string *errOut) {
+    auto fail = [&](const char *msg) {
+        if (errOut) *errOut = msg;
+        return false;
+    };
+    auto reqString = [&](const QJsonObject &o, const char *key, QString *dst, bool allowEmpty = false) {
+        const auto v = o.value(QLatin1String(key));
+        if (!v.isString()) return false;
+        *dst = v.toString();
+        return allowEmpty || !dst->trimmed().isEmpty();
+    };
+    auto reqDouble = [&](const QJsonObject &o, const char *key, double *dst) {
+        const auto v = o.value(QLatin1String(key));
+        if (!v.isDouble()) return false;
+        const double d = v.toDouble();
+        if (!std::isfinite(d)) return false;
+        *dst = d;
+        return true;
+    };
+    auto reqInt = [&](const QJsonObject &o, const char *key, int *dst) {
+        const auto v = o.value(QLatin1String(key));
+        if (!v.isDouble()) return false;
+        const double d = v.toDouble();
+        if (!std::isfinite(d) || std::floor(d) != d ||
+            d < static_cast<double>(std::numeric_limits<int>::min()) ||
+            d > static_cast<double>(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        *dst = static_cast<int>(d);
+        return true;
+    };
+    auto reqU32 = [&](const QJsonObject &o, const char *key, std::uint32_t *dst) {
+        const auto v = o.value(QLatin1String(key));
+        if (!v.isDouble()) return false;
+        const double d = v.toDouble();
+        if (!std::isfinite(d) || std::floor(d) != d || d < 0.0 ||
+            d > static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
+            return false;
+        }
+        *dst = static_cast<std::uint32_t>(d);
+        return true;
+    };
+    auto reqBool = [&](const QJsonObject &o, const char *key, bool *dst) {
+        const auto v = o.value(QLatin1String(key));
+        if (!v.isBool()) return false;
+        *dst = v.toBool();
+        return true;
+    };
+    auto reqDoubleArray = [&](const QJsonObject &o, const char *key, std::vector<double> *dst) {
+        const auto v = o.value(QLatin1String(key));
+        if (!v.isArray()) return false;
+        dst->clear();
+        for (const auto &elem : v.toArray()) {
+            if (!elem.isDouble() || !std::isfinite(elem.toDouble())) return false;
+            dst->push_back(elem.toDouble());
+        }
+        return true;
+    };
+
+    ScanRecipe r;
+    QString recipeIdQ;
+    QString approvedByQ;
+    QString nameQ;
+    QString pairQ;
+    QString kindQ;
+    QString focalQ;
+    QString trigQ;
+    QString projRootQ;
+    if (!reqString(obj, "recipeId", &recipeIdQ) ||
+        !reqU32(obj, "recipeVersion", &r.recipeVersion) || r.recipeVersion == 0 ||
+        !reqString(obj, "approvedBy", &approvedByQ) ||
+        !reqString(obj, "name", &nameQ) ||
+        !reqString(obj, "pair", &pairQ) || !parsePairJson(pairQ, &r.pair) ||
+        !reqString(obj, "kind", &kindQ) || !parseScanKindJson(kindQ, &r.kind) ||
+        !reqDouble(obj, "tubeKv", &r.tubeKv) || r.tubeKv <= 0.0 ||
+        !reqDouble(obj, "tubeMicroAmp", &r.tubeMicroAmp) || r.tubeMicroAmp <= 0.0 ||
+        !reqString(obj, "focalSpot", &focalQ) || !parseFocalSpotJson(focalQ, &r.focalSpot) ||
+        !reqInt(obj, "filterSlot", &r.filterSlot) ||
+        !reqDouble(obj, "collimatorHorizMm", &r.collimatorHorizMm) ||
+        !reqDouble(obj, "collimatorVertMm", &r.collimatorVertMm) ||
+        !reqInt(obj, "detectorModeId", &r.detectorModeId) ||
+        !reqDouble(obj, "rateHz", &r.rateHz) || r.rateHz <= 0.0 ||
+        !reqString(obj, "trigger", &trigQ) || !parseTriggerModeJson(trigQ, &r.trigger) ||
+        !reqU32(obj, "frameCount", &r.frameCount) ||
+        !reqU32(obj, "averageFrames", &r.averageFrames) ||
+        !reqBool(obj, "savePreviewData", &r.savePreviewData) ||
+        !reqDouble(obj, "objectSamplePitchMm", &r.objectSamplePitchMm) ||
+        !reqBool(obj, "stitchReverseDirection", &r.stitchReverseDirection) ||
+        !reqDouble(obj, "startAngleDeg", &r.startAngleDeg) ||
+        !reqDouble(obj, "scanSpanDeg", &r.scanSpanDeg) ||
+        !reqU32(obj, "projectionCount", &r.projectionCount) ||
+        !reqInt(obj, "rotationDirection", &r.rotationDirection) ||
+        !reqU32(obj, "framesPerProjection", &r.framesPerProjection) ||
+        !reqInt(obj, "settleTimeMs", &r.settleTimeMs) ||
+        !reqU32(obj, "discardFrames", &r.discardFrames) ||
+        !reqDouble(obj, "detectorOffsetXMm", &r.detectorOffsetXMm) ||
+        !reqBool(obj, "keepXRayOnBetweenSteps", &r.keepXRayOnBetweenSteps) ||
+        !reqDouble(obj, "continuousAngularVelDegPerSec", &r.continuousAngularVelDegPerSec) ||
+        !reqDoubleArray(obj, "explicitAnglesDeg", &r.explicitAnglesDeg) ||
+        !reqDoubleArray(obj, "slicePositionsMm", &r.slicePositionsMm) ||
+        !reqU32(obj, "linesPerAngle", &r.linesPerAngle) ||
+        !reqString(obj, "projectRoot", &projRootQ, true)) {
+        return fail("已批准配方目录条目字段缺失、类型错误或参数越界");
+    }
+
+    const bool linePair = isLinePair(r.pair);
+    const bool lineScan = (r.kind == ScanKind::LineDR || r.kind == ScanKind::LineCT);
+    if (linePair != lineScan) {
+        return fail("已批准配方条目扫描类型与源探组合不匹配");
+    }
+
+    const auto trajVal = obj.value(QStringLiteral("lineTrajectory"));
+    if (!trajVal.isObject()) {
+        return fail("已批准配方条目缺少 lineTrajectory 对象");
+    }
+    const QJsonObject trajObj = trajVal.toObject();
+    QString trajVerQ;
+    if (!reqString(trajObj, "trajectoryVersion", &trajVerQ) ||
+        !reqDouble(trajObj, "szStartMm", &r.lineTrajectory.szStartMm) ||
+        !reqDouble(trajObj, "szEndMm", &r.lineTrajectory.szEndMm) ||
+        !reqDouble(trajObj, "dzStartMm", &r.lineTrajectory.dzStartMm) ||
+        !reqDouble(trajObj, "dzEndMm", &r.lineTrajectory.dzEndMm) ||
+        !reqDouble(trajObj, "validSzStartMm", &r.lineTrajectory.validSzStartMm) ||
+        !reqDouble(trajObj, "validSzEndMm", &r.lineTrajectory.validSzEndMm) ||
+        !reqDouble(trajObj, "velocityMmPerSec", &r.lineTrajectory.velocityMmPerSec) ||
+        r.lineTrajectory.velocityMmPerSec <= 0.0 ||
+        !reqDouble(trajObj, "accelerationMmPerSec2", &r.lineTrajectory.accelerationMmPerSec2) ||
+        r.lineTrajectory.accelerationMmPerSec2 <= 0.0 ||
+        !reqDouble(trajObj, "maxSyncErrorMm", &r.lineTrajectory.maxSyncErrorMm) ||
+        r.lineTrajectory.maxSyncErrorMm <= 0.0 ||
+        !reqDouble(trajObj, "triggerPitchMm", &r.lineTrajectory.triggerPitchMm) ||
+        r.lineTrajectory.triggerPitchMm <= 0.0) {
+        return fail("已批准配方条目 lineTrajectory 轨迹参数无效");
+    }
+
+    r.recipeId = recipeIdQ.toStdString();
+    r.approvedBy = approvedByQ.toStdString();
+    r.name = nameQ.toStdString();
+    r.lineTrajectory.trajectoryVersion = trajVerQ.toStdString();
+    if (!projRootQ.trimmed().isEmpty()) {
+        r.projectRoot = std::filesystem::path(projRootQ.toStdWString());
+    }
+    *out = std::move(r);
+    return true;
+}
+
 } // namespace
 
 struct AcquisitionService::Impl {
@@ -59,6 +372,10 @@ struct AcquisitionService::Impl {
 
     std::filesystem::path defaultRoot;
     std::uint64_t runSeq = 0;
+    std::map<std::string, ScanRecipe> approvedById;
+    bool approvedCatalogUnavailable = false;
+    std::string approvedCatalogError;
+    std::atomic<bool> injectCatalogWriteFail{false};
     std::vector<RunSummary> history;
     std::optional<RunSummary> currentRun;
     std::optional<PreviewImagePacket> latestPreview;
@@ -87,6 +404,199 @@ struct AcquisitionService::Impl {
         if (!defaultRoot.empty()) {
             history = RunStore::inspectAndRecoverProject(defaultRoot);
         }
+        loadOrInitializeApprovedRecipesLocked();
+    }
+
+    std::filesystem::path approvedCatalogPathLocked() const {
+        if (defaultRoot.empty()) return {};
+        return defaultRoot / L"approved_recipes.json";
+    }
+
+    bool writeApprovedCatalogToDiskLocked(const std::map<std::string, ScanRecipe> &recipesMap,
+                                          std::string *errOut = nullptr) const {
+        const auto catPath = approvedCatalogPathLocked();
+        if (catPath.empty()) return true;
+        if (injectCatalogWriteFail.load(std::memory_order_acquire)) {
+            if (errOut) *errOut = "已注入配方目录写入失败故障";
+            return false;
+        }
+        const QString qPath = QString::fromStdWString(catPath.wstring());
+        const QFileInfo fi(qPath);
+        if (!QDir().mkpath(fi.absolutePath())) {
+            if (errOut) *errOut = "无法创建已批准配方目录路径";
+            return false;
+        }
+        QJsonArray arr;
+        for (const auto &kv : recipesMap) {
+            arr.append(recipeToJson(kv.second));
+        }
+        QJsonObject root{
+            {QStringLiteral("formatVersion"), 1},
+            {QStringLiteral("recipes"), arr}};
+        const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+        QSaveFile out(qPath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Text) ||
+            out.write(payload) != payload.size() || !out.commit()) {
+            if (errOut) *errOut = out.errorString().toStdString();
+            return false;
+        }
+        return true;
+    }
+
+    void buildDefaultApprovedMapLocked(std::map<std::string, ScanRecipe> *outMap) const {
+        outMap->clear();
+        auto addDefault = [this, outMap](PairId pair, ScanKind kind, const char *displayName) {
+            const auto prof = catalog.pairProfile(pair);
+            ScanRecipe r;
+            r.recipeId = canonicalApprovedId(pair, kind);
+            r.recipeVersion = 1;
+            r.approvedBy = "system";
+            r.name = displayName;
+            r.pair = pair;
+            r.kind = kind;
+            r.focalSpot = prof.focalSpot;
+            r.filterSlot = prof.filterSlot;
+            r.collimatorHorizMm = prof.collimatorHorizMm;
+            r.collimatorVertMm = prof.collimatorVertMm;
+            r.rateHz = prof.defaultRateHz;
+            r.tubeKv = 120.0;
+            r.tubeMicroAmp = 150.0;
+            r.frameCount = 8;
+            r.projectionCount = 8;
+            r.averageFrames = 2;
+            r.scanSpanDeg = 360.0;
+            r.discardFrames = 0;
+            r.lineTrajectory.validSzStartMm = 10.0;
+            r.lineTrajectory.validSzEndMm = 14.0;
+            r.lineTrajectory.szStartMm = 8.0;
+            r.lineTrajectory.szEndMm = 16.0;
+            r.lineTrajectory.dzStartMm = 8.0;
+            r.lineTrajectory.dzEndMm = 16.0;
+            r.lineTrajectory.triggerPitchMm = 0.5;
+            outMap->insert_or_assign(r.recipeId, std::move(r));
+        };
+        for (const auto pair : {PairId::P300_AREA, PairId::P600_AREA}) {
+            addDefault(pair, ScanKind::AreaPreview, "Standard Area Preview");
+            addDefault(pair, ScanKind::AreaDR, "Standard Area DR");
+            addDefault(pair, ScanKind::AreaStepCT, "Standard Area Step CT");
+            addDefault(pair, ScanKind::AreaContinuousCT, "Standard Area Cont. CT");
+        }
+        for (const auto pair : {PairId::P300_LINE, PairId::P600_LINE}) {
+            addDefault(pair, ScanKind::LineDR, "Standard Line DR");
+            addDefault(pair, ScanKind::LineCT, "Standard Line CT");
+        }
+    }
+
+    void loadOrInitializeApprovedRecipesLocked() {
+        const auto catPath = approvedCatalogPathLocked();
+        if (catPath.empty()) {
+            buildDefaultApprovedMapLocked(&approvedById);
+            approvedCatalogUnavailable = false;
+            approvedCatalogError.clear();
+            return;
+        }
+
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(catPath, ec);
+        if (ec) {
+            approvedById.clear();
+            approvedCatalogUnavailable = true;
+            approvedCatalogError = "无法访问已批准配方目录：" + ec.message();
+            alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                               "loadApprovedCatalog", approvedCatalogError, false);
+            return;
+        }
+
+        if (!exists) {
+            std::map<std::string, ScanRecipe> defaults;
+            buildDefaultApprovedMapLocked(&defaults);
+            std::string saveErr;
+            if (!writeApprovedCatalogToDiskLocked(defaults, &saveErr)) {
+                approvedById.clear();
+                approvedCatalogUnavailable = true;
+                approvedCatalogError = "初始化已批准配方目录失败：" + saveErr;
+                alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                                   "initApprovedCatalog", approvedCatalogError, false);
+                return;
+            }
+            approvedById = std::move(defaults);
+            approvedCatalogUnavailable = false;
+            approvedCatalogError.clear();
+            return;
+        }
+
+        QFile f(QString::fromStdWString(catPath.wstring()));
+        if (!f.open(QIODevice::ReadOnly)) {
+            approvedById.clear();
+            approvedCatalogUnavailable = true;
+            approvedCatalogError = "已批准配方目录不可读：" + f.errorString().toStdString();
+            alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                               "loadApprovedCatalog", approvedCatalogError, false);
+            return;
+        }
+
+        QJsonParseError parseErr{};
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &parseErr);
+        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            approvedById.clear();
+            approvedCatalogUnavailable = true;
+            approvedCatalogError = "已批准配方目录 JSON 解析损坏：" + parseErr.errorString().toStdString();
+            alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                               "loadApprovedCatalog", approvedCatalogError, false);
+            return;
+        }
+
+        const QJsonObject root = doc.object();
+        const auto fmtVal = root.value(QStringLiteral("formatVersion"));
+        if (!fmtVal.isDouble() || fmtVal.toDouble() != 1.0 ||
+            !root.value(QStringLiteral("recipes")).isArray()) {
+            approvedById.clear();
+            approvedCatalogUnavailable = true;
+            approvedCatalogError = "已批准配方目录版本或结构无效";
+            alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                               "loadApprovedCatalog", approvedCatalogError, false);
+            return;
+        }
+
+        std::map<std::string, ScanRecipe> parsed;
+        const QJsonArray arr = root.value(QStringLiteral("recipes")).toArray();
+        for (const auto &elem : arr) {
+            if (!elem.isObject()) {
+                approvedById.clear();
+                approvedCatalogUnavailable = true;
+                approvedCatalogError = "已批准配方目录包含损坏条目";
+                alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                                   "loadApprovedCatalog", approvedCatalogError, false);
+                return;
+            }
+            ScanRecipe r;
+            std::string entryErr;
+            if (!recipeFromJson(elem.toObject(), &r, &entryErr)) {
+                approvedById.clear();
+                approvedCatalogUnavailable = true;
+                approvedCatalogError = entryErr;
+                alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                                   "loadApprovedCatalog", approvedCatalogError, false);
+                return;
+            }
+            if (parsed.find(r.recipeId) != parsed.end()) {
+                approvedById.clear();
+                approvedCatalogUnavailable = true;
+                approvedCatalogError = "已批准配方目录包含重复 recipeId：" + r.recipeId;
+                alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                                   "loadApprovedCatalog", approvedCatalogError, false);
+                return;
+            }
+            parsed.insert_or_assign(r.recipeId, std::move(r));
+        }
+
+        approvedById = std::move(parsed);
+        approvedCatalogUnavailable = false;
+        approvedCatalogError.clear();
+        alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                           "loadApprovedCatalog",
+                           "Loaded " + std::to_string(approvedById.size()) + " approved recipes",
+                           true);
     }
 
     ~Impl() {
@@ -1365,6 +1875,22 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
     PreFlightReport rep;
     rep.estimatedSamples = calcPlannedSamples(recipe);
 
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->approvedCatalogUnavailable) {
+            rep.blockingReasons.push_back(
+                "已批准配方目录损坏或不可用：" + impl_->approvedCatalogError);
+        }
+    }
+    if (impl_->devices.isSessionLocked()) {
+        rep.blockingReasons.push_back(
+            "当前高权限会话已锁定，禁止启动采集或修改配方，请先解锁或切换账号");
+    }
+    if (impl_->devices.currentRole() == UserRole::Operator &&
+        !isApprovedRecipeExactMatch(recipe)) {
+        rep.blockingReasons.push_back(
+            "权限不足：操作员仅可执行未篡改且版本受控的已批准采集配方");
+    }
     if (impl_->devices.systemState() != SystemState::Idle) {
         rep.blockingReasons.push_back("系统当前非 Idle 空闲状态（可能正在采集、切换或处于 FaultLocked）");
     }
@@ -1536,10 +2062,198 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
     return rep;
 }
 
+std::vector<ScanRecipe> AcquisitionService::approvedRecipes(
+    std::optional<PairId> pairFilter) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->approvedCatalogUnavailable) return {};
+    std::vector<ScanRecipe> out;
+    for (const auto &kv : impl_->approvedById) {
+        if (!pairFilter.has_value() || kv.second.pair == *pairFilter) {
+            out.push_back(kv.second);
+        }
+    }
+    return out;
+}
+
+std::optional<ScanRecipe> AcquisitionService::approvedRecipe(
+    const std::string &recipeId) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->approvedCatalogUnavailable) return std::nullopt;
+    const auto it = impl_->approvedById.find(recipeId);
+    if (it == impl_->approvedById.end()) return std::nullopt;
+    return it->second;
+}
+
+std::optional<ScanRecipe> AcquisitionService::defaultApprovedRecipe(
+    PairId pair, ScanKind kind) const {
+    return approvedRecipe(canonicalApprovedId(pair, kind));
+}
+
+bool AcquisitionService::isApprovedCatalogAvailable() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return !impl_->approvedCatalogUnavailable;
+}
+
+std::string AcquisitionService::approvedCatalogError() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->approvedCatalogError;
+}
+
+void AcquisitionService::setApprovedCatalogWriteFailureForTest(bool fail) {
+    impl_->injectCatalogWriteFail.store(fail, std::memory_order_release);
+}
+
+CommandResult AcquisitionService::approveRecipe(const ScanRecipe &recipe,
+                                              ScanRecipe *outApproved) {
+    const auto cmdId = impl_->devices.nextCommandId();
+    const bool locked = impl_->devices.isSessionLocked();
+    const UserRole role = impl_->devices.currentRole();
+    if (locked || role == UserRole::Operator) {
+        impl_->alarms.recordAudit(
+            role, "RBAC", "AcquisitionService", {}, cmdId, "approveRecipe",
+            locked ? "权限拒绝：高权限会话已锁定，无法批准配方"
+                   : "权限拒绝：操作员无权审批或修订采集配方",
+            false);
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::PermissionDenied, "AcquisitionService",
+                            "approveRecipe",
+                            locked ? "会话已锁定：请先解锁后再审批配方"
+                                   : "权限不足：仅工程师或管理员可审批采集配方"),
+            cmdId);
+    }
+    if (recipe.recipeId.empty() || recipe.tubeKv <= 0.0 || recipe.tubeMicroAmp <= 0.0 ||
+        recipe.rateHz <= 0.0) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "AcquisitionService",
+                            "approveRecipe", "配方 ID、管压/管流或采集帧率参数无效"),
+            cmdId);
+    }
+    const bool linePair = isLinePair(recipe.pair);
+    const bool lineScan = (recipe.kind == ScanKind::LineDR || recipe.kind == ScanKind::LineCT);
+    if (linePair != lineScan) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "AcquisitionService",
+                            "approveRecipe", "配方扫描类型与源探组合不匹配"),
+            cmdId);
+    }
+
+    ScanRecipe stored = recipe;
+    stored.approvedBy = impl_->devices.currentUserId();
+    if (stored.approvedBy.empty()) stored.approvedBy = "engineer";
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->approvedCatalogUnavailable) {
+            impl_->alarms.recordAudit(
+                role, "RecipeApprove", "AcquisitionService", recipe.recipeId, cmdId,
+                "approveRecipe",
+                "拒绝审批：已批准配方目录损坏或不可用（" + impl_->approvedCatalogError + "）",
+                false);
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Storage, "AcquisitionService",
+                                "approveRecipe",
+                                "已批准配方目录不可用：" + impl_->approvedCatalogError),
+                cmdId);
+        }
+        auto stagedMap = impl_->approvedById;
+        const auto it = stagedMap.find(stored.recipeId);
+        const std::uint32_t prevVer = (it != stagedMap.end()) ? it->second.recipeVersion : 0;
+        stored.recipeVersion = std::max<std::uint32_t>(prevVer + 1, std::max<std::uint32_t>(1, recipe.recipeVersion));
+        if (stored.name.empty()) stored.name = stored.recipeId;
+        ScanRecipe roundTrip;
+        std::string valErr;
+        if (!recipeFromJson(recipeToJson(stored), &roundTrip, &valErr)) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::InvalidArgument, "AcquisitionService",
+                                "approveRecipe", valErr),
+                cmdId);
+        }
+        stagedMap.insert_or_assign(stored.recipeId, stored);
+
+        std::string saveErr;
+        if (!impl_->writeApprovedCatalogToDiskLocked(stagedMap, &saveErr)) {
+            impl_->alarms.recordAudit(
+                role, "RecipeApprove", "AcquisitionService", stored.recipeId, cmdId,
+                "approveRecipe", "审批持久化失败并已回滚：" + saveErr, false);
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Storage, "AcquisitionService",
+                                "approveRecipe", "保存已批准配方目录失败：" + saveErr),
+                cmdId);
+        }
+        impl_->approvedById = std::move(stagedMap);
+    }
+    if (outApproved) *outApproved = stored;
+    impl_->alarms.recordAudit(
+        role, "RecipeApprove", "AcquisitionService", stored.recipeId, cmdId,
+        "approveRecipe",
+        stored.recipeId + " v" + std::to_string(stored.recipeVersion) +
+            " by " + stored.approvedBy +
+            " (" + std::to_string(static_cast<int>(stored.tubeKv)) + "kV/" +
+            std::to_string(static_cast<int>(stored.tubeMicroAmp)) + "uA)",
+        true);
+    return CommandResult::success(cmdId);
+}
+
+bool AcquisitionService::isApprovedRecipeExactMatch(const ScanRecipe &candidate) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->approvedCatalogUnavailable) return false;
+    const auto it = impl_->approvedById.find(candidate.recipeId);
+    if (it == impl_->approvedById.end()) return false;
+    return recipeParametersMatch(candidate, it->second);
+}
+
 CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
                                            std::string *outRunId) {
     const auto cmdId = impl_->devices.nextCommandId();
-    const auto pre = validateRecipe(recipe);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->approvedCatalogUnavailable) {
+            impl_->alarms.recordAudit(
+                impl_->devices.currentRole(), "RecipeCatalog", "AcquisitionService",
+                recipe.recipeId, cmdId, "startRun",
+                "拒绝启动采集：已批准配方目录损坏或不可用（" + impl_->approvedCatalogError + "）",
+                false);
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Storage, "AcquisitionService",
+                                "startRun",
+                                "已批准配方目录不可用：" + impl_->approvedCatalogError),
+                cmdId);
+        }
+    }
+    if (impl_->devices.isSessionLocked()) {
+        impl_->alarms.recordAudit(
+            impl_->devices.currentRole(), "RBAC", "AcquisitionService", recipe.recipeId, cmdId,
+            "startRun", "权限拒绝：高权限会话已锁定，禁止启动采集任务", false);
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::PermissionDenied, "AcquisitionService",
+                            "startRun", "会话已锁定：请先解锁后再启动采集"),
+            cmdId);
+    }
+    ScanRecipe effectiveRecipe = recipe;
+    if (impl_->devices.currentRole() == UserRole::Operator) {
+        std::optional<ScanRecipe> matchedApproved;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            const auto it = impl_->approvedById.find(recipe.recipeId);
+            if (it != impl_->approvedById.end() &&
+                recipeParametersMatch(recipe, it->second)) {
+                matchedApproved = it->second;
+            }
+        }
+        if (!matchedApproved.has_value()) {
+            impl_->alarms.recordAudit(
+                impl_->devices.currentRole(), "RBAC", "AcquisitionService", recipe.recipeId, cmdId,
+                "startRun", "权限拒绝：操作员禁止提交未批准或已篡改的采集配方", false);
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::PermissionDenied, "AcquisitionService",
+                                "startRun", "权限不足：操作员仅可执行未篡改的已批准配方"),
+                cmdId);
+        }
+        effectiveRecipe = *matchedApproved;
+        if (effectiveRecipe.projectRoot.empty() && !recipe.projectRoot.empty()) {
+            effectiveRecipe.projectRoot = recipe.projectRoot;
+        }
+    }
+    const auto pre = validateRecipe(effectiveRecipe);
     if (!pre.passed) {
         std::ostringstream oss;
         for (std::size_t i = 0; i < pre.blockingReasons.size(); ++i) {
@@ -1570,7 +2284,7 @@ CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
     }
 
     const bool needMotion =
-        (recipe.kind != ScanKind::AreaDR && recipe.kind != ScanKind::AreaPreview);
+        (effectiveRecipe.kind != ScanKind::AreaDR && effectiveRecipe.kind != ScanKind::AreaPreview);
     DeviceLease lease{};
     const auto leaseRes = impl_->devices.acquireLease(
         runId, SystemState::Preparing, true, true, needMotion, &lease);
@@ -1587,9 +2301,9 @@ CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
 
         RunSummary sum;
         sum.runId = runId;
-        sum.recipeName = recipe.name;
-        sum.pair = recipe.pair;
-        sum.kind = recipe.kind;
+        sum.recipeName = effectiveRecipe.name;
+        sum.pair = effectiveRecipe.pair;
+        sum.kind = effectiveRecipe.kind;
         sum.state = RunState::Preparing;
         sum.counts.plannedSamples = pre.estimatedSamples;
         sum.startedAt = SystemClock::now();
@@ -1598,8 +2312,8 @@ CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
     if (outRunId) *outRunId = runId;
 
     // Freeze immutable copy of ScanRecipe!
-    impl_->worker = std::thread([this, recipe, runId, lease]() {
-        impl_->executeRunThread(recipe, runId, lease);
+    impl_->worker = std::thread([this, effectiveRecipe, runId, lease]() {
+        impl_->executeRunThread(effectiveRecipe, runId, lease);
     });
     return CommandResult::accepted(cmdId);
 }
@@ -1702,6 +2416,7 @@ std::optional<PreviewImagePacket> AcquisitionService::takeLatestPreview() {
 void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->defaultRoot = std::move(root);
+    impl_->loadOrInitializeApprovedRecipesLocked();
 }
 
 std::filesystem::path AcquisitionService::defaultProjectRoot() const {

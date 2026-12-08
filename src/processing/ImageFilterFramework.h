@@ -108,11 +108,24 @@ public:
         const FilterExecutionContext &ctx) const = 0;
 };
 
+inline bool isEnhanceRibbonPage(const QString &page) {
+    return page == QStringLiteral("图像增强与校准") || page == QStringLiteral("page.enhance") ||
+           page == QStringLiteral("Enhancement / Calibration") ||
+           page == QStringLiteral("Image Enhancement & Calibration");
+}
+
+inline bool isAdvancedRibbonPage(const QString &page) {
+    return page == QStringLiteral("高级复原与融合") || page == QStringLiteral("page.restore") ||
+           page == QStringLiteral("Restoration / Fusion") ||
+           page == QStringLiteral("Advanced Restoration & Fusion");
+}
+
 class ImageFilterRegistry final {
 public:
     static ImageFilterRegistry &instance();
 
     void registerAlgorithm(std::shared_ptr<IImageFilterAlgorithm> algorithm);
+    bool unregisterAlgorithm(const QString &id);
     std::vector<std::shared_ptr<IImageFilterAlgorithm>> all() const;
     std::shared_ptr<IImageFilterAlgorithm> find(const QString &id) const;
 

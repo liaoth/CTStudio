@@ -27,6 +27,7 @@ struct CommandPlacement {
     QString group;
     CommandSize size = CommandSize::Small;
     QString menu;
+    QString pageId;
 };
 struct PanelPlacement {
     DockLocation location = DockLocation::Right;

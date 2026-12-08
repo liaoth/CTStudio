@@ -1,0 +1,220 @@
+#include "CtModules.h"
+#include "modules/ModuleHelpers.h"
+
+#include "AppSettings.h"
+#include "Logging.h"
+#include "NotificationManager.h"
+#include "ui/components/LogPanel.h"
+#include "ui/components/StatusPanels.h"
+#include "ui/dialogs/SettingsDialog.h"
+#include "ui/windows/ImageWindow.h"
+
+#include <workbench/CommandRegistry.h>
+
+#include <QAction>
+#include <QApplication>
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeySequence>
+#include <QLabel>
+#include <QSet>
+#include <QTimer>
+#include <QUrl>
+
+namespace ct {
+
+using workbench::CommandSize;
+using workbench::DockLocation;
+
+LogModule::LogModule(workbench::WorkbenchShell &shell,
+                     acq::AcquisitionRuntime *runtime)
+    : shell_(shell), runtime_(runtime) {}
+
+LogModule::~LogModule() {
+    if (pollTimer_) {
+        pollTimer_->stop();
+        pollTimer_->disconnect();
+        delete pollTimer_;
+    }
+}
+
+QString LogModule::moduleId() const { return QStringLiteral("ct.logs"); }
+
+void LogModule::registerWith(workbench::WorkbenchContext &context) {
+    log_ = new LogPanel;
+    alarms_ = new AlarmPanel(runtime_);
+    tasks_ = new TaskQueuePanel(runtime_);
+    alarms_->onStatusFeedback = [this](const QString &msg, bool err) {
+        detail::reportModuleStatus(shell_, msg, err);
+    };
+    registered_ &= context.addPanel(QStringLiteral("panel.log"),
+        QCoreApplication::translate("CtStudio", "Acquisition Log"),
+        log_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
+    registered_ &= context.addPanel(QStringLiteral("panel.alarms"),
+        QCoreApplication::translate("CtStudio", "Device Alarms"),
+        alarms_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
+    registered_ &= context.addPanel(QStringLiteral("panel.tasks"),
+        QCoreApplication::translate("CtStudio", "Task Queue"),
+        tasks_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
+
+    const QString pDevice = QCoreApplication::translate("CtStudio", "Device");
+    const QString idDevice = QString::fromLatin1(pages::kDevice);
+    const QString grpLogs = QCoreApplication::translate("CtStudio", "Logs");
+
+    auto *clear = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "Clear Log View"), QStringLiteral("dismiss"));
+    QObject::connect(clear, &QAction::triggered, shell_.window(),
+        [this]() { if (log_) log_->clearLog(); });
+    registered_ &= context.addCommand(QStringLiteral("ct.log.clear"), clear,
+        {pDevice, grpLogs, CommandSize::Small, {}, idDevice});
+
+    auto *folder = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "Open Log Folder"), QStringLiteral("folder_open"));
+    QObject::connect(folder, &QAction::triggered, shell_.window(), []() {
+        const auto path = logging::logFilePath();
+        if (!path.empty()) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(
+                QString::fromStdWString(path.parent_path().wstring())));
+        }
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.log.folder"), folder,
+        {pDevice, grpLogs, CommandSize::Small, {}, idDevice});
+
+    if (runtime_) {
+        pollTimer_ = new QTimer(shell_.window());
+        pollTimer_->setInterval(500);
+        QObject::connect(pollTimer_, &QTimer::timeout, shell_.window(), [this]() {
+            const int target = runtime_->acquisition().isRunningOrPaused() ? 250 : 500;
+            if (pollTimer_ && pollTimer_->interval() != target) {
+                pollTimer_->setInterval(target);
+            }
+            if (alarms_ && alarms_->isVisible()) alarms_->refreshFromRuntime();
+            if (tasks_ && tasks_->isVisible()) tasks_->refreshFromRuntime();
+        });
+        pollTimer_->start();
+    }
+}
+
+SettingsModule::SettingsModule(workbench::WorkbenchShell &shell,
+                               acq::AcquisitionRuntime *runtime)
+    : shell_(shell), runtime_(runtime) {}
+
+QString SettingsModule::moduleId() const { return QStringLiteral("ct.settings"); }
+
+void SettingsModule::registerWith(workbench::WorkbenchContext &context) {
+    const QString pSettings = QCoreApplication::translate("CtStudio", "Settings");
+    const QString idSettings = QString::fromLatin1(pages::kSettings);
+
+    auto *settings = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "Settings..."), QStringLiteral("settings"),
+        QKeySequence(QStringLiteral("Ctrl+,")));
+    QObject::connect(settings, &QAction::triggered, shell_.window(), [this]() {
+        SettingsDialog dialog(shell_.window(), runtime_, &shell_.commands());
+        if (dialog.exec() != QDialog::Accepted) return;
+        NotificationManager::instance().syncPreferences();
+        const auto minLogLevel = static_cast<logging::Level>(
+            AppSettings::instance().minimumLogLevel());
+        for (auto *top : QApplication::topLevelWidgets()) {
+            if (!top) continue;
+            for (auto *panel : top->findChildren<LogPanel *>()) {
+                panel->setMinimumLevel(minLogLevel);
+            }
+        }
+        for (const auto &id : shell_.documentIds()) {
+            if (auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id))) {
+                image->applyDisplaySettings();
+            }
+        }
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.settings.open"), settings,
+        {pSettings, QCoreApplication::translate("CtStudio", "App Settings"), CommandSize::Large, {}, idSettings});
+
+    auto *exportBundle = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "Export Diagnostics..."), QStringLiteral("archive"));
+    QObject::connect(exportBundle, &QAction::triggered, shell_.window(), [this]() {
+        QString savedPath;
+        if (SettingsDialog::exportDiagnosticBundleInteractive(shell_.window(), runtime_, &savedPath)) {
+            detail::reportModuleStatus(
+                shell_, QCoreApplication::translate("CtStudio", "Exported offline diagnostics bundle: %1").arg(savedPath), false);
+        }
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.diag.bundle"), exportBundle,
+        {pSettings, QCoreApplication::translate("CtStudio", "Diagnostics"), CommandSize::Small, {}, idSettings});
+
+    registered_ &= context.addSettingsPage(QStringLiteral("ct.settings.info"),
+        QStringLiteral("CTStudio"), [](QWidget *parent) -> QWidget * {
+            return new QLabel(QCoreApplication::translate("CtStudio", "CTStudio Image and Device Workspace Settings"), parent);
+        });
+}
+
+void applySavedShortcuts(workbench::CommandRegistry &registry) {
+    const QString raw = AppSettings::instance().customShortcutsJson();
+    if (raw.isEmpty()) return;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+    if (!doc.isObject()) return;
+    const QJsonObject obj = doc.object();
+
+    const auto commands = registry.commands();
+    QHash<QString, QKeySequence> desired;
+    QSet<QString> customizedIds;
+    for (const auto &cmd : commands) {
+        if (!cmd.action) continue;
+        desired.insert(cmd.id, cmd.shortcutLocked ? cmd.defaultShortcut : cmd.action->shortcut());
+    }
+
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+        if (!it.value().isString()) continue;
+        const QString id = it.key();
+        if (!desired.contains(id) || registry.isShortcutLocked(id)) continue;
+        const QKeySequence seq = QKeySequence::fromString(it.value().toString(), QKeySequence::PortableText);
+        if (!seq.isEmpty() && registry.isShortcutReserved(seq, id)) continue;
+        desired.insert(id, seq);
+        customizedIds.insert(id);
+    }
+
+    QHash<QString, QKeySequence> accepted;
+    for (const auto &cmd : commands) {
+        if (cmd.action && cmd.shortcutLocked) {
+            accepted.insert(cmd.id, cmd.defaultShortcut);
+        }
+    }
+    auto conflictsWithAccepted = [&](const QKeySequence &seq, const QString &selfId) {
+        if (seq.isEmpty()) return false;
+        for (auto it = accepted.constBegin(); it != accepted.constEnd(); ++it) {
+            if (it.key() == selfId) continue;
+            if (workbench::CommandRegistry::shortcutsConflict(it.value(), seq)) return true;
+        }
+        return false;
+    };
+    for (const auto &cmd : commands) {
+        if (!cmd.action || cmd.shortcutLocked) continue;
+        const QKeySequence seq = desired.value(cmd.id);
+        if (!customizedIds.contains(cmd.id)) {
+            if (!conflictsWithAccepted(seq, cmd.id)) {
+                accepted.insert(cmd.id, seq);
+            } else {
+                accepted.insert(cmd.id, QKeySequence());
+            }
+        }
+    }
+    for (const auto &cmd : commands) {
+        if (!cmd.action || cmd.shortcutLocked || !customizedIds.contains(cmd.id)) continue;
+        const QKeySequence seq = desired.value(cmd.id);
+        if (!conflictsWithAccepted(seq, cmd.id)) {
+            accepted.insert(cmd.id, seq);
+        } else if (!conflictsWithAccepted(cmd.defaultShortcut, cmd.id)) {
+            accepted.insert(cmd.id, cmd.defaultShortcut);
+        } else {
+            accepted.insert(cmd.id, QKeySequence());
+        }
+    }
+
+    for (const auto &cmd : commands) {
+        if (!cmd.action || cmd.shortcutLocked) continue;
+        registry.setShortcut(cmd.id, accepted.value(cmd.id, cmd.defaultShortcut));
+    }
+}
+
+} // namespace ct

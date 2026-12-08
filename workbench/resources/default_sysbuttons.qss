@@ -1,0 +1,19 @@
+/* ============================================================================
+ * WorkbenchKit Default Window Button Bar Stylesheet Template
+ * ============================================================================ */
+
+SARibbonSystemToolButton {
+  color: @TEXT;
+  qproperty-glyphColor: @TEXT;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+}
+SARibbonSystemToolButton:hover {
+  background: @HOVER;
+}
+SARibbonSystemToolButton#SACloseWindowButton:hover {
+  background: #C42B1C;
+  color: #FFFFFF;
+  qproperty-glyphColor: #FFFFFF;
+}

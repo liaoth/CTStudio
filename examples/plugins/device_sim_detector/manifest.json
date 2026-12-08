@@ -1,0 +1,13 @@
+{
+  "formatVersion": 1,
+  "id": "com.ctstudio.example.sim_detector",
+  "name": "模拟平板探测器插件",
+  "version": "1.0.0",
+  "vendor": "CTStudio SDK Example",
+  "kind": "detector",
+  "abiMajor": 1,
+  "abiMinor": 0,
+  "architecture": "x64",
+  "library": "ct_plugin_sim_detector.dll",
+  "description": "演示纯 C ABI 扩展模拟探测器：支持连接、配置、启停、软件触发与 16-bit 帧采出。"
+}

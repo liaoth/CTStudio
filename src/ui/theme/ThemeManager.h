@@ -88,6 +88,7 @@ public:
 
     bool tokensLoadedFromJson() const;
     QString activeThemeKey() const;
+    int motionDurationMs(bool normal = true) const;
 
     const ct::theme::Tokens &tokens() const;
     const ct::theme::Tokens &tokens(bool dark) const;

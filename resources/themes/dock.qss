@@ -11,10 +11,13 @@ ads--CDockContainerWidget#ImageDockManager {
 }
 ads--CDockContainerWidget ads--CDockSplitter::handle,
 ads--CDockSplitter::handle {
-    background: @BORDER_SUB;
+    background: @SPLITTER_IDLE;
 }
 ads--CDockSplitter::handle:hover {
-    background: @ACCENT;
+    background: @SPLITTER_HOVER;
+}
+ads--CDockSplitter::handle:pressed {
+    background: @SPLITTER_PRESSED;
 }
 ads--CDockAreaTitleBar {
     background: @SHELL_BG;

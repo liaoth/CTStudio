@@ -802,9 +802,105 @@ TEST(WorkbenchKitTest, UnicodeLogDirectoryWritesAndRotatesAtTheExpectedPath) {
     EXPECT_TRUE(rotated.readAll().contains("unicode-path-regression"));
 }
 
+TEST(WorkbenchKitTest, LoggingCrossThreadDualSinkSelfAndCrossRemovalDoesNotDeadlock) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    workbench::logging::initialize(
+        std::filesystem::path(dir.path().toStdWString()) / L"logs",
+        "dual-sink-stress", false);
+    const auto cleanup = qScopeGuard([]() { workbench::logging::shutdown(); });
+
+    std::atomic<std::size_t> sinkAId{0};
+    std::atomic<std::size_t> sinkBId{0};
+    std::atomic<bool> startGate{false};
+    std::atomic<bool> stopEmitters{false};
+    std::atomic<bool> sinkAAlive{true};
+    std::atomic<bool> sinkBAlive{true};
+    std::atomic<int> uafHits{0};
+
+    // Register two sinks: sink A removes sink B inside its callback;
+    // sink B removes itself inside its callback; external thread also removes both.
+    const std::size_t idA = workbench::logging::addSink([&](const workbench::logging::Entry &entry) {
+        if (!sinkAAlive.load(std::memory_order_acquire)) ++uafHits;
+        if (entry.category == "cross-remove") {
+            const std::size_t target = sinkBId.load(std::memory_order_acquire);
+            if (target != 0) workbench::logging::removeSink(target);
+        }
+    });
+    const std::size_t idB = workbench::logging::addSink([&](const workbench::logging::Entry &entry) {
+        if (!sinkBAlive.load(std::memory_order_acquire)) ++uafHits;
+        if (entry.category == "self-remove") {
+            const std::size_t self = sinkBId.load(std::memory_order_acquire);
+            if (self != 0) workbench::logging::removeSink(self);
+        }
+    });
+    sinkAId.store(idA, std::memory_order_release);
+    sinkBId.store(idB, std::memory_order_release);
+
+    std::future<void> worker1 = std::async(std::launch::async, [&]() {
+        while (!startGate.load(std::memory_order_acquire)) std::this_thread::yield();
+        for (int i = 0; i < 150 && !stopEmitters.load(std::memory_order_acquire); ++i) {
+            workbench::logging::info(i % 2 == 0 ? "cross-remove" : "self-remove", "w1 {}", i);
+        }
+    });
+    std::future<void> worker2 = std::async(std::launch::async, [&]() {
+        while (!startGate.load(std::memory_order_acquire)) std::this_thread::yield();
+        for (int i = 0; i < 150 && !stopEmitters.load(std::memory_order_acquire); ++i) {
+            workbench::logging::info(i % 2 == 0 ? "self-remove" : "cross-remove", "w2 {}", i);
+        }
+    });
+
+    startGate.store(true, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+    std::future<void> externalRemover = std::async(std::launch::async, [&]() {
+        workbench::logging::removeSink(idB);
+        sinkBAlive.store(false, std::memory_order_release);
+        workbench::logging::removeSink(idA);
+        sinkAAlive.store(false, std::memory_order_release);
+    });
+
+    ASSERT_EQ(externalRemover.wait_for(std::chrono::seconds(5)), std::future_status::ready)
+        << "External removeSink timed out / deadlocked";
+    stopEmitters.store(true, std::memory_order_release);
+    ASSERT_EQ(worker1.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    ASSERT_EQ(worker2.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    externalRemover.get();
+    worker1.get();
+    worker2.get();
+    EXPECT_EQ(uafHits.load(), 0);
+}
+
+TEST(WorkbenchKitTest, StablePageIdsAndTranslatorSwitch) {
+    ASSERT_TRUE(workbench::installWorkbenchTranslator(*qApp, QStringLiteral("en_US")));
+    auto restoreZh = qScopeGuard([]() {
+        workbench::installWorkbenchTranslator(*qApp, QStringLiteral("zh_CN"));
+    });
+
+    workbench::WorkbenchShell enShell(app(QStringLiteral("wb-i18n-en")));
+    auto *actEn = new QAction(QStringLiteral("Open"), enShell.window());
+    ASSERT_TRUE(enShell.addCommand(QStringLiteral("wb.open"), actEn,
+                                   {QStringLiteral("File"), QStringLiteral("Main"),
+                                    workbench::CommandSize::Small, {}, QStringLiteral("page.file")}));
+    EXPECT_TRUE(enShell.pageIds().contains(QStringLiteral("page.file")));
+    EXPECT_TRUE(enShell.pageTitles().contains(QStringLiteral("Settings")));
+    EXPECT_TRUE(enShell.setCurrentPageById(QStringLiteral("page.file")));
+
+    ASSERT_TRUE(workbench::installWorkbenchTranslator(*qApp, QStringLiteral("zh_CN")));
+    workbench::WorkbenchShell zhShell(app(QStringLiteral("wb-i18n-zh")));
+    auto *actZh = new QAction(QStringLiteral("打开"), zhShell.window());
+    ASSERT_TRUE(zhShell.addCommand(QStringLiteral("wb.open"), actZh,
+                                   {QStringLiteral("文件"), QStringLiteral("主面板"),
+                                    workbench::CommandSize::Small, {}, QStringLiteral("page.file")}));
+    EXPECT_TRUE(zhShell.pageIds().contains(QStringLiteral("page.file")));
+    EXPECT_TRUE(zhShell.pageTitles().contains(QStringLiteral("设置")));
+    EXPECT_TRUE(zhShell.setCurrentPageById(QStringLiteral("page.file")));
+}
+
 int main(int argc, char **argv) {
     QApplication application(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
+    workbench::installWorkbenchTranslator(application, QStringLiteral("zh_CN"));
     const auto args = application.arguments();
     if (args.size() == 3 && args[1] == QStringLiteral("--logging-path-child")) {
         workbench::logging::initialize(std::filesystem::path(args[2].toStdWString()), "unicode", false);

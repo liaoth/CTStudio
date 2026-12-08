@@ -162,6 +162,27 @@ void AppSettings::setInterfaceDensity(int density) {
 bool AppSettings::highContrast() const { return boolValue("appearance/highContrast", false); }
 void AppSettings::setHighContrast(bool enabled) { setBoolValue("appearance/highContrast", enabled); }
 
+QString AppSettings::language() const {
+    const QString raw = settings_->value(QStringLiteral("appearance/language"), QStringLiteral("zh_CN"))
+                            .toString()
+                            .trimmed()
+                            .toLower();
+    if (raw.startsWith(QStringLiteral("en"))) {
+        return QStringLiteral("en_US");
+    }
+    return QStringLiteral("zh_CN");
+}
+
+void AppSettings::setLanguage(const QString &locale) {
+    const QString lower = locale.trimmed().toLower();
+    settings_->setValue(QStringLiteral("appearance/language"),
+                        lower.startsWith(QStringLiteral("en")) ? QStringLiteral("en_US")
+                                                               : QStringLiteral("zh_CN"));
+}
+
+bool AppSettings::reducedMotion() const { return boolValue("appearance/reducedMotion", false); }
+void AppSettings::setReducedMotion(bool enabled) { setBoolValue("appearance/reducedMotion", enabled); }
+
 void AppSettings::setThemeMode(ThemeMode mode) {
     settings_->setValue(QString::fromLatin1(kThemeMode), static_cast<int>(mode));
 }
@@ -511,6 +532,28 @@ QString AppSettings::customShortcutsJson() const {
 }
 void AppSettings::setCustomShortcutsJson(const QString &json) {
     settings_->setValue(QStringLiteral("shortcuts/overrides"), json);
+}
+
+QStringList AppSettings::disabledPluginIds() const {
+    QStringList list = settings_->value(QStringLiteral("plugins/disabledIds")).toStringList();
+    QStringList normalized;
+    for (const QString &item : list) {
+        const QString trimmed = item.trimmed();
+        if (!trimmed.isEmpty() && !normalized.contains(trimmed)) {
+            normalized.append(trimmed);
+        }
+    }
+    return normalized;
+}
+void AppSettings::setDisabledPluginIds(const QStringList &ids) {
+    QStringList normalized;
+    for (const QString &item : ids) {
+        const QString trimmed = item.trimmed();
+        if (!trimmed.isEmpty() && !normalized.contains(trimmed)) {
+            normalized.append(trimmed);
+        }
+    }
+    settings_->setValue(QStringLiteral("plugins/disabledIds"), normalized);
 }
 
 void AppSettings::save() { settings_->sync(); }

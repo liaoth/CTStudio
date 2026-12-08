@@ -14,6 +14,10 @@ namespace acq {
 class AcquisitionRuntime;
 }
 
+namespace ui {
+class SmoothTransitionHelper;
+}
+
 class SafetyStatusBanner final : public QFrame {
     Q_OBJECT
 public:
@@ -25,9 +29,16 @@ public:
     QString bannerState() const;
     QPushButton *beamOffButton() const;
     QPushButton *faultResetButton() const;
+    QPushButton *roleButton() const;
+    QPushButton *lockButton() const;
 
     std::function<void()> onRequestBeamOff;
     std::function<void()> onRequestFaultReset;
+    std::function<void()> onRequestSwitchAccount;
+    std::function<void()> onRequestLockSession;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
 
 private:
     void setDynamicPropertyIfChanged(QWidget *w, const char *name,
@@ -43,11 +54,14 @@ private:
     QLabel *stateLabel_ = nullptr;
     QLabel *readoutLabel_ = nullptr;
     QLabel *detailLabel_ = nullptr;
-    QLabel *roleBadge_ = nullptr;
+    QPushButton *roleButton_ = nullptr;
+    QPushButton *lockBtn_ = nullptr;
     QPushButton *faultResetBtn_ = nullptr;
     QPushButton *beamOffBtn_ = nullptr;
 
     QString currentBannerState_ = QStringLiteral("idle");
+    ui::SmoothTransitionHelper *statePulse_ = nullptr;
+    double pulseAlpha_ = 0.0;
     bool beamOffBusy_ = false;
     bool faultResetBusy_ = false;
 };

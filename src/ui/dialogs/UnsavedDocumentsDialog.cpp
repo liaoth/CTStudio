@@ -5,6 +5,7 @@
 
 #include <QAbstractItemView>
 #include <QCheckBox>
+#include <QCoreApplication>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -22,7 +23,7 @@ UnsavedDocumentsDialog::UnsavedDocumentsDialog(
     QWidget *parent)
     : QDialog(parent), entries_(entries) {
     setObjectName(QStringLiteral("UnsavedDocumentsDialog"));
-    setWindowTitle(contextTitle.isEmpty() ? QStringLiteral("保存未保存的图像修改") : contextTitle);
+    setWindowTitle(contextTitle.isEmpty() ? QCoreApplication::translate("CtStudio", "Save Unsaved Image Changes") : contextTitle);
     setModal(true);
     setMinimumSize(680, entries.size() <= 2 ? 270 : 350);
     resize(760, entries.size() <= 2 ? 290 : 390);
@@ -42,13 +43,13 @@ UnsavedDocumentsDialog::UnsavedDocumentsDialog(
     headTextCol->setSpacing(2);
     auto *titleLbl = new QLabel(
         entries_.size() == 1
-            ? QStringLiteral("以下图像存在未保存的像素修改")
-            : QStringLiteral("以下 %1 个图像存在未保存的像素修改或内存结果").arg(entries_.size()),
+            ? QCoreApplication::translate("CtStudio", "The following image has unsaved pixel modifications")
+            : QCoreApplication::translate("CtStudio", "The following %1 images have unsaved pixel modifications or in-memory results").arg(entries_.size()),
         this);
     titleLbl->setObjectName(QStringLiteral("PanelTitle"));
     summaryLabel_ = new QLabel(
         contextSummary.isEmpty()
-            ? QStringLiteral("勾选需要无损保存的图像；保存始终写入当前工作像素且不覆盖原始源文件。")
+            ? QCoreApplication::translate("CtStudio", "Check the images to save losslessly; saving writes the working pixels without modifying source files.")
             : contextSummary,
         this);
     summaryLabel_->setObjectName(QStringLiteral("PanelNote"));
@@ -69,9 +70,9 @@ UnsavedDocumentsDialog::UnsavedDocumentsDialog(
     table_ = new QTableWidget(static_cast<int>(entries_.size()), 3, card);
     table_->setObjectName(QStringLiteral("UnsavedDocumentsTable"));
     table_->setHorizontalHeaderLabels({
-        QStringLiteral("图像名称"),
-        QStringLiteral("来源类型"),
-        QStringLiteral("规格与状态")
+        QCoreApplication::translate("CtStudio", "Image Name"),
+        QCoreApplication::translate("CtStudio", "Source Type"),
+        QCoreApplication::translate("CtStudio", "Specification & Status")
     });
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -104,9 +105,9 @@ UnsavedDocumentsDialog::UnsavedDocumentsDialog(
 
     if (entries_.size() > 1) {
         auto *selRow = new QHBoxLayout;
-        auto *selAllBtn = new QPushButton(QStringLiteral("全选"), card);
+        auto *selAllBtn = new QPushButton(QCoreApplication::translate("CtStudio", "Select All"), card);
         selAllBtn->setProperty("variant", QStringLiteral("secondary"));
-        auto *selNoneBtn = new QPushButton(QStringLiteral("全不选"), card);
+        auto *selNoneBtn = new QPushButton(QCoreApplication::translate("CtStudio", "Select None"), card);
         selNoneBtn->setProperty("variant", QStringLiteral("secondary"));
         selRow->addWidget(selAllBtn);
         selRow->addWidget(selNoneBtn);
@@ -132,17 +133,21 @@ UnsavedDocumentsDialog::UnsavedDocumentsDialog(
     btnRow->addStretch(1);
 
     saveBtn_ = new QPushButton(
-        entries_.size() == 1 ? QStringLiteral("保存并关闭") : QStringLiteral("保存所选并关闭"), this);
+        entries_.size() == 1 ? QCoreApplication::translate("CtStudio", "Save and Close")
+                             : QCoreApplication::translate("CtStudio", "Save Selected and Close"),
+        this);
     saveBtn_->setObjectName(QStringLiteral("UnsavedSaveButton"));
     saveBtn_->setProperty("variant", QStringLiteral("primary"));
     saveBtn_->setDefault(true);
 
     discardBtn_ = new QPushButton(
-        entries_.size() == 1 ? QStringLiteral("放弃修改") : QStringLiteral("全部放弃"), this);
+        entries_.size() == 1 ? QCoreApplication::translate("CtStudio", "Discard Changes")
+                             : QCoreApplication::translate("CtStudio", "Discard All"),
+        this);
     discardBtn_->setObjectName(QStringLiteral("UnsavedDiscardButton"));
     discardBtn_->setProperty("variant", QStringLiteral("secondary"));
 
-    cancelBtn_ = new QPushButton(QStringLiteral("取消"), this);
+    cancelBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Cancel"), this);
     cancelBtn_->setObjectName(QStringLiteral("UnsavedCancelButton"));
     cancelBtn_->setProperty("variant", QStringLiteral("secondary"));
 

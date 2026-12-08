@@ -1,0 +1,2046 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE TS>
+<TS version="2.1" language="zh_CN">
+<context>
+    <name>CtStudio</name>
+    <message>
+        <source> (%1 s remaining)</source>
+        <translation>（剩余 %1 秒）</translation>
+    </message>
+    <message>
+        <source>%1 acquisition run(s)</source>
+        <translation>共 %1 条采集任务</translation>
+    </message>
+    <message>
+        <source>%1 bytes/frame · %2 readable slices (%3 extra bytes)</source>
+        <translation>单帧 %1 字节 · 可读 %2 层（剩余 %3 字节）</translation>
+    </message>
+    <message>
+        <source>%1 windows</source>
+        <translation>%1 窗口</translation>
+    </message>
+    <message>
+        <source>%1 × %2 (%3 slices) · %4</source>
+        <translation>%1 × %2 (%3层) · %4</translation>
+    </message>
+    <message>
+        <source>%1 × %2 · %3 · Slice %4/%5</source>
+        <translation>%1 × %2 · %3 · 第 %4/%5 层</translation>
+    </message>
+    <message>
+        <source>0 windows</source>
+        <translation>0 窗口</translation>
+    </message>
+    <message>
+        <source>16-bit Signed (Int16)</source>
+        <translation>16-bit 有符号 (Int16)</translation>
+    </message>
+    <message>
+        <source>16-bit Unsigned (UInt16)</source>
+        <translation>16-bit 无符号 (UInt16)</translation>
+    </message>
+    <message>
+        <source>2D Fourier spectrum &amp; notch/bandpass frequency filtering</source>
+        <translation>2D 傅里叶频谱与频域陷波/带通滤波</translation>
+    </message>
+    <message>
+        <source>300kV Area</source>
+        <translation>300kV 面阵</translation>
+    </message>
+    <message>
+        <source>300kV Line</source>
+        <translation>300kV 线阵</translation>
+    </message>
+    <message>
+        <source>32-bit Float (Float32)</source>
+        <translation>32-bit 浮点 (Float32)</translation>
+    </message>
+    <message>
+        <source>600kV Area</source>
+        <translation>600kV 面阵</translation>
+    </message>
+    <message>
+        <source>600kV Line</source>
+        <translation>600kV 线阵</translation>
+    </message>
+    <message>
+        <source>8-bit Unsigned (UInt8)</source>
+        <translation>8-bit 无符号 (UInt8)</translation>
+    </message>
+    <message>
+        <source>; </source>
+        <translation>；</translation>
+    </message>
+    <message>
+        <source>Aborted</source>
+        <translation>已中止</translation>
+    </message>
+    <message>
+        <source>Acknowledge</source>
+        <translation>确认已读</translation>
+    </message>
+    <message>
+        <source>Acknowledged</source>
+        <translation>已确认</translation>
+    </message>
+    <message>
+        <source>Acquiring</source>
+        <translation>采集中</translation>
+    </message>
+    <message>
+        <source>Acquiring · %1 / %2</source>
+        <translation>采集中 · %1 / %2</translation>
+    </message>
+    <message>
+        <source>Acquisition &amp; Safety</source>
+        <translation>采集与安全</translation>
+    </message>
+    <message>
+        <source>Acquisition History</source>
+        <translation>采集记录</translation>
+    </message>
+    <message>
+        <source>Acquisition Log</source>
+        <translation>采集日志</translation>
+    </message>
+    <message>
+        <source>Active</source>
+        <translation>当前存在</translation>
+    </message>
+    <message>
+        <source>Active Alarms: %1</source>
+        <translation>当前活动告警：%1</translation>
+    </message>
+    <message>
+        <source>Active Alarms: %1 · Total History: %2</source>
+        <translation>当前活动告警：%1 · 历史总计：%2</translation>
+    </message>
+    <message>
+        <source>Active account &amp; role. Click to switch account or sign in to a privileged role</source>
+        <translation>当前登录账号与权限，点击切换账号或登录高权限角色</translation>
+    </message>
+    <message>
+        <source>Active account switched to %1</source>
+        <translation>当前登录账号已切换为 %1</translation>
+    </message>
+    <message>
+        <source>Active optical pair: %1 (%2)</source>
+        <translation>当前光路组合：%1 (%2)</translation>
+    </message>
+    <message>
+        <source>Adjust theme palette, UI font scale, density, language and accessibility options; theme changes preview immediately.</source>
+        <translation>调整主题配色、界面字号、控件密度、显示语言与无障碍选项；主题改动即时预览。</translation>
+    </message>
+    <message>
+        <source>Admin</source>
+        <translation>管理员</translation>
+    </message>
+    <message>
+        <source>Alarm Details</source>
+        <translation>告警详情</translation>
+    </message>
+    <message>
+        <source>All Drives</source>
+        <translation>全部磁盘</translation>
+    </message>
+    <message>
+        <source>All Files (*.*);;Raw Binary (*.raw *.bin *.img *.vol)</source>
+        <translation>所有文件 (*.*);;原始二进制 (*.raw *.bin *.img *.vol)</translation>
+    </message>
+    <message>
+        <source>All Samples</source>
+        <translation>全部示例</translation>
+    </message>
+    <message>
+        <source>An acquisition task is currently running or paused.
+Exiting will safely abort the task, shut down both X-ray sources, and stop all motion axes.
+Continue exiting?</source>
+        <translation>当前采集任务正在执行或处于暂停边界。
+退出将安全中止当前任务、关闭双射线源并停止所有运动轴。
+确定继续退出吗？</translation>
+    </message>
+    <message>
+        <source>An acquisition task is currently running.
+Before switching pairs, the active task must stop, both sources beam off, and all axes halt.
+Stop safely and switch to %1 now?</source>
+        <translation>当前采集任务正在运行。
+切换工作组合前必须安全中止当前任务、确认双源关束并停止所有运动轴。
+是否立即安全中止并切换至 %1？</translation>
+    </message>
+    <message>
+        <source>App Settings</source>
+        <translation>应用设置</translation>
+    </message>
+    <message>
+        <source>Appearance &amp; Accessibility</source>
+        <translation>外观与无障碍</translation>
+    </message>
+    <message>
+        <source>Application</source>
+        <translation>应用</translation>
+    </message>
+    <message>
+        <source>Application Settings</source>
+        <translation>应用设置</translation>
+    </message>
+    <message>
+        <source>Are you sure you want to exit CTStudio?</source>
+        <translation>确定退出 CTStudio？</translation>
+    </message>
+    <message>
+        <source>Area Continuous CT (Cont. CT)</source>
+        <translation>面阵连续飞拍 CT (Cont. CT)</translation>
+    </message>
+    <message>
+        <source>Area DR</source>
+        <translation>面阵 DR</translation>
+    </message>
+    <message>
+        <source>Area DR Exposure (Area DR)</source>
+        <translation>面阵 DR 拍片 (Area DR)</translation>
+    </message>
+    <message>
+        <source>Area Live Preview (Preview)</source>
+        <translation>面阵实时预览 (Preview)</translation>
+    </message>
+    <message>
+        <source>Area Preview</source>
+        <translation>面阵预览</translation>
+    </message>
+    <message>
+        <source>Area Step CT (Step CT)</source>
+        <translation>面阵步进 CT (Step CT)</translation>
+    </message>
+    <message>
+        <source>At least 6 characters</source>
+        <translation>至少 6 位字符</translation>
+    </message>
+    <message>
+        <source>Attempt to reset FaultLocked latch after confirming interlock recovery</source>
+        <translation>在确认安全联锁恢复后尝试复位 FaultLocked 锁存</translation>
+    </message>
+    <message>
+        <source>Auto W/L</source>
+        <translation>自动窗宽窗位</translation>
+    </message>
+    <message>
+        <source>Balanced</source>
+        <translation>均衡</translation>
+    </message>
+    <message>
+        <source>Beam Off (F12)</source>
+        <translation>软件关束 (F12)</translation>
+    </message>
+    <message>
+        <source>Big-Endian (MSB)</source>
+        <translation>大端字节序 (Big-Endian / MSB)</translation>
+    </message>
+    <message>
+        <source>Blocked: %1</source>
+        <translation>启动阻碍：%1</translation>
+    </message>
+    <message>
+        <source>Both X-ray sources confirmed beam-off</source>
+        <translation>双源 X-Ray 已全部关束确认</translation>
+    </message>
+    <message>
+        <source>Bottom</source>
+        <translation>底部</translation>
+    </message>
+    <message>
+        <source>Boundary Pause</source>
+        <translation>边界暂停</translation>
+    </message>
+    <message>
+        <source>Browse / Select</source>
+        <translation>浏览/选择</translation>
+    </message>
+    <message>
+        <source>Browse...</source>
+        <translation>浏览…</translation>
+    </message>
+    <message>
+        <source>Building multi-view dockable workbench...</source>
+        <translation>正在构建多视图停靠工作台…</translation>
+    </message>
+    <message>
+        <source>Built-in demo accounts: operator / engineer / admin (Admin must change password on first sign-in)</source>
+        <translation>内置演示账号：operator / engineer / admin（管理员首次登录须改密）</translation>
+    </message>
+    <message>
+        <source>Byte Order</source>
+        <translation>字节序</translation>
+    </message>
+    <message>
+        <source>CTStudio Image and Device Workspace Settings</source>
+        <translation>CTStudio 图像与设备工作区设置</translation>
+    </message>
+    <message>
+        <source>CTStudio Industrial X-Ray &amp; CT Workstation</source>
+        <translation>CTStudio 工业射线与CT工作站</translation>
+    </message>
+    <message>
+        <source>CTStudio Settings</source>
+        <translation>CTStudio 设置</translation>
+    </message>
+    <message>
+        <source>CTStudio Workstation Configuration</source>
+        <translation>CTStudio 工作站配置</translation>
+    </message>
+    <message>
+        <source>CTStudio modules contain duplicate command or panel IDs.</source>
+        <translation>CTStudio 模块包含重复命令或面板 ID。</translation>
+    </message>
+    <message>
+        <source>Calibration &amp; Averaging</source>
+        <translation>校准与平均</translation>
+    </message>
+    <message>
+        <source>Calibration &amp; Results</source>
+        <translation>标定与结果</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <source>Candidate dimensions inferred from header bytes or file size</source>
+        <translation>优先从文件头跳过字节中猜测的宽高候选</translation>
+    </message>
+    <message>
+        <source>Cannot overwrite source file; choose another filename.</source>
+        <translation>不能覆盖源文件，请选择其他文件名。</translation>
+    </message>
+    <message>
+        <source>Change Password</source>
+        <translation>修改账号密码</translation>
+    </message>
+    <message>
+        <source>Change Password (%1)</source>
+        <translation>修改账号密码 (%1)</translation>
+    </message>
+    <message>
+        <source>Change Sign-In Password</source>
+        <translation>修改登录口令</translation>
+    </message>
+    <message>
+        <source>Check the images to save losslessly; saving writes the working pixels without modifying source files.</source>
+        <translation>勾选需要无损保存的图像；保存始终写入当前工作像素且不覆盖原始源文件。</translation>
+    </message>
+    <message>
+        <source>Clear</source>
+        <translation>清空</translation>
+    </message>
+    <message>
+        <source>Clear Cleared History</source>
+        <translation>清理已解除历史</translation>
+    </message>
+    <message>
+        <source>Clear Log View</source>
+        <translation>清空日志视图</translation>
+    </message>
+    <message>
+        <source>Clear Measurements</source>
+        <translation>清空测量</translation>
+    </message>
+    <message>
+        <source>Cleared</source>
+        <translation>已解除</translation>
+    </message>
+    <message>
+        <source>Cleared all measurements in active image window (Ctrl+Z to undo)</source>
+        <translation>已清空当前图像窗口的全部测量项（支持 Ctrl+Z 撤销）</translation>
+    </message>
+    <message>
+        <source>Clears resolved alarm history only; active hardware faults remain latched (T23)</source>
+        <translation>仅清理已解除的历史告警，绝不清除仍存在的设备故障（T23）</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>关闭</translation>
+    </message>
+    <message>
+        <source>Close All</source>
+        <translation>关闭全部</translation>
+    </message>
+    <message>
+        <source>Close Current</source>
+        <translation>关闭当前</translation>
+    </message>
+    <message>
+        <source>Close Image</source>
+        <translation>关闭图像</translation>
+    </message>
+    <message>
+        <source>Close Images</source>
+        <translation>关闭图像</translation>
+    </message>
+    <message>
+        <source>Close Others</source>
+        <translation>关闭其他标签</translation>
+    </message>
+    <message>
+        <source>Close all %1 image windows?</source>
+        <translation>关闭全部 %1 个图像窗口？</translation>
+    </message>
+    <message>
+        <source>Color Theme</source>
+        <translation>外观主题</translation>
+    </message>
+    <message>
+        <source>Comfortable</source>
+        <translation>宽松</translation>
+    </message>
+    <message>
+        <source>Compact</source>
+        <translation>紧凑</translation>
+    </message>
+    <message>
+        <source>Compare Original</source>
+        <translation>原图对比</translation>
+    </message>
+    <message>
+        <source>Completed</source>
+        <translation>已完成</translation>
+    </message>
+    <message>
+        <source>Configure default image paths, initial viewer scaling, and export formats.</source>
+        <translation>配置默认图像读写路径、看片初始缩放与导出格式。</translation>
+    </message>
+    <message>
+        <source>Configure defaults for enhancement, calibration, W/L mapping, FFT filtering, and multi-image fusion.</source>
+        <translation>配置图像增强、校准、窗宽拉伸、频域滤波与多图融合的默认参数。</translation>
+    </message>
+    <message>
+        <source>Configure log filtering and retention, export diagnostic bundles, and view version information.</source>
+        <translation>配置日志过滤与保留策略，导出排障包及查看软件版本信息。</translation>
+    </message>
+    <message>
+        <source>Confirm Exit During Acquisition</source>
+        <translation>采集中退出确认</translation>
+    </message>
+    <message>
+        <source>Confirm New Password</source>
+        <translation>确认新密码</translation>
+    </message>
+    <message>
+        <source>Confirm Pair Switch</source>
+        <translation>切换工作组合确认</translation>
+    </message>
+    <message>
+        <source>Confirm Password Change</source>
+        <translation>确认修改密码</translation>
+    </message>
+    <message>
+        <source>Confirmed OFF</source>
+        <translation>已确认 OFF</translation>
+    </message>
+    <message>
+        <source>Confirmed Stopped</source>
+        <translation>已确认静止</translation>
+    </message>
+    <message>
+        <source>Connected to real hardware devices</source>
+        <translation>已连接真实硬件设备</translation>
+    </message>
+    <message>
+        <source>Cont. CT</source>
+        <translation>连续 CT</translation>
+    </message>
+    <message>
+        <source>Content</source>
+        <translation>内容</translation>
+    </message>
+    <message>
+        <source>Control vertical spacing of buttons, tables, and tab strips</source>
+        <translation>控制按钮、表格与标签栏的垂直留白</translation>
+    </message>
+    <message>
+        <source>Copy Full Path</source>
+        <translation>复制完整路径</translation>
+    </message>
+    <message>
+        <source>Count</source>
+        <translation>次数</translation>
+    </message>
+    <message>
+        <source>Critical</source>
+        <translation>严重</translation>
+    </message>
+    <message>
+        <source>Crosshair</source>
+        <translation>十字焦点</translation>
+    </message>
+    <message>
+        <source>Current Password</source>
+        <translation>当前密码</translation>
+    </message>
+    <message>
+        <source>Custom / RAW Image Import</source>
+        <translation>自定义 / RAW 图像导入</translation>
+    </message>
+    <message>
+        <source>Customize keyboard shortcuts (Ctrl+S Save Layout is reserved); changes take effect immediately on save.</source>
+        <translation>自定义常用功能的组合键绑定（保留 Ctrl+S 保存布局），修改保存后立即生效。</translation>
+    </message>
+    <message>
+        <source>Customize measurement annotation styling, units, precision, edge detection, and crosshair defaults.</source>
+        <translation>自定义测量标注的外观、单位、精度、寻边参数及图像十字焦点样式。</translation>
+    </message>
+    <message>
+        <source>Dark Field Calibration</source>
+        <translation>暗场校正</translation>
+    </message>
+    <message>
+        <source>Deconvolution</source>
+        <translation>反卷积</translation>
+    </message>
+    <message>
+        <source>Default layout restored</source>
+        <translation>已恢复默认布局</translation>
+    </message>
+    <message>
+        <source>Defect Correction</source>
+        <translation>坏点校正</translation>
+    </message>
+    <message>
+        <source>Delete</source>
+        <translation>删除</translation>
+    </message>
+    <message>
+        <source>Desktop</source>
+        <translation>桌面</translation>
+    </message>
+    <message>
+        <source>Detach</source>
+        <translation>浮动窗口</translation>
+    </message>
+    <message>
+        <source>Details</source>
+        <translation>说明</translation>
+    </message>
+    <message>
+        <source>Detector</source>
+        <translation>探测器</translation>
+    </message>
+    <message>
+        <source>Device</source>
+        <translation>设备</translation>
+    </message>
+    <message>
+        <source>Device Alarms</source>
+        <translation>设备告警</translation>
+    </message>
+    <message>
+        <source>Devices and interlock status refreshed</source>
+        <translation>设备与联锁状态已同步刷新</translation>
+    </message>
+    <message>
+        <source>Diagnostics</source>
+        <translation>诊断</translation>
+    </message>
+    <message>
+        <source>Diagnostics &amp; About</source>
+        <translation>诊断与关于</translation>
+    </message>
+    <message>
+        <source>Disable 80-120 ms smooth hover and banner transitions for instant feedback</source>
+        <translation>关闭 80–120 ms 平滑悬停和状态栏过渡动效，改为即时响应</translation>
+    </message>
+    <message>
+        <source>Disable Plugin</source>
+        <translation>禁用插件</translation>
+    </message>
+    <message>
+        <source>Discard All</source>
+        <translation>全部放弃</translation>
+    </message>
+    <message>
+        <source>Discard Changes</source>
+        <translation>放弃修改</translation>
+    </message>
+    <message>
+        <source>Discard Frames</source>
+        <translation>残影丢帧</translation>
+    </message>
+    <message>
+        <source>Discovered Plugins &amp; Status</source>
+        <translation>已发现插件与状态</translation>
+    </message>
+    <message>
+        <source>Display &amp; Histogram</source>
+        <translation>显示与直方图</translation>
+    </message>
+    <message>
+        <source>Display Language</source>
+        <translation>界面语言</translation>
+    </message>
+    <message>
+        <source>Displayed Image (Window/Level &amp; Invert)</source>
+        <translation>当前显示效果（窗宽窗位/反相）</translation>
+    </message>
+    <message>
+        <source>Dock Again</source>
+        <translation>重新停靠</translation>
+    </message>
+    <message>
+        <source>Dock Panels</source>
+        <translation>停靠面板</translation>
+    </message>
+    <message>
+        <source>Documents</source>
+        <translation>文档</translation>
+    </message>
+    <message>
+        <source>Draft</source>
+        <translation>草稿</translation>
+    </message>
+    <message>
+        <source>Drive %1</source>
+        <translation>磁盘 %1</translation>
+    </message>
+    <message>
+        <source>Edge Calibration</source>
+        <translation>寻边标定</translation>
+    </message>
+    <message>
+        <source>Emergency Beam Off</source>
+        <translation>紧急关束</translation>
+    </message>
+    <message>
+        <source>Enable High Contrast</source>
+        <translation>启用高对比度</translation>
+    </message>
+    <message>
+        <source>Enable Plugin</source>
+        <translation>启用插件</translation>
+    </message>
+    <message>
+        <source>Engineer</source>
+        <translation>工程师</translation>
+    </message>
+    <message>
+        <source>Enhance text and control boundary contrast for low-light or accessibility needs</source>
+        <translation>强化文字与控件边界对比度，便于弱光或无障碍环境</translation>
+    </message>
+    <message>
+        <source>Enhancement / Calibration</source>
+        <translation>图像增强与校准</translation>
+    </message>
+    <message>
+        <source>Enter current and new password (at least 6 characters and different from current).</source>
+        <translation>请输入当前口令与新口令（至少 6 位且不同于原密码）。</translation>
+    </message>
+    <message>
+        <source>Enter directory path and press Enter</source>
+        <translation>输入目录路径并回车</translation>
+    </message>
+    <message>
+        <source>Enter directory path and press Enter; leave blank to show all drives.</source>
+        <translation>输入目录路径并回车；留空显示此电脑全部磁盘。</translation>
+    </message>
+    <message>
+        <source>Enter password</source>
+        <translation>请输入登录密码</translation>
+    </message>
+    <message>
+        <source>Error</source>
+        <translation>错误</translation>
+    </message>
+    <message>
+        <source>Exact match: %1 bytes/frame · %2 slices (0 extra bytes)</source>
+        <translation>精确匹配：单帧 %1 字节 · 共 %2 层切片（无多余字节）</translation>
+    </message>
+    <message>
+        <source>Exit</source>
+        <translation>退出</translation>
+    </message>
+    <message>
+        <source>Exit Application</source>
+        <translation>退出软件</translation>
+    </message>
+    <message>
+        <source>Exit CTStudio</source>
+        <translation>退出 CTStudio</translation>
+    </message>
+    <message>
+        <source>Export Diagnostics...</source>
+        <translation>导出诊断包…</translation>
+    </message>
+    <message>
+        <source>Exported offline diagnostics bundle: %1</source>
+        <translation>已导出离线诊断包：%1</translation>
+    </message>
+    <message>
+        <source>FFT Filter</source>
+        <translation>FFT 滤波</translation>
+    </message>
+    <message>
+        <source>FFT Frequency Filter</source>
+        <translation>FFT 频域滤波</translation>
+    </message>
+    <message>
+        <source>Failed</source>
+        <translation>失败</translation>
+    </message>
+    <message>
+        <source>Failed to Restore Layout</source>
+        <translation>布局恢复失败</translation>
+    </message>
+    <message>
+        <source>Failed to Save Layout</source>
+        <translation>布局保存失败</translation>
+    </message>
+    <message>
+        <source>Failed to restore layout: %1</source>
+        <translation>布局恢复失败：%1</translation>
+    </message>
+    <message>
+        <source>Failed to save image: %1</source>
+        <translation>保存图像失败：%1</translation>
+    </message>
+    <message>
+        <source>Failed to save layout: %1</source>
+        <translation>布局保存失败：%1</translation>
+    </message>
+    <message>
+        <source>Fault Locked</source>
+        <translation>故障锁定</translation>
+    </message>
+    <message>
+        <source>Field Hardware Safety Alert</source>
+        <translation>现场硬件安全告警</translation>
+    </message>
+    <message>
+        <source>File</source>
+        <translation>文件</translation>
+    </message>
+    <message>
+        <source>File Explorer</source>
+        <translation>文件浏览</translation>
+    </message>
+    <message>
+        <source>File already exists. Overwrite?
+%1</source>
+        <translation>文件已存在，是否覆盖？
+%1</translation>
+    </message>
+    <message>
+        <source>File: %1  (%2 bytes)</source>
+        <translation>文件：%1  (%2 字节)</translation>
+    </message>
+    <message>
+        <source>Files &amp; Images</source>
+        <translation>文件与图像</translation>
+    </message>
+    <message>
+        <source>Finalizing</source>
+        <translation>收尾中</translation>
+    </message>
+    <message>
+        <source>First Sign-In Security Policy: Please Change Default Password</source>
+        <translation>首次登录安全要求：请修改默认密码</translation>
+    </message>
+    <message>
+        <source>Fit Window</source>
+        <translation>适应窗口</translation>
+    </message>
+    <message>
+        <source>Flat Field Calibration</source>
+        <translation>平场校正</translation>
+    </message>
+    <message>
+        <source>Float Current</source>
+        <translation>浮动当前</translation>
+    </message>
+    <message>
+        <source>Flow</source>
+        <translation>流程</translation>
+    </message>
+    <message>
+        <source>Focus Image</source>
+        <translation>专注当前图像</translation>
+    </message>
+    <message>
+        <source>Follow System</source>
+        <translation>跟随系统</translation>
+    </message>
+    <message>
+        <source>For live acquisition preview, take a snapshot first or use "Save As / Export"</source>
+        <translation>实时采集预览请先执行快照或使用「另存为／导出」</translation>
+    </message>
+    <message>
+        <source>Format</source>
+        <translation>格式</translation>
+    </message>
+    <message>
+        <source>Format Preset</source>
+        <translation>客户格式预设</translation>
+    </message>
+    <message>
+        <source>Frame Average</source>
+        <translation>多帧平均</translation>
+    </message>
+    <message>
+        <source>Frame Averaging</source>
+        <translation>多帧平均</translation>
+    </message>
+    <message>
+        <source>Frame requires %1 bytes, exceeding available payload (%2 bytes)</source>
+        <translation>单帧需 %1 字节，超过可用载荷（%2 字节）</translation>
+    </message>
+    <message>
+        <source>Frames / Projections</source>
+        <translation>帧数/投影数</translation>
+    </message>
+    <message>
+        <source>Frequency &amp; Morphology</source>
+        <translation>频域与形态学</translation>
+    </message>
+    <message>
+        <source>Generating preview in background...</source>
+        <translation>正在后台生成预览…</translation>
+    </message>
+    <message>
+        <source>Geometric Measurement</source>
+        <translation>几何测量</translation>
+    </message>
+    <message>
+        <source>Grayscale Profile</source>
+        <translation>灰度剖面</translation>
+    </message>
+    <message>
+        <source>HDR Fusion</source>
+        <translation>HDR 融合</translation>
+    </message>
+    <message>
+        <source>HV emission active · Click button on right or press F12 for Beam Off</source>
+        <translation>高压出束中 · 软件关束请点右侧按钮或按 F12</translation>
+    </message>
+    <message>
+        <source>Hardware fault reset completed</source>
+        <translation>硬件故障已复位</translation>
+    </message>
+    <message>
+        <source>Header Guess</source>
+        <translation>头信息猜测</translation>
+    </message>
+    <message>
+        <source>Header Skip</source>
+        <translation>跳过字节数</translation>
+    </message>
+    <message>
+        <source>Height</source>
+        <translation>图像高度</translation>
+    </message>
+    <message>
+        <source>Hide to Tray</source>
+        <translation>隐藏到托盘</translation>
+    </message>
+    <message>
+        <source>High Contrast Mode</source>
+        <translation>高对比度模式</translation>
+    </message>
+    <message>
+        <source>ID</source>
+        <translation>ID</translation>
+    </message>
+    <message>
+        <source>Idle</source>
+        <translation>待机</translation>
+    </message>
+    <message>
+        <source>Image</source>
+        <translation>图像</translation>
+    </message>
+    <message>
+        <source>Image Acquisition</source>
+        <translation>图像采集</translation>
+    </message>
+    <message>
+        <source>Image Name</source>
+        <translation>图像名称</translation>
+    </message>
+    <message>
+        <source>Image Processing</source>
+        <translation>图像处理</translation>
+    </message>
+    <message>
+        <source>Image Processing Parameters</source>
+        <translation>图像处理参数</translation>
+    </message>
+    <message>
+        <source>Image Registration</source>
+        <translation>图像配准</translation>
+    </message>
+    <message>
+        <source>Image Stitching</source>
+        <translation>图像拼接</translation>
+    </message>
+    <message>
+        <source>Image Window</source>
+        <translation>图像窗口</translation>
+    </message>
+    <message>
+        <source>Images are always saved as new files; the original source file is never overwritten.
+Source pixels preserve Mono8/Mono16 in PNG/TIFF, and map 16-bit dynamic range linearly to 8-bit for BMP/JPEG; Displayed Image uses the 8-bit display cache.</source>
+        <translation>图像始终另存为新文件；源文件不会被覆盖。
+原始像素在 PNG/TIFF 中保留 Mono8/Mono16 数据，导出为 BMP/JPEG 时自动将 16 位动态范围线性映射到 8 位；当前显示效果使用 8 位显示缓存。</translation>
+    </message>
+    <message>
+        <source>Import Custom/RAW</source>
+        <translation>导入自定义/RAW</translation>
+    </message>
+    <message>
+        <source>Import Image</source>
+        <translation>导入图像</translation>
+    </message>
+    <message>
+        <source>Import as Custom / RAW...</source>
+        <translation>按 RAW 参数导入…</translation>
+    </message>
+    <message>
+        <source>Info</source>
+        <translation>信息</translation>
+    </message>
+    <message>
+        <source>Initializing dual-source/dual-detector &amp; safety interlock services...</source>
+        <translation>正在初始化双源双探与安全联锁服务…</translation>
+    </message>
+    <message>
+        <source>Initializing logging and settings...</source>
+        <translation>正在初始化日志与配置系统…</translation>
+    </message>
+    <message>
+        <source>Initializing workstation...</source>
+        <translation>正在初始化工作站…</translation>
+    </message>
+    <message>
+        <source>Inspect discovered pure C ABI algorithm and detector plugins; only Admin can enable/disable plugins (restart required).</source>
+        <translation>查看已发现的纯 C ABI 算法与探测器插件；仅管理员可启用或禁用插件，变更后需重启生效。</translation>
+    </message>
+    <message>
+        <source>Interface Density</source>
+        <translation>界面密度</translation>
+    </message>
+    <message>
+        <source>Interface Scale</source>
+        <translation>界面字号</translation>
+    </message>
+    <message>
+        <source>Interlock Blocked</source>
+        <translation>联锁阻断</translation>
+    </message>
+    <message>
+        <source>Interlock OK</source>
+        <translation>联锁正常</translation>
+    </message>
+    <message>
+        <source>Invalid Hardware Deployment Config</source>
+        <translation>硬件部署配置无效</translation>
+    </message>
+    <message>
+        <source>Invert Display</source>
+        <translation>显示反转</translation>
+    </message>
+    <message>
+        <source>Invert Pixels</source>
+        <translation>像素反相</translation>
+    </message>
+    <message>
+        <source>Kind</source>
+        <translation>类型</translation>
+    </message>
+    <message>
+        <source>Language changes apply on next startup of CTStudio.</source>
+        <translation>界面语言更改将在下次启动 CTStudio 时生效。</translation>
+    </message>
+    <message>
+        <source>Large Focus</source>
+        <translation>大焦点</translation>
+    </message>
+    <message>
+        <source>Layout</source>
+        <translation>布局</translation>
+    </message>
+    <message>
+        <source>Layout restored</source>
+        <translation>布局已恢复</translation>
+    </message>
+    <message>
+        <source>Layout saved</source>
+        <translation>布局已保存</translation>
+    </message>
+    <message>
+        <source>Layout saved (skipped %1 unsaved transient/live image windows)</source>
+        <translation>布局已保存（已自动跳过 %1 个未保存的临时/实时图像窗口）</translation>
+    </message>
+    <message>
+        <source>Left</source>
+        <translation>左侧</translation>
+    </message>
+    <message>
+        <source>Line CT</source>
+        <translation>线阵 CT</translation>
+    </message>
+    <message>
+        <source>Line DR</source>
+        <translation>线阵 DR</translation>
+    </message>
+    <message>
+        <source>Line Tomography CT (Line CT)</source>
+        <translation>线阵分层 CT (Line CT)</translation>
+    </message>
+    <message>
+        <source>Live Preview</source>
+        <translation>实时预览</translation>
+    </message>
+    <message>
+        <source>Live Stream · %1</source>
+        <translation>实时采集 · %1</translation>
+    </message>
+    <message>
+        <source>Live acquisition window does not support pixel restore (disable live preview processing in Calibration/Filter panel)</source>
+        <translation>实时采集窗口不支持像素级还原原图（可在校准/滤波面板关闭实时预览处理）</translation>
+    </message>
+    <message>
+        <source>Lock</source>
+        <translation>锁屏</translation>
+    </message>
+    <message>
+        <source>Lock Session</source>
+        <translation>锁定会话</translation>
+    </message>
+    <message>
+        <source>Lock privileged session immediately and drop to Operator role</source>
+        <translation>立即锁定高权限会话并降至操作员权限</translation>
+    </message>
+    <message>
+        <source>Locked</source>
+        <translation>已保留</translation>
+    </message>
+    <message>
+        <source>Locked · %1</source>
+        <translation>已锁定 · %1</translation>
+    </message>
+    <message>
+        <source>Logs</source>
+        <translation>日志</translation>
+    </message>
+    <message>
+        <source>Lossless TIFF (*.tif)</source>
+        <translation>无损 TIFF (*.tif)</translation>
+    </message>
+    <message>
+        <source>Maintenance</source>
+        <translation>维护中</translation>
+    </message>
+    <message>
+        <source>Manage Windows system warning notifications and alert sounds; critical errors always appear in-app.</source>
+        <translation>管理系统级错误警告推送与提示音；关键错误始终在应用内展示。</translation>
+    </message>
+    <message>
+        <source>Manage accounts, 3-role RBAC policies (Operator / Engineer / Admin), and audit log exports.</source>
+        <translation>管理登录账号、三角色权限策略（操作员 / 工程师 / 管理员）与审计导出。</translation>
+    </message>
+    <message>
+        <source>Manage multi-image layout persistence and accidental-close confirmations.</source>
+        <translation>管理多图像布局的自动持久化与防误操作确认提示。</translation>
+    </message>
+    <message>
+        <source>Measurement List</source>
+        <translation>测量列表</translation>
+    </message>
+    <message>
+        <source>Measurement Tools</source>
+        <translation>测量工具</translation>
+    </message>
+    <message>
+        <source>Metrology &amp; Crosshair</source>
+        <translation>测量与十字线</translation>
+    </message>
+    <message>
+        <source>Minimized to system tray. Click the tray icon to restore the main window.</source>
+        <translation>已最小化到系统托盘，点击托盘图标可重新打开主窗口。</translation>
+    </message>
+    <message>
+        <source>Module Registration Failed</source>
+        <translation>模块注册失败</translation>
+    </message>
+    <message>
+        <source>Morphology</source>
+        <translation>形态学</translation>
+    </message>
+    <message>
+        <source>Motion Control</source>
+        <translation>运动控制</translation>
+    </message>
+    <message>
+        <source>Multi-Image Registration &amp; Fusion</source>
+        <translation>多图配准与融合</translation>
+    </message>
+    <message>
+        <source>New</source>
+        <translation>新建</translation>
+    </message>
+    <message>
+        <source>New Password</source>
+        <translation>新密码</translation>
+    </message>
+    <message>
+        <source>New passwords do not match</source>
+        <translation>两次输入的新密码不一致</translation>
+    </message>
+    <message>
+        <source>Next Image Window</source>
+        <translation>下一图像窗口</translation>
+    </message>
+    <message>
+        <source>No acquisition runs</source>
+        <translation>暂无采集任务</translation>
+    </message>
+    <message>
+        <source>No image</source>
+        <translation>无图像</translation>
+    </message>
+    <message>
+        <source>No matching dimensions found; enter manually</source>
+        <translation>未检测到匹配尺寸，请手动输入</translation>
+    </message>
+    <message>
+        <source>No redoable operation in current image window</source>
+        <translation>当前图像窗口没有可重做的操作</translation>
+    </message>
+    <message>
+        <source>No undoable operation in current image window</source>
+        <translation>当前图像窗口没有可撤销的操作</translation>
+    </message>
+    <message>
+        <source>Notifications</source>
+        <translation>通知</translation>
+    </message>
+    <message>
+        <source>Online</source>
+        <translation>在线</translation>
+    </message>
+    <message>
+        <source>Only Admin accounts can enable/disable plugins; current account is read-only.</source>
+        <translation>仅管理员账号（Admin）可启用/禁用插件；当前账号为只读查看模式。</translation>
+    </message>
+    <message>
+        <source>Open</source>
+        <translation>打开</translation>
+    </message>
+    <message>
+        <source>Open CT / Image (Multi-Select)</source>
+        <translation>打开 CT / 图像（支持多选）</translation>
+    </message>
+    <message>
+        <source>Open Directory</source>
+        <translation>进入该目录</translation>
+    </message>
+    <message>
+        <source>Open Image</source>
+        <translation>打开图像</translation>
+    </message>
+    <message>
+        <source>Open Log Folder</source>
+        <translation>打开日志目录</translation>
+    </message>
+    <message>
+        <source>Opening images specified on command line...</source>
+        <translation>正在打开命令行指定图像…</translation>
+    </message>
+    <message>
+        <source>Operator</source>
+        <translation>操作员</translation>
+    </message>
+    <message>
+        <source>Operator (operator)</source>
+        <translation>操作员 (operator)</translation>
+    </message>
+    <message>
+        <source>Operator manual stop</source>
+        <translation>操作员手动停止</translation>
+    </message>
+    <message>
+        <source>Operators can run approved recipes and beam-off; Engineers/Admins can tune, calibrate, and manage permissions.</source>
+        <translation>操作员仅可执行已批准配方与安全关束；工程师/管理员可调参、标定与管理权限。</translation>
+    </message>
+    <message>
+        <source>Original Scale</source>
+        <translation>原始比例</translation>
+    </message>
+    <message>
+        <source>Pair</source>
+        <translation>组合</translation>
+    </message>
+    <message>
+        <source>Pair switch canceled; current task continues</source>
+        <translation>已取消工作组合切换，当前任务继续运行</translation>
+    </message>
+    <message>
+        <source>Pair switching in progress, please wait...</source>
+        <translation>组合切换正在执行中，请稍候…</translation>
+    </message>
+    <message>
+        <source>Parameters exceed payload
+Unable to preview</source>
+        <translation>参数超出载荷范围
+无法预览</translation>
+    </message>
+    <message>
+        <source>Parent Directory</source>
+        <translation>上一级目录</translation>
+    </message>
+    <message>
+        <source>Password</source>
+        <translation>密码</translation>
+    </message>
+    <message>
+        <source>Path / Termination Reason</source>
+        <translation>路径 / 终止原因</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <translation>已暂停</translation>
+    </message>
+    <message>
+        <source>Pausing</source>
+        <translation>暂停中</translation>
+    </message>
+    <message>
+        <source>Pictures</source>
+        <translation>图片</translation>
+    </message>
+    <message>
+        <source>Pin</source>
+        <translation>自动隐藏</translation>
+    </message>
+    <message>
+        <source>Pin To...</source>
+        <translation>自动隐藏到…</translation>
+    </message>
+    <message>
+        <source>Pixel Size</source>
+        <translation>像素尺寸</translation>
+    </message>
+    <message>
+        <source>Pixel Type</source>
+        <translation>数据类型</translation>
+    </message>
+    <message>
+        <source>Please enter username and password</source>
+        <translation>请输入用户名和密码</translation>
+    </message>
+    <message>
+        <source>Please select a destination file.</source>
+        <translation>请选择保存文件。</translation>
+    </message>
+    <message>
+        <source>Plugin Manager</source>
+        <translation>插件管理</translation>
+    </message>
+    <message>
+        <source>Plugin Name</source>
+        <translation>插件名称</translation>
+    </message>
+    <message>
+        <source>Plugin enable state changed. Restart CTStudio to apply changes.</source>
+        <translation>插件启用状态已变更，请重启 CTStudio 使修改生效。</translation>
+    </message>
+    <message>
+        <source>Preflight OK · Est. %1 samples · ~%2 MB</source>
+        <translation>预检通过 · 预计采样 %1 · 数据量约 %2 MB</translation>
+    </message>
+    <message>
+        <source>Preparing</source>
+        <translation>准备中</translation>
+    </message>
+    <message>
+        <source>Preparing main window...</source>
+        <translation>正在准备主界面…</translation>
+    </message>
+    <message>
+        <source>Preset Recipes</source>
+        <translation>预设配方</translation>
+    </message>
+    <message>
+        <source>Preset name (e.g. CustomerA_HIS_100B):</source>
+        <translation>预设名称（例如：客户A_HIS_100B）：</translation>
+    </message>
+    <message>
+        <source>Presets &amp; History</source>
+        <translation>预设与历史</translation>
+    </message>
+    <message>
+        <source>Preview failed</source>
+        <translation>预览失败</translation>
+    </message>
+    <message>
+        <source>Profile Chart</source>
+        <translation>剖面曲线</translation>
+    </message>
+    <message>
+        <source>Proportionally scale interface text, title bar, and status bar metrics</source>
+        <translation>等比缩放界面文字、顶栏与状态栏高度</translation>
+    </message>
+    <message>
+        <source>REAL</source>
+        <translation>实机</translation>
+    </message>
+    <message>
+        <source>Real hardware mode: S/N %1</source>
+        <translation>实机连接模式：序列号 %1</translation>
+    </message>
+    <message>
+        <source>Recent Image Folder</source>
+        <translation>最近图像目录</translation>
+    </message>
+    <message>
+        <source>Redo</source>
+        <translation>重做</translation>
+    </message>
+    <message>
+        <source>Reduce motion animations</source>
+        <translation>减少动效动画</translation>
+    </message>
+    <message>
+        <source>Reduced Motion</source>
+        <translation>减少动效 (Reduced Motion)</translation>
+    </message>
+    <message>
+        <source>Refresh File List</source>
+        <translation>刷新文件列表</translation>
+    </message>
+    <message>
+        <source>Refresh Panels</source>
+        <translation>刷新面板</translation>
+    </message>
+    <message>
+        <source>Registering image, device, and log modules...</source>
+        <translation>正在注册图像、设备与日志模块…</translation>
+    </message>
+    <message>
+        <source>Requested pause at safe projection/slice boundary</source>
+        <translation>已请求在安全投影/层结束边界暂停</translation>
+    </message>
+    <message>
+        <source>Rescan</source>
+        <translation>重新扫描</translation>
+    </message>
+    <message>
+        <source>Reset Fault</source>
+        <translation>故障复位</translation>
+    </message>
+    <message>
+        <source>Reset Layout</source>
+        <translation>恢复默认布局</translation>
+    </message>
+    <message>
+        <source>Restoration &amp; Multi-Image Fusion</source>
+        <translation>复原与多图融合</translation>
+    </message>
+    <message>
+        <source>Restoration / Fusion</source>
+        <translation>高级复原与融合</translation>
+    </message>
+    <message>
+        <source>Restore Defaults</source>
+        <translation>恢复默认</translation>
+    </message>
+    <message>
+        <source>Restore Layout</source>
+        <translation>恢复布局</translation>
+    </message>
+    <message>
+        <source>Restore Original</source>
+        <translation>还原原图</translation>
+    </message>
+    <message>
+        <source>Restored current image to raw pixels (Ctrl+Z to undo)</source>
+        <translation>已还原当前图像至原始像素（支持 Ctrl+Z 撤销）</translation>
+    </message>
+    <message>
+        <source>Restoring workspace layout and images...</source>
+        <translation>正在恢复工作区布局与图像…</translation>
+    </message>
+    <message>
+        <source>Right</source>
+        <translation>右侧</translation>
+    </message>
+    <message>
+        <source>Rotation Span</source>
+        <translation>旋转角度</translation>
+    </message>
+    <message>
+        <source>Run ID</source>
+        <translation>Run ID</translation>
+    </message>
+    <message>
+        <source>Running in local simulated hardware mode</source>
+        <translation>当前运行在本地模拟设备模式</translation>
+    </message>
+    <message>
+        <source>SIM</source>
+        <translation>模拟</translation>
+    </message>
+    <message>
+        <source>SZ/DZ Line DR (Line DR)</source>
+        <translation>SZ/DZ 线阵 DR (Line DR)</translation>
+    </message>
+    <message>
+        <source>Safely stopping acquisition, confirming dual-source beam off, and draining image tasks...</source>
+        <translation>正在安全停止采集、确认双源关束并收束后台图像处理任务…</translation>
+    </message>
+    <message>
+        <source>Safely stopping and draining acquisition data...</source>
+        <translation>正在安全停止并收束数据…</translation>
+    </message>
+    <message>
+        <source>Safely stopping devices and switching to %1...</source>
+        <translation>正在安全停止设备并切换至 %1…</translation>
+    </message>
+    <message>
+        <source>Safety interlocks OK (Door · E-Stop · Cooling normal)</source>
+        <translation>安全联锁正常（门禁 · 急停 · 冷却正常）</translation>
+    </message>
+    <message>
+        <source>Safety interlocks passed (Door closed · E-Stop released · Cooling normal)</source>
+        <translation>安全联锁已通过（门禁闭锁 · 急停释放 · 冷却正常）</translation>
+    </message>
+    <message>
+        <source>Safety preflight passed; acquisition resumed</source>
+        <translation>安全预检通过，已恢复采集</translation>
+    </message>
+    <message>
+        <source>Safety stop request sent</source>
+        <translation>已发送安全停止请求</translation>
+    </message>
+    <message>
+        <source>Sample %1</source>
+        <translation>示例 %1</translation>
+    </message>
+    <message>
+        <source>Sample Images</source>
+        <translation>示例图像</translation>
+    </message>
+    <message>
+        <source>Save</source>
+        <translation>保存</translation>
+    </message>
+    <message>
+        <source>Save As</source>
+        <translation>另存为</translation>
+    </message>
+    <message>
+        <source>Save Format Preset</source>
+        <translation>保存客户格式预设</translation>
+    </message>
+    <message>
+        <source>Save Image</source>
+        <translation>保存图像</translation>
+    </message>
+    <message>
+        <source>Save Layout</source>
+        <translation>保存布局</translation>
+    </message>
+    <message>
+        <source>Save Preset</source>
+        <translation>保存预设</translation>
+    </message>
+    <message>
+        <source>Save Selected and Close</source>
+        <translation>保存所选并关闭</translation>
+    </message>
+    <message>
+        <source>Save Settings</source>
+        <translation>保存设置</translation>
+    </message>
+    <message>
+        <source>Save Unsaved Image Changes</source>
+        <translation>保存未保存的图像修改</translation>
+    </message>
+    <message>
+        <source>Save and Close</source>
+        <translation>保存并关闭</translation>
+    </message>
+    <message>
+        <source>Saved / Planned</source>
+        <translation>已保存 / 计划</translation>
+    </message>
+    <message>
+        <source>Scan</source>
+        <translation>扫描</translation>
+    </message>
+    <message>
+        <source>Scan Flow</source>
+        <translation>采集流程</translation>
+    </message>
+    <message>
+        <source>Scan Recipe</source>
+        <translation>采集配方</translation>
+    </message>
+    <message>
+        <source>Scanning and verifying pure C ABI extension plugins...</source>
+        <translation>正在扫描并验证纯 C ABI 扩展插件…</translation>
+    </message>
+    <message>
+        <source>Select All</source>
+        <translation>全选</translation>
+    </message>
+    <message>
+        <source>Select Custom Format / RAW Image</source>
+        <translation>选择自定义格式 / RAW 图像</translation>
+    </message>
+    <message>
+        <source>Select None</source>
+        <translation>全不选</translation>
+    </message>
+    <message>
+        <source>Select a saved custom format preset</source>
+        <translation>选择已保存的客户自定义格式模板</translation>
+    </message>
+    <message>
+        <source>Select interface language (zh_CN / en_US)</source>
+        <translation>选择界面显示语言（中文 / English）</translation>
+    </message>
+    <message>
+        <source>Session Locked — Authenticate to Unlock</source>
+        <translation>会话已锁定 — 请验证身份解锁</translation>
+    </message>
+    <message>
+        <source>Session idle timeout reached; automatically locked to Operator role</source>
+        <translation>会话闲置超时已自动锁定，已降至操作员权限</translation>
+    </message>
+    <message>
+        <source>Session locked: privileged controls disabled</source>
+        <translation>会话已锁定：高权限控制已禁用</translation>
+    </message>
+    <message>
+        <source>Session locked: privileged controls disabled. Click to enter password or switch account</source>
+        <translation>会话已锁定：高权限控制已禁用，点击输入密码解锁或切换账号</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>设置</translation>
+    </message>
+    <message>
+        <source>Settings...</source>
+        <translation>应用设置…</translation>
+    </message>
+    <message>
+        <source>Severity</source>
+        <translation>级别</translation>
+    </message>
+    <message>
+        <source>Shortcuts</source>
+        <translation>快捷键</translation>
+    </message>
+    <message>
+        <source>Show Main Window</source>
+        <translation>显示主窗口</translation>
+    </message>
+    <message>
+        <source>Show in System Explorer</source>
+        <translation>在系统资源管理器中显示</translation>
+    </message>
+    <message>
+        <source>Show supported CT and image files only (all system files by default)</source>
+        <translation>仅显示支持的 CT 与图像文件（默认显示全部系统文件）</translation>
+    </message>
+    <message>
+        <source>Sign In</source>
+        <translation>登录</translation>
+    </message>
+    <message>
+        <source>Sign In &amp; Switch Role</source>
+        <translation>账号登录与权限切换</translation>
+    </message>
+    <message>
+        <source>Sign In or Switch Operator Role</source>
+        <translation>登录或切换操作角色</translation>
+    </message>
+    <message>
+        <source>Simulated device mode: cannot substitute for real hardware or safety interlock acceptance</source>
+        <translation>模拟设备模式：不可替代真机与安全联锁验收</translation>
+    </message>
+    <message>
+        <source>Single-click to open image</source>
+        <translation>单击直接打开图像</translation>
+    </message>
+    <message>
+        <source>Slice Index (Z)</source>
+        <translation>切片索引 (Z)</translation>
+    </message>
+    <message>
+        <source>Small Focus</source>
+        <translation>小焦点</translation>
+    </message>
+    <message>
+        <source>Software beam-off command (F12), not a hardware E-Stop circuit</source>
+        <translation>软件关束命令（F12），非硬件急停回路</translation>
+    </message>
+    <message>
+        <source>Source Pixels (preserves source file)</source>
+        <translation>原始像素（不改变源文件）</translation>
+    </message>
+    <message>
+        <source>Source Type</source>
+        <translation>来源类型</translation>
+    </message>
+    <message>
+        <source>Specification &amp; Status</source>
+        <translation>规格与状态</translation>
+    </message>
+    <message>
+        <source>Split &amp; Windows</source>
+        <translation>分屏与窗口</translation>
+    </message>
+    <message>
+        <source>Split Horizontal</source>
+        <translation>左右分屏</translation>
+    </message>
+    <message>
+        <source>Split Vertical</source>
+        <translation>上下分屏</translation>
+    </message>
+    <message>
+        <source>Stale</source>
+        <translation>延迟</translation>
+    </message>
+    <message>
+        <source>Start Scan</source>
+        <translation>启动采集</translation>
+    </message>
+    <message>
+        <source>Started acquisition run %1</source>
+        <translation>已启动采集任务 %1</translation>
+    </message>
+    <message>
+        <source>Status</source>
+        <translation>状态</translation>
+    </message>
+    <message>
+        <source>Step CT</source>
+        <translation>步进 CT</translation>
+    </message>
+    <message>
+        <source>Stop / Abort</source>
+        <translation>停止/中止</translation>
+    </message>
+    <message>
+        <source>Stop Scan</source>
+        <translation>停止采集</translation>
+    </message>
+    <message>
+        <source>Stopping</source>
+        <translation>停止中</translation>
+    </message>
+    <message>
+        <source>Switch Account</source>
+        <translation>切换账号</translation>
+    </message>
+    <message>
+        <source>Switched to operating pair %1</source>
+        <translation>已切换至工作组合 %1</translation>
+    </message>
+    <message>
+        <source>Switching</source>
+        <translation>切换中</translation>
+    </message>
+    <message>
+        <source>System is fault-locked; reset after confirming safety recovery</source>
+        <translation>系统处于故障锁定，确认安全后可执行复位</translation>
+    </message>
+    <message>
+        <source>System state: %1</source>
+        <translation>系统状态：%1</translation>
+    </message>
+    <message>
+        <source>Task Queue</source>
+        <translation>任务队列</translation>
+    </message>
+    <message>
+        <source>The following %1 images have unsaved pixel modifications or in-memory results</source>
+        <translation>以下 %1 个图像存在未保存的像素修改或内存结果</translation>
+    </message>
+    <message>
+        <source>The following image has unsaved pixel modifications</source>
+        <translation>以下图像存在未保存的像素修改</translation>
+    </message>
+    <message>
+        <source>Theme &amp; Typography</source>
+        <translation>主题与排版</translation>
+    </message>
+    <message>
+        <source>This Admin account still uses its initial password. Update and confirm it before entering privileged management.</source>
+        <translation>当前管理员仍使用初始口令，修改完成并确认后方可进入高权限管理。</translation>
+    </message>
+    <message>
+        <source>Time</source>
+        <translation>时间</translation>
+    </message>
+    <message>
+        <source>Top</source>
+        <translation>顶部</translation>
+    </message>
+    <message>
+        <source>Tube Current</source>
+        <translation>配方电流</translation>
+    </message>
+    <message>
+        <source>Tube Voltage</source>
+        <translation>配方电压</translation>
+    </message>
+    <message>
+        <source>Unable to load hardware deployment config %1:
+%2</source>
+        <translation>无法加载硬件部署配置 %1：
+%2</translation>
+    </message>
+    <message>
+        <source>Unable to register module: %1</source>
+        <translation>无法注册模块：%1</translation>
+    </message>
+    <message>
+        <source>Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!
+Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
+
+Beam-off status: %1
+Motion status: %2</source>
+        <translation>退出时未能通过硬件反馈确认双源全部关束或运动轴全部静止！
+软件禁止宣称安全退出，请立即检查现场急停按钮、安全联锁与高压控制柜！
+
+关束状态：%1
+运动状态：%2</translation>
+    </message>
+    <message>
+        <source>Unacknowledged</source>
+        <translation>未确认</translation>
+    </message>
+    <message>
+        <source>Unconfigured</source>
+        <translation>未配置</translation>
+    </message>
+    <message>
+        <source>Undo</source>
+        <translation>撤销</translation>
+    </message>
+    <message>
+        <source>Undo &amp; Redo</source>
+        <translation>撤销与重做</translation>
+    </message>
+    <message>
+        <source>Unknown</source>
+        <translation>未知</translation>
+    </message>
+    <message>
+        <source>Unknown Pair</source>
+        <translation>未知组合</translation>
+    </message>
+    <message>
+        <source>Unpin (Dock)</source>
+        <translation>恢复停靠</translation>
+    </message>
+    <message>
+        <source>Unsupported image extension: %1</source>
+        <translation>不支持的图像扩展名：%1</translation>
+    </message>
+    <message>
+        <source>Username</source>
+        <translation>用户名</translation>
+    </message>
+    <message>
+        <source>Users &amp; Permissions</source>
+        <translation>用户与权限</translation>
+    </message>
+    <message>
+        <source>VS 2026 Cool Breeze</source>
+        <translation>VS 2026 冷风 (Cool Breeze)</translation>
+    </message>
+    <message>
+        <source>VS 2026 Dark</source>
+        <translation>VS 2026 深色</translation>
+    </message>
+    <message>
+        <source>VS 2026 Light</source>
+        <translation>VS 2026 浅色</translation>
+    </message>
+    <message>
+        <source>Validated</source>
+        <translation>已就绪</translation>
+    </message>
+    <message>
+        <source>Verify / Resume</source>
+        <translation>复核继续</translation>
+    </message>
+    <message>
+        <source>Version / ABI</source>
+        <translation>版本 / ABI</translation>
+    </message>
+    <message>
+        <source>View</source>
+        <translation>视图</translation>
+    </message>
+    <message>
+        <source>Visual Studio 2026 Fluent UI Dark, Light, or Cool Breeze engineering theme</source>
+        <translation>Visual Studio 2026 Fluent UI 深色、浅色或冷风工程主题</translation>
+    </message>
+    <message>
+        <source>Waiting for valid parameters...</source>
+        <translation>等待有效参数…</translation>
+    </message>
+    <message>
+        <source>Warning</source>
+        <translation>警告</translation>
+    </message>
+    <message>
+        <source>When header skip bytes change, dimensions are preferentially parsed from file header</source>
+        <translation>修改跳过字节数后将优先从文件头解析图像宽高</translation>
+    </message>
+    <message>
+        <source>Width</source>
+        <translation>图像宽度</translation>
+    </message>
+    <message>
+        <source>Window Placement</source>
+        <translation>窗口位置</translation>
+    </message>
+    <message>
+        <source>Window/Level Map</source>
+        <translation>窗宽映射</translation>
+    </message>
+    <message>
+        <source>Window/Level · Gamma · Interactive Grayscale Histogram</source>
+        <translation>窗宽窗位 · Gamma · 交互式灰度直方图</translation>
+    </message>
+    <message>
+        <source>Working image saved losslessly and verified</source>
+        <translation>工作图像已无损保存并通过回读校验</translation>
+    </message>
+    <message>
+        <source>Workspace</source>
+        <translation>工作区</translation>
+    </message>
+    <message>
+        <source>X-RAY ON · EMISSION ACTIVE</source>
+        <translation>X-RAY ON · 正在出束</translation>
+    </message>
+    <message>
+        <source>X-RAY ON · INTERLOCK FAULT</source>
+        <translation>X-RAY ON · 联锁故障</translation>
+    </message>
+    <message>
+        <source>X-Ray Source</source>
+        <translation>射线源</translation>
+    </message>
+    <message>
+        <source>Zoom In</source>
+        <translation>放大图像</translation>
+    </message>
+    <message>
+        <source>Zoom Out</source>
+        <translation>缩小图像</translation>
+    </message>
+    <message>
+        <source>e.g. operator / engineer / admin</source>
+        <translation>例如 operator / engineer / admin</translation>
+    </message>
+    <message>
+        <source>— Select Saved Preset —</source>
+        <translation>— 选择已保存预设 —</translation>
+    </message>
+</context>
+<context>
+    <name>CtDynamic</name>
+    <message>
+        <source>BM3D 降噪</source>
+        <translation>BM3D 降噪</translation>
+    </message>
+    <message>
+        <source>CLAHE 增强</source>
+        <translation>CLAHE 增强</translation>
+    </message>
+    <message>
+        <source>FFT 频域滤波</source>
+        <translation>FFT 频域滤波</translation>
+    </message>
+    <message>
+        <source>USM 锐化</source>
+        <translation>USM 锐化</translation>
+    </message>
+    <message>
+        <source>三点角度测量（起点 → 顶点 → 终点）</source>
+        <translation>三点角度测量（起点 → 顶点 → 终点）</translation>
+    </message>
+    <message>
+        <source>两点直线测距，支持自动亚像素边界识别</source>
+        <translation>两点直线测距，支持自动亚像素边界识别</translation>
+    </message>
+    <message>
+        <source>中值滤波</source>
+        <translation>中值滤波</translation>
+    </message>
+    <message>
+        <source>像素灰度反转</source>
+        <translation>像素灰度反转</translation>
+    </message>
+    <message>
+        <source>双边滤波</source>
+        <translation>双边滤波</translation>
+    </message>
+    <message>
+        <source>反卷积复原</source>
+        <translation>反卷积复原</translation>
+    </message>
+    <message>
+        <source>各向异性扩散</source>
+        <translation>各向异性扩散</translation>
+    </message>
+    <message>
+        <source>同态滤波</source>
+        <translation>同态滤波</translation>
+    </message>
+    <message>
+        <source>圆形面积</source>
+        <translation>圆形面积</translation>
+    </message>
+    <message>
+        <source>圆心拖动测圆面积、直径、周长与 ROI 灰度统计</source>
+        <translation>圆心拖动测圆面积、直径、周长与 ROI 灰度统计</translation>
+    </message>
+    <message>
+        <source>均值滤波</source>
+        <translation>均值滤波</translation>
+    </message>
+    <message>
+        <source>坏点校正</source>
+        <translation>坏点校正</translation>
+    </message>
+    <message>
+        <source>基础与保边降噪</source>
+        <translation>基础与保边降噪</translation>
+    </message>
+    <message>
+        <source>多帧递归滤波</source>
+        <translation>多帧递归滤波</translation>
+    </message>
+    <message>
+        <source>多边形面积</source>
+        <translation>多边形面积</translation>
+    </message>
+    <message>
+        <source>多频带增强</source>
+        <translation>多频带增强</translation>
+    </message>
+    <message>
+        <source>对比与锐化</source>
+        <translation>对比与锐化</translation>
+    </message>
+    <message>
+        <source>对角拖动测矩形面积、宽高、周长与 ROI 灰度统计</source>
+        <translation>对角拖动测矩形面积、宽高、周长与 ROI 灰度统计</translation>
+    </message>
+    <message>
+        <source>导向滤波</source>
+        <translation>导向滤波</translation>
+    </message>
+    <message>
+        <source>小波降噪</source>
+        <translation>小波降噪</translation>
+    </message>
+    <message>
+        <source>平场校正</source>
+        <translation>平场校正</translation>
+    </message>
+    <message>
+        <source>形态学处理</source>
+        <translation>形态学处理</translation>
+    </message>
+    <message>
+        <source>总变分降噪</source>
+        <translation>总变分降噪</translation>
+    </message>
+    <message>
+        <source>拖动测椭圆面积，按住 Shift 保持正圆；自动计算周长与 ROI 灰度统计</source>
+        <translation>拖动测椭圆面积，按住 Shift 保持正圆；自动计算周长与 ROI 灰度统计</translation>
+    </message>
+    <message>
+        <source>插件扩展</source>
+        <translation>插件扩展</translation>
+    </message>
+    <message>
+        <source>散射校正</source>
+        <translation>散射校正</translation>
+    </message>
+    <message>
+        <source>显示与直方图</source>
+        <translation>显示与直方图</translation>
+    </message>
+    <message>
+        <source>暗场校正</source>
+        <translation>暗场校正</translation>
+    </message>
+    <message>
+        <source>校准与平均</source>
+        <translation>校准与平均</translation>
+    </message>
+    <message>
+        <source>椭圆/圆面积</source>
+        <translation>椭圆/圆面积</translation>
+    </message>
+    <message>
+        <source>灰度剖面</source>
+        <translation>灰度剖面</translation>
+    </message>
+    <message>
+        <source>直方图均衡化</source>
+        <translation>直方图均衡化</translation>
+    </message>
+    <message>
+        <source>直线测量</source>
+        <translation>直线测量</translation>
+    </message>
+    <message>
+        <source>矩形面积</source>
+        <translation>矩形面积</translation>
+    </message>
+    <message>
+        <source>绘制剖面线，实时查看沿线 8/16-bit 原始灰度剖面曲线与梯度统计</source>
+        <translation>绘制剖面线，实时查看沿线 8/16-bit 原始灰度剖面曲线与梯度统计</translation>
+    </message>
+    <message>
+        <source>维纳滤波</source>
+        <translation>维纳滤波</translation>
+    </message>
+    <message>
+        <source>背景减除</source>
+        <translation>背景减除</translation>
+    </message>
+    <message>
+        <source>角度测量</source>
+        <translation>角度测量</translation>
+    </message>
+    <message>
+        <source>连续点击添加顶点、双击或右键闭合测任意多边形面积与 ROI 统计</source>
+        <translation>连续点击添加顶点、双击或右键闭合测任意多边形面积与 ROI 统计</translation>
+    </message>
+    <message>
+        <source>非局部均值</source>
+        <translation>非局部均值</translation>
+    </message>
+    <message>
+        <source>频域与形态学</source>
+        <translation>频域与形态学</translation>
+    </message>
+    <message>
+        <source>高斯滤波</source>
+        <translation>高斯滤波</translation>
+    </message>
+    <message>
+        <source>高级与时域降噪</source>
+        <translation>高级与时域降噪</translation>
+    </message>
+</context>
+</TS>

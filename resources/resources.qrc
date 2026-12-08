@@ -3,9 +3,13 @@
         <file>icons/check.svg</file>
         <file>icons/check_dark.svg</file>
         <file>icons/chevron-down.svg</file>
+        <file>icons/chevron-down-dark.svg</file>
+        <file>icons/chevron-down-light.svg</file>
         <file>icons/chevron-left.svg</file>
         <file>icons/chevron-right.svg</file>
         <file>icons/chevron-up.svg</file>
+        <file>icons/chevron-up-dark.svg</file>
+        <file>icons/chevron-up-light.svg</file>
         <file>themes/main.qss</file>
         <file>themes/dock.qss</file>
         <file>themes/ribbon.qss</file>

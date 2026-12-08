@@ -3,6 +3,7 @@
 #include <QAction>
 #include <QAbstractItemView>
 #include <QCompleter>
+#include <QCoreApplication>
 #include <QKeySequence>
 #include <QStandardItemModel>
 
@@ -10,9 +11,9 @@ namespace workbench {
 
 CommandSearch::CommandSearch(QWidget *parent) : QLineEdit(parent) {
     setObjectName(QStringLiteral("CommandSearch"));
-    setPlaceholderText(QStringLiteral("搜索命令（Ctrl+K）"));
+    setPlaceholderText(QCoreApplication::translate("workbench::WorkbenchShell", "Search commands (Ctrl+K)"));
     setClearButtonEnabled(true);
-    setAccessibleName(QStringLiteral("搜索命令"));
+    setAccessibleName(QCoreApplication::translate("workbench::WorkbenchShell", "Search commands"));
     model_ = new QStandardItemModel(this);
     completer_ = new QCompleter(model_, this);
     completer_->setCompletionMode(QCompleter::UnfilteredPopupCompletion);

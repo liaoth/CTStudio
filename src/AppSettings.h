@@ -43,6 +43,10 @@ public:
     void setInterfaceDensity(int density);
     bool highContrast() const;
     void setHighContrast(bool enabled);
+    QString language() const;
+    void setLanguage(const QString &locale);
+    bool reducedMotion() const;
+    void setReducedMotion(bool enabled);
     bool panelExpanded(const QString &key) const;
     void setPanelExpanded(const QString &key, bool expanded);
 
@@ -165,6 +169,9 @@ public:
     void setCustomRawPresetsJson(const QString &json);
     QString customShortcutsJson() const;
     void setCustomShortcutsJson(const QString &json);
+
+    QStringList disabledPluginIds() const;
+    void setDisabledPluginIds(const QStringList &ids);
 
     void save();
     void reset();

@@ -1,0 +1,13 @@
+{
+  "formatVersion": 1,
+  "id": "com.ctstudio.example.gain_offset",
+  "name": "线性增益与偏置（示例插件）",
+  "version": "1.0.0",
+  "vendor": "CTStudio SDK Example",
+  "kind": "algorithm",
+  "abiMajor": 1,
+  "abiMinor": 0,
+  "architecture": "x64",
+  "library": "ct_plugin_algo_gain_offset.dll",
+  "description": "演示纯 C ABI 算法插件：线性增益、偏置偏移、反相与可取消延迟进度回报。"
+}

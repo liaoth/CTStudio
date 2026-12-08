@@ -11,7 +11,7 @@
 | ITK 5.4.4 | 根目录 `vcpkg.json` 可选 `itk` feature 或外部find_package（经环境变量或 gitignored `CMakeUserPresets.json` 指定）；Apache-2.0 | 可选后端：启用时提供反卷积与2D多尺度配准并按配置部署匹配 ITK 运行库 DLL；缺失时明确返回 Unavailable，不静默回落 |
 | wavelib / ZLIB | 根目录 `vcpkg.json`（baseline `aa51188912cc6622d21fef9663697914f94e2855`）；上游BSD-3-Clause / Zlib | 构建与安装自动匹配配置对应的 `zlib1.dll`/`zlibd1.dll`/`z.dll`/`zd.dll` |
 | EdgesSubPix | third_party/edges_subpix；BSD-3-Clause（`third_party/edges_subpix/LICENSE`） | 原始许可必须保留并由 `install()` 打包至 `share/licenses/EdgesSubPix/LICENSE`，项目清理不得删除归属文件 |
-| Fluent SVG 1.1.347 | resources/icons/fluent固定资源及LICENSE | 完整SVG和许可是源码资源，不是生成物 |
+| Fluent SVG 1.1.347 | `resources/icons/curated` 精选 SVG（`tools/sync-fluent-icons.py`）与 `LICENSE`，经 `qt_add_resources` 编入 Qt `.rcc` | 由 21,847 个散落原件精简为精选集合并内嵌资源，不随构建目录散落部署 |
 | GoogleTest | CMake固定提交；BSD-3-Clause | 仅测试，保留来源说明 |
 | Varex SDK / X-COM TLB/COM Server | 用户本机提供，版本/hash见设备SDK_REVIEW | 不随Git上传厂商头文件、TLB、DLL、设备配置或校准模板；发布前取得合法部署许可 |
 

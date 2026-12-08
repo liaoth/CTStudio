@@ -21,8 +21,7 @@ IconManager &IconManager::instance() {
 }
 
 QString IconManager::iconDirectory() const {
-    return QDir(QCoreApplication::applicationDirPath()).filePath(
-        QStringLiteral("resources/icons/fluent"));
+    return QStringLiteral(":/icons/fluent");
 }
 
 QString IconManager::findPath(const QString &name, int size) const {

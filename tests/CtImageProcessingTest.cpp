@@ -1,5 +1,6 @@
 #include "AppSettings.h"
 #include "CtModules.h"
+#include "i18n/TranslatorLoader.h"
 #include "ui/components/FileExplorerPanel.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/dialogs/AdvancedImageDialogs.h"
@@ -2158,12 +2159,15 @@ TEST(CtImageProcessing, CancelJobNeverDropsCompletionUnderDispatchRace) {
 } // namespace
 
 int main(int argc, char **argv) {
+    QGuiApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+    ct::ui::ViewportRenderSettings::configureApplicationOpenGL(argc, argv);
     QApplication app(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
     const QString logDir = QDir::tempPath() +
         QStringLiteral("/ctstudio-imgproc-tests/%1/logs")
             .arg(QCoreApplication::applicationPid());
     QDir().mkpath(logDir);
+    ct::i18n::installTranslators(app, QStringLiteral("zh_CN"));
     ct::logging::initialize(std::filesystem::path(logDir.toStdWString()),
                             "ctstudio-imgproc-test", false);
     ::testing::InitGoogleTest(&argc, argv);

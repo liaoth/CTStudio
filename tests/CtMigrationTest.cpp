@@ -1,5 +1,7 @@
 #include "CtModules.h"
 #include "AppSettings.h"
+#include "i18n/TranslatorLoader.h"
+#include "modules/ModuleHelpers.h"
 #include "ui/theme/IconManager.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/dialogs/ImageSaveDialog.h"
@@ -77,6 +79,15 @@ TEST(CtMigration, RegistersModulesAndExecutesSameAction) {
         QStringLiteral("图像"), QStringLiteral("图像增强与校准"),
         QStringLiteral("高级复原与融合"), QStringLiteral("测量工具"),
         QStringLiteral("工作区"), QStringLiteral("设备"), QStringLiteral("设置")}));
+    EXPECT_EQ(shell.pageIds(), (QStringList{
+        QString::fromLatin1(ct::pages::kFile),
+        QString::fromLatin1(ct::pages::kImage),
+        QString::fromLatin1(ct::pages::kEnhance),
+        QString::fromLatin1(ct::pages::kRestore),
+        QString::fromLatin1(ct::pages::kMeasure),
+        QString::fromLatin1(ct::pages::kWorkspace),
+        QString::fromLatin1(ct::pages::kDevice),
+        QString::fromLatin1(ct::pages::kSettings)}));
     auto *command = shell.commands().action(QStringLiteral("ct.image.sample.0"));
     ASSERT_NE(command, nullptr);
     EXPECT_TRUE(shell.commands().execute(QStringLiteral("ct.image.sample.0")));
@@ -361,11 +372,13 @@ TEST(CtMigration, DisabledNotificationsKeepFileAndLayoutErrorsVisible) {
     ASSERT_NE(message, nullptr);
     EXPECT_FALSE(images.openFile("Z:/missing-ctstudio-12345.png"));
     EXPECT_TRUE(message->toolTip().contains("missing-ctstudio-12345.png"));
-    EXPECT_FALSE(message->styleSheet().isEmpty());
+    EXPECT_EQ(message->property("statusState").toString(), QStringLiteral("error"));
+    EXPECT_TRUE(message->styleSheet().isEmpty());
     QFile::remove(shell.layoutFilePath());
     ASSERT_TRUE(shell.commands().execute("ct.workspace.restore"));
     EXPECT_TRUE(message->toolTip().contains(QStringLiteral("布局恢复失败")));
-    EXPECT_FALSE(message->styleSheet().isEmpty());
+    EXPECT_EQ(message->property("statusState").toString(), QStringLiteral("error"));
+    EXPECT_TRUE(message->styleSheet().isEmpty());
 }
 
 TEST(CtMigration, RestoresChromeAndPersistentStatus) {
@@ -420,7 +433,8 @@ TEST(CtMigration, RestoresChromeAndPersistentStatus) {
     EXPECT_EQ(count->text(), QStringLiteral("1 窗口"));
     shell.showStatusMessage(QStringLiteral("测试错误"), true, 0);
     EXPECT_EQ(message->text(), QStringLiteral("测试错误"));
-    EXPECT_TRUE(message->styleSheet().contains(QStringLiteral("#d94b60")));
+    EXPECT_EQ(message->property("statusState").toString(), QStringLiteral("error"));
+    EXPECT_TRUE(message->styleSheet().isEmpty());
     QList<int> widths;
     for (auto *button : shell.window()->findChildren<QToolButton *>()) {
         if (button->objectName() == QStringLiteral("SAMinimizeWindowButton") ||
@@ -579,11 +593,13 @@ TEST(CtMigration, Save16BitImageSupportsPngTiffBmpJpegWithContrast) {
 
 TEST(CtMigration, IconManagerAppSettingsSettingsDialogAndExportDefaults) {
     auto &icons = ct::IconManager::instance();
+    EXPECT_EQ(icons.iconDirectory(), QStringLiteral(":/icons/fluent"));
     QDirIterator files(icons.iconDirectory(), {QStringLiteral("*.svg")},
                        QDir::Files, QDirIterator::Subdirectories);
     int svgCount = 0;
     while (files.hasNext()) { files.next(); ++svgCount; }
-    EXPECT_EQ(svgCount, 21847);
+    EXPECT_GE(svgCount, 150);
+    EXPECT_LE(svgCount, 400);
     ASSERT_TRUE(icons.hasIcon(QStringLiteral("add")));
     icons.setDark(true);
     const QIcon dark = icons.icon(QStringLiteral("add"));
@@ -1096,12 +1112,15 @@ TEST(CtMigration, P1_23_RawLayoutPersistenceSkipTransientWindowsAndFailedOpenKee
 } // namespace
 
 int main(int argc, char **argv) {
+    QGuiApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+    ct::ui::ViewportRenderSettings::configureApplicationOpenGL(argc, argv);
     QApplication app(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
     const QString logDir = QDir::tempPath() +
         QStringLiteral("/ctstudio-migration-tests/%1/logs")
             .arg(QCoreApplication::applicationPid());
     QDir().mkpath(logDir);
+    ct::i18n::installTranslators(app, QStringLiteral("zh_CN"));
     ct::logging::initialize(std::filesystem::path(logDir.toStdWString()),
                             "ctstudio-migration-test", false);
     ::testing::InitGoogleTest(&argc, argv);

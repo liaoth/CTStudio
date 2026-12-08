@@ -23,7 +23,7 @@ constexpr int kSplashHeight = 304;
 SplashScreen::SplashScreen(const QString &versionText, QWidget *parent)
     : QWidget(parent, Qt::SplashScreen | Qt::FramelessWindowHint),
       versionText_(versionText),
-      stageText_(QStringLiteral("正在初始化工作站…")) {
+      stageText_(QCoreApplication::translate("CtStudio", "Initializing workstation...")) {
     setObjectName(QStringLiteral("CTStudioSplashScreen"));
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAutoFillBackground(true);

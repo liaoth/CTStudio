@@ -2,9 +2,14 @@
 
 #include "acquisition/AcquisitionRuntime.h"
 #include "ui/components/UiPrimitives.h"
+#include "ui/theme/IconManager.h"
+#include "ui/theme/ThemeManager.h"
 
+#include <QCoreApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QSizePolicy>
 #include <QVariant>
@@ -14,31 +19,44 @@ namespace {
 
 QString pairDisplayName(acq::PairId pair) {
     switch (pair) {
-    case acq::PairId::P300_AREA: return QStringLiteral("300kV 面阵");
-    case acq::PairId::P300_LINE: return QStringLiteral("300kV 线阵");
-    case acq::PairId::P600_AREA: return QStringLiteral("600kV 面阵");
-    case acq::PairId::P600_LINE: return QStringLiteral("600kV 线阵");
+    case acq::PairId::P300_AREA: return QCoreApplication::translate("CtStudio", "300kV Area");
+    case acq::PairId::P300_LINE: return QCoreApplication::translate("CtStudio", "300kV Line");
+    case acq::PairId::P600_AREA: return QCoreApplication::translate("CtStudio", "600kV Area");
+    case acq::PairId::P600_LINE: return QCoreApplication::translate("CtStudio", "600kV Line");
     }
-    return QStringLiteral("未知组合");
+    return QCoreApplication::translate("CtStudio", "Unknown Pair");
 }
 
 QString sysStateDisplayName(acq::SystemState st) {
     switch (st) {
-    case acq::SystemState::Idle: return QStringLiteral("待机");
-    case acq::SystemState::Preparing: return QStringLiteral("准备中");
-    case acq::SystemState::Acquiring: return QStringLiteral("采集中");
-    case acq::SystemState::Switching: return QStringLiteral("切换中");
-    case acq::SystemState::Stopping: return QStringLiteral("停止中");
-    case acq::SystemState::Maintenance: return QStringLiteral("维护中");
-    case acq::SystemState::FaultLocked: return QStringLiteral("故障锁定");
+    case acq::SystemState::Idle: return QCoreApplication::translate("CtStudio", "Idle");
+    case acq::SystemState::Preparing: return QCoreApplication::translate("CtStudio", "Preparing");
+    case acq::SystemState::Acquiring: return QCoreApplication::translate("CtStudio", "Acquiring");
+    case acq::SystemState::Switching: return QCoreApplication::translate("CtStudio", "Switching");
+    case acq::SystemState::Stopping: return QCoreApplication::translate("CtStudio", "Stopping");
+    case acq::SystemState::Maintenance: return QCoreApplication::translate("CtStudio", "Maintenance");
+    case acq::SystemState::FaultLocked: return QCoreApplication::translate("CtStudio", "Fault Locked");
     }
-    return QStringLiteral("未配置");
+    return QCoreApplication::translate("CtStudio", "Unconfigured");
 }
 
 QString roleDisplayName(acq::UserRole role) {
-    return role == acq::UserRole::MaintenanceEngineer
-               ? QStringLiteral("维护工程师")
-               : QStringLiteral("操作员");
+    switch (role) {
+    case acq::UserRole::Operator: return QCoreApplication::translate("CtStudio", "Operator");
+    case acq::UserRole::MaintenanceEngineer: return QCoreApplication::translate("CtStudio", "Engineer");
+    case acq::UserRole::Admin: return QCoreApplication::translate("CtStudio", "Admin");
+    }
+    return QCoreApplication::translate("CtStudio", "Operator");
+}
+
+QString roleKindKey(acq::UserRole role, bool locked) {
+    if (locked) return QStringLiteral("locked");
+    switch (role) {
+    case acq::UserRole::Admin: return QStringLiteral("admin");
+    case acq::UserRole::MaintenanceEngineer: return QStringLiteral("engineer");
+    case acq::UserRole::Operator: return QStringLiteral("operator");
+    }
+    return QStringLiteral("operator");
 }
 
 } // namespace
@@ -50,6 +68,7 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     setFrameShape(QFrame::NoFrame);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setProperty("bannerState", QStringLiteral("idle"));
+    statePulse_ = new ui::SmoothTransitionHelper(this);
 
     auto *row = new QHBoxLayout(this);
     row->setContentsMargins(10, 4, 10, 4);
@@ -65,21 +84,21 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     emissionBadge_->setVisible(false);
     row->addWidget(emissionBadge_);
 
-    modeBadge_ = new QLabel(QStringLiteral("SIM 模拟"), this);
+    modeBadge_ = new QLabel(QCoreApplication::translate("CtStudio", "SIM"), this);
     modeBadge_->setObjectName(QStringLiteral("SafetyModeBadge"));
     modeBadge_->setProperty("modeKind", QStringLiteral("sim"));
     row->addWidget(modeBadge_);
 
-    pairLabel_ = new QLabel(QStringLiteral("300kV 面阵"), this);
+    pairLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "300kV Area"), this);
     pairLabel_->setObjectName(QStringLiteral("SafetyPairLabel"));
     row->addWidget(pairLabel_);
 
-    interlockBadge_ = new QLabel(QStringLiteral("联锁正常"), this);
+    interlockBadge_ = new QLabel(QCoreApplication::translate("CtStudio", "Interlock OK"), this);
     interlockBadge_->setObjectName(QStringLiteral("SafetyInterlockBadge"));
     interlockBadge_->setProperty("interlockState", QStringLiteral("ready"));
     row->addWidget(interlockBadge_);
 
-    stateLabel_ = new QLabel(QStringLiteral("待机"), this);
+    stateLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "Idle"), this);
     stateLabel_->setObjectName(QStringLiteral("SafetyStateLabel"));
     row->addWidget(stateLabel_);
 
@@ -93,24 +112,40 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     detailLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     row->addWidget(detailLabel_, 1);
 
-    roleBadge_ = new QLabel(QStringLiteral("操作员"), this);
-    roleBadge_->setObjectName(QStringLiteral("SafetyRoleBadge"));
-    row->addWidget(roleBadge_);
+    roleButton_ = new QPushButton(QCoreApplication::translate("CtStudio", "Operator (operator)"), this);
+    roleButton_->setObjectName(QStringLiteral("SafetyRoleButton"));
+    roleButton_->setProperty("roleKind", QStringLiteral("operator"));
+    IconManager::instance().bind(roleButton_, QStringLiteral("person"), 16);
+    connect(roleButton_, &QPushButton::clicked, this, [this]() {
+        if (onRequestSwitchAccount) onRequestSwitchAccount();
+    });
+    row->addWidget(roleButton_);
 
-    faultResetBtn_ = new QPushButton(QStringLiteral("故障复位"), this);
+    lockBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Lock"), this);
+    lockBtn_->setObjectName(QStringLiteral("SafetyLockBtn"));
+    lockBtn_->setProperty("variant", QStringLiteral("secondary"));
+    lockBtn_->setVisible(false);
+    lockBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Lock privileged session immediately and drop to Operator role"));
+    IconManager::instance().bind(lockBtn_, QStringLiteral("lock_closed"), 16);
+    connect(lockBtn_, &QPushButton::clicked, this, [this]() {
+        if (onRequestLockSession) onRequestLockSession();
+    });
+    row->addWidget(lockBtn_);
+
+    faultResetBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Reset Fault"), this);
     faultResetBtn_->setObjectName(QStringLiteral("SafetyFaultResetBtn"));
     faultResetBtn_->setProperty("variant", QStringLiteral("secondary"));
     faultResetBtn_->setVisible(false);
-    faultResetBtn_->setToolTip(QStringLiteral("在确认安全联锁恢复后尝试复位 FaultLocked 锁存"));
+    faultResetBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Attempt to reset FaultLocked latch after confirming interlock recovery"));
     connect(faultResetBtn_, &QPushButton::clicked, this, [this]() {
         if (onRequestFaultReset) onRequestFaultReset();
     });
     row->addWidget(faultResetBtn_);
 
-    beamOffBtn_ = new QPushButton(QStringLiteral("软件关束 (F12)"), this);
+    beamOffBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Beam Off (F12)"), this);
     beamOffBtn_->setObjectName(QStringLiteral("SafetyBeamOffBtn"));
     ui::styleStopButton(beamOffBtn_);
-    beamOffBtn_->setToolTip(QStringLiteral("软件关束命令（F12），非硬件急停回路"));
+    beamOffBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Software beam-off command (F12), not a hardware E-Stop circuit"));
     connect(beamOffBtn_, &QPushButton::clicked, this, [this]() {
         if (onRequestBeamOff) onRequestBeamOff();
     });
@@ -149,6 +184,14 @@ QPushButton *SafetyStatusBanner::faultResetButton() const {
     return faultResetBtn_;
 }
 
+QPushButton *SafetyStatusBanner::roleButton() const {
+    return roleButton_;
+}
+
+QPushButton *SafetyStatusBanner::lockButton() const {
+    return lockBtn_;
+}
+
 void SafetyStatusBanner::refreshFromRuntime() {
     if (!runtime_) return;
     auto &dm = runtime_->devices();
@@ -184,24 +227,25 @@ void SafetyStatusBanner::refreshFromRuntime() {
     setDynamicPropertyIfChanged(readoutLabel_, "bannerState", nextBannerState);
 
     if (nextBannerState == QStringLiteral("xray")) {
-        ui::setTextIfChanged(emissionBadge_, QStringLiteral("X-RAY ON · 正在出束"));
+        ui::setTextIfChanged(emissionBadge_, QCoreApplication::translate("CtStudio", "X-RAY ON · EMISSION ACTIVE"));
         if (!emissionBadge_->isVisible()) emissionBadge_->setVisible(true);
     } else if (nextBannerState == QStringLiteral("fault")) {
         const QString badgeTxt =
-            xrayOn ? QStringLiteral("X-RAY ON · 联锁故障")
+            xrayOn ? QCoreApplication::translate("CtStudio", "X-RAY ON · INTERLOCK FAULT")
                    : (sysState == acq::SystemState::FaultLocked
-                          ? QStringLiteral("故障锁定")
-                          : QStringLiteral("联锁阻断"));
+                          ? QCoreApplication::translate("CtStudio", "Fault Locked")
+                          : QCoreApplication::translate("CtStudio", "Interlock Blocked"));
         ui::setTextIfChanged(emissionBadge_, badgeTxt);
         if (!emissionBadge_->isVisible()) emissionBadge_->setVisible(true);
     } else {
         if (emissionBadge_->isVisible()) emissionBadge_->setVisible(false);
     }
 
-    ui::setTextIfChanged(modeBadge_, sim ? QStringLiteral("SIM 模拟") : QStringLiteral("REAL 实机"));
+    ui::setTextIfChanged(modeBadge_, sim ? QCoreApplication::translate("CtStudio", "SIM")
+                                         : QCoreApplication::translate("CtStudio", "REAL"));
     ui::setToolTipIfChanged(modeBadge_,
-                            sim ? QStringLiteral("模拟设备模式：不可替代真机与安全联锁验收")
-                                : QStringLiteral("实机连接模式：序列号 %1")
+                            sim ? QCoreApplication::translate("CtStudio", "Simulated device mode: cannot substitute for real hardware or safety interlock acceptance")
+                                : QCoreApplication::translate("CtStudio", "Real hardware mode: S/N %1")
                                       .arg(QString::fromStdString(srcSnap.identity.serialNumber)));
     setDynamicPropertyIfChanged(modeBadge_, "modeKind",
                                 sim ? QStringLiteral("sim") : QStringLiteral("real"));
@@ -211,9 +255,10 @@ void SafetyStatusBanner::refreshFromRuntime() {
 
     const bool gateOk = gate.ok();
     ui::setTextIfChanged(interlockBadge_,
-                         gateOk ? QStringLiteral("联锁正常") : QStringLiteral("联锁阻断"));
+                         gateOk ? QCoreApplication::translate("CtStudio", "Interlock OK")
+                                : QCoreApplication::translate("CtStudio", "Interlock Blocked"));
     ui::setToolTipIfChanged(interlockBadge_,
-                            gateOk ? QStringLiteral("安全联锁正常（门禁 · 急停 · 冷却正常）")
+                            gateOk ? QCoreApplication::translate("CtStudio", "Safety interlocks OK (Door · E-Stop · Cooling normal)")
                                    : QString::fromUtf8(gate.message.c_str()));
     setDynamicPropertyIfChanged(interlockBadge_, "interlockState",
                                 gateOk ? QStringLiteral("ready") : QStringLiteral("fault"));
@@ -229,15 +274,29 @@ void SafetyStatusBanner::refreshFromRuntime() {
     if (!gateOk) {
         detailText = QString::fromUtf8(gate.message.c_str());
     } else if (sysState == acq::SystemState::FaultLocked) {
-        detailText = QStringLiteral("系统处于故障锁定，确认安全后可执行复位");
+        detailText = QCoreApplication::translate("CtStudio", "System is fault-locked; reset after confirming safety recovery");
     } else if (xrayOn) {
-        detailText = QStringLiteral("高压出束中 · 软件关束请点右侧按钮或按 F12");
+        detailText = QCoreApplication::translate("CtStudio", "HV emission active · Click button on right or press F12 for Beam Off");
     }
     ui::setTextIfChanged(detailLabel_, detailText);
     ui::setToolTipIfChanged(detailLabel_, detailText);
 
-    ui::setTextIfChanged(roleBadge_, roleDisplayName(role));
-    ui::setToolTipIfChanged(roleBadge_, QStringLiteral("当前操作角色"));
+    const bool locked = runtime_->auth().isLocked();
+    const auto userId = QString::fromStdString(dm.currentUserId());
+    const QString roleText = locked
+        ? QCoreApplication::translate("CtStudio", "Locked · %1").arg(userId)
+        : QStringLiteral("%1 (%2)").arg(roleDisplayName(role), userId);
+    ui::setTextIfChanged(roleButton_, roleText);
+    ui::setToolTipIfChanged(
+        roleButton_,
+        locked ? QCoreApplication::translate("CtStudio", "Session locked: privileged controls disabled. Click to enter password or switch account")
+               : QCoreApplication::translate("CtStudio", "Active account & role. Click to switch account or sign in to a privileged role"));
+    setDynamicPropertyIfChanged(roleButton_, "roleKind", roleKindKey(role, locked));
+
+    const bool showLock = !locked && (role != acq::UserRole::Operator);
+    if (lockBtn_->isVisible() != showLock) {
+        lockBtn_->setVisible(showLock);
+    }
 
     const bool showReset = (sysState == acq::SystemState::FaultLocked);
     if (faultResetBtn_->isVisible() != showReset) {
@@ -247,7 +306,28 @@ void SafetyStatusBanner::refreshFromRuntime() {
     ui::setEnabledIfChanged(beamOffBtn_, !beamOffBusy_);
 
     if (bannerChanged) {
+        if (statePulse_) {
+            statePulse_->setValue(1.0);
+            pulseAlpha_ = 1.0;
+            statePulse_->animateTo(0.0, true, [this](double v) {
+                pulseAlpha_ = v;
+                update();
+            });
+        }
         updateGeometry();
+    }
+}
+
+void SafetyStatusBanner::paintEvent(QPaintEvent *event) {
+    QFrame::paintEvent(event);
+    if (pulseAlpha_ > 0.01) {
+        QPainter p(this);
+        const auto &tok = theme::tokens();
+        QColor tint = (currentBannerState_ == QStringLiteral("fault")) ? tok.danger
+                      : (currentBannerState_ == QStringLiteral("xray")) ? tok.warning
+                                                                        : tok.accent;
+        tint.setAlphaF(0.14 * pulseAlpha_);
+        p.fillRect(rect(), tint);
     }
 }
 

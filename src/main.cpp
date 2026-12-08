@@ -2,15 +2,21 @@
 #include "CtModules.h"
 #include "Logging.h"
 #include "NotificationManager.h"
+#include "i18n/TranslatorLoader.h"
+#include "modules/ModuleHelpers.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/SettingsDialog.h"
 #include "ui/layouts/WorkspaceLayout.h"
 #include "ui/theme/IconManager.h"
 #include "ui/theme/ThemeManager.h"
+#include "ui/viewport/IImageViewportRenderer.h"
 #include "ui/windows/ImageWindow.h"
 #include "ui/windows/SplashScreen.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "diagnostics/CrashHandler.h"
+#include "security/OfflineAuthRecovery.h"
 #include "imaging/ImageProcessingRuntime.h"
+#include "plugins/PluginManager.h"
 #include "processing/CvQtBridge.h"
 #include "processing/MetrologyFramework.h"
 
@@ -34,6 +40,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -58,18 +65,15 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
              const QString &directory) {
     if (!QDir().mkpath(directory)) return 2;
     auto *window = shell.window();
-    const QStringList pages{QStringLiteral("文件"), QStringLiteral("图像"),
-                            QStringLiteral("图像增强与校准"), QStringLiteral("高级复原与融合"),
-                            QStringLiteral("测量工具"), QStringLiteral("工作区"),
-                            QStringLiteral("设备"), QStringLiteral("设置")};
+    const QStringList pageIds = shell.pageIds();
     QStringList results;
     int failures = 0;
-    for (const auto &page : pages) {
+    for (const auto &pageId : pageIds) {
         devices.refreshPanelsAndLiveStream();
-        const bool saved = shell.setCurrentPage(page) &&
+        const bool saved = shell.setCurrentPageById(pageId) &&
             (QApplication::processEvents(),
-            window->grab().save(QDir(directory).filePath(page + QStringLiteral(".png"))));
-        results << page + (saved ? QStringLiteral(": pass") : QStringLiteral(": fail"));
+            window->grab().save(QDir(directory).filePath(pageId + QStringLiteral(".png"))));
+        results << pageId + (saved ? QStringLiteral(": pass") : QStringLiteral(": fail"));
         failures += !saved;
     }
 
@@ -78,7 +82,7 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
         QString demoId;
         if (images.openSample(0, &demoId) && !demoId.isEmpty()) {
             shell.activateDocument(demoId);
-            shell.setCurrentPage(QStringLiteral("测量工具"));
+            shell.setCurrentPageById(QString::fromLatin1(ct::pages::kMeasure));
             QApplication::processEvents();
             if (auto *win = images.activeImage()) {
                 auto *cv = win->canvas();
@@ -109,21 +113,21 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
                 cv->setCrosshairPosition(QPointF(w * 0.50, h * 0.50));
                 QApplication::processEvents();
                 const bool metSaved = window->grab().save(
-                    QDir(directory).filePath(QStringLiteral("测量与降噪演示.png")));
-                results << QStringLiteral("测量与降噪演示: %1").arg(metSaved ? "pass" : "fail");
+                    QDir(directory).filePath(QStringLiteral("metrology-demo.png")));
+                results << QStringLiteral("metrology-demo: %1").arg(metSaved ? "pass" : "fail");
                 failures += !metSaved;
 
-                // Capture floating dockable parameter panel on top of 图像增强与校准 page
-                shell.setCurrentPage(QStringLiteral("图像增强与校准"));
+                // Capture floating dockable parameter panel on enhance page
+                shell.setCurrentPageById(QString::fromLatin1(ct::pages::kEnhance));
                 images.openFilterDialog(QStringLiteral("denoise.bm3d"));
                 QApplication::processEvents();
                 bool dlgSaved = false;
                 if (auto *fd = images.filterDialog()) {
                     dlgSaved = fd->window()->grab().save(
-                        QDir(directory).filePath(QStringLiteral("滤波参数悬浮窗.png")));
+                        QDir(directory).filePath(QStringLiteral("filter-floating.png")));
                     shell.setPanelVisible(QStringLiteral("tool.filter"), false);
                 }
-                results << QStringLiteral("滤波参数悬浮窗: %1").arg(dlgSaved ? "pass" : "fail");
+                results << QStringLiteral("filter-floating: %1").arg(dlgSaved ? "pass" : "fail");
                 failures += !dlgSaved;
             }
             shell.closeDocument(demoId);
@@ -134,15 +138,20 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     // Verify live Area DR stream into ImageWindow viewport (uses isolated snapshot project dir!)
     {
         ct::acq::ScanRecipe previewRecipe;
-        previewRecipe.pair = runtime.devices().activePair();
-        previewRecipe.kind = ct::acq::ScanKind::AreaDR;
-        previewRecipe.tubeKv = 120.0;
-        previewRecipe.tubeMicroAmp = 150.0;
-        previewRecipe.frameCount = 2;
+        if (const auto approved = runtime.acquisition().defaultApprovedRecipe(
+                runtime.devices().activePair(), ct::acq::ScanKind::AreaDR)) {
+            previewRecipe = *approved;
+        } else {
+            previewRecipe.pair = runtime.devices().activePair();
+            previewRecipe.kind = ct::acq::ScanKind::AreaDR;
+            previewRecipe.tubeKv = 120.0;
+            previewRecipe.tubeMicroAmp = 150.0;
+            previewRecipe.frameCount = 2;
+        }
         if (runtime.acquisition().startRun(previewRecipe).ok()) {
             runtime.acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
             devices.refreshPanelsAndLiveStream();
-            shell.setCurrentPage(QStringLiteral("设备"));
+            shell.setCurrentPageById(QString::fromLatin1(ct::pages::kDevice));
             {
                 QEventLoop liveWait;
                 QTimer::singleShot(120, &liveWait, &QEventLoop::quit);
@@ -150,26 +159,26 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
             }
             QApplication::processEvents();
             const bool liveSaved = window->grab().save(
-                QDir(directory).filePath(QStringLiteral("实时采集预览.png")));
-            results << QStringLiteral("实时采集预览: %1").arg(liveSaved ? "pass" : "fail");
+                QDir(directory).filePath(QStringLiteral("live-preview.png")));
+            results << QStringLiteral("live-preview: %1").arg(liveSaved ? "pass" : "fail");
             failures += !liveSaved;
             shell.closeDocument(QStringLiteral("image.live"));
             QApplication::processEvents();
         }
     }
 
-    shell.setCurrentPage(QStringLiteral("图像"));
+    shell.setCurrentPageById(QString::fromLatin1(ct::pages::kImage));
     images.openDemoImages();
     QApplication::processEvents();
     const bool four = window->grab().save(QDir(directory).filePath(
-        QStringLiteral("四图分屏.png")));
-    results << QStringLiteral("四图分屏: %1").arg(four ? "pass" : "fail");
+        QStringLiteral("four-pane-split.png")));
+    results << QStringLiteral("four-pane-split: %1").arg(four ? "pass" : "fail");
     failures += !four;
     const bool focused = shell.toggleDocumentFocus();
     QApplication::processEvents();
     const bool focus = focused && window->grab().save(QDir(directory).filePath(
-        QStringLiteral("专注模式.png")));
-    results << QStringLiteral("专注模式: %1").arg(focus ? "pass" : "fail");
+        QStringLiteral("focus-mode.png")));
+    results << QStringLiteral("focus-mode: %1").arg(focus ? "pass" : "fail");
     failures += !focus;
     if (focused) shell.toggleDocumentFocus();
     const QString floatingId = QStringLiteral("image.4");
@@ -179,8 +188,8 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     const bool floatSaved = floated && floatingContent &&
         floatingContent->window() != window &&
         floatingContent->window()->grab().save(QDir(directory).filePath(
-            QStringLiteral("浮动窗口.png")));
-    results << QStringLiteral("浮动窗口: %1").arg(floatSaved ? "pass" : "fail");
+            QStringLiteral("floating-window.png")));
+    results << QStringLiteral("floating-window: %1").arg(floatSaved ? "pass" : "fail");
     failures += !floatSaved;
     if (floated) shell.dockDocument(floatingId);
     ct::SettingsDialog dialog(window, &runtime, &shell.commands());
@@ -188,16 +197,16 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     QTimer::singleShot(0, &dialog, [&]() {
         QApplication::processEvents();
         settingsSaved = dialog.grab().save(QDir(directory).filePath(
-            QStringLiteral("设置对话框.png")));
+            QStringLiteral("settings-dialog.png")));
         dialog.close();
     });
     dialog.exec();
-    results << QStringLiteral("设置对话框: %1").arg(settingsSaved ? "pass" : "fail");
+    results << QStringLiteral("settings-dialog: %1").arg(settingsSaved ? "pass" : "fail");
     failures += !settingsSaved;
     const auto priorTheme = ct::theme::mode();
-    for (const auto &entry : {std::pair{1, QStringLiteral("浅色.png")},
-                              std::pair{2, QStringLiteral("深色.png")},
-                              std::pair{3, QStringLiteral("冷风主题.png")}}) {
+    for (const auto &entry : {std::pair{1, QStringLiteral("theme-light.png")},
+                              std::pair{2, QStringLiteral("theme-dark.png")},
+                              std::pair{3, QStringLiteral("theme-cool-breeze.png")}}) {
         ct::theme::applyAppearance(entry.first);
         QApplication::processEvents();
         const bool saved = window->grab().save(QDir(directory).filePath(entry.second));
@@ -209,15 +218,15 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     window->resize(960, 600);
     QApplication::processEvents();
     const bool narrow = window->grab().save(QDir(directory).filePath(
-        QStringLiteral("窄窗口.png")));
-    results << QStringLiteral("窄窗口: %1").arg(narrow ? "pass" : "fail");
+        QStringLiteral("narrow-window.png")));
+    results << QStringLiteral("narrow-window: %1").arg(narrow ? "pass" : "fail");
     failures += !narrow;
     window->resize(priorSize);
     ct::SplashScreen splashPreview(QApplication::applicationVersion());
-    splashPreview.setProgress(68, QStringLiteral("正在恢复工作区布局与图像…"));
+    splashPreview.setProgress(68, QCoreApplication::translate("CtStudio", "Restoring workspace layout and images..."));
     const bool splashSaved = splashPreview.grab().save(
-        QDir(directory).filePath(QStringLiteral("启动界面.png")));
-    results << QStringLiteral("启动界面: %1").arg(splashSaved ? "pass" : "fail");
+        QDir(directory).filePath(QStringLiteral("splash.png")));
+    results << QStringLiteral("splash: %1").arg(splashSaved ? "pass" : "fail");
     failures += !splashSaved;
     QFile report(QDir(directory).filePath(QStringLiteral("report.txt")));
     if (report.open(QIODevice::WriteOnly | QIODevice::Text))
@@ -229,6 +238,7 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
 int main(int argc, char *argv[]) {
     QGuiApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
     workbench::WorkbenchShell::prepareHighDpi();
+    ct::ui::ViewportRenderSettings::configureApplicationOpenGL(argc, argv);
     QApplication application(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("CTStudio"));
     QApplication::setApplicationName(QStringLiteral("CTStudio"));
@@ -238,31 +248,43 @@ int main(int argc, char *argv[]) {
     parser.setApplicationDescription(QStringLiteral("CTStudio 工业射线与CT图像采集工作站"));
     parser.addHelpOption();
     parser.addVersionOption();
+    QCommandLineOption langOption(QStringLiteral("lang"),
+        QStringLiteral("Interface locale (zh_CN or en_US)."), QStringLiteral("locale"));
     QCommandLineOption snapshotOption(QStringLiteral("ui-snapshot"),
-        QStringLiteral("执行界面验收并保存 PNG。"), QStringLiteral("dir"));
+        QStringLiteral("Run UI acceptance snapshots and save PNGs."), QStringLiteral("dir"));
     QCommandLineOption noRestoreOption(QStringLiteral("no-restore"),
-        QStringLiteral("本次启动不恢复布局。"));
+        QStringLiteral("Do not restore workspace layout on this startup."));
+    QCommandLineOption softwareRenderOption(QStringLiteral("software-render"),
+        QStringLiteral("Force CPU software rendering fallback mode."));
     QCommandLineOption hwConfigOption(QStringLiteral("hardware-config"),
-        QStringLiteral("指定硬件部署配置 JSON 文件路径（默认为项目目录下 hardware.json）。"),
+        QStringLiteral("Hardware deployment config JSON path."),
         QStringLiteral("file"));
     QCommandLineOption realHwOption(QStringLiteral("real-hardware"),
-        QStringLiteral("全局启用真实硬件模式（禁止回退模拟）。"));
+        QStringLiteral("Enable real hardware mode globally (disable simulation fallback)."));
     QCommandLineOption s300RealOption(QStringLiteral("s300-real"),
-        QStringLiteral("仅 S300 (X-RAY WorX) 使用真实 X-COM 后端。"));
+        QStringLiteral("Use real X-COM backend for S300 (X-RAY WorX)."));
     QCommandLineOption s300IpOption(QStringLiteral("s300-ip"),
-        QStringLiteral("覆盖 S300 PLC IP 地址。"), QStringLiteral("ip"));
+        QStringLiteral("Override S300 PLC IP address."), QStringLiteral("ip"));
     QCommandLineOption s300ProgIdOption(QStringLiteral("s300-progid"),
-        QStringLiteral("覆盖 S300 COM ProgID。"), QStringLiteral("progid"));
+        QStringLiteral("Override S300 COM ProgID."), QStringLiteral("progid"));
     QCommandLineOption varexRealOption(QStringLiteral("varex-real"),
-        QStringLiteral("仅 4343HE 探测器使用真实 VCP 后端。"));
+        QStringLiteral("Use real VCP backend for 4343HE detector."));
     QCommandLineOption varexSdkDirOption(QStringLiteral("varex-sdk-dir"),
-        QStringLiteral("覆盖 4343HE VCP SDK 目录（含 VirtCp64.dll）。"), QStringLiteral("dir"));
+        QStringLiteral("Override 4343HE VCP SDK directory."), QStringLiteral("dir"));
     QCommandLineOption varexConfigDirOption(QStringLiteral("varex-config-dir"),
-        QStringLiteral("覆盖 4343HE 原始只读配置目录。"), QStringLiteral("dir"));
+        QStringLiteral("Override 4343HE read-only config directory."), QStringLiteral("dir"));
     QCommandLineOption varexWorkDirOption(QStringLiteral("varex-work-dir"),
-        QStringLiteral("覆盖 4343HE 工作副本配置目录。"), QStringLiteral("dir"));
+        QStringLiteral("Override 4343HE working copy config directory."), QStringLiteral("dir"));
+    QCommandLineOption recoverAuthStoreOption(QStringLiteral("recover-auth-store"),
+        QStringLiteral("Offline maintenance recovery for a confirmed corrupted users.json file."),
+        QStringLiteral("path"));
+    QCommandLineOption recoveryReasonOption(QStringLiteral("recovery-reason"),
+        QStringLiteral("Audit reason recorded during offline credential store recovery."),
+        QStringLiteral("reason"));
+    parser.addOption(langOption);
     parser.addOption(snapshotOption);
     parser.addOption(noRestoreOption);
+    parser.addOption(softwareRenderOption);
     parser.addOption(hwConfigOption);
     parser.addOption(realHwOption);
     parser.addOption(s300RealOption);
@@ -272,9 +294,33 @@ int main(int argc, char *argv[]) {
     parser.addOption(varexSdkDirOption);
     parser.addOption(varexConfigDirOption);
     parser.addOption(varexWorkDirOption);
+    parser.addOption(recoverAuthStoreOption);
+    parser.addOption(recoveryReasonOption);
     parser.addPositionalArgument(QStringLiteral("images"),
-        QStringLiteral("启动时打开的图像文件。"), QStringLiteral("[images...]"));
+        QStringLiteral("Image files to open on startup."), QStringLiteral("[images...]"));
     parser.process(application);
+    if (parser.isSet(recoverAuthStoreOption)) {
+        const std::filesystem::path storePath(
+            parser.value(recoverAuthStoreOption).toStdWString());
+        const std::string reason = parser.value(recoveryReasonOption).toStdString();
+        std::string recErr;
+        if (!ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+                storePath, reason, &recErr)) {
+            std::fprintf(stderr, "Offline auth recovery rejected: %s\n", recErr.c_str());
+            std::fflush(stderr);
+            return 2;
+        }
+        std::fprintf(stdout, "Recovered corrupted auth store with backup and audit log.\n");
+        std::fflush(stdout);
+        return 0;
+    }
+    const QString requestedLang = parser.isSet(langOption)
+                                      ? parser.value(langOption)
+                                      : ct::AppSettings::instance().language();
+    ct::i18n::installTranslators(application, requestedLang);
+    if (parser.isSet(softwareRenderOption)) {
+        ct::ui::ViewportRenderSettings::setForceSoftwareRender(true);
+    }
 
     const bool takingSnapshot = parser.isSet(snapshotOption);
     // P1-20: Keep event loop alive when minimizing to tray or closing floating windows;
@@ -293,7 +339,7 @@ int main(int argc, char *argv[]) {
         splash = std::make_unique<ct::SplashScreen>(
             QApplication::applicationVersion());
         splash->show();
-        splash->setProgress(12, QStringLiteral("正在初始化日志与配置系统…"));
+        splash->setProgress(12, QCoreApplication::translate("CtStudio", "Initializing logging and settings..."));
     }
     const auto advanceSplash = [&splash](int percent, const QString &stage) {
         if (splash) splash->setProgress(percent, stage);
@@ -309,13 +355,18 @@ int main(int argc, char *argv[]) {
     ct::logging::pruneOldFiles(logDirectory, "CTStudio",
                                ct::AppSettings::instance().logRetentionDays());
     ct::logging::initialize(logDirectory, "CTStudio", true);
+    ct::diag::installCrashHandler({
+        std::filesystem::path(dataDirectory.toStdWString()) / std::filesystem::path(L"crashes"),
+        QApplication::applicationVersion(),
+        10
+    });
     qInstallMessageHandler(routeQtMessages);
     auto loggingCleanup = qScopeGuard([]() {
         qInstallMessageHandler(nullptr);
         ct::logging::shutdown();
     });
 
-    advanceSplash(28, QStringLiteral("正在初始化双源双探与安全联锁服务…"));
+    advanceSplash(28, QCoreApplication::translate("CtStudio", "Initializing dual-source/dual-detector & safety interlock services..."));
     ct::acq::RuntimeOptions runtimeOptions;
     if (takingSnapshot) {
         const auto snapProj =
@@ -345,8 +396,8 @@ int main(int argc, char *argv[]) {
             if (!cfgRes.ok()) {
                 if (splash) splash->close();
                 QMessageBox::critical(
-                    nullptr, QStringLiteral("硬件部署配置无效"),
-                    QStringLiteral("无法加载硬件部署配置 %1：\n%2")
+                    nullptr, QCoreApplication::translate("CtStudio", "Invalid Hardware Deployment Config"),
+                    QCoreApplication::translate("CtStudio", "Unable to load hardware deployment config %1:\n%2")
                         .arg(QString::fromStdWString(hwCfgPath.wstring()),
                              QString::fromUtf8(cfgRes.error.message.c_str())));
                 return explicitHwCfg ? 2 : 2;
@@ -371,11 +422,32 @@ int main(int argc, char *argv[]) {
     }
     ct::acq::AcquisitionRuntime runtime(runtimeOptions);
 
-    advanceSplash(48, QStringLiteral("正在构建多视图停靠工作台…"));
+    advanceSplash(42, QCoreApplication::translate("CtStudio", "Scanning and verifying pure C ABI extension plugins..."));
+    {
+        ct::plugins::PluginHostConfig pluginCfg;
+        const QString exePluginsDir =
+            QCoreApplication::applicationDirPath() + QStringLiteral("/plugins");
+        const QString dataPluginsDir = dataDirectory + QStringLiteral("/plugins");
+        pluginCfg.directories.emplace_back(exePluginsDir.toStdWString());
+        pluginCfg.directories.emplace_back(dataPluginsDir.toStdWString());
+        for (const auto &extraDir : runtimeOptions.plugins.directories) {
+            pluginCfg.directories.push_back(extraDir);
+        }
+        pluginCfg.disabledIds = ct::AppSettings::instance().disabledPluginIds();
+        pluginCfg.enforceAllowlist = runtimeOptions.plugins.enforceAllowlist;
+        pluginCfg.requireSha256 = runtimeOptions.plugins.requireSha256;
+        for (const auto &aid : runtimeOptions.plugins.allowedIds) {
+            pluginCfg.allowedIds.append(QString::fromStdString(aid));
+        }
+        ct::plugins::PluginManager::instance().scanAndLoad(
+            pluginCfg, &runtime.devices(), &runtime.alarms());
+    }
+
+    advanceSplash(48, QCoreApplication::translate("CtStudio", "Building multi-view dockable workbench..."));
     workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
     ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
 
-    advanceSplash(60, QStringLiteral("正在注册图像、设备与日志模块…"));
+    advanceSplash(60, QCoreApplication::translate("CtStudio", "Registering image, device, and log modules..."));
     ct::ImageModule images(shell);
     ct::DeviceModule devices(shell, &runtime);
     ct::LogModule logs(shell, &runtime);
@@ -385,16 +457,16 @@ int main(int argc, char *argv[]) {
     for (auto *module : modules) {
         if (!shell.registerModule(*module)) {
             if (splash) splash->close();
-            QMessageBox::critical(nullptr, QStringLiteral("模块注册失败"),
-                QStringLiteral("无法注册模块：%1").arg(module->moduleId()));
+            QMessageBox::critical(nullptr, QCoreApplication::translate("CtStudio", "Module Registration Failed"),
+                QCoreApplication::translate("CtStudio", "Unable to register module: %1").arg(module->moduleId()));
             return 2;
         }
     }
     if (!images.registered() || !devices.registered() ||
         !logs.registered() || !settings.registered()) {
         if (splash) splash->close();
-        QMessageBox::critical(nullptr, QStringLiteral("模块注册失败"),
-                              QStringLiteral("CTStudio 模块包含重复命令或面板 ID。"));
+        QMessageBox::critical(nullptr, QCoreApplication::translate("CtStudio", "Module Registration Failed"),
+                              QCoreApplication::translate("CtStudio", "CTStudio modules contain duplicate command or panel IDs."));
         return 2;
     }
     shell.setFrameworkSettingsCommandVisible(false);
@@ -421,14 +493,14 @@ int main(int argc, char *argv[]) {
     images.onQuitRequested = requestFullQuit;
     if (!takingSnapshot && QSystemTrayIcon::isSystemTrayAvailable()) {
         trayIcon = std::make_unique<QSystemTrayIcon>(shell.window()->windowIcon());
-        trayIcon->setToolTip(QStringLiteral("CTStudio 工业射线与CT工作站"));
+        trayIcon->setToolTip(QCoreApplication::translate("CtStudio", "CTStudio Industrial X-Ray & CT Workstation"));
         trayMenu = std::make_unique<QMenu>();
-        trayMenu->addAction(QStringLiteral("显示主窗口"), restoreFromTray);
-        trayMenu->addAction(QStringLiteral("隐藏到托盘"), [&shell]() {
+        trayMenu->addAction(QCoreApplication::translate("CtStudio", "Show Main Window"), restoreFromTray);
+        trayMenu->addAction(QCoreApplication::translate("CtStudio", "Hide to Tray"), [&shell]() {
             if (auto *w = shell.window()) w->hide();
         });
         trayMenu->addSeparator();
-        trayMenu->addAction(QStringLiteral("退出软件"), requestFullQuit);
+        trayMenu->addAction(QCoreApplication::translate("CtStudio", "Exit Application"), requestFullQuit);
         trayIcon->setContextMenu(trayMenu.get());
         QObject::connect(trayIcon.get(), &QSystemTrayIcon::activated, shell.window(),
                          [restoreFromTray](QSystemTrayIcon::ActivationReason reason) {
@@ -463,7 +535,7 @@ int main(int argc, char *argv[]) {
             if (!takingSnapshot && preferences.autoSaveLayoutOnClose()) {
                 QString error;
                 if (!shell.saveLayout(&error))
-                    QMessageBox::warning(shell.window(), QStringLiteral("布局保存失败"), error);
+                    QMessageBox::warning(shell.window(), QCoreApplication::translate("CtStudio", "Failed to Save Layout"), error);
             }
             if (!takingSnapshot) {
                 QTimer::singleShot(0, qApp, &QCoreApplication::quit);
@@ -477,7 +549,7 @@ int main(int argc, char *argv[]) {
                 trayNoticeShown = true;
                 trayIcon->showMessage(
                     QStringLiteral("CTStudio"),
-                    QStringLiteral("已最小化到系统托盘，点击托盘图标可重新打开主窗口。"),
+                    QCoreApplication::translate("CtStudio", "Minimized to system tray. Click the tray icon to restore the main window."),
                     QSystemTrayIcon::Information, 3000);
             }
             return false;
@@ -490,17 +562,17 @@ int main(int argc, char *argv[]) {
         if (wasRunning) {
             const auto ans = QMessageBox::question(
                 shell.window(),
-                QStringLiteral("采集中退出确认"),
-                QStringLiteral("当前采集任务正在执行或处于暂停边界。\n"
-                               "退出将安全中止当前任务、关闭双射线源并停止所有运动轴。\n"
-                               "确定继续退出吗？"));
+                QCoreApplication::translate("CtStudio", "Confirm Exit During Acquisition"),
+                QCoreApplication::translate("CtStudio", "An acquisition task is currently running or paused.\n"
+                               "Exiting will safely abort the task, shut down both X-ray sources, and stop all motion axes.\n"
+                               "Continue exiting?"));
             if (ans != QMessageBox::Yes) {
                 explicitQuitRequested = false;
                 return false;
             }
         } else if (preferences.confirmExit() && !images.hasDirtyDocuments() &&
-                   QMessageBox::question(shell.window(), QStringLiteral("退出 CTStudio"),
-                       QStringLiteral("确定退出 CTStudio？")) != QMessageBox::Yes) {
+                   QMessageBox::question(shell.window(), QCoreApplication::translate("CtStudio", "Exit CTStudio"),
+                       QCoreApplication::translate("CtStudio", "Are you sure you want to exit CTStudio?")) != QMessageBox::Yes) {
             explicitQuitRequested = false;
             return false;
         }
@@ -528,7 +600,7 @@ int main(int argc, char *argv[]) {
                 rtShutdownDone = false;
                 if (winGuard) winGuard->setEnabled(false);
                 shell.showStatusMessage(
-                    QStringLiteral("正在安全停止采集、确认双源关束并收束后台图像处理任务…"),
+                    QCoreApplication::translate("CtStudio", "Safely stopping acquisition, confirming dual-source beam off, and draining image tasks..."),
                     false, 0);
                 if (shutdownWorker.joinable()) shutdownWorker.join();
 
@@ -555,13 +627,13 @@ int main(int argc, char *argv[]) {
                     if (!hwOffRes->ok() || !hwStopRes->ok()) {
                         QMessageBox::critical(
                             winGuard,
-                            QStringLiteral("现场硬件安全告警"),
-                            QStringLiteral("退出时未能通过硬件反馈确认双源全部关束或运动轴全部静止！\n"
-                                           "软件禁止宣称安全退出，请立即检查现场急停按钮、安全联锁与高压控制柜！\n\n"
-                                           "关束状态：%1\n运动状态：%2")
-                                .arg(hwOffRes->ok() ? QStringLiteral("已确认 OFF")
+                            QCoreApplication::translate("CtStudio", "Field Hardware Safety Alert"),
+                            QCoreApplication::translate("CtStudio", "Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!\n"
+                                           "Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!\n\n"
+                                           "Beam-off status: %1\nMotion status: %2")
+                                .arg(hwOffRes->ok() ? QCoreApplication::translate("CtStudio", "Confirmed OFF")
                                                     : QString::fromUtf8(hwOffRes->error.message.c_str()),
-                                     hwStopRes->ok() ? QStringLiteral("已确认静止")
+                                     hwStopRes->ok() ? QCoreApplication::translate("CtStudio", "Confirmed Stopped")
                                                      : QString::fromUtf8(hwStopRes->error.message.c_str())));
                     }
                     winGuard->close();
@@ -595,7 +667,7 @@ int main(int argc, char *argv[]) {
         return false;
     });
 
-    advanceSplash(72, QStringLiteral("正在恢复工作区布局与图像…"));
+    advanceSplash(72, QCoreApplication::translate("CtStudio", "Restoring workspace layout and images..."));
     shell.captureDefaultLayout();
     bool layoutRestored = false;
     QString restoreError;
@@ -610,11 +682,11 @@ int main(int argc, char *argv[]) {
 
     const auto positionalArgs = parser.positionalArguments();
     if (!positionalArgs.isEmpty()) {
-        advanceSplash(88, QStringLiteral("正在打开命令行指定图像…"));
+        advanceSplash(88, QCoreApplication::translate("CtStudio", "Opening images specified on command line..."));
         for (const auto &path : positionalArgs) images.openFile(path);
     }
 
-    advanceSplash(96, QStringLiteral("正在准备主界面…"));
+    advanceSplash(96, QCoreApplication::translate("CtStudio", "Preparing main window..."));
     if (splash) {
         splash->finish(nullptr, false);
         splash.reset();
@@ -627,7 +699,7 @@ int main(int argc, char *argv[]) {
         shell.captureDefaultLayout();
     }
     if (!restoreError.isEmpty()) {
-        QMessageBox::warning(shell.window(), QStringLiteral("布局恢复失败"), restoreError);
+        QMessageBox::warning(shell.window(), QCoreApplication::translate("CtStudio", "Failed to Restore Layout"), restoreError);
     }
     int result = 0;
     if (takingSnapshot) {
@@ -643,6 +715,7 @@ int main(int argc, char *argv[]) {
     trayIcon.reset();
     trayMenu.reset();
     ct::imaging::ImageProcessingRuntime::instance().shutdownBlocking();
+    ct::plugins::PluginManager::instance().unloadAll(&runtime.devices());
     ct::NotificationManager::instance().shutdown();
     return result;
 }

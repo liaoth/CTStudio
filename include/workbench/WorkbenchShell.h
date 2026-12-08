@@ -5,10 +5,12 @@
 
 #include <QObject>
 #include <QSize>
+#include <QStringList>
 
 #include <functional>
 #include <memory>
 
+class QCoreApplication;
 class QWidget;
 namespace ads { class CDockAreaWidget; class CDockWidget; class CFloatingDockContainer; }
 
@@ -83,7 +85,9 @@ public:
     void captureDefaultLayout();
     void applyInitialPanelSizes();
     QStringList pageTitles() const;
+    QStringList pageIds() const;
     bool setCurrentPage(const QString &title);
+    bool setCurrentPageById(const QString &pageId);
     void setFrameworkSettingsCommandVisible(bool visible);
     void setHostManagesAppTheme(bool managed);
     void setDockStyleSheet(const QString &styleSheet);
@@ -158,5 +162,8 @@ private:
     struct Impl;
     std::unique_ptr<Impl> d_;
 };
+
+WORKBENCH_WIDGETS_API bool installWorkbenchTranslator(QCoreApplication &app,
+                                                    const QString &locale);
 
 } // namespace workbench

@@ -34,6 +34,10 @@ public:
                             acq::AcquisitionRuntime *runtime = nullptr,
                             workbench::CommandRegistry *commands = nullptr);
 
+    static bool exportDiagnosticBundleInteractive(QWidget *parent,
+                                                acq::AcquisitionRuntime *runtime,
+                                                QString *savedZipPath = nullptr);
+
 protected:
     void reject() override;
 
@@ -47,6 +51,8 @@ private:
     void populateShortcutsTable(const QString &filter = QString());
     QStringList detectShortcutConflicts() const;
     void refreshShortcutConflictBanner();
+    void refreshRbacPage();
+    void refreshPluginsPage();
     void setColorButtonHex(QPushButton *btn, const QString &hex);
 
     QCheckBox *restoreLayoutCheck_ = nullptr;
@@ -62,7 +68,10 @@ private:
     QComboBox *themeCombo_ = nullptr;
     QComboBox *fontScaleCombo_ = nullptr;
     QComboBox *densityCombo_ = nullptr;
+    QComboBox *languageCombo_ = nullptr;
+    QLabel *languageRestartHint_ = nullptr;
     QCheckBox *contrastCheck_ = nullptr;
+    QCheckBox *reducedMotionCheck_ = nullptr;
     QLineEdit *exportDirectoryEdit_ = nullptr;
     QComboBox *exportFormatCombo_ = nullptr;
     QComboBox *exportContentCombo_ = nullptr;
@@ -121,6 +130,33 @@ private:
     QTableWidget *shortcutTable_ = nullptr;
     QLabel *shortcutConflictLabel_ = nullptr;
     QHash<QString, QKeySequence> pendingShortcuts_;
+
+    // RBAC & Security page controls
+    int rbacPageIndex_ = -1;
+    QLabel *rbacSessionLabel_ = nullptr;
+    QLabel *rbacNoticeLabel_ = nullptr;
+    QPushButton *rbacSwitchBtn_ = nullptr;
+    QPushButton *rbacChangePwBtn_ = nullptr;
+    QPushButton *rbacLockBtn_ = nullptr;
+    QSpinBox *rbacMaxFailSpin_ = nullptr;
+    QSpinBox *rbacLockoutSecSpin_ = nullptr;
+    QSpinBox *rbacIdleTimeoutSpin_ = nullptr;
+    QTableWidget *rbacUsersTable_ = nullptr;
+    QPushButton *rbacCreateUserBtn_ = nullptr;
+    QPushButton *rbacRoleBtn_ = nullptr;
+    QPushButton *rbacResetPwBtn_ = nullptr;
+    QPushButton *rbacToggleEnableBtn_ = nullptr;
+    QPushButton *rbacDeleteUserBtn_ = nullptr;
+    QPushButton *rbacExportAuditBtn_ = nullptr;
+
+    // Plugin Manager page controls (Admin-only enable/disable)
+    int pluginsPageIndex_ = -1;
+    QLabel *pluginRestartBanner_ = nullptr;
+    QLabel *pluginRoleNotice_ = nullptr;
+    QTableWidget *pluginsTable_ = nullptr;
+    QPushButton *pluginEnableBtn_ = nullptr;
+    QPushButton *pluginDisableBtn_ = nullptr;
+    QPushButton *pluginRescanBtn_ = nullptr;
 
     int originalThemeMode_ = 0;
     int originalFontScale_ = 100;

@@ -5,6 +5,7 @@
 #include "CalibrationCatalog.h"
 #include "DeviceManager.h"
 #include "VarexD4343Adapter.h"
+#include "../security/UserAuthService.h"
 
 #include "../../devices/dline/DLineDetector.h"
 #include "../../devices/motion/MotionAndAuxAdapters.h"
@@ -12,11 +13,22 @@
 #include "../../devices/s600/S600Source.h"
 #include "../../devices/safety_io/SafetyMonitor.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace ct::acq {
+
+struct PluginPolicyOptions {
+    bool enforceAllowlist = false;
+    bool requireSha256 = false;
+    std::vector<std::string> allowedIds;
+    std::vector<std::filesystem::path> directories;
+};
 
 struct RuntimeOptions {
     bool useRealHardware = false;
@@ -30,6 +42,11 @@ struct RuntimeOptions {
 
     std::optional<bool> d4343UseRealHardware;
     D4343AdapterOptions d4343Options;
+
+    PluginPolicyOptions plugins;
+
+    std::filesystem::path authStorePath;
+    std::function<std::int64_t()> authClockMsFn;
 };
 
 // Loads versioned JSON hardware deployment config (formatVersion == 1).
@@ -57,6 +74,7 @@ public:
     AlarmAuditService &alarms() { return alarms_; }
     DeviceManager &devices() { return *deviceManager_; }
     AcquisitionService &acquisition() { return *acquisitionService_; }
+    security::UserAuthService &auth() { return *auth_; }
 
 private:
     CalibrationCatalog catalog_;
@@ -71,6 +89,7 @@ private:
     std::unique_ptr<FilterChangerAdapter> filter_;
     std::unique_ptr<DeviceManager> deviceManager_;
     std::unique_ptr<AcquisitionService> acquisitionService_;
+    std::unique_ptr<security::UserAuthService> auth_;
 };
 
 } // namespace ct::acq

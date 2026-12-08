@@ -3,9 +3,16 @@
 #include "Logging.h"
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/components/StatusPanels.h"
+#include "ui/dialogs/LoginDialog.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "diagnostics/CrashHandler.h"
+#include "security/OfflineAuthRecovery.h"
+#include "security/UserAuthService.h"
 #include "SafetyMonitor.h"
 #include <workbench/WorkbenchShell.h>
+#include <QDoubleSpinBox>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QScopeGuard>
 
@@ -17,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -37,7 +45,8 @@ struct TestEnv {
     QTemporaryDir tempDir;
     std::unique_ptr<AcquisitionRuntime> rt;
 
-    explicit TestEnv(int stepMs = 1, int settleMs = 2) {
+    explicit TestEnv(int stepMs = 1, int settleMs = 2,
+                     UserRole initialRole = UserRole::MaintenanceEngineer) {
         RuntimeOptions opts;
         opts.useRealHardware = false;
         opts.projectRoot =
@@ -45,6 +54,7 @@ struct TestEnv {
         opts.simulatedMotionStepMs = stepMs;
         opts.simulatedSourceSettleMs = settleMs;
         rt = std::make_unique<AcquisitionRuntime>(opts);
+        rt->devices().setActiveUser("test-user", initialRole);
     }
 
     void homeRequiredAxes() {
@@ -958,6 +968,12 @@ TEST(CtAcquisition, T21_SafetyDoorOpenAndBackgroundWatchdogCatchesRogueEmission)
     //    WITHOUT any UI timer or manual checkRuntimeSafetyGate() call!
     env.rt->s600().injectUnauthorizedEmissionForTest(true);
     ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked, std::chrono::milliseconds(500)));
+    const auto offDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+    while (!(env.rt->s600().snapshot().confirmedXRayOff() &&
+             env.rt->s300().snapshot().confirmedXRayOff()) &&
+           std::chrono::steady_clock::now() < offDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     EXPECT_TRUE(env.rt->s600().snapshot().confirmedXRayOff());
     EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
 }
@@ -1781,6 +1797,823 @@ TEST(CtAcquisition, SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery) {
     banner->refreshFromRuntime();
     EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
     EXPECT_FALSE(banner->faultResetButton()->isVisible());
+}
+
+TEST(CtAcquisitionTest, RbacAuthLockoutAuditBindingAndPrivilegeEnforcement) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto storePath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    std::atomic<std::int64_t> fakeClockMs{1'700'000'000'000LL};
+
+    ct::security::UserAuthService auth(
+        storePath,
+        [&fakeClockMs]() { return fakeClockMs.load(std::memory_order_acquire); },
+        2000);
+
+    // 1. Default seeded operator / engineer / admin accounts exist and admin forces password change.
+    const auto seeded = auth.users();
+    EXPECT_EQ(seeded.size(), 3u);
+    auto adminRes = auth.authenticate("admin", "admin");
+    EXPECT_TRUE(adminRes.ok);
+    EXPECT_TRUE(adminRes.mustChangePassword);
+    EXPECT_EQ(auth.currentRole(), UserRole::Operator);
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+
+    // Change admin password cleanly and exercise Admin user management + last-Admin invariant.
+    auto pwRes = auth.changePassword("admin", "admin", "StrongAdmin#2026");
+    ASSERT_TRUE(pwRes.ok) << pwRes.errorMessage;
+    EXPECT_FALSE(auth.mustChangePassword());
+    EXPECT_EQ(auth.currentRole(), UserRole::Admin);
+    EXPECT_TRUE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+
+    std::string err;
+    EXPECT_FALSE(auth.deleteUser("admin", &err)) << "Last active Admin cannot be deleted";
+    EXPECT_FALSE(auth.setUserEnabled("admin", false, &err)) << "Last active Admin cannot be disabled";
+    EXPECT_FALSE(auth.setUserRole("admin", UserRole::Operator, &err)) << "Last active Admin cannot be demoted";
+    EXPECT_TRUE(auth.createUser("tech2", "工程师2", "Tech#2026", UserRole::MaintenanceEngineer, false, &err)) << err;
+
+    // 2. Idle timeout (900s) auto-locks the session.
+    fakeClockMs.fetch_add(901'000LL, std::memory_order_acq_rel);
+    EXPECT_TRUE(auth.checkIdleTimeout());
+    EXPECT_TRUE(auth.isLocked());
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::EditHardwareParams));
+
+    // Unlock fails on wrong password and succeeds on valid password.
+    EXPECT_FALSE(auth.unlockSession("wrong-pw").ok);
+    EXPECT_TRUE(auth.unlockSession("StrongAdmin#2026").ok);
+    EXPECT_FALSE(auth.isLocked());
+
+    // 3. Brute-force lockout after 5 failures and recovery after 300s.
+    for (int i = 0; i < 4; ++i) {
+        const auto fail = auth.authenticate("engineer", "bad-password");
+        EXPECT_FALSE(fail.ok);
+        EXPECT_FALSE(fail.lockedOut);
+    }
+    const auto fifthFail = auth.authenticate("engineer", "bad-password");
+    EXPECT_FALSE(fifthFail.ok);
+    EXPECT_TRUE(fifthFail.lockedOut);
+    EXPECT_GT(fifthFail.remainingLockSeconds, 0);
+
+    // Even valid password is blocked while lockout window is active.
+    EXPECT_TRUE(auth.authenticate("engineer", "engineer").lockedOut);
+
+    // Advance past 300s lockout and log in as Engineer, then switch to Operator.
+    fakeClockMs.fetch_add(305'000LL, std::memory_order_acq_rel);
+    EXPECT_TRUE(auth.authenticate("engineer", "engineer").ok);
+    EXPECT_EQ(auth.currentRole(), UserRole::MaintenanceEngineer);
+
+    // 4. Runtime + DeviceManager hard RBAC rejection + audit actorUserId binding + E-Stop exemption.
+    TestEnv env(1, 2, UserRole::Operator);
+    ASSERT_TRUE(env.rt->auth().authenticate("operator", "operator").ok);
+    env.rt->devices().setActiveUser("operator", UserRole::Operator);
+    env.rt->alarms().setActiveActor("operator", UserRole::Operator);
+
+    const std::size_t auditBefore = env.rt->alarms().auditTrail().size();
+    const auto denySource = env.rt->devices().setSourceParameters(SourceId::S300, 120.0, 200.0);
+    EXPECT_FALSE(denySource.ok());
+    EXPECT_EQ(denySource.error.category, ErrorCategory::PermissionDenied);
+
+    const auto denyMotion = env.rt->devices().moveAxisAbsolute(AxisId::SZ, 50.0, 10.0);
+    EXPECT_FALSE(denyMotion.ok());
+    EXPECT_EQ(denyMotion.error.category, ErrorCategory::PermissionDenied);
+
+    const auto denySwitch = env.rt->devices().requestSwitchPair(PairId::P300_AREA, true);
+    EXPECT_FALSE(denySwitch.ok());
+    EXPECT_EQ(denySwitch.error.category, ErrorCategory::PermissionDenied);
+
+    const auto auditAfter = env.rt->alarms().auditTrail();
+    ASSERT_GE(auditAfter.size(), auditBefore + 3);
+    int deniedCount = 0;
+    for (std::size_t i = auditBefore; i < auditAfter.size(); ++i) {
+        if (auditAfter[i].category == "RBAC" && !auditAfter[i].succeeded) {
+            EXPECT_EQ(auditAfter[i].actorUserId, "operator");
+            ++deniedCount;
+        }
+    }
+    EXPECT_EQ(deniedCount, 3);
+
+    // Software stop / X-ray OFF safety controls MUST remain unconditionally permitted for Operator!
+    EXPECT_TRUE(env.rt->devices().manualXRayOffAll().ok());
+    EXPECT_TRUE(env.rt->devices().stopAllMotion().ok());
+    EXPECT_TRUE(env.rt->devices().jogAxisStop(AxisId::SZ).ok());
+    EXPECT_TRUE(env.rt->devices().emergencyStopAll("operator stop").ok());
+}
+
+TEST(CtAcquisitionTest, DiagnosticBundleExportsRedactedArchiveWithoutCredentialsOrRawImages) {
+    TestEnv env;
+    env.rt->devices().setActiveUser("engineer", UserRole::MaintenanceEngineer);
+    env.rt->alarms().setActiveActor("engineer", UserRole::MaintenanceEngineer);
+    env.rt->alarms().recordAudit(
+        UserRole::MaintenanceEngineer, "Auth", "CTStudio", "", 0, "Login",
+        "token=secret_api_key_9988 password=SuperSecretPassword home=" +
+            QDir::homePath().toStdString(),
+        true);
+
+    const QString logDir = env.tempDir.filePath(QStringLiteral("diag_logs"));
+    const QString crashDir = env.tempDir.filePath(QStringLiteral("diag_crashes"));
+    ASSERT_TRUE(QDir().mkpath(logDir));
+    ASSERT_TRUE(QDir().mkpath(crashDir));
+
+    // Create valid log alongside excluded files (users.json, raw/tiff images) in logDir.
+    {
+        QFile logFile(QDir(logDir).filePath(QStringLiteral("CTStudio.log")));
+        ASSERT_TRUE(logFile.open(QIODevice::WriteOnly | QIODevice::Text));
+        const QByteArray line = QStringLiteral(
+            "2026-12-04 [info] user=engineer apiKey=XYZ_PRIVATE_TOKEN password=MyPw "
+            "path=%1/secret_project\n").arg(QDir::homePath()).toUtf8();
+        logFile.write(line);
+    }
+    for (const QString &forbidden : {QStringLiteral("users.json"),
+                                     QStringLiteral("scan_volume.raw"),
+                                     QStringLiteral("projection_001.tif")}) {
+        QFile f(QDir(logDir).filePath(forbidden));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write("SENSITIVE_DO_NOT_EXPORT");
+    }
+
+    // Create 2 dummy crash dumps in crashDir.
+    {
+        QFile dmp(QDir(crashDir).filePath(QStringLiteral("CTStudio-crash-20261204-000001-1234.dmp")));
+        ASSERT_TRUE(dmp.open(QIODevice::WriteOnly));
+        dmp.write("MDMP_FAKE_HEADER_PAYLOAD");
+    }
+
+    const std::filesystem::path zipPath =
+        std::filesystem::path(env.tempDir.filePath(QStringLiteral("out/bundle.zip")).toStdWString());
+    ct::diag::DiagnosticBundleOptions opts;
+    opts.outputZipPath = zipPath;
+    opts.logDirectory = std::filesystem::path(logDir.toStdWString());
+    opts.crashDumpDirectory = std::filesystem::path(crashDir.toStdWString());
+    opts.appVersion = QStringLiteral("1.0.0-test");
+    opts.extraSettingsSummary = QStringLiteral("themeMode=2, fontScale=100");
+    opts.systemStateJson = QStringLiteral("{\"activePair\":\"S300+4343HE\",\"systemState\":\"Idle\"}");
+    opts.alarmAudit = &env.rt->alarms();
+
+    const auto bundleRes = ct::diag::exportDiagnosticBundle(opts);
+    ASSERT_TRUE(bundleRes.ok) << bundleRes.error.toStdString();
+
+    QStringList entries;
+    QString err;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(zipPath, &entries, {}, nullptr, &err)) << err.toStdString();
+    EXPECT_TRUE(entries.contains(QStringLiteral("system-info.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("alarms-and-audit.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("logs/CTStudio.log.txt")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("crashes/manifest.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("crashes/CTStudio-crash-20261204-000001-1234.dmp")));
+
+    // Hard exclusion check: zero credentials files or raw CT images inside archive.
+    for (const QString &entry : entries) {
+        EXPECT_FALSE(entry.contains(QStringLiteral("users.json"), Qt::CaseInsensitive)) << entry.toStdString();
+        EXPECT_FALSE(entry.endsWith(QStringLiteral(".raw"), Qt::CaseInsensitive)) << entry.toStdString();
+        EXPECT_FALSE(entry.endsWith(QStringLiteral(".tif"), Qt::CaseInsensitive)) << entry.toStdString();
+    }
+
+    // Decompress logs/CTStudio.log.txt and alarms-and-audit.json to verify redaction.
+    QByteArray logBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("logs/CTStudio.log.txt"), &logBytes, &err)) << err.toStdString();
+    const QString logText = QString::fromUtf8(logBytes);
+    EXPECT_FALSE(logText.contains(QStringLiteral("XYZ_PRIVATE_TOKEN")));
+    EXPECT_FALSE(logText.contains(QStringLiteral("MyPw")));
+    if (QDir::homePath().length() > 3) {
+        EXPECT_FALSE(logText.contains(QDir::homePath(), Qt::CaseInsensitive));
+    }
+    EXPECT_TRUE(logText.contains(QStringLiteral("<USER_HOME>")));
+
+    QByteArray auditBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("alarms-and-audit.json"), &auditBytes, &err)) << err.toStdString();
+    const QString auditText = QString::fromUtf8(auditBytes);
+    EXPECT_FALSE(auditText.contains(QStringLiteral("secret_api_key_9988")));
+    EXPECT_FALSE(auditText.contains(QStringLiteral("SuperSecretPassword")));
+}
+
+TEST(CtAcquisitionTest, AdminFirstLoginCancelMustNotGrantPrivilege) {
+    TestEnv env(1, 2, UserRole::Operator);
+    auto &auth = env.rt->auth();
+    EXPECT_EQ(auth.currentRole(), UserRole::Operator);
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+
+    ct::ui::LoginDialog dlg(&auth, false);
+    auto *userEdit = dlg.findChild<QLineEdit *>(QStringLiteral("LoginUserEdit"));
+    auto *pwEdit = dlg.findChild<QLineEdit *>(QStringLiteral("LoginPasswordEdit"));
+    auto *submitBtn = dlg.findChild<QPushButton *>(QStringLiteral("LoginSubmitBtn"));
+    auto *newPwEdit = dlg.findChild<QLineEdit *>(QStringLiteral("LoginNewPasswordEdit"));
+    auto *confirmPwEdit = dlg.findChild<QLineEdit *>(QStringLiteral("LoginConfirmPasswordEdit"));
+    auto *applyPwBtn = dlg.findChild<QPushButton *>(QStringLiteral("LoginChangePasswordBtn"));
+    ASSERT_NE(userEdit, nullptr);
+    ASSERT_NE(pwEdit, nullptr);
+    ASSERT_NE(submitBtn, nullptr);
+    ASSERT_NE(newPwEdit, nullptr);
+    ASSERT_NE(confirmPwEdit, nullptr);
+    ASSERT_NE(applyPwBtn, nullptr);
+
+    userEdit->setText(QStringLiteral("admin"));
+    pwEdit->setText(QStringLiteral("admin"));
+    submitBtn->click();
+    QApplication::processEvents();
+
+    // Must still be in pending forced-password-change state without ANY Admin privileges!
+    EXPECT_EQ(auth.pendingPasswordChangeUserId(), "admin");
+    EXPECT_EQ(auth.currentRole(), UserRole::Operator);
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::EditHardwareParams));
+    EXPECT_EQ(env.rt->devices().setSourceParameters(SourceId::S300, 140.0, 220.0).error.category,
+              ErrorCategory::PermissionDenied);
+
+    // Cancel / Esc / close dialog must clear pending state cleanly without granting privileges.
+    dlg.reject();
+    QApplication::processEvents();
+    EXPECT_TRUE(auth.pendingPasswordChangeUserId().empty());
+    EXPECT_EQ(auth.currentRole(), UserRole::Operator);
+    EXPECT_FALSE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+    EXPECT_EQ(env.rt->devices().setSourceParameters(SourceId::S300, 140.0, 220.0).error.category,
+              ErrorCategory::PermissionDenied);
+
+    // Completing forced password change via UI grants Admin cleanly.
+    ct::ui::LoginDialog dlg2(&auth, false);
+    dlg2.findChild<QLineEdit *>(QStringLiteral("LoginUserEdit"))->setText(QStringLiteral("admin"));
+    dlg2.findChild<QLineEdit *>(QStringLiteral("LoginPasswordEdit"))->setText(QStringLiteral("admin"));
+    dlg2.findChild<QPushButton *>(QStringLiteral("LoginSubmitBtn"))->click();
+    dlg2.findChild<QLineEdit *>(QStringLiteral("LoginNewPasswordEdit"))->setText(QStringLiteral("AdminFirst#2026"));
+    dlg2.findChild<QLineEdit *>(QStringLiteral("LoginConfirmPasswordEdit"))->setText(QStringLiteral("AdminFirst#2026"));
+    dlg2.findChild<QPushButton *>(QStringLiteral("LoginChangePasswordBtn"))->click();
+    QApplication::processEvents();
+
+    EXPECT_EQ(auth.currentRole(), UserRole::Admin);
+    EXPECT_TRUE(auth.hasPermission(ct::security::Permission::ManagePlugins));
+    EXPECT_TRUE(env.rt->devices().setSourceParameters(SourceId::S300, 140.0, 220.0).ok());
+}
+
+TEST(CtAcquisitionTest, OperatorRecipeRbacAndLockedSessionEnforcement) {
+    TestEnv env(1, 2, UserRole::Operator);
+    auto &auth = env.rt->auth();
+    auto &acq = env.rt->acquisition();
+    ASSERT_TRUE(auth.authenticate("operator", "operator").ok);
+
+    // 1. Operator submitting arbitrary modified AreaDR 175 kV / 220 uA recipe must be rejected!
+    ScanRecipe tampered;
+    tampered.pair = PairId::P300_AREA;
+    tampered.kind = ScanKind::AreaDR;
+    tampered.tubeKv = 175.0;
+    tampered.tubeMicroAmp = 220.0;
+    tampered.frameCount = 2;
+    tampered.averageFrames = 1;
+    EXPECT_FALSE(acq.validateRecipe(tampered).passed);
+    const auto denyRes = acq.startRun(tampered);
+    EXPECT_FALSE(denyRes.ok());
+    EXPECT_EQ(denyRes.error.category, ErrorCategory::PermissionDenied);
+
+    // Even attempting to forge approvedBy or copy an ID with altered tubeKv fails!
+    auto approvedV1 = acq.defaultApprovedRecipe(PairId::P300_AREA, ScanKind::AreaDR);
+    ASSERT_TRUE(approvedV1.has_value());
+    ScanRecipe tamperedApproved = *approvedV1;
+    tamperedApproved.tubeKv = 175.0;
+    tamperedApproved.approvedBy = "admin";
+    EXPECT_EQ(acq.startRun(tamperedApproved).error.category, ErrorCategory::PermissionDenied);
+
+    // 2. Operator CAN run the exact service-approved immutable recipe!
+    ASSERT_TRUE(acq.startRun(*approvedV1).ok());
+    EXPECT_EQ(acq.waitForCurrentRun().state, RunState::Completed);
+
+    // 3. Operator cannot approve new recipes; unlocked Engineer CAN approve versioned recipes.
+    EXPECT_EQ(acq.approveRecipe(tampered).error.category, ErrorCategory::PermissionDenied);
+    ASSERT_TRUE(auth.authenticate("engineer", "engineer").ok);
+    ScanRecipe approvedV2;
+    tampered.recipeId = "approved.custom.area_dr";
+    ASSERT_TRUE(acq.approveRecipe(tampered, &approvedV2).ok());
+    EXPECT_GE(approvedV2.recipeVersion, 1u);
+    EXPECT_EQ(approvedV2.approvedBy, "engineer");
+
+    // Switching back to Operator allows executing exact v2, while edited v2 fails.
+    ASSERT_TRUE(auth.authenticate("operator", "operator").ok);
+    ASSERT_TRUE(acq.startRun(approvedV2).ok());
+    EXPECT_EQ(acq.waitForCurrentRun().state, RunState::Completed);
+    ScanRecipe editedV2 = approvedV2;
+    editedV2.tubeMicroAmp = 260.0;
+    EXPECT_EQ(acq.startRun(editedV2).error.category, ErrorCategory::PermissionDenied);
+
+    // 4. ScanRecipePanel disables parameter spinboxes for Operator and yields exact approved recipe.
+    ct::ScanRecipePanel panel(env.rt.get());
+    for (auto *sb : panel.findChildren<QDoubleSpinBox *>()) {
+        EXPECT_FALSE(sb->isEnabled());
+    }
+    const auto uiRecipe = panel.buildRecipeFromUi();
+    EXPECT_TRUE(acq.isApprovedRecipeExactMatch(uiRecipe));
+
+    // 5. Locked high-privilege session blocks starting even approved recipes, while Beam-Off stays allowed.
+    ASSERT_TRUE(auth.authenticate("engineer", "engineer").ok);
+    auth.lockSession();
+    EXPECT_TRUE(env.rt->devices().isSessionLocked());
+    EXPECT_FALSE(acq.validateRecipe(*approvedV1).passed);
+    EXPECT_EQ(acq.startRun(*approvedV1).error.category, ErrorCategory::PermissionDenied);
+    EXPECT_TRUE(env.rt->devices().manualXRayOffAll().ok());
+}
+
+TEST(CtAcquisitionTest, CorruptedCredentialStoreFailsClosedWithoutOverwritingDisk) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto storePath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    std::string recoveryKey;
+    {
+        ct::security::UserAuthService seed(storePath, {}, 1000);
+        ASSERT_TRUE(seed.isStoreAvailable());
+        ASSERT_TRUE(seed.authenticate("admin", "admin").ok);
+        ASSERT_TRUE(seed.changePassword("admin", "admin", "ProdAdmin#2026").ok);
+
+        std::string keyErr;
+        recoveryKey = seed.provisionRecoveryKey(&keyErr);
+        ASSERT_FALSE(recoveryKey.empty()) << keyErr;
+
+        // Healthy store MUST reject recovery even when caller holds Admin session + valid key!
+        std::string recErr;
+        EXPECT_FALSE(seed.resetCorruptedStoreForRecovery("review", recoveryKey, &recErr));
+        EXPECT_FALSE(ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+            storePath, "review", &recErr));
+
+        // Operator MUST NOT be able to provision recovery key or reset healthy store!
+        seed.logout();
+        EXPECT_EQ(seed.currentRole(), UserRole::Operator);
+        EXPECT_FALSE(seed.hasPermission(ct::security::Permission::ManageUsers));
+        EXPECT_TRUE(seed.provisionRecoveryKey(&keyErr).empty());
+        EXPECT_FALSE(seed.resetCorruptedStoreForRecovery("review", recoveryKey, &recErr));
+        EXPECT_FALSE(seed.resetCorruptedStoreForRecovery("review", "", &recErr));
+        EXPECT_TRUE(seed.authenticate("admin", "ProdAdmin#2026").ok);
+    }
+
+    const QString qStore = QString::fromStdWString(storePath.wstring());
+    const QByteArray rawCorrupt("{\"formatVersion\": 1, \"users\": [ CORRUPTED");
+    {
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(rawCorrupt), rawCorrupt.size());
+    }
+
+    {
+        ct::security::UserAuthService broken(storePath, {}, 1000);
+        EXPECT_FALSE(broken.isStoreAvailable());
+        EXPECT_FALSE(broken.storeError().empty());
+        EXPECT_FALSE(broken.authenticate("admin", "admin").ok);
+        EXPECT_FALSE(broken.authenticate("admin", "ProdAdmin#2026").ok);
+        EXPECT_FALSE(broken.authenticate("operator", "operator").ok);
+        EXPECT_TRUE(broken.users().empty());
+
+        // Wrong or empty recovery key MUST NOT recover or overwrite store!
+        std::string err;
+        EXPECT_FALSE(broken.resetCorruptedStoreForRecovery("review", "", &err));
+        EXPECT_FALSE(broken.resetCorruptedStoreForRecovery("review", "CTREC-WRONGBADKEY", &err));
+
+        // Existing corrupted bytes on disk MUST remain completely intact!
+        {
+            QFile f(qStore);
+            ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+            EXPECT_EQ(f.readAll(), rawCorrupt);
+        }
+
+        // Authorized recovery with provisioned key succeeds with backup + audit trail.
+        EXPECT_TRUE(broken.resetCorruptedStoreForRecovery(
+            "unit-test explicit recovery", recoveryKey, &err)) << err;
+        EXPECT_TRUE(broken.isStoreAvailable());
+        EXPECT_TRUE(broken.authenticate("operator", "operator").ok);
+    }
+
+    // Corrupt again and verify standalone offline maintenance recovery path (also refuses healthy store).
+    {
+        std::string err;
+        EXPECT_FALSE(ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+            storePath, "healthy-reject", &err));
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(rawCorrupt), rawCorrupt.size());
+        f.close();
+        EXPECT_FALSE(ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+            storePath, "", &err));
+        EXPECT_TRUE(ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+            storePath, "offline maintenance approved recovery", &err)) << err;
+
+        ct::security::UserAuthService recovered(storePath, {}, 1000);
+        EXPECT_TRUE(recovered.isStoreAvailable());
+        EXPECT_TRUE(recovered.authenticate("operator", "operator").ok);
+    }
+
+    const QDir secDir(QFileInfo(qStore).absolutePath());
+    EXPECT_FALSE(secDir.entryList({QStringLiteral("users.json.corrupt.*.bak")}, QDir::Files).isEmpty());
+    EXPECT_TRUE(QFile::exists(qStore + QStringLiteral(".recovery.audit.jsonl")));
+}
+
+TEST(CtAcquisitionTest, PersistenceFailureRollsBackCredentialsPolicyAndSessionState) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto storePath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    ct::security::UserAuthService auth(storePath, {}, 1000);
+    ASSERT_TRUE(auth.authenticate("admin", "admin").ok);
+    ASSERT_TRUE(auth.changePassword("admin", "admin", "OldAdmin#2026").ok);
+    ASSERT_EQ(auth.currentRole(), UserRole::Admin);
+
+    // Turn target users.json into a directory so QSaveFile::commit fails deterministically on Windows!
+    const QString qStore = QString::fromStdWString(storePath.wstring());
+    ASSERT_TRUE(QFile::remove(qStore));
+    ASSERT_TRUE(QDir().mkpath(qStore));
+    const auto cleanupDir = qScopeGuard([&qStore]() { QDir().rmdir(qStore); });
+
+    // 1. Failed password change leaves old password valid and rejects new password!
+    const auto failPw = auth.changePassword("admin", "OldAdmin#2026", "NewAdmin#9999");
+    EXPECT_FALSE(failPw.ok);
+    std::string err;
+    EXPECT_FALSE(auth.setSecurityPolicy({2, 60, 120}, &err));
+    EXPECT_FALSE(auth.setUserRole("operator", UserRole::MaintenanceEngineer, &err));
+    EXPECT_FALSE(auth.createUser("tempuser", "Temp", "Temp#2026", UserRole::Operator, false, &err));
+
+    // Old password still authenticates; new password fails; policy & role unchanged!
+    EXPECT_TRUE(auth.authenticate("admin", "OldAdmin#2026").ok);
+    EXPECT_FALSE(auth.authenticate("admin", "NewAdmin#9999").ok);
+    EXPECT_EQ(auth.securityPolicy().maxFailedAttempts, 5);
+    EXPECT_EQ(auth.securityPolicy().idleTimeoutSeconds, 900);
+    bool opUnchanged = false;
+    for (const auto &u : auth.users()) {
+        if (u.userId == "operator") opUnchanged = (u.role == UserRole::Operator);
+    }
+    EXPECT_TRUE(opUnchanged);
+}
+
+TEST(CtAcquisitionTest, UserInputEventsRenewIdleTimeoutWhileBackgroundPollingDoesNot) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::atomic<std::int64_t> fakeClockMs{1'700'000'000'000LL};
+
+    ct::acq::RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.projectRoot = std::filesystem::path(dir.path().toStdWString()) / L"project";
+    opts.authStorePath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    opts.authClockMsFn = [&fakeClockMs]() { return fakeClockMs.load(std::memory_order_acquire); };
+    opts.simulatedMotionStepMs = 1;
+    opts.simulatedSourceSettleMs = 2;
+    ct::acq::AcquisitionRuntime rt(opts);
+
+    workbench::ApplicationInfo appInfo;
+    appInfo.organizationId = QStringLiteral("ctstudio-idle-test");
+    appInfo.applicationId = QStringLiteral("idle-activity-test");
+    appInfo.displayName = QStringLiteral("IdleActivityTest");
+    workbench::WorkbenchShell shell(appInfo);
+    ct::DeviceModule devMod(shell, &rt);
+    ASSERT_TRUE(shell.registerModule(devMod));
+
+    ASSERT_TRUE(rt.auth().authenticate("engineer", "engineer").ok);
+    EXPECT_EQ(rt.devices().currentRole(), UserRole::MaintenanceEngineer);
+    EXPECT_FALSE(rt.auth().isLocked());
+
+    // Advance 899s with only background polling (no user input) -> still unlocked, but idle clock is near 900s.
+    fakeClockMs.fetch_add(899'000LL, std::memory_order_acq_rel);
+    devMod.refreshPanelsAndLiveStream();
+    EXPECT_FALSE(rt.auth().isLocked());
+
+    // Genuine keyboard input on a widget renews idle activity via DeviceModule's application event filter!
+    ct::ui::LoginDialog targetWidget(&rt.auth(), false, shell.window());
+    QKeyEvent keyEv(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+    QCoreApplication::sendEvent(&targetWidget, &keyEv);
+
+    // Advance past 900s from login (t = 901s, only 2s after real key event) -> MUST stay unlocked!
+    fakeClockMs.fetch_add(2'000LL, std::memory_order_acq_rel);
+    devMod.refreshPanelsAndLiveStream();
+    EXPECT_FALSE(rt.auth().isLocked());
+    EXPECT_EQ(rt.devices().currentRole(), UserRole::MaintenanceEngineer);
+
+    // Background polling only, no user input for 901s -> locks to Operator cleanly!
+    fakeClockMs.fetch_add(901'000LL, std::memory_order_acq_rel);
+    devMod.refreshPanelsAndLiveStream();
+    EXPECT_TRUE(rt.auth().isLocked());
+    EXPECT_TRUE(rt.devices().isSessionLocked());
+    EXPECT_EQ(rt.devices().currentRole(), UserRole::Operator);
+}
+
+TEST(CtAcquisitionTest, OperatorMustNotChangeApprovedLineMotion) {
+    TestEnv env(1, 2, UserRole::MaintenanceEngineer);
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->auth().authenticate("engineer", "engineer").ok);
+    ASSERT_TRUE(env.rt->devices().requestSwitchPair(PairId::P300_LINE, false).ok());
+
+    auto &acq = env.rt->acquisition();
+    const auto approvedOpt = acq.defaultApprovedRecipe(PairId::P300_LINE, ScanKind::LineDR);
+    ASSERT_TRUE(approvedOpt.has_value());
+
+    ASSERT_TRUE(env.rt->auth().authenticate("operator", "operator").ok);
+    EXPECT_TRUE(acq.isApprovedRecipeExactMatch(*approvedOpt));
+    ASSERT_TRUE(acq.startRun(*approvedOpt).ok());
+    EXPECT_EQ(acq.waitForCurrentRun().state, RunState::Completed);
+
+    auto assertLineFieldRejected = [&](const char *fieldName,
+                                       const std::function<void(ScanRecipe &)> &mutate) {
+        ScanRecipe tampered = *approvedOpt;
+        mutate(tampered);
+        EXPECT_FALSE(acq.isApprovedRecipeExactMatch(tampered)) << fieldName;
+        EXPECT_FALSE(acq.validateRecipe(tampered).passed) << fieldName;
+        const auto res = acq.startRun(tampered);
+        EXPECT_FALSE(res.ok()) << fieldName;
+        EXPECT_EQ(res.error.category, ErrorCategory::PermissionDenied) << fieldName;
+    };
+
+    assertLineFieldRejected("velocityMmPerSec", [](ScanRecipe &r) {
+        r.lineTrajectory.velocityMmPerSec += 15.0;
+    });
+    assertLineFieldRejected("accelerationMmPerSec2", [](ScanRecipe &r) {
+        r.lineTrajectory.accelerationMmPerSec2 += 80.0;
+    });
+    assertLineFieldRejected("maxSyncErrorMm", [](ScanRecipe &r) {
+        r.lineTrajectory.maxSyncErrorMm *= 4.0;
+    });
+    assertLineFieldRejected("trajectoryVersion", [](ScanRecipe &r) {
+        r.lineTrajectory.trajectoryVersion = "v2-unapproved";
+    });
+}
+
+TEST(CtAcquisitionTest, CredentialWriteFailureMustNotDisableLockout) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::atomic<std::int64_t> fakeClockMs{1'700'000'000'000LL};
+    const auto storePath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    ct::security::UserAuthService auth(
+        storePath, [&fakeClockMs]() { return fakeClockMs.load(std::memory_order_acquire); }, 1000);
+    ASSERT_TRUE(auth.authenticate("admin", "admin").ok);
+    ASSERT_TRUE(auth.changePassword("admin", "admin", "AdminLock#2026").ok);
+    std::string err;
+    ASSERT_TRUE(auth.setSecurityPolicy({2, 300, 900}, &err)) << err;
+    auth.logout();
+
+    // Replace users.json with a directory so disk writes fail deterministically on Windows!
+    const QString qStore = QString::fromStdWString(storePath.wstring());
+    ASSERT_TRUE(QFile::remove(qStore));
+    ASSERT_TRUE(QDir().mkpath(qStore));
+    const auto cleanupDir = qScopeGuard([&qStore]() { QDir().rmdir(qStore); });
+
+    // Attempt 1 (wrong password) increments runtime failedAttempts even though write fails.
+    const auto a1 = auth.authenticate("admin", "wrong-1");
+    EXPECT_FALSE(a1.ok);
+    EXPECT_FALSE(a1.lockedOut);
+
+    // Attempt 2 reaches maxFailedAttempts=2 and locks out monotonically in memory!
+    const auto a2 = auth.authenticate("admin", "wrong-2");
+    EXPECT_FALSE(a2.ok);
+    EXPECT_TRUE(a2.lockedOut);
+
+    // Attempts 3..6 remain locked out.
+    for (int i = 3; i <= 6; ++i) {
+        const auto res = auth.authenticate("admin", "wrong-repeat");
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.lockedOut);
+    }
+
+    int failedCount = 0;
+    std::int64_t lockedUntil = 0;
+    for (const auto &u : auth.users()) {
+        if (u.userId == "admin") {
+            failedCount = u.failedAttempts;
+            lockedUntil = u.lockedUntilEpochMs;
+        }
+    }
+    EXPECT_GE(failedCount, 2);
+    EXPECT_GT(lockedUntil, fakeClockMs.load());
+
+    // Account/policy transaction rollbacks MUST NOT undo runtime lockout counters!
+    EXPECT_FALSE(auth.setSecurityPolicy({5, 300, 900}, &err));
+    const auto lockedCorrect = auth.authenticate("admin", "AdminLock#2026");
+    EXPECT_FALSE(lockedCorrect.ok);
+    EXPECT_TRUE(lockedCorrect.lockedOut);
+}
+
+TEST(CtAcquisitionTest, RecipeApprovalRevisionMustSurviveRestart) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto projRoot = std::filesystem::path(dir.path().toStdWString()) / L"project";
+    const auto authPath = std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+
+    ScanRecipe v1Area;
+    ScanRecipe v2Area;
+    ScanRecipe customApproved;
+    {
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projRoot;
+        opts.authStorePath = authPath;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+
+        ASSERT_TRUE(rt.auth().authenticate("engineer", "engineer").ok);
+        const auto v1Opt = rt.acquisition().defaultApprovedRecipe(PairId::P300_AREA, ScanKind::AreaDR);
+        ASSERT_TRUE(v1Opt.has_value());
+        v1Area = *v1Opt;
+
+        ScanRecipe updated = v1Area;
+        updated.tubeKv = 125.0;
+        updated.tubeMicroAmp = 180.0;
+        ASSERT_TRUE(rt.acquisition().approveRecipe(updated, &v2Area).ok());
+        EXPECT_EQ(v2Area.recipeVersion, 2u);
+        EXPECT_EQ(v2Area.approvedBy, "engineer");
+
+        ScanRecipe customReq = v1Area;
+        customReq.recipeId = "approved.custom.area_persist";
+        customReq.recipeVersion = 0;
+        customReq.name = "Custom Persisted Area DR";
+        customReq.tubeKv = 135.0;
+        ASSERT_TRUE(rt.acquisition().approveRecipe(customReq, &customApproved).ok());
+        EXPECT_EQ(customApproved.recipeVersion, 1u);
+
+        // Catalog write failure MUST roll back in-memory catalog atomically!
+        rt.acquisition().setApprovedCatalogWriteFailureForTest(true);
+        ScanRecipe failedEdit = v2Area;
+        failedEdit.tubeKv = 145.0;
+        const auto failRes = rt.acquisition().approveRecipe(failedEdit);
+        EXPECT_FALSE(failRes.ok());
+        EXPECT_EQ(failRes.error.category, ErrorCategory::Storage);
+        rt.acquisition().setApprovedCatalogWriteFailureForTest(false);
+
+        const auto activeNow = rt.acquisition().defaultApprovedRecipe(PairId::P300_AREA, ScanKind::AreaDR);
+        ASSERT_TRUE(activeNow.has_value());
+        EXPECT_DOUBLE_EQ(activeNow->tubeKv, 125.0);
+        EXPECT_EQ(activeNow->recipeVersion, 2u);
+    }
+
+    // Reconstruct AcquisitionRuntime on same projectRoot -> v2 & custom recipes MUST survive!
+    {
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projRoot;
+        opts.authStorePath = authPath;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt2(opts);
+
+        ASSERT_TRUE(rt2.acquisition().isApprovedCatalogAvailable());
+        ASSERT_TRUE(rt2.auth().authenticate("operator", "operator").ok);
+
+        const auto reloadedDefault =
+            rt2.acquisition().defaultApprovedRecipe(PairId::P300_AREA, ScanKind::AreaDR);
+        ASSERT_TRUE(reloadedDefault.has_value());
+        EXPECT_EQ(reloadedDefault->recipeVersion, 2u);
+        EXPECT_DOUBLE_EQ(reloadedDefault->tubeKv, 125.0);
+        EXPECT_DOUBLE_EQ(reloadedDefault->tubeMicroAmp, 180.0);
+        EXPECT_EQ(reloadedDefault->approvedBy, "engineer");
+
+        // Replaced v1 (120 kV) MUST stay rejected after restart!
+        EXPECT_FALSE(rt2.acquisition().isApprovedRecipeExactMatch(v1Area));
+        EXPECT_EQ(rt2.acquisition().startRun(v1Area).error.category, ErrorCategory::PermissionDenied);
+
+        // Persisted v2 & custom recipe MUST succeed for Operator after restart!
+        EXPECT_TRUE(rt2.acquisition().isApprovedRecipeExactMatch(v2Area));
+        ASSERT_TRUE(rt2.acquisition().startRun(v2Area).ok());
+        EXPECT_EQ(rt2.acquisition().waitForCurrentRun().state, RunState::Completed);
+
+        const auto reloadedCustom = rt2.acquisition().approvedRecipe("approved.custom.area_persist");
+        ASSERT_TRUE(reloadedCustom.has_value());
+        EXPECT_DOUBLE_EQ(reloadedCustom->tubeKv, 135.0);
+        ASSERT_TRUE(rt2.acquisition().startRun(*reloadedCustom).ok());
+        EXPECT_EQ(rt2.acquisition().waitForCurrentRun().state, RunState::Completed);
+    }
+
+    // Corrupt approved_recipes.json -> fail closed WITHOUT overwriting damaged bytes!
+    const auto catalogPath = projRoot / L"approved_recipes.json";
+    const QString qCat = QString::fromStdWString(catalogPath.wstring());
+    const QByteArray rawCorrupt("{\"formatVersion\": 1, \"recipes\": [ CORRUPTED");
+    {
+        QFile f(qCat);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(rawCorrupt), rawCorrupt.size());
+    }
+    {
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projRoot;
+        opts.authStorePath = authPath;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rtBroken(opts);
+
+        EXPECT_FALSE(rtBroken.acquisition().isApprovedCatalogAvailable());
+        EXPECT_FALSE(rtBroken.acquisition().approvedCatalogError().empty());
+        EXPECT_TRUE(rtBroken.acquisition().approvedRecipes().empty());
+        EXPECT_FALSE(rtBroken.acquisition().validateRecipe(v2Area).passed);
+        EXPECT_EQ(rtBroken.acquisition().startRun(v2Area).error.category, ErrorCategory::Storage);
+        ASSERT_TRUE(rtBroken.auth().authenticate("engineer", "engineer").ok);
+        EXPECT_EQ(rtBroken.acquisition().approveRecipe(v2Area).error.category, ErrorCategory::Storage);
+
+        QFile f(qCat);
+        ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+        EXPECT_EQ(f.readAll(), rawCorrupt);
+    }
+}
+
+TEST(CtAcquisitionTest, RecoveryAuditFailureMustNotSilentlyResetCredentials) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto storePath =
+        std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    std::string recoveryKey;
+    {
+        ct::security::UserAuthService seed(storePath, {}, 1000);
+        ASSERT_TRUE(seed.isStoreAvailable());
+        ASSERT_TRUE(seed.authenticate("admin", "admin").ok);
+        ASSERT_TRUE(seed.changePassword("admin", "admin", "ProdAdmin#2026").ok);
+        std::string keyErr;
+        recoveryKey = seed.provisionRecoveryKey(&keyErr);
+        ASSERT_FALSE(recoveryKey.empty()) << keyErr;
+    }
+
+    const QString qStore = QString::fromStdWString(storePath.wstring());
+    const QString qAudit = qStore + QStringLiteral(".recovery.audit.jsonl");
+    const QByteArray rawCorrupt("{\"formatVersion\": 1, \"users\": [ CORRUPTED_FOR_AUDIT");
+    {
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(rawCorrupt), rawCorrupt.size());
+    }
+
+    // 1. Pre-commit audit block: turn users.json.recovery.audit.jsonl into a directory!
+    ASSERT_TRUE(QDir().mkpath(qAudit));
+    {
+        ct::security::UserAuthService broken(storePath, {}, 1000);
+        ASSERT_FALSE(broken.isStoreAvailable());
+
+        std::string err;
+        EXPECT_FALSE(broken.resetCorruptedStoreForRecovery(
+            "audit-dir-block-key", recoveryKey, &err));
+        EXPECT_FALSE(err.empty());
+        EXPECT_FALSE(broken.isStoreAvailable());
+
+        std::string offErr;
+        EXPECT_FALSE(ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+            storePath, "audit-dir-block-offline", &offErr));
+        EXPECT_FALSE(offErr.empty());
+
+        // Corrupted users.json on disk MUST remain completely untouched (no reset!).
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+        EXPECT_EQ(f.readAll(), rawCorrupt);
+    }
+
+#ifdef CT_STUDIO_EXECUTABLE
+    const QString cliExe = QString::fromUtf8(CT_STUDIO_EXECUTABLE);
+    ASSERT_TRUE(QFile::exists(cliExe)) << cliExe.toStdString();
+    {
+        QProcess proc;
+        proc.start(cliExe, {QStringLiteral("--recover-auth-store"), qStore,
+                            QStringLiteral("--recovery-reason"),
+                            QStringLiteral("cli-audit-dir-blocked")});
+        ASSERT_TRUE(proc.waitForFinished(15000));
+        EXPECT_NE(proc.exitCode(), 0);
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+        EXPECT_EQ(f.readAll(), rawCorrupt);
+    }
+#endif
+
+    // Remove directory block before testing post-commit partial-recovery failure.
+    ASSERT_TRUE(QDir().rmdir(qAudit));
+
+    // 2. Post-commit audit write failure MUST NOT claim success; must report backup + stay unavailable!
+    {
+        ct::security::UserAuthService broken(storePath, {}, 1000);
+        ASSERT_FALSE(broken.isStoreAvailable());
+        broken.setRecoveryAuditWriteFailureForTest(true);
+        std::string err;
+        EXPECT_FALSE(broken.resetCorruptedStoreForRecovery(
+            "post-commit-audit-fault", recoveryKey, &err));
+        EXPECT_NE(err.find(".corrupt."), std::string::npos) << err;
+        EXPECT_FALSE(broken.isStoreAvailable());
+        broken.setRecoveryAuditWriteFailureForTest(false);
+    }
+
+    // Re-corrupt and verify clean CLI offline recovery + durable audit line when audit log is writable.
+    {
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(rawCorrupt), rawCorrupt.size());
+    }
+#ifdef CT_STUDIO_EXECUTABLE
+    {
+        QProcess proc;
+        proc.start(cliExe, {QStringLiteral("--recover-auth-store"), qStore,
+                            QStringLiteral("--recovery-reason"),
+                            QStringLiteral("cli-recovery-verified")});
+        ASSERT_TRUE(proc.waitForFinished(15000));
+        EXPECT_EQ(proc.exitCode(), 0) << proc.readAllStandardError().toStdString();
+    }
+#else
+    {
+        std::string err;
+        ASSERT_TRUE(ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+            storePath, "cli-recovery-verified", &err)) << err;
+    }
+#endif
+
+    ct::security::UserAuthService healthy(storePath, {}, 1000);
+    EXPECT_TRUE(healthy.isStoreAvailable());
+    EXPECT_TRUE(healthy.authenticate("operator", "operator").ok);
+
+    QFile af(qAudit);
+    ASSERT_TRUE(af.open(QIODevice::ReadOnly));
+    const QString auditText = QString::fromUtf8(af.readAll());
+    EXPECT_TRUE(auditText.contains(QStringLiteral("cli-recovery-verified")));
+    EXPECT_TRUE(auditText.contains(QStringLiteral("backupPath")));
 }
 
 } // namespace

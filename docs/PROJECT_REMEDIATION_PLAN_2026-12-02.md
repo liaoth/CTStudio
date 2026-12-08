@@ -50,7 +50,7 @@
   - **P1-04 / P1-05 / P1-06 / P1-08**：`~DeviceManager()` 先清除 `SafetyMonitor` 回调再 join 看门狗线程；看门狗对全部安全门禁失败（联锁/陈旧/飞弧/源探异常/非活动源未知或出束）均触发 `emergencyStopAll()`；`evaluateRuntimeSafetyGate` 真实校验 `maxStaleAge`；非活动源 `xrayActualOn` 未知（`!has_value()`）按不安全拒绝；`emergencyStopAll()` **先触发 `emergencyHook` 中止采集**再并行停止设备；`setSourceParameters()` 严格限定 `state == Idle`；`forceSystemStateForCoordinator()` 禁止覆盖 `Switching` 与 `FaultLocked`；`selectS600Focus()`/`runSourceMaintenance()` 补空指针检查。
 
 #### A3. UI 层硬件长任务异步化（P0-01 / R08）
-- **[StatusPanels.cpp](../src/ui/components/StatusPanels.cpp)**、**[CtModules.cpp](../src/CtModules.cpp)**、**[CtModules.h](../src/CtModules.h)**：
+- **[StatusPanels.h](../src/ui/components/StatusPanels.h)**、**[CtModules.h](../src/CtModules.h)**：
   - 将 `StatusPanels` 中 `runSourceMaintenance`、`moveAxisAbsolute`、`homeAxis`、`resetDeviceFaultsAndRecover`、`setCollimatorAperture`、`selectS300FilterSlot`、`setSourceParameters`/`selectS600Focus` 迁移到受管理的后台工作队列（带 `alive_` 安全令牌与禁用态反馈），GUI 线程永不阻塞；`F12` 紧急关束与“立即关束”/“停止全部轴”走独立不阻塞路径。
   - 修复 `MotionControlPanel` 非 `Idle` 禁用点动/定位/回零、`Hide`/`WindowDeactivate`/`EnabledChange` 停点动且按启动点动时的轴 ID 停止；`ct.acq.role` 权限切换真实写入 `AlarmAuditService` 审计日志；`SourceControlPanel`/`DetectorAuxPanel` 补 `safetyMonitor()`/`collimator()`/`filterChanger()` 空指针判断。
 
@@ -97,7 +97,7 @@
 - **[main.cpp](../src/main.cpp)**：
   - **P1-20**：调用 `application.setQuitOnLastWindowClosed(false)`（在非 `--ui-snapshot` 模式由 `closeHandler` 统一收口退出）；`tryFinalizeShutdown` 引入 `std::atomic<bool>` 一次性保护；取消退出时复位 `explicitQuitRequested = false`；退出清理前恢复 `qInstallMessageHandler(nullptr)`，早退分支补 `logging::shutdown()`。
   - **P2 托盘去重**：复用主托盘图标或统一通知通道，避免错误通知弹出双托盘图标。
-- **[CtModules.cpp](../src/CtModules.cpp)**、**[LogPanel.cpp](../src/ui/components/LogPanel.cpp)**、**[ImageToolDialogs.cpp](../src/ui/dialogs/ImageToolDialogs.cpp)**、**[ImageWindow.cpp](../src/ui/windows/ImageWindow.cpp)**：
+- **[CtModules.h](../src/CtModules.h)**、**[LogPanel.cpp](../src/ui/components/LogPanel.cpp)**、**[ImageToolDialogs.cpp](../src/ui/dialogs/ImageToolDialogs.cpp)**、**[ImageWindow.cpp](../src/ui/windows/ImageWindow.cpp)**：
   - **P1-21**：为 `DeviceModule` 增加 `alive_` 令牌且不在后台线程读写 `QPointer<QWidget>`；`LogPanel` 在 `Logging` sink 注销时等待在途日志回调结束（读写锁/同步注销）消除 `emit` UAF；跨模态对话框调用全部改用 `QPointer<ImageWindow>` 并在对话框返回后重验存活。
 - **[WorkbenchShell.cpp](../workbench/widgets/WorkbenchShell.cpp)**、**[DockFocusFrame.cpp](../workbench/widgets/DockFocusFrame.cpp)**、**[DockLayout.cpp](../workbench/widgets/DockLayout.cpp)**、**[CommandSearch.cpp](../workbench/widgets/CommandSearch.cpp)**、**[Logging.cpp](../workbench/core/Logging.cpp)**、**[SettingsStore.cpp](../workbench/core/SettingsStore.cpp)**：
   - **P1-22**：`requestClosePrecheck` 拷贝 `d_->documentCloseGuard` 后调用，利用 `QScopeGuard`/析构守卫保证 `closeGuardInFlight` 永不死锁，`selfGuard` 为空时不触发内部 `done(proceed)`；`resetToDefaultLayout` 先验 `!d_->defaultOuterState.isEmpty()` 再预审；异步预审回调只关闭已通过预审的 `validIds`（或重验新增文档）；修复 `DockFocusFrame` 与 `~WorkbenchShell()` 析构顺序 UAF。
@@ -108,7 +108,7 @@
 ### Phase C · UI 体验、持久化、无障碍对比度与构建/许可合规（P1-23~26 + P2）
 
 #### C1. 内存泄漏、R06 布局持久化、UI 防阻塞与视觉对比度
-- **[CtModules.cpp](../src/CtModules.cpp)**、**[ImageWindow.h/.cpp](../src/ui/windows/ImageWindow.cpp)**、**[ImageDocument.h/.cpp](../src/imaging/ImageDocument.cpp)**：
+- **[CtModules.h](../src/CtModules.h)**、**[ImageWindow.h/.cpp](../src/ui/windows/ImageWindow.cpp)**、**[ImageDocument.h/.cpp](../src/imaging/ImageDocument.cpp)**：
   - **P1-23**：`runDocumentCloseGuard` 退出路径清零 `*stepFn = nullptr` 破除 `shared_ptr` 环；`.raw` 在 `sourceDescriptor()` 持久化 `RawImportOptions` 并在 `restoreSource()` 还原；手动 `Ctrl+S` 跳过未保存 `Memory`/`LiveStream` 窗口并状态栏提示跳过数量；`openFile`/`openRawFile` 失败时不清空原已加载文档。
 - **[RecipeAndMultiImageDialogs.cpp](../src/ui/dialogs/RecipeAndMultiImageDialogs.cpp)**、**[CalibrationAndFftDialogs.cpp](../src/ui/dialogs/CalibrationAndFftDialogs.cpp)**、**[DisplayAnalysisDialogs.cpp](../src/ui/dialogs/DisplayAnalysisDialogs.cpp)**、**[RawImportDialog.cpp](../src/ui/dialogs/RawImportDialog.cpp)**、**[ImageCanvas.cpp](../src/ui/components/ImageCanvas.cpp)**、**[LogPanel.cpp](../src/ui/components/LogPanel.cpp)**：
   - **P1-23 / P1-24 / P2**：`~MultiImageStudioDialog()` 收束 `activeTaskId_` 并校验 `handle.valid()`；`PresetRecipeDialog` 校验 `out.jobId == batchJobId_` 且防同名覆盖；校准面板主暗/平场/坏点/多帧平均、多图预解码与 RAW 预览改为异步/防抖不卡主线程；`WindowLevelHistogramDialog` 按 `bufferId`+ROI 缓存避免平移缩放重复全量直方图；`FftFilterDialog` 缓存键纳入 `contentVersion` 与 `applyOnRaw`；`CalibrationDialog` 切窗/关闭自动清旧窗口坏点叠加；`LogPanel` 接通 `AppSettings::minimumLogLevel()`；零位移点击测量手柄不写冗余撤销步，删除选中测量同步清空 `selectedMeasurementId_`。

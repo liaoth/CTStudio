@@ -2,11 +2,15 @@
 
 #include "AppSettings.h"
 #include "ui/components/UiPrimitives.h"
+#include "ui/dialogs/LoginDialog.h"
 #include "ui/theme/IconManager.h"
 #include "Logging.h"
 #include "NotificationManager.h"
+#include "i18n/TranslatorLoader.h"
+#include "plugins/PluginManager.h"
 #include "ui/theme/ThemeManager.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "diagnostics/CrashHandler.h"
 
 #include <workbench/CommandRegistry.h>
 
@@ -23,10 +27,12 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeySequenceEdit>
@@ -164,7 +170,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, acq::AcquisitionRuntime *runtime
     originalFontScale_ = settings.fontScale();
     originalDensity_ = settings.interfaceDensity();
     originalContrast_ = settings.highContrast();
-    setWindowTitle(QStringLiteral("CTStudio 设置"));
+    setWindowTitle(QCoreApplication::translate("CtStudio", "CTStudio Settings"));
     setMinimumSize(760, 500);
     buildUi();
     loadFromSettings();
@@ -186,7 +192,8 @@ void SettingsDialog::buildUi() {
     auto *sidebar = new QWidget(body);
     sidebar->setObjectName(QStringLiteral("SettingsSidebar"));
     const auto updateSidebar = [sidebar]() {
-        sidebar->setFixedWidth(qMax(208, sidebar->fontMetrics().horizontalAdvance(QStringLiteral("外观与无障碍")) + 80));
+        const QString longest = QCoreApplication::translate("CtStudio", "Appearance & Accessibility");
+        sidebar->setFixedWidth(qMax(208, sidebar->fontMetrics().horizontalAdvance(longest) + 80));
     };
     updateSidebar();
     connect(&theme::Events::instance(), &theme::Events::changed, sidebar, updateSidebar);
@@ -198,9 +205,9 @@ void SettingsDialog::buildUi() {
     auto *brandLayout = new QVBoxLayout(brandBox);
     brandLayout->setContentsMargins(18, 0, 14, 6);
     brandLayout->setSpacing(2);
-    auto *brandTitle = new QLabel(QStringLiteral("应用设置"), brandBox);
+    auto *brandTitle = new QLabel(QCoreApplication::translate("CtStudio", "Application Settings"), brandBox);
     brandTitle->setObjectName(QStringLiteral("SettingsBrandTitle"));
-    auto *brandSub = new QLabel(QStringLiteral("CTStudio 工作站配置"), brandBox);
+    auto *brandSub = new QLabel(QCoreApplication::translate("CtStudio", "CTStudio Workstation Configuration"), brandBox);
     brandSub->setObjectName(QStringLiteral("SettingsBrandSubtitle"));
     brandLayout->addWidget(brandTitle);
     brandLayout->addWidget(brandSub);
@@ -253,44 +260,65 @@ void SettingsDialog::buildUi() {
     connect(nav, &QListWidget::currentRowChanged, stack,
             &QStackedWidget::setCurrentIndex);
 
-    // 1. 外观与无障碍
+    // 1. Appearance & Accessibility
     auto *appearance = addPage(
-        QStringLiteral("外观与无障碍"),
-        QStringLiteral("调整主题配色、界面字号与控件密度；改动即时预览，取消即回滚。"),
+        QCoreApplication::translate("CtStudio", "Appearance & Accessibility"),
+        QCoreApplication::translate("CtStudio", "Adjust theme palette, UI font scale, density, language and accessibility options; theme changes preview immediately."),
         QStringLiteral("color"));
-    CardBuilder displayCard(appearance, QStringLiteral("主题与排版"), this);
+    CardBuilder displayCard(appearance, QCoreApplication::translate("CtStudio", "Theme & Typography"), this);
     themeCombo_ = new QComboBox(this);
     themeCombo_->setObjectName(QStringLiteral("SettingsTheme"));
     themeCombo_->setFixedWidth(200);
-    themeCombo_->addItem(QStringLiteral("跟随系统"), 0);
-    themeCombo_->addItem(QStringLiteral("VS 2026 浅色"), 1);
-    themeCombo_->addItem(QStringLiteral("VS 2026 深色"), 2);
-    themeCombo_->addItem(QStringLiteral("VS 2026 冷风 (Cool Breeze)"), 3);
-    displayCard.addRow(QStringLiteral("外观主题"),
-                       QStringLiteral("Visual Studio 2026 Fluent UI 深色、浅色或冷风工程主题"), themeCombo_);
+    themeCombo_->addItem(QCoreApplication::translate("CtStudio", "Follow System"), 0);
+    themeCombo_->addItem(QCoreApplication::translate("CtStudio", "VS 2026 Light"), 1);
+    themeCombo_->addItem(QCoreApplication::translate("CtStudio", "VS 2026 Dark"), 2);
+    themeCombo_->addItem(QCoreApplication::translate("CtStudio", "VS 2026 Cool Breeze"), 3);
+    displayCard.addRow(QCoreApplication::translate("CtStudio", "Color Theme"),
+                       QCoreApplication::translate("CtStudio", "Visual Studio 2026 Fluent UI Dark, Light, or Cool Breeze engineering theme"), themeCombo_);
 
     fontScaleCombo_ = new QComboBox(this);
     fontScaleCombo_->setObjectName(QStringLiteral("SettingsFontScale"));
     fontScaleCombo_->setFixedWidth(200);
     for (int percent : {100, 110, 125, 150})
         fontScaleCombo_->addItem(QStringLiteral("%1%").arg(percent), percent);
-    displayCard.addRow(QStringLiteral("界面字号"),
-                       QStringLiteral("等比缩放界面文字、顶栏与状态栏高度"), fontScaleCombo_);
+    displayCard.addRow(QCoreApplication::translate("CtStudio", "Interface Scale"),
+                       QCoreApplication::translate("CtStudio", "Proportionally scale interface text, title bar, and status bar metrics"), fontScaleCombo_);
 
     densityCombo_ = new QComboBox(this);
     densityCombo_->setObjectName(QStringLiteral("SettingsDensity"));
     densityCombo_->setFixedWidth(200);
-    densityCombo_->addItem(QStringLiteral("紧凑"), 0);
-    densityCombo_->addItem(QStringLiteral("均衡"), 1);
-    densityCombo_->addItem(QStringLiteral("宽松"), 2);
-    displayCard.addRow(QStringLiteral("界面密度"),
-                       QStringLiteral("控制按钮、表格与标签栏的垂直留白"), densityCombo_);
+    densityCombo_->addItem(QCoreApplication::translate("CtStudio", "Compact"), 0);
+    densityCombo_->addItem(QCoreApplication::translate("CtStudio", "Balanced"), 1);
+    densityCombo_->addItem(QCoreApplication::translate("CtStudio", "Comfortable"), 2);
+    displayCard.addRow(QCoreApplication::translate("CtStudio", "Interface Density"),
+                       QCoreApplication::translate("CtStudio", "Control vertical spacing of buttons, tables, and tab strips"), densityCombo_);
 
-    contrastCheck_ = new QCheckBox(QStringLiteral("启用高对比度"), this);
+    languageCombo_ = new QComboBox(this);
+    languageCombo_->setObjectName(QStringLiteral("SettingsLanguageCombo"));
+    languageCombo_->setFixedWidth(200);
+    languageCombo_->addItem(QStringLiteral("中文 (简体)"), QStringLiteral("zh_CN"));
+    languageCombo_->addItem(QStringLiteral("English (US)"), QStringLiteral("en_US"));
+    displayCard.addRow(QCoreApplication::translate("CtStudio", "Display Language"),
+                       QCoreApplication::translate("CtStudio", "Select interface language (zh_CN / en_US)"), languageCombo_);
+
+    languageRestartHint_ = note(
+        QCoreApplication::translate("CtStudio", "Language changes apply on next startup of CTStudio."), this);
+    languageRestartHint_->setObjectName(QStringLiteral("SettingsLanguageHint"));
+    languageRestartHint_->setProperty("semanticRole", QStringLiteral("warning"));
+    languageRestartHint_->setVisible(false);
+    displayCard.addFullWidthRow(QString(), QString(), languageRestartHint_);
+
+    contrastCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable High Contrast"), this);
     contrastCheck_->setObjectName(QStringLiteral("SettingsContrast"));
-    displayCard.addRow(QStringLiteral("高对比度模式"),
-                       QStringLiteral("强化文字与控件边界对比度，便于弱光或无障碍环境"),
+    displayCard.addRow(QCoreApplication::translate("CtStudio", "High Contrast Mode"),
+                       QCoreApplication::translate("CtStudio", "Enhance text and control boundary contrast for low-light or accessibility needs"),
                        contrastCheck_);
+
+    reducedMotionCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Reduce motion animations"), this);
+    reducedMotionCheck_->setObjectName(QStringLiteral("SettingsReducedMotion"));
+    displayCard.addRow(QCoreApplication::translate("CtStudio", "Reduced Motion"),
+                       QCoreApplication::translate("CtStudio", "Disable 80-120 ms smooth hover and banner transitions for instant feedback"),
+                       reducedMotionCheck_);
     appearance->addStretch();
 
     connect(themeCombo_, &QComboBox::currentIndexChanged, this,
@@ -301,11 +329,17 @@ void SettingsDialog::buildUi() {
             [this]() { applyPreview(); });
     connect(contrastCheck_, &QCheckBox::toggled, this,
             [this]() { applyPreview(); });
+    connect(languageCombo_, &QComboBox::currentIndexChanged, this, [this]() {
+        if (languageRestartHint_) {
+            const QString chosen = languageCombo_->currentData().toString();
+            languageRestartHint_->setVisible(chosen != i18n::activeLocale());
+        }
+    });
 
     // 2. 工作区
     auto *workspace = addPage(
-        QStringLiteral("工作区"),
-        QStringLiteral("管理多图像布局的自动持久化与防误操作确认提示。"),
+        QCoreApplication::translate("CtStudio", "Workspace"),
+        QCoreApplication::translate("CtStudio", "Manage multi-image layout persistence and accidental-close confirmations."),
         QStringLiteral("window"));
     CardBuilder startupCard(workspace, QStringLiteral("启动与布局"), this);
     restoreLayoutCheck_ = new QCheckBox(QStringLiteral("启用"), this);
@@ -345,8 +379,8 @@ void SettingsDialog::buildUi() {
 
     // 3. 文件与图像
     auto *files = addPage(
-        QStringLiteral("文件与图像"),
-        QStringLiteral("配置默认图像读写路径、看片初始缩放与导出格式。"),
+        QCoreApplication::translate("CtStudio", "Files & Images"),
+        QCoreApplication::translate("CtStudio", "Configure default image paths, initial viewer scaling, and export formats."),
         QStringLiteral("image"));
     CardBuilder dirCard(files, QStringLiteral("默认目录"), this);
     dirCard.addFullWidthRow(
@@ -388,8 +422,7 @@ void SettingsDialog::buildUi() {
     files->addStretch();
 
     auto makeColorPicker = [this](const QString &title) {
-        auto *btn = new QPushButton(this);
-        btn->setFixedWidth(120);
+        auto *btn = new ui::ColorSwatchButton(this);
         connect(btn, &QPushButton::clicked, this, [this, btn, title]() {
             const QColor cur(btn->property("colorHex").toString());
             const QColor picked = QColorDialog::getColor(cur.isValid() ? cur : Qt::cyan, this, title);
@@ -398,10 +431,10 @@ void SettingsDialog::buildUi() {
         return btn;
     };
 
-    // 4. 图像处理（增强与校准、高级复原与融合）
+    // 4. Image Processing
     auto *processing = addPage(
-        QStringLiteral("图像处理"),
-        QStringLiteral("配置图像增强、校准、窗宽拉伸、频域滤波与多图融合的默认参数。"),
+        QCoreApplication::translate("CtStudio", "Image Processing"),
+        QCoreApplication::translate("CtStudio", "Configure defaults for enhancement, calibration, W/L mapping, FFT filtering, and multi-image fusion."),
         QStringLiteral("wand"));
     CardBuilder enhanceCard(processing, QStringLiteral("增强与显示映射"), this);
     procApplyRawCheck_ = new QCheckBox(QStringLiteral("基于原始像素执行"), this);
@@ -473,10 +506,10 @@ void SettingsDialog::buildUi() {
                    procAlignModeCombo_);
     processing->addStretch();
 
-    // 5. 测量与十字线
+    // 5. Metrology & Crosshair
     auto *metrology = addPage(
-        QStringLiteral("测量与十字线"),
-        QStringLiteral("自定义测量标注的外观、单位、精度、寻边参数及图像十字焦点样式。"),
+        QCoreApplication::translate("CtStudio", "Metrology & Crosshair"),
+        QCoreApplication::translate("CtStudio", "Customize measurement annotation styling, units, precision, edge detection, and crosshair defaults."),
         QStringLiteral("ruler"));
     CardBuilder metStyleCard(metrology, QStringLiteral("测量标注外观"), this);
     metColorBtn_ = makeColorPicker(QStringLiteral("选择测量线条颜色"));
@@ -596,11 +629,11 @@ void SettingsDialog::buildUi() {
     chCard.addRow(QStringLiteral("交点坐标标签"), QStringLiteral("在十字焦点旁显示当前像素坐标"), chShowCoordsCheck_);
     metrology->addStretch();
 
-    // 6. 快捷键
+    // 6. Shortcuts
     shortcutsPageIndex_ = nav->count();
     auto *shortcutsPage = addPage(
-        QStringLiteral("快捷键"),
-        QStringLiteral("自定义常用功能的组合键绑定（保留 Ctrl+S 保存布局），修改保存后立即生效。"),
+        QCoreApplication::translate("CtStudio", "Shortcuts"),
+        QCoreApplication::translate("CtStudio", "Customize keyboard shortcuts (Ctrl+S Save Layout is reserved); changes take effect immediately on save."),
         QStringLiteral("keyboard"));
     auto *scFilterRow = new QHBoxLayout;
     shortcutSearchEdit_ = new QLineEdit(this);
@@ -642,10 +675,10 @@ void SettingsDialog::buildUi() {
         populateShortcutsTable(shortcutSearchEdit_->text());
     });
 
-    // 4. 通知
+    // 7. Notifications
     auto *notifications = addPage(
-        QStringLiteral("通知"),
-        QStringLiteral("管理系统级错误警告推送与提示音；关键错误始终在应用内展示。"),
+        QCoreApplication::translate("CtStudio", "Notifications"),
+        QCoreApplication::translate("CtStudio", "Manage Windows system warning notifications and alert sounds; critical errors always appear in-app."),
         QStringLiteral("settings"));
     CardBuilder notifyCard(notifications, QStringLiteral("Windows 系统通知"), this);
     notificationsCheck_ = new QCheckBox(QStringLiteral("启用"), this);
@@ -669,10 +702,10 @@ void SettingsDialog::buildUi() {
         "双源双探联锁阻断、飞弧告警与采集异常将自动同步推送到告警面板与桌面通知通道。"), this));
     notifications->addStretch();
 
-    // 5. 诊断与关于
+    // 8. Diagnostics & About
     auto *diagnostics = addPage(
-        QStringLiteral("诊断与关于"),
-        QStringLiteral("配置日志过滤与保留策略，导出排障包及查看软件版本信息。"),
+        QCoreApplication::translate("CtStudio", "Diagnostics & About"),
+        QCoreApplication::translate("CtStudio", "Configure log filtering and retention, export diagnostic bundles, and view version information."),
         QStringLiteral("text_bullet_list"));
     CardBuilder logCard(diagnostics, QStringLiteral("日志与诊断"), this);
     logLevelCombo_ = new QComboBox(this);
@@ -718,6 +751,376 @@ void SettingsDialog::buildUi() {
     aboutCard.addFullWidthRow(QString(), QString(), aboutLabel_);
     diagnostics->addStretch();
 
+    // 9. Users & RBAC
+    rbacPageIndex_ = nav->count();
+    auto *rbacPage = addPage(
+        QCoreApplication::translate("CtStudio", "Users & Permissions"),
+        QCoreApplication::translate("CtStudio", "Manage accounts, 3-role RBAC policies (Operator / Engineer / Admin), and audit log exports."),
+        QStringLiteral("shield"));
+
+    CardBuilder sessionCard(rbacPage, QStringLiteral("当前会话"), this);
+    auto *sessionWrap = new QWidget(this);
+    auto *sessionWrapLay = new QVBoxLayout(sessionWrap);
+    sessionWrapLay->setContentsMargins(0, 0, 0, 0);
+    sessionWrapLay->setSpacing(6);
+    rbacSessionLabel_ = note(QStringLiteral("当前账号：operator · 操作员"), sessionWrap);
+    auto *sessionBtns = new QWidget(sessionWrap);
+    auto *sessionBtnLayout = new QHBoxLayout(sessionBtns);
+    sessionBtnLayout->setContentsMargins(0, 0, 0, 0);
+    sessionBtnLayout->setSpacing(6);
+    rbacSwitchBtn_ = new QPushButton(QStringLiteral("切换账号 / 登录"), sessionBtns);
+    rbacSwitchBtn_->setObjectName(QStringLiteral("RbacSwitchAccountBtn"));
+    rbacSwitchBtn_->setProperty("variant", QStringLiteral("primary"));
+    rbacChangePwBtn_ = new QPushButton(QStringLiteral("修改当前密码"), sessionBtns);
+    rbacChangePwBtn_->setObjectName(QStringLiteral("RbacChangePwBtn"));
+    rbacChangePwBtn_->setProperty("variant", QStringLiteral("secondary"));
+    rbacLockBtn_ = new QPushButton(QStringLiteral("立即锁屏"), sessionBtns);
+    rbacLockBtn_->setObjectName(QStringLiteral("RbacLockSessionBtn"));
+    rbacLockBtn_->setProperty("variant", QStringLiteral("secondary"));
+    sessionBtnLayout->addWidget(rbacSwitchBtn_);
+    sessionBtnLayout->addWidget(rbacChangePwBtn_);
+    sessionBtnLayout->addWidget(rbacLockBtn_);
+    sessionBtnLayout->addStretch();
+    sessionWrapLay->addWidget(rbacSessionLabel_);
+    sessionWrapLay->addWidget(sessionBtns);
+    sessionCard.addFullWidthRow(QString(), QString(), sessionWrap);
+
+    connect(rbacSwitchBtn_, &QPushButton::clicked, this, [this]() {
+        if (!runtime_) return;
+        ui::LoginDialog dlg(&runtime_->auth(), false, this);
+        if (dlg.exec() == QDialog::Accepted) {
+            refreshRbacPage();
+        }
+    });
+    connect(rbacChangePwBtn_, &QPushButton::clicked, this, [this]() {
+        if (!runtime_) return;
+        ui::LoginDialog dlg(&runtime_->auth(), true, this);
+        if (dlg.exec() == QDialog::Accepted) {
+            refreshRbacPage();
+        }
+    });
+    connect(rbacLockBtn_, &QPushButton::clicked, this, [this]() {
+        if (!runtime_) return;
+        runtime_->auth().lockSession();
+        refreshRbacPage();
+    });
+
+    CardBuilder policyCard(rbacPage, QStringLiteral("安全策略（仅管理员可修改）"), this);
+    auto *policyRow = new QWidget(this);
+    auto *policyLayout = new QHBoxLayout(policyRow);
+    policyLayout->setContentsMargins(0, 0, 0, 0);
+    policyLayout->setSpacing(12);
+
+    rbacMaxFailSpin_ = new QSpinBox(policyRow);
+    rbacMaxFailSpin_->setRange(1, 20);
+    rbacMaxFailSpin_->setFixedWidth(96);
+    rbacMaxFailSpin_->setToolTip(QStringLiteral("连续输错密码达到此次数后临时锁定账号"));
+
+    rbacLockoutSecSpin_ = new QSpinBox(policyRow);
+    rbacLockoutSecSpin_->setRange(10, 3600);
+    rbacLockoutSecSpin_->setSuffix(QStringLiteral(" 秒"));
+    rbacLockoutSecSpin_->setFixedWidth(104);
+    rbacLockoutSecSpin_->setToolTip(QStringLiteral("触发防暴力锁定后的自动解锁等待时长"));
+
+    rbacIdleTimeoutSpin_ = new QSpinBox(policyRow);
+    rbacIdleTimeoutSpin_->setRange(0, 86400);
+    rbacIdleTimeoutSpin_->setSuffix(QStringLiteral(" 秒"));
+    rbacIdleTimeoutSpin_->setFixedWidth(104);
+    rbacIdleTimeoutSpin_->setToolTip(QStringLiteral("无操作超过该时长自动降级锁定（0 表示禁用）"));
+
+    auto addPolicyField = [policyRow, policyLayout](const QString &labelText, QSpinBox *spin) {
+        auto *lbl = new QLabel(labelText, policyRow);
+        policyLayout->addWidget(lbl);
+        policyLayout->addWidget(spin);
+    };
+    addPolicyField(QStringLiteral("失败阈值"), rbacMaxFailSpin_);
+    addPolicyField(QStringLiteral("锁定时长"), rbacLockoutSecSpin_);
+    addPolicyField(QStringLiteral("闲置锁屏"), rbacIdleTimeoutSpin_);
+    policyLayout->addStretch(1);
+    policyCard.addFullWidthRow(QString(), QString(), policyRow);
+
+    CardBuilder usersCard(rbacPage, QStringLiteral("用户目录与审计管理"), this);
+    rbacNoticeLabel_ = note(QStringLiteral("仅管理员账号可新增/修改/删除用户及导出审计日志。"), this);
+    usersCard.addFullWidthRow(QString(), QString(), rbacNoticeLabel_);
+
+    rbacUsersTable_ = new QTableWidget(0, 5, this);
+    rbacUsersTable_->setObjectName(QStringLiteral("RbacUsersTable"));
+    rbacUsersTable_->setHorizontalHeaderLabels(
+        {QStringLiteral("用户名"), QStringLiteral("显示名称"), QStringLiteral("角色"),
+         QStringLiteral("状态"), QStringLiteral("密码要求")});
+    rbacUsersTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    rbacUsersTable_->verticalHeader()->setVisible(false);
+    rbacUsersTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    rbacUsersTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    rbacUsersTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    rbacUsersTable_->setMinimumHeight(98);
+    rbacUsersTable_->setMaximumHeight(112);
+    usersCard.addFullWidthRow(QString(), QString(), rbacUsersTable_);
+
+    auto *userBtns = new QWidget(this);
+    auto *userBtnLayout = new QHBoxLayout(userBtns);
+    userBtnLayout->setContentsMargins(0, 0, 0, 0);
+    userBtnLayout->setSpacing(6);
+    rbacCreateUserBtn_ = new QPushButton(QStringLiteral("新建用户"), userBtns);
+    rbacCreateUserBtn_->setObjectName(QStringLiteral("RbacCreateUserBtn"));
+    rbacCreateUserBtn_->setProperty("variant", QStringLiteral("primary"));
+    rbacRoleBtn_ = new QPushButton(QStringLiteral("修改角色"), userBtns);
+    rbacRoleBtn_->setProperty("variant", QStringLiteral("secondary"));
+    rbacResetPwBtn_ = new QPushButton(QStringLiteral("重置密码"), userBtns);
+    rbacResetPwBtn_->setProperty("variant", QStringLiteral("secondary"));
+    rbacToggleEnableBtn_ = new QPushButton(QStringLiteral("启用/停用"), userBtns);
+    rbacToggleEnableBtn_->setProperty("variant", QStringLiteral("secondary"));
+    rbacDeleteUserBtn_ = new QPushButton(QStringLiteral("删除用户"), userBtns);
+    rbacDeleteUserBtn_->setProperty("variant", QStringLiteral("secondary"));
+    rbacExportAuditBtn_ = new QPushButton(QStringLiteral("导出审计…"), userBtns);
+    rbacExportAuditBtn_->setProperty("variant", QStringLiteral("secondary"));
+    for (auto *b : {rbacCreateUserBtn_, rbacRoleBtn_, rbacResetPwBtn_,
+                    rbacToggleEnableBtn_, rbacDeleteUserBtn_, rbacExportAuditBtn_}) {
+        userBtnLayout->addWidget(b);
+    }
+    userBtnLayout->addStretch();
+    usersCard.addFullWidthRow(QString(), QString(), userBtns);
+
+    auto selectedUserId = [this]() -> QString {
+        if (!rbacUsersTable_ || rbacUsersTable_->currentRow() < 0) return {};
+        auto *item = rbacUsersTable_->item(rbacUsersTable_->currentRow(), 0);
+        return item ? item->text() : QString();
+    };
+    connect(rbacCreateUserBtn_, &QPushButton::clicked, this, [this]() {
+        if (!runtime_) return;
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("新建系统账号"));
+        dlg.setMinimumWidth(340);
+        auto *form = new QFormLayout(&dlg);
+        auto *idEdit = new QLineEdit(&dlg);
+        auto *nameEdit = new QLineEdit(&dlg);
+        auto *roleBox = new QComboBox(&dlg);
+        roleBox->addItem(QStringLiteral("操作员 (Operator)"), static_cast<int>(acq::UserRole::Operator));
+        roleBox->addItem(QStringLiteral("工程师 (Engineer)"), static_cast<int>(acq::UserRole::MaintenanceEngineer));
+        roleBox->addItem(QStringLiteral("管理员 (Admin)"), static_cast<int>(acq::UserRole::Admin));
+        auto *pwEdit = new QLineEdit(&dlg);
+        pwEdit->setEchoMode(QLineEdit::Password);
+        auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+        form->addRow(QStringLiteral("用户名"), idEdit);
+        form->addRow(QStringLiteral("显示名称"), nameEdit);
+        form->addRow(QStringLiteral("角色"), roleBox);
+        form->addRow(QStringLiteral("初始密码 (≥6位)"), pwEdit);
+        form->addRow(box);
+        connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        if (dlg.exec() != QDialog::Accepted) return;
+        std::string err;
+        const auto role = static_cast<acq::UserRole>(roleBox->currentData().toInt());
+        if (!runtime_->auth().createUser(
+                idEdit->text().trimmed().toStdString(),
+                nameEdit->text().trimmed().toStdString(),
+                pwEdit->text().toStdString(),
+                role, true, &err)) {
+            QMessageBox::warning(this, QStringLiteral("新建用户失败"), QString::fromStdString(err));
+            return;
+        }
+        runtime_->alarms().recordAudit(
+            runtime_->auth().currentRole(), "RBAC", "SYSTEM", {},
+            runtime_->devices().nextCommandId(), "createUser",
+            idEdit->text().trimmed().toStdString(), true);
+        refreshRbacPage();
+    });
+    connect(rbacRoleBtn_, &QPushButton::clicked, this, [this, selectedUserId]() {
+        if (!runtime_) return;
+        const QString uid = selectedUserId();
+        if (uid.isEmpty()) return;
+        const QStringList choices{QStringLiteral("操作员"), QStringLiteral("工程师"), QStringLiteral("管理员")};
+        bool ok = false;
+        const QString chosen = QInputDialog::getItem(
+            this, QStringLiteral("修改账号角色"),
+            QStringLiteral("为 %1 选择新角色：").arg(uid), choices, 0, false, &ok);
+        if (!ok) return;
+        acq::UserRole r = acq::UserRole::Operator;
+        if (chosen == QStringLiteral("工程师")) r = acq::UserRole::MaintenanceEngineer;
+        else if (chosen == QStringLiteral("管理员")) r = acq::UserRole::Admin;
+        std::string err;
+        if (!runtime_->auth().setUserRole(uid.toStdString(), r, &err)) {
+            QMessageBox::warning(this, QStringLiteral("修改角色失败"), QString::fromStdString(err));
+            return;
+        }
+        refreshRbacPage();
+    });
+    connect(rbacResetPwBtn_, &QPushButton::clicked, this, [this, selectedUserId]() {
+        if (!runtime_) return;
+        const QString uid = selectedUserId();
+        if (uid.isEmpty()) return;
+        bool ok = false;
+        const QString pw = QInputDialog::getText(
+            this, QStringLiteral("重置用户密码"),
+            QStringLiteral("输入 %1 的新临时密码（≥6 位）：").arg(uid),
+            QLineEdit::Password, QString(), &ok);
+        if (!ok || pw.isEmpty()) return;
+        std::string err;
+        if (!runtime_->auth().resetUserPassword(uid.toStdString(), pw.toStdString(), true, &err)) {
+            QMessageBox::warning(this, QStringLiteral("重置密码失败"), QString::fromStdString(err));
+            return;
+        }
+        refreshRbacPage();
+    });
+    connect(rbacToggleEnableBtn_, &QPushButton::clicked, this, [this, selectedUserId]() {
+        if (!runtime_) return;
+        const QString uid = selectedUserId();
+        if (uid.isEmpty()) return;
+        const int row = rbacUsersTable_->currentRow();
+        const bool curEnabled = rbacUsersTable_->item(row, 3)->text() == QStringLiteral("启用");
+        std::string err;
+        if (!runtime_->auth().setUserEnabled(uid.toStdString(), !curEnabled, &err)) {
+            QMessageBox::warning(this, QStringLiteral("操作失败"), QString::fromStdString(err));
+            return;
+        }
+        refreshRbacPage();
+    });
+    connect(rbacDeleteUserBtn_, &QPushButton::clicked, this, [this, selectedUserId]() {
+        if (!runtime_) return;
+        const QString uid = selectedUserId();
+        if (uid.isEmpty()) return;
+        std::string err;
+        if (!runtime_->auth().deleteUser(uid.toStdString(), &err)) {
+            QMessageBox::warning(this, QStringLiteral("删除失败"), QString::fromStdString(err));
+            return;
+        }
+        refreshRbacPage();
+    });
+    connect(rbacExportAuditBtn_, &QPushButton::clicked, this, [this]() {
+        if (!runtime_ || !runtime_->auth().hasPermission(security::Permission::ExportAuditLogs)) {
+            QMessageBox::warning(this, QStringLiteral("权限不足"),
+                                 QStringLiteral("仅管理员可导出脱敏审计记录"));
+            return;
+        }
+        const QString outFile = QFileDialog::getSaveFileName(
+            this, QStringLiteral("导出脱敏审计日志"),
+            QDir::home().filePath(QStringLiteral("ctstudio-audit-export.json")),
+            QStringLiteral("JSON (*.json)"));
+        if (outFile.isEmpty()) return;
+        std::string err;
+        if (!runtime_->alarms().writeRedactedDiagnosticsFile(
+                std::filesystem::path(outFile.toStdWString()),
+                "{\"exportKind\":\"RBAC_AUDIT\"}", &err)) {
+            QMessageBox::warning(this, QStringLiteral("导出失败"), QString::fromStdString(err));
+            return;
+        }
+        QMessageBox::information(this, QStringLiteral("审计导出成功"), outFile);
+    });
+    rbacPage->addStretch();
+
+    // 10. Plugin Management (Admin-only enable/disable)
+    pluginsPageIndex_ = nav->count();
+    auto *pluginsPage = addPage(
+        QCoreApplication::translate("CtStudio", "Plugin Manager"),
+        QCoreApplication::translate("CtStudio", "Inspect discovered pure C ABI algorithm and detector plugins; only Admin can enable/disable plugins (restart required)."),
+        QStringLiteral("plug_connected"));
+
+    CardBuilder pluginCard(pluginsPage, QCoreApplication::translate("CtStudio", "Discovered Plugins & Status"), this);
+    pluginRestartBanner_ = note(
+        QCoreApplication::translate("CtStudio", "Plugin enable state changed. Restart CTStudio to apply changes."), this);
+    pluginRestartBanner_->setObjectName(QStringLiteral("PluginRestartBanner"));
+    pluginRestartBanner_->setVisible(false);
+    pluginCard.addFullWidthRow(QString(), QString(), pluginRestartBanner_);
+
+    pluginRoleNotice_ = note(
+        QCoreApplication::translate("CtStudio", "Only Admin accounts can enable/disable plugins; current account is read-only."), this);
+    pluginRoleNotice_->setObjectName(QStringLiteral("PluginRoleNotice"));
+    pluginCard.addFullWidthRow(QString(), QString(), pluginRoleNotice_);
+
+    pluginsTable_ = new QTableWidget(0, 5, this);
+    pluginsTable_->setObjectName(QStringLiteral("PluginsTable"));
+    pluginsTable_->setHorizontalHeaderLabels(
+        {QCoreApplication::translate("CtStudio", "Plugin Name"),
+         QCoreApplication::translate("CtStudio", "Kind"),
+         QCoreApplication::translate("CtStudio", "Version / ABI"),
+         QCoreApplication::translate("CtStudio", "Status"),
+         QCoreApplication::translate("CtStudio", "Details")});
+    pluginsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    pluginsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    pluginsTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    pluginsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    pluginsTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    pluginsTable_->verticalHeader()->setVisible(false);
+    pluginsTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    pluginsTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    pluginsTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    pluginsTable_->setMinimumHeight(140);
+    pluginsTable_->setMaximumHeight(220);
+    pluginCard.addFullWidthRow(QString(), QString(), pluginsTable_);
+
+    auto *pluginBtnRow = new QWidget(this);
+    auto *pluginBtnLayout = new QHBoxLayout(pluginBtnRow);
+    pluginBtnLayout->setContentsMargins(0, 0, 0, 0);
+    pluginBtnLayout->setSpacing(6);
+    pluginEnableBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Enable Plugin"), pluginBtnRow);
+    pluginEnableBtn_->setObjectName(QStringLiteral("PluginEnableBtn"));
+    pluginEnableBtn_->setProperty("variant", QStringLiteral("primary"));
+    pluginDisableBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Disable Plugin"), pluginBtnRow);
+    pluginDisableBtn_->setObjectName(QStringLiteral("PluginDisableBtn"));
+    pluginDisableBtn_->setProperty("variant", QStringLiteral("secondary"));
+    pluginRescanBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Rescan"), pluginBtnRow);
+    pluginRescanBtn_->setObjectName(QStringLiteral("PluginRescanBtn"));
+    pluginRescanBtn_->setProperty("variant", QStringLiteral("secondary"));
+    pluginBtnLayout->addWidget(pluginEnableBtn_);
+    pluginBtnLayout->addWidget(pluginDisableBtn_);
+    pluginBtnLayout->addWidget(pluginRescanBtn_);
+    pluginBtnLayout->addStretch(1);
+    pluginCard.addFullWidthRow(QString(), QString(), pluginBtnRow);
+    pluginsPage->addStretch();
+
+    auto selectedPluginId = [this]() -> QString {
+        if (!pluginsTable_) return {};
+        const int row = pluginsTable_->currentRow();
+        if (row < 0) return {};
+        auto *item = pluginsTable_->item(row, 0);
+        return item ? item->data(Qt::UserRole).toString() : QString();
+    };
+    auto updatePluginButtons = [this, selectedPluginId]() {
+        if (!pluginEnableBtn_ || !pluginDisableBtn_ || !pluginRescanBtn_) return;
+        const bool isAdmin = runtime_ &&
+            runtime_->auth().hasPermission(security::Permission::ManagePlugins);
+        const bool hasSel = !selectedPluginId().isEmpty();
+        pluginEnableBtn_->setEnabled(isAdmin && hasSel);
+        pluginDisableBtn_->setEnabled(isAdmin && hasSel);
+        pluginRescanBtn_->setEnabled(isAdmin);
+    };
+    connect(pluginsTable_, &QTableWidget::currentCellChanged, this,
+            [updatePluginButtons](int, int, int, int) { updatePluginButtons(); });
+    connect(pluginEnableBtn_, &QPushButton::clicked, this, [this, selectedPluginId]() {
+        const QString id = selectedPluginId();
+        if (id.isEmpty()) return;
+        QString err;
+        if (!plugins::PluginManager::instance().setPluginEnabled(
+                id, true, runtime_ ? &runtime_->auth() : nullptr,
+                runtime_ ? &runtime_->alarms() : nullptr, &err)) {
+            QMessageBox::warning(this, QStringLiteral("启用插件失败"), err);
+            return;
+        }
+        refreshPluginsPage();
+    });
+    connect(pluginDisableBtn_, &QPushButton::clicked, this, [this, selectedPluginId]() {
+        const QString id = selectedPluginId();
+        if (id.isEmpty()) return;
+        QString err;
+        if (!plugins::PluginManager::instance().setPluginEnabled(
+                id, false, runtime_ ? &runtime_->auth() : nullptr,
+                runtime_ ? &runtime_->alarms() : nullptr, &err)) {
+            QMessageBox::warning(this, QStringLiteral("禁用插件失败"), err);
+            return;
+        }
+        refreshPluginsPage();
+    });
+    connect(pluginRescanBtn_, &QPushButton::clicked, this, [this]() {
+        if (!runtime_ || !runtime_->auth().hasPermission(security::Permission::ManagePlugins)) {
+            QMessageBox::warning(this, QStringLiteral("权限不足"),
+                                 QStringLiteral("仅管理员可触发插件重扫"));
+            return;
+        }
+        auto &mgr = plugins::PluginManager::instance();
+        mgr.scanAndLoad(mgr.lastConfig(), &runtime_->devices(), &runtime_->alarms());
+        refreshPluginsPage();
+    });
+
     nav->setCurrentRow(0);
 
     // 底部操作栏
@@ -728,16 +1131,16 @@ void SettingsDialog::buildUi() {
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok |
         QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, footer);
     if (auto *ok = buttons->button(QDialogButtonBox::Ok)) {
-        ok->setText(QStringLiteral("保存设置"));
+        ok->setText(QCoreApplication::translate("CtStudio", "Save Settings"));
         ok->setProperty("variant", QStringLiteral("primary"));
         ok->setDefault(true);
     }
     if (auto *cancel = buttons->button(QDialogButtonBox::Cancel)) {
-        cancel->setText(QStringLiteral("取消"));
+        cancel->setText(QCoreApplication::translate("CtStudio", "Cancel"));
         cancel->setProperty("variant", QStringLiteral("secondary"));
     }
     if (auto *restore = buttons->button(QDialogButtonBox::RestoreDefaults)) {
-        restore->setText(QStringLiteral("恢复默认"));
+        restore->setText(QCoreApplication::translate("CtStudio", "Restore Defaults"));
         restore->setProperty("variant", QStringLiteral("secondary"));
     }
     footerLayout->addWidget(buttons);
@@ -780,7 +1183,15 @@ void SettingsDialog::loadFromSettings() {
     themeCombo_->setCurrentIndex(themeCombo_->findData(static_cast<int>(s.themeMode())));
     fontScaleCombo_->setCurrentIndex(fontScaleCombo_->findData(s.fontScale()));
     densityCombo_->setCurrentIndex(densityCombo_->findData(s.interfaceDensity()));
+    if (languageCombo_) {
+        const QSignalBlocker blockLang(languageCombo_);
+        languageCombo_->setCurrentIndex(qMax(0, languageCombo_->findData(s.language())));
+        if (languageRestartHint_) {
+            languageRestartHint_->setVisible(s.language() != i18n::activeLocale());
+        }
+    }
     contrastCheck_->setChecked(s.highContrast());
+    if (reducedMotionCheck_) reducedMotionCheck_->setChecked(s.reducedMotion());
     imageDirectoryEdit_->setText(s.lastImageDirectory());
     exportDirectoryEdit_->setText(s.exportDirectory());
     exportFormatCombo_->setCurrentIndex(qMax(0, exportFormatCombo_->findData(s.exportFormat())));
@@ -850,6 +1261,118 @@ void SettingsDialog::loadFromSettings() {
         "设置文件：%3")
         .arg(QCoreApplication::applicationVersion(), QString::fromLatin1(qVersion()),
              s.filePath()));
+    refreshRbacPage();
+}
+
+void SettingsDialog::refreshRbacPage() {
+    if (!rbacSessionLabel_) return;
+    if (!runtime_) {
+        rbacSessionLabel_->setText(QStringLiteral("未绑定运行时（独立设置模式）"));
+        for (auto *w : QList<QWidget *>{rbacSwitchBtn_, rbacChangePwBtn_, rbacLockBtn_,
+                                       rbacMaxFailSpin_, rbacLockoutSecSpin_, rbacIdleTimeoutSpin_,
+                                       rbacCreateUserBtn_, rbacRoleBtn_, rbacResetPwBtn_,
+                                       rbacToggleEnableBtn_, rbacDeleteUserBtn_, rbacExportAuditBtn_}) {
+            if (w) w->setEnabled(false);
+        }
+        return;
+    }
+    auto &auth = runtime_->auth();
+    const bool locked = auth.isLocked();
+    const auto role = auth.currentRole();
+    const bool isAdmin = auth.hasPermission(security::Permission::ManageUsers);
+    const auto roleLabel = [](acq::UserRole r) {
+        switch (r) {
+        case acq::UserRole::Operator: return QStringLiteral("操作员");
+        case acq::UserRole::MaintenanceEngineer: return QStringLiteral("工程师");
+        case acq::UserRole::Admin: return QStringLiteral("管理员");
+        }
+        return QStringLiteral("操作员");
+    };
+    rbacSessionLabel_->setText(
+        QStringLiteral("当前账号：%1 · 角色：%2 · 状态：%3")
+            .arg(QString::fromStdString(auth.currentUserId()),
+                 roleLabel(role),
+                 locked ? QStringLiteral("已锁屏（受限为操作员）")
+                        : (auth.mustChangePassword() ? QStringLiteral("正常（建议改密）")
+                                                     : QStringLiteral("已认证"))));
+    rbacSwitchBtn_->setEnabled(true);
+    rbacChangePwBtn_->setEnabled(!locked);
+    rbacLockBtn_->setEnabled(!locked);
+
+    const auto pol = auth.securityPolicy();
+    rbacMaxFailSpin_->setValue(pol.maxFailedAttempts);
+    rbacLockoutSecSpin_->setValue(pol.lockoutSeconds);
+    rbacIdleTimeoutSpin_->setValue(pol.idleTimeoutSeconds);
+    rbacMaxFailSpin_->setEnabled(isAdmin);
+    rbacLockoutSecSpin_->setEnabled(isAdmin);
+    rbacIdleTimeoutSpin_->setEnabled(isAdmin);
+
+    rbacNoticeLabel_->setVisible(!isAdmin);
+    for (auto *btn : {rbacCreateUserBtn_, rbacRoleBtn_, rbacResetPwBtn_,
+                      rbacToggleEnableBtn_, rbacDeleteUserBtn_, rbacExportAuditBtn_}) {
+        btn->setEnabled(isAdmin);
+    }
+
+    const auto list = auth.users();
+    rbacUsersTable_->setRowCount(static_cast<int>(list.size()));
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+        const auto &u = list[static_cast<std::size_t>(i)];
+        rbacUsersTable_->setItem(i, 0, new QTableWidgetItem(QString::fromStdString(u.userId)));
+        rbacUsersTable_->setItem(i, 1, new QTableWidgetItem(QString::fromStdString(u.displayName)));
+        rbacUsersTable_->setItem(i, 2, new QTableWidgetItem(roleLabel(u.role)));
+        rbacUsersTable_->setItem(i, 3, new QTableWidgetItem(u.enabled ? QStringLiteral("启用") : QStringLiteral("停用")));
+        rbacUsersTable_->setItem(i, 4, new QTableWidgetItem(u.mustChangePassword ? QStringLiteral("首次需改密") : QStringLiteral("正常")));
+    }
+    refreshPluginsPage();
+}
+
+void SettingsDialog::refreshPluginsPage() {
+    if (!pluginsTable_) return;
+    auto &mgr = plugins::PluginManager::instance();
+    const bool isAdmin = runtime_ &&
+        runtime_->auth().hasPermission(security::Permission::ManagePlugins);
+    if (pluginRestartBanner_) {
+        pluginRestartBanner_->setVisible(mgr.restartRequired());
+    }
+    if (pluginRoleNotice_) {
+        pluginRoleNotice_->setText(
+            isAdmin
+                ? QStringLiteral("管理员模式：选中插件后可启用或禁用（变更将在下次启动 CTStudio 时生效）。")
+                : QStringLiteral("仅管理员账号（Admin）可启用或禁用插件；当前账号为只读查看模式。"));
+    }
+
+    const auto list = mgr.records();
+    const QSignalBlocker blockTable(pluginsTable_);
+    pluginsTable_->setRowCount(static_cast<int>(list.size()));
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+        const auto &r = list[static_cast<std::size_t>(i)];
+        auto *nameItem = new QTableWidgetItem(r.name);
+        nameItem->setData(Qt::UserRole, r.id);
+        nameItem->setToolTip(r.id + QStringLiteral("\n") + r.libraryPath);
+        const QString kindLabel = (r.kind == QStringLiteral("detector"))
+                                      ? QStringLiteral("探测器")
+                                      : QStringLiteral("算法");
+        const QString verLabel = QStringLiteral("%1 (ABI %2.%3)")
+                                     .arg(r.version)
+                                     .arg(r.abiMajor)
+                                     .arg(r.abiMinor);
+        QString statusText = plugins::pluginStateLabel(r.state);
+        if (mgr.restartRequired() && r.disabledInSettings != (r.state == plugins::PluginState::DisabledByAdmin)) {
+            statusText += QStringLiteral(" · 待重启");
+        }
+        pluginsTable_->setItem(i, 0, nameItem);
+        pluginsTable_->setItem(i, 1, new QTableWidgetItem(kindLabel));
+        pluginsTable_->setItem(i, 2, new QTableWidgetItem(verLabel));
+        pluginsTable_->setItem(i, 3, new QTableWidgetItem(statusText));
+        pluginsTable_->setItem(i, 4, new QTableWidgetItem(r.message));
+    }
+    if (!list.empty() && pluginsTable_->currentRow() < 0) {
+        pluginsTable_->setCurrentCell(0, 0);
+    }
+    const bool hasRow = (pluginsTable_->currentRow() >= 0);
+    if (pluginEnableBtn_) pluginEnableBtn_->setEnabled(isAdmin && hasRow);
+    if (pluginDisableBtn_) pluginDisableBtn_->setEnabled(isAdmin && hasRow);
+    if (pluginRescanBtn_) pluginRescanBtn_->setEnabled(isAdmin);
 }
 
 void SettingsDialog::resetToDialogDefaults() {
@@ -861,7 +1384,14 @@ void SettingsDialog::resetToDialogDefaults() {
         themeCombo_->setCurrentIndex(0);
         fontScaleCombo_->setCurrentIndex(fontScaleCombo_->findData(100));
         densityCombo_->setCurrentIndex(densityCombo_->findData(1));
+        if (languageCombo_) {
+            languageCombo_->setCurrentIndex(qMax(0, languageCombo_->findData(QStringLiteral("zh_CN"))));
+            if (languageRestartHint_) {
+                languageRestartHint_->setVisible(QStringLiteral("zh_CN") != i18n::activeLocale());
+            }
+        }
         contrastCheck_->setChecked(false);
+        if (reducedMotionCheck_) reducedMotionCheck_->setChecked(false);
     }
     applyPreview();
     restoreLayoutCheck_->setChecked(true);
@@ -974,7 +1504,9 @@ bool SettingsDialog::saveToSettings() {
     s.setThemeMode(static_cast<AppSettings::ThemeMode>(themeCombo_->currentData().toInt()));
     s.setFontScale(fontScaleCombo_->currentData().toInt());
     s.setInterfaceDensity(densityCombo_->currentData().toInt());
+    if (languageCombo_) s.setLanguage(languageCombo_->currentData().toString());
     s.setHighContrast(contrastCheck_->isChecked());
+    if (reducedMotionCheck_) s.setReducedMotion(reducedMotionCheck_->isChecked());
     s.setLastImageDirectory(imageDirectoryEdit_->text().trimmed());
     s.setExportDirectory(exportDirectoryEdit_->text().trimmed());
     s.setExportFormat(exportFormatCombo_->currentData().toString());
@@ -1042,6 +1574,14 @@ bool SettingsDialog::saveToSettings() {
     s.setNotificationSound(soundCheck_->isChecked());
     s.setMinimumLogLevel(logLevelCombo_->currentData().toInt());
     s.setLogRetentionDays(retentionCombo_->currentData().toInt());
+    if (runtime_ && runtime_->auth().hasPermission(security::Permission::ManageSecurityPolicy) &&
+        rbacMaxFailSpin_ && rbacLockoutSecSpin_ && rbacIdleTimeoutSpin_) {
+        security::SecurityPolicy pol;
+        pol.maxFailedAttempts = rbacMaxFailSpin_->value();
+        pol.lockoutSeconds = rbacLockoutSecSpin_->value();
+        pol.idleTimeoutSeconds = rbacIdleTimeoutSpin_->value();
+        (void)runtime_->auth().setSecurityPolicy(pol);
+    }
     s.save();
     committed_ = true;
     theme::applyAppearance(static_cast<int>(s.themeMode()));
@@ -1050,14 +1590,14 @@ bool SettingsDialog::saveToSettings() {
 
 void SettingsDialog::setColorButtonHex(QPushButton *btn, const QString &hex) {
     if (!btn) return;
+    if (auto *swatch = qobject_cast<ui::ColorSwatchButton *>(btn)) {
+        swatch->setColorHex(hex);
+        return;
+    }
     const QColor c(hex);
     const QString safe = c.isValid() ? c.name().toUpper() : QStringLiteral("#3CE1FF");
     btn->setProperty("colorHex", safe);
     btn->setText(safe);
-    const bool darkText = c.isValid() && (0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue() > 145.0);
-    btn->setStyleSheet(
-        QStringLiteral("background: %1; color: %2; border: 1px solid #666; font-family: 'Cascadia Mono', Consolas;")
-            .arg(safe, darkText ? QStringLiteral("#111111") : QStringLiteral("#FFFFFF")));
 }
 
 QStringList SettingsDialog::detectShortcutConflicts() const {
@@ -1183,11 +1723,13 @@ void SettingsDialog::populateShortcutsTable(const QString &filter) {
         }
         shortcutTable_->setCellWidget(row, 2, edit);
 
-        auto *clearBtn = new QPushButton(locked ? QStringLiteral("已保留") : QStringLiteral("清空"),
+        auto *clearBtn = new QPushButton(locked ? QCoreApplication::translate("CtStudio", "Locked")
+                                                : QCoreApplication::translate("CtStudio", "Clear"),
                                          shortcutTable_);
         clearBtn->setObjectName(QStringLiteral("ShortcutClear_") + cmd.id);
         clearBtn->setProperty("variant", QStringLiteral("secondary"));
-        clearBtn->setStyleSheet(QStringLiteral("padding: 2px 6px; min-height: 20px;"));
+        clearBtn->setProperty("sizeVariant", QStringLiteral("compact"));
+        ui::repolishWidget(clearBtn);
         if (locked) {
             clearBtn->setEnabled(false);
             clearBtn->setToolTip(QStringLiteral("保留快捷键，不可修改或清空"));
@@ -1214,60 +1756,65 @@ void SettingsDialog::reject() {
     QDialog::reject();
 }
 
-void SettingsDialog::exportDiagnostics() {
-    const QString parent = QFileDialog::getExistingDirectory(
-        this, QStringLiteral("选择诊断信息导出目录"), QDir::homePath());
-    if (parent.isEmpty()) return;
-    const QString directory = QDir(parent).filePath(QStringLiteral("CTStudio-Diagnostics-") +
-        QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")));
-    if (!QDir().mkpath(directory)) {
-        QMessageBox::warning(this, QStringLiteral("导出失败"), QStringLiteral("无法创建导出目录"));
-        return;
+bool SettingsDialog::exportDiagnosticBundleInteractive(
+    QWidget *parent, acq::AcquisitionRuntime *runtime, QString *savedZipPath) {
+    const QString defaultName = QDir::home().filePath(
+        QStringLiteral("CTStudio-Diagnostics-%1.zip")
+            .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))));
+    const QString zipPath = QFileDialog::getSaveFileName(
+        parent,
+        QStringLiteral("导出离线诊断包"),
+        defaultName,
+        QStringLiteral("ZIP 诊断包 (*.zip)"));
+    if (zipPath.isEmpty()) return false;
+
+    const auto &s = AppSettings::instance();
+    const QString settingsSummary = QStringLiteral(
+        "themeMode=%1, fontScale=%2, density=%3, logRetentionDays=%4")
+        .arg(static_cast<int>(s.themeMode()))
+        .arg(s.fontScale())
+        .arg(s.interfaceDensity())
+        .arg(s.logRetentionDays());
+
+    QString stateJson;
+    if (runtime) {
+        stateJson = QStringLiteral("{\"activePair\":\"%1\",\"systemState\":\"%2\"}")
+                        .arg(QString::fromStdString(acq::toString(runtime->devices().activePair())),
+                             QString::fromStdString(acq::toString(runtime->devices().systemState())));
     }
-    QFile report(QDir(directory).filePath(QStringLiteral("report.txt")));
-    if (!report.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, QStringLiteral("导出失败"), report.errorString());
-        return;
-    }
-    QTextStream stream(&report);
-    stream << "CTStudio " << QCoreApplication::applicationVersion()
-           << "\nQt " << qVersion()
-           << "\nTheme mode " << static_cast<int>(AppSettings::instance().themeMode())
-           << "\nFont scale " << AppSettings::instance().fontScale()
-           << "\nDensity " << AppSettings::instance().interfaceDensity()
-           << "\nLog retention days " << AppSettings::instance().logRetentionDays() << "\n";
-    report.close();
-    if (runtime_) {
-        const std::string extra =
-            std::string("{\"activePair\":\"") +
-            acq::toString(runtime_->devices().activePair()) +
-            "\",\"systemState\":\"" +
-            acq::toString(runtime_->devices().systemState()) + "\"}";
-        std::string diagErr;
-        runtime_->alarms().writeRedactedDiagnosticsFile(
-            std::filesystem::path(
-                QDir(directory).filePath(QStringLiteral("diagnostics.json")).toStdWString()),
-            extra, &diagErr);
-    }
+
+    diag::DiagnosticBundleOptions opts;
+    opts.outputZipPath = std::filesystem::path(zipPath.toStdWString());
     const auto logPath = logging::logFilePath();
     if (!logPath.empty()) {
-        const QDir logs(QString::fromStdWString(logPath.parent_path().wstring()));
-        const QString home = QDir::homePath();
-        for (const QFileInfo &info : logs.entryInfoList({QStringLiteral("CTStudio.log*")}, QDir::Files)) {
-            QFile input(info.absoluteFilePath());
-            if (!input.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-            std::string redacted = acq::AlarmAuditService::redactSensitiveText(
-                input.readAll().toStdString());
-            QString content = QString::fromUtf8(redacted.c_str());
-            content.replace(home, QStringLiteral("<USER_HOME>"), Qt::CaseInsensitive);
-            content.replace(QDir::toNativeSeparators(home), QStringLiteral("<USER_HOME>"),
-                            Qt::CaseInsensitive);
-            QFile output(QDir(directory).filePath(info.fileName() + QStringLiteral(".txt")));
-            if (output.open(QIODevice::WriteOnly | QIODevice::Text))
-                output.write(content.toUtf8());
-        }
+        opts.logDirectory = logPath.parent_path();
     }
-    QMessageBox::information(this, QStringLiteral("诊断信息已导出"), directory);
+    opts.crashDumpDirectory = diag::crashDumpDirectory();
+    opts.appVersion = QCoreApplication::applicationVersion();
+    opts.extraSettingsSummary = settingsSummary;
+    opts.systemStateJson = stateJson;
+    opts.alarmAudit = runtime ? &runtime->alarms() : nullptr;
+
+    const auto res = diag::exportDiagnosticBundle(opts);
+    if (!res.ok) {
+        QMessageBox::warning(
+            parent,
+            QStringLiteral("导出诊断包失败"),
+            res.error.isEmpty() ? QStringLiteral("无法写入诊断压缩包。") : res.error);
+        return false;
+    }
+    if (savedZipPath) *savedZipPath = zipPath;
+    QMessageBox::information(
+        parent,
+        QStringLiteral("诊断包已导出"),
+        QStringLiteral("已生成脱敏离线诊断包（%1 个条目）：\n%2")
+            .arg(res.includedEntries.size())
+            .arg(zipPath));
+    return true;
+}
+
+void SettingsDialog::exportDiagnostics() {
+    (void)exportDiagnosticBundleInteractive(this, runtime_);
 }
 
 } // namespace ct
