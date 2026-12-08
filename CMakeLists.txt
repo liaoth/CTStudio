@@ -692,7 +692,9 @@ if(BUILD_TESTING)
     target_link_libraries(CtAcquisitionTest PRIVATE
         ct_application_modules ct_acquisition_core ct_logging
         GTest::gtest Qt6::Widgets)
-    add_dependencies(CtAcquisitionTest ct_opencv_dlls)
+    target_compile_definitions(CtAcquisitionTest PRIVATE
+        CT_STUDIO_EXECUTABLE="$<TARGET_FILE:CTStudio>")
+    add_dependencies(CtAcquisitionTest ct_opencv_dlls CTStudio)
     ct_enable_utf8(CtAcquisitionTest)
     set_target_properties(CtAcquisitionTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME CtAcquisition COMMAND CtAcquisitionTest)

@@ -307,9 +307,11 @@ int main(int argc, char *argv[]) {
         if (!ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
                 storePath, reason, &recErr)) {
             std::fprintf(stderr, "Offline auth recovery rejected: %s\n", recErr.c_str());
+            std::fflush(stderr);
             return 2;
         }
         std::fprintf(stdout, "Recovered corrupted auth store with backup and audit log.\n");
+        std::fflush(stdout);
         return 0;
     }
     const QString requestedLang = parser.isSet(langOption)

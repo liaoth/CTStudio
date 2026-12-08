@@ -24,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -2499,6 +2500,120 @@ TEST(CtAcquisitionTest, RecipeApprovalRevisionMustSurviveRestart) {
         ASSERT_TRUE(f.open(QIODevice::ReadOnly));
         EXPECT_EQ(f.readAll(), rawCorrupt);
     }
+}
+
+TEST(CtAcquisitionTest, RecoveryAuditFailureMustNotSilentlyResetCredentials) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto storePath =
+        std::filesystem::path(dir.path().toStdWString()) / L"security/users.json";
+    std::string recoveryKey;
+    {
+        ct::security::UserAuthService seed(storePath, {}, 1000);
+        ASSERT_TRUE(seed.isStoreAvailable());
+        ASSERT_TRUE(seed.authenticate("admin", "admin").ok);
+        ASSERT_TRUE(seed.changePassword("admin", "admin", "ProdAdmin#2026").ok);
+        std::string keyErr;
+        recoveryKey = seed.provisionRecoveryKey(&keyErr);
+        ASSERT_FALSE(recoveryKey.empty()) << keyErr;
+    }
+
+    const QString qStore = QString::fromStdWString(storePath.wstring());
+    const QString qAudit = qStore + QStringLiteral(".recovery.audit.jsonl");
+    const QByteArray rawCorrupt("{\"formatVersion\": 1, \"users\": [ CORRUPTED_FOR_AUDIT");
+    {
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(rawCorrupt), rawCorrupt.size());
+    }
+
+    // 1. Pre-commit audit block: turn users.json.recovery.audit.jsonl into a directory!
+    ASSERT_TRUE(QDir().mkpath(qAudit));
+    {
+        ct::security::UserAuthService broken(storePath, {}, 1000);
+        ASSERT_FALSE(broken.isStoreAvailable());
+
+        std::string err;
+        EXPECT_FALSE(broken.resetCorruptedStoreForRecovery(
+            "audit-dir-block-key", recoveryKey, &err));
+        EXPECT_FALSE(err.empty());
+        EXPECT_FALSE(broken.isStoreAvailable());
+
+        std::string offErr;
+        EXPECT_FALSE(ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+            storePath, "audit-dir-block-offline", &offErr));
+        EXPECT_FALSE(offErr.empty());
+
+        // Corrupted users.json on disk MUST remain completely untouched (no reset!).
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+        EXPECT_EQ(f.readAll(), rawCorrupt);
+    }
+
+#ifdef CT_STUDIO_EXECUTABLE
+    const QString cliExe = QString::fromUtf8(CT_STUDIO_EXECUTABLE);
+    ASSERT_TRUE(QFile::exists(cliExe)) << cliExe.toStdString();
+    {
+        QProcess proc;
+        proc.start(cliExe, {QStringLiteral("--recover-auth-store"), qStore,
+                            QStringLiteral("--recovery-reason"),
+                            QStringLiteral("cli-audit-dir-blocked")});
+        ASSERT_TRUE(proc.waitForFinished(15000));
+        EXPECT_NE(proc.exitCode(), 0);
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+        EXPECT_EQ(f.readAll(), rawCorrupt);
+    }
+#endif
+
+    // Remove directory block before testing post-commit partial-recovery failure.
+    ASSERT_TRUE(QDir().rmdir(qAudit));
+
+    // 2. Post-commit audit write failure MUST NOT claim success; must report backup + stay unavailable!
+    {
+        ct::security::UserAuthService broken(storePath, {}, 1000);
+        ASSERT_FALSE(broken.isStoreAvailable());
+        broken.setRecoveryAuditWriteFailureForTest(true);
+        std::string err;
+        EXPECT_FALSE(broken.resetCorruptedStoreForRecovery(
+            "post-commit-audit-fault", recoveryKey, &err));
+        EXPECT_NE(err.find(".corrupt."), std::string::npos) << err;
+        EXPECT_FALSE(broken.isStoreAvailable());
+        broken.setRecoveryAuditWriteFailureForTest(false);
+    }
+
+    // Re-corrupt and verify clean CLI offline recovery + durable audit line when audit log is writable.
+    {
+        QFile f(qStore);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(rawCorrupt), rawCorrupt.size());
+    }
+#ifdef CT_STUDIO_EXECUTABLE
+    {
+        QProcess proc;
+        proc.start(cliExe, {QStringLiteral("--recover-auth-store"), qStore,
+                            QStringLiteral("--recovery-reason"),
+                            QStringLiteral("cli-recovery-verified")});
+        ASSERT_TRUE(proc.waitForFinished(15000));
+        EXPECT_EQ(proc.exitCode(), 0) << proc.readAllStandardError().toStdString();
+    }
+#else
+    {
+        std::string err;
+        ASSERT_TRUE(ct::security::offline::recoverCorruptedStoreViaOfflineMaintenance(
+            storePath, "cli-recovery-verified", &err)) << err;
+    }
+#endif
+
+    ct::security::UserAuthService healthy(storePath, {}, 1000);
+    EXPECT_TRUE(healthy.isStoreAvailable());
+    EXPECT_TRUE(healthy.authenticate("operator", "operator").ok);
+
+    QFile af(qAudit);
+    ASSERT_TRUE(af.open(QIODevice::ReadOnly));
+    const QString auditText = QString::fromUtf8(af.readAll());
+    EXPECT_TRUE(auditText.contains(QStringLiteral("cli-recovery-verified")));
+    EXPECT_TRUE(auditText.contains(QStringLiteral("backupPath")));
 }
 
 } // namespace

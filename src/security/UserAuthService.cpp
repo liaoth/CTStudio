@@ -106,6 +106,86 @@ std::filesystem::path defaultStoreLocation() {
                (base + QStringLiteral("/security/users.json")).toStdWString());
 }
 
+bool preflightAuditLogWritable(const std::filesystem::path &auditPath,
+                               bool *existedBeforeOut,
+                               std::string *error) {
+    if (auditPath.empty()) {
+        if (error) *error = "恢复审计日志路径为空";
+        return false;
+    }
+    std::error_code ec;
+    const bool existed = std::filesystem::exists(auditPath, ec);
+    if (ec) {
+        if (error) *error = "无法检查恢复审计日志路径：" + ec.message();
+        return false;
+    }
+    if (existedBeforeOut) *existedBeforeOut = existed;
+    if (existed && std::filesystem::is_directory(auditPath, ec)) {
+        if (error) *error = "恢复审计日志路径是目录而非可写文件，已拒绝修改凭据库";
+        return false;
+    }
+    const QString qAudit = QString::fromStdWString(auditPath.wstring());
+    if (!QDir().mkpath(QFileInfo(qAudit).absolutePath())) {
+        if (error) *error = "无法创建恢复审计日志目录，已拒绝修改凭据库";
+        return false;
+    }
+    QFile f(qAudit);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text) ||
+        !f.flush() || f.error() != QFileDevice::NoError) {
+        if (error) {
+            *error = "无法打开或写入恢复审计日志（已拒绝修改凭据库）：" +
+                     f.errorString().toStdString();
+        }
+        return false;
+    }
+    return true;
+}
+
+bool appendRecoveryAuditEntry(const std::filesystem::path &auditPath,
+                              std::int64_t timestampMs,
+                              const std::string &mode,
+                              const std::string &reason,
+                              const std::string &backupPathStr,
+                              bool injectFailure,
+                              std::string *error) {
+    if (injectFailure) {
+        if (error) *error = "已注入恢复审计日志写入失败故障";
+        return false;
+    }
+    if (auditPath.empty()) {
+        if (error) *error = "恢复审计日志路径为空";
+        return false;
+    }
+    std::error_code ec;
+    if (std::filesystem::is_directory(auditPath, ec)) {
+        if (error) *error = "恢复审计日志路径是目录而非文件";
+        return false;
+    }
+    QJsonObject ev{
+        {QStringLiteral("timestampEpochMs"), static_cast<qint64>(timestampMs)},
+        {QStringLiteral("mode"), QString::fromStdString(mode)},
+        {QStringLiteral("reason"), QString::fromStdString(reason)},
+        {QStringLiteral("backupPath"), QString::fromStdString(backupPathStr)}};
+    const QByteArray line = QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n';
+    QFile f(QString::fromStdWString(auditPath.wstring()));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text) ||
+        f.write(line) != line.size() || !f.flush() ||
+        f.error() != QFileDevice::NoError) {
+        if (error) {
+            *error = "写入并刷盘恢复审计日志失败：" + f.errorString().toStdString();
+        }
+        return false;
+    }
+    f.close();
+    if (f.error() != QFileDevice::NoError) {
+        if (error) {
+            *error = "关闭恢复审计日志失败：" + f.errorString().toStdString();
+        }
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 struct UserAuthService::Impl {
@@ -134,6 +214,7 @@ struct UserAuthService::Impl {
     std::string pendingPasswordChangeUserId;
     std::int64_t lastActivityMs = 0;
     std::function<void()> onChange;
+    bool injectAuditWriteFail = false;
 
     std::filesystem::path recoveryVerifierPath() const {
         if (storePath.empty()) return {};
@@ -143,19 +224,6 @@ struct UserAuthService::Impl {
     std::filesystem::path recoveryAuditPath() const {
         if (storePath.empty()) return {};
         return std::filesystem::path(storePath.wstring() + L".recovery.audit.jsonl");
-    }
-
-    void appendRecoveryAuditLocked(const std::string &mode, const std::string &reason) const {
-        const auto auditPath = recoveryAuditPath();
-        if (auditPath.empty()) return;
-        QJsonObject ev{
-            {QStringLiteral("timestampEpochMs"), static_cast<qint64>(nowMs())},
-            {QStringLiteral("mode"), QString::fromStdString(mode)},
-            {QStringLiteral("reason"), QString::fromStdString(reason)}};
-        QFile f(QString::fromStdWString(auditPath.wstring()));
-        if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-            f.write(QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
-        }
     }
 
     void mergeRuntimeLockoutInto(std::vector<StoredAccount> &vec,
@@ -860,25 +928,50 @@ bool UserAuthService::resetCorruptedStoreForRecovery(const std::string &reason,
             return false;
         }
 
+        const auto auditPath = impl_->recoveryAuditPath();
+        bool auditExistedBefore = false;
+        if (!preflightAuditLogWritable(auditPath, &auditExistedBefore, error)) {
+            return false;
+        }
+        const std::int64_t recoveryTs = impl_->nowMs();
+        std::string backupPathStr;
         if (!impl_->storePath.empty()) {
             std::error_code ec;
             if (std::filesystem::exists(impl_->storePath, ec)) {
                 const QString qPath = QString::fromStdWString(impl_->storePath.wstring());
                 const QString backupPath =
-                    QStringLiteral("%1.corrupt.%2.bak").arg(qPath).arg(impl_->nowMs());
+                    QStringLiteral("%1.corrupt.%2.bak").arg(qPath).arg(recoveryTs);
                 QFile::remove(backupPath);
                 if (!QFile::copy(qPath, backupPath)) {
+                    if (!auditExistedBefore) std::filesystem::remove(auditPath, ec);
                     if (error) *error = "备份损坏凭据库失败";
                     return false;
                 }
+                backupPathStr = backupPath.toStdString();
             }
         }
         const SecurityPolicy freshPolicy{};
         auto defaults = impl_->buildDefaultAccounts();
         if (!impl_->writeStoreToDiskLocked(freshPolicy, defaults, error)) {
+            std::error_code ec;
+            if (!auditExistedBefore) std::filesystem::remove(auditPath, ec);
             return false;
         }
-        impl_->appendRecoveryAuditLocked("authorized-recovery-key", cleanReason.toStdString());
+        std::string auditErr;
+        if (!appendRecoveryAuditEntry(auditPath, recoveryTs, "authorized-recovery-key",
+                                      cleanReason.toStdString(), backupPathStr,
+                                      impl_->injectAuditWriteFail, &auditErr)) {
+            const std::string diag =
+                "部分恢复已写入默认凭据，但恢复审计日志写入失败（损坏原件备份：" +
+                (backupPathStr.empty() ? std::string("<none>") : backupPathStr) +
+                "）：" + auditErr;
+            if (error) *error = diag;
+            impl_->accounts.clear();
+            impl_->runtimeLockout.clear();
+            impl_->storeUnavailable = true;
+            impl_->storeError = diag;
+            return false;
+        }
         impl_->policy = freshPolicy;
         impl_->accounts = std::move(defaults);
         impl_->runtimeLockout.clear();
@@ -889,11 +982,16 @@ bool UserAuthService::resetCorruptedStoreForRecovery(const std::string &reason,
         impl_->sessionRole = acq::UserRole::Operator;
         impl_->sessionLocked = false;
         impl_->sessionMustChange = false;
-        impl_->lastActivityMs = impl_->nowMs();
+        impl_->lastActivityMs = recoveryTs;
         cb = impl_->onChange;
     }
     if (cb) cb();
     return true;
+}
+
+void UserAuthService::setRecoveryAuditWriteFailureForTest(bool fail) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->injectAuditWriteFail = fail;
 }
 
 bool UserAuthService::hasPermission(Permission perm) const {
@@ -1212,14 +1310,22 @@ bool recoverCorruptedStoreViaOfflineMaintenance(const std::filesystem::path &sto
         return false;
     }
 
+    const std::filesystem::path auditPath(storePath.wstring() + L".recovery.audit.jsonl");
+    bool auditExistedBefore = false;
+    if (!preflightAuditLogWritable(auditPath, &auditExistedBefore, error)) {
+        return false;
+    }
+
     const auto nowMs = systemClockNowMs();
     const QString qPath = QString::fromStdWString(storePath.wstring());
     const QString backupPath = QStringLiteral("%1.corrupt.%2.bak").arg(qPath).arg(nowMs);
     QFile::remove(backupPath);
     if (!QFile::copy(qPath, backupPath)) {
+        if (!auditExistedBefore) std::filesystem::remove(auditPath, ec);
         if (error) *error = "Failed to back up corrupted credential store before offline recovery";
         return false;
     }
+    const std::string backupPathStr = backupPath.toStdString();
 
     // Build & persist defaults via a temporary fresh Impl without invoking UI/session callbacks.
     std::vector<StoredAccount> defaults;
@@ -1267,18 +1373,20 @@ bool recoverCorruptedStoreViaOfflineMaintenance(const std::filesystem::path &sto
     QSaveFile out(qPath);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Text) ||
         out.write(payload) != payload.size() || !out.commit()) {
+        if (!auditExistedBefore) std::filesystem::remove(auditPath, ec);
         if (error) *error = out.errorString().toStdString();
         return false;
     }
 
-    const std::filesystem::path auditPath(storePath.wstring() + L".recovery.audit.jsonl");
-    QJsonObject ev{
-        {QStringLiteral("timestampEpochMs"), static_cast<qint64>(nowMs)},
-        {QStringLiteral("mode"), QStringLiteral("offline-cli")},
-        {QStringLiteral("reason"), cleanReason}};
-    QFile af(QString::fromStdWString(auditPath.wstring()));
-    if (af.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-        af.write(QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
+    std::string auditErr;
+    if (!appendRecoveryAuditEntry(auditPath, nowMs, "offline-cli",
+                                  cleanReason.toStdString(), backupPathStr,
+                                  false, &auditErr)) {
+        if (error) {
+            *error = "Partial recovery committed credentials (corrupt backup: " +
+                     backupPathStr + "), but recovery audit log write failed: " + auditErr;
+        }
+        return false;
     }
     return true;
 }

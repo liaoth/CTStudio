@@ -70,5 +70,6 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
   - `CtAcquisitionTest.OperatorMustNotChangeApprovedLineMotion`：验证 Operator 复制已批准 `P300_LINE/LineDR` 配方并独立修改 `velocityMmPerSec`、`accelerationMmPerSec2`、`maxSyncErrorMm` 与 `trajectoryVersion` 后均被 `isApprovedRecipeExactMatch` 与 `startRun` 拒绝（`PermissionDenied`）。
   - `CtAcquisitionTest.CredentialWriteFailureMustNotDisableLockout`：将 `users.json` 设为不可写目录后验证 `maxFailedAttempts=2` 仍在连续错误尝试与事务回滚后保持单调锁定，并拒绝正确密码登录。
   - `CtAcquisitionTest.RecipeApprovalRevisionMustSurviveRestart`：验证工程师批准 `v2` 配方（`125kV`）与自定义配方、持久化故障回滚、重建 `AcquisitionRuntime` 跨重启持久生效（旧 `v1` 仍被 Operator 拒绝），以及损坏 `approved_recipes.json` 保留原字节且 Fail-Closed。
+  - `CtAcquisitionTest.RecoveryAuditFailureMustNotSilentlyResetCredentials`：将 `users.json.recovery.audit.jsonl` 设为目录及注入提交后审计失败，验证恢复密钥、离线 API 与 `CTStudio --recover-auth-store` CLI 均传播失败、拒绝静默重置或明确诊断含备份路径的部分恢复，并在审计恢复可写后正常生成含 `backupPath` 的审计条目。
   - `CtPluginHost.UnloadAndRescanWaitForInFlightAlgorithmExecutionWithoutCrash`：在示例插件进度回调阻塞在途调用期间并发执行 `unloadAll()` 与 `scanAndLoad()`，验证卸载严格阻塞等待在途调用退出且无 0xC0000005 崩溃。
   - `CtImagePipeline.ViewportVramLruEvictionPreservesActiveContextAndFirstFramePixels`：在 16 MiB 预算下从隐藏 `3072×3072 Mono16` 触发首帧 LRU 显存回收，验证当前 OpenGL 上下文保留且首帧渲染像素正确。

@@ -102,6 +102,7 @@ public:
     bool resetCorruptedStoreForRecovery(const std::string &reason,
                                         const std::string &recoveryKey,
                                         std::string *error = nullptr);
+    void setRecoveryAuditWriteFailureForTest(bool fail);
 
     std::string currentUserId() const;
     acq::UserRole currentRole() const;
