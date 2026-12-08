@@ -1,5 +1,13 @@
 # 测试登记
 
+2026-12-08 AEOS 主线集成：新增 `Aeos.RequiresUnlockedEngineerAndKeepsStopAvailable`，验证操作员/锁屏控制拒绝、UI 权限状态、取消不受权限限制、准备中失权后的关束与租约释放。`CtAutoExposureTest` 链接现行应用模块并使用内嵌 SVG；正式测试程序和用例数以本次实际输出为准，不能沿用 2026-12-03 的数量。
+
+AEOS 复审增加 AeosReview 测试组：非单调局部质量/小暗块/非有限帧/位深、外推误排除、Ready 两侧取消竞态、写盘恢复、非标准异常、组合切回、模式改回、复核预算耗尽后的旧标记。原闭环补充应用后真正 Completed、标定范围拒绝外推与自动 pilot/verification 证据检查。实际数量以 [复审记录](../AEOS_REVIEW_2026-12-03.md) 和测试输出为准。
+
+AEOS UI 闭环补充“源应用结束后档案被替换”的配方交接检查。CtAcquisition.T21 保留 FaultLocked 先锁止的断言，随后有界等待两源实际 OFF，不把状态锁当成异步停机回执。
+
+新增 `CtAutoExposureTest` / CTest `CtAutoExposure`（串行 Qt，240 秒），覆盖联合搜索对穷举、ROI/原始帧、档案标定/输入边界、双模式模拟闭环、追加位置、配置失效、安全停止及运行截图。证据与限制见 [AEOS](../AEOS_IMPLEMENTATION.md)，不代表真机质量验收。
+
 | 入口 | 位置 | 范围 |
 | --- | --- | --- |
 | WorkbenchKit | tests/WorkbenchKitTest.cpp | 通用注册、设置并发与隔离、文档/布局、异步关闭与布局替换预审（含守卫自毁/丢弃回调不死锁、空默认布局保护与真实浮动窗关闭预审）、同步 `Logging::removeSink` 并发压力、命令注册表保留键锁定/冲突/前缀检测及跨页与浮窗快捷键作用域、安装契约相关行为 |

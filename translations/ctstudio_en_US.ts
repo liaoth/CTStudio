@@ -3,6 +3,11 @@
 <TS version="2.1" language="en_US">
 <context>
     <name>CtStudio</name>
+    <message><source>Exposure Optimization</source><translation>Exposure Optimization</translation></message>
+    <message><source>Device module shutdown</source><translation>Device module shutdown</translation></message>
+    <message><source>Session locked</source><translation>Session locked</translation></message>
+    <message><source>Acquisition conditions changed; run exposure optimization again.</source><translation>Acquisition conditions changed; run exposure optimization again.</translation></message>
+    <message><source>AEOS %1 v%2: step CT %3 projections / %4 degrees; %5 Hz / mode %6 / average %7 frames.</source><translation>AEOS %1 v%2: step CT %3 projections / %4 degrees; %5 Hz / mode %6 / average %7 frames.</translation></message>
     <message>
         <source> (%1 s remaining)</source>
         <translation> (%1 s remaining)</translation>

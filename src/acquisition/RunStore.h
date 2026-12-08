@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+class QJsonObject;
+
 namespace ct::acq {
 
 struct RunSessionSnapshotInfo {
@@ -66,6 +68,9 @@ public:
                                   int width, int height,
                                   const std::vector<std::uint16_t> &pixels);
     ErrorInfo writeDerivedArtifact(const DerivedImageArtifact &artifact);
+    // Fixed filename, versioned sidecar. Frames retain their per-measurement
+    // actual exposure context; this is explicitly not a constant-exposure scan.
+    ErrorInfo writeAutoExposureReport(const QJsonObject &report);
 
     // Flushes any buffered `.part` chunk, computes CRC32 + SHA-256, renames to `.bin`,
     // and atomically updates `manifest.json` ONLY at chunk commit boundaries!

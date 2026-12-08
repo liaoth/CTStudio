@@ -17,6 +17,7 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <cmath>
 
 namespace ct {
 
@@ -135,6 +136,19 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
     outer->addWidget(footer);
 
     auto markDirtyAndRefresh = [this]() {
+        if (exposureProfile_ &&
+            (kindCombo_->currentData().toInt() != static_cast<int>(acq::ScanKind::AreaStepCT) ||
+             avgSpin_->value() != exposureProfile_->averageFrames ||
+             countSpin_->value() != exposureProfile_->projectionCount ||
+             std::abs(spanSpin_->value() - exposureProfile_->scanSpanDeg) > 1e-6 ||
+             discardSpin_->value() != exposureProfile_->discardFrames || !exposureCandidate_ ||
+             std::abs(kvSpin_->value() - exposureCandidate_->voltageKv) > 1e-6 ||
+             std::abs(uaSpin_->value() - exposureCandidate_->currentMicroAmp) > 1e-6)) {
+            exposureProfile_.reset();
+            exposureCandidate_.reset();
+            preflightLabel_->setToolTip(QCoreApplication::translate("CtStudio",
+                "Acquisition conditions changed; run exposure optimization again."));
+        }
         preflightDirty_ = true;
         refreshFromRuntime();
     };
@@ -204,6 +218,33 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
     refreshFromRuntime();
 }
 
+void ScanRecipePanel::setExposureParameters(const acq::aeos::Profile &profile,
+                                           const acq::aeos::Candidate &candidate) {
+    if (!runtime_ || runtime_->devices().isSessionLocked() ||
+        runtime_->devices().currentRole() == acq::UserRole::Operator) return;
+    exposureProfile_.reset();
+    exposureCandidate_.reset();
+    const QSignalBlocker bKv(kvSpin_), bUa(uaSpin_), bKind(kindCombo_), bCount(countSpin_),
+        bSpan(spanSpin_), bAvg(avgSpin_), bDiscard(discardSpin_);
+    kvSpin_->setValue(candidate.voltageKv);
+    uaSpin_->setValue(candidate.currentMicroAmp);
+    kindCombo_->setCurrentIndex(kindCombo_->findData(static_cast<int>(acq::ScanKind::AreaStepCT)));
+    countSpin_->setValue(profile.projectionCount);
+    spanSpin_->setValue(profile.scanSpanDeg);
+    avgSpin_->setMaximum(1024);
+    avgSpin_->setValue(profile.averageFrames);
+    discardSpin_->setMaximum(1024);
+    discardSpin_->setValue(profile.discardFrames);
+    exposureProfile_ = profile;
+    exposureCandidate_ = candidate;
+    preflightDirty_ = true;
+    preflightLabel_->setToolTip(QCoreApplication::translate("CtStudio",
+        "AEOS %1 v%2: step CT %3 projections / %4 degrees; %5 Hz / mode %6 / average %7 frames.")
+        .arg(profile.id, profile.version).arg(profile.projectionCount).arg(profile.scanSpanDeg)
+        .arg(profile.rateHz).arg(profile.detectorModeId).arg(profile.averageFrames));
+    refreshFromRuntime();
+}
+
 acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
     const auto selectedKind = static_cast<acq::ScanKind>(kindCombo_->currentData().toInt());
     if (runtime_) {
@@ -236,6 +277,13 @@ acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
     r.averageFrames = static_cast<std::uint32_t>(avgSpin_->value());
     r.scanSpanDeg = spanSpin_->value();
     r.discardFrames = static_cast<std::uint32_t>(discardSpin_->value());
+    if (exposureProfile_ && exposureProfile_->pair == r.pair) {
+        r.framesPerProjection = r.averageFrames;
+        r.rateHz = exposureProfile_->rateHz;
+        r.detectorModeId = exposureProfile_->detectorModeId;
+        r.focalSpot = exposureProfile_->focalSpot;
+        r.filterSlot = exposureProfile_->filterSlot;
+    }
     r.lineTrajectory.validSzStartMm = 10.0;
     r.lineTrajectory.validSzEndMm = 10.0 + countSpin_->value() * 0.5;
     r.lineTrajectory.szStartMm = 8.0;
@@ -252,6 +300,13 @@ void ScanRecipePanel::refreshFromRuntime() {
     const bool locked = runtime_->devices().isSessionLocked();
     const auto role = runtime_->devices().currentRole();
     const bool canEditRecipe = !running && !locked && (role != acq::UserRole::Operator);
+    if (exposureProfile_ && (locked || role == acq::UserRole::Operator ||
+        exposureProfile_->pair != runtime_->devices().activePair())) {
+        exposureProfile_.reset();
+        exposureCandidate_.reset();
+        preflightLabel_->setToolTip(QCoreApplication::translate("CtStudio",
+            "Acquisition conditions changed; run exposure optimization again."));
+    }
 
     ui::setEnabledIfChanged(kindCombo_, !running && !locked);
     ui::setEnabledIfChanged(kvSpin_, canEditRecipe);

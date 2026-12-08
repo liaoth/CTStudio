@@ -1,10 +1,12 @@
 #include "CtModules.h"
 #include "modules/ModuleHelpers.h"
+#include "acquisition/AutoExposureSession.h"
 
 #include "imaging/ImageDocument.h"
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/components/StatusPanels.h"
 #include "ui/dialogs/LoginDialog.h"
+#include "ui/dialogs/AutoExposureDialog.h"
 #include "ui/windows/ImageWindow.h"
 
 #include <workbench/Services.h>
@@ -71,6 +73,14 @@ DeviceModule::DeviceModule(workbench::WorkbenchShell &shell,
 
 DeviceModule::~DeviceModule() {
     alive_->store(false, std::memory_order_release);
+    if (aeos_) {
+        aeos_->onParametersApplied = {};
+        delete aeos_.data();
+    }
+    if (runtime_) {
+        runtime_->acquisition().autoExposure().cancel(
+            QCoreApplication::translate("CtStudio", "Device module shutdown"));
+    }
     if (safetyBanner_) {
         safetyBanner_->onRequestBeamOff = {};
         safetyBanner_->onRequestFaultReset = {};
@@ -206,6 +216,12 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
         detail::reportModuleStatus(
             shell_, QCoreApplication::translate("CtStudio", "Session idle timeout reached; automatically locked to Operator role"));
     }
+    if (aeos_) aeos_->refreshFromRuntime();
+    if (runtime_->devices().isSessionLocked() &&
+        runtime_->acquisition().autoExposure().active()) {
+        runtime_->acquisition().autoExposure().cancel(
+            QCoreApplication::translate("CtStudio", "Session locked"));
+    }
     const bool busy = runtime_->acquisition().isRunningOrPaused() || switchingInFlight_.load();
 
     if (pollTimer_) {
@@ -222,6 +238,8 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
             const auto sum = runtime_->acquisition().activeRunSummary();
             int pct = -1;
             QString detail;
+            const auto exposure = runtime_->acquisition().autoExposure().snapshot();
+            const bool exposureActive = runtime_->acquisition().autoExposure().active();
             if (sum.has_value() && sum->counts.plannedSamples > 0) {
                 pct = static_cast<int>(std::min<std::uint64_t>(
                     100, (sum->counts.persistedSamples * 100) / sum->counts.plannedSamples));
@@ -230,12 +248,21 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
                              .arg(sum->counts.plannedSamples);
             }
             if (activeScanTaskId_ == 0) {
+                if (exposureActive) {
+                    pct = exposure.progress;
+                    detail = exposure.message;
+                }
                 activeScanTaskId_ = shell_.beginTask(
-                    QCoreApplication::translate("CtStudio", "Image Acquisition"), pct, [this]() {
+                    exposureActive ? QCoreApplication::translate("CtStudio", "Exposure Optimization")
+                                   : QCoreApplication::translate("CtStudio", "Image Acquisition"), pct, [this]() {
                         if (runtime_) {
                             runtime_->acquisition().requestStopOrAbort("Operator stopped acquisition via status progress bar");
                         }
                     });
+            }
+            if (exposureActive) {
+                pct = exposure.progress;
+                detail = exposure.message;
             }
             shell_.updateTask(activeScanTaskId_, pct, detail);
         } else if (activeScanTaskId_ != 0) {
@@ -360,6 +387,24 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     const QString idDevice = QString::fromLatin1(pages::kDevice);
     const QString grpDock = QCoreApplication::translate("CtStudio", "Dock Panels");
     const QString grpAcqSafety = QCoreApplication::translate("CtStudio", "Acquisition & Safety");
+
+    auto *exposureAction = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "Exposure Optimization"),
+        QStringLiteral("settings"));
+    QObject::connect(exposureAction, &QAction::triggered, shell_.window(), [this]() {
+        if (!aeos_) {
+            aeos_ = new AutoExposureDialog(runtime_, shell_.window());
+            aeos_->onParametersApplied = [this](const auto &profile, const auto &candidate) {
+                if (scan_) scan_->setExposureParameters(profile, candidate);
+            };
+        }
+        aeos_->refreshFromRuntime();
+        aeos_->show();
+        aeos_->raise();
+        aeos_->activateWindow();
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.acq.aeos"), exposureAction,
+        {pDevice, grpAcqSafety, CommandSize::Large, {}, idDevice});
 
     registered_ &= context.addPanel(QStringLiteral("panel.source"),
         QCoreApplication::translate("CtStudio", "X-Ray Source"),

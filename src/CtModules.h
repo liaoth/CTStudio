@@ -37,6 +37,7 @@ class SourceControlPanel;
 class DetectorAuxPanel;
 class MotionControlPanel;
 class ScanRecipePanel;
+class AutoExposureDialog;
 class AlarmPanel;
 class TaskQueuePanel;
 class LogPanel;
@@ -175,6 +176,7 @@ private:
     QPointer<DetectorAuxPanel> detector_;
     QPointer<MotionControlPanel> motion_;
     QPointer<ScanRecipePanel> scan_;
+    QPointer<AutoExposureDialog> aeos_;
 };
 
 class LogModule final : public workbench::IWorkbenchModule {

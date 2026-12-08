@@ -150,6 +150,7 @@ public:
                              QWidget *parent = nullptr);
     void refreshFromRuntime();
     acq::ScanRecipe buildRecipeFromUi() const;
+    void setExposureParameters(const acq::aeos::Profile &,const acq::aeos::Candidate &);
 
     std::function<void(const QString &, bool)> onStatusFeedback;
 
@@ -172,6 +173,8 @@ private:
 
     // Preflight deduplication cache (prevents redundant validation during polling)
     bool preflightDirty_ = true;
+    std::optional<acq::aeos::Profile> exposureProfile_;
+    std::optional<acq::aeos::Candidate> exposureCandidate_;
     bool lastPreflightPassed_ = false;
     QString lastPreflightKey_;
     qint64 lastPreflightCheckMs_ = 0;

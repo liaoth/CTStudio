@@ -278,6 +278,10 @@ ct_enable_utf8(ct_adapter_safety)
 set_target_properties(ct_adapter_safety PROPERTIES DEBUG_POSTFIX "")
 
 add_library(ct_acquisition_core STATIC
+    src/acquisition/AutoExposure.cpp
+    src/acquisition/AutoExposure.h
+    src/acquisition/AutoExposureSession.cpp
+    src/acquisition/AutoExposureSession.h
     src/acquisition/DomainTypes.h
     src/acquisition/DeviceInterfaces.h
     src/acquisition/VarexD4343Adapter.cpp
@@ -587,6 +591,8 @@ if(CTSTUDIO_BUILD_EXAMPLE_PLUGINS)
 endif()
 
 add_library(ct_application_modules STATIC
+    src/ui/dialogs/AutoExposureDialog.cpp
+    src/ui/dialogs/AutoExposureDialog.h
     src/CtModules.h
     src/modules/ModuleHelpers.h
     src/modules/RibbonBuilder.cpp
@@ -628,6 +634,9 @@ ct_enable_utf8(ct_application_modules)
 set_target_properties(ct_application_modules PROPERTIES DEBUG_POSTFIX "")
 
 qt_add_executable(CTStudio WIN32 src/main.cpp)
+add_executable(AeosProfileTool tools/AeosProfileTool.cpp)
+target_link_libraries(AeosProfileTool PRIVATE ct_acquisition_core Qt6::Core)
+ct_enable_utf8(AeosProfileTool)
 target_link_libraries(CTStudio PRIVATE
     ct_application_modules ct_plugin_host ct_logging WorkbenchWidgets
     Qt6::Widgets Qt6::Gui Qt6::Svg)
@@ -670,6 +679,12 @@ if(BUILD_TESTING)
         URL_HASH SHA256=adfdfad18a802c8d00ef32e0587cac3ae8786910688024e0264d619e2c266718
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(googletest)
+    add_executable(CtAutoExposureTest tests/CtAutoExposureTest.cpp)
+    target_link_libraries(CtAutoExposureTest PRIVATE ct_application_modules GTest::gtest Qt6::Test Qt6::Widgets)
+    add_dependencies(CtAutoExposureTest ct_opencv_dlls AeosProfileTool)
+    ct_enable_utf8(CtAutoExposureTest)
+    add_test(NAME CtAutoExposure COMMAND CtAutoExposureTest)
+    set_tests_properties(CtAutoExposure PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
     add_executable(WorkbenchKitTest tests/WorkbenchKitTest.cpp)
     target_link_libraries(WorkbenchKitTest PRIVATE
@@ -791,7 +806,7 @@ if(TARGET qtadvanceddocking-qt6)
     install(FILES $<TARGET_FILE:qtadvanceddocking-qt6>
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Workbench)
 endif()
-install(TARGETS CTStudio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS CTStudio AeosProfileTool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY "$<TARGET_FILE_DIR:opencv_core>/"
     DESTINATION ${CMAKE_INSTALL_BINDIR}
     FILES_MATCHING PATTERN "*.dll")

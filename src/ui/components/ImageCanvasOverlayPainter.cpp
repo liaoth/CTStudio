@@ -193,7 +193,8 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
     const double baseW = static_cast<double>(s.measurementLineWidth());
     QPen mainPen(mainColor, selected ? baseW + 0.6 : baseW);
     if (isDraft) mainPen.setStyle(Qt::DashLine);
-    const QString calloutText = formatMeasurementCallout(item, pixelSpacingMm());
+    const QString calloutText = onFormatMeasurementCallout
+        ? onFormatMeasurementCallout(item) : formatMeasurementCallout(item, pixelSpacingMm());
 
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);

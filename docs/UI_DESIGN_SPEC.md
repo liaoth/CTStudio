@@ -1,5 +1,7 @@
 # CTStudio 统一桌面设计规范
 
+AEOS 工具窗口沿用 ThemeManager/UiPrimitives 的间距、字体、表格和停止状态。采用可滚动设置栏、冻结 ImageCanvas 与准备/结果/报告页签，底部开始/停止始终可达。ROI 使用原始像素坐标，修改后必须重新确认；CT 模型指标标注预测界。入口 `ct.acq.aeos`，不向 WorkbenchKit 加 CT 业务。运行截图与范围见 [AEOS](AEOS_IMPLEMENTATION.md)。
+
 ## 1. 唯一来源与边界
 
 设计数值唯一来源为 [`design/design-tokens.json`](../design/design-tokens.json)（v2.0.0，`ctstudio-design-tokens/v2`）。本文规定组件如何使用这些值，不复制四套调色板。Qt 逻辑像素由 Qt 处理系统 DPI；用户字号缩放只在 ThemeManager 中应用一次。正文不随密度降低。

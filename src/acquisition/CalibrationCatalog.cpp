@@ -38,6 +38,7 @@ struct CalibrationCatalog::Impl {
     std::array<PairProfile, 4> profiles{};
     std::map<std::pair<PairId, std::string>, GeometryConfig> geometries;
     std::map<std::pair<PairId, std::string>, CalibrationRecord> calibrations;
+    std::map<QString, aeos::Profile> autoExposureProfiles;
 };
 
 CalibrationCatalog::CalibrationCatalog()
@@ -55,6 +56,7 @@ void CalibrationCatalog::initializeSimulationDefaults(
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->geometries.clear();
     impl_->calibrations.clear();
+    impl_->autoExposureProfiles.clear();
 
     auto setup = [&](PairId pair, const std::string &srcSn,
                      const std::string &detSn, double kv, double ua,
@@ -114,6 +116,35 @@ void CalibrationCatalog::initializeSimulationDefaults(
           FocalSpot::Small, 1, 100.0, 200.0, 800.0, 0.150, 10.0);
     setup(PairId::P300_LINE, s300Serial, dlineSerial, 160.0, 200.0,
           FocalSpot::Small, 1, 100.0, 200.0, 800.0, 0.200, 200.0);
+    auto demo=aeos::simulationProfile(impl_->profiles[pairIdx(PairId::P300_AREA)]);
+    impl_->autoExposureProfiles[demo.id]=std::move(demo);
+}
+
+std::vector<aeos::Profile> CalibrationCatalog::autoExposureProfiles(PairId pair) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<aeos::Profile> out;
+    for(const auto &[id,p]:impl_->autoExposureProfiles) { (void)id;if(p.pair==pair) out.push_back(p); }
+    return out;
+}
+std::optional<aeos::Profile> CalibrationCatalog::autoExposureProfile(const QString &id) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto it=impl_->autoExposureProfiles.find(id);
+    return it==impl_->autoExposureProfiles.end()?std::nullopt:std::make_optional(it->second);
+}
+CommandResult CalibrationCatalog::setAutoExposureProfile(aeos::Profile profile) {
+    const auto err=aeos::validateProfile(profile);
+    if(!err.isEmpty()) return CommandResult::rejected(
+        ErrorInfo::make(ErrorCategory::InvalidArgument,"AEOS","profile",err.isEmpty()?"缺少档案摘要":err.toStdString()));
+    profile.digest=aeos::profileDigest(profile);
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->autoExposureProfiles[profile.id]=std::move(profile);return CommandResult::success();
+}
+CommandResult CalibrationCatalog::importAutoExposureProfile(const QString &path,QString *outId) {
+    aeos::Profile p;QString err;
+    if(!aeos::loadProfile(path,&p,&err)) return CommandResult::rejected(
+        ErrorInfo::make(ErrorCategory::InvalidArgument,"AEOS","importProfile",err.toStdString()));
+    const auto id=p.id;auto result=setAutoExposureProfile(std::move(p));
+    if(result.ok()&&outId) *outId=id;return result;
 }
 
 PairProfile CalibrationCatalog::pairProfile(PairId pair) const {
