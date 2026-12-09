@@ -1808,10 +1808,6 @@ Motion status: %2</source>
         <translation>窗口位置</translation>
     </message>
     <message>
-        <source>Window/Level Map</source>
-        <translation>窗宽映射</translation>
-    </message>
-    <message>
         <source>Window/Level · Gamma · Interactive Grayscale Histogram</source>
         <translation>窗宽窗位 · Gamma · 交互式灰度直方图</translation>
     </message>
@@ -1850,6 +1846,1190 @@ Motion status: %2</source>
     <message>
         <source>— Select Saved Preset —</source>
         <translation>— 选择已保存预设 —</translation>
+    </message>
+    <message>
+        <source> (Edge)</source>
+        <translation> (寻边)</translation>
+    </message>
+    <message>
+        <source> (Unavailable)</source>
+        <translation>（图像不可用）</translation>
+    </message>
+    <message>
+        <source> · Inverted</source>
+        <translation> · 反相</translation>
+    </message>
+    <message>
+        <source>%1 events · %2</source>
+        <translation>%1 次 · %2</translation>
+    </message>
+    <message>
+        <source>%1 · %2×%3 · %4 · Zoom %5% · L %6 · W %7 · γ %8%9</source>
+        <translation>%1 · %2×%3 · %4 · 缩放 %5% · 窗位 %6 · 窗宽 %7 · γ %8%9</translation>
+    </message>
+    <message>
+        <source>%1 · Snapshot #%2</source>
+        <translation>%1 · 快照 #%2</translation>
+    </message>
+    <message>
+        <source>%1° (disp %2°)</source>
+        <translation>%1° (显示 %2°)</translation>
+    </message>
+    <message>
+        <source>-export.</source>
+        <translation>-导出.</translation>
+    </message>
+    <message>
+        <source>-processed.tif</source>
+        <translation>-已处理.tif</translation>
+    </message>
+    <message>
+        <source>0 events · Unlocked</source>
+        <translation>0 次 · 未锁定</translation>
+    </message>
+    <message>
+        <source>300kV Area (4343HE)</source>
+        <translation>300kV 面阵 (4343HE)</translation>
+    </message>
+    <message>
+        <source>300kV Linear</source>
+        <translation>300kV 线阵</translation>
+    </message>
+    <message>
+        <source>600kV Area (4343HE)</source>
+        <translation>600kV 面阵 (4343HE)</translation>
+    </message>
+    <message>
+        <source>600kV Linear</source>
+        <translation>600kV 线阵</translation>
+    </message>
+    <message>
+        <source>A motion command is already executing, please wait...</source>
+        <translation>当前已有运动指令正在执行，请稍候…</translation>
+    </message>
+    <message>
+        <source>Active Detector</source>
+        <translation>活动探测器</translation>
+    </message>
+    <message>
+        <source>Active Pair: %1 · %2</source>
+        <translation>当前组合：%1 · %2</translation>
+    </message>
+    <message>
+        <source>Actual Pos</source>
+        <translation>实测位置</translation>
+    </message>
+    <message>
+        <source>Adjust 600kV X-ray beam collimator tungsten blade aperture</source>
+        <translation>调节 600kV 射束准直钨门开口</translation>
+    </message>
+    <message>
+        <source>Adjusting COL600 collimator aperture...</source>
+        <translation>正在调节 COL600 钨门开口…</translation>
+    </message>
+    <message>
+        <source>All</source>
+        <translation>全部</translation>
+    </message>
+    <message>
+        <source>An X-ray source operation is already in progress, please wait...</source>
+        <translation>当前已有射线源操作正在执行，请稍候…</translation>
+    </message>
+    <message>
+        <source>An auxiliary command is already executing, please wait...</source>
+        <translation>当前已有辅机指令正在执行，请稍候…</translation>
+    </message>
+    <message>
+        <source>Angle Measurement</source>
+        <translation>角度测量</translation>
+    </message>
+    <message>
+        <source>Apply Params</source>
+        <translation>应用参数</translation>
+    </message>
+    <message>
+        <source>Applying and verifying X-ray source parameters...</source>
+        <translation>正在下发并校验射线源参数…</translation>
+    </message>
+    <message>
+        <source>Arcing Monitor</source>
+        <translation>闪络监控</translation>
+    </message>
+    <message>
+        <source>Auto-stretch Window/Level by configured percentiles (avoiding defective pixel extremes)</source>
+        <translation>按设置百分位自动拉伸窗宽窗位（避开坏点极值）</translation>
+    </message>
+    <message>
+        <source>Available · Bound</source>
+        <translation>可用 · 已绑定</translation>
+    </message>
+    <message>
+        <source>Avg(%1/%2)</source>
+        <translation>帧均(%1/%2)</translation>
+    </message>
+    <message>
+        <source>Axis</source>
+        <translation>逻辑轴</translation>
+    </message>
+    <message>
+        <source>Axis %1 homing completed</source>
+        <translation>轴 %1 回零完成</translation>
+    </message>
+    <message>
+        <source>Axis %1 reached target</source>
+        <translation>轴 %1 已到位</translation>
+    </message>
+    <message>
+        <source>Beam / Ready</source>
+        <translation>出束/就绪</translation>
+    </message>
+    <message>
+        <source>Beam Locked</source>
+        <translation>锁定出束</translation>
+    </message>
+    <message>
+        <source>Both X-ray sources confirmed safely turned off</source>
+        <translation>双射线源已确认安全关束</translation>
+    </message>
+    <message>
+        <source>Bright Cyan</source>
+        <translation>亮青色</translation>
+    </message>
+    <message>
+        <source>Browse / Pan and select control points (Esc)</source>
+        <translation>浏览 / 平移与选择控制点（Esc）</translation>
+    </message>
+    <message>
+        <source>Busy/Fault</source>
+        <translation>忙/异常</translation>
+    </message>
+    <message>
+        <source>COL600 collimator aperture in position</source>
+        <translation>COL600 钨门开口已到位</translation>
+    </message>
+    <message>
+        <source>CTStudio Workspace</source>
+        <translation>CTStudio 工作区</translation>
+    </message>
+    <message>
+        <source>Cannot open output file: %1</source>
+        <translation>无法打开输出文件：%1</translation>
+    </message>
+    <message>
+        <source>Cannot overwrite source file</source>
+        <translation>不能覆盖源文件</translation>
+    </message>
+    <message>
+        <source>Center</source>
+        <translation>居中</translation>
+    </message>
+    <message>
+        <source>Center-radius circle measurement</source>
+        <translation>圆心-半径圆形测量</translation>
+    </message>
+    <message>
+        <source>Checked images will be saved losslessly in order and verified before closing; any cancel or failure aborts closing (already saved files are kept).</source>
+        <translation>所有勾选图像顺序无损保存并通过回读校验后才会关闭；任一取消或失败将中止关闭（已保存文件保留）。</translation>
+    </message>
+    <message>
+        <source>Circle Measurement</source>
+        <translation>圆形测量</translation>
+    </message>
+    <message>
+        <source>Clear View</source>
+        <translation>清空视图</translation>
+    </message>
+    <message>
+        <source>Close All Image Windows</source>
+        <translation>关闭全部图像窗口</translation>
+    </message>
+    <message>
+        <source>Close Other Image Windows</source>
+        <translation>关闭其他图像窗口</translation>
+    </message>
+    <message>
+        <source>Collimator H</source>
+        <translation>钨门水平</translation>
+    </message>
+    <message>
+        <source>Collimator Readback</source>
+        <translation>钨门实测</translation>
+    </message>
+    <message>
+        <source>Collimator V</source>
+        <translation>钨门垂直</translation>
+    </message>
+    <message>
+        <source>Color</source>
+        <translation>颜色</translation>
+    </message>
+    <message>
+        <source>Comm Status</source>
+        <translation>通信状态</translation>
+    </message>
+    <message>
+        <source>Comparing Raw (source pixels untouched)</source>
+        <translation>原图对比中（未修改源像素）</translation>
+    </message>
+    <message>
+        <source>Crosshair X</source>
+        <translation>十字 X</translation>
+    </message>
+    <message>
+        <source>Current image has unsaved pixel edits. Saving always writes working pixels and never overwrites source files.</source>
+        <translation>当前图像存在未保存的像素修改，保存始终写入当前工作像素且不覆盖源文件。</translation>
+    </message>
+    <message>
+        <source>Current pair is S300; COL600 applies only to S600</source>
+        <translation>当前为 S300 组合，COL600 仅适用于 S600</translation>
+    </message>
+    <message>
+        <source>Current pair is S600; FILTER300 applies only to S300</source>
+        <translation>当前为 S600 组合，FILTER300 仅适用于 S300</translation>
+    </message>
+    <message>
+        <source>Current role is Operator; modifying X-ray source parameters is forbidden</source>
+        <translation>当前账号为操作员，禁止修改射线源参数</translation>
+    </message>
+    <message>
+        <source>Custom Color...</source>
+        <translation>自定义颜色…</translation>
+    </message>
+    <message>
+        <source>DX Detector L/R</source>
+        <translation>DX 探测器左右</translation>
+    </message>
+    <message>
+        <source>DY Detector F/B</source>
+        <translation>DY 探测器前后</translation>
+    </message>
+    <message>
+        <source>DZ Detector Z</source>
+        <translation>DZ 探测器升降</translation>
+    </message>
+    <message>
+        <source>Dash-Dot</source>
+        <translation>点划线</translation>
+    </message>
+    <message>
+        <source>Dashed</source>
+        <translation>虚线</translation>
+    </message>
+    <message>
+        <source>Detector &amp; Auxiliaries</source>
+        <translation>探测器与辅机</translation>
+    </message>
+    <message>
+        <source>Disconnected</source>
+        <translation>未连接</translation>
+    </message>
+    <message>
+        <source>Drag and drop DICOM / TIFF / PNG / RAW images here to inspect and analyze</source>
+        <translation>拖放 DICOM / TIFF / PNG / RAW 图像到此处进行浏览与分析</translation>
+    </message>
+    <message>
+        <source>Draw grayscale profile line and inspect intensity curve</source>
+        <translation>绘制灰度剖面线并查看剖面曲线</translation>
+    </message>
+    <message>
+        <source>Ellipse Measurement</source>
+        <translation>椭圆测量</translation>
+    </message>
+    <message>
+        <source>Ellipse ROI measurement (hold Shift for circle)</source>
+        <translation>椭圆区域测量（按住 Shift 绘制正圆）</translation>
+    </message>
+    <message>
+        <source>Emerald</source>
+        <translation>翡翠绿</translation>
+    </message>
+    <message>
+        <source>Entries: %1</source>
+        <translation>条目：%1</translation>
+    </message>
+    <message>
+        <source>Errors</source>
+        <translation>错误</translation>
+    </message>
+    <message>
+        <source>Executing hardware fault reset and safety re-check...</source>
+        <translation>正在执行硬件故障复位与安全复核…</translation>
+    </message>
+    <message>
+        <source>FILTER300 filter slot switched</source>
+        <translation>FILTER300 滤波档位切换完成</translation>
+    </message>
+    <message>
+        <source>Failed to commit file atomically: %1</source>
+        <translation>原子提交文件失败：%1</translation>
+    </message>
+    <message>
+        <source>Failed to convert working image data</source>
+        <translation>工作图像数据转换失败</translation>
+    </message>
+    <message>
+        <source>Failed to create directory: %1</source>
+        <translation>无法创建目录：%1</translation>
+    </message>
+    <message>
+        <source>Failed to create image window</source>
+        <translation>无法创建图像窗口</translation>
+    </message>
+    <message>
+        <source>Failed to create live snapshot window</source>
+        <translation>无法创建实时快照窗口</translation>
+    </message>
+    <message>
+        <source>Failed to create result image window</source>
+        <translation>无法创建结果图像窗口</translation>
+    </message>
+    <message>
+        <source>Failed to import RAW: %1</source>
+        <translation>导入 RAW 失败：%1</translation>
+    </message>
+    <message>
+        <source>Failed to load sample image: %1</source>
+        <translation>示例图像读取失败：%1</translation>
+    </message>
+    <message>
+        <source>Failed to open image: %1</source>
+        <translation>无法打开图像：%1</translation>
+    </message>
+    <message>
+        <source>Failed to restore image: %1</source>
+        <translation>恢复图像失败：%1</translation>
+    </message>
+    <message>
+        <source>Fault</source>
+        <translation>故障</translation>
+    </message>
+    <message>
+        <source>Fault Reset</source>
+        <translation>故障复位</translation>
+    </message>
+    <message>
+        <source>File unreadable</source>
+        <translation>文件不可读</translation>
+    </message>
+    <message>
+        <source>Filter Readback</source>
+        <translation>滤波实测</translation>
+    </message>
+    <message>
+        <source>Filter Slot</source>
+        <translation>滤波档位</translation>
+    </message>
+    <message>
+        <source>Filtered: %1</source>
+        <translation>已滤波：%1</translation>
+    </message>
+    <message>
+        <source>Focal Spot</source>
+        <translation>焦点档位</translation>
+    </message>
+    <message>
+        <source>Focus current image / restore split view (or double-click tab)</source>
+        <translation>专注当前图像／恢复分屏（也可双击标签）</translation>
+    </message>
+    <message>
+        <source>Frozen snapshot "%1" created from live preview; live stream continues</source>
+        <translation>已从实时预览冻结快照「%1」，原实时流继续运行</translation>
+    </message>
+    <message>
+        <source>Full Image (%1×%2)</source>
+        <translation>全图 (%1×%2)</translation>
+    </message>
+    <message>
+        <source>Hardware</source>
+        <translation>实机</translation>
+    </message>
+    <message>
+        <source>Hardware Control</source>
+        <translation>实机控制</translation>
+    </message>
+    <message>
+        <source>Hardware fault reset and safety re-check passed</source>
+        <translation>硬件故障已复位并通过安全复核</translation>
+    </message>
+    <message>
+        <source>Home</source>
+        <translation>回零</translation>
+    </message>
+    <message>
+        <source>Homed · Ready</source>
+        <translation>已回零·就绪</translation>
+    </message>
+    <message>
+        <source>Homing axis %1...</source>
+        <translation>正在执行轴 %1 回零…</translation>
+    </message>
+    <message>
+        <source>I/O dispatch queue unavailable</source>
+        <translation>I/O 调度队列不可用</translation>
+    </message>
+    <message>
+        <source>Image canvas not initialized</source>
+        <translation>图像画布未初始化</translation>
+    </message>
+    <message>
+        <source>Image changed while waiting to save; close aborted to preserve latest edits</source>
+        <translation>等待保存期间图像内容已变更，已中止关闭以保留最新修改</translation>
+    </message>
+    <message>
+        <source>Image content changed during confirmation; replace canceled to preserve latest edits.</source>
+        <translation>确认期间图像内容已变更，已取消替换以保留最新修改。</translation>
+    </message>
+    <message>
+        <source>Image content changed during pre-close check; close aborted to preserve latest edits</source>
+        <translation>关闭预审期间图像内容已变更，已中止关闭以保留最新修改</translation>
+    </message>
+    <message>
+        <source>Image conversion failed</source>
+        <translation>图像转换失败</translation>
+    </message>
+    <message>
+        <source>Image crosshair focus (drag intersection or Alt+Click to position; use dropdown to configure width/color/style)</source>
+        <translation>图像十字焦点（拖动交点或 Alt+单击定位，点下拉可配粗细/颜色/线型）</translation>
+    </message>
+    <message>
+        <source>Image data is empty</source>
+        <translation>图像数据为空</translation>
+    </message>
+    <message>
+        <source>Image file does not exist or is invalid: %1</source>
+        <translation>图像文件不存在或不是有效文件：%1</translation>
+    </message>
+    <message>
+        <source>Image modified again before close; close aborted to preserve latest pixels (saved files are kept)</source>
+        <translation>关闭前检测到图像内容再次修改，已中止关闭以防丢失最新像素（已保存文件已保留）</translation>
+    </message>
+    <message>
+        <source>Import RAW</source>
+        <translation>导入 RAW</translation>
+    </message>
+    <message>
+        <source>Imported RAW image %1</source>
+        <translation>已导入 RAW 图像 %1</translation>
+    </message>
+    <message>
+        <source>In Pos</source>
+        <translation>到位</translation>
+    </message>
+    <message>
+        <source>In-memory Result / Snapshot</source>
+        <translation>内存结果 / 快照</translation>
+    </message>
+    <message>
+        <source>Industrial X-ray &amp; CT Acquisition and Analysis Workstation</source>
+        <translation>工业射线与 CT 影像采集分析工作站</translation>
+    </message>
+    <message>
+        <source>Info &amp; Above</source>
+        <translation>信息及以上</translation>
+    </message>
+    <message>
+        <source>Instant comparison between raw and filtered image</source>
+        <translation>原图/滤波结果即时对比</translation>
+    </message>
+    <message>
+        <source>Interlock Blocked: %1</source>
+        <translation>联锁阻断：%1</translation>
+    </message>
+    <message>
+        <source>Interlock OK (Door / E-Stop / Cooling)</source>
+        <translation>安全联锁正常（门禁 / 急停 / 冷却）</translation>
+    </message>
+    <message>
+        <source>Internal Calib</source>
+        <translation>内部校准</translation>
+    </message>
+    <message>
+        <source>Invalid image source in layout (kind=%1)</source>
+        <translation>布局中的图像来源无效（kind=%1）</translation>
+    </message>
+    <message>
+        <source>Invalid sample image index: %1 (valid range 0..%2)</source>
+        <translation>示例图像索引无效：%1（有效范围 0..%2）</translation>
+    </message>
+    <message>
+        <source>Invert display (display only, source pixels untouched)</source>
+        <translation>反相显示（只改显示，不改源像素）</translation>
+    </message>
+    <message>
+        <source>Jog +</source>
+        <translation>点动 +</translation>
+    </message>
+    <message>
+        <source>Jog -</source>
+        <translation>点动 -</translation>
+    </message>
+    <message>
+        <source>Large Focus (Large)</source>
+        <translation>大焦点 (Large)</translation>
+    </message>
+    <message>
+        <source>Left-drag to pan · Wheel to zoom · Right-drag for W/L · Double-click to fit</source>
+        <translation>左键拖动平移 · 滚轮缩放 · 右键拖动调节窗宽窗位 · 双击适应窗口</translation>
+    </message>
+    <message>
+        <source>Level</source>
+        <translation>级别</translation>
+    </message>
+    <message>
+        <source>Line Measurement</source>
+        <translation>直线测量</translation>
+    </message>
+    <message>
+        <source>Line distance measurement (supports subpixel auto-edge detection)</source>
+        <translation>直线测距（支持亚像素自动寻边）</translation>
+    </message>
+    <message>
+        <source>Lossless TIFF (*.tif *.tiff);;16/8-bit Lossless PNG (*.png)</source>
+        <translation>无损 TIFF (*.tif *.tiff);;16/8-bit 无损 PNG (*.png)</translation>
+    </message>
+    <message>
+        <source>Lossless save or read-back verification failed</source>
+        <translation>无损保存或回读校验失败</translation>
+    </message>
+    <message>
+        <source>Measured Readback</source>
+        <translation>实测回读</translation>
+    </message>
+    <message>
+        <source>Mode %1 · %2 Hz · %3</source>
+        <translation>模式 %1 · %2 Hz · %3</translation>
+    </message>
+    <message>
+        <source>Mode / Rate</source>
+        <translation>模式/速率</translation>
+    </message>
+    <message>
+        <source>Modified Working Image</source>
+        <translation>已修改工作图</translation>
+    </message>
+    <message>
+        <source>Mono8 (converted from %1)</source>
+        <translation>Mono8（由 %1 转换）</translation>
+    </message>
+    <message>
+        <source>Move</source>
+        <translation>定位</translation>
+    </message>
+    <message>
+        <source>Moving</source>
+        <translation>运动中</translation>
+    </message>
+    <message>
+        <source>Moving axis %1...</source>
+        <translation>正在定位轴 %1…</translation>
+    </message>
+    <message>
+        <source>Multi-frame Recursive Filter</source>
+        <translation>多帧递归滤波</translation>
+    </message>
+    <message>
+        <source>Multi-frame Recursive Result</source>
+        <translation>多帧递归结果</translation>
+    </message>
+    <message>
+        <source>New Image %1</source>
+        <translation>新图像 %1</translation>
+    </message>
+    <message>
+        <source>New edits occurred during save; close aborted to preserve latest pixels (older saved version on disk is kept)</source>
+        <translation>保存期间图像产生了新修改，已中止关闭以防丢失最新像素（已写入磁盘的旧版本已保留）</translation>
+    </message>
+    <message>
+        <source>New edits occurred during save; replace canceled to preserve latest pixels.</source>
+        <translation>保存期间图像产生了新修改，已取消替换以保留最新像素。</translation>
+    </message>
+    <message>
+        <source>No image opened</source>
+        <translation>未打开图像</translation>
+    </message>
+    <message>
+        <source>No image to save</source>
+        <translation>没有可保存的图像</translation>
+    </message>
+    <message>
+        <source>No working image data to save</source>
+        <translation>没有可保存的工作图像数据</translation>
+    </message>
+    <message>
+        <source>Normal</source>
+        <translation>正常</translation>
+    </message>
+    <message>
+        <source>Not Homed</source>
+        <translation>未回零</translation>
+    </message>
+    <message>
+        <source>Not Ready</source>
+        <translation>未就绪</translation>
+    </message>
+    <message>
+        <source>Open CT / Image (Multi-select supported)</source>
+        <translation>打开 CT / 图像（支持多选）</translation>
+    </message>
+    <message>
+        <source>Open Containing Folder</source>
+        <translation>打开所在文件夹</translation>
+    </message>
+    <message>
+        <source>Open Image (Ctrl+O)</source>
+        <translation>打开图像 (Ctrl+O)</translation>
+    </message>
+    <message>
+        <source>Open Image Failed</source>
+        <translation>打开图像失败</translation>
+    </message>
+    <message>
+        <source>Open Samples</source>
+        <translation>打开示例图像</translation>
+    </message>
+    <message>
+        <source>Open Window/Level and Histogram Mapping panel</source>
+        <translation>打开窗宽窗位与直方图映射面板</translation>
+    </message>
+    <message>
+        <source>Open an image or load from File -&gt; Sample Images</source>
+        <translation>打开图像或从「文件 → 示例图像」加载</translation>
+    </message>
+    <message>
+        <source>Open image (replace image in this window)</source>
+        <translation>打开图像（在此窗口替换当前图像）</translation>
+    </message>
+    <message>
+        <source>Opened %1</source>
+        <translation>已打开 %1</translation>
+    </message>
+    <message>
+        <source>Operation canceled</source>
+        <translation>操作已取消</translation>
+    </message>
+    <message>
+        <source>Operation canceled or image content changed</source>
+        <translation>操作已取消或图像内容已变更</translation>
+    </message>
+    <message>
+        <source>Operators cannot adjust collimator (requires Engineer or Admin)</source>
+        <translation>操作员无权调节准直器（需要工程师或管理员）</translation>
+    </message>
+    <message>
+        <source>Operators cannot switch filters (requires Engineer or Admin)</source>
+        <translation>操作员无权切换滤波片（需要工程师或管理员）</translation>
+    </message>
+    <message>
+        <source>Original pixel ratio (1:1)</source>
+        <translation>原始像素比例 (1:1)</translation>
+    </message>
+    <message>
+        <source>Overwriting the original imported source file is prohibited; please Save As a new file</source>
+        <translation>禁止覆盖原始导入源文件，请另存为新文件</translation>
+    </message>
+    <message>
+        <source>Overwriting the original imported source file is prohibited; please Save As a new filename or directory.</source>
+        <translation>禁止覆盖原始导入源文件，请另存为新文件名或新目录。</translation>
+    </message>
+    <message>
+        <source>Pan</source>
+        <translation>平移</translation>
+    </message>
+    <message>
+        <source>Pixel </source>
+        <translation>像素 </translation>
+    </message>
+    <message>
+        <source>Pixel (%1, %2) · Raw %3 · Display %4</source>
+        <translation>像素 (%1, %2) · 原值 %3 · 显示值 %4</translation>
+    </message>
+    <message>
+        <source>Pixel —</source>
+        <translation>像素 —</translation>
+    </message>
+    <message>
+        <source>Please open or select an image window first</source>
+        <translation>请先打开或选中一个图像窗口</translation>
+    </message>
+    <message>
+        <source>Polygon Measurement</source>
+        <translation>多边形测量</translation>
+    </message>
+    <message>
+        <source>Polygon ROI measurement (double-click or Enter to close)</source>
+        <translation>多边形区域测量（双击或回车闭合）</translation>
+    </message>
+    <message>
+        <source>Processed Result %1</source>
+        <translation>处理结果 %1</translation>
+    </message>
+    <message>
+        <source>Profile %1</source>
+        <translation>剖面 %1</translation>
+    </message>
+    <message>
+        <source>Pure White</source>
+        <translation>纯白色</translation>
+    </message>
+    <message>
+        <source>R %1 / D %2 / Q %3</source>
+        <translation>收 %1 / 丢 %2 / 队 %3</translation>
+    </message>
+    <message>
+        <source>RAW file does not exist or is invalid: %1</source>
+        <translation>RAW 文件不存在或不是有效文件：%1</translation>
+    </message>
+    <message>
+        <source>Read-back verification after save failed: %1</source>
+        <translation>保存后回读校验失败：%1</translation>
+    </message>
+    <message>
+        <source>Read-back verification after save failed: 16-bit depth lost</source>
+        <translation>保存后回读校验失败：16-bit 位深丢失</translation>
+    </message>
+    <message>
+        <source>Read-back verification after save failed: image dimensions mismatch</source>
+        <translation>保存后回读校验失败：图像尺寸不匹配</translation>
+    </message>
+    <message>
+        <source>Ready for Beam</source>
+        <translation>允许出束</translation>
+    </message>
+    <message>
+        <source>Rec(%1f)</source>
+        <translation>递归(%1帧)</translation>
+    </message>
+    <message>
+        <source>Recipe: %1</source>
+        <translation>配方：%1</translation>
+    </message>
+    <message>
+        <source>Rectangle Measurement</source>
+        <translation>矩形测量</translation>
+    </message>
+    <message>
+        <source>Rectangle ROI measurement and intensity statistics</source>
+        <translation>矩形区域测量与灰度统计</translation>
+    </message>
+    <message>
+        <source>Recv / Drop</source>
+        <translation>接收/丢弃</translation>
+    </message>
+    <message>
+        <source>Redo (Ctrl+Y)</source>
+        <translation>重做 (Ctrl+Y)</translation>
+    </message>
+    <message>
+        <source>Redo: %1 (Ctrl+Y)</source>
+        <translation>重做：%1 (Ctrl+Y)</translation>
+    </message>
+    <message>
+        <source>Replace Image Aborted</source>
+        <translation>替换图像已中止</translation>
+    </message>
+    <message>
+        <source>Reset W/L</source>
+        <translation>重置窗宽窗位</translation>
+    </message>
+    <message>
+        <source>Reset Window/Level (also right-drag on canvas to adjust)</source>
+        <translation>重置窗宽窗位（也可在画布上右键拖动调整）</translation>
+    </message>
+    <message>
+        <source>Reset crosshair focus to image center</source>
+        <translation>将十字焦点重置到图像中心</translation>
+    </message>
+    <message>
+        <source>Reset to Image Center</source>
+        <translation>重置到图像中心</translation>
+    </message>
+    <message>
+        <source>Restoring default layout will close current image windows. Canceling or save failure will abort reset.</source>
+        <translation>恢复默认布局将关闭当前图像窗口。取消或保存失败将中止重置。</translation>
+    </message>
+    <message>
+        <source>Restoring the layout will replace currently open image windows. Canceling or save failure will keep current windows.</source>
+        <translation>恢复布局将替换当前打开的图像窗口。取消或保存失败将保留当前窗口。</translation>
+    </message>
+    <message>
+        <source>Running source StartUp warmup (click "X-Ray Off Now" or press F12 anytime to abort)...</source>
+        <translation>正在执行射线源 StartUp 预热准备（可随时点击“立即关束”或按 F12 中止）…</translation>
+    </message>
+    <message>
+        <source>S300 micro-focus source has no focal spot switching</source>
+        <translation>S300 微焦点源无大小焦点档位切换</translation>
+    </message>
+    <message>
+        <source>S300 · 300kV Micro-focus (X-COM)</source>
+        <translation>S300 · 300kV 微焦点 (X-COM)</translation>
+    </message>
+    <message>
+        <source>S600 · 600kV High-Energy Dual-focus</source>
+        <translation>S600 · 600kV 高能双焦点</translation>
+    </message>
+    <message>
+        <source>SZ Source Z</source>
+        <translation>SZ 射线源升降</translation>
+    </message>
+    <message>
+        <source>Safely stopping devices and switching pair to %1...</source>
+        <translation>正在安全停止设备并切换组合至 %1…</translation>
+    </message>
+    <message>
+        <source>Sample #%1</source>
+        <translation>示例 #%1</translation>
+    </message>
+    <message>
+        <source>Sample image #%1 file missing</source>
+        <translation>示例图像 #%1 文件缺失</translation>
+    </message>
+    <message>
+        <source>Sat %1%</source>
+        <translation>过饱和 %1%</translation>
+    </message>
+    <message>
+        <source>Save %1</source>
+        <translation>保存 %1</translation>
+    </message>
+    <message>
+        <source>Save As / Export Image...</source>
+        <translation>另存为／导出图像…</translation>
+    </message>
+    <message>
+        <source>Save Changes Before Batch Closing Images</source>
+        <translation>批量关闭图像前保存修改</translation>
+    </message>
+    <message>
+        <source>Save Changes Before Closing Floating Window</source>
+        <translation>关闭浮动窗口前保存修改</translation>
+    </message>
+    <message>
+        <source>Save Changes Before Closing Image</source>
+        <translation>关闭图像前保存修改</translation>
+    </message>
+    <message>
+        <source>Save Changes Before Replacing Current Image</source>
+        <translation>替换当前图像前保存修改</translation>
+    </message>
+    <message>
+        <source>Save Image Failed</source>
+        <translation>保存图像失败</translation>
+    </message>
+    <message>
+        <source>Save Unsaved Images Before Exit</source>
+        <translation>退出前保存未保存图像</translation>
+    </message>
+    <message>
+        <source>Save Unsaved Images Before Resetting Layout</source>
+        <translation>重置布局前保存未保存图像</translation>
+    </message>
+    <message>
+        <source>Save Unsaved Images Before Restoring Layout</source>
+        <translation>恢复布局前保存未保存图像</translation>
+    </message>
+    <message>
+        <source>Save Working Image</source>
+        <translation>保存工作图像</translation>
+    </message>
+    <message>
+        <source>Save Working Image (Lossless)</source>
+        <translation>保存工作图像（无损）</translation>
+    </message>
+    <message>
+        <source>Save Working Image Losslessly (%1)</source>
+        <translation>无损保存工作图像（%1）</translation>
+    </message>
+    <message>
+        <source>Save canceled or failed</source>
+        <translation>保存已取消或失败</translation>
+    </message>
+    <message>
+        <source>Save canceled; close aborted (previously saved files are kept)</source>
+        <translation>已取消保存，关闭操作已中止（此前已保存的文件已保留）</translation>
+    </message>
+    <message>
+        <source>Save failed, close aborted: %1</source>
+        <translation>保存失败，已中止关闭：%1</translation>
+    </message>
+    <message>
+        <source>Save failed: %1</source>
+        <translation>保存失败：%1</translation>
+    </message>
+    <message>
+        <source>Save path is empty</source>
+        <translation>保存路径为空</translation>
+    </message>
+    <message>
+        <source>Saving working pixel edits requires a lossless format (.tif / .png)</source>
+        <translation>保存工作像素修改需使用无损格式（.tif / .png）</translation>
+    </message>
+    <message>
+        <source>Select Crosshair Focus Color</source>
+        <translation>选择十字焦点颜色</translation>
+    </message>
+    <message>
+        <source>Select S600 Small/Large focal spot (editable only when Idle and X-Ray Off)</source>
+        <translation>选择 S600 大小焦点（仅空闲且已关束时可改）</translation>
+    </message>
+    <message>
+        <source>Set COL600 Aperture</source>
+        <translation>设置 COL600 钨门开口</translation>
+    </message>
+    <message>
+        <source>Set Current</source>
+        <translation>设定电流</translation>
+    </message>
+    <message>
+        <source>Set Voltage</source>
+        <translation>设定电压</translation>
+    </message>
+    <message>
+        <source>Show more tools</source>
+        <translation>展开更多工具</translation>
+    </message>
+    <message>
+        <source>Show/hide live grayscale histogram, mean/std-dev and saturation statistics</source>
+        <translation>显示/隐藏实时灰度直方图、均值标准差与过饱和统计</translation>
+    </message>
+    <message>
+        <source>Sim 7-Axis</source>
+        <translation>模拟七轴</translation>
+    </message>
+    <message>
+        <source>Simulated</source>
+        <translation>模拟</translation>
+    </message>
+    <message>
+        <source>Slot %1 (%2)</source>
+        <translation>档位 %1 (%2)</translation>
+    </message>
+    <message>
+        <source>Slot 0 · Empty</source>
+        <translation>档位 0 · 空档</translation>
+    </message>
+    <message>
+        <source>Slot 1 · Al 1.0mm</source>
+        <translation>档位 1 · Al 1.0mm</translation>
+    </message>
+    <message>
+        <source>Slot 2 · Cu 0.5mm</source>
+        <translation>档位 2 · Cu 0.5mm</translation>
+    </message>
+    <message>
+        <source>Slot 3 · Cu 1.5mm</source>
+        <translation>档位 3 · Cu 1.5mm</translation>
+    </message>
+    <message>
+        <source>Small Focus (Small)</source>
+        <translation>小焦点 (Small)</translation>
+    </message>
+    <message>
+        <source>Soft Calib</source>
+        <translation>软校准</translation>
+    </message>
+    <message>
+        <source>Solid</source>
+        <translation>实线</translation>
+    </message>
+    <message>
+        <source>Source StartUp warmup completed</source>
+        <translation>射线源 StartUp 预热准备完成</translation>
+    </message>
+    <message>
+        <source>Source format</source>
+        <translation>源格式</translation>
+    </message>
+    <message>
+        <source>Source parameters applied and verified</source>
+        <translation>源参数已下发并校验</translation>
+    </message>
+    <message>
+        <source>Speed</source>
+        <translation>速度</translation>
+    </message>
+    <message>
+        <source>State</source>
+        <translation>状态</translation>
+    </message>
+    <message>
+        <source>Stop All Axes</source>
+        <translation>停止全部轴</translation>
+    </message>
+    <message>
+        <source>Stop-all-axes request issued</source>
+        <translation>已下发全轴停止请求</translation>
+    </message>
+    <message>
+        <source>Style</source>
+        <translation>线型</translation>
+    </message>
+    <message>
+        <source>Switch 300kV discrete filter slot</source>
+        <translation>切换 300kV 离散滤波片档位</translation>
+    </message>
+    <message>
+        <source>Switch FILTER300 Slot</source>
+        <translation>切换 FILTER300 滤波档</translation>
+    </message>
+    <message>
+        <source>Switch Pair</source>
+        <translation>切换组合</translation>
+    </message>
+    <message>
+        <source>Switched active pair to %1</source>
+        <translation>已切换活动组合至 %1</translation>
+    </message>
+    <message>
+        <source>Switching FILTER300 filter slot...</source>
+        <translation>正在切换 FILTER300 滤波档位…</translation>
+    </message>
+    <message>
+        <source>System clipboard unavailable</source>
+        <translation>系统剪贴板不可用</translation>
+    </message>
+    <message>
+        <source>TR Rotary Stage</source>
+        <translation>TR 转台旋转</translation>
+    </message>
+    <message>
+        <source>TX Stage L/R</source>
+        <translation>TX 转台左右</translation>
+    </message>
+    <message>
+        <source>TY Stage F/B</source>
+        <translation>TY 转台前后</translation>
+    </message>
+    <message>
+        <source>Target</source>
+        <translation>目标</translation>
+    </message>
+    <message>
+        <source>Target image window state changed; close aborted</source>
+        <translation>目标图像窗口状态已变更，已中止关闭</translation>
+    </message>
+    <message>
+        <source>The floating window contains unsaved image edits. Saving always writes working pixels and never overwrites source files.</source>
+        <translation>浮动窗口包含未保存的图像修改，保存始终写入当前工作像素且不覆盖源文件。</translation>
+    </message>
+    <message>
+        <source>The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.</source>
+        <translation>以下图像存在未保存修改。取消或保存失败将中止退出，不会关闭软件或停机。</translation>
+    </message>
+    <message>
+        <source>This window has unsaved pixel edits; opening a new image here will discard them.</source>
+        <translation>当前窗口存在未保存的像素修改，替换打开新图像将丢失这些修改。</translation>
+    </message>
+    <message>
+        <source>Three-point angle measurement</source>
+        <translation>三点角度测量</translation>
+    </message>
+    <message>
+        <source>To avoid losing 16-bit pixel precision, saving edits must use a lossless format (.tif / .png).</source>
+        <translation>为避免丢失 16-bit 像素精度，保存修改必须使用无损格式（.tif / .png）。</translation>
+    </message>
+    <message>
+        <source>Unavailable</source>
+        <translation>不可用</translation>
+    </message>
+    <message>
+        <source>Undo (Ctrl+Z)</source>
+        <translation>撤销 (Ctrl+Z)</translation>
+    </message>
+    <message>
+        <source>Undo: %1 (Ctrl+Z)</source>
+        <translation>撤销：%1 (Ctrl+Z)</translation>
+    </message>
+    <message>
+        <source>Unknown State</source>
+        <translation>状态未知</translation>
+    </message>
+    <message>
+        <source>Untitled Image</source>
+        <translation>未命名图像</translation>
+    </message>
+    <message>
+        <source>Vermilion</source>
+        <translation>朱红色</translation>
+    </message>
+    <message>
+        <source>View Source</source>
+        <translation>查看源</translation>
+    </message>
+    <message>
+        <source>Warmup / Prepare</source>
+        <translation>预热/准备</translation>
+    </message>
+    <message>
+        <source>Warning &amp; Above</source>
+        <translation>警告及以上</translation>
+    </message>
+    <message>
+        <source>Warning Yellow</source>
+        <translation>警戒黄</translation>
+    </message>
+    <message>
+        <source>Window image was replaced before save completed</source>
+        <translation>保存完成前窗口图像已替换</translation>
+    </message>
+    <message>
+        <source>Window/Level</source>
+        <translation>窗宽映射</translation>
+    </message>
+    <message>
+        <source>X-Ray Off</source>
+        <translation>已关束</translation>
+    </message>
+    <message>
+        <source>X-Ray Off Now</source>
+        <translation>立即关束</translation>
+    </message>
+    <message>
+        <source>X-Ray On</source>
+        <translation>出束中</translation>
+    </message>
+    <message>
+        <source>X-ray Source %1 · Serial %2</source>
+        <translation>射线源 %1 · 序列号 %2</translation>
+    </message>
+    <message>
+        <source>X-ray Source Control</source>
+        <translation>射线源控制</translation>
+    </message>
+    <message>
+        <source>Zoom in</source>
+        <translation>放大图像</translation>
+    </message>
+    <message>
+        <source>Zoom out</source>
+        <translation>缩小图像</translation>
+    </message>
+    <message>
+        <source>Failed to create sample image directory: %1</source>
+        <translation>无法创建示例图像目录：%1</translation>
+    </message>
+    <message>
+        <source>Failed to write sample image: %1</source>
+        <translation>无法写入示例图像：%1</translation>
+    </message>
+    <message>
+        <source>Image %1</source>
+        <translation>图像 %1</translation>
+    </message>
+    <message>
+        <source>Sample image directory is empty</source>
+        <translation>示例图像目录为空</translation>
+    </message>
+    <message>
+        <source>W/L Map</source>
+        <translation>窗宽映射</translation>
+    </message>
+    <message>
+        <source>X</source>
+        <translation>十字 X</translation>
+    </message>
+    <message>
+        <source>Window/Level Map</source>
+        <translation>窗宽映射</translation>
     </message>
 </context>
 <context>
@@ -2041,6 +3221,30 @@ Motion status: %2</source>
     <message>
         <source>高级与时域降噪</source>
         <translation>高级与时域降噪</translation>
+    </message>
+    <message>
+        <source>线阵 CT 正弦图</source>
+        <translation>线阵 CT 正弦图</translation>
+    </message>
+    <message>
+        <source>线阵 DR 逐线展开二维图像</source>
+        <translation>线阵 DR 逐线展开二维图像</translation>
+    </message>
+    <message>
+        <source>连续旋转 CT 投影</source>
+        <translation>连续旋转 CT 投影</translation>
+    </message>
+    <message>
+        <source>面阵 DR 多帧平均结果</source>
+        <translation>面阵 DR 多帧平均结果</translation>
+    </message>
+    <message>
+        <source>面阵 DR 实时预览</source>
+        <translation>面阵 DR 实时预览</translation>
+    </message>
+    <message>
+        <source>面阵步进 CT 投影</source>
+        <translation>面阵步进 CT 投影</translation>
     </message>
 </context>
 </TS>

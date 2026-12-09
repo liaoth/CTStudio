@@ -1741,7 +1741,7 @@ TEST(CtAcquisition, SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery) {
 
     auto *banner = devMod.safetyBanner();
     ASSERT_NE(banner, nullptr);
-    EXPECT_EQ(shell.topBannerWidget(), banner);
+    EXPECT_EQ(shell.titleBarRightWidget(), banner);
     EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
     ASSERT_NE(banner->beamOffButton(), nullptr);
     ASSERT_NE(banner->faultResetButton(), nullptr);
@@ -1832,15 +1832,23 @@ TEST(CtAcquisitionTest, RbacAuthLockoutAuditBindingAndPrivilegeEnforcement) {
     EXPECT_FALSE(auth.setUserRole("admin", UserRole::Operator, &err)) << "Last active Admin cannot be demoted";
     EXPECT_TRUE(auth.createUser("tech2", "工程师2", "Tech#2026", UserRole::MaintenanceEngineer, false, &err)) << err;
 
-    // 2. Idle timeout (900s) auto-locks the session.
+    // 2. Idle timeout (900s) auto-locks the session once (edge-triggered, no repeat spam).
     fakeClockMs.fetch_add(901'000LL, std::memory_order_acq_rel);
     EXPECT_TRUE(auth.checkIdleTimeout());
     EXPECT_TRUE(auth.isLocked());
+    EXPECT_FALSE(auth.checkIdleTimeout()) << "Locked session must remain edge-triggered (no 400ms spam)";
     EXPECT_FALSE(auth.hasPermission(ct::security::Permission::EditHardwareParams));
 
     // Unlock fails on wrong password and succeeds on valid password.
     EXPECT_FALSE(auth.unlockSession("wrong-pw").ok);
     EXPECT_TRUE(auth.unlockSession("StrongAdmin#2026").ok);
+    EXPECT_FALSE(auth.isLocked());
+
+    // Base Operator role does NOT trigger spurious privilege-drop lock on idle!
+    auth.logout();
+    EXPECT_EQ(auth.currentRole(), UserRole::Operator);
+    fakeClockMs.fetch_add(901'000LL, std::memory_order_acq_rel);
+    EXPECT_FALSE(auth.checkIdleTimeout());
     EXPECT_FALSE(auth.isLocked());
 
     // 3. Brute-force lockout after 5 failures and recovery after 300s.

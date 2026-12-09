@@ -12,6 +12,7 @@
 #include "processing/MetrologyFramework.h"
 #include "ui/viewport/IImageViewportRenderer.h"
 
+#include <QElapsedTimer>
 #include <QImage>
 #include <QWidget>
 
@@ -185,6 +186,7 @@ public:
     void removeMeasurementDirect(std::uint64_t id);
     void setMeasurementsDirect(std::vector<proc::MeasurementItem> items);
     void recomputeAllMeasurements();
+    void invalidateOverlay();
 
     void autoWindowLevel(double lowPct = 0.005, double highPct = 0.995);
     void autoWindowLevelMinMax();
@@ -326,6 +328,7 @@ private:
     std::uint64_t draggingId_ = 0;
     int draggingHandleIdx_ = -1;
     proc::MeasurementItem dragStartSnapshot_;
+    QElapsedTimer interactiveMetrologyTimer_;
 
     QImage defectOverlayMask_;
     QImage defectOverlayRgba_;

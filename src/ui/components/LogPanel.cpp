@@ -3,6 +3,7 @@
 #include "ui/theme/ThemeManager.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QFont>
@@ -84,13 +85,13 @@ void LogPanel::buildUi() {
     row->setContentsMargins(8, 4, 8, 4);
     row->setSpacing(8);
 
-    auto *filterLabel = new QLabel(QStringLiteral("级别"), toolbar);
+    auto *filterLabel = new QLabel(QCoreApplication::translate("CtStudio", "Level"), toolbar);
     filterLabel->setObjectName(QStringLiteral("ToolbarCaption"));
     levelCombo_ = new QComboBox(toolbar);
-    levelCombo_->addItem(QStringLiteral("全部"), static_cast<int>(ct::logging::Level::Trace));
-    levelCombo_->addItem(QStringLiteral("信息及以上"), static_cast<int>(ct::logging::Level::Info));
-    levelCombo_->addItem(QStringLiteral("警告及以上"), static_cast<int>(ct::logging::Level::Warn));
-    levelCombo_->addItem(QStringLiteral("错误"), static_cast<int>(ct::logging::Level::Error));
+    levelCombo_->addItem(QCoreApplication::translate("CtStudio", "All"), static_cast<int>(ct::logging::Level::Trace));
+    levelCombo_->addItem(QCoreApplication::translate("CtStudio", "Info & Above"), static_cast<int>(ct::logging::Level::Info));
+    levelCombo_->addItem(QCoreApplication::translate("CtStudio", "Warning & Above"), static_cast<int>(ct::logging::Level::Warn));
+    levelCombo_->addItem(QCoreApplication::translate("CtStudio", "Errors"), static_cast<int>(ct::logging::Level::Error));
     const auto initialLevel = static_cast<ct::logging::Level>(
         AppSettings::instance().minimumLogLevel());
     minimum_ = initialLevel;
@@ -98,9 +99,9 @@ void LogPanel::buildUi() {
     levelCombo_->setCurrentIndex(initialIdx >= 0 ? initialIdx : 1);
     levelCombo_->setMinimumWidth(120);
 
-    auto *clearButton = new QPushButton(QStringLiteral("清空视图"), toolbar);
+    auto *clearButton = new QPushButton(QCoreApplication::translate("CtStudio", "Clear View"), toolbar);
     clearButton->setProperty("variant", QStringLiteral("secondary"));
-    auto *openButton = new QPushButton(QStringLiteral("打开日志目录"), toolbar);
+    auto *openButton = new QPushButton(QCoreApplication::translate("CtStudio", "Open Log Folder"), toolbar);
     openButton->setProperty("variant", QStringLiteral("secondary"));
 
     countLabel_ = new QLabel(toolbar);
@@ -227,7 +228,7 @@ void LogPanel::rebuildView() {
 
 void LogPanel::updateCountLabel() {
     if (countLabel_) {
-        countLabel_->setText(QStringLiteral("条目：%1").arg(entries_.size()));
+        countLabel_->setText(QCoreApplication::translate("CtStudio", "Entries: %1").arg(entries_.size()));
     }
 }
 

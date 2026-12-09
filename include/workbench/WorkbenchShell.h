@@ -75,6 +75,8 @@ public:
     bool toggleDocumentFocus();
     bool isDocumentFocused() const;
     void setDocumentHostAddAction(QAction *action);
+    void setEmptyWorkspaceWidget(QWidget *widget);
+    QWidget *emptyWorkspaceWidget() const;
     void setCloseHandler(std::function<bool()> handler);
     void setFileDropHandler(std::function<void(const QStringList &)> handler);
     bool setPanelVisible(const QString &id, bool visible);
@@ -94,6 +96,9 @@ public:
     void setRibbonStyleSheet(const QString &styleSheet);
     void setTopBannerWidget(QWidget *banner);
     QWidget *topBannerWidget() const;
+    void setTitleBarRightWidget(QWidget *widget);
+    QWidget *titleBarRightWidget() const;
+    void installPrewarmWidget(QWidget *widget);
     void setInterfaceScale(int percent);
     void setChromeIcons(const ChromeIcons &icons);
     void showStatusMessage(const QString &message, bool error = false,

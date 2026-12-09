@@ -769,8 +769,10 @@ bool UserAuthService::checkIdleTimeout() {
     bool lockedNow = false;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        if (impl_->sessionLocked || impl_->policy.idleTimeoutSeconds <= 0) {
-            return impl_->sessionLocked;
+        // Edge-triggered: never repeatedly fire after already locked, and never lock lowest-privilege Operator.
+        if (impl_->sessionLocked || impl_->policy.idleTimeoutSeconds <= 0 ||
+            impl_->sessionRole == acq::UserRole::Operator) {
+            return false;
         }
         if (impl_->lastActivityMs == 0) {
             impl_->lastActivityMs = impl_->nowMs();

@@ -133,7 +133,7 @@ void SplashScreen::paintEvent(QPaintEvent *) {
     p.setPen(textMuted);
     p.drawText(QRectF(leftX, 130.0, kSplashWidth - 72.0, 24.0),
                Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("工业射线与 CT 影像采集分析工作站"));
+               QCoreApplication::translate("CtStudio", "Industrial X-ray & CT Acquisition and Analysis Workstation"));
 
     // Footer status text & percentage
     QFont stageFont(QStringLiteral("Segoe UI"));

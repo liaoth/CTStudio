@@ -134,7 +134,6 @@ SARibbonSystemToolButton#SACloseWindowButton:hover {
 
 SARibbonTabBar::tab:selected:hover { background: @TAB_HOVER; }
 SARibbonTabBar::tab:pressed { background: @TAB_PRESSED; }
-SARibbonTabBar:focus { border-bottom: 2px dashed @FOCUS; }
-SARibbonToolButton:focus { border: 1px dashed @BORDER_FOCUS; }
+SARibbonToolButton[uiKeyboardFocus="true"]:focus { border: 1px dashed @BORDER_FOCUS; }
 SARibbonToolButton:checked:hover { background: @ROW_SEL_HOVER; }
 SARibbonToolButton:checked:pressed { background: @CTRL_PRESS; }

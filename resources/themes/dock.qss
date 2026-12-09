@@ -46,9 +46,10 @@ ads--CDockWidgetTab {
     border-right: 1px solid @BORDER_SUB;
     border-top: 2px solid transparent;
     border-bottom: 1px solid transparent;
-    padding: 2px 4px 1px 4px;
+    padding: 2px 0px 1px 0px;
     border-top-left-radius: @R_TABpx;
     border-top-right-radius: @R_TABpx;
+    min-width: 36px;
     min-height: @DOCK_TABpx;
 }
 ads--CDockWidgetTab:hover {
@@ -69,7 +70,6 @@ ads--CDockWidgetTab QLabel {
 ads--CDockWidgetTab[activeTab="true"] QLabel,
 ads--CDockWidgetTab[focused="true"] QLabel {
     color: @TEXT_PRI;
-    font-weight: 500;
 }
 ads--CDockWidgetTab[pinned="true"] {
     background: @SEL_BG;
@@ -162,8 +162,9 @@ ads--CDockWidgetTab[uiKeyboardFocus="true"] {
 ads--CAutoHideTab[activeTab="true"]:hover { background: @CTRL_HOVER; }
 ads--CAutoHideTab[uiPressed="true"], ads--CAutoHideTab:pressed { background: @CTRL_PRESS; }
 ads--CAutoHideTab[uiKeyboardFocus="true"] { border: 1px dashed @FOCUS; }
-ads--CTitleBarButton:focus, #tabCloseButton:focus,
-#workbenchPinButton:focus { border: 1px dashed @FOCUS; }
+ads--CTitleBarButton[uiKeyboardFocus="true"]:focus,
+#tabCloseButton[uiKeyboardFocus="true"]:focus,
+#workbenchPinButton[uiKeyboardFocus="true"]:focus { border: 1px dashed @FOCUS; }
 #tabCloseButton:pressed, #workbenchPinButton:pressed { background: @CTRL_PRESS; }
 ads--CDockWidgetTab:disabled, ads--CAutoHideTab:disabled {
     background: @CTRL_DIS; color: @TEXT_DIS;
@@ -175,7 +176,7 @@ ads--CDockAreaWidget[focused="true"] ads--CDockAreaTitleBar { background: @SUBTL
 ads--CAutoHideDockContainer #autoHideTitleLabel { color: @TEXT_PRI; background: transparent; }
 ads--CAutoHideDockContainer ads--CTitleBarButton:hover { background: @CTRL_HOVER; }
 ads--CAutoHideDockContainer ads--CTitleBarButton:pressed { background: @CTRL_PRESS; }
-ads--CAutoHideDockContainer ads--CTitleBarButton:focus { border: 1px dashed @FOCUS; }
+ads--CAutoHideDockContainer ads--CTitleBarButton[uiKeyboardFocus="true"]:focus { border: 1px dashed @FOCUS; }
 ads--CDockWidgetTab:disabled QLabel { color: @TEXT_DIS; }
 
 /* The joint tab/content outline is painted only by DockFocusFrame. Keyboard
