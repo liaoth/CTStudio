@@ -89,6 +89,7 @@ void ImageWindow::buildUi() {
             toolbar_->setFixedHeight(theme::metrics().imageToolbarHeight);
             toolbar_->updateGeometry();
         }
+        if (canvas_) canvas_->invalidateOverlay();
         updateStatusPresentation();
     });
 
@@ -467,20 +468,20 @@ void ImageWindow::syncCrosshairControls() {
         crosshairBtn_->setChecked(cfg.enabled);
     }
     if (!crosshairBar_ || !crosshairXSpin_ || !crosshairYSpin_) return;
-    const bool show = hasImage() && cfg.enabled;
-    crosshairBar_->setVisible(show);
-    if (!show) return;
-    const QSize sz = canvas_->imageSize();
-    const QSignalBlocker bx(crosshairXSpin_);
-    const QSignalBlocker by(crosshairYSpin_);
-    crosshairXSpin_->setRange(0, std::max(0, sz.width() - 1));
-    crosshairYSpin_->setRange(0, std::max(0, sz.height() - 1));
-    QPointF pos = cfg.position;
-    if (pos.x() < 0.0 || pos.y() < 0.0) {
-        pos = QPointF(sz.width() * 0.5, sz.height() * 0.5);
+    if (hasImage() && cfg.enabled) {
+        const QSize sz = canvas_->imageSize();
+        const QSignalBlocker bx(crosshairXSpin_);
+        const QSignalBlocker by(crosshairYSpin_);
+        crosshairXSpin_->setRange(0, std::max(0, sz.width() - 1));
+        crosshairYSpin_->setRange(0, std::max(0, sz.height() - 1));
+        QPointF pos = cfg.position;
+        if (pos.x() < 0.0 || pos.y() < 0.0) {
+            pos = QPointF(sz.width() * 0.5, sz.height() * 0.5);
+        }
+        crosshairXSpin_->setValue(static_cast<int>(std::lround(pos.x())));
+        crosshairYSpin_->setValue(static_cast<int>(std::lround(pos.y())));
     }
-    crosshairXSpin_->setValue(static_cast<int>(std::lround(pos.x())));
-    crosshairYSpin_->setValue(static_cast<int>(std::lround(pos.y())));
+    updateStatusPresentation();
 }
 
 void ImageWindow::populateCrosshairMenu(QToolButton *button) {

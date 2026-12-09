@@ -113,6 +113,7 @@ void ImageCanvas::commitDraftMeasurement() {
     selectedMeasurementId_ = item.id;
     if (onMeasurementCommitted) {
         onMeasurementCommitted(std::move(item));
+        invalidateOverlay();
     } else {
         addMeasurementDirect(std::move(item));
     }
@@ -172,6 +173,7 @@ void ImageCanvas::mousePressEvent(QMouseEvent *event) {
             draggingHandle_ = true;
             draggingId_ = hitId;
             draggingHandleIdx_ = handleIdx;
+            interactiveMetrologyTimer_.invalidate();
             if (const auto *m = document()->findMeasurementMutable(hitId)) {
                 dragStartSnapshot_ = *m;
             }
@@ -280,13 +282,25 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
                                    anchor.y() + (dy >= 0.0 ? side : -side));
             }
             m->points[draggingHandleIdx_] = targetPt;
-            if (onInteractiveMetrologyUpdated) {
-                onInteractiveMetrologyUpdated();
+            const auto eo = edgeDetectOptions();
+            const bool fastLiveLine =
+                (m->kind == proc::MeasurementKind::Line) &&
+                m->autoEdgeEnabled && eo.enabled &&
+                (eo.mode == proc::EdgeDetectorMode::Caliper1D);
+            if (fastLiveLine) {
+                proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), eo);
+            } else if (onInteractiveMetrologyUpdated) {
+                proc::recomputeMeasurement(*m, cv::Mat(), eo);
+                if (!interactiveMetrologyTimer_.isValid() ||
+                    interactiveMetrologyTimer_.elapsed() >= 45) {
+                    interactiveMetrologyTimer_.restart();
+                    onInteractiveMetrologyUpdated();
+                }
             } else {
-                proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+                proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), eo);
                 if (onMeasurementsChanged) onMeasurementsChanged();
             }
-            requestViewportRepaint();
+            requestViewportRepaint(false, true);
         }
         event->accept();
         return;
@@ -309,15 +323,16 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
                                 anchor.y() + (dy >= 0.0 ? side : -side));
             }
             draft_->points[1] = endPt;
-            if (!onInteractiveMetrologyUpdated) {
-                proc::recomputeMeasurement(*draft_, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+            const auto eo = edgeDetectOptions();
+            const bool fastLiveLine =
+                (draft_->kind == proc::MeasurementKind::Line) &&
+                draft_->autoEdgeEnabled && eo.enabled &&
+                (eo.mode == proc::EdgeDetectorMode::Caliper1D);
+            if (fastLiveLine || !onInteractiveMetrologyUpdated) {
+                proc::recomputeMeasurement(*draft_, activeBuffer().readOnlyMatView(), eo);
             } else {
-                // Lightweight geometric update during interactive draft drag
-                const QPointF d = draft_->points[1] - draft_->points[0];
-                draft_->fullLengthPx = std::hypot(d.x(), d.y());
-                draft_->widthPx = std::abs(d.x());
-                draft_->heightPx = std::abs(d.y());
-                draft_->radiusPx = draft_->fullLengthPx;
+                // Lightweight pure-geometry update during interactive draft drag
+                proc::recomputeMeasurement(*draft_, cv::Mat(), eo);
             }
             if (draft_->kind == proc::MeasurementKind::Profile && onMeasurementsChanged) {
                 onMeasurementsChanged();
@@ -328,7 +343,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
                 proc::recomputeMeasurement(*draft_, activeBuffer().readOnlyMatView(), edgeDetectOptions());
             }
         }
-        requestViewportRepaint();
+        requestViewportRepaint(false, true);
         updateProbe(position);
         event->accept();
         return;
@@ -380,6 +395,7 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
         }
         if (draggingHandle_) {
             draggingHandle_ = false;
+            interactiveMetrologyTimer_.invalidate();
             updateCursorForMode();
             if (auto *m = document()->findMeasurementMutable(draggingId_)) {
                 bool geometryChanged = (m->points.size() != dragStartSnapshot_.points.size());
@@ -401,6 +417,7 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
                     if (onMeasurementModified) {
                         onMeasurementModified(dragStartSnapshot_, *m);
                     }
+                    requestViewportRepaint(false, true);
                 }
             }
             event->accept();

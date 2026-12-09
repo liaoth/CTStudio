@@ -1429,9 +1429,9 @@ TEST(CtVisual, OpenGLPrewarmPreventsFirstImageWindowRecreation) {
     ct::ImageModule images(shell);
     ASSERT_TRUE(shell.registerModule(images));
 
-    auto *glPrewarm = new QOpenGLWidget;
-    glPrewarm->setObjectName(QStringLiteral("OpenGLSurfacePrewarm"));
-    shell.installPrewarmWidget(glPrewarm);
+    // Confirm ImageModule::registerWith() installs the 1x1 OpenGL prewarm widget itself.
+    auto *glPrewarm = shell.window()->findChild<QOpenGLWidget *>(QStringLiteral("OpenGLSurfacePrewarm"));
+    ASSERT_NE(glPrewarm, nullptr);
 
     shell.window()->resize(1280, 720);
     shell.window()->show();

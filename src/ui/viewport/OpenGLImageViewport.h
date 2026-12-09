@@ -78,6 +78,8 @@ private:
     GLuint overlayTex_ = 0;
     std::array<GLuint, 2> pbos_{0, 0};
     int pboIndex_ = 0;
+    std::array<GLuint, 2> overlayPbos_{0, 0};
+    int overlayPboIndex_ = 0;
     QMetaObject::Connection contextDestroyConn_;
 
     QImage overlayImage_;

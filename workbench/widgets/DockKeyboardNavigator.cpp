@@ -96,8 +96,9 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
         }
         target->update();
     };
+    const QEvent::Type evType = event->type();
     if (ownsDock) {
-        if (event->type() == QEvent::Show) {
+        if (evType == QEvent::Show) {
             widget->setFocusPolicy(Qt::StrongFocus);
             widget->setAccessibleName(dock->windowTitle());
             widget->setToolTip(dock->windowTitle() + QCoreApplication::translate("workbench::WorkbenchShell", " (Arrow keys to switch, Enter to open, Shift+F10 for menu)"));
@@ -107,31 +108,40 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
             widget->setProperty(name, value);
             widget->style()->unpolish(widget); widget->style()->polish(widget); widget->update();
         };
-        if (event->type() == QEvent::MouseButtonPress)
+        if (evType == QEvent::MouseButtonPress)
             state("uiPressed", static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton);
-        if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::Hide || event->type() == QEvent::UngrabMouse)
+        if (evType == QEvent::MouseButtonRelease || evType == QEvent::Hide || evType == QEvent::UngrabMouse)
             state("uiPressed", false);
-        if (event->type() == QEvent::FocusIn) {
+        if (evType == QEvent::FocusIn) {
             const auto reason = static_cast<QFocusEvent *>(event)->reason();
             state("uiKeyboardFocus",
                   reason == Qt::TabFocusReason ||
                       reason == Qt::BacktabFocusReason ||
                       reason == Qt::ShortcutFocusReason);
         }
-        if (event->type() == QEvent::FocusOut) state("uiKeyboardFocus", false);
-    } else if (widget && (qobject_cast<QAbstractButton *>(widget) ||
-                          qobject_cast<QTabBar *>(widget) ||
-                          qobject_cast<QAbstractItemView *>(widget))) {
-        if (event->type() == QEvent::MouseButtonPress) {
-            setUiKeyboardFocus(widget, false);
-        } else if (event->type() == QEvent::FocusIn) {
-            const auto reason = static_cast<QFocusEvent *>(event)->reason();
-            setUiKeyboardFocus(widget,
-                               reason == Qt::TabFocusReason ||
-                                   reason == Qt::BacktabFocusReason ||
-                                   reason == Qt::ShortcutFocusReason);
-        } else if (event->type() == QEvent::FocusOut) {
-            setUiKeyboardFocus(widget, false);
+        if (evType == QEvent::FocusOut) state("uiKeyboardFocus", false);
+    } else if (widget && (evType == QEvent::MouseButtonPress ||
+                          evType == QEvent::FocusIn ||
+                          evType == QEvent::FocusOut)) {
+        if (qobject_cast<QAbstractButton *>(widget) ||
+            qobject_cast<QTabBar *>(widget) ||
+            qobject_cast<QAbstractItemView *>(widget)) {
+            if (evType == QEvent::MouseButtonPress) {
+                setUiKeyboardFocus(widget, false);
+            } else if (evType == QEvent::FocusIn) {
+                const auto reason = static_cast<QFocusEvent *>(event)->reason();
+                setUiKeyboardFocus(widget,
+                                   reason == Qt::TabFocusReason ||
+                                       reason == Qt::BacktabFocusReason ||
+                                       reason == Qt::ShortcutFocusReason);
+            } else {
+                setUiKeyboardFocus(widget, false);
+            }
+        } else if (evType == QEvent::MouseButtonPress) {
+            if (auto *view = qobject_cast<QAbstractItemView *>(widget->parentWidget());
+                view && view->viewport() == widget) {
+                setUiKeyboardFocus(view, false);
+            }
         }
     }
     if (event->type() == QEvent::ShortcutOverride) {
@@ -309,8 +319,12 @@ bool WorkbenchShell::eventFilter(QObject *watched, QEvent *event) {
     if (watched == d_->ribbon && event->type() == QEvent::Resize)
         layoutTitleSearch();
     if (d_->titleRightWidget && watched == d_->titleRightWidget &&
-        event->type() == QEvent::LayoutRequest) {
-        QTimer::singleShot(0, this, [this]() { layoutTitleSearch(); });
+        event->type() == QEvent::LayoutRequest && !d_->titleLayoutPending) {
+        d_->titleLayoutPending = true;
+        QTimer::singleShot(0, this, [this]() {
+            d_->titleLayoutPending = false;
+            layoutTitleSearch();
+        });
     }
     if (watched == d_->window && event->type() == QEvent::Close &&
         d_->closeHandler && !d_->closeHandler()) {
@@ -438,16 +452,20 @@ void WorkbenchShell::layoutTitleSearch() {
     if (d_->titleRightWidget && !d_->titleRightWidget->isHidden()) {
         const int minLeftW = qRound(76 * scale) + control + 16;
         const int maxBannerW = qMax(180, width - winBtnsW - labelX - minLeftW - 8);
+        const bool wasCompact = d_->titleRightWidget->property("compactBanner").toBool();
+        const int curHintW = qMax(d_->titleRightWidget->minimumSizeHint().width(),
+                                  d_->titleRightWidget->sizeHint().width());
         bool needCompact = (width < 1120);
-        if (!needCompact) {
-            if (d_->titleRightWidget->property("compactBanner").toBool()) {
-                d_->titleRightWidget->setProperty("compactBanner", false);
+        if (!wasCompact) {
+            d_->titleRightLastFullW = curHintW;
+            if (!needCompact) {
+                needCompact = (curHintW > maxBannerW);
             }
-            const int fullHintW = qMax(d_->titleRightWidget->minimumSizeHint().width(),
-                                       d_->titleRightWidget->sizeHint().width());
-            needCompact = (fullHintW > maxBannerW);
+        } else if (!needCompact) {
+            const int expandThreshold = qMax(d_->titleRightLastFullW, curHintW + 120) + 24;
+            needCompact = (maxBannerW < expandThreshold);
         }
-        if (d_->titleRightWidget->property("compactBanner").toBool() != needCompact) {
+        if (wasCompact != needCompact) {
             d_->titleRightWidget->setProperty("compactBanner", needCompact);
         }
         const int hintW = qMax(d_->titleRightWidget->minimumSizeHint().width(),

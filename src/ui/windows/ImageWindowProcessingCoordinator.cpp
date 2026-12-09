@@ -1034,7 +1034,7 @@ void ImageWindow::scheduleAsyncMetrologyRecompute() {
             if (selfGuard->document_->metrologyInputVersion() != mInputVer) return;
             if (selfGuard->document_->workingBuffer().bufferId() != bufId) return;
             selfGuard->document_->applyPrecomputedMeasurements(std::move(res.items));
-            selfGuard->canvas_->update();
+            selfGuard->canvas_->invalidateOverlay();
         },
         mInputVer);
 }

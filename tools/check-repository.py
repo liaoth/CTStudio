@@ -80,6 +80,7 @@ migrated_i18n_files = [
     "src/ui/components/DetectorAuxPanel.cpp",
     "src/ui/components/MotionControlPanel.cpp",
     "src/modules/ImageModule.cpp",
+    "src/modules/DeviceModule.cpp",
     "src/TestImages.cpp",
 ]
 cjk_in_qstr = re.compile(r'QStringLiteral\("[^"\n]*[\u4e00-\u9fff][^"\n]*"\)')

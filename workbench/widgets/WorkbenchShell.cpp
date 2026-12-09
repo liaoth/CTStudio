@@ -961,9 +961,9 @@ void WorkbenchShell::setTitleBarRightWidget(QWidget *widget) {
         d_->titleRightWidget->deleteLater();
         d_->titleRightWidget.clear();
     }
+    d_->titleRightLastFullW = 0;
     if (widget) {
         widget->setParent(ribbon);
-        widget->installEventFilter(this);
 #if SARIBBON_USE_3RDPARTY_FRAMELESSHELPER
         if (d_->window) {
             d_->window->setFramelessHitTestVisible(widget, true);
@@ -983,7 +983,7 @@ QWidget *WorkbenchShell::titleBarRightWidget() const {
 }
 
 void WorkbenchShell::installPrewarmWidget(QWidget *widget) {
-    if (!widget || !d_->centralContainer) return;
+    if (!d_->centralContainer) return;
     if (d_->prewarmWidget == widget) return;
     if (d_->prewarmWidget) {
         d_->prewarmWidget->hide();
@@ -991,6 +991,7 @@ void WorkbenchShell::installPrewarmWidget(QWidget *widget) {
         d_->prewarmWidget->deleteLater();
         d_->prewarmWidget.clear();
     }
+    if (!widget) return;
     widget->setParent(d_->centralContainer);
     widget->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     widget->setFocusPolicy(Qt::NoFocus);

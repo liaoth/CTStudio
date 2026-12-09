@@ -102,6 +102,7 @@ void SoftwareImageViewport::paintEvent(QPaintEvent *) {
     }
 
     if (overlayPainter_) {
+        painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);
         overlayPainter_(painter, size());
     }
 }

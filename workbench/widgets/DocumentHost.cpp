@@ -29,6 +29,10 @@ DocumentHost::DocumentHost(ads::CDockManager *manager, QWidget *parent)
             [this]() { updateEmptyState(); });
     connect(manager_, &ads::CDockManager::dockAreasRemoved, this,
             [this]() { updateEmptyState(); });
+    connect(manager_, &ads::CDockManager::stateRestored, this,
+            [this]() { updateEmptyState(); });
+    connect(manager_, &ads::CDockContainerWidget::dockAreaViewToggled, this,
+            [this](ads::CDockAreaWidget *, bool) { updateEmptyState(); });
     updateEmptyState();
 }
 
@@ -49,7 +53,7 @@ void DocumentHost::setEmptyPlaceholderWidget(QWidget *widget) {
 }
 
 void DocumentHost::updateEmptyState() {
-    const bool empty = manager_->dockAreaCount() == 0;
+    const bool empty = (manager_->dockAreaCount() == 0) || !manager_->hasOpenDockAreas();
     if (placeholder_) {
         addButton_->setVisible(false);
         placeholder_->setVisible(empty);

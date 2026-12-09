@@ -114,6 +114,8 @@ struct WorkbenchShell::Impl {
     QPointer<QWidget> topBanner;
     QPointer<QWidget> titleRightWidget;
     QPointer<QWidget> prewarmWidget;
+    bool titleLayoutPending = false;
+    int titleRightLastFullW = 0;
     DocumentHost *documentHost = nullptr;
     DockFocusFrame *focus = nullptr;
     CommandSearch *search = nullptr;

@@ -49,6 +49,10 @@ ImageModule::ImageModule(workbench::WorkbenchShell &shell) : shell_(shell) {}
 
 ImageModule::~ImageModule() {
     if (alive_) *alive_ = false;
+    if (auto *g = shell_.emptyWorkspaceWidget();
+        g && g->objectName() == QStringLiteral("EmptyWorkspaceGuide")) {
+        shell_.setEmptyWorkspaceWidget(nullptr);
+    }
     auto safeDelete = [](auto &ptr) {
         if (ptr && !ptr->parent()) delete ptr;
     };
@@ -1072,7 +1076,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     centerRow->addStretch(1);
     auto *box = new QFrame(guide);
     box->setObjectName(QStringLiteral("EmptyWorkspaceBox"));
-    box->setMinimumWidth(500);
+    box->setMinimumWidth(340);
     box->setMaximumWidth(580);
     auto *boxLay = new QVBoxLayout(box);
     boxLay->setContentsMargins(28, 24, 28, 24);
@@ -1100,35 +1104,46 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     guideHint->setObjectName(QStringLiteral("EmptyWorkspaceHint"));
     guideHint->setAlignment(Qt::AlignCenter);
     guideHint->setWordWrap(true);
-    guideHint->setFixedWidth(440);
+    guideHint->setMaximumWidth(460);
     guideHint->setMinimumHeight(46);
-    guideHint->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Minimum);
+    guideHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     boxLay->addWidget(guideHint, 0, Qt::AlignHCenter);
 
     auto *btnRow = new QHBoxLayout;
     btnRow->setSpacing(10);
     btnRow->addStretch(1);
+    const std::weak_ptr<bool> weakAlive = alive_;
+    QPointer<workbench::WorkbenchShell> shellPtr(&shell_);
     auto *openBtn = new QPushButton(QCoreApplication::translate("CtStudio", "Open Image"), box);
     openBtn->setToolTip(QCoreApplication::translate("CtStudio", "Open Image (Ctrl+O)"));
     openBtn->setProperty("variant", QStringLiteral("primary"));
     openBtn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     IconManager::instance().bind(openBtn, QStringLiteral("open"), 16);
-    QObject::connect(openBtn, &QPushButton::clicked, box, [this]() {
-        shell_.commands().execute(QStringLiteral("ct.image.open"));
+    QObject::connect(openBtn, &QPushButton::clicked, box, [weakAlive, shellPtr]() {
+        const auto guard = weakAlive.lock();
+        if (guard && *guard && shellPtr) {
+            shellPtr->commands().execute(QStringLiteral("ct.image.open"));
+        }
     });
     auto *rawBtn = new QPushButton(QCoreApplication::translate("CtStudio", "Import RAW"), box);
     rawBtn->setProperty("variant", QStringLiteral("secondary"));
     rawBtn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     IconManager::instance().bind(rawBtn, QStringLiteral("document_table"), 16);
-    QObject::connect(rawBtn, &QPushButton::clicked, box, [this]() {
-        shell_.commands().execute(QStringLiteral("ct.image.open_raw"));
+    QObject::connect(rawBtn, &QPushButton::clicked, box, [weakAlive, shellPtr]() {
+        const auto guard = weakAlive.lock();
+        if (guard && *guard && shellPtr) {
+            shellPtr->commands().execute(QStringLiteral("ct.image.open_raw"));
+        }
     });
     auto *demoBtn = new QPushButton(QCoreApplication::translate("CtStudio", "Open Samples"), box);
     demoBtn->setProperty("variant", QStringLiteral("secondary"));
     demoBtn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     IconManager::instance().bind(demoBtn, QStringLiteral("image"), 16);
-    QObject::connect(demoBtn, &QPushButton::clicked, box, [this]() {
-        shell_.commands().execute(QStringLiteral("ct.image.demo"));
+    QObject::connect(demoBtn, &QPushButton::clicked, box, [weakAlive, shellPtr]() {
+        const auto guard = weakAlive.lock();
+        if (guard && *guard && shellPtr) {
+            shellPtr->commands().execute(QStringLiteral("ct.image.demo"));
+        }
     });
     for (auto *btn : {openBtn, rawBtn, demoBtn}) {
         btn->ensurePolished();

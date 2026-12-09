@@ -23,6 +23,7 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QStandardPaths>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
@@ -942,6 +943,54 @@ TEST(WorkbenchKitTest, TitleBarRightWidgetAndPrewarmNonOverlap) {
     shell.setTitleBarRightWidget(nullptr);
     QApplication::processEvents();
     EXPECT_EQ(shell.titleBarRightWidget(), nullptr);
+
+    // Clear prewarm widget cleanly with nullptr
+    QPointer<QWidget> prewarmGuard(prewarm);
+    shell.installPrewarmWidget(nullptr);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QApplication::processEvents();
+    EXPECT_TRUE(prewarmGuard.isNull());
+
+    // Compact hysteresis prevents compactBanner oscillation when full width exceeds maxBannerW at >= 1120px
+    struct CompactStrip final : public QWidget {
+        int flips = 0;
+        QSize sizeHint() const override {
+            return property("compactBanner").toBool() ? QSize(240, 32) : QSize(1120, 32);
+        }
+        QSize minimumSizeHint() const override { return sizeHint(); }
+        bool event(QEvent *ev) override {
+            if (ev && ev->type() == QEvent::DynamicPropertyChange &&
+                static_cast<QDynamicPropertyChangeEvent *>(ev)->propertyName() == "compactBanner") {
+                ++flips;
+                updateGeometry();
+            }
+            return QWidget::event(ev);
+        }
+    };
+    auto *compactStrip = new CompactStrip;
+    compactStrip->setFixedHeight(32);
+    shell.window()->resize(1280, 720);
+    shell.setTitleBarRightWidget(compactStrip);
+    for (int i = 0; i < 6; ++i) {
+        QApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(compactStrip->property("compactBanner").toBool());
+    EXPECT_LE(compactStrip->flips, 1);
+
+    // Viewport mouse press on QAbstractItemView clears uiKeyboardFocus
+    auto *table = new QTableWidget(2, 2);
+    ASSERT_TRUE(shell.addPanel(QStringLiteral("test.table.focus"), QStringLiteral("Table"), table,
+                               {workbench::DockLocation::Right, {}, 240, 180}));
+    QApplication::processEvents();
+    QFocusEvent tabFocusIn(QEvent::FocusIn, Qt::TabFocusReason);
+    QApplication::sendEvent(table, &tabFocusIn);
+    EXPECT_TRUE(table->property("uiKeyboardFocus").toBool());
+    const QPoint vpPos = table->viewport()->rect().center();
+    QMouseEvent vpPress(QEvent::MouseButtonPress, vpPos, table->viewport()->mapToGlobal(vpPos),
+                        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(table->viewport(), &vpPress);
+    EXPECT_FALSE(table->property("uiKeyboardFocus").toBool());
 }
 
 TEST(WorkbenchKitTest, EmptyWorkspacePlaceholderFollowsDocumentLifecycle) {

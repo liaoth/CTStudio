@@ -25,11 +25,13 @@
 #include <QFile>
 #include <QImage>
 #include <QImageReader>
+#include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QOpenGLWidget>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
@@ -3399,6 +3401,221 @@ TEST(CtImagePipeline, ViewportVramLruEvictionPreservesActiveContextAndFirstFrame
             glWidget->doneCurrent();
         }
     }
+}
+
+TEST(CtImagePipeline, MeasurementCommitUndoRedoAndAsyncMetrologyRefreshOverlay) {
+    auto countDiffPixels = [](const QImage &a, const QImage &b) -> int {
+        if (a.size() != b.size() || a.isNull() || b.isNull()) return -1;
+        const QImage ca = a.convertToFormat(QImage::Format_RGBA8888);
+        const QImage cb = b.convertToFormat(QImage::Format_RGBA8888);
+        int diff = 0;
+        for (int y = 0; y < ca.height(); ++y) {
+            const auto *pa = ca.constScanLine(y);
+            const auto *pb = cb.constScanLine(y);
+            for (int x = 0; x < ca.width(); ++x) {
+                const int i = x * 4;
+                if (std::abs(int(pa[i]) - int(pb[i])) +
+                        std::abs(int(pa[i + 1]) - int(pb[i + 1])) +
+                        std::abs(int(pa[i + 2]) - int(pb[i + 2])) >
+                    12) {
+                    ++diff;
+                }
+            }
+        }
+        return diff;
+    };
+
+    ct::ImageWindow win(QStringLiteral("doc.metrology.refresh"));
+    auto buf = ct::imaging::ImageBuffer::createFilled(
+        256, 256, ct::imaging::PixelFormat::Gray16, 16,
+        ct::imaging::IntensitySemantics::RawDetectorCounts, [](cv::Mat &m) {
+            m.setTo(cv::Scalar(2000));
+            m.colRange(96, 160).setTo(cv::Scalar(60000));
+        });
+    win.openInMemoryBuffer(std::move(buf), QStringLiteral("EdgePhantom"),
+                           QStringLiteral("Mono16"), QString(), false);
+    auto *canvas = win.canvas();
+    ASSERT_NE(canvas, nullptr);
+
+    ct::proc::EdgeDetectOptions eo{};
+    eo.enabled = false;
+    eo.bandWidthPx = 9;
+    eo.smoothSigma = 1.0;
+    eo.gradientThresholdRatio = 0.25;
+    win.setPixelSpacingUndoable(0.0);
+    win.setEdgeDetectOptionsUndoable(eo);
+    win.history().clear();
+
+    win.resize(560, 520);
+    win.show();
+    canvas->fitToWindow();
+    QApplication::processEvents();
+
+    const QImage baselineFrame = canvas->captureRenderedViewport();
+    ASSERT_FALSE(baselineFrame.isNull());
+
+    canvas->setToolMode(ct::ImageCanvas::ToolMode::Line);
+    const QPointF p1(canvas->width() * 0.5 - 70.0, canvas->height() * 0.5);
+    const QPointF p2(canvas->width() * 0.5 + 70.0, canvas->height() * 0.5);
+
+    QMouseEvent press(QEvent::MouseButtonPress, p1, canvas->mapToGlobal(p1),
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(canvas, &press);
+    QMouseEvent move(QEvent::MouseMove, p2, canvas->mapToGlobal(p2),
+                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(canvas, &move);
+    QApplication::processEvents();
+
+    const QImage draftFrame = canvas->captureRenderedViewport();
+    EXPECT_GT(countDiffPixels(draftFrame, baselineFrame), 20);
+
+    QMouseEvent release(QEvent::MouseButtonRelease, p2, canvas->mapToGlobal(p2),
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(canvas, &release);
+    QApplication::processEvents();
+
+    ASSERT_EQ(canvas->measurements().size(), 1u);
+    EXPECT_FALSE(canvas->measurements().front().edgeDetected);
+    const QImage committedNoEdgeFrame = canvas->captureRenderedViewport();
+    EXPECT_GT(countDiffPixels(committedNoEdgeFrame, draftFrame), 10);
+
+    eo.enabled = true;
+    win.setEdgeDetectOptionsUndoable(eo);
+    QElapsedTimer waitTimer;
+    waitTimer.start();
+    while (!canvas->measurements().front().edgeDetected && waitTimer.elapsed() < 3000) {
+        QApplication::processEvents();
+        QThread::msleep(15);
+    }
+    ASSERT_TRUE(canvas->measurements().front().edgeDetected);
+    QApplication::processEvents();
+
+    const QImage edgeFrame = canvas->captureRenderedViewport();
+    EXPECT_GT(countDiffPixels(edgeFrame, committedNoEdgeFrame), 10);
+
+    win.setPixelSpacingUndoable(0.05);
+    QApplication::processEvents();
+    const QImage calibratedFrame = canvas->captureRenderedViewport();
+    EXPECT_GT(countDiffPixels(calibratedFrame, edgeFrame), 10);
+
+    EXPECT_TRUE(win.undo()); // Undo spacing change
+    QApplication::processEvents();
+    EXPECT_TRUE(win.undo()); // Undo auto-edge toggle
+    QApplication::processEvents();
+    EXPECT_TRUE(win.undo()); // Undo committed line
+    QApplication::processEvents();
+    ASSERT_TRUE(canvas->measurements().empty());
+    const QImage undoneFrame = canvas->captureRenderedViewport();
+    EXPECT_EQ(countDiffPixels(undoneFrame, baselineFrame), 0);
+
+    EXPECT_TRUE(win.redo()); // Redo committed line
+    QApplication::processEvents();
+    ASSERT_EQ(canvas->measurements().size(), 1u);
+    const QImage redoneFrame = canvas->captureRenderedViewport();
+    EXPECT_GT(countDiffPixels(redoneFrame, baselineFrame), 20);
+}
+
+TEST(CtImagePipeline, LineHandleDragAutoEdgeZeroFlicker) {
+    // 1. Unit check: pure-geometry recompute (src.empty()) must preserve edge state while enabled,
+    //    and clear it only when auto-edge is disabled.
+    ct::proc::MeasurementItem unitItem;
+    unitItem.kind = ct::proc::MeasurementKind::Line;
+    unitItem.autoEdgeEnabled = true;
+    unitItem.edgeDetected = true;
+    unitItem.edgePoint1 = QPointF(96.0, 128.0);
+    unitItem.edgePoint2 = QPointF(160.0, 128.0);
+    unitItem.edgeDistancePx = 64.0;
+    unitItem.points = {QPointF(60.0, 128.0), QPointF(200.0, 128.0)};
+
+    ct::proc::EdgeDetectOptions eo{};
+    eo.enabled = true;
+    eo.mode = ct::proc::EdgeDetectorMode::Caliper1D;
+    eo.bandWidthPx = 9;
+    eo.smoothSigma = 1.0;
+    eo.gradientThresholdRatio = 0.25;
+
+    ct::proc::recomputeMeasurement(unitItem, cv::Mat(), eo);
+    EXPECT_TRUE(unitItem.edgeDetected);
+    EXPECT_DOUBLE_EQ(unitItem.edgeDistancePx, 64.0);
+    EXPECT_NEAR(unitItem.fullLengthPx, 140.0, 1e-6);
+
+    eo.enabled = false;
+    ct::proc::recomputeMeasurement(unitItem, cv::Mat(), eo);
+    EXPECT_FALSE(unitItem.edgeDetected);
+    EXPECT_NEAR(unitItem.edgeDistancePx, 140.0, 1e-6);
+
+    // 2. End-to-end handle drag on an edge phantom: auto-edge must stay true on every MouseMove.
+    ct::ImageWindow win(QStringLiteral("doc.metrology.zero.flicker"));
+    auto buf = ct::imaging::ImageBuffer::createFilled(
+        256, 256, ct::imaging::PixelFormat::Gray16, 16,
+        ct::imaging::IntensitySemantics::RawDetectorCounts, [](cv::Mat &m) {
+            m.setTo(cv::Scalar(2000));
+            m.colRange(96, 160).setTo(cv::Scalar(60000));
+        });
+    win.openInMemoryBuffer(std::move(buf), QStringLiteral("EdgePhantomZeroFlicker"),
+                           QStringLiteral("Mono16"), QString(), false);
+    auto *canvas = win.canvas();
+    ASSERT_NE(canvas, nullptr);
+
+    eo.enabled = true;
+    win.setPixelSpacingUndoable(0.0);
+    win.setEdgeDetectOptionsUndoable(eo);
+    win.history().clear();
+
+    win.resize(560, 520);
+    win.show();
+    canvas->fitToWindow();
+    QApplication::processEvents();
+
+    const QPointF p1(canvas->width() * 0.5 - 85.0, canvas->height() * 0.5);
+    const QPointF p2(canvas->width() * 0.5 + 85.0, canvas->height() * 0.5);
+    canvas->setToolMode(ct::ImageCanvas::ToolMode::Line);
+    QMouseEvent pressDraw(QEvent::MouseButtonPress, p1, canvas->mapToGlobal(p1),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(canvas, &pressDraw);
+    QMouseEvent moveDraw(QEvent::MouseMove, p2, canvas->mapToGlobal(p2),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(canvas, &moveDraw);
+    QMouseEvent releaseDraw(QEvent::MouseButtonRelease, p2, canvas->mapToGlobal(p2),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(canvas, &releaseDraw);
+    QApplication::processEvents();
+
+    ASSERT_EQ(canvas->measurements().size(), 1u);
+    ASSERT_TRUE(canvas->measurements().front().edgeDetected);
+
+    // Grab handle 1 and drag across 5 consecutive MouseMove events
+    canvas->setToolMode(ct::ImageCanvas::ToolMode::Pan);
+    QMouseEvent pressHandle(QEvent::MouseButtonPress, p2, canvas->mapToGlobal(p2),
+                            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(canvas, &pressHandle);
+
+    const std::array<QPointF, 5> dragDeltas = {
+        QPointF(4.0, 3.0), QPointF(8.0, 6.0), QPointF(10.0, -4.0),
+        QPointF(12.0, -8.0), QPointF(16.0, 0.0)
+    };
+    QImage firstDragFrame;
+    QImage lastDragFrame;
+    for (std::size_t i = 0; i < dragDeltas.size(); ++i) {
+        const QPointF wp = p2 + dragDeltas[i];
+        QMouseEvent dragMove(QEvent::MouseMove, wp, canvas->mapToGlobal(wp),
+                             Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(canvas, &dragMove);
+        QApplication::processEvents();
+        ASSERT_TRUE(canvas->measurements().front().edgeDetected)
+            << "Auto-edge dropped during handle drag step " << i;
+        EXPECT_NEAR(canvas->measurements().front().edgeDistancePx, 64.0, 2.5);
+        if (i == 0) firstDragFrame = canvas->captureRenderedViewport();
+        if (i + 1 == dragDeltas.size()) lastDragFrame = canvas->captureRenderedViewport();
+    }
+
+    const QPointF finalWp = p2 + dragDeltas.back();
+    QMouseEvent releaseHandle(QEvent::MouseButtonRelease, finalWp, canvas->mapToGlobal(finalWp),
+                              Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(canvas, &releaseHandle);
+    QApplication::processEvents();
+    ASSERT_TRUE(canvas->measurements().front().edgeDetected);
+    EXPECT_NE(firstDragFrame, lastDragFrame);
 }
 
 int main(int argc, char **argv) {

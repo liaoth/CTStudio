@@ -245,7 +245,7 @@ ImageWindow::ImageWindow(QString id, QWidget *parent)
             if (selId != 0 && document_ && !document_->findMeasurementMutable(selId)) {
                 canvas_->setSelectedMeasurementId(0);
             } else {
-                canvas_->update();
+                canvas_->invalidateOverlay();
                 if (canvas_->onMeasurementsChanged) canvas_->onMeasurementsChanged();
             }
         }

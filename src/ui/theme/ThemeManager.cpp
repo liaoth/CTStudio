@@ -717,6 +717,9 @@ ct::theme::Metrics ThemeManager::metrics() const {
     QFont measureFont;
     measureFont.setFamilies(spec.uiFamilies);
     measureFont.setPointSizeF(spec.bodyPt * scale);
+    measureFont.setStyleStrategy(static_cast<QFont::StyleStrategy>(
+        QFont::PreferAntialias | QFont::PreferQuality));
+    measureFont.setHintingPreference(QFont::PreferNoHinting);
     const int textHeight = QFontMetrics(measureFont).height();
     result.controlHeight = qMax(qRound(spec.ctrlH[d] * scale), textHeight + qRound(8 * scale));
     result.tableRowHeight = result.controlHeight;
@@ -786,6 +789,9 @@ void ThemeManager::applyAppearance(int mode) {
         if (scaleChanged || qAbs(application->font().pointSizeF() - targetPt) > 0.01) {
             QFont font = application->font();
             font.setPointSizeF(targetPt);
+            font.setStyleStrategy(static_cast<QFont::StyleStrategy>(
+                QFont::PreferAntialias | QFont::PreferQuality));
+            font.setHintingPreference(QFont::PreferNoHinting);
             application->setFont(font);
         }
         if (paletteChanged) {
@@ -906,7 +912,9 @@ void ThemeManager::apply(QApplication &application) {
     QFont font;
     font.setFamilies(designSpec().uiFamilies);
     font.setPointSizeF(designSpec().bodyPt);
-    font.setStyleStrategy(QFont::PreferAntialias);
+    font.setStyleStrategy(static_cast<QFont::StyleStrategy>(
+        QFont::PreferAntialias | QFont::PreferQuality));
+    font.setHintingPreference(QFont::PreferNoHinting);
     application.setFont(font);
     application.installEventFilter(new NativeFrameFilter(&application));
     QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged,

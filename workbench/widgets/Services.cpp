@@ -85,6 +85,7 @@ QIcon IconProvider::icon(const QString &relativeName, QSize size, QColor color) 
     pixmap.fill(Qt::transparent);
     pixmap.setDevicePixelRatio(ratio);
     QPainter painter(&pixmap);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform, true);
     renderer.render(&painter);
     return QIcon(pixmap);
 }
