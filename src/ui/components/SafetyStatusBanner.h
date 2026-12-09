@@ -25,6 +25,7 @@ public:
                                 QWidget *parent = nullptr);
 
     void refreshFromRuntime();
+    void detachRuntime();
     void setBusyFlags(bool beamOffBusy, bool faultResetBusy);
     QString bannerState() const;
     QPushButton *beamOffButton() const;
@@ -65,6 +66,7 @@ private:
     double pulseAlpha_ = 0.0;
     bool beamOffBusy_ = false;
     bool faultResetBusy_ = false;
+    bool refreshing_ = false;
 };
 
 } // namespace ct

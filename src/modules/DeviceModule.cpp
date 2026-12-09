@@ -72,10 +72,7 @@ DeviceModule::DeviceModule(workbench::WorkbenchShell &shell,
 DeviceModule::~DeviceModule() {
     alive_->store(false, std::memory_order_release);
     if (safetyBanner_) {
-        safetyBanner_->onRequestBeamOff = {};
-        safetyBanner_->onRequestFaultReset = {};
-        safetyBanner_->onRequestSwitchAccount = {};
-        safetyBanner_->onRequestLockSession = {};
+        safetyBanner_->detachRuntime();
         if (shell_.titleBarRightWidget() == safetyBanner_.data()) {
             shell_.setTitleBarRightWidget(nullptr);
         }

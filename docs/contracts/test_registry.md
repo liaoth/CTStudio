@@ -77,6 +77,7 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
   - `WorkbenchKitTest.TitleBarRightWidgetAndPrewarmNonOverlap`：验证标题栏右侧通用插槽、`compactBanner` 在 1280px 宽度超出 `maxBannerW` 时单次切换零振荡、`1×1` 透明预热组件挂载与 `nullptr` 清除、`QAbstractItemView::viewport()` 点击清零 `uiKeyboardFocus`，以及 `1280px`/`960px` 下搜索框与右侧栏严格无重叠。
   - `CtVisual.OpenGLPrewarmPreventsFirstImageWindowRecreation`：验证 `ImageModule::registerWith()` 自身挂载 `OpenGLSurfacePrewarm` 后打开首张图像主窗体 `winId()` 保持不变（零顶层 HWND 销毁重建闪烁）。
   - `CtVisual.MouseClickDoesNotLeavePurpleFocusBorder`：验证鼠标点击 `SARibbonTabBar` 与按钮不激活 `uiKeyboardFocus`，仅 `Qt::TabFocusReason` 触发并在失焦后清零。
+  - `CtVisual.SafetyTitlebarFitsAt960Px150PercentAcrossLanguagesAndStates`：在中英文（`zh_CN`/`en_US`）、150% 字号、`960×650` 窄窗与工程师登录下依次遍历 `Idle` / `X-RAY ON` / `FaultLocked`，校验安全栏不越界、与窗口按钮/搜索区零重叠，且 `软件关束`/`故障复位` 在主窗体边界内并通过 `childAt` 真实命中。
   - `CtAcquisitionTest.RbacAuthLockoutAuditBindingAndPrivilegeEnforcement`（扩展）：验证 `checkIdleTimeout()` 边沿触发（锁定后重复调用返回 `false`）及基础 `Operator` 角色不误触发闲置锁屏。
 - 第二批界面打磨与 i18n 收口新增验证（`WorkbenchKitTest` + `tools/check-repository.py`）：
   - `WorkbenchKitTest.EmptyWorkspacePlaceholderFollowsDocumentLifecycle`：验证空工作区引导占位控件在 0 文档显示、打开文档隐藏、关至 0 文档恢复及同步隐藏 `+` 按钮。

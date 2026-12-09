@@ -446,12 +446,21 @@ void WorkbenchShell::layoutTitleSearch() {
     int winBtnsW = qRound(108 * scale);
     if (auto *winButtons = d_->window ? d_->window->windowButtonBar() : nullptr) {
         winBtnsW = qMax(winBtnsW, winButtons->width());
+        if (winButtons->isVisible()) {
+            const int mappedX = winButtons->mapTo(ribbon, QPoint(0, 0)).x();
+            if (mappedX > 0 && mappedX < width) {
+                winBtnsW = qMax(winBtnsW, width - mappedX);
+            }
+        }
     }
 
     int rightLimit = width - winBtnsW - 10;
     if (d_->titleRightWidget && !d_->titleRightWidget->isHidden()) {
+        const int minBannerX = labelX + control + 8;
+        const int rightEdge = width - winBtnsW - 6;
+        const int hardMaxBannerW = qMax(0, rightEdge - minBannerX);
         const int minLeftW = qRound(76 * scale) + control + 16;
-        const int maxBannerW = qMax(180, width - winBtnsW - labelX - minLeftW - 8);
+        const int maxBannerW = qMin(hardMaxBannerW, qMax(180, width - winBtnsW - labelX - minLeftW - 8));
         const bool wasCompact = d_->titleRightWidget->property("compactBanner").toBool();
         const int curHintW = qMax(d_->titleRightWidget->minimumSizeHint().width(),
                                   d_->titleRightWidget->sizeHint().width());
@@ -468,10 +477,13 @@ void WorkbenchShell::layoutTitleSearch() {
         if (wasCompact != needCompact) {
             d_->titleRightWidget->setProperty("compactBanner", needCompact);
         }
+        if (d_->titleRightWidget->property("titleBarMaxWidth").toInt() != hardMaxBannerW) {
+            d_->titleRightWidget->setProperty("titleBarMaxWidth", hardMaxBannerW);
+        }
         const int hintW = qMax(d_->titleRightWidget->minimumSizeHint().width(),
                                d_->titleRightWidget->sizeHint().width());
-        const int bannerW = qMin(hintW, qMax(d_->titleRightWidget->minimumSizeHint().width(), maxBannerW));
-        const int bannerX = qMax(labelX + control + 8, width - winBtnsW - bannerW - 6);
+        const int bannerW = qMin(hintW, hardMaxBannerW);
+        const int bannerX = qMax(minBannerX, rightEdge - bannerW);
         const QRect targetGeo(bannerX, 0, bannerW, height);
         if (d_->titleRightWidget->geometry() != targetGeo) {
             d_->titleRightWidget->setGeometry(targetGeo);

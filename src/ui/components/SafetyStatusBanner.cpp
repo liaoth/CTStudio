@@ -11,8 +11,11 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QSizePolicy>
 #include <QVariant>
+
+#include <algorithm>
 
 namespace ct {
 namespace {
@@ -176,6 +179,14 @@ void SafetyStatusBanner::setDynamicPropertyIfChanged(QWidget *w, const char *nam
     }
 }
 
+void SafetyStatusBanner::detachRuntime() {
+    runtime_ = nullptr;
+    onRequestBeamOff = {};
+    onRequestFaultReset = {};
+    onRequestSwitchAccount = {};
+    onRequestLockSession = {};
+}
+
 void SafetyStatusBanner::setBusyFlags(bool beamOffBusy, bool faultResetBusy) {
     beamOffBusy_ = beamOffBusy;
     faultResetBusy_ = faultResetBusy;
@@ -204,7 +215,8 @@ QPushButton *SafetyStatusBanner::lockButton() const {
 }
 
 void SafetyStatusBanner::refreshFromRuntime() {
-    if (!runtime_) return;
+    if (!runtime_ || refreshing_) return;
+    QScopedValueRollback<bool> refreshGuard(refreshing_, true);
     auto &dm = runtime_->devices();
     const auto pair = dm.activePair();
     const auto sysState = dm.systemState();
@@ -237,10 +249,26 @@ void SafetyStatusBanner::refreshFromRuntime() {
     setDynamicPropertyIfChanged(emissionBadge_, "bannerState", nextBannerState);
     setDynamicPropertyIfChanged(readoutLabel_, "bannerState", nextBannerState);
 
+    auto setHiddenFlag = [](QWidget *w, bool visible, bool &changed) {
+        if (!w) return;
+        const bool wasVisible = !w->isHidden();
+        if (wasVisible != visible) {
+            w->setVisible(visible);
+            changed = true;
+        }
+    };
+
     bool layoutChanged = false;
+    setHiddenFlag(led_, true, layoutChanged);
+    setHiddenFlag(modeBadge_, true, layoutChanged);
+    setHiddenFlag(interlockBadge_, true, layoutChanged);
+    setHiddenFlag(readoutLabel_, true, layoutChanged);
+    setHiddenFlag(roleButton_, true, layoutChanged);
+    setHiddenFlag(beamOffBtn_, true, layoutChanged);
+
     if (nextBannerState == QStringLiteral("xray")) {
         ui::setTextIfChanged(emissionBadge_, QCoreApplication::translate("CtStudio", "X-RAY ON · EMISSION ACTIVE"));
-        if (!emissionBadge_->isVisible()) { emissionBadge_->setVisible(true); layoutChanged = true; }
+        setHiddenFlag(emissionBadge_, true, layoutChanged);
     } else if (nextBannerState == QStringLiteral("fault")) {
         const QString badgeTxt =
             xrayOn ? QCoreApplication::translate("CtStudio", "X-RAY ON · INTERLOCK FAULT")
@@ -248,9 +276,9 @@ void SafetyStatusBanner::refreshFromRuntime() {
                           ? QCoreApplication::translate("CtStudio", "Fault Locked")
                           : QCoreApplication::translate("CtStudio", "Interlock Blocked"));
         ui::setTextIfChanged(emissionBadge_, badgeTxt);
-        if (!emissionBadge_->isVisible()) { emissionBadge_->setVisible(true); layoutChanged = true; }
+        setHiddenFlag(emissionBadge_, true, layoutChanged);
     } else {
-        if (emissionBadge_->isVisible()) { emissionBadge_->setVisible(false); layoutChanged = true; }
+        setHiddenFlag(emissionBadge_, false, layoutChanged);
     }
 
     ui::setTextIfChanged(modeBadge_, sim ? QCoreApplication::translate("CtStudio", "SIM")
@@ -277,11 +305,8 @@ void SafetyStatusBanner::refreshFromRuntime() {
 
     const QString stateTxt = sysStateDisplayName(sysState);
     ui::setTextIfChanged(stateLabel_, stateTxt);
-    const bool showStateLabel = !(emissionBadge_->isVisible() && emissionBadge_->text() == stateTxt);
-    if (stateLabel_->isVisible() != showStateLabel) {
-        stateLabel_->setVisible(showStateLabel);
-        layoutChanged = true;
-    }
+    const bool showStateLabel = !( !emissionBadge_->isHidden() && emissionBadge_->text() == stateTxt );
+    setHiddenFlag(stateLabel_, showStateLabel, layoutChanged);
 
     const QString readout = QStringLiteral("%1 kV · %2 µA")
                                 .arg(srcSnap.actualKv, 0, 'f', 1)
@@ -289,10 +314,7 @@ void SafetyStatusBanner::refreshFromRuntime() {
     ui::setTextIfChanged(readoutLabel_, readout);
 
     const bool compact = property("compactBanner").toBool();
-    if (pairLabel_->isVisible() == compact) {
-        pairLabel_->setVisible(!compact);
-        layoutChanged = true;
-    }
+    setHiddenFlag(pairLabel_, !compact, layoutChanged);
 
     QString detailText;
     if (!gateOk) {
@@ -306,17 +328,12 @@ void SafetyStatusBanner::refreshFromRuntime() {
         const QString elidedDetail = detailLabel_->fontMetrics().elidedText(
             detailText, Qt::ElideRight, compact ? 110 : 160);
         ui::setTextIfChanged(detailLabel_, elidedDetail);
-        if (detailLabel_->isVisible() != !elidedDetail.isEmpty()) {
-            detailLabel_->setVisible(!elidedDetail.isEmpty());
-            layoutChanged = true;
-        }
+        setHiddenFlag(detailLabel_, !elidedDetail.isEmpty(), layoutChanged);
     } else {
         if (!detailLabel_->text().isEmpty()) detailLabel_->clear();
-        if (detailLabel_->isVisible()) {
-            detailLabel_->setVisible(false);
-            layoutChanged = true;
-        }
+        setHiddenFlag(detailLabel_, false, layoutChanged);
     }
+    ui::setToolTipIfChanged(led_, detailText.isEmpty() ? stateTxt : detailText);
     ui::setToolTipIfChanged(emissionBadge_, detailText);
     ui::setToolTipIfChanged(detailLabel_, detailText);
     ui::setToolTipIfChanged(stateLabel_, detailText);
@@ -339,18 +356,67 @@ void SafetyStatusBanner::refreshFromRuntime() {
     setDynamicPropertyIfChanged(roleButton_, "roleKind", roleKindKey(role, locked));
 
     const bool showLock = !locked && (role != acq::UserRole::Operator);
-    if (lockBtn_->isVisible() != showLock) {
-        lockBtn_->setVisible(showLock);
-        layoutChanged = true;
-    }
+    ui::setTextIfChanged(lockBtn_, QCoreApplication::translate("CtStudio", "Lock"));
+    setHiddenFlag(lockBtn_, showLock, layoutChanged);
 
     const bool showReset = (sysState == acq::SystemState::FaultLocked);
-    if (faultResetBtn_->isVisible() != showReset) {
-        faultResetBtn_->setVisible(showReset);
-        layoutChanged = true;
-    }
+    ui::setTextIfChanged(faultResetBtn_, QCoreApplication::translate("CtStudio", "Reset Fault"));
+    setHiddenFlag(faultResetBtn_, showReset, layoutChanged);
+
+    const QString fullBeamOff = QCoreApplication::translate("CtStudio", "Beam Off (F12)");
+    ui::setTextIfChanged(beamOffBtn_, fullBeamOff);
     ui::setEnabledIfChanged(faultResetBtn_, !faultResetBusy_);
     ui::setEnabledIfChanged(beamOffBtn_, !beamOffBusy_);
+
+    // Priority-ordered width shedding: always preserve Beam Off & Fault Reset within titlebar budget.
+    const int maxBudget = property("titleBarMaxWidth").toInt();
+    if (maxBudget > 0) {
+        auto currentLayoutWidth = [this]() {
+            if (layout()) {
+                layout()->invalidate();
+                layout()->activate();
+            }
+            return std::max(minimumSizeHint().width(), sizeHint().width());
+        };
+        auto shedWidget = [&](QWidget *w) {
+            if (w && !w->isHidden() && currentLayoutWidth() > maxBudget) {
+                w->setVisible(false);
+                layoutChanged = true;
+            }
+        };
+        auto shedText = [&](QAbstractButton *btn) {
+            if (btn && !btn->isHidden() && !btn->text().isEmpty() && currentLayoutWidth() > maxBudget) {
+                btn->setText(QString());
+                layoutChanged = true;
+            }
+        };
+
+        shedWidget(detailLabel_);
+        shedWidget(pairLabel_);
+        shedWidget(modeBadge_);
+        shedWidget(stateLabel_);
+        shedWidget(interlockBadge_);
+        if (!xrayOn) {
+            shedWidget(readoutLabel_);
+        }
+        shedText(lockBtn_);
+        shedText(roleButton_);
+        if (xrayOn) {
+            shedWidget(readoutLabel_);
+        }
+        shedWidget(lockBtn_);
+        shedWidget(roleButton_);
+        shedWidget(emissionBadge_);
+        shedWidget(led_);
+
+        if (currentLayoutWidth() > maxBudget) {
+            const QString compactBeamOff = fullBeamOff.section(QStringLiteral(" ("), 0, 0);
+            if (!compactBeamOff.isEmpty() && beamOffBtn_->text() != compactBeamOff) {
+                beamOffBtn_->setText(compactBeamOff);
+                layoutChanged = true;
+            }
+        }
+    }
 
     if (bannerChanged || layoutChanged) {
         if (bannerChanged && statePulse_) {
@@ -371,12 +437,17 @@ void SafetyStatusBanner::refreshFromRuntime() {
 
 bool SafetyStatusBanner::event(QEvent *ev) {
     const bool handled = QFrame::event(ev);
-    if (ev && ev->type() == QEvent::DynamicPropertyChange) {
+    if (!ev || refreshing_ || !runtime_ || !parentWidget()) return handled;
+    const auto type = ev->type();
+    if (type == QEvent::DynamicPropertyChange) {
         auto *dpe = static_cast<QDynamicPropertyChangeEvent *>(ev);
-        if (dpe->propertyName() == "compactBanner") {
+        if (dpe->propertyName() == "compactBanner" ||
+            dpe->propertyName() == "titleBarMaxWidth") {
             refreshFromRuntime();
-            if (layout()) layout()->activate();
         }
+    } else if (type == QEvent::FontChange || type == QEvent::StyleChange ||
+               type == QEvent::LanguageChange) {
+        refreshFromRuntime();
     }
     return handled;
 }

@@ -66,4 +66,7 @@
   - `MetrologyFramework`：`detectEdgesCaliper1D` 改用零拷贝 `sampleBilinear`（含 `std::isfinite` 保护）；`LineToolDescriptor::computeMetrics` 在 `src.empty()` 且自动寻边开启时保留既有 `edgeDetected` / `edgePoint*`。
   - `ImageViewportController` / `OpenGLImageViewport`：`Caliper1D` 直线新建/端点拖拽直接实时亚像素计算，`Steger`/重型统计通过 `interactiveMetrologyTimer_`（45ms）节流；`OpenGLImageViewport` 新增双缓冲流式 `overlayPbos_`（`GL_PIXEL_UNPACK_BUFFER`）上传叠加层并开启全抗锯齿与圆角线帽。
   - `IconManager` / `ThemeManager` / `CTStudio.manifest`：`IconManager` 改用支持 Qt 6.8+ `scaledPixmap` 逻辑尺寸契约与任意 DPR 的 `SvgTintedIconEngine`（`qAddPostRoutine` 清理缓存），`WorkbenchKit::IconProvider` 启用 SVG 抗锯齿；清单声明 `PerMonitorV2` DPI 感知，全局与叠加层字体启用 `PreferNoHinting` + `PreferAntialias | PreferQuality` DirectWrite 平滑渲染。
+- 2026-12-09 / PR #5 P1 窄窗安全栏宽度预算与优先级收缩加固：
+  - `WorkbenchShell`（`WorkbenchKit`）：`layoutTitleSearch()` 扣除左侧导航/搜索按钮与右侧窗口控制栏后计算严格可用上限并写入通用动态属性 `"titleBarMaxWidth"`，同时将 `bannerW` 硬钳位在 `hardMaxBannerW` 内，防止右端控件溢出主窗体。
+  - `SafetyStatusBanner`：新增 `detachRuntime()`（`DeviceModule::~DeviceModule()` 析构安全解绑），响应 `titleBarMaxWidth` / `FontChange` / `LanguageChange`，超出可用宽度时按优先级渐进隐去次要徽标、说明与按钮文字，始终保留 `软件关束 (F12)` 与 `故障复位` 处于可点击区域内。
 - 2026-12-08 / 测量叠加层即时刷新修复：`ImageCanvas` 新增 `invalidateOverlay()`（封装 `requestViewportRepaint(false, true)`），`ImageWindow` 测量变更与异步计量完成回调、`ImageCanvas::recomputeAllMeasurements()`、交互手柄/草稿几何更新及主题切换回调统一触发 `invalidateOverlay()` 递增 `overlayRevision_` 并刷新 GPU/软件渲染器，避免仅调用 `QWidget::update()` 导致 OpenGL 叠加纹理不重传。
