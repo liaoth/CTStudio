@@ -111,12 +111,31 @@ void AppSettings::setConfirmExit(bool value) {
     setBoolValue(kConfirmExit, value);
 }
 
+AppSettings::CloseAction AppSettings::closeAction() const {
+    const auto key = QStringLiteral("general/closeActionV1");
+    if (!settings_->value(key).isValid()) {
+        // Legacy tray was the default. Preserve explicitly configured full exit.
+        return boolValue("general/minimizeToTrayOnClose", true)
+            ? CloseAction::Taskbar : CloseAction::Exit;
+    }
+    const QString value = settings_->value(key).toString();
+    if (value == QStringLiteral("exit")) return CloseAction::Exit;
+    if (value == QStringLiteral("tray")) return CloseAction::Tray;
+    return CloseAction::Taskbar;
+}
+
+void AppSettings::setCloseAction(CloseAction action) {
+    settings_->setValue(QStringLiteral("general/closeActionV1"),
+        action == CloseAction::Exit ? QStringLiteral("exit") :
+        action == CloseAction::Tray ? QStringLiteral("tray") : QStringLiteral("taskbar"));
+}
+
 bool AppSettings::minimizeToTrayOnClose() const {
-    return boolValue("general/minimizeToTrayOnClose", true);
+    return closeAction() == CloseAction::Tray;
 }
 
 void AppSettings::setMinimizeToTrayOnClose(bool value) {
-    setBoolValue("general/minimizeToTrayOnClose", value);
+    setCloseAction(value ? CloseAction::Tray : CloseAction::Exit);
 }
 
 bool AppSettings::trayMinimizeNotice() const {
@@ -519,6 +538,58 @@ bool AppSettings::crosshairShowCoords() const {
 }
 void AppSettings::setCrosshairShowCoords(bool enabled) {
     setBoolValue("crosshair/showCoords", enabled);
+}
+
+QString AppSettings::calibrationDirectory() const {
+    return settings_->value(QStringLiteral("processing/calibrationDirectory")).toString();
+}
+
+void AppSettings::setCalibrationDirectory(const QString &directory) {
+    settings_->setValue(QStringLiteral("processing/calibrationDirectory"), directory);
+}
+
+int AppSettings::frameAverageMode() const {
+    return qBound(0, settings_->value(QStringLiteral("processing/frameAverageMode"), 0).toInt(), 2);
+}
+
+void AppSettings::setFrameAverageMode(int mode) {
+    settings_->setValue(QStringLiteral("processing/frameAverageMode"), qBound(0, mode, 2));
+}
+
+AppSettings::AcquisitionDefaults AppSettings::acquisitionDefaults() const {
+    const auto values = settings_->value(QStringLiteral("acquisition/uiDefaultsV1")).toMap();
+    AcquisitionDefaults result;
+    result.scanFlow = qBound(0, values.value(QStringLiteral("scanFlow"), result.scanFlow).toInt(), 5);
+    result.samples = qBound(1, values.value(QStringLiteral("samples"), result.samples).toInt(), 3600);
+    result.averageFrames = qBound(1, values.value(QStringLiteral("averageFrames"), result.averageFrames).toInt(), 64);
+    result.discardFrames = qBound(0, values.value(QStringLiteral("discardFrames"), result.discardFrames).toInt(), 16);
+    result.aeosMode = qBound(0, values.value(QStringLiteral("aeosMode"), result.aeosMode).toInt(), 1);
+    result.aeosSearch = qBound(0, values.value(QStringLiteral("aeosSearch"), result.aeosSearch).toInt(), 1);
+    result.aeosBudgetSeconds = qBound(1, values.value(QStringLiteral("aeosBudgetSeconds"), result.aeosBudgetSeconds).toInt(), 86400);
+    result.aeosProfiles = values.value(QStringLiteral("aeosProfiles")).toMap();
+    result.autoRefreshDevicePanels = values.value(QStringLiteral("autoRefreshDevicePanels"), true).toBool();
+    return result;
+}
+
+void AppSettings::setAcquisitionDefaults(const AcquisitionDefaults &defaults) {
+    settings_->setValue(QStringLiteral("acquisition/uiDefaultsV1"), QVariantMap{
+        {QStringLiteral("scanFlow"), defaults.scanFlow},
+        {QStringLiteral("samples"), defaults.samples},
+        {QStringLiteral("averageFrames"), defaults.averageFrames},
+        {QStringLiteral("discardFrames"), defaults.discardFrames},
+        {QStringLiteral("aeosMode"), defaults.aeosMode},
+        {QStringLiteral("aeosSearch"), defaults.aeosSearch},
+        {QStringLiteral("aeosBudgetSeconds"), defaults.aeosBudgetSeconds},
+        {QStringLiteral("aeosProfiles"), defaults.aeosProfiles},
+        {QStringLiteral("autoRefreshDevicePanels"), defaults.autoRefreshDevicePanels}});
+}
+
+QVariantMap AppSettings::filterDefaults(const QString &id) const {
+    return settings_->value(QStringLiteral("filterDefaultsV1/") + QString::fromLatin1(id.toUtf8().toHex())).toMap();
+}
+
+void AppSettings::setFilterDefaults(const QString &id, const QVariantMap &params) {
+    settings_->setValue(QStringLiteral("filterDefaultsV1/") + QString::fromLatin1(id.toUtf8().toHex()), params);
 }
 
 QString AppSettings::customRawPresetsJson() const {

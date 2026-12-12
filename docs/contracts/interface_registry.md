@@ -62,3 +62,14 @@ ImageCanvas 可选 `onFormatMeasurementCallout` 仅替换 ROI 的呈现文字，
 - `ScanRecipe` & `AcquisitionService` / `RunStore` / `DeviceManager`：`ScanRecipe` 新增 `recipeVersion` 与 `approvedBy`（同步写入冻结 `recipe.json`）；`DeviceManager::setActiveUser(..., bool sessionLocked)` 与 `isSessionLocked()` 同步锁定态；`AcquisitionService` 在 `<projectRoot>/approved_recipes.json` 原子持久化完整已批准配方目录（含完整 `SzDzLinkageTrajectory` 11 字段、审批人与单调版本号），提供 `approvedRecipes()`、`approvedRecipe()`、`defaultApprovedRecipe()`、`approveRecipe()`、`isApprovedRecipeExactMatch()`、`isApprovedCatalogAvailable()`、`approvedCatalogError()`；服务层强制校验已解锁与角色权限（Operator 仅可执行精确匹配的已批准配方，覆盖完整线阵运动/同步误差/轨迹版本字段，锁定会话或损坏配方目录均 Fail-Closed）。
 - `PluginManager`：`PluginAlgorithmWrapper` 与 `PluginDetectorAdapter` 新增调用租约计数与 `invalidateAndDrain()` 排空门禁（`unloadAll`/`scanAndLoad` 须关闭新入口并等待所有在途 DLL 调用退出后再执行 `QLibrary::unload()`）。
 - `ViewportRenderSettings` / `OpenGLImageViewport` & `DeviceModule`：LRU 显存回收保存并恢复调用方 `QOpenGLContext` 与 `QSurface`；`DeviceModule` 安装全局用户输入事件过滤器，仅真实键鼠/触控/快捷键事件调用 `UserAuthService::notifyActivity()` 续期闲置计时。
+
+
+## 功能区和设置更新（2026-12-12）
+
+WorkbenchShell::movePage(pageId, index) 按稳定 ID 移动已注册页面。setGroupOption(page, group, action) 绑定已存在分组，调用方维护 QAction 生命周期，失败返回 false。SettingsDialog::openForCommand 按命令定位，onApplied 在设置保存后刷新已打开文档。ct.image.rotate_copy 对静态图像后台创建顺时针 90° 副本，保留像素类型、有效位和像素间距，不复制原图标注。
+
+AppSettings 使用 general/closeActionV1（taskbar、tray、exit）。旧值 false 保留退出，其余首次迁移到任务栏。filterDefaultsV1 按算法 ID 存储参数映射，读取以算法定义的键、范围和类型为准。processing/calibrationDirectory 和 frameAverageMode 分别设置校准文件起始目录与离线平均模式。
+
+SettingsDialog::openForGroup(page, group) 按已注册分组打开对应设置页，纯操作组显示该组快捷键。acquisition/uiDefaultsV1 存储采集配方和 AEOS 的界面默认值、按设备组合选择的档案及空闲设备面板刷新偏好。新建面板时读取配方默认值，角色锁定和批准配方约束仍由原流程执行。该配置不参与设备联锁判定。
+
+WorkbenchShell::orderGroups(pageId, titles) 以稳定页面 ID 和当前语言的分组标题调整已有分组，忽略不存在的标题。业务模块负责声明顺序；WorkbenchKit 不包含业务名称。setGroupOption 仍以原始 QAction 作为启动器的默认动作。

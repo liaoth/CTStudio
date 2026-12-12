@@ -81,3 +81,18 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
   - `CtAcquisitionTest.RecoveryAuditFailureMustNotSilentlyResetCredentials`：将 `users.json.recovery.audit.jsonl` 设为目录及注入提交后审计失败，验证恢复密钥、离线 API 与 `CTStudio --recover-auth-store` CLI 均传播失败、拒绝静默重置或明确诊断含备份路径的部分恢复，并在审计恢复可写后正常生成含 `backupPath` 的审计条目。
   - `CtPluginHost.UnloadAndRescanWaitForInFlightAlgorithmExecutionWithoutCrash`：在示例插件进度回调阻塞在途调用期间并发执行 `unloadAll()` 与 `scanAndLoad()`，验证卸载严格阻塞等待在途调用退出且无 0xC0000005 崩溃。
   - `CtImagePipeline.ViewportVramLruEvictionPreservesActiveContextAndFirstFramePixels`：在 16 MiB 预算下从隐藏 `3072×3072 Mono16` 触发首帧 LRU 显存回收，验证当前 OpenGL 上下文保留且首帧渲染像素正确。
+
+
+## 功能区和设置更新（2026-12-12）
+
+CtMigration.GroupLaunchersAndApplyBoundaries 覆盖分组入口数量、图标、焦点、关闭策略、局部重置和应用后取消。CtMigration.RotateCopyPreservesSource 校验 16 位像素、旋转方向和原图保留。CtVisual.BilingualRibbonAndStablePageIds 检查中英文标题与 ID 顺序。
+
+本次验证使用 Windows x64、MSVC 14.44、Qt 6.11.0、Ninja Release，执行 `cmake --build out/ui`、`ctest --test-dir out/ui -j 1 --output-on-failure` 和 `python tools/check-repository.py`。8 个测试程序中 7 个通过，CtImagePipeline 的 48 个用例中 47 个通过。GPU 与软件渲染一致性用例 ViewportGpuAndSoftwareRenderParityWithinOneLevel 最大色阶差 3，阈值为 1，在原 AEOS 工作树 a20ecbda 使用相同筛选条件复现。保留原阈值，详见 out/final-test.log 和 out/baseline-parity.log。
+
+模拟运行使用 `CTStudio.exe --ui-snapshot <dir> --software-render --lang <locale>`，设置 QT_SCALE_FACTOR 为 1、1.5、2，中英文截图在 out/acceptance 下。CtVisual 覆盖四套主题。截图成功不代表所有组合均已逐项人工验收。没有连接实际设备、注册 COM 或出束。
+
+CtMigration.EveryRibbonLauncherOpensItsGroupSettings 遍历已注册角标，在模拟运行时切换至所属页签并使用鼠标事件打开设置窗口，核对组名与采集相关字段。GroupLaunchersAndApplyBoundaries 增补采集和 AEOS 默认值持久化及分组重置的隔离检查。三档缩放的运行截图与日志保存在 out/acceptance/group-final。
+
+CtMigration.RibbonMatrix 仅在设置 CTSTUDIO_RIBBON_OUT 后运行。每个 QT_SCALE_FACTOR（1、1.25、1.5、1.75、2）用不同输出目录。测试实际创建模拟主窗口，切换中英文、四套主题、四种窗口状态和八个页签，记录 matrix.csv、截图以及启动器常态和悬停样本。CTSTUDIO_RIBBON_QUICK 只用于开发时预览。EveryRibbonLauncherOpensItsGroupSettings 覆盖 35 个角标和 3 个合并后的辅助定位按钮。进程级缩放测试无法替代在不同 DPI 物理显示器间拖动窗口。
+
+本轮 Release 截图位于 out/acceptance/ribbon-final。index.html 对照中英文发布包整窗和矩阵截图。matrix-all.csv 包含 1280 行数据，合计 13988 次可见命令按钮与 5600 次分组角标检查。CTSTUDIO_LAUNCHER_LOCALE 决定独立点击测试使用的语言，本次 125% 与 200% 使用 en_US，另三档使用 zh_CN。测试还验证了原命令经嵌套菜单的可达性、1280 宽度悬停反馈，以及 200% 下启动器笔画与主题强调色的一致性。标题栏命令搜索检查主窗口的动作绑定。发布包在解压目录中用 --ui-snapshot 和 --software-render 复验。

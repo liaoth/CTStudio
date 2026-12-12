@@ -24,6 +24,7 @@
 #include <QStorageInfo>
 #include <QToolButton>
 #include <QTreeView>
+#include <QResizeEvent>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -34,6 +35,12 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
+    const auto updateInsets = [root] {
+        const auto m = theme::metrics();
+        root->setContentsMargins(m.panelPadding, m.formGap, m.panelPadding, m.formGap);
+    };
+    updateInsets();
+    connect(&theme::Events::instance(), &theme::Events::changed, root, updateInsets);
 
     // Row 1: Quick root selector (Computer / Drives / Desktop / Last folder) + Up + Refresh
     auto *navRow = new QHBoxLayout;
@@ -90,7 +97,20 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     model_->setFilter(QDir::AllDirs | QDir::Files | QDir::Drives | QDir::NoDotAndDotDot);
     model_->setNameFilterDisables(false);
 
-    tree_ = new QTreeView(this);
+    // When both activity and acquisition docks are open, preserve the
+    // footer and use the last available row for files instead of a header.
+    class FileTree final : public QTreeView {
+    public:
+        using QTreeView::QTreeView;
+    protected:
+        void resizeEvent(QResizeEvent *event) override {
+            QTreeView::resizeEvent(event);
+            const int row = fontMetrics().height() + 2 * frameWidth();
+            const bool compact = height() < header()->sizeHint().height() + row;
+            if (isHeaderHidden() != compact) setHeaderHidden(compact);
+        }
+    };
+    tree_ = new FileTree(this);
     tree_->setObjectName(QStringLiteral("FileExplorerTree"));
     tree_->setModel(model_);
     tree_->setAnimated(false);
@@ -109,7 +129,8 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     tree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     tree_->setColumnHidden(2, true);
     tree_->setColumnHidden(3, true);
-    tree_->setMinimumHeight(48);
+    tree_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    tree_->setMinimumHeight(tree_->fontMetrics().height());
     root->addWidget(tree_, 1);
 
     // Row 4: Click behavior toggle

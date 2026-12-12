@@ -332,6 +332,7 @@ int main(int argc, char *argv[]) {
     // Apply theme BEFORE creating SplashScreen so SplashScreen matches the user's
     // active VS 2026 theme from frame 0 and is never repolished/paused mid-startup.
     ads::CDockManager::setConfigFlag(ads::CDockManager::DisableStylesheet, true);
+    application.setWindowIcon(QIcon(QStringLiteral(":/ct/ctstudio.ico")));
     ct::theme::apply(application);
 
     std::unique_ptr<ct::SplashScreen> splash;
@@ -541,6 +542,14 @@ int main(int argc, char *argv[]) {
                 QTimer::singleShot(0, qApp, &QCoreApplication::quit);
             }
             return true;
+        }
+        if (shutdownInFlight.load() || exitPrecheckInFlight.load()) return false;
+        const auto mode = preferences.closeAction();
+        if (!explicitQuitRequested.load() &&
+            (mode == ct::AppSettings::CloseAction::Taskbar ||
+             (mode == ct::AppSettings::CloseAction::Tray && (!trayIcon || !trayIcon->isVisible())))) {
+            shell.window()->showMinimized();
+            return false;
         }
         if (!explicitQuitRequested.load() && preferences.minimizeToTrayOnClose() &&
             trayIcon && trayIcon->isVisible()) {

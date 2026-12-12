@@ -1,3 +1,4 @@
+#include "AppSettings.h"
 #include "CtModules.h"
 #include "modules/ModuleHelpers.h"
 #include "acquisition/AutoExposureSession.h"
@@ -270,8 +271,11 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
             activeScanTaskId_ = 0;
         }
         if (source_ && source_->isVisible()) source_->refreshFromRuntime();
-        if (detector_ && detector_->isVisible()) detector_->refreshFromRuntime();
-        if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
+        if (context || busy || runtime_->acquisition().autoExposure().active() ||
+            AppSettings::instance().acquisitionDefaults().autoRefreshDevicePanels) {
+            if (detector_ && detector_->isVisible()) detector_->refreshFromRuntime();
+            if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
+        }
         if (scan_ && scan_->isVisible()) scan_->refreshFromRuntime();
         if (safetyBanner_) safetyBanner_->refreshFromRuntime();
     }
@@ -383,14 +387,14 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         return true;
     };
 
-    const QString pDevice = QCoreApplication::translate("CtStudio", "Device");
+    const QString pDevice = QCoreApplication::translate("CtStudio", "Acquisition");
     const QString idDevice = QString::fromLatin1(pages::kDevice);
     const QString grpDock = QCoreApplication::translate("CtStudio", "Dock Panels");
-    const QString grpAcqSafety = QCoreApplication::translate("CtStudio", "Acquisition & Safety");
+    const QString grpAcqSafety = QCoreApplication::translate("CtStudio", "Safety & Status");
 
     auto *exposureAction = detail::makeModuleAction(
-        shell_.window(), QCoreApplication::translate("CtStudio", "Exposure Optimization"),
-        QStringLiteral("settings"));
+        shell_.window(), QCoreApplication::translate("CtStudio", "Optimize"),
+        QStringLiteral("scan_dash"));
     QObject::connect(exposureAction, &QAction::triggered, shell_.window(), [this]() {
         if (!aeos_) {
             aeos_ = new AutoExposureDialog(runtime_, shell_.window());
@@ -404,7 +408,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         aeos_->activateWindow();
     });
     registered_ &= context.addCommand(QStringLiteral("ct.acq.aeos"), exposureAction,
-        {pDevice, grpAcqSafety, CommandSize::Large, {}, idDevice});
+        {pDevice, QCoreApplication::translate("CtStudio", "AEOS"), CommandSize::Large, {}, idDevice});
 
     registered_ &= context.addPanel(QStringLiteral("panel.source"),
         QCoreApplication::translate("CtStudio", "X-Ray Source"),
@@ -429,7 +433,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
                 shell_.setPanelVisible(id, !shell_.isPanelVisible(id));
             });
         registered_ &= context.addCommand(QStringLiteral("ct.device.") + item.first,
-            toggle, {pDevice, grpDock, CommandSize::Large, {}, idDevice});
+            toggle, {QCoreApplication::translate("CtStudio", "Workspace"), grpDock, CommandSize::Small, {}, QString::fromLatin1(pages::kWorkspace)});
     }
 
     auto *refresh = detail::makeModuleAction(
@@ -444,7 +448,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Devices and interlock status refreshed"));
     });
     registered_ &= context.addCommand(QStringLiteral("ct.device.refresh"), refresh,
-        {pDevice, grpDock, CommandSize::Small, {}, idDevice});
+        {pDevice, QCoreApplication::translate("CtStudio", "Devices"), CommandSize::Small, {}, idDevice});
 
     auto *startScan = detail::makeModuleAction(
         shell_.window(), QCoreApplication::translate("CtStudio", "Start Scan"), QStringLiteral("play"),
@@ -461,7 +465,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         refreshPanelsAndLiveStream();
     });
     registered_ &= context.addCommand(QStringLiteral("ct.acq.start"), startScan,
-        {pDevice, grpAcqSafety, CommandSize::Large, {}, idDevice});
+        {pDevice, QCoreApplication::translate("CtStudio", "Scan Control"), CommandSize::Large, {}, idDevice});
 
     auto *stopScan = detail::makeModuleAction(
         shell_.window(), QCoreApplication::translate("CtStudio", "Stop Scan"), QStringLiteral("stop"),
@@ -476,10 +480,10 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
             !res.ok());
     });
     registered_ &= context.addCommand(QStringLiteral("ct.acq.stop"), stopScan,
-        {pDevice, grpAcqSafety, CommandSize::Large, {}, idDevice});
+        {pDevice, QCoreApplication::translate("CtStudio", "Scan Control"), CommandSize::Large, {}, idDevice});
 
     auto *beamOff = detail::makeModuleAction(
-        shell_.window(), QCoreApplication::translate("CtStudio", "Emergency Beam Off"), QStringLiteral("flash"),
+        shell_.window(), QCoreApplication::translate("CtStudio", "Emergency Beam Off"), QStringLiteral("stop"),
         QKeySequence(QStringLiteral("F12")));
     QObject::connect(beamOff, &QAction::triggered, shell_.window(), [this]() {
         triggerAsyncBeamOff();

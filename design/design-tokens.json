@@ -5,6 +5,11 @@
     "version": "2.0.0",
     "updated": "2026-12-07"
   },
+  "iconColors": {
+    "file": "#D99A24", "image": "#3478D4", "enhance": "#009DAD",
+    "restore": "#805AD5", "measure": "#DC7828", "device": "#008C83",
+    "workspace": "#647B98", "start": "#26965C", "stop": "#D64545"
+  },
   "motion": {
     "fastMs": 80,
     "normalMs": 120,

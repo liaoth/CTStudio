@@ -1,4 +1,5 @@
 #pragma once
+#include <QVariantMap>
 
 // Small INI-backed settings store for common desktop application preferences.
 // The file lives under QStandardPaths::AppConfigLocation so it is independent
@@ -29,6 +30,9 @@ public:
     void setConfirmCloseMultipleImages(bool value);
     bool confirmExit() const;
     void setConfirmExit(bool value);
+    enum class CloseAction { Exit, Tray, Taskbar };
+    CloseAction closeAction() const;
+    void setCloseAction(CloseAction action);
     bool minimizeToTrayOnClose() const;
     void setMinimizeToTrayOnClose(bool value);
     bool trayMinimizeNotice() const;
@@ -165,6 +169,26 @@ public:
     void setCrosshairShowCoords(bool enabled);
 
     // Custom RAW customer presets & custom user shortcuts (JSON strings)
+    QString calibrationDirectory() const;
+    void setCalibrationDirectory(const QString &directory);
+    int frameAverageMode() const;
+    void setFrameAverageMode(int mode);
+    struct AcquisitionDefaults {
+        int scanFlow = 1;
+        int samples = 8;
+        int averageFrames = 2;
+        int discardFrames = 0;
+        int aeosMode = 0;
+        int aeosSearch = 0;
+        int aeosBudgetSeconds = 180;
+        QVariantMap aeosProfiles;
+        bool autoRefreshDevicePanels = true;
+    };
+    AcquisitionDefaults acquisitionDefaults() const;
+    void setAcquisitionDefaults(const AcquisitionDefaults &defaults);
+
+    QVariantMap filterDefaults(const QString &id) const;
+    void setFilterDefaults(const QString &id, const QVariantMap &params);
     QString customRawPresetsJson() const;
     void setCustomRawPresetsJson(const QString &json);
     QString customShortcutsJson() const;

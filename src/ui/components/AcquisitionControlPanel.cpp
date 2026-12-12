@@ -1,3 +1,4 @@
+#include "AppSettings.h"
 #include "ui/components/StatusPanels.h"
 #include "ui/components/StatusPanelsInternal.h"
 
@@ -64,7 +65,8 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
                         static_cast<int>(acq::ScanKind::AreaContinuousCT));
     kindCombo_->addItem(QCoreApplication::translate("CtStudio", "Line Tomography CT (Line CT)"),
                         static_cast<int>(acq::ScanKind::LineCT));
-    kindCombo_->setCurrentIndex(1);
+    const auto defaults = AppSettings::instance().acquisitionDefaults();
+    kindCombo_->setCurrentIndex(defaults.scanFlow);
 
     kvSpin_ = new QDoubleSpinBox(card);
     kvSpin_->setRange(20.0, 600.0);
@@ -77,17 +79,17 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
 
     countSpin_ = new QSpinBox(card);
     countSpin_->setRange(1, 3600);
-    countSpin_->setValue(8);
+    countSpin_->setValue(defaults.samples);
     avgSpin_ = new QSpinBox(card);
     avgSpin_->setRange(1, 64);
-    avgSpin_->setValue(2);
+    avgSpin_->setValue(defaults.averageFrames);
     spanSpin_ = new QDoubleSpinBox(card);
     spanSpin_->setRange(10.0, 720.0);
     spanSpin_->setValue(360.0);
     spanSpin_->setSuffix(QStringLiteral("°"));
     discardSpin_ = new QSpinBox(card);
     discardSpin_->setRange(0, 16);
-    discardSpin_->setValue(0);
+    discardSpin_->setValue(defaults.discardFrames);
 
     form->addRow(QCoreApplication::translate("CtStudio", "Scan Flow"), kindCombo_);
     form->addRow(QCoreApplication::translate("CtStudio", "Tube Voltage"), kvSpin_);

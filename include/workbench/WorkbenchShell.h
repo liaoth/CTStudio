@@ -86,6 +86,9 @@ public:
     void applyInitialPanelSizes();
     QStringList pageTitles() const;
     QStringList pageIds() const;
+    void orderGroups(const QString &pageId, const QStringList &titles);
+    bool movePage(const QString &pageId, int index);
+    bool setGroupOption(const QString &page, const QString &group, QAction *action);
     bool setCurrentPage(const QString &title);
     bool setCurrentPageById(const QString &pageId);
     void setFrameworkSettingsCommandVisible(bool visible);

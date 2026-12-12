@@ -1,5 +1,9 @@
 #include "CtModules.h"
+#include "ui/layouts/WorkspaceLayout.h"
+#include <QTextStream>
+#include <QScreen>
 #include "AppSettings.h"
+#include "acquisition/AcquisitionRuntime.h"
 #include "i18n/TranslatorLoader.h"
 #include "modules/ModuleHelpers.h"
 #include "ui/theme/IconManager.h"
@@ -46,6 +50,11 @@
 #include <QStatusBar>
 #include <QToolBar>
 #include <QToolButton>
+#include <QListWidget>
+#include <QSpinBox>
+#include <QElapsedTimer>
+#include <QStackedWidget>
+#include <QCheckBox>
 #include <QStandardPaths>
 
 #include <gtest/gtest.h>
@@ -76,17 +85,17 @@ TEST(CtMigration, RegistersModulesAndExecutesSameAction) {
     EXPECT_TRUE(logs.registered());
     EXPECT_TRUE(settings.registered());
     EXPECT_EQ(shell.pageTitles(), (QStringList{QStringLiteral("文件"),
-        QStringLiteral("图像"), QStringLiteral("图像增强与校准"),
-        QStringLiteral("高级复原与融合"), QStringLiteral("测量工具"),
-        QStringLiteral("工作区"), QStringLiteral("设备"), QStringLiteral("设置")}));
+        QStringLiteral("采集"), QStringLiteral("图像"), QStringLiteral("增强与校准"),
+        QStringLiteral("复原与融合"), QStringLiteral("测量"),
+        QStringLiteral("工作区"), QStringLiteral("设置")}));
     EXPECT_EQ(shell.pageIds(), (QStringList{
         QString::fromLatin1(ct::pages::kFile),
+        QString::fromLatin1(ct::pages::kDevice),
         QString::fromLatin1(ct::pages::kImage),
         QString::fromLatin1(ct::pages::kEnhance),
         QString::fromLatin1(ct::pages::kRestore),
         QString::fromLatin1(ct::pages::kMeasure),
         QString::fromLatin1(ct::pages::kWorkspace),
-        QString::fromLatin1(ct::pages::kDevice),
         QString::fromLatin1(ct::pages::kSettings)}));
     auto *command = shell.commands().action(QStringLiteral("ct.image.sample.0"));
     ASSERT_NE(command, nullptr);
@@ -94,6 +103,352 @@ TEST(CtMigration, RegistersModulesAndExecutesSameAction) {
     ASSERT_EQ(shell.documentIds().size(), 1);
     EXPECT_NE(dynamic_cast<ct::ImageWindow *>(
         shell.documentWidget(shell.activeDocumentId())), nullptr);
+}
+
+TEST(CtMigration, GroupLaunchersAndApplyBoundaries) {
+    auto &preferences = ct::AppSettings::instance();
+    preferences.reset();
+    const auto cleanup = qScopeGuard([&] { preferences.reset(); });
+    using Mode = ct::AppSettings::CloseAction;
+    EXPECT_EQ(preferences.closeAction(), Mode::Taskbar);
+    workbench::WorkbenchShell shell(info(QStringLiteral("options")));
+    ct::ImageModule images(shell);
+    ct::DeviceModule devices(shell);
+    ct::LogModule logs(shell);
+    ct::SettingsModule settings(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    ASSERT_TRUE(shell.registerModule(devices));
+    ASSERT_TRUE(shell.registerModule(logs));
+    ASSERT_TRUE(shell.registerModule(settings));
+    QSet<QString> groups;
+    for (const auto &cmd : shell.commands().commands())
+        if (cmd.id.startsWith(QStringLiteral("ct."))) groups.insert(cmd.page + QChar(31) + cmd.group);
+    const auto launchers = shell.window()->findChildren<QToolButton *>(QStringLiteral("groupOptions"));
+    ASSERT_EQ(launchers.size(), groups.size());
+    for (auto *button : launchers) {
+        EXPECT_FALSE(button->accessibleName().isEmpty());
+        EXPECT_NE(button->focusPolicy(), Qt::NoFocus);
+        EXPECT_FALSE(button->icon().isNull());
+    }
+    ct::SettingsDialog dialog(shell.window(), nullptr, &shell.commands());
+    auto *nav = dialog.findChild<QListWidget *>(QStringLiteral("SettingsNav"));
+    auto *mode = dialog.findChild<QComboBox *>(QStringLiteral("CloseAction"));
+    auto *buttons = dialog.findChild<QDialogButtonBox *>();
+    ASSERT_TRUE(nav && mode && buttons);
+    dialog.openForCommand(QStringLiteral("ct.settings.interaction"));
+    EXPECT_EQ(nav->currentRow(), 1);
+    mode->setCurrentIndex(mode->findData(1));
+    auto *width = dialog.findChild<QSpinBox *>(QStringLiteral("RawDefaultWidth"));
+    ASSERT_NE(width, nullptr);
+    width->setValue(1536);
+    dialog.openForCommand(QStringLiteral("ct.image.save"));
+    EXPECT_EQ(nav->currentRow(), 2);
+    buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+    EXPECT_EQ(mode->currentData().toInt(), 1);
+    EXPECT_EQ(width->value(), 1536);
+    dialog.openForCommand(QStringLiteral("ct.proc.denoise.mean"));
+    auto *algorithms = dialog.findChild<QComboBox *>(QStringLiteral("AlgorithmDefaults"));
+    auto *radius = dialog.findChild<QSpinBox *>(QStringLiteral("denoise.mean.radius"));
+    ASSERT_TRUE(algorithms && radius);
+    EXPECT_EQ(algorithms->currentData().toString(), QStringLiteral("denoise.mean"));
+    radius->setValue(7);
+    dialog.openForGroup(QCoreApplication::translate("CtStudio", "Acquisition"),
+                        QCoreApplication::translate("CtStudio", "Scan Control"));
+    auto *samples = dialog.findChild<QSpinBox *>(QStringLiteral("ScanDefaultSamples"));
+    ASSERT_NE(samples, nullptr);
+    samples->setValue(37);
+    dialog.openForGroup(QCoreApplication::translate("CtStudio", "Acquisition"),
+                        QCoreApplication::translate("CtStudio", "AEOS"));
+    auto *budget = dialog.findChild<QSpinBox *>(QStringLiteral("AeosDefaultBudget"));
+    ASSERT_NE(budget, nullptr);
+    budget->setValue(240);
+    buttons->button(QDialogButtonBox::Apply)->click();
+    EXPECT_EQ(preferences.closeAction(), Mode::Tray);
+    EXPECT_EQ(preferences.lastRawWidth(), 1536);
+    EXPECT_EQ(preferences.filterDefaults(QStringLiteral("denoise.mean")).value(QStringLiteral("radius")).toInt(), 7);
+    EXPECT_EQ(preferences.acquisitionDefaults().samples, 37);
+    EXPECT_EQ(preferences.acquisitionDefaults().aeosBudgetSeconds, 240);
+    buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+    EXPECT_EQ(budget->value(), 180);
+    EXPECT_EQ(samples->value(), 37);
+    dialog.openForCommand(QStringLiteral("ct.proc.denoise.mean"));
+    buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+    EXPECT_EQ(radius->value(), 2);
+    mode->setCurrentIndex(mode->findData(0));
+    buttons->button(QDialogButtonBox::Cancel)->click();
+    EXPECT_EQ(preferences.closeAction(), Mode::Tray);
+    EXPECT_EQ(preferences.filterDefaults(QStringLiteral("denoise.mean")).value(QStringLiteral("radius")).toInt(), 7);
+    preferences.setCloseAction(Mode::Exit);
+    EXPECT_EQ(preferences.closeAction(), Mode::Exit);
+}
+
+TEST(CtMigration, RibbonMatrix) {
+    const QDir out(qEnvironmentVariable("CTSTUDIO_RIBBON_OUT"));
+    if (qEnvironmentVariableIsEmpty("CTSTUDIO_RIBBON_OUT")) GTEST_SKIP();
+    ASSERT_TRUE(out.mkpath(QStringLiteral(".")));
+    QFile report(out.filePath(QStringLiteral("matrix.csv")));
+    ASSERT_TRUE(report.open(QIODevice::WriteOnly));
+    QTextStream csv(&report);
+    csv << "lang,theme,window,width,height,dpr,page,groups,buttons,errors\n";
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &prefs = ct::AppSettings::instance();
+    const auto restore = qScopeGuard([&] {
+        ct::i18n::installTranslators(*qApp, QStringLiteral("zh_CN"));
+        prefs.setHighContrast(false);
+        tm.applyAppearance(2);
+    });
+    for (const auto &lang : {QStringLiteral("zh_CN"), QStringLiteral("en_US")}) {
+        ct::i18n::installTranslators(*qApp, lang);
+        QTemporaryDir project;
+        ASSERT_TRUE(project.isValid());
+        ct::acq::RuntimeOptions options;
+        options.projectRoot = std::filesystem::path(project.path().toStdWString());
+        ct::acq::AcquisitionRuntime runtime(options);
+        workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+        ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+        ct::ImageModule images(shell);
+        ct::DeviceModule devices(shell, &runtime);
+        ct::LogModule logs(shell, &runtime);
+        ct::SettingsModule settings(shell, &runtime);
+        ASSERT_TRUE(shell.registerModule(images));
+        ASSERT_TRUE(shell.registerModule(devices));
+        ASSERT_TRUE(shell.registerModule(logs));
+        ASSERT_TRUE(shell.registerModule(settings));
+        shell.setFrameworkSettingsCommandVisible(false);
+        auto *win = shell.window();
+        win->show();
+        QApplication::processEvents();
+        win->hide();
+        win->showNormal();
+        ASSERT_EQ(shell.pageTitles().size(), 8);
+        for (const QString &title : shell.pageTitles()) {
+            ASSERT_TRUE(shell.setCurrentPage(title));
+            for (int width = 960; width <= 1920; width += 48) {
+                win->resize(width, 720);
+                QApplication::processEvents();
+                for (auto *button : win->findChildren<QToolButton *>(QStringLiteral("groupOptions"))) {
+                    if (!button->isVisible()) continue;
+                    auto *panel = button->parentWidget();
+                    EXPECT_TRUE(win->rect().contains(QRect(panel->mapTo(win, QPoint()), panel->size())));
+                }
+            }
+        }
+        for (int theme : {2, 1, 3, 4}) {
+            prefs.setHighContrast(theme == 4);
+            tm.applyAppearance(theme == 4 ? 2 : theme);
+            tm.refreshAppearance();
+            for (QSize size : {QSize(1280,720), QSize(960,600), QSize(1920,1080), QSize()}) {
+                if (size.isEmpty()) {
+                    win->showMaximized();
+                    QTest::qWait(80);
+                    EXPECT_TRUE(win->isMaximized());
+                    EXPECT_NEAR(win->width(), win->screen()->availableGeometry().width(), 20);
+                }
+                else { win->showNormal(); win->resize(size); }
+                int page = 0;
+                for (const auto &name : shell.pageTitles()) {
+                    ASSERT_TRUE(shell.setCurrentPage(name));
+                    for (int i = 0; i < 3; ++i) QApplication::processEvents();
+                    const auto key = QStringLiteral("%1-%2-%3-%4").arg(lang).arg(theme)
+                        .arg(size.width()).arg(++page);
+                    SCOPED_TRACE(key.toStdString());
+                    const auto snap = win->grab(QRect(0, 0, win->width(), 165));
+                    ASSERT_TRUE(snap.save(out.filePath(key + QStringLiteral(".png")), "PNG", 30));
+                    if (theme == 2 && size.width() == 1280 && win->devicePixelRatioF() == 1)
+                        ASSERT_TRUE(win->grab().save(out.filePath(key + QStringLiteral("-full.png"))));
+                    int groups = 0, buttons = 0, errors = 0;
+                    if (!size.isEmpty()) EXPECT_EQ(win->size(), size);
+                    QSet<QAction *> reachable;
+                    const auto visit = [&](auto &&self, QAction *action) -> void {
+                        if (!action || reachable.contains(action)) return;
+                        reachable.insert(action);
+                        if (auto *menu = action->menu())
+                            for (auto *child : menu->actions()) self(self, child);
+                    };
+                    QList<QRect> panels;
+                    for (auto *b : win->findChildren<QToolButton *>()) {
+                        if (!b->isVisible() || !b->property("glyphRect").isValid()) continue;
+                        auto *panel = b->parentWidget();
+                        const QRect glyph = b->property("glyphRect").toRect();
+                        bool ok = !b->icon().isNull() && b->rect().adjusted(1,1,-1,-1).contains(glyph)
+                            && panel->rect().contains(b->geometry());
+                        if (b->objectName() == QStringLiteral("groupOptions")) {
+                            ++groups;
+                            const QRect box(b->mapTo(panel, glyph.topLeft()), glyph.size());
+                            const QRect bounds(panel->mapTo(win, QPoint()), panel->size());
+                            ok &= panel->width()-box.right()-1 == 4 && panel->height()-box.bottom()-1 == 3
+                                && b->width() >= 18 && b->height() >= 18 && win->rect().contains(bounds);
+                            for (const auto &prev : panels) ok &= !bounds.intersects(prev);
+                            panels.append(bounds);
+                            if (size.width() == 1280) {
+                                if (b->hasFocus()) win->setFocus();
+                                const bool wasOver = b->underMouse();
+                                b->setAttribute(Qt::WA_UnderMouse, false);
+                                const auto normal = b->grab().toImage();
+                                b->setAttribute(Qt::WA_UnderMouse, true);
+                                const auto hover = b->grab().toImage();
+                                b->setAttribute(Qt::WA_UnderMouse, wasOver);
+                                const int inset = qFloor(3.5 * hover.devicePixelRatio());
+                                const int heightProbe = hover.height() - inset;
+                                EXPECT_NE(normal.pixel(inset, heightProbe), hover.pixel(inset, heightProbe));
+                                const auto target = b->palette().color(QPalette::Link);
+                                const auto stroke = hover.pixelColor(inset, inset);
+                                // At fractional DPI the one-pixel edge blends into the hover fill.
+                                if (hover.devicePixelRatio() == 2) {
+                                    EXPECT_NEAR(target.red(), stroke.red(), 2);
+                                    EXPECT_NEAR(target.green(), stroke.green(), 2);
+                                    EXPECT_NEAR(target.blue(), stroke.blue(), 2);
+                                }
+                                if (theme == 2 && page == 1 && groups == 1) {
+                                    normal.save(out.filePath(lang + QStringLiteral("-launcher.png")));
+                                    hover.save(out.filePath(lang + QStringLiteral("-hover.png")));
+                                }
+                            }
+                        } else {
+                            ++buttons;
+                            visit(visit, b->defaultAction());
+                            if (auto *menu = b->menu()) visit(visit, menu->menuAction());
+                            const QRect label = b->property("labelRect").toRect();
+                            ok &= b->fontMetrics().horizontalAdvance(b->text().replace(QStringLiteral("&&"), QStringLiteral("&")).simplified()) <= label.width()
+                                && !label.intersects(glyph) && b->rect().contains(label)
+                                && (glyph.width() == 16 || (glyph.width() >= 24 && glyph.width() <= 32));
+                        }
+                        if (!ok) ++errors;
+                        EXPECT_TRUE(ok) << b->text().toStdString() << " x=" << panel->x() << " width=" << panel->width();
+                    }
+                    EXPECT_EQ(groups, page >= 4 && page <= 6 ? 5 : 4);
+                    for (const auto &cmd : shell.commands().commands()) {
+                        if (cmd.page != name || !cmd.action || !cmd.action->isVisible()) continue;
+                        // Command search is bound to the title bar and the shell shortcut.
+                        if (cmd.id == QStringLiteral("workbench.command_search")) {
+                            EXPECT_TRUE(win->actions().contains(cmd.action));
+                            continue;
+                        }
+                        if (!reachable.contains(cmd.action)) ++errors;
+                        EXPECT_TRUE(reachable.contains(cmd.action)) << cmd.id.toStdString();
+                    }
+                    csv << lang << ',' << theme << ',' << size.width() << ',' << win->width() << ','
+                        << win->height() << ',' << win->devicePixelRatioF() << ',' << page << ','
+                        << groups << ',' << buttons << ',' << errors << Qt::endl;
+                }
+                if (qEnvironmentVariableIsSet("CTSTUDIO_RIBBON_QUICK")) break;
+            }
+            if (qEnvironmentVariableIsSet("CTSTUDIO_RIBBON_QUICK")) break;
+        }
+    }
+}
+
+TEST(CtMigration, EveryRibbonLauncherOpensItsGroupSettings) {
+    const auto locale = qEnvironmentVariable("CTSTUDIO_LAUNCHER_LOCALE", QStringLiteral("zh_CN"));
+    ASSERT_TRUE(ct::i18n::installTranslators(*qApp, locale));
+    const auto restoreLocale = qScopeGuard([] {
+        ct::i18n::installTranslators(*qApp, QStringLiteral("zh_CN"));
+    });
+    QTemporaryDir project;
+    ASSERT_TRUE(project.isValid());
+    ct::acq::RuntimeOptions options;
+    options.projectRoot = std::filesystem::path(project.path().toStdWString());
+    ct::acq::AcquisitionRuntime runtime(options);
+    workbench::WorkbenchShell shell(info(QStringLiteral("group-settings-routing")));
+    ct::ImageModule images(shell);
+    ct::DeviceModule devices(shell, &runtime);
+    ct::LogModule logs(shell, &runtime);
+    ct::SettingsModule settings(shell, &runtime);
+    ASSERT_TRUE(shell.registerModule(images));
+    ASSERT_TRUE(shell.registerModule(devices));
+    ASSERT_TRUE(shell.registerModule(logs));
+    ASSERT_TRUE(shell.registerModule(settings));
+    shell.window()->resize(1200, 700);
+    shell.window()->show();
+    QApplication::processEvents();
+    QHash<QString, workbench::Command> commands;
+    for (const auto &cmd : shell.commands().commands()) commands.insert(cmd.id, cmd);
+    const auto launchers = shell.window()->findChildren<QToolButton *>(QStringLiteral("groupOptions"));
+    ASSERT_FALSE(launchers.isEmpty());
+    const QString output = qEnvironmentVariable("CTSTUDIO_GROUP_OUT");
+    if (!output.isEmpty()) ASSERT_TRUE(QDir().mkpath(output));
+    ASSERT_EQ(launchers.size(), 35);
+    int secondary = 0;
+    RecordProperty("launcherCount", launchers.size());
+    for (auto *button : launchers) {
+        ASSERT_NE(button->defaultAction(), nullptr);
+        const QString id = button->defaultAction()->objectName().mid(8);
+        SCOPED_TRACE(id.toStdString());
+        ASSERT_TRUE(commands.contains(id));
+        ASSERT_TRUE(shell.setCurrentPage(commands.value(id).page));
+        QApplication::processEvents();
+        ASSERT_TRUE(button->isVisible());
+        EXPECT_EQ(button->focusPolicy(), Qt::StrongFocus);
+        EXPECT_EQ(button->childAt(button->rect().center()), nullptr);
+        EXPECT_EQ(button->parentWidget()->childAt(button->geometry().center()), button);
+        bool opened = false;
+        QTimer::singleShot(0, shell.window(), [&] {
+            auto *dialog = dynamic_cast<ct::SettingsDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            opened = true;
+            EXPECT_EQ(dialog->property("settingsGroup").toString(), commands.value(id).group);
+            const auto *stack = dialog->findChild<QStackedWidget *>(QStringLiteral("SettingsStack"));
+            EXPECT_NE(stack, nullptr);
+            if (stack) {
+                const auto anchor = dialog->property("settingsAnchor").value<QWidget *>();
+                if (commands.value(id).group != QCoreApplication::translate("CtStudio", "Safety & Status")) {
+                    EXPECT_TRUE(anchor && stack->currentWidget()->isAncestorOf(anchor));
+                }
+                if (id == QStringLiteral("ct.acq.aeos"))
+                    EXPECT_NE(stack->currentWidget()->findChild<QSpinBox *>(QStringLiteral("AeosDefaultBudget")), nullptr);
+                if (id == QStringLiteral("ct.device.refresh"))
+                    EXPECT_NE(stack->currentWidget()->findChild<QCheckBox *>(QStringLiteral("DeviceAutoRefresh")), nullptr);
+                if (id == QStringLiteral("ct.acq.start"))
+                    EXPECT_NE(stack->currentWidget()->findChild<QSpinBox *>(QStringLiteral("ScanDefaultSamples")), nullptr);
+            }
+            if (!output.isEmpty() && (id == QStringLiteral("ct.acq.aeos") ||
+                id == QStringLiteral("ct.device.refresh") || id == QStringLiteral("ct.acq.start"))) {
+                QApplication::processEvents();
+                EXPECT_TRUE(dialog->grab().save(QDir(output).filePath(id + QStringLiteral(".png"))));
+            }
+            for (auto *jump : dialog->findChildren<QPushButton *>()) {
+                if (!jump->objectName().startsWith(QStringLiteral("settingsJump."))) continue;
+                EXPECT_TRUE(jump->isVisible());
+                const auto before = dialog->property("settingsAnchor").value<QWidget *>();
+                QTest::mouseClick(jump, Qt::LeftButton);
+                const auto after = dialog->property("settingsAnchor").value<QWidget *>();
+                EXPECT_NE(before, after);
+                EXPECT_TRUE(after && stack && stack->currentWidget()->isAncestorOf(after));
+                ++secondary;
+            }
+            static_cast<QDialog *>(dialog)->reject();
+        });
+        QTest::mouseClick(button, Qt::LeftButton);
+        QApplication::processEvents();
+        EXPECT_TRUE(opened);
+    }
+    EXPECT_EQ(secondary, 3);
+}
+
+TEST(CtMigration, RotateCopyPreservesSource) {
+    workbench::WorkbenchShell shell(info(QStringLiteral("rotate")));
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    QImage input(11, 7, QImage::Format_Grayscale16);
+    input.fill(Qt::black);
+    reinterpret_cast<quint16 *>(input.scanLine(0))[0] = 32123;
+    const auto id = images.openInMemoryResultImage(input, QStringLiteral("source"));
+    ASSERT_FALSE(id.isEmpty());
+    ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.image.rotate_copy")));
+    QElapsedTimer timer;
+    timer.start();
+    while (shell.documentIds().size() == 1 && timer.elapsed() < 5000) QTest::qWait(10);
+    ASSERT_EQ(shell.documentIds().size(), 2);
+    ASSERT_NE(id, shell.activeDocumentId());
+    auto *copy = images.activeImage();
+    ASSERT_NE(copy, nullptr);
+    const auto result = copy->canvas()->rawSourceImage();
+    ASSERT_EQ(result.size(), QSize(7, 11));
+    ASSERT_EQ(result.format(), QImage::Format_Grayscale16);
+    EXPECT_EQ(reinterpret_cast<const quint16 *>(result.constScanLine(0))[6], 32123);
+    auto *source = dynamic_cast<ct::ImageWindow *>(shell.documentWidget(id));
+    ASSERT_NE(source, nullptr);
+    EXPECT_EQ(source->canvas()->rawSourceImage(), input);
 }
 
 TEST(CtMigration, FourPanesFocusAndViewStateRestore) {

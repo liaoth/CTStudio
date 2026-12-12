@@ -1,3 +1,4 @@
+#include "AppSettings.h"
 #include "AutoExposureDialog.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "acquisition/AutoExposureSession.h"
@@ -136,7 +137,17 @@ AutoExposureDialog::AutoExposureDialog(acq::AcquisitionRuntime *rt,QWidget *pare
     canvas_->onMeasurementModified=[this](proc::MeasurementItem,proc::MeasurementItem){drawRegions();}; // edits require explicit reselect and commit
     const auto fitSettings=[settings,scroll]{settings->layout()->invalidate();settings->layout()->activate();scroll->setMinimumWidth(settings->minimumSizeHint().width()+scroll->verticalScrollBar()->sizeHint().width()+scroll->frameWidth()*2);};
     connect(&theme::Events::instance(),&theme::Events::changed,this,[form,angleForm,scroll,fitSettings]{form->setRowWrapPolicy(QFormLayout::WrapAllRows);angleForm->setRowWrapPolicy(QFormLayout::WrapAllRows);QTimer::singleShot(0,scroll,fitSettings);});
-    profiles();refreshFromRuntime();
+    const auto defaults = AppSettings::instance().acquisitionDefaults();
+    mode_->setCurrentIndex(defaults.aeosMode);
+    search_->setCurrentIndex(defaults.aeosSearch);
+    budget_->setValue(defaults.aeosBudgetSeconds);
+    profiles();
+    if (runtime_) {
+        const auto key = QString::number(static_cast<int>(runtime_->devices().activePair()));
+        const int index = profile_->findData(defaults.aeosProfiles.value(key).toString());
+        if (index >= 0) profile_->setCurrentIndex(index);
+    }
+    refreshFromRuntime();
     fitSettings();
     const auto available=QGuiApplication::primaryScreen()->availableGeometry();resize(available.width()*4/5,available.height()*4/5);
 }

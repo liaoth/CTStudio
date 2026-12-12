@@ -3,6 +3,88 @@
 <TS version="2.1" language="zh_CN">
 <context>
     <name>CtStudio</name>
+    <message><source>Display Adjustments</source><translation>显示调节</translation></message>
+    <message><source>Appearance &amp; Interaction</source><translation>外观与交互</translation></message>
+    <message><source>Device management settings</source><translation>设备管理设置</translation></message>
+    <message><source>Device information and panel refresh preferences.</source><translation>查看设备信息并设置面板刷新方式。</translation></message>
+    <message><source>Device panels</source><translation>设备面板</translation></message>
+    <message><source>Active device pair</source><translation>当前设备组合</translation></message>
+    <message><source>Refresh automatically while idle</source><translation>空闲时自动刷新</translation></message>
+    <message><source>Detector and motion panels</source><translation>探测器和运动面板</translation></message>
+    <message><source>Scan control settings</source><translation>采集控制设置</translation></message>
+    <message><source>Defaults for the next Scan Recipe panel. Existing recipes and active scans keep their values.</source><translation>下次创建采集配方面板时使用这些默认值，当前配方和进行中的采集保持原值。</translation></message>
+    <message><source>Scan recipe defaults</source><translation>采集配方默认值</translation></message>
+    <message><source>AEOS settings</source><translation>曝光寻优设置</translation></message>
+    <message><source>Defaults for the next AEOS window. Profiles are validated when a session starts.</source><translation>下次创建曝光寻优窗口时使用这些默认值。开始寻优时验证工艺档案。</translation></message>
+    <message><source>Exposure optimization defaults</source><translation>曝光寻优默认值</translation></message>
+    <message><source>Semi-automatic</source><translation>半自动</translation></message>
+    <message><source>Automatic</source><translation>自动</translation></message>
+    <message><source>Default mode</source><translation>默认模式</translation></message>
+    <message><source>Quick search</source><translation>快速搜索</translation></message>
+    <message><source>Complete search</source><translation>完整搜索</translation></message>
+    <message><source>Search strategy</source><translation>搜索方式</translation></message>
+    <message><source>Search budget (seconds)</source><translation>搜索时间预算（秒）</translation></message>
+    <message><source>Use the first available profile</source><translation>使用首个可用工艺档案</translation></message>
+    <message><source>Default profile for this device pair</source><translation>当前设备组合的默认工艺档案</translation></message>
+    <message><source>Unavailable</source><translation>不可用</translation></message>
+    <message><source>Histogram</source><translation>直方图</translation></message>
+    <message><source>Optimize</source><translation>曝光寻优</translation></message>
+    <message><source>Zoom &amp; Rotate</source><translation>缩放与旋转</translation></message>
+    <message><source>Rotate copy 90°</source><translation>旋转副本 90°</translation></message>
+    <message><source>Open a still image first.</source><translation>请先打开静态图像或冻结实时图像。</translation></message>
+    <message><source>Cannot create rotated copy.</source><translation>无法创建旋转副本。</translation></message>
+    <message><source>Calibration files</source><translation>校准文件目录</translation></message>
+    <message><source>Mean</source><translation>算术平均</translation></message>
+    <message><source>Median</source><translation>中值</translation></message>
+    <message><source>Trimmed mean</source><translation>截尾平均</translation></message>
+    <message><source>Frame averaging</source><translation>多帧平均方式</translation></message>
+    <message><source>Pixel spacing</source><translation>像素尺寸</translation></message>
+    <message><source>Scale</source><translation>尺寸标定</translation></message>
+    <message><source>Acquisition</source><translation>采集</translation></message>
+    <message><source>Enhance &amp; Calibrate</source><translation>增强与校准</translation></message>
+    <message><source>Restore &amp; Fuse</source><translation>复原与融合</translation></message>
+    <message><source>Measure</source><translation>测量</translation></message>
+    <message><source>Open &amp; Import</source><translation>打开与导入</translation></message>
+    <message><source>Save &amp; Export</source><translation>保存与导出</translation></message>
+    <message><source>Zoom</source><translation>缩放</translation></message>
+    <message><source>Window / Level</source><translation>窗宽窗位</translation></message>
+    <message><source>Frequency</source><translation>频域处理</translation></message>
+    <message><source>Registration &amp; Fusion</source><translation>配准与融合</translation></message>
+    <message><source>Results</source><translation>测量结果</translation></message>
+    <message><source>Split</source><translation>分屏</translation></message>
+    <message><source>Layouts</source><translation>布局管理</translation></message>
+    <message><source>Presets</source><translation>处理预设</translation></message>
+    <message><source>History</source><translation>处理历史</translation></message>
+    <message><source>Contrast</source><translation>对比度</translation></message>
+    <message><source>Sharpen</source><translation>锐化</translation></message>
+    <message><source>Denoise</source><translation>降噪</translation></message>
+    <message><source>Restoration</source><translation>图像复原</translation></message>
+    <message><source>Arrange Windows</source><translation>窗口排列</translation></message>
+    <message><source>Edge Detection</source><translation>边缘检测</translation></message>
+    <message><source>Safety &amp; Status</source><translation>安全与状态</translation></message>
+    <message><source>Scan Control</source><translation>采集控制</translation></message>
+    <message><source>Devices</source><translation>设备管理</translation></message>
+    <message><source>AEOS</source><translation>曝光寻优 AEOS</translation></message>
+    <message><source>Appearance</source><translation>外观</translation></message>
+    <message><source>Interaction</source><translation>交互</translation></message>
+    <message><source>About</source><translation>关于</translation></message>
+    <message><source>%1 settings</source><translation>%1设置</translation></message>
+    <message><source>Search settings</source><translation>搜索设置</translation></message>
+    <message><source>Minimize to taskbar</source><translation>最小化到任务栏</translation></message>
+    <message><source>Minimize to tray</source><translation>最小化到系统托盘</translation></message>
+    <message><source>Exit application</source><translation>直接退出软件</translation></message>
+    <message><source>Choose what happens when the main window closes.</source><translation>选择主窗口关闭时的行为</translation></message>
+    <message><source>Taskbar settings</source><translation>任务栏设置</translation></message>
+    <message><source>Tray icon visibility</source><translation>托盘图标显示</translation></message>
+    <message><source>Windows controls which icons stay visible.</source><translation>托盘图标是否始终可见由 Windows 控制。</translation></message>
+    <message><source>RAW import RAW</source><translation>导入</translation></message>
+    <message><source>Header bytes</source><translation>文件头字节数</translation></message>
+    <message><source>Pixel type</source><translation>像素类型</translation></message>
+    <message><source>Big endian</source><translation>大端字节序</translation></message>
+    <message><source>Algorithm defaults</source><translation>算法默认参数</translation></message>
+    <message><source>Initial parameters for new filter sessions.</source><translation>设置新滤镜会话使用的初始参数。</translation></message>
+    <message><source>Apply</source><translation>应用</translation></message>
+    <message><source>Reset this section</source><translation>重置本组</translation></message>
     <message><source>Exposure Optimization</source><translation>曝光寻优</translation></message>
     <message><source>Device module shutdown</source><translation>设备模块关闭</translation></message>
     <message><source>Session locked</source><translation>会话已锁定</translation></message>

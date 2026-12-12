@@ -1,4 +1,5 @@
 #include "WorkbenchShellImpl.h"
+#include "CommandPanel.h"
 
 static void initWorkbenchResources() {
     Q_INIT_RESOURCE(workbench_theme_rcc);
@@ -197,7 +198,8 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->window->ribbonBar()->setTitleBarHeight(36);
     d_->window->ribbonBar()->setTabBarHeight(27);
     d_->window->ribbonBar()->setEnableShowPanelTitle(true);
-    d_->window->ribbonBar()->setPanelTitleHeight(18);
+    d_->window->ribbonBar()->setPanelTitleHeight(21);
+    d_->window->ribbonBar()->setCategoryHeight(94);
     syncRibbonVisuals();
     ads::CDockManager::setConfigFlag(ads::CDockManager::EqualSplitOnInsertion, true);
     ads::CDockManager::setConfigFlag(ads::CDockManager::DisableTabTextEliding, true);
@@ -589,22 +591,26 @@ bool WorkbenchShell::addCommand(const QString &id, QAction *action,
     if (!placement.pageId.isEmpty() || !d_->categoryIds.contains(category)) {
         d_->categoryIds.insert(category, effPageId);
     }
-    auto *panel = category->panelByName(group);
-    if (!panel) panel = category->addPanel(group);
+    auto *panel = dynamic_cast<CommandPanel *>(category->panelByName(group));
+    if (!panel) {
+        panel = new CommandPanel(group, category);
+        category->addPanel(panel);
+    }
     if (placement.size == CommandSize::MenuOnly) {
         const QString menuName = placement.menu.isEmpty() ? group : placement.menu;
         const QString key = page + QLatin1Char('/') + group + QLatin1Char('/') + menuName;
         auto *menu = d_->commandMenus.value(key).data();
         if (!menu) {
             menu = new QMenu(menuName, panel);
-            panel->addSmallMenu(menu);
+            menu->setIcon(action->icon());
+            panel->append(menu->menuAction(), false);
             d_->commandMenus.insert(key, menu);
         }
         menu->addAction(action);
     } else if (placement.size == CommandSize::Large) {
-        panel->addLargeAction(action);
+        panel->append(action, true);
     } else {
-        panel->addSmallAction(action);
+        panel->append(action, false);
     }
     d_->search->addCommand(action, page);
     return true;
@@ -847,6 +853,39 @@ QStringList WorkbenchShell::pageTitles() const {
     for (auto *page : d_->window->ribbonBar()->categoryPages())
         if (page) titles.append(page->categoryName());
     return titles;
+}
+
+bool WorkbenchShell::movePage(const QString &pageId, int index) {
+    auto *bar = d_->window->ribbonBar();
+    auto *page = d_->pagesById.value(pageId).data();
+    if (!page || index < 0 || index >= bar->categoryPages().size()) return false;
+    const int from = bar->categoryIndex(page);
+    if (from < 0) return false;
+    if (from != index) bar->moveCategory(from, index);
+    return true;
+}
+
+bool WorkbenchShell::setGroupOption(const QString &page, const QString &group, QAction *action) {
+    auto *category = d_->window->ribbonBar()->categoryByName(page);
+    auto *panel = category ? category->panelByName(group) : nullptr;
+    if (!panel || !action) return false;
+    auto *commands = dynamic_cast<CommandPanel *>(panel);
+    if (!commands) return false;
+    commands->setLauncher(action);
+    return true;
+}
+
+void WorkbenchShell::orderGroups(const QString &pageId, const QStringList &titles) {
+    auto *category = d_->pagesById.value(pageId).data();
+    if (!category) return;
+    int index = 0;
+    for (const auto &title : titles) {
+        if (auto *panel = category->panelByName(title)) {
+            const int from = category->panelIndex(panel);
+            if (from != index) category->movePanel(from, index);
+            ++index;
+        }
+    }
 }
 
 QStringList WorkbenchShell::pageIds() const {

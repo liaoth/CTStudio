@@ -634,6 +634,22 @@ ct_enable_utf8(ct_application_modules)
 set_target_properties(ct_application_modules PROPERTIES DEBUG_POSTFIX "")
 
 qt_add_executable(CTStudio WIN32 src/main.cpp)
+if(WIN32)
+    target_sources(CTStudio PRIVATE resources/brand/ctstudio.rc)
+endif()
+qt_add_resources(ct_image_core "ct_brand" PREFIX "/ct" BASE resources/brand
+    FILES resources/brand/ctstudio.ico resources/brand/options.svg
+        resources/brand/resize_image_color.svg
+        resources/brand/full_screen_maximize_color.svg
+        resources/brand/scan_dash_color.svg
+        resources/brand/split_horizontal_color.svg
+        resources/brand/split_vertical_color.svg
+        resources/brand/ruler_color.svg
+        resources/brand/triangle_color.svg
+        resources/brand/circle_line_color.svg
+        resources/brand/data_line_color.svg
+        resources/brand/draw_shape_color.svg
+        resources/brand/pentagon_color.svg)
 add_executable(AeosProfileTool tools/AeosProfileTool.cpp)
 target_link_libraries(AeosProfileTool PRIVATE ct_acquisition_core Qt6::Core)
 ct_enable_utf8(AeosProfileTool)

@@ -6,7 +6,7 @@ AEOS 工具窗口沿用 ThemeManager/UiPrimitives 的间距、字体、表格和
 
 设计数值唯一来源为 [`design/design-tokens.json`](../design/design-tokens.json)（v2.0.0，`ctstudio-design-tokens/v2`）。本文规定组件如何使用这些值，不复制四套调色板。Qt 逻辑像素由 Qt 处理系统 DPI；用户字号缩放只在 ThemeManager 中应用一次。正文不随密度降低。
 
-保留 Qt Widgets、SARibbon、ADS、WorkbenchKit、八页 Ribbon（固定 ID：`page.file`、`page.image`、`page.enhance`、`page.restore`、`page.measure`、`page.workspace`、`page.device`、`page.settings`，支持 `zh_CN` / `en_US` 双语本地化）、快捷键和业务流程。主题适配在 CTStudio 完成；WorkbenchKit 接受通用样式、图标、比例配置，不包含 CT 品牌色或设备文案。原生文件对话框遵循 Windows 外观。
+保留 Qt Widgets、SARibbon、ADS、WorkbenchKit、八页 Ribbon（固定 ID：`page.file`、`page.device`、`page.image`、`page.enhance`、`page.restore`、`page.measure`、`page.workspace`、`page.settings`，支持 `zh_CN` / `en_US` 双语本地化）、快捷键和业务流程。主题适配在 CTStudio 完成；WorkbenchKit 接受通用样式、图标、比例配置，不包含 CT 品牌色或设备文案。原生文件对话框遵循 Windows 外观。
 
 ## 2. 设计令牌与表面
 
@@ -65,13 +65,13 @@ ADS 以内容最小宽度保护可用性；重新显示与恢复布局均遵守�
 
 ThemeManager -> QPalette/QSS -> Shell 与两层 ADS -> 菜单、自动隐藏与浮动窗 -> 原生窗口边框；IconManager 在颜色变化时清缓存并刷新绑定。
 
-所有操作使用 Fluent SVG；普通操作轮廓，固定标签实心，同一语义不得混用字符图标。图形 16/20px，Ribbon 主要命令 24px；高 DPI 使用 SVG 渲染与设备像素比缓存。只更改显示外观，不重采样原图像数据。
+所有操作使用 Fluent SVG；普通操作轮廓，固定标签实心，同一语义不得混用字符图标。图形 16/20px，Ribbon 主要命令一般为 28px；高 DPI 使用 SVG 渲染与设备像素比缓存。只更改显示外观，不重采样原图像数据。
 
 ## 7. 验证与维护
 
 代表性工作区：中央图像+标签+工具栏+信息栏，设备/采集表单、运动、任务/日志和设置对话框。仅使用隔离设置及模拟设备。
 
-必须验证：主按钮对比度、全部主题映射、禁用变体、字体与密度组合、图标缓存、重新显示面板、七页 Ribbon、浮动窗、键盘操作；正常/hover/pressed/checked/focus/disabled/error 都应有实际截图。
+必须验证：主按钮对比度、全部主题映射、禁用变体、字体与密度组合、图标缓存、重新显示面板、八页 Ribbon、浮动窗、键盘操作；正常/hover/pressed/checked/focus/disabled/error 都应有实际截图。
 
 以最大化实际窗口为主，补充1280×720、1600×1000、100%/150% DPI和150%用户字号。截图保存在 out/design-language，生成图片不纳入源码提交。不得更新截图基线掩盖失败；无法验证项目应明确记录。
 
@@ -119,3 +119,19 @@ DockFocusFrame是文档/工具窗格外围强调色的唯一绘制者；ADS标�
 - **零 1px 几何抖动**：所有交互控件及 `QTabBar::tab` / `SARibbonTabBar::tab` 在全部 8 个状态下保持恒定边框宽度（如输入框/按钮恒定 `1px`、标签页底边恒定 `2px`），禁止在 `:selected` / `:hover` / `:focus` 间切换不同线宽导致布局重排。
 - **主题感知箭头与颜色控件**：SpinBox/ComboBox 箭头通过 `@CHEVRON_UP_ICON` / `@CHEVRON_DOWN_ICON` 自动随深浅主题切换高对比 SVG；颜色选择器复用 `ct::ui::ColorSwatchButton`（替代内联 QSS），业务页面零散内联 `setStyleSheet()` 全部收敛到全局 QSS 与动态属性。
 - **微动效与 Reduced Motion**：`ct::ui::SmoothTransitionHelper` 通过 `ThemeManager::motionDurationMs()` 统一驱动 `80 ms`（悬停）与 `120 ms`（状态横幅脉冲）`OutCubic` 过渡；当开启「减少动效 (Reduced Motion)」后持续时间为 `0 ms`，同步瞬时完成状态切换，不触发计时器轮询。
+
+## 工作流程功能区与图标
+
+文件 → 采集 → 图像 → 增强与校准 → 复原与融合 → 测量 → 工作区 → 设置。设备页的稳定 ID 保持为 `page.device`。采集状态和紧急关束保留在全局安全栏。右下角箭头可用 Tab 聚焦、空格打开，标题为命令区预留两侧等宽空间。设备管理、采集控制和 AEOS 角标各自打开设置中心对应页面。箭头使用次级文字色，按分组右下边界对齐，悬停与键盘聚焦时提升对比。启动器由实际可聚焦的 18 × 18 按钮绘制。12 × 12 SVG 左上为直角框，右下为斜箭头。图形到右侧分隔线内缘和下边界均为 3 个逻辑像素。针对没有独立参数的命令分组，角标打开筛选至该分组的快捷键设置。
+
+应用标识使用扫描环、扇束与检测体，母版及小尺寸版保存在 resources/brand。EXE 和 Qt 共用九尺寸 ICO。功能图标从原有 Fluent SVG 按实际物理像素渲染，颜色取自 iconColors。常态区分功能，悬停调节明度，选中和禁用跟随主题，高对比度优先保证辨识。系统文件选择器与系统文件图标沿用平台外观。
+
+设置搜索可按页面及字段名称定位。应用后更新取消基线，分组入口的重置仅针对对应参数，侧栏切页后重置当前设置页，算法页仅重置当前算法。关闭默认最小化至任务栏，托盘不可用时退回任务栏。显式退出继续执行原有安全收束。
+
+### 分组与可达性
+
+八个页签依次有 4、4、4、5、5、5、4、4 个分组。显示调节、外观与交互、诊断与关于三个设置窗口在底部另有直达直方图、交互、关于的按钮，保留合并前的参数定位。启动器与命令分开，布局变化不移动启动器到下拉菜单。
+
+SARibbon 管理页签和分组。WorkbenchKit 的 CommandPanel 先给标题和角标留空间，再按命令文字、图形和菜单指示符的实际宽度给各组分配剩余空间。两行小按钮按同列较宽的一项计宽。优先保留排在前面的命令，尾部整列移至更多菜单。放不下首列时保留整组菜单、标题与设置入口。菜单复用原 QAction，保留权限、禁用状态、快捷键及子菜单。
+
+设计稿使用逻辑像素。命令绘制在独立的图形和标签区域内，Qt 图标引擎按绘制设备换算一次物理尺寸。resources/brand 下的双色 SVG 明确定义轮廓与色面，不推测封闭空白的语义。禁用和高对比度使用主题前景色。

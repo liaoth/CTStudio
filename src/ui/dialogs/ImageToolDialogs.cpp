@@ -433,7 +433,7 @@ void FilterParameterDialog::rebuildParameterForm() {
     if (!currentAlgo_) return;
 
     const auto saved = savedParamsByAlgo_.value(
-        currentAlgo_->id(), currentAlgo_->defaultParameters());
+        currentAlgo_->id(), AppSettings::instance().filterDefaults(currentAlgo_->id()));
     for (const auto &desc : currentAlgo_->parameterSchema()) {
         QWidget *editor = nullptr;
         const QVariant val = saved.contains(desc.key) ? saved.value(desc.key) : desc.defaultValue;

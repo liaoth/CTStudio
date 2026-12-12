@@ -45,7 +45,8 @@ void WorkbenchShell::setInterfaceScale(int percent) {
                            QApplication::fontMetrics().height());
     ribbon->setTitleBarHeight(qMax(qRound(36 * scale), fontH + 12));
     ribbon->setTabBarHeight(qMax(qRound(27 * scale), fontH + 6));
-    ribbon->setPanelTitleHeight(qMax(qRound(18 * scale), fontH + 4));
+    ribbon->setPanelTitleHeight(qMax(20, fontH + 4));
+    ribbon->setCategoryHeight(qMax(94, 3 * fontH + 36));
     ribbon->updateRibbonGeometry();
     if (auto *buttons = d_->window->windowButtonBar()) {
         buttons->setButtonWidthStretch(1, 1, 1);

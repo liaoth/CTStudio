@@ -3,6 +3,86 @@
 <TS version="2.1" language="en_US">
 <context>
     <name>CtStudio</name>
+    <message><source>Device management settings</source><translation>Device management settings</translation></message>
+    <message><source>Device information and panel refresh preferences.</source><translation>Device information and panel refresh preferences.</translation></message>
+    <message><source>Device panels</source><translation>Device panels</translation></message>
+    <message><source>Active device pair</source><translation>Active device pair</translation></message>
+    <message><source>Refresh automatically while idle</source><translation>Refresh automatically while idle</translation></message>
+    <message><source>Detector and motion panels</source><translation>Detector and motion panels</translation></message>
+    <message><source>Scan control settings</source><translation>Scan control settings</translation></message>
+    <message><source>Defaults for the next Scan Recipe panel. Existing recipes and active scans keep their values.</source><translation>Defaults for the next Scan Recipe panel. Existing recipes and active scans keep their values.</translation></message>
+    <message><source>Scan recipe defaults</source><translation>Scan recipe defaults</translation></message>
+    <message><source>AEOS settings</source><translation>AEOS settings</translation></message>
+    <message><source>Defaults for the next AEOS window. Profiles are validated when a session starts.</source><translation>Defaults for the next AEOS window. Profiles are validated when a session starts.</translation></message>
+    <message><source>Exposure optimization defaults</source><translation>Exposure optimization defaults</translation></message>
+    <message><source>Semi-automatic</source><translation>Semi-automatic</translation></message>
+    <message><source>Automatic</source><translation>Automatic</translation></message>
+    <message><source>Default mode</source><translation>Default mode</translation></message>
+    <message><source>Quick search</source><translation>Quick search</translation></message>
+    <message><source>Complete search</source><translation>Complete search</translation></message>
+    <message><source>Search strategy</source><translation>Search strategy</translation></message>
+    <message><source>Search budget (seconds)</source><translation>Search budget (seconds)</translation></message>
+    <message><source>Use the first available profile</source><translation>Use the first available profile</translation></message>
+    <message><source>Default profile for this device pair</source><translation>Default profile for this device pair</translation></message>
+    <message><source>Unavailable</source><translation>Unavailable</translation></message>
+    <message><source>Histogram</source><translation>Histogram</translation></message>
+    <message><source>Optimize</source><translation>Optimize</translation></message>
+    <message><source>Zoom &amp; Rotate</source><translation>Zoom &amp; Rotate</translation></message>
+    <message><source>Rotate copy 90°</source><translation>Rotate copy 90°</translation></message>
+    <message><source>Open a still image first.</source><translation>Open a still image first.</translation></message>
+    <message><source>Cannot create rotated copy.</source><translation>Cannot create rotated copy.</translation></message>
+    <message><source>Calibration files</source><translation>Calibration files</translation></message>
+    <message><source>Mean</source><translation>Mean</translation></message>
+    <message><source>Median</source><translation>Median</translation></message>
+    <message><source>Trimmed mean</source><translation>Trimmed mean</translation></message>
+    <message><source>Frame averaging</source><translation>Frame averaging</translation></message>
+    <message><source>Pixel spacing</source><translation>Pixel spacing</translation></message>
+    <message><source>Scale</source><translation>Scale</translation></message>
+    <message><source>Acquisition</source><translation>Acquisition</translation></message>
+    <message><source>Enhance &amp; Calibrate</source><translation>Enhance / Calibrate</translation></message>
+    <message><source>Restore &amp; Fuse</source><translation>Restore / Fuse</translation></message>
+    <message><source>Measure</source><translation>Measure</translation></message>
+    <message><source>Open &amp; Import</source><translation>Open &amp; Import</translation></message>
+    <message><source>Save &amp; Export</source><translation>Save &amp; Export</translation></message>
+    <message><source>Zoom</source><translation>Zoom</translation></message>
+    <message><source>Window / Level</source><translation>Window / Level</translation></message>
+    <message><source>Frequency</source><translation>Frequency</translation></message>
+    <message><source>Registration &amp; Fusion</source><translation>Registration &amp; Fusion</translation></message>
+    <message><source>Results</source><translation>Results</translation></message>
+    <message><source>Split</source><translation>Split</translation></message>
+    <message><source>Layouts</source><translation>Layouts</translation></message>
+    <message><source>Presets</source><translation>Presets</translation></message>
+    <message><source>History</source><translation>History</translation></message>
+    <message><source>Contrast</source><translation>Contrast</translation></message>
+    <message><source>Sharpen</source><translation>Sharpen</translation></message>
+    <message><source>Denoise</source><translation>Denoise</translation></message>
+    <message><source>Restoration</source><translation>Restoration</translation></message>
+    <message><source>Arrange Windows</source><translation>Arrange Windows</translation></message>
+    <message><source>Edge Detection</source><translation>Edge Detection</translation></message>
+    <message><source>Safety &amp; Status</source><translation>Safety &amp; Status</translation></message>
+    <message><source>Scan Control</source><translation>Scan Control</translation></message>
+    <message><source>Devices</source><translation>Devices</translation></message>
+    <message><source>AEOS</source><translation>AEOS</translation></message>
+    <message><source>Appearance</source><translation>Appearance</translation></message>
+    <message><source>Interaction</source><translation>Interaction</translation></message>
+    <message><source>About</source><translation>About</translation></message>
+    <message><source>%1 settings</source><translation>%1 settings</translation></message>
+    <message><source>Search settings</source><translation>Search settings</translation></message>
+    <message><source>Minimize to taskbar</source><translation>Minimize to taskbar</translation></message>
+    <message><source>Minimize to tray</source><translation>Minimize to tray</translation></message>
+    <message><source>Exit application</source><translation>Exit application</translation></message>
+    <message><source>Choose what happens when the main window closes.</source><translation>Choose what happens when the main window closes.</translation></message>
+    <message><source>Taskbar settings</source><translation>Taskbar settings</translation></message>
+    <message><source>Tray icon visibility</source><translation>Tray icon visibility</translation></message>
+    <message><source>Windows controls which icons stay visible.</source><translation>Windows controls which icons stay visible.</translation></message>
+    <message><source>RAW import RAW</source><translation>RAW import RAW</translation></message>
+    <message><source>Header bytes</source><translation>Header bytes</translation></message>
+    <message><source>Pixel type</source><translation>Pixel type</translation></message>
+    <message><source>Big endian</source><translation>Big endian</translation></message>
+    <message><source>Algorithm defaults</source><translation>Algorithm defaults</translation></message>
+    <message><source>Initial parameters for new filter sessions.</source><translation>Initial parameters for new filter sessions.</translation></message>
+    <message><source>Apply</source><translation>Apply</translation></message>
+    <message><source>Reset this section</source><translation>Reset this section</translation></message>
     <message><source>Exposure Optimization</source><translation>Exposure Optimization</translation></message>
     <message><source>Device module shutdown</source><translation>Device module shutdown</translation></message>
     <message><source>Session locked</source><translation>Session locked</translation></message>
@@ -202,7 +282,7 @@ Stop safely and switch to %1 now?</translation>
     </message>
     <message>
         <source>Area DR Exposure (Area DR)</source>
-        <translation>Area DR Exposure (Area DR)</translation>
+        <translation>Area DR Exposure</translation>
     </message>
     <message>
         <source>Area Live Preview (Preview)</source>
@@ -1814,7 +1894,7 @@ Motion status: %2</translation>
     </message>
     <message>
         <source>Window/Level Map</source>
-        <translation>Window/Level Map</translation>
+        <translation>W/L Map</translation>
     </message>
     <message>
         <source>Window/Level · Gamma · Interactive Grayscale Histogram</source>

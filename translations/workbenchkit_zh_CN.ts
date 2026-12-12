@@ -152,4 +152,8 @@
         <translation>恢复布局前工作区文档集合已变更，操作已取消</translation>
     </message>
 </context>
+<context>
+    <name>WorkbenchShell</name>
+    <message><source>More</source><translation>更多</translation></message>
+</context>
 </TS>

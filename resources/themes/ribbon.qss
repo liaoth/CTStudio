@@ -20,7 +20,7 @@ SARibbonPanel {
     color: @TEXT_PRI;
     border: none;
     border-right: 1px solid @BORDER_SUB;
-    margin: 2px 0px;
+    margin: 0;
 }
 SARibbonPanelLabel {
     color: @TEXT_SEC;
@@ -29,8 +29,21 @@ SARibbonPanelLabel {
     font-size: @PT_SMALLpt;
     padding-top: 1px;
 }
+QToolButton#groupOptions {
+    color: @TEXT_SEC;
+    background: transparent;
+    border: 1px solid transparent;
+    padding: 0;
+}
+QToolButton#groupOptions:hover, QToolButton#groupOptions:focus {
+    color: @ACCENT;
+    background: @CTRL_HOVER;
+}
+QToolButton#groupOptions:pressed {
+    background: @CTRL_PRESS;
+}
 SARibbonSeparatorWidget {
-    background: @BORDER_DEF;
+    background: @COMMAND_BG;
 }
 SARibbonTabBar::tab {
     color: @TEXT_SEC;
@@ -52,7 +65,7 @@ SARibbonTabBar::tab:selected {
     font-weight: 600;
     border-bottom: 2px solid @FOCUS;
 }
-SARibbonToolButton {
+QToolButton#ribbonCommand {
     color: @TEXT_PRI;
     background: transparent;
     border: 1px solid transparent;
@@ -60,20 +73,20 @@ SARibbonToolButton {
     padding: 3px 6px;
     font-size: @PT_BODYpt;
 }
-SARibbonToolButton:hover {
+QToolButton#ribbonCommand:hover {
     background: @CTRL_HOVER;
     border-color: @BORDER_DEF;
 }
-SARibbonToolButton:pressed {
+QToolButton#ribbonCommand:pressed {
     background: @CTRL_PRESS;
     border-color: @BORDER_STRONG;
 }
-SARibbonToolButton:checked {
+QToolButton#ribbonCommand:checked {
     background: @SEL_BG;
     border-color: @ACCENT;
     color: @TEXT_PRI;
 }
-SARibbonToolButton:disabled {
+QToolButton#ribbonCommand:disabled {
     color: @TEXT_DIS;
 }
 QLabel#WorkbenchTitleContext {
@@ -135,6 +148,8 @@ SARibbonSystemToolButton#SACloseWindowButton:hover {
 SARibbonTabBar::tab:selected:hover { background: @TAB_HOVER; }
 SARibbonTabBar::tab:pressed { background: @TAB_PRESSED; }
 SARibbonTabBar:focus { border-bottom: 2px dashed @FOCUS; }
-SARibbonToolButton:focus { border: 1px dashed @BORDER_FOCUS; }
-SARibbonToolButton:checked:hover { background: @ROW_SEL_HOVER; }
-SARibbonToolButton:checked:pressed { background: @CTRL_PRESS; }
+QToolButton#ribbonCommand:focus { border: 1px dashed @BORDER_FOCUS; }
+QToolButton#ribbonCommand:checked:hover { background: @ROW_SEL_HOVER; }
+QToolButton#ribbonCommand:checked:pressed { background: @CTRL_PRESS; }
+
+QToolButton#groupOptions:focus { border: 1px dashed @BORDER_FOCUS; }

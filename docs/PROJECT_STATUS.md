@@ -68,3 +68,8 @@
 历史管线探针的关键结果：`pendingB=1 executedB=1`；换图后像素保持 9000 且非实时来源；并发保存关闭 `closed=0 exists=1`；旧 UI 回调未覆盖新像素；4K/8 ROI 提交低于当次毫秒计时分辨率；重绑定 `oldCount=0 newCount=1`；实时刷新关闭 `proceed=1 liveDirty=0`。这些是局部正确性证据，不是零成本、端到端帧率或真机安全保证。
 
 2026-12-02 按用户清理授权删除 8 份已被现行规范、源码地图和审查结果覆盖的早期文档。清理前 25 个 docs 文件及根 README 已备份到 `out/acceptance/docs-cleanup-20261202/docs-before.zip`，逐文件 SHA-256 清单位于同目录 `manifest.json`；删除名单与替代关系见同目录 `cleanup-result.json`。未闭环的设备与采集历史审查、当前问题汇总、UI 验收及所有契约保留。历史失败原文仍可由备份或 Git 恢复。
+
+
+## 功能区和设置更新（2026-12-12）
+
+工作流程功能区由 src/modules 下的 RibbonBuilder、DeviceModule、LogAndSettingsModules 组合。功能区入口与常驻应用设置共用 SettingsDialog。应用标识在 resources/brand，彩色图标由 IconManager 和设计令牌提供。默认关闭方式为任务栏最小化。

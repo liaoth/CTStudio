@@ -229,7 +229,7 @@ TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
     QString docId;
     ASSERT_TRUE(images.openSample(0, &docId));
     shell.activateDocument(docId);
-    shell.setCurrentPage(QStringLiteral("测量工具"));
+    shell.setCurrentPage(QStringLiteral("测量"));
     pumpEvents(60);
 
     if (auto *win = images.activeImage()) {
@@ -291,7 +291,7 @@ TEST(CtVisual, CaptureAndValidateAllThemesAndWindows) {
     pumpEvents(60);
 
     // 4. Floating Filter Parameter Dialog + New Studio Dialogs
-    shell.setCurrentPage(QStringLiteral("图像增强与校准"));
+    shell.setCurrentPage(QStringLiteral("增强与校准"));
     images.openFilterDialog(QStringLiteral("denoise.bm3d"));
     pumpEvents(60);
     ASSERT_NE(images.filterDialog(), nullptr);
@@ -1322,12 +1322,12 @@ TEST(CtVisual, BilingualRibbonAndStablePageIds) {
 
     const QStringList expectedIds{
         QString::fromLatin1(ct::pages::kFile),
+        QString::fromLatin1(ct::pages::kDevice),
         QString::fromLatin1(ct::pages::kImage),
         QString::fromLatin1(ct::pages::kEnhance),
         QString::fromLatin1(ct::pages::kRestore),
         QString::fromLatin1(ct::pages::kMeasure),
         QString::fromLatin1(ct::pages::kWorkspace),
-        QString::fromLatin1(ct::pages::kDevice),
         QString::fromLatin1(ct::pages::kSettings)
     };
 
@@ -1384,16 +1384,16 @@ TEST(CtVisual, BilingualRibbonAndStablePageIds) {
     EXPECT_EQ(zhIds, expectedIds);
     EXPECT_EQ(enIds, expectedIds);
     EXPECT_EQ(zhTitles, (QStringList{
-        QStringLiteral("文件"), QStringLiteral("图像"),
-        QStringLiteral("图像增强与校准"), QStringLiteral("高级复原与融合"),
-        QStringLiteral("测量工具"), QStringLiteral("工作区"),
-        QStringLiteral("设备"), QStringLiteral("设置")
+        QStringLiteral("文件"), QStringLiteral("采集"), QStringLiteral("图像"),
+        QStringLiteral("增强与校准"), QStringLiteral("复原与融合"),
+        QStringLiteral("测量"), QStringLiteral("工作区"),
+        QStringLiteral("设置")
     }));
     EXPECT_EQ(enTitles, (QStringList{
-        QStringLiteral("File"), QStringLiteral("Image"),
-        QStringLiteral("Enhancement / Calibration"), QStringLiteral("Restoration / Fusion"),
-        QStringLiteral("Measurement Tools"), QStringLiteral("Workspace"),
-        QStringLiteral("Device"), QStringLiteral("Settings")
+        QStringLiteral("File"), QStringLiteral("Acquisition"), QStringLiteral("Image"),
+        QStringLiteral("Enhance / Calibrate"), QStringLiteral("Restore / Fuse"),
+        QStringLiteral("Measure"), QStringLiteral("Workspace"),
+        QStringLiteral("Settings")
     }));
 }
 

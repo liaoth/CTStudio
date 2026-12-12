@@ -94,3 +94,8 @@ filters, and metrology tools are cleanly layered:
 - **Adding a measurement tool**: implement `ct::proc::IMeasurementToolDescriptor`
   (in `src/processing/MetrologyFramework.h`) and register it in
   `MeasurementToolRegistry::instance()`.
+
+
+## 功能区和设置更新（2026-12-12）
+
+模块先注册命令与稳定 pageId，组合完成后由宿主通过 movePage 调整流程顺序。每个页面与分组只绑定一个 setGroupOption 动作。动作应归属窗口，使用可访问名称并仅打开设置或配置面板，不得直接触发设备动作。
