@@ -35,6 +35,7 @@ in vec2 v_uv;
 out vec4 fragColor;
 
 uniform sampler2D u_imageTex;
+uniform int u_smooth;
 uniform sampler2D u_lutTex;
 uniform float u_rawScale;
 uniform float u_low;
@@ -45,27 +46,46 @@ uniform int u_highlightSat;
 uniform float u_highlightLow;
 uniform float u_highlightHigh;
 
-void main() {
-    float rawVal = texture(u_imageTex, v_uv).r * u_rawScale;
+// Match DisplayPreparationService and SoftwareImageViewport: window each
+// source texel and look up its discrete display color BEFORE resampling.
+vec3 displayColor(ivec2 pixel) {
+    float rawVal = texelFetch(u_imageTex, pixel, 0).r * u_rawScale;
     if (u_highlightSat != 0) {
-        if (rawVal >= u_highlightHigh) {
-            fragColor = vec4(1.0, 0.25098, 0.2, 1.0);
-            return;
-        }
-        if (rawVal <= u_highlightLow) {
-            fragColor = vec4(0.14902, 0.54902, 1.0, 1.0);
-            return;
-        }
+        if (rawVal >= u_highlightHigh) return vec3(255, 64, 51) / 255.0;
+        if (rawVal <= u_highlightLow) return vec3(38, 140, 255) / 255.0;
     }
-    float mapped = clamp((rawVal - u_low) * u_invWidth, 0.0, 1.0);
-    if (abs(u_invGamma - 1.0) > 1e-6 && mapped > 0.0 && mapped < 1.0) {
+    // Float32 uses the same 16-bit display index as the CPU. Rounding
+    // also recovers the integer source code from normalized R8/R16.
+    float index = (isnan(rawVal) || isinf(rawVal)) ? 0.0
+        : floor(clamp(rawVal, 0.0, 65535.0) + 0.5);
+    float mapped = clamp((index - u_low) * u_invWidth, 0.0, 1.0);
+    if (u_invGamma != 1.0 && mapped > 0.0 && mapped < 1.0)
         mapped = pow(mapped, u_invGamma);
+    if (u_invert != 0) mapped = 1.0 - mapped;
+    int gray = int(mapped * 255.0 + 0.5);
+    return texelFetch(u_lutTex, ivec2(gray, 0), 0).rgb;
+}
+
+void main() {
+    ivec2 size = textureSize(u_imageTex, 0);
+    vec2 coord = v_uv * vec2(size);
+    if (u_smooth == 0) {
+        fragColor = vec4(displayColor(clamp(ivec2(coord), ivec2(0), size - 1)), 1.0);
+        return;
     }
-    if (u_invert != 0) {
-        mapped = 1.0 - mapped;
+    vec2 pos = clamp(coord - 0.5, vec2(0.0), vec2(size - 1));
+    ivec2 lo = ivec2(pos);
+    ivec2 hi = min(lo + 1, size - 1);
+    vec2 weight = fract(pos);
+    vec3 first = displayColor(lo);
+    // Avoid three extra color evaluations for pixel-aligned 1:1 rendering.
+    if (weight == vec2(0.0)) {
+        fragColor = vec4(first, 1.0);
+        return;
     }
-    float u = (mapped * 255.0 + 0.5) / 256.0;
-    fragColor = vec4(texture(u_lutTex, vec2(u, 0.5)).rgb, 1.0);
+    vec3 top = mix(first, displayColor(ivec2(hi.x, lo.y)), weight.x);
+    vec3 bottom = mix(displayColor(ivec2(lo.x, hi.y)), displayColor(hi), weight.x);
+    fragColor = vec4(mix(top, bottom, weight.y), 1.0);
 }
 )GLSL";
 
@@ -266,6 +286,7 @@ void OpenGLImageViewport::initializeGL() {
     }
 
     locNdcRect_ = program_->uniformLocation("u_ndcRect");
+    locSmooth_ = program_->uniformLocation("u_smooth");
     locImageTex_ = program_->uniformLocation("u_imageTex");
     locLutTex_ = program_->uniformLocation("u_lutTex");
     locRawScale_ = program_->uniformLocation("u_rawScale");
@@ -309,6 +330,8 @@ void OpenGLImageViewport::initializeGL() {
     glGenBuffers(2, overlayPbos_.data());
     glGenTextures(1, &imageTex_);
     glBindTexture(GL_TEXTURE_2D, imageTex_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
@@ -319,8 +342,8 @@ void OpenGLImageViewport::initializeGL() {
     glBindTexture(GL_TEXTURE_2D, lutTex_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -606,11 +629,10 @@ void OpenGLImageViewport::paintGL() {
             const float invWidth = static_cast<float>(1.0 / widthSafe);
             const float invGamma = static_cast<float>(1.0 / std::max(0.05, params_.gamma));
 
-            const GLint filter = params_.smoothFiltering ? GL_LINEAR : GL_NEAREST;
-
             program_->bind();
             program_->setUniformValue(locNdcRect_, x0, yTop, x1, yBot);
             program_->setUniformValue(locImageTex_, 0);
+            program_->setUniformValue(locSmooth_, params_.smoothFiltering ? 1 : 0);
             program_->setUniformValue(locLutTex_, 1);
             program_->setUniformValue(locRawScale_, rawScale);
             program_->setUniformValue(locLow_, low);
@@ -623,8 +645,6 @@ void OpenGLImageViewport::paintGL() {
 
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, imageTex_);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, lutTex_);

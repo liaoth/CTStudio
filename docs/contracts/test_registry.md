@@ -52,7 +52,7 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
   - `CtAcquisitionTest.DiagnosticBundleExportsRedactedArchiveWithoutCredentialsOrRawImages`：验证 `exportDiagnosticBundle` + `inspectZipArchive` 导出标准 ZLIB `.zip` 离线诊断包，对口令/Token/`<USER_HOME>` 脱敏且强制排除 `users.json`、`.raw` 与 `.tif`。
   - `CtVisual.CuratedFluentIconsAndRbacDialogsRenderCleanly`：验证全部已注册 `ct.*` 命令均从 `:/icons/fluent` `.rcc` 解析非空 Fluent 图标，并渲染 `LoginDialog`（`login-dialog-dark.png`）与 `SettingsDialog` RBAC 管理页（`settings-rbac-dark.png`）。
 - Stage 3 新增自动化验证（`tests/CtImagePipelineTest.cpp`）：
-  - `CtImagePipeline.ViewportGpuAndSoftwareRenderParityWithinOneLevel`：验证 `Gray8` / `Gray16` / `Float32` 与 default / narrow-gamma-invert / `HotIron` LUT 组合下 OpenGL 3.3 Core 与 `SoftwareImageViewport` 像素一致（最大差异 $\le 1/255$），且连续调节 W/L/LUT 时源纹理不发生额外重传。
+  - `CtImagePipeline.ViewportGpuAndSoftwareRenderParityWithinOneLevel`：验证 `Gray8` / `Gray16` / `Float32` 与 default / narrow-gamma-invert / `HotIron` LUT 组合下 OpenGL 3.3 Core 与 `SoftwareImageViewport` 像素一致（最大差异 $\le 1/255$），且连续调节 W/L/LUT 时源纹理不发生额外重传。遍历中心行有效区域的每个像素，在原始比例和额外 125% 图像缩放下检查非线性映射与伪彩色。GoogleTest XML 记录渲染器及各组合的最大通道差。单独以 QT_SCALE_FACTOR=1、1.25、1.5、1.75、2 运行可复核不同设备缩放。
   - `CtImagePipeline.ViewportAdsFloatDockStressPreservesPixelsAndRecoversContext`：验证 `WorkbenchShell` + ADS 对浮动/停靠反复切换 5 轮时保留源图像与测量状态、重建 GL 上下文后渲染一致，并可手动无缝降级至 CPU 软件后端。
   - `CtImagePipeline.ViewportHighRes3072WindowLevelAndLivePreviewBenchmark`：对 `3072×3072 Mono16` 执行 60 帧连续 W/L 拖拽与 30 帧实时帧上传渲染，输出性能报告 `benchmark_report.md`。
 - Stage 4 新增自动化验证（`tests/CtPluginHostTest.cpp` + `CtVisual` 扩展）：

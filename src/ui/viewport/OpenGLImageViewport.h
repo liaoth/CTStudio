@@ -111,6 +111,7 @@ private:
 
     // Cached uniform locations
     int locNdcRect_ = -1;
+    int locSmooth_ = -1;
     int locImageTex_ = -1;
     int locLutTex_ = -1;
     int locRawScale_ = -1;
