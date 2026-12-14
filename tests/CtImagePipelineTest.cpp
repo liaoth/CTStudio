@@ -25,6 +25,7 @@
 #include <QFile>
 #include <QImage>
 #include <QImageReader>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QOpenGLWidget>
@@ -3426,6 +3427,12 @@ TEST(CtImagePipeline, MeasurementCommitUndoRedoAndAsyncMetrologyRefreshOverlay) 
     };
 
     ct::ImageWindow win(QStringLiteral("doc.metrology.refresh"));
+    auto *probe = win.findChild<QLabel *>(QStringLiteral("ImageProbe"));
+    ASSERT_NE(probe, nullptr);
+    // Exercise wide font metrics even on hosts whose default fonts fit.
+    auto probeFont = probe->font();
+    probeFont.setStretch(QFont::ExtraExpanded);
+    probe->setFont(probeFont);
     auto buf = ct::imaging::ImageBuffer::createFilled(
         256, 256, ct::imaging::PixelFormat::Gray16, 16,
         ct::imaging::IntensitySemantics::RawDetectorCounts, [](cv::Mat &m) {
@@ -3467,6 +3474,9 @@ TEST(CtImagePipeline, MeasurementCommitUndoRedoAndAsyncMetrologyRefreshOverlay) 
     QApplication::processEvents();
 
     const QImage draftFrame = canvas->captureRenderedViewport();
+    ASSERT_FALSE(draftFrame.isNull());
+    ASSERT_EQ(draftFrame.size(), baselineFrame.size())
+        << "Changing the pixel readout must not resize the viewport";
     EXPECT_GT(countDiffPixels(draftFrame, baselineFrame), 20);
 
     QMouseEvent release(QEvent::MouseButtonRelease, p2, canvas->mapToGlobal(p2),

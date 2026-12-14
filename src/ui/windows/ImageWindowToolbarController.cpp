@@ -67,6 +67,41 @@ public:
 
 } // namespace
 
+// Mouse coordinates and pixel values vary in length. They must not change the
+// minimum width of the image window while the user is drawing a measurement.
+class ImageWindow::ProbeLabel final : public QLabel {
+public:
+    explicit ProbeLabel(QWidget *parent) : QLabel(parent) {
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        setTextFormat(Qt::PlainText);
+    }
+
+    void setReading(const QString &reading) {
+        if (reading_ == reading) return;
+        reading_ = reading;
+        refresh();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QLabel::resizeEvent(event);
+        refresh();
+    }
+
+    void changeEvent(QEvent *event) override {
+        QLabel::changeEvent(event);
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
+            refresh();
+    }
+
+private:
+    void refresh() {
+        const QString visible = fontMetrics().elidedText(reading_, Qt::ElideRight, contentsRect().width());
+        if (text() != visible) setText(visible);
+    }
+    QString reading_;
+};
+
 void ImageWindow::buildUi() {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -335,7 +370,7 @@ void ImageWindow::buildUi() {
     satLabel_ = new QLabel(statusBar);
     satLabel_->setObjectName(QStringLiteral("PanelBadge"));
     satLabel_->setVisible(false);
-    probeLabel_ = new QLabel(statusBar);
+    probeLabel_ = new ProbeLabel(statusBar);
     probeLabel_->setVisible(AppSettings::instance().showPixelProbe());
     zoomLabel_ = new QLabel(statusBar);
     zoomLabel_->setObjectName(QStringLiteral("ImageZoom"));
@@ -378,8 +413,7 @@ void ImageWindow::buildUi() {
     crosshairBar_->setVisible(false);
     statusLayout->addWidget(crosshairBar_);
 
-    statusLayout->addStretch(1);
-    statusLayout->addWidget(probeLabel_);
+    statusLayout->addWidget(probeLabel_, 1);
     layout->addWidget(statusBar);
 
     connect(crosshairXSpin_, &QSpinBox::valueChanged, this, [this](int x) {
@@ -590,7 +624,7 @@ void ImageWindow::updateStatusPresentation() {
                         ? QCoreApplication::translate("CtStudio", "Pixel —") : probeText_;
     if (effectiveW < 400 && !probe.isEmpty())
         probe = probe.section(QStringLiteral(" · "), 0, 0).remove(QCoreApplication::translate("CtStudio", "Pixel "));
-    if (probeLabel_->text() != probe) probeLabel_->setText(probe);
+    probeLabel_->setReading(probe);
     if (probeLabel_->toolTip() != probeText_) probeLabel_->setToolTip(probeText_);
 }
 

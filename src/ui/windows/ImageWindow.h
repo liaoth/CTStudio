@@ -288,7 +288,8 @@ private:
     QLabel *wlLabel_ = nullptr;
     QLabel *satLabel_ = nullptr;
     QLabel *zoomLabel_ = nullptr;
-    QLabel *probeLabel_ = nullptr;
+    class ProbeLabel;
+    ProbeLabel *probeLabel_ = nullptr;
     QScrollBar *verticalScroll_ = nullptr;
     QScrollBar *horizontalScroll_ = nullptr;
     QWidget *scrollCorner_ = nullptr;

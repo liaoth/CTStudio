@@ -78,13 +78,13 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
   - `CtVisual.OpenGLPrewarmPreventsFirstImageWindowRecreation`：验证 `ImageModule::registerWith()` 自身挂载 `OpenGLSurfacePrewarm` 后打开首张图像主窗体 `winId()` 保持不变（零顶层 HWND 销毁重建闪烁）。
   - `CtVisual.MouseClickDoesNotLeavePurpleFocusBorder`：验证鼠标点击 `SARibbonTabBar` 与按钮不激活 `uiKeyboardFocus`，仅 `Qt::TabFocusReason` 触发并在失焦后清零。
   - `CtVisual.SafetyTitlebarFitsAt960Px150PercentAcrossLanguagesAndStates`：在中英文（`zh_CN`/`en_US`）、150% 字号、`960×650` 窄窗与工程师登录下依次遍历 `Idle` / `X-RAY ON` / `FaultLocked`，校验安全栏不越界、与窗口按钮/搜索区零重叠，且 `软件关束`/`故障复位` 在主窗体边界内并通过 `childAt` 真实命中。
-  - `CtVisual.EmptyWorkspaceGuideActionsReachableAt960Px150Percent`：在默认左右停靠栏可见、零文档、`960×650` 窄窗与 `150%` 字号（`en_US` 与 `zh_CN`）下校验空工作区引导三按钮均完整可见、逐级祖先无裁切、互相零重叠且 `childAt` 命中按钮本身，并验证 `1280×720` / `100%` 恢复单行横向排布与完整文案。
+  - `CtVisual.EmptyWorkspaceGuideActionsReachableAt960Px150Percent`：在默认左右停靠栏可见、零文档、`960×650` 窄窗与 `150%` 字号（`en_US` 与 `zh_CN`）下校验空工作区引导三按钮均完整可见、逐级祖先无裁切、互相零重叠且 `childAt` 命中按钮本身，并在 1280×720、100% 字号下按正常启动流程调用 WorkbenchShell::applyInitialPanelSizes，验证三个按钮恢复单行横排、文本与完整无障碍名称一致且没有被祖先裁切。
   - `CtAcquisitionTest.RbacAuthLockoutAuditBindingAndPrivilegeEnforcement`（扩展）：验证 `checkIdleTimeout()` 边沿触发（锁定后重复调用返回 `false`）及基础 `Operator` 角色不误触发闲置锁屏。
 - 第二批界面打磨与 i18n 收口新增验证（`WorkbenchKitTest` + `tools/check-repository.py`）：
   - `WorkbenchKitTest.EmptyWorkspacePlaceholderFollowsDocumentLifecycle`：验证空工作区引导占位控件在 0 文档显示、打开文档隐藏、关至 0 文档恢复及同步隐藏 `+` 按钮。
   - `tools/check-repository.py`：`migrated_i18n_files` 扩展覆盖工作区/窗体/画布/`ImageModule`/`DeviceModule`/设备控制面板（CMake `qt_add_lrelease` 负责 `.qm` 目录编译，脚本校验 XML 良构性与零裸中文）。
 - 2026-12-08 / 测量叠加层即时刷新回归（`CtImagePipelineTest`）：
-  - `CtImagePipeline.MeasurementCommitUndoRedoAndAsyncMetrologyRefreshOverlay`：在真实渲染的 `ImageWindow`（启用 `autoEdge`）上模拟鼠标按压/拖拽/释放提交直线测量、等待异步亚像素寻边完成、修改像素间距并执行 Undo/Redo，逐帧校验无需缩放/平移等手动刷新即可实时更新 OpenGL/视口叠加层像素。
+  - `CtImagePipeline.MeasurementCommitUndoRedoAndAsyncMetrologyRefreshOverlay`：在真实渲染的 `ImageWindow`（启用 `autoEdge`）上模拟鼠标按压/拖拽/释放提交直线测量、等待异步亚像素寻边完成、修改像素间距并执行 Undo/Redo，逐帧校验无需缩放/平移等手动刷新即可实时更新 OpenGL/视口叠加层像素。使用加宽的探针字体，断言拖动前后视口帧非空且同尺寸，保留所有像素差异阈值。
 - 2026-12-09 / 测量零闪烁寻边、流畅交互与 150% HiDPI 图标字体平滑回归（`CtImagePipelineTest` + `CtMigrationTest`）：
   - `CtImagePipeline.LineHandleDragAutoEdgeZeroFlicker`：校验 `src.empty()` 纯几何更新不清除 `edgeDetected` 标记，并在 16-bit 边缘体模的连续 5 次端点拖拽 `MouseMove` 过程中逐帧断言 `edgeDetected == true` 零闪烁且亚像素测距精度保持稳定。
   - `CtMigration.IconManagerHiDpiVectorRenderingAndDirectWriteFonts`：校验 `IconManager` 在 `1.5×` DPR 下按物理像素按需栅格化（`20→30px`、`32→48px`）并产出抗锯齿平滑边缘像素，以及 `ThemeManager::apply()` 启用 `QFont::PreferNoHinting` + `PreferAntialias` DirectWrite 渲染。

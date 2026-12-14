@@ -1740,14 +1740,21 @@ TEST(CtVisual, EmptyWorkspaceGuideActionsReachableAt960Px150Percent) {
         tm.applyAppearance(2);
         shell.window()->resize(1280, 720);
         pumpEvents(80);
+        // Match a fresh launch: ADS otherwise keeps splitter sizes from the
+        // 150% narrow layout, so 1280px does not guarantee a wide document well.
+        shell.applyInitialPanelSizes();
+        pumpEvents(80);
+        SCOPED_TRACE(locale.toStdString() + " host width=" + std::to_string(host->width()));
         const QRect wideOpen = mapRectToWindow(openBtn);
         const QRect wideRaw = mapRectToWindow(rawBtn);
         const QRect wideDemo = mapRectToWindow(demoBtn);
         EXPECT_EQ(wideOpen.y(), wideRaw.y());
         EXPECT_EQ(wideRaw.y(), wideDemo.y());
-        EXPECT_FALSE(openBtn->text().contains(QChar(0x2026)));
-        EXPECT_FALSE(rawBtn->text().contains(QChar(0x2026)));
-        EXPECT_FALSE(demoBtn->text().contains(QChar(0x2026)));
+        for (auto *btn : {openBtn, rawBtn, demoBtn}) {
+            EXPECT_FALSE(btn->text().isEmpty());
+            EXPECT_EQ(btn->text(), btn->accessibleName());
+            EXPECT_EQ(visibleClippedRect(btn), mapRectToWindow(btn));
+        }
     }
 }
 
