@@ -7,29 +7,383 @@
 #include "imaging/ImageDocument.h"
 #include "io/CtImageCodec.h"
 #include "ui/components/FileExplorerPanel.h"
+#include "ui/components/UiPrimitives.h"
 #include "ui/dialogs/AdvancedImageDialogs.h"
 #include "ui/dialogs/DisplayAnalysisDialogs.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/RawImportDialog.h"
 #include "ui/dialogs/UnsavedDocumentsDialog.h"
+#include "ui/theme/IconManager.h"
+#include "ui/viewport/IImageViewportRenderer.h"
 #include "ui/windows/ImageWindow.h"
 
 #include <workbench/CommandRegistry.h>
 
 #include <QAction>
 #include <QApplication>
+#include <QBoxLayout>
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QDesktopServices>
+#include <QEvent>
 #include <QFileInfo>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLayout>
 #include <QMenu>
 #include <QMessageBox>
+#include <QOpenGLWidget>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QScopedValueRollback>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSet>
 #include <QTimer>
+#include <QToolButton>
 #include <QUrl>
+#include <QVBoxLayout>
+
+#include <utility>
 
 namespace ct {
+namespace {
+
+class EmptyWorkspaceGuideWidget final : public QWidget {
+public:
+    EmptyWorkspaceGuideWidget(workbench::WorkbenchShell &shell,
+                              std::weak_ptr<bool> weakAlive,
+                              QWidget *parent = nullptr)
+        : QWidget(parent) {
+        setObjectName(QStringLiteral("EmptyWorkspaceGuide"));
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+        auto *rootLay = new QVBoxLayout(this);
+        rootLay->setContentsMargins(0, 0, 0, 0);
+        rootLay->setSpacing(0);
+
+        scroll_ = new QScrollArea(this);
+        scroll_->setObjectName(QStringLiteral("EmptyWorkspaceScroll"));
+        scroll_->setFrameShape(QFrame::NoFrame);
+        scroll_->setWidgetResizable(true);
+        scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scroll_->viewport()->installEventFilter(this);
+        rootLay->addWidget(scroll_);
+
+        auto *canvas = new QWidget(scroll_);
+        canvas->setObjectName(QStringLiteral("EmptyWorkspaceGuide"));
+        outerLay_ = new QVBoxLayout(canvas);
+        outerLay_->setContentsMargins(24, 24, 24, 24);
+        outerLay_->addStretch(1);
+
+        centerRow_ = new QHBoxLayout;
+        centerRow_->setSpacing(0);
+        centerRow_->addStretch(1);
+
+        box_ = new QFrame(canvas);
+        box_->setObjectName(QStringLiteral("EmptyWorkspaceBox"));
+        box_->setMinimumWidth(0);
+        box_->setMaximumWidth(580);
+        box_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+
+        boxLay_ = new QVBoxLayout(box_);
+        boxLay_->setContentsMargins(28, 24, 28, 24);
+        boxLay_->setSpacing(12);
+
+        heroIcon_ = new QToolButton(box_);
+        heroIcon_->setObjectName(QStringLiteral("EmptyWorkspaceHeroIcon"));
+        heroIcon_->setFocusPolicy(Qt::NoFocus);
+        heroIcon_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        heroIcon_->setAutoRaise(true);
+        heroIcon_->setFixedSize(48, 48);
+        heroIcon_->setIconSize(QSize(32, 32));
+        IconManager::instance().bind(heroIcon_, QStringLiteral("image"), 32);
+        boxLay_->addWidget(heroIcon_, 0, Qt::AlignHCenter);
+
+        guideTitle_ = new QLabel(box_);
+        guideTitle_->setObjectName(QStringLiteral("EmptyWorkspaceTitle"));
+        guideTitle_->setAlignment(Qt::AlignCenter);
+        guideTitle_->setWordWrap(true);
+        guideTitle_->setMinimumWidth(0);
+        guideTitle_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+        boxLay_->addWidget(guideTitle_);
+
+        guideHint_ = new QLabel(box_);
+        guideHint_->setObjectName(QStringLiteral("EmptyWorkspaceHint"));
+        guideHint_->setAlignment(Qt::AlignCenter);
+        guideHint_->setWordWrap(true);
+        guideHint_->setMinimumWidth(0);
+        guideHint_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+        boxLay_->addWidget(guideHint_);
+
+        btnLayout_ = new QBoxLayout(QBoxLayout::LeftToRight);
+        btnLayout_->setContentsMargins(0, 0, 0, 0);
+        btnLayout_->setSpacing(10);
+        btnLayout_->setAlignment(Qt::AlignHCenter);
+
+        QPointer<workbench::WorkbenchShell> shellPtr(&shell);
+        auto makeActionButton = [&](const QString &objName,
+                                    const QString &iconName,
+                                    const char *variant,
+                                    const QString &cmdId) {
+            auto *btn = new QPushButton(box_);
+            btn->setObjectName(objName);
+            btn->setProperty("variant", QString::fromLatin1(variant));
+            btn->setMinimumWidth(0);
+            btn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+            IconManager::instance().bind(btn, iconName, 16);
+            QObject::connect(btn, &QPushButton::clicked, box_, [weakAlive, shellPtr, cmdId]() {
+                const auto guard = weakAlive.lock();
+                if (guard && *guard && shellPtr) {
+                    shellPtr->commands().execute(cmdId);
+                }
+            });
+            btnLayout_->addWidget(btn);
+            return btn;
+        };
+
+        openBtn_ = makeActionButton(QStringLiteral("EmptyGuideOpenBtn"),
+                                    QStringLiteral("open"), "primary",
+                                    QStringLiteral("ct.image.open"));
+        rawBtn_ = makeActionButton(QStringLiteral("EmptyGuideRawBtn"),
+                                   QStringLiteral("document_table"), "secondary",
+                                   QStringLiteral("ct.image.open_raw"));
+        demoBtn_ = makeActionButton(QStringLiteral("EmptyGuideDemoBtn"),
+                                    QStringLiteral("image"), "secondary",
+                                    QStringLiteral("ct.image.demo"));
+        boxLay_->addLayout(btnLayout_);
+
+        centerRow_->addWidget(box_);
+        centerRow_->addStretch(1);
+        outerLay_->addLayout(centerRow_);
+        outerLay_->addStretch(1);
+
+        scroll_->setWidget(canvas);
+        updateResponsiveLayout();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        updateResponsiveLayout();
+    }
+
+    bool event(QEvent *ev) override {
+        const bool handled = QWidget::event(ev);
+        if (ev && (ev->type() == QEvent::Show ||
+                   ev->type() == QEvent::FontChange ||
+                   ev->type() == QEvent::StyleChange ||
+                   ev->type() == QEvent::LanguageChange)) {
+            updateResponsiveLayout();
+        }
+        return handled;
+    }
+
+    bool eventFilter(QObject *watched, QEvent *ev) override {
+        if (scroll_ && watched == scroll_->viewport() && ev &&
+            (ev->type() == QEvent::Resize || ev->type() == QEvent::Show)) {
+            updateResponsiveLayout();
+        }
+        return QWidget::eventFilter(watched, ev);
+    }
+
+private:
+    void updateResponsiveLayout() {
+        if (updating_ || !scroll_ || !box_ || !btnLayout_) return;
+        QScopedValueRollback<bool> guard(updating_, true);
+
+        const QString titleText = QCoreApplication::translate("CtStudio", "CTStudio Workspace");
+        const QString hintText = QCoreApplication::translate(
+            "CtStudio",
+            "Drag and drop DICOM / TIFF / PNG / RAW images here to inspect and analyze");
+        const QString openText = QCoreApplication::translate("CtStudio", "Open Image");
+        const QString openTip = QCoreApplication::translate("CtStudio", "Open Image (Ctrl+O)");
+        const QString rawText = QCoreApplication::translate("CtStudio", "Import RAW");
+        const QString demoText = QCoreApplication::translate("CtStudio", "Open Samples");
+
+        guideHint_->setToolTip(hintText);
+        ui::setTextIfChanged(guideHint_, hintText);
+        box_->setToolTip(hintText);
+        openBtn_->setToolTip(openTip);
+        rawBtn_->setToolTip(rawText);
+        demoBtn_->setToolTip(demoText);
+        openBtn_->setAccessibleName(openText);
+        rawBtn_->setAccessibleName(rawText);
+        demoBtn_->setAccessibleName(demoText);
+
+        const int viewW = (scroll_->viewport() && scroll_->viewport()->width() > 0)
+                              ? scroll_->viewport()->width()
+                              : width();
+        const int viewH = (scroll_->viewport() && scroll_->viewport()->height() > 0)
+                              ? scroll_->viewport()->height()
+                              : height();
+        const int effW = viewW > 0 ? viewW : 400;
+        const int effH = viewH > 0 ? viewH : 400;
+
+        openBtn_->ensurePolished();
+        rawBtn_->ensurePolished();
+        demoBtn_->ensurePolished();
+        const int openTxtW = openBtn_->fontMetrics().horizontalAdvance(openText);
+        const int rawTxtW = rawBtn_->fontMetrics().horizontalAdvance(rawText);
+        const int demoTxtW = demoBtn_->fontMetrics().horizontalAdvance(demoText);
+        const int relaxedRowNeeded =
+            (openTxtW + 52) + (rawTxtW + 52) + (demoTxtW + 52) + 20 + 56 + 48;
+        const int snugRowNeeded =
+            (openTxtW + 40) + (rawTxtW + 40) + (demoTxtW + 40) + 12 + 24 + 16 + 4;
+
+        const bool wideHorizontal = (effW >= snugRowNeeded);
+        const bool snugHorizontal = (wideHorizontal && effW < relaxedRowNeeded);
+        const bool compact = (effW < 360) || snugHorizontal;
+        const bool ultraCompact = (effW < 260);
+
+        if (ultraCompact) {
+            outerLay_->setContentsMargins(4, 8, 4, 8);
+            boxLay_->setContentsMargins(6, 10, 6, 10);
+            boxLay_->setSpacing(6);
+        } else if (snugHorizontal) {
+            outerLay_->setContentsMargins(8, 16, 8, 16);
+            boxLay_->setContentsMargins(12, 18, 12, 18);
+            boxLay_->setSpacing(10);
+        } else if (compact) {
+            outerLay_->setContentsMargins(10, 14, 10, 14);
+            boxLay_->setContentsMargins(12, 16, 12, 16);
+            boxLay_->setSpacing(8);
+        } else {
+            outerLay_->setContentsMargins(24, 24, 24, 24);
+            boxLay_->setContentsMargins(28, 24, 28, 24);
+            boxLay_->setSpacing(12);
+        }
+
+        if (box_->property("compactGuide").toBool() != compact) {
+            box_->setProperty("compactGuide", compact);
+            ui::repolishWidget(box_);
+            ui::repolishWidget(guideTitle_);
+            ui::repolishWidget(guideHint_);
+            for (auto *btn : {openBtn_, rawBtn_, demoBtn_}) {
+                ui::repolishWidget(btn);
+            }
+        }
+
+        if (compact || effW <= 620) {
+            centerRow_->setStretch(0, 0);
+            centerRow_->setStretch(1, 1);
+            centerRow_->setStretch(2, 0);
+        } else {
+            centerRow_->setStretch(0, 1);
+            centerRow_->setStretch(1, 0);
+            centerRow_->setStretch(2, 1);
+        }
+
+        const auto om = outerLay_->contentsMargins();
+        const auto bm = boxLay_->contentsMargins();
+        const int outerLR = om.left() + om.right();
+        const int boxLR = bm.left() + bm.right() + 2;
+        const int cardMaxW = wideHorizontal ? std::max(580, relaxedRowNeeded - 48)
+                                            : std::max(60, effW - outerLR);
+        const int actualBoxW = std::min(cardMaxW, std::max(60, effW - outerLR));
+        box_->setMinimumWidth(wideHorizontal ? actualBoxW : 0);
+        box_->setMaximumWidth(cardMaxW);
+        const int innerW = std::max(36, actualBoxW - boxLR - 2);
+
+        guideTitle_->setMaximumWidth(innerW);
+        guideTitle_->setToolTip(titleText);
+        QString displayTitle = titleText;
+        guideTitle_->ensurePolished();
+        const QFontMetrics titleFm = guideTitle_->fontMetrics();
+        if (ultraCompact) {
+            const QStringList tokens = titleText.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            for (const QString &tok : tokens) {
+                if (titleFm.horizontalAdvance(tok) > innerW) {
+                    displayTitle = titleFm.elidedText(titleText, Qt::ElideRight, innerW);
+                    break;
+                }
+            }
+        }
+        ui::setTextIfChanged(guideTitle_, displayTitle);
+        const int titleH = guideTitle_->hasHeightForWidth()
+                               ? guideTitle_->heightForWidth(innerW)
+                               : titleFm.height();
+        guideTitle_->setMinimumHeight(titleH + 4);
+
+        guideHint_->setMaximumWidth(innerW);
+        guideHint_->ensurePolished();
+        const int hintMeasureW = std::max(36, innerW - 8);
+        const int hintH = guideHint_->hasHeightForWidth()
+                              ? guideHint_->heightForWidth(hintMeasureW)
+                              : guideHint_->fontMetrics().height();
+
+        if (wideHorizontal) {
+            btnLayout_->setDirection(QBoxLayout::LeftToRight);
+            btnLayout_->setSpacing(snugHorizontal ? 6 : 10);
+            btnLayout_->setAlignment(Qt::AlignHCenter);
+            for (const auto &[btn, txt] : {std::pair{openBtn_, openText},
+                                           std::pair{rawBtn_, rawText},
+                                           std::pair{demoBtn_, demoText}}) {
+                btn->setMaximumWidth(QWIDGETSIZE_MAX);
+                btn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+                ui::setTextIfChanged(btn, txt);
+            }
+        } else {
+            btnLayout_->setDirection(QBoxLayout::TopToBottom);
+            btnLayout_->setSpacing(ultraCompact ? 6 : 8);
+            btnLayout_->setAlignment(Qt::AlignTop);
+            const int chromeW = compact ? 38 : 52;
+            const int textBudget = innerW - chromeW;
+            for (const auto &[btn, txt] : {std::pair{openBtn_, openText},
+                                           std::pair{rawBtn_, rawText},
+                                           std::pair{demoBtn_, demoText}}) {
+                btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                btn->setMaximumWidth(innerW);
+                const QFontMetrics fm = btn->fontMetrics();
+                if (fm.horizontalAdvance(txt) <= textBudget) {
+                    ui::setTextIfChanged(btn, txt);
+                } else if (textBudget >= 24) {
+                    ui::setTextIfChanged(btn, fm.elidedText(txt, Qt::ElideRight, textBudget));
+                } else {
+                    ui::setTextIfChanged(btn, QString());
+                }
+            }
+        }
+
+        const int outerTB = om.top() + om.bottom();
+        const int boxTB = bm.top() + bm.bottom() + 2;
+        const int rowGap = boxLay_->spacing();
+        const int oneBtnH = std::max(30, openBtn_->sizeHint().height());
+        const int btnBlockH = wideHorizontal
+                                  ? oneBtnH
+                                  : (3 * oneBtnH + 2 * btnLayout_->spacing());
+        int usedH = outerTB + boxTB + (titleH + 4) + btnBlockH + rowGap;
+        const bool showHint = !ultraCompact && effW >= 360 && effH >= 320 &&
+                              (usedH + hintH + 8 + rowGap <= effH);
+        if (showHint) {
+            usedH += hintH + 8 + rowGap;
+        }
+        const bool showIcon = !ultraCompact && effH >= 280 &&
+                              (usedH + 48 + rowGap <= effH);
+        guideHint_->setMinimumHeight(showHint ? (hintH + 8) : 0);
+        guideHint_->setVisible(showHint);
+        heroIcon_->setVisible(showIcon);
+    }
+
+    QScrollArea *scroll_ = nullptr;
+    QVBoxLayout *outerLay_ = nullptr;
+    QHBoxLayout *centerRow_ = nullptr;
+    QFrame *box_ = nullptr;
+    QVBoxLayout *boxLay_ = nullptr;
+    QToolButton *heroIcon_ = nullptr;
+    QLabel *guideTitle_ = nullptr;
+    QLabel *guideHint_ = nullptr;
+    QBoxLayout *btnLayout_ = nullptr;
+    QPushButton *openBtn_ = nullptr;
+    QPushButton *rawBtn_ = nullptr;
+    QPushButton *demoBtn_ = nullptr;
+    bool updating_ = false;
+};
+
+} // namespace
 
 using workbench::CommandPlacement;
 using workbench::DockLocation;
@@ -39,6 +393,10 @@ ImageModule::ImageModule(workbench::WorkbenchShell &shell) : shell_(shell) {}
 
 ImageModule::~ImageModule() {
     if (alive_) *alive_ = false;
+    if (auto *g = shell_.emptyWorkspaceWidget();
+        g && g->objectName() == QStringLiteral("EmptyWorkspaceGuide")) {
+        shell_.setEmptyWorkspaceWidget(nullptr);
+    }
     auto safeDelete = [](auto &ptr) {
         if (ptr && !ptr->parent()) delete ptr;
     };
@@ -69,10 +427,10 @@ ImageWindow *ImageModule::activeImage() const {
 
 QString ImageModule::newImage() {
     const QString id = nextId();
-    const QString title = QStringLiteral("新图像 %1").arg(nextSequence_);
+    const QString title = QCoreApplication::translate("CtStudio", "New Image %1").arg(nextSequence_);
     if (!shell_.openDocument(QStringLiteral("ct.image"), id, title,
                              {{QStringLiteral("id"), id}})) {
-        detail::reportModuleStatus(shell_, QStringLiteral("无法创建图像窗口"), true);
+        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to create image window"), true);
         return {};
     }
     return id;
@@ -82,7 +440,7 @@ bool ImageModule::openFile(const QString &path) {
     const QFileInfo fi(path);
     if (!fi.exists() || !fi.isFile()) {
         detail::reportModuleStatus(
-            shell_, QStringLiteral("图像文件不存在或不是有效文件：%1").arg(path), true);
+            shell_, QCoreApplication::translate("CtStudio", "Image file does not exist or is invalid: %1").arg(path), true);
         return false;
     }
     if (io::isRawBinaryPath(path)) {
@@ -100,12 +458,12 @@ bool ImageModule::openFile(const QString &path) {
         if (!io::isSupportedImagePath(path)) {
             return openRawFile(path);
         }
-        detail::reportModuleStatus(shell_, QStringLiteral("无法打开图像：%1").arg(path), true);
+        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to open image: %1").arg(path), true);
         return false;
     }
     AppSettings::instance().setLastImageDirectory(fi.absolutePath());
     AppSettings::instance().save();
-    detail::reportModuleStatus(shell_, QStringLiteral("已打开 %1").arg(title));
+    detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Opened %1").arg(title));
     return true;
 }
 
@@ -113,7 +471,7 @@ bool ImageModule::openRawFile(const QString &path) {
     const QFileInfo fi(path);
     if (!fi.exists() || !fi.isFile()) {
         detail::reportModuleStatus(
-            shell_, QStringLiteral("RAW 文件不存在或不是有效文件：%1").arg(path), true);
+            shell_, QCoreApplication::translate("CtStudio", "RAW file does not exist or is invalid: %1").arg(path), true);
         return false;
     }
     RawImportDialog dlg(path, shell_.window());
@@ -122,7 +480,7 @@ bool ImageModule::openRawFile(const QString &path) {
     const auto title = QFileInfo(path).completeBaseName();
     if (!shell_.openDocument(QStringLiteral("ct.image"), id, title,
                              {{QStringLiteral("id"), id}})) {
-        detail::reportModuleStatus(shell_, QStringLiteral("无法创建图像窗口"), true);
+        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to create image window"), true);
         return false;
     }
     auto *img = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
@@ -130,12 +488,12 @@ bool ImageModule::openRawFile(const QString &path) {
     QString err;
     if (!img->openRawFile(path, dlg.options(), title, &err)) {
         shell_.closeDocument(id);
-        detail::reportModuleStatus(shell_, QStringLiteral("导入 RAW 失败：%1").arg(err), true);
+        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to import RAW: %1").arg(err), true);
         return false;
     }
     AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
     AppSettings::instance().save();
-    detail::reportModuleStatus(shell_, QStringLiteral("已导入 RAW 图像 %1").arg(title));
+    detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Imported RAW image %1").arg(title));
     return true;
 }
 
@@ -149,7 +507,7 @@ bool ImageModule::openSample(int index, QString *createdId) {
                              {{QStringLiteral("id"), id},
                               {QStringLiteral("source"), source},
                               {QStringLiteral("requireImage"), true}})) {
-        detail::reportModuleStatus(shell_, QStringLiteral("示例图像读取失败：%1").arg(title), true);
+        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to load sample image: %1").arg(title), true);
         return false;
     }
     if (createdId) *createdId = id;
@@ -203,10 +561,10 @@ QString ImageModule::openInMemoryResultImage(const QImage &image, const QString 
                                              const QString &meta) {
     if (image.isNull()) return {};
     const QString id = nextId();
-    const QString caption = title.isEmpty() ? QStringLiteral("处理结果 %1").arg(nextSequence_) : title;
+    const QString caption = title.isEmpty() ? QCoreApplication::translate("CtStudio", "Processed Result %1").arg(nextSequence_) : title;
     if (!shell_.openDocument(QStringLiteral("ct.image"), id, caption,
                              {{QStringLiteral("id"), id}})) {
-        detail::reportModuleStatus(shell_, QStringLiteral("无法创建结果图像窗口"), true);
+        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to create result image window"), true);
         return {};
     }
     if (auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(id))) {
@@ -223,7 +581,7 @@ ImageWindow *ImageModule::createFrozenSnapshotFromLive(ImageWindow *liveWindow) 
         return nullptr;
     }
     const QString snapTitle =
-        QStringLiteral("%1 · 快照 #%2").arg(liveWindow->rawTitle()).arg(++nextSnapshotSequence_);
+        QCoreApplication::translate("CtStudio", "%1 · Snapshot #%2").arg(liveWindow->rawTitle()).arg(++nextSnapshotSequence_);
     const auto snapOpt = liveWindow->document()->extractFreezeSnapshot(snapTitle);
     if (!snapOpt.has_value()) return nullptr;
 
@@ -232,7 +590,7 @@ ImageWindow *ImageModule::createFrozenSnapshotFromLive(ImageWindow *liveWindow) 
     const QString id = nextId();
     if (!shell_.openDocument(QStringLiteral("ct.image"), id, snapTitle,
                              {{QStringLiteral("id"), id}})) {
-        detail::reportModuleStatus(shell_, QStringLiteral("无法创建实时快照窗口"), true);
+        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to create live snapshot window"), true);
         return nullptr;
     }
     auto *snapWin = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
@@ -241,7 +599,7 @@ ImageWindow *ImageModule::createFrozenSnapshotFromLive(ImageWindow *liveWindow) 
     shell_.setDocumentTitle(id, snapWin->displayTitle());
     shell_.activateDocument(id);
     detail::reportModuleStatus(
-        shell_, QStringLiteral("已从实时预览冻结快照「%1」，原实时流继续运行").arg(snapTitle));
+        shell_, QCoreApplication::translate("CtStudio", "Frozen snapshot \"%1\" created from live preview; live stream continues").arg(snapTitle));
     syncActiveImageUi();
     return snapWin;
 }
@@ -466,7 +824,7 @@ void ImageModule::setActiveToolMode(ImageCanvas::ToolMode mode) {
     activeToolMode_ = mode;
     auto *img = activeImage();
     if (!img || !img->canvas()) {
-        detail::reportModuleStatus(shell_, QStringLiteral("请先打开或选中一个图像窗口"), true);
+        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Please open or select an image window first"), true);
         syncActiveImageUi();
         return;
     }
@@ -485,11 +843,11 @@ void ImageModule::syncActiveImageUi() {
     const bool canUndo = img && img->canUndo();
     const bool canRedo = img && img->canRedo();
     const QString undoTip = canUndo
-                                ? QStringLiteral("撤销：%1 (Ctrl+Z)").arg(img->undoText())
-                                : QStringLiteral("撤销 (Ctrl+Z)");
+                                ? QCoreApplication::translate("CtStudio", "Undo: %1 (Ctrl+Z)").arg(img->undoText())
+                                : QCoreApplication::translate("CtStudio", "Undo (Ctrl+Z)");
     const QString redoTip = canRedo
-                                ? QStringLiteral("重做：%1 (Ctrl+Y)").arg(img->redoText())
-                                : QStringLiteral("重做 (Ctrl+Y)");
+                                ? QCoreApplication::translate("CtStudio", "Redo: %1 (Ctrl+Y)").arg(img->redoText())
+                                : QCoreApplication::translate("CtStudio", "Redo (Ctrl+Y)");
     for (QAction *a : {undoAction_.data(), advUndoAction_.data(), measureUndoAction_.data()}) {
         if (!a) continue;
         a->setEnabled(canUndo);
@@ -602,8 +960,8 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
             e.documentId = docId;
             e.displayName = win->rawTitle();
             e.sourceKindText = (win->sourceKind() == ImageWindow::SourceKind::Memory)
-                                   ? QStringLiteral("内存结果 / 快照")
-                                   : QStringLiteral("已修改工作图");
+                                   ? QCoreApplication::translate("CtStudio", "In-memory Result / Snapshot")
+                                   : QCoreApplication::translate("CtStudio", "Modified Working Image");
             e.detailText = QStringLiteral("%1 × %2 · %3")
                                .arg(win->canvas() ? win->canvas()->imageSize().width() : 0)
                                .arg(win->canvas() ? win->canvas()->imageSize().height() : 0)
@@ -621,29 +979,29 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
     QString ctxSummary;
     switch (request.reason) {
     case workbench::DocumentCloseReason::ApplicationExit:
-        ctxTitle = QStringLiteral("退出前保存未保存图像");
-        ctxSummary = QStringLiteral("以下图像存在未保存修改。取消或保存失败将中止退出，不会关闭软件或停机。");
+        ctxTitle = QCoreApplication::translate("CtStudio", "Save Unsaved Images Before Exit");
+        ctxSummary = QCoreApplication::translate("CtStudio", "The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.");
         break;
     case workbench::DocumentCloseReason::ReplaceLayout:
-        ctxTitle = QStringLiteral("恢复布局前保存未保存图像");
-        ctxSummary = QStringLiteral("恢复布局将替换当前打开的图像窗口。取消或保存失败将保留当前窗口。");
+        ctxTitle = QCoreApplication::translate("CtStudio", "Save Unsaved Images Before Restoring Layout");
+        ctxSummary = QCoreApplication::translate("CtStudio", "Restoring the layout will replace currently open image windows. Canceling or save failure will keep current windows.");
         break;
     case workbench::DocumentCloseReason::ResetLayout:
-        ctxTitle = QStringLiteral("重置布局前保存未保存图像");
-        ctxSummary = QStringLiteral("恢复默认布局将关闭当前图像窗口。取消或保存失败将中止重置。");
+        ctxTitle = QCoreApplication::translate("CtStudio", "Save Unsaved Images Before Resetting Layout");
+        ctxSummary = QCoreApplication::translate("CtStudio", "Restoring default layout will close current image windows. Canceling or save failure will abort reset.");
         break;
     case workbench::DocumentCloseReason::FloatingWindow:
-        ctxTitle = QStringLiteral("关闭浮动窗口前保存修改");
-        ctxSummary = QStringLiteral("浮动窗口包含未保存的图像修改，保存始终写入当前工作像素且不覆盖源文件。");
+        ctxTitle = QCoreApplication::translate("CtStudio", "Save Changes Before Closing Floating Window");
+        ctxSummary = QCoreApplication::translate("CtStudio", "The floating window contains unsaved image edits. Saving always writes working pixels and never overwrites source files.");
         break;
     case workbench::DocumentCloseReason::BatchDocuments:
-        ctxTitle = QStringLiteral("批量关闭图像前保存修改");
-        ctxSummary = QStringLiteral("所有勾选图像顺序无损保存并通过回读校验后才会关闭；任一取消或失败将中止关闭（已保存文件保留）。");
+        ctxTitle = QCoreApplication::translate("CtStudio", "Save Changes Before Batch Closing Images");
+        ctxSummary = QCoreApplication::translate("CtStudio", "Checked images will be saved losslessly in order and verified before closing; any cancel or failure aborts closing (already saved files are kept).");
         break;
     case workbench::DocumentCloseReason::SingleDocument:
     default:
-        ctxTitle = QStringLiteral("关闭图像前保存修改");
-        ctxSummary = QStringLiteral("当前图像存在未保存的像素修改，保存始终写入当前工作像素且不覆盖源文件。");
+        ctxTitle = QCoreApplication::translate("CtStudio", "Save Changes Before Closing Image");
+        ctxSummary = QCoreApplication::translate("CtStudio", "Current image has unsaved pixel edits. Saving always writes working pixels and never overwrites source files.");
         break;
     }
 
@@ -695,7 +1053,7 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
     }
     if (!verifyNoTargetChangedSinceInitial()) {
         detail::reportModuleStatus(
-            shell_, QStringLiteral("关闭预审期间图像内容已变更，已中止关闭以保留最新修改"), true);
+            shell_, QCoreApplication::translate("CtStudio", "Image content changed during pre-close check; close aborted to preserve latest edits"), true);
         if (finish) finish(false);
         return;
     }
@@ -766,7 +1124,7 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
             if (!verifyAllTargetsSafeToClose()) {
                 detail::reportModuleStatus(
                     shell_,
-                    QStringLiteral("关闭前检测到图像内容再次修改，已中止关闭以防丢失最新像素（已保存文件已保留）"),
+                    QCoreApplication::translate("CtStudio", "Image modified again before close; close aborted to preserve latest pixels (saved files are kept)"),
                     true);
                 completeGuard(false);
                 return;
@@ -778,7 +1136,7 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
         auto &target = (*targets)[targetIdx];
         auto win = target.window;
         if (!win || !win->document()) {
-            detail::reportModuleStatus(shell_, QStringLiteral("目标图像窗口状态已变更，已中止关闭"), true);
+            detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Target image window state changed; close aborted"), true);
             completeGuard(false);
             return;
         }
@@ -786,7 +1144,7 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
             win->contentVersion() != target.initialContentVersion ||
             win->document()->workingBuffer().bufferId() != target.initialWorkingBufferId) {
             detail::reportModuleStatus(
-                shell_, QStringLiteral("等待保存期间图像内容已变更，已中止关闭以保留最新修改"), true);
+                shell_, QCoreApplication::translate("CtStudio", "Image changed while waiting to save; close aborted to preserve latest edits"), true);
             completeGuard(false);
             return;
         }
@@ -799,16 +1157,16 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
                           idx, stepFn, completeGuard](bool saved, bool canceled, const QString &err) {
             if (canceled) {
                 detail::reportModuleStatus(
-                    shell_, QStringLiteral("已取消保存，关闭操作已中止（此前已保存的文件已保留）"));
+                    shell_, QCoreApplication::translate("CtStudio", "Save canceled; close aborted (previously saved files are kept)"));
                 completeGuard(false);
                 return;
             }
             if (!saved) {
-                const QString msg = err.isEmpty() ? QStringLiteral("无损保存或回读校验失败") : err;
+                const QString msg = err.isEmpty() ? QCoreApplication::translate("CtStudio", "Lossless save or read-back verification failed") : err;
                 detail::reportModuleStatus(
-                    shell_, QStringLiteral("保存失败，已中止关闭：%1").arg(msg), true);
+                    shell_, QCoreApplication::translate("CtStudio", "Save failed, close aborted: %1").arg(msg), true);
                 if (!onUnsavedPromptOverride && !onSaveDocumentOverride) {
-                    QMessageBox::warning(shell_.window(), QStringLiteral("保存图像失败"), msg);
+                    QMessageBox::warning(shell_.window(), QCoreApplication::translate("CtStudio", "Save Image Failed"), msg);
                 }
                 completeGuard(false);
                 return;
@@ -823,7 +1181,7 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
                 if (!stillExactSavedVersion) {
                     detail::reportModuleStatus(
                         shell_,
-                        QStringLiteral("保存期间图像产生了新修改，已中止关闭以防丢失最新像素（已写入磁盘的旧版本已保留）"),
+                        QCoreApplication::translate("CtStudio", "New edits occurred during save; close aborted to preserve latest pixels (older saved version on disk is kept)"),
                         true);
                     completeGuard(false);
                     return;
@@ -858,6 +1216,12 @@ void ImageModule::closeOtherImages(const QString &keepId) {
 }
 
 void ImageModule::registerWith(workbench::WorkbenchContext &context) {
+    if (!ui::ViewportRenderSettings::isForceSoftwareRender() &&
+        shell_.window() && !shell_.window()->isVisible()) {
+        auto *glPrewarm = new QOpenGLWidget;
+        glPrewarm->setObjectName(QStringLiteral("OpenGLSurfacePrewarm"));
+        shell_.installPrewarmWidget(glPrewarm);
+    }
     NotificationManager::instance().bind(shell_.notifications());
     shell_.setDocumentCloseGuard([this](const workbench::DocumentCloseRequest &req,
                                         std::function<void(bool)> finish) {
@@ -908,7 +1272,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
                         return nullptr;
                     }
                     detail::reportModuleStatus(
-                        shell_, QStringLiteral("恢复图像失败：%1").arg(error), true);
+                        shell_, QCoreApplication::translate("CtStudio", "Failed to restore image: %1").arg(error), true);
                 }
                 image->restoreViewState(state.value(QStringLiteral("view")).toObject());
             }
@@ -983,7 +1347,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         [this](QWidget *widget, QMenu *menu) {
             auto *image = dynamic_cast<ImageWindow *>(widget);
             if (!image) return;
-            auto *saveWork = menu->addAction(QStringLiteral("保存工作图像（无损）"));
+            auto *saveWork = menu->addAction(QCoreApplication::translate("CtStudio", "Save Working Image (Lossless)"));
             saveWork->setEnabled(image->hasImage() && !image->isLiveStream());
             QObject::connect(saveWork, &QAction::triggered, menu, [this, image = QPointer(image)]() {
                 if (!image) return;
@@ -991,31 +1355,31 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
                     if (canceled) return;
                     if (saved) {
                         detail::reportModuleStatus(
-                            shell_, QStringLiteral("工作图像已无损保存并通过回读校验"));
+                            shell_, QCoreApplication::translate("CtStudio", "Working image saved losslessly and verified"));
                     } else if (!err.isEmpty()) {
                         detail::reportModuleStatus(
-                            shell_, QStringLiteral("保存失败：%1").arg(err), true);
+                            shell_, QCoreApplication::translate("CtStudio", "Save failed: %1").arg(err), true);
                     }
                 });
             });
-            auto *save = menu->addAction(QStringLiteral("另存为／导出图像…"));
+            auto *save = menu->addAction(QCoreApplication::translate("CtStudio", "Save As / Export Image..."));
             save->setEnabled(image->hasImage());
             QObject::connect(save, &QAction::triggered, menu, [this, image = QPointer(image)]() {
                 if (!image) return;
                 QString error;
                 if (!image->saveImageAs(&error) && !error.isEmpty())
                     detail::reportModuleStatus(
-                        shell_, QStringLiteral("保存图像失败：%1").arg(error), true);
+                        shell_, QCoreApplication::translate("CtStudio", "Failed to save image: %1").arg(error), true);
             });
             if (!image->sourcePath().isEmpty()) {
-                auto *copy = menu->addAction(QStringLiteral("复制完整路径"));
+                auto *copy = menu->addAction(QCoreApplication::translate("CtStudio", "Copy Full Path"));
                 QObject::connect(copy, &QAction::triggered, menu, [this, image = QPointer(image)]() {
                     if (!image) return;
                     QApplication::clipboard()->setText(image->sourcePath());
                     if (QApplication::clipboard()->text() != image->sourcePath())
-                        detail::reportModuleStatus(shell_, QStringLiteral("系统剪贴板不可用"), true);
+                        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "System clipboard unavailable"), true);
                 });
-                auto *folder = menu->addAction(QStringLiteral("打开所在文件夹"));
+                auto *folder = menu->addAction(QCoreApplication::translate("CtStudio", "Open Containing Folder"));
                 QObject::connect(folder, &QAction::triggered, menu, [image = QPointer(image)]() {
                     if (!image) return;
                     QDesktopServices::openUrl(QUrl::fromLocalFile(
@@ -1023,11 +1387,11 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
                 });
             }
             menu->addSeparator();
-            auto *others = menu->addAction(QStringLiteral("关闭其他图像窗口"));
+            auto *others = menu->addAction(QCoreApplication::translate("CtStudio", "Close Other Image Windows"));
             QObject::connect(others, &QAction::triggered, menu, [this, keepId = image->id()]() {
                 closeOtherImages(keepId);
             });
-            auto *all = menu->addAction(QStringLiteral("关闭全部图像窗口"));
+            auto *all = menu->addAction(QCoreApplication::translate("CtStudio", "Close All Image Windows"));
             QObject::connect(all, &QAction::triggered, menu, [this]() {
                 shell_.commands().execute(QStringLiteral("ct.image.close.all"));
             });
@@ -1045,6 +1409,9 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     ensureToolPanelsRegistered(context);
 
     buildImageRibbon(context);
+
+    auto *guide = new EmptyWorkspaceGuideWidget(shell_, alive_);
+    shell_.setEmptyWorkspaceWidget(guide);
 
     shell_.setDocumentHostAddAction(context.commands().action(
         QStringLiteral("ct.image.new")));

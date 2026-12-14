@@ -85,49 +85,17 @@ QString friendlySysStateShort(acq::SystemState st, QString *outVisualState) {
 
 void updateHardwareStatusPills(workbench::WorkbenchShell &shell,
                                acq::AcquisitionRuntime &rt) {
-    const auto pair = rt.devices().activePair();
-    const auto sys = rt.devices().systemState();
-    const auto gate = rt.devices().evaluateRuntimeSafetyGate();
+    // Hardware, pair, interlock, and state indicators are consolidated in the
+    // compact top titlebar SafetyStatusBanner to avoid duplicate status strips,
+    // while keeping the concise [SIM]/[REAL] identity badge in the status bar.
     const auto srcSnap = rt.devices().activeSource()
                              ? rt.devices().activeSource()->snapshot()
                              : acq::SourceSnapshot{};
-
-    QString sysVisual;
-    const QString sysText = friendlySysStateShort(sys, &sysVisual);
-    shell.setStatusFieldRich(
-        QStringLiteral("workflow"), sysText,
-        QCoreApplication::translate("CtStudio", "System state: %1").arg(sysText), sysVisual);
-
-    const QString pairText = friendlyPairShort(pair);
-    shell.setStatusFieldRich(
-        QStringLiteral("pair"), pairText,
-        QCoreApplication::translate("CtStudio", "Active optical pair: %1 (%2)")
-            .arg(pairText, QString::fromLatin1(acq::toString(pair))));
-
-    const bool safeOk = gate.ok();
-    const QString ilockText = safeOk
-        ? QCoreApplication::translate("CtStudio", "Interlock OK")
-        : QCoreApplication::translate("CtStudio", "Interlock Blocked");
-    shell.setStatusFieldRich(
-        QStringLiteral("interlock"),
-        ilockText,
-        safeOk ? QCoreApplication::translate("CtStudio", "Safety interlocks passed (Door closed · E-Stop released · Cooling normal)")
-               : QString::fromStdString(gate.message),
-        safeOk ? QStringLiteral("ready") : QStringLiteral("fault"));
-
     const bool sim = srcSnap.identity.simulated;
-    shell.setStatusFieldRich(
-        QStringLiteral("runmode"),
-        sim ? QCoreApplication::translate("CtStudio", "SIM")
-            : QCoreApplication::translate("CtStudio", "REAL"),
-        sim ? QCoreApplication::translate("CtStudio", "Running in local simulated hardware mode")
-            : QCoreApplication::translate("CtStudio", "Connected to real hardware devices"),
-        sim ? QStringLiteral("warn") : QStringLiteral("ready"));
     shell.setStatusField(
         QStringLiteral("product"),
-        QStringLiteral("%1 · %2 · %3 · [%4]")
-            .arg(pairText, sysText, ilockText,
-                 sim ? QStringLiteral("SIM") : QStringLiteral("REAL")));
+        sim ? QStringLiteral("CTStudio [SIM]")
+            : QStringLiteral("CTStudio [REAL]"));
 }
 
 LazyPanelHost::LazyPanelHost(std::function<void()> ensureFn, QWidget *parent)
@@ -348,14 +316,14 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
         {pEnhance, grpCalib, CommandSize::Small, {}, idEnhance},
         [this]() { openCalibrationDialog(2); });
 
-    auto *wlHistAct = registerAction(context, QStringLiteral("ct.display.wl_hist"), QCoreApplication::translate("CtStudio", "Window/Level Map"),
+    auto *wlHistAct = registerAction(context, QStringLiteral("ct.display.wl_hist"), QCoreApplication::translate("CtStudio", "W/L Map"),
         QStringLiteral("data_histogram"), QKeySequence(QStringLiteral("Ctrl+Alt+W")),
-        {pEnhance, grpDisplay, CommandSize::Large, {}, idEnhance},
+        {pImage, grpDisplay, CommandSize::Large, {}, idImage},
         [this]() { openWindowLevelHistogramDialog(); });
     if (wlHistAct) wlHistAct->setToolTip(QCoreApplication::translate("CtStudio", "Window/Level · Gamma · Interactive Grayscale Histogram"));
     registerAction(context, QStringLiteral("ct.display.auto_wl"), QCoreApplication::translate("CtStudio", "Auto W/L"),
         QStringLiteral("wand"), QKeySequence(QStringLiteral("Ctrl+Alt+A")),
-        {pEnhance, grpDisplay, CommandSize::Small, {}, idEnhance},
+        {pImage, grpDisplay, CommandSize::Small, {}, idImage},
         [this]() {
             if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
                 const auto &s = AppSettings::instance();
@@ -365,11 +333,20 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
         });
     registerAction(context, QStringLiteral("ct.display.invert"), QCoreApplication::translate("CtStudio", "Invert Display"),
         QStringLiteral("color"), QKeySequence(QStringLiteral("Ctrl+Alt+I")),
-        {pEnhance, grpDisplay, CommandSize::Small, {}, idEnhance},
+        {pImage, grpDisplay, CommandSize::Small, {}, idImage},
         [this]() {
             if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
                 const auto st = img->canvas()->viewState();
                 img->canvas()->applyWindowLevel(st.center, st.width, st.gamma, !st.invert);
+                syncActiveImageUi();
+            }
+        });
+    registerAction(context, QStringLiteral("ct.display.reset_wl"), QCoreApplication::translate("CtStudio", "Reset W/L"),
+        QStringLiteral("arrow_sync"), {},
+        {pImage, grpDisplay, CommandSize::Small, {}, idImage},
+        [this]() {
+            if (auto *img = activeImage(); img && img->canvas() && img->hasImage()) {
+                img->canvas()->autoWindowLevelMinMax();
                 syncActiveImageUi();
             }
         });

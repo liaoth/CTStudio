@@ -3,6 +3,7 @@
 #include "AppSettings.h"
 #include "ui/theme/ThemeManager.h"
 
+#include <QCoreApplication>
 #include <QPainter>
 #include <QPainterPath>
 
@@ -11,6 +12,17 @@
 
 namespace ct {
 namespace {
+
+QFont makeOverlayFont(const QString &family, qreal pointSize,
+                      QFont::Weight weight = QFont::Normal) {
+    QFont font(family);
+    font.setPointSizeF(pointSize);
+    font.setWeight(weight);
+    font.setStyleStrategy(static_cast<QFont::StyleStrategy>(
+        QFont::PreferAntialias | QFont::PreferQuality));
+    font.setHintingPreference(QFont::PreferNoHinting);
+    return font;
+}
 
 QString formatMeasurementCalloutImpl(const proc::MeasurementItem &item, double pixelSpacingMm) {
     const auto &s = AppSettings::instance();
@@ -44,11 +56,11 @@ QString formatMeasurementCalloutImpl(const proc::MeasurementItem &item, double p
         const double len = (item.autoEdgeEnabled && item.edgeDetected)
                                ? item.edgeDistancePx : item.fullLengthPx;
         out = fmtLen(len);
-        if (item.autoEdgeEnabled && item.edgeDetected) out += QStringLiteral(" (寻边)");
+        if (item.autoEdgeEnabled && item.edgeDetected) out += QCoreApplication::translate("CtStudio", " (Edge)");
         break;
     }
     case proc::MeasurementKind::Profile:
-        out = QStringLiteral("剖面 %1").arg(fmtLen(item.fullLengthPx));
+        out = QCoreApplication::translate("CtStudio", "Profile %1").arg(fmtLen(item.fullLengthPx));
         break;
     case proc::MeasurementKind::Angle:
         out = QStringLiteral("%1°").arg(item.angleDeg, 0, 'f', dec);
@@ -75,9 +87,9 @@ void drawCalloutPill(QPainter &painter, const QPointF &anchor, const QString &te
                      bool selected, const QSize &viewportSize) {
     if (text.isEmpty()) return;
     const auto &s = AppSettings::instance();
-    QFont font(QStringLiteral("Cascadia Mono"));
-    font.setPointSizeF(static_cast<double>(s.measurementFontSize()));
-    font.setWeight(QFont::Medium);
+    const QFont font = makeOverlayFont(QStringLiteral("Cascadia Mono"),
+                                       static_cast<double>(s.measurementFontSize()),
+                                       QFont::Medium);
     painter.setFont(font);
     const QFontMetricsF fm(font);
     const QRectF textRect = fm.boundingRect(text);
@@ -160,8 +172,7 @@ void ImageCanvas::drawCrosshair(QPainter &painter) const {
         const QString coordText = QStringLiteral("(%1, %2)")
                                       .arg(std::lround(pos.x()))
                                       .arg(std::lround(pos.y()));
-        QFont cf(QStringLiteral("Cascadia Mono"));
-        cf.setPointSizeF(8.5);
+        const QFont cf = makeOverlayFont(QStringLiteral("Cascadia Mono"), 8.5);
         painter.setFont(cf);
         const QRectF tr = QFontMetricsF(cf).boundingRect(coordText);
         const QRectF pill(c.x() + 10.0, c.y() + 10.0, tr.width() + 10.0, tr.height() + 4.0);
@@ -192,11 +203,13 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
     fillColor.setAlpha(std::min(alpha, 34));
     const double baseW = static_cast<double>(s.measurementLineWidth());
     QPen mainPen(mainColor, selected ? baseW + 0.6 : baseW);
+    mainPen.setCapStyle(Qt::RoundCap);
+    mainPen.setJoinStyle(Qt::RoundJoin);
     if (isDraft) mainPen.setStyle(Qt::DashLine);
     const QString calloutText = formatMeasurementCallout(item, pixelSpacingMm());
 
     painter.save();
-    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);
 
     switch (item.kind) {
     case proc::MeasurementKind::Line: {
@@ -372,22 +385,27 @@ void ImageCanvas::drawMeasurements(QPainter &painter) const {
 }
 
 void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) const {
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);
     const QRect vpRect(QPoint(0, 0), viewportSize);
     if (!hasImage()) {
         painter.setPen(QColor(QStringLiteral("#94A3B8")));
         QFont titleFont = painter.font();
-        titleFont.setPointSize(11);
+        titleFont.setPointSizeF(11.0);
         titleFont.setWeight(QFont::Medium);
+        titleFont.setStyleStrategy(static_cast<QFont::StyleStrategy>(
+            QFont::PreferAntialias | QFont::PreferQuality));
+        titleFont.setHintingPreference(QFont::PreferNoHinting);
         painter.setFont(titleFont);
         const QRect centerBox = vpRect.adjusted(24, -14, -24, -14);
         painter.drawText(centerBox, Qt::AlignCenter,
-                         QStringLiteral("打开图像或从「文件 → 示例图像」加载"));
+                         QCoreApplication::translate("CtStudio", "Open an image or load from File -> Sample Images"));
         painter.setPen(QColor(QStringLiteral("#64748B")));
         QFont hintFont = painter.font();
-        hintFont.setPointSize(9);
+        hintFont.setPointSizeF(9.0);
+        hintFont.setWeight(QFont::Normal);
         painter.setFont(hintFont);
         painter.drawText(vpRect.adjusted(24, 24, -24, 24), Qt::AlignCenter,
-                         QStringLiteral("左键拖动平移 · 滚轮缩放 · 右键拖动调节窗宽窗位 · 双击适应窗口"));
+                         QCoreApplication::translate("CtStudio", "Left-drag to pan · Wheel to zoom · Right-drag for W/L · Double-click to fit"));
         return;
     }
 
@@ -398,10 +416,9 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
     // Non-destructive raw/filtered badge at top-left when processed
     if (hasProcessedImage()) {
         const QString badgeText = showingRawComparison_
-                                      ? QStringLiteral("原图对比中（未修改源像素）")
-                                      : QStringLiteral("已滤波：%1").arg(activeFilterLabel());
-        QFont bf(QStringLiteral("Microsoft YaHei UI"));
-        bf.setPointSizeF(8.5);
+                                      ? QCoreApplication::translate("CtStudio", "Comparing Raw (source pixels untouched)")
+                                      : QCoreApplication::translate("CtStudio", "Filtered: %1").arg(activeFilterLabel());
+        const QFont bf = makeOverlayFont(QStringLiteral("Microsoft YaHei UI"), 8.5);
         painter.setFont(bf);
         const QRectF br = QFontMetricsF(bf).boundingRect(badgeText);
         const QRectF pill(10.0, 10.0, br.width() + 18.0, br.height() + 10.0);
@@ -436,8 +453,7 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
                                     std::max(1.0, barW - 0.5), bh));
         }
 
-        QFont statFont(QStringLiteral("Cascadia Mono"));
-        statFont.setPointSizeF(8.0);
+        const QFont statFont = makeOverlayFont(QStringLiteral("Cascadia Mono"), 8.0);
         painter.setFont(statFont);
         painter.setPen(QColor(QStringLiteral("#CBD5E1")));
         painter.drawText(

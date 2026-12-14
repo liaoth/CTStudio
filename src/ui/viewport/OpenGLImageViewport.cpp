@@ -177,6 +177,9 @@ void OpenGLImageViewport::cleanupGlResources() {
         if (pbos_[0] != 0 || pbos_[1] != 0) {
             glDeleteBuffers(2, pbos_.data());
         }
+        if (overlayPbos_[0] != 0 || overlayPbos_[1] != 0) {
+            glDeleteBuffers(2, overlayPbos_.data());
+        }
         if (vbo_ != 0) glDeleteBuffers(1, &vbo_);
         if (vao_ != 0) glDeleteVertexArrays(1, &vao_);
         if (imageTex_ != 0) glDeleteTextures(1, &imageTex_);
@@ -187,6 +190,8 @@ void OpenGLImageViewport::cleanupGlResources() {
         overlayProgram_.reset();
     }
     pbos_ = {0, 0};
+    overlayPbos_ = {0, 0};
+    overlayPboIndex_ = 0;
     vbo_ = 0;
     vao_ = 0;
     imageTex_ = 0;
@@ -301,6 +306,7 @@ void OpenGLImageViewport::initializeGL() {
     glBindVertexArray(0);
 
     glGenBuffers(2, pbos_.data());
+    glGenBuffers(2, overlayPbos_.data());
     glGenTextures(1, &imageTex_);
     glBindTexture(GL_TEXTURE_2D, imageTex_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -483,6 +489,9 @@ void OpenGLImageViewport::uploadOverlayTextureIfNeeded(int fbW, int fbH, qreal d
 
     {
         QPainter p(&overlayImage_);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
+                             QPainter::SmoothPixmapTransform,
+                         true);
         if (hasImg && !params_.targetRect.isEmpty()) {
             if (params_.showDefectOverlay && !params_.defectOverlayRgba.isNull()) {
                 p.setRenderHint(QPainter::SmoothPixmapTransform, params_.smoothFiltering);
@@ -496,21 +505,58 @@ void OpenGLImageViewport::uploadOverlayTextureIfNeeded(int fbW, int fbH, qreal d
         }
     }
 
+    const std::size_t tightRowBytes = static_cast<std::size_t>(fbW) * 4;
+    const std::size_t totalBytes = tightRowBytes * static_cast<std::size_t>(fbH);
+
+    overlayPboIndex_ = 1 - overlayPboIndex_;
+    const GLuint pbo = overlayPbos_[static_cast<std::size_t>(overlayPboIndex_)];
+    bool pboUploaded = false;
+    if (pbo != 0 && totalBytes > 0) {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, static_cast<GLsizeiptr>(totalBytes),
+                     nullptr, GL_STREAM_DRAW);
+        void *mapped = glMapBufferRange(
+            GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(totalBytes),
+            GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+        if (mapped) {
+            auto *dst = static_cast<std::uint8_t *>(mapped);
+            if (static_cast<std::size_t>(overlayImage_.bytesPerLine()) == tightRowBytes) {
+                std::memcpy(dst, overlayImage_.constBits(), totalBytes);
+            } else {
+                for (int y = 0; y < fbH; ++y) {
+                    std::memcpy(dst + static_cast<std::size_t>(y) * tightRowBytes,
+                                overlayImage_.constScanLine(y), tightRowBytes);
+                }
+            }
+            glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+            pboUploaded = true;
+        } else if (static_cast<std::size_t>(overlayImage_.bytesPerLine()) == tightRowBytes) {
+            glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(totalBytes),
+                            overlayImage_.constBits());
+            pboUploaded = true;
+        }
+    }
+    if (!pboUploaded) {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    }
+
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, overlayTex_);
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
     if (overlayTexW_ != fbW || overlayTexH_ != fbH) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fbW, fbH, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, overlayImage_.constBits());
+                     GL_RGBA, GL_UNSIGNED_BYTE,
+                     pboUploaded ? nullptr : static_cast<const void *>(overlayImage_.constBits()));
     } else {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fbW, fbH,
-                        GL_RGBA, GL_UNSIGNED_BYTE, overlayImage_.constBits());
+                        GL_RGBA, GL_UNSIGNED_BYTE,
+                        pboUploaded ? nullptr : static_cast<const void *>(overlayImage_.constBits()));
     }
     glBindTexture(GL_TEXTURE_2D, 0);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
     overlayTexW_ = fbW;
     overlayTexH_ = fbH;

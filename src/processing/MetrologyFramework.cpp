@@ -118,6 +118,46 @@ RoiPixelStats computeMaskStats(const cv::Mat &src, const cv::Mat &mask) {
     return st;
 }
 
+double readPixelScalar(const cv::Mat &src, int y, int x) {
+    const int ch = src.channels();
+    switch (src.depth()) {
+    case CV_8U:
+        return static_cast<double>(src.ptr<std::uint8_t>(y)[x * ch]);
+    case CV_8S:
+        return static_cast<double>(src.ptr<std::int8_t>(y)[x * ch]);
+    case CV_16U:
+        return static_cast<double>(src.ptr<std::uint16_t>(y)[x * ch]);
+    case CV_16S:
+        return static_cast<double>(src.ptr<std::int16_t>(y)[x * ch]);
+    case CV_32S:
+        return static_cast<double>(src.ptr<std::int32_t>(y)[x * ch]);
+    case CV_32F:
+        return static_cast<double>(src.ptr<float>(y)[x * ch]);
+    case CV_64F:
+        return src.ptr<double>(y)[x * ch];
+    default:
+        return 0.0;
+    }
+}
+
+double sampleBilinear(const cv::Mat &src, double x, double y) {
+    const double cx = std::clamp(x, 0.0, static_cast<double>(src.cols - 1));
+    const double cy = std::clamp(y, 0.0, static_cast<double>(src.rows - 1));
+    const int x0 = static_cast<int>(std::floor(cx));
+    const int y0 = static_cast<int>(std::floor(cy));
+    const int x1 = std::min(x0 + 1, src.cols - 1);
+    const int y1 = std::min(y0 + 1, src.rows - 1);
+    const double tx = cx - static_cast<double>(x0);
+    const double ty = cy - static_cast<double>(y0);
+    const double v00 = readPixelScalar(src, y0, x0);
+    const double v10 = readPixelScalar(src, y0, x1);
+    const double v01 = readPixelScalar(src, y1, x0);
+    const double v11 = readPixelScalar(src, y1, x1);
+    const double top = v00 + (v10 - v00) * tx;
+    const double bot = v01 + (v11 - v01) * tx;
+    return top + (bot - top) * ty;
+}
+
 // 1D Gaussian first-derivative sub-pixel caliper over a rotated OpenCV strip
 bool detectEdgesCaliper1D(const cv::Mat &src,
                           const QPointF &p1,
@@ -143,11 +183,9 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
     const double step = len / static_cast<double>(nSamples - 1);
     const int halfBand = std::clamp(opts.bandWidthPx, 1, 21) / 2;
 
-    cv::Mat f32;
-    src.convertTo(f32, CV_32F);
-
     std::vector<double> profile(static_cast<std::size_t>(nSamples), 0.0);
-    cv::Mat patch(1, 1, CV_32FC1);
+    const double maxCol = static_cast<double>(src.cols - 1);
+    const double maxRow = static_cast<double>(src.rows - 1);
     for (int i = 0; i < nSamples; ++i) {
         const double t = std::min(len, i * step);
         const double cx = p1.x() + ux * t;
@@ -155,16 +193,16 @@ bool detectEdgesCaliper1D(const cv::Mat &src,
         double acc = 0.0;
         int cnt = 0;
         for (int b = -halfBand; b <= halfBand; ++b) {
-            const float sx = static_cast<float>(cx + nx * b);
-            const float sy = static_cast<float>(cy + ny * b);
-            if (sx < 0.0f || sy < 0.0f ||
-                sx > static_cast<float>(f32.cols - 1) ||
-                sy > static_cast<float>(f32.rows - 1)) {
+            const double sx = cx + nx * b;
+            const double sy = cy + ny * b;
+            if (sx < 0.0 || sy < 0.0 || sx > maxCol || sy > maxRow) {
                 continue;
             }
-            cv::getRectSubPix(f32, cv::Size(1, 1), cv::Point2f(sx, sy), patch);
-            acc += static_cast<double>(patch.at<float>(0, 0));
-            ++cnt;
+            const double v = sampleBilinear(src, sx, sy);
+            if (std::isfinite(v)) {
+                acc += v;
+                ++cnt;
+            }
         }
         profile[static_cast<std::size_t>(i)] = (cnt > 0) ? (acc / cnt) : 0.0;
     }
@@ -363,17 +401,23 @@ public:
         if (item.points.size() < 2) return;
         item.fullLengthPx = distPts(item.points[0], item.points[1]);
         item.caliperBandWidthPx = edgeOpts.bandWidthPx;
+        if (!item.autoEdgeEnabled || !edgeOpts.enabled) {
+            item.edgeDetected = false;
+            item.edgeDistancePx = item.fullLengthPx;
+            return;
+        }
+        if (src.empty()) {
+            return;
+        }
         item.edgeDetected = false;
         item.edgeDistancePx = item.fullLengthPx;
-        if (item.autoEdgeEnabled && edgeOpts.enabled && !src.empty()) {
-            QPointF e1, e2;
-            if (detectLineSubpixelEdges(src, item.points[0], item.points[1],
-                                        edgeOpts, &e1, &e2)) {
-                item.edgeDetected = true;
-                item.edgePoint1 = e1;
-                item.edgePoint2 = e2;
-                item.edgeDistancePx = distPts(e1, e2);
-            }
+        QPointF e1, e2;
+        if (detectLineSubpixelEdges(src, item.points[0], item.points[1],
+                                    edgeOpts, &e1, &e2)) {
+            item.edgeDetected = true;
+            item.edgePoint1 = e1;
+            item.edgePoint2 = e2;
+            item.edgeDistancePx = distPts(e1, e2);
         }
     }
 };

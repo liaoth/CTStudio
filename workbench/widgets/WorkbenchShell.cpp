@@ -104,8 +104,9 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->window->setWindowTitle(d_->info.displayName);
     d_->window->setAcceptDrops(true);
     d_->window->resize(1200, 800);
-    // Realize top-level HWND upfront so Qt's raster backing store & QWK WndProc
-    // register before any child viewport widget alters the window surface type.
+    // Realize hidden top-level HWND upfront so QWindowKit's process-wide
+    // g_qtWindowProc captures Qt's standard raster WndProc cleanly before any
+    // child QOpenGLWidget prewarm upgrades the surface prior to first show().
     (void)d_->window->winId();
     d_->hostManagesAppTheme =
         ads::CDockManager::testConfigFlag(ads::CDockManager::DisableStylesheet);
@@ -200,7 +201,7 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->window->ribbonBar()->setPanelTitleHeight(18);
     syncRibbonVisuals();
     ads::CDockManager::setConfigFlag(ads::CDockManager::EqualSplitOnInsertion, true);
-    ads::CDockManager::setConfigFlag(ads::CDockManager::DisableTabTextEliding, true);
+    ads::CDockManager::setConfigFlag(ads::CDockManager::DisableTabTextEliding, false);
     ads::CDockManager::setConfigFlag(ads::CDockManager::FocusHighlighting, true);
     ads::CDockManager::setAutoHideConfigFlags(
         ads::CDockManager::AutoHideFlags(ads::CDockManager::DefaultAutoHideConfig)
@@ -255,6 +256,14 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
                 syncPinnedOrderFromTabs(area);
                 schedulePinnedReorder();
             }
+        });
+        connect(area->titleBar()->tabBar(), &ads::CDockAreaTabBar::tabInserted,
+                this, [area = QPointer(area)](int) {
+            QTimer::singleShot(0, area, [area]() {
+                if (!area || !area->titleBar()) return;
+                if (auto *tb = area->titleBar()->tabBar()) tb->updateGeometry();
+                area->titleBar()->updateGeometry();
+            });
         });
     });
     if (!d_->hostManagesAppTheme) {
@@ -903,6 +912,14 @@ void WorkbenchShell::setRibbonStyleSheet(const QString &styleSheet) {
         bar->setStyleSheet(styleSheet);
 }
 
+void WorkbenchShell::setEmptyWorkspaceWidget(QWidget *widget) {
+    if (d_->documentHost) d_->documentHost->setEmptyPlaceholderWidget(widget);
+}
+
+QWidget *WorkbenchShell::emptyWorkspaceWidget() const {
+    return d_->documentHost ? d_->documentHost->emptyPlaceholderWidget() : nullptr;
+}
+
 void WorkbenchShell::setTopBannerWidget(QWidget *banner) {
     if (!d_->topBannerHost || !d_->topBannerLayout) return;
     if (d_->topBanner == banner) return;
@@ -926,6 +943,63 @@ void WorkbenchShell::setTopBannerWidget(QWidget *banner) {
 
 QWidget *WorkbenchShell::topBannerWidget() const {
     return d_->topBanner.data();
+}
+
+void WorkbenchShell::setTitleBarRightWidget(QWidget *widget) {
+    auto *ribbon = d_->window ? d_->window->ribbonBar() : nullptr;
+    if (!ribbon) return;
+    if (d_->titleRightWidget == widget) return;
+    if (d_->titleRightWidget) {
+        d_->titleRightWidget->removeEventFilter(this);
+#if SARIBBON_USE_3RDPARTY_FRAMELESSHELPER
+        if (d_->window) {
+            d_->window->setFramelessHitTestVisible(d_->titleRightWidget, false);
+        }
+#endif
+        d_->titleRightWidget->hide();
+        d_->titleRightWidget->setParent(nullptr);
+        d_->titleRightWidget->deleteLater();
+        d_->titleRightWidget.clear();
+    }
+    d_->titleRightLastFullW = 0;
+    if (widget) {
+        widget->setParent(ribbon);
+#if SARIBBON_USE_3RDPARTY_FRAMELESSHELPER
+        if (d_->window) {
+            d_->window->setFramelessHitTestVisible(widget, true);
+            for (auto *btn : widget->findChildren<QAbstractButton *>()) {
+                d_->window->setFramelessHitTestVisible(btn, true);
+            }
+        }
+#endif
+        widget->show();
+        d_->titleRightWidget = widget;
+    }
+    layoutTitleSearch();
+}
+
+QWidget *WorkbenchShell::titleBarRightWidget() const {
+    return d_->titleRightWidget.data();
+}
+
+void WorkbenchShell::installPrewarmWidget(QWidget *widget) {
+    if (!d_->centralContainer) return;
+    if (d_->prewarmWidget == widget) return;
+    if (d_->prewarmWidget) {
+        d_->prewarmWidget->hide();
+        d_->prewarmWidget->setParent(nullptr);
+        d_->prewarmWidget->deleteLater();
+        d_->prewarmWidget.clear();
+    }
+    if (!widget) return;
+    widget->setParent(d_->centralContainer);
+    widget->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    widget->setFocusPolicy(Qt::NoFocus);
+    widget->setFixedSize(1, 1);
+    widget->move(0, 0);
+    widget->lower();
+    widget->show();
+    d_->prewarmWidget = widget;
 }
 
 bool WorkbenchShell::setCurrentPageById(const QString &pageId) {
@@ -1000,8 +1074,8 @@ void WorkbenchShell::decorateDocumentTab(ads::CDockWidget *dock) {
         button->setFixedSize(qRound(22 * d_->interfaceScale / 100.0), qRound(22 * d_->interfaceScale / 100.0));
         button->setIconSize(QSize(14, 14));
         if (auto *layout = qobject_cast<QBoxLayout *>(tab->layout())) {
-            layout->setContentsMargins(4, 0, 3, 0);
-            layout->setSpacing(2);
+            layout->setContentsMargins(6, 0, 4, 0);
+            layout->setSpacing(3);
             auto *close = tab->findChild<QAbstractButton *>(
                 QStringLiteral("tabCloseButton"));
             const int closeIndex = close ? layout->indexOf(close) : -1;
@@ -1009,8 +1083,13 @@ void WorkbenchShell::decorateDocumentTab(ads::CDockWidget *dock) {
             else layout->addWidget(button);
         }
         if (auto *label = tab->findChild<QLabel *>(
-                QStringLiteral("dockWidgetTabLabel")))
+                QStringLiteral("dockWidgetTabLabel"))) {
             label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+            connect(dock, &QWidget::windowTitleChanged, label,
+                    [tabPtr = QPointer(tab)](const QString &) {
+                if (tabPtr && tabPtr->parentWidget()) tabPtr->parentWidget()->updateGeometry();
+            });
+        }
         connect(button, &QToolButton::toggled, this,
                 [this, id = dock->objectName()](bool checked) {
             setDocumentPinned(id, checked);
@@ -1051,8 +1130,18 @@ void WorkbenchShell::decorateDocumentTab(ads::CDockWidget *dock) {
         ? pinIcon(pinned, d_->appearance.accent()) : configured);
     button->setToolTip(pinned ? tr("Unpin tab") : tr("Pin tab"));
     tab->setProperty("pinned", pinned);
+    if (tab->layout()) tab->layout()->activate();
     tab->updateGeometry();
-    if (auto *bar = tab->parentWidget()) bar->updateGeometry();
+    if (auto *bar = tab->parentWidget()) {
+        if (bar->layout()) bar->layout()->activate();
+        bar->updateGeometry();
+    }
+    if (auto *area = dock->dockAreaWidget()) {
+        if (auto *titleBar = area->titleBar()) {
+            if (auto *tabBar = titleBar->tabBar()) tabBar->updateGeometry();
+            titleBar->updateGeometry();
+        }
+    }
 }
 
 bool WorkbenchShell::setDocumentPinned(const QString &instanceId, bool pinned) {
@@ -1186,6 +1275,7 @@ void WorkbenchShell::attachDocument(const QString &typeId, const QString &instan
                       | ads::CDockWidget::DockWidgetPinnable
                       | ads::CDockWidget::CustomCloseHandling);
     dock->setWidget(content, ads::CDockWidget::ForceNoScrollArea);
+    decorateDocumentTab(dock);
     if (auto *target = centralDocumentArea(d_->inner))
         d_->inner->addDockWidget(ads::CenterDockWidgetArea, dock, target);
     else

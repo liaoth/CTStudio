@@ -1851,6 +1851,1186 @@ Motion status: %2</translation>
         <source>— Select Saved Preset —</source>
         <translation>— Select Saved Preset —</translation>
     </message>
+    <message>
+        <source> (Edge)</source>
+        <translation> (Edge)</translation>
+    </message>
+    <message>
+        <source> (Unavailable)</source>
+        <translation> (Unavailable)</translation>
+    </message>
+    <message>
+        <source> · Inverted</source>
+        <translation> · Inverted</translation>
+    </message>
+    <message>
+        <source>%1 events · %2</source>
+        <translation>%1 events · %2</translation>
+    </message>
+    <message>
+        <source>%1 · %2×%3 · %4 · Zoom %5% · L %6 · W %7 · γ %8%9</source>
+        <translation>%1 · %2×%3 · %4 · Zoom %5% · L %6 · W %7 · γ %8%9</translation>
+    </message>
+    <message>
+        <source>%1 · Snapshot #%2</source>
+        <translation>%1 · Snapshot #%2</translation>
+    </message>
+    <message>
+        <source>%1° (disp %2°)</source>
+        <translation>%1° (disp %2°)</translation>
+    </message>
+    <message>
+        <source>-export.</source>
+        <translation>-export.</translation>
+    </message>
+    <message>
+        <source>-processed.tif</source>
+        <translation>-processed.tif</translation>
+    </message>
+    <message>
+        <source>0 events · Unlocked</source>
+        <translation>0 events · Unlocked</translation>
+    </message>
+    <message>
+        <source>300kV Area (4343HE)</source>
+        <translation>300kV Area (4343HE)</translation>
+    </message>
+    <message>
+        <source>300kV Linear</source>
+        <translation>300kV Linear</translation>
+    </message>
+    <message>
+        <source>600kV Area (4343HE)</source>
+        <translation>600kV Area (4343HE)</translation>
+    </message>
+    <message>
+        <source>600kV Linear</source>
+        <translation>600kV Linear</translation>
+    </message>
+    <message>
+        <source>A motion command is already executing, please wait...</source>
+        <translation>A motion command is already executing, please wait...</translation>
+    </message>
+    <message>
+        <source>Active Detector</source>
+        <translation>Active Detector</translation>
+    </message>
+    <message>
+        <source>Active Pair: %1 · %2</source>
+        <translation>Active Pair: %1 · %2</translation>
+    </message>
+    <message>
+        <source>Actual Pos</source>
+        <translation>Actual Pos</translation>
+    </message>
+    <message>
+        <source>Adjust 600kV X-ray beam collimator tungsten blade aperture</source>
+        <translation>Adjust 600kV X-ray beam collimator tungsten blade aperture</translation>
+    </message>
+    <message>
+        <source>Adjusting COL600 collimator aperture...</source>
+        <translation>Adjusting COL600 collimator aperture...</translation>
+    </message>
+    <message>
+        <source>All</source>
+        <translation>All</translation>
+    </message>
+    <message>
+        <source>An X-ray source operation is already in progress, please wait...</source>
+        <translation>An X-ray source operation is already in progress, please wait...</translation>
+    </message>
+    <message>
+        <source>An auxiliary command is already executing, please wait...</source>
+        <translation>An auxiliary command is already executing, please wait...</translation>
+    </message>
+    <message>
+        <source>Angle Measurement</source>
+        <translation>Angle Measurement</translation>
+    </message>
+    <message>
+        <source>Apply Params</source>
+        <translation>Apply Params</translation>
+    </message>
+    <message>
+        <source>Applying and verifying X-ray source parameters...</source>
+        <translation>Applying and verifying X-ray source parameters...</translation>
+    </message>
+    <message>
+        <source>Arcing Monitor</source>
+        <translation>Arcing Monitor</translation>
+    </message>
+    <message>
+        <source>Auto-stretch Window/Level by configured percentiles (avoiding defective pixel extremes)</source>
+        <translation>Auto-stretch Window/Level by configured percentiles (avoiding defective pixel extremes)</translation>
+    </message>
+    <message>
+        <source>Available · Bound</source>
+        <translation>Available · Bound</translation>
+    </message>
+    <message>
+        <source>Avg(%1/%2)</source>
+        <translation>Avg(%1/%2)</translation>
+    </message>
+    <message>
+        <source>Axis</source>
+        <translation>Axis</translation>
+    </message>
+    <message>
+        <source>Axis %1 homing completed</source>
+        <translation>Axis %1 homing completed</translation>
+    </message>
+    <message>
+        <source>Axis %1 reached target</source>
+        <translation>Axis %1 reached target</translation>
+    </message>
+    <message>
+        <source>Beam / Ready</source>
+        <translation>Beam / Ready</translation>
+    </message>
+    <message>
+        <source>Beam Locked</source>
+        <translation>Beam Locked</translation>
+    </message>
+    <message>
+        <source>Both X-ray sources confirmed safely turned off</source>
+        <translation>Both X-ray sources confirmed safely turned off</translation>
+    </message>
+    <message>
+        <source>Bright Cyan</source>
+        <translation>Bright Cyan</translation>
+    </message>
+    <message>
+        <source>Browse / Pan and select control points (Esc)</source>
+        <translation>Browse / Pan and select control points (Esc)</translation>
+    </message>
+    <message>
+        <source>Busy/Fault</source>
+        <translation>Busy/Fault</translation>
+    </message>
+    <message>
+        <source>COL600 collimator aperture in position</source>
+        <translation>COL600 collimator aperture in position</translation>
+    </message>
+    <message>
+        <source>CTStudio Workspace</source>
+        <translation>CTStudio Workspace</translation>
+    </message>
+    <message>
+        <source>Cannot open output file: %1</source>
+        <translation>Cannot open output file: %1</translation>
+    </message>
+    <message>
+        <source>Cannot overwrite source file</source>
+        <translation>Cannot overwrite source file</translation>
+    </message>
+    <message>
+        <source>Center</source>
+        <translation>Center</translation>
+    </message>
+    <message>
+        <source>Center-radius circle measurement</source>
+        <translation>Center-radius circle measurement</translation>
+    </message>
+    <message>
+        <source>Checked images will be saved losslessly in order and verified before closing; any cancel or failure aborts closing (already saved files are kept).</source>
+        <translation>Checked images will be saved losslessly in order and verified before closing; any cancel or failure aborts closing (already saved files are kept).</translation>
+    </message>
+    <message>
+        <source>Circle Measurement</source>
+        <translation>Circle Measurement</translation>
+    </message>
+    <message>
+        <source>Clear View</source>
+        <translation>Clear View</translation>
+    </message>
+    <message>
+        <source>Close All Image Windows</source>
+        <translation>Close All Image Windows</translation>
+    </message>
+    <message>
+        <source>Close Other Image Windows</source>
+        <translation>Close Other Image Windows</translation>
+    </message>
+    <message>
+        <source>Collimator H</source>
+        <translation>Collimator H</translation>
+    </message>
+    <message>
+        <source>Collimator Readback</source>
+        <translation>Collimator Readback</translation>
+    </message>
+    <message>
+        <source>Collimator V</source>
+        <translation>Collimator V</translation>
+    </message>
+    <message>
+        <source>Color</source>
+        <translation>Color</translation>
+    </message>
+    <message>
+        <source>Comm Status</source>
+        <translation>Comm Status</translation>
+    </message>
+    <message>
+        <source>Comparing Raw (source pixels untouched)</source>
+        <translation>Comparing Raw (source pixels untouched)</translation>
+    </message>
+    <message>
+        <source>Crosshair X</source>
+        <translation>Crosshair X</translation>
+    </message>
+    <message>
+        <source>Current image has unsaved pixel edits. Saving always writes working pixels and never overwrites source files.</source>
+        <translation>Current image has unsaved pixel edits. Saving always writes working pixels and never overwrites source files.</translation>
+    </message>
+    <message>
+        <source>Current pair is S300; COL600 applies only to S600</source>
+        <translation>Current pair is S300; COL600 applies only to S600</translation>
+    </message>
+    <message>
+        <source>Current pair is S600; FILTER300 applies only to S300</source>
+        <translation>Current pair is S600; FILTER300 applies only to S300</translation>
+    </message>
+    <message>
+        <source>Current role is Operator; modifying X-ray source parameters is forbidden</source>
+        <translation>Current role is Operator; modifying X-ray source parameters is forbidden</translation>
+    </message>
+    <message>
+        <source>Custom Color...</source>
+        <translation>Custom Color...</translation>
+    </message>
+    <message>
+        <source>DX Detector L/R</source>
+        <translation>DX Detector L/R</translation>
+    </message>
+    <message>
+        <source>DY Detector F/B</source>
+        <translation>DY Detector F/B</translation>
+    </message>
+    <message>
+        <source>DZ Detector Z</source>
+        <translation>DZ Detector Z</translation>
+    </message>
+    <message>
+        <source>Dash-Dot</source>
+        <translation>Dash-Dot</translation>
+    </message>
+    <message>
+        <source>Dashed</source>
+        <translation>Dashed</translation>
+    </message>
+    <message>
+        <source>Detector &amp; Auxiliaries</source>
+        <translation>Detector &amp; Auxiliaries</translation>
+    </message>
+    <message>
+        <source>Disconnected</source>
+        <translation>Disconnected</translation>
+    </message>
+    <message>
+        <source>Drag and drop DICOM / TIFF / PNG / RAW images here to inspect and analyze</source>
+        <translation>Drag and drop DICOM / TIFF / PNG / RAW images here to inspect and analyze</translation>
+    </message>
+    <message>
+        <source>Draw grayscale profile line and inspect intensity curve</source>
+        <translation>Draw grayscale profile line and inspect intensity curve</translation>
+    </message>
+    <message>
+        <source>Ellipse Measurement</source>
+        <translation>Ellipse Measurement</translation>
+    </message>
+    <message>
+        <source>Ellipse ROI measurement (hold Shift for circle)</source>
+        <translation>Ellipse ROI measurement (hold Shift for circle)</translation>
+    </message>
+    <message>
+        <source>Emerald</source>
+        <translation>Emerald</translation>
+    </message>
+    <message>
+        <source>Entries: %1</source>
+        <translation>Entries: %1</translation>
+    </message>
+    <message>
+        <source>Errors</source>
+        <translation>Errors</translation>
+    </message>
+    <message>
+        <source>Executing hardware fault reset and safety re-check...</source>
+        <translation>Executing hardware fault reset and safety re-check...</translation>
+    </message>
+    <message>
+        <source>FILTER300 filter slot switched</source>
+        <translation>FILTER300 filter slot switched</translation>
+    </message>
+    <message>
+        <source>Failed to commit file atomically: %1</source>
+        <translation>Failed to commit file atomically: %1</translation>
+    </message>
+    <message>
+        <source>Failed to convert working image data</source>
+        <translation>Failed to convert working image data</translation>
+    </message>
+    <message>
+        <source>Failed to create directory: %1</source>
+        <translation>Failed to create directory: %1</translation>
+    </message>
+    <message>
+        <source>Failed to create image window</source>
+        <translation>Failed to create image window</translation>
+    </message>
+    <message>
+        <source>Failed to create live snapshot window</source>
+        <translation>Failed to create live snapshot window</translation>
+    </message>
+    <message>
+        <source>Failed to create result image window</source>
+        <translation>Failed to create result image window</translation>
+    </message>
+    <message>
+        <source>Failed to import RAW: %1</source>
+        <translation>Failed to import RAW: %1</translation>
+    </message>
+    <message>
+        <source>Failed to load sample image: %1</source>
+        <translation>Failed to load sample image: %1</translation>
+    </message>
+    <message>
+        <source>Failed to open image: %1</source>
+        <translation>Failed to open image: %1</translation>
+    </message>
+    <message>
+        <source>Failed to restore image: %1</source>
+        <translation>Failed to restore image: %1</translation>
+    </message>
+    <message>
+        <source>Fault</source>
+        <translation>Fault</translation>
+    </message>
+    <message>
+        <source>Fault Reset</source>
+        <translation>Fault Reset</translation>
+    </message>
+    <message>
+        <source>File unreadable</source>
+        <translation>File unreadable</translation>
+    </message>
+    <message>
+        <source>Filter Readback</source>
+        <translation>Filter Readback</translation>
+    </message>
+    <message>
+        <source>Filter Slot</source>
+        <translation>Filter Slot</translation>
+    </message>
+    <message>
+        <source>Filtered: %1</source>
+        <translation>Filtered: %1</translation>
+    </message>
+    <message>
+        <source>Focal Spot</source>
+        <translation>Focal Spot</translation>
+    </message>
+    <message>
+        <source>Focus current image / restore split view (or double-click tab)</source>
+        <translation>Focus current image / restore split view (or double-click tab)</translation>
+    </message>
+    <message>
+        <source>Frozen snapshot "%1" created from live preview; live stream continues</source>
+        <translation>Frozen snapshot "%1" created from live preview; live stream continues</translation>
+    </message>
+    <message>
+        <source>Full Image (%1×%2)</source>
+        <translation>Full Image (%1×%2)</translation>
+    </message>
+    <message>
+        <source>Hardware</source>
+        <translation>Hardware</translation>
+    </message>
+    <message>
+        <source>Hardware Control</source>
+        <translation>Hardware Control</translation>
+    </message>
+    <message>
+        <source>Hardware fault reset and safety re-check passed</source>
+        <translation>Hardware fault reset and safety re-check passed</translation>
+    </message>
+    <message>
+        <source>Home</source>
+        <translation>Home</translation>
+    </message>
+    <message>
+        <source>Homed · Ready</source>
+        <translation>Homed · Ready</translation>
+    </message>
+    <message>
+        <source>Homing axis %1...</source>
+        <translation>Homing axis %1...</translation>
+    </message>
+    <message>
+        <source>I/O dispatch queue unavailable</source>
+        <translation>I/O dispatch queue unavailable</translation>
+    </message>
+    <message>
+        <source>Image canvas not initialized</source>
+        <translation>Image canvas not initialized</translation>
+    </message>
+    <message>
+        <source>Image changed while waiting to save; close aborted to preserve latest edits</source>
+        <translation>Image changed while waiting to save; close aborted to preserve latest edits</translation>
+    </message>
+    <message>
+        <source>Image content changed during confirmation; replace canceled to preserve latest edits.</source>
+        <translation>Image content changed during confirmation; replace canceled to preserve latest edits.</translation>
+    </message>
+    <message>
+        <source>Image content changed during pre-close check; close aborted to preserve latest edits</source>
+        <translation>Image content changed during pre-close check; close aborted to preserve latest edits</translation>
+    </message>
+    <message>
+        <source>Image conversion failed</source>
+        <translation>Image conversion failed</translation>
+    </message>
+    <message>
+        <source>Image crosshair focus (drag intersection or Alt+Click to position; use dropdown to configure width/color/style)</source>
+        <translation>Image crosshair focus (drag intersection or Alt+Click to position; use dropdown to configure width/color/style)</translation>
+    </message>
+    <message>
+        <source>Image data is empty</source>
+        <translation>Image data is empty</translation>
+    </message>
+    <message>
+        <source>Image file does not exist or is invalid: %1</source>
+        <translation>Image file does not exist or is invalid: %1</translation>
+    </message>
+    <message>
+        <source>Image modified again before close; close aborted to preserve latest pixels (saved files are kept)</source>
+        <translation>Image modified again before close; close aborted to preserve latest pixels (saved files are kept)</translation>
+    </message>
+    <message>
+        <source>Import RAW</source>
+        <translation>Import RAW</translation>
+    </message>
+    <message>
+        <source>Imported RAW image %1</source>
+        <translation>Imported RAW image %1</translation>
+    </message>
+    <message>
+        <source>In Pos</source>
+        <translation>In Pos</translation>
+    </message>
+    <message>
+        <source>In-memory Result / Snapshot</source>
+        <translation>In-memory Result / Snapshot</translation>
+    </message>
+    <message>
+        <source>Industrial X-ray &amp; CT Acquisition and Analysis Workstation</source>
+        <translation>Industrial X-ray &amp; CT Acquisition and Analysis Workstation</translation>
+    </message>
+    <message>
+        <source>Info &amp; Above</source>
+        <translation>Info &amp; Above</translation>
+    </message>
+    <message>
+        <source>Instant comparison between raw and filtered image</source>
+        <translation>Instant comparison between raw and filtered image</translation>
+    </message>
+    <message>
+        <source>Interlock Blocked: %1</source>
+        <translation>Interlock Blocked: %1</translation>
+    </message>
+    <message>
+        <source>Interlock OK (Door / E-Stop / Cooling)</source>
+        <translation>Interlock OK (Door / E-Stop / Cooling)</translation>
+    </message>
+    <message>
+        <source>Internal Calib</source>
+        <translation>Internal Calib</translation>
+    </message>
+    <message>
+        <source>Invalid image source in layout (kind=%1)</source>
+        <translation>Invalid image source in layout (kind=%1)</translation>
+    </message>
+    <message>
+        <source>Invalid sample image index: %1 (valid range 0..%2)</source>
+        <translation>Invalid sample image index: %1 (valid range 0..%2)</translation>
+    </message>
+    <message>
+        <source>Invert display (display only, source pixels untouched)</source>
+        <translation>Invert display (display only, source pixels untouched)</translation>
+    </message>
+    <message>
+        <source>Jog +</source>
+        <translation>Jog +</translation>
+    </message>
+    <message>
+        <source>Jog -</source>
+        <translation>Jog -</translation>
+    </message>
+    <message>
+        <source>Large Focus (Large)</source>
+        <translation>Large Focus (Large)</translation>
+    </message>
+    <message>
+        <source>Left-drag to pan · Wheel to zoom · Right-drag for W/L · Double-click to fit</source>
+        <translation>Left-drag to pan · Wheel to zoom · Right-drag for W/L · Double-click to fit</translation>
+    </message>
+    <message>
+        <source>Level</source>
+        <translation>Level</translation>
+    </message>
+    <message>
+        <source>Line Measurement</source>
+        <translation>Line Measurement</translation>
+    </message>
+    <message>
+        <source>Line distance measurement (supports subpixel auto-edge detection)</source>
+        <translation>Line distance measurement (supports subpixel auto-edge detection)</translation>
+    </message>
+    <message>
+        <source>Lossless TIFF (*.tif *.tiff);;16/8-bit Lossless PNG (*.png)</source>
+        <translation>Lossless TIFF (*.tif *.tiff);;16/8-bit Lossless PNG (*.png)</translation>
+    </message>
+    <message>
+        <source>Lossless save or read-back verification failed</source>
+        <translation>Lossless save or read-back verification failed</translation>
+    </message>
+    <message>
+        <source>Measured Readback</source>
+        <translation>Measured Readback</translation>
+    </message>
+    <message>
+        <source>Mode %1 · %2 Hz · %3</source>
+        <translation>Mode %1 · %2 Hz · %3</translation>
+    </message>
+    <message>
+        <source>Mode / Rate</source>
+        <translation>Mode / Rate</translation>
+    </message>
+    <message>
+        <source>Modified Working Image</source>
+        <translation>Modified Working Image</translation>
+    </message>
+    <message>
+        <source>Mono8 (converted from %1)</source>
+        <translation>Mono8 (converted from %1)</translation>
+    </message>
+    <message>
+        <source>Move</source>
+        <translation>Move</translation>
+    </message>
+    <message>
+        <source>Moving</source>
+        <translation>Moving</translation>
+    </message>
+    <message>
+        <source>Moving axis %1...</source>
+        <translation>Moving axis %1...</translation>
+    </message>
+    <message>
+        <source>Multi-frame Recursive Filter</source>
+        <translation>Multi-frame Recursive Filter</translation>
+    </message>
+    <message>
+        <source>Multi-frame Recursive Result</source>
+        <translation>Multi-frame Recursive Result</translation>
+    </message>
+    <message>
+        <source>New Image %1</source>
+        <translation>New Image %1</translation>
+    </message>
+    <message>
+        <source>New edits occurred during save; close aborted to preserve latest pixels (older saved version on disk is kept)</source>
+        <translation>New edits occurred during save; close aborted to preserve latest pixels (older saved version on disk is kept)</translation>
+    </message>
+    <message>
+        <source>New edits occurred during save; replace canceled to preserve latest pixels.</source>
+        <translation>New edits occurred during save; replace canceled to preserve latest pixels.</translation>
+    </message>
+    <message>
+        <source>No image opened</source>
+        <translation>No image opened</translation>
+    </message>
+    <message>
+        <source>No image to save</source>
+        <translation>No image to save</translation>
+    </message>
+    <message>
+        <source>No working image data to save</source>
+        <translation>No working image data to save</translation>
+    </message>
+    <message>
+        <source>Normal</source>
+        <translation>Normal</translation>
+    </message>
+    <message>
+        <source>Not Homed</source>
+        <translation>Not Homed</translation>
+    </message>
+    <message>
+        <source>Not Ready</source>
+        <translation>Not Ready</translation>
+    </message>
+    <message>
+        <source>Open CT / Image (Multi-select supported)</source>
+        <translation>Open CT / Image (Multi-select supported)</translation>
+    </message>
+    <message>
+        <source>Open Containing Folder</source>
+        <translation>Open Containing Folder</translation>
+    </message>
+    <message>
+        <source>Open Image (Ctrl+O)</source>
+        <translation>Open Image (Ctrl+O)</translation>
+    </message>
+    <message>
+        <source>Open Image Failed</source>
+        <translation>Open Image Failed</translation>
+    </message>
+    <message>
+        <source>Open Samples</source>
+        <translation>Open Samples</translation>
+    </message>
+    <message>
+        <source>Open Window/Level and Histogram Mapping panel</source>
+        <translation>Open Window/Level and Histogram Mapping panel</translation>
+    </message>
+    <message>
+        <source>Open an image or load from File -&gt; Sample Images</source>
+        <translation>Open an image or load from File -&gt; Sample Images</translation>
+    </message>
+    <message>
+        <source>Open image (replace image in this window)</source>
+        <translation>Open image (replace image in this window)</translation>
+    </message>
+    <message>
+        <source>Opened %1</source>
+        <translation>Opened %1</translation>
+    </message>
+    <message>
+        <source>Operation canceled</source>
+        <translation>Operation canceled</translation>
+    </message>
+    <message>
+        <source>Operation canceled or image content changed</source>
+        <translation>Operation canceled or image content changed</translation>
+    </message>
+    <message>
+        <source>Operators cannot adjust collimator (requires Engineer or Admin)</source>
+        <translation>Operators cannot adjust collimator (requires Engineer or Admin)</translation>
+    </message>
+    <message>
+        <source>Operators cannot switch filters (requires Engineer or Admin)</source>
+        <translation>Operators cannot switch filters (requires Engineer or Admin)</translation>
+    </message>
+    <message>
+        <source>Original pixel ratio (1:1)</source>
+        <translation>Original pixel ratio (1:1)</translation>
+    </message>
+    <message>
+        <source>Overwriting the original imported source file is prohibited; please Save As a new file</source>
+        <translation>Overwriting the original imported source file is prohibited; please Save As a new file</translation>
+    </message>
+    <message>
+        <source>Overwriting the original imported source file is prohibited; please Save As a new filename or directory.</source>
+        <translation>Overwriting the original imported source file is prohibited; please Save As a new filename or directory.</translation>
+    </message>
+    <message>
+        <source>Pan</source>
+        <translation>Pan</translation>
+    </message>
+    <message>
+        <source>Pixel </source>
+        <translation>Pixel </translation>
+    </message>
+    <message>
+        <source>Pixel (%1, %2) · Raw %3 · Display %4</source>
+        <translation>Pixel (%1, %2) · Raw %3 · Display %4</translation>
+    </message>
+    <message>
+        <source>Pixel —</source>
+        <translation>Pixel —</translation>
+    </message>
+    <message>
+        <source>Please open or select an image window first</source>
+        <translation>Please open or select an image window first</translation>
+    </message>
+    <message>
+        <source>Polygon Measurement</source>
+        <translation>Polygon Measurement</translation>
+    </message>
+    <message>
+        <source>Polygon ROI measurement (double-click or Enter to close)</source>
+        <translation>Polygon ROI measurement (double-click or Enter to close)</translation>
+    </message>
+    <message>
+        <source>Processed Result %1</source>
+        <translation>Processed Result %1</translation>
+    </message>
+    <message>
+        <source>Profile %1</source>
+        <translation>Profile %1</translation>
+    </message>
+    <message>
+        <source>Pure White</source>
+        <translation>Pure White</translation>
+    </message>
+    <message>
+        <source>R %1 / D %2 / Q %3</source>
+        <translation>R %1 / D %2 / Q %3</translation>
+    </message>
+    <message>
+        <source>RAW file does not exist or is invalid: %1</source>
+        <translation>RAW file does not exist or is invalid: %1</translation>
+    </message>
+    <message>
+        <source>Read-back verification after save failed: %1</source>
+        <translation>Read-back verification after save failed: %1</translation>
+    </message>
+    <message>
+        <source>Read-back verification after save failed: 16-bit depth lost</source>
+        <translation>Read-back verification after save failed: 16-bit depth lost</translation>
+    </message>
+    <message>
+        <source>Read-back verification after save failed: image dimensions mismatch</source>
+        <translation>Read-back verification after save failed: image dimensions mismatch</translation>
+    </message>
+    <message>
+        <source>Ready for Beam</source>
+        <translation>Ready for Beam</translation>
+    </message>
+    <message>
+        <source>Rec(%1f)</source>
+        <translation>Rec(%1f)</translation>
+    </message>
+    <message>
+        <source>Recipe: %1</source>
+        <translation>Recipe: %1</translation>
+    </message>
+    <message>
+        <source>Rectangle Measurement</source>
+        <translation>Rectangle Measurement</translation>
+    </message>
+    <message>
+        <source>Rectangle ROI measurement and intensity statistics</source>
+        <translation>Rectangle ROI measurement and intensity statistics</translation>
+    </message>
+    <message>
+        <source>Recv / Drop</source>
+        <translation>Recv / Drop</translation>
+    </message>
+    <message>
+        <source>Redo (Ctrl+Y)</source>
+        <translation>Redo (Ctrl+Y)</translation>
+    </message>
+    <message>
+        <source>Redo: %1 (Ctrl+Y)</source>
+        <translation>Redo: %1 (Ctrl+Y)</translation>
+    </message>
+    <message>
+        <source>Replace Image Aborted</source>
+        <translation>Replace Image Aborted</translation>
+    </message>
+    <message>
+        <source>Reset W/L</source>
+        <translation>Reset W/L</translation>
+    </message>
+    <message>
+        <source>Reset Window/Level (also right-drag on canvas to adjust)</source>
+        <translation>Reset Window/Level (also right-drag on canvas to adjust)</translation>
+    </message>
+    <message>
+        <source>Reset crosshair focus to image center</source>
+        <translation>Reset crosshair focus to image center</translation>
+    </message>
+    <message>
+        <source>Reset to Image Center</source>
+        <translation>Reset to Image Center</translation>
+    </message>
+    <message>
+        <source>Restoring default layout will close current image windows. Canceling or save failure will abort reset.</source>
+        <translation>Restoring default layout will close current image windows. Canceling or save failure will abort reset.</translation>
+    </message>
+    <message>
+        <source>Restoring the layout will replace currently open image windows. Canceling or save failure will keep current windows.</source>
+        <translation>Restoring the layout will replace currently open image windows. Canceling or save failure will keep current windows.</translation>
+    </message>
+    <message>
+        <source>Running source StartUp warmup (click "X-Ray Off Now" or press F12 anytime to abort)...</source>
+        <translation>Running source StartUp warmup (click "X-Ray Off Now" or press F12 anytime to abort)...</translation>
+    </message>
+    <message>
+        <source>S300 micro-focus source has no focal spot switching</source>
+        <translation>S300 micro-focus source has no focal spot switching</translation>
+    </message>
+    <message>
+        <source>S300 · 300kV Micro-focus (X-COM)</source>
+        <translation>S300 · 300kV Micro-focus (X-COM)</translation>
+    </message>
+    <message>
+        <source>S600 · 600kV High-Energy Dual-focus</source>
+        <translation>S600 · 600kV High-Energy Dual-focus</translation>
+    </message>
+    <message>
+        <source>SZ Source Z</source>
+        <translation>SZ Source Z</translation>
+    </message>
+    <message>
+        <source>Safely stopping devices and switching pair to %1...</source>
+        <translation>Safely stopping devices and switching pair to %1...</translation>
+    </message>
+    <message>
+        <source>Sample #%1</source>
+        <translation>Sample #%1</translation>
+    </message>
+    <message>
+        <source>Sample image #%1 file missing</source>
+        <translation>Sample image #%1 file missing</translation>
+    </message>
+    <message>
+        <source>Sat %1%</source>
+        <translation>Sat %1%</translation>
+    </message>
+    <message>
+        <source>Save %1</source>
+        <translation>Save %1</translation>
+    </message>
+    <message>
+        <source>Save As / Export Image...</source>
+        <translation>Save As / Export Image...</translation>
+    </message>
+    <message>
+        <source>Save Changes Before Batch Closing Images</source>
+        <translation>Save Changes Before Batch Closing Images</translation>
+    </message>
+    <message>
+        <source>Save Changes Before Closing Floating Window</source>
+        <translation>Save Changes Before Closing Floating Window</translation>
+    </message>
+    <message>
+        <source>Save Changes Before Closing Image</source>
+        <translation>Save Changes Before Closing Image</translation>
+    </message>
+    <message>
+        <source>Save Changes Before Replacing Current Image</source>
+        <translation>Save Changes Before Replacing Current Image</translation>
+    </message>
+    <message>
+        <source>Save Image Failed</source>
+        <translation>Save Image Failed</translation>
+    </message>
+    <message>
+        <source>Save Unsaved Images Before Exit</source>
+        <translation>Save Unsaved Images Before Exit</translation>
+    </message>
+    <message>
+        <source>Save Unsaved Images Before Resetting Layout</source>
+        <translation>Save Unsaved Images Before Resetting Layout</translation>
+    </message>
+    <message>
+        <source>Save Unsaved Images Before Restoring Layout</source>
+        <translation>Save Unsaved Images Before Restoring Layout</translation>
+    </message>
+    <message>
+        <source>Save Working Image</source>
+        <translation>Save Working Image</translation>
+    </message>
+    <message>
+        <source>Save Working Image (Lossless)</source>
+        <translation>Save Working Image (Lossless)</translation>
+    </message>
+    <message>
+        <source>Save Working Image Losslessly (%1)</source>
+        <translation>Save Working Image Losslessly (%1)</translation>
+    </message>
+    <message>
+        <source>Save canceled or failed</source>
+        <translation>Save canceled or failed</translation>
+    </message>
+    <message>
+        <source>Save canceled; close aborted (previously saved files are kept)</source>
+        <translation>Save canceled; close aborted (previously saved files are kept)</translation>
+    </message>
+    <message>
+        <source>Save failed, close aborted: %1</source>
+        <translation>Save failed, close aborted: %1</translation>
+    </message>
+    <message>
+        <source>Save failed: %1</source>
+        <translation>Save failed: %1</translation>
+    </message>
+    <message>
+        <source>Save path is empty</source>
+        <translation>Save path is empty</translation>
+    </message>
+    <message>
+        <source>Saving working pixel edits requires a lossless format (.tif / .png)</source>
+        <translation>Saving working pixel edits requires a lossless format (.tif / .png)</translation>
+    </message>
+    <message>
+        <source>Select Crosshair Focus Color</source>
+        <translation>Select Crosshair Focus Color</translation>
+    </message>
+    <message>
+        <source>Select S600 Small/Large focal spot (editable only when Idle and X-Ray Off)</source>
+        <translation>Select S600 Small/Large focal spot (editable only when Idle and X-Ray Off)</translation>
+    </message>
+    <message>
+        <source>Set COL600 Aperture</source>
+        <translation>Set COL600 Aperture</translation>
+    </message>
+    <message>
+        <source>Set Current</source>
+        <translation>Set Current</translation>
+    </message>
+    <message>
+        <source>Set Voltage</source>
+        <translation>Set Voltage</translation>
+    </message>
+    <message>
+        <source>Show more tools</source>
+        <translation>Show more tools</translation>
+    </message>
+    <message>
+        <source>Show/hide live grayscale histogram, mean/std-dev and saturation statistics</source>
+        <translation>Show/hide live grayscale histogram, mean/std-dev and saturation statistics</translation>
+    </message>
+    <message>
+        <source>Sim 7-Axis</source>
+        <translation>Sim 7-Axis</translation>
+    </message>
+    <message>
+        <source>Simulated</source>
+        <translation>Simulated</translation>
+    </message>
+    <message>
+        <source>Slot %1 (%2)</source>
+        <translation>Slot %1 (%2)</translation>
+    </message>
+    <message>
+        <source>Slot 0 · Empty</source>
+        <translation>Slot 0 · Empty</translation>
+    </message>
+    <message>
+        <source>Slot 1 · Al 1.0mm</source>
+        <translation>Slot 1 · Al 1.0mm</translation>
+    </message>
+    <message>
+        <source>Slot 2 · Cu 0.5mm</source>
+        <translation>Slot 2 · Cu 0.5mm</translation>
+    </message>
+    <message>
+        <source>Slot 3 · Cu 1.5mm</source>
+        <translation>Slot 3 · Cu 1.5mm</translation>
+    </message>
+    <message>
+        <source>Small Focus (Small)</source>
+        <translation>Small Focus (Small)</translation>
+    </message>
+    <message>
+        <source>Soft Calib</source>
+        <translation>Soft Calib</translation>
+    </message>
+    <message>
+        <source>Solid</source>
+        <translation>Solid</translation>
+    </message>
+    <message>
+        <source>Source StartUp warmup completed</source>
+        <translation>Source StartUp warmup completed</translation>
+    </message>
+    <message>
+        <source>Source format</source>
+        <translation>Source format</translation>
+    </message>
+    <message>
+        <source>Source parameters applied and verified</source>
+        <translation>Source parameters applied and verified</translation>
+    </message>
+    <message>
+        <source>Speed</source>
+        <translation>Speed</translation>
+    </message>
+    <message>
+        <source>State</source>
+        <translation>State</translation>
+    </message>
+    <message>
+        <source>Stop All Axes</source>
+        <translation>Stop All Axes</translation>
+    </message>
+    <message>
+        <source>Stop-all-axes request issued</source>
+        <translation>Stop-all-axes request issued</translation>
+    </message>
+    <message>
+        <source>Style</source>
+        <translation>Style</translation>
+    </message>
+    <message>
+        <source>Switch 300kV discrete filter slot</source>
+        <translation>Switch 300kV discrete filter slot</translation>
+    </message>
+    <message>
+        <source>Switch FILTER300 Slot</source>
+        <translation>Switch FILTER300 Slot</translation>
+    </message>
+    <message>
+        <source>Switch Pair</source>
+        <translation>Switch Pair</translation>
+    </message>
+    <message>
+        <source>Switched active pair to %1</source>
+        <translation>Switched active pair to %1</translation>
+    </message>
+    <message>
+        <source>Switching FILTER300 filter slot...</source>
+        <translation>Switching FILTER300 filter slot...</translation>
+    </message>
+    <message>
+        <source>System clipboard unavailable</source>
+        <translation>System clipboard unavailable</translation>
+    </message>
+    <message>
+        <source>TR Rotary Stage</source>
+        <translation>TR Rotary Stage</translation>
+    </message>
+    <message>
+        <source>TX Stage L/R</source>
+        <translation>TX Stage L/R</translation>
+    </message>
+    <message>
+        <source>TY Stage F/B</source>
+        <translation>TY Stage F/B</translation>
+    </message>
+    <message>
+        <source>Target</source>
+        <translation>Target</translation>
+    </message>
+    <message>
+        <source>Target image window state changed; close aborted</source>
+        <translation>Target image window state changed; close aborted</translation>
+    </message>
+    <message>
+        <source>The floating window contains unsaved image edits. Saving always writes working pixels and never overwrites source files.</source>
+        <translation>The floating window contains unsaved image edits. Saving always writes working pixels and never overwrites source files.</translation>
+    </message>
+    <message>
+        <source>The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.</source>
+        <translation>The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.</translation>
+    </message>
+    <message>
+        <source>This window has unsaved pixel edits; opening a new image here will discard them.</source>
+        <translation>This window has unsaved pixel edits; opening a new image here will discard them.</translation>
+    </message>
+    <message>
+        <source>Three-point angle measurement</source>
+        <translation>Three-point angle measurement</translation>
+    </message>
+    <message>
+        <source>To avoid losing 16-bit pixel precision, saving edits must use a lossless format (.tif / .png).</source>
+        <translation>To avoid losing 16-bit pixel precision, saving edits must use a lossless format (.tif / .png).</translation>
+    </message>
+    <message>
+        <source>Unavailable</source>
+        <translation>Unavailable</translation>
+    </message>
+    <message>
+        <source>Undo (Ctrl+Z)</source>
+        <translation>Undo (Ctrl+Z)</translation>
+    </message>
+    <message>
+        <source>Undo: %1 (Ctrl+Z)</source>
+        <translation>Undo: %1 (Ctrl+Z)</translation>
+    </message>
+    <message>
+        <source>Unknown State</source>
+        <translation>Unknown State</translation>
+    </message>
+    <message>
+        <source>Untitled Image</source>
+        <translation>Untitled Image</translation>
+    </message>
+    <message>
+        <source>Vermilion</source>
+        <translation>Vermilion</translation>
+    </message>
+    <message>
+        <source>View Source</source>
+        <translation>View Source</translation>
+    </message>
+    <message>
+        <source>Warmup / Prepare</source>
+        <translation>Warmup / Prepare</translation>
+    </message>
+    <message>
+        <source>Warning &amp; Above</source>
+        <translation>Warning &amp; Above</translation>
+    </message>
+    <message>
+        <source>Warning Yellow</source>
+        <translation>Warning Yellow</translation>
+    </message>
+    <message>
+        <source>Window image was replaced before save completed</source>
+        <translation>Window image was replaced before save completed</translation>
+    </message>
+    <message>
+        <source>Window/Level</source>
+        <translation>Window/Level</translation>
+    </message>
+    <message>
+        <source>X-Ray Off</source>
+        <translation>X-Ray Off</translation>
+    </message>
+    <message>
+        <source>X-Ray Off Now</source>
+        <translation>X-Ray Off Now</translation>
+    </message>
+    <message>
+        <source>X-Ray On</source>
+        <translation>X-Ray On</translation>
+    </message>
+    <message>
+        <source>X-ray Source %1 · Serial %2</source>
+        <translation>X-ray Source %1 · Serial %2</translation>
+    </message>
+    <message>
+        <source>X-ray Source Control</source>
+        <translation>X-ray Source Control</translation>
+    </message>
+    <message>
+        <source>Zoom in</source>
+        <translation>Zoom in</translation>
+    </message>
+    <message>
+        <source>Zoom out</source>
+        <translation>Zoom out</translation>
+    </message>
+    <message>
+        <source>Failed to create sample image directory: %1</source>
+        <translation>Failed to create sample image directory: %1</translation>
+    </message>
+    <message>
+        <source>Failed to write sample image: %1</source>
+        <translation>Failed to write sample image: %1</translation>
+    </message>
+    <message>
+        <source>Image %1</source>
+        <translation>Image %1</translation>
+    </message>
+    <message>
+        <source>Sample image directory is empty</source>
+        <translation>Sample image directory is empty</translation>
+    </message>
+    <message>
+        <source>W/L Map</source>
+        <translation>W/L Map</translation>
+    </message>
+    <message>
+        <source>X</source>
+        <translation>X</translation>
+    </message>
 </context>
 <context>
     <name>CtDynamic</name>
@@ -2041,6 +3221,30 @@ Motion status: %2</translation>
     <message>
         <source>高级与时域降噪</source>
         <translation>Advanced &amp; Temporal Denoise</translation>
+    </message>
+    <message>
+        <source>线阵 CT 正弦图</source>
+        <translation>Linear Sinogram</translation>
+    </message>
+    <message>
+        <source>线阵 DR 逐线展开二维图像</source>
+        <translation>Linear DR 2D</translation>
+    </message>
+    <message>
+        <source>连续旋转 CT 投影</source>
+        <translation>Cont. CT Proj</translation>
+    </message>
+    <message>
+        <source>面阵 DR 多帧平均结果</source>
+        <translation>Area DR Avg</translation>
+    </message>
+    <message>
+        <source>面阵 DR 实时预览</source>
+        <translation>Area DR Live</translation>
+    </message>
+    <message>
+        <source>面阵步进 CT 投影</source>
+        <translation>Step CT Proj</translation>
     </message>
 </context>
 </TS>
