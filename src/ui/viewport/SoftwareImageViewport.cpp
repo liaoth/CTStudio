@@ -73,7 +73,10 @@ QImage SoftwareImageViewport::buildStyledImageIfNeeded() const {
 }
 
 QImage SoftwareImageViewport::captureRenderedFrame() {
-    const QSize sz = size().isEmpty() ? params_.viewportSize : size();
+    // A newly installed fallback surface can still have Qt's default child
+    // size before the next layout pass. The canvas already supplied its size
+    // together with the target rect and overlay coordinates for this frame.
+    const QSize sz = params_.viewportSize.isEmpty() ? size() : params_.viewportSize;
     if (sz.isEmpty()) return {};
     if (size() != sz) resize(sz);
     const qreal dpr = devicePixelRatioF();

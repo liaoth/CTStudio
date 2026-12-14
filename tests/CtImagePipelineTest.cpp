@@ -12,6 +12,7 @@
 #include "processing/CvQtBridge.h"
 #include "processing/ProcessingPresetStore.h"
 #include "ui/components/ImageCanvas.h"
+#include "ui/viewport/SoftwareImageViewport.h"
 #include "ui/windows/ImageWindow.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "AppSettings.h"
@@ -3404,6 +3405,21 @@ TEST(CtImagePipeline, ViewportVramLruEvictionPreservesActiveContextAndFirstFrame
     }
 }
 
+TEST(CtImagePipeline, SoftwareCaptureUsesCanvasSizeBeforeFirstLayout) {
+    QWidget parent;
+    ct::ui::SoftwareImageViewport surface(&parent);
+    surface.resize(100, 30);
+    ct::ui::ViewportRenderParams params;
+    params.viewportSize = QSize(560, 465);
+    surface.setRenderParams(params);
+    QSize overlaySize;
+    surface.setOverlayPainter([&](QPainter &, const QSize &size) { overlaySize = size; });
+    const QImage first = surface.captureRenderedFrame();
+    ASSERT_FALSE(first.isNull());
+    EXPECT_EQ(first.size(), params.viewportSize * surface.devicePixelRatioF());
+    EXPECT_EQ(overlaySize, params.viewportSize);
+}
+
 TEST(CtImagePipeline, MeasurementCommitUndoRedoAndAsyncMetrologyRefreshOverlay) {
     auto countDiffPixels = [](const QImage &a, const QImage &b) -> int {
         if (a.size() != b.size() || a.isNull() || b.isNull()) return -1;
@@ -3460,6 +3476,7 @@ TEST(CtImagePipeline, MeasurementCommitUndoRedoAndAsyncMetrologyRefreshOverlay) 
 
     const QImage baselineFrame = canvas->captureRenderedViewport();
     ASSERT_FALSE(baselineFrame.isNull());
+    ASSERT_EQ(baselineFrame.size(), canvas->size() * canvas->devicePixelRatioF());
 
     canvas->setToolMode(ct::ImageCanvas::ToolMode::Line);
     const QPointF p1(canvas->width() * 0.5 - 70.0, canvas->height() * 0.5);

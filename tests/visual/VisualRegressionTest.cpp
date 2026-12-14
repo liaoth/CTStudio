@@ -1708,43 +1708,57 @@ TEST(CtVisual, EmptyWorkspaceGuideActionsReachableAt960Px150Percent) {
             return r;
         };
 
-        const QRect hostRect = mapRectToWindow(host);
-        EXPECT_GT(hostRect.width(), 100);
-        std::vector<QRect> buttonRects;
-        for (QPushButton *btn : {openBtn, rawBtn, demoBtn}) {
-            const QString tag = locale + QLatin1Char('/') + btn->objectName();
-            EXPECT_TRUE(btn->isVisible()) << tag.toStdString();
-            const QRect r = mapRectToWindow(btn);
-            const QRect clipped = visibleClippedRect(btn);
-            EXPECT_GE(r.width(), 40) << tag.toStdString();
-            EXPECT_GE(r.height(), 24) << tag.toStdString();
-            EXPECT_EQ(clipped, r)
-                << tag.toStdString() << " clipped=" << clipped.width() << "x" << clipped.height()
-                << " r=" << r.width() << "x" << r.height();
-            EXPECT_TRUE(hostRect.contains(r))
-                << tag.toStdString() << " host=" << hostRect.x() << "," << hostRect.width()
-                << " r=" << r.x() << "," << r.width();
-            QWidget *hit = shell.window()->childAt(r.center());
-            EXPECT_TRUE(hit == btn || (hit && btn->isAncestorOf(hit))) << tag.toStdString();
-            buttonRects.push_back(r);
-        }
-        EXPECT_FALSE(buttonRects[0].intersects(buttonRects[1]));
-        EXPECT_FALSE(buttonRects[1].intersects(buttonRects[2]));
-        EXPECT_FALSE(buttonRects[0].intersects(buttonRects[2]));
+        const auto checkReachable = [&] {
+            const QRect hostRect = mapRectToWindow(host);
+            EXPECT_GT(hostRect.width(), 100);
+            std::vector<QRect> buttonRects;
+            for (QPushButton *btn : {openBtn, rawBtn, demoBtn}) {
+                const QString tag = locale + QLatin1Char('/') + btn->objectName();
+                EXPECT_TRUE(btn->isVisible()) << tag.toStdString();
+                const QRect r = mapRectToWindow(btn);
+                const QRect clipped = visibleClippedRect(btn);
+                EXPECT_GE(r.width(), 40) << tag.toStdString();
+                EXPECT_GE(r.height(), 24) << tag.toStdString();
+                EXPECT_EQ(clipped, r)
+                    << tag.toStdString() << " clipped=" << clipped.width() << "x" << clipped.height()
+                    << " r=" << r.width() << "x" << r.height();
+                EXPECT_TRUE(hostRect.contains(r))
+                    << tag.toStdString() << " host=" << hostRect.x() << "," << hostRect.width()
+                    << " r=" << r.x() << "," << r.width();
+                QWidget *hit = shell.window()->childAt(r.center());
+                EXPECT_TRUE(hit == btn || (hit && btn->isAncestorOf(hit))) << tag.toStdString();
+                buttonRects.push_back(r);
+            }
+            EXPECT_FALSE(buttonRects[0].intersects(buttonRects[1]));
+            EXPECT_FALSE(buttonRects[1].intersects(buttonRects[2]));
+            EXPECT_FALSE(buttonRects[0].intersects(buttonRects[2]));
+        };
+        checkReachable();
 
         EXPECT_TRUE(shell.window()->grab().save(
             QDir(outDir).filePath(QStringLiteral("guide-960-150-%1.png").arg(locale))));
 
-        // Wide window (1280x720, 100%) restores single horizontal row with untruncated labels
+        // A wider window need not have a wide document host with both docks open.
         settings.setFontScale(100);
         tm.applyAppearance(2);
         shell.window()->resize(1280, 720);
         pumpEvents(80);
-        // Match a fresh launch: ADS otherwise keeps splitter sizes from the
-        // 150% narrow layout, so 1280px does not guarantee a wide document well.
         shell.applyInitialPanelSizes();
         pumpEvents(80);
+        checkReachable();
+
+        // Test the transition to a wide document area separately. A runner
+        // can leave only 368px for the document with both dock areas open.
+        // Collapse the side panels through the shell, as a user would, rather
+        // than forcing a child wider than its parent on a small desktop.
+        for (const auto *panel : {"panel.files", "panel.source", "panel.detector",
+                                  "panel.motion", "panel.scan"}) {
+            ASSERT_TRUE(shell.setPanelVisible(QString::fromLatin1(panel), false));
+        }
+        pumpEvents(80);
         SCOPED_TRACE(locale.toStdString() + " host width=" + std::to_string(host->width()));
+        ASSERT_GE(host->width(), 800);
+        checkReachable();
         const QRect wideOpen = mapRectToWindow(openBtn);
         const QRect wideRaw = mapRectToWindow(rawBtn);
         const QRect wideDemo = mapRectToWindow(demoBtn);
@@ -1753,7 +1767,6 @@ TEST(CtVisual, EmptyWorkspaceGuideActionsReachableAt960Px150Percent) {
         for (auto *btn : {openBtn, rawBtn, demoBtn}) {
             EXPECT_FALSE(btn->text().isEmpty());
             EXPECT_EQ(btn->text(), btn->accessibleName());
-            EXPECT_EQ(visibleClippedRect(btn), mapRectToWindow(btn));
         }
     }
 }
