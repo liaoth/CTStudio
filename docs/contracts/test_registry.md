@@ -97,3 +97,7 @@ CtVisual 完整主题/窗口矩阵超时预算为 300 秒：2026-12-01 Debug 实
 - 2026-12-09 / 测量零闪烁寻边、流畅交互与 150% HiDPI 图标字体平滑回归（`CtImagePipelineTest` + `CtMigrationTest`）：
   - `CtImagePipeline.LineHandleDragAutoEdgeZeroFlicker`：校验 `src.empty()` 纯几何更新不清除 `edgeDetected` 标记，并在 16-bit 边缘体模的连续 5 次端点拖拽 `MouseMove` 过程中逐帧断言 `edgeDetected == true` 零闪烁且亚像素测距精度保持稳定。
   - `CtMigration.IconManagerHiDpiVectorRenderingAndDirectWriteFonts`：校验 `IconManager` 在 `1.5×` DPR 下按物理像素按需栅格化（`20→30px`、`32→48px`）并产出抗锯齿平滑边缘像素，以及 `ThemeManager::apply()` 启用 `QFont::PreferNoHinting` + `PreferAntialias` DirectWrite 渲染。
+
+### PR #4 复核（2026-12-14）
+
+CtAutoExposure 的 AeosReview 用例覆盖取消与刷新竞争、取消后新准备、缺失运行环境及复用窗口切换设备。档案往返测试检查规范摘要。仅使用模拟设备。

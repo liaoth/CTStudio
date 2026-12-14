@@ -131,6 +131,66 @@ TEST(AeosReview, CompleteSearchMeasuresPointsExcludedByAnInaccurateCurrentExtrap
     const auto result=search(p,r,{pos},measure,[]{return false;});ASSERT_TRUE(result.recommended)<<result.reason.toStdString();EXPECT_DOUBLE_EQ(result.recommended->currentMicroAmp,75);EXPECT_EQ(result.powerProof,Proof::ExhaustiveOnConfiguredGrid);
     r.search=Search::Quick;const auto quick=search(p,r,{pos},measure,[]{return false;});EXPECT_NE(quick.powerProof,Proof::ExhaustiveOnConfiguredGrid);EXPECT_NE(quick.state,State::NoSolution);
 }
+TEST(AeosReview, AbsentRuntimeAndReusedDialogAfterPairChange) {
+    ct::AutoExposureDialog missing(nullptr);
+    missing.refreshFromRuntime();
+    EXPECT_TRUE(missing.close());
+    Env e;
+    ct::AutoExposureDialog dialog(&e.rt);
+    auto *profiles=dialog.findChild<QComboBox *>("aeosProfile");
+    ASSERT_NE(profiles,nullptr);
+    ASSERT_GE(profiles->findData("simulation-aeos"),0);
+    ASSERT_TRUE(e.rt.devices().requestSwitchPair(PairId::P600_AREA,true).ok());
+    dialog.refreshFromRuntime();
+    EXPECT_LT(profiles->findData("simulation-aeos"),0);
+    ASSERT_TRUE(e.rt.devices().requestSwitchPair(PairId::P300_AREA,true).ok());
+    dialog.refreshFromRuntime();
+    EXPECT_GE(profiles->findData("simulation-aeos"),0);
+}
+
+TEST(AeosReview, CancelReadyRejectsCompetingOperationsAndAllowsFreshPreparation) {
+    Env e;
+    e.smallGrid();
+    auto &s=e.rt.acquisition().autoExposure();
+    EXPECT_FALSE(s.start().ok());
+    ASSERT_TRUE(s.prepare(e.request()).ok());
+    ASSERT_TRUE(settled(s));
+    const auto ready=s.snapshot();
+    ASSERT_TRUE(ready.suggestedRegions);
+    s.cancel();
+    EXPECT_FALSE(s.setRegions(*ready.suggestedRegions).ok());
+    EXPECT_FALSE(s.refreshPreparation().ok());
+    EXPECT_FALSE(s.start().ok());
+    ASSERT_TRUE(s.waitUntilStopped(std::chrono::seconds(5)));
+    EXPECT_EQ(s.snapshot().state,State::Cancelled);
+    ASSERT_TRUE(s.prepare(e.request()).ok());
+    ASSERT_TRUE(settled(s));
+    EXPECT_EQ(s.snapshot().state,State::Ready);
+    s.cancel();
+    EXPECT_TRUE(s.waitUntilStopped(std::chrono::seconds(5)));
+}
+
+TEST(AeosReview, ReadyCancellationRacingWithRefreshAlwaysReleasesLease) {
+    Env e;
+    e.smallGrid();
+    auto &s=e.rt.acquisition().autoExposure();
+    ASSERT_TRUE(s.prepare(e.request()).ok());
+    ASSERT_TRUE(settled(s));
+    ASSERT_EQ(s.snapshot().state,State::Ready);
+    std::atomic<bool> go{false};
+    std::thread refresh([&] {
+        while(!go.load()) std::this_thread::yield();
+        s.refreshPreparation();
+    });
+    go=true;
+    s.cancel();
+    refresh.join();
+    ASSERT_TRUE(s.waitUntilStopped(std::chrono::seconds(5)));
+    EXPECT_EQ(s.snapshot().state,State::Cancelled);
+    EXPECT_FALSE(e.rt.devices().activeLease());
+    EXPECT_TRUE(e.rt.s300().snapshot().confirmedXRayOff());
+}
+
 TEST(AeosReview, CancelAtBothReadyPublicationBoundariesReleasesTheLease) {
     for(bool whileWorking:{true,false}){Env e;e.smallGrid();auto &s=e.rt.acquisition().autoExposure();std::atomic<bool> once=false;
         s.setOnChanged([&]{const auto v=s.snapshot();if(v.state==State::Ready&&v.working==whileWorking&&!once.exchange(true))s.cancel(QStringLiteral("准备完成边界取消"));});
@@ -204,6 +264,7 @@ TEST(Aeos, UnknownEncoderIsNotReportedAsZeroAndRequiresAnApprovedStaticProfile) 
 }
 TEST(Aeos, ProfilesReferencesAndSemanticInvalidation) {
     Env e;auto p=e.profile();QString error;const auto path=e.temp.path()+"/profile.json";ASSERT_TRUE(saveProfile(path,p,&error));Profile loaded;ASSERT_TRUE(loadProfile(path,&loaded,&error));
+    EXPECT_EQ(loaded.digest,profileDigest(loaded));
     const auto ref=simulationReference(20,20,200,200);const auto refPath=e.temp.path()+"/ref.aeosref";ASSERT_TRUE(saveReference(refPath,ref,&error));QFile f(refPath);ASSERT_TRUE(f.open(QIODevice::ReadOnly));const auto bytes=f.readAll();f.close();const auto sha=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());Reference read;
     ASSERT_TRUE(loadReference(refPath,200,sha,&read,&error));EXPECT_EQ(read.dark,ref.dark);EXPECT_FALSE(loadReference(refPath,200,QString(64,'0'),&read,&error));
     ASSERT_TRUE(f.open(QIODevice::WriteOnly));f.write(bytes.left(bytes.size()-1));f.close();EXPECT_FALSE(loadReference(refPath,200,sha,&read,&error));

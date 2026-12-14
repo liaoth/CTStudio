@@ -287,7 +287,7 @@ bool loadProfile(const QString &path,Profile *out,QString *e) {
         p.nodes.push_back(n);
     }
     const auto err=validateProfile(p);if(!err.isEmpty()) return fail(e,err);
-    p.digest=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+    p.digest=profileDigest(p);
     *out=std::move(p);return true;
 }
 
@@ -349,7 +349,7 @@ Profile simulationProfile(const PairProfile &pair) {
             n.noiseB=0.02;n.noiseFloor=0.000001;n.varianceFactor=1.1;
             n.resolutionUmUpper=65;n.focalSpotUmUpper=50;p.nodes.push_back(n);
         }
-    p.digest=QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(profileJson(p)).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());
+    p.digest=profileDigest(p);
     return p;
 }
 Reference simulationReference(int w,int h,double kv,double current) {

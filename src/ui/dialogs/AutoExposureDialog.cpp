@@ -48,6 +48,10 @@ AutoExposureDialog::AutoExposureDialog(acq::AcquisitionRuntime *rt,QWidget *pare
     setWindowFlag(Qt::WindowMinMaxButtonsHint,true);
     auto *root=new QVBoxLayout(this);ui::bindStandardLayout(root);
     root->addWidget(ui::buildPanelHeader(QStringLiteral("曝光寻优"),QStringLiteral("质量约束优先 · 最低已验证管功率 · 最低有效电压单独报告"),nullptr,&environmentBadge_,this));
+    if(!runtime_) {
+        environmentBadge_->setText(QStringLiteral("运行环境不可用"));
+        return;
+    }
     auto *split=new QSplitter(this);root->addWidget(split,1);
     auto *settings=new QWidget(split);auto *left=new QVBoxLayout(settings);ui::bindStandardLayout(left);
     auto *form=new QFormLayout;ui::bindStandardLayout(form,false);form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
@@ -136,21 +140,23 @@ AutoExposureDialog::AutoExposureDialog(acq::AcquisitionRuntime *rt,QWidget *pare
     canvas_->onMeasurementModified=[this](proc::MeasurementItem,proc::MeasurementItem){drawRegions();}; // edits require explicit reselect and commit
     const auto fitSettings=[settings,scroll]{settings->layout()->invalidate();settings->layout()->activate();scroll->setMinimumWidth(settings->minimumSizeHint().width()+scroll->verticalScrollBar()->sizeHint().width()+scroll->frameWidth()*2);};
     connect(&theme::Events::instance(),&theme::Events::changed,this,[form,angleForm,scroll,fitSettings]{form->setRowWrapPolicy(QFormLayout::WrapAllRows);angleForm->setRowWrapPolicy(QFormLayout::WrapAllRows);QTimer::singleShot(0,scroll,fitSettings);});
-    profiles();refreshFromRuntime();
+    refreshFromRuntime();
     fitSettings();
     const auto available=QGuiApplication::primaryScreen()->availableGeometry();resize(available.width()*4/5,available.height()*4/5);
 }
 void AutoExposureDialog::profiles() {
+    if(!runtime_) return;
     const auto old=profile_->currentData();profile_->clear();for(const auto &p:runtime_->catalog().autoExposureProfiles(runtime_->devices().activePair()))profile_->addItem(p.id,p.id);
     const int at=profile_->findData(old);if(at>=0)profile_->setCurrentIndex(at);
 }
 void AutoExposureDialog::feedback(const acq::CommandResult &r){if(!r.ok())status_->setText(QString::fromStdString(r.error.message));}
 void AutoExposureDialog::prepare(bool append) {
+    if(!runtime_) return;
     Request r;r.mode=mode_->currentIndex()?Mode::Automatic:Mode::SemiAutomatic;r.profileId=profile_->currentData().toString();r.initialVoltageKv=voltage_->value();
     r.search=search_->currentIndex()?Search::Complete:Search::Quick;r.budget=std::chrono::seconds(budget_->value());
     stationary_->setChecked(false);unchanged_->setChecked(false);feedback(runtime_->acquisition().autoExposure().prepare(r,append));
 }
-void AutoExposureDialog::commitRegions(){draft_.userConfirmedStationary=stationary_->isChecked();if(!draft_.version)draft_.version=1;const auto r=runtime_->acquisition().autoExposure().setRegions(draft_);roiDirty_=!r.ok();feedback(r);refreshFromRuntime();}
+void AutoExposureDialog::commitRegions(){if(!runtime_) return;draft_.userConfirmedStationary=stationary_->isChecked();if(!draft_.version)draft_.version=1;const auto r=runtime_->acquisition().autoExposure().setRegions(draft_);roiDirty_=!r.ok();feedback(r);refreshFromRuntime();}
 void AutoExposureDialog::drawRegions(){
     std::vector<proc::MeasurementItem> items;
     for(const auto &[rect,name]:{std::pair{draft_.air,QStringLiteral("空气 B")},std::pair{draft_.object,QStringLiteral("工件 O")}}) {
@@ -160,15 +166,35 @@ void AutoExposureDialog::drawRegions(){
     canvas_->setMeasurementsDirect(std::move(items));regionInfo_->setText(QStringLiteral("B: (%1,%2) %3×%4；O: (%5,%6) %7×%8 px\n修改后须重新确认 ROI。").arg(draft_.air.x).arg(draft_.air.y).arg(draft_.air.width).arg(draft_.air.height).arg(draft_.object.x).arg(draft_.object.y).arg(draft_.object.width).arg(draft_.object.height));
 }
 void AutoExposureDialog::refreshFromRuntime(){
-    const bool canControl = !runtime_->devices().isSessionLocked() &&
+    if(!runtime_) return;
+    auto &devices=runtime_->devices();
+    auto *source=devices.activeSource();
+    auto *detector=devices.activeDetector();
+    const auto src=source ? source->snapshot() : acq::SourceSnapshot{};
+    const bool connected=source && detector && src.connection==acq::ConnectionState::Connected
+        && detector->snapshot().connection==acq::ConnectionState::Connected;
+    const auto generation=devices.pairGeneration();
+    const int environment=!connected ? 0 : (src.identity.simulated ? 1 : 2);
+    const bool changed=pairGeneration_!=generation || environment_!=environment;
+    if(changed) {
+        pairGeneration_=generation;
+        environment_=environment;
+        profiles();
+        environmentBadge_->setText(!connected ? QStringLiteral("设备未连接") :
+            src.identity.simulated ? QStringLiteral("模拟") : QStringLiteral("实机 / 待工艺验收"));
+        unchanged_->setChecked(false);
+        stationary_->setChecked(false);
+        pendingApply_=false;
+    }
+    const bool canControl = connected && !runtime_->devices().isSessionLocked() &&
         runtime_->devices().currentRole() != acq::UserRole::Operator;
     const auto s=runtime_->acquisition().autoExposure().snapshot();
-    if(revision_==s.revision && accessState_ == static_cast<int>(canControl))return;
+    if(!changed && revision_==s.revision && accessState_ == static_cast<int>(canControl))return;
     revision_=s.revision;accessState_=static_cast<int>(canControl);
     if(s.request){const auto &r=*s.request;mode_->setCurrentIndex(r.mode==Mode::Automatic?1:0);search_->setCurrentIndex(r.search==Search::Complete?1:0);
         const int p=profile_->findData(r.profileId);if(p>=0)profile_->setCurrentIndex(p);voltage_->setValue(r.initialVoltageKv);budget_->setValue(static_cast<int>((r.budget.count()+999)/1000));}
     status_->setText(stateText(s.state)+QStringLiteral(" · ")+s.message);progress_->setValue(s.progress);
-    environmentBadge_->setText(runtime_->devices().activeSource()->snapshot().identity.simulated?QStringLiteral("模拟"):QStringLiteral("实机 / 待工艺验收"));
+
     const bool ready=!s.working&&s.state==State::Ready;const bool semi=mode_->currentIndex()==0;
     for(auto *w:std::initializer_list<QWidget *>{mode_,profile_,search_,voltage_,budget_,import_})w->setEnabled(!s.working&&!runtime_->acquisition().autoExposure().active());
     prepare_->setEnabled(!s.working);start_->setEnabled(ready&&(!semi||!roiDirty_));refreeze_->setEnabled(ready);move_->setEnabled(ready&&semi);angle_->setEnabled(ready&&semi);
@@ -195,11 +221,11 @@ void AutoExposureDialog::refreshFromRuntime(){
     const auto &measurements=s.result.measurements;metrics_->setRowCount(static_cast<int>(measurements.size()));int row=0;
     for(const auto &m:measurements){const auto &v=m.metrics;const QStringList cells{m.positionId,QString::number(v.voltageKv),QString::number(v.currentMicroAmp),QString::number(v.minTransmission,'f',4)+" / "+QString::number(v.minTransmissionLower,'f',4),QString::number(v.predictedCtSnrLower,'f',2),QString::number(v.predictedCtCnrLower,'f',2),QString::number(v.predictedContrastLower,'f',4),QString::number(v.resolutionUmUpper,'f',1),v.qualityPassed?QStringLiteral("合格"):v.reason};for(int col=0;col<cells.size();++col)ui::setCellTextIfChanged(metrics_,row,col,cells[col]);++row;}
     report_->setPlainText(QString::fromUtf8(QJsonDocument(resultJson(s.result)).toJson(QJsonDocument::Indented)));
-    if(pendingApply_&&!s.working){pendingApply_=false;if(s.state==State::Completed&&s.message==QStringLiteral("推荐源参数已安全应用，未启动正式扫描")&&s.result.recommended&&onParametersApplied){
+    if(pendingApply_&&!s.working){pendingApply_=false;if(s.state==State::Completed&&s.parametersApplied&&s.result.recommended&&onParametersApplied){
         const auto p=runtime_->catalog().autoExposureProfile(s.result.profileId);
         if(p&&p->digest==s.result.profileDigest)onParametersApplied(*p,*s.result.recommended);
         else{apply_->setEnabled(false);status_->setText(QStringLiteral("工艺档案已变化，未同步采集配方；请重新寻优。"));}
     }}
 }
-void AutoExposureDialog::closeEvent(QCloseEvent *e){if(runtime_->acquisition().autoExposure().active()){runtime_->acquisition().autoExposure().cancel(QStringLiteral("用户关闭寻优窗口"));status_->setText(QStringLiteral("正在安全停止，请等待确认后关闭。"));e->ignore();return;}QDialog::closeEvent(e);}
+void AutoExposureDialog::closeEvent(QCloseEvent *e){if(runtime_ && runtime_->acquisition().autoExposure().active()){runtime_->acquisition().autoExposure().cancel(QStringLiteral("用户关闭寻优窗口"));status_->setText(QStringLiteral("正在安全停止，请等待确认后关闭。"));e->ignore();return;}QDialog::closeEvent(e);}
 }

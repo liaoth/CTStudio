@@ -45,6 +45,8 @@ private:
     acq::aeos::Regions draft_;
     std::uint64_t revision_=~std::uint64_t{0},epoch_=0;
     int selecting_=0;
+    std::uint64_t pairGeneration_=0;
+    int environment_=-1;
     int accessState_=-1;
     bool pendingApply_=false;
     bool roiDirty_=true;

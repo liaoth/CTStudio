@@ -39,6 +39,7 @@ struct AutoExposureSession::Impl {
     DeviceManager &devices;CalibrationCatalog &catalog;AlarmAuditService &alarms;
     mutable std::mutex mutex;
     std::mutex launchMutex;
+    std::atomic<std::uint64_t> cancelGeneration{0};
     std::condition_variable cv;
     std::thread worker;
     std::thread::id executingThread;
@@ -89,6 +90,9 @@ struct AutoExposureSession::Impl {
     bool active() const {if(leaseId.load())return true;std::lock_guard<std::mutex> lock(mutex);return view.working;}
     void invalidateCandidates() {
         std::lock_guard<std::mutex> lock(mutex);
+        invalidateCandidatesLocked();
+    }
+    void invalidateCandidatesLocked() {
         for(auto &p:view.positions)p.verified=false;
         view.result.positions=view.positions;view.result.recommended.reset();view.result.minimumVoltage.reset();
         view.result.powerProof=view.result.voltageProof=aeos::Proof::NotEstablished;
@@ -278,7 +282,10 @@ struct AutoExposureSession::Impl {
         recipe.pair=profile.pair;recipe.kind=ScanKind::AreaDR;recipe.tubeKv=request.initialVoltageKv;
         recipe.detectorModeId=profile.detectorModeId;recipe.rateHz=profile.rateHz;recipe.filterSlot=profile.filterSlot;
         recipe.focalSpot=profile.focalSpot;recipe.averageFrames=static_cast<std::uint32_t>(profile.averageFrames);
-        RunSessionSnapshotInfo info{devices.activeSource()->snapshot(),devices.activeDetector()->snapshot(),
+        auto *source=devices.activeSource();
+        auto *detector=devices.activeDetector();
+        if(!source || !detector) throw SessionError(aeos::State::Unavailable,QStringLiteral("设备不可用"));
+        RunSessionSnapshotInfo info{source->snapshot(),detector->snapshot(),
             devices.motion()?devices.motion()->snapshot():MotionSnapshot{},
             devices.collimator()?devices.collimator()->snapshot():CollimatorSnapshot{},
             devices.filterChanger()?devices.filterChanger()->snapshot():FilterSnapshot{},
@@ -333,7 +340,8 @@ struct AutoExposureSession::Impl {
         catch(...){status=aeos::State::Fault;message+=QStringLiteral("；故障记录写盘失败");}
         {std::lock_guard<std::mutex> lock(mutex);view.result.state=status;view.result.reason=message;}
         state(status,message);
-        alarms.recordAudit(devices.currentRole(),"AEOS","SYSTEM",view.sessionId.toStdString(),0,"failure",message.toStdString(),false);
+        alarms.recordAudit(devices.currentRole(),"AEOS","SYSTEM",view.sessionId.toStdString(),0,
+            status==aeos::State::Cancelled?"cancel":"failure",message.toStdString(),false);
     }
     std::optional<double> actualAngle() const {
         auto *motion=devices.motion();if(!motion) return {};
@@ -362,6 +370,7 @@ struct AutoExposureSession::Impl {
         if(devices.motion()&&devices.motion()->snapshot().connection==ConnectionState::Connected&&!devices.motion()->snapshot().allAxesStopped())
             throw SessionError(aeos::State::NeedsRegions,QStringLiteral("采样前位置尚未稳定"));
         auto *src=devices.activeSource();auto *det=devices.activeDetector();
+        if(!src || !det) throw SessionError(aeos::State::Unavailable,QStringLiteral("设备不可用"));
         require(src->configure(kv,current,command(toString(pairSource(profile.pair)))));
         if(!src->snapshot().startupCompleted) require(src->prepare(command(toString(pairSource(profile.pair)))));
         DetectorConfigureParams config;config.modeId=profile.detectorModeId;config.rateHz=profile.rateHz;
@@ -591,7 +600,10 @@ struct AutoExposureSession::Impl {
                 state(aeos::State::Searching,QStringLiteral("复核发现新限制，扩大约束位置重新搜索"),80);
                 auto retry=request;retry.budget=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-SteadyClock::now()-reserve);
                 measurementPurpose=QStringLiteral("search");
-                result=aeos::search(profile,retry,positions,callback,[&]{return cancelFlag.load();});
+                result=aeos::search(profile,retry,positions,callback,[&]{return cancelFlag.load();},
+                    [&](int p,const QString &m){state(aeos::State::Searching,m,80+p/10);},trace);
+                if(result.state==aeos::State::Cancelled || cancelFlag.load())
+                    throw SessionError(aeos::State::Cancelled,QStringLiteral("用户取消"));
                 if(result.recommended)passResult=verify(*result.recommended);
             }
             if(!result.recommended)throw SessionError(aeos::State::Indeterminate,QStringLiteral("扩大位置约束后未得到合格候选"));
@@ -624,18 +636,44 @@ struct AutoExposureSession::Impl {
         safeStop();release();finishStore(result.state,result.reason);
         state(result.state,result.reason,100);
     }
-    template<class F> CommandResult launch(F fn,bool cleanupOnly=false) {
+    template<class F> CommandResult launch(F fn,bool cleanupOnly=false,
+        std::function<CommandResult(const aeos::Snapshot &)> validate={}) {
+        const auto generation=cancelGeneration.load();
         if (!cleanupOnly) {
             const auto access = requireEngineerAccess("launch");
             if (!access.ok()) return access;
         }
-        std::lock_guard<std::mutex> launchLock(launchMutex);
-        {std::lock_guard<std::mutex> lock(mutex);if(view.working||(!cleanupOnly&&cancelFlag.load()&&leaseId.load())) return rejected(QStringLiteral("AEOS 操作正在执行或等待安全取消"));}
+        // Never block a worker callback behind a launcher joining that worker.
+        std::unique_lock<std::mutex> launchLock(launchMutex,std::defer_lock);
+        if(cleanupOnly) launchLock.lock();
+        else if(!launchLock.try_lock()) return rejected(QStringLiteral("AEOS 操作正在启动"));
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(view.working || executingThread==std::this_thread::get_id())
+                return rejected(QStringLiteral("AEOS 操作正在执行"));
+        }
         if(worker.joinable()) worker.join();
-        cancelFlag=false;{std::lock_guard<std::mutex> lock(mutex);cancelReason.clear();view.working=true;}
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(cleanupOnly) {
+                if(!leaseId.load() || !cancelFlag.load()) return CommandResult::success();
+            } else {
+                if(generation!=cancelGeneration.load() || (cancelFlag.load() && leaseId.load()))
+                    return rejected(QStringLiteral("AEOS 已取消或正在安全停止"));
+                if(validate) {
+                    const auto result=validate(view);
+                    if(!result.ok()) return result;
+                }
+                cancelFlag=false;
+                cancelReason.clear();
+                view.parametersApplied=false;
+            }
+            view.working=true;
+        }
         worker=std::thread([this,cleanupOnly,fn=std::move(fn)]() mutable {
             {std::lock_guard<std::mutex> lock(mutex);executingThread=std::this_thread::get_id();}
             try {
+                if (!cleanupOnly && cancelFlag.load()) throw SessionError(aeos::State::Cancelled,QStringLiteral("用户取消"));
                 if (!cleanupOnly && !hasEngineerAccess()) {
                     throw SessionError(aeos::State::Cancelled,
                         QStringLiteral("会话已锁定或权限已变更，曝光寻优已安全取消"));
@@ -658,7 +696,7 @@ struct AutoExposureSession::Impl {
             {std::lock_guard<std::mutex> lock(mutex);view.working=false;}
             cv.notify_all();notify();
             {std::lock_guard<std::mutex> lock(mutex);executingThread={};}
-        });notify();return CommandResult::accepted();
+        });launchLock.unlock();notify();return CommandResult::accepted();
     }
 };
 
@@ -696,41 +734,46 @@ CommandResult AutoExposureSession::prepare(const aeos::Request &r,bool append) {
 }
 CommandResult AutoExposureSession::setRegions(aeos::Regions r) {
     if (const auto access = impl_->requireEngineerAccess("setRegions"); !access.ok()) return access;
-    auto &s=*impl_;const auto v=s.snapshot();
-    if(v.working||v.state!=aeos::State::Ready||!v.referenceFrame) return rejected(QStringLiteral("请先冻结准备参考帧"));
+    auto &s=*impl_;
+    std::unique_lock<std::mutex> launchLock(s.launchMutex,std::try_to_lock);
+    if(!launchLock) return rejected(QStringLiteral("AEOS 操作正在启动"));
+    std::unique_lock<std::mutex> lock(s.mutex);
+    const auto &v=s.view;
+    if(v.working||s.cancelFlag.load()||v.positions.empty()||v.state!=aeos::State::Ready||!v.referenceFrame) return rejected(QStringLiteral("请先冻结准备参考帧"));
     if(r.frameEpoch!=v.referenceFrame->identity.acquisitionEpoch) return rejected(QStringLiteral("ROI 来自过期参考帧"));
     const auto err=aeos::validateRegions(r,v.referenceFrame->width,v.referenceFrame->height,s.profile);
     if(!err.isEmpty()) return rejected(err);
-    s.invalidateCandidates();
-    {std::lock_guard<std::mutex> lock(s.mutex);auto &p=s.view.positions.back();r.version=++s.regionVersion;
+    s.invalidateCandidatesLocked();
+    {auto &p=s.view.positions.back();r.version=++s.regionVersion;
         p.regions=r;p.verified=false;s.view.suggestedRegions=r;s.view.result.recommended.reset();s.view.result.minimumVoltage.reset();
         s.view.result.powerProof=s.view.result.voltageProof=aeos::Proof::NotEstablished;s.view.result.positions=s.view.positions;}
+    lock.unlock();launchLock.unlock();
     s.notify();return CommandResult::success();
 }
 CommandResult AutoExposureSession::movePreparation(double angle) {
-    if (const auto access = impl_->requireEngineerAccess("movePreparation"); !access.ok()) return access;
-    const auto v=impl_->snapshot();if(v.working||v.state!=aeos::State::Ready) return rejected(QStringLiteral("仅准备态允许用户请求定位"));
-    return impl_->launch([this,angle] {auto &s=*impl_;s.state(aeos::State::Preparing,QStringLiteral("用户请求调角，关束后定位"));s.moveTo(angle);s.prepareFrame(false);});
+    return impl_->launch([this,angle] {auto &s=*impl_;s.state(aeos::State::Preparing,QStringLiteral("用户请求调角，关束后定位"));s.moveTo(angle);s.prepareFrame(false);},false,[this](const aeos::Snapshot &v) {
+        if(v.state!=aeos::State::Ready) return rejected(QStringLiteral("仅准备态允许用户请求定位"));
+        return CommandResult::success();
+    });
 }
 CommandResult AutoExposureSession::start() {
-    if (const auto access = impl_->requireEngineerAccess("start"); !access.ok()) return access;
-    const auto v=impl_->snapshot();if(v.working||v.state!=aeos::State::Ready||v.positions.empty()) return rejected(QStringLiteral("请先准备位置与 ROI"));
-    if(impl_->request.mode==aeos::Mode::SemiAutomatic) {
-        const auto e=aeos::validateRegions(v.positions.back().regions,v.referenceFrame->width,v.referenceFrame->height,impl_->profile);
-        if(!e.isEmpty()) return rejected(e);
-    }
-    return impl_->launch([this]{impl_->requireEvidenceContext();impl_->optimize();});
+    return impl_->launch([this]{impl_->requireEvidenceContext();impl_->optimize();},false,[this](const aeos::Snapshot &v) {
+        if(v.state!=aeos::State::Ready||v.positions.empty()) return rejected(QStringLiteral("请先准备位置与 ROI"));
+        if(impl_->request.mode==aeos::Mode::SemiAutomatic) {
+            if(!v.referenceFrame) return rejected(QStringLiteral("缺少准备参考帧"));
+            const auto e=aeos::validateRegions(v.positions.back().regions,v.referenceFrame->width,v.referenceFrame->height,impl_->profile);
+            if(!e.isEmpty()) return rejected(e);
+        }
+        return CommandResult::success();
+    });
 }
 CommandResult AutoExposureSession::refreshPreparation() {
-    if (const auto access = impl_->requireEngineerAccess("refreshPreparation"); !access.ok()) return access;
-    const auto v=impl_->snapshot();if(v.working||v.state!=aeos::State::Ready) return rejected(QStringLiteral("仅准备态可重新取帧"));
-    return impl_->launch([this]{impl_->state(aeos::State::Preparing,QStringLiteral("重新冻结参考帧"));impl_->prepareFrame(false);});
+    return impl_->launch([this]{impl_->state(aeos::State::Preparing,QStringLiteral("重新冻结参考帧"));impl_->prepareFrame(false);},false,[this](const aeos::Snapshot &v) {
+        if(v.state!=aeos::State::Ready) return rejected(QStringLiteral("仅准备态可重新取帧"));
+        return CommandResult::success();
+    });
 }
 CommandResult AutoExposureSession::verifyPosition(const QString &id,bool confirmed) {
-    if (const auto access = impl_->requireEngineerAccess("verifyPosition"); !access.ok()) return access;
-    const auto v=impl_->snapshot();if(v.working||!confirmed||!v.result.recommended||
-        (v.state!=aeos::State::NeedsReview&&v.state!=aeos::State::Completed)||impl_->request.mode!=aeos::Mode::SemiAutomatic)
-        return rejected(QStringLiteral("请人工确认已回到目标位置，并已有候选参数"));
     return impl_->launch([this,id] {
         auto &s=*impl_;auto v=s.snapshot();auto it=std::find_if(v.positions.begin(),v.positions.end(),[&](const auto &p){return p.id==id;});
         if(it==v.positions.end()) throw SessionError(aeos::State::NeedsReview,QStringLiteral("验证位置不存在"));
@@ -749,32 +792,42 @@ CommandResult AutoExposureSession::verifyPosition(const QString &id,bool confirm
             v.result.reportDirectory=s.view.result.reportDirectory;v.result.evidenceRuns=s.view.result.evidenceRuns;
             s.view.positions=v.positions;s.view.result=v.result;}
         s.safeStop();s.release();s.finishStore(v.result.state,v.result.reason);s.state(v.result.state,v.result.reason);
+    },false,[this,confirmed](const aeos::Snapshot &v) {
+        if(!confirmed||!v.result.recommended||
+            (v.state!=aeos::State::NeedsReview&&v.state!=aeos::State::Completed)||impl_->request.mode!=aeos::Mode::SemiAutomatic)
+            return rejected(QStringLiteral("请人工确认已回到目标位置，并已有候选参数"));
+        return CommandResult::success();
     });
 }
 CommandResult AutoExposureSession::applyRecommendation(bool confirmed) {
-    if (const auto access = impl_->requireEngineerAccess("applyRecommendation"); !access.ok()) return access;
-    const auto v=impl_->snapshot();
-    if(v.working||!confirmed||v.state!=aeos::State::Completed||!v.result.recommended||!v.result.recommended->verified)
-        return rejected(QStringLiteral("仅可应用已完成全部范围复核且用户确认工件未改变的结果"));
     return impl_->launch([this] {
         auto &s=*impl_;const auto result=s.snapshot().result;const auto generation=s.pairGeneration;
         const auto p=s.catalog.autoExposureProfile(s.profile.id);
-        const auto detector=s.devices.activeDetector()->snapshot();
+        auto *active=s.devices.activeDetector();
+        if(!active || !result.recommended) throw SessionError(aeos::State::Unavailable,QStringLiteral("探测器或候选参数不可用"));
+        const auto detector=active->snapshot();
         if(!p||p->digest!=s.profile.digest||generation!=s.devices.pairGeneration()||!s.configurationMatches()||!s.sceneMatches(s.currentPositionId)||
             !detector.contextRevision||detector.contextRevision!=s.lastDetectorRevision||detector.activeConfig.modeId!=s.profile.detectorModeId||
             std::abs(detector.activeConfig.rateHz-s.profile.rateHz)>1e-6)
             throw SessionError(aeos::State::NeedsRegions,QStringLiteral("设备或档案已变化，请重新寻优"));
         s.preflight(s.request);s.acquire();s.safeStop();s.check();
-        const auto c=*result.recommended;require(s.devices.activeSource()->configure(c.voltageKv,c.currentMicroAmp,s.command("S300")));
+        auto *source=s.devices.activeSource();
+        if(!source) throw SessionError(aeos::State::Unavailable,QStringLiteral("射线源不可用"));
+        const auto c=*result.recommended;require(source->configure(c.voltageKv,c.currentMicroAmp,s.command("S300")));
         s.safeStop();s.check();s.release();
         s.alarms.recordAudit(s.devices.currentRole(),"AEOS","S300",s.view.sessionId.toStdString(),0,"applyRecommendation",
             "kV="+std::to_string(c.voltageKv)+",uA="+std::to_string(c.currentMicroAmp),true);
+        {std::lock_guard<std::mutex> lock(s.mutex);s.view.parametersApplied=true;}
         s.state(aeos::State::Completed,QStringLiteral("推荐源参数已安全应用，未启动正式扫描"));
+    },false,[this,confirmed](const aeos::Snapshot &v) {
+        if(!confirmed||v.state!=aeos::State::Completed||!v.result.recommended||!v.result.recommended->verified)
+            return rejected(QStringLiteral("仅可应用已完成全部范围复核且用户确认工件未改变的结果"));
+        return CommandResult::success();
     });
 }
 void AutoExposureSession::cancel(const QString &reason) {
     auto &s=*impl_;bool cleanup=false,onWorker=false;
-    {std::lock_guard<std::mutex> lock(s.mutex);s.cancelReason=reason;s.cancelFlag=true;
+    {std::lock_guard<std::mutex> lock(s.mutex);++s.cancelGeneration;s.cancelReason=reason;s.cancelFlag=true;
         cleanup=!s.view.working&&s.leaseId.load();onWorker=s.executingThread==std::this_thread::get_id();
         if(cleanup&&onWorker)s.view.working=true;}
     if(cleanup&&onWorker) {

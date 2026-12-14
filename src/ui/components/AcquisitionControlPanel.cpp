@@ -146,6 +146,9 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
              std::abs(uaSpin_->value() - exposureCandidate_->currentMicroAmp) > 1e-6)) {
             exposureProfile_.reset();
             exposureCandidate_.reset();
+            const QSignalBlocker avgBlock(avgSpin_), discardBlock(discardSpin_);
+            avgSpin_->setMaximum(64);
+            discardSpin_->setMaximum(16);
             preflightLabel_->setToolTip(QCoreApplication::translate("CtStudio",
                 "Acquisition conditions changed; run exposure optimization again."));
         }
@@ -304,6 +307,9 @@ void ScanRecipePanel::refreshFromRuntime() {
         exposureProfile_->pair != runtime_->devices().activePair())) {
         exposureProfile_.reset();
         exposureCandidate_.reset();
+        const QSignalBlocker avgBlock(avgSpin_), discardBlock(discardSpin_);
+        avgSpin_->setMaximum(64);
+        discardSpin_->setMaximum(16);
         preflightLabel_->setToolTip(QCoreApplication::translate("CtStudio",
             "Acquisition conditions changed; run exposure optimization again."));
     }

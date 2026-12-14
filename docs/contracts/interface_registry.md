@@ -78,3 +78,7 @@ ImageCanvas 可选 `onFormatMeasurementCallout` 仅替换 ROI 的呈现文字，
   - `WorkbenchShell`（`WorkbenchKit`）：`layoutTitleSearch()` 扣除左侧导航/搜索按钮与右侧窗口控制栏后计算严格可用上限并写入通用动态属性 `"titleBarMaxWidth"`，同时将 `bannerW` 硬钳位在 `hardMaxBannerW` 内，防止右端控件溢出主窗体。
   - `SafetyStatusBanner`：新增 `detachRuntime()`（`DeviceModule::~DeviceModule()` 析构安全解绑），响应 `titleBarMaxWidth` / `FontChange` / `LanguageChange`，超出可用宽度时按优先级渐进隐去次要徽标、说明与按钮文字，始终保留 `软件关束 (F12)` 与 `故障复位` 处于可点击区域内。
 - 2026-12-08 / 测量叠加层即时刷新修复：`ImageCanvas` 新增 `invalidateOverlay()`（封装 `requestViewportRepaint(false, true)`），`ImageWindow` 测量变更与异步计量完成回调、`ImageCanvas::recomputeAllMeasurements()`、交互手柄/草稿几何更新及主题切换回调统一触发 `invalidateOverlay()` 递增 `overlayRevision_` 并刷新 GPU/软件渲染器，避免仅调用 `QWidget::update()` 导致 OpenGL 叠加纹理不重传。
+
+### PR #4 复核（2026-12-14）
+
+AEOS 启动与取消按代次串行校验，Ready 参数在会话锁内检查。Snapshot.parametersApplied 仅表示当前推荐参数已应用。工艺档案 digest 使用 profileDigest 的规范 JSON 摘要，独立参考文件仍校验原始字节。
