@@ -73,3 +73,19 @@ AppSettings 使用 general/closeActionV1（taskbar、tray、exit）。保留已�
 SettingsDialog::openForGroup(page, group) 按已注册分组打开对应设置页，纯操作组显示该组快捷键。acquisition/uiDefaultsV1 存储采集配方和 AEOS 的界面默认值、按设备组合选择的档案及空闲设备面板刷新偏好。新建面板时读取配方默认值，角色锁定和批准配方约束仍由原流程执行。该配置不参与设备联锁判定。
 
 WorkbenchShell::orderGroups(pageId, titles) 以稳定页面 ID 和当前语言的分组标题调整已有分组，忽略不存在的标题。业务模块负责声明顺序；WorkbenchKit 不包含业务名称。setGroupOption 仍以原始 QAction 作为启动器的默认动作。
+
+2026-12-08 / 第一批桌面交互与视觉精修（`feat/ux-polish-phase1`）：
+- `WorkbenchShell`（`WorkbenchKit` 通用扩展）：新增 `setTitleBarRightWidget(QWidget *)` / `titleBarRightWidget()` 与 `installPrewarmWidget(QWidget *)`（支持传 `nullptr` 清除预热组件）；构造期调用 `(void)d_->window->winId()` 提前固化顶层 `RasterSurface` 供 QWindowKit `g_qtWindowProc` 挂载；顶部右侧组件支持通用动态属性 `"compactBanner"`（按滞后阈值切换紧凑态并节流 `LayoutRequest` 重排防抖/防振荡）；关闭 `DisableTabTextEliding` 恢复 Dock 标签右端规范省略号；扩展 `DockKeyboardNavigator` 事件过滤器，按 `:focus-visible` 语义全局维护 `uiKeyboardFocus`（仅 `Tab`/`Backtab`/`Shortcut` 触发键盘焦点框，`MouseButtonPress` 含 `QAbstractItemView::viewport()` 点击均清零）。
+- `SafetyStatusBanner` / `DeviceModule` / `UserAuthService` / `Theme QSS`：`SafetyStatusBanner` 接入顶部标题栏右侧（响应 `compactBanner` 自动切换完整/紧凑态，空详情自动收缩，仅 `xray`/`fault` 展开），移除底部状态栏重复的 4 个硬件状态胶囊；`ImageModule::registerWith()` 在主窗体首次 `show()` 前挂载 `1×1` `QOpenGLWidget`（`OpenGLSurfacePrewarm`）避免首图闪现重建；`UserAuthService::checkIdleTimeout()` 改为边沿触发且豁免基础 `Operator` 角色；`styleStopButton()` 改用高辨识度 `error_circle` 图标；`{ribbon,dock,main}.qss` 移除 `SARibbonTabBar:focus` 通栏虚线并将按钮/标签焦点框统一约束于 `[uiKeyboardFocus="true"]`。
+
+2026-12-08 / 第二批界面打磨与 i18n 收口（`feat/ux-polish-phase1`）：
+- `DocumentHost` / `WorkbenchShell`（`WorkbenchKit` 通用扩展）：新增 `DocumentHost::setEmptyPlaceholderWidget(QWidget *)` / `emptyPlaceholderWidget()` 与 `WorkbenchShell::setEmptyWorkspaceWidget(QWidget *)` / `emptyWorkspaceWidget()`，监听 `dockAreasAdded`、`dockAreasRemoved`、`stateRestored` 与 `dockAreaViewToggled` 并在 `!manager_->hasOpenDockAreas()` 时展示居中占位引导并隐藏角落 `+` 按钮，拖放及开闭文档/恢复布局生命周期自动切换显隐。
+- `ImageModule` / `RibbonBuilder` / `ImageWindowToolbarController`：新增响应式空工作区引导页（#6，`EmptyWorkspaceGuideWidget` 内置无框垂直 `QScrollArea`，依据实际 `DocumentHost` 视口宽度动态收紧边距、隐去次要装饰、自动切换横向/纵向按钮排布并结合 `compactGuide` QSS 与安全省略号兜底，确保窄屏保留左右停靠栏时全部入口按钮无祖先裁切且可直接点击，并在 `~ImageModule()` 清理）；将常用 `ct.display.{wl_hist,auto_wl,invert}` 迁入默认 `page.image` 页签并新增 `ct.display.reset_wl`（#7）；`syncCrosshairControls()` 委托 `updateStatusPresentation()` 按十字焦点栏占用自适应避让防裁切，完成工作区/窗体/面板剩余硬编码中文 i18n 迁移（#8）。
+- 2026-12-09 / 测量零闪烁、PBO 流畅渲染、150% HiDPI 图标字体与自审加固：
+  - `MetrologyFramework`：`detectEdgesCaliper1D` 改用零拷贝 `sampleBilinear`（含 `std::isfinite` 保护）；`LineToolDescriptor::computeMetrics` 在 `src.empty()` 且自动寻边开启时保留既有 `edgeDetected` / `edgePoint*`。
+  - `ImageViewportController` / `OpenGLImageViewport`：`Caliper1D` 直线新建/端点拖拽直接实时亚像素计算，`Steger`/重型统计通过 `interactiveMetrologyTimer_`（45ms）节流；`OpenGLImageViewport` 新增双缓冲流式 `overlayPbos_`（`GL_PIXEL_UNPACK_BUFFER`）上传叠加层并开启全抗锯齿与圆角线帽。
+  - `IconManager` / `ThemeManager` / `CTStudio.manifest`：`IconManager` 改用支持 Qt 6.8+ `scaledPixmap` 逻辑尺寸契约与任意 DPR 的 `SvgTintedIconEngine`（`qAddPostRoutine` 清理缓存），`WorkbenchKit::IconProvider` 启用 SVG 抗锯齿；清单声明 `PerMonitorV2` DPI 感知，全局与叠加层字体启用 `PreferNoHinting` + `PreferAntialias | PreferQuality` DirectWrite 平滑渲染。
+- 2026-12-09 / PR #5 P1 窄窗安全栏宽度预算与优先级收缩加固：
+  - `WorkbenchShell`（`WorkbenchKit`）：`layoutTitleSearch()` 扣除左侧导航/搜索按钮与右侧窗口控制栏后计算严格可用上限并写入通用动态属性 `"titleBarMaxWidth"`，同时将 `bannerW` 硬钳位在 `hardMaxBannerW` 内，防止右端控件溢出主窗体。
+  - `SafetyStatusBanner`：新增 `detachRuntime()`（`DeviceModule::~DeviceModule()` 析构安全解绑），响应 `titleBarMaxWidth` / `FontChange` / `LanguageChange`，超出可用宽度时按优先级渐进隐去次要徽标、说明与按钮文字，始终保留 `软件关束 (F12)` 与 `故障复位` 处于可点击区域内。
+- 2026-12-08 / 测量叠加层即时刷新修复：`ImageCanvas` 新增 `invalidateOverlay()`（封装 `requestViewportRepaint(false, true)`），`ImageWindow` 测量变更与异步计量完成回调、`ImageCanvas::recomputeAllMeasurements()`、交互手柄/草稿几何更新及主题切换回调统一触发 `invalidateOverlay()` 递增 `overlayRevision_` 并刷新 GPU/软件渲染器，避免仅调用 `QWidget::update()` 导致 OpenGL 叠加纹理不重传。

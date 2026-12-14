@@ -22,12 +22,14 @@
 
 #include <DockManager.h>
 #include <workbench/CommandRegistry.h>
+#include <workbench/DocumentHost.h>
 #include <workbench/Services.h>
 #include <workbench/WorkbenchShell.h>
 
 #include <QApplication>
 #include <QColor>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QPixmap>
 #include <QScopeGuard>
@@ -58,6 +60,8 @@
 #include <QToolButton>
 #include <QFile>
 #include <QJsonDocument>
+#include <QMouseEvent>
+#include <QOpenGLWidget>
 #include <QJsonObject>
 #include <DockWidget.h>
 #include <DockAreaWidget.h>
@@ -68,7 +72,6 @@
 #include <AutoHideTab.h>
 #include <AutoHideDockContainer.h>
 #include <QKeyEvent>
-#include <QMouseEvent>
 #include <QMenu>
 #include <QCompleter>
 #include <workbench/CommandSearch.h>
@@ -1420,6 +1423,352 @@ TEST(CtVisual, ReducedMotionSnapsImmediately) {
     EXPECT_FALSE(anim.isRunning());
     EXPECT_DOUBLE_EQ(observed, 1.0);
     EXPECT_DOUBLE_EQ(anim.value(), 1.0);
+}
+
+TEST(CtVisual, OpenGLPrewarmPreventsFirstImageWindowRecreation) {
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    // Confirm ImageModule::registerWith() installs the 1x1 OpenGL prewarm widget itself.
+    auto *glPrewarm = shell.window()->findChild<QOpenGLWidget *>(QStringLiteral("OpenGLSurfacePrewarm"));
+    ASSERT_NE(glPrewarm, nullptr);
+
+    shell.window()->resize(1280, 720);
+    shell.window()->show();
+    pumpEvents(60);
+    const WId beforeId = shell.window()->winId();
+    EXPECT_NE(beforeId, WId(0));
+
+    QString docId;
+    ASSERT_TRUE(images.openSample(0, &docId));
+    pumpEvents(80);
+    EXPECT_EQ(shell.window()->winId(), beforeId)
+        << "Opening first QOpenGLWidget image must not destroy/recreate top-level HWND";
+    shell.closeDocument(docId);
+    pumpEvents(40);
+}
+
+TEST(CtVisual, MouseClickDoesNotLeavePurpleFocusBorder) {
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->resize(1280, 720);
+    shell.window()->show();
+    pumpEvents(50);
+
+    QTabBar *tabBar = nullptr;
+    for (QTabBar *candidate : shell.window()->findChildren<QTabBar *>()) {
+        if (candidate && candidate->inherits("SARibbonTabBar")) {
+            tabBar = candidate;
+            break;
+        }
+    }
+    ASSERT_NE(tabBar, nullptr);
+    const QPoint tabPos = tabBar->rect().center();
+    QMouseEvent pressTab(QEvent::MouseButtonPress, tabPos, tabBar->mapToGlobal(tabPos),
+                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent relTab(QEvent::MouseButtonRelease, tabPos, tabBar->mapToGlobal(tabPos),
+                       Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(tabBar, &pressTab);
+    QApplication::sendEvent(tabBar, &relTab);
+    pumpEvents(20);
+    EXPECT_FALSE(tabBar->property("uiKeyboardFocus").toBool());
+
+    auto *btn = new QPushButton(QStringLiteral("AuditBtn"), shell.window());
+    btn->setProperty("variant", QStringLiteral("secondary"));
+    btn->show();
+    QMouseEvent pressBtn(QEvent::MouseButtonPress, btn->rect().center(),
+                         btn->mapToGlobal(btn->rect().center()),
+                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(btn, &pressBtn);
+    btn->setFocus(Qt::MouseFocusReason);
+    pumpEvents(20);
+    EXPECT_FALSE(btn->property("uiKeyboardFocus").toBool());
+
+    btn->clearFocus();
+    pumpEvents(10);
+    btn->setFocus(Qt::TabFocusReason);
+    pumpEvents(20);
+    EXPECT_TRUE(btn->property("uiKeyboardFocus").toBool());
+
+    btn->clearFocus();
+    pumpEvents(20);
+    EXPECT_FALSE(btn->property("uiKeyboardFocus").toBool());
+}
+
+TEST(CtVisual, SafetyTitlebarFitsAt960Px150PercentAcrossLanguagesAndStates) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &settings = ct::AppSettings::instance();
+    const int prevFontScale = settings.fontScale();
+    const int prevDensity = settings.interfaceDensity();
+    const int prevMode = tm.mode();
+    const auto restore = qScopeGuard([&]() {
+        settings.setFontScale(prevFontScale);
+        settings.setInterfaceDensity(prevDensity);
+        tm.applyAppearance(prevMode);
+        ct::i18n::installTranslators(*qApp, QStringLiteral("zh_CN"));
+    });
+
+    const QString outDir = visualOutputDir();
+    for (const QString &locale : {QStringLiteral("en_US"), QStringLiteral("zh_CN")}) {
+        ct::i18n::installTranslators(*qApp, locale);
+        settings.setFontScale(150);
+        settings.setInterfaceDensity(1);
+        tm.applyAppearance(2);
+
+        const auto projDir = std::filesystem::path(outDir.toStdWString()) /
+            (QStringLiteral("_pr5_960_%1").arg(locale)).toStdWString();
+        std::error_code ec;
+        std::filesystem::remove_all(projDir, ec);
+        ct::acq::RuntimeOptions opts;
+        opts.projectRoot = projDir;
+        ct::acq::AcquisitionRuntime runtime(opts);
+        runtime.devices().setActiveUser("engineer", ct::acq::UserRole::MaintenanceEngineer, false);
+
+        workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+        ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+        ct::ImageModule images(shell);
+        ct::DeviceModule devices(shell, &runtime);
+        ASSERT_TRUE(shell.registerModule(images));
+        ASSERT_TRUE(shell.registerModule(devices));
+
+        auto *banner = devices.safetyBanner();
+        ASSERT_NE(banner, nullptr);
+        auto *beamOffBtn = banner->beamOffButton();
+        auto *faultResetBtn = banner->faultResetButton();
+        ASSERT_NE(beamOffBtn, nullptr);
+        ASSERT_NE(faultResetBtn, nullptr);
+
+        shell.window()->resize(960, 650);
+        shell.window()->show();
+        pumpEvents(80);
+
+        auto *winBtnBar = shell.window()->findChild<QWidget *>(QStringLiteral("objSARibbonSystemButtonBar"));
+        ASSERT_NE(winBtnBar, nullptr);
+        auto *searchEdit = shell.window()->findChild<QLineEdit *>(QStringLiteral("CommandSearch"));
+        auto *searchBtn = shell.window()->findChild<QToolButton *>(QStringLiteral("TitleSearchButton"));
+
+        auto assertSafetyControlsReachable = [&](const QString &tag, bool expectReset) {
+            const QRect winRect = shell.window()->rect();
+            auto mapRectToWindow = [&](const QWidget *w) {
+                return QRect(w->mapTo(shell.window(), QPoint(0, 0)), w->size());
+            };
+            const QRect bannerRect = mapRectToWindow(banner);
+            EXPECT_TRUE(banner->isVisible()) << tag.toStdString();
+            EXPECT_TRUE(winRect.contains(bannerRect))
+                << tag.toStdString() << " banner=" << bannerRect.x() << "," << bannerRect.width()
+                << " win=" << winRect.width();
+
+            if (winBtnBar && winBtnBar->isVisible()) {
+                const QRect winBtnsRect = mapRectToWindow(winBtnBar);
+                EXPECT_FALSE(bannerRect.intersects(winBtnsRect)) << tag.toStdString();
+            }
+            if (searchBtn && searchBtn->isVisible()) {
+                EXPECT_FALSE(bannerRect.intersects(mapRectToWindow(searchBtn))) << tag.toStdString();
+            }
+            if (searchEdit && searchEdit->isVisible()) {
+                EXPECT_FALSE(bannerRect.intersects(mapRectToWindow(searchEdit))) << tag.toStdString();
+            }
+
+            EXPECT_TRUE(beamOffBtn->isVisible()) << tag.toStdString();
+            const QRect beamRect = mapRectToWindow(beamOffBtn);
+            EXPECT_GE(beamRect.width(), 40) << tag.toStdString();
+            EXPECT_GE(beamRect.height(), 20) << tag.toStdString();
+            EXPECT_TRUE(winRect.contains(beamRect)) << tag.toStdString();
+            QWidget *hitBeam = shell.window()->childAt(beamRect.center());
+            EXPECT_TRUE(hitBeam == beamOffBtn || (hitBeam && beamOffBtn->isAncestorOf(hitBeam)))
+                << tag.toStdString();
+
+            if (expectReset) {
+                EXPECT_TRUE(faultResetBtn->isVisible()) << tag.toStdString();
+                const QRect resetRect = mapRectToWindow(faultResetBtn);
+                EXPECT_GE(resetRect.width(), 40) << tag.toStdString();
+                EXPECT_TRUE(winRect.contains(resetRect)) << tag.toStdString();
+                QWidget *hitReset = shell.window()->childAt(resetRect.center());
+                EXPECT_TRUE(hitReset == faultResetBtn || (hitReset && faultResetBtn->isAncestorOf(hitReset)))
+                    << tag.toStdString();
+                EXPECT_FALSE(beamRect.intersects(resetRect)) << tag.toStdString();
+            }
+        };
+
+        // 1. Idle state (Engineer + Lock button)
+        banner->refreshFromRuntime();
+        pumpEvents(60);
+        assertSafetyControlsReachable(locale + QStringLiteral("-idle"), false);
+
+        // 2. X-RAY ON emission state
+        ct::acq::DeviceLease lease;
+        ASSERT_TRUE(runtime.devices()
+                        .acquireLease("pr5-960-xray", ct::acq::SystemState::Acquiring, true, false, false, &lease)
+                        .ok());
+        const ct::acq::CommandRequest req{runtime.devices().nextCommandId(), "S300", "pr5Test", lease};
+        ASSERT_TRUE(runtime.s300().configure(120.0, 180.0, req).ok());
+        ASSERT_TRUE(runtime.s300().prepare(req).ok());
+        ASSERT_TRUE(runtime.s300().requestXRayOn(req).ok());
+        banner->refreshFromRuntime();
+        pumpEvents(60);
+        EXPECT_EQ(banner->bannerState(), QStringLiteral("xray"));
+        assertSafetyControlsReachable(locale + QStringLiteral("-xray"), false);
+        beamOffBtn->click();
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 3000) {
+            pumpEvents(10);
+            if (!runtime.s300().snapshot().xrayActualOn.value_or(false)) break;
+        }
+        (void)runtime.devices().releaseLease(lease.leaseId, ct::acq::SystemState::Idle);
+
+        // 3. FaultLocked state (worst-case badge + detail + Reset Fault + Beam Off)
+        runtime.safetyAdapter().setDoorClosedAndLocked(false);
+        timer.restart();
+        while (timer.elapsed() < 3000 &&
+               runtime.devices().systemState() != ct::acq::SystemState::FaultLocked) {
+            pumpEvents(10);
+        }
+        ASSERT_EQ(runtime.devices().systemState(), ct::acq::SystemState::FaultLocked);
+        banner->refreshFromRuntime();
+        pumpEvents(80);
+        EXPECT_EQ(banner->bannerState(), QStringLiteral("fault"));
+        assertSafetyControlsReachable(locale + QStringLiteral("-fault"), true);
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("fault-960-150-%1.png").arg(locale))));
+
+        runtime.safetyAdapter().setDoorClosedAndLocked(true);
+        faultResetBtn->click();
+        timer.restart();
+        while (timer.elapsed() < 3000 &&
+               runtime.devices().systemState() != ct::acq::SystemState::Idle) {
+            pumpEvents(10);
+        }
+    }
+}
+
+TEST(CtVisual, EmptyWorkspaceGuideActionsReachableAt960Px150Percent) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &settings = ct::AppSettings::instance();
+    const int prevFontScale = settings.fontScale();
+    const int prevDensity = settings.interfaceDensity();
+    const int prevMode = tm.mode();
+    const auto restore = qScopeGuard([&]() {
+        settings.setFontScale(prevFontScale);
+        settings.setInterfaceDensity(prevDensity);
+        tm.applyAppearance(prevMode);
+        ct::i18n::installTranslators(*qApp, QStringLiteral("zh_CN"));
+    });
+
+    const QString outDir = visualOutputDir();
+    for (const QString &locale : {QStringLiteral("en_US"), QStringLiteral("zh_CN")}) {
+        ct::i18n::installTranslators(*qApp, locale);
+        settings.setFontScale(150);
+        settings.setInterfaceDensity(1);
+        tm.applyAppearance(2);
+
+        const auto projDir = std::filesystem::path(outDir.toStdWString()) /
+            (QStringLiteral("_pr5_guide_%1").arg(locale)).toStdWString();
+        std::error_code ec;
+        std::filesystem::remove_all(projDir, ec);
+        ct::acq::RuntimeOptions opts;
+        opts.projectRoot = projDir;
+        ct::acq::AcquisitionRuntime runtime(opts);
+
+        workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+        ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+        ct::ImageModule images(shell);
+        ct::DeviceModule devices(shell, &runtime);
+        ASSERT_TRUE(shell.registerModule(images));
+        ASSERT_TRUE(shell.registerModule(devices));
+
+        // Leave both default left (FileExplorer) and right (Device) docks open with 0 documents
+        shell.window()->resize(960, 650);
+        shell.window()->show();
+        pumpEvents(80);
+
+        auto *guide = shell.emptyWorkspaceWidget();
+        ASSERT_NE(guide, nullptr);
+        EXPECT_TRUE(guide->isVisible());
+        auto *host = shell.window()->findChild<workbench::DocumentHost *>();
+        ASSERT_NE(host, nullptr);
+        auto *openBtn = guide->findChild<QPushButton *>(QStringLiteral("EmptyGuideOpenBtn"));
+        auto *rawBtn = guide->findChild<QPushButton *>(QStringLiteral("EmptyGuideRawBtn"));
+        auto *demoBtn = guide->findChild<QPushButton *>(QStringLiteral("EmptyGuideDemoBtn"));
+        ASSERT_TRUE(openBtn && rawBtn && demoBtn);
+
+        auto mapRectToWindow = [&](const QWidget *w) {
+            return QRect(w->mapTo(shell.window(), QPoint(0, 0)), w->size());
+        };
+        auto visibleClippedRect = [&](const QWidget *w) {
+            QRect r = mapRectToWindow(w);
+            for (const QWidget *anc = w->parentWidget(); anc; anc = anc->parentWidget()) {
+                r = r.intersected(mapRectToWindow(anc));
+                if (anc == shell.window()) break;
+            }
+            return r;
+        };
+
+        const auto checkReachable = [&] {
+            const QRect hostRect = mapRectToWindow(host);
+            EXPECT_GT(hostRect.width(), 100);
+            std::vector<QRect> buttonRects;
+            for (QPushButton *btn : {openBtn, rawBtn, demoBtn}) {
+                const QString tag = locale + QLatin1Char('/') + btn->objectName();
+                EXPECT_TRUE(btn->isVisible()) << tag.toStdString();
+                const QRect r = mapRectToWindow(btn);
+                const QRect clipped = visibleClippedRect(btn);
+                EXPECT_GE(r.width(), 40) << tag.toStdString();
+                EXPECT_GE(r.height(), 24) << tag.toStdString();
+                EXPECT_EQ(clipped, r)
+                    << tag.toStdString() << " clipped=" << clipped.width() << "x" << clipped.height()
+                    << " r=" << r.width() << "x" << r.height();
+                EXPECT_TRUE(hostRect.contains(r))
+                    << tag.toStdString() << " host=" << hostRect.x() << "," << hostRect.width()
+                    << " r=" << r.x() << "," << r.width();
+                QWidget *hit = shell.window()->childAt(r.center());
+                EXPECT_TRUE(hit == btn || (hit && btn->isAncestorOf(hit))) << tag.toStdString();
+                buttonRects.push_back(r);
+            }
+            EXPECT_FALSE(buttonRects[0].intersects(buttonRects[1]));
+            EXPECT_FALSE(buttonRects[1].intersects(buttonRects[2]));
+            EXPECT_FALSE(buttonRects[0].intersects(buttonRects[2]));
+        };
+        checkReachable();
+
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("guide-960-150-%1.png").arg(locale))));
+
+        // A wider window need not have a wide document host with both docks open.
+        settings.setFontScale(100);
+        tm.applyAppearance(2);
+        shell.window()->resize(1280, 720);
+        pumpEvents(80);
+        shell.applyInitialPanelSizes();
+        pumpEvents(80);
+        checkReachable();
+
+        // Test the transition to a wide document area separately. A runner
+        // can leave only 368px for the document with both dock areas open.
+        // Collapse the side panels through the shell, as a user would, rather
+        // than forcing a child wider than its parent on a small desktop.
+        for (const auto *panel : {"panel.files", "panel.source", "panel.detector",
+                                  "panel.motion", "panel.scan"}) {
+            ASSERT_TRUE(shell.setPanelVisible(QString::fromLatin1(panel), false));
+        }
+        pumpEvents(80);
+        SCOPED_TRACE(locale.toStdString() + " host width=" + std::to_string(host->width()));
+        ASSERT_GE(host->width(), 800);
+        checkReachable();
+        const QRect wideOpen = mapRectToWindow(openBtn);
+        const QRect wideRaw = mapRectToWindow(rawBtn);
+        const QRect wideDemo = mapRectToWindow(demoBtn);
+        EXPECT_EQ(wideOpen.y(), wideRaw.y());
+        EXPECT_EQ(wideRaw.y(), wideDemo.y());
+        for (auto *btn : {openBtn, rawBtn, demoBtn}) {
+            EXPECT_FALSE(btn->text().isEmpty());
+            EXPECT_EQ(btn->text(), btn->accessibleName());
+        }
+    }
 }
 
 int main(int argc, char **argv) {

@@ -83,10 +83,10 @@ DeviceModule::~DeviceModule() {
             QCoreApplication::translate("CtStudio", "Device module shutdown"));
     }
     if (safetyBanner_) {
-        safetyBanner_->onRequestBeamOff = {};
-        safetyBanner_->onRequestFaultReset = {};
-        safetyBanner_->onRequestSwitchAccount = {};
-        safetyBanner_->onRequestLockSession = {};
+        safetyBanner_->detachRuntime();
+        if (shell_.titleBarRightWidget() == safetyBanner_.data()) {
+            shell_.setTitleBarRightWidget(nullptr);
+        }
         if (shell_.topBannerWidget() == safetyBanner_.data()) {
             shell_.setTopBannerWidget(nullptr);
         }
@@ -304,7 +304,15 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
             liveIn.identity.sampleSequence = latest->sampleSequence;
             liveIn.identity.positionOrAngle = latest->positionOrAngle;
             liveIn.streamTitle = liveTitle;
-            liveIn.streamMeta = QString::fromUtf8(latest->caption.c_str());
+            const QString rawCap = QString::fromUtf8(latest->caption.c_str());
+            const int sliceIdx = rawCap.indexOf(QStringLiteral(" (Slice "));
+            if (sliceIdx > 0) {
+                liveIn.streamMeta =
+                    QCoreApplication::translate("CtDynamic", rawCap.left(sliceIdx).toUtf8().constData()) +
+                    rawCap.mid(sliceIdx);
+            } else {
+                liveIn.streamMeta = QCoreApplication::translate("CtDynamic", latest->caption.c_str());
+            }
             liveWindow->submitLiveStreamPacket(std::move(liveIn));
         }
     }
@@ -316,7 +324,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     safetyBanner_->onRequestFaultReset = [this]() { triggerAsyncFaultReset(); };
     safetyBanner_->onRequestSwitchAccount = [this]() { openAccountLoginDialog(); };
     safetyBanner_->onRequestLockSession = [this]() { lockAuthSession(); };
-    shell_.setTopBannerWidget(safetyBanner_);
+    shell_.setTitleBarRightWidget(safetyBanner_);
 
     source_ = new SourceControlPanel(runtime_);
     detector_ = new DetectorAuxPanel(runtime_);
@@ -507,11 +515,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     registered_ &= context.addCommand(QStringLiteral("ct.auth.lock"), lockSession,
         {pDevice, grpAcqSafety, CommandSize::Small, {}, idDevice});
 
-    shell_.setStatusFieldVisible(QStringLiteral("product"), false);
-    shell_.addStatusPill(QStringLiteral("workflow"), true, true);
-    shell_.addStatusPill(QStringLiteral("pair"), true, false);
-    shell_.addStatusPill(QStringLiteral("interlock"), true, true);
-    shell_.addStatusPill(QStringLiteral("runmode"), true, false);
+    shell_.setStatusFieldVisible(QStringLiteral("product"), true);
     detail::updateHardwareStatusPills(shell_, *runtime_);
 
     pollTimer_ = new QTimer(shell_.window());

@@ -35,7 +35,7 @@ QToolButton#groupOptions {
     border: 1px solid transparent;
     padding: 0;
 }
-QToolButton#groupOptions:hover, QToolButton#groupOptions:focus {
+QToolButton#groupOptions:hover, QToolButton#groupOptions[uiKeyboardFocus="true"]:focus {
     color: @ACCENT;
     background: @CTRL_HOVER;
 }
@@ -147,9 +147,13 @@ SARibbonSystemToolButton#SACloseWindowButton:hover {
 
 SARibbonTabBar::tab:selected:hover { background: @TAB_HOVER; }
 SARibbonTabBar::tab:pressed { background: @TAB_PRESSED; }
-SARibbonTabBar:focus { border-bottom: 2px dashed @FOCUS; }
-QToolButton#ribbonCommand:focus { border: 1px dashed @BORDER_FOCUS; }
+SARibbonTabBar[uiKeyboardFocus="true"]:focus { border-bottom: 2px dashed @FOCUS; }
+QToolButton#ribbonCommand[uiKeyboardFocus="true"]:focus { border: 1px dashed @BORDER_FOCUS; }
 QToolButton#ribbonCommand:checked:hover { background: @ROW_SEL_HOVER; }
 QToolButton#ribbonCommand:checked:pressed { background: @CTRL_PRESS; }
 
-QToolButton#groupOptions:focus { border: 1px dashed @BORDER_FOCUS; }
+QToolButton#groupOptions[uiKeyboardFocus="true"]:focus { border: 1px dashed @BORDER_FOCUS; }
+
+SARibbonToolButton[uiKeyboardFocus="true"]:focus { border: 1px dashed @BORDER_FOCUS; }
+SARibbonToolButton:checked:hover { background: @ROW_SEL_HOVER; }
+SARibbonToolButton:checked:pressed { background: @CTRL_PRESS; }

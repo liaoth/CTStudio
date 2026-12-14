@@ -98,3 +98,20 @@ CtMigration.RibbonMatrix 仅在设置 CTSTUDIO_RIBBON_OUT 后运行。每个 QT_
 本轮 Release 截图位于 out/acceptance/ribbon-final。index.html 对照中英文发布包整窗和矩阵截图。matrix-all.csv 包含 1280 行数据，合计 13988 次可见命令按钮与 5600 次分组角标检查。CTSTUDIO_LAUNCHER_LOCALE 决定独立点击测试使用的语言，本次 125% 与 200% 使用 en_US，另三档使用 zh_CN。测试还验证了原命令经嵌套菜单的可达性、1280 宽度悬停反馈，以及 200% 下启动器笔画与主题强调色的一致性。标题栏命令搜索检查主窗口的动作绑定。发布包在解压目录中用 --ui-snapshot 和 --software-render 复验。
 
 2026-12-12 · Windows x64 Release · Qt 6.11.0。CtMigration.GroupLaunchersAndApplyBoundaries 检查关闭到托盘的默认值、显式任务栏偏好和恢复默认值。模拟运行 CTStudio.exe --no-restore --software-render，发送关闭请求后检查窗口隐藏且进程存活，Windows UI Automation 验证 SystemTray.NormalButton 可见并触发恢复，Ctrl+Q 正常退出。本机已为该路径开启托盘图标常显。截图见 out/acceptance/tray-check/closed.png，系统常显偏好不随部署包迁移。
+
+- 第一批桌面交互与视觉精修新增自动化验证（`WorkbenchKitTest` + `CtVisual` + `CtAcquisition`）：
+  - `WorkbenchKitTest.TitleBarRightWidgetAndPrewarmNonOverlap`：验证标题栏右侧通用插槽、`compactBanner` 在 1280px 宽度超出 `maxBannerW` 时单次切换零振荡、`1×1` 透明预热组件挂载与 `nullptr` 清除、`QAbstractItemView::viewport()` 点击清零 `uiKeyboardFocus`，以及 `1280px`/`960px` 下搜索框与右侧栏严格无重叠。
+  - `CtVisual.OpenGLPrewarmPreventsFirstImageWindowRecreation`：验证 `ImageModule::registerWith()` 自身挂载 `OpenGLSurfacePrewarm` 后打开首张图像主窗体 `winId()` 保持不变（零顶层 HWND 销毁重建闪烁）。
+  - `CtVisual.MouseClickDoesNotLeavePurpleFocusBorder`：验证鼠标点击 `SARibbonTabBar` 与按钮不激活 `uiKeyboardFocus`，仅 `Qt::TabFocusReason` 触发并在失焦后清零。
+  - `CtVisual.SafetyTitlebarFitsAt960Px150PercentAcrossLanguagesAndStates`：在中英文（`zh_CN`/`en_US`）、150% 字号、`960×650` 窄窗与工程师登录下依次遍历 `Idle` / `X-RAY ON` / `FaultLocked`，校验安全栏不越界、与窗口按钮/搜索区零重叠，且 `软件关束`/`故障复位` 在主窗体边界内并通过 `childAt` 真实命中。
+  - `CtVisual.EmptyWorkspaceGuideActionsReachableAt960Px150Percent`：在默认左右停靠栏可见、零文档、`960×650` 窄窗与 `150%` 字号（`en_US` 与 `zh_CN`）下校验空工作区引导三按钮均完整可见、逐级祖先无裁切、互相零重叠且 `childAt` 命中按钮本身，在 1280×720、100% 字号下按启动流程分配停靠区，再次校验可达性。最后在单独的宽文档区场景通过工作台收起两侧面板，确认实际文档区至少 800 个逻辑像素，校验三项恢复单行横排、文本与完整无障碍名称一致且未被裁切。
+  - `CtAcquisitionTest.RbacAuthLockoutAuditBindingAndPrivilegeEnforcement`（扩展）：验证 `checkIdleTimeout()` 边沿触发（锁定后重复调用返回 `false`）及基础 `Operator` 角色不误触发闲置锁屏。
+- 第二批界面打磨与 i18n 收口新增验证（`WorkbenchKitTest` + `tools/check-repository.py`）：
+  - `WorkbenchKitTest.EmptyWorkspacePlaceholderFollowsDocumentLifecycle`：验证空工作区引导占位控件在 0 文档显示、打开文档隐藏、关至 0 文档恢复及同步隐藏 `+` 按钮。
+  - `tools/check-repository.py`：`migrated_i18n_files` 扩展覆盖工作区/窗体/画布/`ImageModule`/`DeviceModule`/设备控制面板（CMake `qt_add_lrelease` 负责 `.qm` 目录编译，脚本校验 XML 良构性与零裸中文）。
+- 2026-12-08 / 测量叠加层即时刷新回归（`CtImagePipelineTest`）：
+  - CtImagePipeline.SoftwareCaptureUsesCanvasSizeBeforeFirstLayout 验证软件渲染器在布局完成前按画布尺寸捕获首帧，叠加层与图像尺寸一致。
+  - `CtImagePipeline.MeasurementCommitUndoRedoAndAsyncMetrologyRefreshOverlay`：在真实渲染的 `ImageWindow`（启用 `autoEdge`）上模拟鼠标按压/拖拽/释放提交直线测量、等待异步亚像素寻边完成、修改像素间距并执行 Undo/Redo，逐帧校验无需缩放/平移等手动刷新即可实时更新 OpenGL/视口叠加层像素。使用加宽的探针字体，断言拖动前后视口帧非空且同尺寸，保留所有像素差异阈值。
+- 2026-12-09 / 测量零闪烁寻边、流畅交互与 150% HiDPI 图标字体平滑回归（`CtImagePipelineTest` + `CtMigrationTest`）：
+  - `CtImagePipeline.LineHandleDragAutoEdgeZeroFlicker`：校验 `src.empty()` 纯几何更新不清除 `edgeDetected` 标记，并在 16-bit 边缘体模的连续 5 次端点拖拽 `MouseMove` 过程中逐帧断言 `edgeDetected == true` 零闪烁且亚像素测距精度保持稳定。
+  - `CtMigration.IconManagerHiDpiVectorRenderingAndDirectWriteFonts`：校验 `IconManager` 在 `1.5×` DPR 下按物理像素按需栅格化（`20→30px`、`32→48px`）并产出抗锯齿平滑边缘像素，以及 `ThemeManager::apply()` 启用 `QFont::PreferNoHinting` + `PreferAntialias` DirectWrite 渲染。

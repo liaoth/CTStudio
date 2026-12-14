@@ -6,6 +6,7 @@
 #include "io/CtImageCodec.h"
 #include "processing/CvQtBridge.h"
 
+#include <QCoreApplication>
 #include <QImageReader>
 #include <QMetaEnum>
 #include <QPointer>
@@ -140,13 +141,20 @@ void ImageCanvas::syncRendererState(bool bufferChanged) {
     renderer_->setRenderParams(rp);
 }
 
+void ImageCanvas::invalidateOverlay() {
+    requestViewportRepaint(false, true);
+}
+
 void ImageCanvas::requestViewportRepaint(bool bufferChanged, bool overlayChanged) {
     if (overlayChanged) {
         ++overlayRevision_;
     }
     syncRendererState(bufferChanged);
-    if (renderer_) renderer_->requestRepaint();
-    QWidget::update();
+    if (renderer_) {
+        renderer_->requestRepaint();
+    } else {
+        QWidget::update();
+    }
 }
 
 QImage ImageCanvas::displayImage() const {
@@ -375,9 +383,10 @@ void ImageCanvas::applyLoadedCtImage(const io::LoadedCtImage &loaded,
             normalized.formatDescription == QStringLiteral("Mono8") ||
             normalized.formatDescription == QStringLiteral("Mono16")) {
             const char *rawName = QMetaEnum::fromType<QImage::Format>().valueToKey(fmt);
-            QString sourceName = rawName ? QString::fromLatin1(rawName) : QStringLiteral("源格式");
+            QString sourceName = rawName ? QString::fromLatin1(rawName)
+                                       : QCoreApplication::translate("CtStudio", "Source format");
             sourceName.remove(QStringLiteral("Format_"));
-            normalized.formatDescription = QStringLiteral("Mono8（由 %1 转换）").arg(sourceName);
+            normalized.formatDescription = QCoreApplication::translate("CtStudio", "Mono8 (converted from %1)").arg(sourceName);
         }
     }
     document()->loadFromLoadedImage(normalized,
@@ -402,9 +411,10 @@ void ImageCanvas::setImage(const QImage &image) {
         desc = QStringLiteral("Mono8");
     } else {
         const char *rawName = QMetaEnum::fromType<QImage::Format>().valueToKey(fmt);
-        QString sourceName = rawName ? QString::fromLatin1(rawName) : QStringLiteral("源格式");
+        QString sourceName = rawName ? QString::fromLatin1(rawName)
+                                   : QCoreApplication::translate("CtStudio", "Source format");
         sourceName.remove(QStringLiteral("Format_"));
-        desc = QStringLiteral("Mono8（由 %1 转换）").arg(sourceName);
+        desc = QCoreApplication::translate("CtStudio", "Mono8 (converted from %1)").arg(sourceName);
     }
     auto buf = imaging::ImageBuffer::fromQImage(image);
     document()->loadFromMemoryBuffer(std::move(buf), QString(), desc, QString(), true);
@@ -516,32 +526,32 @@ void ImageCanvas::setToolMode(ToolMode mode) {
     draggingHandle_ = false;
     toolMode_ = mode;
     updateCursorForMode();
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onToolModeChanged) onToolModeChanged(toolMode_);
 }
 
 void ImageCanvas::cancelActiveDraft() {
     if (!draft_.has_value()) return;
     draft_.reset();
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
 }
 
 void ImageCanvas::setEdgeDetectOptionsDirect(const proc::EdgeDetectOptions &opts) {
     document()->setEdgeDetectOptionsDirect(opts);
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::setPixelSpacingMmDirect(double mmPerPx) {
     document()->setPixelSpacingDirect(mmPerPx);
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::setSelectedMeasurementId(std::uint64_t id) {
     if (selectedMeasurementId_ == id) return;
     selectedMeasurementId_ = id;
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
@@ -549,20 +559,20 @@ void ImageCanvas::addMeasurementDirect(proc::MeasurementItem item) {
     if (item.id == 0) item.id = allocateMeasurementId();
     selectedMeasurementId_ = item.id;
     document()->addMeasurementDirect(std::move(item));
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::replaceMeasurementDirect(const proc::MeasurementItem &item) {
     document()->replaceMeasurementDirect(item);
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::removeMeasurementDirect(std::uint64_t id) {
     document()->removeMeasurementDirect(id);
     if (selectedMeasurementId_ == id) selectedMeasurementId_ = 0;
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
@@ -571,19 +581,20 @@ void ImageCanvas::setMeasurementsDirect(std::vector<proc::MeasurementItem> items
     if (selectedMeasurementId_ != 0 && !document()->findMeasurementMutable(selectedMeasurementId_)) {
         selectedMeasurementId_ = 0;
     }
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::recomputeAllMeasurements() {
     document()->recomputeMeasurementsSync();
+    invalidateOverlay();
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
 void ImageCanvas::setCnrReferenceMeasurementId(std::uint64_t id) {
     if (document()->cnrReferenceId() == id) return;
     document()->setCnrReferenceId(id);
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onMeasurementsChanged) onMeasurementsChanged();
 }
 
@@ -774,7 +785,7 @@ ImageCanvas::DetailedHistogram ImageCanvas::computeDetailedHistogram(int numBins
         if (cached.valid && static_cast<int>(cached.hist256.size()) == 256) {
             out.valid = true;
             out.usingRoi = false;
-            out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(buf.width()).arg(buf.height());
+            out.scopeLabel = QCoreApplication::translate("CtStudio", "Full Image (%1×%2)").arg(buf.width()).arg(buf.height());
             out.rangeMax = cached.rangeMax;
             out.minVal = cached.minVal;
             out.maxVal = cached.maxVal;
@@ -807,7 +818,7 @@ ImageCanvas::DetailedHistogram ImageCanvas::computeDetailedHistogram(int numBins
         }
     }
     if (!out.usingRoi) {
-        out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(mat.cols).arg(mat.rows);
+        out.scopeLabel = QCoreApplication::translate("CtStudio", "Full Image (%1×%2)").arg(mat.cols).arg(mat.rows);
     }
 
     if (mat.depth() == CV_32F) {
@@ -1226,7 +1237,7 @@ void ImageCanvas::setCrosshairEnabled(bool enabled) {
         const QSize sz = imageSize();
         crosshair_.position = QPointF(sz.width() * 0.5, sz.height() * 0.5);
     }
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onCrosshairChanged) onCrosshairChanged();
 }
 
@@ -1242,7 +1253,7 @@ void ImageCanvas::setCrosshairPosition(const QPointF &imgPos) {
         return;
     }
     crosshair_.position = clamped;
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onCrosshairChanged) onCrosshairChanged();
 }
 
@@ -1260,7 +1271,7 @@ void ImageCanvas::setCrosshairStyle(const QColor &color, int lineWidth, Qt::PenS
     crosshair_.opacity = std::clamp(opacity, 15, 100);
     crosshair_.centerGap = std::clamp(centerGap, 0, 40);
     crosshair_.showCoords = showCoords;
-    requestViewportRepaint(true);
+    requestViewportRepaint(false, true);
     if (onCrosshairChanged) onCrosshairChanged();
 }
 
