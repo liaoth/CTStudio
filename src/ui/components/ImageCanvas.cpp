@@ -209,9 +209,19 @@ void ImageCanvas::syncFromDocument(bool resetView, const io::LoadedCtImage *view
         fitPending_ = true;
         resetWindowToImage();
         if (viewPreset) {
+            if (const auto &d = viewPreset->native; d && d->finite) {
+                const auto lo = d->counts.isNull() ? 0. : d->low;
+                const auto hi = d->counts.isNull() ? (d->high > d->low ? 65535. : 0.) : d->high;
+                state_.center = (lo + hi) / 2;
+                state_.width = hi - lo + 1;
+            }
             if (viewPreset->hasWindowPreset && viewPreset->windowWidth > 0.0) {
-                state_.center = std::clamp(viewPreset->windowCenter, 0.0, maximumValue());
-                state_.width = detail::canvas::clampWindowWidth(viewPreset->windowWidth, maximumValue());
+                const auto d = viewPreset->native;
+                state_.center = std::clamp(d ? (viewPreset->windowCenter - d->offset()) / d->scale()
+                                             : viewPreset->windowCenter,
+                                           0.0, maximumValue());
+                state_.width = detail::canvas::clampWindowWidth(
+                    viewPreset->windowWidth / (d ? d->scale() : 1.), maximumValue());
             }
             if (viewPreset->hasGammaInvert) {
                 state_.gamma = std::clamp(viewPreset->gamma, 0.05, 10.0);
@@ -651,6 +661,24 @@ void ImageCanvas::autoWindowLevel(double lowPct, double highPct) {
         return;
     }
 
+    if (auto d = buf.native; d && d->counts.isNull() && d->finite) {
+        std::vector<double> values;
+        values.reserve(size_t(d->finite));
+        for (int y = 0; y < d->height; ++y)
+            for (int x = 0; x < d->width; ++x) {
+                const double v = d->value(x, y);
+                if (std::isfinite(v))
+                    values.push_back(v);
+            }
+        auto pct = [&](double q) {
+            auto it = values.begin() + size_t((values.size() - 1) * q);
+            std::nth_element(values.begin(), it, values.end());
+            return (*it - d->offset()) / d->scale();
+        };
+        const double lo = pct(lp), hi = pct(hp);
+        applyWindowLevel((lo + hi) * .5, hi - lo + 1, state_.gamma, state_.invert);
+        return;
+    }
     const bool is16 = (buf.format() != imaging::PixelFormat::Gray8);
     const int nBins = is16 ? 65536 : 256;
     std::vector<std::uint64_t> hist(static_cast<std::size_t>(nBins), 0);
@@ -693,6 +721,11 @@ void ImageCanvas::autoWindowLevel(double lowPct, double highPct) {
 
 void ImageCanvas::autoWindowLevelMinMax() {
     if (!hasImage()) return;
+    if (auto d = activeBuffer().native; d && d->finite) {
+        const auto lo = (d->low - d->offset()) / d->scale(), hi = (d->high - d->offset()) / d->scale();
+        applyWindowLevel((lo + hi) / 2, hi - lo + 1, state_.gamma, state_.invert);
+        return;
+    }
     if (!stats_.valid) recomputeStats();
     const double span = std::max(16.0, stats_.maxVal - stats_.minVal);
     applyWindowLevel(stats_.minVal + span * 0.5, span, state_.gamma, state_.invert);
@@ -966,8 +999,8 @@ proc::LineProfileData ImageCanvas::extractActiveProfile(int overrideBandWidthPx)
     }
     if (!target) return {};
     const int bw = (overrideBandWidthPx >= 1) ? overrideBandWidthPx : std::max(1, target->caliperBandWidthPx);
-    return proc::extractLineProfile(buf.readOnlyMatView(), target->points[0], target->points[1],
-                                    bw, pixelSpacingMm());
+    return proc::extractLineProfile(buf.analysisMat(), target->points[0], target->points[1], bw,
+                                    pixelSpacingMm());
 }
 
 void ImageCanvas::setHistogramOverlayVisible(bool visible) {
@@ -1184,7 +1217,8 @@ void ImageCanvas::fitToWindow() {
     state_.zoom = std::clamp(std::min(scaleX, scaleY), detail::canvas::kMinimumZoom, detail::canvas::kMaximumZoom);
     state_.panX = 0.0;
     state_.panY = 0.0;
-    fitPending_ = false;
+    // Before docking, Qt still reports the constructor's placeholder size.
+    fitPending_ = !isVisible();
     requestViewportRepaint(true);
     notifyStateChanged();
 }

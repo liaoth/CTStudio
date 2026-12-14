@@ -53,6 +53,7 @@ public:
     bool isDirty() const noexcept;
     bool isLiveStream() const noexcept;
 
+    bool openDecoded(const QString &path, const QString &title, const io::LoadedCtImage &loaded);
     bool openFile(const QString &path, const QString &title = QString(),
                   QString *error = nullptr);
     bool openRawFile(const QString &path, const io::RawImportOptions &opts,

@@ -18,3 +18,9 @@ AEOS 核心/会话/档案工具沿用 Qt6::Core 与设备适配，未新增第�
 | Varex SDK / X-COM TLB/COM Server | 用户本机提供，版本/hash见设备SDK_REVIEW | 不随Git上传厂商头文件、TLB、DLL、设备配置或校准模板；发布前取得合法部署许可 |
 
 根项目没有新增开源授权声明；第三方各自许可不等于授权整个CTStudio。此表是依赖追踪说明，分发者仍需检查所用版本的完整许可文件。
+
+## 批量 IO 与可选计算后端
+
+本地验证版本为 Qt 6.11.0、OpenCV 4.12、ITK 5.4.4，使用已安装 ITK 包的 ITKIONIFTI、ITKIOMeta、ITKIOGDCM、ITKIOTIFF 组件。直接调用 GDCM 和 libtiff，使用原 ITK 运行库部署步骤。GDCM、libtiff 的版权声明和许可随分发保留。无 ITK 构建仅提供内置读写能力，能力表按构建动态生成。未重新验证无 ITK 构建。
+
+可选 CMake 开关 `CTSTUDIO_BATCH_CUDA` 默认 OFF。开启后需要 NVIDIA CUDA Toolkit、兼容的主机编译器和支持 CUDA 的驱动，本机为 CUDA 12.5.40、MSVC 19.44。构建目标 ct_batch_cuda，编译参数 --fmad=false，不依赖 OpenCV CUDA。分发按 NVIDIA CUDA Toolkit EULA 及可再分发清单执行，不随应用复制驱动或编译器。

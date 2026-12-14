@@ -123,3 +123,12 @@ CtAutoExposure 的 AeosReview 用例覆盖取消与刷新竞争、取消后新�
 ### PR #7 复核（2026-12-14）
 
 CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% → 100% 字号，检查文字区域与关闭、RAW 和算法页翻译。设置 CTSTUDIO_REVIEW_OUT 可保存截图。GroupLaunchersAndApplyBoundaries 检查仅写入修改值、重置清理和重复打开分组。WorkbenchKitTest.ShellShortcutsWorkAcrossRibbonPagesAndFloatingWindows 验证菜单图标跟随动作更新。
+
+## 原始数据及批量处理
+
+在 Release 的 CtImageProcessingTest 中运行 `--gtest_filter=CtImageProcessing.*Native*:CtImageProcessing.*BatchStudio*:CtImageProcessing.BrowseLargeDirectory`。
+
+- NativeRawNineFormatsAndOrders 校验两种端序、九种类型和浮点异常。NativeLosslessFormats 遍历构建支持的科学格式及 PNG，检查像素和空间信息。
+- BatchStudioMapping、BatchStudioRecipeVolumeAndPause、BatchStudioBackendParity 验证整批映射、ROI 隔离边界、暂停、取消、恢复、缺失文件、配方、体数据及 CPU/CUDA 一致性。设置 CT_REQUIRE_CUDA=1 可要求实际命中 CUDA。
+- BrowseLargeDirectory 由 CT_BROWSE_TEST、CT_BROWSE_COUNT、CT_BROWSE_REPEAT 指定只读输入、条数和重试轮数。BatchStudioDirectory 由 CT_BATCH_SOURCE 和 CT_BATCH_RESULTS 指定真实 3001 张目录及独立输出路径，消耗大量磁盘空间。两项仅显式指定目录时进行现场读写。
+- BatchStudioUi 由 CT_BATCH_CAPTURES 指定截图目录，每个 QT_SCALE_FACTOR 生成双语、四主题的 48 张截图。CtMigration.RibbonMatrix 仍按 1280 项验收，文件页现为 5 组，全部页签共 36 个角标。设备测试沿用独立模拟工程。

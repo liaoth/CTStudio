@@ -1,3 +1,5 @@
+#include "io/ImageCodecRegistry.h"
+#include <QTemporaryDir>
 #include "ui/windows/ImageWindow.h"
 
 #include "AppSettings.h"
@@ -134,6 +136,39 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
         return false;
     }
 
+    if (auto d = workingBuf.native; d && d->counts.isNull()) {
+        if (suffix == "png" || !io::ImageCodecRegistry::supports("tif", d->type)) {
+            if (error)
+                *error = QStringLiteral("此格式无法无损保存原始像素。请通过批量转换明确选择目标类型。");
+            return false;
+        }
+        QTemporaryDir temp(target.dir().filePath(".ct-save-XXXXXX"));
+        if (!temp.isValid())
+            return false;
+        const auto staged = temp.filePath("pixels.tif");
+        io::EncodedImage a;
+        a.geometry = *d;
+        a.bytes = d->storage;
+        QString reason;
+        io::LoadedCtImage verified;
+        if (!io::ImageCodecRegistry::write(staged, a, reason) ||
+            !io::loadCtImageFile(staged, &verified, &reason) || !verified.native ||
+            verified.native->type != d->type || verified.native->storage != d->storage) {
+            if (error)
+                *error = reason;
+            return false;
+        }
+        QFile file(staged);
+        QSaveFile output(path);
+        if (!file.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly))
+            return false;
+        while (!file.atEnd()) {
+            const auto bytes = file.read(1024 * 1024);
+            if (bytes.isEmpty() || output.write(bytes) != bytes.size())
+                return false;
+        }
+        return output.commit();
+    }
     const QImage image = workingBuf.toQImage();
     if (image.isNull()) {
         if (error) *error = QCoreApplication::translate("CtStudio", "Failed to convert working image data");
@@ -375,6 +410,12 @@ bool ImageWindow::openFile(const QString &path, const QString &title,
         if (error) *error = loadError;
         return false;
     }
+    return openDecoded(path, title, loaded);
+}
+
+bool ImageWindow::openDecoded(const QString &path, const QString &title, const io::LoadedCtImage &loaded) {
+    if (!document_ || !canvas_ || loaded.image.isNull())
+        return false;
     cancelRunningFilter();
     stopLivePipelineAsync();
     liveRecursiveFilter_.reset();
@@ -711,7 +752,7 @@ bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
             ro.height = rawObj.value(QStringLiteral("height")).toInt(ro.height);
             const int pt = rawObj.value(QStringLiteral("pixelType")).toInt(static_cast<int>(ro.pixelType));
             if (pt >= static_cast<int>(io::RawPixelType::UInt8) &&
-                pt <= static_cast<int>(io::RawPixelType::Float32)) {
+                pt <= static_cast<int>(io::RawPixelType::Int32)) {
                 ro.pixelType = static_cast<io::RawPixelType>(pt);
             }
             ro.bigEndian = rawObj.value(QStringLiteral("bigEndian")).toBool(ro.bigEndian);
@@ -828,6 +869,17 @@ QString ImageWindow::statusText() const {
     if (hasError_) return statusError_;
     if (!hasImage()) return QCoreApplication::translate("CtStudio", "No image opened");
     const auto state = canvas_->viewState();
+    if (auto d = canvas_->activeBuffer().native) {
+        auto number = [](double v) { return QString::number(v, 'g', 12); };
+        return QCoreApplication::translate("CtStudio", "%1 × %2 | %3 · %4 bit | %5 … %6 | Min … Max %7 | W %8 · L %9")
+            .arg(d->width)
+            .arg(d->height)
+            .arg(io::pixelInfo(d->type).name)
+            .arg(d->bits)
+            .arg(number(d->minimum()), number(d->maximum()),
+                 d->finite ? number(d->low) + " … " + number(d->high) : "—", number(state.width * d->scale()),
+                 number(d->original(state.center)));
+    }
     const QString sp = sourcePath();
     const QString name = sp.isEmpty() ? rawTitle() : fileDisplayName(sp);
     QString suffix;

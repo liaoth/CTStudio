@@ -6,13 +6,14 @@
 
 class QCheckBox;
 class QComboBox;
-class QFileSystemModel;
+class QAbstractItemModel;
 class QLineEdit;
 class QModelIndex;
 class QToolButton;
 class QTreeView;
 
 namespace ct {
+class DirectoryModel;
 
 // Dockable system file browser panel (supports Auto-Hide).
 // Lists all drives, directories, and files on the system; clicking any
@@ -25,7 +26,8 @@ public:
     void setRootDirectory(const QString &path);
     QString currentRootDirectory() const;
     QTreeView *treeView() const { return tree_; }
-    QFileSystemModel *fileModel() const { return model_; }
+    QAbstractItemModel *fileModel() const;
+    std::function<void(const QStringList &)> onBatchRequested;
 
     std::function<void(const QString &)> onOpenImageRequested;
     std::function<void(const QString &)> onOpenAsRawRequested;
@@ -42,7 +44,7 @@ private:
     QToolButton *refreshBtn_ = nullptr;
     QToolButton *filterImagesBtn_ = nullptr;
     QCheckBox *singleClickCheck_ = nullptr;
-    QFileSystemModel *model_ = nullptr;
+    DirectoryModel *model_ = nullptr;
     QTreeView *tree_ = nullptr;
     bool imagesOnly_ = false;
 };

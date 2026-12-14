@@ -338,8 +338,9 @@ void ImageDocument::loadFromLoadedImage(const io::LoadedCtImage &loaded,
     latestLiveBundle_.reset();
     cachedStats_ = {};
 
-    const auto buf = ImageBuffer::fromQImage(loaded.image, loaded.validBits,
-                                             IntensitySemantics::RawDetectorCounts);
+    auto buf = ImageBuffer::fromQImage(loaded.image, std::min(16, loaded.validBits),
+                                       IntensitySemantics::RawDetectorCounts);
+    buf.native = loaded.native;
     rawBuffer_ = buf;
     workingBuffer_ = buf;
     hasProcessedWorking_ = false;
@@ -698,7 +699,7 @@ void ImageDocument::addMeasurementDirect(proc::MeasurementItem item) {
                 proc::recomputeMeasurement(item, cv::Mat(), edgeOptions_);
             }
         } else {
-            proc::recomputeMeasurement(item, workingBuffer_.readOnlyMatView(), edgeOptions_);
+            proc::recomputeMeasurement(item, workingBuffer_.analysisMat(), edgeOptions_);
         }
     }
     if (item.id == 0) {
@@ -727,7 +728,7 @@ void ImageDocument::replaceMeasurementDirect(const proc::MeasurementItem &item) 
                     m.roiStats.cnr = 0.0;
                     proc::recomputeMeasurement(m, cv::Mat(), edgeOptions_);
                 } else {
-                    proc::recomputeMeasurement(m, workingBuffer_.readOnlyMatView(), edgeOptions_);
+                    proc::recomputeMeasurement(m, workingBuffer_.analysisMat(), edgeOptions_);
                 }
             }
             if (!onMetrologyRecomputeNeeded && cnrReferenceId_ != 0) {
@@ -835,7 +836,7 @@ void ImageDocument::clearMeasurementsUndoable() {
 
 void ImageDocument::recomputeMeasurementsSync() {
     if (measurements_.empty() || workingBuffer_.isNull()) return;
-    const cv::Mat mat = workingBuffer_.readOnlyMatView();
+    const cv::Mat mat = workingBuffer_.analysisMat();
     for (auto &m : measurements_) {
         if (m.kind == proc::MeasurementKind::Line) {
             m.autoEdgeEnabled = edgeOptions_.enabled;

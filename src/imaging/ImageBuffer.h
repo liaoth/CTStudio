@@ -5,6 +5,7 @@
 // Strictly Qt6::Core / Qt6::Gui / OpenCV only — NO QWidget, ADS, or SDK headers!
 
 #include <QImage>
+#include "io/ImageDataDescriptor.h"
 #include <QSize>
 #include <QString>
 
@@ -21,9 +22,15 @@ namespace ct::imaging {
 
 enum class PixelFormat : int {
     Invalid = 0,
-    Gray8 = 1,    // CV_8UC1
-    Gray16 = 2,   // CV_16UC1
-    Float32 = 3   // CV_32FC1
+    Gray8 = 1,  // CV_8UC1
+    Gray16 = 2, // CV_16UC1
+    Float32 = 3,
+    Int8,
+    Int16,
+    UInt24,
+    Int24,
+    UInt32,
+    Int32
 };
 
 enum class IntensitySemantics : int {
@@ -48,6 +55,25 @@ PixelFormat pixelFormatFromQImage(QImage::Format fmt) noexcept;
 class ImageBuffer final {
 public:
     ImageBuffer() = default;
+    io::NativePlane native;
+    PixelFormat sourceFormat() const noexcept {
+        if (!native)
+            return format();
+        constexpr PixelFormat formats[] = {PixelFormat::Gray8,   PixelFormat::Gray16, PixelFormat::Int16,
+                                           PixelFormat::Float32, PixelFormat::Int8,   PixelFormat::UInt24,
+                                           PixelFormat::Int24,   PixelFormat::UInt32, PixelFormat::Int32};
+        return formats[int(native->type)];
+    }
+    cv::Mat analysisMat() const;
+    bool sampleOriginal(int x, int y, double *v) const {
+        if (!native)
+            return samplePixel(x, y, v);
+        if (x < 0 || y < 0 || x >= width() || y >= height())
+            return false;
+        if (v)
+            *v = native->value(x, y);
+        return true;
+    }
 
     bool isNull() const noexcept { return !storage_ || storage_->data == nullptr || storage_->width <= 0 || storage_->height <= 0; }
     explicit operator bool() const noexcept { return !isNull(); }

@@ -113,6 +113,8 @@ private:
     int nextSnapshotSequence_ = 0;
     bool registered_ = true;
 
+    quint64 explorerVersion_ = 0;
+    QHash<QString, io::LoadedCtImage> decoded_;
     QPointer<FileExplorerPanel> fileExplorer_;
     QPointer<FilterParameterDialog> filterDialog_;
     QPointer<MetrologySettingsDialog> metrologyDialog_;

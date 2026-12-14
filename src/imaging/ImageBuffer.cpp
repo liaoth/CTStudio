@@ -16,6 +16,16 @@ int defaultValidBitsForFormat(PixelFormat fmt) noexcept {
     switch (fmt) {
     case PixelFormat::Gray8: return 8;
     case PixelFormat::Gray16: return 16;
+    case PixelFormat::Int8:
+        return 8;
+    case PixelFormat::Int16:
+        return 16;
+    case PixelFormat::Int24:
+    case PixelFormat::UInt24:
+        return 24;
+    case PixelFormat::UInt32:
+    case PixelFormat::Int32:
+        return 32;
     case PixelFormat::Float32: return 16;
     case PixelFormat::Invalid: return 0;
     }
@@ -28,6 +38,16 @@ int pixelFormatCvType(PixelFormat fmt) noexcept {
     switch (fmt) {
     case PixelFormat::Gray8: return CV_8UC1;
     case PixelFormat::Gray16: return CV_16UC1;
+    case PixelFormat::Int8:
+        return CV_8SC1;
+    case PixelFormat::Int16:
+        return CV_16SC1;
+    case PixelFormat::Int24:
+    case PixelFormat::UInt24:
+    case PixelFormat::Int32:
+        return CV_32SC1;
+    case PixelFormat::UInt32:
+        return CV_64FC1;
     case PixelFormat::Float32: return CV_32FC1;
     case PixelFormat::Invalid: return -1;
     }
@@ -38,6 +58,16 @@ int pixelFormatBytesPerPixel(PixelFormat fmt) noexcept {
     switch (fmt) {
     case PixelFormat::Gray8: return 1;
     case PixelFormat::Gray16: return 2;
+    case PixelFormat::Int8:
+        return 1;
+    case PixelFormat::Int16:
+        return 2;
+    case PixelFormat::UInt32:
+        return 8;
+    case PixelFormat::Int24:
+    case PixelFormat::UInt24:
+    case PixelFormat::Int32:
+        return 4;
     case PixelFormat::Float32: return 4;
     case PixelFormat::Invalid: return 0;
     }
@@ -73,6 +103,18 @@ double ImageBuffer::dynamicRangeMax() const noexcept {
         return static_cast<double>((1U << bits) - 1U);
     }
     return 65535.0;
+}
+
+cv::Mat ImageBuffer::analysisMat() const {
+    if (!native || !native->counts.isNull())
+        return readOnlyMatView();
+    cv::Mat values(height(), width(), CV_64F);
+    for (int y = 0; y < height(); ++y) {
+        auto *row = values.ptr<double>(y);
+        for (int x = 0; x < width(); ++x)
+            row[x] = native->value(x, y);
+    }
+    return values;
 }
 
 cv::Mat ImageBuffer::readOnlyMatView() const {
@@ -140,6 +182,20 @@ bool ImageBuffer::samplePixel(int x, int y, double *outValue) const noexcept {
         break;
     case PixelFormat::Float32:
         v = static_cast<double>(reinterpret_cast<const float *>(row)[x]);
+        break;
+    case PixelFormat::Int8:
+        v = reinterpret_cast<const qint8 *>(row)[x];
+        break;
+    case PixelFormat::Int16:
+        v = reinterpret_cast<const qint16 *>(row)[x];
+        break;
+    case PixelFormat::Int24:
+    case PixelFormat::UInt24:
+    case PixelFormat::Int32:
+        v = reinterpret_cast<const qint32 *>(row)[x];
+        break;
+    case PixelFormat::UInt32:
+        v = reinterpret_cast<const double *>(row)[x];
         break;
     case PixelFormat::Invalid:
         return false;

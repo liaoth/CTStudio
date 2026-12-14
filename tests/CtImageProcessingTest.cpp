@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QThread>
 #include <QFile>
 #include <QFileSystemModel>
 #include <QImage>
@@ -2174,4 +2175,407 @@ int main(int argc, char **argv) {
     const int result = RUN_ALL_TESTS();
     ct::logging::shutdown();
     return result;
+}
+
+TEST(CtImageProcessing, BrowseLargeDirectory) {
+    const QString path = qEnvironmentVariable("CT_BROWSE_TEST");
+    if (path.isEmpty())
+        return;
+    const int count = qEnvironmentVariableIntValue("CT_BROWSE_COUNT");
+    ct::FileExplorerPanel panel;
+    panel.resize(350, 670);
+    panel.show();
+    QApplication::processEvents();
+    auto *tree = panel.treeView();
+    for (int i = 0; i < qMax(1, qEnvironmentVariableIntValue("CT_BROWSE_REPEAT")); ++i) {
+        QElapsedTimer clock;
+        clock.start();
+        panel.setRootDirectory(path);
+        auto feedback = clock.elapsed(), last = feedback, worst = feedback;
+        qint64 first = -1;
+        int n = 0;
+        while (clock.elapsed() < 60000) {
+            QApplication::processEvents(QEventLoop::AllEvents, 5);
+            const auto now = clock.elapsed();
+            worst = qMax(worst, now - last);
+            last = now;
+            n = tree->model()->rowCount(tree->rootIndex());
+            if (n > 0 && first < 0)
+                first = now;
+            if (n >= count)
+                break;
+            QThread::msleep(1);
+        }
+        fprintf(stderr, "browse rows=%d feedback=%lld first=%lld total=%lld worst=%lld\n", n, feedback, first,
+                clock.elapsed(), worst);
+        ASSERT_EQ(n, count);
+        if (count == 3001) {
+            EXPECT_LT(first, 501);
+            EXPECT_LE(clock.elapsed(), 2000);
+            EXPECT_LE(worst, 100);
+        }
+        panel.setRootDirectory({});
+        QApplication::processEvents();
+    }
+}
+
+TEST(CtImageProcessing, NativeRawNineFormatsAndOrders) {
+    using namespace ct::io;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    for (int id = 0; id < 9; ++id)
+        for (bool be : {false, true}) {
+            RawImportOptions o;
+            o.width = 4;
+            o.height = 1;
+            o.bigEndian = be;
+            o.pixelType = RawPixelType(id);
+            const auto info = pixelInfo(o.pixelType);
+            ImageDataDescriptor d;
+            d.type = o.pixelType;
+            d.bits = info.bytes * 8;
+            const bool floating = o.pixelType == RawPixelType::Float32;
+            const double values[] = {d.minimum(), floating ? -0.5 : d.maximum() - 1, d.maximum(),
+                                     floating ? qQNaN() : 0};
+            QByteArray bytes;
+            for (auto v : values) {
+                auto u = floating ? std::bit_cast<quint32>(float(v)) : quint32(qint64(v));
+                for (int k = 0; k < info.bytes; ++k)
+                    bytes.append(char(u >> (8 * (be ? info.bytes - k - 1 : k))));
+            }
+            QFile file(dir.filePath("plane.raw"));
+            ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+            ASSERT_EQ(file.write(bytes), bytes.size());
+            file.close();
+            LoadedCtImage a;
+            ASSERT_TRUE(loadRawBinaryImage(file.fileName(), o, &a));
+            ASSERT_TRUE(a.native);
+            EXPECT_EQ(a.native->invalid, int(floating));
+            EXPECT_EQ(a.native->low, d.minimum());
+            EXPECT_EQ(a.native->high, d.maximum());
+            for (int i = 0; i < 3; ++i)
+                EXPECT_EQ(a.native->value(i, 0), values[i]);
+        }
+}
+
+#include "io/ImageCodecRegistry.h"
+TEST(CtImageProcessing, NativeLosslessFormats) {
+    using namespace ct::io;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    for (auto e : ImageCodecRegistry::extensions()) {
+        if (e == "jpg" || e == "jpeg" || e == "webp" || e == "bmp" || e == "pgm" || isRawBinaryPath("x." + e))
+            continue;
+        for (int i = 0; i < 9; ++i) {
+            auto t = RawPixelType(i);
+            if (!ImageCodecRegistry::supports(e, t))
+                continue;
+            SCOPED_TRACE((e + "/" + pixelInfo(t).name).toStdString());
+            EncodedImage a;
+            a.studyUid = ImageCodecRegistry::uid();
+            a.seriesUid = ImageCodecRegistry::uid();
+            auto &g = a.geometry;
+            g.width = 16;
+            g.height = 8;
+            g.type = t;
+            g.bits = pixelInfo(t).bytes * 8;
+            g.positioned = true;
+            g.spacing = {.25, .5, 1.25};
+            g.origin = {5, 3, -2};
+            a.depth = (e == "mha" || e == "mhd" || e.startsWith("nii") || e.startsWith("tif")) ? 3 : 1;
+            for (int k = 0; k < a.depth * 128; ++k) {
+                quint32 u = t == RawPixelType::Float32 ? std::bit_cast<quint32>(float(k) * .25f - 64)
+                                                       : quint32(k - 90);
+                for (int j = 0; j < g.bits / 8; ++j)
+                    a.bytes.append(char(u >> (8 * j)));
+            }
+            const auto path = dir.filePath(QString::number(i) + "." + e);
+            QString error;
+            if (!ImageCodecRegistry::write(path, a, error)) {
+                ADD_FAILURE() << error.toStdString();
+                continue;
+            }
+            LoadedCtImage out;
+            if (!loadCtImageFile(path, &out, &error, a.depth - 1) || !out.native) {
+                ADD_FAILURE() << error.toStdString();
+                continue;
+            }
+            EXPECT_EQ(out.sliceCount, a.depth);
+            EXPECT_EQ(out.native->type, t);
+            if (e == "mha" || e == "mhd" || e.startsWith("nii") || e.startsWith("tif") || e == "dcm") {
+                EXPECT_TRUE(out.native->positioned);
+                EXPECT_NEAR(out.native->origin[0], 5, 1e-5);
+                EXPECT_NEAR(out.native->origin[1], 3, 1e-5);
+                EXPECT_NEAR(out.native->origin[2], -2 + 1.25 * (a.depth - 1), 1e-5);
+                EXPECT_NEAR(out.native->spacing[0], .25, 1e-5);
+                EXPECT_NEAR(out.native->spacing[1], .5, 1e-5);
+            }
+            auto ref =
+                unpack(reinterpret_cast<const uchar *>(a.bytes.constData()), 16, 8 * a.depth, t, false);
+            for (int k = 0; k < 128; ++k)
+                if (out.native->value(k % 16, k / 16) != ref->value(k % 16, k / 16 + 8 * (a.depth - 1))) {
+                    ADD_FAILURE() << "pixel " << k;
+                    break;
+                }
+        }
+    }
+}
+
+#include "processing/BatchProcessing.h"
+#include <thread>
+TEST(CtImageProcessing, BatchStudioMapping) {
+    using namespace ct::proc;
+    QTemporaryDir dir;
+    BatchProcessingPlan p;
+    p.directory = dir.filePath("results");
+    p.raw = {4, 2, ct::io::RawPixelType::UInt32};
+    p.roi = {1, 0, 2, 2};
+    p.target = 1;
+    p.extension = "raw";
+    for (int i : {10, 2}) {
+        QFile file(dir.filePath(QString::number(i) + ".raw"));
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        for (int k = 0; k < 8; ++k) {
+            quint32 v = k % 4 == 0 ? 0 : 4000000000u + i + k;
+            file.write(reinterpret_cast<const char *>(&v), 4);
+        }
+        p.inputs << file.fileName();
+    }
+    for (int workers : {1, 4}) {
+        p.workers = workers;
+        BatchControl c;
+        auto report = BatchProcessingEngine::run(BatchProcessingPlan::fromJson(p.toJson()), c);
+        ASSERT_TRUE(report.ok()) << report.error.toStdString()
+                                 << QJsonDocument(report.entries).toJson().constData();
+        ASSERT_EQ(report.written, 2);
+        for (int i = 0; i < 2; ++i) {
+            auto item = report.entries.at(i).toObject();
+            EXPECT_EQ(item["low"].toDouble(), 4000000003.);
+            EXPECT_EQ(item["high"].toDouble(), 4000000016.);
+            QFile file(report.folder + "/" + item["output"].toString());
+            ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+            const auto bytes = file.readAll();
+            ASSERT_EQ(bytes.size(), 8);
+            for (int j = 0; j < 4; ++j)
+                EXPECT_EQ(qFromLittleEndian<quint16>(bytes.constData() + j * 2),
+                          std::round((i * 8 + j % 2 + 4 * (j / 2)) / 13. * 65535));
+        }
+    }
+    p.roi = {3, 0, 2, 1};
+    BatchControl c;
+    auto r = BatchProcessingEngine::run(p, c);
+    EXPECT_EQ(r.failed, 2);
+    EXPECT_EQ(r.written, 0);
+    c.cancel = true;
+    EXPECT_TRUE(BatchProcessingEngine::run(p, c).canceled);
+}
+TEST(CtImageProcessing, BatchStudioDirectory) {
+    auto path = qEnvironmentVariable("CT_BATCH_SOURCE");
+    if (path.isEmpty())
+        return;
+    using namespace ct::proc;
+    BatchProcessingPlan p;
+    p.directory = qEnvironmentVariable("CT_BATCH_RESULTS");
+    for (auto &item : QDir(path).entryInfoList({"*.dcm"}, QDir::Files))
+        p.inputs << item.absoluteFilePath();
+    ASSERT_EQ(p.inputs.size(), 3001);
+    p.extension = "tif";
+    p.backend = ProcessingBackend::Cpu;
+    BatchControl control;
+    auto report = BatchProcessingEngine::run(p, control);
+    fprintf(stderr, "full batch: %s %d files %lld ms\n", qPrintable(report.folder), report.written,
+            report.ms);
+    ASSERT_TRUE(report.ok()) << report.error.toStdString()
+                             << QJsonDocument(report.entries.first().toObject()).toJson().constData();
+    EXPECT_EQ(report.written, 3001);
+}
+
+#include "ui/dialogs/BatchStudio.h"
+#include "ui/windows/ImageWindow.h"
+#include <QTabWidget>
+TEST(CtImageProcessing, BatchStudioUi) {
+    const auto root = qEnvironmentVariable("CT_BATCH_CAPTURES");
+    if (root.isEmpty())
+        return;
+    ASSERT_TRUE(QDir().mkpath(root));
+    QTemporaryDir temp;
+    const auto path = temp.filePath("calibration.tif");
+    QImage data(640, 480, QImage::Format_Grayscale16);
+    for (int j = 0; j < data.height(); ++j) {
+        auto row = reinterpret_cast<quint16 *>(data.scanLine(j));
+        for (int i = 0; i < data.width(); ++i) {
+            const auto radius = std::hypot(i - 320., j - 240.);
+            row[i] = quint16(250 + std::max(0., 205. - radius) * 8 + (int(radius) % 42 < 4 ? 1200 : 0) + i);
+        }
+    }
+    ASSERT_TRUE(ct::io::saveLosslessTiffFile(path, data));
+    for (auto lang : {"zh_CN", "en_US"}) {
+        ct::i18n::installTranslators(*qApp, QString::fromLatin1(lang));
+        for (int mode : {1, 2, 3, 4}) {
+            ct::AppSettings::instance().setHighContrast(mode == 4);
+            ct::theme::applyAppearance(mode == 4 ? 2 : mode);
+            QWidget owner;
+            ct::showBatchStudio(&owner, 0, {path});
+            auto *studio = owner.findChild<QDialog *>("BatchStudio");
+            ASSERT_NE(studio, nullptr);
+            ct::showBatchStudio(&owner, 0, {}, QRect(85, 74, 312, 241));
+            auto *tabs = studio->findChild<QTabWidget *>();
+            ASSERT_TRUE(tabs);
+            auto prefix = root + "/" + QString::fromLatin1(lang) + "-" + QString::number(mode) + "-";
+            QElapsedTimer clock;
+            clock.start();
+            while (clock.elapsed() < 380) {
+                QApplication::processEvents();
+                QThread::msleep(5);
+            }
+            for (int i = 0; i < 5; ++i) {
+                tabs->setCurrentIndex(i);
+                QApplication::processEvents();
+                ASSERT_TRUE(studio->grab().save(prefix + QString::number(i) + ".png"));
+            }
+            studio->hide();
+            ct::ImageWindow win("test");
+            ASSERT_TRUE(win.openFile(path));
+            win.resize(1024, 610);
+            win.show();
+            QApplication::processEvents();
+            EXPECT_TRUE(win.statusText().contains("UInt16"));
+            ASSERT_TRUE(win.grab().save(prefix + "image.png"));
+        }
+    }
+    ct::AppSettings::instance().setHighContrast(false);
+    ct::i18n::installTranslators(*qApp, QStringLiteral("zh_CN"));
+}
+TEST(CtImageProcessing, BatchStudioBackendParity) {
+    using namespace ct::proc;
+    QTemporaryDir dir;
+    BatchProcessingPlan p;
+    p.directory = dir.filePath("results");
+    p.raw = {1280, 960, ct::io::RawPixelType::Float32};
+    p.target = 1;
+    p.extension = "raw";
+    for (int i = 0; i < 6; ++i) {
+        QFile file(dir.filePath(QString::number(i) + ".raw"));
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        std::vector<float> values(1280 * 960);
+        for (size_t k = 0; k < values.size(); ++k)
+            values[k] = float(int((k * 317 + i) % 3000000) - 500000) * .125f;
+        ASSERT_EQ(file.write(reinterpret_cast<const char *>(values.data()), values.size() * 4),
+                  values.size() * 4);
+        p.inputs << file.fileName();
+    }
+    QList<QByteArray> results;
+    for (int mode = 0; mode < 3; ++mode) {
+        p.workers = mode == 0 ? 1 : 6;
+        p.backend = mode == 2 ? ProcessingBackend::PreferCuda : ProcessingBackend::Cpu;
+        BatchControl c;
+        auto report = BatchProcessingEngine::run(p, c);
+        ASSERT_TRUE(report.ok()) << report.error.toStdString();
+        fprintf(stderr, "benchmark workers=%d backend=%s ms=%lld\n", p.workers,
+                qPrintable(report.entries.first().toObject()["backend"].toString()), report.ms);
+        ASSERT_EQ(report.written, 6);
+        for (int i = 0; i < 6; ++i) {
+            auto entry = report.entries.at(i).toObject();
+            QFile file(report.folder + "/" + entry["output"].toString());
+            ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+            if (!mode)
+                results.append(file.readAll());
+            else
+                EXPECT_TRUE(results.at(i) == file.readAll());
+            if (mode == 2 && qEnvironmentVariableIsSet("CT_REQUIRE_CUDA"))
+                EXPECT_TRUE(entry["backend"].toString().startsWith("CUDA"));
+        }
+    }
+}
+
+TEST(CtImageProcessing, BatchStudioRecipeVolumeAndPause) {
+    using namespace ct::proc;
+    QTemporaryDir dir;
+    BatchProcessingPlan p;
+    p.directory = dir.filePath("results");
+    p.extension = "png";
+    p.roi = {2, 3, 20, 16};
+    auto gaussian = ImageFilterRegistry::instance().find("denoise.gaussian");
+    ASSERT_TRUE(gaussian);
+    p.recipe.name = "Blur";
+    p.recipe.steps.push_back({gaussian->id(), gaussian->displayName(), gaussian->defaultParameters()});
+    QList<QImage> expected;
+    for (int i = 0; i < 4; ++i) {
+        auto name = dir.filePath(QString::number(i) + ".tif");
+        QImage img(32, 24, QImage::Format_Grayscale16);
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 32; ++x)
+                reinterpret_cast<quint16 *>(img.scanLine(y))[x] = quint16(i * 100 + x * y * 13);
+        ASSERT_TRUE(ct::io::saveLosslessTiffFile(name, img));
+        auto crop = img.copy(p.roi);
+        auto result = ProcessingPresetStore::executeRecipe(
+            cv::Mat(16, 20, CV_16U, crop.bits(), crop.bytesPerLine()), p.recipe);
+        ASSERT_TRUE(result.ok);
+        expected.append(result.outputImage);
+        p.inputs << name;
+    }
+    BatchControl c;
+    c.pause = true;
+    BatchJobReport report;
+    const auto restored = BatchProcessingPlan::fromJson(p.toJson());
+    std::jthread worker([&] { report = BatchProcessingEngine::run(restored, c); });
+    QThread::msleep(50);
+    EXPECT_LT(c.stage, 3);
+    c.pause = false;
+    worker.join();
+    ASSERT_TRUE(report.ok()) << report.error.toStdString()
+                             << QJsonDocument(report.entries).toJson().constData();
+    for (int i = 0; i < 4; ++i) {
+        QImage img(report.folder + "/" + report.entries.at(i).toObject()["output"].toString());
+        EXPECT_TRUE(img == expected.at(i));
+    }
+    p.recoverFrom = report.folder;
+    const auto resumed = BatchProcessingEngine::run(p, c);
+    ASSERT_TRUE(resumed.ok()) << resumed.error.toStdString();
+    EXPECT_NE(resumed.folder, report.folder);
+    for (auto entry : resumed.entries)
+        EXPECT_FALSE(entry.toObject()["recoveredFrom"].toString().isEmpty());
+    p.recoverFrom.clear();
+    p.recipe = {};
+    p.combine = Combine::Average;
+    p.groupSize = 2;
+    report = BatchProcessingEngine::run(p, c);
+    ASSERT_TRUE(report.ok());
+    EXPECT_EQ(report.written, 2);
+    if (!ct::io::ImageCodecRegistry::extensions().contains("mha"))
+        return;
+    p.combine = Combine::Volume;
+    p.groupSize = 0;
+    p.manualGeometry = true;
+    p.spacing = {.25, .5, 2.5};
+    p.extension = "mha";
+    report = BatchProcessingEngine::run(p, c);
+    ASSERT_TRUE(report.ok()) << report.error.toStdString()
+                             << QJsonDocument(report.entries).toJson().constData();
+    ASSERT_EQ(report.written, 1);
+    auto volume = report.folder + "/" + report.entries.at(0).toObject()["output"].toString();
+    ct::io::LoadedCtImage image;
+    ASSERT_TRUE(ct::io::loadCtImageFile(volume, &image, nullptr, 2));
+    ASSERT_TRUE(image.native);
+    EXPECT_EQ(image.sliceCount, 4);
+    EXPECT_EQ(image.native->value(0, 0), 278);
+    EXPECT_DOUBLE_EQ(image.native->origin[0], .5);
+    EXPECT_DOUBLE_EQ(image.native->origin[1], 1.5);
+    EXPECT_DOUBLE_EQ(image.native->origin[2], 5);
+    p.inputs = {volume};
+    p.extension = "tif";
+    p.split = true;
+    p.combine = Combine::Separate;
+    p.manualGeometry = false;
+    p.roi = {};
+    p.firstZ = 1;
+    p.lastZ = 2;
+    report = BatchProcessingEngine::run(p, c);
+    ASSERT_TRUE(report.ok()) << QJsonDocument(report.entries).toJson().constData();
+    EXPECT_EQ(report.written, 2);
+    p.inputs << dir.filePath("missing.tif");
+    report = BatchProcessingEngine::run(p, c);
+    EXPECT_FALSE(report.ok());
+    EXPECT_EQ(report.written, 2);
+    EXPECT_EQ(report.failed, 1);
 }

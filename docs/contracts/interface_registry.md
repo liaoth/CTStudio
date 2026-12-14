@@ -97,3 +97,12 @@ AEOS 启动与取消按代次串行校验，Ready 参数在会话锁内检查。
 ### PR #7 复核（2026-12-14）
 
 SettingsStore::remove(moduleId, key) 按原有键段校验删除单项。filterDefaultsV1 只保存偏离内置参数的字段，恢复默认后移除空键。AppSettings::autoRefreshDevicePanels() 返回启动、保存或重置时同步的轻量偏好。
+
+## 原始像素与批量处理
+
+- `ct::io::ImageDataDescriptor` 以不可变共享对象挂在 LoadedCtImage 和 ImageBuffer 上。value(x,y) 读取未标定值，标定值为 value × slope + intercept。坐标从零开始。counts 与 storage 互斥，24 位扩展至四字节。QImage 是兼容视图。ImageBuffer::sourceFormat、sampleOriginal、analysisMat 提供原始类型、读数与分析矩阵。旧 format、readOnlyMatView 仍描述渲染缓冲区。
+- `ct::io::ImageCodecRegistry` 提供 extensions、supports、write、readTiff。EncodedImage 的 bytes 按层连续紧排，内部小端。由调用者负责目标文件隔离、提交和验证。
+- `ct::proc::BatchProcessingPlan` 版本 1 嵌套原有 recipe JSON。BatchProcessingEngine::run 在非界面线程调用，BatchControl 提供原子暂停、取消与阶段进度。BatchJobReport 区分取消、失败和成功。中断恢复位置只接受用户选取的本地任务目录，不能通过保存的 JSON 注入。
+- FileExplorerPanel 的 fileModel 返回 QAbstractItemModel，onBatchRequested 回调传递文件或目录列表。DirectoryModel 仅驻留应用层。ct.batch.convert、crop、process、series、tasks 均打开同一模型无关窗口。WorkbenchKit 与设备层不依赖批量窗口。
+
+详见 [批量处理说明](../NATIVE_BATCH.md)。

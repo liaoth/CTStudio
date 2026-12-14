@@ -544,6 +544,16 @@ void ImageCanvas::updateProbe(const QPointF &position) {
         if (state_.invert) m = 1.0 - m;
         displayed = static_cast<int>(m * 255.0 + 0.5);
     }
+    if (auto d = buf.native) {
+        const double v = d->value(x, y);
+        onProbe(QString("(%1, %2) · Raw %3 · Cal %4 · Display %5")
+                    .arg(x)
+                    .arg(y)
+                    .arg(v, 0, 'g', 12)
+                    .arg(v * d->slope + d->intercept, 0, 'g', 12)
+                    .arg(displayed));
+        return;
+    }
     onProbe(QCoreApplication::translate("CtStudio", "Pixel (%1, %2) · Raw %3 · Display %4")
                 .arg(x)
                 .arg(y)

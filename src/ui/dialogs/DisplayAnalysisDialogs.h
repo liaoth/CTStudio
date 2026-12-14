@@ -40,6 +40,8 @@ private:
 
     std::function<ImageWindow *()> activeWindowGetter_;
     bool syncingUi_ = false;
+    QCheckBox *calibrated_ = nullptr;
+    double scale_ = 1, offset_ = 0, slope_ = 1, intercept_ = 0;
     double currentMaxVal_ = 65535.0;
     std::uint64_t histReqGen_ = 0;
     std::uint64_t lastHistBufferId_ = 0;

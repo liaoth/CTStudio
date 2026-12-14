@@ -1,3 +1,7 @@
+#include <QPromise>
+#include <QFutureWatcher>
+#include <QThreadPool>
+#include "ui/dialogs/BatchStudio.h"
 #include "CtModules.h"
 #include "modules/ModuleHelpers.h"
 
@@ -1266,7 +1270,11 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             const auto source = state.value(QStringLiteral("source")).toObject();
             if (!source.isEmpty()) {
                 QString error;
-                if (!image->restoreSource(source, &error)) {
+                const bool restored = decoded_.contains(id)
+                                          ? image->openDecoded(source["path"].toString(),
+                                                               source["title"].toString(), decoded_.take(id))
+                                          : image->restoreSource(source, &error);
+                if (!restored) {
                     if (state.value(QStringLiteral("requireImage")).toBool()) {
                         delete image;
                         return nullptr;
@@ -1402,7 +1410,53 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         }});
 
     fileExplorer_ = new FileExplorerPanel;
-    fileExplorer_->onOpenImageRequested = [this](const QString &path) { openFile(path); };
+    fileExplorer_->onBatchRequested = [this](const QStringList &paths) {
+        showBatchStudio(shell_.window(), 0, paths);
+    };
+    fileExplorer_->onOpenImageRequested = [this](const QString &path) {
+        if (io::isRawBinaryPath(path)) {
+            openRawFile(path);
+            return;
+        }
+        using Result = std::pair<io::LoadedCtImage, QString>;
+        auto promise = std::make_shared<QPromise<Result>>();
+        auto *watcher = new QFutureWatcher<Result>(fileExplorer_);
+        QObject::connect(
+            watcher, &QFutureWatcher<Result>::finished, fileExplorer_,
+            [this, alive = alive_, watcher, path, token = ++explorerVersion_] {
+                watcher->deleteLater();
+                if (!*alive || token != explorerVersion_)
+                    return;
+                auto [loaded, error] = watcher->result();
+                if (loaded.image.isNull()) {
+                    detail::reportModuleStatus(shell_, error, true);
+                    return;
+                }
+                const auto id = nextId(), title = QFileInfo(path).completeBaseName();
+                decoded_.insert(id, loaded);
+                QJsonObject source{{"kind", "file"}, {"path", path}, {"title", title}};
+                bool ok = shell_.openDocument("ct.image", id, title,
+                                              {{"id", id}, {"source", source}, {"requireImage", true}});
+                decoded_.remove(id);
+                if (ok) {
+                    AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
+                    AppSettings::instance().save();
+                    detail::reportModuleStatus(shell_, title);
+                }
+            });
+        watcher->setFuture(promise->future());
+        QThreadPool::globalInstance()->start([path, promise] {
+            promise->start();
+            Result r;
+            try {
+                io::loadCtImageFile(path, &r.first, &r.second);
+            } catch (const std::exception &e) {
+                r.second = QString::fromUtf8(e.what());
+            }
+            promise->addResult(std::move(r));
+            promise->finish();
+        });
+    };
     fileExplorer_->onOpenAsRawRequested = [this](const QString &path) { openRawFile(path); };
     registered_ &= context.addPanel(QStringLiteral("panel.files"), QCoreApplication::translate("CtStudio", "File Explorer"),
         fileExplorer_, {DockLocation::Left, QStringLiteral("explorer"), 248, 240});

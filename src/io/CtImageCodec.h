@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ImageDataDescriptor.h"
 #include <QImage>
 #include <QJsonObject>
 #include <QString>
@@ -9,13 +10,6 @@
 #include <vector>
 
 namespace ct::io {
-
-enum class RawPixelType : int {
-    UInt8 = 0,
-    UInt16 = 1,
-    Int16 = 2,
-    Float32 = 3
-};
 
 struct RawImportOptions {
     int width = 1024;
@@ -28,6 +22,7 @@ struct RawImportOptions {
 };
 
 struct LoadedCtImage {
+    NativePlane native;
     QImage image;                    // Format_Grayscale8 or Format_Grayscale16
     QString formatDescription;       // e.g. "DICOM Mono16", "NIfTI Float32→16", "TIFF Mono16"
     int validBits = 16;

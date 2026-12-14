@@ -45,6 +45,7 @@ public:
         connect(&theme::Events::instance(), &theme::Events::changed, this, [this]() { update(); });
     }
 
+    double scale = 1, offset = 0;
     void setHistogram(const ImageCanvas::DetailedHistogram &hist) {
         hist_ = hist;
         update();
@@ -184,7 +185,7 @@ protected:
         for (int i = 0; i <= 4; ++i) {
             const double tv = maxV * i / 4.0;
             const qreal tx = r.left() + r.width() * i / 4.0;
-            const QString label = QString::number(static_cast<long long>(std::llround(tv)));
+            const QString label = QString::number(tv * scale + offset, 'g', 7);
             const QRectF tr = (i == 0)
                                   ? QRectF(r.left(), r.bottom() + 2.0, 64.0, 16.0)
                                   : (i == 4)
@@ -297,6 +298,12 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     statsSummaryLabel_->setObjectName(QStringLiteral("PanelNote"));
     statsSummaryLabel_->setWordWrap(true);
     optRow->addWidget(logScaleCheck_);
+    calibrated_ = new QCheckBox(QStringLiteral("标定值"), histCard);
+    optRow->addWidget(calibrated_);
+    connect(calibrated_, &QCheckBox::toggled, this, [this] {
+        lastHistBufferId_ = 0;
+        syncFromActiveWindow();
+    });
     optRow->addWidget(roiScopeCheck_);
     optRow->addStretch(1);
     hcLay->addLayout(optRow);
@@ -405,9 +412,9 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     plot_->onWindowDragged = [this](double c, double w) {
         if (syncingUi_) return;
         syncingUi_ = true;
-        centerSpin_->setValue(c);
+        centerSpin_->setValue(c * scale_ + offset_);
         centerSlider_->setValue(static_cast<int>(std::lround(c)));
-        widthSpin_->setValue(w);
+        widthSpin_->setValue(w * std::abs(scale_));
         widthSlider_->setValue(std::clamp(static_cast<int>(std::lround(w)), 1, widthSlider_->maximum()));
         syncingUi_ = false;
         applyControlsToWindow();
@@ -422,28 +429,30 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     connect(centerSlider_, &QSlider::valueChanged, this, [this](int v) {
         if (syncingUi_) return;
         syncingUi_ = true;
-        centerSpin_->setValue(static_cast<double>(v));
+        centerSpin_->setValue(v * scale_ + offset_);
         syncingUi_ = false;
         applyControlsToWindow();
     });
     connect(centerSpin_, &QDoubleSpinBox::valueChanged, this, [this](double v) {
         if (syncingUi_) return;
         syncingUi_ = true;
-        centerSlider_->setValue(std::clamp(static_cast<int>(std::lround(v)), 0, centerSlider_->maximum()));
+        centerSlider_->setValue(
+            std::clamp(static_cast<int>(std::lround((v - offset_) / scale_)), 0, centerSlider_->maximum()));
         syncingUi_ = false;
         applyControlsToWindow();
     });
     connect(widthSlider_, &QSlider::valueChanged, this, [this](int v) {
         if (syncingUi_) return;
         syncingUi_ = true;
-        widthSpin_->setValue(static_cast<double>(v));
+        widthSpin_->setValue(v * std::abs(scale_));
         syncingUi_ = false;
         applyControlsToWindow();
     });
     connect(widthSpin_, &QDoubleSpinBox::valueChanged, this, [this](double v) {
         if (syncingUi_) return;
         syncingUi_ = true;
-        widthSlider_->setValue(std::clamp(static_cast<int>(std::lround(v)), 1, widthSlider_->maximum()));
+        widthSlider_->setValue(
+            std::clamp(static_cast<int>(std::lround(v / std::abs(scale_))), 1, widthSlider_->maximum()));
         syncingUi_ = false;
         applyControlsToWindow();
     });
@@ -520,9 +529,10 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
 void WindowLevelHistogramDialog::applyControlsToWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!win || !win->canvas() || !win->hasImage()) return;
-    win->canvas()->applyWindowLevel(centerSpin_->value(), widthSpin_->value(),
-                                    gammaSpin_->value(), invertCheck_->isChecked());
-    plot_->setWindowState(centerSpin_->value(), widthSpin_->value(),
+    win->canvas()->applyWindowLevel((centerSpin_->value() - offset_) / scale_,
+                                    widthSpin_->value() / std::abs(scale_), gammaSpin_->value(),
+                                    invertCheck_->isChecked());
+    plot_->setWindowState((centerSpin_->value() - offset_) / scale_, widthSpin_->value() / std::abs(scale_),
                           gammaSpin_->value(), invertCheck_->isChecked());
 }
 
@@ -599,6 +609,14 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
             hist.medianVal = res.medianVal;
             hist.p05Val = res.p05Val;
             hist.p95Val = res.p95Val;
+            for (auto *v :
+                 {&hist.minVal, &hist.maxVal, &hist.meanVal, &hist.medianVal, &hist.p05Val, &hist.p95Val})
+                *v = *v * guard->slope_ + guard->intercept_;
+            if (guard->slope_ < 0) {
+                std::swap(hist.minVal, hist.maxVal);
+                std::swap(hist.p05Val, hist.p95Val);
+            }
+            hist.stdDev *= std::abs(guard->slope_);
             hist.saturatedRatio = res.saturatedRatio;
             hist.bins = std::move(res.bins);
             guard->plot_->setProperty("histogramBinCount", static_cast<int>(hist.bins.size()));
@@ -607,13 +625,13 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
                 guard->statsSummaryLabel_->setText(
                     QStringLiteral("%1 · Min %2 / Max %3 · μ=%4 中位=%5 σ=%6 · P5/P95=%7/%8 · 过饱和 %9%")
                         .arg(hist.scopeLabel)
-                        .arg(hist.minVal, 0, 'f', 0)
-                        .arg(hist.maxVal, 0, 'f', 0)
-                        .arg(hist.meanVal, 0, 'f', 1)
-                        .arg(hist.medianVal, 0, 'f', 0)
-                        .arg(hist.stdDev, 0, 'f', 1)
-                        .arg(hist.p05Val, 0, 'f', 0)
-                        .arg(hist.p95Val, 0, 'f', 0)
+                        .arg(hist.minVal, 0, 'g', 12)
+                        .arg(hist.maxVal, 0, 'g', 12)
+                        .arg(hist.meanVal, 0, 'g', 12)
+                        .arg(hist.medianVal, 0, 'g', 12)
+                        .arg(hist.stdDev, 0, 'g', 12)
+                        .arg(hist.p05Val, 0, 'g', 12)
+                        .arg(hist.p95Val, 0, 'g', 12)
                         .arg(hist.saturatedRatio * 100.0, 0, 'f', 2));
             }
         });
@@ -633,15 +651,28 @@ void WindowLevelHistogramDialog::syncFromActiveWindow() {
     currentMaxVal_ = win->canvas()->maximumRawValue();
     const int iMax = static_cast<int>(std::lround(currentMaxVal_));
     centerSlider_->setRange(0, iMax);
-    centerSpin_->setRange(0.0, currentMaxVal_);
+    const auto d = win->canvas()->activeBuffer().native;
+    calibrated_->setEnabled(d && std::isfinite(d->slope) && d->slope != 0 &&
+                            (d->slope != 1 || d->intercept != 0));
+    slope_ = calibrated_->isEnabled() && calibrated_->isChecked() ? d->slope : 1.;
+    intercept_ = calibrated_->isEnabled() && calibrated_->isChecked() ? d->intercept : 0.;
+    plot_->scale = scale_ = (d ? d->scale() : 1.) * slope_;
+    plot_->offset = offset_ = (d ? d->offset() : 0.) * slope_ + intercept_;
+    double end = offset_ + currentMaxVal_ * scale_;
+    const int precision = std::clamp(int(std::ceil(-std::log10(std::abs(scale_)))) + 2, 0, 50);
+    centerSpin_->setDecimals(precision);
+    widthSpin_->setDecimals(precision);
+    centerSpin_->setSingleStep(std::abs(scale_));
+    widthSpin_->setSingleStep(std::abs(scale_));
+    centerSpin_->setRange(std::min(end, offset_), std::max(end, offset_));
     widthSlider_->setRange(1, iMax + 1);
-    widthSpin_->setRange(1.0, currentMaxVal_ * 4.0);
+    widthSpin_->setRange(std::abs(scale_), currentMaxVal_ * 4.0 * std::abs(scale_));
 
     const auto st = win->canvas()->viewState();
     centerSlider_->setValue(std::clamp(static_cast<int>(std::lround(st.center)), 0, iMax));
-    centerSpin_->setValue(st.center);
+    centerSpin_->setValue(st.center * scale_ + offset_);
     widthSlider_->setValue(std::clamp(static_cast<int>(std::lround(st.width)), 1, iMax + 1));
-    widthSpin_->setValue(st.width);
+    widthSpin_->setValue(st.width * std::abs(scale_));
     gammaSlider_->setValue(std::clamp(static_cast<int>(std::lround(st.gamma * 100.0)), 10, 500));
     gammaSpin_->setValue(st.gamma);
     invertCheck_->setChecked(st.invert);

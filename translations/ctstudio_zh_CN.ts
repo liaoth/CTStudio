@@ -3,6 +3,17 @@
 <TS version="2.1" language="zh_CN">
 <context>
     <name>CtStudio</name>
+    <message><source>Name</source><translation>名称</translation></message>
+    <message><source>Size</source><translation>大小</translation></message>
+    <message><source>Cannot read directory</source><translation>无法读取目录</translation></message>
+    <message><source>Loading…</source><translation>正在加载…</translation></message>
+    <message><source>%1 × %2 | %3 · %4 bit | %5 … %6 | Min … Max %7 | W %8 · L %9</source><translation>%1 × %2 | %3 · 有效 %4 位 | 类型 %5 … %6 | 实测 %7 | W %8 · L %9</translation></message>
+    <message><source>Batch Processing</source><translation>批量处理</translation></message>
+    <message><source>Batch Convert</source><translation>批量转换</translation></message>
+    <message><source>Batch Crop</source><translation>批量裁剪</translation></message>
+    <message><source>Batch Filters</source><translation>批量处理</translation></message>
+    <message><source>Series &amp; Volumes</source><translation>序列与体数据</translation></message>
+    <message><source>Tasks</source><translation>任务管理</translation></message>
     <message><source>Display Adjustments</source><translation>显示调节</translation></message>
     <message><source>Appearance &amp; Interaction</source><translation>外观与交互</translation></message>
     <message><source>Device management settings</source><translation>设备管理设置</translation></message>

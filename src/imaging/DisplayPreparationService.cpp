@@ -244,6 +244,49 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
     out.bufferId = buffer.bufferId();
     const int bins = std::clamp(numBins, 32, 1024);
 
+    if (auto d = buffer.native) {
+        cv::Mat mask;
+        if (roi)
+            mask = proc::buildMeasurementMask(*roi, cv::Size(d->width, d->height));
+        out.usingRoi = !mask.empty();
+        out.scopeLabel =
+            out.usingRoi ? QString("ROI #%1").arg(roi->id) : QString("%1 × %2").arg(d->width).arg(d->height);
+        out.rangeMax = d->counts.isNull() ? 65535. : d->maximum();
+        out.bins.resize(bins);
+        std::vector<double> values;
+        values.reserve(size_t(d->width) * d->height);
+        double mean = 0, m2 = 0;
+        size_t saturated = 0;
+        for (int y = 0; y < d->height; ++y)
+            for (int x = 0; x < d->width; ++x) {
+                if (out.usingRoi && !mask.ptr<uchar>(y)[x])
+                    continue;
+                const double v = d->value(x, y);
+                if (!std::isfinite(v))
+                    continue;
+                values.push_back(v);
+                const auto delta = v - mean;
+                mean += delta / double(values.size());
+                m2 += delta * (v - mean);
+                const double index = (v - d->offset()) / d->scale();
+                ++out.bins[std::clamp(int(index * bins / (out.rangeMax + 1)), 0, bins - 1)];
+                saturated += v >= d->maximum();
+            }
+        if (values.empty())
+            return out;
+        std::sort(values.begin(), values.end());
+        auto percentile = [&](double q) { return values[size_t(q * (values.size() - 1))]; };
+        out.minVal = values.front();
+        out.maxVal = values.back();
+        out.meanVal = mean;
+        out.stdDev = std::sqrt(std::max(0., m2 / values.size()));
+        out.medianVal = percentile(.5);
+        out.p05Val = percentile(.05);
+        out.p95Val = percentile(.95);
+        out.saturatedRatio = double(saturated) / values.size();
+        out.valid = true;
+        return out;
+    }
     if (!roi.has_value() && bins == 256 && cachedFullStats &&
         cachedFullStats->valid && cachedFullStats->bufferId == buffer.bufferId() &&
         static_cast<int>(cachedFullStats->hist256.size()) == 256) {
@@ -554,8 +597,8 @@ JobHandle DisplayPreparationService::requestLineProfile(
         auto res = std::make_shared<PreparedProfileResult>();
         res->bufferId = bufId;
         res->requestGeneration = requestGeneration;
-        res->profile = proc::extractLineProfile(
-            buffer.readOnlyMatView(), p1, p2, std::max(1, bandWidthPx), pixelSpacingMm);
+        res->profile =
+            proc::extractLineProfile(buffer.analysisMat(), p1, p2, std::max(1, bandWidthPx), pixelSpacingMm);
         out.ok = !ctx.isCanceled();
         out.payload = std::move(res);
     };

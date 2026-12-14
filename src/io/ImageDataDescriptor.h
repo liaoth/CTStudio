@@ -1,0 +1,154 @@
+#pragma once
+#include <QImage>
+#include <QJsonObject>
+#include <QtEndian>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <memory>
+
+namespace ct::io {
+enum class RawPixelType : int { UInt8, UInt16, Int16, Float32, Int8, UInt24, Int24, UInt32, Int32 };
+struct PixelInfo {
+    const char *name;
+    int bytes;
+    bool negative;
+};
+inline PixelInfo pixelInfo(RawPixelType t) {
+    constexpr PixelInfo types[] = {{"UInt8", 1, false},  {"UInt16", 2, false}, {"Int16", 2, true},
+                                   {"Float32", 4, true}, {"Int8", 1, true},    {"UInt24", 3, false},
+                                   {"Int24", 3, true},   {"UInt32", 4, false}, {"Int32", 4, true}};
+    return types[int(t)];
+}
+struct ImageDataDescriptor {
+    RawPixelType type = RawPixelType::UInt16;
+    int width = 0, height = 0, bits = 16;
+    double low = 0, high = 0, slope = 1, intercept = 0;
+    qsizetype finite = 0, invalid = 0;
+    QString unit, series;
+    std::array<double, 3> spacing{}, origin{};
+    std::array<double, 9> axes{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    bool positioned = false;
+    // Signed and wide pixels use native little-endian storage. 24-bit samples
+    // are sign/zero extended to 32 bits. Unsigned 8/16 share the QImage.
+    QByteArray storage;
+    QImage counts;
+    int stride() const {
+        int b = pixelInfo(type).bytes;
+        return b == 3 ? 4 : b;
+    }
+    double minimum() const {
+        return type == RawPixelType::Float32 ? -double(std::numeric_limits<float>::max())
+               : pixelInfo(type).negative    ? -std::ldexp(1., bits - 1)
+                                             : 0.;
+    }
+    double maximum() const {
+        return type == RawPixelType::Float32 ? -minimum()
+                                             : std::ldexp(1., bits - int(pixelInfo(type).negative)) - 1.;
+    }
+    double value(int x, int y) const {
+        if (!counts.isNull()) {
+            auto *p = counts.constScanLine(y);
+            return type == RawPixelType::UInt8 ? p[x] : reinterpret_cast<const quint16 *>(p)[x];
+        }
+        const auto *p = storage.constData() + (qsizetype(y) * width + x) * stride();
+        switch (type) {
+        case RawPixelType::Int8:
+            return qint8(*p);
+        case RawPixelType::Int16:
+            return qFromLittleEndian<qint16>(p);
+        case RawPixelType::Float32:
+            return std::bit_cast<float>(qFromLittleEndian<quint32>(p));
+        case RawPixelType::Int24:
+        case RawPixelType::Int32:
+            return qFromLittleEndian<qint32>(p);
+        default:
+            return qFromLittleEndian<quint32>(p);
+        }
+    }
+    void observe(double v) {
+        if (!std::isfinite(v)) {
+            ++invalid;
+            return;
+        }
+        if (!finite++)
+            low = high = v;
+        else {
+            low = qMin(low, v);
+            high = qMax(high, v);
+        }
+    }
+    double scale() const { return counts.isNull() && high > low ? (high - low) / 65535. : 1.; }
+    double offset() const { return counts.isNull() ? low : 0.; }
+    double original(double v) const { return v * scale() + offset(); }
+    QImage display() const {
+        if (!counts.isNull())
+            return counts;
+        QImage result(width, height, QImage::Format_Grayscale16);
+        if (result.isNull())
+            return {};
+        const double s = scale();
+        for (int y = 0; y < height; ++y) {
+            auto *row = reinterpret_cast<quint16 *>(result.scanLine(y));
+            for (int x = 0; x < width; ++x) {
+                double v = value(x, y);
+                row[x] = std::isfinite(v) ? quint16(qBound(0., (v - low) / s, 65535.) + 0.5) : 0;
+            }
+        }
+        return result;
+    }
+    void shift(double x, double y, double z) {
+        for (int j = 0; j < 3; ++j)
+            origin[j] +=
+                x * spacing[0] * axes[j] + y * spacing[1] * axes[3 + j] + z * spacing[2] * axes[6 + j];
+    }
+};
+using NativePlane = std::shared_ptr<const ImageDataDescriptor>;
+inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool big, int valid = 0) {
+    auto a = std::make_shared<ImageDataDescriptor>();
+    a->type = type;
+    a->width = w;
+    a->height = h;
+    auto info = pixelInfo(type);
+    a->bits = valid > 0 && valid <= 8 * info.bytes ? valid : 8 * info.bytes;
+    const auto mask = quint32(0xffffffffu >> (32 - a->bits));
+    const auto sign = quint32(1) << (a->bits - 1);
+    const bool plain = type == RawPixelType::UInt8 || type == RawPixelType::UInt16;
+    if (plain) {
+        a->counts = QImage(w, h, info.bytes == 1 ? QImage::Format_Grayscale8 : QImage::Format_Grayscale16);
+        if (a->counts.isNull())
+            return {};
+    } else
+        a->storage.resize(qsizetype(w) * h * a->stride());
+    auto *dst = a->storage.data();
+    for (int y = 0; y < h; ++y) {
+        auto *row = plain ? a->counts.scanLine(y) : nullptr;
+        for (int x = 0; x < w; ++x, p += info.bytes) {
+            quint32 u = 0;
+            for (int k = 0; k < info.bytes; ++k)
+                u = (u << 8) | p[big ? k : info.bytes - k - 1];
+            u &= mask;
+            if (info.negative && (u & sign))
+                u |= ~mask;
+            if (plain) {
+                if (info.bytes == 1)
+                    row[x] = uchar(u);
+                else
+                    reinterpret_cast<quint16 *>(row)[x] = quint16(u);
+            } else {
+                if (info.bytes == 1)
+                    *dst = char(u);
+                else if (info.bytes == 2)
+                    qToLittleEndian<quint16>(quint16(u), dst);
+                else
+                    qToLittleEndian<quint32>(u, dst);
+                dst += a->stride();
+            }
+            a->observe(type == RawPixelType::Float32 ? double(std::bit_cast<float>(u))
+                       : info.negative               ? double(qint32(u))
+                                                     : double(u));
+        }
+    }
+    return a;
+}
+} // namespace ct::io

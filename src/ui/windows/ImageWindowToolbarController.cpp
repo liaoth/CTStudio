@@ -359,7 +359,18 @@ void ImageWindow::buildUi() {
 
     auto *statusBar = new QWidget(this);
     statusBar->setObjectName(QStringLiteral("ImageStatusBar"));
-    auto *statusLayout = new QHBoxLayout(statusBar);
+    auto *rows = new QVBoxLayout(statusBar);
+    rows->setContentsMargins(0, 0, 0, 0);
+    rows->setSpacing(0);
+    auto *nativeInfo = new QLabel(statusBar);
+    nativeInfo->setObjectName(QStringLiteral("NativeImageInfo"));
+    nativeInfo->setContentsMargins(8, 2, 8, 0);
+    nativeInfo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    nativeInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    nativeInfo->hide();
+    rows->addWidget(nativeInfo);
+    auto *statusLayout = new QHBoxLayout;
+    rows->addLayout(statusLayout);
     statusLayout->setContentsMargins(8, 2, 10, 2);
     statusLayout->setSpacing(10);
     infoLabel_ = new QLabel(statusBar);
@@ -614,11 +625,23 @@ void ImageWindow::updateStatusPresentation() {
                    .arg(canvas_->imageSize().width())
                    .arg(canvas_->imageSize().height());
     if (wlLabel_) {
-        const bool showWl = hasImage() && effectiveW >= 420;
+        const bool showWl = hasImage() && effectiveW >= 300;
         if (wlLabel_->isVisible() != showWl) wlLabel_->setVisible(showWl);
     }
-    const bool showInfo = effectiveW >= 240;
+    const bool separate = hasImage() && canvas_->activeBuffer().native && effectiveW < 900;
+    if (auto *nativeInfo = infoLabel_->parentWidget()->findChild<QLabel *>(QStringLiteral("NativeImageInfo"))) {
+        nativeInfo->setVisible(separate);
+        if (separate) {
+            const auto summary = nativeInfo->fontMetrics().elidedText(infoText_, Qt::ElideRight,
+                                                                       qMax(40, available - 20));
+            if (nativeInfo->text() != summary) nativeInfo->setText(summary);
+            nativeInfo->setToolTip(statusText());
+        }
+    }
+    const bool showInfo = !separate && effectiveW >= 240;
     if (infoLabel_->isVisible() != showInfo) infoLabel_->setVisible(showInfo);
+    if (hasImage() && canvas_->activeBuffer().native && effectiveW >= 480)
+        info = infoLabel_->fontMetrics().elidedText(info, Qt::ElideMiddle, qMax(140, effectiveW - 365));
     if (infoLabel_->text() != info) infoLabel_->setText(info);
     QString probe = probeText_.isEmpty() && hasImage()
                         ? QCoreApplication::translate("CtStudio", "Pixel —") : probeText_;
@@ -653,6 +676,10 @@ void ImageWindow::updateStatus() {
               .arg(meta.isEmpty() ? QString()
                                   : QStringLiteral(" · ") + meta)
         : (hasError_ ? statusError_ : QCoreApplication::translate("CtStudio", "No image opened"));
+    if (hasImg && canvas_->activeBuffer().native) {
+        infoText_ = statusText().section(" | ", 0, 3);
+        infoLabel_->setToolTip(statusText());
+    }
     if (satLabel_ && canvas_) {
         const auto st = canvas_->frameStats();
         const bool saturated = hasImg && st.valid && st.saturatedRatio > 0.001;
@@ -683,7 +710,10 @@ void ImageWindow::updateStatus() {
                                     : QStringLiteral("W %1 / L %2")
                                           .arg(st.width, 0, 'f', 0)
                                           .arg(st.center, 0, 'f', 0);
-            if (wlLabel_->text() != txt) wlLabel_->setText(txt);
+            if (canvas_->activeBuffer().native)
+                wlLabel_->setText(statusText().section(" | ", 4));
+            else if (wlLabel_->text() != txt)
+                wlLabel_->setText(txt);
         }
     }
     syncToolbarToolButtons();
