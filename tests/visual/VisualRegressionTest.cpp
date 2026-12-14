@@ -22,6 +22,7 @@
 
 #include <DockManager.h>
 #include <workbench/CommandRegistry.h>
+#include <workbench/DocumentHost.h>
 #include <workbench/Services.h>
 #include <workbench/WorkbenchShell.h>
 
@@ -1642,6 +1643,111 @@ TEST(CtVisual, SafetyTitlebarFitsAt960Px150PercentAcrossLanguagesAndStates) {
                runtime.devices().systemState() != ct::acq::SystemState::Idle) {
             pumpEvents(10);
         }
+    }
+}
+
+TEST(CtVisual, EmptyWorkspaceGuideActionsReachableAt960Px150Percent) {
+    auto &tm = ct::ui::ThemeManager::instance();
+    auto &settings = ct::AppSettings::instance();
+    const int prevFontScale = settings.fontScale();
+    const int prevDensity = settings.interfaceDensity();
+    const int prevMode = tm.mode();
+    const auto restore = qScopeGuard([&]() {
+        settings.setFontScale(prevFontScale);
+        settings.setInterfaceDensity(prevDensity);
+        tm.applyAppearance(prevMode);
+        ct::i18n::installTranslators(*qApp, QStringLiteral("zh_CN"));
+    });
+
+    const QString outDir = visualOutputDir();
+    for (const QString &locale : {QStringLiteral("en_US"), QStringLiteral("zh_CN")}) {
+        ct::i18n::installTranslators(*qApp, locale);
+        settings.setFontScale(150);
+        settings.setInterfaceDensity(1);
+        tm.applyAppearance(2);
+
+        const auto projDir = std::filesystem::path(outDir.toStdWString()) /
+            (QStringLiteral("_pr5_guide_%1").arg(locale)).toStdWString();
+        std::error_code ec;
+        std::filesystem::remove_all(projDir, ec);
+        ct::acq::RuntimeOptions opts;
+        opts.projectRoot = projDir;
+        ct::acq::AcquisitionRuntime runtime(opts);
+
+        workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+        ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+        ct::ImageModule images(shell);
+        ct::DeviceModule devices(shell, &runtime);
+        ASSERT_TRUE(shell.registerModule(images));
+        ASSERT_TRUE(shell.registerModule(devices));
+
+        // Leave both default left (FileExplorer) and right (Device) docks open with 0 documents
+        shell.window()->resize(960, 650);
+        shell.window()->show();
+        pumpEvents(80);
+
+        auto *guide = shell.emptyWorkspaceWidget();
+        ASSERT_NE(guide, nullptr);
+        EXPECT_TRUE(guide->isVisible());
+        auto *host = shell.window()->findChild<workbench::DocumentHost *>();
+        ASSERT_NE(host, nullptr);
+        auto *openBtn = guide->findChild<QPushButton *>(QStringLiteral("EmptyGuideOpenBtn"));
+        auto *rawBtn = guide->findChild<QPushButton *>(QStringLiteral("EmptyGuideRawBtn"));
+        auto *demoBtn = guide->findChild<QPushButton *>(QStringLiteral("EmptyGuideDemoBtn"));
+        ASSERT_TRUE(openBtn && rawBtn && demoBtn);
+
+        auto mapRectToWindow = [&](const QWidget *w) {
+            return QRect(w->mapTo(shell.window(), QPoint(0, 0)), w->size());
+        };
+        auto visibleClippedRect = [&](const QWidget *w) {
+            QRect r = mapRectToWindow(w);
+            for (const QWidget *anc = w->parentWidget(); anc; anc = anc->parentWidget()) {
+                r = r.intersected(mapRectToWindow(anc));
+                if (anc == shell.window()) break;
+            }
+            return r;
+        };
+
+        const QRect hostRect = mapRectToWindow(host);
+        EXPECT_GT(hostRect.width(), 100);
+        std::vector<QRect> buttonRects;
+        for (QPushButton *btn : {openBtn, rawBtn, demoBtn}) {
+            const QString tag = locale + QLatin1Char('/') + btn->objectName();
+            EXPECT_TRUE(btn->isVisible()) << tag.toStdString();
+            const QRect r = mapRectToWindow(btn);
+            const QRect clipped = visibleClippedRect(btn);
+            EXPECT_GE(r.width(), 40) << tag.toStdString();
+            EXPECT_GE(r.height(), 24) << tag.toStdString();
+            EXPECT_EQ(clipped, r)
+                << tag.toStdString() << " clipped=" << clipped.width() << "x" << clipped.height()
+                << " r=" << r.width() << "x" << r.height();
+            EXPECT_TRUE(hostRect.contains(r))
+                << tag.toStdString() << " host=" << hostRect.x() << "," << hostRect.width()
+                << " r=" << r.x() << "," << r.width();
+            QWidget *hit = shell.window()->childAt(r.center());
+            EXPECT_TRUE(hit == btn || (hit && btn->isAncestorOf(hit))) << tag.toStdString();
+            buttonRects.push_back(r);
+        }
+        EXPECT_FALSE(buttonRects[0].intersects(buttonRects[1]));
+        EXPECT_FALSE(buttonRects[1].intersects(buttonRects[2]));
+        EXPECT_FALSE(buttonRects[0].intersects(buttonRects[2]));
+
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("guide-960-150-%1.png").arg(locale))));
+
+        // Wide window (1280x720, 100%) restores single horizontal row with untruncated labels
+        settings.setFontScale(100);
+        tm.applyAppearance(2);
+        shell.window()->resize(1280, 720);
+        pumpEvents(80);
+        const QRect wideOpen = mapRectToWindow(openBtn);
+        const QRect wideRaw = mapRectToWindow(rawBtn);
+        const QRect wideDemo = mapRectToWindow(demoBtn);
+        EXPECT_EQ(wideOpen.y(), wideRaw.y());
+        EXPECT_EQ(wideRaw.y(), wideDemo.y());
+        EXPECT_FALSE(openBtn->text().contains(QChar(0x2026)));
+        EXPECT_FALSE(rawBtn->text().contains(QChar(0x2026)));
+        EXPECT_FALSE(demoBtn->text().contains(QChar(0x2026)));
     }
 }
 

@@ -61,7 +61,7 @@
 
 2026-12-08 / 第二批界面打磨与 i18n 收口（`feat/ux-polish-phase1`）：
 - `DocumentHost` / `WorkbenchShell`（`WorkbenchKit` 通用扩展）：新增 `DocumentHost::setEmptyPlaceholderWidget(QWidget *)` / `emptyPlaceholderWidget()` 与 `WorkbenchShell::setEmptyWorkspaceWidget(QWidget *)` / `emptyWorkspaceWidget()`，监听 `dockAreasAdded`、`dockAreasRemoved`、`stateRestored` 与 `dockAreaViewToggled` 并在 `!manager_->hasOpenDockAreas()` 时展示居中占位引导并隐藏角落 `+` 按钮，拖放及开闭文档/恢复布局生命周期自动切换显隐。
-- `ImageModule` / `RibbonBuilder` / `ImageWindowToolbarController`：新增空工作区引导页（#6，支持窄窗口自适应并在 `~ImageModule()` 清理）；将常用 `ct.display.{wl_hist,auto_wl,invert}` 迁入默认 `page.image` 页签并新增 `ct.display.reset_wl`（#7）；`syncCrosshairControls()` 委托 `updateStatusPresentation()` 按十字焦点栏占用自适应避让防裁切，完成工作区/窗体/面板剩余硬编码中文 i18n 迁移（#8）。
+- `ImageModule` / `RibbonBuilder` / `ImageWindowToolbarController`：新增响应式空工作区引导页（#6，`EmptyWorkspaceGuideWidget` 内置无框垂直 `QScrollArea`，依据实际 `DocumentHost` 视口宽度动态收紧边距、隐去次要装饰、自动切换横向/纵向按钮排布并结合 `compactGuide` QSS 与安全省略号兜底，确保窄屏保留左右停靠栏时全部入口按钮无祖先裁切且可直接点击，并在 `~ImageModule()` 清理）；将常用 `ct.display.{wl_hist,auto_wl,invert}` 迁入默认 `page.image` 页签并新增 `ct.display.reset_wl`（#7）；`syncCrosshairControls()` 委托 `updateStatusPresentation()` 按十字焦点栏占用自适应避让防裁切，完成工作区/窗体/面板剩余硬编码中文 i18n 迁移（#8）。
 - 2026-12-09 / 测量零闪烁、PBO 流畅渲染、150% HiDPI 图标字体与自审加固：
   - `MetrologyFramework`：`detectEdgesCaliper1D` 改用零拷贝 `sampleBilinear`（含 `std::isfinite` 保护）；`LineToolDescriptor::computeMetrics` 在 `src.empty()` 且自动寻边开启时保留既有 `edgeDetected` / `edgePoint*`。
   - `ImageViewportController` / `OpenGLImageViewport`：`Caliper1D` 直线新建/端点拖拽直接实时亚像素计算，`Steger`/重型统计通过 `interactiveMetrologyTimer_`（45ms）节流；`OpenGLImageViewport` 新增双缓冲流式 `overlayPbos_`（`GL_PIXEL_UNPACK_BUFFER`）上传叠加层并开启全抗锯齿与圆角线帽。

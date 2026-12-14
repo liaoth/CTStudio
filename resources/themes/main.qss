@@ -1038,6 +1038,11 @@ QFrame#SafetyStatusBanner QPushButton {
 QWidget#EmptyWorkspaceGuide {
     background: @CANVAS_BG;
 }
+QScrollArea#EmptyWorkspaceScroll,
+QScrollArea#EmptyWorkspaceScroll > QWidget > QWidget {
+    background: @CANVAS_BG;
+    border: none;
+}
 QFrame#EmptyWorkspaceBox {
     background: @PANEL_BG;
     border: 1px solid @BORDER_SUB;
@@ -1046,6 +1051,13 @@ QFrame#EmptyWorkspaceBox {
 QFrame#EmptyWorkspaceBox QPushButton {
     padding: 6px 14px;
     min-height: 30px;
+}
+QFrame#EmptyWorkspaceBox[compactGuide="true"] QPushButton {
+    padding: 4px 6px;
+    min-height: 28px;
+}
+QFrame#EmptyWorkspaceBox[compactGuide="true"] QLabel#EmptyWorkspaceTitle {
+    font-size: @PT_BODYpt;
 }
 QToolButton#EmptyWorkspaceHeroIcon {
     background: @SUBTLE_BG;
