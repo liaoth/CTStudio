@@ -1109,6 +1109,46 @@ TEST(CtMigration, P1_23_RawLayoutPersistenceSkipTransientWindowsAndFailedOpenKee
     EXPECT_EQ(reinterpret_cast<const quint16 *>(restoredImg.constScanLine(0))[0], 4321u);
 }
 
+TEST(CtMigration, IconManagerHiDpiVectorRenderingAndDirectWriteFonts) {
+    auto &icons = ct::IconManager::instance();
+    icons.setDark(true);
+    const QIcon addIcon = icons.icon(QStringLiteral("add"), 20);
+    ASSERT_FALSE(addIcon.isNull());
+
+    const QPixmap pm150 = addIcon.pixmap(QSize(20, 20), 1.5);
+    EXPECT_EQ(pm150.size(), QSize(30, 30));
+    EXPECT_NEAR(pm150.devicePixelRatio(), 1.5, 1e-4);
+
+    const QPixmap pmLarge150 = addIcon.pixmap(QSize(32, 32), 1.5);
+    EXPECT_EQ(pmLarge150.size(), QSize(48, 48));
+    EXPECT_NEAR(pmLarge150.devicePixelRatio(), 1.5, 1e-4);
+
+    // Confirm vector SVG antialiasing produces smooth partial-alpha edge pixels
+    const QIcon curveIcon = icons.icon(QStringLiteral("zoom_in"), 20);
+    ASSERT_FALSE(curveIcon.isNull());
+    const QPixmap curvePm150 = curveIcon.pixmap(QSize(32, 32), 1.5);
+    EXPECT_EQ(curvePm150.size(), QSize(48, 48));
+    const QImage img = curvePm150.toImage().convertToFormat(QImage::Format_RGBA8888);
+    int aaEdgePixels = 0;
+    int solidPixels = 0;
+    for (int y = 0; y < img.height(); ++y) {
+        const auto *row = img.constScanLine(y);
+        for (int x = 0; x < img.width(); ++x) {
+            const int a = row[x * 4 + 3];
+            if (a > 0 && a < 255) ++aaEdgePixels;
+            if (a >= 200) ++solidPixels;
+        }
+    }
+    EXPECT_GT(solidPixels, 20);
+    EXPECT_GT(aaEdgePixels, 10);
+
+    const QFont prevFont = qApp->font();
+    auto restoreFont = qScopeGuard([&prevFont]() { qApp->setFont(prevFont); });
+    ct::ui::ThemeManager::instance().apply(*qApp);
+    EXPECT_EQ(qApp->font().hintingPreference(), QFont::PreferNoHinting);
+    EXPECT_TRUE((qApp->font().styleStrategy() & QFont::PreferAntialias) != 0);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

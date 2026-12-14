@@ -1,6 +1,7 @@
 #include <workbench/CommandRegistry.h>
 #include <workbench/CommandSearch.h>
 #include <workbench/DockFocusFrame.h>
+#include <workbench/DocumentHost.h>
 #include <workbench/Logging.h>
 #include <workbench/SettingsStore.h>
 #include <workbench/Services.h>
@@ -22,8 +23,10 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QStandardPaths>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 #include <QProcess>
 #include <QDir>
 #include <QScopeGuard>
@@ -895,6 +898,131 @@ TEST(WorkbenchKitTest, StablePageIdsAndTranslatorSwitch) {
     EXPECT_TRUE(zhShell.pageIds().contains(QStringLiteral("page.file")));
     EXPECT_TRUE(zhShell.pageTitles().contains(QStringLiteral("设置")));
     EXPECT_TRUE(zhShell.setCurrentPageById(QStringLiteral("page.file")));
+}
+
+TEST(WorkbenchKitTest, TitleBarRightWidgetAndPrewarmNonOverlap) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("titlebar-slot")));
+    auto *prewarm = new QWidget;
+    shell.installPrewarmWidget(prewarm);
+    EXPECT_TRUE(prewarm->testAttribute(Qt::WA_TransparentForMouseEvents));
+    EXPECT_EQ(prewarm->focusPolicy(), Qt::NoFocus);
+    EXPECT_EQ(prewarm->size(), QSize(1, 1));
+
+    auto *rightStrip = new QWidget;
+    rightStrip->setMinimumWidth(260);
+    rightStrip->setFixedHeight(32);
+    shell.setTitleBarRightWidget(rightStrip);
+    EXPECT_EQ(shell.titleBarRightWidget(), rightStrip);
+
+    shell.window()->resize(1280, 720);
+    shell.window()->show();
+    QApplication::processEvents();
+    EXPECT_TRUE(rightStrip->isVisible());
+    EXPECT_GE(rightStrip->width(), 240);
+
+    auto *searchEdit = shell.window()->findChild<QLineEdit *>(QStringLiteral("CommandSearch"));
+    auto *searchBtn = shell.window()->findChild<QToolButton *>(QStringLiteral("TitleSearchButton"));
+    ASSERT_NE(searchEdit, nullptr);
+    ASSERT_NE(searchBtn, nullptr);
+    if (searchEdit->isVisible()) {
+        EXPECT_FALSE(searchEdit->geometry().intersects(rightStrip->geometry()));
+    }
+    if (searchBtn->isVisible()) {
+        EXPECT_FALSE(searchBtn->geometry().intersects(rightStrip->geometry()));
+    }
+
+    shell.window()->resize(960, 600);
+    QApplication::processEvents();
+    if (searchEdit->isVisible()) {
+        EXPECT_FALSE(searchEdit->geometry().intersects(rightStrip->geometry()));
+    }
+    if (searchBtn->isVisible()) {
+        EXPECT_FALSE(searchBtn->geometry().intersects(rightStrip->geometry()));
+    }
+
+    shell.setTitleBarRightWidget(nullptr);
+    QApplication::processEvents();
+    EXPECT_EQ(shell.titleBarRightWidget(), nullptr);
+
+    // Clear prewarm widget cleanly with nullptr
+    QPointer<QWidget> prewarmGuard(prewarm);
+    shell.installPrewarmWidget(nullptr);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QApplication::processEvents();
+    EXPECT_TRUE(prewarmGuard.isNull());
+
+    // Compact hysteresis prevents compactBanner oscillation when full width exceeds maxBannerW at >= 1120px
+    struct CompactStrip final : public QWidget {
+        int flips = 0;
+        QSize sizeHint() const override {
+            return property("compactBanner").toBool() ? QSize(240, 32) : QSize(1120, 32);
+        }
+        QSize minimumSizeHint() const override { return sizeHint(); }
+        bool event(QEvent *ev) override {
+            if (ev && ev->type() == QEvent::DynamicPropertyChange &&
+                static_cast<QDynamicPropertyChangeEvent *>(ev)->propertyName() == "compactBanner") {
+                ++flips;
+                updateGeometry();
+            }
+            return QWidget::event(ev);
+        }
+    };
+    auto *compactStrip = new CompactStrip;
+    compactStrip->setFixedHeight(32);
+    shell.window()->resize(1280, 720);
+    shell.setTitleBarRightWidget(compactStrip);
+    for (int i = 0; i < 6; ++i) {
+        QApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(compactStrip->property("compactBanner").toBool());
+    EXPECT_LE(compactStrip->flips, 1);
+
+    // Viewport mouse press on QAbstractItemView clears uiKeyboardFocus
+    auto *table = new QTableWidget(2, 2);
+    ASSERT_TRUE(shell.addPanel(QStringLiteral("test.table.focus"), QStringLiteral("Table"), table,
+                               {workbench::DockLocation::Right, {}, 240, 180}));
+    QApplication::processEvents();
+    QFocusEvent tabFocusIn(QEvent::FocusIn, Qt::TabFocusReason);
+    QApplication::sendEvent(table, &tabFocusIn);
+    EXPECT_TRUE(table->property("uiKeyboardFocus").toBool());
+    const QPoint vpPos = table->viewport()->rect().center();
+    QMouseEvent vpPress(QEvent::MouseButtonPress, vpPos, table->viewport()->mapToGlobal(vpPos),
+                        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(table->viewport(), &vpPress);
+    EXPECT_FALSE(table->property("uiKeyboardFocus").toBool());
+}
+
+TEST(WorkbenchKitTest, EmptyWorkspacePlaceholderFollowsDocumentLifecycle) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("empty-placeholder")));
+    TestModule module;
+    ASSERT_TRUE(shell.registerModule(module));
+
+    auto *placeholder = new QLabel(QStringLiteral("Workspace Empty Placeholder"));
+    shell.setEmptyWorkspaceWidget(placeholder);
+    EXPECT_EQ(shell.emptyWorkspaceWidget(), placeholder);
+
+    shell.window()->resize(1000, 680);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    auto *host = shell.window()->findChild<workbench::DocumentHost *>();
+    ASSERT_NE(host, nullptr);
+    EXPECT_TRUE(placeholder->isVisible());
+    EXPECT_FALSE(host->addButton()->isVisible());
+    EXPECT_EQ(placeholder->geometry(), host->rect());
+
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("doc.1"), QStringLiteral("Doc 1")));
+    QApplication::processEvents();
+    EXPECT_FALSE(placeholder->isVisible());
+
+    bool closed = false;
+    shell.closeDocument(QStringLiteral("doc.1"), [&closed](bool ok) { closed = ok; });
+    EXPECT_TRUE(closed);
+    QApplication::processEvents();
+    EXPECT_TRUE(placeholder->isVisible());
+    EXPECT_FALSE(host->addButton()->isVisible());
 }
 
 int main(int argc, char **argv) {

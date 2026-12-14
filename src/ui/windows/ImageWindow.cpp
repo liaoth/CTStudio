@@ -13,6 +13,7 @@
 
 #include <QAction>
 #include <QColorDialog>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -108,15 +109,15 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
                                        QString *error) {
     if (error) error->clear();
     if (workingBuf.isNull()) {
-        if (error) *error = QStringLiteral("没有可保存的工作图像数据");
+        if (error) *error = QCoreApplication::translate("CtStudio", "No working image data to save");
         return false;
     }
     if (path.isEmpty()) {
-        if (error) *error = QStringLiteral("保存路径为空");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Save path is empty");
         return false;
     }
     if (isSameFilePath(path, originalSourcePath)) {
-        if (error) *error = QStringLiteral("禁止覆盖原始导入源文件，请另存为新文件");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Overwriting the original imported source file is prohibited; please Save As a new file");
         return false;
     }
     const QFileInfo target(path);
@@ -124,18 +125,18 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
     if (suffix != QStringLiteral("png") &&
         suffix != QStringLiteral("tif") && suffix != QStringLiteral("tiff")) {
         if (error) {
-            *error = QStringLiteral("保存工作像素修改需使用无损格式（.tif / .png）");
+            *error = QCoreApplication::translate("CtStudio", "Saving working pixel edits requires a lossless format (.tif / .png)");
         }
         return false;
     }
     if (!QDir().mkpath(target.absolutePath())) {
-        if (error) *error = QStringLiteral("无法创建目录：%1").arg(target.absolutePath());
+        if (error) *error = QCoreApplication::translate("CtStudio", "Failed to create directory: %1").arg(target.absolutePath());
         return false;
     }
 
     const QImage image = workingBuf.toQImage();
     if (image.isNull()) {
-        if (error) *error = QStringLiteral("工作图像数据转换失败");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Failed to convert working image data");
         return false;
     }
 
@@ -151,7 +152,7 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
     } else {
         QSaveFile outFile(path);
         if (!outFile.open(QIODevice::WriteOnly)) {
-            if (error) *error = QStringLiteral("无法打开输出文件：%1").arg(outFile.errorString());
+            if (error) *error = QCoreApplication::translate("CtStudio", "Cannot open output file: %1").arg(outFile.errorString());
             return false;
         }
         QImageWriter writer(&outFile, QByteArrayLiteral("png"));
@@ -161,7 +162,7 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
             return false;
         }
         if (!outFile.commit()) {
-            if (error) *error = QStringLiteral("原子提交文件失败：%1").arg(outFile.errorString());
+            if (error) *error = QCoreApplication::translate("CtStudio", "Failed to commit file atomically: %1").arg(outFile.errorString());
             return false;
         }
     }
@@ -171,19 +172,19 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
     QString verifyErr;
     if (!io::loadCtImageFile(path, &verified, &verifyErr) || verified.image.isNull()) {
         if (error) {
-            *error = QStringLiteral("保存后回读校验失败：%1")
-                         .arg(verifyErr.isEmpty() ? QStringLiteral("文件不可读") : verifyErr);
+            *error = QCoreApplication::translate("CtStudio", "Read-back verification after save failed: %1")
+                         .arg(verifyErr.isEmpty() ? QCoreApplication::translate("CtStudio", "File unreadable") : verifyErr);
         }
         return false;
     }
     if (verified.image.size() != image.size()) {
-        if (error) *error = QStringLiteral("保存后回读校验失败：图像尺寸不匹配");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Read-back verification after save failed: image dimensions mismatch");
         return false;
     }
     const bool expect16 = (image.format() == QImage::Format_Grayscale16);
     const bool got16 = (verified.image.format() == QImage::Format_Grayscale16);
     if (expect16 && !got16) {
-        if (error) *error = QStringLiteral("保存后回读校验失败：16-bit 位深丢失");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Read-back verification after save failed: 16-bit depth lost");
         return false;
     }
     return true;
@@ -244,7 +245,7 @@ ImageWindow::ImageWindow(QString id, QWidget *parent)
             if (selId != 0 && document_ && !document_->findMeasurementMutable(selId)) {
                 canvas_->setSelectedMeasurementId(0);
             } else {
-                canvas_->update();
+                canvas_->invalidateOverlay();
                 if (canvas_->onMeasurementsChanged) canvas_->onMeasurementsChanged();
             }
         }
@@ -361,7 +362,7 @@ bool ImageWindow::hasImage() const {
 bool ImageWindow::openFile(const QString &path, const QString &title,
                            QString *error) {
     if (!canvas_ || !document_) {
-        if (error) *error = QStringLiteral("图像画布未初始化");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Image canvas not initialized");
         return false;
     }
     // Decode BEFORE disrupting any currently loaded document or live stream (P1-23).
@@ -413,7 +414,7 @@ bool ImageWindow::openFile(const QString &path, const QString &title,
 bool ImageWindow::openRawFile(const QString &path, const io::RawImportOptions &opts,
                               const QString &title, QString *error) {
     if (!canvas_ || !document_) {
-        if (error) *error = QStringLiteral("图像画布未初始化");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Image canvas not initialized");
         return false;
     }
     // Decode BEFORE disrupting any currently loaded document or live stream (P1-23).
@@ -461,14 +462,14 @@ bool ImageWindow::openRawFile(const QString &path, const io::RawImportOptions &o
 bool ImageWindow::openSample(int index, QString *error) {
     if (index < 0 || index >= demo::kSampleCount) {
         const QString detail =
-            QStringLiteral("示例图像索引无效：%1（有效范围 0..%2）")
+            QCoreApplication::translate("CtStudio", "Invalid sample image index: %1 (valid range 0..%2)")
                 .arg(index)
                 .arg(demo::kSampleCount - 1);
         setErrorStatus(detail);
         if (document_) {
             document_->setErrorPlaceholder(
                 imaging::DocumentSourceKind::Sample, QString(),
-                QStringLiteral("示例 #%1").arg(index), index);
+                QCoreApplication::translate("CtStudio", "Sample #%1").arg(index), index);
         }
         updateStatus();
         notifyTitleChanged();
@@ -482,7 +483,7 @@ bool ImageWindow::openSample(int index, QString *error) {
     const auto paths = demo::ensureSampleImages(directory, &sampleError);
     if (paths.isEmpty() || index >= paths.size()) {
         if (sampleError.isEmpty()) {
-            sampleError = QStringLiteral("示例图像 #%1 文件缺失").arg(index);
+            sampleError = QCoreApplication::translate("CtStudio", "Sample image #%1 file missing").arg(index);
         }
         setErrorStatus(sampleError);
         if (document_) {
@@ -639,17 +640,17 @@ void ImageWindow::updateLiveStreamFrame(int width, int height,
             if (snap.valid()) {
                 curMat = proc::applyCalibrationPipeline(curMat, *snap.maps, liveCalibOpts_);
             }
-            tags << QStringLiteral("软校准");
+            tags << QCoreApplication::translate("CtStudio", "Soft Calib");
         }
         if (liveSlidingAvgEnabled_) {
             curMat = liveSlidingAvgFilter_.pushFrame(curMat);
-            tags << QStringLiteral("帧均(%1/%2)")
+            tags << QCoreApplication::translate("CtStudio", "Avg(%1/%2)")
                         .arg(liveSlidingAvgFilter_.currentCount())
                         .arg(liveSlidingAvgFilter_.windowSize());
         }
         if (liveRecursiveEnabled_) {
             curMat = liveRecursiveFilter_.pushFrame(curMat);
-            tags << QStringLiteral("递归(%1帧)").arg(liveRecursiveFilter_.frameCount());
+            tags << QCoreApplication::translate("CtStudio", "Rec(%1f)").arg(liveRecursiveFilter_.frameCount());
         }
         if (!curMat.empty() && curMat.depth() == CV_16U) {
             const QString tagJoined = tags.join(QStringLiteral("+"));
@@ -693,7 +694,7 @@ bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
         if (document_) {
             document_->setErrorPlaceholder(
                 imaging::DocumentSourceKind::Sample, QString(),
-                title.isEmpty() ? QStringLiteral("示例 #%1").arg(index) : title, index);
+                title.isEmpty() ? QCoreApplication::translate("CtStudio", "Sample #%1").arg(index) : title, index);
         }
         updateStatus();
         notifyTitleChanged();
@@ -733,7 +734,7 @@ bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
         return false;
     }
     const QString detail =
-        QStringLiteral("布局中的图像来源无效（kind=%1）").arg(kind);
+        QCoreApplication::translate("CtStudio", "Invalid image source in layout (kind=%1)").arg(kind);
     setErrorStatus(detail);
     if (error) *error = detail;
     return false;
@@ -807,12 +808,13 @@ void ImageWindow::restoreViewState(const QJsonObject &state) {
 
 QString ImageWindow::rawTitle() const {
     const QString t = document_ ? document_->title() : QString();
-    return t.isEmpty() ? QStringLiteral("未命名图像") : t;
+    return t.isEmpty() ? QCoreApplication::translate("CtStudio", "Untitled Image") : t;
 }
 
 QString ImageWindow::displayTitle() const {
-    QString title = document_ ? document_->displayTitleWithDirtyMarker() : QStringLiteral("未命名图像");
-    if (hasError_) title += QStringLiteral("（图像不可用）");
+    QString title = document_ ? document_->displayTitleWithDirtyMarker()
+                              : QCoreApplication::translate("CtStudio", "Untitled Image");
+    if (hasError_) title += QCoreApplication::translate("CtStudio", " (Unavailable)");
     return title;
 }
 
@@ -824,13 +826,13 @@ void ImageWindow::setDisplayTitle(const QString &title) {
 
 QString ImageWindow::statusText() const {
     if (hasError_) return statusError_;
-    if (!hasImage()) return QStringLiteral("未打开图像");
+    if (!hasImage()) return QCoreApplication::translate("CtStudio", "No image opened");
     const auto state = canvas_->viewState();
     const QString sp = sourcePath();
     const QString name = sp.isEmpty() ? rawTitle() : fileDisplayName(sp);
     QString suffix;
-    if (state.invert) suffix = QStringLiteral(" · 反相");
-    return QStringLiteral("%1 · %2×%3 · %4 · 缩放 %5% · 窗位 %6 · 窗宽 %7 · γ %8%9")
+    if (state.invert) suffix = QCoreApplication::translate("CtStudio", " · Inverted");
+    return QCoreApplication::translate("CtStudio", "%1 · %2×%3 · %4 · Zoom %5% · L %6 · W %7 · γ %8%9")
         .arg(name)
         .arg(canvas_->imageSize().width())
         .arg(canvas_->imageSize().height())
@@ -850,7 +852,7 @@ void ImageWindow::openFileDialog() {
             startDirectory.clear();
         }
         const QStringList paths = QFileDialog::getOpenFileNames(
-            this, QStringLiteral("打开 CT / 图像（支持多选）"), startDirectory,
+            this, QCoreApplication::translate("CtStudio", "Open CT / Image (Multi-select supported)"), startDirectory,
             io::openImageDialogFilter());
         if (!selfGuard || paths.isEmpty()) return;
 
@@ -875,7 +877,7 @@ void ImageWindow::openFileDialog() {
         } else if (!error.isEmpty()) {
             ct::logging::warn("image", "打开图像失败 file={} error={}",
                               first.toStdString(), error.toStdString());
-            NotificationManager::instance().notify(QStringLiteral("打开图像失败"), error);
+            NotificationManager::instance().notify(QCoreApplication::translate("CtStudio", "Open Image Failed"), error);
         }
         if (paths.size() > 1 && onOpenAdditionalFiles) {
             onOpenAdditionalFiles(paths.mid(1));
@@ -896,16 +898,16 @@ void ImageWindow::openFileDialog() {
     entry.documentId = id_;
     entry.displayName = rawTitle();
     entry.sourceKindText = (sourceKind() == SourceKind::Memory)
-                               ? QStringLiteral("内存结果 / 快照")
-                               : QStringLiteral("已修改工作图");
+                               ? QCoreApplication::translate("CtStudio", "In-memory Result / Snapshot")
+                               : QCoreApplication::translate("CtStudio", "Modified Working Image");
     entry.detailText = QStringLiteral("%1 × %2 · %3")
                            .arg(canvas_->imageSize().width())
                            .arg(canvas_->imageSize().height())
                            .arg(canvas_->formatDescription());
     UnsavedDocumentsDialog dlg(
         {entry},
-        QStringLiteral("替换当前图像前保存修改"),
-        QStringLiteral("当前窗口存在未保存的像素修改，替换打开新图像将丢失这些修改。"),
+        QCoreApplication::translate("CtStudio", "Save Changes Before Replacing Current Image"),
+        QCoreApplication::translate("CtStudio", "This window has unsaved pixel edits; opening a new image here will discard them."),
         this);
     dlg.exec();
     const auto res = dlg.result();
@@ -915,8 +917,8 @@ void ImageWindow::openFileDialog() {
     if (!document_ || documentInstanceId() != expectedInstId ||
         contentVersion() != expectedVer ||
         document_->workingBuffer().bufferId() != expectedBufId) {
-        QMessageBox::information(this, QStringLiteral("替换图像已中止"),
-                                 QStringLiteral("确认期间图像内容已变更，已取消替换以保留最新修改。"));
+        QMessageBox::information(this, QCoreApplication::translate("CtStudio", "Replace Image Aborted"),
+                                 QCoreApplication::translate("CtStudio", "Image content changed during confirmation; replace canceled to preserve latest edits."));
         return;
     }
     if (res.action == UnsavedPromptAction::DiscardAll) {
@@ -930,7 +932,7 @@ void ImageWindow::openFileDialog() {
         if (canceled) return;
         if (!saved) {
             if (!err.isEmpty()) {
-                QMessageBox::warning(selfGuard, QStringLiteral("保存图像失败"), err);
+                QMessageBox::warning(selfGuard, QCoreApplication::translate("CtStudio", "Save Image Failed"), err);
             }
             return;
         }
@@ -939,8 +941,8 @@ void ImageWindow::openFileDialog() {
             selfGuard->document_->workingBuffer().bufferId() != expectedBufId ||
             selfGuard->isDirty()) {
             QMessageBox::information(
-                selfGuard, QStringLiteral("替换图像已中止"),
-                QStringLiteral("保存期间图像产生了新修改，已取消替换以保留最新像素。"));
+                selfGuard, QCoreApplication::translate("CtStudio", "Replace Image Aborted"),
+                QCoreApplication::translate("CtStudio", "New edits occurred during save; replace canceled to preserve latest pixels."));
             return;
         }
         proceedOpen();
@@ -996,11 +998,11 @@ QString ImageWindow::suggestedSavePath() const {
         directory = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     if (directory.isEmpty()) directory = QDir::homePath();
     QString base = sp.isEmpty() ? rawTitle() : QFileInfo(sp).completeBaseName();
-    if (base.isEmpty()) base = QStringLiteral("图像");
+    if (base.isEmpty()) base = QCoreApplication::translate("CtStudio", "Image");
     QString suffix = AppSettings::instance().exportFormat();
     if (suffix == QStringLiteral("tiff")) suffix = QStringLiteral("tif");
     if (suffix == QStringLiteral("jpeg")) suffix = QStringLiteral("jpg");
-    return QDir(directory).filePath(base + QStringLiteral("-导出.") + suffix);
+    return QDir(directory).filePath(base + QCoreApplication::translate("CtStudio", "-export.") + suffix);
 }
 
 bool ImageWindow::isLosslessWorkingFormat(const QString &path) {
@@ -1027,13 +1029,13 @@ QString ImageWindow::suggestedLosslessSavePath() const {
     base.replace(QLatin1Char('/'), QLatin1Char('_'));
     base.replace(QLatin1Char('\\'), QLatin1Char('_'));
     base.replace(QLatin1Char(':'), QLatin1Char('_'));
-    if (base.isEmpty()) base = QStringLiteral("图像");
-    return QDir(directory).filePath(base + QStringLiteral("-已处理.tif"));
+    if (base.isEmpty()) base = QCoreApplication::translate("CtStudio", "Image");
+    return QDir(directory).filePath(base + QCoreApplication::translate("CtStudio", "-processed.tif"));
 }
 
 bool ImageWindow::saveWorkingLosslessSync(const QString &path, QString *error) {
     if (!document_ || !canvas_ || !document_->hasImage()) {
-        if (error) *error = QStringLiteral("没有可保存的图像");
+        if (error) *error = QCoreApplication::translate("CtStudio", "No image to save");
         return false;
     }
     const auto workingBuf = document_->workingBuffer();
@@ -1054,7 +1056,7 @@ void ImageWindow::saveWorkingLosslessAsync(
     const QString &path,
     std::function<void(bool ok, const QString &error)> done) {
     if (!document_ || !canvas_ || !document_->hasImage()) {
-        if (done) done(false, QStringLiteral("没有可保存的图像"));
+        if (done) done(false, QCoreApplication::translate("CtStudio", "No image to save"));
         return;
     }
     const auto workingBuf = document_->workingBuffer();
@@ -1080,15 +1082,16 @@ void ImageWindow::saveWorkingLosslessAsync(
         out.errorMessage = err;
     };
     const auto scoped = registerScopedTask(
-        QStringLiteral("保存 %1").arg(QFileInfo(path).fileName()), -1, {});
+        QCoreApplication::translate("CtStudio", "Save %1").arg(QFileInfo(path).fileName()), -1, {});
     sub.onCompleted = [selfGuard, path, savedBufId, savedSourceEpoch,
                        finishOnce = scoped.finishOnce, done = std::move(done)](
                           const imaging::JobOutcome &out) {
         if (finishOnce) finishOnce();
         if (!out.ok || out.canceled) {
             if (done) {
-                done(false, out.errorMessage.isEmpty() ? QStringLiteral("保存已取消或失败")
-                                                       : out.errorMessage);
+                done(false, out.errorMessage.isEmpty()
+                                ? QCoreApplication::translate("CtStudio", "Save canceled or failed")
+                                : out.errorMessage);
             }
             return;
         }
@@ -1097,7 +1100,7 @@ void ImageWindow::saveWorkingLosslessAsync(
             ct::logging::info("image", "丢弃过期保存回调（窗口图像来源已替换）window={} path={}",
                               selfGuard ? selfGuard->id_.toStdString() : std::string(),
                               path.toStdString());
-            if (done) done(false, QStringLiteral("保存完成前窗口图像已替换"));
+            if (done) done(false, QCoreApplication::translate("CtStudio", "Window image was replaced before save completed"));
             return;
         }
         ct::logging::info("image", "异步无损保存并校验完成 window={} path={}",
@@ -1106,14 +1109,14 @@ void ImageWindow::saveWorkingLosslessAsync(
     };
     if (!imaging::ImageProcessingRuntime::instance().submit(std::move(sub)).valid()) {
         if (scoped.finishOnce) scoped.finishOnce();
-        if (done) done(false, QStringLiteral("I/O 调度队列不可用"));
+        if (done) done(false, QCoreApplication::translate("CtStudio", "I/O dispatch queue unavailable"));
     }
 }
 
 void ImageWindow::saveWorkingInteractiveAsync(
     std::function<void(bool saved, bool canceled, const QString &error)> done) {
     if (!document_ || !hasImage()) {
-        if (done) done(false, false, QStringLiteral("没有可保存的图像"));
+        if (done) done(false, false, QCoreApplication::translate("CtStudio", "No image to save"));
         return;
     }
     const QString existingDerived = workingOutputPath();
@@ -1130,12 +1133,12 @@ void ImageWindow::saveWorkingInteractiveAsync(
 void ImageWindow::saveWorkingAsInteractiveAsync(
     std::function<void(bool saved, bool canceled, const QString &error)> done) {
     if (!document_ || !hasImage()) {
-        if (done) done(false, false, QStringLiteral("没有可保存的图像"));
+        if (done) done(false, false, QCoreApplication::translate("CtStudio", "No image to save"));
         return;
     }
     QString initialPath = suggestedLosslessSavePath();
-    const QString filter = QStringLiteral(
-        "无损 TIFF (*.tif *.tiff);;16/8-bit 无损 PNG (*.png)");
+    const QString filter = QCoreApplication::translate(
+        "CtStudio", "Lossless TIFF (*.tif *.tiff);;16/8-bit Lossless PNG (*.png)");
     QPointer<ImageWindow> selfGuard(this);
     while (true) {
         if (!selfGuard || !document_ || !hasImage()) {
@@ -1143,7 +1146,7 @@ void ImageWindow::saveWorkingAsInteractiveAsync(
             return;
         }
         QString selected = QFileDialog::getSaveFileName(
-            this, QStringLiteral("无损保存工作图像（%1）").arg(rawTitle()), initialPath, filter);
+            this, QCoreApplication::translate("CtStudio", "Save Working Image Losslessly (%1)").arg(rawTitle()), initialPath, filter);
         if (!selfGuard || !document_ || !hasImage()) {
             if (done) done(false, true, QString());
             return;
@@ -1157,8 +1160,8 @@ void ImageWindow::saveWorkingAsInteractiveAsync(
         }
         if (!isLosslessWorkingFormat(selected)) {
             QMessageBox::warning(
-                this, QStringLiteral("保存工作图像"),
-                QStringLiteral("为避免丢失 16-bit 像素精度，保存修改必须使用无损格式（.tif / .png）。"));
+                this, QCoreApplication::translate("CtStudio", "Save Working Image"),
+                QCoreApplication::translate("CtStudio", "To avoid losing 16-bit pixel precision, saving edits must use a lossless format (.tif / .png)."));
             if (!selfGuard) {
                 if (done) done(false, true, QString());
                 return;
@@ -1168,8 +1171,8 @@ void ImageWindow::saveWorkingAsInteractiveAsync(
         }
         if (isSameFilePath(selected, originalSourcePath())) {
             QMessageBox::warning(
-                this, QStringLiteral("保存工作图像"),
-                QStringLiteral("禁止覆盖原始导入源文件，请另存为新文件名或新目录。"));
+                this, QCoreApplication::translate("CtStudio", "Save Working Image"),
+                QCoreApplication::translate("CtStudio", "Overwriting the original imported source file is prohibited; please Save As a new filename or directory."));
             if (!selfGuard) {
                 if (done) done(false, true, QString());
                 return;
@@ -1190,11 +1193,11 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
                                   QString *error) {
     if (error) error->clear();
     if (!canvas_ || !document_ || !canvas_->hasImage()) {
-        if (error) *error = QStringLiteral("没有可保存的图像");
+        if (error) *error = QCoreApplication::translate("CtStudio", "No image to save");
         return false;
     }
     if (path.isEmpty()) {
-        if (error) *error = QStringLiteral("保存路径为空");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Save path is empty");
         return false;
     }
 
@@ -1204,7 +1207,7 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
     }
 
     if (isSameFilePath(path, originalSourcePath())) {
-        if (error) *error = QStringLiteral("不能覆盖源文件");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Cannot overwrite source file");
         return false;
     }
 
@@ -1241,7 +1244,7 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
     else if (suffix == QStringLiteral("jpg") || suffix == QStringLiteral("jpeg"))
         format = QStringLiteral("jpeg");
     else {
-        if (error) *error = QStringLiteral("不支持的图像扩展名：%1").arg(suffix);
+        if (error) *error = QCoreApplication::translate("CtStudio", "Unsupported image extension: %1").arg(suffix);
         return false;
     }
 
@@ -1252,14 +1255,14 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
         image = resolveCurrentDisplayedImage();
     }
     if (image.isNull()) {
-        if (error) *error = QStringLiteral("图像数据为空");
+        if (error) *error = QCoreApplication::translate("CtStudio", "Image data is empty");
         return false;
     }
     if (format == QStringLiteral("jpeg") || format == QStringLiteral("bmp")) {
         if (image.format() == QImage::Format_Grayscale16) {
             image = normalize16To8Bit(image);
             if (image.isNull()) {
-                if (error) *error = QStringLiteral("图像转换失败");
+                if (error) *error = QCoreApplication::translate("CtStudio", "Image conversion failed");
                 return false;
             }
         }
@@ -1269,7 +1272,7 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
     }
 
     if (!QDir().mkpath(target.absolutePath())) {
-        if (error) *error = QStringLiteral("无法创建目录：%1").arg(target.absolutePath());
+        if (error) *error = QCoreApplication::translate("CtStudio", "Failed to create directory: %1").arg(target.absolutePath());
         return false;
     }
     QSaveFile outFile(path);
@@ -1296,7 +1299,7 @@ bool ImageWindow::saveImageToPath(const QString &path, ImageSaveContent content,
 bool ImageWindow::saveImageAs(QString *error) {
     if (error) error->clear();
     if (!canvas_ || !canvas_->hasImage()) {
-        if (error) *error = QStringLiteral("没有可保存的图像");
+        if (error) *error = QCoreApplication::translate("CtStudio", "No image to save");
         return false;
     }
     ImageSaveDialog dialog(suggestedSavePath(), originalSourcePath(), this);
@@ -1309,7 +1312,7 @@ bool ImageWindow::saveImageAs(QString *error) {
             return true;
         }
         if (error) *error = saveError;
-        QMessageBox::warning(this, QStringLiteral("保存图像"), saveError);
+        QMessageBox::warning(this, QCoreApplication::translate("CtStudio", "Save Image"), saveError);
     }
     return false;
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QPointer>
 #include <QWidget>
 #include "Export.h"
 
@@ -17,12 +18,15 @@ public:
                           QWidget *parent = nullptr);
     ads::CDockManager *dockManager() const { return manager_; }
     QToolButton *addButton() const { return addButton_; }
+    void setEmptyPlaceholderWidget(QWidget *widget);
+    QWidget *emptyPlaceholderWidget() const { return placeholder_.data(); }
     void updateEmptyState();
 protected:
     void resizeEvent(QResizeEvent *event) override;
 private:
     ads::CDockManager *manager_ = nullptr;
     QToolButton *addButton_ = nullptr;
+    QPointer<QWidget> placeholder_;
 };
 
 WORKBENCH_WIDGETS_API void sanitizeDocumentHostArea(
