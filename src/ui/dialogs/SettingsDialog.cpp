@@ -153,8 +153,8 @@ QWidget *directoryField(QWidget *parent, QLineEdit **edit, const QString &title)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
     *edit = new QLineEdit(row);
-    (*edit)->setPlaceholderText(QStringLiteral("留空时默认使用上次访问位置"));
-    auto *browse = new QPushButton(QStringLiteral("浏览…"), row);
+    (*edit)->setPlaceholderText(QCoreApplication::translate("CtStudio", "Leave blank to use the last location"));
+    auto *browse = new QPushButton(QCoreApplication::translate("CtStudio", "Browse..."), row);
     browse->setProperty("variant", QStringLiteral("secondary"));
     layout->addWidget(*edit, 1);
     layout->addWidget(browse);
@@ -361,31 +361,31 @@ void SettingsDialog::buildUi() {
         QCoreApplication::translate("CtStudio", "Workspace"),
         QCoreApplication::translate("CtStudio", "Manage multi-image layout persistence and accidental-close confirmations."),
         QStringLiteral("window"));
-    CardBuilder startupCard(workspace, QStringLiteral("启动与布局"), this);
-    restoreLayoutCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    startupCard.addRow(QStringLiteral("启动时恢复上次工作区"),
-                       QStringLiteral("下次启动时自动还原停靠分屏、图像来源与视图状态"),
+    CardBuilder startupCard(workspace, QCoreApplication::translate("CtStudio", "Startup and layout"), this);
+    restoreLayoutCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    startupCard.addRow(QCoreApplication::translate("CtStudio", "Restore the previous workspace"),
+                       QCoreApplication::translate("CtStudio", "Restore dock panels, split views, image sources and view settings on startup."),
                        restoreLayoutCheck_);
-    autoSaveLayoutCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    startupCard.addRow(QStringLiteral("退出时自动保存布局"),
-                       QStringLiteral("关闭主窗口前自动将当前工作区写入布局文件"),
+    autoSaveLayoutCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    startupCard.addRow(QCoreApplication::translate("CtStudio", "Save layout on exit"),
+                       QCoreApplication::translate("CtStudio", "Save the current workspace before closing the main window."),
                        autoSaveLayoutCheck_);
-    maximizeCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    startupCard.addRow(QStringLiteral("启动时最大化窗口"),
-                       QStringLiteral("下次启动主窗口时默认全屏最大化显示"),
+    maximizeCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    startupCard.addRow(QCoreApplication::translate("CtStudio", "Start maximized"),
+                       QCoreApplication::translate("CtStudio", "Maximize the main window on startup."),
                        maximizeCheck_);
 
-    CardBuilder confirmCard(workspace, QStringLiteral("关闭与操作确认"), this);
+    CardBuilder confirmCard(workspace, QCoreApplication::translate("CtStudio", "Close and confirmation settings"), this);
     closeActionCombo_ = new QComboBox(this);
     closeActionCombo_->setObjectName(QStringLiteral("CloseAction"));
     using CloseAction = AppSettings::CloseAction;
     closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Minimize to tray"), static_cast<int>(CloseAction::Tray));
     closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Minimize to taskbar"), static_cast<int>(CloseAction::Taskbar));
     closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Exit application"), static_cast<int>(CloseAction::Exit));
-    confirmCard.addRow(QStringLiteral("点击关闭按钮 (×)"),
+    confirmCard.addRow(QCoreApplication::translate("CtStudio", "When clicking Close (×)"),
                        QCoreApplication::translate("CtStudio", "Choose what happens when the main window closes."),
                        closeActionCombo_);
-    trayNoticeCheck_ = new QCheckBox(QStringLiteral("启用"), this);
+    trayNoticeCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
 #ifdef Q_OS_WIN
     auto *traySettings = new QPushButton(QCoreApplication::translate("CtStudio", "Taskbar settings"), this);
     connect(traySettings, &QPushButton::clicked, this, [] {
@@ -397,16 +397,16 @@ void SettingsDialog::buildUi() {
     connect(closeActionCombo_, &QComboBox::currentIndexChanged, this, [this] {
         trayNoticeCheck_->setEnabled(closeActionCombo_->currentData().toInt() == static_cast<int>(CloseAction::Tray));
     });
-    confirmCard.addRow(QStringLiteral("最小化到托盘时提示"),
-                       QStringLiteral("首次缩小为系统托盘图标时显示一次气泡提醒"),
+    confirmCard.addRow(QCoreApplication::translate("CtStudio", "Show tray notification"),
+                       QCoreApplication::translate("CtStudio", "Show a notification the first time the window minimizes to the tray."),
                        trayNoticeCheck_);
-    confirmMultipleCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    confirmCard.addRow(QStringLiteral("关闭多个图像窗口时确认"),
-                       QStringLiteral("执行“关闭全部”等批量操作前弹出二次确认"),
+    confirmMultipleCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    confirmCard.addRow(QCoreApplication::translate("CtStudio", "Confirm closing multiple images"),
+                       QCoreApplication::translate("CtStudio", "Ask before closing multiple images at once."),
                        confirmMultipleCheck_);
-    confirmExitCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    confirmCard.addRow(QStringLiteral("退出应用时确认"),
-                       QStringLiteral("从托盘或 Ctrl+Q 退出时确认是否退出"),
+    confirmExitCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    confirmCard.addRow(QCoreApplication::translate("CtStudio", "Confirm exit"),
+                       QCoreApplication::translate("CtStudio", "Ask before exiting from the tray or with Ctrl+Q."),
                        confirmExitCheck_);
     workspace->addStretch();
 
@@ -415,16 +415,16 @@ void SettingsDialog::buildUi() {
         QCoreApplication::translate("CtStudio", "Files & Images"),
         QCoreApplication::translate("CtStudio", "Configure default image paths, initial viewer scaling, and export formats."),
         QStringLiteral("image"));
-    CardBuilder dirCard(files, QStringLiteral("默认目录"), this);
+    CardBuilder dirCard(files, QCoreApplication::translate("CtStudio", "Default directories"), this);
     dirCard.addFullWidthRow(
-        QStringLiteral("打开图像目录"),
-        QStringLiteral("文件选择器默认定位的图像源目录"),
-        directoryField(this, &imageDirectoryEdit_, QStringLiteral("选择默认图像目录")));
+        QCoreApplication::translate("CtStudio", "Open images from"),
+        QCoreApplication::translate("CtStudio", "Initial folder for the image picker"),
+        directoryField(this, &imageDirectoryEdit_, QCoreApplication::translate("CtStudio", "Select image directory")));
     imageDirectoryEdit_->setObjectName(QStringLiteral("SettingsOpenDirectory"));
     dirCard.addFullWidthRow(
-        QStringLiteral("导出图像目录"),
-        QStringLiteral("“保存图像”另存为对话框的默认输出目录"),
-        directoryField(this, &exportDirectoryEdit_, QStringLiteral("选择默认导出目录")));
+        QCoreApplication::translate("CtStudio", "Export images to"),
+        QCoreApplication::translate("CtStudio", "Default folder for Save As"),
+        directoryField(this, &exportDirectoryEdit_, QCoreApplication::translate("CtStudio", "Select export directory")));
     exportDirectoryEdit_->setObjectName(QStringLiteral("SettingsExportDirectory"));
 
     CardBuilder raw(files, QCoreApplication::translate("CtStudio", "RAW import"), this);
@@ -443,30 +443,30 @@ void SettingsDialog::buildUi() {
     raw.addRow(QCoreApplication::translate("CtStudio", "Pixel type"), {}, rawType_);
     rawEndian_ = new QCheckBox(this);
     raw.addRow(QCoreApplication::translate("CtStudio", "Big endian"), {}, rawEndian_);
-    CardBuilder imgCard(files, QStringLiteral("视口与导出默认行为"), this);
-    fitNewImageCheck_ = new QCheckBox(QStringLiteral("适应窗口"), this);
-    imgCard.addRow(QStringLiteral("新打开图像初始缩放"),
-                   QStringLiteral("勾选自动适应视口；取消则按 1:1 原始像素显示"),
+    CardBuilder imgCard(files, QCoreApplication::translate("CtStudio", "Viewer and export defaults"), this);
+    fitNewImageCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Fit to window"), this);
+    imgCard.addRow(QCoreApplication::translate("CtStudio", "Initial image zoom"),
+                   QCoreApplication::translate("CtStudio", "Fit new images to the window or show them at 1:1."),
                    fitNewImageCheck_);
     exportFormatCombo_ = new QComboBox(this);
     exportFormatCombo_->setFixedWidth(200);
-    exportFormatCombo_->addItem(QStringLiteral("无损 TIFF (*.tif)"), QStringLiteral("tiff"));
+    exportFormatCombo_->addItem(QCoreApplication::translate("CtStudio", "Lossless TIFF (*.tif)"), QStringLiteral("tiff"));
     exportFormatCombo_->addItem(QStringLiteral("PNG (*.png)"), QStringLiteral("png"));
     exportFormatCombo_->addItem(QStringLiteral("BMP (*.bmp)"), QStringLiteral("bmp"));
     exportFormatCombo_->addItem(QStringLiteral("JPEG (*.jpg)"), QStringLiteral("jpeg"));
-    imgCard.addRow(QStringLiteral("默认导出格式"),
-                   QStringLiteral("TIFF/PNG 保留 16 位无损精度；BMP/JPEG 自动映射 8 位"),
+    imgCard.addRow(QCoreApplication::translate("CtStudio", "Default export format"),
+                   QCoreApplication::translate("CtStudio", "TIFF and PNG preserve 16-bit data. BMP and JPEG use 8-bit mapping."),
                    exportFormatCombo_);
     exportContentCombo_ = new QComboBox(this);
     exportContentCombo_->setFixedWidth(200);
-    exportContentCombo_->addItem(QStringLiteral("原始像素"), 0);
-    exportContentCombo_->addItem(QStringLiteral("当前显示效果"), 1);
-    imgCard.addRow(QStringLiteral("默认导出内容"),
-                   QStringLiteral("选择保存源灰度数据或窗宽窗位/反相后的显示画面"),
+    exportContentCombo_->addItem(QCoreApplication::translate("CtStudio", "Original pixels"), 0);
+    exportContentCombo_->addItem(QCoreApplication::translate("CtStudio", "Displayed image"), 1);
+    imgCard.addRow(QCoreApplication::translate("CtStudio", "Default export content"),
+                   QCoreApplication::translate("CtStudio", "Save original intensities or the displayed windowing and inversion."),
                    exportContentCombo_);
-    pixelProbeCheck_ = new QCheckBox(QStringLiteral("显示"), this);
-    imgCard.addRow(QStringLiteral("图像信息栏像素探针"),
-                   QStringLiteral("鼠标悬停图像时实时展示坐标、原始灰度值与显示值"),
+    pixelProbeCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Show"), this);
+    imgCard.addRow(QCoreApplication::translate("CtStudio", "Pixel probe in the image status bar"),
+                   QCoreApplication::translate("CtStudio", "Show coordinates, original intensity and display value on hover."),
                    pixelProbeCheck_);
     files->addStretch();
 
@@ -1250,6 +1250,10 @@ void SettingsDialog::buildUi() {
         forms->addWidget(page);
         algorithms_->addItem(QCoreApplication::translate("CtDynamic", algo->displayName().toUtf8().constData()), id);
         const auto values = AppSettings::instance().filterDefaults(id);
+        const auto defaults = algo->defaultParameters();
+        const auto translated = [](const QString &text) {
+            return text.isEmpty() ? text : QCoreApplication::translate("CtDynamic", text.toUtf8().constData());
+        };
         QVector<std::function<void(QVariantMap &, bool)>> fields;
         for (const auto &d : algo->parameterSchema()) {
             QWidget *editor = nullptr;
@@ -1258,7 +1262,7 @@ void SettingsDialog::buildUi() {
             if (d.kind == Kind::Enum) {
                 auto *box = new QComboBox(page);
                 for (int i = 0; i < d.enumLabels.size(); ++i)
-                    box->addItem(d.enumLabels.at(i), d.enumValues.value(i, d.enumLabels.at(i)));
+                    box->addItem(translated(d.enumLabels.at(i)), d.enumValues.value(i, d.enumLabels.at(i)));
                 box->setCurrentIndex(qMax(0, box->findData(value)));
                 editor = box;
             } else if (d.kind == Kind::Int) {
@@ -1282,8 +1286,8 @@ void SettingsDialog::buildUi() {
                 editor = new QLineEdit(value.toString(), page);
             }
             editor->setObjectName(id + QLatin1Char('.') + d.key);
-            editor->setToolTip(d.tooltip);
-            form->addRow(d.label + QLatin1Char(' ') + d.unit, editor);
+            editor->setToolTip(translated(d.tooltip));
+            form->addRow((translated(d.label) + QLatin1Char(' ') + translated(d.unit)).trimmed(), editor);
             fields.append([editor, d](QVariantMap &out, bool reset) {
                 if (auto *box = qobject_cast<QComboBox *>(editor)) {
                     if (reset) box->setCurrentIndex(qMax(0, box->findData(d.defaultValue)));
@@ -1295,10 +1299,23 @@ void SettingsDialog::buildUi() {
                 }
             });
         }
-        algorithmBindings_.append([fields, id](bool reset) {
+        QVariantMap initial;
+        for (const auto &field : fields) field(initial, false);
+        algorithmBindings_.append([fields, id, defaults, initial, saved=values](bool reset) mutable {
             QVariantMap params;
             for (const auto &field : fields) field(params, reset);
-            if (!reset) AppSettings::instance().setFilterDefaults(id, params);
+            if (reset) return;
+            QVariantMap overrides;
+            for (auto it=params.cbegin(); it!=params.cend(); ++it) {
+                if (it.value() == defaults.value(it.key())) continue;
+                if (saved.contains(it.key()) || initial.value(it.key()) != it.value())
+                    overrides.insert(it.key(), it.value());
+            }
+            if (overrides != saved) {
+                AppSettings::instance().setFilterDefaults(id, overrides);
+                saved = overrides;
+            }
+            initial = params;
         });
     }
 
@@ -1648,6 +1665,8 @@ void SettingsDialog::openForGroup(const QString &page, const QString &group) {
     const auto t = [](const char *text) { return QCoreApplication::translate("CtStudio", text); };
     setWindowTitle(t("%1 settings").arg(group));
     setProperty("settingsGroup", group);
+    for (auto *jump : findChildren<QPushButton *>())
+        if (jump->objectName().startsWith(QStringLiteral("settingsJump."))) delete jump;
     // Keep both parameter anchors directly reachable after merging two groups.
     const auto addLink = [this](const QString &label, const QString &id) {
         auto *footer = findChild<QWidget *>(QStringLiteral("SettingsFooter"));
@@ -1702,7 +1721,7 @@ void SettingsDialog::openForCommand(const QString &id) {
     else if (id == QStringLiteral("ct.settings.interaction") || id == QStringLiteral("ct.app.quit")) reveal(closeActionCombo_);
     else if (id.startsWith(QStringLiteral("ct.log.")) || id.startsWith(QStringLiteral("ct.diag."))) reveal(logLevelCombo_);
     else if (id.startsWith(QStringLiteral("ct.workspace.")) || id.startsWith(QStringLiteral("ct.device.panel."))) reveal(restoreLayoutCheck_);
-    else if (id.startsWith(QStringLiteral("ct.auth.")) || id == QStringLiteral("ct.acq.beamoff")) nav_->setCurrentRow(rbacPageIndex_);
+    else if (id.startsWith(QStringLiteral("ct.auth.")) || id == QStringLiteral("ct.acq.beamoff")) reveal(rbacSwitchBtn_);
     else if (id.startsWith(QStringLiteral("ct.image.save"))) reveal(exportFormatCombo_);
     else if (id == QStringLiteral("ct.image.crosshair")) reveal(chDefaultOnCheck_);
     else if (id.startsWith(QStringLiteral("ct.image.sample")) || id == QStringLiteral("ct.image.demo")) reveal(fitNewImageCheck_);

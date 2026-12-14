@@ -74,7 +74,16 @@
     <message><source>Taskbar settings</source><translation>Taskbar settings</translation></message>
     <message><source>Tray icon visibility</source><translation>Tray icon visibility</translation></message>
     <message><source>To keep CTStudio beside the clock, drag its icon out of the hidden icons menu or enable it in taskbar settings.</source><translation>To keep CTStudio beside the clock, drag its icon out of the hidden icons menu or enable it in taskbar settings.</translation></message>
-    <message><source>RAW import RAW</source><translation>RAW import RAW</translation></message>
+    <message><source>Close and confirmation settings</source><translation>Close and confirmation settings</translation></message>
+    <message><source>When clicking Close (×)</source><translation>When clicking Close (×)</translation></message>
+    <message><source>Enable</source><translation>Enable</translation></message>
+    <message><source>Show tray notification</source><translation>Show tray notification</translation></message>
+    <message><source>Show a notification the first time the window minimizes to the tray.</source><translation>Show a notification the first time the window minimizes to the tray.</translation></message>
+    <message><source>Confirm closing multiple images</source><translation>Confirm closing multiple images</translation></message>
+    <message><source>Ask before closing multiple images at once.</source><translation>Ask before closing multiple images at once.</translation></message>
+    <message><source>Confirm exit</source><translation>Confirm exit</translation></message>
+    <message><source>Ask before exiting from the tray or with Ctrl+Q.</source><translation>Ask before exiting from the tray or with Ctrl+Q.</translation></message>
+    <message><source>RAW import</source><translation>RAW import</translation></message>
     <message><source>Header bytes</source><translation>Header bytes</translation></message>
     <message><source>Pixel type</source><translation>Pixel type</translation></message>
     <message><source>Big endian</source><translation>Big endian</translation></message>
@@ -3115,6 +3124,34 @@ Motion status: %2</translation>
         <source>X</source>
         <translation>X</translation>
     </message>
+    <message><source>Startup and layout</source><translation>Startup and layout</translation></message>
+    <message><source>Restore the previous workspace</source><translation>Restore the previous workspace</translation></message>
+    <message><source>Restore dock panels, split views, image sources and view settings on startup.</source><translation>Restore dock panels, split views, image sources and view settings on startup.</translation></message>
+    <message><source>Save layout on exit</source><translation>Save layout on exit</translation></message>
+    <message><source>Save the current workspace before closing the main window.</source><translation>Save the current workspace before closing the main window.</translation></message>
+    <message><source>Start maximized</source><translation>Start maximized</translation></message>
+    <message><source>Maximize the main window on startup.</source><translation>Maximize the main window on startup.</translation></message>
+    <message><source>Leave blank to use the last location</source><translation>Leave blank to use the last location</translation></message>
+    <message><source>Default directories</source><translation>Default directories</translation></message>
+    <message><source>Open images from</source><translation>Open images from</translation></message>
+    <message><source>Initial folder for the image picker</source><translation>Initial folder for the image picker</translation></message>
+    <message><source>Select image directory</source><translation>Select image directory</translation></message>
+    <message><source>Export images to</source><translation>Export images to</translation></message>
+    <message><source>Default folder for Save As</source><translation>Default folder for Save As</translation></message>
+    <message><source>Select export directory</source><translation>Select export directory</translation></message>
+    <message><source>Viewer and export defaults</source><translation>Viewer and export defaults</translation></message>
+    <message><source>Fit to window</source><translation>Fit to window</translation></message>
+    <message><source>Initial image zoom</source><translation>Initial image zoom</translation></message>
+    <message><source>Fit new images to the window or show them at 1:1.</source><translation>Fit new images to the window or show them at 1:1.</translation></message>
+    <message><source>Default export format</source><translation>Default export format</translation></message>
+    <message><source>TIFF and PNG preserve 16-bit data. BMP and JPEG use 8-bit mapping.</source><translation>TIFF and PNG preserve 16-bit data. BMP and JPEG use 8-bit mapping.</translation></message>
+    <message><source>Original pixels</source><translation>Original pixels</translation></message>
+    <message><source>Displayed image</source><translation>Displayed image</translation></message>
+    <message><source>Default export content</source><translation>Default export content</translation></message>
+    <message><source>Save original intensities or the displayed windowing and inversion.</source><translation>Save original intensities or the displayed windowing and inversion.</translation></message>
+    <message><source>Show</source><translation>Show</translation></message>
+    <message><source>Pixel probe in the image status bar</source><translation>Pixel probe in the image status bar</translation></message>
+    <message><source>Show coordinates, original intensity and display value on hover.</source><translation>Show coordinates, original intensity and display value on hover.</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>
@@ -3330,5 +3367,93 @@ Motion status: %2</translation>
         <source>面阵步进 CT 投影</source>
         <translation>Step CT Proj</translation>
     </message>
+    <message><source>暗场参考图路径</source><translation>Dark-field reference</translation></message>
+    <message><source>平场参考图路径</source><translation>Flat-field reference</translation></message>
+    <message><source>暗场参考图路径（可选）</source><translation>Dark-field reference (optional)</translation></message>
+    <message><source>目标均值（0=自动）</source><translation>Target mean (0 = auto)</translation></message>
+    <message><source>未提供坏点图时自动检测</source><translation>Detect defects when no map is provided</translation></message>
+    <message><source>自动检测 σ 阈值</source><translation>Detection threshold σ</translation></message>
+    <message><source>修复插值模式</source><translation>Repair interpolation</translation></message>
+    <message><source>坏点图掩膜路径（可选）</source><translation>Defect mask (optional)</translation></message>
+    <message><source>散射比例系数 α</source><translation>Scatter fraction α</translation></message>
+    <message><source>主散射核半径 σ1</source><translation>Primary scatter radius σ1</translation></message>
+    <message><source>启用双高斯散射核</source><translation>Use dual Gaussian kernels</translation></message>
+    <message><source>暗区基底自适应钳位</source><translation>Adaptive dark-region clamp</translation></message>
+    <message><source>补偿扣减后平均亮度</source><translation>Restore mean brightness after subtraction</translation></message>
+    <message><source>滤波半径</source><translation>Filter radius</translation></message>
+    <message><source>空间标准差 σ</source><translation>Spatial deviation σ</translation></message>
+    <message><source>窗口半径</source><translation>Window radius</translation></message>
+    <message><source>邻域直径</source><translation>Neighborhood diameter</translation></message>
+    <message><source>空间 σ</source><translation>Spatial σ</translation></message>
+    <message><source>值域 σ（归一化）</source><translation>Range σ (normalized)</translation></message>
+    <message><source>正则化系数 ε</source><translation>Regularization ε</translation></message>
+    <message><source>滤波强度 h（归一化）</source><translation>Filter strength h (normalized)</translation></message>
+    <message><source>相似块尺寸</source><translation>Patch size</translation></message>
+    <message><source>搜索窗尺寸</source><translation>Search window size</translation></message>
+    <message><source>迭代次数</source><translation>Iterations</translation></message>
+    <message><source>边缘敏感度 κ（归一化）</source><translation>Edge sensitivity κ (normalized)</translation></message>
+    <message><source>时间步长 λ</source><translation>Time step λ</translation></message>
+    <message><source>传导函数</source><translation>Conductance function</translation></message>
+    <message><source>实现模式</source><translation>Implementation</translation></message>
+    <message><source>频域 DFT 维纳</source><translation>Frequency-domain Wiener (DFT)</translation></message>
+    <message><source>局部统计半径</source><translation>Local statistics radius</translation></message>
+    <message><source>自动估测噪声 σ</source><translation>Estimate noise σ automatically</translation></message>
+    <message><source>手动噪声 σ（归一化）</source><translation>Noise σ (normalized)</translation></message>
+    <message><source>小波基</source><translation>Wavelet family</translation></message>
+    <message><source>分解层数</source><translation>Decomposition levels</translation></message>
+    <message><source>阈值函数</source><translation>Threshold function</translation></message>
+    <message><source>阈值倍率</source><translation>Threshold multiplier</translation></message>
+    <message><source>自动估测强度 h</source><translation>Estimate strength h automatically</translation></message>
+    <message><source>手动强度 h（归一化）</source><translation>Strength h (normalized)</translation></message>
+    <message><source>块尺寸</source><translation>Block size</translation></message>
+    <message><source>滑动步长</source><translation>Stride</translation></message>
+    <message><source>协同阶段</source><translation>Collaborative stage</translation></message>
+    <message><source>正则权重 λ</source><translation>Regularization weight λ</translation></message>
+    <message><source>递归权重 α</source><translation>Recursive weight α</translation></message>
+    <message><source>启用运动自适应防拖影</source><translation>Motion-adaptive ghost suppression</translation></message>
+    <message><source>运动检测阈值（归一化）</source><translation>Motion threshold (normalized)</translation></message>
+    <message><source>运动响应倍率</source><translation>Motion response multiplier</translation></message>
+    <message><source>混合强度</source><translation>Blend strength</translation></message>
+    <message><source>对比度限制</source><translation>Contrast limit</translation></message>
+    <message><source>分块网格</source><translation>Tile grid</translation></message>
+    <message><source>模糊半径 σ</source><translation>Blur radius σ</translation></message>
+    <message><source>锐化强度</source><translation>Sharpening strength</translation></message>
+    <message><source>噪声死区阈值</source><translation>Noise deadband threshold</translation></message>
+    <message><source>频带层数</source><translation>Frequency bands</translation></message>
+    <message><source>粗尺度动态压缩</source><translation>Coarse-scale compression</translation></message>
+    <message><source>中频结构增益</source><translation>Mid-frequency structure gain</translation></message>
+    <message><source>高频细节增益</source><translation>High-frequency detail gain</translation></message>
+    <message><source>高频噪底门限</source><translation>High-frequency noise floor</translation></message>
+    <message><source>低频增益 γL</source><translation>Low-frequency gain γL</translation></message>
+    <message><source>高频增益 γH</source><translation>High-frequency gain γH</translation></message>
+    <message><source>截止频率 D0（归一化）</source><translation>Cutoff D0 (normalized)</translation></message>
+    <message><source>过渡坡度 c</source><translation>Transition slope c</translation></message>
+    <message><source>背景估计方式</source><translation>Background estimation</translation></message>
+    <message><source>背景尺度半径</source><translation>Background radius</translation></message>
+    <message><source>多项式阶数</source><translation>Polynomial degree</translation></message>
+    <message><source>扣除强度</source><translation>Subtraction strength</translation></message>
+    <message><source>保持平均灰度偏移</source><translation>Preserve mean intensity</translation></message>
+    <message><source>参考背景图路径</source><translation>Background reference</translation></message>
+    <message><source>形态学运算</source><translation>Morphological operation</translation></message>
+    <message><source>结构元形状</source><translation>Kernel shape</translation></message>
+    <message><source>结构元尺寸</source><translation>Kernel size</translation></message>
+    <message><source>滤波器类型</source><translation>Filter type</translation></message>
+    <message><source>高通</source><translation>High-pass</translation></message>
+    <message><source>滚降特性</source><translation>Roll-off</translation></message>
+    <message><source>高斯</source><translation>Gaussian</translation></message>
+    <message><source>截止频率 D0</source><translation>Cutoff D0</translation></message>
+    <message><source>上截止频率 D1</source><translation>Upper cutoff D1</translation></message>
+    <message><source>巴特沃斯阶数</source><translation>Butterworth order</translation></message>
+    <message><source>保留直流分量</source><translation>Preserve DC component</translation></message>
+    <message><source>反卷积算法</source><translation>Deconvolution algorithm</translation></message>
+    <message><source>PSF 模糊核模型</source><translation>PSF model</translation></message>
+    <message><source>线性运动模糊</source><translation>Linear motion blur</translation></message>
+    <message><source>高斯核 σ</source><translation>Gaussian kernel σ</translation></message>
+    <message><source>运动模糊长度</source><translation>Motion blur length</translation></message>
+    <message><source>运动模糊角度</source><translation>Motion blur angle</translation></message>
+    <message><source>圆盘散焦半径</source><translation>Defocus disk radius</translation></message>
+    <message><source>RL 迭代次数</source><translation>RL iterations</translation></message>
+    <message><source>噪声方差 / 正则系数</source><translation>Noise variance / regularization</translation></message>
+    <message><source>外部 PSF 图像</source><translation>External PSF image</translation></message>
 </context>
 </TS>

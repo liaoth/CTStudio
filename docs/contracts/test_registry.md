@@ -119,3 +119,7 @@ CtMigration.RibbonMatrix 仅在设置 CTSTUDIO_RIBBON_OUT 后运行。每个 QT_
 ### PR #4 复核（2026-12-14）
 
 CtAutoExposure 的 AeosReview 用例覆盖取消与刷新竞争、取消后新准备、缺失运行环境及复用窗口切换设备。档案往返测试检查规范摘要。仅使用模拟设备。
+
+### PR #7 复核（2026-12-14）
+
+CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% → 100% 字号，检查文字区域与关闭、RAW 和算法页翻译。设置 CTSTUDIO_REVIEW_OUT 可保存截图。GroupLaunchersAndApplyBoundaries 检查仅写入修改值、重置清理和重复打开分组。WorkbenchKitTest.ShellShortcutsWorkAcrossRibbonPagesAndFloatingWindows 验证菜单图标跟随动作更新。

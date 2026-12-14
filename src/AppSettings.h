@@ -184,6 +184,7 @@ public:
         QVariantMap aeosProfiles;
         bool autoRefreshDevicePanels = true;
     };
+    bool autoRefreshDevicePanels() const { return autoRefreshDevicePanels_; }
     AcquisitionDefaults acquisitionDefaults() const;
     void setAcquisitionDefaults(const AcquisitionDefaults &defaults);
 
@@ -208,6 +209,7 @@ private:
 
     std::unique_ptr<ScopedSettingsAdapter> settings_;
     QString filePath_;
+    bool autoRefreshDevicePanels_ = true;
 };
 
 } // namespace ct

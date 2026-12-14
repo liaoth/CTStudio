@@ -548,7 +548,7 @@ int main(int argc, char *argv[]) {
         if (!explicitQuitRequested.load() &&
             (mode == ct::AppSettings::CloseAction::Taskbar ||
              (mode == ct::AppSettings::CloseAction::Tray && (!trayIcon || !trayIcon->isVisible())))) {
-            shell.window()->showMinimized();
+            if (auto *window = shell.window()) window->showMinimized();
             return false;
         }
         if (!explicitQuitRequested.load() && preferences.minimizeToTrayOnClose() &&

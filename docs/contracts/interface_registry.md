@@ -93,3 +93,7 @@ WorkbenchShell::orderGroups(pageId, titles) 以稳定页面 ID 和当前语言�
 ### PR #4 复核（2026-12-14）
 
 AEOS 启动与取消按代次串行校验，Ready 参数在会话锁内检查。Snapshot.parametersApplied 仅表示当前推荐参数已应用。工艺档案 digest 使用 profileDigest 的规范 JSON 摘要，独立参考文件仍校验原始字节。
+
+### PR #7 复核（2026-12-14）
+
+SettingsStore::remove(moduleId, key) 按原有键段校验删除单项。filterDefaultsV1 只保存偏离内置参数的字段，恢复默认后移除空键。AppSettings::autoRefreshDevicePanels() 返回启动、保存或重置时同步的轻量偏好。

@@ -239,8 +239,6 @@ QString IconManager::iconDirectory() const {
 }
 
 QString IconManager::findPath(const QString &name, int size) const {
-    const QString custom = QStringLiteral(":/ct/%1_color.svg").arg(name);
-    if (QFile::exists(custom)) return custom;
     if (name.isEmpty() || name.startsWith(QLatin1Char('/')) ||
         name.contains(QLatin1Char('\\')) || name.contains(QLatin1Char(':')) ||
         name.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
@@ -250,6 +248,11 @@ QString IconManager::findPath(const QString &name, int size) const {
     const QString cacheKey = name + QLatin1Char('|') + QString::number(bucket);
     if (const auto it = pathCache_.constFind(cacheKey); it != pathCache_.cend()) {
         return it.value();
+    }
+    const QString custom = QStringLiteral(":/ct/%1_color.svg").arg(name);
+    if (QFile::exists(custom)) {
+        pathCache_.insert(cacheKey, custom);
+        return custom;
     }
     const QDir directory(iconDirectory());
     QString resolved;

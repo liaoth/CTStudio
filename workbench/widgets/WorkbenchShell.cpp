@@ -612,6 +612,10 @@ bool WorkbenchShell::addCommand(const QString &id, QAction *action,
         if (!menu) {
             menu = new QMenu(menuName, panel);
             menu->setIcon(action->icon());
+            QObject::connect(action, &QAction::changed, menu, [menu, action] {
+                if (menu->icon().cacheKey() != action->icon().cacheKey())
+                    menu->setIcon(action->icon());
+            });
             panel->append(menu->menuAction(), false);
             d_->commandMenus.insert(key, menu);
         }

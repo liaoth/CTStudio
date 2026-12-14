@@ -65,6 +65,12 @@ void SettingsStore::setValue(const QString &moduleId, const QString &key,
     settings_->setValue(fullKey, value);
 }
 
+void SettingsStore::remove(const QString &moduleId, const QString &key) {
+    const QString fullKey = checkedSegment(moduleId) + QLatin1Char('/') + checkedSegment(key);
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_->remove(fullKey);
+}
+
 void SettingsStore::removeModule(const QString &moduleId) {
     const QString mod = checkedSegment(moduleId);
     std::lock_guard<std::mutex> lock(mutex_);

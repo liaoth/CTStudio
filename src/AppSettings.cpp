@@ -22,6 +22,10 @@ public:
         const int slash = path.indexOf(QLatin1Char('/'));
         store_.setValue(path.left(slash), path.mid(slash + 1), value);
     }
+    void remove(const QString &path) {
+        const int slash = path.indexOf(QLatin1Char('/'));
+        store_.remove(path.left(slash), path.mid(slash + 1));
+    }
     void clear() { store_.clear(); }
     void sync() { store_.sync(); }
     QString filePath() const { return store_.filePath(); }
@@ -59,6 +63,7 @@ AppSettings &AppSettings::instance() {
 AppSettings::AppSettings() {
     settings_ = std::make_unique<ScopedSettingsAdapter>();
     filePath_ = settings_->filePath();
+    autoRefreshDevicePanels_ = acquisitionDefaults().autoRefreshDevicePanels;
 }
 
 AppSettings::~AppSettings() = default;
@@ -572,6 +577,7 @@ AppSettings::AcquisitionDefaults AppSettings::acquisitionDefaults() const {
 }
 
 void AppSettings::setAcquisitionDefaults(const AcquisitionDefaults &defaults) {
+    autoRefreshDevicePanels_ = defaults.autoRefreshDevicePanels;
     settings_->setValue(QStringLiteral("acquisition/uiDefaultsV1"), QVariantMap{
         {QStringLiteral("scanFlow"), defaults.scanFlow},
         {QStringLiteral("samples"), defaults.samples},
@@ -589,7 +595,9 @@ QVariantMap AppSettings::filterDefaults(const QString &id) const {
 }
 
 void AppSettings::setFilterDefaults(const QString &id, const QVariantMap &params) {
-    settings_->setValue(QStringLiteral("filterDefaultsV1/") + QString::fromLatin1(id.toUtf8().toHex()), params);
+    const auto key = QStringLiteral("filterDefaultsV1/") + QString::fromLatin1(id.toUtf8().toHex());
+    if (params.isEmpty()) settings_->remove(key);
+    else settings_->setValue(key, params);
 }
 
 QString AppSettings::customRawPresetsJson() const {
@@ -631,6 +639,7 @@ void AppSettings::save() { settings_->sync(); }
 
 void AppSettings::reset() {
     settings_->clear();
+    autoRefreshDevicePanels_ = true;
     settings_->sync();
 }
 

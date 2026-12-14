@@ -27,6 +27,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
+#include <QMenu>
 #include <QProcess>
 #include <QDir>
 #include <QScopeGuard>
@@ -507,6 +508,17 @@ TEST(WorkbenchKitTest, ShellShortcutsWorkAcrossRibbonPagesAndFloatingWindows) {
     ASSERT_TRUE(shell.addCommand(QStringLiteral("test.menu"), menuAct,
                                  {QStringLiteral("设备页"), QStringLiteral("急停"),
                                   workbench::CommandSize::MenuOnly, QStringLiteral("菜单")}));
+
+    QMenu *parentMenu = nullptr;
+    for (auto *menu : shell.window()->findChildren<QMenu *>())
+        if (menu->actions().contains(menuAct)) parentMenu = menu;
+    ASSERT_NE(parentMenu, nullptr);
+    for (auto color : {Qt::blue, Qt::white, Qt::black}) {
+        QPixmap sample(16, 16);
+        sample.fill(color);
+        menuAct->setIcon(QIcon(sample));
+        EXPECT_EQ(parentMenu->menuAction()->icon().cacheKey(), menuAct->icon().cacheKey());
+    }
 
     auto *floatContent = new QWidget;
     auto *floatEdit = new QLineEdit(floatContent);

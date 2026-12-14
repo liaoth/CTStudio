@@ -24,6 +24,7 @@ public:
                    const QVariant &fallback = {}) const;
     void setValue(const QString &moduleId, const QString &key,
                   const QVariant &value);
+    void remove(const QString &moduleId, const QString &key);
     void removeModule(const QString &moduleId);
     void clear();
     void sync();

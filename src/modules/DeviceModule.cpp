@@ -272,7 +272,7 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
         }
         if (source_ && source_->isVisible()) source_->refreshFromRuntime();
         if (context || busy || runtime_->acquisition().autoExposure().active() ||
-            AppSettings::instance().acquisitionDefaults().autoRefreshDevicePanels) {
+            AppSettings::instance().autoRefreshDevicePanels()) {
             if (detector_ && detector_->isVisible()) detector_->refreshFromRuntime();
             if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
         }

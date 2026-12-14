@@ -157,6 +157,9 @@ TEST(CtMigration, GroupLaunchersAndApplyBoundaries) {
     auto *radius = dialog.findChild<QSpinBox *>(QStringLiteral("denoise.mean.radius"));
     ASSERT_TRUE(algorithms && radius);
     EXPECT_EQ(algorithms->currentData().toString(), QStringLiteral("denoise.mean"));
+    buttons->button(QDialogButtonBox::Apply)->click();
+    for (int n=0; n<algorithms->count(); ++n)
+        EXPECT_TRUE(preferences.filterDefaults(algorithms->itemData(n).toString()).isEmpty());
     radius->setValue(7);
     dialog.openForGroup(QCoreApplication::translate("CtStudio", "Acquisition"),
                         QCoreApplication::translate("CtStudio", "Scan Control"));
@@ -184,8 +187,81 @@ TEST(CtMigration, GroupLaunchersAndApplyBoundaries) {
     buttons->button(QDialogButtonBox::Cancel)->click();
     EXPECT_EQ(preferences.closeAction(), Mode::Tray);
     EXPECT_EQ(preferences.filterDefaults(QStringLiteral("denoise.mean")).value(QStringLiteral("radius")).toInt(), 7);
+    ct::SettingsDialog resetDialog(shell.window(), nullptr, &shell.commands());
+    resetDialog.openForCommand(QStringLiteral("ct.proc.denoise.mean"));
+    auto *box = resetDialog.findChild<QDialogButtonBox *>();
+    ASSERT_NE(box, nullptr);
+    box->button(QDialogButtonBox::RestoreDefaults)->click();
+    box->button(QDialogButtonBox::Apply)->click();
+    EXPECT_TRUE(preferences.filterDefaults(QStringLiteral("denoise.mean")).isEmpty());
+    for (int i=0; i<2; ++i)
+        resetDialog.openForGroup(QStringLiteral("Image"), QCoreApplication::translate("CtStudio", "Display Adjustments"));
+    EXPECT_EQ(resetDialog.findChildren<QPushButton *>(QStringLiteral("settingsJump.ct.display.wl_hist")).size(), 1);
     preferences.setCloseAction(Mode::Exit);
     EXPECT_EQ(preferences.closeAction(), Mode::Exit);
+}
+
+TEST(CtMigration, LiveRibbonFontAndLocalizedSettings) {
+    auto &prefs = ct::AppSettings::instance();
+    auto &tm = ct::ui::ThemeManager::instance();
+    const int originalScale = prefs.fontScale();
+    const auto locale = ct::i18n::activeLocale();
+    const auto cleanup = qScopeGuard([&] {
+        prefs.setFontScale(originalScale);
+        ct::i18n::installTranslators(*qApp, locale);
+        tm.refreshAppearance();
+    });
+    const auto output = qEnvironmentVariable("CTSTUDIO_REVIEW_OUT");
+    if (!output.isEmpty()) ASSERT_TRUE(QDir().mkpath(output));
+    for (const auto &lang : {QStringLiteral("zh_CN"), QStringLiteral("en_US")}) {
+        ct::i18n::installTranslators(*qApp, lang);
+        workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+        ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+        ct::ImageModule images(shell);
+        ASSERT_TRUE(shell.registerModule(images));
+        shell.window()->resize(1280,720);
+        shell.window()->show();
+        ASSERT_FALSE(shell.pageTitles().isEmpty());
+        ASSERT_TRUE(shell.setCurrentPage(shell.pageTitles().first()));
+        for (int percent : {100, 125, 100}) {
+            prefs.setFontScale(percent);
+            tm.refreshAppearance();
+            QTest::qWait(50);
+            int visible = 0;
+            for (auto *b : shell.window()->findChildren<QToolButton *>(QStringLiteral("ribbonCommand"))) {
+                if (!b->isVisible()) continue;
+                ++visible;
+                const auto rect = b->property("labelRect").toRect();
+                EXPECT_TRUE(b->rect().contains(rect));
+                EXPECT_GE(rect.width(), b->fontMetrics().horizontalAdvance(b->text().remove('&').simplified()));
+            }
+            EXPECT_GT(visible,0);
+            if (!output.isEmpty())
+                EXPECT_TRUE(shell.window()->grab(QRect(0,0,1280,220)).save(
+                    QDir(output).filePath(lang+QString::number(percent)+".png")));
+        }
+        ct::SettingsDialog dialog(shell.window(), nullptr, &shell.commands());
+        dialog.show();
+        for (const auto &id : {QStringLiteral("ct.app.quit"),QStringLiteral("ct.image.new"),
+                               QStringLiteral("ct.proc.denoise.mean")}) {
+            dialog.openForCommand(id);
+            QTest::qWait(40);
+            QStringList labels;
+            for (auto *label : dialog.findChildren<QLabel *>())
+                if (label->isVisible()) labels << label->text();
+            const auto text = labels.join(' ');
+            const bool en = lang == QStringLiteral("en_US");
+            if (id == QStringLiteral("ct.app.quit"))
+                EXPECT_TRUE(text.contains(en ? QStringLiteral("When clicking Close") : QStringLiteral("点击关闭按钮")));
+            if (id == QStringLiteral("ct.image.new")) {
+                EXPECT_TRUE(text.contains(en ? QStringLiteral("RAW import") : QStringLiteral("导入 RAW")));
+                EXPECT_TRUE(text.contains(en ? QStringLiteral("Default directories") : QStringLiteral("默认目录")));
+            }
+            if (id == QStringLiteral("ct.proc.denoise.mean"))
+                EXPECT_TRUE(text.contains(en ? QStringLiteral("Filter radius") : QStringLiteral("滤波半径")));
+            if (!output.isEmpty()) EXPECT_TRUE(dialog.grab().save(QDir(output).filePath(lang+id+".png")));
+        }
+    }
 }
 
 TEST(CtMigration, RibbonMatrix) {
