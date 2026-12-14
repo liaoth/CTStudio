@@ -96,3 +96,5 @@ CtMigration.EveryRibbonLauncherOpensItsGroupSettings 遍历已注册角标，在
 CtMigration.RibbonMatrix 仅在设置 CTSTUDIO_RIBBON_OUT 后运行。每个 QT_SCALE_FACTOR（1、1.25、1.5、1.75、2）用不同输出目录。测试实际创建模拟主窗口，切换中英文、四套主题、四种窗口状态和八个页签，记录 matrix.csv、截图以及启动器常态和悬停样本。CTSTUDIO_RIBBON_QUICK 只用于开发时预览。EveryRibbonLauncherOpensItsGroupSettings 覆盖 35 个角标和 3 个合并后的辅助定位按钮。进程级缩放测试无法替代在不同 DPI 物理显示器间拖动窗口。
 
 本轮 Release 截图位于 out/acceptance/ribbon-final。index.html 对照中英文发布包整窗和矩阵截图。matrix-all.csv 包含 1280 行数据，合计 13988 次可见命令按钮与 5600 次分组角标检查。CTSTUDIO_LAUNCHER_LOCALE 决定独立点击测试使用的语言，本次 125% 与 200% 使用 en_US，另三档使用 zh_CN。测试还验证了原命令经嵌套菜单的可达性、1280 宽度悬停反馈，以及 200% 下启动器笔画与主题强调色的一致性。标题栏命令搜索检查主窗口的动作绑定。发布包在解压目录中用 --ui-snapshot 和 --software-render 复验。
+
+2026-12-12 · Windows x64 Release · Qt 6.11.0。CtMigration.GroupLaunchersAndApplyBoundaries 检查关闭到托盘的默认值、显式任务栏偏好和恢复默认值。模拟运行 CTStudio.exe --no-restore --software-render，发送关闭请求后检查窗口隐藏且进程存活，Windows UI Automation 验证 SystemTray.NormalButton 可见并触发恢复，Ctrl+Q 正常退出。本机已为该路径开启托盘图标常显。截图见 out/acceptance/tray-check/closed.png，系统常显偏好不随部署包迁移。

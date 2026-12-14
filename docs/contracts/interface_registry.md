@@ -68,7 +68,7 @@ ImageCanvas 可选 `onFormatMeasurementCallout` 仅替换 ROI 的呈现文字，
 
 WorkbenchShell::movePage(pageId, index) 按稳定 ID 移动已注册页面。setGroupOption(page, group, action) 绑定已存在分组，调用方维护 QAction 生命周期，失败返回 false。SettingsDialog::openForCommand 按命令定位，onApplied 在设置保存后刷新已打开文档。ct.image.rotate_copy 对静态图像后台创建顺时针 90° 副本，保留像素类型、有效位和像素间距，不复制原图标注。
 
-AppSettings 使用 general/closeActionV1（taskbar、tray、exit）。旧值 false 保留退出，其余首次迁移到任务栏。filterDefaultsV1 按算法 ID 存储参数映射，读取以算法定义的键、范围和类型为准。processing/calibrationDirectory 和 frameAverageMode 分别设置校准文件起始目录与离线平均模式。
+AppSettings 使用 general/closeActionV1（taskbar、tray、exit）。保留已经保存的三种选择。无 V1 值时，旧值 false 保留退出，true 或未设置时默认关闭到系统托盘。filterDefaultsV1 按算法 ID 存储参数映射，读取以算法定义的键、范围和类型为准。processing/calibrationDirectory 和 frameAverageMode 分别设置校准文件起始目录与离线平均模式。
 
 SettingsDialog::openForGroup(page, group) 按已注册分组打开对应设置页，纯操作组显示该组快捷键。acquisition/uiDefaultsV1 存储采集配方和 AEOS 的界面默认值、按设备组合选择的档案及空闲设备面板刷新偏好。新建面板时读取配方默认值，角色锁定和批准配方约束仍由原流程执行。该配置不参与设备联锁判定。
 

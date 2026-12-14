@@ -378,9 +378,10 @@ void SettingsDialog::buildUi() {
     CardBuilder confirmCard(workspace, QStringLiteral("关闭与操作确认"), this);
     closeActionCombo_ = new QComboBox(this);
     closeActionCombo_->setObjectName(QStringLiteral("CloseAction"));
-    closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Minimize to taskbar"), 2);
-    closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Minimize to tray"), 1);
-    closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Exit application"), 0);
+    using CloseAction = AppSettings::CloseAction;
+    closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Minimize to tray"), static_cast<int>(CloseAction::Tray));
+    closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Minimize to taskbar"), static_cast<int>(CloseAction::Taskbar));
+    closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Exit application"), static_cast<int>(CloseAction::Exit));
     confirmCard.addRow(QStringLiteral("点击关闭按钮 (×)"),
                        QCoreApplication::translate("CtStudio", "Choose what happens when the main window closes."),
                        closeActionCombo_);
@@ -391,10 +392,10 @@ void SettingsDialog::buildUi() {
         QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:taskbar")));
     });
     confirmCard.addRow(QCoreApplication::translate("CtStudio", "Tray icon visibility"),
-                       QCoreApplication::translate("CtStudio", "Windows controls which icons stay visible."), traySettings);
+                       QCoreApplication::translate("CtStudio", "To keep CTStudio beside the clock, drag its icon out of the hidden icons menu or enable it in taskbar settings."), traySettings);
 #endif
     connect(closeActionCombo_, &QComboBox::currentIndexChanged, this, [this] {
-        trayNoticeCheck_->setEnabled(closeActionCombo_->currentData().toInt() == 1);
+        trayNoticeCheck_->setEnabled(closeActionCombo_->currentData().toInt() == static_cast<int>(CloseAction::Tray));
     });
     confirmCard.addRow(QStringLiteral("最小化到托盘时提示"),
                        QStringLiteral("首次缩小为系统托盘图标时显示一次气泡提醒"),
@@ -1764,7 +1765,7 @@ void SettingsDialog::resetToDialogDefaults() {
             maximizeCheck_->setChecked(true);
         }
         if (!scoped || sectionAnchor_ == closeActionCombo_ || sectionAnchor_ == confirmMultipleCheck_) {
-            closeActionCombo_->setCurrentIndex(0);
+            closeActionCombo_->setCurrentIndex(closeActionCombo_->findData(static_cast<int>(AppSettings::CloseAction::Tray)));
             trayNoticeCheck_->setChecked(true);
             confirmMultipleCheck_->setChecked(true);
             confirmExitCheck_->setChecked(false);

@@ -74,7 +74,7 @@
     <message><source>Choose what happens when the main window closes.</source><translation>Choose what happens when the main window closes.</translation></message>
     <message><source>Taskbar settings</source><translation>Taskbar settings</translation></message>
     <message><source>Tray icon visibility</source><translation>Tray icon visibility</translation></message>
-    <message><source>Windows controls which icons stay visible.</source><translation>Windows controls which icons stay visible.</translation></message>
+    <message><source>To keep CTStudio beside the clock, drag its icon out of the hidden icons menu or enable it in taskbar settings.</source><translation>To keep CTStudio beside the clock, drag its icon out of the hidden icons menu or enable it in taskbar settings.</translation></message>
     <message><source>RAW import RAW</source><translation>RAW import RAW</translation></message>
     <message><source>Header bytes</source><translation>Header bytes</translation></message>
     <message><source>Pixel type</source><translation>Pixel type</translation></message>

@@ -110,7 +110,11 @@ TEST(CtMigration, GroupLaunchersAndApplyBoundaries) {
     preferences.reset();
     const auto cleanup = qScopeGuard([&] { preferences.reset(); });
     using Mode = ct::AppSettings::CloseAction;
+    EXPECT_EQ(preferences.closeAction(), Mode::Tray);
+    EXPECT_TRUE(preferences.minimizeToTrayOnClose());
+    preferences.setCloseAction(Mode::Taskbar);
     EXPECT_EQ(preferences.closeAction(), Mode::Taskbar);
+    EXPECT_FALSE(preferences.minimizeToTrayOnClose());
     workbench::WorkbenchShell shell(info(QStringLiteral("options")));
     ct::ImageModule images(shell);
     ct::DeviceModule devices(shell);
@@ -137,7 +141,9 @@ TEST(CtMigration, GroupLaunchersAndApplyBoundaries) {
     ASSERT_TRUE(nav && mode && buttons);
     dialog.openForCommand(QStringLiteral("ct.settings.interaction"));
     EXPECT_EQ(nav->currentRow(), 1);
-    mode->setCurrentIndex(mode->findData(1));
+    EXPECT_EQ(mode->currentData().toInt(), static_cast<int>(Mode::Taskbar));
+    buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+    EXPECT_EQ(mode->currentData().toInt(), static_cast<int>(Mode::Tray));
     auto *width = dialog.findChild<QSpinBox *>(QStringLiteral("RawDefaultWidth"));
     ASSERT_NE(width, nullptr);
     width->setValue(1536);

@@ -72,4 +72,4 @@
 
 ## 功能区和设置更新（2026-12-12）
 
-工作流程功能区由 src/modules 下的 RibbonBuilder、DeviceModule、LogAndSettingsModules 组合。功能区入口与常驻应用设置共用 SettingsDialog。应用标识在 resources/brand，彩色图标由 IconManager 和设计令牌提供。默认关闭方式为任务栏最小化。
+工作流程功能区由 src/modules 下的 RibbonBuilder、DeviceModule、LogAndSettingsModules 组合。功能区入口与常驻应用设置共用 SettingsDialog。应用标识在 resources/brand，彩色图标由 IconManager 和设计令牌提供。默认关闭到系统托盘，托盘不可用时最小化到任务栏。

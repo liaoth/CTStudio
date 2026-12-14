@@ -116,12 +116,12 @@ AppSettings::CloseAction AppSettings::closeAction() const {
     if (!settings_->value(key).isValid()) {
         // Legacy tray was the default. Preserve explicitly configured full exit.
         return boolValue("general/minimizeToTrayOnClose", true)
-            ? CloseAction::Taskbar : CloseAction::Exit;
+            ? CloseAction::Tray : CloseAction::Exit;
     }
     const QString value = settings_->value(key).toString();
     if (value == QStringLiteral("exit")) return CloseAction::Exit;
-    if (value == QStringLiteral("tray")) return CloseAction::Tray;
-    return CloseAction::Taskbar;
+    if (value == QStringLiteral("taskbar")) return CloseAction::Taskbar;
+    return CloseAction::Tray;
 }
 
 void AppSettings::setCloseAction(CloseAction action) {

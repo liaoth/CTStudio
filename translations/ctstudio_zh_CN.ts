@@ -76,7 +76,7 @@
     <message><source>Choose what happens when the main window closes.</source><translation>选择主窗口关闭时的行为</translation></message>
     <message><source>Taskbar settings</source><translation>任务栏设置</translation></message>
     <message><source>Tray icon visibility</source><translation>托盘图标显示</translation></message>
-    <message><source>Windows controls which icons stay visible.</source><translation>托盘图标是否始终可见由 Windows 控制。</translation></message>
+    <message><source>To keep CTStudio beside the clock, drag its icon out of the hidden icons menu or enable it in taskbar settings.</source><translation>要让 CTStudio 常显在时钟旁，可将图标从隐藏区拖出，或在任务栏设置中开启 CTStudio。</translation></message>
     <message><source>RAW import RAW</source><translation>导入</translation></message>
     <message><source>Header bytes</source><translation>文件头字节数</translation></message>
     <message><source>Pixel type</source><translation>像素类型</translation></message>
