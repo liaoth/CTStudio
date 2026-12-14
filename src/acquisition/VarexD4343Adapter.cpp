@@ -1,4 +1,5 @@
 #include "VarexD4343Adapter.h"
+#include "AutoExposure.h"
 
 #include <varex4343he/Detector.h>
 
@@ -116,6 +117,7 @@ struct VarexD4343Adapter::Impl {
     DetectorConfigureParams activeCfg;
     CorrectionState corrState{false, true, true, true, false, false};
     std::uint64_t currentEpoch = 0;
+    std::uint64_t contextRevision = 0;
     std::string activeRunId;
     PairId activePair = PairId::P300_AREA;
     bool staleOverride = false;
@@ -124,6 +126,7 @@ struct VarexD4343Adapter::Impl {
     double simKv = 120.0;
     double simMicroAmp = 150.0;
     double simAngleDeg = 0.0;
+    bool simCalibratedExposureModel = false;
     std::deque<PendingTrigger> pendingHwTriggers;
     std::deque<ImageFrame> externalTrigFrames;
 
@@ -206,6 +209,7 @@ DetectorSnapshot VarexD4343Adapter::snapshot() const {
     snap.acquiring = (raw.state == varex4343he::State::Acquiring);
     snap.calibrating = (raw.state == varex4343he::State::Calibrating);
     snap.acquisitionEpoch = impl_->currentEpoch;
+    snap.contextRevision = impl_->contextRevision;
     snap.activeConfig = impl_->activeCfg;
     snap.correctionState = impl_->corrState;
     snap.internalCalibrationAvailable = raw.device.calibration.available;
@@ -251,6 +255,7 @@ DetectorSnapshot VarexD4343Adapter::snapshot() const {
 }
 
 CommandResult VarexD4343Adapter::connect() {
+    {std::lock_guard<std::mutex> lock(impl_->mutex);++impl_->contextRevision;}
     varex4343he::ConnectionOptions conn;
     conn.sdkDirectory = impl_->opts.sdkDirectory;
     conn.configurationDirectory = impl_->opts.configDirectory;
@@ -269,6 +274,7 @@ CommandResult VarexD4343Adapter::connect() {
 CommandResult VarexD4343Adapter::disconnect() {
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        ++impl_->contextRevision;
         impl_->pendingHwTriggers.clear();
         impl_->externalTrigFrames.clear();
     }
@@ -279,6 +285,7 @@ CommandResult VarexD4343Adapter::disconnect() {
 
 CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params,
                                            const CommandRequest &req) {
+    {std::lock_guard<std::mutex> lock(impl_->mutex);++impl_->contextRevision;}
     varex4343he::AcquisitionOptions vopt;
     vopt.mode = params.modeId;
     vopt.frameRate = params.rateHz;
@@ -336,6 +343,7 @@ CommandResult VarexD4343Adapter::start(std::uint64_t acquisitionEpoch,
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->currentEpoch = acquisitionEpoch;
+        ++impl_->contextRevision;
         impl_->activeRunId = req.runId;
         impl_->activePair = req.lease.pair;
         impl_->pendingHwTriggers.clear();
@@ -476,8 +484,11 @@ std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds
         out.width = w;
         out.height = h;
         out.strideBytes = static_cast<std::size_t>(w) * sizeof(std::uint16_t);
-        out.pixels = makePhantomFrame(w, h, impl_->simKv, impl_->simMicroAmp,
-                                      impl_->simAngleDeg, vframe->sequence);
+        out.pixels = impl_->simCalibratedExposureModel
+            ? std::make_shared<const std::vector<std::uint16_t>>(aeos::simulateProjection(
+                w,h,impl_->simKv,impl_->simMicroAmp,impl_->simAngleDeg,vframe->sequence))
+            : makePhantomFrame(w, h, impl_->simKv, impl_->simMicroAmp,
+                               impl_->simAngleDeg, vframe->sequence);
     } else {
         out.pixels = vframe->pixels;
     }
@@ -525,11 +536,12 @@ CommandResult VarexD4343Adapter::confirmCalibrationXRay(bool xrayOn) {
 }
 
 void VarexD4343Adapter::setSimulatedPhantomContext(double kv, double microAmp,
-                                                   double angleDeg) {
+                                                 double angleDeg, bool calibratedExposureModel) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->simKv = kv;
     impl_->simMicroAmp = microAmp;
     impl_->simAngleDeg = angleDeg;
+    impl_->simCalibratedExposureModel = calibratedExposureModel && !impl_->opts.useRealHardware;
 }
 
 void VarexD4343Adapter::setSimulateStaleSnapshot(bool stale) {

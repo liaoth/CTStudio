@@ -462,6 +462,9 @@ struct DetectorSnapshot {
     bool acquiring = false;
     bool calibrating = false;
     std::uint64_t acquisitionEpoch = 0;
+    // Monotonic across connect/configure/start attempts; unlike the active epoch,
+    // this is not reset by stop. Zero means this adapter does not expose it.
+    std::uint64_t contextRevision = 0;
     DetectorConfigureParams activeConfig;
     CorrectionState correctionState;
     bool internalCalibrationAvailable = false;
@@ -745,6 +748,7 @@ struct LineBlock {
 // ---------------------------------------------------------------------------
 
 struct GeometryConfig {
+    bool operator==(const GeometryConfig &) const = default;
     std::string version = "geom-v1";
     PairId pair = PairId::P300_AREA;
     double sodMm = 200.0; // Source-to-Object Distance
@@ -758,6 +762,7 @@ struct GeometryConfig {
 };
 
 struct CalibrationRecord {
+    bool operator==(const CalibrationRecord &) const = default;
     std::string version = "cal-v1";
     PairId pair = PairId::P300_AREA;
     std::string sourceSerial;
@@ -780,6 +785,7 @@ struct CalibrationRecord {
 };
 
 struct PairProfile {
+    bool operator==(const PairProfile &) const = default;
     PairId pair = PairId::P300_AREA;
     std::string profileVersion = "pair-v1";
     std::string expectedSourceSerial;

@@ -170,6 +170,8 @@ struct RunStore::Impl {
     std::string devicesSha256;
     std::string geometrySha256;
     std::string calibrationSha256;
+    std::string autoExposureReportSha256;
+    std::string autoExposureContextSha256;
 
     int openChunkIndex = 0;
     std::filesystem::path openChunkPartPath;
@@ -231,6 +233,11 @@ struct RunStore::Impl {
         m.insert(QStringLiteral("devicesSha256"), QString::fromStdString(devicesSha256));
         m.insert(QStringLiteral("geometrySha256"), QString::fromStdString(geometrySha256));
         m.insert(QStringLiteral("calibrationSha256"), QString::fromStdString(calibrationSha256));
+        if(!autoExposureReportSha256.empty()) {
+            m.insert("sessionType","AutoExposure");
+            m.insert("autoExposureReportSha256",QString::fromStdString(autoExposureReportSha256));
+            m.insert("autoExposureContextSha256",QString::fromStdString(autoExposureContextSha256));
+        }
 
         const auto startMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  startedAt.time_since_epoch())
@@ -506,6 +513,7 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
     impl_->runDir = targetRunDir;
     impl_->openChunkIndex = 0;
     impl_->committedChunks.clear();
+    impl_->autoExposureReportSha256.clear();impl_->autoExposureContextSha256.clear();
 
     RunCounts initCounts{plannedSamples, std::nullopt, 0, 0, 0};
     std::string mErr;
@@ -521,6 +529,20 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
         return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
                                "openPartFiles", partErr);
     }
+    return ErrorInfo::none();
+}
+
+ErrorInfo RunStore::writeAutoExposureReport(const QJsonObject &report) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if(!impl_->active||impl_->injectedWriteFail)
+        return ErrorInfo::make(ErrorCategory::Storage,"RunStore","AEOSReport","寻优报告未激活或写盘失败");
+    std::string err;
+    if(!atomicWriteJson(impl_->runDir/"auto-exposure.json",report,&err))
+        return ErrorInfo::make(ErrorCategory::Storage,"RunStore","AEOSReport",err);
+    impl_->autoExposureReportSha256=sha256File(impl_->runDir/"auto-exposure.json");
+    impl_->autoExposureContextSha256=sha256File(impl_->runDir/"aeos-context.json");
+    if(impl_->autoExposureReportSha256.empty()||impl_->autoExposureContextSha256.empty())
+        return ErrorInfo::make(ErrorCategory::Storage,"RunStore","AEOSReport","报告或冻结上下文无法校验");
     return ErrorInfo::none();
 }
 
@@ -903,6 +925,12 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
         checkSnapshot("devices.json", QStringLiteral("devicesSha256"));
         checkSnapshot("geometry.json", QStringLiteral("geometrySha256"));
         checkSnapshot("calibration.json", QStringLiteral("calibrationSha256"));
+        if(obj.value("sessionType").toString()=="AutoExposure") {
+            if(obj.value("autoExposureReportSha256").toString().isEmpty()||obj.value("autoExposureContextSha256").toString().isEmpty())
+                integrityErrors.push_back("AEOS 报告或上下文摘要缺失");
+            checkSnapshot("auto-exposure.json","autoExposureReportSha256");
+            checkSnapshot("aeos-context.json","autoExposureContextSha256");
+        }
 
         std::uint64_t verifiedSamples = 0;
         const auto chunks = obj.value(QStringLiteral("committedChunks")).toArray();

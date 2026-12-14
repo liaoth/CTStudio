@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DomainTypes.h"
+#include "AutoExposure.h"
 
 #include <filesystem>
 #include <memory>
@@ -47,6 +48,12 @@ public:
     // Config persistence with strict formatVersion=1 validation (T22).
     ErrorInfo saveToFile(const std::filesystem::path &path) const;
     ErrorInfo loadFromFile(const std::filesystem::path &path);
+
+    // AEOS profiles are separate versioned files; legacy catalog schema remains readable.
+    std::vector<aeos::Profile> autoExposureProfiles(PairId pair) const;
+    std::optional<aeos::Profile> autoExposureProfile(const QString &id) const;
+    CommandResult importAutoExposureProfile(const QString &path, QString *outId = nullptr);
+    CommandResult setAutoExposureProfile(aeos::Profile profile);
 
 private:
     struct Impl;

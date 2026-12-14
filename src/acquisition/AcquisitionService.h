@@ -14,6 +14,8 @@
 
 namespace ct::acq {
 
+class AutoExposureSession;
+
 struct PreviewImagePacket {
     std::string runId;
     PairId pair = PairId::P300_AREA;
@@ -84,6 +86,7 @@ public:
 
     void setRunStoreWriteFailureForTest(bool fail);
     void setStateChangedCallback(std::function<void()> cb);
+    AutoExposureSession &autoExposure();
 
 private:
     struct Impl;

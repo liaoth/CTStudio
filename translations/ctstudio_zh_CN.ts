@@ -3,6 +3,11 @@
 <TS version="2.1" language="zh_CN">
 <context>
     <name>CtStudio</name>
+    <message><source>Exposure Optimization</source><translation>曝光寻优</translation></message>
+    <message><source>Device module shutdown</source><translation>设备模块关闭</translation></message>
+    <message><source>Session locked</source><translation>会话已锁定</translation></message>
+    <message><source>Acquisition conditions changed; run exposure optimization again.</source><translation>采集条件已修改，请重新进行曝光寻优。</translation></message>
+    <message><source>AEOS %1 v%2: step CT %3 projections / %4 degrees; %5 Hz / mode %6 / average %7 frames.</source><translation>AEOS %1 v%2：步进 CT %3 投影 / %4°；%5 Hz / 模式 %6 / 平均 %7 帧。</translation></message>
     <message>
         <source> (%1 s remaining)</source>
         <translation>（剩余 %1 秒）</translation>

@@ -206,7 +206,8 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
     mainPen.setCapStyle(Qt::RoundCap);
     mainPen.setJoinStyle(Qt::RoundJoin);
     if (isDraft) mainPen.setStyle(Qt::DashLine);
-    const QString calloutText = formatMeasurementCallout(item, pixelSpacingMm());
+    const QString calloutText = onFormatMeasurementCallout
+        ? onFormatMeasurementCallout(item) : formatMeasurementCallout(item, pixelSpacingMm());
 
     painter.save();
     painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);

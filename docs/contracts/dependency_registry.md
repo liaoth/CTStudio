@@ -1,5 +1,7 @@
 # 依赖与许可登记
 
+AEOS 核心/会话/档案工具沿用 Qt6::Core 与设备适配，未新增第三方依赖。对话框在应用层使用 Widgets/ImageCanvas，测试用 Qt6::Test/GoogleTest。采集核心不依赖 QWidget/OpenCV/ITK。厂商 SDK 缺失明确不可用，不自动下载或复制原件。
+
 | 依赖 | 固定方式/许可来源 | 交付要求 |
 | --- | --- | --- |
 | Qt6 Widgets/Core/Gui/Svg（测试附加 Test） | 外部安装，支持范围由CMake声明；实际验收Qt6.11（`Qt6::Test` 仅在 `BUILD_TESTING=ON` 时用于测试目标，如 `CtMigrationTest`） | QWindowKit需要匹配private headers；使用者核对所用Qt许可和部署插件 |
