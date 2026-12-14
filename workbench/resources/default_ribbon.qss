@@ -51,18 +51,18 @@ SARibbonTabBar::tab:selected {
   font-weight: 600;
   border-bottom: 2px solid @ACCENT;
 }
-SARibbonToolButton {
+SARibbonToolButton, QToolButton#ribbonCommand {
   color: @TEXT;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 6px;
   padding: 3px 6px;
 }
-SARibbonToolButton:hover {
+SARibbonToolButton:hover, QToolButton#ribbonCommand:hover {
   background: @HOVER;
   border-color: @BORDER;
 }
-SARibbonToolButton:pressed {
+SARibbonToolButton:pressed, QToolButton#ribbonCommand:pressed {
   background: @BORDER;
 }
 QLabel#WorkbenchTitleContext {

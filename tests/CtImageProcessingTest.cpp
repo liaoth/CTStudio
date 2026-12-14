@@ -357,9 +357,9 @@ TEST(CtImageProcessing, PerWindowIndependentUndoRedoAndRibbonArchitecture) {
 
     // Verify dedicated top-level Ribbon pages exist (8-page layout) and NO left dock panel was added
     const QStringList pages = shell.pageTitles();
-    EXPECT_TRUE(pages.contains(QStringLiteral("图像增强与校准")));
-    EXPECT_TRUE(pages.contains(QStringLiteral("高级复原与融合")));
-    EXPECT_TRUE(pages.contains(QStringLiteral("测量工具")));
+    EXPECT_TRUE(pages.contains(QStringLiteral("增强与校准")));
+    EXPECT_TRUE(pages.contains(QStringLiteral("复原与融合")));
+    EXPECT_TRUE(pages.contains(QStringLiteral("测量")));
     EXPECT_FALSE(shell.isPanelVisible(QStringLiteral("panel.imageproc")));
 
     // Open two independent ImageWindow instances

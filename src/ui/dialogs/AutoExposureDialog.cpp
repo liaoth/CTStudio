@@ -1,3 +1,4 @@
+#include "AppSettings.h"
 #include "AutoExposureDialog.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "acquisition/AutoExposureSession.h"
@@ -140,6 +141,10 @@ AutoExposureDialog::AutoExposureDialog(acq::AcquisitionRuntime *rt,QWidget *pare
     canvas_->onMeasurementModified=[this](proc::MeasurementItem,proc::MeasurementItem){drawRegions();}; // edits require explicit reselect and commit
     const auto fitSettings=[settings,scroll]{settings->layout()->invalidate();settings->layout()->activate();scroll->setMinimumWidth(settings->minimumSizeHint().width()+scroll->verticalScrollBar()->sizeHint().width()+scroll->frameWidth()*2);};
     connect(&theme::Events::instance(),&theme::Events::changed,this,[form,angleForm,scroll,fitSettings]{form->setRowWrapPolicy(QFormLayout::WrapAllRows);angleForm->setRowWrapPolicy(QFormLayout::WrapAllRows);QTimer::singleShot(0,scroll,fitSettings);});
+    const auto defaults = AppSettings::instance().acquisitionDefaults();
+    mode_->setCurrentIndex(defaults.aeosMode);
+    search_->setCurrentIndex(defaults.aeosSearch);
+    budget_->setValue(defaults.aeosBudgetSeconds);
     refreshFromRuntime();
     fitSettings();
     const auto available=QGuiApplication::primaryScreen()->availableGeometry();resize(available.width()*4/5,available.height()*4/5);
@@ -147,7 +152,12 @@ AutoExposureDialog::AutoExposureDialog(acq::AcquisitionRuntime *rt,QWidget *pare
 void AutoExposureDialog::profiles() {
     if(!runtime_) return;
     const auto old=profile_->currentData();profile_->clear();for(const auto &p:runtime_->catalog().autoExposureProfiles(runtime_->devices().activePair()))profile_->addItem(p.id,p.id);
-    const int at=profile_->findData(old);if(at>=0)profile_->setCurrentIndex(at);
+    int at=profile_->findData(old);
+    if(at<0) {
+        const auto key=QString::number(static_cast<int>(runtime_->devices().activePair()));
+        at=profile_->findData(AppSettings::instance().acquisitionDefaults().aeosProfiles.value(key).toString());
+    }
+    if(at>=0)profile_->setCurrentIndex(at);
 }
 void AutoExposureDialog::feedback(const acq::CommandResult &r){if(!r.ok())status_->setText(QString::fromStdString(r.error.message));}
 void AutoExposureDialog::prepare(bool append) {

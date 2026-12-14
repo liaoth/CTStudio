@@ -4,6 +4,7 @@
 // default image directory, logging level and About information.
 
 #include <QDialog>
+#include <functional>
 #include <QHash>
 #include <QKeySequence>
 
@@ -33,6 +34,10 @@ public:
     explicit SettingsDialog(QWidget *parent = nullptr,
                             acq::AcquisitionRuntime *runtime = nullptr,
                             workbench::CommandRegistry *commands = nullptr);
+
+    void openForCommand(const QString &id);
+    void openForGroup(const QString &page, const QString &group);
+    std::function<void()> onApplied;
 
     static bool exportDiagnosticBundleInteractive(QWidget *parent,
                                                 acq::AcquisitionRuntime *runtime,
@@ -163,7 +168,30 @@ private:
     int originalDensity_ = 1;
     bool originalContrast_ = false;
     bool appearanceDirty_ = false;
-    bool committed_ = false;
+    void reveal(QWidget *control);
+    void loadAcquisitionDefaults();
+    void saveAcquisitionDefaults();
+    QComboBox *scanFlow_ = nullptr;
+    QSpinBox *scanSamples_ = nullptr;
+    QSpinBox *scanAverage_ = nullptr;
+    QSpinBox *scanDiscard_ = nullptr;
+    QComboBox *aeosMode_ = nullptr;
+    QComboBox *aeosSearch_ = nullptr;
+    QComboBox *aeosProfile_ = nullptr;
+    QSpinBox *aeosBudget_ = nullptr;
+    QCheckBox *deviceRefresh_ = nullptr;
+    QString aeosPairKey_;
+    QString shortcutCategory_;
+    QWidget *sectionAnchor_ = nullptr;
+    QLineEdit *calibrationDirectory_ = nullptr;
+    QComboBox *averageMode_ = nullptr;
+    QSpinBox *rawWidth_ = nullptr;
+    QSpinBox *rawHeight_ = nullptr;
+    QSpinBox *rawHeader_ = nullptr;
+    QCheckBox *rawEndian_ = nullptr;
+    QComboBox *rawType_ = nullptr;
+    QComboBox *algorithms_ = nullptr;
+    QVector<std::function<void(bool)>> algorithmBindings_;
     acq::AcquisitionRuntime *runtime_ = nullptr;
     workbench::CommandRegistry *commands_ = nullptr;
 };

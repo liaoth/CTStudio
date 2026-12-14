@@ -77,6 +77,7 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     refSynthModeCombo_->addItem(QStringLiteral("算术平均 (Mean)"), static_cast<int>(proc::FrameAverageMode::Mean));
     refSynthModeCombo_->addItem(QStringLiteral("逐像素中值 (Median)"), static_cast<int>(proc::FrameAverageMode::Median));
     refSynthModeCombo_->addItem(QStringLiteral("去极值截尾平均 (Trimmed)"), static_cast<int>(proc::FrameAverageMode::TrimmedMean));
+    refSynthModeCombo_->setCurrentIndex(AppSettings::instance().frameAverageMode());
     targetMeanSpin_ = new QDoubleSpinBox(dfTab);
     targetMeanSpin_->setRange(0.0, 65535.0);
     targetMeanSpin_->setDecimals(1);
@@ -234,6 +235,7 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     avgModeCombo_->addItem(QStringLiteral("算术平均 (Mean)"), static_cast<int>(proc::FrameAverageMode::Mean));
     avgModeCombo_->addItem(QStringLiteral("逐像素中值 (Median)"), static_cast<int>(proc::FrameAverageMode::Median));
     avgModeCombo_->addItem(QStringLiteral("去极值截尾平均 (Trimmed Mean)"), static_cast<int>(proc::FrameAverageMode::TrimmedMean));
+    avgModeCombo_->setCurrentIndex(AppSettings::instance().frameAverageMode());
     of->addRow(QStringLiteral("离线多帧合并模式："), avgModeCombo_);
 
     avgOpenNewWinCheck_ = new QCheckBox(QStringLiteral("在新图像窗口打开多帧平均结果"), offCard);
@@ -522,7 +524,9 @@ void CalibrationDialog::loadOrBuildDark(bool fromActiveWindow) {
     } else {
         filePaths = QFileDialog::getOpenFileNames(
             this, QStringLiteral("选择一幅或多幅暗场图像（将自动合成主暗场）"),
-            AppSettings::instance().lastImageDirectory(), io::openImageDialogFilter());
+            AppSettings::instance().calibrationDirectory().isEmpty()
+                ? AppSettings::instance().lastImageDirectory() : AppSettings::instance().calibrationDirectory(),
+            io::openImageDialogFilter());
         if (filePaths.isEmpty()) return;
         label = filePaths.size() == 1 ? QFileInfo(filePaths.first()).fileName()
                                       : QStringLiteral("%1 帧合成").arg(filePaths.size());
@@ -623,7 +627,9 @@ void CalibrationDialog::loadOrBuildFlat(bool fromActiveWindow) {
     } else {
         filePaths = QFileDialog::getOpenFileNames(
             this, QStringLiteral("选择一幅或多幅平场图像（将自动合成主平场）"),
-            AppSettings::instance().lastImageDirectory(), io::openImageDialogFilter());
+            AppSettings::instance().calibrationDirectory().isEmpty()
+                ? AppSettings::instance().lastImageDirectory() : AppSettings::instance().calibrationDirectory(),
+            io::openImageDialogFilter());
         if (filePaths.isEmpty()) return;
         label = filePaths.size() == 1 ? QFileInfo(filePaths.first()).fileName()
                                       : QStringLiteral("%1 帧合成").arg(filePaths.size());
@@ -950,7 +956,9 @@ void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
     } else {
         filePaths = QFileDialog::getOpenFileNames(
             this, QStringLiteral("选择多帧同尺寸图像执行平均"),
-            AppSettings::instance().lastImageDirectory(), io::openImageDialogFilter());
+            AppSettings::instance().calibrationDirectory().isEmpty()
+                ? AppSettings::instance().lastImageDirectory() : AppSettings::instance().calibrationDirectory(),
+            io::openImageDialogFilter());
         if (filePaths.size() < 2) {
             statusLabel_->setText(QStringLiteral("请至少选择 2 幅图像"));
             return;

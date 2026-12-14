@@ -16,6 +16,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 namespace ct {
 namespace {
@@ -28,6 +31,36 @@ QCache<QString, QPixmap> &iconPixmapCache() {
         qAddPostRoutine([]() { iconPixmapCache().clear(); });
     }
     return cache;
+}
+
+QColor functionalColor(const QString &name, bool dark, QColor fallback) {
+    static const auto palette = [] {
+        QFile file(QStringLiteral(":/ct/design/design-tokens.json"));
+        if (!file.open(QIODevice::ReadOnly)) return QJsonObject{};
+        return QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("iconColors")).toObject();
+    }();
+    static const auto roles = [] {
+        QHash<QString, QString> map;
+        const auto add = [&](const char *role, const char *names) {
+            for (const auto &item : QString::fromLatin1(names).split(QLatin1Char(' ')))
+                map.insert(item, QString::fromLatin1(role));
+        };
+        add("file", "archive document document_bullet_list document_table folder_open new open save save_copy bookmark_multiple");
+        add("image", "add subtract zoom_in zoom_out image image_edit image_multiple resize_image brightness_high brightness_low eye search data_histogram full_screen_maximize");
+        add("enhance", "image_sparkle sparkle filter photo_filter wand color image_shadow");
+        add("restore", "merge arrow_sync puzzle_piece slide_grid data_area");
+        add("measure", "circle circle_line draw_shape eraser hand_draw my_location oval pentagon rectangle_landscape ruler shapes triangle data_line data_trending");
+        add("device", "plug_connected pulse flash shield key lock_closed lock_open scan_dash person_swap");
+        add("start", "play checkmark_circle");
+        add("stop", "stop error_circle sign_out plug_disconnected");
+        add("file", "warning");
+        return map;
+    }();
+    const auto role = roles.value(name.section(QLatin1Char('.'), 0, 0), QStringLiteral("workspace"));
+    const QColor base(palette.value(role).toString());
+    if (!base.isValid() || ui::ThemeManager::instance().activeThemeKey().contains(
+            QStringLiteral("contrast"), Qt::CaseInsensitive)) return fallback;
+    return dark ? base.lighter(145) : base.darker(115);
 }
 
 class SvgTintedIconEngine final : public QIconEngine {
@@ -142,7 +175,7 @@ private:
         const QString &path = pickPath(logicalExtent);
         if (path.isEmpty()) return {};
         const QColor tint = colorForMode(mode);
-        const quint32 tintRgba = preserveColors_ ? 0u : static_cast<quint32>(tint.rgba());
+        const quint32 tintRgba = preserveColors_ && mode != QIcon::Disabled ? 0u : static_cast<quint32>(tint.rgba());
         const QString key = QStringLiteral("%1|%2x%3|%4|%5")
                                 .arg(path)
                                 .arg(physW)
@@ -172,7 +205,7 @@ private:
                                 fitted.height());
             }
             renderer.render(&painter, target);
-            if (!preserveColors_) {
+            if (!preserveColors_ || mode == QIcon::Disabled) {
                 painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
                 painter.fillRect(img.rect(), tint);
             }
@@ -215,6 +248,11 @@ QString IconManager::findPath(const QString &name, int size) const {
     const QString cacheKey = name + QLatin1Char('|') + QString::number(bucket);
     if (const auto it = pathCache_.constFind(cacheKey); it != pathCache_.cend()) {
         return it.value();
+    }
+    const QString custom = QStringLiteral(":/ct/%1_color.svg").arg(name);
+    if (QFile::exists(custom)) {
+        pathCache_.insert(cacheKey, custom);
+        return custom;
     }
     const QDir directory(iconDirectory());
     QString resolved;
@@ -280,10 +318,11 @@ QIcon IconManager::icon(const QString &name, int size, qreal dpr) {
     const QString p16 = findPath(name, 16);
     const QString p20 = findPath(name, 20);
     const QString p24 = findPath(name, 24);
-    const bool preserveColors = basePath.endsWith(QStringLiteral("_color.svg"));
+    const bool preserveColors = basePath.endsWith(QStringLiteral("_color.svg"))
+        && !themeKey.contains(QStringLiteral("contrast"), Qt::CaseInsensitive);
     const auto &tokens = theme::tokens(dark_);
-    const QColor normal = tokens.text;
-    const QColor active = tokens.text;
+    const QColor normal = functionalColor(name, dark_, tokens.text);
+    const QColor active = dark_ ? normal.lighter(115) : normal.darker(125);
     const QColor selected = tokens.accent;
     const QColor disabled = tokens.disabledText;
 

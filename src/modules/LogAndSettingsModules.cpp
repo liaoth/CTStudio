@@ -59,9 +59,9 @@ void LogModule::registerWith(workbench::WorkbenchContext &context) {
         QCoreApplication::translate("CtStudio", "Task Queue"),
         tasks_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
 
-    const QString pDevice = QCoreApplication::translate("CtStudio", "Device");
-    const QString idDevice = QString::fromLatin1(pages::kDevice);
-    const QString grpLogs = QCoreApplication::translate("CtStudio", "Logs");
+    const QString pDevice = QCoreApplication::translate("CtStudio", "Settings");
+    const QString idDevice = QString::fromLatin1(pages::kSettings);
+    const QString grpLogs = QCoreApplication::translate("CtStudio", "Diagnostics & About");
 
     auto *clear = detail::makeModuleAction(
         shell_.window(), QCoreApplication::translate("CtStudio", "Clear Log View"), QStringLiteral("dismiss"));
@@ -110,26 +110,47 @@ void SettingsModule::registerWith(workbench::WorkbenchContext &context) {
     auto *settings = detail::makeModuleAction(
         shell_.window(), QCoreApplication::translate("CtStudio", "Settings..."), QStringLiteral("settings"),
         QKeySequence(QStringLiteral("Ctrl+,")));
-    QObject::connect(settings, &QAction::triggered, shell_.window(), [this]() {
+    const auto open = [this](const QString &id, const QString &group = QString()) {
         SettingsDialog dialog(shell_.window(), runtime_, &shell_.commands());
-        if (dialog.exec() != QDialog::Accepted) return;
-        NotificationManager::instance().syncPreferences();
-        const auto minLogLevel = static_cast<logging::Level>(
-            AppSettings::instance().minimumLogLevel());
-        for (auto *top : QApplication::topLevelWidgets()) {
-            if (!top) continue;
-            for (auto *panel : top->findChildren<LogPanel *>()) {
-                panel->setMinimumLevel(minLogLevel);
+        if (group.isEmpty()) dialog.openForCommand(id);
+        else dialog.openForGroup(id, group);
+        dialog.onApplied = [this] {
+            NotificationManager::instance().syncPreferences();
+            const auto minLogLevel = static_cast<logging::Level>(
+                AppSettings::instance().minimumLogLevel());
+            for (auto *top : QApplication::topLevelWidgets()) {
+                if (!top) continue;
+                for (auto *panel : top->findChildren<LogPanel *>()) {
+                    panel->setMinimumLevel(minLogLevel);
+                }
             }
-        }
-        for (const auto &id : shell_.documentIds()) {
-            if (auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id))) {
-                image->applyDisplaySettings();
+            for (const auto &id : shell_.documentIds()) {
+                if (auto *image = dynamic_cast<ImageWindow *>(shell_.documentWidget(id))) {
+                    image->applyDisplaySettings();
+                }
             }
-        }
+        };
+        dialog.exec();
+    };
+    QObject::connect(settings, &QAction::triggered, shell_.window(), [open]() {
+        open(QStringLiteral("ct.settings.open"));
     });
     registered_ &= context.addCommand(QStringLiteral("ct.settings.open"), settings,
-        {pSettings, QCoreApplication::translate("CtStudio", "App Settings"), CommandSize::Large, {}, idSettings});
+        {pSettings, QCoreApplication::translate("CtStudio", "Appearance & Interaction"), CommandSize::Large, {}, idSettings});
+
+    const auto addSection = [&](const QString &id, const QString &name, const QString &icon) {
+        auto *action = detail::makeModuleAction(shell_.window(), name, icon);
+        QObject::connect(action, &QAction::triggered, shell_.window(), [open, id] { open(id); });
+        const auto group = id == QStringLiteral("ct.settings.interaction")
+            ? QCoreApplication::translate("CtStudio", "Appearance & Interaction")
+            : id == QStringLiteral("ct.settings.about")
+                ? QCoreApplication::translate("CtStudio", "Diagnostics & About") : name;
+        registered_ &= context.addCommand(id, action, {pSettings, group, CommandSize::Large, {}, idSettings});
+    };
+    addSection(QStringLiteral("ct.settings.interaction"), QCoreApplication::translate("CtStudio", "Interaction"), QStringLiteral("cursor"));
+    addSection(QStringLiteral("ct.settings.shortcuts"), QCoreApplication::translate("CtStudio", "Shortcuts"), QStringLiteral("keyboard"));
+    addSection(QStringLiteral("ct.settings.notifications"), QCoreApplication::translate("CtStudio", "Notifications"), QStringLiteral("pulse"));
+    addSection(QStringLiteral("ct.settings.about"), QCoreApplication::translate("CtStudio", "About"), QStringLiteral("document_bullet_list"));
 
     auto *exportBundle = detail::makeModuleAction(
         shell_.window(), QCoreApplication::translate("CtStudio", "Export Diagnostics..."), QStringLiteral("archive"));
@@ -141,7 +162,36 @@ void SettingsModule::registerWith(workbench::WorkbenchContext &context) {
         }
     });
     registered_ &= context.addCommand(QStringLiteral("ct.diag.bundle"), exportBundle,
-        {pSettings, QCoreApplication::translate("CtStudio", "Diagnostics"), CommandSize::Small, {}, idSettings});
+        {pSettings, QCoreApplication::translate("CtStudio", "Diagnostics & About"), CommandSize::Small, {}, idSettings});
+
+    auto *spacing = detail::makeModuleAction(shell_.window(),
+        QCoreApplication::translate("CtStudio", "Pixel spacing"), QStringLiteral("ruler"));
+    QObject::connect(spacing, &QAction::triggered, shell_.window(), [open] { open(QStringLiteral("ct.measure.spacing")); });
+    registered_ &= context.addCommand(QStringLiteral("ct.measure.spacing"), spacing,
+        {QCoreApplication::translate("CtStudio", "Measure"), QCoreApplication::translate("CtStudio", "Scale"),
+         CommandSize::Large, {}, QString::fromLatin1(pages::kMeasure)});
+    shell_.movePage(QString::fromLatin1(pages::kDevice), 1);
+    const auto t = [](const char *s) { return QCoreApplication::translate("CtStudio", s); };
+    shell_.orderGroups(QString::fromLatin1(pages::kDevice), {t("Devices"), t("AEOS"), t("Scan Control"), t("Safety & Status")});
+    shell_.orderGroups(QString::fromLatin1(pages::kImage), {t("Image Window"), t("Zoom & Rotate"), t("Display Adjustments"), t("Crosshair")});
+    shell_.orderGroups(QString::fromLatin1(pages::kEnhance), {t("Calibration & Averaging"), t("Denoise"), t("Sharpen"), t("Contrast"), t("Presets")});
+    shell_.orderGroups(QString::fromLatin1(pages::kRestore), {t("Restoration"), t("Frequency"), t("Morphology"), t("Registration & Fusion"), t("History")});
+    shell_.orderGroups(QString::fromLatin1(pages::kMeasure), {t("Geometric Measurement"), t("Edge Detection"), t("Scale"), t("Results"), t("Undo & Redo")});
+    shell_.orderGroups(QString::fromLatin1(pages::kWorkspace), {t("Split"), t("Arrange Windows"), t("Dock Panels"), t("Layouts")});
+    shell_.orderGroups(idSettings, {t("Appearance & Interaction"), t("Shortcuts"), t("Notifications"), t("Diagnostics & About")});
+    QSet<QString> groups;
+    for (const auto &cmd : shell_.commands().commands()) {
+        if (!cmd.id.startsWith(QStringLiteral("ct."))) continue;
+        const QString key = cmd.page + QChar(0x1f) + cmd.group;
+        if (groups.contains(key)) continue;
+        groups.insert(key);
+        auto *option = new QAction(QIcon(QStringLiteral(":/ct/options.svg")),
+            QCoreApplication::translate("CtStudio", "%1 settings").arg(cmd.group), shell_.window());
+        option->setObjectName(QStringLiteral("options.") + cmd.id);
+        QObject::connect(option, &QAction::triggered, shell_.window(),
+            [open, page = cmd.page, group = cmd.group] { open(page, group); });
+        registered_ &= shell_.setGroupOption(cmd.page, cmd.group, option);
+    }
 
     registered_ &= context.addSettingsPage(QStringLiteral("ct.settings.info"),
         QStringLiteral("CTStudio"), [](QWidget *parent) -> QWidget * {

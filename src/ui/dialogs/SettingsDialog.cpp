@@ -1,3 +1,4 @@
+#include "modules/ModuleHelpers.h"
 #include "ui/dialogs/SettingsDialog.h"
 
 #include "AppSettings.h"
@@ -18,6 +19,11 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QTimer>
+#include <QCompleter>
+#include <QMetaProperty>
+#include <QScrollBar>
+#include "processing/ImageFilterFramework.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -147,8 +153,8 @@ QWidget *directoryField(QWidget *parent, QLineEdit **edit, const QString &title)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
     *edit = new QLineEdit(row);
-    (*edit)->setPlaceholderText(QStringLiteral("留空时默认使用上次访问位置"));
-    auto *browse = new QPushButton(QStringLiteral("浏览…"), row);
+    (*edit)->setPlaceholderText(QCoreApplication::translate("CtStudio", "Leave blank to use the last location"));
+    auto *browse = new QPushButton(QCoreApplication::translate("CtStudio", "Browse..."), row);
     browse->setProperty("variant", QStringLiteral("secondary"));
     layout->addWidget(*edit, 1);
     layout->addWidget(browse);
@@ -174,6 +180,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, acq::AcquisitionRuntime *runtime
     setMinimumSize(760, 500);
     buildUi();
     loadFromSettings();
+    loadAcquisitionDefaults();
     const QRect available = screen() ? screen()->availableGeometry()
                                      : QGuiApplication::primaryScreen()->availableGeometry();
     resize(qMin(1000, available.width() - 40), qMin(720, available.height() - 40));
@@ -208,11 +215,17 @@ void SettingsDialog::buildUi() {
     auto *brandTitle = new QLabel(QCoreApplication::translate("CtStudio", "Application Settings"), brandBox);
     brandTitle->setObjectName(QStringLiteral("SettingsBrandTitle"));
     auto *brandSub = new QLabel(QCoreApplication::translate("CtStudio", "CTStudio Workstation Configuration"), brandBox);
+    brandSub->setWordWrap(true);
     brandSub->setObjectName(QStringLiteral("SettingsBrandSubtitle"));
     brandLayout->addWidget(brandTitle);
     brandLayout->addWidget(brandSub);
     sideLayout->addWidget(brandBox);
 
+    auto *search = new QLineEdit(sidebar);
+    search->setObjectName(QStringLiteral("SettingsSearch"));
+    search->setPlaceholderText(QCoreApplication::translate("CtStudio", "Search settings"));
+    search->setClearButtonEnabled(true);
+    brandLayout->addWidget(search);
     auto *nav = new QListWidget(sidebar);
     nav_ = nav;
     nav->setObjectName(QStringLiteral("SettingsNav"));
@@ -260,6 +273,13 @@ void SettingsDialog::buildUi() {
     connect(nav, &QListWidget::currentRowChanged, stack,
             &QStackedWidget::setCurrentIndex);
 
+    connect(nav, &QListWidget::currentRowChanged, this, [this](int row) {
+        sectionAnchor_ = nullptr;
+        if (row != shortcutsPageIndex_ && !shortcutCategory_.isEmpty()) {
+            shortcutCategory_.clear();
+            populateShortcutsTable(shortcutSearchEdit_->text());
+        }
+    });
     // 1. Appearance & Accessibility
     auto *appearance = addPage(
         QCoreApplication::translate("CtStudio", "Appearance & Accessibility"),
@@ -341,39 +361,52 @@ void SettingsDialog::buildUi() {
         QCoreApplication::translate("CtStudio", "Workspace"),
         QCoreApplication::translate("CtStudio", "Manage multi-image layout persistence and accidental-close confirmations."),
         QStringLiteral("window"));
-    CardBuilder startupCard(workspace, QStringLiteral("启动与布局"), this);
-    restoreLayoutCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    startupCard.addRow(QStringLiteral("启动时恢复上次工作区"),
-                       QStringLiteral("下次启动时自动还原停靠分屏、图像来源与视图状态"),
+    CardBuilder startupCard(workspace, QCoreApplication::translate("CtStudio", "Startup and layout"), this);
+    restoreLayoutCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    startupCard.addRow(QCoreApplication::translate("CtStudio", "Restore the previous workspace"),
+                       QCoreApplication::translate("CtStudio", "Restore dock panels, split views, image sources and view settings on startup."),
                        restoreLayoutCheck_);
-    autoSaveLayoutCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    startupCard.addRow(QStringLiteral("退出时自动保存布局"),
-                       QStringLiteral("关闭主窗口前自动将当前工作区写入布局文件"),
+    autoSaveLayoutCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    startupCard.addRow(QCoreApplication::translate("CtStudio", "Save layout on exit"),
+                       QCoreApplication::translate("CtStudio", "Save the current workspace before closing the main window."),
                        autoSaveLayoutCheck_);
-    maximizeCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    startupCard.addRow(QStringLiteral("启动时最大化窗口"),
-                       QStringLiteral("下次启动主窗口时默认全屏最大化显示"),
+    maximizeCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    startupCard.addRow(QCoreApplication::translate("CtStudio", "Start maximized"),
+                       QCoreApplication::translate("CtStudio", "Maximize the main window on startup."),
                        maximizeCheck_);
 
-    CardBuilder confirmCard(workspace, QStringLiteral("关闭与操作确认"), this);
+    CardBuilder confirmCard(workspace, QCoreApplication::translate("CtStudio", "Close and confirmation settings"), this);
     closeActionCombo_ = new QComboBox(this);
-    closeActionCombo_->setFixedWidth(200);
-    closeActionCombo_->addItem(QStringLiteral("最小化到系统托盘"), 1);
-    closeActionCombo_->addItem(QStringLiteral("直接退出软件"), 0);
-    confirmCard.addRow(QStringLiteral("点击关闭按钮 (×)"),
-                       QStringLiteral("选择主窗口点击关闭时是缩小为托盘图标还是直接退出"),
+    closeActionCombo_->setObjectName(QStringLiteral("CloseAction"));
+    using CloseAction = AppSettings::CloseAction;
+    closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Minimize to tray"), static_cast<int>(CloseAction::Tray));
+    closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Minimize to taskbar"), static_cast<int>(CloseAction::Taskbar));
+    closeActionCombo_->addItem(QCoreApplication::translate("CtStudio", "Exit application"), static_cast<int>(CloseAction::Exit));
+    confirmCard.addRow(QCoreApplication::translate("CtStudio", "When clicking Close (×)"),
+                       QCoreApplication::translate("CtStudio", "Choose what happens when the main window closes."),
                        closeActionCombo_);
-    trayNoticeCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    confirmCard.addRow(QStringLiteral("最小化到托盘时提示"),
-                       QStringLiteral("首次缩小为系统托盘图标时显示一次气泡提醒"),
+    trayNoticeCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+#ifdef Q_OS_WIN
+    auto *traySettings = new QPushButton(QCoreApplication::translate("CtStudio", "Taskbar settings"), this);
+    connect(traySettings, &QPushButton::clicked, this, [] {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:taskbar")));
+    });
+    confirmCard.addRow(QCoreApplication::translate("CtStudio", "Tray icon visibility"),
+                       QCoreApplication::translate("CtStudio", "To keep CTStudio beside the clock, drag its icon out of the hidden icons menu or enable it in taskbar settings."), traySettings);
+#endif
+    connect(closeActionCombo_, &QComboBox::currentIndexChanged, this, [this] {
+        trayNoticeCheck_->setEnabled(closeActionCombo_->currentData().toInt() == static_cast<int>(CloseAction::Tray));
+    });
+    confirmCard.addRow(QCoreApplication::translate("CtStudio", "Show tray notification"),
+                       QCoreApplication::translate("CtStudio", "Show a notification the first time the window minimizes to the tray."),
                        trayNoticeCheck_);
-    confirmMultipleCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    confirmCard.addRow(QStringLiteral("关闭多个图像窗口时确认"),
-                       QStringLiteral("执行“关闭全部”等批量操作前弹出二次确认"),
+    confirmMultipleCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    confirmCard.addRow(QCoreApplication::translate("CtStudio", "Confirm closing multiple images"),
+                       QCoreApplication::translate("CtStudio", "Ask before closing multiple images at once."),
                        confirmMultipleCheck_);
-    confirmExitCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    confirmCard.addRow(QStringLiteral("退出应用时确认"),
-                       QStringLiteral("从托盘或 Ctrl+Q 退出时确认是否退出"),
+    confirmExitCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Enable"), this);
+    confirmCard.addRow(QCoreApplication::translate("CtStudio", "Confirm exit"),
+                       QCoreApplication::translate("CtStudio", "Ask before exiting from the tray or with Ctrl+Q."),
                        confirmExitCheck_);
     workspace->addStretch();
 
@@ -382,42 +415,58 @@ void SettingsDialog::buildUi() {
         QCoreApplication::translate("CtStudio", "Files & Images"),
         QCoreApplication::translate("CtStudio", "Configure default image paths, initial viewer scaling, and export formats."),
         QStringLiteral("image"));
-    CardBuilder dirCard(files, QStringLiteral("默认目录"), this);
+    CardBuilder dirCard(files, QCoreApplication::translate("CtStudio", "Default directories"), this);
     dirCard.addFullWidthRow(
-        QStringLiteral("打开图像目录"),
-        QStringLiteral("文件选择器默认定位的图像源目录"),
-        directoryField(this, &imageDirectoryEdit_, QStringLiteral("选择默认图像目录")));
+        QCoreApplication::translate("CtStudio", "Open images from"),
+        QCoreApplication::translate("CtStudio", "Initial folder for the image picker"),
+        directoryField(this, &imageDirectoryEdit_, QCoreApplication::translate("CtStudio", "Select image directory")));
     imageDirectoryEdit_->setObjectName(QStringLiteral("SettingsOpenDirectory"));
     dirCard.addFullWidthRow(
-        QStringLiteral("导出图像目录"),
-        QStringLiteral("“保存图像”另存为对话框的默认输出目录"),
-        directoryField(this, &exportDirectoryEdit_, QStringLiteral("选择默认导出目录")));
+        QCoreApplication::translate("CtStudio", "Export images to"),
+        QCoreApplication::translate("CtStudio", "Default folder for Save As"),
+        directoryField(this, &exportDirectoryEdit_, QCoreApplication::translate("CtStudio", "Select export directory")));
     exportDirectoryEdit_->setObjectName(QStringLiteral("SettingsExportDirectory"));
 
-    CardBuilder imgCard(files, QStringLiteral("视口与导出默认行为"), this);
-    fitNewImageCheck_ = new QCheckBox(QStringLiteral("适应窗口"), this);
-    imgCard.addRow(QStringLiteral("新打开图像初始缩放"),
-                   QStringLiteral("勾选自动适应视口；取消则按 1:1 原始像素显示"),
+    CardBuilder raw(files, QCoreApplication::translate("CtStudio", "RAW import"), this);
+    const auto rawNumber = [&](const QString &label, int low, int high) {
+        auto *spin = new QSpinBox(this);
+        spin->setRange(low, high);
+        raw.addRow(label, {}, spin);
+        return spin;
+    };
+    rawWidth_ = rawNumber(QCoreApplication::translate("CtStudio", "Width"), 1, 32768);
+    rawWidth_->setObjectName(QStringLiteral("RawDefaultWidth"));
+    rawHeight_ = rawNumber(QCoreApplication::translate("CtStudio", "Height"), 1, 32768);
+    rawHeader_ = rawNumber(QCoreApplication::translate("CtStudio", "Header bytes"), 0, 16777216);
+    rawType_ = new QComboBox(this);
+    rawType_->addItems({QStringLiteral("UInt8"), QStringLiteral("UInt16"), QStringLiteral("Int16"), QStringLiteral("Float32")});
+    raw.addRow(QCoreApplication::translate("CtStudio", "Pixel type"), {}, rawType_);
+    rawEndian_ = new QCheckBox(this);
+    raw.addRow(QCoreApplication::translate("CtStudio", "Big endian"), {}, rawEndian_);
+    CardBuilder imgCard(files, QCoreApplication::translate("CtStudio", "Viewer and export defaults"), this);
+    fitNewImageCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Fit to window"), this);
+    imgCard.addRow(QCoreApplication::translate("CtStudio", "Initial image zoom"),
+                   QCoreApplication::translate("CtStudio", "Fit new images to the window or show them at 1:1."),
                    fitNewImageCheck_);
     exportFormatCombo_ = new QComboBox(this);
     exportFormatCombo_->setFixedWidth(200);
-    exportFormatCombo_->addItem(QStringLiteral("无损 TIFF (*.tif)"), QStringLiteral("tiff"));
+    exportFormatCombo_->addItem(QCoreApplication::translate("CtStudio", "Lossless TIFF (*.tif)"), QStringLiteral("tiff"));
     exportFormatCombo_->addItem(QStringLiteral("PNG (*.png)"), QStringLiteral("png"));
     exportFormatCombo_->addItem(QStringLiteral("BMP (*.bmp)"), QStringLiteral("bmp"));
     exportFormatCombo_->addItem(QStringLiteral("JPEG (*.jpg)"), QStringLiteral("jpeg"));
-    imgCard.addRow(QStringLiteral("默认导出格式"),
-                   QStringLiteral("TIFF/PNG 保留 16 位无损精度；BMP/JPEG 自动映射 8 位"),
+    imgCard.addRow(QCoreApplication::translate("CtStudio", "Default export format"),
+                   QCoreApplication::translate("CtStudio", "TIFF and PNG preserve 16-bit data. BMP and JPEG use 8-bit mapping."),
                    exportFormatCombo_);
     exportContentCombo_ = new QComboBox(this);
     exportContentCombo_->setFixedWidth(200);
-    exportContentCombo_->addItem(QStringLiteral("原始像素"), 0);
-    exportContentCombo_->addItem(QStringLiteral("当前显示效果"), 1);
-    imgCard.addRow(QStringLiteral("默认导出内容"),
-                   QStringLiteral("选择保存源灰度数据或窗宽窗位/反相后的显示画面"),
+    exportContentCombo_->addItem(QCoreApplication::translate("CtStudio", "Original pixels"), 0);
+    exportContentCombo_->addItem(QCoreApplication::translate("CtStudio", "Displayed image"), 1);
+    imgCard.addRow(QCoreApplication::translate("CtStudio", "Default export content"),
+                   QCoreApplication::translate("CtStudio", "Save original intensities or the displayed windowing and inversion."),
                    exportContentCombo_);
-    pixelProbeCheck_ = new QCheckBox(QStringLiteral("显示"), this);
-    imgCard.addRow(QStringLiteral("图像信息栏像素探针"),
-                   QStringLiteral("鼠标悬停图像时实时展示坐标、原始灰度值与显示值"),
+    pixelProbeCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Show"), this);
+    imgCard.addRow(QCoreApplication::translate("CtStudio", "Pixel probe in the image status bar"),
+                   QCoreApplication::translate("CtStudio", "Show coordinates, original intensity and display value on hover."),
                    pixelProbeCheck_);
     files->addStretch();
 
@@ -481,6 +530,13 @@ void SettingsDialog::buildUi() {
                        procLivePreviewCheck_);
 
     CardBuilder advCard(processing, QStringLiteral("校准、频域与多图融合"), this);
+    advCard.addFullWidthRow(QCoreApplication::translate("CtStudio", "Calibration files"), {},
+        directoryField(this, &calibrationDirectory_, QCoreApplication::translate("CtStudio", "Calibration files")));
+    averageMode_ = new QComboBox(this);
+    averageMode_->addItems({QCoreApplication::translate("CtStudio", "Mean"),
+                            QCoreApplication::translate("CtStudio", "Median"),
+                            QCoreApplication::translate("CtStudio", "Trimmed mean")});
+    advCard.addRow(QCoreApplication::translate("CtStudio", "Frame averaging"), {}, averageMode_);
     procDefectColorBtn_ = makeColorPicker(QStringLiteral("选择坏点高亮颜色"));
     advCard.addRow(QStringLiteral("坏点掩膜高亮颜色"),
                    QStringLiteral("校准面板预览坏点图时在画布上标记坏点的颜色"),
@@ -746,6 +802,9 @@ void SettingsDialog::buildUi() {
     connect(exportButton, &QPushButton::clicked, this, &SettingsDialog::exportDiagnostics);
 
     CardBuilder aboutCard(diagnostics, QStringLiteral("关于 CTStudio"), this);
+    auto *brandIcon = new QLabel(this);
+    brandIcon->setPixmap(QIcon(QStringLiteral(":/ct/ctstudio.ico")).pixmap(48, 48));
+    aboutCard.addFullWidthRow({}, {}, brandIcon);
     aboutLabel_ = note(QString(), this);
     aboutLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     aboutCard.addFullWidthRow(QString(), QString(), aboutLabel_);
@@ -1121,6 +1180,171 @@ void SettingsDialog::buildUi() {
         refreshPluginsPage();
     });
 
+    const auto t = [](const char *text) { return QCoreApplication::translate("CtStudio", text); };
+    const auto addSpin = [this](CardBuilder &card, const QString &label, int min, int max) {
+        auto *spin = new QSpinBox(this);
+        spin->setRange(min, max);
+        card.addRow(label, {}, spin);
+        return spin;
+    };
+    auto *device = addPage(t("Device management settings"), t("Device information and panel refresh preferences."), QStringLiteral("plug_connected"));
+    CardBuilder deviceCard(device, t("Device panels"), this);
+    deviceCard.addRow(t("Active device pair"), {}, new QLabel(runtime_
+        ? detail::friendlyPairShort(runtime_->devices().activePair()) : t("Unavailable"), this));
+    deviceRefresh_ = new QCheckBox(t("Refresh automatically while idle"), this);
+    deviceRefresh_->setObjectName(QStringLiteral("DeviceAutoRefresh"));
+    deviceCard.addRow(t("Detector and motion panels"), {}, deviceRefresh_);
+    device->addStretch();
+
+    auto *scan = addPage(t("Scan control settings"), t("Defaults for the next Scan Recipe panel. Existing recipes and active scans keep their values."), QStringLiteral("scan_dash"));
+    CardBuilder scanCard(scan, t("Scan recipe defaults"), this);
+    scanFlow_ = new QComboBox(this);
+    scanFlow_->addItems({t("Area Live Preview (Preview)"), t("Area DR Exposure (Area DR)"),
+        t("SZ/DZ Line DR (Line DR)"), t("Area Step CT (Step CT)"),
+        t("Area Continuous CT (Cont. CT)"), t("Line Tomography CT (Line CT)")});
+    scanCard.addRow(t("Scan Flow"), {}, scanFlow_);
+    scanSamples_ = addSpin(scanCard, t("Frames / Projections"), 1, 3600);
+    scanSamples_->setObjectName(QStringLiteral("ScanDefaultSamples"));
+    scanAverage_ = addSpin(scanCard, t("Frame Averaging"), 1, 64);
+    scanDiscard_ = addSpin(scanCard, t("Discard Frames"), 0, 16);
+    scan->addStretch();
+
+    auto *aeos = addPage(t("AEOS settings"), t("Defaults for the next AEOS window. Profiles are validated when a session starts."), QStringLiteral("scan_dash"));
+    CardBuilder aeosCard(aeos, t("Exposure optimization defaults"), this);
+    aeosMode_ = new QComboBox(this);
+    aeosMode_->addItems({t("Semi-automatic"), t("Automatic")});
+    aeosCard.addRow(t("Default mode"), {}, aeosMode_);
+    aeosSearch_ = new QComboBox(this);
+    aeosSearch_->addItems({t("Quick search"), t("Complete search")});
+    aeosCard.addRow(t("Search strategy"), {}, aeosSearch_);
+    aeosBudget_ = addSpin(aeosCard, t("Search budget (seconds)"), 1, 86400);
+    aeosBudget_->setObjectName(QStringLiteral("AeosDefaultBudget"));
+    aeosProfile_ = new QComboBox(this);
+    aeosProfile_->addItem(t("Use the first available profile"), QString());
+    aeosProfile_->setEnabled(runtime_ != nullptr);
+    if (runtime_) {
+        const auto pair = runtime_->devices().activePair();
+        aeosPairKey_ = QString::number(static_cast<int>(pair));
+        for (const auto &profile : runtime_->catalog().autoExposureProfiles(pair))
+            aeosProfile_->addItem(profile.id, profile.id);
+    }
+    aeosCard.addRow(t("Default profile for this device pair"), {}, aeosProfile_);
+    aeos->addStretch();
+
+    auto *filters = addPage(QCoreApplication::translate("CtStudio", "Algorithm defaults"),
+        QCoreApplication::translate("CtStudio", "Initial parameters for new filter sessions."), QStringLiteral("filter"));
+    algorithms_ = new QComboBox(this);
+    algorithms_->setObjectName(QStringLiteral("AlgorithmDefaults"));
+    algorithms_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    filters->addWidget(algorithms_);
+    auto *forms = new QStackedWidget(this);
+    filters->addWidget(forms);
+    filters->addStretch();
+    connect(algorithms_, &QComboBox::currentIndexChanged, forms, &QStackedWidget::setCurrentIndex);
+    for (const auto &algo : proc::ImageFilterRegistry::instance().all()) {
+        if (!algo || algo->parameterSchema().empty()) continue;
+        const auto id = algo->id();
+        auto *page = new QWidget(forms);
+        auto *form = new QFormLayout(page);
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        forms->addWidget(page);
+        algorithms_->addItem(QCoreApplication::translate("CtDynamic", algo->displayName().toUtf8().constData()), id);
+        const auto values = AppSettings::instance().filterDefaults(id);
+        const auto defaults = algo->defaultParameters();
+        const auto translated = [](const QString &text) {
+            return text.isEmpty() ? text : QCoreApplication::translate("CtDynamic", text.toUtf8().constData());
+        };
+        QVector<std::function<void(QVariantMap &, bool)>> fields;
+        for (const auto &d : algo->parameterSchema()) {
+            QWidget *editor = nullptr;
+            const auto value = values.value(d.key, d.defaultValue);
+            using Kind = proc::ParameterKind;
+            if (d.kind == Kind::Enum) {
+                auto *box = new QComboBox(page);
+                for (int i = 0; i < d.enumLabels.size(); ++i)
+                    box->addItem(translated(d.enumLabels.at(i)), d.enumValues.value(i, d.enumLabels.at(i)));
+                box->setCurrentIndex(qMax(0, box->findData(value)));
+                editor = box;
+            } else if (d.kind == Kind::Int) {
+                auto *spin = new QSpinBox(page);
+                spin->setRange(int(d.minValue), int(d.maxValue));
+                spin->setSingleStep(qMax(1, int(d.step)));
+                spin->setValue(value.toInt());
+                editor = spin;
+            } else if (d.kind == Kind::Double) {
+                auto *spin = new QDoubleSpinBox(page);
+                spin->setDecimals(d.decimals);
+                spin->setRange(d.minValue, d.maxValue);
+                spin->setSingleStep(d.step);
+                spin->setValue(value.toDouble());
+                editor = spin;
+            } else if (d.kind == Kind::Bool) {
+                auto *box = new QCheckBox(page);
+                box->setChecked(value.toBool());
+                editor = box;
+            } else {
+                editor = new QLineEdit(value.toString(), page);
+            }
+            editor->setObjectName(id + QLatin1Char('.') + d.key);
+            editor->setToolTip(translated(d.tooltip));
+            form->addRow((translated(d.label) + QLatin1Char(' ') + translated(d.unit)).trimmed(), editor);
+            fields.append([editor, d](QVariantMap &out, bool reset) {
+                if (auto *box = qobject_cast<QComboBox *>(editor)) {
+                    if (reset) box->setCurrentIndex(qMax(0, box->findData(d.defaultValue)));
+                    else out.insert(d.key, box->currentData());
+                } else {
+                    const auto property = editor->metaObject()->userProperty();
+                    if (reset) property.write(editor, d.defaultValue);
+                    else out.insert(d.key, property.read(editor));
+                }
+            });
+        }
+        QVariantMap initial;
+        for (const auto &field : fields) field(initial, false);
+        algorithmBindings_.append([fields, id, defaults, initial, saved=values](bool reset) mutable {
+            QVariantMap params;
+            for (const auto &field : fields) field(params, reset);
+            if (reset) return;
+            QVariantMap overrides;
+            for (auto it=params.cbegin(); it!=params.cend(); ++it) {
+                if (it.value() == defaults.value(it.key())) continue;
+                if (saved.contains(it.key()) || initial.value(it.key()) != it.value())
+                    overrides.insert(it.key(), it.value());
+            }
+            if (overrides != saved) {
+                AppSettings::instance().setFilterDefaults(id, overrides);
+                saved = overrides;
+            }
+            initial = params;
+        });
+    }
+
+    QMap<QString, QPointer<QWidget>> entries;
+    for (int i = 0; i < stack->count(); ++i) {
+        const auto name = nav->item(i)->text();
+        entries.insert(name, stack->widget(i));
+        for (auto *label : stack->widget(i)->findChildren<QLabel *>()) {
+            const auto title = label->text().trimmed();
+            if (!title.isEmpty() && title.size() <= 50 && !title.contains(QLatin1Char('<')))
+                entries.insert(name + QStringLiteral(" / ") + title, label);
+        }
+    }
+    QMap<QString, int> filterNames;
+    for (int i = 0; i < algorithms_->count(); ++i)
+        filterNames.insert(nav->item(nav->count() - 1)->text() + QStringLiteral(" / ") + algorithms_->itemText(i), i);
+    auto *matches = new QCompleter(entries.keys() + filterNames.keys(), search);
+    matches->setFilterMode(Qt::MatchContains);
+    matches->setCaseSensitivity(Qt::CaseInsensitive);
+    search->setCompleter(matches);
+    connect(matches, qOverload<const QString &>(&QCompleter::activated), this,
+        [this, entries, filterNames](const QString &text) {
+            if (filterNames.contains(text)) {
+                algorithms_->setCurrentIndex(filterNames.value(text));
+                reveal(algorithms_);
+            } else {
+                reveal(entries.value(text));
+            }
+        });
     nav->setCurrentRow(0);
 
     // 底部操作栏
@@ -1129,7 +1353,10 @@ void SettingsDialog::buildUi() {
     auto *footerLayout = new QHBoxLayout(footer);
     footerLayout->setContentsMargins(20, 12, 20, 12);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok |
-        QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, footer);
+        QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults | QDialogButtonBox::Apply, footer);
+    auto *apply = buttons->button(QDialogButtonBox::Apply);
+    apply->setText(QCoreApplication::translate("CtStudio", "Apply"));
+    connect(apply, &QPushButton::clicked, this, [this] { saveToSettings(); });
     if (auto *ok = buttons->button(QDialogButtonBox::Ok)) {
         ok->setText(QCoreApplication::translate("CtStudio", "Save Settings"));
         ok->setProperty("variant", QStringLiteral("primary"));
@@ -1140,9 +1367,12 @@ void SettingsDialog::buildUi() {
         cancel->setProperty("variant", QStringLiteral("secondary"));
     }
     if (auto *restore = buttons->button(QDialogButtonBox::RestoreDefaults)) {
-        restore->setText(QCoreApplication::translate("CtStudio", "Restore Defaults"));
+        restore->setText(QCoreApplication::translate("CtStudio", "Reset this section"));
         restore->setProperty("variant", QStringLiteral("secondary"));
     }
+    connect(nav, &QListWidget::currentRowChanged, buttons, [this, buttons](int row) {
+        buttons->button(QDialogButtonBox::RestoreDefaults)->setEnabled(row < rbacPageIndex_ || row > pluginsPageIndex_);
+    });
     footerLayout->addWidget(buttons);
     root->addWidget(footer);
 
@@ -1175,8 +1405,16 @@ void SettingsDialog::loadFromSettings() {
     restoreLayoutCheck_->setChecked(s.restoreLayoutOnStartup());
     autoSaveLayoutCheck_->setChecked(s.autoSaveLayoutOnClose());
     maximizeCheck_->setChecked(s.maximizeOnStartup());
-    closeActionCombo_->setCurrentIndex(closeActionCombo_->findData(s.minimizeToTrayOnClose() ? 1 : 0));
+    closeActionCombo_->setCurrentIndex(closeActionCombo_->findData(static_cast<int>(s.closeAction())));
     trayNoticeCheck_->setChecked(s.trayMinimizeNotice());
+    trayNoticeCheck_->setEnabled(s.minimizeToTrayOnClose());
+    calibrationDirectory_->setText(s.calibrationDirectory());
+    averageMode_->setCurrentIndex(s.frameAverageMode());
+    rawWidth_->setValue(s.lastRawWidth());
+    rawHeight_->setValue(s.lastRawHeight());
+    rawHeader_->setValue(s.lastRawHeaderBytes());
+    rawType_->setCurrentIndex(s.lastRawPixelType());
+    rawEndian_->setChecked(s.lastRawBigEndian());
     confirmMultipleCheck_->setChecked(s.confirmCloseMultipleImages());
     confirmExitCheck_->setChecked(s.confirmExit());
     fitNewImageCheck_->setChecked(s.fitNewImageWindow());
@@ -1375,89 +1613,312 @@ void SettingsDialog::refreshPluginsPage() {
     if (pluginRescanBtn_) pluginRescanBtn_->setEnabled(isAdmin);
 }
 
-void SettingsDialog::resetToDialogDefaults() {
-    {
-        const QSignalBlocker blockTheme(themeCombo_);
-        const QSignalBlocker blockFont(fontScaleCombo_);
-        const QSignalBlocker blockDensity(densityCombo_);
-        const QSignalBlocker blockContrast(contrastCheck_);
-        themeCombo_->setCurrentIndex(0);
-        fontScaleCombo_->setCurrentIndex(fontScaleCombo_->findData(100));
-        densityCombo_->setCurrentIndex(densityCombo_->findData(1));
-        if (languageCombo_) {
-            languageCombo_->setCurrentIndex(qMax(0, languageCombo_->findData(QStringLiteral("zh_CN"))));
-            if (languageRestartHint_) {
-                languageRestartHint_->setVisible(QStringLiteral("zh_CN") != i18n::activeLocale());
-            }
-        }
-        contrastCheck_->setChecked(false);
-        if (reducedMotionCheck_) reducedMotionCheck_->setChecked(false);
+void SettingsDialog::reveal(QWidget *control) {
+    if (!control) return;
+    auto *stack = findChild<QStackedWidget *>(QStringLiteral("SettingsStack"));
+    for (int i = 0; i < stack->count(); ++i) {
+        auto *scroll = qobject_cast<QScrollArea *>(stack->widget(i));
+        if (!scroll || (scroll != control && !scroll->isAncestorOf(control))) continue;
+        nav_->setCurrentRow(i);
+        sectionAnchor_ = control;
+        setProperty("settingsAnchor", QVariant::fromValue(control));
+        QTimer::singleShot(0, control, [scroll, control] {
+            if (control == scroll) scroll->verticalScrollBar()->setValue(0);
+            else scroll->ensureWidgetVisible(control);
+            if (control->focusPolicy() != Qt::NoFocus) control->setFocus();
+        });
+        return;
     }
-    applyPreview();
-    restoreLayoutCheck_->setChecked(true);
-    autoSaveLayoutCheck_->setChecked(true);
-    maximizeCheck_->setChecked(true);
-    closeActionCombo_->setCurrentIndex(0);
-    trayNoticeCheck_->setChecked(true);
-    confirmMultipleCheck_->setChecked(true);
-    confirmExitCheck_->setChecked(false);
-    fitNewImageCheck_->setChecked(true);
-    imageDirectoryEdit_->clear();
-    exportDirectoryEdit_->clear();
-    exportFormatCombo_->setCurrentIndex(0);
-    exportContentCombo_->setCurrentIndex(0);
-    pixelProbeCheck_->setChecked(true);
+}
 
-    procApplyRawCheck_->setChecked(true);
-    procAutoWlLowSpin_->setValue(0.5);
-    procAutoWlHighSpin_->setValue(99.5);
-    procDefaultGammaSpin_->setValue(1.0);
-    procHistBinsCombo_->setCurrentIndex(1);
-    procLivePreviewCheck_->setChecked(true);
-    setColorButtonHex(procDefectColorBtn_, QStringLiteral("#FF3C3C"));
-    procDefectOpacitySpin_->setValue(75);
-    procFftLogCheck_->setChecked(true);
-    procAlignModeCombo_->setCurrentIndex(0);
+void SettingsDialog::loadAcquisitionDefaults() {
+    const auto defaults = AppSettings::instance().acquisitionDefaults();
+    deviceRefresh_->setChecked(defaults.autoRefreshDevicePanels);
+    scanFlow_->setCurrentIndex(defaults.scanFlow);
+    scanSamples_->setValue(defaults.samples);
+    scanAverage_->setValue(defaults.averageFrames);
+    scanDiscard_->setValue(defaults.discardFrames);
+    aeosMode_->setCurrentIndex(defaults.aeosMode);
+    aeosSearch_->setCurrentIndex(defaults.aeosSearch);
+    aeosBudget_->setValue(defaults.aeosBudgetSeconds);
+    aeosProfile_->setCurrentIndex(qMax(0, aeosProfile_->findData(
+        defaults.aeosProfiles.value(aeosPairKey_).toString())));
+}
 
-    setColorButtonHex(metColorBtn_, QStringLiteral("#3CE1FF"));
-    setColorButtonHex(metSelColorBtn_, QStringLiteral("#FFBE32"));
-    setColorButtonHex(metTextColorBtn_, QStringLiteral("#F5F7FA"));
-    setColorButtonHex(metBgColorBtn_, QStringLiteral("#12161E"));
-    metLineWidthSpin_->setValue(2);
-    metFontSizeSpin_->setValue(10);
-    metOpacitySpin_->setValue(95);
-    metBgOpacitySpin_->setValue(82);
-    metHandleSizeSpin_->setValue(5);
-    metUnitCombo_->setCurrentIndex(0);
-    metDecimalsSpin_->setValue(2);
-    metShowStatsCheck_->setChecked(true);
-    metSpacingSpin_->setValue(0.0);
-    metEdgeEnabledCheck_->setChecked(true);
-    metEdgeModeCombo_->setCurrentIndex(0);
-    metEdgeBandSpin_->setValue(5);
-    metEdgeSigmaSpin_->setValue(1.5);
-    metEdgeThreshSpin_->setValue(0.25);
-    metEdgePolarityCombo_->setCurrentIndex(0);
+void SettingsDialog::saveAcquisitionDefaults() {
+    auto &settings = AppSettings::instance();
+    auto defaults = settings.acquisitionDefaults();
+    defaults.autoRefreshDevicePanels = deviceRefresh_->isChecked();
+    defaults.scanFlow = scanFlow_->currentIndex();
+    defaults.samples = scanSamples_->value();
+    defaults.averageFrames = scanAverage_->value();
+    defaults.discardFrames = scanDiscard_->value();
+    defaults.aeosMode = aeosMode_->currentIndex();
+    defaults.aeosSearch = aeosSearch_->currentIndex();
+    defaults.aeosBudgetSeconds = aeosBudget_->value();
+    if (!aeosPairKey_.isEmpty())
+        defaults.aeosProfiles.insert(aeosPairKey_, aeosProfile_->currentData().toString());
+    settings.setAcquisitionDefaults(defaults);
+}
 
-    chDefaultOnCheck_->setChecked(false);
-    setColorButtonHex(chColorBtn_, QStringLiteral("#00E5A0"));
-    chLineWidthSpin_->setValue(1);
-    chLineStyleCombo_->setCurrentIndex(1);
-    chOpacitySpin_->setValue(85);
-    chCenterGapSpin_->setValue(8);
-    chShowCoordsCheck_->setChecked(true);
-
-    if (commands_) {
-        for (const auto &cmd : commands_->commands()) {
-            pendingShortcuts_.insert(cmd.id, cmd.defaultShortcut);
+void SettingsDialog::openForGroup(const QString &page, const QString &group) {
+    const auto t = [](const char *text) { return QCoreApplication::translate("CtStudio", text); };
+    setWindowTitle(t("%1 settings").arg(group));
+    setProperty("settingsGroup", group);
+    for (auto *jump : findChildren<QPushButton *>())
+        if (jump->objectName().startsWith(QStringLiteral("settingsJump."))) delete jump;
+    // Keep both parameter anchors directly reachable after merging two groups.
+    const auto addLink = [this](const QString &label, const QString &id) {
+        auto *footer = findChild<QWidget *>(QStringLiteral("SettingsFooter"));
+        auto *box = footer->findChild<QDialogButtonBox *>();
+        auto *jump = box->addButton(label, QDialogButtonBox::ActionRole);
+        jump->setObjectName(QStringLiteral("settingsJump.") + id);
+        connect(jump, &QPushButton::clicked, this, [this, id] { openForCommand(id); });
+    };
+    if (group == t("Display Adjustments")) addLink(t("Histogram"), QStringLiteral("ct.display.wl_hist"));
+    if (group == t("Appearance & Interaction")) addLink(t("Interaction"), QStringLiteral("ct.settings.interaction"));
+    if (group == t("Diagnostics & About")) addLink(t("About"), QStringLiteral("ct.settings.about"));
+    const std::pair<const char *, const char *> targets[] = {
+        {"Display Adjustments", "ct.display.auto_wl"},
+        {"Appearance & Interaction", "ct.settings.open"}, {"Diagnostics & About", "ct.diag.bundle"},
+        {"Open & Import", "ct.image.open_raw"}, {"Save & Export", "ct.image.save"},
+        {"Sample Images", "ct.image.demo"}, {"Application", "ct.app.quit"},
+        {"Image Window", "ct.image.close"}, {"Zoom & Rotate", "ct.image.fit"},
+        {"Crosshair", "ct.image.crosshair"}, {"Histogram", "ct.display.wl_hist"},
+        {"Window / Level", "ct.display.auto_wl"}, {"Calibration & Averaging", "ct.calib.dark"},
+        {"Denoise", "ct.proc.denoise.mean"}, {"Contrast", "ct.proc.enhance.clahe"},
+        {"Sharpen", "ct.proc.enhance.usm"}, {"Frequency", "ct.proc.freq.fft"},
+        {"Morphology", "ct.proc.morph.ops"}, {"Restoration", "ct.proc.restore.deconv"},
+        {"Registration & Fusion", "ct.multi.register"}, {"Geometric Measurement", "ct.measure.pan"},
+        {"Edge Detection", "ct.measure.settings"}, {"Scale", "ct.measure.spacing"},
+        {"Split", "ct.workspace.split.right"}, {"Arrange Windows", "ct.workspace.save"},
+        {"Dock Panels", "ct.workspace.save"}, {"Results", "ct.measure.list"}, {"Layouts", "ct.workspace.save"},
+        {"Appearance", "ct.settings.open"}, {"Interaction", "ct.settings.interaction"},
+        {"Notifications", "ct.settings.notifications"}, {"Diagnostics", "ct.diag.bundle"},
+        {"About", "ct.settings.about"}, {"Shortcuts", "ct.settings.shortcuts"},
+        {"Safety & Status", "ct.acq.beamoff"}
+    };
+    if (group == t("Devices")) reveal(deviceRefresh_);
+    else if (group == t("Scan Control")) reveal(scanFlow_);
+    else if (group == t("AEOS")) reveal(aeosMode_);
+    else {
+        for (const auto &[label, id] : targets) {
+            if (group != t(label)) continue;
+            openForCommand(QString::fromLatin1(id));
+            return;
         }
+        // Groups of commands with no independent parameters share scoped shortcuts.
+        shortcutCategory_ = page + QStringLiteral(" / ") + group;
         populateShortcutsTable(shortcutSearchEdit_->text());
+        reveal(shortcutSearchEdit_);
     }
+}
 
-    notificationsCheck_->setChecked(true);
-    soundCheck_->setChecked(false);
-    logLevelCombo_->setCurrentIndex(logLevelCombo_->findData(static_cast<int>(logging::Level::Info)));
-    retentionCombo_->setCurrentIndex(retentionCombo_->findData(30));
+void SettingsDialog::openForCommand(const QString &id) {
+    if (id == QStringLiteral("ct.settings.about")) reveal(aboutLabel_);
+    else if (id == QStringLiteral("ct.settings.shortcuts")) reveal(shortcutSearchEdit_);
+    else if (id == QStringLiteral("ct.settings.notifications")) reveal(notificationsCheck_);
+    else if (id == QStringLiteral("ct.settings.interaction") || id == QStringLiteral("ct.app.quit")) reveal(closeActionCombo_);
+    else if (id.startsWith(QStringLiteral("ct.log.")) || id.startsWith(QStringLiteral("ct.diag."))) reveal(logLevelCombo_);
+    else if (id.startsWith(QStringLiteral("ct.workspace.")) || id.startsWith(QStringLiteral("ct.device.panel."))) reveal(restoreLayoutCheck_);
+    else if (id.startsWith(QStringLiteral("ct.auth.")) || id == QStringLiteral("ct.acq.beamoff")) reveal(rbacSwitchBtn_);
+    else if (id.startsWith(QStringLiteral("ct.image.save"))) reveal(exportFormatCombo_);
+    else if (id == QStringLiteral("ct.image.crosshair")) reveal(chDefaultOnCheck_);
+    else if (id.startsWith(QStringLiteral("ct.image.sample")) || id == QStringLiteral("ct.image.demo")) reveal(fitNewImageCheck_);
+    else if (id == QStringLiteral("ct.image.new") || id.startsWith(QStringLiteral("ct.image.open")) ||
+             id == QStringLiteral("ct.image.files")) reveal(rawWidth_);
+    else if (id.startsWith(QStringLiteral("ct.image.close"))) reveal(confirmMultipleCheck_);
+    else if (id.startsWith(QStringLiteral("ct.image."))) reveal(fitNewImageCheck_);
+    else if (id == QStringLiteral("ct.display.wl_hist")) reveal(procHistBinsCombo_);
+    else if (id.startsWith(QStringLiteral("ct.display."))) reveal(procAutoWlLowSpin_);
+    else if (id.startsWith(QStringLiteral("ct.multi."))) reveal(procAlignModeCombo_);
+    else if (id == QStringLiteral("ct.proc.freq.fft")) reveal(procFftLogCheck_);
+    else if (id == QStringLiteral("ct.measure.spacing")) reveal(metSpacingSpin_);
+    else if (id == QStringLiteral("ct.measure.settings")) reveal(metEdgeEnabledCheck_);
+    else if (id.startsWith(QStringLiteral("ct.measure.undo")) || id == QStringLiteral("ct.measure.redo")) reveal(shortcutSearchEdit_);
+    else if (id == QStringLiteral("ct.measure.list") || id == QStringLiteral("ct.measure.clear") ||
+             id == QStringLiteral("ct.measure.profile_chart")) reveal(metUnitCombo_);
+    else if (id.startsWith(QStringLiteral("ct.measure."))) reveal(metColorBtn_);
+    else if (id.startsWith(QStringLiteral("ct.calib."))) reveal(calibrationDirectory_);
+    else if (id.startsWith(QStringLiteral("ct.proc."))) {
+        QString key = id.mid(8);
+        if (key == QStringLiteral("enhance.invert")) key = QStringLiteral("enhance.clahe");
+        const int index = algorithms_->findData(key);
+        if (index >= 0) {
+            algorithms_->setCurrentIndex(index);
+            reveal(algorithms_);
+        } else if (key.startsWith(QStringLiteral("calib."))) reveal(procDefectColorBtn_);
+        else reveal(procLivePreviewCheck_);
+    } else reveal(themeCombo_);
+}
+
+void SettingsDialog::resetToDialogDefaults() {
+    // A launcher narrows reset to its target. Direct sidebar navigation
+    // clears the anchor, so a page opened manually resets the entire page.
+    switch (nav_->currentRow()) {
+    case 0:
+        {
+            const QSignalBlocker blockTheme(themeCombo_);
+            const QSignalBlocker blockFont(fontScaleCombo_);
+            const QSignalBlocker blockDensity(densityCombo_);
+            const QSignalBlocker blockContrast(contrastCheck_);
+            themeCombo_->setCurrentIndex(0);
+            fontScaleCombo_->setCurrentIndex(fontScaleCombo_->findData(100));
+            densityCombo_->setCurrentIndex(densityCombo_->findData(1));
+            if (languageCombo_) {
+                languageCombo_->setCurrentIndex(qMax(0, languageCombo_->findData(QStringLiteral("zh_CN"))));
+                if (languageRestartHint_) {
+                    languageRestartHint_->setVisible(QStringLiteral("zh_CN") != i18n::activeLocale());
+                }
+            }
+            contrastCheck_->setChecked(false);
+            if (reducedMotionCheck_) reducedMotionCheck_->setChecked(false);
+        }
+        applyPreview();
+        break;
+    case 1: {
+        const bool scoped = sectionAnchor_ == restoreLayoutCheck_ || sectionAnchor_ == closeActionCombo_ || sectionAnchor_ == confirmMultipleCheck_;
+        if (!scoped || sectionAnchor_ == restoreLayoutCheck_) {
+            restoreLayoutCheck_->setChecked(true);
+            autoSaveLayoutCheck_->setChecked(true);
+            maximizeCheck_->setChecked(true);
+        }
+        if (!scoped || sectionAnchor_ == closeActionCombo_ || sectionAnchor_ == confirmMultipleCheck_) {
+            closeActionCombo_->setCurrentIndex(closeActionCombo_->findData(static_cast<int>(AppSettings::CloseAction::Tray)));
+            trayNoticeCheck_->setChecked(true);
+            confirmMultipleCheck_->setChecked(true);
+            confirmExitCheck_->setChecked(false);
+        }
+        break;
+    }
+    case 2: {
+        const bool scoped = sectionAnchor_ == fitNewImageCheck_ || sectionAnchor_ == rawWidth_ || sectionAnchor_ == exportFormatCombo_;
+        if (!scoped || sectionAnchor_ == fitNewImageCheck_) {
+            fitNewImageCheck_->setChecked(true);
+            pixelProbeCheck_->setChecked(true);
+        }
+        if (!scoped || sectionAnchor_ == rawWidth_) {
+            imageDirectoryEdit_->clear();
+            rawWidth_->setValue(1024);
+            rawHeight_->setValue(1024);
+            rawType_->setCurrentIndex(1);
+            rawHeader_->setValue(0);
+            rawEndian_->setChecked(false);
+        }
+        if (!scoped || sectionAnchor_ == exportFormatCombo_) {
+            exportDirectoryEdit_->clear();
+            exportFormatCombo_->setCurrentIndex(0);
+            exportContentCombo_->setCurrentIndex(0);
+        }
+        break;
+    }
+    case 3: {
+        const bool scoped = sectionAnchor_ == calibrationDirectory_ || sectionAnchor_ == procLivePreviewCheck_ || sectionAnchor_ == procAutoWlLowSpin_ || sectionAnchor_ == procHistBinsCombo_ || sectionAnchor_ == procFftLogCheck_ || sectionAnchor_ == procAlignModeCombo_;
+        if (!scoped || sectionAnchor_ == calibrationDirectory_) {
+            averageMode_->setCurrentIndex(0);
+            calibrationDirectory_->clear();
+            setColorButtonHex(procDefectColorBtn_, QStringLiteral("#FF3C3C"));
+            procDefectOpacitySpin_->setValue(75);
+        }
+        if (!scoped || sectionAnchor_ == procLivePreviewCheck_) {
+            procApplyRawCheck_->setChecked(true);
+            procLivePreviewCheck_->setChecked(true);
+        }
+        if (!scoped || sectionAnchor_ == procAutoWlLowSpin_) {
+            procAutoWlLowSpin_->setValue(0.5);
+            procAutoWlHighSpin_->setValue(99.5);
+            procDefaultGammaSpin_->setValue(1.0);
+        }
+        if (!scoped || sectionAnchor_ == procHistBinsCombo_) {
+            procHistBinsCombo_->setCurrentIndex(1);
+        }
+        if (!scoped || sectionAnchor_ == procFftLogCheck_) {
+            procFftLogCheck_->setChecked(true);
+        }
+        if (!scoped || sectionAnchor_ == procAlignModeCombo_) {
+            procAlignModeCombo_->setCurrentIndex(0);
+        }
+        break;
+    }
+    case 4: {
+        const bool scoped = sectionAnchor_ == metColorBtn_ || sectionAnchor_ == metUnitCombo_ || sectionAnchor_ == metSpacingSpin_ || sectionAnchor_ == metEdgeEnabledCheck_ || sectionAnchor_ == chDefaultOnCheck_;
+        if (!scoped || sectionAnchor_ == metColorBtn_) {
+            setColorButtonHex(metColorBtn_, QStringLiteral("#3CE1FF"));
+            setColorButtonHex(metSelColorBtn_, QStringLiteral("#FFBE32"));
+            setColorButtonHex(metTextColorBtn_, QStringLiteral("#F5F7FA"));
+            setColorButtonHex(metBgColorBtn_, QStringLiteral("#12161E"));
+            metLineWidthSpin_->setValue(2);
+            metFontSizeSpin_->setValue(10);
+            metOpacitySpin_->setValue(95);
+            metBgOpacitySpin_->setValue(82);
+            metHandleSizeSpin_->setValue(5);
+        }
+        if (!scoped || sectionAnchor_ == metUnitCombo_) {
+            metUnitCombo_->setCurrentIndex(0);
+            metDecimalsSpin_->setValue(2);
+            metShowStatsCheck_->setChecked(true);
+        }
+        if (!scoped || sectionAnchor_ == metSpacingSpin_) {
+            metSpacingSpin_->setValue(0.0);
+        }
+        if (!scoped || sectionAnchor_ == metEdgeEnabledCheck_) {
+            metEdgeEnabledCheck_->setChecked(true);
+            metEdgeModeCombo_->setCurrentIndex(0);
+            metEdgeBandSpin_->setValue(5);
+            metEdgeSigmaSpin_->setValue(1.5);
+            metEdgeThreshSpin_->setValue(0.25);
+            metEdgePolarityCombo_->setCurrentIndex(0);
+        }
+        if (!scoped || sectionAnchor_ == chDefaultOnCheck_) {
+            chDefaultOnCheck_->setChecked(false);
+            setColorButtonHex(chColorBtn_, QStringLiteral("#00E5A0"));
+            chLineWidthSpin_->setValue(1);
+            chLineStyleCombo_->setCurrentIndex(1);
+            chOpacitySpin_->setValue(85);
+            chCenterGapSpin_->setValue(8);
+            chShowCoordsCheck_->setChecked(true);
+        }
+        break;
+    }
+    case 5:
+        if (commands_) {
+            for (const auto &cmd : commands_->commands()) {
+                if (shortcutCategory_.isEmpty() || shortcutCategory_ == cmd.page + QStringLiteral(" / ") + cmd.group)
+                    pendingShortcuts_.insert(cmd.id, cmd.defaultShortcut);
+            }
+            populateShortcutsTable(shortcutSearchEdit_->text());
+        }
+
+        break;
+    case 6:
+        notificationsCheck_->setChecked(true);
+        soundCheck_->setChecked(false);
+        break;
+    case 7:
+        logLevelCombo_->setCurrentIndex(logLevelCombo_->findData(static_cast<int>(logging::Level::Info)));
+        retentionCombo_->setCurrentIndex(retentionCombo_->findData(30));
+        break;
+    default: {
+        const AppSettings::AcquisitionDefaults defaults;
+        const int row = nav_->currentRow();
+        if (row == pluginsPageIndex_ + 1) deviceRefresh_->setChecked(defaults.autoRefreshDevicePanels);
+        if (row == pluginsPageIndex_ + 2) {
+            scanFlow_->setCurrentIndex(defaults.scanFlow);
+            scanSamples_->setValue(defaults.samples);
+            scanAverage_->setValue(defaults.averageFrames);
+            scanDiscard_->setValue(defaults.discardFrames);
+        }
+        if (row == pluginsPageIndex_ + 3) {
+            aeosMode_->setCurrentIndex(defaults.aeosMode);
+            aeosSearch_->setCurrentIndex(defaults.aeosSearch);
+            aeosBudget_->setValue(defaults.aeosBudgetSeconds);
+            aeosProfile_->setCurrentIndex(0);
+        }
+        if (row == nav_->count() - 1 && algorithms_->currentIndex() >= 0)
+            algorithmBindings_.at(algorithms_->currentIndex())(true);
+        break;
+    }
+    }
 }
 
 bool SettingsDialog::saveToSettings() {
@@ -1471,7 +1932,8 @@ bool SettingsDialog::saveToSettings() {
         edit->setFocus();
         return false;
     };
-    if (!validateDirectory(imageDirectoryEdit_) || !validateDirectory(exportDirectoryEdit_))
+    if (!validateDirectory(imageDirectoryEdit_) || !validateDirectory(exportDirectoryEdit_) ||
+        !validateDirectory(calibrationDirectory_))
         return false;
     if (commands_) {
         const QStringList conflicts = detectShortcutConflicts();
@@ -1496,7 +1958,16 @@ bool SettingsDialog::saveToSettings() {
     s.setRestoreLayoutOnStartup(restoreLayoutCheck_->isChecked());
     s.setAutoSaveLayoutOnClose(autoSaveLayoutCheck_->isChecked());
     s.setMaximizeOnStartup(maximizeCheck_->isChecked());
-    s.setMinimizeToTrayOnClose(closeActionCombo_->currentData().toInt() == 1);
+    s.setCloseAction(static_cast<AppSettings::CloseAction>(closeActionCombo_->currentData().toInt()));
+    saveAcquisitionDefaults();
+    s.setCalibrationDirectory(calibrationDirectory_->text().trimmed());
+    s.setFrameAverageMode(averageMode_->currentIndex());
+    s.setLastRawWidth(rawWidth_->value());
+    s.setLastRawHeight(rawHeight_->value());
+    s.setLastRawHeaderBytes(rawHeader_->value());
+    s.setLastRawPixelType(rawType_->currentIndex());
+    s.setLastRawBigEndian(rawEndian_->isChecked());
+    for (const auto &binding : algorithmBindings_) binding(false);
     s.setTrayMinimizeNotice(trayNoticeCheck_->isChecked());
     s.setConfirmCloseMultipleImages(confirmMultipleCheck_->isChecked());
     s.setConfirmExit(confirmExitCheck_->isChecked());
@@ -1583,7 +2054,12 @@ bool SettingsDialog::saveToSettings() {
         (void)runtime_->auth().setSecurityPolicy(pol);
     }
     s.save();
-    committed_ = true;
+    appearanceDirty_ = false;
+    originalThemeMode_ = static_cast<int>(s.themeMode());
+    originalFontScale_ = s.fontScale();
+    originalDensity_ = s.interfaceDensity();
+    originalContrast_ = s.highContrast();
+    if (onApplied) onApplied();
     theme::applyAppearance(static_cast<int>(s.themeMode()));
     return true;
 }
@@ -1687,6 +2163,7 @@ void SettingsDialog::populateShortcutsTable(const QString &filter) {
         }
         const QString title = cmd.action->text();
         const QString cat = cmd.page + QStringLiteral(" / ") + cmd.group;
+        if (!shortcutCategory_.isEmpty() && cat != shortcutCategory_) continue;
         if (!needle.isEmpty() && !title.toLower().contains(needle) &&
             !cat.toLower().contains(needle) && !cmd.id.toLower().contains(needle)) {
             continue;
@@ -1746,7 +2223,7 @@ void SettingsDialog::populateShortcutsTable(const QString &filter) {
 }
 
 void SettingsDialog::reject() {
-    if (!committed_ && appearanceDirty_) {
+    if (appearanceDirty_) {
         auto &s = AppSettings::instance();
         s.setFontScale(originalFontScale_);
         s.setInterfaceDensity(originalDensity_);

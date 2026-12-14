@@ -43,7 +43,7 @@ void WorkspaceLayout::syncShellAppearance(workbench::WorkbenchShell &shell, bool
 void WorkspaceLayout::applyChromeIcons(workbench::WorkbenchShell &shell) {
     auto &icons = IconManager::instance();
     shell.setChromeIcons({
-        icons.icon(QStringLiteral("image"), 24),
+        QIcon(QStringLiteral(":/ct/ctstudio.ico")),
         icons.icon(QStringLiteral("search"), 18),
         icons.icon(QStringLiteral("add"), 18),
         icons.icon(QStringLiteral("pin_16_regular.svg"), 14),
