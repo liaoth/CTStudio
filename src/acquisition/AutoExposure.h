@@ -132,6 +132,7 @@ struct Result {
     std::vector<QString> evidenceRuns;
 };
 struct Snapshot {
+    bool parametersApplied = false;
     std::optional<Request> request;
     bool working = false;
     State state = State::Idle;
