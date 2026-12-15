@@ -190,6 +190,8 @@ class Studio final : public QDialog {
     QSet<QString> existing;
     std::uint64_t roiMeasurementId_ = 0;
     bool syncingRoi_ = false;
+    bool telemetryInFlight_ = false;
+    int detectGen_ = 0;
 
     QFormLayout *page(QString title) {
         auto *body = new QWidget;
@@ -255,30 +257,50 @@ class Studio final : public QDialog {
     }
 
     void updateResourceTelemetry() {
-        QStringList parts;
+        if (telemetryInFlight_) return;
+        telemetryInFlight_ = true;
+        struct TelemetrySnapshot {
+            bool hasRam = false;
+            double ramUsedGb = 0.0;
+            double ramTotalGb = 0.0;
+            CudaDeviceSummary gpu;
+        };
+        background(
+            this,
+            []() -> TelemetrySnapshot {
+                TelemetrySnapshot snap;
 #ifdef _WIN32
-        MEMORYSTATUSEX st{};
-        st.dwLength = sizeof(st);
-        if (GlobalMemoryStatusEx(&st)) {
-            const double totalGb = double(st.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0);
-            const double usedGb = double(st.ullTotalPhys - st.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0);
-            parts << t("RAM %1 / %2 GB", "内存 %1 / %2 GB")
-                         .arg(usedGb, 0, 'f', 1)
-                         .arg(totalGb, 0, 'f', 1);
-        }
+                MEMORYSTATUSEX st{};
+                st.dwLength = sizeof(st);
+                if (GlobalMemoryStatusEx(&st)) {
+                    snap.hasRam = true;
+                    snap.ramTotalGb = double(st.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0);
+                    snap.ramUsedGb = double(st.ullTotalPhys - st.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0);
+                }
 #endif
-        const auto gpu = BatchProcessingEngine::queryCudaDevice();
-        if (gpu.available) {
-            const double totalGb = double(gpu.totalVramBytes) / (1024.0 * 1024.0 * 1024.0);
-            const double usedGb = double(gpu.totalVramBytes - gpu.freeVramBytes) / (1024.0 * 1024.0 * 1024.0);
-            parts << t("GPU %1 · VRAM %2 / %3 GB", "GPU %1 · 显存 %2 / %3 GB")
-                         .arg(gpu.name)
-                         .arg(usedGb, 0, 'f', 1)
-                         .arg(totalGb, 0, 'f', 1);
-        } else {
-            parts << t("GPU: CPU only", "GPU：当前仅 CPU");
-        }
-        resourceLabel->setText(parts.join(QStringLiteral("   |   ")));
+                snap.gpu = BatchProcessingEngine::queryCudaDevice();
+                return snap;
+            },
+            [this](const TelemetrySnapshot &snap) {
+                telemetryInFlight_ = false;
+                QStringList parts;
+                if (snap.hasRam) {
+                    parts << t("RAM %1 / %2 GB", "内存 %1 / %2 GB")
+                                 .arg(snap.ramUsedGb, 0, 'f', 1)
+                                 .arg(snap.ramTotalGb, 0, 'f', 1);
+                }
+                if (snap.gpu.available) {
+                    const double totalGb = double(snap.gpu.totalVramBytes) / (1024.0 * 1024.0 * 1024.0);
+                    const double usedGb = double(snap.gpu.totalVramBytes - snap.gpu.freeVramBytes) / (1024.0 * 1024.0 * 1024.0);
+                    parts << t("GPU %1 · VRAM %2 / %3 GB", "GPU %1 · 显存 %2 / %3 GB")
+                                 .arg(snap.gpu.name)
+                                 .arg(usedGb, 0, 'f', 1)
+                                 .arg(totalGb, 0, 'f', 1);
+                } else {
+                    parts << t("GPU: CPU only", "GPU：当前仅 CPU");
+                }
+                resourceLabel->setText(parts.join(QStringLiteral("   |   ")));
+            });
     }
 
     void updateCombinePanels() {
@@ -368,7 +390,19 @@ class Studio final : public QDialog {
                 break;
             }
         }
-        if (!rectItem) return;
+        if (!rectItem) {
+            if (roiMeasurementId_ != 0) {
+                roiMeasurementId_ = 0;
+                syncingRoi_ = true;
+                const QSignalBlocker bx(x), by(y), bw(w), bh(h);
+                x->setValue(0);
+                y->setValue(0);
+                w->setValue(0);
+                h->setValue(0);
+                syncingRoi_ = false;
+            }
+            return;
+        }
         syncingRoi_ = true;
         // Keep only the latest rectangle as the active crop ROI so dragging doesn't leave stale boxes
         const std::uint64_t latestId = rectItem->id;
@@ -746,7 +780,7 @@ class Studio final : public QDialog {
                     const auto found = byPath.constFind(path);
                     if (found != byPath.constEnd() && found->outOfBounds) {
                         item->setForeground(QBrush(QColor(210, 60, 50)));
-                        item->setToolTip(path + QStringLiteral("\n[OUT OF BOUNDS] ") + found->reason);
+                        item->setToolTip(path + t("\n[Out of bounds] ", "\n[越界] ") + found->reason);
                     } else {
                         item->setForeground(QBrush());
                         item->setToolTip(path);
@@ -766,22 +800,28 @@ class Studio final : public QDialog {
             status->setText(t("Select a RAW file first", "请先选择一个 RAW 文件"));
             return;
         }
+        const int gen = ++detectGen_;
         io::RawImportOptions hint{rw->value(), rh->value(), io::RawPixelType(rawType->currentIndex()),
                                   rawBig->isChecked(), offset->value(), 0, 0.0};
-        const auto det = io::detectCustomRawFormat(sample, &hint);
-        if (!det.found) {
-            status->setText(t("Could not infer RAW dimensions automatically", "未能自动推断出 RAW 尺寸，请手动填写"));
-            return;
-        }
-        rw->setValue(det.options.width);
-        rh->setValue(det.options.height);
-        offset->setValue(det.options.headerBytes);
-        rawType->setCurrentIndex(int(det.options.pixelType));
-        if (det.options.pixelSpacingMm > 0.0) {
-            spacing->setText(QStringLiteral("%1, %1, %1").arg(det.options.pixelSpacingMm, 0, 'g', 6));
-        }
-        status->setText(t("Detected RAW: ", "自动识别 RAW：") + det.summary);
-        updatePreview();
+        background(
+            this,
+            [sample, hint]() { return io::detectCustomRawFormat(sample, &hint); },
+            [this, gen](const auto &det) {
+                if (gen != detectGen_) return;
+                if (!det.found) {
+                    status->setText(t("Could not infer RAW dimensions automatically", "未能自动推断出 RAW 尺寸，请手动填写"));
+                    return;
+                }
+                rw->setValue(det.options.width);
+                rh->setValue(det.options.height);
+                offset->setValue(det.options.headerBytes);
+                rawType->setCurrentIndex(int(det.options.pixelType));
+                if (det.options.pixelSpacingMm > 0.0) {
+                    spacing->setText(QStringLiteral("%1, %1, %1").arg(det.options.pixelSpacingMm, 0, 'g', 6));
+                }
+                status->setText(t("Detected RAW: ", "自动识别 RAW：") + det.summary);
+                updatePreview();
+            });
     }
 
     void showFailureDetailsDialog() {
@@ -925,10 +965,10 @@ class Studio final : public QDialog {
         try {
             auto obj = QJsonDocument::fromJson(f.readAll()).object();
             const int ver = obj[QStringLiteral("version")].toInt();
-            if (ver != 1 && ver != 2) throw QStringLiteral("Invalid plan");
+            if (ver != 1 && ver != 2) throw t("Invalid plan file", "无效的方案文件");
             auto p = BatchProcessingPlan::fromJson(obj);
             if (ext->findText(p.extension) < 0 || unsigned(p.raw.pixelType) > 8)
-                throw QStringLiteral("Unsupported format");
+                throw t("Unsupported output format in plan", "方案中包含当前构建不支持的输出格式");
             applyPlanToUi(p, /*replaceInputs=*/true);
             if (recover) {
                 p.recoverFrom = QFileInfo(f).absolutePath();
@@ -1127,7 +1167,13 @@ class Studio final : public QDialog {
         e->acceptProposedAction();
     }
     ~Studio() override {
+        refresh.stop();
+        previewDebounce.stop();
         if (control) control->cancel = true;
+        if (hooks_.finishTask && activeShellTaskId_ > 0) {
+            hooks_.finishTask(activeShellTaskId_);
+            activeShellTaskId_ = 0;
+        }
     }
 
     explicit Studio(QWidget *parent) : QDialog(parent) {
@@ -1141,8 +1187,9 @@ class Studio final : public QDialog {
         auto *bar = new QToolBar;
         bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         bar->setIconSize({16, 16});
-        auto action = [&](QString icon, QString title, auto fn) {
-            bar->addAction(IconManager::instance().icon(icon, 16), title, this, fn);
+        auto action = [&](const QString &icon, const QString &title, auto fn) {
+            QAction *act = bar->addAction(title, this, fn);
+            IconManager::instance().bind(act, icon, 16);
         };
         action(QStringLiteral("open"), t("Add files", "添加文件"),
                [this] { append(QFileDialog::getOpenFileNames(this, t("Select images", "选择图像"))); });
@@ -1162,14 +1209,16 @@ class Studio final : public QDialog {
         action(QStringLiteral("save"), t("Save plan", "保存方案"), [this] {
             auto name = QFileDialog::getSaveFileName(this, t("Save plan", "保存方案"),
                                                      QStringLiteral("plan.json"), QStringLiteral("JSON (*.json)"));
-            const QString norm = QDir::fromNativeSeparators(name);
-            if (norm.startsWith(QStringLiteral("F:/CT/电路板-2/DCIM/"), Qt::CaseInsensitive) ||
-                norm.startsWith(QStringLiteral("F:/CT/elcb/Projection Data/"), Qt::CaseInsensitive) ||
-                norm.startsWith(QStringLiteral("F:/CT/切割件铝/Projection Data/"), Qt::CaseInsensitive)) {
-                status->setText(t("Read-only input folder", "输入文件夹只读"));
-                return;
-            }
             if (name.isEmpty()) return;
+            const QString saveDir = QDir::cleanPath(QFileInfo(name).absolutePath());
+            for (int i = 0; i < files->count(); ++i) {
+                const QString inDir = QDir::cleanPath(QFileInfo(itemPath(files->item(i))).absolutePath());
+                if (!inDir.isEmpty() && saveDir.compare(inDir, Qt::CaseInsensitive) == 0) {
+                    status->setText(t("Choose a folder separate from input images to save plan",
+                                      "请选择与原始输入目录分离的目录保存方案"));
+                    return;
+                }
+            }
             QSaveFile file(name);
             auto bytes = QJsonDocument(plan().toJson()).toJson();
             if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
@@ -1303,6 +1352,14 @@ class Studio final : public QDialog {
                     syncRoiFromPreviewWindow();
                 }
             };
+            auto prevToolChanged = c->onToolModeChanged;
+            c->onToolModeChanged = [this, prevToolChanged](ImageCanvas::ToolMode mode) {
+                if (prevToolChanged) prevToolChanged(mode);
+                if (roiDrawBtn) {
+                    const QSignalBlocker br(roiDrawBtn);
+                    roiDrawBtn->setChecked(mode == ImageCanvas::ToolMode::Rectangle);
+                }
+            };
         }
         mid->addWidget(previewWin, 1);
 
@@ -1313,8 +1370,8 @@ class Studio final : public QDialog {
         view->addItems({t("Original (Native)", "原图（原生精度）"),
                         t("Processed / Group Result", "处理结果 / 组融合预览"),
                         t("Side-by-side Compare", "原图与结果对比")});
-        roiDrawBtn = new QPushButton(IconManager::instance().icon(QStringLiteral("crop"), 14),
-                                     t("Draw ROI", "框选裁剪 ROI"));
+        roiDrawBtn = new QPushButton(t("Draw ROI", "框选裁剪 ROI"));
+        IconManager::instance().bind(roiDrawBtn, QStringLiteral("crop"), 14);
         roiDrawBtn->setCheckable(true);
         roiDrawBtn->setAutoDefault(false);
         roiDrawBtn->setToolTip(t("Drag on the original image to draw or adjust the batch crop ROI rectangle",
@@ -1443,9 +1500,9 @@ class Studio final : public QDialog {
                                  translated(a->displayName()), a->id());
             }
         }
-        filters->addItem(IconManager::instance().icon(QStringLiteral("arrow_rotate_clockwise"), 16),
+        filters->addItem(IconManager::instance().icon(QStringLiteral("arrow_reset"), 16),
                          t("Rotate 90°", "旋转 90°"), QStringLiteral("rotate90"));
-        filters->addItem(IconManager::instance().icon(QStringLiteral("contrast"), 16),
+        filters->addItem(IconManager::instance().icon(QStringLiteral("color"), 16),
                          t("Display Mapping (W/L, Gamma, Pseudocolor)", "显示映射导出（窗宽窗位/Gamma/伪彩色）"),
                          QStringLiteral("display.map"));
         alg->addRow(filters);
@@ -1692,7 +1749,6 @@ class Studio final : public QDialog {
                               })}));
         pause->setEnabled(false);
         stop->setEnabled(false);
-        start->setDefault(true);
         progress->setValue(0);
 
         previewDebounce.setSingleShot(true);
@@ -1742,7 +1798,7 @@ void showBatchStudio(QWidget *parent,
                      const QStringList &files,
                      QRect roi,
                      BatchTaskHooks hooks) {
-    auto *studio = dynamic_cast<Studio *>(parent->findChild<QDialog *>(QStringLiteral("BatchStudio")));
+    auto *studio = parent ? dynamic_cast<Studio *>(parent->findChild<QDialog *>(QStringLiteral("BatchStudio"))) : nullptr;
     if (!studio) studio = new Studio(parent);
     if (hooks.beginTask || hooks.openInMainWindow)
         studio->setTaskHooks(std::move(hooks));
@@ -1754,7 +1810,7 @@ void showBatchStudioWithPlan(QWidget *parent,
                              int tab,
                              const proc::BatchProcessingPlan &presetPlan,
                              BatchTaskHooks hooks) {
-    auto *studio = dynamic_cast<Studio *>(parent->findChild<QDialog *>(QStringLiteral("BatchStudio")));
+    auto *studio = parent ? dynamic_cast<Studio *>(parent->findChild<QDialog *>(QStringLiteral("BatchStudio"))) : nullptr;
     if (!studio) studio = new Studio(parent);
     if (hooks.beginTask || hooks.openInMainWindow)
         studio->setTaskHooks(std::move(hooks));

@@ -47,7 +47,15 @@ struct ImageDataDescriptor {
     double rawFromCalibrated(double cal) const noexcept {
         return (std::isfinite(slope) && slope != 0.0) ? ((cal - intercept) / slope) : cal;
     }
+    bool hasPixelData() const noexcept {
+        if (width <= 0 || height <= 0) return false;
+        if (!counts.isNull())
+            return counts.width() >= width && counts.height() >= height;
+        const qsizetype needed = qsizetype(width) * qsizetype(height) * qsizetype(stride());
+        return needed > 0 && storage.size() >= needed;
+    }
     const void *nativeDataPtr() const noexcept {
+        if (!hasPixelData()) return nullptr;
         if (!counts.isNull()) return counts.constBits();
         return storage.isEmpty() ? nullptr : static_cast<const void *>(storage.constData());
     }
@@ -67,11 +75,19 @@ struct ImageDataDescriptor {
                                              : std::ldexp(1., bits - int(pixelInfo(type).negative)) - 1.;
     }
     double value(int x, int y) const {
+        if (x < 0 || y < 0 || x >= width || y >= height)
+            return 0.0;
         if (!counts.isNull()) {
+            if (x >= counts.width() || y >= counts.height())
+                return 0.0;
             auto *p = counts.constScanLine(y);
             return type == RawPixelType::UInt8 ? p[x] : reinterpret_cast<const quint16 *>(p)[x];
         }
-        const auto *p = storage.constData() + (qsizetype(y) * width + x) * stride();
+        const int st = stride();
+        const qsizetype off = (qsizetype(y) * width + x) * st;
+        if (off < 0 || off + st > storage.size())
+            return 0.0;
+        const auto *p = storage.constData() + off;
         switch (type) {
         case RawPixelType::Int8:
             return qint8(*p);
@@ -102,8 +118,12 @@ struct ImageDataDescriptor {
     double offset() const { return counts.isNull() ? low : 0.; }
     double original(double v) const { return v * scale() + offset(); }
     QImage display() const {
+        if (!hasPixelData())
+            return {};
         if (!counts.isNull())
             return counts;
+        if (finite <= 0)
+            return {};
         QImage result(width, height, QImage::Format_Grayscale16);
         if (result.isNull())
             return {};
@@ -130,7 +150,8 @@ inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool 
     a->width = w;
     a->height = h;
     auto info = pixelInfo(type);
-    a->bits = valid > 0 && valid <= 8 * info.bytes ? valid : 8 * info.bytes;
+    const bool isFloat = (type == RawPixelType::Float32);
+    a->bits = isFloat ? 32 : (valid > 0 && valid <= 8 * info.bytes ? valid : 8 * info.bytes);
     const auto mask = quint32(0xffffffffu >> (32 - a->bits));
     const auto sign = quint32(1) << (a->bits - 1);
     const bool plain = type == RawPixelType::UInt8 || type == RawPixelType::UInt16;
@@ -147,9 +168,11 @@ inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool 
             quint32 u = 0;
             for (int k = 0; k < info.bytes; ++k)
                 u = (u << 8) | p[big ? k : info.bytes - k - 1];
-            u &= mask;
-            if (info.negative && (u & sign))
-                u |= ~mask;
+            if (!isFloat) {
+                u &= mask;
+                if (info.negative && (u & sign))
+                    u |= ~mask;
+            }
             if (plain) {
                 if (info.bytes == 1)
                     row[x] = uchar(u);

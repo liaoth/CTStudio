@@ -282,20 +282,25 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
+    bool autoDetected = false;
     if (const auto det = io::detectCustomRawFormat(filePath_); det.found && det.highConfidence) {
         const QSignalBlocker bh(headerSpin_);
         const QSignalBlocker bt(typeCombo_);
         const QSignalBlocker be(bigEndianCheck_);
         const QSignalBlocker bw(widthSpin_);
         const QSignalBlocker bhh(heightSpin_);
+        const QSignalBlocker bs(spacingSpin_);
         headerSpin_->setValue(det.options.headerBytes);
         const int idx = typeCombo_->findData(static_cast<int>(det.options.pixelType));
         if (idx >= 0) typeCombo_->setCurrentIndex(idx);
         bigEndianCheck_->setChecked(det.options.bigEndian);
         widthSpin_->setValue(det.options.width);
         heightSpin_->setValue(det.options.height);
+        if (det.options.pixelSpacingMm > 0.0)
+            spacingSpin_->setValue(det.options.pixelSpacingMm);
+        autoDetected = true;
     }
-    runDimensionGuess(/*autoApplyTop=*/true);
+    runDimensionGuess(/*autoApplyTop=*/!autoDetected);
     updateFileFitHint();
     previewInstanceId_ = imaging::ImageProcessingRuntime::allocateDocumentInstanceId();
     updatePreview();

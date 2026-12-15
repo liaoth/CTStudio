@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDirIterator>
 #include <QMetaObject>
+#include <QPointer>
 #include <QThreadPool>
 #include <QTimer>
 #include <algorithm>
@@ -46,6 +47,7 @@ class DirectoryModel final : public QAbstractItemModel {
     int column_ = 0;
     bool descending_ = false, imagesOnly_ = false;
     std::uint64_t sortEpoch_ = 0;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 
     Node *node(const QModelIndex &idx) const {
         return idx.isValid() ? static_cast<Node *>(idx.internalPointer()) : const_cast<Node *>(&root_);
@@ -196,11 +198,17 @@ class DirectoryModel final : public QAbstractItemModel {
 
         const int col = column_;
         const bool reverse = descending_;
-        QThreadPool::globalInstance()->start([this, jobs, epoch, col, reverse]() {
+        const QPointer<DirectoryModel> self(this);
+        const auto alive = alive_;
+        QThreadPool::globalInstance()->start([self, alive, jobs, epoch, col, reverse]() {
+            if (!alive->load(std::memory_order_acquire))
+                return;
             QCollator collator;
             collator.setNumericMode(true);
             collator.setCaseSensitivity(Qt::CaseInsensitive);
             for (auto &j : *jobs) {
+                if (!alive->load(std::memory_order_acquire))
+                    return;
                 j.order.resize(j.items.size());
                 std::iota(j.order.begin(), j.order.end(), 0);
                 std::sort(j.order.begin(), j.order.end(), [&](int ia, int ib) {
@@ -214,42 +222,51 @@ class DirectoryModel final : public QAbstractItemModel {
                     return reverse ? cmp > 0 : cmp < 0;
                 });
             }
-            QMetaObject::invokeMethod(
-                this,
-                [this, jobs, epoch]() {
-                    if (epoch != sortEpoch_)
-                        return;
-                    emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
-                    const QModelIndexList oldPersistent = persistentIndexList();
-                    QHash<Node *, int> newRowForNode;
-                    for (const auto &j : *jobs) {
-                        Node *parent = j.parent;
-                        if (parent->children.size() != j.order.size())
-                            continue;
-                        std::vector<std::unique_ptr<Node>> reordered;
-                        reordered.reserve(j.order.size());
-                        for (int newRow = 0; newRow < int(j.order.size()); ++newRow) {
-                            auto &child = parent->children[static_cast<std::size_t>(j.order[static_cast<std::size_t>(newRow)])];
-                            child->row = newRow;
-                            newRowForNode.insert(child.get(), newRow);
-                            reordered.push_back(std::move(child));
+            if (!alive->load(std::memory_order_acquire))
+                return;
+            if (auto *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(
+                    app,
+                    [self, alive, jobs, epoch]() {
+                        if (!self || !alive->load(std::memory_order_acquire) || epoch != self->sortEpoch_)
+                            return;
+                        emit self->layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+                        const QModelIndexList oldPersistent = self->persistentIndexList();
+                        QHash<Node *, int> newRowForNode;
+                        for (const auto &j : *jobs) {
+                            Node *parent = j.parent;
+                            if (parent->children.size() != j.order.size())
+                                continue;
+                            std::vector<std::unique_ptr<Node>> reordered;
+                            reordered.reserve(j.order.size());
+                            for (int newRow = 0; newRow < int(j.order.size()); ++newRow) {
+                                auto &child = parent->children[static_cast<std::size_t>(j.order[static_cast<std::size_t>(newRow)])];
+                                child->row = newRow;
+                                newRowForNode.insert(child.get(), newRow);
+                                reordered.push_back(std::move(child));
+                            }
+                            parent->children = std::move(reordered);
                         }
-                        parent->children = std::move(reordered);
-                    }
-                    QModelIndexList newPersistent;
-                    newPersistent.reserve(oldPersistent.size());
-                    for (const QModelIndex &idx : oldPersistent) {
-                        auto *n = static_cast<Node *>(idx.internalPointer());
-                        if (n && newRowForNode.contains(n))
-                            newPersistent.append(createIndex(newRowForNode.value(n), idx.column(), n));
-                        else
-                            newPersistent.append(idx);
-                    }
-                    changePersistentIndexList(oldPersistent, newPersistent);
-                    emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
-                },
-                Qt::QueuedConnection);
+                        QModelIndexList newPersistent;
+                        newPersistent.reserve(oldPersistent.size());
+                        for (const QModelIndex &idx : oldPersistent) {
+                            auto *n = static_cast<Node *>(idx.internalPointer());
+                            if (n && newRowForNode.contains(n))
+                                newPersistent.append(self->createIndex(newRowForNode.value(n), idx.column(), n));
+                            else
+                                newPersistent.append(idx);
+                        }
+                        self->changePersistentIndexList(oldPersistent, newPersistent);
+                        emit self->layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+                    },
+                    Qt::QueuedConnection);
+            }
         });
+    }
+    ~DirectoryModel() override {
+        alive_->store(false, std::memory_order_release);
+        ++sortEpoch_;
+        pump_.stop();
     }
     void load(const QModelIndex &idx) {
         auto *n = node(idx);

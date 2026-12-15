@@ -126,13 +126,13 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 
 ## 原始数据及批量处理（2026-12-14 v2 升级）
 
-在 Release 的 `CtImageProcessingTest` 中除原有 36 项外新增 10 项专项验证（全套 46 项）：
+在 Release 的 `CtImageProcessingTest` 中除原有 36 项外新增 11 项专项验证（全套 47 项）：
 
-- `NativeRawNineFormatsAndOrders` / `NativeLosslessFormats` / `NativeNineFormatsPipelineAndDisplay`：验证全部 9 种像素类型、大小端、有效位数、负值与 NaN/±Inf 贯穿 `ImageBuffer`、`ImageDocument::computeBufferStats` 与 `DisplayPreparationService` 显示映射。
-- `ExtendedCodecsDicomDeidNiftiQformAnd24Bit`：验证 DICOM 去标识化标签与 3D 空间原点往返、24 位大小端三字节 RAW 往返与 NIfTI-1 `qform` 四元数回退读取。
-- `BatchLayoutFastPathOobDisplayMapAndSignedPolicy`：验证扁平输出（无 `000001/` 子目录）、保留源目录结构、`OutOfBoundsMode::Skip` + `inspectOutOfBounds()`、`display.map` 伪彩 RGB24 导出、有符号 `Int16` 滤镜无损浮点提升与无符号专用算法拒绝、以及 `analyzeConversionPreview()` 直方图与量化误差统计。
+- `NativeRawNineFormatsAndOrders` / `NativeLosslessFormats` / `NativeNineFormatsPipelineAndDisplay`：验证全部 9 种像素类型、大小端、有效位数、负值与 NaN/±Inf 贯穿 `ImageBuffer`、`ImageDocument::computeBufferStats` 与 `DisplayPreparationService` 显示映射（`NativeLosslessFormats` 按 `ImageCodecRegistry::supports("tif", Float32)` 动态区分多页扩展 TIFF 与单页无 ITK 构建）。
+- `ExtendedCodecsDicomDeidNiftiQformAnd24Bit`：验证 DICOM 去标识化标签与 3D 空间原点往返（按 `supports("dcm", Int16)` 门控）、24 位大小端三字节 RAW 往返与 NIfTI-1 `qform` 四元数回退读取。
+- `BatchLayoutFastPathOobDisplayMapAndSignedPolicy`：验证扁平输出（无 `000001/` 子目录）、保留源目录结构、`OutOfBoundsMode::Skip` + `inspectOutOfBounds()`、`display.map` 伪彩 RGB24 导出、有符号 `Int16` 滤镜无损浮点提升（无 libtiff 时回退 RAW 输出）与无符号专用算法拒绝、以及 `analyzeConversionPreview()` 直方图与量化误差统计。
 - `CustomRawRvctBatchProcessing`：验证自定义 `.rvct`（256 字节头 + Float32 LE）尺寸自动推断与整批共享范围 Float32→UInt16 转换精度。
 - `CudaResidentMultiOpParityAndBenchmark`：在 RTX 4060 Ti 上逐一验证 `denoise.mean`、`denoise.gaussian`、`denoise.bilateral`、`morph.ops`、`enhance.invert`、`enhance.usm`、`freq.fft`、`restore.deconv` 的 CUDA 显存常驻结果与 CPU 精度对比及耗时基准。
 - `DirectoryModelInMemoryResort`：验证文件树列头排序在后台内存重排且不重扫磁盘。
-- `ImageWindowStatusBarCompactToggle`、`AutoRawDetectAndCustomFileCandidates`、`BatchRegistrationStitchAndHdrFullOptions`、`BatchStudioEmbeddedImageWindowAndPlanTransfer`：验证图像窗口精简/详情状态栏切换与持久化、`.rvct`/`.raw` 文件自动探测与候选过滤、批量配准（含外部固定参考图并行执行与对比图输出）/拼接/HDR 全参数执行与 JSON 往返、以及 `BatchStudio` 内嵌 `ImageWindow` 双向 ROI 同步与单图转批量计划交接。
+- `ImageWindowStatusBarCompactToggle`、`AutoRawDetectAndCustomFileCandidates`、`BatchRegistrationStitchAndHdrFullOptions`（ITK 配准按 `isItkBackendAvailable()` 门控，拼接/HDR 全环境必跑）、`BatchStudioEmbeddedImageWindowAndPlanTransfer`、`Pr8ReviewP0P1Regressions`（覆盖 Float32 `unpack` 位宽与无掩码、大图 `withNativeMetadata` 越界与显示、`computeDetailedHistogramSync` 9 类型回退与 `rangeMin`、`DirectoryModel::sort` 析构零 UAF、重名 `while` 去重及未知二进制低置信度拦截）。
 - `RealDatasetsReadOnlyBenchmarks`（受环境变量 `CT_BATCH_RESULTS`、`CT_BATCH_ELCB_SOURCE`、`CT_BATCH_RVCT_SOURCE` 控制）与 `BatchStudioDirectory`（`CT_BATCH_SOURCE`）、`BrowseLargeDirectory`（`CT_BROWSE_TEST`）、`BatchStudioUi`（`CT_BATCH_CAPTURES`）：对三套只读真实工业 CT 目录完成全量验收与多主题/双语截图检查。

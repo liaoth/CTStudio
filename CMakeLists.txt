@@ -381,11 +381,13 @@ set(_ct_cuda_bin_dir "")
 if(CTSTUDIO_BATCH_CUDA)
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)
+    set(CTSTUDIO_CUDA_ARCHITECTURES "75;86;89-real;89-virtual"
+        CACHE STRING "CUDA architectures for ct_batch_cuda (semicolon-separated)")
     add_library(ct_batch_cuda STATIC src/processing/BatchCuda.cu src/processing/BatchCuda.h)
     target_include_directories(ct_batch_cuda PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     set_target_properties(ct_batch_cuda PROPERTIES
         CUDA_STANDARD 17
-        CUDA_ARCHITECTURES "75;86;89"
+        CUDA_ARCHITECTURES "${CTSTUDIO_CUDA_ARCHITECTURES}"
         AUTOMOC OFF)
     target_compile_options(ct_batch_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
     target_link_libraries(ct_batch_cuda PUBLIC CUDA::cudart CUDA::cufft)

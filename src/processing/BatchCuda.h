@@ -31,6 +31,7 @@ struct FftFilterParams {
     double notchU = 0.0;
     double notchV = 0.0;
     double notchRadius = 0.05;
+    bool preserveDc = true;
 };
 
 struct DeconvParams {
@@ -85,7 +86,8 @@ public:
     int calibrate(const float *darkHost,
                   const float *gainHost,
                   const std::uint8_t *defectMaskHost,
-                  float scatterOffset) noexcept;
+                  float scatterOffset,
+                  bool clampNonNegative = false) noexcept;
 
     // 4. Denoising (reflect-101 border, IEEE-754 float32)
     int boxFilter(int radius) noexcept;
@@ -117,6 +119,7 @@ public:
 
 private:
     int ensureCapacityBytes(std::size_t bytes) noexcept;
+    int ensureBufBCapacityBytes(std::size_t bytes) noexcept;
     int ensureAuxCapacityBytes(std::size_t bytes) noexcept;
     void releaseDeviceBuffers() noexcept;
 

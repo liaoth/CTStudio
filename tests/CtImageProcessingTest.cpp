@@ -2282,7 +2282,12 @@ TEST(CtImageProcessing, NativeLosslessFormats) {
             g.positioned = true;
             g.spacing = {.25, .5, 1.25};
             g.origin = {5, 3, -2};
-            a.depth = (e == "mha" || e == "mhd" || e.startsWith("nii") || e.startsWith("tif")) ? 3 : 1;
+            const bool hasExtendedTiff =
+                ImageCodecRegistry::supports(QStringLiteral("tif"), RawPixelType::Float32);
+            a.depth = (e == "mha" || e == "mhd" || e.startsWith("nii") ||
+                       (e.startsWith("tif") && hasExtendedTiff))
+                          ? 3
+                          : 1;
             for (int k = 0; k < a.depth * 128; ++k) {
                 quint32 u = t == RawPixelType::Float32 ? std::bit_cast<quint32>(float(k) * .25f - 64)
                                                        : quint32(k - 90);
@@ -2302,7 +2307,8 @@ TEST(CtImageProcessing, NativeLosslessFormats) {
             }
             EXPECT_EQ(out.sliceCount, a.depth);
             EXPECT_EQ(out.native->type, t);
-            if (e == "mha" || e == "mhd" || e.startsWith("nii") || e.startsWith("tif") || e == "dcm") {
+            if (e == "mha" || e == "mhd" || e.startsWith("nii") || e == "dcm" ||
+                (e.startsWith("tif") && hasExtendedTiff)) {
                 EXPECT_TRUE(out.native->positioned);
                 EXPECT_NEAR(out.native->origin[0], 5, 1e-5);
                 EXPECT_NEAR(out.native->origin[1], 3, 1e-5);
@@ -2672,44 +2678,46 @@ TEST(CtImageProcessing, ExtendedCodecsDicomDeidNiftiQformAnd24Bit) {
     QTemporaryDir dir;
 
     // 1. DICOM de-identification & WindowCenter/Width preservation
-    EncodedImage dcm;
-    dcm.geometry.width = 16;
-    dcm.geometry.height = 12;
-    dcm.geometry.type = RawPixelType::Int16;
-    dcm.geometry.bits = 16;
-    dcm.geometry.positioned = true;
-    dcm.geometry.origin = {10.0, -5.0, 2.5};
-    dcm.geometry.spacing = {0.2, 0.2, 1.0};
-    dcm.geometry.slope = 1.0;
-    dcm.geometry.intercept = -1024.0;
-    dcm.deidentify = true;
-    dcm.hasWindowPreset = true;
-    dcm.windowCenter = 40.0;
-    dcm.windowWidth = 400.0;
-    dcm.studyUid = ImageCodecRegistry::uid();
-    dcm.seriesUid = ImageCodecRegistry::uid();
-    dcm.bytes.resize(16 * 12 * 2);
-    for (int i = 0; i < 16 * 12; ++i) {
-        qint16 v = static_cast<qint16>(i * 10 - 500);
-        dcm.bytes[i * 2] = static_cast<char>(v & 0xFF);
-        dcm.bytes[i * 2 + 1] = static_cast<char>((v >> 8) & 0xFF);
-    }
-    const QString dcmPath = dir.filePath(QStringLiteral("deid.dcm"));
     QString err;
-    ASSERT_TRUE(ImageCodecRegistry::write(dcmPath, dcm, err)) << err.toStdString();
-    QFile rawDcm(dcmPath);
-    ASSERT_TRUE(rawDcm.open(QIODevice::ReadOnly));
-    const QByteArray rawDcmBytes = rawDcm.readAll();
-    EXPECT_TRUE(rawDcmBytes.contains("ANONYMOUS"));
-    EXPECT_TRUE(rawDcmBytes.contains("YES"));
+    if (ImageCodecRegistry::supports(QStringLiteral("dcm"), RawPixelType::Int16)) {
+        EncodedImage dcm;
+        dcm.geometry.width = 16;
+        dcm.geometry.height = 12;
+        dcm.geometry.type = RawPixelType::Int16;
+        dcm.geometry.bits = 16;
+        dcm.geometry.positioned = true;
+        dcm.geometry.origin = {10.0, -5.0, 2.5};
+        dcm.geometry.spacing = {0.2, 0.2, 1.0};
+        dcm.geometry.slope = 1.0;
+        dcm.geometry.intercept = -1024.0;
+        dcm.deidentify = true;
+        dcm.hasWindowPreset = true;
+        dcm.windowCenter = 40.0;
+        dcm.windowWidth = 400.0;
+        dcm.studyUid = ImageCodecRegistry::uid();
+        dcm.seriesUid = ImageCodecRegistry::uid();
+        dcm.bytes.resize(16 * 12 * 2);
+        for (int i = 0; i < 16 * 12; ++i) {
+            qint16 v = static_cast<qint16>(i * 10 - 500);
+            dcm.bytes[i * 2] = static_cast<char>(v & 0xFF);
+            dcm.bytes[i * 2 + 1] = static_cast<char>((v >> 8) & 0xFF);
+        }
+        const QString dcmPath = dir.filePath(QStringLiteral("deid.dcm"));
+        ASSERT_TRUE(ImageCodecRegistry::write(dcmPath, dcm, err)) << err.toStdString();
+        QFile rawDcm(dcmPath);
+        ASSERT_TRUE(rawDcm.open(QIODevice::ReadOnly));
+        const QByteArray rawDcmBytes = rawDcm.readAll();
+        EXPECT_TRUE(rawDcmBytes.contains("ANONYMOUS"));
+        EXPECT_TRUE(rawDcmBytes.contains("YES"));
 
-    LoadedCtImage loadedDcm;
-    ASSERT_TRUE(loadCtImageFile(dcmPath, &loadedDcm, &err)) << err.toStdString();
-    ASSERT_TRUE(loadedDcm.native);
-    EXPECT_EQ(loadedDcm.native->type, RawPixelType::Int16);
-    EXPECT_NEAR(loadedDcm.native->value(0, 0), -500.0, 1e-6);
-    EXPECT_NEAR(loadedDcm.native->calibrated(-500.0), -1524.0, 1e-6);
-    EXPECT_TRUE(loadedDcm.native->positioned);
+        LoadedCtImage loadedDcm;
+        ASSERT_TRUE(loadCtImageFile(dcmPath, &loadedDcm, &err)) << err.toStdString();
+        ASSERT_TRUE(loadedDcm.native);
+        EXPECT_EQ(loadedDcm.native->type, RawPixelType::Int16);
+        EXPECT_NEAR(loadedDcm.native->value(0, 0), -500.0, 1e-6);
+        EXPECT_NEAR(loadedDcm.native->calibrated(-500.0), -1524.0, 1e-6);
+        EXPECT_TRUE(loadedDcm.native->positioned);
+    }
 
     // 2. 24-bit big-endian & little-endian RAW round-trip
     for (RawPixelType t24 : {RawPixelType::UInt24, RawPixelType::Int24}) {
@@ -2869,11 +2877,12 @@ TEST(CtImageProcessing, BatchLayoutFastPathOobDisplayMapAndSignedPolicy) {
             sf.write(reinterpret_cast<const char *>(&v), 2);
         }
     }
+    const bool tiffSupportsF32 = ImageCodecRegistry::supports(QStringLiteral("tif"), RawPixelType::Float32);
     BatchProcessingPlan sp;
     sp.inputs = {signedPath};
     sp.raw = {32, 32, RawPixelType::Int16, false, 0};
     sp.directory = dir.filePath(QStringLiteral("out_signed"));
-    sp.extension = QStringLiteral("tif");
+    sp.extension = tiffSupportsF32 ? QStringLiteral("tif") : QStringLiteral("raw");
     sp.target = int(RawPixelType::Float32);
     sp.backend = ProcessingBackend::Cpu;
     auto gauss = ImageFilterRegistry::instance().find(QStringLiteral("denoise.gaussian"));
@@ -2882,7 +2891,12 @@ TEST(CtImageProcessing, BatchLayoutFastPathOobDisplayMapAndSignedPolicy) {
     auto sr = BatchProcessingEngine::run(sp, c);
     ASSERT_TRUE(sr.ok()) << sr.error.toStdString();
     LoadedCtImage signedOut;
-    ASSERT_TRUE(loadCtImageFile(sr.folder + QStringLiteral("/signed_in.tif"), &signedOut));
+    if (tiffSupportsF32) {
+        ASSERT_TRUE(loadCtImageFile(sr.folder + QStringLiteral("/signed_in.tif"), &signedOut));
+    } else {
+        ASSERT_TRUE(loadRawBinaryImage(sr.folder + QStringLiteral("/signed_in.raw"),
+                                       {32, 32, RawPixelType::Float32, false, 0, 0, 0.0}, &signedOut));
+    }
     ASSERT_TRUE(signedOut.native);
     EXPECT_LT(signedOut.native->low, -100.0); // Negative values preserved without clamping to 0!
 
@@ -3289,26 +3303,28 @@ TEST(CtImageProcessing, BatchRegistrationStitchAndHdrFullOptions) {
         return full;
     };
 
-    // 1. Batch Registration with external fixed reference + RedCyan comparison
-    const QString refPath = makePattern(QStringLiteral("fixed_ref.tif"), 0, 0, 1.0);
-    const QString mov1 = makePattern(QStringLiteral("mov_1.tif"), 3, -2, 1.0);
-    const QString mov2 = makePattern(QStringLiteral("mov_2.tif"), -2, 3, 1.0);
-
-    BatchProcessingPlan regPlan;
-    regPlan.inputs = {mov1, mov2};
-    regPlan.directory = dir.filePath(QStringLiteral("out_reg"));
-    regPlan.extension = QStringLiteral("png");
-    regPlan.combine = Combine::Register;
-    regPlan.fixedReferencePath = refPath;
-    regPlan.regTransform = int(RegistrationTransformKind::Translation);
-    regPlan.regMetric = int(RegistrationMetricKind::MeanSquares);
-    regPlan.regMaxIterations = 40;
-    regPlan.regPyramidLevels = 2;
-    regPlan.regOutputMode = int(RegistrationComparisonKind::AlignedMoving);
     BatchControl c;
-    auto regRep = BatchProcessingEngine::run(BatchProcessingPlan::fromJson(regPlan.toJson()), c);
-    ASSERT_TRUE(regRep.ok()) << regRep.error.toStdString();
-    EXPECT_EQ(regRep.written, 2);
+    if (ct::proc::isItkBackendAvailable()) {
+        // 1. Batch Registration with external fixed reference
+        const QString refPath = makePattern(QStringLiteral("fixed_ref.tif"), 0, 0, 1.0);
+        const QString mov1 = makePattern(QStringLiteral("mov_1.tif"), 3, -2, 1.0);
+        const QString mov2 = makePattern(QStringLiteral("mov_2.tif"), -2, 3, 1.0);
+
+        BatchProcessingPlan regPlan;
+        regPlan.inputs = {mov1, mov2};
+        regPlan.directory = dir.filePath(QStringLiteral("out_reg"));
+        regPlan.extension = QStringLiteral("png");
+        regPlan.combine = Combine::Register;
+        regPlan.fixedReferencePath = refPath;
+        regPlan.regTransform = int(RegistrationTransformKind::Translation);
+        regPlan.regMetric = int(RegistrationMetricKind::MeanSquares);
+        regPlan.regMaxIterations = 40;
+        regPlan.regPyramidLevels = 2;
+        regPlan.regOutputMode = int(RegistrationComparisonKind::AlignedMoving);
+        auto regRep = BatchProcessingEngine::run(BatchProcessingPlan::fromJson(regPlan.toJson()), c);
+        ASSERT_TRUE(regRep.ok()) << regRep.error.toStdString();
+        EXPECT_EQ(regRep.written, 2);
+    }
 
     // 2. Batch Stitching with full options (2 groups of 2 tiles -> 2 stitched outputs)
     const QString s1 = makePattern(QStringLiteral("st_1.tif"), -8, 0, 1.0);
@@ -3398,4 +3414,134 @@ TEST(CtImageProcessing, BatchStudioEmbeddedImageWindowAndPlanTransfer) {
     // Native 16-bit precision preserved inside BatchStudio preview!
     ASSERT_TRUE(previewWin->canvas()->activeBuffer().native);
     EXPECT_EQ(previewWin->canvas()->activeBuffer().native->type, ct::io::RawPixelType::UInt16);
+}
+
+TEST(CtImageProcessing, Pr8ReviewP0P1Regressions) {
+    using namespace ct::io;
+    using namespace ct::imaging;
+    using namespace ct::proc;
+
+    // 1. P0 #1: Float32 unpack must ignore validBits<32 and never apply integer bitmask/sign-extension
+    {
+        std::array<float, 4> vals = {-1234.5f, 0.25f, 42.75f, 99999.5f};
+        auto plane = unpack(reinterpret_cast<const uchar *>(vals.data()), 2, 2,
+                            RawPixelType::Float32, false, /*valid=*/16);
+        ASSERT_TRUE(plane);
+        EXPECT_EQ(plane->bits, 32);
+        EXPECT_NEAR(plane->value(0, 0), -1234.5, 1e-4);
+        EXPECT_NEAR(plane->value(1, 0), 0.25, 1e-6);
+        EXPECT_NEAR(plane->value(0, 1), 42.75, 1e-6);
+        EXPECT_NEAR(plane->value(1, 1), 99999.5, 1e-2);
+        cv::Mat f32(2, 2, CV_32FC1, vals.data());
+        auto buf = ImageBuffer::fromCvMatCopy(f32);
+        EXPECT_EQ(buf.validBits(), 32);
+    }
+
+    // 2. P0 #2: withNativeMetadata on >65,536 px Float32 produces valid non-black toQImage() & safe OOB value()
+    {
+        cv::Mat bigF32(300, 300, CV_32FC1);
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 300; ++x)
+                bigF32.at<float>(y, x) = -1.0f + 2.0f * static_cast<float>(x) / 299.0f;
+        auto buf = ImageBuffer::fromCvMatCopy(bigF32).withNativeMetadata();
+        ASSERT_TRUE(buf.native);
+        EXPECT_DOUBLE_EQ(buf.native->value(-1, 0), 0.0);
+        EXPECT_DOUBLE_EQ(buf.native->value(9999, 9999), 0.0);
+        const QImage disp = buf.toQImage();
+        ASSERT_FALSE(disp.isNull());
+        const auto *row = reinterpret_cast<const quint16 *>(disp.constScanLine(150));
+        EXPECT_EQ(row[0], 0);
+        EXPECT_GT(row[299], 60000);
+    }
+
+    // 3. P0 #3: computeDetailedHistogramSync without native descriptor handles Int8/Int16 safely & preserves rangeMin
+    {
+        cv::Mat s16(16, 16, CV_16SC1);
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x)
+                s16.at<qint16>(y, x) = static_cast<qint16>(-2000 + (y * 16 + x) * 20);
+        auto buf = ImageBuffer::fromCvMatCopy(s16);
+        ASSERT_FALSE(buf.native);
+        const auto h = DisplayPreparationService::computeDetailedHistogramSync(buf, 64, std::nullopt);
+        ASSERT_TRUE(h.valid);
+        EXPECT_LT(h.minVal, -1900.0);
+        EXPECT_LT(h.rangeMin, -1900.0);
+        EXPECT_GT(h.maxVal, 3000.0);
+
+        cv::Mat s8(8, 8, CV_8SC1);
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x)
+                s8.at<qint8>(y, x) = static_cast<qint8>(-60 + (y * 8 + x) * 2);
+        auto buf8 = ImageBuffer::fromCvMatCopy(s8);
+        const auto h8 = DisplayPreparationService::computeDetailedHistogramSync(buf8, 32, std::nullopt);
+        ASSERT_TRUE(h8.valid);
+        EXPECT_NEAR(h8.minVal, -60.0, 1e-6);
+        EXPECT_NEAR(h8.rangeMin, -60.0, 1e-6);
+    }
+
+    // 4. P0 #8: Destroying DirectoryModel immediately after async sort() must not crash (no UAF)
+    {
+        QTemporaryDir d;
+        ASSERT_TRUE(d.isValid());
+        for (int i = 0; i < 64; ++i) {
+            QFile f(d.filePath(QStringLiteral("file_%1.raw").arg(i)));
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+            f.write("ab");
+        }
+        {
+            ct::DirectoryModel model(nullptr);
+            model.open(d.path(), false);
+            QElapsedTimer t;
+            t.start();
+            while (model.rowCount() < 64 && t.elapsed() < 3000) {
+                QApplication::processEvents();
+                QThread::msleep(5);
+            }
+            model.sort(0, Qt::DescendingOrder);
+            // Destroy immediately while QThreadPool sort may still be in flight
+        }
+        QThreadPool::globalInstance()->waitForDone(3000);
+        QApplication::processEvents();
+    }
+
+    // 5. P1 #6: Duplicate basenames including pre-existing _000001 suffix must not collide
+    {
+        QTemporaryDir d;
+        ASSERT_TRUE(QDir(d.path()).mkpath(QStringLiteral("a")));
+        ASSERT_TRUE(QDir(d.path()).mkpath(QStringLiteral("b")));
+        auto mk = [&](const QString &rel) {
+            QImage im(16, 16, QImage::Format_Grayscale8);
+            im.fill(42);
+            const QString full = d.filePath(rel);
+            EXPECT_TRUE(im.save(full, "PNG"));
+            return full;
+        };
+        const QString p1 = mk(QStringLiteral("a/img.png"));
+        const QString p2 = mk(QStringLiteral("b/img.png"));
+        const QString p3 = mk(QStringLiteral("a/img_000002.png"));
+        BatchProcessingPlan plan;
+        plan.inputs = {p1, p2, p3};
+        plan.directory = d.filePath(QStringLiteral("out_dedup"));
+        plan.extension = QStringLiteral("png");
+        plan.backend = ProcessingBackend::Cpu;
+        BatchControl ctrl;
+        const auto rep = BatchProcessingEngine::run(plan, ctrl);
+        ASSERT_TRUE(rep.ok()) << rep.error.toStdString();
+        EXPECT_EQ(rep.written, 3);
+        const QStringList outs = QDir(rep.folder).entryList({QStringLiteral("*.png")}, QDir::Files);
+        EXPECT_EQ(outs.size(), 3);
+    }
+
+    // 6. P1 #8: Unknown headerless binary file must NOT be marked highConfidence by detectCustomRawFormat
+    {
+        QTemporaryDir d;
+        const QString binPath = d.filePath(QStringLiteral("mystery.bin"));
+        QFile f(binPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        QByteArray payload(64 * 64 * 4, '\x5a'); // square 64x64 Float32 size, no header, no config.txt
+        ASSERT_EQ(f.write(payload), payload.size());
+        f.close();
+        const auto det = detectCustomRawFormat(binPath);
+        EXPECT_FALSE(det.highConfidence);
+    }
 }

@@ -24,7 +24,12 @@ __device__ __forceinline__ int reflect101(int p, int len) {
     return p;
 }
 
-bool checkVramBudget(std::size_t neededBytes) noexcept {
+std::mutex &vramAllocMutex() {
+    static std::mutex m;
+    return m;
+}
+
+bool checkVramBudgetUnlocked(std::size_t neededBytes) noexcept {
     std::size_t avail = 0, total = 0;
     if (cudaMemGetInfo(&avail, &total) != cudaSuccess || total == 0) return false;
     const std::size_t cap60 = (total / 10) * 6;
@@ -32,6 +37,17 @@ bool checkVramBudget(std::size_t neededBytes) noexcept {
     if (used + neededBytes > cap60) return false;
     if (neededBytes > (avail * 4) / 5) return false;
     return true;
+}
+
+cudaError_t checkedCudaMalloc(void **ptr, std::size_t bytes) noexcept {
+    std::lock_guard<std::mutex> lock(vramAllocMutex());
+    if (!checkVramBudgetUnlocked(bytes)) return cudaErrorMemoryAllocation;
+    return cudaMalloc(ptr, bytes);
+}
+
+bool checkVramBudget(std::size_t neededBytes) noexcept {
+    std::lock_guard<std::mutex> lock(vramAllocMutex());
+    return checkVramBudgetUnlocked(neededBytes);
 }
 
 // ============================================================================
@@ -177,9 +193,9 @@ __global__ void kMapU16Legacy(const double *src, unsigned short *dst, std::size_
     const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const double value = src[i];
-    dst[i] = isfinite(value)
-                 ? static_cast<unsigned short>(round(fmin(1.0, fmax(0.0, (value - low) / (high - low))) * 65535.0))
-                 : 0;
+    const double span = high - low;
+    const double norm = (span > 0.0) ? fmin(1.0, fmax(0.0, (value - low) / span)) : 0.0;
+    dst[i] = isfinite(value) ? static_cast<unsigned short>(round(norm * 65535.0)) : 0;
 }
 
 // ============================================================================
@@ -190,6 +206,7 @@ __global__ void kCalibrateLinear(float *img,
                                  const float *dark,
                                  const float *gain,
                                  float scatterOffset,
+                                 int clampNonNegative,
                                  std::size_t n) {
     const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -197,6 +214,7 @@ __global__ void kCalibrateLinear(float *img,
     if (dark) v -= dark[i];
     v -= scatterOffset;
     if (gain) v *= gain[i];
+    if (clampNonNegative && v < 0.0f) v = 0.0f;
     img[i] = v;
 }
 
@@ -407,20 +425,25 @@ __global__ void kApplyFreqMaskR2C(cufftComplex *spec,
     };
 
     double hVal = 1.0;
-    if (p.mode == 0) { // Lowpass
-        hVal = responseLow(d, p.cutoffHigh);
-    } else if (p.mode == 1) { // Highpass
+    if (p.mode == 0) { // Lowpass uses cutoffLow (d0Norm)
+        hVal = responseLow(d, p.cutoffLow);
+    } else if (p.mode == 1) { // Highpass uses cutoffLow (d0Norm)
         hVal = 1.0 - responseLow(d, p.cutoffLow);
-    } else if (p.mode == 2) { // Bandpass
+    } else if (p.mode == 2) { // Bandpass: d0Norm .. d1Norm
         hVal = responseLow(d, p.cutoffHigh) * (1.0 - responseLow(d, p.cutoffLow));
-    } else if (p.mode == 3) { // Bandstop
+    } else if (p.mode == 3) { // Bandstop: outside d0Norm .. d1Norm
         hVal = 1.0 - responseLow(d, p.cutoffHigh) * (1.0 - responseLow(d, p.cutoffLow));
-    } else if (p.mode == 4) { // Notch (conjugate-symmetric pair)
-        const double d1 = hypot(u - p.notchU, v - p.notchV) * 2.0;
-        const double d2 = hypot(u + p.notchU, v + p.notchV) * 2.0;
-        const double n1 = 1.0 - responseLow(d1, p.notchRadius);
-        const double n2 = 1.0 - responseLow(d2, p.notchRadius);
-        hVal = n1 * n2;
+    } else if (p.mode == 4) { // Notch (conjugate-symmetric pair; no-op when center is (0,0))
+        if (fabs(p.notchU) > 1e-9 || fabs(p.notchV) > 1e-9) {
+            const double d1 = hypot(u - p.notchU, v - p.notchV) * 2.0;
+            const double d2 = hypot(u + p.notchU, v + p.notchV) * 2.0;
+            const double n1 = 1.0 - responseLow(d1, p.notchRadius);
+            const double n2 = 1.0 - responseLow(d2, p.notchRadius);
+            hVal = n1 * n2;
+        }
+    }
+    if (x == 0 && y == 0 && p.preserveDc) {
+        hVal = 1.0;
     }
 
     const std::size_t idx = static_cast<std::size_t>(y) * specW + x;
@@ -557,7 +580,8 @@ int runSeparable1D(cudaStream_t stream,
             rc = cudaGetLastError();
         }
     }
-    cudaStreamSynchronize(stream);
+    const cudaError_t syncRc = cudaStreamSynchronize(stream);
+    if (rc == cudaSuccess) rc = syncRc;
     cudaFree(dKernel);
     return static_cast<int>(rc);
 }
@@ -620,34 +644,34 @@ int ResidentSession::ensureCapacityBytes(std::size_t bytes) noexcept {
         stream_ = s;
     }
     if (capA_ >= bytes && capB_ >= bytes) return 0;
-    const std::size_t extraNeeded = (bytes > capA_ ? bytes - capA_ : 0) + (bytes > capB_ ? bytes - capB_ : 0);
-    if (!checkVramBudget(extraNeeded)) return static_cast<int>(cudaErrorMemoryAllocation);
     if (capA_ < bytes) {
         if (dBufA_) cudaFree(dBufA_);
         dBufA_ = nullptr;
         capA_ = 0;
-        const cudaError_t rc = cudaMalloc(&dBufA_, bytes);
+        const cudaError_t rc = checkedCudaMalloc(&dBufA_, bytes);
         if (rc != cudaSuccess) return static_cast<int>(rc);
         capA_ = bytes;
     }
-    if (capB_ < bytes) {
-        if (dBufB_) cudaFree(dBufB_);
-        dBufB_ = nullptr;
-        capB_ = 0;
-        const cudaError_t rc = cudaMalloc(&dBufB_, bytes);
-        if (rc != cudaSuccess) return static_cast<int>(rc);
-        capB_ = bytes;
-    }
+    return ensureBufBCapacityBytes(bytes);
+}
+
+int ResidentSession::ensureBufBCapacityBytes(std::size_t bytes) noexcept {
+    if (capB_ >= bytes) return 0;
+    if (dBufB_) cudaFree(dBufB_);
+    dBufB_ = nullptr;
+    capB_ = 0;
+    const cudaError_t rc = checkedCudaMalloc(&dBufB_, bytes);
+    if (rc != cudaSuccess) return static_cast<int>(rc);
+    capB_ = bytes;
     return 0;
 }
 
 int ResidentSession::ensureAuxCapacityBytes(std::size_t bytes) noexcept {
     if (capAux_ >= bytes) return 0;
-    if (!checkVramBudget(bytes - capAux_)) return static_cast<int>(cudaErrorMemoryAllocation);
     if (dAux_) cudaFree(dAux_);
     dAux_ = nullptr;
     capAux_ = 0;
-    const cudaError_t rc = cudaMalloc(&dAux_, bytes);
+    const cudaError_t rc = checkedCudaMalloc(&dAux_, bytes);
     if (rc != cudaSuccess) return static_cast<int>(rc);
     capAux_ = bytes;
     return 0;
@@ -685,15 +709,8 @@ int ResidentSession::uploadF32(const float *hostSrc, int width, int height) noex
 int ResidentSession::ensureF32() noexcept {
     if (!isDouble_) return 0;
     const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
-    if (capB_ < n * sizeof(float)) {
-        if (!checkVramBudget(n * sizeof(float))) return static_cast<int>(cudaErrorMemoryAllocation);
-        if (dBufB_) cudaFree(dBufB_);
-        dBufB_ = nullptr;
-        capB_ = 0;
-        const cudaError_t rc = cudaMalloc(&dBufB_, n * sizeof(float));
-        if (rc != cudaSuccess) return static_cast<int>(rc);
-        capB_ = n * sizeof(float);
-    }
+    const int rc = ensureBufBCapacityBytes(n * sizeof(float));
+    if (rc != 0) return rc;
     auto s = static_cast<cudaStream_t>(stream_);
     kF64ToF32<<<static_cast<unsigned>((n + 255) / 256), 256, 0, s>>>(
         static_cast<const double *>(dBufA_), static_cast<float *>(dBufB_), n);
@@ -708,16 +725,8 @@ int ResidentSession::ensureF32() noexcept {
 int ResidentSession::ensureF64() noexcept {
     if (isDouble_) return 0;
     const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
-    const std::size_t needBytes = n * sizeof(double);
-    if (capB_ < needBytes) {
-        if (!checkVramBudget(needBytes)) return static_cast<int>(cudaErrorMemoryAllocation);
-        if (dBufB_) cudaFree(dBufB_);
-        dBufB_ = nullptr;
-        capB_ = 0;
-        const cudaError_t rc = cudaMalloc(&dBufB_, needBytes);
-        if (rc != cudaSuccess) return static_cast<int>(rc);
-        capB_ = needBytes;
-    }
+    const int rc = ensureBufBCapacityBytes(n * sizeof(double));
+    if (rc != 0) return rc;
     auto s = static_cast<cudaStream_t>(stream_);
     kF32ToF64<<<static_cast<unsigned>((n + 255) / 256), 256, 0, s>>>(
         static_cast<const float *>(dBufA_), static_cast<double *>(dBufB_), n);
@@ -756,6 +765,10 @@ int ResidentSession::crop(int x, int y, int w, int h) noexcept {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     if (x == 0 && y == 0 && w == width_ && h == height_) return 0;
+    const std::size_t dstBytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) *
+                                 (isDouble_ ? sizeof(double) : sizeof(float));
+    const int rc = ensureBufBCapacityBytes(dstBytes);
+    if (rc != 0) return rc;
     auto s = static_cast<cudaStream_t>(stream_);
     const dim3 block(16, 16);
     const dim3 grid((w + 15) / 16, (h + 15) / 16);
@@ -816,10 +829,15 @@ int ResidentSession::computeRange(RangeStats *out) noexcept {
 int ResidentSession::calibrate(const float *darkHost,
                                const float *gainHost,
                                const std::uint8_t *defectMaskHost,
-                               float scatterOffset) noexcept {
+                               float scatterOffset,
+                               bool clampNonNegative) noexcept {
     int rc = ensureF32();
     if (rc != 0) return rc;
     const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
+    if (defectMaskHost) {
+        rc = ensureBufBCapacityBytes(n * sizeof(float));
+        if (rc != 0) return rc;
+    }
     auto s = static_cast<cudaStream_t>(stream_);
 
     float *dDark = nullptr;
@@ -830,30 +848,26 @@ int ResidentSession::calibrate(const float *darkHost,
         if (dGain) cudaFree(dGain);
         if (dMask) cudaFree(dMask);
     };
-    const std::size_t need = (darkHost ? n * sizeof(float) : 0) +
-                             (gainHost ? n * sizeof(float) : 0) +
-                             (defectMaskHost ? n : 0);
-    if (need > 0 && !checkVramBudget(need)) return static_cast<int>(cudaErrorMemoryAllocation);
 
     cudaError_t c = cudaSuccess;
     if (darkHost) {
-        c = cudaMalloc(&dDark, n * sizeof(float));
+        c = checkedCudaMalloc(reinterpret_cast<void **>(&dDark), n * sizeof(float));
         if (c == cudaSuccess) c = cudaMemcpyAsync(dDark, darkHost, n * sizeof(float), cudaMemcpyHostToDevice, s);
-        if (c != cudaSuccess) { cleanup(); return static_cast<int>(c); }
+        if (c != cudaSuccess) { cudaStreamSynchronize(s); cleanup(); return static_cast<int>(c); }
     }
     if (gainHost) {
-        c = cudaMalloc(&dGain, n * sizeof(float));
+        c = checkedCudaMalloc(reinterpret_cast<void **>(&dGain), n * sizeof(float));
         if (c == cudaSuccess) c = cudaMemcpyAsync(dGain, gainHost, n * sizeof(float), cudaMemcpyHostToDevice, s);
-        if (c != cudaSuccess) { cleanup(); return static_cast<int>(c); }
+        if (c != cudaSuccess) { cudaStreamSynchronize(s); cleanup(); return static_cast<int>(c); }
     }
     if (darkHost || gainHost || scatterOffset != 0.0f) {
         kCalibrateLinear<<<static_cast<unsigned>((n + 255) / 256), 256, 0, s>>>(
-            static_cast<float *>(dBufA_), dDark, dGain, scatterOffset, n);
+            static_cast<float *>(dBufA_), dDark, dGain, scatterOffset, clampNonNegative ? 1 : 0, n);
         c = cudaGetLastError();
         if (c != cudaSuccess) { cudaStreamSynchronize(s); cleanup(); return static_cast<int>(c); }
     }
     if (defectMaskHost) {
-        c = cudaMalloc(&dMask, n);
+        c = checkedCudaMalloc(reinterpret_cast<void **>(&dMask), n);
         if (c == cudaSuccess) c = cudaMemcpyAsync(dMask, defectMaskHost, n, cudaMemcpyHostToDevice, s);
         if (c != cudaSuccess) { cudaStreamSynchronize(s); cleanup(); return static_cast<int>(c); }
         const dim3 block(16, 16);
@@ -866,7 +880,8 @@ int ResidentSession::calibrate(const float *darkHost,
             std::swap(capA_, capB_);
         }
     }
-    cudaStreamSynchronize(s);
+    const cudaError_t syncRc = cudaStreamSynchronize(s);
+    if (c == cudaSuccess) c = syncRc;
     cleanup();
     return static_cast<int>(c);
 }
@@ -932,9 +947,11 @@ int ResidentSession::bilateralFilter(int radius, float sigmaColor, float sigmaSp
 int ResidentSession::morphology(const MorphParams &p) noexcept {
     int rc = ensureF32();
     if (rc != 0) return rc;
-    const int r = std::clamp(p.radius, 1, 25);
+    const int r = std::clamp(p.radius, 1, 30);
     const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
     const std::size_t bytes = n * sizeof(float);
+    rc = ensureBufBCapacityBytes(bytes);
+    if (rc != 0) return rc;
     auto s = static_cast<cudaStream_t>(stream_);
     const dim3 block(16, 16);
     const dim3 grid((width_ + 15) / 16, (height_ + 15) / 16);
@@ -1084,20 +1101,27 @@ int ResidentSession::multiscaleEnhance(float sigmaFine, float sigmaCoarse, float
 int ResidentSession::fftFilter(const FftFilterParams &params) noexcept {
     int rc = ensureF32();
     if (rc != 0) return rc;
+    const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
+    rc = ensureBufBCapacityBytes(n * sizeof(float));
+    if (rc != 0) return rc;
     const int specW = width_ / 2 + 1;
     const std::size_t specBytes = static_cast<std::size_t>(height_) * static_cast<std::size_t>(specW) * sizeof(cufftComplex);
-    if (!checkVramBudget(specBytes * 2)) return static_cast<int>(cudaErrorMemoryAllocation);
-
     cufftComplex *dSpec = nullptr;
-    if (cudaMalloc(&dSpec, specBytes) != cudaSuccess) return static_cast<int>(cudaErrorMemoryAllocation);
+    if (checkedCudaMalloc(reinterpret_cast<void **>(&dSpec), specBytes) != cudaSuccess)
+        return static_cast<int>(cudaErrorMemoryAllocation);
 
     auto s = static_cast<cudaStream_t>(stream_);
     cufftHandle fwd = 0, inv = 0;
+    bool hasFwd = false, hasInv = false;
     cufftResult fr = cufftPlan2d(&fwd, height_, width_, CUFFT_R2C);
-    if (fr == CUFFT_SUCCESS) fr = cufftPlan2d(&inv, height_, width_, CUFFT_C2R);
     if (fr == CUFFT_SUCCESS) {
-        cufftSetStream(fwd, s);
-        cufftSetStream(inv, s);
+        hasFwd = true;
+        fr = cufftPlan2d(&inv, height_, width_, CUFFT_C2R);
+        if (fr == CUFFT_SUCCESS) hasInv = true;
+    }
+    if (fr == CUFFT_SUCCESS) fr = cufftSetStream(fwd, s);
+    if (fr == CUFFT_SUCCESS) fr = cufftSetStream(inv, s);
+    if (fr == CUFFT_SUCCESS) {
         fr = cufftExecR2C(fwd, static_cast<cufftReal *>(dBufA_), dSpec);
     }
     if (fr == CUFFT_SUCCESS) {
@@ -1110,13 +1134,14 @@ int ResidentSession::fftFilter(const FftFilterParams &params) noexcept {
         fr = cufftExecC2R(inv, dSpec, static_cast<cufftReal *>(dBufB_));
     }
     if (fr == CUFFT_SUCCESS) {
-        const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
         kScaleF32<<<static_cast<unsigned>((n + 255) / 256), 256, 0, s>>>(
             static_cast<float *>(dBufB_), 1.0f / static_cast<float>(n), n);
+        if (cudaGetLastError() != cudaSuccess) fr = CUFFT_EXEC_FAILED;
     }
-    cudaStreamSynchronize(s);
-    if (fwd) cufftDestroy(fwd);
-    if (inv) cufftDestroy(inv);
+    const cudaError_t syncRc = cudaStreamSynchronize(s);
+    if (syncRc != cudaSuccess && fr == CUFFT_SUCCESS) fr = CUFFT_EXEC_FAILED;
+    if (hasFwd) cufftDestroy(fwd);
+    if (hasInv) cufftDestroy(inv);
     cudaFree(dSpec);
     if (fr != CUFFT_SUCCESS) return static_cast<int>(cudaErrorUnknown);
     std::swap(dBufA_, dBufB_);
@@ -1129,20 +1154,24 @@ int ResidentSession::deconvolve(const DeconvParams &params) noexcept {
     if (rc != 0) return rc;
     const int specW = width_ / 2 + 1;
     const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
+    rc = ensureBufBCapacityBytes(n * sizeof(float));
+    if (rc != 0) return rc;
     const std::size_t specBytes = static_cast<std::size_t>(height_) * static_cast<std::size_t>(specW) * sizeof(cufftComplex);
-    const std::size_t extraBytes = specBytes * 2 + (params.method == 1 ? n * sizeof(float) * 2 : 0);
-    if (!checkVramBudget(extraBytes)) return static_cast<int>(cudaErrorMemoryAllocation);
 
     cufftComplex *dSpec = nullptr;
-    if (cudaMalloc(&dSpec, specBytes) != cudaSuccess) return static_cast<int>(cudaErrorMemoryAllocation);
+    if (checkedCudaMalloc(reinterpret_cast<void **>(&dSpec), specBytes) != cudaSuccess)
+        return static_cast<int>(cudaErrorMemoryAllocation);
     auto s = static_cast<cudaStream_t>(stream_);
     cufftHandle fwd = 0, inv = 0;
+    bool hasFwd = false, hasInv = false;
     cufftResult fr = cufftPlan2d(&fwd, height_, width_, CUFFT_R2C);
-    if (fr == CUFFT_SUCCESS) fr = cufftPlan2d(&inv, height_, width_, CUFFT_C2R);
     if (fr == CUFFT_SUCCESS) {
-        cufftSetStream(fwd, s);
-        cufftSetStream(inv, s);
+        hasFwd = true;
+        fr = cufftPlan2d(&inv, height_, width_, CUFFT_C2R);
+        if (fr == CUFFT_SUCCESS) hasInv = true;
     }
+    if (fr == CUFFT_SUCCESS) fr = cufftSetStream(fwd, s);
+    if (fr == CUFFT_SUCCESS) fr = cufftSetStream(inv, s);
 
     const dim3 block(16, 16);
     const dim3 grid((specW + 15) / 16, (height_ + 15) / 16);
@@ -1153,9 +1182,13 @@ int ResidentSession::deconvolve(const DeconvParams &params) noexcept {
         fr = cufftExecR2C(fwd, static_cast<cufftReal *>(dBufA_), dSpec);
         if (fr == CUFFT_SUCCESS) {
             kApplyWienerGaussianR2C<<<grid, block, 0, s>>>(dSpec, width_, height_, specW, sigma, params.noiseToSignal);
+            if (cudaGetLastError() != cudaSuccess) fr = CUFFT_EXEC_FAILED;
+        }
+        if (fr == CUFFT_SUCCESS) {
             fr = cufftExecC2R(inv, dSpec, static_cast<cufftReal *>(dBufB_));
         }
-        cudaStreamSynchronize(s);
+        const cudaError_t syncRc = cudaStreamSynchronize(s);
+        if (syncRc != cudaSuccess && fr == CUFFT_SUCCESS) fr = CUFFT_EXEC_FAILED;
         if (fr == CUFFT_SUCCESS) {
             std::swap(dBufA_, dBufB_);
             std::swap(capA_, capB_);
@@ -1164,43 +1197,50 @@ int ResidentSession::deconvolve(const DeconvParams &params) noexcept {
         // Richardson-Lucy Deconvolution via cuFFT (symmetric Gaussian PSF)
         float *dEst = nullptr;
         float *dRatio = nullptr;
-        if (cudaMalloc(&dEst, n * sizeof(float)) != cudaSuccess ||
-            cudaMalloc(&dRatio, n * sizeof(float)) != cudaSuccess) {
+        if (checkedCudaMalloc(reinterpret_cast<void **>(&dEst), n * sizeof(float)) != cudaSuccess ||
+            checkedCudaMalloc(reinterpret_cast<void **>(&dRatio), n * sizeof(float)) != cudaSuccess) {
             if (dEst) cudaFree(dEst);
             if (dRatio) cudaFree(dRatio);
-            if (fwd) cufftDestroy(fwd);
-            if (inv) cufftDestroy(inv);
+            if (hasFwd) cufftDestroy(fwd);
+            if (hasInv) cufftDestroy(inv);
             cudaFree(dSpec);
             return static_cast<int>(cudaErrorMemoryAllocation);
         }
-        cudaMemcpyAsync(dEst, dBufA_, n * sizeof(float), cudaMemcpyDeviceToDevice, s);
+        if (cudaMemcpyAsync(dEst, dBufA_, n * sizeof(float), cudaMemcpyDeviceToDevice, s) != cudaSuccess)
+            fr = CUFFT_EXEC_FAILED;
         const int iters = std::clamp(params.iterations, 1, 100);
         for (int it = 0; it < iters && fr == CUFFT_SUCCESS; ++it) {
             fr = cufftExecR2C(fwd, dEst, dSpec);
             if (fr != CUFFT_SUCCESS) break;
             kApplyGaussianPsfR2C<<<grid, block, 0, s>>>(dSpec, width_, height_, specW, sigma);
+            if (cudaGetLastError() != cudaSuccess) { fr = CUFFT_EXEC_FAILED; break; }
             fr = cufftExecC2R(inv, dSpec, static_cast<cufftReal *>(dBufB_));
             if (fr != CUFFT_SUCCESS) break;
             kRlRatioF32<<<static_cast<unsigned>((n + 255) / 256), 256, 0, s>>>(
                 static_cast<const float *>(dBufA_), static_cast<const float *>(dBufB_), dRatio, n);
+            if (cudaGetLastError() != cudaSuccess) { fr = CUFFT_EXEC_FAILED; break; }
             fr = cufftExecR2C(fwd, dRatio, dSpec);
             if (fr != CUFFT_SUCCESS) break;
             kApplyGaussianPsfR2C<<<grid, block, 0, s>>>(dSpec, width_, height_, specW, sigma);
+            if (cudaGetLastError() != cudaSuccess) { fr = CUFFT_EXEC_FAILED; break; }
             fr = cufftExecC2R(inv, dSpec, static_cast<cufftReal *>(dBufB_));
             if (fr != CUFFT_SUCCESS) break;
             kRlUpdateF32<<<static_cast<unsigned>((n + 255) / 256), 256, 0, s>>>(
                 dEst, static_cast<const float *>(dBufB_), n);
+            if (cudaGetLastError() != cudaSuccess) { fr = CUFFT_EXEC_FAILED; break; }
         }
         if (fr == CUFFT_SUCCESS) {
-            cudaMemcpyAsync(dBufA_, dEst, n * sizeof(float), cudaMemcpyDeviceToDevice, s);
+            if (cudaMemcpyAsync(dBufA_, dEst, n * sizeof(float), cudaMemcpyDeviceToDevice, s) != cudaSuccess)
+                fr = CUFFT_EXEC_FAILED;
         }
-        cudaStreamSynchronize(s);
+        const cudaError_t syncRc = cudaStreamSynchronize(s);
+        if (syncRc != cudaSuccess && fr == CUFFT_SUCCESS) fr = CUFFT_EXEC_FAILED;
         cudaFree(dEst);
         cudaFree(dRatio);
     }
 
-    if (fwd) cufftDestroy(fwd);
-    if (inv) cufftDestroy(inv);
+    if (hasFwd) cufftDestroy(fwd);
+    if (hasInv) cufftDestroy(inv);
     cudaFree(dSpec);
     return (fr == CUFFT_SUCCESS) ? 0 : static_cast<int>(cudaErrorUnknown);
 }
@@ -1242,18 +1282,20 @@ int ResidentSession::mapAndDownload(int targetType,
         dOut = static_cast<unsigned char *>(dAux_);
         dClip = reinterpret_cast<unsigned long long *>(dOut + ((outBytes + 7) & ~std::size_t(7)));
     }
-    cudaMemsetAsync(dClip, 0, sizeof(unsigned long long), s);
+    cudaError_t c = cudaMemsetAsync(dClip, 0, sizeof(unsigned long long), s);
+    if (c != cudaSuccess) return static_cast<int>(c);
     kMapOutputF64<<<static_cast<unsigned>((n + 255) / 256), 256, 0, s>>>(
         static_cast<const double *>(dBufA_), n, targetType, bpp, typeMin, typeMax,
         mapped ? 1 : 0, low, high, dOut, dClip);
-    cudaError_t c = cudaGetLastError();
+    c = cudaGetLastError();
     if (c != cudaSuccess) return static_cast<int>(c);
     c = cudaMemcpyAsync(hostOutBytes, dOut, outBytes, cudaMemcpyDeviceToHost, s);
     unsigned long long clippedHost = 0;
     if (c == cudaSuccess) {
         c = cudaMemcpyAsync(&clippedHost, dClip, sizeof(unsigned long long), cudaMemcpyDeviceToHost, s);
+        const cudaError_t syncRc = cudaStreamSynchronize(s);
+        if (c == cudaSuccess) c = syncRc;
     }
-    if (c == cudaSuccess) c = cudaStreamSynchronize(s);
     if (c == cudaSuccess && clippedOut) *clippedOut = static_cast<std::uint64_t>(clippedHost);
     return static_cast<int>(c);
 }
@@ -1282,19 +1324,20 @@ int FrameAccumulator::reset(int width, int height) noexcept {
     const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * sizeof(double);
     if (width != width_ || height != height_ || !dAccum_ || !dTemp_) {
         release();
-        if (!checkVramBudget(bytes * 2)) return static_cast<int>(cudaErrorMemoryAllocation);
         cudaStream_t s = nullptr;
         if (cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess)
             return static_cast<int>(cudaErrorUnknown);
         stream_ = s;
-        if (cudaMalloc(&dAccum_, bytes) != cudaSuccess || cudaMalloc(&dTemp_, bytes) != cudaSuccess) {
+        if (checkedCudaMalloc(reinterpret_cast<void **>(&dAccum_), bytes) != cudaSuccess ||
+            checkedCudaMalloc(reinterpret_cast<void **>(&dTemp_), bytes) != cudaSuccess) {
             release();
             return static_cast<int>(cudaErrorMemoryAllocation);
         }
         width_ = width;
         height_ = height;
     }
-    cudaMemsetAsync(dAccum_, 0, bytes, static_cast<cudaStream_t>(stream_));
+    const cudaError_t mc = cudaMemsetAsync(dAccum_, 0, bytes, static_cast<cudaStream_t>(stream_));
+    if (mc != cudaSuccess) return static_cast<int>(mc);
     frameCount_ = 0;
     return 0;
 }
@@ -1351,10 +1394,10 @@ int FrameAccumulator::pushRecursiveF64(const double *hostFrame,
 
 } // namespace ct::proc::cuda
 
-// Legacy C entry point preserved for backward compatibility (uses pooled thread-local session)
+// Legacy C entry point preserved for backward compatibility (stack-local session avoids exit-time teardown hazards)
 extern "C" int ctCudaMap(const double *input, unsigned short *output, size_t n, double low, double high) {
     if (!input || !output || n == 0) return static_cast<int>(cudaErrorInvalidValue);
-    thread_local ct::proc::cuda::ResidentSession session;
+    ct::proc::cuda::ResidentSession session;
     // Upload as 1D strip (n x 1) when called directly via legacy API
     const int w = static_cast<int>(std::min<std::size_t>(n, 65536));
     const int h = static_cast<int>((n + static_cast<std::size_t>(w) - 1) / static_cast<std::size_t>(w));

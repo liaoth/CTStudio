@@ -394,6 +394,7 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
         out.valid = true;
         out.usingRoi = false;
         out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(buffer.width()).arg(buffer.height());
+        out.rangeMin = cachedFullStats->rangeMin;
         out.rangeMax = cachedFullStats->rangeMax;
         out.minVal = cachedFullStats->minVal;
         out.maxVal = cachedFullStats->maxVal;
@@ -424,6 +425,7 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
             const auto st = computeBufferStats(buffer, 256);
             if (st.valid) {
                 out.valid = true;
+                out.rangeMin = st.rangeMin;
                 out.rangeMax = st.rangeMax;
                 out.minVal = st.minVal;
                 out.maxVal = st.maxVal;
@@ -440,7 +442,69 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
     }
 
     out.bins.assign(static_cast<std::size_t>(bins), 0U);
+    if (buffer.format() != PixelFormat::Gray8 && buffer.format() != PixelFormat::Gray16) {
+        // Exact double-precision path for Int8/Int16/Int24/UInt24/Int32/UInt32/Float32 without native descriptor
+        std::vector<double> values;
+        values.reserve(static_cast<std::size_t>(mat.rows) * static_cast<std::size_t>(mat.cols) / (out.usingRoi ? 4 : 1));
+        const double typeHi = buffer.dynamicRangeMax();
+        const double satThresh = buffer.format() == PixelFormat::Float32
+                                     ? std::numeric_limits<double>::infinity()
+                                     : typeHi * 0.995;
+        double mean = 0.0;
+        double m2 = 0.0;
+        std::uint64_t saturated = 0;
+        for (int y = 0; y < mat.rows; ++y) {
+            const auto *mRow = out.usingRoi ? mask.ptr<std::uint8_t>(y) : nullptr;
+            for (int x = 0; x < mat.cols; ++x) {
+                if (mRow && !mRow[x]) continue;
+                double v = 0.0;
+                if (!buffer.samplePixel(x, y, &v) || !std::isfinite(v)) continue;
+                values.push_back(v);
+                const double n = static_cast<double>(values.size());
+                const double delta = v - mean;
+                mean += delta / n;
+                m2 += delta * (v - mean);
+                if (v >= satThresh) ++saturated;
+            }
+        }
+        if (values.empty()) return out;
+        std::sort(values.begin(), values.end());
+        auto percentile = [&](double q) {
+            const double pos = q * static_cast<double>(values.size() - 1);
+            const auto lo = static_cast<std::size_t>(std::floor(pos));
+            const auto hi = static_cast<std::size_t>(std::ceil(pos));
+            const double frac = pos - static_cast<double>(lo);
+            return values[lo] * (1.0 - frac) + values[hi] * frac;
+        };
+        out.minVal = values.front();
+        out.maxVal = values.back();
+        out.rangeMin = out.minVal;
+        out.rangeMax = out.maxVal;
+        if (!(out.rangeMax > out.rangeMin)) {
+            out.rangeMin = out.minVal - 0.5;
+            out.rangeMax = out.maxVal + 0.5;
+        }
+        const double rawSpan = out.rangeMax - out.rangeMin;
+        const bool useHalf = !std::isfinite(rawSpan);
+        const double halfLo = out.rangeMin * 0.5;
+        const double span = useHalf ? std::max(1e-12, out.rangeMax * 0.5 - halfLo) : std::max(1e-12, rawSpan);
+        const double invSpan = 1.0 / span;
+        for (double v : values) {
+            const double norm = useHalf ? ((v * 0.5 - halfLo) * invSpan) : ((v - out.rangeMin) * invSpan);
+            const int idx = std::clamp(static_cast<int>(norm * (bins - 1)), 0, bins - 1);
+            ++out.bins[static_cast<std::size_t>(idx)];
+        }
+        out.meanVal = mean;
+        out.stdDev = std::sqrt(std::max(0.0, m2 / static_cast<double>(values.size())));
+        out.medianVal = percentile(0.50);
+        out.p05Val = percentile(0.05);
+        out.p95Val = percentile(0.95);
+        out.saturatedRatio = static_cast<double>(saturated) / static_cast<double>(values.size());
+        out.valid = true;
+        return out;
+    }
     const bool is16 = (mat.depth() != CV_8U);
+    out.rangeMin = 0.0;
     out.rangeMax = is16 ? 65535.0 : 255.0;
     const int fullLevels = is16 ? 65536 : 256;
     std::vector<std::uint64_t> fullHist(static_cast<std::size_t>(fullLevels), 0ULL);

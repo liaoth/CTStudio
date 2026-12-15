@@ -716,18 +716,17 @@ void ImageWindow::updateStatusPresentation() {
 
     if (!fullStatusVisible_) {
         if (auto *nativeInfo = infoLabel_->parentWidget()->findChild<QLabel *>(QStringLiteral("NativeImageInfo"))) {
-            nativeInfo->setVisible(false);
+            if (nativeInfo->isVisible()) nativeInfo->setVisible(false);
         }
-        if (wlLabel_) wlLabel_->setVisible(false);
-        if (satLabel_) satLabel_->setVisible(false);
+        if (wlLabel_ && wlLabel_->isVisible()) wlLabel_->setVisible(false);
+        if (satLabel_ && satLabel_->isVisible()) satLabel_->setVisible(false);
         const QString resInfo = hasImage()
                                     ? QStringLiteral("%1 × %2")
                                           .arg(canvas_->imageSize().width())
                                           .arg(canvas_->imageSize().height())
                                     : infoText_;
-        infoLabel_->setVisible(true);
+        if (!infoLabel_->isVisible()) infoLabel_->setVisible(true);
         if (infoLabel_->text() != resInfo) infoLabel_->setText(resInfo);
-        infoLabel_->setToolTip(statusText());
         const QString probe = probeText_.isEmpty() && hasImage()
                                   ? QCoreApplication::translate("CtStudio", "Pixel —")
                                   : probeText_;
@@ -793,9 +792,10 @@ void ImageWindow::updateStatus() {
               .arg(meta.isEmpty() ? QString()
                                   : QStringLiteral(" · ") + meta)
         : (hasError_ ? statusError_ : QCoreApplication::translate("CtStudio", "No image opened"));
-    if (hasImg && canvas_->activeBuffer().native) {
-        infoText_ = statusText().section(QStringLiteral(" | "), 0, 4);
-        infoLabel_->setToolTip(statusText());
+    const QString fullSummary = (hasImg && canvas_->activeBuffer().native) ? statusText() : QString();
+    if (!fullSummary.isEmpty()) {
+        infoText_ = fullSummary.section(QStringLiteral(" | "), 0, 4);
+        if (infoLabel_->toolTip() != fullSummary) infoLabel_->setToolTip(fullSummary);
     }
     if (calUnitBtn_ && canvas_) {
         const auto d = hasImg ? canvas_->activeBuffer().native : nullptr;
@@ -837,10 +837,12 @@ void ImageWindow::updateStatus() {
                                     : QStringLiteral("W %1 / L %2")
                                           .arg(st.width, 0, 'f', 0)
                                           .arg(st.center, 0, 'f', 0);
-            if (canvas_->activeBuffer().native)
-                wlLabel_->setText(statusText().section(QStringLiteral(" | "), 5));
-            else if (wlLabel_->text() != txt)
+            if (!fullSummary.isEmpty()) {
+                const QString wlTxt = fullSummary.section(QStringLiteral(" | "), 5);
+                if (wlLabel_->text() != wlTxt) wlLabel_->setText(wlTxt);
+            } else if (wlLabel_->text() != txt) {
                 wlLabel_->setText(txt);
+            }
         }
     }
     syncToolbarToolButtons();

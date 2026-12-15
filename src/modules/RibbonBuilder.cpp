@@ -377,8 +377,14 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
                     cv::rotate(buffer.readOnlyMatView(), rotated, cv::ROTATE_90_CLOCKWISE);
                     auto tmp = imaging::ImageBuffer::fromCvMatMove(
                         std::move(rotated), buffer.validBits(), buffer.semantics());
-                    result = std::make_shared<imaging::ImageBuffer>(
-                        tmp.withNativeMetadata(buffer.native.get()));
+                    io::ImageDataDescriptor rotatedMeta;
+                    const io::ImageDataDescriptor *metaPtr = nullptr;
+                    if (buffer.native) {
+                        rotatedMeta = *buffer.native;
+                        std::swap(rotatedMeta.spacing[0], rotatedMeta.spacing[1]);
+                        metaPtr = &rotatedMeta;
+                    }
+                    result = std::make_shared<imaging::ImageBuffer>(tmp.withNativeMetadata(metaPtr));
                 }
                 out.ok = result && !result->isNull();
                 out.payload = result;

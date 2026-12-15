@@ -105,15 +105,14 @@ uniform float u_invWidth;
 uniform float u_invGamma;
 uniform int u_invert;
 uniform int u_highlightSat;
-uniform float u_highlightLow;
-uniform float u_highlightHigh;
+uniform int u_highlightLowInt;
+uniform int u_highlightHighInt;
 
 vec3 displayColor(ivec2 pixel) {
     int rawInt = texelFetch(u_imageTex, pixel, 0).r;
     if (u_highlightSat != 0) {
-        float rf = float(rawInt);
-        if (rf >= u_highlightHigh) return vec3(255, 64, 51) / 255.0;
-        if (rf <= u_highlightLow) return vec3(38, 140, 255) / 255.0;
+        if (rawInt >= u_highlightHighInt) return vec3(255, 64, 51) / 255.0;
+        if (rawInt <= u_highlightLowInt) return vec3(38, 140, 255) / 255.0;
     }
     // Subtract in 32-bit signed/unsigned-safe arithmetic to preserve full Int32 precision on narrow windows.
     uint a = uint(rawInt) ^ 0x80000000u;
@@ -163,15 +162,14 @@ uniform float u_invWidth;
 uniform float u_invGamma;
 uniform int u_invert;
 uniform int u_highlightSat;
-uniform float u_highlightLow;
-uniform float u_highlightHigh;
+uniform uint u_highlightLowUint;
+uniform uint u_highlightHighUint;
 
 vec3 displayColor(ivec2 pixel) {
     uint rawUint = texelFetch(u_imageTex, pixel, 0).r;
     if (u_highlightSat != 0) {
-        float rf = float(rawUint);
-        if (rf >= u_highlightHigh) return vec3(255, 64, 51) / 255.0;
-        if (rf <= u_highlightLow) return vec3(38, 140, 255) / 255.0;
+        if (rawUint >= u_highlightHighUint) return vec3(255, 64, 51) / 255.0;
+        if (rawUint <= u_highlightLowUint) return vec3(38, 140, 255) / 255.0;
     }
     // Subtract in 32-bit unsigned arithmetic to preserve exact UInt32 precision near 4e9!
     float diff = (rawUint >= u_lowUint) ? float(rawUint - u_lowUint) : -float(u_lowUint - rawUint);
@@ -281,6 +279,24 @@ void OpenGLImageViewport::releaseGpuResources() {
             glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 1, 1, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
             glBindTexture(GL_TEXTURE_2D, 0);
         }
+        if (overlayTex_ != 0) {
+            glBindTexture(GL_TEXTURE_2D, overlayTex_);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+        if (pbos_[0] != 0 || pbos_[1] != 0) {
+            glDeleteBuffers(2, pbos_.data());
+            pbos_ = {0, 0};
+            pboIndex_ = 0;
+        }
+        if (overlayPbos_[0] != 0 || overlayPbos_[1] != 0) {
+            glDeleteBuffers(2, overlayPbos_.data());
+            overlayPbos_ = {0, 0};
+            overlayPboIndex_ = 0;
+        }
+        overlayTexW_ = 0;
+        overlayTexH_ = 0;
+        uploadedOverlayRev_ = 0;
         uploadedBufferId_ = 0;
         uploadedWidth_ = 0;
         uploadedHeight_ = 0;
@@ -421,6 +437,10 @@ void OpenGLImageViewport::initializeGL() {
         locs.highlightSat = prog->uniformLocation("u_highlightSat");
         locs.highlightLow = prog->uniformLocation("u_highlightLow");
         locs.highlightHigh = prog->uniformLocation("u_highlightHigh");
+        locs.highlightLowInt = prog->uniformLocation("u_highlightLowInt");
+        locs.highlightHighInt = prog->uniformLocation("u_highlightHighInt");
+        locs.highlightLowUint = prog->uniformLocation("u_highlightLowUint");
+        locs.highlightHighUint = prog->uniformLocation("u_highlightHighUint");
         return prog;
     };
 
@@ -846,8 +866,30 @@ void OpenGLImageViewport::paintGL() {
             activeProg->setUniformValue(locs.invGamma, invGamma);
             activeProg->setUniformValue(locs.invert, params_.invert ? 1 : 0);
             activeProg->setUniformValue(locs.highlightSat, params_.highlightSaturation ? 1 : 0);
-            activeProg->setUniformValue(locs.highlightLow, static_cast<float>(params_.highlightLow));
-            activeProg->setUniformValue(locs.highlightHigh, static_cast<float>(params_.highlightHigh));
+            if (isSignedInt) {
+                const auto loI = static_cast<GLint>(std::clamp(
+                    std::floor(params_.highlightLow),
+                    static_cast<double>(std::numeric_limits<std::int32_t>::min()),
+                    static_cast<double>(std::numeric_limits<std::int32_t>::max())));
+                const auto hiI = static_cast<GLint>(std::clamp(
+                    std::ceil(params_.highlightHigh),
+                    static_cast<double>(std::numeric_limits<std::int32_t>::min()),
+                    static_cast<double>(std::numeric_limits<std::int32_t>::max())));
+                glUniform1i(locs.highlightLowInt, loI);
+                glUniform1i(locs.highlightHighInt, hiI);
+            } else if (isUnsignedInt) {
+                const auto loU = static_cast<GLuint>(std::clamp(
+                    std::floor(params_.highlightLow), 0.0,
+                    static_cast<double>(std::numeric_limits<std::uint32_t>::max())));
+                const auto hiU = static_cast<GLuint>(std::clamp(
+                    std::ceil(params_.highlightHigh), 0.0,
+                    static_cast<double>(std::numeric_limits<std::uint32_t>::max())));
+                glUniform1ui(locs.highlightLowUint, loU);
+                glUniform1ui(locs.highlightHighUint, hiU);
+            } else {
+                activeProg->setUniformValue(locs.highlightLow, static_cast<float>(params_.highlightLow));
+                activeProg->setUniformValue(locs.highlightHigh, static_cast<float>(params_.highlightHigh));
+            }
 
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, imageTex_);

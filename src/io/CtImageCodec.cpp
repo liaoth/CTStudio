@@ -437,6 +437,18 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
             } else if (transferSyntax == QStringLiteral("1.2.840.10008.1.2.1")) {
                 explicitVr = true;
                 bigEndian = false;
+            } else if (transferSyntax == QStringLiteral("1.2.840.10008.1.2.1.99")) {
+                // Deflated Explicit VR Little Endian: entire dataset after group 0002 is zlib-compressed
+                QString gdcmErr;
+                if (ImageCodecRegistry::readDicomCompressed(path, out, requestedSlice, &gdcmErr)) {
+                    return true;
+                }
+                if (error) {
+                    *error = !gdcmErr.isEmpty()
+                                 ? gdcmErr
+                                 : QStringLiteral("检测到 Deflated 压缩 DICOM（1.2.840.10008.1.2.1.99），解码失败");
+                }
+                return false;
             }
         } else if (group == 0x0008u && elem == 0x0060u) {
             modality = QString::fromLatin1(valBytes).trimmed();
@@ -704,8 +716,10 @@ bool loadNifti(const QString &path, LoadedCtImage *out, QString *error, int requ
     if (out->native) {
         auto a = std::make_shared<ImageDataDescriptor>(*out->native);
         const double units = xyztUnits == 1u ? 1000. : xyztUnits == 3u ? .001 : 1.;
-        for (int k = 0; k < 3; ++k)
-            a->spacing[k] = std::abs(double(readF32(h + 80 + 4 * k, bigEndian))) * units;
+        for (int k = 0; k < 3; ++k) {
+            const double sp = std::abs(double(readF32(h + 80 + 4 * k, bigEndian))) * units;
+            a->spacing[k] = std::isfinite(sp) ? sp : 0.0;
+        }
         double slope = readF32(h + 112, bigEndian), intercept = readF32(h + 116, bigEndian);
         if (std::isfinite(slope) && slope != 0 && std::isfinite(intercept)) {
             a->slope = slope;
@@ -716,13 +730,23 @@ bool loadNifti(const QString &path, LoadedCtImage *out, QString *error, int requ
             for (int row = 0; row < 3; ++row) {
                 const double sign = row < 2 ? -1. : 1.;
                 const auto *r = h + 280 + 16 * row;
-                a->origin[row] = readF32(r + 12, bigEndian) * units * sign;
+                const double org = readF32(r + 12, bigEndian) * units * sign;
+                if (!std::isfinite(org)) {
+                    a->positioned = false;
+                } else {
+                    a->origin[row] = org;
+                }
                 for (int col = 0; col < 3; ++col) {
                     if (!(a->spacing[col] > 0)) {
                         a->positioned = false;
                         continue;
                     }
-                    a->axes[3 * col + row] = readF32(r + 4 * col, bigEndian) * units * sign / a->spacing[col];
+                    const double ax = readF32(r + 4 * col, bigEndian) * units * sign / a->spacing[col];
+                    if (!std::isfinite(ax)) {
+                        a->positioned = false;
+                    } else {
+                        a->axes[3 * col + row] = ax;
+                    }
                 }
             }
             if (a->positioned)
@@ -732,29 +756,34 @@ bool loadNifti(const QString &path, LoadedCtImage *out, QString *error, int requ
             const double qb = readF32(h + 256, bigEndian);
             const double qc = readF32(h + 260, bigEndian);
             const double qd = readF32(h + 264, bigEndian);
-            const double qa = std::sqrt(std::max(0.0, 1.0 - (qb * qb + qc * qc + qd * qd)));
-            const double qfac = (readF32(h + 76, bigEndian) < 0.0f) ? -1.0 : 1.0;
-            const double R[3][3] = {
-                {qa * qa + qb * qb - qc * qc - qd * qd, 2.0 * (qb * qc - qa * qd), 2.0 * (qb * qd + qa * qc)},
-                {2.0 * (qb * qc + qa * qd), qa * qa + qc * qc - qb * qb - qd * qd, 2.0 * (qc * qd - qa * qb)},
-                {2.0 * (qb * qd - qa * qc), 2.0 * (qc * qd + qa * qb), qa * qa + qd * qd - qb * qb - qc * qc}
-            };
+            const double qfacRaw = readF32(h + 76, bigEndian);
             const double qoff[3] = {
                 readF32(h + 268, bigEndian) * units,
                 readF32(h + 272, bigEndian) * units,
                 readF32(h + 276, bigEndian) * units
             };
-            a->positioned = (a->spacing[0] > 0.0 && a->spacing[1] > 0.0 && a->spacing[2] > 0.0);
-            for (int row = 0; row < 3; ++row) {
-                const double sign = row < 2 ? -1.0 : 1.0;
-                a->origin[row] = qoff[row] * sign;
-                for (int col = 0; col < 3; ++col) {
-                    const double colScale = (col == 2) ? qfac : 1.0;
-                    a->axes[3 * col + row] = R[row][col] * colScale * sign;
+            const bool finiteQ = std::isfinite(qb) && std::isfinite(qc) && std::isfinite(qd) &&
+                                 std::isfinite(qfacRaw) &&
+                                 std::isfinite(qoff[0]) && std::isfinite(qoff[1]) && std::isfinite(qoff[2]);
+            if (finiteQ && a->spacing[0] > 0.0 && a->spacing[1] > 0.0 && a->spacing[2] > 0.0) {
+                const double qa = std::sqrt(std::max(0.0, 1.0 - (qb * qb + qc * qc + qd * qd)));
+                const double qfac = (qfacRaw < 0.0) ? -1.0 : 1.0;
+                const double R[3][3] = {
+                    {qa * qa + qb * qb - qc * qc - qd * qd, 2.0 * (qb * qc - qa * qd), 2.0 * (qb * qd + qa * qc)},
+                    {2.0 * (qb * qc + qa * qd), qa * qa + qc * qc - qb * qb - qd * qd, 2.0 * (qc * qd - qa * qb)},
+                    {2.0 * (qb * qd - qa * qc), 2.0 * (qc * qd + qa * qb), qa * qa + qd * qd - qb * qb - qc * qc}
+                };
+                a->positioned = true;
+                for (int row = 0; row < 3; ++row) {
+                    const double sign = row < 2 ? -1.0 : 1.0;
+                    a->origin[row] = qoff[row] * sign;
+                    for (int col = 0; col < 3; ++col) {
+                        const double colScale = (col == 2) ? qfac : 1.0;
+                        a->axes[3 * col + row] = R[row][col] * colScale * sign;
+                    }
                 }
-            }
-            if (a->positioned)
                 a->shift(0, 0, sliceIdx);
+            }
         }
         out->native = a;
     }
@@ -1249,7 +1278,7 @@ TiffLoadStatus tryLoadBaselineOrFloatTiff(const QString &path, LoadedCtImage *ou
             out->image = out->native->display();
         } else
             out->image = applyTiffOrientation(mapDoublesToGray16(vals, width, height), orientation);
-        out->validBits = 16;
+        out->validBits = 32;
         out->formatDescription = QStringLiteral("TIFF Float32");
         applyMeta();
         return out->image.isNull() ? TiffLoadStatus::Corrupt : TiffLoadStatus::Loaded;
@@ -1898,10 +1927,11 @@ AutoRawDetectionResult detectCustomRawFormat(const QString &path, const RawImpor
 
     if (cfgW > 0 && cfgH > 0) {
         const qint64 pixels = static_cast<qint64>(cfgW) * cfgH;
-        const RawPixelType typeOrder[] = {
-            RawPixelType::Float32, RawPixelType::UInt16, RawPixelType::Int16,
-            RawPixelType::UInt32,  RawPixelType::Int32,  RawPixelType::UInt8
-        };
+        QList<RawPixelType> typeOrder;
+        if (hint) typeOrder << hint->pixelType;
+        for (RawPixelType t : {RawPixelType::Float32, RawPixelType::UInt16, RawPixelType::UInt8}) {
+            if (!typeOrder.contains(t)) typeOrder << t;
+        }
         for (RawPixelType candType : typeOrder) {
             const qint64 payload = pixels * pixelInfo(candType).bytes;
             const qint64 hdr = fileBytes - payload;
@@ -1943,8 +1973,12 @@ AutoRawDetectionResult detectCustomRawFormat(const QString &path, const RawImpor
             auto cands = guessRawImageDimensions(path, hdr, tp, bigEndian);
             if (!cands.empty() && cands.front().score > bestScore) {
                 bestScore = cands.front().score;
+                const QString &src = cands.front().source;
+                const bool fromHeader = (hdr > 0) &&
+                                        !src.contains(QStringLiteral("载荷")) &&
+                                        !src.contains(QStringLiteral("常见探测器"));
                 out.found = true;
-                out.highConfidence = (hdr > 0 && bestScore >= 120 && cands.front().slices == 1);
+                out.highConfidence = (fromHeader && bestScore >= 360 && cands.front().slices == 1);
                 out.options.width = cands.front().width;
                 out.options.height = cands.front().height;
                 out.options.pixelType = tp;
@@ -1955,7 +1989,7 @@ AutoRawDetectionResult detectCustomRawFormat(const QString &path, const RawImpor
                                   .arg(out.options.width).arg(out.options.height)
                                   .arg(QString::fromLatin1(pixelInfo(tp).name))
                                   .arg(hdr)
-                                  .arg(cands.front().source);
+                                  .arg(src);
             }
         }
     }

@@ -26,10 +26,28 @@ int defaultValidBitsForFormat(PixelFormat fmt) noexcept {
     case PixelFormat::UInt32:
     case PixelFormat::Int32:
         return 32;
-    case PixelFormat::Float32: return 16;
+    case PixelFormat::Float32: return 32;
     case PixelFormat::Invalid: return 0;
     }
     return 0;
+}
+
+int clampValidBitsForFormat(PixelFormat fmt, int validBits) noexcept {
+    const int defBits = defaultValidBitsForFormat(fmt);
+    if (defBits <= 0) return 0;
+    if (fmt == PixelFormat::Float32) return 32;
+    if (validBits <= 0) return defBits;
+    switch (fmt) {
+    case PixelFormat::Gray8:  return std::clamp(validBits, 1, 8);
+    case PixelFormat::Int8:   return std::clamp(validBits, 2, 8);
+    case PixelFormat::Gray16: return std::clamp(validBits, 1, 16);
+    case PixelFormat::Int16:  return std::clamp(validBits, 2, 16);
+    case PixelFormat::UInt24: return std::clamp(validBits, 1, 24);
+    case PixelFormat::Int24:  return std::clamp(validBits, 2, 24);
+    case PixelFormat::UInt32: return std::clamp(validBits, 1, 32);
+    case PixelFormat::Int32:  return std::clamp(validBits, 2, 32);
+    default:                  return defBits;
+    }
 }
 
 } // namespace
@@ -145,7 +163,7 @@ PixelFormat ImageBuffer::fromRawPixelType(io::RawPixelType t) noexcept {
 double ImageBuffer::dynamicRangeMin() const noexcept {
     if (!storage_) return 0.0;
     if (native) return native->minimum();
-    const int bits = storage_->validBits > 0 ? storage_->validBits : defaultValidBitsForFormat(storage_->format);
+    const int bits = clampValidBitsForFormat(storage_->format, storage_->validBits);
     switch (storage_->format) {
     case PixelFormat::Float32:
         return -static_cast<double>(std::numeric_limits<float>::max());
@@ -153,7 +171,7 @@ double ImageBuffer::dynamicRangeMin() const noexcept {
     case PixelFormat::Int16:
     case PixelFormat::Int24:
     case PixelFormat::Int32:
-        return -std::ldexp(1.0, std::clamp(bits, 2, 32) - 1);
+        return -std::ldexp(1.0, bits - 1);
     default:
         return 0.0;
     }
@@ -162,21 +180,18 @@ double ImageBuffer::dynamicRangeMin() const noexcept {
 double ImageBuffer::dynamicRangeMax() const noexcept {
     if (!storage_) return 255.0;
     if (native) return native->maximum();
-    const int bits = storage_->validBits > 0 ? storage_->validBits : defaultValidBitsForFormat(storage_->format);
+    const int bits = clampValidBitsForFormat(storage_->format, storage_->validBits);
     switch (storage_->format) {
     case PixelFormat::Gray8:
-        return std::ldexp(1.0, std::clamp(bits, 1, 8)) - 1.0;
     case PixelFormat::Gray16:
-        return std::ldexp(1.0, std::clamp(bits, 8, 16)) - 1.0;
     case PixelFormat::UInt24:
-        return std::ldexp(1.0, std::clamp(bits, 1, 24)) - 1.0;
     case PixelFormat::UInt32:
-        return std::ldexp(1.0, std::clamp(bits, 1, 32)) - 1.0;
+        return std::ldexp(1.0, bits) - 1.0;
     case PixelFormat::Int8:
     case PixelFormat::Int16:
     case PixelFormat::Int24:
     case PixelFormat::Int32:
-        return std::ldexp(1.0, std::clamp(bits, 2, 32) - 1) - 1.0;
+        return std::ldexp(1.0, bits - 1) - 1.0;
     case PixelFormat::Float32:
         return static_cast<double>(std::numeric_limits<float>::max());
     case PixelFormat::Invalid:
@@ -212,7 +227,7 @@ ImageBuffer ImageBuffer::withNativeMetadata(const io::ImageDataDescriptor *templ
     desc->type = toRawPixelType(format());
     desc->width = width();
     desc->height = height();
-    desc->bits = validBits() > 0 ? validBits() : defaultValidBitsForFormat(format());
+    desc->bits = clampValidBitsForFormat(format(), validBits());
     if (format() == PixelFormat::Gray8 || format() == PixelFormat::Gray16) {
         desc->counts = toQImage();
     } else if (static_cast<std::int64_t>(width()) * height() <= 16LL * 1024 * 1024) {
@@ -222,6 +237,10 @@ ImageBuffer ImageBuffer::withNativeMetadata(const io::ImageDataDescriptor *templ
             std::memcpy(desc->storage.data() + static_cast<qsizetype>(static_cast<std::size_t>(y) * rowBytes),
                         constRowPtr(y), rowBytes);
         }
+    } else {
+        // Do not attach a NativePlane without valid pixel backing (avoids OOB value() reads on >16M px images)
+        copy.native.reset();
+        return copy;
     }
     // Keep commit/load O(1) on the UI thread for large images; ImageDocument computes
     // exact double-precision range/statistics asynchronously in the background.
@@ -290,7 +309,7 @@ QImage ImageBuffer::toQImage() const {
             [](void *p) { delete static_cast<std::shared_ptr<const Storage> *>(p); },
             holder);
     }
-    if (native) {
+    if (native && native->hasPixelData() && native->finite > 0) {
         return native->display();
     }
     // Map finite native range to 16-bit grayscale QImage for legacy QImage consumers
@@ -463,7 +482,7 @@ ImageBuffer ImageBuffer::wrapExternalOwner(int width,
     st->height = height;
     st->strideBytes = strideBytes;
     st->format = format;
-    st->validBits = validBits > 0 ? validBits : defaultValidBitsForFormat(format);
+    st->validBits = clampValidBitsForFormat(format, validBits);
     st->semantics = semantics;
     st->data = static_cast<const std::uint8_t *>(data);
     st->owner = std::move(owner);

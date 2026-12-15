@@ -907,6 +907,9 @@ QToolButton#ImageStatusDetailToggle:checked {
     border-color: @ACCENT;
     color: @ACCENT;
 }
+QToolButton#ImageStatusDetailToggle[uiKeyboardFocus="true"]:focus {
+    border: 1px dashed @BORDER_FOCUS;
+}
 QToolBar#ImageToolbar QToolButton#ImageCrosshairButton,
 QToolBar#ImageToolbar QToolButton#ImageRangePresetButton {
     min-width: 38px;

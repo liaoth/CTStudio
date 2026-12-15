@@ -9,6 +9,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
@@ -306,7 +307,7 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     statsSummaryLabel_->setObjectName(QStringLiteral("PanelNote"));
     statsSummaryLabel_->setWordWrap(true);
     optRow->addWidget(logScaleCheck_);
-    calibrated_ = new QCheckBox(QStringLiteral("标定值"), histCard);
+    calibrated_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Calibrated values"), histCard);
     optRow->addWidget(calibrated_);
     connect(calibrated_, &QCheckBox::toggled, this, [this](bool on) {
         if (syncingUi_) return;
@@ -370,10 +371,10 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     invertCheck_ = new QCheckBox(QStringLiteral("反相显示（LUT 非破坏性）"), ctrlCard);
     quickPresetCombo_ = new QComboBox(ctrlCard);
     quickPresetCombo_->addItem(QStringLiteral("快捷显示预设…"), QString());
-    quickPresetCombo_->addItem(QStringLiteral("完整类型范围 (γ=1.0)"), QStringLiteral("full"));
-    quickPresetCombo_->addItem(QStringLiteral("实际数据范围 (Min–Max)"), QStringLiteral("actual"));
-    quickPresetCombo_->addItem(QStringLiteral("高对比 2%–98%"), QStringLiteral("high_contrast"));
-    quickPresetCombo_->addItem(QStringLiteral("序列统一范围"), QStringLiteral("sequence"));
+    quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Full Type Range (γ=1.0)"), QStringLiteral("full"));
+    quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Actual Data Range (Min–Max)"), QStringLiteral("actual"));
+    quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "High Contrast 2%–98%"), QStringLiteral("high_contrast"));
+    quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Sequence Unified Range"), QStringLiteral("sequence"));
     quickPresetCombo_->addItem(QStringLiteral("暗部细节增强 (γ=1.6)"), QStringLiteral("dark_detail"));
     quickPresetCombo_->addItem(QStringLiteral("厚壁高亮穿透 (γ=0.6)"), QStringLiteral("bright_pen"));
     extraRow->addWidget(invertCheck_);

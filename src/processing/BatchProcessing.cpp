@@ -46,24 +46,59 @@ QRect rectFromJson(QJsonArray r) {
 }
 
 struct ScopedOpenCvThreads {
-    int prev = 0;
-    bool changed = false;
+    bool active = false;
+    static std::mutex &mutex() {
+        static std::mutex m;
+        return m;
+    }
+    static int &refCount() {
+        static int c = 0;
+        return c;
+    }
+    static int &savedThreads() {
+        static int s = 0;
+        return s;
+    }
     explicit ScopedOpenCvThreads(int n) {
         if (n > 0) {
-            prev = cv::getNumThreads();
-            cv::setNumThreads(n);
-            changed = true;
+            std::lock_guard<std::mutex> lock(mutex());
+            if (refCount() == 0) {
+                savedThreads() = cv::getNumThreads();
+                cv::setNumThreads(n);
+            }
+            ++refCount();
+            active = true;
         }
     }
     ~ScopedOpenCvThreads() {
-        if (changed)
-            cv::setNumThreads(prev);
+        if (active) {
+            std::lock_guard<std::mutex> lock(mutex());
+            if (refCount() > 0 && --refCount() == 0) {
+                cv::setNumThreads(savedThreads());
+            }
+        }
     }
 };
+
+QSemaphore &sharedCudaSlots() {
+    static QSemaphore sem(2);
+    return sem;
+}
 
 void require(bool ok, QString error) {
     if (!ok)
         throw error.isEmpty() ? QStringLiteral("Invalid image data") : error;
+}
+
+QString safeJobOutputPath(const QDir &jobDir, const QString &relOutput) {
+    require(!relOutput.isEmpty() && !QFileInfo(relOutput).isAbsolute(),
+            QStringLiteral("Refusing non-relative batch output path"));
+    const QString root = QDir::cleanPath(jobDir.absolutePath());
+    const QString full = QDir::cleanPath(jobDir.absoluteFilePath(relOutput));
+    const QString rootPrefix = root.endsWith(QLatin1Char('/')) ? root : (root + QLatin1Char('/'));
+    require(full.startsWith(rootPrefix, Qt::CaseInsensitive),
+            QStringLiteral("Refusing output path escaping job directory: ") + relOutput);
+    return full;
 }
 
 QString reason() {
@@ -577,7 +612,7 @@ bool applyCudaRecipeStep(cuda::ResidentSession &session,
         const float strength = static_cast<float>(
             std::clamp(step.params.value(QStringLiteral("strength"), 1.0).toDouble(), 0.1, 1.0));
         const float sigma = static_cast<float>(std::max(3, radius));
-        rc = session.backgroundSubtract(std::min(radius, 64), sigma, strength);
+        rc = session.backgroundSubtract(radius, sigma, strength);
     } else if (id == QStringLiteral("freq.fft")) {
         cuda::FftFilterParams fp;
         const QString t = step.params.value(QStringLiteral("type"), QStringLiteral("lowpass")).toString();
@@ -593,6 +628,10 @@ bool applyCudaRecipeStep(cuda::ResidentSession &session,
         fp.cutoffLow = step.params.value(QStringLiteral("d0Norm"), 0.25).toDouble();
         fp.cutoffHigh = step.params.value(QStringLiteral("d1Norm"), 0.45).toDouble();
         fp.order = step.params.value(QStringLiteral("order"), 2).toInt();
+        fp.notchU = step.params.value(QStringLiteral("notchU"), 0.0).toDouble();
+        fp.notchV = step.params.value(QStringLiteral("notchV"), 0.0).toDouble();
+        fp.notchRadius = step.params.value(QStringLiteral("notchRadius"), 0.05).toDouble();
+        fp.preserveDc = step.params.value(QStringLiteral("preserveDc"), true).toBool();
         rc = session.fftFilter(fp);
     } else if (id == QStringLiteral("restore.deconv")) {
         cuda::DeconvParams dp;
@@ -629,7 +668,8 @@ bool applyCudaRecipeStep(cuda::ResidentSession &session,
                 return false;
             }
             cv::Mat darkCont = local.darkMap32F.isContinuous() ? local.darkMap32F : local.darkMap32F.clone();
-            rc = session.calibrate(darkCont.ptr<float>(), nullptr, nullptr, 0.0f);
+            const bool clampUnsigned = !pixelInfo(currentType).negative;
+            rc = session.calibrate(darkCont.ptr<float>(), nullptr, nullptr, 0.0f, clampUnsigned);
         } else {
             if (!flatPath.isEmpty()) {
                 LoadedCtImage fimg;
@@ -663,8 +703,9 @@ bool applyCudaRecipeStep(cuda::ResidentSession &session,
                                    ? (local.darkMap32F.isContinuous() ? local.darkMap32F : local.darkMap32F.clone())
                                    : cv::Mat();
             cv::Mat gainCont = local.gainMap32F.isContinuous() ? local.gainMap32F : local.gainMap32F.clone();
+            const bool clampUnsigned = !pixelInfo(currentType).negative;
             rc = session.calibrate(darkCont.empty() ? nullptr : darkCont.ptr<float>(),
-                                   gainCont.ptr<float>(), nullptr, 0.0f);
+                                   gainCont.ptr<float>(), nullptr, 0.0f, clampUnsigned);
         }
     } else if (id == QStringLiteral("calib.defect")) {
         const QString maskPath = step.params.value(QStringLiteral("maskPath")).toString().trimmed();
@@ -1001,9 +1042,8 @@ bool tryProcessFrameCuda(Frame &f,
     }
 
     // Acquire one of 2 bounded CUDA execution streams (Spec §4.2)
-    static QSemaphore cudaSlots(2);
-    cudaSlots.acquire();
-    QSemaphoreReleaser slotRelease(&cudaSlots);
+    sharedCudaSlots().acquire();
+    QSemaphoreReleaser slotRelease(&sharedCudaSlots());
 
     check(control);
     cuda::ResidentSession session;
@@ -1111,6 +1151,10 @@ bool tryProcessFrameCuda(Frame &f,
         } else if (p.mapping == Mapping::Custom) {
             low = p.low;
             high = p.high;
+        } else if (mapped && !(high > low)) {
+            // Guard against uninitialized shared range on mixed-type fast-path frames
+            low = f.g.low;
+            high = f.g.high;
         }
         if (!mapped) {
             low = f.g.low;
@@ -1371,14 +1415,23 @@ void processUnitTwoStage(Unit &unit,
     sliding.setWindowSize(p.window);
     TemporalRecursiveFilter recursive;
     std::vector<cv::Mat> stack;
+    std::vector<size_t> stackOrigIndices;
+    bool stackNeedsGroupNorm = false;
     cv::Mat fixed, sum;
+    int avgCount = 0;
+    int lastValidType = CV_16U;
     const bool reduce =
         p.combine == Combine::Average || p.combine == Combine::Hdr || p.combine == Combine::Stitch;
     qint64 retained = 0;
+    const Frame *firstValid = nullptr;
+    Frame *lastValid = nullptr;
+    double multiNormMin = 0.0, multiNormMax = 0.0;
+    bool multiNormInit = false;
 
 #ifdef CT_CUDA_BATCH
     std::unique_ptr<cuda::FrameAccumulator> gpuAccum;
     bool useGpuAccum = false;
+    bool gpuAccumActive = false;
     if ((p.combine == Combine::Average || p.combine == Combine::Recursive) &&
         p.backend != ProcessingBackend::Cpu && frames.size() >= 4) {
         cuda::DeviceInfo info;
@@ -1387,9 +1440,81 @@ void processUnitTwoStage(Unit &unit,
             useGpuAccum = true;
         }
     }
+    auto replayGroupOnCpuUpTo = [&](size_t upToIdx) {
+        sum.release();
+        avgCount = 0;
+        recursive.reset();
+        for (size_t ri = 0; ri < upToIdx; ++ri) {
+            auto &rf = frames[ri];
+            if (rf.skipped) continue;
+            LoadedCtImage rimg;
+            {
+                reads.acquire();
+                QSemaphoreReleaser release(&reads);
+                rimg = decodeImage(rf.path, p, rf.z);
+            }
+            cv::Mat rm = prepareCpu(rf, p, rimg, control);
+            if (rf.skipped) continue;
+            if (p.combine == Combine::Average) {
+                if (sum.empty()) sum = cv::Mat::zeros(rm.size(), CV_64F);
+                cv::accumulate(rm, sum);
+                ++avgCount;
+                lastValidType = rm.type();
+            } else if (p.combine == Combine::Recursive) {
+                if (rm.type() != CV_8U && rm.type() != CV_16U && multiNormInit) {
+                    const cv::Mat d64 = doubles(rm);
+                    cv::Mat norm16(d64.rows, d64.cols, CV_16UC1);
+                    const double span = (multiNormMax > multiNormMin) ? (multiNormMax - multiNormMin) : 1.0;
+                    for (int yy = 0; yy < d64.rows; ++yy) {
+                        const auto *src = d64.ptr<double>(yy);
+                        auto *dst = norm16.ptr<quint16>(yy);
+                        for (int xx = 0; xx < d64.cols; ++xx) {
+                            const double v = std::isfinite(src[xx]) ? std::clamp((src[xx] - multiNormMin) / span, 0.0, 1.0) : 0.0;
+                            dst[xx] = static_cast<quint16>(std::round(v * 65535.0));
+                        }
+                    }
+                    rm = std::move(norm16);
+                }
+                (void)recursive.pushFrame(rm);
+            }
+        }
+    };
 #endif
 
-    for (auto &f : frames) {
+    auto finiteMinMax = [](const cv::Mat &mat, double &mnOut, double &mxOut) {
+        const cv::Mat d64 = doubles(mat);
+        double mn = std::numeric_limits<double>::infinity();
+        double mx = -std::numeric_limits<double>::infinity();
+        for (int yy = 0; yy < d64.rows; ++yy) {
+            const auto *row = d64.ptr<double>(yy);
+            for (int xx = 0; xx < d64.cols; ++xx) {
+                if (std::isfinite(row[xx])) {
+                    mn = std::min(mn, row[xx]);
+                    mx = std::max(mx, row[xx]);
+                }
+            }
+        }
+        mnOut = std::isfinite(mn) ? mn : 0.0;
+        mxOut = std::isfinite(mx) ? mx : 0.0;
+    };
+
+    auto normalizeWithRange16 = [](const cv::Mat &mat, double mn, double mx) -> cv::Mat {
+        const cv::Mat d64 = doubles(mat);
+        cv::Mat norm16(d64.rows, d64.cols, CV_16UC1);
+        const double span = (std::isfinite(mn) && std::isfinite(mx) && mx > mn) ? (mx - mn) : 1.0;
+        for (int yy = 0; yy < d64.rows; ++yy) {
+            const auto *src = d64.ptr<double>(yy);
+            auto *dst = norm16.ptr<quint16>(yy);
+            for (int xx = 0; xx < d64.cols; ++xx) {
+                const double v = std::isfinite(src[xx]) ? std::clamp((src[xx] - mn) / span, 0.0, 1.0) : 0.0;
+                dst[xx] = static_cast<quint16>(std::round(v * 65535.0));
+            }
+        }
+        return norm16;
+    };
+
+    for (size_t fi = 0; fi < frames.size(); ++fi) {
+        auto &f = frames[fi];
         check(control);
         QElapsedTimer timer;
         timer.start();
@@ -1423,39 +1548,27 @@ void processUnitTwoStage(Unit &unit,
         if (p.manualGeometry && p.combine == Combine::Separate && f.z == 0 && p.inputs.size() > 1)
             f.g.shift(0, 0, f.ordinal);
         if (p.combine != Combine::Separate && p.combine != Combine::Volume) {
+            const bool isStackCombine = (p.combine == Combine::Stitch || p.combine == Combine::Hdr);
             if (m.type() != CV_8U && m.type() != CV_16U &&
                 !(p.combine == Combine::Average && (m.type() == CV_32F || m.type() == CV_64F))) {
-                // Promote Float32 / signed integer inputs cleanly to normalized UInt16 for multi-image algorithms
-                const cv::Mat d64 = doubles(m);
-                double mn = std::numeric_limits<double>::infinity();
-                double mx = -std::numeric_limits<double>::infinity();
-                for (int yy = 0; yy < d64.rows; ++yy) {
-                    const auto *row = d64.ptr<double>(yy);
-                    for (int xx = 0; xx < d64.cols; ++xx) {
-                        if (std::isfinite(row[xx])) {
-                            mn = std::min(mn, row[xx]);
-                            mx = std::max(mx, row[xx]);
-                        }
+                if (isStackCombine) {
+                    // Defer normalization until full group stack is gathered so inter-frame radiometry is preserved
+                    stackNeedsGroupNorm = true;
+                } else {
+                    // Anchor group normalization to the first frame's range (keeps consistent scale across frames)
+                    if (!multiNormInit) {
+                        finiteMinMax(m, multiNormMin, multiNormMax);
+                        multiNormInit = true;
                     }
+                    m = normalizeWithRange16(m, multiNormMin, multiNormMax);
+                    f.g.type = Type::UInt16;
+                    f.g.bits = 16;
+                    f.notes = QStringLiteral("Normalized with consistent group range to UInt16");
                 }
-                cv::Mat norm16(d64.rows, d64.cols, CV_16UC1);
-                const double span = (std::isfinite(mn) && std::isfinite(mx) && mx > mn) ? (mx - mn) : 1.0;
-                for (int yy = 0; yy < d64.rows; ++yy) {
-                    const auto *src = d64.ptr<double>(yy);
-                    auto *dst = norm16.ptr<quint16>(yy);
-                    for (int xx = 0; xx < d64.cols; ++xx) {
-                        const double v = std::isfinite(src[xx]) ? std::clamp((src[xx] - mn) / span, 0.0, 1.0) : 0.0;
-                        dst[xx] = static_cast<quint16>(std::round(v * 65535.0));
-                    }
-                }
-                m = std::move(norm16);
-                f.g.type = Type::UInt16;
-                f.g.bits = 16;
-                f.notes = QStringLiteral("Normalized to UInt16 for multi-image processing");
             }
         }
-        if (&f != &frames.front()) {
-            auto &a = frames.front().g;
+        if (firstValid) {
+            const auto &a = firstValid->g;
             require(f.g.width == a.width && f.g.height == a.height && f.g.type == a.type && f.g.bits == a.bits,
                     QStringLiteral("Mismatched frames"));
             if (p.combine == Combine::Volume) {
@@ -1464,40 +1577,45 @@ void processUnitTwoStage(Unit &unit,
                             f.g.intercept == a.intercept,
                         QStringLiteral("Inconsistent volume geometry or calibration"));
             }
+        } else {
+            firstValid = &f;
         }
+        lastValid = &f;
 
         switch (p.combine) {
         case Combine::Average: {
+            lastValidType = m.type();
 #ifdef CT_CUDA_BATCH
             if (useGpuAccum && gpuAccum) {
-                if (&f == &frames.front()) {
-                    if (gpuAccum->reset(m.cols, m.rows) != 0)
+                sharedCudaSlots().acquire();
+                QSemaphoreReleaser slotRel(&sharedCudaSlots());
+                if (!gpuAccumActive) {
+                    if (gpuAccum->reset(m.cols, m.rows) == 0)
+                        gpuAccumActive = true;
+                    else
                         useGpuAccum = false;
                 }
                 if (useGpuAccum) {
                     cv::Mat d64 = doubles(m);
                     if (!d64.isContinuous()) d64 = d64.clone();
                     if (gpuAccum->addFrameF64(d64.ptr<double>()) == 0) {
-                        if (&f != &frames.back())
-                            continue;
-                        cv::Mat avg64(m.rows, m.cols, CV_64F);
-                        if (gpuAccum->finalizeAverageF64(avg64.ptr<double>()) == 0) {
-                            avg64.convertTo(m, m.type());
-                            f.backend = QStringLiteral("CUDA (FrameAccumulator)");
-                            break;
-                        }
+                        ++avgCount;
+                        f.elapsed = timer.elapsed();
+                        continue;
                     }
+                    // Mid-group GPU failure: replay frames 0..fi-1 on CPU so average is exact
                     useGpuAccum = false;
+                    gpuAccumActive = false;
+                    replayGroupOnCpuUpTo(fi);
                 }
             }
 #endif
             if (sum.empty())
                 sum = cv::Mat::zeros(m.size(), CV_64F);
             cv::accumulate(m, sum);
-            if (&f != &frames.back())
-                continue;
-            sum.convertTo(m, m.type(), 1.0 / frames.size());
-            break;
+            ++avgCount;
+            f.elapsed = timer.elapsed();
+            continue;
         }
         case Combine::Sliding:
             m = sliding.pushFrame(m);
@@ -1505,20 +1623,28 @@ void processUnitTwoStage(Unit &unit,
         case Combine::Recursive: {
 #ifdef CT_CUDA_BATCH
             if (useGpuAccum && gpuAccum && p.backend == ProcessingBackend::PreferCuda) {
-                if (&f == &frames.front()) {
-                    if (gpuAccum->reset(m.cols, m.rows) != 0)
+                sharedCudaSlots().acquire();
+                QSemaphoreReleaser slotRel(&sharedCudaSlots());
+                if (!gpuAccumActive) {
+                    if (gpuAccum->reset(m.cols, m.rows) == 0)
+                        gpuAccumActive = true;
+                    else
                         useGpuAccum = false;
                 }
                 if (useGpuAccum) {
                     cv::Mat d64 = doubles(m);
                     if (!d64.isContinuous()) d64 = d64.clone();
                     cv::Mat out64(m.rows, m.cols, CV_64F);
-                    if (gpuAccum->pushRecursiveF64(d64.ptr<double>(), 0.3, false, 0.0, 1.0, out64.ptr<double>()) == 0) {
+                    const double dynRange = (m.type() == CV_8U) ? 255.0 : (m.type() == CV_16U ? 65535.0 : 1.0);
+                    if (gpuAccum->pushRecursiveF64(d64.ptr<double>(), 0.25, true,
+                                                   0.05 * dynRange, 3.0, out64.ptr<double>()) == 0) {
                         out64.convertTo(m, m.type());
                         f.backend = QStringLiteral("CUDA (TemporalRecursive)");
                         break;
                     }
                     useGpuAccum = false;
+                    gpuAccumActive = false;
+                    replayGroupOnCpuUpTo(fi);
                 }
             }
 #endif
@@ -1531,17 +1657,18 @@ void processUnitTwoStage(Unit &unit,
                 {
                     reads.acquire();
                     QSemaphoreReleaser release(&reads);
-                    refImg = decodeImage(p.fixedReferencePath, p, p.firstZ);
+                    refImg = decodeImage(p.fixedReferencePath, p, 0);
                 }
                 Frame refFrame;
                 refFrame.path = p.fixedReferencePath;
                 refFrame.group = f.group;
                 fixed = prepareCpu(refFrame, p, refImg, control);
+                require(!refFrame.skipped && !fixed.empty(),
+                        QStringLiteral("Fixed registration reference is out of ROI bounds or invalid"));
                 if (fixed.type() != CV_8U && fixed.type() != CV_16U) {
                     double mn = 0.0, mx = 0.0;
-                    cv::minMaxLoc(doubles(fixed), &mn, &mx);
-                    fixed.convertTo(fixed, CV_16U, mx > mn ? 65535.0 / (mx - mn) : 1.0,
-                                    mx > mn ? -mn * 65535.0 / (mx - mn) : 0.0);
+                    finiteMinMax(fixed, mn, mx);
+                    fixed = normalizeWithRange16(fixed, mn, mx);
                 }
             }
             if (fixed.empty()) {
@@ -1580,8 +1707,10 @@ void processUnitTwoStage(Unit &unit,
                         f.g.bits = 8;
                     }
                 }
-                if (p.fixedReferencePath.isEmpty())
-                    f.g.origin = frames.front().g.origin;
+                f.g.width = m.cols;
+                f.g.height = m.rows;
+                if (p.fixedReferencePath.isEmpty() && firstValid)
+                    f.g.origin = firstValid->g.origin;
             }
             break;
         }
@@ -1590,49 +1719,9 @@ void processUnitTwoStage(Unit &unit,
             retained += static_cast<qint64>(m.total() * m.elemSize());
             require(retained < limit / 5, QStringLiteral("Stack exceeds memory budget"));
             stack.push_back(m);
-            if (&f != &frames.back())
-                continue;
-            FilterExecutionResult result;
-            if (p.combine == Combine::Stitch) {
-                StitchOptions opts;
-                opts.mode = StitchMode(std::clamp(p.stitchMode, 0, 4));
-                opts.blendMode = StitchBlendMode(std::clamp(p.stitchBlendMode, 0, 1));
-                opts.gridCols = std::max(1, p.columns);
-                opts.overlapHintRatio = std::clamp(p.stitchOverlapRatio, 0.05, 0.80);
-                opts.gainCompensation = p.stitchGainComp;
-                opts.useManualStep = p.stitchUseManualStep;
-                opts.manualStepX = p.stitchManualStepX;
-                opts.manualStepY = p.stitchManualStepY;
-                result = stitchImages(stack, opts, ctx);
-            } else {
-                HdrFusionOptions opts;
-                opts.mode = HdrFusionMode(std::clamp(p.hdrMode, 0, 1));
-                opts.toneCurve = HdrToneCurve(std::clamp(p.hdrToneCurve, 0, 3));
-                opts.darkFloorNorm = std::clamp(p.hdrDarkFloor, 0.0, 0.5);
-                opts.saturationCeilNorm = std::clamp(p.hdrSatCeil, 0.5, 1.0);
-                opts.toneGamma = std::clamp(p.hdrToneGamma, 0.2, 4.0);
-                if (!p.exposures.empty()) {
-                    require(p.exposures.size() == frames.size() &&
-                                std::all_of(p.exposures.begin(), p.exposures.end(),
-                                            [](double v) { return std::isfinite(v) && v > 0.0; }),
-                            QStringLiteral("Enter one positive exposure per frame"));
-                    opts.exposureWeights = p.exposures;
-                } else if (opts.mode == HdrFusionMode::IndustrialLinear16Bit) {
-                    opts.exposureWeights.resize(frames.size());
-                    for (size_t ei = 0; ei < frames.size(); ++ei)
-                        opts.exposureWeights[ei] = std::pow(2.0, double(ei));
-                    f.notes = QStringLiteral("Auto geometric exposure weights (1, 2, 4...)");
-                }
-                result = fuseHdrImages(stack, opts, ctx);
-            }
-            require(result.ok, result.errorMessage);
-            m = result.outputMat;
-            f.g.width = m.cols;
-            f.g.height = m.rows;
-            f.g.positioned = false;
-            f.g.type = m.type() == CV_8U ? Type::UInt8 : Type::UInt16;
-            f.g.bits = pixelInfo(f.g.type).bytes * 8;
-            break;
+            stackOrigIndices.push_back(fi);
+            f.elapsed = timer.elapsed();
+            continue;
         }
         default:
             break;
@@ -1675,8 +1764,129 @@ void processUnitTwoStage(Unit &unit,
         f.elapsed = timer.elapsed();
     }
 
-    if (reduce && frames.size() > 1)
-        frames.erase(frames.begin(), frames.end() - 1);
+    // Finalize multi-frame reductions (Average / Stitch / Hdr) cleanly after skipping any OOB frames
+    if (reduce) {
+        if (!lastValid) {
+            // Every frame in this group was skipped
+            return;
+        }
+        cv::Mat reducedMat;
+        if (p.combine == Combine::Average) {
+            require(avgCount > 0, QStringLiteral("No valid frames to average"));
+            bool doneOnGpu = false;
+#ifdef CT_CUDA_BATCH
+            if (useGpuAccum && gpuAccum && gpuAccumActive) {
+                sharedCudaSlots().acquire();
+                QSemaphoreReleaser slotRel(&sharedCudaSlots());
+                cv::Mat avg64(lastValid->g.height, lastValid->g.width, CV_64F);
+                if (gpuAccum->finalizeAverageF64(avg64.ptr<double>()) == 0) {
+                    avg64.convertTo(reducedMat, lastValidType);
+                    lastValid->backend = QStringLiteral("CUDA (FrameAccumulator)");
+                    doneOnGpu = true;
+                } else {
+                    useGpuAccum = false;
+                    gpuAccumActive = false;
+                    replayGroupOnCpuUpTo(frames.size());
+                }
+            }
+#endif
+            if (!doneOnGpu) {
+                require(!sum.empty() && avgCount > 0, QStringLiteral("No valid frames accumulated"));
+                sum.convertTo(reducedMat, lastValidType, 1.0 / double(avgCount));
+            }
+        } else {
+            require(stack.size() >= 2, QStringLiteral("At least 2 valid frames are required for Stitch/HDR"));
+            if (stackNeedsGroupNorm) {
+                double gMin = std::numeric_limits<double>::infinity();
+                double gMax = -std::numeric_limits<double>::infinity();
+                for (const auto &sm : stack) {
+                    double mn = 0.0, mx = 0.0;
+                    finiteMinMax(sm, mn, mx);
+                    gMin = std::min(gMin, mn);
+                    gMax = std::max(gMax, mx);
+                }
+                for (auto &sm : stack) {
+                    if (sm.type() != CV_8U && sm.type() != CV_16U)
+                        sm = normalizeWithRange16(sm, gMin, gMax);
+                }
+            }
+            FilterExecutionResult result;
+            if (p.combine == Combine::Stitch) {
+                StitchOptions opts;
+                opts.mode = StitchMode(std::clamp(p.stitchMode, 0, 4));
+                opts.blendMode = StitchBlendMode(std::clamp(p.stitchBlendMode, 0, 1));
+                opts.gridCols = std::max(1, p.columns);
+                opts.overlapHintRatio = std::clamp(p.stitchOverlapRatio, 0.05, 0.80);
+                opts.gainCompensation = p.stitchGainComp;
+                opts.useManualStep = p.stitchUseManualStep;
+                opts.manualStepX = p.stitchManualStepX;
+                opts.manualStepY = p.stitchManualStepY;
+                result = stitchImages(stack, opts, ctx);
+            } else {
+                HdrFusionOptions opts;
+                opts.mode = HdrFusionMode(std::clamp(p.hdrMode, 0, 1));
+                opts.toneCurve = HdrToneCurve(std::clamp(p.hdrToneCurve, 0, 3));
+                opts.darkFloorNorm = std::clamp(p.hdrDarkFloor, 0.0, 0.5);
+                opts.saturationCeilNorm = std::clamp(p.hdrSatCeil, 0.5, 1.0);
+                opts.toneGamma = std::clamp(p.hdrToneGamma, 0.2, 4.0);
+                if (!p.exposures.empty()) {
+                    require(p.exposures.size() == frames.size() &&
+                                std::all_of(p.exposures.begin(), p.exposures.end(),
+                                            [](double v) { return std::isfinite(v) && v > 0.0; }),
+                            QStringLiteral("Enter one positive exposure per frame"));
+                    opts.exposureWeights.reserve(stackOrigIndices.size());
+                    for (size_t origIdx : stackOrigIndices)
+                        opts.exposureWeights.push_back(p.exposures[origIdx]);
+                } else if (opts.mode == HdrFusionMode::IndustrialLinear16Bit) {
+                    opts.exposureWeights.resize(stack.size());
+                    for (size_t ei = 0; ei < stack.size(); ++ei)
+                        opts.exposureWeights[ei] = std::pow(2.0, double(ei));
+                    lastValid->notes = QStringLiteral("Auto geometric exposure weights (1, 2, 4...)");
+                }
+                result = fuseHdrImages(stack, opts, ctx);
+            }
+            require(result.ok, result.errorMessage);
+            reducedMat = result.outputMat;
+            lastValid->g.width = reducedMat.cols;
+            lastValid->g.height = reducedMat.rows;
+            lastValid->g.positioned = false;
+            lastValid->g.type = reducedMat.type() == CV_8U ? Type::UInt8 : Type::UInt16;
+            lastValid->g.bits = pixelInfo(lastValid->g.type).bytes * 8;
+        }
+
+        targetTypeForFrame(p, *lastValid);
+        computeRangeCpu(*lastValid, reducedMat);
+        if (writeCacheToDisk) {
+            const bool canUseF32 = (reducedMat.type() == CV_32F || reducedMat.type() == CV_16U || reducedMat.type() == CV_8U);
+            cv::Mat cacheMat;
+            if (canUseF32) {
+                if (reducedMat.type() == CV_32F)
+                    cacheMat = reducedMat.isContinuous() ? reducedMat : reducedMat.clone();
+                else
+                    reducedMat.convertTo(cacheMat, CV_32F);
+                lastValid->cacheIsF32 = true;
+            } else {
+                cacheMat = doubles(reducedMat);
+                if (!cacheMat.isContinuous())
+                    cacheMat = cacheMat.clone();
+                lastValid->cacheIsF32 = false;
+            }
+            const qsizetype elemBytes = lastValid->cacheIsF32 ? 4 : 8;
+            writes.acquire();
+            QSemaphoreReleaser release(&writes);
+            saveBytesAtomic(lastValid->cache, QByteArray::fromRawData(reinterpret_cast<const char *>(cacheMat.data),
+                                                                      static_cast<qsizetype>(cacheMat.total()) * elemBytes));
+        }
+
+        Frame kept = std::move(*lastValid);
+        frames.clear();
+        frames.push_back(std::move(kept));
+    }
+    if (p.combine == Combine::Volume) {
+        frames.erase(std::remove_if(frames.begin(), frames.end(), [](const Frame &fr) { return fr.skipped; }),
+                     frames.end());
+        require(!frames.empty(), QStringLiteral("All volume slices were skipped"));
+    }
     if (p.combine == Combine::Volume && !p.manualGeometry) {
         for (auto &f : frames)
             require(f.g.positioned, QStringLiteral("Provide explicit geometry for unpositioned slices"));
@@ -1847,13 +2057,16 @@ BatchProcessingPlan BatchProcessingPlan::fromJson(const QJsonObject &o) {
     p.hdrDarkFloor = o[QStringLiteral("hdrDarkFloor")].toDouble(0.02);
     p.hdrSatCeil = o[QStringLiteral("hdrSatCeil")].toDouble(0.96);
     p.hdrToneGamma = o[QStringLiteral("hdrToneGamma")].toDouble(1.0);
-    if (!o[QStringLiteral("recipe")].toObject()[QStringLiteral("steps")].toArray().isEmpty() &&
-        !ProcessingPresetStore::recipeFromJson(o[QStringLiteral("recipe")].toObject(), &p.recipe))
-        throw QStringLiteral("Invalid recipe");
-    const auto original = o[QStringLiteral("recipe")].toObject();
-    p.recipe.id = original[QStringLiteral("id")].toString();
-    p.recipe.name = original[QStringLiteral("name")].toString();
-    p.recipe.description = original[QStringLiteral("description")].toString();
+    if (o.contains(QStringLiteral("recipe")) && !o[QStringLiteral("recipe")].isNull()) {
+        require(o[QStringLiteral("recipe")].isObject(), QStringLiteral("Invalid recipe"));
+        const auto original = o[QStringLiteral("recipe")].toObject();
+        if (!original[QStringLiteral("steps")].toArray().isEmpty() &&
+            !ProcessingPresetStore::recipeFromJson(original, &p.recipe))
+            throw QStringLiteral("Invalid recipe");
+        p.recipe.id = original[QStringLiteral("id")].toString();
+        p.recipe.name = original[QStringLiteral("name")].toString();
+        p.recipe.description = original[QStringLiteral("description")].toString();
+    }
     return p;
 }
 
@@ -2061,8 +2274,13 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                 QFileInfo fi(f.path);
                 QString subDir;
                 if (p.preserveDirectoryStructure && !rootDir.isEmpty()) {
-                    const QString relDir = QDir(rootDir).relativeFilePath(fi.absolutePath());
-                    if (!relDir.isEmpty() && relDir != QStringLiteral(".") && !relDir.startsWith(QStringLiteral("..")))
+                    const QString relDir = QDir::cleanPath(QDir(rootDir).relativeFilePath(fi.absolutePath()));
+                    if (!relDir.isEmpty() && relDir != QStringLiteral(".") &&
+                        !QFileInfo(relDir).isAbsolute() &&
+                        !relDir.contains(QLatin1Char(':')) &&
+                        !relDir.startsWith(QLatin1Char('/')) &&
+                        !relDir.startsWith(QLatin1Char('\\')) &&
+                        !relDir.startsWith(QStringLiteral("..")))
                         subDir = relDir + QLatin1Char('/');
                 }
                 const QString numPrefix = p.addSequenceNumber
@@ -2073,9 +2291,10 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                                             : QString();
                 QString baseName = p.prefix + numPrefix + fi.completeBaseName() + zSuffix + p.suffix;
                 QString candidate = subDir + baseName + QLatin1Char('.') + p.extension;
-                if (usedRelPaths.contains(candidate.toCaseFolded())) {
+                int collisionIdx = seqNum;
+                while (usedRelPaths.contains(candidate.toCaseFolded())) {
                     candidate = subDir + p.prefix + fi.completeBaseName() + zSuffix +
-                                QStringLiteral("_%1").arg(seqNum, 6, 10, QLatin1Char('0')) +
+                                QStringLiteral("_%1").arg(collisionIdx++, 6, 10, QLatin1Char('0')) +
                                 p.suffix + QLatin1Char('.') + p.extension;
                 }
                 usedRelPaths.insert(candidate.toCaseFolded());
@@ -2100,7 +2319,8 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
             for (const auto &u : units) {
                 for (const auto &f : u.frames) {
                     if (!f.relOutput.isEmpty()) {
-                        require(!QFileInfo::exists(jobDir.filePath(f.relOutput)),
+                        const QString targetPath = safeJobOutputPath(jobDir, f.relOutput);
+                        require(!QFileInfo::exists(targetPath),
                                 QStringLiteral("Output file already exists (refusing to overwrite): ") + f.relOutput);
                     }
                 }
@@ -2113,11 +2333,13 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
         // 3) Two-stage cached path (shared range + enabled recipe steps, OR Volume/multi-frame combine)
         const bool hasEnabledSteps = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(),
                                                  [](const auto &s) { return s.enabled; });
-        const bool hasDisplayMapStep = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(), [](const auto &s) {
-            return s.enabled && s.algorithmId == QStringLiteral("display.map");
+        const bool hasRgbDisplayMapStep = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(), [](const auto &s) {
+            if (!s.enabled || s.algorithmId != QStringLiteral("display.map")) return false;
+            const QString lut = s.params.value(QStringLiteral("pseudocolor"), QStringLiteral("none")).toString().trimmed().toLower();
+            return !lut.isEmpty() && lut != QStringLiteral("none") && lut != QStringLiteral("grayscale");
         });
         const bool mightMap =
-            !hasDisplayMapStep && p.mapping == Mapping::Batch && p.target != -1 &&
+            !hasRgbDisplayMapStep && p.mapping == Mapping::Batch && p.target != -1 &&
             Type(p.target) != Type::Float32 &&
             (hasEnabledSteps || !hasFirstSource || willApplyBitDepthMapping(p, firstSourceType, Type(p.target)));
 
@@ -2179,8 +2401,6 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                             u.details.append(buildFrameDetailJson(f, {}, timer.elapsed()));
                             return;
                         }
-                        if (p.manualGeometry && f.z == 0 && p.inputs.size() > 1)
-                            f.g.shift(0, 0, f.ordinal);
                         computeRangeCpu(f, m);
                         encodedBytes = convertCpu(f, p, m, f.g.low, f.g.high);
                     } else if (f.skipped) {
@@ -2188,6 +2408,8 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                         u.details.append(buildFrameDetailJson(f, {}, timer.elapsed()));
                         return;
                     }
+                    if (p.manualGeometry && f.z == 0 && p.inputs.size() > 1)
+                        f.g.shift(0, 0, f.ordinal);
 
                     EncodedImage a;
                     a.geometry = f.g;
@@ -2203,7 +2425,7 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                     a.seriesUid = std::as_const(seriesMap).value(f.group);
                     a.instance = i + 1;
 
-                    const QString finalPath = jobDir.filePath(f.relOutput);
+                    const QString finalPath = safeJobOutputPath(jobDir, f.relOutput);
                     QString recovered;
                     if (!p.recoverFrom.isEmpty() && !f.isRgb24) {
                         const QString prior = QDir(p.recoverFrom).filePath(f.relOutput);
@@ -2311,6 +2533,8 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                                 computeRangeCpu(f, m);
                                 bytes = convertCpu(f, p, m, sharedLow, sharedHigh);
                             }
+                            if (p.manualGeometry && f.z == 0 && p.inputs.size() > 1)
+                                f.g.shift(0, 0, f.ordinal);
                         } else {
                             // Read lossless intermediate from .cache
                             QByteArray data;
@@ -2346,7 +2570,7 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                         if (!volume || &f == &u.frames.back()) {
                             a.depth = volume ? part : 1;
                             a.instance = (volume || u.frames.size() == 1) ? (i + 1) : part;
-                            const QString finalPath = jobDir.filePath(f.relOutput);
+                            const QString finalPath = safeJobOutputPath(jobDir, f.relOutput);
                             if (!p.recoverFrom.isEmpty() && !f.isRgb24) {
                                 const QString prior = QDir(p.recoverFrom).filePath(f.relOutput);
                                 if (tryRecoverFile(prior, finalPath, a, p, control, writes))
@@ -2512,12 +2736,17 @@ static void populateLoadedFromMat(const Frame &f, const cv::Mat &m, io::LoadedCt
             const auto *row = d64.ptr<double>(y);
             char *dstRow = desc->storage.data() + static_cast<qsizetype>(y) * d64.cols * bpp;
             for (int x = 0; x < d64.cols; ++x) {
-                const double v = row[x];
+                const double raw = row[x];
+                const double v = std::isfinite(raw) ? raw : 0.0;
                 if (desc->type == Type::Int8) {
                     reinterpret_cast<qint8 *>(dstRow)[x] = static_cast<qint8>(std::round(std::clamp(v, -128.0, 127.0)));
                 } else if (desc->type == Type::Int16) {
                     reinterpret_cast<qint16 *>(dstRow)[x] = static_cast<qint16>(std::round(std::clamp(v, -32768.0, 32767.0)));
-                } else if (desc->type == Type::UInt32 || desc->type == Type::UInt24) {
+                } else if (desc->type == Type::UInt24) {
+                    reinterpret_cast<quint32 *>(dstRow)[x] = static_cast<quint32>(std::round(std::clamp(v, 0.0, 16777215.0)));
+                } else if (desc->type == Type::Int24) {
+                    reinterpret_cast<qint32 *>(dstRow)[x] = static_cast<qint32>(std::round(std::clamp(v, -8388608.0, 8388607.0)));
+                } else if (desc->type == Type::UInt32) {
                     reinterpret_cast<quint32 *>(dstRow)[x] = static_cast<quint32>(std::round(std::clamp(v, 0.0, 4294967295.0)));
                 } else {
                     reinterpret_cast<qint32 *>(dstRow)[x] = static_cast<qint32>(std::round(std::clamp(v, -2147483648.0, 2147483647.0)));

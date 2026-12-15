@@ -86,6 +86,10 @@ private:
         int highlightSat = -1;
         int highlightLow = -1;
         int highlightHigh = -1;
+        int highlightLowInt = -1;
+        int highlightHighInt = -1;
+        int highlightLowUint = -1;
+        int highlightHighUint = -1;
     };
 
     std::unique_ptr<QOpenGLShaderProgram> program_;

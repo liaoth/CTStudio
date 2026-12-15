@@ -194,7 +194,7 @@ static bool writeVolume(const QString &path, const EncodedImage &a, bool nii) {
         io = itk::MetaImageIO::New();
     using C = itk::IOComponentEnum;
     const C types[] = {C::UCHAR, C::USHORT, C::SHORT, C::FLOAT, C::CHAR, C::UINT, C::INT, C::UINT, C::INT};
-    io->SetFileName(path.toStdString());
+    io->SetFileName(QFile::encodeName(path).constData());
     io->SetNumberOfDimensions(3);
     io->SetPixelType(itk::IOPixelEnum::SCALAR);
     io->SetComponentType(types[int(g.type)]);
@@ -220,7 +220,7 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
         !(g.spacing[0] > 0 && g.spacing[1] > 0) || !g.positioned)
         return false;
     gdcm::ImageWriter writer;
-    writer.SetFileName(path.toStdString().c_str());
+    writer.SetFileName(QFile::encodeName(path).constData());
     auto &im = writer.GetImage();
     im.SetNumberOfDimensions(2);
     im.SetDimension(0, g.width);
@@ -233,13 +233,17 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
     im.SetOrigin(1, g.origin[1]);
     im.SetOrigin(2, g.origin[2]);
     im.SetDirectionCosines(g.axes.data());
-    im.SetSlope(g.slope);
-    im.SetIntercept(g.intercept);
+    const double safeSlope = (std::isfinite(g.slope) && g.slope != 0.0) ? g.slope : 1.0;
+    const double safeIntercept = std::isfinite(g.intercept) ? g.intercept : 0.0;
+    im.SetSlope(safeSlope);
+    im.SetIntercept(safeIntercept);
     gdcm::PixelFormat pf(g.type == T::UInt8   ? gdcm::PixelFormat::UINT8
                          : g.type == T::Int16 ? gdcm::PixelFormat::INT16
                                               : gdcm::PixelFormat::UINT16);
-    pf.SetBitsStored(g.bits);
-    pf.SetHighBit(g.bits - 1);
+    const int maxBits = 8 * pixelInfo(g.type).bytes;
+    const int safeBits = std::clamp(g.bits > 0 ? g.bits : maxBits, 1, maxBits);
+    pf.SetBitsStored(static_cast<unsigned short>(safeBits));
+    pf.SetHighBit(static_cast<unsigned short>(safeBits - 1));
     im.SetPixelFormat(pf);
     im.SetPhotometricInterpretation(gdcm::PhotometricInterpretation::MONOCHROME2);
     im.SetTransferSyntax(gdcm::TransferSyntax::ExplicitVRLittleEndian);
@@ -259,8 +263,8 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
     set(8, 8, "DERIVED\\SECONDARY", gdcm::VR::CS);
     set(8, 0x60, a.modality.isEmpty() ? QStringLiteral("CT") : a.modality, gdcm::VR::CS);
     set(8, 0x18, ImageCodecRegistry::uid(), gdcm::VR::UI);
-    set(0x20, 0xd, a.studyUid, gdcm::VR::UI);
-    set(0x20, 0xe, a.seriesUid, gdcm::VR::UI);
+    set(0x20, 0xd, a.studyUid.isEmpty() ? ImageCodecRegistry::uid() : a.studyUid, gdcm::VR::UI);
+    set(0x20, 0xe, a.seriesUid.isEmpty() ? ImageCodecRegistry::uid() : a.seriesUid, gdcm::VR::UI);
     set(0x20, 0x13, QString::number(a.instance), gdcm::VR::IS);
     auto dsString = [](const double *v, int n) {
         QStringList items;
@@ -275,8 +279,8 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
         set(0x18, 0x88, QString::number(g.spacing[2], 'g', 10), gdcm::VR::DS);
     if (a.hasWindowPreset && std::isfinite(a.windowWidth) && a.windowWidth > 0.0 &&
         std::isfinite(a.windowCenter)) {
-        set(0x28, 0x1050, QString::number(a.windowCenter * g.slope + g.intercept, 'g', 10), gdcm::VR::DS);
-        set(0x28, 0x1051, QString::number(a.windowWidth * std::abs(g.slope), 'g', 10), gdcm::VR::DS);
+        set(0x28, 0x1050, QString::number(a.windowCenter * safeSlope + safeIntercept, 'g', 10), gdcm::VR::DS);
+        set(0x28, 0x1051, QString::number(a.windowWidth * std::abs(safeSlope), 'g', 10), gdcm::VR::DS);
     }
     if (!g.unit.isEmpty())
         set(0x28, 0x1054, g.unit, gdcm::VR::LO);
@@ -293,7 +297,7 @@ bool ImageCodecRegistry::readDicomCompressed(const QString &path, LoadedCtImage 
     if (!out) return false;
     try {
         gdcm::ImageReader reader;
-        reader.SetFileName(path.toLocal8Bit().constData());
+        reader.SetFileName(QFile::encodeName(path).constData());
         if (!reader.Read()) {
             if (error) *error = QStringLiteral("GDCM 无法解码压缩 DICOM 文件");
             return false;
@@ -331,10 +335,16 @@ bool ImageCodecRegistry::readDicomCompressed(const QString &path, LoadedCtImage 
             if (error) *error = QStringLiteral("不支持的压缩 DICOM 像素标量类型");
             return false;
         }
-        const unsigned long bufLen = im.GetBufferLength();
+        constexpr quint64 kMaxDecodedBytes = 1024ULL * 1024ULL * 1024ULL; // 1 GiB cap
         const quint64 frameBytes = quint64(cols) * quint64(rows) * quint64(pixelInfo(type).bytes);
-        if (frameBytes == 0 || bufLen < frameBytes) {
-            if (error) *error = QStringLiteral("GDCM 解压像素缓冲区长度不足");
+        if (frameBytes == 0 || frames <= 0 || quint64(frames) > kMaxDecodedBytes / frameBytes) {
+            if (error) *error = QStringLiteral("GDCM 解压像素缓冲区超过 1 GiB 安全上限");
+            return false;
+        }
+        const quint64 expectedTotal = frameBytes * quint64(frames);
+        const quint64 bufLen = static_cast<quint64>(im.GetBufferLength());
+        if (bufLen < frameBytes || bufLen > kMaxDecodedBytes || bufLen < expectedTotal) {
+            if (error) *error = QStringLiteral("GDCM 解压像素缓冲区长度无效或超出上限");
             return false;
         }
         QByteArray decoded(static_cast<qsizetype>(bufLen), Qt::Uninitialized);
@@ -413,7 +423,7 @@ bool ImageCodecRegistry::readCompressedMetaImage(const QString &path, LoadedCtIm
     if (!out) return false;
     try {
         auto io = itk::MetaImageIO::New();
-        io->SetFileName(path.toLocal8Bit().constData());
+        io->SetFileName(QFile::encodeName(path).constData());
         io->ReadImageInformation();
         const unsigned int ndim = io->GetNumberOfDimensions();
         if (ndim < 2 || io->GetNumberOfComponents() != 1) {
