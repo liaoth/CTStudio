@@ -451,8 +451,8 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
 
         // Adaptive HDD vs SSD storage scheduling:
         // - HDD source: 1 sequential prefetch thread into bounded RAM queue
-        // - SSD source: up to 12 concurrent reads (qBound(4, threads, 12))
-        // - SSD dest:   up to 12 concurrent writes (qBound(4, threads, 12))
+        // - SSD source: up to 64 concurrent reads (qBound(4, threads, 64))
+        // - SSD dest:   up to 64 concurrent writes (qBound(4, threads, 64))
         // - HDD dest:   2 concurrent writes (1 if same physical HDD as source)
         const BatchIoSchedule ioSchedule =
             computeIoSchedule(paths.isEmpty() ? QString() : paths.first(), report.folder, threads, mem);
