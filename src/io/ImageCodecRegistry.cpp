@@ -3,9 +3,12 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <QImageReader>
 #include <QImageWriter>
 #include <QUuid>
 #include <QMutex>
+#include <algorithm>
+#include <cstring>
 #ifdef CT_EXTENDED_IO
 #include <itkNiftiImageIO.h>
 #include <itkMetaImageIO.h>
@@ -89,16 +92,31 @@ bool ImageCodecRegistry::readTiff(const QString &path, LoadedCtImage *out, int s
         TIFFIsTiled(f) || (bits != 8 && bits != 16 && bits != 32) || fmt > 3 || !fmt ||
         (fmt == 3 && bits != 32))
         return false;
-    // Retain the existing metadata-aware loader for baseline CTStudio exports.
-    if (count == 1 && fmt == 1 && bits <= 16 && compression == 1)
+    char *desc = nullptr;
+    QJsonObject metadata;
+    if (TIFFGetField(f, TIFFTAG_IMAGEDESCRIPTION, &desc) && desc)
+        metadata = QJsonDocument::fromJson(desc).object();
+    // Retain the existing metadata-aware loader for baseline CTStudio single-image exports and
+    // third-party uncompressed TIFFs that do not carry ImageCodecRegistry spatial JSON.
+    const bool hasSpatialJson =
+        metadata.contains(QStringLiteral("axes")) && metadata.contains(QStringLiteral("origin")) &&
+        metadata.contains(QStringLiteral("spacing"));
+    if (count == 1 && fmt == 1 && bits <= 16 && compression == 1 && !hasSpatialJson)
         return false;
-    const qsizetype stride = w * (bits / 8);
+    const qsizetype stride = qsizetype(w) * (bits / 8);
     if (TIFFScanlineSize(f) != stride)
         return false;
     QByteArray buf(stride * h, Qt::Uninitialized);
-    for (uint32_t y = 0; y < h; ++y)
-        if (TIFFReadScanline(f, buf.data() + y * stride, y) < 0)
+    if (compression == COMPRESSION_NONE && TIFFNumberOfStrips(f) == 1 &&
+        TIFFStripSize(f) == static_cast<tmsize_t>(buf.size())) {
+        if (TIFFReadEncodedStrip(f, 0, buf.data(), static_cast<tmsize_t>(buf.size())) !=
+            static_cast<tmsize_t>(buf.size()))
             return false;
+    } else {
+        for (uint32_t y = 0; y < h; ++y)
+            if (TIFFReadScanline(f, buf.data() + y * stride, y) < 0)
+                return false;
+    }
     const T type = fmt == 3     ? T::Float32
                    : fmt == 2   ? (bits == 8    ? T::Int8
                                    : bits == 16 ? T::Int16
@@ -106,10 +124,6 @@ bool ImageCodecRegistry::readTiff(const QString &path, LoadedCtImage *out, int s
                    : bits == 8  ? T::UInt8
                    : bits == 16 ? T::UInt16
                                 : T::UInt32;
-    char *desc = nullptr;
-    QJsonObject metadata;
-    if (TIFFGetField(f, TIFFTAG_IMAGEDESCRIPTION, &desc) && desc)
-        metadata = QJsonDocument::fromJson(desc).object();
     out->native = unpack(reinterpret_cast<const uchar *>(buf.constData()), w, h, type, false,
                          metadata["validBits"].toInt(bits));
     if (!out->native)
@@ -154,8 +168,12 @@ static bool writeTiff(const QString &path, const EncodedImage &a) {
         TIFFSetField(f, TIFFTAG_SAMPLEFORMAT, g.type == T::Float32 ? 3 : info.negative ? 2 : 1);
         TIFFSetField(f, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
         TIFFSetField(f, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-        TIFFSetField(f, TIFFTAG_COMPRESSION, COMPRESSION_ADOBE_DEFLATE);
-        TIFFSetField(f, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(f, 0));
+        TIFFSetField(f, TIFFTAG_COMPRESSION, COMPRESSION_NONE);
+        // Large contiguous strips (up to 128 MiB; single strip for standard CT slices) maximize sequential write throughput.
+        constexpr qsizetype kMaxStripBytes = 128LL << 20;
+        const uint32_t rowsPerStrip = static_cast<uint32_t>(
+            std::max<qsizetype>(1, std::min<qsizetype>(g.height, kMaxStripBytes / std::max<qsizetype>(1, stride))));
+        TIFFSetField(f, TIFFTAG_ROWSPERSTRIP, rowsPerStrip);
         auto slice = g;
         slice.shift(0, 0, z);
         QJsonArray origin, spacing, axes;
@@ -175,11 +193,15 @@ static bool writeTiff(const QString &path, const EncodedImage &a) {
                                                     {"intercept", g.intercept}})
                               .toJson(QJsonDocument::Compact);
         TIFFSetField(f, TIFFTAG_IMAGEDESCRIPTION, json.constData());
-        for (int y = 0; y < g.height; ++y)
-            if (TIFFWriteScanline(
-                    f, const_cast<char *>(a.bytes.constData()) + (qsizetype(z) * g.height + y) * stride, y) <
-                0)
+        const char *slicePtr = a.bytes.constData() + qsizetype(z) * g.height * stride;
+        uint32_t stripIdx = 0;
+        for (uint32_t y = 0; y < static_cast<uint32_t>(g.height); y += rowsPerStrip, ++stripIdx) {
+            const uint32_t rows = std::min<uint32_t>(rowsPerStrip, static_cast<uint32_t>(g.height) - y);
+            const tmsize_t stripBytes = static_cast<tmsize_t>(qsizetype(rows) * stride);
+            if (TIFFWriteEncodedStrip(f, stripIdx, const_cast<char *>(slicePtr + qsizetype(y) * stride), stripBytes) !=
+                stripBytes)
                 return false;
+        }
         if (!TIFFWriteDirectory(f))
             return false;
     }
@@ -195,6 +217,8 @@ static bool writeVolume(const QString &path, const EncodedImage &a, bool nii) {
     using C = itk::IOComponentEnum;
     const C types[] = {C::UCHAR, C::USHORT, C::SHORT, C::FLOAT, C::CHAR, C::UINT, C::INT, C::UINT, C::INT};
     io->SetFileName(QFile::encodeName(path).constData());
+    const bool wantGzip = nii && path.endsWith(QStringLiteral(".nii.gz"), Qt::CaseInsensitive);
+    io->SetUseCompression(wantGzip);
     io->SetNumberOfDimensions(3);
     io->SetPixelType(itk::IOPixelEnum::SCALAR);
     io->SetComponentType(types[int(g.type)]);
@@ -562,5 +586,140 @@ bool ImageCodecRegistry::write(const QString &path, const EncodedImage &a, QStri
         error = QString::fromUtf8(ex.what());
     }
     return false;
+}
+
+bool ImageCodecRegistry::verifyHeader(const QString &path, const EncodedImage &expected, QString &error) {
+    const QFileInfo fi(path);
+    const qint64 fileSize = fi.size();
+    if (!fi.isFile() || fileSize <= 0) {
+        error = QStringLiteral("Empty or missing result file");
+        return false;
+    }
+    const auto &g = expected.geometry;
+    const auto info = pixelInfo(g.type);
+    const QString e =
+        path.endsWith(QStringLiteral(".nii.gz"), Qt::CaseInsensitive) ? QStringLiteral("nii.gz") : fi.suffix().toLower();
+    try {
+        if (isRawBinaryPath(path) || e == QStringLiteral("img") || e == QStringLiteral("vol")) {
+            if (fileSize != expected.bytes.size()) {
+                error = QStringLiteral("RAW output byte size mismatch");
+                return false;
+            }
+            return true;
+        }
+#ifdef CT_EXTENDED_IO
+        if (e == QStringLiteral("tif") || e == QStringLiteral("tiff")) {
+            if (fileSize < expected.bytes.size()) {
+                error = QStringLiteral("TIFF output smaller than uncompressed pixel payload");
+                return false;
+            }
+            auto file = tiff(path, "r");
+            auto *f = file.get();
+            if (!f) {
+                error = QStringLiteral("Cannot open written TIFF header");
+                return false;
+            }
+            if (int(TIFFNumberOfDirectories(f)) != expected.depth) {
+                error = QStringLiteral("TIFF directory count mismatch");
+                return false;
+            }
+            uint32_t w = 0, h = 0;
+            uint16_t bits = 0, fmt = 1, compression = 0;
+            TIFFGetField(f, TIFFTAG_IMAGEWIDTH, &w);
+            TIFFGetField(f, TIFFTAG_IMAGELENGTH, &h);
+            TIFFGetFieldDefaulted(f, TIFFTAG_BITSPERSAMPLE, &bits);
+            TIFFGetFieldDefaulted(f, TIFFTAG_SAMPLEFORMAT, &fmt);
+            TIFFGetFieldDefaulted(f, TIFFTAG_COMPRESSION, &compression);
+            const uint16_t expectedFmt = g.type == T::Float32 ? 3 : info.negative ? 2 : 1;
+            if (int(w) != g.width || int(h) != g.height || bits != uint16_t(info.bytes * 8) ||
+                fmt != expectedFmt || compression != COMPRESSION_NONE) {
+                error = QStringLiteral("TIFF header metadata verification failed");
+                return false;
+            }
+            return true;
+        }
+        if (e == QStringLiteral("dcm") || e == QStringLiteral("ima") || e == QStringLiteral("dicom")) {
+            if (fileSize < expected.bytes.size() + 132) {
+                error = QStringLiteral("DICOM output smaller than expected payload");
+                return false;
+            }
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly)) {
+                error = QStringLiteral("Cannot open written DICOM header");
+                return false;
+            }
+            const QByteArray head = f.read(132);
+            if (head.size() < 132 || std::memcmp(head.constData() + 128, "DICM", 4) != 0) {
+                error = QStringLiteral("Invalid DICOM preamble");
+                return false;
+            }
+            gdcm::Reader reader;
+            reader.SetFileName(QFile::encodeName(path).constData());
+            if (!reader.ReadUpToTag(gdcm::Tag(0x7fe0, 0x0010))) {
+                error = QStringLiteral("DICOM header tag verification failed");
+                return false;
+            }
+            gdcm::StringFilter sf;
+            sf.SetFile(reader.GetFile());
+            const int rows = QString::fromLatin1(sf.ToString(gdcm::Tag(0x0028, 0x0010)).c_str()).trimmed().toInt();
+            const int cols = QString::fromLatin1(sf.ToString(gdcm::Tag(0x0028, 0x0011)).c_str()).trimmed().toInt();
+            if (rows != g.height || cols != g.width) {
+                error = QStringLiteral("DICOM header dimension mismatch");
+                return false;
+            }
+            return true;
+        }
+        if (e == QStringLiteral("mha") || e == QStringLiteral("mhd")) {
+            if (e == QStringLiteral("mha") && fileSize < expected.bytes.size()) {
+                error = QStringLiteral("MHA output smaller than uncompressed pixel payload");
+                return false;
+            }
+            auto io = itk::MetaImageIO::New();
+            io->SetFileName(QFile::encodeName(path).constData());
+            io->ReadImageInformation();
+            const int dimX = io->GetNumberOfDimensions() >= 1 ? int(io->GetDimensions(0)) : 0;
+            const int dimY = io->GetNumberOfDimensions() >= 2 ? int(io->GetDimensions(1)) : 0;
+            const int dimZ = io->GetNumberOfDimensions() >= 3 ? int(io->GetDimensions(2)) : 1;
+            if (dimX != g.width || dimY != g.height || dimZ != expected.depth) {
+                error = QStringLiteral("MetaImage header dimension mismatch");
+                return false;
+            }
+            return true;
+        }
+        if (e == QStringLiteral("nii") || e == QStringLiteral("nii.gz")) {
+            if (e == QStringLiteral("nii") && fileSize < expected.bytes.size() + 348) {
+                error = QStringLiteral("NIfTI output smaller than uncompressed pixel payload");
+                return false;
+            }
+            auto io = itk::NiftiImageIO::New();
+            io->SetFileName(QFile::encodeName(path).constData());
+            io->ReadImageInformation();
+            const int dimX = io->GetNumberOfDimensions() >= 1 ? int(io->GetDimensions(0)) : 0;
+            const int dimY = io->GetNumberOfDimensions() >= 2 ? int(io->GetDimensions(1)) : 0;
+            const int dimZ = io->GetNumberOfDimensions() >= 3 ? int(io->GetDimensions(2)) : 1;
+            if (dimX != g.width || dimY != g.height || dimZ != expected.depth) {
+                error = QStringLiteral("NIfTI header dimension mismatch");
+                return false;
+            }
+            return true;
+        }
+#endif
+        if (e == QStringLiteral("tif") || e == QStringLiteral("tiff") || e == QStringLiteral("bmp")) {
+            if (fileSize < expected.bytes.size()) {
+                error = QStringLiteral("Uncompressed image output smaller than pixel payload");
+                return false;
+            }
+        }
+        QImageReader reader(path);
+        const QSize sz = reader.size();
+        if (sz.isValid() && (sz.width() != g.width || sz.height() != g.height)) {
+            error = QStringLiteral("Image header dimension mismatch");
+            return false;
+        }
+        return true;
+    } catch (const std::exception &ex) {
+        error = QString::fromUtf8(ex.what());
+        return false;
+    }
 }
 } // namespace ct::io

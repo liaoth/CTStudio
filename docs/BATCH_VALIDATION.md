@@ -20,50 +20,53 @@
 
 ## 二、CUDA 多算子显存常驻精度与性能对比
 
-`CudaResidentMultiOpParityAndBenchmark`（4 × `1024×1024` `UInt16` 图像，8 线程 CPU vs RTX 4060 Ti 显存常驻 CUDA，含磁盘读写与逐像素回读校验，编译参数 `--fmad=false`）：
+`CudaResidentMultiOpParityAndBenchmark`（4 × `1024×1024` `UInt16` 图像，8 线程 CPU vs RTX 4060 Ti 显存常驻 CUDA，无压缩大条带 TIFF + 高并发读写 + 快速头校验，编译参数 `--fmad=false`）：
 
-| 算子 | 8 线程 CPU | RTX 4060 Ti CUDA | 内部像素 RMS 误差（满量程 65535） | 最大像素差 |
+| 算子 | 8 线程 CPU（优化前 → 后） | RTX 4060 Ti CUDA（优化前 → 后） | 内部像素 RMS 误差（满量程 65535） | 最大像素差 |
 |---|---:|---:|---:|---:|
-| `denoise.mean`（均值滤波） | 310 ms | 311 ms | **0.00** | **0.00** |
-| `denoise.gaussian`（高斯滤波） | 289 ms | 288 ms | **0.51** | **1.00** |
-| `denoise.bilateral`（双边滤波） | 325 ms | 365 ms | 19.56（0.030%） | 48.00 |
-| `morph.ops`（形态学开运算） | 241 ms | 254 ms | **0.00** | **0.00** |
-| `enhance.invert`（反相） | 296 ms | 245 ms | **0.00** | **0.00** |
-| `enhance.usm`（USM 锐化） | 253 ms | 242 ms | **0.00** | **0.00** |
-| `freq.fft`（cuFFT 高斯低通） | 342 ms | **262 ms** | 15.50（0.024%） | 49.00 |
-| `restore.deconv`（cuFFT Wiener） | 408 ms | **259 ms** | 1948.78（边界填充差异） | 4625.00 |
+| `denoise.mean`（均值滤波） | 310 ms → **71 ms（4.37×）** | 311 ms → **82 ms（3.79×）** | **0.00** | **0.00** |
+| `denoise.gaussian`（高斯滤波） | 289 ms → **77 ms（3.75×）** | 288 ms → **76 ms（3.79×）** | **0.51** | **1.00** |
+| `denoise.bilateral`（双边滤波） | 325 ms → **106 ms（3.07×）** | 365 ms → **144 ms（2.53×）** | 19.56（0.030%） | 48.00 |
+| `morph.ops`（形态学开运算） | 241 ms → **67 ms（3.60×）** | 254 ms → **72 ms（3.53×）** | **0.00** | **0.00** |
+| `enhance.invert`（反相） | 296 ms → **70 ms（4.23×）** | 245 ms → **73 ms（3.36×）** | **0.00** | **0.00** |
+| `enhance.usm`（USM 锐化） | 253 ms → **93 ms（2.72×）** | 242 ms → **111 ms（2.18×）** | **0.00** | **0.00** |
+| `freq.fft`（cuFFT 高斯低通） | 342 ms → **202 ms（1.69×）** | 262 ms → **125 ms（2.10×）** | 24.59（0.038%） | 73.00 |
+| `restore.deconv`（cuFFT Wiener） | 408 ms → **306 ms（1.33×）** | 259 ms → **168 ms（1.54×）** | 1948.78（边界填充差异） | 4625.00 |
 
 `BatchStudioBackendParity`（6 × `1280×960` `Float32` → `UInt16` 整批共享范围映射，逐字节比对 100% 一致）：
-- CPU 单线程：1,021 ms
-- CPU 6 线程：482 ms
-- CUDA RTX 4060 Ti（显存常驻）：491 ms（逐字节完全一致）
+- CPU 单线程：1,021 ms → **834 ms**
+- CPU 6 线程：482 ms → **234 ms（2.06×）**
+- CUDA RTX 4060 Ti（显存常驻）：491 ms → **266 ms（1.85×）**（逐字节完全一致）
 
-## 三、三套真实工业 CT 只读数据集全量验收
+## 三、三套真实工业 CT 只读数据集全量验收（无压缩输出 + 高并发优化对比）
 
-| 真实数据集（只读） | 规模与格式 | 批处理任务 | 实际耗时 | 写入 / 失败 | 输出目录结构 |
-|---|---|---|---:|---:|---|
-| `F:\CT\电路板-2\DCIM` | 3,001 张 `774×2513` `UInt16` DICOM（11.68 GB） | 单阶段零缓存无损转 TIFF + 逐像素回读校验 | **218.0 s**（较基线 318.9 s 快 100.9 s，节省 46.7 GB 临时写盘） | **3,001 / 0** | 扁平 3,001 个 `.tif` + 0 子目录 + `plan/mapping/report` |
-| `F:\CT\elcb\Projection Data` | 1,440 张 `3079×3132` LZW `UInt16` TIFF（27.8 GB 展开） | ROI `1200×1200` 批量裁剪 + 无损 TIFF + 校验 | **212.1 s** | **1,440 / 0** | 扁平 1,440 个 `.tif` + 0 子目录 + `plan/mapping/report` |
-| `F:\CT\切割件铝\Projection Data` | 720 张 `.rvct` 自定义 RAW（256B 头 + `1263×1112` `Float32` LE） | 整批共享范围 `Float32 → UInt16` TIFF（8 线程 CPU） | **87.0 s** | **720 / 0** | 扁平 720 个 `.tif` + 0 子目录 + `plan/mapping/report` |
-| `F:\CT\切割件铝\Projection Data` | 同上（720 张 `.rvct`） | 整批共享范围 `Float32 → UInt16` TIFF（**RTX 4060 Ti CUDA**） | **61.1 s（较 8 核 CPU 提速 1.42×）** | **720 / 0** | 扁平 720 个 `.tif` + 0 子目录 + `plan/mapping/report` |
+| 真实数据集（只读） | 规模与格式 | 批处理任务 | 优化前耗时 | **优化后耗时** | 加速比 | 写入 / 失败 | 输出目录结构 |
+|---|---|---|---:|---:|---:|---:|---|
+| `F:\CT\电路板-2\DCIM` | 3,001 张 `774×2513` `UInt16` DICOM（11.68 GB） | 单阶段零缓存转无压缩 TIFF + 快速头校验 | 218.0 s（原始基线 318.9 s） | **118.0 s** | **1.85×**（较原始 **2.70×**） | **3,001 / 0** | 扁平 3,001 个无压缩 `.tif` + 0 子目录 + `plan/mapping/report` |
+| `F:\CT\elcb\Projection Data` | 1,440 张 `3079×3132` LZW `UInt16` TIFF（27.8 GB 展开） | ROI `1200×1200` 批量裁剪 + 无压缩 TIFF | 212.1 s | **206.0 s**（受 `F:` 源盘 27.8 GB 读盘与 LZW 解码上限约束） | **1.03×** | **1,440 / 0** | 扁平 1,440 个无压缩 `.tif` + 0 子目录 + `plan/mapping/report` |
+| `F:\CT\切割件铝\Projection Data` | 720 张 `.rvct` 自定义 RAW（256B 头 + `1263×1112` `Float32` LE） | 整批共享范围 `Float32 → UInt16` 无压缩 TIFF（8 线程 CPU） | 87.0 s | **45.9 s** | **1.90×** | **720 / 0** | 扁平 720 个无压缩 `.tif` + 0 子目录 + `plan/mapping/report` |
+| `F:\CT\切割件铝\Projection Data` | 同上（720 张 `.rvct`） | 整批共享范围 `Float32 → UInt16` 无压缩 TIFF（**RTX 4060 Ti CUDA**） | 61.1 s | **17.2 s**（较新 8 核 CPU 再提速 **2.67×**） | **3.55×**（较旧 CPU **5.06×**） | **720 / 0** | 扁平 720 个无压缩 `.tif` + 0 子目录 + `plan/mapping/report` |
+
+（验收临时输出目录已按 `docs/MAINTENANCE.md` 在核验完成后即时清理，三套真实目录保持只读零改动。）
 
 ## 四、全量回归测试与代码质量检查
 
 - **CTest 全量串行回归（Release）**：**8 / 8 套件全部通过（0 失败）**：
-  - `CtAutoExposure`、`WorkbenchKit`、`CtMigration`（26 项）、`CtAcquisition`、`CtImageProcessing`（46 项，涵盖原生 9 类型/编解码/扁平输出/自定义 `.rvct`/CUDA 多算子/内存排序，以及 v3 新增的状态栏精简切换、自定义 RAW 自动识别、批量配准/拼接/HDR 全参数、BatchStudio 复用 `ImageWindow` 与单图转批量 4 项用例）、`CtImagePipeline`（51 项，含 GPU/软件 ≤ 1 色阶一致与 3072×3072 非阻塞提交）、`CtVisual`（18 项）、`CtPluginHost`。
-- **仓库静态合规检查**（`python tools/check-repository.py`）：**通过**（609 文件、261 精选 Fluent SVG、1,043 / 1,043 完成的 `zh_CN` 翻译、零裸中文 UI 字符串、文档链接与安全边界全部通过）。
+  - `CtAutoExposure`、`WorkbenchKit`、`CtMigration`（26 项）、`CtAcquisition`、`CtImageProcessing`（48 项，涵盖原生 9 类型/编解码/扁平输出/自定义 `.rvct`/CUDA 多算子/内存排序、状态栏精简切换、自定义 RAW 自动识别、批量配准/拼接/HDR 全参数、BatchStudio 复用 `ImageWindow`、PR #8 审查回归及新增 `UncompressedOutputFastVerifyAndHighMemoryBudget`）、`CtImagePipeline`（51 项，含 GPU/软件 ≤ 1 色阶一致与 3072×3072 非阻塞提交）、`CtVisual`（18 项）、`CtPluginHost`。
+- **仓库静态合规检查**（`python tools/check-repository.py`）：**通过**（609 文件、261 精选 Fluent SVG、1,050 / 1,050 完成的双语翻译、零裸中文 UI 字符串、文档链接与安全边界全部通过）。
 
 ## 五、界面视觉验收与缺陷修复闭环
 
-- 在 `out/validation-v3/captures/` 生成双语（`zh_CN`/`en_US`）× 四套主题（Light / Dark / Cool Breeze / High Contrast）× 5 个 BatchStudio 页签与 `ImageWindow` 共 48 张真实 Release 截图，及清洁 PATH 主窗口快照 `out/validation-v3/smoke-snapshot/`。
-- 独立视觉审计（v2 + v3 两轮闭环）发现并修复全部具体缺陷并复验通过：
+- 在临时截图目录生成双语（`zh_CN`/`en_US`）× 四套主题（Light / Dark / Cool Breeze / High Contrast）× 5 个 BatchStudio 页签与 `ImageWindow` 共 48 张真实 Release 截图，及清洁 PATH 主窗口快照。
+- 独立视觉审计（v2 + v3 + v4 任务页新增「内存上限（10%～90%，默认 75%）」与「写后逐像素回读校验」复核）全部 `PASS`（0 项 P0/P1/P2 截断、重叠或对齐缺陷）：
   1. `BatchStudio.cpp` 英文预检按钮 `&` 未转义、`ImageWindow` 范围预设下拉按钮 `ImageRangePresetButton` 宽度偏窄导致箭头遮挡图标（v2 已修复复验通过）。
-  2. v3 复审发现状态栏切换按钮 `Details` 复用了旧中文译文「说明」且缺少按钮轮廓与有效图标、`BatchStudio` 预览元数据条重复显示 `W × H` 且紧贴分割线、转换页默认高度微溢出 → 改用独立译文键 `Full Info`/`Brief`（中文「详情」/「精简」）并绑定精选图标 `document_bullet_list`、补充边框胶囊样式、去除重复分辨率前缀并增加 `8 px` 内边距、收紧转换页垂直间距与直方图高度；复截 6 张覆盖 Light/Dark/High Contrast 双语截图复核全部 `PASS`（0 项 P0/P1/P2 遗留）。
+  2. v3 复审发现状态栏切换按钮 `Details` 复用了旧中文译文「说明」且缺少按钮轮廓与有效图标、`BatchStudio` 预览元数据条重复显示 `W × H` 且紧贴分割线、转换页默认高度微溢出 → 改用独立译文键 `Full Info`/`Brief`（中文「详情」/「精简」）并绑定精选图标 `document_bullet_list`、补充边框胶囊样式、去除重复分辨率前缀并增加 `8 px` 内边距、收紧转换页垂直间距与直方图高度；复截覆盖 4 主题双语全部 `PASS`。
+  3. v4 任务页复核：`Memory limit` / `内存上限`（`75%`）与 `Write-time pixel readback verify` / `写后逐像素回读校验` 在 4 套主题与中英文下无截断、无重叠、对比度清晰（`PASS`）。
 
 ## 六、最终 Release 交付包
 
 - 完整安装目录：`out/CTStudio-Batch-Release/`（可执行入口 `out/CTStudio-Batch-Release/bin/CTStudio.exe`）。
-- 便携发布压缩包：`out/CTStudio-Release-x64.zip`（**240.98 MB**，SHA-256：`65D644A5E51294DB270506AC17658500A5E51FCD6AC2EBE4A60547E9862DC439`），包含 `CTStudio.exe`、`WorkbenchCore/Widgets.dll`、Qt 6.11 插件、OpenCV 4.12、ITK 5.4.4 / GDCM / libtiff、以及 `cudart64_12.dll` / `cufft64_11.dll`。
+- 便携发布压缩包：`out/CTStudio-Release-x64.zip`（**241.00 MB**，SHA-256：`FA964387E812E1B32AF884B14519C101FC55A92C79FAD962A443E74462E45C83`），包含 `CTStudio.exe`、`WorkbenchCore/Widgets.dll`、Qt 6.11 插件、OpenCV 4.12、ITK 5.4.4 / GDCM / libtiff、以及 `cudart64_12.dll` / `cufft64_11.dll`。
 - 清洁 PATH 冒烟测试（仅保留 `C:\Windows\System32;C:\Windows`）：`CTStudio.exe --no-restore --lang zh_CN --ui-snapshot` 退出码 `0`。
 
 ## 七、已知未验证边界

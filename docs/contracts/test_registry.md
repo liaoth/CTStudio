@@ -126,7 +126,7 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 
 ## 原始数据及批量处理（2026-12-14 v2 升级）
 
-在 Release 的 `CtImageProcessingTest` 中除原有 36 项外新增 11 项专项验证（全套 47 项）：
+在 Release 的 `CtImageProcessingTest` 中除原有 36 项外新增 12 项专项验证（全套 48 项）：
 
 - `NativeRawNineFormatsAndOrders` / `NativeLosslessFormats` / `NativeNineFormatsPipelineAndDisplay`：验证全部 9 种像素类型、大小端、有效位数、负值与 NaN/±Inf 贯穿 `ImageBuffer`、`ImageDocument::computeBufferStats` 与 `DisplayPreparationService` 显示映射（`NativeLosslessFormats` 按 `ImageCodecRegistry::supports("tif", Float32)` 动态区分多页扩展 TIFF 与单页无 ITK 构建）。
 - `ExtendedCodecsDicomDeidNiftiQformAnd24Bit`：验证 DICOM 去标识化标签与 3D 空间原点往返（按 `supports("dcm", Int16)` 门控）、24 位大小端三字节 RAW 往返与 NIfTI-1 `qform` 四元数回退读取。
@@ -134,5 +134,5 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 - `CustomRawRvctBatchProcessing`：验证自定义 `.rvct`（256 字节头 + Float32 LE）尺寸自动推断与整批共享范围 Float32→UInt16 转换精度。
 - `CudaResidentMultiOpParityAndBenchmark`：在 RTX 4060 Ti 上逐一验证 `denoise.mean`、`denoise.gaussian`、`denoise.bilateral`、`morph.ops`、`enhance.invert`、`enhance.usm`、`freq.fft`、`restore.deconv` 的 CUDA 显存常驻结果与 CPU 精度对比及耗时基准。
 - `DirectoryModelInMemoryResort`：验证文件树列头排序在后台内存重排且不重扫磁盘。
-- `ImageWindowStatusBarCompactToggle`、`AutoRawDetectAndCustomFileCandidates`、`BatchRegistrationStitchAndHdrFullOptions`（ITK 配准按 `isItkBackendAvailable()` 门控，拼接/HDR 全环境必跑）、`BatchStudioEmbeddedImageWindowAndPlanTransfer`、`Pr8ReviewP0P1Regressions`（覆盖 Float32 `unpack` 位宽与无掩码、大图 `withNativeMetadata` 越界与显示、`computeDetailedHistogramSync` 9 类型回退与 `rangeMin`、`DirectoryModel::sort` 析构零 UAF、重名 `while` 去重及未知二进制低置信度拦截）。
+- `ImageWindowStatusBarCompactToggle`、`AutoRawDetectAndCustomFileCandidates`、`BatchRegistrationStitchAndHdrFullOptions`（ITK 配准按 `isItkBackendAvailable()` 门控，拼接/HDR 全环境必跑）、`BatchStudioEmbeddedImageWindowAndPlanTransfer`、`Pr8ReviewP0P1Regressions`（覆盖 Float32 `unpack` 位宽与无掩码、大图 `withNativeMetadata` 越界与显示、`computeDetailedHistogramSync` 9 类型回退与 `rangeMin`、`DirectoryModel::sort` 析构零 UAF、重名 `while` 去重、未知二进制低置信度拦截及二轮复审项）、`UncompressedOutputFastVerifyAndHighMemoryBudget`（验证 TIFF `COMPRESSION_NONE == 1`、`.mha`/`.nii` 无压缩、空间元信息与 12-bit 有效位往返、快速头校验拦截截断文件、可选 `verifyPixels` 并行逐像素回读，以及最高 90% 内存预算序列化与越界拒绝）。
 - `RealDatasetsReadOnlyBenchmarks`（受环境变量 `CT_BATCH_RESULTS`、`CT_BATCH_ELCB_SOURCE`、`CT_BATCH_RVCT_SOURCE` 控制）与 `BatchStudioDirectory`（`CT_BATCH_SOURCE`）、`BrowseLargeDirectory`（`CT_BROWSE_TEST`）、`BatchStudioUi`（`CT_BATCH_CAPTURES`）：对三套只读真实工业 CT 目录完成全量验收与多主题/双语截图检查。

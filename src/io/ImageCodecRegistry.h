@@ -25,6 +25,7 @@ class ImageCodecRegistry {
     static bool readDicomCompressed(const QString &path, LoadedCtImage *out, int slice, QString *error = nullptr);
     static bool readCompressedMetaImage(const QString &path, LoadedCtImage *out, int slice, QString *error = nullptr);
     static bool write(const QString &path, const EncodedImage &image, QString &error);
+    static bool verifyHeader(const QString &path, const EncodedImage &expected, QString &error);
     static QString uid();
 };
 } // namespace ct::io

@@ -20,23 +20,23 @@
    - **ROI 批量裁剪与越界预检**：支持原图框选拖动缩放、精确坐标、Z 范围、分组 ROI、按比例适配、处理前/后裁剪（全幅校准优先于前裁剪），越界策略支持三选一（阻止越界裁剪 / 自动裁边 / 跳过越界文件）及「预检越界文件」标红提示。
    - **算法配方与显示映射导出**：复用 `ImageFilterRegistry` 全部现有算法及版本化配方，内置 `rotate90` 与 `display.map`（窗宽窗位 / Gamma / 反相 / 伪彩色 RGB24 导出）。有符号/宽整数（`Int8`/`Int16`/`Int24`/`UInt24`）对浮点滤镜无损提升至 `Float32` 保留负值，无符号专用算法（`enhance.clahe`、`enhance.hist_eq`、`denoise.bm3d`、HDR）明确报错拒绝。
    - **输出安全、目录结构与失败重试**：默认创建可读时间戳目录 `CTStudio_YYYYMMDD_HHMMSS/`，文件扁平直出（不再生成每文件独立 `000001/` 子目录）；可选保留源目录结构、添加顺序编号前缀、直接输出到目标目录（含重名冲突预检拒绝覆盖）与 DICOM 去标识化。任务页提供实时内存/显存监控条、中断恢复与「仅重试失败项」。
-   - **零缓存单阶段快路径**：独立输出且无需跨批统一范围时，采用流式单阶段解码→处理→原子写入→回读校验，消除此前 8B/px 中间 `.cache` 写盘；无滤波器的整批统一映射采用两遍零缓存统计+映射，仅当存在昂贵算法且需整批统一范围时按需生成无损临时缓存。
+   - **零缓存单阶段快路径与快速完整性校验**：独立输出且无需跨批统一范围时，采用流式单阶段解码→处理→原子写入→快速完整性校验，消除此前 8B/px 中间 `.cache` 写盘；默认校验编码返回码、非空/预期最小字节数与格式头维度元信息（`ImageCodecRegistry::verifyHeader()`），任务页提供「写后逐像素回读校验」开关按需开启完整像素回读（并在写锁外并行执行）；无滤波器的整批统一映射采用两遍零缓存统计+映射，仅当存在昂贵算法且需整批统一范围时按需生成无损临时缓存。
 
 ## 格式兼容性
 
 | 格式 | 灰度输入 | 本机构建输出 | 特性与边界 |
 |---|---|---|---|
 | RAW / BIN / IMG / VOL / 自定义扩展名（如 `.rvct`） | 九种类型 | 九种类型 | 24 位单通道磁盘三字节支持大小端；自定义 RAW 模式支持任意扩展名与任意头偏移 |
-| TIFF / TIF | 8、16、32 位整数及 Float32（含 LZW/Deflate/Predictor） | 同左，多页、Deflate 无损 | 24 位保留源类型时无损扩至对应 32 位整数并保留 `validBits=24` |
-| DCM / DICOM / IMA | 未压缩单通道整数 + GDCM 压缩 DICOM 回退读取 | UInt8、UInt16、Int16 | 派生切片，新生成 SOP/Study/Series UID，完整保留 3D 原点/方向/间距/窗宽窗位/标定，支持去标识化标签（`0012,0062=YES`） |
-| MHA / MHD | 8、16、32 位整数及 Float32（含 ITK 压缩 MetaImage 回退） | 同左（2D/3D） | 严格限制 `ElementDataFile` 防止路径穿越 |
-| NII / NII.GZ | 8、16、32 位整数及 Float32 | 同左（2D/3D） | 优先 `sform`，缺失时自动回退至 `qform` 四元数几何；旧 Float64 兼容显示 |
+| TIFF / TIF | 8、16、32 位整数及 Float32（含 LZW/Deflate/Predictor） | 同左，多页、**无压缩（`COMPRESSION_NONE`）大条带直写** | 24 位保留源类型时无损扩至对应 32 位整数并保留 `validBits=24` |
+| DCM / DICOM / IMA | 未压缩单通道整数 + GDCM 压缩 DICOM 回退读取 | UInt8、UInt16、Int16（`ExplicitVRLittleEndian` 无压缩） | 派生切片，新生成 SOP/Study/Series UID，完整保留 3D 原点/方向/间距/窗宽窗位/标定，支持去标识化标签（`0012,0062=YES`） |
+| MHA / MHD | 8、16、32 位整数及 Float32（含 ITK 压缩 MetaImage 回退） | 同左（2D/3D，显式无压缩 `SetUseCompression(false)`） | 严格限制 `ElementDataFile` 防止路径穿越 |
+| NII / NII.GZ | 8、16、32 位整数及 Float32 | 同左（2D/3D；`.nii` 显式无压缩，`.nii.gz` GZip） | 优先 `sform`，缺失时自动回退至 `qform` 四元数几何；旧 Float64 兼容显示 |
 | PNG | UInt8、UInt16 | UInt8、UInt16（伪彩支持 RGB24） | 无损 |
 | BMP / JPEG / PGM / WebP | Qt 支持的灰度输入 | UInt8（伪彩支持 RGB24，JPEG 支持质量设置） | JPEG 有损仅校验尺寸和解码 |
 
 ## 多线程与 CUDA 加速
 
-- **CPU 调度**：默认最多 10 个外层工作线程（保留主线程交互预算），读写并发各限 2 路；外层多线程运行配方时通过 RAII 守卫将 OpenCV 内部线程设为 1，避免线程池叠加争抢。内存预算按物理内存 40% 与实时可用内存双重约束。
+- **CPU 调度与内存预算**：自动模式默认 `idealThreadCount - 2` 个工作线程（12 线程机器为 10 线程，保留主线程交互预算；手动模式支持最高 `idealThreadCount`）；磁盘读/写并发上限提升至 `qBound(4, threads, 8)`（解除原固定 2 路编解码串行瓶颈），并按 `std::max(1, threads / actualWorkers)` 动态划分 OpenCV 内部线程数（大批量避免过度订阅，小批量亦可吃满核心）。物理内存预算默认 `75%`，任务页「内存上限」支持 `10%～90%` 可调，并同步受实时可用内存安全裕量约束。
 - **CUDA 设备常驻管线（`ct_batch_cuda`）**：可选 CMake 开关 `CTSTUDIO_BATCH_CUDA=ON`，链接 `CUDA::cudart` 与 `CUDA::cufft`，编译参数 `--fmad=false`（禁用融合乘加与 FP16/fast-math，不依赖 OpenCV CUDA）。
   - 双非阻塞 CUDA 流池（上限 2 路），显存预算严格不超过总显存 60% 且受实时可用显存约束，超预算或出错自动回退 CPU 并记录原因。
   - 单帧设备常驻会话 `cuda::ResidentSession` 支持在显存内连续执行：ROI 裁剪、暗场/平场/坏点校正、均值/高斯/双边降噪、形态学 7 运算、反相/USM/高斯背景扣除、cuFFT 频域滤波（低通/高通/带通/带阻/陷波）、cuFFT Wiener/RL 反卷积、双精度极值统计与全部 9 种目标类型线性映射打包；多帧提供双精度 `cuda::FrameAccumulator`（帧平均/时间递归滤波）。

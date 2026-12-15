@@ -63,7 +63,7 @@ struct BatchProcessingPlan {
     QString directory, extension = "tif", prefix, suffix;
     QString commonInputRoot;
     io::RawImportOptions raw;
-    int target = -1, workers = 0, quality = 95, groupSize = 0, firstZ = 0, lastZ = -1;
+    int target = -1, workers = 0, memoryBudgetPercent = 75, quality = 95, groupSize = 0, firstZ = 0, lastZ = -1;
     Mapping mapping = Mapping::Batch;
     ProcessingBackend backend = ProcessingBackend::Auto;
     Combine combine = Combine::Separate;
@@ -81,6 +81,7 @@ struct BatchProcessingPlan {
     bool addSequenceNumber = false;
     bool deidentifyDicom = false;
     bool strictCudaVerify = false;
+    bool verifyPixels = false;
     std::array<double, 3> spacing{1, 1, 1};
     std::vector<double> exposures;
     int stitchMode = 0, columns = 2, window = 4;

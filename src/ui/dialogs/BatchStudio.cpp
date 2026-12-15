@@ -158,12 +158,12 @@ class Studio final : public QDialog {
     QComboBox *ext = new QComboBox, *type = new QComboBox, *mapping = new QComboBox, *backend = new QComboBox,
               *combine = new QComboBox, *rawType = new QComboBox, *filters = new QComboBox,
               *view = new QComboBox, *oobMode = new QComboBox;
-    QSpinBox *x, *y, *w, *h, *z0, *z1, *rw, *rh, *offset, *threads, *quality, *groupSize, *window, *cols;
+    QSpinBox *x, *y, *w, *h, *z0, *z1, *rw, *rh, *offset, *threads, *memBudgetSpin = nullptr, *quality, *groupSize, *window, *cols;
     QLineEdit *dest = new QLineEdit, *prefix = new QLineEdit, *suffix = new QLineEdit, *rule = new QLineEdit,
               *weights = new QLineEdit, *spacing = new QLineEdit("1, 1, 1"), *low = new QLineEdit("0"),
               *high = new QLineEdit("65535");
     QCheckBox *after, *split, *big, *rawBig, *manual, *relative;
-    QCheckBox *forceRawCheck, *createJobFolderCheck, *preserveDirCheck, *addSeqNumCheck, *deidentifyCheck, *strictVerifyCheck;
+    QCheckBox *forceRawCheck, *createJobFolderCheck, *preserveDirCheck, *addSeqNumCheck, *deidentifyCheck, *strictVerifyCheck, *verifyPixelsCheck = nullptr;
 
     // Registration / Stitching / HDR full batch controls
     QGroupBox *regBox = nullptr, *stitchBox = nullptr, *hdrBox = nullptr;
@@ -575,6 +575,7 @@ class Studio final : public QDialog {
         p.low = low->text().toDouble();
         p.high = high->text().toDouble();
         p.workers = threads->value();
+        p.memoryBudgetPercent = memBudgetSpin ? memBudgetSpin->value() : 75;
         p.roi = region();
         p.outOfBounds = OutOfBoundsMode(oobMode->currentIndex());
         p.clip = (p.outOfBounds == OutOfBoundsMode::Clip);
@@ -587,6 +588,7 @@ class Studio final : public QDialog {
         p.addSequenceNumber = addSeqNumCheck->isChecked();
         p.deidentifyDicom = deidentifyCheck->isChecked();
         p.strictCudaVerify = strictVerifyCheck->isChecked();
+        p.verifyPixels = verifyPixelsCheck && verifyPixelsCheck->isChecked();
         p.raw = {rw->value(), rh->value(), io::RawPixelType(rawType->currentIndex()), rawBig->isChecked(),
                  offset->value()};
         p.combine = Combine(combine->currentIndex());
@@ -923,7 +925,8 @@ class Studio final : public QDialog {
         quality->setValue(std::clamp(p.quality, 1, 100));
         low->setText(QString::number(p.low, 'g', 17));
         high->setText(QString::number(p.high, 'g', 17));
-        threads->setValue(std::clamp(p.workers, 0, 10));
+        threads->setValue(std::clamp(p.workers, 0, threads->maximum()));
+        if (memBudgetSpin) memBudgetSpin->setValue(std::clamp(p.memoryBudgetPercent, 10, 90));
         setRegion(p.roi);
         oobMode->setCurrentIndex(int(p.effectiveOutOfBoundsMode()));
         after->setChecked(p.cropLast);
@@ -935,6 +938,7 @@ class Studio final : public QDialog {
         addSeqNumCheck->setChecked(p.addSequenceNumber);
         deidentifyCheck->setChecked(p.deidentifyDicom);
         strictVerifyCheck->setChecked(p.strictCudaVerify);
+        if (verifyPixelsCheck) verifyPixelsCheck->setChecked(p.verifyPixels);
         if (p.raw.width > 0) rw->setValue(p.raw.width);
         if (p.raw.height > 0) rh->setValue(p.raw.height);
         offset->setValue(std::max(0, p.raw.headerBytes));
@@ -1710,8 +1714,19 @@ class Studio final : public QDialog {
         auto *jobs = page(t("Tasks", "任务"));
         backend->addItems({t("Auto", "自动"), QStringLiteral("CPU"), t("Prefer CUDA", "GPU 优先")});
         jobs->addRow(t("Backend", "计算后端"), backend);
-        jobs->addRow(t("Workers", "工作线程"), threads = spin(0, 0, 10));
+        jobs->addRow(t("Workers", "工作线程"), threads = spin(0, 0, std::max(10, QThread::idealThreadCount())));
         threads->setSpecialValueText(t("Auto", "自动"));
+        memBudgetSpin = spin(75, 10, 90);
+        memBudgetSpin->setSuffix(QStringLiteral("%"));
+        memBudgetSpin->setSingleStep(5);
+        memBudgetSpin->setToolTip(t("Maximum physical RAM budget for batch processing (10%–90%, default 75%)",
+                                    "批处理可占用的物理内存上限（10%～90%，默认 75%）"));
+        jobs->addRow(t("Memory limit", "内存上限"), memBudgetSpin);
+        verifyPixelsCheck = new QCheckBox(t("Write-time pixel readback verify", "写后逐像素回读校验"));
+        verifyPixelsCheck->setToolTip(
+            t("Default checks file size and format headers only for maximum speed. Enable to re-decode and verify every pixel after writing.",
+              "默认仅校验返回码、文件大小与格式头以获得最高吞吐；勾选后会在写盘后重新解码并逐像素比对。"));
+        jobs->addRow(verifyPixelsCheck);
         jobs->addRow(strictVerifyCheck = new QCheckBox(t("Strict GPU/CPU per-frame verify (debug)", "严格 GPU/CPU 逐帧核验（调试）")));
         jobs->addRow(line({
             folder = button(t("Open job folder", "打开任务目录"), [this] {

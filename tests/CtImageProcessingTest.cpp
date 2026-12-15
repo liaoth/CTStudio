@@ -3608,3 +3608,165 @@ TEST(CtImageProcessing, Pr8ReviewP0P1Regressions) {
         EXPECT_GT(out1.native->value(0, 0), 25000.0);
     }
 }
+
+TEST(CtImageProcessing, UncompressedOutputFastVerifyAndHighMemoryBudget) {
+    using namespace ct::io;
+    using namespace ct::proc;
+
+    // Helper: parse Compression tag (259) directly from TIFF IFD (supports little-endian classic TIFF)
+    auto readTiffCompressionTag = [](const QString &path) -> int {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return -1;
+        const QByteArray b = f.readAll();
+        if (b.size() < 8 || b[0] != 'I' || b[1] != 'I') return -1;
+        auto u16 = [&](qsizetype off) -> quint16 {
+            return static_cast<quint16>(static_cast<uchar>(b[off]) | (static_cast<uchar>(b[off + 1]) << 8));
+        };
+        auto u32 = [&](qsizetype off) -> quint32 {
+            return static_cast<quint32>(static_cast<uchar>(b[off])) |
+                   (static_cast<quint32>(static_cast<uchar>(b[off + 1])) << 8) |
+                   (static_cast<quint32>(static_cast<uchar>(b[off + 2])) << 16) |
+                   (static_cast<quint32>(static_cast<uchar>(b[off + 3])) << 24);
+        };
+        if (u16(2) != 42) return -1;
+        const qsizetype ifd = static_cast<qsizetype>(u32(4));
+        if (ifd + 2 > b.size()) return -1;
+        const int count = u16(ifd);
+        for (int i = 0; i < count; ++i) {
+            const qsizetype e = ifd + 2 + i * 12;
+            if (e + 12 > b.size()) break;
+            if (u16(e) == 259) return u16(e + 8); // TIFFTAG_COMPRESSION
+        }
+        return 1; // Default per TIFF spec is uncompressed (1)
+    };
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    // 1. Uncompressed UInt16 TIFF with spatial metadata round-trip + fast verifyHeader
+    {
+        constexpr int W = 64, H = 48;
+        QByteArray pix(W * H * 2, Qt::Uninitialized);
+        for (int i = 0; i < W * H; ++i) {
+            const quint16 v = static_cast<quint16>((i * 37) % 4096);
+            pix[2 * i] = static_cast<char>(v & 0xFF);
+            pix[2 * i + 1] = static_cast<char>((v >> 8) & 0xFF);
+        }
+        EncodedImage enc;
+        enc.geometry.width = W;
+        enc.geometry.height = H;
+        enc.geometry.type = RawPixelType::UInt16;
+        enc.geometry.bits = 12;
+        enc.geometry.spacing = {0.25, 0.25, 0.5};
+        enc.geometry.origin = {10.5, -20.25, 3.0};
+        enc.geometry.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        enc.geometry.positioned = true;
+        enc.geometry.slope = 1.5;
+        enc.geometry.intercept = -1024.0;
+        enc.bytes = pix;
+        enc.depth = 1;
+
+        const QString tifPath = dir.filePath(QStringLiteral("uncomp_u16.tif"));
+        QString err;
+        ASSERT_TRUE(ImageCodecRegistry::write(tifPath, enc, err)) << err.toStdString();
+        EXPECT_EQ(readTiffCompressionTag(tifPath), 1); // COMPRESSION_NONE
+        EXPECT_GE(QFileInfo(tifPath).size(), pix.size());
+        EXPECT_TRUE(ImageCodecRegistry::verifyHeader(tifPath, enc, err)) << err.toStdString();
+
+        // Reload and confirm pixel-exact & spatial metadata round-trip
+        LoadedCtImage loaded;
+        ASSERT_TRUE(loadCtImageFile(tifPath, &loaded, &err)) << err.toStdString();
+        ASSERT_TRUE(loaded.native);
+        EXPECT_EQ(loaded.native->width, W);
+        EXPECT_EQ(loaded.native->height, H);
+        EXPECT_EQ(loaded.native->type, RawPixelType::UInt16);
+        EXPECT_EQ(loaded.native->bits, 12);
+        EXPECT_DOUBLE_EQ(loaded.native->value(5, 3), static_cast<double>(((3 * W + 5) * 37) % 4096));
+        if (ImageCodecRegistry::supports(QStringLiteral("tif"), RawPixelType::Float32)) {
+            EXPECT_TRUE(loaded.native->positioned);
+            EXPECT_NEAR(loaded.native->origin[0], 10.5, 1e-5);
+            EXPECT_NEAR(loaded.native->origin[1], -20.25, 1e-5);
+            EXPECT_NEAR(loaded.native->slope, 1.5, 1e-5);
+            EXPECT_NEAR(loaded.native->intercept, -1024.0, 1e-5);
+        }
+
+        // Truncated file MUST fail verifyHeader
+        const QString badPath = dir.filePath(QStringLiteral("trunc.tif"));
+        {
+            QFile src(tifPath), dst(badPath);
+            ASSERT_TRUE(src.open(QIODevice::ReadOnly) && dst.open(QIODevice::WriteOnly));
+            dst.write(src.read(128));
+        }
+        EXPECT_FALSE(ImageCodecRegistry::verifyHeader(badPath, enc, err));
+    }
+
+    // 2. Uncompressed MHA & NII volumes (when extended ITK IO is enabled)
+    if (ImageCodecRegistry::extensions().contains(QStringLiteral("mha"))) {
+        constexpr int W = 16, H = 16, D = 3;
+        EncodedImage enc;
+        enc.geometry.width = W;
+        enc.geometry.height = H;
+        enc.geometry.type = RawPixelType::UInt16;
+        enc.geometry.bits = 16;
+        enc.geometry.spacing = {0.5, 0.5, 1.0};
+        enc.geometry.origin = {0, 0, 0};
+        enc.geometry.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        enc.geometry.positioned = true;
+        enc.depth = D;
+        enc.bytes = QByteArray(W * H * D * 2, '\x2a');
+
+        const QString mhaPath = dir.filePath(QStringLiteral("vol_uncomp.mha"));
+        QString err;
+        ASSERT_TRUE(ImageCodecRegistry::write(mhaPath, enc, err)) << err.toStdString();
+        EXPECT_GE(QFileInfo(mhaPath).size(), enc.bytes.size());
+        EXPECT_TRUE(ImageCodecRegistry::verifyHeader(mhaPath, enc, err)) << err.toStdString();
+        QFile mf(mhaPath);
+        ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+        const QByteArray hdr = mf.read(1024);
+        EXPECT_FALSE(hdr.contains("CompressedData = True"));
+
+        const QString niiPath = dir.filePath(QStringLiteral("vol_uncomp.nii"));
+        ASSERT_TRUE(ImageCodecRegistry::write(niiPath, enc, err)) << err.toStdString();
+        EXPECT_GE(QFileInfo(niiPath).size(), enc.bytes.size() + 348);
+        EXPECT_TRUE(ImageCodecRegistry::verifyHeader(niiPath, enc, err)) << err.toStdString();
+    }
+
+    // 3. BatchProcessingPlan serialization & validation for memoryBudgetPercent (up to 90%) & verifyPixels
+    {
+        BatchProcessingPlan p;
+        p.inputs = {dir.filePath(QStringLiteral("uncomp_u16.tif"))};
+        p.directory = dir.filePath(QStringLiteral("out_fast"));
+        p.extension = QStringLiteral("tif");
+        p.memoryBudgetPercent = 90;
+        p.verifyPixels = false;
+        p.workers = 8;
+        const auto rt = BatchProcessingPlan::fromJson(p.toJson());
+        EXPECT_EQ(rt.memoryBudgetPercent, 90);
+        EXPECT_FALSE(rt.verifyPixels);
+
+        BatchControl ctrl;
+        const auto fastRep = BatchProcessingEngine::run(rt, ctrl);
+        ASSERT_TRUE(fastRep.ok()) << fastRep.error.toStdString();
+        EXPECT_EQ(fastRep.written, 1);
+        EXPECT_EQ(readTiffCompressionTag(fastRep.folder + QStringLiteral("/uncomp_u16.tif")), 1);
+
+        // Strict pixel readback verification mode
+        BatchProcessingPlan strictP = rt;
+        strictP.directory = dir.filePath(QStringLiteral("out_strict"));
+        strictP.verifyPixels = true;
+        const auto strictRt = BatchProcessingPlan::fromJson(strictP.toJson());
+        EXPECT_TRUE(strictRt.verifyPixels);
+        const auto strictRep = BatchProcessingEngine::run(strictRt, ctrl);
+        ASSERT_TRUE(strictRep.ok()) << strictRep.error.toStdString();
+        EXPECT_EQ(strictRep.written, 1);
+        EXPECT_EQ(readTiffCompressionTag(strictRep.folder + QStringLiteral("/uncomp_u16.tif")), 1);
+
+        // Out-of-range memoryBudgetPercent (> 90 or < 10) must be rejected cleanly
+        BatchProcessingPlan badP = rt;
+        badP.directory = dir.filePath(QStringLiteral("out_bad_mem"));
+        badP.memoryBudgetPercent = 95;
+        const auto badRep = BatchProcessingEngine::run(badP, ctrl);
+        EXPECT_FALSE(badRep.ok());
+        EXPECT_FALSE(badRep.error.isEmpty());
+    }
+}

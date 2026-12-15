@@ -128,13 +128,18 @@ void saveBytesAtomic(const QString &path, const QByteArray &bytes) {
             QStringLiteral("Write failed: ") + path);
 }
 
-qint64 memoryBudgetBytes() {
+qint64 memoryBudgetBytes(int budgetPercent = 75) {
+    const int pct = std::clamp(budgetPercent, 10, 90);
 #ifdef _WIN32
     MEMORYSTATUSEX state{};
     state.dwLength = sizeof(state);
-    if (GlobalMemoryStatusEx(&state))
-        return qMin(static_cast<qint64>(state.ullTotalPhys * 2 / 5),
-                    static_cast<qint64>(state.ullAvailPhys * 2 / 3));
+    if (GlobalMemoryStatusEx(&state)) {
+        const qint64 totalLimit = static_cast<qint64>(
+            (static_cast<double>(state.ullTotalPhys) * static_cast<double>(pct)) / 100.0);
+        const qint64 availLimit = static_cast<qint64>(
+            (static_cast<double>(state.ullAvailPhys) * static_cast<double>(std::clamp(pct + 5, 50, 95))) / 100.0);
+        return qMax<qint64>(256LL << 20, qMin(totalLimit, availLimit));
+    }
 #endif
     return 1024LL * 1024 * 1024;
 }
@@ -372,16 +377,36 @@ void computeRangeCpu(Frame &f, const cv::Mat &m) {
         return;
     }
     if (m.type() == CV_8U) {
-        for (int y = 0; y < m.rows; ++y) {
-            const auto *p = m.ptr<uchar>(y);
-            for (int x = 0; x < m.cols; ++x)
-                g.observe(static_cast<double>(p[x]));
+        const qint64 n = static_cast<qint64>(m.rows) * m.cols;
+        g.finite = n;
+        if (n > 0) {
+            uchar mn = 255, mx = 0;
+            for (int y = 0; y < m.rows; ++y) {
+                const auto *p = m.ptr<uchar>(y);
+                for (int x = 0; x < m.cols; ++x) {
+                    const uchar v = p[x];
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+            }
+            g.low = static_cast<double>(mn);
+            g.high = static_cast<double>(mx);
         }
     } else if (m.type() == CV_16U) {
-        for (int y = 0; y < m.rows; ++y) {
-            const auto *p = m.ptr<quint16>(y);
-            for (int x = 0; x < m.cols; ++x)
-                g.observe(static_cast<double>(p[x]));
+        const qint64 n = static_cast<qint64>(m.rows) * m.cols;
+        g.finite = n;
+        if (n > 0) {
+            quint16 mn = 65535, mx = 0;
+            for (int y = 0; y < m.rows; ++y) {
+                const auto *p = m.ptr<quint16>(y);
+                for (int x = 0; x < m.cols; ++x) {
+                    const quint16 v = p[x];
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+            }
+            g.low = static_cast<double>(mn);
+            g.high = static_cast<double>(mx);
         }
     } else if (m.type() == CV_32F) {
         for (int y = 0; y < m.rows; ++y) {
@@ -1268,6 +1293,14 @@ void verifyWrittenFile(const QString &path,
     }
 }
 
+void verifyWrittenFileFast(const QString &path,
+                           const EncodedImage &a,
+                           BatchControl &c) {
+    check(c);
+    QString err;
+    require(ImageCodecRegistry::verifyHeader(path, a, err), err);
+}
+
 void writeEncodedAtomically(const QString &finalPath,
                             const EncodedImage &encoded,
                             bool isRgb24,
@@ -1310,7 +1343,14 @@ void writeEncodedAtomically(const QString &finalPath,
                 QString error;
                 const bool ok = ImageCodecRegistry::write(tmpPath, encoded, error);
                 require(ok, error);
+            }
+        }
+        // Run post-write verification outside the write semaphore so workers verify concurrently.
+        if (!isRgb24) {
+            if (p.verifyPixels) {
                 verifyWrittenFile(tmpPath, encoded, p, control);
+            } else {
+                verifyWrittenFileFast(tmpPath, encoded, control);
             }
         }
         if (QFile::exists(finalPath))
@@ -1949,6 +1989,7 @@ QJsonObject BatchProcessingPlan::toJson() const {
         {QStringLiteral("mapping"), int(mapping)},
         {QStringLiteral("backend"), int(backend)},
         {QStringLiteral("workers"), workers},
+        {QStringLiteral("memoryBudgetPercent"), std::clamp(memoryBudgetPercent, 10, 90)},
         {QStringLiteral("quality"), quality},
         {QStringLiteral("groupSize"), groupSize},
         {QStringLiteral("groups"), labels},
@@ -1973,6 +2014,7 @@ QJsonObject BatchProcessingPlan::toJson() const {
         {QStringLiteral("addSequenceNumber"), addSequenceNumber},
         {QStringLiteral("deidentifyDicom"), deidentifyDicom},
         {QStringLiteral("strictCudaVerify"), strictCudaVerify},
+        {QStringLiteral("verifyPixels"), verifyPixels},
         {QStringLiteral("spacing"), QJsonArray{spacing[0], spacing[1], spacing[2]}},
         {QStringLiteral("raw"), QJsonArray{raw.width, raw.height, int(raw.pixelType), raw.bigEndian, raw.headerBytes}},
         {QStringLiteral("exposures"), weights},
@@ -2013,6 +2055,7 @@ BatchProcessingPlan BatchProcessingPlan::fromJson(const QJsonObject &o) {
     p.mapping = Mapping(o[QStringLiteral("mapping")].toInt());
     p.backend = ProcessingBackend(o[QStringLiteral("backend")].toInt());
     p.workers = o[QStringLiteral("workers")].toInt();
+    p.memoryBudgetPercent = std::clamp(o[QStringLiteral("memoryBudgetPercent")].toInt(75), 10, 90);
     p.quality = o[QStringLiteral("quality")].toInt(95);
     p.groupSize = o[QStringLiteral("groupSize")].toInt();
     p.combine = Combine(o[QStringLiteral("combine")].toInt());
@@ -2038,6 +2081,7 @@ BatchProcessingPlan BatchProcessingPlan::fromJson(const QJsonObject &o) {
     p.addSequenceNumber = o[QStringLiteral("addSequenceNumber")].toBool(false);
     p.deidentifyDicom = o[QStringLiteral("deidentifyDicom")].toBool(false);
     p.strictCudaVerify = o[QStringLiteral("strictCudaVerify")].toBool(false);
+    p.verifyPixels = o[QStringLiteral("verifyPixels")].toBool(false);
     auto b = o[QStringLiteral("base")].toArray();
     p.proportionalBase = {b.at(0).toInt(), b.at(1).toInt()};
     auto sp = o[QStringLiteral("spacing")].toArray();
@@ -2127,7 +2171,8 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                     unsigned(p.mapping) <= 3 && unsigned(p.combine) <= 7 &&
                     unsigned(p.effectiveOutOfBoundsMode()) <= 2 && p.groupSize >= 0 &&
                     p.firstZ >= 0 && p.window > 0 && p.window <= 256 && p.stitchMode >= 0 &&
-                    p.stitchMode <= 4 && p.columns > 0,
+                    p.stitchMode <= 4 && p.columns > 0 &&
+                    p.memoryBudgetPercent >= 10 && p.memoryBudgetPercent <= 90,
                 QStringLiteral("Invalid plan parameters"));
         require(ImageCodecRegistry::extensions().contains(p.extension),
                 QStringLiteral("Unsupported extension"));
@@ -2188,8 +2233,10 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
         const QString rootDir = p.commonInputRoot.isEmpty()
                                     ? computeCommonRoot(paths)
                                     : QDir::cleanPath(p.commonInputRoot);
-        const qint64 mem = memoryBudgetBytes();
-        int threads = qBound(1, p.workers > 0 ? p.workers : QThread::idealThreadCount() - 2, 10);
+        const qint64 mem = memoryBudgetBytes(p.memoryBudgetPercent);
+        const int idealThreads = qMax(1, QThread::idealThreadCount());
+        const int defaultThreads = qMax(1, idealThreads - 2);
+        int threads = p.workers > 0 ? qBound(1, p.workers, idealThreads) : defaultThreads;
         if (p.combine != Combine::Separate && p.combine != Combine::Volume)
             threads = qMin(threads, 4);
         threads = qMin(threads, int(qMax<qint64>(1, mem / (256LL << 20))));
@@ -2369,10 +2416,14 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
         const auto space = QStorageInfo(report.folder).bytesAvailable();
         require(space < 0 || space > diskEstimate, QStringLiteral("Insufficient disk space"));
 
-        // Prevent outer worker pool * OpenCV internal thread oversubscription
-        ScopedOpenCvThreads cvGuard(threads > 1 ? 1 : 0);
+        // Dynamically partition OpenCV internal threads across active workers so small batches
+        // saturate available cores while large batches avoid outer * inner oversubscription.
+        const int actualWorkers = qMax(1, qMin(int(units.size()), threads));
+        const int cvThreadsPerWorker = qMax(1, threads / actualWorkers);
+        ScopedOpenCvThreads cvGuard(actualWorkers > 1 ? cvThreadsPerWorker : threads);
 
-        QSemaphore reads(2), writes(2);
+        const int ioConcurrency = qBound(4, threads, 8);
+        QSemaphore reads(ioConcurrency), writes(ioConcurrency);
         const auto studyUid = ImageCodecRegistry::uid();
         QHash<QString, QString> seriesMap;
         for (const auto &u : units) {
@@ -2856,7 +2907,7 @@ bool BatchProcessingEngine::previewGroupBuffer(const BatchProcessingPlan &p,
         require(tmp.isValid(), QStringLiteral("Cannot create preview workspace"));
         for (size_t i = 0; i < u.frames.size(); ++i)
             u.frames[i].cache = tmp.filePath(QString::number(i));
-        processUnitTwoStage(u, p, c, reads, writes, memoryBudgetBytes(), /*writeCacheToDisk=*/true);
+        processUnitTwoStage(u, p, c, reads, writes, memoryBudgetBytes(p.memoryBudgetPercent), /*writeCacheToDisk=*/true);
         const Frame *chosen = nullptr;
         for (auto it = u.frames.rbegin(); it != u.frames.rend(); ++it) {
             if (!it->skipped) {
