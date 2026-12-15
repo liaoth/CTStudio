@@ -63,6 +63,7 @@ struct LiveFrameBundle {
 struct CachedBufferStats {
     std::uint64_t bufferId = 0;
     bool valid = false;
+    double rangeMin = 0.0;
     double rangeMax = 65535.0;
     double minVal = 0.0;
     double maxVal = 0.0;
@@ -72,6 +73,8 @@ struct CachedBufferStats {
     double p05Val = 0.0;
     double p95Val = 0.0;
     double saturatedRatio = 0.0;
+    std::uint64_t finiteCount = 0;
+    std::uint64_t invalidCount = 0;
     std::array<std::uint32_t, 64> hist64{};
     std::vector<std::uint32_t> hist256;
 };
@@ -150,11 +153,15 @@ public:
     }
     QSize imageSize() const noexcept { return workingBuffer_.size(); }
     bool isSixteenBit() const noexcept {
-        return workingBuffer_.format() == PixelFormat::Gray16 ||
-               workingBuffer_.format() == PixelFormat::Float32;
+        return workingBuffer_.format() != PixelFormat::Gray8 &&
+               workingBuffer_.format() != PixelFormat::Int8 &&
+               workingBuffer_.format() != PixelFormat::Invalid;
+    }
+    double minimumRawValue() const noexcept {
+        return workingBuffer_.isNull() ? 0.0 : workingBuffer_.dynamicRangeMin();
     }
     double maximumRawValue() const noexcept {
-        return workingBuffer_.format() == PixelFormat::Gray8 ? 255.0 : 65535.0;
+        return workingBuffer_.isNull() ? 65535.0 : workingBuffer_.dynamicRangeMax();
     }
     int validBits() const noexcept { return workingBuffer_.validBits(); }
 

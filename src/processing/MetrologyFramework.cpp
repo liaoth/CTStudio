@@ -27,35 +27,43 @@ RoiPixelStats computeMaskStats(const cv::Mat &src, const cv::Mat &mask) {
     const int count = cv::countNonZero(mask);
     if (count <= 0) return st;
 
-    // P1-19: Explicit Float32 / Float64 path filtering out NaN/Inf accurately!
-    if (src.depth() == CV_32F || src.depth() == CV_64F) {
+    // Explicit exact double-precision path (Welford + sorted quantiles) for
+    // signed integers, 32-bit integers, and floating-point images (filtering NaN/Inf).
+    if (src.depth() == CV_32F || src.depth() == CV_64F ||
+        src.depth() == CV_8S || src.depth() == CV_16S || src.depth() == CV_32S) {
         std::vector<double> vals;
         vals.reserve(static_cast<std::size_t>(count));
-        double sum = 0.0;
-        double sumSq = 0.0;
+        double mean = 0.0;
+        double m2 = 0.0;
         for (int y = 0; y < src.rows; ++y) {
             const auto *mRow = mask.ptr<std::uint8_t>(y);
             for (int x = 0; x < src.cols; ++x) {
                 if (!mRow[x]) continue;
-                const double v = (src.depth() == CV_32F)
-                                     ? static_cast<double>(src.ptr<float>(y)[x])
-                                     : src.ptr<double>(y)[x];
+                double v = 0.0;
+                switch (src.depth()) {
+                case CV_32F: v = static_cast<double>(src.ptr<float>(y)[x]); break;
+                case CV_64F: v = src.ptr<double>(y)[x]; break;
+                case CV_8S:  v = static_cast<double>(src.ptr<std::int8_t>(y)[x]); break;
+                case CV_16S: v = static_cast<double>(src.ptr<std::int16_t>(y)[x]); break;
+                case CV_32S: v = static_cast<double>(src.ptr<std::int32_t>(y)[x]); break;
+                default: break;
+                }
                 if (!std::isfinite(v)) continue;
                 vals.push_back(v);
-                sum += v;
-                sumSq += v * v;
+                const double delta = v - mean;
+                mean += delta / static_cast<double>(vals.size());
+                m2 += delta * (v - mean);
             }
         }
         if (vals.empty()) return st;
         std::sort(vals.begin(), vals.end());
         const std::size_t n = vals.size();
-        const double invN = 1.0 / static_cast<double>(n);
         st.valid = true;
         st.pixelCount = static_cast<std::uint64_t>(n);
         st.minVal = vals.front();
         st.maxVal = vals.back();
-        st.meanVal = sum * invN;
-        st.stdDev = std::sqrt(std::max(0.0, sumSq * invN - st.meanVal * st.meanVal));
+        st.meanVal = mean;
+        st.stdDev = std::sqrt(std::max(0.0, m2 / static_cast<double>(n)));
         st.p05Val = vals[static_cast<std::size_t>(0.05 * static_cast<double>(n - 1))];
         st.medianVal = vals[n / 2];
         st.p95Val = vals[static_cast<std::size_t>(0.95 * static_cast<double>(n - 1))];

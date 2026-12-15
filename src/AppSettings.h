@@ -64,6 +64,8 @@ public:
     void setExportContent(int content);
     bool showPixelProbe() const;
     void setShowPixelProbe(bool enabled);
+    bool showFullImageStatus() const;
+    void setShowFullImageStatus(bool enabled);
     bool notificationsEnabled() const;
     void setNotificationsEnabled(bool enabled);
     bool notificationSound() const;

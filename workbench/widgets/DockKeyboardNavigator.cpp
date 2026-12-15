@@ -448,7 +448,7 @@ void WorkbenchShell::layoutTitleSearch() {
     if (auto *winButtons = d_->window ? d_->window->windowButtonBar() : nullptr) {
         winBtnsW = qMax(winBtnsW, winButtons->width());
         if (winButtons->isVisible()) {
-            const int mappedX = winButtons->mapTo(ribbon, QPoint(0, 0)).x();
+            const int mappedX = ribbon->mapFromGlobal(winButtons->mapToGlobal(QPoint(0, 0))).x();
             if (mappedX > 0 && mappedX < width) {
                 winBtnsW = qMax(winBtnsW, width - mappedX);
             }

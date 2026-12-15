@@ -139,7 +139,9 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
     if (auto d = workingBuf.native; d && d->counts.isNull()) {
         if (suffix == "png" || !io::ImageCodecRegistry::supports("tif", d->type)) {
             if (error)
-                *error = QStringLiteral("此格式无法无损保存原始像素。请通过批量转换明确选择目标类型。");
+                *error = QCoreApplication::translate(
+                    "CtStudio",
+                    "This format cannot losslessly save original pixels. Use Batch Conversion to choose a target pixel type.");
             return false;
         }
         QTemporaryDir temp(target.dir().filePath(".ct-save-XXXXXX"));
@@ -384,9 +386,10 @@ void ImageWindow::applyInvert() {
 
 void ImageWindow::resetWindowLevel() {
     if (!canvas_ || !canvas_->hasImage()) return;
-    const double maximum = canvas_->maximumRawValue();
+    canvas_->applyWindowLevelFullTypeRange();
+    auto st = canvas_->viewState();
     const double defaultGamma = std::clamp(AppSettings::instance().defaultGamma(), 0.05, 10.0);
-    canvas_->applyWindowLevel(maximum * 0.5, maximum + 1.0, defaultGamma,
+    canvas_->applyWindowLevel(st.center, st.width, defaultGamma,
                               invert_ && invert_->isChecked());
 }
 
@@ -869,16 +872,35 @@ QString ImageWindow::statusText() const {
     if (hasError_) return statusError_;
     if (!hasImage()) return QCoreApplication::translate("CtStudio", "No image opened");
     const auto state = canvas_->viewState();
-    if (auto d = canvas_->activeBuffer().native) {
+    const auto &buf = canvas_->activeBuffer();
+    if (auto d = buf.native) {
         auto number = [](double v) { return QString::number(v, 'g', 12); };
-        return QCoreApplication::translate("CtStudio", "%1 × %2 | %3 · %4 bit | %5 … %6 | Min … Max %7 | W %8 · L %9")
-            .arg(d->width)
-            .arg(d->height)
-            .arg(io::pixelInfo(d->type).name)
-            .arg(d->bits)
-            .arg(number(d->minimum()), number(d->maximum()),
-                 d->finite ? number(d->low) + " … " + number(d->high) : "—", number(state.width * d->scale()),
-                 number(d->original(state.center)));
+        const bool useCal = canvas_->useCalibratedDisplay() && d->hasCalibration();
+        const double slope = useCal ? d->slope : 1.0;
+        const double intercept = useCal ? d->intercept : 0.0;
+        double actualLo = d->low * slope + intercept;
+        double actualHi = d->high * slope + intercept;
+        if (slope < 0.0) std::swap(actualLo, actualHi);
+        const double dispW = state.width * std::abs(slope);
+        const double dispL = state.center * slope + intercept;
+        const QString rangeStr = d->finite
+                                     ? (number(actualLo) + QStringLiteral("～") + number(actualHi))
+                                     : QStringLiteral("—");
+        const QString typeStr = d->isFloat()
+                                    ? QStringLiteral("±3.4e38")
+                                    : (number(d->minimum()) + QStringLiteral("～") + number(d->maximum()));
+        QString out = QCoreApplication::translate(
+                          "CtStudio",
+                          "%1 × %2 | %3 | %4-bit | Type %5 | Actual %6 | W %7 | L %8")
+                          .arg(d->width)
+                          .arg(d->height)
+                          .arg(QString::fromLatin1(io::pixelInfo(d->type).name))
+                          .arg(d->bits)
+                          .arg(typeStr, rangeStr, number(dispW), number(dispL));
+        if (useCal) {
+            out += d->unit.isEmpty() ? QStringLiteral(" [Cal]") : (QStringLiteral(" [") + d->unit + QStringLiteral("]"));
+        }
+        return out;
     }
     const QString sp = sourcePath();
     const QString name = sp.isEmpty() ? rawTitle() : fileDisplayName(sp);

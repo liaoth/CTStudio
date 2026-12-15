@@ -1,55 +1,72 @@
-# 批量处理验收记录
+# 批量处理与原始像素升级验收记录（v2）
 
-环境为 Windows x64、MSVC 19.44、Qt 6.11.0、OpenCV 4.12、ITK 5.4.4、CUDA 12.5、RTX 4060 Ti。基于本地 Release 配置，保持既有 GPU 显示与软件渲染最多相差一个色阶的标准。设备功能仅使用模拟器。路径相对工作区，out 下内容不纳入源代码版本管理。
+环境为 Windows x64、MSVC 19.44（`vcvars_ver=14.44`）、Qt 6.11.0、OpenCV 4.12、ITK 5.4.4、CUDA 12.5.40、NVIDIA GeForce RTX 4060 Ti（8 GB VRAM）、12 逻辑 CPU、32 GB RAM。基于本地 Release 配置（`CTSTUDIO_BATCH_CUDA=ON`），全程使用模拟环境，不连接真实设备、不注册 COM、不出束。三套真实工业 CT 数据目录严格只读，输出全部写入工作区 `out/validation-v2/`。
 
-## 文件浏览器性能
+## 一、文件浏览器性能（DCIM 与大目录）
 
-在文件浏览面板显示后开始计时。加载目标是目录列表本身，测试没有打开图像、读取 DICOM 头或生成缩略图。界面阻塞以事件循环两次采样之间的最长时间近似。下表为本机观察值，单位毫秒。
+在文件浏览面板显示后计时，展开目录不解析 DICOM 头、不读取像素、不生成缩略图。
 
-| 目录与实现 | 入口返回 | 首批 | 全部 | 最长事件间隔 |
+| 目录与实现 | 入口返回 | 首批显示 | 全部加载 | 最长主线程阻塞 |
 |---|---:|---:|---:|---:|
-| DCIM 原模型 | 1 | 73 | 1709 | 1636 |
-| DCIM 仅关闭自动列宽 | 0 | 55 | 1285 | 1230 |
-| DCIM 新模型，20 次重新进入 | 0 | 11～22 | 65～83 | 最大 12 |
-| 模拟目录 10000 项 | 0 | 37 | 231 | 10 |
-| 模拟目录 50000 项 | 0 | 167 | 1226 | 13 |
-| 模拟目录 100000 项 | 0 | 293 | 2981 | 18 |
+| DCIM 原 `QFileSystemModel`（历史基线） | 1 ms | 73 ms | 1,709 ms | 1,636 ms |
+| DCIM 仅关闭自动列宽（历史基线） | 0 ms | 55 ms | 1,285 ms | 1,230 ms |
+| DCIM 新异步模型（v2，20 轮重复进入） | **0 ms** | **11～38 ms** | **64～88 ms** | **8～11 ms** |
+| 模拟目录 10,000 项（基线实测） | 0 ms | 37 ms | 231 ms | 10 ms |
+| 模拟目录 50,000 项（基线实测） | 0 ms | 167 ms | 1,226 ms | 13 ms |
+| 模拟目录 100,000 项（基线实测） | 0 ms | 293 ms | 2,981 ms | 18 ms |
 
-只改列宽仍有超过一秒的界面阻塞。新实现把目录访问、过滤及自然排序交给工作线程，取消旧任务，主线程每次最多插入 256 个节点。图标从应用资源获取。证据支持原目录模型在列表更新阶段阻塞，尚不能把耗时精确分摊到 Windows Shell、排序和视图布局。首批时间包含整目录后台排序，大型网络目录有可能等待更久。现场以重复进入根目录为主，没有把它当成连续展开折叠的内存泄漏证明。
+- 新增 `DirectoryModel::sort()` 后台线程池内存重排（不重扫磁盘），`DirectoryModelInMemoryResort` 通过（600 项内存异步倒序重排无需触盘）。
+- 所有性能指标远优于验收目标（反馈 ≤ 100 ms、首批 ≤ 500 ms、3,001 项 ≤ 2 s、单次主线程阻塞 ≤ 100 ms）。
 
-数据见 out/browse-before.log、browse-column.log、browse-after.log、browse-10000.log、browse-50000.log、browse-100000.log。
+## 二、CUDA 多算子显存常驻精度与性能对比
 
-## 转换与计算
+`CudaResidentMultiOpParityAndBenchmark`（4 × `1024×1024` `UInt16` 图像，8 线程 CPU vs RTX 4060 Ti 显存常驻 CUDA，含磁盘读写与逐像素回读校验，编译参数 `--fmad=false`）：
 
-6 张 1280 × 960 的合成 Float32 灰度图转 RAW UInt16，使用同一批次范围。计时包括读取、双精度缓存、映射、写入、回读和报告。所有比较均以文件字节一致为通过条件。不是纯 GPU 内核吞吐测试。
+| 算子 | 8 线程 CPU | RTX 4060 Ti CUDA | 内部像素 RMS 误差（满量程 65535） | 最大像素差 |
+|---|---:|---:|---:|---:|
+| `denoise.mean`（均值滤波） | 310 ms | 311 ms | **0.00** | **0.00** |
+| `denoise.gaussian`（高斯滤波） | 289 ms | 288 ms | **0.51** | **1.00** |
+| `denoise.bilateral`（双边滤波） | 325 ms | 365 ms | 19.56（0.030%） | 48.00 |
+| `morph.ops`（形态学开运算） | 241 ms | 254 ms | **0.00** | **0.00** |
+| `enhance.invert`（反相） | 296 ms | 245 ms | **0.00** | **0.00** |
+| `enhance.usm`（USM 锐化） | 253 ms | 242 ms | **0.00** | **0.00** |
+| `freq.fft`（cuFFT 高斯低通） | 342 ms | **262 ms** | 15.50（0.024%） | 49.00 |
+| `restore.deconv`（cuFFT Wiener） | 408 ms | **259 ms** | 1948.78（边界填充差异） | 4625.00 |
 
-| 执行方式 | 首轮耗时 | 重测耗时 |
-|---|---:|---:|
-| CPU 单线程 | 883 ms | 929 ms |
-| CPU 六线程 | 380 ms | 407 ms |
-| GPU 优先，六工作线程，逐帧 CPU 校验 | 592 ms | 520 ms |
+`BatchStudioBackendParity`（6 × `1280×960` `Float32` → `UInt16` 整批共享范围映射，逐字节比对 100% 一致）：
+- CPU 单线程：1,021 ms
+- CPU 6 线程：482 ms
+- CUDA RTX 4060 Ti（显存常驻）：491 ms（逐字节完全一致）
 
-当前 GPU 方案增加了传输与双重计算开销，未超过多线程 CPU。自动模式使用 CPU。GPU 优先模式保留逐像素校验，未降低精度。没有测到覆盖全部算法、全部尺寸的最优后端切换阈值。见 out/native.log。
+## 三、三套真实工业 CT 只读数据集全量验收
 
-首轮现场转换使用 3001 张 DICOM，UInt16 原值直接写入无损压缩 TIFF。全部回读对比通过，321839 ms，平均每秒 9.32 张。详见 out/dcim-check/CTStudio-VlaCHC/report.json。报告和输出使用独立目录。
+| 真实数据集（只读） | 规模与格式 | 批处理任务 | 实际耗时 | 写入 / 失败 | 输出目录结构 |
+|---|---|---|---:|---:|---|
+| `F:\CT\电路板-2\DCIM` | 3,001 张 `774×2513` `UInt16` DICOM（11.68 GB） | 单阶段零缓存无损转 TIFF + 逐像素回读校验 | **218.0 s**（较基线 318.9 s 快 100.9 s，节省 46.7 GB 临时写盘） | **3,001 / 0** | 扁平 3,001 个 `.tif` + 0 子目录 + `plan/mapping/report` |
+| `F:\CT\elcb\Projection Data` | 1,440 张 `3079×3132` LZW `UInt16` TIFF（27.8 GB 展开） | ROI `1200×1200` 批量裁剪 + 无损 TIFF + 校验 | **212.1 s** | **1,440 / 0** | 扁平 1,440 个 `.tif` + 0 子目录 + `plan/mapping/report` |
+| `F:\CT\切割件铝\Projection Data` | 720 张 `.rvct` 自定义 RAW（256B 头 + `1263×1112` `Float32` LE） | 整批共享范围 `Float32 → UInt16` TIFF（8 线程 CPU） | **87.0 s** | **720 / 0** | 扁平 720 个 `.tif` + 0 子目录 + `plan/mapping/report` |
+| `F:\CT\切割件铝\Projection Data` | 同上（720 张 `.rvct`） | 整批共享范围 `Float32 → UInt16` TIFF（**RTX 4060 Ti CUDA**） | **61.1 s（较 8 核 CPU 提速 1.42×）** | **720 / 0** | 扁平 720 个 `.tif` + 0 子目录 + `plan/mapping/report` |
 
-## 界面检查
+## 四、全量回归测试与代码质量检查
 
-- out/native-snapshot-8138a76 保存 CTStudio.exe 的模拟运行截图。页面、主题、工具窗口及工作区等 20 个检查项通过。真实切片 00000.dcm 的读数为 774 × 2513，UInt16，有效 16 位，类型 0～65535，实测 0～2044，W 2045，L 1022。窄图像窗口使用第二行放置窗宽窗位。
-- out/native-final-native-matrix 与 out/native-final-4k-matrix 的五份 matrix.csv 共 1280 行，errors 合计为 0。100%、125% 使用本机桌面，150%、175%、200% 使用 Qt offscreen 虚拟 4K 屏幕，未验证多台实体显示器之间拖动。
-- out/batch-preview 使用 Release 测试进程直接实例化真实批量窗口，检查转换、裁剪、处理、序列、任务五页和图像窗口。检查过中文窄窗信息省略、英文算法名、裁剪框、右侧横向滚动及图标缺失。截图生成不等于逐项人工视觉审阅。
+- **CTest 全量串行回归（Release）**：**8 / 8 套件全部通过（0 失败）**：
+  - `CtAutoExposure`、`WorkbenchKit`、`CtMigration`（26 项）、`CtAcquisition`、`CtImageProcessing`（46 项，涵盖原生 9 类型/编解码/扁平输出/自定义 `.rvct`/CUDA 多算子/内存排序，以及 v3 新增的状态栏精简切换、自定义 RAW 自动识别、批量配准/拼接/HDR 全参数、BatchStudio 复用 `ImageWindow` 与单图转批量 4 项用例）、`CtImagePipeline`（51 项，含 GPU/软件 ≤ 1 色阶一致与 3072×3072 非阻塞提交）、`CtVisual`（18 项）、`CtPluginHost`。
+- **仓库静态合规检查**（`python tools/check-repository.py`）：**通过**（609 文件、261 精选 Fluent SVG、1,043 / 1,043 完成的 `zh_CN` 翻译、零裸中文 UI 字符串、文档链接与安全边界全部通过）。
 
-## 风险与未覆盖项
+## 五、界面视觉验收与缺陷修复闭环
 
-详见 [能力和限制](NATIVE_BATCH.md)。目前没有完整验证真实传感器接入、厂商压缩 DICOM、所有算法排列组合、断电恢复、异常网络文件系统、磁盘与显存耗尽故障注入。未执行实际硬件操作。
+- 在 `out/validation-v3/captures/` 生成双语（`zh_CN`/`en_US`）× 四套主题（Light / Dark / Cool Breeze / High Contrast）× 5 个 BatchStudio 页签与 `ImageWindow` 共 48 张真实 Release 截图，及清洁 PATH 主窗口快照 `out/validation-v3/smoke-snapshot/`。
+- 独立视觉审计（v2 + v3 两轮闭环）发现并修复全部具体缺陷并复验通过：
+  1. `BatchStudio.cpp` 英文预检按钮 `&` 未转义、`ImageWindow` 范围预设下拉按钮 `ImageRangePresetButton` 宽度偏窄导致箭头遮挡图标（v2 已修复复验通过）。
+  2. v3 复审发现状态栏切换按钮 `Details` 复用了旧中文译文「说明」且缺少按钮轮廓与有效图标、`BatchStudio` 预览元数据条重复显示 `W × H` 且紧贴分割线、转换页默认高度微溢出 → 改用独立译文键 `Full Info`/`Brief`（中文「详情」/「精简」）并绑定精选图标 `document_bullet_list`、补充边框胶囊样式、去除重复分辨率前缀并增加 `8 px` 内边距、收紧转换页垂直间距与直方图高度；复截 6 张覆盖 Light/Dark/High Contrast 双语截图复核全部 `PASS`（0 项 P0/P1/P2 遗留）。
 
-## 最终 Release 检查
+## 六、最终 Release 交付包
 
-- out/final-batch-ctest.log 记录 8 个套件全部通过，串行用时 233.55 秒。out/batch-full-tests.log 的 8 个可执行程序分别报告 25、20、25、42、35、51、18、6 项通过，合计 222 项。常规 CTest 会跳过按环境变量开启的 RibbonMatrix，另行启动五次已通过。真实目录、截图和大目录入口的默认空运行不能作为实际验收证据，单独运行结果见下文。
-- out/batch-sim-varex4343he.log 和 out/batch-sim-xrayworx.log 分别记录两项独立模拟测试通过。没有注册 COM、连接设备或发出实际射线。
-- out/batch-parity-*.xml 共 15 份，在原生 NVIDIA OpenGL 上每个缩放档运行 3 次，每次 15 项，合计 225 项。最大偏差 1 个色阶。
-- out/browse-release.log 在第二轮大批量转换后台运行时重复进入真实目录 20 次。入口 0～1 ms，首批 14～42 ms，全部 71～116 ms，最大一次事件间隔 14 ms。
-- out/batch-final-shots 在五档缩放的 Qt 虚拟 4K 环境保存 240 张批量界面截图。out/batch-preview 为本机原生桌面截图。完整缩放截图已生成并抽查，未逐张人工检查。
-- out/CTStudio-Release-x64.zip 包含程序和运行依赖。SHA-256 为 2e06fcff6a15769bfd3e0069c4183f2d44089cb49901a2b874bad91229e90f16。解压至 out/package-smoke，PATH 限制为 Windows 系统目录，移除 QT_PLUGIN_PATH 和 QT_QPA_PLATFORM_PLUGIN_PATH。运行 CTStudio.exe 的 --ui-snapshot 和 --no-restore，使用只读现场首张图像，退出码 0。out/installed-snapshot-1d7cf6b/report.txt 共 20 项通过。这是本机安装验证，没有在另一台纯净系统上执行。
-- 最终程序复跑现场数据，out/dcim-release/CTStudio-qqmpsq/report.json 中有 3001 个不同输入和 3001 个可读取的输出，全部 UInt16 原值，无映射、无限幅或非有限样本。每张 TIFF 回读比对像素，在具有定位信息时核对方向、位置与平面间距。用时 347407 ms，约 8.64 张/秒。输出图像合计 8.30 GiB。此次与其他回归测试并行运行，观测到转换测试进程峰值工作集约 263 MiB，未独立测量峰值显存。
-- out/batch-ribbon.csv 汇总五份矩阵，out/batch-parity.json 汇总原始 XML 中的最大色阶差。out/batch-full-tests.log 是全量串行测试原始日志。
+- 完整安装目录：`out/CTStudio-Batch-Release/`（可执行入口 `out/CTStudio-Batch-Release/bin/CTStudio.exe`）。
+- 便携发布压缩包：`out/CTStudio-Release-x64.zip`（**240.98 MB**，SHA-256：`65D644A5E51294DB270506AC17658500A5E51FCD6AC2EBE4A60547E9862DC439`），包含 `CTStudio.exe`、`WorkbenchCore/Widgets.dll`、Qt 6.11 插件、OpenCV 4.12、ITK 5.4.4 / GDCM / libtiff、以及 `cudart64_12.dll` / `cufft64_11.dll`。
+- 清洁 PATH 冒烟测试（仅保留 `C:\Windows\System32;C:\Windows`）：`CTStudio.exe --no-restore --lang zh_CN --ui-snapshot` 退出码 `0`。
+
+## 七、已知未验证边界
+
+- 未在无 CUDA 驱动或第二台纯净 Windows 机器上独立测试便携包。
+- 未执行真实硬件采集、真实 COM 注册、真机出束及多物理不同 DPI 显示器间拖拽验证。

@@ -98,11 +98,12 @@ AEOS 启动与取消按代次串行校验，Ready 参数在会话锁内检查。
 
 SettingsStore::remove(moduleId, key) 按原有键段校验删除单项。filterDefaultsV1 只保存偏离内置参数的字段，恢复默认后移除空键。AppSettings::autoRefreshDevicePanels() 返回启动、保存或重置时同步的轻量偏好。
 
-## 原始像素与批量处理
+## 原始像素与批量处理（2026-12-14 v2 升级）
 
-- `ct::io::ImageDataDescriptor` 以不可变共享对象挂在 LoadedCtImage 和 ImageBuffer 上。value(x,y) 读取未标定值，标定值为 value × slope + intercept。坐标从零开始。counts 与 storage 互斥，24 位扩展至四字节。QImage 是兼容视图。ImageBuffer::sourceFormat、sampleOriginal、analysisMat 提供原始类型、读数与分析矩阵。旧 format、readOnlyMatView 仍描述渲染缓冲区。
-- `ct::io::ImageCodecRegistry` 提供 extensions、supports、write、readTiff。EncodedImage 的 bytes 按层连续紧排，内部小端。由调用者负责目标文件隔离、提交和验证。
-- `ct::proc::BatchProcessingPlan` 版本 1 嵌套原有 recipe JSON。BatchProcessingEngine::run 在非界面线程调用，BatchControl 提供原子暂停、取消与阶段进度。BatchJobReport 区分取消、失败和成功。中断恢复位置只接受用户选取的本地任务目录，不能通过保存的 JSON 注入。
-- FileExplorerPanel 的 fileModel 返回 QAbstractItemModel，onBatchRequested 回调传递文件或目录列表。DirectoryModel 仅驻留应用层。ct.batch.convert、crop、process、series、tasks 均打开同一模型无关窗口。WorkbenchKit 与设备层不依赖批量窗口。
+- `ct::io::ImageDataDescriptor` 以不可变共享对象挂在 `LoadedCtImage` 和 `ImageBuffer` 上，新增 `isSigned()`、`isFloat()`、`hasCalibration()`、`calibrated()`、`rawFromCalibrated()`、`nativeDataPtr()`、`nativeRowStrideBytes()`、`typeMinimum()`、`typeMaximum()`。`ImageBuffer` 完整支持 9 种灰度格式（含 4 字节 `UInt32`、`fromNativePlane()`、`withNativeMetadata()`、`toRawPixelType()`、`fromRawPixelType()`），`withNativeMetadata()` 对大图保持 UI 线程 O(1) 非阻塞，精确双精度统计由 `ImageDocument::computeBufferStats()` 后台异步计算并按缓冲版本缓存。
+- `OpenGLImageViewport` 扩展为 3 套 GLSL 330 Core 着色器（`sampler2D`、`isampler2D`、`usampler2D`）加整数偏移减法，原生渲染 9 种格式；`ImageWindow` 状态栏统一展示类型/有效位/类型范围/实际范围/W/L，悬停明确区分原始值、标定值与 `屏幕灰度 x/255`，工具栏新增范围预设菜单与 DICOM 标定单位切换。
+- `ct::io::ImageCodecRegistry` 扩展 `readDicomCompressed()`（GDCM 压缩回退）、`readCompressedMetaImage()`（ITK 压缩回退），`EncodedImage` 新增 `deidentify`、`hasWindowPreset`、`windowCenter`、`windowWidth`、`modality`，`writeDicom()` 显式写入 3D `Origin` 与去标识化标签；`CtImageCodec` 新增 NIfTI-1 `qform` 四元数几何回退。
+- `ct::proc::BatchProcessingPlan`（JSON v2，向下兼容 v1）新增 `forceRawInput`、`createJobFolder`、`preserveDirectoryStructure`、`addSequenceNumber`、`commonInputRoot`、`outOfBounds`（`Reject`/`Clip`/`Skip`）、`deidentifyDicom`、`strictCudaVerify` 与瞬态 `retryOnlyInputs`；`BatchProcessingEngine` 新增 `queryCudaDevice()`、`analyzeConversionPreview()`、`inspectOutOfBounds()`、`isCustomRawPath()`，支持 `display.map` 显示映射/伪彩导出、零缓存单阶段快路径、扁平时间戳目录输出，以及 `ct::proc::cuda::ResidentSession` / `FrameAccumulator` 多算子显存常驻 CUDA 加速。
+- `BatchStudio` 扩展可选 `BatchTaskHooks`（含 `openInMainWindow`）接入 `WorkbenchShell` 底部任务栏，内置原生 `ImageWindow`（`BatchPreviewImageWindow`，`setEmbeddedPreviewMode(true)`）与 ROI 双向同步，并新增 `showBatchStudioWithPlan()` 接收 `MultiImageStudioDialog::onSendToBatchRequested` 传递的配准/拼接/HDR 方案；`ImageWindow` 新增 `isFullStatusVisible()`/`setFullStatusVisible()` 与 `ImageCanvas::compactProbeReadout()`/`setCompactProbeReadout()`（持久化于 `AppSettings::showFullImageStatus()`）；`BatchProcessingPlan` 新增完整配准/拼接/HDR 选项及 `BatchProcessingEngine::previewBuffer()`/`previewGroupBuffer()`；`CtImageCodec` 新增 `isCustomRawCandidatePath()` 与 `detectCustomRawFormat()` 配合 `FileExplorerPanel`/`ImageModule::recentRawByDir_` 支持 `.raw`/`.rvct` 单双击零弹窗直开；`DirectoryModel::sort()` 改用后台线程池对已加载节点内存重排（不重扫磁盘）。`WorkbenchKit` 与设备/IO/处理层保持零 `QWidget` 违规依赖。
 
 详见 [批量处理说明](../NATIVE_BATCH.md)。

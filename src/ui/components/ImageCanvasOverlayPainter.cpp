@@ -456,13 +456,21 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
 
         const QFont statFont = makeOverlayFont(QStringLiteral("Cascadia Mono"), 8.0);
         painter.setFont(statFont);
+        const auto d = activeBuffer().native;
+        const bool useCal = useCalibratedDisplay_ && d && d->hasCalibration();
+        const double s = useCal ? d->slope : 1.0;
+        const double b = useCal ? d->intercept : 0.0;
+        const double dispMean = stats_.meanVal * s + b;
+        const double dispStd = stats_.stdDev * std::abs(s);
+        double dispMin = stats_.minVal * s + b;
+        double dispMax = stats_.maxVal * s + b;
+        if (s < 0.0) std::swap(dispMin, dispMax);
+        auto fmtStat = [](double v) { return QString::number(v, 'g', 6); };
         painter.setPen(QColor(QStringLiteral("#CBD5E1")));
         painter.drawText(
             QRectF(box.left() + 10.0, barBaseY + 6.0, box.width() - 20.0, 20.0),
             Qt::AlignLeft | Qt::AlignVCenter,
-            QStringLiteral("μ %1 · σ %2")
-                .arg(stats_.meanVal, 0, 'f', 0)
-                .arg(stats_.stdDev, 0, 'f', 0));
+            QStringLiteral("μ %1 · σ %2").arg(fmtStat(dispMean), fmtStat(dispStd)));
         painter.setPen(stats_.saturatedRatio > 0.001
                            ? QColor(QStringLiteral("#F59E0B"))
                            : QColor(QStringLiteral("#94A3B8")));
@@ -470,8 +478,7 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
             QRectF(box.left() + 10.0, barBaseY + 24.0, box.width() - 20.0, 20.0),
             Qt::AlignLeft | Qt::AlignVCenter,
             QStringLiteral("Min %1 · Max %2 · Sat %3%")
-                .arg(stats_.minVal, 0, 'f', 0)
-                .arg(stats_.maxVal, 0, 'f', 0)
+                .arg(fmtStat(dispMin), fmtStat(dispMax))
                 .arg(stats_.saturatedRatio * 100.0, 0, 'f', 2));
     }
 }

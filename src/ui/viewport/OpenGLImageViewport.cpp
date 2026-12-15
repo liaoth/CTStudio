@@ -38,6 +38,7 @@ uniform sampler2D u_imageTex;
 uniform int u_smooth;
 uniform sampler2D u_lutTex;
 uniform float u_rawScale;
+uniform int u_isFloat;
 uniform float u_low;
 uniform float u_invWidth;
 uniform float u_invGamma;
@@ -50,15 +51,17 @@ uniform float u_highlightHigh;
 // source texel and look up its discrete display color BEFORE resampling.
 vec3 displayColor(ivec2 pixel) {
     float rawVal = texelFetch(u_imageTex, pixel, 0).r * u_rawScale;
-    if (u_highlightSat != 0) {
+    if (u_highlightSat != 0 && !(isnan(rawVal) || isinf(rawVal))) {
         if (rawVal >= u_highlightHigh) return vec3(255, 64, 51) / 255.0;
         if (rawVal <= u_highlightLow) return vec3(38, 140, 255) / 255.0;
     }
-    // Float32 uses the same 16-bit display index as the CPU. Rounding
-    // also recovers the integer source code from normalized R8/R16.
-    float index = (isnan(rawVal) || isinf(rawVal)) ? 0.0
-        : floor(clamp(rawVal, 0.0, 65535.0) + 0.5);
-    float mapped = clamp((index - u_low) * u_invWidth, 0.0, 1.0);
+    if (isnan(rawVal) || isinf(rawVal)) {
+        int invalidGray = (u_invert != 0) ? 255 : 0;
+        return texelFetch(u_lutTex, ivec2(invalidGray, 0), 0).rgb;
+    }
+    // Recover exact integer source code for normalized R8/R16; keep native float for R32F.
+    float val = (u_isFloat != 0) ? rawVal : floor(clamp(rawVal, 0.0, 65535.0) + 0.5);
+    float mapped = clamp((val - u_low) * u_invWidth, 0.0, 1.0);
     if (u_invGamma != 1.0 && mapped > 0.0 && mapped < 1.0)
         mapped = pow(mapped, u_invGamma);
     if (u_invert != 0) mapped = 1.0 - mapped;
@@ -78,7 +81,120 @@ void main() {
     ivec2 hi = min(lo + 1, size - 1);
     vec2 weight = fract(pos);
     vec3 first = displayColor(lo);
-    // Avoid three extra color evaluations for pixel-aligned 1:1 rendering.
+    if (weight == vec2(0.0)) {
+        fragColor = vec4(first, 1.0);
+        return;
+    }
+    vec3 top = mix(first, displayColor(ivec2(hi.x, lo.y)), weight.x);
+    vec3 bottom = mix(displayColor(ivec2(lo.x, hi.y)), displayColor(hi), weight.x);
+    fragColor = vec4(mix(top, bottom, weight.y), 1.0);
+}
+)GLSL";
+
+constexpr const char *kIntFragmentShaderSrc = R"GLSL(
+#version 330 core
+in vec2 v_uv;
+out vec4 fragColor;
+
+uniform isampler2D u_imageTex;
+uniform int u_smooth;
+uniform sampler2D u_lutTex;
+uniform int u_lowInt;
+uniform float u_lowFrac;
+uniform float u_invWidth;
+uniform float u_invGamma;
+uniform int u_invert;
+uniform int u_highlightSat;
+uniform float u_highlightLow;
+uniform float u_highlightHigh;
+
+vec3 displayColor(ivec2 pixel) {
+    int rawInt = texelFetch(u_imageTex, pixel, 0).r;
+    if (u_highlightSat != 0) {
+        float rf = float(rawInt);
+        if (rf >= u_highlightHigh) return vec3(255, 64, 51) / 255.0;
+        if (rf <= u_highlightLow) return vec3(38, 140, 255) / 255.0;
+    }
+    // Subtract in 32-bit signed/unsigned-safe arithmetic to preserve full Int32 precision on narrow windows.
+    uint a = uint(rawInt) ^ 0x80000000u;
+    uint b = uint(u_lowInt) ^ 0x80000000u;
+    float diff = (a >= b) ? float(a - b) : -float(b - a);
+    float mapped = clamp((diff - u_lowFrac) * u_invWidth, 0.0, 1.0);
+    if (u_invGamma != 1.0 && mapped > 0.0 && mapped < 1.0)
+        mapped = pow(mapped, u_invGamma);
+    if (u_invert != 0) mapped = 1.0 - mapped;
+    int gray = int(mapped * 255.0 + 0.5);
+    return texelFetch(u_lutTex, ivec2(gray, 0), 0).rgb;
+}
+
+void main() {
+    ivec2 size = textureSize(u_imageTex, 0);
+    vec2 coord = v_uv * vec2(size);
+    if (u_smooth == 0) {
+        fragColor = vec4(displayColor(clamp(ivec2(coord), ivec2(0), size - 1)), 1.0);
+        return;
+    }
+    vec2 pos = clamp(coord - 0.5, vec2(0.0), vec2(size - 1));
+    ivec2 lo = ivec2(pos);
+    ivec2 hi = min(lo + 1, size - 1);
+    vec2 weight = fract(pos);
+    vec3 first = displayColor(lo);
+    if (weight == vec2(0.0)) {
+        fragColor = vec4(first, 1.0);
+        return;
+    }
+    vec3 top = mix(first, displayColor(ivec2(hi.x, lo.y)), weight.x);
+    vec3 bottom = mix(displayColor(ivec2(lo.x, hi.y)), displayColor(hi), weight.x);
+    fragColor = vec4(mix(top, bottom, weight.y), 1.0);
+}
+)GLSL";
+
+constexpr const char *kUintFragmentShaderSrc = R"GLSL(
+#version 330 core
+in vec2 v_uv;
+out vec4 fragColor;
+
+uniform usampler2D u_imageTex;
+uniform int u_smooth;
+uniform sampler2D u_lutTex;
+uniform uint u_lowUint;
+uniform float u_lowFrac;
+uniform float u_invWidth;
+uniform float u_invGamma;
+uniform int u_invert;
+uniform int u_highlightSat;
+uniform float u_highlightLow;
+uniform float u_highlightHigh;
+
+vec3 displayColor(ivec2 pixel) {
+    uint rawUint = texelFetch(u_imageTex, pixel, 0).r;
+    if (u_highlightSat != 0) {
+        float rf = float(rawUint);
+        if (rf >= u_highlightHigh) return vec3(255, 64, 51) / 255.0;
+        if (rf <= u_highlightLow) return vec3(38, 140, 255) / 255.0;
+    }
+    // Subtract in 32-bit unsigned arithmetic to preserve exact UInt32 precision near 4e9!
+    float diff = (rawUint >= u_lowUint) ? float(rawUint - u_lowUint) : -float(u_lowUint - rawUint);
+    float mapped = clamp((diff - u_lowFrac) * u_invWidth, 0.0, 1.0);
+    if (u_invGamma != 1.0 && mapped > 0.0 && mapped < 1.0)
+        mapped = pow(mapped, u_invGamma);
+    if (u_invert != 0) mapped = 1.0 - mapped;
+    int gray = int(mapped * 255.0 + 0.5);
+    return texelFetch(u_lutTex, ivec2(gray, 0), 0).rgb;
+}
+
+void main() {
+    ivec2 size = textureSize(u_imageTex, 0);
+    vec2 coord = v_uv * vec2(size);
+    if (u_smooth == 0) {
+        fragColor = vec4(displayColor(clamp(ivec2(coord), ivec2(0), size - 1)), 1.0);
+        return;
+    }
+    vec2 pos = clamp(coord - 0.5, vec2(0.0), vec2(size - 1));
+    ivec2 lo = ivec2(pos);
+    ivec2 hi = min(lo + 1, size - 1);
+    vec2 weight = fract(pos);
+    vec3 first = displayColor(lo);
     if (weight == vec2(0.0)) {
         fragColor = vec4(first, 1.0);
         return;
@@ -193,6 +309,8 @@ void OpenGLImageViewport::notifyFailure(const QString &reason) {
 void OpenGLImageViewport::cleanupGlResources() {
     if (glInitialized_ && QOpenGLContext::currentContext() == context() && context() != nullptr) {
         program_.reset();
+        programInt_.reset();
+        programUint_.reset();
         overlayProgram_.reset();
         if (pbos_[0] != 0 || pbos_[1] != 0) {
             glDeleteBuffers(2, pbos_.data());
@@ -207,6 +325,8 @@ void OpenGLImageViewport::cleanupGlResources() {
         if (overlayTex_ != 0) glDeleteTextures(1, &overlayTex_);
     } else {
         program_.reset();
+        programInt_.reset();
+        programUint_.reset();
         overlayProgram_.reset();
     }
     pbos_ = {0, 0};
@@ -276,27 +396,43 @@ void OpenGLImageViewport::initializeGL() {
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
     maxTextureSize_ = std::max(1024, static_cast<int>(maxTex));
 
-    program_ = std::make_unique<QOpenGLShaderProgram>();
-    if (!program_->addShaderFromSourceCode(QOpenGLShader::Vertex, kVertexShaderSrc) ||
-        !program_->addShaderFromSourceCode(QOpenGLShader::Fragment, kFragmentShaderSrc) ||
-        !program_->link()) {
-        notifyFailure(QStringLiteral("Shader compilation/link failed: %1").arg(program_->log()));
+    auto compileProg = [&](const char *fragSrc, ShaderLocs &locs, const char *label) -> std::unique_ptr<QOpenGLShaderProgram> {
+        auto prog = std::make_unique<QOpenGLShaderProgram>();
+        if (!prog->addShaderFromSourceCode(QOpenGLShader::Vertex, kVertexShaderSrc) ||
+            !prog->addShaderFromSourceCode(QOpenGLShader::Fragment, fragSrc) ||
+            !prog->link()) {
+            notifyFailure(QStringLiteral("%1 shader compilation/link failed: %2")
+                              .arg(QString::fromLatin1(label), prog->log()));
+            return {};
+        }
+        locs.ndcRect = prog->uniformLocation("u_ndcRect");
+        locs.smooth = prog->uniformLocation("u_smooth");
+        locs.imageTex = prog->uniformLocation("u_imageTex");
+        locs.lutTex = prog->uniformLocation("u_lutTex");
+        locs.rawScale = prog->uniformLocation("u_rawScale");
+        locs.isFloat = prog->uniformLocation("u_isFloat");
+        locs.low = prog->uniformLocation("u_low");
+        locs.lowInt = prog->uniformLocation("u_lowInt");
+        locs.lowUint = prog->uniformLocation("u_lowUint");
+        locs.lowFrac = prog->uniformLocation("u_lowFrac");
+        locs.invWidth = prog->uniformLocation("u_invWidth");
+        locs.invGamma = prog->uniformLocation("u_invGamma");
+        locs.invert = prog->uniformLocation("u_invert");
+        locs.highlightSat = prog->uniformLocation("u_highlightSat");
+        locs.highlightLow = prog->uniformLocation("u_highlightLow");
+        locs.highlightHigh = prog->uniformLocation("u_highlightHigh");
+        return prog;
+    };
+
+    program_ = compileProg(kFragmentShaderSrc, locFloat_, "Float");
+    programInt_ = compileProg(kIntFragmentShaderSrc, locInt_, "Int");
+    programUint_ = compileProg(kUintFragmentShaderSrc, locUint_, "Uint");
+    if (!program_ || !programInt_ || !programUint_) {
         program_.reset();
+        programInt_.reset();
+        programUint_.reset();
         return;
     }
-
-    locNdcRect_ = program_->uniformLocation("u_ndcRect");
-    locSmooth_ = program_->uniformLocation("u_smooth");
-    locImageTex_ = program_->uniformLocation("u_imageTex");
-    locLutTex_ = program_->uniformLocation("u_lutTex");
-    locRawScale_ = program_->uniformLocation("u_rawScale");
-    locLow_ = program_->uniformLocation("u_low");
-    locInvWidth_ = program_->uniformLocation("u_invWidth");
-    locInvGamma_ = program_->uniformLocation("u_invGamma");
-    locInvert_ = program_->uniformLocation("u_invert");
-    locHighlightSat_ = program_->uniformLocation("u_highlightSat");
-    locHighlightLow_ = program_->uniformLocation("u_highlightLow");
-    locHighlightHigh_ = program_->uniformLocation("u_highlightHigh");
 
     overlayProgram_ = std::make_unique<QOpenGLShaderProgram>();
     if (!overlayProgram_->addShaderFromSourceCode(QOpenGLShader::Vertex, kOverlayVertexShaderSrc) ||
@@ -415,16 +551,56 @@ bool OpenGLImageViewport::uploadSourceTextureIfNeeded() {
     }
 
     GLint internalFmt = GL_R16;
+    GLenum srcFmt = GL_RED;
     GLenum srcType = GL_UNSIGNED_SHORT;
     std::size_t bpp = 2;
-    if (fmt == imaging::PixelFormat::Gray8) {
+    switch (fmt) {
+    case imaging::PixelFormat::Gray8:
         internalFmt = GL_R8;
+        srcFmt = GL_RED;
         srcType = GL_UNSIGNED_BYTE;
         bpp = 1;
-    } else if (fmt == imaging::PixelFormat::Float32) {
+        break;
+    case imaging::PixelFormat::Gray16:
+        internalFmt = GL_R16;
+        srcFmt = GL_RED;
+        srcType = GL_UNSIGNED_SHORT;
+        bpp = 2;
+        break;
+    case imaging::PixelFormat::Float32:
         internalFmt = GL_R32F;
+        srcFmt = GL_RED;
         srcType = GL_FLOAT;
         bpp = 4;
+        break;
+    case imaging::PixelFormat::Int8:
+        internalFmt = GL_R8I;
+        srcFmt = GL_RED_INTEGER;
+        srcType = GL_BYTE;
+        bpp = 1;
+        break;
+    case imaging::PixelFormat::Int16:
+        internalFmt = GL_R16I;
+        srcFmt = GL_RED_INTEGER;
+        srcType = GL_SHORT;
+        bpp = 2;
+        break;
+    case imaging::PixelFormat::Int24:
+    case imaging::PixelFormat::Int32:
+        internalFmt = GL_R32I;
+        srcFmt = GL_RED_INTEGER;
+        srcType = GL_INT;
+        bpp = 4;
+        break;
+    case imaging::PixelFormat::UInt24:
+    case imaging::PixelFormat::UInt32:
+        internalFmt = GL_R32UI;
+        srcFmt = GL_RED_INTEGER;
+        srcType = GL_UNSIGNED_INT;
+        bpp = 4;
+        break;
+    case imaging::PixelFormat::Invalid:
+        return false;
     }
 
     const std::size_t tightRowBytes = static_cast<std::size_t>(w) * bpp;
@@ -473,10 +649,10 @@ bool OpenGLImageViewport::uploadSourceTextureIfNeeded() {
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
     const bool allocNew = (uploadedWidth_ != w || uploadedHeight_ != h || uploadedFormat_ != fmt);
     if (allocNew) {
-        glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, w, h, 0, GL_RED, srcType,
+        glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, w, h, 0, srcFmt, srcType,
                      pboUploaded ? nullptr : static_cast<const void *>(sourceBuffer_.rawBytes()));
     } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, srcType,
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, srcFmt, srcType,
                         pboUploaded ? nullptr : static_cast<const void *>(sourceBuffer_.rawBytes()));
     }
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -617,31 +793,61 @@ void OpenGLImageViewport::paintGL() {
             const float yTop = static_cast<float>(1.0 - (params_.targetRect.top() / hLogical) * 2.0);
             const float yBot = static_cast<float>(1.0 - (params_.targetRect.bottom() / hLogical) * 2.0);
 
-            float rawScale = 65535.0f;
-            if (sourceBuffer_.format() == imaging::PixelFormat::Gray8) {
-                rawScale = 255.0f;
-            } else if (sourceBuffer_.format() == imaging::PixelFormat::Float32) {
-                rawScale = 1.0f;
-            }
+            const auto fmt = sourceBuffer_.format();
+            const bool isSignedInt = (fmt == imaging::PixelFormat::Int8 || fmt == imaging::PixelFormat::Int16 ||
+                                      fmt == imaging::PixelFormat::Int24 || fmt == imaging::PixelFormat::Int32);
+            const bool isUnsignedInt = (fmt == imaging::PixelFormat::UInt24 || fmt == imaging::PixelFormat::UInt32);
+            QOpenGLShaderProgram *activeProg = isSignedInt     ? programInt_.get()
+                                               : isUnsignedInt ? programUint_.get()
+                                                               : program_.get();
+            const ShaderLocs &locs = isSignedInt     ? locInt_
+                                     : isUnsignedInt ? locUint_
+                                                     : locFloat_;
 
-            const double widthSafe = std::max(1.0, params_.width);
-            const float low = static_cast<float>(params_.center - widthSafe * 0.5);
+            const double widthSafe = std::max(fmt == imaging::PixelFormat::Float32 ? 1e-9 : 1.0, params_.width);
+            const double lowD = params_.center - widthSafe * 0.5;
             const float invWidth = static_cast<float>(1.0 / widthSafe);
             const float invGamma = static_cast<float>(1.0 / std::max(0.05, params_.gamma));
 
-            program_->bind();
-            program_->setUniformValue(locNdcRect_, x0, yTop, x1, yBot);
-            program_->setUniformValue(locImageTex_, 0);
-            program_->setUniformValue(locSmooth_, params_.smoothFiltering ? 1 : 0);
-            program_->setUniformValue(locLutTex_, 1);
-            program_->setUniformValue(locRawScale_, rawScale);
-            program_->setUniformValue(locLow_, low);
-            program_->setUniformValue(locInvWidth_, invWidth);
-            program_->setUniformValue(locInvGamma_, invGamma);
-            program_->setUniformValue(locInvert_, params_.invert ? 1 : 0);
-            program_->setUniformValue(locHighlightSat_, params_.highlightSaturation ? 1 : 0);
-            program_->setUniformValue(locHighlightLow_, static_cast<float>(params_.highlightLow));
-            program_->setUniformValue(locHighlightHigh_, static_cast<float>(params_.highlightHigh));
+            activeProg->bind();
+            activeProg->setUniformValue(locs.ndcRect, x0, yTop, x1, yBot);
+            activeProg->setUniformValue(locs.imageTex, 0);
+            activeProg->setUniformValue(locs.smooth, params_.smoothFiltering ? 1 : 0);
+            activeProg->setUniformValue(locs.lutTex, 1);
+            if (isSignedInt) {
+                const double clampedLo = std::clamp(std::floor(lowD),
+                                                    static_cast<double>(std::numeric_limits<std::int32_t>::min()),
+                                                    static_cast<double>(std::numeric_limits<std::int32_t>::max()));
+                const auto loInt = static_cast<GLint>(clampedLo);
+                const float loFrac = static_cast<float>(lowD - static_cast<double>(loInt));
+                activeProg->setUniformValue(locs.lowInt, loInt);
+                activeProg->setUniformValue(locs.lowFrac, loFrac);
+            } else if (isUnsignedInt) {
+                const double clampedLo = std::clamp(std::floor(lowD), 0.0,
+                                                    static_cast<double>(std::numeric_limits<std::uint32_t>::max()));
+                const auto loUint = static_cast<GLuint>(clampedLo);
+                const float loFrac = static_cast<float>(lowD - static_cast<double>(loUint));
+                glUniform1ui(locs.lowUint, loUint);
+                activeProg->setUniformValue(locs.lowFrac, loFrac);
+            } else {
+                float rawScale = 65535.0f;
+                int isFloatFlag = 0;
+                if (fmt == imaging::PixelFormat::Gray8) {
+                    rawScale = 255.0f;
+                } else if (fmt == imaging::PixelFormat::Float32) {
+                    rawScale = 1.0f;
+                    isFloatFlag = 1;
+                }
+                activeProg->setUniformValue(locs.rawScale, rawScale);
+                activeProg->setUniformValue(locs.isFloat, isFloatFlag);
+                activeProg->setUniformValue(locs.low, static_cast<float>(lowD));
+            }
+            activeProg->setUniformValue(locs.invWidth, invWidth);
+            activeProg->setUniformValue(locs.invGamma, invGamma);
+            activeProg->setUniformValue(locs.invert, params_.invert ? 1 : 0);
+            activeProg->setUniformValue(locs.highlightSat, params_.highlightSaturation ? 1 : 0);
+            activeProg->setUniformValue(locs.highlightLow, static_cast<float>(params_.highlightLow));
+            activeProg->setUniformValue(locs.highlightHigh, static_cast<float>(params_.highlightHigh));
 
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, imageTex_);

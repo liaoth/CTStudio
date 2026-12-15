@@ -42,6 +42,7 @@ public:
         bool valid = false;
         bool usingRoi = false;
         QString scopeLabel;
+        double rangeMin = 0.0;
         double rangeMax = 65535.0;
         double minVal = 0.0;
         double maxVal = 0.0;
@@ -190,8 +191,14 @@ public:
 
     void autoWindowLevel(double lowPct = 0.005, double highPct = 0.995);
     void autoWindowLevelMinMax();
+    void applyWindowLevelFullTypeRange();
+    void applyWindowLevelSequenceRange(double lo, double hi);
     bool autoWindowLevelFromSelectedRoi(double lowPct = 0.005, double highPct = 0.995);
     DetailedHistogram computeDetailedHistogram(int numBins = 256, bool selectedRoiOnly = false);
+    bool useCalibratedDisplay() const noexcept { return useCalibratedDisplay_; }
+    void setUseCalibratedDisplay(bool calibrated);
+    bool compactProbeReadout() const noexcept { return compactProbeReadout_; }
+    void setCompactProbeReadout(bool compact) noexcept { compactProbeReadout_ = compact; }
 
     // Grayscale line profile extraction for active Profile/Line measurement
     proc::LineProfileData extractActiveProfile(int overrideBandWidthPx = -1);
@@ -223,6 +230,7 @@ public:
     QSize imageSize() const { return document()->imageSize(); }
     QString sourcePath() const { return document()->effectiveFilePath(); }
     QString formatDescription() const { return document()->formatDescription(); }
+    double minimumRawValue() const { return document()->minimumRawValue(); }
     double maximumRawValue() const { return document()->maximumRawValue(); }
     QImage displayImage() const;
     QImage sourceImage() const { return activeBuffer().toQImage(); }
@@ -271,7 +279,9 @@ private:
     void syncRendererState(bool bufferChanged);
     void requestViewportRepaint(bool bufferChanged = false, bool overlayChanged = true);
     void paintOverlays(QPainter &painter, const QSize &viewportSize) const;
+    double minimumValue() const;
     double maximumValue() const;
+    void clampWindowCenterAndWidth(double &center, double &width) const;
     void applyStatsToFrameStats(const imaging::CachedBufferStats &cached);
     void rebuildDisplay();
     void resetWindowToImage();
@@ -343,6 +353,8 @@ private:
     std::unique_ptr<ui::IImageViewportRenderer> renderer_;
     ui::PseudocolorLut pseudocolorLut_ = ui::PseudocolorLut::Grayscale;
     bool highlightSaturation_ = false;
+    bool useCalibratedDisplay_ = false;
+    bool compactProbeReadout_ = true;
 };
 
 } // namespace ct

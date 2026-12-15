@@ -91,6 +91,9 @@ public:
     SourceKind sourceKind() const;
     int sampleIndex() const;
     QString statusText() const;
+    bool isFullStatusVisible() const noexcept { return fullStatusVisible_; }
+    void setFullStatusVisible(bool full, bool persistSetting = true);
+    void setEmbeddedPreviewMode(bool embedded);
     ImageCanvas *canvas() const { return canvas_; }
 
     // Per-window Undo / Redo API (strictly isolated per ImageDocument!)
@@ -195,6 +198,7 @@ public:
     std::function<void()> onViewChanged;
     std::function<void(const QStringList &)> onOpenAdditionalFiles;
     std::function<void()> onWindowLevelPanelRequested;
+    std::function<std::optional<std::pair<double, double>>(ImageWindow *)> onSequenceRangeRequested;
     std::function<void(ImageCanvas::ToolMode)> onToolModeRequested;
     std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
     std::function<void(quint64, int, const QString &)> onTaskUpdate;
@@ -277,10 +281,17 @@ private:
 
     ImageCanvas *canvas_ = nullptr;
     QToolBar *toolbar_ = nullptr;
+    QToolButton *rangePresetBtn_ = nullptr;
+    QToolButton *calUnitBtn_ = nullptr;
     QToolButton *invert_ = nullptr;
     QToolButton *histToggle_ = nullptr;
     QToolButton *compareRawBtn_ = nullptr;
     QToolButton *crosshairBtn_ = nullptr;
+    QToolButton *statusDetailBtn_ = nullptr;
+    QAction *openAction_ = nullptr;
+    QAction *focusAction_ = nullptr;
+    bool fullStatusVisible_ = false;
+    bool embeddedPreviewMode_ = false;
     QHash<int, QAction *> toolbarToolActions_;
     QWidget *crosshairBar_ = nullptr;
     QSpinBox *crosshairXSpin_ = nullptr;

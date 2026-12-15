@@ -345,10 +345,16 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
         // Pixel Data (7FE0, 0010)
         if (group == 0x7FE0u && elem == 0x0010u) {
             if (vl == 0xFFFFFFFFu) {
+                QString gdcmErr;
+                if (ImageCodecRegistry::readDicomCompressed(path, out, requestedSlice, &gdcmErr)) {
+                    return true;
+                }
                 if (error) {
-                    *error = QStringLiteral("检测到压缩封装的 DICOM 像素流（%1），暂不支持该压缩传输语法")
-                                 .arg(transferSyntax.isEmpty() ? QStringLiteral("Encapsulated")
-                                                               : transferSyntax);
+                    *error = !gdcmErr.isEmpty()
+                                 ? gdcmErr
+                                 : QStringLiteral("检测到压缩封装的 DICOM 像素流（%1），解码失败")
+                                       .arg(transferSyntax.isEmpty() ? QStringLiteral("Encapsulated")
+                                                                     : transferSyntax);
                 }
                 return false;
             }
@@ -455,6 +461,8 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
                 parseFirstNumber(valBytes, &rescaleIntercept);
             } else if (elem == 0x1053u) {
                 parseFirstNumber(valBytes, &rescaleSlope);
+            } else if (elem == 0x1054u) {
+                out->metadata.insert(QStringLiteral("rescaleType"), QString::fromLatin1(valBytes).remove(QChar(0)).trimmed());
             }
         }
         pos += vl;
@@ -514,6 +522,12 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
     auto d = std::make_shared<ImageDataDescriptor>(*plane);
     d->slope = rescaleSlope;
     d->intercept = rescaleIntercept;
+    const QString rescaleType = out->metadata.value(QStringLiteral("rescaleType")).toString();
+    if (!rescaleType.isEmpty()) {
+        d->unit = rescaleType;
+    } else if (modality == QStringLiteral("CT") && d->hasCalibration()) {
+        d->unit = QStringLiteral("HU");
+    }
     d->spacing[0] = d->spacing[1] = pixelSpacing;
     d->series = out->metadata.value("0020|000e").toString();
     auto numbers = [&](QString key, int count, double *target) {
@@ -713,6 +727,34 @@ bool loadNifti(const QString &path, LoadedCtImage *out, QString *error, int requ
             }
             if (a->positioned)
                 a->shift(0, 0, sliceIdx);
+        } else if (readI16(h + 252, bigEndian) > 0) {
+            // Fallback to NIfTI-1 qform quaternion when sform_code == 0
+            const double qb = readF32(h + 256, bigEndian);
+            const double qc = readF32(h + 260, bigEndian);
+            const double qd = readF32(h + 264, bigEndian);
+            const double qa = std::sqrt(std::max(0.0, 1.0 - (qb * qb + qc * qc + qd * qd)));
+            const double qfac = (readF32(h + 76, bigEndian) < 0.0f) ? -1.0 : 1.0;
+            const double R[3][3] = {
+                {qa * qa + qb * qb - qc * qc - qd * qd, 2.0 * (qb * qc - qa * qd), 2.0 * (qb * qd + qa * qc)},
+                {2.0 * (qb * qc + qa * qd), qa * qa + qc * qc - qb * qb - qd * qd, 2.0 * (qc * qd - qa * qb)},
+                {2.0 * (qb * qd - qa * qc), 2.0 * (qc * qd + qa * qb), qa * qa + qd * qd - qb * qb - qc * qc}
+            };
+            const double qoff[3] = {
+                readF32(h + 268, bigEndian) * units,
+                readF32(h + 272, bigEndian) * units,
+                readF32(h + 276, bigEndian) * units
+            };
+            a->positioned = (a->spacing[0] > 0.0 && a->spacing[1] > 0.0 && a->spacing[2] > 0.0);
+            for (int row = 0; row < 3; ++row) {
+                const double sign = row < 2 ? -1.0 : 1.0;
+                a->origin[row] = qoff[row] * sign;
+                for (int col = 0; col < 3; ++col) {
+                    const double colScale = (col == 2) ? qfac : 1.0;
+                    a->axes[3 * col + row] = R[row][col] * colScale * sign;
+                }
+            }
+            if (a->positioned)
+                a->shift(0, 0, sliceIdx);
         }
         out->native = a;
     }
@@ -800,10 +842,6 @@ bool loadMetaImage(const QString &path, LoadedCtImage *out, QString *error, int 
         if (error) *error = QStringLiteral("MetaImage 缺少有效的 DimSize");
         return false;
     }
-    if (compressed) {
-        if (error) *error = QStringLiteral("暂不支持压缩态 MetaImage (CompressedData = True)");
-        return false;
-    }
 
     RawImportOptions opts;
     opts.width = dimX;
@@ -876,6 +914,9 @@ bool loadMetaImage(const QString &path, LoadedCtImage *out, QString *error, int 
         opts.headerBytes = 0;
     }
 
+    if (compressed) {
+        return ImageCodecRegistry::readCompressedMetaImage(path, out, opts.sliceIndex, error);
+    }
     if (!loadRawBinaryImage(targetPath, opts, out, error)) return false;
     if (out->native) {
         auto a = std::make_shared<ImageDataDescriptor>(*out->native);
@@ -1602,14 +1643,22 @@ static bool decodeFile(const QString &path, LoadedCtImage *out, QString *error, 
     reader.setAutoTransform(true);
     const QImage loaded = reader.read();
     if (!loaded.isNull()) {
-        out->image = loaded;
-        out->validBits = (loaded.format() == QImage::Format_Grayscale16) ? 16 : 8;
-        out->formatDescription = (loaded.format() == QImage::Format_Grayscale16)
+        QImage normalized = loaded;
+        if (loaded.format() == QImage::Format_RGBA64 || loaded.format() == QImage::Format_RGBX64 ||
+            loaded.format() == QImage::Format_RGBA64_Premultiplied) {
+            normalized = loaded.convertToFormat(QImage::Format_Grayscale16);
+        } else if (loaded.format() != QImage::Format_Grayscale16 &&
+                   loaded.format() != QImage::Format_Grayscale8) {
+            normalized = loaded.convertToFormat(QImage::Format_Grayscale8);
+        }
+        out->image = normalized;
+        out->validBits = (normalized.format() == QImage::Format_Grayscale16) ? 16 : 8;
+        out->formatDescription = (normalized.format() == QImage::Format_Grayscale16)
                                      ? QStringLiteral("Mono16")
                                      : QStringLiteral("Mono8");
         if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
             (void)tryLoadBaselineOrFloatTiff(path, out, nullptr, true);
-            out->formatDescription = (loaded.format() == QImage::Format_Grayscale16)
+            out->formatDescription = (normalized.format() == QImage::Format_Grayscale16)
                                          ? QStringLiteral("TIFF Mono%1").arg(out->validBits)
                                          : QStringLiteral("TIFF Mono8");
         }
@@ -1790,6 +1839,127 @@ bool saveLosslessTiffFile(const QString &path,
         return false;
     }
     return true;
+}
+
+bool isCustomRawCandidatePath(const QString &path) {
+    if (isRawBinaryPath(path)) return true;
+    if (isSupportedImagePath(path)) return false;
+    const QFileInfo fi(path);
+    const QString ext = fi.suffix().toLower();
+    static const QStringList kNonImageExts = {
+        QStringLiteral("txt"), QStringLiteral("json"), QStringLiteral("csv"), QStringLiteral("xml"),
+        QStringLiteral("ini"), QStringLiteral("cfg"), QStringLiteral("log"), QStringLiteral("md"),
+        QStringLiteral("pdf"), QStringLiteral("db"), QStringLiteral("exe"), QStringLiteral("dll"),
+        QStringLiteral("lib"), QStringLiteral("obj"), QStringLiteral("pdb"), QStringLiteral("bat"),
+        QStringLiteral("cmd"), QStringLiteral("ps1"), QStringLiteral("py"), QStringLiteral("sh"),
+        QStringLiteral("zip"), QStringLiteral("7z"), QStringLiteral("rar"), QStringLiteral("tar"),
+        QStringLiteral("gz"), QStringLiteral("doc"), QStringLiteral("docx"), QStringLiteral("xls"),
+        QStringLiteral("xlsx"), QStringLiteral("ppt"), QStringLiteral("pptx"), QStringLiteral("html"),
+        QStringLiteral("htm"), QStringLiteral("js"), QStringLiteral("css"), QStringLiteral("h"),
+        QStringLiteral("hpp"), QStringLiteral("c"), QStringLiteral("cpp"), QStringLiteral("cu"),
+        QStringLiteral("cmake"), QStringLiteral("ts"), QStringLiteral("qm"), QStringLiteral("qrc"),
+        QStringLiteral("qss"), QStringLiteral("svg"), QStringLiteral("lnk"), QStringLiteral("sys"),
+        QStringLiteral("tmp")
+    };
+    if (!ext.isEmpty() && kNonImageExts.contains(ext)) return false;
+    return true;
+}
+
+AutoRawDetectionResult detectCustomRawFormat(const QString &path, const RawImportOptions *hint) {
+    AutoRawDetectionResult out;
+    const QFileInfo fi(path);
+    if (!fi.isFile()) return out;
+    const qint64 fileBytes = fi.size();
+    if (fileBytes < 16) return out;
+
+    // 1. Check sibling or parent config.txt (common industrial CT scan metadata, e.g. 1263*1112, size0.099)
+    int cfgW = 0, cfgH = 0;
+    double cfgSpacing = 0.0;
+    const QStringList cfgCandidates = {
+        fi.dir().filePath(QStringLiteral("config.txt")),
+        QDir(fi.dir().filePath(QStringLiteral(".."))).filePath(QStringLiteral("config.txt"))
+    };
+    for (const auto &cfgPath : cfgCandidates) {
+        QFile cf(cfgPath);
+        if (!cf.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+        const QString text = QString::fromLocal8Bit(cf.read(8192));
+        QRegularExpression dimRe(QStringLiteral(R"((\d{2,5})\s*[*xX×]\s*(\d{2,5}))"));
+        if (auto m = dimRe.match(text); m.hasMatch()) {
+            cfgW = m.captured(1).toInt();
+            cfgH = m.captured(2).toInt();
+        }
+        QRegularExpression spRe(QStringLiteral(R"(size\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?))"),
+                                QRegularExpression::CaseInsensitiveOption);
+        if (auto m = spRe.match(text); m.hasMatch()) {
+            cfgSpacing = m.captured(1).toDouble();
+        }
+        if (cfgW > 0 && cfgH > 0) break;
+    }
+
+    if (cfgW > 0 && cfgH > 0) {
+        const qint64 pixels = static_cast<qint64>(cfgW) * cfgH;
+        const RawPixelType typeOrder[] = {
+            RawPixelType::Float32, RawPixelType::UInt16, RawPixelType::Int16,
+            RawPixelType::UInt32,  RawPixelType::Int32,  RawPixelType::UInt8
+        };
+        for (RawPixelType candType : typeOrder) {
+            const qint64 payload = pixels * pixelInfo(candType).bytes;
+            const qint64 hdr = fileBytes - payload;
+            if (hdr >= 0 && hdr <= 65536 &&
+                (hdr == 0 || hdr == 256 || hdr == 512 || hdr == 1024 || hdr == 2048 || hdr == 4096 || (hdr % 4 == 0))) {
+                out.found = true;
+                out.highConfidence = true;
+                out.options.width = cfgW;
+                out.options.height = cfgH;
+                out.options.pixelType = candType;
+                out.options.bigEndian = hint ? hint->bigEndian : false;
+                out.options.headerBytes = static_cast<int>(hdr);
+                out.options.pixelSpacingMm = cfgSpacing;
+                out.summary = QStringLiteral("config.txt: %1×%2, %3, header=%4 B")
+                                  .arg(cfgW).arg(cfgH)
+                                  .arg(QString::fromLatin1(pixelInfo(candType).name))
+                                  .arg(hdr);
+                return out;
+            }
+        }
+    }
+
+    // 2. Probe header offsets + types via guessRawImageDimensions()
+    QList<int> headers;
+    if (hint && hint->headerBytes >= 0) headers << hint->headerBytes;
+    for (int h : {256, 0, 512, 1024, 2048}) {
+        if (!headers.contains(h)) headers << h;
+    }
+    QList<RawPixelType> types;
+    if (hint) types << hint->pixelType;
+    for (auto tp : {RawPixelType::Float32, RawPixelType::UInt16, RawPixelType::Int16, RawPixelType::UInt8}) {
+        if (!types.contains(tp)) types << tp;
+    }
+    const bool bigEndian = hint ? hint->bigEndian : false;
+    int bestScore = -1;
+    for (int hdr : headers) {
+        if (hdr < 0 || hdr >= fileBytes) continue;
+        for (auto tp : types) {
+            auto cands = guessRawImageDimensions(path, hdr, tp, bigEndian);
+            if (!cands.empty() && cands.front().score > bestScore) {
+                bestScore = cands.front().score;
+                out.found = true;
+                out.highConfidence = (hdr > 0 && bestScore >= 120 && cands.front().slices == 1);
+                out.options.width = cands.front().width;
+                out.options.height = cands.front().height;
+                out.options.pixelType = tp;
+                out.options.bigEndian = bigEndian;
+                out.options.headerBytes = hdr;
+                out.options.pixelSpacingMm = cfgSpacing;
+                out.summary = QStringLiteral("%1×%2, %3, header=%4 B (%5)")
+                                  .arg(out.options.width).arg(out.options.height)
+                                  .arg(QString::fromLatin1(pixelInfo(tp).name))
+                                  .arg(hdr)
+                                  .arg(cands.front().source);
+            }
+        }
+    }
+    return out;
 }
 
 } // namespace ct::io

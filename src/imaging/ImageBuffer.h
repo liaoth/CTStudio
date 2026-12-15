@@ -92,7 +92,16 @@ public:
     std::size_t byteCount() const noexcept {
         return storage_ ? storage_->strideBytes * static_cast<std::size_t>(storage_->height) : 0;
     }
+    double dynamicRangeMin() const noexcept;
     double dynamicRangeMax() const noexcept;
+    bool isSignedFormat() const noexcept;
+    bool isFloatFormat() const noexcept { return format() == PixelFormat::Float32; }
+    static io::RawPixelType toRawPixelType(PixelFormat fmt) noexcept;
+    static PixelFormat fromRawPixelType(io::RawPixelType t) noexcept;
+    static ImageBuffer fromNativePlane(
+        io::NativePlane plane,
+        IntensitySemantics semantics = IntensitySemantics::RawDetectorCounts);
+    ImageBuffer withNativeMetadata(const io::ImageDataDescriptor *templateMeta = nullptr) const;
 
     const std::uint8_t *rawBytes() const noexcept { return storage_ ? storage_->data : nullptr; }
     const std::uint8_t *constRowPtr(int y) const noexcept {

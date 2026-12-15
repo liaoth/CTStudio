@@ -53,6 +53,7 @@ public:
     QString newImage();
     bool openFile(const QString &path);
     bool openRawFile(const QString &path);
+    bool openRawOrCustomSmart(const QString &path, bool asyncFromExplorer = false);
     bool openSample(int index, QString *createdId = nullptr);
     ImageWindow *activeImage() const;
     void openDemoImages();
@@ -115,6 +116,7 @@ private:
 
     quint64 explorerVersion_ = 0;
     QHash<QString, io::LoadedCtImage> decoded_;
+    QHash<QString, io::RawImportOptions> recentRawByDir_;
     QPointer<FileExplorerPanel> fileExplorer_;
     QPointer<FilterParameterDialog> filterDialog_;
     QPointer<MetrologySettingsDialog> metrologyDialog_;

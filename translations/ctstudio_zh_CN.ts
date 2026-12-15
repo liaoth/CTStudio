@@ -8,6 +8,23 @@
     <message><source>Cannot read directory</source><translation>无法读取目录</translation></message>
     <message><source>Loading…</source><translation>正在加载…</translation></message>
     <message><source>%1 × %2 | %3 · %4 bit | %5 … %6 | Min … Max %7 | W %8 · L %9</source><translation>%1 × %2 | %3 · 有效 %4 位 | 类型 %5 … %6 | 实测 %7 | W %8 · L %9</translation></message>
+    <message><source>%1 × %2 | %3 | %4-bit | Type %5 | Actual %6 | W %7 | L %8</source><translation>%1 × %2 | %3 | 有效位 %4 | 类型范围 %5 | 实际范围 %6 | W %7 | L %8</translation></message>
+    <message><source>(%1, %2) · Raw %3 · Cal %4%5 · Screen %6/255</source><translation>(%1, %2) · 原始 %3 · 标定 %4%5 · 屏幕灰度 %6/255</translation></message>
+    <message><source>(%1, %2) · Raw %3 · Screen %4/255</source><translation>(%1, %2) · 原始 %3 · 屏幕灰度 %4/255</translation></message>
+    <message><source>(%1, %2) · Raw %3</source><translation>(%1, %2) · 原始 %3</translation></message>
+    <message><source>Full Info</source><translation>详情</translation></message>
+    <message><source>Brief</source><translation>精简</translation></message>
+    <message><source>Toggle full image info (data type, valid bits, range, W/L, calibrated &amp; screen values)</source><translation>切换完整图像信息（数据类型、有效位、范围、窗宽窗位、标定值与屏幕灰度）</translation></message>
+    <message><source>Opened RAW %1 (%2)</source><translation>已打开 RAW 图像 %1（%2）</translation></message>
+    <message><source>Send to Batch Center…</source><translation>转入批量处理中心…</translation></message>
+    <message><source>Transfer current registration / stitching / HDR settings and inputs into Batch Processing Center</source><translation>将当前配准 / 拼接 / HDR 参数与输入图像一键带入批量处理中心</translation></message>
+    <message><source>Reset W/L or switch display range preset (Full Type / Actual / Percentile / Sequence)</source><translation>重置窗宽窗位，或下拉一键切换完整类型范围 / 实际范围 / 百分位范围 / 序列统一范围</translation></message>
+    <message><source>Full Type Range</source><translation>完整类型范围</translation></message>
+    <message><source>Actual Finite Range</source><translation>实际范围 (Min–Max)</translation></message>
+    <message><source>Percentile Range</source><translation>百分位范围</translation></message>
+    <message><source>Sequence Unified Range</source><translation>序列统一范围</translation></message>
+    <message><source>Toggle raw stored values vs DICOM/NIfTI calibrated values (Rescale Slope/Intercept)</source><translation>切换原始存储值与 DICOM/NIfTI 标定值（Rescale Slope/Intercept）显示</translation></message>
+    <message><source>This format cannot losslessly save original pixels. Use Batch Conversion to choose a target pixel type.</source><translation>此格式无法无损保存原始像素。请通过批量转换明确选择目标类型。</translation></message>
     <message><source>Batch Processing</source><translation>批量处理</translation></message>
     <message><source>Batch Convert</source><translation>批量转换</translation></message>
     <message><source>Batch Crop</source><translation>批量裁剪</translation></message>

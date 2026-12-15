@@ -37,6 +37,26 @@ struct ImageDataDescriptor {
         int b = pixelInfo(type).bytes;
         return b == 3 ? 4 : b;
     }
+    bool isSigned() const noexcept { return pixelInfo(type).negative; }
+    bool isFloat() const noexcept { return type == RawPixelType::Float32; }
+    bool hasCalibration() const noexcept {
+        return std::isfinite(slope) && slope != 0.0 &&
+               (std::abs(slope - 1.0) > 1e-12 || std::abs(intercept) > 1e-12 || !unit.isEmpty());
+    }
+    double calibrated(double raw) const noexcept { return raw * slope + intercept; }
+    double rawFromCalibrated(double cal) const noexcept {
+        return (std::isfinite(slope) && slope != 0.0) ? ((cal - intercept) / slope) : cal;
+    }
+    const void *nativeDataPtr() const noexcept {
+        if (!counts.isNull()) return counts.constBits();
+        return storage.isEmpty() ? nullptr : static_cast<const void *>(storage.constData());
+    }
+    std::size_t nativeRowStrideBytes() const noexcept {
+        if (!counts.isNull()) return static_cast<std::size_t>(counts.bytesPerLine());
+        return static_cast<std::size_t>(width) * static_cast<std::size_t>(stride());
+    }
+    double typeMinimum() const { return minimum(); }
+    double typeMaximum() const { return maximum(); }
     double minimum() const {
         return type == RawPixelType::Float32 ? -double(std::numeric_limits<float>::max())
                : pixelInfo(type).negative    ? -std::ldexp(1., bits - 1)

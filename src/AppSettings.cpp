@@ -253,6 +253,8 @@ void AppSettings::setExportContent(int content) {
 }
 bool AppSettings::showPixelProbe() const { return boolValue("image/showPixelProbe", true); }
 void AppSettings::setShowPixelProbe(bool enabled) { setBoolValue("image/showPixelProbe", enabled); }
+bool AppSettings::showFullImageStatus() const { return boolValue("image/showFullImageStatus", false); }
+void AppSettings::setShowFullImageStatus(bool enabled) { setBoolValue("image/showFullImageStatus", enabled); }
 bool AppSettings::notificationsEnabled() const { return boolValue("notifications/enabled", true); }
 void AppSettings::setNotificationsEnabled(bool enabled) { setBoolValue("notifications/enabled", enabled); }
 bool AppSettings::notificationSound() const { return boolValue("notifications/sound", false); }

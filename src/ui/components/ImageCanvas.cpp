@@ -1,6 +1,7 @@
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/ImageCanvasInternal.h"
 #include "ui/viewport/OpenGLImageViewport.h"
+#include "imaging/DisplayPreparationService.h"
 #include "AppSettings.h"
 #include "ui/theme/ThemeManager.h"
 #include "io/CtImageCodec.h"
@@ -127,7 +128,7 @@ void ImageCanvas::syncRendererState(bool bufferChanged) {
     rp.smoothFiltering = (state_.zoom < 4.0);
     rp.pseudocolor = pseudocolorLut_;
     rp.highlightSaturation = highlightSaturation_;
-    rp.highlightLow = 0.0;
+    rp.highlightLow = minimumValue();
     rp.highlightHigh = maximumValue();
     rp.defectOverlayRgba = defectOverlayRgba_;
     rp.showDefectOverlay = showDefectOverlay_;
@@ -210,18 +211,17 @@ void ImageCanvas::syncFromDocument(bool resetView, const io::LoadedCtImage *view
         resetWindowToImage();
         if (viewPreset) {
             if (const auto &d = viewPreset->native; d && d->finite) {
-                const auto lo = d->counts.isNull() ? 0. : d->low;
-                const auto hi = d->counts.isNull() ? (d->high > d->low ? 65535. : 0.) : d->high;
-                state_.center = (lo + hi) / 2;
-                state_.width = hi - lo + 1;
+                const double lo = d->low;
+                const double hi = d->high;
+                const bool isF = d->isFloat();
+                state_.center = lo + (hi - lo) * 0.5;
+                state_.width = std::max(isF ? 1e-6 : 1.0, (hi - lo) + (isF ? 0.0 : 1.0));
             }
-            if (viewPreset->hasWindowPreset && viewPreset->windowWidth > 0.0) {
-                const auto d = viewPreset->native;
-                state_.center = std::clamp(d ? (viewPreset->windowCenter - d->offset()) / d->scale()
-                                             : viewPreset->windowCenter,
-                                           0.0, maximumValue());
-                state_.width = detail::canvas::clampWindowWidth(
-                    viewPreset->windowWidth / (d ? d->scale() : 1.), maximumValue());
+            if (viewPreset->hasWindowPreset && viewPreset->windowWidth > 0.0 &&
+                std::isfinite(viewPreset->windowCenter) && std::isfinite(viewPreset->windowWidth)) {
+                state_.center = viewPreset->windowCenter;
+                state_.width = viewPreset->windowWidth;
+                clampWindowCenterAndWidth(state_.center, state_.width);
             }
             if (viewPreset->hasGammaInvert) {
                 state_.gamma = std::clamp(viewPreset->gamma, 0.05, 10.0);
@@ -338,9 +338,10 @@ void ImageCanvas::presentPreparedDisplay(const QImage &display,
 
 void ImageCanvas::syncWindowStateWithoutRebuild(double center, double width,
                                                 double gamma, bool invert) {
-    const double maximum = maximumValue();
-    state_.center = std::clamp(center, 0.0, maximum);
-    state_.width = detail::canvas::clampWindowWidth(width, maximum);
+    double c = center, w = width;
+    clampWindowCenterAndWidth(c, w);
+    state_.center = c;
+    state_.width = w;
     state_.gamma = std::clamp(gamma, 0.05, 10.0);
     state_.invert = invert;
     ++displayMappingVersion_;
@@ -660,75 +661,52 @@ void ImageCanvas::autoWindowLevel(double lowPct, double highPct) {
         autoWindowLevelMinMax();
         return;
     }
-
-    if (auto d = buf.native; d && d->counts.isNull() && d->finite) {
-        std::vector<double> values;
-        values.reserve(size_t(d->finite));
-        for (int y = 0; y < d->height; ++y)
-            for (int x = 0; x < d->width; ++x) {
-                const double v = d->value(x, y);
-                if (std::isfinite(v))
-                    values.push_back(v);
-            }
-        auto pct = [&](double q) {
-            auto it = values.begin() + size_t((values.size() - 1) * q);
-            std::nth_element(values.begin(), it, values.end());
-            return (*it - d->offset()) / d->scale();
-        };
-        const double lo = pct(lp), hi = pct(hp);
-        applyWindowLevel((lo + hi) * .5, hi - lo + 1, state_.gamma, state_.invert);
-        return;
-    }
-    const bool is16 = (buf.format() != imaging::PixelFormat::Gray8);
-    const int nBins = is16 ? 65536 : 256;
-    std::vector<std::uint64_t> hist(static_cast<std::size_t>(nBins), 0);
-    const int w = buf.width();
-    const int h = buf.height();
-    const std::uint64_t total = static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h);
-    if (total == 0) return;
-
-    for (int y = 0; y < h; ++y) {
-        const auto *row = buf.constRowPtr(y);
-        if (buf.format() == imaging::PixelFormat::Gray16) {
-            const auto *p16 = reinterpret_cast<const std::uint16_t *>(row);
-            for (int x = 0; x < w; ++x) ++hist[p16[x]];
-        } else if (buf.format() == imaging::PixelFormat::Gray8) {
-            for (int x = 0; x < w; ++x) ++hist[row[x]];
-        } else {
-            const auto *pf = reinterpret_cast<const float *>(row);
-            for (int x = 0; x < w; ++x) {
-                const int b = std::clamp(static_cast<int>(std::lround(pf[x])), 0, 65535);
-                ++hist[static_cast<std::size_t>(b)];
-            }
-        }
-    }
-
-    auto findQuantile = [&](double q) -> double {
-        const std::uint64_t target = static_cast<std::uint64_t>(q * static_cast<double>(total - 1));
-        std::uint64_t acc = 0;
-        for (int i = 0; i < nBins; ++i) {
-            acc += hist[static_cast<std::size_t>(i)];
-            if (acc > target) return static_cast<double>(i);
-        }
-        return static_cast<double>(nBins - 1);
-    };
-
-    const double lo = findQuantile(lp);
-    const double hi = findQuantile(hp);
-    const double span = std::max(16.0, hi - lo);
-    applyWindowLevel(lo + span * 0.5, span, state_.gamma, state_.invert);
+    const auto mapped = imaging::DisplayPreparationService::computeAutoWindowLevel(
+        buf, lp, hp, state_.gamma, state_.invert);
+    applyWindowLevel(mapped.center, mapped.width, state_.gamma, state_.invert);
 }
 
 void ImageCanvas::autoWindowLevelMinMax() {
     if (!hasImage()) return;
-    if (auto d = activeBuffer().native; d && d->finite) {
-        const auto lo = (d->low - d->offset()) / d->scale(), hi = (d->high - d->offset()) / d->scale();
-        applyWindowLevel((lo + hi) / 2, hi - lo + 1, state_.gamma, state_.invert);
+    const auto &buf = activeBuffer();
+    const bool isF = buf.isFloatFormat();
+    if (auto d = buf.native; d && d->finite > 0) {
+        const double span = std::max(isF ? 1e-6 : 1.0, (d->high - d->low) + (isF ? 0.0 : 1.0));
+        applyWindowLevel(d->low + (d->high - d->low) * 0.5, span, state_.gamma, state_.invert);
         return;
     }
     if (!stats_.valid) recomputeStats();
-    const double span = std::max(16.0, stats_.maxVal - stats_.minVal);
-    applyWindowLevel(stats_.minVal + span * 0.5, span, state_.gamma, state_.invert);
+    const double span = std::max(isF ? 1e-6 : 16.0, stats_.maxVal - stats_.minVal);
+    applyWindowLevel(stats_.minVal + (stats_.maxVal - stats_.minVal) * 0.5, span, state_.gamma, state_.invert);
+}
+
+void ImageCanvas::applyWindowLevelFullTypeRange() {
+    if (!hasImage()) return;
+    const auto &buf = activeBuffer();
+    if (buf.isFloatFormat()) {
+        // Float32 full IEEE range (±3.4e38) is meaningless for display; use actual finite range.
+        autoWindowLevelMinMax();
+        return;
+    }
+    const double lo = minimumValue();
+    const double hi = maximumValue();
+    const double span = std::max(1.0, (hi - lo) + 1.0);
+    applyWindowLevel(lo + (hi - lo) * 0.5, span, state_.gamma, state_.invert);
+}
+
+void ImageCanvas::applyWindowLevelSequenceRange(double lo, double hi) {
+    if (!hasImage() || !std::isfinite(lo) || !std::isfinite(hi)) return;
+    if (hi < lo) std::swap(lo, hi);
+    const bool isF = activeBuffer().isFloatFormat();
+    const double span = std::max(isF ? 1e-6 : 1.0, (hi - lo) + (isF ? 0.0 : 1.0));
+    applyWindowLevel(lo + (hi - lo) * 0.5, span, state_.gamma, state_.invert);
+}
+
+void ImageCanvas::setUseCalibratedDisplay(bool calibrated) {
+    if (useCalibratedDisplay_ == calibrated) return;
+    useCalibratedDisplay_ = calibrated;
+    requestViewportRepaint(false, true);
+    notifyStateChanged();
 }
 
 bool ImageCanvas::autoWindowLevelFromSelectedRoi(double lowPct, double highPct) {
@@ -747,62 +725,28 @@ bool ImageCanvas::autoWindowLevelFromSelectedRoi(double lowPct, double highPct) 
     }
     if (!roi) return false;
 
-    const cv::Mat mat = buf.readOnlyMatView();
-    const cv::Mat mask = proc::buildMeasurementMask(*roi, mat.size());
+    const cv::Mat mask = proc::buildMeasurementMask(*roi, cv::Size(buf.width(), buf.height()));
     if (mask.empty() || cv::countNonZero(mask) <= 0) return false;
 
-    if (mat.depth() == CV_32F) {
-        std::vector<double> vals;
-        for (int y = 0; y < mat.rows; ++y) {
-            const auto *mRow = mask.ptr<std::uint8_t>(y);
-            const auto *sRow = mat.ptr<float>(y);
-            for (int x = 0; x < mat.cols; ++x) {
-                if (mRow[x] && std::isfinite(sRow[x])) {
-                    vals.push_back(static_cast<double>(sRow[x]));
-                }
-            }
-        }
-        if (vals.empty()) return false;
-        std::sort(vals.begin(), vals.end());
-        const std::size_t n = vals.size();
-        const double lo = vals[static_cast<std::size_t>(std::clamp(lowPct, 0.0, 1.0) * static_cast<double>(n - 1))];
-        const double hi = vals[static_cast<std::size_t>(std::clamp(highPct, 0.0, 1.0) * static_cast<double>(n - 1))];
-        const double span = std::max(16.0, hi - lo);
-        applyWindowLevel(lo + span * 0.5, span, state_.gamma, state_.invert);
-        return true;
-    }
-
-    const int nBins = (mat.depth() == CV_16U) ? 65536 : 256;
-    std::vector<std::uint64_t> hist(static_cast<std::size_t>(nBins), 0);
-    std::uint64_t total = 0;
-    for (int y = 0; y < mat.rows; ++y) {
+    std::vector<double> vals;
+    for (int y = 0; y < buf.height(); ++y) {
         const auto *mRow = mask.ptr<std::uint8_t>(y);
-        if (mat.depth() == CV_16U) {
-            const auto *sRow = mat.ptr<std::uint16_t>(y);
-            for (int x = 0; x < mat.cols; ++x) {
-                if (mRow[x]) { ++hist[sRow[x]]; ++total; }
-            }
-        } else {
-            const auto *sRow = mat.ptr<std::uint8_t>(y);
-            for (int x = 0; x < mat.cols; ++x) {
-                if (mRow[x]) { ++hist[sRow[x]]; ++total; }
+        for (int x = 0; x < buf.width(); ++x) {
+            if (!mRow[x]) continue;
+            double v = 0.0;
+            if (buf.samplePixel(x, y, &v) && std::isfinite(v)) {
+                vals.push_back(v);
             }
         }
     }
-    if (total == 0) return false;
-    auto findQ = [&](double q) -> double {
-        const std::uint64_t target = static_cast<std::uint64_t>(std::clamp(q, 0.0, 1.0) * static_cast<double>(total - 1));
-        std::uint64_t acc = 0;
-        for (int i = 0; i < nBins; ++i) {
-            acc += hist[static_cast<std::size_t>(i)];
-            if (acc > target) return static_cast<double>(i);
-        }
-        return static_cast<double>(nBins - 1);
-    };
-    const double lo = findQ(lowPct);
-    const double hi = findQ(highPct);
-    const double span = std::max(16.0, hi - lo);
-    applyWindowLevel(lo + span * 0.5, span, state_.gamma, state_.invert);
+    if (vals.empty()) return false;
+    std::sort(vals.begin(), vals.end());
+    const std::size_t n = vals.size();
+    const double lo = vals[static_cast<std::size_t>(std::clamp(lowPct, 0.0, 1.0) * static_cast<double>(n - 1))];
+    const double hi = vals[static_cast<std::size_t>(std::clamp(highPct, 0.0, 1.0) * static_cast<double>(n - 1))];
+    const bool isF = buf.isFloatFormat();
+    const double span = std::max(isF ? 1e-6 : 1.0, (hi - lo) + (isF ? 0.0 : 1.0));
+    applyWindowLevel(lo + (hi - lo) * 0.5, span, state_.gamma, state_.invert);
     return true;
 }
 
@@ -810,154 +754,33 @@ ImageCanvas::DetailedHistogram ImageCanvas::computeDetailedHistogram(int numBins
     DetailedHistogram out;
     const auto &buf = activeBuffer();
     if (buf.isNull()) return out;
-    const int bins = std::clamp(numBins, 32, 1024);
-
-    // Fast path: reuse cached per-buffer 256-bin stats for full-image requests!
-    if (!selectedRoiOnly && bins == 256) {
-        const auto cached = document()->statsForBuffer(buf);
-        if (cached.valid && static_cast<int>(cached.hist256.size()) == 256) {
-            out.valid = true;
-            out.usingRoi = false;
-            out.scopeLabel = QCoreApplication::translate("CtStudio", "Full Image (%1×%2)").arg(buf.width()).arg(buf.height());
-            out.rangeMax = cached.rangeMax;
-            out.minVal = cached.minVal;
-            out.maxVal = cached.maxVal;
-            out.meanVal = cached.meanVal;
-            out.stdDev = cached.stdDev;
-            out.medianVal = cached.medianVal;
-            out.p05Val = cached.p05Val;
-            out.p95Val = cached.p95Val;
-            out.saturatedRatio = cached.saturatedRatio;
-            out.bins = cached.hist256;
-            return out;
-        }
-    }
-
-    out.bins.assign(static_cast<std::size_t>(bins), 0u);
-    out.rangeMax = maximumValue();
-
-    const cv::Mat mat = buf.readOnlyMatView();
-    cv::Mat mask;
+    std::optional<proc::MeasurementItem> roi;
     if (selectedRoiOnly) {
         for (const auto &m : measurements()) {
             if (m.id == selectedMeasurementId_) {
-                mask = proc::buildMeasurementMask(m, mat.size());
-                if (!mask.empty() && cv::countNonZero(mask) > 0) {
-                    out.usingRoi = true;
-                    out.scopeLabel = QStringLiteral("ROI #%1 (%2)").arg(m.id).arg(proc::measurementKindName(m.kind));
-                }
+                roi = m;
                 break;
             }
         }
     }
-    if (!out.usingRoi) {
-        out.scopeLabel = QCoreApplication::translate("CtStudio", "Full Image (%1×%2)").arg(mat.cols).arg(mat.rows);
-    }
-
-    if (mat.depth() == CV_32F) {
-        std::vector<double> vals;
-        double sumF = 0.0;
-        double sumSqF = 0.0;
-        std::uint64_t satCountF = 0;
-        const double satThreshF = out.rangeMax * 0.995;
-        const double invRange = 1.0 / std::max(1.0, out.rangeMax);
-        for (int y = 0; y < mat.rows; ++y) {
-            const auto *mRow = out.usingRoi ? mask.ptr<std::uint8_t>(y) : nullptr;
-            const auto *sRow = mat.ptr<float>(y);
-            for (int x = 0; x < mat.cols; ++x) {
-                if (mRow && !mRow[x]) continue;
-                const float fv = sRow[x];
-                if (!std::isfinite(fv)) continue;
-                const double dv = static_cast<double>(fv);
-                vals.push_back(dv);
-                sumF += dv;
-                sumSqF += dv * dv;
-                if (dv >= satThreshF) ++satCountF;
-                const double norm = std::clamp(dv * invRange, 0.0, 1.0);
-                const int b = std::clamp(static_cast<int>(norm * (bins - 1)), 0, bins - 1);
-                ++out.bins[static_cast<std::size_t>(b)];
-            }
-        }
-        if (vals.empty()) return out;
-        std::sort(vals.begin(), vals.end());
-        const std::size_t n = vals.size();
-        const double invN = 1.0 / static_cast<double>(n);
-        out.valid = true;
-        out.minVal = vals.front();
-        out.maxVal = vals.back();
-        out.meanVal = sumF * invN;
-        out.stdDev = std::sqrt(std::max(0.0, sumSqF * invN - out.meanVal * out.meanVal));
-        out.p05Val = vals[static_cast<std::size_t>(0.05 * static_cast<double>(n - 1))];
-        out.medianVal = vals[n / 2];
-        out.p95Val = vals[static_cast<std::size_t>(0.95 * static_cast<double>(n - 1))];
-        out.saturatedRatio = static_cast<double>(satCountF) / static_cast<double>(n);
-        return out;
-    }
-
-    const int fullLevels = (mat.depth() == CV_16U) ? 65536 : 256;
-    std::vector<std::uint64_t> fullHist(static_cast<std::size_t>(fullLevels), 0);
-    std::uint64_t total = 0;
-    std::uint64_t sum = 0;
-    double sumSq = 0.0;
-    std::uint64_t satCount = 0;
-    const double satThresh = out.rangeMax * 0.995;
-    double minV = out.rangeMax;
-    double maxV = 0.0;
-
-    for (int y = 0; y < mat.rows; ++y) {
-        const auto *mRow = out.usingRoi ? mask.ptr<std::uint8_t>(y) : nullptr;
-        if (mat.depth() == CV_16U) {
-            const auto *sRow = mat.ptr<std::uint16_t>(y);
-            for (int x = 0; x < mat.cols; ++x) {
-                if (mRow && !mRow[x]) continue;
-                const std::uint16_t v = sRow[x];
-                ++fullHist[v];
-                const int b = std::min(bins - 1, static_cast<int>((static_cast<std::uint64_t>(v) * bins) / 65536ULL));
-                ++out.bins[static_cast<std::size_t>(b)];
-                if (v < minV) minV = v;
-                if (v > maxV) maxV = v;
-                sum += v;
-                sumSq += static_cast<double>(v) * static_cast<double>(v);
-                if (v >= satThresh) ++satCount;
-                ++total;
-            }
-        } else {
-            const auto *sRow = mat.ptr<std::uint8_t>(y);
-            for (int x = 0; x < mat.cols; ++x) {
-                if (mRow && !mRow[x]) continue;
-                const std::uint8_t v = sRow[x];
-                ++fullHist[v];
-                const int b = std::min(bins - 1, (static_cast<int>(v) * bins) / 256);
-                ++out.bins[static_cast<std::size_t>(b)];
-                if (v < minV) minV = v;
-                if (v > maxV) maxV = v;
-                sum += v;
-                sumSq += static_cast<double>(v) * static_cast<double>(v);
-                if (v >= satThresh) ++satCount;
-                ++total;
-            }
-        }
-    }
-    if (total == 0) return out;
-    auto findQ = [&](double q) -> double {
-        const std::uint64_t target = static_cast<std::uint64_t>(q * static_cast<double>(total - 1));
-        std::uint64_t acc = 0;
-        for (int i = 0; i < fullLevels; ++i) {
-            acc += fullHist[static_cast<std::size_t>(i)];
-            if (acc > target) return static_cast<double>(i);
-        }
-        return static_cast<double>(fullLevels - 1);
-    };
-
-    out.valid = true;
-    out.minVal = minV;
-    out.maxVal = maxV;
-    out.meanVal = static_cast<double>(sum) / static_cast<double>(total);
-    out.stdDev = std::sqrt(std::max(0.0, sumSq / static_cast<double>(total) - out.meanVal * out.meanVal));
-    out.p05Val = findQ(0.05);
-    out.medianVal = findQ(0.50);
-    out.p95Val = findQ(0.95);
-    out.saturatedRatio = static_cast<double>(satCount) / static_cast<double>(total);
+    const auto cached = (!selectedRoiOnly && numBins == 256) ? document()->statsForBuffer(buf)
+                                                             : imaging::CachedBufferStats{};
+    const auto res = imaging::DisplayPreparationService::computeDetailedHistogramSync(
+        buf, numBins, roi, cached.valid ? &cached : nullptr);
+    out.valid = res.valid;
+    out.usingRoi = res.usingRoi;
+    out.scopeLabel = res.scopeLabel;
+    out.rangeMin = res.rangeMin;
+    out.rangeMax = res.rangeMax;
+    out.minVal = res.minVal;
+    out.maxVal = res.maxVal;
+    out.meanVal = res.meanVal;
+    out.stdDev = res.stdDev;
+    out.medianVal = res.medianVal;
+    out.p05Val = res.p05Val;
+    out.p95Val = res.p95Val;
+    out.saturatedRatio = res.saturatedRatio;
+    out.bins = res.bins;
     return out;
 }
 
@@ -1009,14 +832,54 @@ void ImageCanvas::setHistogramOverlayVisible(bool visible) {
     requestViewportRepaint(true);
 }
 
+double ImageCanvas::minimumValue() const {
+    return minimumRawValue();
+}
+
 double ImageCanvas::maximumValue() const {
     return maximumRawValue();
 }
 
+void ImageCanvas::clampWindowCenterAndWidth(double &center, double &width) const {
+    const auto &buf = activeBuffer();
+    const bool isF = buf.isFloatFormat();
+    double lo = minimumValue();
+    double hi = maximumValue();
+    if (isF) {
+        if (auto d = buf.native; d && d->finite > 0) {
+            const double span = std::max(1e-3, d->high - d->low);
+            lo = d->low - span * 2.0;
+            hi = d->high + span * 2.0;
+        } else if (stats_.valid) {
+            const double span = std::max(1e-3, stats_.maxVal - stats_.minVal);
+            lo = stats_.minVal - span * 2.0;
+            hi = stats_.maxVal + span * 2.0;
+        } else {
+            lo = -1e18;
+            hi = 1e18;
+        }
+    }
+    const double span = std::isfinite(hi - lo) ? std::max(isF ? 1e-6 : 1.0, hi - lo) : 1e18;
+    center = std::isfinite(center) ? std::clamp(center, lo, hi) : (lo + (hi - lo) * 0.5);
+    width = detail::canvas::clampWindowWidth(width, span, isF);
+}
+
 void ImageCanvas::resetWindowToImage() {
-    const double maximum = maximumValue();
-    state_.center = maximum * 0.5;
-    state_.width = maximum + 1.0;
+    const auto &buf = activeBuffer();
+    if (buf.isFloatFormat()) {
+        if (auto d = buf.native; d && d->finite > 0) {
+            state_.center = d->low + (d->high - d->low) * 0.5;
+            state_.width = std::max(1e-6, d->high - d->low);
+        } else {
+            state_.center = 0.5;
+            state_.width = 1.0;
+        }
+    } else {
+        const double lo = minimumValue();
+        const double hi = maximumValue();
+        state_.center = lo + (hi - lo) * 0.5;
+        state_.width = std::max(1.0, (hi - lo) + 1.0);
+    }
     state_.gamma = std::clamp(AppSettings::instance().defaultGamma(), 0.05, 10.0);
     state_.invert = false;
 }
@@ -1030,7 +893,16 @@ void ImageCanvas::rebuildDisplay() {
         displayedMappingVersion_ = 0;
         return;
     }
-    const bool is16 = (buf.format() != imaging::PixelFormat::Gray8);
+    const auto fmt = buf.format();
+    if (fmt != imaging::PixelFormat::Gray8 && fmt != imaging::PixelFormat::Gray16) {
+        display_ = imaging::DisplayPreparationService::renderDisplayImage(
+            buf, {state_.center, state_.width, state_.gamma, state_.invert});
+        displayDirty_ = false;
+        displayedBufferId_ = buf.bufferId();
+        displayedMappingVersion_ = displayMappingVersion_;
+        return;
+    }
+    const bool is16 = (fmt == imaging::PixelFormat::Gray16);
     if (!is16 && !state_.invert && state_.gamma == 1.0 &&
         std::abs(state_.center - 127.5) < 1e-6 &&
         std::abs(state_.width - 256.0) < 1e-6) {
@@ -1167,15 +1039,13 @@ void ImageCanvas::setViewState(const ViewState &state, bool notify) {
         if (notify) notifyStateChanged();
         return;
     }
-    const double maximum = maximumValue();
     state_.zoom = std::clamp(
         std::isfinite(state.zoom) ? state.zoom : 1.0, detail::canvas::kMinimumZoom, detail::canvas::kMaximumZoom);
     state_.panX = std::isfinite(state.panX) ? state.panX : 0.0;
     state_.panY = std::isfinite(state.panY) ? state.panY : 0.0;
-    const double newCenter = std::clamp(
-        std::isfinite(state.center) ? state.center : maximum * 0.5, 0.0, maximum);
-    const double newWidth = detail::canvas::clampWindowWidth(
-        std::isfinite(state.width) ? state.width : maximum + 1.0, maximum);
+    double newCenter = std::isfinite(state.center) ? state.center : state_.center;
+    double newWidth = std::isfinite(state.width) ? state.width : state_.width;
+    clampWindowCenterAndWidth(newCenter, newWidth);
     const double newGamma = std::clamp(
         std::isfinite(state.gamma) ? state.gamma : 1.0, 0.05, 10.0);
     const bool displayDirty = display_.isNull() ||
@@ -1243,9 +1113,10 @@ void ImageCanvas::applyWindowLevel(double center, double width, double gamma,
         notifyStateChanged();
         return;
     }
-    const double maximum = maximumValue();
-    state_.center = std::clamp(center, 0.0, maximum);
-    state_.width = detail::canvas::clampWindowWidth(width, maximum);
+    double newC = center, newW = width;
+    clampWindowCenterAndWidth(newC, newW);
+    state_.center = newC;
+    state_.width = newW;
     state_.gamma = std::clamp(gamma, 0.05, 10.0);
     state_.invert = invert;
     ++displayMappingVersion_;

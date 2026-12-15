@@ -3,12 +3,15 @@
 #include "ui/theme/IconManager.h"
 #include <QAbstractItemModel>
 #include <QCollator>
+#include <QCoreApplication>
 #include <QDirIterator>
+#include <QMetaObject>
 #include <QThreadPool>
 #include <QTimer>
-#include <QCoreApplication>
+#include <algorithm>
 #include <atomic>
 #include <memory>
+#include <numeric>
 #include <vector>
 
 namespace ct {
@@ -42,11 +45,23 @@ class DirectoryModel final : public QAbstractItemModel {
     QTimer pump_;
     int column_ = 0;
     bool descending_ = false, imagesOnly_ = false;
+    std::uint64_t sortEpoch_ = 0;
+
     Node *node(const QModelIndex &idx) const {
         return idx.isValid() ? static_cast<Node *>(idx.internalPointer()) : const_cast<Node *>(&root_);
     }
     QModelIndex asIndex(Node *n) const {
         return n && n != &root_ ? createIndex(n->row, 0, n) : QModelIndex{};
+    }
+    void collectLoadedNodes(Node *n, std::vector<Node *> &out) const {
+        if (!n)
+            return;
+        if (n->children.size() > 1)
+            out.push_back(n);
+        for (const auto &c : n->children) {
+            if (!c->children.empty())
+                collectLoadedNodes(c.get(), out);
+        }
     }
     void pump() {
         for (auto *n : std::as_const(pending_)) {
@@ -111,10 +126,13 @@ class DirectoryModel final : public QAbstractItemModel {
         if (role == Qt::ToolTipRole)
             return QDir::toNativeSeparators(e.path);
         if (role == Qt::DecorationRole && !idx.column())
-            return IconManager::instance().icon(e.directory                        ? "folder_open"
-                                                : io::isSupportedImagePath(e.path) ? "image"
-                                                                                   : "document",
-                                                16);
+            return IconManager::instance().icon(
+                e.directory ? "folder_open"
+                            : (io::isSupportedImagePath(e.path) || io::isRawBinaryPath(e.path) ||
+                               QFileInfo(e.path).suffix().compare(QStringLiteral("rvct"), Qt::CaseInsensitive) == 0)
+                                  ? "image"
+                                  : "document",
+                16);
         if (role == Qt::DisplayRole) {
             if (!idx.column())
                 return e.name;
@@ -124,6 +142,7 @@ class DirectoryModel final : public QAbstractItemModel {
         return {};
     }
     void stop() {
+        ++sortEpoch_;
         pump_.stop();
         for (auto *n : std::as_const(pending_)) {
             n->scan->canceled = true;
@@ -148,8 +167,89 @@ class DirectoryModel final : public QAbstractItemModel {
         if (column_ == column && descending_ == (order == Qt::DescendingOrder))
             return;
         column_ = column;
-        descending_ = order == Qt::DescendingOrder;
-        open(path(), imagesOnly_);
+        descending_ = (order == Qt::DescendingOrder);
+        if (!pending_.isEmpty()) {
+            open(path(), imagesOnly_);
+            return;
+        }
+        const std::uint64_t epoch = ++sortEpoch_;
+        std::vector<Node *> targets;
+        collectLoadedNodes(&root_, targets);
+        if (targets.empty())
+            return;
+
+        struct SortJob {
+            Node *parent = nullptr;
+            std::vector<Entry> items;
+            std::vector<int> order;
+        };
+        auto jobs = std::make_shared<std::vector<SortJob>>();
+        jobs->reserve(targets.size());
+        for (Node *parent : targets) {
+            SortJob j;
+            j.parent = parent;
+            j.items.reserve(parent->children.size());
+            for (const auto &c : parent->children)
+                j.items.push_back(c->item);
+            jobs->push_back(std::move(j));
+        }
+
+        const int col = column_;
+        const bool reverse = descending_;
+        QThreadPool::globalInstance()->start([this, jobs, epoch, col, reverse]() {
+            QCollator collator;
+            collator.setNumericMode(true);
+            collator.setCaseSensitivity(Qt::CaseInsensitive);
+            for (auto &j : *jobs) {
+                j.order.resize(j.items.size());
+                std::iota(j.order.begin(), j.order.end(), 0);
+                std::sort(j.order.begin(), j.order.end(), [&](int ia, int ib) {
+                    const auto &a = j.items[static_cast<std::size_t>(ia)];
+                    const auto &b = j.items[static_cast<std::size_t>(ib)];
+                    if (a.directory != b.directory)
+                        return a.directory;
+                    if (col == 1 && a.bytes != b.bytes)
+                        return reverse ? a.bytes > b.bytes : a.bytes < b.bytes;
+                    const int cmp = collator.compare(a.name, b.name);
+                    return reverse ? cmp > 0 : cmp < 0;
+                });
+            }
+            QMetaObject::invokeMethod(
+                this,
+                [this, jobs, epoch]() {
+                    if (epoch != sortEpoch_)
+                        return;
+                    emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+                    const QModelIndexList oldPersistent = persistentIndexList();
+                    QHash<Node *, int> newRowForNode;
+                    for (const auto &j : *jobs) {
+                        Node *parent = j.parent;
+                        if (parent->children.size() != j.order.size())
+                            continue;
+                        std::vector<std::unique_ptr<Node>> reordered;
+                        reordered.reserve(j.order.size());
+                        for (int newRow = 0; newRow < int(j.order.size()); ++newRow) {
+                            auto &child = parent->children[static_cast<std::size_t>(j.order[static_cast<std::size_t>(newRow)])];
+                            child->row = newRow;
+                            newRowForNode.insert(child.get(), newRow);
+                            reordered.push_back(std::move(child));
+                        }
+                        parent->children = std::move(reordered);
+                    }
+                    QModelIndexList newPersistent;
+                    newPersistent.reserve(oldPersistent.size());
+                    for (const QModelIndex &idx : oldPersistent) {
+                        auto *n = static_cast<Node *>(idx.internalPointer());
+                        if (n && newRowForNode.contains(n))
+                            newPersistent.append(createIndex(newRowForNode.value(n), idx.column(), n));
+                        else
+                            newPersistent.append(idx);
+                    }
+                    changePersistentIndexList(oldPersistent, newPersistent);
+                    emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+                },
+                Qt::QueuedConnection);
+        });
     }
     void load(const QModelIndex &idx) {
         auto *n = node(idx);
@@ -174,7 +274,10 @@ class DirectoryModel final : public QAbstractItemModel {
                     while (!job->canceled && it.hasNext()) {
                         auto f = it.nextFileInfo();
                         const bool folder = f.isDir();
-                        if (!folder && only && !io::isSupportedImagePath(f.filePath()))
+                        if (!folder && only &&
+                            !io::isSupportedImagePath(f.filePath()) &&
+                            !io::isRawBinaryPath(f.filePath()) &&
+                            f.suffix().compare(QStringLiteral("rvct"), Qt::CaseInsensitive) != 0)
                             continue;
                         list.append(Entry{f.absoluteFilePath(), f.fileName(), folder ? 0 : f.size(), folder});
                     }

@@ -377,13 +377,21 @@ if(MSVC)
         PROPERTIES COMPILE_OPTIONS "/W3")
 endif()
 option(CTSTUDIO_BATCH_CUDA "Build precision-checked CUDA batch conversion" OFF)
+set(_ct_cuda_bin_dir "")
 if(CTSTUDIO_BATCH_CUDA)
     enable_language(CUDA)
-    add_library(ct_batch_cuda STATIC src/processing/BatchCuda.cu)
-    set_target_properties(ct_batch_cuda PROPERTIES CUDA_STANDARD 17 CUDA_ARCHITECTURES "75;86;89")
-    target_compile_options(ct_batch_cuda PRIVATE --fmad=false)
+    find_package(CUDAToolkit REQUIRED)
+    add_library(ct_batch_cuda STATIC src/processing/BatchCuda.cu src/processing/BatchCuda.h)
+    target_include_directories(ct_batch_cuda PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    set_target_properties(ct_batch_cuda PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_ARCHITECTURES "75;86;89"
+        AUTOMOC OFF)
+    target_compile_options(ct_batch_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+    target_link_libraries(ct_batch_cuda PUBLIC CUDA::cudart CUDA::cufft)
     target_link_libraries(ct_image_processing PRIVATE ct_batch_cuda)
     target_compile_definitions(ct_image_processing PRIVATE CT_CUDA_BATCH=1)
+    set(_ct_cuda_bin_dir "${CUDAToolkit_BIN_DIR}")
 endif()
 target_compile_definitions(ct_image_processing PRIVATE CT_HAVE_OPENCV_STITCHING=1)
 target_link_libraries(ct_image_processing
@@ -496,12 +504,13 @@ endif()
 
 set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
 file(WRITE "${_ct_dll_manifest}"
-    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
+    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_cuda_bin_dir}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND "${CMAKE_COMMAND}"
             "-DCT_OUT_DIR=${CMAKE_BINARY_DIR}"
             "-DCT_OPENCV_BIN_DIR=$<TARGET_FILE_DIR:opencv_core>"
             "-DCT_ITK_BIN_DIR=${_ct_itk_bin_active}"
+            "-DCT_CUDA_BIN_DIR=${_ct_cuda_bin_dir}"
             "-DCT_ZLIB_DLL=${_ct_zlib_dll_active}"
             ${_ct_qt_test_dll_arg}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyRuntimeDlls.cmake"
@@ -853,6 +862,13 @@ if(CT_HAVE_ITK_BACKEND AND _ct_itk_bin_active AND EXISTS "${_ct_itk_bin_active}"
     install(DIRECTORY "${_ct_itk_bin_active}/"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         FILES_MATCHING PATTERN "*.dll")
+endif()
+if(CTSTUDIO_BATCH_CUDA AND _ct_cuda_bin_dir AND EXISTS "${_ct_cuda_bin_dir}")
+    install(DIRECTORY "${_ct_cuda_bin_dir}/"
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        FILES_MATCHING
+            PATTERN "cudart64_*.dll"
+            PATTERN "cufft64_*.dll")
 endif()
 install(FILES README.md DESTINATION .)
 if(EXISTS "${qwindowkit_SOURCE_DIR}/LICENSE")

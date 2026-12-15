@@ -1,5 +1,6 @@
 #pragma once
 
+#include "processing/BatchProcessing.h"
 #include "processing/CalibrationAlgorithms.h"
 #include "processing/FrequencyAndMultiImage.h"
 #include "processing/ItkAlgorithms.h"
@@ -227,6 +228,7 @@ public:
     std::function<quint64(const QString &, int, std::function<void()>)> onTaskBegin;
     std::function<void(quint64, int, const QString &)> onTaskUpdate;
     std::function<void(quint64)> onTaskFinish;
+    std::function<void(const proc::BatchProcessingPlan &)> onSendToBatchRequested;
 
 private:
     struct InputItem {

@@ -124,11 +124,15 @@ CtAutoExposure 的 AeosReview 用例覆盖取消与刷新竞争、取消后新�
 
 CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% → 100% 字号，检查文字区域与关闭、RAW 和算法页翻译。设置 CTSTUDIO_REVIEW_OUT 可保存截图。GroupLaunchersAndApplyBoundaries 检查仅写入修改值、重置清理和重复打开分组。WorkbenchKitTest.ShellShortcutsWorkAcrossRibbonPagesAndFloatingWindows 验证菜单图标跟随动作更新。
 
-## 原始数据及批量处理
+## 原始数据及批量处理（2026-12-14 v2 升级）
 
-在 Release 的 CtImageProcessingTest 中运行 `--gtest_filter=CtImageProcessing.*Native*:CtImageProcessing.*BatchStudio*:CtImageProcessing.BrowseLargeDirectory`。
+在 Release 的 `CtImageProcessingTest` 中除原有 36 项外新增 10 项专项验证（全套 46 项）：
 
-- NativeRawNineFormatsAndOrders 校验两种端序、九种类型和浮点异常。NativeLosslessFormats 遍历构建支持的科学格式及 PNG，检查像素和空间信息。
-- BatchStudioMapping、BatchStudioRecipeVolumeAndPause、BatchStudioBackendParity 验证整批映射、ROI 隔离边界、暂停、取消、恢复、缺失文件、配方、体数据及 CPU/CUDA 一致性。设置 CT_REQUIRE_CUDA=1 可要求实际命中 CUDA。
-- BrowseLargeDirectory 由 CT_BROWSE_TEST、CT_BROWSE_COUNT、CT_BROWSE_REPEAT 指定只读输入、条数和重试轮数。BatchStudioDirectory 由 CT_BATCH_SOURCE 和 CT_BATCH_RESULTS 指定真实 3001 张目录及独立输出路径，消耗大量磁盘空间。两项仅显式指定目录时进行现场读写。
-- BatchStudioUi 由 CT_BATCH_CAPTURES 指定截图目录，每个 QT_SCALE_FACTOR 生成双语、四主题的 48 张截图。CtMigration.RibbonMatrix 仍按 1280 项验收，文件页现为 5 组，全部页签共 36 个角标。设备测试沿用独立模拟工程。
+- `NativeRawNineFormatsAndOrders` / `NativeLosslessFormats` / `NativeNineFormatsPipelineAndDisplay`：验证全部 9 种像素类型、大小端、有效位数、负值与 NaN/±Inf 贯穿 `ImageBuffer`、`ImageDocument::computeBufferStats` 与 `DisplayPreparationService` 显示映射。
+- `ExtendedCodecsDicomDeidNiftiQformAnd24Bit`：验证 DICOM 去标识化标签与 3D 空间原点往返、24 位大小端三字节 RAW 往返与 NIfTI-1 `qform` 四元数回退读取。
+- `BatchLayoutFastPathOobDisplayMapAndSignedPolicy`：验证扁平输出（无 `000001/` 子目录）、保留源目录结构、`OutOfBoundsMode::Skip` + `inspectOutOfBounds()`、`display.map` 伪彩 RGB24 导出、有符号 `Int16` 滤镜无损浮点提升与无符号专用算法拒绝、以及 `analyzeConversionPreview()` 直方图与量化误差统计。
+- `CustomRawRvctBatchProcessing`：验证自定义 `.rvct`（256 字节头 + Float32 LE）尺寸自动推断与整批共享范围 Float32→UInt16 转换精度。
+- `CudaResidentMultiOpParityAndBenchmark`：在 RTX 4060 Ti 上逐一验证 `denoise.mean`、`denoise.gaussian`、`denoise.bilateral`、`morph.ops`、`enhance.invert`、`enhance.usm`、`freq.fft`、`restore.deconv` 的 CUDA 显存常驻结果与 CPU 精度对比及耗时基准。
+- `DirectoryModelInMemoryResort`：验证文件树列头排序在后台内存重排且不重扫磁盘。
+- `ImageWindowStatusBarCompactToggle`、`AutoRawDetectAndCustomFileCandidates`、`BatchRegistrationStitchAndHdrFullOptions`、`BatchStudioEmbeddedImageWindowAndPlanTransfer`：验证图像窗口精简/详情状态栏切换与持久化、`.rvct`/`.raw` 文件自动探测与候选过滤、批量配准（含外部固定参考图并行执行与对比图输出）/拼接/HDR 全参数执行与 JSON 往返、以及 `BatchStudio` 内嵌 `ImageWindow` 双向 ROI 同步与单图转批量计划交接。
+- `RealDatasetsReadOnlyBenchmarks`（受环境变量 `CT_BATCH_RESULTS`、`CT_BATCH_ELCB_SOURCE`、`CT_BATCH_RVCT_SOURCE` 控制）与 `BatchStudioDirectory`（`CT_BATCH_SOURCE`）、`BrowseLargeDirectory`（`CT_BROWSE_TEST`）、`BatchStudioUi`（`CT_BATCH_CAPTURES`）：对三套只读真实工业 CT 目录完成全量验收与多主题/双语截图检查。

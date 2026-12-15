@@ -264,11 +264,8 @@ void FileExplorerPanel::handleItemActivation(const QModelIndex &index, bool from
         // Already opened on the first click of a double-click!
         return;
     }
-    if (io::isRawBinaryPath(filePath)) {
-        if (onOpenAsRawRequested) onOpenAsRawRequested(filePath);
-        return;
-    }
-    if (io::isSupportedImagePath(filePath)) {
+    if (io::isSupportedImagePath(filePath) || io::isRawBinaryPath(filePath) ||
+        io::isCustomRawCandidatePath(filePath)) {
         if (onOpenImageRequested) onOpenImageRequested(filePath);
     }
 }
@@ -301,6 +298,9 @@ void FileExplorerPanel::showContextMenu(const QPoint &pos) {
         });
         menu.addSeparator();
     }
+    menu.addAction(QCoreApplication::translate("CtStudio", "Select All"), this,
+                   [this]() { tree_->selectAll(); });
+    menu.addSeparator();
     menu.addAction(QCoreApplication::translate("CtStudio", "Show in System Explorer"), this, [fi]() {
         const QString dirPath = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
         QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));

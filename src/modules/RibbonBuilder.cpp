@@ -215,7 +215,20 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
                                 roi = QRectF(m.points[0], m.points[1]).normalized().toAlignedRect();
                         }
                 }
-                showBatchStudio(shell_.window(), i, files, roi);
+                BatchTaskHooks hooks;
+                hooks.beginTask = [this, alive = alive_](const QString &title, int pct, std::function<void()> onCancel) {
+                    return *alive ? shell_.beginTask(title, pct, std::move(onCancel)) : 0;
+                };
+                hooks.updateTask = [this, alive = alive_](int tid, int pct, const QString &detail) {
+                    if (*alive) shell_.updateTask(tid, pct, detail);
+                };
+                hooks.finishTask = [this, alive = alive_](int tid) {
+                    if (*alive) shell_.finishTask(tid);
+                };
+                hooks.openInMainWindow = [this, alive = alive_](const QString &path) {
+                    if (*alive) openFile(path);
+                };
+                showBatchStudio(shell_.window(), i, files, roi, std::move(hooks));
             });
     }
     registerAction(context, QStringLiteral("ct.image.save"), QCoreApplication::translate("CtStudio", "Save Image"),
@@ -337,11 +350,37 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
             job.inputContentVersion = source->contentVersion();
             job.work = [buffer](const imaging::JobExecutionContext &ctx, imaging::JobOutcome &out) {
                 if (ctx.isCanceled()) { out.canceled = true; return; }
-                cv::Mat rotated;
-                cv::rotate(buffer.readOnlyMatView(), rotated, cv::ROTATE_90_CLOCKWISE);
-                auto result = std::make_shared<imaging::ImageBuffer>(imaging::ImageBuffer::fromCvMatMove(
-                    std::move(rotated), buffer.validBits(), buffer.semantics()));
-                out.ok = !result->isNull();
+                std::shared_ptr<imaging::ImageBuffer> result;
+                if (buffer.format() == imaging::PixelFormat::UInt32 ||
+                    buffer.format() == imaging::PixelFormat::UInt24) {
+                    const int w = buffer.width(), h = buffer.height();
+                    auto rotatedPlane = std::make_shared<io::ImageDataDescriptor>();
+                    if (buffer.native) *rotatedPlane = *buffer.native;
+                    rotatedPlane->counts = {};
+                    rotatedPlane->type = imaging::ImageBuffer::toRawPixelType(buffer.format());
+                    rotatedPlane->width = h;
+                    rotatedPlane->height = w;
+                    rotatedPlane->bits = buffer.validBits();
+                    rotatedPlane->storage.resize(qsizetype(w) * h * 4);
+                    auto *dst = reinterpret_cast<std::uint32_t *>(rotatedPlane->storage.data());
+                    for (int y = 0; y < h; ++y) {
+                        const auto *src = reinterpret_cast<const std::uint32_t *>(buffer.constRowPtr(y));
+                        for (int x = 0; x < w; ++x) {
+                            dst[qsizetype(x) * h + (h - 1 - y)] = src[x];
+                        }
+                    }
+                    std::swap(rotatedPlane->spacing[0], rotatedPlane->spacing[1]);
+                    result = std::make_shared<imaging::ImageBuffer>(
+                        imaging::ImageBuffer::fromNativePlane(std::move(rotatedPlane), buffer.semantics()));
+                } else {
+                    cv::Mat rotated;
+                    cv::rotate(buffer.readOnlyMatView(), rotated, cv::ROTATE_90_CLOCKWISE);
+                    auto tmp = imaging::ImageBuffer::fromCvMatMove(
+                        std::move(rotated), buffer.validBits(), buffer.semantics());
+                    result = std::make_shared<imaging::ImageBuffer>(
+                        tmp.withNativeMetadata(buffer.native.get()));
+                }
+                out.ok = result && !result->isNull();
                 out.payload = result;
             };
             job.onCompleted = [this, alive = alive_, title, spacing, source](const imaging::JobOutcome &out) {

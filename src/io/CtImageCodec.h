@@ -56,11 +56,24 @@ struct RawDimensionCandidate {
     QString source;
 };
 
+struct AutoRawDetectionResult {
+    bool found = false;
+    bool highConfidence = false;
+    RawImportOptions options;
+    QString summary;
+};
+
 // All recognized extensions (standard + common CT)
 QStringList supportedImageExtensions();
 QStringList supportedRawExtensions();
 bool isSupportedImagePath(const QString &path);
 bool isRawBinaryPath(const QString &path);
+bool isCustomRawCandidatePath(const QString &path);
+
+// Smart detection combining sibling/parent config.txt and header-embedded dimension
+// heuristics with exact payload byte-size verification.
+AutoRawDetectionResult detectCustomRawFormat(const QString &path,
+                                             const RawImportOptions *hint = nullptr);
 
 // Unified Windows native QFileDialog filter string
 QString openImageDialogFilter();

@@ -9,9 +9,11 @@
 #ifdef CT_EXTENDED_IO
 #include <itkNiftiImageIO.h>
 #include <itkMetaImageIO.h>
+#include <gdcmImageReader.h>
 #include <gdcmImageWriter.h>
 #include <gdcmImage.h>
 #include <gdcmUIDGenerator.h>
+#include <gdcmStringFilter.h>
 #include <tiffio.h>
 #endif
 
@@ -223,8 +225,13 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
     im.SetNumberOfDimensions(2);
     im.SetDimension(0, g.width);
     im.SetDimension(1, g.height);
-    im.SetSpacing(g.spacing.data());
-    im.SetOrigin(g.origin.data());
+    im.SetSpacing(0, g.spacing[0]);
+    im.SetSpacing(1, g.spacing[1]);
+    if (g.spacing[2] > 0.0)
+        im.SetSpacing(2, g.spacing[2]);
+    im.SetOrigin(0, g.origin[0]);
+    im.SetOrigin(1, g.origin[1]);
+    im.SetOrigin(2, g.origin[2]);
     im.SetDirectionCosines(g.axes.data());
     im.SetSlope(g.slope);
     im.SetIntercept(g.intercept);
@@ -250,7 +257,7 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
         ds.Replace(de);
     };
     set(8, 8, "DERIVED\\SECONDARY", gdcm::VR::CS);
-    set(8, 0x60, "OT", gdcm::VR::CS);
+    set(8, 0x60, a.modality.isEmpty() ? QStringLiteral("CT") : a.modality, gdcm::VR::CS);
     set(8, 0x18, ImageCodecRegistry::uid(), gdcm::VR::UI);
     set(0x20, 0xd, a.studyUid, gdcm::VR::UI);
     set(0x20, 0xe, a.seriesUid, gdcm::VR::UI);
@@ -263,11 +270,228 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
     };
     set(0x20, 0x32, dsString(g.origin.data(), 3), gdcm::VR::DS);
     set(0x20, 0x37, dsString(g.axes.data(), 6), gdcm::VR::DS);
-    set(0x28, 0x30, QString::number(g.spacing[1]) + "\\" + QString::number(g.spacing[0]), gdcm::VR::DS);
+    set(0x28, 0x30, QString::number(g.spacing[1], 'g', 10) + "\\" + QString::number(g.spacing[0], 'g', 10), gdcm::VR::DS);
+    if (g.spacing[2] > 0.0)
+        set(0x18, 0x88, QString::number(g.spacing[2], 'g', 10), gdcm::VR::DS);
+    if (a.hasWindowPreset && std::isfinite(a.windowWidth) && a.windowWidth > 0.0 &&
+        std::isfinite(a.windowCenter)) {
+        set(0x28, 0x1050, QString::number(a.windowCenter * g.slope + g.intercept, 'g', 10), gdcm::VR::DS);
+        set(0x28, 0x1051, QString::number(a.windowWidth * std::abs(g.slope), 'g', 10), gdcm::VR::DS);
+    }
+    if (!g.unit.isEmpty())
+        set(0x28, 0x1054, g.unit, gdcm::VR::LO);
+    if (a.deidentify) {
+        set(0x10, 0x10, "ANONYMOUS", gdcm::VR::PN);
+        set(0x10, 0x20, "DEIDENTIFIED", gdcm::VR::LO);
+        set(0x12, 0x62, "YES", gdcm::VR::CS);
+        set(0x12, 0x63, "CTStudio Derived Strip", gdcm::VR::LO);
+    }
     return writer.Write();
+}
+
+bool ImageCodecRegistry::readDicomCompressed(const QString &path, LoadedCtImage *out, int slice, QString *error) {
+    if (!out) return false;
+    try {
+        gdcm::ImageReader reader;
+        reader.SetFileName(path.toLocal8Bit().constData());
+        if (!reader.Read()) {
+            if (error) *error = QStringLiteral("GDCM 无法解码压缩 DICOM 文件");
+            return false;
+        }
+        const gdcm::Image &im = reader.GetImage();
+        const unsigned int ndim = im.GetNumberOfDimensions();
+        const unsigned int *dims = im.GetDimensions();
+        if (ndim < 2 || !dims || dims[0] == 0 || dims[1] == 0) {
+            if (error) *error = QStringLiteral("GDCM DICOM 图像尺寸无效");
+            return false;
+        }
+        const int cols = static_cast<int>(dims[0]);
+        const int rows = static_cast<int>(dims[1]);
+        const int frames = (ndim >= 3 && dims[2] > 0) ? static_cast<int>(dims[2]) : 1;
+        if (quint64(cols) * quint64(rows) > 256000000ULL) {
+            if (error) *error = QStringLiteral("GDCM DICOM 单帧像素数超出安全上限（256M 像素）");
+            return false;
+        }
+        const gdcm::PixelFormat pf = im.GetPixelFormat();
+        if (pf.GetSamplesPerPixel() != 1) {
+            if (error) *error = QStringLiteral("当前仅支持单通道灰度 DICOM（SamplesPerPixel=%1）")
+                                    .arg(pf.GetSamplesPerPixel());
+            return false;
+        }
+        T type = T::UInt16;
+        switch (pf.GetScalarType()) {
+        case gdcm::PixelFormat::UINT8:  type = T::UInt8; break;
+        case gdcm::PixelFormat::INT8:   type = T::Int8; break;
+        case gdcm::PixelFormat::UINT16: type = T::UInt16; break;
+        case gdcm::PixelFormat::INT16:  type = T::Int16; break;
+        case gdcm::PixelFormat::UINT32: type = T::UInt32; break;
+        case gdcm::PixelFormat::INT32:  type = T::Int32; break;
+        case gdcm::PixelFormat::FLOAT32: type = T::Float32; break;
+        default:
+            if (error) *error = QStringLiteral("不支持的压缩 DICOM 像素标量类型");
+            return false;
+        }
+        const unsigned long bufLen = im.GetBufferLength();
+        const quint64 frameBytes = quint64(cols) * quint64(rows) * quint64(pixelInfo(type).bytes);
+        if (frameBytes == 0 || bufLen < frameBytes) {
+            if (error) *error = QStringLiteral("GDCM 解压像素缓冲区长度不足");
+            return false;
+        }
+        QByteArray decoded(static_cast<qsizetype>(bufLen), Qt::Uninitialized);
+        if (!im.GetBuffer(decoded.data())) {
+            if (error) *error = QStringLiteral("GDCM 像素解压失败");
+            return false;
+        }
+        const int availFrames = std::max(1, static_cast<int>(bufLen / frameBytes));
+        const int totalFrames = std::max(1, std::min(frames, availFrames));
+        const int frameIdx = (slice >= 0) ? std::clamp(slice, 0, totalFrames - 1) : (totalFrames / 2);
+        const uchar *framePtr = reinterpret_cast<const uchar *>(decoded.constData()) + quint64(frameIdx) * frameBytes;
+        auto plane = unpack(framePtr, cols, rows, type, false, pf.GetBitsStored());
+        if (!plane) return false;
+        auto d = std::make_shared<ImageDataDescriptor>(*plane);
+        const double slope = im.GetSlope();
+        const double intercept = im.GetIntercept();
+        if (std::isfinite(slope) && slope != 0.0 && std::isfinite(intercept)) {
+            d->slope = slope;
+            d->intercept = intercept;
+        }
+        const double *sp = im.GetSpacing();
+        if (sp) {
+            d->spacing[0] = sp[0];
+            d->spacing[1] = sp[1];
+            d->spacing[2] = ndim >= 3 ? sp[2] : 0.0;
+        }
+        const double *org = im.GetOrigin();
+        const double *cos = im.GetDirectionCosines();
+        gdcm::StringFilter sf;
+        sf.SetFile(reader.GetFile());
+        const QString seriesUid = QString::fromLatin1(sf.ToString(gdcm::Tag(0x0020, 0x000e)).c_str()).trimmed();
+        const QString modality = QString::fromLatin1(sf.ToString(gdcm::Tag(0x0008, 0x0060)).c_str()).trimmed();
+        const QString rescaleType = QString::fromLatin1(sf.ToString(gdcm::Tag(0x0028, 0x1054)).c_str()).trimmed();
+        const QString ipp = QString::fromLatin1(sf.ToString(gdcm::Tag(0x0020, 0x0032)).c_str()).trimmed();
+        const QString iop = QString::fromLatin1(sf.ToString(gdcm::Tag(0x0020, 0x0037)).c_str()).trimmed();
+        d->series = seriesUid;
+        d->unit = !rescaleType.isEmpty() ? rescaleType
+                                         : (modality == QStringLiteral("CT") && d->hasCalibration() ? QStringLiteral("HU") : QString());
+        if (!ipp.isEmpty() && !iop.isEmpty() && org && cos) {
+            for (int i = 0; i < 3; ++i) d->origin[i] = org[i];
+            for (int i = 0; i < 6; ++i) d->axes[i] = cos[i];
+            for (int i = 0; i < 3; ++i)
+                d->axes[i + 6] = d->axes[(i + 1) % 3] * d->axes[3 + (i + 2) % 3] -
+                                 d->axes[(i + 2) % 3] * d->axes[3 + (i + 1) % 3];
+            d->positioned = true;
+        }
+        const QString wcStr = QString::fromLatin1(sf.ToString(gdcm::Tag(0x0028, 0x1050)).c_str()).section('\\', 0, 0).trimmed();
+        const QString wwStr = QString::fromLatin1(sf.ToString(gdcm::Tag(0x0028, 0x1051)).c_str()).section('\\', 0, 0).trimmed();
+        bool okC = false, okW = false;
+        const double wc = wcStr.toDouble(&okC);
+        const double ww = wwStr.toDouble(&okW);
+        if (okC && okW && std::isfinite(wc) && std::isfinite(ww) && ww > 0.0 && d->slope != 0.0) {
+            out->windowCenter = (wc - d->intercept) / d->slope;
+            out->windowWidth = ww / std::abs(d->slope);
+            out->hasWindowPreset = std::isfinite(out->windowCenter) && std::isfinite(out->windowWidth);
+        }
+        out->native = d;
+        out->image = d->display();
+        out->validBits = d->bits;
+        out->formatDescription = QStringLiteral("DICOM (GDCM) ") + QString::fromLatin1(pixelInfo(type).name);
+        out->pixelSpacingMm = d->spacing[0] > 0.0 ? d->spacing[0] : 0.0;
+        out->sliceCount = totalFrames;
+        out->sliceIndex = frameIdx;
+        out->metadata.insert(QStringLiteral("format"), QStringLiteral("DICOM"));
+        out->metadata.insert(QStringLiteral("modality"), modality);
+        out->metadata.insert(QStringLiteral("rescaleSlope"), d->slope);
+        out->metadata.insert(QStringLiteral("rescaleIntercept"), d->intercept);
+        return !out->image.isNull();
+    } catch (const std::exception &ex) {
+        if (error) *error = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+bool ImageCodecRegistry::readCompressedMetaImage(const QString &path, LoadedCtImage *out, int slice, QString *error) {
+    if (!out) return false;
+    try {
+        auto io = itk::MetaImageIO::New();
+        io->SetFileName(path.toLocal8Bit().constData());
+        io->ReadImageInformation();
+        const unsigned int ndim = io->GetNumberOfDimensions();
+        if (ndim < 2 || io->GetNumberOfComponents() != 1) {
+            if (error) *error = QStringLiteral("MetaImage 仅支持单通道 2D/3D 标量图像");
+            return false;
+        }
+        const int w = static_cast<int>(io->GetDimensions(0));
+        const int h = static_cast<int>(io->GetDimensions(1));
+        const int depth = ndim >= 3 ? std::max(1, static_cast<int>(io->GetDimensions(2))) : 1;
+        if (w <= 0 || h <= 0 || quint64(w) * quint64(h) > 256000000ULL) {
+            if (error) *error = QStringLiteral("MetaImage 尺寸超出安全上限");
+            return false;
+        }
+        T type = T::UInt16;
+        using C = itk::IOComponentEnum;
+        switch (io->GetComponentType()) {
+        case C::UCHAR:  type = T::UInt8; break;
+        case C::CHAR:   type = T::Int8; break;
+        case C::USHORT: type = T::UInt16; break;
+        case C::SHORT:  type = T::Int16; break;
+        case C::UINT:   type = T::UInt32; break;
+        case C::INT:    type = T::Int32; break;
+        case C::FLOAT:  type = T::Float32; break;
+        default:
+            if (error) *error = QStringLiteral("不支持的压缩 MetaImage 像素类型");
+            return false;
+        }
+        const quint64 sliceBytes = quint64(w) * quint64(h) * quint64(pixelInfo(type).bytes);
+        const quint64 totalBytes = sliceBytes * quint64(depth);
+        if (totalBytes == 0 || totalBytes > 1024ULL * 1024ULL * 1024ULL) {
+            if (error) *error = QStringLiteral("压缩 MetaImage 解压后超过 1 GiB 安全上限");
+            return false;
+        }
+        QByteArray buf(static_cast<qsizetype>(totalBytes), Qt::Uninitialized);
+        io->Read(buf.data());
+        const int sliceIdx = (slice >= 0) ? std::clamp(slice, 0, depth - 1) : (depth / 2);
+        auto plane = unpack(reinterpret_cast<const uchar *>(buf.constData()) + quint64(sliceIdx) * sliceBytes,
+                            w, h, type, false);
+        if (!plane) return false;
+        auto d = std::make_shared<ImageDataDescriptor>(*plane);
+        for (int i = 0; i < 3; ++i) {
+            if (static_cast<unsigned int>(i) < ndim) {
+                d->spacing[i] = io->GetSpacing(i);
+                d->origin[i] = io->GetOrigin(i);
+                const auto dir = io->GetDirection(i);
+                for (int r = 0; r < 3 && r < static_cast<int>(dir.size()); ++r) {
+                    d->axes[3 * i + r] = dir[static_cast<size_t>(r)];
+                }
+            }
+        }
+        d->positioned = true;
+        d->shift(0, 0, sliceIdx);
+        out->native = d;
+        out->image = d->display();
+        out->validBits = d->bits;
+        out->pixelSpacingMm = d->spacing[0] > 0.0 ? d->spacing[0] : 0.0;
+        out->sliceCount = depth;
+        out->sliceIndex = sliceIdx;
+        out->formatDescription = QStringLiteral("MetaImage (Zlib) %1 (Z %2/%3)")
+                                     .arg(QString::fromLatin1(pixelInfo(type).name))
+                                     .arg(sliceIdx + 1)
+                                     .arg(depth);
+        return !out->image.isNull();
+    } catch (const std::exception &ex) {
+        if (error) *error = QString::fromUtf8(ex.what());
+        return false;
+    }
 }
 #else
 bool ImageCodecRegistry::readTiff(const QString &, LoadedCtImage *, int) {
+    return false;
+}
+bool ImageCodecRegistry::readDicomCompressed(const QString &, LoadedCtImage *, int, QString *error) {
+    if (error) *error = QStringLiteral("当前构建未启用 GDCM 扩展 IO，暂不支持压缩 DICOM");
+    return false;
+}
+bool ImageCodecRegistry::readCompressedMetaImage(const QString &, LoadedCtImage *, int, QString *error) {
+    if (error) *error = QStringLiteral("当前构建未启用 ITK 扩展 IO，暂不支持压缩 MetaImage");
     return false;
 }
 #endif

@@ -21,8 +21,8 @@ QImage DisplayPreparationService::renderDisplayImage(const ImageBuffer &buffer,
     if (buffer.isNull()) return {};
 
     const PixelFormat fmt = buffer.format();
-    const bool is16 = (fmt != PixelFormat::Gray8);
-    if (!is16 && !params.invert && std::abs(params.gamma - 1.0) < 1e-9 &&
+    const bool isLutFormat = (fmt == PixelFormat::Gray8 || fmt == PixelFormat::Gray16);
+    if (fmt == PixelFormat::Gray8 && !params.invert && std::abs(params.gamma - 1.0) < 1e-9 &&
         std::abs(params.center - 127.5) < 1e-6 &&
         std::abs(params.width - 256.0) < 1e-6) {
         return buffer.toQImage();
@@ -33,17 +33,73 @@ QImage DisplayPreparationService::renderDisplayImage(const ImageBuffer &buffer,
     QImage out(w, h, QImage::Format_Grayscale8);
     if (out.isNull()) return {};
 
-    const int maximum = is16 ? 65535 : 255;
-    auto lutScratch = ScratchBufferPool::instance().acquire(1, maximum + 1, CV_8UC1);
-    const double safeWidth = std::max(1.0, params.width);
-    const double low = params.center - safeWidth * 0.5;
-    const double invWidth = 1.0 / safeWidth;
+    uchar *outBase = out.bits();
+    const std::ptrdiff_t outStride = out.bytesPerLine();
+    const int numStripes = (w * h >= 65536) ? std::max(1, std::min(h, cv::getNumThreads() * 2)) : 1;
+    const int rowsPerStripe = (h + numStripes - 1) / numStripes;
     const double invGamma = 1.0 / std::max(0.05, params.gamma);
     const bool unitGamma = std::abs(params.gamma - 1.0) < 1e-9;
 
-    quint8 *lutPtr = lutScratch.mat().ptr<quint8>(0);
-    for (int value = 0; value <= maximum; ++value) {
-        double mapped = (static_cast<double>(value) - low) * invWidth;
+    if (isLutFormat) {
+        const int maximum = (fmt == PixelFormat::Gray16) ? 65535 : 255;
+        auto lutScratch = ScratchBufferPool::instance().acquire(1, maximum + 1, CV_8UC1);
+        const double safeWidth = std::max(1.0, params.width);
+        const double low = params.center - safeWidth * 0.5;
+        const double invWidth = 1.0 / safeWidth;
+
+        quint8 *lutPtr = lutScratch.mat().ptr<quint8>(0);
+        for (int value = 0; value <= maximum; ++value) {
+            double mapped = (static_cast<double>(value) - low) * invWidth;
+            if (mapped <= 0.0) {
+                mapped = 0.0;
+            } else if (mapped >= 1.0) {
+                mapped = 1.0;
+            } else if (!unitGamma) {
+                mapped = std::pow(mapped, invGamma);
+            }
+            if (params.invert) {
+                mapped = 1.0 - mapped;
+            }
+            lutPtr[value] = static_cast<quint8>(mapped * 255.0 + 0.5);
+        }
+
+        const quint8 *lutRead = lutPtr;
+        auto processLutStripe = [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                quint8 *dst = outBase + static_cast<std::ptrdiff_t>(y) * outStride;
+                const std::uint8_t *srcRaw = buffer.constRowPtr(y);
+                if (fmt == PixelFormat::Gray16) {
+                    const auto *in = reinterpret_cast<const std::uint16_t *>(srcRaw);
+                    for (int x = 0; x < w; ++x) dst[x] = lutRead[in[x]];
+                } else {
+                    for (int x = 0; x < w; ++x) dst[x] = lutRead[srcRaw[x]];
+                }
+            }
+        };
+
+        if (numStripes <= 1) {
+            processLutStripe(0, h);
+        } else {
+            cv::parallel_for_(cv::Range(0, numStripes), [&](const cv::Range &range) {
+                for (int s = range.start; s < range.end; ++s) {
+                    const int y0 = s * rowsPerStripe;
+                    const int y1 = std::min(h, y0 + rowsPerStripe);
+                    if (y0 < y1) processLutStripe(y0, y1);
+                }
+            });
+        }
+        return out;
+    }
+
+    // Direct native double-precision mapping for Int8, Int16, Int24, UInt24, Int32, UInt32, Float32
+    const double safeWidth = std::max(fmt == PixelFormat::Float32 ? 1e-9 : 1.0, params.width);
+    const double low = params.center - safeWidth * 0.5;
+    const double invWidth = 1.0 / safeWidth;
+    const quint8 invalidByte = params.invert ? 255 : 0;
+
+    auto mapVal = [=](double v) noexcept -> quint8 {
+        if (!std::isfinite(v)) return invalidByte;
+        double mapped = (v - low) * invWidth;
         if (mapped <= 0.0) {
             mapped = 0.0;
         } else if (mapped >= 1.0) {
@@ -51,57 +107,59 @@ QImage DisplayPreparationService::renderDisplayImage(const ImageBuffer &buffer,
         } else if (!unitGamma) {
             mapped = std::pow(mapped, invGamma);
         }
-        if (params.invert) {
-            mapped = 1.0 - mapped;
-        }
-        lutPtr[value] = static_cast<quint8>(mapped * 255.0 + 0.5);
-    }
+        if (params.invert) mapped = 1.0 - mapped;
+        return static_cast<quint8>(mapped * 255.0 + 0.5);
+    };
 
-    const quint8 *lutRead = lutPtr;
-    uchar *outBase = out.bits();
-    const std::ptrdiff_t outStride = out.bytesPerLine();
-
-    // Controlled horizontal-stripe parallelism honoring OpenCV global thread cap!
-    const int numStripes = (w * h >= 65536) ? std::max(1, std::min(h, cv::getNumThreads() * 2)) : 1;
-    const int rowsPerStripe = (h + numStripes - 1) / numStripes;
-
-    auto processStripe = [&](int y0, int y1) {
+    auto processNativeStripe = [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
             quint8 *dst = outBase + static_cast<std::ptrdiff_t>(y) * outStride;
             const std::uint8_t *srcRaw = buffer.constRowPtr(y);
-            if (fmt == PixelFormat::Gray16) {
-                const auto *in = reinterpret_cast<const std::uint16_t *>(srcRaw);
-                for (int x = 0; x < w; ++x) dst[x] = lutRead[in[x]];
-            } else if (fmt == PixelFormat::Gray8) {
-                for (int x = 0; x < w; ++x) dst[x] = lutRead[srcRaw[x]];
-            } else {
+            switch (fmt) {
+            case PixelFormat::Int8: {
+                const auto *in = reinterpret_cast<const std::int8_t *>(srcRaw);
+                for (int x = 0; x < w; ++x) dst[x] = mapVal(static_cast<double>(in[x]));
+                break;
+            }
+            case PixelFormat::Int16: {
+                const auto *in = reinterpret_cast<const std::int16_t *>(srcRaw);
+                for (int x = 0; x < w; ++x) dst[x] = mapVal(static_cast<double>(in[x]));
+                break;
+            }
+            case PixelFormat::Int24:
+            case PixelFormat::Int32: {
+                const auto *in = reinterpret_cast<const std::int32_t *>(srcRaw);
+                for (int x = 0; x < w; ++x) dst[x] = mapVal(static_cast<double>(in[x]));
+                break;
+            }
+            case PixelFormat::UInt24:
+            case PixelFormat::UInt32: {
+                const auto *in = reinterpret_cast<const std::uint32_t *>(srcRaw);
+                for (int x = 0; x < w; ++x) dst[x] = mapVal(static_cast<double>(in[x]));
+                break;
+            }
+            case PixelFormat::Float32: {
                 const auto *in = reinterpret_cast<const float *>(srcRaw);
-                for (int x = 0; x < w; ++x) {
-                    const float fv = in[x];
-                    if (!std::isfinite(fv)) {
-                        dst[x] = lutRead[0];
-                        continue;
-                    }
-                    const double clamped = std::clamp(static_cast<double>(fv), 0.0, 65535.0);
-                    const int idx = static_cast<int>(clamped + 0.5);
-                    dst[x] = lutRead[idx];
-                }
+                for (int x = 0; x < w; ++x) dst[x] = mapVal(static_cast<double>(in[x]));
+                break;
+            }
+            default:
+                break;
             }
         }
     };
 
     if (numStripes <= 1) {
-        processStripe(0, h);
+        processNativeStripe(0, h);
     } else {
         cv::parallel_for_(cv::Range(0, numStripes), [&](const cv::Range &range) {
             for (int s = range.start; s < range.end; ++s) {
                 const int y0 = s * rowsPerStripe;
                 const int y1 = std::min(h, y0 + rowsPerStripe);
-                if (y0 < y1) processStripe(y0, y1);
+                if (y0 < y1) processNativeStripe(y0, y1);
             }
         });
     }
-
     return out;
 }
 
@@ -117,15 +175,42 @@ DisplayMappingParams DisplayPreparationService::computeAutoWindowLevel(
     if (buffer.isNull()) return out;
 
     const PixelFormat fmt = buffer.format();
-    const bool is16 = (fmt != PixelFormat::Gray8);
-    const int nBins = is16 ? 65536 : 256;
     const double lp = std::clamp(lowPct, 0.0, 0.45);
     const double hp = std::clamp(highPct, lp + 0.01, 1.0);
-
     const int w = buffer.width();
     const int h = buffer.height();
     const std::uint64_t total = static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h);
     if (total == 0) return out;
+
+    if (fmt != PixelFormat::Gray8 && fmt != PixelFormat::Gray16) {
+        std::vector<double> values;
+        values.reserve(static_cast<std::size_t>(total));
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                double v = 0.0;
+                if (buffer.samplePixel(x, y, &v) && std::isfinite(v)) {
+                    values.push_back(v);
+                }
+            }
+        }
+        if (values.empty()) return out;
+        auto nthVal = [&](double q) -> double {
+            const std::size_t idx = static_cast<std::size_t>(std::clamp(q, 0.0, 1.0) *
+                                                             static_cast<double>(values.size() - 1));
+            std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(idx), values.end());
+            return values[idx];
+        };
+        const double lo = nthVal(lp);
+        const double hi = nthVal(hp);
+        const double minSpan = (fmt == PixelFormat::Float32) ? 1e-6 : 1.0;
+        const double span = std::max(minSpan, hi - lo + (fmt == PixelFormat::Float32 ? 0.0 : 1.0));
+        out.center = lo + (hi - lo) * 0.5;
+        out.width = span;
+        return out;
+    }
+
+    const bool is16 = (fmt == PixelFormat::Gray16);
+    const int nBins = is16 ? 65536 : 256;
 
     // Parallel stripe local-accumulate + reduce histogram backed by bounded ScratchBufferPool
     const int numStripes = (total >= 65536) ? std::max(1, std::min(h, cv::getNumThreads() * 2)) : 1;
@@ -207,7 +292,7 @@ std::vector<proc::MeasurementItem> DisplayPreparationService::computeMeasurement
     const proc::EdgeDetectOptions &edgeOpts,
     std::uint64_t cnrReferenceId) {
     if (buffer.isNull() || items.empty()) return items;
-    const cv::Mat mat = buffer.readOnlyMatView();
+    const cv::Mat mat = buffer.analysisMat();
     for (auto &m : items) {
         if (m.kind == proc::MeasurementKind::Line) {
             m.autoEdgeEnabled = edgeOpts.enabled;
@@ -248,42 +333,58 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
         cv::Mat mask;
         if (roi)
             mask = proc::buildMeasurementMask(*roi, cv::Size(d->width, d->height));
-        out.usingRoi = !mask.empty();
+        out.usingRoi = !mask.empty() && cv::countNonZero(mask) > 0;
         out.scopeLabel =
             out.usingRoi ? QString("ROI #%1").arg(roi->id) : QString("%1 × %2").arg(d->width).arg(d->height);
-        out.rangeMax = d->counts.isNull() ? 65535. : d->maximum();
-        out.bins.resize(bins);
+        out.bins.assign(static_cast<std::size_t>(bins), 0U);
         std::vector<double> values;
-        values.reserve(size_t(d->width) * d->height);
-        double mean = 0, m2 = 0;
+        values.reserve(static_cast<std::size_t>(d->width) * static_cast<std::size_t>(d->height));
+        double mean = 0.0, m2 = 0.0;
         size_t saturated = 0;
-        for (int y = 0; y < d->height; ++y)
+        const bool simpleUnsigned = (d->type == io::RawPixelType::UInt8 || d->type == io::RawPixelType::UInt16);
+        const double satThresh = d->isFloat() ? std::numeric_limits<double>::infinity() : d->maximum() * 0.995;
+        for (int y = 0; y < d->height; ++y) {
+            const auto *mRow = out.usingRoi ? mask.ptr<uchar>(y) : nullptr;
             for (int x = 0; x < d->width; ++x) {
-                if (out.usingRoi && !mask.ptr<uchar>(y)[x])
-                    continue;
+                if (mRow && !mRow[x]) continue;
                 const double v = d->value(x, y);
-                if (!std::isfinite(v))
-                    continue;
+                if (!std::isfinite(v)) continue;
                 values.push_back(v);
-                const auto delta = v - mean;
-                mean += delta / double(values.size());
+                const double delta = v - mean;
+                mean += delta / static_cast<double>(values.size());
                 m2 += delta * (v - mean);
-                const double index = (v - d->offset()) / d->scale();
-                ++out.bins[std::clamp(int(index * bins / (out.rangeMax + 1)), 0, bins - 1)];
-                saturated += v >= d->maximum();
+                if (v >= satThresh) ++saturated;
             }
-        if (values.empty())
-            return out;
+        }
+        if (values.empty()) return out;
         std::sort(values.begin(), values.end());
-        auto percentile = [&](double q) { return values[size_t(q * (values.size() - 1))]; };
+        auto percentile = [&](double q) {
+            return values[static_cast<std::size_t>(q * static_cast<double>(values.size() - 1))];
+        };
         out.minVal = values.front();
         out.maxVal = values.back();
+        out.rangeMin = simpleUnsigned ? 0.0 : out.minVal;
+        out.rangeMax = simpleUnsigned ? d->maximum() : out.maxVal;
+        if (!simpleUnsigned && !(out.rangeMax > out.rangeMin)) {
+            out.rangeMin = out.minVal - 0.5;
+            out.rangeMax = out.maxVal + 0.5;
+        }
+        const double rawSpan = out.rangeMax - out.rangeMin;
+        const bool useHalf = !std::isfinite(rawSpan);
+        const double halfLo = out.rangeMin * 0.5;
+        const double span = useHalf ? std::max(1e-12, out.rangeMax * 0.5 - halfLo) : std::max(1e-12, rawSpan);
+        const double invSpan = 1.0 / span;
+        for (double v : values) {
+            const double norm = useHalf ? ((v * 0.5 - halfLo) * invSpan) : ((v - out.rangeMin) * invSpan);
+            const int idx = std::clamp(static_cast<int>(norm * (bins - 1)), 0, bins - 1);
+            ++out.bins[static_cast<std::size_t>(idx)];
+        }
         out.meanVal = mean;
-        out.stdDev = std::sqrt(std::max(0., m2 / values.size()));
-        out.medianVal = percentile(.5);
-        out.p05Val = percentile(.05);
-        out.p95Val = percentile(.95);
-        out.saturatedRatio = double(saturated) / values.size();
+        out.stdDev = std::sqrt(std::max(0.0, m2 / static_cast<double>(values.size())));
+        out.medianVal = percentile(0.50);
+        out.p05Val = percentile(0.05);
+        out.p95Val = percentile(0.95);
+        out.saturatedRatio = static_cast<double>(saturated) / static_cast<double>(values.size());
         out.valid = true;
         return out;
     }
