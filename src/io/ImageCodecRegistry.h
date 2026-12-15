@@ -22,6 +22,14 @@ class ImageCodecRegistry {
     static QStringList extensions();
     static bool supports(QString extension, RawPixelType type);
     static bool readTiff(const QString &path, LoadedCtImage *out, int slice);
+    static bool readTiffEx(const QString &path,
+                           LoadedCtImage *out,
+                           int slice,
+                           const QRect *partialRoi = nullptr,
+                           bool skipDisplay = false,
+                           bool computeStats = true,
+                           bool *outRoiApplied = nullptr,
+                           const QByteArray *prefetchedBytes = nullptr);
     static bool readDicomCompressed(const QString &path, LoadedCtImage *out, int slice, QString *error = nullptr);
     static bool readCompressedMetaImage(const QString &path, LoadedCtImage *out, int slice, QString *error = nullptr);
     static bool write(const QString &path, const EncodedImage &image, QString &error);

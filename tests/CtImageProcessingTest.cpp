@@ -3770,3 +3770,224 @@ TEST(CtImageProcessing, UncompressedOutputFastVerifyAndHighMemoryBudget) {
         EXPECT_FALSE(badRep.error.isEmpty());
     }
 }
+
+TEST(CtImageProcessing, HighThroughputPrefetchInMemoryTwoStageAndPartialRoiParity) {
+    using namespace ct::io;
+    using namespace ct::proc;
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    constexpr int W = 96, H = 80;
+    const QRect roi(17, 13, 41, 35);
+
+    // 1. Partial-ROI decode & in-memory prefetched decode parity for RAW Float32, TIFF UInt16, and DICOM UInt16
+    {
+        // 1a. RAW Float32 (with 64-byte header)
+        const QString rawPath = dir.filePath(QStringLiteral("roi_src.raw"));
+        QByteArray rawFile(64 + W * H * 4, '\0');
+        auto *fPtr = reinterpret_cast<float *>(rawFile.data() + 64);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                fPtr[y * W + x] = float(x * 1.25 - y * 0.75 + 10.0);
+        {
+            QFile f(rawPath);
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+            ASSERT_EQ(f.write(rawFile), rawFile.size());
+        }
+        RawImportOptions rawOpts{W, H, RawPixelType::Float32, false, 64, 0, 0.2};
+        BatchDecodeOptions batchOpts;
+        batchOpts.buildDisplayImage = false;
+        batchOpts.computeStats = false;
+        batchOpts.roi = roi;
+
+        LoadedCtImage fromDiskRoi, fromMemRoi, fullRef;
+        bool diskApplied = false, memApplied = false;
+        QString err;
+        ASSERT_TRUE(loadRawBinaryImage(rawPath, rawOpts, &fullRef, &err)) << err.toStdString();
+        ASSERT_TRUE(loadRawBinaryForBatch(rawPath, rawOpts, &fromDiskRoi, &err, batchOpts, &diskApplied, nullptr))
+            << err.toStdString();
+        ASSERT_TRUE(loadRawBinaryForBatch(rawPath, rawOpts, &fromMemRoi, &err, batchOpts, &memApplied, &rawFile))
+            << err.toStdString();
+        EXPECT_TRUE(diskApplied);
+        EXPECT_TRUE(memApplied);
+        EXPECT_TRUE(fromDiskRoi.image.isNull()); // Skipped useless display() in batch decode
+        EXPECT_TRUE(fromMemRoi.image.isNull());
+        ASSERT_TRUE(fromDiskRoi.native && fromMemRoi.native && fullRef.native);
+        EXPECT_EQ(fromDiskRoi.native->width, roi.width());
+        EXPECT_EQ(fromDiskRoi.native->height, roi.height());
+        for (int y = 0; y < roi.height(); ++y) {
+            for (int x = 0; x < roi.width(); ++x) {
+                const double refV = fullRef.native->value(roi.x() + x, roi.y() + y);
+                EXPECT_DOUBLE_EQ(fromDiskRoi.native->value(x, y), refV);
+                EXPECT_DOUBLE_EQ(fromMemRoi.native->value(x, y), refV);
+            }
+        }
+
+        // 1b. Uncompressed TIFF UInt16 with spatial metadata
+        QByteArray u16Bytes(W * H * 2, Qt::Uninitialized);
+        auto *u16Ptr = reinterpret_cast<quint16 *>(u16Bytes.data());
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                u16Ptr[y * W + x] = static_cast<quint16>((y * 131 + x * 17) & 0xFFFF);
+        EncodedImage encTif;
+        encTif.geometry.width = W;
+        encTif.geometry.height = H;
+        encTif.geometry.type = RawPixelType::UInt16;
+        encTif.geometry.bits = 16;
+        encTif.geometry.spacing = {0.5, 0.25, 1.0};
+        encTif.geometry.origin = {10.0, 20.0, 30.0};
+        encTif.geometry.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        encTif.geometry.positioned = true;
+        encTif.bytes = u16Bytes;
+        const QString tifPath = dir.filePath(QStringLiteral("roi_src.tif"));
+        ASSERT_TRUE(ImageCodecRegistry::write(tifPath, encTif, err)) << err.toStdString();
+        QByteArray tifFileBytes;
+        {
+            QFile tf(tifPath);
+            ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+            tifFileBytes = tf.readAll();
+        }
+        LoadedCtImage tifDiskRoi, tifMemRoi;
+        bool tifDiskApplied = false, tifMemApplied = false;
+        ASSERT_TRUE(loadCtImageForBatch(tifPath, &tifDiskRoi, &err, 0, batchOpts, &tifDiskApplied, nullptr))
+            << err.toStdString();
+        ASSERT_TRUE(loadCtImageForBatch(tifPath, &tifMemRoi, &err, 0, batchOpts, &tifMemApplied, &tifFileBytes))
+            << err.toStdString();
+        if (ImageCodecRegistry::supports(QStringLiteral("tif"), RawPixelType::Float32)) {
+            EXPECT_TRUE(tifDiskApplied);
+            EXPECT_TRUE(tifMemApplied);
+            EXPECT_EQ(tifDiskRoi.native->width, roi.width());
+            EXPECT_EQ(tifMemRoi.native->height, roi.height());
+            EXPECT_NEAR(tifMemRoi.native->origin[0], 10.0 + roi.x() * 0.5, 1e-5);
+            EXPECT_NEAR(tifMemRoi.native->origin[1], 20.0 + roi.y() * 0.25, 1e-5);
+            for (int y = 0; y < roi.height(); ++y) {
+                for (int x = 0; x < roi.width(); ++x) {
+                    const double expV = double(((roi.y() + y) * 131 + (roi.x() + x) * 17) & 0xFFFF);
+                    EXPECT_DOUBLE_EQ(tifDiskRoi.native->value(x, y), expV);
+                    EXPECT_DOUBLE_EQ(tifMemRoi.native->value(x, y), expV);
+                }
+            }
+        }
+
+        // 1c. DICOM UInt16 partial-ROI decode (disk & prefetched memory)
+        if (ImageCodecRegistry::supports(QStringLiteral("dcm"), RawPixelType::UInt16)) {
+            const QString dcmPath = dir.filePath(QStringLiteral("roi_src.dcm"));
+            ASSERT_TRUE(ImageCodecRegistry::write(dcmPath, encTif, err)) << err.toStdString();
+            QByteArray dcmBytes;
+            {
+                QFile df(dcmPath);
+                ASSERT_TRUE(df.open(QIODevice::ReadOnly));
+                dcmBytes = df.readAll();
+            }
+            LoadedCtImage dcmDiskRoi, dcmMemRoi;
+            bool dcmDiskApplied = false, dcmMemApplied = false;
+            ASSERT_TRUE(loadCtImageForBatch(dcmPath, &dcmDiskRoi, &err, 0, batchOpts, &dcmDiskApplied, nullptr))
+                << err.toStdString();
+            ASSERT_TRUE(loadCtImageForBatch(dcmPath, &dcmMemRoi, &err, 0, batchOpts, &dcmMemApplied, &dcmBytes))
+                << err.toStdString();
+            EXPECT_TRUE(dcmDiskApplied);
+            EXPECT_TRUE(dcmMemApplied);
+            EXPECT_EQ(dcmDiskRoi.native->width, roi.width());
+            EXPECT_EQ(dcmMemRoi.native->height, roi.height());
+            EXPECT_NEAR(dcmMemRoi.native->origin[0], 10.0 + roi.x() * 0.5, 1e-4);
+            EXPECT_NEAR(dcmMemRoi.native->origin[1], 20.0 + roi.y() * 0.25, 1e-4);
+            EXPECT_DOUBLE_EQ(dcmDiskRoi.native->value(7, 5), double(((roi.y() + 5) * 131 + (roi.x() + 7) * 17) & 0xFFFF));
+            EXPECT_DOUBLE_EQ(dcmMemRoi.native->value(7, 5), double(((roi.y() + 5) * 131 + (roi.x() + 7) * 17) & 0xFFFF));
+        }
+    }
+
+    // 2. Zero-copy direct native convert + ROI crop for Int16 (with negatives) & homogeneous RAW UInt16->UInt16
+    {
+        QStringList rawInputs;
+        for (int idx = 0; idx < 3; ++idx) {
+            const QString p = dir.filePath(QStringLiteral("homog_%1.raw").arg(idx));
+            QByteArray buf(W * H * 2, Qt::Uninitialized);
+            auto *dst = reinterpret_cast<quint16 *>(buf.data());
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x)
+                    dst[y * W + x] = static_cast<quint16>(1000 + idx * 500 + y * 5 + x);
+            QFile f(p);
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+            ASSERT_EQ(f.write(buf), buf.size());
+            rawInputs << p;
+        }
+        BatchProcessingPlan plan;
+        plan.inputs = rawInputs;
+        plan.forceRawInput = true;
+        plan.raw = {W, H, RawPixelType::UInt16, false, 0};
+        plan.directory = dir.filePath(QStringLiteral("out_homog_roi"));
+        plan.extension = QStringLiteral("tif");
+        plan.target = int(RawPixelType::UInt16); // Explicit same target on homogeneous RAW must stay single-stage!
+        plan.mapping = Mapping::Batch;
+        plan.roi = roi;
+        plan.backend = ProcessingBackend::Cpu;
+        BatchControl ctrl;
+        const auto rep = BatchProcessingEngine::run(plan, ctrl);
+        ASSERT_TRUE(rep.ok()) << rep.error.toStdString();
+        EXPECT_EQ(rep.written, 3);
+        EXPECT_EQ(rep.entries.first().toObject()[QStringLiteral("backend")].toString(),
+                  QStringLiteral("CPU (zero-copy)"));
+        LoadedCtImage out0;
+        ASSERT_TRUE(loadCtImageFile(rep.folder + QStringLiteral("/homog_0.tif"), &out0));
+        ASSERT_TRUE(out0.native);
+        EXPECT_EQ(out0.native->width, roi.width());
+        EXPECT_EQ(out0.native->height, roi.height());
+        EXPECT_DOUBLE_EQ(out0.native->value(3, 4), double(1000 + (roi.y() + 4) * 5 + (roi.x() + 3)));
+    }
+
+    // 3. Two-stage full in-memory residence (Float32 -> UInt16 shared batch range) CPU vs CUDA exact parity
+    {
+        QStringList f32Inputs;
+        for (int idx = 0; idx < 4; ++idx) {
+            const QString p = dir.filePath(QStringLiteral("f32_%1.raw").arg(idx));
+            QByteArray buf(W * H * 4, Qt::Uninitialized);
+            auto *dst = reinterpret_cast<float *>(buf.data());
+            for (int i = 0; i < W * H; ++i)
+                dst[i] = float(idx * 25.0 + (i % 100) * 0.5);
+            QFile f(p);
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+            ASSERT_EQ(f.write(buf), buf.size());
+            f32Inputs << p;
+        }
+        BatchProcessingPlan basePlan;
+        basePlan.inputs = f32Inputs;
+        basePlan.forceRawInput = true;
+        basePlan.raw = {W, H, RawPixelType::Float32, false, 0};
+        basePlan.extension = QStringLiteral("tif");
+        basePlan.target = int(RawPixelType::UInt16);
+        basePlan.mapping = Mapping::Batch;
+        basePlan.roi = roi;
+        basePlan.memoryBudgetPercent = 90;
+        basePlan.workers = 4;
+
+        BatchProcessingPlan cpuPlan = basePlan;
+        cpuPlan.directory = dir.filePath(QStringLiteral("out_mem2s_cpu"));
+        cpuPlan.backend = ProcessingBackend::Cpu;
+        BatchControl ctrl;
+        const auto cpuRep = BatchProcessingEngine::run(cpuPlan, ctrl);
+        ASSERT_TRUE(cpuRep.ok()) << cpuRep.error.toStdString();
+        EXPECT_EQ(cpuRep.written, 4);
+        // No .cache-* directory should exist under in-memory residence
+        EXPECT_TRUE(QDir(cpuRep.folder).entryList({QStringLiteral(".cache-*")}, QDir::Dirs | QDir::Hidden).isEmpty());
+
+        if (BatchProcessingEngine::queryCudaDevice().available) {
+            BatchProcessingPlan gpuPlan = basePlan;
+            gpuPlan.directory = dir.filePath(QStringLiteral("out_mem2s_gpu"));
+            gpuPlan.backend = ProcessingBackend::PreferCuda;
+            const auto gpuRep = BatchProcessingEngine::run(gpuPlan, ctrl);
+            ASSERT_TRUE(gpuRep.ok()) << gpuRep.error.toStdString();
+            EXPECT_EQ(gpuRep.written, 4);
+            EXPECT_TRUE(gpuRep.entries.first().toObject()[QStringLiteral("backend")].toString().startsWith(QStringLiteral("CUDA")));
+            for (int idx = 0; idx < 4; ++idx) {
+                LoadedCtImage cImg, gImg;
+                ASSERT_TRUE(loadCtImageFile(cpuRep.folder + QStringLiteral("/f32_%1.tif").arg(idx), &cImg));
+                ASSERT_TRUE(loadCtImageFile(gpuRep.folder + QStringLiteral("/f32_%1.tif").arg(idx), &gImg));
+                ASSERT_TRUE(cImg.native && gImg.native);
+                EXPECT_EQ(cImg.native->width, gImg.native->width);
+                EXPECT_EQ(cImg.native->height, gImg.native->height);
+                EXPECT_EQ(cImg.native->counts, gImg.native->counts);
+            }
+        }
+    }
+}

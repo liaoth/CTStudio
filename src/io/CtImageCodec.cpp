@@ -266,15 +266,44 @@ bool isValidExplicitVr(const std::uint8_t *p) {
     return (p[0] >= 'A' && p[0] <= 'Z' && p[1] >= 'A' && p[1] <= 'Z');
 }
 
-bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requestedSlice) {
+bool loadDicomImpl(const QString &path,
+                   LoadedCtImage *out,
+                   QString *error,
+                   int requestedSlice,
+                   const BatchDecodeOptions &decodeOpts,
+                   bool *outRoiApplied,
+                   const QByteArray *prefetchedBytes) {
+    if (outRoiApplied) *outRoiApplied = false;
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) {
-        if (error) *error = QStringLiteral("无法打开 DICOM 文件：%1").arg(f.errorString());
-        return false;
+    QByteArray ownedBytes;
+    const QByteArray *bytesPtr = prefetchedBytes;
+    bool partialHeaderOnly = false;
+    std::uint64_t totalFileSize = 0;
+    if (!bytesPtr || bytesPtr->isEmpty()) {
+        if (!f.open(QIODevice::ReadOnly)) {
+            if (error) *error = QStringLiteral("无法打开 DICOM 文件：%1").arg(f.errorString());
+            return false;
+        }
+        const qint64 fsz = f.size();
+        if (fsz < 132) {
+            if (error) *error = QStringLiteral("DICOM 文件过小或格式无效");
+            return false;
+        }
+        totalFileSize = static_cast<std::uint64_t>(fsz);
+        // When partial ROI is requested on an unprefetched DICOM file, try reading only the header
+        // first so we can seek directly to [roi.top()..roi.bottom()] without reading the full frame.
+        if (decodeOpts.roi.isValid() && fsz > 131072) {
+            ownedBytes = f.read(65536);
+            partialHeaderOnly = true;
+        } else {
+            ownedBytes = f.readAll();
+        }
+        bytesPtr = &ownedBytes;
+    } else {
+        totalFileSize = static_cast<std::uint64_t>(bytesPtr->size());
     }
-    const QByteArray bytes = f.readAll();
-    const auto *data = reinterpret_cast<const std::uint8_t *>(bytes.constData());
-    const std::size_t size = static_cast<std::size_t>(bytes.size());
+    const auto *data = reinterpret_cast<const std::uint8_t *>(bytesPtr->constData());
+    const std::size_t size = static_cast<std::size_t>(bytesPtr->size());
     if (size < 132) {
         if (error) *error = QStringLiteral("DICOM 文件过小或格式无效");
         return false;
@@ -359,7 +388,7 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
                 return false;
             }
             pixelDataOffset = pos;
-            pixelDataLen = std::min<std::size_t>(vl, size - pos);
+            pixelDataLen = std::min<std::size_t>(vl, static_cast<std::size_t>(totalFileSize - pos));
             break;
         }
 
@@ -480,6 +509,13 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
         pos += vl;
     }
 
+    // If we only read the initial 64 KiB header and didn't find PixelData, fall back to full file read.
+    if (partialHeaderOnly && pixelDataOffset == 0) {
+        QByteArray fullBytes;
+        if (f.seek(0)) fullBytes = f.readAll();
+        return loadDicomImpl(path, out, error, requestedSlice, decodeOpts, outRoiApplied, &fullBytes);
+    }
+
     if (rows <= 0 || cols <= 0 || pixelDataOffset == 0 || pixelDataLen == 0) {
         if (error) *error = QStringLiteral("DICOM 缺少有效的图像维度或未压缩像素数据");
         return false;
@@ -519,16 +555,44 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
     std::uint64_t frameAbsOff = 0;
     if (!checkedMulU64(static_cast<std::uint64_t>(frameIdx), frameBytes, &frameRelOff) ||
         !checkedAddU64(static_cast<std::uint64_t>(pixelDataOffset), frameRelOff, &frameAbsOff) ||
-        !sliceFits(frameAbsOff, frameBytes, static_cast<std::uint64_t>(size))) {
+        !sliceFits(frameAbsOff, frameBytes, totalFileSize)) {
         if (error) *error = QStringLiteral("DICOM 像素数据长度不足");
         return false;
     }
 
-    const std::uint8_t *framePtr = data + static_cast<std::size_t>(frameAbsOff);
     auto t = bytesPerSample == 4   ? (pixelRep ? RawPixelType::Int32 : RawPixelType::UInt32)
              : bytesPerSample == 1 ? (pixelRep ? RawPixelType::Int8 : RawPixelType::UInt8)
                                    : (pixelRep ? RawPixelType::Int16 : RawPixelType::UInt16);
-    auto plane = unpack(framePtr, cols, rows, t, bigEndian, bitsStored);
+    const bool applyRoi =
+        decodeOpts.roi.isValid() && QRect(0, 0, cols, rows).contains(decodeOpts.roi) &&
+        !(decodeOpts.roi.x() == 0 && decodeOpts.roi.y() == 0 &&
+          decodeOpts.roi.width() == cols && decodeOpts.roi.height() == rows);
+
+    NativePlane plane;
+    if (partialHeaderOnly) {
+        const std::uint64_t rowBytes = static_cast<std::uint64_t>(cols) * static_cast<std::uint64_t>(bytesPerSample);
+        if (applyRoi) {
+            const std::uint64_t roiReadOff = frameAbsOff + static_cast<std::uint64_t>(decodeOpts.roi.y()) * rowBytes;
+            const std::uint64_t roiReadBytes = static_cast<std::uint64_t>(decodeOpts.roi.height()) * rowBytes;
+            if (!f.seek(static_cast<qint64>(roiReadOff))) return false;
+            const QByteArray roiRows = f.read(static_cast<qint64>(roiReadBytes));
+            if (static_cast<std::uint64_t>(roiRows.size()) < roiReadBytes) return false;
+            plane = unpackRoi(reinterpret_cast<const uchar *>(roiRows.constData()),
+                              cols, decodeOpts.roi.y(), decodeOpts.roi, t, bigEndian, bitsStored,
+                              decodeOpts.computeStats);
+        } else {
+            if (!f.seek(static_cast<qint64>(frameAbsOff))) return false;
+            const QByteArray fullFrame = f.read(static_cast<qint64>(frameBytes));
+            if (static_cast<std::uint64_t>(fullFrame.size()) < frameBytes) return false;
+            plane = unpack(reinterpret_cast<const uchar *>(fullFrame.constData()),
+                           cols, rows, t, bigEndian, bitsStored, decodeOpts.computeStats);
+        }
+    } else {
+        const std::uint8_t *framePtr = data + static_cast<std::size_t>(frameAbsOff);
+        plane = applyRoi
+                    ? unpackRoi(framePtr, cols, 0, decodeOpts.roi, t, bigEndian, bitsStored, decodeOpts.computeStats)
+                    : unpack(framePtr, cols, rows, t, bigEndian, bitsStored, decodeOpts.computeStats);
+    }
     if (!plane)
         return false;
     auto d = std::make_shared<ImageDataDescriptor>(*plane);
@@ -565,8 +629,13 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
             d->axes[i + 6] = d->axes[(i + 1) % 3] * d->axes[3 + (i + 2) % 3] -
                              d->axes[(i + 2) % 3] * d->axes[3 + (i + 1) % 3];
     d->spacing[2] = out->metadata.value("0018|0088").toString().toDouble();
+    if (applyRoi) {
+        d->shift(decodeOpts.roi.x(), decodeOpts.roi.y(), 0);
+        if (outRoiApplied) *outRoiApplied = true;
+    }
     out->native = d;
-    out->image = d->display();
+    if (decodeOpts.buildDisplayImage)
+        out->image = d->display();
     out->validBits = d->bits;
     out->formatDescription = QStringLiteral("DICOM ") + pixelInfo(t).name;
     if (hasWin && std::isfinite(winCenter) && std::isfinite(winWidth) && winWidth > 0 &&
@@ -582,7 +651,14 @@ bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requ
     out->metadata.insert(QStringLiteral("modality"), modality);
     out->metadata.insert(QStringLiteral("rescaleSlope"), rescaleSlope);
     out->metadata.insert(QStringLiteral("rescaleIntercept"), rescaleIntercept);
-    return true;
+    return decodeOpts.buildDisplayImage ? !out->image.isNull() : bool(out->native);
+}
+
+bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requestedSlice) {
+    BatchDecodeOptions opts;
+    opts.buildDisplayImage = true;
+    opts.computeStats = true;
+    return loadDicomImpl(path, out, error, requestedSlice, opts, nullptr, nullptr);
 }
 
 // ============================================================================
@@ -1021,10 +1097,17 @@ QImage applyTiffOrientation(const QImage &src, int orientation) {
 }
 
 TiffLoadStatus tryLoadBaselineOrFloatTiff(const QString &path, LoadedCtImage *out,
-                                          QString *error, bool metadataOnly = false) {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return TiffLoadStatus::UnsupportedFallback;
-    const QByteArray bytes = f.readAll();
+                                          QString *error, bool metadataOnly = false,
+                                          const QByteArray *prefetchedBytes = nullptr) {
+    QByteArray ownedBytes;
+    const QByteArray *bytesPtr = prefetchedBytes;
+    if (!bytesPtr || bytesPtr->isEmpty()) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return TiffLoadStatus::UnsupportedFallback;
+        ownedBytes = f.readAll();
+        bytesPtr = &ownedBytes;
+    }
+    const QByteArray &bytes = *bytesPtr;
     if (bytes.size() < 8) {
         if (error) *error = QStringLiteral("TIFF 文件过小或已截断");
         return TiffLoadStatus::Corrupt;
@@ -1445,26 +1528,36 @@ QString saveImageDialogFilter() {
         "BMP (*.bmp);;JPEG (*.jpg *.jpeg)");
 }
 
-bool loadRawBinaryImage(const QString &path,
-                        const RawImportOptions &opts,
-                        LoadedCtImage *out,
-                        QString *error) {
+bool loadRawBinaryForBatch(const QString &path,
+                           const RawImportOptions &opts,
+                           LoadedCtImage *out,
+                           QString *error,
+                           const BatchDecodeOptions &decodeOpts,
+                           bool *outRoiApplied,
+                           const QByteArray *prefetchedBytes) {
+    if (outRoiApplied) *outRoiApplied = false;
     if (!out || opts.width <= 0 || opts.height <= 0 ||
         opts.headerBytes < 0 || opts.sliceIndex < 0) {
         if (error) *error = QStringLiteral("RAW 图像尺寸或偏移参数无效");
         return false;
     }
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) {
-        if (error) *error = QStringLiteral("无法打开 RAW 文件：%1").arg(f.errorString());
-        return false;
+    std::uint64_t fileSize64 = 0;
+    const bool useMem = prefetchedBytes && !prefetchedBytes->isEmpty();
+    if (useMem) {
+        fileSize64 = static_cast<std::uint64_t>(prefetchedBytes->size());
+    } else {
+        if (!f.open(QIODevice::ReadOnly)) {
+            if (error) *error = QStringLiteral("无法打开 RAW 文件：%1").arg(f.errorString());
+            return false;
+        }
+        const qint64 fileSizeRaw = f.size();
+        if (fileSizeRaw < 0) {
+            if (error) *error = QStringLiteral("无法读取 RAW 文件大小");
+            return false;
+        }
+        fileSize64 = static_cast<std::uint64_t>(fileSizeRaw);
     }
-    const qint64 fileSizeRaw = f.size();
-    if (fileSizeRaw < 0) {
-        if (error) *error = QStringLiteral("无法读取 RAW 文件大小");
-        return false;
-    }
-    const std::uint64_t fileSize64 = static_cast<std::uint64_t>(fileSizeRaw);
     if (unsigned(opts.pixelType) > 8)
         return false;
     const int elemBytes = pixelInfo(opts.pixelType).bytes;
@@ -1493,27 +1586,62 @@ bool loadRawBinaryImage(const QString &path,
         }
         return false;
     }
-    const qint64 sliceBytes = static_cast<qint64>(sliceBytes64);
-    const qint64 offset = static_cast<qint64>(offset64);
-    if (!f.seek(offset)) {
-        if (error) *error = QStringLiteral("RAW 文件定位失败");
-        return false;
+
+    const bool applyRoi =
+        decodeOpts.roi.isValid() && QRect(0, 0, opts.width, opts.height).contains(decodeOpts.roi) &&
+        !(decodeOpts.roi.x() == 0 && decodeOpts.roi.y() == 0 &&
+          decodeOpts.roi.width() == opts.width && decodeOpts.roi.height() == opts.height);
+
+    if (useMem) {
+        const auto *p = reinterpret_cast<const std::uint8_t *>(prefetchedBytes->constData() + offset64);
+        out->native = applyRoi
+                          ? unpackRoi(p, opts.width, 0, decodeOpts.roi, opts.pixelType, opts.bigEndian, 0, decodeOpts.computeStats)
+                          : unpack(p, opts.width, opts.height, opts.pixelType, opts.bigEndian, 0, decodeOpts.computeStats);
+    } else if (applyRoi) {
+        const std::uint64_t rowBytes = static_cast<std::uint64_t>(opts.width) * static_cast<std::uint64_t>(elemBytes);
+        const std::uint64_t roiOff = offset64 + static_cast<std::uint64_t>(decodeOpts.roi.y()) * rowBytes;
+        const std::uint64_t roiSpanBytes = static_cast<std::uint64_t>(decodeOpts.roi.height()) * rowBytes;
+        if (!f.seek(static_cast<qint64>(roiOff))) {
+            if (error) *error = QStringLiteral("RAW 文件定位失败");
+            return false;
+        }
+        const QByteArray buf = f.read(static_cast<qint64>(roiSpanBytes));
+        if (static_cast<std::uint64_t>(buf.size()) < roiSpanBytes) {
+            if (error) *error = QStringLiteral("RAW 像素读取不完整");
+            return false;
+        }
+        out->native = unpackRoi(reinterpret_cast<const uchar *>(buf.constData()),
+                                opts.width, decodeOpts.roi.y(), decodeOpts.roi,
+                                opts.pixelType, opts.bigEndian, 0, decodeOpts.computeStats);
+    } else {
+        const qint64 sliceBytes = static_cast<qint64>(sliceBytes64);
+        const qint64 offset = static_cast<qint64>(offset64);
+        if (!f.seek(offset)) {
+            if (error) *error = QStringLiteral("RAW 文件定位失败");
+            return false;
+        }
+        const QByteArray buf = f.read(sliceBytes);
+        if (buf.size() < sliceBytes) {
+            if (error) *error = QStringLiteral("RAW 像素读取不完整");
+            return false;
+        }
+        const auto *p = reinterpret_cast<const std::uint8_t *>(buf.constData());
+        out->native = unpack(p, opts.width, opts.height, opts.pixelType, opts.bigEndian, 0, decodeOpts.computeStats);
     }
-    const QByteArray buf = f.read(sliceBytes);
-    if (buf.size() < sliceBytes) {
-        if (error) *error = QStringLiteral("RAW 像素读取不完整");
-        return false;
-    }
-    const auto *p = reinterpret_cast<const std::uint8_t *>(buf.constData());
-    out->native = unpack(p, opts.width, opts.height, opts.pixelType, opts.bigEndian);
     if (!out->native)
         return false;
-    if (opts.pixelSpacingMm > 0) {
+    if (opts.pixelSpacingMm > 0 || applyRoi) {
         auto a = std::make_shared<ImageDataDescriptor>(*out->native);
-        a->spacing[0] = a->spacing[1] = opts.pixelSpacingMm;
+        if (opts.pixelSpacingMm > 0)
+            a->spacing[0] = a->spacing[1] = opts.pixelSpacingMm;
+        if (applyRoi) {
+            a->shift(decodeOpts.roi.x(), decodeOpts.roi.y(), 0);
+            if (outRoiApplied) *outRoiApplied = true;
+        }
         out->native = a;
     }
-    out->image = out->native->display();
+    if (decodeOpts.buildDisplayImage)
+        out->image = out->native->display();
     out->validBits = out->native->bits;
     out->formatDescription = label;
     out->pixelSpacingMm = std::max(0.0, opts.pixelSpacingMm);
@@ -1525,7 +1653,17 @@ bool loadRawBinaryImage(const QString &path,
     out->sliceCount = static_cast<int>(std::min<std::uint64_t>(
         sliceCnt64, static_cast<std::uint64_t>((std::numeric_limits<int>::max)())));
     out->sliceIndex = opts.sliceIndex;
-    return !out->image.isNull();
+    return decodeOpts.buildDisplayImage ? !out->image.isNull() : bool(out->native);
+}
+
+bool loadRawBinaryImage(const QString &path,
+                        const RawImportOptions &opts,
+                        LoadedCtImage *out,
+                        QString *error) {
+    BatchDecodeOptions decodeOpts;
+    decodeOpts.buildDisplayImage = true;
+    decodeOpts.computeStats = true;
+    return loadRawBinaryForBatch(path, opts, out, error, decodeOpts, nullptr, nullptr);
 }
 
 std::vector<RawDimensionCandidate> guessRawImageDimensions(
@@ -1680,7 +1818,14 @@ std::vector<RawDimensionCandidate> guessRawImageDimensions(
     return results;
 }
 
-static bool decodeFile(const QString &path, LoadedCtImage *out, QString *error, int sliceIndex) {
+static bool decodeFile(const QString &path,
+                       LoadedCtImage *out,
+                       QString *error,
+                       int sliceIndex,
+                       const BatchDecodeOptions &decodeOpts,
+                       bool *outRoiApplied,
+                       const QByteArray *prefetchedBytes) {
+    if (outRoiApplied) *outRoiApplied = false;
     if (!out) return false;
     *out = LoadedCtImage{};
     const QString lower = path.toLower();
@@ -1688,7 +1833,7 @@ static bool decodeFile(const QString &path, LoadedCtImage *out, QString *error, 
 
     if (suffix == QStringLiteral("dcm") || suffix == QStringLiteral("dicom") ||
         suffix == QStringLiteral("ima")) {
-        return loadDicom(path, out, error, sliceIndex);
+        return loadDicomImpl(path, out, error, sliceIndex, decodeOpts, outRoiApplied, prefetchedBytes);
     }
     if (suffix == QStringLiteral("nii") || lower.endsWith(QStringLiteral(".nii.gz"))) {
         return loadNifti(path, out, error, sliceIndex);
@@ -1697,10 +1842,15 @@ static bool decodeFile(const QString &path, LoadedCtImage *out, QString *error, 
         return loadMetaImage(path, out, error, sliceIndex);
     }
     if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
-        if (ImageCodecRegistry::readTiff(path, out, sliceIndex))
+        const QRect *roiPtr = decodeOpts.roi.isValid() ? &decodeOpts.roi : nullptr;
+        if (ImageCodecRegistry::readTiffEx(path, out, sliceIndex, roiPtr,
+                                           !decodeOpts.buildDisplayImage,
+                                           decodeOpts.computeStats,
+                                           outRoiApplied,
+                                           prefetchedBytes))
             return true;
         QString tiffErr;
-        const TiffLoadStatus st = tryLoadBaselineOrFloatTiff(path, out, &tiffErr, false);
+        const TiffLoadStatus st = tryLoadBaselineOrFloatTiff(path, out, &tiffErr, false, prefetchedBytes);
         if (st == TiffLoadStatus::Loaded) {
             return true;
         }
@@ -1728,7 +1878,7 @@ static bool decodeFile(const QString &path, LoadedCtImage *out, QString *error, 
                                      ? QStringLiteral("Mono16")
                                      : QStringLiteral("Mono8");
         if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
-            (void)tryLoadBaselineOrFloatTiff(path, out, nullptr, true);
+            (void)tryLoadBaselineOrFloatTiff(path, out, nullptr, true, prefetchedBytes);
             out->formatDescription = (normalized.format() == QImage::Format_Grayscale16)
                                          ? QStringLiteral("TIFF Mono%1").arg(out->validBits)
                                          : QStringLiteral("TIFF Mono8");
@@ -1737,11 +1887,15 @@ static bool decodeFile(const QString &path, LoadedCtImage *out, QString *error, 
     }
 
     // Fallback: sniff DICOM without .dcm extension (common in PACS/CT exports!)
+    if (prefetchedBytes && prefetchedBytes->size() >= 132 &&
+        std::memcmp(prefetchedBytes->constData() + 128, "DICM", 4) == 0) {
+        return loadDicomImpl(path, out, error, sliceIndex, decodeOpts, outRoiApplied, prefetchedBytes);
+    }
     QFile sniff(path);
     if (sniff.open(QIODevice::ReadOnly)) {
         const QByteArray head = sniff.read(132);
         if (head.size() >= 132 && std::memcmp(head.constData() + 128, "DICM", 4) == 0) {
-            return loadDicom(path, out, error, sliceIndex);
+            return loadDicomImpl(path, out, error, sliceIndex, decodeOpts, outRoiApplied, prefetchedBytes);
         }
     }
 
@@ -1751,8 +1905,14 @@ static bool decodeFile(const QString &path, LoadedCtImage *out, QString *error, 
     return false;
 }
 
-bool loadCtImageFile(const QString &path, LoadedCtImage *out, QString *error, int sliceIndex) {
-    if (!decodeFile(path, out, error, sliceIndex))
+bool loadCtImageForBatch(const QString &path,
+                         LoadedCtImage *out,
+                         QString *error,
+                         int sliceIndex,
+                         const BatchDecodeOptions &decodeOpts,
+                         bool *outRoiApplied,
+                         const QByteArray *prefetchedBytes) {
+    if (!decodeFile(path, out, error, sliceIndex, decodeOpts, outRoiApplied, prefetchedBytes))
         return false;
     if (!out->native && !out->image.isNull() &&
         (out->image.format() == QImage::Format_Grayscale8 ||
@@ -1765,40 +1925,49 @@ bool loadCtImageFile(const QString &path, LoadedCtImage *out, QString *error, in
         d->bits = out->validBits;
         d->counts = out->image;
         d->spacing[0] = d->spacing[1] = out->pixelSpacingMm;
-        const qint64 nPix = static_cast<qint64>(d->width) * d->height;
-        d->finite = nPix;
-        if (nPix > 0) {
-            if (d->type == RawPixelType::UInt16) {
-                quint16 mn = 65535, mx = 0;
-                for (int y = 0; y < d->height; ++y) {
-                    const auto *row = reinterpret_cast<const quint16 *>(d->counts.constScanLine(y));
-                    for (int x = 0; x < d->width; ++x) {
-                        const quint16 v = row[x];
-                        if (v < mn) mn = v;
-                        if (v > mx) mx = v;
+        if (decodeOpts.computeStats) {
+            const qint64 nPix = static_cast<qint64>(d->width) * d->height;
+            d->finite = nPix;
+            if (nPix > 0) {
+                if (d->type == RawPixelType::UInt16) {
+                    quint16 mn = 65535, mx = 0;
+                    for (int y = 0; y < d->height; ++y) {
+                        const auto *row = reinterpret_cast<const quint16 *>(d->counts.constScanLine(y));
+                        for (int x = 0; x < d->width; ++x) {
+                            const quint16 v = row[x];
+                            if (v < mn) mn = v;
+                            if (v > mx) mx = v;
+                        }
                     }
-                }
-                d->low = static_cast<double>(mn);
-                d->high = static_cast<double>(mx);
-            } else {
-                quint8 mn = 255, mx = 0;
-                for (int y = 0; y < d->height; ++y) {
-                    const auto *row = d->counts.constScanLine(y);
-                    for (int x = 0; x < d->width; ++x) {
-                        const quint8 v = row[x];
-                        if (v < mn) mn = v;
-                        if (v > mx) mx = v;
+                    d->low = static_cast<double>(mn);
+                    d->high = static_cast<double>(mx);
+                } else {
+                    quint8 mn = 255, mx = 0;
+                    for (int y = 0; y < d->height; ++y) {
+                        const auto *row = d->counts.constScanLine(y);
+                        for (int x = 0; x < d->width; ++x) {
+                            const quint8 v = row[x];
+                            if (v < mn) mn = v;
+                            if (v > mx) mx = v;
+                        }
                     }
+                    d->low = static_cast<double>(mn);
+                    d->high = static_cast<double>(mx);
                 }
-                d->low = static_cast<double>(mn);
-                d->high = static_cast<double>(mx);
             }
         }
         out->native = d;
     }
     if (out->native)
         out->validBits = out->native->bits;
-    return !out->image.isNull();
+    return decodeOpts.buildDisplayImage ? !out->image.isNull() : bool(out->native);
+}
+
+bool loadCtImageFile(const QString &path, LoadedCtImage *out, QString *error, int sliceIndex) {
+    BatchDecodeOptions opts;
+    opts.buildDisplayImage = true;
+    opts.computeStats = true;
+    return loadCtImageForBatch(path, out, error, sliceIndex, opts, nullptr, nullptr);
 }
 
 bool saveLosslessTiffFile(const QString &path,

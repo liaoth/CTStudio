@@ -25,11 +25,15 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
 #include <limits>
 #include <opencv2/imgproc.hpp>
 #include <thread>
 #ifdef _WIN32
 #include <qt_windows.h>
+#include <winioctl.h>
 #endif
 
 namespace ct::proc {
@@ -143,6 +147,157 @@ qint64 memoryBudgetBytes(int budgetPercent = 75) {
 #endif
     return 1024LL * 1024 * 1024;
 }
+
+enum class StorageKind { Ssd, Hdd, Unknown };
+
+QString volumeKeyForPath(const QString &path) {
+    const QString abs = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+#ifdef _WIN32
+    if (abs.startsWith(QStringLiteral("//")) || abs.startsWith(QStringLiteral("\\\\")))
+        return QStringLiteral("UNC");
+    if (abs.size() >= 2 && abs[1] == QLatin1Char(':'))
+        return abs.left(2).toUpper();
+#endif
+    return QStorageInfo(abs).device();
+}
+
+StorageKind detectStorageKind(const QString &path) {
+#ifdef _WIN32
+    const QString abs = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    if (abs.startsWith(QStringLiteral("//")) || abs.startsWith(QStringLiteral("\\\\")))
+        return StorageKind::Unknown;
+    if (abs.size() < 2 || abs[1] != QLatin1Char(':'))
+        return StorageKind::Unknown;
+    const wchar_t driveLetter = abs[0].toUpper().unicode();
+    const wchar_t rootPath[4] = {driveLetter, L':', L'\\', L'\0'};
+    const UINT dtype = GetDriveTypeW(rootPath);
+    if (dtype == DRIVE_REMOTE || dtype == DRIVE_CDROM || dtype == DRIVE_UNKNOWN || dtype == DRIVE_NO_ROOT_DIR)
+        return StorageKind::Unknown;
+    const wchar_t volPath[7] = {L'\\', L'\\', L'.', L'\\', driveLetter, L':', L'\0'};
+    HANDLE h = CreateFileW(volPath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return StorageKind::Unknown;
+    STORAGE_PROPERTY_QUERY query{};
+    query.PropertyId = StorageDeviceSeekPenaltyProperty;
+    query.QueryType = PropertyStandardQuery;
+    DEVICE_SEEK_PENALTY_DESCRIPTOR desc{};
+    DWORD returned = 0;
+    const BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY,
+                                    &query, sizeof(query),
+                                    &desc, sizeof(desc),
+                                    &returned, nullptr);
+    CloseHandle(h);
+    if (ok && returned >= sizeof(DEVICE_SEEK_PENALTY_DESCRIPTOR))
+        return desc.IncursSeekPenalty ? StorageKind::Hdd : StorageKind::Ssd;
+#else
+    Q_UNUSED(path);
+#endif
+    return StorageKind::Unknown;
+}
+
+bool isRawMemoryPrefetchable(const QString &path, const BatchProcessingPlan &p) {
+    if (BatchProcessingEngine::isCustomRawPath(path, p))
+        return true;
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QStringLiteral("dcm") || suffix == QStringLiteral("dicom") ||
+           suffix == QStringLiteral("ima") || suffix == QStringLiteral("tif") ||
+           suffix == QStringLiteral("tiff");
+}
+
+// Single-thread sequential file prefetcher with bounded RAM budget (used for HDD sources
+// to eliminate multi-thread seek thrashing while keeping all worker cores saturated).
+class BoundedFilePrefetcher {
+public:
+    struct Item {
+        int unitIndex = -1;
+        QByteArray bytes; // Empty => worker decodes by file path directly
+    };
+
+    BoundedFilePrefetcher(const QStringList &unitPaths,
+                          const std::vector<bool> &unitHasError,
+                          const BatchProcessingPlan &plan,
+                          BatchControl &control,
+                          qint64 maxBufferBytes)
+        : control_(control),
+          maxBytes_(qMax<qint64>(32LL << 20, maxBufferBytes)) {
+        const qint64 maxSingleFile = qMax<qint64>(16LL << 20, maxBytes_ / 2);
+        producer_ = std::jthread([this, unitPaths, unitHasError, plan, maxSingleFile] {
+            for (int i = 0; i < unitPaths.size(); ++i) {
+                while (control_.pause && !control_.cancel && !stopped_)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                if (control_.cancel || stopped_)
+                    break;
+
+                QByteArray data;
+                const QString &path = unitPaths[i];
+                if (!unitHasError[static_cast<std::size_t>(i)] && isRawMemoryPrefetchable(path, plan)) {
+                    QFile f(path);
+                    const qint64 sz = f.size();
+                    if (sz > 0 && sz <= maxSingleFile && f.open(QIODevice::ReadOnly)) {
+                        data = f.readAll();
+                    }
+                }
+
+                std::unique_lock<std::mutex> lock(mu_);
+                while (!stopped_ && !control_.cancel &&
+                       !queue_.empty() && queuedBytes_ + data.size() > maxBytes_) {
+                    notFull_.wait_for(lock, std::chrono::milliseconds(25));
+                }
+                if (stopped_ || control_.cancel)
+                    break;
+                queuedBytes_ += data.size();
+                queue_.push_back(Item{i, std::move(data)});
+                notEmpty_.notify_one();
+            }
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                done_ = true;
+            }
+            notEmpty_.notify_all();
+        });
+    }
+
+    ~BoundedFilePrefetcher() { stop(); }
+
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stopped_ = true;
+            queue_.clear();
+            queuedBytes_ = 0;
+        }
+        notFull_.notify_all();
+        notEmpty_.notify_all();
+        if (producer_.joinable())
+            producer_.join();
+    }
+
+    bool pop(Item *out) {
+        std::unique_lock<std::mutex> lock(mu_);
+        while (queue_.empty() && !done_ && !stopped_ && !control_.cancel) {
+            notEmpty_.wait_for(lock, std::chrono::milliseconds(25));
+        }
+        if (queue_.empty() || control_.cancel || stopped_)
+            return false;
+        *out = std::move(queue_.front());
+        queue_.pop_front();
+        queuedBytes_ = qMax<qint64>(0, queuedBytes_ - out->bytes.size());
+        notFull_.notify_one();
+        return true;
+    }
+
+private:
+    BatchControl &control_;
+    qint64 maxBytes_ = 0;
+    std::mutex mu_;
+    std::condition_variable notFull_;
+    std::condition_variable notEmpty_;
+    std::deque<Item> queue_;
+    qint64 queuedBytes_ = 0;
+    bool done_ = false;
+    bool stopped_ = false;
+    std::jthread producer_;
+};
 
 template <class Work>
 void runParallel(int count, int threads, BatchControl &control, Work fn) {
@@ -270,6 +425,7 @@ struct Frame {
     double low = 0, high = 0;
     QString backend = QStringLiteral("CPU");
     qint64 elapsed = 0;
+    cv::Mat residentMat; // Optional in-memory two-stage buffer (avoids .cache disk I/O & re-decode)
 };
 
 struct Unit {
@@ -279,14 +435,36 @@ struct Unit {
     QJsonArray details;
 };
 
-LoadedCtImage decodeImage(const QString &path, const BatchProcessingPlan &p, int z) {
+QRect safePartialDecodeRoi(const Frame &f, const BatchProcessingPlan &p) {
+    if (p.cropLast || !p.proportionalBase.isEmpty())
+        return {};
+    const bool hasCalib = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(), [](const auto &s) {
+        return s.enabled && s.algorithmId.startsWith(QStringLiteral("calib."));
+    });
+    if (hasCalib)
+        return {};
+    const QRect roi = p.groupRegions.value(f.group, p.roi);
+    return roi.isValid() && !roi.isEmpty() ? roi : QRect{};
+}
+
+LoadedCtImage decodeImageForBatch(const QString &path,
+                                  const BatchProcessingPlan &p,
+                                  int z,
+                                  const QRect &partialRoi,
+                                  const QByteArray *prefetchedBytes,
+                                  bool *outRoiApplied) {
+    if (outRoiApplied) *outRoiApplied = false;
     LoadedCtImage img;
     QString error;
     auto raw = p.raw;
     raw.sliceIndex = z;
+    BatchDecodeOptions opts;
+    opts.buildDisplayImage = false;
+    opts.computeStats = false;
+    opts.roi = partialRoi;
     const bool asRaw = BatchProcessingEngine::isCustomRawPath(path, p);
-    const bool ok = asRaw ? loadRawBinaryImage(path, raw, &img, &error)
-                          : loadCtImageFile(path, &img, &error, z);
+    const bool ok = asRaw ? loadRawBinaryForBatch(path, raw, &img, &error, opts, outRoiApplied, prefetchedBytes)
+                          : loadCtImageForBatch(path, &img, &error, z, opts, outRoiApplied, prefetchedBytes);
     require(ok, error);
     if (!img.native && img.image.isGrayscale()) {
         auto d = std::make_shared<ImageDataDescriptor>();
@@ -300,6 +478,10 @@ LoadedCtImage decodeImage(const QString &path, const BatchProcessingPlan &p, int
     require(bool(img.native), QStringLiteral("Expected a supported monochrome image"));
     require(z >= 0 && z < img.sliceCount, QStringLiteral("Slice out of bounds"));
     return img;
+}
+
+LoadedCtImage decodeImage(const QString &path, const BatchProcessingPlan &p, int z) {
+    return decodeImageForBatch(path, p, z, {}, nullptr, nullptr);
 }
 
 bool computeEffectiveRoi(const Frame &f,
@@ -809,7 +991,9 @@ bool shouldUseCudaForFrame(const BatchProcessingPlan &p,
 cv::Mat prepareCpu(Frame &f,
                    const BatchProcessingPlan &p,
                    const LoadedCtImage &image,
-                   BatchControl &control) {
+                   BatchControl &control,
+                   bool roiAlreadyApplied = false,
+                   const QRect &appliedRoi = {}) {
     const auto &d = *image.native;
     auto &g = f.g;
     g = d;
@@ -823,6 +1007,8 @@ cv::Mat prepareCpu(Frame &f,
         g.positioned = true;
         g.origin = {0, 0, 0};
         g.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        if (roiAlreadyApplied && appliedRoi.isValid())
+            g.shift(appliedRoi.x(), appliedRoi.y(), 0);
     }
     if (f.z && (p.manualGeometry || BatchProcessingEngine::isCustomRawPath(f.path, p)))
         g.shift(0, 0, f.z);
@@ -830,10 +1016,14 @@ cv::Mat prepareCpu(Frame &f,
     QRect roi;
     bool skipped = false;
     QString roiErr;
-    require(computeEffectiveRoi(f, p, d.width, d.height, &roi, &skipped, &roiErr), roiErr);
-    if (skipped) {
-        f.skipped = true;
-        return {};
+    if (roiAlreadyApplied) {
+        roi = QRect(0, 0, d.width, d.height);
+    } else {
+        require(computeEffectiveRoi(f, p, d.width, d.height, &roi, &skipped, &roiErr), roiErr);
+        if (skipped) {
+            f.skipped = true;
+            return {};
+        }
     }
 
     cv::Mat m = descriptorToMat(d);
@@ -845,10 +1035,12 @@ cv::Mat prepareCpu(Frame &f,
     };
 
     bool deferCrop =
-        !p.cropLast && std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(), [](const auto &step) {
+        !roiAlreadyApplied && !p.cropLast &&
+        std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(), [](const auto &step) {
             return step.enabled && step.algorithmId.startsWith(QStringLiteral("calib."));
         });
-    if (!p.cropLast && !deferCrop && (r.x != 0 || r.y != 0 || r.width != m.cols || r.height != m.rows))
+    if (!roiAlreadyApplied && !p.cropLast && !deferCrop &&
+        (r.x != 0 || r.y != 0 || r.width != m.cols || r.height != m.rows))
         crop();
 
     FilterExecutionContext ctx;
@@ -972,6 +1164,50 @@ QByteArray convertCpu(Frame &f,
                           static_cast<qsizetype>(cont.total() * info.bytes));
     }
 
+    // Vectorizable direct fast path for Float32 -> UInt16 / UInt8 linear mapping (avoids CV_64F temp & byte shifts)
+    if (mapped && source.type() == CV_32F && high > low &&
+        (t == Type::UInt16 || t == Type::UInt8)) {
+        const qsizetype nPix = static_cast<qsizetype>(source.rows) * source.cols;
+        QByteArray out(nPix * info.bytes, Qt::Uninitialized);
+        const double span = high - low;
+        qint64 clipped = 0;
+        if (t == Type::UInt16) {
+            auto *dst16 = reinterpret_cast<quint16 *>(out.data());
+            for (int y = 0; y < source.rows; ++y) {
+                const float *row = source.ptr<float>(y);
+                quint16 *drow = dst16 + static_cast<qsizetype>(y) * source.cols;
+                for (int x = 0; x < source.cols; ++x) {
+                    const double v = static_cast<double>(row[x]);
+                    if (!std::isfinite(v)) {
+                        drow[x] = 0;
+                    } else {
+                        if (v < low || v > high) ++clipped;
+                        const double norm = std::clamp((v - low) / span, 0.0, 1.0);
+                        drow[x] = static_cast<quint16>(std::round(norm * 65535.0));
+                    }
+                }
+            }
+        } else {
+            auto *dst8 = reinterpret_cast<uchar *>(out.data());
+            for (int y = 0; y < source.rows; ++y) {
+                const float *row = source.ptr<float>(y);
+                uchar *drow = dst8 + static_cast<qsizetype>(y) * source.cols;
+                for (int x = 0; x < source.cols; ++x) {
+                    const double v = static_cast<double>(row[x]);
+                    if (!std::isfinite(v)) {
+                        drow[x] = 0;
+                    } else {
+                        if (v < low || v > high) ++clipped;
+                        const double norm = std::clamp((v - low) / span, 0.0, 1.0);
+                        drow[x] = static_cast<uchar>(std::round(norm * 255.0));
+                    }
+                }
+            }
+        }
+        f.clipped = clipped;
+        return out;
+    }
+
     const auto data = doubles(source);
     QByteArray out(static_cast<qsizetype>(data.total()) * info.bytes, Qt::Uninitialized);
     auto *dst = out.data();
@@ -1004,6 +1240,148 @@ QByteArray convertCpu(Frame &f,
     return out;
 }
 
+// Zero-copy direct pass-through for pure format conversion & ROI cropping (no recipe steps,
+// no bit-depth mapping, same pixel type, non-24-bit). Bypasses cv::Mat & CV_64F completely.
+bool tryDirectNativeConvert(Frame &f,
+                            const BatchProcessingPlan &p,
+                            const LoadedCtImage &image,
+                            bool roiAlreadyApplied,
+                            const QRect &appliedRoi,
+                            QByteArray *outBytes) {
+    if (!outBytes || !image.native)
+        return false;
+    const auto &d = *image.native;
+    const auto dstType = p.target == -1
+                             ? (pixelInfo(d.type).bytes == 3 && !isRawBinaryPath(QStringLiteral("out.") + p.extension)
+                                    ? (d.type == Type::Int24 ? Type::Int32 : Type::UInt32)
+                                    : d.type)
+                             : Type(p.target);
+    if (dstType != d.type || willApplyBitDepthMapping(p, d.type, dstType))
+        return false;
+    const auto info = pixelInfo(d.type);
+    if (info.bytes == 3)
+        return false;
+    require(ImageCodecRegistry::supports(p.extension, dstType),
+            QStringLiteral("Incompatible pixel type: ") + QString::fromLatin1(info.name));
+
+    auto &g = f.g;
+    g = d;
+    g.storage.clear();
+    g.counts = {};
+    f.source = d.type;
+    f.isRgb24 = false;
+    f.skipped = false;
+    if (p.manualGeometry) {
+        g.spacing = p.spacing;
+        g.positioned = true;
+        g.origin = {0, 0, 0};
+        g.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        if (roiAlreadyApplied && appliedRoi.isValid())
+            g.shift(appliedRoi.x(), appliedRoi.y(), 0);
+    }
+    if (f.z && (p.manualGeometry || BatchProcessingEngine::isCustomRawPath(f.path, p)))
+        g.shift(0, 0, f.z);
+
+    QRect roi;
+    bool skipped = false;
+    QString roiErr;
+    if (roiAlreadyApplied) {
+        roi = QRect(0, 0, d.width, d.height);
+    } else {
+        require(computeEffectiveRoi(f, p, d.width, d.height, &roi, &skipped, &roiErr), roiErr);
+        if (skipped) {
+            f.skipped = true;
+            return true;
+        }
+        if (roi.x() != 0 || roi.y() != 0)
+            g.shift(roi.x(), roi.y(), 0);
+    }
+
+    const int outW = roi.width();
+    const int outH = roi.height();
+    const qsizetype dstRowBytes = qsizetype(outW) * info.bytes;
+    QByteArray out(dstRowBytes * outH, Qt::Uninitialized);
+    if (!d.counts.isNull()) {
+        const qsizetype xOff = qsizetype(roi.x()) * info.bytes;
+        for (int y = 0; y < outH; ++y) {
+            const uchar *srcRow = d.counts.constScanLine(roi.y() + y) + xOff;
+            std::memcpy(out.data() + qsizetype(y) * dstRowBytes, srcRow, static_cast<std::size_t>(dstRowBytes));
+        }
+    } else {
+        const qsizetype srcRowBytes = qsizetype(d.width) * d.stride();
+        const qsizetype xOff = qsizetype(roi.x()) * d.stride();
+        if (roi.x() == 0 && outW == d.width && d.stride() == info.bytes) {
+            std::memcpy(out.data(),
+                        d.storage.constData() + qsizetype(roi.y()) * srcRowBytes,
+                        static_cast<std::size_t>(dstRowBytes * outH));
+        } else {
+            for (int y = 0; y < outH; ++y) {
+                const char *srcRow = d.storage.constData() + qsizetype(roi.y() + y) * srcRowBytes + xOff;
+                std::memcpy(out.data() + qsizetype(y) * dstRowBytes, srcRow, static_cast<std::size_t>(dstRowBytes));
+            }
+        }
+    }
+
+    g.width = outW;
+    g.height = outH;
+    g.low = g.high = 0.0;
+    g.finite = g.invalid = 0;
+    const qint64 nPix = qint64(outW) * outH;
+    if (nPix > 0) {
+        if (d.type == Type::UInt16) {
+            const auto *s = reinterpret_cast<const quint16 *>(out.constData());
+            quint16 mn = s[0], mx = s[0];
+            for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+            g.finite = nPix; g.low = double(mn); g.high = double(mx);
+        } else if (d.type == Type::UInt8) {
+            const auto *s = reinterpret_cast<const uchar *>(out.constData());
+            uchar mn = s[0], mx = s[0];
+            for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+            g.finite = nPix; g.low = double(mn); g.high = double(mx);
+        } else if (d.type == Type::Float32) {
+            const auto *s = reinterpret_cast<const float *>(out.constData());
+            double mn = 0.0, mx = 0.0;
+            qint64 fin = 0, inv = 0;
+            for (qint64 i = 0; i < nPix; ++i) {
+                if (std::isfinite(s[i])) {
+                    const double dv = double(s[i]);
+                    if (fin++ == 0) { mn = mx = dv; }
+                    else { if (dv < mn) mn = dv; if (dv > mx) mx = dv; }
+                } else { ++inv; }
+            }
+            g.finite = fin; g.invalid = inv; g.low = mn; g.high = mx;
+        } else if (d.type == Type::Int8) {
+            const auto *s = reinterpret_cast<const qint8 *>(out.constData());
+            qint8 mn = s[0], mx = s[0];
+            for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+            g.finite = nPix; g.low = double(mn); g.high = double(mx);
+        } else if (d.type == Type::Int16) {
+            const auto *s = reinterpret_cast<const qint16 *>(out.constData());
+            qint16 mn = s[0], mx = s[0];
+            for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+            g.finite = nPix; g.low = double(mn); g.high = double(mx);
+        } else if (d.type == Type::Int32) {
+            const auto *s = reinterpret_cast<const qint32 *>(out.constData());
+            qint32 mn = s[0], mx = s[0];
+            for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+            g.finite = nPix; g.low = double(mn); g.high = double(mx);
+        } else if (d.type == Type::UInt32) {
+            const auto *s = reinterpret_cast<const quint32 *>(out.constData());
+            quint32 mn = s[0], mx = s[0];
+            for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+            g.finite = nPix; g.low = double(mn); g.high = double(mx);
+        }
+    }
+    f.low = g.low;
+    f.high = g.high;
+    f.invalid = g.invalid;
+    f.clipped = 0;
+    f.mapped = false;
+    f.backend = QStringLiteral("CPU (zero-copy)");
+    *outBytes = std::move(out);
+    return true;
+}
+
 #ifdef CT_CUDA_BATCH
 // Attempt to execute an entire single-frame pipeline device-resident in VRAM.
 // Returns true if CUDA handled the frame (producing encoded bytes when singleStage==true,
@@ -1016,7 +1394,9 @@ bool tryProcessFrameCuda(Frame &f,
                          double sharedHigh,
                          QByteArray *outBytesSingleStage,
                          cv::Mat *outMatTwoStage,
-                         BatchControl &control) {
+                         BatchControl &control,
+                         bool roiAlreadyApplied = false,
+                         const QRect &appliedRoi = {}) {
     const auto &d = *image.native;
     // Check if any enabled step is incompatible with device-resident execution
     for (const auto &s : p.recipe.steps) {
@@ -1037,6 +1417,8 @@ bool tryProcessFrameCuda(Frame &f,
         g.positioned = true;
         g.origin = {0, 0, 0};
         g.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        if (roiAlreadyApplied && appliedRoi.isValid())
+            g.shift(appliedRoi.x(), appliedRoi.y(), 0);
     }
     if (f.z && (p.manualGeometry || BatchProcessingEngine::isCustomRawPath(f.path, p)))
         g.shift(0, 0, f.z);
@@ -1044,12 +1426,16 @@ bool tryProcessFrameCuda(Frame &f,
     QRect roi;
     bool skipped = false;
     QString roiErr;
-    require(computeEffectiveRoi(f, p, d.width, d.height, &roi, &skipped, &roiErr), roiErr);
-    if (skipped) {
-        f.g = g;
-        f.source = d.type;
-        f.skipped = true;
-        return true;
+    if (roiAlreadyApplied) {
+        roi = QRect(0, 0, d.width, d.height);
+    } else {
+        require(computeEffectiveRoi(f, p, d.width, d.height, &roi, &skipped, &roiErr), roiErr);
+        if (skipped) {
+            f.g = g;
+            f.source = d.type;
+            f.skipped = true;
+            return true;
+        }
     }
 
     const Type previewTarget = p.target == -1
@@ -1211,7 +1597,7 @@ bool tryProcessFrameCuda(Frame &f,
         // Optional strict audit verification (off by default for full production throughput)
         if (p.strictCudaVerify) {
             Frame cpuCheck = f;
-            cv::Mat cpuMat = prepareCpu(cpuCheck, p, image, control);
+            cv::Mat cpuMat = prepareCpu(cpuCheck, p, image, control, roiAlreadyApplied, appliedRoi);
             computeRangeCpu(cpuCheck, cpuMat);
             const QByteArray cpuBytes = convertCpu(cpuCheck, p, cpuMat, sharedLow, sharedHigh);
             if (!hasEnabledSteps && cpuBytes != gpuOut) {
@@ -1248,6 +1634,94 @@ bool tryProcessFrameCuda(Frame &f,
         return true;
     }
     return false;
+}
+
+// Fast Stage-3 CUDA mapping directly from an in-memory residentMat (zero re-read, zero re-decode).
+bool tryMapResidentMatCuda(Frame &f,
+                           const BatchProcessingPlan &p,
+                           const cv::Mat &srcMat,
+                           double sharedLow,
+                           double sharedHigh,
+                           QByteArray *outBytes,
+                           BatchControl &control) {
+    if (!outBytes || srcMat.empty() || f.isRgb24 || p.backend == ProcessingBackend::Cpu)
+        return false;
+    const auto t = targetTypeForFrame(p, f);
+    const bool mapped = willApplyBitDepthMapping(p, f.g.type, t);
+    QString cudaLabel;
+    if (!shouldUseCudaForFrame(p, srcMat.cols, srcMat.rows, mapped, &cudaLabel))
+        return false;
+
+    sharedCudaSlots().acquire();
+    QSemaphoreReleaser slotRelease(&sharedCudaSlots());
+    check(control);
+
+    cuda::ResidentSession session;
+    int rc = 0;
+    if (srcMat.type() == CV_32F) {
+        cv::Mat cont = srcMat.isContinuous() ? srcMat : srcMat.clone();
+        rc = session.uploadF32(cont.ptr<float>(), cont.cols, cont.rows);
+    } else if (srcMat.type() == CV_64F) {
+        cv::Mat cont = srcMat.isContinuous() ? srcMat : srcMat.clone();
+        rc = session.uploadF64(cont.ptr<double>(), cont.cols, cont.rows);
+    } else {
+        cv::Mat d64 = doubles(srcMat);
+        if (!d64.isContinuous()) d64 = d64.clone();
+        rc = session.uploadF64(d64.ptr<double>(), d64.cols, d64.rows);
+    }
+    if (rc != 0)
+        return false;
+
+    const auto info = pixelInfo(t);
+    double low = sharedLow, high = sharedHigh;
+    if (p.mapping == Mapping::PerSlice) {
+        low = f.g.low;
+        high = f.g.high;
+    } else if (p.mapping == Mapping::Custom) {
+        low = p.low;
+        high = p.high;
+    }
+    if (!mapped) {
+        low = f.g.low;
+        high = f.g.high;
+    }
+    Frame outFrame = f;
+    outFrame.low = low;
+    outFrame.high = high;
+    if (outFrame.g.type != t || mapped) {
+        outFrame.g.bits = info.bytes * 8;
+        outFrame.g.type = t;
+    }
+    outFrame.mapped = mapped;
+    const double mn = outFrame.g.minimum(), mx = outFrame.g.maximum();
+    if (mapped && high > low) {
+        const double scale = (high - low) / (mx - mn);
+        outFrame.g.intercept += outFrame.g.slope * (low - scale * mn);
+        outFrame.g.slope *= scale;
+    }
+
+    const qsizetype totalBytes = static_cast<qsizetype>(srcMat.cols) * srcMat.rows * info.bytes;
+    QByteArray gpuOut(totalBytes, Qt::Uninitialized);
+    std::uint64_t clippedCount = 0;
+    rc = session.mapAndDownload(static_cast<int>(t), outFrame.g.bits, mapped, low, high,
+                                gpuOut.data(), &clippedCount);
+    if (rc != 0)
+        return false;
+    outFrame.clipped = static_cast<qint64>(clippedCount);
+    if (p.strictCudaVerify) {
+        Frame cpuCheck = f;
+        const QByteArray cpuBytes = convertCpu(cpuCheck, p, srcMat, sharedLow, sharedHigh);
+        if (cpuBytes != gpuOut) {
+            f = std::move(cpuCheck);
+            f.backend = QStringLiteral("CPU (CUDA strict verify mismatch)");
+            *outBytes = cpuBytes;
+            return true;
+        }
+    }
+    outFrame.backend = cudaLabel + QStringLiteral(" [resident]");
+    f = std::move(outFrame);
+    *outBytes = std::move(gpuOut);
+    return true;
 }
 #endif
 
@@ -1444,7 +1918,9 @@ void processUnitTwoStage(Unit &unit,
                          QSemaphore &reads,
                          QSemaphore &writes,
                          qint64 limit,
-                         bool writeCacheToDisk) {
+                         bool writeCacheToDisk,
+                         bool keepInMemory = false,
+                         const QByteArray *prefetchedSingle = nullptr) {
     auto &frames = unit.frames;
     FilterExecutionContext ctx;
     ctx.cancel = &control.cancel;
@@ -1551,16 +2027,25 @@ void processUnitTwoStage(Unit &unit,
         return norm16;
     };
 
+    const bool hasEnabledStepsTwoStage = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(),
+                                                     [](const auto &s) { return s.enabled; });
     for (size_t fi = 0; fi < frames.size(); ++fi) {
         auto &f = frames[fi];
         check(control);
         QElapsedTimer timer;
         timer.start();
+        const QRect partialRoi = safePartialDecodeRoi(f, p);
+        bool roiAlreadyApplied = false;
         LoadedCtImage img;
-        {
+        const QByteArray *memBytes = (fi == 0 && prefetchedSingle && !prefetchedSingle->isEmpty())
+                                         ? prefetchedSingle
+                                         : nullptr;
+        if (memBytes) {
+            img = decodeImageForBatch(f.path, p, f.z, partialRoi, memBytes, &roiAlreadyApplied);
+        } else {
             reads.acquire();
             QSemaphoreReleaser release(&reads);
-            img = decodeImage(f.path, p, f.z);
+            img = decodeImageForBatch(f.path, p, f.z, partialRoi, nullptr, &roiAlreadyApplied);
         }
         require(img.sliceCount <= 1 || p.split || p.combine == Combine::Volume || p.lastZ >= 0 || p.firstZ > 0,
                 QStringLiteral("Multi-slice source: select Read all slices, a Z range or Merge volume"));
@@ -1570,12 +2055,16 @@ void processUnitTwoStage(Unit &unit,
         cv::Mat m;
         bool handledByCuda = false;
 #ifdef CT_CUDA_BATCH
-        if (p.backend != ProcessingBackend::Cpu && p.combine == Combine::Separate) {
-            handledByCuda = tryProcessFrameCuda(f, p, img, false, 0.0, 0.0, nullptr, &m, control);
+        // When keeping pure-conversion frames in RAM without filters, skip redundant Stage-2 GPU
+        // round-trip; Stage 3 will run CUDA directly on residentMat with 1 upload + 1 download.
+        if (p.backend != ProcessingBackend::Cpu && p.combine == Combine::Separate &&
+            !(keepInMemory && !hasEnabledStepsTwoStage)) {
+            handledByCuda = tryProcessFrameCuda(f, p, img, false, 0.0, 0.0, nullptr, &m, control,
+                                                roiAlreadyApplied, partialRoi);
         }
 #endif
         if (!handledByCuda) {
-            m = prepareCpu(f, p, img, control);
+            m = prepareCpu(f, p, img, control, roiAlreadyApplied, partialRoi);
         }
         if (f.skipped) {
             ++control.skipped;
@@ -1783,7 +2272,9 @@ void processUnitTwoStage(Unit &unit,
         if (!handledByCuda)
             computeRangeCpu(f, m);
 
-        if (writeCacheToDisk) {
+        if (keepInMemory) {
+            f.residentMat = m.isContinuous() ? m : m.clone();
+        } else if (writeCacheToDisk) {
             if (f.isRgb24 && m.type() == CV_8UC3) {
                 cv::Mat cont = m.isContinuous() ? m : m.clone();
                 f.cacheIsF32 = false;
@@ -1913,7 +2404,9 @@ void processUnitTwoStage(Unit &unit,
 
         targetTypeForFrame(p, *lastValid);
         computeRangeCpu(*lastValid, reducedMat);
-        if (writeCacheToDisk) {
+        if (keepInMemory) {
+            lastValid->residentMat = reducedMat.isContinuous() ? reducedMat : reducedMat.clone();
+        } else if (writeCacheToDisk) {
             const bool canUseF32 = (reducedMat.type() == CV_32F || reducedMat.type() == CV_16U || reducedMat.type() == CV_8U);
             cv::Mat cacheMat;
             if (canUseF32) {
@@ -2393,8 +2886,9 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
 
         // Determine execution strategy:
         // 1) Single-stage zero-cache fast path (no shared range needed, Combine::Separate)
-        // 2) Two-stage range-only fast path (shared range needed, Combine::Separate, NO enabled recipe steps -> zero .cache!)
-        // 3) Two-stage cached path (shared range + enabled recipe steps, OR Volume/multi-frame combine)
+        // 2) Two-stage in-memory resident path (fits <= 75% of RAM budget -> 1 read, 0 .cache disk I/O!)
+        // 3) Two-stage range-only no-cache path (exceeds RAM budget, NO enabled steps -> zero .cache)
+        // 4) Two-stage disk-cached path (exceeds RAM budget + enabled steps, OR Volume/multi-frame combine)
         const bool hasEnabledSteps = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(),
                                                  [](const auto &s) { return s.enabled; });
         const bool hasRgbDisplayMapStep = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(), [](const auto &s) {
@@ -2402,15 +2896,34 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
             const QString lut = s.params.value(QStringLiteral("pseudocolor"), QStringLiteral("none")).toString().trimmed().toLower();
             return !lut.isEmpty() && lut != QStringLiteral("none") && lut != QStringLiteral("grayscale");
         });
+        const bool guaranteedHomogeneous = [&]() {
+            if (p.forceRawInput) return true;
+            if (paths.isEmpty()) return false;
+            const QString ext0 = QFileInfo(paths.first()).suffix().toLower();
+            const bool fixed8Bit = (ext0 == QStringLiteral("bmp") || ext0 == QStringLiteral("jpg") ||
+                                    ext0 == QStringLiteral("jpeg") || ext0 == QStringLiteral("webp") ||
+                                    ext0 == QStringLiteral("pgm"));
+            if (!fixed8Bit) return false;
+            return std::all_of(paths.cbegin(), paths.cend(), [&](const QString &s) {
+                return QFileInfo(s).suffix().toLower() == ext0;
+            });
+        }();
         const bool mightMap =
             !hasRgbDisplayMapStep && p.mapping == Mapping::Batch && p.target != -1 &&
             Type(p.target) != Type::Float32 &&
-            (hasEnabledSteps || !hasFirstSource || units.size() > 1 ||
-             willApplyBitDepthMapping(p, firstSourceType, Type(p.target)));
+            (hasEnabledSteps || !hasFirstSource ||
+             willApplyBitDepthMapping(p, firstSourceType, Type(p.target)) ||
+             (!guaranteedHomogeneous && units.size() > 1));
 
         const bool singleStageFastPath = (p.combine == Combine::Separate) && !mightMap;
-        const bool twoStageNoCachePath = (p.combine == Combine::Separate) && mightMap && !hasEnabledSteps;
-        const bool needDiskCache = !singleStageFastPath && !twoStageNoCachePath;
+        const bool canKeepTwoStageInRam =
+            !singleStageFastPath &&
+            (p.combine == Combine::Separate || p.combine == Combine::Volume) &&
+            estimate > 0 &&
+            (hasEnabledSteps ? (estimate * 2 <= (mem * 3) / 4) : (estimate <= (mem * 3) / 4));
+        const bool twoStageNoCachePath =
+            (p.combine == Combine::Separate) && mightMap && !hasEnabledSteps && !canKeepTwoStageInRam;
+        const bool needDiskCache = !singleStageFastPath && !canKeepTwoStageInRam && !twoStageNoCachePath;
 
         const qint64 diskEstimate = needDiskCache ? estimate * 3 : estimate;
         const auto space = QStorageInfo(report.folder).bytesAvailable();
@@ -2422,8 +2935,24 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
         const int cvThreadsPerWorker = qMax(1, threads / actualWorkers);
         ScopedOpenCvThreads cvGuard(actualWorkers > 1 ? cvThreadsPerWorker : threads);
 
-        const int ioConcurrency = qBound(4, threads, 8);
-        QSemaphore reads(ioConcurrency), writes(ioConcurrency);
+        // Adaptive HDD vs SSD storage scheduling:
+        // - HDD source: 1 sequential prefetch thread into bounded RAM queue (mem * 50%, no hard 8 GiB cap)
+        // - SSD source: up to 12 concurrent reads (qBound(4, threads, 12))
+        // - SSD dest:   up to 12 concurrent writes (qBound(4, threads, 12))
+        // - HDD dest:   2 concurrent writes (1 if same physical HDD as source)
+        const StorageKind srcKind = paths.isEmpty() ? StorageKind::Unknown : detectStorageKind(paths.first());
+        const StorageKind dstKind = detectStorageKind(report.folder);
+        const bool samePhysicalHdd =
+            srcKind == StorageKind::Hdd && dstKind == StorageKind::Hdd &&
+            !paths.isEmpty() && volumeKeyForPath(paths.first()) == volumeKeyForPath(report.folder);
+        const int readSlots = srcKind == StorageKind::Ssd ? qBound(4, threads, 12)
+                              : srcKind == StorageKind::Hdd ? 1
+                                                            : qBound(2, threads, 4);
+        const int writeSlots = dstKind == StorageKind::Ssd ? qBound(4, threads, 12)
+                               : dstKind == StorageKind::Hdd ? (samePhysicalHdd ? 1 : 2)
+                                                             : qBound(2, threads, 4);
+        const qint64 prefetchBudgetBytes = qMax<qint64>(64LL << 20, mem / 2);
+        QSemaphore reads(readSlots), writes(writeSlots);
         const auto studyUid = ImageCodecRegistry::uid();
         QHash<QString, QString> seriesMap;
         for (const auto &u : units) {
@@ -2431,12 +2960,50 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                 seriesMap.insert(u.frames.front().group, ImageCodecRegistry::uid());
         }
 
+        auto runUnitsWithOptionalHddPrefetch = [&](auto &&workFn) {
+            const bool useHddPrefetch =
+                (srcKind == StorageKind::Hdd) && (units.size() > 1) && (p.combine == Combine::Separate);
+            if (!useHddPrefetch) {
+                runParallel(int(units.size()), threads, control, [&](int i) { workFn(i, nullptr); });
+                return;
+            }
+            control.total = int(units.size());
+            control.completed = 0;
+            QStringList unitPaths;
+            unitPaths.reserve(int(units.size()));
+            std::vector<bool> unitErrs;
+            unitErrs.reserve(units.size());
+            for (const auto &u : units) {
+                unitPaths.append(u.frames.empty() ? QString() : u.frames.front().path);
+                unitErrs.push_back(!u.error.isEmpty());
+            }
+            BoundedFilePrefetcher prefetcher(unitPaths, unitErrs, p, control, prefetchBudgetBytes);
+            const int nWorkers = qMax(1, qMin(int(units.size()), threads));
+            std::vector<std::jthread> workers;
+            workers.reserve(static_cast<std::size_t>(nWorkers));
+            for (int wi = 0; wi < nWorkers; ++wi) {
+                workers.emplace_back([&] {
+                    BoundedFilePrefetcher::Item item;
+                    while (!control.cancel && prefetcher.pop(&item)) {
+                        while (control.pause && !control.cancel)
+                            QThread::msleep(30);
+                        if (control.cancel)
+                            return;
+                        const QByteArray *memPtr = item.bytes.isEmpty() ? nullptr : &item.bytes;
+                        workFn(item.unitIndex, memPtr);
+                        item.bytes.clear();
+                        ++control.completed;
+                    }
+                });
+            }
+        };
+
         if (singleStageFastPath) {
             // =================================================================
             // FAST PATH 1: Single-stage streaming (zero intermediate disk cache)
             // =================================================================
             control.stage = 2;
-            runParallel(int(units.size()), threads, control, [&](int i) {
+            runUnitsWithOptionalHddPrefetch([&](int i, const QByteArray *prefetchedBytes) {
                 auto &u = units[i];
                 if (!u.error.isEmpty())
                     return;
@@ -2445,11 +3012,15 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                     check(control);
                     QElapsedTimer timer;
                     timer.start();
+                    const QRect partialRoi = safePartialDecodeRoi(f, p);
+                    bool roiAlreadyApplied = false;
                     LoadedCtImage img;
-                    {
+                    if (prefetchedBytes) {
+                        img = decodeImageForBatch(f.path, p, f.z, partialRoi, prefetchedBytes, &roiAlreadyApplied);
+                    } else {
                         reads.acquire();
                         QSemaphoreReleaser release(&reads);
-                        img = decodeImage(f.path, p, f.z);
+                        img = decodeImageForBatch(f.path, p, f.z, partialRoi, nullptr, &roiAlreadyApplied);
                     }
                     require(img.sliceCount <= 1 || p.split || p.lastZ >= 0 || p.firstZ > 0,
                             QStringLiteral("Multi-slice source: select Read all slices or a Z range"));
@@ -2457,14 +3028,20 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                             QStringLiteral("Frame exceeds worker memory budget"));
 
                     QByteArray encodedBytes;
+                    bool handledDirectly = false;
+                    if (!hasEnabledSteps && p.backend != ProcessingBackend::PreferCuda) {
+                        handledDirectly = tryDirectNativeConvert(
+                            f, p, img, roiAlreadyApplied, partialRoi, &encodedBytes);
+                    }
                     bool handledByCuda = false;
 #ifdef CT_CUDA_BATCH
-                    if (p.backend != ProcessingBackend::Cpu) {
-                        handledByCuda = tryProcessFrameCuda(f, p, img, true, 0.0, 0.0, &encodedBytes, nullptr, control);
+                    if (!handledDirectly && p.backend != ProcessingBackend::Cpu) {
+                        handledByCuda = tryProcessFrameCuda(f, p, img, true, 0.0, 0.0, &encodedBytes, nullptr,
+                                                            control, roiAlreadyApplied, partialRoi);
                     }
 #endif
-                    if (!handledByCuda) {
-                        cv::Mat m = prepareCpu(f, p, img, control);
+                    if (!handledDirectly && !handledByCuda) {
+                        cv::Mat m = prepareCpu(f, p, img, control, roiAlreadyApplied, partialRoi);
                         if (f.skipped) {
                             ++control.skipped;
                             u.details.append(buildFrameDetailJson(f, {}, timer.elapsed()));
@@ -2515,7 +3092,7 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
             control.stage = 3;
         } else {
             // =================================================================
-            // PATH 2 & 3: Two-stage (shared batch range / volume / multi-frame)
+            // PATH 2 & 3: Two-stage (in-memory resident / no-cache / disk-cached)
             // =================================================================
             if (needDiskCache) {
                 cacheDir = std::make_unique<QTemporaryDir>(jobDir.filePath(QStringLiteral(".cache-XXXXXX")));
@@ -2527,12 +3104,13 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
             }
 
             control.stage = 2;
-            runParallel(int(units.size()), threads, control, [&](int i) {
+            runUnitsWithOptionalHddPrefetch([&](int i, const QByteArray *prefetchedBytes) {
                 auto &u = units[i];
                 if (!u.error.isEmpty())
                     return;
                 try {
-                    processUnitTwoStage(u, p, control, reads, writes, mem / threads, needDiskCache);
+                    processUnitTwoStage(u, p, control, reads, writes, mem / threads,
+                                        needDiskCache, canKeepTwoStageInRam, prefetchedBytes);
                 } catch (...) {
                     u.error = reason();
                 }
@@ -2582,23 +3160,39 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                         timer.start();
                         QByteArray bytes;
 
-                        if (twoStageNoCachePath) {
+                        if (canKeepTwoStageInRam && !f.residentMat.empty()) {
+                            // Zero-re-read, zero-re-decode conversion directly from RAM residentMat
+                            bool handledByCuda = false;
+#ifdef CT_CUDA_BATCH
+                            if (p.backend != ProcessingBackend::Cpu) {
+                                handledByCuda = tryMapResidentMatCuda(
+                                    f, p, f.residentMat, sharedLow, sharedHigh, &bytes, control);
+                            }
+#endif
+                            if (!handledByCuda) {
+                                bytes = convertCpu(f, p, f.residentMat, sharedLow, sharedHigh);
+                            }
+                            f.residentMat.release();
+                        } else if (twoStageNoCachePath) {
                             // Re-decode directly and convert with sharedLow/sharedHigh (CUDA or CPU)
+                            const QRect partialRoi = safePartialDecodeRoi(f, p);
+                            bool roiAlreadyApplied = false;
                             LoadedCtImage img;
                             {
                                 reads.acquire();
                                 QSemaphoreReleaser release(&reads);
-                                img = decodeImage(f.path, p, f.z);
+                                img = decodeImageForBatch(f.path, p, f.z, partialRoi, nullptr, &roiAlreadyApplied);
                             }
                             bool handledByCuda = false;
 #ifdef CT_CUDA_BATCH
                             if (p.backend != ProcessingBackend::Cpu) {
                                 handledByCuda = tryProcessFrameCuda(
-                                    f, p, img, true, sharedLow, sharedHigh, &bytes, nullptr, control);
+                                    f, p, img, true, sharedLow, sharedHigh, &bytes, nullptr,
+                                    control, roiAlreadyApplied, partialRoi);
                             }
 #endif
                             if (!handledByCuda) {
-                                cv::Mat m = prepareCpu(f, p, img, control);
+                                cv::Mat m = prepareCpu(f, p, img, control, roiAlreadyApplied, partialRoi);
                                 computeRangeCpu(f, m);
                                 bytes = convertCpu(f, p, m, sharedLow, sharedHigh);
                             }

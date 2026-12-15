@@ -1,10 +1,13 @@
 #pragma once
 #include <QImage>
 #include <QJsonObject>
+#include <QRect>
 #include <QtEndian>
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <memory>
 
 namespace ct::io {
@@ -144,7 +147,9 @@ struct ImageDataDescriptor {
     }
 };
 using NativePlane = std::shared_ptr<const ImageDataDescriptor>;
-inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool big, int valid = 0) {
+inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool big, int valid = 0, bool computeStats = true) {
+    if (!p || w <= 0 || h <= 0)
+        return {};
     auto a = std::make_shared<ImageDataDescriptor>();
     a->type = type;
     a->width = w;
@@ -152,15 +157,103 @@ inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool 
     auto info = pixelInfo(type);
     const bool isFloat = (type == RawPixelType::Float32);
     a->bits = isFloat ? 32 : (valid > 0 && valid <= 8 * info.bytes ? valid : 8 * info.bytes);
-    const auto mask = quint32(0xffffffffu >> (32 - a->bits));
-    const auto sign = quint32(1) << (a->bits - 1);
     const bool plain = type == RawPixelType::UInt8 || type == RawPixelType::UInt16;
     if (plain) {
         a->counts = QImage(w, h, info.bytes == 1 ? QImage::Format_Grayscale8 : QImage::Format_Grayscale16);
         if (a->counts.isNull())
             return {};
-    } else
+    } else {
         a->storage.resize(qsizetype(w) * h * a->stride());
+    }
+
+    // Fast memcpy paths for little-endian full-width native types (covers >99% of industrial CT frames)
+    const bool fullWidthLE = !big && info.bytes != 3 && (isFloat || a->bits == 8 * info.bytes);
+    if (fullWidthLE) {
+        const qsizetype rowBytes = qsizetype(w) * info.bytes;
+        const qint64 nPix = qint64(w) * h;
+        if (type == RawPixelType::UInt8) {
+            for (int y = 0; y < h; ++y)
+                std::memcpy(a->counts.scanLine(y), p + qsizetype(y) * rowBytes, static_cast<std::size_t>(rowBytes));
+            if (computeStats && nPix > 0) {
+                uchar mn = 255, mx = 0;
+                for (qint64 i = 0; i < nPix; ++i) {
+                    const uchar v = p[i];
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+                a->finite = nPix;
+                a->low = double(mn);
+                a->high = double(mx);
+            }
+            return a;
+        }
+        if (type == RawPixelType::UInt16) {
+            for (int y = 0; y < h; ++y)
+                std::memcpy(a->counts.scanLine(y), p + qsizetype(y) * rowBytes, static_cast<std::size_t>(rowBytes));
+            if (computeStats && nPix > 0) {
+                const auto *src16 = reinterpret_cast<const quint16 *>(p);
+                quint16 mn = 65535, mx = 0;
+                for (qint64 i = 0; i < nPix; ++i) {
+                    const quint16 v = src16[i];
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+                a->finite = nPix;
+                a->low = double(mn);
+                a->high = double(mx);
+            }
+            return a;
+        }
+        std::memcpy(a->storage.data(), p, static_cast<std::size_t>(qsizetype(nPix) * info.bytes));
+        if (computeStats && nPix > 0) {
+            if (type == RawPixelType::Float32) {
+                const auto *srcF = reinterpret_cast<const float *>(a->storage.constData());
+                double mn = 0.0, mx = 0.0;
+                qint64 fin = 0, inv = 0;
+                for (qint64 i = 0; i < nPix; ++i) {
+                    const float fv = srcF[i];
+                    if (std::isfinite(fv)) {
+                        const double dv = double(fv);
+                        if (fin++ == 0) { mn = mx = dv; }
+                        else {
+                            if (dv < mn) mn = dv;
+                            if (dv > mx) mx = dv;
+                        }
+                    } else {
+                        ++inv;
+                    }
+                }
+                a->finite = fin;
+                a->invalid = inv;
+                a->low = mn;
+                a->high = mx;
+            } else if (type == RawPixelType::Int8) {
+                const auto *s = reinterpret_cast<const qint8 *>(a->storage.constData());
+                qint8 mn = s[0], mx = s[0];
+                for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+                a->finite = nPix; a->low = double(mn); a->high = double(mx);
+            } else if (type == RawPixelType::Int16) {
+                const auto *s = reinterpret_cast<const qint16 *>(a->storage.constData());
+                qint16 mn = s[0], mx = s[0];
+                for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+                a->finite = nPix; a->low = double(mn); a->high = double(mx);
+            } else if (type == RawPixelType::Int32) {
+                const auto *s = reinterpret_cast<const qint32 *>(a->storage.constData());
+                qint32 mn = s[0], mx = s[0];
+                for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+                a->finite = nPix; a->low = double(mn); a->high = double(mx);
+            } else if (type == RawPixelType::UInt32) {
+                const auto *s = reinterpret_cast<const quint32 *>(a->storage.constData());
+                quint32 mn = s[0], mx = s[0];
+                for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
+                a->finite = nPix; a->low = double(mn); a->high = double(mx);
+            }
+        }
+        return a;
+    }
+
+    const auto mask = quint32(0xffffffffu >> (32 - a->bits));
+    const auto sign = quint32(1) << (a->bits - 1);
     auto *dst = a->storage.data();
     for (int y = 0; y < h; ++y) {
         auto *row = plain ? a->counts.scanLine(y) : nullptr;
@@ -187,11 +280,39 @@ inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool 
                     qToLittleEndian<quint32>(u, dst);
                 dst += a->stride();
             }
-            a->observe(type == RawPixelType::Float32 ? double(std::bit_cast<float>(u))
-                       : info.negative               ? double(qint32(u))
-                                                     : double(u));
+            if (computeStats) {
+                a->observe(type == RawPixelType::Float32 ? double(std::bit_cast<float>(u))
+                           : info.negative               ? double(qint32(u))
+                                                         : double(u));
+            }
         }
     }
     return a;
+}
+
+// Unpack a rectangular ROI directly from a row-major raw frame buffer without allocating the full frame.
+// `rowsBase` points to row `baseRow` of the source image.
+inline NativePlane unpackRoi(const uchar *rowsBase,
+                             int fullW,
+                             int baseRow,
+                             const QRect &roi,
+                             RawPixelType type,
+                             bool big,
+                             int valid = 0,
+                             bool computeStats = true) {
+    if (!rowsBase || fullW <= 0 || !roi.isValid() || roi.x() < 0 || roi.y() < baseRow ||
+        roi.x() + roi.width() > fullW)
+        return {};
+    const auto info = pixelInfo(type);
+    const qsizetype srcRowBytes = qsizetype(fullW) * info.bytes;
+    const qsizetype roiRowBytes = qsizetype(roi.width()) * info.bytes;
+    const qsizetype xOffBytes = qsizetype(roi.x()) * info.bytes;
+    QByteArray tight(roiRowBytes * roi.height(), Qt::Uninitialized);
+    for (int y = 0; y < roi.height(); ++y) {
+        const uchar *srcRow = rowsBase + qsizetype(roi.y() - baseRow + y) * srcRowBytes + xOffBytes;
+        std::memcpy(tight.data() + qsizetype(y) * roiRowBytes, srcRow, static_cast<std::size_t>(roiRowBytes));
+    }
+    return unpack(reinterpret_cast<const uchar *>(tight.constData()), roi.width(), roi.height(),
+                  type, big, valid, computeStats);
 }
 } // namespace ct::io

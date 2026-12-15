@@ -79,17 +79,41 @@ AutoRawDetectionResult detectCustomRawFormat(const QString &path,
 QString openImageDialogFilter();
 QString saveImageDialogFilter();
 
+struct BatchDecodeOptions {
+    bool buildDisplayImage = false;
+    bool computeStats = false;
+    QRect roi; // Optional partial ROI decoded directly when fully contained inside the image
+};
+
 // Unified loader (TIFF/32F-TIFF/PNG/BMP/JPEG/WEBP/PGM/DICOM/NIfTI/MetaImage)
 bool loadCtImageFile(const QString &path,
                      LoadedCtImage *out,
                      QString *error = nullptr,
                      int sliceIndex = -1);
 
+// High-throughput batch loader: skips QImage display rendering when not needed, supports
+// prefetched in-memory file bytes, and performs partial-ROI decoding for TIFF/DICOM/RAW.
+bool loadCtImageForBatch(const QString &path,
+                         LoadedCtImage *out,
+                         QString *error,
+                         int sliceIndex,
+                         const BatchDecodeOptions &decodeOpts,
+                         bool *outRoiApplied = nullptr,
+                         const QByteArray *prefetchedBytes = nullptr);
+
 // Headless raw binary / custom format CT loader
 bool loadRawBinaryImage(const QString &path,
                         const RawImportOptions &opts,
                         LoadedCtImage *out,
                         QString *error = nullptr);
+
+bool loadRawBinaryForBatch(const QString &path,
+                           const RawImportOptions &opts,
+                           LoadedCtImage *out,
+                           QString *error,
+                           const BatchDecodeOptions &decodeOpts,
+                           bool *outRoiApplied = nullptr,
+                           const QByteArray *prefetchedBytes = nullptr);
 
 // Guess plausible (width, height) pairs by prioritizing header bytes (binary pairs + ASCII text)
 // and validating against payload byte count.

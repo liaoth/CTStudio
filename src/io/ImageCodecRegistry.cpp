@@ -70,8 +70,66 @@ static TiffPtr tiff(const QString &path, const char *mode) {
     return TiffPtr(TIFFOpen(path.toUtf8().constData(), mode), TIFFClose);
 #endif
 }
+struct MemTiffStream {
+    const char *data = nullptr;
+    toff_t size = 0;
+    toff_t pos = 0;
+};
+static tmsize_t memTiffRead(thandle_t h, void *buf, tmsize_t n) {
+    auto *s = static_cast<MemTiffStream *>(h);
+    if (!s || n <= 0 || s->pos >= s->size) return 0;
+    const toff_t avail = s->size - s->pos;
+    const tmsize_t take = static_cast<tmsize_t>(std::min<toff_t>(static_cast<toff_t>(n), avail));
+    std::memcpy(buf, s->data + s->pos, static_cast<std::size_t>(take));
+    s->pos += static_cast<toff_t>(take);
+    return take;
+}
+static tmsize_t memTiffWrite(thandle_t, void *, tmsize_t) { return 0; }
+static toff_t memTiffSeek(thandle_t h, toff_t off, int whence) {
+    auto *s = static_cast<MemTiffStream *>(h);
+    if (!s) return static_cast<toff_t>(-1);
+    int64_t next = 0;
+    if (whence == SEEK_SET) next = static_cast<int64_t>(off);
+    else if (whence == SEEK_CUR) next = static_cast<int64_t>(s->pos) + static_cast<int64_t>(off);
+    else if (whence == SEEK_END) next = static_cast<int64_t>(s->size) + static_cast<int64_t>(off);
+    else return static_cast<toff_t>(-1);
+    if (next < 0) return static_cast<toff_t>(-1);
+    s->pos = static_cast<toff_t>(next);
+    return s->pos;
+}
+static int memTiffClose(thandle_t) { return 0; }
+static toff_t memTiffSize(thandle_t h) {
+    auto *s = static_cast<MemTiffStream *>(h);
+    return s ? s->size : 0;
+}
+static int memTiffMap(thandle_t, void **, toff_t *) { return 0; }
+static void memTiffUnmap(thandle_t, void *, toff_t) {}
+
 bool ImageCodecRegistry::readTiff(const QString &path, LoadedCtImage *out, int slice) {
-    auto file = tiff(path, "r");
+    return readTiffEx(path, out, slice, nullptr, false, true, nullptr, nullptr);
+}
+
+bool ImageCodecRegistry::readTiffEx(const QString &path,
+                                    LoadedCtImage *out,
+                                    int slice,
+                                    const QRect *partialRoi,
+                                    bool skipDisplay,
+                                    bool computeStats,
+                                    bool *outRoiApplied,
+                                    const QByteArray *prefetchedBytes) {
+    if (outRoiApplied) *outRoiApplied = false;
+    MemTiffStream memStream;
+    TiffPtr file(nullptr, TIFFClose);
+    if (prefetchedBytes && !prefetchedBytes->isEmpty()) {
+        memStream.data = prefetchedBytes->constData();
+        memStream.size = static_cast<toff_t>(prefetchedBytes->size());
+        memStream.pos = 0;
+        file.reset(TIFFClientOpen("memory.tif", "rm", &memStream,
+                                  memTiffRead, memTiffWrite, memTiffSeek,
+                                  memTiffClose, memTiffSize, memTiffMap, memTiffUnmap));
+    } else {
+        file = tiff(path, "rm");
+    }
     auto *f = file.get();
     if (!f)
         return false;
@@ -97,24 +155,49 @@ bool ImageCodecRegistry::readTiff(const QString &path, LoadedCtImage *out, int s
     if (TIFFGetField(f, TIFFTAG_IMAGEDESCRIPTION, &desc) && desc)
         metadata = QJsonDocument::fromJson(desc).object();
     // Retain the existing metadata-aware loader for baseline CTStudio single-image exports and
-    // third-party uncompressed TIFFs that do not carry ImageCodecRegistry spatial JSON.
+    // third-party uncompressed TIFFs that do not carry ImageCodecRegistry spatial JSON (unless
+    // caller explicitly requests batch partial-ROI decoding).
     const bool hasSpatialJson =
         metadata.contains(QStringLiteral("axes")) && metadata.contains(QStringLiteral("origin")) &&
         metadata.contains(QStringLiteral("spacing"));
-    if (count == 1 && fmt == 1 && bits <= 16 && compression == 1 && !hasSpatialJson)
+    const bool applyPartialRoi =
+        partialRoi && partialRoi->isValid() &&
+        QRect(0, 0, int(w), int(h)).contains(*partialRoi) &&
+        !(partialRoi->x() == 0 && partialRoi->y() == 0 &&
+          partialRoi->width() == int(w) && partialRoi->height() == int(h));
+    if (count == 1 && fmt == 1 && bits <= 16 && compression == 1 && !hasSpatialJson && !applyPartialRoi)
         return false;
-    const qsizetype stride = qsizetype(w) * (bits / 8);
+    const int elemBytes = bits / 8;
+    const qsizetype stride = qsizetype(w) * elemBytes;
     if (TIFFScanlineSize(f) != stride)
         return false;
-    QByteArray buf(stride * h, Qt::Uninitialized);
-    if (compression == COMPRESSION_NONE && TIFFNumberOfStrips(f) == 1 &&
-        TIFFStripSize(f) == static_cast<tmsize_t>(buf.size())) {
+
+    const int outW = applyPartialRoi ? partialRoi->width() : int(w);
+    const int outH = applyPartialRoi ? partialRoi->height() : int(h);
+    const qsizetype outRowBytes = qsizetype(outW) * elemBytes;
+    QByteArray buf(outRowBytes * outH, Qt::Uninitialized);
+    if (applyPartialRoi) {
+        // libtiff jumps directly to the strip containing roi.y() and stops at roi.bottom(),
+        // skipping both leading and trailing compressed strips (often >50% of LZW/Deflate decode!).
+        QByteArray rowBuf(stride, Qt::Uninitialized);
+        const uint32_t yStart = static_cast<uint32_t>(partialRoi->y());
+        const uint32_t yEnd = yStart + static_cast<uint32_t>(partialRoi->height());
+        const qsizetype xOff = qsizetype(partialRoi->x()) * elemBytes;
+        for (uint32_t y = yStart; y < yEnd; ++y) {
+            if (TIFFReadScanline(f, rowBuf.data(), y) < 0)
+                return false;
+            std::memcpy(buf.data() + qsizetype(y - yStart) * outRowBytes,
+                        rowBuf.constData() + xOff,
+                        static_cast<std::size_t>(outRowBytes));
+        }
+    } else if (compression == COMPRESSION_NONE && TIFFNumberOfStrips(f) == 1 &&
+               TIFFStripSize(f) == static_cast<tmsize_t>(buf.size())) {
         if (TIFFReadEncodedStrip(f, 0, buf.data(), static_cast<tmsize_t>(buf.size())) !=
             static_cast<tmsize_t>(buf.size()))
             return false;
     } else {
         for (uint32_t y = 0; y < h; ++y)
-            if (TIFFReadScanline(f, buf.data() + y * stride, y) < 0)
+            if (TIFFReadScanline(f, buf.data() + qsizetype(y) * stride, y) < 0)
                 return false;
     }
     const T type = fmt == 3     ? T::Float32
@@ -124,8 +207,8 @@ bool ImageCodecRegistry::readTiff(const QString &path, LoadedCtImage *out, int s
                    : bits == 8  ? T::UInt8
                    : bits == 16 ? T::UInt16
                                 : T::UInt32;
-    out->native = unpack(reinterpret_cast<const uchar *>(buf.constData()), w, h, type, false,
-                         metadata["validBits"].toInt(bits));
+    out->native = unpack(reinterpret_cast<const uchar *>(buf.constData()), outW, outH, type, false,
+                         metadata["validBits"].toInt(bits), computeStats);
     if (!out->native)
         return false;
     auto plane = std::make_shared<ImageDataDescriptor>(*out->native);
@@ -142,15 +225,20 @@ bool ImageCodecRegistry::readTiff(const QString &path, LoadedCtImage *out, int s
             plane->axes[i] = axes[i].toDouble();
         plane->positioned = metadata["positioned"].toBool();
     }
+    if (applyPartialRoi) {
+        plane->shift(partialRoi->x(), partialRoi->y(), 0);
+        if (outRoiApplied) *outRoiApplied = true;
+    }
     out->native = plane;
-    out->image = out->native->display();
+    if (!skipDisplay)
+        out->image = out->native->display();
     out->validBits = out->native->bits;
     out->formatDescription = QString("TIFF ") + pixelInfo(type).name;
     out->sliceCount = count;
     out->sliceIndex = qMax(slice, 0);
     out->metadata = metadata;
     out->pixelSpacingMm = metadata["pixelSpacingMm"].toDouble();
-    return !out->image.isNull();
+    return skipDisplay ? bool(out->native) : !out->image.isNull();
 }
 static bool writeTiff(const QString &path, const EncodedImage &a) {
     auto file = tiff(path, a.bytes.size() > 4000000000LL ? "w8" : "w");
@@ -518,6 +606,9 @@ bool ImageCodecRegistry::readCompressedMetaImage(const QString &path, LoadedCtIm
 }
 #else
 bool ImageCodecRegistry::readTiff(const QString &, LoadedCtImage *, int) {
+    return false;
+}
+bool ImageCodecRegistry::readTiffEx(const QString &, LoadedCtImage *, int, const QRect *, bool, bool, bool *, const QByteArray *) {
     return false;
 }
 bool ImageCodecRegistry::readDicomCompressed(const QString &, LoadedCtImage *, int, QString *error) {
