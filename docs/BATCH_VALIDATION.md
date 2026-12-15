@@ -54,7 +54,7 @@
 ## 四、全量回归测试与代码质量检查
 
 - **CTest 全量串行回归（Release）**：**8 / 8 套件全部通过（0 失败）**：
-  - `CtAutoExposure`、`WorkbenchKit`、`CtMigration`、`CtAcquisition`、`CtImageProcessing`（50 项，拆分为 `tests/CtImageProcessingTest.cpp` + `tests/CtBatchAndCodecTest.cpp`，涵盖原生 9 类型/编解码/扁平输出/自定义 `.rvct`/CUDA 多算子/内存排序、状态栏精简切换、自定义 RAW 自动识别、批量配准/拼接/HDR 全参数、BatchStudio 复用 `ImageWindow`、PR #8 审查回归、`UncompressedOutputFastVerifyAndHighMemoryBudget`、`HighThroughputPrefetchInMemoryTwoStageAndPartialRoiParity` 及 `CrossCodePageUnicodePathsAndLiveRgbPreviewResize`）、`CtImagePipeline`（含 GPU/软件 ≤ 1 色阶一致与 3072×3072 非阻塞提交）、`CtVisual`、`CtPluginHost`。
+  - `CtAutoExposure`、`WorkbenchKit`、`CtMigration`、`CtAcquisition`、`CtImageProcessing`（51 项，拆分为 `tests/CtImageProcessingTest.cpp` + `tests/CtBatchAndCodecTest.cpp`，涵盖原生 9 类型/编解码/扁平输出/自定义 `.rvct`/CUDA 多算子/内存排序、状态栏精简切换、自定义 RAW 自动识别、批量配准/拼接/HDR 全参数、BatchStudio 复用 `ImageWindow`、PR #8 一至四轮审查回归 `Pr8ReviewP0P1Regressions` / `Pr8Round4ReviewRegressions`、`UncompressedOutputFastVerifyAndHighMemoryBudget`、`HighThroughputPrefetchInMemoryTwoStageAndPartialRoiParity` 及 `CrossCodePageUnicodePathsAndLiveRgbPreviewResize`）、`CtImagePipeline`（含 GPU/软件 ≤ 1 色阶一致与 3072×3072 非阻塞提交）、`CtVisual`、`CtPluginHost`。
 - **仓库静态合规检查**（`python tools/check-repository.py`）：**通过**（617 文件、261 精选 Fluent SVG、双语翻译、零裸中文 UI 字符串、文档链接与安全边界全部通过）。
 
 ## 五、界面视觉验收与缺陷修复闭环
@@ -68,7 +68,7 @@
 ## 六、最终 Release 交付包
 
 - 完整安装目录：`out/CTStudio-Batch-Release/`（可执行入口 `out/CTStudio-Batch-Release/bin/CTStudio.exe`）。
-- 便携发布压缩包：`out/CTStudio-Release-x64.zip`（**241.02 MB**，SHA-256：`2A21B816C9C5FB8FDA924611BD3C3214C0B7AFAA80DA56ABE1DA9ECD36FCDD29`），包含 `CTStudio.exe`、`WorkbenchCore/Widgets.dll`、Qt 6.11 插件、OpenCV 4.12、ITK 5.4.4 / GDCM / libtiff、以及 `cudart64_12.dll` / `cufft64_11.dll`。
+- 便携发布压缩包：`out/CTStudio-Release-x64.zip`（**241.03 MB**，SHA-256：`CD4E4FC7635167B67FDB4DC09F007170B3BD40F878047C505AA4DAE6A75539F8`），包含 `CTStudio.exe`、`WorkbenchCore/Widgets.dll`、Qt 6.11 插件、OpenCV 4.12、ITK 5.4.4 / GDCM / libtiff、以及 `cudart64_12.dll` / `cufft64_11.dll`。
 - 清洁 PATH 冒烟测试（仅保留 `C:\Windows\System32;C:\Windows`）：`CTStudio.exe --no-restore --lang zh_CN --ui-snapshot` 退出码 `0`。
 
 ## 七、已知未验证边界

@@ -12,6 +12,7 @@
 #include <QSemaphore>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QThread>
 
 #include <array>
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -101,8 +103,42 @@ private:
     std::deque<Item> queue_;
     qint64 queuedBytes_ = 0;
     bool done_ = false;
-    bool stopped_ = false;
+    std::atomic_bool stopped_{false};
     std::jthread producer_;
+};
+
+// Coordinates bounded two-stage in-RAM residency with automatic disk .cache spill if runtime bytes exceed ceiling.
+void require(bool ok, QString error = {});
+
+struct InMemorySpillTracker {
+    std::atomic<qint64> usedBytes{0};
+    qint64 maxBytes = 0;
+    std::mutex cacheMutex;
+    std::unique_ptr<QTemporaryDir> *cacheDir = nullptr;
+    QDir jobDir;
+
+    bool tryReserve(qint64 bytes) {
+        if (bytes <= 0)
+            return true;
+        qint64 cur = usedBytes.load(std::memory_order_relaxed);
+        while (cur + bytes <= maxBytes) {
+            if (usedBytes.compare_exchange_weak(cur, cur + bytes, std::memory_order_acq_rel,
+                                                std::memory_order_relaxed))
+                return true;
+        }
+        return false;
+    }
+
+    QString ensureSpillPath(int ordinal) {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        if (!cacheDir)
+            return {};
+        if (!*cacheDir) {
+            *cacheDir = std::make_unique<QTemporaryDir>(jobDir.filePath(QStringLiteral(".cache-XXXXXX")));
+            require((*cacheDir)->isValid(), QStringLiteral("Cannot create workspace"));
+        }
+        return (*cacheDir)->filePath(QString::number(ordinal));
+    }
 };
 
 template <class Work>
@@ -238,7 +274,8 @@ void processUnitTwoStage(Unit &unit,
                          qint64 limit,
                          bool writeCacheToDisk,
                          bool keepInMemory = false,
-                         const QByteArray *prefetchedSingle = nullptr);
+                         const QByteArray *prefetchedSingle = nullptr,
+                         InMemorySpillTracker *spillTracker = nullptr);
 
 // ---- BatchCudaBridge.cpp ----
 #ifdef CT_CUDA_BATCH

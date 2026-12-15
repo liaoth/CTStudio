@@ -1,6 +1,7 @@
 #include "BatchExecutionInternal.h"
 
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -9,6 +10,8 @@
 #include <QTemporaryDir>
 #include <QUuid>
 #include <algorithm>
+#include <chrono>
+#include <cwctype>
 #include <opencv2/core.hpp>
 #ifdef _WIN32
 #include <qt_windows.h>
@@ -64,9 +67,12 @@ BoundedFilePrefetcher::BoundedFilePrefetcher(const QStringList &unitPaths,
     const qint64 maxSingleFile = qMax<qint64>(16LL << 20, maxBytes_ / 2);
     producer_ = std::jthread([this, unitPaths, unitHasError, plan, maxSingleFile] {
         for (int i = 0; i < unitPaths.size(); ++i) {
-            while (control_.pause && !control_.cancel && !stopped_)
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            if (control_.cancel || stopped_)
+            {
+                std::unique_lock<std::mutex> lock(mu_);
+                while (control_.pause && !control_.cancel && !stopped_.load(std::memory_order_acquire))
+                    notFull_.wait_for(lock, std::chrono::milliseconds(20));
+            }
+            if (control_.cancel || stopped_.load(std::memory_order_acquire))
                 break;
 
             QByteArray data;
@@ -80,11 +86,11 @@ BoundedFilePrefetcher::BoundedFilePrefetcher(const QStringList &unitPaths,
             }
 
             std::unique_lock<std::mutex> lock(mu_);
-            while (!stopped_ && !control_.cancel &&
+            while (!stopped_.load(std::memory_order_acquire) && !control_.cancel &&
                    !queue_.empty() && queuedBytes_ + data.size() > maxBytes_) {
                 notFull_.wait_for(lock, std::chrono::milliseconds(25));
             }
-            if (stopped_ || control_.cancel)
+            if (stopped_.load(std::memory_order_acquire) || control_.cancel)
                 break;
             queuedBytes_ += data.size();
             queue_.push_back(Item{i, std::move(data)});
@@ -103,7 +109,7 @@ BoundedFilePrefetcher::~BoundedFilePrefetcher() { stop(); }
 void BoundedFilePrefetcher::stop() {
     {
         std::lock_guard<std::mutex> lock(mu_);
-        stopped_ = true;
+        stopped_.store(true, std::memory_order_release);
         queue_.clear();
         queuedBytes_ = 0;
     }
@@ -115,10 +121,10 @@ void BoundedFilePrefetcher::stop() {
 
 bool BoundedFilePrefetcher::pop(Item *out) {
     std::unique_lock<std::mutex> lock(mu_);
-    while (queue_.empty() && !done_ && !stopped_ && !control_.cancel) {
+    while (queue_.empty() && !done_ && !stopped_.load(std::memory_order_acquire) && !control_.cancel) {
         notEmpty_.wait_for(lock, std::chrono::milliseconds(25));
     }
-    if (queue_.empty() || control_.cancel || stopped_)
+    if (queue_.empty() || control_.cancel || stopped_.load(std::memory_order_acquire))
         return false;
     *out = std::move(queue_.front());
     queue_.pop_front();
@@ -192,11 +198,55 @@ qint64 memoryBudgetBytes(int budgetPercent) {
 }
 
 
+#ifdef _WIN32
+static HANDLE openVolumeHandleForPath(const QString &path, QString *outMountRoot = nullptr) {
+    const QString nativePath = QDir::toNativeSeparators(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+    if (nativePath.startsWith(QStringLiteral("\\\\")))
+        return INVALID_HANDLE_VALUE;
+    wchar_t mountRoot[MAX_PATH] = {};
+    const std::wstring wpath = nativePath.toStdWString();
+    if (!GetVolumePathNameW(wpath.c_str(), mountRoot, MAX_PATH))
+        return INVALID_HANDLE_VALUE;
+    if (outMountRoot)
+        *outMountRoot = QString::fromWCharArray(mountRoot);
+    const UINT dtype = GetDriveTypeW(mountRoot);
+    if (dtype == DRIVE_REMOTE || dtype == DRIVE_CDROM || dtype == DRIVE_UNKNOWN || dtype == DRIVE_NO_ROOT_DIR)
+        return INVALID_HANDLE_VALUE;
+    wchar_t volGuid[MAX_PATH] = {};
+    if (GetVolumeNameForVolumeMountPointW(mountRoot, volGuid, MAX_PATH)) {
+        std::wstring devicePath(volGuid);
+        while (!devicePath.empty() && devicePath.back() == L'\\')
+            devicePath.pop_back();
+        HANDLE h = CreateFileW(devicePath.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE)
+            return h;
+    }
+    if (wcslen(mountRoot) >= 2 && mountRoot[1] == L':') {
+        const wchar_t driveDev[7] = {L'\\', L'\\', L'.', L'\\', static_cast<wchar_t>(std::towupper(mountRoot[0])), L':', L'\0'};
+        return CreateFileW(driveDev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    }
+    return INVALID_HANDLE_VALUE;
+}
+#endif
+
 QString volumeKeyForPath(const QString &path) {
     const QString abs = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
 #ifdef _WIN32
     if (abs.startsWith(QStringLiteral("//")) || abs.startsWith(QStringLiteral("\\\\")))
         return QStringLiteral("UNC");
+    QString mountRoot;
+    HANDLE h = openVolumeHandleForPath(abs, &mountRoot);
+    if (h != INVALID_HANDLE_VALUE) {
+        STORAGE_DEVICE_NUMBER sdn{};
+        DWORD returned = 0;
+        const BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, nullptr, 0,
+                                        &sdn, sizeof(sdn), &returned, nullptr);
+        CloseHandle(h);
+        if (ok && returned >= sizeof(STORAGE_DEVICE_NUMBER))
+            return QStringLiteral("DISK#%1_%2").arg(sdn.DeviceType).arg(sdn.DeviceNumber);
+    }
+    if (!mountRoot.isEmpty())
+        return mountRoot.toUpper();
     if (abs.size() >= 2 && abs[1] == QLatin1Char(':'))
         return abs.left(2).toUpper();
 #endif
@@ -205,18 +255,7 @@ QString volumeKeyForPath(const QString &path) {
 
 StorageKind detectStorageKind(const QString &path) {
 #ifdef _WIN32
-    const QString abs = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-    if (abs.startsWith(QStringLiteral("//")) || abs.startsWith(QStringLiteral("\\\\")))
-        return StorageKind::Unknown;
-    if (abs.size() < 2 || abs[1] != QLatin1Char(':'))
-        return StorageKind::Unknown;
-    const wchar_t driveLetter = abs[0].toUpper().unicode();
-    const wchar_t rootPath[4] = {driveLetter, L':', L'\\', L'\0'};
-    const UINT dtype = GetDriveTypeW(rootPath);
-    if (dtype == DRIVE_REMOTE || dtype == DRIVE_CDROM || dtype == DRIVE_UNKNOWN || dtype == DRIVE_NO_ROOT_DIR)
-        return StorageKind::Unknown;
-    const wchar_t volPath[7] = {L'\\', L'\\', L'.', L'\\', driveLetter, L':', L'\0'};
-    HANDLE h = CreateFileW(volPath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE h = openVolumeHandleForPath(path);
     if (h == INVALID_HANDLE_VALUE)
         return StorageKind::Unknown;
     STORAGE_PROPERTY_QUERY query{};
@@ -314,7 +353,7 @@ void verifyWrittenFile(const QString &path,
     const auto stride = static_cast<qsizetype>(g.width) * g.height * pixelInfo(g.type).bytes;
     for (int z = 0; z < a.depth; ++z) {
         check(c);
-        auto loaded = decodeImage(path, opts, z);
+        auto loaded = decodeImageForBatch(path, opts, z, {}, nullptr, nullptr);
         auto d = loaded.native;
         require(d->width == g.width && d->height == g.height && loaded.sliceCount == a.depth,
                 QStringLiteral("Output geometry mismatch"));
@@ -427,8 +466,10 @@ bool tryRecoverFile(const QString &priorPath,
             QStringLiteral(".ct_rec_%1.%2").arg(QUuid::createUuid().toString(QUuid::Id128).left(12), p.extension));
         writes.acquire();
         QSemaphoreReleaser release(&writes);
-        if (!QFile::copy(priorPath, tmpPath))
+        if (!QFile::copy(priorPath, tmpPath)) {
+            QFile::remove(tmpPath);
             return false;
+        }
         if (QFile::exists(finalPath))
             QFile::remove(finalPath);
         if (!QFile::rename(tmpPath, finalPath)) {

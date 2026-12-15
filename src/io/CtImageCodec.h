@@ -85,6 +85,9 @@ struct ImageDecodeOptions {
     QRect roi;                                // Optional partial ROI decoded directly when fully contained
     const QByteArray *prefetchedBytes = nullptr; // Optional pre-read file bytes in memory
 
+    // display() requires finite/min/max statistics for non-UInt8/UInt16 native planes.
+    bool needsStats() const { return computeStats || buildDisplayImage; }
+
     static ImageDecodeOptions forBatch(const QRect &roi = {}, const QByteArray *prefetched = nullptr) {
         ImageDecodeOptions o;
         o.buildDisplayImage = false;

@@ -102,7 +102,28 @@ LoadedCtImage decodeImageForBatch(const QString &path,
 }
 
 LoadedCtImage decodeImage(const QString &path, const BatchProcessingPlan &p, int z) {
-    return decodeImageForBatch(path, p, z, {}, nullptr, nullptr);
+    LoadedCtImage img;
+    QString error;
+    auto raw = p.raw;
+    raw.sliceIndex = z;
+    const ImageDecodeOptions fullOpts; // buildDisplayImage=true, computeStats=true for preview/UI
+    const bool asRaw = BatchProcessingEngine::isCustomRawPath(path, p);
+    const bool ok = asRaw ? loadRawBinaryImage(path, raw, &img, &error, fullOpts, nullptr)
+                          : loadCtImageFile(path, &img, &error, z, fullOpts, nullptr);
+    require(ok, error);
+    if (!img.native && img.image.isGrayscale()) {
+        auto d = std::make_shared<ImageDataDescriptor>();
+        d->counts = img.image.convertToFormat(QImage::Format_Grayscale8);
+        d->width = d->counts.width();
+        d->height = d->counts.height();
+        d->type = Type::UInt8;
+        d->bits = 8;
+        computeNativeRange(d->counts, d->type, *d);
+        img.native = d;
+    }
+    require(bool(img.native), QStringLiteral("Expected a supported monochrome image"));
+    require(z >= 0 && z < img.sliceCount, QStringLiteral("Slice out of bounds"));
+    return img;
 }
 
 bool computeEffectiveRoi(const Frame &f,
@@ -711,7 +732,8 @@ void processUnitTwoStage(Unit &unit,
                          qint64 limit,
                          bool writeCacheToDisk,
                          bool keepInMemory,
-                         const QByteArray *prefetchedSingle) {
+                         const QByteArray *prefetchedSingle,
+                         InMemorySpillTracker *spillTracker) {
     auto &frames = unit.frames;
     FilterExecutionContext ctx;
     ctx.cancel = &control.cancel;
@@ -1063,37 +1085,49 @@ void processUnitTwoStage(Unit &unit,
         if (!handledByCuda)
             computeRangeCpu(f, m);
 
-        if (keepInMemory) {
-            f.residentMat = m.isContinuous() ? m : m.clone();
-        } else if (writeCacheToDisk) {
-            if (f.isRgb24 && m.type() == CV_8UC3) {
-                cv::Mat cont = m.isContinuous() ? m : m.clone();
-                f.cacheIsF32 = false;
+        auto writeFrameToDiskCache = [&](Frame &targetFrame, const cv::Mat &srcMat) {
+            if (targetFrame.cache.isEmpty() && spillTracker)
+                targetFrame.cache = spillTracker->ensureSpillPath(targetFrame.ordinal);
+            require(!targetFrame.cache.isEmpty(), QStringLiteral("Missing intermediate cache path"));
+            if (targetFrame.isRgb24 && srcMat.type() == CV_8UC3) {
+                cv::Mat cont = srcMat.isContinuous() ? srcMat : srcMat.clone();
+                targetFrame.cacheIsF32 = false;
                 writes.acquire();
                 QSemaphoreReleaser release(&writes);
-                saveBytesAtomic(f.cache, QByteArray::fromRawData(reinterpret_cast<const char *>(cont.data),
-                                                                 static_cast<qsizetype>(cont.total() * 3)));
+                saveBytesAtomic(targetFrame.cache, QByteArray::fromRawData(reinterpret_cast<const char *>(cont.data),
+                                                                           static_cast<qsizetype>(cont.total() * 3)));
             } else {
-                const bool canUseF32 = (m.type() == CV_32F || m.type() == CV_16U || m.type() == CV_8U);
+                const bool canUseF32 = (srcMat.type() == CV_32F || srcMat.type() == CV_16U || srcMat.type() == CV_8U);
                 cv::Mat cacheMat;
                 if (canUseF32) {
-                    if (m.type() == CV_32F)
-                        cacheMat = m.isContinuous() ? m : m.clone();
+                    if (srcMat.type() == CV_32F)
+                        cacheMat = srcMat.isContinuous() ? srcMat : srcMat.clone();
                     else
-                        m.convertTo(cacheMat, CV_32F);
-                    f.cacheIsF32 = true;
+                        srcMat.convertTo(cacheMat, CV_32F);
+                    targetFrame.cacheIsF32 = true;
                 } else {
-                    cacheMat = doubles(m);
+                    cacheMat = doubles(srcMat);
                     if (!cacheMat.isContinuous())
                         cacheMat = cacheMat.clone();
-                    f.cacheIsF32 = false;
+                    targetFrame.cacheIsF32 = false;
                 }
-                const qsizetype elemBytes = f.cacheIsF32 ? 4 : 8;
+                const qsizetype elemBytes = targetFrame.cacheIsF32 ? 4 : 8;
                 writes.acquire();
                 QSemaphoreReleaser release(&writes);
-                saveBytesAtomic(f.cache, QByteArray::fromRawData(reinterpret_cast<const char *>(cacheMat.data),
-                                                                 static_cast<qsizetype>(cacheMat.total()) * elemBytes));
+                saveBytesAtomic(targetFrame.cache, QByteArray::fromRawData(reinterpret_cast<const char *>(cacheMat.data),
+                                                                           static_cast<qsizetype>(cacheMat.total()) * elemBytes));
             }
+        };
+
+        if (keepInMemory) {
+            const qint64 matBytes = static_cast<qint64>(m.total() * m.elemSize());
+            if (!spillTracker || spillTracker->tryReserve(matBytes)) {
+                f.residentMat = m.isContinuous() ? m : m.clone();
+            } else {
+                writeFrameToDiskCache(f, m);
+            }
+        } else if (writeCacheToDisk) {
+            writeFrameToDiskCache(f, m);
         }
         f.elapsed = timer.elapsed();
     }
@@ -1196,7 +1230,32 @@ void processUnitTwoStage(Unit &unit,
         targetTypeForFrame(p, *lastValid);
         computeRangeCpu(*lastValid, reducedMat);
         if (keepInMemory) {
-            lastValid->residentMat = reducedMat.isContinuous() ? reducedMat : reducedMat.clone();
+            const qint64 matBytes = static_cast<qint64>(reducedMat.total() * reducedMat.elemSize());
+            if (!spillTracker || spillTracker->tryReserve(matBytes)) {
+                lastValid->residentMat = reducedMat.isContinuous() ? reducedMat : reducedMat.clone();
+            } else {
+                if (lastValid->cache.isEmpty())
+                    lastValid->cache = spillTracker->ensureSpillPath(lastValid->ordinal);
+                const bool canUseF32 = (reducedMat.type() == CV_32F || reducedMat.type() == CV_16U || reducedMat.type() == CV_8U);
+                cv::Mat cacheMat;
+                if (canUseF32) {
+                    if (reducedMat.type() == CV_32F)
+                        cacheMat = reducedMat.isContinuous() ? reducedMat : reducedMat.clone();
+                    else
+                        reducedMat.convertTo(cacheMat, CV_32F);
+                    lastValid->cacheIsF32 = true;
+                } else {
+                    cacheMat = doubles(reducedMat);
+                    if (!cacheMat.isContinuous())
+                        cacheMat = cacheMat.clone();
+                    lastValid->cacheIsF32 = false;
+                }
+                const qsizetype elemBytes = lastValid->cacheIsF32 ? 4 : 8;
+                writes.acquire();
+                QSemaphoreReleaser release(&writes);
+                saveBytesAtomic(lastValid->cache, QByteArray::fromRawData(reinterpret_cast<const char *>(cacheMat.data),
+                                                                          static_cast<qsizetype>(cacheMat.total()) * elemBytes));
+            }
         } else if (writeCacheToDisk) {
             const bool canUseF32 = (reducedMat.type() == CV_32F || reducedMat.type() == CV_16U || reducedMat.type() == CV_8U);
             cv::Mat cacheMat;

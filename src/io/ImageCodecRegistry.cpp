@@ -1,4 +1,5 @@
 #include "ImageCodecRegistry.h"
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -115,7 +116,7 @@ bool ImageCodecRegistry::readTiff(const QString &path,
     if (outRoiApplied) *outRoiApplied = false;
     const QRect *partialRoi = options.roi.isValid() ? &options.roi : nullptr;
     const bool skipDisplay = !options.buildDisplayImage;
-    const bool computeStats = options.computeStats;
+    const bool computeStats = options.needsStats();
     const QByteArray *prefetchedBytes = options.prefetchedBytes;
     MemTiffStream memStream;
     TiffPtr file(nullptr, TIFFClose);
@@ -176,18 +177,27 @@ bool ImageCodecRegistry::readTiff(const QString &path,
     const qsizetype outRowBytes = qsizetype(outW) * elemBytes;
     QByteArray buf(outRowBytes * outH, Qt::Uninitialized);
     if (applyPartialRoi) {
-        // libtiff jumps directly to the strip containing roi.y() and stops at roi.bottom(),
-        // skipping both leading and trailing compressed strips (often >50% of LZW/Deflate decode!).
         QByteArray rowBuf(stride, Qt::Uninitialized);
         const uint32_t yStart = static_cast<uint32_t>(partialRoi->y());
         const uint32_t yEnd = yStart + static_cast<uint32_t>(partialRoi->height());
         const qsizetype xOff = qsizetype(partialRoi->x()) * elemBytes;
-        for (uint32_t y = yStart; y < yEnd; ++y) {
+        uint32_t rowsPerStrip = 1;
+        TIFFGetFieldDefaulted(f, TIFFTAG_ROWSPERSTRIP, &rowsPerStrip);
+        if (rowsPerStrip == 0) rowsPerStrip = h;
+        // For compressed strips (LZW/Deflate/PackBits/ZSTD), libtiff cannot seek mid-strip:
+        // decode from the start of the strip containing yStart (still skips earlier & later strips).
+        const uint32_t readStart =
+            (compression != COMPRESSION_NONE && rowsPerStrip > 1)
+                ? (yStart / rowsPerStrip) * rowsPerStrip
+                : yStart;
+        for (uint32_t y = readStart; y < yEnd; ++y) {
             if (TIFFReadScanline(f, rowBuf.data(), y) < 0)
                 return false;
-            std::memcpy(buf.data() + qsizetype(y - yStart) * outRowBytes,
-                        rowBuf.constData() + xOff,
-                        static_cast<std::size_t>(outRowBytes));
+            if (y >= yStart) {
+                std::memcpy(buf.data() + qsizetype(y - yStart) * outRowBytes,
+                            rowBuf.constData() + xOff,
+                            static_cast<std::size_t>(outRowBytes));
+            }
         }
     } else if (compression == COMPRESSION_NONE && TIFFNumberOfStrips(f) == 1 &&
                TIFFStripSize(f) == static_cast<tmsize_t>(buf.size())) {
@@ -215,6 +225,18 @@ bool ImageCodecRegistry::readTiff(const QString &path,
     plane->intercept = metadata["intercept"].toDouble();
     auto origin = metadata["origin"].toArray(), axes = metadata["axes"].toArray(),
          spacing = metadata["spacing"].toArray();
+    double spacingMm = metadata["pixelSpacingMm"].toDouble(0.0);
+    if (!(spacingMm > 0.0)) {
+        float xRes = 0.0f;
+        uint16_t resUnit = RESUNIT_NONE;
+        if (TIFFGetField(f, TIFFTAG_XRESOLUTION, &xRes) && xRes > 0.0f) {
+            TIFFGetFieldDefaulted(f, TIFFTAG_RESOLUTIONUNIT, &resUnit);
+            if (resUnit == RESUNIT_CENTIMETER)
+                spacingMm = 10.0 / double(xRes);
+            else if (resUnit == RESUNIT_INCH)
+                spacingMm = 25.4 / double(xRes);
+        }
+    }
     if (axes.size() == 9 && origin.size() == 3 && spacing.size() == 3) {
         for (int i = 0; i < 3; ++i) {
             plane->spacing[i] = spacing[i].toDouble();
@@ -223,6 +245,8 @@ bool ImageCodecRegistry::readTiff(const QString &path,
         for (int i = 0; i < 9; ++i)
             plane->axes[i] = axes[i].toDouble();
         plane->positioned = metadata["positioned"].toBool();
+    } else if (spacingMm > 0.0) {
+        plane->spacing[0] = plane->spacing[1] = spacingMm;
     }
     if (applyPartialRoi) {
         plane->shift(partialRoi->x(), partialRoi->y(), 0);
@@ -236,7 +260,18 @@ bool ImageCodecRegistry::readTiff(const QString &path,
     out->sliceCount = count;
     out->sliceIndex = qMax(slice, 0);
     out->metadata = metadata;
-    out->pixelSpacingMm = metadata["pixelSpacingMm"].toDouble();
+    out->pixelSpacingMm = spacingMm > 0.0 ? spacingMm : plane->spacing[0];
+    if (metadata.contains(QStringLiteral("windowWidth")) &&
+        metadata.value(QStringLiteral("windowWidth")).toDouble() > 0.0) {
+        out->hasWindowPreset = true;
+        out->windowCenter = metadata.value(QStringLiteral("windowCenter")).toDouble();
+        out->windowWidth = metadata.value(QStringLiteral("windowWidth")).toDouble();
+    }
+    if (metadata.contains(QStringLiteral("gamma")) || metadata.contains(QStringLiteral("invert"))) {
+        out->hasGammaInvert = true;
+        out->gamma = std::clamp(metadata.value(QStringLiteral("gamma")).toDouble(1.0), 0.05, 10.0);
+        out->invert = metadata.value(QStringLiteral("invert")).toBool(false);
+    }
     return skipDisplay ? bool(out->native) : !out->image.isNull();
 }
 static bool writeTiff(const QString &path, const EncodedImage &a) {
@@ -246,7 +281,7 @@ static bool writeTiff(const QString &path, const EncodedImage &a) {
         return false;
     const auto &g = a.geometry;
     const auto info = pixelInfo(g.type);
-    const qsizetype stride = g.width * info.bytes;
+    const qsizetype stride = qsizetype(g.width) * info.bytes;
     for (int z = 0; z < a.depth; ++z) {
         TIFFSetField(f, TIFFTAG_IMAGEWIDTH, g.width);
         TIFFSetField(f, TIFFTAG_IMAGELENGTH, g.height);
@@ -330,13 +365,14 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
     if (a.depth != 1 || g.width > 65535 || g.height > 65535 || a.bytes.size() > 0xfffffffeLL ||
         !(g.spacing[0] > 0 && g.spacing[1] > 0) || !g.positioned)
         return false;
-    gdcm::ImageWriter writer;
 #ifdef _WIN32
     std::ofstream ofs(std::filesystem::path(path.toStdWString()), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open())
         return false;
+    gdcm::ImageWriter writer;
     writer.SetStream(ofs);
 #else
+    gdcm::ImageWriter writer;
     writer.SetFileName(QFile::encodeName(path).constData());
 #endif
     auto &im = writer.GetImage();
@@ -411,7 +447,8 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
     const bool ok = writer.Write();
 #ifdef _WIN32
     ofs.flush();
-    return ok && ofs.good();
+    ofs.close();
+    return ok && !ofs.fail();
 #else
     return ok;
 #endif
@@ -420,15 +457,16 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
 bool ImageCodecRegistry::readDicomCompressed(const QString &path, LoadedCtImage *out, int slice, QString *error) {
     if (!out) return false;
     try {
-        gdcm::ImageReader reader;
 #ifdef _WIN32
         std::ifstream ifs(std::filesystem::path(path.toStdWString()), std::ios::binary);
         if (!ifs.is_open()) {
             if (error) *error = QStringLiteral("无法打开压缩 DICOM 文件");
             return false;
         }
+        gdcm::ImageReader reader;
         reader.SetStream(ifs);
 #else
+        gdcm::ImageReader reader;
         reader.SetFileName(QFile::encodeName(path).constData());
 #endif
         if (!reader.Read()) {
@@ -681,8 +719,18 @@ bool ImageCodecRegistry::write(const QString &path, const EncodedImage &a, QStri
             return false;
         for (int y = 0; y < g.height; ++y)
             memcpy(image.scanLine(y), a.bytes.constData() + qsizetype(y) * g.width * b, g.width * b);
-        if (e == "tiff" || e == "tif")
-            return saveLosslessTiffFile(path, image, {}, &error);
+        if (e == "tiff" || e == "tif") {
+            SaveLosslessTiffOptions tiffOpts;
+            tiffOpts.validBits = g.bits > 0 ? g.bits : b * 8;
+            if (g.spacing[0] > 0.0)
+                tiffOpts.pixelSpacingMm = g.spacing[0];
+            if (a.hasWindowPreset && std::isfinite(a.windowWidth) && a.windowWidth > 0.0 &&
+                std::isfinite(a.windowCenter)) {
+                tiffOpts.windowCenter = a.windowCenter;
+                tiffOpts.windowWidth = a.windowWidth;
+            }
+            return saveLosslessTiffFile(path, image, tiffOpts, &error);
+        }
         QImageWriter writer(path);
         if (e == "jpg" || e == "jpeg")
             writer.setQuality(a.quality);
@@ -722,7 +770,7 @@ bool ImageCodecRegistry::verifyHeader(const QString &path, const EncodedImage &e
                 error = QStringLiteral("TIFF output smaller than uncompressed pixel payload");
                 return false;
             }
-            auto file = tiff(path, "r");
+            auto file = tiff(path, "rm");
             auto *f = file.get();
             if (!f) {
                 error = QStringLiteral("Cannot open written TIFF header");
@@ -762,15 +810,16 @@ bool ImageCodecRegistry::verifyHeader(const QString &path, const EncodedImage &e
                 error = QStringLiteral("Invalid DICOM preamble");
                 return false;
             }
-            gdcm::Reader reader;
 #ifdef _WIN32
             std::ifstream ifs(std::filesystem::path(path.toStdWString()), std::ios::binary);
             if (!ifs.is_open()) {
                 error = QStringLiteral("Cannot open written DICOM stream for verification");
                 return false;
             }
+            gdcm::Reader reader;
             reader.SetStream(ifs);
 #else
+            gdcm::Reader reader;
             reader.SetFileName(QFile::encodeName(path).constData());
 #endif
             if (!reader.ReadUpToTag(gdcm::Tag(0x7fe0, 0x0010))) {
@@ -802,6 +851,40 @@ bool ImageCodecRegistry::verifyHeader(const QString &path, const EncodedImage &e
                 error = QStringLiteral("MetaImage header dimension mismatch");
                 return false;
             }
+            if (e == QStringLiteral("mhd")) {
+                QFile hdrFile(path);
+                if (!hdrFile.open(QIODevice::ReadOnly)) {
+                    error = QStringLiteral("Cannot open MHD header to verify companion RAW file");
+                    return false;
+                }
+                QString dataRel;
+                while (!hdrFile.atEnd()) {
+                    const QByteArray line = hdrFile.readLine();
+                    if (line.startsWith("ElementDataFile")) {
+                        const int eq = line.indexOf('=');
+                        if (eq >= 0)
+                            dataRel = QString::fromUtf8(line.mid(eq + 1)).trimmed();
+                        break;
+                    }
+                }
+                if (dataRel.isEmpty() || dataRel.compare(QStringLiteral("LOCAL"), Qt::CaseInsensitive) == 0) {
+                    if (fileSize < expected.bytes.size()) {
+                        error = QStringLiteral("MHD local payload smaller than expected");
+                        return false;
+                    }
+                } else {
+                    if (QFileInfo(dataRel).isAbsolute() || dataRel.contains(QStringLiteral("..")) ||
+                        dataRel.contains(QLatin1Char(':'))) {
+                        error = QStringLiteral("Unsafe MHD ElementDataFile path");
+                        return false;
+                    }
+                    const QFileInfo rawInfo(fi.dir().filePath(dataRel));
+                    if (!rawInfo.isFile() || rawInfo.size() < expected.bytes.size()) {
+                        error = QStringLiteral("MHD companion RAW file missing or truncated");
+                        return false;
+                    }
+                }
+            }
             return true;
         }
         if (e == QStringLiteral("nii") || e == QStringLiteral("nii.gz")) {
@@ -829,8 +912,12 @@ bool ImageCodecRegistry::verifyHeader(const QString &path, const EncodedImage &e
             }
         }
         QImageReader reader(path);
+        if (!reader.canRead()) {
+            error = QStringLiteral("Corrupt or unreadable image header");
+            return false;
+        }
         const QSize sz = reader.size();
-        if (sz.isValid() && (sz.width() != g.width || sz.height() != g.height)) {
+        if (!sz.isValid() || sz.width() != g.width || sz.height() != g.height) {
             error = QStringLiteral("Image header dimension mismatch");
             return false;
         }

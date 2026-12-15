@@ -292,6 +292,8 @@ void BatchStudioDialog::updatePreview() {
     const QString path = currentFilePath();
     if (path.isEmpty()) {
         if (previewWin && previewWin->canvas()) previewWin->canvas()->clear();
+        if (rgbPreviewWidget) rgbPreviewWidget->setImage({});
+        if (previewStack && previewWin) previewStack->setCurrentWidget(previewWin);
         info->clear();
         return;
     }

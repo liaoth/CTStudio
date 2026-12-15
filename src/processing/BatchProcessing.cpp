@@ -296,12 +296,23 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
         QRegularExpression rule(p.groupPattern);
         require(rule.isValid(), QStringLiteral("Invalid group pattern"));
 
+        const bool hasEnabledSteps = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(),
+                                                 [](const auto &s) { return s.enabled; });
+        auto residentBytesPerPixel = [&](Type srcType) -> qint64 {
+            if (srcType == Type::UInt8) return hasEnabledSteps ? 4 : 1;
+            if (srcType == Type::UInt16) return hasEnabledSteps ? 4 : 2;
+            if (srcType == Type::Float32) return 4;
+            // Int8/Int16/UInt24/Int24/UInt32/Int32 are promoted to CV_64F in descriptorToMat when unfiltered.
+            return hasEnabledSteps ? 4 : 8;
+        };
+
         qint64 estimate = 0;
         qint64 firstPlaneBytes = 0;
+        qint64 firstBpp = 4;
         Type firstSourceType = Type::UInt16;
         bool hasFirstSource = false;
 
-        // Temporary workspace for .cache files (only created/populated if two-stage cache is truly needed)
+        // Temporary workspace for .cache files (only created/populated if two-stage cache or spill is needed)
         std::unique_ptr<QTemporaryDir> cacheDir;
 
         for (const auto &path : paths) {
@@ -311,12 +322,13 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                 QString series;
                 if (inspect || !hasFirstSource ||
                     (p.combine != Combine::Separate && p.groupSize == 0 && !p.groups.contains(path))) {
-                    auto first = decodeImage(path, p, 0);
+                    auto first = decodeImageForBatch(path, p, 0, {}, nullptr, nullptr);
                     if (!hasFirstSource) {
                         hasFirstSource = true;
                         firstSourceType = first.native->type;
+                        firstBpp = residentBytesPerPixel(firstSourceType);
                         const qint64 pixels = static_cast<qint64>(first.native->width) * first.native->height;
-                        firstPlaneBytes = pixels * 4;
+                        firstPlaneBytes = pixels * firstBpp;
                         threads = qMin(threads, int(qMax<qint64>(1, mem / qMax<qint64>(1, 40 * pixels))));
                     }
                     count = first.sliceCount;
@@ -357,7 +369,7 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                 const int planes = endZ - p.firstZ + 1;
                 const qint64 cropped =
                     p.roi.isValid() && p.proportionalBase.isEmpty() && p.groupRegions.isEmpty()
-                        ? qMin(firstPlaneBytes, static_cast<qint64>(p.roi.width()) * p.roi.height() * 4)
+                        ? qMin(firstPlaneBytes, static_cast<qint64>(p.roi.width()) * p.roi.height() * firstBpp)
                         : firstPlaneBytes;
                 estimate += planes * cropped;
             } catch (...) {
@@ -437,25 +449,31 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
             }
         }
 
+        // Adaptive HDD vs SSD storage scheduling:
+        // - HDD source: 1 sequential prefetch thread into bounded RAM queue
+        // - SSD source: up to 12 concurrent reads (qBound(4, threads, 12))
+        // - SSD dest:   up to 12 concurrent writes (qBound(4, threads, 12))
+        // - HDD dest:   2 concurrent writes (1 if same physical HDD as source)
+        const BatchIoSchedule ioSchedule =
+            computeIoSchedule(paths.isEmpty() ? QString() : paths.first(), report.folder, threads, mem);
+        const StorageKind srcKind = ioSchedule.srcKind;
+
         // Determine execution strategy:
         // 1) Single-stage zero-cache fast path (no shared range needed, Combine::Separate)
-        // 2) Two-stage in-memory resident path (fits <= 75% of RAM budget -> 1 read, 0 .cache disk I/O!)
+        // 2) Two-stage in-memory resident path (fits within shared RAM ceiling -> 1 read, 0 .cache disk I/O, auto-spills if exceeded!)
         // 3) Two-stage range-only no-cache path (exceeds RAM budget, NO enabled steps -> zero .cache)
         // 4) Two-stage disk-cached path (exceeds RAM budget + enabled steps, OR Volume/multi-frame combine)
-        const bool hasEnabledSteps = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(),
-                                                 [](const auto &s) { return s.enabled; });
         const bool hasRgbDisplayMapStep = std::any_of(p.recipe.steps.begin(), p.recipe.steps.end(), [](const auto &s) {
             if (!s.enabled || s.algorithmId != QStringLiteral("display.map")) return false;
             const QString lut = s.params.value(QStringLiteral("pseudocolor"), QStringLiteral("none")).toString().trimmed().toLower();
-            return !lut.isEmpty() && lut != QStringLiteral("none") && lut != QStringLiteral("grayscale");
+            return opencvColormapFromName(lut) >= 0;
         });
         const bool guaranteedHomogeneous = [&]() {
             if (p.forceRawInput) return true;
             if (paths.isEmpty()) return false;
             const QString ext0 = QFileInfo(paths.first()).suffix().toLower();
             const bool fixed8Bit = (ext0 == QStringLiteral("bmp") || ext0 == QStringLiteral("jpg") ||
-                                    ext0 == QStringLiteral("jpeg") || ext0 == QStringLiteral("webp") ||
-                                    ext0 == QStringLiteral("pgm"));
+                                    ext0 == QStringLiteral("jpeg") || ext0 == QStringLiteral("webp"));
             if (!fixed8Bit) return false;
             return std::all_of(paths.cbegin(), paths.cend(), [&](const QString &s) {
                 return QFileInfo(s).suffix().toLower() == ext0;
@@ -469,11 +487,15 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
              (!guaranteedHomogeneous && units.size() > 1));
 
         const bool singleStageFastPath = (p.combine == Combine::Separate) && !mightMap;
+        // Never stack HDD prefetch RAM + two-stage resident RAM beyond 75% of memBudget!
+        const bool hddPrefetchCandidate =
+            (srcKind == StorageKind::Hdd) && (units.size() > 1) && (p.combine == Combine::Separate);
+        const qint64 inRamCeilingBytes = hddPrefetchCandidate ? ((mem * 11) / 20) : ((mem * 3) / 4);
         const bool canKeepTwoStageInRam =
             !singleStageFastPath &&
             (p.combine == Combine::Separate || p.combine == Combine::Volume) &&
             estimate > 0 &&
-            (hasEnabledSteps ? (estimate * 2 <= (mem * 3) / 4) : (estimate <= (mem * 3) / 4));
+            (hasEnabledSteps ? (estimate * 2 <= inRamCeilingBytes) : (estimate <= inRamCeilingBytes));
         const bool twoStageNoCachePath =
             (p.combine == Combine::Separate) && mightMap && !hasEnabledSteps && !canKeepTwoStageInRam;
         const bool needDiskCache = !singleStageFastPath && !canKeepTwoStageInRam && !twoStageNoCachePath;
@@ -488,15 +510,10 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
         const int cvThreadsPerWorker = qMax(1, threads / actualWorkers);
         ScopedOpenCvThreads cvGuard(actualWorkers > 1 ? cvThreadsPerWorker : threads);
 
-        // Adaptive HDD vs SSD storage scheduling:
-        // - HDD source: 1 sequential prefetch thread into bounded RAM queue (mem * 50%, no hard 8 GiB cap)
-        // - SSD source: up to 12 concurrent reads (qBound(4, threads, 12))
-        // - SSD dest:   up to 12 concurrent writes (qBound(4, threads, 12))
-        // - HDD dest:   2 concurrent writes (1 if same physical HDD as source)
-        const BatchIoSchedule ioSchedule =
-            computeIoSchedule(paths.isEmpty() ? QString() : paths.first(), report.folder, threads, mem);
-        const StorageKind srcKind = ioSchedule.srcKind;
-        const qint64 prefetchBudgetBytes = ioSchedule.prefetchBudgetBytes;
+        const qint64 prefetchBudgetBytes =
+            (hddPrefetchCandidate && canKeepTwoStageInRam)
+                ? qMax<qint64>(32LL << 20, mem / 5)
+                : ioSchedule.prefetchBudgetBytes;
         QSemaphore reads(ioSchedule.readSlots), writes(ioSchedule.writeSlots);
         const auto studyUid = ImageCodecRegistry::uid();
         QHash<QString, QString> seriesMap;
@@ -506,8 +523,21 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
         }
 
         auto runUnitsWithOptionalHddPrefetch = [&](auto &&workFn) {
-            const bool useHddPrefetch =
-                (srcKind == StorageKind::Hdd) && (units.size() > 1) && (p.combine == Combine::Separate);
+            bool hasDuplicateUnitPaths = false;
+            if (hddPrefetchCandidate) {
+                QSet<QString> seenPaths;
+                seenPaths.reserve(int(units.size()));
+                for (const auto &u : units) {
+                    if (u.frames.empty()) continue;
+                    const QString &up = u.frames.front().path;
+                    if (u.frames.front().sliceCount > 1 || seenPaths.contains(up)) {
+                        hasDuplicateUnitPaths = true;
+                        break;
+                    }
+                    seenPaths.insert(up);
+                }
+            }
+            const bool useHddPrefetch = hddPrefetchCandidate && !hasDuplicateUnitPaths;
             if (!useHddPrefetch) {
                 runParallel(int(units.size()), threads, control, [&](int i) { workFn(i, nullptr); });
                 return;
@@ -648,6 +678,11 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                 }
             }
 
+            InMemorySpillTracker spillTracker;
+            spillTracker.maxBytes = inRamCeilingBytes;
+            spillTracker.cacheDir = &cacheDir;
+            spillTracker.jobDir = jobDir;
+
             control.stage = 2;
             runUnitsWithOptionalHddPrefetch([&](int i, const QByteArray *prefetchedBytes) {
                 auto &u = units[i];
@@ -655,7 +690,8 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                     return;
                 try {
                     processUnitTwoStage(u, p, control, reads, writes, mem / threads,
-                                        needDiskCache, canKeepTwoStageInRam, prefetchedBytes);
+                                        needDiskCache, canKeepTwoStageInRam, prefetchedBytes,
+                                        canKeepTwoStageInRam ? &spillTracker : nullptr);
                 } catch (...) {
                     u.error = reason();
                 }
@@ -707,6 +743,12 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
 
                         if (canKeepTwoStageInRam && !f.residentMat.empty()) {
                             // Zero-re-read, zero-re-decode conversion directly from RAM residentMat
+                            if (volume) {
+                                const qint64 matBytes =
+                                    static_cast<qint64>(f.residentMat.total() * f.residentMat.elemSize());
+                                require(a.bytes.size() + matBytes * 2 < mem / qMax(1, actualWorkers),
+                                        QStringLiteral("Volume exceeds memory budget"));
+                            }
                             bool handledByCuda = false;
 #ifdef CT_CUDA_BATCH
                             if (p.backend != ProcessingBackend::Cpu) {
@@ -718,7 +760,28 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                                 bytes = convertCpu(f, p, f.residentMat, sharedLow, sharedHigh);
                             }
                             f.residentMat.release();
-                        } else if (twoStageNoCachePath) {
+                        } else if (!f.cache.isEmpty()) {
+                            // Read lossless intermediate from .cache (either disk-cached path or runtime RAM spill)
+                            QByteArray data;
+                            {
+                                reads.acquire();
+                                QSemaphoreReleaser release(&reads);
+                                QFile file(f.cache);
+                                require(file.open(QIODevice::ReadOnly), QStringLiteral("Missing intermediate"));
+                                data = file.readAll();
+                            }
+                            const qsizetype expectedSize =
+                                static_cast<qsizetype>(f.g.width) * f.g.height *
+                                (f.isRgb24 ? 3 : (f.cacheIsF32 ? 4 : 8));
+                            require(data.size() == expectedSize, QStringLiteral("Damaged intermediate"));
+                            cv::Mat m(f.g.height, f.g.width,
+                                      f.isRgb24 ? CV_8UC3 : (f.cacheIsF32 ? CV_32F : CV_64F), data.data());
+                            if (volume) {
+                                require(a.bytes.size() + data.size() * 3 < mem / qMax(1, actualWorkers),
+                                        QStringLiteral("Volume exceeds memory budget"));
+                            }
+                            bytes = convertCpu(f, p, m, sharedLow, sharedHigh);
+                        } else {
                             // Re-decode directly and convert with sharedLow/sharedHigh (CUDA or CPU)
                             const QRect partialRoi = safePartialDecodeRoi(f, p);
                             bool roiAlreadyApplied = false;
@@ -743,25 +806,6 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                             }
                             if (p.manualGeometry && f.z == 0 && p.inputs.size() > 1)
                                 f.g.shift(0, 0, f.ordinal);
-                        } else {
-                            // Read lossless intermediate from .cache
-                            QByteArray data;
-                            {
-                                reads.acquire();
-                                QSemaphoreReleaser release(&reads);
-                                QFile file(f.cache);
-                                require(file.open(QIODevice::ReadOnly), QStringLiteral("Missing intermediate"));
-                                data = file.readAll();
-                            }
-                            const qsizetype expectedSize =
-                                static_cast<qsizetype>(f.g.width) * f.g.height *
-                                (f.isRgb24 ? 3 : (f.cacheIsF32 ? 4 : 8));
-                            require(data.size() == expectedSize, QStringLiteral("Damaged intermediate"));
-                            cv::Mat m(f.g.height, f.g.width,
-                                      f.isRgb24 ? CV_8UC3 : (f.cacheIsF32 ? CV_32F : CV_64F), data.data());
-                            require(a.bytes.size() + data.size() * 3 < mem / threads,
-                                    QStringLiteral("Volume exceeds memory budget"));
-                            bytes = convertCpu(f, p, m, sharedLow, sharedHigh);
                         }
 
                         if (volume && part > 0) {

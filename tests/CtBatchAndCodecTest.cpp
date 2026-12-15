@@ -6,6 +6,7 @@
 #include "imaging/ImageDocument.h"
 #include "io/CtImageCodec.h"
 #include "io/ImageCodecRegistry.h"
+#include "processing/BatchExecutionInternal.h"
 #include "processing/BatchProcessing.h"
 #include "processing/ImageFilterFramework.h"
 #include "processing/ItkAlgorithms.h"
@@ -13,6 +14,7 @@
 #include "ui/components/DirectoryModel.h"
 #include "ui/components/FileExplorerPanel.h"
 #include "ui/components/ImageCanvas.h"
+#include "ui/dialogs/BatchPreviewWidgets.h"
 #include "ui/dialogs/BatchStudio.h"
 #include "ui/theme/ThemeManager.h"
 #include "ui/windows/ImageWindow.h"
@@ -25,6 +27,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
+#include <QImageWriter>
 #include <QLabel>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -1464,35 +1467,43 @@ TEST(CtImageProcessing, Pr8ReviewP0P1Regressions) {
     }
 }
 
+namespace {
+int readClassicTiffTagU32(const QString &path, quint16 targetTag, int defaultVal) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return -1;
+    const QByteArray b = f.readAll();
+    if (b.size() < 8 || b[0] != 'I' || b[1] != 'I') return -1;
+    auto u16 = [&](qsizetype off) -> quint16 {
+        return static_cast<quint16>(static_cast<uchar>(b[off]) | (static_cast<uchar>(b[off + 1]) << 8));
+    };
+    auto u32 = [&](qsizetype off) -> quint32 {
+        return static_cast<quint32>(static_cast<uchar>(b[off])) |
+               (static_cast<quint32>(static_cast<uchar>(b[off + 1])) << 8) |
+               (static_cast<quint32>(static_cast<uchar>(b[off + 2])) << 16) |
+               (static_cast<quint32>(static_cast<uchar>(b[off + 3])) << 24);
+    };
+    if (u16(2) != 42) return -1;
+    const qsizetype ifd = static_cast<qsizetype>(u32(4));
+    if (ifd + 2 > b.size()) return -1;
+    const int count = u16(ifd);
+    for (int i = 0; i < count; ++i) {
+        const qsizetype e = ifd + 2 + i * 12;
+        if (e + 12 > b.size()) break;
+        if (u16(e) == targetTag) {
+            const quint16 typ = u16(e + 2);
+            return (typ == 3) ? int(u16(e + 8)) : int(u32(e + 8));
+        }
+    }
+    return defaultVal;
+}
+} // namespace
+
 TEST(CtImageProcessing, UncompressedOutputFastVerifyAndHighMemoryBudget) {
     using namespace ct::io;
     using namespace ct::proc;
 
-    // Helper: parse Compression tag (259) directly from TIFF IFD (supports little-endian classic TIFF)
     auto readTiffCompressionTag = [](const QString &path) -> int {
-        QFile f(path);
-        if (!f.open(QIODevice::ReadOnly)) return -1;
-        const QByteArray b = f.readAll();
-        if (b.size() < 8 || b[0] != 'I' || b[1] != 'I') return -1;
-        auto u16 = [&](qsizetype off) -> quint16 {
-            return static_cast<quint16>(static_cast<uchar>(b[off]) | (static_cast<uchar>(b[off + 1]) << 8));
-        };
-        auto u32 = [&](qsizetype off) -> quint32 {
-            return static_cast<quint32>(static_cast<uchar>(b[off])) |
-                   (static_cast<quint32>(static_cast<uchar>(b[off + 1])) << 8) |
-                   (static_cast<quint32>(static_cast<uchar>(b[off + 2])) << 16) |
-                   (static_cast<quint32>(static_cast<uchar>(b[off + 3])) << 24);
-        };
-        if (u16(2) != 42) return -1;
-        const qsizetype ifd = static_cast<qsizetype>(u32(4));
-        if (ifd + 2 > b.size()) return -1;
-        const int count = u16(ifd);
-        for (int i = 0; i < count; ++i) {
-            const qsizetype e = ifd + 2 + i * 12;
-            if (e + 12 > b.size()) break;
-            if (u16(e) == 259) return u16(e + 8); // TIFFTAG_COMPRESSION
-        }
-        return 1; // Default per TIFF spec is uncompressed (1)
+        return readClassicTiffTagU32(path, 259, 1);
     };
 
     QTemporaryDir dir;
@@ -1858,7 +1869,7 @@ TEST(CtImageProcessing, CrossCodePageUnicodePathsAndLiveRgbPreviewResize) {
     // 1. Cross-codepage Unicode directory (Chinese + Japanese + Korean + Greek + Cyrillic)
     QTemporaryDir root;
     ASSERT_TRUE(root.isValid());
-#ifdef _WIN32
+#if defined(_WIN32) && defined(_MSC_VER)
     EXPECT_EQ(GetACP(), static_cast<UINT>(CP_UTF8));
 #endif
     const QString uniSub = QString::fromUtf8("测试_日本語_한국어_Ελληνικά_Кириллица");
@@ -1922,7 +1933,30 @@ TEST(CtImageProcessing, CrossCodePageUnicodePathsAndLiveRgbPreviewResize) {
         EXPECT_DOUBLE_EQ(loadedNii.native->value(5, 3), double(1000 + (3 * W + 5) * 31));
     }
 
-    // 2. BatchStudio ScaledRgbPreviewWidget live resize repaints smoothly at enlarged dimensions
+    // 2. Standalone ScaledRgbPreviewWidget live resize (independent of headless CI desktop bounds)
+    {
+        ct::detail::ScaledRgbPreviewWidget widget;
+        QImage rgb(32, 24, QImage::Format_RGB888);
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 32; ++x)
+                rgb.setPixelColor(x, y, QColor(240, 80, 20));
+        widget.setImage(rgb);
+        widget.resize(240, 200);
+        const QImage smallGrab = widget.grab().toImage();
+        ASSERT_FALSE(smallGrab.isNull());
+        EXPECT_EQ(smallGrab.width(), 240);
+
+        widget.resize(520, 380);
+        const QImage largeGrab = widget.grab().toImage();
+        ASSERT_FALSE(largeGrab.isNull());
+        EXPECT_EQ(largeGrab.width(), 520);
+        EXPECT_GT(largeGrab.width(), smallGrab.width());
+        EXPECT_GT(largeGrab.height(), smallGrab.height());
+        const QRgb centerPx = largeGrab.pixel(largeGrab.width() / 2, largeGrab.height() / 2);
+        EXPECT_GT(qRed(centerPx), qBlue(centerPx) + 50);
+    }
+
+    // 3. BatchStudio end-to-end RGB preview + Clear resets RGB preview back to ImageWindow
     {
         QWidget owner;
         BatchProcessingPlan plan;
@@ -1935,7 +1969,7 @@ TEST(CtImageProcessing, CrossCodePageUnicodePathsAndLiveRgbPreviewResize) {
         ct::showBatchStudioWithPlan(&owner, 2, plan);
         auto *studio = owner.findChild<QDialog *>(QStringLiteral("BatchStudio"));
         ASSERT_NE(studio, nullptr);
-        studio->resize(920, 620);
+        studio->resize(760, 520);
         studio->show();
         auto *rgbWidget = studio->findChild<QWidget *>(QStringLiteral("BatchRgbPreviewWidget"));
         ASSERT_NE(rgbWidget, nullptr);
@@ -1951,38 +1985,182 @@ TEST(CtImageProcessing, CrossCodePageUnicodePathsAndLiveRgbPreviewResize) {
         }
         QElapsedTimer waitTimer;
         waitTimer.start();
-        while (waitTimer.elapsed() < 2000 && !rgbWidget->isVisible()) {
+        while (waitTimer.elapsed() < 5000 && !rgbWidget->isVisible()) {
             QApplication::processEvents();
             QThread::msleep(10);
         }
         ASSERT_TRUE(rgbWidget->isVisible());
-        const QSize smallSize = rgbWidget->size();
-        const QImage smallGrab = rgbWidget->grab().toImage();
-        ASSERT_FALSE(smallGrab.isNull());
-
-        // Drag/enlarge BatchStudio window -> ScaledRgbPreviewWidget must repaint live at larger size
-        studio->resize(1380, 880);
-        QApplication::processEvents();
-        QThread::msleep(20);
-        QApplication::processEvents();
-        const QSize largeSize = rgbWidget->size();
-        EXPECT_GT(largeSize.width(), smallSize.width());
-        EXPECT_GT(largeSize.height(), smallSize.height());
-        const QImage largeGrab = rgbWidget->grab().toImage();
-        ASSERT_FALSE(largeGrab.isNull());
-        EXPECT_GT(largeGrab.width(), smallGrab.width());
+        const QImage grabImg = rgbWidget->grab().toImage();
+        ASSERT_FALSE(grabImg.isNull());
 
         // Verify hot-pseudocolor RGB pixels actually painted (non-grayscale colored pixels exist in center)
         bool hasColoredPixel = false;
-        const int cy = largeGrab.height() / 2;
-        for (int x = largeGrab.width() / 4; x < (largeGrab.width() * 3) / 4; ++x) {
-            const QRgb c = largeGrab.pixel(x, cy);
+        const int cy = grabImg.height() / 2;
+        for (int x = grabImg.width() / 4; x < (grabImg.width() * 3) / 4; ++x) {
+            const QRgb c = grabImg.pixel(x, cy);
             if (qRed(c) != qGreen(c) || qGreen(c) != qBlue(c)) {
                 hasColoredPixel = true;
                 break;
             }
         }
         EXPECT_TRUE(hasColoredPixel);
+
+        // Clearing file list must hide rgbWidget and reset stale RGB preview (P2 #5)
+        for (auto *act : studio->findChildren<QAction *>()) {
+            if (act->text().contains(QStringLiteral("Clear")) || act->text().contains(QStringLiteral("清空"))) {
+                act->trigger();
+                break;
+            }
+        }
+        QApplication::processEvents();
+        EXPECT_FALSE(rgbWidget->isVisible());
         studio->hide();
+    }
+}
+
+TEST(CtImageProcessing, Pr8Round4ReviewRegressions) {
+    using namespace ct::io;
+    using namespace ct::proc;
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    // 1. P1 #1: previewBuffer(..., false) & preview(..., false) must preserve stats and non-black display
+    {
+        constexpr int W = 32, H = 24;
+        QByteArray rawF32(W * H * 4, Qt::Uninitialized);
+        auto *fp = reinterpret_cast<float *>(rawF32.data());
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                fp[y * W + x] = float(10.0 + x * 2.5 + y * 1.5);
+        const QString rawPath = dir.filePath(QStringLiteral("prev_src.raw"));
+        {
+            QFile f(rawPath);
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+            ASSERT_EQ(f.write(rawF32), rawF32.size());
+        }
+        BatchProcessingPlan plan;
+        plan.forceRawInput = true;
+        plan.raw = {W, H, RawPixelType::Float32, false, 0};
+
+        LoadedCtImage origBuf;
+        QString info;
+        ASSERT_TRUE(BatchProcessingEngine::previewBuffer(plan, rawPath, &origBuf, info, /*result=*/false));
+        ASSERT_TRUE(origBuf.native);
+        EXPECT_GT(origBuf.native->high, origBuf.native->low);
+        EXPECT_FALSE(origBuf.image.isNull());
+        EXPECT_NEAR(origBuf.native->low, 10.0, 1e-4);
+
+        const QImage origGray = BatchProcessingEngine::preview(plan, rawPath, info, /*result=*/false);
+        ASSERT_FALSE(origGray.isNull());
+        int maxVal = 0;
+        for (int y = 0; y < origGray.height(); ++y)
+            for (int x = 0; x < origGray.width(); ++x)
+                maxVal = std::max(maxVal, qGray(origGray.pixel(x, y)));
+        EXPECT_GT(maxVal, 200);
+
+        // P2 #4: buildDisplayImage=true with computeStats=false must still produce non-null display image
+        ImageDecodeOptions opt;
+        opt.buildDisplayImage = true;
+        opt.computeStats = false;
+        LoadedCtImage loadedOpt;
+        QString err;
+        ASSERT_TRUE(loadRawBinaryImage(rawPath, plan.raw, &loadedOpt, &err, opt, nullptr)) << err.toStdString();
+        EXPECT_FALSE(loadedOpt.image.isNull());
+        EXPECT_GT(loadedOpt.native->high, loadedOpt.native->low);
+    }
+
+    // 2. P1 #2: Compressed multi-row-strip TIFF partial ROI decode with roi.y() % rowsPerStrip != 0
+    if (ImageCodecRegistry::supports(QStringLiteral("tif"), RawPixelType::Float32)) {
+        constexpr int W = 96, H = 96;
+        QImage g16(W, H, QImage::Format_Grayscale16);
+        auto expectedVal = [](int x, int y) -> quint16 {
+            return static_cast<quint16>(((y / 2) * 197 + (x / 4) * 31 + (x & 3)) & 0xFFFF);
+        };
+        for (int y = 0; y < H; ++y) {
+            auto *row = reinterpret_cast<quint16 *>(g16.scanLine(y));
+            for (int x = 0; x < W; ++x)
+                row[x] = expectedVal(x, y);
+        }
+        const QString lzwTif = dir.filePath(QStringLiteral("compressed_lzw.tif"));
+        QImageWriter writer(lzwTif, "tiff");
+        writer.setCompression(1); // LZW compressed multi-row strips via qtiff
+        ASSERT_TRUE(writer.write(g16)) << writer.errorString().toStdString();
+        EXPECT_NE(readClassicTiffTagU32(lzwTif, 259, 1), 1); // Confirm genuinely compressed TIFF
+        EXPECT_GT(readClassicTiffTagU32(lzwTif, 278, 1), 1); // Confirm multi-row strips (RowsPerStrip > 1)
+
+        // Choose odd yStart=19 (not aligned to multi-row LZW strip boundaries!)
+        const QRect roi(13, 19, 41, 37);
+        LoadedCtImage roiImg;
+        bool roiApplied = false;
+        QString err;
+        ASSERT_TRUE(loadCtImageFile(lzwTif, &roiImg, &err, 0, ImageDecodeOptions::forBatch(roi), &roiApplied))
+            << err.toStdString();
+        EXPECT_TRUE(roiApplied);
+        ASSERT_TRUE(roiImg.native);
+        EXPECT_EQ(roiImg.native->width, roi.width());
+        EXPECT_EQ(roiImg.native->height, roi.height());
+        for (int y = 0; y < roi.height(); ++y) {
+            for (int x = 0; x < roi.width(); ++x) {
+                EXPECT_DOUBLE_EQ(roiImg.native->value(x, y), double(expectedVal(roi.x() + x, roi.y() + y)));
+            }
+        }
+    }
+
+    // 3. P1 #3: BoundedFilePrefetcher stopped while paused must exit cleanly without deadlock
+    {
+        BatchControl ctrl;
+        ctrl.pause = true;
+        BatchProcessingPlan plan;
+        const QStringList paths = {dir.filePath(QStringLiteral("missing_0.raw")),
+                                   dir.filePath(QStringLiteral("missing_1.raw"))};
+        const std::vector<bool> errs = {false, false};
+        QElapsedTimer t;
+        t.start();
+        {
+            detail::BoundedFilePrefetcher prefetcher(paths, errs, plan, ctrl, 32LL << 20);
+            QThread::msleep(30);
+            prefetcher.stop();
+        }
+        EXPECT_LT(t.elapsed(), 2000);
+    }
+
+    // 4. P2 #1: verifyHeader rejects corrupt PNG and truncated .mhd companion .raw
+    {
+        EncodedImage enc;
+        enc.geometry.width = 16;
+        enc.geometry.height = 16;
+        enc.geometry.type = RawPixelType::UInt8;
+        enc.geometry.bits = 8;
+        enc.geometry.spacing = {1.0, 1.0, 1.0};
+        enc.geometry.origin = {0, 0, 0};
+        enc.geometry.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        enc.geometry.positioned = true;
+        enc.depth = 1;
+        enc.bytes = QByteArray(16 * 16, '\x55');
+
+        const QString corruptPng = dir.filePath(QStringLiteral("corrupt.png"));
+        {
+            QFile f(corruptPng);
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+            f.write("NOT_A_VALID_PNG_STREAM");
+        }
+        QString err;
+        EXPECT_FALSE(ImageCodecRegistry::verifyHeader(corruptPng, enc, err));
+
+        if (ImageCodecRegistry::extensions().contains(QStringLiteral("mhd"))) {
+            const QString mhdPath = dir.filePath(QStringLiteral("check_raw.mhd"));
+            ASSERT_TRUE(ImageCodecRegistry::write(mhdPath, enc, err)) << err.toStdString();
+            EXPECT_TRUE(ImageCodecRegistry::verifyHeader(mhdPath, enc, err)) << err.toStdString();
+            // Truncate companion .raw -> verifyHeader MUST fail!
+            const QString rawCompanion = dir.filePath(QStringLiteral("check_raw.raw"));
+            ASSERT_TRUE(QFileInfo::exists(rawCompanion));
+            {
+                QFile rf(rawCompanion);
+                ASSERT_TRUE(rf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                rf.write("short", 5);
+            }
+            EXPECT_FALSE(ImageCodecRegistry::verifyHeader(mhdPath, enc, err));
+        }
     }
 }

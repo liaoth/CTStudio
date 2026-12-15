@@ -124,6 +124,8 @@ class ScaledRgbPreviewWidget final : public QWidget {
             return;
         p.setRenderHint(QPainter::SmoothPixmapTransform, true);
         const QSizeF avail(rect().size());
+        if (avail.isEmpty())
+            return;
         const QSizeF fitted = imgSize.scaled(avail, Qt::KeepAspectRatio);
         const QRectF target(
             (avail.width() - fitted.width()) * 0.5,

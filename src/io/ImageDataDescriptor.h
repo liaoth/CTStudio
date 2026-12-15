@@ -278,7 +278,7 @@ inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool 
             for (int y = 0; y < h; ++y)
                 std::memcpy(a->counts.scanLine(y), p + qsizetype(y) * rowBytes, static_cast<std::size_t>(rowBytes));
             if (computeStats)
-                computeNativeRange(p, nPix, type, *a);
+                computeNativeRange(a->counts, type, *a);
             return a;
         }
         std::memcpy(a->storage.data(), p, static_cast<std::size_t>(qsizetype(nPix) * info.bytes));

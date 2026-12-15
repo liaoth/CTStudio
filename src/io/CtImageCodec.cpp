@@ -510,8 +510,16 @@ bool loadDicomImpl(const QString &path,
 
     // If we only read the initial 64 KiB header and didn't find PixelData, fall back to full file read.
     if (partialHeaderOnly && pixelDataOffset == 0) {
-        QByteArray fullBytes;
-        if (f.seek(0)) fullBytes = f.readAll();
+        if (!f.seek(0)) {
+            if (error) *error = QStringLiteral("无法重新定位 DICOM 文件开头进行完整读取");
+            return false;
+        }
+        const QByteArray fullBytes = f.readAll();
+        if (fullBytes.isEmpty()) {
+            if (error) *error = QStringLiteral("DICOM 文件完整读取为空");
+            return false;
+        }
+        out->metadata = QJsonObject{};
         ImageDecodeOptions fullOpts = decodeOpts;
         fullOpts.prefetchedBytes = &fullBytes;
         return loadDicomImpl(path, out, error, requestedSlice, fullOpts, outRoiApplied);
@@ -580,19 +588,19 @@ bool loadDicomImpl(const QString &path,
             if (static_cast<std::uint64_t>(roiRows.size()) < roiReadBytes) return false;
             plane = unpackRoi(reinterpret_cast<const uchar *>(roiRows.constData()),
                               cols, decodeOpts.roi.y(), decodeOpts.roi, t, bigEndian, bitsStored,
-                              decodeOpts.computeStats);
+                              decodeOpts.needsStats());
         } else {
             if (!f.seek(static_cast<qint64>(frameAbsOff))) return false;
             const QByteArray fullFrame = f.read(static_cast<qint64>(frameBytes));
             if (static_cast<std::uint64_t>(fullFrame.size()) < frameBytes) return false;
             plane = unpack(reinterpret_cast<const uchar *>(fullFrame.constData()),
-                           cols, rows, t, bigEndian, bitsStored, decodeOpts.computeStats);
+                           cols, rows, t, bigEndian, bitsStored, decodeOpts.needsStats());
         }
     } else {
         const std::uint8_t *framePtr = data + static_cast<std::size_t>(frameAbsOff);
         plane = applyRoi
-                    ? unpackRoi(framePtr, cols, 0, decodeOpts.roi, t, bigEndian, bitsStored, decodeOpts.computeStats)
-                    : unpack(framePtr, cols, rows, t, bigEndian, bitsStored, decodeOpts.computeStats);
+                    ? unpackRoi(framePtr, cols, 0, decodeOpts.roi, t, bigEndian, bitsStored, decodeOpts.needsStats())
+                    : unpack(framePtr, cols, rows, t, bigEndian, bitsStored, decodeOpts.needsStats());
     }
     if (!plane)
         return false;
@@ -1593,8 +1601,8 @@ bool loadRawBinaryImage(const QString &path,
     if (useMem) {
         const auto *p = reinterpret_cast<const std::uint8_t *>(prefetchedBytes->constData() + offset64);
         out->native = applyRoi
-                          ? unpackRoi(p, opts.width, 0, decodeOpts.roi, opts.pixelType, opts.bigEndian, 0, decodeOpts.computeStats)
-                          : unpack(p, opts.width, opts.height, opts.pixelType, opts.bigEndian, 0, decodeOpts.computeStats);
+                          ? unpackRoi(p, opts.width, 0, decodeOpts.roi, opts.pixelType, opts.bigEndian, 0, decodeOpts.needsStats())
+                          : unpack(p, opts.width, opts.height, opts.pixelType, opts.bigEndian, 0, decodeOpts.needsStats());
     } else if (applyRoi) {
         const std::uint64_t rowBytes = static_cast<std::uint64_t>(opts.width) * static_cast<std::uint64_t>(elemBytes);
         const std::uint64_t roiOff = offset64 + static_cast<std::uint64_t>(decodeOpts.roi.y()) * rowBytes;
@@ -1610,7 +1618,7 @@ bool loadRawBinaryImage(const QString &path,
         }
         out->native = unpackRoi(reinterpret_cast<const uchar *>(buf.constData()),
                                 opts.width, decodeOpts.roi.y(), decodeOpts.roi,
-                                opts.pixelType, opts.bigEndian, 0, decodeOpts.computeStats);
+                                opts.pixelType, opts.bigEndian, 0, decodeOpts.needsStats());
     } else {
         const qint64 sliceBytes = static_cast<qint64>(sliceBytes64);
         const qint64 offset = static_cast<qint64>(offset64);
@@ -1624,7 +1632,7 @@ bool loadRawBinaryImage(const QString &path,
             return false;
         }
         const auto *p = reinterpret_cast<const std::uint8_t *>(buf.constData());
-        out->native = unpack(p, opts.width, opts.height, opts.pixelType, opts.bigEndian, 0, decodeOpts.computeStats);
+        out->native = unpack(p, opts.width, opts.height, opts.pixelType, opts.bigEndian, 0, decodeOpts.needsStats());
     }
     if (!out->native)
         return false;
@@ -1914,7 +1922,7 @@ bool loadCtImageFile(const QString &path,
         d->bits = out->validBits;
         d->counts = out->image;
         d->spacing[0] = d->spacing[1] = out->pixelSpacingMm;
-        if (decodeOpts.computeStats)
+        if (decodeOpts.needsStats())
             computeNativeRange(d->counts, d->type, *d);
         out->native = d;
     }
