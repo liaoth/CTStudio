@@ -745,6 +745,97 @@ bool ImageCodecRegistry::write(const QString &path, const EncodedImage &a, QStri
     return false;
 }
 
+#ifndef CT_EXTENDED_IO
+namespace {
+bool verifyClassicTiffHeader(const QString &path,
+                             qint64 fileSize,
+                             const EncodedImage &expected,
+                             QString &error) {
+    const auto &g = expected.geometry;
+    const auto info = pixelInfo(g.type);
+    if (expected.depth != 1) {
+        error = QStringLiteral("Multi-page TIFF verification requires extended TIFF codec");
+        return false;
+    }
+    if (fileSize < expected.bytes.size() + 8) {
+        error = QStringLiteral("TIFF output smaller than uncompressed pixel payload");
+        return false;
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        error = QStringLiteral("Cannot open written TIFF header");
+        return false;
+    }
+    const QByteArray head = f.read(8);
+    if (head.size() < 8) {
+        error = QStringLiteral("Truncated TIFF header");
+        return false;
+    }
+    const auto *hb = reinterpret_cast<const uchar *>(head.constData());
+    const bool littleEndian = (hb[0] == 'I' && hb[1] == 'I');
+    const bool bigEndian = (hb[0] == 'M' && hb[1] == 'M');
+    if (!littleEndian && !bigEndian) {
+        error = QStringLiteral("Invalid TIFF byte-order magic");
+        return false;
+    }
+    auto u16 = [&](const uchar *p) -> quint16 {
+        return littleEndian ? static_cast<quint16>(p[0] | (p[1] << 8))
+                            : static_cast<quint16>((p[0] << 8) | p[1]);
+    };
+    auto u32 = [&](const uchar *p) -> quint32 {
+        return littleEndian
+                   ? (quint32(p[0]) | (quint32(p[1]) << 8) | (quint32(p[2]) << 16) | (quint32(p[3]) << 24))
+                   : ((quint32(p[0]) << 24) | (quint32(p[1]) << 16) | (quint32(p[2]) << 8) | quint32(p[3]));
+    };
+    if (u16(hb + 2) != 42u) {
+        error = QStringLiteral("Unsupported or invalid TIFF version");
+        return false;
+    }
+    const qint64 ifdOffset = static_cast<qint64>(u32(hb + 4));
+    if (ifdOffset < 8 || ifdOffset + 2 > fileSize || !f.seek(ifdOffset)) {
+        error = QStringLiteral("TIFF IFD offset out of bounds");
+        return false;
+    }
+    const QByteArray countBytes = f.read(2);
+    if (countBytes.size() < 2) {
+        error = QStringLiteral("Truncated TIFF IFD entry count");
+        return false;
+    }
+    const quint16 numEntries = u16(reinterpret_cast<const uchar *>(countBytes.constData()));
+    const qint64 tableBytes = static_cast<qint64>(numEntries) * 12;
+    if (numEntries == 0 || ifdOffset + 2 + tableBytes > fileSize) {
+        error = QStringLiteral("Invalid or truncated TIFF IFD table");
+        return false;
+    }
+    const QByteArray entries = f.read(tableBytes);
+    if (entries.size() < tableBytes) {
+        error = QStringLiteral("Failed to read TIFF IFD entries");
+        return false;
+    }
+    quint32 w = 0, h = 0, bps = 0, compression = 1;
+    const auto *eb = reinterpret_cast<const uchar *>(entries.constData());
+    for (quint16 i = 0; i < numEntries; ++i) {
+        const uchar *e = eb + qsizetype(i) * 12;
+        const quint16 tag = u16(e);
+        const quint16 type = u16(e + 2);
+        const quint32 count = u32(e + 4);
+        if (count != 1)
+            continue;
+        const quint32 val = (type == 3) ? quint32(u16(e + 8)) : (type == 4 ? u32(e + 8) : 0u);
+        if (tag == 256) w = val;
+        else if (tag == 257) h = val;
+        else if (tag == 258) bps = val;
+        else if (tag == 259) compression = val;
+    }
+    if (int(w) != g.width || int(h) != g.height || bps != quint32(info.bytes * 8) || compression != 1u) {
+        error = QStringLiteral("TIFF header metadata verification failed");
+        return false;
+    }
+    return true;
+}
+} // namespace
+#endif
+
 bool ImageCodecRegistry::verifyHeader(const QString &path, const EncodedImage &expected, QString &error) {
     const QFileInfo fi(path);
     const qint64 fileSize = fi.size();
@@ -904,8 +995,12 @@ bool ImageCodecRegistry::verifyHeader(const QString &path, const EncodedImage &e
             }
             return true;
         }
+#else
+        if (e == QStringLiteral("tif") || e == QStringLiteral("tiff")) {
+            return verifyClassicTiffHeader(path, fileSize, expected, error);
+        }
 #endif
-        if (e == QStringLiteral("tif") || e == QStringLiteral("tiff") || e == QStringLiteral("bmp")) {
+        if (e == QStringLiteral("bmp")) {
             if (fileSize < expected.bytes.size()) {
                 error = QStringLiteral("Uncompressed image output smaller than pixel payload");
                 return false;
