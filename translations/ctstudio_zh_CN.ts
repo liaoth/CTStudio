@@ -20,9 +20,12 @@
     <message><source>Transfer current registration / stitching / HDR settings and inputs into Batch Processing Center</source><translation>将当前配准 / 拼接 / HDR 参数与输入图像一键带入批量处理中心</translation></message>
     <message><source>Reset W/L or switch display range preset (Full Type / Actual / Percentile / Sequence)</source><translation>重置窗宽窗位，或下拉一键切换完整类型范围 / 实际范围 / 百分位范围 / 序列统一范围</translation></message>
     <message><source>Full Type Range</source><translation>完整类型范围</translation></message>
+    <message><source>Quick display presets…</source><translation>快捷显示预设…</translation></message>
     <message><source>Full Type Range (γ=1.0)</source><translation>完整类型范围 (γ=1.0)</translation></message>
     <message><source>Actual Data Range (Min–Max)</source><translation>实际数据范围 (Min–Max)</translation></message>
     <message><source>High Contrast 2%–98%</source><translation>高对比 2%–98%</translation></message>
+    <message><source>Dark detail boost (γ=1.6)</source><translation>暗部细节增强 (γ=1.6)</translation></message>
+    <message><source>Thick-wall highlight (γ=0.6)</source><translation>厚壁高亮穿透 (γ=0.6)</translation></message>
     <message><source>Calibrated values</source><translation>标定值</translation></message>
     <message><source>Actual Finite Range</source><translation>实际范围 (Min–Max)</translation></message>
     <message><source>Percentile Range</source><translation>百分位范围</translation></message>

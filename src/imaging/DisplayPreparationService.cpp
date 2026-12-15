@@ -408,10 +408,10 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
         return out;
     }
 
-    const cv::Mat mat = buffer.readOnlyMatView();
+    const cv::Size imgSize(buffer.width(), buffer.height());
     cv::Mat mask;
     if (roi.has_value()) {
-        mask = proc::buildMeasurementMask(*roi, mat.size());
+        mask = proc::buildMeasurementMask(*roi, imgSize);
         if (!mask.empty() && cv::countNonZero(mask) > 0) {
             out.usingRoi = true;
             out.scopeLabel = QStringLiteral("ROI #%1 (%2)")
@@ -420,7 +420,7 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
         }
     }
     if (!out.usingRoi) {
-        out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(mat.cols).arg(mat.rows);
+        out.scopeLabel = QStringLiteral("全图 (%1×%2)").arg(imgSize.width).arg(imgSize.height);
         if (bins == 256) {
             const auto st = computeBufferStats(buffer, 256);
             if (st.valid) {
@@ -445,7 +445,7 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
     if (buffer.format() != PixelFormat::Gray8 && buffer.format() != PixelFormat::Gray16) {
         // Exact double-precision path for Int8/Int16/Int24/UInt24/Int32/UInt32/Float32 without native descriptor
         std::vector<double> values;
-        values.reserve(static_cast<std::size_t>(mat.rows) * static_cast<std::size_t>(mat.cols) / (out.usingRoi ? 4 : 1));
+        values.reserve(static_cast<std::size_t>(imgSize.height) * static_cast<std::size_t>(imgSize.width) / (out.usingRoi ? 4 : 1));
         const double typeHi = buffer.dynamicRangeMax();
         const double satThresh = buffer.format() == PixelFormat::Float32
                                      ? std::numeric_limits<double>::infinity()
@@ -453,9 +453,9 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
         double mean = 0.0;
         double m2 = 0.0;
         std::uint64_t saturated = 0;
-        for (int y = 0; y < mat.rows; ++y) {
+        for (int y = 0; y < imgSize.height; ++y) {
             const auto *mRow = out.usingRoi ? mask.ptr<std::uint8_t>(y) : nullptr;
-            for (int x = 0; x < mat.cols; ++x) {
+            for (int x = 0; x < imgSize.width; ++x) {
                 if (mRow && !mRow[x]) continue;
                 double v = 0.0;
                 if (!buffer.samplePixel(x, y, &v) || !std::isfinite(v)) continue;
@@ -503,6 +503,7 @@ PreparedHistogramResult DisplayPreparationService::computeDetailedHistogramSync(
         out.valid = true;
         return out;
     }
+    const cv::Mat mat = buffer.readOnlyMatView();
     const bool is16 = (mat.depth() != CV_8U);
     out.rangeMin = 0.0;
     out.rangeMax = is16 ? 65535.0 : 255.0;

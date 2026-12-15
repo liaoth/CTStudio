@@ -795,12 +795,17 @@ LineProfileData extractLineProfile(const cv::Mat &src,
         maxG = std::max(maxG, std::abs(g));
     }
 
-    const double invN = 1.0 / static_cast<double>(out.samples.size());
-    out.valid = !out.samples.empty();
+    out.valid = (validSamples > 0);
     out.minVal = minV;
     out.maxVal = maxV;
-    out.meanVal = sum * invN;
-    out.stdDev = std::sqrt(std::max(0.0, sumSq * invN - out.meanVal * out.meanVal));
+    if (validSamples > 0) {
+        const double invN = 1.0 / static_cast<double>(validSamples);
+        out.meanVal = sum * invN;
+        out.stdDev = std::sqrt(std::max(0.0, sumSq * invN - out.meanVal * out.meanVal));
+    } else {
+        out.meanVal = 0.0;
+        out.stdDev = 0.0;
+    }
     out.maxAbsGrad = maxG;
     return out;
 }

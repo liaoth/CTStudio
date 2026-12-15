@@ -43,6 +43,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QSplitter>
 #include <QTabWidget>
 #include <QThreadPool>
@@ -148,7 +149,10 @@ class MiniHistogramWidget final : public QWidget {
 class Studio final : public QDialog {
     QLineEdit *fileFilterEdit = new QLineEdit;
     QListWidget *files = new QListWidget, *steps = new QListWidget;
+    QStackedWidget *previewStack = nullptr;
     ImageWindow *previewWin = nullptr;
+    QLabel *rgbPreviewLabel = nullptr;
+    QImage lastRgbPreview;
     MiniHistogramWidget *histWidget = new MiniHistogramWidget;
     QTabWidget *tabs = new QTabWidget;
     QComboBox *ext = new QComboBox, *type = new QComboBox, *mapping = new QComboBox, *backend = new QComboBox,
@@ -175,7 +179,8 @@ class Studio final : public QDialog {
 
     QLabel *info = new QLabel, *status = new QLabel, *count = new QLabel, *convStatsLabel = new QLabel, *resourceLabel = new QLabel;
     QProgressBar *progress = new QProgressBar;
-    QPushButton *start, *pause, *stop, *retry, *retryFailed, *folder, *openResultBtn, *failDetailsBtn, *roiDrawBtn;
+    QPushButton *start = nullptr, *pause = nullptr, *stop = nullptr, *retry = nullptr, *retryFailed = nullptr,
+                *folder = nullptr, *openResultBtn = nullptr, *failDetailsBtn = nullptr, *roiDrawBtn = nullptr;
     std::shared_ptr<BatchControl> control;
     BatchTaskHooks hooks_;
     int activeShellTaskId_ = 0;
@@ -723,6 +728,22 @@ class Studio final : public QDialog {
                 }
                 info->setText(summary);
                 if (!value.ok || !previewWin) return;
+                const bool isTrueColorRgb =
+                    (view->currentIndex() != 0) &&
+                    !value.loaded.image.isNull() &&
+                    (value.loaded.image.format() == QImage::Format_RGB888 ||
+                     value.loaded.image.format() == QImage::Format_RGB32 ||
+                     value.loaded.image.format() == QImage::Format_ARGB32) &&
+                    !value.loaded.image.isGrayscale();
+                if (isTrueColorRgb && previewStack && rgbPreviewLabel) {
+                    lastRgbPreview = value.loaded.image;
+                    const QSize avail = rgbPreviewLabel->size().expandedTo(QSize(320, 240));
+                    rgbPreviewLabel->setPixmap(QPixmap::fromImage(lastRgbPreview)
+                                                   .scaled(avail, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    previewStack->setCurrentWidget(rgbPreviewLabel);
+                    return;
+                }
+                if (previewStack) previewStack->setCurrentWidget(previewWin);
                 roiMeasurementId_ = 0;
                 previewWin->openDecoded(path, QFileInfo(path).fileName(), value.loaded);
                 syncRoiToPreviewWindow();
@@ -1318,10 +1339,18 @@ class Studio final : public QDialog {
         mid->setContentsMargins(0, 0, 0, 0);
         mid->setSpacing(4);
 
-        previewWin = new ImageWindow(QStringLiteral("batch_preview"), center);
+        previewStack = new QStackedWidget(center);
+        previewWin = new ImageWindow(QStringLiteral("batch_preview"), previewStack);
         previewWin->setObjectName(QStringLiteral("BatchPreviewImageWindow"));
         previewWin->setEmbeddedPreviewMode(true);
         previewWin->setFullStatusVisible(false, false);
+        rgbPreviewLabel = new QLabel(previewStack);
+        rgbPreviewLabel->setAlignment(Qt::AlignCenter);
+        rgbPreviewLabel->setMinimumSize(200, 200);
+        rgbPreviewLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        previewStack->addWidget(previewWin);
+        previewStack->addWidget(rgbPreviewLabel);
+        previewStack->setCurrentWidget(previewWin);
         if (auto *c = previewWin->canvas()) {
             c->onFormatMeasurementCallout = [this](const proc::MeasurementItem &item) -> QString {
                 if (item.id == roiMeasurementId_ && item.kind == proc::MeasurementKind::Rectangle && item.points.size() >= 2) {
@@ -1361,7 +1390,7 @@ class Studio final : public QDialog {
                 }
             };
         }
-        mid->addWidget(previewWin, 1);
+        mid->addWidget(previewStack, 1);
 
         info->setWordWrap(true);
         info->setContentsMargins(8, 2, 8, 2);
@@ -1494,17 +1523,26 @@ class Studio final : public QDialog {
         // Tab 2: Filters
         auto *alg = page(t("Filters", "处理"));
         filters->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        auto addFilterItem = [&](const QString &iconName, const QString &label, const QString &id) {
+            const int row = filters->count();
+            filters->addItem(IconManager::instance().icon(iconName, 16), label, id);
+            filters->setItemData(row, iconName, Qt::UserRole + 10);
+        };
         for (auto &a : ImageFilterRegistry::instance().all()) {
             if (!a->isTemporalMultiFrame()) {
-                filters->addItem(IconManager::instance().icon(a->iconName(), 16),
-                                 translated(a->displayName()), a->id());
+                addFilterItem(a->iconName(), translated(a->displayName()), a->id());
             }
         }
-        filters->addItem(IconManager::instance().icon(QStringLiteral("arrow_reset"), 16),
-                         t("Rotate 90°", "旋转 90°"), QStringLiteral("rotate90"));
-        filters->addItem(IconManager::instance().icon(QStringLiteral("color"), 16),
-                         t("Display Mapping (W/L, Gamma, Pseudocolor)", "显示映射导出（窗宽窗位/Gamma/伪彩色）"),
-                         QStringLiteral("display.map"));
+        addFilterItem(QStringLiteral("arrow_reset"), t("Rotate 90°", "旋转 90°"), QStringLiteral("rotate90"));
+        addFilterItem(QStringLiteral("color"),
+                      t("Display Mapping (W/L, Gamma, Pseudocolor)", "显示映射导出（窗宽窗位/Gamma/伪彩色）"),
+                      QStringLiteral("display.map"));
+        connect(&IconManager::instance(), &IconManager::iconsChanged, this, [this] {
+            for (int r = 0; r < filters->count(); ++r) {
+                const QString ic = filters->itemData(r, Qt::UserRole + 10).toString();
+                if (!ic.isEmpty()) filters->setItemIcon(r, IconManager::instance().icon(ic, 16));
+            }
+        });
         alg->addRow(filters);
         alg->addRow(line({button(t("Add step", "添加步骤"),
                                  [this] {
@@ -1799,7 +1837,10 @@ void showBatchStudio(QWidget *parent,
                      QRect roi,
                      BatchTaskHooks hooks) {
     auto *studio = parent ? dynamic_cast<Studio *>(parent->findChild<QDialog *>(QStringLiteral("BatchStudio"))) : nullptr;
-    if (!studio) studio = new Studio(parent);
+    if (!studio) {
+        studio = new Studio(parent);
+        if (!parent) studio->setAttribute(Qt::WA_DeleteOnClose, true);
+    }
     if (hooks.beginTask || hooks.openInMainWindow)
         studio->setTaskHooks(std::move(hooks));
     studio->openTab(tab, files);
@@ -1811,7 +1852,10 @@ void showBatchStudioWithPlan(QWidget *parent,
                              const proc::BatchProcessingPlan &presetPlan,
                              BatchTaskHooks hooks) {
     auto *studio = parent ? dynamic_cast<Studio *>(parent->findChild<QDialog *>(QStringLiteral("BatchStudio"))) : nullptr;
-    if (!studio) studio = new Studio(parent);
+    if (!studio) {
+        studio = new Studio(parent);
+        if (!parent) studio->setAttribute(Qt::WA_DeleteOnClose, true);
+    }
     if (hooks.beginTask || hooks.openInMainWindow)
         studio->setTaskHooks(std::move(hooks));
     studio->openWithPlan(tab, presetPlan);

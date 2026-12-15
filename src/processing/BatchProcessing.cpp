@@ -502,8 +502,6 @@ bool isCudaSupportedStep(const ProcessingRecipeStep &step) {
         id == QStringLiteral("enhance.usm") ||
         id == QStringLiteral("freq.fft"))
         return true;
-    if (id == QStringLiteral("enhance.bg_subtract"))
-        return step.params.value(QStringLiteral("mode"), QStringLiteral("poly2")).toString() == QStringLiteral("gaussian");
     if (id == QStringLiteral("restore.deconv")) {
         const QString m = step.params.value(QStringLiteral("method"), QStringLiteral("rl")).toString();
         const QString pk = step.params.value(QStringLiteral("psfKind"), QStringLiteral("gaussian")).toString();
@@ -1445,16 +1443,16 @@ void processUnitTwoStage(Unit &unit,
         avgCount = 0;
         recursive.reset();
         for (size_t ri = 0; ri < upToIdx; ++ri) {
-            auto &rf = frames[ri];
-            if (rf.skipped) continue;
+            if (frames[ri].skipped) continue;
+            Frame rfCopy = frames[ri];
             LoadedCtImage rimg;
             {
                 reads.acquire();
                 QSemaphoreReleaser release(&reads);
-                rimg = decodeImage(rf.path, p, rf.z);
+                rimg = decodeImage(rfCopy.path, p, rfCopy.z);
             }
-            cv::Mat rm = prepareCpu(rf, p, rimg, control);
-            if (rf.skipped) continue;
+            cv::Mat rm = prepareCpu(rfCopy, p, rimg, control);
+            if (rfCopy.skipped) continue;
             if (p.combine == Combine::Average) {
                 if (sum.empty()) sum = cv::Mat::zeros(rm.size(), CV_64F);
                 cv::accumulate(rm, sum);
@@ -1587,27 +1585,35 @@ void processUnitTwoStage(Unit &unit,
             lastValidType = m.type();
 #ifdef CT_CUDA_BATCH
             if (useGpuAccum && gpuAccum) {
-                sharedCudaSlots().acquire();
-                QSemaphoreReleaser slotRel(&sharedCudaSlots());
-                if (!gpuAccumActive) {
-                    if (gpuAccum->reset(m.cols, m.rows) == 0)
-                        gpuAccumActive = true;
-                    else
-                        useGpuAccum = false;
-                }
-                if (useGpuAccum) {
-                    cv::Mat d64 = doubles(m);
-                    if (!d64.isContinuous()) d64 = d64.clone();
-                    if (gpuAccum->addFrameF64(d64.ptr<double>()) == 0) {
-                        ++avgCount;
-                        f.elapsed = timer.elapsed();
-                        continue;
+                bool gpuOk = false;
+                {
+                    sharedCudaSlots().acquire();
+                    QSemaphoreReleaser slotRel(&sharedCudaSlots());
+                    if (!gpuAccumActive) {
+                        if (gpuAccum->reset(m.cols, m.rows) == 0)
+                            gpuAccumActive = true;
+                        else
+                            useGpuAccum = false;
                     }
-                    // Mid-group GPU failure: replay frames 0..fi-1 on CPU so average is exact
-                    useGpuAccum = false;
-                    gpuAccumActive = false;
-                    replayGroupOnCpuUpTo(fi);
+                    if (useGpuAccum) {
+                        cv::Mat d64 = doubles(m);
+                        if (!d64.isContinuous()) d64 = d64.clone();
+                        if (gpuAccum->addFrameF64(d64.ptr<double>()) == 0) {
+                            gpuOk = true;
+                        } else {
+                            useGpuAccum = false;
+                            gpuAccumActive = false;
+                            gpuAccum.reset();
+                        }
+                    }
                 }
+                if (gpuOk) {
+                    ++avgCount;
+                    f.elapsed = timer.elapsed();
+                    continue;
+                }
+                // Mid-group GPU failure: release VRAM & slot first, then replay frames 0..fi-1 on CPU
+                replayGroupOnCpuUpTo(fi);
             }
 #endif
             if (sum.empty())
@@ -1623,29 +1629,35 @@ void processUnitTwoStage(Unit &unit,
         case Combine::Recursive: {
 #ifdef CT_CUDA_BATCH
             if (useGpuAccum && gpuAccum && p.backend == ProcessingBackend::PreferCuda) {
-                sharedCudaSlots().acquire();
-                QSemaphoreReleaser slotRel(&sharedCudaSlots());
-                if (!gpuAccumActive) {
-                    if (gpuAccum->reset(m.cols, m.rows) == 0)
-                        gpuAccumActive = true;
-                    else
-                        useGpuAccum = false;
-                }
-                if (useGpuAccum) {
-                    cv::Mat d64 = doubles(m);
-                    if (!d64.isContinuous()) d64 = d64.clone();
-                    cv::Mat out64(m.rows, m.cols, CV_64F);
-                    const double dynRange = (m.type() == CV_8U) ? 255.0 : (m.type() == CV_16U ? 65535.0 : 1.0);
-                    if (gpuAccum->pushRecursiveF64(d64.ptr<double>(), 0.25, true,
-                                                   0.05 * dynRange, 3.0, out64.ptr<double>()) == 0) {
-                        out64.convertTo(m, m.type());
-                        f.backend = QStringLiteral("CUDA (TemporalRecursive)");
-                        break;
+                bool gpuOk = false;
+                {
+                    sharedCudaSlots().acquire();
+                    QSemaphoreReleaser slotRel(&sharedCudaSlots());
+                    if (!gpuAccumActive) {
+                        if (gpuAccum->reset(m.cols, m.rows) == 0)
+                            gpuAccumActive = true;
+                        else
+                            useGpuAccum = false;
                     }
-                    useGpuAccum = false;
-                    gpuAccumActive = false;
-                    replayGroupOnCpuUpTo(fi);
+                    if (useGpuAccum) {
+                        cv::Mat d64 = doubles(m);
+                        if (!d64.isContinuous()) d64 = d64.clone();
+                        cv::Mat out64(m.rows, m.cols, CV_64F);
+                        const double dynRange = (m.type() == CV_8U) ? 255.0 : (m.type() == CV_16U ? 65535.0 : 1.0);
+                        if (gpuAccum->pushRecursiveF64(d64.ptr<double>(), 0.25, true,
+                                                       0.05 * dynRange, 3.0, out64.ptr<double>()) == 0) {
+                            out64.convertTo(m, m.type());
+                            f.backend = QStringLiteral("CUDA (TemporalRecursive)");
+                            gpuOk = true;
+                        } else {
+                            useGpuAccum = false;
+                            gpuAccumActive = false;
+                            gpuAccum.reset();
+                        }
+                    }
                 }
+                if (gpuOk) break;
+                replayGroupOnCpuUpTo(fi);
             }
 #endif
             m = recursive.pushFrame(m);
@@ -1776,16 +1788,21 @@ void processUnitTwoStage(Unit &unit,
             bool doneOnGpu = false;
 #ifdef CT_CUDA_BATCH
             if (useGpuAccum && gpuAccum && gpuAccumActive) {
-                sharedCudaSlots().acquire();
-                QSemaphoreReleaser slotRel(&sharedCudaSlots());
-                cv::Mat avg64(lastValid->g.height, lastValid->g.width, CV_64F);
-                if (gpuAccum->finalizeAverageF64(avg64.ptr<double>()) == 0) {
-                    avg64.convertTo(reducedMat, lastValidType);
-                    lastValid->backend = QStringLiteral("CUDA (FrameAccumulator)");
-                    doneOnGpu = true;
-                } else {
-                    useGpuAccum = false;
-                    gpuAccumActive = false;
+                {
+                    sharedCudaSlots().acquire();
+                    QSemaphoreReleaser slotRel(&sharedCudaSlots());
+                    cv::Mat avg64(lastValid->g.height, lastValid->g.width, CV_64F);
+                    if (gpuAccum->finalizeAverageF64(avg64.ptr<double>()) == 0) {
+                        avg64.convertTo(reducedMat, lastValidType);
+                        lastValid->backend = QStringLiteral("CUDA (FrameAccumulator)");
+                        doneOnGpu = true;
+                    } else {
+                        useGpuAccum = false;
+                        gpuAccumActive = false;
+                        gpuAccum.reset();
+                    }
+                }
+                if (!doneOnGpu) {
                     replayGroupOnCpuUpTo(frames.size());
                 }
             }
@@ -2341,7 +2358,8 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
         const bool mightMap =
             !hasRgbDisplayMapStep && p.mapping == Mapping::Batch && p.target != -1 &&
             Type(p.target) != Type::Float32 &&
-            (hasEnabledSteps || !hasFirstSource || willApplyBitDepthMapping(p, firstSourceType, Type(p.target)));
+            (hasEnabledSteps || !hasFirstSource || units.size() > 1 ||
+             willApplyBitDepthMapping(p, firstSourceType, Type(p.target)));
 
         const bool singleStageFastPath = (p.combine == Combine::Separate) && !mightMap;
         const bool twoStageNoCachePath = (p.combine == Combine::Separate) && mightMap && !hasEnabledSteps;
@@ -2839,11 +2857,22 @@ bool BatchProcessingEngine::previewGroupBuffer(const BatchProcessingPlan &p,
         for (size_t i = 0; i < u.frames.size(); ++i)
             u.frames[i].cache = tmp.filePath(QString::number(i));
         processUnitTwoStage(u, p, c, reads, writes, memoryBudgetBytes(), /*writeCacheToDisk=*/true);
-        require(!u.frames.empty(), QStringLiteral("No preview frame produced"));
-        const Frame &lastF = u.frames.back();
+        const Frame *chosen = nullptr;
+        for (auto it = u.frames.rbegin(); it != u.frames.rend(); ++it) {
+            if (!it->skipped) {
+                chosen = &(*it);
+                break;
+            }
+        }
+        require(chosen != nullptr, QStringLiteral("No valid preview frame produced"));
+        const Frame &lastF = *chosen;
         QFile cf(lastF.cache);
         require(cf.open(QIODevice::ReadOnly), QStringLiteral("Missing preview result"));
         QByteArray data = cf.readAll();
+        const qsizetype expectedSize =
+            static_cast<qsizetype>(lastF.g.width) * lastF.g.height *
+            (lastF.isRgb24 ? 3 : (lastF.cacheIsF32 ? 4 : 8));
+        require(expectedSize > 0 && data.size() == expectedSize, QStringLiteral("Damaged preview result"));
         cv::Mat m(lastF.g.height, lastF.g.width,
                   lastF.isRgb24 ? CV_8UC3 : (lastF.cacheIsF32 ? CV_32F : CV_64F), data.data());
         cv::Mat mOut = m.clone();

@@ -750,8 +750,10 @@ void ImageWindow::updateStatusPresentation() {
         if (separate) {
             const auto summary = nativeInfo->fontMetrics().elidedText(infoText_, Qt::ElideRight,
                                                                        qMax(40, available - 20));
-            if (nativeInfo->text() != summary) nativeInfo->setText(summary);
-            nativeInfo->setToolTip(statusText());
+            if (nativeInfo->text() != summary) {
+                nativeInfo->setText(summary);
+                nativeInfo->setToolTip(infoLabel_->toolTip());
+            }
         }
     }
     const bool showInfo = !separate && effectiveW >= 240;

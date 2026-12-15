@@ -370,13 +370,13 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     auto *extraRow = new QHBoxLayout;
     invertCheck_ = new QCheckBox(QStringLiteral("反相显示（LUT 非破坏性）"), ctrlCard);
     quickPresetCombo_ = new QComboBox(ctrlCard);
-    quickPresetCombo_->addItem(QStringLiteral("快捷显示预设…"), QString());
+    quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Quick display presets…"), QString());
     quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Full Type Range (γ=1.0)"), QStringLiteral("full"));
     quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Actual Data Range (Min–Max)"), QStringLiteral("actual"));
     quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "High Contrast 2%–98%"), QStringLiteral("high_contrast"));
     quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Sequence Unified Range"), QStringLiteral("sequence"));
-    quickPresetCombo_->addItem(QStringLiteral("暗部细节增强 (γ=1.6)"), QStringLiteral("dark_detail"));
-    quickPresetCombo_->addItem(QStringLiteral("厚壁高亮穿透 (γ=0.6)"), QStringLiteral("bright_pen"));
+    quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Dark detail boost (γ=1.6)"), QStringLiteral("dark_detail"));
+    quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Thick-wall highlight (γ=0.6)"), QStringLiteral("bright_pen"));
     extraRow->addWidget(invertCheck_);
     extraRow->addStretch(1);
     extraRow->addWidget(quickPresetCombo_);

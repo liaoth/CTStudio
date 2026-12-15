@@ -122,7 +122,7 @@ struct ImageDataDescriptor {
             return {};
         if (!counts.isNull())
             return counts;
-        if (finite <= 0)
+        if (finite <= 0 && invalid <= 0)
             return {};
         QImage result(width, height, QImage::Format_Grayscale16);
         if (result.isNull())

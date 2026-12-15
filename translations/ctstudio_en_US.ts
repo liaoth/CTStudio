@@ -20,9 +20,12 @@
     <message><source>Transfer current registration / stitching / HDR settings and inputs into Batch Processing Center</source><translation>Transfer current registration / stitching / HDR settings and inputs into Batch Processing Center</translation></message>
     <message><source>Reset W/L or switch display range preset (Full Type / Actual / Percentile / Sequence)</source><translation>Reset W/L or switch display range preset (Full Type / Actual / Percentile / Sequence)</translation></message>
     <message><source>Full Type Range</source><translation>Full Type Range</translation></message>
+    <message><source>Quick display presets…</source><translation>Quick display presets…</translation></message>
     <message><source>Full Type Range (γ=1.0)</source><translation>Full Type Range (γ=1.0)</translation></message>
     <message><source>Actual Data Range (Min–Max)</source><translation>Actual Data Range (Min–Max)</translation></message>
     <message><source>High Contrast 2%–98%</source><translation>High Contrast 2%–98%</translation></message>
+    <message><source>Dark detail boost (γ=1.6)</source><translation>Dark detail boost (γ=1.6)</translation></message>
+    <message><source>Thick-wall highlight (γ=0.6)</source><translation>Thick-wall highlight (γ=0.6)</translation></message>
     <message><source>Calibrated values</source><translation>Calibrated values</translation></message>
     <message><source>Actual Finite Range</source><translation>Actual Finite Range</translation></message>
     <message><source>Percentile Range</source><translation>Percentile Range</translation></message>

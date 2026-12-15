@@ -3544,4 +3544,67 @@ TEST(CtImageProcessing, Pr8ReviewP0P1Regressions) {
         const auto det = detectCustomRawFormat(binPath);
         EXPECT_FALSE(det.highConfidence);
     }
+
+    // 7. Round-2 P2 #2: All-NaN Float32 descriptor still produces a valid display QImage (does not refuse to open)
+    {
+        std::array<float, 4> nans = {
+            std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+            -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()
+        };
+        auto plane = unpack(reinterpret_cast<const uchar *>(nans.data()), 2, 2, RawPixelType::Float32, false);
+        ASSERT_TRUE(plane);
+        EXPECT_EQ(plane->finite, 0);
+        EXPECT_EQ(plane->invalid, 4);
+        EXPECT_FALSE(plane->display().isNull());
+    }
+
+    // 8. Round-2 P2 #1: extractLineProfile normalizes mean/stdDev by validSamples and sets valid=false on all-NaN
+    {
+        cv::Mat m(8, 16, CV_32FC1, cv::Scalar(100.0f));
+        for (int x = 0; x < 8; ++x) m.at<float>(4, x) = std::numeric_limits<float>::quiet_NaN();
+        const auto prof = extractLineProfile(m, QPointF(0.0, 4.0), QPointF(15.0, 4.0), 1, 0.0);
+        ASSERT_TRUE(prof.valid);
+        EXPECT_NEAR(prof.meanVal, 100.0, 1e-6);
+        EXPECT_NEAR(prof.stdDev, 0.0, 1e-6);
+
+        cv::Mat allNan(8, 8, CV_32FC1, cv::Scalar(std::numeric_limits<float>::quiet_NaN()));
+        const auto badProf = extractLineProfile(allNan, QPointF(0.0, 4.0), QPointF(7.0, 4.0), 1, 0.0);
+        EXPECT_FALSE(badProf.valid);
+    }
+
+    // 9. Round-2 P1 #2: Mixed pixel types (UInt16 + Float32) under Mapping::Batch must use shared batch range
+    {
+        QTemporaryDir d;
+        const QString f0 = d.filePath(QStringLiteral("00_u16.tif"));
+        const QString f1 = d.filePath(QStringLiteral("01_f32.raw"));
+        QImage u16(16, 16, QImage::Format_Grayscale16);
+        u16.fill(1000);
+        ASSERT_TRUE(saveLosslessTiffFile(f0, u16));
+        QFile rf(f1);
+        ASSERT_TRUE(rf.open(QIODevice::WriteOnly));
+        for (int i = 0; i < 16 * 16; ++i) {
+            float v = (i < 128) ? 2000.0f : 3000.0f;
+            rf.write(reinterpret_cast<const char *>(&v), 4);
+        }
+        rf.close();
+
+        BatchProcessingPlan bp;
+        bp.inputs = {f0, f1};
+        bp.raw = {16, 16, RawPixelType::Float32, false, 0};
+        bp.directory = d.filePath(QStringLiteral("out_mixed"));
+        bp.extension = QStringLiteral("png");
+        bp.target = int(RawPixelType::UInt16);
+        bp.mapping = Mapping::Batch;
+        bp.backend = ProcessingBackend::Cpu;
+        BatchControl ctrl;
+        const auto rep = BatchProcessingEngine::run(bp, ctrl);
+        ASSERT_TRUE(rep.ok()) << rep.error.toStdString();
+        EXPECT_EQ(rep.written, 2);
+        // Shared range must cover [1000, 3000] across both files (not per-slice [2000, 3000] for f1!)
+        LoadedCtImage out1;
+        ASSERT_TRUE(loadCtImageFile(rep.folder + QStringLiteral("/01_f32.png"), &out1));
+        ASSERT_TRUE(out1.native);
+        // Under shared [1000, 3000], value 2000 maps to ~32768 (mid-gray); under per-slice [2000, 3000] it would be 0!
+        EXPECT_GT(out1.native->value(0, 0), 25000.0);
+    }
 }

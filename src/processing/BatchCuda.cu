@@ -45,11 +45,6 @@ cudaError_t checkedCudaMalloc(void **ptr, std::size_t bytes) noexcept {
     return cudaMalloc(ptr, bytes);
 }
 
-bool checkVramBudget(std::size_t neededBytes) noexcept {
-    std::lock_guard<std::mutex> lock(vramAllocMutex());
-    return checkVramBudgetUnlocked(neededBytes);
-}
-
 // ============================================================================
 // Type conversion & ROI kernels
 // ============================================================================
@@ -893,6 +888,8 @@ int ResidentSession::boxFilter(int radius) noexcept {
     const std::vector<float> kernel(static_cast<std::size_t>(2 * r + 1),
                                     1.0f / static_cast<float>(2 * r + 1));
     const std::size_t bytes = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_) * sizeof(float);
+    rc = ensureBufBCapacityBytes(bytes);
+    if (rc != 0) return rc;
     rc = ensureAuxCapacityBytes(bytes);
     if (rc != 0) return rc;
     rc = runSeparable1D(static_cast<cudaStream_t>(stream_),
@@ -912,6 +909,8 @@ int ResidentSession::gaussianFilter(int radius, float sigma) noexcept {
     const int r = std::max(1, radius);
     const auto kernel = makeGaussianKernel1D(r, sigma > 0.0f ? sigma : static_cast<float>(r) * 0.5f);
     const std::size_t bytes = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_) * sizeof(float);
+    rc = ensureBufBCapacityBytes(bytes);
+    if (rc != 0) return rc;
     rc = ensureAuxCapacityBytes(bytes);
     if (rc != 0) return rc;
     rc = runSeparable1D(static_cast<cudaStream_t>(stream_),
@@ -927,6 +926,9 @@ int ResidentSession::gaussianFilter(int radius, float sigma) noexcept {
 
 int ResidentSession::bilateralFilter(int radius, float sigmaColor, float sigmaSpace) noexcept {
     int rc = ensureF32();
+    if (rc != 0) return rc;
+    const std::size_t bytes = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_) * sizeof(float);
+    rc = ensureBufBCapacityBytes(bytes);
     if (rc != 0) return rc;
     const int r = std::clamp(radius, 1, 15);
     const double sSpace = std::max(0.1, static_cast<double>(sigmaSpace));
@@ -1022,6 +1024,8 @@ int ResidentSession::usmSharpen(int radius, float sigma, float amount, float thr
     if (rc != 0) return rc;
     const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
     const std::size_t bytes = n * sizeof(float);
+    rc = ensureBufBCapacityBytes(bytes);
+    if (rc != 0) return rc;
     rc = ensureAuxCapacityBytes(bytes);
     if (rc != 0) return rc;
     const auto kernel = makeGaussianKernel1D(std::max(1, radius), sigma > 0.0f ? sigma : 1.5f);
@@ -1044,6 +1048,8 @@ int ResidentSession::backgroundSubtract(int radius, float sigma, float strength)
     if (rc != 0) return rc;
     const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
     const std::size_t bytes = n * sizeof(float);
+    rc = ensureBufBCapacityBytes(bytes);
+    if (rc != 0) return rc;
     rc = ensureAuxCapacityBytes(bytes);
     if (rc != 0) return rc;
     const auto kernel = makeGaussianKernel1D(std::max(1, radius), sigma > 0.0f ? sigma : 15.0f);
@@ -1066,9 +1072,10 @@ int ResidentSession::multiscaleEnhance(float sigmaFine, float sigmaCoarse, float
     if (rc != 0) return rc;
     const std::size_t n = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
     const std::size_t bytes = n * sizeof(float);
-    if (!checkVramBudget(bytes)) return static_cast<int>(cudaErrorMemoryAllocation);
+    rc = ensureBufBCapacityBytes(bytes);
+    if (rc != 0) return rc;
     float *dFine = nullptr;
-    cudaError_t c = cudaMalloc(&dFine, bytes);
+    cudaError_t c = checkedCudaMalloc(reinterpret_cast<void **>(&dFine), bytes);
     if (c != cudaSuccess) return static_cast<int>(c);
 
     rc = ensureAuxCapacityBytes(bytes);
@@ -1089,7 +1096,8 @@ int ResidentSession::multiscaleEnhance(float sigmaFine, float sigmaCoarse, float
         c = cudaGetLastError();
         rc = static_cast<int>(c);
     }
-    cudaStreamSynchronize(s);
+    const cudaError_t syncRc = cudaStreamSynchronize(s);
+    if (rc == 0 && syncRc != cudaSuccess) rc = static_cast<int>(syncRc);
     cudaFree(dFine);
     if (rc == 0) {
         std::swap(dBufA_, dAux_);
@@ -1406,11 +1414,8 @@ extern "C" int ctCudaMap(const double *input, unsigned short *output, size_t n, 
         if (rc != 0) return rc;
         return session.mapAndDownload(1 /*UInt16*/, 16, true, low, high, output, nullptr);
     }
-    // Non-rectangular fallback
-    std::size_t avail = 0, total = 0;
-    cudaError_t rc = cudaMemGetInfo(&avail, &total);
-    if (rc != cudaSuccess) return static_cast<int>(rc);
-    if (n * 10 > (total / 10) * 6 || n * 10 > (avail * 4) / 5) return static_cast<int>(cudaErrorMemoryAllocation);
+    // Non-rectangular fallback (serialized against process-wide VRAM budget)
+    cudaError_t rc = cudaSuccess;
     cudaStream_t stream = nullptr;
     double *dSrc = nullptr;
     unsigned short *dDst = nullptr;
@@ -1420,8 +1425,8 @@ extern "C" int ctCudaMap(const double *input, unsigned short *output, size_t n, 
         if (dDst) cudaFree(dDst);
     };
     if ((rc = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) != cudaSuccess ||
-        (rc = cudaMalloc(&dSrc, n * sizeof(double))) != cudaSuccess ||
-        (rc = cudaMalloc(&dDst, n * sizeof(unsigned short))) != cudaSuccess ||
+        (rc = ct::proc::cuda::checkedCudaMalloc(reinterpret_cast<void **>(&dSrc), n * sizeof(double))) != cudaSuccess ||
+        (rc = ct::proc::cuda::checkedCudaMalloc(reinterpret_cast<void **>(&dDst), n * sizeof(unsigned short))) != cudaSuccess ||
         (rc = cudaMemcpyAsync(dSrc, input, n * sizeof(double), cudaMemcpyHostToDevice, stream)) != cudaSuccess) {
         cleanup();
         return static_cast<int>(rc);

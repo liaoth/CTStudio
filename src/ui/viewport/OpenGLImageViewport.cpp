@@ -284,16 +284,19 @@ void OpenGLImageViewport::releaseGpuResources() {
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
             glBindTexture(GL_TEXTURE_2D, 0);
         }
-        if (pbos_[0] != 0 || pbos_[1] != 0) {
-            glDeleteBuffers(2, pbos_.data());
-            pbos_ = {0, 0};
-            pboIndex_ = 0;
+        for (GLuint pbo : pbos_) {
+            if (pbo != 0) {
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+                glBufferData(GL_PIXEL_UNPACK_BUFFER, 0, nullptr, GL_STREAM_DRAW);
+            }
         }
-        if (overlayPbos_[0] != 0 || overlayPbos_[1] != 0) {
-            glDeleteBuffers(2, overlayPbos_.data());
-            overlayPbos_ = {0, 0};
-            overlayPboIndex_ = 0;
+        for (GLuint pbo : overlayPbos_) {
+            if (pbo != 0) {
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+                glBufferData(GL_PIXEL_UNPACK_BUFFER, 0, nullptr, GL_STREAM_DRAW);
+            }
         }
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         overlayTexW_ = 0;
         overlayTexH_ = 0;
         uploadedOverlayRev_ = 0;
@@ -626,40 +629,59 @@ bool OpenGLImageViewport::uploadSourceTextureIfNeeded() {
     const std::size_t tightRowBytes = static_cast<std::size_t>(w) * bpp;
     const std::size_t totalBytes = tightRowBytes * static_cast<std::size_t>(h);
 
+    if (pbos_[0] == 0 && pbos_[1] == 0) {
+        glGenBuffers(2, pbos_.data());
+    }
     pboIndex_ = 1 - pboIndex_;
     const GLuint pbo = pbos_[static_cast<std::size_t>(pboIndex_)];
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
-    glBufferData(GL_PIXEL_UNPACK_BUFFER, static_cast<GLsizeiptr>(totalBytes), nullptr, GL_STREAM_DRAW);
-
     bool pboUploaded = false;
-    void *mapped = glMapBufferRange(
-        GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(totalBytes),
-        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
-    if (mapped) {
-        auto *dst = static_cast<std::uint8_t *>(mapped);
-        if (sourceBuffer_.strideBytes() == tightRowBytes && sourceBuffer_.rawBytes() != nullptr) {
-            std::memcpy(dst, sourceBuffer_.rawBytes(), totalBytes);
+    std::vector<std::uint8_t> cpuPackedFallback;
+    if (pbo != 0) {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, static_cast<GLsizeiptr>(totalBytes), nullptr, GL_STREAM_DRAW);
+        void *mapped = glMapBufferRange(
+            GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(totalBytes),
+            GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+        if (mapped) {
+            auto *dst = static_cast<std::uint8_t *>(mapped);
+            if (sourceBuffer_.strideBytes() == tightRowBytes && sourceBuffer_.rawBytes() != nullptr) {
+                std::memcpy(dst, sourceBuffer_.rawBytes(), totalBytes);
+            } else {
+                for (int y = 0; y < h; ++y) {
+                    const auto *src = sourceBuffer_.constRowPtr(y);
+                    if (src) {
+                        std::memcpy(dst + static_cast<std::size_t>(y) * tightRowBytes, src, tightRowBytes);
+                    }
+                }
+            }
+            glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+            pboUploaded = true;
         } else {
+            cpuPackedFallback.resize(totalBytes);
             for (int y = 0; y < h; ++y) {
                 const auto *src = sourceBuffer_.constRowPtr(y);
                 if (src) {
-                    std::memcpy(dst + static_cast<std::size_t>(y) * tightRowBytes, src, tightRowBytes);
+                    std::memcpy(cpuPackedFallback.data() + static_cast<std::size_t>(y) * tightRowBytes, src, tightRowBytes);
+                }
+            }
+            glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(totalBytes), cpuPackedFallback.data());
+            pboUploaded = true;
+        }
+    } else {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        if (sourceBuffer_.strideBytes() != tightRowBytes) {
+            cpuPackedFallback.resize(totalBytes);
+            for (int y = 0; y < h; ++y) {
+                const auto *src = sourceBuffer_.constRowPtr(y);
+                if (src) {
+                    std::memcpy(cpuPackedFallback.data() + static_cast<std::size_t>(y) * tightRowBytes, src, tightRowBytes);
                 }
             }
         }
-        glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-        pboUploaded = true;
-    } else {
-        std::vector<std::uint8_t> packed(totalBytes);
-        for (int y = 0; y < h; ++y) {
-            const auto *src = sourceBuffer_.constRowPtr(y);
-            if (src) {
-                std::memcpy(packed.data() + static_cast<std::size_t>(y) * tightRowBytes, src, tightRowBytes);
-            }
-        }
-        glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(totalBytes), packed.data());
-        pboUploaded = true;
     }
+    const void *fallbackPtr = !cpuPackedFallback.empty()
+                                  ? static_cast<const void *>(cpuPackedFallback.data())
+                                  : static_cast<const void *>(sourceBuffer_.rawBytes());
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, imageTex_);
@@ -670,10 +692,10 @@ bool OpenGLImageViewport::uploadSourceTextureIfNeeded() {
     const bool allocNew = (uploadedWidth_ != w || uploadedHeight_ != h || uploadedFormat_ != fmt);
     if (allocNew) {
         glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, w, h, 0, srcFmt, srcType,
-                     pboUploaded ? nullptr : static_cast<const void *>(sourceBuffer_.rawBytes()));
+                     pboUploaded ? nullptr : fallbackPtr);
     } else {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, srcFmt, srcType,
-                        pboUploaded ? nullptr : static_cast<const void *>(sourceBuffer_.rawBytes()));
+                        pboUploaded ? nullptr : fallbackPtr);
     }
     glBindTexture(GL_TEXTURE_2D, 0);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
@@ -727,6 +749,9 @@ void OpenGLImageViewport::uploadOverlayTextureIfNeeded(int fbW, int fbH, qreal d
     const std::size_t tightRowBytes = static_cast<std::size_t>(fbW) * 4;
     const std::size_t totalBytes = tightRowBytes * static_cast<std::size_t>(fbH);
 
+    if (overlayPbos_[0] == 0 && overlayPbos_[1] == 0) {
+        glGenBuffers(2, overlayPbos_.data());
+    }
     overlayPboIndex_ = 1 - overlayPboIndex_;
     const GLuint pbo = overlayPbos_[static_cast<std::size_t>(overlayPboIndex_)];
     bool pboUploaded = false;
