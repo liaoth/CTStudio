@@ -147,6 +147,109 @@ struct ImageDataDescriptor {
     }
 };
 using NativePlane = std::shared_ptr<const ImageDataDescriptor>;
+
+// Canonical tight typed min/max/finite scan for contiguous native pixel buffers (single source of truth).
+inline void computeNativeRange(const void *data, qint64 count, RawPixelType type, ImageDataDescriptor &out) {
+    out.low = out.high = 0.0;
+    out.finite = out.invalid = 0;
+    if (!data || count <= 0)
+        return;
+    auto scanInt = [&](auto *ptr) {
+        auto mn = ptr[0], mx = ptr[0];
+        for (qint64 i = 1; i < count; ++i) {
+            const auto v = ptr[i];
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+        }
+        out.finite = count;
+        out.low = static_cast<double>(mn);
+        out.high = static_cast<double>(mx);
+    };
+    switch (type) {
+    case RawPixelType::UInt8:
+        scanInt(static_cast<const uchar *>(data));
+        break;
+    case RawPixelType::UInt16:
+        scanInt(static_cast<const quint16 *>(data));
+        break;
+    case RawPixelType::Int8:
+        scanInt(static_cast<const qint8 *>(data));
+        break;
+    case RawPixelType::Int16:
+        scanInt(static_cast<const qint16 *>(data));
+        break;
+    case RawPixelType::Int24:
+    case RawPixelType::Int32:
+        scanInt(static_cast<const qint32 *>(data));
+        break;
+    case RawPixelType::UInt24:
+    case RawPixelType::UInt32:
+        scanInt(static_cast<const quint32 *>(data));
+        break;
+    case RawPixelType::Float32: {
+        const auto *srcF = static_cast<const float *>(data);
+        double mn = 0.0, mx = 0.0;
+        qint64 fin = 0, inv = 0;
+        for (qint64 i = 0; i < count; ++i) {
+            const float fv = srcF[i];
+            if (std::isfinite(fv)) {
+                const double dv = static_cast<double>(fv);
+                if (fin++ == 0) {
+                    mn = mx = dv;
+                } else {
+                    if (dv < mn) mn = dv;
+                    if (dv > mx) mx = dv;
+                }
+            } else {
+                ++inv;
+            }
+        }
+        out.finite = fin;
+        out.invalid = inv;
+        out.low = mn;
+        out.high = mx;
+        break;
+    }
+    }
+}
+
+// Row-stride-aware overload for QImage Grayscale8 / Grayscale16 backing planes.
+inline void computeNativeRange(const QImage &counts, RawPixelType type, ImageDataDescriptor &out) {
+    out.low = out.high = 0.0;
+    out.finite = out.invalid = 0;
+    if (counts.isNull() || counts.width() <= 0 || counts.height() <= 0)
+        return;
+    const int w = counts.width();
+    const int h = counts.height();
+    const qint64 nPix = static_cast<qint64>(w) * h;
+    out.finite = nPix;
+    if (type == RawPixelType::UInt16) {
+        quint16 mn = 65535, mx = 0;
+        for (int y = 0; y < h; ++y) {
+            const auto *row = reinterpret_cast<const quint16 *>(counts.constScanLine(y));
+            for (int x = 0; x < w; ++x) {
+                const quint16 v = row[x];
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        }
+        out.low = static_cast<double>(mn);
+        out.high = static_cast<double>(mx);
+    } else {
+        uchar mn = 255, mx = 0;
+        for (int y = 0; y < h; ++y) {
+            const auto *row = counts.constScanLine(y);
+            for (int x = 0; x < w; ++x) {
+                const uchar v = row[x];
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        }
+        out.low = static_cast<double>(mn);
+        out.high = static_cast<double>(mx);
+    }
+}
+
 inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool big, int valid = 0, bool computeStats = true) {
     if (!p || w <= 0 || h <= 0)
         return {};
@@ -171,84 +274,16 @@ inline NativePlane unpack(const uchar *p, int w, int h, RawPixelType type, bool 
     if (fullWidthLE) {
         const qsizetype rowBytes = qsizetype(w) * info.bytes;
         const qint64 nPix = qint64(w) * h;
-        if (type == RawPixelType::UInt8) {
+        if (plain) {
             for (int y = 0; y < h; ++y)
                 std::memcpy(a->counts.scanLine(y), p + qsizetype(y) * rowBytes, static_cast<std::size_t>(rowBytes));
-            if (computeStats && nPix > 0) {
-                uchar mn = 255, mx = 0;
-                for (qint64 i = 0; i < nPix; ++i) {
-                    const uchar v = p[i];
-                    if (v < mn) mn = v;
-                    if (v > mx) mx = v;
-                }
-                a->finite = nPix;
-                a->low = double(mn);
-                a->high = double(mx);
-            }
-            return a;
-        }
-        if (type == RawPixelType::UInt16) {
-            for (int y = 0; y < h; ++y)
-                std::memcpy(a->counts.scanLine(y), p + qsizetype(y) * rowBytes, static_cast<std::size_t>(rowBytes));
-            if (computeStats && nPix > 0) {
-                const auto *src16 = reinterpret_cast<const quint16 *>(p);
-                quint16 mn = 65535, mx = 0;
-                for (qint64 i = 0; i < nPix; ++i) {
-                    const quint16 v = src16[i];
-                    if (v < mn) mn = v;
-                    if (v > mx) mx = v;
-                }
-                a->finite = nPix;
-                a->low = double(mn);
-                a->high = double(mx);
-            }
+            if (computeStats)
+                computeNativeRange(p, nPix, type, *a);
             return a;
         }
         std::memcpy(a->storage.data(), p, static_cast<std::size_t>(qsizetype(nPix) * info.bytes));
-        if (computeStats && nPix > 0) {
-            if (type == RawPixelType::Float32) {
-                const auto *srcF = reinterpret_cast<const float *>(a->storage.constData());
-                double mn = 0.0, mx = 0.0;
-                qint64 fin = 0, inv = 0;
-                for (qint64 i = 0; i < nPix; ++i) {
-                    const float fv = srcF[i];
-                    if (std::isfinite(fv)) {
-                        const double dv = double(fv);
-                        if (fin++ == 0) { mn = mx = dv; }
-                        else {
-                            if (dv < mn) mn = dv;
-                            if (dv > mx) mx = dv;
-                        }
-                    } else {
-                        ++inv;
-                    }
-                }
-                a->finite = fin;
-                a->invalid = inv;
-                a->low = mn;
-                a->high = mx;
-            } else if (type == RawPixelType::Int8) {
-                const auto *s = reinterpret_cast<const qint8 *>(a->storage.constData());
-                qint8 mn = s[0], mx = s[0];
-                for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
-                a->finite = nPix; a->low = double(mn); a->high = double(mx);
-            } else if (type == RawPixelType::Int16) {
-                const auto *s = reinterpret_cast<const qint16 *>(a->storage.constData());
-                qint16 mn = s[0], mx = s[0];
-                for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
-                a->finite = nPix; a->low = double(mn); a->high = double(mx);
-            } else if (type == RawPixelType::Int32) {
-                const auto *s = reinterpret_cast<const qint32 *>(a->storage.constData());
-                qint32 mn = s[0], mx = s[0];
-                for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
-                a->finite = nPix; a->low = double(mn); a->high = double(mx);
-            } else if (type == RawPixelType::UInt32) {
-                const auto *s = reinterpret_cast<const quint32 *>(a->storage.constData());
-                quint32 mn = s[0], mx = s[0];
-                for (qint64 i = 1; i < nPix; ++i) { if (s[i] < mn) mn = s[i]; if (s[i] > mx) mx = s[i]; }
-                a->finite = nPix; a->low = double(mn); a->high = double(mx);
-            }
-        }
+        if (computeStats)
+            computeNativeRange(a->storage.constData(), nPix, type, *a);
         return a;
     }
 

@@ -350,6 +350,10 @@ set_target_properties(ct_image_io PROPERTIES DEBUG_POSTFIX "")
 # (Widget-Free: strictly Qt6::Gui only, NO Qt6::Widgets!)
 # ---------------------------------------------------------------------------
 add_library(ct_image_processing STATIC
+    src/processing/BatchExecutionInternal.h
+    src/processing/BatchStorageScheduler.cpp
+    src/processing/BatchFramePipeline.cpp
+    src/processing/BatchCudaBridge.cpp
     src/processing/BatchProcessing.cpp
     src/processing/CvQtBridge.h
     src/processing/ImageFilterFramework.h
@@ -626,7 +630,10 @@ add_library(ct_application_modules STATIC
     src/modules/ImageModule.cpp
     src/modules/DeviceModule.cpp
     src/modules/LogAndSettingsModules.cpp
+    src/ui/dialogs/BatchPreviewWidgets.h
+    src/ui/dialogs/BatchStudioInternal.h
     src/ui/dialogs/BatchStudio.cpp
+    src/ui/dialogs/BatchStudioTabs.cpp
     src/ui/components/FileExplorerPanel.cpp
     src/ui/components/FileExplorerPanel.h
     src/ui/components/LogPanel.cpp
@@ -760,7 +767,9 @@ if(BUILD_TESTING)
     add_test(NAME CtAcquisition COMMAND CtAcquisitionTest)
     set_tests_properties(CtAcquisition PROPERTIES TIMEOUT 180)
 
-    add_executable(CtImageProcessingTest tests/CtImageProcessingTest.cpp)
+    add_executable(CtImageProcessingTest
+        tests/CtImageProcessingTest.cpp
+        tests/CtBatchAndCodecTest.cpp)
     if(WIN32)
         target_sources(CtImageProcessingTest PRIVATE resources/CTStudio.manifest)
     endif()

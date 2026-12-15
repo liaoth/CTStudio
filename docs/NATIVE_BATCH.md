@@ -47,3 +47,15 @@
   - 双非阻塞 CUDA 流池（上限 2 路），显存预算严格不超过总显存 60% 且受实时可用显存约束，超预算或出错自动回退 CPU 并记录原因。
   - 单帧设备常驻会话 `cuda::ResidentSession` 支持在显存内连续执行：ROI 裁剪、暗场/平场/坏点校正、均值/高斯/双边降噪、形态学 7 运算、反相/USM/高斯背景扣除、cuFFT 频域滤波（低通/高通/带通/带阻/陷波）、cuFFT Wiener/RL 反卷积、双精度极值统计与全部 9 种目标类型线性映射打包；多帧提供双精度 `cuda::FrameAccumulator`（帧平均/时间递归滤波）。
   - 生产路径不再强制逐帧双跑 CPU（精度由单元测试门禁保证，另提供调试开关「严格 GPU/CPU 逐帧核验」按需开启）；`Auto` 模式根据算子密度、像素规模与显存预算自动路由。
+
+## 模块化源码架构
+
+本轮升级同步完成系统化分层解耦，确保核心计算与 IO 层零 `QWidget` 依赖：
+
+| 层级 | 文件 | 职责 |
+|---|---|---|
+| IO 层（`ct_image_io`） | `src/io/ImageDataDescriptor.h`、`src/io/CtImageCodec.{h,cpp}`、`src/io/ImageCodecRegistry.{h,cpp}` | 9 种像素类型与统一 `computeNativeRange()`；统一 `ImageDecodeOptions`（含 `forBatch()`）重载读写与跨代码页 Unicode 编解码 |
+| 批处理引擎（`ct_image_processing`） | `src/processing/BatchExecutionInternal.h`、`BatchStorageScheduler.cpp`、`BatchFramePipeline.cpp`、`BatchCudaBridge.cpp`、`BatchProcessing.cpp` | 存储介质识别/I/O 调度与原子写入、单帧解码/ROI/滤镜与组合成、CUDA 显存常驻桥接、对外 `BatchProcessingEngine` 编排与 JSON 序列化 |
+| CUDA 后端（`ct_batch_cuda`） | `src/processing/BatchCuda.h`、`src/processing/BatchCuda.cu` | 设备常驻管线 `ResidentSession`、多帧双精度累加与 cuFFT 频域/反卷积内核 |
+| 批处理中心 UI（`ct_application_modules`） | `src/ui/dialogs/BatchPreviewWidgets.h`、`BatchStudioInternal.h`、`BatchStudioTabs.cpp`、`BatchStudio.cpp` | 轻量直方图与实时缩放 RGB 预览控件、5 页签构建与方案同步、主壳/列表/嵌入 `ImageWindow` 预览与任务调度 |
+| 专项回归测试 | `tests/CtBatchAndCodecTest.cpp` | 原生 9 类型、扩展编解码、批处理引擎、CUDA 常驻精度、高吞吐流水线、Unicode 路径与 BatchStudio UI 全套专项回归（编入 `CtImageProcessingTest`） |

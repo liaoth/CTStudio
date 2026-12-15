@@ -49,13 +49,13 @@
 | `F:\CT\切割件铝\Projection Data` | 720 张 `.rvct` Float32 RAW（4.05 GB）→ 共享范围 `UInt16` 无压缩 TIFF（8 线程 CPU） | 87.0 s | 45.9 s | **33.2 s**（含冷盘首读 HDD ~27 s + 内存中 8 核转换写盘 ~6 s） | **2.62×** | **720 / 0** | 720 个无压缩 `.tif`（`1263×1112`，`compression=1`） |
 | `F:\CT\切割件铝\Projection Data` | 同上（720 张 `.rvct`，**RTX 4060 Ti 显存常驻 CUDA**） | 61.1 s | 17.2 s | **6.4 s**（**112.6 张/s**，两阶段全内存驻留 + 12 路 NVMe 并发写） | **9.56×**（较旧 CPU **13.6×**） | **720 / 0** | 720 个无压缩 `.tif`（`1263×1112`，`compression=1`） |
 
-（验收临时输出目录已按 `docs/MAINTENANCE.md` 在核验完成后即时清理，三套真实目录保持只读零改动。）
+（验收临时输出目录已按 `docs/MAINTENANCE.md` 在核验完成后即时清理，三套真实目录保持只读零改动。架构模块化重构后复测 `F:\CT\切割件铝\Projection Data` 720 张 `.rvct`（热缓存）：CPU `4.42 s`（`163.0 FPS`）、CUDA resident `5.56 s`（`129.5 FPS`），`720 / 0` 失败，零性能退化。）
 
 ## 四、全量回归测试与代码质量检查
 
 - **CTest 全量串行回归（Release）**：**8 / 8 套件全部通过（0 失败）**：
-  - `CtAutoExposure`、`WorkbenchKit`、`CtMigration`（26 项）、`CtAcquisition`、`CtImageProcessing`（50 项，涵盖原生 9 类型/编解码/扁平输出/自定义 `.rvct`/CUDA 多算子/内存排序、状态栏精简切换、自定义 RAW 自动识别、批量配准/拼接/HDR 全参数、BatchStudio 复用 `ImageWindow`、PR #8 审查回归、`UncompressedOutputFastVerifyAndHighMemoryBudget`、`HighThroughputPrefetchInMemoryTwoStageAndPartialRoiParity` 及新增 `CrossCodePageUnicodePathsAndLiveRgbPreviewResize`）、`CtImagePipeline`（51 项，含 GPU/软件 ≤ 1 色阶一致与 3072×3072 非阻塞提交）、`CtVisual`（18 项）、`CtPluginHost`。
-- **仓库静态合规检查**（`python tools/check-repository.py`）：**通过**（609 文件、261 精选 Fluent SVG、1,050 / 1,050 完成的双语翻译、零裸中文 UI 字符串、文档链接与安全边界全部通过）。
+  - `CtAutoExposure`、`WorkbenchKit`、`CtMigration`、`CtAcquisition`、`CtImageProcessing`（50 项，拆分为 `tests/CtImageProcessingTest.cpp` + `tests/CtBatchAndCodecTest.cpp`，涵盖原生 9 类型/编解码/扁平输出/自定义 `.rvct`/CUDA 多算子/内存排序、状态栏精简切换、自定义 RAW 自动识别、批量配准/拼接/HDR 全参数、BatchStudio 复用 `ImageWindow`、PR #8 审查回归、`UncompressedOutputFastVerifyAndHighMemoryBudget`、`HighThroughputPrefetchInMemoryTwoStageAndPartialRoiParity` 及 `CrossCodePageUnicodePathsAndLiveRgbPreviewResize`）、`CtImagePipeline`（含 GPU/软件 ≤ 1 色阶一致与 3072×3072 非阻塞提交）、`CtVisual`、`CtPluginHost`。
+- **仓库静态合规检查**（`python tools/check-repository.py`）：**通过**（617 文件、261 精选 Fluent SVG、双语翻译、零裸中文 UI 字符串、文档链接与安全边界全部通过）。
 
 ## 五、界面视觉验收与缺陷修复闭环
 
@@ -68,7 +68,7 @@
 ## 六、最终 Release 交付包
 
 - 完整安装目录：`out/CTStudio-Batch-Release/`（可执行入口 `out/CTStudio-Batch-Release/bin/CTStudio.exe`）。
-- 便携发布压缩包：`out/CTStudio-Release-x64.zip`（**241.02 MB**，SHA-256：`3CA7C18B7634CDE8DC91D21B10D0B057CE18452725490BA4F7BD07C149249ECB`），包含 `CTStudio.exe`、`WorkbenchCore/Widgets.dll`、Qt 6.11 插件、OpenCV 4.12、ITK 5.4.4 / GDCM / libtiff、以及 `cudart64_12.dll` / `cufft64_11.dll`。
+- 便携发布压缩包：`out/CTStudio-Release-x64.zip`（**241.02 MB**，SHA-256：`2A21B816C9C5FB8FDA924611BD3C3214C0B7AFAA80DA56ABE1DA9ECD36FCDD29`），包含 `CTStudio.exe`、`WorkbenchCore/Widgets.dll`、Qt 6.11 插件、OpenCV 4.12、ITK 5.4.4 / GDCM / libtiff、以及 `cudart64_12.dll` / `cufft64_11.dll`。
 - 清洁 PATH 冒烟测试（仅保留 `C:\Windows\System32;C:\Windows`）：`CTStudio.exe --no-restore --lang zh_CN --ui-snapshot` 退出码 `0`。
 
 ## 七、已知未验证边界

@@ -107,19 +107,16 @@ static toff_t memTiffSize(thandle_t h) {
 static int memTiffMap(thandle_t, void **, toff_t *) { return 0; }
 static void memTiffUnmap(thandle_t, void *, toff_t) {}
 
-bool ImageCodecRegistry::readTiff(const QString &path, LoadedCtImage *out, int slice) {
-    return readTiffEx(path, out, slice, nullptr, false, true, nullptr, nullptr);
-}
-
-bool ImageCodecRegistry::readTiffEx(const QString &path,
-                                    LoadedCtImage *out,
-                                    int slice,
-                                    const QRect *partialRoi,
-                                    bool skipDisplay,
-                                    bool computeStats,
-                                    bool *outRoiApplied,
-                                    const QByteArray *prefetchedBytes) {
+bool ImageCodecRegistry::readTiff(const QString &path,
+                                  LoadedCtImage *out,
+                                  int slice,
+                                  const ImageDecodeOptions &options,
+                                  bool *outRoiApplied) {
     if (outRoiApplied) *outRoiApplied = false;
+    const QRect *partialRoi = options.roi.isValid() ? &options.roi : nullptr;
+    const bool skipDisplay = !options.buildDisplayImage;
+    const bool computeStats = options.computeStats;
+    const QByteArray *prefetchedBytes = options.prefetchedBytes;
     MemTiffStream memStream;
     TiffPtr file(nullptr, TIFFClose);
     if (prefetchedBytes && !prefetchedBytes->isEmpty()) {
@@ -629,10 +626,7 @@ bool ImageCodecRegistry::readCompressedMetaImage(const QString &path, LoadedCtIm
     }
 }
 #else
-bool ImageCodecRegistry::readTiff(const QString &, LoadedCtImage *, int) {
-    return false;
-}
-bool ImageCodecRegistry::readTiffEx(const QString &, LoadedCtImage *, int, const QRect *, bool, bool, bool *, const QByteArray *) {
+bool ImageCodecRegistry::readTiff(const QString &, LoadedCtImage *, int, const ImageDecodeOptions &, bool *) {
     return false;
 }
 bool ImageCodecRegistry::readDicomCompressed(const QString &, LoadedCtImage *, int, QString *error) {

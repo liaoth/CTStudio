@@ -270,13 +270,12 @@ bool loadDicomImpl(const QString &path,
                    LoadedCtImage *out,
                    QString *error,
                    int requestedSlice,
-                   const BatchDecodeOptions &decodeOpts,
-                   bool *outRoiApplied,
-                   const QByteArray *prefetchedBytes) {
+                   const ImageDecodeOptions &decodeOpts,
+                   bool *outRoiApplied) {
     if (outRoiApplied) *outRoiApplied = false;
     QFile f(path);
     QByteArray ownedBytes;
-    const QByteArray *bytesPtr = prefetchedBytes;
+    const QByteArray *bytesPtr = decodeOpts.prefetchedBytes;
     bool partialHeaderOnly = false;
     std::uint64_t totalFileSize = 0;
     if (!bytesPtr || bytesPtr->isEmpty()) {
@@ -513,7 +512,9 @@ bool loadDicomImpl(const QString &path,
     if (partialHeaderOnly && pixelDataOffset == 0) {
         QByteArray fullBytes;
         if (f.seek(0)) fullBytes = f.readAll();
-        return loadDicomImpl(path, out, error, requestedSlice, decodeOpts, outRoiApplied, &fullBytes);
+        ImageDecodeOptions fullOpts = decodeOpts;
+        fullOpts.prefetchedBytes = &fullBytes;
+        return loadDicomImpl(path, out, error, requestedSlice, fullOpts, outRoiApplied);
     }
 
     if (rows <= 0 || cols <= 0 || pixelDataOffset == 0 || pixelDataLen == 0) {
@@ -655,10 +656,7 @@ bool loadDicomImpl(const QString &path,
 }
 
 bool loadDicom(const QString &path, LoadedCtImage *out, QString *error, int requestedSlice) {
-    BatchDecodeOptions opts;
-    opts.buildDisplayImage = true;
-    opts.computeStats = true;
-    return loadDicomImpl(path, out, error, requestedSlice, opts, nullptr, nullptr);
+    return loadDicomImpl(path, out, error, requestedSlice, ImageDecodeOptions{}, nullptr);
 }
 
 // ============================================================================
@@ -1528,13 +1526,12 @@ QString saveImageDialogFilter() {
         "BMP (*.bmp);;JPEG (*.jpg *.jpeg)");
 }
 
-bool loadRawBinaryForBatch(const QString &path,
-                           const RawImportOptions &opts,
-                           LoadedCtImage *out,
-                           QString *error,
-                           const BatchDecodeOptions &decodeOpts,
-                           bool *outRoiApplied,
-                           const QByteArray *prefetchedBytes) {
+bool loadRawBinaryImage(const QString &path,
+                        const RawImportOptions &opts,
+                        LoadedCtImage *out,
+                        QString *error,
+                        const ImageDecodeOptions &decodeOpts,
+                        bool *outRoiApplied) {
     if (outRoiApplied) *outRoiApplied = false;
     if (!out || opts.width <= 0 || opts.height <= 0 ||
         opts.headerBytes < 0 || opts.sliceIndex < 0) {
@@ -1543,6 +1540,7 @@ bool loadRawBinaryForBatch(const QString &path,
     }
     QFile f(path);
     std::uint64_t fileSize64 = 0;
+    const QByteArray *prefetchedBytes = decodeOpts.prefetchedBytes;
     const bool useMem = prefetchedBytes && !prefetchedBytes->isEmpty();
     if (useMem) {
         fileSize64 = static_cast<std::uint64_t>(prefetchedBytes->size());
@@ -1660,10 +1658,7 @@ bool loadRawBinaryImage(const QString &path,
                         const RawImportOptions &opts,
                         LoadedCtImage *out,
                         QString *error) {
-    BatchDecodeOptions decodeOpts;
-    decodeOpts.buildDisplayImage = true;
-    decodeOpts.computeStats = true;
-    return loadRawBinaryForBatch(path, opts, out, error, decodeOpts, nullptr, nullptr);
+    return loadRawBinaryImage(path, opts, out, error, ImageDecodeOptions{}, nullptr);
 }
 
 std::vector<RawDimensionCandidate> guessRawImageDimensions(
@@ -1822,18 +1817,18 @@ static bool decodeFile(const QString &path,
                        LoadedCtImage *out,
                        QString *error,
                        int sliceIndex,
-                       const BatchDecodeOptions &decodeOpts,
-                       bool *outRoiApplied,
-                       const QByteArray *prefetchedBytes) {
+                       const ImageDecodeOptions &decodeOpts,
+                       bool *outRoiApplied) {
     if (outRoiApplied) *outRoiApplied = false;
     if (!out) return false;
     *out = LoadedCtImage{};
     const QString lower = path.toLower();
     const QString suffix = QFileInfo(path).suffix().toLower();
+    const QByteArray *prefetchedBytes = decodeOpts.prefetchedBytes;
 
     if (suffix == QStringLiteral("dcm") || suffix == QStringLiteral("dicom") ||
         suffix == QStringLiteral("ima")) {
-        return loadDicomImpl(path, out, error, sliceIndex, decodeOpts, outRoiApplied, prefetchedBytes);
+        return loadDicomImpl(path, out, error, sliceIndex, decodeOpts, outRoiApplied);
     }
     if (suffix == QStringLiteral("nii") || lower.endsWith(QStringLiteral(".nii.gz"))) {
         return loadNifti(path, out, error, sliceIndex);
@@ -1842,12 +1837,7 @@ static bool decodeFile(const QString &path,
         return loadMetaImage(path, out, error, sliceIndex);
     }
     if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
-        const QRect *roiPtr = decodeOpts.roi.isValid() ? &decodeOpts.roi : nullptr;
-        if (ImageCodecRegistry::readTiffEx(path, out, sliceIndex, roiPtr,
-                                           !decodeOpts.buildDisplayImage,
-                                           decodeOpts.computeStats,
-                                           outRoiApplied,
-                                           prefetchedBytes))
+        if (ImageCodecRegistry::readTiff(path, out, sliceIndex, decodeOpts, outRoiApplied))
             return true;
         QString tiffErr;
         const TiffLoadStatus st = tryLoadBaselineOrFloatTiff(path, out, &tiffErr, false, prefetchedBytes);
@@ -1889,13 +1879,13 @@ static bool decodeFile(const QString &path,
     // Fallback: sniff DICOM without .dcm extension (common in PACS/CT exports!)
     if (prefetchedBytes && prefetchedBytes->size() >= 132 &&
         std::memcmp(prefetchedBytes->constData() + 128, "DICM", 4) == 0) {
-        return loadDicomImpl(path, out, error, sliceIndex, decodeOpts, outRoiApplied, prefetchedBytes);
+        return loadDicomImpl(path, out, error, sliceIndex, decodeOpts, outRoiApplied);
     }
     QFile sniff(path);
     if (sniff.open(QIODevice::ReadOnly)) {
         const QByteArray head = sniff.read(132);
         if (head.size() >= 132 && std::memcmp(head.constData() + 128, "DICM", 4) == 0) {
-            return loadDicomImpl(path, out, error, sliceIndex, decodeOpts, outRoiApplied, prefetchedBytes);
+            return loadDicomImpl(path, out, error, sliceIndex, decodeOpts, outRoiApplied);
         }
     }
 
@@ -1905,14 +1895,13 @@ static bool decodeFile(const QString &path,
     return false;
 }
 
-bool loadCtImageForBatch(const QString &path,
-                         LoadedCtImage *out,
-                         QString *error,
-                         int sliceIndex,
-                         const BatchDecodeOptions &decodeOpts,
-                         bool *outRoiApplied,
-                         const QByteArray *prefetchedBytes) {
-    if (!decodeFile(path, out, error, sliceIndex, decodeOpts, outRoiApplied, prefetchedBytes))
+bool loadCtImageFile(const QString &path,
+                     LoadedCtImage *out,
+                     QString *error,
+                     int sliceIndex,
+                     const ImageDecodeOptions &decodeOpts,
+                     bool *outRoiApplied) {
+    if (!decodeFile(path, out, error, sliceIndex, decodeOpts, outRoiApplied))
         return false;
     if (!out->native && !out->image.isNull() &&
         (out->image.format() == QImage::Format_Grayscale8 ||
@@ -1925,37 +1914,8 @@ bool loadCtImageForBatch(const QString &path,
         d->bits = out->validBits;
         d->counts = out->image;
         d->spacing[0] = d->spacing[1] = out->pixelSpacingMm;
-        if (decodeOpts.computeStats) {
-            const qint64 nPix = static_cast<qint64>(d->width) * d->height;
-            d->finite = nPix;
-            if (nPix > 0) {
-                if (d->type == RawPixelType::UInt16) {
-                    quint16 mn = 65535, mx = 0;
-                    for (int y = 0; y < d->height; ++y) {
-                        const auto *row = reinterpret_cast<const quint16 *>(d->counts.constScanLine(y));
-                        for (int x = 0; x < d->width; ++x) {
-                            const quint16 v = row[x];
-                            if (v < mn) mn = v;
-                            if (v > mx) mx = v;
-                        }
-                    }
-                    d->low = static_cast<double>(mn);
-                    d->high = static_cast<double>(mx);
-                } else {
-                    quint8 mn = 255, mx = 0;
-                    for (int y = 0; y < d->height; ++y) {
-                        const auto *row = d->counts.constScanLine(y);
-                        for (int x = 0; x < d->width; ++x) {
-                            const quint8 v = row[x];
-                            if (v < mn) mn = v;
-                            if (v > mx) mx = v;
-                        }
-                    }
-                    d->low = static_cast<double>(mn);
-                    d->high = static_cast<double>(mx);
-                }
-            }
-        }
+        if (decodeOpts.computeStats)
+            computeNativeRange(d->counts, d->type, *d);
         out->native = d;
     }
     if (out->native)
@@ -1964,10 +1924,7 @@ bool loadCtImageForBatch(const QString &path,
 }
 
 bool loadCtImageFile(const QString &path, LoadedCtImage *out, QString *error, int sliceIndex) {
-    BatchDecodeOptions opts;
-    opts.buildDisplayImage = true;
-    opts.computeStats = true;
-    return loadCtImageForBatch(path, out, error, sliceIndex, opts, nullptr, nullptr);
+    return loadCtImageFile(path, out, error, sliceIndex, ImageDecodeOptions{}, nullptr);
 }
 
 bool saveLosslessTiffFile(const QString &path,
