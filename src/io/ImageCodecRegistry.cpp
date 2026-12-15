@@ -9,6 +9,8 @@
 #include <QMutex>
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #ifdef CT_EXTENDED_IO
 #include <itkNiftiImageIO.h>
 #include <itkMetaImageIO.h>
@@ -332,7 +334,14 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
         !(g.spacing[0] > 0 && g.spacing[1] > 0) || !g.positioned)
         return false;
     gdcm::ImageWriter writer;
+#ifdef _WIN32
+    std::ofstream ofs(std::filesystem::path(path.toStdWString()), std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open())
+        return false;
+    writer.SetStream(ofs);
+#else
     writer.SetFileName(QFile::encodeName(path).constData());
+#endif
     auto &im = writer.GetImage();
     im.SetNumberOfDimensions(2);
     im.SetDimension(0, g.width);
@@ -402,14 +411,29 @@ static bool writeDicom(const QString &path, const EncodedImage &a) {
         set(0x12, 0x62, "YES", gdcm::VR::CS);
         set(0x12, 0x63, "CTStudio Derived Strip", gdcm::VR::LO);
     }
-    return writer.Write();
+    const bool ok = writer.Write();
+#ifdef _WIN32
+    ofs.flush();
+    return ok && ofs.good();
+#else
+    return ok;
+#endif
 }
 
 bool ImageCodecRegistry::readDicomCompressed(const QString &path, LoadedCtImage *out, int slice, QString *error) {
     if (!out) return false;
     try {
         gdcm::ImageReader reader;
+#ifdef _WIN32
+        std::ifstream ifs(std::filesystem::path(path.toStdWString()), std::ios::binary);
+        if (!ifs.is_open()) {
+            if (error) *error = QStringLiteral("无法打开压缩 DICOM 文件");
+            return false;
+        }
+        reader.SetStream(ifs);
+#else
         reader.SetFileName(QFile::encodeName(path).constData());
+#endif
         if (!reader.Read()) {
             if (error) *error = QStringLiteral("GDCM 无法解码压缩 DICOM 文件");
             return false;
@@ -745,7 +769,16 @@ bool ImageCodecRegistry::verifyHeader(const QString &path, const EncodedImage &e
                 return false;
             }
             gdcm::Reader reader;
+#ifdef _WIN32
+            std::ifstream ifs(std::filesystem::path(path.toStdWString()), std::ios::binary);
+            if (!ifs.is_open()) {
+                error = QStringLiteral("Cannot open written DICOM stream for verification");
+                return false;
+            }
+            reader.SetStream(ifs);
+#else
             reader.SetFileName(QFile::encodeName(path).constData());
+#endif
             if (!reader.ReadUpToTag(gdcm::Tag(0x7fe0, 0x0010))) {
                 error = QStringLiteral("DICOM header tag verification failed");
                 return false;

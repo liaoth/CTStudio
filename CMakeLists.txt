@@ -761,6 +761,9 @@ if(BUILD_TESTING)
     set_tests_properties(CtAcquisition PROPERTIES TIMEOUT 180)
 
     add_executable(CtImageProcessingTest tests/CtImageProcessingTest.cpp)
+    if(WIN32)
+        target_sources(CtImageProcessingTest PRIVATE resources/CTStudio.manifest)
+    endif()
     target_link_libraries(CtImageProcessingTest PRIVATE
         ct_application_modules ct_image_processing ct_logging
         GTest::gtest Qt6::Widgets)

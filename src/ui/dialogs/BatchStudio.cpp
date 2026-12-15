@@ -146,13 +146,46 @@ class MiniHistogramWidget final : public QWidget {
     }
 };
 
+class ScaledRgbPreviewWidget final : public QWidget {
+    QImage image_;
+  public:
+    explicit ScaledRgbPreviewWidget(QWidget *parent = nullptr) : QWidget(parent) {
+        setObjectName(QStringLiteral("BatchRgbPreviewWidget"));
+        setMinimumSize(200, 200);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    }
+    void setImage(const QImage &img) {
+        image_ = img;
+        update();
+    }
+    const QImage &image() const { return image_; }
+  protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.fillRect(rect(), palette().color(QPalette::Window));
+        if (image_.isNull())
+            return;
+        const QSizeF imgSize(image_.size());
+        if (imgSize.isEmpty())
+            return;
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        const QSizeF avail(rect().size());
+        const QSizeF fitted = imgSize.scaled(avail, Qt::KeepAspectRatio);
+        const QRectF target(
+            (avail.width() - fitted.width()) * 0.5,
+            (avail.height() - fitted.height()) * 0.5,
+            fitted.width(),
+            fitted.height());
+        p.drawImage(target, image_);
+    }
+};
+
 class Studio final : public QDialog {
     QLineEdit *fileFilterEdit = new QLineEdit;
     QListWidget *files = new QListWidget, *steps = new QListWidget;
     QStackedWidget *previewStack = nullptr;
     ImageWindow *previewWin = nullptr;
-    QLabel *rgbPreviewLabel = nullptr;
-    QImage lastRgbPreview;
+    ScaledRgbPreviewWidget *rgbPreviewWidget = nullptr;
     MiniHistogramWidget *histWidget = new MiniHistogramWidget;
     QTabWidget *tabs = new QTabWidget;
     QComboBox *ext = new QComboBox, *type = new QComboBox, *mapping = new QComboBox, *backend = new QComboBox,
@@ -737,12 +770,9 @@ class Studio final : public QDialog {
                      value.loaded.image.format() == QImage::Format_RGB32 ||
                      value.loaded.image.format() == QImage::Format_ARGB32) &&
                     !value.loaded.image.isGrayscale();
-                if (isTrueColorRgb && previewStack && rgbPreviewLabel) {
-                    lastRgbPreview = value.loaded.image;
-                    const QSize avail = rgbPreviewLabel->size().expandedTo(QSize(320, 240));
-                    rgbPreviewLabel->setPixmap(QPixmap::fromImage(lastRgbPreview)
-                                                   .scaled(avail, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-                    previewStack->setCurrentWidget(rgbPreviewLabel);
+                if (isTrueColorRgb && previewStack && rgbPreviewWidget) {
+                    rgbPreviewWidget->setImage(value.loaded.image);
+                    previewStack->setCurrentWidget(rgbPreviewWidget);
                     return;
                 }
                 if (previewStack) previewStack->setCurrentWidget(previewWin);
@@ -1348,12 +1378,9 @@ class Studio final : public QDialog {
         previewWin->setObjectName(QStringLiteral("BatchPreviewImageWindow"));
         previewWin->setEmbeddedPreviewMode(true);
         previewWin->setFullStatusVisible(false, false);
-        rgbPreviewLabel = new QLabel(previewStack);
-        rgbPreviewLabel->setAlignment(Qt::AlignCenter);
-        rgbPreviewLabel->setMinimumSize(200, 200);
-        rgbPreviewLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        rgbPreviewWidget = new ScaledRgbPreviewWidget(previewStack);
         previewStack->addWidget(previewWin);
-        previewStack->addWidget(rgbPreviewLabel);
+        previewStack->addWidget(rgbPreviewWidget);
         previewStack->setCurrentWidget(previewWin);
         if (auto *c = previewWin->canvas()) {
             c->onFormatMeasurementCallout = [this](const proc::MeasurementItem &item) -> QString {

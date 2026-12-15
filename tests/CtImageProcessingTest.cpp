@@ -3991,3 +3991,143 @@ TEST(CtImageProcessing, HighThroughputPrefetchInMemoryTwoStageAndPartialRoiParit
         }
     }
 }
+
+#ifdef _WIN32
+#include <qt_windows.h>
+#endif
+
+TEST(CtImageProcessing, CrossCodePageUnicodePathsAndLiveRgbPreviewResize) {
+    using namespace ct::io;
+    using namespace ct::proc;
+
+    // 1. Cross-codepage Unicode directory (Chinese + Japanese + Korean + Greek + Cyrillic)
+    QTemporaryDir root;
+    ASSERT_TRUE(root.isValid());
+#ifdef _WIN32
+    EXPECT_EQ(GetACP(), static_cast<UINT>(CP_UTF8));
+#endif
+    const QString uniSub = QString::fromUtf8("测试_日本語_한국어_Ελληνικά_Кириллица");
+    const QString uniDir = root.filePath(uniSub);
+    ASSERT_TRUE(QDir().mkpath(uniDir));
+
+    constexpr int W = 32, H = 24;
+    QByteArray pix(W * H * 2, Qt::Uninitialized);
+    auto *p16 = reinterpret_cast<quint16 *>(pix.data());
+    for (int i = 0; i < W * H; ++i)
+        p16[i] = static_cast<quint16>(1000 + i * 31);
+
+    EncodedImage enc;
+    enc.geometry.width = W;
+    enc.geometry.height = H;
+    enc.geometry.type = RawPixelType::UInt16;
+    enc.geometry.bits = 16;
+    enc.geometry.spacing = {0.5, 0.5, 1.0};
+    enc.geometry.origin = {1.0, 2.0, 3.0};
+    enc.geometry.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    enc.geometry.positioned = true;
+    enc.bytes = pix;
+    enc.depth = 1;
+
+    QString err;
+    const QString tifPath = QDir(uniDir).filePath(QString::fromUtf8("切片_画像.tif"));
+    ASSERT_TRUE(ImageCodecRegistry::write(tifPath, enc, err)) << err.toStdString();
+    ASSERT_TRUE(ImageCodecRegistry::verifyHeader(tifPath, enc, err)) << err.toStdString();
+    {
+        LoadedCtImage loaded;
+        ASSERT_TRUE(loadCtImageFile(tifPath, &loaded, &err)) << err.toStdString();
+        ASSERT_TRUE(loaded.native);
+        EXPECT_DOUBLE_EQ(loaded.native->value(5, 3), double(1000 + (3 * W + 5) * 31));
+    }
+
+    if (ImageCodecRegistry::supports(QStringLiteral("dcm"), RawPixelType::UInt16)) {
+        const QString dcmPath = QDir(uniDir).filePath(QString::fromUtf8("断层_데이터_Δ.dcm"));
+        ASSERT_TRUE(ImageCodecRegistry::write(dcmPath, enc, err)) << err.toStdString();
+        ASSERT_TRUE(ImageCodecRegistry::verifyHeader(dcmPath, enc, err)) << err.toStdString();
+        LoadedCtImage loaded;
+        ASSERT_TRUE(loadCtImageFile(dcmPath, &loaded, &err)) << err.toStdString();
+        ASSERT_TRUE(loaded.native);
+        EXPECT_DOUBLE_EQ(loaded.native->value(5, 3), double(1000 + (3 * W + 5) * 31));
+    }
+
+    if (ImageCodecRegistry::extensions().contains(QStringLiteral("mha"))) {
+        const QString mhaPath = QDir(uniDir).filePath(QString::fromUtf8("体数据_ボリューム_Ω.mha"));
+        ASSERT_TRUE(ImageCodecRegistry::write(mhaPath, enc, err)) << err.toStdString();
+        ASSERT_TRUE(ImageCodecRegistry::verifyHeader(mhaPath, enc, err)) << err.toStdString();
+        LoadedCtImage loaded;
+        ASSERT_TRUE(loadCtImageFile(mhaPath, &loaded, &err)) << err.toStdString();
+        ASSERT_TRUE(loaded.native);
+        EXPECT_DOUBLE_EQ(loaded.native->value(5, 3), double(1000 + (3 * W + 5) * 31));
+
+        const QString niiPath = QDir(uniDir).filePath(QString::fromUtf8("体数据_데이터_Φ.nii"));
+        ASSERT_TRUE(ImageCodecRegistry::write(niiPath, enc, err)) << err.toStdString();
+        ASSERT_TRUE(ImageCodecRegistry::verifyHeader(niiPath, enc, err)) << err.toStdString();
+        LoadedCtImage loadedNii;
+        ASSERT_TRUE(loadCtImageFile(niiPath, &loadedNii, &err)) << err.toStdString();
+        ASSERT_TRUE(loadedNii.native);
+        EXPECT_DOUBLE_EQ(loadedNii.native->value(5, 3), double(1000 + (3 * W + 5) * 31));
+    }
+
+    // 2. BatchStudio ScaledRgbPreviewWidget live resize repaints smoothly at enlarged dimensions
+    {
+        QWidget owner;
+        BatchProcessingPlan plan;
+        plan.inputs = {tifPath};
+        plan.recipe.steps.push_back(
+            {QStringLiteral("display.map"), QStringLiteral("Display Map"),
+             FilterParameterMap{{QStringLiteral("pseudocolor"), QStringLiteral("hot")},
+                                {QStringLiteral("autoRange"), true}},
+             true});
+        ct::showBatchStudioWithPlan(&owner, 2, plan);
+        auto *studio = owner.findChild<QDialog *>(QStringLiteral("BatchStudio"));
+        ASSERT_NE(studio, nullptr);
+        studio->resize(920, 620);
+        studio->show();
+        auto *rgbWidget = studio->findChild<QWidget *>(QStringLiteral("BatchRgbPreviewWidget"));
+        ASSERT_NE(rgbWidget, nullptr);
+
+        // Switch preview combo to "Result" (index 1)
+        for (auto *cb : studio->findChildren<QComboBox *>()) {
+            if (cb->count() == 3 &&
+                (cb->itemText(0).contains(QStringLiteral("Original")) ||
+                 cb->itemText(0).contains(QStringLiteral("原图")))) {
+                cb->setCurrentIndex(1);
+                break;
+            }
+        }
+        QElapsedTimer waitTimer;
+        waitTimer.start();
+        while (waitTimer.elapsed() < 2000 && !rgbWidget->isVisible()) {
+            QApplication::processEvents();
+            QThread::msleep(10);
+        }
+        ASSERT_TRUE(rgbWidget->isVisible());
+        const QSize smallSize = rgbWidget->size();
+        const QImage smallGrab = rgbWidget->grab().toImage();
+        ASSERT_FALSE(smallGrab.isNull());
+
+        // Drag/enlarge BatchStudio window -> ScaledRgbPreviewWidget must repaint live at larger size
+        studio->resize(1380, 880);
+        QApplication::processEvents();
+        QThread::msleep(20);
+        QApplication::processEvents();
+        const QSize largeSize = rgbWidget->size();
+        EXPECT_GT(largeSize.width(), smallSize.width());
+        EXPECT_GT(largeSize.height(), smallSize.height());
+        const QImage largeGrab = rgbWidget->grab().toImage();
+        ASSERT_FALSE(largeGrab.isNull());
+        EXPECT_GT(largeGrab.width(), smallGrab.width());
+
+        // Verify hot-pseudocolor RGB pixels actually painted (non-grayscale colored pixels exist in center)
+        bool hasColoredPixel = false;
+        const int cy = largeGrab.height() / 2;
+        for (int x = largeGrab.width() / 4; x < (largeGrab.width() * 3) / 4; ++x) {
+            const QRgb c = largeGrab.pixel(x, cy);
+            if (qRed(c) != qGreen(c) || qGreen(c) != qBlue(c)) {
+                hasColoredPixel = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(hasColoredPixel);
+        studio->hide();
+    }
+}
