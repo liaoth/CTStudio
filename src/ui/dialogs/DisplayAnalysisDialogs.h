@@ -33,6 +33,7 @@ public:
     void syncFromActiveWindow();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
+    std::function<std::optional<std::pair<double, double>>(ImageWindow *)> onSequenceRangeRequested;
 
 private:
     void applyControlsToWindow();
@@ -40,6 +41,9 @@ private:
 
     std::function<ImageWindow *()> activeWindowGetter_;
     bool syncingUi_ = false;
+    QCheckBox *calibrated_ = nullptr;
+    double slope_ = 1.0, intercept_ = 0.0;
+    double sliderMin_ = 0.0, sliderMax_ = 65535.0;
     double currentMaxVal_ = 65535.0;
     std::uint64_t histReqGen_ = 0;
     std::uint64_t lastHistBufferId_ = 0;

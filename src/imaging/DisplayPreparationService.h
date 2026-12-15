@@ -62,6 +62,7 @@ struct PreparedHistogramResult {
     bool valid = false;
     bool usingRoi = false;
     QString scopeLabel;
+    double rangeMin = 0.0;
     double rangeMax = 65535.0;
     double minVal = 0.0;
     double maxVal = 0.0;

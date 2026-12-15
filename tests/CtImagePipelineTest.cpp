@@ -3138,6 +3138,9 @@ TEST(CtImagePipeline, ViewportGpuAndSoftwareRenderParityWithinOneLevel) {
         gpuCanvas.actualSize();
         QApplication::processEvents();
 
+        const bool usingGpu = gpuCanvas.isHardwareAccelerated();
+        if (auto *renderer = gpuCanvas.viewportRenderer())
+            RecordProperty("renderer", renderer->backendName().toStdString());
         auto checkParity = [&](double c, double w, double gamma, bool inv, ct::ui::PseudocolorLut lut, const char *caseTag) {
             swCanvas.setPseudocolorLut(lut);
             gpuCanvas.setPseudocolorLut(lut);
@@ -3155,8 +3158,11 @@ TEST(CtImagePipeline, ViewportGpuAndSoftwareRenderParityWithinOneLevel) {
             const int x0 = static_cast<int>(std::ceil(imgRect.left() * dpr)) + 6;
             const int x1 = static_cast<int>(std::floor(imgRect.right() * dpr)) - 6;
             const int yMid = static_cast<int>(std::lround(imgRect.center().y() * dpr));
+            ASSERT_LE(x0, x1);
+            ASSERT_TRUE(swImg.rect().contains(x0, yMid));
+            ASSERT_TRUE(swImg.rect().contains(x1, yMid));
             int maxDiff = 0;
-            for (int x = x0; x <= x1; x += 3) {
+            for (int x = x0; x <= x1; ++x) {
                 const QRgb a = swImg.pixel(x, yMid);
                 const QRgb b = gpuImg.pixel(x, yMid);
                 maxDiff = std::max({maxDiff,
@@ -3164,13 +3170,26 @@ TEST(CtImagePipeline, ViewportGpuAndSoftwareRenderParityWithinOneLevel) {
                                     std::abs(qGreen(a) - qGreen(b)),
                                     std::abs(qBlue(a) - qBlue(b))});
             }
-            EXPECT_LE(maxDiff, 1) << label.toStdString() << " case=" << caseTag;
+            const auto key = QStringLiteral("%1_%2_%3").arg(label, QString::fromLatin1(caseTag))
+                                 .arg(qRound(swCanvas.viewState().zoom * 100));
+            RecordProperty(key.toStdString(), maxDiff);
+            EXPECT_LE(maxDiff, 1) << key.toStdString() << " DPR=" << dpr;
+            if (usingGpu) EXPECT_TRUE(gpuCanvas.isHardwareAccelerated());
         };
 
         const double maxVal = (fmt == ct::imaging::PixelFormat::Gray8) ? 255.0 : 65535.0;
         const std::uint64_t uploadsBeforeWl =
             gpuCanvas.viewportRenderer() ? gpuCanvas.viewportRenderer()->textureUploadCount() : 0;
         checkParity(maxVal * 0.5, maxVal + 1.0, 1.0, false, ct::ui::PseudocolorLut::Grayscale, "default");
+        checkParity(maxVal * 0.4, maxVal * 0.5, 1.8, true, ct::ui::PseudocolorLut::Grayscale, "narrow_gamma_inv");
+        checkParity(maxVal * 0.5, maxVal + 1.0, 1.0, false, ct::ui::PseudocolorLut::HotIron, "hot_iron");
+        // Exercise interpolation across the window boundary even on a 100% DPI desktop.
+        for (auto *canvas : {&swCanvas, &gpuCanvas}) {
+            auto state = canvas->viewState();
+            state.zoom = 1.25;
+            canvas->setViewState(state, false);
+            ASSERT_DOUBLE_EQ(canvas->viewState().zoom, 1.25);
+        }
         checkParity(maxVal * 0.4, maxVal * 0.5, 1.8, true, ct::ui::PseudocolorLut::Grayscale, "narrow_gamma_inv");
         checkParity(maxVal * 0.5, maxVal + 1.0, 1.0, false, ct::ui::PseudocolorLut::HotIron, "hot_iron");
         if (gpuCanvas.isHardwareAccelerated() && gpuCanvas.viewportRenderer()) {

@@ -16,10 +16,38 @@ int defaultValidBitsForFormat(PixelFormat fmt) noexcept {
     switch (fmt) {
     case PixelFormat::Gray8: return 8;
     case PixelFormat::Gray16: return 16;
-    case PixelFormat::Float32: return 16;
+    case PixelFormat::Int8:
+        return 8;
+    case PixelFormat::Int16:
+        return 16;
+    case PixelFormat::Int24:
+    case PixelFormat::UInt24:
+        return 24;
+    case PixelFormat::UInt32:
+    case PixelFormat::Int32:
+        return 32;
+    case PixelFormat::Float32: return 32;
     case PixelFormat::Invalid: return 0;
     }
     return 0;
+}
+
+int clampValidBitsForFormat(PixelFormat fmt, int validBits) noexcept {
+    const int defBits = defaultValidBitsForFormat(fmt);
+    if (defBits <= 0) return 0;
+    if (fmt == PixelFormat::Float32) return 32;
+    if (validBits <= 0) return defBits;
+    switch (fmt) {
+    case PixelFormat::Gray8:  return std::clamp(validBits, 1, 8);
+    case PixelFormat::Int8:   return std::clamp(validBits, 2, 8);
+    case PixelFormat::Gray16: return std::clamp(validBits, 1, 16);
+    case PixelFormat::Int16:  return std::clamp(validBits, 2, 16);
+    case PixelFormat::UInt24: return std::clamp(validBits, 1, 24);
+    case PixelFormat::Int24:  return std::clamp(validBits, 2, 24);
+    case PixelFormat::UInt32: return std::clamp(validBits, 1, 32);
+    case PixelFormat::Int32:  return std::clamp(validBits, 2, 32);
+    default:                  return defBits;
+    }
 }
 
 } // namespace
@@ -28,6 +56,16 @@ int pixelFormatCvType(PixelFormat fmt) noexcept {
     switch (fmt) {
     case PixelFormat::Gray8: return CV_8UC1;
     case PixelFormat::Gray16: return CV_16UC1;
+    case PixelFormat::Int8:
+        return CV_8SC1;
+    case PixelFormat::Int16:
+        return CV_16SC1;
+    case PixelFormat::Int24:
+    case PixelFormat::UInt24:
+    case PixelFormat::Int32:
+        return CV_32SC1;
+    case PixelFormat::UInt32:
+        return CV_32SC1;
     case PixelFormat::Float32: return CV_32FC1;
     case PixelFormat::Invalid: return -1;
     }
@@ -38,6 +76,15 @@ int pixelFormatBytesPerPixel(PixelFormat fmt) noexcept {
     switch (fmt) {
     case PixelFormat::Gray8: return 1;
     case PixelFormat::Gray16: return 2;
+    case PixelFormat::Int8:
+        return 1;
+    case PixelFormat::Int16:
+        return 2;
+    case PixelFormat::UInt32:
+    case PixelFormat::Int24:
+    case PixelFormat::UInt24:
+    case PixelFormat::Int32:
+        return 4;
     case PixelFormat::Float32: return 4;
     case PixelFormat::Invalid: return 0;
     }
@@ -47,7 +94,10 @@ int pixelFormatBytesPerPixel(PixelFormat fmt) noexcept {
 PixelFormat pixelFormatFromCvType(int cvType) noexcept {
     switch (cvType) {
     case CV_8UC1: return PixelFormat::Gray8;
+    case CV_8SC1: return PixelFormat::Int8;
     case CV_16UC1: return PixelFormat::Gray16;
+    case CV_16SC1: return PixelFormat::Int16;
+    case CV_32SC1: return PixelFormat::Int32;
     case CV_32FC1: return PixelFormat::Float32;
     default: return PixelFormat::Invalid;
     }
@@ -65,18 +115,173 @@ std::uint64_t ImageBuffer::allocateBufferId() noexcept {
     return gNextBufferId.fetch_add(1, std::memory_order_relaxed);
 }
 
+bool ImageBuffer::isSignedFormat() const noexcept {
+    if (!storage_) return false;
+    switch (storage_->format) {
+    case PixelFormat::Int8:
+    case PixelFormat::Int16:
+    case PixelFormat::Int24:
+    case PixelFormat::Int32:
+    case PixelFormat::Float32:
+        return true;
+    default:
+        return false;
+    }
+}
+
+io::RawPixelType ImageBuffer::toRawPixelType(PixelFormat fmt) noexcept {
+    switch (fmt) {
+    case PixelFormat::Gray8: return io::RawPixelType::UInt8;
+    case PixelFormat::Int8: return io::RawPixelType::Int8;
+    case PixelFormat::Gray16: return io::RawPixelType::UInt16;
+    case PixelFormat::Int16: return io::RawPixelType::Int16;
+    case PixelFormat::UInt24: return io::RawPixelType::UInt24;
+    case PixelFormat::Int24: return io::RawPixelType::Int24;
+    case PixelFormat::UInt32: return io::RawPixelType::UInt32;
+    case PixelFormat::Int32: return io::RawPixelType::Int32;
+    case PixelFormat::Float32: return io::RawPixelType::Float32;
+    case PixelFormat::Invalid:
+    default: return io::RawPixelType::UInt16;
+    }
+}
+
+PixelFormat ImageBuffer::fromRawPixelType(io::RawPixelType t) noexcept {
+    switch (t) {
+    case io::RawPixelType::UInt8: return PixelFormat::Gray8;
+    case io::RawPixelType::Int8: return PixelFormat::Int8;
+    case io::RawPixelType::UInt16: return PixelFormat::Gray16;
+    case io::RawPixelType::Int16: return PixelFormat::Int16;
+    case io::RawPixelType::UInt24: return PixelFormat::UInt24;
+    case io::RawPixelType::Int24: return PixelFormat::Int24;
+    case io::RawPixelType::UInt32: return PixelFormat::UInt32;
+    case io::RawPixelType::Int32: return PixelFormat::Int32;
+    case io::RawPixelType::Float32: return PixelFormat::Float32;
+    }
+    return PixelFormat::Invalid;
+}
+
+double ImageBuffer::dynamicRangeMin() const noexcept {
+    if (!storage_) return 0.0;
+    if (native) return native->minimum();
+    const int bits = clampValidBitsForFormat(storage_->format, storage_->validBits);
+    switch (storage_->format) {
+    case PixelFormat::Float32:
+        return -static_cast<double>(std::numeric_limits<float>::max());
+    case PixelFormat::Int8:
+    case PixelFormat::Int16:
+    case PixelFormat::Int24:
+    case PixelFormat::Int32:
+        return -std::ldexp(1.0, bits - 1);
+    default:
+        return 0.0;
+    }
+}
+
 double ImageBuffer::dynamicRangeMax() const noexcept {
     if (!storage_) return 255.0;
-    if (storage_->format == PixelFormat::Gray8) return 255.0;
-    if (storage_->format == PixelFormat::Gray16) {
-        const int bits = std::clamp(storage_->validBits, 8, 16);
-        return static_cast<double>((1U << bits) - 1U);
+    if (native) return native->maximum();
+    const int bits = clampValidBitsForFormat(storage_->format, storage_->validBits);
+    switch (storage_->format) {
+    case PixelFormat::Gray8:
+    case PixelFormat::Gray16:
+    case PixelFormat::UInt24:
+    case PixelFormat::UInt32:
+        return std::ldexp(1.0, bits) - 1.0;
+    case PixelFormat::Int8:
+    case PixelFormat::Int16:
+    case PixelFormat::Int24:
+    case PixelFormat::Int32:
+        return std::ldexp(1.0, bits - 1) - 1.0;
+    case PixelFormat::Float32:
+        return static_cast<double>(std::numeric_limits<float>::max());
+    case PixelFormat::Invalid:
+    default:
+        return 65535.0;
     }
-    return 65535.0;
+}
+
+ImageBuffer ImageBuffer::fromNativePlane(io::NativePlane plane, IntensitySemantics semantics) {
+    if (!plane || plane->width <= 0 || plane->height <= 0) return {};
+    const PixelFormat fmt = fromRawPixelType(plane->type);
+    const void *ptr = plane->nativeDataPtr();
+    const std::size_t stride = plane->nativeRowStrideBytes();
+    if (!ptr || fmt == PixelFormat::Invalid) return {};
+    ImageBuffer buf = wrapExternalOwner(
+        plane->width, plane->height, stride, fmt, plane->bits, semantics, ptr, plane);
+    buf.native = std::move(plane);
+    return buf;
+}
+
+ImageBuffer ImageBuffer::withNativeMetadata(const io::ImageDataDescriptor *templateMeta) const {
+    if (isNull()) return {};
+    ImageBuffer copy = *this;
+    auto desc = std::make_shared<io::ImageDataDescriptor>();
+    if (templateMeta) {
+        desc->spacing = templateMeta->spacing;
+        desc->origin = templateMeta->origin;
+        desc->axes = templateMeta->axes;
+        desc->positioned = templateMeta->positioned;
+        desc->series = templateMeta->series;
+        desc->unit = templateMeta->unit;
+    }
+    desc->type = toRawPixelType(format());
+    desc->width = width();
+    desc->height = height();
+    desc->bits = clampValidBitsForFormat(format(), validBits());
+    if (format() == PixelFormat::Gray8 || format() == PixelFormat::Gray16) {
+        desc->counts = toQImage();
+    } else if (static_cast<std::int64_t>(width()) * height() <= 16LL * 1024 * 1024) {
+        const std::size_t rowBytes = static_cast<std::size_t>(width()) * static_cast<std::size_t>(desc->stride());
+        desc->storage.resize(static_cast<qsizetype>(rowBytes * static_cast<std::size_t>(height())));
+        for (int y = 0; y < height(); ++y) {
+            std::memcpy(desc->storage.data() + static_cast<qsizetype>(static_cast<std::size_t>(y) * rowBytes),
+                        constRowPtr(y), rowBytes);
+        }
+    } else {
+        // Do not attach a NativePlane without valid pixel backing (avoids OOB value() reads on >16M px images)
+        copy.native.reset();
+        return copy;
+    }
+    // Keep commit/load O(1) on the UI thread for large images; ImageDocument computes
+    // exact double-precision range/statistics asynchronously in the background.
+    if (static_cast<std::int64_t>(width()) * height() <= 65536) {
+        for (int y = 0; y < height(); ++y) {
+            for (int x = 0; x < width(); ++x) {
+                double v = 0.0;
+                if (samplePixel(x, y, &v)) desc->observe(v);
+            }
+        }
+    }
+    copy.native = std::move(desc);
+    return copy;
+}
+
+cv::Mat ImageBuffer::analysisMat() const {
+    if (isNull()) return {};
+    const PixelFormat fmt = format();
+    if (fmt == PixelFormat::Gray8 || fmt == PixelFormat::Gray16 ||
+        fmt == PixelFormat::Int8 || fmt == PixelFormat::Int16 ||
+        fmt == PixelFormat::Int24 || fmt == PixelFormat::UInt24 ||
+        fmt == PixelFormat::Int32 || fmt == PixelFormat::Float32) {
+        return readOnlyMatView();
+    }
+    // UInt32 cannot fit in signed CV_32SC1 without wrapping values >= 2^31; use exact CV_64FC1!
+    cv::Mat values(height(), width(), CV_64FC1);
+    for (int y = 0; y < height(); ++y) {
+        auto *dst = values.ptr<double>(y);
+        const auto *src = reinterpret_cast<const std::uint32_t *>(constRowPtr(y));
+        for (int x = 0; x < width(); ++x) {
+            dst[x] = static_cast<double>(src[x]);
+        }
+    }
+    return values;
 }
 
 cv::Mat ImageBuffer::readOnlyMatView() const {
     if (isNull()) return {};
+    if (storage_->format == PixelFormat::UInt32) {
+        return analysisMat();
+    }
     return cv::Mat(storage_->height, storage_->width,
                    pixelFormatCvType(storage_->format),
                    const_cast<std::uint8_t *>(storage_->data),
@@ -94,8 +299,6 @@ QImage ImageBuffer::toQImage() const {
         const QImage::Format qFmt = (storage_->format == PixelFormat::Gray16)
                                         ? QImage::Format_Grayscale16
                                         : QImage::Format_Grayscale8;
-        // Retain shared_ptr<const Storage> inside QImage cleanup so QImage stays safe
-        // even after this ImageBuffer handle is destroyed; Qt CoW detaches if mutated.
         auto *holder = new std::shared_ptr<const Storage>(storage_);
         return QImage(
             storage_->data,
@@ -106,23 +309,47 @@ QImage ImageBuffer::toQImage() const {
             [](void *p) { delete static_cast<std::shared_ptr<const Storage> *>(p); },
             holder);
     }
-    // Float32: convert explicitly with clamping to 16-bit grayscale (never silent 8-bit saturation!)
-    const cv::Mat f32 = readOnlyMatView();
-    double mn = 0.0, mx = 0.0;
-    cv::minMaxLoc(f32, &mn, &mx);
-    cv::Mat u16;
-    if (mx <= 1.0001 && mn >= -0.0001) {
-        cv::Mat clamped;
-        cv::threshold(f32, clamped, 0.0, 0.0, cv::THRESH_TOZERO);
-        cv::threshold(clamped, clamped, 1.0, 1.0, cv::THRESH_TRUNC);
-        clamped.convertTo(u16, CV_16U, 65535.0);
-    } else {
-        cv::Mat clamped;
-        cv::threshold(f32, clamped, 0.0, 0.0, cv::THRESH_TOZERO);
-        cv::threshold(clamped, clamped, 65535.0, 65535.0, cv::THRESH_TRUNC);
-        clamped.convertTo(u16, CV_16U);
+    if (native && native->hasPixelData() && native->finite > 0) {
+        return native->display();
     }
-    return proc::cvMatToQImageCopy(u16);
+    // Map finite native range to 16-bit grayscale QImage for legacy QImage consumers
+    const int w = storage_->width;
+    const int h = storage_->height;
+    double mn = std::numeric_limits<double>::infinity();
+    double mx = -std::numeric_limits<double>::infinity();
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            double v = 0.0;
+            if (samplePixel(x, y, &v) && std::isfinite(v)) {
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        }
+    }
+    QImage out(w, h, QImage::Format_Grayscale16);
+    if (out.isNull()) return {};
+    if (!std::isfinite(mn) || !std::isfinite(mx)) {
+        out.fill(0);
+        return out;
+    }
+    const bool unitFloat = (storage_->format == PixelFormat::Float32 && mx <= 1.0001 && mn >= -0.0001);
+    const double lo = unitFloat ? 0.0 : mn;
+    const double hi = unitFloat ? 1.0 : mx;
+    const double span = (hi > lo) ? (hi - lo) : 1.0;
+    const double invSpan = 65535.0 / span;
+    for (int y = 0; y < h; ++y) {
+        auto *dst = reinterpret_cast<quint16 *>(out.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            double v = 0.0;
+            samplePixel(x, y, &v);
+            if (!std::isfinite(v) || hi <= lo) {
+                dst[x] = 0;
+            } else {
+                dst[x] = static_cast<quint16>(std::clamp((v - lo) * invSpan, 0.0, 65535.0) + 0.5);
+            }
+        }
+    }
+    return out;
 }
 
 bool ImageBuffer::samplePixel(int x, int y, double *outValue) const noexcept {
@@ -140,6 +367,20 @@ bool ImageBuffer::samplePixel(int x, int y, double *outValue) const noexcept {
         break;
     case PixelFormat::Float32:
         v = static_cast<double>(reinterpret_cast<const float *>(row)[x]);
+        break;
+    case PixelFormat::Int8:
+        v = static_cast<double>(reinterpret_cast<const std::int8_t *>(row)[x]);
+        break;
+    case PixelFormat::Int16:
+        v = static_cast<double>(reinterpret_cast<const std::int16_t *>(row)[x]);
+        break;
+    case PixelFormat::Int24:
+    case PixelFormat::Int32:
+        v = static_cast<double>(reinterpret_cast<const std::int32_t *>(row)[x]);
+        break;
+    case PixelFormat::UInt24:
+    case PixelFormat::UInt32:
+        v = static_cast<double>(reinterpret_cast<const std::uint32_t *>(row)[x]);
         break;
     case PixelFormat::Invalid:
         return false;
@@ -241,7 +482,7 @@ ImageBuffer ImageBuffer::wrapExternalOwner(int width,
     st->height = height;
     st->strideBytes = strideBytes;
     st->format = format;
-    st->validBits = validBits > 0 ? validBits : defaultValidBitsForFormat(format);
+    st->validBits = clampValidBitsForFormat(format, validBits);
     st->semantics = semantics;
     st->data = static_cast<const std::uint8_t *>(data);
     st->owner = std::move(owner);

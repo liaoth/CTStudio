@@ -116,13 +116,17 @@ void ImageWindow::commitFilterResultUndoable(const proc::FilterExecutionResult &
     if (!document_ || !res.ok) return;
     imaging::ImageBuffer outBuf;
     if (!res.outputMat.empty()) {
+        const int outBits = (res.outputMat.depth() == CV_32F) ? 32
+                            : (res.outputMat.depth() == CV_8U || res.outputMat.depth() == CV_8S) ? 8
+                            : validBits;
         outBuf = imaging::ImageBuffer::fromCvMatCopy(
-            res.outputMat, validBits, imaging::IntensitySemantics::NormalizedLinear);
+            res.outputMat, outBits, imaging::IntensitySemantics::NormalizedLinear);
     } else if (!res.outputImage.isNull()) {
         outBuf = imaging::ImageBuffer::fromQImage(
             res.outputImage, validBits, imaging::IntensitySemantics::NormalizedLinear);
     }
     if (outBuf.isNull()) return;
+    outBuf = outBuf.withNativeMetadata(document_->rawBuffer().native.get());
     document_->commitWorkingBufferUndoable(std::move(outBuf), res.algorithmName, res.summary, true);
 }
 
@@ -164,8 +168,14 @@ bool ImageWindow::requestFilterPreview(
     sub.work = [algo, input, params](const imaging::JobExecutionContext &ctx,
                                     imaging::JobOutcome &out) {
         if (ctx.isCanceled()) { out.canceled = true; return; }
-        // Unverified algorithms receive their own copy, just like formal filters.
-        const cv::Mat src = algo->isInputReadOnly() ? input.readOnlyMatView() : input.cloneToCvMat();
+        cv::Mat src;
+        if (input.format() == imaging::PixelFormat::Gray8 ||
+            input.format() == imaging::PixelFormat::Gray16 ||
+            input.format() == imaging::PixelFormat::Float32) {
+            src = algo->isInputReadOnly() ? input.readOnlyMatView() : input.cloneToCvMat();
+        } else {
+            input.analysisMat().convertTo(src, CV_32FC1);
+        }
         auto result = std::make_shared<proc::FilterExecutionResult>(
             algo->execute(src, params, ctx.toFilterContext(true)));
         out.ok = result->ok && !result->canceled && !ctx.isCanceled();
@@ -185,13 +195,17 @@ bool ImageWindow::requestFilterPreview(
         result.canceled = out.canceled;
         if (result.errorMessage.isEmpty()) result.errorMessage = out.errorMessage;
         if (result.ok) {
+            const int outBits = (!result.outputMat.empty() && result.outputMat.depth() == CV_32F) ? 32 : validBits;
             auto buffer = !result.outputMat.empty()
-                ? imaging::ImageBuffer::fromCvMatCopy(result.outputMat, validBits,
+                ? imaging::ImageBuffer::fromCvMatCopy(result.outputMat, outBits,
                                                      imaging::IntensitySemantics::NormalizedLinear)
                 : imaging::ImageBuffer::fromQImage(result.outputImage, validBits,
                                                   imaging::IntensitySemantics::NormalizedLinear);
             if (buffer.isNull()) result.ok = false;
-            else guard->canvas_->setFilterPreviewBuffer(std::move(buffer));
+            else {
+                buffer = buffer.withNativeMetadata(guard->document_->rawBuffer().native.get());
+                guard->canvas_->setFilterPreviewBuffer(std::move(buffer));
+            }
         }
         if (onFinished) onFinished(result);
     };
@@ -252,17 +266,23 @@ bool ImageWindow::applyFilterAsync(
                                         imaging::JobOutcome &out) {
         imaging::ScratchBufferPool::Lease scratchLease;
         cv::Mat srcMat;
-        if (algo->isInputReadOnly()) {
-            srcMat = inputBuf.readOnlyMatView();
-        } else {
-            scratchLease = imaging::ScratchBufferPool::instance().acquire(
-                inputBuf.height(), inputBuf.width(), inputBuf.cvType());
-            if (!scratchLease.mat().empty()) {
-                inputBuf.readOnlyMatView().copyTo(scratchLease.mat());
-                srcMat = scratchLease.mat();
+        if (inputBuf.format() == imaging::PixelFormat::Gray8 ||
+            inputBuf.format() == imaging::PixelFormat::Gray16 ||
+            inputBuf.format() == imaging::PixelFormat::Float32) {
+            if (algo->isInputReadOnly()) {
+                srcMat = inputBuf.readOnlyMatView();
             } else {
-                srcMat = inputBuf.cloneToCvMat();
+                scratchLease = imaging::ScratchBufferPool::instance().acquire(
+                    inputBuf.height(), inputBuf.width(), inputBuf.cvType());
+                if (!scratchLease.mat().empty()) {
+                    inputBuf.readOnlyMatView().copyTo(scratchLease.mat());
+                    srcMat = scratchLease.mat();
+                } else {
+                    srcMat = inputBuf.cloneToCvMat();
+                }
             }
+        } else {
+            inputBuf.analysisMat().convertTo(srcMat, CV_32FC1);
         }
         const auto fctx = ctx.toFilterContext(/*skipQImageCopy=*/true);
         auto res = std::make_shared<proc::FilterExecutionResult>(algo->execute(srcMat, params, fctx));

@@ -165,114 +165,152 @@ CachedBufferStats computeBufferStats(const ImageBuffer &buffer, int numBins) {
     const int w = buffer.width();
     const int h = buffer.height();
     const PixelFormat fmt = buffer.format();
-    const double maxV = (fmt == PixelFormat::Gray8) ? 255.0 : 65535.0;
-    const int vb = std::clamp(buffer.validBits(), 8, 16);
-    const double satThresh = (fmt == PixelFormat::Gray8)
-                                 ? 254.0
-                                 : static_cast<double>(((1U << vb) - 1U) * 995U / 1000U);
-    st.rangeMax = maxV;
+    const bool simpleUnsigned = (fmt == PixelFormat::Gray8 || fmt == PixelFormat::Gray16);
+    const double typeMax = buffer.dynamicRangeMax();
+    const double satThresh = (fmt == PixelFormat::Float32)
+                                 ? std::numeric_limits<double>::infinity()
+                                 : (fmt == PixelFormat::Gray8
+                                        ? 254.0
+                                        : (typeMax > 0.0 ? typeMax * 0.995 : typeMax));
 
-    // Partition into horizontal stripes for lock-free local accumulation + reduction
-    // using bounded ScratchBufferPool to avoid per-frame histogram heap churn.
+    auto readRowVal = [](const std::uint8_t *row, PixelFormat f, int x) noexcept -> double {
+        switch (f) {
+        case PixelFormat::Gray8:   return static_cast<double>(row[x]);
+        case PixelFormat::Int8:    return static_cast<double>(reinterpret_cast<const std::int8_t *>(row)[x]);
+        case PixelFormat::Gray16:  return static_cast<double>(reinterpret_cast<const std::uint16_t *>(row)[x]);
+        case PixelFormat::Int16:   return static_cast<double>(reinterpret_cast<const std::int16_t *>(row)[x]);
+        case PixelFormat::Int24:
+        case PixelFormat::Int32:   return static_cast<double>(reinterpret_cast<const std::int32_t *>(row)[x]);
+        case PixelFormat::UInt24:
+        case PixelFormat::UInt32:  return static_cast<double>(reinterpret_cast<const std::uint32_t *>(row)[x]);
+        case PixelFormat::Float32: return static_cast<double>(reinterpret_cast<const float *>(row)[x]);
+        case PixelFormat::Invalid:
+        default: return 0.0;
+        }
+    };
+
     const int numStripes = std::max(1, std::min(h, cv::getNumThreads() * 2));
     struct LocalAccum {
-        double minV = std::numeric_limits<double>::max();
-        double maxV = -std::numeric_limits<double>::max();
-        double sum = 0.0;
-        double sumSq = 0.0;
+        double minV = std::numeric_limits<double>::infinity();
+        double maxV = -std::numeric_limits<double>::infinity();
+        double mean = 0.0;
+        double m2 = 0.0;
         std::uint64_t sat = 0;
         std::uint64_t count = 0;
+        std::uint64_t invalid = 0;
     };
     std::vector<LocalAccum> locals(static_cast<std::size_t>(numStripes));
-    auto histScratch = ScratchBufferPool::instance().acquire(numStripes, bins, CV_32SC1);
-    cv::Mat &histMat = histScratch.mat();
-    histMat.setTo(0);
-
     const int rowsPerStripe = (h + numStripes - 1) / numStripes;
-    const double invMax = 1.0 / std::max(1.0, maxV);
 
+    // Pass 1: exact parallel double-precision min/max/Welford mean & M2/saturation/invalid count
     cv::parallel_for_(cv::Range(0, numStripes), [&](const cv::Range &range) {
         for (int s = range.start; s < range.end; ++s) {
             const int y0 = s * rowsPerStripe;
             const int y1 = std::min(h, y0 + rowsPerStripe);
             if (y0 >= y1) continue;
             auto &acc = locals[static_cast<std::size_t>(s)];
-            auto *stripeHist = reinterpret_cast<std::uint32_t *>(histMat.ptr<std::int32_t>(s));
             for (int y = y0; y < y1; ++y) {
                 const std::uint8_t *row = buffer.constRowPtr(y);
-                if (fmt == PixelFormat::Gray16) {
-                    const auto *p16 = reinterpret_cast<const std::uint16_t *>(row);
-                    for (int x = 0; x < w; ++x) {
-                        const double v = static_cast<double>(p16[x]);
-                        acc.minV = std::min(acc.minV, v);
-                        acc.maxV = std::max(acc.maxV, v);
-                        acc.sum += v;
-                        acc.sumSq += v * v;
-                        if (v >= satThresh) ++acc.sat;
-                        const int b = std::clamp(static_cast<int>(v * invMax * (bins - 1)), 0, bins - 1);
-                        ++stripeHist[static_cast<std::size_t>(b)];
+                for (int x = 0; x < w; ++x) {
+                    const double v = readRowVal(row, fmt, x);
+                    if (!std::isfinite(v)) {
+                        ++acc.invalid;
+                        continue;
                     }
-                    acc.count += static_cast<std::uint64_t>(w);
-                } else if (fmt == PixelFormat::Gray8) {
-                    for (int x = 0; x < w; ++x) {
-                        const double v = static_cast<double>(row[x]);
-                        acc.minV = std::min(acc.minV, v);
-                        acc.maxV = std::max(acc.maxV, v);
-                        acc.sum += v;
-                        acc.sumSq += v * v;
-                        if (v >= satThresh) ++acc.sat;
-                        const int b = std::clamp(static_cast<int>(v * invMax * (bins - 1)), 0, bins - 1);
-                        ++stripeHist[static_cast<std::size_t>(b)];
-                    }
-                    acc.count += static_cast<std::uint64_t>(w);
-                } else {
-                    const auto *pf = reinterpret_cast<const float *>(row);
-                    for (int x = 0; x < w; ++x) {
-                        const double v = static_cast<double>(pf[x]);
-                        if (!std::isfinite(v)) continue;
-                        acc.minV = std::min(acc.minV, v);
-                        acc.maxV = std::max(acc.maxV, v);
-                        acc.sum += v;
-                        acc.sumSq += v * v;
-                        if (v >= satThresh) ++acc.sat;
-                        const double norm = std::clamp(v * invMax, 0.0, 1.0);
-                        const int b = std::clamp(static_cast<int>(norm * (bins - 1)), 0, bins - 1);
-                        ++stripeHist[static_cast<std::size_t>(b)];
-                        ++acc.count;
-                    }
+                    if (v < acc.minV) acc.minV = v;
+                    if (v > acc.maxV) acc.maxV = v;
+                    ++acc.count;
+                    const double delta = v - acc.mean;
+                    acc.mean += delta / static_cast<double>(acc.count);
+                    acc.m2 += delta * (v - acc.mean);
+                    if (v >= satThresh) ++acc.sat;
                 }
             }
         }
     });
 
-    double gMin = std::numeric_limits<double>::max();
-    double gMax = -std::numeric_limits<double>::max();
-    double gSum = 0.0;
-    double gSumSq = 0.0;
+    // Chan's parallel merge of Welford accumulators
+    double gMin = std::numeric_limits<double>::infinity();
+    double gMax = -std::numeric_limits<double>::infinity();
+    double gMean = 0.0;
+    double gM2 = 0.0;
     std::uint64_t gSat = 0;
     std::uint64_t gCount = 0;
+    std::uint64_t gInvalid = 0;
     for (int s = 0; s < numStripes; ++s) {
         const auto &acc = locals[static_cast<std::size_t>(s)];
+        gInvalid += acc.invalid;
         if (acc.count == 0) continue;
-        gMin = std::min(gMin, acc.minV);
-        gMax = std::max(gMax, acc.maxV);
-        gSum += acc.sum;
-        gSumSq += acc.sumSq;
+        if (acc.minV < gMin) gMin = acc.minV;
+        if (acc.maxV > gMax) gMax = acc.maxV;
         gSat += acc.sat;
-        gCount += acc.count;
+        if (gCount == 0) {
+            gMean = acc.mean;
+            gM2 = acc.m2;
+            gCount = acc.count;
+        } else {
+            const double delta = acc.mean - gMean;
+            const std::uint64_t combined = gCount + acc.count;
+            gMean += delta * (static_cast<double>(acc.count) / static_cast<double>(combined));
+            gM2 += acc.m2 + delta * delta * (static_cast<double>(gCount) * static_cast<double>(acc.count) /
+                                             static_cast<double>(combined));
+            gCount = combined;
+        }
+    }
+    st.finiteCount = gCount;
+    st.invalidCount = gInvalid;
+    if (gCount == 0) return st;
+
+    // Histogram range: preserve [0, 255]/[0, 65535] for Gray8/Gray16, use finite [gMin, gMax] for signed/wide/float
+    double histLo = simpleUnsigned ? 0.0 : gMin;
+    double histHi = simpleUnsigned ? (fmt == PixelFormat::Gray8 ? 255.0 : 65535.0) : gMax;
+    if (!simpleUnsigned && !(histHi > histLo)) {
+        histLo = gMin - 0.5;
+        histHi = gMax + 0.5;
+    }
+    st.rangeMin = histLo;
+    st.rangeMax = histHi;
+    const double rawSpan = histHi - histLo;
+    const bool useHalf = !std::isfinite(rawSpan);
+    const double halfLo = histLo * 0.5;
+    const double span = useHalf ? std::max(1e-12, histHi * 0.5 - halfLo) : std::max(1e-12, rawSpan);
+    const double invSpan = 1.0 / span;
+
+    // Pass 2: parallel histogram binning over [histLo, histHi]
+    auto histScratch = ScratchBufferPool::instance().acquire(numStripes, bins, CV_32SC1);
+    cv::Mat &histMat = histScratch.mat();
+    histMat.setTo(0);
+    cv::parallel_for_(cv::Range(0, numStripes), [&](const cv::Range &range) {
+        for (int s = range.start; s < range.end; ++s) {
+            const int y0 = s * rowsPerStripe;
+            const int y1 = std::min(h, y0 + rowsPerStripe);
+            if (y0 >= y1) continue;
+            auto *stripeHist = reinterpret_cast<std::uint32_t *>(histMat.ptr<std::int32_t>(s));
+            for (int y = y0; y < y1; ++y) {
+                const std::uint8_t *row = buffer.constRowPtr(y);
+                for (int x = 0; x < w; ++x) {
+                    const double v = readRowVal(row, fmt, x);
+                    if (!std::isfinite(v)) continue;
+                    const double norm = useHalf ? ((v * 0.5 - halfLo) * invSpan) : ((v - histLo) * invSpan);
+                    const int b = std::clamp(static_cast<int>(norm * (bins - 1)), 0, bins - 1);
+                    ++stripeHist[static_cast<std::size_t>(b)];
+                }
+            }
+        }
+    });
+
+    for (int s = 0; s < numStripes; ++s) {
         const auto *stripeHist = reinterpret_cast<const std::uint32_t *>(histMat.ptr<std::int32_t>(s));
         for (int b = 0; b < bins; ++b) {
             st.hist256[static_cast<std::size_t>(b)] += stripeHist[static_cast<std::size_t>(b)];
         }
     }
-    if (gCount == 0) return st;
 
     st.valid = true;
     st.minVal = gMin;
     st.maxVal = gMax;
-    st.meanVal = gSum / static_cast<double>(gCount);
-    const double var = std::max(0.0, gSumSq / static_cast<double>(gCount) - st.meanVal * st.meanVal);
-    st.stdDev = std::sqrt(var);
+    st.meanVal = gMean;
+    st.stdDev = std::sqrt(std::max(0.0, gM2 / static_cast<double>(gCount)));
     st.saturatedRatio = static_cast<double>(gSat) / static_cast<double>(gCount);
 
     for (int b = 0; b < bins; ++b) {
@@ -286,10 +324,11 @@ CachedBufferStats computeBufferStats(const ImageBuffer &buffer, int numBins) {
         for (int b = 0; b < bins; ++b) {
             cum += static_cast<double>(st.hist256[static_cast<std::size_t>(b)]);
             if (cum >= target) {
-                return (static_cast<double>(b) / std::max(1, bins - 1)) * maxV;
+                const double frac = static_cast<double>(b) / std::max(1, bins - 1);
+                return useHalf ? ((halfLo + frac * span) * 2.0) : (histLo + frac * span);
             }
         }
-        return maxV;
+        return histHi;
     };
     st.p05Val = quantileAt(0.05);
     st.medianVal = quantileAt(0.50);
@@ -338,8 +377,17 @@ void ImageDocument::loadFromLoadedImage(const io::LoadedCtImage &loaded,
     latestLiveBundle_.reset();
     cachedStats_ = {};
 
-    const auto buf = ImageBuffer::fromQImage(loaded.image, loaded.validBits,
-                                             IntensitySemantics::RawDetectorCounts);
+    ImageBuffer buf;
+    if (loaded.native) {
+        buf = ImageBuffer::fromNativePlane(loaded.native, IntensitySemantics::RawDetectorCounts);
+    }
+    if (buf.isNull()) {
+        buf = ImageBuffer::fromQImage(loaded.image, std::min(16, loaded.validBits),
+                                      IntensitySemantics::RawDetectorCounts);
+        if (!buf.isNull() && !buf.native) {
+            buf = buf.withNativeMetadata(nullptr);
+        }
+    }
     rawBuffer_ = buf;
     workingBuffer_ = buf;
     hasProcessedWorking_ = false;
@@ -399,6 +447,9 @@ void ImageDocument::loadFromMemoryBuffer(ImageBuffer buffer,
     latestLiveBundle_.reset();
     cachedStats_ = {};
 
+    if (!buffer.isNull() && !buffer.native) {
+        buffer = buffer.withNativeMetadata(nullptr);
+    }
     rawBuffer_ = buffer;
     workingBuffer_ = std::move(buffer);
     hasProcessedWorking_ = false;
@@ -561,6 +612,9 @@ bool ImageDocument::commitWorkingBufferUndoable(ImageBuffer newWorking,
     if (newWorking.isNull() || !hasImage()) return false;
     // LiveStream documents NEVER accumulate pixel undo history (must freeze to snapshot first!)
     if (sourceKind_ == DocumentSourceKind::LiveStream) return false;
+    if (!newWorking.native) {
+        newWorking = newWorking.withNativeMetadata(rawBuffer_.native.get());
+    }
 
     history_.pushAndExecute(std::make_unique<WorkingBufferCommand>(
         this, commandTitle,
@@ -698,7 +752,7 @@ void ImageDocument::addMeasurementDirect(proc::MeasurementItem item) {
                 proc::recomputeMeasurement(item, cv::Mat(), edgeOptions_);
             }
         } else {
-            proc::recomputeMeasurement(item, workingBuffer_.readOnlyMatView(), edgeOptions_);
+            proc::recomputeMeasurement(item, workingBuffer_.analysisMat(), edgeOptions_);
         }
     }
     if (item.id == 0) {
@@ -727,7 +781,7 @@ void ImageDocument::replaceMeasurementDirect(const proc::MeasurementItem &item) 
                     m.roiStats.cnr = 0.0;
                     proc::recomputeMeasurement(m, cv::Mat(), edgeOptions_);
                 } else {
-                    proc::recomputeMeasurement(m, workingBuffer_.readOnlyMatView(), edgeOptions_);
+                    proc::recomputeMeasurement(m, workingBuffer_.analysisMat(), edgeOptions_);
                 }
             }
             if (!onMetrologyRecomputeNeeded && cnrReferenceId_ != 0) {
@@ -835,7 +889,7 @@ void ImageDocument::clearMeasurementsUndoable() {
 
 void ImageDocument::recomputeMeasurementsSync() {
     if (measurements_.empty() || workingBuffer_.isNull()) return;
-    const cv::Mat mat = workingBuffer_.readOnlyMatView();
+    const cv::Mat mat = workingBuffer_.analysisMat();
     for (auto &m : measurements_) {
         if (m.kind == proc::MeasurementKind::Line) {
             m.autoEdgeEnabled = edgeOptions_.enabled;

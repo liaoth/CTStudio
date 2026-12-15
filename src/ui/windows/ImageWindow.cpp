@@ -1,3 +1,5 @@
+#include "io/ImageCodecRegistry.h"
+#include <QTemporaryDir>
 #include "ui/windows/ImageWindow.h"
 
 #include "AppSettings.h"
@@ -134,6 +136,41 @@ bool writeAndVerifyLosslessWorkingFile(const QString &path,
         return false;
     }
 
+    if (auto d = workingBuf.native; d && d->counts.isNull()) {
+        if (suffix == "png" || !io::ImageCodecRegistry::supports("tif", d->type)) {
+            if (error)
+                *error = QCoreApplication::translate(
+                    "CtStudio",
+                    "This format cannot losslessly save original pixels. Use Batch Conversion to choose a target pixel type.");
+            return false;
+        }
+        QTemporaryDir temp(target.dir().filePath(".ct-save-XXXXXX"));
+        if (!temp.isValid())
+            return false;
+        const auto staged = temp.filePath("pixels.tif");
+        io::EncodedImage a;
+        a.geometry = *d;
+        a.bytes = d->storage;
+        QString reason;
+        io::LoadedCtImage verified;
+        if (!io::ImageCodecRegistry::write(staged, a, reason) ||
+            !io::loadCtImageFile(staged, &verified, &reason) || !verified.native ||
+            verified.native->type != d->type || verified.native->storage != d->storage) {
+            if (error)
+                *error = reason;
+            return false;
+        }
+        QFile file(staged);
+        QSaveFile output(path);
+        if (!file.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly))
+            return false;
+        while (!file.atEnd()) {
+            const auto bytes = file.read(1024 * 1024);
+            if (bytes.isEmpty() || output.write(bytes) != bytes.size())
+                return false;
+        }
+        return output.commit();
+    }
     const QImage image = workingBuf.toQImage();
     if (image.isNull()) {
         if (error) *error = QCoreApplication::translate("CtStudio", "Failed to convert working image data");
@@ -349,9 +386,10 @@ void ImageWindow::applyInvert() {
 
 void ImageWindow::resetWindowLevel() {
     if (!canvas_ || !canvas_->hasImage()) return;
-    const double maximum = canvas_->maximumRawValue();
+    canvas_->applyWindowLevelFullTypeRange();
+    auto st = canvas_->viewState();
     const double defaultGamma = std::clamp(AppSettings::instance().defaultGamma(), 0.05, 10.0);
-    canvas_->applyWindowLevel(maximum * 0.5, maximum + 1.0, defaultGamma,
+    canvas_->applyWindowLevel(st.center, st.width, defaultGamma,
                               invert_ && invert_->isChecked());
 }
 
@@ -375,6 +413,12 @@ bool ImageWindow::openFile(const QString &path, const QString &title,
         if (error) *error = loadError;
         return false;
     }
+    return openDecoded(path, title, loaded);
+}
+
+bool ImageWindow::openDecoded(const QString &path, const QString &title, const io::LoadedCtImage &loaded) {
+    if (!document_ || !canvas_ || loaded.image.isNull())
+        return false;
     cancelRunningFilter();
     stopLivePipelineAsync();
     liveRecursiveFilter_.reset();
@@ -711,7 +755,7 @@ bool ImageWindow::restoreSource(const QJsonObject &source, QString *error) {
             ro.height = rawObj.value(QStringLiteral("height")).toInt(ro.height);
             const int pt = rawObj.value(QStringLiteral("pixelType")).toInt(static_cast<int>(ro.pixelType));
             if (pt >= static_cast<int>(io::RawPixelType::UInt8) &&
-                pt <= static_cast<int>(io::RawPixelType::Float32)) {
+                pt <= static_cast<int>(io::RawPixelType::Int32)) {
                 ro.pixelType = static_cast<io::RawPixelType>(pt);
             }
             ro.bigEndian = rawObj.value(QStringLiteral("bigEndian")).toBool(ro.bigEndian);
@@ -828,6 +872,36 @@ QString ImageWindow::statusText() const {
     if (hasError_) return statusError_;
     if (!hasImage()) return QCoreApplication::translate("CtStudio", "No image opened");
     const auto state = canvas_->viewState();
+    const auto &buf = canvas_->activeBuffer();
+    if (auto d = buf.native) {
+        auto number = [](double v) { return QString::number(v, 'g', 12); };
+        const bool useCal = canvas_->useCalibratedDisplay() && d->hasCalibration();
+        const double slope = useCal ? d->slope : 1.0;
+        const double intercept = useCal ? d->intercept : 0.0;
+        double actualLo = d->low * slope + intercept;
+        double actualHi = d->high * slope + intercept;
+        if (slope < 0.0) std::swap(actualLo, actualHi);
+        const double dispW = state.width * std::abs(slope);
+        const double dispL = state.center * slope + intercept;
+        const QString rangeStr = d->finite
+                                     ? (number(actualLo) + QStringLiteral("～") + number(actualHi))
+                                     : QStringLiteral("—");
+        const QString typeStr = d->isFloat()
+                                    ? QStringLiteral("±3.4e38")
+                                    : (number(d->minimum()) + QStringLiteral("～") + number(d->maximum()));
+        QString out = QCoreApplication::translate(
+                          "CtStudio",
+                          "%1 × %2 | %3 | %4-bit | Type %5 | Actual %6 | W %7 | L %8")
+                          .arg(d->width)
+                          .arg(d->height)
+                          .arg(QString::fromLatin1(io::pixelInfo(d->type).name))
+                          .arg(d->bits)
+                          .arg(typeStr, rangeStr, number(dispW), number(dispL));
+        if (useCal) {
+            out += d->unit.isEmpty() ? QStringLiteral(" [Cal]") : (QStringLiteral(" [") + d->unit + QStringLiteral("]"));
+        }
+        return out;
+    }
     const QString sp = sourcePath();
     const QString name = sp.isEmpty() ? rawTitle() : fileDisplayName(sp);
     QString suffix;

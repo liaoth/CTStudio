@@ -69,8 +69,36 @@ private:
     ViewportRenderParams params_;
     OverlayPaintFn overlayPainter_;
 
+    struct ShaderLocs {
+        int ndcRect = -1;
+        int smooth = -1;
+        int imageTex = -1;
+        int lutTex = -1;
+        int rawScale = -1;
+        int isFloat = -1;
+        int low = -1;
+        int lowInt = -1;
+        int lowUint = -1;
+        int lowFrac = -1;
+        int invWidth = -1;
+        int invGamma = -1;
+        int invert = -1;
+        int highlightSat = -1;
+        int highlightLow = -1;
+        int highlightHigh = -1;
+        int highlightLowInt = -1;
+        int highlightHighInt = -1;
+        int highlightLowUint = -1;
+        int highlightHighUint = -1;
+    };
+
     std::unique_ptr<QOpenGLShaderProgram> program_;
+    std::unique_ptr<QOpenGLShaderProgram> programInt_;
+    std::unique_ptr<QOpenGLShaderProgram> programUint_;
     std::unique_ptr<QOpenGLShaderProgram> overlayProgram_;
+    ShaderLocs locFloat_;
+    ShaderLocs locInt_;
+    ShaderLocs locUint_;
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLuint imageTex_ = 0;
@@ -109,18 +137,7 @@ private:
     std::uint64_t textureUploadCount_ = 0;
     std::uint64_t glContextResetCount_ = 0;
 
-    // Cached uniform locations
-    int locNdcRect_ = -1;
-    int locImageTex_ = -1;
-    int locLutTex_ = -1;
-    int locRawScale_ = -1;
-    int locLow_ = -1;
-    int locInvWidth_ = -1;
-    int locInvGamma_ = -1;
-    int locInvert_ = -1;
-    int locHighlightSat_ = -1;
-    int locHighlightLow_ = -1;
-    int locHighlightHigh_ = -1;
+    // Cached overlay uniform location
     int locOverlayTex_ = -1;
 };
 

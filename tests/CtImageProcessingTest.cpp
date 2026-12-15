@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QThread>
 #include <QFile>
 #include <QFileSystemModel>
 #include <QImage>
@@ -2175,3 +2176,4 @@ int main(int argc, char **argv) {
     ct::logging::shutdown();
     return result;
 }
+

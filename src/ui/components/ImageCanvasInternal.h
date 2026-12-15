@@ -12,8 +12,11 @@ inline constexpr double kMinimumZoom = 0.02;
 inline constexpr double kMaximumZoom = 64.0;
 inline constexpr double kHandleHitRadiusPx = 9.0;
 
-inline double clampWindowWidth(double width, double maximum) {
-    return std::clamp(width, 1.0, std::max(1.0, maximum * 4.0));
+inline double clampWindowWidth(double width, double span, bool isFloat = false) {
+    const double minW = isFloat ? 1e-6 : 1.0;
+    const double maxW = std::max(minW, std::isfinite(span) ? span * 4.0 : 1e38);
+    if (!std::isfinite(width)) return std::max(minW, std::isfinite(span) ? span : 1.0);
+    return std::clamp(width, minW, maxW);
 }
 
 inline double pointToSegmentDistance(const QPointF &p, const QPointF &a, const QPointF &b) {

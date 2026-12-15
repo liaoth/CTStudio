@@ -439,7 +439,8 @@ void SettingsDialog::buildUi() {
     rawHeight_ = rawNumber(QCoreApplication::translate("CtStudio", "Height"), 1, 32768);
     rawHeader_ = rawNumber(QCoreApplication::translate("CtStudio", "Header bytes"), 0, 16777216);
     rawType_ = new QComboBox(this);
-    rawType_->addItems({QStringLiteral("UInt8"), QStringLiteral("UInt16"), QStringLiteral("Int16"), QStringLiteral("Float32")});
+    rawType_->addItems({QStringLiteral("UInt8"), QStringLiteral("UInt16"), QStringLiteral("Int16"),
+                        QStringLiteral("Float32"), "Int8", "UInt24", "Int24", "UInt32", "Int32"});
     raw.addRow(QCoreApplication::translate("CtStudio", "Pixel type"), {}, rawType_);
     rawEndian_ = new QCheckBox(this);
     raw.addRow(QCoreApplication::translate("CtStudio", "Big endian"), {}, rawEndian_);
@@ -1678,26 +1679,42 @@ void SettingsDialog::openForGroup(const QString &page, const QString &group) {
     if (group == t("Display Adjustments")) addLink(t("Histogram"), QStringLiteral("ct.display.wl_hist"));
     if (group == t("Appearance & Interaction")) addLink(t("Interaction"), QStringLiteral("ct.settings.interaction"));
     if (group == t("Diagnostics & About")) addLink(t("About"), QStringLiteral("ct.settings.about"));
-    const std::pair<const char *, const char *> targets[] = {
-        {"Display Adjustments", "ct.display.auto_wl"},
-        {"Appearance & Interaction", "ct.settings.open"}, {"Diagnostics & About", "ct.diag.bundle"},
-        {"Open & Import", "ct.image.open_raw"}, {"Save & Export", "ct.image.save"},
-        {"Sample Images", "ct.image.demo"}, {"Application", "ct.app.quit"},
-        {"Image Window", "ct.image.close"}, {"Zoom & Rotate", "ct.image.fit"},
-        {"Crosshair", "ct.image.crosshair"}, {"Histogram", "ct.display.wl_hist"},
-        {"Window / Level", "ct.display.auto_wl"}, {"Calibration & Averaging", "ct.calib.dark"},
-        {"Denoise", "ct.proc.denoise.mean"}, {"Contrast", "ct.proc.enhance.clahe"},
-        {"Sharpen", "ct.proc.enhance.usm"}, {"Frequency", "ct.proc.freq.fft"},
-        {"Morphology", "ct.proc.morph.ops"}, {"Restoration", "ct.proc.restore.deconv"},
-        {"Registration & Fusion", "ct.multi.register"}, {"Geometric Measurement", "ct.measure.pan"},
-        {"Edge Detection", "ct.measure.settings"}, {"Scale", "ct.measure.spacing"},
-        {"Split", "ct.workspace.split.right"}, {"Arrange Windows", "ct.workspace.save"},
-        {"Dock Panels", "ct.workspace.save"}, {"Results", "ct.measure.list"}, {"Layouts", "ct.workspace.save"},
-        {"Appearance", "ct.settings.open"}, {"Interaction", "ct.settings.interaction"},
-        {"Notifications", "ct.settings.notifications"}, {"Diagnostics", "ct.diag.bundle"},
-        {"About", "ct.settings.about"}, {"Shortcuts", "ct.settings.shortcuts"},
-        {"Safety & Status", "ct.acq.beamoff"}
-    };
+    const std::pair<const char *, const char *> targets[] = {{"Display Adjustments", "ct.display.auto_wl"},
+                                                             {"Appearance & Interaction", "ct.settings.open"},
+                                                             {"Diagnostics & About", "ct.diag.bundle"},
+                                                             {"Open & Import", "ct.image.open_raw"},
+                                                             {"Batch Processing", "ct.batch.convert"},
+                                                             {"Save & Export", "ct.image.save"},
+                                                             {"Sample Images", "ct.image.demo"},
+                                                             {"Application", "ct.app.quit"},
+                                                             {"Image Window", "ct.image.close"},
+                                                             {"Zoom & Rotate", "ct.image.fit"},
+                                                             {"Crosshair", "ct.image.crosshair"},
+                                                             {"Histogram", "ct.display.wl_hist"},
+                                                             {"Window / Level", "ct.display.auto_wl"},
+                                                             {"Calibration & Averaging", "ct.calib.dark"},
+                                                             {"Denoise", "ct.proc.denoise.mean"},
+                                                             {"Contrast", "ct.proc.enhance.clahe"},
+                                                             {"Sharpen", "ct.proc.enhance.usm"},
+                                                             {"Frequency", "ct.proc.freq.fft"},
+                                                             {"Morphology", "ct.proc.morph.ops"},
+                                                             {"Restoration", "ct.proc.restore.deconv"},
+                                                             {"Registration & Fusion", "ct.multi.register"},
+                                                             {"Geometric Measurement", "ct.measure.pan"},
+                                                             {"Edge Detection", "ct.measure.settings"},
+                                                             {"Scale", "ct.measure.spacing"},
+                                                             {"Split", "ct.workspace.split.right"},
+                                                             {"Arrange Windows", "ct.workspace.save"},
+                                                             {"Dock Panels", "ct.workspace.save"},
+                                                             {"Results", "ct.measure.list"},
+                                                             {"Layouts", "ct.workspace.save"},
+                                                             {"Appearance", "ct.settings.open"},
+                                                             {"Interaction", "ct.settings.interaction"},
+                                                             {"Notifications", "ct.settings.notifications"},
+                                                             {"Diagnostics", "ct.diag.bundle"},
+                                                             {"About", "ct.settings.about"},
+                                                             {"Shortcuts", "ct.settings.shortcuts"},
+                                                             {"Safety & Status", "ct.acq.beamoff"}};
     if (group == t("Devices")) reveal(deviceRefresh_);
     else if (group == t("Scan Control")) reveal(scanFlow_);
     else if (group == t("AEOS")) reveal(aeosMode_);
@@ -1722,6 +1739,8 @@ void SettingsDialog::openForCommand(const QString &id) {
     else if (id.startsWith(QStringLiteral("ct.log.")) || id.startsWith(QStringLiteral("ct.diag."))) reveal(logLevelCombo_);
     else if (id.startsWith(QStringLiteral("ct.workspace.")) || id.startsWith(QStringLiteral("ct.device.panel."))) reveal(restoreLayoutCheck_);
     else if (id.startsWith(QStringLiteral("ct.auth.")) || id == QStringLiteral("ct.acq.beamoff")) reveal(rbacSwitchBtn_);
+    else if (id.startsWith("ct.batch."))
+        reveal(exportDirectoryEdit_);
     else if (id.startsWith(QStringLiteral("ct.image.save"))) reveal(exportFormatCombo_);
     else if (id == QStringLiteral("ct.image.crosshair")) reveal(chDefaultOnCheck_);
     else if (id.startsWith(QStringLiteral("ct.image.sample")) || id == QStringLiteral("ct.image.demo")) reveal(fitNewImageCheck_);

@@ -21,7 +21,7 @@ set(CT_HAVE_ITK_BACKEND FALSE)
 if(CTSTUDIO_ENABLE_ITK)
     find_package(ITK CONFIG QUIET COMPONENTS
         ITKCommon ITKImageGrid ITKTransform ITKOptimizersv4
-        ITKRegistrationMethodsv4 ITKMetricsv4 ITKDeconvolution ITKFFT ITKSmoothing)
+        ITKRegistrationMethodsv4 ITKMetricsv4 ITKDeconvolution ITKFFT ITKSmoothing ITKIONIFTI ITKIOMeta ITKIOGDCM ITKIOTIFF)
     if(ITK_FOUND)
         set(CT_HAVE_ITK_BACKEND TRUE)
         message(STATUS "CTStudio: ITK ${ITK_VERSION} enabled for deconvolution & 2D registration")
@@ -332,10 +332,16 @@ target_link_libraries(ct_logging INTERFACE WorkbenchCore)
 # Widget-Free CT Image I/O Layer (Qt6::Gui + ZLIB only; no Qt6::Widgets!)
 # ---------------------------------------------------------------------------
 add_library(ct_image_io STATIC
+    src/io/ImageCodecRegistry.cpp
     src/io/CtImageCodec.cpp
     src/io/CtImageCodec.h)
 target_include_directories(ct_image_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_io PUBLIC Qt6::Gui PRIVATE ZLIB::ZLIB)
+if(CT_HAVE_ITK_BACKEND)
+    target_compile_definitions(ct_image_io PRIVATE CT_EXTENDED_IO)
+    target_link_libraries(ct_image_io PRIVATE ${ITK_LIBRARIES} ${ITKTIFF_LIBRARIES} ${ITKGDCM_LIBRARIES})
+    target_include_directories(ct_image_io SYSTEM PRIVATE ${ITK_INCLUDE_DIRS} ${TIFF_INCLUDE_DIR})
+endif()
 ct_enable_utf8(ct_image_io)
 set_target_properties(ct_image_io PROPERTIES DEBUG_POSTFIX "")
 
@@ -344,6 +350,11 @@ set_target_properties(ct_image_io PROPERTIES DEBUG_POSTFIX "")
 # (Widget-Free: strictly Qt6::Gui only, NO Qt6::Widgets!)
 # ---------------------------------------------------------------------------
 add_library(ct_image_processing STATIC
+    src/processing/BatchExecutionInternal.h
+    src/processing/BatchStorageScheduler.cpp
+    src/processing/BatchFramePipeline.cpp
+    src/processing/BatchCudaBridge.cpp
+    src/processing/BatchProcessing.cpp
     src/processing/CvQtBridge.h
     src/processing/ImageFilterFramework.h
     src/processing/ProcessingPresetStore.h
@@ -368,6 +379,25 @@ target_include_directories(ct_image_processing SYSTEM PUBLIC
 if(MSVC)
     set_source_files_properties(third_party/edges_subpix/EdgesSubPix.cpp
         PROPERTIES COMPILE_OPTIONS "/W3")
+endif()
+option(CTSTUDIO_BATCH_CUDA "Build precision-checked CUDA batch conversion" OFF)
+set(_ct_cuda_bin_dir "")
+if(CTSTUDIO_BATCH_CUDA)
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    set(CTSTUDIO_CUDA_ARCHITECTURES "75;86;89-real;89-virtual"
+        CACHE STRING "CUDA architectures for ct_batch_cuda (semicolon-separated)")
+    add_library(ct_batch_cuda STATIC src/processing/BatchCuda.cu src/processing/BatchCuda.h)
+    target_include_directories(ct_batch_cuda PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    set_target_properties(ct_batch_cuda PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_ARCHITECTURES "${CTSTUDIO_CUDA_ARCHITECTURES}"
+        AUTOMOC OFF)
+    target_compile_options(ct_batch_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+    target_link_libraries(ct_batch_cuda PUBLIC CUDA::cudart CUDA::cufft)
+    target_link_libraries(ct_image_processing PRIVATE ct_batch_cuda)
+    target_compile_definitions(ct_image_processing PRIVATE CT_CUDA_BATCH=1)
+    set(_ct_cuda_bin_dir "${CUDAToolkit_BIN_DIR}")
 endif()
 target_compile_definitions(ct_image_processing PRIVATE CT_HAVE_OPENCV_STITCHING=1)
 target_link_libraries(ct_image_processing
@@ -480,12 +510,13 @@ endif()
 
 set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
 file(WRITE "${_ct_dll_manifest}"
-    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
+    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_cuda_bin_dir}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND "${CMAKE_COMMAND}"
             "-DCT_OUT_DIR=${CMAKE_BINARY_DIR}"
             "-DCT_OPENCV_BIN_DIR=$<TARGET_FILE_DIR:opencv_core>"
             "-DCT_ITK_BIN_DIR=${_ct_itk_bin_active}"
+            "-DCT_CUDA_BIN_DIR=${_ct_cuda_bin_dir}"
             "-DCT_ZLIB_DLL=${_ct_zlib_dll_active}"
             ${_ct_qt_test_dll_arg}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyRuntimeDlls.cmake"
@@ -599,6 +630,10 @@ add_library(ct_application_modules STATIC
     src/modules/ImageModule.cpp
     src/modules/DeviceModule.cpp
     src/modules/LogAndSettingsModules.cpp
+    src/ui/dialogs/BatchPreviewWidgets.h
+    src/ui/dialogs/BatchStudioInternal.h
+    src/ui/dialogs/BatchStudio.cpp
+    src/ui/dialogs/BatchStudioTabs.cpp
     src/ui/components/FileExplorerPanel.cpp
     src/ui/components/FileExplorerPanel.h
     src/ui/components/LogPanel.cpp
@@ -639,6 +674,7 @@ if(WIN32)
 endif()
 qt_add_resources(ct_image_core "ct_brand" PREFIX "/ct" BASE resources/brand
     FILES resources/brand/ctstudio.ico resources/brand/options.svg
+        resources/brand/crop_color.svg resources/brand/list_color.svg
         resources/brand/resize_image_color.svg
         resources/brand/full_screen_maximize_color.svg
         resources/brand/scan_dash_color.svg
@@ -731,7 +767,12 @@ if(BUILD_TESTING)
     add_test(NAME CtAcquisition COMMAND CtAcquisitionTest)
     set_tests_properties(CtAcquisition PROPERTIES TIMEOUT 180)
 
-    add_executable(CtImageProcessingTest tests/CtImageProcessingTest.cpp)
+    add_executable(CtImageProcessingTest
+        tests/CtImageProcessingTest.cpp
+        tests/CtBatchAndCodecTest.cpp)
+    if(WIN32)
+        target_sources(CtImageProcessingTest PRIVATE resources/CTStudio.manifest)
+    endif()
     target_link_libraries(CtImageProcessingTest PRIVATE
         ct_application_modules ct_image_processing ct_logging
         GTest::gtest Qt6::Widgets)
@@ -835,6 +876,13 @@ if(CT_HAVE_ITK_BACKEND AND _ct_itk_bin_active AND EXISTS "${_ct_itk_bin_active}"
     install(DIRECTORY "${_ct_itk_bin_active}/"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         FILES_MATCHING PATTERN "*.dll")
+endif()
+if(CTSTUDIO_BATCH_CUDA AND _ct_cuda_bin_dir AND EXISTS "${_ct_cuda_bin_dir}")
+    install(DIRECTORY "${_ct_cuda_bin_dir}/"
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        FILES_MATCHING
+            PATTERN "cudart64_*.dll"
+            PATTERN "cufft64_*.dll")
 endif()
 install(FILES README.md DESTINATION .)
 if(EXISTS "${qwindowkit_SOURCE_DIR}/LICENSE")

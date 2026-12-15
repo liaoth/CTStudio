@@ -14,14 +14,17 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
-#include <QFileSystemModel>
+#include "DirectoryModel.h"
+#include <QLabel>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLineEdit>
 #include <QMenu>
 #include <QSignalBlocker>
 #include <QStandardPaths>
-#include <QStorageInfo>
+#ifdef _WIN32
+#include <qt_windows.h>
+#endif
 #include <QToolButton>
 #include <QTreeView>
 #include <QResizeEvent>
@@ -90,12 +93,18 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     root->addWidget(pathEdit_);
 
     // Row 3: System file tree (shows all drives, folders, and files)
-    model_ = new QFileSystemModel(this);
-    model_->setReadOnly(true);
-    model_->setOption(QFileSystemModel::DontUseCustomDirectoryIcons, true);
-    model_->setOption(QFileSystemModel::DontResolveSymlinks, true);
-    model_->setFilter(QDir::AllDirs | QDir::Files | QDir::Drives | QDir::NoDotAndDotDot);
-    model_->setNameFilterDisables(false);
+    model_ = new DirectoryModel(this);
+    auto *cancel = new QToolButton(this);
+    cancel->setText(QCoreApplication::translate("CtStudio","Cancel"));
+    auto *state = new QLabel(this);
+    navRow->addWidget(cancel);
+    root->addWidget(state);
+    connect(cancel, &QToolButton::clicked, model_, &DirectoryModel::stop);
+    model_->status = [cancel, state](bool busy, bool failed) {
+        cancel->setVisible(busy);
+        state->setVisible(busy || failed);
+        state->setText(failed ? QCoreApplication::translate("CtStudio","Cannot read directory") : QCoreApplication::translate("CtStudio","Loading…"));
+    };
 
     // When both activity and acquisition docks are open, preserve the
     // footer and use the last available row for files instead of a header.
@@ -119,16 +128,17 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     tree_->sortByColumn(0, Qt::AscendingOrder);
     tree_->setUniformRowHeights(true);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
-    tree_->setSelectionMode(QAbstractItemView::SingleSelection);
+    tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     tree_->setAlternatingRowColors(false);
     tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
 
     // Keep Name & Size columns crisp; hide verbose Type/Date columns for compact sidebar
     tree_->header()->setStretchLastSection(false);
     tree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    tree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    tree_->setColumnHidden(2, true);
-    tree_->setColumnHidden(3, true);
+    tree_->header()->setSectionResizeMode(1, QHeaderView::Interactive);
+    tree_->setColumnWidth(1, 88);
+    tree_->setExpandsOnDoubleClick(false);
+    connect(tree_, &QTreeView::expanded, model_, &DirectoryModel::load);
     tree_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
     tree_->setMinimumHeight(tree_->fontMetrics().height());
     root->addWidget(tree_, 1);
@@ -146,9 +156,7 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     populateQuickRoots();
 
     // Default root: empty string displays "This PC" (all drives & system files on Windows!)
-    const QModelIndex rootIdx = model_->setRootPath(QString());
-    tree_->setRootIndex(rootIdx);
-
+    model_->open({}, false);
     connect(quickRootCombo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx < 0) return;
         setRootDirectory(quickRootCombo_->itemData(idx).toString());
@@ -159,18 +167,12 @@ FileExplorerPanel::FileExplorerPanel(QWidget *parent) : QWidget(parent) {
     connect(upBtn_, &QToolButton::clicked, this, [this]() {
         const QString cur = currentRootDirectory();
         if (cur.isEmpty()) return;
-        QDir dir(cur);
-        if (dir.cdUp()) {
-            setRootDirectory(dir.absolutePath());
-        } else {
-            setRootDirectory(QString());
-        }
+        const auto parent = QDir::cleanPath(cur + "/..");
+        setRootDirectory(parent == cur ? QString{} : parent);
     });
     connect(refreshBtn_, &QToolButton::clicked, this, [this]() {
         populateQuickRoots();
-        const QString cur = currentRootDirectory();
-        model_->setRootPath(QString());
-        tree_->setRootIndex(model_->setRootPath(cur));
+        applyFilterMode();
     });
     connect(filterImagesBtn_, &QToolButton::toggled, this, [this](bool on) {
         imagesOnly_ = on;
@@ -198,7 +200,7 @@ void FileExplorerPanel::populateQuickRoots() {
     quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "All Drives"), QString());
 
     const QString lastDir = AppSettings::instance().lastImageDirectory();
-    if (!lastDir.isEmpty() && QDir(lastDir).exists()) {
+    if (!lastDir.isEmpty()) {
         quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "Recent Image Folder"), lastDir);
     }
     const QString desktop = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
@@ -208,8 +210,16 @@ void FileExplorerPanel::populateQuickRoots() {
     const QString pics = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     if (!pics.isEmpty()) quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "Pictures"), pics);
 
+#ifdef _WIN32
+    const auto mask = GetLogicalDrives();
+    for (int i = 0; i < 26; ++i) {
+        if (!(mask & (1u << i)))
+            continue;
+        const QString p = QString(QChar('A' + i)) + ":/";
+#else
     for (const QFileInfo &drive : QDir::drives()) {
         const QString p = drive.absoluteFilePath();
+#endif
         quickRootCombo_->addItem(QCoreApplication::translate("CtStudio", "Drive %1").arg(QDir::toNativeSeparators(p)), p);
     }
 
@@ -217,47 +227,30 @@ void FileExplorerPanel::populateQuickRoots() {
     quickRootCombo_->setCurrentIndex(prevIdx >= 0 ? prevIdx : 0);
 }
 
+QAbstractItemModel *FileExplorerPanel::fileModel() const {
+    return model_;
+}
 void FileExplorerPanel::setRootDirectory(const QString &path) {
-    if (path.isEmpty()) {
-        const QModelIndex idx = model_->setRootPath(QString());
-        tree_->setRootIndex(idx);
-        pathEdit_->clear();
-        return;
-    }
-    const QFileInfo fi(path);
-    if (!fi.exists() || !fi.isDir()) return;
-    const QString abs = fi.absoluteFilePath();
-    const QModelIndex idx = model_->setRootPath(abs);
-    tree_->setRootIndex(idx);
-    pathEdit_->setText(QDir::toNativeSeparators(abs));
+    const auto dir = path.isEmpty() ? QString() : QDir::cleanPath(QDir(path).absolutePath());
+    pathEdit_->setText(QDir::toNativeSeparators(dir));
+    model_->open(dir, imagesOnly_);
 }
-
 QString FileExplorerPanel::currentRootDirectory() const {
-    return model_->filePath(tree_->rootIndex());
+    return model_->path();
 }
-
 void FileExplorerPanel::applyFilterMode() {
-    if (!imagesOnly_) {
-        model_->setNameFilters({});
-        return;
-    }
-    QStringList patterns;
-    for (const QString &ext : io::supportedImageExtensions()) {
-        if (ext == QStringLiteral("gz")) continue;
-        patterns << QStringLiteral("*.") + ext;
-    }
-    patterns << QStringLiteral("*.nii.gz");
-    model_->setNameFilters(patterns);
+    model_->open(model_->path(), imagesOnly_);
 }
 
 void FileExplorerPanel::handleItemActivation(const QModelIndex &index, bool fromSingleClick) {
     if (!index.isValid()) return;
-    const QString filePath = model_->filePath(index);
+    const QString filePath = model_->path(index);
     if (filePath.isEmpty()) return;
-    const QFileInfo fi(filePath);
-    if (fi.isDir()) {
+    if (QApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
+        return;
+    if (model_->directory(index)) {
         if (fromSingleClick) {
-            tree_->setExpanded(index, !tree_->isExpanded(index));
+            tree_->setExpanded(index.siblingAtColumn(0), !tree_->isExpanded(index.siblingAtColumn(0)));
         } else {
             setRootDirectory(filePath);
         }
@@ -271,11 +264,8 @@ void FileExplorerPanel::handleItemActivation(const QModelIndex &index, bool from
         // Already opened on the first click of a double-click!
         return;
     }
-    if (io::isRawBinaryPath(filePath)) {
-        if (onOpenAsRawRequested) onOpenAsRawRequested(filePath);
-        return;
-    }
-    if (io::isSupportedImagePath(filePath)) {
+    if (io::isSupportedImagePath(filePath) || io::isRawBinaryPath(filePath) ||
+        io::isCustomRawCandidatePath(filePath)) {
         if (onOpenImageRequested) onOpenImageRequested(filePath);
     }
 }
@@ -283,11 +273,20 @@ void FileExplorerPanel::handleItemActivation(const QModelIndex &index, bool from
 void FileExplorerPanel::showContextMenu(const QPoint &pos) {
     const QModelIndex idx = tree_->indexAt(pos);
     if (!idx.isValid()) return;
-    const QString filePath = model_->filePath(idx);
+    const QString filePath = model_->path(idx);
     const QFileInfo fi(filePath);
 
     QMenu menu(this);
-    if (fi.isDir()) {
+    if (onBatchRequested) {
+        QStringList paths;
+        for (const auto &i : tree_->selectionModel()->selectedRows())
+            paths << model_->path(i);
+        if (!paths.contains(filePath))
+            paths = {filePath};
+        menu.addAction(QCoreApplication::translate("CtStudio", "Batch Processing"), this,
+                       [this, paths] { onBatchRequested(paths); });
+    }
+    if (model_->directory(idx)) {
         menu.addAction(QCoreApplication::translate("CtStudio", "Open Directory"), this,
                        [this, filePath]() { setRootDirectory(filePath); });
     } else {
@@ -299,6 +298,9 @@ void FileExplorerPanel::showContextMenu(const QPoint &pos) {
         });
         menu.addSeparator();
     }
+    menu.addAction(QCoreApplication::translate("CtStudio", "Select All"), this,
+                   [this]() { tree_->selectAll(); });
+    menu.addSeparator();
     menu.addAction(QCoreApplication::translate("CtStudio", "Show in System Explorer"), this, [fi]() {
         const QString dirPath = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
         QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));

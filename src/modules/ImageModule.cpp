@@ -1,3 +1,7 @@
+#include <QPromise>
+#include <QFutureWatcher>
+#include <QThreadPool>
+#include "ui/dialogs/BatchStudio.h"
 #include "CtModules.h"
 #include "modules/ModuleHelpers.h"
 
@@ -443,8 +447,8 @@ bool ImageModule::openFile(const QString &path) {
             shell_, QCoreApplication::translate("CtStudio", "Image file does not exist or is invalid: %1").arg(path), true);
         return false;
     }
-    if (io::isRawBinaryPath(path)) {
-        return openRawFile(path);
+    if (io::isRawBinaryPath(path) || (!io::isSupportedImagePath(path) && io::isCustomRawCandidatePath(path))) {
+        return openRawOrCustomSmart(path, /*asyncFromExplorer=*/false);
     }
     const auto id = nextId();
     const auto title = fi.completeBaseName();
@@ -476,6 +480,10 @@ bool ImageModule::openRawFile(const QString &path) {
     }
     RawImportDialog dlg(path, shell_.window());
     if (dlg.exec() != QDialog::Accepted) return false;
+    const auto opts = dlg.options();
+    const QString cacheKey = fi.canonicalPath().toCaseFolded() + QLatin1Char('|') +
+                             fi.suffix().toLower() + QLatin1Char('|') + QString::number(fi.size());
+    recentRawByDir_.insert(cacheKey, opts);
     const auto id = nextId();
     const auto title = QFileInfo(path).completeBaseName();
     if (!shell_.openDocument(QStringLiteral("ct.image"), id, title,
@@ -486,7 +494,7 @@ bool ImageModule::openRawFile(const QString &path) {
     auto *img = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
     if (!img) return false;
     QString err;
-    if (!img->openRawFile(path, dlg.options(), title, &err)) {
+    if (!img->openRawFile(path, opts, title, &err)) {
         shell_.closeDocument(id);
         detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Failed to import RAW: %1").arg(err), true);
         return false;
@@ -494,6 +502,111 @@ bool ImageModule::openRawFile(const QString &path) {
     AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
     AppSettings::instance().save();
     detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Imported RAW image %1").arg(title));
+    return true;
+}
+
+bool ImageModule::openRawOrCustomSmart(const QString &path, bool asyncFromExplorer) {
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile()) {
+        detail::reportModuleStatus(
+            shell_, QCoreApplication::translate("CtStudio", "RAW file does not exist or is invalid: %1").arg(path), true);
+        return false;
+    }
+    const QString cacheKey = fi.canonicalPath().toCaseFolded() + QLatin1Char('|') +
+                             fi.suffix().toLower() + QLatin1Char('|') + QString::number(fi.size());
+    io::RawImportOptions opts;
+    QString note;
+    if (recentRawByDir_.contains(cacheKey)) {
+        opts = recentRawByDir_.value(cacheKey);
+        note = QStringLiteral("%1×%2 %3")
+                   .arg(opts.width).arg(opts.height)
+                   .arg(QString::fromLatin1(io::pixelInfo(opts.pixelType).name));
+    } else {
+        const auto det = io::detectCustomRawFormat(path);
+        if (!det.found || !det.highConfidence) {
+            return openRawFile(path);
+        }
+        opts = det.options;
+        note = det.summary;
+        recentRawByDir_.insert(cacheKey, opts);
+    }
+
+    if (!asyncFromExplorer || !fileExplorer_) {
+        const auto id = nextId();
+        const auto title = fi.completeBaseName();
+        if (!shell_.openDocument(QStringLiteral("ct.image"), id, title, {{QStringLiteral("id"), id}})) {
+            return false;
+        }
+        auto *img = dynamic_cast<ImageWindow *>(shell_.documentWidget(id));
+        if (!img) return false;
+        QString err;
+        if (!img->openRawFile(path, opts, title, &err)) {
+            shell_.closeDocument(id);
+            recentRawByDir_.remove(cacheKey);
+            return openRawFile(path);
+        }
+        AppSettings::instance().setLastImageDirectory(fi.absolutePath());
+        AppSettings::instance().save();
+        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Opened RAW %1 (%2)").arg(title, note));
+        return true;
+    }
+
+    using Result = std::pair<io::LoadedCtImage, QString>;
+    auto promise = std::make_shared<QPromise<Result>>();
+    auto *watcher = new QFutureWatcher<Result>(fileExplorer_);
+    QObject::connect(
+        watcher, &QFutureWatcher<Result>::finished, fileExplorer_,
+        [this, alive = alive_, watcher, path, opts, cacheKey, note, token = ++explorerVersion_] {
+            watcher->deleteLater();
+            if (!*alive || token != explorerVersion_)
+                return;
+            auto [loaded, error] = watcher->result();
+            if (loaded.image.isNull() && !loaded.native) {
+                recentRawByDir_.remove(cacheKey);
+                detail::reportModuleStatus(shell_, error, true);
+                openRawFile(path);
+                return;
+            }
+            const auto id = nextId(), title = QFileInfo(path).completeBaseName();
+            decoded_.insert(id, loaded);
+            QJsonObject rawObj{
+                {QStringLiteral("width"), opts.width},
+                {QStringLiteral("height"), opts.height},
+                {QStringLiteral("pixelType"), static_cast<int>(opts.pixelType)},
+                {QStringLiteral("bigEndian"), opts.bigEndian},
+                {QStringLiteral("headerBytes"), opts.headerBytes},
+                {QStringLiteral("sliceIndex"), opts.sliceIndex},
+                {QStringLiteral("pixelSpacingMm"), opts.pixelSpacingMm}
+            };
+            QJsonObject source{
+                {QStringLiteral("kind"), QStringLiteral("raw")},
+                {QStringLiteral("path"), path},
+                {QStringLiteral("title"), title},
+                {QStringLiteral("raw"), rawObj}
+            };
+            const bool ok = shell_.openDocument(QStringLiteral("ct.image"), id, title,
+                                                {{QStringLiteral("id"), id},
+                                                 {QStringLiteral("source"), source},
+                                                 {QStringLiteral("requireImage"), true}});
+            decoded_.remove(id);
+            if (ok) {
+                AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
+                AppSettings::instance().save();
+                detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Opened RAW %1 (%2)").arg(title, note));
+            }
+        });
+    watcher->setFuture(promise->future());
+    QThreadPool::globalInstance()->start([path, opts, promise] {
+        promise->start();
+        Result r;
+        try {
+            io::loadRawBinaryImage(path, opts, &r.first, &r.second);
+        } catch (const std::exception &e) {
+            r.second = QString::fromUtf8(e.what());
+        }
+        promise->addResult(std::move(r));
+        promise->finish();
+    });
     return true;
 }
 
@@ -695,6 +808,29 @@ void ImageModule::ensureToolPanelsRegistered(workbench::WorkbenchContext &contex
             if (!windowLevelDialog_) {
                 windowLevelDialog_ = new WindowLevelHistogramDialog(getActive, parent);
                 windowLevelDialog_->onStatusFeedback = statusCb;
+                windowLevelDialog_->onSequenceRangeRequested = [this](ImageWindow *target) -> std::optional<std::pair<double, double>> {
+                    QString targetSeries;
+                    if (target && target->canvas() && target->canvas()->activeBuffer().native) {
+                        targetSeries = target->canvas()->activeBuffer().native->series;
+                    }
+                    double lo = std::numeric_limits<double>::infinity();
+                    double hi = -std::numeric_limits<double>::infinity();
+                    for (const auto &docId : shell_.documentIds()) {
+                        auto *w = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId));
+                        if (!w || !w->hasImage() || !w->canvas()) continue;
+                        const auto &buf = w->canvas()->activeBuffer();
+                        if (auto d = buf.native; d && d->finite > 0) {
+                            if (!targetSeries.isEmpty() && !d->series.isEmpty() && d->series != targetSeries) continue;
+                            lo = std::min(lo, d->low);
+                            hi = std::max(hi, d->high);
+                        } else if (const auto st = w->canvas()->frameStats(); st.valid) {
+                            lo = std::min(lo, st.minVal);
+                            hi = std::max(hi, st.maxVal);
+                        }
+                    }
+                    if (!std::isfinite(lo) || !std::isfinite(hi)) return std::nullopt;
+                    return std::make_pair(lo, hi);
+                };
             }
             return windowLevelDialog_;
         });
@@ -748,6 +884,23 @@ void ImageModule::ensureToolPanelsRegistered(workbench::WorkbenchContext &contex
             if (!multiImageDialog_) {
                 multiImageDialog_ = new MultiImageStudioDialog(getActive, openWindowsGetter, createResCb, parent);
                 multiImageDialog_->onStatusFeedback = statusCb;
+                multiImageDialog_->onSendToBatchRequested = [this, alive = alive_](const proc::BatchProcessingPlan &preset) {
+                    if (!*alive) return;
+                    BatchTaskHooks hooks;
+                    hooks.beginTask = [this, alive](const QString &title, int pct, std::function<void()> onCancel) {
+                        return *alive ? shell_.beginTask(title, pct, std::move(onCancel)) : 0;
+                    };
+                    hooks.updateTask = [this, alive](int tid, int pct, const QString &detail) {
+                        if (*alive) shell_.updateTask(tid, pct, detail);
+                    };
+                    hooks.finishTask = [this, alive](int tid) {
+                        if (*alive) shell_.finishTask(tid);
+                    };
+                    hooks.openInMainWindow = [this, alive](const QString &path) {
+                        if (*alive) openFile(path);
+                    };
+                    showBatchStudioWithPlan(shell_.window(), 3, preset, std::move(hooks));
+                };
                 bindProgress(multiImageDialog_.data());
             }
             return multiImageDialog_;
@@ -1266,7 +1419,11 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             const auto source = state.value(QStringLiteral("source")).toObject();
             if (!source.isEmpty()) {
                 QString error;
-                if (!image->restoreSource(source, &error)) {
+                const bool restored = decoded_.contains(id)
+                                          ? image->openDecoded(source["path"].toString(),
+                                                               source["title"].toString(), decoded_.take(id))
+                                          : image->restoreSource(source, &error);
+                if (!restored) {
                     if (state.value(QStringLiteral("requireImage")).toBool()) {
                         delete image;
                         return nullptr;
@@ -1302,6 +1459,29 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             };
             image->onWindowLevelPanelRequested = [this]() {
                 openWindowLevelHistogramDialog();
+            };
+            image->onSequenceRangeRequested = [this](ImageWindow *target) -> std::optional<std::pair<double, double>> {
+                QString targetSeries;
+                if (target && target->canvas() && target->canvas()->activeBuffer().native) {
+                    targetSeries = target->canvas()->activeBuffer().native->series;
+                }
+                double lo = std::numeric_limits<double>::infinity();
+                double hi = -std::numeric_limits<double>::infinity();
+                for (const auto &docId : shell_.documentIds()) {
+                    auto *w = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId));
+                    if (!w || !w->hasImage() || !w->canvas()) continue;
+                    const auto &buf = w->canvas()->activeBuffer();
+                    if (auto d = buf.native; d && d->finite > 0) {
+                        if (!targetSeries.isEmpty() && !d->series.isEmpty() && d->series != targetSeries) continue;
+                        lo = std::min(lo, d->low);
+                        hi = std::max(hi, d->high);
+                    } else if (const auto st = w->canvas()->frameStats(); st.valid) {
+                        lo = std::min(lo, st.minVal);
+                        hi = std::max(hi, st.maxVal);
+                    }
+                }
+                if (!std::isfinite(lo) || !std::isfinite(hi)) return std::nullopt;
+                return std::make_pair(lo, hi);
             };
             image->onToolModeRequested = [this](ImageCanvas::ToolMode mode) {
                 setActiveToolMode(mode);
@@ -1402,7 +1582,66 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         }});
 
     fileExplorer_ = new FileExplorerPanel;
-    fileExplorer_->onOpenImageRequested = [this](const QString &path) { openFile(path); };
+    fileExplorer_->onBatchRequested = [this](const QStringList &paths) {
+        BatchTaskHooks hooks;
+        hooks.beginTask = [this, alive = alive_](const QString &title, int pct, std::function<void()> onCancel) {
+            return *alive ? shell_.beginTask(title, pct, std::move(onCancel)) : 0;
+        };
+        hooks.updateTask = [this, alive = alive_](int tid, int pct, const QString &detail) {
+            if (*alive) shell_.updateTask(tid, pct, detail);
+        };
+        hooks.finishTask = [this, alive = alive_](int tid) {
+            if (*alive) shell_.finishTask(tid);
+        };
+        hooks.openInMainWindow = [this, alive = alive_](const QString &path) {
+            if (*alive) openFile(path);
+        };
+        showBatchStudio(shell_.window(), 0, paths, {}, std::move(hooks));
+    };
+    fileExplorer_->onOpenImageRequested = [this](const QString &path) {
+        if (io::isRawBinaryPath(path) || (!io::isSupportedImagePath(path) && io::isCustomRawCandidatePath(path))) {
+            openRawOrCustomSmart(path, /*asyncFromExplorer=*/true);
+            return;
+        }
+        using Result = std::pair<io::LoadedCtImage, QString>;
+        auto promise = std::make_shared<QPromise<Result>>();
+        auto *watcher = new QFutureWatcher<Result>(fileExplorer_);
+        QObject::connect(
+            watcher, &QFutureWatcher<Result>::finished, fileExplorer_,
+            [this, alive = alive_, watcher, path, token = ++explorerVersion_] {
+                watcher->deleteLater();
+                if (!*alive || token != explorerVersion_)
+                    return;
+                auto [loaded, error] = watcher->result();
+                if (loaded.image.isNull()) {
+                    detail::reportModuleStatus(shell_, error, true);
+                    return;
+                }
+                const auto id = nextId(), title = QFileInfo(path).completeBaseName();
+                decoded_.insert(id, loaded);
+                QJsonObject source{{"kind", "file"}, {"path", path}, {"title", title}};
+                bool ok = shell_.openDocument("ct.image", id, title,
+                                              {{"id", id}, {"source", source}, {"requireImage", true}});
+                decoded_.remove(id);
+                if (ok) {
+                    AppSettings::instance().setLastImageDirectory(QFileInfo(path).absolutePath());
+                    AppSettings::instance().save();
+                    detail::reportModuleStatus(shell_, title);
+                }
+            });
+        watcher->setFuture(promise->future());
+        QThreadPool::globalInstance()->start([path, promise] {
+            promise->start();
+            Result r;
+            try {
+                io::loadCtImageFile(path, &r.first, &r.second);
+            } catch (const std::exception &e) {
+                r.second = QString::fromUtf8(e.what());
+            }
+            promise->addResult(std::move(r));
+            promise->finish();
+        });
+    };
     fileExplorer_->onOpenAsRawRequested = [this](const QString &path) { openRawFile(path); };
     registered_ &= context.addPanel(QStringLiteral("panel.files"), QCoreApplication::translate("CtStudio", "File Explorer"),
         fileExplorer_, {DockLocation::Left, QStringLiteral("explorer"), 248, 240});

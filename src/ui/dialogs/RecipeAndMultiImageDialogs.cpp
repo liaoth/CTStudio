@@ -9,6 +9,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDoubleSpinBox>
@@ -939,9 +940,70 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
     cancelBtn_ = new QPushButton(QStringLiteral("取消"), this);
     cancelBtn_->setProperty("variant", QStringLiteral("secondary"));
     cancelBtn_->setEnabled(false);
+    auto *sendToBatchBtn = new QPushButton(QCoreApplication::translate("CtStudio", "Send to Batch Center…"), this);
+    sendToBatchBtn->setProperty("variant", QStringLiteral("secondary"));
+    sendToBatchBtn->setToolTip(QCoreApplication::translate(
+        "CtStudio", "Transfer current registration / stitching / HDR settings and inputs into Batch Processing Center"));
     bottomRow->addWidget(statusLabel_, 1);
+    bottomRow->addWidget(sendToBatchBtn);
     bottomRow->addWidget(cancelBtn_);
     root->addLayout(bottomRow);
+
+    connect(sendToBatchBtn, &QPushButton::clicked, this, [this]() {
+        if (!onSendToBatchRequested) return;
+        proc::BatchProcessingPlan plan;
+        plan.directory = AppSettings::instance().exportDirectory();
+        plan.extension = QStringLiteral("tif");
+        auto resolvePathFromWindow = [this](const QString &winId) -> QString {
+            if (!openWindowsGetter_) return {};
+            for (const auto &e : openWindowsGetter_()) {
+                if (e.id == winId && e.window && !e.window->sourcePath().isEmpty())
+                    return e.window->sourcePath();
+            }
+            return {};
+        };
+        const int tab = tabs_ ? tabs_->currentIndex() : 0;
+        if (tab == 0) {
+            plan.combine = proc::Combine::Register;
+            plan.regTransform = regTransformCombo_->currentData().toInt();
+            plan.regMetric = regMetricCombo_->currentData().toInt();
+            plan.regMaxIterations = regItersSpin_->value();
+            plan.regPyramidLevels = regLevelsSpin_->value();
+            plan.regOutputMode = regCompareCombo_->currentData().toInt();
+            QString fixPath = regFixedFileEdit_->text().trimmed();
+            if (fixPath.isEmpty()) fixPath = resolvePathFromWindow(regFixedCombo_->currentData().toString());
+            plan.fixedReferencePath = fixPath;
+            QString movPath = regMovingFileEdit_->text().trimmed();
+            if (movPath.isEmpty()) movPath = resolvePathFromWindow(regMovingCombo_->currentData().toString());
+            if (!movPath.isEmpty()) plan.inputs << movPath;
+        } else if (tab == 1) {
+            plan.combine = proc::Combine::Stitch;
+            plan.stitchMode = stitchModeCombo_->currentData().toInt();
+            plan.stitchBlendMode = stitchBlendCombo_->currentData().toInt();
+            plan.columns = stitchGridColsSpin_->value();
+            plan.stitchOverlapRatio = stitchOverlapSpin_->value() * 0.01;
+            plan.stitchGainComp = stitchGainCheck_->isChecked();
+            plan.stitchUseManualStep = stitchManualCheck_->isChecked();
+            plan.stitchManualStepX = qRound(stitchStepXSpin_->value());
+            plan.stitchManualStepY = qRound(stitchStepYSpin_->value());
+            for (const auto &it : stitchItems_) {
+                const QString p = it.isFile ? it.filePath : resolvePathFromWindow(it.windowId);
+                if (!p.isEmpty()) plan.inputs << p;
+            }
+        } else {
+            plan.combine = proc::Combine::Hdr;
+            plan.hdrMode = hdrModeCombo_->currentData().toInt();
+            plan.hdrToneCurve = hdrToneCombo_->currentData().toInt();
+            plan.hdrDarkFloor = hdrDarkSpin_->value();
+            plan.hdrSatCeil = hdrSatSpin_->value();
+            plan.hdrToneGamma = hdrGammaSpin_->value();
+            for (const auto &it : hdrItems_) {
+                const QString p = it.isFile ? it.filePath : resolvePathFromWindow(it.windowId);
+                if (!p.isEmpty()) plan.inputs << p;
+            }
+        }
+        onSendToBatchRequested(plan);
+    });
 
     // Wire actions
     connect(fixBrowse, &QPushButton::clicked, this, [this]() {

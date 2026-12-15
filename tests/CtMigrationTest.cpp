@@ -398,7 +398,7 @@ TEST(CtMigration, RibbonMatrix) {
                         if (!ok) ++errors;
                         EXPECT_TRUE(ok) << b->text().toStdString() << " x=" << panel->x() << " width=" << panel->width();
                     }
-                    EXPECT_EQ(groups, page >= 4 && page <= 6 ? 5 : 4);
+                    EXPECT_EQ(groups, page == 1 || (page >= 4 && page <= 6) ? 5 : 4);
                     for (const auto &cmd : shell.commands().commands()) {
                         if (cmd.page != name || !cmd.action || !cmd.action->isVisible()) continue;
                         // Command search is bound to the title bar and the shell shortcut.
@@ -449,7 +449,7 @@ TEST(CtMigration, EveryRibbonLauncherOpensItsGroupSettings) {
     ASSERT_FALSE(launchers.isEmpty());
     const QString output = qEnvironmentVariable("CTSTUDIO_GROUP_OUT");
     if (!output.isEmpty()) ASSERT_TRUE(QDir().mkpath(output));
-    ASSERT_EQ(launchers.size(), 35);
+    ASSERT_EQ(launchers.size(), 36);
     int secondary = 0;
     RecordProperty("launcherCount", launchers.size());
     for (auto *button : launchers) {

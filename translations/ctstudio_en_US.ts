@@ -3,6 +3,43 @@
 <TS version="2.1" language="en_US">
 <context>
     <name>CtStudio</name>
+    <message><source>Name</source><translation>Name</translation></message>
+    <message><source>Size</source><translation>Size</translation></message>
+    <message><source>Cannot read directory</source><translation>Cannot read directory</translation></message>
+    <message><source>Loading…</source><translation>Loading…</translation></message>
+    <message><source>%1 × %2 | %3 · %4 bit | %5 … %6 | Min … Max %7 | W %8 · L %9</source><translation>%1 × %2 | %3 · %4 bit | %5 … %6 | Min … Max %7 | W %8 · L %9</translation></message>
+    <message><source>%1 × %2 | %3 | %4-bit | Type %5 | Actual %6 | W %7 | L %8</source><translation>%1 × %2 | %3 | %4-bit | Type %5 | Actual %6 | W %7 | L %8</translation></message>
+    <message><source>(%1, %2) · Raw %3 · Cal %4%5 · Screen %6/255</source><translation>(%1, %2) · Raw %3 · Cal %4%5 · Screen %6/255</translation></message>
+    <message><source>(%1, %2) · Raw %3 · Screen %4/255</source><translation>(%1, %2) · Raw %3 · Screen %4/255</translation></message>
+    <message><source>(%1, %2) · Raw %3</source><translation>(%1, %2) · Raw %3</translation></message>
+    <message><source>Full Info</source><translation>Full Info</translation></message>
+    <message><source>Brief</source><translation>Brief</translation></message>
+    <message><source>Toggle full image info (data type, valid bits, range, W/L, calibrated &amp; screen values)</source><translation>Toggle full image info (data type, valid bits, range, W/L, calibrated &amp; screen values)</translation></message>
+    <message><source>Opened RAW %1 (%2)</source><translation>Opened RAW %1 (%2)</translation></message>
+    <message><source>Send to Batch Center…</source><translation>Send to Batch Center…</translation></message>
+    <message><source>Transfer current registration / stitching / HDR settings and inputs into Batch Processing Center</source><translation>Transfer current registration / stitching / HDR settings and inputs into Batch Processing Center</translation></message>
+    <message><source>Reset W/L or switch display range preset (Full Type / Actual / Percentile / Sequence)</source><translation>Reset W/L or switch display range preset (Full Type / Actual / Percentile / Sequence)</translation></message>
+    <message><source>Full Type Range</source><translation>Full Type Range</translation></message>
+    <message><source>Quick display presets…</source><translation>Quick display presets…</translation></message>
+    <message><source>Full Type Range (γ=1.0)</source><translation>Full Type Range (γ=1.0)</translation></message>
+    <message><source>Actual Data Range (Min–Max)</source><translation>Actual Data Range (Min–Max)</translation></message>
+    <message><source>High Contrast 2%–98%</source><translation>High Contrast 2%–98%</translation></message>
+    <message><source>Dark detail boost (γ=1.6)</source><translation>Dark detail boost (γ=1.6)</translation></message>
+    <message><source>Thick-wall highlight (γ=0.6)</source><translation>Thick-wall highlight (γ=0.6)</translation></message>
+    <message><source>Calibrated values</source><translation>Calibrated values</translation></message>
+    <message><source>Actual Finite Range</source><translation>Actual Finite Range</translation></message>
+    <message><source>Percentile Range</source><translation>Percentile Range</translation></message>
+    <message><source>Sequence Unified Range</source><translation>Sequence Unified Range</translation></message>
+    <message><source>Toggle raw stored values vs DICOM/NIfTI calibrated values (Rescale Slope/Intercept)</source><translation>Toggle raw stored values vs DICOM/NIfTI calibrated values (Rescale Slope/Intercept)</translation></message>
+    <message><source>This format cannot losslessly save original pixels. Use Batch Conversion to choose a target pixel type.</source><translation>This format cannot losslessly save original pixels. Use Batch Conversion to choose a target pixel type.</translation></message>
+    <message><source>Batch Processing</source><translation>Batch Processing</translation></message>
+    <message><source>Batch Convert</source><translation>Batch Convert</translation></message>
+    <message><source>Batch Crop</source><translation>Batch Crop</translation></message>
+    <message><source>Batch Filters</source><translation>Batch Filters</translation></message>
+    <message><source>Series &amp; Volumes</source><translation>Series &amp; Volumes</translation></message>
+    <message><source>Tasks</source><translation>Tasks</translation></message>
+    <message><source>Display Adjustments</source><translation>Display Adjustments</translation></message>
+    <message><source>Appearance &amp; Interaction</source><translation>Appearance &amp; Interaction</translation></message>
     <message><source>Device management settings</source><translation>Device management settings</translation></message>
     <message><source>Device information and panel refresh preferences.</source><translation>Device information and panel refresh preferences.</translation></message>
     <message><source>Device panels</source><translation>Device panels</translation></message>

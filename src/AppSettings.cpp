@@ -253,6 +253,8 @@ void AppSettings::setExportContent(int content) {
 }
 bool AppSettings::showPixelProbe() const { return boolValue("image/showPixelProbe", true); }
 void AppSettings::setShowPixelProbe(bool enabled) { setBoolValue("image/showPixelProbe", enabled); }
+bool AppSettings::showFullImageStatus() const { return boolValue("image/showFullImageStatus", false); }
+void AppSettings::setShowFullImageStatus(bool enabled) { setBoolValue("image/showFullImageStatus", enabled); }
 bool AppSettings::notificationsEnabled() const { return boolValue("notifications/enabled", true); }
 void AppSettings::setNotificationsEnabled(bool enabled) { setBoolValue("notifications/enabled", enabled); }
 bool AppSettings::notificationSound() const { return boolValue("notifications/sound", false); }
@@ -335,10 +337,10 @@ void AppSettings::setLastRawHeight(int h) {
     settings_->setValue(QStringLiteral("rawImport/height"), qMax(1, h));
 }
 int AppSettings::lastRawPixelType() const {
-    return qBound(0, settings_->value(QStringLiteral("rawImport/pixelType"), 1).toInt(), 3);
+    return qBound(0, settings_->value(QStringLiteral("rawImport/pixelType"), 1).toInt(), 8);
 }
 void AppSettings::setLastRawPixelType(int type) {
-    settings_->setValue(QStringLiteral("rawImport/pixelType"), qBound(0, type, 3));
+    settings_->setValue(QStringLiteral("rawImport/pixelType"), qBound(0, type, 8));
 }
 bool AppSettings::lastRawBigEndian() const {
     return boolValue("rawImport/bigEndian", false);

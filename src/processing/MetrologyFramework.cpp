@@ -27,35 +27,43 @@ RoiPixelStats computeMaskStats(const cv::Mat &src, const cv::Mat &mask) {
     const int count = cv::countNonZero(mask);
     if (count <= 0) return st;
 
-    // P1-19: Explicit Float32 / Float64 path filtering out NaN/Inf accurately!
-    if (src.depth() == CV_32F || src.depth() == CV_64F) {
+    // Explicit exact double-precision path (Welford + sorted quantiles) for
+    // signed integers, 32-bit integers, and floating-point images (filtering NaN/Inf).
+    if (src.depth() == CV_32F || src.depth() == CV_64F ||
+        src.depth() == CV_8S || src.depth() == CV_16S || src.depth() == CV_32S) {
         std::vector<double> vals;
         vals.reserve(static_cast<std::size_t>(count));
-        double sum = 0.0;
-        double sumSq = 0.0;
+        double mean = 0.0;
+        double m2 = 0.0;
         for (int y = 0; y < src.rows; ++y) {
             const auto *mRow = mask.ptr<std::uint8_t>(y);
             for (int x = 0; x < src.cols; ++x) {
                 if (!mRow[x]) continue;
-                const double v = (src.depth() == CV_32F)
-                                     ? static_cast<double>(src.ptr<float>(y)[x])
-                                     : src.ptr<double>(y)[x];
+                double v = 0.0;
+                switch (src.depth()) {
+                case CV_32F: v = static_cast<double>(src.ptr<float>(y)[x]); break;
+                case CV_64F: v = src.ptr<double>(y)[x]; break;
+                case CV_8S:  v = static_cast<double>(src.ptr<std::int8_t>(y)[x]); break;
+                case CV_16S: v = static_cast<double>(src.ptr<std::int16_t>(y)[x]); break;
+                case CV_32S: v = static_cast<double>(src.ptr<std::int32_t>(y)[x]); break;
+                default: break;
+                }
                 if (!std::isfinite(v)) continue;
                 vals.push_back(v);
-                sum += v;
-                sumSq += v * v;
+                const double delta = v - mean;
+                mean += delta / static_cast<double>(vals.size());
+                m2 += delta * (v - mean);
             }
         }
         if (vals.empty()) return st;
         std::sort(vals.begin(), vals.end());
         const std::size_t n = vals.size();
-        const double invN = 1.0 / static_cast<double>(n);
         st.valid = true;
         st.pixelCount = static_cast<std::uint64_t>(n);
         st.minVal = vals.front();
         st.maxVal = vals.back();
-        st.meanVal = sum * invN;
-        st.stdDev = std::sqrt(std::max(0.0, sumSq * invN - st.meanVal * st.meanVal));
+        st.meanVal = mean;
+        st.stdDev = std::sqrt(std::max(0.0, m2 / static_cast<double>(n)));
         st.p05Val = vals[static_cast<std::size_t>(0.05 * static_cast<double>(n - 1))];
         st.medianVal = vals[n / 2];
         st.p95Val = vals[static_cast<std::size_t>(0.95 * static_cast<double>(n - 1))];
@@ -690,9 +698,39 @@ LineProfileData extractLineProfile(const cv::Mat &src,
     const int nSamples = std::clamp(static_cast<int>(std::ceil(len)) + 1, 2, 4096);
     const double step = len / static_cast<double>(nSamples - 1);
 
-    cv::Mat f32;
-    src.convertTo(f32, CV_32F);
-    cv::Mat patch(1, 1, CV_32FC1);
+    cv::Mat f64;
+    if (src.depth() == CV_64F) {
+        f64 = src;
+    } else {
+        src.convertTo(f64, CV_64F);
+    }
+
+    auto sampleBilinearFinite = [&](double sx, double sy, double *outVal) -> bool {
+        if (sx < 0.0 || sy < 0.0 || sx > static_cast<double>(f64.cols - 1) || sy > static_cast<double>(f64.rows - 1))
+            return false;
+        const int x0 = static_cast<int>(std::floor(sx));
+        const int y0 = static_cast<int>(std::floor(sy));
+        const int x1 = std::min(x0 + 1, f64.cols - 1);
+        const int y1 = std::min(y0 + 1, f64.rows - 1);
+        const double fx = sx - static_cast<double>(x0);
+        const double fy = sy - static_cast<double>(y0);
+        const double v00 = f64.at<double>(y0, x0);
+        const double v10 = f64.at<double>(y0, x1);
+        const double v01 = f64.at<double>(y1, x0);
+        const double v11 = f64.at<double>(y1, x1);
+        if (!std::isfinite(v00) || !std::isfinite(v10) || !std::isfinite(v01) || !std::isfinite(v11)) {
+            const int rx = std::clamp(static_cast<int>(std::llround(sx)), 0, f64.cols - 1);
+            const int ry = std::clamp(static_cast<int>(std::llround(sy)), 0, f64.rows - 1);
+            const double vr = f64.at<double>(ry, rx);
+            if (!std::isfinite(vr)) return false;
+            *outVal = vr;
+            return true;
+        }
+        const double top = v00 * (1.0 - fx) + v10 * fx;
+        const double bot = v01 * (1.0 - fx) + v11 * fx;
+        *outVal = top * (1.0 - fy) + bot * fy;
+        return std::isfinite(*outVal);
+    };
 
     out.p1 = p1;
     out.p2 = p2;
@@ -705,6 +743,7 @@ LineProfileData extractLineProfile(const cv::Mat &src,
     double maxV = std::numeric_limits<double>::lowest();
     double sum = 0.0;
     double sumSq = 0.0;
+    int validSamples = 0;
 
     for (int i = 0; i < nSamples; ++i) {
         const double dist = i * step;
@@ -713,22 +752,20 @@ LineProfileData extractLineProfile(const cv::Mat &src,
         double acc = 0.0;
         int cnt = 0;
         for (int b = -halfBand; b <= halfBand; ++b) {
-            const float sx = static_cast<float>(cx + nx * b);
-            const float sy = static_cast<float>(cy + ny * b);
-            if (sx < 0.0f || sy < 0.0f ||
-                sx > static_cast<float>(f32.cols - 1) ||
-                sy > static_cast<float>(f32.rows - 1)) {
-                continue;
+            double sv = 0.0;
+            if (sampleBilinearFinite(cx + nx * b, cy + ny * b, &sv)) {
+                acc += sv;
+                ++cnt;
             }
-            cv::getRectSubPix(f32, cv::Size(1, 1), cv::Point2f(sx, sy), patch);
-            acc += static_cast<double>(patch.at<float>(0, 0));
-            ++cnt;
         }
         const double val = (cnt > 0) ? (acc / cnt) : 0.0;
-        minV = std::min(minV, val);
-        maxV = std::max(maxV, val);
-        sum += val;
-        sumSq += val * val;
+        if (cnt > 0) {
+            minV = std::min(minV, val);
+            maxV = std::max(maxV, val);
+            sum += val;
+            sumSq += val * val;
+            ++validSamples;
+        }
 
         LineProfileSample s;
         s.distancePx = dist;
@@ -737,6 +774,10 @@ LineProfileData extractLineProfile(const cv::Mat &src,
         s.imageY = cy;
         s.intensity = val;
         out.samples.push_back(s);
+    }
+    if (validSamples == 0) {
+        minV = 0.0;
+        maxV = 0.0;
     }
 
     // Central difference gradient along profile
@@ -754,12 +795,17 @@ LineProfileData extractLineProfile(const cv::Mat &src,
         maxG = std::max(maxG, std::abs(g));
     }
 
-    const double invN = 1.0 / static_cast<double>(out.samples.size());
-    out.valid = !out.samples.empty();
+    out.valid = (validSamples > 0);
     out.minVal = minV;
     out.maxVal = maxV;
-    out.meanVal = sum * invN;
-    out.stdDev = std::sqrt(std::max(0.0, sumSq * invN - out.meanVal * out.meanVal));
+    if (validSamples > 0) {
+        const double invN = 1.0 / static_cast<double>(validSamples);
+        out.meanVal = sum * invN;
+        out.stdDev = std::sqrt(std::max(0.0, sumSq * invN - out.meanVal * out.meanVal));
+    } else {
+        out.meanVal = 0.0;
+        out.stdDev = 0.0;
+    }
     out.maxAbsGrad = maxG;
     return out;
 }

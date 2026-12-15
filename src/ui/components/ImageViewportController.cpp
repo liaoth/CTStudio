@@ -108,7 +108,7 @@ void ImageCanvas::commitDraftMeasurement() {
     item.id = allocateMeasurementId();
     const auto &buf = activeBuffer();
     if (!buf.isNull()) {
-        proc::recomputeMeasurement(item, buf.readOnlyMatView(), edgeDetectOptions());
+        proc::recomputeMeasurement(item, buf.analysisMat(), edgeDetectOptions());
     }
     selectedMeasurementId_ = item.id;
     if (onMeasurementCommitted) {
@@ -288,7 +288,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
                 m->autoEdgeEnabled && eo.enabled &&
                 (eo.mode == proc::EdgeDetectorMode::Caliper1D);
             if (fastLiveLine) {
-                proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), eo);
+                proc::recomputeMeasurement(*m, activeBuffer().analysisMat(), eo);
             } else if (onInteractiveMetrologyUpdated) {
                 proc::recomputeMeasurement(*m, cv::Mat(), eo);
                 if (!interactiveMetrologyTimer_.isValid() ||
@@ -297,7 +297,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
                     onInteractiveMetrologyUpdated();
                 }
             } else {
-                proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), eo);
+                proc::recomputeMeasurement(*m, activeBuffer().analysisMat(), eo);
                 if (onMeasurementsChanged) onMeasurementsChanged();
             }
             requestViewportRepaint(false, true);
@@ -329,7 +329,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
                 draft_->autoEdgeEnabled && eo.enabled &&
                 (eo.mode == proc::EdgeDetectorMode::Caliper1D);
             if (fastLiveLine || !onInteractiveMetrologyUpdated) {
-                proc::recomputeMeasurement(*draft_, activeBuffer().readOnlyMatView(), eo);
+                proc::recomputeMeasurement(*draft_, activeBuffer().analysisMat(), eo);
             } else {
                 // Lightweight pure-geometry update during interactive draft drag
                 proc::recomputeMeasurement(*draft_, cv::Mat(), eo);
@@ -340,7 +340,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
         } else if (draft_->kind == proc::MeasurementKind::Angle) {
             draft_->points.back() = imgPos;
             if (draft_->points.size() >= 3) {
-                proc::recomputeMeasurement(*draft_, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+                proc::recomputeMeasurement(*draft_, activeBuffer().analysisMat(), edgeDetectOptions());
             }
         }
         requestViewportRepaint(false, true);
@@ -363,10 +363,11 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
         const double dx = position.x() - lastMouse_.x();
         const double dy = position.y() - lastMouse_.y();
         lastMouse_ = position;
-        const double maximum = maximumValue();
-        state_.width = detail::canvas::clampWindowWidth(state_.width * std::exp(dx * 0.008), maximum);
-        state_.center = std::clamp(
-            state_.center + dy * (state_.width / std::max(1, height())), 0.0, maximum);
+        double newW = state_.width * std::exp(dx * 0.008);
+        double newC = state_.center + dy * (newW / std::max(1, height()));
+        clampWindowCenterAndWidth(newC, newW);
+        state_.width = newW;
+        state_.center = newC;
         ++displayMappingVersion_;
         if (onDisplayMappingRequested) {
             onDisplayMappingRequested(state_);
@@ -412,7 +413,7 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
                     if (onInteractiveMetrologyUpdated) {
                         onInteractiveMetrologyUpdated();
                     } else {
-                        proc::recomputeMeasurement(*m, activeBuffer().readOnlyMatView(), edgeDetectOptions());
+                        proc::recomputeMeasurement(*m, activeBuffer().analysisMat(), edgeDetectOptions());
                     }
                     if (onMeasurementModified) {
                         onMeasurementModified(dragStartSnapshot_, *m);
@@ -532,22 +533,46 @@ void ImageCanvas::updateProbe(const QPointF &position) {
         return;
     }
     int displayed = 0;
-    if (!display_.isNull() && y < display_.height() && x < display_.width()) {
+    if (!display_.isNull() && y < display_.height() && x < display_.width() && isDisplayMappingCurrent()) {
         displayed = display_.constScanLine(y)[x];
-    } else {
-        const double low = state_.center - state_.width * 0.5;
-        const double invW = 1.0 / std::max(1.0, state_.width);
-        double m = std::clamp((raw - low) * invW, 0.0, 1.0);
+    } else if (std::isfinite(raw)) {
+        const double safeW = std::max(buf.isFloatFormat() ? 1e-9 : 1.0, state_.width);
+        const double low = state_.center - safeW * 0.5;
+        double m = std::clamp((raw - low) / safeW, 0.0, 1.0);
         if (std::abs(state_.gamma - 1.0) > 1e-9 && m > 0.0 && m < 1.0) {
             m = std::pow(m, 1.0 / std::max(0.05, state_.gamma));
         }
         if (state_.invert) m = 1.0 - m;
         displayed = static_cast<int>(m * 255.0 + 0.5);
+    } else {
+        displayed = state_.invert ? 255 : 0;
     }
-    onProbe(QCoreApplication::translate("CtStudio", "Pixel (%1, %2) · Raw %3 · Display %4")
+    const auto d = buf.native;
+    const double rawVal = d ? d->value(x, y) : raw;
+    const QString rawStr = std::isfinite(rawVal) ? QString::number(rawVal, 'g', 12) : QString::number(rawVal);
+    if (compactProbeReadout_) {
+        onProbe(QCoreApplication::translate("CtStudio", "(%1, %2) · Raw %3")
+                    .arg(x)
+                    .arg(y)
+                    .arg(rawStr));
+        return;
+    }
+    if (d && d->hasCalibration()) {
+        const double calVal = d->calibrated(rawVal);
+        const QString unitSuffix = d->unit.isEmpty() ? QString() : (QStringLiteral(" ") + d->unit);
+        onProbe(QCoreApplication::translate("CtStudio", "(%1, %2) · Raw %3 · Cal %4%5 · Screen %6/255")
+                    .arg(x)
+                    .arg(y)
+                    .arg(rawStr)
+                    .arg(QString::number(calVal, 'g', 12))
+                    .arg(unitSuffix)
+                    .arg(displayed));
+        return;
+    }
+    onProbe(QCoreApplication::translate("CtStudio", "(%1, %2) · Raw %3 · Screen %4/255")
                 .arg(x)
                 .arg(y)
-                .arg(std::lround(raw))
+                .arg(rawStr)
                 .arg(displayed));
 }
 

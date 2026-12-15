@@ -888,18 +888,43 @@ QToolButton#ImageCrosshairCenterBtn:hover {
     background: @CTRL_HOVER;
     border-color: @ACCENT;
 }
-QToolBar#ImageToolbar QToolButton#ImageCrosshairButton {
+QToolButton#ImageStatusDetailToggle {
+    min-height: @COMPACT_CTRLpx;
+    padding: 0px 8px;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_BADGEpx;
+    font-size: @PT_SMALLpt;
+    color: @TEXT_PRI;
+    background: @CTRL_BG;
+}
+QToolButton#ImageStatusDetailToggle:hover {
+    background: @CTRL_HOVER;
+    border-color: @ACCENT;
+    color: @TEXT_PRI;
+}
+QToolButton#ImageStatusDetailToggle:checked {
+    background: @CTRL_HOVER;
+    border-color: @ACCENT;
+    color: @ACCENT;
+}
+QToolButton#ImageStatusDetailToggle[uiKeyboardFocus="true"]:focus {
+    border: 1px dashed @BORDER_FOCUS;
+}
+QToolBar#ImageToolbar QToolButton#ImageCrosshairButton,
+QToolBar#ImageToolbar QToolButton#ImageRangePresetButton {
     min-width: 38px;
     max-width: 42px;
     padding-right: 10px;
 }
-QToolBar#ImageToolbar QToolButton#ImageCrosshairButton::menu-button {
+QToolBar#ImageToolbar QToolButton#ImageCrosshairButton::menu-button,
+QToolBar#ImageToolbar QToolButton#ImageRangePresetButton::menu-button {
     width: 12px;
     border-left: 1px solid transparent;
     border-top-right-radius: @R_CONTROLpx;
     border-bottom-right-radius: @R_CONTROLpx;
 }
-QToolBar#ImageToolbar QToolButton#ImageCrosshairButton::menu-button:hover {
+QToolBar#ImageToolbar QToolButton#ImageCrosshairButton::menu-button:hover,
+QToolBar#ImageToolbar QToolButton#ImageRangePresetButton::menu-button:hover {
     background: @CTRL_HOVER;
     border-left-color: @BORDER_DEF;
 }

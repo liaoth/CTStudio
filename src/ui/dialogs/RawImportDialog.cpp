@@ -139,7 +139,9 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
                         static_cast<int>(io::RawPixelType::Int16));
     typeCombo_->addItem(QCoreApplication::translate("CtStudio", "32-bit Float (Float32)"),
                         static_cast<int>(io::RawPixelType::Float32));
-    typeCombo_->setCurrentIndex(std::clamp(s.lastRawPixelType(), 0, 3));
+    for (int i = 4; i <= 8; ++i)
+        typeCombo_->addItem(io::pixelInfo(io::RawPixelType(i)).name, i);
+    typeCombo_->setCurrentIndex(std::clamp(s.lastRawPixelType(), 0, 8));
     form->addRow(QCoreApplication::translate("CtStudio", "Pixel Type"), typeCombo_);
 
     bigEndianCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Big-Endian (MSB)"), this);
@@ -280,7 +282,25 @@ RawImportDialog::RawImportDialog(const QString &filePath, QWidget *parent)
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
-    runDimensionGuess(/*autoApplyTop=*/true);
+    bool autoDetected = false;
+    if (const auto det = io::detectCustomRawFormat(filePath_); det.found && det.highConfidence) {
+        const QSignalBlocker bh(headerSpin_);
+        const QSignalBlocker bt(typeCombo_);
+        const QSignalBlocker be(bigEndianCheck_);
+        const QSignalBlocker bw(widthSpin_);
+        const QSignalBlocker bhh(heightSpin_);
+        const QSignalBlocker bs(spacingSpin_);
+        headerSpin_->setValue(det.options.headerBytes);
+        const int idx = typeCombo_->findData(static_cast<int>(det.options.pixelType));
+        if (idx >= 0) typeCombo_->setCurrentIndex(idx);
+        bigEndianCheck_->setChecked(det.options.bigEndian);
+        widthSpin_->setValue(det.options.width);
+        heightSpin_->setValue(det.options.height);
+        if (det.options.pixelSpacingMm > 0.0)
+            spacingSpin_->setValue(det.options.pixelSpacingMm);
+        autoDetected = true;
+    }
+    runDimensionGuess(/*autoApplyTop=*/!autoDetected);
     updateFileFitHint();
     previewInstanceId_ = imaging::ImageProcessingRuntime::allocateDocumentInstanceId();
     updatePreview();
@@ -346,7 +366,7 @@ void RawImportDialog::applySelectedPreset() {
         const QSignalBlocker bht(heightSpin_);
         const QSignalBlocker bsp(spacingSpin_);
         headerSpin_->setValue(obj.value(QStringLiteral("headerBytes")).toInt(0));
-        typeCombo_->setCurrentIndex(std::clamp(obj.value(QStringLiteral("pixelType")).toInt(1), 0, 3));
+        typeCombo_->setCurrentIndex(std::clamp(obj.value(QStringLiteral("pixelType")).toInt(1), 0, 8));
         bigEndianCheck_->setChecked(obj.value(QStringLiteral("bigEndian")).toBool(false));
         widthSpin_->setValue(std::max(1, obj.value(QStringLiteral("width")).toInt(1024)));
         heightSpin_->setValue(std::max(1, obj.value(QStringLiteral("height")).toInt(1024)));
@@ -427,8 +447,7 @@ void RawImportDialog::runDimensionGuess(bool autoApplyTop) {
 
 void RawImportDialog::updateFileFitHint() {
     const auto t = static_cast<io::RawPixelType>(typeCombo_->currentData().toInt());
-    const int elemBytes = (t == io::RawPixelType::UInt8) ? 1
-                          : (t == io::RawPixelType::Float32) ? 4 : 2;
+    const int elemBytes = io::pixelInfo(t).bytes;
     const qint64 frameBytes =
         static_cast<qint64>(widthSpin_->value()) * heightSpin_->value() * elemBytes;
     const qint64 payload = std::max<qint64>(0, fileSizeBytes_ - headerSpin_->value());
@@ -460,8 +479,7 @@ void RawImportDialog::schedulePreview() {
 void RawImportDialog::updatePreview() {
     if (!previewLabel_) return;
     const auto opts = options();
-    const int elemBytes = (opts.pixelType == io::RawPixelType::UInt8) ? 1
-                          : (opts.pixelType == io::RawPixelType::Float32) ? 4 : 2;
+    const int elemBytes = io::pixelInfo(opts.pixelType).bytes;
     const qint64 frameBytes = static_cast<qint64>(opts.width) * opts.height * elemBytes;
     if (frameBytes <= 0 || frameBytes > 64LL * 1024 * 1024 ||
         opts.headerBytes + frameBytes > fileSizeBytes_) {

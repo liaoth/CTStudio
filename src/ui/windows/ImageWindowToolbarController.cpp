@@ -137,9 +137,9 @@ void ImageWindow::buildUi() {
         return action;
     };
 
-    auto *openAction = addIconAction(QCoreApplication::translate("CtStudio", "Open"),
+    openAction_ = addIconAction(QCoreApplication::translate("CtStudio", "Open"),
         QCoreApplication::translate("CtStudio", "Open image (replace image in this window)"), QStringLiteral("open"));
-    connect(openAction, &QAction::triggered, this, [this]() { openFileDialog(); });
+    connect(openAction_, &QAction::triggered, this, [this]() { openFileDialog(); });
 
     auto *panAction = addIconAction(QCoreApplication::translate("CtStudio", "Pan"),
         QCoreApplication::translate("CtStudio", "Browse / Pan and select control points (Esc)"), QStringLiteral("hand_draw"));
@@ -204,10 +204,59 @@ void ImageWindow::buildUi() {
         }
     });
 
-    auto *resetWindowAction = addIconAction(QCoreApplication::translate("CtStudio", "Reset W/L"),
-        QCoreApplication::translate("CtStudio", "Reset Window/Level (also right-drag on canvas to adjust)"),
-        QStringLiteral("brightness_high"));
-    connect(resetWindowAction, &QAction::triggered, this, [this]() { resetWindowLevel(); });
+    rangePresetBtn_ = new QToolButton(toolbar_);
+    rangePresetBtn_->setObjectName(QStringLiteral("ImageRangePresetButton"));
+    rangePresetBtn_->setPopupMode(QToolButton::MenuButtonPopup);
+    rangePresetBtn_->setToolTip(QCoreApplication::translate(
+        "CtStudio", "Reset W/L or switch display range preset (Full Type / Actual / Percentile / Sequence)"));
+    IconManager::instance().bind(rangePresetBtn_, QStringLiteral("brightness_high"), 20);
+    auto *rangeMenu = new QMenu(rangePresetBtn_);
+    rangeMenu->addAction(QCoreApplication::translate("CtStudio", "Full Type Range"), this, [this]() {
+        resetWindowLevel();
+        updateStatus();
+    });
+    rangeMenu->addAction(QCoreApplication::translate("CtStudio", "Actual Finite Range"), this, [this]() {
+        if (canvas_) {
+            canvas_->autoWindowLevelMinMax();
+            updateStatus();
+        }
+    });
+    rangeMenu->addAction(QCoreApplication::translate("CtStudio", "Percentile Range"), this, [this]() {
+        if (canvas_) {
+            const auto &s = AppSettings::instance();
+            canvas_->autoWindowLevel(s.autoWlLowPercent() / 100.0, s.autoWlHighPercent() / 100.0);
+            updateStatus();
+        }
+    });
+    rangeMenu->addAction(QCoreApplication::translate("CtStudio", "Sequence Unified Range"), this, [this]() {
+        if (canvas_ && onSequenceRangeRequested) {
+            if (auto range = onSequenceRangeRequested(this)) {
+                canvas_->applyWindowLevelSequenceRange(range->first, range->second);
+                updateStatus();
+            }
+        } else if (canvas_) {
+            canvas_->autoWindowLevelMinMax();
+            updateStatus();
+        }
+    });
+    rangePresetBtn_->setMenu(rangeMenu);
+    connect(rangePresetBtn_, &QToolButton::clicked, this, [this]() { resetWindowLevel(); });
+    toolbar_->addWidget(rangePresetBtn_);
+
+    calUnitBtn_ = new QToolButton(toolbar_);
+    calUnitBtn_->setObjectName(QStringLiteral("ImageCalibratedUnitButton"));
+    calUnitBtn_->setCheckable(true);
+    calUnitBtn_->setEnabled(false);
+    calUnitBtn_->setToolTip(QCoreApplication::translate(
+        "CtStudio", "Toggle raw stored values vs DICOM/NIfTI calibrated values (Rescale Slope/Intercept)"));
+    IconManager::instance().bind(calUnitBtn_, QStringLiteral("ruler"), 18);
+    toolbar_->addWidget(calUnitBtn_);
+    connect(calUnitBtn_, &QToolButton::toggled, this, [this](bool on) {
+        if (canvas_) {
+            canvas_->setUseCalibratedDisplay(on);
+            updateStatus();
+        }
+    });
 
     invert_ = new QToolButton(toolbar_);
     invert_->setObjectName(QStringLiteral("ImageInvertButton"));
@@ -289,10 +338,10 @@ void ImageWindow::buildUi() {
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolbar_->addWidget(spacer);
 
-    auto *focusAction = addIconAction(QCoreApplication::translate("CtStudio", "Focus Image"),
+    focusAction_ = addIconAction(QCoreApplication::translate("CtStudio", "Focus Image"),
         QCoreApplication::translate("CtStudio", "Focus current image / restore split view (or double-click tab)"),
         QStringLiteral("arrow_maximize"));
-    connect(focusAction, &QAction::triggered, this, [this]() {
+    connect(focusAction_, &QAction::triggered, this, [this]() {
         if (onFocusRequested) onFocusRequested();
     });
 
@@ -359,7 +408,18 @@ void ImageWindow::buildUi() {
 
     auto *statusBar = new QWidget(this);
     statusBar->setObjectName(QStringLiteral("ImageStatusBar"));
-    auto *statusLayout = new QHBoxLayout(statusBar);
+    auto *rows = new QVBoxLayout(statusBar);
+    rows->setContentsMargins(0, 0, 0, 0);
+    rows->setSpacing(0);
+    auto *nativeInfo = new QLabel(statusBar);
+    nativeInfo->setObjectName(QStringLiteral("NativeImageInfo"));
+    nativeInfo->setContentsMargins(8, 2, 8, 0);
+    nativeInfo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    nativeInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    nativeInfo->hide();
+    rows->addWidget(nativeInfo);
+    auto *statusLayout = new QHBoxLayout;
+    rows->addLayout(statusLayout);
     statusLayout->setContentsMargins(8, 2, 10, 2);
     statusLayout->setSpacing(10);
     infoLabel_ = new QLabel(statusBar);
@@ -414,6 +474,26 @@ void ImageWindow::buildUi() {
     statusLayout->addWidget(crosshairBar_);
 
     statusLayout->addWidget(probeLabel_, 1);
+
+    fullStatusVisible_ = AppSettings::instance().showFullImageStatus();
+    if (canvas_) canvas_->setCompactProbeReadout(!fullStatusVisible_);
+    statusDetailBtn_ = new QToolButton(statusBar);
+    statusDetailBtn_->setObjectName(QStringLiteral("ImageStatusDetailToggle"));
+    statusDetailBtn_->setCheckable(true);
+    statusDetailBtn_->setChecked(fullStatusVisible_);
+    statusDetailBtn_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    statusDetailBtn_->setIconSize(QSize(13, 13));
+    IconManager::instance().bind(statusDetailBtn_, QStringLiteral("document_bullet_list"), 13);
+    statusDetailBtn_->setText(fullStatusVisible_
+                                  ? QCoreApplication::translate("CtStudio", "Brief")
+                                  : QCoreApplication::translate("CtStudio", "Full Info"));
+    statusDetailBtn_->setToolTip(QCoreApplication::translate(
+        "CtStudio", "Toggle full image info (data type, valid bits, range, W/L, calibrated & screen values)"));
+    connect(statusDetailBtn_, &QToolButton::toggled, this, [this](bool checked) {
+        setFullStatusVisible(checked, /*persistSetting=*/!embeddedPreviewMode_);
+    });
+    statusLayout->addWidget(statusDetailBtn_);
+
     layout->addWidget(statusBar);
 
     connect(crosshairXSpin_, &QSpinBox::valueChanged, this, [this](int x) {
@@ -599,6 +679,31 @@ void ImageWindow::resizeEvent(QResizeEvent *event) {
     updateStatusPresentation();
 }
 
+void ImageWindow::setFullStatusVisible(bool full, bool persistSetting) {
+    fullStatusVisible_ = full;
+    if (canvas_) canvas_->setCompactProbeReadout(!full);
+    if (statusDetailBtn_) {
+        const QSignalBlocker block(statusDetailBtn_);
+        statusDetailBtn_->setChecked(full);
+        statusDetailBtn_->setText(full
+                                      ? QCoreApplication::translate("CtStudio", "Brief")
+                                      : QCoreApplication::translate("CtStudio", "Full Info"));
+    }
+    if (persistSetting) {
+        AppSettings::instance().setShowFullImageStatus(full);
+        AppSettings::instance().save();
+    }
+    probeText_.clear();
+    updateStatus();
+}
+
+void ImageWindow::setEmbeddedPreviewMode(bool embedded) {
+    embeddedPreviewMode_ = embedded;
+    if (openAction_) openAction_->setVisible(!embedded);
+    if (focusAction_) focusAction_->setVisible(!embedded);
+    setAcceptDrops(!embedded);
+}
+
 void ImageWindow::updateStatusPresentation() {
     if (!infoLabel_ || !probeLabel_) return;
     const int available = width();
@@ -608,17 +713,53 @@ void ImageWindow::updateStatusPresentation() {
     }
     const int crosshairW = crosshairBar_ ? (crosshairBar_->sizeHint().width() + 14) : 230;
     const int effectiveW = available - (showCrosshairBar ? crosshairW : 0);
+
+    if (!fullStatusVisible_) {
+        if (auto *nativeInfo = infoLabel_->parentWidget()->findChild<QLabel *>(QStringLiteral("NativeImageInfo"))) {
+            if (nativeInfo->isVisible()) nativeInfo->setVisible(false);
+        }
+        if (wlLabel_ && wlLabel_->isVisible()) wlLabel_->setVisible(false);
+        if (satLabel_ && satLabel_->isVisible()) satLabel_->setVisible(false);
+        const QString resInfo = hasImage()
+                                    ? QStringLiteral("%1 × %2")
+                                          .arg(canvas_->imageSize().width())
+                                          .arg(canvas_->imageSize().height())
+                                    : infoText_;
+        if (!infoLabel_->isVisible()) infoLabel_->setVisible(true);
+        if (infoLabel_->text() != resInfo) infoLabel_->setText(resInfo);
+        const QString probe = probeText_.isEmpty() && hasImage()
+                                  ? QCoreApplication::translate("CtStudio", "Pixel —")
+                                  : probeText_;
+        probeLabel_->setReading(probe);
+        if (probeLabel_->toolTip() != probeText_) probeLabel_->setToolTip(probeText_);
+        return;
+    }
+
     QString info = infoText_;
     if (hasImage() && effectiveW < 480)
         info = QStringLiteral("%1×%2")
                    .arg(canvas_->imageSize().width())
                    .arg(canvas_->imageSize().height());
     if (wlLabel_) {
-        const bool showWl = hasImage() && effectiveW >= 420;
+        const bool showWl = hasImage() && effectiveW >= 300;
         if (wlLabel_->isVisible() != showWl) wlLabel_->setVisible(showWl);
     }
-    const bool showInfo = effectiveW >= 240;
+    const bool separate = hasImage() && canvas_->activeBuffer().native && effectiveW < 900;
+    if (auto *nativeInfo = infoLabel_->parentWidget()->findChild<QLabel *>(QStringLiteral("NativeImageInfo"))) {
+        nativeInfo->setVisible(separate);
+        if (separate) {
+            const auto summary = nativeInfo->fontMetrics().elidedText(infoText_, Qt::ElideRight,
+                                                                       qMax(40, available - 20));
+            if (nativeInfo->text() != summary) {
+                nativeInfo->setText(summary);
+                nativeInfo->setToolTip(infoLabel_->toolTip());
+            }
+        }
+    }
+    const bool showInfo = !separate && effectiveW >= 240;
     if (infoLabel_->isVisible() != showInfo) infoLabel_->setVisible(showInfo);
+    if (hasImage() && canvas_->activeBuffer().native && effectiveW >= 480)
+        info = infoLabel_->fontMetrics().elidedText(info, Qt::ElideMiddle, qMax(140, effectiveW - 410));
     if (infoLabel_->text() != info) infoLabel_->setText(info);
     QString probe = probeText_.isEmpty() && hasImage()
                         ? QCoreApplication::translate("CtStudio", "Pixel —") : probeText_;
@@ -653,10 +794,25 @@ void ImageWindow::updateStatus() {
               .arg(meta.isEmpty() ? QString()
                                   : QStringLiteral(" · ") + meta)
         : (hasError_ ? statusError_ : QCoreApplication::translate("CtStudio", "No image opened"));
+    const QString fullSummary = (hasImg && canvas_->activeBuffer().native) ? statusText() : QString();
+    if (!fullSummary.isEmpty()) {
+        infoText_ = fullSummary.section(QStringLiteral(" | "), 0, 4);
+        if (infoLabel_->toolTip() != fullSummary) infoLabel_->setToolTip(fullSummary);
+    }
+    if (calUnitBtn_ && canvas_) {
+        const auto d = hasImg ? canvas_->activeBuffer().native : nullptr;
+        const bool hasCal = d && d->hasCalibration();
+        if (calUnitBtn_->isEnabled() != hasCal) calUnitBtn_->setEnabled(hasCal);
+        const bool checked = hasCal && canvas_->useCalibratedDisplay();
+        if (calUnitBtn_->isChecked() != checked) {
+            const QSignalBlocker block(calUnitBtn_);
+            calUnitBtn_->setChecked(checked);
+        }
+    }
     if (satLabel_ && canvas_) {
         const auto st = canvas_->frameStats();
-        const bool saturated = hasImg && st.valid && st.saturatedRatio > 0.001;
-        if (satLabel_->isVisible() != saturated) satLabel_->setVisible(saturated);
+        const bool saturated = fullStatusVisible_ && hasImg && st.valid && st.saturatedRatio > 0.001;
+        satLabel_->setVisible(saturated);
         if (saturated) {
             const QString txt = QCoreApplication::translate("CtStudio", "Sat %1%")
                                     .arg(st.saturatedRatio * 100.0, 0, 'f', 1);
@@ -664,7 +820,7 @@ void ImageWindow::updateStatus() {
         }
     }
     if (zoomLabel_) {
-        if (zoomLabel_->isVisible() != hasImg) zoomLabel_->setVisible(hasImg);
+        zoomLabel_->setVisible(hasImg);
         if (hasImg) {
             const QString txt = QStringLiteral("%1%")
                                     .arg(canvas_->viewState().zoom * 100.0, 0, 'f', 0);
@@ -672,7 +828,7 @@ void ImageWindow::updateStatus() {
         }
     }
     if (wlLabel_) {
-        if (wlLabel_->isVisible() != hasImg) wlLabel_->setVisible(hasImg);
+        wlLabel_->setVisible(fullStatusVisible_ && hasImg);
         if (hasImg) {
             const auto st = canvas_->viewState();
             const QString txt = (std::abs(st.gamma - 1.0) > 1e-2)
@@ -683,7 +839,12 @@ void ImageWindow::updateStatus() {
                                     : QStringLiteral("W %1 / L %2")
                                           .arg(st.width, 0, 'f', 0)
                                           .arg(st.center, 0, 'f', 0);
-            if (wlLabel_->text() != txt) wlLabel_->setText(txt);
+            if (!fullSummary.isEmpty()) {
+                const QString wlTxt = fullSummary.section(QStringLiteral(" | "), 5);
+                if (wlLabel_->text() != wlTxt) wlLabel_->setText(wlTxt);
+            } else if (wlLabel_->text() != txt) {
+                wlLabel_->setText(txt);
+            }
         }
     }
     syncToolbarToolButtons();
