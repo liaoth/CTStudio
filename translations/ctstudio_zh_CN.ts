@@ -3292,6 +3292,616 @@ Motion status: %2</source>
     <message><source>Requires unlocked Engineer or Admin role</source><translation>需要未锁屏的工程师或管理员权限</translation></message>
     <message><source>Disconnect 4343HE before changing deployment config</source><translation>修改部署配置前请先断开 4343HE 连接</translation></message>
     <message><source>Apply backend settings and persist to local hardware.json</source><translation>应用后端配置并持久化到本机 hardware.json</translation></message>
+    <message>
+        <source>Not Connected</source>
+        <translation>未连接</translation>
+    </message>
+    <message>
+        <source>Initializing</source>
+        <translation>初始化中</translation>
+    </message>
+    <message>
+        <source>Waiting for Hardware</source>
+        <translation>等待硬件</translation>
+    </message>
+    <message>
+        <source>Pre-Operational</source>
+        <translation>预运行</translation>
+    </message>
+    <message>
+        <source>Operational</source>
+        <translation>运行就绪</translation>
+    </message>
+    <message>
+        <source>Running Maintenance</source>
+        <translation>维护执行中</translation>
+    </message>
+    <message>
+        <source>Limited (No Fil. Adj.)</source>
+        <translation>受限运行（无灯丝校准）</translation>
+    </message>
+    <message>
+        <source>Limited (Fil. Adj. Needed)</source>
+        <translation>受限运行（需灯丝校准）</translation>
+    </message>
+    <message>
+        <source>Waiting for Centering</source>
+        <translation>等待电子束居中</translation>
+    </message>
+    <message>
+        <source>Waiting for StartUp</source>
+        <translation>等待开机预热</translation>
+    </message>
+    <message>
+        <source>Recommended</source>
+        <translation>建议执行</translation>
+    </message>
+    <message>
+        <source>Required</source>
+        <translation>必须执行</translation>
+    </message>
+    <message>
+        <source>StartUp (Warmup)</source>
+        <translation>开机预热 (StartUp)</translation>
+    </message>
+    <message>
+        <source>SmartRefresh (+10 kV)</source>
+        <translation>智能刷新 (+10 kV)</translation>
+    </message>
+    <message>
+        <source>Filament Adjust</source>
+        <translation>灯丝校准</translation>
+    </message>
+    <message>
+        <source>Center Active</source>
+        <translation>当前模式居中</translation>
+    </message>
+    <message>
+        <source>Center All</source>
+        <translation>全模式居中</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 Source Center</source>
+        <translation>X-RAY WorX S300 射线源管理中心</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 (X-COM)</source>
+        <translation>X-RAY WorX S300 (X-COM)</translation>
+    </message>
+    <message>
+        <source>Refresh Telemetry</source>
+        <translation>刷新遥测</translation>
+    </message>
+    <message>
+        <source>Use real X-RAY WorX S300 hardware (X-COM COM interface)</source>
+        <translation>使用真实 X-RAY WorX S300 硬件（X-COM COM 接口）</translation>
+    </message>
+    <message>
+        <source>Detect X-COM IP</source>
+        <translation>检测 X-COM IP</translation>
+    </message>
+    <message>
+        <source>PLC IP Address</source>
+        <translation>PLC IP 地址</translation>
+    </message>
+    <message>
+        <source>COM ProgID</source>
+        <translation>COM ProgID</translation>
+    </message>
+    <message>
+        <source>Command</source>
+        <translation>指令</translation>
+    </message>
+    <message>
+        <source>Maint.</source>
+        <translation>维护</translation>
+    </message>
+    <message>
+        <source>Timeouts</source>
+        <translation>超时设置</translation>
+    </message>
+    <message>
+        <source>Trust tube PLC hardware interlock loop without separate SafetyIO (Engineer/Admin opt-in)</source>
+        <translation>无独立 SafetyIO 时启用射线源本体 PLC 硬件联锁门禁（需工程师/管理员显式确认）</translation>
+    </message>
+    <message>
+        <source>Disconnect S300 to edit deployment settings</source>
+        <translation>请先断开 S300 连接后再修改部署配置</translation>
+    </message>
+    <message>
+        <source>Safety Gate (R01)</source>
+        <translation>安全门禁 (R01)</translation>
+    </message>
+    <message>
+        <source>Run Local Diagnostics</source>
+        <translation>运行本地诊断</translation>
+    </message>
+    <message>
+        <source>Local COM &amp; Configuration Diagnostics (Read-Only, Never Connects)</source>
+        <translation>本地 COM 与配置诊断（只读，绝不连接硬件）</translation>
+    </message>
+    <message>
+        <source>Live PLC Telemetry</source>
+        <translation>PLC 实时遥测</translation>
+    </message>
+    <message>
+        <source>Tube State</source>
+        <translation>射线管状态</translation>
+    </message>
+    <message>
+        <source>High Voltage</source>
+        <translation>管电压</translation>
+    </message>
+    <message>
+        <source>Target Power</source>
+        <translation>靶功率</translation>
+    </message>
+    <message>
+        <source>X-Ray Status</source>
+        <translation>出束状态</translation>
+    </message>
+    <message>
+        <source>PLC Interlock</source>
+        <translation>PLC 联锁</translation>
+    </message>
+    <message>
+        <source>Vacuum</source>
+        <translation>真空状态</translation>
+    </message>
+    <message>
+        <source>Cooling 1 / 2</source>
+        <translation>冷却 1 / 2</translation>
+    </message>
+    <message>
+        <source>Flashover / Status</source>
+        <translation>飞弧 / 状态字</translation>
+    </message>
+    <message>
+        <source>COM Access</source>
+        <translation>COM 访问权</translation>
+    </message>
+    <message>
+        <source>PLC Envelope Limits</source>
+        <translation>PLC 参数包络</translation>
+    </message>
+    <message>
+        <source>Target Current (µA)</source>
+        <translation>靶电流模式 (µA)</translation>
+    </message>
+    <message>
+        <source>Target Power (W)</source>
+        <translation>靶功率模式 (W)</translation>
+    </message>
+    <message>
+        <source>Emission Current (µA)</source>
+        <translation>发射电流模式 (µA)</translation>
+    </message>
+    <message>
+        <source>Output Control Mode</source>
+        <translation>输出控制模式</translation>
+    </message>
+    <message>
+        <source>Voltage</source>
+        <translation>电压</translation>
+    </message>
+    <message>
+        <source>Current</source>
+        <translation>电流</translation>
+    </message>
+    <message>
+        <source>Power</source>
+        <translation>功率</translation>
+    </message>
+    <message>
+        <source>Demand Setpoints</source>
+        <translation>设定参数</translation>
+    </message>
+    <message>
+        <source>Apply Parameters</source>
+        <translation>下发参数</translation>
+    </message>
+    <message>
+        <source>Sync from PLC</source>
+        <translation>从 PLC 同步</translation>
+    </message>
+    <message>
+        <source>Manual X-Ray ON (Confirm)</source>
+        <translation>手动出束（需确认）</translation>
+    </message>
+    <message>
+        <source>Emergency X-Ray OFF</source>
+        <translation>紧急关束</translation>
+    </message>
+    <message>
+        <source>Reset Hardware Fault</source>
+        <translation>复位硬件故障</translation>
+    </message>
+    <message>
+        <source>Telemetry &amp; Control</source>
+        <translation>遥测与参数控制</translation>
+    </message>
+    <message>
+        <source>PLC Auto-Function Status &amp; Recommendations</source>
+        <translation>PLC 自动维护状态与建议</translation>
+    </message>
+    <message>
+        <source>Routine</source>
+        <translation>维护例程</translation>
+    </message>
+    <message>
+        <source>PLC Status</source>
+        <translation>PLC 建议</translation>
+    </message>
+    <message>
+        <source>Capability</source>
+        <translation>支持状态</translation>
+    </message>
+    <message>
+        <source>Maintenance Routine</source>
+        <translation>维护项目</translation>
+    </message>
+    <message>
+        <source>Use Limited kV Ceiling</source>
+        <translation>启用最高管压限制</translation>
+    </message>
+    <message>
+        <source>Optional Limit</source>
+        <translation>可选限制</translation>
+    </message>
+    <message>
+        <source>Start Maintenance (Confirm)</source>
+        <translation>启动维护（需确认）</translation>
+    </message>
+    <message>
+        <source>Cancel Maintenance / Beam Off</source>
+        <translation>取消维护 / 立即关束</translation>
+    </message>
+    <message>
+        <source>Progress</source>
+        <translation>进度</translation>
+    </message>
+    <message>
+        <source>Maintenance &amp; Safety</source>
+        <translation>维护与安全</translation>
+    </message>
+    <message>
+        <source>Detected local X-COM PLC IP: %1</source>
+        <translation>已检测到本机 X-COM PLC IP：%1</translation>
+    </message>
+    <message>
+        <source>No local XBaseConfig.xml PLC IP detected</source>
+        <translation>未在本机 XBaseConfig.xml 中检测到 PLC IP</translation>
+    </message>
+    <message>
+        <source>Completed local read-only X-COM diagnostics</source>
+        <translation>已完成本地只读 X-COM 诊断</translation>
+    </message>
+    <message>
+        <source>Confirm Hardware Interlock Opt-In</source>
+        <translation>确认启用本体硬件联锁放行</translation>
+    </message>
+    <message>
+        <source>You are enabling tube PLC hardware interlock gating without a separate SafetyIO adapter.
+Ensure the radiation enclosure, door interlock loop, and E-Stop are physically wired to the X-RAY WorX PLC.
+Continue saving this deployment setting?</source>
+        <translation>您正在无独立 SafetyIO 的情况下启用射线源本体 PLC 硬件联锁门禁。
+请确保铅房屏蔽门联锁与急停回路已物理接入 X-RAY WorX PLC。
+确认保存此部署配置？</translation>
+    </message>
+    <message>
+        <source>Applying and saving X-RAY WorX S300 configuration...</source>
+        <translation>正在应用并保存 X-RAY WorX S300 配置…</translation>
+    </message>
+    <message>
+        <source>S300 deployment configuration applied and saved</source>
+        <translation>S300 部署配置已应用并保存</translation>
+    </message>
+    <message>
+        <source>Disconnecting X-RAY WorX S300...</source>
+        <translation>正在断开 X-RAY WorX S300 连接…</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 disconnected</source>
+        <translation>X-RAY WorX S300 已断开</translation>
+    </message>
+    <message>
+        <source>Connecting to X-RAY WorX S300 (read-only handshake, no X-ray)...</source>
+        <translation>正在连接 X-RAY WorX S300（只读握手，绝不出束）…</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 connected</source>
+        <translation>X-RAY WorX S300 已连接</translation>
+    </message>
+    <message>
+        <source>Refreshing X-RAY WorX S300 telemetry...</source>
+        <translation>正在刷新 X-RAY WorX S300 遥测…</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 telemetry refreshed</source>
+        <translation>X-RAY WorX S300 遥测已刷新</translation>
+    </message>
+    <message>
+        <source>Synced demand setpoints from PLC snapshot</source>
+        <translation>已从 PLC 快照同步设定参数</translation>
+    </message>
+    <message>
+        <source>Applying S300 voltage/current/control mode...</source>
+        <translation>正在下发 S300 电压/电流/控制模式…</translation>
+    </message>
+    <message>
+        <source>S300 parameters applied and verified</source>
+        <translation>S300 参数已下发并校验</translation>
+    </message>
+    <message>
+        <source>Confirm Manual X-Ray Emission</source>
+        <translation>确认手动出束</translation>
+    </message>
+    <message>
+        <source>This command will energize high voltage and EMIT X-RAYS at %1 kV / %2 µA.
+Verify radiation shielding doors are closed and area is clear.
+Proceed with X-Ray ON?</source>
+        <translation>此操作将以 %1 kV / %2 µA 开启高压并产生 X 射线。
+请确认防护门已关闭且辐射区内无人员。
+确认开启 X 射线？</translation>
+    </message>
+    <message>
+        <source>Energizing S300 high voltage (press X-Ray Off Now or F12 anytime to stop)...</source>
+        <translation>正在开启 S300 高压出束（随时可点击“立即关束”或按 F12 停止）…</translation>
+    </message>
+    <message>
+        <source>S300 X-Ray ON confirmed active</source>
+        <translation>S300 已确认出束</translation>
+    </message>
+    <message>
+        <source>Resetting hardware faults and re-checking safety interlocks...</source>
+        <translation>正在复位硬件故障并复核安全联锁…</translation>
+    </message>
+    <message>
+        <source>Hardware fault reset passed</source>
+        <translation>硬件故障复位通过</translation>
+    </message>
+    <message>
+        <source>Confirm Tube Maintenance Routine</source>
+        <translation>确认执行射线管维护例程</translation>
+    </message>
+    <message>
+        <source>Maintenance routine "%1" may energize high voltage and emit X-rays.
+Verify shielding enclosure and interlocks are closed before proceeding.
+Start "%1" now?</source>
+        <translation>维护例程“%1”可能会开启高压并产生 X 射线。
+请确认防护门与联锁已闭合。
+立即启动“%1”？</translation>
+    </message>
+    <message>
+        <source>Running S300 maintenance "%1" (click Cancel / Beam Off anytime)...</source>
+        <translation>正在执行 S300 维护“%1”（可随时点击取消/关束）…</translation>
+    </message>
+    <message>
+        <source>S300 maintenance "%1" completed safely</source>
+        <translation>S300 维护“%1”已安全完成</translation>
+    </message>
+    <message>
+        <source>Attention</source>
+        <translation>需关注</translation>
+    </message>
+    <message>
+        <source>An S300 operation is already in progress, please wait...</source>
+        <translation>当前已有 S300 操作正在执行，请稍候…</translation>
+    </message>
+    <message>
+        <source>Canceling maintenance and commanding X-Ray OFF...</source>
+        <translation>正在取消维护并下发紧急关束…</translation>
+    </message>
+    <message>
+        <source>Commanding immediate X-Ray OFF...</source>
+        <translation>正在下发紧急关束…</translation>
+    </message>
+    <message>
+        <source>S300 confirmed safely beam-off</source>
+        <translation>S300 已确认安全关束</translation>
+    </message>
+    <message>
+        <source>Read/Write</source>
+        <translation>可读写</translation>
+    </message>
+    <message>
+        <source>Read-Only</source>
+        <translation>只读</translation>
+    </message>
+    <message>
+        <source>Access Denied</source>
+        <translation>无访问权</translation>
+    </message>
+    <message>
+        <source>Unidentified</source>
+        <translation>未识别</translation>
+    </message>
+    <message>
+        <source>State: %1 · SN: %2 · IP: %3</source>
+        <translation>状态：%1 · 序列号：%2 · IP：%3</translation>
+    </message>
+    <message>
+        <source>Base / PLC: %1</source>
+        <translation>Base / PLC 版本：%1</translation>
+    </message>
+    <message>
+        <source>Engineer or Admin role required to edit S300 settings</source>
+        <translation>需要工程师或管理员权限才能修改 S300 配置</translation>
+    </message>
+    <message>
+        <source>Settings editable; apply to persist to hardware.json</source>
+        <translation>配置可编辑，应用后将保存至 hardware.json</translation>
+    </message>
+    <message>
+        <source>Stable</source>
+        <translation>稳定</translation>
+    </message>
+    <message>
+        <source>Unstable</source>
+        <translation>调节中</translation>
+    </message>
+    <message>
+        <source>X-Ray ON</source>
+        <translation>出束中</translation>
+    </message>
+    <message>
+        <source>X-Ray OFF</source>
+        <translation>已关束</translation>
+    </message>
+    <message>
+        <source>Ready</source>
+        <translation>就绪</translation>
+    </message>
+    <message>
+        <source>StartUp OK</source>
+        <translation>已预热</translation>
+    </message>
+    <message>
+        <source>StartUp Needed</source>
+        <translation>待预热</translation>
+    </message>
+    <message>
+        <source>Closed (OK)</source>
+        <translation>已闭合（正常）</translation>
+    </message>
+    <message>
+        <source>Open (Blocked)</source>
+        <translation>断开（阻断）</translation>
+    </message>
+    <message>
+        <source>Not Configured</source>
+        <translation>未配置</translation>
+    </message>
+    <message>
+        <source>kV: %1..%2 · Current: %3..%4 µA · Power: %5..%6 W</source>
+        <translation>电压：%1..%2 kV · 电流：%3..%4 µA · 功率：%5..%6 W</translation>
+    </message>
+    <message>
+        <source>S300 is disconnected. Connect to read telemetry first.</source>
+        <translation>S300 未连接，请先连接以读取遥测状态。</translation>
+    </message>
+    <message>
+        <source>Read-Only COM access (close X-COM.exe if another client holds write control).</source>
+        <translation>当前为只读 COM 权限（如 X-COM.exe 正在占用写权限请先关闭）。</translation>
+    </message>
+    <message>
+        <source>Blocked: X-RAY WorX PLC interlock, vacuum, cooling, or flashover lock is not clear.</source>
+        <translation>门禁阻断：X-RAY WorX PLC 本体联锁、真空、冷却或飞弧锁未满足条件。</translation>
+    </message>
+    <message>
+        <source>R01 Read-Only Mode: Real emission &amp; HV maintenance locked until real SafetyIO is connected (or Engineer opts into PLC interlock).</source>
+        <translation>R01 只读模式：未接入实机 SafetyIO 前锁定真实出束与高压维护（或由工程师在配置页显式启用本体 PLC 联锁）。</translation>
+    </message>
+    <message>
+        <source>PLC reports Not Ready (run StartUp or check interlocks before X-Ray ON).</source>
+        <translation>PLC 报告未就绪（出束前请先执行预热或检查联锁）。</translation>
+    </message>
+    <message>
+        <source>Safety gate clear. Manual X-Ray ON and maintenance require explicit confirmation.</source>
+        <translation>安全门禁已满足，手动出束与维护仍需人工二次确认。</translation>
+    </message>
+    <message>
+        <source>Supported</source>
+        <translation>支持</translation>
+    </message>
+    <message>
+        <source>Running: %1 (%2%)</source>
+        <translation>执行中：%1 (%2%)</translation>
+    </message>
+    <message>
+        <source>S300 Center</source>
+        <translation>S300 中心</translation>
+    </message>
+    <message>
+        <source>Access / Link</source>
+        <translation>权限 / 链路</translation>
+    </message>
+    <message>
+        <source>Tube Health</source>
+        <translation>射线管健康</translation>
+    </message>
+    <message>
+        <source>Disconnecting X-ray source...</source>
+        <translation>正在断开射线源连接…</translation>
+    </message>
+    <message>
+        <source>X-ray source disconnected</source>
+        <translation>射线源已断开</translation>
+    </message>
+    <message>
+        <source>Connecting X-ray source (read-only handshake, no X-ray)...</source>
+        <translation>正在连接射线源（只读握手，不出束）…</translation>
+    </message>
+    <message>
+        <source>X-ray source connected</source>
+        <translation>射线源已连接</translation>
+    </message>
+    <message>
+        <source>Refreshing X-ray source telemetry...</source>
+        <translation>正在刷新射线源遥测…</translation>
+    </message>
+    <message>
+        <source>X-ray source telemetry refreshed</source>
+        <translation>射线源遥测已刷新</translation>
+    </message>
+    <message>
+        <source>Confirm Tube Warmup</source>
+        <translation>确认射线管预热</translation>
+    </message>
+    <message>
+        <source>StartUp warmup may energize high voltage and emit X-rays.
+Confirm shielding enclosure and interlocks are closed before proceeding?</source>
+        <translation>StartUp 预热可能会开启高压并产生 X 射线。
+请确认防护门与联锁已闭合后继续？</translation>
+    </message>
+    <message>
+        <source>No Access</source>
+        <translation>无权限</translation>
+    </message>
+    <message>
+        <source>IL OK</source>
+        <translation>联锁正常</translation>
+    </message>
+    <message>
+        <source>IL Open</source>
+        <translation>联锁断开</translation>
+    </message>
+    <message>
+        <source>Vac OK</source>
+        <translation>真空正常</translation>
+    </message>
+    <message>
+        <source>Vac Fault</source>
+        <translation>真空异常</translation>
+    </message>
+    <message>
+        <source>Cool OK</source>
+        <translation>冷却正常</translation>
+    </message>
+    <message>
+        <source>Cool Fault</source>
+        <translation>冷却异常</translation>
+    </message>
+    <message>
+        <source>Connecting configured X-RAY WorX S300 source (read-only)...</source>
+        <translation>正在自动连接已配置的 X-RAY WorX S300 射线源（只读）…</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 source connected automatically on startup</source>
+        <translation>启动时已自动连接 X-RAY WorX S300 射线源</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 startup auto-connect failed (remaining disconnected): %1</source>
+        <translation>X-RAY WorX S300 启动自动连接失败（保持未连接）：%1</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300</source>
+        <translation>X-RAY WorX S300</translation>
+    </message>
+    <message>
+        <source>No Action Needed</source>
+        <translation>无需维护</translation>
+    </message>
 </context>
 <context>
     <name>CtDynamic</name>

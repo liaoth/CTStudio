@@ -9,6 +9,7 @@
 #include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/AutoExposureDialog.h"
 #include "ui/dialogs/Varex4343Dialog.h"
+#include "ui/dialogs/XRayWorXDialog.h"
 #include "ui/windows/ImageWindow.h"
 
 #include <workbench/Services.h>
@@ -83,6 +84,10 @@ DeviceModule::~DeviceModule() {
         varex4343_->onStatusFeedback = {};
         delete varex4343_.data();
     }
+    if (xrayWorx_) {
+        xrayWorx_->onStatusFeedback = {};
+        delete xrayWorx_.data();
+    }
     if (runtime_) {
         runtime_->detectorDirect().setStateChangedCallback({});
         runtime_->acquisition().autoExposure().cancel(
@@ -127,6 +132,9 @@ DeviceModule::~DeviceModule() {
     }
     if (startupConnectWorker_.joinable()) {
         startupConnectWorker_.join();
+    }
+    if (startupS300Worker_.joinable()) {
+        startupS300Worker_.join();
     }
 }
 
@@ -176,6 +184,57 @@ void DeviceModule::triggerStartupD4343AutoConnect() {
                         res.ok()
                             ? QCoreApplication::translate("CtStudio", "Varex 4343HE detector connected automatically on startup")
                             : QCoreApplication::translate("CtStudio", "Varex 4343HE startup auto-connect failed (remaining disconnected): %1")
+                                  .arg(QString::fromUtf8(res.error.message.c_str())),
+                        !res.ok());
+                    refreshPanelsAndLiveStream();
+                },
+                Qt::QueuedConnection);
+        }
+    });
+}
+
+XRayWorXDialog *DeviceModule::xrayWorxDialog() const { return xrayWorx_.data(); }
+
+void DeviceModule::openXRayWorXDialog(int tabIndex) {
+    if (!runtime_) return;
+    if (!xrayWorx_) {
+        xrayWorx_ = new XRayWorXDialog(runtime_, shell_.window());
+        xrayWorx_->onStatusFeedback = [this](const QString &msg, bool err) {
+            detail::reportModuleStatus(shell_, msg, err);
+            refreshPanelsAndLiveStream();
+        };
+    }
+    xrayWorx_->selectTab(tabIndex);
+    xrayWorx_->refreshFromRuntime();
+    xrayWorx_->show();
+    xrayWorx_->raise();
+    xrayWorx_->activateWindow();
+}
+
+void DeviceModule::triggerStartupS300AutoConnect() {
+    if (!runtime_ || !runtime_->s300StartupAutoConnect()) return;
+    if (runtime_->s300().snapshot().connection != acq::ConnectionState::Disconnected) return;
+    if (startupS300InFlight_.exchange(true, std::memory_order_acq_rel)) return;
+    if (startupS300Worker_.joinable()) {
+        startupS300Worker_.join();
+    }
+    detail::reportModuleStatus(
+        shell_, QCoreApplication::translate("CtStudio", "Connecting configured X-RAY WorX S300 source (read-only)..."));
+    auto alive = alive_;
+    acq::AcquisitionRuntime *rt = runtime_;
+    startupS300Worker_ = std::thread([this, alive, rt]() {
+        const auto res = rt->devices().connectSource(acq::SourceId::S300);
+        startupS300InFlight_.store(false, std::memory_order_release);
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(
+                app,
+                [this, alive, res]() {
+                    if (!alive->load(std::memory_order_acquire)) return;
+                    detail::reportModuleStatus(
+                        shell_,
+                        res.ok()
+                            ? QCoreApplication::translate("CtStudio", "X-RAY WorX S300 source connected automatically on startup")
+                            : QCoreApplication::translate("CtStudio", "X-RAY WorX S300 startup auto-connect failed (remaining disconnected): %1")
                                   .arg(QString::fromUtf8(res.error.message.c_str())),
                         !res.ok());
                     refreshPanelsAndLiveStream();
@@ -279,13 +338,15 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
     }
     if (aeos_) aeos_->refreshFromRuntime();
     if (varex4343_ && varex4343_->isVisible()) varex4343_->refreshFromRuntime();
+    if (xrayWorx_ && xrayWorx_->isVisible()) xrayWorx_->refreshFromRuntime();
     if (runtime_->devices().isSessionLocked() &&
         runtime_->acquisition().autoExposure().active()) {
         runtime_->acquisition().autoExposure().cancel(
             QCoreApplication::translate("CtStudio", "Session locked"));
     }
     const bool directBusy = runtime_->detectorDirect().isActive() ||
-                            runtime_->d4343().snapshot().calibrating;
+                            runtime_->d4343().snapshot().calibrating ||
+                            runtime_->s300().snapshot().maintenanceActive;
     const bool busy = runtime_->acquisition().isRunningOrPaused() ||
                       directBusy || switchingInFlight_.load();
 
@@ -399,6 +460,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         detail::reportModuleStatus(shell_, msg, err);
     };
     source_->onStatusFeedback = feedback;
+    source_->onOpenS300Center = [this]() { openXRayWorXDialog(0); };
     detector_->onStatusFeedback = feedback;
     detector_->onOpenVarexCenter = [this]() { openVarex4343Dialog(0); };
     motion_->onStatusFeedback = feedback;
@@ -530,6 +592,15 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         openVarex4343Dialog(0);
     });
     registered_ &= context.addCommand(QStringLiteral("ct.device.varex4343"), varexAction,
+        {pDevice, QCoreApplication::translate("CtStudio", "Devices"), CommandSize::Large, {}, idDevice});
+
+    auto *s300Action = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "X-RAY WorX S300"),
+        QStringLiteral("flash"));
+    QObject::connect(s300Action, &QAction::triggered, shell_.window(), [this]() {
+        openXRayWorXDialog(0);
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.device.s300"), s300Action,
         {pDevice, QCoreApplication::translate("CtStudio", "Devices"), CommandSize::Large, {}, idDevice});
 
     auto *startScan = detail::makeModuleAction(

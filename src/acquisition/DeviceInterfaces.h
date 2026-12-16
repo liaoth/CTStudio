@@ -36,6 +36,29 @@ public:
     // an active acquisition lease.
     virtual CommandResult requestXRayOff(std::uint64_t commandId = 0) = 0;
     virtual CommandResult resetFault(const CommandRequest &req) = 0;
+
+    virtual CommandResult query() {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(sourceId()), "query",
+            "当前射线源后端不支持主动刷新硬件查询"));
+    }
+    virtual CommandResult configureAdvanced(double kv, double microAmp,
+                                            std::optional<double> targetPowerWatts,
+                                            SourceOutControlMode controlMode,
+                                            const CommandRequest &req) {
+        (void)targetPowerWatts;
+        (void)controlMode;
+        return configure(kv, microAmp, req);
+    }
+    virtual CommandResult runMaintenanceWithOptions(SourceMaintenanceKind kind,
+                                                    std::optional<double> limitedKv,
+                                                    const CommandRequest &req) {
+        (void)limitedKv;
+        return runMaintenance(kind, req);
+    }
+    virtual CommandResult cancelMaintenance(std::uint64_t commandId = 0) {
+        return requestXRayOff(commandId);
+    }
 };
 
 class IDetector {

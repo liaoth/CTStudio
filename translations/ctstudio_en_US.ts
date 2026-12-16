@@ -3196,6 +3196,616 @@ Motion status: %2</translation>
     <message><source>Connection &amp; Diagnostics</source><translation>Connection &amp; Diagnostics</translation></message>
     <message><source>Hardware Calibration</source><translation>Hardware Calibration</translation></message>
     <message><source>Calibration Templates</source><translation>Calibration Templates</translation></message>
+    <message>
+        <source>Not Connected</source>
+        <translation>Not Connected</translation>
+    </message>
+    <message>
+        <source>Initializing</source>
+        <translation>Initializing</translation>
+    </message>
+    <message>
+        <source>Waiting for Hardware</source>
+        <translation>Waiting for Hardware</translation>
+    </message>
+    <message>
+        <source>Pre-Operational</source>
+        <translation>Pre-Operational</translation>
+    </message>
+    <message>
+        <source>Operational</source>
+        <translation>Operational</translation>
+    </message>
+    <message>
+        <source>Running Maintenance</source>
+        <translation>Running Maintenance</translation>
+    </message>
+    <message>
+        <source>Limited (No Fil. Adj.)</source>
+        <translation>Limited (No Fil. Adj.)</translation>
+    </message>
+    <message>
+        <source>Limited (Fil. Adj. Needed)</source>
+        <translation>Limited (Fil. Adj. Needed)</translation>
+    </message>
+    <message>
+        <source>Waiting for Centering</source>
+        <translation>Waiting for Centering</translation>
+    </message>
+    <message>
+        <source>Waiting for StartUp</source>
+        <translation>Waiting for StartUp</translation>
+    </message>
+    <message>
+        <source>Recommended</source>
+        <translation>Recommended</translation>
+    </message>
+    <message>
+        <source>Required</source>
+        <translation>Required</translation>
+    </message>
+    <message>
+        <source>StartUp (Warmup)</source>
+        <translation>StartUp (Warmup)</translation>
+    </message>
+    <message>
+        <source>SmartRefresh (+10 kV)</source>
+        <translation>SmartRefresh (+10 kV)</translation>
+    </message>
+    <message>
+        <source>Filament Adjust</source>
+        <translation>Filament Adjust</translation>
+    </message>
+    <message>
+        <source>Center Active</source>
+        <translation>Center Active</translation>
+    </message>
+    <message>
+        <source>Center All</source>
+        <translation>Center All</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 Source Center</source>
+        <translation>X-RAY WorX S300 Source Center</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 (X-COM)</source>
+        <translation>X-RAY WorX S300 (X-COM)</translation>
+    </message>
+    <message>
+        <source>Refresh Telemetry</source>
+        <translation>Refresh Telemetry</translation>
+    </message>
+    <message>
+        <source>Use real X-RAY WorX S300 hardware (X-COM COM interface)</source>
+        <translation>Use real X-RAY WorX S300 hardware (X-COM COM interface)</translation>
+    </message>
+    <message>
+        <source>Detect X-COM IP</source>
+        <translation>Detect X-COM IP</translation>
+    </message>
+    <message>
+        <source>PLC IP Address</source>
+        <translation>PLC IP Address</translation>
+    </message>
+    <message>
+        <source>COM ProgID</source>
+        <translation>COM ProgID</translation>
+    </message>
+    <message>
+        <source>Command</source>
+        <translation>Command</translation>
+    </message>
+    <message>
+        <source>Maint.</source>
+        <translation>Maint.</translation>
+    </message>
+    <message>
+        <source>Timeouts</source>
+        <translation>Timeouts</translation>
+    </message>
+    <message>
+        <source>Trust tube PLC hardware interlock loop without separate SafetyIO (Engineer/Admin opt-in)</source>
+        <translation>Trust tube PLC hardware interlock loop without separate SafetyIO (Engineer/Admin opt-in)</translation>
+    </message>
+    <message>
+        <source>Disconnect S300 to edit deployment settings</source>
+        <translation>Disconnect S300 to edit deployment settings</translation>
+    </message>
+    <message>
+        <source>Safety Gate (R01)</source>
+        <translation>Safety Gate (R01)</translation>
+    </message>
+    <message>
+        <source>Run Local Diagnostics</source>
+        <translation>Run Local Diagnostics</translation>
+    </message>
+    <message>
+        <source>Local COM &amp; Configuration Diagnostics (Read-Only, Never Connects)</source>
+        <translation>Local COM &amp; Configuration Diagnostics (Read-Only, Never Connects)</translation>
+    </message>
+    <message>
+        <source>Live PLC Telemetry</source>
+        <translation>Live PLC Telemetry</translation>
+    </message>
+    <message>
+        <source>Tube State</source>
+        <translation>Tube State</translation>
+    </message>
+    <message>
+        <source>High Voltage</source>
+        <translation>High Voltage</translation>
+    </message>
+    <message>
+        <source>Target Power</source>
+        <translation>Target Power</translation>
+    </message>
+    <message>
+        <source>X-Ray Status</source>
+        <translation>X-Ray Status</translation>
+    </message>
+    <message>
+        <source>PLC Interlock</source>
+        <translation>PLC Interlock</translation>
+    </message>
+    <message>
+        <source>Vacuum</source>
+        <translation>Vacuum</translation>
+    </message>
+    <message>
+        <source>Cooling 1 / 2</source>
+        <translation>Cooling 1 / 2</translation>
+    </message>
+    <message>
+        <source>Flashover / Status</source>
+        <translation>Flashover / Status</translation>
+    </message>
+    <message>
+        <source>COM Access</source>
+        <translation>COM Access</translation>
+    </message>
+    <message>
+        <source>PLC Envelope Limits</source>
+        <translation>PLC Envelope Limits</translation>
+    </message>
+    <message>
+        <source>Target Current (µA)</source>
+        <translation>Target Current (µA)</translation>
+    </message>
+    <message>
+        <source>Target Power (W)</source>
+        <translation>Target Power (W)</translation>
+    </message>
+    <message>
+        <source>Emission Current (µA)</source>
+        <translation>Emission Current (µA)</translation>
+    </message>
+    <message>
+        <source>Output Control Mode</source>
+        <translation>Output Control Mode</translation>
+    </message>
+    <message>
+        <source>Voltage</source>
+        <translation>Voltage</translation>
+    </message>
+    <message>
+        <source>Current</source>
+        <translation>Current</translation>
+    </message>
+    <message>
+        <source>Power</source>
+        <translation>Power</translation>
+    </message>
+    <message>
+        <source>Demand Setpoints</source>
+        <translation>Demand Setpoints</translation>
+    </message>
+    <message>
+        <source>Apply Parameters</source>
+        <translation>Apply Parameters</translation>
+    </message>
+    <message>
+        <source>Sync from PLC</source>
+        <translation>Sync from PLC</translation>
+    </message>
+    <message>
+        <source>Manual X-Ray ON (Confirm)</source>
+        <translation>Manual X-Ray ON (Confirm)</translation>
+    </message>
+    <message>
+        <source>Emergency X-Ray OFF</source>
+        <translation>Emergency X-Ray OFF</translation>
+    </message>
+    <message>
+        <source>Reset Hardware Fault</source>
+        <translation>Reset Hardware Fault</translation>
+    </message>
+    <message>
+        <source>Telemetry &amp; Control</source>
+        <translation>Telemetry &amp; Control</translation>
+    </message>
+    <message>
+        <source>PLC Auto-Function Status &amp; Recommendations</source>
+        <translation>PLC Auto-Function Status &amp; Recommendations</translation>
+    </message>
+    <message>
+        <source>Routine</source>
+        <translation>Routine</translation>
+    </message>
+    <message>
+        <source>PLC Status</source>
+        <translation>PLC Status</translation>
+    </message>
+    <message>
+        <source>Capability</source>
+        <translation>Capability</translation>
+    </message>
+    <message>
+        <source>Maintenance Routine</source>
+        <translation>Maintenance Routine</translation>
+    </message>
+    <message>
+        <source>Use Limited kV Ceiling</source>
+        <translation>Use Limited kV Ceiling</translation>
+    </message>
+    <message>
+        <source>Optional Limit</source>
+        <translation>Optional Limit</translation>
+    </message>
+    <message>
+        <source>Start Maintenance (Confirm)</source>
+        <translation>Start Maintenance (Confirm)</translation>
+    </message>
+    <message>
+        <source>Cancel Maintenance / Beam Off</source>
+        <translation>Cancel Maintenance / Beam Off</translation>
+    </message>
+    <message>
+        <source>Progress</source>
+        <translation>Progress</translation>
+    </message>
+    <message>
+        <source>Maintenance &amp; Safety</source>
+        <translation>Maintenance &amp; Safety</translation>
+    </message>
+    <message>
+        <source>Detected local X-COM PLC IP: %1</source>
+        <translation>Detected local X-COM PLC IP: %1</translation>
+    </message>
+    <message>
+        <source>No local XBaseConfig.xml PLC IP detected</source>
+        <translation>No local XBaseConfig.xml PLC IP detected</translation>
+    </message>
+    <message>
+        <source>Completed local read-only X-COM diagnostics</source>
+        <translation>Completed local read-only X-COM diagnostics</translation>
+    </message>
+    <message>
+        <source>Confirm Hardware Interlock Opt-In</source>
+        <translation>Confirm Hardware Interlock Opt-In</translation>
+    </message>
+    <message>
+        <source>You are enabling tube PLC hardware interlock gating without a separate SafetyIO adapter.
+Ensure the radiation enclosure, door interlock loop, and E-Stop are physically wired to the X-RAY WorX PLC.
+Continue saving this deployment setting?</source>
+        <translation>You are enabling tube PLC hardware interlock gating without a separate SafetyIO adapter.
+Ensure the radiation enclosure, door interlock loop, and E-Stop are physically wired to the X-RAY WorX PLC.
+Continue saving this deployment setting?</translation>
+    </message>
+    <message>
+        <source>Applying and saving X-RAY WorX S300 configuration...</source>
+        <translation>Applying and saving X-RAY WorX S300 configuration...</translation>
+    </message>
+    <message>
+        <source>S300 deployment configuration applied and saved</source>
+        <translation>S300 deployment configuration applied and saved</translation>
+    </message>
+    <message>
+        <source>Disconnecting X-RAY WorX S300...</source>
+        <translation>Disconnecting X-RAY WorX S300...</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 disconnected</source>
+        <translation>X-RAY WorX S300 disconnected</translation>
+    </message>
+    <message>
+        <source>Connecting to X-RAY WorX S300 (read-only handshake, no X-ray)...</source>
+        <translation>Connecting to X-RAY WorX S300 (read-only handshake, no X-ray)...</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 connected</source>
+        <translation>X-RAY WorX S300 connected</translation>
+    </message>
+    <message>
+        <source>Refreshing X-RAY WorX S300 telemetry...</source>
+        <translation>Refreshing X-RAY WorX S300 telemetry...</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 telemetry refreshed</source>
+        <translation>X-RAY WorX S300 telemetry refreshed</translation>
+    </message>
+    <message>
+        <source>Synced demand setpoints from PLC snapshot</source>
+        <translation>Synced demand setpoints from PLC snapshot</translation>
+    </message>
+    <message>
+        <source>Applying S300 voltage/current/control mode...</source>
+        <translation>Applying S300 voltage/current/control mode...</translation>
+    </message>
+    <message>
+        <source>S300 parameters applied and verified</source>
+        <translation>S300 parameters applied and verified</translation>
+    </message>
+    <message>
+        <source>Confirm Manual X-Ray Emission</source>
+        <translation>Confirm Manual X-Ray Emission</translation>
+    </message>
+    <message>
+        <source>This command will energize high voltage and EMIT X-RAYS at %1 kV / %2 µA.
+Verify radiation shielding doors are closed and area is clear.
+Proceed with X-Ray ON?</source>
+        <translation>This command will energize high voltage and EMIT X-RAYS at %1 kV / %2 µA.
+Verify radiation shielding doors are closed and area is clear.
+Proceed with X-Ray ON?</translation>
+    </message>
+    <message>
+        <source>Energizing S300 high voltage (press X-Ray Off Now or F12 anytime to stop)...</source>
+        <translation>Energizing S300 high voltage (press X-Ray Off Now or F12 anytime to stop)...</translation>
+    </message>
+    <message>
+        <source>S300 X-Ray ON confirmed active</source>
+        <translation>S300 X-Ray ON confirmed active</translation>
+    </message>
+    <message>
+        <source>Resetting hardware faults and re-checking safety interlocks...</source>
+        <translation>Resetting hardware faults and re-checking safety interlocks...</translation>
+    </message>
+    <message>
+        <source>Hardware fault reset passed</source>
+        <translation>Hardware fault reset passed</translation>
+    </message>
+    <message>
+        <source>Confirm Tube Maintenance Routine</source>
+        <translation>Confirm Tube Maintenance Routine</translation>
+    </message>
+    <message>
+        <source>Maintenance routine "%1" may energize high voltage and emit X-rays.
+Verify shielding enclosure and interlocks are closed before proceeding.
+Start "%1" now?</source>
+        <translation>Maintenance routine "%1" may energize high voltage and emit X-rays.
+Verify shielding enclosure and interlocks are closed before proceeding.
+Start "%1" now?</translation>
+    </message>
+    <message>
+        <source>Running S300 maintenance "%1" (click Cancel / Beam Off anytime)...</source>
+        <translation>Running S300 maintenance "%1" (click Cancel / Beam Off anytime)...</translation>
+    </message>
+    <message>
+        <source>S300 maintenance "%1" completed safely</source>
+        <translation>S300 maintenance "%1" completed safely</translation>
+    </message>
+    <message>
+        <source>Attention</source>
+        <translation>Attention</translation>
+    </message>
+    <message>
+        <source>An S300 operation is already in progress, please wait...</source>
+        <translation>An S300 operation is already in progress, please wait...</translation>
+    </message>
+    <message>
+        <source>Canceling maintenance and commanding X-Ray OFF...</source>
+        <translation>Canceling maintenance and commanding X-Ray OFF...</translation>
+    </message>
+    <message>
+        <source>Commanding immediate X-Ray OFF...</source>
+        <translation>Commanding immediate X-Ray OFF...</translation>
+    </message>
+    <message>
+        <source>S300 confirmed safely beam-off</source>
+        <translation>S300 confirmed safely beam-off</translation>
+    </message>
+    <message>
+        <source>Read/Write</source>
+        <translation>Read/Write</translation>
+    </message>
+    <message>
+        <source>Read-Only</source>
+        <translation>Read-Only</translation>
+    </message>
+    <message>
+        <source>Access Denied</source>
+        <translation>Access Denied</translation>
+    </message>
+    <message>
+        <source>Unidentified</source>
+        <translation>Unidentified</translation>
+    </message>
+    <message>
+        <source>State: %1 · SN: %2 · IP: %3</source>
+        <translation>State: %1 · SN: %2 · IP: %3</translation>
+    </message>
+    <message>
+        <source>Base / PLC: %1</source>
+        <translation>Base / PLC: %1</translation>
+    </message>
+    <message>
+        <source>Engineer or Admin role required to edit S300 settings</source>
+        <translation>Engineer or Admin role required to edit S300 settings</translation>
+    </message>
+    <message>
+        <source>Settings editable; apply to persist to hardware.json</source>
+        <translation>Settings editable; apply to persist to hardware.json</translation>
+    </message>
+    <message>
+        <source>Stable</source>
+        <translation>Stable</translation>
+    </message>
+    <message>
+        <source>Unstable</source>
+        <translation>Unstable</translation>
+    </message>
+    <message>
+        <source>X-Ray ON</source>
+        <translation>X-Ray ON</translation>
+    </message>
+    <message>
+        <source>X-Ray OFF</source>
+        <translation>X-Ray OFF</translation>
+    </message>
+    <message>
+        <source>Ready</source>
+        <translation>Ready</translation>
+    </message>
+    <message>
+        <source>StartUp OK</source>
+        <translation>StartUp OK</translation>
+    </message>
+    <message>
+        <source>StartUp Needed</source>
+        <translation>StartUp Needed</translation>
+    </message>
+    <message>
+        <source>Closed (OK)</source>
+        <translation>Closed (OK)</translation>
+    </message>
+    <message>
+        <source>Open (Blocked)</source>
+        <translation>Open (Blocked)</translation>
+    </message>
+    <message>
+        <source>Not Configured</source>
+        <translation>Not Configured</translation>
+    </message>
+    <message>
+        <source>kV: %1..%2 · Current: %3..%4 µA · Power: %5..%6 W</source>
+        <translation>kV: %1..%2 · Current: %3..%4 µA · Power: %5..%6 W</translation>
+    </message>
+    <message>
+        <source>S300 is disconnected. Connect to read telemetry first.</source>
+        <translation>S300 is disconnected. Connect to read telemetry first.</translation>
+    </message>
+    <message>
+        <source>Read-Only COM access (close X-COM.exe if another client holds write control).</source>
+        <translation>Read-Only COM access (close X-COM.exe if another client holds write control).</translation>
+    </message>
+    <message>
+        <source>Blocked: X-RAY WorX PLC interlock, vacuum, cooling, or flashover lock is not clear.</source>
+        <translation>Blocked: X-RAY WorX PLC interlock, vacuum, cooling, or flashover lock is not clear.</translation>
+    </message>
+    <message>
+        <source>R01 Read-Only Mode: Real emission &amp; HV maintenance locked until real SafetyIO is connected (or Engineer opts into PLC interlock).</source>
+        <translation>R01 Read-Only Mode: Real emission &amp; HV maintenance locked until real SafetyIO is connected (or Engineer opts into PLC interlock).</translation>
+    </message>
+    <message>
+        <source>PLC reports Not Ready (run StartUp or check interlocks before X-Ray ON).</source>
+        <translation>PLC reports Not Ready (run StartUp or check interlocks before X-Ray ON).</translation>
+    </message>
+    <message>
+        <source>Safety gate clear. Manual X-Ray ON and maintenance require explicit confirmation.</source>
+        <translation>Safety gate clear. Manual X-Ray ON and maintenance require explicit confirmation.</translation>
+    </message>
+    <message>
+        <source>Supported</source>
+        <translation>Supported</translation>
+    </message>
+    <message>
+        <source>Running: %1 (%2%)</source>
+        <translation>Running: %1 (%2%)</translation>
+    </message>
+    <message>
+        <source>S300 Center</source>
+        <translation>S300 Center</translation>
+    </message>
+    <message>
+        <source>Access / Link</source>
+        <translation>Access / Link</translation>
+    </message>
+    <message>
+        <source>Tube Health</source>
+        <translation>Tube Health</translation>
+    </message>
+    <message>
+        <source>Disconnecting X-ray source...</source>
+        <translation>Disconnecting X-ray source...</translation>
+    </message>
+    <message>
+        <source>X-ray source disconnected</source>
+        <translation>X-ray source disconnected</translation>
+    </message>
+    <message>
+        <source>Connecting X-ray source (read-only handshake, no X-ray)...</source>
+        <translation>Connecting X-ray source (read-only handshake, no X-ray)...</translation>
+    </message>
+    <message>
+        <source>X-ray source connected</source>
+        <translation>X-ray source connected</translation>
+    </message>
+    <message>
+        <source>Refreshing X-ray source telemetry...</source>
+        <translation>Refreshing X-ray source telemetry...</translation>
+    </message>
+    <message>
+        <source>X-ray source telemetry refreshed</source>
+        <translation>X-ray source telemetry refreshed</translation>
+    </message>
+    <message>
+        <source>Confirm Tube Warmup</source>
+        <translation>Confirm Tube Warmup</translation>
+    </message>
+    <message>
+        <source>StartUp warmup may energize high voltage and emit X-rays.
+Confirm shielding enclosure and interlocks are closed before proceeding?</source>
+        <translation>StartUp warmup may energize high voltage and emit X-rays.
+Confirm shielding enclosure and interlocks are closed before proceeding?</translation>
+    </message>
+    <message>
+        <source>No Access</source>
+        <translation>No Access</translation>
+    </message>
+    <message>
+        <source>IL OK</source>
+        <translation>IL OK</translation>
+    </message>
+    <message>
+        <source>IL Open</source>
+        <translation>IL Open</translation>
+    </message>
+    <message>
+        <source>Vac OK</source>
+        <translation>Vac OK</translation>
+    </message>
+    <message>
+        <source>Vac Fault</source>
+        <translation>Vac Fault</translation>
+    </message>
+    <message>
+        <source>Cool OK</source>
+        <translation>Cool OK</translation>
+    </message>
+    <message>
+        <source>Cool Fault</source>
+        <translation>Cool Fault</translation>
+    </message>
+    <message>
+        <source>Connecting configured X-RAY WorX S300 source (read-only)...</source>
+        <translation>Connecting configured X-RAY WorX S300 source (read-only)...</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 source connected automatically on startup</source>
+        <translation>X-RAY WorX S300 source connected automatically on startup</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 startup auto-connect failed (remaining disconnected): %1</source>
+        <translation>X-RAY WorX S300 startup auto-connect failed (remaining disconnected): %1</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300</source>
+        <translation>X-RAY WorX S300</translation>
+    </message>
+    <message>
+        <source>No Action Needed</source>
+        <translation>No Action Needed</translation>
+    </message>
 </context>
 <context>
     <name>CtDynamic</name>

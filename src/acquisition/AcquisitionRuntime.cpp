@@ -128,6 +128,16 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
             }
             staged.s300Options.keepDefaultLogging = v.toBool();
         }
+        if (s300.contains(QStringLiteral("allowTubeInterlockWithoutSafetyIo"))) {
+            const auto v = s300.value(QStringLiteral("allowTubeInterlockWithoutSafetyIo"));
+            if (!v.isBool()) {
+                return CommandResult::rejected(ErrorInfo::make(
+                    ErrorCategory::InvalidArgument, "HardwareConfig",
+                    "s300.allowTubeInterlockWithoutSafetyIo",
+                    "s300.allowTubeInterlockWithoutSafetyIo 必须为布尔值"));
+            }
+            staged.s300Options.allowTubeInterlockWithoutSafetyIo = v.toBool();
+        }
         auto readPositiveDouble = [&](const QString &key, double &target) -> bool {
             if (!s300.contains(key)) return true;
             const auto v = s300.value(key);
@@ -337,6 +347,94 @@ CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
     return CommandResult::success();
 }
 
+CommandResult saveS300HardwareConfigFile(const std::filesystem::path &path,
+                                         const S300XComOptions &options) {
+    if (path.empty()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::InvalidArgument, "HardwareConfig", "saveS300HardwareConfigFile",
+            "硬件配置文件路径为空"));
+    }
+
+    QJsonObject root;
+    const QString qPath = QString::fromStdWString(path.wstring());
+    if (QFile::exists(qPath)) {
+        QFile existing(qPath);
+        if (existing.open(QIODevice::ReadOnly)) {
+            QJsonParseError err{};
+            const auto doc = QJsonDocument::fromJson(existing.readAll(), &err);
+            if (err.error == QJsonParseError::NoError && doc.isObject()) {
+                root = doc.object();
+            }
+        }
+    }
+    root.insert(QStringLiteral("formatVersion"), 1);
+    if (!root.contains(QStringLiteral("useRealHardware"))) {
+        root.insert(QStringLiteral("useRealHardware"), false);
+    }
+
+    QJsonObject s = root.value(QStringLiteral("s300")).toObject();
+    s.insert(QStringLiteral("useRealCom"), options.useRealCom);
+    s.insert(QStringLiteral("comProgId"),
+             QString::fromStdString(options.comProgId.empty()
+                                        ? std::string("XRAYWorXBaseCOM.TubeLoaderCOM")
+                                        : options.comProgId));
+    s.insert(QStringLiteral("plcIpAddress"), QString::fromStdString(options.plcIpAddress));
+    s.insert(QStringLiteral("expectedSerial"), QString::fromStdString(options.expectedSerial));
+    if (!options.defaultDataPath.empty()) {
+        s.insert(QStringLiteral("defaultDataPath"),
+                 QString::fromStdWString(options.defaultDataPath.wstring()));
+    } else {
+        s.remove(QStringLiteral("defaultDataPath"));
+    }
+    if (!options.appDataPath.empty()) {
+        s.insert(QStringLiteral("appDataPath"),
+                 QString::fromStdWString(options.appDataPath.wstring()));
+    } else {
+        s.remove(QStringLiteral("appDataPath"));
+    }
+    if (!options.userDataPath.empty()) {
+        s.insert(QStringLiteral("userDataPath"),
+                 QString::fromStdWString(options.userDataPath.wstring()));
+    } else {
+        s.remove(QStringLiteral("userDataPath"));
+    }
+    s.insert(QStringLiteral("keepDefaultLogging"), options.keepDefaultLogging);
+    s.insert(QStringLiteral("maxAllowedKv"), options.maxAllowedKv);
+    s.insert(QStringLiteral("maxAllowedMicroAmp"), options.maxAllowedMicroAmp);
+    s.insert(QStringLiteral("maxPowerWatts"), options.maxPowerWatts);
+    s.insert(QStringLiteral("connectTimeoutMs"), std::clamp(options.connectTimeoutMs, 1000, 300000));
+    s.insert(QStringLiteral("commandTimeoutMs"), std::clamp(options.commandTimeoutMs, 500, 120000));
+    s.insert(QStringLiteral("maintenanceTimeoutMs"),
+             std::clamp(options.maintenanceTimeoutMs, 1000, 3600000));
+    s.insert(QStringLiteral("allowTubeInterlockWithoutSafetyIo"),
+             options.allowTubeInterlockWithoutSafetyIo);
+    root.insert(QStringLiteral("s300"), s);
+
+    std::error_code ec;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) {
+            return CommandResult::failed(ErrorInfo::make(
+                ErrorCategory::Storage, "HardwareConfig", "saveS300HardwareConfigFile",
+                "无法创建硬件配置目录：" + ec.message()));
+        }
+    }
+
+    QSaveFile out(qPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return CommandResult::failed(ErrorInfo::make(
+            ErrorCategory::Storage, "HardwareConfig", "saveS300HardwareConfigFile",
+            "无法写入硬件配置文件：" + out.errorString().toStdString()));
+    }
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (out.write(bytes) != bytes.size() || !out.commit()) {
+        return CommandResult::failed(ErrorInfo::make(
+            ErrorCategory::Storage, "HardwareConfig", "saveS300HardwareConfigFile",
+            "提交硬件配置文件失败：" + out.errorString().toStdString()));
+    }
+    return CommandResult::success();
+}
+
 AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
     if (options.projectRoot.empty()) {
         QString base = QStandardPaths::writableLocation(
@@ -406,6 +504,7 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
     });
     const bool anyReal = options.useRealHardware || o300.useRealCom || o4343.useRealHardware;
     d4343StartupAutoConnect_ = o4343.useRealHardware;
+    s300StartupAutoConnect_ = o300.useRealCom;
     if (!anyReal) {
         (void)deviceManager_->connectAll();
     } else {
@@ -442,6 +541,32 @@ CommandResult AcquisitionRuntime::reconfigureD4343(const D4343AdapterOptions &op
     alarms_.recordAudit(deviceManager_->currentRole(), "DetectorConfig", "D4343", {},
                         deviceManager_->nextCommandId(), "reconfigure",
                         options.useRealHardware ? "Real VCP" : "Simulated", true);
+    return CommandResult::success();
+}
+
+CommandResult AcquisitionRuntime::reconfigureS300(const S300XComOptions &options,
+                                                  bool persistToHardwareConfig) {
+    const auto authRes = deviceManager_->checkEngineerAccess("S300", "reconfigureS300");
+    if (!authRes.ok()) return authRes;
+    if ((acquisitionService_ && acquisitionService_->isRunningOrPaused()) ||
+        deviceManager_->activeLease().has_value()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, "S300", "reconfigureS300",
+            "存在正在进行的采集、维护或出束任务，请先停止后再更改 S300 配置"));
+    }
+    const auto res = s300_->updateOptions(options);
+    if (!res.ok()) return res;
+    s300StartupAutoConnect_ = options.useRealCom;
+    if (persistToHardwareConfig) {
+        const auto saveRes = saveS300HardwareConfigFile(hardwareConfigPath_, options);
+        if (!saveRes.ok()) return saveRes;
+    }
+    alarms_.recordAudit(
+        deviceManager_->currentRole(), "SourceConfig", "S300", {},
+        deviceManager_->nextCommandId(), "reconfigure",
+        std::string(options.useRealCom ? "Real X-COM" : "Simulated") +
+            (options.allowTubeInterlockWithoutSafetyIo ? " [TubeInterlockOptIn]" : " [StrictR01]"),
+        true);
     return CommandResult::success();
 }
 

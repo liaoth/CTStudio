@@ -35,6 +35,7 @@ public:
 
     std::function<void(const QString &, bool)> onStatusFeedback;
     std::function<bool(acq::PairId)> onRequestPairSwitch;
+    std::function<void()> onOpenS300Center;
 
 private:
     void runAsyncOp(const QString &busyMessage,
@@ -56,12 +57,17 @@ private:
     QComboBox *pairCombo_ = nullptr;
     QPushButton *switchBtn_ = nullptr;
     QComboBox *viewSourceCombo_ = nullptr;
+    QWidget *s300QuickBar_ = nullptr;
+    QPushButton *srcConnectBtn_ = nullptr;
+    QPushButton *srcRefreshBtn_ = nullptr;
+    QPushButton *s300CenterBtn_ = nullptr;
     QComboBox *focusCombo_ = nullptr;
     QDoubleSpinBox *kvSpin_ = nullptr;
     QDoubleSpinBox *uaSpin_ = nullptr;
     QLabel *actualKvUaLabel_ = nullptr;
     QLabel *xrayStateLabel_ = nullptr;
     QLabel *qualityLabel_ = nullptr;
+    QLabel *tubeHealthLabel_ = nullptr;
     QLabel *flashoverLabel_ = nullptr;
     QPushButton *applyParamBtn_ = nullptr;
     QPushButton *warmupBtn_ = nullptr;

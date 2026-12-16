@@ -36,6 +36,22 @@ public:
     CommandResult connectSimulatedDevices();
     void disconnectAll();
 
+    // Individual source lifecycle, advanced control, maintenance & manual emission
+    CommandResult connectSource(SourceId id);
+    CommandResult disconnectSource(SourceId id);
+    CommandResult querySource(SourceId id);
+    CommandResult setSourceParametersAdvanced(SourceId id,
+                                              double kv,
+                                              double microAmp,
+                                              std::optional<double> targetPowerWatts,
+                                              SourceOutControlMode controlMode);
+    CommandResult runSourceMaintenanceWithOptions(SourceId id,
+                                                  SourceMaintenanceKind kind,
+                                                  std::optional<double> limitedKv);
+    CommandResult cancelSourceMaintenance(SourceId id);
+    CommandResult manualSourceXRayOn(SourceId id);
+    CommandResult manualSourceXRayOff(SourceId id);
+
     // Individual detector lifecycle, configuration, calibration & template management
     CommandResult connectDetector(DetectorId id);
     CommandResult disconnectDetector(DetectorId id);

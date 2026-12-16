@@ -75,5 +75,6 @@ XRAYWORX_API std::unique_ptr<Backend> makeSimulatedBackend(
     std::shared_ptr<SimulatedControl> *outControl = nullptr);
 
 XRAYWORX_API std::unique_ptr<Backend> makeComBackend();
+XRAYWORX_API bool isComBackendAvailable() noexcept;
 
 } // namespace xrayworx

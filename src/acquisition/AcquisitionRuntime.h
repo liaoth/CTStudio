@@ -57,6 +57,8 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
                                      RuntimeOptions &outOptions);
 CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
                                           const D4343AdapterOptions &options);
+CommandResult saveS300HardwareConfigFile(const std::filesystem::path &path,
+                                         const S300XComOptions &options);
 
 // Owns the full non-singleton industrial acquisition stack for constructor
 // injection into UI modules and integration tests (Section 5.1).
@@ -83,7 +85,10 @@ public:
 
     CommandResult reconfigureD4343(const D4343AdapterOptions &options,
                                    bool persistToHardwareConfig);
+    CommandResult reconfigureS300(const S300XComOptions &options,
+                                  bool persistToHardwareConfig);
     bool d4343StartupAutoConnect() const noexcept { return d4343StartupAutoConnect_; }
+    bool s300StartupAutoConnect() const noexcept { return s300StartupAutoConnect_; }
     std::filesystem::path hardwareConfigPath() const { return hardwareConfigPath_; }
     std::filesystem::path defaultWorkBaseRoot() const { return workBaseRoot_; }
 
@@ -91,6 +96,7 @@ private:
     std::filesystem::path hardwareConfigPath_;
     std::filesystem::path workBaseRoot_;
     bool d4343StartupAutoConnect_ = false;
+    bool s300StartupAutoConnect_ = false;
     CalibrationCatalog catalog_;
     AlarmAuditService alarms_;
     std::unique_ptr<SafetyMonitorAdapter> safety_;

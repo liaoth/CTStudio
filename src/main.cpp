@@ -666,6 +666,9 @@ int main(int argc, char *argv[]) {
                     if (runtime.d4343().snapshot().calibrating) {
                         (void)runtime.devices().cancelDetectorCalibration(ct::acq::DetectorId::D4343);
                     }
+                    if (runtime.s300().snapshot().maintenanceActive) {
+                        (void)runtime.devices().cancelSourceMaintenance(ct::acq::SourceId::S300);
+                    }
                     if (wasRunning) {
                         runtime.acquisition().requestStopOrAbort("Operator closed CTStudio");
                         runtime.acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
@@ -726,6 +729,11 @@ int main(int argc, char *argv[]) {
         if (runtime.d4343StartupAutoConnect()) {
             QTimer::singleShot(150, shell.window(), [&devices]() {
                 devices.triggerStartupD4343AutoConnect();
+            });
+        }
+        if (runtime.s300StartupAutoConnect()) {
+            QTimer::singleShot(220, shell.window(), [&devices]() {
+                devices.triggerStartupS300AutoConnect();
             });
         }
         result = application.exec();

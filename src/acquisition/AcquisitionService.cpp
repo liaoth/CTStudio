@@ -1950,12 +1950,17 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
         const auto safeSnap = impl_->devices.safetyMonitor()
                                   ? impl_->devices.safetyMonitor()->snapshot()
                                   : InterlockSnapshot{};
-        if (!srcSnap->identity.hardwareConfirmed ||
-            safeSnap.connection != ConnectionState::Connected ||
-            safeSnap.identity.simulated ||
-            !safeSnap.identity.hardwareConfirmed) {
+        const bool realSafetyOk = safeSnap.connection == ConnectionState::Connected &&
+                                  !safeSnap.identity.simulated &&
+                                  safeSnap.identity.hardwareConfirmed;
+        const bool tubeInterlockOptInOk =
+            srcSnap->allowTubeInterlockWithoutSafetyIo &&
+            srcSnap->tubeHardwareInterlockReady();
+        if (!srcSnap->identity.hardwareConfirmed || (!realSafetyOk && !tubeInterlockOptInOk)) {
             rep.blockingReasons.push_back(
-                "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源启动出束采集（R01）");
+                srcSnap->allowTubeInterlockWithoutSafetyIo
+                    ? "射线源本体硬件联锁/真空/冷却/状态未满足出束条件，禁止启动出束采集（R01-TubeInterlock）"
+                    : "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源启动出束采集（R01）");
         }
     }
 

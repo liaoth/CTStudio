@@ -26,6 +26,8 @@ struct DeviceManager::Impl {
     std::optional<DeviceLease> currentLease;
     std::uint64_t calibrationLeaseId = 0;
     DetectorId calibrationDetector = DetectorId::D4343;
+    std::uint64_t manualXRayLeaseId = 0;
+    SourceId manualXRaySource = SourceId::S300;
     std::string userId = "operator";
     UserRole role = UserRole::Operator;
     bool sessionLocked = false;
@@ -58,12 +60,28 @@ struct DeviceManager::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             state = SystemState::FaultLocked;
             currentLease.reset();
+            manualXRayLeaseId = 0;
             pendingPair.reset();
         }
         alarms.raiseAlarm(AlarmSeverity::Critical,
                           err.deviceId.empty() ? "SYSTEM" : err.deviceId,
                           {}, 0, err.nativeCode,
                           "进入 FaultLocked 安全锁定：" + err.message);
+    }
+
+    static bool safetyMonitorConfirmedReal(const InterlockSnapshot &safeSnap) noexcept {
+        return safeSnap.connection == ConnectionState::Connected &&
+               !safeSnap.identity.simulated &&
+               safeSnap.identity.hardwareConfirmed;
+    }
+
+    static bool realSourceInterlockPermitted(const SourceSnapshot &srcSnap,
+                                             const InterlockSnapshot &safeSnap) noexcept {
+        if (srcSnap.identity.simulated) return true;
+        if (!srcSnap.identity.hardwareConfirmed) return false;
+        if (safetyMonitorConfirmedReal(safeSnap)) return true;
+        return srcSnap.allowTubeInterlockWithoutSafetyIo &&
+               srcSnap.tubeHardwareInterlockReady();
     }
 
     CommandResult requireEngineerAccess(const char *device, const char *op,
@@ -305,6 +323,77 @@ CommandResult DeviceManager::connectSimulatedDevices() {
         impl_->watchdogArmed = true;
     }
     return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::connectSource(SourceId id) {
+    const auto cmdId = nextCommandId();
+    const auto st = systemState();
+    if (st != SystemState::Unconfigured && st != SystemState::Idle) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "connectSource",
+            "仅在未配置或空闲状态下允许连接射线源"), cmdId);
+    }
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "connectSource",
+            "射线源实例未注册"), cmdId);
+    }
+    // Strictly read-only communication connect; NEVER auto-emits or runs warmup.
+    const auto res = src->connect();
+    impl_->alarms.recordAudit(currentRole(), "Source", toString(id), {}, cmdId,
+                              "connect", res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+        return res;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->state == SystemState::Unconfigured) {
+            impl_->state = SystemState::Idle;
+        }
+    }
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::disconnectSource(SourceId id) {
+    const auto cmdId = nextCommandId();
+    if (activeLease().has_value()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "disconnectSource",
+            "存在活动采集、维护或出束租约，请先安全关束/停止后再断开射线源"), cmdId);
+    }
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "disconnectSource",
+            "射线源实例未注册"), cmdId);
+    }
+    const auto snap = src->snapshot();
+    if (snap.xrayActualOn.value_or(false)) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Interlock, toString(id), "disconnectSource",
+            "射线源当前正在出束，禁止直接断开连接，请先执行关束"), cmdId);
+    }
+    const auto res = src->disconnect();
+    impl_->alarms.recordAudit(currentRole(), "Source", toString(id), {}, cmdId,
+                              "disconnect", res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::querySource(SourceId id) {
+    const auto cmdId = nextCommandId();
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "querySource",
+            "射线源实例未注册"), cmdId);
+    }
+    const auto res = src->query();
+    impl_->alarms.recordAudit(currentRole(), "Source", toString(id), {}, cmdId,
+                              "query", res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
 }
 
 CommandResult DeviceManager::connectDetector(DetectorId id) {
@@ -899,16 +988,15 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
         if (!actSnap.identity.simulated) {
             const auto safeSnap = impl_->suite.safety ? impl_->suite.safety->snapshot()
                                                       : InterlockSnapshot{};
-            if (!actSnap.identity.hardwareConfirmed ||
-                safeSnap.connection != ConnectionState::Connected ||
-                safeSnap.identity.simulated ||
-                !safeSnap.identity.hardwareConfirmed) {
+            if (!Impl::realSourceInterlockPermitted(actSnap, safeSnap)) {
+                const std::string msg =
+                    actSnap.allowTubeInterlockWithoutSafetyIo
+                        ? "射线源本体硬件联锁/真空/冷却/状态未满足出束条件，拒绝授予出束或维护租约（R01-TubeInterlock）"
+                        : "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源授予出束或维护租约（R01）";
                 return CommandResult::rejected(
                     ErrorInfo::make(
                         ErrorCategory::Interlock, toString(activeId),
-                        "acquireLease",
-                        "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源授予出束或维护租约（R01）",
-                        901, true),
+                        "acquireLease", msg, 901, true),
                     cmdId);
             }
         }
@@ -961,6 +1049,14 @@ std::optional<DeviceLease> DeviceManager::activeLease() const {
 
 CommandResult DeviceManager::setSourceParameters(SourceId id, double kv,
                                                  double microAmp) {
+    return setSourceParametersAdvanced(
+        id, kv, microAmp, std::nullopt, SourceOutControlMode::TargetCurrent);
+}
+
+CommandResult DeviceManager::setSourceParametersAdvanced(
+    SourceId id, double kv, double microAmp,
+    std::optional<double> targetPowerWatts,
+    SourceOutControlMode controlMode) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(id), "setSourceParameters", cmdId);
     if (!authRes.ok()) return authRes;
@@ -988,10 +1084,17 @@ CommandResult DeviceManager::setSourceParameters(SourceId id, double kv,
             cmdId);
     }
     CommandRequest req{cmdId, toString(id), "manual", {}, std::chrono::milliseconds(5000)};
-    const auto res = src->configure(kv, microAmp, req);
+    const auto res = (controlMode == SourceOutControlMode::TargetCurrent && !targetPowerWatts.has_value())
+                         ? src->configure(kv, microAmp, req)
+                         : src->configureAdvanced(kv, microAmp, targetPowerWatts, controlMode, req);
+    std::string detail = "kV=" + std::to_string(kv) + ", uA=" + std::to_string(microAmp) +
+                         ", mode=" + toString(controlMode);
+    if (targetPowerWatts.has_value()) {
+        detail += ", W=" + std::to_string(*targetPowerWatts);
+    }
     impl_->alarms.recordAudit(
         currentRole(), "SourceConfig", toString(id), {}, cmdId, "configure",
-        "kV=" + std::to_string(kv) + ", uA=" + std::to_string(microAmp), res.ok());
+        detail, res.ok());
     return res;
 }
 
@@ -1086,6 +1189,11 @@ CommandResult DeviceManager::selectS300FilterSlot(int slotIndex) {
 
 CommandResult DeviceManager::runSourceMaintenance(SourceId id,
                                                   SourceMaintenanceKind kind) {
+    return runSourceMaintenanceWithOptions(id, kind, std::nullopt);
+}
+
+CommandResult DeviceManager::runSourceMaintenanceWithOptions(
+    SourceId id, SourceMaintenanceKind kind, std::optional<double> limitedKv) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(id), "runSourceMaintenance", cmdId);
     if (!authRes.ok()) return authRes;
@@ -1112,7 +1220,9 @@ CommandResult DeviceManager::runSourceMaintenance(SourceId id,
     }
 
     CommandRequest req{cmdId, toString(id), "maintenance", lease};
-    const auto res = src->runMaintenance(kind, req);
+    const auto res = limitedKv.has_value()
+                         ? src->runMaintenanceWithOptions(kind, limitedKv, req)
+                         : src->runMaintenance(kind, req);
     const auto offRes = src->requestXRayOff(nextCommandId());
     const bool confirmedOff = src->snapshot().confirmedXRayOff();
     if (!offRes.ok() || !confirmedOff) {
@@ -1131,13 +1241,145 @@ CommandResult DeviceManager::runSourceMaintenance(SourceId id,
     releaseLease(lease.leaseId, SystemState::Idle);
 
     impl_->alarms.recordAudit(currentRole(), "Maintenance", toString(id), {},
-                              cmdId, "runMaintenance",
+                              cmdId, std::string("runMaintenance:") + toString(kind),
                               res.ok() ? "Completed" : res.error.message, res.ok());
     if (!res.ok()) {
         impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {}, cmdId,
                                  res.error.nativeCode, res.error.message);
     }
     return res;
+}
+
+CommandResult DeviceManager::cancelSourceMaintenance(SourceId id) {
+    // Safety-critical cancellation is ALWAYS reachable regardless of role or session lock.
+    const auto cmdId = nextCommandId();
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "cancelSourceMaintenance",
+            "射线源实例未注册"), cmdId);
+    }
+    const auto res = src->cancelMaintenance(cmdId);
+    impl_->alarms.recordAudit(currentRole(), "Maintenance", toString(id), {}, cmdId,
+                              "cancelMaintenance", res.ok() ? "Canceled" : res.error.message,
+                              res.ok());
+    if (!res.ok() && !src->snapshot().confirmedXRayOff()) {
+        impl_->enterFaultLocked(res.error);
+        return CommandResult::failed(res.error, cmdId);
+    }
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "manualSourceXRayOn", cmdId);
+    if (!authRes.ok()) return authRes;
+    if (pairSource(activePair()) != id) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::LeaseConflict, toString(id),
+                            "manualSourceXRayOn",
+                            "拒绝向非当前活动组合的射线源下发手动出束指令（T02）"),
+            cmdId);
+    }
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "manualSourceXRayOn",
+            "射线源实例未注册"), cmdId);
+    }
+    DeviceLease lease{};
+    const auto leaseRes = acquireLease("manual_xray", SystemState::Maintenance,
+                                       true, false, false, &lease);
+    if (!leaseRes.ok()) {
+        return leaseRes;
+    }
+
+    CommandRequest req{cmdId, toString(id), "manual_xray", lease};
+    const auto res = src->requestXRayOn(req);
+    if (!res.ok()) {
+        const auto offRes = src->requestXRayOff(nextCommandId());
+        const bool confirmedOff = src->snapshot().confirmedXRayOff();
+        if (!offRes.ok() || !confirmedOff) {
+            const ErrorInfo offErr = !offRes.ok()
+                ? offRes.error
+                : ErrorInfo::make(ErrorCategory::Unknown, toString(id),
+                                  "manualSourceXRayOn",
+                                  "手动出束失败后无法确认安全关束，已进入 FaultLocked（R03）",
+                                  0, true);
+            impl_->enterFaultLocked(offErr);
+            releaseLease(lease.leaseId, SystemState::FaultLocked);
+        } else {
+            releaseLease(lease.leaseId, SystemState::Idle);
+        }
+        impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
+                                  "manualXRayOn", res.error.message, false);
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {}, cmdId,
+                                 res.error.nativeCode, res.error.message);
+        return res;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->manualXRayLeaseId = lease.leaseId;
+        impl_->manualXRaySource = id;
+    }
+    impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
+                              "manualXRayOn", "Manual X-Ray ON active", true);
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::manualSourceXRayOff(SourceId id) {
+    // Safety-critical X-Ray OFF is ALWAYS reachable regardless of role or session lock.
+    const auto cmdId = nextCommandId();
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "manualSourceXRayOff",
+            "射线源实例未注册"), cmdId);
+    }
+    auto res = src->requestXRayOff(cmdId);
+    const auto snap = src->snapshot();
+    const bool readOnlyAlreadyOff =
+        !res.ok() && res.error.category == ErrorCategory::PermissionDenied &&
+        snap.confirmedXRayOff();
+    const bool ok = res.ok() || readOnlyAlreadyOff;
+    const bool safeOff = (snap.connection == ConnectionState::Disconnected) ||
+                         snap.confirmedXRayOff();
+
+    std::uint64_t leaseToRelease = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->manualXRayLeaseId != 0 && impl_->manualXRaySource == id) {
+            leaseToRelease = impl_->manualXRayLeaseId;
+            impl_->manualXRayLeaseId = 0;
+        }
+    }
+
+    if (!ok || !safeOff) {
+        const ErrorInfo offErr = !ok
+            ? res.error
+            : ErrorInfo::make(ErrorCategory::Unknown, toString(id),
+                              "manualSourceXRayOff",
+                              "无法核实射线源实际已关束，已进入 FaultLocked（R03）",
+                              0, true);
+        impl_->enterFaultLocked(offErr);
+        if (leaseToRelease != 0) {
+            releaseLease(leaseToRelease, SystemState::FaultLocked);
+        }
+        impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
+                                  "manualXRayOff", offErr.message, false);
+        return CommandResult::failed(offErr, cmdId);
+    }
+
+    if (leaseToRelease != 0) {
+        releaseLease(leaseToRelease, SystemState::Idle);
+    }
+    impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
+                              "manualXRayOff",
+                              readOnlyAlreadyOff ? "Confirmed OFF (ReadOnly telemetry)"
+                                                 : "Confirmed OFF",
+                              true);
+    return CommandResult::success(cmdId);
 }
 
 CommandResult DeviceManager::manualXRayOffAll() {
@@ -1147,9 +1389,23 @@ CommandResult DeviceManager::manualXRayOffAll() {
     for (auto *s : {impl_->suite.s600, impl_->suite.s300}) {
         if (!s) continue;
         const auto r = s->requestXRayOff(cmdId);
-        if (!r.ok() && ok) {
-            ok = false;
-            err = r.error;
+        if (!r.ok()) {
+            const auto snap = s->snapshot();
+            if (r.error.category == ErrorCategory::PermissionDenied && snap.confirmedXRayOff()) {
+                continue;
+            }
+            if (ok) {
+                ok = false;
+                err = r.error;
+            }
+        }
+    }
+    std::uint64_t leaseToRelease = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->manualXRayLeaseId != 0) {
+            leaseToRelease = impl_->manualXRayLeaseId;
+            impl_->manualXRayLeaseId = 0;
         }
     }
     impl_->alarms.recordAudit(currentRole(), "Safety", "ALL_SOURCES", {}, cmdId,
@@ -1157,7 +1413,13 @@ CommandResult DeviceManager::manualXRayOffAll() {
                               ok);
     if (!ok) {
         impl_->enterFaultLocked(err);
+        if (leaseToRelease != 0) {
+            releaseLease(leaseToRelease, SystemState::FaultLocked);
+        }
         return CommandResult::failed(err, cmdId);
+    }
+    if (leaseToRelease != 0) {
+        releaseLease(leaseToRelease, SystemState::Idle);
     }
     return CommandResult::success(cmdId);
 }
@@ -1573,11 +1835,13 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
     if (auto *actSrc = impl_->src(pairSource(curPair))) {
         const auto sSnap = actSrc->snapshot();
         if (!sSnap.identity.simulated && sSnap.xrayActualOn.value_or(false) &&
-            (safeSnap.identity.simulated || !safeSnap.identity.hardwareConfirmed)) {
+            !Impl::realSourceInterlockPermitted(sSnap, safeSnap)) {
             return ErrorInfo::make(
                 ErrorCategory::Interlock, toString(pairSource(curPair)),
                 "MixedModeLiveEmission",
-                "检测到真实射线源在模拟安全联锁下出束！立即执行紧急关束锁定（R01）",
+                sSnap.allowTubeInterlockWithoutSafetyIo
+                    ? "检测到真实射线源本体联锁/真空/冷却异常下仍在出束！立即执行紧急关束锁定（R01-TubeInterlock）"
+                    : "检测到真实射线源在模拟安全联锁下出束！立即执行紧急关束锁定（R01）",
                 901, true);
         }
         if (sSnap.connection != ConnectionState::Connected) {

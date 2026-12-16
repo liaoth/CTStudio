@@ -39,4 +39,8 @@ std::unique_ptr<Backend> makeComBackend() {
     return std::make_unique<ComUnavailable>();
 }
 
+bool isComBackendAvailable() noexcept {
+    return false;
+}
+
 } // namespace xrayworx

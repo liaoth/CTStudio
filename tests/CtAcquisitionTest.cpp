@@ -3013,6 +3013,288 @@ TEST(CtAcquisition, Varex4343RealHardwareNoXRayCommissioning) {
     EXPECT_EQ(rt.d4343().snapshot().connection, ConnectionState::Disconnected);
 }
 
+TEST(CtAcquisition, S300XComFullIntegrationDiagnosticsAndR01OptIn) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path root(tmp.path().toStdWString());
+
+    // 1. Read-only diagnostics for simulated and real X-COM options (never connects)
+    S300XComOptions simOpts;
+    simOpts.useRealCom = false;
+    const auto simDiag = S300XComSource::diagnoseOptions(simOpts);
+    EXPECT_TRUE(simDiag.ready);
+    EXPECT_FALSE(simDiag.items.empty());
+
+    S300XComOptions realOpts;
+    realOpts.useRealCom = true;
+    realOpts.plcIpAddress = "192.168.26.250";
+    realOpts.comProgId = "XRAYWorXBaseCOM.TubeLoaderCOM";
+    realOpts.connectTimeoutMs = 20000;
+    realOpts.commandTimeoutMs = 9000;
+    realOpts.maintenanceTimeoutMs = 180000;
+    realOpts.allowTubeInterlockWithoutSafetyIo = false;
+    const auto realDiag = S300XComSource::diagnoseOptions(realOpts);
+    EXPECT_GE(realDiag.items.size(), 4u);
+
+    // 2. Atomic hardware.json save preserves existing d4343 section and round-trips all s300 fields
+    const auto cfgPath = root / L"hardware.json";
+    D4343AdapterOptions dOpts;
+    dOpts.useRealHardware = true;
+    dOpts.connectTimeoutMs = 25000;
+    ASSERT_TRUE(saveD4343HardwareConfigFile(cfgPath, dOpts).ok());
+    realOpts.allowTubeInterlockWithoutSafetyIo = true;
+    ASSERT_TRUE(saveS300HardwareConfigFile(cfgPath, realOpts).ok());
+
+    RuntimeOptions loaded;
+    ASSERT_TRUE(loadHardwareConfigFile(cfgPath, loaded).ok());
+    ASSERT_TRUE(loaded.d4343UseRealHardware.has_value());
+    EXPECT_TRUE(*loaded.d4343UseRealHardware);
+    EXPECT_EQ(loaded.d4343Options.connectTimeoutMs, 25000);
+    ASSERT_TRUE(loaded.s300UseRealCom.has_value());
+    EXPECT_TRUE(*loaded.s300UseRealCom);
+    EXPECT_EQ(loaded.s300Options.plcIpAddress, "192.168.26.250");
+    EXPECT_EQ(loaded.s300Options.connectTimeoutMs, 20000);
+    EXPECT_EQ(loaded.s300Options.commandTimeoutMs, 9000);
+    EXPECT_EQ(loaded.s300Options.maintenanceTimeoutMs, 180000);
+    EXPECT_TRUE(loaded.s300Options.allowTubeInterlockWithoutSafetyIo);
+
+    // 3. Full simulated runtime lifecycle: connect, query, advanced control modes, maintenance, manual beam on/off
+    RuntimeOptions rtOpts;
+    rtOpts.useRealHardware = false;
+    rtOpts.projectRoot = root / L"proj_s300";
+    rtOpts.hardwareConfigPath = root / L"proj_s300" / L"hardware.json";
+    AcquisitionRuntime rt(rtOpts);
+
+    // Operator cannot reconfigure, set parameters, or manually emit
+    rt.devices().setActiveUser("operator", UserRole::Operator, false);
+    EXPECT_EQ(rt.devices().setSourceParametersAdvanced(
+                  SourceId::S300, 120.0, 150.0, std::nullopt, SourceOutControlMode::TargetCurrent).error.category,
+              ErrorCategory::PermissionDenied);
+    EXPECT_EQ(rt.devices().manualSourceXRayOn(SourceId::S300).error.category,
+              ErrorCategory::PermissionDenied);
+    EXPECT_EQ(rt.reconfigureS300(simOpts, false).error.category, ErrorCategory::PermissionDenied);
+
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    ASSERT_TRUE(rt.devices().querySource(SourceId::S300).ok());
+    const auto snap0 = rt.s300().snapshot();
+    EXPECT_EQ(snap0.connection, ConnectionState::Connected);
+    EXPECT_TRUE(snap0.hasReadWriteAccess);
+    EXPECT_FALSE(snap0.ipAddress.empty());
+    EXPECT_TRUE(snap0.capabilities.supportsRefresh);
+    EXPECT_TRUE(snap0.capabilities.supportsCenterAll);
+
+    // Advanced control modes (TargetCurrent, TargetPower, EmissionCurrent)
+    ASSERT_TRUE(rt.devices().setSourceParametersAdvanced(
+        SourceId::S300, 140.0, 200.0, std::nullopt, SourceOutControlMode::TargetCurrent).ok());
+    EXPECT_DOUBLE_EQ(rt.s300().snapshot().demandKv, 140.0);
+    EXPECT_DOUBLE_EQ(rt.s300().snapshot().demandMicroAmp, 200.0);
+
+    ASSERT_TRUE(rt.devices().setSourceParametersAdvanced(
+        SourceId::S300, 150.0, 200.0, 45.0, SourceOutControlMode::TargetPower).ok());
+    EXPECT_EQ(rt.s300().snapshot().activeControlMode, SourceOutControlMode::TargetPower);
+
+    ASSERT_TRUE(rt.devices().setSourceParametersAdvanced(
+        SourceId::S300, 130.0, 180.0, std::nullopt, SourceOutControlMode::EmissionCurrent).ok());
+    EXPECT_EQ(rt.s300().snapshot().activeControlMode, SourceOutControlMode::EmissionCurrent);
+
+    // Maintenance routines (StartUp + Refresh + CenterAll)
+    ASSERT_TRUE(rt.devices().runSourceMaintenanceWithOptions(
+        SourceId::S300, SourceMaintenanceKind::StartUp, std::nullopt).ok());
+    EXPECT_TRUE(rt.s300().snapshot().startupCompleted);
+    ASSERT_TRUE(rt.devices().runSourceMaintenanceWithOptions(
+        SourceId::S300, SourceMaintenanceKind::Refresh, 180.0).ok());
+    ASSERT_TRUE(rt.devices().runSourceMaintenanceWithOptions(
+        SourceId::S300, SourceMaintenanceKind::CenterAll, std::nullopt).ok());
+
+    // Manual X-Ray ON acquires exclusive lease; OFF works unconditionally even when session is locked!
+    ASSERT_TRUE(rt.devices().manualSourceXRayOn(SourceId::S300).ok());
+    EXPECT_TRUE(rt.s300().snapshot().xrayActualOn.value_or(false));
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Maintenance);
+    // Disconnect must be blocked while emitting / lease held
+    EXPECT_FALSE(rt.devices().disconnectSource(SourceId::S300).ok());
+
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, true);
+    ASSERT_TRUE(rt.devices().manualSourceXRayOff(SourceId::S300).ok());
+    EXPECT_TRUE(rt.s300().snapshot().confirmedXRayOff());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    ASSERT_TRUE(rt.devices().cancelSourceMaintenance(SourceId::S300).ok());
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+    // Reconfigure requires disconnect first, then persists to hardware.json
+    S300XComOptions updatedOpts = rt.s300().currentOptions();
+    updatedOpts.connectTimeoutMs = 16500;
+    EXPECT_FALSE(rt.reconfigureS300(updatedOpts, true).ok());
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    EXPECT_EQ(rt.s300().snapshot().connection, ConnectionState::Disconnected);
+    ASSERT_TRUE(rt.reconfigureS300(updatedOpts, true).ok());
+    EXPECT_TRUE(std::filesystem::is_regular_file(rt.hardwareConfigPath()));
+    ASSERT_TRUE(rt.devices().connectSource(SourceId::S300).ok());
+
+    // 4. R01 strict default vs explicit tube-PLC-interlock opt-in gate
+    struct MockRealSource final : IXRaySource {
+        bool allowOptIn = false;
+        bool interlockOk = true;
+        bool vacuumOk = true;
+        bool locking = false;
+        SourceId sourceId() const noexcept override { return SourceId::S300; }
+        SourceSnapshot snapshot() const override {
+            SourceSnapshot s;
+            s.identity.logicalId = "S300";
+            s.identity.serialNumber = "REAL-SN-300";
+            s.identity.simulated = false;
+            s.identity.hardwareConfirmed = true;
+            s.connection = ConnectionState::Connected;
+            s.quality = DataQuality::Fresh;
+            s.updatedAt = SteadyClock::now();
+            s.hasReadAccess = true;
+            s.hasReadWriteAccess = true;
+            s.xrayActualOn = false;
+            s.xrayReady = true;
+            s.sourceInterlockOk = interlockOk;
+            s.vacuumOk = vacuumOk;
+            s.isLockingXray = locking;
+            s.capabilities.configuredVacuum = true;
+            s.allowTubeInterlockWithoutSafetyIo = allowOptIn;
+            return s;
+        }
+        CommandResult connect() override { return CommandResult::success(); }
+        CommandResult disconnect() override { return CommandResult::success(); }
+        CommandResult configure(double, double, const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult selectFocus(FocalSpot, const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult prepare(const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult runMaintenance(SourceMaintenanceKind, const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult requestXRayOn(const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult requestXRayOff(std::uint64_t = 0) override { return CommandResult::success(); }
+        CommandResult resetFault(const CommandRequest &) override { return CommandResult::success(); }
+    };
+
+    CalibrationCatalog cat;
+    AlarmAuditService alarms;
+    SafetyMonitorAdapter simSafety(false);
+    S600Source simS600;
+    MockRealSource mockRealS300;
+    VarexD4343Adapter simDet;
+    DLineDetector simLine;
+    MotionControllerAdapter simMot;
+    CollimatorAdapter simCol(false);
+    FilterChangerAdapter simFlt(false);
+    DeviceManager dm(HardwareSuite{&simS600, &mockRealS300, &simDet, &simLine,
+                                   &simMot, &simCol, &simFlt, &simSafety},
+                     cat, alarms);
+    ASSERT_TRUE(dm.connectAll().ok());
+
+    // Default (allowOptIn == false): R01 rejects allowXRay=true with simulated SafetyMonitor
+    DeviceLease lease{};
+    const auto strictReject = dm.acquireLease("test", SystemState::Maintenance, true, false, false, &lease);
+    EXPECT_FALSE(strictReject.ok());
+    EXPECT_EQ(strictReject.error.category, ErrorCategory::Interlock);
+
+    // Opt-in enabled, but tube interlock open -> STILL REJECTED!
+    mockRealS300.allowOptIn = true;
+    mockRealS300.interlockOk = false;
+    EXPECT_FALSE(dm.acquireLease("test", SystemState::Maintenance, true, false, false, &lease).ok());
+
+    // Opt-in enabled, interlock closed, but vacuum fault -> STILL REJECTED!
+    mockRealS300.interlockOk = true;
+    mockRealS300.vacuumOk = false;
+    EXPECT_FALSE(dm.acquireLease("test", SystemState::Maintenance, true, false, false, &lease).ok());
+
+    // Opt-in enabled AND tube hardware interlock/vacuum/flashover all clear -> PERMITTED!
+    mockRealS300.vacuumOk = true;
+    ASSERT_TRUE(dm.acquireLease("test", SystemState::Maintenance, true, false, false, &lease).ok());
+    dm.releaseLease(lease.leaseId, SystemState::Idle);
+    dm.disconnectAll();
+
+    // 5. Mixed-mode startup: real S300 stays disconnected until explicit connect, simulated devices connect
+    RuntimeOptions mixedOpts;
+    mixedOpts.useRealHardware = false;
+    mixedOpts.s300UseRealCom = true;
+    mixedOpts.s300Options.plcIpAddress = "192.168.26.250";
+    mixedOpts.projectRoot = root / L"proj_mixed_s300";
+    AcquisitionRuntime mixedRt(mixedOpts);
+    EXPECT_TRUE(mixedRt.s300StartupAutoConnect());
+    EXPECT_EQ(mixedRt.s300().snapshot().connection, ConnectionState::Disconnected);
+    EXPECT_EQ(mixedRt.d4343().snapshot().connection, ConnectionState::Connected);
+    EXPECT_EQ(mixedRt.devices().systemState(), SystemState::Idle);
+}
+
+// Opt-in strictly NO-X-RAY real-hardware X-RAY WorX S300 commissioning test.
+// Skipped unconditionally in offline CI/CTest unless CT_RUN_REAL_S300_NO_XRAY=1.
+// NEVER commands XRayOn, NEVER runs StartUp/Refresh/maintenance, NEVER modifies COM registration!
+TEST(CtAcquisition, S300RealHardwareNoXRayCommissioning) {
+    if (qgetenv("CT_RUN_REAL_S300_NO_XRAY") != "1") {
+        GTEST_SKIP() << "Offline default: set CT_RUN_REAL_S300_NO_XRAY=1 for authorized read-only no-X-ray S300 commissioning";
+    }
+    const QString ipEnv = QString::fromLocal8Bit(qgetenv("CT_S300_IP")).trimmed();
+    const std::string plcIp = ipEnv.isEmpty() ? std::string("192.168.26.250") : ipEnv.toStdString();
+
+    QTemporaryDir projTmp;
+    ASSERT_TRUE(projTmp.isValid());
+    const std::filesystem::path root(projTmp.path().toStdWString());
+
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.s300UseRealCom = true;
+    opts.s300Options.useRealCom = true;
+    opts.s300Options.plcIpAddress = plcIp;
+    opts.s300Options.connectTimeoutMs = 20000;
+    opts.s300Options.allowTubeInterlockWithoutSafetyIo = false; // Strict R01!
+    opts.projectRoot = root / L"real_s300_proj";
+
+    const auto diag = S300XComSource::diagnoseOptions(opts.s300Options);
+    ASSERT_TRUE(diag.comBackendCompiled) << "XRayWorX::Core built without XRAYWORX_SDK_ROOT";
+    ASSERT_TRUE(diag.progIdRegistered) << "XRAYWorXBaseCOM.TubeLoaderCOM not registered";
+    ASSERT_TRUE(diag.ready) << "Local S300 diagnostics failed";
+
+    AcquisitionRuntime rt(opts);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    ASSERT_EQ(rt.s300().snapshot().connection, ConnectionState::Disconnected);
+
+    // 1. Read-only connect over X-COM
+    const auto connRes = rt.devices().connectSource(SourceId::S300);
+    ASSERT_TRUE(connRes.ok()) << connRes.error.message;
+
+    // 2. Verify real telemetry, limits, and confirmed X-Ray OFF
+    ASSERT_TRUE(rt.devices().querySource(SourceId::S300).ok());
+    const auto snap = rt.s300().snapshot();
+    EXPECT_FALSE(snap.identity.simulated);
+    EXPECT_TRUE(snap.identity.hardwareConfirmed);
+    EXPECT_EQ(snap.connection, ConnectionState::Connected);
+    EXPECT_FALSE(snap.identity.serialNumber.empty());
+    EXPECT_TRUE(snap.hasReadAccess);
+    EXPECT_TRUE(snap.confirmedXRayOff()) << "Expected tube X-Ray to be confirmed OFF during no-X-ray commissioning";
+
+    std::fprintf(stdout,
+                 "[S300 Live No-XRay] SN=%s IP=%s Base=%s PLC=%s TubeState=%s "
+                 "Access(R=%d,RW=%d) IL=%d Vac=%d(%.3g) C1=%d C2=%d XRayOn=%d Ready=%d\n",
+                 snap.identity.serialNumber.c_str(),
+                 snap.ipAddress.c_str(),
+                 snap.baseVersion.c_str(),
+                 snap.plcVersion.c_str(),
+                 toString(snap.tubeState),
+                 snap.hasReadAccess ? 1 : 0,
+                 snap.hasReadWriteAccess ? 1 : 0,
+                 snap.sourceInterlockOk ? 1 : 0,
+                 snap.vacuumOk ? 1 : 0,
+                 snap.vacuumValue,
+                 snap.cooling1Ok ? 1 : 0,
+                 snap.cooling2Ok ? 1 : 0,
+                 snap.xrayActualOn.value_or(true) ? 1 : 0,
+                 snap.xrayReady ? 1 : 0);
+    std::fflush(stdout);
+
+    // 3. Verify strict R01 blocks real emission lease while SafetyMonitor is simulated
+    DeviceLease lease{};
+    const auto blocked = rt.devices().acquireLease(
+        "r01_probe", SystemState::Maintenance, true, false, false, &lease);
+    EXPECT_FALSE(blocked.ok());
+    EXPECT_EQ(blocked.error.category, ErrorCategory::Interlock);
+
+    // 4. Clean disconnect
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    EXPECT_EQ(rt.s300().snapshot().connection, ConnectionState::Disconnected);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

@@ -2,11 +2,24 @@
 
 #include <xrayworx/Source.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <mutex>
+#include <regex>
+#include <sstream>
 
 namespace ct::acq {
 namespace {
@@ -73,49 +86,184 @@ SourceCommandState mapCommandState(xrayworx::CommandState st) {
 xrayworx::AutoFunction mapMaintenanceKind(SourceMaintenanceKind kind) {
     switch (kind) {
     case SourceMaintenanceKind::StartUp: return xrayworx::AutoFunction::StartUp;
+    case SourceMaintenanceKind::Refresh: return xrayworx::AutoFunction::Refresh;
     case SourceMaintenanceKind::SmartRefresh: return xrayworx::AutoFunction::SmartRefresh;
     case SourceMaintenanceKind::FilamentAdjust: return xrayworx::AutoFunction::FilamentAdjust;
     case SourceMaintenanceKind::CenterActive: return xrayworx::AutoFunction::CenterActive;
+    case SourceMaintenanceKind::CenterAll: return xrayworx::AutoFunction::CenterAll;
     }
     return xrayworx::AutoFunction::StartUp;
+}
+
+SourceMaintenanceKind mapMaintenanceKindBack(xrayworx::AutoFunction kind) {
+    switch (kind) {
+    case xrayworx::AutoFunction::StartUp: return SourceMaintenanceKind::StartUp;
+    case xrayworx::AutoFunction::Refresh: return SourceMaintenanceKind::Refresh;
+    case xrayworx::AutoFunction::SmartRefresh: return SourceMaintenanceKind::SmartRefresh;
+    case xrayworx::AutoFunction::FilamentAdjust: return SourceMaintenanceKind::FilamentAdjust;
+    case xrayworx::AutoFunction::CenterActive: return SourceMaintenanceKind::CenterActive;
+    case xrayworx::AutoFunction::CenterAll: return SourceMaintenanceKind::CenterAll;
+    }
+    return SourceMaintenanceKind::StartUp;
+}
+
+xrayworx::OutControlMode mapOutControlMode(SourceOutControlMode mode) {
+    switch (mode) {
+    case SourceOutControlMode::EmissionCurrent: return xrayworx::OutControlMode::EmissionCurrent;
+    case SourceOutControlMode::TargetCurrent: return xrayworx::OutControlMode::TargetCurrent;
+    case SourceOutControlMode::TargetPower: return xrayworx::OutControlMode::TargetPower;
+    case SourceOutControlMode::None: return xrayworx::OutControlMode::None;
+    }
+    return xrayworx::OutControlMode::TargetCurrent;
+}
+
+SourceOutControlMode mapOutControlModeBack(xrayworx::OutControlMode mode) {
+    switch (mode) {
+    case xrayworx::OutControlMode::EmissionCurrent: return SourceOutControlMode::EmissionCurrent;
+    case xrayworx::OutControlMode::TargetCurrent: return SourceOutControlMode::TargetCurrent;
+    case xrayworx::OutControlMode::TargetPower: return SourceOutControlMode::TargetPower;
+    case xrayworx::OutControlMode::None: return SourceOutControlMode::None;
+    }
+    return SourceOutControlMode::TargetCurrent;
+}
+
+SourceTubeState mapTubeState(xrayworx::TubeState s) {
+    switch (s) {
+    case xrayworx::TubeState::NotConnected: return SourceTubeState::NotConnected;
+    case xrayworx::TubeState::Init: return SourceTubeState::Init;
+    case xrayworx::TubeState::WaitingForHardware: return SourceTubeState::WaitingForHardware;
+    case xrayworx::TubeState::PreOperational: return SourceTubeState::PreOperational;
+    case xrayworx::TubeState::Operational: return SourceTubeState::Operational;
+    case xrayworx::TubeState::ProcessingAutoFunc: return SourceTubeState::ProcessingAutoFunc;
+    case xrayworx::TubeState::LimitedOpNoFilAdj: return SourceTubeState::LimitedOpNoFilAdj;
+    case xrayworx::TubeState::LimitedOpFilAdj: return SourceTubeState::LimitedOpFilAdj;
+    case xrayworx::TubeState::WaitingForCentering: return SourceTubeState::WaitingForCentering;
+    case xrayworx::TubeState::WaitingForStartUp: return SourceTubeState::WaitingForStartUp;
+    case xrayworx::TubeState::Error: return SourceTubeState::Error;
+    }
+    return SourceTubeState::Error;
+}
+
+SourceAccessState mapAccessState(xrayworx::AccessState s) {
+    switch (s) {
+    case xrayworx::AccessState::NotSupported: return SourceAccessState::NotSupported;
+    case xrayworx::AccessState::Denied: return SourceAccessState::Denied;
+    case xrayworx::AccessState::ReadOnly: return SourceAccessState::ReadOnly;
+    case xrayworx::AccessState::ReadWrite: return SourceAccessState::ReadWrite;
+    }
+    return SourceAccessState::Denied;
+}
+
+SourceActionInfo mapActionInfo(xrayworx::ActionInfo a) {
+    switch (a) {
+    case xrayworx::ActionInfo::Ok: return SourceActionInfo::Ok;
+    case xrayworx::ActionInfo::Recommended: return SourceActionInfo::Recommended;
+    case xrayworx::ActionInfo::Required: return SourceActionInfo::Required;
+    }
+    return SourceActionInfo::Ok;
+}
+
+#ifdef _WIN32
+std::wstring utf8ToWide(const std::string &utf8) {
+    if (utf8.empty()) return {};
+    const int len = MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
+                                        static_cast<int>(utf8.size()), nullptr, 0);
+    if (len <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(len), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                        out.data(), len);
+    return out;
+}
+
+std::string wideToUtf8(const std::wstring &w) {
+    if (w.empty()) return {};
+    const int len = WideCharToMultiByte(CP_UTF8, 0, w.data(),
+                                        static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<std::size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                        out.data(), len, nullptr, nullptr);
+    return out;
+}
+
+bool readRegistryDefaultString(HKEY root, const std::wstring &subKey, std::string &outValue) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD type = 0;
+    DWORD bytes = 0;
+    bool ok = false;
+    if (RegQueryValueExW(key, nullptr, nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
+        std::wstring buf(bytes / sizeof(wchar_t), L'\0');
+        if (RegQueryValueExW(key, nullptr, nullptr, &type,
+                             reinterpret_cast<LPBYTE>(buf.data()), &bytes) == ERROR_SUCCESS) {
+            while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+            outValue = wideToUtf8(buf);
+            ok = !outValue.empty();
+        }
+    }
+    RegCloseKey(key);
+    return ok;
+}
+#endif
+
+std::shared_ptr<xrayworx::Source> buildSourceInstance(
+    const S300XComOptions &opts,
+    std::shared_ptr<xrayworx::SimulatedControl> &outSimControl) {
+    outSimControl.reset();
+    if (opts.useRealCom) {
+        return std::make_shared<xrayworx::Source>(xrayworx::makeComBackend());
+    }
+    xrayworx::SimulatedOptions sim{};
+    sim.serialNumber = opts.expectedSerial;
+    sim.ipAddress = opts.plcIpAddress.empty() ? "127.0.0.1" : opts.plcIpAddress;
+    sim.minKv = 20.0;
+    sim.maxKv = opts.maxAllowedKv;
+    sim.minCurrentMicroAmp = 5.0;
+    sim.maxCurrentMicroAmp = opts.maxAllowedMicroAmp;
+    sim.maxPowerWatts = opts.maxPowerWatts;
+    sim.commandSettleMs = opts.commandSettleMs;
+    return std::make_shared<xrayworx::Source>(
+        xrayworx::makeSimulatedBackend(sim, &outSimControl));
 }
 
 } // namespace
 
 struct S300XComSource::Impl {
+    mutable std::mutex mutex;
     S300XComOptions opts;
     std::shared_ptr<xrayworx::SimulatedControl> simControl;
-    std::unique_ptr<xrayworx::Source> source;
+    std::shared_ptr<xrayworx::Source> source;
     std::atomic<bool> ackOnlyInjected{false};
 
     explicit Impl(S300XComOptions options) : opts(std::move(options)) {
-        if (opts.useRealCom) {
-            source = std::make_unique<xrayworx::Source>(xrayworx::makeComBackend());
-        } else {
-            xrayworx::SimulatedOptions sim{};
-            sim.serialNumber = opts.expectedSerial;
-            sim.ipAddress = opts.plcIpAddress.empty() ? "127.0.0.1" : opts.plcIpAddress;
-            sim.minKv = 20.0;
-            sim.maxKv = opts.maxAllowedKv;
-            sim.minCurrentMicroAmp = 5.0;
-            sim.maxCurrentMicroAmp = opts.maxAllowedMicroAmp;
-            sim.maxPowerWatts = opts.maxPowerWatts;
-            sim.commandSettleMs = opts.commandSettleMs;
-            source = std::make_unique<xrayworx::Source>(
-                xrayworx::makeSimulatedBackend(sim, &simControl));
-        }
+        source = buildSourceInstance(opts, simControl);
     }
 
     ~Impl() {
-        if (source) {
-            (void)source->requestXRayOff().get();
-            (void)source->disconnect().get();
+        std::shared_ptr<xrayworx::Source> src;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            src = std::move(source);
+            simControl.reset();
+        }
+        if (src) {
+            (void)src->requestXRayOff().get();
+            (void)src->disconnect().get();
         }
     }
 
+    std::pair<std::shared_ptr<xrayworx::Source>, S300XComOptions> acquire() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return {source, opts};
+    }
+
     void syncIfConnected() {
-        if (source && source->snapshot().state != xrayworx::State::Disconnected) {
-            (void)source->query().get();
+        auto [src, _] = acquire();
+        if (src && src->snapshot().state != xrayworx::State::Disconnected) {
+            (void)src->query().get();
         }
     }
 };
@@ -125,25 +273,216 @@ S300XComSource::S300XComSource(S300XComOptions options)
 
 S300XComSource::~S300XComSource() = default;
 
+std::filesystem::path S300XComSource::detectLocalXComInstallDir() {
+    const std::filesystem::path candidates[] = {
+        std::filesystem::path(L"C:\\Program Files\\X-COM"),
+        std::filesystem::path(L"C:\\Program Files (x86)\\X-COM"),
+    };
+    for (const auto &dir : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(dir / L"ErrorCodes" / L"ErrorCodes.csv", ec)) {
+            return dir;
+        }
+    }
+    return {};
+}
+
+std::string S300XComSource::detectLocalXComDefaultIp() {
+    const std::filesystem::path candidates[] = {
+        std::filesystem::path(L"C:\\Program Files\\X-COM\\Config\\XBaseConfig.xml"),
+        std::filesystem::path(L"C:\\Program Files (x86)\\X-COM\\Config\\XBaseConfig.xml"),
+    };
+    static const std::regex kIpTag(R"(<IpAdd?ress>\s*([^<\s]+)\s*</IpAdd?ress>)",
+                                   std::regex::icase);
+    for (const auto &cfg : candidates) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(cfg, ec)) continue;
+        std::ifstream ifs(cfg);
+        if (!ifs) continue;
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        const std::string content = oss.str();
+        std::smatch m;
+        if (std::regex_search(content, m, kIpTag) && m.size() >= 2) {
+            return m[1].str();
+        }
+    }
+    return {};
+}
+
+S300DiagnosticReport S300XComSource::diagnoseOptions(const S300XComOptions &options) {
+    S300DiagnosticReport report;
+    report.comBackendCompiled = xrayworx::isComBackendAvailable();
+    report.detectedDefaultIp = detectLocalXComDefaultIp();
+
+    report.items.push_back({
+        "COM 后端编译",
+        report.comBackendCompiled,
+        report.comBackendCompiled
+            ? "已使用真实 X-COM TypeLib 编译 XRayWorX::Core（ComBackend.cpp 已启用）"
+            : "构建时未配置 XRAYWORX_SDK_ROOT，当前仅包含占位后端（ComUnavailable）"
+    });
+
+    if (!options.useRealCom) {
+        report.items.push_back({
+            "后端模式",
+            true,
+            "当前为模拟 PLC 后端（未启用真实 X-COM 硬件）"
+        });
+        report.ready = true;
+        return report;
+    }
+
+    bool progIdOk = false;
+    std::string clsidStr;
+    if (!options.inprocServerDll.empty()) {
+        std::error_code ec;
+        progIdOk = std::filesystem::is_regular_file(options.inprocServerDll, ec);
+        report.items.push_back({
+            "进程内 COM 服务器 DLL",
+            progIdOk,
+            progIdOk ? options.inprocServerDll.string()
+                     : "未找到指定的进程内 COM DLL：" + options.inprocServerDll.string()
+        });
+    } else {
+#ifdef _WIN32
+        const std::wstring progKey = utf8ToWide(options.comProgId) + L"\\CLSID";
+        if (readRegistryDefaultString(HKEY_CLASSES_ROOT, progKey, clsidStr)) {
+            report.registeredClsid = clsidStr;
+            std::string inprocServer;
+            const std::wstring inprocKey = L"CLSID\\" + utf8ToWide(clsidStr) + L"\\InprocServer32";
+            const bool hasInproc =
+                readRegistryDefaultString(HKEY_CLASSES_ROOT, inprocKey, inprocServer);
+            progIdOk = hasInproc;
+            report.items.push_back({
+                "COM ProgID 注册",
+                progIdOk,
+                progIdOk ? ("已注册 " + options.comProgId + " -> " + clsidStr + " (" + inprocServer + ")")
+                         : (options.comProgId + " -> " + clsidStr + "（缺少 InprocServer32 项）")
+            });
+        } else {
+            report.items.push_back({
+                "COM ProgID 注册",
+                false,
+                "HKCR 中未找到 ProgID 注册：" + options.comProgId
+            });
+        }
+#else
+        report.items.push_back({
+            "COM ProgID 注册",
+            false,
+            "真实 X-COM 后端需要 Windows COM 环境"
+        });
+#endif
+    }
+    report.progIdRegistered = progIdOk;
+
+    std::error_code ec;
+    const std::filesystem::path xcomDll(L"C:\\Program Files\\X-COM\\XRAYWorXBaseCOM.dll");
+    const bool xcomInstalled = std::filesystem::is_regular_file(xcomDll, ec);
+    report.items.push_back({
+        "X-COM 厂商运行时",
+        xcomInstalled || !options.inprocServerDll.empty(),
+        xcomInstalled ? "已检测到 C:\\Program Files\\X-COM\\XRAYWorXBaseCOM.dll"
+                      : "默认目录未检测到 C:\\Program Files\\X-COM\\XRAYWorXBaseCOM.dll"
+    });
+
+    const std::string effectiveIp =
+        !options.plcIpAddress.empty() ? options.plcIpAddress : report.detectedDefaultIp;
+    const bool ipOk = !effectiveIp.empty();
+    report.items.push_back({
+        "PLC IP 地址",
+        ipOk,
+        !options.plcIpAddress.empty()
+            ? ("已配置：" + options.plcIpAddress)
+            : (ipOk ? ("将使用本机 X-COM 默认 IP：" + report.detectedDefaultIp)
+                    : "未指定（连接时将读取 ITubeLoaderCOM::DefaultIpAddress）")
+    });
+
+    bool pathsOk = true;
+    auto checkOptionalDir = [&](const char *label, const std::filesystem::path &p) {
+        if (p.empty()) return;
+        std::error_code pec;
+        const bool exists = std::filesystem::exists(p, pec);
+        if (!exists) pathsOk = false;
+        report.items.push_back({
+            label,
+            exists,
+            exists ? p.string() : ("路径不存在：" + p.string())
+        });
+    };
+    checkOptionalDir("默认数据目录", options.defaultDataPath);
+    checkOptionalDir("应用数据目录", options.appDataPath);
+    checkOptionalDir("用户数据目录", options.userDataPath);
+
+    report.items.push_back({
+        "安全联锁门禁 (R01)",
+        true,
+        options.allowTubeInterlockWithoutSafetyIo
+            ? "已显式启用本体 PLC 硬件联锁放行（仍强制校验本体联锁/真空/冷却及人工二次确认）"
+            : "默认严格 R01：未接实机 SafetyIO 前仅允许只读遥测与通信调试"
+    });
+
+    report.ready = report.comBackendCompiled && report.progIdRegistered && pathsOk;
+    return report;
+}
+
+S300XComOptions S300XComSource::currentOptions() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->opts;
+}
+
+CommandResult S300XComSource::updateOptions(S300XComOptions options) {
+    if (options.comProgId.empty()) {
+        options.comProgId = "XRAYWorXBaseCOM.TubeLoaderCOM";
+    }
+    if (options.maxAllowedKv <= 0.0 || options.maxAllowedMicroAmp <= 0.0 ||
+        options.maxPowerWatts <= 0.0) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::InvalidArgument, "S300", "updateOptions",
+            "S300 包络上限参数（kV / µA / W）必须为正数"));
+    }
+    options.connectTimeoutMs = std::clamp(options.connectTimeoutMs, 1000, 300000);
+    options.commandTimeoutMs = std::clamp(options.commandTimeoutMs, 500, 120000);
+    options.maintenanceTimeoutMs = std::clamp(options.maintenanceTimeoutMs, 1000, 3600000);
+
+    std::shared_ptr<xrayworx::Source> oldSource;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->source &&
+            impl_->source->snapshot().state != xrayworx::State::Disconnected) {
+            return CommandResult::rejected(ErrorInfo::make(
+                ErrorCategory::Busy, "S300", "updateOptions",
+                "请先断开 S300 射线源连接，再修改部署配置"));
+        }
+        oldSource = std::move(impl_->source);
+        impl_->opts = std::move(options);
+        impl_->source = buildSourceInstance(impl_->opts, impl_->simControl);
+    }
+    oldSource.reset();
+    return CommandResult::success();
+}
+
 SourceSnapshot S300XComSource::snapshot() const {
-    const auto raw = impl_->source->snapshot();
+    auto [src, opts] = impl_->acquire();
+    const auto raw = src ? src->snapshot() : xrayworx::Snapshot{};
     SourceSnapshot snap;
     snap.identity.logicalId = "S300";
     snap.identity.vendor = "X-RAY WorX";
     snap.identity.model = "XWT-300-CT (X-COM)";
     // Never fabricate a serial number from expectedSerial when real COM reports empty.
     snap.identity.serialNumber =
-        impl_->opts.useRealCom ? raw.device.serialNumber : impl_->opts.expectedSerial;
+        opts.useRealCom ? raw.device.serialNumber : opts.expectedSerial;
     if (!raw.device.baseVersion.empty() || !raw.device.plcVersion.empty()) {
         snap.identity.sdkOrFirmwareVersion =
             raw.device.baseVersion + " / " + raw.device.plcVersion;
     } else {
         snap.identity.sdkOrFirmwareVersion =
-            impl_->opts.useRealCom ? "X-COM-Unconnected" : "X-SIM-1.7.4 / PLC-1.17.2";
+            opts.useRealCom ? "X-COM-Unconnected" : "X-SIM-1.7.4 / PLC-1.17.2";
     }
-    snap.identity.simulated = !impl_->opts.useRealCom;
+    snap.identity.simulated = !opts.useRealCom;
     snap.identity.hardwareConfirmed =
-        !impl_->opts.useRealCom || (raw.telemetry.isInitialized && !raw.device.serialNumber.empty());
+        !opts.useRealCom || (raw.telemetry.isInitialized && !raw.device.serialNumber.empty());
 
     switch (raw.state) {
     case xrayworx::State::Disconnected:
@@ -174,27 +513,44 @@ SourceSnapshot S300XComSource::snapshot() const {
     // Preserve real backend telemetry timestamp instead of overwriting with SteadyClock::now().
     snap.updatedAt = raw.telemetry.updatedAtMono;
     snap.capabilities.known =
-        !impl_->opts.useRealCom || (snap.connection == ConnectionState::Connected);
+        !opts.useRealCom || (snap.connection == ConnectionState::Connected);
     snap.capabilities.supportsFocusSelection = false;
     snap.capabilities.supportsStartup =
-        !impl_->opts.useRealCom ? true : raw.device.supportsStartUp;
+        !opts.useRealCom ? true : raw.device.supportsStartUp;
     snap.capabilities.supportsSmartRefresh =
-        !impl_->opts.useRealCom ? true : raw.device.supportsSmartRefresh;
+        !opts.useRealCom ? true : raw.device.supportsSmartRefresh;
     snap.capabilities.supportsFilamentAdjust =
-        !impl_->opts.useRealCom ? true : raw.device.supportsFilamentAdjust;
+        !opts.useRealCom ? true : raw.device.supportsFilamentAdjust;
     snap.capabilities.supportsCenterActive =
-        !impl_->opts.useRealCom ? true : raw.device.supportsCenterActive;
+        !opts.useRealCom ? true : raw.device.supportsCenterActive;
     snap.capabilities.supportsKeepOnBetweenProjections = true;
+    snap.capabilities.supportsRefresh =
+        !opts.useRealCom ? true : raw.device.supportsRefresh;
+    snap.capabilities.supportsCenterAll =
+        !opts.useRealCom ? true : raw.device.supportsCenterAll;
+    snap.capabilities.configuredVacuum = raw.device.configuredVacuum;
+    snap.capabilities.configuredCooling1 = raw.device.configuredCooling1;
+    snap.capabilities.configuredCooling2 = raw.device.configuredCooling2;
+    snap.capabilities.refreshLimitable = raw.device.limits.refreshLimitable;
+    snap.capabilities.minPowerWatts = raw.device.limits.minPowerWatts;
+    snap.capabilities.maxPowerWatts =
+        raw.device.limits.maxPowerWatts > 0.0 ? raw.device.limits.maxPowerWatts
+                                              : opts.maxPowerWatts;
+    snap.capabilities.maxValidKv = raw.device.limits.maxValidKv;
+    snap.capabilities.startUpLimitedKvMin = raw.device.limits.startUpLimitedKvMin;
+    snap.capabilities.startUpLimitedKvMax = raw.device.limits.startUpLimitedKvMax;
+    snap.capabilities.refreshLimitedKvMin = raw.device.limits.refreshLimitedKvMin;
+    snap.capabilities.refreshLimitedKvMax = raw.device.limits.refreshLimitedKvMax;
+
     const double minKv = raw.device.limits.minKv > 0.0 ? raw.device.limits.minKv : 20.0;
     const double maxKv =
-        raw.device.limits.maxKv > 0.0 ? raw.device.limits.maxKv : impl_->opts.maxAllowedKv;
+        raw.device.limits.maxKv > 0.0 ? raw.device.limits.maxKv : opts.maxAllowedKv;
     const double minUa =
         raw.device.limits.minCurrentMicroAmp > 0.0 ? raw.device.limits.minCurrentMicroAmp : 5.0;
     const double maxUa = raw.device.limits.maxCurrentMicroAmp > 0.0
                              ? raw.device.limits.maxCurrentMicroAmp
-                             : impl_->opts.maxAllowedMicroAmp;
-    const double maxW = raw.device.limits.maxPowerWatts > 0.0 ? raw.device.limits.maxPowerWatts
-                                                              : impl_->opts.maxPowerWatts;
+                             : opts.maxAllowedMicroAmp;
+    const double maxW = snap.capabilities.maxPowerWatts;
     snap.capabilities.focusLimits.push_back(
         {FocalSpot::Small, minKv, maxKv, minUa, maxUa, maxW});
 
@@ -215,24 +571,97 @@ SourceSnapshot S300XComSource::snapshot() const {
     snap.commandState = mapCommandState(raw.telemetry.lastCommandState);
     snap.progressPercent = static_cast<int>(std::lround(raw.maintenance.progressPercent));
     snap.lastError = mapXRayWorXError(raw.lastError);
+
+    snap.ipAddress = !raw.device.ipAddress.empty() ? raw.device.ipAddress : opts.plcIpAddress;
+    snap.baseVersion = raw.device.baseVersion;
+    snap.plcVersion = raw.device.plcVersion;
+    snap.dateOfManufacture = raw.device.dateOfManufacture;
+    snap.dateOfInstallation = raw.device.dateOfInstallation;
+
+    snap.tubeState = mapTubeState(raw.telemetry.tubeState);
+    snap.activeControlMode = mapOutControlModeBack(raw.telemetry.activeControlMode);
+    snap.hvAccess = mapAccessState(raw.telemetry.hvAccess);
+    snap.currentAccess = mapAccessState(raw.telemetry.currentAccess);
+    snap.xrayOnAccess = mapAccessState(raw.telemetry.xrayOnAccess);
+    snap.xrayOffAccess = mapAccessState(raw.telemetry.xrayOffAccess);
+
+    snap.plcDemandKv = raw.telemetry.plcDemandKv;
+    snap.plcDemandMicroAmp = raw.telemetry.plcDemandCurrentMicroAmp;
+    snap.demandPowerWatts = raw.telemetry.demandPowerWatts;
+    snap.actualPowerWatts = raw.telemetry.actualPowerWatts;
+    snap.hvStable = raw.telemetry.hvStable;
+    snap.currentStable = raw.telemetry.currentStable;
+    snap.xrayReadyWithoutAutoFunc = raw.telemetry.xrayReadyWithoutAutoFunc;
+
+    snap.vacuumValue = raw.telemetry.vacuumValue;
+    snap.cooling1Ok = raw.telemetry.cooling1Ok;
+    snap.cooling2Ok = raw.telemetry.cooling2Ok;
+    snap.statusWord = raw.telemetry.statusWord;
+
+    snap.startUpAction = mapActionInfo(raw.telemetry.startUpAction);
+    snap.refreshAction = mapActionInfo(raw.telemetry.refreshAction);
+    snap.filamentAdjustAction = mapActionInfo(raw.telemetry.filamentAdjustAction);
+    snap.centerActiveAction = mapActionInfo(raw.telemetry.centerActiveAction);
+
+    snap.maintenanceActive = raw.maintenance.active;
+    snap.activeMaintenanceKind = mapMaintenanceKindBack(raw.maintenance.kind);
+    snap.maintenanceErrorMessage = raw.maintenance.errorMessage;
+    snap.allowTubeInterlockWithoutSafetyIo = opts.allowTubeInterlockWithoutSafetyIo;
     return snap;
 }
 
 CommandResult S300XComSource::connect() {
+    auto [src, opts] = impl_->acquire();
+    if (opts.useRealCom && opts.plcIpAddress.empty() &&
+        opts.defaultDataPath.empty() && opts.inprocServerDll.empty()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::InvalidArgument, "S300", "connect",
+            "真实 X-COM 模式必须显式配置 PLC IP 地址或 X-COM 数据目录，拒绝隐式连接真实射线源"));
+    }
     xrayworx::ConnectionOptions conn;
-    conn.comProgId = impl_->opts.comProgId;
-    conn.plcIpAddress = impl_->opts.plcIpAddress;
-    conn.defaultDataPath = impl_->opts.defaultDataPath;
-    conn.appDataPath = impl_->opts.appDataPath;
-    conn.userDataPath = impl_->opts.userDataPath;
-    conn.keepDefaultLogging = impl_->opts.keepDefaultLogging;
-    conn.inprocServerDll = impl_->opts.inprocServerDll;
-    conn.connectTimeout = std::chrono::milliseconds(std::max(100, impl_->opts.connectTimeoutMs));
-    conn.commandTimeout = std::chrono::milliseconds(std::max(100, impl_->opts.commandTimeoutMs));
+    conn.comProgId = opts.comProgId;
+    conn.plcIpAddress = opts.plcIpAddress;
+    conn.defaultDataPath = opts.defaultDataPath;
+    conn.appDataPath = opts.appDataPath;
+    conn.userDataPath = opts.userDataPath;
+    if (opts.useRealCom && opts.inprocServerDll.empty()) {
+        if (conn.defaultDataPath.empty()) {
+            conn.defaultDataPath = detectLocalXComInstallDir();
+        }
+        if (!conn.defaultDataPath.empty() &&
+            (conn.appDataPath.empty() || conn.userDataPath.empty())) {
+            std::filesystem::path localBase;
+#ifdef _WIN32
+            wchar_t ladBuf[MAX_PATH * 2]{};
+            const DWORD ladLen = GetEnvironmentVariableW(
+                L"LOCALAPPDATA", ladBuf, static_cast<DWORD>(std::size(ladBuf)));
+            if (ladLen > 0 && ladLen < std::size(ladBuf)) {
+                localBase = std::filesystem::path(ladBuf) / L"CTStudio" / L"CTStudio";
+            }
+#endif
+            if (localBase.empty()) {
+                std::error_code tec;
+                localBase = std::filesystem::temp_directory_path(tec) / L"CTStudio";
+            }
+            if (conn.appDataPath.empty()) {
+                conn.appDataPath = localBase / L"xrayworx-appdata";
+            }
+            if (conn.userDataPath.empty()) {
+                conn.userDataPath = localBase / L"xrayworx-userdata";
+            }
+            std::error_code ec;
+            std::filesystem::create_directories(conn.appDataPath, ec);
+            std::filesystem::create_directories(conn.userDataPath, ec);
+        }
+    }
+    conn.keepDefaultLogging = opts.keepDefaultLogging;
+    conn.inprocServerDll = opts.inprocServerDll;
+    conn.connectTimeout = std::chrono::milliseconds(std::max(100, opts.connectTimeoutMs));
+    conn.commandTimeout = std::chrono::milliseconds(std::max(100, opts.commandTimeoutMs));
     conn.maintenanceTimeout =
-        std::chrono::milliseconds(std::max(100, impl_->opts.maintenanceTimeoutMs));
+        std::chrono::milliseconds(std::max(100, opts.maintenanceTimeoutMs));
 
-    const auto res = impl_->source->connect(std::move(conn)).get();
+    const auto res = src->connect(std::move(conn)).get();
     if (!res) {
         return CommandResult::failed(mapXRayWorXError(res));
     }
@@ -240,7 +669,17 @@ CommandResult S300XComSource::connect() {
 }
 
 CommandResult S300XComSource::disconnect() {
-    const auto res = impl_->source->disconnect().get();
+    auto [src, _] = impl_->acquire();
+    const auto res = src->disconnect().get();
+    if (!res) {
+        return CommandResult::failed(mapXRayWorXError(res));
+    }
+    return CommandResult::success();
+}
+
+CommandResult S300XComSource::query() {
+    auto [src, _] = impl_->acquire();
+    const auto res = src->query().get();
     if (!res) {
         return CommandResult::failed(mapXRayWorXError(res));
     }
@@ -249,11 +688,21 @@ CommandResult S300XComSource::disconnect() {
 
 CommandResult S300XComSource::configure(double kv, double microAmp,
                                        const CommandRequest &req) {
+    return configureAdvanced(kv, microAmp, std::nullopt,
+                             SourceOutControlMode::TargetCurrent, req);
+}
+
+CommandResult S300XComSource::configureAdvanced(double kv, double microAmp,
+                                               std::optional<double> targetPowerWatts,
+                                               SourceOutControlMode controlMode,
+                                               const CommandRequest &req) {
+    auto [src, _] = impl_->acquire();
     xrayworx::DemandParameters params;
     params.kv = kv;
     params.currentMicroAmp = microAmp;
-    params.controlMode = xrayworx::OutControlMode::TargetCurrent;
-    const auto res = impl_->source->setParameters(params).get();
+    params.targetPowerWatts = targetPowerWatts;
+    params.controlMode = mapOutControlMode(controlMode);
+    const auto res = src->setParameters(params).get();
     if (!res) {
         return CommandResult::rejected(mapXRayWorXError(res), req.commandId);
     }
@@ -276,6 +725,12 @@ CommandResult S300XComSource::prepare(const CommandRequest &req) {
 
 CommandResult S300XComSource::runMaintenance(SourceMaintenanceKind kind,
                                             const CommandRequest &req) {
+    return runMaintenanceWithOptions(kind, std::nullopt, req);
+}
+
+CommandResult S300XComSource::runMaintenanceWithOptions(SourceMaintenanceKind kind,
+                                                       std::optional<double> limitedKv,
+                                                       const CommandRequest &req) {
     if (!req.lease.valid() || !req.lease.allowXRay ||
         pairSource(req.lease.pair) != SourceId::S300) {
         return CommandResult::rejected(
@@ -284,13 +739,15 @@ CommandResult S300XComSource::runMaintenance(SourceMaintenanceKind kind,
             req.commandId);
     }
 
+    auto [src, opts] = impl_->acquire();
     xrayworx::MaintenanceOptions mo;
     mo.kind = mapMaintenanceKind(kind);
+    mo.limitedKv = limitedKv;
     mo.timeout = impl_->ackOnlyInjected.load()
                      ? std::chrono::milliseconds(40)
-                     : std::chrono::milliseconds(std::max(100, impl_->opts.maintenanceTimeoutMs));
+                     : std::chrono::milliseconds(std::max(100, opts.maintenanceTimeoutMs));
 
-    const auto res = impl_->source->runMaintenance(mo).get();
+    const auto res = src->runMaintenance(mo).get();
     if (!res) {
         const auto err = mapXRayWorXError(res);
         if (err.category == ErrorCategory::Timeout || err.category == ErrorCategory::HardwareFault) {
@@ -301,6 +758,15 @@ CommandResult S300XComSource::runMaintenance(SourceMaintenanceKind kind,
     return CommandResult::success(req.commandId);
 }
 
+CommandResult S300XComSource::cancelMaintenance(std::uint64_t commandId) {
+    auto [src, _] = impl_->acquire();
+    const auto res = src->cancelMaintenance().get();
+    if (!res) {
+        return CommandResult::failed(mapXRayWorXError(res), commandId);
+    }
+    return CommandResult::success(commandId);
+}
+
 CommandResult S300XComSource::requestXRayOn(const CommandRequest &req) {
     if (!req.lease.valid() || !req.lease.allowXRay ||
         pairSource(req.lease.pair) != SourceId::S300) {
@@ -309,7 +775,8 @@ CommandResult S300XComSource::requestXRayOn(const CommandRequest &req) {
                             "拒绝非授权 S300 出束请求"),
             req.commandId);
     }
-    const auto res = impl_->source->requestXRayOn().get();
+    auto [src, _] = impl_->acquire();
+    const auto res = src->requestXRayOn().get();
     if (!res) {
         const auto err = mapXRayWorXError(res);
         if (err.category == ErrorCategory::Timeout || err.category == ErrorCategory::HardwareFault) {
@@ -321,17 +788,21 @@ CommandResult S300XComSource::requestXRayOn(const CommandRequest &req) {
 }
 
 CommandResult S300XComSource::requestXRayOff(std::uint64_t commandId) {
-    const auto res = impl_->source->requestXRayOff().get();
+    auto [src, _] = impl_->acquire();
+    const auto res = src->requestXRayOff().get();
     if (!res) {
         auto err = mapXRayWorXError(res);
-        err.category = ErrorCategory::Unknown;
+        if (res.code != xrayworx::ErrorCode::PermissionDenied) {
+            err.category = ErrorCategory::Unknown;
+        }
         return CommandResult::failed(err, commandId);
     }
     return CommandResult::success(commandId);
 }
 
 CommandResult S300XComSource::resetFault(const CommandRequest &req) {
-    const auto res = impl_->source->resetFault().get();
+    auto [src, _] = impl_->acquire();
+    const auto res = src->resetFault().get();
     if (!res) {
         return CommandResult::failed(mapXRayWorXError(res), req.commandId);
     }
@@ -339,58 +810,98 @@ CommandResult S300XComSource::resetFault(const CommandRequest &req) {
 }
 
 void S300XComSource::injectFlashover(bool lockXray) {
-    if (impl_->simControl) {
-        impl_->simControl->injectFlashover(lockXray);
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    if (sc) {
+        sc->injectFlashover(lockXray);
         impl_->syncIfConnected();
     }
 }
 
 void S300XComSource::clearFlashoverLock() {
-    if (impl_->simControl) {
-        impl_->simControl->clearFlashoverLock();
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    if (sc) {
+        sc->clearFlashoverLock();
         impl_->syncIfConnected();
     }
 }
 
 void S300XComSource::injectXrayReadyDrop() {
-    if (impl_->simControl) {
-        impl_->simControl->injectXrayReadyDrop();
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    if (sc) {
+        sc->injectXrayReadyDrop();
         impl_->syncIfConnected();
     }
 }
 
 void S300XComSource::injectUnconfirmedXRayOff(bool unknownFeedback) {
-    if (impl_->simControl) {
-        impl_->simControl->injectUnconfirmedXRayOff(unknownFeedback);
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    if (sc) {
+        sc->injectUnconfirmedXRayOff(unknownFeedback);
         impl_->syncIfConnected();
     }
 }
 
 void S300XComSource::injectAccessRights(bool readAccess, bool writeAccess) {
-    if (impl_->simControl) {
-        impl_->simControl->injectAccessRights(readAccess, writeAccess);
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    if (sc) {
+        sc->injectAccessRights(readAccess, writeAccess);
         impl_->syncIfConnected();
     }
 }
 
 void S300XComSource::injectCommandAcknowledgeOnly(bool ackOnly) {
     impl_->ackOnlyInjected.store(ackOnly);
-    if (impl_->simControl) {
-        impl_->simControl->injectCommandAcknowledgeOnly(ackOnly);
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    if (sc) {
+        sc->injectCommandAcknowledgeOnly(ackOnly);
         impl_->syncIfConnected();
     }
 }
 
 void S300XComSource::injectStaleState(bool stale) {
-    if (impl_->simControl) {
-        impl_->simControl->injectStaleState(stale);
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    if (sc) {
+        sc->injectStaleState(stale);
         impl_->syncIfConnected();
     }
 }
 
 void S300XComSource::injectUnauthorizedEmissionForTest(bool rogueOn) {
-    if (impl_->simControl) {
-        impl_->simControl->injectUnauthorizedEmission(rogueOn);
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    if (sc) {
+        sc->injectUnauthorizedEmission(rogueOn);
         impl_->syncIfConnected();
     }
 }

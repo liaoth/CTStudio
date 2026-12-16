@@ -628,6 +628,8 @@ add_library(ct_application_modules STATIC
     src/ui/dialogs/AutoExposureDialog.h
     src/ui/dialogs/Varex4343Dialog.cpp
     src/ui/dialogs/Varex4343Dialog.h
+    src/ui/dialogs/XRayWorXDialog.cpp
+    src/ui/dialogs/XRayWorXDialog.h
     src/CtModules.h
     src/modules/ModuleHelpers.h
     src/modules/RibbonBuilder.cpp

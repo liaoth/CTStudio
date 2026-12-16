@@ -13,6 +13,7 @@
 #include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/SettingsDialog.h"
 #include "ui/dialogs/Varex4343Dialog.h"
+#include "ui/dialogs/XRayWorXDialog.h"
 #include "security/UserAuthService.h"
 #include "ui/layouts/WorkspaceLayout.h"
 #include "plugins/PluginManager.h"
@@ -1830,6 +1831,69 @@ TEST(CtVisual, Varex4343DetectorPanelAndCenterDialogRenderCleanly) {
         pumpEvents(80);
         EXPECT_TRUE(shell.window()->grab().save(
             QDir(outDir).filePath(QStringLiteral("varex4343-device-page-dark.png"))));
+    }
+}
+
+TEST(CtVisual, S300SourcePanelAndCenterDialogRenderCleanly) {
+    const QString outDir = visualOutputDir();
+    QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+
+    ct::acq::RuntimeOptions rtOpts;
+    rtOpts.useRealHardware = false;
+    rtOpts.projectRoot = std::filesystem::path(tempDir.path().toStdWString()) / L"s300_ui_proj";
+    ct::acq::AcquisitionRuntime runtime(rtOpts);
+    runtime.devices().setActiveUser("engineer", ct::acq::UserRole::MaintenanceEngineer, false);
+
+    auto &tm = ct::ui::ThemeManager::instance();
+    const int prevMode = tm.mode();
+    const auto restoreTheme = qScopeGuard([&]() { tm.applyAppearance(prevMode); });
+
+    // Capture X-RAY WorX S300 Management Center (all 3 tabs in Dark + Tabs 0 & 1 in Light)
+    tm.applyAppearance(2);
+    {
+        ct::XRayWorXDialog dlg(&runtime);
+        dlg.show();
+        for (int tab = 0; tab < 3; ++tab) {
+            dlg.selectTab(tab);
+            dlg.refreshFromRuntime();
+            pumpEvents(60);
+            EXPECT_TRUE(dlg.grab().save(
+                QDir(outDir).filePath(QStringLiteral("s300-center-tab%1-dark.png").arg(tab))));
+        }
+
+        tm.applyAppearance(1);
+        for (int tab = 0; tab < 2; ++tab) {
+            dlg.selectTab(tab);
+            dlg.refreshFromRuntime();
+            pumpEvents(60);
+            EXPECT_TRUE(dlg.grab().save(
+                QDir(outDir).filePath(QStringLiteral("s300-center-tab%1-light.png").arg(tab))));
+        }
+    }
+
+    // Capture upgraded SourceControlPanel + X-RAY WorX S300 Ribbon button in Device page
+    tm.applyAppearance(2);
+    {
+        workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+        ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+        ct::ImageModule images(shell);
+        ct::DeviceModule devices(shell, &runtime);
+        ct::LogModule logs(shell, &runtime);
+        ct::SettingsModule settingsMod(shell, &runtime);
+        ASSERT_TRUE(shell.registerModule(images));
+        ASSERT_TRUE(shell.registerModule(devices));
+        ASSERT_TRUE(shell.registerModule(logs));
+        ASSERT_TRUE(shell.registerModule(settingsMod));
+        shell.window()->resize(1440, 860);
+        shell.window()->show();
+        shell.applyInitialPanelSizes();
+        shell.setCurrentPageById(QString::fromLatin1(ct::pages::kDevice));
+        shell.setPanelVisible(QStringLiteral("panel.source"), true);
+        devices.refreshPanelsAndLiveStream();
+        pumpEvents(80);
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("s300-device-page-dark.png"))));
     }
 }
 
