@@ -954,6 +954,9 @@ struct AcquisitionService::Impl {
         dcfg.rateHz = r.rateHz;
         if (det) {
             const auto ds = det->snapshot();
+            dcfg.enableOffsetCorr = ds.activeConfig.enableOffsetCorr;
+            dcfg.enableGainCorr = ds.activeConfig.enableGainCorr;
+            dcfg.enableDefectCorr = ds.activeConfig.enableDefectCorr;
             for (const auto &m : ds.capabilities.modes) {
                 if (m.modeId == dcfg.modeId) {
                     if (m.maxRateHz > 0.0 && dcfg.rateHz > m.maxRateHz) {

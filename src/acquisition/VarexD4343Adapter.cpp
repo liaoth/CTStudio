@@ -302,6 +302,16 @@ struct VarexD4343Adapter::Impl {
                 break;
             }
         }
+        if (opts.useRealHardware) {
+            // Do not force Gain/Defect hardware corrections ON before field calibration is verified.
+            activeCfg.enableOffsetCorr = false;
+            activeCfg.enableGainCorr = false;
+            activeCfg.enableDefectCorr = false;
+            corrState.rawUncorrected = true;
+            corrState.hardwareOffset = false;
+            corrState.hardwareGain = false;
+            corrState.hardwareDefect = false;
+        }
     }
 };
 
@@ -477,7 +487,23 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
     vopt.frameRate = params.rateHz;
     vopt.frameCount = params.targetCount;
     vopt.queueFrames = std::max<std::size_t>(4, params.maxQueueItems);
-    vopt.queueBytes = std::max<std::size_t>(16ULL * 1024ULL * 1024ULL, params.maxQueueBytes);
+    std::uint64_t requiredBytes = std::max<std::uint64_t>(16ULL * 1024ULL * 1024ULL, params.maxQueueBytes);
+    const auto rawSnap = det->snapshot();
+    for (const auto &m : rawSnap.device.modes) {
+        if (m.id == params.modeId && m.width > 0 && m.height > 0) {
+            const std::uint64_t frameBytes =
+                static_cast<std::uint64_t>(m.width) * static_cast<std::uint64_t>(m.height) * 2ULL;
+            const std::uint64_t minFrames =
+                params.targetCount > 0 ? std::min<std::uint64_t>(params.targetCount, 128ULL)
+                                       : std::uint64_t{4};
+            const std::uint64_t needed = frameBytes * minFrames;
+            if (needed > requiredBytes && needed <= 2ULL * 1024ULL * 1024ULL * 1024ULL) {
+                requiredBytes = needed;
+            }
+            break;
+        }
+    }
+    vopt.queueBytes = static_cast<std::size_t>(requiredBytes);
     vopt.queuePolicy = params.policy == QueuePolicy::Lossless
                            ? varex4343he::QueuePolicy::Lossless
                            : varex4343he::QueuePolicy::LatestPreview;

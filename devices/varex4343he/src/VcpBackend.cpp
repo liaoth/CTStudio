@@ -203,7 +203,11 @@ public:
         DeviceInfo updated;
         if (auto r = configure(options, updated); !r) return r;
         auto corrections = structure<SCorrections>();
-        if (auto r = checked(api_.get_correction_settings(&corrections), "vip_get_correction_settings"); !r) return r;
+        const int corrSt = api_.get_correction_settings(&corrections);
+        if (corrSt != HCP_NO_ERR && corrSt != HCP_OFST_ERR &&
+            corrSt != HCP_GAIN_ERR && corrSt != HCP_DFCT_ERR) {
+            return checked(corrSt, "vip_get_correction_settings");
+        }
         // Normalize geometry only at acquisition; missing calibration must not block connecting/calibrating.
         if (corrections.Rotate90 || corrections.FlipX || corrections.FlipY) {
             corrections.Rotate90 = corrections.FlipX = corrections.FlipY = 0;
