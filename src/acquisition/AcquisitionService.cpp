@@ -952,6 +952,20 @@ struct AcquisitionService::Impl {
         dcfg.modeId = r.detectorModeId;
         dcfg.trigger = TriggerMode::FreeRunning;
         dcfg.rateHz = r.rateHz;
+        if (det) {
+            const auto ds = det->snapshot();
+            for (const auto &m : ds.capabilities.modes) {
+                if (m.modeId == dcfg.modeId) {
+                    if (m.maxRateHz > 0.0 && dcfg.rateHz > m.maxRateHz) {
+                        dcfg.rateHz = m.maxRateHz;
+                    }
+                    if (m.minRateHz > 0.0 && dcfg.rateHz < m.minRateHz) {
+                        dcfg.rateHz = m.minRateHz;
+                    }
+                    break;
+                }
+            }
+        }
         dcfg.targetCount = totalToGrab;
         dcfg.policy = (r.kind == ScanKind::AreaPreview && !persistFormal)
                           ? QueuePolicy::LatestPreview
@@ -979,7 +993,9 @@ struct AcquisitionService::Impl {
             if (abortRequested.load()) break;
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
-            auto f = det->pollFrame(std::chrono::milliseconds(3000));
+            const int pollMs = std::max<int>(
+                5000, static_cast<int>(std::ceil(3000.0 / std::max(0.1, dcfg.rateHz))) + 2000);
+            auto f = det->pollFrame(std::chrono::milliseconds(pollMs));
             if (!f.has_value()) {
                 const auto ds = det->snapshot();
                 return ds.lastError.ok()

@@ -486,16 +486,44 @@ public:
             }
 
             auto xoc = tube_->XrayOutControl;
-            if (xoc && xoc->HasReadWriteAccess() == VARIANT_TRUE) {
+            OutControlMode curMode = params.controlMode;
+            if (xoc && xoc->HasReadAccess() == VARIANT_TRUE) {
+                curMode = mapOutControl(
+                    static_cast<XRAYWorXBase::XrayOutControls>(getDispLong(xoc, L"MonitorValue")));
+            }
+            bool switchedMode = false;
+            if (xoc && xoc->HasReadWriteAccess() == VARIANT_TRUE && curMode != params.controlMode) {
                 putDispLong(xoc, L"PcDemandValue",
                             static_cast<long>(toComOutControl(params.controlMode)));
                 if (auto r = waitCommandOk(xoc, "XrayOutControl"); !r) return r;
+                switchedMode = true;
             }
 
             auto curObj = selectCurrentCommand(params.controlMode);
+            if (switchedMode && curObj && curObj->HasReadWriteAccess() != VARIANT_TRUE) {
+                const auto accessDeadline = Clock::now() + std::chrono::milliseconds(1500);
+                while (curObj->HasReadWriteAccess() != VARIANT_TRUE &&
+                       Clock::now() < accessDeadline) {
+                    pumpStaMessages();
+                    if (interruptRequested_.load(std::memory_order_acquire)) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                }
+            }
             if (!curObj || curObj->HasReadWriteAccess() != VARIANT_TRUE) {
-                return fail(ErrorCode::PermissionDenied, "setParameters",
-                            "Selected current/power channel HasReadWriteAccess is false");
+                const bool tcRw = tube_->TargetCurrent &&
+                                  tube_->TargetCurrent->HasReadWriteAccess() == VARIANT_TRUE;
+                const bool ecRw = tube_->EmissionCurrent &&
+                                  tube_->EmissionCurrent->HasReadWriteAccess() == VARIANT_TRUE;
+                const bool tpRw = tube_->TargetPower &&
+                                  tube_->TargetPower->HasReadWriteAccess() == VARIANT_TRUE;
+                std::ostringstream detail;
+                detail << "Selected current/power channel HasReadWriteAccess is false"
+                       << " (requestedMode=" << static_cast<int>(params.controlMode)
+                       << ", activeMode=" << static_cast<int>(curMode)
+                       << ", RW[TC=" << (tcRw ? 1 : 0)
+                       << ",EC=" << (ecRw ? 1 : 0)
+                       << ",TP=" << (tpRw ? 1 : 0) << "])";
+                return fail(ErrorCode::PermissionDenied, "setParameters", detail.str());
             }
             const float curDemand =
                 params.controlMode == OutControlMode::TargetPower &&

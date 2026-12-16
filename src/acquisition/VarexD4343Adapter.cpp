@@ -279,11 +279,17 @@ struct VarexD4343Adapter::Impl {
         activeCfg.modeId = dev.selectedMode;
         for (const auto &m : dev.modes) {
             if (m.id == dev.selectedMode) {
+                double rate = activeCfg.rateHz;
                 if (m.nominalFrameRate > 0.0) {
-                    activeCfg.rateHz = m.nominalFrameRate;
-                } else if (m.maximumFrameRate > 0.0) {
-                    activeCfg.rateHz = std::min(activeCfg.rateHz, m.maximumFrameRate);
+                    rate = m.nominalFrameRate;
                 }
+                if (m.maximumFrameRate > 0.0 && rate > m.maximumFrameRate) {
+                    rate = m.maximumFrameRate;
+                }
+                if (rate <= 0.0) {
+                    rate = m.maximumFrameRate > 0.0 ? m.maximumFrameRate : 1.0;
+                }
+                activeCfg.rateHz = rate;
                 if (!m.triggers.empty()) {
                     const auto first = m.triggers.front();
                     if (first == varex4343he::Trigger::FreeRunning)

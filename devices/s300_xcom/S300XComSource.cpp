@@ -688,8 +688,50 @@ CommandResult S300XComSource::query() {
 
 CommandResult S300XComSource::configure(double kv, double microAmp,
                                        const CommandRequest &req) {
-    return configureAdvanced(kv, microAmp, std::nullopt,
-                             SourceOutControlMode::TargetCurrent, req);
+    const auto snap = snapshot();
+    // Respect the tube's active XrayOutControl mode first; if TargetPower is active
+    // or the preferred current channel lacks write access on this tube model, fall back
+    // cleanly to a writable channel (while still failing PermissionDenied when HV is read-only).
+    const double computedPowerW = std::max(0.1, (kv * microAmp) / 1000.0);
+    auto clampedPower = [&]() -> double {
+        double p = computedPowerW;
+        if (snap.capabilities.minPowerWatts > 0.0) {
+            p = std::max(p, snap.capabilities.minPowerWatts);
+        }
+        if (snap.capabilities.maxPowerWatts > 0.0) {
+            p = std::min(p, snap.capabilities.maxPowerWatts);
+        }
+        return p;
+    };
+
+    SourceOutControlMode primary = snap.activeControlMode;
+    if (primary == SourceOutControlMode::None) {
+        primary = SourceOutControlMode::TargetCurrent;
+    }
+    auto tryMode = [&](SourceOutControlMode mode) -> CommandResult {
+        if (mode == SourceOutControlMode::TargetPower) {
+            return configureAdvanced(kv, microAmp, clampedPower(), mode, req);
+        }
+        return configureAdvanced(kv, microAmp, std::nullopt, mode, req);
+    };
+
+    auto res = tryMode(primary);
+    if (res.ok() || res.error.category != ErrorCategory::PermissionDenied) {
+        return res;
+    }
+    // If HV itself is not writable (true ReadOnly session), do not mask PermissionDenied.
+    if (snap.hvAccess != SourceAccessState::ReadWrite) {
+        return res;
+    }
+    for (const auto fallback : {SourceOutControlMode::TargetCurrent,
+                                SourceOutControlMode::EmissionCurrent,
+                                SourceOutControlMode::TargetPower}) {
+        if (fallback == primary) continue;
+        auto fb = tryMode(fallback);
+        if (fb.ok()) return fb;
+        if (fb.error.category != ErrorCategory::PermissionDenied) return fb;
+    }
+    return res;
 }
 
 CommandResult S300XComSource::configureAdvanced(double kv, double microAmp,

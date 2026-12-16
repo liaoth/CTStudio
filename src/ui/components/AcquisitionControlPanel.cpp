@@ -279,6 +279,17 @@ acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
                 if (ds.activeConfig.rateHz > 0.0) {
                     r.rateHz = ds.activeConfig.rateHz;
                 }
+                for (const auto &m : ds.capabilities.modes) {
+                    if (m.modeId == r.detectorModeId) {
+                        if (m.maxRateHz > 0.0 && r.rateHz > m.maxRateHz) {
+                            r.rateHz = m.maxRateHz;
+                        }
+                        if (m.minRateHz > 0.0 && r.rateHz < m.minRateHz) {
+                            r.rateHz = m.minRateHz;
+                        }
+                        break;
+                    }
+                }
             }
         }
     }

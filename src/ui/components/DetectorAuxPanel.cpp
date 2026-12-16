@@ -415,7 +415,9 @@ void DetectorAuxPanel::syncSelectedModeConstraints(const acq::DetectorSnapshot &
     if (!cap) return;
 
     const double minR = std::max(0.1, cap->minRateHz);
-    const double maxR = std::max(minR, cap->maxRateHz > 0.0 ? cap->maxRateHz : cap->nominalRateHz);
+    const double rawMaxR = std::max(minR, cap->maxRateHz > 0.0 ? cap->maxRateHz : cap->nominalRateHz);
+    // Floor to 2 decimals so QDoubleSpinBox (decimals=2) never rounds up above hardware maxFrameRate.
+    const double maxR = std::max(minR, std::floor(rawMaxR * 100.0) / 100.0);
     const QSignalBlocker bRate(detRateSpin_), bTrig(detTriggerCombo_);
     detRateSpin_->setRange(minR, maxR);
     if (detRateSpin_->value() < minR || detRateSpin_->value() > maxR) {
