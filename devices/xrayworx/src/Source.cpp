@@ -73,6 +73,13 @@ struct Source::Impl {
         if (!backend) {
             throw std::invalid_argument("backend is required");
         }
+        backend->setTelemetryPublishCallback([this](const Telemetry &t) {
+            std::lock_guard lock(mutex);
+            published.telemetry = t;
+            if (t.fresh) {
+                lastFreshMono = t.updatedAtMono;
+            }
+        });
         worker = std::thread([this]() { loop(); });
     }
 
@@ -87,6 +94,9 @@ struct Source::Impl {
         changed.notify_all();
         if (worker.joinable()) {
             worker.join();
+        }
+        if (backend) {
+            backend->setTelemetryPublishCallback({});
         }
     }
 

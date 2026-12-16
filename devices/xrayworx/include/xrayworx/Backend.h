@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -68,6 +69,12 @@ public:
     // ramp-up/connect/parameter wait yields the STA thread immediately for XRayOff.
     virtual void requestInterrupt() noexcept {}
     virtual void clearInterrupt() noexcept {}
+
+    // Live telemetry publication hook invoked from the STA thread during long-running
+    // commands (e.g. HV ramp-up in requestXRayOn / setParameters) so watchdogs and UI
+    // always observe fresh telemetry instead of waiting until the command returns.
+    using TelemetryPublishCallback = std::function<void(const Telemetry &)>;
+    virtual void setTelemetryPublishCallback(TelemetryPublishCallback) {}
 };
 
 XRAYWORX_API std::unique_ptr<Backend> makeSimulatedBackend(

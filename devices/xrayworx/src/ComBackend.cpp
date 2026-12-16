@@ -296,6 +296,10 @@ public:
         interruptRequested_.store(false, std::memory_order_release);
     }
 
+    void setTelemetryPublishCallback(TelemetryPublishCallback cb) override {
+        telemetryPublishCb_ = std::move(cb);
+    }
+
     Result connect(const ConnectionOptions &options,
                    DeviceInfo &info,
                    Telemetry &telemetry) override {
@@ -495,7 +499,7 @@ public:
             if (xoc && xoc->HasReadWriteAccess() == VARIANT_TRUE && curMode != params.controlMode) {
                 putDispLong(xoc, L"PcDemandValue",
                             static_cast<long>(toComOutControl(params.controlMode)));
-                if (auto r = waitCommandOk(xoc, "XrayOutControl"); !r) return r;
+                if (auto r = waitCommandOk(xoc, "XrayOutControl", &telemetry); !r) return r;
                 switchedMode = true;
             }
 
@@ -540,10 +544,10 @@ public:
             }
 
             hv->PcDemandValue = static_cast<float>(params.kv);
-            if (auto r = waitCommandOk(hv, "HighVoltage"); !r) return r;
+            if (auto r = waitCommandOk(hv, "HighVoltage", &telemetry); !r) return r;
 
             curObj->PcDemandValue = curDemand;
-            if (auto r = waitCommandOk(curObj, "Current/Power"); !r) return r;
+            if (auto r = waitCommandOk(curObj, "Current/Power", &telemetry); !r) return r;
 
             DeviceInfo ignored;
             readDeviceInfo(ignored);
@@ -1123,13 +1127,20 @@ private:
     }
 
     template <typename CmdPtr>
-    Result waitCommandOk(const CmdPtr &cmd, const char *op) {
+    Result waitCommandOk(const CmdPtr &cmd, const char *op, Telemetry *liveTelemetry = nullptr) {
         const auto deadline = Clock::now() + opts_.commandTimeout;
+        auto lastPub = Clock::now();
         for (;;) {
             pumpStaMessages();
             if (interruptRequested_.load(std::memory_order_acquire)) {
                 return fail(ErrorCode::Canceled, op,
                             std::string(op) + " interrupted by urgent stop/cancel");
+            }
+            if (liveTelemetry && (Clock::now() - lastPub) >= std::chrono::milliseconds(100)) {
+                DeviceInfo ignored;
+                readDeviceInfo(ignored);
+                readTelemetry(ignored, *liveTelemetry);
+                lastPub = Clock::now();
             }
             const auto st = mapCommandState(
                 static_cast<XRAYWorXBase::CommandStates>(getDispLong(cmd, L"State")));
@@ -1389,6 +1400,9 @@ private:
                 t.xrayActualOn = std::nullopt;
             }
         }
+        if (telemetryPublishCb_) {
+            telemetryPublishCb_(t);
+        }
     }
 
     template <typename AutoCmdPtr>
@@ -1477,6 +1491,7 @@ private:
     Clock::time_point lastFreshAt_{};
     std::optional<ActiveMaintenance> activeMaint_;
     std::atomic<bool> interruptRequested_{false};
+    TelemetryPublishCallback telemetryPublishCb_;
 };
 
 } // namespace
