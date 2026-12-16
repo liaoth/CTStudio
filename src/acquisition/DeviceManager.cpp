@@ -24,6 +24,8 @@ struct DeviceManager::Impl {
     std::atomic<std::uint64_t> cmdCounter{0};
     std::uint64_t nextLeaseId = 0;
     std::optional<DeviceLease> currentLease;
+    std::uint64_t calibrationLeaseId = 0;
+    DetectorId calibrationDetector = DetectorId::D4343;
     std::string userId = "operator";
     UserRole role = UserRole::Operator;
     bool sessionLocked = false;
@@ -220,6 +222,393 @@ CommandResult DeviceManager::connectAll() {
         impl_->watchdogArmed = true;
     }
     return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::connectSimulatedDevices() {
+    const auto cmdId = nextCommandId();
+    bool anyFailed = false;
+    ErrorInfo firstErr;
+    bool safetyConnected = false;
+
+    auto trySimConn = [&](const char *name, bool simulated, std::function<CommandResult()> fn) {
+        if (!simulated) return;
+        const auto r = fn();
+        impl_->alarms.recordAudit(currentRole(), "Connect", name, {}, cmdId,
+                                  "connectSimulated", r.ok() ? "OK" : r.error.message, r.ok());
+        if (!r.ok() && !anyFailed) {
+            anyFailed = true;
+            firstErr = r.error;
+        }
+    };
+
+    if (impl_->suite.safety) {
+        const bool sim = impl_->suite.safety->snapshot().identity.simulated;
+        trySimConn("SAFETY", sim, [&]() { return impl_->suite.safety->connect(); });
+        safetyConnected = (impl_->suite.safety->snapshot().connection == ConnectionState::Connected);
+    }
+    if (impl_->suite.s300) {
+        trySimConn("S300", impl_->suite.s300->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.s300->connect(); });
+    }
+    if (impl_->suite.s600) {
+        trySimConn("S600", impl_->suite.s600->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.s600->connect(); });
+    }
+    if (impl_->suite.d4343) {
+        trySimConn("D4343", impl_->suite.d4343->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.d4343->connect(); });
+    }
+    if (impl_->suite.dline) {
+        trySimConn("DLINE", impl_->suite.dline->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.dline->connect(); });
+    }
+    if (impl_->suite.motion) {
+        trySimConn("MOTION", impl_->suite.motion->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.motion->connect(); });
+    }
+    if (impl_->suite.collimator) {
+        trySimConn("COL600", impl_->suite.collimator->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.collimator->connect(); });
+    }
+    if (impl_->suite.filter) {
+        trySimConn("FILTER300", impl_->suite.filter->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.filter->connect(); });
+    }
+
+    if (anyFailed) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, firstErr.deviceId, {},
+                                 cmdId, firstErr.nativeCode, firstErr.message);
+        return CommandResult::failed(firstErr, cmdId);
+    }
+
+    PairProfile prof{};
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        prof = impl_->catalog.pairProfile(impl_->activePair);
+    }
+    CommandRequest initReq{cmdId, "SYSTEM", "connectSimulated", {}};
+    if (impl_->suite.collimator && impl_->suite.collimator->snapshot().connection == ConnectionState::Connected) {
+        (void)impl_->suite.collimator->setAperture(prof.collimatorHorizMm, prof.collimatorVertMm, initReq);
+    }
+    if (impl_->suite.filter && impl_->suite.filter->snapshot().connection == ConnectionState::Connected) {
+        (void)impl_->suite.filter->selectSlot(prof.filterSlot, initReq);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->state == SystemState::Unconfigured) {
+            impl_->state = SystemState::Idle;
+        }
+    }
+    if (safetyConnected) {
+        std::lock_guard<std::mutex> lk(impl_->watchdogMutex);
+        impl_->watchdogArmed = true;
+    }
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::connectDetector(DetectorId id) {
+    const auto cmdId = nextCommandId();
+    const auto st = systemState();
+    if (st != SystemState::Unconfigured && st != SystemState::Idle) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "connectDetector",
+            "仅在未配置或空闲状态下允许连接探测器"), cmdId);
+    }
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "connectDetector",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto res = det->connect();
+    impl_->alarms.recordAudit(currentRole(), "Detector", toString(id), {}, cmdId,
+                              "connect", res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+        return res;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->state == SystemState::Unconfigured) {
+            impl_->state = SystemState::Idle;
+        }
+    }
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::disconnectDetector(DetectorId id) {
+    const auto cmdId = nextCommandId();
+    syncDetectorCalibrationLease(id);
+    if (activeLease().has_value()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "disconnectDetector",
+            "存在活动采集或维护租约，请先停止后再断开探测器"), cmdId);
+    }
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "disconnectDetector",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto res = det->disconnect();
+    impl_->alarms.recordAudit(currentRole(), "Detector", toString(id), {}, cmdId,
+                              "disconnect", res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::queryDetector(DetectorId id) {
+    const auto cmdId = nextCommandId();
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "queryDetector",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto res = det->query();
+    impl_->alarms.recordAudit(currentRole(), "Detector", toString(id), {}, cmdId,
+                              "query", res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::configureDetector(DetectorId id,
+                                               const DetectorConfigureParams &params) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "configureDetector", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    if (systemState() != SystemState::Idle) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "configureDetector",
+            "仅在系统空闲时允许修改探测器模式、帧率或校正参数"), cmdId);
+    }
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "configureDetector",
+            "探测器实例未注册"), cmdId);
+    }
+    CommandRequest req{cmdId, toString(id), "manual", {}};
+    const auto res = det->configure(params, req);
+    impl_->alarms.recordAudit(currentRole(), "DetectorConfig", toString(id), {}, cmdId,
+                              "configure", res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+    }
+    return res;
+}
+
+CommandResult DeviceManager::setDetectorCorrections(DetectorId id,
+                                                    bool offset,
+                                                    bool gain,
+                                                    bool defect) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "setDetectorCorrections", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    if (systemState() != SystemState::Idle) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "setDetectorCorrections",
+            "仅在系统空闲时允许切换探测器硬件校正开关"), cmdId);
+    }
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "setDetectorCorrections",
+            "探测器实例未注册"), cmdId);
+    }
+    CommandRequest req{cmdId, toString(id), "manual", {}};
+    const auto res = det->setCorrections(offset, gain, defect, req);
+    impl_->alarms.recordAudit(currentRole(), "DetectorConfig", toString(id), {}, cmdId,
+                              "setCorrections", res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+    }
+    return res;
+}
+
+CommandResult DeviceManager::startDetectorCalibration(DetectorId id,
+                                                      bool gainCalibration,
+                                                      int frameCount) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "startDetectorCalibration", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "startDetectorCalibration",
+            "探测器实例未注册"), cmdId);
+    }
+    DeviceLease lease{};
+    const auto leaseRes = acquireLease("detector_calibration", SystemState::Maintenance,
+                                       false, true, false, &lease);
+    if (!leaseRes.ok()) return leaseRes;
+
+    CommandRequest req{cmdId, toString(id), "detector_calibration", lease};
+    const auto res = det->runInternalCalibration(gainCalibration, frameCount, req);
+    if (!res.ok()) {
+        releaseLease(lease.leaseId, SystemState::Idle);
+        impl_->alarms.recordAudit(currentRole(), "DetectorCalib", toString(id), {}, cmdId,
+                                  gainCalibration ? "startGainCal" : "startOffsetCal",
+                                  res.error.message, false);
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+        return res;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->calibrationLeaseId = lease.leaseId;
+        impl_->calibrationDetector = id;
+    }
+    impl_->alarms.recordAudit(currentRole(), "DetectorCalib", toString(id), {}, cmdId,
+                              gainCalibration ? "startGainCal" : "startOffsetCal",
+                              "frames=" + std::to_string(frameCount), true);
+    return res;
+}
+
+CommandResult DeviceManager::confirmDetectorCalibrationXRay(DetectorId id, bool xrayOn) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "confirmCalibrationXRay", cmdId);
+    if (!authRes.ok()) return authRes;
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "confirmCalibrationXRay",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto res = det->confirmCalibrationXRay(xrayOn);
+    impl_->alarms.recordAudit(currentRole(), "DetectorCalib", toString(id), {}, cmdId,
+                              xrayOn ? "confirmXRayOn" : "confirmXRayOff",
+                              res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::cancelDetectorCalibration(DetectorId id) {
+    // Safety-critical stop/cancel is ALWAYS permitted regardless of role or session lock.
+    const auto cmdId = nextCommandId();
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "cancelDetectorCalibration",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto res = det->cancelCalibration();
+    std::uint64_t leaseToRelease = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->calibrationLeaseId != 0 && impl_->calibrationDetector == id) {
+            leaseToRelease = impl_->calibrationLeaseId;
+            impl_->calibrationLeaseId = 0;
+        }
+    }
+    if (leaseToRelease != 0) {
+        releaseLease(leaseToRelease, SystemState::Idle);
+    }
+    impl_->alarms.recordAudit(currentRole(), "DetectorCalib", toString(id), {}, cmdId,
+                              "cancelCalibration", res.ok() ? "Canceled" : res.error.message,
+                              res.ok());
+    return res;
+}
+
+void DeviceManager::syncDetectorCalibrationLease(DetectorId id) {
+    std::uint64_t leaseId = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->calibrationLeaseId != 0 && impl_->calibrationDetector == id) {
+            leaseId = impl_->calibrationLeaseId;
+        }
+    }
+    if (leaseId == 0) return;
+    auto *det = impl_->det(id);
+    if (!det) return;
+    const auto snap = det->snapshot();
+    if (!snap.calibrating) {
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (impl_->calibrationLeaseId == leaseId) {
+                impl_->calibrationLeaseId = 0;
+            }
+        }
+        releaseLease(leaseId, SystemState::Idle);
+        const bool ok = (snap.calibrationProgress.stage == DetectorCalibrationStage::Completed);
+        impl_->alarms.recordAudit(
+            currentRole(), "DetectorCalib", toString(id), {}, nextCommandId(),
+            "finishCalibration",
+            ok ? "Completed"
+               : (!snap.lastError.ok() ? snap.lastError.message
+                                       : std::string(toString(snap.calibrationProgress.stage))),
+            ok);
+    }
+}
+
+CommandResult DeviceManager::exportDetectorTemplate(DetectorId id,
+                                                    DetectorTemplateKind kind,
+                                                    const std::filesystem::path &packageDir) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "exportDetectorTemplate", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "exportDetectorTemplate",
+            "探测器实例未注册"), cmdId);
+    }
+    DeviceLease lease{};
+    const auto leaseRes = acquireLease("detector_template", SystemState::Maintenance,
+                                       false, true, false, &lease);
+    if (!leaseRes.ok()) return leaseRes;
+
+    CommandRequest req{cmdId, toString(id), "detector_template", lease};
+    const auto res = det->exportCalibrationTemplate(kind, packageDir, req);
+    releaseLease(lease.leaseId, SystemState::Idle);
+    impl_->alarms.recordAudit(currentRole(), "DetectorTemplate", toString(id), {}, cmdId,
+                              std::string("export:") + toString(kind),
+                              res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+    }
+    return res;
+}
+
+CommandResult DeviceManager::importDetectorTemplate(DetectorId id,
+                                                    DetectorTemplateKind kind,
+                                                    const std::filesystem::path &packageDir) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "importDetectorTemplate", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "importDetectorTemplate",
+            "探测器实例未注册"), cmdId);
+    }
+    DeviceLease lease{};
+    const auto leaseRes = acquireLease("detector_template", SystemState::Maintenance,
+                                       false, true, false, &lease);
+    if (!leaseRes.ok()) return leaseRes;
+
+    CommandRequest req{cmdId, toString(id), "detector_template", lease};
+    const auto res = det->importCalibrationTemplate(kind, packageDir, req);
+    releaseLease(lease.leaseId, SystemState::Idle);
+    impl_->alarms.recordAudit(currentRole(), "DetectorTemplate", toString(id), {}, cmdId,
+                              std::string("import:") + toString(kind),
+                              res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+    }
+    return res;
+}
+
+CommandResult DeviceManager::checkEngineerAccess(const char *device, const char *operation) {
+    return impl_->requireEngineerAccess(device, operation, nextCommandId());
 }
 
 void DeviceManager::disconnectAll() {

@@ -13,8 +13,10 @@
 #include <optional>
 #include <thread>
 
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFrame;
 class QLabel;
 class QPushButton;
 class QSpinBox;
@@ -77,22 +79,44 @@ public:
     void refreshFromRuntime();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
+    std::function<void()> onOpenVarexCenter;
 
 private:
     void runAsyncOp(const QString &busyMessage,
                     std::function<acq::CommandResult()> work,
                     const QString &successMessage);
+    acq::DetectorConfigureParams buildDirectConfigureParams(std::uint64_t targetCount) const;
+    void syncSelectedModeConstraints(const acq::DetectorSnapshot &ds);
 
     acq::AcquisitionRuntime *runtime_ = nullptr;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     std::atomic<bool> opInFlight_{false};
     std::thread opWorker_;
+    std::uint64_t lastD4343Revision_ = ~std::uint64_t{0};
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
     QLabel *detNameLabel_ = nullptr;
     QLabel *detModeLabel_ = nullptr;
     QLabel *detCountsLabel_ = nullptr;
     QLabel *detCalLabel_ = nullptr;
+    QPushButton *detConnectBtn_ = nullptr;
+    QPushButton *detRefreshBtn_ = nullptr;
+    QPushButton *varexCenterBtn_ = nullptr;
+    QFrame *varexCard_ = nullptr;
+    QComboBox *detModeCombo_ = nullptr;
+    QDoubleSpinBox *detRateSpin_ = nullptr;
+    QComboBox *detTriggerCombo_ = nullptr;
+    QCheckBox *corrOffsetCheck_ = nullptr;
+    QCheckBox *corrGainCheck_ = nullptr;
+    QCheckBox *corrDefectCheck_ = nullptr;
+    QPushButton *detApplyCfgBtn_ = nullptr;
+    QSpinBox *captureFramesSpin_ = nullptr;
+    QComboBox *queuePolicyCombo_ = nullptr;
+    QPushButton *grabFramesBtn_ = nullptr;
+    QPushButton *livePreviewBtn_ = nullptr;
+    QPushButton *stopCaptureBtn_ = nullptr;
+    QPushButton *radTriggerBtn_ = nullptr;
+    QLabel *detStatusNote_ = nullptr;
     QDoubleSpinBox *colHorizSpin_ = nullptr;
     QDoubleSpinBox *colVertSpin_ = nullptr;
     QLabel *colActualLabel_ = nullptr;

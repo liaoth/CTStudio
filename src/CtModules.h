@@ -38,6 +38,7 @@ class DetectorAuxPanel;
 class MotionControlPanel;
 class ScanRecipePanel;
 class AutoExposureDialog;
+class Varex4343Dialog;
 class AlarmPanel;
 class TaskQueuePanel;
 class LogPanel;
@@ -154,6 +155,9 @@ public:
     acq::AcquisitionRuntime *runtime() const { return runtime_; }
     void refreshPanelsAndLiveStream(workbench::WorkbenchContext *context = nullptr);
     SafetyStatusBanner *safetyBanner() const;
+    void openVarex4343Dialog(int tabIndex = 0);
+    Varex4343Dialog *varex4343Dialog() const;
+    void triggerStartupD4343AutoConnect();
 
 private:
     void triggerAsyncBeamOff();
@@ -168,9 +172,11 @@ private:
     std::atomic<bool> switchingInFlight_{false};
     std::atomic<bool> beamOffInFlight_{false};
     std::atomic<bool> faultResetInFlight_{false};
+    std::atomic<bool> startupConnectInFlight_{false};
     std::thread switchWorker_;
     std::thread beamOffWorker_;
     std::thread faultResetWorker_;
+    std::thread startupConnectWorker_;
     QPointer<QTimer> pollTimer_;
     QPointer<QObject> userActivityFilter_;
     int telemetryDivider_ = 0;
@@ -181,6 +187,7 @@ private:
     QPointer<MotionControlPanel> motion_;
     QPointer<ScanRecipePanel> scan_;
     QPointer<AutoExposureDialog> aeos_;
+    QPointer<Varex4343Dialog> varex4343_;
 };
 
 class LogModule final : public workbench::IWorkbenchModule {

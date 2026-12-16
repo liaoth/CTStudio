@@ -5,6 +5,7 @@
 #include "CalibrationCatalog.h"
 #include "DeviceManager.h"
 #include "VarexD4343Adapter.h"
+#include "DetectorDirectSession.h"
 #include "../security/UserAuthService.h"
 
 #include "../../devices/dline/DLineDetector.h"
@@ -46,6 +47,7 @@ struct RuntimeOptions {
     PluginPolicyOptions plugins;
 
     std::filesystem::path authStorePath;
+    std::filesystem::path hardwareConfigPath;
     std::function<std::int64_t()> authClockMsFn;
 };
 
@@ -53,6 +55,8 @@ struct RuntimeOptions {
 // Leaves outOptions untouched on any parse/schema/version error.
 CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
                                      RuntimeOptions &outOptions);
+CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
+                                          const D4343AdapterOptions &options);
 
 // Owns the full non-singleton industrial acquisition stack for constructor
 // injection into UI modules and integration tests (Section 5.1).
@@ -74,9 +78,19 @@ public:
     AlarmAuditService &alarms() { return alarms_; }
     DeviceManager &devices() { return *deviceManager_; }
     AcquisitionService &acquisition() { return *acquisitionService_; }
+    DetectorDirectSession &detectorDirect() { return *detectorDirect_; }
     security::UserAuthService &auth() { return *auth_; }
 
+    CommandResult reconfigureD4343(const D4343AdapterOptions &options,
+                                   bool persistToHardwareConfig);
+    bool d4343StartupAutoConnect() const noexcept { return d4343StartupAutoConnect_; }
+    std::filesystem::path hardwareConfigPath() const { return hardwareConfigPath_; }
+    std::filesystem::path defaultWorkBaseRoot() const { return workBaseRoot_; }
+
 private:
+    std::filesystem::path hardwareConfigPath_;
+    std::filesystem::path workBaseRoot_;
+    bool d4343StartupAutoConnect_ = false;
     CalibrationCatalog catalog_;
     AlarmAuditService alarms_;
     std::unique_ptr<SafetyMonitorAdapter> safety_;
@@ -89,6 +103,7 @@ private:
     std::unique_ptr<FilterChangerAdapter> filter_;
     std::unique_ptr<DeviceManager> deviceManager_;
     std::unique_ptr<AcquisitionService> acquisitionService_;
+    std::unique_ptr<DetectorDirectSession> detectorDirect_;
     std::unique_ptr<security::UserAuthService> auth_;
 };
 

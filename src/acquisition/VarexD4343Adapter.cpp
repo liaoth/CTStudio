@@ -5,8 +5,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 #include <deque>
+#include <fstream>
+#include <iomanip>
 #include <mutex>
+#include <sstream>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 namespace ct::acq {
 namespace {
@@ -53,6 +67,112 @@ ErrorInfo mapVarexError(const varex4343he::Result &res) {
     }
     return ErrorInfo::make(cat, "D4343", res.operation, res.message,
                            res.nativeCode, field);
+}
+
+DetectorCalibrationStage mapCalibrationStage(varex4343he::CalibrationStage stage) noexcept {
+    switch (stage) {
+    case varex4343he::CalibrationStage::Idle: return DetectorCalibrationStage::Idle;
+    case varex4343he::CalibrationStage::Preparing: return DetectorCalibrationStage::Preparing;
+    case varex4343he::CalibrationStage::AwaitingXRayOn: return DetectorCalibrationStage::AwaitingXRayOn;
+    case varex4343he::CalibrationStage::FlatField: return DetectorCalibrationStage::FlatField;
+    case varex4343he::CalibrationStage::AwaitingXRayOff: return DetectorCalibrationStage::AwaitingXRayOff;
+    case varex4343he::CalibrationStage::DarkField: return DetectorCalibrationStage::DarkField;
+    case varex4343he::CalibrationStage::Completed: return DetectorCalibrationStage::Completed;
+    case varex4343he::CalibrationStage::Canceled: return DetectorCalibrationStage::Canceled;
+    case varex4343he::CalibrationStage::Failed: return DetectorCalibrationStage::Failed;
+    }
+    return DetectorCalibrationStage::Idle;
+}
+
+varex4343he::TemplateKind mapTemplateKind(DetectorTemplateKind kind) noexcept {
+    switch (kind) {
+    case DetectorTemplateKind::Offset: return varex4343he::TemplateKind::Offset;
+    case DetectorTemplateKind::Gain: return varex4343he::TemplateKind::Gain;
+    case DetectorTemplateKind::Defect: return varex4343he::TemplateKind::Defect;
+    }
+    return varex4343he::TemplateKind::Offset;
+}
+
+bool checkVcpAnsiPath(const std::filesystem::path &path, std::size_t maxBytes = 255) {
+#ifdef _WIN32
+    if (path.empty()) return false;
+    std::error_code ec;
+    const auto wide = std::filesystem::absolute(path, ec).wstring();
+    if (ec || wide.empty()) return false;
+    const UINT cp = GetACP();
+    BOOL loss = FALSE;
+    const int needed = WideCharToMultiByte(
+        cp, cp == CP_UTF8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS,
+        wide.c_str(), -1, nullptr, 0, nullptr, cp == CP_UTF8 ? nullptr : &loss);
+    return needed > 0 && !loss && static_cast<std::size_t>(needed) <= maxBytes;
+#else
+    return !path.empty() && path.string().size() < maxBytes;
+#endif
+}
+
+bool isReparsePointPath(const std::filesystem::path &path) {
+#ifdef _WIN32
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    std::error_code ec;
+    return std::filesystem::is_symlink(path, ec);
+#endif
+}
+
+bool pathsOverlap(const std::filesystem::path &a, const std::filesystem::path &b) {
+    auto fold = [](const std::filesystem::path &p) {
+        std::error_code ec;
+        auto norm = std::filesystem::weakly_canonical(p, ec);
+        auto value = (ec ? p : norm).lexically_normal().generic_wstring();
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        while (value.size() > 3 && value.back() == L'/') value.pop_back();
+        return value;
+    };
+    const auto fa = fold(a);
+    const auto fb = fold(b);
+    if (fa.empty() || fb.empty()) return false;
+    auto within = [](const std::wstring &child, const std::wstring &parent) {
+        return child == parent ||
+               child.starts_with(parent.back() == L'/' ? parent : parent + L'/');
+    };
+    return within(fa, fb) || within(fb, fa);
+}
+
+bool isPeX64Binary(const std::filesystem::path &dllPath, std::string &detail) {
+    std::ifstream in(dllPath, std::ios::binary);
+    if (!in) {
+        detail = "无法读取 DLL 文件头";
+        return false;
+    }
+    std::uint8_t dos[64]{};
+    in.read(reinterpret_cast<char *>(dos), sizeof(dos));
+    if (!in || dos[0] != 'M' || dos[1] != 'Z') {
+        detail = "不是有效的 Windows PE/DLL 文件";
+        return false;
+    }
+    const std::uint32_t peOffset =
+        static_cast<std::uint32_t>(dos[60]) |
+        (static_cast<std::uint32_t>(dos[61]) << 8) |
+        (static_cast<std::uint32_t>(dos[62]) << 16) |
+        (static_cast<std::uint32_t>(dos[63]) << 24);
+    in.seekg(static_cast<std::streamoff>(peOffset), std::ios::beg);
+    std::uint8_t pe[6]{};
+    in.read(reinterpret_cast<char *>(pe), sizeof(pe));
+    if (!in || pe[0] != 'P' || pe[1] != 'E' || pe[2] != 0 || pe[3] != 0) {
+        detail = "PE 签名无效";
+        return false;
+    }
+    const std::uint16_t machine =
+        static_cast<std::uint16_t>(pe[4]) |
+        (static_cast<std::uint16_t>(pe[5]) << 8);
+    if (machine != 0x8664u) {
+        detail = "DLL 架构非 x64（检测到 32 位或其他架构，与 x64 CTStudio 不兼容）";
+        return false;
+    }
+    detail = "PE x64 校验通过";
+    return true;
 }
 
 std::shared_ptr<const std::vector<std::uint16_t>> makePhantomFrame(
@@ -111,7 +231,7 @@ struct VarexD4343Adapter::Impl {
     };
 
     D4343AdapterOptions opts;
-    std::unique_ptr<varex4343he::Detector> detector;
+    std::shared_ptr<varex4343he::Detector> detector;
 
     mutable std::mutex mutex;
     DetectorConfigureParams activeCfg;
@@ -121,6 +241,7 @@ struct VarexD4343Adapter::Impl {
     std::string activeRunId;
     PairId activePair = PairId::P300_AREA;
     bool staleOverride = false;
+    bool lastCalIsGain = false;
     SteadyClock::time_point lastFreshAt{};
 
     double simKv = 120.0;
@@ -131,21 +252,49 @@ struct VarexD4343Adapter::Impl {
     std::deque<ImageFrame> externalTrigFrames;
 
     explicit Impl(D4343AdapterOptions options) : opts(std::move(options)) {
-        rebuildDetector();
+        detector = makeDetectorFor(opts);
     }
 
-    void rebuildDetector() {
-        if (opts.useRealHardware) {
-            detector = std::make_unique<varex4343he::Detector>(
+    static std::shared_ptr<varex4343he::Detector> makeDetectorFor(
+        const D4343AdapterOptions &options) {
+        if (options.useRealHardware) {
+            return std::make_shared<varex4343he::Detector>(
                 varex4343he::makeVcpBackend());
-        } else {
-            varex4343he::SimulatedOptions sim{};
-            sim.failConnect = opts.simFailConnect;
-            sim.disconnectAfterFrames = opts.simDisconnectAfterFrames;
-            sim.loseFrame = opts.simLoseFrame;
-            sim.stallFrames = opts.simStallFrames;
-            detector = std::make_unique<varex4343he::Detector>(
-                varex4343he::makeSimulatedBackend(sim));
+        }
+        varex4343he::SimulatedOptions sim{};
+        sim.failConnect = options.simFailConnect;
+        sim.disconnectAfterFrames = options.simDisconnectAfterFrames;
+        sim.loseFrame = options.simLoseFrame;
+        sim.stallFrames = options.simStallFrames;
+        return std::make_shared<varex4343he::Detector>(
+            varex4343he::makeSimulatedBackend(sim));
+    }
+
+    std::shared_ptr<varex4343he::Detector> currentDetector() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return detector;
+    }
+
+    void syncActiveConfigFromDeviceInfo(const varex4343he::DeviceInfo &dev) {
+        activeCfg.modeId = dev.selectedMode;
+        for (const auto &m : dev.modes) {
+            if (m.id == dev.selectedMode) {
+                if (m.nominalFrameRate > 0.0) {
+                    activeCfg.rateHz = m.nominalFrameRate;
+                } else if (m.maximumFrameRate > 0.0) {
+                    activeCfg.rateHz = std::min(activeCfg.rateHz, m.maximumFrameRate);
+                }
+                if (!m.triggers.empty()) {
+                    const auto first = m.triggers.front();
+                    if (first == varex4343he::Trigger::FreeRunning)
+                        activeCfg.trigger = TriggerMode::FreeRunning;
+                    else if (first == varex4343he::Trigger::Software)
+                        activeCfg.trigger = TriggerMode::SoftwareHandshake;
+                    else if (first == varex4343he::Trigger::External)
+                        activeCfg.trigger = TriggerMode::ExternalHardware;
+                }
+                break;
+            }
         }
     }
 };
@@ -154,14 +303,17 @@ VarexD4343Adapter::VarexD4343Adapter(D4343AdapterOptions options)
     : impl_(std::make_unique<Impl>(std::move(options))) {}
 
 VarexD4343Adapter::~VarexD4343Adapter() {
-    if (impl_ && impl_->detector) {
-        (void)impl_->detector->stop();
-        (void)impl_->detector->disconnect();
+    if (impl_) {
+        if (auto det = impl_->currentDetector()) {
+            (void)det->stop();
+            (void)det->disconnect();
+        }
     }
 }
 
 DetectorSnapshot VarexD4343Adapter::snapshot() const {
-    const auto raw = impl_->detector->snapshot();
+    auto det = impl_->currentDetector();
+    const auto raw = det->snapshot();
     std::lock_guard<std::mutex> lock(impl_->mutex);
 
     DetectorSnapshot snap;
@@ -199,9 +351,7 @@ DetectorSnapshot VarexD4343Adapter::snapshot() const {
         break;
     }
     if (snap.connection == ConnectionState::Connected && snap.quality == DataQuality::Fresh) {
-        if (!impl_->opts.useRealHardware || impl_->lastFreshAt == SteadyClock::time_point{}) {
-            impl_->lastFreshAt = SteadyClock::now();
-        }
+        impl_->lastFreshAt = SteadyClock::now();
         snap.updatedAt = impl_->lastFreshAt;
     } else {
         snap.updatedAt = impl_->lastFreshAt;
@@ -213,6 +363,18 @@ DetectorSnapshot VarexD4343Adapter::snapshot() const {
     snap.activeConfig = impl_->activeCfg;
     snap.correctionState = impl_->corrState;
     snap.internalCalibrationAvailable = raw.device.calibration.available;
+    snap.description = raw.device.description;
+    snap.selectedModeId = raw.device.selectedMode;
+    snap.calibrationInfo.available = raw.device.calibration.available;
+    snap.calibrationInfo.nativeCode = raw.device.calibration.nativeCode;
+    snap.calibrationInfo.offsetMedian = raw.device.calibration.offsetMedian;
+    snap.calibrationInfo.gainMedian = raw.device.calibration.gainMedian;
+    snap.calibrationInfo.vendorTimestamp = raw.device.calibration.vendorTimestamp;
+    snap.calibrationProgress.stage = mapCalibrationStage(raw.calibration.stage);
+    snap.calibrationProgress.completedFrames = raw.calibration.completedFrames;
+    snap.calibrationProgress.totalFrames = raw.calibration.totalFrames;
+    snap.calibrationProgress.isGainCalibration = impl_->lastCalIsGain;
+    snap.supportsTemplateManagement = true;
 
     snap.capabilities.known = (snap.connection == ConnectionState::Connected);
     snap.capabilities.isLineDetector = false;
@@ -233,6 +395,7 @@ DetectorSnapshot VarexD4343Adapter::snapshot() const {
         cap.minRateHz = 0.5;
         cap.maxRateHz = m.maximumFrameRate > 0 ? m.maximumFrameRate : m.nominalFrameRate;
         cap.nominalRateHz = m.nominalFrameRate > 0 ? m.nominalFrameRate : 10.0;
+        cap.analogGain = m.analogGain;
         cap.continuousSupported = m.continuous;
         for (const auto t : m.triggers) {
             if (t == varex4343he::Trigger::FreeRunning)
@@ -255,37 +418,54 @@ DetectorSnapshot VarexD4343Adapter::snapshot() const {
 }
 
 CommandResult VarexD4343Adapter::connect() {
-    {std::lock_guard<std::mutex> lock(impl_->mutex);++impl_->contextRevision;}
+    std::shared_ptr<varex4343he::Detector> det;
     varex4343he::ConnectionOptions conn;
-    conn.sdkDirectory = impl_->opts.sdkDirectory;
-    conn.configurationDirectory = impl_->opts.configDirectory;
-    conn.workingDirectory = impl_->opts.workDirectory;
-    const auto res = impl_->detector->connect(conn).get();
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        ++impl_->contextRevision;
+        det = impl_->detector;
+        conn.sdkDirectory = impl_->opts.sdkDirectory;
+        conn.configurationDirectory = impl_->opts.configDirectory;
+        conn.workingDirectory = impl_->opts.workDirectory;
+        conn.timeout = std::chrono::milliseconds(
+            std::clamp(impl_->opts.connectTimeoutMs, 1000, 300000));
+    }
+    const auto res = det->connect(conn).get();
     if (!res) {
         return CommandResult::failed(mapVarexError(res));
     }
+    const auto raw = det->snapshot();
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->lastFreshAt = SteadyClock::now();
+        impl_->syncActiveConfigFromDeviceInfo(raw.device);
     }
     return CommandResult::success();
 }
 
 CommandResult VarexD4343Adapter::disconnect() {
+    std::shared_ptr<varex4343he::Detector> det;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         ++impl_->contextRevision;
+        impl_->currentEpoch = 0;
         impl_->pendingHwTriggers.clear();
         impl_->externalTrigFrames.clear();
+        det = impl_->detector;
     }
-    const auto res = impl_->detector->disconnect().get();
+    const auto res = det->disconnect().get();
     if (!res) return CommandResult::failed(mapVarexError(res));
     return CommandResult::success();
 }
 
 CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params,
                                            const CommandRequest &req) {
-    {std::lock_guard<std::mutex> lock(impl_->mutex);++impl_->contextRevision;}
+    std::shared_ptr<varex4343he::Detector> det;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        ++impl_->contextRevision;
+        det = impl_->detector;
+    }
     varex4343he::AcquisitionOptions vopt;
     vopt.mode = params.modeId;
     vopt.frameRate = params.rateHz;
@@ -303,15 +483,15 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
         vopt.trigger = varex4343he::Trigger::External;
     }
 
-    const auto corrRes = impl_->detector->setCorrections(
+    const auto cfgRes = det->configure(vopt).get();
+    if (!cfgRes) {
+        return CommandResult::rejected(mapVarexError(cfgRes), req.commandId);
+    }
+
+    const auto corrRes = det->setCorrections(
         {params.enableOffsetCorr, params.enableGainCorr, params.enableDefectCorr}).get();
     if (!corrRes) {
         return CommandResult::failed(mapVarexError(corrRes), req.commandId);
-    }
-
-    const auto cfgRes = impl_->detector->configure(vopt).get();
-    if (!cfgRes) {
-        return CommandResult::rejected(mapVarexError(cfgRes), req.commandId);
     }
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -340,6 +520,8 @@ CommandResult VarexD4343Adapter::prepare(const CommandRequest &req) {
 CommandResult VarexD4343Adapter::start(std::uint64_t acquisitionEpoch,
                                        const CommandRequest &req) {
     TriggerMode trigMode = TriggerMode::FreeRunning;
+    bool realHw = false;
+    std::shared_ptr<varex4343he::Detector> det;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->currentEpoch = acquisitionEpoch;
@@ -349,14 +531,15 @@ CommandResult VarexD4343Adapter::start(std::uint64_t acquisitionEpoch,
         impl_->pendingHwTriggers.clear();
         impl_->externalTrigFrames.clear();
         trigMode = impl_->activeCfg.trigger;
+        realHw = impl_->opts.useRealHardware;
+        det = impl_->detector;
     }
     // In simulated ExternalHardware trigger mode, frames are synthesized strictly
     // when onHardwareTrigger pulses arrive so trigger count == received frames!
-    if (!impl_->opts.useRealHardware &&
-        trigMode == TriggerMode::ExternalHardware) {
+    if (!realHw && trigMode == TriggerMode::ExternalHardware) {
         return CommandResult::success(req.commandId);
     }
-    const auto res = impl_->detector->start().get();
+    const auto res = det->start().get();
     if (!res) {
         return CommandResult::failed(mapVarexError(res), req.commandId);
     }
@@ -368,7 +551,8 @@ CommandResult VarexD4343Adapter::start(std::uint64_t acquisitionEpoch,
 }
 
 CommandResult VarexD4343Adapter::softwareTrigger(const CommandRequest &req) {
-    const auto res = impl_->detector->trigger().get();
+    auto det = impl_->currentDetector();
+    const auto res = det->trigger().get();
     if (!res) {
         return CommandResult::failed(mapVarexError(res), req.commandId);
     }
@@ -430,11 +614,13 @@ CommandResult VarexD4343Adapter::onHardwareTrigger(std::uint64_t triggerId,
 }
 
 CommandResult VarexD4343Adapter::stop(std::uint64_t commandId) {
+    std::shared_ptr<varex4343he::Detector> det;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->currentEpoch = 0;
+        det = impl_->detector;
     }
-    const auto res = impl_->detector->stop().get();
+    const auto res = det->stop().get();
     if (!res) {
         return CommandResult::failed(mapVarexError(res), commandId);
     }
@@ -442,6 +628,7 @@ CommandResult VarexD4343Adapter::stop(std::uint64_t commandId) {
 }
 
 std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds timeout) {
+    std::shared_ptr<varex4343he::Detector> det;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (!impl_->externalTrigFrames.empty()) {
@@ -449,8 +636,9 @@ std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds
             impl_->externalTrigFrames.pop_front();
             return front;
         }
+        det = impl_->detector;
     }
-    const auto vframe = impl_->detector->waitFrame(timeout);
+    const auto vframe = det->waitFrame(timeout);
     if (!vframe.has_value()) {
         return std::nullopt;
     }
@@ -520,19 +708,266 @@ std::optional<LineBlock> VarexD4343Adapter::pollLineBlock(std::chrono::milliseco
 CommandResult VarexD4343Adapter::runInternalCalibration(bool gainCalibration,
                                                         int frameCount,
                                                         const CommandRequest &req) {
+    auto det = impl_->currentDetector();
     varex4343he::CalibrationOptions cal;
     cal.kind = gainCalibration ? varex4343he::CalibrationKind::Gain
                                : varex4343he::CalibrationKind::Offset;
     cal.frames = std::max(1, frameCount);
-    const auto res = impl_->detector->calibrate(cal).get();
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->lastCalIsGain = gainCalibration;
+    }
+    const auto res = det->calibrate(cal).get();
     if (!res) return CommandResult::failed(mapVarexError(res), req.commandId);
     return CommandResult::accepted(req.commandId);
 }
 
 CommandResult VarexD4343Adapter::confirmCalibrationXRay(bool xrayOn) {
-    const auto res = impl_->detector->confirmXRay(xrayOn).get();
+    auto det = impl_->currentDetector();
+    const auto res = det->confirmXRay(xrayOn).get();
     if (!res) return CommandResult::failed(mapVarexError(res));
     return CommandResult::success();
+}
+
+CommandResult VarexD4343Adapter::query() {
+    auto det = impl_->currentDetector();
+    const auto res = det->query().get();
+    if (!res) return CommandResult::failed(mapVarexError(res));
+    const auto raw = det->snapshot();
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->lastFreshAt = SteadyClock::now();
+    impl_->syncActiveConfigFromDeviceInfo(raw.device);
+    return CommandResult::success();
+}
+
+CommandResult VarexD4343Adapter::setCorrections(bool offset, bool gain, bool defect,
+                                                const CommandRequest &req) {
+    auto det = impl_->currentDetector();
+    const auto res = det->setCorrections({offset, gain, defect}).get();
+    if (!res) return CommandResult::failed(mapVarexError(res), req.commandId);
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->activeCfg.enableOffsetCorr = offset;
+    impl_->activeCfg.enableGainCorr = gain;
+    impl_->activeCfg.enableDefectCorr = defect;
+    impl_->corrState.rawUncorrected = !offset && !gain && !defect;
+    impl_->corrState.hardwareOffset = offset;
+    impl_->corrState.hardwareGain = gain;
+    impl_->corrState.hardwareDefect = defect;
+    impl_->lastFreshAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult VarexD4343Adapter::cancelCalibration() {
+    auto det = impl_->currentDetector();
+    const auto res = det->cancel().get();
+    if (!res) return CommandResult::failed(mapVarexError(res));
+    return CommandResult::success();
+}
+
+CommandResult VarexD4343Adapter::exportCalibrationTemplate(
+    DetectorTemplateKind kind,
+    const std::filesystem::path &packageDir,
+    const CommandRequest &req) {
+    auto det = impl_->currentDetector();
+    const auto res = det->exportTemplate(mapTemplateKind(kind), packageDir).get();
+    if (!res) return CommandResult::failed(mapVarexError(res), req.commandId);
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->lastFreshAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+CommandResult VarexD4343Adapter::importCalibrationTemplate(
+    DetectorTemplateKind kind,
+    const std::filesystem::path &packageDir,
+    const CommandRequest &req) {
+    auto det = impl_->currentDetector();
+    const auto res = det->importTemplate(mapTemplateKind(kind), packageDir).get();
+    if (!res) return CommandResult::failed(mapVarexError(res), req.commandId);
+    (void)det->query().get();
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->lastFreshAt = SteadyClock::now();
+    return CommandResult::success(req.commandId);
+}
+
+D4343AdapterOptions VarexD4343Adapter::options() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->opts;
+}
+
+CommandResult VarexD4343Adapter::updateOptions(const D4343AdapterOptions &options) {
+    std::shared_ptr<varex4343he::Detector> oldDet;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        oldDet = impl_->detector;
+    }
+    const auto raw = oldDet->snapshot();
+    if (raw.state != varex4343he::State::Disconnected) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, "D4343", "updateOptions",
+            "请先断开 Varex 4343HE 连接后再修改后端或目录配置"));
+    }
+    auto replacement = Impl::makeDetectorFor(options);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->currentEpoch != 0) {
+            return CommandResult::rejected(ErrorInfo::make(
+                ErrorCategory::Busy, "D4343", "updateOptions",
+                "探测器存在活动采集代次，拒绝切换配置"));
+        }
+        impl_->opts = options;
+        impl_->detector = std::move(replacement);
+        ++impl_->contextRevision;
+        impl_->lastFreshAt = {};
+        impl_->pendingHwTriggers.clear();
+        impl_->externalTrigFrames.clear();
+    }
+    return CommandResult::success();
+}
+
+D4343DiagnosticReport VarexD4343Adapter::diagnoseOptions(const D4343AdapterOptions &options) {
+    D4343DiagnosticReport rep;
+#if defined(VAREX4343HE_HAS_VCP_BACKEND) && VAREX4343HE_HAS_VCP_BACKEND
+    rep.vcpBackendCompiled = true;
+#else
+    rep.vcpBackendCompiled = false;
+#endif
+    rep.items.push_back({
+        "VCP SDK Backend",
+        rep.vcpBackendCompiled || !options.useRealHardware,
+        !rep.vcpBackendCompiled && !options.useRealHardware,
+        rep.vcpBackendCompiled
+            ? "已使用厂商 VAREX_SDK_ROOT 头文件编译真实 VCP 后端"
+            : "当前构建未指定 VAREX_SDK_ROOT，仅支持模拟后端（真实连接将返回 Unsupported）"
+    });
+
+    if (!options.useRealHardware) {
+        rep.items.push_back({
+            "Backend Mode",
+            true,
+            false,
+            "当前为模拟模式（SimulatedBackend），无需物理网线或 VirtCp64.dll"
+        });
+        rep.ready = true;
+        return rep;
+    }
+
+    bool allOk = rep.vcpBackendCompiled;
+    std::error_code ec;
+
+    // 1. SDK directory & VirtCp64.dll
+    if (options.sdkDirectory.empty()) {
+        rep.items.push_back({"SDK Directory", false, false, "未设置 SDK 目录（需包含 VirtCp64.dll）"});
+        allOk = false;
+    } else if (!std::filesystem::is_directory(options.sdkDirectory, ec)) {
+        rep.items.push_back({"SDK Directory", false, false, "SDK 目录不存在或无法访问"});
+        allOk = false;
+    } else if (!checkVcpAnsiPath(options.sdkDirectory)) {
+        rep.items.push_back({"SDK Directory", false, false, "SDK 目录路径超长或无法无损编码至 VCP ANSI 缓冲"});
+        allOk = false;
+    } else {
+        const auto dll = options.sdkDirectory / L"VirtCp64.dll";
+        if (!std::filesystem::is_regular_file(dll, ec)) {
+            rep.items.push_back({"VirtCp64.dll", false, false, "SDK 目录缺少 VirtCp64.dll"});
+            allOk = false;
+        } else {
+            std::string peDetail;
+            const bool peOk = isPeX64Binary(dll, peDetail);
+            rep.items.push_back({"VirtCp64.dll", peOk, false, peDetail});
+            allOk &= peOk;
+        }
+    }
+
+    // 2. Read-only configuration directory & HcpConfig.ini
+    std::filesystem::path canonicalSource;
+    if (options.configDirectory.empty()) {
+        rep.items.push_back({"Config Directory", false, false, "未设置只读原始配置目录（需包含 HcpConfig.ini）"});
+        allOk = false;
+    } else if (!std::filesystem::is_directory(options.configDirectory, ec)) {
+        rep.items.push_back({"Config Directory", false, false, "原始配置目录不存在或无法访问"});
+        allOk = false;
+    } else if (isReparsePointPath(options.configDirectory)) {
+        rep.items.push_back({"Config Directory", false, false, "原始配置目录为符号链接/联接点，已被安全策略拒绝"});
+        allOk = false;
+    } else if (!std::filesystem::is_regular_file(options.configDirectory / L"HcpConfig.ini", ec)) {
+        rep.items.push_back({"HcpConfig.ini", false, false, "原始配置目录缺少 HcpConfig.ini"});
+        allOk = false;
+    } else {
+        canonicalSource = std::filesystem::canonical(options.configDirectory, ec);
+        rep.items.push_back({"HcpConfig.ini", !ec, false, ec ? "无法规范化原始配置路径" : "检测到只读原始配置 HcpConfig.ini"});
+        allOk &= !ec;
+    }
+
+    // 3. Writable isolated working copy directory
+    if (options.workDirectory.empty()) {
+        rep.items.push_back({"Working Directory", false, false, "未设置独立可写工作副本目录"});
+        allOk = false;
+    } else if (!checkVcpAnsiPath(options.workDirectory)) {
+        rep.items.push_back({"Working Directory", false, false, "工作副本路径超长或无法无损编码至 VCP ANSI 缓冲"});
+        allOk = false;
+    } else if (!options.configDirectory.empty() && pathsOverlap(options.configDirectory, options.workDirectory)) {
+        rep.items.push_back({"Working Directory", false, false, "工作副本目录不能与原始配置目录相同或互相嵌套"});
+        allOk = false;
+    } else if (std::filesystem::exists(options.workDirectory, ec) && isReparsePointPath(options.workDirectory)) {
+        rep.items.push_back({"Working Directory", false, false, "工作副本目录为符号链接/联接点，已被安全策略拒绝"});
+        allOk = false;
+    } else if (std::filesystem::exists(options.workDirectory, ec) &&
+               !std::filesystem::is_empty(options.workDirectory, ec)) {
+        std::ifstream marker(options.workDirectory / L".varex-config-source");
+        std::string existing;
+        std::getline(marker, existing);
+        const auto expectedU8 = canonicalSource.generic_u8string();
+        const std::string expected(expectedU8.begin(), expectedU8.end());
+        if (!marker || (!expected.empty() && existing != expected)) {
+            rep.items.push_back({
+                "Working Directory",
+                false,
+                false,
+                "现有工作目录来源标记不匹配当前原始配置目录；请点击“自动生成新工作副本路径”"
+            });
+            allOk = false;
+        } else {
+            rep.items.push_back({"Working Directory", true, false, "已有工作副本来源标记与当前原始配置一致，可安全复用"});
+        }
+    } else {
+        rep.items.push_back({"Working Directory", true, false, "空白或待创建目录，连接时将自动复制原始配置且不修改源目录"});
+    }
+
+    rep.ready = allOk;
+    return rep;
+}
+
+std::filesystem::path VarexD4343Adapter::suggestedWorkingDirectory(
+    const std::filesystem::path &baseRoot,
+    const std::filesystem::path &configDir) {
+    std::error_code ec;
+    auto norm = std::filesystem::weakly_canonical(configDir, ec);
+    const auto &ref = ec ? configDir : norm;
+    auto leafW = ref.filename().wstring();
+    if (leafW.empty() && ref.has_parent_path()) {
+        leafW = ref.parent_path().filename().wstring();
+    }
+    std::string leaf;
+    for (wchar_t ch : leafW) {
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+            (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_') {
+            leaf.push_back(static_cast<char>(ch));
+        }
+    }
+    if (leaf.empty()) leaf = "cfg";
+    if (leaf.size() > 24) leaf.resize(24);
+
+    auto key = ref.lexically_normal().generic_wstring();
+    std::transform(key.begin(), key.end(), key.begin(),
+                   [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (wchar_t c : key) {
+        hash ^= static_cast<std::uint64_t>(c);
+        hash *= 1099511628211ULL;
+    }
+    std::ostringstream oss;
+    oss << leaf << "_" << std::hex << std::setw(8) << std::setfill('0')
+        << static_cast<std::uint32_t>(hash ^ (hash >> 32));
+    return baseRoot / L"varex4343he-work" / oss.str();
 }
 
 void VarexD4343Adapter::setSimulatedPhantomContext(double kv, double microAmp,
@@ -555,7 +990,8 @@ void VarexD4343Adapter::setSimLoseFrameForTest(bool lose) {
 }
 
 std::size_t VarexD4343Adapter::currentQueuedBytes() const {
-    const auto raw = impl_->detector->snapshot();
+    auto det = impl_->currentDetector();
+    const auto raw = det->snapshot();
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::size_t extBytes = 0;
     for (const auto &f : impl_->externalTrigFrames) {
@@ -566,9 +1002,10 @@ std::size_t VarexD4343Adapter::currentQueuedBytes() const {
 
 CommandResult VarexD4343Adapter::setUnsupportedExposureTimeForTest(
     std::chrono::microseconds us) {
+    auto det = impl_->currentDetector();
     varex4343he::AcquisitionOptions opt;
     opt.exposureTime = us;
-    const auto res = impl_->detector->configure(opt).get();
+    const auto res = det->configure(opt).get();
     return CommandResult::rejected(mapVarexError(res));
 }
 

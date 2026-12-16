@@ -3189,6 +3189,13 @@ Motion status: %2</translation>
     <message><source>Show</source><translation>Show</translation></message>
     <message><source>Pixel probe in the image status bar</source><translation>Pixel probe in the image status bar</translation></message>
     <message><source>Show coordinates, original intensity and display value on hover.</source><translation>Show coordinates, original intensity and display value on hover.</translation></message>
+    <message><source>Varex 4343HE</source><translation>Varex 4343HE</translation></message>
+    <message><source>Varex 4343HE Detector Center</source><translation>Varex 4343HE Detector Center</translation></message>
+    <message><source>4343HE Center</source><translation>4343HE Center</translation></message>
+    <message><source>Varex 4343HE Control</source><translation>Varex 4343HE Control</translation></message>
+    <message><source>Connection &amp; Diagnostics</source><translation>Connection &amp; Diagnostics</translation></message>
+    <message><source>Hardware Calibration</source><translation>Hardware Calibration</translation></message>
+    <message><source>Calibration Templates</source><translation>Calibration Templates</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

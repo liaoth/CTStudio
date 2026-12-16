@@ -2426,6 +2426,10 @@ std::optional<PreviewImagePacket> AcquisitionService::takeLatestPreview() {
     return out;
 }
 
+void AcquisitionService::submitExternalPreview(PreviewImagePacket packet) {
+    impl_->pushPreview(std::move(packet));
+}
+
 void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
     impl_->aeos->setProjectRoot(root);
     std::lock_guard<std::mutex> lock(impl_->mutex);

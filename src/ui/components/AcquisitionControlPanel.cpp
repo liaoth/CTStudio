@@ -272,6 +272,15 @@ acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
         r.collimatorHorizMm = prof.collimatorHorizMm;
         r.collimatorVertMm = prof.collimatorVertMm;
         r.rateHz = prof.defaultRateHz;
+        if (acq::pairDetector(r.pair) == acq::DetectorId::D4343) {
+            const auto ds = runtime_->d4343().snapshot();
+            if (ds.connection == acq::ConnectionState::Connected) {
+                r.detectorModeId = ds.selectedModeId;
+                if (ds.activeConfig.rateHz > 0.0) {
+                    r.rateHz = ds.activeConfig.rateHz;
+                }
+            }
+        }
     }
     r.kind = selectedKind;
     r.name = kindCombo_->currentText().toStdString();

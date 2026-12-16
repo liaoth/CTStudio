@@ -13,6 +13,7 @@ struct D4343AdapterOptions {
     std::filesystem::path sdkDirectory;
     std::filesystem::path configDirectory;
     std::filesystem::path workDirectory;
+    int connectTimeoutMs = 30000;
 
     // Simulation fault-injection hooks for T12 / T17 / T20
     bool simFailConnect = false;
@@ -20,6 +21,19 @@ struct D4343AdapterOptions {
     bool simLoseFrame = false;
     bool simStallFrames = false;
     bool simSynthesizePhantom = true;
+};
+
+struct D4343DiagnosticItem {
+    std::string check;
+    bool ok = false;
+    bool warning = false;
+    std::string detail;
+};
+
+struct D4343DiagnosticReport {
+    bool ready = false;
+    bool vcpBackendCompiled = false;
+    std::vector<D4343DiagnosticItem> items;
 };
 
 class VarexD4343Adapter final : public IDetector {
@@ -52,6 +66,24 @@ public:
                                          int frameCount,
                                          const CommandRequest &req) override;
     CommandResult confirmCalibrationXRay(bool xrayOn) override;
+
+    CommandResult query() override;
+    CommandResult setCorrections(bool offset, bool gain, bool defect,
+                                 const CommandRequest &req) override;
+    CommandResult cancelCalibration() override;
+    CommandResult exportCalibrationTemplate(DetectorTemplateKind kind,
+                                            const std::filesystem::path &packageDir,
+                                            const CommandRequest &req) override;
+    CommandResult importCalibrationTemplate(DetectorTemplateKind kind,
+                                            const std::filesystem::path &packageDir,
+                                            const CommandRequest &req) override;
+
+    D4343AdapterOptions options() const;
+    CommandResult updateOptions(const D4343AdapterOptions &options);
+    static D4343DiagnosticReport diagnoseOptions(const D4343AdapterOptions &options);
+    static std::filesystem::path suggestedWorkingDirectory(
+        const std::filesystem::path &baseRoot,
+        const std::filesystem::path &configDir);
 
     // Test & fault-injection helpers
     void setSimulatedPhantomContext(double kv, double microAmp, double angleDeg,

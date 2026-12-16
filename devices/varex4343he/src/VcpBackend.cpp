@@ -24,9 +24,12 @@ Result checked(int code, const char* op) {
 template<class T> T structure() { T value{}; value.StructSize = sizeof(T); return value; }
 template<std::size_t N> std::string text(const char (&s)[N]) { return std::string(s, strnlen_s(s, N)); }
 // VCP accepts ANSI paths. Reject loss rather than silently opening the wrong directory.
-template<std::size_t N> bool ansiPath(const std::filesystem::path& path, char (&out)[N]) {
+template<std::size_t N> bool ansiPath(const std::filesystem::path& path, char (&out)[N], bool trailingSlash = false) {
     BOOL loss = FALSE;
-    const auto wide = std::filesystem::absolute(path).wstring();
+    auto wide = std::filesystem::absolute(path).wstring();
+    if (trailingSlash && !wide.empty() && wide.back() != L'\\' && wide.back() != L'/') {
+        wide.push_back(L'\\');
+    }
     const auto cp = GetACP();
     return WideCharToMultiByte(cp, cp == CP_UTF8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS,
         wide.c_str(), -1, out, int(N), nullptr, cp == CP_UTF8 ? nullptr : &loss) > 0 && !loss;
@@ -65,7 +68,8 @@ public:
         VCP_FUNCTIONS(LOAD)
 #undef LOAD
         auto open = structure<SOpenReceptorLink>();
-        if (!ansiPath(options.workingDirectory, open.RecDirPath) || !ansiPath(options.sdkDirectory, open.LibPath))
+        if (!ansiPath(options.workingDirectory, open.RecDirPath, false) ||
+            !ansiPath(options.sdkDirectory, open.LibPath, true))
             return fail(ErrorCode::InvalidArgument, "connect", "SDK path cannot be represented in the VCP ANSI path buffer");
         if (!std::filesystem::is_regular_file(options.workingDirectory / "HcpConfig.ini"))
             return fail(ErrorCode::InvalidArgument, "connect", "working configuration is missing HcpConfig.ini");
@@ -73,8 +77,11 @@ public:
         open.ConnectTimeout = int(std::min<std::int64_t>(options.timeout.count(), INT_MAX));
         // Even a failed open may allocate vendor resources; close it during cleanup.
         openAttempted_ = true;
-        auto result = checked(api_.open_receptor_link(&open), "vip_open_receptor_link");
-        if (!result) return result;
+        const int openCode = api_.open_receptor_link(&open);
+        if (openCode != HCP_NO_ERR && openCode != HCP_OFST_ERR &&
+            openCode != HCP_GAIN_ERR && openCode != HCP_DFCT_ERR) {
+            return checked(openCode, "vip_open_receptor_link");
+        }
         connected_ = true;
         working_ = options.workingDirectory;
         if (auto r = query(info); !r) return r;
@@ -84,9 +91,19 @@ public:
     }
     Result disconnect() override {
         Result result;
+        const bool wasOpened = openAttempted_;
         if (openAttempted_ && api_.close_link) result = checked(api_.close_link(CLSLNK_RELMEM), "vip_close_link");
         openAttempted_ = connected_ = grabbing_ = calibrating_ = false;
-        if (module_) FreeLibrary(std::exchange(module_, nullptr));
+        // Real VirtCp64.dll (HcpMc + Pleora eBUS + HcpCalibration64) cannot safely
+        // be unloaded via FreeLibrary mid-process once vip_open_receptor_link has run
+        // (DLL_PROCESS_DETACH tears down internal eBUS/calibration state and faults).
+        // Still unload modules that failed symbol lookup before open_receptor_link.
+        if (module_) {
+            HMODULE mod = std::exchange(module_, nullptr);
+            if (!wasOpened) {
+                FreeLibrary(mod);
+            }
+        }
         api_ = {};
         if (ownsSession_) { ownsSession_ = false; session.clear(); }
         return result;

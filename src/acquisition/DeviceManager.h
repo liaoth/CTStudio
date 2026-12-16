@@ -33,7 +33,26 @@ public:
     ~DeviceManager();
 
     CommandResult connectAll();
+    CommandResult connectSimulatedDevices();
     void disconnectAll();
+
+    // Individual detector lifecycle, configuration, calibration & template management
+    CommandResult connectDetector(DetectorId id);
+    CommandResult disconnectDetector(DetectorId id);
+    CommandResult queryDetector(DetectorId id);
+    CommandResult configureDetector(DetectorId id, const DetectorConfigureParams &params);
+    CommandResult setDetectorCorrections(DetectorId id, bool offset, bool gain, bool defect);
+    CommandResult startDetectorCalibration(DetectorId id, bool gainCalibration, int frameCount);
+    CommandResult confirmDetectorCalibrationXRay(DetectorId id, bool xrayOn);
+    CommandResult cancelDetectorCalibration(DetectorId id);
+    void syncDetectorCalibrationLease(DetectorId id);
+    CommandResult exportDetectorTemplate(DetectorId id,
+                                         DetectorTemplateKind kind,
+                                         const std::filesystem::path &packageDir);
+    CommandResult importDetectorTemplate(DetectorId id,
+                                         DetectorTemplateKind kind,
+                                         const std::filesystem::path &packageDir);
+    CommandResult checkEngineerAccess(const char *device, const char *operation);
 
     SystemState systemState() const;
     PairId activePair() const;

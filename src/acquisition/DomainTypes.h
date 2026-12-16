@@ -403,6 +403,59 @@ struct SourceSnapshot {
 enum class TriggerMode { FreeRunning, SoftwareHandshake, ExternalHardware };
 enum class QueuePolicy { Lossless, LatestPreview };
 
+enum class DetectorCalibrationStage {
+    Idle,
+    Preparing,
+    AwaitingXRayOn,
+    FlatField,
+    AwaitingXRayOff,
+    DarkField,
+    Completed,
+    Canceled,
+    Failed
+};
+
+inline const char *toString(DetectorCalibrationStage s) noexcept {
+    switch (s) {
+    case DetectorCalibrationStage::Idle: return "Idle";
+    case DetectorCalibrationStage::Preparing: return "Preparing";
+    case DetectorCalibrationStage::AwaitingXRayOn: return "AwaitingXRayOn";
+    case DetectorCalibrationStage::FlatField: return "FlatField";
+    case DetectorCalibrationStage::AwaitingXRayOff: return "AwaitingXRayOff";
+    case DetectorCalibrationStage::DarkField: return "DarkField";
+    case DetectorCalibrationStage::Completed: return "Completed";
+    case DetectorCalibrationStage::Canceled: return "Canceled";
+    case DetectorCalibrationStage::Failed: return "Failed";
+    }
+    return "Unknown";
+}
+
+enum class DetectorTemplateKind { Offset, Gain, Defect };
+
+inline const char *toString(DetectorTemplateKind k) noexcept {
+    switch (k) {
+    case DetectorTemplateKind::Offset: return "Offset";
+    case DetectorTemplateKind::Gain: return "Gain";
+    case DetectorTemplateKind::Defect: return "Defect";
+    }
+    return "Unknown";
+}
+
+struct DetectorCalibrationInfo {
+    bool available = false;
+    int nativeCode = 0;
+    double offsetMedian = 0.0;
+    double gainMedian = 0.0;
+    std::uint64_t vendorTimestamp = 0;
+};
+
+struct DetectorCalibrationProgress {
+    DetectorCalibrationStage stage = DetectorCalibrationStage::Idle;
+    int completedFrames = 0;
+    int totalFrames = 0;
+    bool isGainCalibration = false;
+};
+
 struct DetectorModeCap {
     int modeId = 0;
     std::string name;
@@ -417,6 +470,7 @@ struct DetectorModeCap {
     double nominalRateHz = 10.0;
     bool continuousSupported = true;
     std::vector<TriggerMode> supportedTriggers;
+    double analogGain = 0.0;
 };
 
 struct DetectorCapabilities {
@@ -468,6 +522,11 @@ struct DetectorSnapshot {
     DetectorConfigureParams activeConfig;
     CorrectionState correctionState;
     bool internalCalibrationAvailable = false;
+    std::string description;
+    int selectedModeId = 0;
+    DetectorCalibrationInfo calibrationInfo;
+    DetectorCalibrationProgress calibrationProgress;
+    bool supportsTemplateManagement = false;
     double temperatureCelsius = 25.0;
 
     std::uint64_t receivedCount = 0;

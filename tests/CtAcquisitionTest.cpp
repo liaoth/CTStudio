@@ -2624,6 +2624,395 @@ TEST(CtAcquisitionTest, RecoveryAuditFailureMustNotSilentlyResetCredentials) {
     EXPECT_TRUE(auditText.contains(QStringLiteral("backupPath")));
 }
 
+TEST(CtAcquisition, Varex4343FullIntegrationAndDiagnostics) {
+    QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+    const std::filesystem::path root(tempDir.path().toStdWString());
+
+    // 1. Local path & PE x64 diagnostics (read-only, never connects hardware)
+    {
+        D4343AdapterOptions simOpts;
+        simOpts.useRealHardware = false;
+        const auto simDiag = VarexD4343Adapter::diagnoseOptions(simOpts);
+        EXPECT_TRUE(simDiag.ready);
+
+        D4343AdapterOptions badReal;
+        badReal.useRealHardware = true;
+        const auto missingDiag = VarexD4343Adapter::diagnoseOptions(badReal);
+        EXPECT_FALSE(missingDiag.ready);
+
+        const auto sdkDir = root / L"fake_sdk";
+        const auto cfgDir = root / L"orig_cfg_a";
+        const auto cfgDirB = root / L"orig_cfg_b";
+        std::filesystem::create_directories(sdkDir);
+        std::filesystem::create_directories(cfgDir);
+        std::filesystem::create_directories(cfgDirB);
+
+        // Minimal synthetic PE x64 header for VirtCp64.dll validation
+        {
+            std::vector<std::uint8_t> pe(256, 0);
+            pe[0] = 'M'; pe[1] = 'Z';
+            pe[60] = 0x80; // e_lfanew = 128
+            pe[128] = 'P'; pe[129] = 'E'; pe[130] = 0; pe[131] = 0;
+            pe[132] = 0x64; pe[133] = 0x86; // IMAGE_FILE_MACHINE_AMD64 (0x8664)
+            std::ofstream dllOut(sdkDir / L"VirtCp64.dll", std::ios::binary | std::ios::trunc);
+            dllOut.write(reinterpret_cast<const char *>(pe.data()), static_cast<std::streamsize>(pe.size()));
+        }
+        {
+            std::ofstream ini(cfgDir / L"HcpConfig.ini");
+            ini << "[Mode0]\n";
+        }
+        {
+            std::ofstream ini(cfgDirB / L"HcpConfig.ini");
+            ini << "[Mode0]\n";
+        }
+
+        const auto workA = VarexD4343Adapter::suggestedWorkingDirectory(root, cfgDir);
+        const auto workB = VarexD4343Adapter::suggestedWorkingDirectory(root, cfgDirB);
+        EXPECT_NE(workA, workB);
+
+        D4343AdapterOptions validReal;
+        validReal.useRealHardware = true;
+        validReal.sdkDirectory = sdkDir;
+        validReal.configDirectory = cfgDir;
+        validReal.workDirectory = workA;
+        const auto okDiag = VarexD4343Adapter::diagnoseOptions(validReal);
+        EXPECT_EQ(okDiag.ready, okDiag.vcpBackendCompiled);
+
+        // Overlapping working directory must be rejected
+        D4343AdapterOptions overlapReal = validReal;
+        overlapReal.workDirectory = cfgDir / L"nested";
+        EXPECT_FALSE(VarexD4343Adapter::diagnoseOptions(overlapReal).ready);
+
+        // Mismatched .varex-config-source marker must be rejected
+        std::filesystem::create_directories(workA);
+        {
+            std::ofstream marker(workA / L".varex-config-source");
+            marker << "C:/some/other/config\n";
+        }
+        EXPECT_FALSE(VarexD4343Adapter::diagnoseOptions(validReal).ready);
+    }
+
+    // 2. Save & reload hardware.json preserving sibling sections
+    {
+        const auto hwPath = root / L"hardware.json";
+        {
+            std::ofstream f(hwPath);
+            f << R"({
+                "formatVersion": 1,
+                "useRealHardware": false,
+                "s300": { "useRealCom": false, "plcIpAddress": "192.168.1.50" }
+            })";
+        }
+        D4343AdapterOptions saveOpts;
+        saveOpts.useRealHardware = true;
+        saveOpts.expectedSerial = "00:11:22:33:44:55";
+        saveOpts.sdkDirectory = root / L"fake_sdk";
+        saveOpts.configDirectory = root / L"orig_cfg_a";
+        saveOpts.workDirectory = root / L"work_saved";
+        saveOpts.connectTimeoutMs = 15000;
+        ASSERT_TRUE(saveD4343HardwareConfigFile(hwPath, saveOpts).ok());
+
+        RuntimeOptions loaded;
+        ASSERT_TRUE(loadHardwareConfigFile(hwPath, loaded).ok());
+        EXPECT_EQ(loaded.s300Options.plcIpAddress, "192.168.1.50");
+        ASSERT_TRUE(loaded.d4343UseRealHardware.has_value());
+        EXPECT_TRUE(*loaded.d4343UseRealHardware);
+        EXPECT_EQ(loaded.d4343Options.expectedSerial, "00:11:22:33:44:55");
+        EXPECT_EQ(loaded.d4343Options.connectTimeoutMs, 15000);
+        EXPECT_EQ(loaded.d4343Options.sdkDirectory, saveOpts.sdkDirectory);
+    }
+
+    // 3. Full simulated end-to-end DeviceManager + DetectorDirectSession + Calibration + Templates
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.projectRoot = root / L"proj_full";
+    opts.hardwareConfigPath = root / L"proj_full" / L"hardware.json";
+    AcquisitionRuntime rt(opts);
+
+    // Operator denied from modifying mode/corrections/calibration/templates
+    rt.devices().setActiveUser("operator", UserRole::Operator, false);
+    DetectorConfigureParams cfg;
+    cfg.modeId = 1;
+    cfg.rateHz = 20.0;
+    cfg.enableOffsetCorr = true;
+    cfg.enableGainCorr = false;
+    cfg.enableDefectCorr = true;
+    EXPECT_EQ(rt.devices().configureDetector(DetectorId::D4343, cfg).error.category,
+              ErrorCategory::PermissionDenied);
+    EXPECT_EQ(rt.devices().setDetectorCorrections(DetectorId::D4343, true, false, true).error.category,
+              ErrorCategory::PermissionDenied);
+    EXPECT_EQ(rt.devices().startDetectorCalibration(DetectorId::D4343, false, 4).error.category,
+              ErrorCategory::PermissionDenied);
+
+    // Switch to Engineer
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    ASSERT_TRUE(rt.devices().configureDetector(DetectorId::D4343, cfg).ok());
+    ASSERT_TRUE(rt.devices().queryDetector(DetectorId::D4343).ok());
+    auto snap = rt.d4343().snapshot();
+    EXPECT_EQ(snap.selectedModeId, 1);
+    EXPECT_TRUE(snap.correctionState.hardwareOffset);
+    EXPECT_FALSE(snap.correctionState.hardwareGain);
+    EXPECT_TRUE(snap.correctionState.hardwareDefect);
+    EXPECT_TRUE(snap.supportsTemplateManagement);
+    EXPECT_GE(snap.capabilities.modes.size(), 2u);
+
+    // Finite direct capture streams preview packets and releases lease on completion
+    DetectorConfigureParams directCfg = cfg;
+    directCfg.modeId = 0;
+    directCfg.rateHz = 50.0;
+    directCfg.targetCount = 3;
+    directCfg.trigger = TriggerMode::FreeRunning;
+    directCfg.policy = QueuePolicy::Lossless;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, directCfg, "TestGrab").ok());
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(5000)));
+    const auto dSnap = rt.detectorDirect().snapshot();
+    EXPECT_FALSE(dSnap.active);
+    EXPECT_EQ(dSnap.receivedFrames, 3u);
+    ASSERT_TRUE(dSnap.latestFrame.has_value());
+    EXPECT_TRUE(rt.acquisition().takeLatestPreview().has_value());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // Continuous direct preview + lease exclusivity + unconditional stop even when session locked
+    DetectorConfigureParams liveCfg = directCfg;
+    liveCfg.targetCount = 0;
+    liveCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, liveCfg, "TestLive").ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    EXPECT_TRUE(rt.detectorDirect().isActive());
+    // Formal ScanRecipe must be blocked while direct capture holds exclusive detector lease
+    ScanRecipe blockedRecipe;
+    blockedRecipe.pair = PairId::P300_AREA;
+    blockedRecipe.kind = ScanKind::AreaPreview;
+    EXPECT_FALSE(rt.acquisition().validateRecipe(blockedRecipe, false).passed);
+    // Lock session: Stop MUST still succeed unconditionally
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, true);
+    ASSERT_TRUE(rt.detectorDirect().stopCapture("Locked safety stop").ok());
+    EXPECT_FALSE(rt.detectorDirect().isActive());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // RAD software-triggered capture
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    DetectorConfigureParams radCfg = directCfg;
+    radCfg.trigger = TriggerMode::SoftwareHandshake;
+    radCfg.targetCount = 2;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, radCfg, "TestRad").ok());
+    ASSERT_TRUE(rt.detectorDirect().triggerSoftwareExposure().ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    ASSERT_TRUE(rt.detectorDirect().triggerSoftwareExposure().ok());
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(5000)));
+    EXPECT_EQ(rt.detectorDirect().snapshot().receivedFrames, 2u);
+
+    // Offset calibration (Dark Field) auto-completes and releases Maintenance lease
+    ASSERT_TRUE(rt.devices().startDetectorCalibration(DetectorId::D4343, false, 4).ok());
+    bool offsetDone = false;
+    for (int i = 0; i < 80; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
+        if (!rt.d4343().snapshot().calibrating) {
+            offsetDone = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(offsetDone);
+    EXPECT_EQ(rt.d4343().snapshot().calibrationProgress.stage, DetectorCalibrationStage::Completed);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // Interactive Gain calibration: AwaitingXRayOn -> FlatField -> AwaitingXRayOff -> DarkField -> Completed
+    ASSERT_TRUE(rt.devices().startDetectorCalibration(DetectorId::D4343, true, 4).ok());
+    bool sawAwaitOn = false;
+    for (int i = 0; i < 60; ++i) {
+        if (rt.d4343().snapshot().calibrationProgress.stage == DetectorCalibrationStage::AwaitingXRayOn) {
+            sawAwaitOn = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    ASSERT_TRUE(sawAwaitOn);
+    ASSERT_TRUE(rt.devices().confirmDetectorCalibrationXRay(DetectorId::D4343, true).ok());
+
+    bool sawAwaitOff = false;
+    for (int i = 0; i < 60; ++i) {
+        if (rt.d4343().snapshot().calibrationProgress.stage == DetectorCalibrationStage::AwaitingXRayOff) {
+            sawAwaitOff = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    ASSERT_TRUE(sawAwaitOff);
+    ASSERT_TRUE(rt.devices().confirmDetectorCalibrationXRay(DetectorId::D4343, false).ok());
+
+    bool gainDone = false;
+    for (int i = 0; i < 80; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
+        if (!rt.d4343().snapshot().calibrating) {
+            gainDone = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(gainDone);
+    EXPECT_EQ(rt.d4343().snapshot().calibrationProgress.stage, DetectorCalibrationStage::Completed);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // Locked-session unconditional cancel of Gain calibration
+    ASSERT_TRUE(rt.devices().startDetectorCalibration(DetectorId::D4343, true, 4).ok());
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, true);
+    ASSERT_TRUE(rt.devices().cancelDetectorCalibration(DetectorId::D4343).ok());
+    EXPECT_FALSE(rt.d4343().snapshot().calibrating);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+    // Template export & import round-trip (Offset / Gain / Defect)
+    for (const auto kind : {DetectorTemplateKind::Offset,
+                            DetectorTemplateKind::Gain,
+                            DetectorTemplateKind::Defect}) {
+        const auto pkg = root / (std::string("tpl_") + toString(kind));
+        ASSERT_TRUE(rt.devices().exportDetectorTemplate(DetectorId::D4343, kind, pkg).ok());
+        EXPECT_TRUE(std::filesystem::is_regular_file(pkg / L"manifest.txt"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(pkg / L"template.bin"));
+        ASSERT_TRUE(rt.devices().importDetectorTemplate(DetectorId::D4343, kind, pkg).ok());
+    }
+    // Importing Offset package as Gain must fail with TemplateMismatch
+    EXPECT_FALSE(rt.devices().importDetectorTemplate(
+        DetectorId::D4343, DetectorTemplateKind::Gain, root / L"tpl_Offset").ok());
+
+    // Reconfigure requires disconnect first, then persists to hardware.json
+    D4343AdapterOptions newOpts = rt.d4343().options();
+    newOpts.connectTimeoutMs = 12345;
+    EXPECT_FALSE(rt.reconfigureD4343(newOpts, true).ok());
+    ASSERT_TRUE(rt.devices().disconnectDetector(DetectorId::D4343).ok());
+    ASSERT_TRUE(rt.reconfigureD4343(newOpts, true).ok());
+    EXPECT_TRUE(std::filesystem::is_regular_file(rt.hardwareConfigPath()));
+    ASSERT_TRUE(rt.devices().connectDetector(DetectorId::D4343).ok());
+
+    // 4. Mixed-mode startup: real 4343HE stays disconnected until explicit connect, simulated devices connect cleanly
+    RuntimeOptions mixedOpts;
+    mixedOpts.useRealHardware = false;
+    mixedOpts.d4343UseRealHardware = true;
+    mixedOpts.projectRoot = root / L"proj_mixed";
+    AcquisitionRuntime mixedRt(mixedOpts);
+    EXPECT_TRUE(mixedRt.d4343StartupAutoConnect());
+    EXPECT_EQ(mixedRt.d4343().snapshot().connection, ConnectionState::Disconnected);
+    EXPECT_EQ(mixedRt.s300().snapshot().connection, ConnectionState::Connected);
+    EXPECT_EQ(mixedRt.devices().systemState(), SystemState::Idle);
+}
+
+// Opt-in real-hardware no-X-ray commissioning test.
+// Skipped unconditionally in offline CI/CTest unless CT_RUN_REAL_VAREX_NO_XRAY=1
+// plus explicit SDK/config/work paths are supplied by an authorized operator.
+TEST(CtAcquisition, Varex4343RealHardwareNoXRayCommissioning) {
+    const QByteArray enabled = qgetenv("CT_RUN_REAL_VAREX_NO_XRAY");
+    if (enabled != "1") {
+        GTEST_SKIP() << "Offline default: set CT_RUN_REAL_VAREX_NO_XRAY=1 for authorized no-X-ray real hardware commissioning";
+    }
+    const QString sdkDir = QString::fromLocal8Bit(qgetenv("CT_VAREX_SDK_DIR"));
+    const QString cfgDir = QString::fromLocal8Bit(qgetenv("CT_VAREX_CONFIG_DIR"));
+    const QString workDir = QString::fromLocal8Bit(qgetenv("CT_VAREX_WORK_DIR"));
+    ASSERT_FALSE(sdkDir.isEmpty());
+    ASSERT_FALSE(cfgDir.isEmpty());
+    ASSERT_FALSE(workDir.isEmpty());
+
+    QTemporaryDir projTmp;
+    ASSERT_TRUE(projTmp.isValid());
+    const std::filesystem::path root(projTmp.path().toStdWString());
+
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.d4343UseRealHardware = true;
+    opts.d4343Options.sdkDirectory = std::filesystem::path(sdkDir.toStdWString());
+    opts.d4343Options.configDirectory = std::filesystem::path(cfgDir.toStdWString());
+    opts.d4343Options.workDirectory = std::filesystem::path(workDir.toStdWString());
+    opts.d4343Options.connectTimeoutMs = 20000;
+    opts.projectRoot = root / L"real_hw_proj";
+
+    const auto diag = VarexD4343Adapter::diagnoseOptions(opts.d4343Options);
+    ASSERT_TRUE(diag.ready) << "Local path diagnostics failed";
+
+    AcquisitionRuntime rt(opts);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    ASSERT_EQ(rt.d4343().snapshot().connection, ConnectionState::Disconnected);
+
+    // 1. Connect over Ethernet and verify real identity & modes
+    const auto connRes = rt.devices().connectDetector(DetectorId::D4343);
+    ASSERT_TRUE(connRes.ok()) << connRes.error.message;
+    const auto snap = rt.d4343().snapshot();
+    EXPECT_FALSE(snap.identity.simulated);
+    EXPECT_TRUE(snap.identity.hardwareConfirmed);
+    EXPECT_FALSE(snap.identity.serialNumber.empty());
+    ASSERT_FALSE(snap.capabilities.modes.empty());
+
+    // 2. Refresh query
+    ASSERT_TRUE(rt.devices().queryDetector(DetectorId::D4343).ok());
+
+    // Choose fastest continuous mode (e.g. smallest resolution) for quick no-X-ray dark check
+    DetectorModeCap chosen = snap.capabilities.modes.front();
+    for (const auto &m : snap.capabilities.modes) {
+        if (m.continuousSupported && m.width > 0 &&
+            static_cast<std::uint64_t>(m.width) * m.height <
+                static_cast<std::uint64_t>(chosen.width) * chosen.height) {
+            chosen = m;
+        }
+    }
+
+    // 3. Configure mode + corrections toggle
+    DetectorConfigureParams cfg;
+    cfg.modeId = chosen.modeId;
+    cfg.rateHz = std::min(10.0, chosen.maxRateHz > 0.0 ? chosen.maxRateHz : chosen.nominalRateHz);
+    cfg.trigger = TriggerMode::FreeRunning;
+    cfg.targetCount = 3;
+    cfg.policy = QueuePolicy::LatestPreview;
+    cfg.enableOffsetCorr = false;
+    cfg.enableGainCorr = false;
+    cfg.enableDefectCorr = false;
+    const auto cfgRes = rt.devices().configureDetector(DetectorId::D4343, cfg);
+    ASSERT_TRUE(cfgRes.ok()) << cfgRes.error.message;
+
+    // 4. Direct no-X-ray dark-field 3-frame grab via DetectorDirectSession -> Preview mailbox
+    const auto capRes = rt.detectorDirect().startCapture(DetectorId::D4343, cfg, "RealDarkGrab");
+    ASSERT_TRUE(capRes.ok()) << capRes.error.message;
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(15000)));
+    const auto dSnap = rt.detectorDirect().snapshot();
+    EXPECT_FALSE(dSnap.active);
+    EXPECT_TRUE(dSnap.lastError.ok()) << dSnap.lastError.message;
+    EXPECT_EQ(dSnap.receivedFrames, 3u);
+    ASSERT_TRUE(dSnap.latestFrame.has_value());
+    EXPECT_EQ(dSnap.latestFrame->width, chosen.width);
+    EXPECT_EQ(dSnap.latestFrame->height, chosen.height);
+    EXPECT_TRUE(rt.acquisition().takeLatestPreview().has_value());
+
+    // 5. No-X-ray dark-field Offset calibration (8 frames, isolated working copy)
+    const auto calStart = rt.devices().startDetectorCalibration(DetectorId::D4343, false, 8);
+    ASSERT_TRUE(calStart.ok()) << calStart.error.message;
+    bool calDone = false;
+    for (int i = 0; i < 300; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
+        const auto cs = rt.d4343().snapshot();
+        if (!cs.calibrating) {
+            calDone = true;
+            EXPECT_EQ(cs.calibrationProgress.stage, DetectorCalibrationStage::Completed)
+                << cs.lastError.message;
+            break;
+        }
+    }
+    EXPECT_TRUE(calDone);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // 6. Enable Offset correction after dark-field calibration & export Offset template
+    ASSERT_TRUE(rt.devices().setDetectorCorrections(DetectorId::D4343, true, false, false).ok());
+    const auto expDir = root / L"exported_offset_pkg";
+    const auto expRes = rt.devices().exportDetectorTemplate(
+        DetectorId::D4343, DetectorTemplateKind::Offset, expDir);
+    ASSERT_TRUE(expRes.ok()) << expRes.error.message;
+    EXPECT_TRUE(std::filesystem::is_regular_file(expDir / L"manifest.txt"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(expDir / L"template.bin"));
+
+    // 7. Clean disconnect
+    ASSERT_TRUE(rt.devices().disconnectDetector(DetectorId::D4343).ok());
+    EXPECT_EQ(rt.d4343().snapshot().connection, ConnectionState::Disconnected);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

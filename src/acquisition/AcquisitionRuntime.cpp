@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QStandardPaths>
 
 namespace ct::acq {
@@ -198,6 +199,15 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
                 ErrorCategory::InvalidArgument, "HardwareConfig", "d4343",
                 "d4343 路径字段必须为字符串"));
         }
+        if (d.contains(QStringLiteral("connectTimeoutMs"))) {
+            const auto v = d.value(QStringLiteral("connectTimeoutMs"));
+            if (!v.isDouble() || v.toInt() < 1000 || v.toInt() > 300000) {
+                return CommandResult::rejected(ErrorInfo::make(
+                    ErrorCategory::InvalidArgument, "HardwareConfig", "d4343.connectTimeoutMs",
+                    "d4343.connectTimeoutMs 必须为 1000..300000 毫秒整数"));
+            }
+            staged.d4343Options.connectTimeoutMs = v.toInt();
+        }
     }
 
     if (root.contains(QStringLiteral("plugins"))) {
@@ -268,6 +278,65 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
     return CommandResult::success();
 }
 
+CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
+                                          const D4343AdapterOptions &options) {
+    if (path.empty()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::InvalidArgument, "HardwareConfig", "saveD4343HardwareConfigFile",
+            "硬件配置文件路径为空"));
+    }
+
+    QJsonObject root;
+    const QString qPath = QString::fromStdWString(path.wstring());
+    if (QFile::exists(qPath)) {
+        QFile existing(qPath);
+        if (existing.open(QIODevice::ReadOnly)) {
+            QJsonParseError err{};
+            const auto doc = QJsonDocument::fromJson(existing.readAll(), &err);
+            if (err.error == QJsonParseError::NoError && doc.isObject()) {
+                root = doc.object();
+            }
+        }
+    }
+    root.insert(QStringLiteral("formatVersion"), 1);
+    if (!root.contains(QStringLiteral("useRealHardware"))) {
+        root.insert(QStringLiteral("useRealHardware"), false);
+    }
+
+    QJsonObject d = root.value(QStringLiteral("d4343")).toObject();
+    d.insert(QStringLiteral("useRealHardware"), options.useRealHardware);
+    d.insert(QStringLiteral("expectedSerial"), QString::fromStdString(options.expectedSerial));
+    d.insert(QStringLiteral("sdkDirectory"), QString::fromStdWString(options.sdkDirectory.wstring()));
+    d.insert(QStringLiteral("configDirectory"), QString::fromStdWString(options.configDirectory.wstring()));
+    d.insert(QStringLiteral("workDirectory"), QString::fromStdWString(options.workDirectory.wstring()));
+    d.insert(QStringLiteral("connectTimeoutMs"), std::clamp(options.connectTimeoutMs, 1000, 300000));
+    root.insert(QStringLiteral("d4343"), d);
+
+    std::error_code ec;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) {
+            return CommandResult::failed(ErrorInfo::make(
+                ErrorCategory::Storage, "HardwareConfig", "saveD4343HardwareConfigFile",
+                "无法创建硬件配置目录：" + ec.message()));
+        }
+    }
+
+    QSaveFile out(qPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return CommandResult::failed(ErrorInfo::make(
+            ErrorCategory::Storage, "HardwareConfig", "saveD4343HardwareConfigFile",
+            "无法写入硬件配置文件：" + out.errorString().toStdString()));
+    }
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (out.write(bytes) != bytes.size() || !out.commit()) {
+        return CommandResult::failed(ErrorInfo::make(
+            ErrorCategory::Storage, "HardwareConfig", "saveD4343HardwareConfigFile",
+            "提交硬件配置文件失败：" + out.errorString().toStdString()));
+    }
+    return CommandResult::success();
+}
+
 AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
     if (options.projectRoot.empty()) {
         QString base = QStandardPaths::writableLocation(
@@ -275,6 +344,13 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
         if (base.isEmpty()) base = QDir::tempPath() + QStringLiteral("/CTStudio");
         options.projectRoot = std::filesystem::path(
             (base + QStringLiteral("/projects/default")).toStdWString());
+    }
+    hardwareConfigPath_ = options.hardwareConfigPath.empty()
+                              ? (options.projectRoot / L"hardware.json")
+                              : options.hardwareConfigPath;
+    workBaseRoot_ = options.projectRoot.parent_path().parent_path();
+    if (workBaseRoot_.empty()) {
+        workBaseRoot_ = options.projectRoot;
     }
 
     if (options.authStorePath.empty()) {
@@ -329,16 +405,53 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
                             uid + " (" + std::string(toString(role)) + ")", true);
     });
     const bool anyReal = options.useRealHardware || o300.useRealCom || o4343.useRealHardware;
+    d4343StartupAutoConnect_ = o4343.useRealHardware;
     if (!anyReal) {
         (void)deviceManager_->connectAll();
+    } else {
+        (void)deviceManager_->connectSimulatedDevices();
     }
     acquisitionService_ = std::make_unique<AcquisitionService>(
         *deviceManager_, catalog_, alarms_, options.projectRoot);
+    detectorDirect_ = std::make_unique<DetectorDirectSession>(
+        *deviceManager_, alarms_,
+        [this](PreviewImagePacket pkt) {
+            if (acquisitionService_) {
+                acquisitionService_->submitExternalPreview(std::move(pkt));
+            }
+        });
+}
+
+CommandResult AcquisitionRuntime::reconfigureD4343(const D4343AdapterOptions &options,
+                                                   bool persistToHardwareConfig) {
+    const auto authRes = deviceManager_->checkEngineerAccess("D4343", "reconfigureD4343");
+    if (!authRes.ok()) return authRes;
+    if ((acquisitionService_ && acquisitionService_->isRunningOrPaused()) ||
+        (detectorDirect_ && detectorDirect_->isActive())) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, "D4343", "reconfigureD4343",
+            "存在正在进行的采集任务，请先停止后再更改 4343HE 配置"));
+    }
+    const auto res = d4343_->updateOptions(options);
+    if (!res.ok()) return res;
+    d4343StartupAutoConnect_ = options.useRealHardware;
+    if (persistToHardwareConfig) {
+        const auto saveRes = saveD4343HardwareConfigFile(hardwareConfigPath_, options);
+        if (!saveRes.ok()) return saveRes;
+    }
+    alarms_.recordAudit(deviceManager_->currentRole(), "DetectorConfig", "D4343", {},
+                        deviceManager_->nextCommandId(), "reconfigure",
+                        options.useRealHardware ? "Real VCP" : "Simulated", true);
+    return CommandResult::success();
 }
 
 AcquisitionRuntime::~AcquisitionRuntime() {
     if (auth_) {
         auth_->setSessionChangeCallback({});
+    }
+    if (detectorDirect_ && detectorDirect_->isActive()) {
+        (void)detectorDirect_->stopCapture("Application shutdown");
+        (void)detectorDirect_->waitUntilIdle(std::chrono::milliseconds(3000));
     }
     if (acquisitionService_ && acquisitionService_->isRunningOrPaused()) {
         (void)acquisitionService_->requestStopOrAbort("Application shutdown");

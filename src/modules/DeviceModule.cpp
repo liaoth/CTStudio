@@ -8,6 +8,7 @@
 #include "ui/components/StatusPanels.h"
 #include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/AutoExposureDialog.h"
+#include "ui/dialogs/Varex4343Dialog.h"
 #include "ui/windows/ImageWindow.h"
 
 #include <workbench/Services.h>
@@ -78,7 +79,12 @@ DeviceModule::~DeviceModule() {
         aeos_->onParametersApplied = {};
         delete aeos_.data();
     }
+    if (varex4343_) {
+        varex4343_->onStatusFeedback = {};
+        delete varex4343_.data();
+    }
     if (runtime_) {
+        runtime_->detectorDirect().setStateChangedCallback({});
         runtime_->acquisition().autoExposure().cancel(
             QCoreApplication::translate("CtStudio", "Device module shutdown"));
     }
@@ -119,11 +125,65 @@ DeviceModule::~DeviceModule() {
     if (faultResetWorker_.joinable()) {
         faultResetWorker_.join();
     }
+    if (startupConnectWorker_.joinable()) {
+        startupConnectWorker_.join();
+    }
 }
 
 QString DeviceModule::moduleId() const { return QStringLiteral("ct.devices"); }
 
 SafetyStatusBanner *DeviceModule::safetyBanner() const { return safetyBanner_.data(); }
+
+Varex4343Dialog *DeviceModule::varex4343Dialog() const { return varex4343_.data(); }
+
+void DeviceModule::openVarex4343Dialog(int tabIndex) {
+    if (!runtime_) return;
+    if (!varex4343_) {
+        varex4343_ = new Varex4343Dialog(runtime_, shell_.window());
+        varex4343_->onStatusFeedback = [this](const QString &msg, bool err) {
+            detail::reportModuleStatus(shell_, msg, err);
+            refreshPanelsAndLiveStream();
+        };
+    }
+    varex4343_->selectTab(tabIndex);
+    varex4343_->refreshFromRuntime();
+    varex4343_->show();
+    varex4343_->raise();
+    varex4343_->activateWindow();
+}
+
+void DeviceModule::triggerStartupD4343AutoConnect() {
+    if (!runtime_ || !runtime_->d4343StartupAutoConnect()) return;
+    if (runtime_->d4343().snapshot().connection != acq::ConnectionState::Disconnected) return;
+    if (startupConnectInFlight_.exchange(true, std::memory_order_acq_rel)) return;
+    if (startupConnectWorker_.joinable()) {
+        startupConnectWorker_.join();
+    }
+    detail::reportModuleStatus(
+        shell_, QCoreApplication::translate("CtStudio", "Connecting configured Varex 4343HE detector..."));
+    auto alive = alive_;
+    acq::AcquisitionRuntime *rt = runtime_;
+    startupConnectWorker_ = std::thread([this, alive, rt]() {
+        const auto res = rt->devices().connectDetector(acq::DetectorId::D4343);
+        startupConnectInFlight_.store(false, std::memory_order_release);
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(
+                app,
+                [this, alive, res]() {
+                    if (!alive->load(std::memory_order_acquire)) return;
+                    detail::reportModuleStatus(
+                        shell_,
+                        res.ok()
+                            ? QCoreApplication::translate("CtStudio", "Varex 4343HE detector connected automatically on startup")
+                            : QCoreApplication::translate("CtStudio", "Varex 4343HE startup auto-connect failed (remaining disconnected): %1")
+                                  .arg(QString::fromUtf8(res.error.message.c_str())),
+                        !res.ok());
+                    refreshPanelsAndLiveStream();
+                },
+                Qt::QueuedConnection);
+        }
+    });
+}
 
 void DeviceModule::triggerAsyncBeamOff() {
     if (!runtime_) return;
@@ -218,12 +278,16 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
             shell_, QCoreApplication::translate("CtStudio", "Session idle timeout reached; automatically locked to Operator role"));
     }
     if (aeos_) aeos_->refreshFromRuntime();
+    if (varex4343_ && varex4343_->isVisible()) varex4343_->refreshFromRuntime();
     if (runtime_->devices().isSessionLocked() &&
         runtime_->acquisition().autoExposure().active()) {
         runtime_->acquisition().autoExposure().cancel(
             QCoreApplication::translate("CtStudio", "Session locked"));
     }
-    const bool busy = runtime_->acquisition().isRunningOrPaused() || switchingInFlight_.load();
+    const bool directBusy = runtime_->detectorDirect().isActive() ||
+                            runtime_->d4343().snapshot().calibrating;
+    const bool busy = runtime_->acquisition().isRunningOrPaused() ||
+                      directBusy || switchingInFlight_.load();
 
     if (pollTimer_) {
         const int targetInterval = busy ? 50 : 400;
@@ -336,6 +400,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     };
     source_->onStatusFeedback = feedback;
     detector_->onStatusFeedback = feedback;
+    detector_->onOpenVarexCenter = [this]() { openVarex4343Dialog(0); };
     motion_->onStatusFeedback = feedback;
     scan_->onStatusFeedback = feedback;
 
@@ -458,6 +523,15 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     registered_ &= context.addCommand(QStringLiteral("ct.device.refresh"), refresh,
         {pDevice, QCoreApplication::translate("CtStudio", "Devices"), CommandSize::Small, {}, idDevice});
 
+    auto *varexAction = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "Varex 4343HE"),
+        QStringLiteral("wrench"));
+    QObject::connect(varexAction, &QAction::triggered, shell_.window(), [this]() {
+        openVarex4343Dialog(0);
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.device.varex4343"), varexAction,
+        {pDevice, QCoreApplication::translate("CtStudio", "Devices"), CommandSize::Large, {}, idDevice});
+
     auto *startScan = detail::makeModuleAction(
         shell_.window(), QCoreApplication::translate("CtStudio", "Start Scan"), QStringLiteral("play"),
         QKeySequence(QStringLiteral("F9")));
@@ -532,7 +606,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     }
 
     auto aliveWake = alive_;
-    runtime_->acquisition().setStateChangedCallback([this, aliveWake]() {
+    auto wakeUi = [this, aliveWake]() {
         if (!aliveWake->load(std::memory_order_acquire)) return;
         if (auto *app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(
@@ -544,7 +618,9 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
                 },
                 Qt::QueuedConnection);
         }
-    });
+    };
+    runtime_->acquisition().setStateChangedCallback(wakeUi);
+    runtime_->detectorDirect().setStateChangedCallback(wakeUi);
 }
 
 } // namespace ct

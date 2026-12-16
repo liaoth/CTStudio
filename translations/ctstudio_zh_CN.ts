@@ -3189,6 +3189,109 @@ Motion status: %2</source>
     <message><source>Show</source><translation>显示</translation></message>
     <message><source>Pixel probe in the image status bar</source><translation>图像信息栏像素探针</translation></message>
     <message><source>Show coordinates, original intensity and display value on hover.</source><translation>鼠标悬停图像时实时展示坐标、原始灰度值与显示值</translation></message>
+    <message><source>Varex 4343HE</source><translation>Varex 4343HE</translation></message>
+    <message><source>Varex 4343HE Detector Center</source><translation>Varex 4343HE 探测器管理中心</translation></message>
+    <message><source>Varex PaxScan 4343HE (Virtual CP)</source><translation>Varex PaxScan 4343HE (Virtual CP)</translation></message>
+    <message><source>4343HE Center</source><translation>4343HE 管理中心</translation></message>
+    <message><source>Varex 4343HE Control</source><translation>Varex 4343HE 快捷控制</translation></message>
+    <message><source>Connect</source><translation>连接</translation></message>
+    <message><source>Disconnect</source><translation>断开</translation></message>
+    <message><source>Connecting</source><translation>连接中</translation></message>
+    <message><source>Connecting...</source><translation>正在连接…</translation></message>
+    <message><source>Connected</source><translation>已连接</translation></message>
+    <message><source>Faulted</source><translation>故障</translation></message>
+    <message><source>Refresh</source><translation>刷新</translation></message>
+    <message><source>Refresh Info</source><translation>刷新设备信息</translation></message>
+    <message><source>Real Hardware</source><translation>真实硬件</translation></message>
+    <message><source>No Identity</source><translation>无设备身份</translation></message>
+    <message><source>Offline</source><translation>离线</translation></message>
+    <message><source>SDK Version: —</source><translation>SDK 版本：—</translation></message>
+    <message><source>SDK: %1</source><translation>SDK：%1</translation></message>
+    <message><source>Connection &amp; Diagnostics</source><translation>连接与诊断</translation></message>
+    <message><source>Hardware Calibration</source><translation>硬件校准</translation></message>
+    <message><source>Calibration Templates</source><translation>校准模板管理</translation></message>
+    <message><source>Use real Varex 4343HE hardware (VirtCp64.dll over Ethernet)</source><translation>启用 Varex 4343HE 真实硬件（网口 VirtCp64.dll）</translation></message>
+    <message><source>Backend Mode</source><translation>后端模式</translation></message>
+    <message><source>Detect SDK</source><translation>自动检测 SDK</translation></message>
+    <message><source>SDK Directory</source><translation>SDK 目录</translation></message>
+    <message><source>Config Source (Read-Only)</source><translation>原始配置目录（只读）</translation></message>
+    <message><source>Auto Isolate</source><translation>自动生成工作副本</translation></message>
+    <message><source>Working Copy Directory</source><translation>工作副本目录（可写）</translation></message>
+    <message><source>Connect Timeout</source><translation>连接超时</translation></message>
+    <message><source>Run Path Diagnostics</source><translation>本地路径诊断</translation></message>
+    <message><source>Apply &amp; Save Deployment Config</source><translation>应用并保存部署配置</translation></message>
+    <message><source>Local Path &amp; Dependency Diagnostics (Read-Only, Never Connects)</source><translation>本地路径与依赖诊断（只读检查，不连接设备）</translation></message>
+    <message><source>Check</source><translation>检查项</translation></message>
+    <message><source>OK</source><translation>通过</translation></message>
+    <message><source>SDK-Reported Detector Modes</source><translation>SDK 上报探测器模式表</translation></message>
+    <message><source>Mode</source><translation>模式</translation></message>
+    <message><source>Description</source><translation>描述</translation></message>
+    <message><source>Resolution</source><translation>分辨率</translation></message>
+    <message><source>Binning</source><translation>像素合并</translation></message>
+    <message><source>Bits</source><translation>位深</translation></message>
+    <message><source>Gain</source><translation>增益</translation></message>
+    <message><source>Nom / Max FPS</source><translation>额定/最大帧率</translation></message>
+    <message><source>Triggers</source><translation>触发方式</translation></message>
+    <message><source>FreeRun</source><translation>自由运行</translation></message>
+    <message><source>RAD SW</source><translation>RAD</translation></message>
+    <message><source>External</source><translation>外部同步</translation></message>
+    <message><source>Free Running</source><translation>自由运行</translation></message>
+    <message><source>RAD Software</source><translation>RAD 软件握手</translation></message>
+    <message><source>External UserSync</source><translation>外部硬件同步</translation></message>
+    <message><source>Detector Mode</source><translation>探测器模式</translation></message>
+    <message><source>Frame Rate</source><translation>帧率</translation></message>
+    <message><source>Trigger</source><translation>触发模式</translation></message>
+    <message><source>Corrections</source><translation>硬件校正</translation></message>
+    <message><source>Offset</source><translation>暗场</translation></message>
+    <message><source>Defect</source><translation>坏点</translation></message>
+    <message><source>Apply Mode &amp; Corrections</source><translation>应用模式与校正</translation></message>
+    <message><source>Grab Frames</source><translation>抓拍帧数</translation></message>
+    <message><source>Queue Policy</source><translation>队列策略</translation></message>
+    <message><source>Latest Preview</source><translation>最新预览</translation></message>
+    <message><source>Lossless</source><translation>无损记录</translation></message>
+    <message><source>Grab</source><translation>抓拍</translation></message>
+    <message><source>Stop</source><translation>停止</translation></message>
+    <message><source>RAD Software Trigger</source><translation>RAD 软件触发</translation></message>
+    <message><source>Selected Mode</source><translation>当前模式</translation></message>
+    <message><source>SDK Calibration Status</source><translation>SDK 校准状态</translation></message>
+    <message><source>Calibration Metrics</source><translation>校准统计指标</translation></message>
+    <message><source>Calibration Frames:</source><translation>校准帧数：</translation></message>
+    <message><source>Start Offset Calibration (Dark Field)</source><translation>开始暗场校准 (Offset)</translation></message>
+    <message><source>Start Gain Calibration (Interactive)</source><translation>开始增益校准 (Gain 交互)</translation></message>
+    <message><source>Cancel Calibration</source><translation>取消校准</translation></message>
+    <message><source>Confirm X-Ray ON (Start Flat Field)</source><translation>确认已出束（开始平场采集）</translation></message>
+    <message><source>Confirm X-Ray OFF (Start Dark Field)</source><translation>确认已关束（开始暗场采集）</translation></message>
+    <message><source>Stage: Idle</source><translation>当前阶段：空闲</translation></message>
+    <message><source>Stage: %1 (%2 / %3 frames)</source><translation>当前阶段：%1（%2 / %3 帧）</translation></message>
+    <message><source>Awaiting Operator X-Ray ON Confirmation</source><translation>等待操作员确认已出束</translation></message>
+    <message><source>Acquiring Flat Field (X-Ray ON)</source><translation>正在采集平场（出束）</translation></message>
+    <message><source>Awaiting Operator X-Ray OFF Confirmation</source><translation>等待操作员确认已关束</translation></message>
+    <message><source>Acquiring Dark Field (X-Ray OFF)</source><translation>正在采集暗场（无射线）</translation></message>
+    <message><source>Template Kind</source><translation>模板类型</translation></message>
+    <message><source>Offset Template</source><translation>暗场模板 (Offset)</translation></message>
+    <message><source>Gain Template</source><translation>增益模板 (Gain)</translation></message>
+    <message><source>Defect (Bad Pixel) Template</source><translation>坏点模板 (Defect)</translation></message>
+    <message><source>Package Directory</source><translation>模板包目录</translation></message>
+    <message><source>Export Template Package</source><translation>导出模板包</translation></message>
+    <message><source>Import Template Package</source><translation>导入模板包</translation></message>
+    <message><source>Template &amp; Maintenance Log</source><translation>模板与维护日志</translation></message>
+    <message><source>Mode %1%2 · %3 Hz · %4</source><translation>模式 %1%2 · %3 Hz · %4</translation></message>
+    <message><source>Calibrating · %1 (%2/%3)</source><translation>校准中 · %1（%2/%3）</translation></message>
+    <message><source>Available · Offset/Gain</source><translation>可用 · 已绑定</translation></message>
+    <message><source>Available (VCP code %1)</source><translation>可用（VCP 码 %1）</translation></message>
+    <message><source>Unavailable (VCP code %1)</source><translation>不可用（VCP 码 %1）</translation></message>
+    <message><source>Offset Median: %1 · Gain Median: %2 · Vendor Timestamp: %3</source><translation>暗场中值：%1 · 增益中值：%2 · 厂商时间戳：%3</translation></message>
+    <message><source>Connecting configured Varex 4343HE detector...</source><translation>正在自动连接已配置的 Varex 4343HE 探测器…</translation></message>
+    <message><source>Varex 4343HE detector connected automatically on startup</source><translation>启动时已自动连接 Varex 4343HE 探测器</translation></message>
+    <message><source>Varex 4343HE startup auto-connect failed (remaining disconnected): %1</source><translation>Varex 4343HE 启动自动连接失败（保持未连接状态）：%1</translation></message>
+    <message><source>Safety Notice: Varex 4343HE library never controls X-ray emission. Ensure X-ray is OFF before starting Offset (Dark Field) calibration. During Gain calibration, manually control external X-ray ON/OFF only when prompted.</source><translation>安全提示：Varex 4343HE 探测器库绝不控制射线源出束。开始暗场（Offset）校准前请确保射线源已完全关束；进行增益（Gain）校准时，请严格按阶段提示由操作员手动控制外部射线源出束与关束。</translation></message>
+    <message><source>Template packages store manifest.txt + template.bin bound to detector MAC, mode, and resolution. Export requires a new non-existing directory. Import verifies identity/mode, backs up current SDK data, verifies readback, and rolls back automatically on failure.</source><translation>模板包包含绑定设备 MAC、模式编号与分辨率的 manifest.txt 和 template.bin。导出需指定不存在的新目录；导入会先校验身份/模式并备份当前 SDK 数据，写入后回读核验，失败自动回滚。</translation></message>
+    <message><source>Select or enter template package directory path...</source><translation>选择或输入校准模板包目录路径…</translation></message>
+    <message><source>Disconnect 4343HE to edit deployment settings</source><translation>已连接状态下部署配置只读，断开后可修改</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role to edit</source><translation>需解锁的工程师或管理员角色方可编辑</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role</source><translation>需要未锁屏的工程师或管理员权限</translation></message>
+    <message><source>Disconnect 4343HE before changing deployment config</source><translation>修改部署配置前请先断开 4343HE 连接</translation></message>
+    <message><source>Apply backend settings and persist to local hardware.json</source><translation>应用后端配置并持久化到本机 hardware.json</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

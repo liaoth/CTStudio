@@ -393,6 +393,7 @@ int main(int argc, char *argv[]) {
             }
         }
         if (!hwCfgPath.empty()) {
+            runtimeOptions.hardwareConfigPath = hwCfgPath;
             const auto cfgRes = ct::acq::loadHardwareConfigFile(hwCfgPath, runtimeOptions);
             if (!cfgRes.ok()) {
                 if (splash) splash->close();
@@ -658,6 +659,13 @@ int main(int argc, char *argv[]) {
                 // 2. Simultaneously run hardware safe stop on background worker
                 shutdownWorker = std::thread([&runtime, &hwShutdownDone, hwOffRes, hwStopRes,
                                               wasRunning, winGuard, tryFinalizeShutdown]() {
+                    if (runtime.detectorDirect().isActive()) {
+                        (void)runtime.detectorDirect().stopCapture("Operator closed CTStudio");
+                        (void)runtime.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000));
+                    }
+                    if (runtime.d4343().snapshot().calibrating) {
+                        (void)runtime.devices().cancelDetectorCalibration(ct::acq::DetectorId::D4343);
+                    }
                     if (wasRunning) {
                         runtime.acquisition().requestStopOrAbort("Operator closed CTStudio");
                         runtime.acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
@@ -715,6 +723,11 @@ int main(int argc, char *argv[]) {
         result = snapshot(shell, images, devices, runtime,
                           parser.value(snapshotOption));
     } else {
+        if (runtime.d4343StartupAutoConnect()) {
+            QTimer::singleShot(150, shell.window(), [&devices]() {
+                devices.triggerStartupD4343AutoConnect();
+            });
+        }
         result = application.exec();
     }
     if (shutdownWorker.joinable()) {
