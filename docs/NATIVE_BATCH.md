@@ -41,7 +41,7 @@
 
 - **CPU 调度、HDD/SSD 自适应与内存预算**：自动模式默认 `idealThreadCount - 2` 个工作线程（12 线程机器为 10 线程，保留主线程交互预算；手动模式支持最高 `idealThreadCount`）；按 `std::max(1, threads / actualWorkers)` 动态划分 OpenCV 内部线程数。通过 Windows 免管理员权限 `IOCTL_STORAGE_QUERY_PROPERTY(StorageDeviceSeekPenaltyProperty)` 自动识别源盘/目标盘介质：
   - **HDD 机械源盘**：启用 **1 路严格顺序预读线程**，将文件连续读入有界大内存队列（上限 `内存预算 × 50%`，无硬封顶）供全部工作线程从内存并行解码（含 `TIFFClientOpen` 内存流局部 ROI 解码），杜绝多路磁头寻道抖动；
-  - **SSD / NVMe**：读、写并发上限均放开至 `qBound(4, threads, 12)`（最高 **12 路**）；HDD 目标盘收敛至 2 路写（源/目标同机械盘收敛至 1 路）；网络盘/虚拟盘回退 4 路。
+  - **SSD / NVMe**：读、写并发上限均放开至 `qBound(4, threads, 64)`（最高 **64 路**）；HDD 目标盘收敛至 2 路写（源/目标同机械盘收敛至 1 路）；网络盘/虚拟盘回退 4 路。
   - 物理内存预算默认 `75%`，任务页「内存上限」支持 `10%～90%` 可调，并同步受实时可用内存安全裕量约束。
 - **CUDA 设备常驻管线（`ct_batch_cuda`）**：可选 CMake 开关 `CTSTUDIO_BATCH_CUDA=ON`，链接 `CUDA::cudart` 与 `CUDA::cufft`，编译参数 `--fmad=false`（禁用融合乘加与 FP16/fast-math，不依赖 OpenCV CUDA）。
   - 双非阻塞 CUDA 流池（上限 2 路），显存预算严格不超过总显存 60% 且受实时可用显存约束，超预算或出错自动回退 CPU 并记录原因。

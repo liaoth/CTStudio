@@ -297,10 +297,10 @@ BatchIoSchedule computeIoSchedule(const QString &sampleInputPath,
         s.srcKind == StorageKind::Hdd && s.dstKind == StorageKind::Hdd &&
         !sampleInputPath.isEmpty() && !outputDirPath.isEmpty() &&
         volumeKeyForPath(sampleInputPath) == volumeKeyForPath(outputDirPath);
-    s.readSlots = s.srcKind == StorageKind::Ssd ? qBound(4, threads, 12)
+    s.readSlots = s.srcKind == StorageKind::Ssd ? qBound(4, threads, 64)
                   : s.srcKind == StorageKind::Hdd ? 1
                                                   : qBound(2, threads, 4);
-    s.writeSlots = s.dstKind == StorageKind::Ssd ? qBound(4, threads, 12)
+    s.writeSlots = s.dstKind == StorageKind::Ssd ? qBound(4, threads, 64)
                    : s.dstKind == StorageKind::Hdd ? (s.samePhysicalHdd ? 1 : 2)
                                                    : qBound(2, threads, 4);
     s.prefetchBudgetBytes = qMax<qint64>(64LL << 20, memBudgetBytes / 2);
