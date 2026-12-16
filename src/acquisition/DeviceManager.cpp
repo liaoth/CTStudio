@@ -65,6 +65,7 @@ struct DeviceManager::Impl {
             manualXRayLeaseId = 0;
             manualXRayCoAttached = false;
             directCoLeaseId = 0;
+            calibrationLeaseId = 0;
             pendingPair.reset();
         }
         alarms.raiseAlarm(AlarmSeverity::Critical,
@@ -722,6 +723,10 @@ void DeviceManager::disconnectAll() {
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->currentLease.reset();
+    impl_->manualXRayLeaseId = 0;
+    impl_->manualXRayCoAttached = false;
+    impl_->directCoLeaseId = 0;
+    impl_->calibrationLeaseId = 0;
     impl_->state = SystemState::Unconfigured;
 }
 
@@ -958,7 +963,8 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
                                           DeviceLease *outLease) {
     const auto cmdId = nextCommandId();
     if (allowXRay) {
-        const auto gateErr = checkRuntimeSafetyGate();
+        const auto gateErr = checkRuntimeSafetyGateScoped(
+            std::chrono::milliseconds(5000), true, allowDetector);
         if (!gateErr.ok()) {
             return CommandResult::rejected(gateErr, cmdId);
         }
@@ -1377,7 +1383,8 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
             (existing->ownerId == "detector_direct" ||
              existing->ownerId == "detector_calibration") &&
             pairSource(existing->pair) == id) {
-            const auto gateErr = checkRuntimeSafetyGate();
+            const auto gateErr = checkRuntimeSafetyGateScoped(
+                std::chrono::milliseconds(5000), true, existing->allowDetector);
             if (!gateErr.ok()) return CommandResult::rejected(gateErr, cmdId);
 
             const auto actSnap = src->snapshot();
@@ -1408,6 +1415,7 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
             std::lock_guard<std::mutex> lock(impl_->mutex);
             if (!impl_->currentLease.has_value() ||
                 impl_->currentLease->leaseId != existing->leaseId ||
+                impl_->currentLease->allowXRay ||
                 impl_->state == SystemState::FaultLocked) {
                 return CommandResult::rejected(
                     ErrorInfo::make(ErrorCategory::LeaseConflict, toString(id),
@@ -1445,12 +1453,25 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
             impl_->enterFaultLocked(offErr);
             releaseLease(lease.leaseId, SystemState::FaultLocked);
         } else if (coAttached) {
-            std::lock_guard<std::mutex> lock(impl_->mutex);
-            if (impl_->currentLease.has_value() && impl_->currentLease->leaseId == lease.leaseId) {
-                impl_->currentLease->allowXRay = false;
+            std::uint64_t promotedLeaseId = 0;
+            {
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                if (impl_->manualXRayCoAttached &&
+                    impl_->currentLease.has_value() &&
+                    impl_->currentLease->leaseId == lease.leaseId) {
+                    impl_->currentLease->allowXRay = false;
+                    impl_->manualXRayLeaseId = 0;
+                    impl_->manualXRayCoAttached = false;
+                } else if (!impl_->manualXRayCoAttached && impl_->manualXRayLeaseId != 0) {
+                    promotedLeaseId = impl_->manualXRayLeaseId;
+                } else {
+                    impl_->manualXRayLeaseId = 0;
+                    impl_->manualXRayCoAttached = false;
+                }
             }
-            impl_->manualXRayLeaseId = 0;
-            impl_->manualXRayCoAttached = false;
+            if (promotedLeaseId != 0) {
+                releaseLease(promotedLeaseId, SystemState::Idle);
+            }
         } else {
             releaseLease(lease.leaseId, SystemState::Idle);
         }
@@ -1613,11 +1634,17 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
     }
     if (impl_->suite.d4343) {
         stopJobs.push_back(std::async(std::launch::async, [d = impl_->suite.d4343, cmdId]() {
+            if (d->snapshot().calibrating) {
+                (void)d->cancelCalibration();
+            }
             (void)d->stop(cmdId);
         }));
     }
     if (impl_->suite.dline) {
         stopJobs.push_back(std::async(std::launch::async, [d = impl_->suite.dline, cmdId]() {
+            if (d->snapshot().calibrating) {
+                (void)d->cancelCalibration();
+            }
             (void)d->stop(cmdId);
         }));
     }
@@ -1740,6 +1767,10 @@ CommandResult DeviceManager::requestSwitchPair(
         previousPair = impl_->activePair;
         impl_->pendingPair = targetPair;
         impl_->currentLease.reset();
+        impl_->manualXRayLeaseId = 0;
+        impl_->manualXRayCoAttached = false;
+        impl_->directCoLeaseId = 0;
+        impl_->calibrationLeaseId = 0;
         impl_->state = SystemState::Switching;
         mySwitchEpoch = ++impl_->switchEpoch;
         ++impl_->epochCounter; // Invalidate old epoch immediately!
@@ -1777,8 +1808,14 @@ CommandResult DeviceManager::requestSwitchPair(
         impl_->suite.s300 && impl_->suite.s300->snapshot().confirmedXRayOff();
     const bool motionConfirmedStopped =
         impl_->suite.motion && impl_->suite.motion->snapshot().allAxesStopped();
+    const bool s600StopOk =
+        off600.ok() ||
+        (off600.error.category == ErrorCategory::PermissionDenied && s600ConfirmedOff);
+    const bool s300StopOk =
+        off300.ok() ||
+        (off300.error.category == ErrorCategory::PermissionDenied && s300ConfirmedOff);
 
-    if (!off600.ok() || !off300.ok() || !stopMot.ok() ||
+    if (!s600StopOk || !s300StopOk || !stopMot.ok() ||
         !s600ConfirmedOff || !s300ConfirmedOff || !motionConfirmedStopped) {
         // Step 4 / Section 7.2 / T04: Cannot verify safe hardware stop -> FaultLocked!
         const ErrorInfo lockErr = ErrorInfo::make(
@@ -1961,6 +1998,16 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
 
 ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
     std::chrono::milliseconds maxStaleAge) const {
+    const auto lease = activeLease();
+    const bool requireSource = !lease.has_value() || lease->allowXRay;
+    const bool requireDetector = !lease.has_value() || lease->allowDetector;
+    return evaluateRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector);
+}
+
+ErrorInfo DeviceManager::evaluateRuntimeSafetyGateScoped(
+    std::chrono::milliseconds maxStaleAge,
+    bool requireSource,
+    bool requireDetector) const {
     auto isTimestampStale = [&](SteadyClock::time_point tp) -> bool {
         if (maxStaleAge.count() <= 0) return false;
         if (tp == SteadyClock::time_point{}) return true;
@@ -2002,38 +2049,45 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
                     : "检测到真实射线源在模拟安全联锁下出束！立即执行紧急关束锁定（R01）",
                 901, true);
         }
-        if (sSnap.connection != ConnectionState::Connected) {
-            return ErrorInfo::make(ErrorCategory::NotReady,
-                                   toString(pairSource(curPair)),
-                                   "ActiveSourceHealth",
-                                   "当前活动射线源未连接");
-        }
-        if (sSnap.quality != DataQuality::Fresh || isTimestampStale(sSnap.updatedAt)) {
-            return ErrorInfo::make(ErrorCategory::StaleSnapshot,
-                                   toString(pairSource(curPair)),
-                                   "ActiveSourceHealth",
-                                   "当前活动射线源状态快照已过期（Stale/Unknown）");
-        }
-        if (sSnap.isLockingXray) {
-            return ErrorInfo::make(ErrorCategory::HardwareFault,
-                                   toString(pairSource(curPair)),
-                                   "FlashoverLock",
-                                   "当前活动射线源处于飞弧/高压锁定状态（IsLockingXray）");
+        if (requireSource || sSnap.connection != ConnectionState::Disconnected) {
+            if (sSnap.connection != ConnectionState::Connected) {
+                if (requireSource) {
+                    return ErrorInfo::make(ErrorCategory::NotReady,
+                                           toString(pairSource(curPair)),
+                                           "ActiveSourceHealth",
+                                           "当前活动射线源未连接");
+                }
+            } else {
+                if (sSnap.quality != DataQuality::Fresh || isTimestampStale(sSnap.updatedAt)) {
+                    return ErrorInfo::make(ErrorCategory::StaleSnapshot,
+                                           toString(pairSource(curPair)),
+                                           "ActiveSourceHealth",
+                                           "当前活动射线源状态快照已过期（Stale/Unknown）");
+                }
+                if (sSnap.isLockingXray) {
+                    return ErrorInfo::make(ErrorCategory::HardwareFault,
+                                           toString(pairSource(curPair)),
+                                           "FlashoverLock",
+                                           "当前活动射线源处于飞弧/高压锁定状态（IsLockingXray）");
+                }
+            }
         }
     }
-    if (auto *actDet = impl_->det(pairDetector(curPair))) {
-        const auto dSnap = actDet->snapshot();
-        if (dSnap.connection != ConnectionState::Connected) {
-            return ErrorInfo::make(ErrorCategory::NotReady,
-                                   toString(pairDetector(curPair)),
-                                   "ActiveDetectorHealth",
-                                   "当前活动探测器未连接");
-        }
-        if (dSnap.quality != DataQuality::Fresh || isTimestampStale(dSnap.updatedAt)) {
-            return ErrorInfo::make(ErrorCategory::StaleSnapshot,
-                                   toString(pairDetector(curPair)),
-                                   "ActiveDetectorHealth",
-                                   "当前活动探测器状态快照已过期（Stale/Unknown）");
+    if (requireDetector) {
+        if (auto *actDet = impl_->det(pairDetector(curPair))) {
+            const auto dSnap = actDet->snapshot();
+            if (dSnap.connection != ConnectionState::Connected) {
+                return ErrorInfo::make(ErrorCategory::NotReady,
+                                       toString(pairDetector(curPair)),
+                                       "ActiveDetectorHealth",
+                                       "当前活动探测器未连接");
+            }
+            if (dSnap.quality != DataQuality::Fresh || isTimestampStale(dSnap.updatedAt)) {
+                return ErrorInfo::make(ErrorCategory::StaleSnapshot,
+                                       toString(pairDetector(curPair)),
+                                       "ActiveDetectorHealth",
+                                       "当前活动探测器状态快照已过期（Stale/Unknown）");
+            }
         }
     }
 
@@ -2063,7 +2117,17 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
 
 ErrorInfo DeviceManager::checkRuntimeSafetyGate(
     std::chrono::milliseconds maxStaleAge) {
-    const auto err = evaluateRuntimeSafetyGate(maxStaleAge);
+    const auto lease = activeLease();
+    const bool requireSource = !lease.has_value() || lease->allowXRay;
+    const bool requireDetector = !lease.has_value() || lease->allowDetector;
+    return checkRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector);
+}
+
+ErrorInfo DeviceManager::checkRuntimeSafetyGateScoped(
+    std::chrono::milliseconds maxStaleAge,
+    bool requireSource,
+    bool requireDetector) {
+    const auto err = evaluateRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector);
     if (!err.ok()) {
         const auto st = systemState();
         const bool activeState =

@@ -242,6 +242,7 @@ struct VarexD4343Adapter::Impl {
     PairId activePair = PairId::P300_AREA;
     bool staleOverride = false;
     bool lastCalIsGain = false;
+    bool connectInFlight = false;
     SteadyClock::time_point lastFreshAt{};
 
     double simKv = 120.0;
@@ -275,34 +276,47 @@ struct VarexD4343Adapter::Impl {
         return detector;
     }
 
-    void syncActiveConfigFromDeviceInfo(const varex4343he::DeviceInfo &dev) {
+    void syncActiveConfigFromDeviceInfo(const varex4343he::DeviceInfo &dev, bool resetDefaults) {
         activeCfg.modeId = dev.selectedMode;
         for (const auto &m : dev.modes) {
             if (m.id == dev.selectedMode) {
                 double rate = activeCfg.rateHz;
-                if (m.nominalFrameRate > 0.0) {
+                if (resetDefaults && m.nominalFrameRate > 0.0) {
                     rate = m.nominalFrameRate;
                 }
                 if (m.maximumFrameRate > 0.0 && rate > m.maximumFrameRate) {
                     rate = m.maximumFrameRate;
                 }
                 if (rate <= 0.0) {
-                    rate = m.maximumFrameRate > 0.0 ? m.maximumFrameRate : 1.0;
+                    rate = m.nominalFrameRate > 0.0
+                               ? m.nominalFrameRate
+                               : (m.maximumFrameRate > 0.0 ? m.maximumFrameRate : 1.0);
                 }
                 activeCfg.rateHz = rate;
                 if (!m.triggers.empty()) {
-                    const auto first = m.triggers.front();
-                    if (first == varex4343he::Trigger::FreeRunning)
-                        activeCfg.trigger = TriggerMode::FreeRunning;
-                    else if (first == varex4343he::Trigger::Software)
-                        activeCfg.trigger = TriggerMode::SoftwareHandshake;
-                    else if (first == varex4343he::Trigger::External)
-                        activeCfg.trigger = TriggerMode::ExternalHardware;
+                    const auto toVarexTrig = [](TriggerMode t) {
+                        if (t == TriggerMode::SoftwareHandshake) return varex4343he::Trigger::Software;
+                        if (t == TriggerMode::ExternalHardware) return varex4343he::Trigger::External;
+                        return varex4343he::Trigger::FreeRunning;
+                    };
+                    const bool currentSupported =
+                        !resetDefaults &&
+                        std::find(m.triggers.begin(), m.triggers.end(),
+                                  toVarexTrig(activeCfg.trigger)) != m.triggers.end();
+                    if (!currentSupported) {
+                        const auto first = m.triggers.front();
+                        if (first == varex4343he::Trigger::FreeRunning)
+                            activeCfg.trigger = TriggerMode::FreeRunning;
+                        else if (first == varex4343he::Trigger::Software)
+                            activeCfg.trigger = TriggerMode::SoftwareHandshake;
+                        else if (first == varex4343he::Trigger::External)
+                            activeCfg.trigger = TriggerMode::ExternalHardware;
+                    }
                 }
                 break;
             }
         }
-        if (opts.useRealHardware) {
+        if (resetDefaults && opts.useRealHardware) {
             // Do not force Gain/Defect hardware corrections ON before field calibration is verified.
             activeCfg.enableOffsetCorr = false;
             activeCfg.enableGainCorr = false;
@@ -438,6 +452,12 @@ CommandResult VarexD4343Adapter::connect() {
     varex4343he::ConnectionOptions conn;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->connectInFlight) {
+            return CommandResult::rejected(ErrorInfo::make(
+                ErrorCategory::Busy, "D4343", "connect",
+                "Varex 4343HE 正在连接中，请稍候"));
+        }
+        impl_->connectInFlight = true;
         ++impl_->contextRevision;
         det = impl_->detector;
         conn.sdkDirectory = impl_->opts.sdkDirectory;
@@ -446,6 +466,14 @@ CommandResult VarexD4343Adapter::connect() {
         conn.timeout = std::chrono::milliseconds(
             std::clamp(impl_->opts.connectTimeoutMs, 1000, 300000));
     }
+    struct ConnectGuard {
+        std::mutex &m;
+        bool &flag;
+        ~ConnectGuard() {
+            std::lock_guard<std::mutex> lk(m);
+            flag = false;
+        }
+    } guard{impl_->mutex, impl_->connectInFlight};
     const auto res = det->connect(conn).get();
     if (!res) {
         return CommandResult::failed(mapVarexError(res));
@@ -454,7 +482,7 @@ CommandResult VarexD4343Adapter::connect() {
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->lastFreshAt = SteadyClock::now();
-        impl_->syncActiveConfigFromDeviceInfo(raw.device);
+        impl_->syncActiveConfigFromDeviceInfo(raw.device, true);
     }
     return CommandResult::success();
 }
@@ -489,16 +517,29 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
     vopt.queueFrames = std::max<std::size_t>(4, params.maxQueueItems);
     std::uint64_t requiredBytes = std::max<std::uint64_t>(16ULL * 1024ULL * 1024ULL, params.maxQueueBytes);
     const auto rawSnap = det->snapshot();
+    constexpr std::uint64_t kMaxBudgetBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
     for (const auto &m : rawSnap.device.modes) {
         if (m.id == params.modeId && m.width > 0 && m.height > 0) {
             const std::uint64_t frameBytes =
                 static_cast<std::uint64_t>(m.width) * static_cast<std::uint64_t>(m.height) * 2ULL;
-            const std::uint64_t minFrames =
-                params.targetCount > 0 ? std::min<std::uint64_t>(params.targetCount, 128ULL)
-                                       : std::uint64_t{4};
-            const std::uint64_t needed = frameBytes * minFrames;
-            if (needed > requiredBytes && needed <= 2ULL * 1024ULL * 1024ULL * 1024ULL) {
-                requiredBytes = needed;
+            if (params.targetCount > 0) {
+                const std::uint64_t exactNeeded =
+                    (params.targetCount <= kMaxBudgetBytes / std::max<std::uint64_t>(1ULL, frameBytes))
+                        ? (frameBytes * params.targetCount)
+                        : kMaxBudgetBytes + 1ULL;
+                if (exactNeeded <= kMaxBudgetBytes) {
+                    requiredBytes = std::max(requiredBytes, exactNeeded);
+                } else {
+                    const std::uint64_t ringFrames =
+                        std::max<std::uint64_t>(8ULL, static_cast<std::uint64_t>(params.maxQueueItems) + 2ULL);
+                    const std::uint64_t ringBytes =
+                        std::min<std::uint64_t>(kMaxBudgetBytes, frameBytes * ringFrames);
+                    requiredBytes = std::max(requiredBytes, ringBytes);
+                }
+            } else {
+                const std::uint64_t ringBytes =
+                    std::min<std::uint64_t>(kMaxBudgetBytes, frameBytes * 4ULL);
+                requiredBytes = std::max(requiredBytes, ringBytes);
             }
             break;
         }
@@ -768,7 +809,7 @@ CommandResult VarexD4343Adapter::query() {
     const auto raw = det->snapshot();
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->lastFreshAt = SteadyClock::now();
-    impl_->syncActiveConfigFromDeviceInfo(raw.device);
+    impl_->syncActiveConfigFromDeviceInfo(raw.device, false);
     return CommandResult::success();
 }
 
@@ -827,25 +868,23 @@ D4343AdapterOptions VarexD4343Adapter::options() const {
 }
 
 CommandResult VarexD4343Adapter::updateOptions(const D4343AdapterOptions &options) {
+    auto replacement = Impl::makeDetectorFor(options);
     std::shared_ptr<varex4343he::Detector> oldDet;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        oldDet = impl_->detector;
-    }
-    const auto raw = oldDet->snapshot();
-    if (raw.state != varex4343he::State::Disconnected) {
-        return CommandResult::rejected(ErrorInfo::make(
-            ErrorCategory::NotReady, "D4343", "updateOptions",
-            "请先断开 Varex 4343HE 连接后再修改后端或目录配置"));
-    }
-    auto replacement = Impl::makeDetectorFor(options);
-    {
-        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->connectInFlight ||
+            (impl_->detector &&
+             impl_->detector->snapshot().state != varex4343he::State::Disconnected)) {
+            return CommandResult::rejected(ErrorInfo::make(
+                ErrorCategory::NotReady, "D4343", "updateOptions",
+                "请先断开 Varex 4343HE 连接后再修改后端或目录配置"));
+        }
         if (impl_->currentEpoch != 0) {
             return CommandResult::rejected(ErrorInfo::make(
                 ErrorCategory::Busy, "D4343", "updateOptions",
                 "探测器存在活动采集代次，拒绝切换配置"));
         }
+        oldDet = std::move(impl_->detector);
         impl_->opts = options;
         impl_->detector = std::move(replacement);
         ++impl_->contextRevision;
@@ -853,6 +892,7 @@ CommandResult VarexD4343Adapter::updateOptions(const D4343AdapterOptions &option
         impl_->pendingHwTriggers.clear();
         impl_->externalTrigFrames.clear();
     }
+    oldDet.reset();
     return CommandResult::success();
 }
 

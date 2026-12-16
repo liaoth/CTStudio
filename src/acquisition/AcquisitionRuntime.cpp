@@ -540,6 +540,9 @@ CommandResult AcquisitionRuntime::reconfigureD4343(const D4343AdapterOptions &op
     }
     const auto res = d4343_->updateOptions(options);
     if (!res.ok()) return res;
+    catalog_.updateExpectedDetectorSerial(
+        DetectorId::D4343,
+        options.expectedSerial.empty() ? std::string("SIM-4343HE-001") : options.expectedSerial);
     d4343StartupAutoConnect_ = options.useRealHardware;
     if (persistToHardwareConfig) {
         const auto saveRes = saveD4343HardwareConfigFile(hardwareConfigPath_, options);
@@ -563,6 +566,9 @@ CommandResult AcquisitionRuntime::reconfigureS300(const S300XComOptions &options
     }
     const auto res = s300_->updateOptions(options);
     if (!res.ok()) return res;
+    catalog_.updateExpectedSourceSerial(
+        SourceId::S300,
+        options.expectedSerial.empty() ? std::string("SIM-XRW300-001") : options.expectedSerial);
     s300StartupAutoConnect_ = options.useRealCom;
     if (persistToHardwareConfig) {
         const auto saveRes = saveS300HardwareConfigFile(hardwareConfigPath_, options);

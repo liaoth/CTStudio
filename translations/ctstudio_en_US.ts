@@ -3806,6 +3806,224 @@ Confirm shielding enclosure and interlocks are closed before proceeding?</transl
         <source>No Action Needed</source>
         <translation>No Action Needed</translation>
     </message>
+    <message><source>X-ray Source</source><translation>X-ray Source</translation></message>
+    <message><source>Switch</source><translation>Switch</translation></message>
+    <message><source>Connect</source><translation>Connect</translation></message>
+    <message><source>Refresh</source><translation>Refresh</translation></message>
+    <message><source>StartUp Warmup</source><translation>StartUp Warmup</translation></message>
+    <message><source>Offline</source><translation>Offline</translation></message>
+    <message><source>Standby</source><translation>Standby</translation></message>
+    <message><source>Tube Fault</source><translation>Tube Fault</translation></message>
+    <message><source>Connect source to inspect tube interlock, vacuum, and cooling</source><translation>Connect source to inspect tube interlock, vacuum, and cooling</translation></message>
+    <message><source>Safety OK</source><translation>Safety OK</translation></message>
+    <message><source>Interlock</source><translation>Interlock</translation></message>
+    <message><source>Beam locked (%1 flashover events)</source><translation>Beam locked (%1 flashover events)</translation></message>
+    <message><source>Disconnect</source><translation>Disconnect</translation></message>
+    <message><source>Free Running</source><translation>Free Running</translation></message>
+    <message><source>RAD Software</source><translation>RAD Software</translation></message>
+    <message><source>External UserSync</source><translation>External UserSync</translation></message>
+    <message><source>Connecting</source><translation>Connecting</translation></message>
+    <message><source>Connected</source><translation>Connected</translation></message>
+    <message><source>Faulted</source><translation>Faulted</translation></message>
+    <message><source>Mode</source><translation>Mode</translation></message>
+    <message><source>Frame Rate</source><translation>Frame Rate</translation></message>
+    <message><source>Trigger</source><translation>Trigger</translation></message>
+    <message><source>Offset</source><translation>Offset</translation></message>
+    <message><source>Gain</source><translation>Gain</translation></message>
+    <message><source>Defect</source><translation>Defect</translation></message>
+    <message><source>Frame count for lossless direct grab</source><translation>Frame count for lossless direct grab</translation></message>
+    <message><source>Grab</source><translation>Grab</translation></message>
+    <message><source>Live</source><translation>Live</translation></message>
+    <message><source>Stop</source><translation>Stop</translation></message>
+    <message><source>Send RAD Software Trigger</source><translation>Send RAD Software Trigger</translation></message>
+    <message><source>Collimator (COL600)</source><translation>Collimator (COL600)</translation></message>
+    <message><source>Filter (FILTER300)</source><translation>Filter (FILTER300)</translation></message>
+    <message><source>Slot 1</source><translation>Slot 1</translation></message>
+    <message><source>Slot 0 · None (Air)</source><translation>Slot 0 · None (Air)</translation></message>
+    <message><source>Slot 1 · 0.5 mm Al</source><translation>Slot 1 · 0.5 mm Al</translation></message>
+    <message><source>Slot 2 · 0.5 mm Cu</source><translation>Slot 2 · 0.5 mm Cu</translation></message>
+    <message><source>Slot 3 · 1.0 mm Cu</source><translation>Slot 3 · 1.0 mm Cu</translation></message>
+    <message><source>Slot 4 · 1.0 mm Sn</source><translation>Slot 4 · 1.0 mm Sn</translation></message>
+    <message><source>Connecting detector...</source><translation>Connecting detector...</translation></message>
+    <message><source>Detector connected</source><translation>Detector connected</translation></message>
+    <message><source>Disconnecting detector...</source><translation>Disconnecting detector...</translation></message>
+    <message><source>Detector disconnected</source><translation>Detector disconnected</translation></message>
+    <message><source>Querying detector capabilities...</source><translation>Querying detector capabilities...</translation></message>
+    <message><source>Detector status refreshed</source><translation>Detector status refreshed</translation></message>
+    <message><source>Applying 4343HE mode and corrections...</source><translation>Applying 4343HE mode and corrections...</translation></message>
+    <message><source>4343HE mode and corrections applied</source><translation>4343HE mode and corrections applied</translation></message>
+    <message><source>Starting 4343HE %1-frame dark/direct grab...</source><translation>Starting 4343HE %1-frame dark/direct grab...</translation></message>
+    <message><source>4343HE direct frame grab started</source><translation>4343HE direct frame grab started</translation></message>
+    <message><source>Starting 4343HE continuous live preview...</source><translation>Starting 4343HE continuous live preview...</translation></message>
+    <message><source>4343HE live preview started</source><translation>4343HE live preview started</translation></message>
+    <message><source>Stopping 4343HE acquisition/calibration...</source><translation>Stopping 4343HE acquisition/calibration...</translation></message>
+    <message><source>4343HE operation stopped</source><translation>4343HE operation stopped</translation></message>
+    <message><source>Sending RAD software exposure trigger...</source><translation>Sending RAD software exposure trigger...</translation></message>
+    <message><source>RAD software trigger sent</source><translation>RAD software trigger sent</translation></message>
+    <message><source>A detector or auxiliary command is already executing, please wait...</source><translation>A detector or auxiliary command is already executing, please wait...</translation></message>
+    <message><source>Calibrating</source><translation>Calibrating</translation></message>
+    <message><source>Calibration: %1 (%2 / %3 frames)</source><translation>Calibration: %1 (%2 / %3 frames)</translation></message>
+    <message><source>Frames R %1 · Drop %2 · Queue %3</source><translation>Frames R %1 · Drop %2 · Queue %3</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role to change detector mode or corrections</source><translation>Requires unlocked Engineer or Admin role to change detector mode or corrections</translation></message>
+    <message><source>Apply selected Varex 4343HE mode, frame rate, trigger, and hardware corrections</source><translation>Apply selected Varex 4343HE mode, frame rate, trigger, and hardware corrections</translation></message>
+    <message><source>Slot %1</source><translation>Slot %1</translation></message>
+    <message><source>Connecting...</source><translation>Connecting...</translation></message>
+    <message><source>Deployment Configuration</source><translation>Deployment Configuration</translation></message>
+    <message><source>Use real X-RAY WorX S300 hardware (X-COM)</source><translation>Use real X-RAY WorX S300 hardware (X-COM)</translation></message>
+    <message><source>Detect IP</source><translation>Detect IP</translation></message>
+    <message><source>Run Diagnostics</source><translation>Run Diagnostics</translation></message>
+    <message><source>Apply &amp;&amp; Save</source><translation>Apply &amp;&amp; Save</translation></message>
+    <message><source>Local COM &amp; Configuration Diagnostics (Read-Only)</source><translation>Local COM &amp; Configuration Diagnostics (Read-Only)</translation></message>
+    <message><source>Check</source><translation>Check</translation></message>
+    <message><source>Beam &amp; Tube State</source><translation>Beam &amp; Tube State</translation></message>
+    <message><source>Subsystems</source><translation>Subsystems</translation></message>
+    <message><source>Manual Beam &amp; Safety</source><translation>Manual Beam &amp; Safety</translation></message>
+    <message><source>Manual X-Ray ON</source><translation>Manual X-Ray ON</translation></message>
+    <message><source>PLC Auto-Function Status</source><translation>PLC Auto-Function Status</translation></message>
+    <message><source>Maintenance Execution</source><translation>Maintenance Execution</translation></message>
+    <message><source>Limit kV</source><translation>Limit kV</translation></message>
+    <message><source>Start Maintenance</source><translation>Start Maintenance</translation></message>
+    <message><source>Cancel / Beam Off</source><translation>Cancel / Beam Off</translation></message>
+    <message><source>Session Log</source><translation>Session Log</translation></message>
+    <message><source>OK</source><translation>OK</translation></message>
+    <message><source>Beam Unknown</source><translation>Beam Unknown</translation></message>
+    <message><source>Set %1 kV · %2</source><translation>Set %1 kV · %2</translation></message>
+    <message><source>Ramping</source><translation>Ramping</translation></message>
+    <message><source>Set %1 µA · %2</source><translation>Set %1 µA · %2</translation></message>
+    <message><source>Set %1 W</source><translation>Set %1 W</translation></message>
+    <message><source>IL: —</source><translation>IL: —</translation></message>
+    <message><source>Vac: —</source><translation>Vac: —</translation></message>
+    <message><source>Cool: —</source><translation>Cool: —</translation></message>
+    <message><source>IL: Closed</source><translation>IL: Closed</translation></message>
+    <message><source>IL: Open</source><translation>IL: Open</translation></message>
+    <message><source>Vac: N/A</source><translation>Vac: N/A</translation></message>
+    <message><source>Cool: OK</source><translation>Cool: OK</translation></message>
+    <message><source>Cool: Fault</source><translation>Cool: Fault</translation></message>
+    <message><source>Arc: %1</source><translation>Arc: %1</translation></message>
+    <message><source>Awaiting Operator X-Ray ON Confirmation</source><translation>Awaiting Operator X-Ray ON Confirmation</translation></message>
+    <message><source>Acquiring Flat Field (X-Ray ON)</source><translation>Acquiring Flat Field (X-Ray ON)</translation></message>
+    <message><source>Awaiting Operator X-Ray OFF Confirmation</source><translation>Awaiting Operator X-Ray OFF Confirmation</translation></message>
+    <message><source>Acquiring Dark Field (X-Ray OFF)</source><translation>Acquiring Dark Field (X-Ray OFF)</translation></message>
+    <message><source>Canceled</source><translation>Canceled</translation></message>
+    <message><source>FreeRun</source><translation>FreeRun</translation></message>
+    <message><source>RAD SW</source><translation>RAD SW</translation></message>
+    <message><source>External</source><translation>External</translation></message>
+    <message><source>Varex PaxScan 4343HE</source><translation>Varex PaxScan 4343HE</translation></message>
+    <message><source>Backend &amp; Directory Deployment</source><translation>Backend &amp; Directory Deployment</translation></message>
+    <message><source>Use real Varex 4343HE hardware (VirtCp64.dll)</source><translation>Use real Varex 4343HE hardware (VirtCp64.dll)</translation></message>
+    <message><source>Timeout</source><translation>Timeout</translation></message>
+    <message><source>Detect SDK</source><translation>Detect SDK</translation></message>
+    <message><source>SDK Directory</source><translation>SDK Directory</translation></message>
+    <message><source>Config Source</source><translation>Config Source</translation></message>
+    <message><source>Auto Isolate</source><translation>Auto Isolate</translation></message>
+    <message><source>Working Copy</source><translation>Working Copy</translation></message>
+    <message><source>Local Path &amp; Dependency Diagnostics</source><translation>Local Path &amp; Dependency Diagnostics</translation></message>
+    <message><source>SDK-Reported Detector Modes</source><translation>SDK-Reported Detector Modes</translation></message>
+    <message><source>Description</source><translation>Description</translation></message>
+    <message><source>Resolution</source><translation>Resolution</translation></message>
+    <message><source>Binning</source><translation>Binning</translation></message>
+    <message><source>Bits</source><translation>Bits</translation></message>
+    <message><source>Nom / Max FPS</source><translation>Nom / Max FPS</translation></message>
+    <message><source>Triggers</source><translation>Triggers</translation></message>
+    <message><source>Active Mode</source><translation>Active Mode</translation></message>
+    <message><source>Calibration State</source><translation>Calibration State</translation></message>
+    <message><source>Offset Median</source><translation>Offset Median</translation></message>
+    <message><source>Gain Median</source><translation>Gain Median</translation></message>
+    <message><source>1. Prepare</source><translation>1. Prepare</translation></message>
+    <message><source>Select calibration frame count &amp; start routine</source><translation>Select calibration frame count &amp; start routine</translation></message>
+    <message><source>2. Acquire Flat / Dark</source><translation>2. Acquire Flat / Dark</translation></message>
+    <message><source>Operator confirms X-Ray ON / OFF stages</source><translation>Operator confirms X-Ray ON / OFF stages</translation></message>
+    <message><source>3. Commit Template</source><translation>3. Commit Template</translation></message>
+    <message><source>VCP writes active mode calibration maps</source><translation>VCP writes active mode calibration maps</translation></message>
+    <message><source>Calibration Routine</source><translation>Calibration Routine</translation></message>
+    <message><source>Frames per Stage</source><translation>Frames per Stage</translation></message>
+    <message><source> frames</source><translation> frames</translation></message>
+    <message><source>Offset calibration runs with X-ray OFF. Interactive Gain calibration guides you through Flat Field (X-Ray ON) and Dark Field (X-Ray OFF) without automatic tube control.</source><translation>Offset calibration runs with X-ray OFF. Interactive Gain calibration guides you through Flat Field (X-Ray ON) and Dark Field (X-Ray OFF) without automatic tube control.</translation></message>
+    <message><source>Run Offset (Dark)</source><translation>Run Offset (Dark)</translation></message>
+    <message><source>Run Interactive Gain</source><translation>Run Interactive Gain</translation></message>
+    <message><source>Cancel Calibration</source><translation>Cancel Calibration</translation></message>
+    <message><source>Interactive X-Ray Handshake</source><translation>Interactive X-Ray Handshake</translation></message>
+    <message><source>Confirm X-Ray ON</source><translation>Confirm X-Ray ON</translation></message>
+    <message><source>Confirm X-Ray OFF</source><translation>Confirm X-Ray OFF</translation></message>
+    <message><source>Offline Template Package Transfer</source><translation>Offline Template Package Transfer</translation></message>
+    <message><source>Template Type</source><translation>Template Type</translation></message>
+    <message><source>Offset Calibration Map</source><translation>Offset Calibration Map</translation></message>
+    <message><source>Gain Calibration Map</source><translation>Gain Calibration Map</translation></message>
+    <message><source>Defect Pixel Map</source><translation>Defect Pixel Map</translation></message>
+    <message><source>Package Directory</source><translation>Package Directory</translation></message>
+    <message><source>Select or enter template package directory</source><translation>Select or enter template package directory</translation></message>
+    <message><source>SHA-256 digest, detector serial, and mode dimensions are verified automatically on import.</source><translation>SHA-256 digest, detector serial, and mode dimensions are verified automatically on import.</translation></message>
+    <message><source>Export Package</source><translation>Export Package</translation></message>
+    <message><source>Import Package</source><translation>Import Package</translation></message>
+    <message><source>Template &amp; Maintenance Log</source><translation>Template &amp; Maintenance Log</translation></message>
+    <message><source>Select Varex VCP SDK Directory (VirtCp64.dll)</source><translation>Select Varex VCP SDK Directory (VirtCp64.dll)</translation></message>
+    <message><source>Default VirtCp64.dll installation not found; please browse manually.</source><translation>Default VirtCp64.dll installation not found; please browse manually.</translation></message>
+    <message><source>Select Read-Only Varex Configuration Directory (HcpConfig.ini)</source><translation>Select Read-Only Varex Configuration Directory (HcpConfig.ini)</translation></message>
+    <message><source>Select Writable Working Copy Directory</source><translation>Select Writable Working Copy Directory</translation></message>
+    <message><source>Applying and saving Varex 4343HE deployment configuration...</source><translation>Applying and saving Varex 4343HE deployment configuration...</translation></message>
+    <message><source>Varex 4343HE configuration saved</source><translation>Varex 4343HE configuration saved</translation></message>
+    <message><source>Connecting Varex 4343HE detector...</source><translation>Connecting Varex 4343HE detector...</translation></message>
+    <message><source>Varex 4343HE connected</source><translation>Varex 4343HE connected</translation></message>
+    <message><source>Disconnecting Varex 4343HE detector...</source><translation>Disconnecting Varex 4343HE detector...</translation></message>
+    <message><source>Varex 4343HE disconnected</source><translation>Varex 4343HE disconnected</translation></message>
+    <message><source>Querying Varex 4343HE device info and modes...</source><translation>Querying Varex 4343HE device info and modes...</translation></message>
+    <message><source>Varex 4343HE device info refreshed</source><translation>Varex 4343HE device info refreshed</translation></message>
+    <message><source>Confirm Dark Field Calibration</source><translation>Confirm Dark Field Calibration</translation></message>
+    <message><source>Confirm that X-ray emission is completely OFF before starting Offset (Dark Field) calibration?
+Frames to acquire: %1</source><translation>Confirm that X-ray emission is completely OFF before starting Offset (Dark Field) calibration?
+Frames to acquire: %1</translation></message>
+    <message><source>Starting Offset (Dark Field) calibration...</source><translation>Starting Offset (Dark Field) calibration...</translation></message>
+    <message><source>Offset calibration started</source><translation>Offset calibration started</translation></message>
+    <message><source>Confirm Interactive Gain Calibration</source><translation>Confirm Interactive Gain Calibration</translation></message>
+    <message><source>Gain calibration requires two operator-confirmed phases:
+1. Flat field (X-ray ON when prompted)
+2. Dark field (X-ray OFF when prompted)
+
+The detector library does NOT control the X-ray source. Continue?</source><translation>Gain calibration requires two operator-confirmed phases:
+1. Flat field (X-ray ON when prompted)
+2. Dark field (X-ray OFF when prompted)
+
+The detector library does NOT control the X-ray source. Continue?</translation></message>
+    <message><source>Starting interactive Gain calibration...</source><translation>Starting interactive Gain calibration...</translation></message>
+    <message><source>Gain calibration started; follow stage prompts</source><translation>Gain calibration started; follow stage prompts</translation></message>
+    <message><source>Canceling Varex 4343HE calibration...</source><translation>Canceling Varex 4343HE calibration...</translation></message>
+    <message><source>Calibration canceled; verify external X-ray source is OFF</source><translation>Calibration canceled; verify external X-ray source is OFF</translation></message>
+    <message><source>Confirming X-Ray ON for Flat Field stage...</source><translation>Confirming X-Ray ON for Flat Field stage...</translation></message>
+    <message><source>Flat Field acquisition stage confirmed</source><translation>Flat Field acquisition stage confirmed</translation></message>
+    <message><source>Confirming X-Ray OFF for Dark Field stage...</source><translation>Confirming X-Ray OFF for Dark Field stage...</translation></message>
+    <message><source>Dark Field acquisition stage confirmed</source><translation>Dark Field acquisition stage confirmed</translation></message>
+    <message><source>Select Template Package Directory</source><translation>Select Template Package Directory</translation></message>
+    <message><source>Enter a new target package directory path for export.</source><translation>Enter a new target package directory path for export.</translation></message>
+    <message><source>Exporting calibration template package...</source><translation>Exporting calibration template package...</translation></message>
+    <message><source>Calibration template exported to %1</source><translation>Calibration template exported to %1</translation></message>
+    <message><source>Select an existing template package directory to import.</source><translation>Select an existing template package directory to import.</translation></message>
+    <message><source>Confirm Template Import</source><translation>Confirm Template Import</translation></message>
+    <message><source>Import %1 from:
+%2
+
+Existing SDK template will be backed up and restored if validation fails. Continue?</source><translation>Import %1 from:
+%2
+
+Existing SDK template will be backed up and restored if validation fails. Continue?</translation></message>
+    <message><source>Validating and importing calibration template package...</source><translation>Validating and importing calibration template package...</translation></message>
+    <message><source>Calibration template imported and verified</source><translation>Calibration template imported and verified</translation></message>
+    <message><source>Another Varex 4343HE operation is in progress...</source><translation>Another Varex 4343HE operation is in progress...</translation></message>
+    <message><source>No Identity</source><translation>No Identity</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role to edit</source><translation>Requires unlocked Engineer or Admin role to edit</translation></message>
+    <message><source>Disconnect 4343HE to edit deployment settings</source><translation>Disconnect 4343HE to edit deployment settings</translation></message>
+    <message><source>Mode %1</source><translation>Mode %1</translation></message>
+    <message><source>Connect detector</source><translation>Connect detector</translation></message>
+    <message><source>Available</source><translation>Available</translation></message>
+    <message><source>ADU (Dark Map)</source><translation>ADU (Dark Map)</translation></message>
+    <message><source>TS: %1</source><translation>TS: %1</translation></message>
+    <message><source>No gain map</source><translation>No gain map</translation></message>
+    <message><source>%1  (%2 / %3 frames)</source><translation>%1  (%2 / %3 frames)</translation></message>
+    <message><source>Turn X-ray ON manually via S300 Center, wait for stable kV/µA, then click "Confirm X-Ray ON".</source><translation>Turn X-ray ON manually via S300 Center, wait for stable kV/µA, then click "Confirm X-Ray ON".</translation></message>
+    <message><source>Turn X-ray OFF immediately, verify 0 kV / beam off, then click "Confirm X-Ray OFF".</source><translation>Turn X-ray OFF immediately, verify 0 kV / beam off, then click "Confirm X-Ray OFF".</translation></message>
+    <message><source>Calibration failed; verify X-ray source is OFF before retrying.</source><translation>Calibration failed; verify X-ray source is OFF before retrying.</translation></message>
+    <message><source>Acquiring calibration frames; keep beam and detector geometry stationary.</source><translation>Acquiring calibration frames; keep beam and detector geometry stationary.</translation></message>
+    <message><source>Ready for calibration. Select frames per stage and start Offset or Interactive Gain.</source><translation>Ready for calibration. Select frames per stage and start Offset or Interactive Gain.</translation></message>
+    <message><source>Connect Varex 4343HE before starting hardware calibration.</source><translation>Connect Varex 4343HE before starting hardware calibration.</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

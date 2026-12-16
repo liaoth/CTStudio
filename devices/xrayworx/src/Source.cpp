@@ -87,16 +87,13 @@ struct Source::Impl {
         {
             std::lock_guard lock(mutex);
             shuttingDown = true;
-        }
-        if (backend) {
-            backend->requestInterrupt();
+            if (backend) {
+                backend->requestInterrupt();
+            }
         }
         changed.notify_all();
         if (worker.joinable()) {
             worker.join();
-        }
-        if (backend) {
-            backend->setTelemetryPublishCallback({});
         }
     }
 
@@ -412,7 +409,10 @@ struct Source::Impl {
             }
         } catch (...) {
         }
-        // Destroy COM/SDK backend strictly on the owning STA thread before CoUninitialize.
+        // Clear callback and destroy COM/SDK backend strictly on the owning STA thread before CoUninitialize.
+        if (backend) {
+            backend->setTelemetryPublishCallback({});
+        }
         backend.reset();
 #ifdef _WIN32
         if (comOwnsInit) {

@@ -120,6 +120,36 @@ void CalibrationCatalog::initializeSimulationDefaults(
     impl_->autoExposureProfiles[demo.id]=std::move(demo);
 }
 
+void CalibrationCatalog::updateExpectedSourceSerial(SourceId source,
+                                                    const std::string &serial) {
+    if (serial.empty()) return;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for (auto &prof : impl_->profiles) {
+        if (pairSource(prof.pair) != source) continue;
+        const std::string prev = prof.expectedSourceSerial;
+        prof.expectedSourceSerial = serial;
+        auto it = impl_->calibrations.find({prof.pair, prof.calibrationVersion});
+        if (it != impl_->calibrations.end() && it->second.sourceSerial == prev) {
+            it->second.sourceSerial = serial;
+        }
+    }
+}
+
+void CalibrationCatalog::updateExpectedDetectorSerial(DetectorId detector,
+                                                      const std::string &serial) {
+    if (serial.empty()) return;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for (auto &prof : impl_->profiles) {
+        if (pairDetector(prof.pair) != detector) continue;
+        const std::string prev = prof.expectedDetectorSerial;
+        prof.expectedDetectorSerial = serial;
+        auto it = impl_->calibrations.find({prof.pair, prof.calibrationVersion});
+        if (it != impl_->calibrations.end() && it->second.detectorSerial == prev) {
+            it->second.detectorSerial = serial;
+        }
+    }
+}
+
 std::vector<aeos::Profile> CalibrationCatalog::autoExposureProfiles(PairId pair) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::vector<aeos::Profile> out;

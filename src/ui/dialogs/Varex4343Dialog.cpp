@@ -8,9 +8,10 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
-#include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -26,6 +27,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <filesystem>
 
 namespace ct {
@@ -87,6 +89,41 @@ QString friendlyConnectionState(acq::ConnectionState state) {
     return QCoreApplication::translate("CtStudio", "Unknown");
 }
 
+QFrame *makeMetricTile(const QString &caption, QLabel **outValue, QLabel **outSub, QWidget *parent) {
+    auto *tile = new QFrame(parent);
+    tile->setObjectName(QStringLiteral("MetricTile"));
+    auto *col = new QVBoxLayout(tile);
+    col->setContentsMargins(12, 10, 12, 10);
+    col->setSpacing(3);
+    auto *lbl = new QLabel(caption, tile);
+    lbl->setObjectName(QStringLiteral("MetricTileLabel"));
+    auto *val = new QLabel(QStringLiteral("—"), tile);
+    val->setObjectName(QStringLiteral("MetricTileValue"));
+    auto *sub = new QLabel(QStringLiteral("—"), tile);
+    sub->setObjectName(QStringLiteral("MetricTileSub"));
+    col->addWidget(lbl);
+    col->addWidget(val);
+    col->addWidget(sub);
+    if (outValue) *outValue = val;
+    if (outSub) *outSub = sub;
+    return tile;
+}
+
+QFrame *makeStepPill(const QString &title, const QString &desc, QWidget *parent) {
+    auto *pill = new QFrame(parent);
+    pill->setObjectName(QStringLiteral("StepPill"));
+    auto *col = new QVBoxLayout(pill);
+    col->setContentsMargins(10, 7, 10, 7);
+    col->setSpacing(2);
+    auto *t = new QLabel(title, pill);
+    t->setObjectName(QStringLiteral("StepPillTitle"));
+    auto *d = new QLabel(desc, pill);
+    d->setObjectName(QStringLiteral("StepPillDesc"));
+    col->addWidget(t);
+    col->addWidget(d);
+    return pill;
+}
+
 } // namespace
 
 Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *parent)
@@ -94,162 +131,175 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
     setObjectName(QStringLiteral("Varex4343Dialog"));
     setWindowTitle(QCoreApplication::translate("CtStudio", "Varex 4343HE Detector Center"));
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    resize(960, 660);
-    setMinimumSize(780, 540);
+    resize(1000, 640);
+    setMinimumSize(820, 560);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
+    root->setSpacing(10);
 
-    // Top status card
-    auto *headerCard = new QFrame(this);
-    headerCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *headerLayout = new QVBoxLayout(headerCard);
-    ui::bindStandardLayout(headerLayout, false);
+    // =========================================================================
+    // Hero Header Bar
+    // =========================================================================
+    heroBar_ = new QFrame(this);
+    heroBar_->setObjectName(QStringLiteral("DeviceHeroBar"));
+    auto *heroLayout = new QVBoxLayout(heroBar_);
+    heroLayout->setContentsMargins(14, 10, 14, 10);
+    heroLayout->setSpacing(6);
 
     auto *topRow = new QHBoxLayout;
+    topRow->setContentsMargins(0, 0, 0, 0);
     topRow->setSpacing(8);
-    led_ = new QLabel(headerCard);
+    led_ = new QLabel(heroBar_);
     led_->setObjectName(QStringLiteral("StatusLed"));
-    led_->setFixedSize(10, 10);
     auto *titleLbl = new QLabel(
-        QCoreApplication::translate("CtStudio", "Varex PaxScan 4343HE (Virtual CP)"), headerCard);
-    titleLbl->setObjectName(QStringLiteral("PanelTitle"));
-    modeBadge_ = new QLabel(headerCard);
-    modeBadge_->setObjectName(QStringLiteral("PanelBadge"));
+        QCoreApplication::translate("CtStudio", "Varex PaxScan 4343HE"), heroBar_);
+    titleLbl->setObjectName(QStringLiteral("DeviceHeroTitle"));
+    modeChip_ = new QLabel(heroBar_);
+    modeChip_->setObjectName(QStringLiteral("StatusChip"));
+    stateChip_ = new QLabel(heroBar_);
+    stateChip_->setObjectName(QStringLiteral("StatusChip"));
 
-    connectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Connect"), headerCard);
-    connectBtn_->setProperty("variant", QStringLiteral("primary"));
-    refreshBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Refresh Info"), headerCard);
-    refreshBtn_->setIcon(IconManager::instance().icon(QStringLiteral("arrow_sync")));
+    refreshBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Refresh"), heroBar_);
+    IconManager::instance().bind(refreshBtn_, QStringLiteral("arrow_sync"), 16);
     refreshBtn_->setProperty("variant", QStringLiteral("secondary"));
+    connectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Connect"), heroBar_);
+    connectBtn_->setProperty("variant", QStringLiteral("primary"));
 
-    topRow->addWidget(led_);
-    topRow->addWidget(titleLbl);
-    topRow->addWidget(modeBadge_);
+    topRow->addWidget(led_, 0, Qt::AlignVCenter);
+    topRow->addWidget(titleLbl, 0, Qt::AlignVCenter);
+    topRow->addWidget(modeChip_, 0, Qt::AlignVCenter);
+    topRow->addWidget(stateChip_, 0, Qt::AlignVCenter);
     topRow->addStretch(1);
     topRow->addWidget(refreshBtn_);
     topRow->addWidget(connectBtn_);
-    headerLayout->addLayout(topRow);
+    heroLayout->addLayout(topRow);
 
-    auto *infoRow = new QHBoxLayout;
-    infoRow->setSpacing(16);
-    identityLabel_ = new QLabel(headerCard);
-    identityLabel_->setObjectName(QStringLiteral("PanelValue"));
-    sdkVersionLabel_ = new QLabel(headerCard);
-    sdkVersionLabel_->setObjectName(QStringLiteral("PanelNote"));
-    sdkVersionLabel_->setWordWrap(false);
-    infoRow->addWidget(identityLabel_);
-    infoRow->addWidget(sdkVersionLabel_, 1);
-    headerLayout->addLayout(infoRow);
-    root->addWidget(headerCard);
+    heroMetaLabel_ = new QLabel(heroBar_);
+    heroMetaLabel_->setObjectName(QStringLiteral("DeviceHeroMeta"));
+    heroLayout->addWidget(heroMetaLabel_);
+    root->addWidget(heroBar_);
 
     tabs_ = new QTabWidget(this);
     root->addWidget(tabs_, 1);
 
     // =========================================================================
-    // Tab 1: Connection, Paths & Diagnostics
+    // Tab 0: Connection & Diagnostics
     // =========================================================================
     auto *connTab = new QWidget(tabs_);
     auto *connLayout = new QVBoxLayout(connTab);
     ui::bindStandardLayout(connLayout);
+    connLayout->setSpacing(10);
 
     auto *cfgCard = new QFrame(connTab);
-    cfgCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *cfgForm = new QFormLayout(cfgCard);
-    ui::bindStandardLayout(cfgForm, false);
+    cfgCard->setObjectName(QStringLiteral("SettingsCard"));
+    auto *cfgOuter = new QVBoxLayout(cfgCard);
+    cfgOuter->setContentsMargins(14, 12, 14, 12);
+    cfgOuter->setSpacing(8);
 
+    auto *cfgHead = new QHBoxLayout;
+    auto *cfgTitle = new QLabel(QCoreApplication::translate("CtStudio", "Backend & Directory Deployment"), cfgCard);
+    cfgTitle->setObjectName(QStringLiteral("SettingsCardTitle"));
     realHardwareCheck_ = new QCheckBox(
-        QCoreApplication::translate("CtStudio", "Use real Varex 4343HE hardware (VirtCp64.dll over Ethernet)"),
+        QCoreApplication::translate("CtStudio", "Use real Varex 4343HE hardware (VirtCp64.dll)"),
         cfgCard);
-    cfgForm->addRow(QCoreApplication::translate("CtStudio", "Backend Mode"), realHardwareCheck_);
-
-    auto makeDirRow = [&](QLineEdit *&edit, QPushButton *&browseBtn,
-                          QPushButton *extraBtn = nullptr) {
-        auto *w = new QWidget(cfgCard);
-        auto *row = new QHBoxLayout(w);
-        row->setContentsMargins(0, 0, 0, 0);
-        row->setSpacing(6);
-        edit = new QLineEdit(w);
-        browseBtn = new QPushButton(QCoreApplication::translate("CtStudio", "Browse..."), w);
-        browseBtn->setIcon(IconManager::instance().icon(QStringLiteral("folder_open")));
-        browseBtn->setProperty("variant", QStringLiteral("secondary"));
-        row->addWidget(edit, 1);
-        row->addWidget(browseBtn);
-        if (extraBtn) {
-            extraBtn->setParent(w);
-            row->addWidget(extraBtn);
-        }
-        return w;
-    };
-
-    sdkDetectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Detect SDK"));
-    sdkDetectBtn_->setProperty("variant", QStringLiteral("secondary"));
-    cfgForm->addRow(QCoreApplication::translate("CtStudio", "SDK Directory"),
-                    makeDirRow(sdkDirEdit_, sdkBrowseBtn_, sdkDetectBtn_));
-
-    cfgForm->addRow(QCoreApplication::translate("CtStudio", "Config Source (Read-Only)"),
-                    makeDirRow(configDirEdit_, configBrowseBtn_));
-
-    workAutoBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Auto Isolate"));
-    workAutoBtn_->setProperty("variant", QStringLiteral("secondary"));
-    cfgForm->addRow(QCoreApplication::translate("CtStudio", "Working Copy Directory"),
-                    makeDirRow(workDirEdit_, workBrowseBtn_, workAutoBtn_));
-
-    auto *timeoutWidget = new QWidget(cfgCard);
-    auto *timeoutRow = new QHBoxLayout(timeoutWidget);
-    timeoutRow->setContentsMargins(0, 0, 0, 0);
-    timeoutRow->setSpacing(10);
-    timeoutSpin_ = new QSpinBox(timeoutWidget);
+    auto *toLbl = new QLabel(QCoreApplication::translate("CtStudio", "Timeout"), cfgCard);
+    toLbl->setObjectName(QStringLiteral("PanelField"));
+    timeoutSpin_ = new QSpinBox(cfgCard);
     timeoutSpin_->setRange(1000, 300000);
     timeoutSpin_->setSingleStep(1000);
     timeoutSpin_->setSuffix(QStringLiteral(" ms"));
     timeoutSpin_->setValue(30000);
-    timeoutSpin_->setMaximumWidth(160);
-    editLockHint_ = new QLabel(
-        QCoreApplication::translate("CtStudio", "Disconnect 4343HE to edit deployment settings"),
-        timeoutWidget);
-    editLockHint_->setObjectName(QStringLiteral("PanelNote"));
-    timeoutRow->addWidget(timeoutSpin_);
-    timeoutRow->addWidget(editLockHint_, 1);
-    cfgForm->addRow(QCoreApplication::translate("CtStudio", "Connect Timeout"), timeoutWidget);
+    timeoutSpin_->setMaximumWidth(120);
+    cfgHead->addWidget(cfgTitle);
+    cfgHead->addStretch(1);
+    cfgHead->addWidget(realHardwareCheck_);
+    cfgHead->addSpacing(8);
+    cfgHead->addWidget(toLbl);
+    cfgHead->addWidget(timeoutSpin_);
+    cfgOuter->addLayout(cfgHead);
 
-    auto *cfgBtns = new QHBoxLayout;
-    cfgBtns->setSpacing(8);
-    diagnoseBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Run Path Diagnostics"), cfgCard);
-    diagnoseBtn_->setIcon(IconManager::instance().icon(QStringLiteral("shield")));
+    auto *pathGrid = new QGridLayout;
+    pathGrid->setContentsMargins(0, 0, 0, 0);
+    pathGrid->setHorizontalSpacing(8);
+    pathGrid->setVerticalSpacing(6);
+
+    auto addPathRow = [&](int row, const QString &label, QLineEdit *&edit,
+                          QPushButton *&browseBtn, QPushButton *extraBtn = nullptr) {
+        auto *lbl = new QLabel(label, cfgCard);
+        lbl->setObjectName(QStringLiteral("PanelField"));
+        edit = new QLineEdit(cfgCard);
+        browseBtn = new QPushButton(QCoreApplication::translate("CtStudio", "Browse..."), cfgCard);
+        IconManager::instance().bind(browseBtn, QStringLiteral("folder_open"), 16);
+        browseBtn->setProperty("variant", QStringLiteral("secondary"));
+        pathGrid->addWidget(lbl, row, 0);
+        pathGrid->addWidget(edit, row, 1);
+        pathGrid->addWidget(browseBtn, row, 2);
+        if (extraBtn) {
+            extraBtn->setParent(cfgCard);
+            pathGrid->addWidget(extraBtn, row, 3);
+        }
+    };
+
+    sdkDetectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Detect SDK"));
+    sdkDetectBtn_->setProperty("variant", QStringLiteral("secondary"));
+    addPathRow(0, QCoreApplication::translate("CtStudio", "SDK Directory"), sdkDirEdit_, sdkBrowseBtn_, sdkDetectBtn_);
+    addPathRow(1, QCoreApplication::translate("CtStudio", "Config Source"), configDirEdit_, configBrowseBtn_);
+    workAutoBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Auto Isolate"));
+    workAutoBtn_->setProperty("variant", QStringLiteral("secondary"));
+    addPathRow(2, QCoreApplication::translate("CtStudio", "Working Copy"), workDirEdit_, workBrowseBtn_, workAutoBtn_);
+    pathGrid->setColumnStretch(1, 1);
+    cfgOuter->addLayout(pathGrid);
+
+    editLockCallout_ = new QFrame(cfgCard);
+    editLockCallout_->setObjectName(QStringLiteral("DeviceCallout"));
+    auto *lockRow = new QHBoxLayout(editLockCallout_);
+    lockRow->setContentsMargins(10, 6, 10, 6);
+    lockRow->setSpacing(8);
+    editLockHint_ = new QLabel(editLockCallout_);
+    editLockHint_->setObjectName(QStringLiteral("PanelNote"));
+    editLockHint_->setWordWrap(true);
+    diagnoseBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Run Diagnostics"), editLockCallout_);
+    IconManager::instance().bind(diagnoseBtn_, QStringLiteral("shield"), 16);
     diagnoseBtn_->setProperty("variant", QStringLiteral("secondary"));
-    applyConfigBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Apply & Save Deployment Config"), cfgCard);
+    applyConfigBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply && Save"), editLockCallout_);
     applyConfigBtn_->setProperty("variant", QStringLiteral("primary"));
-    cfgBtns->addWidget(diagnoseBtn_);
-    cfgBtns->addStretch(1);
-    cfgBtns->addWidget(applyConfigBtn_);
-    cfgForm->addRow(cfgBtns);
+    lockRow->addWidget(editLockHint_, 1);
+    lockRow->addWidget(diagnoseBtn_);
+    lockRow->addWidget(applyConfigBtn_);
+    cfgOuter->addWidget(editLockCallout_);
     connLayout->addWidget(cfgCard);
 
+    // Lower section: Diagnostics table + Modes table in clean cards
+    auto *diagCard = new QFrame(connTab);
+    diagCard->setObjectName(QStringLiteral("SettingsCard"));
+    auto *diagCol = new QVBoxLayout(diagCard);
+    diagCol->setContentsMargins(14, 10, 14, 10);
+    diagCol->setSpacing(6);
     auto *diagTitle = new QLabel(
-        QCoreApplication::translate("CtStudio", "Local Path & Dependency Diagnostics (Read-Only, Never Connects)"),
-        connTab);
-    diagTitle->setObjectName(QStringLiteral("PanelSubtitle"));
-    connLayout->addWidget(diagTitle);
-
+        QCoreApplication::translate("CtStudio", "Local Path & Dependency Diagnostics"), diagCard);
+    diagTitle->setObjectName(QStringLiteral("SectionHeading"));
     diagTable_ = ui::createStandardTable(
         {QCoreApplication::translate("CtStudio", "Check"),
          QCoreApplication::translate("CtStudio", "Status"),
          QCoreApplication::translate("CtStudio", "Details")},
-        connTab);
+        diagCard);
     diagTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     diagTable_->horizontalHeader()->setStretchLastSection(true);
-    diagTable_->setMinimumHeight(110);
-    detail::panels::bindScaledTableColumns(diagTable_, {150, 82}, this);
-    connLayout->addWidget(diagTable_, 1);
+    diagTable_->setFixedHeight(124);
+    detail::panels::bindScaledTableColumns(diagTable_, {160, 86}, this);
+    diagCol->addWidget(diagTitle);
+    diagCol->addWidget(diagTable_);
+    connLayout->addWidget(diagCard);
 
+    auto *modesCard = new QFrame(connTab);
+    modesCard->setObjectName(QStringLiteral("SettingsCard"));
+    auto *modesCol = new QVBoxLayout(modesCard);
+    modesCol->setContentsMargins(14, 10, 14, 10);
+    modesCol->setSpacing(6);
     auto *modesTitle = new QLabel(
-        QCoreApplication::translate("CtStudio", "SDK-Reported Detector Modes"), connTab);
-    modesTitle->setObjectName(QStringLiteral("PanelSubtitle"));
-    connLayout->addWidget(modesTitle);
-
+        QCoreApplication::translate("CtStudio", "SDK-Reported Detector Modes"), modesCard);
+    modesTitle->setObjectName(QStringLiteral("SectionHeading"));
     modesTable_ = ui::createStandardTable(
         {QCoreApplication::translate("CtStudio", "Mode"),
          QCoreApplication::translate("CtStudio", "Description"),
@@ -259,182 +309,236 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
          QCoreApplication::translate("CtStudio", "Gain"),
          QCoreApplication::translate("CtStudio", "Nom / Max FPS"),
          QCoreApplication::translate("CtStudio", "Triggers")},
-        connTab);
+        modesCard);
     modesTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     modesTable_->horizontalHeader()->setStretchLastSection(true);
-    modesTable_->setMinimumHeight(110);
-    detail::panels::bindScaledTableColumns(modesTable_, {44, 160, 78, 56, 40, 46, 90}, this);
-    connLayout->addWidget(modesTable_, 1);
+    modesTable_->setMinimumHeight(112);
+    detail::panels::bindScaledTableColumns(modesTable_, {54, 195, 102, 66, 48, 58, 104}, this);
+    modesCol->addWidget(modesTitle);
+    modesCol->addWidget(modesTable_, 1);
+    connLayout->addWidget(modesCard, 1);
 
     tabs_->addTab(connTab, QCoreApplication::translate("CtStudio", "Connection & Diagnostics"));
 
     // =========================================================================
-    // Tab 2: Hardware Calibration (Offset & Interactive Gain)
+    // Tab 1: Hardware Calibration (KPI Tiles + 3-Step Workflow + Split Controls)
     // =========================================================================
     auto *calTab = new QWidget(tabs_);
     auto *calLayout = new QVBoxLayout(calTab);
     ui::bindStandardLayout(calLayout);
+    calLayout->setSpacing(10);
 
-    auto *calInfoCard = new QFrame(calTab);
-    calInfoCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *calInfoForm = new QFormLayout(calInfoCard);
-    ui::bindStandardLayout(calInfoForm, false);
+    auto *calKpiRow = new QHBoxLayout;
+    calKpiRow->setContentsMargins(0, 0, 0, 0);
+    calKpiRow->setSpacing(10);
+    calModeTile_ = makeMetricTile(QCoreApplication::translate("CtStudio", "Active Mode"), &calModeVal_, &calModeSub_, calTab);
+    calStatusTile_ = makeMetricTile(QCoreApplication::translate("CtStudio", "Calibration State"), &calStatusVal_, &calStatusSub_, calTab);
+    calOffsetTile_ = makeMetricTile(QCoreApplication::translate("CtStudio", "Offset Median"), &calOffsetVal_, &calOffsetSub_, calTab);
+    calGainTile_ = makeMetricTile(QCoreApplication::translate("CtStudio", "Gain Median"), &calGainVal_, &calGainSub_, calTab);
+    calKpiRow->addWidget(calModeTile_, 1);
+    calKpiRow->addWidget(calStatusTile_, 1);
+    calKpiRow->addWidget(calOffsetTile_, 1);
+    calKpiRow->addWidget(calGainTile_, 1);
+    calLayout->addLayout(calKpiRow);
 
-    calModeLabel_ = new QLabel(calInfoCard);
-    calModeLabel_->setObjectName(QStringLiteral("PanelValue"));
-    calStatusLabel_ = new QLabel(calInfoCard);
-    calStatusLabel_->setObjectName(QStringLiteral("PanelValue"));
-    calMetricsLabel_ = new QLabel(calInfoCard);
-    calMetricsLabel_->setObjectName(QStringLiteral("PanelValue"));
-    calMetricsLabel_->setWordWrap(true);
+    // 3-Step Visual Calibration Progress Strip
+    auto *stepRow = new QHBoxLayout;
+    stepRow->setContentsMargins(0, 0, 0, 0);
+    stepRow->setSpacing(10);
+    stepPill1_ = makeStepPill(
+        QCoreApplication::translate("CtStudio", "1. Prepare"),
+        QCoreApplication::translate("CtStudio", "Select calibration frame count & start routine"),
+        calTab);
+    stepPill2_ = makeStepPill(
+        QCoreApplication::translate("CtStudio", "2. Acquire Flat / Dark"),
+        QCoreApplication::translate("CtStudio", "Operator confirms X-Ray ON / OFF stages"),
+        calTab);
+    stepPill3_ = makeStepPill(
+        QCoreApplication::translate("CtStudio", "3. Commit Template"),
+        QCoreApplication::translate("CtStudio", "VCP writes active mode calibration maps"),
+        calTab);
+    stepRow->addWidget(stepPill1_, 1);
+    stepRow->addWidget(stepPill2_, 1);
+    stepRow->addWidget(stepPill3_, 1);
+    calLayout->addLayout(stepRow);
 
-    calInfoForm->addRow(QCoreApplication::translate("CtStudio", "Selected Mode"), calModeLabel_);
-    calInfoForm->addRow(QCoreApplication::translate("CtStudio", "SDK Calibration Status"), calStatusLabel_);
-    calInfoForm->addRow(QCoreApplication::translate("CtStudio", "Calibration Metrics"), calMetricsLabel_);
-    calLayout->addWidget(calInfoCard);
+    // Split Row: Left = Start/Cancel Calibration, Right = Interactive Handshake & Progress
+    auto *calSplit = new QHBoxLayout;
+    calSplit->setContentsMargins(0, 0, 0, 0);
+    calSplit->setSpacing(10);
 
     auto *calCtrlCard = new QFrame(calTab);
-    calCtrlCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *calCtrlLayout = new QVBoxLayout(calCtrlCard);
-    ui::bindStandardLayout(calCtrlLayout, false);
+    calCtrlCard->setObjectName(QStringLiteral("SettingsCard"));
+    auto *calCtrlCol = new QVBoxLayout(calCtrlCard);
+    calCtrlCol->setContentsMargins(14, 12, 14, 12);
+    calCtrlCol->setSpacing(10);
 
-    auto *safetyNote = new QLabel(
-        QCoreApplication::translate(
-            "CtStudio",
-            "Safety Notice: Varex 4343HE library never controls X-ray emission. "
-            "Ensure X-ray is OFF before starting Offset (Dark Field) calibration. "
-            "During Gain calibration, manually control external X-ray ON/OFF only when prompted."),
-        calCtrlCard);
-    safetyNote->setObjectName(QStringLiteral("PanelNote"));
-    safetyNote->setWordWrap(true);
-    calCtrlLayout->addWidget(safetyNote);
+    auto *calCtrlTitle = new QLabel(QCoreApplication::translate("CtStudio", "Calibration Routine"), calCtrlCard);
+    calCtrlTitle->setObjectName(QStringLiteral("SettingsCardTitle"));
+    calCtrlCol->addWidget(calCtrlTitle);
 
     auto *framesRow = new QHBoxLayout;
     framesRow->setSpacing(8);
-    framesRow->addWidget(new QLabel(QCoreApplication::translate("CtStudio", "Calibration Frames:"), calCtrlCard));
+    auto *framesLbl = new QLabel(QCoreApplication::translate("CtStudio", "Frames per Stage"), calCtrlCard);
+    framesLbl->setObjectName(QStringLiteral("PanelField"));
     calFramesSpin_ = new QSpinBox(calCtrlCard);
-    calFramesSpin_->setRange(4, 256);
+    calFramesSpin_->setRange(1, 256);
     calFramesSpin_->setValue(16);
-    framesRow->addWidget(calFramesSpin_);
-    framesRow->addStretch(1);
-    calCtrlLayout->addLayout(framesRow);
+    calFramesSpin_->setSuffix(QCoreApplication::translate("CtStudio", " frames"));
+    framesRow->addWidget(framesLbl);
+    framesRow->addWidget(calFramesSpin_, 1);
+    calCtrlCol->addLayout(framesRow);
 
+    auto *calNote = new QLabel(
+        QCoreApplication::translate("CtStudio",
+            "Offset calibration runs with X-ray OFF. Interactive Gain calibration guides you through Flat Field (X-Ray ON) and Dark Field (X-Ray OFF) without automatic tube control."),
+        calCtrlCard);
+    calNote->setObjectName(QStringLiteral("PanelNote"));
+    calNote->setWordWrap(true);
+    calCtrlCol->addWidget(calNote);
+
+    calCtrlCol->addStretch(1);
     auto *startRow = new QHBoxLayout;
     startRow->setSpacing(8);
-    startOffsetBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Start Offset Calibration (Dark Field)"), calCtrlCard);
+    startOffsetBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Run Offset (Dark)"), calCtrlCard);
     startOffsetBtn_->setProperty("variant", QStringLiteral("secondary"));
-    startGainBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Start Gain Calibration (Interactive)"), calCtrlCard);
+    startGainBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Run Interactive Gain"), calCtrlCard);
     startGainBtn_->setProperty("variant", QStringLiteral("primary"));
-    cancelCalBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Cancel Calibration"), calCtrlCard);
+    startRow->addWidget(startOffsetBtn_, 1);
+    startRow->addWidget(startGainBtn_, 1);
+    calCtrlCol->addLayout(startRow);
+
+    cancelCalBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Cancel Calibration"), calCtrlCard);
     ui::styleStopButton(cancelCalBtn_);
-    startRow->addWidget(startOffsetBtn_);
-    startRow->addWidget(startGainBtn_);
-    startRow->addWidget(cancelCalBtn_);
-    calCtrlLayout->addLayout(startRow);
-    calLayout->addWidget(calCtrlCard);
+    calCtrlCol->addWidget(cancelCalBtn_);
 
     auto *progCard = new QFrame(calTab);
-    progCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *progLayout = new QVBoxLayout(progCard);
-    ui::bindStandardLayout(progLayout, false);
+    progCard->setObjectName(QStringLiteral("SettingsCard"));
+    auto *progCol = new QVBoxLayout(progCard);
+    progCol->setContentsMargins(14, 12, 14, 12);
+    progCol->setSpacing(10);
 
-    calStageLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "Stage: Idle"), progCard);
-    calStageLabel_->setObjectName(QStringLiteral("PanelValue"));
+    auto *progTitle = new QLabel(QCoreApplication::translate("CtStudio", "Interactive X-Ray Handshake"), progCard);
+    progTitle->setObjectName(QStringLiteral("SettingsCardTitle"));
+    progCol->addWidget(progTitle);
+
+    calStageLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "Idle"), progCard);
+    calStageLabel_->setObjectName(QStringLiteral("PanelMonoValue"));
     calProgressBar_ = new QProgressBar(progCard);
     calProgressBar_->setRange(0, 100);
     calProgressBar_->setValue(0);
+    progCol->addWidget(calStageLabel_);
+    progCol->addWidget(calProgressBar_);
 
+    calCallout_ = new QFrame(progCard);
+    calCallout_->setObjectName(QStringLiteral("DeviceCallout"));
+    auto *calCallLay = new QVBoxLayout(calCallout_);
+    calCallLay->setContentsMargins(10, 8, 10, 8);
+    calGuidanceLabel_ = new QLabel(calCallout_);
+    calGuidanceLabel_->setObjectName(QStringLiteral("PanelNote"));
+    calGuidanceLabel_->setWordWrap(true);
+    calCallLay->addWidget(calGuidanceLabel_);
+    progCol->addWidget(calCallout_);
+
+    progCol->addStretch(1);
     auto *confirmRow = new QHBoxLayout;
     confirmRow->setSpacing(8);
-    confirmXRayOnBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Confirm X-Ray ON (Start Flat Field)"), progCard);
+    confirmXRayOnBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Confirm X-Ray ON"), progCard);
+    IconManager::instance().bind(confirmXRayOnBtn_, QStringLiteral("flash"), 16);
     confirmXRayOnBtn_->setProperty("variant", QStringLiteral("primary"));
-    confirmXRayOffBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Confirm X-Ray OFF (Start Dark Field)"), progCard);
+    confirmXRayOffBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Confirm X-Ray OFF"), progCard);
     confirmXRayOffBtn_->setProperty("variant", QStringLiteral("secondary"));
-    confirmRow->addWidget(confirmXRayOnBtn_);
-    confirmRow->addWidget(confirmXRayOffBtn_);
+    confirmRow->addWidget(confirmXRayOnBtn_, 1);
+    confirmRow->addWidget(confirmXRayOffBtn_, 1);
+    progCol->addLayout(confirmRow);
 
-    progLayout->addWidget(calStageLabel_);
-    progLayout->addWidget(calProgressBar_);
-    progLayout->addLayout(confirmRow);
-    calLayout->addWidget(progCard);
-    calLayout->addStretch(1);
+    calSplit->addWidget(calCtrlCard, 5);
+    calSplit->addWidget(progCard, 5);
+    calLayout->addLayout(calSplit, 1);
 
     tabs_->addTab(calTab, QCoreApplication::translate("CtStudio", "Hardware Calibration"));
 
     // =========================================================================
-    // Tab 3: Calibration Templates (Offset / Gain / Defect)
+    // Tab 2: Calibration Templates
     // =========================================================================
     auto *tplTab = new QWidget(tabs_);
     auto *tplLayout = new QVBoxLayout(tplTab);
     ui::bindStandardLayout(tplLayout);
+    tplLayout->setSpacing(10);
 
     auto *tplCard = new QFrame(tplTab);
-    tplCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *tplForm = new QFormLayout(tplCard);
-    ui::bindStandardLayout(tplForm, false);
+    tplCard->setObjectName(QStringLiteral("SettingsCard"));
+    auto *tplCol = new QVBoxLayout(tplCard);
+    tplCol->setContentsMargins(14, 12, 14, 12);
+    tplCol->setSpacing(10);
 
-    auto *tplNote = new QLabel(
-        QCoreApplication::translate(
-            "CtStudio",
-            "Template packages store manifest.txt + template.bin bound to detector MAC, mode, and resolution. "
-            "Export requires a new non-existing directory. Import verifies identity/mode, backs up current SDK "
-            "data, verifies readback, and rolls back automatically on failure."),
-        tplCard);
-    tplNote->setObjectName(QStringLiteral("PanelNote"));
-    tplNote->setWordWrap(true);
-    tplForm->addRow(tplNote);
+    auto *tplTitle = new QLabel(QCoreApplication::translate("CtStudio", "Offline Template Package Transfer"), tplCard);
+    tplTitle->setObjectName(QStringLiteral("SettingsCardTitle"));
+    tplCol->addWidget(tplTitle);
 
+    auto *tplGrid = new QGridLayout;
+    tplGrid->setContentsMargins(0, 0, 0, 0);
+    tplGrid->setHorizontalSpacing(8);
+    tplGrid->setVerticalSpacing(8);
+
+    auto *kindLbl = new QLabel(QCoreApplication::translate("CtStudio", "Template Type"), tplCard);
+    kindLbl->setObjectName(QStringLiteral("PanelField"));
     templateKindCombo_ = new QComboBox(tplCard);
     detail::panels::configureFlexibleCombo(templateKindCombo_);
-    templateKindCombo_->addItem(QCoreApplication::translate("CtStudio", "Offset Template"),
+    templateKindCombo_->addItem(QCoreApplication::translate("CtStudio", "Offset Calibration Map"),
                                 static_cast<int>(acq::DetectorTemplateKind::Offset));
-    templateKindCombo_->addItem(QCoreApplication::translate("CtStudio", "Gain Template"),
+    templateKindCombo_->addItem(QCoreApplication::translate("CtStudio", "Gain Calibration Map"),
                                 static_cast<int>(acq::DetectorTemplateKind::Gain));
-    templateKindCombo_->addItem(QCoreApplication::translate("CtStudio", "Defect (Bad Pixel) Template"),
+    templateKindCombo_->addItem(QCoreApplication::translate("CtStudio", "Defect Pixel Map"),
                                 static_cast<int>(acq::DetectorTemplateKind::Defect));
-    tplForm->addRow(QCoreApplication::translate("CtStudio", "Template Kind"), templateKindCombo_);
 
-    auto *tplDirWidget = new QWidget(tplCard);
-    auto *tplDirRow = new QHBoxLayout(tplDirWidget);
-    tplDirRow->setContentsMargins(0, 0, 0, 0);
-    tplDirRow->setSpacing(6);
-    templateDirEdit_ = new QLineEdit(tplDirWidget);
-    templateDirEdit_->setPlaceholderText(
-        QCoreApplication::translate("CtStudio", "Select or enter template package directory path..."));
-    templateBrowseBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Browse..."), tplDirWidget);
-    templateBrowseBtn_->setIcon(IconManager::instance().icon(QStringLiteral("folder_open")));
+    auto *dirLbl = new QLabel(QCoreApplication::translate("CtStudio", "Package Directory"), tplCard);
+    dirLbl->setObjectName(QStringLiteral("PanelField"));
+    templateDirEdit_ = new QLineEdit(tplCard);
+    templateDirEdit_->setPlaceholderText(QCoreApplication::translate("CtStudio", "Select or enter template package directory"));
+    templateBrowseBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Browse..."), tplCard);
+    IconManager::instance().bind(templateBrowseBtn_, QStringLiteral("folder_open"), 16);
     templateBrowseBtn_->setProperty("variant", QStringLiteral("secondary"));
-    tplDirRow->addWidget(templateDirEdit_, 1);
-    tplDirRow->addWidget(templateBrowseBtn_);
-    tplForm->addRow(QCoreApplication::translate("CtStudio", "Package Directory"), tplDirWidget);
+
+    tplGrid->addWidget(kindLbl, 0, 0);
+    tplGrid->addWidget(templateKindCombo_, 0, 1, 1, 2);
+    tplGrid->addWidget(dirLbl, 1, 0);
+    tplGrid->addWidget(templateDirEdit_, 1, 1);
+    tplGrid->addWidget(templateBrowseBtn_, 1, 2);
+    tplGrid->setColumnStretch(1, 1);
+    tplCol->addLayout(tplGrid);
 
     auto *tplBtns = new QHBoxLayout;
     tplBtns->setSpacing(8);
-    exportTemplateBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Export Template Package"), tplCard);
+    auto *tplHint = new QLabel(
+        QCoreApplication::translate("CtStudio", "SHA-256 digest, detector serial, and mode dimensions are verified automatically on import."),
+        tplCard);
+    tplHint->setObjectName(QStringLiteral("PanelNote"));
+    tplHint->setWordWrap(true);
+    exportTemplateBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Export Package"), tplCard);
     exportTemplateBtn_->setProperty("variant", QStringLiteral("secondary"));
-    importTemplateBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Import Template Package"), tplCard);
+    importTemplateBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Import Package"), tplCard);
     importTemplateBtn_->setProperty("variant", QStringLiteral("primary"));
+    tplBtns->addWidget(tplHint, 1);
     tplBtns->addWidget(exportTemplateBtn_);
     tplBtns->addWidget(importTemplateBtn_);
-    tplBtns->addStretch(1);
-    tplForm->addRow(tplBtns);
+    tplCol->addLayout(tplBtns);
     tplLayout->addWidget(tplCard);
 
-    auto *logTitle = new QLabel(
-        QCoreApplication::translate("CtStudio", "Template & Maintenance Log"), tplTab);
-    logTitle->setObjectName(QStringLiteral("PanelSubtitle"));
-    tplLayout->addWidget(logTitle);
-
-    templateLog_ = new QPlainTextEdit(tplTab);
+    auto *logCard = new QFrame(tplTab);
+    logCard->setObjectName(QStringLiteral("SettingsCard"));
+    auto *logCol = new QVBoxLayout(logCard);
+    logCol->setContentsMargins(14, 10, 14, 10);
+    logCol->setSpacing(6);
+    auto *logTitle = new QLabel(QCoreApplication::translate("CtStudio", "Template & Maintenance Log"), logCard);
+    logTitle->setObjectName(QStringLiteral("SectionHeading"));
+    templateLog_ = new QPlainTextEdit(logCard);
+    templateLog_->setObjectName(QStringLiteral("DeviceLogView"));
     templateLog_->setReadOnly(true);
-    tplLayout->addWidget(templateLog_, 1);
+    templateLog_->setMaximumBlockCount(300);
+    logCol->addWidget(logTitle);
+    logCol->addWidget(templateLog_, 1);
+    tplLayout->addWidget(logCard, 1);
 
     tabs_->addTab(tplTab, QCoreApplication::translate("CtStudio", "Calibration Templates"));
 
@@ -514,13 +618,8 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
         runLocalDiagnostics();
     });
 
-    connect(realHardwareCheck_, &QCheckBox::toggled, this, [this](bool) {
-        runLocalDiagnostics();
-    });
-
-    connect(diagnoseBtn_, &QPushButton::clicked, this, [this]() {
-        runLocalDiagnostics();
-    });
+    connect(realHardwareCheck_, &QCheckBox::toggled, this, [this](bool) { runLocalDiagnostics(); });
+    connect(diagnoseBtn_, &QPushButton::clicked, this, [this]() { runLocalDiagnostics(); });
 
     connect(applyConfigBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
@@ -803,91 +902,96 @@ void Varex4343Dialog::refreshFromRuntime() {
     const bool canEngineer = !runtime_->devices().isSessionLocked() &&
                              runtime_->devices().currentRole() != acq::UserRole::Operator;
 
+    // Hero Header Bar
+    ui::setPropertyIfChanged(
+        heroBar_, "heroState",
+        faulted ? QStringLiteral("fault")
+                : (calibrating ? QStringLiteral("warn")
+                               : (connected ? QStringLiteral("ready") : QStringLiteral("warn"))));
+    ui::setPropertyIfChanged(
+        led_, "status",
+        faulted ? QStringLiteral("fault")
+                : (connected ? QStringLiteral("ready") : QStringLiteral("demo")));
+
     ui::setTextIfChanged(
-        modeBadge_,
-        snap.identity.simulated
-            ? QCoreApplication::translate("CtStudio", "Simulated")
-            : QCoreApplication::translate("CtStudio", "Real Hardware"));
-    ui::setTextIfChanged(
-        identityLabel_,
-        QStringLiteral("%1 · %2")
-            .arg(snap.identity.serialNumber.empty()
-                     ? QCoreApplication::translate("CtStudio", "No Identity")
-                     : QString::fromStdString(snap.identity.serialNumber),
-                 friendlyConnectionState(snap.connection)));
+        modeChip_,
+        snap.identity.simulated ? QCoreApplication::translate("CtStudio", "Simulated")
+                                : QCoreApplication::translate("CtStudio", "Hardware"));
+    ui::setPropertyIfChanged(modeChip_, "chipState",
+                             snap.identity.simulated ? QStringLiteral("warn") : QStringLiteral("active"));
+
+    if (faulted) {
+        ui::setTextIfChanged(stateChip_, QCoreApplication::translate("CtStudio", "Faulted"));
+        ui::setPropertyIfChanged(stateChip_, "chipState", QStringLiteral("fault"));
+    } else if (calibrating) {
+        ui::setTextIfChanged(stateChip_, QCoreApplication::translate("CtStudio", "Calibrating"));
+        ui::setPropertyIfChanged(stateChip_, "chipState", QStringLiteral("warn"));
+    } else if (snap.acquiring) {
+        ui::setTextIfChanged(stateChip_, QCoreApplication::translate("CtStudio", "Acquiring"));
+        ui::setPropertyIfChanged(stateChip_, "chipState", QStringLiteral("active"));
+    } else if (connected) {
+        ui::setTextIfChanged(stateChip_, QCoreApplication::translate("CtStudio", "Connected"));
+        ui::setPropertyIfChanged(stateChip_, "chipState", QStringLiteral("ok"));
+    } else {
+        ui::setTextIfChanged(stateChip_, QCoreApplication::translate("CtStudio", "Disconnected"));
+        ui::setPropertyIfChanged(stateChip_, "chipState", QStringLiteral("neutral"));
+    }
+
+    const QString snText = snap.identity.serialNumber.empty()
+                               ? QCoreApplication::translate("CtStudio", "No Identity")
+                               : QString::fromStdString(snap.identity.serialNumber);
     const QString fullSdk = QString::fromStdString(snap.identity.sdkOrFirmwareVersion);
     QString shortSdk = fullSdk;
     const int semiIdx = shortSdk.indexOf(QLatin1Char(';'));
     if (semiIdx > 0) {
         shortSdk = shortSdk.left(semiIdx).trimmed() + QStringLiteral(" (+more)");
     }
-    if (shortSdk.size() > 72) {
-        shortSdk = shortSdk.left(69) + QStringLiteral("...");
+    if (shortSdk.size() > 64) {
+        shortSdk = shortSdk.left(61) + QStringLiteral("...");
     }
     ui::setTextIfChanged(
-        sdkVersionLabel_,
-        fullSdk.isEmpty()
-            ? QCoreApplication::translate("CtStudio", "SDK Version: —")
-            : QCoreApplication::translate("CtStudio", "SDK: %1").arg(shortSdk));
-    ui::setToolTipIfChanged(sdkVersionLabel_, fullSdk);
-
-    const QString ledStatus = faulted ? QStringLiteral("fault")
-                                      : (connected ? QStringLiteral("ready") : QStringLiteral("demo"));
-    if (led_->property("status").toString() != ledStatus) {
-        led_->setProperty("status", ledStatus);
-        ui::repolishWidget(led_);
-    }
+        heroMetaLabel_,
+        QStringLiteral("SN: %1  ·  SDK: %2")
+            .arg(snText, shortSdk.isEmpty() ? QStringLiteral("—") : shortSdk));
+    ui::setToolTipIfChanged(heroMetaLabel_, fullSdk);
 
     ui::setTextIfChanged(
         connectBtn_,
         disconnected ? QCoreApplication::translate("CtStudio", "Connect")
                      : QCoreApplication::translate("CtStudio", "Disconnect"));
-    const QString connVariant = disconnected ? QStringLiteral("primary") : QStringLiteral("secondary");
-    if (connectBtn_->property("variant").toString() != connVariant) {
-        connectBtn_->setProperty("variant", connVariant);
-        ui::repolishWidget(connectBtn_);
-    }
-    connectBtn_->setIcon(disconnected
-                             ? QIcon()
-                             : IconManager::instance().icon(QStringLiteral("plug_disconnected")));
+    ui::setPropertyIfChanged(connectBtn_, "variant",
+                             disconnected ? QStringLiteral("primary") : QStringLiteral("secondary"));
+    connectBtn_->setIcon(disconnected ? QIcon()
+                                      : IconManager::instance().icon(QStringLiteral("plug_disconnected")));
     ui::setEnabledIfChanged(connectBtn_, !busy && !snap.acquiring && !calibrating);
     ui::setEnabledIfChanged(refreshBtn_, !busy && connected && !snap.acquiring && !calibrating);
 
-    // Tab 1 controls: editable only while disconnected + unlocked Engineer/Admin
+    // Tab 0 edit lock
     const bool canEditConfig = disconnected && canEngineer && !busy;
-    if (editLockHint_) {
-        const bool showHint = !disconnected || !canEngineer;
-        if (editLockHint_->isVisible() != showHint) {
-            editLockHint_->setVisible(showHint);
-        }
-        if (showHint) {
-            ui::setTextIfChanged(
-                editLockHint_,
-                !canEngineer
-                    ? QCoreApplication::translate("CtStudio", "Requires unlocked Engineer or Admin role to edit")
-                    : QCoreApplication::translate("CtStudio", "Disconnect 4343HE to edit deployment settings"));
-        }
-    }
+    ui::setPropertyIfChanged(editLockCallout_, "calloutState",
+                             canEditConfig ? QStringLiteral("ok") : QStringLiteral("warn"));
+    ui::setTextIfChanged(
+        editLockHint_,
+        !canEngineer
+            ? QCoreApplication::translate("CtStudio", "Requires unlocked Engineer or Admin role to edit")
+            : (!disconnected
+                   ? QCoreApplication::translate("CtStudio", "Disconnect 4343HE to edit deployment settings")
+                   : QCoreApplication::translate("CtStudio", "Settings editable; apply to persist to hardware.json")));
+
     ui::setEnabledIfChanged(realHardwareCheck_, canEditConfig);
-    ui::setEnabledIfChanged(sdkDirEdit_, canEditConfig && realHardwareCheck_->isChecked());
-    ui::setEnabledIfChanged(sdkBrowseBtn_, canEditConfig && realHardwareCheck_->isChecked());
-    ui::setEnabledIfChanged(sdkDetectBtn_, canEditConfig && realHardwareCheck_->isChecked());
-    ui::setEnabledIfChanged(configDirEdit_, canEditConfig && realHardwareCheck_->isChecked());
-    ui::setEnabledIfChanged(configBrowseBtn_, canEditConfig && realHardwareCheck_->isChecked());
-    ui::setEnabledIfChanged(workDirEdit_, canEditConfig && realHardwareCheck_->isChecked());
-    ui::setEnabledIfChanged(workBrowseBtn_, canEditConfig && realHardwareCheck_->isChecked());
-    ui::setEnabledIfChanged(workAutoBtn_, canEditConfig && realHardwareCheck_->isChecked());
+    const bool realChecked = realHardwareCheck_->isChecked();
+    ui::setEnabledIfChanged(sdkDirEdit_, canEditConfig && realChecked);
+    ui::setEnabledIfChanged(sdkBrowseBtn_, canEditConfig && realChecked);
+    ui::setEnabledIfChanged(sdkDetectBtn_, canEditConfig && realChecked);
+    ui::setEnabledIfChanged(configDirEdit_, canEditConfig && realChecked);
+    ui::setEnabledIfChanged(configBrowseBtn_, canEditConfig && realChecked);
+    ui::setEnabledIfChanged(workDirEdit_, canEditConfig && realChecked);
+    ui::setEnabledIfChanged(workBrowseBtn_, canEditConfig && realChecked);
+    ui::setEnabledIfChanged(workAutoBtn_, canEditConfig && realChecked);
     ui::setEnabledIfChanged(timeoutSpin_, canEditConfig);
     ui::setEnabledIfChanged(applyConfigBtn_, canEditConfig);
-    ui::setToolTipIfChanged(
-        applyConfigBtn_,
-        !canEngineer
-            ? QCoreApplication::translate("CtStudio", "Requires unlocked Engineer or Admin role")
-            : (!disconnected
-                   ? QCoreApplication::translate("CtStudio", "Disconnect 4343HE before changing deployment config")
-                   : QCoreApplication::translate("CtStudio", "Apply backend settings and persist to local hardware.json")));
 
-    // Refresh modes table only when revision or row count changes
+    // Modes table (revision-gated)
     if (lastModesRevision_ != snap.contextRevision ||
         modesTable_->rowCount() != static_cast<int>(snap.capabilities.modes.size())) {
         lastModesRevision_ = snap.contextRevision;
@@ -897,10 +1001,8 @@ void Varex4343Dialog::refreshFromRuntime() {
             const auto &m = snap.capabilities.modes[static_cast<std::size_t>(i)];
             ui::setCellTextIfChanged(modesTable_, i, 0, QString::number(m.modeId));
             ui::setCellTextIfChanged(modesTable_, i, 1, QString::fromStdString(m.name));
-            ui::setCellTextIfChanged(modesTable_, i, 2,
-                                     QStringLiteral("%1 × %2").arg(m.width).arg(m.height));
-            ui::setCellTextIfChanged(modesTable_, i, 3,
-                                     QStringLiteral("%1×%2").arg(m.binX).arg(m.binY));
+            ui::setCellTextIfChanged(modesTable_, i, 2, QStringLiteral("%1 × %2").arg(m.width).arg(m.height));
+            ui::setCellTextIfChanged(modesTable_, i, 3, QStringLiteral("%1×%2").arg(m.binX).arg(m.binY));
             ui::setCellTextIfChanged(modesTable_, i, 4, QString::number(m.validBits));
             ui::setCellTextIfChanged(modesTable_, i, 5,
                                      m.analogGain > 0.0 ? QString::number(m.analogGain, 'f', 2)
@@ -913,31 +1015,67 @@ void Varex4343Dialog::refreshFromRuntime() {
         }
     }
 
-    // Tab 2: Hardware Calibration
-    ui::setTextIfChanged(
-        calModeLabel_,
-        connected ? QCoreApplication::translate("CtStudio", "Mode %1 · %2 Hz")
-                        .arg(snap.selectedModeId)
-                        .arg(snap.activeConfig.rateHz, 0, 'f', 1)
-                  : QCoreApplication::translate("CtStudio", "Disconnected"));
-    ui::setTextIfChanged(
-        calStatusLabel_,
-        snap.calibrationInfo.available
-            ? QCoreApplication::translate("CtStudio", "Available (VCP code %1)").arg(snap.calibrationInfo.nativeCode)
-            : QCoreApplication::translate("CtStudio", "Unavailable (VCP code %1)").arg(snap.calibrationInfo.nativeCode));
-    ui::setTextIfChanged(
-        calMetricsLabel_,
-        snap.calibrationInfo.available
-            ? QCoreApplication::translate("CtStudio", "Offset Median: %1 · Gain Median: %2 · Vendor Timestamp: %3")
-                  .arg(snap.calibrationInfo.offsetMedian, 0, 'f', 2)
-                  .arg(snap.calibrationInfo.gainMedian, 0, 'f', 2)
-                  .arg(snap.calibrationInfo.vendorTimestamp)
-            : QStringLiteral("—"));
+    // Tab 1 KPI Tiles
+    QString modeRes = QStringLiteral("—");
+    for (const auto &m : snap.capabilities.modes) {
+        if (m.modeId == snap.selectedModeId) {
+            modeRes = QStringLiteral("%1×%2 · %3 Hz").arg(m.width).arg(m.height).arg(snap.activeConfig.rateHz, 0, 'f', 1);
+            break;
+        }
+    }
+    ui::setTextIfChanged(calModeVal_, connected ? QCoreApplication::translate("CtStudio", "Mode %1").arg(snap.selectedModeId)
+                                                : QCoreApplication::translate("CtStudio", "Offline"));
+    ui::setTextIfChanged(calModeSub_, connected ? modeRes : QCoreApplication::translate("CtStudio", "Connect detector"));
+    ui::setPropertyIfChanged(calModeTile_, "tileState", connected ? QStringLiteral("ok") : QString());
 
+    ui::setTextIfChanged(calStatusVal_,
+                         snap.calibrationInfo.available
+                             ? QCoreApplication::translate("CtStudio", "Available")
+                             : QCoreApplication::translate("CtStudio", "Unavailable"));
+    ui::setTextIfChanged(calStatusSub_, QStringLiteral("VCP code %1").arg(snap.calibrationInfo.nativeCode));
+    ui::setPropertyIfChanged(calStatusTile_, "tileState",
+                             snap.calibrationInfo.available ? QStringLiteral("ok") : QStringLiteral("warn"));
+
+    ui::setTextIfChanged(calOffsetVal_,
+                         snap.calibrationInfo.available
+                             ? QString::number(snap.calibrationInfo.offsetMedian, 'f', 1)
+                             : QStringLiteral("—"));
+    ui::setTextIfChanged(calOffsetSub_, QCoreApplication::translate("CtStudio", "ADU (Dark Map)"));
+
+    ui::setTextIfChanged(calGainVal_,
+                         snap.calibrationInfo.available
+                             ? QString::number(snap.calibrationInfo.gainMedian, 'f', 1)
+                             : QStringLiteral("—"));
+    ui::setTextIfChanged(calGainSub_,
+                         snap.calibrationInfo.available
+                             ? QCoreApplication::translate("CtStudio", "TS: %1").arg(snap.calibrationInfo.vendorTimestamp)
+                             : QCoreApplication::translate("CtStudio", "No gain map"));
+
+    // 3-Step Visual Calibration Strip
     const auto &cp = snap.calibrationProgress;
+    QString s1 = QStringLiteral("pending");
+    QString s2 = QStringLiteral("pending");
+    QString s3 = QStringLiteral("pending");
+    if (cp.stage == acq::DetectorCalibrationStage::Preparing) {
+        s1 = QStringLiteral("active");
+    } else if (cp.stage == acq::DetectorCalibrationStage::AwaitingXRayOn ||
+               cp.stage == acq::DetectorCalibrationStage::FlatField ||
+               cp.stage == acq::DetectorCalibrationStage::AwaitingXRayOff ||
+               cp.stage == acq::DetectorCalibrationStage::DarkField) {
+        s1 = QStringLiteral("done");
+        s2 = QStringLiteral("active");
+    } else if (cp.stage == acq::DetectorCalibrationStage::Completed) {
+        s1 = QStringLiteral("done");
+        s2 = QStringLiteral("done");
+        s3 = QStringLiteral("done");
+    }
+    ui::setPropertyIfChanged(stepPill1_, "stepState", s1);
+    ui::setPropertyIfChanged(stepPill2_, "stepState", s2);
+    ui::setPropertyIfChanged(stepPill3_, "stepState", s3);
+
     ui::setTextIfChanged(
         calStageLabel_,
-        QCoreApplication::translate("CtStudio", "Stage: %1 (%2 / %3 frames)")
+        QCoreApplication::translate("CtStudio", "%1  (%2 / %3 frames)")
             .arg(friendlyCalibrationStage(cp.stage))
             .arg(cp.completedFrames)
             .arg(cp.totalFrames));
@@ -948,11 +1086,35 @@ void Varex4343Dialog::refreshFromRuntime() {
         calProgressBar_->setValue(pct);
     }
 
+    QString guideTxt;
+    QString guideState = QStringLiteral("ok");
+    if (cp.stage == acq::DetectorCalibrationStage::AwaitingXRayOn) {
+        guideState = QStringLiteral("warn");
+        guideTxt = QCoreApplication::translate("CtStudio", "Turn X-ray ON manually via S300 Center, wait for stable kV/µA, then click \"Confirm X-Ray ON\".");
+    } else if (cp.stage == acq::DetectorCalibrationStage::AwaitingXRayOff) {
+        guideState = QStringLiteral("warn");
+        guideTxt = QCoreApplication::translate("CtStudio", "Turn X-ray OFF immediately, verify 0 kV / beam off, then click \"Confirm X-Ray OFF\".");
+    } else if (cp.stage == acq::DetectorCalibrationStage::Failed) {
+        guideState = QStringLiteral("fault");
+        guideTxt = snap.lastError.ok()
+                       ? QCoreApplication::translate("CtStudio", "Calibration failed; verify X-ray source is OFF before retrying.")
+                       : QString::fromStdString(snap.lastError.message);
+    } else if (calibrating) {
+        guideState = QStringLiteral("ok");
+        guideTxt = QCoreApplication::translate("CtStudio", "Acquiring calibration frames; keep beam and detector geometry stationary.");
+    } else {
+        guideState = connected ? QStringLiteral("ok") : QStringLiteral("warn");
+        guideTxt = connected
+                       ? QCoreApplication::translate("CtStudio", "Ready for calibration. Select frames per stage and start Offset or Interactive Gain.")
+                       : QCoreApplication::translate("CtStudio", "Connect Varex 4343HE before starting hardware calibration.");
+    }
+    ui::setTextIfChanged(calGuidanceLabel_, guideTxt);
+    ui::setPropertyIfChanged(calCallout_, "calloutState", guideState);
+
     const bool canStartCal = connected && idle && canEngineer;
     ui::setEnabledIfChanged(calFramesSpin_, canStartCal);
     ui::setEnabledIfChanged(startOffsetBtn_, canStartCal);
     ui::setEnabledIfChanged(startGainBtn_, canStartCal);
-    // Cancel calibration is ALWAYS allowed while calibrating regardless of role/lock
     ui::setEnabledIfChanged(cancelCalBtn_, calibrating && !busy);
     ui::setEnabledIfChanged(confirmXRayOnBtn_,
                             calibrating && canEngineer && !busy &&
@@ -961,7 +1123,7 @@ void Varex4343Dialog::refreshFromRuntime() {
                             calibrating && canEngineer && !busy &&
                                 cp.stage == acq::DetectorCalibrationStage::AwaitingXRayOff);
 
-    // Tab 3: Templates
+    // Tab 2: Templates
     const bool canTemplate = connected && idle && canEngineer;
     ui::setEnabledIfChanged(templateKindCombo_, canTemplate);
     ui::setEnabledIfChanged(templateDirEdit_, canTemplate);

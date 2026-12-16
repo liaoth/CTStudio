@@ -6,8 +6,8 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
-#include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMetaObject>
@@ -18,6 +18,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace ct {
@@ -62,199 +63,235 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
     body->setObjectName(QStringLiteral("StatusPanel"));
     auto *layout = new QVBoxLayout(body);
     ui::bindStandardLayout(layout);
+    layout->setSpacing(6);
 
     layout->addWidget(ui::buildPanelHeader(
         QCoreApplication::translate("CtStudio", "Detector & Auxiliaries"),
         QString(),
         &led_, &identityBadge_, body));
 
-    // Card 1: Active detector status + connection actions
-    auto *detCard = new QFrame(body);
-    detCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *detCardLayout = new QVBoxLayout(detCard);
-    ui::bindStandardLayout(detCardLayout, false);
+    // Compact live detector telemetry tile
+    detSummaryTile_ = new QFrame(body);
+    detSummaryTile_->setObjectName(QStringLiteral("MetricTile"));
+    auto *sumCol = new QVBoxLayout(detSummaryTile_);
+    sumCol->setContentsMargins(10, 6, 10, 6);
+    sumCol->setSpacing(3);
 
-    auto *detForm = new QFormLayout;
-    ui::bindStandardLayout(detForm, false);
+    auto *sumTop = new QHBoxLayout;
+    sumTop->setContentsMargins(0, 0, 0, 0);
+    sumTop->setSpacing(6);
+    detSummaryLabel_ = new QLabel(QStringLiteral("D4343 · M0 · 2.0 Hz"), detSummaryTile_);
+    detSummaryLabel_->setObjectName(QStringLiteral("PanelMonoValue"));
+    detStateChip_ = new QLabel(QCoreApplication::translate("CtStudio", "Disconnected"), detSummaryTile_);
+    detStateChip_->setObjectName(QStringLiteral("StatusChip"));
+    sumTop->addWidget(detSummaryLabel_, 1);
+    sumTop->addWidget(detStateChip_, 0, Qt::AlignVCenter);
+    sumCol->addLayout(sumTop);
 
-    detNameLabel_ = new QLabel(detCard);
-    detNameLabel_->setObjectName(QStringLiteral("PanelValue"));
-    detNameLabel_->setWordWrap(true);
-    detModeLabel_ = new QLabel(detCard);
-    detModeLabel_->setObjectName(QStringLiteral("PanelValue"));
-    detModeLabel_->setWordWrap(true);
-    detCountsLabel_ = new QLabel(detCard);
-    detCountsLabel_->setObjectName(QStringLiteral("PanelValue"));
-    detCalLabel_ = new QLabel(detCard);
-    detCalLabel_->setObjectName(QStringLiteral("PanelValue"));
-    detCalLabel_->setWordWrap(true);
+    detCountsLabel_ = new QLabel(detSummaryTile_);
+    detCountsLabel_->setObjectName(QStringLiteral("MetricTileSub"));
+    sumCol->addWidget(detCountsLabel_);
+    layout->addWidget(detSummaryTile_);
 
-    detForm->addRow(QCoreApplication::translate("CtStudio", "Active Detector"), detNameLabel_);
-    detForm->addRow(QCoreApplication::translate("CtStudio", "Mode / Rate"), detModeLabel_);
-    detForm->addRow(QCoreApplication::translate("CtStudio", "Recv / Drop"), detCountsLabel_);
-    detForm->addRow(QCoreApplication::translate("CtStudio", "Internal Calib"), detCalLabel_);
-    detCardLayout->addLayout(detForm);
-
+    // Detector quick action bar
     auto *connRow = new QHBoxLayout;
+    connRow->setContentsMargins(0, 0, 0, 0);
     connRow->setSpacing(6);
-    detConnectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Connect"), detCard);
-    detConnectBtn_->setIcon(IconManager::instance().icon(QStringLiteral("plug_connected")));
+    detConnectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Connect"), body);
     detConnectBtn_->setProperty("variant", QStringLiteral("secondary"));
-    detRefreshBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Refresh"), detCard);
-    detRefreshBtn_->setIcon(IconManager::instance().icon(QStringLiteral("arrow_sync")));
+    detRefreshBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Refresh"), body);
+    IconManager::instance().bind(detRefreshBtn_, QStringLiteral("arrow_sync"), 16);
     detRefreshBtn_->setProperty("variant", QStringLiteral("secondary"));
-    varexCenterBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "4343HE Center"), detCard);
-    varexCenterBtn_->setIcon(IconManager::instance().icon(QStringLiteral("wrench")));
+    varexCenterBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "4343HE Center"), body);
+    IconManager::instance().bind(varexCenterBtn_, QStringLiteral("wrench"), 16);
     varexCenterBtn_->setProperty("variant", QStringLiteral("secondary"));
     connRow->addWidget(detConnectBtn_);
     connRow->addWidget(detRefreshBtn_);
-    connRow->addWidget(varexCenterBtn_);
-    detCardLayout->addLayout(connRow);
-    layout->addWidget(detCard);
+    connRow->addWidget(varexCenterBtn_, 1);
+    layout->addLayout(connRow);
 
-    // Card 2: Varex 4343HE quick parameters & direct dark/preview capture
+    // Varex 4343HE quick acquisition & mode control card (hidden on DLINE pairs)
     varexCard_ = new QFrame(body);
     varexCard_->setObjectName(QStringLiteral("PanelCard"));
-    auto *vLayout = new QVBoxLayout(varexCard_);
-    ui::bindStandardLayout(vLayout, false);
+    auto *varexCol = new QVBoxLayout(varexCard_);
+    varexCol->setContentsMargins(0, 6, 0, 0);
+    varexCol->setSpacing(6);
 
-    auto *vTitle = new QLabel(QCoreApplication::translate("CtStudio", "Varex 4343HE Control"), varexCard_);
-    vTitle->setObjectName(QStringLiteral("PanelSubtitle"));
-    vLayout->addWidget(vTitle);
-
-    auto *vForm = new QFormLayout;
-    ui::bindStandardLayout(vForm, false);
-
+    auto *modeRow = new QHBoxLayout;
+    modeRow->setContentsMargins(0, 0, 0, 0);
+    modeRow->setSpacing(8);
+    auto *modeLbl = new QLabel(QCoreApplication::translate("CtStudio", "Mode"), varexCard_);
+    modeLbl->setObjectName(QStringLiteral("PanelField"));
     detModeCombo_ = new QComboBox(varexCard_);
     detail::panels::configureFlexibleCombo(detModeCombo_);
+    modeRow->addWidget(modeLbl);
+    modeRow->addWidget(detModeCombo_, 1);
+    varexCol->addLayout(modeRow);
 
+    // Frame rate + trigger side-by-side
+    auto *rtGrid = new QGridLayout;
+    rtGrid->setContentsMargins(0, 0, 0, 0);
+    rtGrid->setHorizontalSpacing(8);
+    rtGrid->setVerticalSpacing(3);
+    auto *rateLbl = new QLabel(QCoreApplication::translate("CtStudio", "Frame Rate"), varexCard_);
+    rateLbl->setObjectName(QStringLiteral("PanelField"));
+    auto *trigLbl = new QLabel(QCoreApplication::translate("CtStudio", "Trigger"), varexCard_);
+    trigLbl->setObjectName(QStringLiteral("PanelField"));
     detRateSpin_ = new QDoubleSpinBox(varexCard_);
-    detRateSpin_->setRange(0.5, 100.0);
-    detRateSpin_->setDecimals(1);
-    detRateSpin_->setSingleStep(1.0);
+    detRateSpin_->setRange(0.1, 30.0);
+    detRateSpin_->setDecimals(2);
+    detRateSpin_->setSingleStep(0.5);
     detRateSpin_->setSuffix(QStringLiteral(" Hz"));
-    detRateSpin_->setValue(10.0);
-
+    detRateSpin_->setValue(2.0);
     detTriggerCombo_ = new QComboBox(varexCard_);
     detail::panels::configureFlexibleCombo(detTriggerCombo_);
+    detTriggerCombo_->addItem(friendlyTriggerName(acq::TriggerMode::FreeRunning),
+                              static_cast<int>(acq::TriggerMode::FreeRunning));
+    rtGrid->addWidget(rateLbl, 0, 0);
+    rtGrid->addWidget(trigLbl, 0, 1);
+    rtGrid->addWidget(detRateSpin_, 1, 0);
+    rtGrid->addWidget(detTriggerCombo_, 1, 1);
+    rtGrid->setColumnStretch(0, 1);
+    rtGrid->setColumnStretch(1, 1);
+    varexCol->addLayout(rtGrid);
 
-    auto *corrWidget = new QWidget(varexCard_);
-    auto *corrRow = new QHBoxLayout(corrWidget);
+    // Hardware corrections + Apply button on a single tight row
+    auto *corrRow = new QHBoxLayout;
     corrRow->setContentsMargins(0, 0, 0, 0);
     corrRow->setSpacing(8);
-    corrOffsetCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Offset"), corrWidget);
-    corrGainCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Gain"), corrWidget);
-    corrDefectCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Defect"), corrWidget);
-    corrOffsetCheck_->setChecked(true);
-    corrGainCheck_->setChecked(true);
-    corrDefectCheck_->setChecked(true);
+    corrOffsetCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Offset"), varexCard_);
+    corrGainCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Gain"), varexCard_);
+    corrDefectCheck_ = new QCheckBox(QCoreApplication::translate("CtStudio", "Defect"), varexCard_);
+    detApplyCfgBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply"), varexCard_);
+    detApplyCfgBtn_->setProperty("variant", QStringLiteral("primary"));
     corrRow->addWidget(corrOffsetCheck_);
     corrRow->addWidget(corrGainCheck_);
     corrRow->addWidget(corrDefectCheck_);
     corrRow->addStretch(1);
+    corrRow->addWidget(detApplyCfgBtn_);
+    varexCol->addLayout(corrRow);
 
-    detApplyCfgBtn_ = new QPushButton(
-        QCoreApplication::translate("CtStudio", "Apply Mode & Corrections"), varexCard_);
-    detApplyCfgBtn_->setProperty("variant", QStringLiteral("secondary"));
+    varexCol->addWidget(ui::createDividerLine(varexCard_));
 
-    vForm->addRow(QCoreApplication::translate("CtStudio", "Detector Mode"), detModeCombo_);
-    vForm->addRow(QCoreApplication::translate("CtStudio", "Frame Rate"), detRateSpin_);
-    vForm->addRow(QCoreApplication::translate("CtStudio", "Trigger"), detTriggerCombo_);
-    vForm->addRow(QCoreApplication::translate("CtStudio", "Corrections"), corrWidget);
-    vForm->addRow(detApplyCfgBtn_);
-    vLayout->addLayout(vForm);
-
-    vLayout->addWidget(ui::createDividerLine(varexCard_));
-
-    auto *capForm = new QFormLayout;
-    ui::bindStandardLayout(capForm, false);
+    // Direct capture bar: [Frames] [Grab] [Live] [Stop]
+    auto *capRow = new QHBoxLayout;
+    capRow->setContentsMargins(0, 0, 0, 0);
+    capRow->setSpacing(6);
     captureFramesSpin_ = new QSpinBox(varexCard_);
-    captureFramesSpin_->setRange(1, 1000);
+    captureFramesSpin_->setRange(1, 500);
     captureFramesSpin_->setValue(1);
-    queuePolicyCombo_ = new QComboBox(varexCard_);
-    detail::panels::configureFlexibleCombo(queuePolicyCombo_);
-    queuePolicyCombo_->addItem(QCoreApplication::translate("CtStudio", "Latest Preview"),
-                               static_cast<int>(acq::QueuePolicy::LatestPreview));
-    queuePolicyCombo_->addItem(QCoreApplication::translate("CtStudio", "Lossless"),
-                               static_cast<int>(acq::QueuePolicy::Lossless));
-    capForm->addRow(QCoreApplication::translate("CtStudio", "Grab Frames"), captureFramesSpin_);
-    capForm->addRow(QCoreApplication::translate("CtStudio", "Queue Policy"), queuePolicyCombo_);
-    vLayout->addLayout(capForm);
-
-    auto *capRow1 = new QHBoxLayout;
-    capRow1->setSpacing(6);
+    captureFramesSpin_->setSuffix(QStringLiteral(" f"));
+    captureFramesSpin_->setMaximumWidth(62);
+    captureFramesSpin_->setToolTip(QCoreApplication::translate("CtStudio", "Frame count for lossless direct grab"));
     grabFramesBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Grab"), varexCard_);
     grabFramesBtn_->setProperty("variant", QStringLiteral("secondary"));
-    livePreviewBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Live Preview"), varexCard_);
-    livePreviewBtn_->setIcon(IconManager::instance().icon(QStringLiteral("play")));
+    livePreviewBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Live"), varexCard_);
+    IconManager::instance().bind(livePreviewBtn_, QStringLiteral("play"), 16);
     livePreviewBtn_->setProperty("variant", QStringLiteral("primary"));
     stopCaptureBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Stop"), varexCard_);
     ui::styleStopButton(stopCaptureBtn_);
-    capRow1->addWidget(grabFramesBtn_);
-    capRow1->addWidget(livePreviewBtn_);
-    capRow1->addWidget(stopCaptureBtn_);
-    vLayout->addLayout(capRow1);
+    capRow->addWidget(captureFramesSpin_);
+    capRow->addWidget(grabFramesBtn_);
+    capRow->addWidget(livePreviewBtn_, 1);
+    capRow->addWidget(stopCaptureBtn_);
+    varexCol->addLayout(capRow);
 
-    radTriggerBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "RAD Software Trigger"), varexCard_);
-    radTriggerBtn_->setProperty("variant", QStringLiteral("primary"));
+    radTriggerBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Send RAD Software Trigger"), varexCard_);
+    IconManager::instance().bind(radTriggerBtn_, QStringLiteral("flash"), 16);
+    radTriggerBtn_->setProperty("variant", QStringLiteral("secondary"));
     radTriggerBtn_->setVisible(false);
-    vLayout->addWidget(radTriggerBtn_);
+    varexCol->addWidget(radTriggerBtn_);
 
     detStatusNote_ = new QLabel(varexCard_);
     detStatusNote_->setObjectName(QStringLiteral("PanelNote"));
+    detStatusNote_->setProperty("semanticRole", QStringLiteral("error"));
     detStatusNote_->setWordWrap(true);
     detStatusNote_->setVisible(false);
-    vLayout->addWidget(detStatusNote_);
+    varexCol->addWidget(detStatusNote_);
 
     layout->addWidget(varexCard_);
 
-    // Card 3: Auxiliaries (COL600 & FILTER300)
-    auto *auxCard = new QFrame(body);
-    auxCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *auxForm = new QFormLayout(auxCard);
-    ui::bindStandardLayout(auxForm, false);
+    // Context-sensitive Auxiliary Card A: S600 Collimator (HIDDEN when S300 is active!)
+    colCard_ = new QFrame(body);
+    colCard_->setObjectName(QStringLiteral("PanelCard"));
+    auto *colCol = new QVBoxLayout(colCard_);
+    colCol->setContentsMargins(0, 6, 0, 0);
+    colCol->setSpacing(4);
 
-    colHorizSpin_ = new QDoubleSpinBox(auxCard);
-    colHorizSpin_->setRange(0.0, 430.0);
+    auto *colHead = new QHBoxLayout;
+    colHead->setContentsMargins(0, 0, 0, 0);
+    auto *colTitle = new QLabel(QCoreApplication::translate("CtStudio", "Collimator (COL600)"), colCard_);
+    colTitle->setObjectName(QStringLiteral("SectionHeading"));
+    colActualChip_ = new QLabel(QStringLiteral("100 × 100 mm"), colCard_);
+    colActualChip_->setObjectName(QStringLiteral("StatusChip"));
+    colHead->addWidget(colTitle);
+    colHead->addStretch(1);
+    colHead->addWidget(colActualChip_);
+    colCol->addLayout(colHead);
+
+    auto *colRow = new QHBoxLayout;
+    colRow->setContentsMargins(0, 0, 0, 0);
+    colRow->setSpacing(6);
+    colHorizSpin_ = new QDoubleSpinBox(colCard_);
+    colHorizSpin_->setRange(1.0, 400.0);
+    colHorizSpin_->setPrefix(QStringLiteral("H "));
     colHorizSpin_->setSuffix(QStringLiteral(" mm"));
     colHorizSpin_->setValue(100.0);
-    colVertSpin_ = new QDoubleSpinBox(auxCard);
-    colVertSpin_->setRange(0.0, 430.0);
+    colVertSpin_ = new QDoubleSpinBox(colCard_);
+    colVertSpin_->setRange(1.0, 400.0);
+    colVertSpin_->setPrefix(QStringLiteral("V "));
     colVertSpin_->setSuffix(QStringLiteral(" mm"));
     colVertSpin_->setValue(100.0);
-    colActualLabel_ = new QLabel(auxCard);
-    colActualLabel_->setObjectName(QStringLiteral("PanelValue"));
-    colApplyBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Set COL600 Aperture"), auxCard);
+    colApplyBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply"), colCard_);
     colApplyBtn_->setProperty("variant", QStringLiteral("secondary"));
+    colRow->addWidget(colHorizSpin_, 1);
+    colRow->addWidget(colVertSpin_, 1);
+    colRow->addWidget(colApplyBtn_);
+    colCol->addLayout(colRow);
+    layout->addWidget(colCard_);
 
-    auxForm->addRow(QCoreApplication::translate("CtStudio", "Collimator H"), colHorizSpin_);
-    auxForm->addRow(QCoreApplication::translate("CtStudio", "Collimator V"), colVertSpin_);
-    auxForm->addRow(QCoreApplication::translate("CtStudio", "Collimator Readback"), colActualLabel_);
-    auxForm->addRow(colApplyBtn_);
+    // Context-sensitive Auxiliary Card B: S300 Filter (HIDDEN when S600 is active!)
+    filterCard_ = new QFrame(body);
+    filterCard_->setObjectName(QStringLiteral("PanelCard"));
+    auto *fltCol = new QVBoxLayout(filterCard_);
+    fltCol->setContentsMargins(0, 6, 0, 0);
+    fltCol->setSpacing(4);
 
-    filterCombo_ = new QComboBox(auxCard);
+    auto *fltHead = new QHBoxLayout;
+    fltHead->setContentsMargins(0, 0, 0, 0);
+    auto *fltTitle = new QLabel(QCoreApplication::translate("CtStudio", "Filter (FILTER300)"), filterCard_);
+    fltTitle->setObjectName(QStringLiteral("SectionHeading"));
+    filterActualChip_ = new QLabel(QCoreApplication::translate("CtStudio", "Slot 1"), filterCard_);
+    filterActualChip_->setObjectName(QStringLiteral("StatusChip"));
+    fltHead->addWidget(fltTitle);
+    fltHead->addStretch(1);
+    fltHead->addWidget(filterActualChip_);
+    fltCol->addLayout(fltHead);
+
+    auto *fltRow = new QHBoxLayout;
+    fltRow->setContentsMargins(0, 0, 0, 0);
+    fltRow->setSpacing(6);
+    filterCombo_ = new QComboBox(filterCard_);
     detail::panels::configureFlexibleCombo(filterCombo_);
-    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 0 · Empty"), 0);
-    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 1 · Al 1.0mm"), 1);
-    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 2 · Cu 0.5mm"), 2);
-    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 3 · Cu 1.5mm"), 3);
+    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 0 · None (Air)"), 0);
+    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 1 · 0.5 mm Al"), 1);
+    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 2 · 0.5 mm Cu"), 2);
+    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 3 · 1.0 mm Cu"), 3);
+    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 4 · 1.0 mm Sn"), 4);
     filterCombo_->setCurrentIndex(1);
-    filterActualLabel_ = new QLabel(auxCard);
-    filterActualLabel_->setObjectName(QStringLiteral("PanelValue"));
-    filterApplyBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Switch FILTER300 Slot"), auxCard);
+    filterApplyBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply"), filterCard_);
     filterApplyBtn_->setProperty("variant", QStringLiteral("secondary"));
+    fltRow->addWidget(filterCombo_, 1);
+    fltRow->addWidget(filterApplyBtn_);
+    fltCol->addLayout(fltRow);
+    layout->addWidget(filterCard_);
 
-    auxForm->addRow(QCoreApplication::translate("CtStudio", "Filter Slot"), filterCombo_);
-    auxForm->addRow(QCoreApplication::translate("CtStudio", "Filter Readback"), filterActualLabel_);
-    auxForm->addRow(filterApplyBtn_);
-
-    layout->addWidget(auxCard);
     layout->addStretch(1);
     auto *detScroll = ui::wrapScrollableBody(body, this);
     detScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     outer->addWidget(detScroll);
 
-    // Wiring: Connection & Center
+    // Signal connections
     connect(detConnectBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
         const auto detId = acq::pairDetector(runtime_->devices().activePair());
@@ -296,7 +333,7 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
 
     connect(detApplyCfgBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
-        const auto params = buildDirectConfigureParams(0);
+        const auto params = buildDirectConfigureParams(0, acq::QueuePolicy::Lossless);
         runAsyncOp(
             QCoreApplication::translate("CtStudio", "Applying 4343HE mode and corrections..."),
             [rt = runtime_, params]() {
@@ -308,7 +345,7 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
     connect(grabFramesBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
         const auto count = static_cast<std::uint64_t>(std::max(1, captureFramesSpin_->value()));
-        auto params = buildDirectConfigureParams(count);
+        const auto params = buildDirectConfigureParams(count, acq::QueuePolicy::Lossless);
         runAsyncOp(
             QCoreApplication::translate("CtStudio", "Starting 4343HE %1-frame dark/direct grab...").arg(count),
             [rt = runtime_, params]() {
@@ -320,8 +357,7 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
 
     connect(livePreviewBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
-        auto params = buildDirectConfigureParams(0);
-        params.policy = acq::QueuePolicy::LatestPreview;
+        const auto params = buildDirectConfigureParams(0, acq::QueuePolicy::LatestPreview);
         runAsyncOp(
             QCoreApplication::translate("CtStudio", "Starting 4343HE continuous live preview..."),
             [rt = runtime_, params]() {
@@ -381,7 +417,8 @@ DetectorAuxPanel::~DetectorAuxPanel() {
     }
 }
 
-acq::DetectorConfigureParams DetectorAuxPanel::buildDirectConfigureParams(std::uint64_t targetCount) const {
+acq::DetectorConfigureParams DetectorAuxPanel::buildDirectConfigureParams(
+    std::uint64_t targetCount, acq::QueuePolicy policy) const {
     acq::DetectorConfigureParams p;
     if (runtime_) {
         p = runtime_->d4343().snapshot().activeConfig;
@@ -394,7 +431,7 @@ acq::DetectorConfigureParams DetectorAuxPanel::buildDirectConfigureParams(std::u
         p.trigger = static_cast<acq::TriggerMode>(detTriggerCombo_->currentData().toInt());
     }
     p.targetCount = targetCount;
-    p.policy = static_cast<acq::QueuePolicy>(queuePolicyCombo_->currentData().toInt());
+    p.policy = policy;
     p.enableOffsetCorr = corrOffsetCheck_->isChecked();
     p.enableGainCorr = corrGainCheck_->isChecked();
     p.enableDefectCorr = corrDefectCheck_->isChecked();
@@ -416,7 +453,6 @@ void DetectorAuxPanel::syncSelectedModeConstraints(const acq::DetectorSnapshot &
 
     const double minR = std::max(0.1, cap->minRateHz);
     const double rawMaxR = std::max(minR, cap->maxRateHz > 0.0 ? cap->maxRateHz : cap->nominalRateHz);
-    // Floor to 2 decimals so QDoubleSpinBox (decimals=2) never rounds up above hardware maxFrameRate.
     const double maxR = std::max(minR, std::floor(rawMaxR * 100.0) / 100.0);
     const QSignalBlocker bRate(detRateSpin_), bTrig(detTriggerCombo_);
     detRateSpin_->setRange(minR, maxR);
@@ -485,6 +521,7 @@ void DetectorAuxPanel::refreshFromRuntime() {
 
     const auto activePair = runtime_->devices().activePair();
     const bool isD4343 = (acq::pairDetector(activePair) == acq::DetectorId::D4343);
+    const bool isS600 = (acq::pairSource(activePair) == acq::SourceId::S600);
     const bool busy = opInFlight_.load(std::memory_order_acquire);
     const auto sysState = runtime_->devices().systemState();
     const bool idle = (sysState == acq::SystemState::Idle || sysState == acq::SystemState::Unconfigured) && !busy;
@@ -501,62 +538,74 @@ void DetectorAuxPanel::refreshFromRuntime() {
         identityBadge_,
         ds.identity.simulated ? QCoreApplication::translate("CtStudio", "Simulated")
                               : QCoreApplication::translate("CtStudio", "Hardware"));
+    ui::setToolTipIfChanged(
+        identityBadge_,
+        QStringLiteral("%1 · %2")
+            .arg(QString::fromStdString(ds.identity.logicalId),
+                 ds.identity.serialNumber.empty() ? QCoreApplication::translate("CtStudio", "Offline")
+                                                  : QString::fromStdString(ds.identity.serialNumber)));
 
     const QString ledStatus = faulted ? QStringLiteral("fault")
                                       : (connected ? QStringLiteral("ready") : QStringLiteral("demo"));
-    if (led_ && led_->property("status").toString() != ledStatus) {
-        led_->setProperty("status", ledStatus);
-        ui::repolishWidget(led_);
-    }
+    ui::setPropertyIfChanged(led_, "status", ledStatus);
 
-    const QString serialText = ds.identity.serialNumber.empty()
-                                   ? QCoreApplication::translate("CtStudio", "Offline")
-                                   : QString::fromStdString(ds.identity.serialNumber);
-    ui::setTextIfChanged(
-        detNameLabel_,
-        QStringLiteral("%1 (%2) · %3")
-            .arg(QString::fromStdString(ds.identity.logicalId),
-                 serialText,
-                 friendlyConnLabel(ds.connection)));
-
+    // Compact summary tile
     QString resText;
     for (const auto &m : ds.capabilities.modes) {
         if (m.modeId == ds.selectedModeId) {
-            resText = QStringLiteral(" · %1×%2").arg(m.width).arg(m.height);
+            resText = QStringLiteral("%1×%2").arg(m.width).arg(m.height);
             break;
         }
     }
+    const QString detIdTxt = QString::fromStdString(ds.identity.logicalId);
     ui::setTextIfChanged(
-        detModeLabel_,
-        QCoreApplication::translate("CtStudio", "Mode %1%2 · %3 Hz · %4")
-            .arg(ds.selectedModeId)
-            .arg(resText)
-            .arg(ds.activeConfig.rateHz, 0, 'f', 1)
-            .arg(detail::panels::friendlyQuality(ds.quality)));
+        detSummaryLabel_,
+        connected
+            ? QStringLiteral("%1 · M%2%3 · %4 Hz")
+                  .arg(detIdTxt)
+                  .arg(ds.selectedModeId)
+                  .arg(resText.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(resText))
+                  .arg(ds.activeConfig.rateHz, 0, 'f', 1)
+            : QStringLiteral("%1 · %2").arg(detIdTxt, friendlyConnLabel(ds.connection)));
 
-    QString countsText = QCoreApplication::translate("CtStudio", "R %1 / D %2 / Q %3")
-                             .arg(ds.receivedCount)
-                             .arg(ds.droppedCount)
-                             .arg(ds.queuedItems);
-    if (directActive && directSnap.measuredFps > 0.05) {
-        countsText += QStringLiteral(" · %1 fps").arg(directSnap.measuredFps, 0, 'f', 1);
-    }
-    ui::setTextIfChanged(detCountsLabel_, countsText);
-
-    if (ds.calibrating) {
-        ui::setTextIfChanged(
-            detCalLabel_,
-            QCoreApplication::translate("CtStudio", "Calibrating · %1 (%2/%3)")
-                .arg(QString::fromLatin1(acq::toString(ds.calibrationProgress.stage)))
-                .arg(ds.calibrationProgress.completedFrames)
-                .arg(ds.calibrationProgress.totalFrames));
+    if (faulted) {
+        ui::setTextIfChanged(detStateChip_, QCoreApplication::translate("CtStudio", "Faulted"));
+        ui::setPropertyIfChanged(detStateChip_, "chipState", QStringLiteral("fault"));
+        ui::setPropertyIfChanged(detSummaryTile_, "tileState", QStringLiteral("fault"));
+    } else if (ds.calibrating) {
+        ui::setTextIfChanged(detStateChip_, QCoreApplication::translate("CtStudio", "Calibrating"));
+        ui::setPropertyIfChanged(detStateChip_, "chipState", QStringLiteral("warn"));
+        ui::setPropertyIfChanged(detSummaryTile_, "tileState", QStringLiteral("warn"));
+    } else if (directActive || ds.acquiring) {
+        ui::setTextIfChanged(detStateChip_, QCoreApplication::translate("CtStudio", "Live"));
+        ui::setPropertyIfChanged(detStateChip_, "chipState", QStringLiteral("active"));
+        ui::setPropertyIfChanged(detSummaryTile_, "tileState", QStringLiteral("active"));
+    } else if (connected) {
+        ui::setTextIfChanged(detStateChip_, QCoreApplication::translate("CtStudio", "Ready"));
+        ui::setPropertyIfChanged(detStateChip_, "chipState", QStringLiteral("ok"));
+        ui::setPropertyIfChanged(detSummaryTile_, "tileState", QStringLiteral("ok"));
     } else {
-        ui::setTextIfChanged(
-            detCalLabel_,
-            ds.internalCalibrationAvailable
-                ? QCoreApplication::translate("CtStudio", "Available · Offset/Gain")
-                : QCoreApplication::translate("CtStudio", "Unavailable"));
+        ui::setTextIfChanged(detStateChip_, QCoreApplication::translate("CtStudio", "Offline"));
+        ui::setPropertyIfChanged(detStateChip_, "chipState", QStringLiteral("neutral"));
+        ui::setPropertyIfChanged(detSummaryTile_, "tileState", QString());
     }
+
+    QString subLine;
+    if (ds.calibrating) {
+        subLine = QCoreApplication::translate("CtStudio", "Calibration: %1 (%2 / %3 frames)")
+                      .arg(QString::fromLatin1(acq::toString(ds.calibrationProgress.stage)))
+                      .arg(ds.calibrationProgress.completedFrames)
+                      .arg(ds.calibrationProgress.totalFrames);
+    } else {
+        subLine = QCoreApplication::translate("CtStudio", "Frames R %1 · Drop %2 · Queue %3")
+                      .arg(ds.receivedCount)
+                      .arg(ds.droppedCount)
+                      .arg(ds.queuedItems);
+        if (directActive && directSnap.measuredFps > 0.05) {
+            subLine += QStringLiteral(" · %1 fps").arg(directSnap.measuredFps, 0, 'f', 1);
+        }
+    }
+    ui::setTextIfChanged(detCountsLabel_, subLine);
 
     ui::setTextIfChanged(
         detConnectBtn_,
@@ -566,9 +615,11 @@ void DetectorAuxPanel::refreshFromRuntime() {
         disconnected ? QStringLiteral("plug_connected") : QStringLiteral("plug_disconnected")));
     ui::setEnabledIfChanged(detConnectBtn_, !busy && !ds.acquiring && !ds.calibrating && !directActive);
     ui::setEnabledIfChanged(detRefreshBtn_, !busy && connected && !ds.acquiring && !ds.calibrating);
-    ui::setEnabledIfChanged(varexCenterBtn_, isD4343);
+    if (varexCenterBtn_->isVisible() != isD4343) {
+        varexCenterBtn_->setVisible(isD4343);
+    }
 
-    // Sync Varex 4343HE quick-control card
+    // Sync Varex 4343HE quick-control card (shown ONLY when D4343 is active)
     if (varexCard_->isVisible() != isD4343) {
         varexCard_->setVisible(isD4343);
     }
@@ -626,10 +677,8 @@ void DetectorAuxPanel::refreshFromRuntime() {
                 : QCoreApplication::translate("CtStudio", "Apply selected Varex 4343HE mode, frame rate, trigger, and hardware corrections"));
 
         ui::setEnabledIfChanged(captureFramesSpin_, canDirectCapture);
-        ui::setEnabledIfChanged(queuePolicyCombo_, canDirectCapture);
         ui::setEnabledIfChanged(grabFramesBtn_, canDirectCapture);
         ui::setEnabledIfChanged(livePreviewBtn_, canDirectCapture);
-        // Stop/Cancel is ALWAYS allowed while direct capture or calibration is active
         ui::setEnabledIfChanged(stopCaptureBtn_, (directActive || ds.calibrating) && !busy);
 
         const bool showRad = directActive && directSnap.softwareTriggerSupported;
@@ -652,48 +701,47 @@ void DetectorAuxPanel::refreshFromRuntime() {
         }
     }
 
-    auto *col = runtime_->devices().collimator();
-    const auto cs = col ? col->snapshot() : acq::CollimatorSnapshot{};
-    ui::setTextIfChanged(
-        colActualLabel_,
-        cs.quality == acq::DataQuality::Fresh
-            ? QStringLiteral("H %1 × V %2 mm (%3)")
-                  .arg(cs.actualHorizontalMm, 0, 'f', 1)
-                  .arg(cs.actualVerticalMm, 0, 'f', 1)
-                  .arg(cs.inPosition ? QCoreApplication::translate("CtStudio", "In Pos")
-                                     : QCoreApplication::translate("CtStudio", "Moving"))
-            : QCoreApplication::translate("CtStudio", "Unknown"));
+    // Context-sensitive Auxiliary Card visibility:
+    // Show ONLY COL600 on S600 pairs, and ONLY FILTER300 on S300 pairs!
+    if (colCard_->isVisible() != isS600) {
+        colCard_->setVisible(isS600);
+    }
+    if (filterCard_->isVisible() != !isS600) {
+        filterCard_->setVisible(!isS600);
+    }
 
-    auto *flt = runtime_->devices().filterChanger();
-    const auto fs = flt ? flt->snapshot() : acq::FilterSnapshot{};
-    ui::setTextIfChanged(
-        filterActualLabel_,
-        fs.quality == acq::DataQuality::Fresh
-            ? QCoreApplication::translate("CtStudio", "Slot %1 (%2)")
-                  .arg(fs.actualSlot)
-                  .arg(fs.inPosition ? QCoreApplication::translate("CtStudio", "In Pos")
-                                     : QCoreApplication::translate("CtStudio", "Busy/Fault"))
-            : QCoreApplication::translate("CtStudio", "Unknown"));
-
-    const bool isS600 = (acq::pairSource(activePair) == acq::SourceId::S600);
     const bool canControl = !runtime_->devices().isSessionLocked() &&
                             (runtime_->devices().currentRole() != acq::UserRole::Operator);
-    ui::setEnabledIfChanged(colHorizSpin_, canControl && isS600 && idle);
-    ui::setEnabledIfChanged(colVertSpin_, canControl && isS600 && idle);
-    ui::setEnabledIfChanged(colApplyBtn_, canControl && isS600 && idle);
-    ui::setToolTipIfChanged(
-        colApplyBtn_,
-        !canControl ? QCoreApplication::translate("CtStudio", "Operators cannot adjust collimator (requires Engineer or Admin)")
-                    : (isS600 ? QCoreApplication::translate("CtStudio", "Adjust 600kV X-ray beam collimator tungsten blade aperture")
-                              : QCoreApplication::translate("CtStudio", "Current pair is S300; COL600 applies only to S600")));
-
-    ui::setEnabledIfChanged(filterCombo_, canControl && !isS600 && idle);
-    ui::setEnabledIfChanged(filterApplyBtn_, canControl && !isS600 && idle);
-    ui::setToolTipIfChanged(
-        filterApplyBtn_,
-        !canControl ? QCoreApplication::translate("CtStudio", "Operators cannot switch filters (requires Engineer or Admin)")
-                    : (!isS600 ? QCoreApplication::translate("CtStudio", "Switch 300kV discrete filter slot")
-                               : QCoreApplication::translate("CtStudio", "Current pair is S600; FILTER300 applies only to S300")));
+    if (isS600) {
+        auto *col = runtime_->devices().collimator();
+        const auto cs = col ? col->snapshot() : acq::CollimatorSnapshot{};
+        ui::setTextIfChanged(
+            colActualChip_,
+            cs.quality == acq::DataQuality::Fresh
+                ? QStringLiteral("%1 × %2 mm").arg(cs.actualHorizontalMm, 0, 'f', 0).arg(cs.actualVerticalMm, 0, 'f', 0)
+                : QCoreApplication::translate("CtStudio", "Unknown"));
+        ui::setPropertyIfChanged(
+            colActualChip_, "chipState",
+            cs.quality == acq::DataQuality::Fresh ? (cs.inPosition ? QStringLiteral("ok") : QStringLiteral("warn"))
+                                                  : QStringLiteral("neutral"));
+        ui::setEnabledIfChanged(colHorizSpin_, canControl && idle);
+        ui::setEnabledIfChanged(colVertSpin_, canControl && idle);
+        ui::setEnabledIfChanged(colApplyBtn_, canControl && idle);
+    } else {
+        auto *flt = runtime_->devices().filterChanger();
+        const auto fs = flt ? flt->snapshot() : acq::FilterSnapshot{};
+        ui::setTextIfChanged(
+            filterActualChip_,
+            fs.quality == acq::DataQuality::Fresh
+                ? QCoreApplication::translate("CtStudio", "Slot %1").arg(fs.actualSlot)
+                : QCoreApplication::translate("CtStudio", "Unknown"));
+        ui::setPropertyIfChanged(
+            filterActualChip_, "chipState",
+            fs.quality == acq::DataQuality::Fresh ? (fs.inPosition ? QStringLiteral("ok") : QStringLiteral("warn"))
+                                                  : QStringLiteral("neutral"));
+        ui::setEnabledIfChanged(filterCombo_, canControl && idle);
+        ui::setEnabledIfChanged(filterApplyBtn_, canControl && idle);
+    }
 }
 
 } // namespace ct

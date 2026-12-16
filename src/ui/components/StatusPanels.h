@@ -52,30 +52,30 @@ private:
     std::thread emergencyWorker_;
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
-    QLabel *activePairLabel_ = nullptr;
-    QLabel *interlockLabel_ = nullptr;
     QComboBox *pairCombo_ = nullptr;
     QPushButton *switchBtn_ = nullptr;
-    QComboBox *viewSourceCombo_ = nullptr;
+    QFrame *readoutTile_ = nullptr;
+    QLabel *actualKvUaLabel_ = nullptr;
+    QLabel *beamChip_ = nullptr;
+    QLabel *accessChip_ = nullptr;
+    QLabel *healthChip_ = nullptr;
+    QLabel *interlockChip_ = nullptr;
+    QLabel *warningNote_ = nullptr;
     QWidget *s300QuickBar_ = nullptr;
     QPushButton *srcConnectBtn_ = nullptr;
     QPushButton *srcRefreshBtn_ = nullptr;
     QPushButton *s300CenterBtn_ = nullptr;
+    QWidget *focusRowWidget_ = nullptr;
     QComboBox *focusCombo_ = nullptr;
     QDoubleSpinBox *kvSpin_ = nullptr;
     QDoubleSpinBox *uaSpin_ = nullptr;
-    QLabel *actualKvUaLabel_ = nullptr;
-    QLabel *xrayStateLabel_ = nullptr;
-    QLabel *qualityLabel_ = nullptr;
-    QLabel *tubeHealthLabel_ = nullptr;
-    QLabel *flashoverLabel_ = nullptr;
     QPushButton *applyParamBtn_ = nullptr;
     QPushButton *warmupBtn_ = nullptr;
     QPushButton *xrayOffBtn_ = nullptr;
     QPushButton *FaultResetBtn_ = nullptr;
 };
 
-// Right Dock: Dual Detector (D4343 / DLINE) + Auxiliary Collimator & Filter
+// Right Dock: Active Detector (D4343 / DLINE) + Context-Sensitive Auxiliary (COL600 / FILTER300)
 class DetectorAuxPanel final : public QWidget {
     Q_OBJECT
 public:
@@ -91,7 +91,8 @@ private:
     void runAsyncOp(const QString &busyMessage,
                     std::function<acq::CommandResult()> work,
                     const QString &successMessage);
-    acq::DetectorConfigureParams buildDirectConfigureParams(std::uint64_t targetCount) const;
+    acq::DetectorConfigureParams buildDirectConfigureParams(std::uint64_t targetCount,
+                                                            acq::QueuePolicy policy) const;
     void syncSelectedModeConstraints(const acq::DetectorSnapshot &ds);
 
     acq::AcquisitionRuntime *runtime_ = nullptr;
@@ -101,10 +102,10 @@ private:
     std::uint64_t lastD4343Revision_ = ~std::uint64_t{0};
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
-    QLabel *detNameLabel_ = nullptr;
-    QLabel *detModeLabel_ = nullptr;
+    QFrame *detSummaryTile_ = nullptr;
+    QLabel *detSummaryLabel_ = nullptr;
+    QLabel *detStateChip_ = nullptr;
     QLabel *detCountsLabel_ = nullptr;
-    QLabel *detCalLabel_ = nullptr;
     QPushButton *detConnectBtn_ = nullptr;
     QPushButton *detRefreshBtn_ = nullptr;
     QPushButton *varexCenterBtn_ = nullptr;
@@ -117,18 +118,19 @@ private:
     QCheckBox *corrDefectCheck_ = nullptr;
     QPushButton *detApplyCfgBtn_ = nullptr;
     QSpinBox *captureFramesSpin_ = nullptr;
-    QComboBox *queuePolicyCombo_ = nullptr;
     QPushButton *grabFramesBtn_ = nullptr;
     QPushButton *livePreviewBtn_ = nullptr;
     QPushButton *stopCaptureBtn_ = nullptr;
     QPushButton *radTriggerBtn_ = nullptr;
     QLabel *detStatusNote_ = nullptr;
+    QFrame *colCard_ = nullptr;
     QDoubleSpinBox *colHorizSpin_ = nullptr;
     QDoubleSpinBox *colVertSpin_ = nullptr;
-    QLabel *colActualLabel_ = nullptr;
+    QLabel *colActualChip_ = nullptr;
     QPushButton *colApplyBtn_ = nullptr;
+    QFrame *filterCard_ = nullptr;
     QComboBox *filterCombo_ = nullptr;
-    QLabel *filterActualLabel_ = nullptr;
+    QLabel *filterActualChip_ = nullptr;
     QPushButton *filterApplyBtn_ = nullptr;
 };
 

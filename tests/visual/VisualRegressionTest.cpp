@@ -1802,14 +1802,16 @@ TEST(CtVisual, Varex4343DetectorPanelAndCenterDialogRenderCleanly) {
         }
 
         tm.applyAppearance(1);
-        dlg.selectTab(0);
-        dlg.refreshFromRuntime();
-        pumpEvents(60);
-        EXPECT_TRUE(dlg.grab().save(
-            QDir(outDir).filePath(QStringLiteral("varex4343-center-tab0-light.png"))));
+        for (int tab = 0; tab < 2; ++tab) {
+            dlg.selectTab(tab);
+            dlg.refreshFromRuntime();
+            pumpEvents(60);
+            EXPECT_TRUE(dlg.grab().save(
+                QDir(outDir).filePath(QStringLiteral("varex4343-center-tab%1-light.png").arg(tab))));
+        }
     }
 
-    // Capture upgraded DetectorAuxPanel in Device Ribbon workspace
+    // Capture upgraded DetectorAuxPanel in Device Ribbon workspace (Dark + Light)
     tm.applyAppearance(2);
     {
         workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
@@ -1831,6 +1833,12 @@ TEST(CtVisual, Varex4343DetectorPanelAndCenterDialogRenderCleanly) {
         pumpEvents(80);
         EXPECT_TRUE(shell.window()->grab().save(
             QDir(outDir).filePath(QStringLiteral("varex4343-device-page-dark.png"))));
+
+        tm.applyAppearance(1);
+        devices.refreshPanelsAndLiveStream();
+        pumpEvents(80);
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("varex4343-device-page-light.png"))));
     }
 }
 
@@ -1894,6 +1902,12 @@ TEST(CtVisual, S300SourcePanelAndCenterDialogRenderCleanly) {
         pumpEvents(80);
         EXPECT_TRUE(shell.window()->grab().save(
             QDir(outDir).filePath(QStringLiteral("s300-device-page-dark.png"))));
+
+        tm.applyAppearance(1);
+        devices.refreshPanelsAndLiveStream();
+        pumpEvents(80);
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("s300-device-page-light.png"))));
     }
 }
 

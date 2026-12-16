@@ -3902,6 +3902,180 @@ Confirm shielding enclosure and interlocks are closed before proceeding?</source
         <source>No Action Needed</source>
         <translation>无需维护</translation>
     </message>
+    <message><source>X-ray Source</source><translation>射线源</translation></message>
+    <message><source>Switch</source><translation>切换</translation></message>
+    <message><source>StartUp Warmup</source><translation>开机预热</translation></message>
+    <message><source>Standby</source><translation>待机</translation></message>
+    <message><source>Tube Fault</source><translation>射线管故障</translation></message>
+    <message><source>Connect source to inspect tube interlock, vacuum, and cooling</source><translation>请连接射线源以检查管体联锁、真空与冷却状态</translation></message>
+    <message><source>Safety OK</source><translation>安全正常</translation></message>
+    <message><source>Interlock</source><translation>联锁阻断</translation></message>
+    <message><source>Beam locked (%1 flashover events)</source><translation>出束已锁定（飞弧 %1 次）</translation></message>
+    <message><source>Frame count for lossless direct grab</source><translation>无损直采帧数</translation></message>
+    <message><source>Live</source><translation>实时预览</translation></message>
+    <message><source>Send RAD Software Trigger</source><translation>发送 RAD 软件触发</translation></message>
+    <message><source>Collimator (COL600)</source><translation>准直器 (COL600)</translation></message>
+    <message><source>Filter (FILTER300)</source><translation>滤片 (FILTER300)</translation></message>
+    <message><source>Slot 1</source><translation>槽位 1</translation></message>
+    <message><source>Slot 0 · None (Air)</source><translation>槽位 0 · 空（空气）</translation></message>
+    <message><source>Slot 1 · 0.5 mm Al</source><translation>槽位 1 · 0.5 mm 铝</translation></message>
+    <message><source>Slot 2 · 0.5 mm Cu</source><translation>槽位 2 · 0.5 mm 铜</translation></message>
+    <message><source>Slot 3 · 1.0 mm Cu</source><translation>槽位 3 · 1.0 mm 铜</translation></message>
+    <message><source>Slot 4 · 1.0 mm Sn</source><translation>槽位 4 · 1.0 mm 锡</translation></message>
+    <message><source>Connecting detector...</source><translation>正在连接探测器...</translation></message>
+    <message><source>Detector connected</source><translation>探测器已连接</translation></message>
+    <message><source>Disconnecting detector...</source><translation>正在断开探测器...</translation></message>
+    <message><source>Detector disconnected</source><translation>探测器已断开</translation></message>
+    <message><source>Querying detector capabilities...</source><translation>正在查询探测器状态与能力...</translation></message>
+    <message><source>Detector status refreshed</source><translation>探测器状态已刷新</translation></message>
+    <message><source>Applying 4343HE mode and corrections...</source><translation>正在应用 4343HE 模式与校正设置...</translation></message>
+    <message><source>4343HE mode and corrections applied</source><translation>4343HE 模式与校正已应用</translation></message>
+    <message><source>Starting 4343HE %1-frame dark/direct grab...</source><translation>正在启动 4343HE %1 帧直接采集...</translation></message>
+    <message><source>4343HE direct frame grab started</source><translation>4343HE 直接采帧已启动</translation></message>
+    <message><source>Starting 4343HE continuous live preview...</source><translation>正在启动 4343HE 连续实时预览...</translation></message>
+    <message><source>4343HE live preview started</source><translation>4343HE 实时预览已启动</translation></message>
+    <message><source>Stopping 4343HE acquisition/calibration...</source><translation>正在停止 4343HE 采集/校准...</translation></message>
+    <message><source>4343HE operation stopped</source><translation>4343HE 操作已停止</translation></message>
+    <message><source>Sending RAD software exposure trigger...</source><translation>正在发送 RAD 软件曝光触发...</translation></message>
+    <message><source>RAD software trigger sent</source><translation>RAD 软件触发已发送</translation></message>
+    <message><source>A detector or auxiliary command is already executing, please wait...</source><translation>探测器或辅助机构命令正在执行，请稍候...</translation></message>
+    <message><source>Calibrating</source><translation>校准中</translation></message>
+    <message><source>Calibration: %1 (%2 / %3 frames)</source><translation>校准：%1（%2 / %3 帧）</translation></message>
+    <message><source>Frames R %1 · Drop %2 · Queue %3</source><translation>已收 %1 帧 · 丢帧 %2 · 队列 %3</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role to change detector mode or corrections</source><translation>需要已解锁的工程师或管理员权限才可修改探测器模式或校正开关</translation></message>
+    <message><source>Apply selected Varex 4343HE mode, frame rate, trigger, and hardware corrections</source><translation>应用所选 Varex 4343HE 模式、帧率、触发及硬件校正设置</translation></message>
+    <message><source>Slot %1</source><translation>槽位 %1</translation></message>
+    <message><source>Deployment Configuration</source><translation>部署配置</translation></message>
+    <message><source>Use real X-RAY WorX S300 hardware (X-COM)</source><translation>启用真实 X-RAY WorX S300 硬件（X-COM 接口）</translation></message>
+    <message><source>Detect IP</source><translation>检测 IP</translation></message>
+    <message><source>Run Diagnostics</source><translation>运行诊断</translation></message>
+    <message><source>Apply &amp;&amp; Save</source><translation>应用并保存</translation></message>
+    <message><source>Local COM &amp; Configuration Diagnostics (Read-Only)</source><translation>本机 COM 与配置诊断（只读，不连接设备）</translation></message>
+    <message><source>Beam &amp; Tube State</source><translation>射线与管体状态</translation></message>
+    <message><source>Subsystems</source><translation>子系统状态</translation></message>
+    <message><source>Manual Beam &amp; Safety</source><translation>手动出束与安全控制</translation></message>
+    <message><source>Manual X-Ray ON</source><translation>手动开启射线</translation></message>
+    <message><source>PLC Auto-Function Status</source><translation>PLC 自动维护功能状态</translation></message>
+    <message><source>Maintenance Execution</source><translation>维护程序执行</translation></message>
+    <message><source>Limit kV</source><translation>限制高压</translation></message>
+    <message><source>Start Maintenance</source><translation>启动维护</translation></message>
+    <message><source>Cancel / Beam Off</source><translation>取消 / 立即关束</translation></message>
+    <message><source>Session Log</source><translation>会话日志</translation></message>
+    <message><source>Beam Unknown</source><translation>出束状态未知</translation></message>
+    <message><source>Set %1 kV · %2</source><translation>设定 %1 kV · %2</translation></message>
+    <message><source>Ramping</source><translation>爬升中</translation></message>
+    <message><source>Set %1 µA · %2</source><translation>设定 %1 µA · %2</translation></message>
+    <message><source>Set %1 W</source><translation>设定 %1 W</translation></message>
+    <message><source>IL: —</source><translation>联锁：—</translation></message>
+    <message><source>Vac: —</source><translation>真空：—</translation></message>
+    <message><source>Cool: —</source><translation>冷却：—</translation></message>
+    <message><source>IL: Closed</source><translation>联锁：闭合</translation></message>
+    <message><source>IL: Open</source><translation>联锁：断开</translation></message>
+    <message><source>Vac: N/A</source><translation>真空：未配置</translation></message>
+    <message><source>Cool: OK</source><translation>冷却：正常</translation></message>
+    <message><source>Cool: Fault</source><translation>冷却：故障</translation></message>
+    <message><source>Arc: %1</source><translation>飞弧：%1 次</translation></message>
+    <message><source>Canceled</source><translation>已取消</translation></message>
+    <message><source>Varex PaxScan 4343HE</source><translation>Varex PaxScan 4343HE</translation></message>
+    <message><source>Backend &amp; Directory Deployment</source><translation>后端与目录部署配置</translation></message>
+    <message><source>Use real Varex 4343HE hardware (VirtCp64.dll)</source><translation>启用真实 Varex 4343HE 硬件（VirtCp64.dll）</translation></message>
+    <message><source>Timeout</source><translation>连接超时</translation></message>
+    <message><source>Config Source</source><translation>只读配置源</translation></message>
+    <message><source>Working Copy</source><translation>独立工作副本</translation></message>
+    <message><source>Local Path &amp; Dependency Diagnostics</source><translation>本机路径与依赖诊断（只读）</translation></message>
+    <message><source>Active Mode</source><translation>当前模式</translation></message>
+    <message><source>Calibration State</source><translation>校准状态</translation></message>
+    <message><source>Offset Median</source><translation>暗场中值</translation></message>
+    <message><source>Gain Median</source><translation>增益中值</translation></message>
+    <message><source>1. Prepare</source><translation>1. 参数准备</translation></message>
+    <message><source>Select calibration frame count &amp; start routine</source><translation>设置校准帧数并启动暗场或增益流程</translation></message>
+    <message><source>2. Acquire Flat / Dark</source><translation>2. 平场 / 暗场采集</translation></message>
+    <message><source>Operator confirms X-Ray ON / OFF stages</source><translation>操作员按阶段确认射线开启与关闭</translation></message>
+    <message><source>3. Commit Template</source><translation>3. 写入校准模板</translation></message>
+    <message><source>VCP writes active mode calibration maps</source><translation>VCP 自动更新当前模式的硬件校正映射</translation></message>
+    <message><source>Calibration Routine</source><translation>硬件校准流程</translation></message>
+    <message><source>Frames per Stage</source><translation>每阶段帧数</translation></message>
+    <message><source> frames</source><translation> 帧</translation></message>
+    <message><source>Offset calibration runs with X-ray OFF. Interactive Gain calibration guides you through Flat Field (X-Ray ON) and Dark Field (X-Ray OFF) without automatic tube control.</source><translation>暗场（Offset）校准在关闭射线状态下执行；交互式增益（Gain）校准分阶段引导平场（开束）与暗场（关束），探测器库不自动控制射线源。</translation></message>
+    <message><source>Run Offset (Dark)</source><translation>运行暗场校准</translation></message>
+    <message><source>Run Interactive Gain</source><translation>运行交互式增益校准</translation></message>
+    <message><source>Interactive X-Ray Handshake</source><translation>交互式射线握手与进度</translation></message>
+    <message><source>Confirm X-Ray ON</source><translation>确认射线已开启</translation></message>
+    <message><source>Confirm X-Ray OFF</source><translation>确认射线已关闭</translation></message>
+    <message><source>Offline Template Package Transfer</source><translation>离线校准模板包导出 / 导入</translation></message>
+    <message><source>Template Type</source><translation>模板类型</translation></message>
+    <message><source>Offset Calibration Map</source><translation>暗场校正模板 (Offset)</translation></message>
+    <message><source>Gain Calibration Map</source><translation>增益校正模板 (Gain)</translation></message>
+    <message><source>Defect Pixel Map</source><translation>坏点映射模板 (Defect)</translation></message>
+    <message><source>Select or enter template package directory</source><translation>选择或输入校准模板包目录</translation></message>
+    <message><source>SHA-256 digest, detector serial, and mode dimensions are verified automatically on import.</source><translation>导入时自动校验 SHA-256 摘要、探测器序列号与当前模式尺寸，失败自动回滚。</translation></message>
+    <message><source>Export Package</source><translation>导出模板包</translation></message>
+    <message><source>Import Package</source><translation>导入模板包</translation></message>
+    <message><source>Select Varex VCP SDK Directory (VirtCp64.dll)</source><translation>选择 Varex VCP SDK 目录（含 VirtCp64.dll）</translation></message>
+    <message><source>Default VirtCp64.dll installation not found; please browse manually.</source><translation>未检测到默认 VirtCp64.dll 安装目录，请手动浏览选择。</translation></message>
+    <message><source>Select Read-Only Varex Configuration Directory (HcpConfig.ini)</source><translation>选择只读 Varex 配置目录（含 HcpConfig.ini）</translation></message>
+    <message><source>Select Writable Working Copy Directory</source><translation>选择可写工作副本目录</translation></message>
+    <message><source>Applying and saving Varex 4343HE deployment configuration...</source><translation>正在应用并保存 Varex 4343HE 部署配置...</translation></message>
+    <message><source>Varex 4343HE configuration saved</source><translation>Varex 4343HE 配置已保存</translation></message>
+    <message><source>Connecting Varex 4343HE detector...</source><translation>正在连接 Varex 4343HE 探测器...</translation></message>
+    <message><source>Varex 4343HE connected</source><translation>Varex 4343HE 已连接</translation></message>
+    <message><source>Disconnecting Varex 4343HE detector...</source><translation>正在断开 Varex 4343HE 探测器...</translation></message>
+    <message><source>Varex 4343HE disconnected</source><translation>Varex 4343HE 已断开</translation></message>
+    <message><source>Querying Varex 4343HE device info and modes...</source><translation>正在查询 Varex 4343HE 设备信息与模式列表...</translation></message>
+    <message><source>Varex 4343HE device info refreshed</source><translation>Varex 4343HE 设备信息已刷新</translation></message>
+    <message><source>Confirm Dark Field Calibration</source><translation>确认暗场校准</translation></message>
+    <message><source>Confirm that X-ray emission is completely OFF before starting Offset (Dark Field) calibration?
+Frames to acquire: %1</source><translation>请确认射线源已完全关闭，然后再开始暗场（Offset）校准？
+计划采集帧数：%1</translation></message>
+    <message><source>Starting Offset (Dark Field) calibration...</source><translation>正在启动暗场（Offset）校准...</translation></message>
+    <message><source>Offset calibration started</source><translation>暗场校准已启动</translation></message>
+    <message><source>Confirm Interactive Gain Calibration</source><translation>确认交互式增益校准</translation></message>
+    <message><source>Gain calibration requires two operator-confirmed phases:
+1. Flat field (X-ray ON when prompted)
+2. Dark field (X-ray OFF when prompted)
+
+The detector library does NOT control the X-ray source. Continue?</source><translation>增益校准需要操作员分两阶段确认：
+1. 平场阶段（按提示开启射线）
+2. 暗场阶段（按提示关闭射线）
+
+探测器库不会自动控制射线源，是否继续？</translation></message>
+    <message><source>Starting interactive Gain calibration...</source><translation>正在启动交互式增益校准...</translation></message>
+    <message><source>Gain calibration started; follow stage prompts</source><translation>增益校准已启动，请按阶段提示操作</translation></message>
+    <message><source>Canceling Varex 4343HE calibration...</source><translation>正在取消 Varex 4343HE 校准...</translation></message>
+    <message><source>Calibration canceled; verify external X-ray source is OFF</source><translation>校准已取消，请确认外部射线源已关闭</translation></message>
+    <message><source>Confirming X-Ray ON for Flat Field stage...</source><translation>正在确认射线开启以进入平场采集...</translation></message>
+    <message><source>Flat Field acquisition stage confirmed</source><translation>平场采集阶段已确认</translation></message>
+    <message><source>Confirming X-Ray OFF for Dark Field stage...</source><translation>正在确认射线关闭以进入暗场采集...</translation></message>
+    <message><source>Dark Field acquisition stage confirmed</source><translation>暗场采集阶段已确认</translation></message>
+    <message><source>Select Template Package Directory</source><translation>选择校准模板包目录</translation></message>
+    <message><source>Enter a new target package directory path for export.</source><translation>请输入用于导出的目标模板包目录路径。</translation></message>
+    <message><source>Exporting calibration template package...</source><translation>正在导出校准模板包...</translation></message>
+    <message><source>Calibration template exported to %1</source><translation>校准模板包已导出至 %1</translation></message>
+    <message><source>Select an existing template package directory to import.</source><translation>请选择已有的校准模板包目录进行导入。</translation></message>
+    <message><source>Confirm Template Import</source><translation>确认导入校准模板</translation></message>
+    <message><source>Import %1 from:
+%2
+
+Existing SDK template will be backed up and restored if validation fails. Continue?</source><translation>将从以下目录导入 %1：
+%2
+
+导入前将自动备份现有 SDK 模板，校验失败时自动恢复。是否继续？</translation></message>
+    <message><source>Validating and importing calibration template package...</source><translation>正在校验并导入校准模板包...</translation></message>
+    <message><source>Calibration template imported and verified</source><translation>校准模板已导入并校验通过</translation></message>
+    <message><source>Another Varex 4343HE operation is in progress...</source><translation>已有另一项 Varex 4343HE 操作正在执行，请稍候...</translation></message>
+    <message><source>Mode %1</source><translation>模式 %1</translation></message>
+    <message><source>Connect detector</source><translation>请先连接探测器</translation></message>
+    <message><source>Available</source><translation>可用</translation></message>
+    <message><source>ADU (Dark Map)</source><translation>ADU（暗场映射）</translation></message>
+    <message><source>TS: %1</source><translation>时间戳：%1</translation></message>
+    <message><source>No gain map</source><translation>无增益模板</translation></message>
+    <message><source>%1  (%2 / %3 frames)</source><translation>%1（%2 / %3 帧）</translation></message>
+    <message><source>Turn X-ray ON manually via S300 Center, wait for stable kV/µA, then click "Confirm X-Ray ON".</source><translation>请在 S300 管理中心手动开启射线，待电压/电流稳定后点击“确认射线已开启”。</translation></message>
+    <message><source>Turn X-ray OFF immediately, verify 0 kV / beam off, then click "Confirm X-Ray OFF".</source><translation>请立即关闭射线源，确认电压归零且已关束后点击“确认射线已关闭”。</translation></message>
+    <message><source>Calibration failed; verify X-ray source is OFF before retrying.</source><translation>校准失败，请确认射线源已关闭后再重试。</translation></message>
+    <message><source>Acquiring calibration frames; keep beam and detector geometry stationary.</source><translation>正在采集校准帧，请保持射线与探测器几何位置稳定。</translation></message>
+    <message><source>Ready for calibration. Select frames per stage and start Offset or Interactive Gain.</source><translation>已就绪。请选择每阶段帧数，并启动暗场校准或交互式增益校准。</translation></message>
+    <message><source>Connect Varex 4343HE before starting hardware calibration.</source><translation>请先连接 Varex 4343HE 探测器再执行硬件校准。</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

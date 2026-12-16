@@ -236,6 +236,7 @@ struct S300XComSource::Impl {
     S300XComOptions opts;
     std::shared_ptr<xrayworx::SimulatedControl> simControl;
     std::shared_ptr<xrayworx::Source> source;
+    bool connectInFlight = false;
     std::atomic<bool> ackOnlyInjected{false};
 
     explicit Impl(S300XComOptions options) : opts(std::move(options)) {
@@ -449,8 +450,9 @@ CommandResult S300XComSource::updateOptions(S300XComOptions options) {
     std::shared_ptr<xrayworx::Source> oldSource;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        if (impl_->source &&
-            impl_->source->snapshot().state != xrayworx::State::Disconnected) {
+        if (impl_->connectInFlight ||
+            (impl_->source &&
+             impl_->source->snapshot().state != xrayworx::State::Disconnected)) {
             return CommandResult::rejected(ErrorInfo::make(
                 ErrorCategory::Busy, "S300", "updateOptions",
                 "请先断开 S300 射线源连接，再修改部署配置"));
@@ -611,7 +613,27 @@ SourceSnapshot S300XComSource::snapshot() const {
 }
 
 CommandResult S300XComSource::connect() {
-    auto [src, opts] = impl_->acquire();
+    std::shared_ptr<xrayworx::Source> src;
+    S300XComOptions opts;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->connectInFlight) {
+            return CommandResult::rejected(ErrorInfo::make(
+                ErrorCategory::Busy, "S300", "connect",
+                "S300 射线源正在连接中，请稍候"));
+        }
+        impl_->connectInFlight = true;
+        src = impl_->source;
+        opts = impl_->opts;
+    }
+    struct ConnectGuard {
+        std::mutex &m;
+        bool &flag;
+        ~ConnectGuard() {
+            std::lock_guard<std::mutex> lk(m);
+            flag = false;
+        }
+    } guard{impl_->mutex, impl_->connectInFlight};
     if (opts.useRealCom && opts.plcIpAddress.empty() &&
         opts.defaultDataPath.empty() && opts.inprocServerDll.empty()) {
         return CommandResult::rejected(ErrorInfo::make(

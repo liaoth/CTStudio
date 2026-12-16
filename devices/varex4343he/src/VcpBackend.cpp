@@ -214,18 +214,36 @@ public:
             if (auto r = checked(api_.set_correction_settings(&corrections), "vip_set_correction_settings"); !r) return r;
         }
         mode_ = *std::find_if(info_.modes.begin(), info_.modes.end(), [&](const auto& m) { return m.id == options.mode; });
-        next_ = 1; radPending_ = radExposing_ = radSawIncomplete_ = recordingStopped_ = false;
+        next_ = 1; radPending_ = radExposing_ = radSawIncomplete_ = recordingStopped_ = finiteRing_ = false;
         if (!mode_.continuous) {
             grabbing_ = true;
             return checked(api_.sw_handshaking(VIP_SW_PREPARE, TRUE), "vip_sw_handshaking(PREPARE)");
         }
         const auto bytes = std::uint64_t(mode_.width) * mode_.height * 2;
         const auto maximum = options.queueBytes / bytes;
-        const auto wanted = options.frameCount ? options.frameCount : std::min<std::uint64_t>(maximum, options.queueFrames + 2);
-        if (!wanted || wanted > maximum || wanted > INT_MAX || (!options.frameCount && wanted < 3))
-            return fail(ErrorCode::InvalidArgument, "start", "SDK recording buffers exceed memory budget (continuous requires at least three)");
+        std::uint64_t wanted = 0;
+        int stopAfterN = 0;
+        if (options.frameCount) {
+            if (options.frameCount <= maximum && options.frameCount <= std::uint64_t(INT_MAX)) {
+                wanted = options.frameCount;
+                stopAfterN = int(options.frameCount);
+                finiteRing_ = false;
+            } else {
+                // Stream large finite captures through a bounded SDK ring and stop once frameCount frames are delivered.
+                if (maximum < 3)
+                    return fail(ErrorCode::InvalidArgument, "start", "SDK recording buffers exceed memory budget (continuous requires at least three)");
+                wanted = std::min<std::uint64_t>(maximum, std::max<std::uint64_t>(options.queueFrames + 2, 4));
+                wanted = std::min<std::uint64_t>(wanted, std::uint64_t(INT_MAX));
+                stopAfterN = 0;
+                finiteRing_ = true;
+            }
+        } else {
+            wanted = std::min<std::uint64_t>(maximum, options.queueFrames + 2);
+            if (!wanted || wanted > maximum || wanted > std::uint64_t(INT_MAX) || wanted < 3)
+                return fail(ErrorCode::InvalidArgument, "start", "SDK recording buffers exceed memory budget (continuous requires at least three)");
+        }
         auto sequence = structure<SSeqPrms>();
-        sequence.NumBuffers = int(wanted); sequence.StopAfterN = int(options.frameCount); sequence.SnugMemory = SNUG_MEM_FLAG;
+        sequence.NumBuffers = int(wanted); sequence.StopAfterN = stopAfterN; sequence.SnugMemory = SNUG_MEM_FLAG;
         if (auto r = checked(api_.fluoro_set_prms(HCP_FLU_SEQ_PRMS, &sequence), "vip_fluoro_set_prms"); !r) return r;
         if (sequence.NumBuffers < int(wanted)) return fail(ErrorCode::BufferOverflow, "start", "SDK allocated fewer recording buffers than requested");
         if (std::uint64_t(sequence.NumBuffers) > maximum)
@@ -240,11 +258,13 @@ public:
         frame.reset();
         if (!grabbing_) return {};
         if (!mode_.continuous) return pollRad(frame);
+        if (acquisition_.frameCount && next_ > acquisition_.frameCount) return {};
         auto live = structure<SLivePrms>();
         if (auto r = liveInfo(live); !r) return r;
         std::uint64_t count = std::uint64_t(std::max(0, int(live.NumFrames)));
-        if (acquisition_.frameCount && (recordingStopped_ || count >= acquisition_.frameCount ||
-                (count && live.VideoStatus != HCP_REC_RECORDING))) {
+        if (acquisition_.frameCount && !finiteRing_ &&
+            (recordingStopped_ || count >= acquisition_.frameCount ||
+             (count && live.VideoStatus != HCP_REC_RECORDING))) {
             if (!recordingStopped_) {
                 if (auto r = checked(api_.fluoro_grabber_stop(), "vip_fluoro_grabber_stop(completed)"); !r) return r;
                 recordingStopped_ = true;
@@ -256,7 +276,8 @@ public:
             count = std::uint64_t(stats.CaptFrms);
         }
         if (count < next_) return {};
-        if (count - next_ >= std::uint64_t(buffers_ - 1) && !acquisition_.frameCount) {
+        const bool ringMode = !acquisition_.frameCount || finiteRing_;
+        if (ringMode && count - next_ >= std::uint64_t(buffers_ - 1)) {
             if (acquisition_.queuePolicy == QueuePolicy::Lossless) return fail(ErrorCode::FrameLost, "acquire", "SDK recording ring overrun");
             next_ = count; // Preview may discard old SDK frames; sequence exposes gaps.
         }
@@ -271,11 +292,15 @@ public:
         if (!recordingStopped_) { if (auto r = liveInfo(after); !r) return r; }
         // Live counters are documented for acquisition; sequence statistics are post-acquisition only.
         // Reserve the slot currently being written; completed-frame counters lag that write.
-        if (!acquisition_.frameCount && std::uint64_t(std::max(0, int(after.NumFrames))) - next_ >= std::uint64_t(buffers_ - 1)) {
+        if (ringMode && std::uint64_t(std::max(0, int(after.NumFrames))) - next_ >= std::uint64_t(buffers_ - 1)) {
             if (acquisition_.queuePolicy == QueuePolicy::Lossless) return fail(ErrorCode::FrameLost, "acquire", "recording buffer overwritten during copy");
             return {}; // Retry with the latest frame, never publish a torn buffer.
         }
         frame = makeFrame(std::move(pixels));
+        if (finiteRing_ && next_ > acquisition_.frameCount && !recordingStopped_) {
+            (void)api_.fluoro_grabber_stop();
+            recordingStopped_ = true;
+        }
         return {};
     }
     Result trigger() override {
@@ -474,7 +499,7 @@ private:
     HMODULE module_ = nullptr;
     Api api_;
     bool ownsSession_ = false, openAttempted_ = false, connected_ = false, grabbing_ = false, calibrating_ = false;
-    bool recordingStopped_ = false, radSawIncomplete_ = false;
+    bool recordingStopped_ = false, finiteRing_ = false, radSawIncomplete_ = false;
     bool radPending_ = false, radExposing_ = false, sawIncomplete_ = false, flatDone_ = false;
     int buffers_ = 0, maxFlat_ = 0;
     std::uint64_t next_ = 1;

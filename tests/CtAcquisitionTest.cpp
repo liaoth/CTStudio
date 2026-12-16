@@ -3321,6 +3321,110 @@ TEST(CtAcquisition, S300RealHardwareNoXRayCommissioning) {
     EXPECT_EQ(rt.s300().snapshot().connection, ConnectionState::Disconnected);
 }
 
+TEST(CtAcquisition, AuditRegressionFixesVerified) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path root(tmp.path().toStdWString());
+
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.projectRoot = root / L"audit_proj";
+    opts.hardwareConfigPath = root / L"audit_proj" / L"hardware.json";
+    opts.simulatedMotionStepMs = 1;
+    opts.simulatedSourceSettleMs = 2;
+    AcquisitionRuntime rt(opts);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+    // 1. VarexD4343Adapter::query() preserves user-configured rate, trigger & corrections
+    DetectorConfigureParams cfg;
+    cfg.modeId = 0;
+    cfg.rateHz = 4.5;
+    cfg.trigger = TriggerMode::SoftwareHandshake;
+    cfg.enableOffsetCorr = true;
+    cfg.enableGainCorr = false;
+    cfg.enableDefectCorr = true;
+    ASSERT_TRUE(rt.devices().configureDetector(DetectorId::D4343, cfg).ok());
+    ASSERT_TRUE(rt.devices().queryDetector(DetectorId::D4343).ok());
+    const auto dSnap = rt.d4343().snapshot();
+    EXPECT_NEAR(dSnap.activeConfig.rateHz, 4.5, 1e-6);
+    EXPECT_EQ(dSnap.activeConfig.trigger, TriggerMode::SoftwareHandshake);
+    EXPECT_TRUE(dSnap.activeConfig.enableOffsetCorr);
+    EXPECT_FALSE(dSnap.activeConfig.enableGainCorr);
+    EXPECT_TRUE(dSnap.activeConfig.enableDefectCorr);
+    EXPECT_TRUE(dSnap.correctionState.hardwareOffset);
+    EXPECT_FALSE(dSnap.correctionState.hardwareGain);
+    EXPECT_TRUE(dSnap.correctionState.hardwareDefect);
+
+    // 2. reconfigureS300 / reconfigureD4343 sync CalibrationCatalog serials without restart
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    S300XComOptions s300Opts = rt.s300().currentOptions();
+    s300Opts.expectedSerial = "SIM-XRW300-UPDATED";
+    ASSERT_TRUE(rt.reconfigureS300(s300Opts, false).ok());
+    ASSERT_TRUE(rt.devices().connectSource(SourceId::S300).ok());
+    EXPECT_EQ(rt.catalog().pairProfile(PairId::P300_AREA).expectedSourceSerial, "SIM-XRW300-UPDATED");
+
+    ASSERT_TRUE(rt.devices().disconnectDetector(DetectorId::D4343).ok());
+    D4343AdapterOptions d4343Opts = rt.d4343().options();
+    d4343Opts.expectedSerial = "SIM-4343HE-UPDATED";
+    ASSERT_TRUE(rt.reconfigureD4343(d4343Opts, false).ok());
+    ASSERT_TRUE(rt.devices().connectDetector(DetectorId::D4343).ok());
+    EXPECT_EQ(rt.catalog().pairProfile(PairId::P300_AREA).expectedDetectorSerial, "SIM-4343HE-UPDATED");
+
+    // 3. Standalone detector_direct does NOT FaultLock when S300 is disconnected (watchdog active!)
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    DetectorConfigureParams directCfg;
+    directCfg.modeId = 0;
+    directCfg.rateHz = 20.0;
+    directCfg.targetCount = 0;
+    directCfg.trigger = TriggerMode::FreeRunning;
+    directCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, directCfg, "StandaloneLive").ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100)); // >4 watchdog ticks (25 ms each)
+    EXPECT_NE(rt.devices().systemState(), SystemState::FaultLocked);
+    EXPECT_TRUE(rt.detectorDirect().isActive());
+    ASSERT_TRUE(rt.detectorDirect().stopCapture("Done").ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    ASSERT_TRUE(rt.devices().connectSource(SourceId::S300).ok());
+
+    // 4. Standalone S300 maintenance & manual beam work while D4343 is disconnected
+    ASSERT_TRUE(rt.devices().disconnectDetector(DetectorId::D4343).ok());
+    ASSERT_TRUE(rt.devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+    ASSERT_TRUE(rt.devices().manualSourceXRayOn(SourceId::S300).ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    EXPECT_NE(rt.devices().systemState(), SystemState::FaultLocked);
+    ASSERT_TRUE(rt.devices().manualSourceXRayOff(SourceId::S300).ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    ASSERT_TRUE(rt.devices().connectDetector(DetectorId::D4343).ok());
+
+    // 5. emergencyStopAll cancels active 4343HE calibration cleanly
+    ASSERT_TRUE(rt.devices().startDetectorCalibration(DetectorId::D4343, true, 4).ok());
+    EXPECT_TRUE(rt.d4343().snapshot().calibrating);
+    ASSERT_TRUE(rt.devices().emergencyStopAll("Audit E-Stop test").ok());
+    EXPECT_FALSE(rt.d4343().snapshot().calibrating);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
+    ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // 6. AreaStepCT preserves active corrections & clamps out-of-range rateHz cleanly
+    ASSERT_TRUE(rt.devices().setDetectorCorrections(DetectorId::D4343, false, false, false).ok());
+    ScanRecipe stepRecipe;
+    stepRecipe.pair = PairId::P300_AREA;
+    stepRecipe.kind = ScanKind::AreaStepCT;
+    stepRecipe.tubeKv = 120.0;
+    stepRecipe.tubeMicroAmp = 150.0;
+    stepRecipe.detectorModeId = 0;
+    stepRecipe.rateHz = 999.0; // Exceeds mode maxRateHz; must clamp safely!
+    stepRecipe.projectionCount = 2;
+    stepRecipe.framesPerProjection = 1;
+    stepRecipe.discardFrames = 0;
+    stepRecipe.scanSpanDeg = 20.0;
+    stepRecipe.settleTimeMs = 1;
+    ASSERT_TRUE(rt.acquisition().startRun(stepRecipe).ok());
+    const auto stepSummary = rt.acquisition().waitForCurrentRun();
+    EXPECT_EQ(stepSummary.state, RunState::Completed) << stepSummary.terminationReason;
+    EXPECT_FALSE(rt.d4343().snapshot().activeConfig.enableGainCorr);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

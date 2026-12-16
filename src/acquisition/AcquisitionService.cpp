@@ -789,9 +789,24 @@ struct AcquisitionService::Impl {
                                        runId, lease};
                 const auto prepRes = src->prepare(prepReq);
                 if (!prepRes.ok()) {
+                    const auto offRes = src->requestXRayOff(devices.nextCommandId());
+                    const bool offConfirmed = offRes.ok() && src->snapshot().confirmedXRayOff();
+                    if (!offConfirmed) {
+                        (void)devices.manualXRayOffAll();
+                    }
+                    const bool lockFault = !offConfirmed;
+                    const ErrorInfo finalErr =
+                        lockFault
+                            ? ErrorInfo::make(
+                                  ErrorCategory::Interlock,
+                                  toString(pairSource(frozenRecipe.pair)),
+                                  "PrepareStopVerifyXRayOff",
+                                  "源预热/准备失败后未能确认安全关束，系统已锁存 FaultLocked（R03）",
+                                  903, true)
+                            : prepRes.error;
                     finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
-                              prepRes.error.message, prepRes.error, lease.leaseId,
-                              store, persistFormal, false);
+                              finalErr.message, finalErr, lease.leaseId,
+                              store, persistFormal, lockFault);
                     return;
                 }
             }
@@ -938,6 +953,31 @@ struct AcquisitionService::Impl {
                   lease.leaseId, store, false, false);
     }
 
+    static void applyAreaDetectorModeAndCorrections(IDetector *det,
+                                                    DetectorConfigureParams &dcfg) {
+        if (!det) return;
+        const auto ds = det->snapshot();
+        dcfg.enableOffsetCorr = ds.activeConfig.enableOffsetCorr;
+        dcfg.enableGainCorr = ds.activeConfig.enableGainCorr;
+        dcfg.enableDefectCorr = ds.activeConfig.enableDefectCorr;
+        for (const auto &m : ds.capabilities.modes) {
+            if (m.modeId == dcfg.modeId) {
+                if (m.maxRateHz > 0.0 && dcfg.rateHz > m.maxRateHz) {
+                    dcfg.rateHz = m.maxRateHz;
+                }
+                if (m.minRateHz > 0.0 && dcfg.rateHz < m.minRateHz) {
+                    dcfg.rateHz = m.minRateHz;
+                }
+                break;
+            }
+        }
+    }
+
+    static int computeAreaPollTimeoutMs(double rateHz) {
+        return std::max<int>(
+            5000, static_cast<int>(std::ceil(3000.0 / std::max(0.1, rateHz))) + 2000);
+    }
+
     // -----------------------------------------------------------------------
     // 8.2: Area DR & Preview
     // -----------------------------------------------------------------------
@@ -952,23 +992,7 @@ struct AcquisitionService::Impl {
         dcfg.modeId = r.detectorModeId;
         dcfg.trigger = TriggerMode::FreeRunning;
         dcfg.rateHz = r.rateHz;
-        if (det) {
-            const auto ds = det->snapshot();
-            dcfg.enableOffsetCorr = ds.activeConfig.enableOffsetCorr;
-            dcfg.enableGainCorr = ds.activeConfig.enableGainCorr;
-            dcfg.enableDefectCorr = ds.activeConfig.enableDefectCorr;
-            for (const auto &m : ds.capabilities.modes) {
-                if (m.modeId == dcfg.modeId) {
-                    if (m.maxRateHz > 0.0 && dcfg.rateHz > m.maxRateHz) {
-                        dcfg.rateHz = m.maxRateHz;
-                    }
-                    if (m.minRateHz > 0.0 && dcfg.rateHz < m.minRateHz) {
-                        dcfg.rateHz = m.minRateHz;
-                    }
-                    break;
-                }
-            }
-        }
+        applyAreaDetectorModeAndCorrections(det, dcfg);
         dcfg.targetCount = totalToGrab;
         dcfg.policy = (r.kind == ScanKind::AreaPreview && !persistFormal)
                           ? QueuePolicy::LatestPreview
@@ -996,8 +1020,7 @@ struct AcquisitionService::Impl {
             if (abortRequested.load()) break;
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
-            const int pollMs = std::max<int>(
-                5000, static_cast<int>(std::ceil(3000.0 / std::max(0.1, dcfg.rateHz))) + 2000);
+            const int pollMs = computeAreaPollTimeoutMs(dcfg.rateHz);
             auto f = det->pollFrame(std::chrono::milliseconds(pollMs));
             if (!f.has_value()) {
                 const auto ds = det->snapshot();
@@ -1299,6 +1322,7 @@ struct AcquisitionService::Impl {
         dcfg.modeId = r.detectorModeId;
         dcfg.trigger = TriggerMode::FreeRunning;
         dcfg.rateHz = r.rateHz;
+        applyAreaDetectorModeAndCorrections(det, dcfg);
         dcfg.targetCount = perStepGrab;
         dcfg.policy = QueuePolicy::Lossless;
 
@@ -1351,8 +1375,9 @@ struct AcquisitionService::Impl {
             if (const auto sr = det->start(epoch, dreq); !sr.ok()) return sr.error;
 
             // Discard lag dummy frames first (Section 8.4)
+            const int stepPollMs = computeAreaPollTimeoutMs(dcfg.rateHz);
             for (std::uint32_t d = 0; d < r.discardFrames; ++d) {
-                auto dummy = det->pollFrame(std::chrono::milliseconds(2000));
+                auto dummy = det->pollFrame(std::chrono::milliseconds(stepPollMs));
                 if (!dummy.has_value()) {
                     return ErrorInfo::make(ErrorCategory::Transport, "D4343",
                                            "discardFrames", "步进 CT 残影丢弃帧超时");
@@ -1364,7 +1389,7 @@ struct AcquisitionService::Impl {
             }
 
             for (std::uint32_t fIdx = 0; fIdx < framesPerProj; ++fIdx) {
-                auto frame = det->pollFrame(std::chrono::milliseconds(2000));
+                auto frame = det->pollFrame(std::chrono::milliseconds(stepPollMs));
                 if (!frame.has_value()) {
                     return ErrorInfo::make(ErrorCategory::Transport, "D4343",
                                            "pollFrame", "步进 CT 投影帧超时");
@@ -1472,6 +1497,7 @@ struct AcquisitionService::Impl {
         dcfg.modeId = r.detectorModeId;
         dcfg.trigger = TriggerMode::ExternalHardware;
         dcfg.rateHz = r.rateHz;
+        applyAreaDetectorModeAndCorrections(det, dcfg);
         dcfg.targetCount = nProj;
         dcfg.policy = QueuePolicy::Lossless;
         dcfg.maxQueueItems = std::max<std::size_t>(64, nProj + 16);
@@ -2425,6 +2451,13 @@ CommandResult AcquisitionService::requestStopOrAbort(const std::string &reason) 
     impl_->abortRequested = true;
     impl_->pauseRequested = false;
     impl_->pauseCv.notify_all();
+    // If the scan is currently blocked inside source StartUp/prepare maintenance, cancel it immediately.
+    const auto activeSrcId = pairSource(impl_->devices.activePair());
+    if (auto *src = impl_->devices.source(activeSrcId)) {
+        if (src->snapshot().maintenanceActive) {
+            (void)impl_->devices.cancelSourceMaintenance(activeSrcId);
+        }
+    }
     return CommandResult::accepted();
 }
 

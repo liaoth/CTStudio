@@ -12,6 +12,7 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -51,20 +52,22 @@ private:
     std::atomic<bool> emergencyInFlight_{false};
     std::thread opWorker_;
     std::thread emergencyWorker_;
+    bool syncedInitialPlcParams_ = false;
 
-    // Header strip
+    // Hero Header Bar
+    QFrame *heroBar_ = nullptr;
     QLabel *led_ = nullptr;
-    QLabel *modeBadge_ = nullptr;
-    QLabel *accessBadge_ = nullptr;
-    QLabel *identityLabel_ = nullptr;
-    QLabel *versionLabel_ = nullptr;
+    QLabel *modeChip_ = nullptr;
+    QLabel *accessChip_ = nullptr;
+    QLabel *beamHeroChip_ = nullptr;
+    QLabel *heroMetaLabel_ = nullptr;
     QPushButton *connectBtn_ = nullptr;
     QPushButton *refreshBtn_ = nullptr;
     QPushButton *headerBeamOffBtn_ = nullptr;
 
     QTabWidget *tabs_ = nullptr;
 
-    // Tab 1: Connection & Diagnostics
+    // Tab 0: Connection & Diagnostics
     QCheckBox *realComCheck_ = nullptr;
     QLineEdit *plcIpEdit_ = nullptr;
     QPushButton *detectIpBtn_ = nullptr;
@@ -73,22 +76,31 @@ private:
     QSpinBox *commandTimeoutSpin_ = nullptr;
     QSpinBox *maintTimeoutSpin_ = nullptr;
     QCheckBox *tubeInterlockOptInCheck_ = nullptr;
+    QFrame *editLockCallout_ = nullptr;
     QLabel *editLockHint_ = nullptr;
     QPushButton *diagnoseBtn_ = nullptr;
     QPushButton *applyConfigBtn_ = nullptr;
     QTableWidget *diagTable_ = nullptr;
 
-    // Tab 2: Telemetry & Parameter Control
-    QLabel *tubeStateVal_ = nullptr;
-    QLabel *hvVal_ = nullptr;
-    QLabel *currentVal_ = nullptr;
-    QLabel *powerVal_ = nullptr;
-    QLabel *beamStateVal_ = nullptr;
-    QLabel *interlockVal_ = nullptr;
-    QLabel *vacuumVal_ = nullptr;
-    QLabel *coolingVal_ = nullptr;
-    QLabel *flashoverVal_ = nullptr;
-    QLabel *accessDetailVal_ = nullptr;
+    // Tab 1: Telemetry & Parameter Control (KPI Tiles + Subsystem Chips + Split Control)
+    QFrame *hvTile_ = nullptr;
+    QLabel *hvValue_ = nullptr;
+    QLabel *hvSub_ = nullptr;
+    QFrame *curTile_ = nullptr;
+    QLabel *curValue_ = nullptr;
+    QLabel *curSub_ = nullptr;
+    QFrame *pwrTile_ = nullptr;
+    QLabel *pwrValue_ = nullptr;
+    QLabel *pwrSub_ = nullptr;
+    QFrame *stateTile_ = nullptr;
+    QLabel *stateValue_ = nullptr;
+    QLabel *stateSub_ = nullptr;
+
+    QLabel *interlockChip_ = nullptr;
+    QLabel *vacuumChip_ = nullptr;
+    QLabel *coolingChip_ = nullptr;
+    QLabel *flashoverChip_ = nullptr;
+    QLabel *accessDetailChip_ = nullptr;
 
     QLabel *envelopeLabel_ = nullptr;
     QComboBox *controlModeCombo_ = nullptr;
@@ -98,12 +110,13 @@ private:
     QPushButton *applyParamsBtn_ = nullptr;
     QPushButton *syncParamsBtn_ = nullptr;
 
+    QFrame *emissionCallout_ = nullptr;
     QLabel *emissionGateNote_ = nullptr;
     QPushButton *manualBeamOnBtn_ = nullptr;
     QPushButton *manualBeamOffBtn_ = nullptr;
     QPushButton *faultResetBtn_ = nullptr;
 
-    // Tab 3: Maintenance & Safety
+    // Tab 2: Maintenance & Safety
     QTableWidget *actionsTable_ = nullptr;
     QComboBox *maintKindCombo_ = nullptr;
     QCheckBox *limitedKvCheck_ = nullptr;

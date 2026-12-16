@@ -153,6 +153,13 @@ public:
     void forceSystemStateForCoordinator(SystemState state);
 
 private:
+    ErrorInfo evaluateRuntimeSafetyGateScoped(std::chrono::milliseconds maxStaleAge,
+                                              bool requireSource,
+                                              bool requireDetector) const;
+    ErrorInfo checkRuntimeSafetyGateScoped(std::chrono::milliseconds maxStaleAge,
+                                           bool requireSource,
+                                           bool requireDetector);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

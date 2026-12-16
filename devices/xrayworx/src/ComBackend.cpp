@@ -1277,16 +1277,33 @@ private:
             t.actualKv = static_cast<double>(hv->MonitorValue);
             t.hvStable = (hv->Stable == VARIANT_TRUE);
         }
-        if (curRead) {
-            t.demandCurrentMicroAmp = static_cast<double>(activeCur->PcDemandValue);
-            t.plcDemandCurrentMicroAmp = static_cast<double>(activeCur->PlcDemandValue);
-            t.actualCurrentMicroAmp = static_cast<double>(activeCur->MonitorValue);
-            t.currentStable = (activeCur->Stable == VARIANT_TRUE);
-        }
         if (tp && tp->HasReadAccess() == VARIANT_TRUE) {
             t.demandPowerWatts = static_cast<double>(tp->PcDemandValue);
             t.actualPowerWatts = static_cast<double>(tp->MonitorValue);
-        } else {
+        }
+        if (curRead) {
+            t.currentStable = (activeCur->Stable == VARIANT_TRUE);
+        }
+        // Always populate *CurrentMicroAmp from a current channel (never from TargetPower in Watts!).
+        auto currentChannel = (t.activeControlMode == OutControlMode::EmissionCurrent && ec &&
+                               ec->HasReadAccess() == VARIANT_TRUE)
+                                  ? ec
+                                  : ((tc && tc->HasReadAccess() == VARIANT_TRUE)
+                                         ? tc
+                                         : ((ec && ec->HasReadAccess() == VARIANT_TRUE) ? ec : nullptr));
+        if (currentChannel) {
+            t.demandCurrentMicroAmp = static_cast<double>(currentChannel->PcDemandValue);
+            t.plcDemandCurrentMicroAmp = static_cast<double>(currentChannel->PlcDemandValue);
+            t.actualCurrentMicroAmp = static_cast<double>(currentChannel->MonitorValue);
+        } else if (t.activeControlMode == OutControlMode::TargetPower &&
+                   tp && tp->HasReadAccess() == VARIANT_TRUE) {
+            t.demandCurrentMicroAmp = (t.demandKv > 0.0) ? (t.demandPowerWatts * 1000.0 / t.demandKv) : 0.0;
+            t.plcDemandCurrentMicroAmp = (t.plcDemandKv > 0.0)
+                                             ? (static_cast<double>(tp->PlcDemandValue) * 1000.0 / t.plcDemandKv)
+                                             : 0.0;
+            t.actualCurrentMicroAmp = (t.actualKv > 0.0) ? (t.actualPowerWatts * 1000.0 / t.actualKv) : 0.0;
+        }
+        if (!(tp && tp->HasReadAccess() == VARIANT_TRUE)) {
             t.demandPowerWatts = t.demandKv * (t.demandCurrentMicroAmp / 1000.0);
             t.actualPowerWatts = t.actualKv * (t.actualCurrentMicroAmp / 1000.0);
         }
