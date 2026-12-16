@@ -3120,6 +3120,32 @@ TEST(CtAcquisition, S300XComFullIntegrationDiagnosticsAndR01OptIn) {
     ASSERT_TRUE(rt.devices().cancelSourceMaintenance(SourceId::S300).ok());
     rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
 
+    // Co-operative lease: manual X-Ray ON + 4343HE DetectorDirectSession work together in BOTH orders!
+    DetectorConfigureParams directCfg;
+    directCfg.modeId = 0;
+    directCfg.rateHz = 10.0;
+    directCfg.trigger = TriggerMode::FreeRunning;
+    directCfg.targetCount = 0;
+    directCfg.policy = QueuePolicy::LatestPreview;
+    // Order A: Direct preview active -> Manual X-Ray ON -> Manual X-Ray OFF -> Stop preview
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, directCfg, "CoLeaseA").ok());
+    ASSERT_TRUE(rt.devices().manualSourceXRayOn(SourceId::S300).ok());
+    EXPECT_TRUE(rt.s300().snapshot().xrayActualOn.value_or(false));
+    ASSERT_TRUE(rt.devices().manualSourceXRayOff(SourceId::S300).ok());
+    EXPECT_TRUE(rt.s300().snapshot().confirmedXRayOff());
+    EXPECT_TRUE(rt.detectorDirect().isActive());
+    ASSERT_TRUE(rt.detectorDirect().stopCapture("CoLeaseA done").ok());
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000)));
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    // Order B: Manual X-Ray ON -> Direct preview -> Stop preview -> Manual X-Ray OFF
+    ASSERT_TRUE(rt.devices().manualSourceXRayOn(SourceId::S300).ok());
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, directCfg, "CoLeaseB").ok());
+    ASSERT_TRUE(rt.detectorDirect().stopCapture("CoLeaseB done").ok());
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000)));
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Maintenance);
+    ASSERT_TRUE(rt.devices().manualSourceXRayOff(SourceId::S300).ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
     // Reconfigure requires disconnect first, then persists to hardware.json
     S300XComOptions updatedOpts = rt.s300().currentOptions();
     updatedOpts.connectTimeoutMs = 16500;

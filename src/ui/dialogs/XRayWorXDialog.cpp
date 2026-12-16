@@ -1072,8 +1072,15 @@ void XRayWorXDialog::refreshFromRuntime() {
     }
     ui::setTextIfChanged(emissionGateNote_, gateNote);
 
-    const bool canEmitManual = canControl && isActiveSrc && idle && writableConnected &&
-                               r01Permitted && snap.xrayReady && !snap.xrayActualOn.value_or(false) && !busy;
+    const auto curLease = runtime_->devices().activeLease();
+    const bool coLeaseAllowsManualBeam =
+        curLease.has_value() && !curLease->allowMotion &&
+        (curLease->ownerId == "detector_direct" ||
+         curLease->ownerId == "detector_calibration");
+    const bool canEmitManual = canControl && isActiveSrc &&
+                               (idle || coLeaseAllowsManualBeam) &&
+                               writableConnected && r01Permitted && snap.xrayReady &&
+                               !snap.xrayActualOn.value_or(false) && !busy;
     ui::setEnabledIfChanged(manualBeamOnBtn_, canEmitManual);
     ui::setEnabledIfChanged(manualBeamOffBtn_, true);
     ui::setEnabledIfChanged(faultResetBtn_, !busy);

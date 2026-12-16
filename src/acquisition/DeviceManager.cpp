@@ -28,6 +28,8 @@ struct DeviceManager::Impl {
     DetectorId calibrationDetector = DetectorId::D4343;
     std::uint64_t manualXRayLeaseId = 0;
     SourceId manualXRaySource = SourceId::S300;
+    bool manualXRayCoAttached = false;
+    std::uint64_t directCoLeaseId = 0;
     std::string userId = "operator";
     UserRole role = UserRole::Operator;
     bool sessionLocked = false;
@@ -61,6 +63,8 @@ struct DeviceManager::Impl {
             state = SystemState::FaultLocked;
             currentLease.reset();
             manualXRayLeaseId = 0;
+            manualXRayCoAttached = false;
+            directCoLeaseId = 0;
             pendingPair.reset();
         }
         alarms.raiseAlarm(AlarmSeverity::Critical,
@@ -967,6 +971,27 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
                             "系统处于 FaultLocked 安全锁定，禁止新采集或出束"),
             cmdId);
     }
+    // Allow detector-only direct preview/capture ("detector_direct") to co-operate
+    // with an active manual X-ray emission ("manual_xray") on the same active pair.
+    if (ownerId == "detector_direct" && !allowXRay && allowDetector && !allowMotion &&
+        impl_->currentLease.has_value() &&
+        impl_->currentLease->ownerId == "manual_xray" &&
+        impl_->manualXRayLeaseId == impl_->currentLease->leaseId &&
+        impl_->directCoLeaseId == 0 &&
+        impl_->currentLease->pair == impl_->activePair) {
+        DeviceLease coLease;
+        coLease.leaseId = ++impl_->nextLeaseId;
+        coLease.pairGeneration = impl_->pairGen;
+        coLease.pair = impl_->activePair;
+        coLease.ownerId = ownerId;
+        coLease.allowXRay = false;
+        coLease.allowDetector = true;
+        coLease.allowMotion = false;
+        impl_->directCoLeaseId = coLease.leaseId;
+        impl_->currentLease->allowDetector = true;
+        if (outLease) *outLease = coLease;
+        return CommandResult::success(cmdId);
+    }
     if (impl_->state != SystemState::Idle || impl_->currentLease.has_value()) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::LeaseConflict, "SYSTEM", "acquireLease",
@@ -1031,12 +1056,59 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
 
 void DeviceManager::releaseLease(std::uint64_t leaseId, SystemState nextState) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->directCoLeaseId != 0 && impl_->directCoLeaseId == leaseId) {
+        impl_->directCoLeaseId = 0;
+        if (impl_->currentLease.has_value()) {
+            impl_->currentLease->allowDetector = false;
+        }
+        return;
+    }
     // T05: Stale commands with old leaseId cannot release a newer lease!
     if (!impl_->currentLease.has_value() ||
         impl_->currentLease->leaseId != leaseId) {
         return;
     }
+    if (impl_->directCoLeaseId != 0 && nextState != SystemState::FaultLocked) {
+        DeviceLease promoted;
+        promoted.leaseId = impl_->directCoLeaseId;
+        promoted.pairGeneration = impl_->pairGen;
+        promoted.pair = impl_->activePair;
+        promoted.ownerId = "detector_direct";
+        promoted.allowXRay = false;
+        promoted.allowDetector = true;
+        promoted.allowMotion = false;
+        impl_->directCoLeaseId = 0;
+        impl_->manualXRayLeaseId = 0;
+        impl_->manualXRayCoAttached = false;
+        impl_->currentLease = promoted;
+        if (impl_->state != SystemState::FaultLocked) {
+            impl_->state = SystemState::Acquiring;
+        }
+        return;
+    }
+    if (impl_->manualXRayCoAttached && impl_->manualXRayLeaseId == leaseId &&
+        nextState != SystemState::FaultLocked) {
+        DeviceLease promoted;
+        promoted.leaseId = ++impl_->nextLeaseId;
+        promoted.pairGeneration = impl_->pairGen;
+        promoted.pair = impl_->activePair;
+        promoted.ownerId = "manual_xray";
+        promoted.allowXRay = true;
+        promoted.allowDetector = false;
+        promoted.allowMotion = false;
+        impl_->manualXRayLeaseId = promoted.leaseId;
+        impl_->manualXRayCoAttached = false;
+        impl_->currentLease = promoted;
+        if (impl_->state != SystemState::FaultLocked) {
+            impl_->state = SystemState::Maintenance;
+        }
+        return;
+    }
     impl_->currentLease.reset();
+    if (impl_->manualXRayLeaseId == leaseId) {
+        impl_->manualXRayLeaseId = 0;
+        impl_->manualXRayCoAttached = false;
+    }
     if (impl_->state != SystemState::FaultLocked) {
         impl_->state = nextState;
     }
@@ -1288,10 +1360,74 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
             "射线源实例未注册"), cmdId);
     }
     DeviceLease lease{};
-    const auto leaseRes = acquireLease("manual_xray", SystemState::Maintenance,
-                                       true, false, false, &lease);
-    if (!leaseRes.ok()) {
-        return leaseRes;
+    bool coAttached = false;
+    {
+        // Check if a detector-only direct preview or interactive Gain calibration
+        // lease is already active on the same pair; if so, co-attach X-ray authorization
+        // after running the exact same safety & R01 interlock checks!
+        std::optional<DeviceLease> existing;
+        SystemState curSt{};
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            existing = impl_->currentLease;
+            curSt = impl_->state;
+        }
+        if (existing.has_value() && curSt != SystemState::FaultLocked &&
+            !existing->allowXRay && !existing->allowMotion &&
+            (existing->ownerId == "detector_direct" ||
+             existing->ownerId == "detector_calibration") &&
+            pairSource(existing->pair) == id) {
+            const auto gateErr = checkRuntimeSafetyGate();
+            if (!gateErr.ok()) return CommandResult::rejected(gateErr, cmdId);
+
+            const auto actSnap = src->snapshot();
+            if (!actSnap.identity.simulated) {
+                const auto safeSnap = impl_->suite.safety ? impl_->suite.safety->snapshot()
+                                                          : InterlockSnapshot{};
+                if (!Impl::realSourceInterlockPermitted(actSnap, safeSnap)) {
+                    const std::string msg =
+                        actSnap.allowTubeInterlockWithoutSafetyIo
+                            ? "射线源本体硬件联锁/真空/冷却/状态未满足出束条件，拒绝授予出束租约（R01-TubeInterlock）"
+                            : "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源授予出束租约（R01）";
+                    return CommandResult::rejected(
+                        ErrorInfo::make(ErrorCategory::Interlock, toString(id),
+                                        "manualSourceXRayOn", msg, 901, true),
+                        cmdId);
+                }
+            }
+            const SourceId otherId = (id == SourceId::S600) ? SourceId::S300 : SourceId::S600;
+            if (auto *other = impl_->src(otherId)) {
+                if (!other->snapshot().confirmedXRayOff()) {
+                    return CommandResult::rejected(
+                        ErrorInfo::make(ErrorCategory::Interlock, toString(otherId),
+                                        "manualSourceXRayOn",
+                                        "非活动射线源未确认处于实际关束状态，拒绝出束（Section 2.3）"),
+                        cmdId);
+                }
+            }
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (!impl_->currentLease.has_value() ||
+                impl_->currentLease->leaseId != existing->leaseId ||
+                impl_->state == SystemState::FaultLocked) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::LeaseConflict, toString(id),
+                                    "manualSourceXRayOn", "资源租约状态已变化，请重试"),
+                    cmdId);
+            }
+            impl_->currentLease->allowXRay = true;
+            lease = *impl_->currentLease;
+            impl_->manualXRayLeaseId = lease.leaseId;
+            impl_->manualXRaySource = id;
+            impl_->manualXRayCoAttached = true;
+            coAttached = true;
+        }
+    }
+    if (!coAttached) {
+        const auto leaseRes = acquireLease("manual_xray", SystemState::Maintenance,
+                                           true, false, false, &lease);
+        if (!leaseRes.ok()) {
+            return leaseRes;
+        }
     }
 
     CommandRequest req{cmdId, toString(id), "manual_xray", lease};
@@ -1308,6 +1444,13 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
                                   0, true);
             impl_->enterFaultLocked(offErr);
             releaseLease(lease.leaseId, SystemState::FaultLocked);
+        } else if (coAttached) {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (impl_->currentLease.has_value() && impl_->currentLease->leaseId == lease.leaseId) {
+                impl_->currentLease->allowXRay = false;
+            }
+            impl_->manualXRayLeaseId = 0;
+            impl_->manualXRayCoAttached = false;
         } else {
             releaseLease(lease.leaseId, SystemState::Idle);
         }
@@ -1318,10 +1461,11 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
         return res;
     }
 
-    {
+    if (!coAttached) {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->manualXRayLeaseId = lease.leaseId;
         impl_->manualXRaySource = id;
+        impl_->manualXRayCoAttached = false;
     }
     impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
                               "manualXRayOn", "Manual X-Ray ON active", true);
@@ -1347,11 +1491,18 @@ CommandResult DeviceManager::manualSourceXRayOff(SourceId id) {
                          snap.confirmedXRayOff();
 
     std::uint64_t leaseToRelease = 0;
+    bool wasCoAttached = false;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->manualXRayLeaseId != 0 && impl_->manualXRaySource == id) {
             leaseToRelease = impl_->manualXRayLeaseId;
+            wasCoAttached = impl_->manualXRayCoAttached;
             impl_->manualXRayLeaseId = 0;
+            impl_->manualXRayCoAttached = false;
+            if (wasCoAttached && impl_->currentLease.has_value() &&
+                impl_->currentLease->leaseId == leaseToRelease) {
+                impl_->currentLease->allowXRay = false;
+            }
         }
     }
 
@@ -1371,7 +1522,7 @@ CommandResult DeviceManager::manualSourceXRayOff(SourceId id) {
         return CommandResult::failed(offErr, cmdId);
     }
 
-    if (leaseToRelease != 0) {
+    if (leaseToRelease != 0 && !wasCoAttached) {
         releaseLease(leaseToRelease, SystemState::Idle);
     }
     impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
@@ -1401,11 +1552,18 @@ CommandResult DeviceManager::manualXRayOffAll() {
         }
     }
     std::uint64_t leaseToRelease = 0;
+    bool wasCoAttached = false;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->manualXRayLeaseId != 0) {
             leaseToRelease = impl_->manualXRayLeaseId;
+            wasCoAttached = impl_->manualXRayCoAttached;
             impl_->manualXRayLeaseId = 0;
+            impl_->manualXRayCoAttached = false;
+            if (wasCoAttached && impl_->currentLease.has_value() &&
+                impl_->currentLease->leaseId == leaseToRelease) {
+                impl_->currentLease->allowXRay = false;
+            }
         }
     }
     impl_->alarms.recordAudit(currentRole(), "Safety", "ALL_SOURCES", {}, cmdId,
@@ -1418,7 +1576,7 @@ CommandResult DeviceManager::manualXRayOffAll() {
         }
         return CommandResult::failed(err, cmdId);
     }
-    if (leaseToRelease != 0) {
+    if (leaseToRelease != 0 && !wasCoAttached) {
         releaseLease(leaseToRelease, SystemState::Idle);
     }
     return CommandResult::success(cmdId);

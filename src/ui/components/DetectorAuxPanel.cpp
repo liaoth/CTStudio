@@ -603,8 +603,12 @@ void DetectorAuxPanel::refreshFromRuntime() {
 
         const bool unlocked = !runtime_->devices().isSessionLocked();
         const bool canEngineer = unlocked && (runtime_->devices().currentRole() != acq::UserRole::Operator);
+        const auto curLease = runtime_->devices().activeLease();
+        const bool manualBeamOnly = curLease.has_value() &&
+                                    curLease->ownerId == "manual_xray" &&
+                                    !curLease->allowDetector;
         const bool canEditParams = connected && idle && !directActive && canEngineer;
-        const bool canDirectCapture = connected && idle && !directActive && unlocked;
+        const bool canDirectCapture = connected && (idle || manualBeamOnly) && !directActive && unlocked;
 
         ui::setEnabledIfChanged(detModeCombo_, canEditParams && detModeCombo_->count() > 0);
         ui::setEnabledIfChanged(detRateSpin_, canEditParams && detModeCombo_->count() > 0);
