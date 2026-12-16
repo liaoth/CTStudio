@@ -475,6 +475,13 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
     o4343.useRealHardware = options.d4343UseRealHardware.value_or(options.useRealHardware);
     d4343_ = std::make_unique<VarexD4343Adapter>(o4343);
 
+    const std::string s300Expected =
+        o300.expectedSerial.empty() ? std::string("SIM-XRW300-001") : o300.expectedSerial;
+    const std::string d4343Expected =
+        o4343.expectedSerial.empty() ? std::string("SIM-4343HE-001") : o4343.expectedSerial;
+    catalog_.initializeSimulationDefaults(
+        "SIM-S600-001", s300Expected, d4343Expected, "SIM-DLINE-001");
+
     DLineAdapterOptions oLine;
     oLine.useRealHardware = options.useRealHardware;
     dline_ = std::make_unique<DLineDetector>(oLine);
