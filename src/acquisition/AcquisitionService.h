@@ -80,6 +80,7 @@ public:
 
     // Coalesced, non-blocking preview pull for 15-30 Hz UI timer (never blocks formal storage!).
     std::optional<PreviewImagePacket> takeLatestPreview();
+    void submitExternalPreview(PreviewImagePacket packet);
 
     void setDefaultProjectRoot(std::filesystem::path root);
     std::filesystem::path defaultProjectRoot() const;

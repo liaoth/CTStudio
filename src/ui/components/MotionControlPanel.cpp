@@ -169,7 +169,19 @@ void MotionControlPanel::releaseLocalControls() {
 }
 
 MotionControlPanel::~MotionControlPanel() {
-    alive_->store(false);stopActiveJog();if(opWorker_.joinable()) opWorker_.join();if(stopWorker_.joinable()) stopWorker_.join();
+    detachRuntime();
+}
+
+void MotionControlPanel::detachRuntime() {
+    alive_->store(false, std::memory_order_release);
+    stopActiveJog();
+    if (opWorker_.joinable()) {
+        opWorker_.join();
+    }
+    if (stopWorker_.joinable()) {
+        stopWorker_.join();
+    }
+    runtime_ = nullptr;
 }
 void MotionControlPanel::runAsyncOp(const QString &busyMessage,std::function<acq::CommandResult()> work,const QString &successMessage) {
     if(!runtime_ || opInFlight_.exchange(true)) return;

@@ -78,6 +78,8 @@ migrated_i18n_files = [
     "src/ui/components/LogPanel.cpp",
     "src/ui/components/SourceControlPanel.cpp",
     "src/ui/components/DetectorAuxPanel.cpp",
+    "src/ui/dialogs/Varex4343Dialog.cpp",
+    "src/ui/dialogs/XRayWorXDialog.cpp",
     "src/ui/components/MotionControlPanel.cpp",
     "src/modules/ImageModule.cpp",
     "src/modules/DeviceModule.cpp",

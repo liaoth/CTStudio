@@ -33,7 +33,42 @@ public:
     ~DeviceManager();
 
     CommandResult connectAll();
+    CommandResult connectSimulatedDevices();
     void disconnectAll();
+
+    // Individual source lifecycle, advanced control, maintenance & manual emission
+    CommandResult connectSource(SourceId id);
+    CommandResult disconnectSource(SourceId id);
+    CommandResult querySource(SourceId id);
+    CommandResult setSourceParametersAdvanced(SourceId id,
+                                              double kv,
+                                              double microAmp,
+                                              std::optional<double> targetPowerWatts,
+                                              SourceOutControlMode controlMode);
+    CommandResult runSourceMaintenanceWithOptions(SourceId id,
+                                                  SourceMaintenanceKind kind,
+                                                  std::optional<double> limitedKv);
+    CommandResult cancelSourceMaintenance(SourceId id);
+    CommandResult manualSourceXRayOn(SourceId id);
+    CommandResult manualSourceXRayOff(SourceId id);
+
+    // Individual detector lifecycle, configuration, calibration & template management
+    CommandResult connectDetector(DetectorId id);
+    CommandResult disconnectDetector(DetectorId id);
+    CommandResult queryDetector(DetectorId id);
+    CommandResult configureDetector(DetectorId id, const DetectorConfigureParams &params);
+    CommandResult setDetectorCorrections(DetectorId id, bool offset, bool gain, bool defect);
+    CommandResult startDetectorCalibration(DetectorId id, bool gainCalibration, int frameCount);
+    CommandResult confirmDetectorCalibrationXRay(DetectorId id, bool xrayOn);
+    CommandResult cancelDetectorCalibration(DetectorId id);
+    void syncDetectorCalibrationLease(DetectorId id);
+    CommandResult exportDetectorTemplate(DetectorId id,
+                                         DetectorTemplateKind kind,
+                                         const std::filesystem::path &packageDir);
+    CommandResult importDetectorTemplate(DetectorId id,
+                                         DetectorTemplateKind kind,
+                                         const std::filesystem::path &packageDir);
+    CommandResult checkEngineerAccess(const char *device, const char *operation);
 
     SystemState systemState() const;
     PairId activePair() const;
@@ -126,6 +161,15 @@ public:
     void forceSystemStateForCoordinator(SystemState state);
 
 private:
+    ErrorInfo evaluateRuntimeSafetyGateScoped(std::chrono::milliseconds maxStaleAge,
+                                              bool requireSource,
+                                              bool requireDetector,
+                                              bool allowXRay) const;
+    ErrorInfo checkRuntimeSafetyGateScoped(std::chrono::milliseconds maxStaleAge,
+                                           bool requireSource,
+                                           bool requireDetector,
+                                           bool allowXRay);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

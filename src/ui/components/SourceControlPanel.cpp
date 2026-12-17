@@ -1,13 +1,15 @@
 #include "ui/components/StatusPanels.h"
 #include "ui/components/StatusPanelsInternal.h"
+#include "ui/theme/IconManager.h"
 
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
-#include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QPushButton>
 #include <QScrollArea>
@@ -29,22 +31,15 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
     ui::bindStandardLayout(layout);
 
     layout->addWidget(ui::buildPanelHeader(
-        QCoreApplication::translate("CtStudio", "X-ray Source Control"),
+        QCoreApplication::translate("CtStudio", "X-ray Source"),
         QString(),
         &led_, &identityBadge_, body));
 
-    auto *pairCard = new QFrame(body);
-    pairCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *pairLayout = new QVBoxLayout(pairCard);
-    ui::bindStandardLayout(pairLayout, false);
-
-    activePairLabel_ = new QLabel(pairCard);
-    activePairLabel_->setObjectName(QStringLiteral("PanelValue"));
-    interlockLabel_ = new QLabel(pairCard);
-    interlockLabel_->setObjectName(QStringLiteral("PanelSubtitle"));
-
-    auto *switchRow = new QHBoxLayout;
-    pairCombo_ = new QComboBox(pairCard);
+    // Active pair switcher (single crisp row)
+    auto *pairRow = new QHBoxLayout;
+    pairRow->setContentsMargins(0, 0, 0, 0);
+    pairRow->setSpacing(6);
+    pairCombo_ = new QComboBox(body);
     pairCombo_->setObjectName(QStringLiteral("PairSelectCombo"));
     detail::panels::configureFlexibleCombo(pairCombo_);
     pairCombo_->addItem(QCoreApplication::translate("CtStudio", "300kV Area (4343HE)"),
@@ -55,83 +50,144 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
                         static_cast<int>(acq::PairId::P600_AREA));
     pairCombo_->addItem(QCoreApplication::translate("CtStudio", "600kV Linear"),
                         static_cast<int>(acq::PairId::P600_LINE));
-    switchBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Switch Pair"), pairCard);
+    switchBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Switch"), body);
     switchBtn_->setProperty("variant", QStringLiteral("secondary"));
-    switchRow->addWidget(pairCombo_, 1);
-    switchRow->addWidget(switchBtn_);
+    pairRow->addWidget(pairCombo_, 1);
+    pairRow->addWidget(switchBtn_);
+    layout->addLayout(pairRow);
 
-    pairLayout->addWidget(activePairLabel_);
-    pairLayout->addWidget(interlockLabel_);
-    pairLayout->addLayout(switchRow);
-    layout->addWidget(pairCard);
+    // Compact live telemetry tile (high-signal readback + semantic chips)
+    readoutTile_ = new QFrame(body);
+    readoutTile_->setObjectName(QStringLiteral("MetricTile"));
+    auto *tileCol = new QVBoxLayout(readoutTile_);
+    tileCol->setContentsMargins(10, 8, 10, 8);
+    tileCol->setSpacing(6);
 
-    auto *srcCard = new QFrame(body);
-    srcCard->setObjectName(QStringLiteral("PanelCard"));
-    auto *form = new QFormLayout(srcCard);
-    ui::bindStandardLayout(form, false);
+    auto *readRow = new QHBoxLayout;
+    readRow->setContentsMargins(0, 0, 0, 0);
+    readRow->setSpacing(6);
+    actualKvUaLabel_ = new QLabel(QStringLiteral("0.0 kV · 0.0 µA"), readoutTile_);
+    actualKvUaLabel_->setObjectName(QStringLiteral("MetricTileValueCompact"));
+    beamChip_ = new QLabel(QCoreApplication::translate("CtStudio", "X-Ray Off"), readoutTile_);
+    beamChip_->setObjectName(QStringLiteral("StatusChip"));
+    readRow->addWidget(actualKvUaLabel_, 1);
+    readRow->addWidget(beamChip_, 0, Qt::AlignVCenter);
+    tileCol->addLayout(readRow);
 
-    viewSourceCombo_ = new QComboBox(srcCard);
-    detail::panels::configureFlexibleCombo(viewSourceCombo_);
-    viewSourceCombo_->addItem(QCoreApplication::translate("CtStudio", "S300 · 300kV Micro-focus (X-COM)"),
-                              static_cast<int>(acq::SourceId::S300));
-    viewSourceCombo_->addItem(QCoreApplication::translate("CtStudio", "S600 · 600kV High-Energy Dual-focus"),
-                              static_cast<int>(acq::SourceId::S600));
-    form->addRow(QCoreApplication::translate("CtStudio", "View Source"), viewSourceCombo_);
+    auto *chipRow = new QHBoxLayout;
+    chipRow->setContentsMargins(0, 0, 0, 0);
+    chipRow->setSpacing(6);
+    accessChip_ = new QLabel(readoutTile_);
+    accessChip_->setObjectName(QStringLiteral("StatusChip"));
+    healthChip_ = new QLabel(readoutTile_);
+    healthChip_->setObjectName(QStringLiteral("StatusChip"));
+    interlockChip_ = new QLabel(readoutTile_);
+    interlockChip_->setObjectName(QStringLiteral("StatusChip"));
+    chipRow->addWidget(accessChip_);
+    chipRow->addWidget(healthChip_);
+    chipRow->addWidget(interlockChip_);
+    chipRow->addStretch(1);
+    tileCol->addLayout(chipRow);
 
-    kvSpin_ = new QDoubleSpinBox(srcCard);
-    kvSpin_->setRange(20.0, 600.0);
+    warningNote_ = new QLabel(readoutTile_);
+    warningNote_->setObjectName(QStringLiteral("PanelNote"));
+    warningNote_->setProperty("semanticRole", QStringLiteral("error"));
+    warningNote_->setWordWrap(true);
+    warningNote_->setVisible(false);
+    tileCol->addWidget(warningNote_);
+    layout->addWidget(readoutTile_);
+
+    // S300 quick actions (hidden when active pair uses S600)
+    s300QuickBar_ = new QWidget(body);
+    auto *quickRow = new QHBoxLayout(s300QuickBar_);
+    quickRow->setContentsMargins(0, 0, 0, 0);
+    quickRow->setSpacing(6);
+    srcConnectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Connect"), s300QuickBar_);
+    srcConnectBtn_->setProperty("variant", QStringLiteral("secondary"));
+    srcRefreshBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Refresh"), s300QuickBar_);
+    IconManager::instance().bind(srcRefreshBtn_, QStringLiteral("arrow_sync"), 16);
+    srcRefreshBtn_->setProperty("variant", QStringLiteral("secondary"));
+    s300CenterBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "S300 Center"), s300QuickBar_);
+    IconManager::instance().bind(s300CenterBtn_, QStringLiteral("flash"), 16);
+    s300CenterBtn_->setProperty("variant", QStringLiteral("secondary"));
+    quickRow->addWidget(srcConnectBtn_);
+    quickRow->addWidget(srcRefreshBtn_);
+    quickRow->addWidget(s300CenterBtn_, 1);
+    layout->addWidget(s300QuickBar_);
+
+    // Compact parameter & emission control section
+    auto *ctrlCard = new QFrame(body);
+    ctrlCard->setObjectName(QStringLiteral("PanelCard"));
+    auto *ctrlCol = new QVBoxLayout(ctrlCard);
+    ctrlCol->setContentsMargins(0, 8, 0, 0);
+    ctrlCol->setSpacing(8);
+
+    auto *spinGrid = new QGridLayout;
+    spinGrid->setContentsMargins(0, 0, 0, 0);
+    spinGrid->setHorizontalSpacing(8);
+    spinGrid->setVerticalSpacing(4);
+    auto *kvLbl = new QLabel(QCoreApplication::translate("CtStudio", "Voltage"), ctrlCard);
+    kvLbl->setObjectName(QStringLiteral("PanelField"));
+    auto *uaLbl = new QLabel(QCoreApplication::translate("CtStudio", "Current"), ctrlCard);
+    uaLbl->setObjectName(QStringLiteral("PanelField"));
+    kvSpin_ = new QDoubleSpinBox(ctrlCard);
+    kvSpin_->setRange(20.0, 300.0);
+    kvSpin_->setDecimals(1);
     kvSpin_->setSuffix(QStringLiteral(" kV"));
     kvSpin_->setValue(120.0);
-    form->addRow(QCoreApplication::translate("CtStudio", "Set Voltage"), kvSpin_);
-
-    uaSpin_ = new QDoubleSpinBox(srcCard);
-    uaSpin_->setRange(5.0, 5000.0);
+    uaSpin_ = new QDoubleSpinBox(ctrlCard);
+    uaSpin_->setRange(5.0, 1000.0);
+    uaSpin_->setDecimals(1);
     uaSpin_->setSuffix(QStringLiteral(" µA"));
     uaSpin_->setValue(150.0);
-    form->addRow(QCoreApplication::translate("CtStudio", "Set Current"), uaSpin_);
+    spinGrid->addWidget(kvLbl, 0, 0);
+    spinGrid->addWidget(uaLbl, 0, 1);
+    spinGrid->addWidget(kvSpin_, 1, 0);
+    spinGrid->addWidget(uaSpin_, 1, 1);
+    spinGrid->setColumnStretch(0, 1);
+    spinGrid->setColumnStretch(1, 1);
+    ctrlCol->addLayout(spinGrid);
 
-    focusCombo_ = new QComboBox(srcCard);
+    // S600-only focal spot selector (hidden on S300!)
+    focusRowWidget_ = new QWidget(ctrlCard);
+    auto *focusRow = new QHBoxLayout(focusRowWidget_);
+    focusRow->setContentsMargins(0, 0, 0, 0);
+    focusRow->setSpacing(8);
+    auto *focusLbl = new QLabel(QCoreApplication::translate("CtStudio", "Focal Spot"), focusRowWidget_);
+    focusLbl->setObjectName(QStringLiteral("PanelField"));
+    focusCombo_ = new QComboBox(focusRowWidget_);
     detail::panels::configureFlexibleCombo(focusCombo_);
-    focusCombo_->addItem(QCoreApplication::translate("CtStudio", "Small Focus (Small)"),
+    focusCombo_->addItem(QCoreApplication::translate("CtStudio", "Small Focus"),
                          static_cast<int>(acq::FocalSpot::Small));
-    focusCombo_->addItem(QCoreApplication::translate("CtStudio", "Large Focus (Large)"),
+    focusCombo_->addItem(QCoreApplication::translate("CtStudio", "Large Focus"),
                          static_cast<int>(acq::FocalSpot::Large));
-    form->addRow(QCoreApplication::translate("CtStudio", "Focal Spot"), focusCombo_);
-
-    actualKvUaLabel_ = new QLabel(QStringLiteral("0.0 kV / 0.0 µA"), srcCard);
-    actualKvUaLabel_->setObjectName(QStringLiteral("PanelValue"));
-    form->addRow(QCoreApplication::translate("CtStudio", "Measured Readback"), actualKvUaLabel_);
-
-    xrayStateLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "X-Ray Off"), srcCard);
-    xrayStateLabel_->setObjectName(QStringLiteral("PanelValue"));
-    form->addRow(QCoreApplication::translate("CtStudio", "Beam / Ready"), xrayStateLabel_);
-
-    qualityLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "Online"), srcCard);
-    qualityLabel_->setObjectName(QStringLiteral("PanelValue"));
-    form->addRow(QCoreApplication::translate("CtStudio", "Comm Status"), qualityLabel_);
-
-    flashoverLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "0 events · Unlocked"), srcCard);
-    flashoverLabel_->setObjectName(QStringLiteral("PanelValue"));
-    form->addRow(QCoreApplication::translate("CtStudio", "Arcing Monitor"), flashoverLabel_);
+    focusRow->addWidget(focusLbl);
+    focusRow->addWidget(focusCombo_, 1);
+    ctrlCol->addWidget(focusRowWidget_);
 
     auto *btnRow1 = new QHBoxLayout;
-    applyParamBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply Params"), srcCard);
-    warmupBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Warmup / Prepare"), srcCard);
+    btnRow1->setContentsMargins(0, 0, 0, 0);
+    btnRow1->setSpacing(6);
+    applyParamBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply Params"), ctrlCard);
+    applyParamBtn_->setProperty("variant", QStringLiteral("primary"));
+    warmupBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "StartUp Warmup"), ctrlCard);
     warmupBtn_->setProperty("variant", QStringLiteral("secondary"));
-    btnRow1->addWidget(applyParamBtn_);
-    btnRow1->addWidget(warmupBtn_);
-    form->addRow(btnRow1);
+    btnRow1->addWidget(applyParamBtn_, 1);
+    btnRow1->addWidget(warmupBtn_, 1);
+    ctrlCol->addLayout(btnRow1);
 
     auto *btnRow2 = new QHBoxLayout;
-    xrayOffBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "X-Ray Off Now"), srcCard);
+    btnRow2->setContentsMargins(0, 0, 0, 0);
+    btnRow2->setSpacing(6);
+    xrayOffBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "X-Ray Off Now"), ctrlCard);
     ui::styleStopButton(xrayOffBtn_);
-    FaultResetBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Fault Reset"), srcCard);
+    FaultResetBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Fault Reset"), ctrlCard);
     FaultResetBtn_->setProperty("variant", QStringLiteral("secondary"));
-    btnRow2->addWidget(xrayOffBtn_);
+    btnRow2->addWidget(xrayOffBtn_, 1);
     btnRow2->addWidget(FaultResetBtn_);
-    form->addRow(btnRow2);
+    ctrlCol->addLayout(btnRow2);
 
-    layout->addWidget(srcCard);
+    layout->addWidget(ctrlCard);
     layout->addStretch(1);
     auto *srcScroll = ui::wrapScrollableBody(body, this);
     srcScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -155,30 +211,102 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
         }
     });
 
-    connect(viewSourceCombo_, &QComboBox::currentIndexChanged, this,
-            [this](int) { refreshFromRuntime(); });
+    connect(srcConnectBtn_, &QPushButton::clicked, this, [this]() {
+        if (!runtime_) return;
+        const auto sid = acq::pairSource(runtime_->devices().activePair());
+        auto *src = runtime_->devices().source(sid);
+        if (!src) return;
+        if (src->snapshot().connection == acq::ConnectionState::Connected) {
+            runAsyncOp(
+                QCoreApplication::translate("CtStudio", "Disconnecting X-ray source..."),
+                [rt = runtime_, sid]() { return rt->devices().disconnectSource(sid); },
+                QCoreApplication::translate("CtStudio", "X-ray source disconnected"));
+        } else {
+            runAsyncOp(
+                QCoreApplication::translate("CtStudio", "Connecting X-ray source (read-only handshake, no X-ray)..."),
+                [rt = runtime_, sid]() { return rt->devices().connectSource(sid); },
+                QCoreApplication::translate("CtStudio", "X-ray source connected"));
+        }
+    });
+
+    connect(srcRefreshBtn_, &QPushButton::clicked, this, [this]() {
+        if (!runtime_) return;
+        const auto sid = acq::pairSource(runtime_->devices().activePair());
+        auto *src = runtime_->devices().source(sid);
+        if (src && src->snapshot().connection == acq::ConnectionState::Connected) {
+            runAsyncOp(
+                QCoreApplication::translate("CtStudio", "Refreshing X-ray source telemetry..."),
+                [rt = runtime_, sid]() { return rt->devices().querySource(sid); },
+                QCoreApplication::translate("CtStudio", "X-ray source telemetry refreshed"));
+        } else {
+            refreshFromRuntime();
+        }
+    });
+
+    connect(s300CenterBtn_, &QPushButton::clicked, this, [this]() {
+        if (onOpenS300Center) onOpenS300Center();
+    });
+
+    connect(focusCombo_, &QComboBox::currentIndexChanged, this, [this](int) {
+        if (!runtime_) return;
+        const auto sid = acq::pairSource(runtime_->devices().activePair());
+        auto *src = runtime_->devices().source(sid);
+        if (!src) return;
+        const auto snap = src->snapshot();
+        const auto chosenFocus = static_cast<acq::FocalSpot>(focusCombo_->currentData().toInt());
+        for (const auto &lim : snap.capabilities.focusLimits) {
+            if (lim.spot == chosenFocus) {
+                kvSpin_->setRange(lim.minKv, lim.maxKv);
+                uaSpin_->setRange(lim.minMicroAmp, lim.maxMicroAmp);
+                break;
+            }
+        }
+    });
 
     connect(applyParamBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
-        const auto sid = static_cast<acq::SourceId>(viewSourceCombo_->currentData().toInt());
+        const auto sid = acq::pairSource(runtime_->devices().activePair());
         const double kv = kvSpin_->value();
         const double ua = uaSpin_->value();
         const auto spot = static_cast<acq::FocalSpot>(focusCombo_->currentData().toInt());
         runAsyncOp(
             QCoreApplication::translate("CtStudio", "Applying and verifying X-ray source parameters..."),
             [rt = runtime_, sid, kv, ua, spot]() {
-                auto res = rt->devices().setSourceParameters(sid, kv, ua);
-                if (res.ok() && sid == acq::SourceId::S600) {
-                    res = rt->devices().selectS600Focus(spot);
+                if (sid == acq::SourceId::S600) {
+                    auto *s600 = rt->devices().source(acq::SourceId::S600);
+                    const auto curSpot = s600 ? s600->snapshot().actualFocus : acq::FocalSpot::Small;
+                    if (spot == acq::FocalSpot::Large && curSpot != acq::FocalSpot::Large) {
+                        auto fRes = rt->devices().selectS600Focus(spot);
+                        if (!fRes.ok()) return fRes;
+                        return rt->devices().setSourceParameters(sid, kv, ua);
+                    }
+                    auto pRes = rt->devices().setSourceParameters(sid, kv, ua);
+                    if (!pRes.ok()) return pRes;
+                    if (spot != curSpot) {
+                        return rt->devices().selectS600Focus(spot);
+                    }
+                    return pRes;
                 }
-                return res;
+                return rt->devices().setSourceParameters(sid, kv, ua);
             },
             QCoreApplication::translate("CtStudio", "Source parameters applied and verified"));
     });
 
     connect(warmupBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
-        const auto sid = static_cast<acq::SourceId>(viewSourceCombo_->currentData().toInt());
+        const auto sid = acq::pairSource(runtime_->devices().activePair());
+        auto *src = runtime_->devices().source(sid);
+        if (src && !src->snapshot().identity.simulated) {
+            const auto ans = QMessageBox::warning(
+                this,
+                QCoreApplication::translate("CtStudio", "Confirm Tube Warmup"),
+                QCoreApplication::translate("CtStudio",
+                    "StartUp warmup may energize high voltage and emit X-rays.\n"
+                    "Confirm shielding enclosure and interlocks are closed before proceeding?"),
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::No);
+            if (ans != QMessageBox::Yes) return;
+        }
         runAsyncOp(
             QCoreApplication::translate("CtStudio", "Running source StartUp warmup (click \"X-Ray Off Now\" or press F12 anytime to abort)..."),
             [rt = runtime_, sid]() {
@@ -231,6 +359,10 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
 }
 
 SourceControlPanel::~SourceControlPanel() {
+    detachRuntime();
+}
+
+void SourceControlPanel::detachRuntime() {
     alive_->store(false, std::memory_order_release);
     if (maintInFlight_.load(std::memory_order_acquire) && runtime_) {
         (void)runtime_->devices().manualXRayOffAll();
@@ -241,6 +373,7 @@ SourceControlPanel::~SourceControlPanel() {
     if (emergencyWorker_.joinable()) {
         emergencyWorker_.join();
     }
+    runtime_ = nullptr;
 }
 
 void SourceControlPanel::runAsyncOp(const QString &busyMessage,
@@ -290,16 +423,9 @@ void SourceControlPanel::refreshFromRuntime() {
     const auto activePair = runtime_->devices().activePair();
     const auto sysState = runtime_->devices().systemState();
     const auto gate = runtime_->devices().evaluateRuntimeSafetyGate();
+    const auto sid = acq::pairSource(activePair);
+    const bool isS300 = (sid == acq::SourceId::S300);
 
-    ui::setTextIfChanged(
-        activePairLabel_,
-        QCoreApplication::translate("CtStudio", "Active Pair: %1 · %2")
-            .arg(detail::panels::friendlyPairName(activePair),
-                 detail::panels::friendlySystemState(sysState)));
-    ui::setTextIfChanged(
-        interlockLabel_,
-        gate.ok() ? QCoreApplication::translate("CtStudio", "Interlock OK (Door / E-Stop / Cooling)")
-                  : QCoreApplication::translate("CtStudio", "Interlock Blocked: %1").arg(QString::fromStdString(gate.message)));
     if (!pairCombo_->hasFocus()) {
         const int idx = pairCombo_->findData(static_cast<int>(activePair));
         if (idx >= 0 && pairCombo_->currentIndex() != idx) {
@@ -308,10 +434,15 @@ void SourceControlPanel::refreshFromRuntime() {
         }
     }
 
-    const auto sid = static_cast<acq::SourceId>(viewSourceCombo_->currentData().toInt());
     auto *src = runtime_->devices().source(sid);
     if (!src) return;
     const auto snap = src->snapshot();
+    const bool connected = (snap.connection == acq::ConnectionState::Connected);
+    const bool xrayOn = snap.xrayActualOn.value_or(false);
+    const bool hasFault = (sysState == acq::SystemState::FaultLocked) ||
+                          snap.isLockingXray ||
+                          (snap.connection == acq::ConnectionState::Faulted) ||
+                          (snap.tubeState == acq::SourceTubeState::Error);
 
     ui::setTextIfChanged(
         identityBadge_,
@@ -324,53 +455,179 @@ void SourceControlPanel::refreshFromRuntime() {
                  QString::fromStdString(snap.identity.serialNumber)));
 
     QString ledState = QStringLiteral("ready");
-    if (sysState == acq::SystemState::FaultLocked || !gate.ok() || snap.isLockingXray) {
+    if (hasFault || !gate.ok()) {
         ledState = QStringLiteral("fault");
-    } else if (snap.xrayActualOn.value_or(false) || snap.identity.simulated) {
+    } else if (xrayOn || !connected || snap.identity.simulated) {
         ledState = QStringLiteral("demo");
     }
-    if (led_->property("status").toString() != ledState) {
-        led_->setProperty("status", ledState);
-        ui::repolishWidget(led_);
+    ui::setPropertyIfChanged(led_, "status", ledState);
+
+    // Live telemetry readout + tile state
+    if (isS300) {
+        ui::setTextIfChanged(
+            actualKvUaLabel_,
+            QStringLiteral("%1 kV · %2 µA · %3 W")
+                .arg(snap.actualKv, 0, 'f', 1)
+                .arg(snap.actualMicroAmp, 0, 'f', 1)
+                .arg(snap.actualPowerWatts, 0, 'f', 1));
+    } else {
+        ui::setTextIfChanged(
+            actualKvUaLabel_,
+            QStringLiteral("%1 kV · %2 µA · %3")
+                .arg(snap.actualKv, 0, 'f', 1)
+                .arg(snap.actualMicroAmp, 0, 'f', 1)
+                .arg(detail::panels::friendlyFocus(snap.actualFocus)));
+    }
+    ui::setPropertyIfChanged(
+        readoutTile_, "tileState",
+        hasFault ? QStringLiteral("fault")
+                 : (xrayOn ? QStringLiteral("warn")
+                           : (connected && snap.xrayReady ? QStringLiteral("ok") : QString())));
+
+    // Beam chip
+    if (!snap.xrayActualOn.has_value()) {
+        ui::setTextIfChanged(beamChip_, QCoreApplication::translate("CtStudio", "Unknown"));
+        ui::setPropertyIfChanged(beamChip_, "chipState", QStringLiteral("fault"));
+    } else if (xrayOn) {
+        ui::setTextIfChanged(beamChip_, QCoreApplication::translate("CtStudio", "X-Ray On"));
+        ui::setPropertyIfChanged(beamChip_, "chipState", QStringLiteral("warn"));
+    } else {
+        ui::setTextIfChanged(beamChip_, QCoreApplication::translate("CtStudio", "X-Ray Off"));
+        ui::setPropertyIfChanged(beamChip_, "chipState", connected ? QStringLiteral("ok") : QStringLiteral("neutral"));
     }
 
-    ui::setTextIfChanged(
-        actualKvUaLabel_,
-        QStringLiteral("%1 kV / %2 µA · %3")
-            .arg(snap.actualKv, 0, 'f', 1)
-            .arg(snap.actualMicroAmp, 0, 'f', 1)
-            .arg(detail::panels::friendlyFocus(snap.actualFocus)));
+    // Access / link chip
+    if (!connected) {
+        ui::setTextIfChanged(accessChip_, QCoreApplication::translate("CtStudio", "Offline"));
+        ui::setPropertyIfChanged(accessChip_, "chipState", QStringLiteral("neutral"));
+    } else if (snap.hasReadWriteAccess) {
+        ui::setTextIfChanged(accessChip_, QCoreApplication::translate("CtStudio", "Read/Write"));
+        ui::setPropertyIfChanged(accessChip_, "chipState", QStringLiteral("ok"));
+    } else if (snap.hasReadAccess) {
+        ui::setTextIfChanged(accessChip_, QCoreApplication::translate("CtStudio", "Read-Only"));
+        ui::setPropertyIfChanged(accessChip_, "chipState", QStringLiteral("warn"));
+    } else {
+        ui::setTextIfChanged(accessChip_, QCoreApplication::translate("CtStudio", "No Access"));
+        ui::setPropertyIfChanged(accessChip_, "chipState", QStringLiteral("fault"));
+    }
 
-    const QString onStr = !snap.xrayActualOn.has_value()
-                              ? QCoreApplication::translate("CtStudio", "Unknown State")
-                              : (*snap.xrayActualOn ? QCoreApplication::translate("CtStudio", "X-Ray On")
-                                                     : QCoreApplication::translate("CtStudio", "X-Ray Off"));
-    ui::setTextIfChanged(
-        xrayStateLabel_,
-        QStringLiteral("%1 · %2")
-            .arg(onStr, snap.xrayReady ? QCoreApplication::translate("CtStudio", "Ready for Beam")
-                                       : QCoreApplication::translate("CtStudio", "Not Ready")));
-    ui::setTextIfChanged(qualityLabel_, detail::panels::friendlyQuality(snap.quality));
-    ui::setTextIfChanged(
-        flashoverLabel_,
-        QCoreApplication::translate("CtStudio", "%1 events · %2")
-            .arg(snap.flashoverCount)
-            .arg(snap.isLockingXray ? QCoreApplication::translate("CtStudio", "Beam Locked")
-                                    : QCoreApplication::translate("CtStudio", "Normal")));
-
-    const bool isActiveSrc = (acq::pairSource(activePair) == sid);
-    const bool idle = (sysState == acq::SystemState::Idle);
-    const bool canControl = (runtime_->devices().currentRole() != acq::UserRole::Operator);
-    const bool opBusy = opInFlight_.load(std::memory_order_acquire);
-    ui::setEnabledIfChanged(focusCombo_, canControl && sid == acq::SourceId::S600 && isActiveSrc && idle && !opBusy);
+    // Tube readiness / health chip
+    const bool coolOk = (!snap.capabilities.configuredCooling1 || snap.cooling1Ok) &&
+                        (!snap.capabilities.configuredCooling2 || snap.cooling2Ok);
+    const bool tubeOk = connected && snap.sourceInterlockOk && snap.vacuumOk && coolOk && !snap.isLockingXray;
+    if (!connected) {
+        ui::setTextIfChanged(healthChip_, QCoreApplication::translate("CtStudio", "Standby"));
+        ui::setPropertyIfChanged(healthChip_, "chipState", QStringLiteral("neutral"));
+    } else if (snap.isLockingXray || !tubeOk) {
+        ui::setTextIfChanged(healthChip_, QCoreApplication::translate("CtStudio", "Tube Fault"));
+        ui::setPropertyIfChanged(healthChip_, "chipState", QStringLiteral("fault"));
+    } else if (snap.xrayReady) {
+        ui::setTextIfChanged(healthChip_, QCoreApplication::translate("CtStudio", "Ready"));
+        ui::setPropertyIfChanged(healthChip_, "chipState", QStringLiteral("ok"));
+    } else {
+        ui::setTextIfChanged(healthChip_, QCoreApplication::translate("CtStudio", "Not Ready"));
+        ui::setPropertyIfChanged(healthChip_, "chipState", QStringLiteral("warn"));
+    }
     ui::setToolTipIfChanged(
-        focusCombo_,
-        !canControl ? QCoreApplication::translate("CtStudio", "Current role is Operator; modifying X-ray source parameters is forbidden")
-                    : (sid == acq::SourceId::S600
-                           ? QCoreApplication::translate("CtStudio", "Select S600 Small/Large focal spot (editable only when Idle and X-Ray Off)")
-                           : QCoreApplication::translate("CtStudio", "S300 micro-focus source has no focal spot switching")));
-    ui::setEnabledIfChanged(applyParamBtn_, canControl && isActiveSrc && idle && !opBusy);
-    ui::setEnabledIfChanged(warmupBtn_, canControl && isActiveSrc && idle && !opBusy);
+        healthChip_,
+        connected
+            ? QCoreApplication::translate("CtStudio", "Interlock: %1 · Vacuum: %2 · Cooling: %3 · Arcs: %4")
+                  .arg(snap.sourceInterlockOk ? QCoreApplication::translate("CtStudio", "OK")
+                                              : QCoreApplication::translate("CtStudio", "Open"),
+                       snap.vacuumOk ? QCoreApplication::translate("CtStudio", "OK")
+                                     : QCoreApplication::translate("CtStudio", "Fault"),
+                       coolOk ? QCoreApplication::translate("CtStudio", "OK")
+                              : QCoreApplication::translate("CtStudio", "Fault"))
+                  .arg(snap.flashoverCount)
+            : QCoreApplication::translate("CtStudio", "Connect source to inspect tube interlock, vacuum, and cooling"));
+
+    // Interlock chip
+    if (gate.ok()) {
+        ui::setTextIfChanged(interlockChip_, QCoreApplication::translate("CtStudio", "Safety OK"));
+        ui::setPropertyIfChanged(interlockChip_, "chipState", QStringLiteral("ok"));
+        ui::setToolTipIfChanged(interlockChip_, QCoreApplication::translate("CtStudio", "Interlock OK (Door / E-Stop / Cooling)"));
+    } else {
+        ui::setTextIfChanged(interlockChip_, QCoreApplication::translate("CtStudio", "Interlock"));
+        ui::setPropertyIfChanged(interlockChip_, "chipState", QStringLiteral("fault"));
+        ui::setToolTipIfChanged(interlockChip_, QString::fromStdString(gate.message));
+    }
+
+    // Conditional warning note (hidden completely during normal operation!)
+    QString warnTxt;
+    if (snap.isLockingXray) {
+        warnTxt = QCoreApplication::translate("CtStudio", "Beam locked (%1 flashover events)").arg(snap.flashoverCount);
+    } else if (!gate.ok()) {
+        warnTxt = QString::fromStdString(gate.message);
+    }
+    if (warningNote_->isVisible() != !warnTxt.isEmpty()) {
+        warningNote_->setVisible(!warnTxt.isEmpty());
+    }
+    if (!warnTxt.isEmpty()) {
+        ui::setTextIfChanged(warningNote_, warnTxt);
+    }
+
+    // Sync active source focus/setpoints when switching between S300 and S600 (or on initial load)
+    const bool sourceSwitched = !lastSourceId_.has_value() || (*lastSourceId_ != sid);
+    if (sourceSwitched) {
+        lastSourceId_ = sid;
+        if (!isS300) {
+            const int fIdx = focusCombo_->findData(static_cast<int>(snap.actualFocus));
+            if (fIdx >= 0) {
+                QSignalBlocker bf(focusCombo_);
+                focusCombo_->setCurrentIndex(fIdx);
+            }
+        }
+    }
+
+    // Sync envelope ranges cleanly to active source & selected focal spot capabilities
+    if (!snap.capabilities.focusLimits.empty()) {
+        const auto desiredFocus = isS300
+                                      ? snap.capabilities.focusLimits.front().spot
+                                      : static_cast<acq::FocalSpot>(focusCombo_->currentData().toInt());
+        const auto *lim = &snap.capabilities.focusLimits.front();
+        for (const auto &entry : snap.capabilities.focusLimits) {
+            if (entry.spot == desiredFocus) {
+                lim = &entry;
+                break;
+            }
+        }
+        if (!kvSpin_->hasFocus()) kvSpin_->setRange(lim->minKv, lim->maxKv);
+        if (!uaSpin_->hasFocus()) uaSpin_->setRange(lim->minMicroAmp, lim->maxMicroAmp);
+    }
+
+    if (sourceSwitched) {
+        QSignalBlocker bk(kvSpin_), bu(uaSpin_);
+        if (snap.demandKv > 0.0) kvSpin_->setValue(snap.demandKv);
+        if (snap.demandMicroAmp > 0.0) uaSpin_->setValue(snap.demandMicroAmp);
+    }
+
+    // Context-sensitive visibility: Connect & Refresh stay available for both S300 and S600;
+    // S300 Center button ONLY for S300; Focal Spot ONLY for S600.
+    if (s300CenterBtn_->isVisible() != isS300) {
+        s300CenterBtn_->setVisible(isS300);
+    }
+    if (focusRowWidget_->isVisible() != !isS300) {
+        focusRowWidget_->setVisible(!isS300);
+    }
+
+    const bool idle = (sysState == acq::SystemState::Idle);
+    const bool canControl = !runtime_->devices().isSessionLocked() &&
+                            (runtime_->devices().currentRole() != acq::UserRole::Operator);
+    const bool opBusy = opInFlight_.load(std::memory_order_acquire);
+
+    ui::setTextIfChanged(
+        srcConnectBtn_,
+        connected ? QCoreApplication::translate("CtStudio", "Disconnect")
+                  : QCoreApplication::translate("CtStudio", "Connect"));
+    IconManager::instance().bindDynamic(
+        srcConnectBtn_,
+        connected ? QStringLiteral("plug_disconnected") : QStringLiteral("plug_connected"), 16);
+    ui::setEnabledIfChanged(srcConnectBtn_, !opBusy);
+    ui::setEnabledIfChanged(srcRefreshBtn_, !opBusy);
+    ui::setEnabledIfChanged(s300CenterBtn_, true);
+    ui::setEnabledIfChanged(focusCombo_, canControl && !isS300 && idle && !opBusy);
+    ui::setEnabledIfChanged(applyParamBtn_, canControl && idle && connected && snap.hasReadWriteAccess && !opBusy);
+    ui::setEnabledIfChanged(warmupBtn_, canControl && idle && connected && snap.hasReadWriteAccess && !opBusy);
     ui::setEnabledIfChanged(FaultResetBtn_, !opBusy);
     ui::setEnabledIfChanged(switchBtn_, canControl && !opBusy && sysState != acq::SystemState::Switching);
     ui::setEnabledIfChanged(xrayOffBtn_, true);

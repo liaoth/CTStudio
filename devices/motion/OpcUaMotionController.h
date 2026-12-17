@@ -65,6 +65,7 @@ public:
     CommandResult stopAll();
     CommandResult resetFault(const CommandRequest &request);
     CommandResult setSzDzCoupling(bool enabled, const CommandRequest &request);
+    void setSafetySnapshotCallback(std::function<void(const MotionSnapshot &)> callback);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

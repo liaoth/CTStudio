@@ -190,6 +190,8 @@ struct OpcUaMotionController::Impl {
     unsigned retryStep=0;
     int stopDepth=0;
     std::vector<std::shared_ptr<PendingService>> pendingServices;
+    std::mutex safetyCbMutex;
+    std::function<void(const MotionSnapshot &)> safetyCallback;
 
     explicit Impl(OpcUaMotionOptions o):options(std::move(o)) {
         snap.identity={"MOTION","Beckhoff","OPC UA / TwinCAT","", "open62541 1.5.10",false,false};
@@ -236,14 +238,18 @@ struct OpcUaMotionController::Impl {
         worker=std::thread([this]{run();});
         watchdog=std::thread([this]{
             while(!quitting.load()) {
+                const auto s=snapshot();
                 if(activity.load() && !nativeJogActive.load()) {
-                    const auto s=snapshot();
                     bool bad=!s.plcSafety.motionAllowed();
                     for(const auto id:kManualAxes) {
                         const auto *a=s.axis(id);
                         if(a && a->moving && (a->quality!=DataQuality::Fresh || a->faulted)) bad=true;
                     }
                     if(bad) { watchdogStop.store(true); wake.notify_all(); }
+                }
+                {
+                    std::lock_guard<std::mutex> cbLock(safetyCbMutex);
+                    if(safetyCallback) safetyCallback(s);
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
@@ -1017,6 +1023,10 @@ CommandResult OpcUaMotionController::setSzDzCoupling(bool enabled,const CommandR
     return impl_->invoke([this,enabled,req,generation]{
         if(generation!=impl_->cancelGeneration.load()) return CommandResult::canceled("MOTION","coupling",req.commandId);
         return impl_->coupling(enabled,req);},!enabled);
+}
+void OpcUaMotionController::setSafetySnapshotCallback(std::function<void(const MotionSnapshot &)> callback) {
+    std::lock_guard<std::mutex> cbLock(impl_->safetyCbMutex);
+    impl_->safetyCallback = std::move(callback);
 }
 
 } // namespace ct::acq

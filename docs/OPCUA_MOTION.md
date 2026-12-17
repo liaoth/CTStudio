@@ -40,6 +40,12 @@ MotionCommissioningTool.exe --config E:\CTStudio-Dev\config\hardware.json --read
 
 运动面板显示真实 PLC，其他设备按各自配置运行。三个 PLC 安全状态不意味着冷却、警示灯、双源硬联锁等其他项已经验收，更不授权真实出束。控制动作仍要求 CTStudio 未锁定的工程师／管理员会话。
 
+## 合并后安全联锁与单实例启动规则（2026-12-17）
+
+- 当 `hardware.json` 配置 `motion`（OPC-UA PLC）时，`AcquisitionRuntime` 将 PLC 的 `doorClosed`、`doorKeyPermit`、`emergencyStopReleased` 与 `interlockReady`（500 ms 新鲜度）桥接至 `ISafetyMonitor` 参与出束安全门控，并在 `DeviceManager` 中叠加射线源本体冷却/真空/联锁检查；任一安全位断开、PLC 掉线或反馈超时 >500 ms 均立即触发 `FaultLocked` 与急停关束。
+- 顶部 `SafetyStatusBanner` 在联锁满足时显示“PLC 总联锁生效”，阻断时实时显示具体联锁故障文本（绝不遮蔽告警）。
+- 正常启动（非 `--ui-snapshot`）会先抢占本机 `ctstudio-hw-instance.lock`（`QLockFile`，自动回收僵尸锁）：若为唯一实例，则自动连接 `hardware.json` 中已启用的实机（运动 PLC 仅执行只读 `connectMotionOnly()`，零控制写入）；若检测到已有另一 CTStudio 实例运行，则跳过全部实机自动连接并提示操作员。保存 S300/4343HE 配置时保留原 `hardware.json` 中的 `motion` 段。
+
 ## 映射和 NC 配置依据
 
 依据用户提供的旧零基映射、`PLC1204(屏蔽光幕信号).pro`、`CT600KV 1128.tsm` 和在线 NC AxisId 交叉确认。PLC 数组下标为旧索引加 1，不能当作 NC ID；TR 实际绑定 NC 13，TG 绑定 NC 14。

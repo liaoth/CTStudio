@@ -21,6 +21,8 @@ public:
                                       const std::string &s300Serial = "SIM-XRW300-001",
                                       const std::string &d4343Serial = "SIM-4343HE-001",
                                       const std::string &dlineSerial = "SIM-DLINE-001");
+    void updateExpectedSourceSerial(SourceId source, const std::string &serial);
+    void updateExpectedDetectorSerial(DetectorId detector, const std::string &serial);
 
     PairProfile pairProfile(PairId pair) const;
     void setPairProfile(const PairProfile &profile);

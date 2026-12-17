@@ -1,10 +1,14 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "CtModules.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "ui/components/PlcStatusStrip.h"
+#include "ui/components/SafetyStatusBanner.h"
 #include "ui/components/StatusPanels.h"
+#include "ui/layouts/WorkspaceLayout.h"
 #include "ui/theme/ThemeManager.h"
+#include <workbench/WorkbenchShell.h>
 #include <gtest/gtest.h>
 #include <open62541/server.h>
 #include <open62541/server_config_default.h>
@@ -17,6 +21,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLockFile>
 #include <QDir>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -563,6 +568,101 @@ TEST(OpcMotion,DeploymentConfigRejectsPlaintextCredentialsAndSecurityBypassesAto
     motion["commissioningSpeedLimit"]=25;motion["trFullRotationEnabled"]="true";load();EXPECT_FALSE(loadHardwareConfigFile(path.toStdWString(),options).ok());EXPECT_TRUE(options.motionOpcUa->trFullRotationEnabled);
     motion["trFullRotationEnabled"]=true;
     motion["password"]="forbidden";load();EXPECT_FALSE(loadHardwareConfigFile(path.toStdWString(),options).ok());EXPECT_TRUE(options.motionOpcUa);
+}
+TEST(OpcMotion,PlcSafetyBridgesIntoISafetyMonitorAndTripsXRayGate) {
+    PlcServer plc;QTemporaryDir dir;RuntimeOptions options;
+    options.projectRoot=dir.filePath("project").toStdWString();
+    options.hardwareConfigPath=dir.filePath("hardware.json").toStdWString();
+    options.motionOpcUa=plc.options();
+    AcquisitionRuntime runtime(options);
+
+    // Before PLC connects, ISafetyMonitor reports real/disconnected and blocks safety gate
+    const auto preSnap=runtime.safetyAdapter().snapshot();
+    EXPECT_FALSE(preSnap.identity.simulated);
+    EXPECT_EQ(preSnap.connection,ConnectionState::Disconnected);
+    EXPECT_FALSE(preSnap.allClear());
+    EXPECT_FALSE(runtime.devices().evaluateRuntimeSafetyGate().ok());
+
+    // Connecting motion PLC makes ISafetyMonitor real, confirmed, fresh, and allClear
+    ASSERT_TRUE(runtime.devices().connectMotionOnly().ok());
+    const auto okSnap=runtime.safetyAdapter().snapshot();
+    EXPECT_FALSE(okSnap.identity.simulated);
+    EXPECT_TRUE(okSnap.identity.hardwareConfirmed);
+    EXPECT_EQ(okSnap.connection,ConnectionState::Connected);
+    EXPECT_EQ(okSnap.quality,DataQuality::Fresh);
+    EXPECT_TRUE(okSnap.allClear());
+    EXPECT_TRUE(runtime.devices().evaluateRuntimeSafetyGate().ok());
+    EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
+
+    // Opening the PLC cabinet door immediately trips ISafetyMonitor -> FaultLocked
+    ASSERT_TRUE(runtime.auth().authenticate("engineer","engineer").ok);
+    plc.set("MAIN.DoorClosingSignal",false);
+    ASSERT_TRUE(eventually([&]{return !runtime.safetyAdapter().snapshot().allClear();},1500));
+    ASSERT_TRUE(eventually([&]{return runtime.devices().systemState()==SystemState::FaultLocked;},1500));
+    EXPECT_FALSE(runtime.devices().evaluateRuntimeSafetyGate().ok());
+
+    // Closing door allows explicit FaultReset back to Idle
+    plc.set("MAIN.DoorClosingSignal",true);
+    ASSERT_TRUE(eventually([&]{return runtime.safetyAdapter().snapshot().allClear();},1500));
+    ASSERT_TRUE(runtime.devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
+
+    // Dropping PLC interlockReady (Q_42KA02_1) also trips FaultLocked
+    plc.set(".Q_42KA02_1",false);
+    ASSERT_TRUE(eventually([&]{return runtime.devices().systemState()==SystemState::FaultLocked;},1500));
+    plc.set(".Q_42KA02_1",true);
+    ASSERT_TRUE(eventually([&]{return runtime.safetyAdapter().snapshot().allClear();},1500));
+    ASSERT_TRUE(runtime.devices().resetDeviceFaultsAndRecover().ok());
+
+    // Saving D4343 and S300 hardware config preserves existing "motion" block intact
+    const QString cfgPath=dir.filePath("unified_hardware.json");
+    {
+        QFile f(cfgPath);ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        QJsonObject motion{{"backend","opcua"},{"endpointUrl","opc.tcp://127.0.0.1:4840"},
+            {"clientCertificate","client.der"},{"clientPrivateKey","key.der"},{"trustedServerCertificate","server.der"}};
+        f.write(QJsonDocument(QJsonObject{{"formatVersion",1},{"useRealHardware",false},{"motion",motion}}).toJson());
+    }
+    D4343AdapterOptions dOpt;dOpt.expectedSerial="D4343-KEEP-MOTION";
+    S300XComOptions sOpt;sOpt.expectedSerial="S300-KEEP-MOTION";
+    ASSERT_TRUE(saveD4343HardwareConfigFile(cfgPath.toStdWString(),dOpt).ok());
+    ASSERT_TRUE(saveS300HardwareConfigFile(cfgPath.toStdWString(),sOpt).ok());
+    RuntimeOptions loaded;
+    ASSERT_TRUE(loadHardwareConfigFile(cfgPath.toStdWString(),loaded).ok());
+    ASSERT_TRUE(loaded.motionOpcUa.has_value());
+    EXPECT_EQ(loaded.motionOpcUa->endpointUrl,"opc.tcp://127.0.0.1:4840");
+    EXPECT_EQ(loaded.d4343Options.expectedSerial,"D4343-KEEP-MOTION");
+    EXPECT_EQ(loaded.s300Options.expectedSerial,"S300-KEEP-MOTION");
+}
+TEST(OpcMotion,SingleInstanceLockSkipsStartupAutoConnectWhenAnotherInstanceHoldsLock) {
+    PlcServer plc;QTemporaryDir dir;RuntimeOptions options;
+    options.projectRoot=dir.filePath("project").toStdWString();
+    options.motionOpcUa=plc.options();
+    AcquisitionRuntime runtime(options);
+    ASSERT_TRUE(runtime.motionStartupAutoConnect());
+
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::DeviceModule devices(shell,&runtime);
+    ASSERT_TRUE(shell.registerModule(devices));
+
+    const QString lockPath=dir.filePath("ctstudio-hw-instance.lock");
+    QLockFile externalLock(lockPath);
+    externalLock.setStaleLockTime(0);
+    ASSERT_TRUE(externalLock.tryLock(0));
+
+    // Secondary instance must NOT auto-connect hardware while another instance holds the lock
+    EXPECT_FALSE(devices.triggerStartupAutoConnectAll(lockPath));
+    QTest::qWait(150);
+    QApplication::processEvents();
+    EXPECT_EQ(runtime.motionAdapter().snapshot().connection,ConnectionState::Disconnected);
+    EXPECT_EQ(plc.writeCount(),0u);
+
+    // Once the primary lock is released, auto-connect succeeds read-only with 0 PLC writes
+    externalLock.unlock();
+    EXPECT_TRUE(devices.triggerStartupAutoConnectAll(lockPath));
+    ASSERT_TRUE(eventually([&]{return runtime.motionAdapter().snapshot().connection==ConnectionState::Connected;},5000));
+    QApplication::processEvents();
+    EXPECT_EQ(plc.writeCount(),0u);
+    devices.prepareForShutdown();
 }
 } // namespace
 

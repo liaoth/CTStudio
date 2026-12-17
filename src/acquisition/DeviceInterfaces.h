@@ -2,6 +2,7 @@
 
 #include "DomainTypes.h"
 
+#include <filesystem>
 #include <functional>
 
 namespace ct::acq {
@@ -35,6 +36,29 @@ public:
     // an active acquisition lease.
     virtual CommandResult requestXRayOff(std::uint64_t commandId = 0) = 0;
     virtual CommandResult resetFault(const CommandRequest &req) = 0;
+
+    virtual CommandResult query() {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(sourceId()), "query",
+            "当前射线源后端不支持主动刷新硬件查询"));
+    }
+    virtual CommandResult configureAdvanced(double kv, double microAmp,
+                                            std::optional<double> targetPowerWatts,
+                                            SourceOutControlMode controlMode,
+                                            const CommandRequest &req) {
+        (void)targetPowerWatts;
+        (void)controlMode;
+        return configure(kv, microAmp, req);
+    }
+    virtual CommandResult runMaintenanceWithOptions(SourceMaintenanceKind kind,
+                                                    std::optional<double> limitedKv,
+                                                    const CommandRequest &req) {
+        (void)limitedKv;
+        return runMaintenance(kind, req);
+    }
+    virtual CommandResult cancelMaintenance(std::uint64_t commandId = 0) {
+        return requestXRayOff(commandId);
+    }
 };
 
 class IDetector {
@@ -68,6 +92,36 @@ public:
                                                  int frameCount,
                                                  const CommandRequest &req) = 0;
     virtual CommandResult confirmCalibrationXRay(bool xrayOn) = 0;
+
+    virtual CommandResult query() {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "query",
+            "当前探测器后端不支持主动刷新硬件查询"));
+    }
+    virtual CommandResult setCorrections(bool, bool, bool, const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "setCorrections",
+            "当前探测器后端不支持独立设置硬件校正开关"), req.commandId);
+    }
+    virtual CommandResult cancelCalibration() {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "cancelCalibration",
+            "当前探测器后端不支持取消校准"));
+    }
+    virtual CommandResult exportCalibrationTemplate(DetectorTemplateKind,
+                                                    const std::filesystem::path &,
+                                                    const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "exportCalibrationTemplate",
+            "当前探测器后端不支持导出校准模板"), req.commandId);
+    }
+    virtual CommandResult importCalibrationTemplate(DetectorTemplateKind,
+                                                    const std::filesystem::path &,
+                                                    const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "importCalibrationTemplate",
+            "当前探测器后端不支持导入校准模板"), req.commandId);
+    }
 };
 
 using HardwareTriggerCallback = std::function<void(

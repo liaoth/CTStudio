@@ -307,11 +307,26 @@ void SafetyStatusBanner::refreshFromRuntime() {
                                    : QString::fromUtf8(gate.message.c_str()));
     setDynamicPropertyIfChanged(interlockBadge_, "interlockState",
                                 gateOk ? QStringLiteral("ready") : QStringLiteral("fault"));
-    if(motion.plcSafety.configured) {
-        ui::setTextIfChanged(modeBadge_,sim?QCoreApplication::translate("CtStudio", "PLC 实机 / 射线源模拟"):QCoreApplication::translate("CtStudio", "PLC 实机 / 射线源实机"));
-        ui::setToolTipIfChanged(modeBadge_,QCoreApplication::translate("CtStudio", "运动和门／急停／联锁来自真实 PLC；其他设备按各自配置运行。"));
-        ui::setTextIfChanged(interlockBadge_,QCoreApplication::translate("CtStudio", "其他联锁未验证"));
-        ui::setToolTipIfChanged(interlockBadge_,QCoreApplication::translate("CtStudio", "PLC 门／急停／联锁显示在右侧；不以此替代冷却、警示灯和双源联锁验收。"));
+    if (motion.plcSafety.configured) {
+        ui::setTextIfChanged(
+            modeBadge_,
+            sim ? QCoreApplication::translate("CtStudio", "PLC 实机 / 射线源模拟")
+                : QCoreApplication::translate("CtStudio", "PLC 实机 / 射线源实机"));
+        ui::setToolTipIfChanged(
+            modeBadge_,
+            QCoreApplication::translate(
+                "CtStudio",
+                "运动与门／门钥匙／急停／总联锁来自真实 PLC；射线源与探测器按各自配置运行。"));
+        if (gateOk) {
+            ui::setTextIfChanged(
+                interlockBadge_,
+                QCoreApplication::translate("CtStudio", "PLC 总联锁生效"));
+            ui::setToolTipIfChanged(
+                interlockBadge_,
+                QCoreApplication::translate(
+                    "CtStudio",
+                    "PLC 门／门钥匙／急停／总联锁（Q_42KA02_1）已接入 ISafetyMonitor 参与出束门控（叠加射线源本体冷却与联锁检查）。"));
+        }
     }
 
     const QString stateTxt = sysStateDisplayName(sysState);

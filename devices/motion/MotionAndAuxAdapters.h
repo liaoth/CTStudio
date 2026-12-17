@@ -58,6 +58,7 @@ public:
     CommandResult stopAll(bool emergency = false) override;
     CommandResult resetFault(const CommandRequest &req) override;
     CommandResult setManualSzDzCoupling(bool enabled, const CommandRequest &req) override;
+    void setPlcSafetyCallback(std::function<void(const MotionSnapshot &)> callback);
 
     // Fault injection for T04 / T10 / T11
     void injectSzDzSyncDeviation(double extraErrorMm);

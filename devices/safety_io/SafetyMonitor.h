@@ -2,6 +2,7 @@
 
 #include "DeviceInterfaces.h"
 
+#include <functional>
 #include <memory>
 
 namespace ct::acq {
@@ -16,6 +17,11 @@ public:
     CommandResult connect() override;
     CommandResult disconnect() override;
     void setEventCallback(InterlockEventCallback callback) override;
+
+    // Bind real OPC-UA PLC safety telemetry (door/key/E-Stop/interlockReady)
+    // as the authoritative ISafetyMonitor source when OPC-UA motion is configured.
+    void attachMotionPlcMonitor(std::function<MotionSnapshot()> provider);
+    void onPlcMotionUpdate(const MotionSnapshot &motionSnap);
 
     // Simulation & fault-injection triggers for T21
     void setDoorClosedAndLocked(bool closed);

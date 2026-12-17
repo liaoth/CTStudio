@@ -2624,6 +2624,922 @@ TEST(CtAcquisitionTest, RecoveryAuditFailureMustNotSilentlyResetCredentials) {
     EXPECT_TRUE(auditText.contains(QStringLiteral("backupPath")));
 }
 
+TEST(CtAcquisition, Varex4343FullIntegrationAndDiagnostics) {
+    QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+    const std::filesystem::path root(tempDir.path().toStdWString());
+
+    // 1. Local path & PE x64 diagnostics (read-only, never connects hardware)
+    {
+        D4343AdapterOptions simOpts;
+        simOpts.useRealHardware = false;
+        const auto simDiag = VarexD4343Adapter::diagnoseOptions(simOpts);
+        EXPECT_TRUE(simDiag.ready);
+
+        D4343AdapterOptions badReal;
+        badReal.useRealHardware = true;
+        const auto missingDiag = VarexD4343Adapter::diagnoseOptions(badReal);
+        EXPECT_FALSE(missingDiag.ready);
+
+        const auto sdkDir = root / L"fake_sdk";
+        const auto cfgDir = root / L"orig_cfg_a";
+        const auto cfgDirB = root / L"orig_cfg_b";
+        std::filesystem::create_directories(sdkDir);
+        std::filesystem::create_directories(cfgDir);
+        std::filesystem::create_directories(cfgDirB);
+
+        // Minimal synthetic PE x64 header for VirtCp64.dll validation
+        {
+            std::vector<std::uint8_t> pe(256, 0);
+            pe[0] = 'M'; pe[1] = 'Z';
+            pe[60] = 0x80; // e_lfanew = 128
+            pe[128] = 'P'; pe[129] = 'E'; pe[130] = 0; pe[131] = 0;
+            pe[132] = 0x64; pe[133] = 0x86; // IMAGE_FILE_MACHINE_AMD64 (0x8664)
+            std::ofstream dllOut(sdkDir / L"VirtCp64.dll", std::ios::binary | std::ios::trunc);
+            dllOut.write(reinterpret_cast<const char *>(pe.data()), static_cast<std::streamsize>(pe.size()));
+        }
+        {
+            std::ofstream ini(cfgDir / L"HcpConfig.ini");
+            ini << "[Mode0]\n";
+        }
+        {
+            std::ofstream ini(cfgDirB / L"HcpConfig.ini");
+            ini << "[Mode0]\n";
+        }
+
+        const auto workA = VarexD4343Adapter::suggestedWorkingDirectory(root, cfgDir);
+        const auto workB = VarexD4343Adapter::suggestedWorkingDirectory(root, cfgDirB);
+        EXPECT_NE(workA, workB);
+
+        D4343AdapterOptions validReal;
+        validReal.useRealHardware = true;
+        validReal.sdkDirectory = sdkDir;
+        validReal.configDirectory = cfgDir;
+        validReal.workDirectory = workA;
+        const auto okDiag = VarexD4343Adapter::diagnoseOptions(validReal);
+        EXPECT_EQ(okDiag.ready, okDiag.vcpBackendCompiled);
+
+        // Overlapping working directory must be rejected
+        D4343AdapterOptions overlapReal = validReal;
+        overlapReal.workDirectory = cfgDir / L"nested";
+        EXPECT_FALSE(VarexD4343Adapter::diagnoseOptions(overlapReal).ready);
+
+        // Mismatched .varex-config-source marker must be rejected
+        std::filesystem::create_directories(workA);
+        {
+            std::ofstream marker(workA / L".varex-config-source");
+            marker << "C:/some/other/config\n";
+        }
+        EXPECT_FALSE(VarexD4343Adapter::diagnoseOptions(validReal).ready);
+    }
+
+    // 2. Save & reload hardware.json preserving sibling sections
+    {
+        const auto hwPath = root / L"hardware.json";
+        {
+            std::ofstream f(hwPath);
+            f << R"({
+                "formatVersion": 1,
+                "useRealHardware": false,
+                "s300": { "useRealCom": false, "plcIpAddress": "192.168.1.50" }
+            })";
+        }
+        D4343AdapterOptions saveOpts;
+        saveOpts.useRealHardware = true;
+        saveOpts.expectedSerial = "00:11:22:33:44:55";
+        saveOpts.sdkDirectory = root / L"fake_sdk";
+        saveOpts.configDirectory = root / L"orig_cfg_a";
+        saveOpts.workDirectory = root / L"work_saved";
+        saveOpts.connectTimeoutMs = 15000;
+        ASSERT_TRUE(saveD4343HardwareConfigFile(hwPath, saveOpts).ok());
+
+        RuntimeOptions loaded;
+        ASSERT_TRUE(loadHardwareConfigFile(hwPath, loaded).ok());
+        EXPECT_EQ(loaded.s300Options.plcIpAddress, "192.168.1.50");
+        ASSERT_TRUE(loaded.d4343UseRealHardware.has_value());
+        EXPECT_TRUE(*loaded.d4343UseRealHardware);
+        EXPECT_EQ(loaded.d4343Options.expectedSerial, "00:11:22:33:44:55");
+        EXPECT_EQ(loaded.d4343Options.connectTimeoutMs, 15000);
+        EXPECT_EQ(loaded.d4343Options.sdkDirectory, saveOpts.sdkDirectory);
+    }
+
+    // 3. Full simulated end-to-end DeviceManager + DetectorDirectSession + Calibration + Templates
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.projectRoot = root / L"proj_full";
+    opts.hardwareConfigPath = root / L"proj_full" / L"hardware.json";
+    AcquisitionRuntime rt(opts);
+
+    // Operator denied from modifying mode/corrections/calibration/templates
+    rt.devices().setActiveUser("operator", UserRole::Operator, false);
+    DetectorConfigureParams cfg;
+    cfg.modeId = 1;
+    cfg.rateHz = 20.0;
+    cfg.enableOffsetCorr = true;
+    cfg.enableGainCorr = false;
+    cfg.enableDefectCorr = true;
+    EXPECT_EQ(rt.devices().configureDetector(DetectorId::D4343, cfg).error.category,
+              ErrorCategory::PermissionDenied);
+    EXPECT_EQ(rt.devices().setDetectorCorrections(DetectorId::D4343, true, false, true).error.category,
+              ErrorCategory::PermissionDenied);
+    EXPECT_EQ(rt.devices().startDetectorCalibration(DetectorId::D4343, false, 4).error.category,
+              ErrorCategory::PermissionDenied);
+
+    // Switch to Engineer
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    ASSERT_TRUE(rt.devices().configureDetector(DetectorId::D4343, cfg).ok());
+    ASSERT_TRUE(rt.devices().queryDetector(DetectorId::D4343).ok());
+    auto snap = rt.d4343().snapshot();
+    EXPECT_EQ(snap.selectedModeId, 1);
+    EXPECT_TRUE(snap.correctionState.hardwareOffset);
+    EXPECT_FALSE(snap.correctionState.hardwareGain);
+    EXPECT_TRUE(snap.correctionState.hardwareDefect);
+    EXPECT_TRUE(snap.supportsTemplateManagement);
+    EXPECT_GE(snap.capabilities.modes.size(), 2u);
+
+    // Finite direct capture streams preview packets and releases lease on completion
+    DetectorConfigureParams directCfg = cfg;
+    directCfg.modeId = 0;
+    directCfg.rateHz = 50.0;
+    directCfg.targetCount = 3;
+    directCfg.trigger = TriggerMode::FreeRunning;
+    directCfg.policy = QueuePolicy::Lossless;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, directCfg, "TestGrab").ok());
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(5000)));
+    const auto dSnap = rt.detectorDirect().snapshot();
+    EXPECT_FALSE(dSnap.active);
+    EXPECT_EQ(dSnap.receivedFrames, 3u);
+    ASSERT_TRUE(dSnap.latestFrame.has_value());
+    EXPECT_TRUE(rt.acquisition().takeLatestPreview().has_value());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // Continuous direct preview + lease exclusivity + unconditional stop even when session locked
+    DetectorConfigureParams liveCfg = directCfg;
+    liveCfg.targetCount = 0;
+    liveCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, liveCfg, "TestLive").ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    EXPECT_TRUE(rt.detectorDirect().isActive());
+    // Formal ScanRecipe must be blocked while direct capture holds exclusive detector lease
+    ScanRecipe blockedRecipe;
+    blockedRecipe.pair = PairId::P300_AREA;
+    blockedRecipe.kind = ScanKind::AreaPreview;
+    EXPECT_FALSE(rt.acquisition().validateRecipe(blockedRecipe, false).passed);
+    // Lock session: Stop MUST still succeed unconditionally
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, true);
+    ASSERT_TRUE(rt.detectorDirect().stopCapture("Locked safety stop").ok());
+    EXPECT_FALSE(rt.detectorDirect().isActive());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // RAD software-triggered capture
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    DetectorConfigureParams radCfg = directCfg;
+    radCfg.trigger = TriggerMode::SoftwareHandshake;
+    radCfg.targetCount = 2;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, radCfg, "TestRad").ok());
+    ASSERT_TRUE(rt.detectorDirect().triggerSoftwareExposure().ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    ASSERT_TRUE(rt.detectorDirect().triggerSoftwareExposure().ok());
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(5000)));
+    EXPECT_EQ(rt.detectorDirect().snapshot().receivedFrames, 2u);
+
+    // Offset calibration (Dark Field) auto-completes and releases Maintenance lease
+    ASSERT_TRUE(rt.devices().startDetectorCalibration(DetectorId::D4343, false, 4).ok());
+    bool offsetDone = false;
+    for (int i = 0; i < 80; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
+        if (!rt.d4343().snapshot().calibrating) {
+            offsetDone = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(offsetDone);
+    EXPECT_EQ(rt.d4343().snapshot().calibrationProgress.stage, DetectorCalibrationStage::Completed);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // Interactive Gain calibration: AwaitingXRayOn -> FlatField -> AwaitingXRayOff -> DarkField -> Completed
+    ASSERT_TRUE(rt.devices().startDetectorCalibration(DetectorId::D4343, true, 4).ok());
+    bool sawAwaitOn = false;
+    for (int i = 0; i < 60; ++i) {
+        if (rt.d4343().snapshot().calibrationProgress.stage == DetectorCalibrationStage::AwaitingXRayOn) {
+            sawAwaitOn = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    ASSERT_TRUE(sawAwaitOn);
+    ASSERT_TRUE(rt.devices().confirmDetectorCalibrationXRay(DetectorId::D4343, true).ok());
+
+    bool sawAwaitOff = false;
+    for (int i = 0; i < 60; ++i) {
+        if (rt.d4343().snapshot().calibrationProgress.stage == DetectorCalibrationStage::AwaitingXRayOff) {
+            sawAwaitOff = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    ASSERT_TRUE(sawAwaitOff);
+    ASSERT_TRUE(rt.devices().confirmDetectorCalibrationXRay(DetectorId::D4343, false).ok());
+
+    bool gainDone = false;
+    for (int i = 0; i < 80; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
+        if (!rt.d4343().snapshot().calibrating) {
+            gainDone = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(gainDone);
+    EXPECT_EQ(rt.d4343().snapshot().calibrationProgress.stage, DetectorCalibrationStage::Completed);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // Locked-session unconditional cancel of Gain calibration
+    ASSERT_TRUE(rt.devices().startDetectorCalibration(DetectorId::D4343, true, 4).ok());
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, true);
+    ASSERT_TRUE(rt.devices().cancelDetectorCalibration(DetectorId::D4343).ok());
+    EXPECT_FALSE(rt.d4343().snapshot().calibrating);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+    // Template export & import round-trip (Offset / Gain / Defect)
+    for (const auto kind : {DetectorTemplateKind::Offset,
+                            DetectorTemplateKind::Gain,
+                            DetectorTemplateKind::Defect}) {
+        const auto pkg = root / (std::string("tpl_") + toString(kind));
+        ASSERT_TRUE(rt.devices().exportDetectorTemplate(DetectorId::D4343, kind, pkg).ok());
+        EXPECT_TRUE(std::filesystem::is_regular_file(pkg / L"manifest.txt"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(pkg / L"template.bin"));
+        ASSERT_TRUE(rt.devices().importDetectorTemplate(DetectorId::D4343, kind, pkg).ok());
+    }
+    // Importing Offset package as Gain must fail with TemplateMismatch
+    EXPECT_FALSE(rt.devices().importDetectorTemplate(
+        DetectorId::D4343, DetectorTemplateKind::Gain, root / L"tpl_Offset").ok());
+
+    // Reconfigure requires disconnect first, then persists to hardware.json
+    D4343AdapterOptions newOpts = rt.d4343().options();
+    newOpts.connectTimeoutMs = 12345;
+    EXPECT_FALSE(rt.reconfigureD4343(newOpts, true).ok());
+    ASSERT_TRUE(rt.devices().disconnectDetector(DetectorId::D4343).ok());
+    ASSERT_TRUE(rt.reconfigureD4343(newOpts, true).ok());
+    EXPECT_TRUE(std::filesystem::is_regular_file(rt.hardwareConfigPath()));
+    ASSERT_TRUE(rt.devices().connectDetector(DetectorId::D4343).ok());
+
+    // 4. Mixed-mode startup: real 4343HE stays disconnected until explicit connect, simulated devices connect cleanly
+    RuntimeOptions mixedOpts;
+    mixedOpts.useRealHardware = false;
+    mixedOpts.d4343UseRealHardware = true;
+    mixedOpts.projectRoot = root / L"proj_mixed";
+    AcquisitionRuntime mixedRt(mixedOpts);
+    EXPECT_TRUE(mixedRt.d4343StartupAutoConnect());
+    EXPECT_EQ(mixedRt.d4343().snapshot().connection, ConnectionState::Disconnected);
+    EXPECT_EQ(mixedRt.s300().snapshot().connection, ConnectionState::Connected);
+    EXPECT_EQ(mixedRt.devices().systemState(), SystemState::Idle);
+}
+
+// Opt-in real-hardware no-X-ray commissioning test.
+// Skipped unconditionally in offline CI/CTest unless CT_RUN_REAL_VAREX_NO_XRAY=1
+// plus explicit SDK/config/work paths are supplied by an authorized operator.
+TEST(CtAcquisition, Varex4343RealHardwareNoXRayCommissioning) {
+    const QByteArray enabled = qgetenv("CT_RUN_REAL_VAREX_NO_XRAY");
+    if (enabled != "1") {
+        GTEST_SKIP() << "Offline default: set CT_RUN_REAL_VAREX_NO_XRAY=1 for authorized no-X-ray real hardware commissioning";
+    }
+    const QString sdkDir = QString::fromLocal8Bit(qgetenv("CT_VAREX_SDK_DIR"));
+    const QString cfgDir = QString::fromLocal8Bit(qgetenv("CT_VAREX_CONFIG_DIR"));
+    const QString workDir = QString::fromLocal8Bit(qgetenv("CT_VAREX_WORK_DIR"));
+    ASSERT_FALSE(sdkDir.isEmpty());
+    ASSERT_FALSE(cfgDir.isEmpty());
+    ASSERT_FALSE(workDir.isEmpty());
+
+    QTemporaryDir projTmp;
+    ASSERT_TRUE(projTmp.isValid());
+    const std::filesystem::path root(projTmp.path().toStdWString());
+
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.d4343UseRealHardware = true;
+    opts.d4343Options.sdkDirectory = std::filesystem::path(sdkDir.toStdWString());
+    opts.d4343Options.configDirectory = std::filesystem::path(cfgDir.toStdWString());
+    opts.d4343Options.workDirectory = std::filesystem::path(workDir.toStdWString());
+    opts.d4343Options.connectTimeoutMs = 20000;
+    opts.projectRoot = root / L"real_hw_proj";
+
+    const auto diag = VarexD4343Adapter::diagnoseOptions(opts.d4343Options);
+    ASSERT_TRUE(diag.ready) << "Local path diagnostics failed";
+
+    AcquisitionRuntime rt(opts);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    ASSERT_EQ(rt.d4343().snapshot().connection, ConnectionState::Disconnected);
+
+    // 1. Connect over Ethernet and verify real identity & modes
+    const auto connRes = rt.devices().connectDetector(DetectorId::D4343);
+    ASSERT_TRUE(connRes.ok()) << connRes.error.message;
+    const auto snap = rt.d4343().snapshot();
+    EXPECT_FALSE(snap.identity.simulated);
+    EXPECT_TRUE(snap.identity.hardwareConfirmed);
+    EXPECT_FALSE(snap.identity.serialNumber.empty());
+    ASSERT_FALSE(snap.capabilities.modes.empty());
+
+    // 2. Refresh query
+    ASSERT_TRUE(rt.devices().queryDetector(DetectorId::D4343).ok());
+
+    // Choose fastest continuous mode (e.g. smallest resolution) for quick no-X-ray dark check
+    DetectorModeCap chosen = snap.capabilities.modes.front();
+    for (const auto &m : snap.capabilities.modes) {
+        if (m.continuousSupported && m.width > 0 &&
+            static_cast<std::uint64_t>(m.width) * m.height <
+                static_cast<std::uint64_t>(chosen.width) * chosen.height) {
+            chosen = m;
+        }
+    }
+
+    // 3. Configure mode + corrections toggle
+    DetectorConfigureParams cfg;
+    cfg.modeId = chosen.modeId;
+    cfg.rateHz = std::min(10.0, chosen.maxRateHz > 0.0 ? chosen.maxRateHz : chosen.nominalRateHz);
+    cfg.trigger = TriggerMode::FreeRunning;
+    cfg.targetCount = 3;
+    cfg.policy = QueuePolicy::LatestPreview;
+    cfg.enableOffsetCorr = false;
+    cfg.enableGainCorr = false;
+    cfg.enableDefectCorr = false;
+    const auto cfgRes = rt.devices().configureDetector(DetectorId::D4343, cfg);
+    ASSERT_TRUE(cfgRes.ok()) << cfgRes.error.message;
+
+    // 4. Direct no-X-ray dark-field 3-frame grab via DetectorDirectSession -> Preview mailbox
+    const auto capRes = rt.detectorDirect().startCapture(DetectorId::D4343, cfg, "RealDarkGrab");
+    ASSERT_TRUE(capRes.ok()) << capRes.error.message;
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(15000)));
+    const auto dSnap = rt.detectorDirect().snapshot();
+    EXPECT_FALSE(dSnap.active);
+    EXPECT_TRUE(dSnap.lastError.ok()) << dSnap.lastError.message;
+    EXPECT_EQ(dSnap.receivedFrames, 3u);
+    ASSERT_TRUE(dSnap.latestFrame.has_value());
+    EXPECT_EQ(dSnap.latestFrame->width, chosen.width);
+    EXPECT_EQ(dSnap.latestFrame->height, chosen.height);
+    EXPECT_TRUE(rt.acquisition().takeLatestPreview().has_value());
+
+    // 5. No-X-ray dark-field Offset calibration (8 frames, isolated working copy)
+    const auto calStart = rt.devices().startDetectorCalibration(DetectorId::D4343, false, 8);
+    ASSERT_TRUE(calStart.ok()) << calStart.error.message;
+    bool calDone = false;
+    for (int i = 0; i < 300; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
+        const auto cs = rt.d4343().snapshot();
+        if (!cs.calibrating) {
+            calDone = true;
+            EXPECT_EQ(cs.calibrationProgress.stage, DetectorCalibrationStage::Completed)
+                << cs.lastError.message;
+            break;
+        }
+    }
+    EXPECT_TRUE(calDone);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // 6. Enable Offset correction after dark-field calibration & export Offset template
+    ASSERT_TRUE(rt.devices().setDetectorCorrections(DetectorId::D4343, true, false, false).ok());
+    const auto expDir = root / L"exported_offset_pkg";
+    const auto expRes = rt.devices().exportDetectorTemplate(
+        DetectorId::D4343, DetectorTemplateKind::Offset, expDir);
+    ASSERT_TRUE(expRes.ok()) << expRes.error.message;
+    EXPECT_TRUE(std::filesystem::is_regular_file(expDir / L"manifest.txt"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(expDir / L"template.bin"));
+
+    // 7. Clean disconnect
+    ASSERT_TRUE(rt.devices().disconnectDetector(DetectorId::D4343).ok());
+    EXPECT_EQ(rt.d4343().snapshot().connection, ConnectionState::Disconnected);
+}
+
+TEST(CtAcquisition, S300XComFullIntegrationDiagnosticsAndR01OptIn) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path root(tmp.path().toStdWString());
+
+    // 1. Read-only diagnostics for simulated and real X-COM options (never connects)
+    S300XComOptions simOpts;
+    simOpts.useRealCom = false;
+    const auto simDiag = S300XComSource::diagnoseOptions(simOpts);
+    EXPECT_TRUE(simDiag.ready);
+    EXPECT_FALSE(simDiag.items.empty());
+
+    S300XComOptions realOpts;
+    realOpts.useRealCom = true;
+    realOpts.plcIpAddress = "192.168.26.250";
+    realOpts.comProgId = "XRAYWorXBaseCOM.TubeLoaderCOM";
+    realOpts.connectTimeoutMs = 20000;
+    realOpts.commandTimeoutMs = 9000;
+    realOpts.maintenanceTimeoutMs = 180000;
+    realOpts.allowTubeInterlockWithoutSafetyIo = false;
+    const auto realDiag = S300XComSource::diagnoseOptions(realOpts);
+    EXPECT_GE(realDiag.items.size(), 4u);
+
+    // 2. Atomic hardware.json save preserves existing d4343 section and round-trips all s300 fields
+    const auto cfgPath = root / L"hardware.json";
+    D4343AdapterOptions dOpts;
+    dOpts.useRealHardware = true;
+    dOpts.connectTimeoutMs = 25000;
+    ASSERT_TRUE(saveD4343HardwareConfigFile(cfgPath, dOpts).ok());
+    realOpts.allowTubeInterlockWithoutSafetyIo = true;
+    ASSERT_TRUE(saveS300HardwareConfigFile(cfgPath, realOpts).ok());
+
+    RuntimeOptions loaded;
+    ASSERT_TRUE(loadHardwareConfigFile(cfgPath, loaded).ok());
+    ASSERT_TRUE(loaded.d4343UseRealHardware.has_value());
+    EXPECT_TRUE(*loaded.d4343UseRealHardware);
+    EXPECT_EQ(loaded.d4343Options.connectTimeoutMs, 25000);
+    ASSERT_TRUE(loaded.s300UseRealCom.has_value());
+    EXPECT_TRUE(*loaded.s300UseRealCom);
+    EXPECT_EQ(loaded.s300Options.plcIpAddress, "192.168.26.250");
+    EXPECT_EQ(loaded.s300Options.connectTimeoutMs, 20000);
+    EXPECT_EQ(loaded.s300Options.commandTimeoutMs, 9000);
+    EXPECT_EQ(loaded.s300Options.maintenanceTimeoutMs, 180000);
+    EXPECT_TRUE(loaded.s300Options.allowTubeInterlockWithoutSafetyIo);
+
+    // 3. Full simulated runtime lifecycle: connect, query, advanced control modes, maintenance, manual beam on/off
+    RuntimeOptions rtOpts;
+    rtOpts.useRealHardware = false;
+    rtOpts.projectRoot = root / L"proj_s300";
+    rtOpts.hardwareConfigPath = root / L"proj_s300" / L"hardware.json";
+    AcquisitionRuntime rt(rtOpts);
+
+    // Operator cannot reconfigure, set parameters, or manually emit
+    rt.devices().setActiveUser("operator", UserRole::Operator, false);
+    EXPECT_EQ(rt.devices().setSourceParametersAdvanced(
+                  SourceId::S300, 120.0, 150.0, std::nullopt, SourceOutControlMode::TargetCurrent).error.category,
+              ErrorCategory::PermissionDenied);
+    EXPECT_EQ(rt.devices().manualSourceXRayOn(SourceId::S300).error.category,
+              ErrorCategory::PermissionDenied);
+    EXPECT_EQ(rt.reconfigureS300(simOpts, false).error.category, ErrorCategory::PermissionDenied);
+
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    ASSERT_TRUE(rt.devices().querySource(SourceId::S300).ok());
+    const auto snap0 = rt.s300().snapshot();
+    EXPECT_EQ(snap0.connection, ConnectionState::Connected);
+    EXPECT_TRUE(snap0.hasReadWriteAccess);
+    EXPECT_FALSE(snap0.ipAddress.empty());
+    EXPECT_TRUE(snap0.capabilities.supportsRefresh);
+    EXPECT_TRUE(snap0.capabilities.supportsCenterAll);
+
+    // Advanced control modes (TargetCurrent, TargetPower, EmissionCurrent)
+    ASSERT_TRUE(rt.devices().setSourceParametersAdvanced(
+        SourceId::S300, 140.0, 200.0, std::nullopt, SourceOutControlMode::TargetCurrent).ok());
+    EXPECT_DOUBLE_EQ(rt.s300().snapshot().demandKv, 140.0);
+    EXPECT_DOUBLE_EQ(rt.s300().snapshot().demandMicroAmp, 200.0);
+
+    ASSERT_TRUE(rt.devices().setSourceParametersAdvanced(
+        SourceId::S300, 150.0, 200.0, 45.0, SourceOutControlMode::TargetPower).ok());
+    EXPECT_EQ(rt.s300().snapshot().activeControlMode, SourceOutControlMode::TargetPower);
+
+    ASSERT_TRUE(rt.devices().setSourceParametersAdvanced(
+        SourceId::S300, 130.0, 180.0, std::nullopt, SourceOutControlMode::EmissionCurrent).ok());
+    EXPECT_EQ(rt.s300().snapshot().activeControlMode, SourceOutControlMode::EmissionCurrent);
+
+    // Maintenance routines (StartUp + Refresh + CenterAll)
+    ASSERT_TRUE(rt.devices().runSourceMaintenanceWithOptions(
+        SourceId::S300, SourceMaintenanceKind::StartUp, std::nullopt).ok());
+    EXPECT_TRUE(rt.s300().snapshot().startupCompleted);
+    ASSERT_TRUE(rt.devices().runSourceMaintenanceWithOptions(
+        SourceId::S300, SourceMaintenanceKind::Refresh, 180.0).ok());
+    ASSERT_TRUE(rt.devices().runSourceMaintenanceWithOptions(
+        SourceId::S300, SourceMaintenanceKind::CenterAll, std::nullopt).ok());
+
+    // Manual X-Ray ON acquires exclusive lease; OFF works unconditionally even when session is locked!
+    ASSERT_TRUE(rt.devices().manualSourceXRayOn(SourceId::S300).ok());
+    EXPECT_TRUE(rt.s300().snapshot().xrayActualOn.value_or(false));
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Maintenance);
+    // Disconnect must be blocked while emitting / lease held
+    EXPECT_FALSE(rt.devices().disconnectSource(SourceId::S300).ok());
+
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, true);
+    ASSERT_TRUE(rt.devices().manualSourceXRayOff(SourceId::S300).ok());
+    EXPECT_TRUE(rt.s300().snapshot().confirmedXRayOff());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    ASSERT_TRUE(rt.devices().cancelSourceMaintenance(SourceId::S300).ok());
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+    // Co-operative lease: manual X-Ray ON + 4343HE DetectorDirectSession work together in BOTH orders!
+    DetectorConfigureParams directCfg;
+    directCfg.modeId = 0;
+    directCfg.rateHz = 10.0;
+    directCfg.trigger = TriggerMode::FreeRunning;
+    directCfg.targetCount = 0;
+    directCfg.policy = QueuePolicy::LatestPreview;
+    // Order A: Direct preview active -> Manual X-Ray ON -> Manual X-Ray OFF -> Stop preview
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, directCfg, "CoLeaseA").ok());
+    ASSERT_TRUE(rt.devices().manualSourceXRayOn(SourceId::S300).ok());
+    EXPECT_TRUE(rt.s300().snapshot().xrayActualOn.value_or(false));
+    ASSERT_TRUE(rt.devices().manualSourceXRayOff(SourceId::S300).ok());
+    EXPECT_TRUE(rt.s300().snapshot().confirmedXRayOff());
+    EXPECT_TRUE(rt.detectorDirect().isActive());
+    ASSERT_TRUE(rt.detectorDirect().stopCapture("CoLeaseA done").ok());
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000)));
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    // Order B: Manual X-Ray ON -> Direct preview -> Stop preview -> Manual X-Ray OFF
+    ASSERT_TRUE(rt.devices().manualSourceXRayOn(SourceId::S300).ok());
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, directCfg, "CoLeaseB").ok());
+    ASSERT_TRUE(rt.detectorDirect().stopCapture("CoLeaseB done").ok());
+    ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000)));
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Maintenance);
+    ASSERT_TRUE(rt.devices().manualSourceXRayOff(SourceId::S300).ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // Reconfigure requires disconnect first, then persists to hardware.json
+    S300XComOptions updatedOpts = rt.s300().currentOptions();
+    updatedOpts.connectTimeoutMs = 16500;
+    EXPECT_FALSE(rt.reconfigureS300(updatedOpts, true).ok());
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    EXPECT_EQ(rt.s300().snapshot().connection, ConnectionState::Disconnected);
+    ASSERT_TRUE(rt.reconfigureS300(updatedOpts, true).ok());
+    EXPECT_TRUE(std::filesystem::is_regular_file(rt.hardwareConfigPath()));
+    ASSERT_TRUE(rt.devices().connectSource(SourceId::S300).ok());
+
+    // 4. R01 strict default vs explicit tube-PLC-interlock opt-in gate
+    struct MockRealSource final : IXRaySource {
+        bool allowOptIn = false;
+        bool interlockOk = true;
+        bool vacuumOk = true;
+        bool locking = false;
+        SourceId sourceId() const noexcept override { return SourceId::S300; }
+        SourceSnapshot snapshot() const override {
+            SourceSnapshot s;
+            s.identity.logicalId = "S300";
+            s.identity.serialNumber = "REAL-SN-300";
+            s.identity.simulated = false;
+            s.identity.hardwareConfirmed = true;
+            s.connection = ConnectionState::Connected;
+            s.quality = DataQuality::Fresh;
+            s.updatedAt = SteadyClock::now();
+            s.hasReadAccess = true;
+            s.hasReadWriteAccess = true;
+            s.xrayActualOn = false;
+            s.xrayReady = true;
+            s.sourceInterlockOk = interlockOk;
+            s.vacuumOk = vacuumOk;
+            s.isLockingXray = locking;
+            s.capabilities.configuredVacuum = true;
+            s.allowTubeInterlockWithoutSafetyIo = allowOptIn;
+            return s;
+        }
+        CommandResult connect() override { return CommandResult::success(); }
+        CommandResult disconnect() override { return CommandResult::success(); }
+        CommandResult configure(double, double, const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult selectFocus(FocalSpot, const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult prepare(const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult runMaintenance(SourceMaintenanceKind, const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult requestXRayOn(const CommandRequest &) override { return CommandResult::success(); }
+        CommandResult requestXRayOff(std::uint64_t = 0) override { return CommandResult::success(); }
+        CommandResult resetFault(const CommandRequest &) override { return CommandResult::success(); }
+    };
+
+    CalibrationCatalog cat;
+    AlarmAuditService alarms;
+    SafetyMonitorAdapter simSafety(false);
+    S600Source simS600;
+    MockRealSource mockRealS300;
+    VarexD4343Adapter simDet;
+    DLineDetector simLine;
+    MotionControllerAdapter simMot;
+    CollimatorAdapter simCol(false);
+    FilterChangerAdapter simFlt(false);
+    DeviceManager dm(HardwareSuite{&simS600, &mockRealS300, &simDet, &simLine,
+                                   &simMot, &simCol, &simFlt, &simSafety},
+                     cat, alarms);
+    ASSERT_TRUE(dm.connectAll().ok());
+
+    // Default (allowOptIn == false): R01 rejects allowXRay=true with simulated SafetyMonitor
+    DeviceLease lease{};
+    const auto strictReject = dm.acquireLease("test", SystemState::Maintenance, true, false, false, &lease);
+    EXPECT_FALSE(strictReject.ok());
+    EXPECT_EQ(strictReject.error.category, ErrorCategory::Interlock);
+
+    // Opt-in enabled, but tube interlock open -> STILL REJECTED!
+    mockRealS300.allowOptIn = true;
+    mockRealS300.interlockOk = false;
+    EXPECT_FALSE(dm.acquireLease("test", SystemState::Maintenance, true, false, false, &lease).ok());
+
+    // Opt-in enabled, interlock closed, but vacuum fault -> STILL REJECTED!
+    mockRealS300.interlockOk = true;
+    mockRealS300.vacuumOk = false;
+    EXPECT_FALSE(dm.acquireLease("test", SystemState::Maintenance, true, false, false, &lease).ok());
+
+    // Opt-in enabled AND tube hardware interlock/vacuum/flashover all clear -> PERMITTED!
+    mockRealS300.vacuumOk = true;
+    ASSERT_TRUE(dm.acquireLease("test", SystemState::Maintenance, true, false, false, &lease).ok());
+    dm.releaseLease(lease.leaseId, SystemState::Idle);
+    dm.disconnectAll();
+
+    // 5. Mixed-mode startup: real S300 stays disconnected until explicit connect, simulated devices connect
+    RuntimeOptions mixedOpts;
+    mixedOpts.useRealHardware = false;
+    mixedOpts.s300UseRealCom = true;
+    mixedOpts.s300Options.plcIpAddress = "192.168.26.250";
+    mixedOpts.projectRoot = root / L"proj_mixed_s300";
+    AcquisitionRuntime mixedRt(mixedOpts);
+    EXPECT_TRUE(mixedRt.s300StartupAutoConnect());
+    EXPECT_EQ(mixedRt.s300().snapshot().connection, ConnectionState::Disconnected);
+    EXPECT_EQ(mixedRt.d4343().snapshot().connection, ConnectionState::Connected);
+    EXPECT_EQ(mixedRt.devices().systemState(), SystemState::Idle);
+}
+
+// Opt-in strictly NO-X-RAY real-hardware X-RAY WorX S300 commissioning test.
+// Skipped unconditionally in offline CI/CTest unless CT_RUN_REAL_S300_NO_XRAY=1.
+// NEVER commands XRayOn, NEVER runs StartUp/Refresh/maintenance, NEVER modifies COM registration!
+TEST(CtAcquisition, S300RealHardwareNoXRayCommissioning) {
+    if (qgetenv("CT_RUN_REAL_S300_NO_XRAY") != "1") {
+        GTEST_SKIP() << "Offline default: set CT_RUN_REAL_S300_NO_XRAY=1 for authorized read-only no-X-ray S300 commissioning";
+    }
+    const QString ipEnv = QString::fromLocal8Bit(qgetenv("CT_S300_IP")).trimmed();
+    const std::string plcIp = ipEnv.isEmpty() ? std::string("192.168.26.250") : ipEnv.toStdString();
+
+    QTemporaryDir projTmp;
+    ASSERT_TRUE(projTmp.isValid());
+    const std::filesystem::path root(projTmp.path().toStdWString());
+
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.s300UseRealCom = true;
+    opts.s300Options.useRealCom = true;
+    opts.s300Options.plcIpAddress = plcIp;
+    opts.s300Options.connectTimeoutMs = 20000;
+    opts.s300Options.allowTubeInterlockWithoutSafetyIo = false; // Strict R01!
+    opts.projectRoot = root / L"real_s300_proj";
+
+    const auto diag = S300XComSource::diagnoseOptions(opts.s300Options);
+    ASSERT_TRUE(diag.comBackendCompiled) << "XRayWorX::Core built without XRAYWORX_SDK_ROOT";
+    ASSERT_TRUE(diag.progIdRegistered) << "XRAYWorXBaseCOM.TubeLoaderCOM not registered";
+    ASSERT_TRUE(diag.ready) << "Local S300 diagnostics failed";
+
+    AcquisitionRuntime rt(opts);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+    ASSERT_EQ(rt.s300().snapshot().connection, ConnectionState::Disconnected);
+
+    // 1. Read-only connect over X-COM
+    const auto connRes = rt.devices().connectSource(SourceId::S300);
+    ASSERT_TRUE(connRes.ok()) << connRes.error.message;
+
+    // 2. Verify real telemetry, limits, and confirmed X-Ray OFF
+    ASSERT_TRUE(rt.devices().querySource(SourceId::S300).ok());
+    const auto snap = rt.s300().snapshot();
+    EXPECT_FALSE(snap.identity.simulated);
+    EXPECT_TRUE(snap.identity.hardwareConfirmed);
+    EXPECT_EQ(snap.connection, ConnectionState::Connected);
+    EXPECT_FALSE(snap.identity.serialNumber.empty());
+    EXPECT_TRUE(snap.hasReadAccess);
+    EXPECT_TRUE(snap.confirmedXRayOff()) << "Expected tube X-Ray to be confirmed OFF during no-X-ray commissioning";
+
+    std::fprintf(stdout,
+                 "[S300 Live No-XRay] SN=%s IP=%s Base=%s PLC=%s TubeState=%s "
+                 "Access(R=%d,RW=%d) IL=%d Vac=%d(%.3g) C1=%d C2=%d XRayOn=%d Ready=%d\n",
+                 snap.identity.serialNumber.c_str(),
+                 snap.ipAddress.c_str(),
+                 snap.baseVersion.c_str(),
+                 snap.plcVersion.c_str(),
+                 toString(snap.tubeState),
+                 snap.hasReadAccess ? 1 : 0,
+                 snap.hasReadWriteAccess ? 1 : 0,
+                 snap.sourceInterlockOk ? 1 : 0,
+                 snap.vacuumOk ? 1 : 0,
+                 snap.vacuumValue,
+                 snap.cooling1Ok ? 1 : 0,
+                 snap.cooling2Ok ? 1 : 0,
+                 snap.xrayActualOn.value_or(true) ? 1 : 0,
+                 snap.xrayReady ? 1 : 0);
+    std::fflush(stdout);
+
+    // 3. Verify strict R01 blocks real emission lease while SafetyMonitor is simulated
+    DeviceLease lease{};
+    const auto blocked = rt.devices().acquireLease(
+        "r01_probe", SystemState::Maintenance, true, false, false, &lease);
+    EXPECT_FALSE(blocked.ok());
+    EXPECT_EQ(blocked.error.category, ErrorCategory::Interlock);
+
+    // 4. Clean disconnect
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    EXPECT_EQ(rt.s300().snapshot().connection, ConnectionState::Disconnected);
+}
+
+TEST(CtAcquisition, AuditRegressionFixesVerified) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path root(tmp.path().toStdWString());
+
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.projectRoot = root / L"audit_proj";
+    opts.hardwareConfigPath = root / L"audit_proj" / L"hardware.json";
+    opts.simulatedMotionStepMs = 1;
+    opts.simulatedSourceSettleMs = 2;
+    AcquisitionRuntime rt(opts);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+    // 1. VarexD4343Adapter::query() preserves user-configured rate, trigger & corrections
+    DetectorConfigureParams cfg;
+    cfg.modeId = 0;
+    cfg.rateHz = 4.5;
+    cfg.trigger = TriggerMode::SoftwareHandshake;
+    cfg.enableOffsetCorr = true;
+    cfg.enableGainCorr = false;
+    cfg.enableDefectCorr = true;
+    ASSERT_TRUE(rt.devices().configureDetector(DetectorId::D4343, cfg).ok());
+    ASSERT_TRUE(rt.devices().queryDetector(DetectorId::D4343).ok());
+    const auto dSnap = rt.d4343().snapshot();
+    EXPECT_NEAR(dSnap.activeConfig.rateHz, 4.5, 1e-6);
+    EXPECT_EQ(dSnap.activeConfig.trigger, TriggerMode::SoftwareHandshake);
+    EXPECT_TRUE(dSnap.activeConfig.enableOffsetCorr);
+    EXPECT_FALSE(dSnap.activeConfig.enableGainCorr);
+    EXPECT_TRUE(dSnap.activeConfig.enableDefectCorr);
+    EXPECT_TRUE(dSnap.correctionState.hardwareOffset);
+    EXPECT_FALSE(dSnap.correctionState.hardwareGain);
+    EXPECT_TRUE(dSnap.correctionState.hardwareDefect);
+
+    // 2. reconfigureS300 / reconfigureD4343 sync CalibrationCatalog serials without restart
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    S300XComOptions s300Opts = rt.s300().currentOptions();
+    s300Opts.expectedSerial = "SIM-XRW300-UPDATED";
+    ASSERT_TRUE(rt.reconfigureS300(s300Opts, false).ok());
+    ASSERT_TRUE(rt.devices().connectSource(SourceId::S300).ok());
+    EXPECT_EQ(rt.catalog().pairProfile(PairId::P300_AREA).expectedSourceSerial, "SIM-XRW300-UPDATED");
+
+    ASSERT_TRUE(rt.devices().disconnectDetector(DetectorId::D4343).ok());
+    D4343AdapterOptions d4343Opts = rt.d4343().options();
+    d4343Opts.expectedSerial = "SIM-4343HE-UPDATED";
+    ASSERT_TRUE(rt.reconfigureD4343(d4343Opts, false).ok());
+    ASSERT_TRUE(rt.devices().connectDetector(DetectorId::D4343).ok());
+    EXPECT_EQ(rt.catalog().pairProfile(PairId::P300_AREA).expectedDetectorSerial, "SIM-4343HE-UPDATED");
+
+    // 3. Standalone detector_direct does NOT FaultLock when S300 is disconnected (watchdog active!)
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    DetectorConfigureParams directCfg;
+    directCfg.modeId = 0;
+    directCfg.rateHz = 20.0;
+    directCfg.targetCount = 0;
+    directCfg.trigger = TriggerMode::FreeRunning;
+    directCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, directCfg, "StandaloneLive").ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100)); // >4 watchdog ticks (25 ms each)
+    EXPECT_NE(rt.devices().systemState(), SystemState::FaultLocked);
+    EXPECT_TRUE(rt.detectorDirect().isActive());
+    ASSERT_TRUE(rt.detectorDirect().stopCapture("Done").ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    ASSERT_TRUE(rt.devices().connectSource(SourceId::S300).ok());
+
+    // 4. Standalone S300 maintenance & manual beam work while D4343 is disconnected
+    ASSERT_TRUE(rt.devices().disconnectDetector(DetectorId::D4343).ok());
+    ASSERT_TRUE(rt.devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+    ASSERT_TRUE(rt.devices().manualSourceXRayOn(SourceId::S300).ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    EXPECT_NE(rt.devices().systemState(), SystemState::FaultLocked);
+    ASSERT_TRUE(rt.devices().manualSourceXRayOff(SourceId::S300).ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    ASSERT_TRUE(rt.devices().connectDetector(DetectorId::D4343).ok());
+
+    // 5. emergencyStopAll cancels active 4343HE calibration cleanly
+    ASSERT_TRUE(rt.devices().startDetectorCalibration(DetectorId::D4343, true, 4).ok());
+    EXPECT_TRUE(rt.d4343().snapshot().calibrating);
+    ASSERT_TRUE(rt.devices().emergencyStopAll("Audit E-Stop test").ok());
+    EXPECT_FALSE(rt.d4343().snapshot().calibrating);
+    EXPECT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
+    ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // 6. AreaStepCT preserves active corrections & clamps out-of-range rateHz cleanly
+    ASSERT_TRUE(rt.devices().setDetectorCorrections(DetectorId::D4343, false, false, false).ok());
+    ScanRecipe stepRecipe;
+    stepRecipe.pair = PairId::P300_AREA;
+    stepRecipe.kind = ScanKind::AreaStepCT;
+    stepRecipe.tubeKv = 120.0;
+    stepRecipe.tubeMicroAmp = 150.0;
+    stepRecipe.detectorModeId = 0;
+    stepRecipe.rateHz = 999.0; // Exceeds mode maxRateHz; must clamp safely!
+    stepRecipe.projectionCount = 2;
+    stepRecipe.framesPerProjection = 1;
+    stepRecipe.discardFrames = 0;
+    stepRecipe.scanSpanDeg = 20.0;
+    stepRecipe.settleTimeMs = 1;
+    ASSERT_TRUE(rt.acquisition().startRun(stepRecipe).ok());
+    const auto stepSummary = rt.acquisition().waitForCurrentRun();
+    EXPECT_EQ(stepSummary.state, RunState::Completed) << stepSummary.terminationReason;
+    EXPECT_FALSE(rt.d4343().snapshot().activeConfig.enableGainCorr);
+}
+
+TEST(CtAcquisition, FrameworkAuditRound2RegressionFixes) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path root(tmp.path().toStdWString());
+
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.projectRoot = root / L"audit2_proj";
+    opts.hardwareConfigPath = root / L"audit2_proj" / L"hardware.json";
+    opts.simulatedMotionStepMs = 1;
+    opts.simulatedSourceSettleMs = 2;
+    AcquisitionRuntime rt(opts);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+    // 1. Active-source rogue emission guard when Idle / allowXRay==false triggers FaultLocked via watchdog
+    rt.s300().injectUnauthorizedEmissionForTest(true);
+    const auto rogueErr = rt.devices().evaluateRuntimeSafetyGate();
+    EXPECT_FALSE(rogueErr.ok());
+    EXPECT_EQ(rogueErr.category, ErrorCategory::Interlock);
+    bool lockedByWatchdog = false;
+    for (int i = 0; i < 20; ++i) {
+        if (rt.devices().systemState() == SystemState::FaultLocked) {
+            lockedByWatchdog = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    EXPECT_TRUE(lockedByWatchdog);
+    rt.s300().injectUnauthorizedEmissionForTest(false);
+    ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // 2. manualXRayOffAll() enforces R03 confirmedXRayOff() even if command does not error
+    rt.s300().injectUnconfirmedXRayOff(true);
+    const auto offAllRes = rt.devices().manualXRayOffAll();
+    EXPECT_FALSE(offAllRes.ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
+    rt.s300().injectUnconfirmedXRayOff(false);
+    ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+
+    // 3. CalibrationCatalog: synthetic AEOS profile syncs on reconfigure, while real user calibration keeps T01/T20 serial lock
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    S300XComOptions s300Opts = rt.s300().currentOptions();
+    s300Opts.expectedSerial = "SIM-XRW300-AEOS-SYNC";
+    ASSERT_TRUE(rt.reconfigureS300(s300Opts, false).ok());
+    ASSERT_TRUE(rt.devices().connectSource(SourceId::S300).ok());
+    const auto aeosProfiles = rt.catalog().autoExposureProfiles(PairId::P300_AREA);
+    ASSERT_FALSE(aeosProfiles.empty());
+    EXPECT_EQ(aeosProfiles.front().sourceSerial, QStringLiteral("SIM-XRW300-AEOS-SYNC"));
+    EXPECT_EQ(aeosProfiles.front().digest, aeos::profileDigest(aeosProfiles.front()));
+
+    // Upsert a REAL (non-synthetic) calibration record -> subsequent expectedSerial change MUST NOT rewrite it (T01/T20)
+    auto prof = rt.catalog().pairProfile(PairId::P300_AREA);
+    CalibrationRecord realCal;
+    realCal.pair = PairId::P300_AREA;
+    realCal.version = prof.calibrationVersion;
+    realCal.sourceSerial = "REAL-OLD-TUBE-001";
+    realCal.detectorSerial = prof.expectedDetectorSerial;
+    realCal.detectorModeId = 0;
+    realCal.focalSpot = FocalSpot::Small;
+    realCal.filterSlot = 1;
+    realCal.collimatorHorizMm = 100.0;
+    realCal.collimatorVertMm = 100.0;
+    realCal.referenceKv = 120.0;
+    realCal.kvTolerance = 500.0;
+    realCal.hasDarkReference = true;
+    realCal.hasFlatReference = true;
+    realCal.valid = true;
+    rt.catalog().upsertCalibration(realCal);
+    rt.catalog().updateExpectedSourceSerial(SourceId::S300, "REAL-NEW-TUBE-002");
+    const auto calAfter = rt.catalog().calibration(PairId::P300_AREA, prof.calibrationVersion);
+    ASSERT_TRUE(calAfter.has_value());
+    EXPECT_EQ(calAfter->sourceSerial, "REAL-OLD-TUBE-001");
+
+    // Restore synthetic defaults for remaining checks
+    rt.catalog().initializeSimulationDefaults(
+        "SIM-S600-001", s300Opts.expectedSerial,
+        rt.d4343().options().expectedSerial, "SIM-DLINE-001");
+
+    // 4. VarexD4343Adapter::setCorrections bumps contextRevision
+    const auto revBefore = rt.d4343().snapshot().contextRevision;
+    ASSERT_TRUE(rt.devices().setDetectorCorrections(DetectorId::D4343, true, false, false).ok());
+    EXPECT_GT(rt.d4343().snapshot().contextRevision, revBefore);
+
+    // 5. S300 TargetPower configure rejects out-of-envelope power instead of silently clamping
+    ASSERT_TRUE(rt.devices().setSourceParametersAdvanced(
+        SourceId::S300, 120.0, 150.0, 18.0, SourceOutControlMode::TargetPower).ok());
+    const auto overPowerRes = rt.devices().setSourceParameters(SourceId::S300, 300.0, 1000.0);
+    // 300 kV * 1000 uA = 300 W fits default 300 W, test above maxPowerWatts (e.g. 300 kV * 1200 uA = 360 W)
+    EXPECT_TRUE(overPowerRes.ok());
+    const auto tooHighPower = rt.devices().setSourceParameters(SourceId::S300, 300.0, 1500.0);
+    EXPECT_FALSE(tooHighPower.ok());
+    EXPECT_EQ(tooHighPower.error.category, ErrorCategory::InvalidArgument);
+
+    // 6. DetectorDirectSession halts promptly when system enters FaultLocked
+    DetectorConfigureParams liveCfg;
+    liveCfg.modeId = 0;
+    liveCfg.rateHz = 20.0;
+    liveCfg.targetCount = 0;
+    liveCfg.trigger = TriggerMode::FreeRunning;
+    liveCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, liveCfg, "FaultStopTest").ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    ASSERT_TRUE(rt.devices().emergencyStopAll("Audit FaultLocked stop").ok());
+    EXPECT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000)));
+    EXPECT_FALSE(rt.detectorDirect().isActive());
+    ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+
+    // 7. S600 Large Focus supports >2000 uA / >800 W when switching focus before setSourceParameters
+    ASSERT_TRUE(rt.devices().requestSwitchPair(PairId::P600_AREA, false).ok());
+    ASSERT_TRUE(rt.devices().selectS600Focus(FocalSpot::Large).ok());
+    ASSERT_TRUE(rt.devices().setSourceParameters(SourceId::S600, 450.0, 3000.0).ok());
+    EXPECT_DOUBLE_EQ(rt.s600().snapshot().demandMicroAmp, 3000.0);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

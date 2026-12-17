@@ -706,6 +706,10 @@ CommandResult MotionControllerAdapter::setManualSzDzCoupling(bool enabled, const
     return IMotionController::setManualSzDzCoupling(enabled, req);
 }
 
+void MotionControllerAdapter::setPlcSafetyCallback(std::function<void(const MotionSnapshot &)> callback) {
+    if (opcUa_) opcUa_->setSafetySnapshotCallback(std::move(callback));
+}
+
 void MotionControllerAdapter::injectSzDzSyncDeviation(double extraErrorMm) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->injectedSyncErrorMm = extraErrorMm;

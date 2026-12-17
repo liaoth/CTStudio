@@ -752,9 +752,9 @@ QToolButton[uiKeyboardFocus="true"]:focus, QCheckBox[uiKeyboardFocus="true"]:foc
 QRadioButton[uiKeyboardFocus="true"]:focus {
     border: 1px dashed @BORDER_FOCUS;
 }
-QLabel[semanticRole="error"] { color: @DANGER; }
-QLabel[semanticRole="warning"] { color: @WARN; }
-QLabel[semanticRole="ready"] { color: @OK; }
+QLabel[semanticRole="error"], QLabel#PanelNote[semanticRole="error"] { color: @DANGER; }
+QLabel[semanticRole="warning"], QLabel#PanelNote[semanticRole="warning"] { color: @WARN; }
+QLabel[semanticRole="ready"], QLabel#PanelNote[semanticRole="ready"] { color: @OK; }
 QMenu { background: @FLOATING_BG; }
 
 QTableView[uiKeyboardFocus="true"]::item:focus,
@@ -1113,4 +1113,172 @@ QLabel#EmptyWorkspaceHint {
     color: @TEXT_SEC;
     font-size: @PT_SMALLpt;
     padding: 4px 0px;
+}
+
+/* ============================================================================
+ * Industrial Device Centers & Telemetry Primitives (Dock Panels + Dialogs)
+ * ============================================================================ */
+QFrame#DeviceHeroBar {
+    background: @PANEL_BG;
+    border: 1px solid @BORDER_DEF;
+    border-left: 3px solid @BORDER_STRONG;
+    border-radius: @R_CONTROLpx;
+}
+QFrame#DeviceHeroBar[heroState="ready"] {
+    border-left-color: @OK;
+}
+QFrame#DeviceHeroBar[heroState="warn"] {
+    border-left-color: @WARN;
+}
+QFrame#DeviceHeroBar[heroState="xray"] {
+    border-color: @WARN;
+    border-left-color: @WARN;
+    background: @BANNER_WARN_BG;
+}
+QFrame#DeviceHeroBar[heroState="fault"] {
+    border-color: @DANGER;
+    border-left-color: @DANGER;
+    background: @STOP_BG;
+}
+QLabel#DeviceHeroTitle {
+    color: @TEXT_PRI;
+    font-size: @PT_PAGEpt;
+    font-weight: 600;
+}
+QLabel#DeviceHeroMeta {
+    color: @TEXT_SEC;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_SMALLpt;
+}
+QLabel#SectionHeading {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QLabel#PanelMonoValue {
+    color: @TEXT_PRI;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_BODYpt;
+    font-weight: 600;
+}
+QLabel#StatusChip {
+    background: @SUBTLE_BG;
+    color: @TEXT_PRI;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_BADGEpx;
+    padding: 1px 8px;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QLabel#StatusChip[chipState="ok"] {
+    border-color: @OK;
+    color: @OK;
+}
+QLabel#StatusChip[chipState="warn"] {
+    border-color: @WARN;
+    color: @WARN;
+}
+QLabel#StatusChip[chipState="fault"] {
+    background: @STOP_BG;
+    border-color: @DANGER;
+    color: @DANGER;
+}
+QLabel#StatusChip[chipState="active"] {
+    background: @SEL_BG;
+    border-color: @ACCENT;
+    color: @ACCENT;
+}
+QLabel#StatusChip[chipState="neutral"] {
+    border-color: @BORDER_DEF;
+    color: @TEXT_SEC;
+}
+QFrame#MetricTile {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_SUB;
+    border-radius: @R_CONTROLpx;
+}
+QFrame#MetricTile[tileState="ok"] {
+    border-left: 3px solid @OK;
+}
+QFrame#MetricTile[tileState="warn"] {
+    border-left: 3px solid @WARN;
+}
+QFrame#MetricTile[tileState="fault"] {
+    background: @STOP_BG;
+    border-color: @DANGER;
+    border-left: 3px solid @DANGER;
+}
+QFrame#MetricTile[tileState="active"] {
+    background: @SEL_BG;
+    border-color: @ACCENT;
+    border-left: 3px solid @ACCENT;
+}
+QLabel#MetricTileLabel {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+    font-weight: 500;
+}
+QLabel#MetricTileValue {
+    color: @TEXT_PRI;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_PAGEpt;
+    font-weight: 600;
+}
+QLabel#MetricTileValueCompact {
+    color: @TEXT_PRI;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_TITLEpt;
+    font-weight: 600;
+}
+QLabel#MetricTileSub {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+}
+QFrame#DeviceCallout {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_DEF;
+    border-left: 3px solid @BORDER_STRONG;
+    border-radius: @R_CONTROLpx;
+}
+QFrame#DeviceCallout[calloutState="ok"] {
+    border-left-color: @OK;
+}
+QFrame#DeviceCallout[calloutState="warn"] {
+    background: @BANNER_WARN_BG;
+    border-color: @WARN;
+    border-left-color: @WARN;
+}
+QFrame#DeviceCallout[calloutState="fault"] {
+    background: @STOP_BG;
+    border-color: @DANGER;
+    border-left-color: @DANGER;
+}
+QFrame#StepPill {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_SUB;
+    border-radius: @R_CONTROLpx;
+}
+QFrame#StepPill[stepState="active"] {
+    background: @SEL_BG;
+    border-color: @ACCENT;
+}
+QFrame#StepPill[stepState="done"] {
+    border-color: @OK;
+}
+QLabel#StepPillTitle {
+    color: @TEXT_PRI;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QLabel#StepPillDesc {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+}
+QPlainTextEdit#DeviceLogView {
+    background: @SUBTLE_BG;
+    color: @TEXT_PRI;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_CONTROLpx;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_SMALLpt;
 }

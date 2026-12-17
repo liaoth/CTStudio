@@ -24,9 +24,12 @@ Result checked(int code, const char* op) {
 template<class T> T structure() { T value{}; value.StructSize = sizeof(T); return value; }
 template<std::size_t N> std::string text(const char (&s)[N]) { return std::string(s, strnlen_s(s, N)); }
 // VCP accepts ANSI paths. Reject loss rather than silently opening the wrong directory.
-template<std::size_t N> bool ansiPath(const std::filesystem::path& path, char (&out)[N]) {
+template<std::size_t N> bool ansiPath(const std::filesystem::path& path, char (&out)[N], bool trailingSlash = false) {
     BOOL loss = FALSE;
-    const auto wide = std::filesystem::absolute(path).wstring();
+    auto wide = std::filesystem::absolute(path).wstring();
+    if (trailingSlash && !wide.empty() && wide.back() != L'\\' && wide.back() != L'/') {
+        wide.push_back(L'\\');
+    }
     const auto cp = GetACP();
     return WideCharToMultiByte(cp, cp == CP_UTF8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS,
         wide.c_str(), -1, out, int(N), nullptr, cp == CP_UTF8 ? nullptr : &loss) > 0 && !loss;
@@ -65,7 +68,8 @@ public:
         VCP_FUNCTIONS(LOAD)
 #undef LOAD
         auto open = structure<SOpenReceptorLink>();
-        if (!ansiPath(options.workingDirectory, open.RecDirPath) || !ansiPath(options.sdkDirectory, open.LibPath))
+        if (!ansiPath(options.workingDirectory, open.RecDirPath, false) ||
+            !ansiPath(options.sdkDirectory, open.LibPath, true))
             return fail(ErrorCode::InvalidArgument, "connect", "SDK path cannot be represented in the VCP ANSI path buffer");
         if (!std::filesystem::is_regular_file(options.workingDirectory / "HcpConfig.ini"))
             return fail(ErrorCode::InvalidArgument, "connect", "working configuration is missing HcpConfig.ini");
@@ -73,8 +77,11 @@ public:
         open.ConnectTimeout = int(std::min<std::int64_t>(options.timeout.count(), INT_MAX));
         // Even a failed open may allocate vendor resources; close it during cleanup.
         openAttempted_ = true;
-        auto result = checked(api_.open_receptor_link(&open), "vip_open_receptor_link");
-        if (!result) return result;
+        const int openCode = api_.open_receptor_link(&open);
+        if (openCode != HCP_NO_ERR && openCode != HCP_OFST_ERR &&
+            openCode != HCP_GAIN_ERR && openCode != HCP_DFCT_ERR) {
+            return checked(openCode, "vip_open_receptor_link");
+        }
         connected_ = true;
         working_ = options.workingDirectory;
         if (auto r = query(info); !r) return r;
@@ -84,9 +91,19 @@ public:
     }
     Result disconnect() override {
         Result result;
+        const bool wasOpened = openAttempted_;
         if (openAttempted_ && api_.close_link) result = checked(api_.close_link(CLSLNK_RELMEM), "vip_close_link");
         openAttempted_ = connected_ = grabbing_ = calibrating_ = false;
-        if (module_) FreeLibrary(std::exchange(module_, nullptr));
+        // Real VirtCp64.dll (HcpMc + Pleora eBUS + HcpCalibration64) cannot safely
+        // be unloaded via FreeLibrary mid-process once vip_open_receptor_link has run
+        // (DLL_PROCESS_DETACH tears down internal eBUS/calibration state and faults).
+        // Still unload modules that failed symbol lookup before open_receptor_link.
+        if (module_) {
+            HMODULE mod = std::exchange(module_, nullptr);
+            if (!wasOpened) {
+                FreeLibrary(mod);
+            }
+        }
         api_ = {};
         if (ownsSession_) { ownsSession_ = false; session.clear(); }
         return result;
@@ -186,25 +203,47 @@ public:
         DeviceInfo updated;
         if (auto r = configure(options, updated); !r) return r;
         auto corrections = structure<SCorrections>();
-        if (auto r = checked(api_.get_correction_settings(&corrections), "vip_get_correction_settings"); !r) return r;
+        const int corrSt = api_.get_correction_settings(&corrections);
+        if (corrSt != HCP_NO_ERR && corrSt != HCP_OFST_ERR &&
+            corrSt != HCP_GAIN_ERR && corrSt != HCP_DFCT_ERR) {
+            return checked(corrSt, "vip_get_correction_settings");
+        }
         // Normalize geometry only at acquisition; missing calibration must not block connecting/calibrating.
         if (corrections.Rotate90 || corrections.FlipX || corrections.FlipY) {
             corrections.Rotate90 = corrections.FlipX = corrections.FlipY = 0;
             if (auto r = checked(api_.set_correction_settings(&corrections), "vip_set_correction_settings"); !r) return r;
         }
         mode_ = *std::find_if(info_.modes.begin(), info_.modes.end(), [&](const auto& m) { return m.id == options.mode; });
-        next_ = 1; radPending_ = radExposing_ = radSawIncomplete_ = recordingStopped_ = false;
+        next_ = 1; delivered_ = 0; radPending_ = radExposing_ = radSawIncomplete_ = recordingStopped_ = finiteRing_ = false;
         if (!mode_.continuous) {
             grabbing_ = true;
             return checked(api_.sw_handshaking(VIP_SW_PREPARE, TRUE), "vip_sw_handshaking(PREPARE)");
         }
         const auto bytes = std::uint64_t(mode_.width) * mode_.height * 2;
         const auto maximum = options.queueBytes / bytes;
-        const auto wanted = options.frameCount ? options.frameCount : std::min<std::uint64_t>(maximum, options.queueFrames + 2);
-        if (!wanted || wanted > maximum || wanted > INT_MAX || (!options.frameCount && wanted < 3))
-            return fail(ErrorCode::InvalidArgument, "start", "SDK recording buffers exceed memory budget (continuous requires at least three)");
+        std::uint64_t wanted = 0;
+        int stopAfterN = 0;
+        if (options.frameCount) {
+            if (options.frameCount <= maximum && options.frameCount <= std::uint64_t(INT_MAX)) {
+                wanted = options.frameCount;
+                stopAfterN = int(options.frameCount);
+                finiteRing_ = false;
+            } else {
+                // Stream large finite captures through a bounded SDK ring and stop once frameCount frames are delivered.
+                if (maximum < 3)
+                    return fail(ErrorCode::InvalidArgument, "start", "SDK recording buffers exceed memory budget (continuous requires at least three)");
+                wanted = std::min<std::uint64_t>(maximum, std::max<std::uint64_t>(options.queueFrames + 2, 4));
+                wanted = std::min<std::uint64_t>(wanted, std::uint64_t(INT_MAX));
+                stopAfterN = 0;
+                finiteRing_ = true;
+            }
+        } else {
+            wanted = std::min<std::uint64_t>(maximum, options.queueFrames + 2);
+            if (!wanted || wanted > maximum || wanted > std::uint64_t(INT_MAX) || wanted < 3)
+                return fail(ErrorCode::InvalidArgument, "start", "SDK recording buffers exceed memory budget (continuous requires at least three)");
+        }
         auto sequence = structure<SSeqPrms>();
-        sequence.NumBuffers = int(wanted); sequence.StopAfterN = int(options.frameCount); sequence.SnugMemory = SNUG_MEM_FLAG;
+        sequence.NumBuffers = int(wanted); sequence.StopAfterN = stopAfterN; sequence.SnugMemory = SNUG_MEM_FLAG;
         if (auto r = checked(api_.fluoro_set_prms(HCP_FLU_SEQ_PRMS, &sequence), "vip_fluoro_set_prms"); !r) return r;
         if (sequence.NumBuffers < int(wanted)) return fail(ErrorCode::BufferOverflow, "start", "SDK allocated fewer recording buffers than requested");
         if (std::uint64_t(sequence.NumBuffers) > maximum)
@@ -219,11 +258,16 @@ public:
         frame.reset();
         if (!grabbing_) return {};
         if (!mode_.continuous) return pollRad(frame);
+        if (acquisition_.frameCount &&
+            (finiteRing_ ? delivered_ >= acquisition_.frameCount : next_ > acquisition_.frameCount)) {
+            return {};
+        }
         auto live = structure<SLivePrms>();
         if (auto r = liveInfo(live); !r) return r;
         std::uint64_t count = std::uint64_t(std::max(0, int(live.NumFrames)));
-        if (acquisition_.frameCount && (recordingStopped_ || count >= acquisition_.frameCount ||
-                (count && live.VideoStatus != HCP_REC_RECORDING))) {
+        if (acquisition_.frameCount && !finiteRing_ &&
+            (recordingStopped_ || count >= acquisition_.frameCount ||
+             (count && live.VideoStatus != HCP_REC_RECORDING))) {
             if (!recordingStopped_) {
                 if (auto r = checked(api_.fluoro_grabber_stop(), "vip_fluoro_grabber_stop(completed)"); !r) return r;
                 recordingStopped_ = true;
@@ -235,7 +279,8 @@ public:
             count = std::uint64_t(stats.CaptFrms);
         }
         if (count < next_) return {};
-        if (count - next_ >= std::uint64_t(buffers_ - 1) && !acquisition_.frameCount) {
+        const bool ringMode = !acquisition_.frameCount || finiteRing_;
+        if (ringMode && count - next_ >= std::uint64_t(buffers_ - 1)) {
             if (acquisition_.queuePolicy == QueuePolicy::Lossless) return fail(ErrorCode::FrameLost, "acquire", "SDK recording ring overrun");
             next_ = count; // Preview may discard old SDK frames; sequence exposes gaps.
         }
@@ -250,11 +295,21 @@ public:
         if (!recordingStopped_) { if (auto r = liveInfo(after); !r) return r; }
         // Live counters are documented for acquisition; sequence statistics are post-acquisition only.
         // Reserve the slot currently being written; completed-frame counters lag that write.
-        if (!acquisition_.frameCount && std::uint64_t(std::max(0, int(after.NumFrames))) - next_ >= std::uint64_t(buffers_ - 1)) {
+        const std::uint64_t afterCount = std::uint64_t(std::max(0, int(after.NumFrames)));
+        if (ringMode && (afterCount < next_ || afterCount - next_ >= std::uint64_t(buffers_ - 1))) {
             if (acquisition_.queuePolicy == QueuePolicy::Lossless) return fail(ErrorCode::FrameLost, "acquire", "recording buffer overwritten during copy");
             return {}; // Retry with the latest frame, never publish a torn buffer.
         }
         frame = makeFrame(std::move(pixels));
+        ++delivered_;
+        if (finiteRing_ && delivered_ >= acquisition_.frameCount && !recordingStopped_) {
+            if (auto r = checked(api_.fluoro_grabber_stop(), "vip_fluoro_grabber_stop(finiteRing)"); !r) return r;
+            recordingStopped_ = true;
+            if (acquisition_.queuePolicy == QueuePolicy::Lossless) {
+                auto stats = structure<SSeqStats>();
+                if (auto r = sequenceInfo(stats); !r) return r;
+            }
+        }
         return {};
     }
     Result trigger() override {
@@ -453,10 +508,10 @@ private:
     HMODULE module_ = nullptr;
     Api api_;
     bool ownsSession_ = false, openAttempted_ = false, connected_ = false, grabbing_ = false, calibrating_ = false;
-    bool recordingStopped_ = false, radSawIncomplete_ = false;
+    bool recordingStopped_ = false, finiteRing_ = false, radSawIncomplete_ = false;
     bool radPending_ = false, radExposing_ = false, sawIncomplete_ = false, flatDone_ = false;
     int buffers_ = 0, maxFlat_ = 0;
-    std::uint64_t next_ = 1;
+    std::uint64_t next_ = 1, delivered_ = 0;
     DeviceInfo info_;
     ModeInfo mode_;
     AcquisitionOptions acquisition_;

@@ -34,6 +34,7 @@ void setTextIfChanged(QLabel *label, const QString &text);
 void setTextIfChanged(QAbstractButton *button, const QString &text);
 void setEnabledIfChanged(QWidget *widget, bool enabled);
 void setToolTipIfChanged(QWidget *widget, const QString &tip);
+void setPropertyIfChanged(QWidget *widget, const char *name, const QString &value);
 void setCellTextIfChanged(QTableWidget *table, int row, int col, const QString &text);
 
 // Standard tool-panel header row: status LED + title + subtitle + state badge.

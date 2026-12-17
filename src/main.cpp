@@ -393,6 +393,7 @@ int main(int argc, char *argv[]) {
             }
         }
         if (!hwCfgPath.empty()) {
+            runtimeOptions.hardwareConfigPath = hwCfgPath;
             const auto cfgRes = ct::acq::loadHardwareConfigFile(hwCfgPath, runtimeOptions);
             if (!cfgRes.ok()) {
                 if (splash) splash->close();
@@ -527,7 +528,7 @@ int main(int argc, char *argv[]) {
     std::atomic<bool> rtShutdownDone{false};
     std::thread shutdownWorker;
 
-    shell.setCloseHandler([&shell, &images, &runtime, takingSnapshot,
+    shell.setCloseHandler([&shell, &images, &runtime, &devices, takingSnapshot,
                            &trayIcon, &explicitQuitRequested, &trayNoticeShown,
                            &shutdownVerified, &shutdownInFlight, &exitPrecheckInFlight,
                            &hwShutdownDone, &rtShutdownDone, &shutdownWorker]() {
@@ -591,7 +592,7 @@ int main(int argc, char *argv[]) {
         shell.requestClosePrecheck(
             shell.documentIds(),
             workbench::DocumentCloseReason::ApplicationExit,
-            [&shell, &images, &runtime, wasRunning, winGuard,
+            [&shell, &images, &runtime, &devices, wasRunning, winGuard,
              &explicitQuitRequested, &shutdownVerified, &shutdownInFlight,
              &exitPrecheckInFlight, &hwShutdownDone, &rtShutdownDone,
              &shutdownWorker](bool proceed) {
@@ -656,14 +657,25 @@ int main(int argc, char *argv[]) {
                     });
 
                 // 2. Simultaneously run hardware safe stop on background worker
-                shutdownWorker = std::thread([&runtime, &hwShutdownDone, hwOffRes, hwStopRes,
+                shutdownWorker = std::thread([&runtime, &devices, &hwShutdownDone, hwOffRes, hwStopRes,
                                               wasRunning, winGuard, tryFinalizeShutdown]() {
+                    if (runtime.detectorDirect().isActive()) {
+                        (void)runtime.detectorDirect().stopCapture("Operator closed CTStudio");
+                        (void)runtime.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000));
+                    }
+                    if (runtime.d4343().snapshot().calibrating) {
+                        (void)runtime.devices().cancelDetectorCalibration(ct::acq::DetectorId::D4343);
+                    }
+                    if (runtime.s300().snapshot().maintenanceActive) {
+                        (void)runtime.devices().cancelSourceMaintenance(ct::acq::SourceId::S300);
+                    }
                     if (wasRunning) {
                         runtime.acquisition().requestStopOrAbort("Operator closed CTStudio");
                         runtime.acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
                     }
                     *hwOffRes = runtime.devices().manualXRayOffAll();
                     *hwStopRes = runtime.devices().stopAllMotion();
+                    devices.prepareForShutdown();
                     hwShutdownDone = true;
                     if (winGuard) {
                         QMetaObject::invokeMethod(
@@ -715,6 +727,12 @@ int main(int argc, char *argv[]) {
         result = snapshot(shell, images, devices, runtime,
                           parser.value(snapshotOption));
     } else {
+        const QString instanceLockPath =
+            QDir(dataDirectory).filePath(QStringLiteral("ctstudio-hw-instance.lock"));
+        (void)devices.tryAcquireHardwareInstanceLock(instanceLockPath);
+        QTimer::singleShot(150, shell.window(), [&devices, instanceLockPath]() {
+            (void)devices.triggerStartupAutoConnectAll(instanceLockPath);
+        });
         result = application.exec();
     }
     if (shutdownWorker.joinable()) {

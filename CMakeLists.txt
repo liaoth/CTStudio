@@ -291,6 +291,8 @@ add_library(ct_acquisition_core STATIC
     src/acquisition/DeviceInterfaces.h
     src/acquisition/VarexD4343Adapter.cpp
     src/acquisition/VarexD4343Adapter.h
+    src/acquisition/DetectorDirectSession.cpp
+    src/acquisition/DetectorDirectSession.h
     src/acquisition/AlarmAuditService.cpp
     src/acquisition/AlarmAuditService.h
     src/acquisition/CalibrationCatalog.cpp
@@ -631,6 +633,10 @@ add_library(ct_application_modules STATIC
     src/ui/components/PlcStatusStrip.h
     src/ui/dialogs/AutoExposureDialog.cpp
     src/ui/dialogs/AutoExposureDialog.h
+    src/ui/dialogs/Varex4343Dialog.cpp
+    src/ui/dialogs/Varex4343Dialog.h
+    src/ui/dialogs/XRayWorXDialog.cpp
+    src/ui/dialogs/XRayWorXDialog.h
     src/CtModules.h
     src/modules/ModuleHelpers.h
     src/modules/RibbonBuilder.cpp

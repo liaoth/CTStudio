@@ -14,6 +14,7 @@
 #include <thread>
 
 class QAction;
+class QLockFile;
 class QTimer;
 
 namespace ct {
@@ -38,6 +39,8 @@ class DetectorAuxPanel;
 class MotionControlPanel;
 class ScanRecipePanel;
 class AutoExposureDialog;
+class Varex4343Dialog;
+class XRayWorXDialog;
 class AlarmPanel;
 class TaskQueuePanel;
 class LogPanel;
@@ -152,8 +155,19 @@ public:
     void registerWith(workbench::WorkbenchContext &context) override;
     bool registered() const { return registered_; }
     acq::AcquisitionRuntime *runtime() const { return runtime_; }
-    void refreshPanelsAndLiveStream(workbench::WorkbenchContext *context = nullptr);
+    void refreshPanelsAndLiveStream(workbench::WorkbenchContext *context = nullptr,
+                                    bool forceDevicePanels = false);
+    void prepareForShutdown();
     SafetyStatusBanner *safetyBanner() const;
+    void openVarex4343Dialog(int tabIndex = 0);
+    Varex4343Dialog *varex4343Dialog() const;
+    void triggerStartupD4343AutoConnect();
+    void openXRayWorXDialog(int tabIndex = 0);
+    XRayWorXDialog *xrayWorxDialog() const;
+    void triggerStartupS300AutoConnect();
+    void triggerStartupMotionAutoConnect();
+    bool tryAcquireHardwareInstanceLock(const QString &lockFilePath = QString());
+    bool triggerStartupAutoConnectAll(const QString &lockFilePath = QString());
 
 private:
     void triggerAsyncBeamOff();
@@ -168,9 +182,16 @@ private:
     std::atomic<bool> switchingInFlight_{false};
     std::atomic<bool> beamOffInFlight_{false};
     std::atomic<bool> faultResetInFlight_{false};
+    std::atomic<bool> startupConnectInFlight_{false};
+    std::atomic<bool> startupS300InFlight_{false};
+    std::atomic<bool> startupMotionInFlight_{false};
     std::thread switchWorker_;
     std::thread beamOffWorker_;
     std::thread faultResetWorker_;
+    std::thread startupConnectWorker_;
+    std::thread startupS300Worker_;
+    std::thread startupMotionWorker_;
+    std::unique_ptr<QLockFile> hardwareInstanceLock_;
     QPointer<QTimer> pollTimer_;
     QPointer<QObject> userActivityFilter_;
     int telemetryDivider_ = 0;
@@ -181,6 +202,8 @@ private:
     QPointer<MotionControlPanel> motion_;
     QPointer<ScanRecipePanel> scan_;
     QPointer<AutoExposureDialog> aeos_;
+    QPointer<Varex4343Dialog> varex4343_;
+    QPointer<XRayWorXDialog> xrayWorx_;
 };
 
 class LogModule final : public workbench::IWorkbenchModule {

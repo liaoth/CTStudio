@@ -20,8 +20,10 @@ public:
     QString iconDirectory() const;
     bool hasIcon(const QString &name, int sourceSize = 20) const;
     QIcon icon(const QString &name, int size = 20, qreal dpr = 0.0);
+    QIcon iconOnPrimary(const QString &name, int size = 20, qreal dpr = 0.0);
     void bind(QAction *action, const QString &name, int size = 20);
     void bind(QAbstractButton *button, const QString &name, int size = 20);
+    void bindDynamic(QAbstractButton *button, const QString &name, int size = 16);
     void setDark(bool dark);
     void syncTheme(bool dark, bool forceEmit = false);
     void refresh();

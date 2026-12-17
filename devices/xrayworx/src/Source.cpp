@@ -73,6 +73,13 @@ struct Source::Impl {
         if (!backend) {
             throw std::invalid_argument("backend is required");
         }
+        backend->setTelemetryPublishCallback([this](const Telemetry &t) {
+            std::lock_guard lock(mutex);
+            published.telemetry = t;
+            if (t.fresh) {
+                lastFreshMono = t.updatedAtMono;
+            }
+        });
         worker = std::thread([this]() { loop(); });
     }
 
@@ -80,9 +87,9 @@ struct Source::Impl {
         {
             std::lock_guard lock(mutex);
             shuttingDown = true;
-        }
-        if (backend) {
-            backend->requestInterrupt();
+            if (backend) {
+                backend->requestInterrupt();
+            }
         }
         changed.notify_all();
         if (worker.joinable()) {
@@ -319,6 +326,13 @@ struct Source::Impl {
                 if (!commands.empty()) {
                     cmd.emplace(std::move(commands.front()));
                     commands.pop_front();
+                    if (cmd->urgent) {
+                        if (urgentPending.fetch_sub(1, std::memory_order_acq_rel) <= 1 && backend) {
+                            backend->clearInterrupt();
+                        }
+                    } else if (urgentPending.load(std::memory_order_acquire) == 0 && backend) {
+                        backend->clearInterrupt();
+                    }
                 }
             }
 
@@ -326,13 +340,6 @@ struct Source::Impl {
 
             try {
                 if (cmd) {
-                    if (cmd->urgent) {
-                        if (urgentPending.fetch_sub(1, std::memory_order_acq_rel) <= 1) {
-                            backend->clearInterrupt();
-                        }
-                    } else if (urgentPending.load(std::memory_order_acquire) == 0) {
-                        backend->clearInterrupt();
-                    }
                     if (cmd->deferredPromise) {
                         // Start maintenance asynchronously so XRayOff/cancel remain responsive.
                         auto startRes = cmd->run();
@@ -402,7 +409,10 @@ struct Source::Impl {
             }
         } catch (...) {
         }
-        // Destroy COM/SDK backend strictly on the owning STA thread before CoUninitialize.
+        // Clear callback and destroy COM/SDK backend strictly on the owning STA thread before CoUninitialize.
+        if (backend) {
+            backend->setTelemetryPublishCallback({});
+        }
         backend.reset();
 #ifdef _WIN32
         if (comOwnsInit) {
