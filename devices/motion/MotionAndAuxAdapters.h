@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DeviceInterfaces.h"
+#include "OpcUaMotionController.h"
 
 #include <memory>
 
@@ -10,6 +11,7 @@ struct MotionAdapterOptions {
     bool useRealHardware = false;
     MotionEnvelope envelope{};
     int simulatedStepDelayMs = 4;
+    std::optional<OpcUaMotionOptions> opcUa;
 };
 
 // Section 3.1, 3.2, 3.3 & 6.2: 7-Axis Motion Controller (TR/TX/TY/DX/DY/DZ/SZ)
@@ -33,11 +35,14 @@ public:
     CommandResult jogStart(AxisId axis, int direction, double speed,
                            const CommandRequest &req) override;
     CommandResult jogStop(AxisId axis) override;
+    void renewJogIntent(AxisId axis) override;
     CommandResult moveAbsolute(AxisId axis, double targetPos,
                                double speed,
                                const CommandRequest &req) override;
     CommandResult moveRelative(AxisId axis, double delta,
                                double speed,
+                               const CommandRequest &req) override;
+    CommandResult moveTrModulo(double angleDeg, double speed,
                                const CommandRequest &req) override;
 
     CommandResult prepareSzDzTrajectory(const SzDzLinkageTrajectory &traj,
@@ -52,6 +57,7 @@ public:
 
     CommandResult stopAll(bool emergency = false) override;
     CommandResult resetFault(const CommandRequest &req) override;
+    CommandResult setManualSzDzCoupling(bool enabled, const CommandRequest &req) override;
 
     // Fault injection for T04 / T10 / T11
     void injectSzDzSyncDeviation(double extraErrorMm);
@@ -61,6 +67,7 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    std::unique_ptr<OpcUaMotionController> opcUa_;
 };
 
 // Section 3.2: COL600 Tungsten Beam Collimator (independent of radiation door!)

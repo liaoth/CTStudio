@@ -226,7 +226,8 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
     const bool busy = runtime_->acquisition().isRunningOrPaused() || switchingInFlight_.load();
 
     if (pollTimer_) {
-        const int targetInterval = busy ? 50 : 400;
+        const bool plcMotion=runtime_->devices().motion() && runtime_->devices().motion()->snapshot().plcSafety.configured;
+        const int targetInterval = busy ? 50 : (plcMotion ? 100 : 400);
         if (pollTimer_->interval() != targetInterval) {
             pollTimer_->setInterval(targetInterval);
         }
@@ -274,8 +275,8 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
         if (context || busy || runtime_->acquisition().autoExposure().active() ||
             AppSettings::instance().autoRefreshDevicePanels()) {
             if (detector_ && detector_->isVisible()) detector_->refreshFromRuntime();
-            if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
         }
+        if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
         if (scan_ && scan_->isVisible()) scan_->refreshFromRuntime();
         if (safetyBanner_) safetyBanner_->refreshFromRuntime();
     }

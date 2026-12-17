@@ -19,8 +19,12 @@ class QLabel;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
+class QLineEdit;
+class QToolButton;
+class QAction;
 
 namespace ct {
+class PlcStatusStrip;
 
 // Right Dock: Active Pair Switcher + Dual X-Ray Source Control (S300 / S600)
 class SourceControlPanel final : public QWidget {
@@ -121,6 +125,12 @@ private:
                     std::function<acq::CommandResult()> work,
                     const QString &successMessage);
     void stopActiveJog();
+    void releaseLocalControls();
+    void selectMotionAxis(int row);
+    void setMotionMode(int mode);
+    void saveMotionInputs();
+    void loadMotionInputs();
+    bool motionInput(double &value) const;
 
     acq::AcquisitionRuntime *runtime_ = nullptr;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
@@ -129,17 +139,39 @@ private:
     std::thread opWorker_;
     std::thread stopWorker_;
     std::optional<acq::AxisId> activeJogAxis_;
+    std::shared_ptr<std::atomic<bool>> jogIntent_;
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
     QTableWidget *axesTable_ = nullptr;
-    QComboBox *axisCombo_ = nullptr;
-    QDoubleSpinBox *targetSpin_ = nullptr;
+    acq::AxisId selectedAxis_=acq::AxisId::TR;
+    int motionMode_=0;
+    bool loadingInputs_=false;
+    QString lastOperationError_;
+    std::uint64_t connectionEpoch_=0;
+    bool motionWasConnected_=false;
+    std::array<double,10> axisSpeeds_{};
+    std::array<QString,10> axisTargets_{};
+    std::array<QString,10> axisDeltas_{};
+    QLabel *selectedAxisLabel_=nullptr;
+    QLabel *inputLabel_=nullptr;
+    QLabel *inputUnit_=nullptr;
+    QLineEdit *valueEdit_=nullptr;
+    QWidget *valueRow_=nullptr;
+    QWidget *jogRow_=nullptr;
+    std::array<QToolButton *,3> modeButtons_{};
+    QLabel *detailsLabel_=nullptr;
+    QAction *resetAction_=nullptr;
+    QAction *couplingAction_=nullptr;
+    QAction *homeAction_=nullptr;
     QDoubleSpinBox *speedSpin_ = nullptr;
     QPushButton *moveBtn_ = nullptr;
-    QPushButton *homeBtn_ = nullptr;
     QPushButton *jogNegBtn_ = nullptr;
     QPushButton *jogPosBtn_ = nullptr;
     QPushButton *stopBtn_ = nullptr;
+    QPushButton *motionConnectBtn_ = nullptr;
+    QPushButton *axisStopBtn_ = nullptr;
+    QLabel *motionDetail_ = nullptr;
+    PlcStatusStrip *plcStatus_ = nullptr;
 };
 
 // Right Dock: DR / CT 4-Workflow Scan Recipe & Execution Control

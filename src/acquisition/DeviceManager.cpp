@@ -1,6 +1,8 @@
 #include "DeviceManager.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <future>
 #include <mutex>
@@ -8,6 +10,18 @@
 #include <vector>
 
 namespace ct::acq {
+namespace {
+CommandResult manualBudget(CommandRequest &request,double distance,double speed) {
+    if(!std::isfinite(distance) || !std::isfinite(speed) || speed<0.01)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,"MOTION","manualBudget","距离或速度无效"),request.commandId);
+    const long double milliseconds=(std::abs(static_cast<long double>(distance))/speed+10.0L)*1000.0L;
+    const auto available=std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::time_point::max()-SteadyClock::now()).count();
+    if(milliseconds>static_cast<long double>(available)/2)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,"MOTION","manualBudget","运动时长超出可表示范围"),request.commandId);
+    request.timeout=std::chrono::milliseconds(static_cast<std::int64_t>(std::ceil(milliseconds)));
+    return CommandResult::success(request.commandId);
+}
+}
 
 struct DeviceManager::Impl {
     HardwareSuite suite;
@@ -835,6 +849,9 @@ CommandResult DeviceManager::moveAxisAbsolute(AxisId axis, double targetPos,
             cmdId);
     }
     CommandRequest req{cmdId, toString(axis), "manual", {}};
+    const auto state=impl_->suite.motion->snapshot();const auto *a=state.axis(axis);
+    if(!a) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,"MOTION","move","未知轴"),cmdId);
+    const auto budget=manualBudget(req,targetPos-a->position,speed);if(!budget.ok()) return budget;
     const auto res = impl_->suite.motion->moveAbsolute(axis, targetPos, speed, req);
     impl_->alarms.recordAudit(
         currentRole(), "Motion", toString(axis), {}, cmdId, "moveAbsolute",
@@ -842,7 +859,7 @@ CommandResult DeviceManager::moveAxisAbsolute(AxisId axis, double targetPos,
     return res;
 }
 
-CommandResult DeviceManager::jogAxisStart(AxisId axis, int dir, double speed) {
+CommandResult DeviceManager::jogAxisStart(AxisId axis, int dir, double speed,std::function<bool()> isCanceled) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(axis), "jogAxisStart", cmdId);
     if (!authRes.ok()) return authRes;
@@ -853,12 +870,79 @@ CommandResult DeviceManager::jogAxisStart(AxisId axis, int dir, double speed) {
             cmdId);
     }
     CommandRequest req{cmdId, toString(axis), "manual", {}};
+    req.isCanceled=std::move(isCanceled);
     return impl_->suite.motion->jogStart(axis, dir, speed, req);
 }
 
 CommandResult DeviceManager::jogAxisStop(AxisId axis) {
     if (!impl_->suite.motion) return CommandResult::success();
     return impl_->suite.motion->jogStop(axis);
+}
+
+void DeviceManager::renewJogIntent(AxisId axis) {
+    if(impl_->suite.motion && currentRole()!=UserRole::Operator && !isSessionLocked() && systemState()==SystemState::Idle)
+        impl_->suite.motion->renewJogIntent(axis);
+}
+
+CommandResult DeviceManager::connectMotionOnly() {
+    if(!impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::NotReady,"MOTION","connectMotionOnly","运动后端未配置"));
+    const auto id=nextCommandId();
+    auto r=impl_->suite.motion->connect();
+    impl_->alarms.recordAudit(currentRole(),"Connect","MOTION",{},id,"connectMotionOnly",r.ok()?"Read-only initial connection":r.error.message,r.ok());
+    if(r.ok()) {std::lock_guard<std::mutex> l(impl_->mutex);if(impl_->state==SystemState::Unconfigured) impl_->state=SystemState::Idle;}
+    return r;
+}
+
+CommandResult DeviceManager::moveAxisRelative(AxisId axis,double delta,double speed) {
+    const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess(toString(axis),"moveAxisRelative",id);
+    if(!auth.ok()) return auth;
+    if(systemState()!=SystemState::Idle || !impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"MOTION","moveAxisRelative","当前状态禁止手动移动"),id);
+    CommandRequest req{id,toString(axis),"manual",{}};
+    const auto budget=manualBudget(req,delta,speed);if(!budget.ok()) return budget;
+    auto r=impl_->suite.motion->moveRelative(axis,delta,speed,req);
+    impl_->alarms.recordAudit(currentRole(),"Motion",toString(axis),{},id,"moveRelative","delta="+std::to_string(delta),r.ok());return r;
+}
+
+CommandResult DeviceManager::disconnectMotionOnly() {
+    const auto id=nextCommandId();const auto state=systemState();
+    if(state!=SystemState::Idle && state!=SystemState::Unconfigured && state!=SystemState::FaultLocked)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Busy,"MOTION","disconnectMotionOnly","运行期间不能断开运动连接"),id);
+    if(!impl_->suite.motion) return CommandResult::success(id);
+    auto r=impl_->suite.motion->disconnect();
+    impl_->alarms.recordAudit(currentRole(),"Disconnect","MOTION",{},id,"disconnectMotionOnly",r.ok()?"Disconnected":r.error.message,r.ok());return r;
+}
+
+CommandResult DeviceManager::moveTrModulo(double angleDeg,double speed) {
+    const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess("TR","moveTrModulo",id);
+    if(!auth.ok()) return auth;
+    if(systemState()!=SystemState::Idle || !impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"TR","moveTrModulo","当前状态禁止手动旋转"),id);
+    CommandRequest req{id,"TR","manual",{}};
+    // A shortest-path turn can span 180 degrees; the generic 10-second
+    // command default is too short at the separately limited angular speed.
+    const auto budget=manualBudget(req,180,speed);if(!budget.ok()) return budget;
+    auto r=impl_->suite.motion->moveTrModulo(angleDeg,speed,req);
+    impl_->alarms.recordAudit(currentRole(),"Motion","TR",{},id,"moveTrModulo","angleDeg="+std::to_string(angleDeg),r.ok());return r;
+}
+
+CommandResult DeviceManager::resetMotionFaults() {
+    const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess("MOTION","resetMotionFaults",id);
+    if(!auth.ok()) return auth;
+    if(!impl_->suite.motion || systemState()!=SystemState::Idle) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"MOTION","resetMotionFaults","非空闲状态禁止公共复位"),id);
+    CommandRequest req{id,"MOTION","manual",{}};auto r=impl_->suite.motion->resetFault(req);
+    impl_->alarms.recordAudit(currentRole(),"Motion","MOTION",{},id,"resetMotionFaults",r.ok()?"PLC global reset":r.error.message,r.ok());return r;
+}
+
+CommandResult DeviceManager::setManualSzDzCoupling(bool enabled) {
+    const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess("MOTION","setManualSzDzCoupling",id);
+    if(!auth.ok()) return auth;
+    if(!impl_->suite.motion || systemState()!=SystemState::Idle) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"MOTION","setManualSzDzCoupling","非空闲状态禁止同步切换"),id);
+    CommandRequest req{id,"MOTION","manual",{}};auto r=impl_->suite.motion->setManualSzDzCoupling(enabled,req);
+    impl_->alarms.recordAudit(currentRole(),"Motion","MOTION",{},id,"setManualSzDzCoupling",enabled?"enable":"disable",r.ok());return r;
 }
 
 CommandResult DeviceManager::homeAxis(AxisId axis) {

@@ -3189,6 +3189,138 @@ Motion status: %2</source>
     <message><source>Show</source><translation>显示</translation></message>
     <message><source>Pixel probe in the image status bar</source><translation>图像信息栏像素探针</translation></message>
     <message><source>Show coordinates, original intensity and display value on hover.</source><translation>鼠标悬停图像时实时展示坐标、原始灰度值与显示值</translation></message>
+    <message><source>
+质量: </source><translation>
+质量: </translation></message>
+    <message><source>
+钥匙许可: %1
+紧急限位回路: %2
+仅表示本 PLC 已确认的门／急停／联锁反馈，不代表冷却等其他安全项已通过。</source><translation>
+钥匙许可: %1
+紧急限位回路: %2
+仅表示本 PLC 已确认的门／急停／联锁反馈，不代表冷却等其他安全项已通过。</translation></message>
+    <message><source>PLC 公共复位会影响全部轴；TG 的 NC 复位入口尚未确认。</source><translation>PLC 公共复位会影响全部轴；TG 的 NC 复位入口尚未确认。</translation></message>
+    <message><source>PLC 实机 / 射线源实机</source><translation>PLC 实机 / 射线源实机</translation></message>
+    <message><source>PLC 实机 / 射线源模拟</source><translation>PLC 实机 / 射线源模拟</translation></message>
+    <message><source>PLC 实机 · 10 轴</source><translation>PLC 实机 · 10 轴</translation></message>
+    <message><source>PLC 故障状态已核实</source><translation>PLC 故障状态已核实</translation></message>
+    <message><source>PLC 未连接</source><translation>PLC 未连接</translation></message>
+    <message><source>PLC 门／急停／联锁显示在右侧；不以此替代冷却、警示灯和双源联锁验收。</source><translation>PLC 门／急停／联锁显示在右侧；不以此替代冷却、警示灯和双源联锁验收。</translation></message>
+    <message><source>PLC: %1
+更新时间距今: %2 ms
+质量: %3
+%4</source><translation>PLC: %1
+更新时间距今: %2 ms
+质量: %3
+%4</translation></message>
+    <message><source>SZ/DZ 1:1 同步</source><translation>SZ/DZ 1:1 同步</translation></message>
+    <message><source>停止选定轴</source><translation>停止选定轴</translation></message>
+    <message><source>允许</source><translation>允许</translation></message>
+    <message><source>公共故障复位</source><translation>公共故障复位</translation></message>
+    <message><source>公共故障复位…</source><translation>公共故障复位…</translation></message>
+    <message><source>关闭</source><translation>关闭</translation></message>
+    <message><source>其他联锁未验证</source><translation>其他联锁未验证</translation></message>
+    <message><source>切换 SZ/DZ 同步…</source><translation>切换 SZ/DZ 同步…</translation></message>
+    <message><source>受限</source><translation>受限</translation></message>
+    <message><source>同步切换已确认</source><translation>同步切换已确认</translation></message>
+    <message><source>回零</source><translation>回零</translation></message>
+    <message><source>就绪</source><translation>就绪</translation></message>
+    <message><source>已回零</source><translation>已回零</translation></message>
+    <message><source>已读取 PLC 状态</source><translation>已读取 PLC 状态</translation></message>
+    <message><source>急停</source><translation>急停</translation></message>
+    <message><source>故障</source><translation>故障</translation></message>
+    <message><source>断开</source><translation>断开</translation></message>
+    <message><source>无故障</source><translation>无故障</translation></message>
+    <message><source>未关闭</source><translation>未关闭</translation></message>
+    <message><source>未回零</source><translation>未回零</translation></message>
+    <message><source>未就绪</source><translation>未就绪</translation></message>
+    <message><source>未提供</source><translation>未提供</translation></message>
+    <message><source>未满足</source><translation>未满足</translation></message>
+    <message><source>未知</source><translation>未知</translation></message>
+    <message><source>未知／未提供</source><translation>未知／未提供</translation></message>
+    <message><source>未知／过期</source><translation>未知／过期</translation></message>
+    <message><source>未确认</source><translation>未确认</translation></message>
+    <message><source>未触发</source><translation>未触发</translation></message>
+    <message><source>正常</source><translation>正常</translation></message>
+    <message><source>正限位</source><translation>正限位</translation></message>
+    <message><source>满足</source><translation>满足</translation></message>
+    <message><source>相对距离</source><translation>相对距离</translation></message>
+    <message><source>相对运动</source><translation>相对运动</translation></message>
+    <message><source>相对运动已确认到位</source><translation>相对运动已确认到位</translation></message>
+    <message><source>相对运动执行中…</source><translation>相对运动执行中…</translation></message>
+    <message><source>禁止</source><translation>禁止</translation></message>
+    <message><source>累计角度: %1°
+显示模角: %2°</source><translation>累计角度: %1°
+显示模角: %2°</translation></message>
+    <message><source>绝对定位</source><translation>绝对定位</translation></message>
+    <message><source>联锁</source><translation>联锁</translation></message>
+    <message><source>解除 SZ/DZ 同步</source><translation>解除 SZ/DZ 同步</translation></message>
+    <message><source>触发</source><translation>触发</translation></message>
+    <message><source>触发／回路断开</source><translation>触发／回路断开</translation></message>
+    <message><source>负限位</source><translation>负限位</translation></message>
+    <message><source>软限位: %1
+硬限位: %2
+方向许可: %3</source><translation>软限位: %1
+硬限位: %2
+方向许可: %3</translation></message>
+    <message><source>运动</source><translation>运动</translation></message>
+    <message><source>运动中</source><translation>运动中</translation></message>
+    <message><source>运动和门／急停／联锁来自真实 PLC；其他设备按各自配置运行。</source><translation>运动和门／急停／联锁来自真实 PLC；其他设备按各自配置运行。</translation></message>
+    <message><source>连接运动 PLC…</source><translation>连接运动 PLC…</translation></message>
+    <message><source>连接运动 PLC（初始只读）</source><translation>连接运动 PLC（初始只读）</translation></message>
+    <message><source>选定轴已确认停止</source><translation>选定轴已确认停止</translation></message>
+    <message><source>释放</source><translation>释放</translation></message>
+    <message><source>门</source><translation>门</translation></message>
+    <message><source>防护门</source><translation>防护门</translation></message>
+    <message><source>静止</source><translation>静止</translation></message>
+    <message><source>
+读取耗时: %1 ms
+连接代次: %2
+%3</source><translation>
+读取耗时: %1 ms
+连接代次: %2
+%3</translation></message>
+    <message><source>
+软限位 − / +: %1 / %2
+硬限位 − / +: %3 / %4
+方向许可 − / +: %5 / %6</source><translation>
+软限位 − / +: %1 / %2
+硬限位 − / +: %3 / %4
+方向许可 − / +: %5 / %6</translation></message>
+    <message><source>PLC 在线</source><translation>PLC 在线</translation></message>
+    <message><source>PLC 离线</source><translation>PLC 离线</translation></message>
+    <message><source>停止</source><translation>停止</translation></message>
+    <message><source>停止未知</source><translation>停止未知</translation></message>
+    <message><source>全部停止</source><translation>全部停止</translation></message>
+    <message><source>否</source><translation>否</translation></message>
+    <message><source>定位</source><translation>定位</translation></message>
+    <message><source>旧命令结果未知，请核实实际轴状态。</source><translation>旧命令结果未知，请核实实际轴状态。</translation></message>
+    <message><source>是</source><translation>是</translation></message>
+    <message><source>更多</source><translation>更多</translation></message>
+    <message><source>模拟</source><translation>模拟</translation></message>
+    <message><source>正向 +</source><translation>正向 +</translation></message>
+    <message><source>正在重连</source><translation>正在重连</translation></message>
+    <message><source>点动</source><translation>点动</translation></message>
+    <message><source>状态</source><translation>状态</translation></message>
+    <message><source>目标</source><translation>目标</translation></message>
+    <message><source>相对</source><translation>相对</translation></message>
+    <message><source>累计坐标: %1
+回零: %2
+质量: %3 · %4 ms
+故障码: %5
+%6</source><translation>累计坐标: %1
+回零: %2
+质量: %3 · %4 ms
+故障码: %5
+%6</translation></message>
+    <message><source>绝对</source><translation>绝对</translation></message>
+    <message><source>请输入有限数值；TR 绝对目标范围为 0–360°。</source><translation>请输入有限数值；TR 绝对目标范围为 0–360°。</translation></message>
+    <message><source>读取延迟</source><translation>读取延迟</translation></message>
+    <message><source>负向 −</source><translation>负向 −</translation></message>
+    <message><source>距离</source><translation>距离</translation></message>
+    <message><source>轴与连接详情</source><translation>轴与连接详情</translation></message>
+    <message><source>连接</source><translation>连接</translation></message>
+    <message><source>限位 − / +</source><translation>限位 − / +</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

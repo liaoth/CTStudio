@@ -1,5 +1,9 @@
 # 依赖与许可登记
 
+2026-12-17：CtOpcMotionTest 附加链接现有 Qt6::Test，执行本地模拟 PLC 的按钮按下／掉线交互测试；生产设备后端仍不依赖 QWidget 或 QtTest。SDK 资料依据本机 open62541 1.5.10 头文件及源码、Beckhoff TwinCAT 2 MC_Jog Continuous 模式说明（Velocity 参数控制连续点动），Context7 工具本会话不可用。
+
+2026-12-16：运动新增 open62541 1.5.10（同一 vcpkg baseline，discovery/subscriptions/openssl features）与 OpenSSL 3.5.10。真实设备后端不使用 Python 或 Qt OPC 模块；本地协议测试使用 open62541 server API。Windows 凭据存储链接 Advapi32。安装部署 open62541、匹配配置的 OpenSSL DLL 和 vcpkg copyright；open62541 MPL-2.0 及合并第三方许可、OpenSSL Apache-2.0 按上游完整文本保留。构建辅助 Perl 只位于外部开发工具目录，不随程序部署。
+
 AEOS 核心/会话/档案工具沿用 Qt6::Core 与设备适配，未新增第三方依赖。对话框在应用层使用 Widgets/ImageCanvas，测试用 Qt6::Test/GoogleTest。采集核心不依赖 QWidget/OpenCV/ITK。厂商 SDK 缺失明确不可用，不自动下载或复制原件。
 
 | 依赖 | 固定方式/许可来源 | 交付要求 |

@@ -1,5 +1,17 @@
 # 测试登记
 
+快速松开补测：`ReleasedJogIntentCannotStartLateOrAfterParameterWrite` 验证提交前取消时零写入，以及速度参数已写入后取消时无方向启动边沿。
+
+2026-12-17：CtOpcMotion 增加原生点动所选速度、无 GUI 心跳、相对 12 单位、延迟／同会话超时恢复、断线按钮释放与重连零写入、离线 Stop 不重放、独立 TR 速度上下限，以及短生命周期加密通道续期测试。Dock 覆盖四主题和窄尺寸固定停止按钮。Qt6::Test 仅用于此测试目标的鼠标交互；全部使用本地模拟 PLC，不执行现场运动。验证数量见 [本轮记录](../OPCUA_MOTION_REWORK_2026-12-17.md)。本轮新增 28 条中英文翻译，既有登记保留。
+
+2026-12-16 速度／角度调整：`CtOpcMotion` 新增 `LinearSpeedCeiling25PreservesRotarySpeedAndRejectsExcess`、`TrModuloPreservesAccumulatedTurnsAndTakesShortestPathAcrossZero`、`TrFullRotationIsExplicitAndInvalidModuloTargetsNeverWrite`、`ManualTrModuloBudgetAllowsMovesLongerThanTenSeconds`，覆盖 25 mm/s 边界、角速度隔离、多圈及负累计角度的跨零最短路径、360=0、未确认范围保护、非法输入零写入及超过原 10 秒默认值的定位完成。现有面板用例检查 296.39° 单圈显示、0…360° 目标范围、直线／角轴速度上限切换及 DeviceManager 工程师权限；配置用例检查新布尔字段与超过 25 的原子拒绝。
+
+2026-12-16：新增 CTest `CtOpcMotion`，目标 `CtOpcMotionTest`（CtOpcMotionTest.cpp / CtOpcMotionTlsTest.cpp，串行 Qt，180秒）。本地回环 PLC 契约服务覆盖十轴读写映射、启动参数回读、限位与就绪、故障、过期、部分写失败、停止抢占、门变化、点动有界段与意图过期、SZ/DZ与V组隔离；独立TLS服务验证加密匿名／Windows凭据登录、错误证书和错误账户拒绝。UI浅／深主题截图位于外部验收目录，不进入Git；这些不等于真机全轴验收。
+
+新增运动、PLC 顶部状态与状态条文字使用 CtStudio 翻译上下文，中英文目录各登记 64 条；仓库检查继续禁止已迁移界面的裸中文 QStringLiteral。现场只读观察工具可用 `--read-only --observe-seconds 60` 检查所有手动轴与关键 PLC 信号质量，失败记录原生 OPC 状态码；不会因此开启控制。
+
+2026-12-16 本机高 DPI 适配：`CrossCodePageUnicodePathsAndLiveRgbPreviewResize` 的预览尺寸断言使用 `QImage::deviceIndependentSize()` 比较逻辑像素，避免 Windows 150% 等缩放下把 `grab()` 的物理像素误判为控件尺寸错误；测试入口与用例数量不变。
+
 2026-12-08 AEOS 主线集成：新增 `Aeos.RequiresUnlockedEngineerAndKeepsStopAvailable`，验证操作员/锁屏控制拒绝、UI 权限状态、取消不受权限限制、准备中失权后的关束与租约释放。`CtAutoExposureTest` 链接现行应用模块并使用内嵌 SVG；正式测试程序和用例数以本次实际输出为准，不能沿用 2026-12-03 的数量。
 
 AEOS 复审增加 AeosReview 测试组：非单调局部质量/小暗块/非有限帧/位深、外推误排除、Ready 两侧取消竞态、写盘恢复、非标准异常、组合切回、模式改回、复核预算耗尽后的旧标记。原闭环补充应用后真正 Completed、标定范围拒绝外推与自动 pilot/verification 证据检查。实际数量以 [复审记录](../AEOS_REVIEW_2026-12-03.md) 和测试输出为准。

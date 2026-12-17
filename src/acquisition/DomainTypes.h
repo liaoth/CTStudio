@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,7 +22,7 @@ using SystemClock = std::chrono::system_clock;
 enum class SourceId { S600, S300 };
 enum class DetectorId { D4343, DLINE };
 enum class PairId { P600_AREA, P600_LINE, P300_AREA, P300_LINE };
-enum class AxisId { TR, TX, TY, DX, DY, DZ, SZ };
+enum class AxisId { TR, TX, TY, DX, DY, DZ, SZ, SCX, SCZ, TG };
 enum class AuxDeviceId { COL600, FILTER300, SAFETY };
 
 constexpr std::array<PairId, 4> kAllPairs = {
@@ -29,6 +30,17 @@ constexpr std::array<PairId, 4> kAllPairs = {
 
 constexpr std::array<AxisId, 7> kAllAxes = {
     AxisId::TR, AxisId::TX, AxisId::TY, AxisId::DX, AxisId::DY, AxisId::DZ, AxisId::SZ};
+
+// Scan geometry deliberately remains seven-axis. Auxiliary axes are manual only.
+constexpr std::array<AxisId, 10> kManualAxes = {
+    AxisId::TR, AxisId::TX, AxisId::TY, AxisId::DX, AxisId::DY, AxisId::DZ, AxisId::SZ,
+    AxisId::SCX, AxisId::SCZ, AxisId::TG};
+inline bool isAuxiliaryAxis(AxisId id) noexcept {
+    return id == AxisId::SCX || id == AxisId::SCZ || id == AxisId::TG;
+}
+inline bool isAngularAxis(AxisId id) noexcept {
+    return id == AxisId::TR || id == AxisId::TG;
+}
 
 inline const char *toString(SourceId id) noexcept {
     switch (id) {
@@ -65,6 +77,9 @@ inline const char *toString(AxisId id) noexcept {
     case AxisId::DY: return "DY";
     case AxisId::DZ: return "DZ";
     case AxisId::SZ: return "SZ";
+    case AxisId::SCX: return "SCX";
+    case AxisId::SCZ: return "SCZ";
+    case AxisId::TG: return "TG";
     }
     return "UNKNOWN_AXIS";
 }
@@ -238,6 +253,7 @@ struct CommandRequest {
     std::string runId;
     DeviceLease lease;
     std::chrono::milliseconds timeout{10000};
+    std::function<bool()> isCanceled;
 };
 
 // ---------------------------------------------------------------------------
@@ -514,6 +530,48 @@ struct AxisState {
     double velocity = 0.0;
     double followingError = 0.0;
     std::string faultCode;
+    bool ready = false;
+    DataQuality quality = DataQuality::Unknown;
+    SteadyClock::time_point updatedAt{};
+    std::optional<bool> negativeSoftLimit;
+    std::optional<bool> positiveSoftLimit;
+    std::optional<bool> negativeHardLimit;
+    std::optional<bool> positiveHardLimit;
+    std::optional<bool> negativeDirectionAllowed;
+    std::optional<bool> positiveDirectionAllowed;
+    bool supportsHome = false;
+    bool supportsNcReset = false;
+    bool stopConfirmed = false;
+    std::string statusDetail;
+};
+
+struct PlcSignalState {
+    std::optional<bool> value;
+    DataQuality quality = DataQuality::Unknown;
+    SteadyClock::time_point updatedAt{};
+    std::string node;
+    std::string error;
+
+    bool fresh() const noexcept {
+        return value.has_value() && quality == DataQuality::Fresh &&
+               updatedAt != SteadyClock::time_point{} &&
+               SteadyClock::now() - updatedAt <= std::chrono::milliseconds(500);
+    }
+    bool normal() const noexcept { return fresh() && *value; }
+};
+
+struct PlcMotionSafetySnapshot {
+    bool configured = false;
+    PlcSignalState doorClosed;
+    PlcSignalState doorKeyPermit;
+    PlcSignalState emergencyStopReleased;
+    PlcSignalState emergencyLimitReleased;
+    PlcSignalState interlockReady;
+    bool motionAllowed() const noexcept {
+        return configured && doorClosed.normal() && doorKeyPermit.normal() &&
+               emergencyStopReleased.normal() && emergencyLimitReleased.normal() &&
+               interlockReady.normal();
+    }
 };
 
 struct SzDzLinkageTrajectory {
@@ -560,10 +618,29 @@ struct MotionSnapshot {
     bool encoderTriggerArmed = false;
     std::uint64_t emittedTriggerCount = 0;
     std::array<AxisState, 7> axes{};
+    std::array<AxisState, 3> auxiliaryAxes{};
+    PlcMotionSafetySnapshot plcSafety;
+    bool supportsManualSzDzCoupling = false;
+    bool szDzCoupled = false;
+    bool szDzCouplingOwned = false;
+    bool szDzCouplingAvailable = false;
+    std::string szDzCouplingBlockReason;
+    bool controlEnabled = false;
+    std::uint64_t connectionEpoch = 0;
+    bool reconnectPending = false;
+    bool monitoringDegraded = false;
+    bool commandStateUnknown = false;
+    std::uint64_t reconnectAttempts = 0;
+    std::uint64_t readTimeoutCount = 0;
+    std::int64_t lastReadLatencyMs = 0;
+    std::string connectionDetail;
     ErrorInfo lastError;
 
     const AxisState *axis(AxisId id) const noexcept {
         for (const auto &a : axes) {
+            if (a.id == id) return &a;
+        }
+        for (const auto &a : auxiliaryAxes) {
             if (a.id == id) return &a;
         }
         return nullptr;

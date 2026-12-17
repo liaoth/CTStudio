@@ -260,11 +260,16 @@ ct_enable_utf8(ct_adapter_dline)
 set_target_properties(ct_adapter_dline PROPERTIES DEBUG_POSTFIX "")
 
 add_library(ct_adapter_motion STATIC
+    devices/motion/OpcUaMotionController.cpp
+    devices/motion/OpcUaMotionController.h
     devices/motion/MotionAndAuxAdapters.cpp
     devices/motion/MotionAndAuxAdapters.h)
 target_include_directories(ct_adapter_motion PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition
     ${CMAKE_CURRENT_SOURCE_DIR}/devices/motion)
+find_package(open62541 CONFIG REQUIRED)
+target_link_libraries(ct_adapter_motion PUBLIC open62541::open62541 PRIVATE
+    $<$<BOOL:${WIN32}>:Advapi32>)
 ct_enable_utf8(ct_adapter_motion)
 set_target_properties(ct_adapter_motion PROPERTIES DEBUG_POSTFIX "")
 
@@ -622,6 +627,8 @@ if(CTSTUDIO_BUILD_EXAMPLE_PLUGINS)
 endif()
 
 add_library(ct_application_modules STATIC
+    src/ui/components/PlcStatusStrip.cpp
+    src/ui/components/PlcStatusStrip.h
     src/ui/dialogs/AutoExposureDialog.cpp
     src/ui/dialogs/AutoExposureDialog.h
     src/CtModules.h
@@ -689,6 +696,9 @@ qt_add_resources(ct_image_core "ct_brand" PREFIX "/ct" BASE resources/brand
 add_executable(AeosProfileTool tools/AeosProfileTool.cpp)
 target_link_libraries(AeosProfileTool PRIVATE ct_acquisition_core Qt6::Core)
 ct_enable_utf8(AeosProfileTool)
+add_executable(MotionCommissioningTool tools/MotionCommissioningTool.cpp)
+target_link_libraries(MotionCommissioningTool PRIVATE ct_acquisition_core)
+ct_enable_utf8(MotionCommissioningTool)
 target_link_libraries(CTStudio PRIVATE
     ct_application_modules ct_plugin_host ct_logging WorkbenchWidgets
     Qt6::Widgets Qt6::Gui Qt6::Svg)
@@ -756,6 +766,11 @@ if(BUILD_TESTING)
     set_tests_properties(CtMigration PROPERTIES TIMEOUT 120)
 
     add_executable(CtAcquisitionTest tests/CtAcquisitionTest.cpp)
+    add_executable(CtOpcMotionTest tests/CtOpcMotionTest.cpp tests/CtOpcMotionTlsTest.cpp)
+    target_link_libraries(CtOpcMotionTest PRIVATE ct_application_modules GTest::gtest Qt6::Widgets Qt6::Test)
+    ct_enable_utf8(CtOpcMotionTest)
+    add_test(NAME CtOpcMotion COMMAND CtOpcMotionTest)
+    set_tests_properties(CtOpcMotion PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     target_link_libraries(CtAcquisitionTest PRIVATE
         ct_application_modules ct_acquisition_core ct_logging
         GTest::gtest Qt6::Widgets)
@@ -885,6 +900,21 @@ if(CTSTUDIO_BATCH_CUDA AND _ct_cuda_bin_dir AND EXISTS "${_ct_cuda_bin_dir}")
             PATTERN "cufft64_*.dll")
 endif()
 install(FILES README.md DESTINATION .)
+install(TARGETS MotionCommissioningTool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(WIN32)
+    install(FILES $<TARGET_FILE:open62541::open62541> DESTINATION ${CMAKE_INSTALL_BINDIR})
+    find_package(OpenSSL REQUIRED)
+    # vcpkg import libraries and runtime DLLs have different locations.
+    if(_ct_vcpkg_root)
+        install(DIRECTORY "${_ct_vcpkg_root}/$<IF:$<CONFIG:Debug>,debug/bin,bin>/"
+            DESTINATION ${CMAKE_INSTALL_BINDIR} FILES_MATCHING
+            PATTERN "libcrypto*.dll" PATTERN "libssl*.dll")
+        foreach(_ct_license IN ITEMS open62541 openssl)
+            install(FILES "${_ct_vcpkg_root}/share/${_ct_license}/copyright"
+                DESTINATION "share/licenses/${_ct_license}")
+        endforeach()
+    endif()
+endif()
 if(EXISTS "${qwindowkit_SOURCE_DIR}/LICENSE")
     install(FILES "${qwindowkit_SOURCE_DIR}/LICENSE"
         DESTINATION share/licenses/QWindowKit)

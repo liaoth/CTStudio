@@ -43,6 +43,21 @@ struct MotionControllerAdapter::Impl {
     double injectedSyncErrorMm = 0.0;
     bool unconfirmedStop = false;
     bool cancelRequested = false;
+    std::optional<AxisId> simulatedJog;
+    double simulatedJogVelocity=0;
+    SteadyClock::time_point jogUpdatedAt{};
+    void tickJogLocked() {
+        if(!simulatedJog) return;
+        auto &axis=snap.axes[axisIndex(*simulatedJog)];const auto &cfg=configs[axisIndex(*simulatedJog)];const auto now=SteadyClock::now();
+        const double candidate=axis.position+simulatedJogVelocity*std::chrono::duration<double>(now-jogUpdatedAt).count();jogUpdatedAt=now;
+        if(snap.connection!=ConnectionState::Connected || axis.faulted ||
+           (!cfg.unlimitedRotarySlipRing && (candidate<cfg.minSoftLimit || candidate>cfg.maxSoftLimit)) ||
+           !checkSharedEnvelopeLocked(*simulatedJog,candidate).ok()) {
+            axis.moving=false;axis.velocity=0;simulatedJog.reset();return;
+        }
+        axis.position=candidate;axis.targetPosition=candidate;axis.velocity=simulatedJogVelocity;axis.moving=true;
+        if(axis.id==AxisId::TR) axis.displayAngleDeg=normalizeAngle360(candidate);snap.updatedAt=now;
+    }
 
     explicit Impl(MotionAdapterOptions options) : opts(std::move(options)) {
         snap.identity.logicalId = "MOTION";
@@ -112,26 +127,41 @@ struct MotionControllerAdapter::Impl {
 };
 
 MotionControllerAdapter::MotionControllerAdapter(MotionAdapterOptions options)
-    : impl_(std::make_unique<Impl>(std::move(options))) {}
+    : impl_(std::make_unique<Impl>(options)) {
+    if (options.useRealHardware && options.opcUa)
+        opcUa_ = std::make_unique<OpcUaMotionController>(*options.opcUa);
+}
 
 MotionControllerAdapter::~MotionControllerAdapter() = default;
 
 MotionSnapshot MotionControllerAdapter::snapshot() const {
+    if (opcUa_) return opcUa_->snapshot();
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->tickJogLocked();
     MotionSnapshot copy = impl_->snap;
+    copy.controlEnabled = !impl_->opts.useRealHardware;
     if (!impl_->opts.useRealHardware && copy.connection == ConnectionState::Connected &&
         copy.quality == DataQuality::Fresh) {
         copy.updatedAt = SteadyClock::now();
+        for (auto &a : copy.axes) {
+            a.quality = copy.quality; a.updatedAt = copy.updatedAt;
+            a.ready = a.configured && a.enabled && !a.faulted && !a.moving;
+            a.supportsHome = true; a.supportsNcReset = true;
+            a.stopConfirmed = !a.moving && !impl_->unconfirmedStop;
+        }
     }
     return copy;
 }
 
 AxisConfig MotionControllerAdapter::axisConfig(AxisId id) const {
+    if (opcUa_) return opcUa_->axisConfig(id);
+    if (isAuxiliaryAxis(id)) { AxisConfig c; c.id=id; return c; }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->configs[axisIndex(id)];
 }
 
 CommandResult MotionControllerAdapter::setAxisConfig(const AxisConfig &cfg) {
+    if (opcUa_ || isAuxiliaryAxis(cfg.id)) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "setAxisConfig", "Real axis parameters are managed by the deployment profile and PLC"));
     std::lock_guard<std::mutex> lock(impl_->mutex);
     const auto idx = axisIndex(cfg.id);
     impl_->configs[idx] = cfg;
@@ -145,6 +175,7 @@ CommandResult MotionControllerAdapter::setAxisConfig(const AxisConfig &cfg) {
 }
 
 CommandResult MotionControllerAdapter::connect() {
+    if (opcUa_) return opcUa_->connect();
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->opts.useRealHardware) {
         impl_->snap.connection = ConnectionState::Disconnected;
@@ -170,6 +201,7 @@ CommandResult MotionControllerAdapter::connect() {
 }
 
 CommandResult MotionControllerAdapter::disconnect() {
+    if (opcUa_) return opcUa_->disconnect();
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->snap.connection = ConnectionState::Disconnected;
     impl_->snap.quality = DataQuality::Unknown;
@@ -180,6 +212,7 @@ CommandResult MotionControllerAdapter::disconnect() {
 
 CommandResult MotionControllerAdapter::setAxisEnabled(AxisId axis, bool enabled,
                                                       const CommandRequest &req) {
+    if (opcUa_ || isAuxiliaryAxis(axis)) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(axis), "setAxisEnabled", "Axis power is managed by the PLC"), req.commandId);
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
         return CommandResult::rejected(
@@ -201,6 +234,7 @@ CommandResult MotionControllerAdapter::setAxisEnabled(AxisId axis, bool enabled,
 
 CommandResult MotionControllerAdapter::homeAxis(AxisId axis,
                                                 const CommandRequest &req) {
+    if (opcUa_ || isAuxiliaryAxis(axis)) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(axis), "homeAxis", "No confirmed PLC homing command"), req.commandId);
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
         return CommandResult::rejected(
@@ -232,15 +266,35 @@ CommandResult MotionControllerAdapter::homeAxis(AxisId axis,
     return CommandResult::success(req.commandId);
 }
 
+CommandResult MotionControllerAdapter::moveTrModulo(double angleDeg,double speed,const CommandRequest &req) {
+    if(opcUa_) return opcUa_->moveTrModulo(angleDeg,speed,req);
+    if(!std::isfinite(angleDeg) || angleDeg<0 || angleDeg>360)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,
+            "TR","moveTrModulo","TR 单圈目标角度必须在 0–360° 之间"),req.commandId);
+    const auto current=snapshot().axis(AxisId::TR)->displayAngleDeg;
+    return moveRelative(AxisId::TR,std::remainder(std::fmod(angleDeg,360.0)-current,360.0),speed,req);
+}
+
 CommandResult MotionControllerAdapter::jogStart(AxisId axis, int direction,
                                                 double speed,
                                                 const CommandRequest &req) {
-    const double step = (direction >= 0 ? 1.0 : -1.0) * std::clamp(speed * 0.1, 0.1, 5.0);
-    return moveRelative(axis, step, speed, req);
+    if (opcUa_) return opcUa_->jogStart(axis, direction, speed, req);
+    if (isAuxiliaryAxis(axis)) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "manual", "Auxiliary axis is not configured in the scan simulator"), req.commandId);
+    std::lock_guard<std::mutex> lock(impl_->mutex);const auto index=axisIndex(axis);auto &state=impl_->snap.axes[index];
+    if(impl_->opts.useRealHardware || impl_->snap.connection!=ConnectionState::Connected || !state.configured || !state.enabled || state.faulted || state.moving)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::NotReady,toString(axis),"jogStart","模拟轴未就绪"),req.commandId);
+    if(!std::isfinite(speed) || speed<0.01 || speed>impl_->configs[index].maxVelocity || (direction!=1 && direction!=-1))
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,toString(axis),"jogStart","速度或方向无效"),req.commandId);
+    if(req.isCanceled && req.isCanceled()) return CommandResult::canceled("MOTION","jog",req.commandId);
+    impl_->simulatedJog=axis;impl_->simulatedJogVelocity=speed*direction;impl_->jogUpdatedAt=SteadyClock::now();state.moving=true;state.velocity=speed*direction;state.inPosition=false;
+    return CommandResult::accepted(req.commandId);
 }
 
 CommandResult MotionControllerAdapter::jogStop(AxisId axis) {
+    if (opcUa_) return opcUa_->jogStop(axis);
+    if (isAuxiliaryAxis(axis)) return CommandResult::success();
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->tickJogLocked();impl_->simulatedJog.reset();
     if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
         return CommandResult::failed(
             ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(axis),
@@ -254,9 +308,15 @@ CommandResult MotionControllerAdapter::jogStop(AxisId axis) {
     return CommandResult::success();
 }
 
+void MotionControllerAdapter::renewJogIntent(AxisId axis) {
+    if(opcUa_) opcUa_->renewJogIntent(axis);
+}
+
 CommandResult MotionControllerAdapter::moveAbsolute(AxisId axis, double targetPos,
                                                     double speed,
                                                     const CommandRequest &req) {
+    if (opcUa_) return opcUa_->move(axis, targetPos, speed, false, req);
+    if (isAuxiliaryAxis(axis)) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "manual", "Auxiliary axis is not configured in the scan simulator"), req.commandId);
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->snap.connection != ConnectionState::Connected) {
@@ -329,6 +389,8 @@ CommandResult MotionControllerAdapter::moveAbsolute(AxisId axis, double targetPo
 CommandResult MotionControllerAdapter::moveRelative(AxisId axis, double delta,
                                                     double speed,
                                                     const CommandRequest &req) {
+    if (opcUa_) return opcUa_->move(axis, delta, speed, true, req);
+    if (isAuxiliaryAxis(axis)) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "manual", "Auxiliary axis is not configured in the scan simulator"), req.commandId);
     double current = 0.0;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -339,6 +401,7 @@ CommandResult MotionControllerAdapter::moveRelative(AxisId axis, double delta,
 
 CommandResult MotionControllerAdapter::prepareSzDzTrajectory(
     const SzDzLinkageTrajectory &traj, const CommandRequest &req) {
+    if (opcUa_) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "prepareSzDzTrajectory", "Hardware encoder trigger has not been verified; scan trajectory is unavailable"), req.commandId);
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->snap.supportsSynchronizedSzDz) {
         return CommandResult::rejected(
@@ -390,6 +453,7 @@ CommandResult MotionControllerAdapter::prepareSzDzTrajectory(
 
 CommandResult MotionControllerAdapter::startSzDzTrajectory(
     HardwareTriggerCallback onLineTrigger, const CommandRequest &req) {
+    if (opcUa_) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "startSzDzTrajectory", "Hardware encoder trigger has not been verified; scan trajectory is unavailable"), req.commandId);
     SzDzLinkageTrajectory traj;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -474,6 +538,7 @@ CommandResult MotionControllerAdapter::startSzDzTrajectory(
 
 CommandResult MotionControllerAdapter::prepareTrContinuousScan(
     const TrContinuousTriggerPlan &plan, const CommandRequest &req) {
+    if (opcUa_) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "prepareTrContinuousScan", "Hardware encoder trigger has not been verified; scan trajectory is unavailable"), req.commandId);
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->snap.supportsHardwareEncoderTrigger) {
         return CommandResult::rejected(
@@ -513,6 +578,7 @@ CommandResult MotionControllerAdapter::prepareTrContinuousScan(
 
 CommandResult MotionControllerAdapter::startTrContinuousScan(
     HardwareTriggerCallback onAngleTrigger, const CommandRequest &req) {
+    if (opcUa_) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "startTrContinuousScan", "Hardware encoder trigger has not been verified; scan trajectory is unavailable"), req.commandId);
     TrContinuousTriggerPlan plan;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -582,7 +648,9 @@ CommandResult MotionControllerAdapter::startTrContinuousScan(
 }
 
 CommandResult MotionControllerAdapter::stopAll(bool) {
+    if (opcUa_) return opcUa_->stopAll();
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->tickJogLocked();impl_->simulatedJog.reset();
     if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
         impl_->snap.quality = DataQuality::Unknown;
         impl_->snap.lastError = ErrorInfo::make(
@@ -610,6 +678,7 @@ CommandResult MotionControllerAdapter::stopAll(bool) {
 }
 
 CommandResult MotionControllerAdapter::resetFault(const CommandRequest &req) {
+    if (opcUa_) return opcUa_->resetFault(req);
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
         return CommandResult::rejected(
@@ -632,6 +701,11 @@ CommandResult MotionControllerAdapter::resetFault(const CommandRequest &req) {
     return CommandResult::success(req.commandId);
 }
 
+CommandResult MotionControllerAdapter::setManualSzDzCoupling(bool enabled, const CommandRequest &req) {
+    if (opcUa_) return opcUa_->setSzDzCoupling(enabled, req);
+    return IMotionController::setManualSzDzCoupling(enabled, req);
+}
+
 void MotionControllerAdapter::injectSzDzSyncDeviation(double extraErrorMm) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->injectedSyncErrorMm = extraErrorMm;
@@ -639,6 +713,7 @@ void MotionControllerAdapter::injectSzDzSyncDeviation(double extraErrorMm) {
 
 void MotionControllerAdapter::injectAxisFault(AxisId axis,
                                               const std::string &faultCode) {
+    if (opcUa_ || isAuxiliaryAxis(axis)) return;
     std::lock_guard<std::mutex> lock(impl_->mutex);
     auto &a = impl_->snap.axes[axisIndex(axis)];
     a.faulted = true;

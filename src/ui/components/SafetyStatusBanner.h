@@ -9,6 +9,7 @@ class QLabel;
 class QPushButton;
 
 namespace ct {
+class PlcStatusStrip;
 
 namespace acq {
 class AcquisitionRuntime;
@@ -53,6 +54,7 @@ private:
     QLabel *modeBadge_ = nullptr;
     QLabel *pairLabel_ = nullptr;
     QLabel *interlockBadge_ = nullptr;
+    PlcStatusStrip *plcStatus_ = nullptr;
     QLabel *stateLabel_ = nullptr;
     QLabel *readoutLabel_ = nullptr;
     QLabel *detailLabel_ = nullptr;

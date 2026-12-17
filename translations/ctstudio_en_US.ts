@@ -3189,6 +3189,138 @@ Motion status: %2</translation>
     <message><source>Show</source><translation>Show</translation></message>
     <message><source>Pixel probe in the image status bar</source><translation>Pixel probe in the image status bar</translation></message>
     <message><source>Show coordinates, original intensity and display value on hover.</source><translation>Show coordinates, original intensity and display value on hover.</translation></message>
+    <message><source>
+质量: </source><translation>
+Quality: </translation></message>
+    <message><source>
+钥匙许可: %1
+紧急限位回路: %2
+仅表示本 PLC 已确认的门／急停／联锁反馈，不代表冷却等其他安全项已通过。</source><translation>
+Key permission: %1
+Emergency limit circuit: %2
+Only the verified PLC door, E-stop and interlock feedback is represented. Other safety conditions, including cooling, require separate validation.</translation></message>
+    <message><source>PLC 公共复位会影响全部轴；TG 的 NC 复位入口尚未确认。</source><translation>The PLC common reset affects all axes; the TG NC reset interface is unconfirmed.</translation></message>
+    <message><source>PLC 实机 / 射线源实机</source><translation>Real PLC / real X-ray source</translation></message>
+    <message><source>PLC 实机 / 射线源模拟</source><translation>Real PLC / simulated X-ray source</translation></message>
+    <message><source>PLC 实机 · 10 轴</source><translation>Real PLC · 10 axes</translation></message>
+    <message><source>PLC 故障状态已核实</source><translation>PLC fault status checked</translation></message>
+    <message><source>PLC 未连接</source><translation>PLC disconnected</translation></message>
+    <message><source>PLC 门／急停／联锁显示在右侧；不以此替代冷却、警示灯和双源联锁验收。</source><translation>PLC door, E-stop and interlock states are shown on the right; cooling, warning lamps and dual-source interlocks require separate validation.</translation></message>
+    <message><source>PLC: %1
+更新时间距今: %2 ms
+质量: %3
+%4</source><translation>PLC: %1
+Last update: %2 ms ago
+Quality: %3
+%4</translation></message>
+    <message><source>SZ/DZ 1:1 同步</source><translation>SZ/DZ 1:1 coupling</translation></message>
+    <message><source>停止选定轴</source><translation>Stop selected axis</translation></message>
+    <message><source>允许</source><translation>Allowed</translation></message>
+    <message><source>公共故障复位</source><translation>Common fault reset</translation></message>
+    <message><source>公共故障复位…</source><translation>Resetting common faults…</translation></message>
+    <message><source>关闭</source><translation>Closed</translation></message>
+    <message><source>其他联锁未验证</source><translation>Other interlocks unverified</translation></message>
+    <message><source>切换 SZ/DZ 同步…</source><translation>Switching SZ/DZ coupling…</translation></message>
+    <message><source>受限</source><translation>Limited</translation></message>
+    <message><source>同步切换已确认</source><translation>Coupling change confirmed</translation></message>
+    <message><source>回零</source><translation>Homing</translation></message>
+    <message><source>就绪</source><translation>Ready</translation></message>
+    <message><source>已回零</source><translation>Homed</translation></message>
+    <message><source>已读取 PLC 状态</source><translation>PLC status read</translation></message>
+    <message><source>急停</source><translation>E-stop</translation></message>
+    <message><source>故障</source><translation>Fault</translation></message>
+    <message><source>断开</source><translation>Open</translation></message>
+    <message><source>无故障</source><translation>No fault</translation></message>
+    <message><source>未关闭</source><translation>Not closed</translation></message>
+    <message><source>未回零</source><translation>Not homed</translation></message>
+    <message><source>未就绪</source><translation>Not ready</translation></message>
+    <message><source>未提供</source><translation>Not provided</translation></message>
+    <message><source>未满足</source><translation>Not satisfied</translation></message>
+    <message><source>未知</source><translation>Unknown</translation></message>
+    <message><source>未知／未提供</source><translation>Unknown / not provided</translation></message>
+    <message><source>未知／过期</source><translation>Unknown / stale</translation></message>
+    <message><source>未确认</source><translation>Unconfirmed</translation></message>
+    <message><source>未触发</source><translation>Clear</translation></message>
+    <message><source>正常</source><translation>Normal</translation></message>
+    <message><source>正限位</source><translation>Positive limit</translation></message>
+    <message><source>满足</source><translation>Satisfied</translation></message>
+    <message><source>相对距离</source><translation>Relative distance</translation></message>
+    <message><source>相对运动</source><translation>Relative move</translation></message>
+    <message><source>相对运动已确认到位</source><translation>Relative move confirmed at target</translation></message>
+    <message><source>相对运动执行中…</source><translation>Relative move in progress…</translation></message>
+    <message><source>禁止</source><translation>Prohibited</translation></message>
+    <message><source>累计角度: %1°
+显示模角: %2°</source><translation>Accumulated angle: %1°
+Modulo angle: %2°</translation></message>
+    <message><source>绝对定位</source><translation>Absolute move</translation></message>
+    <message><source>联锁</source><translation>Interlock</translation></message>
+    <message><source>解除 SZ/DZ 同步</source><translation>Release SZ/DZ coupling</translation></message>
+    <message><source>触发</source><translation>Triggered</translation></message>
+    <message><source>触发／回路断开</source><translation>Triggered / circuit open</translation></message>
+    <message><source>负限位</source><translation>Negative limit</translation></message>
+    <message><source>软限位: %1
+硬限位: %2
+方向许可: %3</source><translation>Soft limit: %1
+Hard limit: %2
+Direction permission: %3</translation></message>
+    <message><source>运动</source><translation>Motion</translation></message>
+    <message><source>运动中</source><translation>Moving</translation></message>
+    <message><source>运动和门／急停／联锁来自真实 PLC；其他设备按各自配置运行。</source><translation>Motion, door, E-stop and interlock states come from the real PLC; other devices use their own configuration.</translation></message>
+    <message><source>连接运动 PLC…</source><translation>Connecting motion PLC…</translation></message>
+    <message><source>连接运动 PLC（初始只读）</source><translation>Connect motion PLC (read-only initially)</translation></message>
+    <message><source>选定轴已确认停止</source><translation>Selected axis confirmed stopped</translation></message>
+    <message><source>释放</source><translation>Released</translation></message>
+    <message><source>门</source><translation>Door</translation></message>
+    <message><source>防护门</source><translation>Protective door</translation></message>
+    <message><source>静止</source><translation>Stationary</translation></message>
+    <message><source>
+读取耗时: %1 ms
+连接代次: %2
+%3</source><translation>
+Read latency: %1 ms
+Connection generation: %2
+%3</translation></message>
+    <message><source>
+软限位 − / +: %1 / %2
+硬限位 − / +: %3 / %4
+方向许可 − / +: %5 / %6</source><translation>
+Soft limit − / +: %1 / %2
+Hard limit − / +: %3 / %4
+Direction permission − / +: %5 / %6</translation></message>
+    <message><source>PLC 在线</source><translation>PLC online</translation></message>
+    <message><source>PLC 离线</source><translation>PLC offline</translation></message>
+    <message><source>停止</source><translation>Stop</translation></message>
+    <message><source>停止未知</source><translation>Stop unknown</translation></message>
+    <message><source>全部停止</source><translation>Stop all</translation></message>
+    <message><source>否</source><translation>No</translation></message>
+    <message><source>定位</source><translation>Move</translation></message>
+    <message><source>旧命令结果未知，请核实实际轴状态。</source><translation>Previous command result unknown. Check actual axis state.</translation></message>
+    <message><source>是</source><translation>Yes</translation></message>
+    <message><source>更多</source><translation>More</translation></message>
+    <message><source>模拟</source><translation>Simulation</translation></message>
+    <message><source>正向 +</source><translation>Positive +</translation></message>
+    <message><source>正在重连</source><translation>Reconnecting</translation></message>
+    <message><source>点动</source><translation>Jog</translation></message>
+    <message><source>状态</source><translation>State</translation></message>
+    <message><source>目标</source><translation>Target</translation></message>
+    <message><source>相对</source><translation>Relative</translation></message>
+    <message><source>累计坐标: %1
+回零: %2
+质量: %3 · %4 ms
+故障码: %5
+%6</source><translation>Accumulated position: %1
+Homing: %2
+Quality: %3 · %4 ms
+Fault code: %5
+%6</translation></message>
+    <message><source>绝对</source><translation>Absolute</translation></message>
+    <message><source>请输入有限数值；TR 绝对目标范围为 0–360°。</source><translation>Enter a finite number. Absolute TR targets must be between 0 and 360°.</translation></message>
+    <message><source>读取延迟</source><translation>Read delayed</translation></message>
+    <message><source>负向 −</source><translation>Negative −</translation></message>
+    <message><source>距离</source><translation>Distance</translation></message>
+    <message><source>轴与连接详情</source><translation>Axis and connection details</translation></message>
+    <message><source>连接</source><translation>Connect</translation></message>
+    <message><source>限位 − / +</source><translation>Limit − / +</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

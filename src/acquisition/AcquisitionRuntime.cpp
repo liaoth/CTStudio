@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <cmath>
 
 namespace ct::acq {
 
@@ -264,6 +265,65 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
         }
     }
 
+    if (root.contains(QStringLiteral("motion"))) {
+        const auto value=root.value(QStringLiteral("motion"));
+        auto invalid=[] { return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::InvalidArgument,"HardwareConfig","motion",
+            "运动配置无效：需要 opcua 后端、端点、凭据引用、证书路径和有效速度上限")); };
+        if(!value.isObject()) return invalid();
+        const auto obj=value.toObject();
+        if(obj.value(QStringLiteral("backend")).toString()!=QStringLiteral("opcua")) return invalid();
+        for(const auto &key:obj.keys()) if(key!=QStringLiteral("backend") && key!=QStringLiteral("endpointUrl") &&
+            key!=QStringLiteral("credentialTarget") && key!=QStringLiteral("namespaceUri") && key!=QStringLiteral("expectedServerUri") &&
+            key!=QStringLiteral("clientCertificate") && key!=QStringLiteral("clientPrivateKey") && key!=QStringLiteral("trustedServerCertificate") &&
+            key!=QStringLiteral("controlEnabled") && key!=QStringLiteral("authentication") && key!=QStringLiteral("commissioningSpeedLimit") &&
+            key!=QStringLiteral("trFullRotationEnabled") && key!=QStringLiteral("trSpeedLimitDegPerSecond")) return invalid();
+        OpcUaMotionOptions motion;
+        if(obj.contains(QStringLiteral("authentication"))) {
+            const auto mode=obj.value(QStringLiteral("authentication")).toString();
+            if(mode!=QStringLiteral("username") && mode!=QStringLiteral("anonymous")) return invalid();
+            motion.anonymousAuthentication=mode==QStringLiteral("anonymous");
+        }
+        auto text=[&](const char *key,std::string &target,bool required=false) {
+            const auto k=QString::fromLatin1(key);
+            if(!obj.contains(k)) return !required;
+            const auto v=obj.value(k);
+            if(!v.isString() || v.toString().trimmed().isEmpty()) return false;
+            target=v.toString().trimmed().toStdString();return true;
+        };
+        if(!text("endpointUrl",motion.endpointUrl,true) || motion.endpointUrl.rfind("opc.tcp://",0)!=0 ||
+           !text("credentialTarget",motion.credentialTarget) || !text("namespaceUri",motion.namespaceUri) ||
+           !text("expectedServerUri",motion.expectedServerUri)) return invalid();
+        auto requiredPath=[&](const char *key,std::filesystem::path &target) {
+            const auto k=QString::fromLatin1(key);
+            if(!obj.contains(k) || !readOptionalPath(obj,k,target) || target.empty()) return false;
+            if(target.is_relative()) target=path.parent_path()/target;
+            return true;
+        };
+        if(!requiredPath("clientCertificate",motion.clientCertificate) || !requiredPath("clientPrivateKey",motion.clientPrivateKey) ||
+           !requiredPath("trustedServerCertificate",motion.trustedServerCertificate)) return invalid();
+        if(obj.contains(QStringLiteral("controlEnabled"))) {
+            if(!obj.value(QStringLiteral("controlEnabled")).isBool()) return invalid();
+            motion.controlEnabled=obj.value(QStringLiteral("controlEnabled")).toBool();
+        }
+        if(obj.contains(QStringLiteral("commissioningSpeedLimit"))) {
+            if(!obj.value(QStringLiteral("commissioningSpeedLimit")).isDouble()) return invalid();
+            motion.commissioningSpeedLimit=obj.value(QStringLiteral("commissioningSpeedLimit")).toDouble();
+            if(!std::isfinite(motion.commissioningSpeedLimit) || motion.commissioningSpeedLimit<=0 || motion.commissioningSpeedLimit>25) return invalid();
+        }
+        if(obj.contains(QStringLiteral("trFullRotationEnabled"))) {
+            if(!obj.value(QStringLiteral("trFullRotationEnabled")).isBool()) return invalid();
+            motion.trFullRotationEnabled=obj.value(QStringLiteral("trFullRotationEnabled")).toBool();
+        }
+        if(obj.contains(QStringLiteral("trSpeedLimitDegPerSecond"))) {
+            const auto v=obj.value(QStringLiteral("trSpeedLimitDegPerSecond"));
+            if(!v.isDouble() || !std::isfinite(v.toDouble()) || v.toDouble()<0.01 || v.toDouble()>25) return invalid();
+            motion.trSpeedLimitDegPerSecond=v.toDouble();
+        }
+        motion.diagnosticLogPath=path.parent_path()/"motion-opcua.log";
+        staged.motionOpcUa=std::move(motion);
+    }
+
     outOptions = std::move(staged);
     return CommandResult::success();
 }
@@ -306,7 +366,8 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
     dline_ = std::make_unique<DLineDetector>(oLine);
 
     MotionAdapterOptions oMot;
-    oMot.useRealHardware = options.useRealHardware;
+    oMot.useRealHardware = options.useRealHardware || options.motionOpcUa.has_value();
+    oMot.opcUa=options.motionOpcUa;
     oMot.simulatedStepDelayMs = options.simulatedMotionStepMs;
     motion_ = std::make_unique<MotionControllerAdapter>(oMot);
 
@@ -328,7 +389,7 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
                             locked ? "sessionLocked" : "sessionChanged",
                             uid + " (" + std::string(toString(role)) + ")", true);
     });
-    const bool anyReal = options.useRealHardware || o300.useRealCom || o4343.useRealHardware;
+    const bool anyReal = options.useRealHardware || o300.useRealCom || o4343.useRealHardware || options.motionOpcUa.has_value();
     if (!anyReal) {
         (void)deviceManager_->connectAll();
     }

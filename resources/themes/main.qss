@@ -68,8 +68,23 @@ QLabel#StatusLed {
 QLabel#StatusLed[status="ready"] { background: @OK; }
 QLabel#StatusLed[status="demo"] { background: @WARN; }
 QLabel#StatusLed[status="fault"] { background: @DANGER; }
+QLabel[plcState="normal"] { color: @OK; }
+QLabel[plcState="abnormal"] { color: @DANGER; }
+QLabel[plcState="unknown"] { color: @TEXT_SEC; }
 
 QWidget#PanelSection { background: transparent; }
+QToolButton[motionModeSelector="true"], QToolButton#MotionMoreButton {
+    background: @CTRL_BG;
+    color: @TEXT_PRI;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_CONTROLpx;
+    min-height: @CTRL_Hpx;
+    padding: 0px 8px;
+}
+QToolButton[motionModeSelector="true"]:hover, QToolButton#MotionMoreButton:hover { background: @CTRL_HOVER; border-color: @ACCENT; }
+QToolButton[motionModeSelector="true"]:pressed, QToolButton#MotionMoreButton:pressed { background: @CTRL_PRESS; }
+QToolButton[motionModeSelector="true"]:checked { background: @SEL_BG; border-color: @ACCENT; color: @ACCENT; }
+QToolButton[motionModeSelector="true"]:disabled, QToolButton#MotionMoreButton:disabled { color: @TEXT_DIS; border-color: @BORDER_DISABLED; }
 QToolButton#PanelSectionHeader {
     background: transparent;
     color: @TEXT_PRI;

@@ -4,6 +4,8 @@
 
 Windows x64、C++20 MSVC、CMake>=3.25、Ninja、Qt>=6.5（含相同版本private headers）、OpenCV及contrib（core/imgproc/photo/ximgproc/xphoto）、wavelib、ZLIB。当前验收环境Qt6.11与MSVC14.44，不保证其他组合无需调整。
 
+运动后端另需 open62541（discovery、subscriptions、openssl features）和 OpenSSL，已纳入同一 vcpkg 清单；本机版本为 1.5.10／3.5.10。构建 OpenSSL 需要可用的 Perl。新增 `MotionCommissioningTool` 随完整安装部署；真实连接证书与凭据由部署电脑单独配置，参见 [OPC UA 运动接入](OPCUA_MOTION.md)。
+
 首次configure需要获取CMake固定的ADS/SARibbon/QWindowKit/spdlog/GoogleTest依赖；运行时不联网。OpenCV/wavelib/ZLIB（及可选ITK feature）已通过根目录 `vcpkg.json` 锁定基线，可直接使用 `vcpkg install --triplet=x64-windows` 安装，或由本机已安装的兼容前缀提供。
 
 ## 主工程

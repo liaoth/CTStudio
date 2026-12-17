@@ -90,12 +90,19 @@ public:
     virtual CommandResult jogStart(AxisId axis, int direction, double speed,
                                    const CommandRequest &req) = 0;
     virtual CommandResult jogStop(AxisId axis) = 0;
+    virtual void renewJogIntent(AxisId) {}
     virtual CommandResult moveAbsolute(AxisId axis, double targetPos,
                                        double speed,
                                        const CommandRequest &req) = 0;
     virtual CommandResult moveRelative(AxisId axis, double delta,
                                        double speed,
                                        const CommandRequest &req) = 0;
+    // Manual single-turn target; accumulated scan coordinates remain unchanged.
+    virtual CommandResult moveTrModulo(double, double, const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported,"TR","moveTrModulo",
+            "当前后端未提供 TR 单圈定位"),req.commandId);
+    }
 
     // Coordinated SZ/DZ trajectory for Line DR (Section 3.3 & 8.3)
     virtual CommandResult prepareSzDzTrajectory(const SzDzLinkageTrajectory &traj,
@@ -112,6 +119,11 @@ public:
     // Stop is always reachable without lease barriers.
     virtual CommandResult stopAll(bool emergency = false) = 0;
     virtual CommandResult resetFault(const CommandRequest &req) = 0;
+    virtual CommandResult setManualSzDzCoupling(bool, const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "MOTION", "setManualSzDzCoupling",
+            "当前后端不支持手动电子齿轮耦合"), req.commandId);
+    }
 };
 
 class ICollimator {

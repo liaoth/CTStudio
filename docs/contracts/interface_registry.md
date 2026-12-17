@@ -1,5 +1,13 @@
 # 公共接口登记
 
+快速释放点动使用 `CommandRequest::isCanceled` 可选取消谓词；`DeviceManager::jogAxisStart` 将其传入后端。UI 为每次按下持有独立原子标记，松开、掉线或失焦时作废；后端在提交前及参数确认后重新核对，防止异步线程晚到后重新启动。该标记不增加 PLC 断线自动停机行为。
+
+2026-12-17：`OpcUaMotionOptions::trSpeedLimitDegPerSecond` 独立于线速度（0.01…25，默认 0.5），配置格式仍为 1；新增无凭据诊断路径。MotionSnapshot 新增 connectionEpoch、reconnectPending、monitoringDegraded、commandStateUnknown、reconnectAttempts、readTimeoutCount、lastReadLatencyMs、connectionDetail。DeviceManager 增加 disconnectMotionOnly，手动等待预算按距离／速度计算并检查数值溢出。renewJogIntent 为兼容空操作，原生 JogSpeed/Jog_F/Jog_R 不再依赖 300 ms 意图；真正断线清除本地意图、自动只读重连，不重放写入。点位运动仍保留 25 ms 看门狗。具体边界以 [OPC 说明](../OPCUA_MOTION.md) 为准，替代下列历史点动／不重连／TR 0.5 限制。
+
+2026-12-16 速度／角度调整：`commissioningSpeedLimit` 的直线速度合法范围扩至 (0,25] mm/s，角速度仍单独限制为不超过 0.5 °/s；新增严格布尔配置 `trFullRotationEnabled`，仅显式确认的 TR 可解除初次 ±10° 调试范围，TG 不受影响。`IMotionController`、适配器和 `DeviceManager::moveTrModulo` 新增手动 0…360° 最短路径定位；真实后端在同一工作线程读取当前位置、换算并执行相对通道。原绝对定位、累计坐标与扫描契约不变。
+
+2026-12-16 OPC UA：新增 `OpcUaMotionOptions` 和独立无 QWidget 后端；`RuntimeOptions::motionOpcUa`、版本 1 hardware.json 的 `motion` 段按设备启用，不自动连接。`AxisId` 追加 SCX/SCZ/TG，原 `kAllAxes` 与七轴扫描快照保持不变，`kManualAxes` 和 `auxiliaryAxes` 承载手动辅助轴。`AxisState` 增加逐轴质量、时间、就绪、软／硬限位、方向许可及能力字段，`MotionSnapshot::plcSafety` 共享 PLC 状态。`DeviceManager` 新增独立运动连接、相对运动、公共复位、手动 SZ/DZ 耦合及 `renewJogIntent`；后者只有未锁屏工程师／管理员的空闲会话可续期。点动300 ms意图过期停止续发，保持独立25 ms看门狗。详见 [OPC UA](../OPCUA_MOTION.md)。
+
 2026-12-08 AEOS 集成：`AcquisitionService::autoExposure()` 持有无 QWidget 的 `AutoExposureSession`；所有控制入口与在途步骤强制未锁屏 Engineer/Admin，停止/取消不要求权限。`CalibrationCatalog` 提供签发档案导入与语义摘要；`DetectorSnapshot::contextRevision` 跟踪连接/配置/启动上下文，正常停止不清零；`RunStore` 保存 AEOS 上下文、结果报告及摘要。UI 在 `DeviceModule`、`AcquisitionControlPanel` 及 `ImageCanvasOverlayPainter` 接线，配方应用不等于审批或启动。详见 [AEOS 实现](../AEOS_IMPLEMENTATION.md)。
 
 AEOS 复审追加 `DetectorSnapshot::contextRevision`（Varex 连接/配置/启动尝试递增，stop 不清零；不支持时为 0，AEOS 拒绝使用），Measurement 的 detectorContextRevision/purpose 与 Metrics 的 maxTransmission/validStatistics。完整搜索不得以电流外推失败当排除证明；ROI 通过记录按坐标/版本/参考帧及参数重新匹配。Profile 可选 minLowSignalAreaPixels 默认 4，须按工艺目标标定。详见 [复审](../AEOS_REVIEW_2026-12-03.md)。

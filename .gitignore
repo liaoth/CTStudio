@@ -28,6 +28,10 @@ __pycache__/
 /design/screenshots/
 # Machine deployment inputs must never enter source control
 hardware.json
+# OPC UA deployment identities and private keys are machine-local.
+*.der
+*.pem
+*.key
 *.tlb
 *.pdb
 *.ilk

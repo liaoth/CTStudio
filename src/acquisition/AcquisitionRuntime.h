@@ -42,6 +42,7 @@ struct RuntimeOptions {
 
     std::optional<bool> d4343UseRealHardware;
     D4343AdapterOptions d4343Options;
+    std::optional<OpcUaMotionOptions> motionOpcUa;
 
     PluginPolicyOptions plugins;
 

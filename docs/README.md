@@ -2,6 +2,8 @@
 
 ## 工程与设计入口
 
+- [OPC UA 运动控制与 PLC 状态](OPCUA_MOTION.md)：十轴映射、门／急停／联锁、加密身份、手动运动与现场边界。
+
 - [AEOS 曝光寻优实现](AEOS_IMPLEMENTATION.md)：自动/半自动流程、档案工具、证据与实机边界。
 
 - [项目现状与目录职责](PROJECT_STATUS.md)：当前实现、硬件边界、源码地图。
@@ -14,6 +16,10 @@
 - [4343HE库](../devices/varex4343he/README.md)、[X-RAY WorX库](../devices/xrayworx/README.md)：各库自己的API、部署、SDK审阅及真机验收文档。
 
 ## 审查与验收
+
+- [运动速度、点动、重连与 Dock 验收（2026-12-17）](OPCUA_MOTION_REWORK_2026-12-17.md)：本轮当前规则、续期故障复现及验证证据。
+
+- [OPC UA 运动接入验收（2026-12-16）](OPCUA_MOTION_ACCEPTANCE_2026-12-16.md)：构建、专项与相关回归、真实状态读取、TX 往返及同步阻塞边界。
 
 - [AEOS 实现复审与修复（2026-12-03）](AEOS_REVIEW_2026-12-03.md)：质量、最低功率、ROI 证据失效及安全收束的缺陷与回归。
 

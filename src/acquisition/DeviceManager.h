@@ -90,8 +90,16 @@ public:
 
     // Manual motion operations (locked during active acquisition!)
     CommandResult moveAxisAbsolute(AxisId axis, double targetPos, double speed);
-    CommandResult jogAxisStart(AxisId axis, int dir, double speed);
+    CommandResult moveAxisRelative(AxisId axis, double delta, double speed);
+    CommandResult moveTrModulo(double angleDeg, double speed);
+    CommandResult connectMotionOnly();
+    CommandResult disconnectMotionOnly();
+    CommandResult resetMotionFaults();
+    CommandResult setManualSzDzCoupling(bool enabled);
+    CommandResult jogAxisStart(AxisId axis, int dir, double speed,
+                              std::function<bool()> isCanceled = {});
     CommandResult jogAxisStop(AxisId axis);
+    void renewJogIntent(AxisId axis);
     CommandResult homeAxis(AxisId axis);
     CommandResult stopAllMotion();
 

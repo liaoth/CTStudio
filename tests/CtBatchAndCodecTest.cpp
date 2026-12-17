@@ -1944,12 +1944,13 @@ TEST(CtImageProcessing, CrossCodePageUnicodePathsAndLiveRgbPreviewResize) {
         widget.resize(240, 200);
         const QImage smallGrab = widget.grab().toImage();
         ASSERT_FALSE(smallGrab.isNull());
-        EXPECT_EQ(smallGrab.width(), 240);
+        // QWidget sizes are logical pixels; grab() includes the screen's DPR.
+        EXPECT_EQ(smallGrab.deviceIndependentSize().toSize().width(), 240);
 
         widget.resize(520, 380);
         const QImage largeGrab = widget.grab().toImage();
         ASSERT_FALSE(largeGrab.isNull());
-        EXPECT_EQ(largeGrab.width(), 520);
+        EXPECT_EQ(largeGrab.deviceIndependentSize().toSize().width(), 520);
         EXPECT_GT(largeGrab.width(), smallGrab.width());
         EXPECT_GT(largeGrab.height(), smallGrab.height());
         const QRgb centerPx = largeGrab.pixel(largeGrab.width() / 2, largeGrab.height() / 2);

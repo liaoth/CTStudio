@@ -1,4 +1,5 @@
 #include "ui/components/SafetyStatusBanner.h"
+#include "ui/components/PlcStatusStrip.h"
 
 #include "acquisition/AcquisitionRuntime.h"
 #include "ui/components/UiPrimitives.h"
@@ -104,6 +105,8 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     interlockBadge_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     interlockBadge_->setProperty("interlockState", QStringLiteral("ready"));
     row->addWidget(interlockBadge_);
+    plcStatus_=new PlcStatusStrip(true,this);
+    row->addWidget(plcStatus_);
 
     stateLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "Idle"), this);
     stateLabel_->setObjectName(QStringLiteral("SafetyStateLabel"));
@@ -223,6 +226,8 @@ void SafetyStatusBanner::refreshFromRuntime() {
     const auto gate = dm.evaluateRuntimeSafetyGate();
     const auto srcSnap = dm.activeSource() ? dm.activeSource()->snapshot() : acq::SourceSnapshot{};
     const auto role = dm.currentRole();
+    const auto motion=dm.motion()?dm.motion()->snapshot():acq::MotionSnapshot{};
+    plcStatus_->setSnapshot(motion.plcSafety);
 
     const bool xrayOn = srcSnap.xrayActualOn.value_or(false);
     const bool faulted = (sysState == acq::SystemState::FaultLocked) || !gate.ok();
@@ -302,6 +307,12 @@ void SafetyStatusBanner::refreshFromRuntime() {
                                    : QString::fromUtf8(gate.message.c_str()));
     setDynamicPropertyIfChanged(interlockBadge_, "interlockState",
                                 gateOk ? QStringLiteral("ready") : QStringLiteral("fault"));
+    if(motion.plcSafety.configured) {
+        ui::setTextIfChanged(modeBadge_,sim?QCoreApplication::translate("CtStudio", "PLC 实机 / 射线源模拟"):QCoreApplication::translate("CtStudio", "PLC 实机 / 射线源实机"));
+        ui::setToolTipIfChanged(modeBadge_,QCoreApplication::translate("CtStudio", "运动和门／急停／联锁来自真实 PLC；其他设备按各自配置运行。"));
+        ui::setTextIfChanged(interlockBadge_,QCoreApplication::translate("CtStudio", "其他联锁未验证"));
+        ui::setToolTipIfChanged(interlockBadge_,QCoreApplication::translate("CtStudio", "PLC 门／急停／联锁显示在右侧；不以此替代冷却、警示灯和双源联锁验收。"));
+    }
 
     const QString stateTxt = sysStateDisplayName(sysState);
     ui::setTextIfChanged(stateLabel_, stateTxt);
@@ -396,6 +407,7 @@ void SafetyStatusBanner::refreshFromRuntime() {
         shedWidget(modeBadge_);
         shedWidget(stateLabel_);
         shedWidget(interlockBadge_);
+        shedWidget(plcStatus_);
         if (!xrayOn) {
             shedWidget(readoutLabel_);
         }
