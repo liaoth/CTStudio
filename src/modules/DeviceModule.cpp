@@ -10,6 +10,7 @@
 #include "ui/dialogs/AutoExposureDialog.h"
 #include "ui/dialogs/Varex4343Dialog.h"
 #include "ui/dialogs/XRayWorXDialog.h"
+#include "ui/windows/DeviceManagementPage.h"
 #include "ui/windows/ImageWindow.h"
 
 #include <workbench/Services.h>
@@ -92,6 +93,15 @@ DeviceModule::~DeviceModule() {
         xrayWorx_->onStatusFeedback = {};
         delete xrayWorx_.data();
     }
+    if (deviceMgmt_) {
+        deviceMgmt_->onStatusFeedback = {};
+        deviceMgmt_->onOpenS300Advanced = {};
+        deviceMgmt_->onOpenVarexAdvanced = {};
+        deviceMgmt_->detachRuntime();
+    }
+    shell_.setStatusPillClickHandler(QStringLiteral("dev.plc"), {});
+    shell_.setStatusPillClickHandler(QStringLiteral("dev.source"), {});
+    shell_.setStatusPillClickHandler(QStringLiteral("dev.detector"), {});
     if (source_) {
         source_->onStatusFeedback = {};
         source_->onRequestPairSwitch = {};
@@ -162,6 +172,9 @@ DeviceModule::~DeviceModule() {
     if (startupMotionWorker_.joinable()) {
         startupMotionWorker_.join();
     }
+    if (ctInitWorker_.joinable()) {
+        ctInitWorker_.join();
+    }
     if (hardwareInstanceLock_) {
         hardwareInstanceLock_->unlock();
         hardwareInstanceLock_.reset();
@@ -183,6 +196,9 @@ void DeviceModule::prepareForShutdown() {
     }
     if (startupMotionWorker_.joinable()) {
         startupMotionWorker_.join();
+    }
+    if (ctInitWorker_.joinable()) {
+        ctInitWorker_.join();
     }
     if (startupConnectWorker_.joinable()) {
         startupConnectWorker_.join();
@@ -252,6 +268,25 @@ void DeviceModule::triggerStartupD4343AutoConnect() {
 }
 
 XRayWorXDialog *DeviceModule::xrayWorxDialog() const { return xrayWorx_.data(); }
+
+DeviceManagementPage *DeviceModule::deviceManagementPage() const { return deviceMgmt_.data(); }
+
+void DeviceModule::openDeviceManagementPage(int tabIndex) {
+    if (!runtime_) return;
+    const QString docId = QStringLiteral("device.management");
+    const QString docTitle = QCoreApplication::translate("CtStudio", "Device Management");
+    if (!shell_.documentWidget(docId)) {
+        shell_.openDocument(QStringLiteral("ct.device_manager"), docId, docTitle,
+                            {{QStringLiteral("id"), docId}});
+    } else {
+        shell_.activateDocument(docId);
+    }
+    if (auto *page = dynamic_cast<DeviceManagementPage *>(shell_.documentWidget(docId))) {
+        deviceMgmt_ = page;
+        page->selectTab(tabIndex);
+        page->refreshFromRuntime();
+    }
+}
 
 void DeviceModule::openXRayWorXDialog(int tabIndex) {
     if (!runtime_) return;
@@ -394,7 +429,7 @@ bool DeviceModule::triggerStartupAutoConnectAll(const QString &lockFilePath) {
 
 void DeviceModule::triggerAsyncBeamOff() {
     if (!runtime_) return;
-    runtime_->acquisition().requestStopOrAbort("Operator emergency X-Ray OFF");
+    runtime_->acquisition().requestStopOrAbort("Operator software E-Stop (F12)");
     if (beamOffInFlight_.exchange(true, std::memory_order_acq_rel)) return;
     if (safetyBanner_) {
         safetyBanner_->setBusyFlags(true, faultResetInFlight_.load(std::memory_order_acquire));
@@ -405,26 +440,161 @@ void DeviceModule::triggerAsyncBeamOff() {
     auto alive = alive_;
     acq::AcquisitionRuntime *rt = runtime_;
     beamOffWorker_ = std::thread([this, alive, rt]() {
-        const auto res = rt->devices().manualXRayOffAll();
+        // Software E-Stop cascade: stop detector direct capture & calibration, cancel source maintenance,
+        // confirm dual-source X-ray OFF, and halt all motion axes.
+        if (rt->detectorDirect().isActive()) {
+            (void)rt->detectorDirect().stopCapture("Operator software E-Stop (F12)");
+        }
+        if (rt->d4343().snapshot().calibrating) {
+            (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
+        }
+        if (rt->s300().snapshot().maintenanceActive) {
+            (void)rt->devices().cancelSourceMaintenance(acq::SourceId::S300);
+        }
+        const auto offRes = rt->devices().manualXRayOffAll();
+        const auto stopMotRes = rt->devices().stopAllMotion();
+        const bool allOk = offRes.ok() && stopMotRes.ok();
+        const QString errMsg = !offRes.ok()
+                                   ? QString::fromUtf8(offRes.error.message.c_str())
+                                   : QString::fromUtf8(stopMotRes.error.message.c_str());
         beamOffInFlight_.store(false, std::memory_order_release);
         if (auto *app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(
                 app,
-                [this, alive, res]() {
+                [this, alive, allOk, errMsg]() {
                     if (!alive->load(std::memory_order_acquire)) return;
                     if (safetyBanner_) {
                         safetyBanner_->setBusyFlags(false, faultResetInFlight_.load(std::memory_order_acquire));
                     }
                     detail::reportModuleStatus(
                         shell_,
-                        res.ok() ? QCoreApplication::translate("CtStudio", "Both X-ray sources confirmed beam-off")
-                                 : QString::fromUtf8(res.error.message.c_str()),
-                        !res.ok());
-                    refreshPanelsAndLiveStream();
+                        allOk ? QCoreApplication::translate("CtStudio", "Software E-Stop completed: X-ray OFF, detector stopped, all axes halted")
+                              : errMsg,
+                        !allOk);
+                    refreshPanelsAndLiveStream(nullptr, true);
                 },
                 Qt::QueuedConnection);
         }
     });
+}
+
+void DeviceModule::triggerAsyncCtInit() {
+    if (!runtime_) return;
+    if (ctInitInFlight_.exchange(true, std::memory_order_acq_rel)) return;
+    if (ctInitWorker_.joinable()) {
+        ctInitWorker_.join();
+    }
+    detail::reportModuleStatus(
+        shell_, QCoreApplication::translate("CtStudio", "Initializing CT axes concurrently (DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 @ 10 mm/s)..."));
+    auto alive = alive_;
+    acq::AcquisitionRuntime *rt = runtime_;
+    ctInitWorker_ = std::thread([this, alive, rt]() {
+        const auto res = rt->devices().initializeCtPosition();
+        ctInitInFlight_.store(false, std::memory_order_release);
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(
+                app,
+                [this, alive, res]() {
+                    if (!alive->load(std::memory_order_acquire)) return;
+                    detail::reportModuleStatus(
+                        shell_,
+                        res.ok() ? QCoreApplication::translate("CtStudio", "CT position initialization completed")
+                                 : QString::fromUtf8(res.error.message.c_str()),
+                        !res.ok());
+                    refreshPanelsAndLiveStream(nullptr, true);
+                },
+                Qt::QueuedConnection);
+        }
+    });
+}
+
+void DeviceModule::updateDeviceStatusPills() {
+    if (!runtime_) return;
+    const auto mot = runtime_->motionAdapter().snapshot();
+    const bool plcConn = mot.connection == acq::ConnectionState::Connected;
+    QString plcState = QStringLiteral("idle");
+    QString plcTxt;
+    if (mot.identity.simulated) {
+        plcState = plcConn ? QStringLiteral("ready") : QStringLiteral("idle");
+        plcTxt = plcConn ? QCoreApplication::translate("CtStudio", "PLC: Sim")
+                         : QCoreApplication::translate("CtStudio", "PLC: Offline");
+    } else if (plcConn) {
+        const bool anyMoving = [&]() {
+            for (auto id : acq::kManualAxes) {
+                if (const auto *a = mot.axis(id); a && a->moving) return true;
+            }
+            return false;
+        }();
+        const bool safeOk = mot.plcSafety.motionAllowed();
+        plcState = !safeOk ? QStringLiteral("fault")
+                           : (anyMoving ? QStringLiteral("busy") : QStringLiteral("ready"));
+        plcTxt = !safeOk ? QCoreApplication::translate("CtStudio", "PLC: Interlock")
+                         : (anyMoving ? QCoreApplication::translate("CtStudio", "PLC: Moving")
+                                      : QCoreApplication::translate("CtStudio", "PLC: Ready"));
+    } else {
+        plcState = mot.reconnectPending ? QStringLiteral("warn") : QStringLiteral("idle");
+        plcTxt = mot.reconnectPending ? QCoreApplication::translate("CtStudio", "PLC: Reconnecting")
+                                      : QCoreApplication::translate("CtStudio", "PLC: Offline");
+    }
+    shell_.setStatusFieldRich(
+        QStringLiteral("dev.plc"), plcTxt,
+        QCoreApplication::translate("CtStudio", "Motion PLC (%1) — Click to open Device Management")
+            .arg(QString::fromStdString(mot.connectionDetail.empty() ? mot.identity.model : mot.connectionDetail)),
+        plcState);
+
+    const auto srcSnap = runtime_->devices().activeSource()
+                             ? runtime_->devices().activeSource()->snapshot()
+                             : runtime_->s300().snapshot();
+    const bool srcConn = srcSnap.connection == acq::ConnectionState::Connected;
+    const bool xrayOn = srcSnap.xrayActualOn.value_or(false);
+    QString srcState = QStringLiteral("idle");
+    QString srcTxt;
+    if (!srcConn) {
+        srcTxt = QCoreApplication::translate("CtStudio", "Source: Offline");
+    } else if (xrayOn) {
+        srcState = QStringLiteral("warn");
+        srcTxt = QCoreApplication::translate("CtStudio", "Source: X-RAY ON (%1 kV)")
+                     .arg(srcSnap.actualKv, 0, 'f', 0);
+    } else if (srcSnap.isLockingXray || !srcSnap.sourceInterlockOk) {
+        srcState = QStringLiteral("fault");
+        srcTxt = QCoreApplication::translate("CtStudio", "Source: Fault");
+    } else {
+        srcState = QStringLiteral("ready");
+        srcTxt = srcSnap.identity.simulated
+                     ? QCoreApplication::translate("CtStudio", "Source: Sim")
+                     : QCoreApplication::translate("CtStudio", "Source: Ready");
+    }
+    shell_.setStatusFieldRich(
+        QStringLiteral("dev.source"), srcTxt,
+        QCoreApplication::translate("CtStudio", "X-Ray Source (%1) — Click to open Device Management")
+            .arg(QString::fromStdString(srcSnap.identity.serialNumber)),
+        srcState);
+
+    const auto detSnap = runtime_->devices().activeDetector()
+                             ? runtime_->devices().activeDetector()->snapshot()
+                             : runtime_->d4343().snapshot();
+    const bool detConn = detSnap.connection == acq::ConnectionState::Connected;
+    QString detState = QStringLiteral("idle");
+    QString detTxt;
+    if (!detConn) {
+        detTxt = QCoreApplication::translate("CtStudio", "Detector: Offline");
+    } else if (detSnap.acquiring) {
+        detState = QStringLiteral("busy");
+        detTxt = QCoreApplication::translate("CtStudio", "Detector: Acquiring");
+    } else if (detSnap.calibrating) {
+        detState = QStringLiteral("warn");
+        detTxt = QCoreApplication::translate("CtStudio", "Detector: Calibrating");
+    } else {
+        detState = QStringLiteral("ready");
+        detTxt = detSnap.identity.simulated
+                     ? QCoreApplication::translate("CtStudio", "Detector: Sim")
+                     : QCoreApplication::translate("CtStudio", "Detector: Ready");
+    }
+    shell_.setStatusFieldRich(
+        QStringLiteral("dev.detector"), detTxt,
+        QCoreApplication::translate("CtStudio", "Detector (%1) — Click to open Device Management")
+            .arg(QString::fromStdString(detSnap.identity.serialNumber)),
+        detState);
 }
 
 void DeviceModule::triggerAsyncFaultReset() {
@@ -552,7 +722,9 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
         }
         if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
         if (scan_ && scan_->isVisible()) scan_->refreshFromRuntime();
+        if (deviceMgmt_ && deviceMgmt_->isVisible()) deviceMgmt_->refreshFromRuntime();
         if (safetyBanner_) safetyBanner_->refreshFromRuntime();
+        updateDeviceStatusPills();
     }
 
     std::optional<acq::PreviewImagePacket> latest;
@@ -725,6 +897,49 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         registered_ &= context.addCommand(QStringLiteral("ct.device.") + item.first,
             toggle, {QCoreApplication::translate("CtStudio", "Workspace"), grpDock, CommandSize::Small, {}, QString::fromLatin1(pages::kWorkspace)});
     }
+
+    registered_ &= context.addDocumentType({
+        QStringLiteral("ct.device_manager"),
+        [this](const QJsonObject &, QWidget *parent) -> QWidget * {
+            auto *page = new DeviceManagementPage(runtime_, parent);
+            page->onStatusFeedback = [this](const QString &msg, bool err) {
+                detail::reportModuleStatus(shell_, msg, err);
+                refreshPanelsAndLiveStream(nullptr, true);
+            };
+            page->onOpenS300Advanced = [this](int tab) { openXRayWorXDialog(tab); };
+            page->onOpenVarexAdvanced = [this](int tab) { openVarex4343Dialog(tab); };
+            deviceMgmt_ = page;
+            return page;
+        },
+        [](QWidget *) { return QJsonObject{}; },
+        {},
+        [](QWidget *) { return false; }
+    });
+
+    shell_.addStatusPill(QStringLiteral("dev.plc"), false, true);
+    shell_.addStatusPill(QStringLiteral("dev.source"), false, true);
+    shell_.addStatusPill(QStringLiteral("dev.detector"), false, true);
+    shell_.setStatusPillClickHandler(QStringLiteral("dev.plc"), [this]() { openDeviceManagementPage(0); });
+    shell_.setStatusPillClickHandler(QStringLiteral("dev.source"), [this]() { openDeviceManagementPage(1); });
+    shell_.setStatusPillClickHandler(QStringLiteral("dev.detector"), [this]() { openDeviceManagementPage(2); });
+
+    auto *devMgmtAction = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "Device Manager"),
+        QStringLiteral("plug_connected"));
+    QObject::connect(devMgmtAction, &QAction::triggered, shell_.window(), [this]() {
+        openDeviceManagementPage(0);
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.device.management"), devMgmtAction,
+        {pDevice, QCoreApplication::translate("CtStudio", "Devices"), CommandSize::Large, {}, idDevice});
+
+    auto *ctInitAction = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "CT Init"),
+        QStringLiteral("my_location"));
+    QObject::connect(ctInitAction, &QAction::triggered, shell_.window(), [this]() {
+        triggerAsyncCtInit();
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.motion.ct_init"), ctInitAction,
+        {pDevice, QCoreApplication::translate("CtStudio", "Devices"), CommandSize::Large, {}, idDevice});
 
     auto *refresh = detail::makeModuleAction(
         shell_.window(), QCoreApplication::translate("CtStudio", "Refresh Panels"), QStringLiteral("arrow_sync"),

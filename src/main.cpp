@@ -423,6 +423,23 @@ int main(int argc, char *argv[]) {
                 std::filesystem::path(parser.value(varexWorkDirOption).toStdWString());
     }
     ct::acq::AcquisitionRuntime runtime(runtimeOptions);
+    if (!takingSnapshot) {
+        const int startupRoleIdx = ct::AppSettings::instance().defaultStartupRole();
+        if (startupRoleIdx > 0) {
+            const auto targetRole = (startupRoleIdx == 2)
+                                        ? ct::acq::UserRole::Admin
+                                        : ct::acq::UserRole::MaintenanceEngineer;
+            std::string authErr;
+            if (runtime.auth().applyStartupDefaultRole(targetRole, &authErr)) {
+                runtime.alarms().recordAudit(
+                    targetRole, "RBAC", "SYSTEM", {},
+                    runtime.devices().nextCommandId(), "startupAutoLogin",
+                    "Applied configured startup default role: " +
+                        std::string(ct::acq::toString(targetRole)),
+                    true);
+            }
+        }
+    }
 
     advanceSplash(42, QCoreApplication::translate("CtStudio", "Scanning and verifying pure C ABI extension plugins..."));
     {

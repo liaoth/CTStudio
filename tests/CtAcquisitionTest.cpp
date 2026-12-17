@@ -17,6 +17,7 @@
 #include <QScopeGuard>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -1745,7 +1746,7 @@ TEST(CtAcquisition, SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery) {
     EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
     ASSERT_NE(banner->beamOffButton(), nullptr);
     ASSERT_NE(banner->faultResetButton(), nullptr);
-    EXPECT_FALSE(banner->faultResetButton()->isVisible());
+    EXPECT_FALSE(banner->faultResetButton()->isEnabled());
 
     shell.window()->resize(1100, 700);
     shell.window()->show();
@@ -1783,6 +1784,7 @@ TEST(CtAcquisition, SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery) {
     banner->refreshFromRuntime();
     EXPECT_EQ(banner->bannerState(), QStringLiteral("fault"));
     EXPECT_TRUE(banner->faultResetButton()->isVisible());
+    EXPECT_TRUE(banner->faultResetButton()->isEnabled());
 
     // Restore interlock and click async fault reset
     env.rt->safetyAdapter().setDoorClosedAndLocked(true);
@@ -1796,7 +1798,7 @@ TEST(CtAcquisition, SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery) {
     EXPECT_EQ(env.rt->devices().systemState(), SystemState::Idle);
     banner->refreshFromRuntime();
     EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
-    EXPECT_FALSE(banner->faultResetButton()->isVisible());
+    EXPECT_FALSE(banner->faultResetButton()->isEnabled());
 }
 
 TEST(CtAcquisitionTest, RbacAuthLockoutAuditBindingAndPrivilegeEnforcement) {
@@ -3538,6 +3540,54 @@ TEST(CtAcquisition, FrameworkAuditRound2RegressionFixes) {
     ASSERT_TRUE(rt.devices().selectS600Focus(FocalSpot::Large).ok());
     ASSERT_TRUE(rt.devices().setSourceParameters(SourceId::S600, 450.0, 3000.0).ok());
     EXPECT_DOUBLE_EQ(rt.s600().snapshot().demandMicroAmp, 3000.0);
+}
+
+TEST(CtAcquisition, UnifiedDeviceManagementStartupRoleAnd14SlotFilter) {
+    TestEnv env;
+    ASSERT_TRUE(env.rt->auth().applyStartupDefaultRole(UserRole::MaintenanceEngineer));
+    EXPECT_EQ(env.rt->auth().currentRole(), UserRole::MaintenanceEngineer);
+    EXPECT_FALSE(env.rt->auth().isLocked());
+    env.rt->auth().lockSession();
+    EXPECT_TRUE(env.rt->auth().isLocked());
+    ASSERT_TRUE(env.rt->auth().applyStartupDefaultRole(UserRole::Admin));
+    EXPECT_EQ(env.rt->auth().currentRole(), UserRole::Admin);
+    EXPECT_FALSE(env.rt->auth().isLocked());
+
+    workbench::ApplicationInfo info{
+        QStringLiteral("ctstudio-test"), QStringLiteral("unified-mgmt-test"),
+        QStringLiteral("CTStudio Test"), QStringLiteral("1.0"), QStringLiteral("ct.image")};
+    workbench::WorkbenchShell shell(info);
+    ct::DeviceModule devMod(shell, env.rt.get());
+    ASSERT_TRUE(shell.registerModule(devMod));
+
+    shell.window()->resize(1280, 720);
+    shell.window()->show();
+    QApplication::processEvents();
+    devMod.openDeviceManagementPage(1);
+    ASSERT_NE(devMod.deviceManagementPage(), nullptr);
+    EXPECT_NE(shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.plc")), nullptr);
+    EXPECT_NE(shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.source")), nullptr);
+    EXPECT_NE(shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.detector")), nullptr);
+
+    ASSERT_TRUE(shell.showPanel(QStringLiteral("panel.source"), false));
+    QApplication::processEvents();
+    auto *srcCombo = shell.window()->findChild<QComboBox *>(QStringLiteral("SourceFilterCombo"));
+    ASSERT_NE(srcCombo, nullptr);
+    EXPECT_EQ(srcCombo->count(), 14);
+
+    ASSERT_TRUE(shell.showPanel(QStringLiteral("panel.detector"), false));
+    QApplication::processEvents();
+    EXPECT_NE(shell.window()->findChild<QPushButton *>(QStringLiteral("DetectorCalAllBtn")), nullptr);
+    EXPECT_NE(shell.window()->findChild<QPushButton *>(QStringLiteral("DetectorCalOffsetBtn")), nullptr);
+    EXPECT_NE(shell.window()->findChild<QPushButton *>(QStringLiteral("DetectorCalGainBtn")), nullptr);
+    EXPECT_NE(shell.window()->findChild<QPushButton *>(QStringLiteral("DetectorCalDefectBtn")), nullptr);
+
+    ASSERT_TRUE(env.rt->devices().initializeCtPosition().ok());
+    const auto ms = env.rt->motionAdapter().snapshot();
+    EXPECT_NEAR(ms.axis(AxisId::DZ)->position, -863.31, 0.05);
+    EXPECT_NEAR(ms.axis(AxisId::SZ)->position, -862.01, 0.05);
+    EXPECT_NEAR(ms.axis(AxisId::TX)->position, -201.53, 0.05);
+    EXPECT_NEAR(ms.axis(AxisId::DX)->position, -341.04, 0.05);
 }
 
 } // namespace

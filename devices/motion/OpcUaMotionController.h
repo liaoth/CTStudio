@@ -21,6 +21,7 @@ struct OpcUaMotionOptions {
     bool anonymousAuthentication = false;
     double commissioningSpeedLimit = 0.5; // Linear mm/s.
     double trSpeedLimitDegPerSecond = 0.5;
+    double tgSpeedLimitDegPerSecond = 5.0; // Filter wheel TG rotary axis (°/s, max 20).
     bool trFullRotationEnabled = false; // Explicit confirmation of full-turn mechanical travel.
     std::filesystem::path diagnosticLogPath;
     // Explicit constructor-only seam. Never exposed by deployment JSON or CLI.
@@ -56,6 +57,8 @@ public:
     CommandResult disconnect();
     CommandResult move(AxisId axis, double value, double speed, bool relative,
                        const CommandRequest &request);
+    CommandResult moveSimultaneous(const std::vector<std::pair<AxisId, double>> &targets,
+                                   double speed, const CommandRequest &request);
     CommandResult moveTrModulo(double angleDeg, double speed,
                                const CommandRequest &request);
     CommandResult jogStart(AxisId axis, int direction, double speed,

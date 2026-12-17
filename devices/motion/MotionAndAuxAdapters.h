@@ -44,6 +44,9 @@ public:
                                const CommandRequest &req) override;
     CommandResult moveTrModulo(double angleDeg, double speed,
                                const CommandRequest &req) override;
+    CommandResult moveAxesSimultaneous(
+        const std::vector<std::pair<AxisId, double>> &targets, double speed,
+        const CommandRequest &req) override;
 
     CommandResult prepareSzDzTrajectory(const SzDzLinkageTrajectory &traj,
                                         const CommandRequest &req) override;
@@ -59,6 +62,8 @@ public:
     CommandResult resetFault(const CommandRequest &req) override;
     CommandResult setManualSzDzCoupling(bool enabled, const CommandRequest &req) override;
     void setPlcSafetyCallback(std::function<void(const MotionSnapshot &)> callback);
+    std::optional<OpcUaMotionOptions> currentOpcUaOptions() const;
+    CommandResult reconfigureOpcUa(std::optional<OpcUaMotionOptions> opcUa);
 
     // Fault injection for T04 / T10 / T11
     void injectSzDzSyncDeviation(double extraErrorMm);
@@ -104,6 +109,7 @@ public:
     CommandResult selectSlot(int slotIndex, const CommandRequest &req) override;
     CommandResult resetFault(const CommandRequest &req) override;
 
+    void attachMotionController(IMotionController *motion, double tgSpeedDegPerSec = 5.0);
     void injectSlotJam(bool jammed);
 
 private:

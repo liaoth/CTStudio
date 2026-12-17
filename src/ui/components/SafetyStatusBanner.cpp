@@ -151,22 +151,31 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     faultResetBtn_->setObjectName(QStringLiteral("SafetyFaultResetBtn"));
     faultResetBtn_->setProperty("variant", QStringLiteral("secondary"));
     faultResetBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    faultResetBtn_->setVisible(false);
+    faultResetBtn_->setVisible(true);
     faultResetBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Attempt to reset FaultLocked latch after confirming interlock recovery"));
     connect(faultResetBtn_, &QPushButton::clicked, this, [this]() {
         if (onRequestFaultReset) onRequestFaultReset();
     });
     row->addWidget(faultResetBtn_);
 
-    beamOffBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Beam Off (F12)"), this);
+    beamOffBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "E-Stop (F12)"), this);
     beamOffBtn_->setObjectName(QStringLiteral("SafetyBeamOffBtn"));
     ui::styleStopButton(beamOffBtn_);
     beamOffBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    beamOffBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Software beam-off command (F12), not a hardware E-Stop circuit"));
+    beamOffBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Software E-Stop (F12): shut down X-ray sources, stop detector capture, and halt all motion axes"));
     connect(beamOffBtn_, &QPushButton::clicked, this, [this]() {
         if (onRequestBeamOff) onRequestBeamOff();
     });
     row->addWidget(beamOffBtn_);
+
+    // Minimal top-right title bar: keep only Account, Lock, Fault Reset, and Software E-Stop.
+    for (QWidget *hidden : {static_cast<QWidget *>(led_), static_cast<QWidget *>(emissionBadge_),
+                            static_cast<QWidget *>(modeBadge_), static_cast<QWidget *>(pairLabel_),
+                            static_cast<QWidget *>(interlockBadge_), static_cast<QWidget *>(plcStatus_),
+                            static_cast<QWidget *>(stateLabel_), static_cast<QWidget *>(readoutLabel_),
+                            static_cast<QWidget *>(detailLabel_)}) {
+        if (hidden) hidden->setVisible(false);
+    }
 
     refreshFromRuntime();
 }
@@ -221,7 +230,6 @@ void SafetyStatusBanner::refreshFromRuntime() {
     if (!runtime_ || refreshing_) return;
     QScopedValueRollback<bool> refreshGuard(refreshing_, true);
     auto &dm = runtime_->devices();
-    const auto pair = dm.activePair();
     const auto sysState = dm.systemState();
     const auto gate = dm.evaluateRuntimeSafetyGate();
     const auto srcSnap = dm.activeSource() ? dm.activeSource()->snapshot() : acq::SourceSnapshot{};
@@ -264,106 +272,21 @@ void SafetyStatusBanner::refreshFromRuntime() {
     };
 
     bool layoutChanged = false;
-    setHiddenFlag(led_, true, layoutChanged);
-    setHiddenFlag(modeBadge_, true, layoutChanged);
-    setHiddenFlag(interlockBadge_, true, layoutChanged);
-    setHiddenFlag(readoutLabel_, true, layoutChanged);
+    // Title bar top-right intentionally displays only Account/Role, Lock, Fault Reset, and Software E-Stop.
+    setHiddenFlag(led_, false, layoutChanged);
+    setHiddenFlag(emissionBadge_, false, layoutChanged);
+    setHiddenFlag(modeBadge_, false, layoutChanged);
+    setHiddenFlag(pairLabel_, false, layoutChanged);
+    setHiddenFlag(interlockBadge_, false, layoutChanged);
+    setHiddenFlag(plcStatus_, false, layoutChanged);
+    setHiddenFlag(stateLabel_, false, layoutChanged);
+    setHiddenFlag(readoutLabel_, false, layoutChanged);
+    setHiddenFlag(detailLabel_, false, layoutChanged);
     setHiddenFlag(roleButton_, true, layoutChanged);
+    setHiddenFlag(faultResetBtn_, true, layoutChanged);
     setHiddenFlag(beamOffBtn_, true, layoutChanged);
 
-    if (nextBannerState == QStringLiteral("xray")) {
-        ui::setTextIfChanged(emissionBadge_, QCoreApplication::translate("CtStudio", "X-RAY ON · EMISSION ACTIVE"));
-        setHiddenFlag(emissionBadge_, true, layoutChanged);
-    } else if (nextBannerState == QStringLiteral("fault")) {
-        const QString badgeTxt =
-            xrayOn ? QCoreApplication::translate("CtStudio", "X-RAY ON · INTERLOCK FAULT")
-                   : (sysState == acq::SystemState::FaultLocked
-                          ? QCoreApplication::translate("CtStudio", "Fault Locked")
-                          : QCoreApplication::translate("CtStudio", "Interlock Blocked"));
-        ui::setTextIfChanged(emissionBadge_, badgeTxt);
-        setHiddenFlag(emissionBadge_, true, layoutChanged);
-    } else {
-        setHiddenFlag(emissionBadge_, false, layoutChanged);
-    }
-
-    ui::setTextIfChanged(modeBadge_, sim ? QCoreApplication::translate("CtStudio", "SIM")
-                                         : QCoreApplication::translate("CtStudio", "REAL"));
-    ui::setToolTipIfChanged(modeBadge_,
-                            sim ? QCoreApplication::translate("CtStudio", "Simulated device mode: cannot substitute for real hardware or safety interlock acceptance")
-                                : QCoreApplication::translate("CtStudio", "Real hardware mode: S/N %1")
-                                      .arg(QString::fromStdString(srcSnap.identity.serialNumber)));
-    setDynamicPropertyIfChanged(modeBadge_, "modeKind",
-                                sim ? QStringLiteral("sim") : QStringLiteral("real"));
-
-    ui::setTextIfChanged(pairLabel_, pairDisplayName(pair));
-    ui::setToolTipIfChanged(pairLabel_, QString::fromLatin1(acq::toString(pair)));
-
-    const bool gateOk = gate.ok();
-    ui::setTextIfChanged(interlockBadge_,
-                         gateOk ? QCoreApplication::translate("CtStudio", "Interlock OK")
-                                : QCoreApplication::translate("CtStudio", "Interlock Blocked"));
-    ui::setToolTipIfChanged(interlockBadge_,
-                            gateOk ? QCoreApplication::translate("CtStudio", "Safety interlocks OK (Door · E-Stop · Cooling normal)")
-                                   : QString::fromUtf8(gate.message.c_str()));
-    setDynamicPropertyIfChanged(interlockBadge_, "interlockState",
-                                gateOk ? QStringLiteral("ready") : QStringLiteral("fault"));
-    if (motion.plcSafety.configured) {
-        ui::setTextIfChanged(
-            modeBadge_,
-            sim ? QCoreApplication::translate("CtStudio", "PLC 实机 / 射线源模拟")
-                : QCoreApplication::translate("CtStudio", "PLC 实机 / 射线源实机"));
-        ui::setToolTipIfChanged(
-            modeBadge_,
-            QCoreApplication::translate(
-                "CtStudio",
-                "运动与门／门钥匙／急停／总联锁来自真实 PLC；射线源与探测器按各自配置运行。"));
-        if (gateOk) {
-            ui::setTextIfChanged(
-                interlockBadge_,
-                QCoreApplication::translate("CtStudio", "PLC 总联锁生效"));
-            ui::setToolTipIfChanged(
-                interlockBadge_,
-                QCoreApplication::translate(
-                    "CtStudio",
-                    "PLC 门／门钥匙／急停／总联锁（Q_42KA02_1）已接入 ISafetyMonitor 参与出束门控（叠加射线源本体冷却与联锁检查）。"));
-        }
-    }
-
-    const QString stateTxt = sysStateDisplayName(sysState);
-    ui::setTextIfChanged(stateLabel_, stateTxt);
-    const bool showStateLabel = !( !emissionBadge_->isHidden() && emissionBadge_->text() == stateTxt );
-    setHiddenFlag(stateLabel_, showStateLabel, layoutChanged);
-
-    const QString readout = QStringLiteral("%1 kV · %2 µA")
-                                .arg(srcSnap.actualKv, 0, 'f', 1)
-                                .arg(srcSnap.actualMicroAmp, 0, 'f', 1);
-    ui::setTextIfChanged(readoutLabel_, readout);
-
     const bool compact = property("compactBanner").toBool();
-    setHiddenFlag(pairLabel_, !compact, layoutChanged);
-
-    QString detailText;
-    if (!gateOk) {
-        detailText = QString::fromUtf8(gate.message.c_str());
-    } else if (sysState == acq::SystemState::FaultLocked) {
-        detailText = QCoreApplication::translate("CtStudio", "System is fault-locked; reset after confirming safety recovery");
-    } else if (xrayOn) {
-        detailText = QCoreApplication::translate("CtStudio", "HV emission active · Click button on right or press F12 for Beam Off");
-    }
-    if (faulted) {
-        const QString elidedDetail = detailLabel_->fontMetrics().elidedText(
-            detailText, Qt::ElideRight, compact ? 110 : 160);
-        ui::setTextIfChanged(detailLabel_, elidedDetail);
-        setHiddenFlag(detailLabel_, !elidedDetail.isEmpty(), layoutChanged);
-    } else {
-        if (!detailLabel_->text().isEmpty()) detailLabel_->clear();
-        setHiddenFlag(detailLabel_, false, layoutChanged);
-    }
-    ui::setToolTipIfChanged(led_, detailText.isEmpty() ? stateTxt : detailText);
-    ui::setToolTipIfChanged(emissionBadge_, detailText);
-    ui::setToolTipIfChanged(detailLabel_, detailText);
-    ui::setToolTipIfChanged(stateLabel_, detailText);
-
     const bool locked = runtime_->auth().isLocked();
     const auto userId = QString::fromStdString(dm.currentUserId());
     const QString fullRoleText = locked
@@ -385,16 +308,20 @@ void SafetyStatusBanner::refreshFromRuntime() {
     ui::setTextIfChanged(lockBtn_, QCoreApplication::translate("CtStudio", "Lock"));
     setHiddenFlag(lockBtn_, showLock, layoutChanged);
 
-    const bool showReset = (sysState == acq::SystemState::FaultLocked);
+    const bool canReset = (sysState == acq::SystemState::FaultLocked) || !gate.ok();
     ui::setTextIfChanged(faultResetBtn_, QCoreApplication::translate("CtStudio", "Reset Fault"));
-    setHiddenFlag(faultResetBtn_, showReset, layoutChanged);
+    ui::setToolTipIfChanged(
+        faultResetBtn_,
+        canReset ? QCoreApplication::translate("CtStudio", "Attempt to reset FaultLocked latch after confirming interlock recovery: %1")
+                       .arg(QString::fromUtf8(gate.message.c_str()))
+                 : QCoreApplication::translate("CtStudio", "System healthy — no fault latch to reset"));
+    ui::setEnabledIfChanged(faultResetBtn_, canReset && !faultResetBusy_);
 
-    const QString fullBeamOff = QCoreApplication::translate("CtStudio", "Beam Off (F12)");
+    const QString fullBeamOff = QCoreApplication::translate("CtStudio", "E-Stop (F12)");
     ui::setTextIfChanged(beamOffBtn_, fullBeamOff);
-    ui::setEnabledIfChanged(faultResetBtn_, !faultResetBusy_);
     ui::setEnabledIfChanged(beamOffBtn_, !beamOffBusy_);
 
-    // Priority-ordered width shedding: always preserve Beam Off & Fault Reset within titlebar budget.
+    // Priority-ordered width shedding: always preserve E-Stop & Fault Reset within titlebar budget.
     const int maxBudget = property("titleBarMaxWidth").toInt();
     if (maxBudget > 0) {
         auto currentLayoutWidth = [this]() {
@@ -417,25 +344,9 @@ void SafetyStatusBanner::refreshFromRuntime() {
             }
         };
 
-        shedWidget(detailLabel_);
-        shedWidget(pairLabel_);
-        shedWidget(modeBadge_);
-        shedWidget(stateLabel_);
-        shedWidget(interlockBadge_);
-        shedWidget(plcStatus_);
-        if (!xrayOn) {
-            shedWidget(readoutLabel_);
-        }
         shedText(lockBtn_);
         shedText(roleButton_);
-        if (xrayOn) {
-            shedWidget(readoutLabel_);
-        }
         shedWidget(lockBtn_);
-        shedWidget(roleButton_);
-        shedWidget(emissionBadge_);
-        shedWidget(led_);
-
         if (currentLayoutWidth() > maxBudget) {
             const QString compactBeamOff = fullBeamOff.section(QStringLiteral(" ("), 0, 0);
             if (!compactBeamOff.isEmpty() && beamOffBtn_->text() != compactBeamOff) {
@@ -443,6 +354,7 @@ void SafetyStatusBanner::refreshFromRuntime() {
                 layoutChanged = true;
             }
         }
+        shedWidget(roleButton_);
     }
 
     if (bannerChanged || layoutChanged) {

@@ -41,6 +41,7 @@ class ScanRecipePanel;
 class AutoExposureDialog;
 class Varex4343Dialog;
 class XRayWorXDialog;
+class DeviceManagementPage;
 class AlarmPanel;
 class TaskQueuePanel;
 class LogPanel;
@@ -164,6 +165,8 @@ public:
     void triggerStartupD4343AutoConnect();
     void openXRayWorXDialog(int tabIndex = 0);
     XRayWorXDialog *xrayWorxDialog() const;
+    void openDeviceManagementPage(int tabIndex = 0);
+    DeviceManagementPage *deviceManagementPage() const;
     void triggerStartupS300AutoConnect();
     void triggerStartupMotionAutoConnect();
     bool tryAcquireHardwareInstanceLock(const QString &lockFilePath = QString());
@@ -172,6 +175,8 @@ public:
 private:
     void triggerAsyncBeamOff();
     void triggerAsyncFaultReset();
+    void triggerAsyncCtInit();
+    void updateDeviceStatusPills();
     void openAccountLoginDialog();
     void lockAuthSession();
     workbench::WorkbenchShell &shell_;
@@ -185,12 +190,14 @@ private:
     std::atomic<bool> startupConnectInFlight_{false};
     std::atomic<bool> startupS300InFlight_{false};
     std::atomic<bool> startupMotionInFlight_{false};
+    std::atomic<bool> ctInitInFlight_{false};
     std::thread switchWorker_;
     std::thread beamOffWorker_;
     std::thread faultResetWorker_;
     std::thread startupConnectWorker_;
     std::thread startupS300Worker_;
     std::thread startupMotionWorker_;
+    std::thread ctInitWorker_;
     std::unique_ptr<QLockFile> hardwareInstanceLock_;
     QPointer<QTimer> pollTimer_;
     QPointer<QObject> userActivityFilter_;
@@ -204,6 +211,7 @@ private:
     QPointer<AutoExposureDialog> aeos_;
     QPointer<Varex4343Dialog> varex4343_;
     QPointer<XRayWorXDialog> xrayWorx_;
+    QPointer<DeviceManagementPage> deviceMgmt_;
 };
 
 class LogModule final : public workbench::IWorkbenchModule {

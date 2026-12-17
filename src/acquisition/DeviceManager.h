@@ -123,10 +123,12 @@ public:
     CommandResult manualXRayOffAll();
     CommandResult emergencyStopAll(const std::string &reason);
 
-    // Manual motion operations (locked during active acquisition!)
+    // Manual motion operations (permitted when Idle OR during non-motion acquisition such as Live/DR)
+    bool canManualMotionOperate() const;
     CommandResult moveAxisAbsolute(AxisId axis, double targetPos, double speed);
     CommandResult moveAxisRelative(AxisId axis, double delta, double speed);
     CommandResult moveTrModulo(double angleDeg, double speed);
+    CommandResult initializeCtPosition();
     CommandResult connectMotionOnly();
     CommandResult disconnectMotionOnly();
     CommandResult resetMotionFaults();

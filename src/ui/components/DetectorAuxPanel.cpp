@@ -10,6 +10,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QPushButton>
 #include <QScrollArea>
@@ -62,8 +63,8 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
     auto *body = new QWidget;
     body->setObjectName(QStringLiteral("StatusPanel"));
     auto *layout = new QVBoxLayout(body);
-    ui::bindStandardLayout(layout);
-    layout->setSpacing(4);
+    layout->setContentsMargins(8, 4, 8, 4);
+    layout->setSpacing(3);
 
     layout->addWidget(ui::buildPanelHeader(
         QCoreApplication::translate("CtStudio", "Detector & Auxiliaries"),
@@ -95,32 +96,12 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
     sumCol->addWidget(detCountsLabel_);
     layout->addWidget(detSummaryTile_);
 
-    // Detector quick action bar
-    auto *connRow = new QHBoxLayout;
-    connRow->setContentsMargins(0, 0, 0, 0);
-    connRow->setSpacing(4);
-    detConnectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Connect"), body);
-    detConnectBtn_->setProperty("variant", QStringLiteral("secondary"));
-    detRefreshBtn_ = new QPushButton(body);
-    IconManager::instance().bind(detRefreshBtn_, QStringLiteral("arrow_sync"), 16);
-    detRefreshBtn_->setProperty("variant", QStringLiteral("secondary"));
-    detRefreshBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Refresh"));
-    detRefreshBtn_->setFixedWidth(30);
-    varexCenterBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "4343HE Center"), body);
-    IconManager::instance().bind(varexCenterBtn_, QStringLiteral("wrench"), 16);
-    varexCenterBtn_->setProperty("variant", QStringLiteral("secondary"));
-    varexCenterBtn_->setMinimumWidth(0);
-    connRow->addWidget(detConnectBtn_);
-    connRow->addWidget(detRefreshBtn_);
-    connRow->addWidget(varexCenterBtn_, 1);
-    layout->addLayout(connRow);
-
-    // Varex 4343HE quick acquisition & mode control card (hidden on DLINE pairs)
+    // Varex 4343HE quick acquisition & mode control card (Connect/Config live in Device Management Page)
     varexCard_ = new QFrame(body);
     varexCard_->setObjectName(QStringLiteral("PanelCard"));
     auto *varexCol = new QVBoxLayout(varexCard_);
-    varexCol->setContentsMargins(0, 4, 0, 0);
-    varexCol->setSpacing(4);
+    varexCol->setContentsMargins(0, 2, 0, 0);
+    varexCol->setSpacing(3);
 
     auto *modeRow = new QHBoxLayout;
     modeRow->setContentsMargins(0, 0, 0, 0);
@@ -137,7 +118,7 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
     auto *rtGrid = new QGridLayout;
     rtGrid->setContentsMargins(0, 0, 0, 0);
     rtGrid->setHorizontalSpacing(8);
-    rtGrid->setVerticalSpacing(3);
+    rtGrid->setVerticalSpacing(2);
     auto *rateLbl = new QLabel(QCoreApplication::translate("CtStudio", "Frame Rate"), varexCard_);
     rateLbl->setObjectName(QStringLiteral("PanelField"));
     auto *trigLbl = new QLabel(QCoreApplication::translate("CtStudio", "Trigger"), varexCard_);
@@ -181,7 +162,7 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
     auto *capGrid = new QGridLayout;
     capGrid->setContentsMargins(0, 0, 0, 0);
     capGrid->setHorizontalSpacing(6);
-    capGrid->setVerticalSpacing(4);
+    capGrid->setVerticalSpacing(3);
     captureFramesSpin_ = new QSpinBox(varexCard_);
     captureFramesSpin_->setRange(1, 500);
     captureFramesSpin_->setValue(1);
@@ -263,82 +244,65 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
     colCol->addLayout(colRow);
     layout->addWidget(colCard_);
 
-    // Context-sensitive Auxiliary Card B: S300 Filter (HIDDEN when S600 is active!)
-    filterCard_ = new QFrame(body);
-    filterCard_->setObjectName(QStringLiteral("PanelCard"));
-    auto *fltCol = new QVBoxLayout(filterCard_);
-    fltCol->setContentsMargins(0, 4, 0, 0);
-    fltCol->setSpacing(3);
+    // Detector Calibration Card (One-Click All + Individual Offset / Gain / Defect)
+    calCard_ = new QFrame(body);
+    calCard_->setObjectName(QStringLiteral("PanelCard"));
+    auto *calCol = new QVBoxLayout(calCard_);
+    calCol->setContentsMargins(0, 2, 0, 0);
+    calCol->setSpacing(3);
 
-    auto *fltHead = new QHBoxLayout;
-    fltHead->setContentsMargins(0, 0, 0, 0);
-    auto *fltTitle = new QLabel(QCoreApplication::translate("CtStudio", "Filter (FILTER300)"), filterCard_);
-    fltTitle->setObjectName(QStringLiteral("SectionHeading"));
-    filterActualChip_ = new QLabel(QCoreApplication::translate("CtStudio", "Slot 1"), filterCard_);
-    filterActualChip_->setObjectName(QStringLiteral("StatusChip"));
-    fltHead->addWidget(fltTitle);
-    fltHead->addStretch(1);
-    fltHead->addWidget(filterActualChip_);
-    fltCol->addLayout(fltHead);
+    auto *calHead = new QHBoxLayout;
+    calHead->setContentsMargins(0, 0, 0, 0);
+    auto *calTitle = new QLabel(QCoreApplication::translate("CtStudio", "Detector Calibration"), calCard_);
+    calTitle->setObjectName(QStringLiteral("SectionHeading"));
+    calHead->addWidget(calTitle);
+    calHead->addStretch(1);
+    calCancelBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Cancel"), calCard_);
+    calCancelBtn_->setObjectName(QStringLiteral("DetectorCalCancelBtn"));
+    calCancelBtn_->setProperty("variant", QStringLiteral("secondary"));
+    calCancelBtn_->setEnabled(false);
+    calHead->addWidget(calCancelBtn_);
+    calCol->addLayout(calHead);
 
-    auto *fltRow = new QHBoxLayout;
-    fltRow->setContentsMargins(0, 0, 0, 0);
-    fltRow->setSpacing(6);
-    filterCombo_ = new QComboBox(filterCard_);
-    detail::panels::configureFlexibleCombo(filterCombo_);
-    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 0 · None (Air)"), 0);
-    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 1 · 0.5 mm Al"), 1);
-    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 2 · 0.5 mm Cu"), 2);
-    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 3 · 1.0 mm Cu"), 3);
-    filterCombo_->addItem(QCoreApplication::translate("CtStudio", "Slot 4 · 1.0 mm Sn"), 4);
-    filterCombo_->setCurrentIndex(1);
-    filterApplyBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply"), filterCard_);
-    filterApplyBtn_->setProperty("variant", QStringLiteral("secondary"));
-    fltRow->addWidget(filterCombo_, 1);
-    fltRow->addWidget(filterApplyBtn_);
-    fltCol->addLayout(fltRow);
-    layout->addWidget(filterCard_);
+    calAllBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "One-Click Full Calibration"), calCard_);
+    calAllBtn_->setObjectName(QStringLiteral("DetectorCalAllBtn"));
+    calAllBtn_->setProperty("variant", QStringLiteral("primary"));
+    IconManager::instance().bind(calAllBtn_, QStringLiteral("sparkle"), 16);
+    calAllBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Run Offset (dark) -> X-ray ON Gain + Defect -> X-ray OFF -> Enable all corrections"));
+    calCol->addWidget(calAllBtn_);
+
+    auto *calRow = new QHBoxLayout;
+    calRow->setContentsMargins(0, 0, 0, 0);
+    calRow->setSpacing(4);
+    calOffsetBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Offset"), calCard_);
+    calOffsetBtn_->setObjectName(QStringLiteral("DetectorCalOffsetBtn"));
+    calOffsetBtn_->setProperty("variant", QStringLiteral("secondary"));
+    calGainBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Gain"), calCard_);
+    calGainBtn_->setObjectName(QStringLiteral("DetectorCalGainBtn"));
+    calGainBtn_->setProperty("variant", QStringLiteral("secondary"));
+    calDefectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Defect"), calCard_);
+    calDefectBtn_->setObjectName(QStringLiteral("DetectorCalDefectBtn"));
+    calDefectBtn_->setProperty("variant", QStringLiteral("secondary"));
+    calRow->addWidget(calOffsetBtn_, 1);
+    calRow->addWidget(calGainBtn_, 1);
+    calRow->addWidget(calDefectBtn_, 1);
+    calCol->addLayout(calRow);
+
+    calStatusLabel_ = new QLabel(
+        QCoreApplication::translate("CtStudio", "Idle · Ready for full or single-step calibration"),
+        calCard_);
+    calStatusLabel_->setObjectName(QStringLiteral("MetricTileSub"));
+    calStatusLabel_->setWordWrap(true);
+    calCol->addWidget(calStatusLabel_);
+    layout->addWidget(calCard_);
 
     layout->addStretch(1);
     auto *detScroll = ui::wrapScrollableBody(body, this);
     detScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    detScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     outer->addWidget(detScroll);
 
     // Signal connections
-    connect(detConnectBtn_, &QPushButton::clicked, this, [this]() {
-        if (!runtime_) return;
-        const auto detId = acq::pairDetector(runtime_->devices().activePair());
-        auto *det = runtime_->devices().detector(detId);
-        if (!det) return;
-        const bool isDisconnected = (det->snapshot().connection == acq::ConnectionState::Disconnected);
-        if (isDisconnected) {
-            runAsyncOp(
-                QCoreApplication::translate("CtStudio", "Connecting detector..."),
-                [rt = runtime_, detId]() { return rt->devices().connectDetector(detId); },
-                QCoreApplication::translate("CtStudio", "Detector connected"));
-        } else {
-            runAsyncOp(
-                QCoreApplication::translate("CtStudio", "Disconnecting detector..."),
-                [rt = runtime_, detId]() { return rt->devices().disconnectDetector(detId); },
-                QCoreApplication::translate("CtStudio", "Detector disconnected"));
-        }
-    });
-
-    connect(detRefreshBtn_, &QPushButton::clicked, this, [this]() {
-        if (!runtime_) return;
-        const auto detId = acq::pairDetector(runtime_->devices().activePair());
-        runAsyncOp(
-            QCoreApplication::translate("CtStudio", "Querying detector capabilities..."),
-            [rt = runtime_, detId]() { return rt->devices().queryDetector(detId); },
-            QCoreApplication::translate("CtStudio", "Detector status refreshed"));
-    });
-
-    connect(varexCenterBtn_, &QPushButton::clicked, this, [this]() {
-        if (onOpenVarexCenter) {
-            onOpenVarexCenter();
-        }
-    });
-
     connect(detModeCombo_, &QComboBox::currentIndexChanged, this, [this](int) {
         if (!runtime_) return;
         syncSelectedModeConstraints(runtime_->d4343().snapshot());
@@ -411,13 +375,23 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
             QCoreApplication::translate("CtStudio", "COL600 collimator aperture in position"));
     });
 
-    connect(filterApplyBtn_, &QPushButton::clicked, this, [this]() {
+    connect(calAllBtn_, &QPushButton::clicked, this, [this]() {
+        startCalibrationWorkflow(true, true, true, QCoreApplication::translate("CtStudio", "Full Calibration (Offset + Gain + Defect)"));
+    });
+    connect(calOffsetBtn_, &QPushButton::clicked, this, [this]() {
+        startCalibrationWorkflow(true, false, false, QCoreApplication::translate("CtStudio", "Offset Calibration"));
+    });
+    connect(calGainBtn_, &QPushButton::clicked, this, [this]() {
+        startCalibrationWorkflow(false, true, false, QCoreApplication::translate("CtStudio", "Gain Calibration"));
+    });
+    connect(calDefectBtn_, &QPushButton::clicked, this, [this]() {
+        startCalibrationWorkflow(false, true, true, QCoreApplication::translate("CtStudio", "Defect Map Calibration"));
+    });
+    connect(calCancelBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
-        const int slot = filterCombo_->currentData().toInt();
-        runAsyncOp(
-            QCoreApplication::translate("CtStudio", "Switching FILTER300 filter slot..."),
-            [rt = runtime_, slot]() { return rt->devices().selectS300FilterSlot(slot); },
-            QCoreApplication::translate("CtStudio", "FILTER300 filter slot switched"));
+        calCancelRequested_.store(true, std::memory_order_release);
+        (void)runtime_->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
+        (void)runtime_->devices().manualXRayOffAll();
     });
 
     refreshFromRuntime();
@@ -428,11 +402,164 @@ DetectorAuxPanel::~DetectorAuxPanel() {
 }
 
 void DetectorAuxPanel::detachRuntime() {
+    calCancelRequested_.store(true, std::memory_order_release);
     alive_->store(false, std::memory_order_release);
+    if (runtime_ && runtime_->d4343().snapshot().calibrating) {
+        (void)runtime_->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
+        (void)runtime_->devices().manualXRayOffAll();
+    }
     if (opWorker_.joinable()) {
         opWorker_.join();
     }
     runtime_ = nullptr;
+}
+
+void DetectorAuxPanel::startCalibrationWorkflow(bool doOffset, bool doGain, bool doDefect,
+                                                const QString &label) {
+    if (!runtime_ || opInFlight_.load(std::memory_order_acquire)) return;
+    const bool needsXRay = doGain || doDefect;
+    if (needsXRay) {
+        const auto sid = acq::pairSource(runtime_->devices().activePair());
+        const auto *src = runtime_->devices().source(sid);
+        const auto ss = src ? src->snapshot() : acq::SourceSnapshot{};
+        const auto gate = runtime_->devices().evaluateRuntimeSafetyGate();
+        if (!gate.ok()) {
+            if (onStatusFeedback) onStatusFeedback(QString::fromUtf8(gate.message.c_str()), true);
+            return;
+        }
+        const auto ans = QMessageBox::question(
+            this,
+            QCoreApplication::translate("CtStudio", "Confirm Flat-Field Calibration"),
+            QCoreApplication::translate("CtStudio", "About to run: %1\n"
+                           "Active source setpoint: %2 kV · %3 µA.\n\n"
+                           "Please confirm the beam path is empty (no workpiece) and safety doors are closed.\n"
+                           "CTStudio will run dark phase -> auto X-ray ON flat-field -> auto X-ray OFF -> enable corrections.\n"
+                           "Continue?")
+                .arg(label)
+                .arg(ss.demandKv > 0.0 ? ss.demandKv : 120.0, 0, 'f', 1)
+                .arg(ss.demandMicroAmp > 0.0 ? ss.demandMicroAmp : 150.0, 0, 'f', 1));
+        if (ans != QMessageBox::Yes) return;
+    }
+
+    calCancelRequested_.store(false, std::memory_order_release);
+    auto *rt = runtime_;
+    const auto sid = acq::pairSource(rt->devices().activePair());
+    runAsyncOp(
+        QCoreApplication::translate("CtStudio", "Running %1...").arg(label),
+        [this, rt, sid, doOffset, doGain, doDefect]() -> acq::CommandResult {
+            auto waitCalibrationEnd = [&]() -> acq::CommandResult {
+                for (int i = 0; i < 6000; ++i) {
+                    if (calCancelRequested_.load(std::memory_order_acquire) ||
+                        !alive_->load(std::memory_order_acquire)) {
+                        (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
+                        rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
+                        return acq::CommandResult::canceled("D4343", "calibration");
+                    }
+                    const auto snap = rt->d4343().snapshot();
+                    const auto st = snap.calibrationProgress.stage;
+                    if (st == acq::DetectorCalibrationStage::Completed) {
+                        rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
+                        return acq::CommandResult::success();
+                    }
+                    if (st == acq::DetectorCalibrationStage::Failed) {
+                        rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
+                        return acq::CommandResult::failed(
+                            snap.lastError.ok()
+                                ? acq::ErrorInfo::make(acq::ErrorCategory::HardwareFault, "D4343", "calibration", "探测器校准失败")
+                                : snap.lastError);
+                    }
+                    if (st == acq::DetectorCalibrationStage::Canceled || !snap.calibrating) {
+                        rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
+                        return acq::CommandResult::canceled("D4343", "calibration");
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+                (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
+                rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
+                return acq::CommandResult::failed(acq::ErrorInfo::make(
+                    acq::ErrorCategory::Timeout, "D4343", "calibration", "探测器校准超时"));
+            };
+
+            if (doOffset) {
+                const auto offStart = rt->devices().startDetectorCalibration(acq::DetectorId::D4343, false, 8);
+                if (!offStart.ok()) return offStart;
+                const auto offEnd = waitCalibrationEnd();
+                if (!offEnd.ok()) return offEnd;
+            }
+
+            if (doGain || doDefect) {
+                const auto gainStart = rt->devices().startDetectorCalibration(acq::DetectorId::D4343, true, 8);
+                if (!gainStart.ok()) return gainStart;
+                bool turnedBeamOn = false;
+                bool confirmedBeamOff = false;
+                acq::CommandResult gainRes = acq::CommandResult::failed(acq::ErrorInfo::make(
+                    acq::ErrorCategory::Timeout, "D4343", "gainCalibration", "增益校准超时"));
+                for (int i = 0; i < 6000; ++i) {
+                    if (calCancelRequested_.load(std::memory_order_acquire) ||
+                        !alive_->load(std::memory_order_acquire)) {
+                        (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
+                        gainRes = acq::CommandResult::canceled("D4343", "gainCalibration");
+                        break;
+                    }
+                    const auto snap = rt->d4343().snapshot();
+                    const auto st = snap.calibrationProgress.stage;
+                    if (st == acq::DetectorCalibrationStage::AwaitingXRayOn && !turnedBeamOn) {
+                        const auto onRes = rt->devices().manualSourceXRayOn(sid);
+                        if (!onRes.ok()) {
+                            (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
+                            gainRes = onRes;
+                            break;
+                        }
+                        turnedBeamOn = true;
+                        const auto cfmOn = rt->devices().confirmDetectorCalibrationXRay(acq::DetectorId::D4343, true);
+                        if (!cfmOn.ok()) {
+                            (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
+                            gainRes = cfmOn;
+                            break;
+                        }
+                    } else if (st == acq::DetectorCalibrationStage::AwaitingXRayOff && !confirmedBeamOff) {
+                        if (turnedBeamOn) {
+                            (void)rt->devices().manualSourceXRayOff(sid);
+                            turnedBeamOn = false;
+                        }
+                        confirmedBeamOff = true;
+                        const auto cfmOff = rt->devices().confirmDetectorCalibrationXRay(acq::DetectorId::D4343, false);
+                        if (!cfmOff.ok()) {
+                            (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
+                            gainRes = cfmOff;
+                            break;
+                        }
+                    } else if (st == acq::DetectorCalibrationStage::Completed) {
+                        gainRes = acq::CommandResult::success();
+                        break;
+                    } else if (st == acq::DetectorCalibrationStage::Failed) {
+                        gainRes = acq::CommandResult::failed(
+                            snap.lastError.ok()
+                                ? acq::ErrorInfo::make(acq::ErrorCategory::HardwareFault, "D4343", "gainCalibration", "增益/坏点校准失败")
+                                : snap.lastError);
+                        break;
+                    } else if (st == acq::DetectorCalibrationStage::Canceled || !snap.calibrating) {
+                        gainRes = acq::CommandResult::canceled("D4343", "gainCalibration");
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+                if (turnedBeamOn) {
+                    (void)rt->devices().manualSourceXRayOff(sid);
+                }
+                rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
+                if (!gainRes.ok()) return gainRes;
+            }
+
+            const auto cur = rt->d4343().snapshot().activeConfig;
+            (void)rt->devices().setDetectorCorrections(
+                acq::DetectorId::D4343,
+                cur.enableOffsetCorr || doOffset,
+                cur.enableGainCorr || doGain,
+                cur.enableDefectCorr || doDefect);
+            return acq::CommandResult::success();
+        },
+        QCoreApplication::translate("CtStudio", "%1 completed and corrections enabled").arg(label));
 }
 
 acq::DetectorConfigureParams DetectorAuxPanel::buildDirectConfigureParams(
@@ -550,7 +677,6 @@ void DetectorAuxPanel::refreshFromRuntime() {
     const auto ds = det->snapshot();
     const auto directSnap = runtime_->detectorDirect().snapshot();
     const bool connected = (ds.connection == acq::ConnectionState::Connected);
-    const bool disconnected = (ds.connection == acq::ConnectionState::Disconnected);
     const bool faulted = (ds.connection == acq::ConnectionState::Faulted);
     const bool directActive = directSnap.active;
 
@@ -627,22 +753,12 @@ void DetectorAuxPanel::refreshFromRuntime() {
     }
     ui::setTextIfChanged(detCountsLabel_, subLine);
 
-    ui::setTextIfChanged(
-        detConnectBtn_,
-        disconnected ? QCoreApplication::translate("CtStudio", "Connect")
-                     : QCoreApplication::translate("CtStudio", "Disconnect"));
-    IconManager::instance().bindDynamic(
-        detConnectBtn_,
-        disconnected ? QStringLiteral("plug_connected") : QStringLiteral("plug_disconnected"), 16);
-    ui::setEnabledIfChanged(detConnectBtn_, !busy && !ds.acquiring && !ds.calibrating && !directActive);
-    ui::setEnabledIfChanged(detRefreshBtn_, !busy && connected && !ds.acquiring && !ds.calibrating);
-    if (varexCenterBtn_->isVisible() != isD4343) {
-        varexCenterBtn_->setVisible(isD4343);
-    }
-
     // Sync Varex 4343HE quick-control card (shown ONLY when D4343 is active)
     if (varexCard_->isVisible() != isD4343) {
         varexCard_->setVisible(isD4343);
+    }
+    if (calCard_->isVisible() != isD4343) {
+        calCard_->setVisible(isD4343);
     }
     if (isD4343) {
         if (lastD4343Revision_ != ds.contextRevision ||
@@ -720,15 +836,31 @@ void DetectorAuxPanel::refreshFromRuntime() {
         if (!note.isEmpty()) {
             ui::setTextIfChanged(detStatusNote_, note);
         }
+
+        // Calibration buttons state
+        const bool canStartCal = connected && idle && !directActive && !ds.calibrating && canEngineer && !busy;
+        ui::setEnabledIfChanged(calAllBtn_, canStartCal);
+        ui::setEnabledIfChanged(calOffsetBtn_, canStartCal);
+        ui::setEnabledIfChanged(calGainBtn_, canStartCal);
+        ui::setEnabledIfChanged(calDefectBtn_, canStartCal);
+        ui::setEnabledIfChanged(calCancelBtn_, ds.calibrating || busy);
+        if (ds.calibrating) {
+            ui::setTextIfChanged(
+                calStatusLabel_,
+                QCoreApplication::translate("CtStudio", "Stage: %1 (%2 / %3)")
+                    .arg(QString::fromLatin1(acq::toString(ds.calibrationProgress.stage)))
+                    .arg(ds.calibrationProgress.completedFrames)
+                    .arg(ds.calibrationProgress.totalFrames));
+        } else {
+            ui::setTextIfChanged(
+                calStatusLabel_,
+                QCoreApplication::translate("CtStudio", "Idle · Ready for full or single-step calibration"));
+        }
     }
 
-    // Context-sensitive Auxiliary Card visibility:
-    // Show ONLY COL600 on S600 pairs, and ONLY FILTER300 on S300 pairs!
+    // Context-sensitive Auxiliary Card visibility: Show ONLY COL600 on S600 pairs (FILTER300 lives in Source dock!)
     if (colCard_->isVisible() != isS600) {
         colCard_->setVisible(isS600);
-    }
-    if (filterCard_->isVisible() != !isS600) {
-        filterCard_->setVisible(!isS600);
     }
 
     const bool canControl = !runtime_->devices().isSessionLocked() &&
@@ -763,29 +895,6 @@ void DetectorAuxPanel::refreshFromRuntime() {
         ui::setEnabledIfChanged(colHorizSpin_, canControl && strictIdle && colReady);
         ui::setEnabledIfChanged(colVertSpin_, canControl && strictIdle && colReady);
         ui::setEnabledIfChanged(colApplyBtn_, canControl && strictIdle && colReady);
-    } else {
-        auto *flt = runtime_->devices().filterChanger();
-        const auto fs = flt ? flt->snapshot() : acq::FilterSnapshot{};
-        const bool fltReady = (fs.connection == acq::ConnectionState::Connected) &&
-                              (fs.quality == acq::DataQuality::Fresh);
-        if (pairChanged && fltReady && !filterCombo_->hasFocus()) {
-            const int idx = filterCombo_->findData(fs.actualSlot);
-            if (idx >= 0) {
-                QSignalBlocker bf(filterCombo_);
-                filterCombo_->setCurrentIndex(idx);
-            }
-        }
-        ui::setTextIfChanged(
-            filterActualChip_,
-            fs.quality == acq::DataQuality::Fresh
-                ? QCoreApplication::translate("CtStudio", "Slot %1").arg(fs.actualSlot)
-                : QCoreApplication::translate("CtStudio", "Unknown"));
-        ui::setPropertyIfChanged(
-            filterActualChip_, "chipState",
-            fs.quality == acq::DataQuality::Fresh ? (fs.inPosition ? QStringLiteral("ok") : QStringLiteral("warn"))
-                                                  : QStringLiteral("neutral"));
-        ui::setEnabledIfChanged(filterCombo_, canControl && strictIdle && fltReady);
-        ui::setEnabledIfChanged(filterApplyBtn_, canControl && strictIdle && fltReady);
     }
 }
 

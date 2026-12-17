@@ -899,6 +899,17 @@ void SettingsDialog::buildUi() {
     policyLayout->addStretch(1);
     policyCard.addFullWidthRow(QString(), QString(), policyRow);
 
+    rbacStartupRoleCombo_ = new QComboBox(this);
+    rbacStartupRoleCombo_->setObjectName(QStringLiteral("RbacStartupRoleCombo"));
+    rbacStartupRoleCombo_->addItem(QCoreApplication::translate("CtStudio", "Operator"), 0);
+    rbacStartupRoleCombo_->addItem(QCoreApplication::translate("CtStudio", "Engineer"), 1);
+    rbacStartupRoleCombo_->addItem(QCoreApplication::translate("CtStudio", "Admin"), 2);
+    rbacStartupRoleCombo_->setToolTip(QCoreApplication::translate(
+        "CtStudio", "Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)"));
+    policyCard.addRow(QCoreApplication::translate("CtStudio", "Startup Default Login Role"),
+                      QCoreApplication::translate("CtStudio", "Select the initial role entered automatically when opening CTStudio"),
+                      rbacStartupRoleCombo_);
+
     CardBuilder usersCard(rbacPage, QStringLiteral("用户目录与审计管理"), this);
     rbacNoticeLabel_ = note(QStringLiteral("仅管理员账号可新增/修改/删除用户及导出审计日志。"), this);
     usersCard.addFullWidthRow(QString(), QString(), rbacNoticeLabel_);
@@ -1545,6 +1556,13 @@ void SettingsDialog::refreshRbacPage() {
     rbacMaxFailSpin_->setEnabled(isAdmin);
     rbacLockoutSecSpin_->setEnabled(isAdmin);
     rbacIdleTimeoutSpin_->setEnabled(isAdmin);
+    if (rbacStartupRoleCombo_) {
+        const QSignalBlocker blockRole(rbacStartupRoleCombo_);
+        const int idx = rbacStartupRoleCombo_->findData(AppSettings::instance().defaultStartupRole());
+        rbacStartupRoleCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
+        const bool canEditStartupRole = !locked && (role != acq::UserRole::Operator);
+        rbacStartupRoleCombo_->setEnabled(canEditStartupRole);
+    }
 
     rbacNoticeLabel_->setVisible(!isAdmin);
     for (auto *btn : {rbacCreateUserBtn_, rbacRoleBtn_, rbacResetPwBtn_,
@@ -2071,6 +2089,11 @@ bool SettingsDialog::saveToSettings() {
         pol.lockoutSeconds = rbacLockoutSecSpin_->value();
         pol.idleTimeoutSeconds = rbacIdleTimeoutSpin_->value();
         (void)runtime_->auth().setSecurityPolicy(pol);
+    }
+    if (runtime_ && rbacStartupRoleCombo_ &&
+        !runtime_->auth().isLocked() &&
+        runtime_->auth().currentRole() != acq::UserRole::Operator) {
+        s.setDefaultStartupRole(rbacStartupRoleCombo_->currentData().toInt());
     }
     s.save();
     appearanceDirty_ = false;

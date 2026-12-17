@@ -9,12 +9,19 @@
 namespace ct {
 PlcStatusStrip::PlcStatusStrip(bool compact,QWidget *parent):QWidget(parent),compact_(compact) {
     setObjectName(QStringLiteral("PlcStatusStrip"));
-    auto *row=new QHBoxLayout(this);ui::bindStandardLayout(row,false);
+    auto *row=new QHBoxLayout(this);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(6);
     door_=new QLabel(this);emergency_=new QLabel(this);interlock_=new QLabel(this);
     door_->setObjectName(QStringLiteral("PlcDoorStatus"));
     emergency_->setObjectName(QStringLiteral("PlcEmergencyStopStatus"));
     interlock_->setObjectName(QStringLiteral("PlcInterlockStatus"));
-    for(auto *label:{door_,emergency_,interlock_}) {label->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Preferred);row->addWidget(label);}
+    for(auto *label:{door_,emergency_,interlock_}) {
+        label->setProperty("plcCapsule", true);
+        label->setAlignment(Qt::AlignCenter);
+        label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        row->addWidget(label, 1);
+    }
     setVisible(false);
 }
 void PlcStatusStrip::setSnapshot(const acq::PlcMotionSafetySnapshot &s) {

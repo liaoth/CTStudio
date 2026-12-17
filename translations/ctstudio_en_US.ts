@@ -4175,6 +4175,153 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>OPC-UA motion PLC connected automatically on startup (read-only)</source><translation>OPC-UA motion PLC connected automatically on startup (read-only)</translation></message>
     <message><source>OPC-UA motion PLC startup auto-connect failed (remaining disconnected): %1</source><translation>OPC-UA motion PLC startup auto-connect failed (remaining disconnected): %1</translation></message>
     <message><source>Another CTStudio instance is already running; skipped automatic hardware connection to avoid device session contention.</source><translation>Another CTStudio instance is already running; skipped automatic hardware connection to avoid device session contention.</translation></message>
+    <message><source>E-Stop (F12)</source><translation>E-Stop (F12)</translation></message>
+    <message><source>Software E-Stop (F12): shut down X-ray sources, stop detector capture, and halt all motion axes</source><translation>Software E-Stop (F12): shut down X-ray sources, stop detector capture, and halt all motion axes</translation></message>
+    <message><source>Attempt to reset FaultLocked latch after confirming interlock recovery: %1</source><translation>Attempt to reset FaultLocked latch after confirming interlock recovery: %1</translation></message>
+    <message><source>System healthy — no fault latch to reset</source><translation>System healthy — no fault latch to reset</translation></message>
+    <message><source>Software E-Stop completed: X-ray OFF, detector stopped, all axes halted</source><translation>Software E-Stop completed: X-ray OFF, detector stopped, all axes halted</translation></message>
+    <message><source>Device Management</source><translation>Device Management</translation></message>
+    <message><source>Device Manager</source><translation>Device Manager</translation></message>
+    <message><source>Device Management Center</source><translation>Device Management Center</translation></message>
+    <message><source>Unified connection and deployment configuration for Motion PLC, X-ray source, and flat-panel detector</source><translation>Unified connection and deployment configuration for Motion PLC, X-ray source, and flat-panel detector</translation></message>
+    <message><source>Connect All</source><translation>Connect All</translation></message>
+    <message><source>Disconnect All</source><translation>Disconnect All</translation></message>
+    <message><source>Connecting all configured devices...</source><translation>Connecting all configured devices...</translation></message>
+    <message><source>All configured devices connected</source><translation>All configured devices connected</translation></message>
+    <message><source>Disconnecting all devices...</source><translation>Disconnecting all devices...</translation></message>
+    <message><source>All devices disconnected</source><translation>All devices disconnected</translation></message>
+    <message><source>Motion PLC (OPC-UA)</source><translation>Motion PLC (OPC-UA)</translation></message>
+    <message><source>X-Ray Source (S300)</source><translation>X-Ray Source (S300)</translation></message>
+    <message><source>Detector (4343HE)</source><translation>Detector (4343HE)</translation></message>
+    <message><source>Beckhoff TwinCAT OPC-UA Motion PLC</source><translation>Beckhoff TwinCAT OPC-UA Motion PLC</translation></message>
+    <message><source>Deployment &amp; Safety Limits Configuration</source><translation>Deployment &amp; Safety Limits Configuration</translation></message>
+    <message><source>Enable real OPC-UA Motion PLC backend</source><translation>Enable real OPC-UA Motion PLC backend</translation></message>
+    <message><source>OPC-UA Endpoint URL</source><translation>OPC-UA Endpoint URL</translation></message>
+    <message><source>Username (Windows Credential Manager)</source><translation>Username (Windows Credential Manager)</translation></message>
+    <message><source>Anonymous (Basic256Sha256 Encrypted)</source><translation>Anonymous (Basic256Sha256 Encrypted)</translation></message>
+    <message><source>Authentication</source><translation>Authentication</translation></message>
+    <message><source>Credential Target</source><translation>Credential Target</translation></message>
+    <message><source>Namespace URI</source><translation>Namespace URI</translation></message>
+    <message><source>Expected Server URI</source><translation>Expected Server URI</translation></message>
+    <message><source>Client Certificate</source><translation>Client Certificate</translation></message>
+    <message><source>Select Client Certificate</source><translation>Select Client Certificate</translation></message>
+    <message><source>Client Private Key</source><translation>Client Private Key</translation></message>
+    <message><source>Select Client Private Key</source><translation>Select Client Private Key</translation></message>
+    <message><source>Trusted Server Certificate</source><translation>Trusted Server Certificate</translation></message>
+    <message><source>Select Trusted Server Certificate</source><translation>Select Trusted Server Certificate</translation></message>
+    <message><source>Linear </source><translation>Linear </translation></message>
+    <message><source>Axis Speed Caps</source><translation>Axis Speed Caps</translation></message>
+    <message><source>Allow motion control writes (controlEnabled)</source><translation>Allow motion control writes (controlEnabled)</translation></message>
+    <message><source>Confirm TR full-rotation travel (trFullRotationEnabled)</source><translation>Confirm TR full-rotation travel (trFullRotationEnabled)</translation></message>
+    <message><source>Disconnecting motion PLC...</source><translation>Disconnecting motion PLC...</translation></message>
+    <message><source>Motion PLC disconnected</source><translation>Motion PLC disconnected</translation></message>
+    <message><source>Connecting motion PLC (read-only)...</source><translation>Connecting motion PLC (read-only)...</translation></message>
+    <message><source>Motion PLC connected</source><translation>Motion PLC connected</translation></message>
+    <message><source>Motion PLC configuration saved to hardware.json</source><translation>Motion PLC configuration saved to hardware.json</translation></message>
+    <message><source>X-RAY WorX S300 Microfocus Source</source><translation>X-RAY WorX S300 Microfocus Source</translation></message>
+    <message><source>Diagnostics &amp; Maintenance...</source><translation>Diagnostics &amp; Maintenance...</translation></message>
+    <message><source>COM Connection &amp; Deployment Identity</source><translation>COM Connection &amp; Deployment Identity</translation></message>
+    <message><source>Enable real X-RAY WorX COM hardware</source><translation>Enable real X-RAY WorX COM hardware</translation></message>
+    <message><source>Tube PLC IP Address</source><translation>Tube PLC IP Address</translation></message>
+    <message><source>Expected Serial Number</source><translation>Expected Serial Number</translation></message>
+    <message><source>Allow tube-internal PLC interlock without external Safety IO (R01 opt-in)</source><translation>Allow tube-internal PLC interlock without external Safety IO (R01 opt-in)</translation></message>
+    <message><source>Connecting X-RAY WorX S300...</source><translation>Connecting X-RAY WorX S300...</translation></message>
+    <message><source>S300 configuration saved to hardware.json</source><translation>S300 configuration saved to hardware.json</translation></message>
+    <message><source>Varex 4343HE Flat-Panel Detector</source><translation>Varex 4343HE Flat-Panel Detector</translation></message>
+    <message><source>Diagnostics &amp; Templates...</source><translation>Diagnostics &amp; Templates...</translation></message>
+    <message><source>VCP SDK Directories &amp; Deployment Identity</source><translation>VCP SDK Directories &amp; Deployment Identity</translation></message>
+    <message><source>Enable real Varex VCP hardware</source><translation>Enable real Varex VCP hardware</translation></message>
+    <message><source>Select Varex SDK Directory</source><translation>Select Varex SDK Directory</translation></message>
+    <message><source>Select Varex Config Directory</source><translation>Select Varex Config Directory</translation></message>
+    <message><source>Select Varex Work Directory</source><translation>Select Varex Work Directory</translation></message>
+    <message><source>Disconnecting Varex 4343HE...</source><translation>Disconnecting Varex 4343HE...</translation></message>
+    <message><source>Connecting Varex 4343HE...</source><translation>Connecting Varex 4343HE...</translation></message>
+    <message><source>4343HE configuration saved to hardware.json</source><translation>4343HE configuration saved to hardware.json</translation></message>
+    <message><source>Reconnecting</source><translation>Reconnecting</translation></message>
+    <message><source>PLC: %1</source><translation>PLC: %1</translation></message>
+    <message><source>Mode: %1 · Control writes: %2 · %3</source><translation>Mode: %1 · Control writes: %2 · %3</translation></message>
+    <message><source>Enabled</source><translation>Enabled</translation></message>
+    <message><source>X-RAY ON</source><translation>X-RAY ON</translation></message>
+    <message><source>Source: %1</source><translation>Source: %1</translation></message>
+    <message><source>S/N: %1 · Interlock: %2 · Firmware: %3</source><translation>S/N: %1 · Interlock: %2 · Firmware: %3</translation></message>
+    <message><source>Closed</source><translation>Closed</translation></message>
+    <message><source>Detector: %1</source><translation>Detector: %1</translation></message>
+    <message><source>S/N: %1 · Model: %2 · SDK: %3</source><translation>S/N: %1 · Model: %2 · SDK: %3</translation></message>
+    <message><source>PLC: Sim</source><translation>PLC: Sim</translation></message>
+    <message><source>PLC: Offline</source><translation>PLC: Offline</translation></message>
+    <message><source>PLC: Interlock</source><translation>PLC: Interlock</translation></message>
+    <message><source>PLC: Moving</source><translation>PLC: Moving</translation></message>
+    <message><source>PLC: Ready</source><translation>PLC: Ready</translation></message>
+    <message><source>PLC: Reconnecting</source><translation>PLC: Reconnecting</translation></message>
+    <message><source>Motion PLC (%1) — Click to open Device Management</source><translation>Motion PLC (%1) — Click to open Device Management</translation></message>
+    <message><source>Source: Offline</source><translation>Source: Offline</translation></message>
+    <message><source>Source: X-RAY ON (%1 kV)</source><translation>Source: X-RAY ON (%1 kV)</translation></message>
+    <message><source>Source: Fault</source><translation>Source: Fault</translation></message>
+    <message><source>Source: Sim</source><translation>Source: Sim</translation></message>
+    <message><source>Source: Ready</source><translation>Source: Ready</translation></message>
+    <message><source>X-Ray Source (%1) — Click to open Device Management</source><translation>X-Ray Source (%1) — Click to open Device Management</translation></message>
+    <message><source>Detector: Offline</source><translation>Detector: Offline</translation></message>
+    <message><source>Detector: Acquiring</source><translation>Detector: Acquiring</translation></message>
+    <message><source>Detector: Calibrating</source><translation>Detector: Calibrating</translation></message>
+    <message><source>Detector: Sim</source><translation>Detector: Sim</translation></message>
+    <message><source>Detector: Ready</source><translation>Detector: Ready</translation></message>
+    <message><source>Detector (%1) — Click to open Device Management</source><translation>Detector (%1) — Click to open Device Management</translation></message>
+    <message><source>CT Init</source><translation>CT Init</translation></message>
+    <message><source>Initializing CT axes concurrently (DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 @ 10 mm/s)...</source><translation>Initializing CT axes concurrently (DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 @ 10 mm/s)...</translation></message>
+    <message><source>CT position initialization completed</source><translation>CT position initialization completed</translation></message>
+    <message><source>CT 初始化</source><translation>CT Init</translation></message>
+    <message><source>四轴并发定位至 CT 初始位（DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04，速度 10 mm/s）</source><translation>Move DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 concurrently at 10 mm/s</translation></message>
+    <message><source>SZ/DZ 同步</source><translation>SZ/DZ Sync</translation></message>
+    <message><source>解除同步</source><translation>Unsync SZ/DZ</translation></message>
+    <message><source>故障复位</source><translation>Fault Reset</translation></message>
+    <message><source>限位</source><translation>Limit</translation></message>
+    <message><source>离线</source><translation>Offline</translation></message>
+    <message><source>+限位</source><translation>+Limit</translation></message>
+    <message><source>-限位</source><translation>-Limit</translation></message>
+    <message><source>±限位</source><translation>±Limit</translation></message>
+    <message><source>正在并发初始化 CT 四轴（DZ/SZ/TX/DX @ 10 mm/s）...</source><translation>Initializing 4 CT axes concurrently at 10 mm/s...</translation></message>
+    <message><source>CT 四轴初始化定位完成</source><translation>CT 4-axis initialization completed</translation></message>
+    <message><source>正在建立 SZ/DZ 1:1 同步...</source><translation>Enabling SZ/DZ 1:1 sync...</translation></message>
+    <message><source>正在解除 SZ/DZ 同步...</source><translation>Disabling SZ/DZ sync...</translation></message>
+    <message><source>SZ/DZ 同步已建立</source><translation>SZ/DZ sync enabled</translation></message>
+    <message><source>SZ/DZ 同步已解除</source><translation>SZ/DZ sync disabled</translation></message>
+    <message><source>正在执行运动公共故障复位...</source><translation>Resetting PLC motion faults...</translation></message>
+    <message><source>运动故障复位完成</source><translation>PLC motion faults reset</translation></message>
+    <message><source>Positioning filter wheel to %1...</source><translation>Positioning filter wheel to %1...</translation></message>
+    <message><source>Filter positioned to %1</source><translation>Filter positioned to %1</translation></message>
+    <message><source>Between Slots</source><translation>Between Slots</translation></message>
+    <message><source>Detector Calibration</source><translation>Detector Calibration</translation></message>
+    <message><source>One-Click Full Calibration</source><translation>One-Click Full Calibration</translation></message>
+    <message><source>Idle · Ready for full or single-step calibration</source><translation>Idle · Ready for full or single-step calibration</translation></message>
+    <message><source>轴</source><translation>Axis</translation></message>
+    <message><source>位置</source><translation>Position</translation></message>
+    <message><source>速度</source><translation>Speed</translation></message>
+    <message><source>目标 (%1)</source><translation>Target (%1)</translation></message>
+    <message><source>距离 (%1)</source><translation>Distance (%1)</translation></message>
+    <message><source>模拟模式下无需 PLC 电子齿轮同步；连接真实 OPC-UA PLC 后可用</source><translation>PLC electronic-gear sync is disabled in simulation; available when connected to OPC-UA PLC</translation></message>
+    <message><source>Run Offset (dark) -&gt; X-ray ON Gain + Defect -&gt; X-ray OFF -&gt; Enable all corrections</source><translation>Run Offset (dark) -&gt; X-ray ON Gain + Defect -&gt; X-ray OFF -&gt; Enable all corrections</translation></message>
+    <message><source>Full Calibration (Offset + Gain + Defect)</source><translation>Full Calibration (Offset + Gain + Defect)</translation></message>
+    <message><source>Offset Calibration</source><translation>Offset Calibration</translation></message>
+    <message><source>Gain Calibration</source><translation>Gain Calibration</translation></message>
+    <message><source>Defect Map Calibration</source><translation>Defect Map Calibration</translation></message>
+    <message><source>Confirm Flat-Field Calibration</source><translation>Confirm Flat-Field Calibration</translation></message>
+    <message><source>About to run: %1
+Active source setpoint: %2 kV · %3 µA.
+
+Please confirm the beam path is empty (no workpiece) and safety doors are closed.
+CTStudio will run dark phase -&gt; auto X-ray ON flat-field -&gt; auto X-ray OFF -&gt; enable corrections.
+Continue?</source><translation>About to run: %1
+Active source setpoint: %2 kV · %3 µA.
+
+Please confirm the beam path is empty (no workpiece) and safety doors are closed.
+CTStudio will run dark phase -&gt; auto X-ray ON flat-field -&gt; auto X-ray OFF -&gt; enable corrections.
+Continue?</translation></message>
+    <message><source>Running %1...</source><translation>Running %1...</translation></message>
+    <message><source>%1 completed and corrections enabled</source><translation>%1 completed and corrections enabled</translation></message>
+    <message><source>Stage: %1 (%2 / %3)</source><translation>Stage: %1 (%2 / %3)</translation></message>
+    <message><source>Startup Default Login Role</source><translation>Startup Default Login Role</translation></message>
+    <message><source>Select the initial role entered automatically when opening CTStudio</source><translation>Select the initial role entered automatically when opening CTStudio</translation></message>
+    <message><source>Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)</source><translation>Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)</translation></message>
     </context>
 <context>
     <name>CtDynamic</name>

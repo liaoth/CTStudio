@@ -46,6 +46,7 @@ struct MotionControllerAdapter::Impl {
     std::optional<AxisId> simulatedJog;
     double simulatedJogVelocity=0;
     SteadyClock::time_point jogUpdatedAt{};
+    std::function<void(const MotionSnapshot &)> plcSafetyCallback;
     void tickJogLocked() {
         if(!simulatedJog) return;
         auto &axis=snap.axes[axisIndex(*simulatedJog)];const auto &cfg=configs[axisIndex(*simulatedJog)];const auto now=SteadyClock::now();
@@ -273,6 +274,79 @@ CommandResult MotionControllerAdapter::moveTrModulo(double angleDeg,double speed
             "TR","moveTrModulo","TR 单圈目标角度必须在 0–360° 之间"),req.commandId);
     const auto current=snapshot().axis(AxisId::TR)->displayAngleDeg;
     return moveRelative(AxisId::TR,std::remainder(std::fmod(angleDeg,360.0)-current,360.0),speed,req);
+}
+
+CommandResult MotionControllerAdapter::moveAxesSimultaneous(
+    const std::vector<std::pair<AxisId, double>> &targets, double speed,
+    const CommandRequest &req) {
+    if (opcUa_) return opcUa_->moveSimultaneous(targets, speed, req);
+    if (targets.empty()) return CommandResult::success(req.commandId);
+    if (!std::isfinite(speed) || speed < 0.01) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::InvalidArgument, "MOTION", "moveAxesSimultaneous",
+                            "多轴并发定位速度无效"),
+            req.commandId);
+    }
+    int stepDelayMs = 4;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->snap.connection != ConnectionState::Connected) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::NotReady, "MOTION", "moveAxesSimultaneous",
+                                "运动控制器未连接"),
+                req.commandId);
+        }
+        double predSz = impl_->snap.axes[axisIndex(AxisId::SZ)].position;
+        double predDz = impl_->snap.axes[axisIndex(AxisId::DZ)].position;
+        for (const auto &[id, target] : targets) {
+            if (!std::isfinite(target)) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::InvalidArgument, toString(id), "moveAxesSimultaneous",
+                                    "目标位置无效"),
+                    req.commandId);
+            }
+            if (id == AxisId::SZ) predSz = target;
+            if (id == AxisId::DZ) predDz = target;
+        }
+        if (std::abs(predSz - predDz) > impl_->opts.envelope.maxSzDzDifferentialMm + 1e-6) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Interlock, "MOTION", "CollisionEnvelope",
+                                "SZ 与 DZ 高度差超出共用升降机构防干涉限值"),
+                req.commandId);
+        }
+        for (const auto &[id, target] : targets) {
+            for (auto &a : impl_->snap.axes) {
+                if (a.id == id) {
+                    a.targetPosition = target;
+                    a.moving = true;
+                    a.stopConfirmed = false;
+                }
+            }
+        }
+        stepDelayMs = impl_->opts.simulatedStepDelayMs;
+    }
+    if (stepDelayMs > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(stepDelayMs));
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        const auto now = SteadyClock::now();
+        for (const auto &[id, target] : targets) {
+            for (auto &a : impl_->snap.axes) {
+                if (a.id == id) {
+                    a.position = target;
+                    a.targetPosition = target;
+                    a.moving = false;
+                    a.stopConfirmed = true;
+                    a.inPosition = true;
+                    a.ready = true;
+                    a.updatedAt = now;
+                }
+            }
+        }
+        impl_->snap.updatedAt = now;
+    }
+    return CommandResult::success(req.commandId);
 }
 
 CommandResult MotionControllerAdapter::jogStart(AxisId axis, int direction,
@@ -707,7 +781,40 @@ CommandResult MotionControllerAdapter::setManualSzDzCoupling(bool enabled, const
 }
 
 void MotionControllerAdapter::setPlcSafetyCallback(std::function<void(const MotionSnapshot &)> callback) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->plcSafetyCallback = callback;
+    }
     if (opcUa_) opcUa_->setSafetySnapshotCallback(std::move(callback));
+}
+
+std::optional<OpcUaMotionOptions> MotionControllerAdapter::currentOpcUaOptions() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->opts.opcUa;
+}
+
+CommandResult MotionControllerAdapter::reconfigureOpcUa(std::optional<OpcUaMotionOptions> opcUa) {
+    if (opcUa_ && opcUa_->snapshot().connection == ConnectionState::Connected) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, "MOTION", "reconfigureOpcUa",
+            "请先断开运动 PLC 连接后再修改配置"));
+    }
+    std::function<void(const MotionSnapshot &)> cb;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->opts.opcUa = opcUa;
+        impl_->opts.useRealHardware = opcUa.has_value();
+        cb = impl_->plcSafetyCallback;
+    }
+    if (opcUa_) {
+        opcUa_->setSafetySnapshotCallback({});
+        opcUa_.reset();
+    }
+    if (opcUa.has_value()) {
+        opcUa_ = std::make_unique<OpcUaMotionController>(*opcUa);
+        if (cb) opcUa_->setSafetySnapshotCallback(cb);
+    }
+    return CommandResult::success();
 }
 
 void MotionControllerAdapter::injectSzDzSyncDeviation(double extraErrorMm) {
@@ -861,18 +968,41 @@ void CollimatorAdapter::injectFeedbackFailure(bool fail) {
 struct FilterChangerAdapter::Impl {
     bool realHw = false;
     bool jammed = false;
+    IMotionController *motion = nullptr;
+    double tgSpeedDegPerSec = 5.0;
     mutable std::mutex mutex;
     FilterSnapshot snap;
 
     explicit Impl(bool real) : realHw(real) {
-        snap.identity = {"FILTER300", "FilterWheel", "FW-300-4Slot",
-                         real ? "H11-Unconfirmed" : "SIM-FW300-01", "1.0",
+        snap.identity = {"FILTER300", "FilterWheel", "FW-300-14Slot",
+                         real ? "PLC-TG-14Slot" : "SIM-FW300-14", "1.0",
                          !real, !real};
-        snap.supported = !real;
-        snap.slotsInfo = {{0, "空档 (无滤波)", "Air", 0.0},
-                          {1, "Al 1.0mm", "Al", 1.0},
-                          {2, "Cu 0.5mm", "Cu", 0.5},
-                          {3, "Cu 1.5mm", "Cu", 1.5}};
+        snap.supported = true;
+        snap.slotsInfo = {
+            {1,  "2.0mmSn", "Sn", 2.0,  300.00},
+            {2,  "1.0mmSn", "Sn", 1.0,  -66.76},
+            {3,  "0.5mmSn", "Sn", 0.5,  -51.76},
+            {4,  "3.0mmAl", "Al", 3.0,  -36.76},
+            {5,  "2.0mmAl", "Al", 2.0,  -21.76},
+            {6,  "1.0mmAl", "Al", 1.0,   -6.76},
+            {7,  "2.0mmCu", "Cu", 2.0,    8.24},
+            {8,  "1.0mmCu", "Cu", 1.0,   23.24},
+            {9,  "0.5mmCu", "Cu", 0.5,   38.24},
+            {10, "0.2mmCu", "Cu", 0.2,   53.24},
+            {11, "2.0mmFe", "Fe", 2.0,   68.24},
+            {12, "1.0mmFe", "Fe", 1.0,   83.24},
+            {13, "0.5mmFe", "Fe", 0.5,   98.24},
+            {14, "W",       "W",  0.0, -111.76}
+        };
+    }
+
+    int matchSlotForAngleLocked(double angleDeg) const noexcept {
+        for (const auto &s : snap.slotsInfo) {
+            if (std::abs(angleDeg - s.positionDeg) <= 0.6) {
+                return s.slotIndex;
+            }
+        }
+        return 0;
     }
 };
 
@@ -881,30 +1011,90 @@ FilterChangerAdapter::FilterChangerAdapter(bool useRealHardware)
 
 FilterChangerAdapter::~FilterChangerAdapter() = default;
 
-FilterSnapshot FilterChangerAdapter::snapshot() const {
+void FilterChangerAdapter::attachMotionController(IMotionController *motion,
+                                                  double tgSpeedDegPerSec) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->snap;
+    impl_->motion = motion;
+    impl_->tgSpeedDegPerSec = std::clamp(tgSpeedDegPerSec, 0.01, 20.0);
+    if (motion) {
+        impl_->snap.supported = true;
+        impl_->snap.identity.vendor = "Beckhoff-PLC";
+        impl_->snap.identity.model = "TG-FilterWheel-14Slot";
+    }
+}
+
+FilterSnapshot FilterChangerAdapter::snapshot() const {
+    IMotionController *mot = nullptr;
+    FilterSnapshot out;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        mot = impl_->motion;
+        out = impl_->snap;
+    }
+    if (!mot) return out;
+    const auto ms = mot->snapshot();
+    const auto *tg = ms.axis(AxisId::TG);
+    out.identity.simulated = ms.identity.simulated;
+    out.identity.hardwareConfirmed = ms.identity.hardwareConfirmed;
+    out.connection = ms.connection;
+    out.supported = true;
+    out.updatedAt = tg ? tg->updatedAt : ms.updatedAt;
+    if (ms.connection == ConnectionState::Connected && tg && tg->configured) {
+        out.quality = tg->quality;
+        out.busy = tg->moving;
+        out.faulted = tg->faulted;
+        if (tg->quality == DataQuality::Fresh) {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            out.actualSlot = impl_->matchSlotForAngleLocked(tg->position);
+            out.inPosition = !tg->moving && out.actualSlot > 0;
+        } else {
+            out.actualSlot = 0;
+            out.inPosition = false;
+        }
+        out.lastError = tg->faulted
+                            ? ErrorInfo::make(ErrorCategory::HardwareFault, "FILTER300", "TG",
+                                              tg->faultCode.empty() ? "TG 滤波片轴故障" : tg->faultCode)
+                            : ErrorInfo::none();
+    } else {
+        out.quality = DataQuality::Unknown;
+        out.busy = false;
+        out.inPosition = false;
+        out.actualSlot = 0;
+    }
+    return out;
 }
 
 CommandResult FilterChangerAdapter::connect() {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->realHw) {
-        impl_->snap.lastError = ErrorInfo::make(
-            ErrorCategory::CapabilityUnsupported, "FILTER300", "connect",
-            "H11 滤波片档位与到位反馈尚未确认", 0, true);
-        return CommandResult::rejected(impl_->snap.lastError);
+    IMotionController *mot = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        mot = impl_->motion;
+        if (!mot) {
+            if (impl_->realHw) {
+                impl_->snap.lastError = ErrorInfo::make(
+                    ErrorCategory::CapabilityUnsupported, "FILTER300", "connect",
+                    "FILTER300 未绑定 PLC TG 轴且无独立驱动协议", 0, true);
+                return CommandResult::rejected(impl_->snap.lastError);
+            }
+            impl_->snap.connection = ConnectionState::Connected;
+            impl_->snap.quality = DataQuality::Fresh;
+            impl_->snap.inPosition = true;
+            impl_->snap.targetSlot = 1;
+            impl_->snap.actualSlot = 1;
+            impl_->snap.updatedAt = SteadyClock::now();
+            return CommandResult::success();
+        }
     }
-    impl_->snap.connection = ConnectionState::Connected;
-    impl_->snap.quality = DataQuality::Fresh;
-    impl_->snap.inPosition = true;
-    impl_->snap.targetSlot = 1;
-    impl_->snap.actualSlot = 1;
-    impl_->snap.updatedAt = SteadyClock::now();
-    return CommandResult::success();
+    return mot->snapshot().connection == ConnectionState::Connected
+               ? CommandResult::success()
+               : CommandResult::rejected(ErrorInfo::make(
+                     ErrorCategory::NotReady, "FILTER300", "connect",
+                     "请先连接运动控制 PLC（TG 轴驱动滤波片）"));
 }
 
 CommandResult FilterChangerAdapter::disconnect() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->motion) return CommandResult::success();
     impl_->snap.connection = ConnectionState::Disconnected;
     impl_->snap.quality = DataQuality::Unknown;
     return CommandResult::success();
@@ -912,40 +1102,60 @@ CommandResult FilterChangerAdapter::disconnect() {
 
 CommandResult FilterChangerAdapter::selectSlot(int slotIndex,
                                                const CommandRequest &req) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->snap.connection != ConnectionState::Connected) {
-        return CommandResult::rejected(
-            ErrorInfo::make(ErrorCategory::NotReady, "FILTER300", "selectSlot",
-                            "FILTER300 未连接"),
-            req.commandId);
-    }
-    bool validSlot = false;
-    for (const auto &s : impl_->snap.slotsInfo) {
-        if (s.slotIndex == slotIndex) {
-            validSlot = true;
-            break;
+    IMotionController *mot = nullptr;
+    double targetDeg = 0.0;
+    double speedDeg = 5.0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        bool validSlot = false;
+        for (const auto &s : impl_->snap.slotsInfo) {
+            if (s.slotIndex == slotIndex) {
+                validSlot = true;
+                targetDeg = s.positionDeg;
+                break;
+            }
+        }
+        if (!validSlot) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::InvalidArgument, "FILTER300",
+                                "selectSlot", "请求的离散滤波档位不存在（需为 1–14）"),
+                req.commandId);
+        }
+        impl_->snap.targetSlot = slotIndex;
+        mot = impl_->motion;
+        speedDeg = impl_->tgSpeedDegPerSec;
+        if (!mot) {
+            if (impl_->snap.connection != ConnectionState::Connected) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::NotReady, "FILTER300", "selectSlot",
+                                    "FILTER300 未连接"),
+                    req.commandId);
+            }
+            if (impl_->jammed) {
+                impl_->snap.inPosition = false;
+                impl_->snap.faulted = true;
+                impl_->snap.lastError = ErrorInfo::make(
+                    ErrorCategory::HardwareFault, "FILTER300", "selectSlot",
+                    "滤波片切换卡滞，未收到实际档位到位信号（T07）", 701, true);
+                return CommandResult::failed(impl_->snap.lastError, req.commandId);
+            }
+            impl_->snap.actualSlot = slotIndex;
+            impl_->snap.inPosition = true;
+            impl_->snap.busy = false;
+            impl_->snap.updatedAt = SteadyClock::now();
+            return CommandResult::success(req.commandId);
         }
     }
-    if (!validSlot) {
-        return CommandResult::rejected(
-            ErrorInfo::make(ErrorCategory::InvalidArgument, "FILTER300",
-                            "selectSlot", "请求的离散滤波档位不存在"),
-            req.commandId);
-    }
-    impl_->snap.targetSlot = slotIndex;
-    if (impl_->jammed) {
-        impl_->snap.inPosition = false;
-        impl_->snap.faulted = true;
-        impl_->snap.lastError = ErrorInfo::make(
-            ErrorCategory::HardwareFault, "FILTER300", "selectSlot",
-            "滤波片切换卡滞，未收到实际档位到位信号（T07）", 701, true);
-        return CommandResult::failed(impl_->snap.lastError, req.commandId);
-    }
-    impl_->snap.actualSlot = slotIndex;
-    impl_->snap.inPosition = true;
-    impl_->snap.busy = false;
-    impl_->snap.updatedAt = SteadyClock::now();
-    return CommandResult::success(req.commandId);
+    const auto cfg = mot->axisConfig(AxisId::TG);
+    const double effSpeed = std::clamp(speedDeg, 0.01, std::max(0.01, cfg.maxVelocity));
+    CommandRequest moveReq = req;
+    moveReq.deviceId = "TG";
+    const auto tgSnap = mot->snapshot();
+    const auto *tg = tgSnap.axis(AxisId::TG);
+    const double dist = tg ? std::abs(targetDeg - tg->position) : 420.0;
+    const auto budgetMs = static_cast<std::int64_t>(std::ceil((dist / effSpeed + 10.0) * 1000.0));
+    moveReq.timeout = std::chrono::milliseconds(std::max<std::int64_t>(10000, budgetMs));
+    return mot->moveAbsolute(AxisId::TG, targetDeg, effSpeed, moveReq);
 }
 
 CommandResult FilterChangerAdapter::resetFault(const CommandRequest &req) {

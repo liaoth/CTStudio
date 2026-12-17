@@ -146,6 +146,7 @@ private:
     QSpinBox *rbacMaxFailSpin_ = nullptr;
     QSpinBox *rbacLockoutSecSpin_ = nullptr;
     QSpinBox *rbacIdleTimeoutSpin_ = nullptr;
+    QComboBox *rbacStartupRoleCombo_ = nullptr;
     QTableWidget *rbacUsersTable_ = nullptr;
     QPushButton *rbacCreateUserBtn_ = nullptr;
     QPushButton *rbacRoleBtn_ = nullptr;

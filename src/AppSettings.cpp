@@ -637,6 +637,14 @@ void AppSettings::setDisabledPluginIds(const QStringList &ids) {
     settings_->setValue(QStringLiteral("plugins/disabledIds"), normalized);
 }
 
+int AppSettings::defaultStartupRole() const {
+    return qBound(0, settings_->value(QStringLiteral("security/defaultStartupRole"), 0).toInt(), 2);
+}
+
+void AppSettings::setDefaultStartupRole(int role) {
+    settings_->setValue(QStringLiteral("security/defaultStartupRole"), qBound(0, role, 2));
+}
+
 void AppSettings::save() { settings_->sync(); }
 
 void AppSettings::reset() {

@@ -97,25 +97,7 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
     tileCol->addWidget(warningNote_);
     layout->addWidget(readoutTile_);
 
-    // S300 quick actions (hidden when active pair uses S600)
-    s300QuickBar_ = new QWidget(body);
-    auto *quickRow = new QHBoxLayout(s300QuickBar_);
-    quickRow->setContentsMargins(0, 0, 0, 0);
-    quickRow->setSpacing(6);
-    srcConnectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Connect"), s300QuickBar_);
-    srcConnectBtn_->setProperty("variant", QStringLiteral("secondary"));
-    srcRefreshBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Refresh"), s300QuickBar_);
-    IconManager::instance().bind(srcRefreshBtn_, QStringLiteral("arrow_sync"), 16);
-    srcRefreshBtn_->setProperty("variant", QStringLiteral("secondary"));
-    s300CenterBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "S300 Center"), s300QuickBar_);
-    IconManager::instance().bind(s300CenterBtn_, QStringLiteral("flash"), 16);
-    s300CenterBtn_->setProperty("variant", QStringLiteral("secondary"));
-    quickRow->addWidget(srcConnectBtn_);
-    quickRow->addWidget(srcRefreshBtn_);
-    quickRow->addWidget(s300CenterBtn_, 1);
-    layout->addWidget(s300QuickBar_);
-
-    // Compact parameter & emission control section
+    // Compact parameter & emission control section (Connect/Config live in Device Management Page)
     auto *ctrlCard = new QFrame(body);
     ctrlCard->setObjectName(QStringLiteral("PanelCard"));
     auto *ctrlCol = new QVBoxLayout(ctrlCard);
@@ -188,6 +170,50 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
     ctrlCol->addLayout(btnRow2);
 
     layout->addWidget(ctrlCard);
+
+    // 14-slot Filter Wheel (FILTER300 / PLC TG axis) placed directly inside Source dock
+    filterCard_ = new QFrame(body);
+    filterCard_->setObjectName(QStringLiteral("PanelCard"));
+    auto *fltCol = new QVBoxLayout(filterCard_);
+    fltCol->setContentsMargins(0, 6, 0, 0);
+    fltCol->setSpacing(4);
+
+    auto *fltHead = new QHBoxLayout;
+    fltHead->setContentsMargins(0, 0, 0, 0);
+    auto *fltTitle = new QLabel(QCoreApplication::translate("CtStudio", "Filter (FILTER300)"), filterCard_);
+    fltTitle->setObjectName(QStringLiteral("SectionHeading"));
+    filterActualChip_ = new QLabel(QCoreApplication::translate("CtStudio", "Slot 1"), filterCard_);
+    filterActualChip_->setObjectName(QStringLiteral("StatusChip"));
+    fltHead->addWidget(fltTitle);
+    fltHead->addStretch(1);
+    fltHead->addWidget(filterActualChip_);
+    fltCol->addLayout(fltHead);
+
+    auto *fltRow = new QHBoxLayout;
+    fltRow->setContentsMargins(0, 0, 0, 0);
+    fltRow->setSpacing(6);
+    filterCombo_ = new QComboBox(filterCard_);
+    filterCombo_->setObjectName(QStringLiteral("SourceFilterCombo"));
+    detail::panels::configureFlexibleCombo(filterCombo_);
+    if (runtime_ && runtime_->devices().filterChanger()) {
+        const auto fs = runtime_->devices().filterChanger()->snapshot();
+        for (const auto &s : fs.slotsInfo) {
+            filterCombo_->addItem(
+                QStringLiteral("%1. %2 (%3°)")
+                    .arg(s.slotIndex)
+                    .arg(QString::fromStdString(s.label))
+                    .arg(s.positionDeg, 0, 'f', 2),
+                s.slotIndex);
+        }
+    }
+    filterApplyBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Switch"), filterCard_);
+    filterApplyBtn_->setObjectName(QStringLiteral("SourceFilterApplyBtn"));
+    filterApplyBtn_->setProperty("variant", QStringLiteral("secondary"));
+    fltRow->addWidget(filterCombo_, 1);
+    fltRow->addWidget(filterApplyBtn_);
+    fltCol->addLayout(fltRow);
+    layout->addWidget(filterCard_);
+
     layout->addStretch(1);
     auto *srcScroll = ui::wrapScrollableBody(body, this);
     srcScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -211,40 +237,14 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
         }
     });
 
-    connect(srcConnectBtn_, &QPushButton::clicked, this, [this]() {
+    connect(filterApplyBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
-        const auto sid = acq::pairSource(runtime_->devices().activePair());
-        auto *src = runtime_->devices().source(sid);
-        if (!src) return;
-        if (src->snapshot().connection == acq::ConnectionState::Connected) {
-            runAsyncOp(
-                QCoreApplication::translate("CtStudio", "Disconnecting X-ray source..."),
-                [rt = runtime_, sid]() { return rt->devices().disconnectSource(sid); },
-                QCoreApplication::translate("CtStudio", "X-ray source disconnected"));
-        } else {
-            runAsyncOp(
-                QCoreApplication::translate("CtStudio", "Connecting X-ray source (read-only handshake, no X-ray)..."),
-                [rt = runtime_, sid]() { return rt->devices().connectSource(sid); },
-                QCoreApplication::translate("CtStudio", "X-ray source connected"));
-        }
-    });
-
-    connect(srcRefreshBtn_, &QPushButton::clicked, this, [this]() {
-        if (!runtime_) return;
-        const auto sid = acq::pairSource(runtime_->devices().activePair());
-        auto *src = runtime_->devices().source(sid);
-        if (src && src->snapshot().connection == acq::ConnectionState::Connected) {
-            runAsyncOp(
-                QCoreApplication::translate("CtStudio", "Refreshing X-ray source telemetry..."),
-                [rt = runtime_, sid]() { return rt->devices().querySource(sid); },
-                QCoreApplication::translate("CtStudio", "X-ray source telemetry refreshed"));
-        } else {
-            refreshFromRuntime();
-        }
-    });
-
-    connect(s300CenterBtn_, &QPushButton::clicked, this, [this]() {
-        if (onOpenS300Center) onOpenS300Center();
+        const int slot = filterCombo_->currentData().toInt();
+        const QString label = filterCombo_->currentText();
+        runAsyncOp(
+            QCoreApplication::translate("CtStudio", "Positioning filter wheel to %1...").arg(label),
+            [rt = runtime_, slot]() { return rt->devices().selectS300FilterSlot(slot); },
+            QCoreApplication::translate("CtStudio", "Filter positioned to %1").arg(label));
     });
 
     connect(focusCombo_, &QComboBox::currentIndexChanged, this, [this](int) {
@@ -601,11 +601,7 @@ void SourceControlPanel::refreshFromRuntime() {
         if (snap.demandMicroAmp > 0.0) uaSpin_->setValue(snap.demandMicroAmp);
     }
 
-    // Context-sensitive visibility: Connect & Refresh stay available for both S300 and S600;
-    // S300 Center button ONLY for S300; Focal Spot ONLY for S600.
-    if (s300CenterBtn_->isVisible() != isS300) {
-        s300CenterBtn_->setVisible(isS300);
-    }
+    // Context-sensitive visibility: Focal Spot ONLY for S600; 14-slot Filter Wheel for active filter changer.
     if (focusRowWidget_->isVisible() != !isS300) {
         focusRowWidget_->setVisible(!isS300);
     }
@@ -615,22 +611,64 @@ void SourceControlPanel::refreshFromRuntime() {
                             (runtime_->devices().currentRole() != acq::UserRole::Operator);
     const bool opBusy = opInFlight_.load(std::memory_order_acquire);
 
-    ui::setTextIfChanged(
-        srcConnectBtn_,
-        connected ? QCoreApplication::translate("CtStudio", "Disconnect")
-                  : QCoreApplication::translate("CtStudio", "Connect"));
-    IconManager::instance().bindDynamic(
-        srcConnectBtn_,
-        connected ? QStringLiteral("plug_disconnected") : QStringLiteral("plug_connected"), 16);
-    ui::setEnabledIfChanged(srcConnectBtn_, !opBusy);
-    ui::setEnabledIfChanged(srcRefreshBtn_, !opBusy);
-    ui::setEnabledIfChanged(s300CenterBtn_, true);
     ui::setEnabledIfChanged(focusCombo_, canControl && !isS300 && idle && !opBusy);
     ui::setEnabledIfChanged(applyParamBtn_, canControl && idle && connected && snap.hasReadWriteAccess && !opBusy);
     ui::setEnabledIfChanged(warmupBtn_, canControl && idle && connected && snap.hasReadWriteAccess && !opBusy);
     ui::setEnabledIfChanged(FaultResetBtn_, !opBusy);
     ui::setEnabledIfChanged(switchBtn_, canControl && !opBusy && sysState != acq::SystemState::Switching);
     ui::setEnabledIfChanged(xrayOffBtn_, true);
+
+    // Sync 14-slot Filter Wheel (FILTER300 / PLC TG axis)
+    auto *flt = runtime_->devices().filterChanger();
+    if (filterCard_) {
+        filterCard_->setVisible(flt != nullptr);
+    }
+    if (flt) {
+        const auto fs = flt->snapshot();
+        if (filterCombo_->count() != static_cast<int>(fs.slotsInfo.size())) {
+            const QSignalBlocker bf(filterCombo_);
+            filterCombo_->clear();
+            for (const auto &s : fs.slotsInfo) {
+                filterCombo_->addItem(
+                    QStringLiteral("%1. %2 (%3°)")
+                        .arg(s.slotIndex)
+                        .arg(QString::fromStdString(s.label))
+                        .arg(s.positionDeg, 0, 'f', 2),
+                    s.slotIndex);
+            }
+        }
+        const bool fltReady = (fs.connection == acq::ConnectionState::Connected) &&
+                              (fs.quality == acq::DataQuality::Fresh);
+        if (sourceSwitched && fltReady && fs.actualSlot > 0 && !filterCombo_->hasFocus()) {
+            const int idx = filterCombo_->findData(fs.actualSlot);
+            if (idx >= 0) {
+                QSignalBlocker bf(filterCombo_);
+                filterCombo_->setCurrentIndex(idx);
+            }
+        }
+        QString slotText = QCoreApplication::translate("CtStudio", "Unknown");
+        if (fltReady) {
+            if (fs.actualSlot > 0) {
+                slotText = QCoreApplication::translate("CtStudio", "Slot %1").arg(fs.actualSlot);
+                for (const auto &s : fs.slotsInfo) {
+                    if (s.slotIndex == fs.actualSlot) {
+                        slotText = QStringLiteral("#%1 %2").arg(s.slotIndex).arg(QString::fromStdString(s.label));
+                        break;
+                    }
+                }
+            } else {
+                slotText = QCoreApplication::translate("CtStudio", "Between Slots");
+            }
+        }
+        ui::setTextIfChanged(filterActualChip_, slotText);
+        ui::setPropertyIfChanged(
+            filterActualChip_, "chipState",
+            fltReady ? (fs.inPosition ? QStringLiteral("ok") : QStringLiteral("warn"))
+                     : QStringLiteral("neutral"));
+        const bool canMoveFilter = canControl && runtime_->devices().canManualMotionOperate() && !opBusy && fltReady;
+        ui::setEnabledIfChanged(filterCombo_, canMoveFilter);
+        ui::setEnabledIfChanged(filterApplyBtn_, canMoveFilter);
+    }
 }
 
 } // namespace ct

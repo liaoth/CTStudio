@@ -1911,6 +1911,54 @@ TEST(CtVisual, S300SourcePanelAndCenterDialogRenderCleanly) {
     }
 }
 
+TEST(CtVisual, UnifiedDeviceManagementAndStatusPillsRenderCleanly) {
+    const QString outDir = visualOutputDir();
+    QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+
+    ct::acq::RuntimeOptions rtOpts;
+    rtOpts.useRealHardware = false;
+    rtOpts.projectRoot = std::filesystem::path(tempDir.path().toStdWString()) / L"unified_dev_mgmt_proj";
+    ct::acq::AcquisitionRuntime runtime(rtOpts);
+    runtime.devices().setActiveUser("engineer", ct::acq::UserRole::MaintenanceEngineer, false);
+
+    auto &tm = ct::ui::ThemeManager::instance();
+    const int prevMode = tm.mode();
+    const auto restoreTheme = qScopeGuard([&]() { tm.applyAppearance(prevMode); });
+
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ct::DeviceModule devices(shell, &runtime);
+    ct::LogModule logs(shell, &runtime);
+    ct::SettingsModule settingsMod(shell, &runtime);
+    ASSERT_TRUE(shell.registerModule(images));
+    ASSERT_TRUE(shell.registerModule(devices));
+    ASSERT_TRUE(shell.registerModule(logs));
+    ASSERT_TRUE(shell.registerModule(settingsMod));
+    shell.window()->resize(1440, 860);
+    shell.window()->show();
+    shell.applyInitialPanelSizes();
+    shell.setCurrentPageById(QString::fromLatin1(ct::pages::kDevice));
+
+    // Verify 3 bottom-left status pills exist and open unified DeviceManagementPage
+    EXPECT_NE(shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.plc")), nullptr);
+    EXPECT_NE(shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.source")), nullptr);
+    EXPECT_NE(shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.detector")), nullptr);
+
+    for (const auto &[mode, suffix] : std::vector<std::pair<int, QString>>{
+             {2, QStringLiteral("dark")}, {1, QStringLiteral("light")}}) {
+        tm.applyAppearance(mode);
+        for (int tab = 0; tab < 3; ++tab) {
+            devices.openDeviceManagementPage(tab);
+            devices.refreshPanelsAndLiveStream();
+            pumpEvents(80);
+            EXPECT_TRUE(shell.window()->grab().save(
+                QDir(outDir).filePath(QStringLiteral("device-mgmt-tab%1-%2.png").arg(tab).arg(suffix))));
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     QGuiApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
     workbench::WorkbenchShell::prepareHighDpi();

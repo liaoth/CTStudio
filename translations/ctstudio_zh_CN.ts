@@ -4224,6 +4224,147 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>OPC-UA motion PLC connected automatically on startup (read-only)</source><translation>启动时已自动连接 OPC-UA 运动 PLC（只读）</translation></message>
     <message><source>OPC-UA motion PLC startup auto-connect failed (remaining disconnected): %1</source><translation>OPC-UA 运动 PLC 启动自动连接失败（保持断开）：%1</translation></message>
     <message><source>Another CTStudio instance is already running; skipped automatic hardware connection to avoid device session contention.</source><translation>检测到已有 CTStudio 实例正在运行，已跳过实机自动连接以避免抢占设备会话。</translation></message>
+    <message><source>E-Stop (F12)</source><translation>急停 (F12)</translation></message>
+    <message><source>Software E-Stop (F12): shut down X-ray sources, stop detector capture, and halt all motion axes</source><translation>软件急停 (F12)：立即关闭双源射线、停止探测器采集并停止全部运动轴</translation></message>
+    <message><source>Attempt to reset FaultLocked latch after confirming interlock recovery: %1</source><translation>确认联锁恢复后尝试解除 FaultLocked 安全锁定：%1</translation></message>
+    <message><source>System healthy — no fault latch to reset</source><translation>系统正常，当前无待复位故障锁定</translation></message>
+    <message><source>Software E-Stop completed: X-ray OFF, detector stopped, all axes halted</source><translation>软件急停已执行：射线已关束、探测器已停止、全部运动轴已停止</translation></message>
+    <message><source>Device Management</source><translation>设备管理</translation></message>
+    <message><source>Device Manager</source><translation>设备管理</translation></message>
+    <message><source>Device Management Center</source><translation>设备管理中心</translation></message>
+    <message><source>Unified connection and deployment configuration for Motion PLC, X-ray source, and flat-panel detector</source><translation>统一管理运动控制 PLC、射线源与平板探测器的连接状态及部署配置（不含电压/帧率/速度等运行参数）</translation></message>
+    <message><source>Connect All</source><translation>全部连接</translation></message>
+    <message><source>Disconnect All</source><translation>全部断开</translation></message>
+    <message><source>Connecting all configured devices...</source><translation>正在连接全部已配置设备...</translation></message>
+    <message><source>All configured devices connected</source><translation>已配置设备已全部连接</translation></message>
+    <message><source>Disconnecting all devices...</source><translation>正在断开全部设备...</translation></message>
+    <message><source>All devices disconnected</source><translation>全部设备已断开</translation></message>
+    <message><source>Motion PLC (OPC-UA)</source><translation>运动 PLC (OPC-UA)</translation></message>
+    <message><source>X-Ray Source (S300)</source><translation>射线源 (S300)</translation></message>
+    <message><source>Detector (4343HE)</source><translation>探测器 (4343HE)</translation></message>
+    <message><source>Beckhoff TwinCAT OPC-UA Motion PLC</source><translation>倍福 TwinCAT OPC-UA 运动控制 PLC</translation></message>
+    <message><source>Deployment &amp; Safety Limits Configuration</source><translation>部署参数与安全限速配置</translation></message>
+    <message><source>Enable real OPC-UA Motion PLC backend</source><translation>启用真实 OPC-UA 运动控制 PLC 后端</translation></message>
+    <message><source>OPC-UA Endpoint URL</source><translation>OPC-UA 端点地址</translation></message>
+    <message><source>Username (Windows Credential Manager)</source><translation>用户名凭据（Windows 凭据管理器）</translation></message>
+    <message><source>Anonymous (Basic256Sha256 Encrypted)</source><translation>匿名加密（Basic256Sha256）</translation></message>
+    <message><source>Authentication</source><translation>身份认证方式</translation></message>
+    <message><source>Credential Target</source><translation>凭据库目标名</translation></message>
+    <message><source>Namespace URI</source><translation>命名空间 URI</translation></message>
+    <message><source>Expected Server URI</source><translation>预期服务器 URI</translation></message>
+    <message><source>Client Certificate</source><translation>客户端证书</translation></message>
+    <message><source>Select Client Certificate</source><translation>选择客户端证书</translation></message>
+    <message><source>Client Private Key</source><translation>客户端私钥</translation></message>
+    <message><source>Select Client Private Key</source><translation>选择客户端私钥</translation></message>
+    <message><source>Trusted Server Certificate</source><translation>信任服务器证书</translation></message>
+    <message><source>Select Trusted Server Certificate</source><translation>选择信任服务器证书</translation></message>
+    <message><source>Linear </source><translation>直线 </translation></message>
+    <message><source>Axis Speed Caps</source><translation>轴部署限速</translation></message>
+    <message><source>Allow motion control writes (controlEnabled)</source><translation>允许运动控制写入 (controlEnabled)</translation></message>
+    <message><source>Confirm TR full-rotation travel (trFullRotationEnabled)</source><translation>确认 TR 允许全圈旋转 (trFullRotationEnabled)</translation></message>
+    <message><source>Disconnecting motion PLC...</source><translation>正在断开运动 PLC...</translation></message>
+    <message><source>Motion PLC disconnected</source><translation>运动 PLC 已断开</translation></message>
+    <message><source>Connecting motion PLC (read-only)...</source><translation>正在连接运动 PLC（只读）...</translation></message>
+    <message><source>Motion PLC connected</source><translation>运动 PLC 已连接</translation></message>
+    <message><source>Motion PLC configuration saved to hardware.json</source><translation>运动 PLC 配置已保存至 hardware.json</translation></message>
+    <message><source>X-RAY WorX S300 Microfocus Source</source><translation>X-RAY WorX S300 微焦点射线源</translation></message>
+    <message><source>Diagnostics &amp; Maintenance...</source><translation>诊断与维护高级窗口...</translation></message>
+    <message><source>COM Connection &amp; Deployment Identity</source><translation>COM 连接与部署标识</translation></message>
+    <message><source>Enable real X-RAY WorX COM hardware</source><translation>启用真实 X-RAY WorX COM 硬件</translation></message>
+    <message><source>Tube PLC IP Address</source><translation>射线源 PLC IP 地址</translation></message>
+    <message><source>Expected Serial Number</source><translation>预期设备序列号</translation></message>
+    <message><source>Allow tube-internal PLC interlock without external Safety IO (R01 opt-in)</source><translation>无独立安全 IO 时允许射线源本体 PLC 联锁出束（R01 显式确认）</translation></message>
+    <message><source>Connecting X-RAY WorX S300...</source><translation>正在连接 X-RAY WorX S300...</translation></message>
+    <message><source>S300 configuration saved to hardware.json</source><translation>S300 配置已保存至 hardware.json</translation></message>
+    <message><source>Varex 4343HE Flat-Panel Detector</source><translation>Varex 4343HE 平板探测器</translation></message>
+    <message><source>Diagnostics &amp; Templates...</source><translation>诊断与校准模板窗口...</translation></message>
+    <message><source>VCP SDK Directories &amp; Deployment Identity</source><translation>VCP SDK 目录与部署标识</translation></message>
+    <message><source>Enable real Varex VCP hardware</source><translation>启用真实 Varex VCP 硬件</translation></message>
+    <message><source>Select Varex SDK Directory</source><translation>选择 Varex SDK 目录</translation></message>
+    <message><source>Select Varex Config Directory</source><translation>选择 Varex 配置目录</translation></message>
+    <message><source>Select Varex Work Directory</source><translation>选择 Varex 工作目录</translation></message>
+    <message><source>Disconnecting Varex 4343HE...</source><translation>正在断开 Varex 4343HE...</translation></message>
+    <message><source>Connecting Varex 4343HE...</source><translation>正在连接 Varex 4343HE...</translation></message>
+    <message><source>4343HE configuration saved to hardware.json</source><translation>4343HE 配置已保存至 hardware.json</translation></message>
+    <message><source>Reconnecting</source><translation>重连中</translation></message>
+    <message><source>PLC: %1</source><translation>PLC：%1</translation></message>
+    <message><source>Mode: %1 · Control writes: %2 · %3</source><translation>模式：%1 · 控制写入：%2 · %3</translation></message>
+    <message><source>Enabled</source><translation>已允许</translation></message>
+    <message><source>X-RAY ON</source><translation>出束中</translation></message>
+    <message><source>Source: %1</source><translation>射线源：%1</translation></message>
+    <message><source>S/N: %1 · Interlock: %2 · Firmware: %3</source><translation>序列号：%1 · 联锁：%2 · 固件：%3</translation></message>
+    <message><source>Closed</source><translation>闭合</translation></message>
+    <message><source>Detector: %1</source><translation>探测器：%1</translation></message>
+    <message><source>S/N: %1 · Model: %2 · SDK: %3</source><translation>序列号：%1 · 型号：%2 · SDK：%3</translation></message>
+    <message><source>PLC: Sim</source><translation>PLC: 模拟</translation></message>
+    <message><source>PLC: Offline</source><translation>PLC: 离线</translation></message>
+    <message><source>PLC: Interlock</source><translation>PLC: 联锁阻断</translation></message>
+    <message><source>PLC: Moving</source><translation>PLC: 运动</translation></message>
+    <message><source>PLC: Ready</source><translation>PLC: 就绪</translation></message>
+    <message><source>PLC: Reconnecting</source><translation>PLC: 重连中</translation></message>
+    <message><source>Motion PLC (%1) — Click to open Device Management</source><translation>运动控制 PLC（%1）— 点击打开设备管理页</translation></message>
+    <message><source>Source: Offline</source><translation>射线源: 离线</translation></message>
+    <message><source>Source: X-RAY ON (%1 kV)</source><translation>射线源: 出束 (%1 kV)</translation></message>
+    <message><source>Source: Fault</source><translation>射线源: 故障</translation></message>
+    <message><source>Source: Sim</source><translation>射线源: 模拟</translation></message>
+    <message><source>Source: Ready</source><translation>射线源: 就绪</translation></message>
+    <message><source>X-Ray Source (%1) — Click to open Device Management</source><translation>射线源（%1）— 点击打开设备管理页</translation></message>
+    <message><source>Detector: Offline</source><translation>探测器: 离线</translation></message>
+    <message><source>Detector: Acquiring</source><translation>探测器: 采集中</translation></message>
+    <message><source>Detector: Calibrating</source><translation>探测器: 校正中</translation></message>
+    <message><source>Detector: Sim</source><translation>探测器: 模拟</translation></message>
+    <message><source>Detector: Ready</source><translation>探测器: 就绪</translation></message>
+    <message><source>Detector (%1) — Click to open Device Management</source><translation>探测器（%1）— 点击打开设备管理页</translation></message>
+    <message><source>CT Init</source><translation>CT 初始化</translation></message>
+    <message><source>Initializing CT axes concurrently (DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 @ 10 mm/s)...</source><translation>正在四轴并发执行 CT 初始化（DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04，10 mm/s）...</translation></message>
+    <message><source>CT position initialization completed</source><translation>CT 初始化定位已完成</translation></message>
+    <message><source>CT 初始化</source><translation>CT 初始化</translation></message>
+    <message><source>四轴并发定位至 CT 初始位（DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04，速度 10 mm/s）</source><translation>四轴并发定位至 CT 初始位（DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04，速度 10 mm/s）</translation></message>
+    <message><source>SZ/DZ 同步</source><translation>SZ/DZ 同步</translation></message>
+    <message><source>解除同步</source><translation>解除同步</translation></message>
+    <message><source>故障复位</source><translation>故障复位</translation></message>
+    <message><source>限位</source><translation>限位</translation></message>
+    <message><source>离线</source><translation>离线</translation></message>
+    <message><source>+限位</source><translation>+限位</translation></message>
+    <message><source>-限位</source><translation>-限位</translation></message>
+    <message><source>±限位</source><translation>±限位</translation></message>
+    <message><source>正在并发初始化 CT 四轴（DZ/SZ/TX/DX @ 10 mm/s）...</source><translation>正在并发初始化 CT 四轴（DZ/SZ/TX/DX @ 10 mm/s）...</translation></message>
+    <message><source>CT 四轴初始化定位完成</source><translation>CT 四轴初始化定位完成</translation></message>
+    <message><source>正在建立 SZ/DZ 1:1 同步...</source><translation>正在建立 SZ/DZ 1:1 同步...</translation></message>
+    <message><source>正在解除 SZ/DZ 同步...</source><translation>正在解除 SZ/DZ 同步...</translation></message>
+    <message><source>SZ/DZ 同步已建立</source><translation>SZ/DZ 同步已建立</translation></message>
+    <message><source>SZ/DZ 同步已解除</source><translation>SZ/DZ 同步已解除</translation></message>
+    <message><source>正在执行运动公共故障复位...</source><translation>正在执行运动公共故障复位...</translation></message>
+    <message><source>运动故障复位完成</source><translation>运动故障复位完成</translation></message>
+    <message><source>Positioning filter wheel to %1...</source><translation>正在将滤波片切换至 %1...</translation></message>
+    <message><source>Filter positioned to %1</source><translation>滤波片已到位：%1</translation></message>
+    <message><source>Between Slots</source><translation>档位间</translation></message>
+    <message><source>Detector Calibration</source><translation>探测器校正</translation></message>
+    <message><source>One-Click Full Calibration</source><translation>一键全校正</translation></message>
+    <message><source>Idle · Ready for full or single-step calibration</source><translation>状态：空闲 · 可一键全校正或单项执行</translation></message>
+    <message><source>Run Offset (dark) -&gt; X-ray ON Gain + Defect -&gt; X-ray OFF -&gt; Enable all corrections</source><translation>依次执行暗场校正 → 自动开束增益/坏点校正 → 自动关束 → 自动启用全部校正</translation></message>
+    <message><source>Full Calibration (Offset + Gain + Defect)</source><translation>一键全校正（暗场 + 增益 + 坏点）</translation></message>
+    <message><source>Offset Calibration</source><translation>暗场校正</translation></message>
+    <message><source>Gain Calibration</source><translation>增益校正</translation></message>
+    <message><source>Defect Map Calibration</source><translation>坏点校正</translation></message>
+    <message><source>Confirm Flat-Field Calibration</source><translation>确认平场射线校正</translation></message>
+    <message><source>About to run: %1
+Active source setpoint: %2 kV · %3 µA.
+
+Please confirm the beam path is empty (no workpiece) and safety doors are closed.
+CTStudio will run dark phase -&gt; auto X-ray ON flat-field -&gt; auto X-ray OFF -&gt; enable corrections.
+Continue?</source><translation>即将执行：%1
+当前射线源设定参数：%2 kV · %3 µA。
+
+请确认视野内无工件且防护门已关闭。
+系统将自动完成：暗场采集 → 自动开束平场采集 → 自动关束 → 启用校正。
+是否继续？</translation></message>
+    <message><source>Running %1...</source><translation>正在执行 %1...</translation></message>
+    <message><source>%1 completed and corrections enabled</source><translation>%1 已完成并已自动启用校正</translation></message>
+    <message><source>Stage: %1 (%2 / %3)</source><translation>阶段：%1（%2 / %3）</translation></message>
+    <message><source>Startup Default Login Role</source><translation>启动时默认登录权限</translation></message>
+    <message><source>Select the initial role entered automatically when opening CTStudio</source><translation>选择每次打开 CTStudio 时默认进入的操作权限（仍支持随时手动锁屏与闲置自动锁屏）</translation></message>
+    <message><source>Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)</source><translation>下次启动 CTStudio 时自动生效的默认权限（仅工程师/管理员可修改；手动锁屏与闲置锁屏策略保持生效）</translation></message>
     </context>
 <context>
     <name>CtDynamic</name>

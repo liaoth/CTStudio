@@ -157,6 +157,13 @@ public:
             ErrorCategory::CapabilityUnsupported,"TR","moveTrModulo",
             "当前后端未提供 TR 单圈定位"),req.commandId);
     }
+    virtual CommandResult moveAxesSimultaneous(
+        const std::vector<std::pair<AxisId, double>> &, double,
+        const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "MOTION", "moveAxesSimultaneous",
+            "当前后端不支持多轴并发定位"), req.commandId);
+    }
 
     // Coordinated SZ/DZ trajectory for Line DR (Section 3.3 & 8.3)
     virtual CommandResult prepareSzDzTrajectory(const SzDzLinkageTrajectory &traj,

@@ -203,9 +203,15 @@ struct OpcUaMotionController::Impl {
         for(const auto &b:bindings) {
             AxisConfig c; c.id=b.id; c.unit=b.unit; c.configured=true; c.controllerChannel=b.arrayIndex;
             c.minSoftLimit=b.minPosition; c.maxSoftLimit=b.maxPosition;
-            c.maxVelocity=std::min(b.maxVelocity,b.id==AxisId::TR?options.trSpeedLimitDegPerSecond:
-                (isAngularAxis(b.id)?0.5:options.commissioningSpeedLimit));
+            c.maxVelocity=std::min(b.maxVelocity,
+                b.id==AxisId::TR ? options.trSpeedLimitDegPerSecond :
+                (b.id==AxisId::TG ? options.tgSpeedLimitDegPerSecond : options.commissioningSpeedLimit));
             c.unlimitedRotarySlipRing=b.id==AxisId::TR && options.trFullRotationEnabled;
+            if (b.id == AxisId::TG) {
+                // 14-slot filter wheel calibrated travel (-111.76° .. 300.0°).
+                c.minSoftLimit = -115.0;
+                c.maxSoftLimit = 305.0;
+            }
             c.maxAcceleration=b.acceleration; c.inPositionTolerance=0.02;
             configs.emplace(b.id,c);
             const auto a=axisPrefix(b),f=fbPrefix(b),p=powerPrefix(b),cmd=commandPrefix(b.arrayIndex);
@@ -358,6 +364,7 @@ struct OpcUaMotionController::Impl {
     CommandResult write(const std::vector<std::pair<std::string,double>> &entries);
     CommandResult check(AxisId id,double target,double speed);
     CommandResult move(AxisId id,double value,double speed,bool relative,const CommandRequest &req,bool modulo=false);
+    CommandResult moveSimultaneous(const std::vector<std::pair<AxisId,double>> &targets,double speed,const CommandRequest &req);
     CommandResult stop(std::set<int> indices);
     CommandResult coupling(bool enabled,const CommandRequest &req);
     void run();
@@ -503,14 +510,15 @@ bool OpcUaMotionController::Impl::poll(bool force) {
         // The NC backup has no enabled rotary end limits. Never substitute an
         // invented unlimited cable/slip-ring envelope: commission within +/-10
         // degrees of the first verified accumulated encoder position.
-        if(isAngularAxis(b.id) && !configs.at(b.id).unlimitedRotarySlipRing && !rotaryAnchors.count(b.id)) {
+        if(b.id==AxisId::TR && !configs.at(b.id).unlimitedRotarySlipRing && !rotaryAnchors.count(b.id)) {
             configs.at(b.id).minSoftLimit=state.position-10;
             configs.at(b.id).maxSoftLimit=state.position+10;
             rotaryAnchors.insert(b.id);
         }
-        if(isAngularAxis(b.id)) state.statusDetail=configs.at(b.id).unlimitedRotarySlipRing?
+        if(b.id==AxisId::TR) state.statusDetail=configs.at(b.id).unlimitedRotarySlipRing?
             "TR 已确认允许全圈旋转；手动角度为 0–360°，保留 NC 累计坐标；回零状态独立显示":
             "旋转轴 NC 未启用软限位；本次调试限制为首次读到位置的 ±10°，回零状态独立显示";
+        else if(b.id==AxisId::TG) state.statusDetail="TG 滤波片旋转轴（行程 -115°…305°，14 槽位绝对定位）";
         state.displayAngleDeg=std::fmod(std::fmod(state.position,360.0)+360.0,360.0);
         state.velocity=number(a+"NcToPlc.ActVelo");state.followingError=number(a+"NcToPlc.PosDiff");
         state.faulted=truth(cmd+"ERROR") || truth(a+"Status.Error") || truth(a+"Status.ErrorStop") || number(a+"NcToPlc.ErrorCode")!=0;
@@ -832,6 +840,126 @@ CommandResult OpcUaMotionController::Impl::move(AxisId id,double value,double sp
     }
 }
 
+CommandResult OpcUaMotionController::Impl::moveSimultaneous(
+    const std::vector<std::pair<AxisId,double>> &targets, double speed, const CommandRequest &req) {
+    const auto generation=cancelGeneration.load();
+    if(targets.empty()) return CommandResult::success(req.commandId);
+    if(!poll(true)) return fail(ErrorCategory::Transport,"moveSimultaneous","读取当前轴状态失败",req.commandId);
+    const auto before=snapshot();
+
+    struct AxisMove {
+        AxisId id;
+        int index;
+        double startPos;
+        double target;
+        std::string exec;
+        std::string fb;
+        bool acknowledged=false;
+        bool done=false;
+    };
+    std::vector<AxisMove> active;
+    std::set<AxisId> seen;
+    std::set<int> indices;
+    std::vector<std::pair<std::string,double>> paramWrites;
+    std::vector<std::pair<std::string,double>> startWrites;
+
+    for(const auto &[id,target]:targets) {
+        if(!seen.insert(id).second) continue;
+        const auto *b=binding(id);
+        if(!b) return unavailable("moveSimultaneous");
+        const auto *a=before.axis(id);
+        if(!a) return fail(ErrorCategory::NotReady,"moveSimultaneous","轴映射未核实",req.commandId);
+        auto gate=check(id,target,speed);
+        if(!gate.ok()) {gate.commandId=req.commandId;return gate;}
+        if(!a->homed && !isAngularAxis(id))
+            return fail(ErrorCategory::NotReady,"moveSimultaneous","直线轴未回零，禁止绝对定位",req.commandId);
+        if(std::abs(target-a->position)<1e-7) continue;
+        const auto cmd=commandPrefix(b->arrayIndex);
+        paramWrites.emplace_back(cmd+"PosSpeed",speed);
+        paramWrites.emplace_back(cmd+"Abspos",target);
+        startWrites.emplace_back(cmd+"AbsPosStart",1.0);
+        indices.insert(b->arrayIndex);
+        active.push_back({id,b->arrayIndex,a->position,target,cmd+"AbsPosStart",
+                          fbPrefix(*b)+"AX_MoveAbsolute.",false,false});
+    }
+    if(active.empty()) return CommandResult::success(req.commandId);
+
+    double predTy=before.axis(AxisId::TY)->position, predDy=before.axis(AxisId::DY)->position;
+    double predSz=before.axis(AxisId::SZ)->position, predDz=before.axis(AxisId::DZ)->position;
+    for(const auto &m:active) {
+        if(m.id==AxisId::TY) predTy=m.target;
+        if(m.id==AxisId::DY) predDy=m.target;
+        if(m.id==AxisId::SZ) predSz=m.target;
+        if(m.id==AxisId::DZ) predDz=m.target;
+    }
+    if((predDz<-630 && predTy-predDy<0) || (predSz<-700 && predTy>-28) || (predTy-predDy<-100))
+        return fail(ErrorCategory::Interlock,"moveSimultaneous","预测多轴终点违反 PLC 防干涉限制",req.commandId);
+
+    auto r=write(paramWrites);
+    if(!r.ok()) return r;
+    if(generation!=cancelGeneration.load() || watchdogStop.load() || !snapshot().plcSafety.motionAllowed())
+        return fail(ErrorCategory::Canceled,"moveSimultaneous","并发运动启动已取消",req.commandId);
+    for(int idx:indices) ownedCommands.insert(idx);
+    activity.store(true);
+    r=write(startWrites);
+    if(!r.ok()) {(void)stop(indices);return r;}
+
+    const auto deadline=SteadyClock::now()+req.timeout;
+    for(;;) {
+        if(quitting.load() || generation!=cancelGeneration.load()) {
+            (void)stop(indices);
+            return CommandResult::canceled("MOTION","moveSimultaneous",req.commandId);
+        }
+        if(watchdogStop.exchange(false)) {
+            cancelGeneration.fetch_add(1);
+            auto stopped=stop(indices);
+            return stopped.ok()?CommandResult::canceled("MOTION","moveSimultaneous",req.commandId):stopped;
+        }
+        if(!poll()) {
+            if(quitting.load() || generation!=cancelGeneration.load()) return CommandResult::canceled("MOTION","moveSimultaneous",req.commandId);
+            if(connected && !nativeJogActive.load()) (void)stop(indices);
+            return fail(ErrorCategory::Unknown,"moveSimultaneous","多轴运动反馈中断或停止请求到达，结果以实际反馈为准",req.commandId);
+        }
+        const auto s=snapshot();
+        bool allDone=true;
+        for(auto &m:active) {
+            if(m.done) continue;
+            const auto *state=s.axis(m.id);
+            const bool positive=m.target>m.startPos;
+            bool unsafe=!s.plcSafety.motionAllowed() || !state || state->quality!=DataQuality::Fresh || state->faulted || truth(".Enable") || truth(m.fb+"Error");
+            if(!unsafe) {
+                unsafe=positive ? (!state->positiveDirectionAllowed.value_or(false)||state->positiveSoftLimit.value_or(false)||state->positiveHardLimit.value_or(false))
+                                : (!state->negativeDirectionAllowed.value_or(false)||state->negativeSoftLimit.value_or(false)||state->negativeHardLimit.value_or(false));
+            }
+            if(unsafe) {
+                cancelGeneration.fetch_add(1);
+                const auto error=fail(ErrorCategory::Interlock,"moveSimultaneous","多轴并发定位期间检测到反馈异常、限位或联锁断开",req.commandId);
+                auto stopped=stop(indices);return stopped.ok()?error:stopped;
+            }
+            m.acknowledged=m.acknowledged || truth(m.fb+"Busy") || truth(m.fb+"Active") || truth(m.fb+"Done") || state->moving;
+            if(m.acknowledged && truth(m.fb+"Done") && state->stopConfirmed &&
+               std::abs(state->position-m.target)<=configs.at(m.id).inPositionTolerance) {
+                auto clr=write({{m.exec,0.0}});
+                if(!clr.ok()) {(void)stop(indices);return clr;}
+                ownedCommands.erase(m.index);
+                m.done=true;
+            } else {
+                allDone=false;
+            }
+        }
+        if(allDone) {
+            activity.store(!ownedCommands.empty());
+            poll();
+            return CommandResult::success(req.commandId);
+        }
+        if(SteadyClock::now()>deadline) {
+            auto stopped=stop(indices);
+            return stopped.ok()?fail(ErrorCategory::Timeout,"moveSimultaneous","多轴并发定位确认或到位超时",req.commandId):stopped;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
 CommandResult OpcUaMotionController::Impl::coupling(bool enabled,const CommandRequest &req) {
     if(!poll()) return fail(ErrorCategory::Transport,"coupling","同步状态读取失败",req.commandId);
     const auto s=snapshot();
@@ -928,6 +1056,14 @@ CommandResult OpcUaMotionController::move(AxisId id,double value,double speed,bo
     auto r=impl_->invoke([this,id,value,speed,relative,req,generation]{
         if(generation!=impl_->cancelGeneration.load()) return CommandResult::canceled("MOTION","move",req.commandId);
         return impl_->move(id,value,speed,relative,req);
+    });if(!r.ok()) impl_->record(r.error);return r;
+}
+CommandResult OpcUaMotionController::moveSimultaneous(
+    const std::vector<std::pair<AxisId,double>> &targets,double speed,const CommandRequest &req) {
+    const auto generation=impl_->cancelGeneration.load();
+    auto r=impl_->invoke([this,targets,speed,req,generation]{
+        if(generation!=impl_->cancelGeneration.load()) return CommandResult::canceled("MOTION","moveSimultaneous",req.commandId);
+        return impl_->moveSimultaneous(targets,speed,req);
     });if(!r.ok()) impl_->record(r.error);return r;
 }
 CommandResult OpcUaMotionController::moveTrModulo(double angleDeg,double speed,const CommandRequest &req) {

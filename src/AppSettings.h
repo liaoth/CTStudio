@@ -200,6 +200,10 @@ public:
     QStringList disabledPluginIds() const;
     void setDisabledPluginIds(const QStringList &ids);
 
+    // 0 = Operator (default), 1 = MaintenanceEngineer, 2 = Admin
+    int defaultStartupRole() const;
+    void setDefaultStartupRole(int role);
+
     void save();
     void reset();
     QString filePath() const { return filePath_; }

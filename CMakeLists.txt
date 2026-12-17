@@ -637,6 +637,8 @@ add_library(ct_application_modules STATIC
     src/ui/dialogs/Varex4343Dialog.h
     src/ui/dialogs/XRayWorXDialog.cpp
     src/ui/dialogs/XRayWorXDialog.h
+    src/ui/windows/DeviceManagementPage.cpp
+    src/ui/windows/DeviceManagementPage.h
     src/CtModules.h
     src/modules/ModuleHelpers.h
     src/modules/RibbonBuilder.cpp

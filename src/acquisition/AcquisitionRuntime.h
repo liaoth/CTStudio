@@ -60,6 +60,8 @@ CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
                                           const D4343AdapterOptions &options);
 CommandResult saveS300HardwareConfigFile(const std::filesystem::path &path,
                                          const S300XComOptions &options);
+CommandResult saveMotionHardwareConfigFile(const std::filesystem::path &path,
+                                           const std::optional<OpcUaMotionOptions> &options);
 
 // Owns the full non-singleton industrial acquisition stack for constructor
 // injection into UI modules and integration tests (Section 5.1).
@@ -88,6 +90,8 @@ public:
                                    bool persistToHardwareConfig);
     CommandResult reconfigureS300(const S300XComOptions &options,
                                   bool persistToHardwareConfig);
+    CommandResult reconfigureMotionOpcUa(const std::optional<OpcUaMotionOptions> &options,
+                                         bool persistToHardwareConfig);
     bool d4343StartupAutoConnect() const noexcept { return d4343StartupAutoConnect_; }
     bool s300StartupAutoConnect() const noexcept { return s300StartupAutoConnect_; }
     bool motionStartupAutoConnect() const noexcept { return motionStartupAutoConnect_; }

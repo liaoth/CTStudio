@@ -1259,10 +1259,10 @@ CommandResult DeviceManager::selectS300FilterSlot(int slotIndex) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess("FILTER300", "selectSlot", cmdId);
     if (!authRes.ok()) return authRes;
-    if (systemState() != SystemState::Idle) {
+    if (!canManualMotionOperate()) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, "FILTER300", "selectSlot",
-                            "采集期间锁定滤波片档位（Section 3.2/T07）"),
+                            "自动扫描占用运动轴期间锁定滤波片档位（Section 3.2/T07）"),
             cmdId);
     }
     if (!impl_->suite.filter) {
@@ -1679,15 +1679,29 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
     return CommandResult::success(cmdId);
 }
 
+bool DeviceManager::canManualMotionOperate() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->state == SystemState::FaultLocked ||
+        impl_->state == SystemState::Switching ||
+        impl_->state == SystemState::Stopping ||
+        impl_->state == SystemState::Unconfigured) {
+        return false;
+    }
+    if (impl_->currentLease.has_value() && impl_->currentLease->allowMotion) {
+        return false;
+    }
+    return true;
+}
+
 CommandResult DeviceManager::moveAxisAbsolute(AxisId axis, double targetPos,
                                               double speed) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(axis), "moveAxisAbsolute", cmdId);
     if (!authRes.ok()) return authRes;
-    if (systemState() != SystemState::Idle) {
+    if (!canManualMotionOperate()) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, toString(axis),
-                            "moveAxisAbsolute", "非空闲状态禁止手动移动机构"),
+                            "moveAxisAbsolute", "当前自动扫描占用运动轴或系统锁定，禁止手动移动机构"),
             cmdId);
     }
     if (!impl_->suite.motion) {
@@ -1710,7 +1724,7 @@ CommandResult DeviceManager::jogAxisStart(AxisId axis, int dir, double speed,std
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(axis), "jogAxisStart", cmdId);
     if (!authRes.ok()) return authRes;
-    if (systemState() != SystemState::Idle || !impl_->suite.motion) {
+    if (!canManualMotionOperate() || !impl_->suite.motion) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, toString(axis), "jogStart",
                             "当前状态禁止手动点动"),
@@ -1727,8 +1741,49 @@ CommandResult DeviceManager::jogAxisStop(AxisId axis) {
 }
 
 void DeviceManager::renewJogIntent(AxisId axis) {
-    if(impl_->suite.motion && currentRole()!=UserRole::Operator && !isSessionLocked() && systemState()==SystemState::Idle)
+    if(impl_->suite.motion && currentRole()!=UserRole::Operator && !isSessionLocked() && canManualMotionOperate())
         impl_->suite.motion->renewJogIntent(axis);
+}
+
+CommandResult DeviceManager::initializeCtPosition() {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess("MOTION", "initializeCtPosition", cmdId);
+    if (!authRes.ok()) return authRes;
+    if (!canManualMotionOperate() || !impl_->suite.motion) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::Busy, "MOTION", "initializeCtPosition",
+                            "当前状态禁止执行 CT 轴初始化定位"),
+            cmdId);
+    }
+    // [FX300PositionInit]: Simultaneous 4-axis move at uniform 10 mm/s (clamped by axis config max)
+    const std::vector<std::pair<AxisId, double>> targets = {
+        {AxisId::DZ, -863.31},
+        {AxisId::SZ, -862.01},
+        {AxisId::TX, -201.53},
+        {AxisId::DX, -341.04}
+    };
+    const auto state = impl_->suite.motion->snapshot();
+    double effSpeed = 10.0;
+    double maxDist = 0.0;
+    for (const auto &[ax, pos] : targets) {
+        const auto cfg = impl_->suite.motion->axisConfig(ax);
+        if (cfg.maxVelocity >= 0.01) {
+            effSpeed = std::min(effSpeed, cfg.maxVelocity);
+        }
+        if (const auto *a = state.axis(ax)) {
+            maxDist = std::max(maxDist, std::abs(pos - a->position));
+        }
+    }
+    CommandRequest req{cmdId, "MOTION", "ct_init", {}};
+    const auto budget = manualBudget(req, std::max(maxDist, 10.0), effSpeed);
+    if (!budget.ok()) return budget;
+    const auto res = impl_->suite.motion->moveAxesSimultaneous(targets, effSpeed, req);
+    impl_->alarms.recordAudit(
+        currentRole(), "Motion", "MOTION", {}, cmdId, "initializeCtPosition",
+        res.ok() ? "FX300PositionInit (DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 @ 10 mm/s)"
+                 : res.error.message,
+        res.ok());
+    return res;
 }
 
 CommandResult DeviceManager::connectMotionOnly() {
@@ -1750,7 +1805,7 @@ CommandResult DeviceManager::connectMotionOnly() {
 CommandResult DeviceManager::moveAxisRelative(AxisId axis,double delta,double speed) {
     const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess(toString(axis),"moveAxisRelative",id);
     if(!auth.ok()) return auth;
-    if(systemState()!=SystemState::Idle || !impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
+    if(!canManualMotionOperate() || !impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
         ErrorCategory::Busy,"MOTION","moveAxisRelative","当前状态禁止手动移动"),id);
     CommandRequest req{id,toString(axis),"manual",{}};
     const auto budget=manualBudget(req,delta,speed);if(!budget.ok()) return budget;
@@ -1770,7 +1825,7 @@ CommandResult DeviceManager::disconnectMotionOnly() {
 CommandResult DeviceManager::moveTrModulo(double angleDeg,double speed) {
     const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess("TR","moveTrModulo",id);
     if(!auth.ok()) return auth;
-    if(systemState()!=SystemState::Idle || !impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
+    if(!canManualMotionOperate() || !impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
         ErrorCategory::Busy,"TR","moveTrModulo","当前状态禁止手动旋转"),id);
     CommandRequest req{id,"TR","manual",{}};
     // A shortest-path turn can span 180 degrees; the generic 10-second
@@ -1783,8 +1838,8 @@ CommandResult DeviceManager::moveTrModulo(double angleDeg,double speed) {
 CommandResult DeviceManager::resetMotionFaults() {
     const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess("MOTION","resetMotionFaults",id);
     if(!auth.ok()) return auth;
-    if(!impl_->suite.motion || systemState()!=SystemState::Idle) return CommandResult::rejected(ErrorInfo::make(
-        ErrorCategory::Busy,"MOTION","resetMotionFaults","非空闲状态禁止公共复位"),id);
+    if(!impl_->suite.motion || !canManualMotionOperate()) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"MOTION","resetMotionFaults","当前自动扫描占用运动轴或系统锁定，禁止公共复位"),id);
     CommandRequest req{id,"MOTION","manual",{}};auto r=impl_->suite.motion->resetFault(req);
     impl_->alarms.recordAudit(currentRole(),"Motion","MOTION",{},id,"resetMotionFaults",r.ok()?"PLC global reset":r.error.message,r.ok());return r;
 }
@@ -1792,8 +1847,8 @@ CommandResult DeviceManager::resetMotionFaults() {
 CommandResult DeviceManager::setManualSzDzCoupling(bool enabled) {
     const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess("MOTION","setManualSzDzCoupling",id);
     if(!auth.ok()) return auth;
-    if(!impl_->suite.motion || systemState()!=SystemState::Idle) return CommandResult::rejected(ErrorInfo::make(
-        ErrorCategory::Busy,"MOTION","setManualSzDzCoupling","非空闲状态禁止同步切换"),id);
+    if(!impl_->suite.motion || !canManualMotionOperate()) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"MOTION","setManualSzDzCoupling","当前自动扫描占用运动轴或系统锁定，禁止同步切换"),id);
     CommandRequest req{id,"MOTION","manual",{}};auto r=impl_->suite.motion->setManualSzDzCoupling(enabled,req);
     impl_->alarms.recordAudit(currentRole(),"Motion","MOTION",{},id,"setManualSzDzCoupling",enabled?"enable":"disable",r.ok());return r;
 }

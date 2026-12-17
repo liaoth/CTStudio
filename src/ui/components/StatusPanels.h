@@ -67,10 +67,6 @@ private:
     QLabel *healthChip_ = nullptr;
     QLabel *interlockChip_ = nullptr;
     QLabel *warningNote_ = nullptr;
-    QWidget *s300QuickBar_ = nullptr;
-    QPushButton *srcConnectBtn_ = nullptr;
-    QPushButton *srcRefreshBtn_ = nullptr;
-    QPushButton *s300CenterBtn_ = nullptr;
     QWidget *focusRowWidget_ = nullptr;
     QComboBox *focusCombo_ = nullptr;
     QDoubleSpinBox *kvSpin_ = nullptr;
@@ -79,9 +75,13 @@ private:
     QPushButton *warmupBtn_ = nullptr;
     QPushButton *xrayOffBtn_ = nullptr;
     QPushButton *FaultResetBtn_ = nullptr;
+    QFrame *filterCard_ = nullptr;
+    QComboBox *filterCombo_ = nullptr;
+    QLabel *filterActualChip_ = nullptr;
+    QPushButton *filterApplyBtn_ = nullptr;
 };
 
-// Right Dock: Active Detector (D4343 / DLINE) + Context-Sensitive Auxiliary (COL600 / FILTER300)
+// Right Dock: Active Detector (D4343 / DLINE) + Calibration + Context-Sensitive Collimator (COL600)
 class DetectorAuxPanel final : public QWidget {
     Q_OBJECT
 public:
@@ -98,6 +98,8 @@ private:
     void runAsyncOp(const QString &busyMessage,
                     std::function<acq::CommandResult()> work,
                     const QString &successMessage);
+    void startCalibrationWorkflow(bool doOffset, bool doGain, bool doDefect,
+                                  const QString &label);
     acq::DetectorConfigureParams buildDirectConfigureParams(std::uint64_t targetCount,
                                                             acq::QueuePolicy policy) const;
     void syncSelectedModeConstraints(const acq::DetectorSnapshot &ds,
@@ -106,6 +108,7 @@ private:
     acq::AcquisitionRuntime *runtime_ = nullptr;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     std::atomic<bool> opInFlight_{false};
+    std::atomic<bool> calCancelRequested_{false};
     std::thread opWorker_;
     std::uint64_t lastD4343Revision_ = ~std::uint64_t{0};
     std::optional<acq::PairId> lastAuxPair_;
@@ -115,9 +118,6 @@ private:
     QLabel *detSummaryLabel_ = nullptr;
     QLabel *detStateChip_ = nullptr;
     QLabel *detCountsLabel_ = nullptr;
-    QPushButton *detConnectBtn_ = nullptr;
-    QPushButton *detRefreshBtn_ = nullptr;
-    QPushButton *varexCenterBtn_ = nullptr;
     QFrame *varexCard_ = nullptr;
     QComboBox *detModeCombo_ = nullptr;
     QDoubleSpinBox *detRateSpin_ = nullptr;
@@ -131,16 +131,19 @@ private:
     QPushButton *livePreviewBtn_ = nullptr;
     QPushButton *stopCaptureBtn_ = nullptr;
     QPushButton *radTriggerBtn_ = nullptr;
+    QFrame *calCard_ = nullptr;
+    QPushButton *calAllBtn_ = nullptr;
+    QPushButton *calOffsetBtn_ = nullptr;
+    QPushButton *calGainBtn_ = nullptr;
+    QPushButton *calDefectBtn_ = nullptr;
+    QPushButton *calCancelBtn_ = nullptr;
+    QLabel *calStatusLabel_ = nullptr;
     QLabel *detStatusNote_ = nullptr;
     QFrame *colCard_ = nullptr;
     QDoubleSpinBox *colHorizSpin_ = nullptr;
     QDoubleSpinBox *colVertSpin_ = nullptr;
     QLabel *colActualChip_ = nullptr;
     QPushButton *colApplyBtn_ = nullptr;
-    QFrame *filterCard_ = nullptr;
-    QComboBox *filterCombo_ = nullptr;
-    QLabel *filterActualChip_ = nullptr;
-    QPushButton *filterApplyBtn_ = nullptr;
 };
 
 // Right Dock: 7-Axis Motion Control (TR/TX/TY/DX/DY/DZ/SZ) with Safe Jog
@@ -192,21 +195,20 @@ private:
     std::array<QString,10> axisDeltas_{};
     QLabel *selectedAxisLabel_=nullptr;
     QLabel *inputLabel_=nullptr;
-    QLabel *inputUnit_=nullptr;
     QLineEdit *valueEdit_=nullptr;
     QWidget *valueRow_=nullptr;
     QWidget *jogRow_=nullptr;
     std::array<QToolButton *,3> modeButtons_{};
     QLabel *detailsLabel_=nullptr;
-    QAction *resetAction_=nullptr;
-    QAction *couplingAction_=nullptr;
     QAction *homeAction_=nullptr;
+    QPushButton *ctInitBtn_ = nullptr;
+    QPushButton *couplingBtn_ = nullptr;
+    QPushButton *resetFaultBtn_ = nullptr;
     QDoubleSpinBox *speedSpin_ = nullptr;
     QPushButton *moveBtn_ = nullptr;
     QPushButton *jogNegBtn_ = nullptr;
     QPushButton *jogPosBtn_ = nullptr;
     QPushButton *stopBtn_ = nullptr;
-    QPushButton *motionConnectBtn_ = nullptr;
     QPushButton *axisStopBtn_ = nullptr;
     QLabel *motionDetail_ = nullptr;
     PlcStatusStrip *plcStatus_ = nullptr;

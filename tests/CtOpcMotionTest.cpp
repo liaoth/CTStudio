@@ -268,7 +268,7 @@ TEST(OpcMotion,ExactMappingAndDynamicNamespaceReadOnlyConnect) {
 TEST(OpcMotion,LinearSpeedCeiling25PreservesRotarySpeedAndRejectsExcess) {
     PlcServer plc;auto options=plc.options();options.commissioningSpeedLimit=25;
     OpcUaMotionController motion(options);ASSERT_TRUE(motion.connect().ok());
-    for(auto id:kManualAxes) EXPECT_DOUBLE_EQ(motion.axisConfig(id).maxVelocity,isAngularAxis(id)?0.5:25)<<toString(id);
+    for(auto id:kManualAxes) EXPECT_DOUBLE_EQ(motion.axisConfig(id).maxVelocity,id==AxisId::TR?0.5:(id==AxisId::TG?5.0:25))<<toString(id);
     ASSERT_TRUE(motion.move(AxisId::TX,1,25,true,request()).ok());
     const auto writes=plc.writeCount();
     EXPECT_FALSE(motion.move(AxisId::TX,1,25.01,true,request()).ok());
@@ -465,7 +465,8 @@ TEST(OpcMotion,TenAxisPanelRendersIndependentStatusesAndSafetyStrip) {
     ct::MotionControlPanel panel(&runtime);panel.resize(520,820);panel.show();panel.activateWindow();QApplication::processEvents();panel.refreshFromRuntime();
     auto *table=panel.findChild<QTableWidget *>(QStringLiteral("MotionAxesTable"));ASSERT_NE(table,nullptr);EXPECT_EQ(table->rowCount(),10);EXPECT_EQ(table->columnCount(),4);
     EXPECT_EQ(table->item(0,1)->text(),QStringLiteral("296.39°"));
-    EXPECT_TRUE(table->item(0,3)->text().contains(QStringLiteral("未提供")));
+    EXPECT_EQ(table->item(0,3)->text(),QStringLiteral("正常"));
+    EXPECT_TRUE(table->item(0,3)->toolTip().contains(QStringLiteral("未提供")));
     EXPECT_EQ(panel.findChild<QComboBox *>(QStringLiteral("MotionAxisCombo")),nullptr);
     auto *target=panel.findChild<QLineEdit *>(QStringLiteral("MotionTargetInput"));ASSERT_NE(target,nullptr);EXPECT_NEAR(target->text().toDouble(),296.39,0.001);
     auto *speed=panel.findChild<QDoubleSpinBox *>(QStringLiteral("MotionSpeedSpin"));ASSERT_NE(speed,nullptr);EXPECT_DOUBLE_EQ(speed->maximum(),25);EXPECT_DOUBLE_EQ(speed->minimum(),0.01);
@@ -531,7 +532,7 @@ TEST(OpcMotion,ReadTimeoutRetriesTheSameSessionWithoutAutomaticWrites) {
 TEST(OpcMotion,TrAndLinearSpeedLimitsHaveIndependentUnitsAndMinimum) {
     PlcServer plc;auto options=plc.options();options.commissioningSpeedLimit=25;options.trSpeedLimitDegPerSecond=25;options.trFullRotationEnabled=true;
     OpcUaMotionController motion(options);ASSERT_TRUE(motion.connect().ok());EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TR).maxVelocity,25);
-    EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TG).maxVelocity,0.5);ASSERT_TRUE(motion.move(AxisId::TR,0.02,25,true,request()).ok());
+    EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TG).maxVelocity,5.0);ASSERT_TRUE(motion.move(AxisId::TR,0.02,25,true,request()).ok());
     EXPECT_FALSE(motion.jogStart(AxisId::TR,1,0.009,request()).ok());ASSERT_TRUE(motion.jogStart(AxisId::TR,1,0.01,request()).ok());
     EXPECT_TRUE(motion.jogStop(AxisId::TR).ok());
 }
@@ -546,9 +547,8 @@ TEST(OpcMotion,DisconnectedPanelReleasesPressedButtonsWithoutControlWrites) {
     QApplication::processEvents();plc.shutdown();ASSERT_TRUE(eventually([&]{return runtime.motionAdapter().snapshot().connection!=ConnectionState::Connected;},3000));
     const auto writes=plc.writeCount();panel.refreshFromRuntime();EXPECT_FALSE(button->isDown());
     QTest::mouseRelease(button,Qt::LeftButton);QApplication::processEvents();panel.refreshFromRuntime();
-    auto *connectButton=panel.findChild<QPushButton *>(QStringLiteral("MotionConnectButton"));ASSERT_NE(connectButton,nullptr);
-    ASSERT_TRUE(connectButton->isEnabled());QTest::mousePress(connectButton,Qt::LeftButton);panel.refreshFromRuntime();EXPECT_TRUE(connectButton->isDown());
-    {const QSignalBlocker block(connectButton);QTest::mouseRelease(connectButton,Qt::LeftButton);}
+    auto *stopButton=panel.findChild<QPushButton *>(QStringLiteral("MotionStopAll"));ASSERT_NE(stopButton,nullptr);
+    ASSERT_TRUE(stopButton->isEnabled());
     plc.restart();
     ASSERT_TRUE(eventually([&]{return runtime.motionAdapter().snapshot().connection==ConnectionState::Connected;},7000));
     QApplication::processEvents();panel.refreshFromRuntime();EXPECT_FALSE(button->isDown());EXPECT_EQ(plc.writeCount(),writes);
@@ -663,6 +663,64 @@ TEST(OpcMotion,SingleInstanceLockSkipsStartupAutoConnectWhenAnotherInstanceHolds
     QApplication::processEvents();
     EXPECT_EQ(plc.writeCount(),0u);
     devices.prepareForShutdown();
+}
+TEST(OpcMotion,FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion) {
+    PlcServer plc;
+    plc.setPosition(AxisId::TG, 0.0);
+    plc.setPosition(AxisId::DZ, -820.0);
+    plc.setPosition(AxisId::SZ, -800.0);
+    plc.setPosition(AxisId::TX, -250.0);
+    plc.setPosition(AxisId::DX, -360.0);
+    QTemporaryDir dir;RuntimeOptions options;
+    options.projectRoot=dir.filePath("project").toStdWString();
+    options.motionOpcUa=plc.options();
+    options.motionOpcUa->commissioningSpeedLimit=25.0;
+    options.motionOpcUa->tgSpeedLimitDegPerSecond=20.0;
+    AcquisitionRuntime runtime(options);
+    ASSERT_TRUE(runtime.devices().connectMotionOnly().ok());
+    ASSERT_TRUE(runtime.auth().authenticate("engineer","engineer").ok);
+
+    // 1. 14-slot [FilterTypes] driven by PLC TG axis
+    const auto fltSnap0=runtime.devices().filterChanger()->snapshot();
+    ASSERT_EQ(fltSnap0.slotsInfo.size(),14u);
+    EXPECT_DOUBLE_EQ(fltSnap0.slotsInfo[0].positionDeg,300.0);
+    EXPECT_EQ(fltSnap0.slotsInfo[0].label,"2.0mmSn");
+    EXPECT_DOUBLE_EQ(fltSnap0.slotsInfo[13].positionDeg,-111.76);
+    EXPECT_EQ(fltSnap0.slotsInfo[13].label,"W");
+    ASSERT_TRUE(runtime.devices().selectS300FilterSlot(7).ok()); // 2.0mmCu @ 8.24°
+    EXPECT_NEAR(runtime.motionAdapter().snapshot().axis(AxisId::TG)->position,8.24,0.1);
+    EXPECT_EQ(runtime.devices().filterChanger()->snapshot().actualSlot,7);
+
+    // 2. Simultaneous 4-axis CT Init [FX300PositionInit] @ 10 mm/s
+    ASSERT_TRUE(runtime.devices().initializeCtPosition().ok());
+    const auto postInit=runtime.motionAdapter().snapshot();
+    EXPECT_NEAR(postInit.axis(AxisId::DZ)->position,-863.31,0.1);
+    EXPECT_NEAR(postInit.axis(AxisId::SZ)->position,-862.01,0.1);
+    EXPECT_NEAR(postInit.axis(AxisId::TX)->position,-201.53,0.1);
+    EXPECT_NEAR(postInit.axis(AxisId::DX)->position,-341.04,0.1);
+
+    // 3. Manual motion allowed during non-motion acquisition (allowMotion=false), blocked when allowMotion=true
+    DeviceLease liveLease{};
+    ASSERT_TRUE(runtime.devices().acquireLease("detector_direct",SystemState::Acquiring,false,true,false,&liveLease).ok());
+    EXPECT_TRUE(runtime.devices().canManualMotionOperate());
+    ASSERT_TRUE(runtime.devices().moveAxisRelative(AxisId::TX,1.0,5.0).ok());
+    runtime.devices().releaseLease(liveLease.leaseId,SystemState::Idle);
+
+    DeviceLease ctLease{};
+    ASSERT_TRUE(runtime.devices().acquireLease("ct_scan",SystemState::Acquiring,true,true,true,&ctLease).ok());
+    EXPECT_FALSE(runtime.devices().canManualMotionOperate());
+    EXPECT_FALSE(runtime.devices().moveAxisRelative(AxisId::TX,1.0,5.0).ok());
+    runtime.devices().releaseLease(ctLease.leaseId,SystemState::Idle);
+
+    // 4. Redesigned MotionControlPanel: single-word state/limit, exposed CT Init / SZ-DZ Sync / Fault Reset, no connect btn
+    ct::MotionControlPanel panel(&runtime);panel.resize(420,760);panel.show();QApplication::processEvents();panel.refreshFromRuntime();
+    EXPECT_EQ(panel.findChild<QPushButton *>(QStringLiteral("MotionConnectButton")),nullptr);
+    EXPECT_NE(panel.findChild<QPushButton *>(QStringLiteral("MotionCtInitButton")),nullptr);
+    EXPECT_NE(panel.findChild<QPushButton *>(QStringLiteral("MotionSzDzSyncButton")),nullptr);
+    EXPECT_NE(panel.findChild<QPushButton *>(QStringLiteral("MotionResetFaultButton")),nullptr);
+    auto *table=panel.findChild<QTableWidget *>(QStringLiteral("MotionAxesTable"));ASSERT_NE(table,nullptr);
+    EXPECT_EQ(table->item(1,2)->text(),QStringLiteral("就绪"));
+    EXPECT_EQ(table->item(1,3)->text(),QStringLiteral("正常"));
 }
 } // namespace
 

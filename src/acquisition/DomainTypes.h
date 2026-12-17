@@ -901,6 +901,7 @@ struct FilterSlotInfo {
     std::string label;
     std::string material;
     double thicknessMm = 0.0;
+    double positionDeg = 0.0;
 };
 
 struct FilterSnapshot {
