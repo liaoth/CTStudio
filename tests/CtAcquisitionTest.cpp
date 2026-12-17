@@ -3573,7 +3573,26 @@ TEST(CtAcquisition, UnifiedDeviceManagementStartupRoleAnd14SlotFilter) {
     QApplication::processEvents();
     auto *srcCombo = shell.window()->findChild<QComboBox *>(QStringLiteral("SourceFilterCombo"));
     ASSERT_NE(srcCombo, nullptr);
-    EXPECT_EQ(srcCombo->count(), 14);
+    EXPECT_EQ(srcCombo->count(), 15);
+
+    // Verify S300 StartUp warmup has NO timeout limit even if maintenanceTimeoutMs is small
+    {
+        ct::acq::S300XComOptions fastTimeoutOpts;
+        fastTimeoutOpts.useRealCom = false;
+        fastTimeoutOpts.commandSettleMs = 1200;
+        fastTimeoutOpts.maintenanceTimeoutMs = 1000; // Smaller than settleMs; StartUp must still succeed!
+        ct::acq::S300XComSource src(fastTimeoutOpts);
+        ASSERT_TRUE(src.connect().ok());
+        DeviceLease l{};
+        l.leaseId = 99;
+        l.pairGeneration = 1;
+        l.pair = PairId::P300_AREA;
+        l.allowXRay = true;
+        const CommandRequest req{1, "S300", "warmup-notimeout", l};
+        const auto res = src.runMaintenance(SourceMaintenanceKind::StartUp, req);
+        EXPECT_TRUE(res.ok()) << res.error.message;
+        EXPECT_TRUE(src.snapshot().startupCompleted);
+    }
 
     ASSERT_TRUE(shell.showPanel(QStringLiteral("panel.detector"), false));
     QApplication::processEvents();

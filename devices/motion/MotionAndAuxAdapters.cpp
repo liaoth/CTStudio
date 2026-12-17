@@ -974,25 +974,26 @@ struct FilterChangerAdapter::Impl {
     FilterSnapshot snap;
 
     explicit Impl(bool real) : realHw(real) {
-        snap.identity = {"FILTER300", "FilterWheel", "FW-300-14Slot",
-                         real ? "PLC-TG-14Slot" : "SIM-FW300-14", "1.0",
+        snap.identity = {"FILTER300", "FilterWheel", "FW-300-15Slot",
+                         real ? "PLC-TG-15Slot" : "SIM-FW300-15", "1.0",
                          !real, !real};
         snap.supported = true;
         snap.slotsInfo = {
-            {1,  "2.0mmSn", "Sn", 2.0,  300.00},
-            {2,  "1.0mmSn", "Sn", 1.0,  -66.76},
-            {3,  "0.5mmSn", "Sn", 0.5,  -51.76},
-            {4,  "3.0mmAl", "Al", 3.0,  -36.76},
-            {5,  "2.0mmAl", "Al", 2.0,  -21.76},
-            {6,  "1.0mmAl", "Al", 1.0,   -6.76},
-            {7,  "2.0mmCu", "Cu", 2.0,    8.24},
-            {8,  "1.0mmCu", "Cu", 1.0,   23.24},
-            {9,  "0.5mmCu", "Cu", 0.5,   38.24},
-            {10, "0.2mmCu", "Cu", 0.2,   53.24},
-            {11, "2.0mmFe", "Fe", 2.0,   68.24},
-            {12, "1.0mmFe", "Fe", 1.0,   83.24},
-            {13, "0.5mmFe", "Fe", 0.5,   98.24},
-            {14, "W",       "W",  0.0, -111.76}
+            {1,  "2.0mmSn", "Sn",  2.0, 300.00},
+            {2,  "1.0mmSn", "Sn",  1.0, 285.00},
+            {3,  "0.5mmSn", "Sn",  0.5, 270.00},
+            {4,  "3.0mmAl", "Al",  3.0, 255.00},
+            {5,  "2.0mmAl", "Al",  2.0, 240.00},
+            {6,  "1.0mmAl", "Al",  1.0, 225.00},
+            {7,  "2.0mmCu", "Cu",  2.0, 210.00},
+            {8,  "1.0mmCu", "Cu",  1.0, 195.00},
+            {9,  "0.5mmCu", "Cu",  0.5, 180.00},
+            {10, "0.2mmCu", "Cu",  0.2, 165.00},
+            {11, "2.0mmFe", "Fe",  2.0, 150.00},
+            {12, "1.0mmFe", "Fe",  1.0, 135.00},
+            {13, "0.5mmFe", "Fe",  0.5, 120.00},
+            {14, "W",       "W",   0.0,  90.00},
+            {15, "Air",     "Air", 0.0,  60.00}
         };
     }
 
@@ -1019,7 +1020,7 @@ void FilterChangerAdapter::attachMotionController(IMotionController *motion,
     if (motion) {
         impl_->snap.supported = true;
         impl_->snap.identity.vendor = "Beckhoff-PLC";
-        impl_->snap.identity.model = "TG-FilterWheel-14Slot";
+        impl_->snap.identity.model = "TG-FilterWheel-15Slot";
     }
 }
 
@@ -1118,7 +1119,7 @@ CommandResult FilterChangerAdapter::selectSlot(int slotIndex,
         if (!validSlot) {
             return CommandResult::rejected(
                 ErrorInfo::make(ErrorCategory::InvalidArgument, "FILTER300",
-                                "selectSlot", "请求的离散滤波档位不存在（需为 1–14）"),
+                                "selectSlot", "请求的离散滤波档位不存在（需为 1–15）"),
                 req.commandId);
         }
         impl_->snap.targetSlot = slotIndex;

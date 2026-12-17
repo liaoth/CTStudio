@@ -65,6 +65,7 @@ struct Source::Impl {
     std::thread worker;
 
     std::optional<std::promise<Result>> activeMaintenancePromise;
+    bool hasMaintenanceDeadline = false;
     Clock::time_point maintenanceDeadline{};
     std::uint32_t lastFlashoverCount = 0;
     bool lastLockingXray = false;
@@ -144,6 +145,7 @@ struct Source::Impl {
     }
 
     void resolveActiveMaintenance(Result res) {
+        hasMaintenanceDeadline = false;
         if (activeMaintenancePromise.has_value()) {
             auto p = std::move(*activeMaintenancePromise);
             activeMaintenancePromise.reset();
@@ -276,7 +278,8 @@ struct Source::Impl {
                 return;
             }
 
-            if (Clock::now() >= maintenanceDeadline) {
+            if (hasMaintenanceDeadline && Clock::now() >= maintenanceDeadline) {
+                hasMaintenanceDeadline = false;
                 (void)backend->cancelMaintenance(current.maintenance, current.telemetry);
                 auto err = failure(
                     ErrorCode::Timeout, "runMaintenance",
@@ -542,11 +545,14 @@ std::future<Result> Source::runMaintenance(MaintenanceOptions options) {
                 return failure(ErrorCode::InvalidState, "runMaintenance",
                                "source must be Ready to start maintenance");
             }
-            if (options.timeout.count() <= 0) {
+            if (!options.noTimeout && options.timeout.count() <= 0) {
                 return failure(ErrorCode::InvalidArgument, "runMaintenance",
                                "maintenance timeout must be positive");
             }
-            p->maintenanceDeadline = Clock::now() + options.timeout;
+            p->hasMaintenanceDeadline = !options.noTimeout;
+            if (p->hasMaintenanceDeadline) {
+                p->maintenanceDeadline = Clock::now() + options.timeout;
+            }
             p->current.maintenance = {};
             p->current.maintenance.kind = options.kind;
             return p->backend->startMaintenance(options, p->current.maintenance,
@@ -562,6 +568,7 @@ std::future<Result> Source::cancelMaintenance() {
                 return Result::success();
             }
             auto res = p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
+            p->hasMaintenanceDeadline = false;
             p->current.maintenance.active = false;
             p->resolveActiveMaintenance(
                 failure(ErrorCode::Canceled, "cancelMaintenance", "maintenance canceled"));

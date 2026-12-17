@@ -2,6 +2,7 @@
 #include "ui/components/StatusPanelsInternal.h"
 #include "ui/theme/IconManager.h"
 
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
@@ -204,6 +205,17 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
                     .arg(QString::fromStdString(s.label))
                     .arg(s.positionDeg, 0, 'f', 2),
                 s.slotIndex);
+        }
+        const bool fltReadyInit = (fs.connection == acq::ConnectionState::Connected) &&
+                                  (fs.quality == acq::DataQuality::Fresh);
+        if (fltReadyInit && fs.actualSlot > 0) {
+            const int idx = filterCombo_->findData(fs.actualSlot);
+            if (idx >= 0) {
+                QSignalBlocker bf(filterCombo_);
+                filterCombo_->setCurrentIndex(idx);
+                lastSyncedFilterSlot_ = fs.actualSlot;
+                filterInitialSynced_ = true;
+            }
         }
     }
     filterApplyBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Switch"), filterCard_);
@@ -639,11 +651,22 @@ void SourceControlPanel::refreshFromRuntime() {
         }
         const bool fltReady = (fs.connection == acq::ConnectionState::Connected) &&
                               (fs.quality == acq::DataQuality::Fresh);
-        if (sourceSwitched && fltReady && fs.actualSlot > 0 && !filterCombo_->hasFocus()) {
-            const int idx = filterCombo_->findData(fs.actualSlot);
-            if (idx >= 0) {
-                QSignalBlocker bf(filterCombo_);
-                filterCombo_->setCurrentIndex(idx);
+        if (!fltReady) {
+            lastSyncedFilterSlot_ = 0;
+            filterInitialSynced_ = false;
+        } else if (fs.actualSlot > 0) {
+            const bool needSync = !filterInitialSynced_ || sourceSwitched ||
+                                  (fs.actualSlot != lastSyncedFilterSlot_);
+            const bool userPicking = filterCombo_->hasFocus() ||
+                                     (filterCombo_->view() && filterCombo_->view()->isVisible());
+            if (needSync && !userPicking) {
+                const int idx = filterCombo_->findData(fs.actualSlot);
+                if (idx >= 0) {
+                    QSignalBlocker bf(filterCombo_);
+                    filterCombo_->setCurrentIndex(idx);
+                    lastSyncedFilterSlot_ = fs.actualSlot;
+                    filterInitialSynced_ = true;
+                }
             }
         }
         QString slotText = QCoreApplication::translate("CtStudio", "Unknown");

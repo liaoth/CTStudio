@@ -56,6 +56,8 @@ private:
     std::thread opWorker_;
     std::thread emergencyWorker_;
     std::optional<acq::SourceId> lastSourceId_;
+    int lastSyncedFilterSlot_ = 0;
+    bool filterInitialSynced_ = false;
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
     QComboBox *pairCombo_ = nullptr;

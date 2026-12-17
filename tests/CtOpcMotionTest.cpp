@@ -680,15 +680,39 @@ TEST(OpcMotion,FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion) {
     ASSERT_TRUE(runtime.devices().connectMotionOnly().ok());
     ASSERT_TRUE(runtime.auth().authenticate("engineer","engineer").ok);
 
-    // 1. 14-slot [FilterTypes] driven by PLC TG axis
+    // 1. 15-slot [FilterTypes] driven by PLC TG axis (300° down by 15°; W=90°, Air=60°)
+    plc.setPosition(AxisId::TG, 60.0); // Start on Air (60°) to verify startup combo auto-sync
+    ASSERT_TRUE(eventually([&]{return std::abs(runtime.motionAdapter().snapshot().axis(AxisId::TG)->position - 60.0) < 0.2;}));
     const auto fltSnap0=runtime.devices().filterChanger()->snapshot();
-    ASSERT_EQ(fltSnap0.slotsInfo.size(),14u);
+    ASSERT_EQ(fltSnap0.slotsInfo.size(),15u);
     EXPECT_DOUBLE_EQ(fltSnap0.slotsInfo[0].positionDeg,300.0);
     EXPECT_EQ(fltSnap0.slotsInfo[0].label,"2.0mmSn");
-    EXPECT_DOUBLE_EQ(fltSnap0.slotsInfo[13].positionDeg,-111.76);
+    EXPECT_DOUBLE_EQ(fltSnap0.slotsInfo[1].positionDeg,285.0);
+    EXPECT_DOUBLE_EQ(fltSnap0.slotsInfo[12].positionDeg,120.0);
+    EXPECT_EQ(fltSnap0.slotsInfo[12].label,"0.5mmFe");
+    EXPECT_DOUBLE_EQ(fltSnap0.slotsInfo[13].positionDeg,90.0);
     EXPECT_EQ(fltSnap0.slotsInfo[13].label,"W");
-    ASSERT_TRUE(runtime.devices().selectS300FilterSlot(7).ok()); // 2.0mmCu @ 8.24°
-    EXPECT_NEAR(runtime.motionAdapter().snapshot().axis(AxisId::TG)->position,8.24,0.1);
+    EXPECT_DOUBLE_EQ(fltSnap0.slotsInfo[14].positionDeg,60.0);
+    EXPECT_EQ(fltSnap0.slotsInfo[14].label,"Air");
+    EXPECT_EQ(fltSnap0.actualSlot,15);
+
+    // Verify SourceControlPanel combo automatically displays Air (slot 15) on startup from TG position
+    {
+        ct::SourceControlPanel srcPanel(&runtime);
+        srcPanel.refreshFromRuntime();
+        auto *fltCombo = srcPanel.findChild<QComboBox *>(QStringLiteral("SourceFilterCombo"));
+        ASSERT_NE(fltCombo, nullptr);
+        EXPECT_EQ(fltCombo->count(), 15);
+        EXPECT_EQ(fltCombo->currentData().toInt(), 15);
+        // Move to W (slot 14 @ 90°) and verify combo syncs to slot 14
+        ASSERT_TRUE(runtime.devices().selectS300FilterSlot(14).ok());
+        EXPECT_NEAR(runtime.motionAdapter().snapshot().axis(AxisId::TG)->position,90.0,0.1);
+        EXPECT_EQ(runtime.devices().filterChanger()->snapshot().actualSlot,14);
+        srcPanel.refreshFromRuntime();
+        EXPECT_EQ(fltCombo->currentData().toInt(), 14);
+    }
+    ASSERT_TRUE(runtime.devices().selectS300FilterSlot(7).ok()); // 2.0mmCu @ 210.0°
+    EXPECT_NEAR(runtime.motionAdapter().snapshot().axis(AxisId::TG)->position,210.0,0.1);
     EXPECT_EQ(runtime.devices().filterChanger()->snapshot().actualSlot,7);
 
     // 2. Simultaneous 4-axis CT Init [FX300PositionInit] @ 10 mm/s

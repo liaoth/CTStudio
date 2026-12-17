@@ -797,9 +797,19 @@ CommandResult S300XComSource::runMaintenanceWithOptions(SourceMaintenanceKind ki
     xrayworx::MaintenanceOptions mo;
     mo.kind = mapMaintenanceKind(kind);
     mo.limitedKv = limitedKv;
-    mo.timeout = impl_->ackOnlyInjected.load()
-                     ? std::chrono::milliseconds(40)
-                     : std::chrono::milliseconds(std::max(100, opts.maintenanceTimeoutMs));
+    if (impl_->ackOnlyInjected.load()) {
+        mo.timeout = std::chrono::milliseconds(40);
+        mo.noTimeout = false;
+    } else if (kind == SourceMaintenanceKind::StartUp ||
+               kind == SourceMaintenanceKind::Refresh ||
+               kind == SourceMaintenanceKind::SmartRefresh) {
+        // Warmup / conditioning duration depends on tube idle history and may take tens of minutes;
+        // never abort warmup on a fixed timer—complete on PLC OK/Error or explicit operator Cancel/E-Stop.
+        mo.noTimeout = true;
+    } else {
+        mo.timeout = std::chrono::milliseconds(std::max(100, opts.maintenanceTimeoutMs));
+        mo.noTimeout = false;
+    }
 
     const auto res = src->runMaintenance(mo).get();
     if (!res) {
