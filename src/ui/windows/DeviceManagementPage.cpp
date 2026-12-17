@@ -644,7 +644,7 @@ void DeviceManagementPage::loadAllConfigsFromRuntime() {
         plcCredEdit_->setText(QStringLiteral("CTStudio/OPCUA/Motion"));
         plcLinearLimitSpin_->setValue(0.5);
         plcTrLimitSpin_->setValue(0.5);
-        plcTgLimitSpin_->setValue(5.0);
+        plcTgLimitSpin_->setValue(15.0);
     }
 
     const auto s300 = runtime_->s300().currentOptions();

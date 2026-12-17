@@ -36,6 +36,7 @@ struct PreFlightReport {
     std::uint64_t estimatedSamples = 0;
     std::uint64_t estimatedBytes = 0;
     std::vector<std::string> blockingReasons;
+    std::vector<std::string> warnings;
 };
 
 // Section 5.1, 6.2 & 8: Unified Acquisition Service, Recipe Compiler,

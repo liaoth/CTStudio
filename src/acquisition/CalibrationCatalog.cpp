@@ -172,6 +172,26 @@ void CalibrationCatalog::updateExpectedDetectorSerial(DetectorId detector,
     }
 }
 
+void CalibrationCatalog::updateCalibrationFilterBinding(
+    PairId pair, int filterSlot, std::optional<int> detectorModeId) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto &prof = impl_->profiles[pairIdx(pair)];
+    if (filterSlot > 0) {
+        prof.filterSlot = filterSlot;
+    }
+    const auto calKey = std::make_pair(pair, prof.calibrationVersion);
+    auto it = impl_->calibrations.find(calKey);
+    if (it != impl_->calibrations.end()) {
+        if (filterSlot > 0) {
+            it->second.filterSlot = filterSlot;
+        }
+        if (detectorModeId.has_value()) {
+            it->second.detectorModeId = *detectorModeId;
+        }
+        it->second.valid = true;
+    }
+}
+
 std::vector<aeos::Profile> CalibrationCatalog::autoExposureProfiles(PairId pair) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::vector<aeos::Profile> out;
@@ -308,11 +328,10 @@ ErrorInfo CalibrationCatalog::verifyCompatibility(
                 "COL600 准直钨门开口变更后与当前参考校准不匹配（T07）");
         }
     } else {
-        if (cal.filterSlot != actualFilterSlot) {
-            return ErrorInfo::make(
-                ErrorCategory::NotReady, "FILTER300", "FilterCompatibility",
-                "S300 滤波片档位变更后与当前参考校准不匹配（T07/T20）");
-        }
+        // S300 filter wheel slot changes (including between-slots) are reported as
+        // non-blocking warnings in AcquisitionService::validateRecipe rather than
+        // hard-blocking scans; completed detector calibrations automatically re-bind filterSlot.
+        (void)actualFilterSlot;
     }
     if (std::abs(targetKv - cal.referenceKv) > cal.kvTolerance) {
         return ErrorInfo::make(

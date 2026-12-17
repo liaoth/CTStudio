@@ -268,7 +268,7 @@ TEST(OpcMotion,ExactMappingAndDynamicNamespaceReadOnlyConnect) {
 TEST(OpcMotion,LinearSpeedCeiling25PreservesRotarySpeedAndRejectsExcess) {
     PlcServer plc;auto options=plc.options();options.commissioningSpeedLimit=25;
     OpcUaMotionController motion(options);ASSERT_TRUE(motion.connect().ok());
-    for(auto id:kManualAxes) EXPECT_DOUBLE_EQ(motion.axisConfig(id).maxVelocity,id==AxisId::TR?0.5:(id==AxisId::TG?5.0:25))<<toString(id);
+    for(auto id:kManualAxes) EXPECT_DOUBLE_EQ(motion.axisConfig(id).maxVelocity,id==AxisId::TR?0.5:(id==AxisId::TG?15.0:25))<<toString(id);
     ASSERT_TRUE(motion.move(AxisId::TX,1,25,true,request()).ok());
     const auto writes=plc.writeCount();
     EXPECT_FALSE(motion.move(AxisId::TX,1,25.01,true,request()).ok());
@@ -532,7 +532,7 @@ TEST(OpcMotion,ReadTimeoutRetriesTheSameSessionWithoutAutomaticWrites) {
 TEST(OpcMotion,TrAndLinearSpeedLimitsHaveIndependentUnitsAndMinimum) {
     PlcServer plc;auto options=plc.options();options.commissioningSpeedLimit=25;options.trSpeedLimitDegPerSecond=25;options.trFullRotationEnabled=true;
     OpcUaMotionController motion(options);ASSERT_TRUE(motion.connect().ok());EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TR).maxVelocity,25);
-    EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TG).maxVelocity,5.0);ASSERT_TRUE(motion.move(AxisId::TR,0.02,25,true,request()).ok());
+    EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TG).maxVelocity,15.0);ASSERT_TRUE(motion.move(AxisId::TR,0.02,25,true,request()).ok());
     EXPECT_FALSE(motion.jogStart(AxisId::TR,1,0.009,request()).ok());ASSERT_TRUE(motion.jogStart(AxisId::TR,1,0.01,request()).ok());
     EXPECT_TRUE(motion.jogStop(AxisId::TR).ok());
 }

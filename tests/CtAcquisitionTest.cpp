@@ -388,7 +388,25 @@ TEST(CtAcquisition, T07_S600FocusPowerCurveCollimatorAndFilterValidation) {
     r.pair = PairId::P300_AREA;
     r.kind = ScanKind::AreaDR;
     r.filterSlot = 2;
-    EXPECT_FALSE(env.rt->acquisition().validateRecipe(r).passed);
+    const auto preAfterSwitch = env.rt->acquisition().validateRecipe(r);
+    EXPECT_TRUE(preAfterSwitch.passed);
+    EXPECT_FALSE(preAfterSwitch.warnings.empty());
+
+    // Completing detector calibration automatically binds the live filter slot (#2) and clears the warning
+    ASSERT_TRUE(dm.startDetectorCalibration(DetectorId::D4343, false, 4).ok());
+    ASSERT_TRUE(waitUntilSystemState(dm, SystemState::Maintenance));
+    for (int i = 0; i < 60 && env.rt->d4343().snapshot().calibrating; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    dm.syncDetectorCalibrationLease(DetectorId::D4343);
+    const auto profAfterCal = env.rt->catalog().pairProfile(PairId::P300_AREA);
+    const auto calAfterCal = env.rt->catalog().calibration(PairId::P300_AREA, profAfterCal.calibrationVersion);
+    ASSERT_TRUE(calAfterCal.has_value());
+    EXPECT_EQ(calAfterCal->filterSlot, 2);
+    const auto preAfterCal = env.rt->acquisition().validateRecipe(r);
+    EXPECT_TRUE(preAfterCal.passed);
+    EXPECT_TRUE(preAfterCal.warnings.empty());
+
     ASSERT_TRUE(dm.selectS300FilterSlot(1).ok());
 }
 
@@ -1373,7 +1391,9 @@ TEST(CtAcquisition, T27_RemediationSafetyIntegrityAndPersistenceRegressions) {
         r300.kind = ScanKind::AreaDR;
         r300.filterSlot = env.rt->devices().filterChanger()->snapshot().actualSlot + 2;
         const auto rep300 = env.rt->acquisition().validateRecipe(r300);
-        EXPECT_FALSE(rep300.passed);
+        // S300 filter slot difference is now a non-blocking warning (does not block acquisition)
+        EXPECT_TRUE(rep300.passed);
+        EXPECT_FALSE(rep300.warnings.empty());
 
         ASSERT_TRUE(env.rt->devices().requestSwitchPair(PairId::P600_AREA, true).ok());
         const FocalSpot liveFocus = env.rt->s600().snapshot().actualFocus;

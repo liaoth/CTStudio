@@ -23,6 +23,9 @@ public:
                                       const std::string &dlineSerial = "SIM-DLINE-001");
     void updateExpectedSourceSerial(SourceId source, const std::string &serial);
     void updateExpectedDetectorSerial(DetectorId detector, const std::string &serial);
+    void updateCalibrationFilterBinding(PairId pair,
+                                        int filterSlot,
+                                        std::optional<int> detectorModeId = std::nullopt);
 
     PairProfile pairProfile(PairId pair) const;
     void setPairProfile(const PairProfile &profile);

@@ -634,14 +634,12 @@ struct AcquisitionService::Impl {
                     "配方准直开口与 COL600 当前实际开口不一致，请先调整光阑并复核校准（R11）");
             }
         } else {
-            if (devices.filterChanger() != nullptr &&
-                recipe.filterSlot != fltSnap.actualSlot) {
+            if (devices.filterChanger() != nullptr && fltSnap.faulted) {
                 return ErrorInfo::make(
-                    ErrorCategory::NotReady, "FILTER300", "RecipeFilterMismatch",
-                    "配方滤波片档位（#" + std::to_string(recipe.filterSlot) +
-                        "）与 FILTER300 当前实际档位（#" +
-                        std::to_string(fltSnap.actualSlot) +
-                        "）不一致，请先切换滤片并复核校准（R11）");
+                    ErrorCategory::HardwareFault, "FILTER300", "FilterFault",
+                    fltSnap.lastError.message.empty()
+                        ? "FILTER300 滤波片机构存在未复位故障，请先复位（R11）"
+                        : fltSnap.lastError.message);
             }
         }
         return ErrorInfo::none();
@@ -2081,6 +2079,30 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
             cs.actualHorizontalMm, cs.actualVerticalMm, recipe.tubeKv);
         if (!compat.ok()) {
             rep.blockingReasons.push_back("几何与校准兼容性阻断：" + compat.message);
+        }
+        if (pairSource(recipe.pair) == SourceId::S300 &&
+            impl_->devices.filterChanger() != nullptr &&
+            fs.connection == ConnectionState::Connected &&
+            fs.quality == DataQuality::Fresh) {
+            if (fs.actualSlot <= 0) {
+                rep.warnings.push_back(
+                    "滤波片当前位于两档之间（非 1–15 标定档位），请确认滤片位置");
+            } else {
+                const auto prof = impl_->catalog.pairProfile(recipe.pair);
+                const auto cal = impl_->catalog.calibration(recipe.pair, prof.calibrationVersion);
+                if (cal.has_value() && cal->filterSlot > 0 && cal->filterSlot != fs.actualSlot) {
+                    rep.warnings.push_back(
+                        "当前滤波片档位（#" + std::to_string(fs.actualSlot) +
+                        "）与上次参考校准档位（#" + std::to_string(cal->filterSlot) +
+                        "）不同，建议必要时在探测器面板复校");
+                }
+                if (recipe.filterSlot > 0 && recipe.filterSlot != fs.actualSlot) {
+                    rep.warnings.push_back(
+                        "配方预设滤波片（#" + std::to_string(recipe.filterSlot) +
+                        "）与当前实际档位（#" + std::to_string(fs.actualSlot) +
+                        "）不同，将按当前实际档位采集");
+                }
+            }
         }
     }
 

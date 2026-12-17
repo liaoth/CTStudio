@@ -269,6 +269,14 @@ acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
         const auto prof = runtime_->catalog().pairProfile(r.pair);
         r.focalSpot = prof.focalSpot;
         r.filterSlot = prof.filterSlot;
+        if (acq::pairSource(r.pair) == acq::SourceId::S300 &&
+            runtime_->devices().filterChanger()) {
+            const auto fs = runtime_->devices().filterChanger()->snapshot();
+            if (fs.connection == acq::ConnectionState::Connected &&
+                fs.quality == acq::DataQuality::Fresh) {
+                r.filterSlot = fs.actualSlot;
+            }
+        }
         r.collimatorHorizMm = prof.collimatorHorizMm;
         r.collimatorVertMm = prof.collimatorVertMm;
         r.rateHz = prof.defaultRateHz;
@@ -380,7 +388,18 @@ void ScanRecipePanel::refreshFromRuntime() {
         const auto activePair = runtime_->devices().activePair();
         const auto sysState = runtime_->devices().systemState();
         const auto pairGen = runtime_->devices().pairGeneration();
-        const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12")
+        int liveFilterSlot = -1;
+        if (auto *flt = runtime_->devices().filterChanger()) {
+            const auto fs = flt->snapshot();
+            if (fs.connection == acq::ConnectionState::Connected &&
+                fs.quality == acq::DataQuality::Fresh) {
+                liveFilterSlot = fs.actualSlot;
+            }
+        }
+        const auto profNow = runtime_->catalog().pairProfile(activePair);
+        const auto calNow = runtime_->catalog().calibration(activePair, profNow.calibrationVersion);
+        const int calFilterSlot = calNow ? calNow->filterSlot : -1;
+        const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13|%14")
                                 .arg(static_cast<int>(activePair))
                                 .arg(static_cast<int>(sysState))
                                 .arg(pairGen)
@@ -392,7 +411,9 @@ void ScanRecipePanel::refreshFromRuntime() {
                                 .arg(countSpin_->value())
                                 .arg(avgSpin_->value())
                                 .arg(spanSpin_->value(), 0, 'f', 2)
-                                .arg(discardSpin_->value());
+                                .arg(discardSpin_->value())
+                                .arg(liveFilterSlot)
+                                .arg(calFilterSlot);
         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
         if (preflightDirty_ || key != lastPreflightKey_ ||
             (nowMs - lastPreflightCheckMs_) >= 1500) {
@@ -405,11 +426,16 @@ void ScanRecipePanel::refreshFromRuntime() {
             const double mb =
                 static_cast<double>(pre.estimatedBytes) / (1024.0 * 1024.0);
             if (pre.passed) {
-                ui::setTextIfChanged(
-                    preflightLabel_,
+                QString msg =
                     QCoreApplication::translate("CtStudio", "Preflight OK · Est. %1 samples · ~%2 MB")
                         .arg(pre.estimatedSamples)
-                        .arg(mb, 0, 'f', 2));
+                        .arg(mb, 0, 'f', 2);
+                if (!pre.warnings.empty()) {
+                    QStringList warns;
+                    for (const auto &w : pre.warnings) warns << QString::fromStdString(w);
+                    msg += QStringLiteral(" · ") + warns.join(QCoreApplication::translate("CtStudio", "; "));
+                }
+                ui::setTextIfChanged(preflightLabel_, msg);
             } else {
                 QStringList reasons;
                 for (const auto &s : pre.blockingReasons)

@@ -646,6 +646,23 @@ void DeviceManager::syncDetectorCalibrationLease(DetectorId id) {
         }
         releaseLease(leaseId, SystemState::Idle);
         const bool ok = (snap.calibrationProgress.stage == DetectorCalibrationStage::Completed);
+        if (ok) {
+            int liveFilterSlot = 0;
+            if (impl_->suite.filter) {
+                const auto fs = impl_->suite.filter->snapshot();
+                if (fs.connection == ConnectionState::Connected &&
+                    fs.quality == DataQuality::Fresh && fs.actualSlot > 0) {
+                    liveFilterSlot = fs.actualSlot;
+                }
+            }
+            for (const auto p : kAllPairs) {
+                if (pairDetector(p) == id) {
+                    impl_->catalog.updateCalibrationFilterBinding(
+                        p, pairSource(p) == SourceId::S300 ? liveFilterSlot : 0,
+                        snap.selectedModeId);
+                }
+            }
+        }
         impl_->alarms.recordAudit(
             currentRole(), "DetectorCalib", toString(id), {}, nextCommandId(),
             "finishCalibration",

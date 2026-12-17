@@ -969,7 +969,7 @@ struct FilterChangerAdapter::Impl {
     bool realHw = false;
     bool jammed = false;
     IMotionController *motion = nullptr;
-    double tgSpeedDegPerSec = 5.0;
+    double tgSpeedDegPerSec = 15.0;
     mutable std::mutex mutex;
     FilterSnapshot snap;
 
@@ -1105,7 +1105,7 @@ CommandResult FilterChangerAdapter::selectSlot(int slotIndex,
                                                const CommandRequest &req) {
     IMotionController *mot = nullptr;
     double targetDeg = 0.0;
-    double speedDeg = 5.0;
+    double speedDeg = 15.0;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         bool validSlot = false;
