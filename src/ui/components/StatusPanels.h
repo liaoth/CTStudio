@@ -32,6 +32,7 @@ public:
                                 QWidget *parent = nullptr);
     ~SourceControlPanel() override;
     void refreshFromRuntime();
+    void detachRuntime();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
     std::function<bool(acq::PairId)> onRequestPairSwitch;
@@ -50,6 +51,7 @@ private:
     std::atomic<bool> emergencyInFlight_{false};
     std::thread opWorker_;
     std::thread emergencyWorker_;
+    std::optional<acq::SourceId> lastSourceId_;
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
     QComboBox *pairCombo_ = nullptr;
@@ -83,6 +85,7 @@ public:
                               QWidget *parent = nullptr);
     ~DetectorAuxPanel() override;
     void refreshFromRuntime();
+    void detachRuntime();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
     std::function<void()> onOpenVarexCenter;
@@ -93,13 +96,15 @@ private:
                     const QString &successMessage);
     acq::DetectorConfigureParams buildDirectConfigureParams(std::uint64_t targetCount,
                                                             acq::QueuePolicy policy) const;
-    void syncSelectedModeConstraints(const acq::DetectorSnapshot &ds);
+    void syncSelectedModeConstraints(const acq::DetectorSnapshot &ds,
+                                     bool useSnapshotTrigger = false);
 
     acq::AcquisitionRuntime *runtime_ = nullptr;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     std::atomic<bool> opInFlight_{false};
     std::thread opWorker_;
     std::uint64_t lastD4343Revision_ = ~std::uint64_t{0};
+    std::optional<acq::PairId> lastAuxPair_;
     QLabel *led_ = nullptr;
     QLabel *identityBadge_ = nullptr;
     QFrame *detSummaryTile_ = nullptr;
@@ -142,6 +147,7 @@ public:
                                 QWidget *parent = nullptr);
     ~MotionControlPanel() override;
     void refreshFromRuntime();
+    void detachRuntime();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
 
@@ -181,6 +187,7 @@ public:
     explicit ScanRecipePanel(acq::AcquisitionRuntime *runtime,
                              QWidget *parent = nullptr);
     void refreshFromRuntime();
+    void detachRuntime() { runtime_ = nullptr; }
     acq::ScanRecipe buildRecipeFromUi() const;
     void setExposureParameters(const acq::aeos::Profile &,const acq::aeos::Candidate &);
 

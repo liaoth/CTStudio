@@ -3425,6 +3425,121 @@ TEST(CtAcquisition, AuditRegressionFixesVerified) {
     EXPECT_FALSE(rt.d4343().snapshot().activeConfig.enableGainCorr);
 }
 
+TEST(CtAcquisition, FrameworkAuditRound2RegressionFixes) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path root(tmp.path().toStdWString());
+
+    RuntimeOptions opts;
+    opts.useRealHardware = false;
+    opts.projectRoot = root / L"audit2_proj";
+    opts.hardwareConfigPath = root / L"audit2_proj" / L"hardware.json";
+    opts.simulatedMotionStepMs = 1;
+    opts.simulatedSourceSettleMs = 2;
+    AcquisitionRuntime rt(opts);
+    rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+    // 1. Active-source rogue emission guard when Idle / allowXRay==false triggers FaultLocked via watchdog
+    rt.s300().injectUnauthorizedEmissionForTest(true);
+    const auto rogueErr = rt.devices().evaluateRuntimeSafetyGate();
+    EXPECT_FALSE(rogueErr.ok());
+    EXPECT_EQ(rogueErr.category, ErrorCategory::Interlock);
+    bool lockedByWatchdog = false;
+    for (int i = 0; i < 20; ++i) {
+        if (rt.devices().systemState() == SystemState::FaultLocked) {
+            lockedByWatchdog = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    EXPECT_TRUE(lockedByWatchdog);
+    rt.s300().injectUnauthorizedEmissionForTest(false);
+    ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+    // 2. manualXRayOffAll() enforces R03 confirmedXRayOff() even if command does not error
+    rt.s300().injectUnconfirmedXRayOff(true);
+    const auto offAllRes = rt.devices().manualXRayOffAll();
+    EXPECT_FALSE(offAllRes.ok());
+    EXPECT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
+    rt.s300().injectUnconfirmedXRayOff(false);
+    ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+
+    // 3. CalibrationCatalog: synthetic AEOS profile syncs on reconfigure, while real user calibration keeps T01/T20 serial lock
+    ASSERT_TRUE(rt.devices().disconnectSource(SourceId::S300).ok());
+    S300XComOptions s300Opts = rt.s300().currentOptions();
+    s300Opts.expectedSerial = "SIM-XRW300-AEOS-SYNC";
+    ASSERT_TRUE(rt.reconfigureS300(s300Opts, false).ok());
+    ASSERT_TRUE(rt.devices().connectSource(SourceId::S300).ok());
+    const auto aeosProfiles = rt.catalog().autoExposureProfiles(PairId::P300_AREA);
+    ASSERT_FALSE(aeosProfiles.empty());
+    EXPECT_EQ(aeosProfiles.front().sourceSerial, QStringLiteral("SIM-XRW300-AEOS-SYNC"));
+    EXPECT_EQ(aeosProfiles.front().digest, aeos::profileDigest(aeosProfiles.front()));
+
+    // Upsert a REAL (non-synthetic) calibration record -> subsequent expectedSerial change MUST NOT rewrite it (T01/T20)
+    auto prof = rt.catalog().pairProfile(PairId::P300_AREA);
+    CalibrationRecord realCal;
+    realCal.pair = PairId::P300_AREA;
+    realCal.version = prof.calibrationVersion;
+    realCal.sourceSerial = "REAL-OLD-TUBE-001";
+    realCal.detectorSerial = prof.expectedDetectorSerial;
+    realCal.detectorModeId = 0;
+    realCal.focalSpot = FocalSpot::Small;
+    realCal.filterSlot = 1;
+    realCal.collimatorHorizMm = 100.0;
+    realCal.collimatorVertMm = 100.0;
+    realCal.referenceKv = 120.0;
+    realCal.kvTolerance = 500.0;
+    realCal.hasDarkReference = true;
+    realCal.hasFlatReference = true;
+    realCal.valid = true;
+    rt.catalog().upsertCalibration(realCal);
+    rt.catalog().updateExpectedSourceSerial(SourceId::S300, "REAL-NEW-TUBE-002");
+    const auto calAfter = rt.catalog().calibration(PairId::P300_AREA, prof.calibrationVersion);
+    ASSERT_TRUE(calAfter.has_value());
+    EXPECT_EQ(calAfter->sourceSerial, "REAL-OLD-TUBE-001");
+
+    // Restore synthetic defaults for remaining checks
+    rt.catalog().initializeSimulationDefaults(
+        "SIM-S600-001", s300Opts.expectedSerial,
+        rt.d4343().options().expectedSerial, "SIM-DLINE-001");
+
+    // 4. VarexD4343Adapter::setCorrections bumps contextRevision
+    const auto revBefore = rt.d4343().snapshot().contextRevision;
+    ASSERT_TRUE(rt.devices().setDetectorCorrections(DetectorId::D4343, true, false, false).ok());
+    EXPECT_GT(rt.d4343().snapshot().contextRevision, revBefore);
+
+    // 5. S300 TargetPower configure rejects out-of-envelope power instead of silently clamping
+    ASSERT_TRUE(rt.devices().setSourceParametersAdvanced(
+        SourceId::S300, 120.0, 150.0, 18.0, SourceOutControlMode::TargetPower).ok());
+    const auto overPowerRes = rt.devices().setSourceParameters(SourceId::S300, 300.0, 1000.0);
+    // 300 kV * 1000 uA = 300 W fits default 300 W, test above maxPowerWatts (e.g. 300 kV * 1200 uA = 360 W)
+    EXPECT_TRUE(overPowerRes.ok());
+    const auto tooHighPower = rt.devices().setSourceParameters(SourceId::S300, 300.0, 1500.0);
+    EXPECT_FALSE(tooHighPower.ok());
+    EXPECT_EQ(tooHighPower.error.category, ErrorCategory::InvalidArgument);
+
+    // 6. DetectorDirectSession halts promptly when system enters FaultLocked
+    DetectorConfigureParams liveCfg;
+    liveCfg.modeId = 0;
+    liveCfg.rateHz = 20.0;
+    liveCfg.targetCount = 0;
+    liveCfg.trigger = TriggerMode::FreeRunning;
+    liveCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, liveCfg, "FaultStopTest").ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    ASSERT_TRUE(rt.devices().emergencyStopAll("Audit FaultLocked stop").ok());
+    EXPECT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000)));
+    EXPECT_FALSE(rt.detectorDirect().isActive());
+    ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+
+    // 7. S600 Large Focus supports >2000 uA / >800 W when switching focus before setSourceParameters
+    ASSERT_TRUE(rt.devices().requestSwitchPair(PairId::P600_AREA, false).ok());
+    ASSERT_TRUE(rt.devices().selectS600Focus(FocalSpot::Large).ok());
+    ASSERT_TRUE(rt.devices().setSourceParameters(SourceId::S600, 450.0, 3000.0).ok());
+    EXPECT_DOUBLE_EQ(rt.s600().snapshot().demandMicroAmp, 3000.0);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

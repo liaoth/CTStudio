@@ -714,17 +714,7 @@ CommandResult S300XComSource::configure(double kv, double microAmp,
     // Respect the tube's active XrayOutControl mode first; if TargetPower is active
     // or the preferred current channel lacks write access on this tube model, fall back
     // cleanly to a writable channel (while still failing PermissionDenied when HV is read-only).
-    const double computedPowerW = std::max(0.1, (kv * microAmp) / 1000.0);
-    auto clampedPower = [&]() -> double {
-        double p = computedPowerW;
-        if (snap.capabilities.minPowerWatts > 0.0) {
-            p = std::max(p, snap.capabilities.minPowerWatts);
-        }
-        if (snap.capabilities.maxPowerWatts > 0.0) {
-            p = std::min(p, snap.capabilities.maxPowerWatts);
-        }
-        return p;
-    };
+    const double computedPowerW = (kv * microAmp) / 1000.0;
 
     SourceOutControlMode primary = snap.activeControlMode;
     if (primary == SourceOutControlMode::None) {
@@ -732,7 +722,7 @@ CommandResult S300XComSource::configure(double kv, double microAmp,
     }
     auto tryMode = [&](SourceOutControlMode mode) -> CommandResult {
         if (mode == SourceOutControlMode::TargetPower) {
-            return configureAdvanced(kv, microAmp, clampedPower(), mode, req);
+            return configureAdvanced(kv, microAmp, computedPowerW, mode, req);
         }
         return configureAdvanced(kv, microAmp, std::nullopt, mode, req);
     };

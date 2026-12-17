@@ -185,6 +185,10 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime,
 }
 
 MotionControlPanel::~MotionControlPanel() {
+    detachRuntime();
+}
+
+void MotionControlPanel::detachRuntime() {
     alive_->store(false, std::memory_order_release);
     stopActiveJog();
     if (opWorker_.joinable()) {
@@ -193,6 +197,7 @@ MotionControlPanel::~MotionControlPanel() {
     if (stopWorker_.joinable()) {
         stopWorker_.join();
     }
+    runtime_ = nullptr;
 }
 
 void MotionControlPanel::runAsyncOp(const QString &busyMessage,

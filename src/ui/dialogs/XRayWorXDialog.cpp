@@ -89,7 +89,7 @@ QString shortAccess(acq::SourceAccessState a) {
     switch (a) {
     case acq::SourceAccessState::ReadWrite: return QStringLiteral("RW");
     case acq::SourceAccessState::ReadOnly: return QStringLiteral("RO");
-    case acq::SourceAccessState::Denied: return QStringLiteral("Denied");
+    case acq::SourceAccessState::Denied: return QCoreApplication::translate("CtStudio", "Denied");
     case acq::SourceAccessState::NotSupported: return QStringLiteral("N/A");
     }
     return QStringLiteral("—");
@@ -333,7 +333,7 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
     diagCol->addWidget(diagTable_, 1);
     connLayout->addWidget(diagCard, 1);
 
-    tabs_->addTab(connTab, QCoreApplication::translate("CtStudio", "Connection & Diagnostics"));
+    tabs_->addTab(connTab, QCoreApplication::translate("CtStudio", "Connection && Diagnostics"));
 
     // =========================================================================
     // Tab 1: Telemetry & Control (KPI Metric Dashboard + Split Controls)
@@ -514,7 +514,7 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
     splitRow->addWidget(emitCard, 4);
     ctrlLayout->addLayout(splitRow, 1);
 
-    tabs_->addTab(ctrlTab, QCoreApplication::translate("CtStudio", "Telemetry & Control"));
+    tabs_->addTab(ctrlTab, QCoreApplication::translate("CtStudio", "Telemetry && Control"));
 
     // =========================================================================
     // Tab 2: Maintenance & Safety
@@ -619,7 +619,7 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
     logCol->addWidget(activityLog_, 1);
     maintLayout->addWidget(logCard, 1);
 
-    tabs_->addTab(maintTab, QCoreApplication::translate("CtStudio", "Maintenance & Safety"));
+    tabs_->addTab(maintTab, QCoreApplication::translate("CtStudio", "Maintenance && Safety"));
 
     // =========================================================================
     // Signal Connections
@@ -659,7 +659,8 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
         runAsyncOp(
             QCoreApplication::translate("CtStudio", "Applying and saving X-RAY WorX S300 configuration..."),
             [rt = runtime_, opts]() { return rt->reconfigureS300(opts, true); },
-            QCoreApplication::translate("CtStudio", "S300 deployment configuration applied and saved"));
+            QCoreApplication::translate("CtStudio", "S300 deployment configuration applied and saved"),
+            true);
     });
 
     connect(connectBtn_, &QPushButton::clicked, this, [this]() {
@@ -670,12 +671,14 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
             runAsyncOp(
                 QCoreApplication::translate("CtStudio", "Disconnecting X-RAY WorX S300..."),
                 [rt = runtime_]() { return rt->devices().disconnectSource(acq::SourceId::S300); },
-                QCoreApplication::translate("CtStudio", "X-RAY WorX S300 disconnected"));
+                QCoreApplication::translate("CtStudio", "X-RAY WorX S300 disconnected"),
+                true);
         } else {
             runAsyncOp(
                 QCoreApplication::translate("CtStudio", "Connecting to X-RAY WorX S300 (read-only handshake, no X-ray)..."),
                 [rt = runtime_]() { return rt->devices().connectSource(acq::SourceId::S300); },
-                QCoreApplication::translate("CtStudio", "X-RAY WorX S300 connected"));
+                QCoreApplication::translate("CtStudio", "X-RAY WorX S300 connected"),
+                true);
         }
     });
 
@@ -752,7 +755,9 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
         runAsyncOp(
             QCoreApplication::translate("CtStudio", "Energizing S300 high voltage (press X-Ray Off Now or F12 anytime to stop)..."),
             [rt = runtime_]() { return rt->devices().manualSourceXRayOn(acq::SourceId::S300); },
-            QCoreApplication::translate("CtStudio", "S300 X-Ray ON confirmed active"));
+            QCoreApplication::translate("CtStudio", "S300 X-Ray ON confirmed active"),
+            false,
+            true);
     });
 
     connect(faultResetBtn_, &QPushButton::clicked, this, [this]() {
@@ -791,7 +796,9 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
                     acq::SourceId::S300, kind, limKv);
             },
             QCoreApplication::translate("CtStudio", "S300 maintenance \"%1\" completed safely")
-                .arg(friendlyMaintKind(kind)));
+                .arg(friendlyMaintKind(kind)),
+            false,
+            true);
     });
 
     loadOptionsToUi();
@@ -801,6 +808,10 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
 
 XRayWorXDialog::~XRayWorXDialog() {
     alive_->store(false, std::memory_order_release);
+    if (maintOrBeamInFlight_.load(std::memory_order_acquire) && runtime_) {
+        (void)runtime_->devices().cancelSourceMaintenance(acq::SourceId::S300);
+        (void)runtime_->devices().manualSourceXRayOff(acq::SourceId::S300);
+    }
     if (opWorker_.joinable()) {
         opWorker_.join();
     }
@@ -868,7 +879,9 @@ void XRayWorXDialog::appendLogLine(const QString &line) {
 
 void XRayWorXDialog::runAsyncOp(const QString &busyMessage,
                                 std::function<acq::CommandResult()> work,
-                                const QString &successMessage) {
+                                const QString &successMessage,
+                                bool refreshDiagnostics,
+                                bool isMaintOrBeam) {
     if (!runtime_) return;
     if (opInFlight_.exchange(true, std::memory_order_acq_rel)) {
         if (onStatusFeedback) {
@@ -881,6 +894,7 @@ void XRayWorXDialog::runAsyncOp(const QString &busyMessage,
     if (opWorker_.joinable()) {
         opWorker_.join();
     }
+    if (isMaintOrBeam) maintOrBeamInFlight_.store(true, std::memory_order_release);
     if (!busyMessage.isEmpty()) {
         appendLogLine(busyMessage);
         if (onStatusFeedback) onStatusFeedback(busyMessage, false);
@@ -888,19 +902,21 @@ void XRayWorXDialog::runAsyncOp(const QString &busyMessage,
     refreshFromRuntime();
 
     auto alive = alive_;
-    opWorker_ = std::thread([this, alive, work = std::move(work), successMessage]() {
+    opWorker_ = std::thread([this, alive, work = std::move(work), successMessage,
+                             refreshDiagnostics, isMaintOrBeam]() {
         const auto res = work();
+        if (isMaintOrBeam) maintOrBeamInFlight_.store(false, std::memory_order_release);
         opInFlight_.store(false, std::memory_order_release);
         if (auto *app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(
                 app,
-                [this, alive, res, successMessage]() {
+                [this, alive, res, successMessage, refreshDiagnostics]() {
                     if (!alive->load(std::memory_order_acquire)) return;
                     const QString msg = res.ok() ? successMessage
                                                  : QString::fromUtf8(res.error.message.c_str());
                     appendLogLine(msg);
                     if (onStatusFeedback) onStatusFeedback(msg, !res.ok());
-                    runLocalDiagnostics();
+                    if (refreshDiagnostics) runLocalDiagnostics();
                     refreshFromRuntime();
                 },
                 Qt::QueuedConnection);
@@ -958,8 +974,10 @@ void XRayWorXDialog::refreshFromRuntime() {
     const bool canControl = (runtime_->devices().currentRole() != acq::UserRole::Operator) &&
                             !runtime_->devices().isSessionLocked();
 
-    // Auto-sync initial PLC control mode & setpoints once when connected
-    if (connected && !syncedInitialPlcParams_) {
+    // Auto-sync initial PLC control mode & setpoints once when connected (reset on any disconnect)
+    if (!connected) {
+        syncedInitialPlcParams_ = false;
+    } else if (!syncedInitialPlcParams_) {
         syncedInitialPlcParams_ = true;
         QSignalBlocker bk(kvSpin_), bu(uaSpin_), bp(powerSpin_), bm(controlModeCombo_);
         if (snap.demandKv > 0.0) kvSpin_->setValue(snap.demandKv);
@@ -1126,7 +1144,7 @@ void XRayWorXDialog::refreshFromRuntime() {
         ui::setTextIfChanged(
             vacuumChip_,
             snap.capabilities.configuredVacuum
-                ? QStringLiteral("Vac: %1").arg(snap.vacuumValue, 0, 'g', 3)
+                ? QCoreApplication::translate("CtStudio", "Vac: %1").arg(snap.vacuumValue, 0, 'g', 3)
                 : QCoreApplication::translate("CtStudio", "Vac: N/A"));
         ui::setPropertyIfChanged(
             vacuumChip_, "chipState",
@@ -1156,7 +1174,7 @@ void XRayWorXDialog::refreshFromRuntime() {
 
     ui::setTextIfChanged(
         accessDetailChip_,
-        QStringLiteral("HV:%1 Cur:%2 On:%3 Off:%4")
+        QCoreApplication::translate("CtStudio", "HV:%1 Cur:%2 On:%3 Off:%4")
             .arg(shortAccess(snap.hvAccess), shortAccess(snap.currentAccess),
                  shortAccess(snap.xrayOnAccess), shortAccess(snap.xrayOffAccess)));
     ui::setPropertyIfChanged(accessDetailChip_, "chipState", QStringLiteral("neutral"));
@@ -1183,7 +1201,14 @@ void XRayWorXDialog::refreshFromRuntime() {
 
     const bool idle = (sysState == acq::SystemState::Idle);
     const bool writableConnected = connected && snap.hasReadWriteAccess;
-    ui::setEnabledIfChanged(applyParamsBtn_, canControl && isActiveSrc && idle && writableConnected && !busy);
+    const bool canEditParams = canControl && isActiveSrc && idle && writableConnected && !busy;
+    const auto selectedMode = static_cast<acq::SourceOutControlMode>(
+        controlModeCombo_->currentData().toInt());
+    ui::setEnabledIfChanged(controlModeCombo_, canEditParams);
+    ui::setEnabledIfChanged(kvSpin_, canEditParams);
+    ui::setEnabledIfChanged(uaSpin_, canEditParams && selectedMode != acq::SourceOutControlMode::TargetPower);
+    ui::setEnabledIfChanged(powerSpin_, canEditParams && selectedMode == acq::SourceOutControlMode::TargetPower);
+    ui::setEnabledIfChanged(applyParamsBtn_, canEditParams);
     ui::setEnabledIfChanged(syncParamsBtn_, connected && !busy);
 
     // Safety gate callout
@@ -1262,6 +1287,9 @@ void XRayWorXDialog::refreshFromRuntime() {
 
     const bool canStartMaint = canControl && isActiveSrc && idle && writableConnected &&
                                r01Permitted && !snap.maintenanceActive && !busy;
+    ui::setEnabledIfChanged(maintKindCombo_, canStartMaint);
+    ui::setEnabledIfChanged(limitedKvCheck_, canStartMaint);
+    ui::setEnabledIfChanged(limitedKvSpin_, canStartMaint && limitedKvCheck_->isChecked());
     ui::setEnabledIfChanged(startMaintBtn_, canStartMaint);
     ui::setEnabledIfChanged(cancelMaintBtn_, true);
     ui::setTextIfChanged(

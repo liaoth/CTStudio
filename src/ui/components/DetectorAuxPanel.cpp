@@ -186,8 +186,8 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
     grabFramesBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Grab"), varexCard_);
     grabFramesBtn_->setProperty("variant", QStringLiteral("secondary"));
     livePreviewBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Live"), varexCard_);
-    IconManager::instance().bind(livePreviewBtn_, QStringLiteral("play"), 16);
     livePreviewBtn_->setProperty("variant", QStringLiteral("primary"));
+    IconManager::instance().bind(livePreviewBtn_, QStringLiteral("play"), 16);
     stopCaptureBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Stop"), varexCard_);
     ui::styleStopButton(stopCaptureBtn_);
     capRow->addWidget(captureFramesSpin_);
@@ -411,10 +411,15 @@ DetectorAuxPanel::DetectorAuxPanel(acq::AcquisitionRuntime *runtime,
 }
 
 DetectorAuxPanel::~DetectorAuxPanel() {
+    detachRuntime();
+}
+
+void DetectorAuxPanel::detachRuntime() {
     alive_->store(false, std::memory_order_release);
     if (opWorker_.joinable()) {
         opWorker_.join();
     }
+    runtime_ = nullptr;
 }
 
 acq::DetectorConfigureParams DetectorAuxPanel::buildDirectConfigureParams(
@@ -438,7 +443,8 @@ acq::DetectorConfigureParams DetectorAuxPanel::buildDirectConfigureParams(
     return p;
 }
 
-void DetectorAuxPanel::syncSelectedModeConstraints(const acq::DetectorSnapshot &ds) {
+void DetectorAuxPanel::syncSelectedModeConstraints(const acq::DetectorSnapshot &ds,
+                                                   bool useSnapshotTrigger) {
     const int selectedMode = detModeCombo_->count() > 0
                                  ? detModeCombo_->currentData().toInt()
                                  : ds.selectedModeId;
@@ -460,8 +466,9 @@ void DetectorAuxPanel::syncSelectedModeConstraints(const acq::DetectorSnapshot &
         detRateSpin_->setValue(std::clamp(cap->nominalRateHz, minR, maxR));
     }
 
-    const int prevTrig = detTriggerCombo_->count() > 0 ? detTriggerCombo_->currentData().toInt()
-                                                       : static_cast<int>(ds.activeConfig.trigger);
+    const int prevTrig = (!useSnapshotTrigger && detTriggerCombo_->count() > 0)
+                             ? detTriggerCombo_->currentData().toInt()
+                             : static_cast<int>(ds.activeConfig.trigger);
     detTriggerCombo_->clear();
     int restoreIdx = 0;
     for (std::size_t i = 0; i < cap->supportedTriggers.size(); ++i) {
@@ -611,8 +618,9 @@ void DetectorAuxPanel::refreshFromRuntime() {
         detConnectBtn_,
         disconnected ? QCoreApplication::translate("CtStudio", "Connect")
                      : QCoreApplication::translate("CtStudio", "Disconnect"));
-    detConnectBtn_->setIcon(IconManager::instance().icon(
-        disconnected ? QStringLiteral("plug_connected") : QStringLiteral("plug_disconnected")));
+    IconManager::instance().bindDynamic(
+        detConnectBtn_,
+        disconnected ? QStringLiteral("plug_connected") : QStringLiteral("plug_disconnected"), 16);
     ui::setEnabledIfChanged(detConnectBtn_, !busy && !ds.acquiring && !ds.calibrating && !directActive);
     ui::setEnabledIfChanged(detRefreshBtn_, !busy && connected && !ds.acquiring && !ds.calibrating);
     if (varexCenterBtn_->isVisible() != isD4343) {
@@ -647,11 +655,11 @@ void DetectorAuxPanel::refreshFromRuntime() {
             if (detModeCombo_->count() > 0) {
                 detModeCombo_->setCurrentIndex(selectedIdx);
             }
+            syncSelectedModeConstraints(ds, true);
             detRateSpin_->setValue(ds.activeConfig.rateHz);
             corrOffsetCheck_->setChecked(ds.activeConfig.enableOffsetCorr);
             corrGainCheck_->setChecked(ds.activeConfig.enableGainCorr);
             corrDefectCheck_->setChecked(ds.activeConfig.enableDefectCorr);
-            syncSelectedModeConstraints(ds);
         }
 
         const bool unlocked = !runtime_->devices().isSessionLocked();
@@ -712,9 +720,24 @@ void DetectorAuxPanel::refreshFromRuntime() {
 
     const bool canControl = !runtime_->devices().isSessionLocked() &&
                             (runtime_->devices().currentRole() != acq::UserRole::Operator);
+    const bool strictIdle = (sysState == acq::SystemState::Idle) && !busy;
+    const bool pairChanged = !lastAuxPair_.has_value() || (*lastAuxPair_ != activePair);
+    lastAuxPair_ = activePair;
     if (isS600) {
         auto *col = runtime_->devices().collimator();
         const auto cs = col ? col->snapshot() : acq::CollimatorSnapshot{};
+        const bool colReady = (cs.connection == acq::ConnectionState::Connected) &&
+                              (cs.quality == acq::DataQuality::Fresh);
+        if (pairChanged && colReady) {
+            if (!colHorizSpin_->hasFocus()) {
+                QSignalBlocker bh(colHorizSpin_);
+                colHorizSpin_->setValue(cs.actualHorizontalMm);
+            }
+            if (!colVertSpin_->hasFocus()) {
+                QSignalBlocker bv(colVertSpin_);
+                colVertSpin_->setValue(cs.actualVerticalMm);
+            }
+        }
         ui::setTextIfChanged(
             colActualChip_,
             cs.quality == acq::DataQuality::Fresh
@@ -724,12 +747,21 @@ void DetectorAuxPanel::refreshFromRuntime() {
             colActualChip_, "chipState",
             cs.quality == acq::DataQuality::Fresh ? (cs.inPosition ? QStringLiteral("ok") : QStringLiteral("warn"))
                                                   : QStringLiteral("neutral"));
-        ui::setEnabledIfChanged(colHorizSpin_, canControl && idle);
-        ui::setEnabledIfChanged(colVertSpin_, canControl && idle);
-        ui::setEnabledIfChanged(colApplyBtn_, canControl && idle);
+        ui::setEnabledIfChanged(colHorizSpin_, canControl && strictIdle && colReady);
+        ui::setEnabledIfChanged(colVertSpin_, canControl && strictIdle && colReady);
+        ui::setEnabledIfChanged(colApplyBtn_, canControl && strictIdle && colReady);
     } else {
         auto *flt = runtime_->devices().filterChanger();
         const auto fs = flt ? flt->snapshot() : acq::FilterSnapshot{};
+        const bool fltReady = (fs.connection == acq::ConnectionState::Connected) &&
+                              (fs.quality == acq::DataQuality::Fresh);
+        if (pairChanged && fltReady && !filterCombo_->hasFocus()) {
+            const int idx = filterCombo_->findData(fs.actualSlot);
+            if (idx >= 0) {
+                QSignalBlocker bf(filterCombo_);
+                filterCombo_->setCurrentIndex(idx);
+            }
+        }
         ui::setTextIfChanged(
             filterActualChip_,
             fs.quality == acq::DataQuality::Fresh
@@ -739,8 +771,8 @@ void DetectorAuxPanel::refreshFromRuntime() {
             filterActualChip_, "chipState",
             fs.quality == acq::DataQuality::Fresh ? (fs.inPosition ? QStringLiteral("ok") : QStringLiteral("warn"))
                                                   : QStringLiteral("neutral"));
-        ui::setEnabledIfChanged(filterCombo_, canControl && idle);
-        ui::setEnabledIfChanged(filterApplyBtn_, canControl && idle);
+        ui::setEnabledIfChanged(filterCombo_, canControl && strictIdle && fltReady);
+        ui::setEnabledIfChanged(filterApplyBtn_, canControl && strictIdle && fltReady);
     }
 }
 

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace ct::acq {
 namespace {
@@ -38,6 +39,7 @@ struct CalibrationCatalog::Impl {
     std::array<PairProfile, 4> profiles{};
     std::map<std::pair<PairId, std::string>, GeometryConfig> geometries;
     std::map<std::pair<PairId, std::string>, CalibrationRecord> calibrations;
+    std::set<std::pair<PairId, std::string>> syntheticCalibrations;
     std::map<QString, aeos::Profile> autoExposureProfiles;
 };
 
@@ -56,6 +58,7 @@ void CalibrationCatalog::initializeSimulationDefaults(
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->geometries.clear();
     impl_->calibrations.clear();
+    impl_->syntheticCalibrations.clear();
     impl_->autoExposureProfiles.clear();
 
     auto setup = [&](PairId pair, const std::string &srcSn,
@@ -106,6 +109,7 @@ void CalibrationCatalog::initializeSimulationDefaults(
         cal.valid = true;
         cal.createdAt = SystemClock::now();
         impl_->calibrations[{pair, cal.version}] = cal;
+        impl_->syntheticCalibrations.insert({pair, cal.version});
     };
 
     setup(PairId::P600_AREA, s600Serial, d4343Serial, 350.0, 1000.0,
@@ -126,11 +130,20 @@ void CalibrationCatalog::updateExpectedSourceSerial(SourceId source,
     std::lock_guard<std::mutex> lock(impl_->mutex);
     for (auto &prof : impl_->profiles) {
         if (pairSource(prof.pair) != source) continue;
-        const std::string prev = prof.expectedSourceSerial;
         prof.expectedSourceSerial = serial;
-        auto it = impl_->calibrations.find({prof.pair, prof.calibrationVersion});
-        if (it != impl_->calibrations.end() && it->second.sourceSerial == prev) {
-            it->second.sourceSerial = serial;
+        const auto key = std::make_pair(prof.pair, prof.calibrationVersion);
+        if (impl_->syntheticCalibrations.count(key) > 0) {
+            auto it = impl_->calibrations.find(key);
+            if (it != impl_->calibrations.end()) {
+                it->second.sourceSerial = serial;
+            }
+        }
+        for (auto &[id, ap] : impl_->autoExposureProfiles) {
+            (void)id;
+            if (ap.simulationOnly && ap.pair == prof.pair) {
+                ap.sourceSerial = QString::fromStdString(serial);
+                ap.digest = aeos::profileDigest(ap);
+            }
         }
     }
 }
@@ -141,11 +154,20 @@ void CalibrationCatalog::updateExpectedDetectorSerial(DetectorId detector,
     std::lock_guard<std::mutex> lock(impl_->mutex);
     for (auto &prof : impl_->profiles) {
         if (pairDetector(prof.pair) != detector) continue;
-        const std::string prev = prof.expectedDetectorSerial;
         prof.expectedDetectorSerial = serial;
-        auto it = impl_->calibrations.find({prof.pair, prof.calibrationVersion});
-        if (it != impl_->calibrations.end() && it->second.detectorSerial == prev) {
-            it->second.detectorSerial = serial;
+        const auto key = std::make_pair(prof.pair, prof.calibrationVersion);
+        if (impl_->syntheticCalibrations.count(key) > 0) {
+            auto it = impl_->calibrations.find(key);
+            if (it != impl_->calibrations.end()) {
+                it->second.detectorSerial = serial;
+            }
+        }
+        for (auto &[id, ap] : impl_->autoExposureProfiles) {
+            (void)id;
+            if (ap.simulationOnly && ap.pair == prof.pair) {
+                ap.detectorSerial = QString::fromStdString(serial);
+                ap.digest = aeos::profileDigest(ap);
+            }
         }
     }
 }
@@ -210,7 +232,9 @@ std::optional<CalibrationRecord> CalibrationCatalog::calibration(
 
 void CalibrationCatalog::upsertCalibration(const CalibrationRecord &cal) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->calibrations[{cal.pair, cal.version}] = cal;
+    const auto key = std::make_pair(cal.pair, cal.version);
+    impl_->calibrations[key] = cal;
+    impl_->syntheticCalibrations.erase(key);
 }
 
 ErrorInfo CalibrationCatalog::verifyCompatibility(
@@ -400,6 +424,24 @@ ErrorInfo CalibrationCatalog::loadFromFile(const std::filesystem::path &path) {
         readStringOrKeep(o, QStringLiteral("calibrationVersion"), prof.calibrationVersion);
     }
     impl_->profiles = std::move(staged);
+    for (const auto &prof : impl_->profiles) {
+        const auto key = std::make_pair(prof.pair, prof.calibrationVersion);
+        if (impl_->syntheticCalibrations.count(key) > 0) {
+            auto it = impl_->calibrations.find(key);
+            if (it != impl_->calibrations.end()) {
+                it->second.sourceSerial = prof.expectedSourceSerial;
+                it->second.detectorSerial = prof.expectedDetectorSerial;
+            }
+        }
+        for (auto &[id, ap] : impl_->autoExposureProfiles) {
+            (void)id;
+            if (ap.simulationOnly && ap.pair == prof.pair) {
+                ap.sourceSerial = QString::fromStdString(prof.expectedSourceSerial);
+                ap.detectorSerial = QString::fromStdString(prof.expectedDetectorSerial);
+                ap.digest = aeos::profileDigest(ap);
+            }
+        }
+    }
     return ErrorInfo::none();
 }
 

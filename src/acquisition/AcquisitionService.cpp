@@ -389,6 +389,9 @@ struct AcquisitionService::Impl {
 
     std::mutex workerMutex;
     std::thread worker;
+    std::mutex cancelMutex;
+    std::atomic<bool> cancelInFlight{false};
+    std::thread cancelWorker;
     std::function<void()> onStateChanged;
     std::unique_ptr<AutoExposureSession> aeos;
 
@@ -789,24 +792,42 @@ struct AcquisitionService::Impl {
                                        runId, lease};
                 const auto prepRes = src->prepare(prepReq);
                 if (!prepRes.ok()) {
+                    devices.forceSystemStateForCoordinator(SystemState::Stopping);
                     const auto offRes = src->requestXRayOff(devices.nextCommandId());
                     const bool offConfirmed = offRes.ok() && src->snapshot().confirmedXRayOff();
                     if (!offConfirmed) {
                         (void)devices.manualXRayOffAll();
                     }
                     const bool lockFault = !offConfirmed;
-                    const ErrorInfo finalErr =
-                        lockFault
-                            ? ErrorInfo::make(
-                                  ErrorCategory::Interlock,
-                                  toString(pairSource(frozenRecipe.pair)),
-                                  "PrepareStopVerifyXRayOff",
-                                  "源预热/准备失败后未能确认安全关束，系统已锁存 FaultLocked（R03）",
-                                  903, true)
-                            : prepRes.error;
+                    if (lockFault) {
+                        const ErrorInfo stopErr = ErrorInfo::make(
+                            ErrorCategory::Interlock,
+                            toString(pairSource(frozenRecipe.pair)),
+                            "PrepareStopVerifyXRayOff",
+                            "源预热/准备失败后未能确认安全关束，系统已锁存 FaultLocked（R03）",
+                            903, true);
+                        alarms.raiseAlarm(AlarmSeverity::Critical,
+                                          stopErr.deviceId, runId, 0,
+                                          stopErr.nativeCode, stopErr.message);
+                        finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
+                                  stopErr.message, stopErr, lease.leaseId,
+                                  store, persistFormal, true);
+                        return;
+                    }
+                    if (abortRequested.load()) {
+                        std::string why;
+                        {
+                            std::lock_guard<std::mutex> lock(mutex);
+                            why = abortReason.empty() ? "操作员在预热阶段中止扫描" : abortReason;
+                        }
+                        finishRun(runId, RunState::Aborted, {planned, std::nullopt, 0, 0, 0},
+                                  why, ErrorInfo::none(), lease.leaseId,
+                                  store, persistFormal, false);
+                        return;
+                    }
                     finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
-                              finalErr.message, finalErr, lease.leaseId,
-                              store, persistFormal, lockFault);
+                              prepRes.error.message, prepRes.error, lease.leaseId,
+                              store, persistFormal, false);
                     return;
                 }
             }
@@ -978,6 +999,19 @@ struct AcquisitionService::Impl {
             5000, static_cast<int>(std::ceil(3000.0 / std::max(0.1, rateHz))) + 2000);
     }
 
+    std::optional<ImageFrame> pollFrameInterruptible(IDetector *det, int totalTimeoutMs) const {
+        const auto deadline = SteadyClock::now() + std::chrono::milliseconds(std::max(50, totalTimeoutMs));
+        while (!abortRequested.load()) {
+            const auto now = SteadyClock::now();
+            if (now >= deadline) break;
+            const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            const auto sliceMs = std::max<long long>(10, std::min<long long>(remMs, 50));
+            auto f = det->pollFrame(std::chrono::milliseconds(sliceMs));
+            if (f.has_value()) return f;
+        }
+        return std::nullopt;
+    }
+
     // -----------------------------------------------------------------------
     // 8.2: Area DR & Preview
     // -----------------------------------------------------------------------
@@ -1021,8 +1055,9 @@ struct AcquisitionService::Impl {
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
             const int pollMs = computeAreaPollTimeoutMs(dcfg.rateHz);
-            auto f = det->pollFrame(std::chrono::milliseconds(pollMs));
+            auto f = pollFrameInterruptible(det, pollMs);
             if (!f.has_value()) {
+                if (abortRequested.load()) break;
                 const auto ds = det->snapshot();
                 return ds.lastError.ok()
                            ? ErrorInfo::make(ErrorCategory::Transport, "D4343",
@@ -1377,22 +1412,35 @@ struct AcquisitionService::Impl {
             // Discard lag dummy frames first (Section 8.4)
             const int stepPollMs = computeAreaPollTimeoutMs(dcfg.rateHz);
             for (std::uint32_t d = 0; d < r.discardFrames; ++d) {
-                auto dummy = det->pollFrame(std::chrono::milliseconds(stepPollMs));
+                if (abortRequested.load()) break;
+                if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
+                auto dummy = pollFrameInterruptible(det, stepPollMs);
                 if (!dummy.has_value()) {
-                    return ErrorInfo::make(ErrorCategory::Transport, "D4343",
-                                           "discardFrames", "步进 CT 残影丢弃帧超时");
+                    if (abortRequested.load()) break;
+                    const auto ds = det->snapshot();
+                    return ds.lastError.ok()
+                               ? ErrorInfo::make(ErrorCategory::Transport, "D4343",
+                                                 "discardFrames", "步进 CT 残影丢弃帧超时")
+                               : ds.lastError;
                 }
                 if (dummy->identity.acquisitionEpoch != epoch) {
                     return ErrorInfo::make(ErrorCategory::Protocol, "D4343",
                                            "EpochCheck", "步进 CT 残影丢弃阶段检测到非当前代次帧");
                 }
             }
+            if (abortRequested.load()) break;
 
             for (std::uint32_t fIdx = 0; fIdx < framesPerProj; ++fIdx) {
-                auto frame = det->pollFrame(std::chrono::milliseconds(stepPollMs));
+                if (abortRequested.load()) break;
+                if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
+                auto frame = pollFrameInterruptible(det, stepPollMs);
                 if (!frame.has_value()) {
-                    return ErrorInfo::make(ErrorCategory::Transport, "D4343",
-                                           "pollFrame", "步进 CT 投影帧超时");
+                    if (abortRequested.load()) break;
+                    const auto ds = det->snapshot();
+                    return ds.lastError.ok()
+                               ? ErrorInfo::make(ErrorCategory::Transport, "D4343",
+                                                 "pollFrame", "步进 CT 投影帧超时")
+                               : ds.lastError;
                 }
                 if (frame->identity.acquisitionEpoch != epoch) {
                     return ErrorInfo::make(ErrorCategory::Protocol, "D4343",
@@ -1547,7 +1595,9 @@ struct AcquisitionService::Impl {
             return res;
         });
 
-        const double blurDeg = plan.angularVelocityDegPerSec / std::max(1.0, r.rateHz);
+        const double blurDeg = plan.angularVelocityDegPerSec / std::max(0.1, dcfg.rateHz);
+        const int maxIdlePollsAfterMotion =
+            std::max(10, computeAreaPollTimeoutMs(dcfg.rateHz) / 50);
         ErrorInfo drainErr;
         int idlePollsAfterMotion = 0;
         while (counts.receivedSamples < counts.plannedSamples) {
@@ -1558,7 +1608,7 @@ struct AcquisitionService::Impl {
             auto frame = det->pollFrame(std::chrono::milliseconds(50));
             if (!frame.has_value()) {
                 if (motionDone.load()) {
-                    if (++idlePollsAfterMotion >= 10) break;
+                    if (++idlePollsAfterMotion >= maxIdlePollsAfterMotion) break;
                 }
                 continue;
             }
@@ -1918,6 +1968,10 @@ AcquisitionService::~AcquisitionService() {
     if (impl_) {
         impl_->devices.setEmergencyAbortHook({});
         impl_->devices.setAbortActiveRunHook({});
+        std::lock_guard<std::mutex> lock(impl_->cancelMutex);
+        if (impl_->cancelWorker.joinable()) {
+            impl_->cancelWorker.join();
+        }
     }
 }
 
@@ -2451,11 +2505,19 @@ CommandResult AcquisitionService::requestStopOrAbort(const std::string &reason) 
     impl_->abortRequested = true;
     impl_->pauseRequested = false;
     impl_->pauseCv.notify_all();
-    // If the scan is currently blocked inside source StartUp/prepare maintenance, cancel it immediately.
+    // Never block the caller (e.g. Qt UI thread): cancel any in-flight source StartUp/prepare asynchronously.
     const auto activeSrcId = pairSource(impl_->devices.activePair());
     if (auto *src = impl_->devices.source(activeSrcId)) {
-        if (src->snapshot().maintenanceActive) {
-            (void)impl_->devices.cancelSourceMaintenance(activeSrcId);
+        if (src->snapshot().maintenanceActive &&
+            !impl_->cancelInFlight.exchange(true, std::memory_order_acq_rel)) {
+            std::lock_guard<std::mutex> lock(impl_->cancelMutex);
+            if (impl_->cancelWorker.joinable()) {
+                impl_->cancelWorker.join();
+            }
+            impl_->cancelWorker = std::thread([imp = impl_.get(), activeSrcId]() {
+                (void)imp->devices.cancelSourceMaintenance(activeSrcId);
+                imp->cancelInFlight.store(false, std::memory_order_release);
+            });
         }
     }
     return CommandResult::accepted();

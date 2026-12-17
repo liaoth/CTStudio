@@ -247,6 +247,22 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
         if (onOpenS300Center) onOpenS300Center();
     });
 
+    connect(focusCombo_, &QComboBox::currentIndexChanged, this, [this](int) {
+        if (!runtime_) return;
+        const auto sid = acq::pairSource(runtime_->devices().activePair());
+        auto *src = runtime_->devices().source(sid);
+        if (!src) return;
+        const auto snap = src->snapshot();
+        const auto chosenFocus = static_cast<acq::FocalSpot>(focusCombo_->currentData().toInt());
+        for (const auto &lim : snap.capabilities.focusLimits) {
+            if (lim.spot == chosenFocus) {
+                kvSpin_->setRange(lim.minKv, lim.maxKv);
+                uaSpin_->setRange(lim.minMicroAmp, lim.maxMicroAmp);
+                break;
+            }
+        }
+    });
+
     connect(applyParamBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
         const auto sid = acq::pairSource(runtime_->devices().activePair());
@@ -256,11 +272,22 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
         runAsyncOp(
             QCoreApplication::translate("CtStudio", "Applying and verifying X-ray source parameters..."),
             [rt = runtime_, sid, kv, ua, spot]() {
-                auto res = rt->devices().setSourceParameters(sid, kv, ua);
-                if (res.ok() && sid == acq::SourceId::S600) {
-                    res = rt->devices().selectS600Focus(spot);
+                if (sid == acq::SourceId::S600) {
+                    auto *s600 = rt->devices().source(acq::SourceId::S600);
+                    const auto curSpot = s600 ? s600->snapshot().actualFocus : acq::FocalSpot::Small;
+                    if (spot == acq::FocalSpot::Large && curSpot != acq::FocalSpot::Large) {
+                        auto fRes = rt->devices().selectS600Focus(spot);
+                        if (!fRes.ok()) return fRes;
+                        return rt->devices().setSourceParameters(sid, kv, ua);
+                    }
+                    auto pRes = rt->devices().setSourceParameters(sid, kv, ua);
+                    if (!pRes.ok()) return pRes;
+                    if (spot != curSpot) {
+                        return rt->devices().selectS600Focus(spot);
+                    }
+                    return pRes;
                 }
-                return res;
+                return rt->devices().setSourceParameters(sid, kv, ua);
             },
             QCoreApplication::translate("CtStudio", "Source parameters applied and verified"));
     });
@@ -332,6 +359,10 @@ SourceControlPanel::SourceControlPanel(acq::AcquisitionRuntime *runtime,
 }
 
 SourceControlPanel::~SourceControlPanel() {
+    detachRuntime();
+}
+
+void SourceControlPanel::detachRuntime() {
     alive_->store(false, std::memory_order_release);
     if (maintInFlight_.load(std::memory_order_acquire) && runtime_) {
         (void)runtime_->devices().manualXRayOffAll();
@@ -342,6 +373,7 @@ SourceControlPanel::~SourceControlPanel() {
     if (emergencyWorker_.joinable()) {
         emergencyWorker_.join();
     }
+    runtime_ = nullptr;
 }
 
 void SourceControlPanel::runAsyncOp(const QString &busyMessage,
@@ -499,10 +531,13 @@ void SourceControlPanel::refreshFromRuntime() {
     ui::setToolTipIfChanged(
         healthChip_,
         connected
-            ? QStringLiteral("IL: %1 · Vac: %2 · Cool: %3 · Arc: %4")
-                  .arg(snap.sourceInterlockOk ? QStringLiteral("OK") : QStringLiteral("Open"),
-                       snap.vacuumOk ? QStringLiteral("OK") : QStringLiteral("Fault"),
-                       coolOk ? QStringLiteral("OK") : QStringLiteral("Fault"))
+            ? QCoreApplication::translate("CtStudio", "Interlock: %1 · Vacuum: %2 · Cooling: %3 · Arcs: %4")
+                  .arg(snap.sourceInterlockOk ? QCoreApplication::translate("CtStudio", "OK")
+                                              : QCoreApplication::translate("CtStudio", "Open"),
+                       snap.vacuumOk ? QCoreApplication::translate("CtStudio", "OK")
+                                     : QCoreApplication::translate("CtStudio", "Fault"),
+                       coolOk ? QCoreApplication::translate("CtStudio", "OK")
+                              : QCoreApplication::translate("CtStudio", "Fault"))
                   .arg(snap.flashoverCount)
             : QCoreApplication::translate("CtStudio", "Connect source to inspect tube interlock, vacuum, and cooling"));
 
@@ -531,16 +566,45 @@ void SourceControlPanel::refreshFromRuntime() {
         ui::setTextIfChanged(warningNote_, warnTxt);
     }
 
-    // Sync envelope ranges cleanly to active source capabilities
-    if (!snap.capabilities.focusLimits.empty()) {
-        const auto &lim = snap.capabilities.focusLimits.front();
-        if (!kvSpin_->hasFocus()) kvSpin_->setRange(lim.minKv, lim.maxKv);
-        if (!uaSpin_->hasFocus()) uaSpin_->setRange(lim.minMicroAmp, lim.maxMicroAmp);
+    // Sync active source focus/setpoints when switching between S300 and S600 (or on initial load)
+    const bool sourceSwitched = !lastSourceId_.has_value() || (*lastSourceId_ != sid);
+    if (sourceSwitched) {
+        lastSourceId_ = sid;
+        if (!isS300) {
+            const int fIdx = focusCombo_->findData(static_cast<int>(snap.actualFocus));
+            if (fIdx >= 0) {
+                QSignalBlocker bf(focusCombo_);
+                focusCombo_->setCurrentIndex(fIdx);
+            }
+        }
     }
 
-    // Context-sensitive visibility: S300 quick bar ONLY for S300; Focal Spot ONLY for S600
-    if (s300QuickBar_->isVisible() != isS300) {
-        s300QuickBar_->setVisible(isS300);
+    // Sync envelope ranges cleanly to active source & selected focal spot capabilities
+    if (!snap.capabilities.focusLimits.empty()) {
+        const auto desiredFocus = isS300
+                                      ? snap.capabilities.focusLimits.front().spot
+                                      : static_cast<acq::FocalSpot>(focusCombo_->currentData().toInt());
+        const auto *lim = &snap.capabilities.focusLimits.front();
+        for (const auto &entry : snap.capabilities.focusLimits) {
+            if (entry.spot == desiredFocus) {
+                lim = &entry;
+                break;
+            }
+        }
+        if (!kvSpin_->hasFocus()) kvSpin_->setRange(lim->minKv, lim->maxKv);
+        if (!uaSpin_->hasFocus()) uaSpin_->setRange(lim->minMicroAmp, lim->maxMicroAmp);
+    }
+
+    if (sourceSwitched) {
+        QSignalBlocker bk(kvSpin_), bu(uaSpin_);
+        if (snap.demandKv > 0.0) kvSpin_->setValue(snap.demandKv);
+        if (snap.demandMicroAmp > 0.0) uaSpin_->setValue(snap.demandMicroAmp);
+    }
+
+    // Context-sensitive visibility: Connect & Refresh stay available for both S300 and S600;
+    // S300 Center button ONLY for S300; Focal Spot ONLY for S600.
+    if (s300CenterBtn_->isVisible() != isS300) {
+        s300CenterBtn_->setVisible(isS300);
     }
     if (focusRowWidget_->isVisible() != !isS300) {
         focusRowWidget_->setVisible(!isS300);
@@ -555,8 +619,9 @@ void SourceControlPanel::refreshFromRuntime() {
         srcConnectBtn_,
         connected ? QCoreApplication::translate("CtStudio", "Disconnect")
                   : QCoreApplication::translate("CtStudio", "Connect"));
-    srcConnectBtn_->setIcon(IconManager::instance().icon(
-        connected ? QStringLiteral("plug_disconnected") : QStringLiteral("plug_connected")));
+    IconManager::instance().bindDynamic(
+        srcConnectBtn_,
+        connected ? QStringLiteral("plug_disconnected") : QStringLiteral("plug_connected"), 16);
     ui::setEnabledIfChanged(srcConnectBtn_, !opBusy);
     ui::setEnabledIfChanged(srcRefreshBtn_, !opBusy);
     ui::setEnabledIfChanged(s300CenterBtn_, true);

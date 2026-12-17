@@ -529,11 +529,17 @@ public:
                        << ",TP=" << (tpRw ? 1 : 0) << "])";
                 return fail(ErrorCode::PermissionDenied, "setParameters", detail.str());
             }
-            const float curDemand =
-                params.controlMode == OutControlMode::TargetPower &&
-                        params.targetPowerWatts.has_value()
-                    ? static_cast<float>(*params.targetPowerWatts)
-                    : static_cast<float>(params.currentMicroAmp);
+            double curDemandDouble = params.currentMicroAmp;
+            if (params.controlMode == OutControlMode::TargetPower) {
+                curDemandDouble = params.targetPowerWatts.has_value()
+                                      ? *params.targetPowerWatts
+                                      : (params.kv * params.currentMicroAmp / 1000.0);
+                if (curDemandDouble <= 0.0) {
+                    return fail(ErrorCode::InvalidArgument, "setParameters",
+                                "TargetPower demand must be positive");
+                }
+            }
+            const float curDemand = static_cast<float>(curDemandDouble);
             const double curMin = static_cast<double>(curObj->DemandLowerLimit);
             const double curMax = static_cast<double>(curObj->DemandUpperLimit);
             if ((curMax > 0.0) &&
@@ -1243,7 +1249,11 @@ private:
         }
         auto activeCur = (t.activeControlMode == OutControlMode::EmissionCurrent && ec)
                              ? ec
-                             : ((t.activeControlMode == OutControlMode::TargetPower && tp) ? tp : tc);
+                             : ((t.activeControlMode == OutControlMode::TargetPower && tp)
+                                    ? tp
+                                    : ((tc && tc->HasReadAccess() == VARIANT_TRUE)
+                                           ? tc
+                                           : ((ec && ec->HasReadAccess() == VARIANT_TRUE) ? ec : tc)));
 
         t.hvAccess = hv ? mapAccessState(static_cast<XRAYWorXBase::AccessStates>(
                               getDispLong(hv, L"IsAccessible")))
@@ -1277,7 +1287,8 @@ private:
             t.actualKv = static_cast<double>(hv->MonitorValue);
             t.hvStable = (hv->Stable == VARIANT_TRUE);
         }
-        if (tp && tp->HasReadAccess() == VARIANT_TRUE) {
+        const bool tpRead = tp && tp->HasReadAccess() == VARIANT_TRUE;
+        if (tpRead) {
             t.demandPowerWatts = static_cast<double>(tp->PcDemandValue);
             t.actualPowerWatts = static_cast<double>(tp->MonitorValue);
         }
@@ -1295,17 +1306,23 @@ private:
             t.demandCurrentMicroAmp = static_cast<double>(currentChannel->PcDemandValue);
             t.plcDemandCurrentMicroAmp = static_cast<double>(currentChannel->PlcDemandValue);
             t.actualCurrentMicroAmp = static_cast<double>(currentChannel->MonitorValue);
-        } else if (t.activeControlMode == OutControlMode::TargetPower &&
-                   tp && tp->HasReadAccess() == VARIANT_TRUE) {
-            t.demandCurrentMicroAmp = (t.demandKv > 0.0) ? (t.demandPowerWatts * 1000.0 / t.demandKv) : 0.0;
-            t.plcDemandCurrentMicroAmp = (t.plcDemandKv > 0.0)
-                                             ? (static_cast<double>(tp->PlcDemandValue) * 1000.0 / t.plcDemandKv)
-                                             : 0.0;
-            t.actualCurrentMicroAmp = (t.actualKv > 0.0) ? (t.actualPowerWatts * 1000.0 / t.actualKv) : 0.0;
         }
-        if (!(tp && tp->HasReadAccess() == VARIANT_TRUE)) {
+        if (t.activeControlMode == OutControlMode::TargetPower && tpRead) {
+            if (t.demandKv > 0.0) {
+                t.demandCurrentMicroAmp = t.demandPowerWatts * 1000.0 / t.demandKv;
+            }
+            if (t.plcDemandKv > 0.0) {
+                t.plcDemandCurrentMicroAmp =
+                    static_cast<double>(tp->PlcDemandValue) * 1000.0 / t.plcDemandKv;
+            }
+            if (!currentChannel && t.actualKv > 0.0) {
+                t.actualCurrentMicroAmp = t.actualPowerWatts * 1000.0 / t.actualKv;
+            }
+        } else {
             t.demandPowerWatts = t.demandKv * (t.demandCurrentMicroAmp / 1000.0);
-            t.actualPowerWatts = t.actualKv * (t.actualCurrentMicroAmp / 1000.0);
+            if (!tpRead) {
+                t.actualPowerWatts = t.actualKv * (t.actualCurrentMicroAmp / 1000.0);
+            }
         }
 
         // Strict X-COM contract: actual emission state is known ONLY when both XRayOn

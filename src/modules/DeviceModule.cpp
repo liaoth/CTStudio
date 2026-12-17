@@ -88,6 +88,25 @@ DeviceModule::~DeviceModule() {
         xrayWorx_->onStatusFeedback = {};
         delete xrayWorx_.data();
     }
+    if (source_) {
+        source_->onStatusFeedback = {};
+        source_->onRequestPairSwitch = {};
+        source_->onOpenS300Center = {};
+        if (ownedRuntime_) source_->detachRuntime();
+    }
+    if (detector_) {
+        detector_->onStatusFeedback = {};
+        detector_->onOpenVarexCenter = {};
+        if (ownedRuntime_) detector_->detachRuntime();
+    }
+    if (motion_) {
+        motion_->onStatusFeedback = {};
+        if (ownedRuntime_) motion_->detachRuntime();
+    }
+    if (scan_) {
+        scan_->onStatusFeedback = {};
+        if (ownedRuntime_) scan_->detachRuntime();
+    }
     if (runtime_) {
         runtime_->detectorDirect().setStateChangedCallback({});
         runtime_->acquisition().autoExposure().cancel(
@@ -138,6 +157,24 @@ DeviceModule::~DeviceModule() {
     }
 }
 
+void DeviceModule::prepareForShutdown() {
+    alive_->store(false, std::memory_order_release);
+    if (runtime_) {
+        if (startupS300InFlight_.load(std::memory_order_acquire)) {
+            (void)runtime_->devices().disconnectSource(acq::SourceId::S300);
+        }
+        if (startupConnectInFlight_.load(std::memory_order_acquire)) {
+            (void)runtime_->devices().disconnectDetector(acq::DetectorId::D4343);
+        }
+    }
+    if (startupConnectWorker_.joinable()) {
+        startupConnectWorker_.join();
+    }
+    if (startupS300Worker_.joinable()) {
+        startupS300Worker_.join();
+    }
+}
+
 QString DeviceModule::moduleId() const { return QStringLiteral("ct.devices"); }
 
 SafetyStatusBanner *DeviceModule::safetyBanner() const { return safetyBanner_.data(); }
@@ -150,7 +187,7 @@ void DeviceModule::openVarex4343Dialog(int tabIndex) {
         varex4343_ = new Varex4343Dialog(runtime_, shell_.window());
         varex4343_->onStatusFeedback = [this](const QString &msg, bool err) {
             detail::reportModuleStatus(shell_, msg, err);
-            refreshPanelsAndLiveStream();
+            refreshPanelsAndLiveStream(nullptr, true);
         };
     }
     varex4343_->selectTab(tabIndex);
@@ -186,7 +223,7 @@ void DeviceModule::triggerStartupD4343AutoConnect() {
                             : QCoreApplication::translate("CtStudio", "Varex 4343HE startup auto-connect failed (remaining disconnected): %1")
                                   .arg(QString::fromUtf8(res.error.message.c_str())),
                         !res.ok());
-                    refreshPanelsAndLiveStream();
+                    refreshPanelsAndLiveStream(nullptr, true);
                 },
                 Qt::QueuedConnection);
         }
@@ -201,7 +238,7 @@ void DeviceModule::openXRayWorXDialog(int tabIndex) {
         xrayWorx_ = new XRayWorXDialog(runtime_, shell_.window());
         xrayWorx_->onStatusFeedback = [this](const QString &msg, bool err) {
             detail::reportModuleStatus(shell_, msg, err);
-            refreshPanelsAndLiveStream();
+            refreshPanelsAndLiveStream(nullptr, true);
         };
     }
     xrayWorx_->selectTab(tabIndex);
@@ -237,7 +274,7 @@ void DeviceModule::triggerStartupS300AutoConnect() {
                             : QCoreApplication::translate("CtStudio", "X-RAY WorX S300 startup auto-connect failed (remaining disconnected): %1")
                                   .arg(QString::fromUtf8(res.error.message.c_str())),
                         !res.ok());
-                    refreshPanelsAndLiveStream();
+                    refreshPanelsAndLiveStream(nullptr, true);
                 },
                 Qt::QueuedConnection);
         }
@@ -319,7 +356,7 @@ void DeviceModule::openAccountLoginDialog() {
     if (dlg.exec() == QDialog::Accepted) {
         const QString uid = QString::fromStdString(runtime_->auth().currentUserId());
         detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Active account switched to %1").arg(uid));
-        refreshPanelsAndLiveStream();
+        refreshPanelsAndLiveStream(nullptr, true);
     }
 }
 
@@ -327,10 +364,11 @@ void DeviceModule::lockAuthSession() {
     if (!runtime_) return;
     runtime_->auth().lockSession();
     detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Session locked: privileged controls disabled"));
-    refreshPanelsAndLiveStream();
+    refreshPanelsAndLiveStream(nullptr, true);
 }
 
-void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *context) {
+void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *context,
+                                              bool forceDevicePanels) {
     if (!runtime_) return;
     if (runtime_->auth().checkIdleTimeout()) {
         detail::reportModuleStatus(
@@ -396,7 +434,7 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
             activeScanTaskId_ = 0;
         }
         if (source_ && source_->isVisible()) source_->refreshFromRuntime();
-        if (context || busy || runtime_->acquisition().autoExposure().active() ||
+        if (context || forceDevicePanels || busy || runtime_->acquisition().autoExposure().active() ||
             AppSettings::instance().autoRefreshDevicePanels()) {
             if (detector_ && detector_->isVisible()) detector_->refreshFromRuntime();
             if (motion_ && motion_->isVisible()) motion_->refreshFromRuntime();
@@ -431,10 +469,15 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
             liveIn.streamTitle = liveTitle;
             const QString rawCap = QString::fromUtf8(latest->caption.c_str());
             const int sliceIdx = rawCap.indexOf(QStringLiteral(" (Slice "));
+            const int dotIdx = rawCap.indexOf(QStringLiteral(" · "));
             if (sliceIdx > 0) {
                 liveIn.streamMeta =
                     QCoreApplication::translate("CtDynamic", rawCap.left(sliceIdx).toUtf8().constData()) +
                     rawCap.mid(sliceIdx);
+            } else if (dotIdx > 0) {
+                liveIn.streamMeta =
+                    QCoreApplication::translate("CtDynamic", rawCap.left(dotIdx).toUtf8().constData()) +
+                    rawCap.mid(dotIdx);
             } else {
                 liveIn.streamMeta = QCoreApplication::translate("CtDynamic", latest->caption.c_str());
             }
@@ -514,7 +557,7 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
                                       .arg(QString::fromLatin1(acq::toString(target)))
                                 : QString::fromUtf8(res.error.message.c_str()),
                             !res.ok());
-                        refreshPanelsAndLiveStream();
+                        refreshPanelsAndLiveStream(nullptr, true);
                     },
                     Qt::QueuedConnection);
             }

@@ -39,7 +39,8 @@ private:
     void runAsyncOp(const QString &busyMessage,
                     std::function<acq::CommandResult()> work,
                     const QString &successMessage,
-                    bool logToTemplateOutput = false);
+                    bool logToTemplateOutput = false,
+                    bool refreshDiagnostics = false);
     acq::D4343AdapterOptions buildOptionsFromUi() const;
     void loadOptionsToUi();
     void runLocalDiagnostics();

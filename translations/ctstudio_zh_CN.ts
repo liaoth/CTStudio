@@ -4076,6 +4076,15 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>Acquiring calibration frames; keep beam and detector geometry stationary.</source><translation>正在采集校准帧，请保持射线与探测器几何位置稳定。</translation></message>
     <message><source>Ready for calibration. Select frames per stage and start Offset or Interactive Gain.</source><translation>已就绪。请选择每阶段帧数，并启动暗场校准或交互式增益校准。</translation></message>
     <message><source>Connect Varex 4343HE before starting hardware calibration.</source><translation>请先连接 Varex 4343HE 探测器再执行硬件校准。</translation></message>
+    <message><source>Interlock: %1 · Vacuum: %2 · Cooling: %3 · Arcs: %4</source><translation>联锁：%1 · 真空：%2 · 冷却：%3 · 飞弧：%4 次</translation></message>
+    <message><source>Denied</source><translation>无权限</translation></message>
+    <message><source>Connection &amp;&amp; Diagnostics</source><translation>连接与诊断</translation></message>
+    <message><source>Telemetry &amp;&amp; Control</source><translation>遥测与控制</translation></message>
+    <message><source>Maintenance &amp;&amp; Safety</source><translation>维护与安全</translation></message>
+    <message><source>Vac: %1</source><translation>真空：%1</translation></message>
+    <message><source>HV:%1 Cur:%2 On:%3 Off:%4</source><translation>高压:%1 电流:%2 开束:%3 关束:%4</translation></message>
+    <message><source> (+more)</source><translation>（等更多）</translation></message>
+    <message><source>VCP code %1</source><translation>VCP 状态码 %1</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>
@@ -4379,5 +4388,8 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>RL 迭代次数</source><translation>RL 迭代次数</translation></message>
     <message><source>噪声方差 / 正则系数</source><translation>噪声方差 / 正则系数</translation></message>
     <message><source>外部 PSF 图像</source><translation>外部 PSF 图像</translation></message>
+    <message><source>4343HE Grab</source><translation>4343HE 直采</translation></message>
+    <message><source>4343HE Live</source><translation>4343HE 实时预览</translation></message>
+    <message><source>Detector Direct</source><translation>探测器直采</translation></message>
 </context>
 </TS>

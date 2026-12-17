@@ -326,6 +326,13 @@ struct Source::Impl {
                 if (!commands.empty()) {
                     cmd.emplace(std::move(commands.front()));
                     commands.pop_front();
+                    if (cmd->urgent) {
+                        if (urgentPending.fetch_sub(1, std::memory_order_acq_rel) <= 1 && backend) {
+                            backend->clearInterrupt();
+                        }
+                    } else if (urgentPending.load(std::memory_order_acquire) == 0 && backend) {
+                        backend->clearInterrupt();
+                    }
                 }
             }
 
@@ -333,13 +340,6 @@ struct Source::Impl {
 
             try {
                 if (cmd) {
-                    if (cmd->urgent) {
-                        if (urgentPending.fetch_sub(1, std::memory_order_acq_rel) <= 1) {
-                            backend->clearInterrupt();
-                        }
-                    } else if (urgentPending.load(std::memory_order_acquire) == 0) {
-                        backend->clearInterrupt();
-                    }
                     if (cmd->deferredPromise) {
                         // Start maintenance asynchronously so XRayOff/cancel remain responsive.
                         auto startRes = cmd->run();

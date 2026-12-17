@@ -155,10 +155,12 @@ public:
 private:
     ErrorInfo evaluateRuntimeSafetyGateScoped(std::chrono::milliseconds maxStaleAge,
                                               bool requireSource,
-                                              bool requireDetector) const;
+                                              bool requireDetector,
+                                              bool allowXRay) const;
     ErrorInfo checkRuntimeSafetyGateScoped(std::chrono::milliseconds maxStaleAge,
                                            bool requireSource,
-                                           bool requireDetector);
+                                           bool requireDetector,
+                                           bool allowXRay);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

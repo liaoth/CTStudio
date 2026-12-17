@@ -737,9 +737,9 @@ QToolButton[uiKeyboardFocus="true"]:focus, QCheckBox[uiKeyboardFocus="true"]:foc
 QRadioButton[uiKeyboardFocus="true"]:focus {
     border: 1px dashed @BORDER_FOCUS;
 }
-QLabel[semanticRole="error"] { color: @DANGER; }
-QLabel[semanticRole="warning"] { color: @WARN; }
-QLabel[semanticRole="ready"] { color: @OK; }
+QLabel[semanticRole="error"], QLabel#PanelNote[semanticRole="error"] { color: @DANGER; }
+QLabel[semanticRole="warning"], QLabel#PanelNote[semanticRole="warning"] { color: @WARN; }
+QLabel[semanticRole="ready"], QLabel#PanelNote[semanticRole="ready"] { color: @OK; }
 QMenu { background: @FLOATING_BG; }
 
 QTableView[uiKeyboardFocus="true"]::item:focus,

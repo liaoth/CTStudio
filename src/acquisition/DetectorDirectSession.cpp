@@ -157,6 +157,12 @@ CommandResult DetectorDirectSession::startCapture(DetectorId id,
         ErrorInfo runErr;
 
         while (!impl_->stopRequested.load(std::memory_order_acquire)) {
+            if (impl_->devices.systemState() == SystemState::FaultLocked) {
+                runErr = ErrorInfo::make(ErrorCategory::Interlock, toString(id),
+                                         "FaultLocked",
+                                         "系统已进入 FaultLocked 安全锁定，立即停止探测器直采", 0, true);
+                break;
+            }
             auto frame = det->pollFrame(std::chrono::milliseconds(40));
             if (frame.has_value()) {
                 if (frame->identity.acquisitionEpoch != epoch) {

@@ -483,6 +483,7 @@ CommandResult VarexD4343Adapter::connect() {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->lastFreshAt = SteadyClock::now();
         impl_->syncActiveConfigFromDeviceInfo(raw.device, true);
+        ++impl_->contextRevision;
     }
     return CommandResult::success();
 }
@@ -564,6 +565,15 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
     const auto corrRes = det->setCorrections(
         {params.enableOffsetCorr, params.enableGainCorr, params.enableDefectCorr}).get();
     if (!corrRes) {
+        // Hardware mode/rate/trigger already switched; keep adapter activeCfg aligned so UI/AEOS stay consistent.
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->activeCfg.modeId = params.modeId;
+        impl_->activeCfg.rateHz = params.rateHz;
+        impl_->activeCfg.trigger = params.trigger;
+        impl_->activeCfg.targetCount = params.targetCount;
+        impl_->activeCfg.policy = params.policy;
+        impl_->lastFreshAt = SteadyClock::now();
+        ++impl_->contextRevision;
         return CommandResult::failed(mapVarexError(corrRes), req.commandId);
     }
 
@@ -575,6 +585,7 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
     impl_->corrState.hardwareOffset = params.enableOffsetCorr;
     impl_->corrState.hardwareGain = params.enableGainCorr;
     impl_->corrState.hardwareDefect = params.enableDefectCorr;
+    ++impl_->contextRevision;
     return CommandResult::success(req.commandId);
 }
 
@@ -808,8 +819,16 @@ CommandResult VarexD4343Adapter::query() {
     if (!res) return CommandResult::failed(mapVarexError(res));
     const auto raw = det->snapshot();
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    const int prevMode = impl_->activeCfg.modeId;
+    const double prevRate = impl_->activeCfg.rateHz;
+    const auto prevTrig = impl_->activeCfg.trigger;
     impl_->lastFreshAt = SteadyClock::now();
     impl_->syncActiveConfigFromDeviceInfo(raw.device, false);
+    if (impl_->activeCfg.modeId != prevMode ||
+        std::abs(impl_->activeCfg.rateHz - prevRate) > 1e-6 ||
+        impl_->activeCfg.trigger != prevTrig) {
+        ++impl_->contextRevision;
+    }
     return CommandResult::success();
 }
 
@@ -827,6 +846,7 @@ CommandResult VarexD4343Adapter::setCorrections(bool offset, bool gain, bool def
     impl_->corrState.hardwareGain = gain;
     impl_->corrState.hardwareDefect = defect;
     impl_->lastFreshAt = SteadyClock::now();
+    ++impl_->contextRevision;
     return CommandResult::success(req.commandId);
 }
 
@@ -887,6 +907,15 @@ CommandResult VarexD4343Adapter::updateOptions(const D4343AdapterOptions &option
         oldDet = std::move(impl_->detector);
         impl_->opts = options;
         impl_->detector = std::move(replacement);
+        impl_->activeCfg = DetectorConfigureParams{};
+        if (options.useRealHardware) {
+            impl_->activeCfg.enableOffsetCorr = false;
+            impl_->activeCfg.enableGainCorr = false;
+            impl_->activeCfg.enableDefectCorr = false;
+            impl_->corrState = CorrectionState{true, false, false, false, false, false};
+        } else {
+            impl_->corrState = CorrectionState{false, true, true, true, false, false};
+        }
         ++impl_->contextRevision;
         impl_->lastFreshAt = {};
         impl_->pendingHwTriggers.clear();

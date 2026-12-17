@@ -39,7 +39,9 @@ public:
 private:
     void runAsyncOp(const QString &busyMessage,
                     std::function<acq::CommandResult()> work,
-                    const QString &successMessage);
+                    const QString &successMessage,
+                    bool refreshDiagnostics = false,
+                    bool isMaintOrBeam = false);
     void triggerEmergencyBeamOff(bool cancelMaintenance);
     acq::S300XComOptions buildOptionsFromUi() const;
     void loadOptionsToUi();
@@ -49,6 +51,7 @@ private:
     acq::AcquisitionRuntime *runtime_ = nullptr;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     std::atomic<bool> opInFlight_{false};
+    std::atomic<bool> maintOrBeamInFlight_{false};
     std::atomic<bool> emergencyInFlight_{false};
     std::thread opWorker_;
     std::thread emergencyWorker_;

@@ -214,7 +214,7 @@ public:
             if (auto r = checked(api_.set_correction_settings(&corrections), "vip_set_correction_settings"); !r) return r;
         }
         mode_ = *std::find_if(info_.modes.begin(), info_.modes.end(), [&](const auto& m) { return m.id == options.mode; });
-        next_ = 1; radPending_ = radExposing_ = radSawIncomplete_ = recordingStopped_ = finiteRing_ = false;
+        next_ = 1; delivered_ = 0; radPending_ = radExposing_ = radSawIncomplete_ = recordingStopped_ = finiteRing_ = false;
         if (!mode_.continuous) {
             grabbing_ = true;
             return checked(api_.sw_handshaking(VIP_SW_PREPARE, TRUE), "vip_sw_handshaking(PREPARE)");
@@ -258,7 +258,10 @@ public:
         frame.reset();
         if (!grabbing_) return {};
         if (!mode_.continuous) return pollRad(frame);
-        if (acquisition_.frameCount && next_ > acquisition_.frameCount) return {};
+        if (acquisition_.frameCount &&
+            (finiteRing_ ? delivered_ >= acquisition_.frameCount : next_ > acquisition_.frameCount)) {
+            return {};
+        }
         auto live = structure<SLivePrms>();
         if (auto r = liveInfo(live); !r) return r;
         std::uint64_t count = std::uint64_t(std::max(0, int(live.NumFrames)));
@@ -292,14 +295,20 @@ public:
         if (!recordingStopped_) { if (auto r = liveInfo(after); !r) return r; }
         // Live counters are documented for acquisition; sequence statistics are post-acquisition only.
         // Reserve the slot currently being written; completed-frame counters lag that write.
-        if (ringMode && std::uint64_t(std::max(0, int(after.NumFrames))) - next_ >= std::uint64_t(buffers_ - 1)) {
+        const std::uint64_t afterCount = std::uint64_t(std::max(0, int(after.NumFrames)));
+        if (ringMode && (afterCount < next_ || afterCount - next_ >= std::uint64_t(buffers_ - 1))) {
             if (acquisition_.queuePolicy == QueuePolicy::Lossless) return fail(ErrorCode::FrameLost, "acquire", "recording buffer overwritten during copy");
             return {}; // Retry with the latest frame, never publish a torn buffer.
         }
         frame = makeFrame(std::move(pixels));
-        if (finiteRing_ && next_ > acquisition_.frameCount && !recordingStopped_) {
-            (void)api_.fluoro_grabber_stop();
+        ++delivered_;
+        if (finiteRing_ && delivered_ >= acquisition_.frameCount && !recordingStopped_) {
+            if (auto r = checked(api_.fluoro_grabber_stop(), "vip_fluoro_grabber_stop(finiteRing)"); !r) return r;
             recordingStopped_ = true;
+            if (acquisition_.queuePolicy == QueuePolicy::Lossless) {
+                auto stats = structure<SSeqStats>();
+                if (auto r = sequenceInfo(stats); !r) return r;
+            }
         }
         return {};
     }
@@ -502,7 +511,7 @@ private:
     bool recordingStopped_ = false, finiteRing_ = false, radSawIncomplete_ = false;
     bool radPending_ = false, radExposing_ = false, sawIncomplete_ = false, flatDone_ = false;
     int buffers_ = 0, maxFlat_ = 0;
-    std::uint64_t next_ = 1;
+    std::uint64_t next_ = 1, delivered_ = 0;
     DeviceInfo info_;
     ModeInfo mode_;
     AcquisitionOptions acquisition_;

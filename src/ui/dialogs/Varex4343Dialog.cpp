@@ -318,7 +318,7 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
     modesCol->addWidget(modesTable_, 1);
     connLayout->addWidget(modesCard, 1);
 
-    tabs_->addTab(connTab, QCoreApplication::translate("CtStudio", "Connection & Diagnostics"));
+    tabs_->addTab(connTab, QCoreApplication::translate("CtStudio", "Connection && Diagnostics"));
 
     // =========================================================================
     // Tab 1: Hardware Calibration (KPI Tiles + 3-Step Workflow + Split Controls)
@@ -444,8 +444,8 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
     auto *confirmRow = new QHBoxLayout;
     confirmRow->setSpacing(8);
     confirmXRayOnBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Confirm X-Ray ON"), progCard);
-    IconManager::instance().bind(confirmXRayOnBtn_, QStringLiteral("flash"), 16);
     confirmXRayOnBtn_->setProperty("variant", QStringLiteral("primary"));
+    IconManager::instance().bind(confirmXRayOnBtn_, QStringLiteral("flash"), 16);
     confirmXRayOffBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Confirm X-Ray OFF"), progCard);
     confirmXRayOffBtn_->setProperty("variant", QStringLiteral("secondary"));
     confirmRow->addWidget(confirmXRayOnBtn_, 1);
@@ -618,7 +618,10 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
         runLocalDiagnostics();
     });
 
-    connect(realHardwareCheck_, &QCheckBox::toggled, this, [this](bool) { runLocalDiagnostics(); });
+    connect(realHardwareCheck_, &QCheckBox::toggled, this, [this](bool) {
+        runLocalDiagnostics();
+        refreshFromRuntime();
+    });
     connect(diagnoseBtn_, &QPushButton::clicked, this, [this]() { runLocalDiagnostics(); });
 
     connect(applyConfigBtn_, &QPushButton::clicked, this, [this]() {
@@ -627,7 +630,9 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
         runAsyncOp(
             QCoreApplication::translate("CtStudio", "Applying and saving Varex 4343HE deployment configuration..."),
             [rt = runtime_, opts]() { return rt->reconfigureD4343(opts, true); },
-            QCoreApplication::translate("CtStudio", "Varex 4343HE configuration saved"));
+            QCoreApplication::translate("CtStudio", "Varex 4343HE configuration saved"),
+            false,
+            true);
     });
 
     connect(connectBtn_, &QPushButton::clicked, this, [this]() {
@@ -637,12 +642,16 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
             runAsyncOp(
                 QCoreApplication::translate("CtStudio", "Connecting Varex 4343HE detector..."),
                 [rt = runtime_]() { return rt->devices().connectDetector(acq::DetectorId::D4343); },
-                QCoreApplication::translate("CtStudio", "Varex 4343HE connected"));
+                QCoreApplication::translate("CtStudio", "Varex 4343HE connected"),
+                false,
+                true);
         } else {
             runAsyncOp(
                 QCoreApplication::translate("CtStudio", "Disconnecting Varex 4343HE detector..."),
                 [rt = runtime_]() { return rt->devices().disconnectDetector(acq::DetectorId::D4343); },
-                QCoreApplication::translate("CtStudio", "Varex 4343HE disconnected"));
+                QCoreApplication::translate("CtStudio", "Varex 4343HE disconnected"),
+                false,
+                true);
         }
     });
 
@@ -841,7 +850,8 @@ void Varex4343Dialog::appendLogLine(const QString &line) {
 void Varex4343Dialog::runAsyncOp(const QString &busyMessage,
                                  std::function<acq::CommandResult()> work,
                                  const QString &successMessage,
-                                 bool logToTemplateOutput) {
+                                 bool logToTemplateOutput,
+                                 bool refreshDiagnostics) {
     if (!runtime_) return;
     if (opInFlight_.exchange(true, std::memory_order_acq_rel)) {
         if (onStatusFeedback) {
@@ -863,13 +873,14 @@ void Varex4343Dialog::runAsyncOp(const QString &busyMessage,
     refreshFromRuntime();
 
     auto alive = alive_;
-    opWorker_ = std::thread([this, alive, work = std::move(work), successMessage, logToTemplateOutput]() {
+    opWorker_ = std::thread([this, alive, work = std::move(work), successMessage,
+                             logToTemplateOutput, refreshDiagnostics]() {
         const auto res = work();
         opInFlight_.store(false, std::memory_order_release);
         if (auto *app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(
                 app,
-                [this, alive, res, successMessage, logToTemplateOutput]() {
+                [this, alive, res, successMessage, logToTemplateOutput, refreshDiagnostics]() {
                     if (!alive->load(std::memory_order_acquire)) return;
                     const QString text = res.ok() ? successMessage
                                                   : QString::fromStdString(res.error.message);
@@ -879,7 +890,7 @@ void Varex4343Dialog::runAsyncOp(const QString &busyMessage,
                     if (onStatusFeedback) {
                         onStatusFeedback(text, !res.ok());
                     }
-                    runLocalDiagnostics();
+                    if (refreshDiagnostics) runLocalDiagnostics();
                     refreshFromRuntime();
                 },
                 Qt::QueuedConnection);
@@ -944,7 +955,7 @@ void Varex4343Dialog::refreshFromRuntime() {
     QString shortSdk = fullSdk;
     const int semiIdx = shortSdk.indexOf(QLatin1Char(';'));
     if (semiIdx > 0) {
-        shortSdk = shortSdk.left(semiIdx).trimmed() + QStringLiteral(" (+more)");
+        shortSdk = shortSdk.left(semiIdx).trimmed() + QCoreApplication::translate("CtStudio", " (+more)");
     }
     if (shortSdk.size() > 64) {
         shortSdk = shortSdk.left(61) + QStringLiteral("...");
@@ -961,8 +972,8 @@ void Varex4343Dialog::refreshFromRuntime() {
                      : QCoreApplication::translate("CtStudio", "Disconnect"));
     ui::setPropertyIfChanged(connectBtn_, "variant",
                              disconnected ? QStringLiteral("primary") : QStringLiteral("secondary"));
-    connectBtn_->setIcon(disconnected ? QIcon()
-                                      : IconManager::instance().icon(QStringLiteral("plug_disconnected")));
+    IconManager::instance().bindDynamic(
+        connectBtn_, disconnected ? QString() : QStringLiteral("plug_disconnected"), 16);
     ui::setEnabledIfChanged(connectBtn_, !busy && !snap.acquiring && !calibrating);
     ui::setEnabledIfChanged(refreshBtn_, !busy && connected && !snap.acquiring && !calibrating);
 
@@ -1032,7 +1043,7 @@ void Varex4343Dialog::refreshFromRuntime() {
                          snap.calibrationInfo.available
                              ? QCoreApplication::translate("CtStudio", "Available")
                              : QCoreApplication::translate("CtStudio", "Unavailable"));
-    ui::setTextIfChanged(calStatusSub_, QStringLiteral("VCP code %1").arg(snap.calibrationInfo.nativeCode));
+    ui::setTextIfChanged(calStatusSub_, QCoreApplication::translate("CtStudio", "VCP code %1").arg(snap.calibrationInfo.nativeCode));
     ui::setPropertyIfChanged(calStatusTile_, "tileState",
                              snap.calibrationInfo.available ? QStringLiteral("ok") : QStringLiteral("warn"));
 

@@ -591,8 +591,9 @@ CommandResult DeviceManager::cancelDetectorCalibration(DetectorId id) {
             "探测器实例未注册"), cmdId);
     }
     const auto res = det->cancelCalibration();
+    const bool stopped = res.ok() || !det->snapshot().calibrating;
     std::uint64_t leaseToRelease = 0;
-    {
+    if (stopped) {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->calibrationLeaseId != 0 && impl_->calibrationDetector == id) {
             leaseToRelease = impl_->calibrationLeaseId;
@@ -964,7 +965,7 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
     const auto cmdId = nextCommandId();
     if (allowXRay) {
         const auto gateErr = checkRuntimeSafetyGateScoped(
-            std::chrono::milliseconds(5000), true, allowDetector);
+            std::chrono::milliseconds(5000), true, allowDetector, false);
         if (!gateErr.ok()) {
             return CommandResult::rejected(gateErr, cmdId);
         }
@@ -1384,7 +1385,7 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
              existing->ownerId == "detector_calibration") &&
             pairSource(existing->pair) == id) {
             const auto gateErr = checkRuntimeSafetyGateScoped(
-                std::chrono::milliseconds(5000), true, existing->allowDetector);
+                std::chrono::milliseconds(5000), true, existing->allowDetector, false);
             if (!gateErr.ok()) return CommandResult::rejected(gateErr, cmdId);
 
             const auto actSnap = src->snapshot();
@@ -1436,6 +1437,10 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
         if (!leaseRes.ok()) {
             return leaseRes;
         }
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->manualXRayLeaseId = lease.leaseId;
+        impl_->manualXRaySource = id;
+        impl_->manualXRayCoAttached = false;
     }
 
     CommandRequest req{cmdId, toString(id), "manual_xray", lease};
@@ -1450,7 +1455,7 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
                                   "manualSourceXRayOn",
                                   "手动出束失败后无法确认安全关束，已进入 FaultLocked（R03）",
                                   0, true);
-            impl_->enterFaultLocked(offErr);
+            (void)emergencyStopAll(offErr.message);
             releaseLease(lease.leaseId, SystemState::FaultLocked);
         } else if (coAttached) {
             std::uint64_t promotedLeaseId = 0;
@@ -1482,12 +1487,6 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
         return res;
     }
 
-    if (!coAttached) {
-        std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->manualXRayLeaseId = lease.leaseId;
-        impl_->manualXRaySource = id;
-        impl_->manualXRayCoAttached = false;
-    }
     impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
                               "manualXRayOn", "Manual X-Ray ON active", true);
     return CommandResult::success(cmdId);
@@ -1534,7 +1533,7 @@ CommandResult DeviceManager::manualSourceXRayOff(SourceId id) {
                               "manualSourceXRayOff",
                               "无法核实射线源实际已关束，已进入 FaultLocked（R03）",
                               0, true);
-        impl_->enterFaultLocked(offErr);
+        (void)emergencyStopAll(offErr.message);
         if (leaseToRelease != 0) {
             releaseLease(leaseToRelease, SystemState::FaultLocked);
         }
@@ -1561,14 +1560,24 @@ CommandResult DeviceManager::manualXRayOffAll() {
     for (auto *s : {impl_->suite.s600, impl_->suite.s300}) {
         if (!s) continue;
         const auto r = s->requestXRayOff(cmdId);
-        if (!r.ok()) {
-            const auto snap = s->snapshot();
-            if (r.error.category == ErrorCategory::PermissionDenied && snap.confirmedXRayOff()) {
-                continue;
-            }
+        const auto snap = s->snapshot();
+        const bool readOnlyAlreadyOff =
+            !r.ok() && r.error.category == ErrorCategory::PermissionDenied &&
+            snap.confirmedXRayOff();
+        const bool stepOk = r.ok() || readOnlyAlreadyOff;
+        const bool safeOff = (snap.connection == ConnectionState::Disconnected) ||
+                             snap.confirmedXRayOff();
+        if (!stepOk || !safeOff) {
             if (ok) {
                 ok = false;
-                err = r.error;
+                err = !stepOk
+                          ? r.error
+                          : ErrorInfo::make(ErrorCategory::Unknown,
+                                            snap.identity.logicalId.empty() ? "ALL_SOURCES"
+                                                                            : snap.identity.logicalId,
+                                            "manualXRayOffAll",
+                                            "无法核实射线源实际已关束，已进入 FaultLocked（R03）",
+                                            903, true);
             }
         }
     }
@@ -1591,7 +1600,7 @@ CommandResult DeviceManager::manualXRayOffAll() {
                               "manualXRayOffAll", ok ? "Confirmed OFF" : err.message,
                               ok);
     if (!ok) {
-        impl_->enterFaultLocked(err);
+        (void)emergencyStopAll(err.message);
         if (leaseToRelease != 0) {
             releaseLease(leaseToRelease, SystemState::FaultLocked);
         }
@@ -2001,13 +2010,15 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
     const auto lease = activeLease();
     const bool requireSource = !lease.has_value() || lease->allowXRay;
     const bool requireDetector = !lease.has_value() || lease->allowDetector;
-    return evaluateRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector);
+    const bool allowXRay = lease.has_value() && lease->allowXRay;
+    return evaluateRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector, allowXRay);
 }
 
 ErrorInfo DeviceManager::evaluateRuntimeSafetyGateScoped(
     std::chrono::milliseconds maxStaleAge,
     bool requireSource,
-    bool requireDetector) const {
+    bool requireDetector,
+    bool allowXRay) const {
     auto isTimestampStale = [&](SteadyClock::time_point tp) -> bool {
         if (maxStaleAge.count() <= 0) return false;
         if (tp == SteadyClock::time_point{}) return true;
@@ -2049,6 +2060,22 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGateScoped(
                     : "检测到真实射线源在模拟安全联锁下出束！立即执行紧急关束锁定（R01）",
                 901, true);
         }
+        if (!allowXRay) {
+            if (sSnap.xrayActualOn.value_or(false)) {
+                return ErrorInfo::make(
+                    ErrorCategory::Interlock, toString(pairSource(curPair)),
+                    "ActiveRogueEmissionGuard",
+                    "检测到活动射线源在无出束授权状态下异常出束！立即执行紧急关束并锁定",
+                    921, true);
+            }
+            if (sSnap.connection == ConnectionState::Faulted) {
+                return ErrorInfo::make(
+                    ErrorCategory::HardwareFault, toString(pairSource(curPair)),
+                    "ActiveSourceFaulted",
+                    "当前活动射线源处于故障状态且关束状态未确认",
+                    922, true);
+            }
+        }
         if (requireSource || sSnap.connection != ConnectionState::Disconnected) {
             if (sSnap.connection != ConnectionState::Connected) {
                 if (requireSource) {
@@ -2063,6 +2090,13 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGateScoped(
                                            toString(pairSource(curPair)),
                                            "ActiveSourceHealth",
                                            "当前活动射线源状态快照已过期（Stale/Unknown）");
+                }
+                if (!allowXRay && !sSnap.confirmedXRayOff()) {
+                    return ErrorInfo::make(
+                        ErrorCategory::Interlock, toString(pairSource(curPair)),
+                        "ActiveSourceUnconfirmedOff",
+                        "活动射线源在非出束状态下关束反馈未知，无法确认安全关束",
+                        922, true);
                 }
                 if (sSnap.isLockingXray) {
                     return ErrorInfo::make(ErrorCategory::HardwareFault,
@@ -2120,14 +2154,16 @@ ErrorInfo DeviceManager::checkRuntimeSafetyGate(
     const auto lease = activeLease();
     const bool requireSource = !lease.has_value() || lease->allowXRay;
     const bool requireDetector = !lease.has_value() || lease->allowDetector;
-    return checkRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector);
+    const bool allowXRay = lease.has_value() && lease->allowXRay;
+    return checkRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector, allowXRay);
 }
 
 ErrorInfo DeviceManager::checkRuntimeSafetyGateScoped(
     std::chrono::milliseconds maxStaleAge,
     bool requireSource,
-    bool requireDetector) {
-    const auto err = evaluateRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector);
+    bool requireDetector,
+    bool allowXRay) {
+    const auto err = evaluateRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector, allowXRay);
     if (!err.ok()) {
         const auto st = systemState();
         const bool activeState =

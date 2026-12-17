@@ -4024,6 +4024,18 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>Acquiring calibration frames; keep beam and detector geometry stationary.</source><translation>Acquiring calibration frames; keep beam and detector geometry stationary.</translation></message>
     <message><source>Ready for calibration. Select frames per stage and start Offset or Interactive Gain.</source><translation>Ready for calibration. Select frames per stage and start Offset or Interactive Gain.</translation></message>
     <message><source>Connect Varex 4343HE before starting hardware calibration.</source><translation>Connect Varex 4343HE before starting hardware calibration.</translation></message>
+    <message><source>Interlock: %1 · Vacuum: %2 · Cooling: %3 · Arcs: %4</source><translation>Interlock: %1 · Vacuum: %2 · Cooling: %3 · Arcs: %4</translation></message>
+    <message><source>Denied</source><translation>Denied</translation></message>
+    <message><source>Connection &amp;&amp; Diagnostics</source><translation>Connection &amp;&amp; Diagnostics</translation></message>
+    <message><source>Telemetry &amp;&amp; Control</source><translation>Telemetry &amp;&amp; Control</translation></message>
+    <message><source>Maintenance &amp;&amp; Safety</source><translation>Maintenance &amp;&amp; Safety</translation></message>
+    <message><source>Vac: %1</source><translation>Vac: %1</translation></message>
+    <message><source>HV:%1 Cur:%2 On:%3 Off:%4</source><translation>HV:%1 Cur:%2 On:%3 Off:%4</translation></message>
+    <message><source> (+more)</source><translation> (+more)</translation></message>
+    <message><source>VCP code %1</source><translation>VCP code %1</translation></message>
+    <message><source>Connecting configured Varex 4343HE detector...</source><translation>Connecting configured Varex 4343HE detector...</translation></message>
+    <message><source>Varex 4343HE detector connected automatically on startup</source><translation>Varex 4343HE detector connected automatically on startup</translation></message>
+    <message><source>Varex 4343HE startup auto-connect failed (remaining disconnected): %1</source><translation>Varex 4343HE startup auto-connect failed (remaining disconnected): %1</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>
@@ -4327,5 +4339,8 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>RL 迭代次数</source><translation>RL iterations</translation></message>
     <message><source>噪声方差 / 正则系数</source><translation>Noise variance / regularization</translation></message>
     <message><source>外部 PSF 图像</source><translation>External PSF image</translation></message>
+    <message><source>4343HE Grab</source><translation>4343HE Grab</translation></message>
+    <message><source>4343HE Live</source><translation>4343HE Live</translation></message>
+    <message><source>Detector Direct</source><translation>Detector Direct</translation></message>
 </context>
 </TS>

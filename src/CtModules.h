@@ -154,7 +154,9 @@ public:
     void registerWith(workbench::WorkbenchContext &context) override;
     bool registered() const { return registered_; }
     acq::AcquisitionRuntime *runtime() const { return runtime_; }
-    void refreshPanelsAndLiveStream(workbench::WorkbenchContext *context = nullptr);
+    void refreshPanelsAndLiveStream(workbench::WorkbenchContext *context = nullptr,
+                                    bool forceDevicePanels = false);
+    void prepareForShutdown();
     SafetyStatusBanner *safetyBanner() const;
     void openVarex4343Dialog(int tabIndex = 0);
     Varex4343Dialog *varex4343Dialog() const;
