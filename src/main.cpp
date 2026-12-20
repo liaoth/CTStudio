@@ -823,15 +823,18 @@ int main(int argc, char *argv[]) {
                 QCoreApplication::translate("CtStudio", "Field Hardware Safety Alert"),
                 QCoreApplication::translate(
                     "CtStudio",
-                    "Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!\n"
+                    "Unable to verify via hardware feedback that all sources are beam-off, detectors stopped, and all motion axes halted!\n"
                     "Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!\n\n"
-                    "Beam-off status: %1\nMotion status: %2\nCapture workers: %3")
+                    "Beam-off status: %1\nMotion status: %2\nDetector status: %3\nCapture workers: %4")
                     .arg(report.beamOffResult.ok()
                              ? QCoreApplication::translate("CtStudio", "Confirmed OFF")
                              : QString::fromUtf8(report.beamOffResult.error.message.c_str()),
                          report.motionStopResult.ok()
                              ? QCoreApplication::translate("CtStudio", "Confirmed Stopped")
                              : QString::fromUtf8(report.motionStopResult.error.message.c_str()),
+                         report.detectorStopResult.ok()
+                             ? QCoreApplication::translate("CtStudio", "Confirmed Stopped")
+                             : QString::fromUtf8(report.detectorStopResult.error.message.c_str()),
                          workerStatus));
         };
         callbacks.finishExit = [winGuard]() {

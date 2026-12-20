@@ -3116,18 +3116,20 @@ Final cleanup and application exit are blocked to prevent interrupting active ca
         <translation>Still active (%1)</translation>
     </message>
     <message>
-        <source>Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!
+        <source>Unable to verify via hardware feedback that all sources are beam-off, detectors stopped, and all motion axes halted!
 Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
 
 Beam-off status: %1
 Motion status: %2
-Capture workers: %3</source>
-        <translation>Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!
+Detector status: %3
+Capture workers: %4</source>
+        <translation>Unable to verify via hardware feedback that all sources are beam-off, detectors stopped, and all motion axes halted!
 Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
 
 Beam-off status: %1
 Motion status: %2
-Capture workers: %3</translation>
+Detector status: %3
+Capture workers: %4</translation>
     </message>
     <message>
         <source>This window has unsaved pixel edits; opening a new image here will discard them.</source>

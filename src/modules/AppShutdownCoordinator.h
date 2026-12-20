@@ -3,6 +3,7 @@
 #include "acquisition/DomainTypes.h"
 
 #include <QPointer>
+#include <QString>
 
 #include <atomic>
 #include <chrono>
@@ -148,8 +149,29 @@ private:
         std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
     };
 
+    struct PrecheckSnapshot {
+        struct DocEntry {
+            QString documentId;
+            std::uint64_t instanceId = 0;
+            std::uint64_t contentVersion = 0;
+            std::uint64_t workingBufferId = 0;
+            bool dirty = false;
+            bool liveStream = false;
+            bool operator==(const DocEntry &) const = default;
+        };
+        std::vector<DocEntry> documents;
+        int saveTasks = 0;
+        int savePending = 0;
+        int saveFailures = 0;
+        std::uint64_t saveUsedBytes = 0;
+        bool captured = false;
+        bool operator==(const PrecheckSnapshot &) const = default;
+    };
+
     void reapFinishedWorkersNonBlocking();
     bool hasLiveBackgroundWorkers() const;
+    PrecheckSnapshot capturePrecheckSnapshot() const;
+    void runPromptSequenceOnUiThread(std::uint64_t attemptGen);
     void startHardwareStopIfNeeded(bool wasRunning);
     void handleExitCanceledOnUiThread();
     void onEarlyHardwareFailureOnUiThread(std::uint64_t stopGen, ExitHardwareStopReport report);
@@ -180,10 +202,14 @@ private:
     bool drainImageRuntime_ = true;
     bool deferredVerifiedExitPending_ = false;
     QPointer<QWidget> winGuard_;
+    RequestDocumentPrecheckFn requestDocumentPrecheck_;
+    DrainSaveQueueFn drainSaveQueue_;
     ShowSafetyAlertFn showSafetyAlert_;
     FinishExitFn finishExit_;
     OnCanceledFn onCanceled_;
+    PrecheckSnapshot confirmedPrecheckSnapshot_;
     std::optional<ExitHardwareStopReport> pendingReport_;
+    std::optional<ExitHardwareStopReport> deferredVerifiedReport_;
 
     std::vector<WorkerSlot> workers_;
 };

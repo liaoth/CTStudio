@@ -3112,18 +3112,20 @@ Final cleanup and application exit are blocked to prevent interrupting active ca
         <translation>仍活动（%1）</translation>
     </message>
     <message>
-        <source>Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!
+        <source>Unable to verify via hardware feedback that all sources are beam-off, detectors stopped, and all motion axes halted!
 Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
 
 Beam-off status: %1
 Motion status: %2
-Capture workers: %3</source>
-        <translation>无法通过硬件反馈确认双射线源已关束且所有运动轴已停止！
+Detector status: %3
+Capture workers: %4</source>
+        <translation>无法通过硬件反馈确认双射线源已关束、探测器已停采且所有运动轴已停止！
 已阻止不安全退出，请立即检查硬件急停、安全联锁与高压机柜！
 
 关束状态：%1
 运动状态：%2
-采集线程：%3</translation>
+探测器状态：%3
+采集线程：%4</translation>
     </message>
     <message>
         <source>This window has unsaved pixel edits; opening a new image here will discard them.</source>

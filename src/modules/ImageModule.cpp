@@ -1046,6 +1046,34 @@ bool ImageModule::hasDirtyDocuments() const {
     return false;
 }
 
+std::vector<ImageModule::DocumentExitSnapshotToken> ImageModule::captureDocumentExitSnapshotTokens() const {
+    std::vector<DocumentExitSnapshotToken> tokens;
+    const auto ids = shell_.documentIds();
+    tokens.reserve(static_cast<std::size_t>(ids.size()));
+    for (const auto &docId : ids) {
+        if (auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId))) {
+            DocumentExitSnapshotToken t;
+            t.documentId = docId;
+            t.instanceId = win->documentInstanceId();
+            t.contentVersion = win->contentVersion();
+            if (win->document()) {
+                t.workingBufferId = win->document()->workingBuffer().bufferId();
+            }
+            t.dirty = win->isDirty();
+            t.liveStream = win->isLiveStream();
+            tokens.push_back(std::move(t));
+        }
+    }
+    return tokens;
+}
+
+void ImageModule::requestApplicationExitPrecheck(std::function<void(bool proceed)> finish) {
+    shell_.requestClosePrecheck(
+        shell_.documentIds(),
+        workbench::DocumentCloseReason::ApplicationExit,
+        std::move(finish));
+}
+
 void ImageModule::discardTransientMemoryDocumentsForExit() {
     QStringList transientIds;
     for (const auto &docId : shell_.documentIds()) {

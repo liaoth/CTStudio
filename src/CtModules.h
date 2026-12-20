@@ -77,6 +77,17 @@ public:
     ImageWindow *createFrozenSnapshotFromLive(ImageWindow *liveWindow);
     bool hasDirtyDocuments() const;
     void discardTransientMemoryDocumentsForExit();
+    struct DocumentExitSnapshotToken {
+        QString documentId;
+        std::uint64_t instanceId = 0;
+        std::uint64_t contentVersion = 0;
+        std::uint64_t workingBufferId = 0;
+        bool dirty = false;
+        bool liveStream = false;
+        bool operator==(const DocumentExitSnapshotToken &) const = default;
+    };
+    std::vector<DocumentExitSnapshotToken> captureDocumentExitSnapshotTokens() const;
+    void requestApplicationExitPrecheck(std::function<void(bool proceed)> finish);
     static QString unsavedPromptSummaryForReason(workbench::DocumentCloseReason reason);
 
     // Test hooks for deterministic automated close/save verification without modal dialogs

@@ -50,6 +50,26 @@ bool AppShutdownCoordinator::hasLiveBackgroundWorkers() const {
     return false;
 }
 
+AppShutdownCoordinator::PrecheckSnapshot AppShutdownCoordinator::capturePrecheckSnapshot() const {
+    PrecheckSnapshot snap;
+    snap.captured = true;
+    if (images_) {
+        const auto docTokens = images_->captureDocumentExitSnapshotTokens();
+        snap.documents.reserve(docTokens.size());
+        for (const auto &t : docTokens) {
+            snap.documents.push_back({t.documentId, t.instanceId, t.contentVersion,
+                                      t.workingBufferId, t.dirty, t.liveStream});
+        }
+    }
+    auto &svc = saveService_ ? *saveService_ : acq::ImageSaveService::instance();
+    const auto st = svc.stats();
+    snap.saveTasks = st.tasks;
+    snap.savePending = st.pending;
+    snap.saveFailures = st.failures;
+    snap.saveUsedBytes = static_cast<std::uint64_t>(st.used);
+    return snap;
+}
+
 void AppShutdownCoordinator::waitForBackgroundWorkers() {
     for (auto &slot : workers_) {
         if (slot.thread.joinable() && slot.thread.get_id() != std::this_thread::get_id()) {
@@ -258,20 +278,27 @@ void AppShutdownCoordinator::beginExit(QWidget *window,
 
     const std::uint64_t attemptGen = ++exitAttemptGen_;
     winGuard_ = window;
+    requestDocumentPrecheck_ = std::move(requestDocumentPrecheck);
+    drainSaveQueue_ = std::move(drainSaveQueue);
     showSafetyAlert_ = std::move(showSafetyAlert);
     finishExit_ = std::move(finishExit);
     onCanceled_ = std::move(onCanceled);
     drainImageRuntime_ = drainImageRuntime;
     discardRequested_ = false;
+    deferredVerifiedExitPending_ = false;
+    deferredVerifiedReport_.reset();
+    confirmedPrecheckSnapshot_ = PrecheckSnapshot{};
     exitIntent_.store(ExitIntent::Prompting, std::memory_order_release);
 
     // P0-1: Always activate shutdownGate and start independent hardware safety stop BEFORE
     // document precheck (UnsavedDocumentsDialog) and BEFORE save-queue draining!
     startHardwareStopIfNeeded(wasRunning);
+    runPromptSequenceOnUiThread(attemptGen);
+}
 
+void AppShutdownCoordinator::runPromptSequenceOnUiThread(std::uint64_t attemptGen) {
     auto alive = alive_;
-    auto continueAfterDocPrecheck = [this, alive, attemptGen,
-                                     drainSaveQueue = std::move(drainSaveQueue)](bool proceed) mutable {
+    auto continueAfterDocPrecheck = [this, alive, attemptGen](bool proceed) {
         if (!alive->load(std::memory_order_acquire)) return;
         if (attemptGen != exitAttemptGen_) return;
         if (exitIntent_.load(std::memory_order_acquire) != ExitIntent::Prompting) return;
@@ -285,7 +312,7 @@ void AppShutdownCoordinator::beginExit(QWidget *window,
         // P1-1: Record discard choice only — NEVER call discardOnExit() or discard transient
         // memory docs until hardware stop is confirmed safe!
         bool discard = false;
-        const bool drained = drainSaveQueue ? drainSaveQueue(discard) : true;
+        const bool drained = drainSaveQueue_ ? drainSaveQueue_(discard) : true;
         if (!alive->load(std::memory_order_acquire) || attemptGen != exitAttemptGen_) return;
 
         if (!drained) {
@@ -293,7 +320,11 @@ void AppShutdownCoordinator::beginExit(QWidget *window,
             return;
         }
 
+        // Round 7 P1: Snapshot open documents, content versions, and save-queue state right
+        // when the operator confirms exit so any new edit, async result image, or save job
+        // created while waiting for legacy background stop workers triggers a fresh precheck!
         discardRequested_ = discard;
+        confirmedPrecheckSnapshot_ = capturePrecheckSnapshot();
         exitIntent_.store(ExitIntent::AwaitingStopConfirmation, std::memory_order_release);
         if (winGuard_) {
             winGuard_->setEnabled(false);
@@ -306,8 +337,8 @@ void AppShutdownCoordinator::beginExit(QWidget *window,
         }
     };
 
-    if (requestDocumentPrecheck) {
-        requestDocumentPrecheck(std::move(continueAfterDocPrecheck));
+    if (requestDocumentPrecheck_) {
+        requestDocumentPrecheck_(std::move(continueAfterDocPrecheck));
     } else {
         continueAfterDocPrecheck(true);
     }
@@ -317,6 +348,7 @@ void AppShutdownCoordinator::handleExitCanceledOnUiThread() {
     exitIntent_.store(ExitIntent::None, std::memory_order_release);
     discardRequested_ = false;
     deferredVerifiedExitPending_ = false;
+    deferredVerifiedReport_.reset();
     if (onCanceled_) {
         onCanceled_();
     }
@@ -364,12 +396,20 @@ void AppShutdownCoordinator::onHardwareStopCompletedOnUiThread(std::uint64_t sto
     if (stopGen != hwStopGen_) {
         // Stale winding-down completion from an earlier generation: reap finished threads only,
         // NEVER re-alert and NEVER interfere with an active retry generation!
-        // Round 6 P1: If the newer generation already confirmed safe stop and was deferring
-        // irreversible cleanup/close until all earlier workers exited, commit now!
+        // Round 6 P1 + Round 7 P1: If the newer generation already confirmed safe stop and was
+        // deferring irreversible cleanup/close until all earlier workers exited, verify that NO
+        // new unsaved documents, pixel edits, or save-queue jobs appeared while waiting before
+        // committing; if anything changed, re-run precheck and allow the operator to cancel!
         reapFinishedWorkersNonBlocking();
         if (deferredVerifiedExitPending_ && !hasLiveBackgroundWorkers()) {
             deferredVerifiedExitPending_ = false;
-            commitVerifiedExitOnUiThread();
+            auto verifiedReport = std::move(deferredVerifiedReport_);
+            deferredVerifiedReport_.reset();
+            if (verifiedReport.has_value()) {
+                finalizeStopReportOnUiThread(*verifiedReport);
+            } else {
+                commitVerifiedExitOnUiThread();
+            }
         }
         return;
     }
@@ -438,13 +478,39 @@ void AppShutdownCoordinator::finalizeStopReportOnUiThread(const ExitHardwareStop
 
     reapFinishedWorkersNonBlocking();
     if (hasLiveBackgroundWorkers()) {
-        // Round 6 P1: An earlier winding-down stop worker is still alive! Keep the UI responsive
-        // and defer irreversible discardOnExit() / transient cleanup / window close until every
-        // earlier background stop worker exits so process shutdown never hangs after close().
+        // Round 6 P1 + Round 7 P1: An earlier winding-down stop worker is still alive! Keep the UI
+        // responsive and defer irreversible discardOnExit() / transient cleanup / window close until
+        // every earlier background stop worker exits (and re-check documents/save-queue before commit).
         deferredVerifiedExitPending_ = true;
+        deferredVerifiedReport_ = report;
         if (winGuard_) {
             winGuard_->setEnabled(true);
         }
+        return;
+    }
+
+    // Round 7 P1: Before committing irreversible discardOnExit() / transient document cleanup / close,
+    // verify that open documents, content versions, and save-queue tasks have NOT changed since the
+    // operator confirmed exit (e.g. edits or new async result images created while waiting).
+    const PrecheckSnapshot currentSnap = capturePrecheckSnapshot();
+    if (confirmedPrecheckSnapshot_.captured && !(currentSnap == confirmedPrecheckSnapshot_)) {
+        pendingReport_ = report;
+        const std::uint64_t retryGen = ++exitAttemptGen_;
+        exitIntent_.store(ExitIntent::Prompting, std::memory_order_release);
+        discardRequested_ = false;
+        if (winGuard_) {
+            winGuard_->setEnabled(true);
+        }
+        if (!requestDocumentPrecheck_ && images_) {
+            requestDocumentPrecheck_ = [this](std::function<void(bool)> done) {
+                if (images_) {
+                    images_->requestApplicationExitPrecheck(std::move(done));
+                } else if (done) {
+                    done(true);
+                }
+            };
+        }
+        runPromptSequenceOnUiThread(retryGen);
         return;
     }
 

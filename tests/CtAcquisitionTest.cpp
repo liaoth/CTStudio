@@ -6304,6 +6304,163 @@ TEST(CtAcquisition, Pr10ReviewR6_P1_NewGenerationFinishingBeforeOldWorkerDefersE
     EXPECT_LT(joinTimer.elapsed(), 200);
 }
 
+TEST(CtAcquisition, Pr10ReviewR7_P1_DeferredExitRePrechecksNewUnsavedDocumentAndAllowsCancel) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+
+    workbench::ApplicationInfo appInfo{QStringLiteral("CTStudioTest"), QStringLiteral("CTStudioTest"),
+                                       QStringLiteral("CTStudioTest"), QStringLiteral("1.0")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    QImage initialSample(32, 32, QImage::Format_Grayscale16);
+    initialSample.fill(1024);
+    ASSERT_FALSE(images.openInMemoryResultImage(initialSample, QStringLiteral("InitialDoc")).isEmpty());
+    ASSERT_TRUE(images.hasDirtyDocuments());
+
+    constexpr quint64 GiB = 1ULL << 30;
+    ImageSaveService svc(64);
+    svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
+
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+
+    std::atomic<int> xrayOffCallCount{0};
+    std::promise<void> gen1RetryEntered;
+    auto gen1RetryEnteredFut = gen1RetryEntered.get_future();
+    std::promise<void> releaseGen1Retry;
+    auto releaseGen1RetryFut = releaseGen1Retry.get_future().share();
+
+    std::promise<void> gen2StopEntered;
+    auto gen2StopEnteredFut = gen2StopEntered.get_future();
+    std::promise<void> releaseGen2Stop;
+    auto releaseGen2StopFut = releaseGen2Stop.get_future().share();
+
+    std::atomic<bool> gen1Signaled{false};
+    std::atomic<bool> gen2Signaled{false};
+
+    env.rt->s300().setXRayOffHookForTest([&]() {
+        const int n = xrayOffCallCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+        if (n == 2) {
+            if (!gen1Signaled.exchange(true, std::memory_order_acq_rel)) {
+                gen1RetryEntered.set_value();
+            }
+            releaseGen1RetryFut.wait();
+        } else if (n == 3) {
+            if (!gen2Signaled.exchange(true, std::memory_order_acq_rel)) {
+                gen2StopEntered.set_value();
+            }
+            releaseGen2StopFut.wait();
+        }
+    });
+
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, &images, &svc);
+    // Construct barrier-releasing guard AFTER coordinator so early ASSERT returns release barriers
+    // BEFORE ~AppShutdownCoordinator() joins background threads!
+    auto cleanup = qScopeGuard([&]() {
+        try { releaseGen1Retry.set_value(); } catch (...) {}
+        try { releaseGen2Stop.set_value(); } catch (...) {}
+        env.rt->s300().setXRayOffHookForTest({});
+        env.rt->s300().injectUnconfirmedXRayOff(false);
+    });
+
+    int alertCount = 0;
+    bool finishCalled = false;
+    int cancelCount = 0;
+
+    // Gen 1 fails beam-off -> early alert fires while Gen 1 stays blocked on gen1Retry barrier
+    coordinator.beginExit(
+        shell.window(),
+        false,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &) { ++alertCount; },
+        [&]() { finishCalled = true; },
+        [&]() { ++cancelCount; },
+        /*drainImageRuntime=*/false);
+
+    ASSERT_EQ(gen1RetryEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (alertCount == 0 && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_EQ(alertCount, 1);
+
+    // Clear fault and immediately retry (Gen 2) while Gen 1 is STILL blocked
+    env.rt->s300().injectUnconfirmedXRayOff(false);
+    coordinator.beginExit(
+        shell.window(),
+        false,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &) { ++alertCount; },
+        [&]() { finishCalled = true; },
+        [&]() { ++cancelCount; },
+        /*drainImageRuntime=*/false);
+    ASSERT_EQ(gen2StopEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+    // Reverse order: Release Gen 2 FIRST so exit enters deferred wait with UI enabled & responsive!
+    releaseGen2Stop.set_value();
+    for (int i = 0; i < 20; ++i) {
+        QApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(shell.window()->isEnabled());
+    EXPECT_FALSE(finishCalled);
+    EXPECT_EQ(coordinator.discardCommitCount(), 0);
+
+    // While waiting for Gen 1 to drain, an async task / user creates a NEW unsaved result image!
+    QImage lateSample(32, 32, QImage::Format_Grayscale16);
+    lateSample.fill(4096);
+    const QString lateDocId = images.openInMemoryResultImage(lateSample, QStringLiteral("LateAsyncResult"));
+    ASSERT_FALSE(lateDocId.isEmpty());
+
+    bool rePrecheckInvoked = false;
+    bool sawLateDocInPrecheck = false;
+    images.onUnsavedPromptOverride = [&](const std::vector<ct::UnsavedDocumentEntry> &entries,
+                                         workbench::DocumentCloseReason reason) -> ct::UnsavedPromptResult {
+        rePrecheckInvoked = true;
+        EXPECT_EQ(reason, workbench::DocumentCloseReason::ApplicationExit);
+        for (const auto &e : entries) {
+            if (e.documentId == lateDocId) sawLateDocInPrecheck = true;
+        }
+        ct::UnsavedPromptResult res;
+        res.action = ct::UnsavedPromptAction::Cancel;
+        return res;
+    };
+
+    // Release Gen 1 -> coordinator MUST detect the newly added unsaved document, re-run precheck,
+    // and upon Cancel MUST NOT close, MUST NOT discard, and MUST keep LateAsyncResult intact!
+    releaseGen1Retry.set_value();
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!rePrecheckInvoked && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    QApplication::processEvents();
+    EXPECT_TRUE(rePrecheckInvoked);
+    EXPECT_TRUE(sawLateDocInPrecheck);
+    EXPECT_GE(cancelCount, 1);
+    EXPECT_EQ(alertCount, 1);
+    EXPECT_FALSE(finishCalled);
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 0);
+    EXPECT_TRUE(images.hasDirtyDocuments());
+    EXPECT_NE(shell.documentWidget(lateDocId), nullptr);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
