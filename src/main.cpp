@@ -712,18 +712,20 @@ int main(int argc, char *argv[]) {
 
     // P0-4 & safe-exit flow via AppShutdownCoordinator:
     //   1. Confirm active acquisition stop (if running/paused)
-    //   2. Batch unsaved-document precheck (cancel/save-fail aborts exit cleanly)
-    //   3. Immediately block new tasks & launch independent hardware safety stop (X-ray OFF,
-    //      detector stop, motion stop) BEFORE save-queue dialogs/draining
-    //   4. Only set shutdownVerified=true and close() AFTER hardware stop is confirmed;
-    //      on failure, keep monitoring, alarms, FaultLocked, and retry capability active!
+    // Safe exit flow (Round 2 P0-1 / P0-2 / P1-1):
+    //   1. Operator confirms exit (if acquisition running or confirmExit enabled)
+    //   2. Immediately activate shutdownGate & launch independent parallel hardware safety stop
+    //      (X-ray OFF, detector stop, motion stop) BEFORE unsaved-document precheck & save queue
+    //   3. Batch unsaved-document precheck & save-queue confirmation (cancel keeps shutdownGate
+    //      active until hardware stop finishes, never auto-resumes, never blocks UI join)
+    //   4. Commit irreversible discardOnExit/transient cleanup and close() strictly ONCE and
+    //      ONLY AFTER hardware stop confirms safe stop; failures keep monitoring, alarms,
+    //      FaultLocked, ImageSaveService health, and retry active!
     ct::acq::ImageSaveService::instance().configure(ct::AppSettings::instance().captureOptions().cacheGiB);
     ct::AppShutdownCoordinator shutdownCoordinator(runtime, &devices, &images);
-    std::atomic<bool> exitPrecheckInFlight{false};
 
     shell.setCloseHandler([&shell, &images, &runtime, &shutdownCoordinator, takingSnapshot,
-                           &trayIcon, &explicitQuitRequested, &trayNoticeShown,
-                           &exitPrecheckInFlight]() {
+                           &trayIcon, &explicitQuitRequested, &trayNoticeShown]() {
         const auto &preferences = ct::AppSettings::instance();
         if (takingSnapshot || shutdownCoordinator.isShutdownVerified()) {
             if (!takingSnapshot && preferences.autoSaveLayoutOnClose()) {
@@ -736,7 +738,7 @@ int main(int argc, char *argv[]) {
             }
             return true;
         }
-        if (shutdownCoordinator.isShutdownInFlight() || exitPrecheckInFlight.load()) return false;
+        if (shutdownCoordinator.isShutdownInFlight()) return false;
         const auto mode = preferences.closeAction();
         if (!explicitQuitRequested.load() &&
             (mode == ct::AppSettings::CloseAction::Taskbar ||
@@ -757,84 +759,68 @@ int main(int argc, char *argv[]) {
             return false;
         }
 
-        const bool wasRunning = runtime.acquisition().isRunningOrPaused() ||
-                                runtime.detectorDirect().isActive();
-        if (wasRunning) {
-            const auto ans = QMessageBox::question(
-                shell.window(),
-                QCoreApplication::translate("CtStudio", "Confirm Exit During Acquisition"),
-                QCoreApplication::translate("CtStudio", "An acquisition task is currently running or paused.\n"
-                               "Exiting will safely abort the task, shut down both X-ray sources, and stop all motion axes.\n"
-                               "Continue exiting?"));
-            if (ans != QMessageBox::Yes) {
-                explicitQuitRequested = false;
-                return false;
-            }
-        } else if (!ct::acq::ImageSaveService::instance().stats().tasks && preferences.confirmExit() && !images.hasDirtyDocuments() &&
-                   QMessageBox::question(shell.window(), QCoreApplication::translate("CtStudio", "Exit CTStudio"),
-                       QCoreApplication::translate("CtStudio", "Are you sure you want to exit CTStudio?")) != QMessageBox::Yes) {
-            explicitQuitRequested = false;
-            return false;
-        }
-
-        exitPrecheckInFlight = true;
         QPointer<QWidget> winGuard(shell.window());
-        shell.requestClosePrecheck(
-            shell.documentIds(),
-            workbench::DocumentCloseReason::ApplicationExit,
-            [&shell, &runtime, &shutdownCoordinator, wasRunning, winGuard,
-             &explicitQuitRequested, &exitPrecheckInFlight](bool proceed) {
-                exitPrecheckInFlight = false;
-                if (!proceed) {
-                    explicitQuitRequested = false;
-                    return;
-                }
-                shell.showStatusMessage(
-                    QCoreApplication::translate("CtStudio", "Safely stopping acquisition, confirming dual-source beam off, and draining image tasks..."),
-                    false, 0);
-                shutdownCoordinator.beginExit(
-                    winGuard,
-                    wasRunning,
-                    [winGuard, &runtime, &exitPrecheckInFlight](bool &discard) {
-                        exitPrecheckInFlight = true;
-                        const bool ok = drainSaveQueue(winGuard, runtime, discard);
-                        exitPrecheckInFlight = false;
-                        return ok;
-                    },
-                    [winGuard, &shell, &explicitQuitRequested](const ct::ExitHardwareStopReport &report) {
-                        explicitQuitRequested = false;
-                        shell.showStatusMessage(
-                            QCoreApplication::translate("CtStudio", "Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry"),
-                            true, 10000);
-                        if (!winGuard) return;
-                        QMessageBox::critical(
-                            winGuard,
-                            QCoreApplication::translate("CtStudio", "Field Hardware Safety Alert"),
-                            QCoreApplication::translate(
-                                "CtStudio",
-                                "Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!\n"
-                                "Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!\n\n"
-                                "Beam-off status: %1\nMotion status: %2")
-                                .arg(report.beamOffResult.ok()
-                                         ? QCoreApplication::translate("CtStudio", "Confirmed OFF")
-                                         : QString::fromUtf8(report.beamOffResult.error.message.c_str()),
-                                     report.motionStopResult.ok()
-                                         ? QCoreApplication::translate("CtStudio", "Confirmed Stopped")
-                                         : QString::fromUtf8(report.motionStopResult.error.message.c_str())));
-                    },
-                    [winGuard]() {
-                        if (winGuard) {
-                            winGuard->close();
-                        } else {
-                            QCoreApplication::quit();
-                        }
-                    },
-                    [&explicitQuitRequested]() {
-                        explicitQuitRequested = false;
-                    },
-                    /*drainImageRuntime=*/true);
-            });
-        return false;
+        ct::AppShutdownCoordinator::ShellCloseCallbacks callbacks;
+        callbacks.confirmExit = [&shell, &images, &preferences](bool wasRunning) -> bool {
+            if (wasRunning) {
+                const auto ans = QMessageBox::question(
+                    shell.window(),
+                    QCoreApplication::translate("CtStudio", "Confirm Exit During Acquisition"),
+                    QCoreApplication::translate("CtStudio", "An acquisition task is currently running or paused.\n"
+                                   "Exiting will safely abort the task, shut down both X-ray sources, and stop all motion axes.\n"
+                                   "Continue exiting?"));
+                return ans == QMessageBox::Yes;
+            }
+            if (!ct::acq::ImageSaveService::instance().stats().tasks &&
+                preferences.confirmExit() && !images.hasDirtyDocuments()) {
+                return QMessageBox::question(
+                           shell.window(),
+                           QCoreApplication::translate("CtStudio", "Exit CTStudio"),
+                           QCoreApplication::translate("CtStudio", "Are you sure you want to exit CTStudio?")) == QMessageBox::Yes;
+            }
+            return true;
+        };
+        callbacks.onStoppingMessage = [&shell]() {
+            shell.showStatusMessage(
+                QCoreApplication::translate("CtStudio", "Safely stopping acquisition, confirming dual-source beam off, and draining image tasks..."),
+                false, 0);
+        };
+        callbacks.drainSaveQueue = [winGuard, &runtime](bool &discard) {
+            return drainSaveQueue(winGuard, runtime, discard);
+        };
+        callbacks.showSafetyAlert = [winGuard, &shell, &explicitQuitRequested](const ct::ExitHardwareStopReport &report) {
+            explicitQuitRequested = false;
+            shell.showStatusMessage(
+                QCoreApplication::translate("CtStudio", "Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry"),
+                true, 10000);
+            if (!winGuard) return;
+            QMessageBox::critical(
+                winGuard,
+                QCoreApplication::translate("CtStudio", "Field Hardware Safety Alert"),
+                QCoreApplication::translate(
+                    "CtStudio",
+                    "Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!\n"
+                    "Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!\n\n"
+                    "Beam-off status: %1\nMotion status: %2")
+                    .arg(report.beamOffResult.ok()
+                             ? QCoreApplication::translate("CtStudio", "Confirmed OFF")
+                             : QString::fromUtf8(report.beamOffResult.error.message.c_str()),
+                         report.motionStopResult.ok()
+                             ? QCoreApplication::translate("CtStudio", "Confirmed Stopped")
+                             : QString::fromUtf8(report.motionStopResult.error.message.c_str())));
+        };
+        callbacks.finishExit = [winGuard]() {
+            if (winGuard) {
+                winGuard->close();
+            } else {
+                QCoreApplication::quit();
+            }
+        };
+        callbacks.onCanceled = [&explicitQuitRequested]() {
+            explicitQuitRequested = false;
+        };
+        callbacks.drainImageRuntime = true;
+        return shutdownCoordinator.handleShellClose(shell, std::move(callbacks));
     });
 
     advanceSplash(72, QCoreApplication::translate("CtStudio", "Restoring workspace layout and images..."));

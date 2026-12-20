@@ -4866,11 +4866,13 @@ TEST(CtAcquisition, Pr10Review_P0_4_AndLegacyMainExit_HardwareStopsBeforeSaveQue
         /*drainImageRuntime=*/false);
 
     coordinator.waitForBackgroundWorkers();
+    QApplication::processEvents();
     EXPECT_TRUE(newStartBlockedDuringExit);
     EXPECT_TRUE(hardwareStoppedDuringSavePrompt);
     EXPECT_TRUE(canceledCalled);
     EXPECT_FALSE(finishCalled);
     EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(env.rt->devices().isShutdownGateActive());
     // Canceling exit MUST NOT auto-resume beam, detector capture, or motion!
     EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
     EXPECT_FALSE(env.rt->detectorDirect().isActive());
@@ -5067,6 +5069,414 @@ TEST(CtAcquisition, Pr10Review_P1_2_SourceStatusPillRejectsUnknownAndStaleTeleme
     EXPECT_EQ(srcPill->property("statusState").toString(), QStringLiteral("ready"));
     EXPECT_TRUE(srcLbl->text().contains(QStringLiteral("Ready")) || srcLbl->text().contains(QStringLiteral("就绪")))
         << srcLbl->text().toStdString();
+}
+
+TEST(CtAcquisition, Pr10ReviewR2_P0_1_UnsavedDocumentDialogHungDoesNotDelaySafetyStop) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+
+    workbench::ApplicationInfo appInfo{QStringLiteral("CTStudioTest"), QStringLiteral("CTStudioTest"),
+                                       QStringLiteral("CTStudioTest"), QStringLiteral("1.0")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::DeviceModule devices(shell, env.rt.get());
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(devices));
+    ASSERT_TRUE(shell.registerModule(images));
+
+    // Create an unsaved dirty document so shell.requestClosePrecheck invokes UnsavedDocumentsDialog!
+    QImage sample(64, 64, QImage::Format_Grayscale16);
+    sample.fill(1024);
+    const QString docId = images.openInMemoryResultImage(sample, QStringLiteral("UnsavedScanResult"));
+    ASSERT_FALSE(docId.isEmpty());
+    ASSERT_TRUE(images.hasDirtyDocuments());
+
+    // Start manual X-ray ON + direct detector capture + active motion jog
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    DetectorConfigureParams detCfg;
+    detCfg.modeId = 0;
+    detCfg.rateHz = 10.0;
+    detCfg.targetCount = 0;
+    detCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(env.rt->detectorDirect().startCapture(DetectorId::D4343, detCfg, "R2-P0-1").ok());
+    ASSERT_TRUE(env.rt->devices().jogAxisStart(AxisId::TX, +1, 5.0).ok());
+
+    std::atomic<int> xrayOffCalls{0};
+    std::atomic<int> motionStopCalls{0};
+    env.rt->s300().setXRayOffHookForTest([&]() {
+        xrayOffCalls.fetch_add(1, std::memory_order_acq_rel);
+    });
+    env.rt->motionAdapter().setStopAllHookForTest([&]() {
+        motionStopCalls.fetch_add(1, std::memory_order_acq_rel);
+    });
+    auto clearHooks = qScopeGuard([&]() {
+        env.rt->s300().setXRayOffHookForTest({});
+        env.rt->motionAdapter().setStopAllHookForTest({});
+    });
+
+    ct::AppShutdownCoordinator coordinator(*env.rt, &devices, &images);
+    bool precheckInvoked = false;
+    bool safetyStoppedWhileDialogHung = false;
+    bool newStartsRejectedWhileDialogHung = false;
+    bool finishCalled = false;
+    bool canceledCalled = false;
+
+    images.onUnsavedPromptOverride = [&](const std::vector<ct::UnsavedDocumentEntry> &entries,
+                                         workbench::DocumentCloseReason reason) -> ct::UnsavedPromptResult {
+        precheckInvoked = true;
+        EXPECT_EQ(reason, workbench::DocumentCloseReason::ApplicationExit);
+        EXPECT_FALSE(entries.empty());
+
+        // Simulate a hung modal UnsavedDocumentsDialog: do NOT return yet; assert hardware
+        // safety stop AND new-start blocking happen independently BEFORE any dialog response!
+        DeviceLease probeLease{};
+        newStartsRejectedWhileDialogHung =
+            env.rt->devices().isShutdownGateActive() &&
+            !env.rt->devices().acquireLease("hung_doc_probe", SystemState::Acquiring, true, true, true, &probeLease).ok() &&
+            !env.rt->devices().manualSourceXRayOn(SourceId::S300).ok() &&
+            !env.rt->devices().moveAxisAbsolute(AxisId::TX, 10.0, 5.0).ok();
+
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (SteadyClock::now() < dl) {
+            if (xrayOffCalls.load(std::memory_order_acquire) >= 1 &&
+                motionStopCalls.load(std::memory_order_acquire) >= 1 &&
+                env.rt->s300().snapshot().confirmedXRayOff() &&
+                env.rt->motionAdapter().snapshot().allAxesStopped() &&
+                !env.rt->d4343().snapshot().acquiring) {
+                safetyStoppedWhileDialogHung = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        ct::UnsavedPromptResult res;
+        res.action = ct::UnsavedPromptAction::Cancel;
+        return res;
+    };
+
+    // Wire the ACTUAL window close entry point via shell.setCloseHandler(...)!
+    shell.setCloseHandler([&]() {
+        ct::AppShutdownCoordinator::ShellCloseCallbacks cbs;
+        cbs.confirmExit = [](bool) { return true; }; // operator confirmed exiting during acquisition
+        cbs.drainSaveQueue = [](bool &) { return true; };
+        cbs.showSafetyAlert = [](const ct::ExitHardwareStopReport &) {
+            FAIL() << "Unexpected safety alert on healthy canceled stop";
+        };
+        cbs.finishExit = [&]() { finishCalled = true; };
+        cbs.onCanceled = [&]() { canceledCalled = true; };
+        cbs.drainImageRuntime = false;
+        return coordinator.handleShellClose(shell, std::move(cbs));
+    });
+
+    shell.window()->show();
+    QApplication::processEvents();
+    const bool closedImmediately = shell.window()->close();
+    coordinator.waitForBackgroundWorkers();
+    QApplication::processEvents();
+
+    EXPECT_FALSE(closedImmediately);
+    EXPECT_TRUE(precheckInvoked);
+    EXPECT_TRUE(newStartsRejectedWhileDialogHung);
+    EXPECT_TRUE(safetyStoppedWhileDialogHung);
+    EXPECT_TRUE(canceledCalled);
+    EXPECT_FALSE(finishCalled);
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    // Canceled precheck MUST NOT auto-resume beam, detector capture, or motion!
+    EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+    EXPECT_FALSE(env.rt->detectorDirect().isActive());
+    EXPECT_TRUE(env.rt->motionAdapter().snapshot().allAxesStopped());
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+}
+
+TEST(CtAcquisition, Pr10ReviewR2_P0_2_ImmediateCancelKeepsGateAndResponsiveRetryHandlesSuccessAndFailure) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+
+    QWidget dummyWin;
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr);
+
+    // Part A: Barrier blocks stop feedback -> immediate Cancel -> immediate Retry (responsive, gate active)
+    // -> barrier releases with SUCCESS -> MUST NOT auto-close, gate releases, single stop RPC!
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    ASSERT_TRUE(env.rt->devices().jogAxisStart(AxisId::TX, +1, 5.0).ok());
+    {
+        std::atomic<int> xrayOffCalls{0};
+        std::promise<void> stopEntered;
+        auto stopEnteredFut = stopEntered.get_future();
+        std::promise<void> releaseStop;
+        auto releaseStopFut = releaseStop.get_future().share();
+        std::atomic<bool> entered{false};
+
+        env.rt->s300().setXRayOffHookForTest([&]() {
+            xrayOffCalls.fetch_add(1, std::memory_order_acq_rel);
+            if (!entered.exchange(true, std::memory_order_acq_rel)) {
+                stopEntered.set_value();
+            }
+            releaseStopFut.wait();
+        });
+        auto clearHook = qScopeGuard([&]() { env.rt->s300().setXRayOffHookForTest({}); });
+
+        bool finishCalled = false;
+        bool alertShown = false;
+        int cancelCount = 0;
+
+        // Attempt 1: immediately cancel while hardware stop is blocked on barrier!
+        coordinator.beginExit(
+            &dummyWin,
+            true,
+            [](bool &) { return false; }, // immediate cancel!
+            [&](const ct::ExitHardwareStopReport &) { alertShown = true; },
+            [&]() { finishCalled = true; },
+            [&]() { ++cancelCount; },
+            /*drainImageRuntime=*/false);
+
+        ASSERT_EQ(stopEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        EXPECT_EQ(cancelCount, 1);
+        EXPECT_TRUE(coordinator.isHardwareStopInFlight());
+        EXPECT_FALSE(coordinator.isShutdownInFlight());
+        EXPECT_TRUE(env.rt->devices().isShutdownGateActive());
+        DeviceLease probeLease{};
+        EXPECT_FALSE(env.rt->devices().acquireLease("r2_p02_a1", SystemState::Acquiring, true, true, true, &probeLease).ok());
+        EXPECT_FALSE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+
+        // Immediate retry while barrier is STILL held -> MUST NOT block UI on join()!
+        QElapsedTimer retryTimer;
+        retryTimer.start();
+        coordinator.beginExit(
+            &dummyWin,
+            true,
+            [](bool &) { return false; }, // cancel retry too
+            [&](const ct::ExitHardwareStopReport &) { alertShown = true; },
+            [&]() { finishCalled = true; },
+            [&]() { ++cancelCount; },
+            /*drainImageRuntime=*/false);
+        QApplication::processEvents();
+        EXPECT_LT(retryTimer.elapsed(), 500);
+        EXPECT_EQ(cancelCount, 2);
+        EXPECT_TRUE(coordinator.isHardwareStopInFlight());
+        EXPECT_TRUE(env.rt->devices().isShutdownGateActive());
+        EXPECT_FALSE(env.rt->devices().acquireLease("r2_p02_a2", SystemState::Acquiring, true, true, true, &probeLease).ok());
+        EXPECT_EQ(xrayOffCalls.load(std::memory_order_acquire), 1);
+
+        // Release barrier with SUCCESS -> must NOT auto-close, gate releases, FaultLocked kept!
+        releaseStop.set_value();
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (coordinator.isHardwareStopInFlight() && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_FALSE(coordinator.isHardwareStopInFlight());
+        EXPECT_FALSE(env.rt->devices().isShutdownGateActive());
+        EXPECT_FALSE(finishCalled);
+        EXPECT_FALSE(coordinator.isShutdownVerified());
+        EXPECT_FALSE(alertShown);
+        EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+        EXPECT_EQ(xrayOffCalls.load(std::memory_order_acquire), 1);
+    }
+
+    // Part B: Same barrier sequence -> barrier releases with FAILURE -> MUST deliver failure alert & keep FaultLocked!
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+    {
+        std::promise<void> stopEntered;
+        auto stopEnteredFut = stopEntered.get_future();
+        std::promise<void> releaseStop;
+        auto releaseStopFut = releaseStop.get_future().share();
+        std::atomic<bool> entered{false};
+
+        env.rt->s300().setXRayOffHookForTest([&]() {
+            if (!entered.exchange(true, std::memory_order_acq_rel)) {
+                stopEntered.set_value();
+            }
+            releaseStopFut.wait();
+        });
+        auto clearHook = qScopeGuard([&]() {
+            env.rt->s300().setXRayOffHookForTest({});
+            env.rt->s300().injectUnconfirmedXRayOff(false);
+        });
+
+        bool finishCalled = false;
+        bool alertShown = false;
+        ct::ExitHardwareStopReport lastReport;
+
+        // Attempt 1: immediate cancel
+        coordinator.beginExit(
+            &dummyWin,
+            false,
+            [](bool &) { return false; },
+            [&](const ct::ExitHardwareStopReport &r) {
+                alertShown = true;
+                lastReport = r;
+            },
+            [&]() { finishCalled = true; },
+            {},
+            /*drainImageRuntime=*/false);
+        ASSERT_EQ(stopEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        EXPECT_TRUE(env.rt->devices().isShutdownGateActive());
+
+        // Immediate retry while barrier still held -> UI responsive, new starts still blocked!
+        QElapsedTimer retryTimer;
+        retryTimer.start();
+        coordinator.beginExit(
+            &dummyWin,
+            false,
+            [](bool &) { return false; },
+            [&](const ct::ExitHardwareStopReport &r) {
+                alertShown = true;
+                lastReport = r;
+            },
+            [&]() { finishCalled = true; },
+            {},
+            /*drainImageRuntime=*/false);
+        QApplication::processEvents();
+        EXPECT_LT(retryTimer.elapsed(), 500);
+        EXPECT_TRUE(env.rt->devices().isShutdownGateActive());
+        EXPECT_FALSE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+
+        // Release barrier with FAILURE -> alert MUST still fire, NO auto-close, FaultLocked retained!
+        releaseStop.set_value();
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!alertShown && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_TRUE(alertShown);
+        EXPECT_FALSE(lastReport.ok());
+        EXPECT_FALSE(finishCalled);
+        EXPECT_FALSE(coordinator.isShutdownVerified());
+        EXPECT_FALSE(coordinator.isHardwareStopInFlight());
+        EXPECT_FALSE(env.rt->devices().isShutdownGateActive());
+        EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+    }
+}
+
+TEST(CtAcquisition, Pr10ReviewR2_P1_1_DiscardOnExitCommittedOnceOnlyAfterConfirmedStop) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+
+    workbench::ApplicationInfo appInfo{QStringLiteral("CTStudioTest"), QStringLiteral("CTStudioTest"),
+                                       QStringLiteral("CTStudioTest"), QStringLiteral("1.0")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    QImage sample(32, 32, QImage::Format_Grayscale16);
+    sample.fill(512);
+    ASSERT_FALSE(images.openInMemoryResultImage(sample, QStringLiteral("TransientDoc")).isEmpty());
+    ASSERT_TRUE(images.hasDirtyDocuments());
+
+    constexpr quint64 GiB = 1ULL << 30;
+    ImageSaveService svc(64);
+    svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
+
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, &images, &svc);
+
+    // 1. Choose discard=true, inject hardware stop failure -> app MUST stay open and MUST NOT call discardOnExit()!
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+
+    bool alertShown = false;
+    bool finishCalled = false;
+    coordinator.beginExit(
+        shell.window(),
+        false,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &) { alertShown = true; },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!alertShown && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_TRUE(alertShown);
+    EXPECT_FALSE(finishCalled);
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 0);
+    EXPECT_TRUE(images.hasDirtyDocuments());
+
+    // 2. Recover and submit a real disk save job -> MUST be accepted and persisted to disk!
+    env.rt->s300().injectUnconfirmedXRayOff(false);
+    ASSERT_TRUE(env.rt->devices().emergencyStopAll("RecoverForSave").ok());
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
+
+    const QString outPath = env.tempDir.filePath(QStringLiteral("post_failed_exit_save.bin"));
+    std::promise<bool> savedPromise;
+    auto savedFuture = savedPromise.get_future();
+    const bool admitted = svc.submit(
+        QStringLiteral("post_fail_lane"), 4096,
+        [outPath, &savedPromise](QString) -> QString {
+            QFile f(outPath);
+            if (!f.open(QIODevice::WriteOnly)) {
+                savedPromise.set_value(false);
+                return QStringLiteral("open failed");
+            }
+            const QByteArray payload("CTSTUDIO_SAVE_OK_AFTER_BLOCKED_EXIT");
+            const bool ok = (f.write(payload) == payload.size()) && f.flush();
+            f.close();
+            savedPromise.set_value(ok);
+            return ok ? QString() : QStringLiteral("write failed");
+        });
+    EXPECT_TRUE(admitted);
+    ASSERT_EQ(savedFuture.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    EXPECT_TRUE(savedFuture.get());
+    {
+        QFile verifyFile(outPath);
+        ASSERT_TRUE(verifyFile.open(QIODevice::ReadOnly));
+        EXPECT_EQ(verifyFile.readAll(), QByteArray("CTSTUDIO_SAVE_OK_AFTER_BLOCKED_EXIT"));
+    }
+
+    // 3. Retry exit with discard=true and healthy stop -> succeeds and commits discard strictly ONCE!
+    alertShown = false;
+    finishCalled = false;
+    coordinator.beginExit(
+        shell.window(),
+        false,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &) { alertShown = true; },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!finishCalled && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_FALSE(alertShown);
+    EXPECT_TRUE(finishCalled);
+    EXPECT_TRUE(coordinator.isShutdownVerified());
+    EXPECT_TRUE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 1);
+    EXPECT_FALSE(images.hasDirtyDocuments());
+
+    // Calling beginExit again after verified exit MUST NOT commit discard a second time!
+    coordinator.beginExit(
+        shell.window(),
+        false,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        {},
+        {},
+        {},
+        /*drainImageRuntime=*/false);
+    EXPECT_EQ(coordinator.discardCommitCount(), 1);
 }
 
 } // namespace
