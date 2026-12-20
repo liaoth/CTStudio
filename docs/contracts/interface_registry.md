@@ -1,5 +1,49 @@
 # 公共接口登记
 
+## 2026-12-20 全量审计闭环（安全门控 / 校准真源 / 几何冻结 / 配置单入口 / 滤波片与运动契约）
+
+- **统一软急停与断线真值表（A2/A4/N4/N5）**：`F12`、顶部安全横幅与标题栏急停统一路由至 `DeviceManager::emergencyStopAll()`，并发停止双射线源、双探测器（含 `DLine`）与全部运动轴并汇总每路确认结果，任意未确认均锁存 `FaultLocked` 并返回失败。`DeviceManager` 区分未连接/确认关束后的正常断开与会话中意外掉线（意外掉线不视为安全关束）。`X-RAY WorX` 源库 `cancelMaintenance` 失败后仍独立发送 `requestXRayOff`，COM 宽限沿用不推进 `updatedAtMono`。
+- **实机校准真源与滤片门控（A1/N3）**：`CalibrationCatalog` 新增 `setPersistencePath()` / `isCalibrationSynthetic()` / `recordDetectorCalibrationResult()`，`verifyCompatibility(..., requireRealCalibration)` 在实机模式下拒绝 `synthetic` 校准（仅不存盘的面阵预览允许带提示查看）；实机 `Offset` 仅记录当前活动组合暗场参考（不伪造平场有效、不覆盖其他组合），实机 `Gain` 完成后写入当前组合有效记录并持久化 `catalog.json`；实机滤波片/模式不匹配在正式 CT 强制阻断。
+- **CT 几何单一真源与 P600 边界（N1/N2）**：`AcquisitionService` 在启动保存任务时仅冻结一次 `ScanGeometry::from(TY, DY)` 并同步写入 `RunStore` `geometry.json` 与导出文件；`P600_AREA` 面阵 CT 支持模拟运行，实机显式返回 `CapabilityUnsupported`（待专属 TY/DY 标定）。
+- **权限与配置单入口（A5/N6/B2/B3/B6/C1/C2）**：`DeviceManager::saveDetectorImageProfile()` 与 `DetectorImagePage` 双向强制未锁屏 Engineer/Admin + Idle + 审计，并校验旋转/翻转后有效像素范围内的 ROI（`N8`）；`SettingsDialog` 仅未锁屏 Admin 可修改 `defaultStartupRole`，并先校验采集目录创建再提交 `DetectorImagePage`（`N9`）、使用显式页面索引及全量重置（`N10`）。`AcquisitionRuntime` 使用互斥锁保护的 `hardware.json` 读写助手；`DeviceManagementPage` 作为部署配置唯一编辑入口（含 R01 联锁确认弹窗与 `Disconnect All` 错误聚合），`XRayWorXDialog`/`Varex4343Dialog` 仅作只读展示与诊断。自动化一键暗场/增益校准状态机统一收口至 `DeviceManager::runAutoDetectorCalibration()`。`SaveQueuePanel` 复用 `LogModule::pollTimer_`（`makeSaveQueuePanel(bool ownTimer)` / `refreshSaveQueuePanel`）。
+- **运动与 15 槽位滤波片契约（A3/A6/B7）**：OPC-UA 在线原生点动期间若 PLC 安全联锁跌落或当前点动轴故障则触发看门狗停轴；所有取消的点位运动均发 `stop()`。模拟运动 `moveAxesSimultaneous` 补齐软限位/速度/故障/DY 干涉检查并对齐 CT 初始化坐标。滤波片轮为 15 槽位（`2.0mmSn=300°` 按 `15°` 递减至 `0.5mmFe=120°`，`W=90°`，`Air=60°`），`TG` 默认 `15 °/s`（上限 `20 °/s`），`TR` 上限 `40 °/s`，直线轴上限 `25 mm/s`。
+
+## 2026-12-18 SZ/DZ 同步状态保持
+
+MotionSnapshot.szDzConfirmationRequired 表示 PLC 已同步且当前会话尚未确认。setManualSzDzCoupling 的 confirmExistingEpoch 默认为 0。非零值仅用于确认指定会话已存在的同步，条件变化时拒绝，绝不回退为写入。
+
+
+## 2026-12-18 D4343 方向与选区
+
+DetectorImageProfile 保存设备方向和按原始宽高索引的 ROI。DetectorImageMap 将校正画面映射回原始像素。VarexD4343Adapter::imageSource 提供最近全幅帧，saveImageProfile 原子写入本机版本 1 JSON。ImageFrame、PreviewImagePacket、LivePreviewInput 携带 imageMap 和预览校正用的 previewSource。入异步保存队列前移除全幅引用。Acquisition.json、Frames.jsonl、output-geometry.json 的 detectorImage 为可选扩展，旧记录继续支持。
+
+## 2026-12-18 面阵接收与停止采集
+
+IXRaySource::beginXRayOff 返回确认 future，S300 立即向 STA 提交请求。IDetector::setLiveRecording(epoch, enabled) 在当前预览代次切换接收策略，返回下一帧序号，0 表示拒绝。DetectorConfigureParams.areaReceiveQueue 在面阵采集和 D4343 独立直采中启用。DetectorSnapshot 提供 peakQueuedItems、lastFrameSequence 和 recordingFifo。PreviewWriter.bindRecording 绑定代次，feed 接收末帧溢出标记。文件结构不变，录制索引使用实际帧序号。
+
+## 2026-12-17 使用说明书
+
+- 新增 `ct.help.manual` 命令（设置页“诊断与关于”分组，F1，`CommandSize::Large`），触发 `ct::UserManualDialog::showManual(parent)`；同一主窗口只保留一个非模态实例，重复触发前置已有窗口（`WA_DeleteOnClose`）。
+- 新增 `src/ui/dialogs/UserManualDialog.{h,cpp}`（`ct_application_modules`），使用既有 Qt Widgets / `QTextBrowser`，不新增第三方依赖。章节由 HTML 内的 `<h2><a name="...">` 解析，正文链接支持页内锚点与外部 http/https；UI 字符串使用 `CtStudio` 翻译上下文。
+- 新增嵌入资源 `:/ct/manual/ctstudio_user_manual_zh_CN.html`，置于 `resources/resources.qrc`；颜色占位符在载入时由 `ThemeManager` 令牌替换。设置对话框“诊断与关于”页新增 `Open User Manual`（objectName `SettingsManualButton`），通过 `openForCommand("ct.help.manual")` 可定位。
+- 说明书内容为简体中文，覆盖全部 Ribbon 页面、面板、对话框、设置页、采集/保存/设备/运动/AEOS/批量处理、快捷键与故障排除，并明确模拟与真机边界、校准限制与未验证范围。
+
+## 2026-12-17 异步图像保存
+
+ImageSaveService 为正式输出和 PreviewWriter 提供共享缓存、按任务串行的写入、失败保留及显式重试。SaveRow 以任务和输出序号标识，序号零用于归档错误。takeChanges 供单个面板增量消费。capture/cacheGiB 默认 64。startSavedRun 在安全收束后允许新任务，waitForCurrentRun 固定等待调用时任务的归档结果，超时可返回 Finalizing。内部 startRun 归档及 AEOS 接口保留原行为。
+
+
+2026-12-17 正式采集
+
+- UI 配方使用 `AcquisitionService::startSavedRun(recipe, options, id)`，工作线程冻结 `CaptureOptions`，用 RunStore 暂存并校验完整帧，再生成任务结果。旧的 `startRun` 仍保留内部归档。实时预览保存由 `previewWriter()` 单独控制。
+- `ScanGeometry::from` 取实际 TY、DY 和面阵模式。此处的标定仅用于 S300 + 4343HE。模拟器的正向轴值代表已有的距离坐标。 `recoverCapture` 只接受完整提交并冻结几何信息的临时任务，写到新目录。
+
+2026-12-17 采集与恢复
+
+- `AcquisitionService::startLivePreview(const ScanRecipe &, std::string *)` 仅接受不存盘的面阵预览，独立启动连续任务。运行中计划帧数为零，进度使用已接收帧数。真实射线源要求工程师权限。普通 `startRun` 的历史零帧语义不变。
+- `DeviceManager::connectDetector` 在重连前回收已终止的校正租约，并释放故障驱动会话。故障锁定允许重连源、探测器，仍需单独复位。重连不恢复出束或任务。
+- `setManualSzDzCoupling` 在模拟和 OPC 后端均可使用。OPC 后端切换 MAIN.GearStart 并核验 Z 组耦合反馈，V 组仅供诊断，具体条件见 [OPC UA 运动说明](../OPCUA_MOTION.md)。
+
 快速释放点动使用 `CommandRequest::isCanceled` 可选取消谓词；`DeviceManager::jogAxisStart` 将其传入后端。UI 为每次按下持有独立原子标记，松开、掉线或失焦时作废；后端在提交前及参数确认后重新核对，防止异步线程晚到后重新启动。该标记不增加 PLC 断线自动停机行为。
 
 2026-12-17：`OpcUaMotionOptions::trSpeedLimitDegPerSecond` 独立于线速度（0.01…25，默认 0.5），配置格式仍为 1；新增无凭据诊断路径。MotionSnapshot 新增 connectionEpoch、reconnectPending、monitoringDegraded、commandStateUnknown、reconnectAttempts、readTimeoutCount、lastReadLatencyMs、connectionDetail。DeviceManager 增加 disconnectMotionOnly，手动等待预算按距离／速度计算并检查数值溢出。renewJogIntent 为兼容空操作，原生 JogSpeed/Jog_F/Jog_R 不再依赖 300 ms 意图；真正断线清除本地意图、自动只读重连，不重放写入。点位运动仍保留 25 ms 看门狗。具体边界以 [OPC 说明](../OPCUA_MOTION.md) 为准，替代下列历史点动／不重连／TR 0.5 限制。
@@ -10,7 +54,7 @@
 
 2026-12-08 AEOS 集成：`AcquisitionService::autoExposure()` 持有无 QWidget 的 `AutoExposureSession`；所有控制入口与在途步骤强制未锁屏 Engineer/Admin，停止/取消不要求权限。`CalibrationCatalog` 提供签发档案导入与语义摘要；`DetectorSnapshot::contextRevision` 跟踪连接/配置/启动上下文，正常停止不清零；`RunStore` 保存 AEOS 上下文、结果报告及摘要。UI 在 `DeviceModule`、`AcquisitionControlPanel` 及 `ImageCanvasOverlayPainter` 接线，配方应用不等于审批或启动。详见 [AEOS 实现](../AEOS_IMPLEMENTATION.md)。
 
-AEOS 复审追加 `DetectorSnapshot::contextRevision`（Varex 连接/配置/启动尝试递增，stop 不清零；不支持时为 0，AEOS 拒绝使用），Measurement 的 detectorContextRevision/purpose 与 Metrics 的 maxTransmission/validStatistics。完整搜索不得以电流外推失败当排除证明；ROI 通过记录按坐标/版本/参考帧及参数重新匹配。Profile 可选 minLowSignalAreaPixels 默认 4，须按工艺目标标定。详见 [复审](../AEOS_REVIEW_2026-12-03.md)。
+AEOS 复审（2026-12-03，已闭环归档）追加 `DetectorSnapshot::contextRevision`（Varex 连接/配置/启动尝试递增，stop 不清零；不支持时为 0，AEOS 拒绝使用），Measurement 的 detectorContextRevision/purpose 与 Metrics 的 maxTransmission/validStatistics。完整搜索不得以电流外推失败当排除证明；ROI 通过记录按坐标/版本/参考帧及参数重新匹配。Profile 可选 minLowSignalAreaPixels 默认 4，须按工艺目标标定。详见 [AEOS 实现](../AEOS_IMPLEMENTATION.md)。
 
 AEOS 新增 `AutoExposure.*` profile/reference/result schemaVersion=1、`AutoExposureSession` 准备/ROI/移动/刷新/搜索/复核/应用/取消，以及 `AcquisitionService::autoExposure()`，共用租约/联锁且无 QWidget。CalibrationCatalog 新增档案导入/语义摘要；几何/标定内容变化使证据失效。RunStore 新增固定报告写入，manifest 附加 sessionType 及报告/上下文 SHA-256，恢复校验，旧格式兼容。详见 [AEOS](../AEOS_IMPLEMENTATION.md)。
 
@@ -136,5 +180,5 @@ SettingsStore::remove(moduleId, key) 按原有键段校验删除单项。filterD
 - `CalibrationCatalog`（`src/acquisition/CalibrationCatalog.{h,cpp}`）：新增 `updateExpectedSourceSerial()` 与 `updateExpectedDetectorSerial()`，由 `AcquisitionRuntime::reconfigureS300()` / `reconfigureD4343()` 实时同步当前组合及默认校准记录的期望序列号（不覆盖人工导入的外部校准）。
 - 核心与驱动安全加固：`xrayworx::Source::~Impl()` 锁内调用 `requestInterrupt()` 并在 STA 线程析构前清空回调以消除 UAF；`ComBackend::readTelemetry()` 在 `TargetPower` 模式下独立采集/换算微安电流；`VcpBackend` 支持超内存预算有限帧采集自动切换有界环形缓冲流式停止；`VarexD4343Adapter::query()` 保留已配置帧率/触发与硬件校正状态；`VarexD4343Adapter` 与 `S300XComSource` 新增 `connectInFlight` 锁保护防重配竞态；`DeviceManager` 实现按租约作用域分域评估安全门禁、`emergencyStopAll()` 同步取消进行中的 4343HE 校准、协作租约晋升/切换/断连完整清零状态，并容忍只读确认关束源的组合切换；`AcquisitionService` 在 `AreaStepCT`/`AreaContinuousCT` 统一复用模式帧率钳位、校正继承与慢帧超时计算，且 `prepare()` 失败后强制执行 R03 关束确认、`requestStopOrAbort()` 同步取消在途源预热。
 - 共享设计系统与界面精简：`resources/themes/main.qss` 扩展全局令牌化原语（`DeviceHeroBar`、`MetricTile`、`StatusChip`、`DeviceCallout`、`StepPill`、`DeviceLogView`、`PanelMonoValue`）并修正 `#PanelNote[semanticRole]` 样式特异性；`UiPrimitives.{h,cpp}` 新增零抖动属性更新 `setPropertyIfChanged()`；`IconManager.{h,cpp}` 新增 `iconOnPrimary()` 与零轮询抖动 `bindDynamic()` 保障主色按钮图标对比度与主题自适应重着色；`DeviceModule` 新增 `prepareForShutdown()` 与 `forceDevicePanels` 强制刷新并在析构前安全 `detachRuntime()` 各面板；`SourceControlPanel` 补齐 S600 大/小焦点包络切换与切组合同步；`XRayWorXDialog` 与 `Varex4343Dialog` 完成析构安全中断、完整权限门禁、助记符转义与 `CtStudio`/`CtDynamic` 全量中英文翻译。
-- OPC-UA PLC 安全联锁接入与单实例硬件启动保护（2026-12-17）：`SafetyMonitorAdapter` 新增 `attachMotionPlcMonitor()` / `onPlcMotionUpdate()`，`OpcUaMotionController` 新增 `setSafetySnapshotCallback()`（经 `MotionControllerAdapter::setPlcSafetyCallback()` 转发，独立于 `worker` 的 25 ms 看门狗线程触发，零死锁），将真实 PLC 的 `doorClosed` / `doorKeyPermit` / `emergencyStopReleased` / `interlockReady`（500 ms 新鲜度）映射进 `ISafetyMonitor` 参与出束门控，`DeviceManager::realSourceInterlockPermitted()` 同步叠加射线源本体冷却/真空/联锁校验；`DeviceModule` 新增基于 `QLockFile` 的进程单实例锁 `tryAcquireHardwareInstanceLock()` 与统一启动自连入口 `triggerStartupAutoConnectAll()`（含只读 `triggerStartupMotionAutoConnect()`），检测到已有 CTStudio 实例运行时跳过全部实机自动连接。
+- OPC-UA PLC 安全联锁接入与单实例硬件启动保护（2026-12-17）：`SafetyMonitorAdapter` 新增 `attachMotionPlcMonitor()` / `onPlcMotionUpdate()`，`OpcUaMotionController` 新增 `setSafetySnapshotCallback()`（经 `MotionControllerAdapter::setPlcSafetyCallback()` 转发，独立于 `worker` 的 25 ms 看门狗线程触发，零死锁），将真实 PLC 的 `doorClosed` / `doorKeyPermit` / `emergencyStopReleased` / `interlockReady`（默认 2500 ms 新鲜度）映射进 `ISafetyMonitor` 参与出束门控，`DeviceManager::realSourceInterlockPermitted()` 同步叠加射线源本体冷却/真空/联锁校验；`DeviceModule` 新增基于 `QLockFile` 的进程单实例锁 `tryAcquireHardwareInstanceLock()` 与统一启动自连入口 `triggerStartupAutoConnectAll()`（含只读 `triggerStartupMotionAutoConnect()`），检测到已有 CTStudio 实例运行时跳过全部实机自动连接。
 - 统一设备管理中心、工作台精简、14 槽位 TG 滤波片与 CT 初始化（2026-12-17）：`WorkbenchShell` 新增通用可点击左下状态栏胶囊 `setStatusPillClickHandler()`；`DeviceModule` 注册中心标签页 `ct.device_manager`（`DeviceManagementPage`，统一管理 PLC/S300/4343HE 连接与部署参数，不含运行参数）及左下角 3 枚设备状态胶囊体（`dev.plc`、`dev.source`、`dev.detector`）；标题栏右上 `SafetyStatusBanner` 精简为账号管理、锁屏、故障复位与全链路软件急停（F12，同时关束/停采/停轴）；`FilterChangerAdapter` 升级为 14 槽位 `[FilterTypes]` 并绑定 PLC `TG` 轴（行程 `-115°…305°`，默认速度 `5 °/s`、上限 `20 °/s`），控制界面移入 `SourceControlPanel`；`IMotionController` 新增 `moveAxesSimultaneous()` 与 `DeviceManager::initializeCtPosition()` 实现 `[FX300PositionInit]` 四轴并发 10 mm/s 归位；`DeviceManager::canManualMotionOperate()` 放开非运动占用采集期（实时预览/DR）手动操轴；`DetectorAuxPanel` 新增一键全校正及暗场/增益/坏点单独校正；`UserAuthService::applyStartupDefaultRole()` 与 `AppSettings::defaultStartupRole()` 支持设置启动默认登录权限。

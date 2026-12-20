@@ -1,5 +1,29 @@
 # 依赖与许可登记
 
+## 2026-12-18 SZ/DZ 同步状态保持
+
+SZ/DZ 同步确认沿用 OPC UA 现有节点与 Qt 对话框，无新增依赖及 PLC 程序变更。
+
+
+## 2026-12-18 D4343 方向与选区
+
+未引入新第三方库。D4343 适配、预览和采集的内部 C++ 数据类型变化，需配套重编。Qt Core 负责配置落盘，软件校正复用原有 OpenCV。厂商 SDK 和插件 ABI 不变。
+
+## 2026-12-18 面阵接收与停止采集
+
+未增加第三方依赖。varex4343he 的 AcquisitionOptions、Frame 和 Statistics 布局以及采集 C++ 虚接口变化，需配套重编库及调用方。厂商 SDK、PLC 和外部插件 C ABI 未改动。
+
+## 2026-12-17 使用说明书
+
+应用内使用说明书使用既有 Qt Widgets `QTextBrowser`/`QTextDocument` 与 Qt 资源系统，无新增第三方库、无运行时联网。手册正文与主题颜色分离，不需要新增配置格式。
+
+## 2026-12-17 保存队列
+
+使用已有 Qt Core、标准库线程及 Windows GlobalMemoryStatusEx 查询物理内存余量。保存服务不依赖 Widgets，应用层 SaveQueuePanel 消费增量记录。未新增第三方库。
+
+
+2026-12-17 采集文件导出复用现有 ct_image_io 及 Qt Gui 的图像编解码能力，未引入 QWidget 或 VG 运行库。完整 TIFF 和 DICOM 支持使用现有 ITK 扩展配置。
+
 2026-12-17：CtOpcMotionTest 附加链接现有 Qt6::Test，执行本地模拟 PLC 的按钮按下／掉线交互测试；生产设备后端仍不依赖 QWidget 或 QtTest。SDK 资料依据本机 open62541 1.5.10 头文件及源码、Beckhoff TwinCAT 2 MC_Jog Continuous 模式说明（Velocity 参数控制连续点动），Context7 工具本会话不可用。
 
 2026-12-16：运动新增 open62541 1.5.10（同一 vcpkg baseline，discovery/subscriptions/openssl features）与 OpenSSL 3.5.10。真实设备后端不使用 Python 或 Qt OPC 模块；本地协议测试使用 open62541 server API。Windows 凭据存储链接 Advapi32。安装部署 open62541、匹配配置的 OpenSSL DLL 和 vcpkg copyright；open62541 MPL-2.0 及合并第三方许可、OpenSSL Apache-2.0 按上游完整文本保留。构建辅助 Perl 只位于外部开发工具目录，不随程序部署。

@@ -1,3 +1,9 @@
+#include "acquisition/ImageSaveService.h"
+#include <QTableView>
+#include <QThread>
+#include <QTimer>
+#include <QEventLoop>
+namespace ct { QWidget *makeSaveQueuePanel(); }
 #include "CtModules.h"
 #include "ui/windows/ImageWindow.h"
 #include "Logging.h"
@@ -392,10 +398,31 @@ TEST(CtAcquisition, T07_S600FocusPowerCurveCollimatorAndFilterValidation) {
     EXPECT_TRUE(preAfterSwitch.passed);
     EXPECT_FALSE(preAfterSwitch.warnings.empty());
 
-    // Completing detector calibration automatically binds the live filter slot (#2) and clears the warning
+    // N3: Completing Offset-only calibration records dark reference for slot #2 without forging flat/valid.
     ASSERT_TRUE(dm.startDetectorCalibration(DetectorId::D4343, false, 4).ok());
     ASSERT_TRUE(waitUntilSystemState(dm, SystemState::Maintenance));
     for (int i = 0; i < 60 && env.rt->d4343().snapshot().calibrating; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    dm.syncDetectorCalibrationLease(DetectorId::D4343);
+    const auto profAfterOffset = env.rt->catalog().pairProfile(PairId::P300_AREA);
+    const auto calAfterOffset = env.rt->catalog().calibration(PairId::P300_AREA, profAfterOffset.calibrationVersion);
+    ASSERT_TRUE(calAfterOffset.has_value());
+    EXPECT_EQ(calAfterOffset->filterSlot, 2);
+    EXPECT_TRUE(calAfterOffset->hasDarkReference);
+    EXPECT_FALSE(calAfterOffset->hasFlatReference);
+    EXPECT_FALSE(calAfterOffset->valid);
+
+    // Completing Gain calibration records dark+flat valid for slot #2 and clears the filter mismatch warning.
+    ASSERT_TRUE(dm.startDetectorCalibration(DetectorId::D4343, true, 4).ok());
+    ASSERT_TRUE(waitUntilSystemState(dm, SystemState::Maintenance));
+    for (int i = 0; i < 80 && env.rt->d4343().snapshot().calibrating; ++i) {
+        const auto stage = env.rt->d4343().snapshot().calibrationProgress.stage;
+        if (stage == DetectorCalibrationStage::AwaitingXRayOn) {
+            (void)dm.confirmDetectorCalibrationXRay(DetectorId::D4343, true);
+        } else if (stage == DetectorCalibrationStage::AwaitingXRayOff) {
+            (void)dm.confirmDetectorCalibrationXRay(DetectorId::D4343, false);
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
     dm.syncDetectorCalibrationLease(DetectorId::D4343);
@@ -403,6 +430,7 @@ TEST(CtAcquisition, T07_S600FocusPowerCurveCollimatorAndFilterValidation) {
     const auto calAfterCal = env.rt->catalog().calibration(PairId::P300_AREA, profAfterCal.calibrationVersion);
     ASSERT_TRUE(calAfterCal.has_value());
     EXPECT_EQ(calAfterCal->filterSlot, 2);
+    EXPECT_TRUE(calAfterCal->valid);
     const auto preAfterCal = env.rt->acquisition().validateRecipe(r);
     EXPECT_TRUE(preAfterCal.passed);
     EXPECT_TRUE(preAfterCal.warnings.empty());
@@ -556,6 +584,710 @@ TEST(CtAcquisition, T11_SzDzSyncDeviationAbortsLineDrAndSharedCarriageBlocksColl
 // ============================================================================
 // T12: Area DR Multi-Frame Averaging, Preview Drops Isolated & ExposureTime Unsupported
 // ============================================================================
+bool waitSaveIdle(int ms = 10000) {
+    auto &q = ImageSaveService::instance();
+    QElapsedTimer t;
+    t.start();
+    while (q.stats().tasks && t.elapsed() < ms)
+        QThread::msleep(5);
+    return !q.stats().tasks;
+}
+TEST(CtAcquisition, SaveQueueCapacityAndExplicitDiscard) {
+    ImageSaveService queue(1);
+    constexpr quint64 GiB = 1ULL << 30;
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    std::atomic<bool> started = false;
+    std::atomic<int> executed = 0;
+    auto write = [&](QString) {
+        started = true;
+        gate.wait_for(std::chrono::seconds(5));
+        ++executed;
+        return QString();
+    };
+    ASSERT_TRUE(queue.submit("fifo", GiB * 96 / 100, write, {"", "1.raw", "DR", {}, {}, 1, 100}, true));
+    for (int i = 0; i < 200 && !started; ++i)
+        QThread::msleep(5);
+    EXPECT_TRUE(started);
+    EXPECT_TRUE(queue.stats().pressure);
+    EXPECT_FALSE(queue.canResume());
+    EXPECT_FALSE(queue.canFit(GiB / 20));
+    EXPECT_FALSE(queue.submit("fifo", GiB / 20, write));
+    EXPECT_TRUE(queue.submit("fifo", 100, write, {"", "2.raw", "DR", {}, {}, 2, 100}, true));
+    queue.discardOnExit();
+    release.set_value();
+    for (int i = 0; i < 200 && queue.stats().tasks; ++i)
+        QThread::msleep(5);
+    EXPECT_EQ(executed, 1);
+    EXPECT_EQ(queue.stats().tasks, 0u);
+    EXPECT_EQ(queue.stats().pending, 0u);
+    EXPECT_EQ(queue.stats().used, 0u);
+    EXPECT_FALSE(queue.submit("fifo", 100, write));
+}
+TEST(CtAcquisition, SaveQueueRecordingBacklogAndRedirect) {
+    auto &queue = ImageSaveService::instance();
+    ASSERT_TRUE(waitSaveIdle());
+    queue.clearSaved();
+    QTemporaryDir tmp;
+    PreviewWriter writer;
+    PreviewImagePacket frame;
+    frame.width = frame.height = 16;
+    frame.pixels = std::make_shared<const std::vector<uint16_t>>(256, 49);
+    writer.feed(frame);
+    ASSERT_TRUE(writer.start({tmp.path(), "raw"}, false));
+    const auto dir = writer.status().directory;
+    QFile collision(dir + "/DR_000001.raw");
+    ASSERT_TRUE(collision.open(QIODevice::WriteOnly));
+    collision.write("keep");
+    collision.close();
+    writer.feed(frame);
+    const auto key = QFileInfo(dir).fileName();
+    for (int i = 0; i < 200 && !queue.failed(key); ++i)
+        QThread::msleep(5);
+    EXPECT_TRUE(queue.failed(key));
+    EXPECT_FALSE(writer.status().recording);
+    queue.retry(key, tmp.path() + "/retry");
+    ASSERT_TRUE(waitSaveIdle());
+    EXPECT_EQ(writer.status().saved, 1u);
+    EXPECT_TRUE(QFileInfo::exists(writer.status().directory + "/DR_000001.raw"));
+    EXPECT_EQ(collision.size(), 4);
+    ASSERT_TRUE(writer.start({tmp.path(), "raw"}, false));
+    for (int i = 0; i < 32; ++i) {
+        frame.sampleSequence = i + 1;
+        writer.feed(frame);
+    }
+    writer.stop();
+    const auto second = writer.status().directory;
+    ASSERT_TRUE(writer.start({tmp.path(), "raw"}, true));
+    writer.reset();
+    ASSERT_TRUE(waitSaveIdle());
+    EXPECT_EQ(QDir(second).entryList({"*.raw"}, QDir::Files).size(), 32);
+    EXPECT_EQ(writer.status().saved, 1u);
+    EXPECT_NE(second, writer.status().directory);
+}
+TEST(CtAcquisition, SaveQueuePressurePausesAtProjectionAndRequiresResume) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    auto &acq = env.rt->acquisition();
+    QTemporaryDir tmp;
+    ScanRecipe r;
+    r.pair = PairId::P300_AREA;
+    r.kind = ScanKind::AreaStepCT;
+    r.tubeKv = 140;
+    r.tubeMicroAmp = 180;
+    r.projectionCount = 4;
+    r.scanSpanDeg = 4;
+    r.framesPerProjection = 1;
+    r.discardFrames = 1;
+    r.settleTimeMs = 80;
+    r.rateHz = 30;
+    auto &queue = ImageSaveService::instance();
+    ASSERT_TRUE(waitSaveIdle());
+    ASSERT_TRUE(acq.startSavedRun(r, {tmp.path(), "raw", "raw"}).ok());
+    queue.configure(1);
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    EXPECT_TRUE(queue.submit("capacity", (1ULL << 30) * 96 / 100, [gate](QString) {
+        gate.wait_for(std::chrono::seconds(10));
+        return QString();
+    }));
+    const bool paused = waitUntilRunState(acq, RunState::Paused);
+    EXPECT_TRUE(paused);
+    if (paused) {
+        EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+        EXPECT_FALSE(acq.requestResume().ok());
+    }
+    release.set_value();
+    EXPECT_TRUE(waitSaveIdle());
+    queue.configure(64);
+    if (paused) {
+        EXPECT_TRUE(waitUntilRunState(acq, RunState::Paused));
+        EXPECT_TRUE(acq.requestResume().ok());
+    }
+    const auto result = acq.waitForCurrentRun(std::chrono::seconds(10));
+    EXPECT_EQ(result.state, RunState::Completed) << result.terminationReason;
+    EXPECT_EQ(result.counts.persistedSamples, 4u);
+    if (acq.isRunningOrPaused()) {
+        acq.requestStopOrAbort("cache test cleanup");
+        acq.waitForCurrentRun();
+    }
+    EXPECT_TRUE(waitSaveIdle());
+}
+
+TEST(CtAcquisition, SaveQueueRetainsFailuresAndPreservesOrder) {
+    auto &queue = ImageSaveService::instance();
+    ASSERT_TRUE(waitSaveIdle());
+    queue.clearSaved();
+    std::atomic<int> calls = 0;
+    SaveRow row{"", "D:/test.raw", "DR", {}, {}, 1, 4096};
+    ASSERT_TRUE(queue.submit(
+        "retry", 4096,
+        [&](QString root) {
+            ++calls;
+            return root == "recovered" ? QString() : QString("disk full");
+        },
+        row, true));
+    for (int n = 0; n < 200 && !queue.failed("retry"); ++n)
+        QThread::msleep(5);
+    EXPECT_TRUE(queue.failed("retry"));
+    EXPECT_EQ(queue.stats().used, 4096u);
+    EXPECT_EQ(queue.stats().pending, 1u);
+    queue.retry("retry", "recovered");
+    ASSERT_TRUE(waitSaveIdle());
+    EXPECT_EQ(calls, 2);
+    EXPECT_EQ(queue.stats().used, 0u);
+    EXPECT_EQ(queue.stats().pending, 0u);
+    queue.clearSaved();
+    EXPECT_TRUE(queue.takeChanges().rows.empty());
+}
+TEST(CtAcquisition, SaveQueueSlowDiskDoesNotHoldDetectorOrNextRun) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    auto &acq = env.rt->acquisition();
+    QTemporaryDir tmp;
+    CaptureOptions out{tmp.path(), "raw", "tif"};
+    ScanRecipe r;
+    r.pair = PairId::P300_AREA;
+    r.kind = ScanKind::AreaDR;
+    r.frameCount = 3;
+    r.averageFrames = 2;
+    r.rateHz = 30;
+    r.tubeKv = 120;
+    r.tubeMicroAmp = 150;
+    auto &queue = ImageSaveService::instance();
+    ASSERT_TRUE(waitSaveIdle());
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    std::atomic<int> busy = 0;
+    for (auto key : {"disk1", "disk2"})
+        queue.submit(key, 0, [&busy, gate](QString) {
+            ++busy;
+            gate.wait_for(std::chrono::seconds(20));
+            return QString();
+        });
+    for (int i = 0; i < 200 && busy < 2; i++)
+        QThread::msleep(5);
+    EXPECT_EQ(busy, 2);
+    for (int run = 0; run < 2; ++run) {
+        out.part = QString("queue%1").arg(run);
+        auto started = acq.startSavedRun(r, out);
+        EXPECT_TRUE(started.ok()) << started.error.message;
+        if (!started.ok())
+            break;
+        for (int i = 0; i < 1000 && acq.isRunningOrPaused(); ++i)
+            QThread::msleep(5);
+        EXPECT_FALSE(acq.isRunningOrPaused());
+        EXPECT_EQ(acq.waitForCurrentRun(std::chrono::milliseconds(10)).state, RunState::Finalizing);
+    }
+    EXPECT_GT(queue.stats().used, 0u);
+    EXPECT_EQ(queue.stats().pending, 6u);
+    release.set_value();
+    ASSERT_TRUE(waitSaveIdle(20000));
+    auto hist = acq.runHistory();
+    ASSERT_GE(hist.size(), 2u);
+    for (auto i = hist.size() - 2; i < hist.size(); ++i) {
+        EXPECT_EQ(hist[i].state, RunState::Completed) << hist[i].terminationReason;
+        EXPECT_EQ(QDir(QString::fromStdWString(hist[i].runDirectory.wstring()))
+                      .entryList({"*.raw"}, QDir::Files)
+                      .size(),
+                  3);
+    }
+    EXPECT_NE(hist.back().runDirectory, hist[hist.size() - 2].runDirectory);
+    EXPECT_EQ(queue.stats().used, 0u);
+}
+TEST(CtAcquisition, SaveQueueVirtualTable100k) {
+    auto &queue = ImageSaveService::instance();
+    ASSERT_TRUE(waitSaveIdle());
+    queue.clearSaved();
+    for (quint64 i = 1; i <= 100000; ++i) {
+        SaveRow row{"", "D:/Proj_" + QString::number(i) + ".tif", "CT", "15.00°", {}, i, 1024};
+        ASSERT_TRUE(queue.submit("display", 0, [](QString) { return QString(); }, row, true));
+    }
+    ASSERT_TRUE(waitSaveIdle(30000));
+    std::unique_ptr<QWidget> panel(ct::makeSaveQueuePanel());
+    panel->resize(1100, 300);
+    panel->show();
+    QEventLoop events;
+    QTimer::singleShot(650, &events, &QEventLoop::quit);
+    events.exec();
+    auto *table = panel->findChild<QTableView *>();
+    ASSERT_NE(table, nullptr);
+    EXPECT_EQ(table->model()->rowCount(), 100000);
+    table->scrollToBottom();
+    QApplication::processEvents();
+    EXPECT_EQ(table->model()->index(99999, 0).data().toString(), "Proj_100000.tif");
+    const auto folder = qEnvironmentVariable("CTSTUDIO_VISUAL_OUT");
+    if (!folder.isEmpty())
+        panel->grab().save(folder + "/save-queue-100k.png");
+    queue.clearSaved();
+}
+TEST(CtAcquisition, CaptureFormatsGeometryAndRecording) {
+    QTemporaryDir temp;
+    TestEnv env;
+    auto motion = env.rt->devices().motion()->snapshot();
+    motion.identity.simulated=false;
+    for(auto &a:motion.axes) {
+        if(a.id==AxisId::TY) a.position=-550;
+        if(a.id==AxisId::DY) a.position=-1350;
+    }
+    auto detector=env.rt->d4343().snapshot();
+    DetectorModeCap mode;
+    mode.modeId=detector.selectedModeId;
+    mode.binX=2;mode.binY=4;
+    detector.capabilities.modes={mode};
+    const auto g=ScanGeometry::from(motion,detector);
+    EXPECT_NEAR(g.sod,814.662,1e-6);
+    EXPECT_NEAR(g.sdd,2018.5079,1e-6);
+    EXPECT_NEAR(g.pitchX,0.278,1e-8);
+    EXPECT_NEAR(g.pitchY,0.556,1e-8);
+    const QByteArray raw(16*16*2,char(37));
+    for(auto ext:QStringList{"png","tif","raw","dcm","jpg","bmp"}) {
+        QString err;
+        EXPECT_TRUE(saveCaptureImage(temp.path()+"/test."+ext,raw,16,16,16,err)) << ext.toStdString()<<err.toStdString();
+    }
+    PreviewWriter writer;
+    PreviewImagePacket f;
+    f.width=f.height=16;
+    f.pixels=std::make_shared<std::vector<uint16_t>>(256,47);
+    writer.feed(f);
+    ASSERT_TRUE(writer.start({temp.path(),"raw"},false));
+    for(int i=0;i<4;i++) writer.feed(f);
+    writer.stop();
+    for(int i=0;i<100 && writer.status().saved!=4;i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_EQ(writer.status().saved,4u);
+    EXPECT_FALSE(writer.status().recording);
+}
+
+TEST(CtAcquisition, RecoverCompletedExportChecksIndependentGroupMeans) {
+    QTemporaryDir temp;
+    const auto task=temp.path()+"/initial";
+    const auto root=task+"/.capture-demo";
+    CaptureOptions opt{temp.path(),"raw","raw"};
+    ScanRecipe recipe;
+    recipe.kind=ScanKind::AreaDR;
+    recipe.averageFrames=2;
+    recipe.frameCount=2;
+    RunStore store(4096);
+    ASSERT_TRUE(store.createRun(root.toStdWString(),"run-example",recipe,{},4).ok());
+    ImageFrame frame;
+    frame.width=frame.height=2;
+    frame.strideBytes=4;
+    frame.valid=true;
+    for(auto value : {100,200,500,700}) {
+        ++frame.identity.sequence;
+        frame.pixels=std::make_shared<const std::vector<uint16_t>>(4,value);
+        ASSERT_TRUE(store.appendFrame(frame).ok());
+    }
+    RunCounts counts;
+    counts.plannedSamples=counts.persistedSamples=counts.receivedSamples=4;
+    ASSERT_TRUE(store.finalizeCompleted(counts).ok());
+    const auto run=QString::fromStdWString(store.currentRunDirectory().wstring());
+    QFile collision(task+"/DR_000001.raw");
+    ASSERT_TRUE(collision.open(QIODevice::WriteOnly));
+    collision.close();
+    ASSERT_FALSE(exportCapture(run,task,recipe,opt,{},4).isEmpty());
+    QString recovered;
+    const auto err=recoverCapture(task,opt,recovered);
+    ASSERT_TRUE(err.isEmpty())<<err.toStdString();
+    int n=0;
+    for(int value : {150,600}) {
+        QFile image(recovered+QString("/DR_00000%1.raw").arg(++n));
+        ASSERT_TRUE(image.open(QIODevice::ReadOnly));
+        auto data=image.readAll();
+        ASSERT_EQ(data.size(),8);
+        EXPECT_EQ(*reinterpret_cast<const uint16_t*>(data.constData()),value);
+    }
+    QFile corrupt(run+"/data/chunk-000001.bin");
+    ASSERT_TRUE(corrupt.open(QIODevice::Append));corrupt.write("x");corrupt.close();
+    EXPECT_FALSE(recoverCapture(task,opt,recovered).isEmpty());
+}
+
+TEST(CtAcquisition, ExportGroupedDrAndVgAcrossZero) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    auto &acq=env.rt->acquisition();
+    QTemporaryDir tmp;
+    CaptureOptions out{tmp.path(),"raw","tif"};
+    out.part="sample";
+    ScanRecipe r;
+    r.pair=PairId::P300_AREA;
+    r.kind=ScanKind::AreaDR;
+    r.frameCount=3;r.averageFrames=2;r.rateHz=30;
+    r.tubeKv=120;r.tubeMicroAmp=150;
+    auto start=acq.startSavedRun(r,out);
+    ASSERT_TRUE(start.ok())<<start.error.message;
+    auto dr=acq.waitForCurrentRun();
+    ASSERT_EQ(dr.state,RunState::Completed)<<dr.terminationReason;
+    const QDir dir(QString::fromStdWString(dr.runDirectory.wstring()));
+    EXPECT_EQ(dir.entryList({"*.raw"},QDir::Files).size(),3);
+    EXPECT_TRUE(dir.entryList({".capture-*"},QDir::Dirs|QDir::Hidden).isEmpty());
+    r.kind=ScanKind::AreaStepCT;
+    r.startAngleDeg=359;r.projectionCount=3;r.scanSpanDeg=3;
+    r.framesPerProjection=2;r.discardFrames=1;
+    r.continuousAngularVelDegPerSec=40;
+    start=acq.startSavedRun(r,out);
+    ASSERT_TRUE(start.ok())<<start.error.message;
+    const auto ct=acq.waitForCurrentRun();
+    ASSERT_EQ(ct.state,RunState::Completed)<<ct.terminationReason;
+    const auto vg=readJsonFile(ct.runDirectory/"VG_Reconstruction.json");
+    const auto angles=vg["geometry"].toObject()["projectionAngles"].toArray();
+    ASSERT_EQ(angles.size(),3);
+    EXPECT_NEAR(angles[2].toDouble()-angles[0].toDouble(),2,1e-5);
+    EXPECT_EQ(vg["projections"].toObject()["numProjections"].toInt(),3);
+    EXPECT_TRUE(std::filesystem::exists(ct.runDirectory/"Projections"/"Proj_000003.tif"));
+}
+
+TEST(CtAcquisition, ManualSzDzFollowsOffsetUntilReleased) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    auto &dm = env.rt->devices();
+    ASSERT_TRUE(dm.moveAxisRelative(AxisId::DZ, 1.0, 0.5).ok());
+    const auto initial = dm.motion()->snapshot();
+    ASSERT_TRUE(dm.setManualSzDzCoupling(true).ok());
+    ASSERT_FALSE(dm.moveAxisRelative(AxisId::DZ, 1.0, 0.5).ok());
+    ASSERT_FALSE(dm.moveAxisRelative(AxisId::TX, 1.0, 0.5).ok());
+    ASSERT_TRUE(dm.moveAxisRelative(AxisId::SZ, 2.0, 0.5).ok());
+    const auto linked = dm.motion()->snapshot();
+    for (auto axis : {AxisId::SZ, AxisId::DZ})
+        EXPECT_NEAR(linked.axis(axis)->position, initial.axis(axis)->position + 2.0, 1e-6);
+    ASSERT_TRUE(dm.setManualSzDzCoupling(false).ok());
+    EXPECT_TRUE(dm.moveAxisRelative(AxisId::DZ, -1.0, 0.5).ok());
+}
+
+TEST(CtAcquisition, RecoverCalibrationDisconnectWithoutClearingFaultLatch) {
+    TestEnv env;
+    auto &dm = env.rt->devices();
+    ASSERT_TRUE(dm.startDetectorCalibration(DetectorId::D4343, false, 4).ok());
+    ASSERT_TRUE(dm.emergencyStopAll("calibration link lost").ok());
+    ASSERT_TRUE(env.rt->d4343().disconnect().ok());
+    ASSERT_TRUE(dm.activeSource()->disconnect().ok());
+    EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
+    ASSERT_TRUE(dm.connectDetector(DetectorId::D4343).ok());
+    ASSERT_TRUE(dm.connectSource(SourceId::S300).ok());
+    EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
+    EXPECT_TRUE(dm.activeSource()->snapshot().confirmedXRayOff());
+    ASSERT_TRUE(dm.resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(dm.systemState(), SystemState::Idle);
+    ASSERT_TRUE(dm.startDetectorCalibration(DetectorId::D4343, false, 4).ok());
+    EXPECT_TRUE(dm.cancelDetectorCalibration(DetectorId::D4343).ok());
+}
+
+TEST(CtAcquisition, LivePreviewStopsDuringPreparationAndCanRestart) {
+    TestEnv env;
+    auto &acq = env.rt->acquisition();
+    ScanRecipe r;
+    r.pair = PairId::P300_AREA;
+    r.kind = ScanKind::AreaPreview;
+    r.tubeKv = 120;
+    r.tubeMicroAmp = 150;
+    r.rateHz = 30;
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(acq.startLivePreview(r).ok());
+        ASSERT_TRUE(acq.requestStopOrAbort("early stop").ok());
+        ASSERT_EQ(acq.waitForCurrentRun().state, RunState::Aborted);
+        EXPECT_TRUE(env.rt->devices().activeSource()->snapshot().confirmedXRayOff());
+        EXPECT_FALSE(env.rt->d4343().snapshot().acquiring);
+        EXPECT_EQ(env.rt->devices().systemState(), SystemState::Idle);
+    }
+}
+
+TEST(CtAcquisition, DetectorImageAllOrientationsAndFixedRegion) {
+    const std::vector<uint16_t> raw={1,257,3,4,5,65535};
+    for(int q=0;q<4;++q)for(int flips=0;flips<4;++flips){
+        DetectorImageProfile p;
+        p.turns=q;p.flipX=flips&1;p.flipY=flips&2;
+        const auto m=p.resolve(3,2);
+        ASSERT_TRUE(m.valid());
+        auto out=m.extract(raw);
+        ASSERT_EQ(out.size(),6u);
+        for(int j=0;j<2;++j)for(int i=0;i<3;++i){
+            int x=i,y=j,w=3,h=2;
+            for(int k=0;k<q;++k){
+                int next=h-y-1;y=x;x=next;std::swap(w,h);
+            }
+            if(p.flipX)x=w-1-x;
+            if(p.flipY)y=h-1-y;
+            EXPECT_EQ(out[y*w+x],raw[j*3+i]);
+        }
+        p.regions[{3,2}]={1,0,1,2};
+        EXPECT_EQ(p.resolve(3,2).extract(raw),(std::vector<uint16_t>{out[1],out[1+m.w]}));
+        EXPECT_EQ(p.resolve(6,4).w,q%2?4:6);
+    }
+    DetectorImageProfile p;
+    p.turns=1;
+    EXPECT_EQ(p.resolve(3,2).extract(std::vector<uint16_t>{1,2,3,0,4,5,6,0},4),
+              (std::vector<uint16_t>{4,1,5,2,6,3}));
+    p.regions[{3,2}]={2,0,1,2};
+    EXPECT_TRUE(p.resolve(3,2).valid());
+    EXPECT_EQ(p.resolve(3,2).x,1);
+}
+TEST(CtAcquisition, D4343QueueUsesNative16BitFrameSize) {
+    EXPECT_EQ(areaReceiveBytes, 1073741824ULL);
+    EXPECT_EQ(areaReceiveFrames(1024,1024), 512u);
+    EXPECT_EQ(areaReceiveFrames(1536,1536), 227u);
+    EXPECT_EQ(areaReceiveFrames(2048,2048), 128u);
+    EXPECT_EQ(areaReceiveFrames(3072,3072), 56u);
+    EXPECT_EQ(areaReceiveFrames(4096,4096), 32u);
+    EXPECT_EQ(areaReceiveFrames(0,4096), 0u);
+}
+
+static ScanRecipe previewForStopTest() {
+    ScanRecipe r;
+    r.pair=PairId::P300_AREA; r.kind=ScanKind::AreaPreview;
+    r.tubeKv=120; r.tubeMicroAmp=150; r.rateHz=30;
+    r.savePreviewData=false;
+    return r;
+}
+
+TEST(CtAcquisition, DetectorImageDamagedProfileRejectedBeforeCapture) {
+    TestEnv env;
+    QTemporaryDir tmp;
+    auto &det=env.rt->d4343();
+    det.setImageFolder(tmp.path().toStdWString());
+    const auto id=det.imageSource().key;
+    ASSERT_TRUE(det.saveImageProfile(id,{}));
+    const auto files=QDir(tmp.path()).entryList({"*.json"},QDir::Files);
+    ASSERT_EQ(files.size(),1);
+    QFile profile(tmp.filePath(files.front()));
+    ASSERT_TRUE(profile.open(QIODevice::WriteOnly));
+    profile.write("{");profile.close();
+    det.setImageFolder(tmp.path().toStdWString());
+    EXPECT_FALSE(det.imageSource().loaded);
+    EXPECT_FALSE(det.configure({},{}).ok());
+    EXPECT_FALSE(det.snapshot().acquiring);
+    ASSERT_TRUE(det.saveImageProfile(id,{}));
+    EXPECT_TRUE(det.imageSource().loaded);
+}
+
+TEST(CtAcquisition, DetectorImagePersistentDrCtAndOffsets) {
+    TestEnv env;env.homeRequiredAxes();
+    auto &acq=env.rt->acquisition();auto &det=env.rt->d4343();
+    QTemporaryDir tmp;ASSERT_TRUE(tmp.isValid());
+    auto folder=tmp.path().toStdWString();
+    det.setImageFolder(folder);
+    auto src=det.imageSource();
+    DetectorImageProfile p;
+    p.turns=1;p.flipX=true;p.regions[{320,240}]={10,20,80,120};
+    ASSERT_TRUE(det.saveImageProfile(src.key,p));
+    DetectorImageProfile reloaded;
+    ASSERT_TRUE(reloaded.load(folder,src.key));
+    EXPECT_EQ(reloaded.resolve(320,240),p.resolve(320,240));
+    ASSERT_TRUE(reloaded.load(folder,"other-detector"));
+    EXPECT_TRUE(reloaded.resolve(320,240).identity());
+    CaptureOptions opts{tmp.path(),"raw","raw"};
+    auto r=previewForStopTest();r.kind=ScanKind::AreaDR;r.frameCount=1;r.averageFrames=1;
+    auto res=acq.startSavedRun(r,opts);ASSERT_TRUE(res.ok())<<res.error.message;
+    auto dr=acq.waitForCurrentRun();
+    ASSERT_EQ(dr.state,RunState::Completed)<<dr.terminationReason;
+    src=det.imageSource();ASSERT_TRUE(src.pixels);
+    ASSERT_EQ(src.width,320);ASSERT_EQ(src.height,240);
+    QFile file(QString::fromStdWString((dr.runDirectory/"DR_000001.raw").wstring()));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    auto pixels=p.resolve(src.width,src.height).extract(*src.pixels);
+    EXPECT_EQ(file.readAll(),QByteArray(reinterpret_cast<const char*>(pixels.data()),80*120*2));
+    r.kind=ScanKind::AreaStepCT;r.startAngleDeg=359;r.scanSpanDeg=3;r.projectionCount=3;
+    r.framesPerProjection=2;r.discardFrames=1;r.continuousAngularVelDegPerSec=40;
+    res=acq.startSavedRun(r,opts);ASSERT_TRUE(res.ok())<<res.error.message;
+    auto ct=acq.waitForCurrentRun();ASSERT_EQ(ct.state,RunState::Completed)<<ct.terminationReason;
+    auto g=readJsonFile(ct.runDirectory/"VG_Reconstruction.json")["geometry"].toObject();
+    EXPECT_EQ(g["detectorPixel"].toArray(),QJsonArray({80,120}));
+    EXPECT_EQ(g["projectionAngles"].toArray().size(),3);
+    const auto offset=g["detectorOffset"].toArray();
+    ASSERT_EQ(offset.size(),2);
+    EXPECT_NEAR(offset[0].toDouble(),-70*.139,1e-6);
+    EXPECT_NEAR(offset[1].toDouble(),-80*.139,1e-6);
+    const auto map=readJsonFile(ct.runDirectory/"Acquisition.json")["detectorImage"].toObject();
+    EXPECT_EQ(map["principalPointPx"].toArray(),QJsonArray({109.5,139.5}));
+    EXPECT_TRUE(map["flipX"].toBool());
+    EXPECT_EQ(map["clockwiseDegrees"].toInt(),90);
+}
+
+static bool waitForLiveFrames(AcquisitionService &acq, quint64 n) {
+    QElapsedTimer timer; timer.start();
+    while(timer.elapsed()<8000) {
+        const auto sum=acq.activeRunSummary();
+        if(!sum)return false;
+        if(sum->counts.receivedSamples>=n)return true;
+        QThread::msleep(5);
+    }
+    return false;
+}
+
+TEST(CtAcquisition, DetectorImageSnapshotAndLiveRecordingFreeze) {
+    TestEnv env;
+    QTemporaryDir tmp;
+    auto &det=env.rt->d4343();
+    det.setImageFolder(tmp.path().toStdWString());
+    const auto key=det.imageSource().key;
+    DetectorImageProfile p;
+    p.turns=3;p.flipY=true;p.regions[{320,240}]={10,5,60,90};
+    ASSERT_TRUE(det.saveImageProfile(key,p));
+    auto &acq=env.rt->acquisition();
+    auto &writer=acq.previewWriter();
+    ASSERT_TRUE(acq.startLivePreview(previewForStopTest()).ok());
+    ASSERT_TRUE(waitForLiveFrames(acq,3));
+    EXPECT_FALSE(det.saveImageProfile(key,{}));
+    for(bool single : {true,false}) {
+        ASSERT_TRUE(writer.start({tmp.path(),"raw"},single));
+        if(!single) {
+            auto now=acq.activeRunSummary();ASSERT_TRUE(now);
+            ASSERT_TRUE(waitForLiveFrames(acq,now->counts.receivedSamples+5));
+            writer.stop();
+        }
+        ASSERT_TRUE(waitSaveIdle());
+        QFile journal(writer.status().directory+"/Frames.jsonl");
+        ASSERT_TRUE(journal.open(QIODevice::ReadOnly));
+        int count=0;
+        while(!journal.atEnd()) {
+            const auto row=QJsonDocument::fromJson(journal.readLine()).object();
+            EXPECT_EQ(row["width"].toInt(),60);
+            EXPECT_EQ(row["height"].toInt(),90);
+            EXPECT_EQ(row["detectorImage"].toObject()["clockwiseDegrees"].toInt(),270);
+            EXPECT_EQ(QFileInfo(writer.status().directory+"/"+row["file"].toString()).size(),60*90*2);
+            ++count;
+        }
+        EXPECT_GE(count,single?1:4);
+    }
+    acq.requestStopOrAbort("image test complete");
+    EXPECT_EQ(acq.waitForCurrentRun().state,RunState::Aborted);
+}
+
+TEST(CtAcquisition, LiveStopDoesNotWaitForSlowSourceBeforeStoppingDetector) {
+    TestEnv env;
+    auto &acq=env.rt->acquisition();
+    for(int delay:{4715,14500}) {
+        auto r=previewForStopTest();r.rateHz=4;
+        acq.setSimulatedOffAckDelayForTest(std::chrono::milliseconds(delay));
+        ASSERT_TRUE(acq.startLivePreview(r).ok());
+        ASSERT_TRUE(waitForLiveFrames(acq,2));
+        const auto config=env.rt->d4343().snapshot().activeConfig;
+        EXPECT_EQ(config.maxQueueBytes,areaReceiveBytes);
+        EXPECT_EQ(config.policy,QueuePolicy::LatestPreview);
+        QElapsedTimer stop;stop.start();
+        for(int n=0;n<4;++n) ASSERT_TRUE(acq.requestStopOrAbort("delayed source").ok());
+        while(stop.elapsed()<2000 && env.rt->d4343().snapshot().acquiring) QThread::msleep(5);
+        EXPECT_FALSE(env.rt->d4343().snapshot().acquiring);
+        EXPECT_TRUE(acq.isRunningOrPaused());
+        EXPECT_FALSE(acq.startLivePreview(r).ok());
+        const auto result=acq.waitForCurrentRun(std::chrono::seconds(23));
+        EXPECT_GE(stop.elapsed(),delay-10);
+        EXPECT_EQ(result.state,RunState::Aborted)<<result.terminationReason;
+        EXPECT_EQ(env.rt->d4343().snapshot().connection,ConnectionState::Connected);
+        EXPECT_EQ(env.rt->devices().systemState(),SystemState::Idle);
+        int stops=0;
+        for(const auto &e:env.rt->alarms().auditTrail())
+            if(e.runId==result.runId && e.action=="DetectorStopConfirmed" && e.succeeded)++stops;
+        EXPECT_EQ(stops,1);
+    }
+}
+
+TEST(CtAcquisition, LiveRecordingOverflowAndGapPreserveContiguousFiles) {
+    QTemporaryDir tmp;
+    bool fifo = false;
+    PreviewWriter writer;
+    PreviewImagePacket frame;
+    frame.width = frame.height = 16;
+    frame.pixels = std::make_shared<const std::vector<uint16_t>>(256, 77);
+    writer.bindRecording([&](bool on) -> quint64 { fifo = on; return 20; });
+    for (bool full : {true, false}) {
+        frame.sampleSequence = 18;
+        writer.feed(frame);
+        ASSERT_TRUE(writer.start({tmp.path(), "raw"}, false));
+        EXPECT_TRUE(fifo);
+        frame.sampleSequence = 19;
+        writer.feed(frame);
+        frame.sampleSequence = 20;
+        writer.feed(frame, 0.139, 0.139, full);
+        frame.sampleSequence = 22;
+        writer.feed(frame);
+        EXPECT_FALSE(fifo);
+        ASSERT_TRUE(waitSaveIdle());
+        const auto status = writer.status();
+        EXPECT_FALSE(status.recording);
+        EXPECT_TRUE(status.error.contains(full ? "缓存溢出" : "不连续"));
+        EXPECT_EQ(status.saved, 1u);
+        EXPECT_EQ(QDir(status.directory).entryList({"*.raw"}, QDir::Files).size(), 1);
+    }
+}
+
+TEST(CtAcquisition, LiveRecordingTransitionsPreserveFrameSequence) {
+    QTemporaryDir tmp;TestEnv env;
+    auto &acq=env.rt->acquisition();
+    auto &writer=acq.previewWriter();
+    ASSERT_TRUE(acq.startLivePreview(previewForStopTest()).ok());
+    ASSERT_TRUE(waitForLiveFrames(acq,3));
+    const auto epoch=env.rt->d4343().snapshot().acquisitionEpoch;
+    for(int i=0;i<3;++i){
+        ASSERT_TRUE(writer.start({tmp.path(),"raw"},false));
+        EXPECT_TRUE(env.rt->d4343().snapshot().recordingFifo);
+        auto sum=acq.activeRunSummary();
+        ASSERT_TRUE(sum.has_value());
+        EXPECT_TRUE(waitForLiveFrames(acq,sum->counts.receivedSamples+6));
+        writer.stop();
+        EXPECT_FALSE(env.rt->d4343().snapshot().recordingFifo);
+        EXPECT_EQ(env.rt->d4343().snapshot().acquisitionEpoch,epoch);
+        ASSERT_TRUE(waitSaveIdle());
+        QFile journal(writer.status().directory+"/Frames.jsonl");
+        ASSERT_TRUE(journal.open(QIODevice::ReadOnly));
+        qint64 prev=0;int count=0;
+        while(!journal.atEnd()){
+            auto seq=QJsonDocument::fromJson(journal.readLine()).object()["sequence"].toInteger();
+            if(prev)EXPECT_EQ(seq,prev+1);
+            prev=seq;++count;
+        }
+        EXPECT_GE(count,4);
+    }
+    acq.requestStopOrAbort("end recording test");
+    EXPECT_EQ(acq.waitForCurrentRun().state,RunState::Aborted);
+}
+
+TEST(CtAcquisition, LivePreview100StartStopCycles) {
+    TestEnv env;
+    auto &acq=env.rt->acquisition();
+    const auto r=previewForStopTest();
+    for(int cycle=0;cycle<100;++cycle) {
+        ASSERT_TRUE(acq.startLivePreview(r).ok())<<cycle;
+        ASSERT_TRUE(waitForLiveFrames(acq,1))<<cycle;
+        ASSERT_TRUE(acq.requestStopOrAbort("cycle").ok());
+        auto result=acq.waitForCurrentRun(std::chrono::seconds(6));
+        ASSERT_EQ(result.state,RunState::Aborted)<<result.terminationReason<<" cycle="<<cycle;
+        ASSERT_EQ(env.rt->d4343().snapshot().connection,ConnectionState::Connected);
+        ASSERT_FALSE(env.rt->d4343().snapshot().acquiring);
+        ASSERT_EQ(env.rt->devices().systemState(),SystemState::Idle);
+    }
+}
+
+TEST(CtAcquisition, LivePreviewIgnoresFiniteCountAndStopsCleanly) {
+    TestEnv env;
+    auto &acq = env.rt->acquisition();
+    ScanRecipe r;
+    r.pair = PairId::P300_AREA;
+    r.kind = ScanKind::AreaPreview;
+    r.tubeKv = 120;
+    r.tubeMicroAmp = 150;
+    r.frameCount = 2;
+    r.rateHz = 30;
+    r.savePreviewData = true;
+    EXPECT_FALSE(acq.startLivePreview(r).ok());
+    r.savePreviewData = false;
+    ASSERT_TRUE(acq.startLivePreview(r).ok());
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (std::chrono::steady_clock::now() < until && acq.isRunningOrPaused()) {
+        const auto sum = acq.activeRunSummary();
+        if (sum && sum->counts.receivedSamples > 30) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(acq.requestStopOrAbort("end preview").ok());
+    const auto result = acq.waitForCurrentRun();
+    EXPECT_GT(result.counts.receivedSamples, 30u) << result.terminationReason;
+    EXPECT_EQ(result.counts.persistedSamples, 0u);
+    EXPECT_EQ(result.state, RunState::Aborted);
+    EXPECT_TRUE(env.rt->devices().activeSource()->snapshot().confirmedXRayOff());
+    EXPECT_FALSE(env.rt->d4343().snapshot().acquiring);
+    ASSERT_TRUE(acq.startRun(r).ok());
+    EXPECT_EQ(acq.waitForCurrentRun().counts.receivedSamples, 2u);
+}
+
 TEST(CtAcquisition, T12_AreaDrMultiFrameAveragingPreviewIsolationAndExposureUnsupported) {
     TestEnv env;
     auto &acq = env.rt->acquisition();
@@ -1784,17 +2516,21 @@ TEST(CtAcquisition, SafetyStatusBannerReflectsIdleXRayFaultAndAsyncRecovery) {
     banner->refreshFromRuntime();
     EXPECT_EQ(banner->bannerState(), QStringLiteral("xray"));
 
-    // Click async software beam-off button and wait for safe shutdown
+    // Click async software E-Stop / beam-off button -> unified emergencyStopAll latches FaultLocked
     banner->beamOffButton()->click();
     QElapsedTimer timer;
     timer.start();
     while (timer.elapsed() < 3000) {
         QApplication::processEvents();
-        if (!env.rt->s300().snapshot().xrayActualOn.value_or(false)) break;
+        if (!env.rt->s300().snapshot().xrayActualOn.value_or(false) &&
+            env.rt->devices().systemState() == SystemState::FaultLocked) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_FALSE(env.rt->s300().snapshot().xrayActualOn.value_or(false));
-    (void)env.rt->devices().releaseLease(lease.leaseId, SystemState::Idle);
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+    banner->refreshFromRuntime();
+    EXPECT_EQ(banner->bannerState(), QStringLiteral("fault"));
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
     banner->refreshFromRuntime();
     EXPECT_EQ(banner->bannerState(), QStringLiteral("idle"));
 
@@ -2802,6 +3538,8 @@ TEST(CtAcquisition, Varex4343FullIntegrationAndDiagnostics) {
     ASSERT_TRUE(rt.detectorDirect().startCapture(DetectorId::D4343, liveCfg, "TestLive").ok());
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
     EXPECT_TRUE(rt.detectorDirect().isActive());
+    EXPECT_EQ(rt.d4343().snapshot().activeConfig.maxQueueBytes, areaReceiveBytes);
+    EXPECT_LE(rt.d4343().snapshot().queuedItems, 1u);
     // Formal ScanRecipe must be blocked while direct capture holds exclusive detector lease
     ScanRecipe blockedRecipe;
     blockedRecipe.pair = PairId::P300_AREA;
@@ -3156,6 +3894,8 @@ TEST(CtAcquisition, S300XComFullIntegrationDiagnosticsAndR01OptIn) {
     ASSERT_TRUE(rt.devices().manualSourceXRayOff(SourceId::S300).ok());
     EXPECT_TRUE(rt.s300().snapshot().confirmedXRayOff());
     EXPECT_TRUE(rt.detectorDirect().isActive());
+    EXPECT_EQ(rt.d4343().snapshot().activeConfig.maxQueueBytes, areaReceiveBytes);
+    EXPECT_LE(rt.d4343().snapshot().queuedItems, 1u);
     ASSERT_TRUE(rt.detectorDirect().stopCapture("CoLeaseA done").ok());
     ASSERT_TRUE(rt.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000)));
     EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
@@ -3404,6 +4144,8 @@ TEST(CtAcquisition, AuditRegressionFixesVerified) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100)); // >4 watchdog ticks (25 ms each)
     EXPECT_NE(rt.devices().systemState(), SystemState::FaultLocked);
     EXPECT_TRUE(rt.detectorDirect().isActive());
+    EXPECT_EQ(rt.d4343().snapshot().activeConfig.maxQueueBytes, areaReceiveBytes);
+    EXPECT_LE(rt.d4343().snapshot().queuedItems, 1u);
     ASSERT_TRUE(rt.detectorDirect().stopCapture("Done").ok());
     EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
     ASSERT_TRUE(rt.devices().connectSource(SourceId::S300).ok());
@@ -3627,6 +4369,213 @@ TEST(CtAcquisition, UnifiedDeviceManagementStartupRoleAnd14SlotFilter) {
     EXPECT_NEAR(ms.axis(AxisId::SZ)->position, -862.01, 0.05);
     EXPECT_NEAR(ms.axis(AxisId::TX)->position, -201.53, 0.05);
     EXPECT_NEAR(ms.axis(AxisId::DX)->position, -341.04, 0.05);
+}
+
+TEST(CtAcquisition, ReliabilityHardeningAlarmSinkPreviewPolicyAndStepCtSingleConfigure) {
+    TestEnv env;
+
+    // 1. AlarmAuditService::setLogSink mirrors alarms and critical/failed audits into log sink
+    std::vector<std::string> sinkEntries;
+    env.rt->alarms().setLogSink([&](AlarmSeverity sev, const std::string &cat, const std::string &msg) {
+        sinkEntries.push_back(std::to_string(static_cast<int>(sev)) + ":" + cat + ":" + msg);
+    });
+    env.rt->alarms().raiseAlarm(AlarmSeverity::Critical, "SYSTEM", "run-sink", 0, 501,
+                                "PLC freshness diagnostic test");
+    env.rt->alarms().recordAudit(UserRole::MaintenanceEngineer, "Source", "S300", "run-sink", 1,
+                                 "StartUp", "Warmup started", true);
+    env.rt->alarms().recordAudit(UserRole::Operator, "Motion", "TX", "run-sink", 2,
+                                 "Move", "Failed move", false);
+    ASSERT_GE(sinkEntries.size(), 3u);
+    EXPECT_NE(sinkEntries[0].find("PLC freshness diagnostic test"), std::string::npos);
+    EXPECT_NE(sinkEntries[1].find("StartUp"), std::string::npos);
+    EXPECT_NE(sinkEntries[2].find("Failed move"), std::string::npos);
+    env.rt->alarms().setLogSink({});
+
+    // 2. Infinite AreaPreview uses QueuePolicy::LatestPreview (never Lossless) and stops cleanly
+    ScanRecipe previewRecipe;
+    previewRecipe.pair = PairId::P300_AREA;
+    previewRecipe.kind = ScanKind::AreaPreview;
+    previewRecipe.savePreviewData = false;
+    previewRecipe.tubeKv = 120.0;
+    previewRecipe.tubeMicroAmp = 150.0;
+    previewRecipe.detectorModeId = 0;
+    previewRecipe.rateHz = 20.0;
+    ASSERT_TRUE(env.rt->acquisition().startLivePreview(previewRecipe).ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    EXPECT_EQ(env.rt->d4343().snapshot().activeConfig.policy, QueuePolicy::LatestPreview);
+    EXPECT_TRUE(env.rt->acquisition().requestStopOrAbort("PreviewDone").ok());
+    const auto prevSummary = env.rt->acquisition().waitForCurrentRun();
+    EXPECT_EQ(prevSummary.state, RunState::Aborted);
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::Idle);
+
+    // 3. AreaStepCT completes multiple projections cleanly with single pre-loop detector configure
+    ScanRecipe stepRecipe;
+    stepRecipe.pair = PairId::P300_AREA;
+    stepRecipe.kind = ScanKind::AreaStepCT;
+    stepRecipe.tubeKv = 120.0;
+    stepRecipe.tubeMicroAmp = 150.0;
+    stepRecipe.detectorModeId = 0;
+    stepRecipe.rateHz = 20.0;
+    stepRecipe.projectionCount = 3;
+    stepRecipe.framesPerProjection = 1;
+    stepRecipe.discardFrames = 0;
+    stepRecipe.scanSpanDeg = 30.0;
+    stepRecipe.settleTimeMs = 1;
+    ASSERT_TRUE(env.rt->acquisition().startRun(stepRecipe).ok());
+    const auto stepSummary = env.rt->acquisition().waitForCurrentRun();
+    EXPECT_EQ(stepSummary.state, RunState::Completed) << stepSummary.terminationReason;
+    EXPECT_EQ(stepSummary.counts.persistedSamples, 3u);
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::Idle);
+}
+
+TEST(CtAcquisition, AuditRegressionRealCalibrationGateDisconnectTruthEStopAndSimMotion) {
+    TestEnv env;
+    const auto projectRoot = std::filesystem::path(env.tempDir.path().toStdWString()) / L"project";
+
+    // A1 + N3: Real calibration gate blocks synthetic records; Offset updates dark-only for active pair;
+    // Gain persists catalog.json and clears synthetic flag only for active pair.
+    const auto srcSnap = env.rt->s300().snapshot();
+    const auto detSnap = env.rt->d4343().snapshot();
+    const auto fltSnap = env.rt->devices().filterChanger()->snapshot();
+    const auto colSnap = env.rt->devices().collimator()->snapshot();
+    const auto p300Prof0 = env.rt->catalog().pairProfile(PairId::P300_AREA);
+    const auto p600Prof0 = env.rt->catalog().pairProfile(PairId::P600_AREA);
+    EXPECT_TRUE(env.rt->catalog().isCalibrationSynthetic(PairId::P300_AREA, p300Prof0.calibrationVersion));
+    const auto synthBlocked = env.rt->catalog().verifyCompatibility(
+        PairId::P300_AREA, srcSnap.identity.serialNumber, detSnap.identity.serialNumber,
+        detSnap.selectedModeId, srcSnap.actualFocus, fltSnap.actualSlot,
+        colSnap.actualHorizontalMm, colSnap.actualVerticalMm, 120.0, /*requireRealCalibration=*/true);
+    EXPECT_FALSE(synthBlocked.ok());
+
+    env.rt->catalog().recordDetectorCalibrationResult(
+        PairId::P300_AREA, srcSnap.identity.serialNumber, detSnap.identity.serialNumber,
+        detSnap.selectedModeId, fltSnap.actualSlot, /*gainCalibration=*/false, 120.0);
+    const auto p300AfterOffset = env.rt->catalog().pairProfile(PairId::P300_AREA);
+    const auto calAfterOffset = env.rt->catalog().calibration(PairId::P300_AREA, p300AfterOffset.calibrationVersion);
+    ASSERT_TRUE(calAfterOffset.has_value());
+    EXPECT_TRUE(calAfterOffset->hasDarkReference);
+    EXPECT_FALSE(calAfterOffset->hasFlatReference);
+    EXPECT_FALSE(calAfterOffset->valid);
+    EXPECT_TRUE(env.rt->catalog().isCalibrationSynthetic(PairId::P600_AREA, p600Prof0.calibrationVersion));
+
+    const auto stillBlocked = env.rt->catalog().verifyCompatibility(
+        PairId::P300_AREA, srcSnap.identity.serialNumber, detSnap.identity.serialNumber,
+        detSnap.selectedModeId, srcSnap.actualFocus, fltSnap.actualSlot,
+        colSnap.actualHorizontalMm, colSnap.actualVerticalMm, 120.0, /*requireRealCalibration=*/true);
+    EXPECT_FALSE(stillBlocked.ok());
+
+    env.rt->catalog().recordDetectorCalibrationResult(
+        PairId::P300_AREA, srcSnap.identity.serialNumber, detSnap.identity.serialNumber,
+        detSnap.selectedModeId, fltSnap.actualSlot, /*gainCalibration=*/true, 120.0);
+    const auto p300AfterGain = env.rt->catalog().pairProfile(PairId::P300_AREA);
+    EXPECT_FALSE(env.rt->catalog().isCalibrationSynthetic(PairId::P300_AREA, p300AfterGain.calibrationVersion));
+    EXPECT_TRUE(env.rt->catalog().isCalibrationSynthetic(PairId::P600_AREA, p600Prof0.calibrationVersion));
+    EXPECT_TRUE(std::filesystem::exists(projectRoot / "catalog.json"));
+    const auto realAllowed = env.rt->catalog().verifyCompatibility(
+        PairId::P300_AREA, srcSnap.identity.serialNumber, detSnap.identity.serialNumber,
+        detSnap.selectedModeId, srcSnap.actualFocus, fltSnap.actualSlot,
+        colSnap.actualHorizontalMm, colSnap.actualVerticalMm, 120.0, /*requireRealCalibration=*/true);
+    EXPECT_TRUE(realAllowed.ok()) << realAllowed.message;
+
+    // A2: Clean disconnect vs unexpected mid-session drop
+    ASSERT_TRUE(env.rt->devices().disconnectSource(SourceId::S300).ok());
+    EXPECT_TRUE(env.rt->devices().manualXRayOffAll().ok());
+    ASSERT_TRUE(env.rt->devices().connectSource(SourceId::S300).ok());
+    ASSERT_TRUE(env.rt->s300().disconnect().ok()); // unexpected mid-session drop bypassing DeviceManager
+    EXPECT_FALSE(env.rt->devices().manualSourceXRayOff(SourceId::S300).ok());
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+    ASSERT_TRUE(env.rt->devices().connectSource(SourceId::S300).ok());
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::Idle);
+
+    // A4: Unified emergencyStopAll surfaces unconfirmed X-ray OFF and latches FaultLocked
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+    const auto estopFail = env.rt->devices().emergencyStopAll("AuditEStopUnconfirmed");
+    EXPECT_FALSE(estopFail.ok());
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+    env.rt->s300().injectUnconfirmedXRayOff(false);
+    ASSERT_TRUE(env.rt->devices().emergencyStopAll("AuditEStopConfirm").ok());
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::Idle);
+
+    // A6: Simulated moveAxesSimultaneous enforces soft limits & speed bounds
+    {
+        DeviceLease lease{};
+        ASSERT_TRUE(env.rt->devices().acquireLease("sim-motion-check", SystemState::Idle, true, false, false, &lease).ok());
+        CommandRequest req{1, "MOTION", "sim-bounds", lease};
+        EXPECT_FALSE(env.rt->motionAdapter().moveAxesSimultaneous({{AxisId::TX, 9999.0}}, 10.0, req).ok());
+        EXPECT_FALSE(env.rt->motionAdapter().moveAxesSimultaneous({{AxisId::TX, -200.0}}, 999.0, req).ok());
+        EXPECT_TRUE(env.rt->motionAdapter().moveAxesSimultaneous({{AxisId::TX, -201.53}, {AxisId::DX, -341.04}}, 10.0, req).ok());
+        env.rt->devices().releaseLease(lease.leaseId, SystemState::Idle);
+    }
+
+    // N1 + N2: Simulated P600_AREA AreaStepCT succeeds and freezes consistent ScanGeometry
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().requestSwitchPair(PairId::P600_AREA, false).ok());
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S600, SourceMaintenanceKind::StartUp).ok());
+    ScanRecipe p600Ct;
+    p600Ct.pair = PairId::P600_AREA;
+    p600Ct.kind = ScanKind::AreaStepCT;
+    p600Ct.focalSpot = FocalSpot::Large;
+    p600Ct.tubeKv = 300.0;
+    p600Ct.tubeMicroAmp = 100.0;
+    p600Ct.detectorModeId = 0;
+    p600Ct.rateHz = 20.0;
+    p600Ct.projectionCount = 2;
+    p600Ct.framesPerProjection = 1;
+    p600Ct.discardFrames = 0;
+    p600Ct.scanSpanDeg = 20.0;
+    p600Ct.settleTimeMs = 1;
+    CaptureOptions capOpts;
+    capOpts.root = QString::fromStdWString((projectRoot / L"p600_saved").wstring());
+    ASSERT_TRUE(capOpts.prepare());
+    const auto p600Start = env.rt->acquisition().startSavedRun(p600Ct, capOpts);
+    ASSERT_TRUE(p600Start.ok()) << p600Start.error.message;
+    const auto p600Summary = env.rt->acquisition().waitForCurrentRun();
+    EXPECT_EQ(p600Summary.state, RunState::Completed) << p600Summary.terminationReason;
+    ASSERT_TRUE(env.rt->devices().requestSwitchPair(PairId::P300_AREA, false).ok());
+
+    // N6: saveDetectorImageProfile enforces unlocked Engineer/Admin + audit trail
+    env.rt->d4343().setImageFolder(projectRoot.wstring());
+    const std::string detImgKey = env.rt->d4343().imageSource().key;
+    DetectorImageProfile imgProf;
+    imgProf.turns = 1;
+    env.rt->devices().setActiveUser("op1", UserRole::Operator, false);
+    const auto opSave = env.rt->devices().saveDetectorImageProfile(detImgKey, imgProf);
+    EXPECT_FALSE(opSave.ok());
+    EXPECT_EQ(opSave.error.category, ErrorCategory::PermissionDenied);
+    env.rt->devices().setActiveUser("eng1", UserRole::MaintenanceEngineer, false);
+    const auto engSave = env.rt->devices().saveDetectorImageProfile(detImgKey, imgProf);
+    EXPECT_TRUE(engSave.ok()) << engSave.error.message;
+    imgProf.turns = 0;
+    ASSERT_TRUE(env.rt->devices().saveDetectorImageProfile(detImgKey, imgProf).ok());
+
+    // B2: Concurrent hardware.json writers preserve all three device sections
+    const auto hwPath = projectRoot / "concurrent_hardware.json";
+    auto dOpts = env.rt->d4343().options();
+    auto sOpts = env.rt->s300().currentOptions();
+    OpcUaMotionOptions mOpts;
+    mOpts.endpointUrl = "opc.tcp://127.0.0.1:4840";
+    mOpts.anonymousAuthentication = true;
+    std::thread t1([&]() { (void)saveD4343HardwareConfigFile(hwPath, dOpts); });
+    std::thread t2([&]() { (void)saveS300HardwareConfigFile(hwPath, sOpts); });
+    std::thread t3([&]() { (void)saveMotionHardwareConfigFile(hwPath, mOpts); });
+    t1.join();
+    t2.join();
+    t3.join();
+    QFile hwFile(QString::fromStdWString(hwPath.wstring()));
+    ASSERT_TRUE(hwFile.open(QIODevice::ReadOnly));
+    const auto hwObj = QJsonDocument::fromJson(hwFile.readAll()).object();
+    EXPECT_TRUE(hwObj.contains(QStringLiteral("d4343")));
+    EXPECT_TRUE(hwObj.contains(QStringLiteral("s300")));
+    EXPECT_TRUE(hwObj.contains(QStringLiteral("motion")));
+
+    // B3: Unified DeviceManager::runAutoDetectorCalibration runs Offset+Gain and confirms X-ray OFF
+    const auto autoCalRes = env.rt->devices().runAutoDetectorCalibration(DetectorId::D4343, true, true, false, 2);
+    EXPECT_TRUE(autoCalRes.ok()) << autoCalRes.error.message;
+    EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
 }
 
 } // namespace

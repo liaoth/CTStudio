@@ -1,5 +1,55 @@
 # 测试登记
 
+## 2026-12-20 全量审计 25 项闭环与双配置离线验收
+
+- Release 全量构建（`out/build/windows-msvc-release`）与 CTest **9/9 通过**：`CtAutoExposure`（27/27，新增 `AuditRegressionDetectorImageRoiValidationRoleGuardAndInvalidLabel`）、`WorkbenchKit`、`CtMigration`、`CtOpcMotion`（43/43，新增 `AuditRegressionJogInterlockDropAndCancelledMoveStop`）、`CtAcquisition`（71/71 离线通过 / 2 项实机跳过，新增 `AuditRegressionRealCalibrationGateDisconnectTruthEStopAndSimMotion` 及 `T07` Offset/Gain 分离断言）、`CtImageProcessing`、`CtImagePipeline`、`CtVisual`、`CtPluginHost`。
+- Debug 全量构建（`out/build/windows-msvc-debug`）与核心 CTest **8/8 通过**（`-E CtVisual`，984.07 s）。
+- 独立设备库契约测试：`xrayworx` **3/3 通过**（`xrayworx.core` 含 N4/N5 `testCancelMaintenanceFallbackAndStaleCarryover`、`xrayworx.qt`、`xrayworx.com_contract`）；`varex4343he` **3/3 通过**（`varex.core`、`varex.qt`、`varex.sdk_contract`）。
+- 视觉与多语言验收：`CTStudio.exe --ui-snapshot` `zh_CN` 26/26、`en_US` 26/26 退出 0，34 张关键截图（含深/浅色只读 S300/4343HE Tab 0 与 `@R_PILL` 状态胶囊）通过视觉审查。
+- 统一安装部署（`E:\CTStudio-Dev\apps\CTStudio`）：`CTStudio.exe` SHA256 与构建产物一致，安装版离线冒烟通过。
+- 未覆盖范围：跨屏混合 DPI、Debug `CtVisual`、历史未迁移的 `FilterParameterDialog` / `SettingsDialog` 诊断卡片英文翻译及全部真实硬件/PLC/COM/出束现场验收。完整闭环台账见 [CODE_AUDIT_2026-12-20.md](../CODE_AUDIT_2026-12-20.md)。
+
+## 2026-12-18 SZ/DZ 同步状态保持
+
+CtOpcMotionTest 的 PreservesGearOnStopDisconnectAndExitAndConfirmsWithoutWriting 统计 GearStart 写入并验证重连确认。ExistingGearButtonAndFeedbackDiagnostics 覆盖权限、已有同步与反馈错误显示。均使用回环模拟 PLC。
+
+
+## 2026-12-18 D4343 方向与选区
+
+CtAcquisitionTest 的 DetectorImage* 校验 16 组变换、非方形、行跨度、配置隔离、单帧、录制、DR 像素及 CT 几何。CtAutoExposureTest 的 DetectorImagePageRoiAndExposureReference 覆盖鼠标与数值框选、应用和重置、参考帧及测光。CtImagePipelineTest 的 DetectorImageCalibratesFullFrameBeforeCropping 覆盖全幅暗场校正和像素位置。--ui-snapshot 增加 detector-image.png。
+
+## 2026-12-18 面阵接收与停止采集
+
+CtAcquisitionTest 覆盖 D4343QueueUsesNative16BitFrameSize、LiveStopDoesNotWaitForSlowSourceBeforeStoppingDetector、LiveRecordingOverflowAndGapPreserveContiguousFiles、LiveRecordingTransitionsPreserveFrameSequence、LivePreview100StartStopCycles。T17 继续验证显式两帧无损队列的第三帧失败。独立 varex.core 测试溢出恢复、录制边界与断线后首错。varex.sdk_contract 使用 FakeVcp 验证独立 SDK 预算与原始错误码。模拟延迟只作用于模拟源确认 future。
+
+## 2026-12-18 SZ/DZ 同步
+
+CtOpcMotionTest 中 SynchronizationUsesGearStartWithoutVIsolation 模拟 V1/V2 的 IO 无效且 V2 已耦合，检查同步建立、DZ 跟随、DZ 单动阻止、解除及 V 组开关和抱闸零写入。SyncRequiresHealthyZGearAndRejectsExternalOwnership 覆盖 Z 组故障与外部接管拒绝。FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion 验证同样反馈下 CT 初始化先解同步。
+
+StatusStripShowsUnknownInsteadOfCachedGreen 与 DelayedReadDoesNotDisconnectSessionAndStaleFeedbackIsUnknown 验证 2500 ms 窗口内和过期后的质量。PlcSafetyBridgesIntoISafetyMonitorAndTripsXRayGate 验证空闲开门禁止同步、关门免复位、开门中急停锁存和关门后独立联锁异常。
+
+
+## 2026-12-17 使用说明书
+
+- `CTStudio.exe --ui-snapshot out/acceptance/user-manual-20261217-final2 --software-render --lang zh_CN --no-restore` 退出 0，报告 28 项全部通过（原 21 项 + 使用说明书 7 项：`settings-user-manual-entry`、`settings-manual-button`、`user-manual`、`user-manual-navigation`、`user-manual-search`、`user-manual-dark-theme`、`user-manual-compact`）。覆盖设置对话框按钮实际打开说明书、Ribbon 命令打开、章节数 ≥20、锚点导航、搜索选择“校准”、打开期间切换深色主题、900×600 紧凑截图。
+- `CtMigration` CTest 1/1 通过（59.81 秒）。本轮未重跑完整 CTest 矩阵、Debug 构建与真实设备测试；说明书功能只使用模拟环境与软件渲染，未连接真实设备。
+- 视觉审阅截图位于 `out/acceptance/user-manual-20261217-final2/`（`user-manual.png`、`user-manual-dark.png`、`user-manual-compact.png`、`settings-user-manual-entry.png`、`page.settings.png`）；生成物不进入 Git。紧凑窗口正文允许水平滚动；浅色/深色/紧凑实际查看，Cool Breeze 与高对比度未单独截图。
+
+## 2026-12-17 异步保存验收
+
+CtAcquisitionTest 使用 --gtest_filter=CtAcquisition.SaveQueue*。覆盖容量与明确放弃、录制冲突重定向、步进 CT 缓存暂停与手动继续、失败保留、双写入线程阻塞时连续采集和十万条虚拟列表。CTSTUDIO_VISUAL_OUT 指向已存在的验收目录以保留列表截图。CTStudio --ui-snapshot 增加保存队列。
+
+
+2026-12-17 采集存储与标定
+
+- CtAcquisitionTest 新增 CaptureFormatsGeometryAndRecording、ExportGroupedDrAndVgAcrossZero、RecoverCompletedExportChecksIndependentGroupMeans。覆盖六种编码、非对称合并、限长队列、独立组平均、文件冲突后恢复、损坏分块拒绝及跨零投影序列。
+- CtOpcMotionTest 的 TrAndLinearSpeedLimitsHaveIndependentUnitsAndMinimum 验证 TR 上限 40，FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion 增加 SZ/DZ 同步后拒绝 TX 和先解除再初始化验证。
+
+2026-12-17 合并后设备恢复与预览
+
+- `CtAcquisitionTest` 新增 `RecoverCalibrationDisconnectWithoutClearingFaultLatch`、`LivePreviewIgnoresFiniteCountAndStopsCleanly`、`LivePreviewStopsDuringPreparationAndCanRestart` 和 `ManualSzDzFollowsOffsetUntilReleased`。模拟设备验证校正中断、锁定重连、重复启动与停止、连续帧计数和同步偏移。
+- `CtOpcMotionTest` 用本地服务验证解除同步后立即清除控制权和耦合反馈。界面使用 Windows 原生平台串行运行 `CtVisualTest`。
+
 快速松开补测：`ReleasedJogIntentCannotStartLateOrAfterParameterWrite` 验证提交前取消时零写入，以及速度参数已写入后取消时无方向启动边沿。
 
 2026-12-17：CtOpcMotion 增加原生点动所选速度、无 GUI 心跳、相对 12 单位、延迟／同会话超时恢复、断线按钮释放与重连零写入、离线 Stop 不重放、独立 TR 速度上下限，以及短生命周期加密通道续期测试。Dock 覆盖四主题和窄尺寸固定停止按钮。Qt6::Test 仅用于此测试目标的鼠标交互；全部使用本地模拟 PLC，不执行现场运动。验证数量见 [本轮记录](../OPCUA_MOTION_REWORK_2026-12-17.md)。本轮新增 28 条中英文翻译，既有登记保留。
@@ -14,7 +64,7 @@
 
 2026-12-08 AEOS 主线集成：新增 `Aeos.RequiresUnlockedEngineerAndKeepsStopAvailable`，验证操作员/锁屏控制拒绝、UI 权限状态、取消不受权限限制、准备中失权后的关束与租约释放。`CtAutoExposureTest` 链接现行应用模块并使用内嵌 SVG；正式测试程序和用例数以本次实际输出为准，不能沿用 2026-12-03 的数量。
 
-AEOS 复审增加 AeosReview 测试组：非单调局部质量/小暗块/非有限帧/位深、外推误排除、Ready 两侧取消竞态、写盘恢复、非标准异常、组合切回、模式改回、复核预算耗尽后的旧标记。原闭环补充应用后真正 Completed、标定范围拒绝外推与自动 pilot/verification 证据检查。实际数量以 [复审记录](../AEOS_REVIEW_2026-12-03.md) 和测试输出为准。
+AEOS 复审（2026-12-03，已闭环归档）增加 AeosReview 测试组：非单调局部质量/小暗块/非有限帧/位深、外推误排除、Ready 两侧取消竞态、写盘恢复、非标准异常、组合切回、模式改回、复核预算耗尽后的旧标记。原闭环补充应用后真正 Completed、标定范围拒绝外推与自动 pilot/verification 证据检查。实际数量以当前测试输出为准。
 
 AEOS UI 闭环补充“源应用结束后档案被替换”的配方交接检查。CtAcquisition.T21 保留 FaultLocked 先锁止的断言，随后有界等待两源实际 OFF，不把状态锁当成异步停机回执。
 

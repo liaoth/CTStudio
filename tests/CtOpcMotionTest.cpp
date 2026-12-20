@@ -192,8 +192,18 @@ public:
     bool wroteHigh(const std::string &n) {std::lock_guard<std::mutex> l(mutex);return std::find(highWrites.begin(),highWrites.end(),n)!=highWrites.end();}
     bool readBoolean(const std::string &n) {std::lock_guard<std::mutex> l(mutex);return boolean(n);}
     std::vector<std::string> writeLog() {std::lock_guard<std::mutex> l(mutex);return writes;}
+    std::size_t gearWrites() {
+        std::lock_guard<std::mutex> l(mutex);
+        return std::count(writes.begin(),writes.end(),"MAIN.GearStart");
+    }
     std::size_t writeCount() {std::lock_guard<std::mutex> l(mutex);return writes.size();}
-    void isolateV() {change("MAIN.GearStart_V",true);change("MAIN.amc_Pc_GearAxisControl_V.AX_GearOut.Done",true);}
+    void setFieldVFeedback() {
+        change("MAIN.GearStart_V",false);
+        change("MAIN.amc_Pc_GearAxisControl_V.AX_GearOut.Done",false);
+        change(".V1_Axis.Status.IoDataInvalid",true);
+        change(".V2_Axis.Status.IoDataInvalid",true);
+        change(".V2_Axis.Status.Coupled",true);
+    }
     void tick() {
         const auto now=SteadyClock::now();
         const double seconds=std::min(0.05,std::chrono::duration<double>(now-previousTick).count());previousTick=now;
@@ -411,10 +421,94 @@ TEST(OpcMotion,DisconnectNeverClaimsStoppedOrReplaysCommand) {
     auto s=motion.snapshot();EXPECT_FALSE(s.plcSafety.motionAllowed());EXPECT_FALSE(s.axis(AxisId::TX)->stopConfirmed);
     EXPECT_FALSE(motion.jogStop(AxisId::TX).ok());
 }
-TEST(OpcMotion,SynchronizationBlockedWithoutVIsolationAndUsesExistingFlagWhenValid) {
-    PlcServer plc;OpcUaMotionController motion(plc.options());ASSERT_TRUE(motion.connect().ok());
-    EXPECT_FALSE(motion.setSzDzCoupling(true,request()).ok());EXPECT_EQ(plc.writeCount(),0u);
-    plc.isolateV();ASSERT_TRUE(eventually([&]{return motion.snapshot().szDzCouplingAvailable;}));
+TEST(OpcMotion,SyncRequiresHealthyZGearAndRejectsExternalOwnership) {
+    PlcServer plc;
+    plc.change("MAIN.amc_Pc_GearAxisControl.AX_GearIn.Error",true);
+    OpcUaMotionController motion(plc.options());
+    ASSERT_TRUE(motion.connect().ok());
+    EXPECT_FALSE(motion.setSzDzCoupling(true,request()).ok());
+    EXPECT_EQ(plc.writeCount(),0u);
+    plc.change("MAIN.amc_Pc_GearAxisControl.AX_GearIn.Error",false);
+    plc.change("MAIN.GearStart",true);
+    // The fixture writes the external command through the same tracked server node.
+    const auto externalWrites=plc.writeCount();
+    ASSERT_TRUE(eventually([&]{return motion.snapshot().szDzCoupled;}));
+    EXPECT_FALSE(motion.setSzDzCoupling(true,request()).ok());
+    EXPECT_FALSE(motion.setSzDzCoupling(false,request()).ok());
+    EXPECT_EQ(plc.writeCount(),externalWrites);
+    EXPECT_TRUE(plc.readBoolean("MAIN.GearStart"));
+}
+TEST(OpcMotion, PreservesGearOnStopDisconnectAndExitAndConfirmsWithoutWriting) {
+    PlcServer plc;
+    plc.setFieldVFeedback();
+    {
+        OpcUaMotionController motion(plc.options());
+        ASSERT_TRUE(motion.connect().ok());
+        ASSERT_TRUE(motion.setSzDzCoupling(true,request()).ok());
+        const auto first=motion.snapshot().connectionEpoch;
+        ASSERT_EQ(plc.gearWrites(),1u);
+        ASSERT_TRUE(motion.stopAll().ok());
+        EXPECT_TRUE(motion.snapshot().szDzCouplingOwned);
+        EXPECT_TRUE(plc.readBoolean("MAIN.GearStart"));
+        ASSERT_TRUE(motion.disconnect().ok());
+        EXPECT_FALSE(motion.snapshot().szDzCouplingOwned);
+        ASSERT_TRUE(motion.connect().ok());
+        ASSERT_TRUE(eventually([&]{return motion.snapshot().szDzConfirmationRequired;}));
+        const auto epoch=motion.snapshot().connectionEpoch;
+        ASSERT_NE(epoch,first);
+        const auto count=plc.writeCount();
+        EXPECT_FALSE(motion.setSzDzCoupling(true,request(),first).ok());
+        EXPECT_FALSE(motion.setSzDzCoupling(false,request()).ok());
+        EXPECT_FALSE(motion.move(AxisId::SZ,0.1,0.5,true,request()).ok());
+        plc.change(".Enable",true);
+        EXPECT_FALSE(motion.setSzDzCoupling(true,request(),epoch).ok());
+        plc.change(".Enable",false);
+        auto confirmed=motion.setSzDzCoupling(true,request(),epoch);
+        ASSERT_TRUE(confirmed.ok())<<confirmed.error.message;
+        EXPECT_EQ(count,plc.writeCount());
+        EXPECT_TRUE(motion.snapshot().szDzCouplingOwned);
+        EXPECT_FALSE(motion.snapshot().szDzConfirmationRequired);
+        EXPECT_FALSE(motion.move(AxisId::DZ,0.1,0.5,true,request()).ok());
+        EXPECT_TRUE(motion.move(AxisId::SZ,0.1,0.5,true,request()).ok());
+    }
+    EXPECT_TRUE(plc.readBoolean("MAIN.GearStart"));
+    EXPECT_EQ(plc.gearWrites(),1u);
+    EXPECT_FALSE(plc.wrote("MAIN.GearStart_V"));
+    EXPECT_FALSE(plc.wrote("MAIN.BrackControl"));
+}
+TEST(OpcMotion, ExistingGearButtonAndFeedbackDiagnostics) {
+    PlcServer plc;
+    plc.change("MAIN.GearStart",true);
+    QTemporaryDir dir;RuntimeOptions options;
+    options.projectRoot=dir.filePath("project").toStdWString();
+    options.motionOpcUa=plc.options();
+    AcquisitionRuntime runtime(options);
+    ASSERT_TRUE(runtime.devices().connectMotionOnly().ok());
+    ASSERT_TRUE(eventually([&]{return runtime.motionAdapter().snapshot().szDzConfirmationRequired;}));
+    ct::MotionControlPanel panel(&runtime);
+    auto *button=panel.findChild<QPushButton *>("MotionSzDzSyncButton");
+    ASSERT_TRUE(button);
+    panel.refreshFromRuntime();
+    EXPECT_FALSE(button->isEnabled());
+    EXPECT_FALSE(button->toolTip().isEmpty());
+    ASSERT_TRUE(runtime.auth().authenticate("engineer","engineer").ok);
+    panel.refreshFromRuntime();
+    EXPECT_TRUE(button->isEnabled())<<button->toolTip().toStdString();
+    EXPECT_TRUE(button->property("confirmExisting").toBool());
+    plc.change("MAIN.amc_Pc_GearAxisControl.AX_GearIn.Error",true);
+    ASSERT_TRUE(eventually([&]{return !runtime.motionAdapter().snapshot().szDzConfirmationRequired;}));
+    panel.refreshFromRuntime();
+    EXPECT_FALSE(button->isEnabled());
+    EXPECT_TRUE(button->toolTip().contains("AX_GearIn.Error"));
+    EXPECT_EQ(plc.gearWrites(),1u);
+}
+TEST(OpcMotion,SynchronizationUsesGearStartWithoutVIsolation) {
+    PlcServer plc;
+    plc.setFieldVFeedback();
+    OpcUaMotionController motion(plc.options());
+    ASSERT_TRUE(motion.connect().ok());
+    ASSERT_TRUE(eventually([&]{return motion.snapshot().szDzCouplingAvailable;}));
+    EXPECT_EQ(plc.writeCount(),0u);
     ASSERT_TRUE(motion.setSzDzCoupling(true,request()).ok());EXPECT_TRUE(motion.snapshot().szDzCoupled);
     EXPECT_FALSE(motion.move(AxisId::DZ,0.1,0.5,true,request()).ok());
     const auto before=motion.snapshot();
@@ -423,7 +517,12 @@ TEST(OpcMotion,SynchronizationBlockedWithoutVIsolationAndUsesExistingFlagWhenVal
     EXPECT_NEAR(motion.snapshot().axis(AxisId::DZ)->position,before.axis(AxisId::DZ)->position+0.1,0.02);
     EXPECT_TRUE(plc.wroteHigh(prefix(10)+"IncPosStart"));
     EXPECT_TRUE(motion.setSzDzCoupling(false,request()).ok());
-    EXPECT_TRUE(plc.readBoolean("MAIN.GearStart_V")); // Retained, never changed by the client.
+    EXPECT_FALSE(motion.snapshot().szDzCouplingOwned);
+    EXPECT_FALSE(motion.snapshot().szDzCoupled);
+    EXPECT_TRUE(plc.wroteHigh("MAIN.GearStart"));
+    EXPECT_FALSE(plc.readBoolean("MAIN.GearStart"));
+    EXPECT_FALSE(plc.wrote("MAIN.GearStart_V"));
+    EXPECT_FALSE(plc.wrote("MAIN.BrackControl"));
 }
 TEST(OpcMotion,GlobalResetDoesNotInventTgNcReset) {
     PlcServer plc;plc.change(".TG_Axis.NcToPlc.ErrorCode",UA_UInt32(17));OpcUaMotionController motion(plc.options());ASSERT_TRUE(motion.connect().ok());
@@ -437,7 +536,12 @@ TEST(OpcMotion,StatusStripShowsUnknownInsteadOfCachedGreen) {
     ct::PlcStatusStrip strip;PlcMotionSafetySnapshot s;s.configured=true;
     s.doorClosed.value=true;s.doorClosed.quality=DataQuality::Fresh;s.doorClosed.updatedAt=SteadyClock::now();strip.setSnapshot(s);
     auto *label=strip.findChild<QLabel *>(QStringLiteral("PlcDoorStatus"));ASSERT_NE(label,nullptr);EXPECT_EQ(label->property("plcState").toString(),QStringLiteral("normal"));
-    s.doorClosed.updatedAt-=std::chrono::seconds(1);strip.setSnapshot(s);EXPECT_EQ(label->property("plcState").toString(),QStringLiteral("unknown"));
+    s.doorClosed.updatedAt=SteadyClock::now()-std::chrono::milliseconds(2000);
+    strip.setSnapshot(s);
+    EXPECT_EQ(label->property("plcState").toString(),QStringLiteral("normal"));
+    s.doorClosed.updatedAt=SteadyClock::now()-std::chrono::milliseconds(2600);
+    strip.setSnapshot(s);
+    EXPECT_EQ(label->property("plcState").toString(),QStringLiteral("unknown"));
 }
 TEST(OpcMotion,ReleasedJogIntentCannotStartLateOrAfterParameterWrite) {
     PlcServer plc;OpcUaMotionController motion(plc.options());ASSERT_TRUE(motion.connect().ok());
@@ -497,8 +601,11 @@ TEST(OpcMotion,TenAxisPanelRendersIndependentStatusesAndSafetyStrip) {
 }
 TEST(OpcMotion,DelayedReadDoesNotDisconnectSessionAndStaleFeedbackIsUnknown) {
     PlcServer plc;OpcUaMotionController motion(plc.options(false));ASSERT_TRUE(motion.connect().ok());
-    const auto epoch=motion.snapshot().connectionEpoch;plc.pauseMs=800;
-    ASSERT_TRUE(eventually([&]{return motion.snapshot().quality!=DataQuality::Fresh;},1600));
+    const auto epoch=motion.snapshot().connectionEpoch;
+    plc.pauseMs=3150;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+    EXPECT_EQ(motion.snapshot().quality,DataQuality::Fresh);
+    ASSERT_TRUE(eventually([&]{return motion.snapshot().quality!=DataQuality::Fresh;},2400));
     EXPECT_EQ(motion.snapshot().connection,ConnectionState::Connected);EXPECT_FALSE(motion.snapshot().plcSafety.motionAllowed());
     ASSERT_TRUE(eventually([&]{return motion.snapshot().quality==DataQuality::Fresh;},2400));
     EXPECT_EQ(motion.snapshot().connectionEpoch,epoch);EXPECT_EQ(plc.writeCount(),0u);
@@ -530,9 +637,10 @@ TEST(OpcMotion,ReadTimeoutRetriesTheSameSessionWithoutAutomaticWrites) {
     EXPECT_EQ(motion.snapshot().connectionEpoch,epoch);EXPECT_EQ(plc.writeCount(),0u);
 }
 TEST(OpcMotion,TrAndLinearSpeedLimitsHaveIndependentUnitsAndMinimum) {
-    PlcServer plc;auto options=plc.options();options.commissioningSpeedLimit=25;options.trSpeedLimitDegPerSecond=25;options.trFullRotationEnabled=true;
-    OpcUaMotionController motion(options);ASSERT_TRUE(motion.connect().ok());EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TR).maxVelocity,25);
-    EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TG).maxVelocity,15.0);ASSERT_TRUE(motion.move(AxisId::TR,0.02,25,true,request()).ok());
+    PlcServer plc;auto options=plc.options();options.commissioningSpeedLimit=25;options.trSpeedLimitDegPerSecond=40;options.trFullRotationEnabled=true;
+    OpcUaMotionController motion(options);ASSERT_TRUE(motion.connect().ok());EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TR).maxVelocity,40);
+    EXPECT_DOUBLE_EQ(motion.axisConfig(AxisId::TG).maxVelocity,15.0);ASSERT_TRUE(motion.move(AxisId::TR,0.02,40,true,request()).ok());
+    EXPECT_FALSE(motion.move(AxisId::TR,0.02,40.01,true,request()).ok());
     EXPECT_FALSE(motion.jogStart(AxisId::TR,1,0.009,request()).ok());ASSERT_TRUE(motion.jogStart(AxisId::TR,1,0.01,request()).ok());
     EXPECT_TRUE(motion.jogStop(AxisId::TR).ok());
 }
@@ -562,7 +670,7 @@ TEST(OpcMotion,DeploymentConfigRejectsPlaintextCredentialsAndSecurityBypassesAto
     motion["commissioningSpeedLimit"]=25;motion["trSpeedLimitDegPerSecond"]=25;motion["trFullRotationEnabled"]=true;load();
     ASSERT_TRUE(loadHardwareConfigFile(path.toStdWString(),options).ok());EXPECT_DOUBLE_EQ(options.motionOpcUa->commissioningSpeedLimit,25);EXPECT_TRUE(options.motionOpcUa->trFullRotationEnabled);
     EXPECT_DOUBLE_EQ(options.motionOpcUa->trSpeedLimitDegPerSecond,25);
-    for(double value:{0.0,25.01}) {motion["trSpeedLimitDegPerSecond"]=value;load();EXPECT_FALSE(loadHardwareConfigFile(path.toStdWString(),options).ok());EXPECT_DOUBLE_EQ(options.motionOpcUa->trSpeedLimitDegPerSecond,25);}
+    for(double value:{0.0,40.01}) {motion["trSpeedLimitDegPerSecond"]=value;load();EXPECT_FALSE(loadHardwareConfigFile(path.toStdWString(),options).ok());EXPECT_DOUBLE_EQ(options.motionOpcUa->trSpeedLimitDegPerSecond,25);}
     motion["trSpeedLimitDegPerSecond"]=25;
     motion["commissioningSpeedLimit"]=25.01;load();EXPECT_FALSE(loadHardwareConfigFile(path.toStdWString(),options).ok());EXPECT_DOUBLE_EQ(options.motionOpcUa->commissioningSpeedLimit,25);
     motion["commissioningSpeedLimit"]=25;motion["trFullRotationEnabled"]="true";load();EXPECT_FALSE(loadHardwareConfigFile(path.toStdWString(),options).ok());EXPECT_TRUE(options.motionOpcUa->trFullRotationEnabled);
@@ -594,23 +702,34 @@ TEST(OpcMotion,PlcSafetyBridgesIntoISafetyMonitorAndTripsXRayGate) {
     EXPECT_TRUE(runtime.devices().evaluateRuntimeSafetyGate().ok());
     EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
 
-    // Opening the PLC cabinet door immediately trips ISafetyMonitor -> FaultLocked
+    // Idle loading inhibits new commands without requiring a reset after the door closes.
     ASSERT_TRUE(runtime.auth().authenticate("engineer","engineer").ok);
-    plc.set("MAIN.DoorClosingSignal",false);
+    plc.change("MAIN.DoorClosingSignal",false);
     ASSERT_TRUE(eventually([&]{return !runtime.safetyAdapter().snapshot().allClear();},1500));
-    ASSERT_TRUE(eventually([&]{return runtime.devices().systemState()==SystemState::FaultLocked;},1500));
-    EXPECT_FALSE(runtime.devices().evaluateRuntimeSafetyGate().ok());
-
-    // Closing door allows explicit FaultReset back to Idle
-    plc.set("MAIN.DoorClosingSignal",true);
-    ASSERT_TRUE(eventually([&]{return runtime.safetyAdapter().snapshot().allClear();},1500));
-    ASSERT_TRUE(runtime.devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_FALSE(runtime.devices().checkRuntimeSafetyGate().ok());
     EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
+    EXPECT_FALSE(runtime.devices().setManualSzDzCoupling(true).ok());
+    EXPECT_FALSE(plc.wroteHigh("MAIN.GearStart"));
+    plc.change("MAIN.DoorClosingSignal",true);
+    ASSERT_TRUE(eventually([&]{return runtime.safetyAdapter().snapshot().allClear();},1500));
+    EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
+    EXPECT_TRUE(runtime.devices().checkRuntimeSafetyGate().ok());
 
-    // Dropping PLC interlockReady (Q_42KA02_1) also trips FaultLocked
-    plc.set(".Q_42KA02_1",false);
+    // Emergency stop must still latch when the door is already open.
+    plc.change("MAIN.DoorClosingSignal",false);
+    ASSERT_TRUE(eventually([&]{return !runtime.safetyAdapter().snapshot().allClear();},1500));
+    plc.change(".Emer_Stop_Ok",false);
     ASSERT_TRUE(eventually([&]{return runtime.devices().systemState()==SystemState::FaultLocked;},1500));
-    plc.set(".Q_42KA02_1",true);
+    plc.change(".Emer_Stop_Ok",true);
+    plc.change("MAIN.DoorClosingSignal",true);
+    ASSERT_TRUE(eventually([&]{return runtime.safetyAdapter().snapshot().allClear();},1500));
+    EXPECT_EQ(runtime.devices().systemState(),SystemState::FaultLocked);
+    ASSERT_TRUE(runtime.devices().resetDeviceFaultsAndRecover().ok());
+
+    // Losing the cabinet interlock with the door closed is not a loading operation.
+    plc.change(".Q_42KA02_1",false);
+    ASSERT_TRUE(eventually([&]{return runtime.devices().systemState()==SystemState::FaultLocked;},1500));
+    plc.change(".Q_42KA02_1",true);
     ASSERT_TRUE(eventually([&]{return runtime.safetyAdapter().snapshot().allClear();},1500));
     ASSERT_TRUE(runtime.devices().resetDeviceFaultsAndRecover().ok());
 
@@ -716,7 +835,13 @@ TEST(OpcMotion,FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion) {
     EXPECT_EQ(runtime.devices().filterChanger()->snapshot().actualSlot,7);
 
     // 2. Simultaneous 4-axis CT Init [FX300PositionInit] @ 10 mm/s
+    plc.setFieldVFeedback();
+    ASSERT_TRUE(eventually([&]{return runtime.motionAdapter().snapshot().szDzCouplingAvailable;}));
+    ASSERT_TRUE(runtime.devices().setManualSzDzCoupling(true).ok());
+    EXPECT_FALSE(runtime.devices().moveAxisRelative(AxisId::TX,0.1,0.5).ok());
     ASSERT_TRUE(runtime.devices().initializeCtPosition().ok());
+    EXPECT_FALSE(plc.readBoolean("MAIN.GearStart"));
+    EXPECT_FALSE(runtime.motionAdapter().snapshot().szDzCoupled);
     const auto postInit=runtime.motionAdapter().snapshot();
     EXPECT_NEAR(postInit.axis(AxisId::DZ)->position,-863.31,0.1);
     EXPECT_NEAR(postInit.axis(AxisId::SZ)->position,-862.01,0.1);
@@ -745,6 +870,94 @@ TEST(OpcMotion,FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion) {
     auto *table=panel.findChild<QTableWidget *>(QStringLiteral("MotionAxesTable"));ASSERT_NE(table,nullptr);
     EXPECT_EQ(table->item(1,2)->text(),QStringLiteral("就绪"));
     EXPECT_EQ(table->item(1,3)->text(),QStringLiteral("正常"));
+}
+TEST(OpcMotion,IdleRealPlcDoorOpenDoesNotFaultLockButEStopAndActiveTaskDo) {
+    PlcServer plc;QTemporaryDir dir;RuntimeOptions options;
+    options.projectRoot=dir.filePath("project").toStdWString();
+    options.hardwareConfigPath=dir.filePath("hardware.json").toStdWString();
+    options.simulatedSourceSettleMs=10;
+    options.motionOpcUa=plc.options();
+    AcquisitionRuntime runtime(options);
+    ASSERT_TRUE(runtime.devices().connectMotionOnly().ok());
+    ASSERT_TRUE(runtime.auth().authenticate("engineer","engineer").ok);
+    ASSERT_TRUE(eventually([&]{
+        const auto s=runtime.devices().safetyMonitor()->snapshot();
+        return !s.identity.simulated && s.doorClosedAndLocked && s.emergencyStopReleased;
+    },2000));
+    EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
+
+    // 1. Opening shielding door while Idle (beam OFF, axes stopped, E-Stop released) blocks new starts WITHOUT latching FaultLocked.
+    plc.change("MAIN.DoorClosingSignal",false);
+    ASSERT_TRUE(eventually([&]{return !runtime.devices().safetyMonitor()->snapshot().doorClosedAndLocked;},2000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
+    EXPECT_FALSE(runtime.devices().evaluateRuntimeSafetyGate().ok());
+
+    // Closing the door restores ready state automatically without requiring Fault Reset.
+    plc.change("MAIN.DoorClosingSignal",true);
+    ASSERT_TRUE(eventually([&]{return runtime.devices().safetyMonitor()->snapshot().doorClosedAndLocked;},2000));
+    EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
+    EXPECT_TRUE(runtime.devices().evaluateRuntimeSafetyGate().ok());
+
+    // 2. Pressing E-Stop ALWAYS latches FaultLocked immediately even when Idle.
+    plc.change(".Emer_Stop_Ok",false);
+    ASSERT_TRUE(eventually([&]{return runtime.devices().systemState()==SystemState::FaultLocked;},2000));
+    plc.change(".Emer_Stop_Ok",true);
+    ASSERT_TRUE(eventually([&]{return runtime.devices().safetyMonitor()->snapshot().emergencyStopReleased;},2000));
+    ASSERT_TRUE(runtime.devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
+
+    // 3. Opening shielding door while X-ray is active MUST immediately latch FaultLocked and shut beam off.
+    ASSERT_TRUE(runtime.devices().runSourceMaintenance(SourceId::S300,SourceMaintenanceKind::StartUp).ok());
+    ASSERT_TRUE(runtime.devices().manualSourceXRayOn(SourceId::S300).ok());
+    plc.change("MAIN.DoorClosingSignal",false);
+    ASSERT_TRUE(eventually([&]{return runtime.devices().systemState()==SystemState::FaultLocked;},2000));
+    EXPECT_TRUE(runtime.s300().snapshot().confirmedXRayOff());
+    plc.change("MAIN.DoorClosingSignal",true);
+    ASSERT_TRUE(eventually([&]{return runtime.devices().safetyMonitor()->snapshot().doorClosedAndLocked;},2000));
+    ASSERT_TRUE(runtime.devices().resetDeviceFaultsAndRecover().ok());
+    EXPECT_EQ(runtime.devices().systemState(),SystemState::Idle);
+}
+
+TEST(OpcMotion,AuditRegressionJogInterlockDropAndCancelledMoveStop) {
+    PlcServer plc;QTemporaryDir dir;RuntimeOptions options;
+    options.projectRoot=dir.filePath("project").toStdWString();
+    options.hardwareConfigPath=dir.filePath("hardware.json").toStdWString();
+    options.motionOpcUa=plc.options();
+    AcquisitionRuntime runtime(options);
+    ASSERT_TRUE(runtime.devices().connectMotionOnly().ok());
+    ASSERT_TRUE(runtime.auth().authenticate("engineer","engineer").ok);
+    ASSERT_TRUE(eventually([&]{
+        const auto s=runtime.motionAdapter().snapshot();
+        return s.connection==ConnectionState::Connected&&s.plcSafety.motionAllowed();
+    },2000));
+
+    // A3-1: Dropping safety interlock during active connected native jog triggers watchdog stop
+    ASSERT_TRUE(runtime.devices().jogAxisStart(AxisId::TX,+1,0.5).ok());
+    ASSERT_TRUE(eventually([&]{return plc.readBoolean(prefix(1)+"Jog_F");},1000));
+    plc.change(".Q_42KA02_1",false);
+    ASSERT_TRUE(eventually([&]{return !plc.readBoolean(prefix(1)+"Jog_F")&&!runtime.motionAdapter().snapshot().axis(AxisId::TX)->moving;},2000));
+    plc.change(".Q_42KA02_1",true);
+    ASSERT_TRUE(eventually([&]{return runtime.motionAdapter().snapshot().plcSafety.motionAllowed();},2000));
+    ASSERT_TRUE(runtime.devices().resetDeviceFaultsAndRecover().ok());
+
+    // A3-2: Cancelled absolute move always issues stop() and leaves start bits cleared
+    std::atomic<bool> cancelFlag{false};
+    DeviceLease lease{};
+    ASSERT_TRUE(runtime.devices().acquireLease("opc-cancel-test",SystemState::Idle,true,false,false,&lease).ok());
+    CommandRequest req{1,"MOTION","cancel-move",lease};
+    req.isCanceled=[&]{return cancelFlag.load(std::memory_order_acquire);};
+    auto moveFut=std::async(std::launch::async,[&]{
+        return runtime.motionAdapter().moveAbsolute(AxisId::TX,-50.0,0.5,req);
+    });
+    ASSERT_TRUE(eventually([&]{return runtime.motionAdapter().snapshot().axis(AxisId::TX)->moving;},1500));
+    cancelFlag.store(true,std::memory_order_release);
+    const auto moveRes=moveFut.get();
+    EXPECT_FALSE(moveRes.ok());
+    EXPECT_FALSE(plc.readBoolean(prefix(1)+"AbsPosStart"));
+    EXPECT_FALSE(plc.readBoolean(prefix(1)+"Axis_stop"));
+    EXPECT_TRUE(eventually([&]{return !runtime.motionAdapter().snapshot().axis(AxisId::TX)->moving;},1500));
+    runtime.devices().releaseLease(lease.leaseId,SystemState::Idle);
 }
 } // namespace
 
