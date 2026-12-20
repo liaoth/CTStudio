@@ -586,7 +586,7 @@ TEST(OpcMotion,TenAxisPanelRendersIndependentStatusesAndSafetyStrip) {
     ASSERT_TRUE(eventually([&]{return !runtime.motionAdapter().snapshot().plcSafety.doorClosed.normal();}));panel.refreshFromRuntime();
     EXPECT_EQ(door->property("plcState").toString(),QStringLiteral("abnormal"));EXPECT_TRUE(table->item(1,2)->text().contains(QStringLiteral("故障")));
     EXPECT_TRUE(table->item(1,2)->toolTip().contains(QStringLiteral("未回零")));
-    const QString out=qEnvironmentVariable("CTSTUDIO_VISUAL_OUT",QStringLiteral("E:/CTStudio-Dev/acceptance/opc-rework-ui"));QDir().mkpath(out);
+    const QString out=qEnvironmentVariable("CTSTUDIO_VISUAL_OUT",QDir::tempPath()+QStringLiteral("/ctstudio-opc-rework-ui"));QDir().mkpath(out);
     const int oldMode=ct::ui::ThemeManager::instance().mode();
     for(int mode:{1,2,3,4}) {
         ct::ui::ThemeManager::instance().setMode(mode);QApplication::processEvents();panel.refreshFromRuntime();

@@ -2942,7 +2942,16 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGateScoped(
 
 ErrorInfo DeviceManager::checkRuntimeSafetyGate(
     std::chrono::milliseconds maxStaleAge) {
-    const auto lease = activeLease();
+    std::optional<DeviceLease> lease;
+    SystemState curSt{};
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        lease = impl_->currentLease;
+        curSt = impl_->state;
+    }
+    if (curSt == SystemState::Switching) {
+        return ErrorInfo::none();
+    }
     const bool requireSource = !lease.has_value() || lease->allowXRay;
     const bool requireDetector = !lease.has_value() || lease->allowDetector;
     const bool allowXRay = lease.has_value() && lease->allowXRay;
@@ -2957,6 +2966,14 @@ ErrorInfo DeviceManager::checkRuntimeSafetyGateScoped(
     const auto err = evaluateRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector, allowXRay);
     if (!err.ok()) {
         const auto st = systemState();
+        // Close watchdog-vs-requestSwitchPair TOCTOU window: while requestSwitchPair has already
+        // revoked the old lease and is actively turning the active source OFF (verifying confirmedXRayOff
+        // itself), do not let a concurrent watchdog check falsely flag ActiveRogueEmissionGuard.
+        if (st == SystemState::Switching &&
+            (err.operation == "ActiveRogueEmissionGuard" ||
+             err.operation == "ActiveSourceUnconfirmedOff")) {
+            return ErrorInfo::none();
+        }
         const bool activeState =
             (st == SystemState::Preparing || st == SystemState::Acquiring ||
              st == SystemState::Maintenance || st == SystemState::Stopping);

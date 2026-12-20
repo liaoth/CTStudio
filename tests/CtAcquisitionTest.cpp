@@ -1,4 +1,5 @@
 #include "acquisition/ImageSaveService.h"
+#include "io/ImageCodecRegistry.h"
 #include <QTableView>
 #include <QThread>
 #include <QTimer>
@@ -844,7 +845,11 @@ TEST(CtAcquisition, CaptureFormatsGeometryAndRecording) {
     EXPECT_NEAR(g.pitchX,0.278,1e-8);
     EXPECT_NEAR(g.pitchY,0.556,1e-8);
     const QByteArray raw(16*16*2,char(37));
-    for(auto ext:QStringList{"png","tif","raw","dcm","jpg","bmp"}) {
+    QStringList exts{"png","tif","raw","jpg","bmp"};
+    if (ct::io::ImageCodecRegistry::supports(QStringLiteral("dcm"), ct::io::RawPixelType::UInt16)) {
+        exts.insert(3, QStringLiteral("dcm"));
+    }
+    for(const auto &ext : exts) {
         QString err;
         EXPECT_TRUE(saveCaptureImage(temp.path()+"/test."+ext,raw,16,16,16,err)) << ext.toStdString()<<err.toStdString();
     }

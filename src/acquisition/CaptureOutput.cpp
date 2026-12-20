@@ -151,18 +151,35 @@ bool saveCaptureImage(const QString &path, const QByteArray &bytes, int w, int h
             return false;
         if (ext == "tif") {
             io::LoadedCtImage check;
-            if (!io::ImageCodecRegistry::readTiff(tmp, &check, 0) || !check.native ||
-                !check.native->nativeDataPtr() || check.native->type != io::RawPixelType::UInt16) {
+            QString loadErr;
+            const bool loaded = io::ImageCodecRegistry::readTiff(tmp, &check, 0) ||
+                                io::loadCtImageFile(tmp, &check, &loadErr, 0);
+            if (!loaded) {
                 err = "TIFF 回读失败";
                 return false;
             }
-            const auto *data = static_cast<const char *>(check.native->nativeDataPtr());
-            for (int i = 0; i < h; ++i)
-                if (memcmp(data + i * check.native->nativeRowStrideBytes(),
-                           bytes.constData() + qint64(i) * w * 2, w * 2)) {
-                    err = "TIFF 像素校验失败";
-                    return false;
-                }
+            if (check.native && check.native->nativeDataPtr() &&
+                check.native->type == io::RawPixelType::UInt16) {
+                const auto *data = static_cast<const char *>(check.native->nativeDataPtr());
+                for (int i = 0; i < h; ++i)
+                    if (memcmp(data + i * check.native->nativeRowStrideBytes(),
+                               bytes.constData() + qint64(i) * w * 2, w * 2)) {
+                        err = "TIFF 像素校验失败";
+                        return false;
+                    }
+            } else if (!check.image.isNull() &&
+                       check.image.format() == QImage::Format_Grayscale16 &&
+                       check.image.width() == w && check.image.height() == h) {
+                for (int i = 0; i < h; ++i)
+                    if (memcmp(check.image.constScanLine(i),
+                               bytes.constData() + qint64(i) * w * 2, w * 2)) {
+                        err = "TIFF 像素校验失败";
+                        return false;
+                    }
+            } else {
+                err = "TIFF 回读失败";
+                return false;
+            }
         }
         if (ext == "raw") {
             QFile f(tmp);
