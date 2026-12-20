@@ -37,6 +37,7 @@ namespace ct { QWidget *makeSaveQueuePanel(); }
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTemporaryDir>
+#include <QTranslator>
 
 #include <gtest/gtest.h>
 
@@ -5477,6 +5478,291 @@ TEST(CtAcquisition, Pr10ReviewR2_P1_1_DiscardOnExitCommittedOnceOnlyAfterConfirm
         {},
         /*drainImageRuntime=*/false);
     EXPECT_EQ(coordinator.discardCommitCount(), 1);
+}
+
+TEST(CtAcquisition, Pr10ReviewR3_P0_FailureAlertFiresImmediatelyDuringOpenPromptAndInvalidatesStaleCallback) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+
+    constexpr quint64 GiB = 1ULL << 30;
+    ImageSaveService svc(64);
+    svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
+
+    QWidget dummyWin;
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr, &svc);
+
+    // Case A: Beam-off failure arrives while document-precheck prompt is STILL open -> alert MUST fire
+    // immediately BEFORE prompt completes, and subsequent stale Cancel callback MUST NOT re-alert/close/discard!
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+    {
+        std::function<void(bool)> pendingPrecheckDone;
+        int alertCount = 0;
+        int drainCalls = 0;
+        bool finishCalled = false;
+        ct::ExitHardwareStopReport lastReport;
+
+        coordinator.beginExit(
+            &dummyWin,
+            false,
+            [&](std::function<void(bool)> done) {
+                // Keep modal precheck open without calling done yet!
+                pendingPrecheckDone = std::move(done);
+            },
+            [&](bool &discard) {
+                ++drainCalls;
+                discard = true;
+                return true;
+            },
+            [&](const ct::ExitHardwareStopReport &rep) {
+                ++alertCount;
+                lastReport = rep;
+            },
+            [&]() { finishCalled = true; },
+            {},
+            /*drainImageRuntime=*/false);
+
+        ASSERT_TRUE(static_cast<bool>(pendingPrecheckDone));
+        // Pump Qt event loop while prompt has NOT returned -> alert MUST fire immediately!
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (alertCount == 0 && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_EQ(alertCount, 1);
+        EXPECT_FALSE(lastReport.beamOffResult.ok());
+        EXPECT_FALSE(coordinator.isShutdownVerified());
+        EXPECT_FALSE(finishCalled);
+        EXPECT_FALSE(svc.discarding());
+        EXPECT_EQ(coordinator.discardCommitCount(), 0);
+        EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+
+        // Stale Cancel after prompt eventually closes -> MUST NOT duplicate alert, close, or discard!
+        pendingPrecheckDone(false);
+        QApplication::processEvents();
+        EXPECT_EQ(alertCount, 1);
+        EXPECT_EQ(drainCalls, 0);
+        EXPECT_FALSE(finishCalled);
+        EXPECT_FALSE(coordinator.isShutdownVerified());
+        EXPECT_FALSE(svc.discarding());
+        EXPECT_EQ(coordinator.discardCommitCount(), 0);
+    }
+
+    // Case B: Motion-stop failure arrives while prompt is STILL open -> stale Continue(true) MUST NOT
+    // run drainSaveQueue, discard, close, or duplicate the alert!
+    env.rt->s300().injectUnconfirmedXRayOff(false);
+    ASSERT_TRUE(env.rt->devices().emergencyStopAll("ClearS300BeforeCaseB").ok());
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
+    env.homeRequiredAxes();
+    env.rt->motionAdapter().injectUnconfirmedStop(true);
+    auto clearMotionFault = qScopeGuard([&]() { env.rt->motionAdapter().injectUnconfirmedStop(false); });
+    {
+        std::function<void(bool)> pendingPrecheckDone;
+        int alertCount = 0;
+        int drainCalls = 0;
+        bool finishCalled = false;
+        ct::ExitHardwareStopReport lastReport;
+
+        coordinator.beginExit(
+            &dummyWin,
+            false,
+            [&](std::function<void(bool)> done) {
+                pendingPrecheckDone = std::move(done);
+            },
+            [&](bool &discard) {
+                ++drainCalls;
+                discard = true;
+                return true;
+            },
+            [&](const ct::ExitHardwareStopReport &rep) {
+                ++alertCount;
+                lastReport = rep;
+            },
+            [&]() { finishCalled = true; },
+            {},
+            /*drainImageRuntime=*/false);
+
+        ASSERT_TRUE(static_cast<bool>(pendingPrecheckDone));
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (alertCount == 0 && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_EQ(alertCount, 1);
+        EXPECT_FALSE(lastReport.motionStopResult.ok());
+        EXPECT_FALSE(finishCalled);
+        EXPECT_FALSE(coordinator.isShutdownVerified());
+
+        // Stale Continue(true) MUST be ignored completely!
+        pendingPrecheckDone(true);
+        QApplication::processEvents();
+        EXPECT_EQ(alertCount, 1);
+        EXPECT_EQ(drainCalls, 0);
+        EXPECT_FALSE(finishCalled);
+        EXPECT_FALSE(coordinator.isShutdownVerified());
+        EXPECT_FALSE(svc.discarding());
+        EXPECT_EQ(coordinator.discardCommitCount(), 0);
+    }
+}
+
+TEST(CtAcquisition, Pr10ReviewR3_P1_ActiveCaptureWorkerTimeoutBlocksExitUntilReleasedAndCleansOnce) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+
+    workbench::ApplicationInfo appInfo{QStringLiteral("CTStudioTest"), QStringLiteral("CTStudioTest"),
+                                       QStringLiteral("CTStudioTest"), QStringLiteral("1.0")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    QImage sample(32, 32, QImage::Format_Grayscale16);
+    sample.fill(777);
+    ASSERT_FALSE(images.openInMemoryResultImage(sample, QStringLiteral("ActiveWorkerDoc")).isEmpty());
+    ASSERT_TRUE(images.hasDirtyDocuments());
+
+    constexpr quint64 GiB = 1ULL << 30;
+    ImageSaveService svc(64);
+    svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
+
+    // Start DetectorDirectSession and block its worker thread inside previewCallback on a barrier!
+    std::promise<void> workerBlocked;
+    auto workerBlockedFut = workerBlocked.get_future();
+    std::promise<void> releaseWorker;
+    auto releaseWorkerFut = releaseWorker.get_future().share();
+    std::atomic<bool> blockedSignaled{false};
+    env.rt->detectorDirect().setPreviewCallback([&](PreviewImagePacket) {
+        if (!blockedSignaled.exchange(true, std::memory_order_acq_rel)) {
+            workerBlocked.set_value();
+        }
+        releaseWorkerFut.wait();
+    });
+    auto clearPreviewCb = qScopeGuard([&]() {
+        if (!blockedSignaled.exchange(true, std::memory_order_acq_rel)) {
+            workerBlocked.set_value();
+        }
+        try { releaseWorker.set_value(); } catch (...) {}
+        env.rt->detectorDirect().setPreviewCallback({});
+        (void)env.rt->detectorDirect().waitUntilIdle(std::chrono::seconds(3));
+    });
+
+    DetectorConfigureParams detCfg;
+    detCfg.modeId = 0;
+    detCfg.rateHz = 10.0;
+    detCfg.targetCount = 0;
+    detCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(env.rt->detectorDirect().startCapture(DetectorId::D4343, detCfg, "R3-P1").ok());
+    ASSERT_EQ(workerBlockedFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, &images, &svc);
+    coordinator.setWorkerWaitTimeoutsForTest(std::chrono::milliseconds(200),
+                                             std::chrono::milliseconds(150));
+
+    // Attempt 1: Hardware stops cleanly, BUT DetectorDirectSession worker stays blocked past timeout!
+    // Must block exit, NOT discard, NOT set shutdownVerified, and report unfinished task name!
+    bool alertShown = false;
+    bool finishCalled = false;
+    ct::ExitHardwareStopReport lastReport;
+    coordinator.beginExit(
+        shell.window(),
+        true,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &rep) {
+            alertShown = true;
+            lastReport = rep;
+        },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!alertShown && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_TRUE(alertShown);
+    EXPECT_TRUE(lastReport.hardwareStoppedOk());
+    EXPECT_FALSE(lastReport.workersFinishedOk());
+    EXPECT_FALSE(lastReport.detectorDirectWorkerFinished);
+    EXPECT_NE(lastReport.unfinishedTasksDetail.find("DetectorDirectSession"), std::string::npos);
+    EXPECT_FALSE(finishCalled);
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 0);
+    EXPECT_TRUE(images.hasDirtyDocuments());
+
+    // Release blocked capture worker, wait for idle, and retry exit -> succeeds & cleans up strictly ONCE!
+    releaseWorker.set_value();
+    ASSERT_TRUE(env.rt->detectorDirect().waitUntilIdle(std::chrono::seconds(3)));
+    alertShown = false;
+    finishCalled = false;
+    coordinator.beginExit(
+        shell.window(),
+        false,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &) { alertShown = true; },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!finishCalled && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_FALSE(alertShown);
+    EXPECT_TRUE(finishCalled);
+    EXPECT_TRUE(coordinator.isShutdownVerified());
+    EXPECT_TRUE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 1);
+    EXPECT_FALSE(images.hasDirtyDocuments());
+}
+
+TEST(CtAcquisition, Pr10ReviewR3_P1_UnsavedExitPromptTextMatchesSafeStopPolicyInZhAndEn) {
+    // Verify real ImageModule prompt summary for ApplicationExit in BOTH en_US and zh_CN compiled catalogs!
+    {
+        QTranslator enTr;
+        ASSERT_TRUE(enTr.load(QStringLiteral(":/ct/i18n/ctstudio_en_US.qm")));
+        QCoreApplication::installTranslator(&enTr);
+        auto removeEn = qScopeGuard([&]() { QCoreApplication::removeTranslator(&enTr); });
+
+        const QString enText = ct::ImageModule::unsavedPromptSummaryForReason(
+            workbench::DocumentCloseReason::ApplicationExit);
+        EXPECT_FALSE(enText.contains(QStringLiteral("stopping equipment"), Qt::CaseInsensitive))
+            << enText.toStdString();
+        EXPECT_TRUE(enText.contains(QStringLiteral("aborts closing"), Qt::CaseInsensitive))
+            << enText.toStdString();
+        EXPECT_TRUE(enText.contains(QStringLiteral("safety stop"), Qt::CaseInsensitive))
+            << enText.toStdString();
+        EXPECT_TRUE(enText.contains(QStringLiteral("will not auto-resume"), Qt::CaseInsensitive))
+            << enText.toStdString();
+    }
+    {
+        QTranslator zhTr;
+        ASSERT_TRUE(zhTr.load(QStringLiteral(":/ct/i18n/ctstudio_zh_CN.qm")));
+        QCoreApplication::installTranslator(&zhTr);
+        auto removeZh = qScopeGuard([&]() { QCoreApplication::removeTranslator(&zhTr); });
+
+        const QString zhText = ct::ImageModule::unsavedPromptSummaryForReason(
+            workbench::DocumentCloseReason::ApplicationExit);
+        EXPECT_FALSE(zhText.contains(QStringLiteral("不会关闭软件或停机")))
+            << zhText.toStdString();
+        EXPECT_TRUE(zhText.contains(QStringLiteral("仅中止退出")))
+            << zhText.toStdString();
+        EXPECT_TRUE(zhText.contains(QStringLiteral("继续")))
+            << zhText.toStdString();
+        EXPECT_TRUE(zhText.contains(QStringLiteral("不会自动恢复")))
+            << zhText.toStdString();
+    }
 }
 
 } // namespace

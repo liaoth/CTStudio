@@ -790,10 +790,34 @@ int main(int argc, char *argv[]) {
         };
         callbacks.showSafetyAlert = [winGuard, &shell, &explicitQuitRequested](const ct::ExitHardwareStopReport &report) {
             explicitQuitRequested = false;
+            const bool hwOk = report.hardwareStoppedOk();
+            const bool workersOk = report.workersFinishedOk();
+            const QString unfinished = QString::fromUtf8(report.unfinishedTasksDetail.c_str());
+            if (hwOk && !workersOk) {
+                shell.showStatusMessage(
+                    QCoreApplication::translate("CtStudio", "Exit blocked: active capture task (%1) has not finished yet; wait and retry")
+                        .arg(unfinished),
+                    true, 10000);
+                if (!winGuard) return;
+                QMessageBox::warning(
+                    winGuard,
+                    QCoreApplication::translate("CtStudio", "Exit Blocked — Capture Task Still Active"),
+                    QCoreApplication::translate(
+                        "CtStudio",
+                        "Hardware beam-off and motion stop are confirmed, but active capture worker(s) did not finish before timeout:\n"
+                        "Unfinished tasks: %1\n\n"
+                        "Final cleanup and application exit are blocked to prevent interrupting active capture threads. "
+                        "Please wait for the task to finish and retry closing.")
+                        .arg(unfinished));
+                return;
+            }
             shell.showStatusMessage(
                 QCoreApplication::translate("CtStudio", "Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry"),
                 true, 10000);
             if (!winGuard) return;
+            const QString workerStatus = workersOk
+                ? QCoreApplication::translate("CtStudio", "Stopped")
+                : QCoreApplication::translate("CtStudio", "Still active (%1)").arg(unfinished);
             QMessageBox::critical(
                 winGuard,
                 QCoreApplication::translate("CtStudio", "Field Hardware Safety Alert"),
@@ -801,13 +825,14 @@ int main(int argc, char *argv[]) {
                     "CtStudio",
                     "Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!\n"
                     "Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!\n\n"
-                    "Beam-off status: %1\nMotion status: %2")
+                    "Beam-off status: %1\nMotion status: %2\nCapture workers: %3")
                     .arg(report.beamOffResult.ok()
                              ? QCoreApplication::translate("CtStudio", "Confirmed OFF")
                              : QString::fromUtf8(report.beamOffResult.error.message.c_str()),
                          report.motionStopResult.ok()
                              ? QCoreApplication::translate("CtStudio", "Confirmed Stopped")
-                             : QString::fromUtf8(report.motionStopResult.error.message.c_str())));
+                             : QString::fromUtf8(report.motionStopResult.error.message.c_str()),
+                         workerStatus));
         };
         callbacks.finishExit = [winGuard]() {
             if (winGuard) {

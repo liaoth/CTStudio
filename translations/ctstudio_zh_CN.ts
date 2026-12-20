@@ -3086,8 +3086,44 @@ Motion status: %2</source>
         <translation>浮动窗口包含未保存的图像修改，保存始终写入当前工作像素且不覆盖源文件。</translation>
     </message>
     <message>
-        <source>The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.</source>
-        <translation>以下图像存在未保存修改。取消或保存失败将中止退出，不会关闭软件或停机。</translation>
+        <source>The following images have unsaved edits. Canceling or save failure aborts closing the application only; hardware safety stop already initiated will continue and equipment will not auto-resume.</source>
+        <translation>以下图像存在未保存修改。取消或保存失败仅中止退出软件；已发起的硬件安全停止将继续完成，设备不会自动恢复运行。</translation>
+    </message>
+    <message>
+        <source>Exit blocked: active capture task (%1) has not finished yet; wait and retry</source>
+        <translation>退出已阻止：活动采集任务（%1）尚未结束，请等待任务结束后重试</translation>
+    </message>
+    <message>
+        <source>Exit Blocked — Capture Task Still Active</source>
+        <translation>退出已阻止 — 采集任务尚未结束</translation>
+    </message>
+    <message>
+        <source>Hardware beam-off and motion stop are confirmed, but active capture worker(s) did not finish before timeout:
+Unfinished tasks: %1
+
+Final cleanup and application exit are blocked to prevent interrupting active capture threads. Please wait for the task to finish and retry closing.</source>
+        <translation>硬件关束与停轴已确认，但活动采集工作线程在超时前尚未结束：
+未结束任务：%1
+
+已阻止最终清理与退出软件，以避免中断在途采集线程。请等待任务结束后重新关闭。</translation>
+    </message>
+    <message>
+        <source>Still active (%1)</source>
+        <translation>仍活动（%1）</translation>
+    </message>
+    <message>
+        <source>Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!
+Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
+
+Beam-off status: %1
+Motion status: %2
+Capture workers: %3</source>
+        <translation>无法通过硬件反馈确认双射线源已关束且所有运动轴已停止！
+已阻止不安全退出，请立即检查硬件急停、安全联锁与高压机柜！
+
+关束状态：%1
+运动状态：%2
+采集线程：%3</translation>
     </message>
     <message>
         <source>This window has unsaved pixel edits; opening a new image here will discard them.</source>

@@ -5,10 +5,12 @@
 #include <QPointer>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -29,12 +31,21 @@ class DeviceModule;
 class ImageModule;
 
 struct ExitHardwareStopReport {
-    bool ok() const noexcept {
+    bool hardwareStoppedOk() const noexcept {
         return emergencyStopResult.ok() && beamOffResult.ok() && motionStopResult.ok();
+    }
+    bool workersFinishedOk() const noexcept {
+        return acquisitionWorkerFinished && detectorDirectWorkerFinished;
+    }
+    bool ok() const noexcept {
+        return hardwareStoppedOk() && workersFinishedOk();
     }
     acq::CommandResult emergencyStopResult = acq::CommandResult::success();
     acq::CommandResult beamOffResult = acq::CommandResult::success();
     acq::CommandResult motionStopResult = acq::CommandResult::success();
+    bool acquisitionWorkerFinished = true;
+    bool detectorDirectWorkerFinished = true;
+    std::string unfinishedTasksDetail;
 };
 
 // Safe-exit coordinator shared by src/main.cpp and automated regression tests:
@@ -101,6 +112,11 @@ public:
     bool isHardwareStopInFlight() const noexcept { return hwStopRunning_.load(std::memory_order_acquire); }
     bool hasHardwareStopStarted() const noexcept { return hwStopStarted_.load(std::memory_order_acquire); }
     int discardCommitCount() const noexcept { return discardCommitCount_.load(std::memory_order_acquire); }
+    void setWorkerWaitTimeoutsForTest(std::chrono::milliseconds acqTimeout,
+                                      std::chrono::milliseconds detDirectTimeout) noexcept {
+        acquisitionWaitTimeout_ = acqTimeout;
+        detectorDirectWaitTimeout_ = detDirectTimeout;
+    }
     void waitForBackgroundWorkers();
 
 private:
@@ -134,6 +150,8 @@ private:
     std::atomic<bool> hwStopStarted_{false};
     std::atomic<bool> discardCommitted_{false};
     std::atomic<int> discardCommitCount_{0};
+    std::chrono::milliseconds acquisitionWaitTimeout_{5000};
+    std::chrono::milliseconds detectorDirectWaitTimeout_{3000};
 
     // UI-thread state for current exit attempt & pending stop report
     std::uint64_t exitAttemptGen_ = 0;

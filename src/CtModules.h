@@ -77,6 +77,7 @@ public:
     ImageWindow *createFrozenSnapshotFromLive(ImageWindow *liveWindow);
     bool hasDirtyDocuments() const;
     void discardTransientMemoryDocumentsForExit();
+    static QString unsavedPromptSummaryForReason(workbench::DocumentCloseReason reason);
 
     // Test hooks for deterministic automated close/save verification without modal dialogs
     std::function<UnsavedPromptResult(const std::vector<UnsavedDocumentEntry> &,

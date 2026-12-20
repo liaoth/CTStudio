@@ -1067,6 +1067,37 @@ void ImageModule::discardTransientMemoryDocumentsForExit() {
     onUnsavedPromptOverride = std::move(prevGuard);
 }
 
+QString ImageModule::unsavedPromptSummaryForReason(workbench::DocumentCloseReason reason) {
+    switch (reason) {
+    case workbench::DocumentCloseReason::ApplicationExit:
+        return QCoreApplication::translate(
+            "CtStudio",
+            "The following images have unsaved edits. Canceling or save failure aborts closing the application only; "
+            "hardware safety stop already initiated will continue and equipment will not auto-resume.");
+    case workbench::DocumentCloseReason::ReplaceLayout:
+        return QCoreApplication::translate(
+            "CtStudio",
+            "Restoring the layout will replace currently open image windows. Canceling or save failure will keep current windows.");
+    case workbench::DocumentCloseReason::ResetLayout:
+        return QCoreApplication::translate(
+            "CtStudio",
+            "Restoring default layout will close current image windows. Canceling or save failure will abort reset.");
+    case workbench::DocumentCloseReason::FloatingWindow:
+        return QCoreApplication::translate(
+            "CtStudio",
+            "The floating window contains unsaved image edits. Saving always writes working pixels and never overwrites source files.");
+    case workbench::DocumentCloseReason::BatchDocuments:
+        return QCoreApplication::translate(
+            "CtStudio",
+            "Checked images will be saved losslessly in order and verified before closing; any cancel or failure aborts closing (already saved files are kept).");
+    case workbench::DocumentCloseReason::SingleDocument:
+    default:
+        return QCoreApplication::translate(
+            "CtStudio",
+            "Current image has unsaved pixel edits. Saving always writes working pixels and never overwrites source files.");
+    }
+}
+
 void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &request,
                                         std::function<void(bool proceed)> finish) {
     struct TargetSnapshot {
@@ -1129,34 +1160,28 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
     }
 
     QString ctxTitle;
-    QString ctxSummary;
     switch (request.reason) {
     case workbench::DocumentCloseReason::ApplicationExit:
         ctxTitle = QCoreApplication::translate("CtStudio", "Save Unsaved Images Before Exit");
-        ctxSummary = QCoreApplication::translate("CtStudio", "The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.");
         break;
     case workbench::DocumentCloseReason::ReplaceLayout:
         ctxTitle = QCoreApplication::translate("CtStudio", "Save Unsaved Images Before Restoring Layout");
-        ctxSummary = QCoreApplication::translate("CtStudio", "Restoring the layout will replace currently open image windows. Canceling or save failure will keep current windows.");
         break;
     case workbench::DocumentCloseReason::ResetLayout:
         ctxTitle = QCoreApplication::translate("CtStudio", "Save Unsaved Images Before Resetting Layout");
-        ctxSummary = QCoreApplication::translate("CtStudio", "Restoring default layout will close current image windows. Canceling or save failure will abort reset.");
         break;
     case workbench::DocumentCloseReason::FloatingWindow:
         ctxTitle = QCoreApplication::translate("CtStudio", "Save Changes Before Closing Floating Window");
-        ctxSummary = QCoreApplication::translate("CtStudio", "The floating window contains unsaved image edits. Saving always writes working pixels and never overwrites source files.");
         break;
     case workbench::DocumentCloseReason::BatchDocuments:
         ctxTitle = QCoreApplication::translate("CtStudio", "Save Changes Before Batch Closing Images");
-        ctxSummary = QCoreApplication::translate("CtStudio", "Checked images will be saved losslessly in order and verified before closing; any cancel or failure aborts closing (already saved files are kept).");
         break;
     case workbench::DocumentCloseReason::SingleDocument:
     default:
         ctxTitle = QCoreApplication::translate("CtStudio", "Save Changes Before Closing Image");
-        ctxSummary = QCoreApplication::translate("CtStudio", "Current image has unsaved pixel edits. Saving always writes working pixels and never overwrites source files.");
         break;
     }
+    const QString ctxSummary = unsavedPromptSummaryForReason(request.reason);
 
     UnsavedPromptResult promptRes;
     if (onUnsavedPromptOverride) {

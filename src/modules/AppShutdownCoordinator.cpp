@@ -122,20 +122,15 @@ void AppShutdownCoordinator::startHardwareStopIfNeeded(bool wasRunning) {
     hwStopStarted_.store(true, std::memory_order_release);
 
     auto alive = alive_;
+    const auto acqTimeout = acquisitionWaitTimeout_;
+    const auto detTimeout = detectorDirectWaitTimeout_;
     WorkerSlot slot;
     auto finishedFlag = slot.finished;
-    slot.thread = std::thread([this, alive, finishedFlag, stopGen, wasRunning]() {
+    slot.thread = std::thread([this, alive, finishedFlag, stopGen, wasRunning, acqTimeout, detTimeout]() {
         ExitHardwareStopReport report;
         report.emergencyStopResult = runtime_.devices().emergencyStopAll("Operator closed CTStudio");
         if (runtime_.s300().snapshot().maintenanceActive) {
             (void)runtime_.devices().cancelSourceMaintenance(acq::SourceId::S300);
-        }
-        if (wasRunning || runtime_.acquisition().isRunningOrPaused()) {
-            runtime_.acquisition().requestStopOrAbort("Operator closed CTStudio");
-            (void)runtime_.acquisition().waitForCurrentRun(std::chrono::milliseconds(5000));
-        }
-        if (runtime_.detectorDirect().isActive()) {
-            (void)runtime_.detectorDirect().waitUntilIdle(std::chrono::milliseconds(3000));
         }
         if (report.emergencyStopResult.ok()) {
             report.beamOffResult = acq::CommandResult::success();
@@ -143,6 +138,37 @@ void AppShutdownCoordinator::startHardwareStopIfNeeded(bool wasRunning) {
         } else {
             report.beamOffResult = runtime_.devices().manualXRayOffAll();
             report.motionStopResult = runtime_.devices().stopAllMotion();
+        }
+
+        // Round 3 P1: Distinguish hardware stop confirmation from capture worker thread exit!
+        // Never discard wait results: if AcquisitionService or DetectorDirectSession remains
+        // active after timeout, block final cleanup/discard/exit and identify unfinished tasks.
+        if (wasRunning || runtime_.acquisition().isRunningOrPaused()) {
+            runtime_.acquisition().requestStopOrAbort("Operator closed CTStudio");
+            const auto summary = runtime_.acquisition().waitForCurrentRun(acqTimeout);
+            if (runtime_.acquisition().isRunningOrPaused() ||
+                summary.state == acq::RunState::Running ||
+                summary.state == acq::RunState::Paused ||
+                summary.state == acq::RunState::Preparing) {
+                report.acquisitionWorkerFinished = false;
+            }
+        }
+        if (runtime_.detectorDirect().isActive()) {
+            const bool idle = runtime_.detectorDirect().waitUntilIdle(detTimeout);
+            if (!idle || runtime_.detectorDirect().isActive()) {
+                report.detectorDirectWorkerFinished = false;
+            }
+        }
+        if (!report.workersFinishedOk()) {
+            std::string detail;
+            if (!report.acquisitionWorkerFinished) {
+                detail += "AcquisitionService";
+            }
+            if (!report.detectorDirectWorkerFinished) {
+                if (!detail.empty()) detail += ", ";
+                detail += "DetectorDirectSession";
+            }
+            report.unfinishedTasksDetail = std::move(detail);
         }
 
         finishedFlag->store(true, std::memory_order_release);
@@ -265,8 +291,22 @@ void AppShutdownCoordinator::onHardwareStopCompletedOnUiThread(std::uint64_t sto
 
     const ExitIntent intent = exitIntent_.load(std::memory_order_acquire);
     if (intent == ExitIntent::Prompting) {
-        // User is still inside document-precheck or save-queue dialog: hold report and keep
-        // shutdownGate active until the dialog resolves!
+        if (!report.ok()) {
+            // Round 3 P0: Never defer hardware stop failure / worker timeout alerts behind an open
+            // document-precheck or save-queue dialog! Immediately invalidate the old prompt attempt
+            // so stale cancel/continue callbacks cannot discard, close, or trigger duplicate alerts.
+            ++exitAttemptGen_;
+            exitIntent_.store(ExitIntent::None, std::memory_order_release);
+            discardRequested_ = false;
+            pendingReport_.reset();
+            runtime_.devices().setShutdownGate(false);
+            if (showSafetyAlert_) {
+                showSafetyAlert_(report);
+            }
+            return;
+        }
+        // Hardware stop AND worker drain succeeded while prompt is open: hold report and keep
+        // shutdownGate active until the dialog resolves.
         pendingReport_ = std::move(report);
         return;
     }

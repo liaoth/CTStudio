@@ -3090,8 +3090,44 @@ Motion status: %2</translation>
         <translation>The floating window contains unsaved image edits. Saving always writes working pixels and never overwrites source files.</translation>
     </message>
     <message>
-        <source>The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.</source>
-        <translation>The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.</translation>
+        <source>The following images have unsaved edits. Canceling or save failure aborts closing the application only; hardware safety stop already initiated will continue and equipment will not auto-resume.</source>
+        <translation>The following images have unsaved edits. Canceling or save failure aborts closing the application only; hardware safety stop already initiated will continue and equipment will not auto-resume.</translation>
+    </message>
+    <message>
+        <source>Exit blocked: active capture task (%1) has not finished yet; wait and retry</source>
+        <translation>Exit blocked: active capture task (%1) has not finished yet; wait and retry</translation>
+    </message>
+    <message>
+        <source>Exit Blocked — Capture Task Still Active</source>
+        <translation>Exit Blocked — Capture Task Still Active</translation>
+    </message>
+    <message>
+        <source>Hardware beam-off and motion stop are confirmed, but active capture worker(s) did not finish before timeout:
+Unfinished tasks: %1
+
+Final cleanup and application exit are blocked to prevent interrupting active capture threads. Please wait for the task to finish and retry closing.</source>
+        <translation>Hardware beam-off and motion stop are confirmed, but active capture worker(s) did not finish before timeout:
+Unfinished tasks: %1
+
+Final cleanup and application exit are blocked to prevent interrupting active capture threads. Please wait for the task to finish and retry closing.</translation>
+    </message>
+    <message>
+        <source>Still active (%1)</source>
+        <translation>Still active (%1)</translation>
+    </message>
+    <message>
+        <source>Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!
+Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
+
+Beam-off status: %1
+Motion status: %2
+Capture workers: %3</source>
+        <translation>Unable to verify via hardware feedback that both sources are beam-off and all motion axes are stopped!
+Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
+
+Beam-off status: %1
+Motion status: %2
+Capture workers: %3</translation>
     </message>
     <message>
         <source>This window has unsaved pixel edits; opening a new image here will discard them.</source>

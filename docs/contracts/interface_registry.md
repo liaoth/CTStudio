@@ -10,7 +10,7 @@
 - **PR #10 审阅补充契约（急停并发/非阻塞、PLC 失联停轴、安全退出顺序、动态缓存预留与未知出束胶囊）**：
   - `DetectorDirectSession::requestStopAsync(reason, externalDetectorStop)` 提供非阻塞急停取消，避免 `F12` 阻塞在探测器工作线程 `join()` 或重复发送 `det->stop()`。
   - `DeviceManager::emergencyStopAll()` 以共享 `shared_future<CommandResult>` 合并并发急停调用，并发调用方等待真实硬件确认结果，绝不提前报成功或重复下发停机 RPC；`emergencyStopAll()` 与 `stopAllMotion()` 区分未配置/干净离线与运行中失联 PLC，运行中失联或停轴后失联均报告停轴未确认并保持 `FaultLocked`。
-  - 新增 `ct::AppShutdownCoordinator`（`src/modules/AppShutdownCoordinator.{h,cpp}`，含 `handleShellClose` / `beginExit`）与 `DeviceManager::setShutdownGate(bool)`：操作员确认退出后立即阻塞新任务并独立并行发起硬件安全停止（关束/停探/停轴），早于未保存文档预检（`shell.requestClosePrecheck`）与保存队列弹窗；立即取消关闭不会提前解除 `shutdownGate`、不自动恢复已停动作、不在主线程 `join()` 阻塞重试，且失败时仍送达告警与 `FaultLocked`；`discardOnExit()` 与临时内存文档清理仅在硬件停机确认成功后严格提交一次，失败时保持 `ImageSaveService` 可继续提交落盘。
+  - 新增 `ct::AppShutdownCoordinator`（`src/modules/AppShutdownCoordinator.{h,cpp}`，含 `handleShellClose` / `beginExit`）与 `DeviceManager::setShutdownGate(bool)`：操作员确认退出后立即阻塞新任务并独立并行发起硬件安全停止（关束/停探/停轴），早于未保存文档预检（`shell.requestClosePrecheck`）与保存队列弹窗；立即取消关闭不会提前解除 `shutdownGate`、不自动恢复已停动作、不在主线程 `join()` 阻塞重试；在 `Prompting` 期间收到停机失败或采集线程超时（`ExitHardwareStopReport` 显式区分 `hardwareStoppedOk()` 与 `workersFinishedOk()` / `unfinishedTasksDetail`）时立即失效旧预检回调并即时弹出告警，绝不延迟且不重复提示；`discardOnExit()` 与临时内存文档清理仅在硬件停机确认且活动采集线程均退出后严格提交一次，未保存文档退出提示文案同步说明取消仅中止退出且已发起停机继续完成、设备不自动恢复。
   - `ImageSaveService` 改为按物理内存 20%（区间 `1 GiB..16 GiB`）动态计算系统预留内存并提供 `setMemoryReader()` / `computeSystemReserveBytes()`；`DeviceModule` 底部射线源状态胶囊仅在 `Connected + Fresh + 明确 xrayActualOn==false + 联锁正常` 时显示 `Ready`，未知/过期分别明确提示 `Source: Unknown` / `Source: Stale`。
 
 ## 2026-12-18 SZ/DZ 同步状态保持
