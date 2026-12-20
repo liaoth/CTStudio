@@ -6558,7 +6558,24 @@ TEST(CtAcquisition, Pr10ReviewR8_P1_AsyncImageDuringSaveDrainAndNewSaveSubmissio
         ImageSaveService svc(64);
         svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
 
-        // Submit & complete an initial 4096-byte job first
+        auto waitUntilSaveQueueDrained = [&](std::chrono::milliseconds timeout) -> std::optional<SaveStats> {
+            const auto deadline = SteadyClock::now() + timeout;
+            while (SteadyClock::now() < deadline) {
+                const auto st = svc.stats();
+                if (st.tasks == 0 && st.used == 0) {
+                    return st;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            const auto st = svc.stats();
+            if (st.tasks == 0 && st.used == 0) {
+                return st;
+            }
+            return std::nullopt;
+        };
+
+        // Submit & complete an initial 4096-byte job first, then wait on ONE consistent stats
+        // snapshot where tasks == 0 && used == 0 before inspecting submittedSeq!
         std::promise<void> firstJobDone;
         auto firstJobDoneFut = firstJobDone.get_future();
         ASSERT_TRUE(svc.submit(QStringLiteral("lane_seq"), 4096, [&](QString) {
@@ -6566,8 +6583,11 @@ TEST(CtAcquisition, Pr10ReviewR8_P1_AsyncImageDuringSaveDrainAndNewSaveSubmissio
             return QString();
         }));
         ASSERT_EQ(firstJobDoneFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
-        const quint64 seqAfterFirst = svc.stats().submittedSeq;
-        EXPECT_EQ(seqAfterFirst, 1u);
+        const auto stAfterFirst = waitUntilSaveQueueDrained(std::chrono::seconds(3));
+        ASSERT_TRUE(stAfterFirst.has_value());
+        EXPECT_EQ(stAfterFirst->tasks, 0u);
+        EXPECT_EQ(stAfterFirst->used, 0u);
+        EXPECT_EQ(stAfterFirst->submittedSeq, 1u);
 
         std::promise<void> stopEntered;
         auto stopEnteredFut = stopEntered.get_future();
@@ -6581,9 +6601,18 @@ TEST(CtAcquisition, Pr10ReviewR8_P1_AsyncImageDuringSaveDrainAndNewSaveSubmissio
             releaseStopFut.wait();
         });
 
+        // Delay returning from the 2nd save callback behind a barrier AFTER notifying secondJobDone
+        // to prove waitUntilSaveQueueDrained() never prematurely reports queue drained while
+        // ImageSaveService has not yet reclaimed used bytes and removed the lane!
+        std::promise<void> secondJobDone;
+        auto secondJobDoneFut = secondJobDone.get_future();
+        std::promise<void> releaseSecondCallbackReturn;
+        auto releaseSecondCallbackReturnFut = releaseSecondCallbackReturn.get_future().share();
+
         QWidget dummyWin;
         ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr, &svc);
         auto cleanup = qScopeGuard([&]() {
+            try { releaseSecondCallbackReturn.set_value(); } catch (...) {}
             try { releaseStop.set_value(); } catch (...) {}
             env.rt->s300().setXRayOffHookForTest({});
         });
@@ -6614,10 +6643,8 @@ TEST(CtAcquisition, Pr10ReviewR8_P1_AsyncImageDuringSaveDrainAndNewSaveSubmissio
         ASSERT_EQ(stopEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
         EXPECT_EQ(drainCalls, 1);
 
-        // Submit a NEW 4096-byte save job while stop is still in flight (and let it complete on disk!)
+        // Submit a NEW 4096-byte save job while stop is still in flight; delay callback return!
         const QString secondOutPath = env.tempDir.filePath(QStringLiteral("second_seq_save.bin"));
-        std::promise<void> secondJobDone;
-        auto secondJobDoneFut = secondJobDone.get_future();
         ASSERT_TRUE(svc.submit(QStringLiteral("lane_seq"), 4096, [&, secondOutPath](QString) {
             QFile f(secondOutPath);
             if (f.open(QIODevice::WriteOnly)) {
@@ -6625,12 +6652,22 @@ TEST(CtAcquisition, Pr10ReviewR8_P1_AsyncImageDuringSaveDrainAndNewSaveSubmissio
                 f.close();
             }
             secondJobDone.set_value();
+            releaseSecondCallbackReturnFut.wait();
             return QString();
         }));
         ASSERT_EQ(secondJobDoneFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
-        // Queue counts/bytes are back to 0 just like before, ONLY submittedSeq increased from 1 -> 2!
-        EXPECT_EQ(svc.stats().submittedSeq, 2u);
-        EXPECT_EQ(svc.stats().used, 0u);
+        // While callback return is still held by barrier, queue MUST NOT report drained yet!
+        EXPECT_FALSE(waitUntilSaveQueueDrained(std::chrono::milliseconds(40)).has_value());
+        EXPECT_EQ(svc.stats().used, 4096u);
+
+        // Release callback return and verify one consistent drained snapshot where tasks==0, used==0,
+        // and submittedSeq strictly incremented from 1 -> 2!
+        releaseSecondCallbackReturn.set_value();
+        const auto stAfterSecond = waitUntilSaveQueueDrained(std::chrono::seconds(3));
+        ASSERT_TRUE(stAfterSecond.has_value());
+        EXPECT_EQ(stAfterSecond->tasks, 0u);
+        EXPECT_EQ(stAfterSecond->used, 0u);
+        EXPECT_EQ(stAfterSecond->submittedSeq, 2u);
 
         releaseStop.set_value();
         const auto dl = SteadyClock::now() + std::chrono::seconds(3);
