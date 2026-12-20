@@ -47,16 +47,39 @@ struct MotionControllerAdapter::Impl {
     double simulatedJogVelocity=0;
     SteadyClock::time_point jogUpdatedAt{};
     std::function<void(const MotionSnapshot &)> plcSafetyCallback;
+    double linkedOffset = 0;
+    bool linkedTargetAllowed(AxisId axis, double target, double speed) const {
+        if (!snap.szDzCoupled) return true;
+        if (axis != AxisId::SZ) return false;
+        const auto i = axisIndex(AxisId::DZ);
+        const auto &dz = snap.axes[i];
+        return dz.enabled && dz.homed && !dz.faulted && speed <= configs[i].maxVelocity &&
+               target + linkedOffset >= configs[i].minSoftLimit &&
+               target + linkedOffset <= configs[i].maxSoftLimit;
+    }
+    void followSzLocked() {
+        if (!snap.szDzCoupled) return;
+        const auto &sz = snap.axes[axisIndex(AxisId::SZ)];
+        auto &dz = snap.axes[axisIndex(AxisId::DZ)];
+        dz.position = sz.position + linkedOffset;
+        dz.targetPosition = sz.targetPosition + linkedOffset;
+        dz.velocity = sz.velocity;
+        dz.moving = sz.moving;
+        dz.inPosition = sz.inPosition;
+    }
+
     void tickJogLocked() {
         if(!simulatedJog) return;
         auto &axis=snap.axes[axisIndex(*simulatedJog)];const auto &cfg=configs[axisIndex(*simulatedJog)];const auto now=SteadyClock::now();
         const double candidate=axis.position+simulatedJogVelocity*std::chrono::duration<double>(now-jogUpdatedAt).count();jogUpdatedAt=now;
         if(snap.connection!=ConnectionState::Connected || axis.faulted ||
            (!cfg.unlimitedRotarySlipRing && (candidate<cfg.minSoftLimit || candidate>cfg.maxSoftLimit)) ||
+           !linkedTargetAllowed(*simulatedJog,candidate,std::abs(simulatedJogVelocity)) ||
            !checkSharedEnvelopeLocked(*simulatedJog,candidate).ok()) {
-            axis.moving=false;axis.velocity=0;simulatedJog.reset();return;
+            axis.moving=false;axis.velocity=0;simulatedJog.reset();followSzLocked();return;
         }
         axis.position=candidate;axis.targetPosition=candidate;axis.velocity=simulatedJogVelocity;axis.moving=true;
+        followSzLocked();
         if(axis.id==AxisId::TR) axis.displayAngleDeg=normalizeAngle360(candidate);snap.updatedAt=now;
     }
 
@@ -70,6 +93,7 @@ struct MotionControllerAdapter::Impl {
             opts.useRealHardware ? "Unconfirmed" : "SIM-PSO-1.0";
         snap.identity.simulated = !opts.useRealHardware;
         snap.identity.hardwareConfirmed = !opts.useRealHardware;
+        snap.supportsManualSzDzCoupling = !opts.useRealHardware;
         snap.supportsSynchronizedSzDz = !opts.useRealHardware;
         snap.supportsHardwareEncoderTrigger = !opts.useRealHardware;
 
@@ -89,15 +113,16 @@ struct MotionControllerAdapter::Impl {
             snap.axes[idx].inPosition = cfgValid;
         };
 
-        // Section 3.1 / H07: Default to conservative bounded multi-turn limit [-7200, +7200] deg!
+        // Section 3.1 / H07 / A6: Align simulated soft-limit envelopes with real CT initialization
+        // coordinates (TX=-201.53, DX=-341.04, DZ=-863.31, SZ=-862.01) while keeping collision checks strict!
         initAxis(AxisId::TR, "deg", 0, -7200.0, 7200.0, 90.0, 0.0, false);
-        initAxis(AxisId::TX, "mm", 1, -250.0, 250.0, 50.0, 0.0);
+        initAxis(AxisId::TX, "mm", 1, -300.0, 300.0, 50.0, 0.0);
         initAxis(AxisId::TY, "mm", 2, 50.0, 750.0, 50.0, 220.0);
-        initAxis(AxisId::DX, "mm", 3, -300.0, 300.0, 60.0, 0.0);
+        initAxis(AxisId::DX, "mm", 3, -400.0, 400.0, 60.0, 0.0);
         // Mechanical travel down to 100 mm; shared-carriage collision envelope enforces >= 300 mm for S600+S300!
         initAxis(AxisId::DY, "mm", 4, 100.0, 1400.0, 60.0, 800.0);
-        initAxis(AxisId::DZ, "mm", 5, 0.0, 600.0, 80.0, 50.0);
-        initAxis(AxisId::SZ, "mm", 6, 0.0, 600.0, 80.0, 50.0);
+        initAxis(AxisId::DZ, "mm", 5, -1000.0, 600.0, 80.0, 50.0);
+        initAxis(AxisId::SZ, "mm", 6, -1000.0, 600.0, 80.0, 50.0);
     }
 
     ErrorInfo checkSharedEnvelopeLocked(AxisId targetAxis, double candidatePos) const {
@@ -106,7 +131,10 @@ struct MotionControllerAdapter::Impl {
         double sz = snap.axes[axisIndex(AxisId::SZ)].position;
         if (targetAxis == AxisId::DY) dy = candidatePos;
         if (targetAxis == AxisId::DZ) dz = candidatePos;
-        if (targetAxis == AxisId::SZ) sz = candidatePos;
+        if (targetAxis == AxisId::SZ) {
+            sz = candidatePos;
+            if (snap.szDzCoupled) dz = sz + linkedOffset;
+        }
 
         // Section 3.1: Both sources share SZ and both detectors share DX/DY/DZ!
         // Collision check must consider BOTH S600 & S300 and BOTH detectors!
@@ -140,6 +168,8 @@ MotionSnapshot MotionControllerAdapter::snapshot() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->tickJogLocked();
     MotionSnapshot copy = impl_->snap;
+    copy.szDzCouplingAvailable = copy.supportsManualSzDzCoupling &&
+        copy.connection == ConnectionState::Connected && !copy.trajectoryActive;
     copy.controlEnabled = !impl_->opts.useRealHardware;
     if (!impl_->opts.useRealHardware && copy.connection == ConnectionState::Connected &&
         copy.quality == DataQuality::Fresh) {
@@ -204,6 +234,9 @@ CommandResult MotionControllerAdapter::connect() {
 CommandResult MotionControllerAdapter::disconnect() {
     if (opcUa_) return opcUa_->disconnect();
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->simulatedJog.reset();
+    impl_->snap.szDzCoupled = impl_->snap.szDzCouplingOwned = false;
+    for (auto &axis : impl_->snap.axes) { axis.moving = false; axis.velocity = 0; }
     impl_->snap.connection = ConnectionState::Disconnected;
     impl_->snap.quality = DataQuality::Unknown;
     impl_->snap.trajectoryActive = false;
@@ -237,6 +270,8 @@ CommandResult MotionControllerAdapter::homeAxis(AxisId axis,
                                                 const CommandRequest &req) {
     if (opcUa_ || isAuxiliaryAxis(axis)) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(axis), "homeAxis", "No confirmed PLC homing command"), req.commandId);
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->snap.szDzCoupled)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Busy,"MOTION","homeAxis","回零前请解除同步"),req.commandId);
     if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(axis),
@@ -296,17 +331,62 @@ CommandResult MotionControllerAdapter::moveAxesSimultaneous(
                                 "运动控制器未连接"),
                 req.commandId);
         }
+        double predDy = impl_->snap.axes[axisIndex(AxisId::DY)].position;
         double predSz = impl_->snap.axes[axisIndex(AxisId::SZ)].position;
         double predDz = impl_->snap.axes[axisIndex(AxisId::DZ)].position;
         for (const auto &[id, target] : targets) {
+            if (isAuxiliaryAxis(id)) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(id),
+                                    "moveAxesSimultaneous", "模拟并发定位不支持未配置的辅助轴"),
+                    req.commandId);
+            }
             if (!std::isfinite(target)) {
                 return CommandResult::rejected(
                     ErrorInfo::make(ErrorCategory::InvalidArgument, toString(id), "moveAxesSimultaneous",
                                     "目标位置无效"),
                     req.commandId);
             }
+            const auto idx = axisIndex(id);
+            const auto &cfg = impl_->configs[idx];
+            const auto &st = impl_->snap.axes[idx];
+            if (!cfg.configured || !st.enabled) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::NotReady, toString(id), "moveAxesSimultaneous",
+                                    "轴未配置或未使能（A6）"),
+                    req.commandId);
+            }
+            if (st.faulted) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::HardwareFault, toString(id), "moveAxesSimultaneous",
+                                    "轴存在未复位故障（A6）"),
+                    req.commandId);
+            }
+            if (speed > cfg.maxVelocity + 1e-6) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::InvalidArgument, toString(id), "moveAxesSimultaneous",
+                                    "多轴并发定位速度超出轴上限（A6）"),
+                    req.commandId);
+            }
+            if (!cfg.unlimitedRotarySlipRing &&
+                (target < cfg.minSoftLimit - 1e-6 || target > cfg.maxSoftLimit + 1e-6)) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::InvalidArgument, toString(id), "moveAxesSimultaneous",
+                                    "目标位置超出模拟轴软限位（A6）"),
+                    req.commandId);
+            }
+            if (id == AxisId::DY) predDy = target;
             if (id == AxisId::SZ) predSz = target;
             if (id == AxisId::DZ) predDz = target;
+        }
+        const double requiredMinDy =
+            std::max(impl_->opts.envelope.minSafeDetectorY_S600,
+                     impl_->opts.envelope.minSafeDetectorY_S300);
+        if (predDy < requiredMinDy - 1e-6) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Interlock, "MOTION", "CollisionEnvelope",
+                                "DY 目标位置侵入双源/双探共用机构安全防碰撞包络（A6）"),
+                req.commandId);
         }
         if (std::abs(predSz - predDz) > impl_->opts.envelope.maxSzDzDifferentialMm + 1e-6) {
             return CommandResult::rejected(
@@ -360,6 +440,8 @@ CommandResult MotionControllerAdapter::jogStart(AxisId axis, int direction,
     if(!std::isfinite(speed) || speed<0.01 || speed>impl_->configs[index].maxVelocity || (direction!=1 && direction!=-1))
         return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,toString(axis),"jogStart","速度或方向无效"),req.commandId);
     if(req.isCanceled && req.isCanceled()) return CommandResult::canceled("MOTION","jog",req.commandId);
+    if (impl_->simulatedJog || !impl_->linkedTargetAllowed(axis,state.position,speed))
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Busy,"MOTION","jogStart","同步轴不可用或已有点动"),req.commandId);
     impl_->simulatedJog=axis;impl_->simulatedJogVelocity=speed*direction;impl_->jogUpdatedAt=SteadyClock::now();state.moving=true;state.velocity=speed*direction;state.inPosition=false;
     return CommandResult::accepted(req.commandId);
 }
@@ -368,7 +450,9 @@ CommandResult MotionControllerAdapter::jogStop(AxisId axis) {
     if (opcUa_) return opcUa_->jogStop(axis);
     if (isAuxiliaryAxis(axis)) return CommandResult::success();
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->tickJogLocked();impl_->simulatedJog.reset();
+    impl_->tickJogLocked();
+    if (impl_->simulatedJog) axis = *impl_->simulatedJog;
+    impl_->simulatedJog.reset();
     if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
         return CommandResult::failed(
             ErrorInfo::make(ErrorCategory::CapabilityUnsupported, toString(axis),
@@ -377,6 +461,7 @@ CommandResult MotionControllerAdapter::jogStop(AxisId axis) {
     const auto idx = axisIndex(axis);
     impl_->snap.axes[idx].moving = false;
     impl_->snap.axes[idx].velocity = 0.0;
+    impl_->followSzLocked();
     impl_->snap.axes[idx].inPosition = true;
     impl_->snap.updatedAt = SteadyClock::now();
     return CommandResult::success();
@@ -422,6 +507,8 @@ CommandResult MotionControllerAdapter::moveAbsolute(AxisId axis, double targetPo
                                 "moveAbsolute", "请求速度无效或超出轴最大允许速度"),
                 req.commandId);
         }
+        if (st.moving || !impl_->linkedTargetAllowed(axis,targetPos,speed))
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Interlock,"MOTION","moveAbsolute","同步轴状态或目标不允许"),req.commandId);
         const auto envErr = impl_->checkSharedEnvelopeLocked(axis, targetPos);
         if (!envErr.ok()) {
             return CommandResult::rejected(envErr, req.commandId);
@@ -430,6 +517,7 @@ CommandResult MotionControllerAdapter::moveAbsolute(AxisId axis, double targetPo
         st.moving = true;
         st.inPosition = false;
         st.velocity = speed;
+        impl_->followSzLocked();
     }
 
     if (impl_->opts.simulatedStepDelayMs > 0) {
@@ -440,8 +528,12 @@ CommandResult MotionControllerAdapter::moveAbsolute(AxisId axis, double targetPo
     std::lock_guard<std::mutex> lock(impl_->mutex);
     const auto idx = axisIndex(axis);
     auto &st = impl_->snap.axes[idx];
-    if (st.faulted) {
+    if (!st.moving || st.targetPosition != targetPos)
+        return CommandResult::canceled("MOTION","moveAbsolute",req.commandId);
+    if (st.faulted || !impl_->linkedTargetAllowed(axis,targetPos,speed)) {
         st.moving = false;
+        st.velocity = 0;
+        impl_->followSzLocked();
         st.velocity = 0.0;
         return CommandResult::failed(
             ErrorInfo::make(ErrorCategory::HardwareFault, toString(axis),
@@ -456,6 +548,7 @@ CommandResult MotionControllerAdapter::moveAbsolute(AxisId axis, double targetPo
     st.moving = false;
     st.velocity = 0.0;
     st.inPosition = true;
+    impl_->followSzLocked();
     impl_->snap.updatedAt = SteadyClock::now();
     return CommandResult::success(req.commandId);
 }
@@ -477,7 +570,7 @@ CommandResult MotionControllerAdapter::prepareSzDzTrajectory(
     const SzDzLinkageTrajectory &traj, const CommandRequest &req) {
     if (opcUa_) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION", "prepareSzDzTrajectory", "Hardware encoder trigger has not been verified; scan trajectory is unavailable"), req.commandId);
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (!impl_->snap.supportsSynchronizedSzDz) {
+    if (impl_->snap.szDzCoupled || !impl_->snap.supportsSynchronizedSzDz) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::CapabilityUnsupported, "MOTION",
                             "prepareSzDzTrajectory", "控制器不支持 SZ/DZ 联动轨迹"),
@@ -775,9 +868,21 @@ CommandResult MotionControllerAdapter::resetFault(const CommandRequest &req) {
     return CommandResult::success(req.commandId);
 }
 
-CommandResult MotionControllerAdapter::setManualSzDzCoupling(bool enabled, const CommandRequest &req) {
-    if (opcUa_) return opcUa_->setSzDzCoupling(enabled, req);
-    return IMotionController::setManualSzDzCoupling(enabled, req);
+CommandResult MotionControllerAdapter::setManualSzDzCoupling(bool enabled, const CommandRequest &req, std::uint64_t confirmExistingEpoch) {
+    if (opcUa_) return opcUa_->setSzDzCoupling(enabled, req, confirmExistingEpoch);
+    if (confirmExistingEpoch) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::NotReady,"MOTION","coupling","当前未连接到待确认的 PLC 会话"),req.commandId);
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto &s = impl_->snap;
+    const auto &sz = s.axes[axisIndex(AxisId::SZ)];
+    const auto &dz = s.axes[axisIndex(AxisId::DZ)];
+    if (!s.supportsManualSzDzCoupling || s.connection != ConnectionState::Connected ||
+        s.trajectoryActive || sz.moving || dz.moving ||
+        (enabled && (!sz.enabled || !dz.enabled || !sz.homed || !dz.homed || sz.faulted || dz.faulted)))
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::NotReady,"MOTION","coupling","SZ/DZ 需就绪、回零并静止"),req.commandId);
+    impl_->linkedOffset = dz.position - sz.position;
+    s.szDzCoupled = s.szDzCouplingOwned = enabled;
+    return CommandResult::success(req.commandId);
 }
 
 void MotionControllerAdapter::setPlcSafetyCallback(std::function<void(const MotionSnapshot &)> callback) {

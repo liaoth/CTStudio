@@ -93,7 +93,7 @@ public:
         Result result;
         const bool wasOpened = openAttempted_;
         if (openAttempted_ && api_.close_link) result = checked(api_.close_link(CLSLNK_RELMEM), "vip_close_link");
-        openAttempted_ = connected_ = grabbing_ = calibrating_ = false;
+        openAttempted_ = connected_ = grabbing_ = calibrating_ = configured_ = false;
         // Real VirtCp64.dll (HcpMc + Pleora eBUS + HcpCalibration64) cannot safely
         // be unloaded via FreeLibrary mid-process once vip_open_receptor_link has run
         // (DLL_PROCESS_DETACH tears down internal eBUS/calibration state and faults).
@@ -186,8 +186,12 @@ public:
             if (auto r = checked(api_.set_num_acq_frames(options.mode, 1), "vip_set_num_acq_frames"); !r) return r;
         }
         acquisition_ = options;
-        if (auto r = query(info); !r) return r;
-        if (auto r = loadTemplates(); !r) return r;
+        if (auto r = query(info); !r) { configured_ = false; return r; }
+        if (auto r = loadTemplates(); !r) { configured_ = false; return r; }
+        configured_ = true;
+        configuredMode_ = options.mode;
+        configuredRate_ = options.frameRate;
+        configuredTrigger_ = options.trigger;
         info = info_;
         return {};
     }
@@ -200,8 +204,18 @@ public:
         return checked(api_.set_correction_settings(&value), "vip_set_correction_settings");
     }
     Result start(const AcquisitionOptions& options) override {
-        DeviceInfo updated;
-        if (auto r = configure(options, updated); !r) return r;
+        const bool hwMatches =
+            configured_ &&
+            info_.selectedMode == options.mode &&
+            configuredMode_ == options.mode &&
+            configuredTrigger_ == options.trigger &&
+            std::abs(configuredRate_ - options.frameRate) <= 1e-6;
+        if (hwMatches) {
+            acquisition_ = options;
+        } else {
+            DeviceInfo updated;
+            if (auto r = configure(options, updated); !r) return r;
+        }
         auto corrections = structure<SCorrections>();
         const int corrSt = api_.get_correction_settings(&corrections);
         if (corrSt != HCP_NO_ERR && corrSt != HCP_OFST_ERR &&
@@ -220,7 +234,7 @@ public:
             return checked(api_.sw_handshaking(VIP_SW_PREPARE, TRUE), "vip_sw_handshaking(PREPARE)");
         }
         const auto bytes = std::uint64_t(mode_.width) * mode_.height * 2;
-        const auto maximum = options.queueBytes / bytes;
+        const auto maximum = (options.sdkRingBytes ? options.sdkRingBytes : options.queueBytes) / bytes;
         std::uint64_t wanted = 0;
         int stopAfterN = 0;
         if (options.frameCount) {
@@ -340,7 +354,7 @@ public:
             std::ofstream output(marker, std::ios::trunc); output << "calibration-started\n"; output.close();
             if (!output) return fail(ErrorCode::IoError, "calibrate", "cannot invalidate imported template before calibration");
         }
-        calibration_ = options; calibrating_ = true; sawIncomplete_ = false; flatDone_ = false; maxFlat_ = 0;
+        calibration_ = options; calibrating_ = true; configured_ = false; sawIncomplete_ = false; flatDone_ = false; maxFlat_ = 0;
         progress_ = {CalibrationStage::Preparing, 0, options.frames};
         if (options.kind == CalibrationKind::Offset) return checked(api_.offset_cal(info_.selectedMode), "vip_offset_cal");
         if (auto r = checked(api_.gain_cal_prepare(info_.selectedMode, 0), "vip_gain_cal_prepare"); !r) return r;
@@ -474,7 +488,8 @@ private:
         if (auto r = checked(api_.fluoro_get_prms(HCP_FLU_LIVE_PRMS, &live), "vip_fluoro_get_prms"); !r) return r;
         if (live.ErrorCode) return checked(live.ErrorCode, "SDK acquisition status");
         if (live.NumFrames < 0) return fail(ErrorCode::SdkError, "acquire", "invalid SDK live counter");
-        if (live.TotalDrops) return fail(ErrorCode::FrameLost, "acquire", "SDK reported dropped detector frames");
+        if (live.TotalDrops && acquisition_.queuePolicy == QueuePolicy::Lossless)
+            return fail(ErrorCode::FrameLost, "acquire", "SDK reported dropped detector frames");
         return {};
     }
     Result sequenceInfo(SSeqStats& stats) {
@@ -508,6 +523,10 @@ private:
     HMODULE module_ = nullptr;
     Api api_;
     bool ownsSession_ = false, openAttempted_ = false, connected_ = false, grabbing_ = false, calibrating_ = false;
+    bool configured_ = false;
+    int configuredMode_ = -1;
+    double configuredRate_ = 0.0;
+    Trigger configuredTrigger_ = Trigger::FreeRunning;
     bool recordingStopped_ = false, finiteRing_ = false, radSawIncomplete_ = false;
     bool radPending_ = false, radExposing_ = false, sawIncomplete_ = false, flatDone_ = false;
     int buffers_ = 0, maxFlat_ = 0;

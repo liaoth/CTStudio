@@ -800,15 +800,11 @@ CommandResult S300XComSource::runMaintenanceWithOptions(SourceMaintenanceKind ki
     if (impl_->ackOnlyInjected.load()) {
         mo.timeout = std::chrono::milliseconds(40);
         mo.noTimeout = false;
-    } else if (kind == SourceMaintenanceKind::StartUp ||
-               kind == SourceMaintenanceKind::Refresh ||
-               kind == SourceMaintenanceKind::SmartRefresh) {
-        // Warmup / conditioning duration depends on tube idle history and may take tens of minutes;
-        // never abort warmup on a fixed timer—complete on PLC OK/Error or explicit operator Cancel/E-Stop.
-        mo.noTimeout = true;
     } else {
-        mo.timeout = std::chrono::milliseconds(std::max(100, opts.maintenanceTimeoutMs));
-        mo.noTimeout = false;
+        // Tube auto-functions (StartUp, Refresh, SmartRefresh, FilamentAdjust, CenterActive,
+        // CenterAll) depend on physical tube conditioning / centering duration; never abort on
+        // an arbitrary wall-clock timer—complete on PLC OK/Error or explicit operator Cancel/E-Stop.
+        mo.noTimeout = true;
     }
 
     const auto res = src->runMaintenance(mo).get();
@@ -852,16 +848,24 @@ CommandResult S300XComSource::requestXRayOn(const CommandRequest &req) {
 }
 
 CommandResult S300XComSource::requestXRayOff(std::uint64_t commandId) {
+    return beginXRayOff(commandId).get();
+}
+
+std::future<CommandResult> S300XComSource::beginXRayOff(std::uint64_t commandId) {
     auto [src, _] = impl_->acquire();
-    const auto res = src->requestXRayOff().get();
-    if (!res) {
-        auto err = mapXRayWorXError(res);
-        if (res.code != xrayworx::ErrorCode::PermissionDenied) {
-            err.category = ErrorCategory::Unknown;
-        }
-        return CommandResult::failed(err, commandId);
-    }
-    return CommandResult::success(commandId);
+    // Post to the source STA now. Only the acknowledgement waits in the caller.
+    auto pending = src->requestXRayOff();
+    return std::async(std::launch::deferred,
+        [src, commandId, pending = std::move(pending)]() mutable {
+            const auto res = pending.get();
+            if (!res) {
+                auto err = mapXRayWorXError(res);
+                if (res.code != xrayworx::ErrorCode::PermissionDenied)
+                    err.category = ErrorCategory::Unknown;
+                return CommandResult::failed(err, commandId);
+            }
+            return CommandResult::success(commandId);
+        });
 }
 
 CommandResult S300XComSource::resetFault(const CommandRequest &req) {

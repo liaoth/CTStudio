@@ -87,6 +87,7 @@ public:
 
     CommandResult requestXRayOn(const CommandRequest &req) override;
     CommandResult requestXRayOff(std::uint64_t commandId = 0) override;
+    std::future<CommandResult> beginXRayOff(std::uint64_t commandId) override;
     CommandResult resetFault(const CommandRequest &req) override;
 
     // Contract & fault-injection controls for T04 / T08 / T09 / T21

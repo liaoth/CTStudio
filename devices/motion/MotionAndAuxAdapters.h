@@ -60,7 +60,7 @@ public:
 
     CommandResult stopAll(bool emergency = false) override;
     CommandResult resetFault(const CommandRequest &req) override;
-    CommandResult setManualSzDzCoupling(bool enabled, const CommandRequest &req) override;
+    CommandResult setManualSzDzCoupling(bool enabled, const CommandRequest &req, std::uint64_t confirmExistingEpoch = 0) override;
     void setPlcSafetyCallback(std::function<void(const MotionSnapshot &)> callback);
     std::optional<OpcUaMotionOptions> currentOpcUaOptions() const;
     CommandResult reconfigureOpcUa(std::optional<OpcUaMotionOptions> opcUa);

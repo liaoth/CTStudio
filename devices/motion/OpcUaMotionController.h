@@ -22,6 +22,7 @@ struct OpcUaMotionOptions {
     double commissioningSpeedLimit = 0.5; // Linear mm/s.
     double trSpeedLimitDegPerSecond = 0.5;
     double tgSpeedLimitDegPerSecond = 15.0; // Filter wheel TG rotary axis (°/s, max 20).
+    int staleThresholdMs = 2500; // PLC telemetry & safety freshness window (ms, clamped 500..10000).
     bool trFullRotationEnabled = false; // Explicit confirmation of full-turn mechanical travel.
     std::filesystem::path diagnosticLogPath;
     // Explicit constructor-only seam. Never exposed by deployment JSON or CLI.
@@ -67,7 +68,7 @@ public:
     void renewJogIntent(AxisId axis);
     CommandResult stopAll();
     CommandResult resetFault(const CommandRequest &request);
-    CommandResult setSzDzCoupling(bool enabled, const CommandRequest &request);
+    CommandResult setSzDzCoupling(bool enabled, const CommandRequest &request, std::uint64_t confirmExistingEpoch = 0);
     void setSafetySnapshotCallback(std::function<void(const MotionSnapshot &)> callback);
 private:
     struct Impl;

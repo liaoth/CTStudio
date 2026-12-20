@@ -38,6 +38,7 @@ struct SafetyMonitorAdapter::Impl {
     bool realHw = false;
     bool staleOverride = false;
     bool plcLastClear = false;
+    bool plcLastDoorOpen = false;
     std::function<MotionSnapshot()> plcProvider;
     mutable std::mutex mutex;
     std::condition_variable callbackCv;
@@ -89,8 +90,34 @@ struct SafetyMonitorAdapter::Impl {
         out.warningLampHealthy = cabinetInterlockOk;
 
         if (!allFourFresh) {
-            out.lastError = ErrorInfo::make(ErrorCategory::StaleSnapshot, "SAFETY", "PlcSafetyStale",
-                                            "PLC 安全联锁状态已过期（>500ms）或未知", 907, true);
+            std::string detail;
+            const auto nowTp = SteadyClock::now();
+            auto appendBad = [&](const char *label, const PlcSignalState &sig) {
+                if (sig.fresh()) return;
+                if (!detail.empty()) detail += "; ";
+                detail += label;
+                if (sig.updatedAt == SteadyClock::time_point{}) {
+                    detail += "=未更新";
+                } else {
+                    const auto ageMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           nowTp - sig.updatedAt)
+                                           .count();
+                    detail += "(age=" + std::to_string(ageMs) + "ms";
+                    if (!sig.error.empty()) detail += "," + sig.error;
+                    detail += ")";
+                }
+            };
+            if (staleOverrideFlag) detail = "staleOverride";
+            else if (m.quality != DataQuality::Fresh) detail = "motionSnapshotStale";
+            appendBad("Door", ps.doorClosed);
+            appendBad("DoorKey", ps.doorKeyPermit);
+            appendBad("EStop", ps.emergencyStopReleased);
+            appendBad("Interlock", ps.interlockReady);
+            out.lastError = ErrorInfo::make(
+                ErrorCategory::StaleSnapshot, "SAFETY", "PlcSafetyStale",
+                "PLC 安全联锁状态已过期（>2500ms）或未知" +
+                    (detail.empty() ? std::string{} : " [" + detail + "]"),
+                907, true);
         } else if (!ps.emergencyStopReleased.normal()) {
             out.lastError = ErrorInfo::make(ErrorCategory::Interlock, "SAFETY", "EmergencyStop",
                                             "PLC 硬件急停回路触发（E-Stop）", 902, true);
@@ -247,7 +274,7 @@ CommandResult SafetyMonitorAdapter::connect() {
 CommandResult SafetyMonitorAdapter::disconnect() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->plcProvider) {
-        impl_->plcLastClear = false;
+        impl_->plcLastClear = impl_->plcLastDoorOpen = false;
         return CommandResult::success();
     }
     impl_->snap.connection = ConnectionState::Disconnected;
@@ -258,7 +285,7 @@ CommandResult SafetyMonitorAdapter::disconnect() {
 void SafetyMonitorAdapter::attachMotionPlcMonitor(std::function<MotionSnapshot()> provider) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->plcProvider = std::move(provider);
-    impl_->plcLastClear = false;
+    impl_->plcLastClear = impl_->plcLastDoorOpen = false;
 }
 
 void SafetyMonitorAdapter::onPlcMotionUpdate(const MotionSnapshot &motionSnap) {
@@ -269,7 +296,10 @@ void SafetyMonitorAdapter::onPlcMotionUpdate(const MotionSnapshot &motionSnap) {
         if (!impl_->plcProvider) return;
         copy = Impl::buildPlcInterlockSnapshot(motionSnap, impl_->staleOverride);
         const bool nowClear = copy.allClear();
-        const bool dropped = impl_->plcLastClear && !nowClear;
+        // A door-open idle inhibit must not mask a later E-stop or lost feedback.
+        const bool doorOpen = copy.lastError.operation == "DoorInterlock";
+        const bool dropped = !nowClear && (impl_->plcLastClear || (impl_->plcLastDoorOpen && !doorOpen));
+        impl_->plcLastDoorOpen = doorOpen;
         impl_->plcLastClear = nowClear;
         if (dropped && impl_->callback && impl_->callback->active.load(std::memory_order_acquire)) {
             ++impl_->callback->pendingCalls;

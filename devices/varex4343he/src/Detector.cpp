@@ -107,9 +107,11 @@ struct Detector::Impl {
     Snapshot current; // Only the worker accesses this.
     std::size_t queueBytes = 0;
     std::uint64_t delivered = 0, dropped = 0, lastSequence = 0;
+    bool recording = false; // Protected by mutex, never calls the vendor SDK.
     bool shuttingDown = false;
     std::thread worker;
     Clock::time_point lastFrame;
+    bool awaitingFrame = true;
     Clock::time_point calibrationDeadline;
     CalibrationOptions calibrationOptions;
 
@@ -143,6 +145,8 @@ struct Detector::Impl {
         std::lock_guard lock(mutex);
         current.statistics.queuedFrames = frames.size();
         current.statistics.queuedBytes = queueBytes;
+        current.statistics.lastSequence = lastSequence;
+        current.statistics.recording = recording;
         current.statistics.deliveredFrames = delivered;
         current.statistics.droppedFrames = dropped;
         published = current;
@@ -169,7 +173,22 @@ struct Detector::Impl {
     }
     void fault(Result result) {
         const auto cleanupResult = cleanup();
-        if (!cleanupResult) result.message += "; cleanup: " + cleanupResult.message;
+        if (!cleanupResult) result.message += "; cleanup native=" + std::to_string(cleanupResult.nativeCode) + " " + cleanupResult.message;
+        // Only a local receive overflow with a verified stop and successful device
+        // readback is recoverable. Keep the failure visible to the interrupted run.
+        if (result.code == ErrorCode::BufferOverflow && cleanupResult &&
+            current.state == State::Acquiring && current.acquisition.recoverReceiveOverflow) {
+            auto info = current.device;
+            const auto verified = backend->query(info);
+            if (verified && info.identity == current.device.identity && info.selectedMode == current.device.selectedMode) {
+                current.device = std::move(info);
+                current.lastError = result;
+                state(State::Ready);
+                publish(Event{EventKind::Error, current.state, current.calibration, result});
+                return;
+            }
+            result.message += "; verify: " + verified.message;
+        }
         current.lastError = result;
         if (current.state == State::Calibrating) current.calibration.stage = CalibrationStage::Failed;
         state(State::Faulted);
@@ -181,7 +200,7 @@ struct Detector::Impl {
             auto result = backend->pollFrame(frame);
             if (!result) { fault(result); return; }
             if (!frame) {
-                if (Clock::now() - lastFrame > current.acquisition.frameTimeout)
+                if (awaitingFrame && Clock::now() - lastFrame > current.acquisition.frameTimeout)
                     fault(failure(ErrorCode::Timeout, "acquire", "no frame received before deadline"));
                 return;
             }
@@ -197,6 +216,9 @@ struct Detector::Impl {
                 fault(failure(ErrorCode::FrameLost, "acquire", "non-consecutive frame sequence")); return;
             }
             lastFrame = Clock::now();
+            if (current.acquisition.trigger == Trigger::Software) {
+                awaitingFrame = false;
+            }
             bool overflow = false;
             const auto bytes = frame->pixels->size() * sizeof(std::uint16_t);
             {
@@ -204,7 +226,11 @@ struct Detector::Impl {
                 dropped += frame->sequence - lastSequence - 1;
                 lastSequence = frame->sequence;
                 const auto &options = current.acquisition;
-                if (options.queuePolicy == QueuePolicy::LatestPreview) {
+                if (options.switchablePreview && !recording) {
+                    dropped += frames.size();
+                    frames.clear();
+                    queueBytes = 0;
+                } else if (options.queuePolicy == QueuePolicy::LatestPreview && !recording) {
                     while (!frames.empty() && (frames.size() >= options.queueFrames ||
                            bytes > options.queueBytes - queueBytes)) {
                         queueBytes -= frames.front().pixels->size() * 2;
@@ -213,7 +239,18 @@ struct Detector::Impl {
                     }
                 }
                 overflow = frames.size() >= options.queueFrames || bytes > options.queueBytes - queueBytes;
-                if (!overflow) { frames.push_back(std::move(*frame)); queueBytes += bytes; }
+                if (!overflow) {
+                    frames.push_back(std::move(*frame));
+                    queueBytes += bytes;
+                    current.statistics.peakQueuedFrames =
+                        std::max(current.statistics.peakQueuedFrames, frames.size());
+                } else if (recording && options.switchablePreview && !frames.empty()) {
+                    frames.back().recordingOverflowAfter = true;
+                    // Preserve the contiguous backlog. The writer stops at the first missing
+                    // detector sequence; never publish a discontinuous recording as complete.
+                    ++dropped;
+                    overflow = false;
+                }
             }
             if (overflow) { fault(failure(ErrorCode::BufferOverflow, "acquire", "frame queue capacity exceeded")); return; }
             ++current.statistics.receivedFrames;
@@ -229,8 +266,14 @@ struct Detector::Impl {
             auto result = backend->pollCalibration(progress);
             if (!result) { fault(result); return; }
             const auto previous = current.calibration;
-            if (progress.stage != previous.stage)
+            const bool awaitingOperator =
+                progress.stage == CalibrationStage::AwaitingXRayOn ||
+                progress.stage == CalibrationStage::AwaitingXRayOff;
+            if (awaitingOperator ||
+                progress.stage != previous.stage ||
+                progress.completedFrames != previous.completedFrames) {
                 calibrationDeadline = Clock::now() + calibrationOptions.stageTimeout;
+            }
             current.calibration = progress;
             if (progress.stage != previous.stage || progress.completedFrames != previous.completedFrames)
                 publish(Event{EventKind::CalibrationProgress, current.state, progress, {}});
@@ -268,7 +311,8 @@ struct Detector::Impl {
                 if (command) {
                     auto result = command->run();
                     if (!result) {
-                        current.lastError = result;
+                        if (current.state != State::Faulted || current.lastError)
+                            current.lastError = result;
                         publish(Event{EventKind::Error, current.state, current.calibration, result});
                     } else publish();
                     command->result.set_value(std::move(result));
@@ -398,15 +442,22 @@ std::future<Result> Detector::start() {
         auto result = p->backend->start(p->current.acquisition);
         if (!result) {
             const auto stopped = p->backend->stop();
-            if (!stopped) p->fault(stopped);
+            if (!stopped) {
+                result.message += "; cleanup native=" + std::to_string(stopped.nativeCode) + " " + stopped.message;
+                p->current.lastError = result;
+                p->state(State::Faulted);
+            }
             return result;
         }
         {
             std::lock_guard lock(p->mutex);
             p->frames.clear(); p->queueBytes = 0; p->delivered = p->dropped = p->lastSequence = 0;
+            p->recording = false;
         }
         p->current.statistics = {};
+        p->current.lastError = {};
         p->lastFrame = Clock::now();
+        p->awaitingFrame = (p->current.acquisition.trigger != Trigger::Software);
         p->state(State::Acquiring);
         return Result{};
     });
@@ -415,15 +466,45 @@ std::future<Result> Detector::trigger() {
     return impl_->submit([p = impl_.get()] {
         if (p->current.state != State::Acquiring || p->current.acquisition.trigger != Trigger::Software)
             return failure(ErrorCode::InvalidState, "trigger", "software-triggered acquisition is not active");
-        return p->backend->trigger();
+        auto res = p->backend->trigger();
+        if (res) {
+            p->lastFrame = Clock::now();
+            p->awaitingFrame = true;
+        }
+        return res;
     });
 }
+std::uint64_t Detector::setLiveRecording(bool enabled) {
+    std::lock_guard lock(impl_->mutex);
+    const auto &s = impl_->published;
+    if (s.state != State::Acquiring || !s.acquisition.switchablePreview ||
+        s.acquisition.frameCount || s.acquisition.queuePolicy != QueuePolicy::LatestPreview)
+        return 0;
+    if (impl_->recording != enabled) {
+        impl_->recording = enabled;
+        impl_->dropped += impl_->frames.size();
+        impl_->frames.clear();
+        impl_->queueBytes = 0;
+    }
+    return impl_->lastSequence + 1;
+}
+
 std::future<Result> Detector::stop() {
     return impl_->submit([p = impl_.get()] {
         if (p->current.state == State::Ready || p->current.state == State::Disconnected) return Result{};
+        if (p->current.state == State::Faulted && !p->current.lastError)
+            return p->current.lastError;
         if (p->current.state != State::Acquiring)
-            return failure(ErrorCode::InvalidState, "stop", "use cancel for calibration or disconnect for faults");
+            return failure(ErrorCode::InvalidState, "stop", "calibration requires cancel");
         auto result = p->backend->stop();
+        if (!result) {
+            result.message = "停止状态未知，" + result.message;
+            p->current.lastError = result;
+        }
+        {
+            std::lock_guard lock(p->mutex);
+            p->recording = false;
+        }
         p->state(result ? State::Ready : State::Faulted);
         return result;
     });
@@ -474,6 +555,8 @@ Snapshot Detector::snapshot() const {
     result.statistics.queuedBytes = impl_->queueBytes;
     result.statistics.deliveredFrames = impl_->delivered;
     result.statistics.droppedFrames = impl_->dropped;
+    result.statistics.recording = impl_->recording;
+    result.statistics.lastSequence = impl_->lastSequence;
     return result;
 }
 std::optional<Frame> Detector::waitFrame(std::chrono::milliseconds timeout) {

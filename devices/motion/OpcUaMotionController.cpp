@@ -31,7 +31,8 @@
 namespace ct::acq {
 namespace {
 constexpr auto pollPeriod = std::chrono::milliseconds(100);
-constexpr auto staleAge = std::chrono::milliseconds(500);
+constexpr auto defaultStaleAge = std::chrono::milliseconds(2500);
+constexpr int maxTransientReadMisses = 2;
 constexpr const char *securityPolicy = "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256";
 constexpr const char *clientUri = "urn:CTStudio:MotionClient";
 
@@ -165,7 +166,10 @@ struct OpcUaMotionController::Impl {
     std::set<AxisId> rotaryAnchors;
     std::map<std::string,Value> values;
     std::vector<std::string> readNodes;
+    std::map<AxisId, std::vector<std::string>> axisMandatoryNodes;
     std::map<std::string,bool> writeNodes; // true => Boolean, false => Double
+    std::chrono::milliseconds staleAge = defaultStaleAge;
+    int consecutiveReadFailures = 0;
     std::mutex queueMutex;
     std::condition_variable wake;
     std::deque<std::function<void()>> queue;
@@ -194,6 +198,7 @@ struct OpcUaMotionController::Impl {
     std::function<void(const MotionSnapshot &)> safetyCallback;
 
     explicit Impl(OpcUaMotionOptions o):options(std::move(o)) {
+        staleAge = std::chrono::milliseconds(std::clamp(options.staleThresholdMs, 500, 10000));
         snap.identity={"MOTION","Beckhoff","OPC UA / TwinCAT","", "open62541 1.5.10",false,false};
         snap.plcSafety.configured=true;
         snap.controlEnabled=options.controlEnabled;
@@ -227,6 +232,17 @@ struct OpcUaMotionController::Impl {
             for(const auto *field:{"Busy","Active","Error","ErrorID"}) readNodes.push_back(f+"AX_JOG."+field);
             for(const auto *field: {"Jog_F","Jog_R","AbsPosStart","IncPosStart","Axis_stop"}) writeNodes[cmd+field]=true;
             for(const auto *field: {"JogSpeed","PosSpeed","Abspos","Incpos"}) writeNodes[cmd+field]=false;
+            // Pre-index mandatory kinematic & control nodes per axis (excludes optional diagnostic fields).
+            auto &mand = axisMandatoryNodes[b.id];
+            for(const auto *field: {"Moving","NotMoving","StandStill","Homed","Error","ErrorStop","Disabled","Stopping","Operational","ControlLoopClosed","MotionCommandsLocked","IoDataInvalid","InTargetPosition","SoftLimitMinExceeded","SoftLimitMaxExceeded","Coupled"})
+                mand.push_back(a+"Status."+field);
+            for(const auto *field: {"AxisId","ActPos","ActVelo","TargetPos"})
+                mand.push_back(a+"NcToPlc."+field);
+            for(const auto *field: {"Status","Enable_Positive","Enable_Negative"})
+                mand.push_back(p+field);
+            for(const auto *block: {"AX_MoveAbsolute","AX_MoveRelative","AX_Stop"})
+                for(const auto *field: {"Busy","Active","Done","Error"})
+                    mand.push_back(f+block+"."+field);
         }
         readNodes.emplace_back(".Axis_Limit");
         for(const auto *n: {"MAIN.DoorClosingSignal","MAIN.DoorLockKey",".Emer_Stop_Ok",".Emer_Stop_Limit",".Q_42KA02_1","MAIN.GearStart","MAIN.GearStart_V","MAIN.BrackControl","MAIN.RestError",".Enable"}) readNodes.emplace_back(n);
@@ -245,18 +261,21 @@ struct OpcUaMotionController::Impl {
         watchdog=std::thread([this]{
             while(!quitting.load()) {
                 const auto s=snapshot();
-                if(activity.load() && !nativeJogActive.load()) {
+                if(activity.load() && s.connection==ConnectionState::Connected) {
                     bool bad=!s.plcSafety.motionAllowed();
                     for(const auto id:kManualAxes) {
                         const auto *a=s.axis(id);
-                        if(a && a->moving && (a->quality!=DataQuality::Fresh || a->faulted)) bad=true;
+                        if(!a || !a->moving) continue;
+                        if(a->faulted || (!nativeJogActive.load() && a->quality!=DataQuality::Fresh)) bad=true;
                     }
                     if(bad) { watchdogStop.store(true); wake.notify_all(); }
                 }
+                std::function<void(const MotionSnapshot &)> cb;
                 {
                     std::lock_guard<std::mutex> cbLock(safetyCbMutex);
-                    if(safetyCallback) safetyCallback(s);
+                    cb = safetyCallback;
                 }
+                if(cb) cb(s);
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
         });
@@ -276,7 +295,7 @@ struct OpcUaMotionController::Impl {
             }
         }
         for(auto *s: {&copy.plcSafety.doorClosed,&copy.plcSafety.doorKeyPermit,&copy.plcSafety.emergencyStopReleased,&copy.plcSafety.emergencyLimitReleased,&copy.plcSafety.interlockReady})
-            if(!s->fresh()) { s->quality=DataQuality::Unknown; s->value.reset(); }
+            if(!s->fresh(staleAge)) { s->quality=DataQuality::Unknown; s->value.reset(); }
         if(copy.updatedAt==SteadyClock::time_point{} || now-copy.updatedAt>staleAge) copy.quality=DataQuality::Stale;
         return copy;
     }
@@ -355,7 +374,13 @@ struct OpcUaMotionController::Impl {
     void close() {
         if(client) { UA_Client_disconnect(client); UA_Client_delete(client); client=nullptr; }
         pendingServices.clear();connected=false; values.clear(); jogging.reset(); activity.store(false);nativeJogActive.store(false);
+        // Closing this client drops only local authority. Leave the PLC gear state alone.
+        couplingOwned=false;
         std::lock_guard<std::mutex> l(snapshotMutex); snap.connection=ConnectionState::Disconnected; snap.quality=DataQuality::Unknown;
+        snap.szDzCouplingOwned=false;
+        snap.szDzConfirmationRequired=false;
+        snap.szDzCouplingAvailable=false;
+        snap.szDzCoupled=false;
         for(auto id:kManualAxes) {auto &a=mutableAxis(snap,id);a.quality=DataQuality::Unknown;a.ready=false;a.stopConfirmed=false;}
         for(auto *s: {&snap.plcSafety.doorClosed,&snap.plcSafety.doorKeyPermit,&snap.plcSafety.emergencyStopReleased,&snap.plcSafety.emergencyLimitReleased,&snap.plcSafety.interlockReady}) {s->value.reset();s->quality=DataQuality::Unknown;}
     }
@@ -366,7 +391,7 @@ struct OpcUaMotionController::Impl {
     CommandResult move(AxisId id,double value,double speed,bool relative,const CommandRequest &req,bool modulo=false);
     CommandResult moveSimultaneous(const std::vector<std::pair<AxisId,double>> &targets,double speed,const CommandRequest &req);
     CommandResult stop(std::set<int> indices);
-    CommandResult coupling(bool enabled,const CommandRequest &req);
+    CommandResult coupling(bool enabled,const CommandRequest &req, std::uint64_t confirmExistingEpoch);
     void run();
 };
 
@@ -376,8 +401,8 @@ CommandResult OpcUaMotionController::Impl::open() {
     try {
         if(!std::isfinite(options.commissioningSpeedLimit) || options.commissioningSpeedLimit<=0 || options.commissioningSpeedLimit>25)
             return fail(ErrorCategory::InvalidArgument,"connect","直线轴软件速度上限必须大于 0 且不超过 25 mm/s");
-        if(!std::isfinite(options.trSpeedLimitDegPerSecond) || options.trSpeedLimitDegPerSecond<0.01 || options.trSpeedLimitDegPerSecond>25)
-            return fail(ErrorCategory::InvalidArgument,"connect","TR 角速度上限必须在 0.01 到 25 °/s 之间");
+        if(!std::isfinite(options.trSpeedLimitDegPerSecond) || options.trSpeedLimitDegPerSecond<0.01 || options.trSpeedLimitDegPerSecond>40)
+            return fail(ErrorCategory::InvalidArgument,"connect","TR 角速度上限必须在 0.01 到 40 °/s 之间");
         const bool test=options.allowInsecureLoopbackForTests;
         if(test && options.endpointUrl.rfind("opc.tcp://127.0.0.1:",0)!=0)
             return fail(ErrorCategory::InvalidArgument,"connect","非加密测试连接仅允许 IPv4 回环地址");
@@ -458,11 +483,27 @@ bool OpcUaMotionController::Impl::poll(bool force) {
         UA_ReadResponse_clear(&response);
         if(rc==UA_STATUSCODE_BADREQUESTCANCELLEDBYCLIENT) return false;
         const auto error=fail(ErrorCategory::Transport,"read",std::string("OPC 读取异常（")+UA_StatusCode_name(rc)+"）",0,rc).error;
-        markUnknown();record(error);diagnostic("read-failed",rc,elapsed);
-        if(!sessionActive()) connectionFailed(error);
-        else {std::lock_guard<std::mutex> l(snapshotMutex);snap.connectionDetail="读取延迟，正在重试";if(rc==UA_STATUSCODE_BADTIMEOUT) ++snap.readTimeoutCount;}
+        ++consecutiveReadFailures;
+        record(error);diagnostic("read-failed",rc,elapsed);
+        if(!sessionActive()) {
+            markUnknown();
+            connectionFailed(error);
+        } else {
+            // Tolerate brief single/double transient read hiccups within staleAge before wiping safety/axis values.
+            bool stillFresh = false;
+            {
+                std::lock_guard<std::mutex> l(snapshotMutex);
+                stillFresh = (snap.updatedAt != SteadyClock::time_point{}) && (now - snap.updatedAt <= staleAge);
+                snap.connectionDetail = "读取延迟，正在重试";
+                if(rc==UA_STATUSCODE_BADTIMEOUT) ++snap.readTimeoutCount;
+            }
+            if(!stillFresh || consecutiveReadFailures > maxTransientReadMisses) {
+                markUnknown();
+            }
+        }
         nextPoll=now+pollPeriod;return false;
     }
+    consecutiveReadFailures = 0;
     if(elapsed>100) diagnostic("read-latency",UA_STATUSCODE_GOOD,elapsed);
     values.clear();
     for(std::size_t i=0;i<readNodes.size();++i) {
@@ -483,13 +524,16 @@ bool OpcUaMotionController::Impl::poll(bool force) {
     }
     UA_ReadResponse_clear(&response);
     std::lock_guard<std::mutex> l(snapshotMutex);
-    snap.connection=ConnectionState::Connected;snap.quality=DataQuality::Fresh;snap.updatedAt=pending->started;
+    snap.connection=ConnectionState::Connected;snap.quality=DataQuality::Fresh;snap.updatedAt=now;
     snap.monitoringDegraded=now-pending->started>staleAge;snap.connectionDetail=snap.monitoringDegraded?"反馈过期，正在刷新":"已连接";
     if(snap.lastError.operation=="read") snap.lastError={};
     auto signal=[&](PlcSignalState &state,const char *node) {
         state.node=node;const auto &v=values.at(node);
         state.value=v.boolean;state.quality=(v.status==UA_STATUSCODE_GOOD && v.boolean)?DataQuality::Fresh:DataQuality::Unknown;
-        state.updatedAt=pending->started;state.error=state.quality==DataQuality::Fresh?"":UA_StatusCode_name(v.status);
+        state.updatedAt=now;state.error=state.quality==DataQuality::Fresh?"":UA_StatusCode_name(v.status);
+        if(state.quality!=DataQuality::Fresh) {
+            diagnostic(std::string("safety-node-bad:") + node, v.status, elapsed);
+        }
     };
     signal(snap.plcSafety.doorClosed,"MAIN.DoorClosingSignal");signal(snap.plcSafety.doorKeyPermit,"MAIN.DoorLockKey");
     signal(snap.plcSafety.emergencyStopReleased,".Emer_Stop_Ok");signal(snap.plcSafety.emergencyLimitReleased,".Emer_Stop_Limit");
@@ -497,13 +541,15 @@ bool OpcUaMotionController::Impl::poll(bool force) {
     for(const auto &b:bindings) {
         auto &state=mutableAxis(snap,b.id);const auto a=axisPrefix(b),f=fbPrefix(b),p=powerPrefix(b),cmd=commandPrefix(b.arrayIndex);
         bool good=true;
-        for(const auto &n:readNodes) if((n.rfind(a,0)==0 || n.rfind(f,0)==0 || n.rfind(p,0)==0 || n.rfind(cmd,0)==0) && n.find(".AX_JOG.")==std::string::npos)
-            if(!valid(n)) {good=false;break;}
+        std::string badNode;
+        for(const auto &n:axisMandatoryNodes.at(b.id)) {
+            if(!valid(n)) { good=false; badNode=n; break; }
+        }
         state.configured=valid(a+"NcToPlc.AxisId") && static_cast<int>(number(a+"NcToPlc.AxisId"))==b.ncAxisId;
         good=good && state.configured;
-        state.quality=good?DataQuality::Fresh:DataQuality::Unknown;state.updatedAt=pending->started;
+        state.quality=good?DataQuality::Fresh:DataQuality::Unknown;state.updatedAt=now;
         state.ready=false;state.stopConfirmed=false;state.supportsNcReset=b.id!=AxisId::TG;
-        state.statusDetail=good?"":"轴映射、类型或 PLC 节点质量异常";
+        state.statusDetail=good?"":(badNode.empty()?"轴映射、类型或 PLC 节点质量异常":"PLC 节点质量异常: "+badNode);
         if(!good) continue;
         state.enabled=truth(p+"Status") && !truth(a+"Status.Disabled");state.homed=truth(a+"Status.Homed");
         state.position=number(a+"NcToPlc.ActPos");state.targetPosition=number(a+"NcToPlc.TargetPos");
@@ -518,7 +564,7 @@ bool OpcUaMotionController::Impl::poll(bool force) {
         if(b.id==AxisId::TR) state.statusDetail=configs.at(b.id).unlimitedRotarySlipRing?
             "TR 已确认允许全圈旋转；手动角度为 0–360°，保留 NC 累计坐标；回零状态独立显示":
             "旋转轴 NC 未启用软限位；本次调试限制为首次读到位置的 ±10°，回零状态独立显示";
-        else if(b.id==AxisId::TG) state.statusDetail="TG 滤波片旋转轴（行程 -115°…305°，14 槽位绝对定位）";
+        else if(b.id==AxisId::TG) state.statusDetail="TG 滤波片旋转轴（行程 60°…300°，15 槽位绝对定位）";
         state.displayAngleDeg=std::fmod(std::fmod(state.position,360.0)+360.0,360.0);
         state.velocity=number(a+"NcToPlc.ActVelo");state.followingError=number(a+"NcToPlc.PosDiff");
         state.faulted=truth(cmd+"ERROR") || truth(a+"Status.Error") || truth(a+"Status.ErrorStop") || number(a+"NcToPlc.ErrorCode")!=0;
@@ -548,17 +594,35 @@ bool OpcUaMotionController::Impl::poll(bool force) {
             !state.faulted && !state.moving && !truth(a+"Status.Stopping") && !truth(a+"Status.MotionCommandsLocked") && !truth(a+"Status.IoDataInvalid");
         if(truth(a+"Status.IoDataInvalid")) {state.ready=false;state.quality=DataQuality::Unknown;state.stopConfirmed=false;state.statusDetail="PLC 报告轴 IO 数据无效";}
     }
-    snap.szDzCoupled=truth("MAIN.amc_Pc_GearAxisControl.AX_GearIn.InGear") && truth(".Z2_Axis.Status.Coupled");
+    const bool feedback = valid("MAIN.GearStart") && valid(".Z2_Axis.Status.Coupled") &&
+        valid("MAIN.amc_Pc_GearAxisControl.AX_GearIn.InGear") &&
+        valid("MAIN.amc_Pc_GearAxisControl.AX_GearIn.Error") &&
+        valid("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Error") &&
+        !truth("MAIN.amc_Pc_GearAxisControl.AX_GearIn.Error") &&
+        !truth("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Error");
+    const bool gear = truth("MAIN.amc_Pc_GearAxisControl.AX_GearIn.InGear");
+    const bool follower = truth(".Z2_Axis.Status.Coupled");
+    const bool requested=truth("MAIN.GearStart");
+    if(feedback && !requested && !gear && !follower) couplingOwned=false;
+    snap.szDzCoupled=gear && follower;
     snap.szDzCouplingOwned=couplingOwned;
-    bool isolated=valid("MAIN.GearStart_V") && truth("MAIN.GearStart_V") && truth("MAIN.amc_Pc_GearAxisControl_V.AX_GearOut.Done") &&
-        !truth("MAIN.amc_Pc_GearAxisControl_V.AX_GearOut.Error");
-    for(const auto *ax: {"V1","V2"}) {
-        const std::string p="."+std::string(ax)+"_Axis.";
-        isolated=isolated && valid(p+"Status.IoDataInvalid") && !truth(p+"Status.IoDataInvalid") && valid(p+"Status.Coupled") && !truth(p+"Status.Coupled") &&
-            truth(p+"Status.NotMoving") && valid(p+"NcToPlc.ActVelo") && std::abs(number(p+"NcToPlc.ActVelo"))<=0.01;
+    snap.szDzConfirmationRequired=feedback && requested && gear && follower && !couplingOwned;
+    // V-group status is diagnostic only. Z1/Z2 have their own gear feedback.
+    snap.szDzCouplingBlockReason.clear();
+    if (!feedback) {
+        snap.szDzCouplingBlockReason="SZ/DZ 电子齿轮故障或反馈无效";
+        for (auto node : {"MAIN.GearStart",".Z2_Axis.Status.Coupled",
+            "MAIN.amc_Pc_GearAxisControl.AX_GearIn.InGear",
+            "MAIN.amc_Pc_GearAxisControl.AX_GearIn.Error","MAIN.amc_Pc_GearAxisControl.AX_GearOut.Error"})
+            if(!valid(node) || (std::string(node).ends_with(".Error") && truth(node)))
+                snap.szDzCouplingBlockReason+=" "+std::string(node);
     }
-    snap.szDzCouplingAvailable=isolated;
-    snap.szDzCouplingBlockReason=isolated?"":"V1/V2 未确认隔离或反馈无效；不自动改变 V 组开关及抱闸";
+    else if (snap.szDzConfirmationRequired)
+        snap.szDzCouplingBlockReason="PLC 已同步，需确认其他控制端已释放控制";
+    else if (gear!=follower || requested!=gear)
+        snap.szDzCouplingBlockReason="同步反馈不一致 GearStart="+std::to_string(requested)+
+            " InGear="+std::to_string(gear)+" Z2.Coupled="+std::to_string(follower);
+    snap.szDzCouplingAvailable=snap.szDzCouplingBlockReason.empty();
     nextPoll=std::max(now,pending->started+pollPeriod);return !snap.monitoringDegraded;
 }
 
@@ -585,7 +649,9 @@ CommandResult OpcUaMotionController::Impl::write(const std::vector<std::pair<std
         if(writeNodes.at(entries[i].first)) {UA_Boolean v=entries[i].second!=0;UA_Variant_setScalarCopy(&w.value.value,&v,&UA_TYPES[UA_TYPES_BOOLEAN]);}
         else {UA_Double v=entries[i].second;UA_Variant_setScalarCopy(&w.value.value,&v,&UA_TYPES[UA_TYPES_DOUBLE]);}
     }
-    auto pending=std::make_shared<PendingService>();pendingServices.push_back(pending);
+    auto pending=std::make_shared<PendingService>();
+    std::erase_if(pendingServices,[](const auto &r){return r->done;});
+    pendingServices.push_back(pending);
     auto sent=UA_Client_sendAsyncWriteRequest(client,&request,[](UA_Client *,void *ctx,UA_UInt32,UA_WriteResponse *response) {
         auto &p=*static_cast<PendingService *>(ctx);const auto copied=UA_WriteResponse_copy(response,&p.write);
         if(copied!=UA_STATUSCODE_GOOD) p.write.responseHeader.serviceResult=copied;p.done=true;
@@ -636,6 +702,8 @@ CommandResult OpcUaMotionController::Impl::check(AxisId id,double target,double 
     if(!s.plcSafety.motionAllowed()) return fail(ErrorCategory::Interlock,"motionGate","防护门、急停、紧急限位或联锁未满足／状态未知");
     if(truth(".Enable")) return fail(ErrorCategory::Busy,"motionGate","PLC 手持控制器使能中，禁止软件争用控制");
     if(!a->ready) return fail(ErrorCategory::NotReady,"motionGate",a->faulted?"轴处于故障状态":"轴未就绪或正在执行其他运动");
+    if ((couplingOwned || s.szDzCoupled || truth("MAIN.GearStart")) && id != AxisId::SZ)
+        return fail(ErrorCategory::Interlock,"motionGate","同步期间仅允许操作 SZ");
     if(!std::isfinite(target) || !std::isfinite(speed) || speed<0.01 || speed>configs.at(id).maxVelocity)
         return fail(ErrorCategory::InvalidArgument,"motionGate","目标或速度无效，速度超过调试配置上限");
     if(!configs.at(id).unlimitedRotarySlipRing &&
@@ -651,11 +719,11 @@ CommandResult OpcUaMotionController::Impl::check(AxisId id,double target,double 
         return fail(ErrorCategory::Interlock,"motionGate","请求方向被限位或 PLC 方向许可阻止");
     if(truth(ap+"Status.Coupled") && !(id==AxisId::DZ && couplingOwned))
         return fail(ErrorCategory::Busy,"motionGate","轴已被其他同步控制占用");
-    if(id==AxisId::DZ && (s.szDzCoupled || truth("MAIN.GearStart")))
+    if(id==AxisId::DZ && (couplingOwned || s.szDzCoupled || truth("MAIN.GearStart")))
         return fail(ErrorCategory::Interlock,"motionGate","SZ/DZ 耦合期间禁止 DZ 独立运动");
-    if(id==AxisId::SZ && (s.szDzCoupled || truth("MAIN.GearStart"))) {
-        if(!couplingOwned || !s.szDzCoupled || !s.szDzCouplingAvailable)
-            return fail(ErrorCategory::Interlock,"motionGate","SZ/DZ 耦合不属于本会话或 V 组未隔离");
+    if(id==AxisId::SZ && (couplingOwned || s.szDzCoupled || truth("MAIN.GearStart"))) {
+        if(!couplingOwned || !truth("MAIN.GearStart") || !s.szDzCoupled || !s.szDzCouplingAvailable)
+            return fail(ErrorCategory::Interlock,"motionGate","SZ/DZ 同步未由本会话建立或耦合反馈无效");
         const auto *dz=s.axis(AxisId::DZ);const double dzTarget=target+coupledOffset;
         if(!dz || dz->quality!=DataQuality::Fresh || !dz->ready || dzTarget<configs.at(AxisId::DZ).minSoftLimit || dzTarget>configs.at(AxisId::DZ).maxSoftLimit ||
            (positive ? (!dz->positiveDirectionAllowed.value_or(false)||dz->positiveSoftLimit.value_or(false)||dz->positiveHardLimit.value_or(false)) :
@@ -700,15 +768,29 @@ CommandResult OpcUaMotionController::Impl::stop(std::set<int> indices) {
     }
     ErrorInfo firstError;
     auto clearIndices=requested;clearIndices.insert(indices.begin(),indices.end());
+    // Batch all start-bit clears into a single OPC-UA Write RPC, and all Axis_stop assertions into a single RPC
+    // so stopAll() completes in 2 round-trips instead of 22 serial round-trips that starve safety polling.
+    std::vector<std::pair<std::string,double>> clearEntries;
+    clearEntries.reserve(clearIndices.size() * 4);
     for(int index:clearIndices) {
         const auto c=commandPrefix(index);
-        auto clear=write({{c+"Jog_F",0},{c+"Jog_R",0},{c+"AbsPosStart",0},{c+"IncPosStart",0}});
+        clearEntries.emplace_back(c+"Jog_F",0);
+        clearEntries.emplace_back(c+"Jog_R",0);
+        clearEntries.emplace_back(c+"AbsPosStart",0);
+        clearEntries.emplace_back(c+"IncPosStart",0);
+    }
+    if(!clearEntries.empty()) {
+        auto clear=write(clearEntries);
         if(!clear.ok() && firstError.ok()) firstError=clear.error;
     }
+    std::vector<std::pair<std::string,double>> stopEntries;
+    stopEntries.reserve(indices.size());
     for(int index:indices) {
-        const auto c=commandPrefix(index);
+        stopEntries.emplace_back(commandPrefix(index)+"Axis_stop",1);
+    }
+    if(!stopEntries.empty()) {
         // A failed clear must never suppress the independent stop request.
-        auto r=write({{c+"Axis_stop",1}});
+        auto r=write(stopEntries);
         if(!r.ok() && firstError.ok()) firstError=r.error;
     }
     bool stopped=false;const auto deadline=SteadyClock::now()+std::chrono::seconds(3);
@@ -726,10 +808,15 @@ CommandResult OpcUaMotionController::Impl::stop(std::set<int> indices) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     } while(SteadyClock::now()<deadline);
     // MC_Stop keeps the axis locked while Execute remains TRUE.
-    if(stopped) for(int index:indices) {
-        auto r=write({{commandPrefix(index)+"Axis_stop",0}});
+    if(stopped && !indices.empty()) {
+        std::vector<std::pair<std::string,double>> releaseEntries;
+        releaseEntries.reserve(indices.size());
+        for(int index:indices) {
+            releaseEntries.emplace_back(commandPrefix(index)+"Axis_stop",0);
+        }
+        auto r=write(releaseEntries);
         if(!r.ok() && firstError.ok()) firstError=r.error;
-        ownedCommands.erase(index);
+        for(int index:indices) ownedCommands.erase(index);
     }
     if(stopped) for(int index:requested) ownedCommands.erase(index);
     activity.store(!ownedCommands.empty());
@@ -799,15 +886,18 @@ CommandResult OpcUaMotionController::Impl::move(AxisId id,double value,double sp
     const auto deadline=SteadyClock::now()+req.timeout;
     bool acknowledged=false;
     for(;;) {
-        if(quitting.load() || generation!=cancelGeneration.load()) return CommandResult::canceled("MOTION","move",req.commandId);
+        if(quitting.load() || generation!=cancelGeneration.load()) {
+            if(connected) (void)stop({index});
+            return CommandResult::canceled("MOTION","move",req.commandId);
+        }
         if(watchdogStop.exchange(false)) {
             cancelGeneration.fetch_add(1);
             auto stopped=stop({index});
             return stopped.ok()?CommandResult::canceled("MOTION","move",req.commandId):stopped;
         }
         if(!poll()) {
+            if(connected) (void)stop({index});
             if(quitting.load() || generation!=cancelGeneration.load()) return CommandResult::canceled("MOTION","move",req.commandId);
-            if(connected && !nativeJogActive.load()) (void)stop({index});
             return fail(ErrorCategory::Unknown,"move","运动反馈中断或停止请求到达，结果以实际反馈为准",req.commandId);
         }
         const auto s=snapshot();const auto *state=s.axis(id);
@@ -916,8 +1006,8 @@ CommandResult OpcUaMotionController::Impl::moveSimultaneous(
             return stopped.ok()?CommandResult::canceled("MOTION","moveSimultaneous",req.commandId):stopped;
         }
         if(!poll()) {
+            if(connected) (void)stop(indices);
             if(quitting.load() || generation!=cancelGeneration.load()) return CommandResult::canceled("MOTION","moveSimultaneous",req.commandId);
-            if(connected && !nativeJogActive.load()) (void)stop(indices);
             return fail(ErrorCategory::Unknown,"moveSimultaneous","多轴运动反馈中断或停止请求到达，结果以实际反馈为准",req.commandId);
         }
         const auto s=snapshot();
@@ -960,9 +1050,32 @@ CommandResult OpcUaMotionController::Impl::moveSimultaneous(
     }
 }
 
-CommandResult OpcUaMotionController::Impl::coupling(bool enabled,const CommandRequest &req) {
-    if(!poll()) return fail(ErrorCategory::Transport,"coupling","同步状态读取失败",req.commandId);
+CommandResult OpcUaMotionController::Impl::coupling(bool enabled,const CommandRequest &req, std::uint64_t confirmExistingEpoch) {
+    if(!poll(true)) return fail(ErrorCategory::Transport,"coupling","同步状态读取失败",req.commandId);
     const auto s=snapshot();
+    if(confirmExistingEpoch) {
+        // An explicit operator acknowledgement only claims the already engaged pair.
+        // Never fall through to a write if the PLC changed while the dialog was open.
+        if(!enabled || s.connectionEpoch!=confirmExistingEpoch || !s.szDzConfirmationRequired ||
+           !options.controlEnabled || !s.plcSafety.motionAllowed() || s.quality!=DataQuality::Fresh ||
+           s.commandStateUnknown || s.monitoringDegraded || !valid(".Enable") || truth(".Enable"))
+            return fail(ErrorCategory::Interlock,"coupling","同步反馈、控制权或 PLC 会话已变化，请重新核对",req.commandId);
+        for(auto id:{AxisId::SZ,AxisId::DZ}) {
+            const auto *axis=s.axis(id);
+            if(!axis || !axis->ready || !axis->stopConfirmed || axis->quality!=DataQuality::Fresh)
+                return fail(ErrorCategory::NotReady,"coupling","SZ/DZ 必须同时就绪并静止",req.commandId);
+        }
+        for(int i:{5,6,10}) for(const auto *f:{"Jog_F","Jog_R","AbsPosStart","IncPosStart","Axis_stop"})
+            if(!valid(commandPrefix(i)+f) || truth(commandPrefix(i)+f))
+                return fail(ErrorCategory::Busy,"coupling","同步通道已占用或反馈无效",req.commandId);
+        coupledOffset=s.axis(AxisId::DZ)->position-s.axis(AxisId::SZ)->position;
+        std::lock_guard<std::mutex> lock(snapshotMutex);
+        couplingOwned=snap.szDzCouplingOwned=true;
+        snap.szDzConfirmationRequired=false;
+        snap.szDzCouplingAvailable=true;
+        snap.szDzCouplingBlockReason.clear();
+        return CommandResult::success(req.commandId);
+    }
     if(enabled) {
         if(!options.controlEnabled || !s.plcSafety.motionAllowed() || !s.szDzCouplingAvailable)
             return fail(ErrorCategory::Interlock,"coupling",s.szDzCouplingBlockReason.empty()?"PLC 联锁未满足或只读模式":s.szDzCouplingBlockReason,req.commandId);
@@ -977,28 +1090,47 @@ CommandResult OpcUaMotionController::Impl::coupling(bool enabled,const CommandRe
         auto stopped=stop({5,6,10});if(!stopped.ok()) return stopped;
     }
     auto r=write({{"MAIN.GearStart",enabled?1:0}});if(!r.ok()) return r;
-    if(enabled) couplingOwned=true; // Retain ownership even if acknowledgement subsequently fails.
+    // Claim authority only after positive feedback. An interrupted request never flips GearStart back.
     const auto deadline=SteadyClock::now()+std::chrono::seconds(3);
     const auto generation=cancelGeneration.load();
     do {
         if(enabled && (generation!=cancelGeneration.load() || quitting.load())) {
-            (void)stop({5,6,10});(void)write({{"MAIN.GearStart",0}});
+            (void)stop({5,6,10});
             return CommandResult::canceled("MOTION","coupling",req.commandId);
         }
-        if(!poll()) return fail(ErrorCategory::Unknown,"coupling","同步切换结果未知",req.commandId);
-        auto current=snapshot();
-        if(enabled && (!current.plcSafety.motionAllowed() || !current.szDzCouplingAvailable)) {
-            (void)stop({5,6,10});(void)write({{"MAIN.GearStart",0}});
-            return fail(ErrorCategory::Interlock,"coupling","同步建立时联锁或 V 组隔离状态发生变化",req.commandId);
+        if(!poll(true)) {
+            if(connected) (void)stop({5,6,10});
+            return fail(ErrorCategory::Unknown,"coupling","同步切换结果未知",req.commandId);
         }
-        if((enabled && current.szDzCoupled) || (!enabled && !truth(".Z2_Axis.Status.Coupled") && truth("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Done"))) {
-            couplingOwned=enabled;poll();return CommandResult::success(req.commandId);
+        auto current=snapshot();
+        if(enabled && (!current.plcSafety.motionAllowed() || !valid("MAIN.GearStart") ||
+            !valid(".Z2_Axis.Status.Coupled") || !valid("MAIN.amc_Pc_GearAxisControl.AX_GearIn.InGear") ||
+            !valid("MAIN.amc_Pc_GearAxisControl.AX_GearIn.Error") || !valid("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Error") ||
+            truth("MAIN.amc_Pc_GearAxisControl.AX_GearIn.Error") || truth("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Error"))) {
+            (void)stop({5,6,10});
+            return fail(ErrorCategory::Interlock,"coupling","同步建立时联锁或 SZ/DZ 电子齿轮反馈异常",req.commandId);
+        }
+        const bool released = valid("MAIN.GearStart") && !truth("MAIN.GearStart") &&
+            valid(".Z2_Axis.Status.Coupled") && !truth(".Z2_Axis.Status.Coupled") &&
+            valid("MAIN.amc_Pc_GearAxisControl.AX_GearIn.InGear") &&
+            !truth("MAIN.amc_Pc_GearAxisControl.AX_GearIn.InGear") &&
+            valid("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Error") &&
+            !truth("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Error") &&
+            truth("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Done");
+        if((enabled && truth("MAIN.GearStart") && current.szDzCoupled) || (!enabled && released)) {
+            couplingOwned=enabled;
+            std::lock_guard<std::mutex> lock(snapshotMutex);
+            snap.szDzCouplingOwned=enabled;
+            snap.szDzConfirmationRequired=false;
+            snap.szDzCouplingAvailable=true;
+            snap.szDzCouplingBlockReason.clear();
+            return CommandResult::success(req.commandId);
         }
         if(truth("MAIN.amc_Pc_GearAxisControl.AX_GearIn.Error") || truth("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Error")) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     } while(SteadyClock::now()<deadline);
     (void)stop({5,6,10});
-    if(enabled) (void)write({{"MAIN.GearStart",0}});
+    // Keep the last requested state. A late engagement needs explicit local confirmation.
     return fail(ErrorCategory::Unknown,"coupling","同步切换未收到有效确认",req.commandId);
 }
 
@@ -1022,7 +1154,6 @@ void OpcUaMotionController::Impl::run() {
         if(connected && client) (void)UA_Client_run_iterate(client,0);
     }
     if(connected && !ownedCommands.empty()) (void)stop(ownedCommands);
-    if(connected && couplingOwned) {CommandRequest req;(void)coupling(false,req);}
     close();
     std::deque<std::function<void()>> pending;
     {std::lock_guard<std::mutex> l(queueMutex);pending.swap(queue);}
@@ -1047,7 +1178,6 @@ CommandResult OpcUaMotionController::disconnect() {
     return impl_->invoke([this]{
         CommandResult r=CommandResult::success();
         if(!impl_->ownedCommands.empty()) r=impl_->stop(impl_->ownedCommands);
-        if(r.ok() && impl_->couplingOwned) {CommandRequest req;r=impl_->coupling(false,req);}
         impl_->close();{std::lock_guard<std::mutex> l(impl_->snapshotMutex);impl_->snap.reconnectPending=false;impl_->snap.connectionDetail="已断开";}return r;
     },true);
 }
@@ -1120,7 +1250,6 @@ CommandResult OpcUaMotionController::stopAll() {
     return impl_->invoke([this,epoch]{if(epoch!=impl_->snapshot().connectionEpoch || !impl_->connected) return fail(ErrorCategory::Unknown,"stop","会话已改变，停止命令未重发");
         std::set<int> indices;for(const auto &b:bindings) indices.insert(b.arrayIndex);indices.insert(10);
         auto r=impl_->stop(indices);
-        if(r.ok() && impl_->couplingOwned) {CommandRequest req;r=impl_->coupling(false,req);}
         if(!r.ok()) impl_->record(r.error);return r;
     },true);
 }
@@ -1153,12 +1282,12 @@ CommandResult OpcUaMotionController::resetFault(const CommandRequest &req) {
         return fail(ErrorCategory::HardwareFault,"reset","PLC 故障仍未消除",req.commandId);
     });
 }
-CommandResult OpcUaMotionController::setSzDzCoupling(bool enabled,const CommandRequest &req) {
+CommandResult OpcUaMotionController::setSzDzCoupling(bool enabled,const CommandRequest &req, std::uint64_t confirmExistingEpoch) {
     if(!enabled) impl_->cancelGeneration.fetch_add(1);
     const auto generation=impl_->cancelGeneration.load();
-    return impl_->invoke([this,enabled,req,generation]{
+    return impl_->invoke([this,enabled,req,generation,confirmExistingEpoch]{
         if(generation!=impl_->cancelGeneration.load()) return CommandResult::canceled("MOTION","coupling",req.commandId);
-        return impl_->coupling(enabled,req);},!enabled);
+        return impl_->coupling(enabled,req,confirmExistingEpoch);},!enabled);
 }
 void OpcUaMotionController::setSafetySnapshotCallback(std::function<void(const MotionSnapshot &)> callback) {
     std::lock_guard<std::mutex> cbLock(impl_->safetyCbMutex);

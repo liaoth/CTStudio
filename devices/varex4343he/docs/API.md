@@ -1,5 +1,9 @@
 # 接口、线程与能力契约
 
+## 2026-12-18 面阵接收与停止采集
+
+AcquisitionOptions.sdkRingBytes 单独限制 VCP 录制环形区，为零时沿用 queueBytes。无限 LatestPreview 会话显式启用 switchablePreview 后，setLiveRecording(true) 切换到顺序队列并返回首个预期序号，返回零表示拒绝。调用方须校验连续性，处理 Frame.recordingOverflowAfter 标明的最后连续帧，再调用 setLiveRecording(false) 回到最新帧。切换会清空未消费的帧。recoverReceiveOverflow 仅在软件队列溢出、停止成功并回读身份和模式一致后允许恢复 Ready，lastError 仍保留至下一次启动。Statistics 提供 peakQueuedFrames、lastSequence 和 recording。
+
 ## 公共边界
 
 命名空间为 `varex4343he`；公开目录 `include/varex4343he/`。厂商结构、Win32 DLL 句柄、Qt 类型都不进入 Core 接口。SDK 类型仅在 `VcpBackend.cpp` 使用官方头文件；函数指针由 `decltype(&vip_...)` 获取，避免猜测调用约定。

@@ -1,5 +1,6 @@
 #include <xrayworx/Source.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -209,6 +210,151 @@ void testFaultsAccessAndCancel() {
     EXPECT(!faRes);
     EXPECT(faRes.code == xrayworx::ErrorCode::Canceled);
     EXPECT(src.snapshot().telemetry.confirmedXRayOff());
+
+    // Non-locking flashover during maintenance is advisory and must NOT abort conditioning,
+    // whereas locking flashover during maintenance MUST fault.
+    xrayworx::MaintenanceOptions rfNonLock;
+    rfNonLock.kind = xrayworx::AutoFunction::Refresh;
+    auto rfFut = src.runMaintenance(rfNonLock);
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    ctrl->injectFlashover(false);
+    auto rfRes = rfFut.get();
+    EXPECT(static_cast<bool>(rfRes));
+    EXPECT(src.snapshot().state == xrayworx::State::Ready);
+
+    xrayworx::MaintenanceOptions rfLock;
+    rfLock.kind = xrayworx::AutoFunction::Refresh;
+    auto rfLockFut = src.runMaintenance(rfLock);
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    ctrl->injectFlashover(true);
+    auto rfLockRes = rfLockFut.get();
+    EXPECT(!rfLockRes);
+    EXPECT(rfLockRes.code == xrayworx::ErrorCode::FlashoverLocked);
+    EXPECT(src.snapshot().state == xrayworx::State::Faulted);
+    ctrl->clearFlashoverLock();
+    EXPECT(static_cast<bool>(src.resetFault().get()));
+}
+
+void testCancelMaintenanceFallbackAndStaleCarryover() {
+    struct CustomBackend final : public xrayworx::Backend {
+        std::atomic<int> cancelMaintCalls{0};
+        std::atomic<int> xrayOffCalls{0};
+        std::atomic<bool> inMaint{false};
+        std::atomic<bool> xrayOn{false};
+        std::atomic<bool> freezeTimestamp{false};
+        std::chrono::steady_clock::time_point frozenAt = std::chrono::steady_clock::now();
+
+        xrayworx::Result connect(const xrayworx::ConnectionOptions &,
+                                 xrayworx::DeviceInfo &info,
+                                 xrayworx::Telemetry &t) override {
+            info.simulated = false;
+            info.serialNumber = "AUDIT-S300-01";
+            info.baseVersion = "1.0";
+            info.supportsRefresh = true;
+            t.fresh = true;
+            t.updatedAtMono = std::chrono::steady_clock::now();
+            t.tubeState = xrayworx::TubeState::Operational;
+            t.xrayActualOn = false;
+            t.xrayReady = true;
+            t.interlockOk = true;
+            t.hasReadAccess = true;
+            t.hasReadWriteAccess = true;
+            t.hvAccess = xrayworx::AccessState::ReadWrite;
+            t.currentAccess = xrayworx::AccessState::ReadWrite;
+            t.xrayOnAccess = xrayworx::AccessState::ReadWrite;
+            t.xrayOffAccess = xrayworx::AccessState::ReadWrite;
+            t.startupCompleted = true;
+            return xrayworx::Result::success();
+        }
+        xrayworx::Result disconnect() override { return xrayworx::Result::success(); }
+        xrayworx::Result poll(xrayworx::DeviceInfo &,
+                              xrayworx::Telemetry &t,
+                              xrayworx::MaintenanceProgress &m) override {
+            t.fresh = true;
+            t.updatedAtMono = freezeTimestamp.load() ? frozenAt : std::chrono::steady_clock::now();
+            t.tubeState = inMaint.load() ? xrayworx::TubeState::ProcessingAutoFunc : xrayworx::TubeState::Operational;
+            t.xrayActualOn = xrayOn.load();
+            t.xrayReady = true;
+            t.interlockOk = true;
+            m.active = inMaint.load();
+            return xrayworx::Result::success();
+        }
+        xrayworx::Result setParameters(const xrayworx::DemandParameters &, xrayworx::Telemetry &) override {
+            return xrayworx::Result::success();
+        }
+        xrayworx::Result startMaintenance(const xrayworx::MaintenanceOptions &opts,
+                                          xrayworx::MaintenanceProgress &m,
+                                          xrayworx::Telemetry &t) override {
+            inMaint.store(true);
+            xrayOn.store(true);
+            m.active = true;
+            m.kind = opts.kind;
+            t.tubeState = xrayworx::TubeState::ProcessingAutoFunc;
+            t.xrayActualOn = true;
+            t.updatedAtMono = std::chrono::steady_clock::now();
+            return xrayworx::Result::success();
+        }
+        xrayworx::Result cancelMaintenance(xrayworx::MaintenanceProgress &,
+                                           xrayworx::Telemetry &) override {
+            cancelMaintCalls.fetch_add(1);
+            // Simulate COM failure on cancelMaintenance to verify N4 fallback to requestXRayOff
+            return xrayworx::Result::failure(xrayworx::ErrorCode::SdkError, "cancelMaintenance",
+                                             "simulated cancelMaintenance COM failure");
+        }
+        xrayworx::Result requestXRayOn(xrayworx::Telemetry &t) override {
+            xrayOn.store(true);
+            t.xrayActualOn = true;
+            t.updatedAtMono = std::chrono::steady_clock::now();
+            return xrayworx::Result::success();
+        }
+        xrayworx::Result requestXRayOff(xrayworx::Telemetry &t) override {
+            xrayOffCalls.fetch_add(1);
+            inMaint.store(false);
+            xrayOn.store(false);
+            t.tubeState = xrayworx::TubeState::Operational;
+            t.xrayActualOn = false;
+            t.fresh = true;
+            t.updatedAtMono = std::chrono::steady_clock::now();
+            return xrayworx::Result::success();
+        }
+        xrayworx::Result resetFault(xrayworx::Telemetry &t) override {
+            t.fresh = true;
+            t.updatedAtMono = std::chrono::steady_clock::now();
+            return xrayworx::Result::success();
+        }
+    };
+
+    auto rawBackend = std::make_unique<CustomBackend>();
+    auto *backend = rawBackend.get();
+    xrayworx::Source src(std::move(rawBackend));
+    xrayworx::ConnectionOptions conn;
+    conn.staleThreshold = std::chrono::milliseconds(80);
+    EXPECT(static_cast<bool>(src.connect(conn).get()));
+
+    // N4: Even when cancelMaintenance() fails, requestXRayOff() MUST still invoke backend->requestXRayOff(),
+    // confirm X-ray OFF, and surface the cancelMaintenance error fail-closed.
+    xrayworx::MaintenanceOptions maint;
+    maint.kind = xrayworx::AutoFunction::Refresh;
+    auto maintFut = src.runMaintenance(maint);
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    const auto offRes = src.requestXRayOff().get();
+    EXPECT(!offRes);
+    EXPECT(backend->cancelMaintCalls.load() >= 1);
+    EXPECT(backend->xrayOffCalls.load() >= 1);
+    EXPECT(src.snapshot().telemetry.confirmedXRayOff());
+    const auto maintRes = maintFut.get();
+    EXPECT(!maintRes);
+    EXPECT(static_cast<bool>(src.resetFault().get()));
+
+    // N5: Carried-over fresh=true with an old updatedAtMono MUST expire after staleThreshold
+    backend->frozenAt = std::chrono::steady_clock::now() - std::chrono::milliseconds(200);
+    backend->freezeTimestamp.store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    (void)src.query().get();
+    const auto staleSnap = src.snapshot();
+    EXPECT(!staleSnap.telemetry.fresh);
+    backend->freezeTimestamp.store(false);
+    EXPECT(static_cast<bool>(src.disconnect().get()));
 }
 
 } // namespace
@@ -217,6 +363,7 @@ int main() {
     testConnectLifecycleAndErrors();
     testStartUpParametersAndEmission();
     testFaultsAccessAndCancel();
+    testCancelMaintenanceFallbackAndStaleCarryover();
     if (gFailures != 0) {
         std::cerr << "CoreTests FAILED with " << gFailures << " error(s)\n";
         return 1;

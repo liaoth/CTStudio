@@ -455,13 +455,13 @@ public:
                 dirtyEvent_ = false;
                 readDeviceInfo(info);
             }
-            readTelemetry(info, telemetry);
+            readTelemetry(info, telemetry, /*allowGraceCarryover=*/true);
 
             if (activeMaint_.has_value()) {
                 pollActiveMaintenance(maintenance, telemetry);
                 if (!maintenance.active) {
                     readDeviceInfo(info);
-                    readTelemetry(info, telemetry);
+                    readTelemetry(info, telemetry, /*allowGraceCarryover=*/false);
                 }
             }
             return Result::success();
@@ -713,7 +713,7 @@ public:
         activeMaint_.reset();
         maintenance.active = false;
         if (!connected_ || !tube_) return Result::success();
-        const auto offRes = requestXRayOff(telemetry);
+        const auto offRes = sendXRayOff(telemetry, /*forceSend=*/true);
         if (!offRes) {
             maintenance.commandState = CommandState::Error;
             maintenance.errorMessage = offRes.message;
@@ -756,7 +756,11 @@ public:
             onCmd->PcDemandValue = VARIANT_TRUE;
             telemetry.xrayCommandedOn = true;
 
-            const auto deadline = Clock::now() + opts_.commandTimeout;
+            const auto onTimeout =
+                (opts_.commandTimeout >= std::chrono::milliseconds(5000))
+                    ? std::max(opts_.commandTimeout, std::chrono::milliseconds(30000))
+                    : opts_.commandTimeout;
+            const auto deadline = Clock::now() + onTimeout;
             for (;;) {
                 pumpStaMessages();
                 if (interruptRequested_.load(std::memory_order_acquire)) {
@@ -805,27 +809,33 @@ public:
     }
 
     Result requestXRayOff(Telemetry &telemetry) override {
+        return sendXRayOff(telemetry, /*forceSend=*/false);
+    }
+
+    Result sendXRayOff(Telemetry &telemetry, bool forceSend) {
         telemetry.xrayCommandedOn = false;
         if (!connected_ || !tube_) {
             return Result::success();
         }
         try {
+            DeviceInfo info;
+            readDeviceInfo(info);
+            readTelemetry(info, telemetry, /*allowGraceCarryover=*/false);
+            if (!forceSend && !activeMaint_.has_value() && telemetry.confirmedXRayOff()) {
+                return Result::success();
+            }
+
             auto offCmd = tube_->XRayOff;
             if (!offCmd || offCmd->HasReadWriteAccess() != VARIANT_TRUE) {
-                DeviceInfo info;
-                readDeviceInfo(info);
-                readTelemetry(info, telemetry);
                 return fail(ErrorCode::PermissionDenied, "requestXRayOff",
                             "XRayOff HasReadWriteAccess is false");
             }
             offCmd->PcDemandValue = VARIANT_TRUE;
 
-            DeviceInfo info;
             const auto deadline = Clock::now() + opts_.commandTimeout;
             for (;;) {
                 pumpStaMessages();
-                readDeviceInfo(info);
-                readTelemetry(info, telemetry);
+                readTelemetry(info, telemetry, /*allowGraceCarryover=*/false);
                 const auto st = mapCommandState(
                     static_cast<XRAYWorXBase::CommandStates>(getDispLong(offCmd, L"State")));
                 telemetry.lastCommandState = st;
@@ -846,7 +856,7 @@ public:
                     return fail(ErrorCode::Timeout, "requestXRayOff",
                                 "Timed out waiting for confirmed X-ray OFF feedback");
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
             }
         } catch (const _com_error &ex) {
             telemetry.xrayActualOn = std::nullopt;
@@ -879,6 +889,7 @@ public:
             }
             interfaceErrorCode_ = 0;
             interfaceErrorText_.clear();
+            activeMaint_.reset();
             return Result::success();
         } catch (const _com_error &ex) {
             return fail(ErrorCode::SdkError, "resetFault",
@@ -1072,8 +1083,7 @@ private:
                 dirtyEvent_ = true;
                 if (activeMaint_.has_value() && targetFor(activeMaint_->kind) == target &&
                     (id == XRAYWorXBaseCOM::DispIds_StateChanged ||
-                     id == XRAYWorXBaseCOM::DispIds_IsActiveChanged ||
-                     id == XRAYWorXBaseCOM::DispIds_MonitorValueChanged)) {
+                     id == XRAYWorXBaseCOM::DispIds_IsActiveChanged)) {
                     activeMaint_->sawTargetEvent = true;
                 }
             };
@@ -1230,7 +1240,14 @@ private:
         }
     }
 
-    void readTelemetry(const DeviceInfo &info, Telemetry &t) {
+    void readTelemetry(const DeviceInfo &info, Telemetry &t,
+                       bool allowGraceCarryover = false) {
+        if (!tube_) {
+            t.fresh = false;
+            t.xrayActualOn = std::nullopt;
+            return;
+        }
+        const Telemetry prev = t;
         t.isInitialized = (tube_->IsInitialized == VARIANT_TRUE);
         t.tubeState = mapTubeState(
             static_cast<XRAYWorXBase::TubeStates>(getDispLong(tube_, L"TubeState", -1)));
@@ -1351,17 +1368,22 @@ private:
             t.xrayReadyWithoutAutoFunc = false;
         }
 
-        if (auto il = tube_->Interlock; il && il->HasReadAccess() == VARIANT_TRUE) {
-            t.interlockOk = (il->MonitorValue == VARIANT_TRUE);
-        } else {
+        const bool ilRead = [&]() {
+            if (auto il = tube_->Interlock; il && il->HasReadAccess() == VARIANT_TRUE) {
+                t.interlockOk = (il->MonitorValue == VARIANT_TRUE);
+                return true;
+            }
             t.interlockOk = false;
-        }
+            return false;
+        }();
 
+        bool vacRead = true;
         if (info.configuredVacuum) {
             if (auto vac = tube_->VacuumOk; vac && vac->HasReadAccess() == VARIANT_TRUE) {
                 t.vacuumOk = (vac->MonitorValue == VARIANT_TRUE);
             } else {
                 t.vacuumOk = false;
+                vacRead = false;
             }
             if (auto vv = tube_->VacuumValue; vv && vv->HasReadAccess() == VARIANT_TRUE) {
                 t.vacuumValue = static_cast<double>(vv->MonitorValue);
@@ -1427,11 +1449,29 @@ private:
             t.updatedAt = std::chrono::system_clock::now();
         } else {
             const bool expired =
-                opts_.staleThreshold.count() > 0 && lastFreshAt_ != Clock::time_point{} &&
+                opts_.staleThreshold.count() <= 0 || lastFreshAt_ == Clock::time_point{} ||
                 (nowMono - lastFreshAt_) > opts_.staleThreshold;
-            t.fresh = false;
-            if (expired) {
-                t.xrayActualOn = std::nullopt;
+            if (allowGraceCarryover && !expired) {
+                // N5: Transient COM/PLC refresh blip within staleThreshold: retain last known
+                // safety/emission booleans ONLY for channels whose HasReadAccess dipped, and
+                // NEVER advance updatedAtMono (keep prev.updatedAtMono = lastFreshAt_) so
+                // Source::tick() cannot extend lastFreshMono during sustained read failure.
+                t.fresh = prev.fresh;
+                t.updatedAtMono = lastFreshAt_;
+                if (!(onRead && offRead)) {
+                    t.xrayActualOn = prev.xrayActualOn;
+                }
+                if (!ilRead) {
+                    t.interlockOk = prev.interlockOk;
+                }
+                if (info.configuredVacuum && !vacRead) {
+                    t.vacuumOk = prev.vacuumOk;
+                }
+            } else {
+                t.fresh = false;
+                if (expired) {
+                    t.xrayActualOn = std::nullopt;
+                }
             }
         }
         if (telemetryPublishCb_) {
