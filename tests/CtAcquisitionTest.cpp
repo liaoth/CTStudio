@@ -5765,6 +5765,106 @@ TEST(CtAcquisition, Pr10ReviewR3_P1_UnsavedExitPromptTextMatchesSafeStopPolicyIn
     }
 }
 
+TEST(CtAcquisition, Pr10ReviewR4_BeamOffFailureWithStuckAcquisitionWorkerAlertsImmediatelyWithoutDuplicate) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+
+    constexpr quint64 GiB = 1ULL << 30;
+    ImageSaveService svc(64);
+    svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
+
+    // Start a real AcquisitionService AreaDR run with simulatedOffAckDelay > waitForCurrentRun timeout
+    // so AcquisitionService worker stays active past timeout WHILE beam-off confirmation fails immediately!
+    env.rt->acquisition().setSimulatedOffAckDelayForTest(std::chrono::milliseconds(1200));
+    auto resetDelay = qScopeGuard([&]() {
+        env.rt->acquisition().setSimulatedOffAckDelayForTest(std::chrono::milliseconds(0));
+        env.rt->s300().injectUnconfirmedXRayOff(false);
+        (void)env.rt->acquisition().requestStopOrAbort("cleanup");
+        (void)env.rt->acquisition().waitForCurrentRun(std::chrono::seconds(3));
+    });
+
+    ScanRecipe recipe;
+    recipe.pair = PairId::P300_AREA;
+    recipe.kind = ScanKind::AreaDR;
+    recipe.tubeKv = 120.0;
+    recipe.tubeMicroAmp = 150.0;
+    recipe.frameCount = 200;
+    recipe.averageFrames = 1;
+    recipe.rateHz = 5.0;
+    ASSERT_TRUE(env.rt->acquisition().startRun(recipe).ok());
+    ASSERT_TRUE(waitUntilRunState(env.rt->acquisition(), RunState::Running, std::chrono::seconds(3)));
+
+    // Inject beam-off confirmation failure simultaneously with long AcquisitionService teardown!
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+
+    QWidget dummyWin;
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr, &svc);
+    coordinator.setWorkerWaitTimeoutsForTest(std::chrono::milliseconds(800),
+                                             std::chrono::milliseconds(200));
+
+    int alertCount = 0;
+    bool finishCalled = false;
+    ct::ExitHardwareStopReport firstAlertReport;
+    QElapsedTimer timer;
+    timer.start();
+    qint64 firstAlertMs = -1;
+
+    coordinator.beginExit(
+        &dummyWin,
+        true,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &rep) {
+            ++alertCount;
+            if (firstAlertMs < 0) {
+                firstAlertMs = timer.elapsed();
+                firstAlertReport = rep;
+            }
+        },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+
+    // Alert MUST arrive immediately upon hardware beam-off failure — STRICTLY BEFORE the 800ms
+    // AcquisitionService worker wait timeout!
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (alertCount == 0 && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_EQ(alertCount, 1);
+    EXPECT_GE(firstAlertMs, 0);
+    EXPECT_LT(firstAlertMs, 500) << "Hardware failure alert must not wait for 800ms worker timeout!";
+    EXPECT_FALSE(firstAlertReport.beamOffResult.ok());
+    EXPECT_FALSE(finishCalled);
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 0);
+
+    // Wait for the background worker wait timeout to finish too -> MUST NOT fire duplicate alert,
+    // MUST NOT close, MUST NOT discard!
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (coordinator.isHardwareStopInFlight() && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    QApplication::processEvents();
+    EXPECT_FALSE(coordinator.isHardwareStopInFlight());
+    EXPECT_EQ(alertCount, 1);
+    EXPECT_FALSE(finishCalled);
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 0);
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

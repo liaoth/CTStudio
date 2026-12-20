@@ -140,6 +140,37 @@ void AppShutdownCoordinator::startHardwareStopIfNeeded(bool wasRunning) {
             report.motionStopResult = runtime_.devices().stopAllMotion();
         }
 
+        // Round 4 safety hardening: If hardware beam-off / motion-stop confirmation ALREADY failed,
+        // alert the operator on the UI thread IMMEDIATELY without waiting for capture worker
+        // thread timeouts (waitForCurrentRun / waitUntilIdle)!
+        if (!report.hardwareStoppedOk()) {
+            if (auto *app = QCoreApplication::instance()) {
+                ExitHardwareStopReport earlyReport = report;
+                if (runtime_.acquisition().isRunningOrPaused()) {
+                    earlyReport.acquisitionWorkerFinished = false;
+                }
+                if (runtime_.detectorDirect().isActive()) {
+                    earlyReport.detectorDirectWorkerFinished = false;
+                }
+                if (!earlyReport.workersFinishedOk()) {
+                    std::string detail;
+                    if (!earlyReport.acquisitionWorkerFinished) detail += "AcquisitionService";
+                    if (!earlyReport.detectorDirectWorkerFinished) {
+                        if (!detail.empty()) detail += ", ";
+                        detail += "DetectorDirectSession";
+                    }
+                    earlyReport.unfinishedTasksDetail = std::move(detail);
+                }
+                QMetaObject::invokeMethod(
+                    app,
+                    [this, alive, stopGen, earlyReport = std::move(earlyReport)]() mutable {
+                        if (!alive->load(std::memory_order_acquire)) return;
+                        onEarlyHardwareFailureOnUiThread(stopGen, std::move(earlyReport));
+                    },
+                    Qt::QueuedConnection);
+            }
+        }
+
         // Round 3 P1: Distinguish hardware stop confirmation from capture worker thread exit!
         // Never discard wait results: if AcquisitionService or DetectorDirectSession remains
         // active after timeout, block final cleanup/discard/exit and identify unfinished tasks.
@@ -281,6 +312,27 @@ void AppShutdownCoordinator::handleExitCanceledOnUiThread() {
     }
 }
 
+void AppShutdownCoordinator::onEarlyHardwareFailureOnUiThread(std::uint64_t stopGen,
+                                                              ExitHardwareStopReport report) {
+    if (stopGen != hwStopGen_ || alertedStopGen_ == stopGen) {
+        return;
+    }
+    alertedStopGen_ = stopGen;
+    // Immediately invalidate any open prompt/awaiting exit attempt so stale callbacks cannot
+    // discard or close, re-enable window so operator can inspect alarms, and deliver alert NOW
+    // while keeping shutdownGate active until background worker wait completes!
+    ++exitAttemptGen_;
+    exitIntent_.store(ExitIntent::None, std::memory_order_release);
+    discardRequested_ = false;
+    pendingReport_.reset();
+    if (winGuard_) {
+        winGuard_->setEnabled(true);
+    }
+    if (showSafetyAlert_) {
+        showSafetyAlert_(report);
+    }
+}
+
 void AppShutdownCoordinator::onHardwareStopCompletedOnUiThread(std::uint64_t stopGen,
                                                                ExitHardwareStopReport report) {
     if (stopGen != hwStopGen_) {
@@ -290,6 +342,12 @@ void AppShutdownCoordinator::onHardwareStopCompletedOnUiThread(std::uint64_t sto
     reapFinishedWorkersNonBlocking();
 
     const ExitIntent intent = exitIntent_.load(std::memory_order_acquire);
+    if (alertedStopGen_ == stopGen && intent == ExitIntent::None) {
+        // Early hardware failure alert was ALREADY delivered for this stopGen; simply release
+        // shutdownGate now that worker wait has completed without duplicating the alert!
+        runtime_.devices().setShutdownGate(false);
+        return;
+    }
     if (intent == ExitIntent::Prompting) {
         if (!report.ok()) {
             // Round 3 P0: Never defer hardware stop failure / worker timeout alerts behind an open

@@ -135,6 +135,7 @@ private:
     void reapFinishedWorkersNonBlocking();
     void startHardwareStopIfNeeded(bool wasRunning);
     void handleExitCanceledOnUiThread();
+    void onEarlyHardwareFailureOnUiThread(std::uint64_t stopGen, ExitHardwareStopReport report);
     void onHardwareStopCompletedOnUiThread(std::uint64_t stopGen, ExitHardwareStopReport report);
     void finalizeStopReportOnUiThread(const ExitHardwareStopReport &report);
 
@@ -156,6 +157,7 @@ private:
     // UI-thread state for current exit attempt & pending stop report
     std::uint64_t exitAttemptGen_ = 0;
     std::uint64_t hwStopGen_ = 0;
+    std::uint64_t alertedStopGen_ = 0;
     bool discardRequested_ = false;
     bool drainImageRuntime_ = true;
     QPointer<QWidget> winGuard_;
