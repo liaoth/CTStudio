@@ -233,6 +233,8 @@ bool ImageSaveService::submit(QString key, quint64 n, std::function<QString(QStr
         d->stats.remaining += row.bytes;
     }
     d->stats.used += n;
+    if (!control)
+        ++d->stats.submittedSeq;
     lane->jobs.push_back({n, row.sequence, std::move(work), commit});
     d->cv.notify_one();
     return true;

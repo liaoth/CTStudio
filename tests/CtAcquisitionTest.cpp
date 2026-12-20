@@ -6461,6 +6461,199 @@ TEST(CtAcquisition, Pr10ReviewR7_P1_DeferredExitRePrechecksNewUnsavedDocumentAnd
     EXPECT_NE(shell.documentWidget(lateDocId), nullptr);
 }
 
+TEST(CtAcquisition, Pr10ReviewR8_P1_AsyncImageDuringSaveDrainAndNewSaveSubmissionTriggerRePrecheck) {
+    // Part A (Round 8 P1): ZERO legacy background workers! While drainSaveQueue_() runs a nested
+    // event loop after document precheck already succeeded, an async task creates a new unsaved
+    // memory image via openInMemoryResultImage(). Coordinator MUST re-run document precheck before
+    // discarding/closing; canceling preserves the new image and commits 0 discards.
+    {
+        TestEnv env;
+        env.homeRequiredAxes();
+        workbench::ApplicationInfo appInfo{QStringLiteral("CTStudioTest"), QStringLiteral("CTStudioTest"),
+                                           QStringLiteral("CTStudioTest"), QStringLiteral("1.0")};
+        workbench::WorkbenchShell shell(appInfo);
+        ct::ImageModule images(shell);
+        ASSERT_TRUE(shell.registerModule(images));
+
+        constexpr quint64 GiB = 1ULL << 30;
+        ImageSaveService svc(64);
+        svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
+
+        ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, &images, &svc);
+
+        QString asyncDocId;
+        int docPrecheckCalls = 0;
+        int drainCalls = 0;
+        bool sawAsyncDocInSecondPrecheck = false;
+        bool finishCalled = false;
+        int cancelCount = 0;
+
+        images.onUnsavedPromptOverride = [&](const std::vector<ct::UnsavedDocumentEntry> &entries,
+                                             workbench::DocumentCloseReason reason) -> ct::UnsavedPromptResult {
+            EXPECT_EQ(reason, workbench::DocumentCloseReason::ApplicationExit);
+            for (const auto &e : entries) {
+                if (!asyncDocId.isEmpty() && e.documentId == asyncDocId) {
+                    sawAsyncDocInSecondPrecheck = true;
+                }
+            }
+            ct::UnsavedPromptResult res;
+            res.action = ct::UnsavedPromptAction::Cancel;
+            return res;
+        };
+
+        coordinator.beginExit(
+            shell.window(),
+            false,
+            [&](std::function<void(bool)> done) {
+                ++docPrecheckCalls;
+                images.requestApplicationExitPrecheck(std::move(done));
+            },
+            [&](bool &discard) {
+                ++drainCalls;
+                if (drainCalls == 1) {
+                    // Simulate async processing completing while save-queue modal dialog is open!
+                    QImage asyncImg(32, 32, QImage::Format_Grayscale16);
+                    asyncImg.fill(3333);
+                    asyncDocId = images.openInMemoryResultImage(asyncImg, QStringLiteral("AsyncDuringSaveDrain"));
+                }
+                discard = true;
+                return true;
+            },
+            [](const ct::ExitHardwareStopReport &) {
+                FAIL() << "Unexpected safety alert on healthy stop";
+            },
+            [&]() { finishCalled = true; },
+            [&]() { ++cancelCount; },
+            /*drainImageRuntime=*/false);
+
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while ((docPrecheckCalls < 2 || coordinator.isHardwareStopInFlight()) && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        QApplication::processEvents();
+
+        ASSERT_FALSE(asyncDocId.isEmpty());
+        EXPECT_EQ(docPrecheckCalls, 2);
+        EXPECT_TRUE(sawAsyncDocInSecondPrecheck);
+        EXPECT_GE(cancelCount, 1);
+        EXPECT_FALSE(finishCalled);
+        EXPECT_FALSE(coordinator.isShutdownVerified());
+        EXPECT_FALSE(svc.discarding());
+        EXPECT_EQ(coordinator.discardCommitCount(), 0);
+        EXPECT_TRUE(images.hasDirtyDocuments());
+        EXPECT_NE(shell.documentWidget(asyncDocId), nullptr);
+    }
+
+    // Part B (Round 8 monotonic submittedSeq): Even if an old 4 KiB save finishes and a new 4 KiB
+    // save is enqueued while stop is finishing (identical counts & bytes!), submittedSeq strictly
+    // increments, triggering save-queue re-confirmation and preserving the new save on cancel!
+    {
+        TestEnv env;
+        env.homeRequiredAxes();
+        ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+        ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+
+        constexpr quint64 GiB = 1ULL << 30;
+        ImageSaveService svc(64);
+        svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
+
+        // Submit & complete an initial 4096-byte job first
+        std::promise<void> firstJobDone;
+        auto firstJobDoneFut = firstJobDone.get_future();
+        ASSERT_TRUE(svc.submit(QStringLiteral("lane_seq"), 4096, [&](QString) {
+            firstJobDone.set_value();
+            return QString();
+        }));
+        ASSERT_EQ(firstJobDoneFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        const quint64 seqAfterFirst = svc.stats().submittedSeq;
+        EXPECT_EQ(seqAfterFirst, 1u);
+
+        std::promise<void> stopEntered;
+        auto stopEnteredFut = stopEntered.get_future();
+        std::promise<void> releaseStop;
+        auto releaseStopFut = releaseStop.get_future().share();
+        std::atomic<bool> signaled{false};
+        env.rt->s300().setXRayOffHookForTest([&]() {
+            if (!signaled.exchange(true, std::memory_order_acq_rel)) {
+                stopEntered.set_value();
+            }
+            releaseStopFut.wait();
+        });
+
+        QWidget dummyWin;
+        ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr, &svc);
+        auto cleanup = qScopeGuard([&]() {
+            try { releaseStop.set_value(); } catch (...) {}
+            env.rt->s300().setXRayOffHookForTest({});
+        });
+
+        int drainCalls = 0;
+        bool finishCalled = false;
+        int cancelCount = 0;
+
+        coordinator.beginExit(
+            &dummyWin,
+            false,
+            [&](bool &discard) {
+                ++drainCalls;
+                if (drainCalls == 1) {
+                    discard = true;
+                    return true;
+                }
+                // Second confirmation triggered by new submittedSeq -> operator cancels!
+                return false;
+            },
+            [](const ct::ExitHardwareStopReport &) {
+                FAIL() << "Unexpected safety alert";
+            },
+            [&]() { finishCalled = true; },
+            [&]() { ++cancelCount; },
+            /*drainImageRuntime=*/false);
+
+        ASSERT_EQ(stopEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        EXPECT_EQ(drainCalls, 1);
+
+        // Submit a NEW 4096-byte save job while stop is still in flight (and let it complete on disk!)
+        const QString secondOutPath = env.tempDir.filePath(QStringLiteral("second_seq_save.bin"));
+        std::promise<void> secondJobDone;
+        auto secondJobDoneFut = secondJobDone.get_future();
+        ASSERT_TRUE(svc.submit(QStringLiteral("lane_seq"), 4096, [&, secondOutPath](QString) {
+            QFile f(secondOutPath);
+            if (f.open(QIODevice::WriteOnly)) {
+                f.write("SEQ_JOB_2_PERSISTED");
+                f.close();
+            }
+            secondJobDone.set_value();
+            return QString();
+        }));
+        ASSERT_EQ(secondJobDoneFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        // Queue counts/bytes are back to 0 just like before, ONLY submittedSeq increased from 1 -> 2!
+        EXPECT_EQ(svc.stats().submittedSeq, 2u);
+        EXPECT_EQ(svc.stats().used, 0u);
+
+        releaseStop.set_value();
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while ((drainCalls < 2 || coordinator.isHardwareStopInFlight()) && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        QApplication::processEvents();
+
+        EXPECT_EQ(drainCalls, 2);
+        EXPECT_GE(cancelCount, 1);
+        EXPECT_FALSE(finishCalled);
+        EXPECT_FALSE(coordinator.isShutdownVerified());
+        EXPECT_FALSE(svc.discarding());
+        EXPECT_EQ(coordinator.discardCommitCount(), 0);
+        {
+            QFile verifyFile(secondOutPath);
+            ASSERT_TRUE(verifyFile.open(QIODevice::ReadOnly));
+            EXPECT_EQ(verifyFile.readAll(), QByteArray("SEQ_JOB_2_PERSISTED"));
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

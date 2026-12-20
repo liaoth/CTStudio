@@ -50,24 +50,41 @@ bool AppShutdownCoordinator::hasLiveBackgroundWorkers() const {
     return false;
 }
 
-AppShutdownCoordinator::PrecheckSnapshot AppShutdownCoordinator::capturePrecheckSnapshot() const {
-    PrecheckSnapshot snap;
-    snap.captured = true;
+std::vector<AppShutdownCoordinator::PrecheckSnapshot::DocEntry>
+AppShutdownCoordinator::captureDocumentSnapshot() const {
+    std::vector<PrecheckSnapshot::DocEntry> docs;
     if (images_) {
         const auto docTokens = images_->captureDocumentExitSnapshotTokens();
-        snap.documents.reserve(docTokens.size());
+        docs.reserve(docTokens.size());
         for (const auto &t : docTokens) {
-            snap.documents.push_back({t.documentId, t.instanceId, t.contentVersion,
-                                      t.workingBufferId, t.dirty, t.liveStream});
+            docs.push_back({t.documentId, t.instanceId, t.contentVersion,
+                            t.workingBufferId, t.dirty, t.liveStream});
         }
     }
+    return docs;
+}
+
+AppShutdownCoordinator::PrecheckSnapshot::SaveEntry
+AppShutdownCoordinator::captureSaveQueueSnapshot() const {
     auto &svc = saveService_ ? *saveService_ : acq::ImageSaveService::instance();
     const auto st = svc.stats();
-    snap.saveTasks = st.tasks;
-    snap.savePending = st.pending;
-    snap.saveFailures = st.failures;
-    snap.saveUsedBytes = static_cast<std::uint64_t>(st.used);
-    return snap;
+    return {static_cast<std::uint64_t>(st.submittedSeq),
+            static_cast<std::uint64_t>(st.failures)};
+}
+
+bool AppShutdownCoordinator::hasPrecheckDriftSinceConfirmation() const {
+    if (confirmedPrecheckSnapshot_.documentsCaptured &&
+        captureDocumentSnapshot() != confirmedPrecheckSnapshot_.documents) {
+        return true;
+    }
+    if (confirmedPrecheckSnapshot_.saveCaptured) {
+        const auto currentSave = captureSaveQueueSnapshot();
+        if (currentSave.submittedSeq > confirmedPrecheckSnapshot_.save.submittedSeq ||
+            currentSave.failures > confirmedPrecheckSnapshot_.save.failures) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void AppShutdownCoordinator::waitForBackgroundWorkers() {
@@ -308,6 +325,13 @@ void AppShutdownCoordinator::runPromptSequenceOnUiThread(std::uint64_t attemptGe
             return;
         }
 
+        // Round 8 P1: Capture confirmed open documents & content versions IMMEDIATELY after
+        // document precheck succeeds and BEFORE drainSaveQueue_() runs a nested event loop,
+        // so any async memory result image created while drainSaveQueue_() is open is detected
+        // and re-prechecked before irreversible cleanup!
+        confirmedPrecheckSnapshot_.documents = captureDocumentSnapshot();
+        confirmedPrecheckSnapshot_.documentsCaptured = true;
+
         // Step 3: Process save-queue confirmation while hardware stop is already running/done.
         // P1-1: Record discard choice only — NEVER call discardOnExit() or discard transient
         // memory docs until hardware stop is confirmed safe!
@@ -320,11 +344,11 @@ void AppShutdownCoordinator::runPromptSequenceOnUiThread(std::uint64_t attemptGe
             return;
         }
 
-        // Round 7 P1: Snapshot open documents, content versions, and save-queue state right
-        // when the operator confirms exit so any new edit, async result image, or save job
-        // created while waiting for legacy background stop workers triggers a fresh precheck!
+        // Round 8: Update ONLY the save-queue monotonic submission sequence / failure snapshot
+        // after save-queue confirmation (never overwriting the confirmed documents snapshot!).
         discardRequested_ = discard;
-        confirmedPrecheckSnapshot_ = capturePrecheckSnapshot();
+        confirmedPrecheckSnapshot_.save = captureSaveQueueSnapshot();
+        confirmedPrecheckSnapshot_.saveCaptured = true;
         exitIntent_.store(ExitIntent::AwaitingStopConfirmation, std::memory_order_release);
         if (winGuard_) {
             winGuard_->setEnabled(false);
@@ -489,11 +513,10 @@ void AppShutdownCoordinator::finalizeStopReportOnUiThread(const ExitHardwareStop
         return;
     }
 
-    // Round 7 P1: Before committing irreversible discardOnExit() / transient document cleanup / close,
-    // verify that open documents, content versions, and save-queue tasks have NOT changed since the
-    // operator confirmed exit (e.g. edits or new async result images created while waiting).
-    const PrecheckSnapshot currentSnap = capturePrecheckSnapshot();
-    if (confirmedPrecheckSnapshot_.captured && !(currentSnap == confirmedPrecheckSnapshot_)) {
+    // Round 7 P1 + Round 8 P1: Before committing irreversible discardOnExit() / transient document
+    // cleanup / close, verify that open documents/versions (captured BEFORE drainSaveQueue_) and
+    // save-queue monotonic submittedSeq/failures (captured AFTER drainSaveQueue_) have NOT drifted!
+    if (hasPrecheckDriftSinceConfirmation()) {
         pendingReport_ = report;
         const std::uint64_t retryGen = ++exitAttemptGen_;
         exitIntent_.store(ExitIntent::Prompting, std::memory_order_release);

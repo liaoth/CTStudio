@@ -12,6 +12,7 @@ struct SaveRow {
 };
 struct SaveStats {
     quint64 used = 0, capacity = 0, pending = 0, tasks = 0, failures = 0, written = 0, remaining = 0;
+    quint64 submittedSeq = 0;
     bool pressure = false;
 };
 struct SystemMemoryInfo {

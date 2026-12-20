@@ -159,18 +159,21 @@ private:
             bool liveStream = false;
             bool operator==(const DocEntry &) const = default;
         };
+        struct SaveEntry {
+            std::uint64_t submittedSeq = 0;
+            std::uint64_t failures = 0;
+        };
         std::vector<DocEntry> documents;
-        int saveTasks = 0;
-        int savePending = 0;
-        int saveFailures = 0;
-        std::uint64_t saveUsedBytes = 0;
-        bool captured = false;
-        bool operator==(const PrecheckSnapshot &) const = default;
+        bool documentsCaptured = false;
+        SaveEntry save;
+        bool saveCaptured = false;
     };
 
     void reapFinishedWorkersNonBlocking();
     bool hasLiveBackgroundWorkers() const;
-    PrecheckSnapshot capturePrecheckSnapshot() const;
+    std::vector<PrecheckSnapshot::DocEntry> captureDocumentSnapshot() const;
+    PrecheckSnapshot::SaveEntry captureSaveQueueSnapshot() const;
+    bool hasPrecheckDriftSinceConfirmation() const;
     void runPromptSequenceOnUiThread(std::uint64_t attemptGen);
     void startHardwareStopIfNeeded(bool wasRunning);
     void handleExitCanceledOnUiThread();
