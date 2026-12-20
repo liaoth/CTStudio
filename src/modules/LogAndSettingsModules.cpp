@@ -1,3 +1,4 @@
+#include "acquisition/ImageSaveService.h"
 #include "CtModules.h"
 #include "modules/ModuleHelpers.h"
 
@@ -7,6 +8,7 @@
 #include "ui/components/LogPanel.h"
 #include "ui/components/StatusPanels.h"
 #include "ui/dialogs/SettingsDialog.h"
+#include "ui/dialogs/UserManualDialog.h"
 #include "ui/windows/ImageWindow.h"
 
 #include <workbench/CommandRegistry.h>
@@ -27,6 +29,9 @@ namespace ct {
 
 using workbench::CommandSize;
 using workbench::DockLocation;
+
+QWidget *makeSaveQueuePanel(bool ownTimer);
+void refreshSaveQueuePanel(QWidget *panel);
 
 LogModule::LogModule(workbench::WorkbenchShell &shell,
                      acq::AcquisitionRuntime *runtime)
@@ -58,6 +63,10 @@ void LogModule::registerWith(workbench::WorkbenchContext &context) {
     registered_ &= context.addPanel(QStringLiteral("panel.tasks"),
         QCoreApplication::translate("CtStudio", "Task Queue"),
         tasks_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
+    saveQueue_ = makeSaveQueuePanel(runtime_ == nullptr);
+    registered_ &= context.addPanel(QStringLiteral("panel.saves"),
+        QCoreApplication::translate("CtStudio", "Save Queue"),
+        saveQueue_, {DockLocation::Bottom, QStringLiteral("activity"), 460, 200});
 
     const QString pDevice = QCoreApplication::translate("CtStudio", "Settings");
     const QString idDevice = QString::fromLatin1(pages::kSettings);
@@ -85,13 +94,25 @@ void LogModule::registerWith(workbench::WorkbenchContext &context) {
     if (runtime_) {
         pollTimer_ = new QTimer(shell_.window());
         pollTimer_->setInterval(500);
-        QObject::connect(pollTimer_, &QTimer::timeout, shell_.window(), [this]() {
+        QObject::connect(pollTimer_, &QTimer::timeout, shell_.window(), [this,previous=0]() mutable {
+            const auto saves=acq::ImageSaveService::instance().stats();
+            const int level=saves.failures?3:saves.pressure?2:saves.used>=saves.capacity*8/10?1:0;
+            if(level>previous){
+                shell_.showStatusMessage(
+                    level == 3 ? QCoreApplication::translate("CtStudio", "Image save failed; please retry in Save Queue")
+                    : level == 2 ? QCoreApplication::translate("CtStudio", "Save cache nearly full")
+                                 : QCoreApplication::translate("CtStudio", "Save cache reached 80%"),
+                    true, 8000);
+                if(level==3)shell_.showPanel("panel.saves");
+            }
+            previous=level;
             const int target = runtime_->acquisition().isRunningOrPaused() ? 250 : 500;
             if (pollTimer_ && pollTimer_->interval() != target) {
                 pollTimer_->setInterval(target);
             }
             if (alarms_ && alarms_->isVisible()) alarms_->refreshFromRuntime();
             if (tasks_ && tasks_->isVisible()) tasks_->refreshFromRuntime();
+            if (saveQueue_) refreshSaveQueuePanel(saveQueue_);
         });
         pollTimer_->start();
     }
@@ -163,6 +184,17 @@ void SettingsModule::registerWith(workbench::WorkbenchContext &context) {
     });
     registered_ &= context.addCommand(QStringLiteral("ct.diag.bundle"), exportBundle,
         {pSettings, QCoreApplication::translate("CtStudio", "Diagnostics & About"), CommandSize::Small, {}, idSettings});
+
+    auto *userManual = detail::makeModuleAction(
+        shell_.window(), QCoreApplication::translate("CtStudio", "User Manual"),
+        QStringLiteral("document_bullet_list"), QKeySequence(QStringLiteral("F1")));
+    userManual->setToolTip(QCoreApplication::translate(
+        "CtStudio", "Open the complete feature, operation and safety guide."));
+    QObject::connect(userManual, &QAction::triggered, shell_.window(), [this]() {
+        UserManualDialog::showManual(shell_.window());
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.help.manual"), userManual,
+        {pSettings, QCoreApplication::translate("CtStudio", "Diagnostics & About"), CommandSize::Large, {}, idSettings});
 
     auto *spacing = detail::makeModuleAction(shell_.window(),
         QCoreApplication::translate("CtStudio", "Pixel spacing"), QStringLiteral("ruler"));

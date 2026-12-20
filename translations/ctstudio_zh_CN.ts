@@ -3,6 +3,50 @@
 <TS version="2.1" language="zh_CN">
 <context>
     <name>CtStudio</name>
+    <message><source>Confirm SZ/DZ</source><translation>确认已有同步</translation></message>
+    <message><source>The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart.</source><translation>PLC 已反馈 SZ/DZ 同步。其他控制端是否已全部释放控制权？确认后仅允许本机会话控制，不写入 GearStart。</translation></message>
+    <message><source>Existing SZ/DZ coupling confirmed</source><translation>已确认现有 SZ/DZ 同步</translation></message>
+    <message><source>Unlock the session first</source><translation>请先解锁会话</translation></message>
+    <message><source>Engineer or administrator required</source><translation>需要工程师或管理员权限</translation></message>
+    <message><source>Motion PLC is read-only</source><translation>运动 PLC 处于只读模式</translation></message>
+    <message><source>PLC feedback is not current</source><translation>PLC 反馈延迟或过期</translation></message>
+    <message><source>Door closure not confirmed</source><translation>防护门未确认关闭</translation></message>
+    <message><source>Key permit not confirmed</source><translation>钥匙许可未确认</translation></message>
+    <message><source>Emergency stop release not confirmed</source><translation>急停回路未确认释放</translation></message>
+    <message><source>Emergency limit release not confirmed</source><translation>紧急限位未确认释放</translation></message>
+    <message><source>PLC interlock not confirmed</source><translation>PLC 联锁未确认</translation></message>
+    <message><source>System fault locked</source><translation>系统故障锁定</translation></message>
+    <message><source>Motion controls in use</source><translation>运动控制被占用</translation></message>
+    <message><source>Check SZ and DZ feedback</source><translation>请核对 SZ、DZ 反馈</translation></message>
+    <message><source>SZ/DZ: %1</source><translation>SZ/DZ 同步 · %1</translation></message>
+    <message><source>Detector image</source><translation>探测器图像</translation></message>
+    <message><source>Rotate, flip, then select a region in the corrected image.</source><translation>先旋转，再翻转。在校正方向后的画面中拖动框选，坐标原点为左上角。</translation></message>
+    <message><source>No full frame at this resolution</source><translation>当前分辨率暂无完整帧</translation></message>
+    <message><source>Flip horizontally</source><translation>左右翻转</translation></message>
+    <message><source>Flip vertically</source><translation>上下翻转</translation></message>
+    <message><source>Enable ROI</source><translation>启用 ROI</translation></message>
+    <message><source>Output  %1 × %2 px</source><translation>输出  %1 × %2 px</translation></message>
+    <message><source>90° clockwise</source><translation>顺时针 90°</translation></message>
+    <message><source>90° counterclockwise</source><translation>逆时针 90°</translation></message>
+    <message><source>Rotation</source><translation>旋转</translation></message>
+    <message><source>Full frame</source><translation>恢复全幅</translation></message>
+    <message><source>Invalid profile. Reset and apply to replace it.</source><translation>图像配置损坏，请恢复默认并应用。</translation></message>
+    <message><source>Stop the current task before applying image settings.</source><translation>请在当前任务结束后应用图像设置。</translation></message>
+    <message><source>Check the detector identity and shared configuration folder permissions.</source><translation>请检查探测器是否已切换，以及共享配置目录的写入权限。</translation></message>
+    <message><source>Detector: Communication error</source><translation>探测器: 通信异常</translation></message>
+    <message><source>Detector: Fault</source><translation>探测器: 故障</translation></message>
+    <message><source>Receive %1/%2 frames · Peak %3 · Dropped %4 · Last %5</source><translation>接收 %1/%2 帧 · 峰值 %3 · 丢弃 %4 · 末帧 %5</translation></message>
+    <message><source>/%1 · Peak %2</source><translation>/%1 · 峰值 %2</translation></message>
+    <message><source>User Manual</source><translation>使用说明书</translation></message>
+    <message><source>Open User Manual</source><translation>打开使用说明书</translation></message>
+    <message><source>Open the complete feature, operation and safety guide.</source><translation>打开完整的功能、操作与安全指南。</translation></message>
+    <message><source>CTStudio User Manual</source><translation>CTStudio 使用说明书</translation></message>
+    <message><source>Search the manual (press Enter for next match)</source><translation>搜索说明书（回车查找下一个匹配项）</translation></message>
+    <message><source>Select a chapter on the left, or follow the cross-reference links in the text.</source><translation>请在左侧选择章节，或点击正文中的交叉引用链接。</translation></message>
+    <message><source>Unable to open the user manual: %1</source><translation>无法打开使用说明书：%1</translation></message>
+    <message><source>The embedded user manual is empty.</source><translation>内嵌使用说明书为空。</translation></message>
+    <message><source>No matching text found.</source><translation>未找到匹配内容。</translation></message>
+    <message><source>Match: %1</source><translation>匹配：%1</translation></message>
     <message><source>Name</source><translation>名称</translation></message>
     <message><source>Size</source><translation>大小</translation></message>
     <message><source>Cannot read directory</source><translation>无法读取目录</translation></message>
@@ -4036,7 +4080,7 @@ Confirm shielding enclosure and interlocks are closed before proceeding?</source
     </message>
     <message><source>X-ray Source</source><translation>射线源</translation></message>
     <message><source>Switch</source><translation>切换</translation></message>
-    <message><source>StartUp Warmup</source><translation>开机预热</translation></message>
+    <message><source>StartUp Warmup</source><translation>一键预热</translation></message>
     <message><source>Standby</source><translation>待机</translation></message>
     <message><source>Tube Fault</source><translation>射线管故障</translation></message>
     <message><source>Connect source to inspect tube interlock, vacuum, and cooling</source><translation>请连接射线源以检查管体联锁、真空与冷却状态</translation></message>
@@ -4365,7 +4409,82 @@ Continue?</source><translation>即将执行：%1
     <message><source>Startup Default Login Role</source><translation>启动时默认登录权限</translation></message>
     <message><source>Select the initial role entered automatically when opening CTStudio</source><translation>选择每次打开 CTStudio 时默认进入的操作权限（仍支持随时手动锁屏与闲置自动锁屏）</translation></message>
     <message><source>Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)</source><translation>下次启动 CTStudio 时自动生效的默认权限（仅工程师/管理员可修改；手动锁屏与闲置锁屏策略保持生效）</translation></message>
-    </context>
+        <message><source>Fixed-frame Preview</source><translation>定帧预览</translation></message>
+    <message><source>Run Recipe</source><translation>执行配方</translation></message>
+    <message><source>Warmup unavailable. Check source access and idle state.</source><translation>预热不可用，请检查射线源权限和空闲状态。</translation></message>
+    <message><source>Live preview · %1 frames</source><translation>实时预览 · %1 帧</translation></message>
+    <message><source>Continuous X-rays at %1 kV / %2 µA until stopped (Shift+F9). Start preview?</source><translation>将以 %1 kV / %2 µA 持续出束，按 Shift+F9 停止。启动实时预览？</translation></message>
+    <message><source>Simulated X-rays</source><translation>模拟出束</translation></message>
+    <message><source>Acquisition folder</source><translation>采集保存目录</translation></message>
+    <message><source>Year / DR or CT / Run</source><translation>年份 / DR 或 CT / 采集任务</translation></message>
+    <message><source>%1 GB free</source><translation>可用 %1 GB</translation></message>
+    <message><source>Acquisition formats</source><translation>采集格式</translation></message>
+    <message><source>Cannot create acquisition folders</source><translation>无法创建采集目录</translation></message>
+    <message><source>Workpiece</source><translation>工件名称</translation></message>
+    <message><source>TR start</source><translation>起始角度</translation></message>
+    <message><source>TR speed</source><translation>转台速度</translation></message>
+    <message><source>Direction</source><translation>旋转方向</translation></message>
+    <message><source>Save frame</source><translation>保存当前帧</translation></message>
+    <message><source>Record</source><translation>开始录制</translation></message>
+    <message><source>Stop recording</source><translation>停止录制</translation></message>
+    <message><source>No frame available or writer busy</source><translation>暂无可用帧或正在写入图像</translation></message>
+    <message><source>Open capture folder</source><translation>打开采集目录</translation></message>
+    <message><source>Retry export</source><translation>重新导出</translation></message>
+    <message><source>Choose interrupted export folder</source><translation>选择导出中断的任务文件夹</translation></message>
+    <message><source>Export failed</source><translation>导出失败</translation></message>
+    <message><source>Save Queue</source><translation>保存队列</translation></message>
+    <message><source>Waiting</source><translation>等待中</translation></message>
+    <message><source>Writing</source><translation>写入中</translation></message>
+    <message><source>Saved</source><translation>已保存</translation></message>
+    <message><source>Save Failed</source><translation>保存失败</translation></message>
+    <message><source>Incomplete</source><translation>未完成</translation></message>
+    <message><source>Task</source><translation>任务</translation></message>
+    <message><source>Type</source><translation>类型</translation></message>
+    <message><source>Seq</source><translation>序号</translation></message>
+    <message><source>Angle</source><translation>角度</translation></message>
+    <message><source>Task or file name</source><translation>任务或文件名</translation></message>
+    <message><source>All types</source><translation>全部类型</translation></message>
+    <message><source>All statuses</source><translation>全部状态</translation></message>
+    <message><source>Open Folder</source><translation>打开目录</translation></message>
+    <message><source>Retry Failed</source><translation>重试失败项</translation></message>
+    <message><source>Clear Completed</source><translation>清除已完成</translation></message>
+    <message><source>Copy Path</source><translation>复制路径</translation></message>
+    <message><source>Retry This Task</source><translation>重试该任务</translation></message>
+    <message><source>Change Folder &amp; Retry</source><translation>更换目录并重试</translation></message>
+    <message><source>Select Save Root Directory</source><translation>选择保存根目录</translation></message>
+    <message><source>Free %1</source><translation>可用 %1</translation></message>
+    <message><source>Disk unavailable</source><translation>磁盘不可用</translation></message>
+    <message><source>Cache %p%</source><translation>缓存 %p%</translation></message>
+    <message><source>    Failed %1</source><translation>    保存失败 %1</translation></message>
+    <message><source>    Cache warning</source><translation>    缓存预警</translation></message>
+    <message><source>%1 / %2    Pending %3    %4/s    ETA %5%6</source><translation>%1 / %2    待保存 %3    %4/s    剩余 %5%6</translation></message>
+    <message><source>Image save failed; please retry in Save Queue</source><translation>图像保存失败，请在保存队列中重试</translation></message>
+    <message><source>Save cache nearly full</source><translation>保存缓存即将耗尽</translation></message>
+    <message><source>Save cache reached 80%</source><translation>保存缓存已达 80%</translation></message>
+    <message><source>Image save cache</source><translation>图像保存缓存</translation></message>
+    <message><source>Allocated on demand, keeping 16 GiB reserved for system</source><translation>按需分配，系统预留 16 GiB</translation></message>
+    <message><source>Directory Unavailable</source><translation>目录不可用</translation></message>
+    <message><source>Directory does not exist: %1</source><translation>目录不存在：%1</translation></message>
+    <message><source>Shortcut conflict, cannot save: %1</source><translation>快捷键冲突，无法保存：%1</translation></message>
+    <message><source>Shortcut Conflict</source><translation>快捷键冲突</translation></message>
+    <message><source>Shortcut conflicts or overlaps with reserved shortcuts. Please adjust before saving:
+
+%1</source><translation>存在快捷键冲突或与保留快捷键重叠，请调整后再保存：
+
+%1</translation></message>
+    <message><source>Shortcut conflict: %1</source><translation>快捷键冲突：%1</translation></message>
+    <message><source>Not connected to command registry</source><translation>未连接到命令注册表</translation></message>
+    <message><source>Open Device Management...</source><translation>打开设备管理中心…</translation></message>
+    <message><source>Deployment configuration is managed centrally in Device Management Center (read-only view here).</source><translation>部署配置已统一收口至“设备管理中心”管理（此处仅作只读显示与诊断）。</translation></message>
+    <message><source>S300 Operation Active</source><translation>S300 操作进行中</translation></message>
+    <message><source>An S300 beam or maintenance operation is currently in progress.
+Close this window while keeping the operation active? (You can stop beam anytime via F12.)</source><translation>当前有 S300 出束或维护流程正在运行。
+是否隐藏窗口并保持后台继续执行？（随时可按 F12 紧急关束。）</translation></message>
+    <message><source>4343HE Operation Active</source><translation>4343HE 操作进行中</translation></message>
+    <message><source>A detector calibration or background operation is currently running.
+Hide this window while the operation continues?</source><translation>当前有探测器校准或后台操作正在运行。
+是否隐藏窗口并保持后台继续执行？</translation></message>
+</context>
 <context>
     <name>CtDynamic</name>
     <message>

@@ -4,6 +4,7 @@
 #include "ui/theme/IconManager.h"
 
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -302,8 +303,16 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
     diagnoseBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Run Diagnostics"), editLockCallout_);
     IconManager::instance().bind(diagnoseBtn_, QStringLiteral("shield"), 16);
     diagnoseBtn_->setProperty("variant", QStringLiteral("secondary"));
-    applyConfigBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply && Save"), editLockCallout_);
-    applyConfigBtn_->setProperty("variant", QStringLiteral("primary"));
+    applyConfigBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Open Device Management..."), editLockCallout_);
+    applyConfigBtn_->setProperty("variant", QStringLiteral("secondary"));
+    detectIpBtn_->setVisible(false);
+    realComCheck_->setEnabled(false);
+    plcIpEdit_->setReadOnly(true);
+    progIdEdit_->setReadOnly(true);
+    connectTimeoutSpin_->setReadOnly(true);
+    commandTimeoutSpin_->setReadOnly(true);
+    maintTimeoutSpin_->setReadOnly(true);
+    tubeInterlockOptInCheck_->setEnabled(false);
     lockRow->addWidget(editLockHint_, 1);
     lockRow->addWidget(diagnoseBtn_);
     lockRow->addWidget(applyConfigBtn_);
@@ -642,25 +651,9 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
     });
 
     connect(applyConfigBtn_, &QPushButton::clicked, this, [this]() {
-        if (!runtime_) return;
-        const auto opts = buildOptionsFromUi();
-        if (opts.allowTubeInterlockWithoutSafetyIo) {
-            const auto ans = QMessageBox::warning(
-                this,
-                QCoreApplication::translate("CtStudio", "Confirm Hardware Interlock Opt-In"),
-                QCoreApplication::translate("CtStudio",
-                    "You are enabling tube PLC hardware interlock gating without a separate SafetyIO adapter.\n"
-                    "Ensure the radiation enclosure, door interlock loop, and E-Stop are physically wired to the X-RAY WorX PLC.\n"
-                    "Continue saving this deployment setting?"),
-                QMessageBox::Yes | QMessageBox::No,
-                QMessageBox::No);
-            if (ans != QMessageBox::Yes) return;
+        if (onOpenDeviceManagement) {
+            onOpenDeviceManagement(1);
         }
-        runAsyncOp(
-            QCoreApplication::translate("CtStudio", "Applying and saving X-RAY WorX S300 configuration..."),
-            [rt = runtime_, opts]() { return rt->reconfigureS300(opts, true); },
-            QCoreApplication::translate("CtStudio", "S300 deployment configuration applied and saved"),
-            true);
     });
 
     connect(connectBtn_, &QPushButton::clicked, this, [this]() {
@@ -809,8 +802,8 @@ XRayWorXDialog::XRayWorXDialog(acq::AcquisitionRuntime *runtime, QWidget *parent
 XRayWorXDialog::~XRayWorXDialog() {
     alive_->store(false, std::memory_order_release);
     if (maintOrBeamInFlight_.load(std::memory_order_acquire) && runtime_) {
+        // Non-blocking cancellation signal so opWorker_ exits promptly without stalling UI teardown.
         (void)runtime_->devices().cancelSourceMaintenance(acq::SourceId::S300);
-        (void)runtime_->devices().manualSourceXRayOff(acq::SourceId::S300);
     }
     if (opWorker_.joinable()) {
         opWorker_.join();
@@ -818,6 +811,25 @@ XRayWorXDialog::~XRayWorXDialog() {
     if (emergencyWorker_.joinable()) {
         emergencyWorker_.join();
     }
+}
+
+void XRayWorXDialog::closeEvent(QCloseEvent *event) {
+    if (maintOrBeamInFlight_.load(std::memory_order_acquire)) {
+        const auto ans = QMessageBox::question(
+            this,
+            QCoreApplication::translate("CtStudio", "S300 Operation Active"),
+            QCoreApplication::translate(
+                "CtStudio",
+                "An S300 beam or maintenance operation is currently in progress.\n"
+                "Close this window while keeping the operation active? (You can stop beam anytime via F12.)"),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (ans != QMessageBox::Yes) {
+            event->ignore();
+            return;
+        }
+    }
+    QDialog::closeEvent(event);
 }
 
 void XRayWorXDialog::selectTab(int index) {
@@ -1027,8 +1039,8 @@ void XRayWorXDialog::refreshFromRuntime() {
         ui::setTextIfChanged(beamHeroChip_, QCoreApplication::translate("CtStudio", "Beam Unknown"));
         ui::setPropertyIfChanged(beamHeroChip_, "chipState", QStringLiteral("fault"));
     } else if (xrayOn) {
-        ui::setTextIfChanged(beamHeroChip_, QCoreApplication::translate("CtStudio", "X-Ray ON"));
-        ui::setPropertyIfChanged(beamHeroChip_, "chipState", QStringLiteral("warn"));
+        ui::setTextIfChanged(beamHeroChip_, QStringLiteral("\u2622 ") + QCoreApplication::translate("CtStudio", "X-Ray ON"));
+        ui::setPropertyIfChanged(beamHeroChip_, "chipState", QStringLiteral("fault"));
     } else {
         ui::setTextIfChanged(beamHeroChip_, QCoreApplication::translate("CtStudio", "X-Ray OFF"));
         ui::setPropertyIfChanged(beamHeroChip_, "chipState", connected ? QStringLiteral("ok") : QStringLiteral("neutral"));
@@ -1057,26 +1069,24 @@ void XRayWorXDialog::refreshFromRuntime() {
     ui::setEnabledIfChanged(refreshBtn_, !busy);
     ui::setEnabledIfChanged(headerBeamOffBtn_, true);
 
-    // Tab 0 edit lock
-    const bool editableCfg = !connected && canControl && !busy;
-    ui::setEnabledIfChanged(realComCheck_, editableCfg);
-    ui::setEnabledIfChanged(plcIpEdit_, editableCfg);
-    ui::setEnabledIfChanged(detectIpBtn_, editableCfg);
-    ui::setEnabledIfChanged(progIdEdit_, editableCfg);
-    ui::setEnabledIfChanged(connectTimeoutSpin_, editableCfg);
-    ui::setEnabledIfChanged(commandTimeoutSpin_, editableCfg);
-    ui::setEnabledIfChanged(maintTimeoutSpin_, editableCfg);
-    ui::setEnabledIfChanged(tubeInterlockOptInCheck_, editableCfg);
-    ui::setEnabledIfChanged(applyConfigBtn_, editableCfg);
+    // Tab 0: Read-only deployment summary (centralized editing lives in Device Management Center)
+    loadOptionsToUi();
+    ui::setEnabledIfChanged(realComCheck_, false);
+    ui::setEnabledIfChanged(plcIpEdit_, false);
+    ui::setEnabledIfChanged(detectIpBtn_, false);
+    ui::setEnabledIfChanged(progIdEdit_, false);
+    ui::setEnabledIfChanged(connectTimeoutSpin_, false);
+    ui::setEnabledIfChanged(commandTimeoutSpin_, false);
+    ui::setEnabledIfChanged(maintTimeoutSpin_, false);
+    ui::setEnabledIfChanged(tubeInterlockOptInCheck_, false);
+    ui::setEnabledIfChanged(applyConfigBtn_, static_cast<bool>(onOpenDeviceManagement));
     ui::setEnabledIfChanged(diagnoseBtn_, !busy);
-    ui::setPropertyIfChanged(editLockCallout_, "calloutState",
-                             editableCfg ? QStringLiteral("ok") : QStringLiteral("warn"));
+    ui::setPropertyIfChanged(editLockCallout_, "calloutState", QStringLiteral("ok"));
     ui::setTextIfChanged(
         editLockHint_,
-        !canControl ? QCoreApplication::translate("CtStudio", "Engineer or Admin role required to edit S300 settings")
-                    : (connected
-                           ? QCoreApplication::translate("CtStudio", "Disconnect S300 to edit deployment settings")
-                           : QCoreApplication::translate("CtStudio", "Settings editable; apply to persist to hardware.json")));
+        QCoreApplication::translate(
+            "CtStudio",
+            "Deployment configuration is managed centrally in Device Management Center (read-only view here)."));
 
     // Tab 1 KPI Metric Tiles
     ui::setTextIfChanged(hvValue_, QStringLiteral("%1 kV").arg(snap.actualKv, 0, 'f', 1));
@@ -1087,7 +1097,7 @@ void XRayWorXDialog::refreshFromRuntime() {
             .arg(snap.hvStable ? QCoreApplication::translate("CtStudio", "Stable")
                                : QCoreApplication::translate("CtStudio", "Ramping")));
     ui::setPropertyIfChanged(hvTile_, "tileState",
-                             xrayOn ? QStringLiteral("warn")
+                             xrayOn ? QStringLiteral("fault")
                                     : (connected ? QStringLiteral("ok") : QString()));
 
     ui::setTextIfChanged(curValue_, QStringLiteral("%1 µA").arg(snap.actualMicroAmp, 0, 'f', 1));
@@ -1098,7 +1108,7 @@ void XRayWorXDialog::refreshFromRuntime() {
             .arg(snap.currentStable ? QCoreApplication::translate("CtStudio", "Stable")
                                     : QCoreApplication::translate("CtStudio", "Ramping")));
     ui::setPropertyIfChanged(curTile_, "tileState",
-                             xrayOn ? QStringLiteral("warn")
+                             xrayOn ? QStringLiteral("fault")
                                     : (connected ? QStringLiteral("ok") : QString()));
 
     ui::setTextIfChanged(pwrValue_, QStringLiteral("%1 W").arg(snap.actualPowerWatts, 0, 'f', 1));
@@ -1122,7 +1132,7 @@ void XRayWorXDialog::refreshFromRuntime() {
     ui::setPropertyIfChanged(
         stateTile_, "tileState",
         hasFault ? QStringLiteral("fault")
-                 : (xrayOn ? QStringLiteral("warn")
+                 : (xrayOn ? QStringLiteral("fault")
                            : (connected && snap.xrayReady ? QStringLiteral("ok") : QString())));
 
     // Subsystem health chips

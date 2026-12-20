@@ -237,7 +237,19 @@ void SafetyStatusBanner::refreshFromRuntime() {
     const auto motion=dm.motion()?dm.motion()->snapshot():acq::MotionSnapshot{};
     plcStatus_->setSnapshot(motion.plcSafety);
 
-    const bool xrayOn = srcSnap.xrayActualOn.value_or(false);
+    bool xrayOn = false;
+    bool realEmission = false;
+    for (auto id : {acq::SourceId::S300, acq::SourceId::S600}) {
+        auto *source = dm.source(id);
+        if (!source) continue;
+        const auto snap = source->snapshot();
+        if (!snap.xrayActualOn.value_or(false)) continue;
+        xrayOn = true;
+        realEmission |= !snap.identity.simulated;
+    }
+    if (xrayOn) emissionBadge_->setText(QStringLiteral("\u2622 ") +
+        (realEmission ? QCoreApplication::translate("CtStudio", "X-RAY ON")
+                      : QCoreApplication::translate("CtStudio", "Simulated X-rays")));
     const bool faulted = (sysState == acq::SystemState::FaultLocked) || !gate.ok();
     const bool sim = srcSnap.identity.simulated;
 
@@ -272,9 +284,8 @@ void SafetyStatusBanner::refreshFromRuntime() {
     };
 
     bool layoutChanged = false;
-    // Title bar top-right intentionally displays only Account/Role, Lock, Fault Reset, and Software E-Stop.
     setHiddenFlag(led_, false, layoutChanged);
-    setHiddenFlag(emissionBadge_, false, layoutChanged);
+    setHiddenFlag(emissionBadge_, xrayOn, layoutChanged);
     setHiddenFlag(modeBadge_, false, layoutChanged);
     setHiddenFlag(pairLabel_, false, layoutChanged);
     setHiddenFlag(interlockBadge_, false, layoutChanged);

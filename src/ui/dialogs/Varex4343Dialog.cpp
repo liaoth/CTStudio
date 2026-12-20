@@ -4,6 +4,7 @@
 #include "ui/theme/IconManager.h"
 
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -262,8 +263,18 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
     diagnoseBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Run Diagnostics"), editLockCallout_);
     IconManager::instance().bind(diagnoseBtn_, QStringLiteral("shield"), 16);
     diagnoseBtn_->setProperty("variant", QStringLiteral("secondary"));
-    applyConfigBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply && Save"), editLockCallout_);
-    applyConfigBtn_->setProperty("variant", QStringLiteral("primary"));
+    applyConfigBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Open Device Management..."), editLockCallout_);
+    applyConfigBtn_->setProperty("variant", QStringLiteral("secondary"));
+    realHardwareCheck_->setEnabled(false);
+    timeoutSpin_->setReadOnly(true);
+    sdkDirEdit_->setReadOnly(true);
+    configDirEdit_->setReadOnly(true);
+    workDirEdit_->setReadOnly(true);
+    sdkBrowseBtn_->setVisible(false);
+    sdkDetectBtn_->setVisible(false);
+    configBrowseBtn_->setVisible(false);
+    workBrowseBtn_->setVisible(false);
+    workAutoBtn_->setVisible(false);
     lockRow->addWidget(editLockHint_, 1);
     lockRow->addWidget(diagnoseBtn_);
     lockRow->addWidget(applyConfigBtn_);
@@ -625,20 +636,15 @@ Varex4343Dialog::Varex4343Dialog(acq::AcquisitionRuntime *runtime, QWidget *pare
     connect(diagnoseBtn_, &QPushButton::clicked, this, [this]() { runLocalDiagnostics(); });
 
     connect(applyConfigBtn_, &QPushButton::clicked, this, [this]() {
-        if (!runtime_) return;
-        const auto opts = buildOptionsFromUi();
-        runAsyncOp(
-            QCoreApplication::translate("CtStudio", "Applying and saving Varex 4343HE deployment configuration..."),
-            [rt = runtime_, opts]() { return rt->reconfigureD4343(opts, true); },
-            QCoreApplication::translate("CtStudio", "Varex 4343HE configuration saved"),
-            false,
-            true);
+        if (onOpenDeviceManagement) {
+            onOpenDeviceManagement(2);
+        }
     });
 
     connect(connectBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
         const auto snap = runtime_->d4343().snapshot();
-        if (snap.connection == acq::ConnectionState::Disconnected) {
+        if (snap.connection == acq::ConnectionState::Disconnected || snap.connection == acq::ConnectionState::Faulted) {
             runAsyncOp(
                 QCoreApplication::translate("CtStudio", "Connecting Varex 4343HE detector..."),
                 [rt = runtime_]() { return rt->devices().connectDetector(acq::DetectorId::D4343); },
@@ -796,6 +802,26 @@ Varex4343Dialog::~Varex4343Dialog() {
     }
 }
 
+void Varex4343Dialog::closeEvent(QCloseEvent *event) {
+    const bool calActive = runtime_ && runtime_->d4343().snapshot().calibrating;
+    if (opInFlight_.load(std::memory_order_acquire) || calActive) {
+        const auto ans = QMessageBox::question(
+            this,
+            QCoreApplication::translate("CtStudio", "4343HE Operation Active"),
+            QCoreApplication::translate(
+                "CtStudio",
+                "A detector calibration or background operation is currently running.\n"
+                "Hide this window while the operation continues?"),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (ans != QMessageBox::Yes) {
+            event->ignore();
+            return;
+        }
+    }
+    QDialog::closeEvent(event);
+}
+
 void Varex4343Dialog::selectTab(int index) {
     if (tabs_ && index >= 0 && index < tabs_->count()) {
         tabs_->setCurrentIndex(index);
@@ -904,7 +930,7 @@ void Varex4343Dialog::refreshFromRuntime() {
     const auto snap = runtime_->d4343().snapshot();
     const bool busy = opInFlight_.load(std::memory_order_acquire);
     const bool connected = (snap.connection == acq::ConnectionState::Connected);
-    const bool disconnected = (snap.connection == acq::ConnectionState::Disconnected);
+    const bool disconnected = snap.connection == acq::ConnectionState::Disconnected || snap.connection == acq::ConnectionState::Faulted;
     const bool faulted = (snap.connection == acq::ConnectionState::Faulted);
     const bool calibrating = snap.calibrating;
     const bool idle = (runtime_->devices().systemState() == acq::SystemState::Idle ||
@@ -977,30 +1003,26 @@ void Varex4343Dialog::refreshFromRuntime() {
     ui::setEnabledIfChanged(connectBtn_, !busy && !snap.acquiring && !calibrating);
     ui::setEnabledIfChanged(refreshBtn_, !busy && connected && !snap.acquiring && !calibrating);
 
-    // Tab 0 edit lock
-    const bool canEditConfig = disconnected && canEngineer && !busy;
-    ui::setPropertyIfChanged(editLockCallout_, "calloutState",
-                             canEditConfig ? QStringLiteral("ok") : QStringLiteral("warn"));
+    // Tab 0: Read-only deployment summary (centralized editing lives in Device Management Center)
+    loadOptionsToUi();
+    ui::setPropertyIfChanged(editLockCallout_, "calloutState", QStringLiteral("ok"));
     ui::setTextIfChanged(
         editLockHint_,
-        !canEngineer
-            ? QCoreApplication::translate("CtStudio", "Requires unlocked Engineer or Admin role to edit")
-            : (!disconnected
-                   ? QCoreApplication::translate("CtStudio", "Disconnect 4343HE to edit deployment settings")
-                   : QCoreApplication::translate("CtStudio", "Settings editable; apply to persist to hardware.json")));
+        QCoreApplication::translate(
+            "CtStudio",
+            "Deployment configuration is managed centrally in Device Management Center (read-only view here)."));
 
-    ui::setEnabledIfChanged(realHardwareCheck_, canEditConfig);
-    const bool realChecked = realHardwareCheck_->isChecked();
-    ui::setEnabledIfChanged(sdkDirEdit_, canEditConfig && realChecked);
-    ui::setEnabledIfChanged(sdkBrowseBtn_, canEditConfig && realChecked);
-    ui::setEnabledIfChanged(sdkDetectBtn_, canEditConfig && realChecked);
-    ui::setEnabledIfChanged(configDirEdit_, canEditConfig && realChecked);
-    ui::setEnabledIfChanged(configBrowseBtn_, canEditConfig && realChecked);
-    ui::setEnabledIfChanged(workDirEdit_, canEditConfig && realChecked);
-    ui::setEnabledIfChanged(workBrowseBtn_, canEditConfig && realChecked);
-    ui::setEnabledIfChanged(workAutoBtn_, canEditConfig && realChecked);
-    ui::setEnabledIfChanged(timeoutSpin_, canEditConfig);
-    ui::setEnabledIfChanged(applyConfigBtn_, canEditConfig);
+    ui::setEnabledIfChanged(realHardwareCheck_, false);
+    ui::setEnabledIfChanged(sdkDirEdit_, false);
+    ui::setEnabledIfChanged(sdkBrowseBtn_, false);
+    ui::setEnabledIfChanged(sdkDetectBtn_, false);
+    ui::setEnabledIfChanged(configDirEdit_, false);
+    ui::setEnabledIfChanged(configBrowseBtn_, false);
+    ui::setEnabledIfChanged(workDirEdit_, false);
+    ui::setEnabledIfChanged(workBrowseBtn_, false);
+    ui::setEnabledIfChanged(workAutoBtn_, false);
+    ui::setEnabledIfChanged(timeoutSpin_, false);
+    ui::setEnabledIfChanged(applyConfigBtn_, static_cast<bool>(onOpenDeviceManagement));
 
     // Modes table (revision-gated)
     if (lastModesRevision_ != snap.contextRevision ||

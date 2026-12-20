@@ -430,6 +430,13 @@ void SourceControlPanel::runAsyncOp(const QString &busyMessage,
     });
 }
 
+void SourceControlPanel::requestWarmup() {
+    refreshFromRuntime();
+    if (warmupBtn_->isEnabled()) warmupBtn_->click();
+    else if (onStatusFeedback) onStatusFeedback(
+        QCoreApplication::translate("CtStudio", "Warmup unavailable. Check source access and idle state."), true);
+}
+
 void SourceControlPanel::refreshFromRuntime() {
     if (!runtime_) return;
     const auto activePair = runtime_->devices().activePair();
@@ -493,7 +500,7 @@ void SourceControlPanel::refreshFromRuntime() {
     ui::setPropertyIfChanged(
         readoutTile_, "tileState",
         hasFault ? QStringLiteral("fault")
-                 : (xrayOn ? QStringLiteral("warn")
+                 : (xrayOn ? QStringLiteral("fault")
                            : (connected && snap.xrayReady ? QStringLiteral("ok") : QString())));
 
     // Beam chip
@@ -501,8 +508,8 @@ void SourceControlPanel::refreshFromRuntime() {
         ui::setTextIfChanged(beamChip_, QCoreApplication::translate("CtStudio", "Unknown"));
         ui::setPropertyIfChanged(beamChip_, "chipState", QStringLiteral("fault"));
     } else if (xrayOn) {
-        ui::setTextIfChanged(beamChip_, QCoreApplication::translate("CtStudio", "X-Ray On"));
-        ui::setPropertyIfChanged(beamChip_, "chipState", QStringLiteral("warn"));
+        ui::setTextIfChanged(beamChip_, QStringLiteral("\u2622 ") + QCoreApplication::translate("CtStudio", "X-Ray On"));
+        ui::setPropertyIfChanged(beamChip_, "chipState", QStringLiteral("fault"));
     } else {
         ui::setTextIfChanged(beamChip_, QCoreApplication::translate("CtStudio", "X-Ray Off"));
         ui::setPropertyIfChanged(beamChip_, "chipState", connected ? QStringLiteral("ok") : QStringLiteral("neutral"));

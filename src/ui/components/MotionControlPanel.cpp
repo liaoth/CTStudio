@@ -13,6 +13,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMetaObject>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -258,7 +259,25 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime, QWidget
     });
     connect(couplingBtn_, &QPushButton::clicked, this, [this] {
         if (!runtime_) return;
-        const bool enabled = !runtime_->devices().motion()->snapshot().szDzCouplingOwned;
+        const auto state=runtime_->devices().motion()->snapshot();
+        if(state.connectionEpoch!=connectionEpoch_ ||
+           state.szDzCouplingOwned!=couplingBtn_->property("owned").toBool() ||
+           state.szDzConfirmationRequired!=couplingBtn_->property("confirmExisting").toBool()) {
+            refreshFromRuntime();
+            return;
+        }
+        if(state.szDzConfirmationRequired) {
+            const auto choice=QMessageBox::question(this,
+                QCoreApplication::translate("CtStudio","Confirm SZ/DZ"),
+                QCoreApplication::translate("CtStudio","The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart."),
+                QMessageBox::Yes|QMessageBox::No,QMessageBox::No);
+            if(choice!=QMessageBox::Yes || !state.connectionEpoch)return;
+            runAsyncOp({},[rt=runtime_,epoch=state.connectionEpoch]{
+                return rt->devices().setManualSzDzCoupling(true,epoch);
+            },QCoreApplication::translate("CtStudio","Existing SZ/DZ coupling confirmed"));
+            return;
+        }
+        const bool enabled = !state.szDzCouplingOwned;
         runAsyncOp(
             enabled ? QCoreApplication::translate("CtStudio", "正在建立 SZ/DZ 1:1 同步...")
                     : QCoreApplication::translate("CtStudio", "正在解除 SZ/DZ 同步..."),
@@ -312,6 +331,8 @@ MotionControlPanel::MotionControlPanel(acq::AcquisitionRuntime *runtime, QWidget
         auto alive = alive_;
         auto *rt = runtime_;
         stopWorker_ = std::thread([this, alive, rt] {
+            if (rt->acquisition().isRunningOrPaused())
+                rt->acquisition().requestStopOrAbort("Motion panel stop all");
             const auto result = rt->devices().stopAllMotion();
             stopInFlight_.store(false);
             if (auto *app = QCoreApplication::instance()) {
@@ -348,7 +369,7 @@ void MotionControlPanel::loadMotionInputs() {
     const auto row = static_cast<std::size_t>(rowOf(selectedAxis_));
     if (runtime_) {
         const auto cfg = runtime_->devices().motion()->axisConfig(selectedAxis_);
-        const double cap = (selectedAxis_ == acq::AxisId::TG) ? 20.0 : 25.0;
+        const double cap = (selectedAxis_ == acq::AxisId::TG) ? 20.0 : (selectedAxis_ == acq::AxisId::TR ? 40.0 : 25.0);
         speedSpin_->setMaximum(std::min(cfg.maxVelocity, cap));
     }
     speedSpin_->setValue(axisSpeeds_[row]);
@@ -498,6 +519,15 @@ void MotionControlPanel::refreshFromRuntime() {
             }
         }
     }
+    const bool linked = s.szDzCouplingOwned || s.szDzCoupled;
+    axesTable_->setEnabled(!linked);
+    if (linked && selectedAxis_ != acq::AxisId::SZ) {
+        saveMotionInputs();
+        selectedAxis_ = acq::AxisId::SZ;
+        const QSignalBlocker block(axesTable_);
+        axesTable_->selectRow(rowOf(selectedAxis_));
+        loadMotionInputs();
+    }
     const auto *a = s.axis(selectedAxis_);
     if (!a) return;
     const auto cfg = runtime_->devices().motion()->axisConfig(selectedAxis_);
@@ -506,7 +536,10 @@ void MotionControlPanel::refreshFromRuntime() {
     const bool idle = manualPermitted && !opInFlight_.load() && !stopInFlight_.load() && !activeJogAxis_;
     const bool engineer = runtime_->devices().currentRole() != acq::UserRole::Operator && !runtime_->devices().isSessionLocked();
     const bool safety = s.identity.simulated || s.plcSafety.motionAllowed();
-    const bool canMove = fresh && a->ready && (s.identity.simulated || s.controlEnabled) && idle && engineer && safety;
+    const bool linkedAllowed = !linked || (selectedAxis_ != acq::AxisId::DZ &&
+        (selectedAxis_ != acq::AxisId::SZ ||
+         (s.szDzCouplingOwned && s.szDzCoupled && s.szDzCouplingAvailable)));
+    const bool canMove = linkedAllowed && fresh && a->ready && (s.identity.simulated || s.controlEnabled) && idle && engineer && safety;
     if (activeJogAxis_ && (!engineer || !manualPermitted)) stopActiveJog();
 
     const auto row = static_cast<std::size_t>(rowOf(selectedAxis_));
@@ -520,7 +553,7 @@ void MotionControlPanel::refreshFromRuntime() {
     selectedAxisLabel_->setText(QString::fromLatin1(acq::toString(selectedAxis_)));
     {
         const QSignalBlocker block(speedSpin_);
-        const double cap = (selectedAxis_ == acq::AxisId::TG) ? 20.0 : 25.0;
+        const double cap = (selectedAxis_ == acq::AxisId::TG) ? 20.0 : (selectedAxis_ == acq::AxisId::TR ? 40.0 : 25.0);
         speedSpin_->setMaximum(std::min(cfg.maxVelocity, cap));
     }
     speedSpin_->setEnabled(idle);
@@ -570,20 +603,41 @@ void MotionControlPanel::refreshFromRuntime() {
     const bool canCtrlWrite = s.identity.simulated || s.controlEnabled;
     ctInitBtn_->setEnabled(engineer && idle && connected && canCtrlWrite && safety);
     resetFaultBtn_->setEnabled(engineer && idle && connected && canCtrlWrite && safety);
-    couplingBtn_->setVisible(s.supportsManualSzDzCoupling || s.identity.simulated);
-    couplingBtn_->setEnabled(s.supportsManualSzDzCoupling && engineer && idle && connected && canCtrlWrite && safety && (s.szDzCouplingOwned || s.szDzCouplingAvailable));
-    couplingBtn_->setText(s.szDzCouplingOwned ? QCoreApplication::translate("CtStudio", "解除同步")
-                                              : QCoreApplication::translate("CtStudio", "SZ/DZ 同步"));
-    couplingBtn_->setToolTip(
-        s.supportsManualSzDzCoupling
-            ? QString::fromStdString(s.szDzCouplingBlockReason)
-            : QCoreApplication::translate("CtStudio", "模拟模式下无需 PLC 电子齿轮同步；连接真实 OPC-UA PLC 后可用"));
+    couplingBtn_->setVisible(s.supportsManualSzDzCoupling);
+    const auto trSync=[](const char *key){return QCoreApplication::translate("CtStudio",key);};
+    QString block;
+    if(!connected) block=trSync("Motion PLC disconnected");
+    else if(runtime_->devices().isSessionLocked()) block=trSync("Unlock the session first");
+    else if(!engineer) block=trSync("Engineer or administrator required");
+    else if(!canCtrlWrite) block=trSync("Motion PLC is read-only");
+    else if(s.quality!=acq::DataQuality::Fresh || s.monitoringDegraded) block=trSync("PLC feedback is not current");
+    else if(!safety) {
+        if(!s.plcSafety.doorClosed.normal()) block=trSync("Door closure not confirmed");
+        else if(!s.plcSafety.doorKeyPermit.normal()) block=trSync("Key permit not confirmed");
+        else if(!s.plcSafety.emergencyStopReleased.normal()) block=trSync("Emergency stop release not confirmed");
+        else if(!s.plcSafety.emergencyLimitReleased.normal()) block=trSync("Emergency limit release not confirmed");
+        else block=trSync("PLC interlock not confirmed");
+    } else if(runtime_->devices().systemState()==acq::SystemState::FaultLocked) block=trSync("System fault locked");
+    else if(!idle) block=trSync("Motion controls in use");
+    else if(!s.szDzCouplingOwned && !s.szDzConfirmationRequired &&
+            (!s.szDzCouplingAvailable || s.szDzCoupled))
+        block=s.szDzCouplingBlockReason.empty()?trSync("Check SZ and DZ feedback"):
+              QString::fromStdString(s.szDzCouplingBlockReason);
+    couplingBtn_->setProperty("owned",s.szDzCouplingOwned);
+    couplingBtn_->setProperty("confirmExisting",s.szDzConfirmationRequired);
+    couplingBtn_->setEnabled(s.supportsManualSzDzCoupling && block.isEmpty());
+    couplingBtn_->setText(s.szDzConfirmationRequired ? trSync("Confirm SZ/DZ") :
+                          s.szDzCouplingOwned ? trSync("解除同步") : trSync("SZ/DZ 同步"));
+    couplingBtn_->setToolTip(!block.isEmpty()?block:QString::fromStdString(s.szDzCouplingBlockReason));
     homeAction_->setVisible(a->supportsHome);
-    homeAction_->setEnabled(engineer && idle && fresh && safety);
+    homeAction_->setEnabled(!linked && engineer && idle && fresh && safety);
 
     const QString issue = s.commandStateUnknown
                               ? QCoreApplication::translate("CtStudio", "旧命令结果未知，请核实实际轴状态。")
-                              : lastOperationError_;
+                              : !lastOperationError_.isEmpty() ? lastOperationError_
+                              : s.supportsManualSzDzCoupling && connected && !opInFlight_.load() &&
+                                !activeJogAxis_ && !stopInFlight_.load() && !block.isEmpty()
+                                ? trSync("SZ/DZ: %1").arg(block) : QString();
     motionDetail_->setText(issue);
     motionDetail_->setVisible(!issue.isEmpty());
 

@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QPushButton>
 #include <QScrollArea>
@@ -156,9 +157,20 @@ DeviceManagementPage::DeviceManagementPage(acq::AcquisitionRuntime *runtime,
         runAsync(
             QCoreApplication::translate("CtStudio", "Disconnecting all devices..."),
             [rt = runtime_]() -> acq::CommandResult {
-                (void)rt->devices().disconnectDetector(acq::DetectorId::D4343);
-                (void)rt->devices().disconnectSource(acq::SourceId::S300);
-                (void)rt->devices().disconnectMotionOnly();
+                std::string errs;
+                auto appendErr = [&](const char *name, const acq::CommandResult &r) {
+                    if (!r.ok()) {
+                        if (!errs.empty()) errs += " | ";
+                        errs += std::string(name) + ": " + r.error.message;
+                    }
+                };
+                appendErr("4343HE", rt->devices().disconnectDetector(acq::DetectorId::D4343));
+                appendErr("S300", rt->devices().disconnectSource(acq::SourceId::S300));
+                appendErr("PLC", rt->devices().disconnectMotionOnly());
+                if (!errs.empty()) {
+                    return acq::CommandResult::failed(acq::ErrorInfo::make(
+                        acq::ErrorCategory::Transport, "SYSTEM", "disconnectAll", errs));
+                }
                 return acq::CommandResult::success();
             },
             QCoreApplication::translate("CtStudio", "All devices disconnected"));
@@ -284,7 +296,7 @@ QWidget *DeviceManagementPage::buildMotionTab() {
     plcLinearLimitSpin_->setPrefix(QCoreApplication::translate("CtStudio", "Linear "));
     plcLinearLimitSpin_->setSuffix(QStringLiteral(" mm/s"));
     plcTrLimitSpin_ = new QDoubleSpinBox(limitsRow);
-    plcTrLimitSpin_->setRange(0.01, 25.0);
+    plcTrLimitSpin_->setRange(0.01, 40.0);
     plcTrLimitSpin_->setDecimals(2);
     plcTrLimitSpin_->setPrefix(QStringLiteral("TR "));
     plcTrLimitSpin_->setSuffix(QStringLiteral(" °/s"));
@@ -477,6 +489,21 @@ QWidget *DeviceManagementPage::buildSourceTab() {
         opts.comProgId = s300ProgIdEdit_->text().trimmed().toStdString();
         opts.expectedSerial = s300SerialEdit_->text().trimmed().toStdString();
         opts.allowTubeInterlockWithoutSafetyIo = s300TubeInterlockCheck_->isChecked();
+        if (opts.allowTubeInterlockWithoutSafetyIo) {
+            const auto ans = QMessageBox::warning(
+                this,
+                QCoreApplication::translate("CtStudio", "Confirm Hardware Interlock Opt-In"),
+                QCoreApplication::translate(
+                    "CtStudio",
+                    "You are enabling tube PLC hardware interlock gating without a separate SafetyIO adapter.\n"
+                    "Ensure the radiation enclosure, door interlock loop, and E-Stop are physically wired to the X-RAY WorX PLC.\n"
+                    "Continue saving this deployment setting?"),
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::No);
+            if (ans != QMessageBox::Yes) {
+                return;
+            }
+        }
         const auto res = runtime_->reconfigureS300(opts, true);
         if (onStatusFeedback) {
             onStatusFeedback(
@@ -734,11 +761,11 @@ void DeviceManagementPage::refreshFromRuntime() {
     const bool srcConn = src.connection == acq::ConnectionState::Connected;
     const QString srcStateText = srcConn
                                      ? (src.xrayActualOn.value_or(false)
-                                            ? QCoreApplication::translate("CtStudio", "X-RAY ON")
+                                            ? QStringLiteral("\u2622 ") + QCoreApplication::translate("CtStudio", "X-RAY ON")
                                             : (src.identity.simulated ? QCoreApplication::translate("CtStudio", "Simulated")
                                                                       : QCoreApplication::translate("CtStudio", "Online")))
                                      : QCoreApplication::translate("CtStudio", "Offline");
-    const QString srcChipKind = src.xrayActualOn.value_or(false) ? QStringLiteral("warn")
+    const QString srcChipKind = src.xrayActualOn.value_or(false) ? QStringLiteral("fault")
                                                                  : (srcConn ? QStringLiteral("ok") : QStringLiteral("muted"));
     setChipState(heroSrcChip_, QCoreApplication::translate("CtStudio", "Source: %1").arg(srcStateText), srcChipKind);
     setChipState(s300StateChip_, srcStateText, srcChipKind);

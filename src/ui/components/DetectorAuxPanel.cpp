@@ -443,121 +443,16 @@ void DetectorAuxPanel::startCalibrationWorkflow(bool doOffset, bool doGain, bool
 
     calCancelRequested_.store(false, std::memory_order_release);
     auto *rt = runtime_;
-    const auto sid = acq::pairSource(rt->devices().activePair());
+    auto alive = alive_;
     runAsyncOp(
         QCoreApplication::translate("CtStudio", "Running %1...").arg(label),
-        [this, rt, sid, doOffset, doGain, doDefect]() -> acq::CommandResult {
-            auto waitCalibrationEnd = [&]() -> acq::CommandResult {
-                for (int i = 0; i < 6000; ++i) {
-                    if (calCancelRequested_.load(std::memory_order_acquire) ||
-                        !alive_->load(std::memory_order_acquire)) {
-                        (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
-                        rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
-                        return acq::CommandResult::canceled("D4343", "calibration");
-                    }
-                    const auto snap = rt->d4343().snapshot();
-                    const auto st = snap.calibrationProgress.stage;
-                    if (st == acq::DetectorCalibrationStage::Completed) {
-                        rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
-                        return acq::CommandResult::success();
-                    }
-                    if (st == acq::DetectorCalibrationStage::Failed) {
-                        rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
-                        return acq::CommandResult::failed(
-                            snap.lastError.ok()
-                                ? acq::ErrorInfo::make(acq::ErrorCategory::HardwareFault, "D4343", "calibration", "探测器校准失败")
-                                : snap.lastError);
-                    }
-                    if (st == acq::DetectorCalibrationStage::Canceled || !snap.calibrating) {
-                        rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
-                        return acq::CommandResult::canceled("D4343", "calibration");
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                }
-                (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
-                rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
-                return acq::CommandResult::failed(acq::ErrorInfo::make(
-                    acq::ErrorCategory::Timeout, "D4343", "calibration", "探测器校准超时"));
-            };
-
-            if (doOffset) {
-                const auto offStart = rt->devices().startDetectorCalibration(acq::DetectorId::D4343, false, 8);
-                if (!offStart.ok()) return offStart;
-                const auto offEnd = waitCalibrationEnd();
-                if (!offEnd.ok()) return offEnd;
-            }
-
-            if (doGain || doDefect) {
-                const auto gainStart = rt->devices().startDetectorCalibration(acq::DetectorId::D4343, true, 8);
-                if (!gainStart.ok()) return gainStart;
-                bool turnedBeamOn = false;
-                bool confirmedBeamOff = false;
-                acq::CommandResult gainRes = acq::CommandResult::failed(acq::ErrorInfo::make(
-                    acq::ErrorCategory::Timeout, "D4343", "gainCalibration", "增益校准超时"));
-                for (int i = 0; i < 6000; ++i) {
-                    if (calCancelRequested_.load(std::memory_order_acquire) ||
-                        !alive_->load(std::memory_order_acquire)) {
-                        (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
-                        gainRes = acq::CommandResult::canceled("D4343", "gainCalibration");
-                        break;
-                    }
-                    const auto snap = rt->d4343().snapshot();
-                    const auto st = snap.calibrationProgress.stage;
-                    if (st == acq::DetectorCalibrationStage::AwaitingXRayOn && !turnedBeamOn) {
-                        const auto onRes = rt->devices().manualSourceXRayOn(sid);
-                        if (!onRes.ok()) {
-                            (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
-                            gainRes = onRes;
-                            break;
-                        }
-                        turnedBeamOn = true;
-                        const auto cfmOn = rt->devices().confirmDetectorCalibrationXRay(acq::DetectorId::D4343, true);
-                        if (!cfmOn.ok()) {
-                            (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
-                            gainRes = cfmOn;
-                            break;
-                        }
-                    } else if (st == acq::DetectorCalibrationStage::AwaitingXRayOff && !confirmedBeamOff) {
-                        if (turnedBeamOn) {
-                            (void)rt->devices().manualSourceXRayOff(sid);
-                            turnedBeamOn = false;
-                        }
-                        confirmedBeamOff = true;
-                        const auto cfmOff = rt->devices().confirmDetectorCalibrationXRay(acq::DetectorId::D4343, false);
-                        if (!cfmOff.ok()) {
-                            (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
-                            gainRes = cfmOff;
-                            break;
-                        }
-                    } else if (st == acq::DetectorCalibrationStage::Completed) {
-                        gainRes = acq::CommandResult::success();
-                        break;
-                    } else if (st == acq::DetectorCalibrationStage::Failed) {
-                        gainRes = acq::CommandResult::failed(
-                            snap.lastError.ok()
-                                ? acq::ErrorInfo::make(acq::ErrorCategory::HardwareFault, "D4343", "gainCalibration", "增益/坏点校准失败")
-                                : snap.lastError);
-                        break;
-                    } else if (st == acq::DetectorCalibrationStage::Canceled || !snap.calibrating) {
-                        gainRes = acq::CommandResult::canceled("D4343", "gainCalibration");
-                        break;
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                }
-                if (turnedBeamOn) {
-                    (void)rt->devices().manualSourceXRayOff(sid);
-                }
-                rt->devices().syncDetectorCalibrationLease(acq::DetectorId::D4343);
-                if (!gainRes.ok()) return gainRes;
-            }
-
-            const auto cur = rt->d4343().snapshot().activeConfig;
-            (void)rt->devices().setDetectorCorrections(
-                acq::DetectorId::D4343,
-                cur.enableOffsetCorr || doOffset,
-                cur.enableGainCorr || doGain,
-                cur.enableDefectCorr || doDefect);
-            return acq::CommandResult::success();
+        [this, rt, alive, doOffset, doGain, doDefect]() -> acq::CommandResult {
+            return rt->devices().runAutoDetectorCalibration(
+                acq::DetectorId::D4343, doOffset, doGain, doDefect, 8,
+                [this, alive]() {
+                    return calCancelRequested_.load(std::memory_order_acquire) ||
+                           !alive->load(std::memory_order_acquire);
+                });
         },
         QCoreApplication::translate("CtStudio", "%1 completed and corrections enabled").arg(label));
 }
@@ -747,6 +642,8 @@ void DetectorAuxPanel::refreshFromRuntime() {
                       .arg(ds.receivedCount)
                       .arg(ds.droppedCount)
                       .arg(ds.queuedItems);
+        if (ds.activeConfig.areaReceiveQueue)
+            subLine += QCoreApplication::translate("CtStudio", "/%1 · Peak %2").arg(ds.activeConfig.maxQueueItems).arg(ds.peakQueuedItems);
         if (directActive && directSnap.measuredFps > 0.05) {
             subLine += QStringLiteral(" · %1 fps").arg(directSnap.measuredFps, 0, 'f', 1);
         }
@@ -844,6 +741,7 @@ void DetectorAuxPanel::refreshFromRuntime() {
         ui::setEnabledIfChanged(calGainBtn_, canStartCal);
         ui::setEnabledIfChanged(calDefectBtn_, canStartCal);
         ui::setEnabledIfChanged(calCancelBtn_, ds.calibrating || busy);
+        calStatusLabel_->setVisible(ds.calibrating);
         if (ds.calibrating) {
             ui::setTextIfChanged(
                 calStatusLabel_,
@@ -851,10 +749,6 @@ void DetectorAuxPanel::refreshFromRuntime() {
                     .arg(QString::fromLatin1(acq::toString(ds.calibrationProgress.stage)))
                     .arg(ds.calibrationProgress.completedFrames)
                     .arg(ds.calibrationProgress.totalFrames));
-        } else {
-            ui::setTextIfChanged(
-                calStatusLabel_,
-                QCoreApplication::translate("CtStudio", "Idle · Ready for full or single-step calibration"));
         }
     }
 

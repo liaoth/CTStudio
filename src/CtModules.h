@@ -191,6 +191,7 @@ private:
     std::atomic<bool> startupS300InFlight_{false};
     std::atomic<bool> startupMotionInFlight_{false};
     std::atomic<bool> ctInitInFlight_{false};
+    std::atomic<bool> uiRefreshPending_{false};
     std::thread switchWorker_;
     std::thread beamOffWorker_;
     std::thread faultResetWorker_;
@@ -231,6 +232,7 @@ private:
     QPointer<LogPanel> log_;
     QPointer<AlarmPanel> alarms_;
     QPointer<TaskQueuePanel> tasks_;
+    QPointer<QWidget> saveQueue_;
 };
 
 class SettingsModule final : public workbench::IWorkbenchModule {

@@ -80,12 +80,19 @@ migrated_i18n_files = [
     "src/ui/components/DetectorAuxPanel.cpp",
     "src/ui/dialogs/Varex4343Dialog.cpp",
     "src/ui/dialogs/XRayWorXDialog.cpp",
+    "src/ui/dialogs/UserManualDialog.cpp",
     "src/ui/components/MotionControlPanel.cpp",
     "src/modules/ImageModule.cpp",
     "src/modules/DeviceModule.cpp",
+    "src/modules/LogAndSettingsModules.cpp",
+    "src/ui/components/SaveQueuePanel.cpp",
+    "src/ui/windows/DeviceManagementPage.cpp",
+    "src/ui/dialogs/DetectorImagePage.cpp",
     "src/TestImages.cpp",
 ]
-cjk_in_qstr = re.compile(r'QStringLiteral\("[^"\n]*[\u4e00-\u9fff][^"\n]*"\)')
+cjk_in_qstr = re.compile(
+    r'(?:QStringLiteral|setText|setPlaceholderText|addItem|addItems|addAction)\s*\(\s*(?:\{[^}\n]*)?"[^"\n]*[\u4e00-\u9fff][^"\n]*"'
+)
 for rel in migrated_i18n_files:
     p = ROOT / rel
     if not p.is_file():

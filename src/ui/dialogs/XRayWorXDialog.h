@@ -35,6 +35,10 @@ public:
     void selectTab(int index);
 
     std::function<void(const QString &, bool)> onStatusFeedback;
+    std::function<void(int)> onOpenDeviceManagement;
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     void runAsyncOp(const QString &busyMessage,

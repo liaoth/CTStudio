@@ -3,6 +3,50 @@
 <TS version="2.1" language="en_US">
 <context>
     <name>CtStudio</name>
+    <message><source>Confirm SZ/DZ</source><translation>Confirm SZ/DZ</translation></message>
+    <message><source>The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart.</source><translation>The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart.</translation></message>
+    <message><source>Existing SZ/DZ coupling confirmed</source><translation>Existing SZ/DZ coupling confirmed</translation></message>
+    <message><source>Unlock the session first</source><translation>Unlock the session first</translation></message>
+    <message><source>Engineer or administrator required</source><translation>Engineer or administrator required</translation></message>
+    <message><source>Motion PLC is read-only</source><translation>Motion PLC is read-only</translation></message>
+    <message><source>PLC feedback is not current</source><translation>PLC feedback is not current</translation></message>
+    <message><source>Door closure not confirmed</source><translation>Door closure not confirmed</translation></message>
+    <message><source>Key permit not confirmed</source><translation>Key permit not confirmed</translation></message>
+    <message><source>Emergency stop release not confirmed</source><translation>Emergency stop release not confirmed</translation></message>
+    <message><source>Emergency limit release not confirmed</source><translation>Emergency limit release not confirmed</translation></message>
+    <message><source>PLC interlock not confirmed</source><translation>PLC interlock not confirmed</translation></message>
+    <message><source>System fault locked</source><translation>System fault locked</translation></message>
+    <message><source>Motion controls in use</source><translation>Motion controls in use</translation></message>
+    <message><source>Check SZ and DZ feedback</source><translation>Check SZ and DZ feedback</translation></message>
+    <message><source>SZ/DZ: %1</source><translation>SZ/DZ: %1</translation></message>
+    <message><source>Detector image</source><translation>Detector image</translation></message>
+    <message><source>Rotate, flip, then select a region in the corrected image.</source><translation>Rotate, flip, then select a region in the corrected image.</translation></message>
+    <message><source>No full frame at this resolution</source><translation>No full frame at this resolution</translation></message>
+    <message><source>Flip horizontally</source><translation>Flip horizontally</translation></message>
+    <message><source>Flip vertically</source><translation>Flip vertically</translation></message>
+    <message><source>Enable ROI</source><translation>Enable ROI</translation></message>
+    <message><source>Output  %1 × %2 px</source><translation>Output  %1 × %2 px</translation></message>
+    <message><source>90° clockwise</source><translation>90° clockwise</translation></message>
+    <message><source>90° counterclockwise</source><translation>90° counterclockwise</translation></message>
+    <message><source>Rotation</source><translation>Rotation</translation></message>
+    <message><source>Full frame</source><translation>Full frame</translation></message>
+    <message><source>Invalid profile. Reset and apply to replace it.</source><translation>Invalid profile. Reset and apply to replace it.</translation></message>
+    <message><source>Stop the current task before applying image settings.</source><translation>Stop the current task before applying image settings.</translation></message>
+    <message><source>Check the detector identity and shared configuration folder permissions.</source><translation>Check the detector identity and shared configuration folder permissions.</translation></message>
+    <message><source>Detector: Communication error</source><translation>Detector: Communication error</translation></message>
+    <message><source>Detector: Fault</source><translation>Detector: Fault</translation></message>
+    <message><source>Receive %1/%2 frames · Peak %3 · Dropped %4 · Last %5</source><translation>Receive %1/%2 frames · Peak %3 · Dropped %4 · Last %5</translation></message>
+    <message><source>/%1 · Peak %2</source><translation>/%1 · Peak %2</translation></message>
+    <message><source>User Manual</source><translation>User Manual</translation></message>
+    <message><source>Open User Manual</source><translation>Open User Manual</translation></message>
+    <message><source>Open the complete feature, operation and safety guide.</source><translation>Open the complete feature, operation and safety guide.</translation></message>
+    <message><source>CTStudio User Manual</source><translation>CTStudio User Manual</translation></message>
+    <message><source>Search the manual (press Enter for next match)</source><translation>Search the manual (press Enter for next match)</translation></message>
+    <message><source>Select a chapter on the left, or follow the cross-reference links in the text.</source><translation>Select a chapter on the left, or follow the cross-reference links in the text.</translation></message>
+    <message><source>Unable to open the user manual: %1</source><translation>Unable to open the user manual: %1</translation></message>
+    <message><source>The embedded user manual is empty.</source><translation>The embedded user manual is empty.</translation></message>
+    <message><source>No matching text found.</source><translation>No matching text found.</translation></message>
+    <message><source>Match: %1</source><translation>Match: %1</translation></message>
     <message><source>Name</source><translation>Name</translation></message>
     <message><source>Size</source><translation>Size</translation></message>
     <message><source>Cannot read directory</source><translation>Cannot read directory</translation></message>
@@ -4322,7 +4366,82 @@ Continue?</translation></message>
     <message><source>Startup Default Login Role</source><translation>Startup Default Login Role</translation></message>
     <message><source>Select the initial role entered automatically when opening CTStudio</source><translation>Select the initial role entered automatically when opening CTStudio</translation></message>
     <message><source>Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)</source><translation>Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)</translation></message>
-    </context>
+        <message><source>Fixed-frame Preview</source><translation>Fixed-frame Preview</translation></message>
+    <message><source>Run Recipe</source><translation>Run Recipe</translation></message>
+    <message><source>Warmup unavailable. Check source access and idle state.</source><translation>Warmup unavailable. Check source access and idle state.</translation></message>
+    <message><source>Live preview · %1 frames</source><translation>Live preview · %1 frames</translation></message>
+    <message><source>Continuous X-rays at %1 kV / %2 µA until stopped (Shift+F9). Start preview?</source><translation>Continuous X-rays at %1 kV / %2 µA until stopped (Shift+F9). Start preview?</translation></message>
+    <message><source>Simulated X-rays</source><translation>Simulated X-rays</translation></message>
+    <message><source>Acquisition folder</source><translation>Acquisition folder</translation></message>
+    <message><source>Year / DR or CT / Run</source><translation>Year / DR or CT / Run</translation></message>
+    <message><source>%1 GB free</source><translation>%1 GB free</translation></message>
+    <message><source>Acquisition formats</source><translation>Acquisition formats</translation></message>
+    <message><source>Cannot create acquisition folders</source><translation>Cannot create acquisition folders</translation></message>
+    <message><source>Workpiece</source><translation>Workpiece</translation></message>
+    <message><source>TR start</source><translation>TR start</translation></message>
+    <message><source>TR speed</source><translation>TR speed</translation></message>
+    <message><source>Direction</source><translation>Direction</translation></message>
+    <message><source>Save frame</source><translation>Save frame</translation></message>
+    <message><source>Record</source><translation>Record</translation></message>
+    <message><source>Stop recording</source><translation>Stop recording</translation></message>
+    <message><source>No frame available or writer busy</source><translation>No frame available or writer busy</translation></message>
+    <message><source>Open capture folder</source><translation>Open capture folder</translation></message>
+    <message><source>Retry export</source><translation>Retry export</translation></message>
+    <message><source>Choose interrupted export folder</source><translation>Choose interrupted export folder</translation></message>
+    <message><source>Export failed</source><translation>Export failed</translation></message>
+    <message><source>Save Queue</source><translation>Save Queue</translation></message>
+    <message><source>Waiting</source><translation>Waiting</translation></message>
+    <message><source>Writing</source><translation>Writing</translation></message>
+    <message><source>Saved</source><translation>Saved</translation></message>
+    <message><source>Save Failed</source><translation>Save Failed</translation></message>
+    <message><source>Incomplete</source><translation>Incomplete</translation></message>
+    <message><source>Task</source><translation>Task</translation></message>
+    <message><source>Type</source><translation>Type</translation></message>
+    <message><source>Seq</source><translation>Seq</translation></message>
+    <message><source>Angle</source><translation>Angle</translation></message>
+    <message><source>Task or file name</source><translation>Task or file name</translation></message>
+    <message><source>All types</source><translation>All types</translation></message>
+    <message><source>All statuses</source><translation>All statuses</translation></message>
+    <message><source>Open Folder</source><translation>Open Folder</translation></message>
+    <message><source>Retry Failed</source><translation>Retry Failed</translation></message>
+    <message><source>Clear Completed</source><translation>Clear Completed</translation></message>
+    <message><source>Copy Path</source><translation>Copy Path</translation></message>
+    <message><source>Retry This Task</source><translation>Retry This Task</translation></message>
+    <message><source>Change Folder &amp; Retry</source><translation>Change Folder &amp; Retry</translation></message>
+    <message><source>Select Save Root Directory</source><translation>Select Save Root Directory</translation></message>
+    <message><source>Free %1</source><translation>Free %1</translation></message>
+    <message><source>Disk unavailable</source><translation>Disk unavailable</translation></message>
+    <message><source>Cache %p%</source><translation>Cache %p%</translation></message>
+    <message><source>    Failed %1</source><translation>    Failed %1</translation></message>
+    <message><source>    Cache warning</source><translation>    Cache warning</translation></message>
+    <message><source>%1 / %2    Pending %3    %4/s    ETA %5%6</source><translation>%1 / %2    Pending %3    %4/s    ETA %5%6</translation></message>
+    <message><source>Image save failed; please retry in Save Queue</source><translation>Image save failed; please retry in Save Queue</translation></message>
+    <message><source>Save cache nearly full</source><translation>Save cache nearly full</translation></message>
+    <message><source>Save cache reached 80%</source><translation>Save cache reached 80%</translation></message>
+    <message><source>Image save cache</source><translation>Image save cache</translation></message>
+    <message><source>Allocated on demand, keeping 16 GiB reserved for system</source><translation>Allocated on demand, keeping 16 GiB reserved for system</translation></message>
+    <message><source>Directory Unavailable</source><translation>Directory Unavailable</translation></message>
+    <message><source>Directory does not exist: %1</source><translation>Directory does not exist: %1</translation></message>
+    <message><source>Shortcut conflict, cannot save: %1</source><translation>Shortcut conflict, cannot save: %1</translation></message>
+    <message><source>Shortcut Conflict</source><translation>Shortcut Conflict</translation></message>
+    <message><source>Shortcut conflicts or overlaps with reserved shortcuts. Please adjust before saving:
+
+%1</source><translation>Shortcut conflicts or overlaps with reserved shortcuts. Please adjust before saving:
+
+%1</translation></message>
+    <message><source>Shortcut conflict: %1</source><translation>Shortcut conflict: %1</translation></message>
+    <message><source>Not connected to command registry</source><translation>Not connected to command registry</translation></message>
+    <message><source>Open Device Management...</source><translation>Open Device Management...</translation></message>
+    <message><source>Deployment configuration is managed centrally in Device Management Center (read-only view here).</source><translation>Deployment configuration is managed centrally in Device Management Center (read-only view here).</translation></message>
+    <message><source>S300 Operation Active</source><translation>S300 Operation Active</translation></message>
+    <message><source>An S300 beam or maintenance operation is currently in progress.
+Close this window while keeping the operation active? (You can stop beam anytime via F12.)</source><translation>An S300 beam or maintenance operation is currently in progress.
+Close this window while keeping the operation active? (You can stop beam anytime via F12.)</translation></message>
+    <message><source>4343HE Operation Active</source><translation>4343HE Operation Active</translation></message>
+    <message><source>A detector calibration or background operation is currently running.
+Hide this window while the operation continues?</source><translation>A detector calibration or background operation is currently running.
+Hide this window while the operation continues?</translation></message>
+</context>
 <context>
     <name>CtDynamic</name>
     <message>

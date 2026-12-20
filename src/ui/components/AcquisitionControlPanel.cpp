@@ -3,6 +3,13 @@
 #include "ui/components/StatusPanelsInternal.h"
 
 #include <QComboBox>
+#include <QLineEdit>
+#include <QDesktopServices>
+#include <QFileDialog>
+#include <QThreadPool>
+#include <QPointer>
+#include <QMessageBox>
+#include <QUrl>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDoubleSpinBox>
@@ -53,7 +60,7 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
 
     kindCombo_ = new QComboBox(card);
     detail::panels::configureFlexibleCombo(kindCombo_);
-    kindCombo_->addItem(QCoreApplication::translate("CtStudio", "Area Live Preview (Preview)"),
+    kindCombo_->addItem(QCoreApplication::translate("CtStudio", "Fixed-frame Preview"),
                         static_cast<int>(acq::ScanKind::AreaPreview));
     kindCombo_->addItem(QCoreApplication::translate("CtStudio", "Area DR Exposure (Area DR)"),
                         static_cast<int>(acq::ScanKind::AreaDR));
@@ -91,15 +98,34 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
     discardSpin_->setRange(0, 16);
     discardSpin_->setValue(defaults.discardFrames);
 
+    partName_=new QLineEdit(card);
+    partName_->setMaxLength(50);
+    form->addRow(QCoreApplication::translate("CtStudio","Workpiece"),partName_);
     form->addRow(QCoreApplication::translate("CtStudio", "Scan Flow"), kindCombo_);
     form->addRow(QCoreApplication::translate("CtStudio", "Tube Voltage"), kvSpin_);
     form->addRow(QCoreApplication::translate("CtStudio", "Tube Current"), uaSpin_);
     form->addRow(QCoreApplication::translate("CtStudio", "Frames / Projections"), countSpin_);
     form->addRow(QCoreApplication::translate("CtStudio", "Frame Averaging"), avgSpin_);
+    trStart_=new QDoubleSpinBox(card);
+    trStart_->setRange(0,360);
+    trStart_->setSuffix("°");
+    trSpeed_=new QDoubleSpinBox(card);
+    trSpeed_->setRange(0.01,40);
+    trSpeed_->setValue(10);
+    trSpeed_->setSuffix(" °/s");
+    direction_=new QComboBox(card);
+    direction_->addItem("TR +",1);
+    direction_->addItem("TR −",-1);
+    form->addRow(QCoreApplication::translate("CtStudio","TR start"),trStart_);
     form->addRow(QCoreApplication::translate("CtStudio", "Rotation Span"), spanSpin_);
+    form->addRow(QCoreApplication::translate("CtStudio","TR speed"),trSpeed_);
+    form->addRow(QCoreApplication::translate("CtStudio","Direction"),direction_);
     form->addRow(QCoreApplication::translate("CtStudio", "Discard Frames"), discardSpin_);
     layout->addWidget(card);
 
+    geometryLabel_=new QLabel(body);
+    geometryLabel_->setWordWrap(true);
+    layout->addWidget(geometryLabel_);
     preflightLabel_ = new QLabel(body);
     preflightLabel_->setObjectName(QStringLiteral("PanelNote"));
     preflightLabel_->setWordWrap(true);
@@ -118,8 +144,27 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
     footerLayout->setContentsMargins(6, 4, 6, 4);
     footerLayout->setSpacing(4);
 
+    auto *captureRow=new QHBoxLayout;
+    snapshotBtn_=new QPushButton(QCoreApplication::translate("CtStudio","Save frame"),footer);
+    recordBtn_=new QPushButton(QCoreApplication::translate("CtStudio","Record"),footer);
+    recordLabel_=new QLabel(footer);
+    recordLabel_->setWordWrap(true);
+    captureRow->addWidget(snapshotBtn_);
+    captureRow->addWidget(recordBtn_);
+    footerLayout->addLayout(captureRow);
+    footerLayout->addWidget(recordLabel_);
+    auto capture=[this](bool single) {
+        if(!runtime_) return;
+        auto &writer=runtime_->acquisition().previewWriter();
+        if(!single && writer.status().recording) writer.stop();
+        else if(!writer.start(AppSettings::instance().captureOptions(),single) && onStatusFeedback)
+            onStatusFeedback(QCoreApplication::translate("CtStudio","No frame available or writer busy"),true);
+        refreshFromRuntime();
+    };
+    connect(snapshotBtn_,&QPushButton::clicked,this,[capture]{capture(true);});
+    connect(recordBtn_,&QPushButton::clicked,this,[capture]{capture(false);});
     auto *row1 = new QHBoxLayout;
-    startBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Start Scan"), footer);
+    startBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Run Recipe"), footer);
     startBtn_->setProperty("variant", QStringLiteral("primary"));
     stopBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Stop / Abort"), footer);
     ui::styleStopButton(stopBtn_);
@@ -134,6 +179,20 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
     resumeBtn_->setProperty("variant", QStringLiteral("secondary"));
     row2->addWidget(pauseBtn_);
     row2->addWidget(resumeBtn_);
+    auto showRecipeFields = [this, form]() {
+        const auto kind = static_cast<acq::ScanKind>(kindCombo_->currentData().toInt());
+        const bool step = kind == acq::ScanKind::AreaStepCT;
+        form->setRowVisible(avgSpin_, step || kind == acq::ScanKind::AreaDR);
+        form->setRowVisible(spanSpin_, step || kind == acq::ScanKind::AreaContinuousCT ||
+                                        kind == acq::ScanKind::LineCT);
+        const bool ct=step || kind==acq::ScanKind::AreaContinuousCT || kind==acq::ScanKind::LineCT;
+        form->setRowVisible(trStart_,ct);
+        form->setRowVisible(trSpeed_,ct);
+        form->setRowVisible(direction_,ct);
+        form->setRowVisible(discardSpin_, step);
+    };
+    connect(kindCombo_, &QComboBox::currentIndexChanged, this, showRecipeFields);
+    showRecipeFields();
     footerLayout->addLayout(row2);
     outer->addWidget(footer);
 
@@ -175,7 +234,12 @@ ScanRecipePanel::ScanRecipePanel(acq::AcquisitionRuntime *runtime,
     connect(startBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
         std::string runId;
-        const auto res = runtime_->acquisition().startRun(buildRecipeFromUi(), &runId);
+        auto out=AppSettings::instance().captureOptions();
+        out.part=partName_->text().trimmed();
+        const auto recipe=buildRecipeFromUi();
+        const auto res = recipe.kind==acq::ScanKind::AreaPreview && !recipe.savePreviewData
+            ? runtime_->acquisition().startRun(recipe,&runId)
+            : runtime_->acquisition().startSavedRun(recipe,out,&runId);
         if (onStatusFeedback) {
             onStatusFeedback(
                 res.ok() ? QCoreApplication::translate("CtStudio", "Started acquisition run %1")
@@ -250,8 +314,8 @@ void ScanRecipePanel::setExposureParameters(const acq::aeos::Profile &profile,
     refreshFromRuntime();
 }
 
-acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
-    const auto selectedKind = static_cast<acq::ScanKind>(kindCombo_->currentData().toInt());
+acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi(bool live) const {
+    const auto selectedKind = live ? acq::ScanKind::AreaPreview : static_cast<acq::ScanKind>(kindCombo_->currentData().toInt());
     if (runtime_) {
         const bool canEdit =
             !runtime_->devices().isSessionLocked() &&
@@ -309,9 +373,22 @@ acq::ScanRecipe ScanRecipePanel::buildRecipeFromUi() const {
     r.projectionCount = static_cast<std::uint32_t>(countSpin_->value());
     r.averageFrames = static_cast<std::uint32_t>(avgSpin_->value());
     r.scanSpanDeg = spanSpin_->value();
+    r.startAngleDeg=trStart_->value();
+    r.rotationDirection=direction_->currentData().toInt();
+    r.continuousAngularVelDegPerSec=trSpeed_->value();
     r.discardFrames = static_cast<std::uint32_t>(discardSpin_->value());
-    if (exposureProfile_ && exposureProfile_->pair == r.pair) {
-        r.framesPerProjection = r.averageFrames;
+    r.framesPerProjection = r.averageFrames;
+    if (live && runtime_) {
+        r.name = "Live Preview";
+        r.frameCount = 0;
+        r.averageFrames = r.framesPerProjection = 1;
+        r.discardFrames = 0;
+        if (auto *src = runtime_->devices().activeSource()) {
+            const auto snap = src->snapshot();
+            r.tubeKv = snap.demandKv;
+            r.tubeMicroAmp = snap.demandMicroAmp;
+        }
+    } else if (exposureProfile_ && exposureProfile_->pair == r.pair) {
         r.rateHz = exposureProfile_->rateHz;
         r.detectorModeId = exposureProfile_->detectorModeId;
         r.focalSpot = exposureProfile_->focalSpot;
@@ -350,6 +427,16 @@ void ScanRecipePanel::refreshFromRuntime() {
     ui::setEnabledIfChanged(countSpin_, canEditRecipe);
     ui::setEnabledIfChanged(avgSpin_, canEditRecipe);
     ui::setEnabledIfChanged(spanSpin_, canEditRecipe);
+    trSpeed_->setEnabled(canEditRecipe);
+    trStart_->setEnabled(canEditRecipe);
+    direction_->setEnabled(canEditRecipe);
+    partName_->setEnabled(!running && !locked);
+    const auto motion=runtime_->devices().motion()->snapshot();
+    const auto geo=acq::ScanGeometry::from(motion,runtime_->d4343().snapshot());
+    geometryLabel_->setVisible(runtime_->devices().activePair()==acq::PairId::P300_AREA);
+    geometryLabel_->setText(geo.valid()?QStringLiteral("SOD %1 mm · SDD %2 mm\n%3× · %4 µm/px")
+        .arg(geo.sod,0,'f',4).arg(geo.sdd,0,'f',4).arg(geo.sdd/geo.sod,0,'f',3)
+        .arg(1000*geo.pitchX*geo.sod/geo.sdd,0,'f',2):QStringLiteral("SOD —   SDD —"));
     ui::setEnabledIfChanged(discardSpin_, canEditRecipe);
 
     if (!running && (locked || role == acq::UserRole::Operator)) {
@@ -363,11 +450,26 @@ void ScanRecipePanel::refreshFromRuntime() {
             countSpin_->setValue(static_cast<int>(approved->frameCount));
             avgSpin_->setValue(static_cast<int>(approved->averageFrames));
             spanSpin_->setValue(approved->scanSpanDeg);
+            trSpeed_->setValue(approved->continuousAngularVelDegPerSec);
+            trStart_->setValue(approved->startAngleDeg);
+            direction_->setCurrentIndex(approved->rotationDirection<0?1:0);
             discardSpin_->setValue(static_cast<int>(approved->discardFrames));
         }
     }
 
     const auto activeSum = runtime_->acquisition().activeRunSummary();
+    const bool live=running && activeSum && activeSum->kind==acq::ScanKind::AreaPreview && !activeSum->counts.plannedSamples;
+    const auto rec=runtime_->acquisition().previewWriter().status();
+    recordBtn_->setVisible(live);
+    snapshotBtn_->setVisible(live);
+    snapshotBtn_->setEnabled(!rec.recording && !locked);
+    recordBtn_->setEnabled(!locked || rec.recording);
+    recordBtn_->setText(rec.recording?QCoreApplication::translate("CtStudio","Stop recording"):
+        QCoreApplication::translate("CtStudio","Record"));
+    recordLabel_->setVisible((live && rec.saved) || rec.recording || !rec.error.isEmpty());
+    recordLabel_->setText(!rec.error.isEmpty()?rec.error:QStringLiteral("%1%2 · %3 MB")
+        .arg(rec.recording?"● REC ":"").arg(rec.saved).arg(rec.bytes/1048576.,0,'f',1));
+    recordLabel_->setToolTip(rec.directory);
     ui::setTextIfChanged(
         stateBadge_,
         activeSum.has_value()
@@ -378,9 +480,11 @@ void ScanRecipePanel::refreshFromRuntime() {
         lastPreflightPassed_ = false;
         preflightDirty_ = true;
         const QString progressText =
-            activeSum.has_value()
+            activeSum && activeSum->counts.plannedSamples == 0
+                ? QCoreApplication::translate("CtStudio", "Live preview · %1 frames").arg(activeSum->counts.receivedSamples)
+                : activeSum.has_value()
                 ? QCoreApplication::translate("CtStudio", "Acquiring · %1 / %2")
-                      .arg(activeSum->counts.persistedSamples)
+                      .arg(activeSum->counts.receivedSamples)
                       .arg(activeSum->counts.plannedSamples)
                 : QCoreApplication::translate("CtStudio", "Acquiring");
         ui::setTextIfChanged(preflightLabel_, progressText);
@@ -450,6 +554,10 @@ void ScanRecipePanel::refreshFromRuntime() {
 
     ui::setEnabledIfChanged(startBtn_, !running && lastPreflightPassed_);
     ui::setEnabledIfChanged(stopBtn_, running);
+    const bool pausable = running && activeSum && (activeSum->kind == acq::ScanKind::AreaStepCT ||
+                                                    activeSum->kind == acq::ScanKind::LineCT);
+    pauseBtn_->setVisible(pausable && activeSum->state != acq::RunState::Paused);
+    resumeBtn_->setVisible(pausable && activeSum->state == acq::RunState::Paused);
     ui::setEnabledIfChanged(pauseBtn_, running && activeSum.has_value() &&
                                            activeSum->state == acq::RunState::Running);
     ui::setEnabledIfChanged(resumeBtn_, running && activeSum.has_value() &&
@@ -605,7 +713,38 @@ TaskQueuePanel::TaskQueuePanel(acq::AcquisitionRuntime *runtime, QWidget *parent
 
     summaryLabel_ = new QLabel(QCoreApplication::translate("CtStudio", "Acquisition History"), this);
     summaryLabel_->setObjectName(QStringLiteral("PanelSubtitle"));
-    layout->addWidget(summaryLabel_);
+    auto *actions=new QHBoxLayout;
+    actions->addWidget(summaryLabel_,1);
+    auto *open=new QPushButton(QCoreApplication::translate("CtStudio","Open capture folder"),this);
+    auto *recover=new QPushButton(QCoreApplication::translate("CtStudio","Retry export"),this);
+    actions->addWidget(open);
+    actions->addWidget(recover);
+    layout->addLayout(actions);
+    connect(open,&QPushButton::clicked,this,[this] {
+        const auto *item=table_->item(table_->currentRow(),5);
+        const auto path=item?item->data(Qt::UserRole).toString():QString();
+        auto out=AppSettings::instance().captureOptions();
+        if(!path.isEmpty() && QDir(path).exists()) QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        else if(out.prepare()) QDesktopServices::openUrl(QUrl::fromLocalFile(out.root));
+    });
+    connect(recover,&QPushButton::clicked,this,[this,recover] {
+        const auto out=AppSettings::instance().captureOptions();
+        const auto folder=QFileDialog::getExistingDirectory(this,
+            QCoreApplication::translate("CtStudio","Choose interrupted export folder"),out.root);
+        if(folder.isEmpty()) return;
+        recover->setEnabled(false);
+        QThreadPool::globalInstance()->start([out,folder,button=QPointer<QPushButton>(recover)]{
+            QString dest,error;
+            try { error=acq::recoverCapture(folder,out,dest); }
+            catch(...) {error=QCoreApplication::translate("CtStudio","Export failed");}
+            QMetaObject::invokeMethod(QCoreApplication::instance(),[button,dest,error] {
+                if(!button) return;
+                button->setEnabled(true);
+                if(!error.isEmpty()) QMessageBox::warning(button,button->text(),error);
+                else QDesktopServices::openUrl(QUrl::fromLocalFile(dest));
+            },Qt::QueuedConnection);
+        });
+    });
 
     table_ = ui::createStandardTable(
         {QCoreApplication::translate("CtStudio", "Run ID"),
@@ -656,7 +795,9 @@ void TaskQueuePanel::refreshFromRuntime() {
         ui::setCellTextIfChanged(table_, i, 3, detail::panels::friendlyRunState(r.state));
         ui::setCellTextIfChanged(
             table_, i, 4,
-            QStringLiteral("%1 / %2")
+            r.kind == acq::ScanKind::AreaPreview && !r.counts.plannedSamples
+                ? QCoreApplication::translate("CtStudio", "Live preview · %1 frames").arg(r.counts.receivedSamples)
+                : QStringLiteral("%1 / %2")
                 .arg(r.counts.persistedSamples)
                 .arg(r.counts.plannedSamples));
         const QString tail =
@@ -666,6 +807,8 @@ void TaskQueuePanel::refreshFromRuntime() {
                       .arg(QString::fromStdString(r.terminationReason),
                            QString::fromStdWString(r.runDirectory.wstring()));
         ui::setCellTextIfChanged(table_, i, 5, tail);
+        if(auto *item=table_->item(i,5))
+            item->setData(Qt::UserRole,QString::fromStdWString(r.runDirectory.wstring()));
     }
 }
 

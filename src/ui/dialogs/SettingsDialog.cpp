@@ -1,9 +1,14 @@
 #include "modules/ModuleHelpers.h"
 #include "ui/dialogs/SettingsDialog.h"
+#include "DetectorImagePage.h"
 
 #include "AppSettings.h"
+#include "acquisition/CaptureOutput.h"
+#include "acquisition/ImageSaveService.h"
+#include <QStorageInfo>
 #include "ui/components/UiPrimitives.h"
 #include "ui/dialogs/LoginDialog.h"
+#include "ui/dialogs/UserManualDialog.h"
 #include "ui/theme/IconManager.h"
 #include "Logging.h"
 #include "NotificationManager.h"
@@ -46,8 +51,12 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QScreen>
+#include <atomic>
+#include <memory>
+#include <thread>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -427,6 +436,71 @@ void SettingsDialog::buildUi() {
         directoryField(this, &exportDirectoryEdit_, QCoreApplication::translate("CtStudio", "Select export directory")));
     exportDirectoryEdit_->setObjectName(QStringLiteral("SettingsExportDirectory"));
 
+    dirCard.addFullWidthRow(QCoreApplication::translate("CtStudio","Acquisition folder"),
+        QCoreApplication::translate("CtStudio","Year / DR or CT / Run"),
+        directoryField(this,&captureDirectory_,QCoreApplication::translate("CtStudio","Acquisition folder")));
+    captureDirectory_->setObjectName("SettingsCaptureDirectory");
+    auto *formats = new QWidget(this);
+    auto *formatRow = new QHBoxLayout(formats);
+    formatRow->setContentsMargins(0,0,0,0);
+    captureDr_=new QComboBox(formats);
+    captureCt_=new QComboBox(formats);
+    for(auto *box : {captureDr_,captureCt_}) {
+        box->addItem("TIFF 16-bit","tif");
+        box->addItem("RAW 16-bit LE","raw");
+    }
+    captureDr_->addItem("PNG 16-bit","png");
+    captureDr_->addItem("DICOM 16-bit","dcm");
+    captureDr_->addItem("BMP 8-bit","bmp");
+    captureDr_->addItem("JPEG 8-bit","jpg");
+    formatRow->addWidget(new QLabel("DR",formats));
+    formatRow->addWidget(captureDr_,1);
+    formatRow->addWidget(new QLabel("CT",formats));
+    formatRow->addWidget(captureCt_,1);
+    auto *space = new QLabel(formats);
+    formatRow->addWidget(space);
+    auto *spaceTimer = new QTimer(this);
+    spaceTimer->setSingleShot(true);
+    spaceTimer->setInterval(200);
+    auto spaceSeq = std::make_shared<std::atomic<quint64>>(0);
+    QPointer<QLabel> spaceGuard(space);
+    connect(spaceTimer, &QTimer::timeout, this, [this, spaceGuard, spaceSeq]() {
+        if (!spaceGuard || !captureDirectory_) return;
+        const QString path = captureDirectory_->text().trimmed();
+        if (path.isEmpty()) {
+            spaceGuard->clear();
+            return;
+        }
+        const quint64 seq = spaceSeq->fetch_add(1, std::memory_order_acq_rel) + 1;
+        std::thread([path, spaceGuard, spaceSeq, seq]() {
+            QDir dir(path);
+            while (!dir.exists() && dir.cdUp()) {}
+            const qint64 n = QStorageInfo(dir).bytesAvailable();
+            if (auto *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(
+                    app,
+                    [spaceGuard, spaceSeq, seq, n]() {
+                        if (!spaceGuard || spaceSeq->load(std::memory_order_acquire) != seq) return;
+                        spaceGuard->setText(
+                            n > 0 ? QCoreApplication::translate("CtStudio", "%1 GB free").arg(n / 1073741824., 0, 'f', 1)
+                                  : QString());
+                    },
+                    Qt::QueuedConnection);
+            }
+        }).detach();
+    });
+    connect(captureDirectory_, &QLineEdit::textChanged, this, [spaceTimer](const QString &) {
+        spaceTimer->start();
+    });
+    dirCard.addFullWidthRow(QCoreApplication::translate("CtStudio", "Acquisition formats"), QString(), formats);
+    captureCache_ = new QSpinBox(this);
+    captureCache_->setObjectName("SettingsCaptureCache");
+    captureCache_->setRange(1, 192);
+    captureCache_->setSuffix(" GiB");
+    dirCard.addFullWidthRow(
+        QCoreApplication::translate("CtStudio", "Image save cache"),
+        QCoreApplication::translate("CtStudio", "Allocated on demand, keeping 16 GiB reserved for system"),
+        captureCache_);
     CardBuilder raw(files, QCoreApplication::translate("CtStudio", "RAW import"), this);
     const auto rawNumber = [&](const QString &label, int low, int high) {
         auto *spin = new QSpinBox(this);
@@ -809,6 +883,18 @@ void SettingsDialog::buildUi() {
     aboutLabel_ = note(QString(), this);
     aboutLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     aboutCard.addFullWidthRow(QString(), QString(), aboutLabel_);
+    manualBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Open User Manual"), this);
+    manualBtn_->setObjectName(QStringLiteral("SettingsManualButton"));
+    manualBtn_->setProperty("variant", QStringLiteral("secondary"));
+    manualBtn_->setIcon(IconManager::instance().icon(QStringLiteral("document_bullet_list"), 16));
+    connect(manualBtn_, &QPushButton::clicked, this, [this]() {
+        UserManualDialog dialog(this);
+        dialog.exec();
+    });
+    aboutCard.addFullWidthRow(
+        QCoreApplication::translate("CtStudio", "User Manual"),
+        QCoreApplication::translate("CtStudio", "Open the complete feature, operation and safety guide."),
+        manualBtn_);
     diagnostics->addStretch();
 
     // 9. Users & RBAC
@@ -1243,8 +1329,13 @@ void SettingsDialog::buildUi() {
     aeosCard.addRow(t("Default profile for this device pair"), {}, aeosProfile_);
     aeos->addStretch();
 
+    auto *imagePage = addPage(t("Detector image"), t("Rotate, flip, then select a region in the corrected image."), QStringLiteral("image"));
+    detectorImagePageIndex_ = nav_->count() - 1;
+    imagePage_ = new DetectorImagePage(runtime_);
+    imagePage->addWidget(imagePage_, 1);
     auto *filters = addPage(QCoreApplication::translate("CtStudio", "Algorithm defaults"),
         QCoreApplication::translate("CtStudio", "Initial parameters for new filter sessions."), QStringLiteral("filter"));
+    algorithmsPageIndex_ = nav_->count() - 1;
     algorithms_ = new QComboBox(this);
     algorithms_->setObjectName(QStringLiteral("AlgorithmDefaults"));
     algorithms_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -1444,6 +1535,11 @@ void SettingsDialog::loadFromSettings() {
     if (reducedMotionCheck_) reducedMotionCheck_->setChecked(s.reducedMotion());
     imageDirectoryEdit_->setText(s.lastImageDirectory());
     exportDirectoryEdit_->setText(s.exportDirectory());
+    const auto capture=s.captureOptions();
+    captureCache_->setValue(capture.cacheGiB);
+    captureDirectory_->setText(capture.root);
+    captureDr_->setCurrentIndex(captureDr_->findData(capture.dr));
+    captureCt_->setCurrentIndex(captureCt_->findData(capture.ct));
     exportFormatCombo_->setCurrentIndex(qMax(0, exportFormatCombo_->findData(s.exportFormat())));
     exportContentCombo_->setCurrentIndex(exportContentCombo_->findData(s.exportContent()));
     pixelProbeCheck_->setChecked(s.showPixelProbe());
@@ -1560,8 +1656,8 @@ void SettingsDialog::refreshRbacPage() {
         const QSignalBlocker blockRole(rbacStartupRoleCombo_);
         const int idx = rbacStartupRoleCombo_->findData(AppSettings::instance().defaultStartupRole());
         rbacStartupRoleCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
-        const bool canEditStartupRole = !locked && (role != acq::UserRole::Operator);
-        rbacStartupRoleCombo_->setEnabled(canEditStartupRole);
+        // A5 hardening: Only unlocked Admin may modify the default startup role setting.
+        rbacStartupRoleCombo_->setEnabled(isAdmin);
     }
 
     rbacNoticeLabel_->setVisible(!isAdmin);
@@ -1581,6 +1677,7 @@ void SettingsDialog::refreshRbacPage() {
         rbacUsersTable_->setItem(i, 4, new QTableWidgetItem(u.mustChangePassword ? QStringLiteral("首次需改密") : QStringLiteral("正常")));
     }
     refreshPluginsPage();
+    if (imagePage_) imagePage_->refreshFromRuntime();
 }
 
 void SettingsDialog::refreshPluginsPage() {
@@ -1751,6 +1848,7 @@ void SettingsDialog::openForGroup(const QString &page, const QString &group) {
 
 void SettingsDialog::openForCommand(const QString &id) {
     if (id == QStringLiteral("ct.settings.about")) reveal(aboutLabel_);
+    else if (id == QStringLiteral("ct.help.manual")) reveal(manualBtn_);
     else if (id == QStringLiteral("ct.settings.shortcuts")) reveal(shortcutSearchEdit_);
     else if (id == QStringLiteral("ct.settings.notifications")) reveal(notificationsCheck_);
     else if (id == QStringLiteral("ct.settings.interaction") || id == QStringLiteral("ct.app.quit")) reveal(closeActionCombo_);
@@ -1792,6 +1890,10 @@ void SettingsDialog::openForCommand(const QString &id) {
 void SettingsDialog::resetToDialogDefaults() {
     // A launcher narrows reset to its target. Direct sidebar navigation
     // clears the anchor, so a page opened manually resets the entire page.
+    if (detectorImagePageIndex_ >= 0 && nav_->currentRow() == detectorImagePageIndex_ && imagePage_) {
+        imagePage_->reset();
+        return;
+    }
     switch (nav_->currentRow()) {
     case 0:
         {
@@ -1836,6 +1938,13 @@ void SettingsDialog::resetToDialogDefaults() {
         }
         if (!scoped || sectionAnchor_ == rawWidth_) {
             imageDirectoryEdit_->clear();
+            if (!scoped) {
+                const ct::acq::CaptureOptions capDefaults;
+                captureDirectory_->clear();
+                captureDr_->setCurrentIndex(qMax(0, captureDr_->findData(capDefaults.dr)));
+                captureCt_->setCurrentIndex(qMax(0, captureCt_->findData(capDefaults.ct)));
+                captureCache_->setValue(capDefaults.cacheGiB);
+            }
             rawWidth_->setValue(1024);
             rawHeight_->setValue(1024);
             rawType_->setCurrentIndex(1);
@@ -1951,7 +2060,7 @@ void SettingsDialog::resetToDialogDefaults() {
             aeosBudget_->setValue(defaults.aeosBudgetSeconds);
             aeosProfile_->setCurrentIndex(0);
         }
-        if (row == nav_->count() - 1 && algorithms_->currentIndex() >= 0)
+        if (algorithmsPageIndex_ >= 0 && row == algorithmsPageIndex_ && algorithms_->currentIndex() >= 0)
             algorithmBindings_.at(algorithms_->currentIndex())(true);
         break;
     }
@@ -1964,8 +2073,10 @@ bool SettingsDialog::saveToSettings() {
         const QString path = edit->text().trimmed();
         if (path.isEmpty()) return true;
         if (QDir(path).exists()) return true;
-        QMessageBox::warning(this, QStringLiteral("目录不可用"),
-                             QStringLiteral("目录不存在：%1").arg(path));
+        QMessageBox::warning(
+            this,
+            QCoreApplication::translate("CtStudio", "Directory Unavailable"),
+            QCoreApplication::translate("CtStudio", "Directory does not exist: %1").arg(path));
         edit->setFocus();
         return false;
     };
@@ -1978,20 +2089,31 @@ bool SettingsDialog::saveToSettings() {
             if (shortcutConflictLabel_) {
                 shortcutConflictLabel_->setVisible(true);
                 shortcutConflictLabel_->setText(
-                    QStringLiteral("快捷键冲突，无法保存：%1").arg(conflicts.join(QStringLiteral("；"))));
+                    QCoreApplication::translate("CtStudio", "Shortcut conflict, cannot save: %1")
+                        .arg(conflicts.join(QStringLiteral("; "))));
             }
             if (nav_ && shortcutsPageIndex_ >= 0) {
                 nav_->setCurrentRow(shortcutsPageIndex_);
             }
             if (isVisible()) {
                 QMessageBox::warning(
-                    this, QStringLiteral("快捷键冲突"),
-                    QStringLiteral("存在快捷键冲突或与保留快捷键重叠，请调整后再保存：\n\n%1")
+                    this,
+                    QCoreApplication::translate("CtStudio", "Shortcut Conflict"),
+                    QCoreApplication::translate("CtStudio", "Shortcut conflicts or overlaps with reserved shortcuts. Please adjust before saving:\n\n%1")
                         .arg(conflicts.join(QStringLiteral("\n"))));
             }
             return false;
         }
     }
+    // N9 transactional guard: verify capture folders BEFORE committing detector image profile or settings.
+    ct::acq::CaptureOptions capture{captureDirectory_->text().trimmed(),
+        captureDr_->currentData().toString(), captureCt_->currentData().toString()};
+    capture.cacheGiB = captureCache_->value();
+    if (capture.root != s.captureOptions().root && !capture.prepare()) {
+        QMessageBox::warning(this, windowTitle(), QCoreApplication::translate("CtStudio", "Cannot create acquisition folders"));
+        return false;
+    }
+    if (imagePage_ && !imagePage_->apply()) return false;
     s.setRestoreLayoutOnStartup(restoreLayoutCheck_->isChecked());
     s.setAutoSaveLayoutOnClose(autoSaveLayoutCheck_->isChecked());
     s.setMaximizeOnStartup(maximizeCheck_->isChecked());
@@ -2016,6 +2138,8 @@ bool SettingsDialog::saveToSettings() {
     s.setHighContrast(contrastCheck_->isChecked());
     if (reducedMotionCheck_) s.setReducedMotion(reducedMotionCheck_->isChecked());
     s.setLastImageDirectory(imageDirectoryEdit_->text().trimmed());
+    ct::acq::ImageSaveService::instance().configure(capture.cacheGiB);
+    s.setCaptureOptions(capture);
     s.setExportDirectory(exportDirectoryEdit_->text().trimmed());
     s.setExportFormat(exportFormatCombo_->currentData().toString());
     s.setExportContent(exportContentCombo_->currentData().toInt());
@@ -2092,7 +2216,7 @@ bool SettingsDialog::saveToSettings() {
     }
     if (runtime_ && rbacStartupRoleCombo_ &&
         !runtime_->auth().isLocked() &&
-        runtime_->auth().currentRole() != acq::UserRole::Operator) {
+        runtime_->auth().currentRole() == acq::UserRole::Admin) {
         s.setDefaultStartupRole(rbacStartupRoleCombo_->currentData().toInt());
     }
     s.save();
@@ -2181,7 +2305,8 @@ void SettingsDialog::refreshShortcutConflictBanner() {
     shortcutConflictLabel_->setVisible(!conflicts.isEmpty());
     if (!conflicts.isEmpty()) {
         shortcutConflictLabel_->setText(
-            QStringLiteral("快捷键冲突：%1").arg(conflicts.join(QStringLiteral("；"))));
+            QCoreApplication::translate("CtStudio", "Shortcut conflict: %1")
+                .arg(conflicts.join(QStringLiteral("; "))));
     } else {
         shortcutConflictLabel_->clear();
     }
@@ -2192,7 +2317,9 @@ void SettingsDialog::populateShortcutsTable(const QString &filter) {
     shortcutTable_->setRowCount(0);
     if (!commands_) {
         shortcutTable_->setRowCount(1);
-        shortcutTable_->setItem(0, 1, new QTableWidgetItem(QStringLiteral("未连接到命令注册表")));
+        shortcutTable_->setItem(
+            0, 1,
+            new QTableWidgetItem(QCoreApplication::translate("CtStudio", "Not connected to command registry")));
         return;
     }
     const QString needle = filter.trimmed().toLower();

@@ -36,6 +36,7 @@ public:
                                 QWidget *parent = nullptr);
     ~SourceControlPanel() override;
     void refreshFromRuntime();
+    void requestWarmup();
     void detachRuntime();
 
     std::function<void(const QString &, bool)> onStatusFeedback;
@@ -224,7 +225,7 @@ public:
                              QWidget *parent = nullptr);
     void refreshFromRuntime();
     void detachRuntime() { runtime_ = nullptr; }
-    acq::ScanRecipe buildRecipeFromUi() const;
+    acq::ScanRecipe buildRecipeFromUi(bool live = false) const;
     void setExposureParameters(const acq::aeos::Profile &,const acq::aeos::Candidate &);
 
     std::function<void(const QString &, bool)> onStatusFeedback;
@@ -241,6 +242,11 @@ private:
     QDoubleSpinBox *spanSpin_ = nullptr;
     QSpinBox *discardSpin_ = nullptr;
     QLabel *preflightLabel_ = nullptr;
+    QPushButton *snapshotBtn_ = nullptr, *recordBtn_ = nullptr;
+    QLabel *geometryLabel_ = nullptr, *recordLabel_ = nullptr;
+    QDoubleSpinBox *trSpeed_ = nullptr, *trStart_ = nullptr;
+    QComboBox *direction_ = nullptr;
+    QLineEdit *partName_ = nullptr;
     QPushButton *startBtn_ = nullptr;
     QPushButton *pauseBtn_ = nullptr;
     QPushButton *resumeBtn_ = nullptr;

@@ -28,6 +28,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <future>
 
 namespace ct {
 
@@ -226,6 +227,10 @@ void DeviceModule::openVarex4343Dialog(int tabIndex) {
             detail::reportModuleStatus(shell_, msg, err);
             refreshPanelsAndLiveStream(nullptr, true);
         };
+        varex4343_->onOpenDeviceManagement = [this](int tab) {
+            if (varex4343_) varex4343_->hide();
+            openDeviceManagementPage(tab);
+        };
     }
     varex4343_->selectTab(tabIndex);
     varex4343_->refreshFromRuntime();
@@ -295,6 +300,10 @@ void DeviceModule::openXRayWorXDialog(int tabIndex) {
         xrayWorx_->onStatusFeedback = [this](const QString &msg, bool err) {
             detail::reportModuleStatus(shell_, msg, err);
             refreshPanelsAndLiveStream(nullptr, true);
+        };
+        xrayWorx_->onOpenDeviceManagement = [this](int tab) {
+            if (xrayWorx_) xrayWorx_->hide();
+            openDeviceManagementPage(tab);
         };
     }
     xrayWorx_->selectTab(tabIndex);
@@ -440,23 +449,15 @@ void DeviceModule::triggerAsyncBeamOff() {
     auto alive = alive_;
     acq::AcquisitionRuntime *rt = runtime_;
     beamOffWorker_ = std::thread([this, alive, rt]() {
-        // Software E-Stop cascade: stop detector direct capture & calibration, cancel source maintenance,
-        // confirm dual-source X-ray OFF, and halt all motion axes.
+        // A4: Unified software E-Stop orchestration — always routes through DeviceManager::emergencyStopAll()
+        // so F12, Safety Banner, and Titlebar E-Stop share identical parallel stop + DLine stop +
+        // FaultLocked latching + verified stop result reporting!
         if (rt->detectorDirect().isActive()) {
             (void)rt->detectorDirect().stopCapture("Operator software E-Stop (F12)");
         }
-        if (rt->d4343().snapshot().calibrating) {
-            (void)rt->devices().cancelDetectorCalibration(acq::DetectorId::D4343);
-        }
-        if (rt->s300().snapshot().maintenanceActive) {
-            (void)rt->devices().cancelSourceMaintenance(acq::SourceId::S300);
-        }
-        const auto offRes = rt->devices().manualXRayOffAll();
-        const auto stopMotRes = rt->devices().stopAllMotion();
-        const bool allOk = offRes.ok() && stopMotRes.ok();
-        const QString errMsg = !offRes.ok()
-                                   ? QString::fromUtf8(offRes.error.message.c_str())
-                                   : QString::fromUtf8(stopMotRes.error.message.c_str());
+        const auto estopRes = rt->devices().emergencyStopAll("Operator software E-Stop (F12)");
+        const bool allOk = estopRes.ok();
+        const QString errMsg = QString::fromUtf8(estopRes.error.message.c_str());
         beamOffInFlight_.store(false, std::memory_order_release);
         if (auto *app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(
@@ -552,8 +553,8 @@ void DeviceModule::updateDeviceStatusPills() {
     if (!srcConn) {
         srcTxt = QCoreApplication::translate("CtStudio", "Source: Offline");
     } else if (xrayOn) {
-        srcState = QStringLiteral("warn");
-        srcTxt = QCoreApplication::translate("CtStudio", "Source: X-RAY ON (%1 kV)")
+        srcState = QStringLiteral("fault");
+        srcTxt = QStringLiteral("\u2622 ") + QCoreApplication::translate("CtStudio", "Source: X-RAY ON (%1 kV)")
                      .arg(srcSnap.actualKv, 0, 'f', 0);
     } else if (srcSnap.isLockingXray || !srcSnap.sourceInterlockOk) {
         srcState = QStringLiteral("fault");
@@ -576,7 +577,11 @@ void DeviceModule::updateDeviceStatusPills() {
     const bool detConn = detSnap.connection == acq::ConnectionState::Connected;
     QString detState = QStringLiteral("idle");
     QString detTxt;
-    if (!detConn) {
+    if (detSnap.connection == acq::ConnectionState::Faulted) {
+        detState = QStringLiteral("fault");
+        detTxt = detSnap.lastError.category == acq::ErrorCategory::Transport
+            ? QCoreApplication::translate("CtStudio", "Detector: Communication error") : QCoreApplication::translate("CtStudio", "Detector: Fault");
+    } else if (!detConn) {
         detTxt = QCoreApplication::translate("CtStudio", "Detector: Offline");
     } else if (detSnap.acquiring) {
         detState = QStringLiteral("busy");
@@ -590,11 +595,16 @@ void DeviceModule::updateDeviceStatusPills() {
                      ? QCoreApplication::translate("CtStudio", "Detector: Sim")
                      : QCoreApplication::translate("CtStudio", "Detector: Ready");
     }
-    shell_.setStatusFieldRich(
-        QStringLiteral("dev.detector"), detTxt,
-        QCoreApplication::translate("CtStudio", "Detector (%1) — Click to open Device Management")
-            .arg(QString::fromStdString(detSnap.identity.serialNumber)),
-        detState);
+    auto tip = QCoreApplication::translate("CtStudio", "Detector (%1) — Click to open Device Management")
+                   .arg(QString::fromStdString(detSnap.identity.serialNumber));
+    if (detSnap.activeConfig.areaReceiveQueue)
+        tip += QStringLiteral("\n") + QCoreApplication::translate("CtStudio", "Receive %1/%2 frames · Peak %3 · Dropped %4 · Last %5")
+                   .arg(detSnap.queuedItems).arg(detSnap.activeConfig.maxQueueItems)
+                   .arg(detSnap.peakQueuedItems).arg(detSnap.droppedCount).arg(detSnap.lastFrameSequence);
+    if (!detSnap.lastError.ok())
+        tip += QStringLiteral("\n%1 (%2)").arg(QString::fromStdString(detSnap.lastError.message))
+                   .arg(detSnap.lastError.nativeCode);
+    shell_.setStatusFieldRich(QStringLiteral("dev.detector"), detTxt, tip, detState);
 }
 
 void DeviceModule::triggerAsyncFaultReset() {
@@ -651,7 +661,15 @@ void DeviceModule::lockAuthSession() {
 void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *context,
                                               bool forceDevicePanels) {
     if (!runtime_) return;
-    if (runtime_->auth().checkIdleTimeout()) {
+    const bool activeHwTask = runtime_->acquisition().isRunningOrPaused() ||
+                              runtime_->acquisition().autoExposure().active() ||
+                              runtime_->detectorDirect().isActive() ||
+                              runtime_->d4343().snapshot().calibrating ||
+                              runtime_->s300().snapshot().maintenanceActive;
+    if (activeHwTask) {
+        // Suppress 15-min idle auto-lock while warmup, calibration, AEOS, or scan is actively running.
+        runtime_->auth().notifyActivity();
+    } else if (runtime_->auth().checkIdleTimeout()) {
         detail::reportModuleStatus(
             shell_, QCoreApplication::translate("CtStudio", "Session idle timeout reached; automatically locked to Operator role"));
     }
@@ -693,6 +711,8 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
                              .arg(sum->counts.persistedSamples)
                              .arg(sum->counts.plannedSamples);
             }
+            if (sum && !sum->counts.plannedSamples)
+                detail = QCoreApplication::translate("CtStudio", "Live preview · %1 frames").arg(sum->counts.receivedSamples);
             if (activeScanTaskId_ == 0) {
                 if (exposureActive) {
                     pct = exposure.progress;
@@ -745,6 +765,8 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
             liveIn.rawBuffer = imaging::ImageBuffer::wrapMono16Owner(
                 latest->width, latest->height, latest->validBits, latest->pixels,
                 imaging::IntensitySemantics::RawDetectorCounts);
+            liveIn.imageMap=latest->imageMap;
+            liveIn.previewSource=std::move(latest->previewSource);
             liveIn.identity.runId = latest->runId;
             liveIn.identity.pairId = static_cast<int>(latest->pair);
             liveIn.identity.epoch = latest->epoch;
@@ -916,9 +938,9 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
         [](QWidget *) { return false; }
     });
 
-    shell_.addStatusPill(QStringLiteral("dev.plc"), false, true);
-    shell_.addStatusPill(QStringLiteral("dev.source"), false, true);
-    shell_.addStatusPill(QStringLiteral("dev.detector"), false, true);
+    shell_.addStatusPill(QStringLiteral("dev.plc"), true, true);
+    shell_.addStatusPill(QStringLiteral("dev.source"), true, true);
+    shell_.addStatusPill(QStringLiteral("dev.detector"), true, true);
     shell_.setStatusPillClickHandler(QStringLiteral("dev.plc"), [this]() { openDeviceManagementPage(0); });
     shell_.setStatusPillClickHandler(QStringLiteral("dev.source"), [this]() { openDeviceManagementPage(1); });
     shell_.setStatusPillClickHandler(QStringLiteral("dev.detector"), [this]() { openDeviceManagementPage(2); });
@@ -973,13 +995,29 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     registered_ &= context.addCommand(QStringLiteral("ct.device.s300"), s300Action,
         {pDevice, QCoreApplication::translate("CtStudio", "Devices"), CommandSize::Large, {}, idDevice});
 
+    auto *warmup = detail::makeModuleAction(shell_.window(),
+        QCoreApplication::translate("CtStudio", "StartUp Warmup"), QStringLiteral("flash"));
+    QObject::connect(warmup, &QAction::triggered, shell_.window(), [this]() {
+        if (source_) source_->requestWarmup();
+    });
+    registered_ &= context.addCommand(QStringLiteral("ct.acq.warmup"), warmup,
+        {pDevice, grpAcqSafety, CommandSize::Large, {}, idDevice});
+
     auto *startScan = detail::makeModuleAction(
         shell_.window(), QCoreApplication::translate("CtStudio", "Start Scan"), QStringLiteral("play"),
         QKeySequence(QStringLiteral("F9")));
     QObject::connect(startScan, &QAction::triggered, shell_.window(), [this]() {
         if (!runtime_ || !scan_) return;
         std::string runId;
-        const auto res = runtime_->acquisition().startRun(scan_->buildRecipeFromUi(), &runId);
+        const auto preview = scan_->buildRecipeFromUi(true);
+        auto *src = runtime_->devices().source(acq::pairSource(preview.pair));
+        if (!src) return;
+        if (!src->snapshot().identity.simulated &&
+            QMessageBox::warning(shell_.window(), QCoreApplication::translate("CtStudio", "Live Preview"),
+                QCoreApplication::translate("CtStudio", "Continuous X-rays at %1 kV / %2 µA until stopped (Shift+F9). Start preview?")
+                    .arg(preview.tubeKv).arg(preview.tubeMicroAmp),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        const auto res = runtime_->acquisition().startLivePreview(preview, &runId);
         detail::reportModuleStatus(
             shell_,
             res.ok() ? QCoreApplication::translate("CtStudio", "Started acquisition run %1").arg(QString::fromUtf8(runId.c_str()))
@@ -1030,7 +1068,8 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     registered_ &= context.addCommand(QStringLiteral("ct.auth.lock"), lockSession,
         {pDevice, grpAcqSafety, CommandSize::Small, {}, idDevice});
 
-    shell_.setStatusFieldVisible(QStringLiteral("product"), true);
+    for (const auto &id : {QStringLiteral("product"), QStringLiteral("active"), QStringLiteral("count")})
+        shell_.setStatusFieldVisible(id, false);
     detail::updateHardwareStatusPills(shell_, *runtime_);
 
     pollTimer_ = new QTimer(shell_.window());
@@ -1049,15 +1088,19 @@ void DeviceModule::registerWith(workbench::WorkbenchContext &context) {
     auto aliveWake = alive_;
     auto wakeUi = [this, aliveWake]() {
         if (!aliveWake->load(std::memory_order_acquire)) return;
+        if (uiRefreshPending_.exchange(true, std::memory_order_acq_rel)) return;
         if (auto *app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(
                 app,
                 [this, aliveWake]() {
+                    uiRefreshPending_.store(false, std::memory_order_release);
                     if (!aliveWake->load(std::memory_order_acquire)) return;
                     telemetryDivider_ = 0;
                     refreshPanelsAndLiveStream();
                 },
                 Qt::QueuedConnection);
+        } else {
+            uiRefreshPending_.store(false, std::memory_order_release);
         }
     };
     runtime_->acquisition().setStateChangedCallback(wakeUi);
