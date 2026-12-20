@@ -61,9 +61,10 @@ bool AppShutdownCoordinator::handleShellClose(workbench::WorkbenchShell &shell,
 
     const bool wasRunning = runtime_.acquisition().isRunningOrPaused() ||
                             runtime_.detectorDirect().isActive();
-    // Skip redundant exit confirmation if a hardware stop from an immediately-preceding
-    // canceled close is still in flight; otherwise confirm with operator first.
-    if (callbacks.confirmExit && !isHardwareStopInFlight()) {
+    // Skip redundant exit confirmation ONLY when an undecided stop from an immediately-preceding
+    // canceled close is still running (NOT when a prior stop already failed and is winding down).
+    if (callbacks.confirmExit &&
+        hwStopPhase_.load(std::memory_order_acquire) != HwStopPhase::Running) {
         if (!callbacks.confirmExit(wasRunning)) {
             if (callbacks.onCanceled) callbacks.onCanceled();
             return false;
@@ -112,13 +113,18 @@ void AppShutdownCoordinator::startHardwareStopIfNeeded(bool wasRunning) {
                                                /*externalDetectorStop=*/true);
 
     reapFinishedWorkersNonBlocking();
-    if (hwStopRunning_.load(std::memory_order_acquire) || pendingReport_.has_value()) {
+    // Round 5 P1: Reuse an in-flight stop ONLY when its outcome is still undecided (Running)
+    // or a confirmed pendingReport_ is waiting. If a prior stop already failed and alerted
+    // (FailedWindingDown), start a brand-new independent stopGen so old winding-down results
+    // can NEVER re-alert or abort the new retry attempt!
+    if (hwStopPhase_.load(std::memory_order_acquire) == HwStopPhase::Running ||
+        pendingReport_.has_value()) {
         // Reuse the in-flight hardware stop without blocking UI on join() or sending duplicate RPCs!
         return;
     }
 
     const std::uint64_t stopGen = ++hwStopGen_;
-    hwStopRunning_.store(true, std::memory_order_release);
+    hwStopPhase_.store(HwStopPhase::Running, std::memory_order_release);
     hwStopStarted_.store(true, std::memory_order_release);
 
     auto alive = alive_;
@@ -129,38 +135,53 @@ void AppShutdownCoordinator::startHardwareStopIfNeeded(bool wasRunning) {
     slot.thread = std::thread([this, alive, finishedFlag, stopGen, wasRunning, acqTimeout, detTimeout]() {
         ExitHardwareStopReport report;
         report.emergencyStopResult = runtime_.devices().emergencyStopAll("Operator closed CTStudio");
-        if (runtime_.s300().snapshot().maintenanceActive) {
-            (void)runtime_.devices().cancelSourceMaintenance(acq::SourceId::S300);
-        }
         if (report.emergencyStopResult.ok()) {
             report.beamOffResult = acq::CommandResult::success();
             report.motionStopResult = acq::CommandResult::success();
+            if (runtime_.s300().snapshot().maintenanceActive) {
+                (void)runtime_.devices().cancelSourceMaintenance(acq::SourceId::S300);
+            }
         } else {
-            report.beamOffResult = runtime_.devices().manualXRayOffAll();
-            report.motionStopResult = runtime_.devices().stopAllMotion();
-        }
-
-        // Round 4 safety hardening: If hardware beam-off / motion-stop confirmation ALREADY failed,
-        // alert the operator on the UI thread IMMEDIATELY without waiting for capture worker
-        // thread timeouts (waitForCurrentRun / waitUntilIdle)!
-        if (!report.hardwareStoppedOk()) {
+            // Round 5 P1: Build immediate diagnostic report from non-blocking read-only snapshots
+            // and deliver the safety alert BEFORE any follow-up hardware retry (manualXRayOffAll /
+            // stopAllMotion / cancelSourceMaintenance) so a hung 2nd RPC can NEVER delay alerting!
+            ExitHardwareStopReport earlyReport;
+            earlyReport.emergencyStopResult = report.emergencyStopResult;
+            const auto s300Snap = runtime_.s300().snapshot();
+            const auto s600Snap = runtime_.s600().snapshot();
+            const auto motSnap = runtime_.motionAdapter().snapshot();
+            const bool sourceUnconfirmed =
+                (s300Snap.connection != acq::ConnectionState::Disconnected && !s300Snap.confirmedXRayOff()) ||
+                (s600Snap.connection != acq::ConnectionState::Disconnected && !s600Snap.confirmedXRayOff()) ||
+                report.emergencyStopResult.error.deviceId == "S300" ||
+                report.emergencyStopResult.error.deviceId == "S600" ||
+                report.emergencyStopResult.error.deviceId == "ALL_SOURCES";
+            const bool motionUnconfirmed =
+                (motSnap.connection == acq::ConnectionState::Connected &&
+                 (motSnap.quality != acq::DataQuality::Fresh || !motSnap.allAxesStopped())) ||
+                report.emergencyStopResult.error.deviceId == "MOTION";
+            if (sourceUnconfirmed) {
+                earlyReport.beamOffResult = report.emergencyStopResult;
+            }
+            if (motionUnconfirmed) {
+                earlyReport.motionStopResult = report.emergencyStopResult;
+            }
+            if (runtime_.acquisition().isRunningOrPaused()) {
+                earlyReport.acquisitionWorkerFinished = false;
+            }
+            if (runtime_.detectorDirect().isActive()) {
+                earlyReport.detectorDirectWorkerFinished = false;
+            }
+            if (!earlyReport.workersFinishedOk()) {
+                std::string detail;
+                if (!earlyReport.acquisitionWorkerFinished) detail += "AcquisitionService";
+                if (!earlyReport.detectorDirectWorkerFinished) {
+                    if (!detail.empty()) detail += ", ";
+                    detail += "DetectorDirectSession";
+                }
+                earlyReport.unfinishedTasksDetail = std::move(detail);
+            }
             if (auto *app = QCoreApplication::instance()) {
-                ExitHardwareStopReport earlyReport = report;
-                if (runtime_.acquisition().isRunningOrPaused()) {
-                    earlyReport.acquisitionWorkerFinished = false;
-                }
-                if (runtime_.detectorDirect().isActive()) {
-                    earlyReport.detectorDirectWorkerFinished = false;
-                }
-                if (!earlyReport.workersFinishedOk()) {
-                    std::string detail;
-                    if (!earlyReport.acquisitionWorkerFinished) detail += "AcquisitionService";
-                    if (!earlyReport.detectorDirectWorkerFinished) {
-                        if (!detail.empty()) detail += ", ";
-                        detail += "DetectorDirectSession";
-                    }
-                    earlyReport.unfinishedTasksDetail = std::move(detail);
-                }
                 QMetaObject::invokeMethod(
                     app,
                     [this, alive, stopGen, earlyReport = std::move(earlyReport)]() mutable {
@@ -169,6 +190,13 @@ void AppShutdownCoordinator::startHardwareStopIfNeeded(bool wasRunning) {
                     },
                     Qt::QueuedConnection);
             }
+
+            // Follow-up hardware stop retries for updated diagnostics (never blocks initial alert!)
+            if (runtime_.s300().snapshot().maintenanceActive) {
+                (void)runtime_.devices().cancelSourceMaintenance(acq::SourceId::S300);
+            }
+            report.beamOffResult = runtime_.devices().manualXRayOffAll();
+            report.motionStopResult = runtime_.devices().stopAllMotion();
         }
 
         // Round 3 P1: Distinguish hardware stop confirmation from capture worker thread exit!
@@ -298,7 +326,7 @@ void AppShutdownCoordinator::handleExitCanceledOnUiThread() {
 
     // P0-2: Keep shutdownGate ACTIVE while hardware stop is still running!
     // Never drop gate early and never swallow hardware stop failures!
-    if (hwStopRunning_.load(std::memory_order_acquire)) {
+    if (hwStopPhase_.load(std::memory_order_acquire) != HwStopPhase::Idle) {
         return;
     }
 
@@ -318,6 +346,7 @@ void AppShutdownCoordinator::onEarlyHardwareFailureOnUiThread(std::uint64_t stop
         return;
     }
     alertedStopGen_ = stopGen;
+    hwStopPhase_.store(HwStopPhase::FailedWindingDown, std::memory_order_release);
     // Immediately invalidate any open prompt/awaiting exit attempt so stale callbacks cannot
     // discard or close, re-enable window so operator can inspect alarms, and deliver alert NOW
     // while keeping shutdownGate active until background worker wait completes!
@@ -336,13 +365,17 @@ void AppShutdownCoordinator::onEarlyHardwareFailureOnUiThread(std::uint64_t stop
 void AppShutdownCoordinator::onHardwareStopCompletedOnUiThread(std::uint64_t stopGen,
                                                                ExitHardwareStopReport report) {
     if (stopGen != hwStopGen_) {
+        // Stale winding-down completion from an earlier generation (e.g. a FailedWindingDown stop
+        // superseded by a new independent retry generation): reap finished threads only, never
+        // re-alert, never clear shutdownGate, and never interfere with the active generation!
+        reapFinishedWorkersNonBlocking();
         return;
     }
-    hwStopRunning_.store(false, std::memory_order_release);
+    hwStopPhase_.store(HwStopPhase::Idle, std::memory_order_release);
     reapFinishedWorkersNonBlocking();
 
     const ExitIntent intent = exitIntent_.load(std::memory_order_acquire);
-    if (alertedStopGen_ == stopGen && intent == ExitIntent::None) {
+    if (alertedStopGen_ == stopGen) {
         // Early hardware failure alert was ALREADY delivered for this stopGen; simply release
         // shutdownGate now that worker wait has completed without duplicating the alert!
         runtime_.devices().setShutdownGate(false);

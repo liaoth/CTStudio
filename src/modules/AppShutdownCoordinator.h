@@ -109,7 +109,7 @@ public:
 
     bool isShutdownVerified() const noexcept { return shutdownVerified_.load(std::memory_order_acquire); }
     bool isShutdownInFlight() const noexcept { return exitIntent_.load(std::memory_order_acquire) != ExitIntent::None; }
-    bool isHardwareStopInFlight() const noexcept { return hwStopRunning_.load(std::memory_order_acquire); }
+    bool isHardwareStopInFlight() const noexcept { return hwStopPhase_.load(std::memory_order_acquire) != HwStopPhase::Idle; }
     bool hasHardwareStopStarted() const noexcept { return hwStopStarted_.load(std::memory_order_acquire); }
     int discardCommitCount() const noexcept { return discardCommitCount_.load(std::memory_order_acquire); }
     void setWorkerWaitTimeoutsForTest(std::chrono::milliseconds acqTimeout,
@@ -125,6 +125,12 @@ private:
         Prompting = 1,
         AwaitingStopConfirmation = 2,
         Finalizing = 3,
+    };
+
+    enum class HwStopPhase : int {
+        Idle = 0,
+        Running = 1,
+        FailedWindingDown = 2,
     };
 
     struct WorkerSlot {
@@ -147,7 +153,7 @@ private:
 
     std::atomic<bool> shutdownVerified_{false};
     std::atomic<ExitIntent> exitIntent_{ExitIntent::None};
-    std::atomic<bool> hwStopRunning_{false};
+    std::atomic<HwStopPhase> hwStopPhase_{HwStopPhase::Idle};
     std::atomic<bool> hwStopStarted_{false};
     std::atomic<bool> discardCommitted_{false};
     std::atomic<int> discardCommitCount_{0};
