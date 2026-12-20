@@ -24,6 +24,7 @@ struct DetectorDirectSession::Impl {
     std::uint64_t activeEpoch = 0;
     std::string captionPrefix;
     std::atomic<bool> stopRequested{false};
+    std::atomic<bool> externalStopManaged{false};
     std::thread worker;
 
     Impl(DeviceManager &d, AlarmAuditService &a,
@@ -130,6 +131,7 @@ CommandResult DetectorDirectSession::startCapture(DetectorId id,
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->stopRequested.store(false, std::memory_order_release);
+        impl_->externalStopManaged.store(false, std::memory_order_release);
         impl_->activeLease = lease;
         impl_->activeEpoch = epoch;
         impl_->captionPrefix = captionPrefix.empty() ? "Detector Direct" : captionPrefix;
@@ -241,17 +243,29 @@ CommandResult DetectorDirectSession::startCapture(DetectorId id,
             }
         }
 
-        const auto stopRes = det->stop(impl_->devices.nextCommandId());
-        const auto stopped = det->snapshot();
-        const bool confirmed = stopRes.ok() && !stopped.acquiring && !stopped.calibrating &&
-            stopped.connection == ConnectionState::Connected && stopped.quality == DataQuality::Fresh;
-        if (runErr.ok() && !stopped.lastError.ok()) runErr = stopped.lastError;
-        if (!confirmed) {
-            if (runErr.ok()) runErr = !stopRes.ok() ? stopRes.error :
-                ErrorInfo::make(ErrorCategory::HardwareFault, toString(id), "stopCapture",
-                                "探测器停止状态未知", 0, true);
-            if (impl_->devices.systemState() != SystemState::FaultLocked)
-                (void)impl_->devices.emergencyStopAll(runErr.message);
+        bool confirmed = true;
+        if (impl_->externalStopManaged.load(std::memory_order_acquire)) {
+            // P0-1: External E-Stop/shutdown owns the single authoritative det->stop() call;
+            // avoid issuing a duplicate stop RPC from the worker thread.
+            const auto snap = det->snapshot();
+            confirmed = !snap.acquiring && !snap.calibrating &&
+                        snap.connection == ConnectionState::Connected &&
+                        snap.quality == DataQuality::Fresh;
+            if (runErr.ok() && !snap.lastError.ok()) runErr = snap.lastError;
+        } else {
+            const auto stopRes = det->stop(impl_->devices.nextCommandId());
+            const auto stopped = det->snapshot();
+            confirmed = stopRes.ok() && !stopped.acquiring && !stopped.calibrating &&
+                        stopped.connection == ConnectionState::Connected &&
+                        stopped.quality == DataQuality::Fresh;
+            if (runErr.ok() && !stopped.lastError.ok()) runErr = stopped.lastError;
+            if (!confirmed) {
+                if (runErr.ok()) runErr = !stopRes.ok() ? stopRes.error :
+                    ErrorInfo::make(ErrorCategory::HardwareFault, toString(id), "stopCapture",
+                                    "探测器停止状态未知", 0, true);
+                if (impl_->devices.systemState() != SystemState::FaultLocked)
+                    (void)impl_->devices.emergencyStopAll(runErr.message);
+            }
         }
 
         const bool faulted = !runErr.ok();
@@ -260,7 +274,11 @@ CommandResult DetectorDirectSession::startCapture(DetectorId id,
                                      impl_->devices.nextCommandId(),
                                      runErr.nativeCode, runErr.message);
         }
-        impl_->devices.releaseLease(lease.leaseId, confirmed ? SystemState::Idle : SystemState::FaultLocked);
+        const SystemState nextState =
+            (confirmed && !impl_->externalStopManaged.load(std::memory_order_acquire))
+                ? SystemState::Idle
+                : SystemState::FaultLocked;
+        impl_->devices.releaseLease(lease.leaseId, nextState);
 
         {
             std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -311,6 +329,25 @@ CommandResult DetectorDirectSession::triggerSoftwareExposure() {
                               toString(id), {}, cmdId, "softwareTrigger",
                               res.ok() ? "OK" : res.error.message, res.ok());
     return res;
+}
+
+void DetectorDirectSession::requestStopAsync(const std::string &reason,
+                                             bool externalDetectorStop) {
+    const auto cmdId = impl_->devices.nextCommandId();
+    DetectorId id = DetectorId::D4343;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->state.active) return;
+        id = impl_->state.detectorId;
+        impl_->state.stopping = true;
+        if (externalDetectorStop) {
+            impl_->externalStopManaged.store(true, std::memory_order_release);
+        }
+        impl_->stopRequested.store(true, std::memory_order_release);
+    }
+    impl_->alarms.recordAudit(impl_->devices.currentRole(), "DetectorDirect",
+                              toString(id), {}, cmdId, "requestStopAsync", reason, true);
+    impl_->notifyState();
 }
 
 CommandResult DetectorDirectSession::stopCapture(const std::string &reason) {

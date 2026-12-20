@@ -99,6 +99,8 @@ public:
     void injectCommandAcknowledgeOnly(bool ackOnly);
     void injectStaleState(bool stale);
     void injectUnauthorizedEmissionForTest(bool rogueOn);
+    void setXRayOffHookForTest(std::function<void()> hook);
+    void setSnapshotOverrideForTest(std::function<void(SourceSnapshot &)> hook);
 
 private:
     struct Impl;

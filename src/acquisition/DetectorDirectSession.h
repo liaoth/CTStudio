@@ -51,6 +51,12 @@ public:
                                const DetectorConfigureParams &params,
                                const std::string &captionPrefix = "Detector Direct");
     CommandResult triggerSoftwareExposure();
+    // P0-1: Non-blocking cancellation for E-Stop/shutdown so hardware beam-off and motion-stop
+    // proceed immediately without waiting on detector worker thread join().
+    // When externalDetectorStop is true, the caller (e.g. DeviceManager::emergencyStopAll)
+    // owns the single authoritative det->stop() RPC so no duplicate detector stop is issued.
+    void requestStopAsync(const std::string &reason = "Emergency stop",
+                          bool externalDetectorStop = false);
     CommandResult stopCapture(const std::string &reason = "Operator stopped detector capture");
 
     bool isActive() const;

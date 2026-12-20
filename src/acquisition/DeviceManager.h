@@ -171,6 +171,9 @@ public:
     void setAbortActiveRunHook(std::function<void(const std::string &)> hook);
     void setSwitchDelayForTestMs(int delayMs);
     void forceSystemStateForCoordinator(SystemState state);
+    // P0-4: Shutdown gate blocks any new hazardous leases/beam/motion starts during application exit.
+    void setShutdownGate(bool active) noexcept;
+    bool isShutdownGateActive() const noexcept;
 
 private:
     ErrorInfo evaluateRuntimeSafetyGateScoped(std::chrono::milliseconds maxStaleAge,

@@ -438,7 +438,13 @@ bool DeviceModule::triggerStartupAutoConnectAll(const QString &lockFilePath) {
 
 void DeviceModule::triggerAsyncBeamOff() {
     if (!runtime_) return;
+    // P0-1: Immediately signal non-blocking cancellation on both AcquisitionService and
+    // DetectorDirectSession (with externalDetectorStop=true so emergencyStopAll() owns the
+    // single authoritative det->stop() RPC) BEFORE launching the background E-Stop worker.
+    // X-ray OFF and motion STOP thus start immediately in parallel even if detector stop stalls!
     runtime_->acquisition().requestStopOrAbort("Operator software E-Stop (F12)");
+    runtime_->detectorDirect().requestStopAsync("Operator software E-Stop (F12)",
+                                                /*externalDetectorStop=*/true);
     if (beamOffInFlight_.exchange(true, std::memory_order_acq_rel)) return;
     if (safetyBanner_) {
         safetyBanner_->setBusyFlags(true, faultResetInFlight_.load(std::memory_order_acquire));
@@ -449,12 +455,9 @@ void DeviceModule::triggerAsyncBeamOff() {
     auto alive = alive_;
     acq::AcquisitionRuntime *rt = runtime_;
     beamOffWorker_ = std::thread([this, alive, rt]() {
-        // A4: Unified software E-Stop orchestration — always routes through DeviceManager::emergencyStopAll()
-        // so F12, Safety Banner, and Titlebar E-Stop share identical parallel stop + DLine stop +
-        // FaultLocked latching + verified stop result reporting!
-        if (rt->detectorDirect().isActive()) {
-            (void)rt->detectorDirect().stopCapture("Operator software E-Stop (F12)");
-        }
+        // A4 / P0-1 / P0-2: Unified software E-Stop orchestration — runs X-ray OFF, motion STOP,
+        // and detector STOP concurrently and coalesces concurrent callers onto one shared_future
+        // so completion is NEVER reported until every hardware stop is confirmed (or failed).
         const auto estopRes = rt->devices().emergencyStopAll("Operator software E-Stop (F12)");
         const bool allOk = estopRes.ok();
         const QString errMsg = QString::fromUtf8(estopRes.error.message.c_str());
@@ -547,11 +550,24 @@ void DeviceModule::updateDeviceStatusPills() {
                              ? runtime_->devices().activeSource()->snapshot()
                              : runtime_->s300().snapshot();
     const bool srcConn = srcSnap.connection == acq::ConnectionState::Connected;
-    const bool xrayOn = srcSnap.xrayActualOn.value_or(false);
+    const bool srcFresh = srcSnap.quality == acq::DataQuality::Fresh;
+    const bool beamKnown = srcSnap.xrayActualOn.has_value();
+    const bool xrayOn = beamKnown && *srcSnap.xrayActualOn;
     QString srcState = QStringLiteral("idle");
     QString srcTxt;
-    if (!srcConn) {
+    if (srcSnap.connection == acq::ConnectionState::Faulted) {
+        srcState = QStringLiteral("fault");
+        srcTxt = QCoreApplication::translate("CtStudio", "Source: Fault");
+    } else if (!srcConn) {
         srcTxt = QCoreApplication::translate("CtStudio", "Source: Offline");
+    } else if (!srcFresh) {
+        // P1-2: Expired/stale telemetry MUST NEVER display Ready even if cached xrayActualOn==false!
+        srcState = QStringLiteral("warn");
+        srcTxt = QCoreApplication::translate("CtStudio", "Source: Stale");
+    } else if (!beamKnown) {
+        // P1-2: Unknown emission state (std::nullopt) MUST NEVER be coerced to OFF/Ready!
+        srcState = QStringLiteral("fault");
+        srcTxt = QCoreApplication::translate("CtStudio", "Source: Unknown");
     } else if (xrayOn) {
         srcState = QStringLiteral("fault");
         srcTxt = QStringLiteral("\u2622 ") + QCoreApplication::translate("CtStudio", "Source: X-RAY ON (%1 kV)")
@@ -560,6 +576,7 @@ void DeviceModule::updateDeviceStatusPills() {
         srcState = QStringLiteral("fault");
         srcTxt = QCoreApplication::translate("CtStudio", "Source: Fault");
     } else {
+        // Ready ONLY when Connected + Fresh + explicitly confirmed X-Ray OFF + healthy interlock!
         srcState = QStringLiteral("ready");
         srcTxt = srcSnap.identity.simulated
                      ? QCoreApplication::translate("CtStudio", "Source: Sim")

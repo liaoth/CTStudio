@@ -96,6 +96,7 @@ public:
     void setSimLoseFrameForTest(bool lose);
     std::size_t currentQueuedBytes() const;
     CommandResult setUnsupportedExposureTimeForTest(std::chrono::microseconds us);
+    void setStopHookForTest(std::function<void()> hook);
 
 private:
     struct Impl;

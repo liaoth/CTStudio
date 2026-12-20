@@ -65,10 +65,11 @@ public:
     std::optional<OpcUaMotionOptions> currentOpcUaOptions() const;
     CommandResult reconfigureOpcUa(std::optional<OpcUaMotionOptions> opcUa);
 
-    // Fault injection for T04 / T10 / T11
+    // Fault injection for T04 / T10 / T11 / P0-3
     void injectSzDzSyncDeviation(double extraErrorMm);
     void injectAxisFault(AxisId axis, const std::string &faultCode);
     void injectUnconfirmedStop(bool unconfirmed);
+    void setStopAllHookForTest(std::function<void()> hook);
 
 private:
     struct Impl;

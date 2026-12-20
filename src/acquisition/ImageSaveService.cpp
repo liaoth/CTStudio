@@ -15,14 +15,17 @@
 namespace ct::acq {
 namespace {
 constexpr quint64 GiB = 1ULL << 30;
-quint64 available() {
+constexpr quint64 MiB = 1ULL << 20;
+
+SystemMemoryInfo readOsMemory() {
 #ifdef Q_OS_WIN
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof(m);
-    if (GlobalMemoryStatusEx(&m))
-        return m.ullAvailPhys > 16 * GiB ? m.ullAvailPhys - 16 * GiB : 0;
+    if (GlobalMemoryStatusEx(&m)) {
+        return {static_cast<quint64>(m.ullTotalPhys), static_cast<quint64>(m.ullAvailPhys)};
+    }
 #endif
-    return 192 * GiB;
+    return {256 * GiB, 192 * GiB};
 }
 } // namespace
 struct ImageSaveService::Impl {
@@ -38,6 +41,7 @@ struct ImageSaveService::Impl {
     };
     std::mutex mutex;
     std::condition_variable cv;
+    MemoryReader memoryReader;
     QHash<QString, std::shared_ptr<Lane>> lanes;
     QHash<QString, std::pair<QString, quint64>> reservations;
     QHash<QString, QHash<quint64, int>> indices;
@@ -46,6 +50,11 @@ struct ImageSaveService::Impl {
     bool reset = true, quit = false, discard = false;
     SaveStats stats;
     std::thread threads[2];
+    quint64 availableHeadroomLocked() const {
+        const SystemMemoryInfo mem = memoryReader ? memoryReader() : readOsMemory();
+        const quint64 reserve = ImageSaveService::computeSystemReserveBytes(mem.totalPhys, stats.capacity);
+        return mem.availPhys > reserve ? (mem.availPhys - reserve) : 0;
+    }
     Impl() {
         stats.capacity = 64 * GiB;
         for (auto &t : threads)
@@ -163,26 +172,51 @@ void ImageSaveService::configure(int gib) {
     std::lock_guard l(d->mutex);
     d->stats.capacity = std::clamp(gib, 1, 192) * GiB;
 }
+void ImageSaveService::setMemoryReader(MemoryReader reader) {
+    std::lock_guard l(d->mutex);
+    d->memoryReader = std::move(reader);
+}
+quint64 ImageSaveService::computeSystemReserveBytes(quint64 totalPhys, quint64 configuredCapacity) {
+    // P1-1: Dynamically scale system reserve from physical RAM (20% of totalPhys, clamped to [1 GiB, 16 GiB])
+    // and never reserve more than half of a small host's RAM or prevent usable headroom relative to capacity,
+    // so 16/32 GiB hosts can queue frames normally while still protecting against true low-memory exhaustion.
+    if (totalPhys == 0) return 1 * GiB;
+    const quint64 proportional = totalPhys / 5; // 20% of physical RAM (16 GiB -> 3.2 GiB, 32 GiB -> 6.4 GiB, >=80 GiB -> 16 GiB)
+    const quint64 clamped = std::clamp(proportional, 1 * GiB, 16 * GiB);
+    const quint64 maxHalfHost = std::max<quint64>(512 * MiB, totalPhys / 2);
+    quint64 reserve = std::min(clamped, maxHalfHost);
+    // Keep reserve bounded when configured capacity is tiny on a large host? No, host OS still needs reserve;
+    // configuredCapacity bounds queue growth separately via stats.capacity.
+    (void)configuredCapacity;
+    return reserve;
+}
 SaveStats ImageSaveService::stats() const {
     std::lock_guard l(d->mutex);
     auto s = d->stats;
     s.tasks = d->lanes.size();
-    s.pressure = s.used >= s.capacity * 95 / 100 || available() < 64 * 1024 * 1024;
+    const quint64 headroom = d->availableHeadroomLocked();
+    s.pressure = s.used >= s.capacity * 95 / 100 || headroom < 64 * MiB;
     return s;
 }
 bool ImageSaveService::canFit(quint64 bytes) const {
-    const auto s = stats();
-    return !s.pressure && bytes <= s.capacity - s.used && bytes <= available();
+    std::lock_guard l(d->mutex);
+    const quint64 headroom = d->availableHeadroomLocked();
+    const bool pressure = d->stats.used >= d->stats.capacity * 95 / 100 || headroom < 64 * MiB;
+    return !pressure && bytes <= d->stats.capacity - d->stats.used && bytes <= headroom;
 }
 bool ImageSaveService::canResume() const {
-    const auto s = stats();
-    return !s.pressure && s.used <= s.capacity * 70 / 100;
+    std::lock_guard l(d->mutex);
+    const quint64 headroom = d->availableHeadroomLocked();
+    const bool pressure = d->stats.used >= d->stats.capacity * 95 / 100 || headroom < 64 * MiB;
+    return !pressure && d->stats.used <= d->stats.capacity * 70 / 100;
 }
 bool ImageSaveService::submit(QString key, quint64 n, std::function<QString(QString)> work, SaveRow row,
                               bool commit, bool control) {
     std::lock_guard l(d->mutex);
+    const quint64 headroom = control ? 0 : d->availableHeadroomLocked();
     if (d->discard || (control && n != 0) ||
-        (!control && (n > d->stats.capacity || d->stats.used > d->stats.capacity - n || n > available())))
+        (!control && (n > d->stats.capacity || d->stats.used > d->stats.capacity - n ||
+                      headroom < 64 * MiB || n > headroom)))
         return false;
     auto &lane = d->lanes[key];
     if (!lane)

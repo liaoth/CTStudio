@@ -238,6 +238,8 @@ struct S300XComSource::Impl {
     std::shared_ptr<xrayworx::Source> source;
     bool connectInFlight = false;
     std::atomic<bool> ackOnlyInjected{false};
+    std::function<void()> xrayOffHookForTest;
+    std::function<void(SourceSnapshot &)> snapshotOverrideForTest;
 
     explicit Impl(S300XComOptions options) : opts(std::move(options)) {
         source = buildSourceInstance(opts, simControl);
@@ -609,6 +611,14 @@ SourceSnapshot S300XComSource::snapshot() const {
     snap.activeMaintenanceKind = mapMaintenanceKindBack(raw.maintenance.kind);
     snap.maintenanceErrorMessage = raw.maintenance.errorMessage;
     snap.allowTubeInterlockWithoutSafetyIo = opts.allowTubeInterlockWithoutSafetyIo;
+    std::function<void(SourceSnapshot &)> overrideHook;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        overrideHook = impl_->snapshotOverrideForTest;
+    }
+    if (overrideHook) {
+        overrideHook(snap);
+    }
     return snap;
 }
 
@@ -852,6 +862,14 @@ CommandResult S300XComSource::requestXRayOff(std::uint64_t commandId) {
 }
 
 std::future<CommandResult> S300XComSource::beginXRayOff(std::uint64_t commandId) {
+    std::function<void()> offHook;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        offHook = impl_->xrayOffHookForTest;
+    }
+    if (offHook) {
+        offHook();
+    }
     auto [src, _] = impl_->acquire();
     // Post to the source STA now. Only the acknowledgement waits in the caller.
     auto pending = src->requestXRayOff();
@@ -972,6 +990,16 @@ void S300XComSource::injectUnauthorizedEmissionForTest(bool rogueOn) {
         sc->injectUnauthorizedEmission(rogueOn);
         impl_->syncIfConnected();
     }
+}
+
+void S300XComSource::setXRayOffHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->xrayOffHookForTest = std::move(hook);
+}
+
+void S300XComSource::setSnapshotOverrideForTest(std::function<void(SourceSnapshot &)> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->snapshotOverrideForTest = std::move(hook);
 }
 
 } // namespace ct::acq

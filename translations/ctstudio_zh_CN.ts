@@ -4462,7 +4462,10 @@ Continue?</source><translation>即将执行：%1
     <message><source>Save cache nearly full</source><translation>保存缓存即将耗尽</translation></message>
     <message><source>Save cache reached 80%</source><translation>保存缓存已达 80%</translation></message>
     <message><source>Image save cache</source><translation>图像保存缓存</translation></message>
-    <message><source>Allocated on demand, keeping 16 GiB reserved for system</source><translation>按需分配，系统预留 16 GiB</translation></message>
+    <message><source>Allocated on demand with dynamic system memory reserve (1-16 GiB)</source><translation>按需分配，动态预留系统内存（1–16 GiB）</translation></message>
+    <message><source>Source: Stale</source><translation>射线源: 过期</translation></message>
+    <message><source>Source: Unknown</source><translation>射线源: 未知</translation></message>
+    <message><source>Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry</source><translation>已阻止不安全退出：硬件停止未获确认，请核查告警并重试</translation></message>
     <message><source>Directory Unavailable</source><translation>目录不可用</translation></message>
     <message><source>Directory does not exist: %1</source><translation>目录不存在：%1</translation></message>
     <message><source>Shortcut conflict, cannot save: %1</source><translation>快捷键冲突，无法保存：%1</translation></message>

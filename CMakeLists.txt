@@ -648,6 +648,8 @@ add_library(ct_application_modules STATIC
     src/modules/ImageModule.cpp
     src/modules/DeviceModule.cpp
     src/modules/LogAndSettingsModules.cpp
+    src/modules/AppShutdownCoordinator.h
+    src/modules/AppShutdownCoordinator.cpp
     src/ui/dialogs/BatchPreviewWidgets.h
     src/ui/dialogs/BatchStudioInternal.h
     src/ui/dialogs/BatchStudio.cpp

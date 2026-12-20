@@ -43,6 +43,7 @@ struct MotionControllerAdapter::Impl {
     double injectedSyncErrorMm = 0.0;
     bool unconfirmedStop = false;
     bool cancelRequested = false;
+    std::function<void()> stopAllHookForTest;
     std::optional<AxisId> simulatedJog;
     double simulatedJogVelocity=0;
     SteadyClock::time_point jogUpdatedAt{};
@@ -815,32 +816,47 @@ CommandResult MotionControllerAdapter::startTrContinuousScan(
 }
 
 CommandResult MotionControllerAdapter::stopAll(bool) {
-    if (opcUa_) return opcUa_->stopAll();
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->tickJogLocked();impl_->simulatedJog.reset();
-    if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
-        impl_->snap.quality = DataQuality::Unknown;
-        impl_->snap.lastError = ErrorInfo::make(
-            ErrorCategory::CapabilityUnsupported, "MOTION", "stopAll",
-            "H06/H07 实机运动控制器未确认且未连接，无法确认轴停止", 0, true);
-        return CommandResult::failed(impl_->snap.lastError);
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        hook = impl_->stopAllHookForTest;
     }
-    impl_->cancelRequested = true;
-    impl_->snap.encoderTriggerArmed = false;
-    if (impl_->unconfirmedStop) {
-        impl_->snap.quality = DataQuality::Unknown;
-        impl_->snap.lastError = ErrorInfo::make(
-            ErrorCategory::Unknown, "MOTION", "stopAll",
-            "运动轴停止反馈超时未知", 0, true);
-        return CommandResult::failed(impl_->snap.lastError);
+    if (opcUa_) {
+        const auto res = opcUa_->stopAll();
+        if (hook) hook();
+        return res;
     }
-    impl_->snap.trajectoryActive = false;
-    for (auto &a : impl_->snap.axes) {
-        a.moving = false;
-        a.velocity = 0.0;
-        a.inPosition = a.configured;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->tickJogLocked();impl_->simulatedJog.reset();
+        if (impl_->opts.useRealHardware && impl_->snap.connection != ConnectionState::Connected) {
+            impl_->snap.quality = DataQuality::Unknown;
+            impl_->snap.lastError = ErrorInfo::make(
+                ErrorCategory::CapabilityUnsupported, "MOTION", "stopAll",
+                "H06/H07 实机运动控制器未确认且未连接，无法确认轴停止", 0, true);
+            return CommandResult::failed(impl_->snap.lastError);
+        }
+        impl_->cancelRequested = true;
+        impl_->snap.encoderTriggerArmed = false;
+        if (impl_->unconfirmedStop) {
+            impl_->snap.quality = DataQuality::Unknown;
+            impl_->snap.lastError = ErrorInfo::make(
+                ErrorCategory::Unknown, "MOTION", "stopAll",
+                "运动轴停止反馈超时未知", 0, true);
+            return CommandResult::failed(impl_->snap.lastError);
+        }
+        impl_->snap.trajectoryActive = false;
+        for (auto &a : impl_->snap.axes) {
+            a.moving = false;
+            a.velocity = 0.0;
+            a.inPosition = a.configured;
+        }
+        if (impl_->snap.connection == ConnectionState::Connected) {
+            impl_->snap.quality = DataQuality::Fresh;
+        }
+        impl_->snap.updatedAt = SteadyClock::now();
     }
-    impl_->snap.updatedAt = SteadyClock::now();
+    if (hook) hook();
     return CommandResult::success();
 }
 
@@ -944,6 +960,11 @@ void MotionControllerAdapter::injectAxisFault(AxisId axis,
 void MotionControllerAdapter::injectUnconfirmedStop(bool unconfirmed) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->unconfirmedStop = unconfirmed;
+}
+
+void MotionControllerAdapter::setStopAllHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->stopAllHookForTest = std::move(hook);
 }
 
 // ===========================================================================

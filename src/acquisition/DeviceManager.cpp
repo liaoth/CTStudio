@@ -55,11 +55,16 @@ struct DeviceManager::Impl {
 
     // Independent safety watchdog thread (not dependent on UI timers!)
     std::atomic<bool> emergencyStopInFlight{false};
+    std::mutex emergencyStopMutex;
+    std::shared_future<CommandResult> activeEmergencyStopFuture;
+    std::atomic<bool> shutdownGateActive{false};
     std::atomic<bool> autoCalCancelRequested{false};
     bool s300EverConnected = false;
     bool s600EverConnected = false;
     bool s300CleanDisconnect = true;
     bool s600CleanDisconnect = true;
+    bool motionEverConnected = false;
+    bool motionCleanDisconnect = true;
     std::mutex watchdogMutex;
     std::condition_variable watchdogCv;
     bool watchdogStop = false;
@@ -102,6 +107,23 @@ struct DeviceManager::Impl {
         return id == SourceId::S600
                    ? (!s600EverConnected || s600CleanDisconnect)
                    : (!s300EverConnected || s300CleanDisconnect);
+    }
+
+    void markMotionConnectedLocked() {
+        motionEverConnected = true;
+        motionCleanDisconnect = false;
+    }
+
+    void markMotionCleanlyDisconnectedLocked() {
+        motionCleanDisconnect = true;
+    }
+
+    // P0-3: Only unconfigured/never-connected motion or explicitly disconnected stationary PLC
+    // may be treated as cleanly offline. Mid-session PLC communication loss is NEVER confirmed stopped!
+    bool isMotionCleanlyOffline(const MotionSnapshot &snap) const {
+        if (snap.connection != ConnectionState::Disconnected) return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        return !motionEverConnected || motionCleanDisconnect;
     }
 
     // Locks mutex ONLY for state transition; invokes AlarmAuditService strictly
@@ -291,7 +313,14 @@ CommandResult DeviceManager::connectAll() {
     }
     if (impl_->suite.d4343) tryConn("D4343", impl_->suite.d4343->connect());
     if (impl_->suite.dline) tryConn("DLINE", impl_->suite.dline->connect());
-    if (impl_->suite.motion) tryConn("MOTION", impl_->suite.motion->connect());
+    if (impl_->suite.motion) {
+        const auto r = impl_->suite.motion->connect();
+        if (r.ok()) {
+            std::lock_guard<std::mutex> lk(impl_->mutex);
+            impl_->markMotionConnectedLocked();
+        }
+        tryConn("MOTION", r);
+    }
     if (impl_->suite.collimator) tryConn("COL600", impl_->suite.collimator->connect());
     if (impl_->suite.filter) tryConn("FILTER300", impl_->suite.filter->connect());
 
@@ -390,7 +419,14 @@ CommandResult DeviceManager::connectSimulatedDevices() {
     }
     if (impl_->suite.motion) {
         trySimConn("MOTION", impl_->suite.motion->snapshot().identity.simulated,
-                   [&]() { return impl_->suite.motion->connect(); });
+                   [&]() {
+                       const auto r = impl_->suite.motion->connect();
+                       if (r.ok()) {
+                           std::lock_guard<std::mutex> lk(impl_->mutex);
+                           impl_->markMotionConnectedLocked();
+                       }
+                       return r;
+                   });
     }
     if (impl_->suite.collimator) {
         trySimConn("COL600", impl_->suite.collimator->snapshot().identity.simulated,
@@ -1306,6 +1342,12 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
                                           bool allowMotion,
                                           DeviceLease *outLease) {
     const auto cmdId = nextCommandId();
+    if (impl_->shutdownGateActive.load(std::memory_order_acquire)) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::Busy, "SYSTEM", "acquireLease",
+                            "软件正在执行安全退出，禁止启动新采集、出束或运动任务"),
+            cmdId);
+    }
     if (allowXRay) {
         const auto gateErr = checkRuntimeSafetyGateScoped(
             std::chrono::milliseconds(5000), true, allowDetector, false);
@@ -1701,6 +1743,13 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(id), "manualSourceXRayOn", cmdId);
     if (!authRes.ok()) return authRes;
+    if (impl_->shutdownGateActive.load(std::memory_order_acquire)) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, toString(id),
+                            "manualSourceXRayOn",
+                            "软件正在执行安全退出流程，禁止启动手动出束（P0-4）"),
+            cmdId);
+    }
     if (pairSource(activePair()) != id) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::LeaseConflict, toString(id),
@@ -1762,7 +1811,8 @@ CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
                 }
             }
             std::lock_guard<std::mutex> lock(impl_->mutex);
-            if (!impl_->currentLease.has_value() ||
+            if (impl_->shutdownGateActive.load(std::memory_order_acquire) ||
+                !impl_->currentLease.has_value() ||
                 impl_->currentLease->leaseId != existing->leaseId ||
                 impl_->currentLease->allowXRay ||
                 impl_->state == SystemState::FaultLocked) {
@@ -1961,14 +2011,45 @@ CommandResult DeviceManager::manualXRayOffAll() {
 
 CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
     const auto cmdId = nextCommandId();
-    // Coalesce simultaneous watchdog trips so duplicate parallel XRayOff/stopAll jobs do not collide.
-    if (impl_->emergencyStopInFlight.exchange(true, std::memory_order_acq_rel)) {
-        return CommandResult::success(cmdId);
+    // P0-2: Coalesce concurrent E-Stop callers onto ONE shared_future so no duplicate hardware
+    // stop RPCs are issued AND no concurrent caller ever returns premature success before
+    // real hardware confirmation completes!
+    std::shared_ptr<std::promise<CommandResult>> ownPromise;
+    std::shared_future<CommandResult> waitFuture;
+    {
+        std::lock_guard<std::mutex> lk(impl_->emergencyStopMutex);
+        if (impl_->activeEmergencyStopFuture.valid()) {
+            waitFuture = impl_->activeEmergencyStopFuture;
+        } else {
+            ownPromise = std::make_shared<std::promise<CommandResult>>();
+            impl_->activeEmergencyStopFuture = ownPromise->get_future().share();
+            impl_->emergencyStopInFlight.store(true, std::memory_order_release);
+        }
     }
-    struct InFlightReset {
-        std::atomic<bool> &flag;
-        ~InFlightReset() { flag.store(false, std::memory_order_release); }
-    } resetGuard{impl_->emergencyStopInFlight};
+    if (waitFuture.valid()) {
+        return waitFuture.get();
+    }
+
+    CommandResult finalResult = CommandResult::failed(
+        ErrorInfo::make(ErrorCategory::Unknown, "SYSTEM", "emergencyStopAll",
+                        "急停执行异常中断", 999, true),
+        cmdId);
+    struct InFlightPublisher {
+        Impl *impl;
+        std::shared_ptr<std::promise<CommandResult>> promise;
+        CommandResult *result;
+        ~InFlightPublisher() {
+            {
+                std::lock_guard<std::mutex> lk(impl->emergencyStopMutex);
+                impl->activeEmergencyStopFuture = {};
+                impl->emergencyStopInFlight.store(false, std::memory_order_release);
+            }
+            if (promise) {
+                promise->set_value(*result);
+            }
+        }
+    } publisher{impl_.get(), ownPromise, &finalResult};
+
     std::function<void(const ErrorInfo &)> hook;
     const ErrorInfo err = ErrorInfo::make(
         ErrorCategory::Interlock, "SYSTEM", "emergencyStopAll", reason, 999, true);
@@ -2010,20 +2091,34 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
     pushSourceStop(SourceId::S300, impl_->suite.s300);
 
     if (impl_->suite.motion) {
-        stopJobs.push_back(std::async(std::launch::async, [m = impl_->suite.motion, cmdId]() -> StopOutcome {
+        stopJobs.push_back(std::async(std::launch::async, [this, m = impl_->suite.motion, cmdId]() -> StopOutcome {
             const auto before = m->snapshot();
-            if (before.connection == ConnectionState::Disconnected) {
+            // P0-3: Only unconfigured/never-connected or cleanly-disconnected PLC may skip stopAll.
+            // Mid-session PLC communication loss MUST NOT be treated as confirmed stopped!
+            if (impl_->isMotionCleanlyOffline(before)) {
                 return {"MOTION", CommandResult::success(cmdId)};
+            }
+            if (before.connection == ConnectionState::Disconnected) {
+                return {"MOTION", CommandResult::failed(
+                    ErrorInfo::make(ErrorCategory::Transport, "MOTION", "emergencyStopAll",
+                                    "PLC 在运行期间失联，缺少新鲜静止反馈，无法确认运动轴已停止（P0-3/R03）", 904, true),
+                    cmdId)};
             }
             const auto r = m->stopAll(true);
             const auto after = m->snapshot();
-            if (r.ok() && (after.allAxesStopped() || after.connection == ConnectionState::Disconnected)) {
+            if (r.ok() && after.connection == ConnectionState::Connected &&
+                after.quality == DataQuality::Fresh && after.allAxesStopped()) {
                 return {"MOTION", CommandResult::success(cmdId)};
             }
             const ErrorInfo failErr = !r.ok()
                 ? r.error
-                : ErrorInfo::make(ErrorCategory::Unknown, "MOTION", "emergencyStopAll",
-                                  "急停未能确认运动轴全部静止（A4/R03）", 904, true);
+                : ErrorInfo::make(
+                      after.connection != ConnectionState::Connected ? ErrorCategory::Transport : ErrorCategory::Unknown,
+                      "MOTION", "emergencyStopAll",
+                      after.connection != ConnectionState::Connected
+                          ? "发出停轴后 PLC 失联，无法确认运动轴已静止（P0-3/R03）"
+                          : "急停未能确认运动轴新鲜静止反馈（P0-3/A4/R03）",
+                      904, true);
             return {"MOTION", CommandResult::failed(failErr, cmdId)};
         }));
     }
@@ -2075,15 +2170,20 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
                                  "急停收束部分失败（保持 FaultLocked）：" + failedDevices);
         impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
                                   "emergencyStopAll", "FAILED: " + failedDevices, false);
-        return CommandResult::failed(firstStopErr, cmdId);
+        finalResult = CommandResult::failed(firstStopErr, cmdId);
+        return finalResult;
     }
     impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
                               "emergencyStopAll", "All sources/detectors/axes confirmed stopped: " + reason,
                               true);
-    return CommandResult::success(cmdId);
+    finalResult = CommandResult::success(cmdId);
+    return finalResult;
 }
 
 bool DeviceManager::canManualMotionOperate() const {
+    if (impl_->shutdownGateActive.load(std::memory_order_acquire)) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->state == SystemState::FaultLocked ||
         impl_->state == SystemState::Switching ||
@@ -2211,7 +2311,11 @@ CommandResult DeviceManager::connectMotionOnly() {
     auto r=impl_->suite.motion->connect();
     impl_->alarms.recordAudit(currentRole(),"Connect","MOTION",{},id,"connectMotionOnly",r.ok()?"Read-only initial connection":r.error.message,r.ok());
     if(r.ok()) {
-        {std::lock_guard<std::mutex> l(impl_->mutex);if(impl_->state==SystemState::Unconfigured) impl_->state=SystemState::Idle;}
+        {
+            std::lock_guard<std::mutex> l(impl_->mutex);
+            impl_->markMotionConnectedLocked();
+            if(impl_->state==SystemState::Unconfigured) impl_->state=SystemState::Idle;
+        }
         if (impl_->suite.safety && impl_->suite.safety->snapshot().connection == ConnectionState::Connected) {
             std::lock_guard<std::mutex> lk(impl_->watchdogMutex);
             impl_->watchdogArmed = true;
@@ -2236,7 +2340,18 @@ CommandResult DeviceManager::disconnectMotionOnly() {
     if(state!=SystemState::Idle && state!=SystemState::Unconfigured && state!=SystemState::FaultLocked)
         return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Busy,"MOTION","disconnectMotionOnly","运行期间不能断开运动连接"),id);
     if(!impl_->suite.motion) return CommandResult::success(id);
+    const auto before = impl_->suite.motion->snapshot();
+    const bool confirmedStationary =
+        before.connection == ConnectionState::Connected &&
+        before.quality == DataQuality::Fresh &&
+        before.allAxesStopped();
     auto r=impl_->suite.motion->disconnect();
+    if (r.ok() && (confirmedStationary || before.connection == ConnectionState::Disconnected)) {
+        std::lock_guard<std::mutex> lk(impl_->mutex);
+        if (confirmedStationary || !impl_->motionEverConnected || impl_->motionCleanDisconnect) {
+            impl_->markMotionCleanlyDisconnectedLocked();
+        }
+    }
     impl_->alarms.recordAudit(currentRole(),"Disconnect","MOTION",{},id,"disconnectMotionOnly",r.ok()?"Disconnected":r.error.message,r.ok());return r;
 }
 
@@ -2296,8 +2411,44 @@ CommandResult DeviceManager::homeAxis(AxisId axis) {
 }
 
 CommandResult DeviceManager::stopAllMotion() {
-    if (!impl_->suite.motion) return CommandResult::success();
-    return impl_->suite.motion->stopAll(false);
+    const auto cmdId = nextCommandId();
+    if (!impl_->suite.motion) return CommandResult::success(cmdId);
+    const auto before = impl_->suite.motion->snapshot();
+    if (impl_->isMotionCleanlyOffline(before)) {
+        return CommandResult::success(cmdId);
+    }
+    if (before.connection == ConnectionState::Disconnected) {
+        const auto err = ErrorInfo::make(
+            ErrorCategory::Transport, "MOTION", "stopAllMotion",
+            "PLC 在运行期间失联，缺少新鲜静止反馈，无法确认运动轴已停止（P0-3/R03）", 904, true);
+        impl_->enterFaultLocked(err);
+        return CommandResult::failed(err, cmdId);
+    }
+    const auto r = impl_->suite.motion->stopAll(false);
+    const auto after = impl_->suite.motion->snapshot();
+    if (r.ok() && after.connection == ConnectionState::Connected &&
+        after.quality == DataQuality::Fresh && after.allAxesStopped()) {
+        return CommandResult::success(cmdId);
+    }
+    const ErrorInfo failErr = !r.ok()
+        ? r.error
+        : ErrorInfo::make(
+              after.connection != ConnectionState::Connected ? ErrorCategory::Transport : ErrorCategory::Unknown,
+              "MOTION", "stopAllMotion",
+              after.connection != ConnectionState::Connected
+                  ? "发出停轴后 PLC 失联，无法确认运动轴已静止（P0-3/R03）"
+                  : "未能确认运动轴新鲜静止反馈（P0-3/R03）",
+              904, true);
+    impl_->enterFaultLocked(failErr);
+    return CommandResult::failed(failErr, cmdId);
+}
+
+void DeviceManager::setShutdownGate(bool active) noexcept {
+    impl_->shutdownGateActive.store(active, std::memory_order_release);
+}
+
+bool DeviceManager::isShutdownGateActive() const noexcept {
+    return impl_->shutdownGateActive.load(std::memory_order_acquire);
 }
 
 CommandResult DeviceManager::requestSwitchPair(

@@ -14,11 +14,19 @@ struct SaveStats {
     quint64 used = 0, capacity = 0, pending = 0, tasks = 0, failures = 0, written = 0, remaining = 0;
     bool pressure = false;
 };
+struct SystemMemoryInfo {
+    quint64 totalPhys = 0;
+    quint64 availPhys = 0;
+};
 class ImageSaveService {
   public:
+    using MemoryReader = std::function<SystemMemoryInfo()>;
     static ImageSaveService &instance();
     explicit ImageSaveService(int gib = 64);
     void configure(int gib);
+    // P1-1: Injectable memory reader (default reads OS physical memory) & dynamic reserve policy.
+    void setMemoryReader(MemoryReader reader);
+    static quint64 computeSystemReserveBytes(quint64 totalPhys, quint64 configuredCapacity);
     SaveStats stats() const;
     bool canFit(quint64 bytes) const;
     bool canResume() const;

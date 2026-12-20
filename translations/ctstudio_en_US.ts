@@ -4419,7 +4419,10 @@ Continue?</translation></message>
     <message><source>Save cache nearly full</source><translation>Save cache nearly full</translation></message>
     <message><source>Save cache reached 80%</source><translation>Save cache reached 80%</translation></message>
     <message><source>Image save cache</source><translation>Image save cache</translation></message>
-    <message><source>Allocated on demand, keeping 16 GiB reserved for system</source><translation>Allocated on demand, keeping 16 GiB reserved for system</translation></message>
+    <message><source>Allocated on demand with dynamic system memory reserve (1-16 GiB)</source><translation>Allocated on demand with dynamic system memory reserve (1-16 GiB)</translation></message>
+    <message><source>Source: Stale</source><translation>Source: Stale</translation></message>
+    <message><source>Source: Unknown</source><translation>Source: Unknown</translation></message>
+    <message><source>Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry</source><translation>Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry</translation></message>
     <message><source>Directory Unavailable</source><translation>Directory Unavailable</translation></message>
     <message><source>Directory does not exist: %1</source><translation>Directory does not exist: %1</translation></message>
     <message><source>Shortcut conflict, cannot save: %1</source><translation>Shortcut conflict, cannot save: %1</translation></message>

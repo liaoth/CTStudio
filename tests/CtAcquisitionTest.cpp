@@ -5,6 +5,7 @@
 #include <QEventLoop>
 namespace ct { QWidget *makeSaveQueuePanel(); }
 #include "CtModules.h"
+#include "modules/AppShutdownCoordinator.h"
 #include "ui/windows/ImageWindow.h"
 #include "Logging.h"
 #include "ui/components/SafetyStatusBanner.h"
@@ -15,6 +16,7 @@ namespace ct { QWidget *makeSaveQueuePanel(); }
 #include "security/OfflineAuthRecovery.h"
 #include "security/UserAuthService.h"
 #include "SafetyMonitor.h"
+#include <workbench/CommandRegistry.h>
 #include <workbench/WorkbenchShell.h>
 #include <QDoubleSpinBox>
 #include <QKeyEvent>
@@ -4576,6 +4578,495 @@ TEST(CtAcquisition, AuditRegressionRealCalibrationGateDisconnectTruthEStopAndSim
     const auto autoCalRes = env.rt->devices().runAutoDetectorCalibration(DetectorId::D4343, true, true, false, 2);
     EXPECT_TRUE(autoCalRes.ok()) << autoCalRes.error.message;
     EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+}
+
+TEST(CtAcquisition, Pr10Review_P0_1_F12EmergencyStopDoesNotBlockOnDetectorStopAndAvoidsDuplicateStop) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    workbench::ApplicationInfo appInfo{QStringLiteral("CTStudioTest"), QStringLiteral("CTStudioTest"),
+                                       QStringLiteral("CTStudioTest"), QStringLiteral("1.0")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::DeviceModule devices(shell, env.rt.get());
+    ASSERT_TRUE(shell.registerModule(devices));
+
+    // Start manual X-ray ON + co-attached DetectorDirectSession + active motion jog
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    DetectorConfigureParams detCfg;
+    detCfg.modeId = 0;
+    detCfg.rateHz = 10.0;
+    detCfg.targetCount = 0;
+    detCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(env.rt->detectorDirect().startCapture(DetectorId::D4343, detCfg, "P0-1").ok());
+    ASSERT_TRUE(env.rt->devices().jogAxisStart(AxisId::TX, +1, 5.0).ok());
+
+    std::atomic<int> detStopCalls{0};
+    std::atomic<int> xrayOffCalls{0};
+    std::atomic<int> motionStopCalls{0};
+    std::promise<void> detStopEntered;
+    auto detEnteredFut = detStopEntered.get_future();
+    std::promise<void> releaseDetStop;
+    auto releaseDetFut = releaseDetStop.get_future().share();
+    std::atomic<bool> enteredSignaled{false};
+
+    env.rt->d4343().setStopHookForTest([&]() {
+        detStopCalls.fetch_add(1, std::memory_order_acq_rel);
+        if (!enteredSignaled.exchange(true, std::memory_order_acq_rel)) {
+            detStopEntered.set_value();
+        }
+        releaseDetFut.wait();
+    });
+    env.rt->s300().setXRayOffHookForTest([&]() {
+        xrayOffCalls.fetch_add(1, std::memory_order_acq_rel);
+    });
+    env.rt->motionAdapter().setStopAllHookForTest([&]() {
+        motionStopCalls.fetch_add(1, std::memory_order_acq_rel);
+    });
+    auto clearHooks = qScopeGuard([&]() {
+        env.rt->d4343().setStopHookForTest({});
+        env.rt->s300().setXRayOffHookForTest({});
+        env.rt->motionAdapter().setStopAllHookForTest({});
+    });
+
+    // Trigger F12 software E-Stop action
+    QAction *beamOffAct = shell.commands().action(QStringLiteral("ct.acq.beamoff"));
+    ASSERT_NE(beamOffAct, nullptr);
+    beamOffAct->trigger();
+
+    // Detector stop is blocked on barrier; assert X-ray OFF and motion STOP are ALREADY issued before release!
+    ASSERT_EQ(detEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    const auto deadline = SteadyClock::now() + std::chrono::seconds(3);
+    while ((xrayOffCalls.load(std::memory_order_acquire) == 0 ||
+            motionStopCalls.load(std::memory_order_acquire) == 0) &&
+           SteadyClock::now() < deadline) {
+        QApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_GE(xrayOffCalls.load(std::memory_order_acquire), 1);
+    EXPECT_GE(motionStopCalls.load(std::memory_order_acquire), 1);
+    EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+    EXPECT_TRUE(env.rt->motionAdapter().snapshot().allAxesStopped());
+
+    // Must NOT have falsely reported completion while detector stop is still stalled!
+    QApplication::processEvents();
+    if (auto *msgLbl = shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_message"))) {
+        EXPECT_FALSE(msgLbl->text().contains(QStringLiteral("completed"), Qt::CaseInsensitive));
+        EXPECT_FALSE(msgLbl->text().contains(QStringLiteral("已完成")));
+    }
+
+    // Release detector stop barrier and confirm single stop call (no duplicate detector stop!)
+    releaseDetStop.set_value();
+    ASSERT_TRUE(env.rt->detectorDirect().waitUntilIdle(std::chrono::seconds(3)));
+    for (int i = 0; i < 40; ++i) {
+        QApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(detStopCalls.load(std::memory_order_acquire), 1);
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+}
+
+TEST(CtAcquisition, Pr10Review_P0_2_ConcurrentEmergencyStopCoalescesResultForFailureAndSuccess) {
+    TestEnv env;
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+
+    // Part A: Failure path — concurrent second E-Stop must NOT return early success and must receive failure
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+    {
+        std::atomic<int> xrayOffCalls{0};
+        std::promise<void> firstEntered;
+        auto firstEnteredFut = firstEntered.get_future();
+        std::promise<void> releaseFirst;
+        auto releaseFirstFut = releaseFirst.get_future().share();
+        std::atomic<bool> signaled{false};
+
+        env.rt->s300().setXRayOffHookForTest([&]() {
+            xrayOffCalls.fetch_add(1, std::memory_order_acq_rel);
+            if (!signaled.exchange(true, std::memory_order_acq_rel)) {
+                firstEntered.set_value();
+            }
+            releaseFirstFut.wait();
+        });
+        auto clearHook = qScopeGuard([&]() { env.rt->s300().setXRayOffHookForTest({}); });
+
+        auto f1 = std::async(std::launch::async, [&]() {
+            return env.rt->devices().emergencyStopAll("WatchdogTrip");
+        });
+        ASSERT_EQ(firstEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+        auto f2 = std::async(std::launch::async, [&]() {
+            return env.rt->devices().emergencyStopAll("OperatorF12");
+        });
+        // Concurrent caller must wait for real confirmation — never return premature success!
+        EXPECT_EQ(f2.wait_for(std::chrono::milliseconds(60)), std::future_status::timeout);
+
+        releaseFirst.set_value();
+        const auto r1 = f1.get();
+        const auto r2 = f2.get();
+        EXPECT_FALSE(r1.ok());
+        EXPECT_FALSE(r2.ok());
+        EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+        EXPECT_EQ(xrayOffCalls.load(std::memory_order_acquire), 1);
+    }
+
+    // Recover and test Part B: Success path — concurrent callers share confirmed success with single stop RPC
+    env.rt->s300().injectUnconfirmedXRayOff(false);
+    ASSERT_TRUE(env.rt->devices().emergencyStopAll("ClearUnconfirmed").ok());
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    {
+        std::atomic<int> xrayOffCalls{0};
+        std::promise<void> firstEntered;
+        auto firstEnteredFut = firstEntered.get_future();
+        std::promise<void> releaseFirst;
+        auto releaseFirstFut = releaseFirst.get_future().share();
+        std::atomic<bool> signaled{false};
+
+        env.rt->s300().setXRayOffHookForTest([&]() {
+            xrayOffCalls.fetch_add(1, std::memory_order_acq_rel);
+            if (!signaled.exchange(true, std::memory_order_acq_rel)) {
+                firstEntered.set_value();
+            }
+            releaseFirstFut.wait();
+        });
+        auto clearHook = qScopeGuard([&]() { env.rt->s300().setXRayOffHookForTest({}); });
+
+        auto f1 = std::async(std::launch::async, [&]() {
+            return env.rt->devices().emergencyStopAll("WatchdogTripOk");
+        });
+        ASSERT_EQ(firstEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+        auto f2 = std::async(std::launch::async, [&]() {
+            return env.rt->devices().emergencyStopAll("OperatorF12Ok");
+        });
+        EXPECT_EQ(f2.wait_for(std::chrono::milliseconds(60)), std::future_status::timeout);
+
+        releaseFirst.set_value();
+        const auto r1 = f1.get();
+        const auto r2 = f2.get();
+        EXPECT_TRUE(r1.ok()) << r1.error.message;
+        EXPECT_TRUE(r2.ok()) << r2.error.message;
+        EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+        EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+        EXPECT_EQ(xrayOffCalls.load(std::memory_order_acquire), 1);
+    }
+}
+
+TEST(CtAcquisition, Pr10Review_P0_3_MotionPlcDisconnectNeverConfirmsAxesStopped) {
+    TestEnv env;
+    env.homeRequiredAxes();
+
+    // Case 1: Motion active -> PLC disconnects BEFORE E-Stop -> MUST fail and keep FaultLocked
+    ASSERT_TRUE(env.rt->devices().jogAxisStart(AxisId::TX, +1, 5.0).ok());
+    ASSERT_TRUE(env.rt->motionAdapter().disconnect().ok()); // unexpected mid-session drop
+    const auto resBefore = env.rt->devices().emergencyStopAll("PlcDroppedBeforeEStop");
+    EXPECT_FALSE(resBefore.ok());
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+    EXPECT_FALSE(env.rt->devices().stopAllMotion().ok());
+
+    // Recover motion connection
+    ASSERT_TRUE(env.rt->devices().connectMotionOnly().ok());
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
+    env.homeRequiredAxes();
+
+    // Case 2: Motion active -> stopAll issued -> PLC disconnects BEFORE stationary feedback -> MUST fail!
+    // Also verify F12 UI status bar NEVER falsely reports "all axes halted" / "全部轴已停止" on PLC disconnect!
+    workbench::ApplicationInfo appInfo{QStringLiteral("CTStudioTest"), QStringLiteral("CTStudioTest"),
+                                       QStringLiteral("CTStudioTest"), QStringLiteral("1.0")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::DeviceModule devices(shell, env.rt.get());
+    ASSERT_TRUE(shell.registerModule(devices));
+
+    ASSERT_TRUE(env.rt->devices().jogAxisStart(AxisId::TX, +1, 5.0).ok());
+    env.rt->motionAdapter().setStopAllHookForTest([&]() {
+        (void)env.rt->motionAdapter().disconnect();
+    });
+    const auto resAfter = env.rt->devices().emergencyStopAll("PlcDroppedAfterStop");
+    env.rt->motionAdapter().setStopAllHookForTest({});
+    EXPECT_FALSE(resAfter.ok());
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+
+    // Trigger F12 while PLC remains disconnected mid-session -> status bar MUST NOT report all axes halted!
+    QAction *beamOffAct = shell.commands().action(QStringLiteral("ct.acq.beamoff"));
+    ASSERT_NE(beamOffAct, nullptr);
+    beamOffAct->trigger();
+    for (int i = 0; i < 40; ++i) {
+        QApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (auto *msgLbl = shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_message"))) {
+        EXPECT_FALSE(msgLbl->text().contains(QStringLiteral("all axes halted"), Qt::CaseInsensitive))
+            << msgLbl->text().toStdString();
+        EXPECT_FALSE(msgLbl->text().contains(QStringLiteral("全部轴已停止")))
+            << msgLbl->text().toStdString();
+    }
+
+    // Case 3: Fresh stationary feedback succeeds cleanly
+    ASSERT_TRUE(env.rt->devices().connectMotionOnly().ok());
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().jogAxisStart(AxisId::TX, +1, 5.0).ok());
+    const auto resFresh = env.rt->devices().emergencyStopAll("NormalFreshStationary");
+    EXPECT_TRUE(resFresh.ok()) << resFresh.error.message;
+    EXPECT_EQ(env.rt->motionAdapter().snapshot().connection, ConnectionState::Connected);
+    EXPECT_EQ(env.rt->motionAdapter().snapshot().quality, DataQuality::Fresh);
+    EXPECT_TRUE(env.rt->motionAdapter().snapshot().allAxesStopped());
+}
+
+TEST(CtAcquisition, Pr10Review_P0_4_AndLegacyMainExit_HardwareStopsBeforeSaveQueueAndBlocksUnsafeExit) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+
+    QWidget dummyWin;
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr);
+
+    // Part A (P0-4): Manual X-ray ON + direct detector capture + active motion jog + blocked save queue.
+    // Hardware stop MUST fire immediately BEFORE user resolves the save dialog, and canceling exit
+    // MUST NOT auto-resume any dangerous hardware action!
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    DetectorConfigureParams detCfg;
+    detCfg.modeId = 0;
+    detCfg.rateHz = 10.0;
+    detCfg.targetCount = 0;
+    detCfg.policy = QueuePolicy::LatestPreview;
+    ASSERT_TRUE(env.rt->detectorDirect().startCapture(DetectorId::D4343, detCfg, "P0-4").ok());
+    ASSERT_TRUE(env.rt->devices().jogAxisStart(AxisId::TX, +1, 5.0).ok());
+
+    bool hardwareStoppedDuringSavePrompt = false;
+    bool newStartBlockedDuringExit = false;
+    bool canceledCalled = false;
+    bool finishCalled = false;
+
+    coordinator.beginExit(
+        &dummyWin,
+        true,
+        [&](bool &) -> bool {
+            // Simulate modal save dialog waiting while a save task is blocked/failing:
+            // Wait up to 3s WITHOUT clicking anything and verify hardware stops independently!
+            DeviceLease probeLease{};
+            newStartBlockedDuringExit =
+                !env.rt->devices().acquireLease("late_start_probe", SystemState::Acquiring, true, true, true, &probeLease).ok() &&
+                !env.rt->devices().manualSourceXRayOn(SourceId::S300).ok();
+            const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+            while (SteadyClock::now() < dl) {
+                if (env.rt->s300().snapshot().confirmedXRayOff() &&
+                    !env.rt->d4343().snapshot().acquiring &&
+                    env.rt->motionAdapter().snapshot().allAxesStopped()) {
+                    hardwareStoppedDuringSavePrompt = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            return false; // User clicks "Cancel Exit"
+        },
+        [&](const ct::ExitHardwareStopReport &) { FAIL() << "Unexpected alert on canceled exit"; },
+        [&]() { finishCalled = true; },
+        [&]() { canceledCalled = true; },
+        /*drainImageRuntime=*/false);
+
+    coordinator.waitForBackgroundWorkers();
+    EXPECT_TRUE(newStartBlockedDuringExit);
+    EXPECT_TRUE(hardwareStoppedDuringSavePrompt);
+    EXPECT_TRUE(canceledCalled);
+    EXPECT_FALSE(finishCalled);
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    // Canceling exit MUST NOT auto-resume beam, detector capture, or motion!
+    EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+    EXPECT_FALSE(env.rt->detectorDirect().isActive());
+    EXPECT_TRUE(env.rt->motionAdapter().snapshot().allAxesStopped());
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+
+    // Part B (main.cpp L831-850): Beam-off failure blocks exit even after alert is dismissed
+    ASSERT_TRUE(env.rt->devices().resetDeviceFaultsAndRecover().ok());
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+
+    bool alertShown = false;
+    ct::ExitHardwareStopReport lastReport;
+    finishCalled = false;
+    coordinator.beginExit(
+        &dummyWin,
+        false,
+        [](bool &) { return true; },
+        [&](const ct::ExitHardwareStopReport &rep) {
+            alertShown = true;
+            lastReport = rep;
+        },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!alertShown && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_TRUE(alertShown);
+    EXPECT_FALSE(lastReport.beamOffResult.ok());
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(coordinator.isShutdownInFlight());
+    EXPECT_FALSE(finishCalled);
+
+    // Part C: Motion-stop failure ALSO blocks exit even after alert is dismissed
+    env.rt->s300().injectUnconfirmedXRayOff(false);
+    env.rt->motionAdapter().injectUnconfirmedStop(true);
+    alertShown = false;
+    finishCalled = false;
+    coordinator.beginExit(
+        &dummyWin,
+        false,
+        [](bool &) { return true; },
+        [&](const ct::ExitHardwareStopReport &rep) {
+            alertShown = true;
+            lastReport = rep;
+        },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!alertShown && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_TRUE(alertShown);
+    EXPECT_TRUE(lastReport.beamOffResult.ok());
+    EXPECT_FALSE(lastReport.motionStopResult.ok());
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(finishCalled);
+
+    // Part D: Retry after clearing hardware faults succeeds and permits verified exit!
+    env.rt->motionAdapter().injectUnconfirmedStop(false);
+    alertShown = false;
+    finishCalled = false;
+    coordinator.beginExit(
+        &dummyWin,
+        false,
+        [](bool &) { return true; },
+        [&](const ct::ExitHardwareStopReport &) { alertShown = true; },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!finishCalled && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_FALSE(alertShown);
+    EXPECT_TRUE(finishCalled);
+    EXPECT_TRUE(coordinator.isShutdownVerified());
+}
+
+TEST(CtAcquisition, Pr10Review_P1_1_ImageSaveServiceDynamicMemoryReserve) {
+    constexpr quint64 GiB = 1ULL << 30;
+    constexpr quint64 MiB = 1ULL << 20;
+
+    ImageSaveService svc(64);
+    SystemMemoryInfo mockMem{16 * GiB, 10 * GiB};
+    svc.setMemoryReader([&]() { return mockMem; });
+
+    // 1. 16 GiB host with 10 GiB available (previously 0 usable under fixed 16 GiB reserve!)
+    EXPECT_EQ(ImageSaveService::computeSystemReserveBytes(16 * GiB, 64 * GiB), (16 * GiB) / 5);
+    EXPECT_FALSE(svc.stats().pressure);
+    EXPECT_TRUE(svc.canFit(18 * MiB));
+    EXPECT_TRUE(svc.submit(QStringLiteral("host16"), 18 * MiB, [](QString) { return QString(); }));
+
+    // 2. 32 GiB host with 12 GiB available (also previously blocked under fixed 16 GiB reserve!)
+    mockMem = {32 * GiB, 12 * GiB};
+    EXPECT_EQ(ImageSaveService::computeSystemReserveBytes(32 * GiB, 64 * GiB), (32 * GiB) / 5);
+    EXPECT_FALSE(svc.stats().pressure);
+    EXPECT_TRUE(svc.canFit(18 * MiB));
+    EXPECT_TRUE(svc.submit(QStringLiteral("host32"), 18 * MiB, [](QString) { return QString(); }));
+
+    // 3. Truly low memory (available below dynamic reserve) triggers pressure and rejects admission
+    mockMem = {16 * GiB, 3 * GiB}; // < 3.2 GiB reserve -> 0 headroom
+    EXPECT_TRUE(svc.stats().pressure);
+    EXPECT_FALSE(svc.canFit(1 * MiB));
+    EXPECT_FALSE(svc.canResume());
+    EXPECT_FALSE(svc.submit(QStringLiteral("lowmem"), 1 * MiB, [](QString) { return QString(); }));
+
+    // 4. Recovery once available RAM rises back above reserve + threshold
+    mockMem = {16 * GiB, 6 * GiB};
+    EXPECT_FALSE(svc.stats().pressure);
+    EXPECT_TRUE(svc.canFit(18 * MiB));
+    EXPECT_TRUE(svc.canResume());
+    EXPECT_TRUE(svc.submit(QStringLiteral("recovered"), 18 * MiB, [](QString) { return QString(); }));
+}
+
+TEST(CtAcquisition, Pr10Review_P1_2_SourceStatusPillRejectsUnknownAndStaleTelemetry) {
+    TestEnv env;
+    workbench::ApplicationInfo appInfo{QStringLiteral("CTStudioTest"), QStringLiteral("CTStudioTest"),
+                                       QStringLiteral("CTStudioTest"), QStringLiteral("1.0")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::DeviceModule devices(shell, env.rt.get());
+    ASSERT_TRUE(shell.registerModule(devices));
+
+    auto *srcLbl = shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.source"));
+    ASSERT_NE(srcLbl, nullptr);
+    auto *srcPill = srcLbl->parentWidget();
+    ASSERT_NE(srcPill, nullptr);
+    auto clearOverride = qScopeGuard([&]() { env.rt->s300().setSnapshotOverrideForTest({}); });
+
+    // 1. Connected + Fresh + healthy interlock + xrayActualOn == std::nullopt -> Unknown (NEVER Ready!)
+    env.rt->s300().setSnapshotOverrideForTest([](SourceSnapshot &s) {
+        s.connection = ConnectionState::Connected;
+        s.quality = DataQuality::Fresh;
+        s.sourceInterlockOk = true;
+        s.isLockingXray = false;
+        s.xrayActualOn = std::nullopt;
+    });
+    devices.refreshPanelsAndLiveStream(nullptr, true);
+    EXPECT_NE(srcPill->property("statusState").toString(), QStringLiteral("ready"));
+    EXPECT_EQ(srcPill->property("statusState").toString(), QStringLiteral("fault"));
+    EXPECT_TRUE(srcLbl->text().contains(QStringLiteral("Unknown")) || srcLbl->text().contains(QStringLiteral("未知")))
+        << srcLbl->text().toStdString();
+
+    // 2. Connected + Stale + healthy interlock + cached xrayActualOn == false -> Stale (NEVER Ready!)
+    env.rt->s300().setSnapshotOverrideForTest([](SourceSnapshot &s) {
+        s.connection = ConnectionState::Connected;
+        s.quality = DataQuality::Stale;
+        s.sourceInterlockOk = true;
+        s.isLockingXray = false;
+        s.xrayActualOn = false;
+    });
+    devices.refreshPanelsAndLiveStream(nullptr, true);
+    EXPECT_NE(srcPill->property("statusState").toString(), QStringLiteral("ready"));
+    EXPECT_EQ(srcPill->property("statusState").toString(), QStringLiteral("warn"));
+    EXPECT_TRUE(srcLbl->text().contains(QStringLiteral("Stale")) || srcLbl->text().contains(QStringLiteral("过期")))
+        << srcLbl->text().toStdString();
+
+    // 3. Connected + Fresh + healthy interlock + xrayActualOn == true -> X-RAY ON
+    env.rt->s300().setSnapshotOverrideForTest([](SourceSnapshot &s) {
+        s.connection = ConnectionState::Connected;
+        s.quality = DataQuality::Fresh;
+        s.sourceInterlockOk = true;
+        s.isLockingXray = false;
+        s.xrayActualOn = true;
+        s.actualKv = 120.0;
+    });
+    devices.refreshPanelsAndLiveStream(nullptr, true);
+    EXPECT_EQ(srcPill->property("statusState").toString(), QStringLiteral("fault"));
+    EXPECT_TRUE(srcLbl->text().contains(QStringLiteral("X-RAY ON")) || srcLbl->text().contains(QStringLiteral("出束")))
+        << srcLbl->text().toStdString();
+
+    // 4. Connected + Fresh + healthy interlock + xrayActualOn == false -> Ready
+    env.rt->s300().setSnapshotOverrideForTest([](SourceSnapshot &s) {
+        s.connection = ConnectionState::Connected;
+        s.quality = DataQuality::Fresh;
+        s.sourceInterlockOk = true;
+        s.isLockingXray = false;
+        s.xrayActualOn = false;
+        s.identity.simulated = false;
+    });
+    devices.refreshPanelsAndLiveStream(nullptr, true);
+    EXPECT_EQ(srcPill->property("statusState").toString(), QStringLiteral("ready"));
+    EXPECT_TRUE(srcLbl->text().contains(QStringLiteral("Ready")) || srcLbl->text().contains(QStringLiteral("就绪")))
+        << srcLbl->text().toStdString();
 }
 
 } // namespace

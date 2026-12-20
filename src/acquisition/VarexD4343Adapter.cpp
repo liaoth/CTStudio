@@ -243,6 +243,7 @@ struct VarexD4343Adapter::Impl {
 
     D4343AdapterOptions opts;
     std::shared_ptr<varex4343he::Detector> detector;
+    std::function<void()> stopHookForTest;
 
     mutable std::mutex mutex;
     DetectorConfigureParams activeCfg;
@@ -789,10 +790,15 @@ std::uint64_t VarexD4343Adapter::setLiveRecording(std::uint64_t epoch, bool enab
 
 CommandResult VarexD4343Adapter::stop(std::uint64_t commandId) {
     std::shared_ptr<varex4343he::Detector> det;
+    std::function<void()> stopHook;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->currentEpoch = 0;
         det = impl_->detector;
+        stopHook = impl_->stopHookForTest;
+    }
+    if (stopHook) {
+        stopHook();
     }
     const auto res = det->stop().get();
     if (!res) {
@@ -1218,6 +1224,11 @@ CommandResult VarexD4343Adapter::setUnsupportedExposureTimeForTest(
     opt.exposureTime = us;
     const auto res = det->configure(opt).get();
     return CommandResult::rejected(mapVarexError(res));
+}
+
+void VarexD4343Adapter::setStopHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->stopHookForTest = std::move(hook);
 }
 
 } // namespace ct::acq

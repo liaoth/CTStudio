@@ -7,6 +7,11 @@
 - **CT 几何单一真源与 P600 边界（N1/N2）**：`AcquisitionService` 在启动保存任务时仅冻结一次 `ScanGeometry::from(TY, DY)` 并同步写入 `RunStore` `geometry.json` 与导出文件；`P600_AREA` 面阵 CT 支持模拟运行，实机显式返回 `CapabilityUnsupported`（待专属 TY/DY 标定）。
 - **权限与配置单入口（A5/N6/B2/B3/B6/C1/C2）**：`DeviceManager::saveDetectorImageProfile()` 与 `DetectorImagePage` 双向强制未锁屏 Engineer/Admin + Idle + 审计，并校验旋转/翻转后有效像素范围内的 ROI（`N8`）；`SettingsDialog` 仅未锁屏 Admin 可修改 `defaultStartupRole`，并先校验采集目录创建再提交 `DetectorImagePage`（`N9`）、使用显式页面索引及全量重置（`N10`）。`AcquisitionRuntime` 使用互斥锁保护的 `hardware.json` 读写助手；`DeviceManagementPage` 作为部署配置唯一编辑入口（含 R01 联锁确认弹窗与 `Disconnect All` 错误聚合），`XRayWorXDialog`/`Varex4343Dialog` 仅作只读展示与诊断。自动化一键暗场/增益校准状态机统一收口至 `DeviceManager::runAutoDetectorCalibration()`。`SaveQueuePanel` 复用 `LogModule::pollTimer_`（`makeSaveQueuePanel(bool ownTimer)` / `refreshSaveQueuePanel`）。
 - **运动与 15 槽位滤波片契约（A3/A6/B7）**：OPC-UA 在线原生点动期间若 PLC 安全联锁跌落或当前点动轴故障则触发看门狗停轴；所有取消的点位运动均发 `stop()`。模拟运动 `moveAxesSimultaneous` 补齐软限位/速度/故障/DY 干涉检查并对齐 CT 初始化坐标。滤波片轮为 15 槽位（`2.0mmSn=300°` 按 `15°` 递减至 `0.5mmFe=120°`，`W=90°`，`Air=60°`），`TG` 默认 `15 °/s`（上限 `20 °/s`），`TR` 上限 `40 °/s`，直线轴上限 `25 mm/s`。
+- **PR #10 审阅补充契约（急停并发/非阻塞、PLC 失联停轴、安全退出顺序、动态缓存预留与未知出束胶囊）**：
+  - `DetectorDirectSession::requestStopAsync(reason, externalDetectorStop)` 提供非阻塞急停取消，避免 `F12` 阻塞在探测器工作线程 `join()` 或重复发送 `det->stop()`。
+  - `DeviceManager::emergencyStopAll()` 以共享 `shared_future<CommandResult>` 合并并发急停调用，并发调用方等待真实硬件确认结果，绝不提前报成功或重复下发停机 RPC；`emergencyStopAll()` 与 `stopAllMotion()` 区分未配置/干净离线与运行中失联 PLC，运行中失联或停轴后失联均报告停轴未确认并保持 `FaultLocked`。
+  - 新增 `ct::AppShutdownCoordinator`（`src/modules/AppShutdownCoordinator.{h,cpp}`）与 `DeviceManager::setShutdownGate(bool)`：退出时先阻塞新任务并独立并行发起硬件安全停止（关束/停探/停轴），再处理保存队列弹窗与写盘；取消退出不自动恢复任何已停动作；仅硬件全部确认停止后才置 `shutdownVerified=true` 并关闭窗口，失败则保留告警、监控与重试能力。
+  - `ImageSaveService` 改为按物理内存 20%（区间 `1 GiB..16 GiB`）动态计算系统预留内存并提供 `setMemoryReader()` / `computeSystemReserveBytes()`；`DeviceModule` 底部射线源状态胶囊仅在 `Connected + Fresh + 明确 xrayActualOn==false + 联锁正常` 时显示 `Ready`，未知/过期分别明确提示 `Source: Unknown` / `Source: Stale`。
 
 ## 2026-12-18 SZ/DZ 同步状态保持
 

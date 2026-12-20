@@ -499,7 +499,7 @@ void SettingsDialog::buildUi() {
     captureCache_->setSuffix(" GiB");
     dirCard.addFullWidthRow(
         QCoreApplication::translate("CtStudio", "Image save cache"),
-        QCoreApplication::translate("CtStudio", "Allocated on demand, keeping 16 GiB reserved for system"),
+        QCoreApplication::translate("CtStudio", "Allocated on demand with dynamic system memory reserve (1-16 GiB)"),
         captureCache_);
     CardBuilder raw(files, QCoreApplication::translate("CtStudio", "RAW import"), this);
     const auto rawNumber = [&](const QString &label, int low, int high) {
