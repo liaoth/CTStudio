@@ -3,6 +3,7 @@
 #include "DomainTypes.h"
 
 #include <filesystem>
+#include <future>
 #include <functional>
 
 namespace ct::acq {
@@ -35,6 +36,9 @@ public:
     // Emergency / safety stop and X-Ray OFF are always reachable even without
     // an active acquisition lease.
     virtual CommandResult requestXRayOff(std::uint64_t commandId = 0) = 0;
+    virtual std::future<CommandResult> beginXRayOff(std::uint64_t commandId) {
+        return std::async(std::launch::async, [this, commandId]{ return requestXRayOff(commandId); });
+    }
     virtual CommandResult resetFault(const CommandRequest &req) = 0;
 
     virtual CommandResult query() {
@@ -82,6 +86,7 @@ public:
                                             double encoderAngleDeg,
                                             double szMm,
                                             double dzMm) = 0;
+    virtual std::uint64_t setLiveRecording(std::uint64_t, bool) { return 0; }
     virtual CommandResult stop(std::uint64_t commandId = 0) = 0;
 
     // Non-blocking / bounded wait data consumption for DataPipeline workers.
@@ -121,6 +126,9 @@ public:
         return CommandResult::rejected(ErrorInfo::make(
             ErrorCategory::CapabilityUnsupported, toString(detectorId()), "importCalibrationTemplate",
             "当前探测器后端不支持导入校准模板"), req.commandId);
+    }
+    virtual bool saveImageProfile(const std::string &, const DetectorImageProfile &) {
+        return false;
     }
 };
 
@@ -180,7 +188,7 @@ public:
     // Stop is always reachable without lease barriers.
     virtual CommandResult stopAll(bool emergency = false) = 0;
     virtual CommandResult resetFault(const CommandRequest &req) = 0;
-    virtual CommandResult setManualSzDzCoupling(bool, const CommandRequest &req) {
+    virtual CommandResult setManualSzDzCoupling(bool, const CommandRequest &req, std::uint64_t = 0) {
         return CommandResult::rejected(ErrorInfo::make(
             ErrorCategory::CapabilityUnsupported, "MOTION", "setManualSzDzCoupling",
             "当前后端不支持手动电子齿轮耦合"), req.commandId);

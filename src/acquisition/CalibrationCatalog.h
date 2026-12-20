@@ -26,6 +26,17 @@ public:
     void updateCalibrationFilterBinding(PairId pair,
                                         int filterSlot,
                                         std::optional<int> detectorModeId = std::nullopt);
+    // N3 / A1: Record real detector calibration completion for ONLY the active pair/mode/filter
+    // without fabricating flat-field validity on Offset-only runs or touching other pairs.
+    void recordDetectorCalibrationResult(PairId pair,
+                                         const std::string &sourceSerial,
+                                         const std::string &detectorSerial,
+                                         int detectorModeId,
+                                         int filterSlot,
+                                         bool gainCalibration,
+                                         double referenceKv);
+    bool isCalibrationSynthetic(PairId pair, const std::string &version) const;
+    void setPersistencePath(std::filesystem::path path);
 
     PairProfile pairProfile(PairId pair) const;
     void setPairProfile(const PairProfile &profile);
@@ -48,7 +59,8 @@ public:
                                   int actualFilterSlot,
                                   double actualCollimatorHorizMm,
                                   double actualCollimatorVertMm,
-                                  double targetKv) const;
+                                  double targetKv,
+                                  bool requireRealCalibration = false) const;
 
     // Config persistence with strict formatVersion=1 validation (T22).
     ErrorInfo saveToFile(const std::filesystem::path &path) const;

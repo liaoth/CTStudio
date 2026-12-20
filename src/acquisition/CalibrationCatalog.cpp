@@ -40,6 +40,7 @@ struct CalibrationCatalog::Impl {
     std::map<std::pair<PairId, std::string>, GeometryConfig> geometries;
     std::map<std::pair<PairId, std::string>, CalibrationRecord> calibrations;
     std::set<std::pair<PairId, std::string>> syntheticCalibrations;
+    std::filesystem::path persistencePath;
     std::map<QString, aeos::Profile> autoExposureProfiles;
 };
 
@@ -188,8 +189,68 @@ void CalibrationCatalog::updateCalibrationFilterBinding(
         if (detectorModeId.has_value()) {
             it->second.detectorModeId = *detectorModeId;
         }
-        it->second.valid = true;
     }
+}
+
+void CalibrationCatalog::recordDetectorCalibrationResult(
+    PairId pair,
+    const std::string &sourceSerial,
+    const std::string &detectorSerial,
+    int detectorModeId,
+    int filterSlot,
+    bool gainCalibration,
+    double referenceKv) {
+    std::filesystem::path savePath;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        auto &prof = impl_->profiles[pairIdx(pair)];
+        if (filterSlot > 0 && pairSource(pair) == SourceId::S300) {
+            prof.filterSlot = filterSlot;
+        }
+        const auto calKey = std::make_pair(pair, prof.calibrationVersion);
+        auto &cal = impl_->calibrations[calKey];
+        const bool wasSynthetic = impl_->syntheticCalibrations.count(calKey) > 0;
+        cal.pair = pair;
+        cal.version = prof.calibrationVersion;
+        if (!sourceSerial.empty()) cal.sourceSerial = sourceSerial;
+        if (!detectorSerial.empty()) cal.detectorSerial = detectorSerial;
+        cal.detectorModeId = detectorModeId;
+        if (filterSlot > 0) cal.filterSlot = filterSlot;
+        cal.focalSpot = prof.focalSpot;
+        cal.collimatorHorizMm = prof.collimatorHorizMm;
+        cal.collimatorVertMm = prof.collimatorVertMm;
+        if (referenceKv > 0.0) cal.referenceKv = referenceKv;
+        if (cal.kvTolerance <= 0.0) cal.kvTolerance = 500.0;
+        cal.createdAt = SystemClock::now();
+        if (gainCalibration) {
+            cal.hasDarkReference = true;
+            cal.hasFlatReference = true;
+            cal.valid = true;
+            impl_->syntheticCalibrations.erase(calKey);
+        } else {
+            cal.hasDarkReference = true;
+            if (wasSynthetic) {
+                cal.hasFlatReference = false;
+                cal.valid = false;
+                impl_->syntheticCalibrations.erase(calKey);
+            }
+        }
+        savePath = impl_->persistencePath;
+    }
+    if (!savePath.empty()) {
+        (void)saveToFile(savePath);
+    }
+}
+
+bool CalibrationCatalog::isCalibrationSynthetic(PairId pair,
+                                                const std::string &version) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->syntheticCalibrations.count({pair, version}) > 0;
+}
+
+void CalibrationCatalog::setPersistencePath(std::filesystem::path path) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->persistencePath = std::move(path);
 }
 
 std::vector<aeos::Profile> CalibrationCatalog::autoExposureProfiles(PairId pair) const {
@@ -266,9 +327,17 @@ ErrorInfo CalibrationCatalog::verifyCompatibility(
     int actualFilterSlot,
     double actualCollimatorHorizMm,
     double actualCollimatorVertMm,
-    double targetKv) const {
+    double targetKv,
+    bool requireRealCalibration) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     const auto &prof = impl_->profiles[pairIdx(pair)];
+
+    if (requireRealCalibration &&
+        impl_->syntheticCalibrations.count({pair, prof.calibrationVersion}) > 0) {
+        return ErrorInfo::make(
+            ErrorCategory::NotReady, toString(pair), "SyntheticCalibrationBlocked",
+            "实机模式禁止沿用模拟合成校准记录，请先在探测器面板完成真实暗场+增益校正（A1）");
+    }
 
     if (!prof.expectedSourceSerial.empty() &&
         (actualSourceSerial.empty() || prof.expectedSourceSerial != actualSourceSerial)) {

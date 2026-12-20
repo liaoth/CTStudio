@@ -1,4 +1,5 @@
 #pragma once
+#include "acquisition/DetectorImage.h"
 
 // Dedicated serial off-UI live preview processing pipeline (ct_image_pipeline).
 //
@@ -49,6 +50,8 @@ struct LivePreviewInput {
     QString streamTitle;
     QString streamMeta;
     std::int64_t receivedMonotonicMs = 0;
+    acq::DetectorImageMap imageMap;
+    std::shared_ptr<const std::vector<std::uint16_t>> previewSource;
 };
 
 struct LivePreviewConfig {

@@ -61,6 +61,14 @@ public:
     CommandResult startDetectorCalibration(DetectorId id, bool gainCalibration, int frameCount);
     CommandResult confirmDetectorCalibrationXRay(DetectorId id, bool xrayOn);
     CommandResult cancelDetectorCalibration(DetectorId id);
+    // B3 / C2: Unified automated calibration workflow (Offset / Gain / Defect) owned by DeviceManager
+    // so UI panels do not duplicate state machines, polling loops, or X-ray handshakes.
+    CommandResult runAutoDetectorCalibration(DetectorId id,
+                                             bool doOffset,
+                                             bool doGain,
+                                             bool doDefect,
+                                             int frameCount = 8,
+                                             const std::function<bool()> &isCanceled = {});
     void syncDetectorCalibrationLease(DetectorId id);
     CommandResult exportDetectorTemplate(DetectorId id,
                                          DetectorTemplateKind kind,
@@ -68,6 +76,8 @@ public:
     CommandResult importDetectorTemplate(DetectorId id,
                                          DetectorTemplateKind kind,
                                          const std::filesystem::path &packageDir);
+    CommandResult saveDetectorImageProfile(const std::string &key,
+                                           const DetectorImageProfile &profile);
     CommandResult checkEngineerAccess(const char *device, const char *operation);
 
     SystemState systemState() const;
@@ -132,7 +142,7 @@ public:
     CommandResult connectMotionOnly();
     CommandResult disconnectMotionOnly();
     CommandResult resetMotionFaults();
-    CommandResult setManualSzDzCoupling(bool enabled);
+    CommandResult setManualSzDzCoupling(bool enabled, std::uint64_t confirmExistingEpoch = 0);
     CommandResult jogAxisStart(AxisId axis, int dir, double speed,
                               std::function<bool()> isCanceled = {});
     CommandResult jogAxisStop(AxisId axis);

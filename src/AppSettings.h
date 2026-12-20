@@ -12,6 +12,7 @@
 namespace ct {
 
 class ScopedSettingsAdapter;
+namespace acq {struct CaptureOptions;}
 
 class AppSettings final {
 public:
@@ -204,6 +205,8 @@ public:
     int defaultStartupRole() const;
     void setDefaultStartupRole(int role);
 
+    acq::CaptureOptions captureOptions() const;
+    void setCaptureOptions(const acq::CaptureOptions &);
     void save();
     void reset();
     QString filePath() const { return filePath_; }

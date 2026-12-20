@@ -4,6 +4,7 @@
 #include "CalibrationCatalog.h"
 #include "DeviceManager.h"
 #include "RunStore.h"
+#include "CaptureOutput.h"
 
 #include <functional>
 #include <map>
@@ -29,6 +30,8 @@ struct PreviewImagePacket {
     bool valid = true;
     std::string caption;
     std::shared_ptr<const std::vector<std::uint16_t>> pixels;
+    DetectorImageMap imageMap;
+    std::shared_ptr<const std::vector<std::uint16_t>> previewSource;
 };
 
 struct PreFlightReport {
@@ -64,6 +67,10 @@ public:
     void setApprovedCatalogWriteFailureForTest(bool fail);
 
     // Starts execution asynchronously on dedicated ScanExecutor worker thread.
+    // Continuous, non-persistent area preview. Never inferred from a legacy recipe.
+    PreviewWriter &previewWriter();
+    CommandResult startSavedRun(const ScanRecipe &, const CaptureOptions &, std::string *outRunId = nullptr);
+    CommandResult startLivePreview(const ScanRecipe &recipe, std::string *outRunId = nullptr);
     CommandResult startRun(const ScanRecipe &recipe, std::string *outRunId = nullptr);
 
     // Synchronous convenience helper for deterministic tests & CLI workflows.
@@ -87,10 +94,12 @@ public:
     std::filesystem::path defaultProjectRoot() const;
 
     void setRunStoreWriteFailureForTest(bool fail);
+    void setSimulatedOffAckDelayForTest(std::chrono::milliseconds delay);
     void setStateChangedCallback(std::function<void()> cb);
     AutoExposureSession &autoExposure();
 
 private:
+    CommandResult startRunImpl(const ScanRecipe &, std::string *, bool live, CaptureOptions output = {});
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

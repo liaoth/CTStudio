@@ -57,6 +57,7 @@ public:
                                     double encoderAngleDeg,
                                     double szMm,
                                     double dzMm) override;
+    std::uint64_t setLiveRecording(std::uint64_t epoch, bool enabled) override;
     CommandResult stop(std::uint64_t commandId = 0) override;
 
     std::optional<ImageFrame> pollFrame(std::chrono::milliseconds timeout) override;
@@ -78,6 +79,9 @@ public:
                                             const std::filesystem::path &packageDir,
                                             const CommandRequest &req) override;
 
+    void setImageFolder(std::wstring folder);
+    DetectorImageSource imageSource() const;
+    bool saveImageProfile(const std::string &key,const DetectorImageProfile &profile) override;
     D4343AdapterOptions options() const;
     CommandResult updateOptions(const D4343AdapterOptions &options);
     static D4343DiagnosticReport diagnoseOptions(const D4343AdapterOptions &options);

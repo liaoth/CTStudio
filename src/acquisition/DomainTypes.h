@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DetectorImage.h"
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -674,6 +675,12 @@ struct CorrectionState {
     bool hostGainNormalized = false;
 };
 
+inline constexpr std::size_t areaReceiveBytes = 1ULL << 30;
+inline constexpr std::size_t areaReceiveFrames(int width, int height) {
+    if (width <= 0 || height <= 0) return 0;
+    return areaReceiveBytes / (std::uint64_t(width) * height * sizeof(std::uint16_t));
+}
+
 struct DetectorConfigureParams {
     int modeId = 0;
     TriggerMode trigger = TriggerMode::FreeRunning;
@@ -682,6 +689,7 @@ struct DetectorConfigureParams {
     QueuePolicy policy = QueuePolicy::Lossless;
     std::size_t maxQueueItems = 32;
     std::size_t maxQueueBytes = 256ULL * 1024ULL * 1024ULL;
+    bool areaReceiveQueue = false; // D4343 run service only. Other clients keep their own budgets.
     bool enableOffsetCorr = true;
     bool enableGainCorr = true;
     bool enableDefectCorr = true;
@@ -713,6 +721,9 @@ struct DetectorSnapshot {
     std::uint64_t receivedCount = 0;
     std::uint64_t deliveredCount = 0;
     std::uint64_t droppedCount = 0;
+    std::uint64_t lastFrameSequence = 0;
+    std::size_t peakQueuedItems = 0;
+    bool recordingFifo = false;
     std::size_t queuedItems = 0;
     std::size_t queuedBytes = 0;
     ErrorInfo lastError;
@@ -776,12 +787,14 @@ struct PlcSignalState {
     std::string node;
     std::string error;
 
-    bool fresh() const noexcept {
+    bool fresh(std::chrono::milliseconds maxAge = std::chrono::milliseconds(2500)) const noexcept {
         return value.has_value() && quality == DataQuality::Fresh &&
                updatedAt != SteadyClock::time_point{} &&
-               SteadyClock::now() - updatedAt <= std::chrono::milliseconds(500);
+               SteadyClock::now() - updatedAt <= maxAge;
     }
-    bool normal() const noexcept { return fresh() && *value; }
+    bool normal(std::chrono::milliseconds maxAge = std::chrono::milliseconds(2500)) const noexcept {
+        return fresh(maxAge) && *value;
+    }
 };
 
 struct PlcMotionSafetySnapshot {
@@ -848,6 +861,7 @@ struct MotionSnapshot {
     bool szDzCoupled = false;
     bool szDzCouplingOwned = false;
     bool szDzCouplingAvailable = false;
+    bool szDzConfirmationRequired = false; // PLC already coupled, no authority in this session.
     std::string szDzCouplingBlockReason;
     bool controlEnabled = false;
     std::uint64_t connectionEpoch = 0;
@@ -1017,6 +1031,10 @@ struct ImageFrame {
     CorrectionState corrections;
     bool valid = true;
     std::shared_ptr<const std::vector<std::uint16_t>> pixels;
+    bool recordingOverflowAfter = false;
+    DetectorImageMap imageMap;
+    // Transient full detector frame for the preview calibration worker only.
+    std::shared_ptr<const std::vector<std::uint16_t>> previewSource;
 };
 
 struct LineSampleMeta {

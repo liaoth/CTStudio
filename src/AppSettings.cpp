@@ -1,4 +1,5 @@
 #include "AppSettings.h"
+#include "acquisition/CaptureOutput.h"
 
 #include <workbench/SettingsStore.h>
 
@@ -67,6 +68,20 @@ AppSettings::AppSettings() {
 }
 
 AppSettings::~AppSettings() = default;
+
+acq::CaptureOptions AppSettings::captureOptions() const {
+    auto root=settings_->value("capture/root").toString();
+    if(root.isEmpty()) root=QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)+"/CTStudio";
+    return {root,settings_->value("capture/dr","tif").toString(),
+                 settings_->value("capture/ct","tif").toString(),{},settings_->value("capture/cacheGiB",64).toInt()};
+}
+
+void AppSettings::setCaptureOptions(const acq::CaptureOptions &o) {
+    settings_->setValue("capture/root",o.root);
+    settings_->setValue("capture/dr",o.dr);
+    settings_->setValue("capture/ct",o.ct);
+    settings_->setValue("capture/cacheGiB",o.cacheGiB);
+}
 
 bool AppSettings::boolValue(const char *key, bool defaultValue) const {
     return settings_->value(QString::fromLatin1(key), defaultValue).toBool();

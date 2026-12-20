@@ -65,7 +65,18 @@ ErrorInfo mapVarexError(const varex4343he::Result &res) {
     case varex4343he::ErrorCode::None:
         return ErrorInfo::none();
     }
-    return ErrorInfo::make(cat, "D4343", res.operation, res.message,
+    std::string detail = res.message;
+    if (res.code == varex4343he::ErrorCode::BufferOverflow)
+        detail = (res.operation == "start" ? "SDK 缓冲区分配异常：" : "探测器接收缓存溢出：") + detail;
+    else if (res.code == varex4343he::ErrorCode::FrameLost)
+        detail = (detail.find("ring overrun") != std::string::npos ||
+                  detail.find("overwritten") != std::string::npos ?
+                  "SDK 环形缓冲区溢出：" : "采集帧不连续：") + detail;
+    else if (res.code == varex4343he::ErrorCode::Disconnected)
+        detail = "探测器通信中断：" + detail;
+    else if (res.code == varex4343he::ErrorCode::SdkError)
+        detail = "探测器 SDK 故障 (" + std::to_string(res.nativeCode) + ")：" + detail;
+    return ErrorInfo::make(cat, "D4343", res.operation, detail,
                            res.nativeCode, field);
 }
 
@@ -235,6 +246,26 @@ struct VarexD4343Adapter::Impl {
 
     mutable std::mutex mutex;
     DetectorConfigureParams activeCfg;
+    std::wstring imageFolder;
+    DetectorImageSource image;
+    DetectorImageProfile frozen;
+    void loadImage(const std::string &serial) {
+        auto key=std::string(opts.useRealHardware?"D4343/":"SIM/D4343/")+
+            (opts.useRealHardware&&!serial.empty()?serial:opts.expectedSerial);
+        if(key!=image.key) image={};
+        image.key=key;
+        image.loaded=image.profile.load(imageFolder,key);
+    }
+    void prepareImage(ImageFrame &f) {
+        image.width=f.width; image.height=f.height;
+        if(f.strideBytes!=size_t(f.width)*2 && f.pixels){
+            auto full=DetectorImageProfile{}.resolve(f.width,f.height).extract(*f.pixels,f.strideBytes/2);
+            f.pixels=std::make_shared<const std::vector<std::uint16_t>>(std::move(full));
+            f.strideBytes=size_t(f.width)*2;
+        }
+        image.pixels=f.pixels;
+        f.imageMap=frozen.resolve(f.width,f.height);
+    }
     CorrectionState corrState{false, true, true, true, false, false};
     std::uint64_t currentEpoch = 0;
     std::uint64_t contextRevision = 0;
@@ -341,6 +372,27 @@ VarexD4343Adapter::~VarexD4343Adapter() {
     }
 }
 
+void VarexD4343Adapter::setImageFolder(std::wstring folder) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->imageFolder=std::move(folder);
+    impl_->loadImage(impl_->detector->snapshot().device.identity);
+}
+
+DetectorImageSource VarexD4343Adapter::imageSource() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->image;
+}
+
+bool VarexD4343Adapter::saveImageProfile(const std::string &key,const DetectorImageProfile &profile) {
+    std::lock_guard lock(impl_->mutex);
+    if(key!=impl_->image.key || impl_->currentEpoch || impl_->connectInFlight ||
+        !profile.save(impl_->imageFolder,key)) return false;
+    impl_->image.profile=profile;
+    impl_->image.loaded=true;
+    ++impl_->contextRevision;
+    return true;
+}
+
 DetectorSnapshot VarexD4343Adapter::snapshot() const {
     auto det = impl_->currentDetector();
     const auto raw = det->snapshot();
@@ -441,6 +493,9 @@ DetectorSnapshot VarexD4343Adapter::snapshot() const {
     snap.receivedCount = raw.statistics.receivedFrames + impl_->externalTrigFrames.size();
     snap.deliveredCount = raw.statistics.deliveredFrames;
     snap.droppedCount = raw.statistics.droppedFrames;
+    snap.lastFrameSequence = raw.statistics.lastSequence;
+    snap.peakQueuedItems = raw.statistics.peakQueuedFrames;
+    snap.recordingFifo = raw.statistics.recording;
     snap.queuedItems = raw.statistics.queuedFrames + impl_->externalTrigFrames.size();
     snap.queuedBytes = raw.statistics.queuedBytes;
     snap.lastError = mapVarexError(raw.lastError);
@@ -483,6 +538,7 @@ CommandResult VarexD4343Adapter::connect() {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->lastFreshAt = SteadyClock::now();
         impl_->syncActiveConfigFromDeviceInfo(raw.device, true);
+        impl_->loadImage(raw.device.identity);
         ++impl_->contextRevision;
     }
     return CommandResult::success();
@@ -508,6 +564,10 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
     std::shared_ptr<varex4343he::Detector> det;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        // Reject a broken profile before any source-on request, including AEOS preparation.
+        if (!impl_->image.loaded)
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Storage, "D4343", "configure",
+                "探测器图像配置损坏，请在设置中恢复默认并重新应用"), req.commandId);
         ++impl_->contextRevision;
         det = impl_->detector;
     }
@@ -515,6 +575,10 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
     vopt.mode = params.modeId;
     vopt.frameRate = params.rateHz;
     vopt.frameCount = params.targetCount;
+    const int dynamicTimeoutMs = std::max(
+        15000,
+        static_cast<int>(std::ceil(3000.0 / std::max(0.05, params.rateHz))) + 5000);
+    vopt.frameTimeout = std::chrono::milliseconds(dynamicTimeoutMs);
     vopt.queueFrames = std::max<std::size_t>(4, params.maxQueueItems);
     std::uint64_t requiredBytes = std::max<std::uint64_t>(16ULL * 1024ULL * 1024ULL, params.maxQueueBytes);
     const auto rawSnap = det->snapshot();
@@ -523,7 +587,14 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
         if (m.id == params.modeId && m.width > 0 && m.height > 0) {
             const std::uint64_t frameBytes =
                 static_cast<std::uint64_t>(m.width) * static_cast<std::uint64_t>(m.height) * 2ULL;
-            if (params.targetCount > 0) {
+            if (params.areaReceiveQueue) {
+                vopt.queueFrames = areaReceiveFrames(m.width, m.height);
+                requiredBytes = areaReceiveBytes;
+                vopt.sdkRingBytes = std::min<std::uint64_t>(areaReceiveBytes,
+                    std::max<std::uint64_t>(256ULL << 20, frameBytes * 4));
+                vopt.switchablePreview = !params.targetCount && params.policy == QueuePolicy::LatestPreview;
+                vopt.recoverReceiveOverflow = true;
+            } else if (params.targetCount > 0) {
                 const std::uint64_t exactNeeded =
                     (params.targetCount <= kMaxBudgetBytes / std::max<std::uint64_t>(1ULL, frameBytes))
                         ? (frameBytes * params.targetCount)
@@ -545,6 +616,9 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
             break;
         }
     }
+    if (params.areaReceiveQueue && (!vopt.queueFrames || !vopt.sdkRingBytes))
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument, "D4343",
+            "configure", "图像尺寸未知或单帧超过 1 GiB 接收限制"), req.commandId);
     vopt.queueBytes = static_cast<std::size_t>(requiredBytes);
     vopt.queuePolicy = params.policy == QueuePolicy::Lossless
                            ? varex4343he::QueuePolicy::Lossless
@@ -579,6 +653,10 @@ CommandResult VarexD4343Adapter::configure(const DetectorConfigureParams &params
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->activeCfg = params;
+    if (params.areaReceiveQueue) {
+        impl_->activeCfg.maxQueueItems = vopt.queueFrames;
+        impl_->activeCfg.maxQueueBytes = vopt.queueBytes;
+    }
     impl_->lastFreshAt = SteadyClock::now();
     impl_->corrState.rawUncorrected =
         !params.enableOffsetCorr && !params.enableGainCorr && !params.enableDefectCorr;
@@ -608,6 +686,10 @@ CommandResult VarexD4343Adapter::start(std::uint64_t acquisitionEpoch,
     std::shared_ptr<varex4343he::Detector> det;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        if(!impl_->image.loaded)
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Storage,"D4343","image",
+                "探测器图像配置损坏，请在设置中恢复默认并重新应用"),req.commandId);
+        impl_->frozen=impl_->image.profile;
         impl_->currentEpoch = acquisitionEpoch;
         ++impl_->contextRevision;
         impl_->activeRunId = req.runId;
@@ -625,6 +707,8 @@ CommandResult VarexD4343Adapter::start(std::uint64_t acquisitionEpoch,
     }
     const auto res = det->start().get();
     if (!res) {
+        std::lock_guard lock(impl_->mutex);
+        impl_->currentEpoch=0;
         return CommandResult::failed(mapVarexError(res), req.commandId);
     }
     {
@@ -697,6 +781,12 @@ CommandResult VarexD4343Adapter::onHardwareTrigger(std::uint64_t triggerId,
     return CommandResult::success();
 }
 
+std::uint64_t VarexD4343Adapter::setLiveRecording(std::uint64_t epoch, bool enabled) {
+    std::lock_guard lock(impl_->mutex);
+    if (!epoch || epoch != impl_->currentEpoch) return 0;
+    return impl_->detector->setLiveRecording(enabled);
+}
+
 CommandResult VarexD4343Adapter::stop(std::uint64_t commandId) {
     std::shared_ptr<varex4343he::Detector> det;
     {
@@ -711,14 +801,29 @@ CommandResult VarexD4343Adapter::stop(std::uint64_t commandId) {
     return CommandResult::success(commandId);
 }
 
+static std::optional<ImageFrame> outputImage(ImageFrame f) {
+    const auto &m=f.imageMap;
+    if(!f.pixels || !m.valid() || f.pixels->size()<size_t(m.rawW)*m.rawH)return {};
+    if(!m.identity() || f.strideBytes!=size_t(f.width)*2) {
+        auto pixels=m.extract(*f.pixels,f.strideBytes/2);
+        if(pixels.empty())return {};
+        f.previewSource=f.pixels;
+        f.pixels=std::make_shared<const std::vector<std::uint16_t>>(std::move(pixels));
+        f.width=m.w;f.height=m.h;f.strideBytes=size_t(m.w)*2;
+    }
+    return f;
+}
+
 std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds timeout) {
     std::shared_ptr<varex4343he::Detector> det;
     {
-        std::lock_guard<std::mutex> lock(impl_->mutex);
+        std::unique_lock<std::mutex> lock(impl_->mutex);
         if (!impl_->externalTrigFrames.empty()) {
             ImageFrame front = std::move(impl_->externalTrigFrames.front());
             impl_->externalTrigFrames.pop_front();
-            return front;
+            impl_->prepareImage(front);
+            lock.unlock();
+            return outputImage(std::move(front));
         }
         det = impl_->detector;
     }
@@ -727,7 +832,7 @@ std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds
         return std::nullopt;
     }
 
-    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::unique_lock<std::mutex> lock(impl_->mutex);
     impl_->lastFreshAt = SteadyClock::now();
     if (impl_->currentEpoch == 0) {
         // Late frame arriving after stop/switch: discard via epoch barrier (T05)!
@@ -739,6 +844,7 @@ std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds
     out.identity.detectorId = DetectorId::D4343;
     out.identity.acquisitionEpoch = impl_->currentEpoch;
     out.identity.sequence = vframe->sequence;
+    out.recordingOverflowAfter = vframe->recordingOverflowAfter;
     out.identity.deviceHardwareSequence = vframe->sequence;
     out.width = vframe->width;
     out.height = vframe->height;
@@ -782,7 +888,9 @@ std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds
             out.association.trusted = true;
         }
     }
-    return out;
+    impl_->prepareImage(out);
+    lock.unlock();
+    return outputImage(std::move(out));
 }
 
 std::optional<LineBlock> VarexD4343Adapter::pollLineBlock(std::chrono::milliseconds) {
@@ -797,6 +905,7 @@ CommandResult VarexD4343Adapter::runInternalCalibration(bool gainCalibration,
     cal.kind = gainCalibration ? varex4343he::CalibrationKind::Gain
                                : varex4343he::CalibrationKind::Offset;
     cal.frames = std::max(1, frameCount);
+    cal.stageTimeout = std::chrono::seconds(300);
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->lastCalIsGain = gainCalibration;
@@ -906,6 +1015,7 @@ CommandResult VarexD4343Adapter::updateOptions(const D4343AdapterOptions &option
         }
         oldDet = std::move(impl_->detector);
         impl_->opts = options;
+        impl_->loadImage({});
         impl_->detector = std::move(replacement);
         impl_->activeCfg = DetectorConfigureParams{};
         if (options.useRealHardware) {

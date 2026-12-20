@@ -283,6 +283,9 @@ ct_enable_utf8(ct_adapter_safety)
 set_target_properties(ct_adapter_safety PROPERTIES DEBUG_POSTFIX "")
 
 add_library(ct_acquisition_core STATIC
+    src/acquisition/DetectorImage.cpp
+    src/acquisition/CaptureOutput.cpp
+    src/acquisition/ImageSaveService.cpp
     src/acquisition/AutoExposure.cpp
     src/acquisition/AutoExposure.h
     src/acquisition/AutoExposureSession.cpp
@@ -321,7 +324,7 @@ target_link_libraries(ct_acquisition_core PUBLIC
     ct_adapter_dline
     ct_adapter_motion
     ct_adapter_safety
-    PRIVATE
+    PRIVATE ct_image_io
     ZLIB::ZLIB
     $<$<BOOL:${WIN32}>:DbgHelp>)
 ct_enable_utf8(ct_acquisition_core)
@@ -661,6 +664,7 @@ add_library(ct_application_modules STATIC
     src/ui/components/DetectorAuxPanel.cpp
     src/ui/components/MotionControlPanel.cpp
     src/ui/components/AcquisitionControlPanel.cpp
+    src/ui/components/SaveQueuePanel.cpp
     src/ui/layouts/WorkspaceLayout.cpp
     src/ui/layouts/WorkspaceLayout.h
     src/ui/dialogs/ImageToolDialogs.cpp
@@ -672,8 +676,11 @@ add_library(ct_application_modules STATIC
     src/ui/dialogs/LoginDialog.cpp
     src/ui/dialogs/LoginDialog.h
     src/ui/dialogs/RecipeAndMultiImageDialogs.cpp
+    src/ui/dialogs/DetectorImagePage.cpp
     src/ui/dialogs/SettingsDialog.cpp
     src/ui/dialogs/SettingsDialog.h
+    src/ui/dialogs/UserManualDialog.cpp
+    src/ui/dialogs/UserManualDialog.h
     src/ui/windows/SplashScreen.cpp
     src/ui/windows/SplashScreen.h)
 target_include_directories(ct_application_modules PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

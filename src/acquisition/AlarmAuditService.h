@@ -61,6 +61,11 @@ public:
 
     static std::string redactSensitiveText(const std::string &input);
 
+    using LogSink = std::function<void(AlarmSeverity severity,
+                                       const std::string &category,
+                                       const std::string &message)>;
+    void setLogSink(LogSink sink);
+
     void setChangeCallback(std::function<void()> cb);
 
 private:

@@ -1,3 +1,7 @@
+#include "acquisition/ImageSaveService.h"
+#include "acquisition/CaptureOutput.h"
+#include <QProgressDialog>
+#include <QPushButton>
 #include "AppSettings.h"
 #include "CtModules.h"
 #include "Logging.h"
@@ -6,6 +10,7 @@
 #include "modules/ModuleHelpers.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/SettingsDialog.h"
+#include "ui/dialogs/UserManualDialog.h"
 #include "ui/layouts/WorkspaceLayout.h"
 #include "ui/theme/IconManager.h"
 #include "ui/theme/ThemeManager.h"
@@ -21,6 +26,7 @@
 #include "processing/MetrologyFramework.h"
 
 #include <DockManager.h>
+#include <workbench/CommandRegistry.h>
 #include <workbench/Services.h>
 #include <workbench/WorkbenchShell.h>
 
@@ -29,13 +35,18 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QScrollBar>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
+#include <QTextBrowser>
 #include <QTimer>
 
 #include <array>
@@ -60,6 +71,52 @@ void routeQtMessages(QtMsgType type, const QMessageLogContext &,
     }
 }
 
+bool drainSaveQueue(QWidget *window, ct::acq::AcquisitionRuntime &runtime, bool &discard) {
+    auto &queue = ct::acq::ImageSaveService::instance();
+    while (runtime.acquisition().isRunningOrPaused() || queue.stats().tasks) {
+        auto s = queue.stats();
+        if (s.tasks) {
+            QMessageBox choice(QMessageBox::Warning, "保存队列",
+                               QString("仍有 %1 个任务待提交，%2 张图像待保存。缓存占用 %3 GiB。%4")
+                                   .arg(s.tasks)
+                                   .arg(s.pending)
+                                   .arg(s.used / 1073741824., 0, 'f', 2)
+                                   .arg(s.failures ? "\n部分任务写入失败，可取消退出后更换保存目录。" : ""),
+                               QMessageBox::NoButton, window);
+            auto *wait =
+                choice.addButton(s.failures ? "重试并等待" : "等待保存并退出", QMessageBox::AcceptRole);
+            auto *drop = choice.addButton("放弃未保存数据", QMessageBox::DestructiveRole);
+            choice.addButton("取消退出", QMessageBox::RejectRole);
+            choice.setDefaultButton(wait);
+            choice.exec();
+            if (choice.clickedButton() == drop) {
+                discard = QMessageBox::warning(
+                              window, "确认放弃", "未写入磁盘的图像将永久丢失。仍要放弃并退出吗？",
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+                return discard;
+            }
+            if (choice.clickedButton() != wait)
+                return false;
+            if (s.failures)
+                queue.retry({});
+        }
+        QProgressDialog progress("正在停止采集并等待保存…", "取消退出", 0, 0, window);
+        progress.setWindowModality(Qt::ApplicationModal);
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &progress, [&] {
+            auto state = queue.stats();
+            if (state.failures || (!state.tasks && !runtime.acquisition().isRunningOrPaused()))
+                progress.accept();
+            else
+                progress.setLabelText(QString("等待采集结束和写盘    待保存 %1 张").arg(state.pending));
+        });
+        poll.start(200);
+        if (progress.exec() != QDialog::Accepted)
+            return false;
+    }
+    return true;
+}
+
 int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
              ct::DeviceModule &devices, ct::acq::AcquisitionRuntime &runtime,
              const QString &directory) {
@@ -77,6 +134,13 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
         failures += !saved;
     }
 
+    shell.showPanel(QStringLiteral("panel.saves"));
+    QApplication::processEvents();
+    auto *queuePanel=window->findChild<QWidget*>("SaveQueuePanel");
+    const bool queueSaved=queuePanel && queuePanel->isVisible() &&
+        queuePanel->grab().save(QDir(directory).filePath("save-queue.png"));
+    results << QString("save-queue: %1").arg(queueSaved?"pass":"fail");
+    failures+=!queueSaved;
     // Verify metrology overlays (auto-edge line + angle + circle + rect) & floating filter dialog
     {
         QString demoId;
@@ -194,15 +258,111 @@ int snapshot(workbench::WorkbenchShell &shell, ct::ImageModule &images,
     if (floated) shell.dockDocument(floatingId);
     ct::SettingsDialog dialog(window, &runtime, &shell.commands());
     bool settingsSaved = false;
+    bool settingsManualEntrySaved = false;
+    bool settingsManualButtonOpened = false;
     QTimer::singleShot(0, &dialog, [&]() {
         QApplication::processEvents();
         settingsSaved = dialog.grab().save(QDir(directory).filePath(
             QStringLiteral("settings-dialog.png")));
+        if(auto *nav=dialog.findChild<QListWidget *>("SettingsNav")) {
+            nav->setCurrentRow(nav->count()-2);
+            QApplication::processEvents();
+            const bool ok=dialog.grab().save(QDir(directory).filePath("detector-image.png"));
+            results<<QStringLiteral("detector-image: %1").arg(ok?"pass":"fail");
+            failures+=!ok;
+        }
+        dialog.openForCommand(QStringLiteral("ct.help.manual"));
+        QApplication::processEvents();
+        settingsManualEntrySaved = dialog.grab().save(QDir(directory).filePath(
+            QStringLiteral("settings-user-manual-entry.png")));
+        auto *manualButton = dialog.findChild<QPushButton *>(QStringLiteral("SettingsManualButton"));
+        if (manualButton && manualButton->isVisible()) {
+            QTimer::singleShot(120, &dialog, [&settingsManualButtonOpened]() {
+                const auto tops = QApplication::topLevelWidgets();
+                for (auto *top : tops) {
+                    if (auto *manual = qobject_cast<ct::UserManualDialog *>(top)) {
+                        settingsManualButtonOpened = true;
+                        manual->close();
+                    }
+                }
+            });
+            manualButton->click();
+        }
         dialog.close();
     });
     dialog.exec();
     results << QStringLiteral("settings-dialog: %1").arg(settingsSaved ? "pass" : "fail");
     failures += !settingsSaved;
+    results << QStringLiteral("settings-user-manual-entry: %1")
+                   .arg(settingsManualEntrySaved ? "pass" : "fail");
+    failures += !settingsManualEntrySaved;
+    results << QStringLiteral("settings-manual-button: %1")
+                   .arg(settingsManualButtonOpened ? "pass" : "fail");
+    failures += !settingsManualButtonOpened;
+
+    // Verify the Ribbon Settings-page command opens the manual, chapters are
+    // parsed, anchor navigation and in-document search work, and theme changes
+    // re-render the embedded HTML without destroying the dialog.
+    {
+        bool manualOk = false;
+        bool manualSaved = false;
+        bool manualNavigationOk = false;
+        bool manualSearchOk = false;
+        bool manualDarkSaved = false;
+        bool manualCompactSaved = false;
+        shell.commands().execute(QStringLiteral("ct.help.manual"));
+        QApplication::processEvents();
+        if (auto *manual = window->findChild<ct::UserManualDialog *>()) {
+            auto *nav = manual->findChild<QListWidget *>(QStringLiteral("SettingsNav"));
+            auto *browser = manual->findChild<QTextBrowser *>(QStringLiteral("UserManualBrowser"));
+            auto *search = manual->findChild<QLineEdit *>(QStringLiteral("SettingsSearch"));
+            manualOk = manual->isVisible() && nav && browser && search &&
+                       !browser->toPlainText().trimmed().isEmpty() && nav->count() >= 20;
+            if (manualOk) {
+                manualSaved = manual->grab().save(QDir(directory).filePath(
+                    QStringLiteral("user-manual.png")));
+                const QSize manualOriginalSize = manual->size();
+                manual->resize(900, 600);
+                QApplication::processEvents();
+                manualCompactSaved = manual->grab().save(QDir(directory).filePath(
+                    QStringLiteral("user-manual-compact.png")));
+                manual->resize(manualOriginalSize);
+                QApplication::processEvents();
+                const int beforeNav = browser->verticalScrollBar()->value();
+                nav->setCurrentRow(qMin(11, nav->count() - 1));
+                QApplication::processEvents();
+                manualNavigationOk = browser->verticalScrollBar()->value() != beforeNav;
+                search->setFocus();
+                search->setText(QStringLiteral("校准"));
+                QKeyEvent returnKey(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QApplication::sendEvent(search, &returnKey);
+                QApplication::processEvents();
+                manualSearchOk = browser->textCursor().selectedText().contains(
+                    QStringLiteral("校准"));
+                const int priorManualTheme = ct::theme::mode();
+                ct::theme::applyAppearance(2);
+                QApplication::processEvents();
+                manualDarkSaved = manual->grab().save(QDir(directory).filePath(
+                    QStringLiteral("user-manual-dark.png")));
+                ct::theme::applyAppearance(priorManualTheme);
+                QApplication::processEvents();
+            }
+            manual->close();
+            QApplication::processEvents();
+        }
+        results << QStringLiteral("user-manual: %1").arg(manualOk ? "pass" : "fail");
+        failures += !manualOk;
+        results << QStringLiteral("user-manual-navigation: %1").arg(manualNavigationOk ? "pass" : "fail");
+        failures += !manualNavigationOk;
+        results << QStringLiteral("user-manual-search: %1").arg(manualSearchOk ? "pass" : "fail");
+        failures += !manualSearchOk;
+        results << QStringLiteral("user-manual-dark-theme: %1")
+                       .arg(manualSaved && manualDarkSaved ? "pass" : "fail");
+        failures += !(manualSaved && manualDarkSaved);
+        results << QStringLiteral("user-manual-compact: %1")
+                       .arg(manualCompactSaved ? "pass" : "fail");
+        failures += !manualCompactSaved;
+    }
     const auto priorTheme = ct::theme::mode();
     for (const auto &entry : {std::pair{1, QStringLiteral("theme-light.png")},
                               std::pair{2, QStringLiteral("theme-dark.png")},
@@ -423,6 +583,22 @@ int main(int argc, char *argv[]) {
                 std::filesystem::path(parser.value(varexWorkDirOption).toStdWString());
     }
     ct::acq::AcquisitionRuntime runtime(runtimeOptions);
+    const auto imageBase = takingSnapshot ? parser.value(snapshotOption) :
+        qEnvironmentVariable("ProgramData", QStringLiteral("C:/ProgramData"));
+    runtime.d4343().setImageFolder(QDir(imageBase).filePath("CTStudio/DetectorImages").toStdWString());
+    runtime.alarms().setLogSink([](ct::acq::AlarmSeverity sev,
+                                   const std::string &category,
+                                   const std::string &message) {
+        using L = ct::logging::Level;
+        L lvl = L::Info;
+        switch (sev) {
+        case ct::acq::AlarmSeverity::Info: lvl = L::Info; break;
+        case ct::acq::AlarmSeverity::Warning: lvl = L::Warn; break;
+        case ct::acq::AlarmSeverity::Error: lvl = L::Error; break;
+        case ct::acq::AlarmSeverity::Critical: lvl = L::Critical; break;
+        }
+        ct::logging::log(lvl, category, message);
+    });
     if (!takingSnapshot) {
         const int startupRoleIdx = ct::AppSettings::instance().defaultStartupRole();
         if (startupRoleIdx > 0) {
@@ -538,6 +714,7 @@ int main(int argc, char *argv[]) {
     //   2. Batch unsaved-document precheck (cancel/save-fail aborts exit WITHOUT stopping hardware!)
     //   3. Discard transient unsaved Memory/LiveStream windows before layout save
     //   4. Parallel hardware safe stop + ImageProcessingRuntime::beginShutdownAsync while UI lives
+    ct::acq::ImageSaveService::instance().configure(ct::AppSettings::instance().captureOptions().cacheGiB);
     std::atomic<bool> shutdownVerified{false};
     std::atomic<bool> shutdownInFlight{false};
     std::atomic<bool> exitPrecheckInFlight{false};
@@ -597,7 +774,7 @@ int main(int argc, char *argv[]) {
                 explicitQuitRequested = false;
                 return false;
             }
-        } else if (preferences.confirmExit() && !images.hasDirtyDocuments() &&
+        } else if (!ct::acq::ImageSaveService::instance().stats().tasks && preferences.confirmExit() && !images.hasDirtyDocuments() &&
                    QMessageBox::question(shell.window(), QCoreApplication::translate("CtStudio", "Exit CTStudio"),
                        QCoreApplication::translate("CtStudio", "Are you sure you want to exit CTStudio?")) != QMessageBox::Yes) {
             explicitQuitRequested = false;
@@ -619,6 +796,13 @@ int main(int argc, char *argv[]) {
                     explicitQuitRequested = false;
                     return;
                 }
+                if(wasRunning)runtime.acquisition().requestStopOrAbort("Operator closed CTStudio");
+                bool discard=false;
+                exitPrecheckInFlight=true;
+                const bool drained=drainSaveQueue(winGuard,runtime,discard);
+                exitPrecheckInFlight=false;
+                if(!drained){explicitQuitRequested=false;return;}
+                if(discard)ct::acq::ImageSaveService::instance().discardOnExit();
                 // Discard transient unsaved Memory/LiveStream windows so layout.json does not persist ghost tabs
                 images.discardTransientMemoryDocumentsForExit();
 

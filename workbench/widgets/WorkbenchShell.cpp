@@ -397,7 +397,7 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->statusFields.insert(QStringLiteral("product"), product);
     setStatusField(QStringLiteral("active"), tr("No document"));
     setStatusField(QStringLiteral("count"), tr("0 windows"));
-    setStatusField(QStringLiteral("message"), tr("Ready"));
+    setStatusField(QStringLiteral("message"), QString());
     setStatusField(QStringLiteral("product"), d_->info.displayName);
     const auto updateDocumentStatus = [this]() {
         QTimer::singleShot(0, this, [this]() {
@@ -417,7 +417,7 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->statusReset = new QTimer(status);
     d_->statusReset->setSingleShot(true);
     connect(d_->statusReset, &QTimer::timeout, this, [this]() {
-        showStatusMessage(tr("Ready"), false, 0);
+        showStatusMessage(QString(), false, 0);
     });
     layoutTitleSearch();
     auto *searchAction = new QAction(tr("Command Search"), d_->window);

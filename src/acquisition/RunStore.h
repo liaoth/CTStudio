@@ -87,6 +87,8 @@ public:
     std::size_t committedChunkCount() const;
 
     // Test fault-injection hook for T18 (disk full / write error)
+    void rollbackUncommitted();
+    void relocateToCopy(const std::filesystem::path &directory);
     void injectWriteFailure(bool fail);
 
     // Startup crash/power-loss recovery scanner (Section 10.3 / T19):

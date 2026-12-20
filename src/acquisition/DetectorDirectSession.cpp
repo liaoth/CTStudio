@@ -103,7 +103,9 @@ CommandResult DetectorDirectSession::startCapture(DetectorId id,
     const std::string runId = "DIRECT-" + std::to_string(epoch);
     CommandRequest req{cmdId, toString(id), runId, lease};
 
-    if (const auto cfgRes = det->configure(params, req); !cfgRes.ok()) {
+    auto captureConfig = params;
+    if (id == DetectorId::D4343) captureConfig.areaReceiveQueue = true;
+    if (const auto cfgRes = det->configure(captureConfig, req); !cfgRes.ok()) {
         impl_->devices.releaseLease(lease.leaseId, SystemState::Idle);
         impl_->alarms.recordAudit(impl_->devices.currentRole(), "DetectorDirect",
                                   toString(id), runId, cmdId, "configure",
@@ -205,6 +207,8 @@ CommandResult DetectorDirectSession::startCapture(DetectorId id,
                     }
                     pkt.caption = cap.str();
                     pkt.pixels = frame->pixels;
+                    pkt.imageMap = frame->imageMap;
+                    pkt.previewSource = frame->previewSource;
                     previewCb(std::move(pkt));
                 }
 
@@ -238,8 +242,16 @@ CommandResult DetectorDirectSession::startCapture(DetectorId id,
         }
 
         const auto stopRes = det->stop(impl_->devices.nextCommandId());
-        if (runErr.ok() && !stopRes.ok() && !impl_->stopRequested.load(std::memory_order_acquire)) {
-            runErr = stopRes.error;
+        const auto stopped = det->snapshot();
+        const bool confirmed = stopRes.ok() && !stopped.acquiring && !stopped.calibrating &&
+            stopped.connection == ConnectionState::Connected && stopped.quality == DataQuality::Fresh;
+        if (runErr.ok() && !stopped.lastError.ok()) runErr = stopped.lastError;
+        if (!confirmed) {
+            if (runErr.ok()) runErr = !stopRes.ok() ? stopRes.error :
+                ErrorInfo::make(ErrorCategory::HardwareFault, toString(id), "stopCapture",
+                                "探测器停止状态未知", 0, true);
+            if (impl_->devices.systemState() != SystemState::FaultLocked)
+                (void)impl_->devices.emergencyStopAll(runErr.message);
         }
 
         const bool faulted = !runErr.ok();
@@ -248,7 +260,7 @@ CommandResult DetectorDirectSession::startCapture(DetectorId id,
                                      impl_->devices.nextCommandId(),
                                      runErr.nativeCode, runErr.message);
         }
-        impl_->devices.releaseLease(lease.leaseId, SystemState::Idle);
+        impl_->devices.releaseLease(lease.leaseId, confirmed ? SystemState::Idle : SystemState::FaultLocked);
 
         {
             std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -309,22 +321,18 @@ CommandResult DetectorDirectSession::stopCapture(const std::string &reason) {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         wasActive = impl_->state.active;
         id = impl_->state.detectorId;
-        if (wasActive) {
-            impl_->state.stopping = true;
-        }
+        if (!wasActive) return CommandResult::success(cmdId);
+        if (impl_->state.stopping) return CommandResult::accepted(cmdId);
+        impl_->state.stopping = true;
+        impl_->stopRequested.store(true, std::memory_order_release);
     }
-    impl_->stopRequested.store(true, std::memory_order_release);
-    if (wasActive) {
-        if (auto *det = impl_->devices.detector(id)) {
-            (void)det->stop(cmdId);
-        }
-    }
+    // The capture worker owns the single stop command after its bounded frame poll.
+    impl_->alarms.recordAudit(impl_->devices.currentRole(), "DetectorDirect",
+                              toString(id), {}, cmdId, "stopCapture", reason, true);
     impl_->joinFinishedWorker();
-    if (wasActive) {
-        impl_->alarms.recordAudit(impl_->devices.currentRole(), "DetectorDirect",
-                                  toString(id), {}, cmdId, "stopCapture", reason, true);
-        impl_->notifyState();
-    }
+    const auto result = snapshot();
+    impl_->notifyState();
+    if (!result.lastError.ok()) return CommandResult::failed(result.lastError, cmdId);
     return CommandResult::success(cmdId);
 }
 

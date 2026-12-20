@@ -338,7 +338,7 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
         }
         if(obj.contains(QStringLiteral("trSpeedLimitDegPerSecond"))) {
             const auto v=obj.value(QStringLiteral("trSpeedLimitDegPerSecond"));
-            if(!v.isDouble() || !std::isfinite(v.toDouble()) || v.toDouble()<0.01 || v.toDouble()>25) return invalid();
+            if(!v.isDouble() || !std::isfinite(v.toDouble()) || v.toDouble()<0.01 || v.toDouble()>40) return invalid();
             motion.trSpeedLimitDegPerSecond=v.toDouble();
         }
         if(obj.contains(QStringLiteral("tgSpeedLimitDegPerSecond"))) {
@@ -354,14 +354,25 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
     return CommandResult::success();
 }
 
-CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
-                                          const D4343AdapterOptions &options) {
+namespace {
+
+// B2 / C2: Single process-wide mutex protecting all read-modify-write access to hardware.json
+// so concurrent saves across PLC/S300/4343HE can never overwrite each other's sections.
+std::mutex &hardwareConfigFileMutex() {
+    static std::mutex m;
+    return m;
+}
+
+CommandResult updateHardwareConfigFileLocked(
+    const std::filesystem::path &path,
+    const char *operation,
+    const std::function<void(QJsonObject &root)> &mutator) {
     if (path.empty()) {
         return CommandResult::rejected(ErrorInfo::make(
-            ErrorCategory::InvalidArgument, "HardwareConfig", "saveD4343HardwareConfigFile",
+            ErrorCategory::InvalidArgument, "HardwareConfig", operation,
             "硬件配置文件路径为空"));
     }
-
+    std::lock_guard<std::mutex> lock(hardwareConfigFileMutex());
     QJsonObject root;
     const QString qPath = QString::fromStdWString(path.wstring());
     if (QFile::exists(qPath)) {
@@ -378,203 +389,123 @@ CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
     if (!root.contains(QStringLiteral("useRealHardware"))) {
         root.insert(QStringLiteral("useRealHardware"), false);
     }
-
-    QJsonObject d = root.value(QStringLiteral("d4343")).toObject();
-    d.insert(QStringLiteral("useRealHardware"), options.useRealHardware);
-    d.insert(QStringLiteral("expectedSerial"), QString::fromStdString(options.expectedSerial));
-    d.insert(QStringLiteral("sdkDirectory"), QString::fromStdWString(options.sdkDirectory.wstring()));
-    d.insert(QStringLiteral("configDirectory"), QString::fromStdWString(options.configDirectory.wstring()));
-    d.insert(QStringLiteral("workDirectory"), QString::fromStdWString(options.workDirectory.wstring()));
-    d.insert(QStringLiteral("connectTimeoutMs"), std::clamp(options.connectTimeoutMs, 1000, 300000));
-    root.insert(QStringLiteral("d4343"), d);
+    mutator(root);
 
     std::error_code ec;
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
         if (ec) {
             return CommandResult::failed(ErrorInfo::make(
-                ErrorCategory::Storage, "HardwareConfig", "saveD4343HardwareConfigFile",
+                ErrorCategory::Storage, "HardwareConfig", operation,
                 "无法创建硬件配置目录：" + ec.message()));
         }
     }
-
     QSaveFile out(qPath);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return CommandResult::failed(ErrorInfo::make(
-            ErrorCategory::Storage, "HardwareConfig", "saveD4343HardwareConfigFile",
+            ErrorCategory::Storage, "HardwareConfig", operation,
             "无法写入硬件配置文件：" + out.errorString().toStdString()));
     }
     const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
     if (out.write(bytes) != bytes.size() || !out.commit()) {
         return CommandResult::failed(ErrorInfo::make(
-            ErrorCategory::Storage, "HardwareConfig", "saveD4343HardwareConfigFile",
+            ErrorCategory::Storage, "HardwareConfig", operation,
             "提交硬件配置文件失败：" + out.errorString().toStdString()));
     }
     return CommandResult::success();
+}
+
+} // namespace
+
+CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
+                                          const D4343AdapterOptions &options) {
+    return updateHardwareConfigFileLocked(
+        path, "saveD4343HardwareConfigFile", [&](QJsonObject &root) {
+            QJsonObject d = root.value(QStringLiteral("d4343")).toObject();
+            d.insert(QStringLiteral("useRealHardware"), options.useRealHardware);
+            d.insert(QStringLiteral("expectedSerial"), QString::fromStdString(options.expectedSerial));
+            d.insert(QStringLiteral("sdkDirectory"), QString::fromStdWString(options.sdkDirectory.wstring()));
+            d.insert(QStringLiteral("configDirectory"), QString::fromStdWString(options.configDirectory.wstring()));
+            d.insert(QStringLiteral("workDirectory"), QString::fromStdWString(options.workDirectory.wstring()));
+            d.insert(QStringLiteral("connectTimeoutMs"), std::clamp(options.connectTimeoutMs, 1000, 300000));
+            root.insert(QStringLiteral("d4343"), d);
+        });
 }
 
 CommandResult saveS300HardwareConfigFile(const std::filesystem::path &path,
                                          const S300XComOptions &options) {
-    if (path.empty()) {
-        return CommandResult::rejected(ErrorInfo::make(
-            ErrorCategory::InvalidArgument, "HardwareConfig", "saveS300HardwareConfigFile",
-            "硬件配置文件路径为空"));
-    }
-
-    QJsonObject root;
-    const QString qPath = QString::fromStdWString(path.wstring());
-    if (QFile::exists(qPath)) {
-        QFile existing(qPath);
-        if (existing.open(QIODevice::ReadOnly)) {
-            QJsonParseError err{};
-            const auto doc = QJsonDocument::fromJson(existing.readAll(), &err);
-            if (err.error == QJsonParseError::NoError && doc.isObject()) {
-                root = doc.object();
+    return updateHardwareConfigFileLocked(
+        path, "saveS300HardwareConfigFile", [&](QJsonObject &root) {
+            QJsonObject s = root.value(QStringLiteral("s300")).toObject();
+            s.insert(QStringLiteral("useRealCom"), options.useRealCom);
+            s.insert(QStringLiteral("comProgId"),
+                     QString::fromStdString(options.comProgId.empty()
+                                                ? std::string("XRAYWorXBaseCOM.TubeLoaderCOM")
+                                                : options.comProgId));
+            s.insert(QStringLiteral("plcIpAddress"), QString::fromStdString(options.plcIpAddress));
+            s.insert(QStringLiteral("expectedSerial"), QString::fromStdString(options.expectedSerial));
+            if (!options.defaultDataPath.empty()) {
+                s.insert(QStringLiteral("defaultDataPath"),
+                         QString::fromStdWString(options.defaultDataPath.wstring()));
+            } else {
+                s.remove(QStringLiteral("defaultDataPath"));
             }
-        }
-    }
-    root.insert(QStringLiteral("formatVersion"), 1);
-    if (!root.contains(QStringLiteral("useRealHardware"))) {
-        root.insert(QStringLiteral("useRealHardware"), false);
-    }
-
-    QJsonObject s = root.value(QStringLiteral("s300")).toObject();
-    s.insert(QStringLiteral("useRealCom"), options.useRealCom);
-    s.insert(QStringLiteral("comProgId"),
-             QString::fromStdString(options.comProgId.empty()
-                                        ? std::string("XRAYWorXBaseCOM.TubeLoaderCOM")
-                                        : options.comProgId));
-    s.insert(QStringLiteral("plcIpAddress"), QString::fromStdString(options.plcIpAddress));
-    s.insert(QStringLiteral("expectedSerial"), QString::fromStdString(options.expectedSerial));
-    if (!options.defaultDataPath.empty()) {
-        s.insert(QStringLiteral("defaultDataPath"),
-                 QString::fromStdWString(options.defaultDataPath.wstring()));
-    } else {
-        s.remove(QStringLiteral("defaultDataPath"));
-    }
-    if (!options.appDataPath.empty()) {
-        s.insert(QStringLiteral("appDataPath"),
-                 QString::fromStdWString(options.appDataPath.wstring()));
-    } else {
-        s.remove(QStringLiteral("appDataPath"));
-    }
-    if (!options.userDataPath.empty()) {
-        s.insert(QStringLiteral("userDataPath"),
-                 QString::fromStdWString(options.userDataPath.wstring()));
-    } else {
-        s.remove(QStringLiteral("userDataPath"));
-    }
-    s.insert(QStringLiteral("keepDefaultLogging"), options.keepDefaultLogging);
-    s.insert(QStringLiteral("maxAllowedKv"), options.maxAllowedKv);
-    s.insert(QStringLiteral("maxAllowedMicroAmp"), options.maxAllowedMicroAmp);
-    s.insert(QStringLiteral("maxPowerWatts"), options.maxPowerWatts);
-    s.insert(QStringLiteral("connectTimeoutMs"), std::clamp(options.connectTimeoutMs, 1000, 300000));
-    s.insert(QStringLiteral("commandTimeoutMs"), std::clamp(options.commandTimeoutMs, 500, 120000));
-    s.insert(QStringLiteral("maintenanceTimeoutMs"),
-             std::clamp(options.maintenanceTimeoutMs, 1000, 3600000));
-    s.insert(QStringLiteral("allowTubeInterlockWithoutSafetyIo"),
-             options.allowTubeInterlockWithoutSafetyIo);
-    root.insert(QStringLiteral("s300"), s);
-
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-        if (ec) {
-            return CommandResult::failed(ErrorInfo::make(
-                ErrorCategory::Storage, "HardwareConfig", "saveS300HardwareConfigFile",
-                "无法创建硬件配置目录：" + ec.message()));
-        }
-    }
-
-    QSaveFile out(qPath);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        return CommandResult::failed(ErrorInfo::make(
-            ErrorCategory::Storage, "HardwareConfig", "saveS300HardwareConfigFile",
-            "无法写入硬件配置文件：" + out.errorString().toStdString()));
-    }
-    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
-    if (out.write(bytes) != bytes.size() || !out.commit()) {
-        return CommandResult::failed(ErrorInfo::make(
-            ErrorCategory::Storage, "HardwareConfig", "saveS300HardwareConfigFile",
-            "提交硬件配置文件失败：" + out.errorString().toStdString()));
-    }
-    return CommandResult::success();
+            if (!options.appDataPath.empty()) {
+                s.insert(QStringLiteral("appDataPath"),
+                         QString::fromStdWString(options.appDataPath.wstring()));
+            } else {
+                s.remove(QStringLiteral("appDataPath"));
+            }
+            if (!options.userDataPath.empty()) {
+                s.insert(QStringLiteral("userDataPath"),
+                         QString::fromStdWString(options.userDataPath.wstring()));
+            } else {
+                s.remove(QStringLiteral("userDataPath"));
+            }
+            s.insert(QStringLiteral("keepDefaultLogging"), options.keepDefaultLogging);
+            s.insert(QStringLiteral("maxAllowedKv"), options.maxAllowedKv);
+            s.insert(QStringLiteral("maxAllowedMicroAmp"), options.maxAllowedMicroAmp);
+            s.insert(QStringLiteral("maxPowerWatts"), options.maxPowerWatts);
+            s.insert(QStringLiteral("connectTimeoutMs"), std::clamp(options.connectTimeoutMs, 1000, 300000));
+            s.insert(QStringLiteral("commandTimeoutMs"), std::clamp(options.commandTimeoutMs, 500, 120000));
+            s.insert(QStringLiteral("maintenanceTimeoutMs"),
+                     std::clamp(options.maintenanceTimeoutMs, 1000, 3600000));
+            s.insert(QStringLiteral("allowTubeInterlockWithoutSafetyIo"),
+                     options.allowTubeInterlockWithoutSafetyIo);
+            root.insert(QStringLiteral("s300"), s);
+        });
 }
 
 CommandResult saveMotionHardwareConfigFile(const std::filesystem::path &path,
                                            const std::optional<OpcUaMotionOptions> &options) {
-    if (path.empty()) {
-        return CommandResult::rejected(ErrorInfo::make(
-            ErrorCategory::InvalidArgument, "HardwareConfig", "saveMotionHardwareConfigFile",
-            "硬件配置文件路径为空"));
-    }
-
-    QJsonObject root;
-    const QString qPath = QString::fromStdWString(path.wstring());
-    if (QFile::exists(qPath)) {
-        QFile existing(qPath);
-        if (existing.open(QIODevice::ReadOnly)) {
-            QJsonParseError err{};
-            const auto doc = QJsonDocument::fromJson(existing.readAll(), &err);
-            if (err.error == QJsonParseError::NoError && doc.isObject()) {
-                root = doc.object();
+    return updateHardwareConfigFileLocked(
+        path, "saveMotionHardwareConfigFile", [&](QJsonObject &root) {
+            if (options.has_value()) {
+                const auto &m = *options;
+                QJsonObject obj;
+                obj.insert(QStringLiteral("backend"), QStringLiteral("opcua"));
+                obj.insert(QStringLiteral("endpointUrl"), QString::fromStdString(m.endpointUrl));
+                obj.insert(QStringLiteral("authentication"),
+                           m.anonymousAuthentication ? QStringLiteral("anonymous") : QStringLiteral("username"));
+                if (!m.credentialTarget.empty())
+                    obj.insert(QStringLiteral("credentialTarget"), QString::fromStdString(m.credentialTarget));
+                if (!m.namespaceUri.empty())
+                    obj.insert(QStringLiteral("namespaceUri"), QString::fromStdString(m.namespaceUri));
+                if (!m.expectedServerUri.empty())
+                    obj.insert(QStringLiteral("expectedServerUri"), QString::fromStdString(m.expectedServerUri));
+                obj.insert(QStringLiteral("clientCertificate"), QString::fromStdWString(m.clientCertificate.wstring()));
+                obj.insert(QStringLiteral("clientPrivateKey"), QString::fromStdWString(m.clientPrivateKey.wstring()));
+                obj.insert(QStringLiteral("trustedServerCertificate"), QString::fromStdWString(m.trustedServerCertificate.wstring()));
+                obj.insert(QStringLiteral("controlEnabled"), m.controlEnabled);
+                obj.insert(QStringLiteral("commissioningSpeedLimit"), std::clamp(m.commissioningSpeedLimit, 0.01, 25.0));
+                obj.insert(QStringLiteral("trSpeedLimitDegPerSecond"), std::clamp(m.trSpeedLimitDegPerSecond, 0.01, 40.0));
+                obj.insert(QStringLiteral("tgSpeedLimitDegPerSecond"), std::clamp(m.tgSpeedLimitDegPerSecond, 0.01, 20.0));
+                obj.insert(QStringLiteral("trFullRotationEnabled"), m.trFullRotationEnabled);
+                root.insert(QStringLiteral("motion"), obj);
+            } else {
+                root.remove(QStringLiteral("motion"));
             }
-        }
-    }
-    root.insert(QStringLiteral("formatVersion"), 1);
-    if (!root.contains(QStringLiteral("useRealHardware"))) {
-        root.insert(QStringLiteral("useRealHardware"), false);
-    }
-
-    if (options.has_value()) {
-        const auto &m = *options;
-        QJsonObject obj;
-        obj.insert(QStringLiteral("backend"), QStringLiteral("opcua"));
-        obj.insert(QStringLiteral("endpointUrl"), QString::fromStdString(m.endpointUrl));
-        obj.insert(QStringLiteral("authentication"),
-                   m.anonymousAuthentication ? QStringLiteral("anonymous") : QStringLiteral("username"));
-        if (!m.credentialTarget.empty())
-            obj.insert(QStringLiteral("credentialTarget"), QString::fromStdString(m.credentialTarget));
-        if (!m.namespaceUri.empty())
-            obj.insert(QStringLiteral("namespaceUri"), QString::fromStdString(m.namespaceUri));
-        if (!m.expectedServerUri.empty())
-            obj.insert(QStringLiteral("expectedServerUri"), QString::fromStdString(m.expectedServerUri));
-        obj.insert(QStringLiteral("clientCertificate"), QString::fromStdWString(m.clientCertificate.wstring()));
-        obj.insert(QStringLiteral("clientPrivateKey"), QString::fromStdWString(m.clientPrivateKey.wstring()));
-        obj.insert(QStringLiteral("trustedServerCertificate"), QString::fromStdWString(m.trustedServerCertificate.wstring()));
-        obj.insert(QStringLiteral("controlEnabled"), m.controlEnabled);
-        obj.insert(QStringLiteral("commissioningSpeedLimit"), std::clamp(m.commissioningSpeedLimit, 0.01, 25.0));
-        obj.insert(QStringLiteral("trSpeedLimitDegPerSecond"), std::clamp(m.trSpeedLimitDegPerSecond, 0.01, 25.0));
-        obj.insert(QStringLiteral("tgSpeedLimitDegPerSecond"), std::clamp(m.tgSpeedLimitDegPerSecond, 0.01, 20.0));
-        obj.insert(QStringLiteral("trFullRotationEnabled"), m.trFullRotationEnabled);
-        root.insert(QStringLiteral("motion"), obj);
-    } else {
-        root.remove(QStringLiteral("motion"));
-    }
-
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-        if (ec) {
-            return CommandResult::failed(ErrorInfo::make(
-                ErrorCategory::Storage, "HardwareConfig", "saveMotionHardwareConfigFile",
-                "无法创建硬件配置目录：" + ec.message()));
-        }
-    }
-
-    QSaveFile out(qPath);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        return CommandResult::failed(ErrorInfo::make(
-            ErrorCategory::Storage, "HardwareConfig", "saveMotionHardwareConfigFile",
-            "无法写入硬件配置文件：" + out.errorString().toStdString()));
-    }
-    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
-    if (out.write(bytes) != bytes.size() || !out.commit()) {
-        return CommandResult::failed(ErrorInfo::make(
-            ErrorCategory::Storage, "HardwareConfig", "saveMotionHardwareConfigFile",
-            "提交硬件配置文件失败：" + out.errorString().toStdString()));
-    }
-    return CommandResult::success();
+        });
 }
 
 AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
@@ -623,6 +554,18 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
         o4343.expectedSerial.empty() ? std::string("SIM-4343HE-001") : o4343.expectedSerial;
     catalog_.initializeSimulationDefaults(
         "SIM-S600-001", s300Expected, d4343Expected, "SIM-DLINE-001");
+    if (!options.projectRoot.empty()) {
+        const auto catalogPath = options.projectRoot / L"catalog.json";
+        catalog_.setPersistencePath(catalogPath);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(catalogPath, ec)) {
+            const auto loadErr = catalog_.loadFromFile(catalogPath);
+            if (!loadErr.ok()) {
+                alarms_.raiseAlarm(AlarmSeverity::Warning, "SYSTEM", {}, 0, 0,
+                                   "加载真实标定目录 catalog.json 失败：" + loadErr.message);
+            }
+        }
+    }
 
     DLineAdapterOptions oLine;
     oLine.useRealHardware = options.useRealHardware;

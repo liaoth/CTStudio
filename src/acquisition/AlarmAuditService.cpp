@@ -43,6 +43,7 @@ struct AlarmAuditService::Impl {
     std::vector<AlarmRecord> alarms;
     std::vector<AuditRecord> audits;
     std::function<void()> onChange;
+    AlarmAuditService::LogSink logSink;
 };
 
 AlarmAuditService::AlarmAuditService()
@@ -58,6 +59,9 @@ std::uint64_t AlarmAuditService::raiseAlarm(AlarmSeverity severity,
                                             const std::string &message) {
     std::function<void()> cb;
     std::uint64_t id = 0;
+    AlarmAuditService::LogSink sink;
+    bool isNew = false;
+    std::uint64_t occurrences = 1;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         const auto now = SystemClock::now();
@@ -66,11 +70,13 @@ std::uint64_t AlarmAuditService::raiseAlarm(AlarmSeverity severity,
             if (existing.active && existing.deviceId == deviceId &&
                 existing.sourceCode == sourceCode && existing.message == message) {
                 ++existing.occurrences;
+                occurrences = existing.occurrences;
                 existing.lastSeen = now;
                 existing.commandId = commandId;
                 if (!runId.empty()) existing.runId = runId;
                 id = existing.alarmId;
                 cb = impl_->onChange;
+                sink = impl_->logSink;
                 break;
             }
         }
@@ -89,9 +95,18 @@ std::uint64_t AlarmAuditService::raiseAlarm(AlarmSeverity severity,
             rec.active = true;
             rec.acknowledged = false;
             id = rec.alarmId;
+            isNew = true;
             impl_->alarms.push_back(std::move(rec));
             cb = impl_->onChange;
+            sink = impl_->logSink;
         }
+    }
+    if (sink && (isNew || occurrences == 5 || occurrences % 25 == 0)) {
+        sink(severity, "alarm",
+             "[" + (deviceId.empty() ? std::string("SYSTEM") : deviceId) +
+                 (sourceCode != 0 ? (" #" + std::to_string(sourceCode)) : std::string{}) +
+                 (occurrences > 1 ? (" x" + std::to_string(occurrences)) : std::string{}) +
+                 "] " + redactSensitiveText(message));
     }
     if (cb) cb();
     return id;
@@ -182,6 +197,7 @@ void AlarmAuditService::recordAudit(UserRole role,
                                     const std::string &details,
                                     bool succeeded) {
     std::function<void()> cb;
+    AlarmAuditService::LogSink sink;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         AuditRecord rec;
@@ -204,6 +220,12 @@ void AlarmAuditService::recordAudit(UserRole role,
                                 impl_->audits.begin() + 1000);
         }
         cb = impl_->onChange;
+        sink = impl_->logSink;
+    }
+    if (sink) {
+        sink(succeeded ? AlarmSeverity::Info : AlarmSeverity::Warning, "audit",
+             "[" + category + "/" + deviceId + "] " + action +
+                 (succeeded ? " OK: " : " FAILED: ") + redactSensitiveText(details));
     }
     if (cb) cb();
 }
@@ -312,6 +334,11 @@ bool AlarmAuditService::writeRedactedDiagnosticsFile(
         return false;
     }
     return true;
+}
+
+void AlarmAuditService::setLogSink(LogSink sink) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->logSink = std::move(sink);
 }
 
 void AlarmAuditService::setChangeCallback(std::function<void()> cb) {
