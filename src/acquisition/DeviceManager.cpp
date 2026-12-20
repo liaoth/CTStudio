@@ -56,7 +56,7 @@ struct DeviceManager::Impl {
     // Independent safety watchdog thread (not dependent on UI timers!)
     std::atomic<bool> emergencyStopInFlight{false};
     std::mutex emergencyStopMutex;
-    std::shared_future<CommandResult> activeEmergencyStopFuture;
+    std::shared_future<EmergencyStopSummary> activeEmergencyStopFuture;
     std::atomic<bool> shutdownGateActive{false};
     std::atomic<bool> autoCalCancelRequested{false};
     bool s300EverConnected = false;
@@ -2010,18 +2010,23 @@ CommandResult DeviceManager::manualXRayOffAll() {
 }
 
 CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
+    return emergencyStopAllDetailed(reason).overall;
+}
+
+EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &reason) {
     const auto cmdId = nextCommandId();
-    // P0-2: Coalesce concurrent E-Stop callers onto ONE shared_future so no duplicate hardware
-    // stop RPCs are issued AND no concurrent caller ever returns premature success before
-    // real hardware confirmation completes!
-    std::shared_ptr<std::promise<CommandResult>> ownPromise;
-    std::shared_future<CommandResult> waitFuture;
+    // P0-2 & Round 6 P0: Coalesce concurrent E-Stop callers onto ONE shared_future<EmergencyStopSummary>
+    // preserving per-subsystem confirmation truth (sources, motion, detectors) so concurrent callers
+    // never return premature success and multi-device failures never misreport a disconnected subsystem
+    // as confirmed stopped!
+    std::shared_ptr<std::promise<EmergencyStopSummary>> ownPromise;
+    std::shared_future<EmergencyStopSummary> waitFuture;
     {
         std::lock_guard<std::mutex> lk(impl_->emergencyStopMutex);
         if (impl_->activeEmergencyStopFuture.valid()) {
             waitFuture = impl_->activeEmergencyStopFuture;
         } else {
-            ownPromise = std::make_shared<std::promise<CommandResult>>();
+            ownPromise = std::make_shared<std::promise<EmergencyStopSummary>>();
             impl_->activeEmergencyStopFuture = ownPromise->get_future().share();
             impl_->emergencyStopInFlight.store(true, std::memory_order_release);
         }
@@ -2030,14 +2035,15 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
         return waitFuture.get();
     }
 
-    CommandResult finalResult = CommandResult::failed(
+    EmergencyStopSummary finalSummary;
+    finalSummary.overall = CommandResult::failed(
         ErrorInfo::make(ErrorCategory::Unknown, "SYSTEM", "emergencyStopAll",
                         "急停执行异常中断", 999, true),
         cmdId);
     struct InFlightPublisher {
         Impl *impl;
-        std::shared_ptr<std::promise<CommandResult>> promise;
-        CommandResult *result;
+        std::shared_ptr<std::promise<EmergencyStopSummary>> promise;
+        EmergencyStopSummary *summary;
         ~InFlightPublisher() {
             {
                 std::lock_guard<std::mutex> lk(impl->emergencyStopMutex);
@@ -2045,10 +2051,10 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
                 impl->emergencyStopInFlight.store(false, std::memory_order_release);
             }
             if (promise) {
-                promise->set_value(*result);
+                promise->set_value(*summary);
             }
         }
-    } publisher{impl_.get(), ownPromise, &finalResult};
+    } publisher{impl_.get(), ownPromise, &finalSummary};
 
     std::function<void(const ErrorInfo &)> hook;
     const ErrorInfo err = ErrorInfo::make(
@@ -2061,9 +2067,11 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
     impl_->enterFaultLocked(err);
     // Notify active acquisition thread FIRST so it stops issuing commands before
     // blocking hardware stop RPCs complete (P1-06), then stop all devices in parallel
-    // and verify EVERY device stop result (A4).
+    // and verify EVERY device stop result (A4 / Round 6 P0).
     if (hook) hook(err);
+    enum class SubsystemKind { Source, Motion, Detector };
     struct StopOutcome {
+        SubsystemKind kind;
         std::string device;
         CommandResult result;
     };
@@ -2078,13 +2086,13 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
                 snap.confirmedXRayOff();
             const bool safeOff = snap.confirmedXRayOff() || impl_->isSourceCleanlyOffline(sid, snap);
             if ((r.ok() || readOnlyOff) && safeOff) {
-                return {toString(sid), CommandResult::success(cmdId)};
+                return {SubsystemKind::Source, toString(sid), CommandResult::success(cmdId)};
             }
             const ErrorInfo failErr = !r.ok() && !readOnlyOff
                 ? r.error
                 : ErrorInfo::make(ErrorCategory::Unknown, toString(sid), "emergencyStopAll",
                                   "急停未能确认射线源已实际关束（A4/R03）", 903, true);
-            return {toString(sid), CommandResult::failed(failErr, cmdId)};
+            return {SubsystemKind::Source, toString(sid), CommandResult::failed(failErr, cmdId)};
         }));
     };
     pushSourceStop(SourceId::S600, impl_->suite.s600);
@@ -2096,10 +2104,10 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
             // P0-3: Only unconfigured/never-connected or cleanly-disconnected PLC may skip stopAll.
             // Mid-session PLC communication loss MUST NOT be treated as confirmed stopped!
             if (impl_->isMotionCleanlyOffline(before)) {
-                return {"MOTION", CommandResult::success(cmdId)};
+                return {SubsystemKind::Motion, "MOTION", CommandResult::success(cmdId)};
             }
             if (before.connection == ConnectionState::Disconnected) {
-                return {"MOTION", CommandResult::failed(
+                return {SubsystemKind::Motion, "MOTION", CommandResult::failed(
                     ErrorInfo::make(ErrorCategory::Transport, "MOTION", "emergencyStopAll",
                                     "PLC 在运行期间失联，缺少新鲜静止反馈，无法确认运动轴已停止（P0-3/R03）", 904, true),
                     cmdId)};
@@ -2108,7 +2116,7 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
             const auto after = m->snapshot();
             if (r.ok() && after.connection == ConnectionState::Connected &&
                 after.quality == DataQuality::Fresh && after.allAxesStopped()) {
-                return {"MOTION", CommandResult::success(cmdId)};
+                return {SubsystemKind::Motion, "MOTION", CommandResult::success(cmdId)};
             }
             const ErrorInfo failErr = !r.ok()
                 ? r.error
@@ -2119,7 +2127,7 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
                           ? "发出停轴后 PLC 失联，无法确认运动轴已静止（P0-3/R03）"
                           : "急停未能确认运动轴新鲜静止反馈（P0-3/A4/R03）",
                       904, true);
-            return {"MOTION", CommandResult::failed(failErr, cmdId)};
+            return {SubsystemKind::Motion, "MOTION", CommandResult::failed(failErr, cmdId)};
         }));
     }
     auto pushDetStop = [&](const char *name, IDetector *d) {
@@ -2127,7 +2135,7 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
         stopJobs.push_back(std::async(std::launch::async, [name, d, cmdId]() -> StopOutcome {
             const auto before = d->snapshot();
             if (before.connection == ConnectionState::Disconnected && !before.acquiring && !before.calibrating) {
-                return {name, CommandResult::success(cmdId)};
+                return {SubsystemKind::Detector, name, CommandResult::success(cmdId)};
             }
             CommandResult calRes = CommandResult::success(cmdId);
             if (before.calibrating) {
@@ -2136,7 +2144,7 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
             const auto stopRes = d->stop(cmdId);
             const auto after = d->snapshot();
             if (calRes.ok() && stopRes.ok() && !after.acquiring && !after.calibrating) {
-                return {name, CommandResult::success(cmdId)};
+                return {SubsystemKind::Detector, name, CommandResult::success(cmdId)};
             }
             const ErrorInfo failErr = !stopRes.ok()
                 ? stopRes.error
@@ -2144,7 +2152,7 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
                        ? calRes.error
                        : ErrorInfo::make(ErrorCategory::HardwareFault, name, "emergencyStopAll",
                                          "急停未能确认探测器已停止采集/校准（A4/R03）", 905, true));
-            return {name, CommandResult::failed(failErr, cmdId)};
+            return {SubsystemKind::Detector, name, CommandResult::failed(failErr, cmdId)};
         }));
     };
     pushDetStop("D4343", impl_->suite.d4343);
@@ -2153,6 +2161,15 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
     bool allStopped = true;
     ErrorInfo firstStopErr;
     std::string failedDevices;
+    bool allSourcesOk = true;
+    bool allMotionOk = true;
+    bool allDetectorsOk = true;
+    ErrorInfo sourceErr;
+    ErrorInfo motionErr;
+    ErrorInfo detectorErr;
+    std::string sourceFailMsg;
+    std::string detectorFailMsg;
+
     for (auto &job : stopJobs) {
         if (!job.valid()) continue;
         const auto outcome = job.get();
@@ -2161,8 +2178,45 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
             if (firstStopErr.ok()) firstStopErr = outcome.result.error;
             if (!failedDevices.empty()) failedDevices += ", ";
             failedDevices += outcome.device + "(" + outcome.result.error.message + ")";
+            switch (outcome.kind) {
+            case SubsystemKind::Source:
+                allSourcesOk = false;
+                if (sourceErr.ok()) sourceErr = outcome.result.error;
+                if (!sourceFailMsg.empty()) sourceFailMsg += "; ";
+                sourceFailMsg += outcome.device + ": " + outcome.result.error.message;
+                break;
+            case SubsystemKind::Motion:
+                allMotionOk = false;
+                if (motionErr.ok()) motionErr = outcome.result.error;
+                break;
+            case SubsystemKind::Detector:
+                allDetectorsOk = false;
+                if (detectorErr.ok()) detectorErr = outcome.result.error;
+                if (!detectorFailMsg.empty()) detectorFailMsg += "; ";
+                detectorFailMsg += outcome.device + ": " + outcome.result.error.message;
+                break;
+            }
         }
     }
+
+    if (allSourcesOk) {
+        finalSummary.beamOffResult = CommandResult::success(cmdId);
+    } else {
+        sourceErr.message = sourceFailMsg;
+        finalSummary.beamOffResult = CommandResult::failed(sourceErr, cmdId);
+    }
+    if (allMotionOk) {
+        finalSummary.motionStopResult = CommandResult::success(cmdId);
+    } else {
+        finalSummary.motionStopResult = CommandResult::failed(motionErr, cmdId);
+    }
+    if (allDetectorsOk) {
+        finalSummary.detectorStopResult = CommandResult::success(cmdId);
+    } else {
+        detectorErr.message = detectorFailMsg;
+        finalSummary.detectorStopResult = CommandResult::failed(detectorErr, cmdId);
+    }
+
     if (!allStopped) {
         impl_->alarms.raiseAlarm(AlarmSeverity::Critical,
                                  firstStopErr.deviceId.empty() ? "SYSTEM" : firstStopErr.deviceId,
@@ -2170,14 +2224,14 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
                                  "急停收束部分失败（保持 FaultLocked）：" + failedDevices);
         impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
                                   "emergencyStopAll", "FAILED: " + failedDevices, false);
-        finalResult = CommandResult::failed(firstStopErr, cmdId);
-        return finalResult;
+        finalSummary.overall = CommandResult::failed(firstStopErr, cmdId);
+        return finalSummary;
     }
     impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
                               "emergencyStopAll", "All sources/detectors/axes confirmed stopped: " + reason,
                               true);
-    finalResult = CommandResult::success(cmdId);
-    return finalResult;
+    finalSummary.overall = CommandResult::success(cmdId);
+    return finalSummary;
 }
 
 bool DeviceManager::canManualMotionOperate() const {

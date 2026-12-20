@@ -25,6 +25,22 @@ struct HardwareSuite {
 
 // Section 5.1, 6.1, 7.1 & 7.2: Central Device Registry, Exclusive Resource
 // Lease Guard, Safety Interlock Arbiter, and 7-Step Pair Switching Coordinator.
+struct EmergencyStopSummary {
+    CommandResult overall = CommandResult::failed(
+        ErrorInfo::make(ErrorCategory::Unknown, "SYSTEM", "emergencyStopAll",
+                        "急停状态尚未确认", 999, true));
+    CommandResult beamOffResult = CommandResult::failed(
+        ErrorInfo::make(ErrorCategory::Unknown, "ALL_SOURCES", "emergencyStopAll",
+                        "射线源关束状态尚未确认", 903, true));
+    CommandResult motionStopResult = CommandResult::failed(
+        ErrorInfo::make(ErrorCategory::Unknown, "MOTION", "emergencyStopAll",
+                        "运动轴停止状态尚未确认", 904, true));
+    CommandResult detectorStopResult = CommandResult::failed(
+        ErrorInfo::make(ErrorCategory::Unknown, "DETECTORS", "emergencyStopAll",
+                        "探测器停止状态尚未确认", 905, true));
+    bool ok() const noexcept { return overall.ok(); }
+};
+
 class DeviceManager final {
 public:
     DeviceManager(HardwareSuite suite,
@@ -132,6 +148,7 @@ public:
     CommandResult runSourceMaintenance(SourceId id, SourceMaintenanceKind kind);
     CommandResult manualXRayOffAll();
     CommandResult emergencyStopAll(const std::string &reason);
+    EmergencyStopSummary emergencyStopAllDetailed(const std::string &reason);
 
     // Manual motion operations (permitted when Idle OR during non-motion acquisition such as Live/DR)
     bool canManualMotionOperate() const;

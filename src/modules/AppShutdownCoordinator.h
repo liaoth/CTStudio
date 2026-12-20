@@ -32,7 +32,8 @@ class ImageModule;
 
 struct ExitHardwareStopReport {
     bool hardwareStoppedOk() const noexcept {
-        return emergencyStopResult.ok() && beamOffResult.ok() && motionStopResult.ok();
+        return emergencyStopResult.ok() && beamOffResult.ok() &&
+               motionStopResult.ok() && detectorStopResult.ok();
     }
     bool workersFinishedOk() const noexcept {
         return acquisitionWorkerFinished && detectorDirectWorkerFinished;
@@ -40,9 +41,18 @@ struct ExitHardwareStopReport {
     bool ok() const noexcept {
         return hardwareStoppedOk() && workersFinishedOk();
     }
-    acq::CommandResult emergencyStopResult = acq::CommandResult::success();
-    acq::CommandResult beamOffResult = acq::CommandResult::success();
-    acq::CommandResult motionStopResult = acq::CommandResult::success();
+    acq::CommandResult emergencyStopResult = acq::CommandResult::failed(
+        acq::ErrorInfo::make(acq::ErrorCategory::Unknown, "SYSTEM", "emergencyStopAll",
+                             "停机状态尚未确认", 999, true));
+    acq::CommandResult beamOffResult = acq::CommandResult::failed(
+        acq::ErrorInfo::make(acq::ErrorCategory::Unknown, "ALL_SOURCES", "emergencyStopAll",
+                             "射线源关束状态尚未确认", 903, true));
+    acq::CommandResult motionStopResult = acq::CommandResult::failed(
+        acq::ErrorInfo::make(acq::ErrorCategory::Unknown, "MOTION", "emergencyStopAll",
+                             "运动轴停止状态尚未确认", 904, true));
+    acq::CommandResult detectorStopResult = acq::CommandResult::failed(
+        acq::ErrorInfo::make(acq::ErrorCategory::Unknown, "DETECTORS", "emergencyStopAll",
+                             "探测器停止状态尚未确认", 905, true));
     bool acquisitionWorkerFinished = true;
     bool detectorDirectWorkerFinished = true;
     std::string unfinishedTasksDetail;
@@ -139,11 +149,13 @@ private:
     };
 
     void reapFinishedWorkersNonBlocking();
+    bool hasLiveBackgroundWorkers() const;
     void startHardwareStopIfNeeded(bool wasRunning);
     void handleExitCanceledOnUiThread();
     void onEarlyHardwareFailureOnUiThread(std::uint64_t stopGen, ExitHardwareStopReport report);
     void onHardwareStopCompletedOnUiThread(std::uint64_t stopGen, ExitHardwareStopReport report);
     void finalizeStopReportOnUiThread(const ExitHardwareStopReport &report);
+    void commitVerifiedExitOnUiThread();
 
     acq::AcquisitionRuntime &runtime_;
     DeviceModule *devices_ = nullptr;
@@ -166,6 +178,7 @@ private:
     std::uint64_t alertedStopGen_ = 0;
     bool discardRequested_ = false;
     bool drainImageRuntime_ = true;
+    bool deferredVerifiedExitPending_ = false;
     QPointer<QWidget> winGuard_;
     ShowSafetyAlertFn showSafetyAlert_;
     FinishExitFn finishExit_;

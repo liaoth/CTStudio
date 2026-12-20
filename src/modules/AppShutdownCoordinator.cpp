@@ -41,6 +41,15 @@ void AppShutdownCoordinator::reapFinishedWorkersNonBlocking() {
     }
 }
 
+bool AppShutdownCoordinator::hasLiveBackgroundWorkers() const {
+    for (const auto &slot : workers_) {
+        if (!slot.finished || !slot.finished->load(std::memory_order_acquire)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void AppShutdownCoordinator::waitForBackgroundWorkers() {
     for (auto &slot : workers_) {
         if (slot.thread.joinable() && slot.thread.get_id() != std::this_thread::get_id()) {
@@ -133,39 +142,26 @@ void AppShutdownCoordinator::startHardwareStopIfNeeded(bool wasRunning) {
     WorkerSlot slot;
     auto finishedFlag = slot.finished;
     slot.thread = std::thread([this, alive, finishedFlag, stopGen, wasRunning, acqTimeout, detTimeout]() {
+        // Round 6 P0: Capture authoritative per-subsystem stop truth directly from
+        // DeviceManager::emergencyStopAllDetailed() so multi-device failures (e.g. beam-off
+        // unconfirmed + mid-session PLC disconnected) NEVER misreport an unconfirmed or
+        // disconnected subsystem as confirmed stopped!
+        const auto stopSummary = runtime_.devices().emergencyStopAllDetailed("Operator closed CTStudio");
         ExitHardwareStopReport report;
-        report.emergencyStopResult = runtime_.devices().emergencyStopAll("Operator closed CTStudio");
-        if (report.emergencyStopResult.ok()) {
-            report.beamOffResult = acq::CommandResult::success();
-            report.motionStopResult = acq::CommandResult::success();
+        report.emergencyStopResult = stopSummary.overall;
+        report.beamOffResult = stopSummary.beamOffResult;
+        report.motionStopResult = stopSummary.motionStopResult;
+        report.detectorStopResult = stopSummary.detectorStopResult;
+
+        if (stopSummary.ok()) {
             if (runtime_.s300().snapshot().maintenanceActive) {
                 (void)runtime_.devices().cancelSourceMaintenance(acq::SourceId::S300);
             }
         } else {
-            // Round 5 P1: Build immediate diagnostic report from non-blocking read-only snapshots
-            // and deliver the safety alert BEFORE any follow-up hardware retry (manualXRayOffAll /
-            // stopAllMotion / cancelSourceMaintenance) so a hung 2nd RPC can NEVER delay alerting!
-            ExitHardwareStopReport earlyReport;
-            earlyReport.emergencyStopResult = report.emergencyStopResult;
-            const auto s300Snap = runtime_.s300().snapshot();
-            const auto s600Snap = runtime_.s600().snapshot();
-            const auto motSnap = runtime_.motionAdapter().snapshot();
-            const bool sourceUnconfirmed =
-                (s300Snap.connection != acq::ConnectionState::Disconnected && !s300Snap.confirmedXRayOff()) ||
-                (s600Snap.connection != acq::ConnectionState::Disconnected && !s600Snap.confirmedXRayOff()) ||
-                report.emergencyStopResult.error.deviceId == "S300" ||
-                report.emergencyStopResult.error.deviceId == "S600" ||
-                report.emergencyStopResult.error.deviceId == "ALL_SOURCES";
-            const bool motionUnconfirmed =
-                (motSnap.connection == acq::ConnectionState::Connected &&
-                 (motSnap.quality != acq::DataQuality::Fresh || !motSnap.allAxesStopped())) ||
-                report.emergencyStopResult.error.deviceId == "MOTION";
-            if (sourceUnconfirmed) {
-                earlyReport.beamOffResult = report.emergencyStopResult;
-            }
-            if (motionUnconfirmed) {
-                earlyReport.motionStopResult = report.emergencyStopResult;
-            }
+            // Round 5 P1 + Round 6 P0: Deliver immediate safety alert using authoritative
+            // per-subsystem results BEFORE any follow-up hardware retry RPCs so a hung 2nd RPC
+            // can NEVER delay alerting!
+            ExitHardwareStopReport earlyReport = report;
             if (runtime_.acquisition().isRunningOrPaused()) {
                 earlyReport.acquisitionWorkerFinished = false;
             }
@@ -320,6 +316,7 @@ void AppShutdownCoordinator::beginExit(QWidget *window,
 void AppShutdownCoordinator::handleExitCanceledOnUiThread() {
     exitIntent_.store(ExitIntent::None, std::memory_order_release);
     discardRequested_ = false;
+    deferredVerifiedExitPending_ = false;
     if (onCanceled_) {
         onCanceled_();
     }
@@ -365,10 +362,15 @@ void AppShutdownCoordinator::onEarlyHardwareFailureOnUiThread(std::uint64_t stop
 void AppShutdownCoordinator::onHardwareStopCompletedOnUiThread(std::uint64_t stopGen,
                                                                ExitHardwareStopReport report) {
     if (stopGen != hwStopGen_) {
-        // Stale winding-down completion from an earlier generation (e.g. a FailedWindingDown stop
-        // superseded by a new independent retry generation): reap finished threads only, never
-        // re-alert, never clear shutdownGate, and never interfere with the active generation!
+        // Stale winding-down completion from an earlier generation: reap finished threads only,
+        // NEVER re-alert and NEVER interfere with an active retry generation!
+        // Round 6 P1: If the newer generation already confirmed safe stop and was deferring
+        // irreversible cleanup/close until all earlier workers exited, commit now!
         reapFinishedWorkersNonBlocking();
+        if (deferredVerifiedExitPending_ && !hasLiveBackgroundWorkers()) {
+            deferredVerifiedExitPending_ = false;
+            commitVerifiedExitOnUiThread();
+        }
         return;
     }
     hwStopPhase_.store(HwStopPhase::Idle, std::memory_order_release);
@@ -434,10 +436,27 @@ void AppShutdownCoordinator::finalizeStopReportOnUiThread(const ExitHardwareStop
         return;
     }
 
+    reapFinishedWorkersNonBlocking();
+    if (hasLiveBackgroundWorkers()) {
+        // Round 6 P1: An earlier winding-down stop worker is still alive! Keep the UI responsive
+        // and defer irreversible discardOnExit() / transient cleanup / window close until every
+        // earlier background stop worker exits so process shutdown never hangs after close().
+        deferredVerifiedExitPending_ = true;
+        if (winGuard_) {
+            winGuard_->setEnabled(true);
+        }
+        return;
+    }
+
+    commitVerifiedExitOnUiThread();
+}
+
+void AppShutdownCoordinator::commitVerifiedExitOnUiThread() {
     exitIntent_.store(ExitIntent::Finalizing, std::memory_order_release);
 
     // P1-1: Commit irreversible save-queue discard and transient memory doc cleanup strictly
-    // ONCE and ONLY AFTER hardware stop feedback confirms beam-off, detector-stop, and motion-stop!
+    // ONCE and ONLY AFTER hardware stop feedback confirms beam-off, detector-stop, motion-stop,
+    // AND every background stop worker has cleanly exited!
     if (discardRequested_ && !discardCommitted_.exchange(true, std::memory_order_acq_rel)) {
         auto &svc = saveService_ ? *saveService_ : acq::ImageSaveService::instance();
         svc.discardOnExit();

@@ -5336,10 +5336,11 @@ TEST(CtAcquisition, Pr10ReviewR2_P0_2_ImmediateCancelKeepsGateAndResponsiveRetry
         EXPECT_TRUE(env.rt->devices().isShutdownGateActive());
         EXPECT_FALSE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
 
-        // Release barrier with FAILURE -> alert MUST still fire, NO auto-close, FaultLocked retained!
+        // Release barrier with FAILURE -> early alert MUST fire immediately, and once the follow-up
+        // diagnostic worker finishes winding down, shutdownGate releases cleanly with NO auto-close!
         releaseStop.set_value();
         const auto dl = SteadyClock::now() + std::chrono::seconds(3);
-        while (!alertShown && SteadyClock::now() < dl) {
+        while ((!alertShown || coordinator.isHardwareStopInFlight()) && SteadyClock::now() < dl) {
             QApplication::processEvents();
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
@@ -5894,14 +5895,16 @@ TEST(CtAcquisition, Pr10ReviewR5_P1_FirstStopFailureAlertsBeforeHungSecondXRayOf
             releaseSecondCallFut.wait();
         }
     });
+
+    QWidget dummyWin;
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr, &svc);
+    // Construct barrier-releasing guard AFTER coordinator so early ASSERT returns release barriers
+    // BEFORE ~AppShutdownCoordinator() joins background threads!
     auto cleanup = qScopeGuard([&]() {
         try { releaseSecondCall.set_value(); } catch (...) {}
         env.rt->s300().setXRayOffHookForTest({});
         env.rt->s300().injectUnconfirmedXRayOff(false);
     });
-
-    QWidget dummyWin;
-    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr, &svc);
 
     int alertCount = 0;
     bool finishCalled = false;
@@ -6001,15 +6004,17 @@ TEST(CtAcquisition, Pr10ReviewR5_P1_ImmediateRetryAfterEarlyAlertIsolatesGenerat
             releaseGen2StopFut.wait();
         }
     });
+
+    QWidget dummyWin;
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr, &svc);
+    // Construct barrier-releasing guard AFTER coordinator so any ASSERT failure releases all
+    // barriers BEFORE ~AppShutdownCoordinator() joins background threads!
     auto cleanup = qScopeGuard([&]() {
         try { releaseGen1Retry.set_value(); } catch (...) {}
         try { releaseGen2Stop.set_value(); } catch (...) {}
         env.rt->s300().setXRayOffHookForTest({});
         env.rt->s300().injectUnconfirmedXRayOff(false);
     });
-
-    QWidget dummyWin;
-    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr, &svc);
 
     int alertCount = 0;
     bool finishCalled = false;
@@ -6085,6 +6090,218 @@ TEST(CtAcquisition, Pr10ReviewR5_P1_ImmediateRetryAfterEarlyAlertIsolatesGenerat
     EXPECT_TRUE(coordinator.isShutdownVerified());
     EXPECT_TRUE(svc.discarding());
     EXPECT_EQ(coordinator.discardCommitCount(), 1);
+}
+
+TEST(CtAcquisition, Pr10ReviewR6_P0_MultiDeviceFailureReportsBothBeamOffAndPlcDisconnectWithoutFalseConfirmed) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+    ASSERT_TRUE(env.rt->devices().jogAxisStart(AxisId::TX, +1, 5.0).ok());
+
+    constexpr quint64 GiB = 1ULL << 30;
+    ImageSaveService svc(64);
+    svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
+
+    // Simultaneously inject S300 beam-off failure AND mid-session PLC disconnect!
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+    ASSERT_TRUE(env.rt->motionAdapter().disconnect().ok());
+
+    QWidget dummyWin;
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, nullptr, &svc);
+    auto cleanup = qScopeGuard([&]() {
+        env.rt->s300().injectUnconfirmedXRayOff(false);
+    });
+
+    int alertCount = 0;
+    bool finishCalled = false;
+    ct::ExitHardwareStopReport alertReport;
+
+    coordinator.beginExit(
+        &dummyWin,
+        false,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &rep) {
+            ++alertCount;
+            alertReport = rep;
+        },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (alertCount == 0 && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_EQ(alertCount, 1);
+    EXPECT_FALSE(alertReport.emergencyStopResult.ok());
+    // BOTH subsystems MUST report failure with their distinct reasons — NEVER Confirmed OFF / Confirmed Stopped!
+    EXPECT_FALSE(alertReport.beamOffResult.ok());
+    EXPECT_FALSE(alertReport.beamOffResult.error.message.empty());
+    EXPECT_FALSE(alertReport.motionStopResult.ok());
+    EXPECT_FALSE(alertReport.motionStopResult.error.message.empty());
+    EXPECT_NE(alertReport.beamOffResult.error.message, alertReport.motionStopResult.error.message);
+
+    const QString beamStatusText = alertReport.beamOffResult.ok()
+        ? QStringLiteral("Confirmed OFF")
+        : QString::fromUtf8(alertReport.beamOffResult.error.message.c_str());
+    const QString motionStatusText = alertReport.motionStopResult.ok()
+        ? QStringLiteral("Confirmed Stopped")
+        : QString::fromUtf8(alertReport.motionStopResult.error.message.c_str());
+    EXPECT_NE(beamStatusText, QStringLiteral("Confirmed OFF"));
+    EXPECT_NE(motionStatusText, QStringLiteral("Confirmed Stopped"));
+
+    EXPECT_FALSE(finishCalled);
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 0);
+    EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+}
+
+TEST(CtAcquisition, Pr10ReviewR6_P1_NewGenerationFinishingBeforeOldWorkerDefersExitUntilDrain) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    ASSERT_TRUE(env.rt->devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp).ok());
+    ASSERT_TRUE(env.rt->devices().manualSourceXRayOn(SourceId::S300).ok());
+
+    workbench::ApplicationInfo appInfo{QStringLiteral("CTStudioTest"), QStringLiteral("CTStudioTest"),
+                                       QStringLiteral("CTStudioTest"), QStringLiteral("1.0")};
+    workbench::WorkbenchShell shell(appInfo);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+
+    QImage sample(32, 32, QImage::Format_Grayscale16);
+    sample.fill(2048);
+    ASSERT_FALSE(images.openInMemoryResultImage(sample, QStringLiteral("ReverseBarrierDoc")).isEmpty());
+    ASSERT_TRUE(images.hasDirtyDocuments());
+
+    constexpr quint64 GiB = 1ULL << 30;
+    ImageSaveService svc(64);
+    svc.setMemoryReader([]() { return SystemMemoryInfo{32 * GiB, 16 * GiB}; });
+
+    env.rt->s300().injectUnconfirmedXRayOff(true);
+
+    std::atomic<int> xrayOffCallCount{0};
+    std::promise<void> gen1RetryEntered;
+    auto gen1RetryEnteredFut = gen1RetryEntered.get_future();
+    std::promise<void> releaseGen1Retry;
+    auto releaseGen1RetryFut = releaseGen1Retry.get_future().share();
+
+    std::promise<void> gen2StopEntered;
+    auto gen2StopEnteredFut = gen2StopEntered.get_future();
+    std::promise<void> releaseGen2Stop;
+    auto releaseGen2StopFut = releaseGen2Stop.get_future().share();
+
+    std::atomic<bool> gen1Signaled{false};
+    std::atomic<bool> gen2Signaled{false};
+
+    env.rt->s300().setXRayOffHookForTest([&]() {
+        const int n = xrayOffCallCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+        if (n == 2) {
+            if (!gen1Signaled.exchange(true, std::memory_order_acq_rel)) {
+                gen1RetryEntered.set_value();
+            }
+            releaseGen1RetryFut.wait();
+        } else if (n == 3) {
+            if (!gen2Signaled.exchange(true, std::memory_order_acq_rel)) {
+                gen2StopEntered.set_value();
+            }
+            releaseGen2StopFut.wait();
+        }
+    });
+
+    ct::AppShutdownCoordinator coordinator(*env.rt, nullptr, &images, &svc);
+    // Construct barrier-releasing guard AFTER coordinator so early ASSERT returns release barriers
+    // BEFORE ~AppShutdownCoordinator() joins background threads!
+    auto cleanup = qScopeGuard([&]() {
+        try { releaseGen1Retry.set_value(); } catch (...) {}
+        try { releaseGen2Stop.set_value(); } catch (...) {}
+        env.rt->s300().setXRayOffHookForTest({});
+        env.rt->s300().injectUnconfirmedXRayOff(false);
+    });
+
+    int alertCount = 0;
+    bool finishCalled = false;
+
+    // Gen 1 fails beam-off -> early alert fires while Gen 1 stays blocked on gen1Retry barrier
+    coordinator.beginExit(
+        shell.window(),
+        false,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &) { ++alertCount; },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+
+    ASSERT_EQ(gen1RetryEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (alertCount == 0 && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_EQ(alertCount, 1);
+
+    // Clear fault and immediately retry (Gen 2) while Gen 1 is STILL blocked
+    env.rt->s300().injectUnconfirmedXRayOff(false);
+    coordinator.beginExit(
+        shell.window(),
+        false,
+        [](bool &discard) {
+            discard = true;
+            return true;
+        },
+        [&](const ct::ExitHardwareStopReport &) { ++alertCount; },
+        [&]() { finishCalled = true; },
+        {},
+        /*drainImageRuntime=*/false);
+    ASSERT_EQ(gen2StopEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+    // REVERSE ORDER: Release Gen 2 FIRST while Gen 1 is STILL blocked on its barrier!
+    releaseGen2Stop.set_value();
+    for (int i = 0; i < 30; ++i) {
+        QApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    // While Gen 1 is still alive: UI MUST stay responsive, NO irreversible discard/cleanup/close yet!
+    EXPECT_TRUE(shell.window()->isEnabled());
+    EXPECT_EQ(alertCount, 1);
+    EXPECT_FALSE(finishCalled);
+    EXPECT_FALSE(coordinator.isShutdownVerified());
+    EXPECT_FALSE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 0);
+    EXPECT_TRUE(images.hasDirtyDocuments());
+
+    // Now release Gen 1 -> Gen 1 drains without duplicate alert, and deferred verified exit commits ONCE!
+    releaseGen1Retry.set_value();
+    {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!finishCalled && SteadyClock::now() < dl) {
+            QApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    EXPECT_EQ(alertCount, 1);
+    EXPECT_TRUE(finishCalled);
+    EXPECT_TRUE(coordinator.isShutdownVerified());
+    EXPECT_TRUE(svc.discarding());
+    EXPECT_EQ(coordinator.discardCommitCount(), 1);
+    EXPECT_FALSE(images.hasDirtyDocuments());
+
+    QElapsedTimer joinTimer;
+    joinTimer.start();
+    coordinator.waitForBackgroundWorkers();
+    EXPECT_LT(joinTimer.elapsed(), 200);
 }
 
 } // namespace
