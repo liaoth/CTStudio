@@ -6,7 +6,7 @@
 // Moving or floating never reloads the image.
 
 #include "ui/components/ImageCanvas.h"
-#include "ImageHistoryStack.h"
+#include "imaging/ImageHistoryStack.h"
 #include "imaging/DisplayPreparationService.h"
 #include "imaging/ImageBuffer.h"
 #include "imaging/ImageDocument.h"

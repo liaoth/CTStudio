@@ -1,5 +1,11 @@
 # 测试登记
 
+## 2026-12-21 架构整理 PR 2（CtImageCodec 按格式拆分、ImageHistoryStack 归属规整与 ImageModule 瘦身去重）
+
+- Release 全量构建（`out/build/windows-msvc-release`，MSVC 14.44 + Qt 6.11.0，零报错）通过。
+- Release 全量 CTest **9/9 通过**：`CtAutoExposure`（49.45 s）、`WorkbenchKit`（1.20 s）、`CtMigration`（19.72 s）、`CtOpcMotion`（113.32 s）、`CtAcquisition`（66.47 s）、`CtImageProcessing`（7.73 s）、`CtImagePipeline`（Windows 原生窗口，28.35 s）、`CtVisual`（Windows 原生窗口，72.49 s）、`CtPluginHost`（2.66 s）。
+- `python tools/check-repository.py`（已将 `ImageModuleCloseGuard.cpp` 与 `EmptyWorkspaceGuideWidget.cpp` 纳入零裸中文门禁，664 文件 / 261 SVG）与 `git diff --check` 0 报错。
+
 ## 2026-12-21 架构整理 PR 1（永久护栏、DomainTypes 拆分、跨文件去重与 CMake/DLL 解耦）
 
 - Release 全量构建（`out/build/windows-msvc-release`，MSVC 14.44 + Qt 6.11.0，150/150 目标零报错）通过，`CopyRuntimeDlls.cmake` 在构建目录自动补齐 `open62541.dll`、`libcrypto-3-x64.dll`、`libssl-3-x64.dll`。

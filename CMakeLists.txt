@@ -348,9 +348,17 @@ target_link_libraries(ct_logging INTERFACE WorkbenchCore)
 # Widget-Free CT Image I/O Layer (Qt6::Gui + ZLIB only; no Qt6::Widgets!)
 # ---------------------------------------------------------------------------
 add_library(ct_image_io STATIC
+    src/io/ImageDataDescriptor.h
+    src/io/ImageCodecRegistry.h
     src/io/ImageCodecRegistry.cpp
+    src/io/CtImageCodecInternal.h
+    src/io/CtImageCodec.h
     src/io/CtImageCodec.cpp
-    src/io/CtImageCodec.h)
+    src/io/DicomCodec.cpp
+    src/io/NiftiCodec.cpp
+    src/io/MetaImageCodec.cpp
+    src/io/TiffCodec.cpp
+    src/io/RawBinaryCodec.cpp)
 target_include_directories(ct_image_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_io PUBLIC Qt6::Gui PRIVATE ZLIB::ZLIB)
 if(CT_HAVE_ITK_BACKEND)
@@ -439,6 +447,7 @@ set_target_properties(ct_image_processing PROPERTIES DEBUG_POSTFIX "")
 # NO Qt6::Widgets, NO ADS, NO hardware SDK dependencies!
 # ---------------------------------------------------------------------------
 add_library(ct_image_pipeline STATIC
+    src/imaging/ImageHistoryStack.h
     src/imaging/ImageBuffer.h
     src/imaging/ImageBuffer.cpp
     src/imaging/ImageDocument.h
@@ -605,7 +614,6 @@ endif()
 ct_enable_utf8(ct_app_foundation)
 
 add_library(ct_image_core STATIC
-    src/ImageHistoryStack.h
     src/TestImages.cpp
     src/TestImages.h
     # Image Canvas, Viewports, Save/Raw Dialogs & ImageWindow
@@ -721,10 +729,13 @@ add_library(ct_application_modules STATIC
     src/modules/ModuleHelpers.h
     src/modules/RibbonBuilder.cpp
     src/modules/ImageModule.cpp
+    src/modules/ImageModuleCloseGuard.cpp
     src/modules/DeviceModule.cpp
     src/modules/LogAndSettingsModules.cpp
     src/modules/AppShutdownCoordinator.h
     src/modules/AppShutdownCoordinator.cpp
+    src/ui/components/EmptyWorkspaceGuideWidget.h
+    src/ui/components/EmptyWorkspaceGuideWidget.cpp
     src/ui/components/LogPanel.cpp
     src/ui/components/LogPanel.h
     src/ui/layouts/WorkspaceLayout.cpp

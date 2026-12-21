@@ -11,7 +11,9 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <thread>
+#include <utility>
 
 class QAction;
 class QLockFile;
@@ -24,6 +26,7 @@ class AcquisitionRuntime;
 }
 
 class ImageWindow;
+struct BatchTaskHooks;
 class FileExplorerPanel;
 class FilterParameterDialog;
 class MetrologySettingsDialog;
@@ -112,6 +115,9 @@ public:
 
 private:
     QString nextId();
+    BatchTaskHooks makeBatchTaskHooks();
+    std::optional<std::pair<double, double>> computeSequenceRange(ImageWindow *target) const;
+    void saveWorkingImageWithStatus(ImageWindow *image);
     void closeOtherImages(const QString &keepId);
     void buildImageRibbon(workbench::WorkbenchContext &context);
     void runDocumentCloseGuard(const workbench::DocumentCloseRequest &request,

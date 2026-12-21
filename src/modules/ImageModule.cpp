@@ -1,7 +1,3 @@
-#include <QPromise>
-#include <QFutureWatcher>
-#include <QThreadPool>
-#include "ui/dialogs/BatchStudio.h"
 #include "CtModules.h"
 #include "modules/ModuleHelpers.h"
 
@@ -10,14 +6,13 @@
 #include "TestImages.h"
 #include "imaging/ImageDocument.h"
 #include "io/CtImageCodec.h"
+#include "ui/components/EmptyWorkspaceGuideWidget.h"
 #include "ui/components/FileExplorerPanel.h"
-#include "ui/components/UiPrimitives.h"
 #include "ui/dialogs/AdvancedImageDialogs.h"
+#include "ui/dialogs/BatchStudio.h"
 #include "ui/dialogs/DisplayAnalysisDialogs.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/RawImportDialog.h"
-#include "ui/dialogs/UnsavedDocumentsDialog.h"
-#include "ui/theme/IconManager.h"
 #include "ui/viewport/IImageViewportRenderer.h"
 #include "ui/windows/ImageWindow.h"
 
@@ -25,369 +20,26 @@
 
 #include <QAction>
 #include <QApplication>
-#include <QBoxLayout>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDesktopServices>
-#include <QEvent>
 #include <QFileInfo>
-#include <QFrame>
-#include <QHBoxLayout>
+#include <QFutureWatcher>
 #include <QJsonObject>
-#include <QLabel>
 #include <QLayout>
 #include <QMenu>
-#include <QMessageBox>
 #include <QOpenGLWidget>
-#include <QPushButton>
-#include <QResizeEvent>
-#include <QScopedValueRollback>
-#include <QScrollArea>
-#include <QScrollBar>
-#include <QSet>
+#include <QPromise>
+#include <QThreadPool>
 #include <QTimer>
-#include <QToolButton>
 #include <QUrl>
-#include <QVBoxLayout>
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <utility>
 
 namespace ct {
-namespace {
-
-class EmptyWorkspaceGuideWidget final : public QWidget {
-public:
-    EmptyWorkspaceGuideWidget(workbench::WorkbenchShell &shell,
-                              std::weak_ptr<bool> weakAlive,
-                              QWidget *parent = nullptr)
-        : QWidget(parent) {
-        setObjectName(QStringLiteral("EmptyWorkspaceGuide"));
-        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-
-        auto *rootLay = new QVBoxLayout(this);
-        rootLay->setContentsMargins(0, 0, 0, 0);
-        rootLay->setSpacing(0);
-
-        scroll_ = new QScrollArea(this);
-        scroll_->setObjectName(QStringLiteral("EmptyWorkspaceScroll"));
-        scroll_->setFrameShape(QFrame::NoFrame);
-        scroll_->setWidgetResizable(true);
-        scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-        scroll_->viewport()->installEventFilter(this);
-        rootLay->addWidget(scroll_);
-
-        auto *canvas = new QWidget(scroll_);
-        canvas->setObjectName(QStringLiteral("EmptyWorkspaceGuide"));
-        outerLay_ = new QVBoxLayout(canvas);
-        outerLay_->setContentsMargins(24, 24, 24, 24);
-        outerLay_->addStretch(1);
-
-        centerRow_ = new QHBoxLayout;
-        centerRow_->setSpacing(0);
-        centerRow_->addStretch(1);
-
-        box_ = new QFrame(canvas);
-        box_->setObjectName(QStringLiteral("EmptyWorkspaceBox"));
-        box_->setMinimumWidth(0);
-        box_->setMaximumWidth(580);
-        box_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-
-        boxLay_ = new QVBoxLayout(box_);
-        boxLay_->setContentsMargins(28, 24, 28, 24);
-        boxLay_->setSpacing(12);
-
-        heroIcon_ = new QToolButton(box_);
-        heroIcon_->setObjectName(QStringLiteral("EmptyWorkspaceHeroIcon"));
-        heroIcon_->setFocusPolicy(Qt::NoFocus);
-        heroIcon_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        heroIcon_->setAutoRaise(true);
-        heroIcon_->setFixedSize(48, 48);
-        heroIcon_->setIconSize(QSize(32, 32));
-        IconManager::instance().bind(heroIcon_, QStringLiteral("image"), 32);
-        boxLay_->addWidget(heroIcon_, 0, Qt::AlignHCenter);
-
-        guideTitle_ = new QLabel(box_);
-        guideTitle_->setObjectName(QStringLiteral("EmptyWorkspaceTitle"));
-        guideTitle_->setAlignment(Qt::AlignCenter);
-        guideTitle_->setWordWrap(true);
-        guideTitle_->setMinimumWidth(0);
-        guideTitle_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-        boxLay_->addWidget(guideTitle_);
-
-        guideHint_ = new QLabel(box_);
-        guideHint_->setObjectName(QStringLiteral("EmptyWorkspaceHint"));
-        guideHint_->setAlignment(Qt::AlignCenter);
-        guideHint_->setWordWrap(true);
-        guideHint_->setMinimumWidth(0);
-        guideHint_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-        boxLay_->addWidget(guideHint_);
-
-        btnLayout_ = new QBoxLayout(QBoxLayout::LeftToRight);
-        btnLayout_->setContentsMargins(0, 0, 0, 0);
-        btnLayout_->setSpacing(10);
-        btnLayout_->setAlignment(Qt::AlignHCenter);
-
-        QPointer<workbench::WorkbenchShell> shellPtr(&shell);
-        auto makeActionButton = [&](const QString &objName,
-                                    const QString &iconName,
-                                    const char *variant,
-                                    const QString &cmdId) {
-            auto *btn = new QPushButton(box_);
-            btn->setObjectName(objName);
-            btn->setProperty("variant", QString::fromLatin1(variant));
-            btn->setMinimumWidth(0);
-            btn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-            IconManager::instance().bind(btn, iconName, 16);
-            QObject::connect(btn, &QPushButton::clicked, box_, [weakAlive, shellPtr, cmdId]() {
-                const auto guard = weakAlive.lock();
-                if (guard && *guard && shellPtr) {
-                    shellPtr->commands().execute(cmdId);
-                }
-            });
-            btnLayout_->addWidget(btn);
-            return btn;
-        };
-
-        openBtn_ = makeActionButton(QStringLiteral("EmptyGuideOpenBtn"),
-                                    QStringLiteral("open"), "primary",
-                                    QStringLiteral("ct.image.open"));
-        rawBtn_ = makeActionButton(QStringLiteral("EmptyGuideRawBtn"),
-                                   QStringLiteral("document_table"), "secondary",
-                                   QStringLiteral("ct.image.open_raw"));
-        demoBtn_ = makeActionButton(QStringLiteral("EmptyGuideDemoBtn"),
-                                    QStringLiteral("image"), "secondary",
-                                    QStringLiteral("ct.image.demo"));
-        boxLay_->addLayout(btnLayout_);
-
-        centerRow_->addWidget(box_);
-        centerRow_->addStretch(1);
-        outerLay_->addLayout(centerRow_);
-        outerLay_->addStretch(1);
-
-        scroll_->setWidget(canvas);
-        updateResponsiveLayout();
-    }
-
-protected:
-    void resizeEvent(QResizeEvent *event) override {
-        QWidget::resizeEvent(event);
-        updateResponsiveLayout();
-    }
-
-    bool event(QEvent *ev) override {
-        const bool handled = QWidget::event(ev);
-        if (ev && (ev->type() == QEvent::Show ||
-                   ev->type() == QEvent::FontChange ||
-                   ev->type() == QEvent::StyleChange ||
-                   ev->type() == QEvent::LanguageChange)) {
-            updateResponsiveLayout();
-        }
-        return handled;
-    }
-
-    bool eventFilter(QObject *watched, QEvent *ev) override {
-        if (scroll_ && watched == scroll_->viewport() && ev &&
-            (ev->type() == QEvent::Resize || ev->type() == QEvent::Show)) {
-            updateResponsiveLayout();
-        }
-        return QWidget::eventFilter(watched, ev);
-    }
-
-private:
-    void updateResponsiveLayout() {
-        if (updating_ || !scroll_ || !box_ || !btnLayout_) return;
-        QScopedValueRollback<bool> guard(updating_, true);
-
-        const QString titleText = QCoreApplication::translate("CtStudio", "CTStudio Workspace");
-        const QString hintText = QCoreApplication::translate(
-            "CtStudio",
-            "Drag and drop DICOM / TIFF / PNG / RAW images here to inspect and analyze");
-        const QString openText = QCoreApplication::translate("CtStudio", "Open Image");
-        const QString openTip = QCoreApplication::translate("CtStudio", "Open Image (Ctrl+O)");
-        const QString rawText = QCoreApplication::translate("CtStudio", "Import RAW");
-        const QString demoText = QCoreApplication::translate("CtStudio", "Open Samples");
-
-        guideHint_->setToolTip(hintText);
-        ui::setTextIfChanged(guideHint_, hintText);
-        box_->setToolTip(hintText);
-        openBtn_->setToolTip(openTip);
-        rawBtn_->setToolTip(rawText);
-        demoBtn_->setToolTip(demoText);
-        openBtn_->setAccessibleName(openText);
-        rawBtn_->setAccessibleName(rawText);
-        demoBtn_->setAccessibleName(demoText);
-
-        const int viewW = (scroll_->viewport() && scroll_->viewport()->width() > 0)
-                              ? scroll_->viewport()->width()
-                              : width();
-        const int viewH = (scroll_->viewport() && scroll_->viewport()->height() > 0)
-                              ? scroll_->viewport()->height()
-                              : height();
-        const int effW = viewW > 0 ? viewW : 400;
-        const int effH = viewH > 0 ? viewH : 400;
-
-        openBtn_->ensurePolished();
-        rawBtn_->ensurePolished();
-        demoBtn_->ensurePolished();
-        const int openTxtW = openBtn_->fontMetrics().horizontalAdvance(openText);
-        const int rawTxtW = rawBtn_->fontMetrics().horizontalAdvance(rawText);
-        const int demoTxtW = demoBtn_->fontMetrics().horizontalAdvance(demoText);
-        const int relaxedRowNeeded =
-            (openTxtW + 52) + (rawTxtW + 52) + (demoTxtW + 52) + 20 + 56 + 48;
-        const int snugRowNeeded =
-            (openTxtW + 40) + (rawTxtW + 40) + (demoTxtW + 40) + 12 + 24 + 16 + 4;
-
-        const bool wideHorizontal = (effW >= snugRowNeeded);
-        const bool snugHorizontal = (wideHorizontal && effW < relaxedRowNeeded);
-        const bool compact = (effW < 360) || snugHorizontal;
-        const bool ultraCompact = (effW < 260);
-
-        if (ultraCompact) {
-            outerLay_->setContentsMargins(4, 8, 4, 8);
-            boxLay_->setContentsMargins(6, 10, 6, 10);
-            boxLay_->setSpacing(6);
-        } else if (snugHorizontal) {
-            outerLay_->setContentsMargins(8, 16, 8, 16);
-            boxLay_->setContentsMargins(12, 18, 12, 18);
-            boxLay_->setSpacing(10);
-        } else if (compact) {
-            outerLay_->setContentsMargins(10, 14, 10, 14);
-            boxLay_->setContentsMargins(12, 16, 12, 16);
-            boxLay_->setSpacing(8);
-        } else {
-            outerLay_->setContentsMargins(24, 24, 24, 24);
-            boxLay_->setContentsMargins(28, 24, 28, 24);
-            boxLay_->setSpacing(12);
-        }
-
-        if (box_->property("compactGuide").toBool() != compact) {
-            box_->setProperty("compactGuide", compact);
-            ui::repolishWidget(box_);
-            ui::repolishWidget(guideTitle_);
-            ui::repolishWidget(guideHint_);
-            for (auto *btn : {openBtn_, rawBtn_, demoBtn_}) {
-                ui::repolishWidget(btn);
-            }
-        }
-
-        if (compact || effW <= 620) {
-            centerRow_->setStretch(0, 0);
-            centerRow_->setStretch(1, 1);
-            centerRow_->setStretch(2, 0);
-        } else {
-            centerRow_->setStretch(0, 1);
-            centerRow_->setStretch(1, 0);
-            centerRow_->setStretch(2, 1);
-        }
-
-        const auto om = outerLay_->contentsMargins();
-        const auto bm = boxLay_->contentsMargins();
-        const int outerLR = om.left() + om.right();
-        const int boxLR = bm.left() + bm.right() + 2;
-        const int cardMaxW = wideHorizontal ? std::max(580, relaxedRowNeeded - 48)
-                                            : std::max(60, effW - outerLR);
-        const int actualBoxW = std::min(cardMaxW, std::max(60, effW - outerLR));
-        box_->setMinimumWidth(wideHorizontal ? actualBoxW : 0);
-        box_->setMaximumWidth(cardMaxW);
-        const int innerW = std::max(36, actualBoxW - boxLR - 2);
-
-        guideTitle_->setMaximumWidth(innerW);
-        guideTitle_->setToolTip(titleText);
-        QString displayTitle = titleText;
-        guideTitle_->ensurePolished();
-        const QFontMetrics titleFm = guideTitle_->fontMetrics();
-        if (ultraCompact) {
-            const QStringList tokens = titleText.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-            for (const QString &tok : tokens) {
-                if (titleFm.horizontalAdvance(tok) > innerW) {
-                    displayTitle = titleFm.elidedText(titleText, Qt::ElideRight, innerW);
-                    break;
-                }
-            }
-        }
-        ui::setTextIfChanged(guideTitle_, displayTitle);
-        const int titleH = guideTitle_->hasHeightForWidth()
-                               ? guideTitle_->heightForWidth(innerW)
-                               : titleFm.height();
-        guideTitle_->setMinimumHeight(titleH + 4);
-
-        guideHint_->setMaximumWidth(innerW);
-        guideHint_->ensurePolished();
-        const int hintMeasureW = std::max(36, innerW - 8);
-        const int hintH = guideHint_->hasHeightForWidth()
-                              ? guideHint_->heightForWidth(hintMeasureW)
-                              : guideHint_->fontMetrics().height();
-
-        if (wideHorizontal) {
-            btnLayout_->setDirection(QBoxLayout::LeftToRight);
-            btnLayout_->setSpacing(snugHorizontal ? 6 : 10);
-            btnLayout_->setAlignment(Qt::AlignHCenter);
-            for (const auto &[btn, txt] : {std::pair{openBtn_, openText},
-                                           std::pair{rawBtn_, rawText},
-                                           std::pair{demoBtn_, demoText}}) {
-                btn->setMaximumWidth(QWIDGETSIZE_MAX);
-                btn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-                ui::setTextIfChanged(btn, txt);
-            }
-        } else {
-            btnLayout_->setDirection(QBoxLayout::TopToBottom);
-            btnLayout_->setSpacing(ultraCompact ? 6 : 8);
-            btnLayout_->setAlignment(Qt::AlignTop);
-            const int chromeW = compact ? 38 : 52;
-            const int textBudget = innerW - chromeW;
-            for (const auto &[btn, txt] : {std::pair{openBtn_, openText},
-                                           std::pair{rawBtn_, rawText},
-                                           std::pair{demoBtn_, demoText}}) {
-                btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-                btn->setMaximumWidth(innerW);
-                const QFontMetrics fm = btn->fontMetrics();
-                if (fm.horizontalAdvance(txt) <= textBudget) {
-                    ui::setTextIfChanged(btn, txt);
-                } else if (textBudget >= 24) {
-                    ui::setTextIfChanged(btn, fm.elidedText(txt, Qt::ElideRight, textBudget));
-                } else {
-                    ui::setTextIfChanged(btn, QString());
-                }
-            }
-        }
-
-        const int outerTB = om.top() + om.bottom();
-        const int boxTB = bm.top() + bm.bottom() + 2;
-        const int rowGap = boxLay_->spacing();
-        const int oneBtnH = std::max(30, openBtn_->sizeHint().height());
-        const int btnBlockH = wideHorizontal
-                                  ? oneBtnH
-                                  : (3 * oneBtnH + 2 * btnLayout_->spacing());
-        int usedH = outerTB + boxTB + (titleH + 4) + btnBlockH + rowGap;
-        const bool showHint = !ultraCompact && effW >= 360 && effH >= 320 &&
-                              (usedH + hintH + 8 + rowGap <= effH);
-        if (showHint) {
-            usedH += hintH + 8 + rowGap;
-        }
-        const bool showIcon = !ultraCompact && effH >= 280 &&
-                              (usedH + 48 + rowGap <= effH);
-        guideHint_->setMinimumHeight(showHint ? (hintH + 8) : 0);
-        guideHint_->setVisible(showHint);
-        heroIcon_->setVisible(showIcon);
-    }
-
-    QScrollArea *scroll_ = nullptr;
-    QVBoxLayout *outerLay_ = nullptr;
-    QHBoxLayout *centerRow_ = nullptr;
-    QFrame *box_ = nullptr;
-    QVBoxLayout *boxLay_ = nullptr;
-    QToolButton *heroIcon_ = nullptr;
-    QLabel *guideTitle_ = nullptr;
-    QLabel *guideHint_ = nullptr;
-    QBoxLayout *btnLayout_ = nullptr;
-    QPushButton *openBtn_ = nullptr;
-    QPushButton *rawBtn_ = nullptr;
-    QPushButton *demoBtn_ = nullptr;
-    bool updating_ = false;
-};
-
-} // namespace
 
 using workbench::CommandPlacement;
 using workbench::DockLocation;
@@ -422,6 +74,62 @@ QString ImageModule::nextId() {
     do { id = QStringLiteral("image.%1").arg(++nextSequence_); }
     while (shell_.documentIds().contains(id));
     return id;
+}
+
+BatchTaskHooks ImageModule::makeBatchTaskHooks() {
+    BatchTaskHooks hooks;
+    auto alive = alive_;
+    hooks.beginTask = [this, alive](const QString &title, int pct, std::function<void()> onCancel) {
+        return *alive ? shell_.beginTask(title, pct, std::move(onCancel)) : 0;
+    };
+    hooks.updateTask = [this, alive](int tid, int pct, const QString &detail) {
+        if (*alive) shell_.updateTask(tid, pct, detail);
+    };
+    hooks.finishTask = [this, alive](int tid) {
+        if (*alive) shell_.finishTask(tid);
+    };
+    hooks.openInMainWindow = [this, alive](const QString &path) {
+        if (*alive) openFile(path);
+    };
+    return hooks;
+}
+
+std::optional<std::pair<double, double>> ImageModule::computeSequenceRange(ImageWindow *target) const {
+    QString targetSeries;
+    if (target && target->canvas() && target->canvas()->activeBuffer().native) {
+        targetSeries = target->canvas()->activeBuffer().native->series;
+    }
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -std::numeric_limits<double>::infinity();
+    for (const auto &docId : shell_.documentIds()) {
+        auto *w = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId));
+        if (!w || !w->hasImage() || !w->canvas()) continue;
+        const auto &buf = w->canvas()->activeBuffer();
+        if (auto d = buf.native; d && d->finite > 0) {
+            if (!targetSeries.isEmpty() && !d->series.isEmpty() && d->series != targetSeries) continue;
+            lo = std::min(lo, d->low);
+            hi = std::max(hi, d->high);
+        } else if (const auto st = w->canvas()->frameStats(); st.valid) {
+            lo = std::min(lo, st.minVal);
+            hi = std::max(hi, st.maxVal);
+        }
+    }
+    if (!std::isfinite(lo) || !std::isfinite(hi)) return std::nullopt;
+    return std::make_pair(lo, hi);
+}
+
+void ImageModule::saveWorkingImageWithStatus(ImageWindow *image) {
+    if (!image) return;
+    image->saveWorkingInteractiveAsync([this, alive = alive_](bool saved, bool canceled, const QString &err) {
+        if (!*alive || canceled) return;
+        if (saved) {
+            detail::reportModuleStatus(
+                shell_, QCoreApplication::translate("CtStudio", "Working image saved losslessly and verified"));
+        } else if (!err.isEmpty()) {
+            detail::reportModuleStatus(
+                shell_, QCoreApplication::translate("CtStudio", "Failed to save image: %1").arg(err), true);
+        }
+    });
 }
 
 ImageWindow *ImageModule::activeImage() const {
@@ -804,33 +512,14 @@ void ImageModule::ensureToolPanelsRegistered(workbench::WorkbenchContext &contex
 
     registerLazyTool(QStringLiteral("tool.wl_hist"), QCoreApplication::translate("CtStudio", "Window/Level Map"),
         {DockLocation::Right, {}, 520, 460, true, false},
-        [this, getActive, statusCb](QWidget *parent) -> QWidget * {
+        [this, getActive, statusCb, alive](QWidget *parent) -> QWidget * {
             if (!windowLevelDialog_) {
                 windowLevelDialog_ = new WindowLevelHistogramDialog(getActive, parent);
                 windowLevelDialog_->onStatusFeedback = statusCb;
-                windowLevelDialog_->onSequenceRangeRequested = [this](ImageWindow *target) -> std::optional<std::pair<double, double>> {
-                    QString targetSeries;
-                    if (target && target->canvas() && target->canvas()->activeBuffer().native) {
-                        targetSeries = target->canvas()->activeBuffer().native->series;
-                    }
-                    double lo = std::numeric_limits<double>::infinity();
-                    double hi = -std::numeric_limits<double>::infinity();
-                    for (const auto &docId : shell_.documentIds()) {
-                        auto *w = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId));
-                        if (!w || !w->hasImage() || !w->canvas()) continue;
-                        const auto &buf = w->canvas()->activeBuffer();
-                        if (auto d = buf.native; d && d->finite > 0) {
-                            if (!targetSeries.isEmpty() && !d->series.isEmpty() && d->series != targetSeries) continue;
-                            lo = std::min(lo, d->low);
-                            hi = std::max(hi, d->high);
-                        } else if (const auto st = w->canvas()->frameStats(); st.valid) {
-                            lo = std::min(lo, st.minVal);
-                            hi = std::max(hi, st.maxVal);
-                        }
-                    }
-                    if (!std::isfinite(lo) || !std::isfinite(hi)) return std::nullopt;
-                    return std::make_pair(lo, hi);
-                };
+                windowLevelDialog_->onSequenceRangeRequested =
+                    [this, alive](ImageWindow *target) -> std::optional<std::pair<double, double>> {
+                        return *alive ? computeSequenceRange(target) : std::nullopt;
+                    };
             }
             return windowLevelDialog_;
         });
@@ -880,26 +569,13 @@ void ImageModule::ensureToolPanelsRegistered(workbench::WorkbenchContext &contex
 
     registerLazyTool(QStringLiteral("tool.multi_image"), QCoreApplication::translate("CtStudio", "Multi-Image Registration & Fusion"),
         {DockLocation::Right, {}, 660, 540, true, false},
-        [this, getActive, openWindowsGetter, createResCb, statusCb, bindProgress](QWidget *parent) -> QWidget * {
+        [this, getActive, openWindowsGetter, createResCb, statusCb, bindProgress, alive](QWidget *parent) -> QWidget * {
             if (!multiImageDialog_) {
                 multiImageDialog_ = new MultiImageStudioDialog(getActive, openWindowsGetter, createResCb, parent);
                 multiImageDialog_->onStatusFeedback = statusCb;
-                multiImageDialog_->onSendToBatchRequested = [this, alive = alive_](const proc::BatchProcessingPlan &preset) {
+                multiImageDialog_->onSendToBatchRequested = [this, alive](const proc::BatchProcessingPlan &preset) {
                     if (!*alive) return;
-                    BatchTaskHooks hooks;
-                    hooks.beginTask = [this, alive](const QString &title, int pct, std::function<void()> onCancel) {
-                        return *alive ? shell_.beginTask(title, pct, std::move(onCancel)) : 0;
-                    };
-                    hooks.updateTask = [this, alive](int tid, int pct, const QString &detail) {
-                        if (*alive) shell_.updateTask(tid, pct, detail);
-                    };
-                    hooks.finishTask = [this, alive](int tid) {
-                        if (*alive) shell_.finishTask(tid);
-                    };
-                    hooks.openInMainWindow = [this, alive](const QString &path) {
-                        if (*alive) openFile(path);
-                    };
-                    showBatchStudioWithPlan(shell_.window(), 3, preset, std::move(hooks));
+                    showBatchStudioWithPlan(shell_.window(), 3, preset, makeBatchTaskHooks());
                 };
                 bindProgress(multiImageDialog_.data());
             }
@@ -1037,390 +713,6 @@ void ImageModule::syncActiveImageUi() {
     if (multiImageDialog_ && multiImageDialog_->isVisible()) multiImageDialog_->syncOpenWindows();
 }
 
-bool ImageModule::hasDirtyDocuments() const {
-    for (const auto &docId : shell_.documentIds()) {
-        if (auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId))) {
-            if (win->isDirty()) return true;
-        }
-    }
-    return false;
-}
-
-std::vector<ImageModule::DocumentExitSnapshotToken> ImageModule::captureDocumentExitSnapshotTokens() const {
-    std::vector<DocumentExitSnapshotToken> tokens;
-    const auto ids = shell_.documentIds();
-    tokens.reserve(static_cast<std::size_t>(ids.size()));
-    for (const auto &docId : ids) {
-        if (auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId))) {
-            DocumentExitSnapshotToken t;
-            t.documentId = docId;
-            t.instanceId = win->documentInstanceId();
-            t.contentVersion = win->contentVersion();
-            if (win->document()) {
-                t.workingBufferId = win->document()->workingBuffer().bufferId();
-            }
-            t.dirty = win->isDirty();
-            t.liveStream = win->isLiveStream();
-            tokens.push_back(std::move(t));
-        }
-    }
-    return tokens;
-}
-
-void ImageModule::requestApplicationExitPrecheck(std::function<void(bool proceed)> finish) {
-    shell_.requestClosePrecheck(
-        shell_.documentIds(),
-        workbench::DocumentCloseReason::ApplicationExit,
-        std::move(finish));
-}
-
-void ImageModule::discardTransientMemoryDocumentsForExit() {
-    QStringList transientIds;
-    for (const auto &docId : shell_.documentIds()) {
-        if (auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId))) {
-            if (win->sourceKind() == ImageWindow::SourceKind::Memory ||
-                win->sourceKind() == ImageWindow::SourceKind::LiveStream) {
-                transientIds.append(docId);
-            }
-        }
-    }
-    if (transientIds.isEmpty()) return;
-    auto prevGuard = onUnsavedPromptOverride;
-    shell_.setDocumentCloseGuard({});
-    shell_.closeDocuments(transientIds, workbench::DocumentCloseReason::ApplicationExit);
-    shell_.setDocumentCloseGuard([this](const workbench::DocumentCloseRequest &req,
-                                        std::function<void(bool)> finish) {
-        runDocumentCloseGuard(req, std::move(finish));
-    });
-    onUnsavedPromptOverride = std::move(prevGuard);
-}
-
-QString ImageModule::unsavedPromptSummaryForReason(workbench::DocumentCloseReason reason) {
-    switch (reason) {
-    case workbench::DocumentCloseReason::ApplicationExit:
-        return QCoreApplication::translate(
-            "CtStudio",
-            "The following images have unsaved edits. Canceling or save failure aborts closing the application only; "
-            "hardware safety stop already initiated will continue and equipment will not auto-resume.");
-    case workbench::DocumentCloseReason::ReplaceLayout:
-        return QCoreApplication::translate(
-            "CtStudio",
-            "Restoring the layout will replace currently open image windows. Canceling or save failure will keep current windows.");
-    case workbench::DocumentCloseReason::ResetLayout:
-        return QCoreApplication::translate(
-            "CtStudio",
-            "Restoring default layout will close current image windows. Canceling or save failure will abort reset.");
-    case workbench::DocumentCloseReason::FloatingWindow:
-        return QCoreApplication::translate(
-            "CtStudio",
-            "The floating window contains unsaved image edits. Saving always writes working pixels and never overwrites source files.");
-    case workbench::DocumentCloseReason::BatchDocuments:
-        return QCoreApplication::translate(
-            "CtStudio",
-            "Checked images will be saved losslessly in order and verified before closing; any cancel or failure aborts closing (already saved files are kept).");
-    case workbench::DocumentCloseReason::SingleDocument:
-    default:
-        return QCoreApplication::translate(
-            "CtStudio",
-            "Current image has unsaved pixel edits. Saving always writes working pixels and never overwrites source files.");
-    }
-}
-
-void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &request,
-                                        std::function<void(bool proceed)> finish) {
-    struct TargetSnapshot {
-        QString documentId;
-        QPointer<ImageWindow> window;
-        std::uint64_t instanceId = 0;
-        std::uint64_t initialContentVersion = 0;
-        std::uint64_t initialWorkingBufferId = 0;
-        bool initiallyLiveStream = false;
-        bool initiallyDirty = false;
-        bool selectedForSave = false;
-        bool authorizedDiscard = false;
-        bool savedVerified = false;
-        std::uint64_t postSaveContentVersion = 0;
-        std::uint64_t postSaveWorkingBufferId = 0;
-    };
-
-    const bool workspaceWideClose =
-        (request.reason == workbench::DocumentCloseReason::ApplicationExit ||
-         request.reason == workbench::DocumentCloseReason::ReplaceLayout ||
-         request.reason == workbench::DocumentCloseReason::ResetLayout);
-
-    auto targets = std::make_shared<std::vector<TargetSnapshot>>();
-    auto trackedIds = std::make_shared<QSet<QString>>();
-    std::vector<UnsavedDocumentEntry> entries;
-    for (const auto &docId : request.documentIds) {
-        auto *win = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId));
-        if (!win || !win->document()) continue;
-        win->cancelRunningFilter();
-
-        TargetSnapshot snap;
-        snap.documentId = docId;
-        snap.window = win;
-        snap.instanceId = win->documentInstanceId();
-        snap.initialContentVersion = win->contentVersion();
-        snap.initialWorkingBufferId = win->document()->workingBuffer().bufferId();
-        snap.initiallyLiveStream = win->isLiveStream();
-        snap.initiallyDirty = win->isDirty();
-        targets->push_back(snap);
-        trackedIds->insert(docId);
-
-        if (snap.initiallyDirty) {
-            UnsavedDocumentEntry e;
-            e.documentId = docId;
-            e.displayName = win->rawTitle();
-            e.sourceKindText = (win->sourceKind() == ImageWindow::SourceKind::Memory)
-                                   ? QCoreApplication::translate("CtStudio", "In-memory Result / Snapshot")
-                                   : QCoreApplication::translate("CtStudio", "Modified Working Image");
-            e.detailText = QStringLiteral("%1 × %2 · %3")
-                               .arg(win->canvas() ? win->canvas()->imageSize().width() : 0)
-                               .arg(win->canvas() ? win->canvas()->imageSize().height() : 0)
-                               .arg(win->canvas() ? win->canvas()->formatDescription() : QString());
-            e.selectedForSave = true;
-            entries.push_back(std::move(e));
-        }
-    }
-    if (entries.empty()) {
-        if (finish) finish(true);
-        return;
-    }
-
-    QString ctxTitle;
-    switch (request.reason) {
-    case workbench::DocumentCloseReason::ApplicationExit:
-        ctxTitle = QCoreApplication::translate("CtStudio", "Save Unsaved Images Before Exit");
-        break;
-    case workbench::DocumentCloseReason::ReplaceLayout:
-        ctxTitle = QCoreApplication::translate("CtStudio", "Save Unsaved Images Before Restoring Layout");
-        break;
-    case workbench::DocumentCloseReason::ResetLayout:
-        ctxTitle = QCoreApplication::translate("CtStudio", "Save Unsaved Images Before Resetting Layout");
-        break;
-    case workbench::DocumentCloseReason::FloatingWindow:
-        ctxTitle = QCoreApplication::translate("CtStudio", "Save Changes Before Closing Floating Window");
-        break;
-    case workbench::DocumentCloseReason::BatchDocuments:
-        ctxTitle = QCoreApplication::translate("CtStudio", "Save Changes Before Batch Closing Images");
-        break;
-    case workbench::DocumentCloseReason::SingleDocument:
-    default:
-        ctxTitle = QCoreApplication::translate("CtStudio", "Save Changes Before Closing Image");
-        break;
-    }
-    const QString ctxSummary = unsavedPromptSummaryForReason(request.reason);
-
-    UnsavedPromptResult promptRes;
-    if (onUnsavedPromptOverride) {
-        promptRes = onUnsavedPromptOverride(entries, request.reason);
-    } else {
-        UnsavedDocumentsDialog dlg(entries, ctxTitle, ctxSummary, shell_.window());
-        dlg.exec();
-        promptRes = dlg.result();
-    }
-
-    auto hasUnseenNewDirtyDocument = [this, workspaceWideClose, trackedIds]() -> bool {
-        if (!workspaceWideClose) return false;
-        for (const auto &docId : shell_.documentIds()) {
-            if (trackedIds->contains(docId)) continue;
-            if (auto *w = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId));
-                w && w->isDirty()) {
-                return true;
-            }
-        }
-        return false;
-    };
-
-    auto verifyNoTargetChangedSinceInitial = [this, targets, hasUnseenNewDirtyDocument]() -> bool {
-        if (hasUnseenNewDirtyDocument()) return false;
-        for (const auto &t : *targets) {
-            auto *cur = dynamic_cast<ImageWindow *>(shell_.documentWidget(t.documentId));
-            if (cur != t.window.data()) return false;
-            if (!cur || !cur->document()) continue;
-            if (cur->documentInstanceId() != t.instanceId) return false;
-            if (t.initiallyLiveStream && !t.initiallyDirty) {
-                if (!cur->isLiveStream() || cur->isDirty()) return false;
-                continue;
-            }
-            if (cur->isLiveStream()) return false;
-            if (cur->contentVersion() != t.initialContentVersion ||
-                cur->document()->workingBuffer().bufferId() != t.initialWorkingBufferId) {
-                return false;
-            }
-            if (!t.initiallyDirty && cur->isDirty()) return false;
-        }
-        return true;
-    };
-
-    if (promptRes.action == UnsavedPromptAction::Cancel) {
-        if (finish) finish(false);
-        return;
-    }
-    if (!verifyNoTargetChangedSinceInitial()) {
-        detail::reportModuleStatus(
-            shell_, QCoreApplication::translate("CtStudio", "Image content changed during pre-close check; close aborted to preserve latest edits"), true);
-        if (finish) finish(false);
-        return;
-    }
-    if (promptRes.action == UnsavedPromptAction::DiscardAll) {
-        if (finish) finish(true);
-        return;
-    }
-
-    auto saveQueue = std::make_shared<std::vector<std::size_t>>();
-    for (std::size_t i = 0; i < targets->size(); ++i) {
-        auto &t = (*targets)[i];
-        if (!t.initiallyDirty) continue;
-        if (promptRes.selectedIdsToSave.contains(t.documentId)) {
-            t.selectedForSave = true;
-            saveQueue->push_back(i);
-        } else {
-            t.authorizedDiscard = true;
-        }
-    }
-
-    auto verifyAllTargetsSafeToClose = [this, targets, hasUnseenNewDirtyDocument]() -> bool {
-        if (hasUnseenNewDirtyDocument()) return false;
-        for (const auto &t : *targets) {
-            auto *cur = dynamic_cast<ImageWindow *>(shell_.documentWidget(t.documentId));
-            if (cur != t.window.data()) return false;
-            if (!cur || !cur->document()) continue;
-            if (cur->documentInstanceId() != t.instanceId) return false;
-            if (t.initiallyLiveStream && !t.initiallyDirty) {
-                if (!cur->isLiveStream() || cur->isDirty()) return false;
-                continue;
-            }
-            if (cur->isLiveStream()) return false;
-            const std::uint64_t curVer = cur->contentVersion();
-            const std::uint64_t curBuf = cur->document()->workingBuffer().bufferId();
-            if (t.selectedForSave) {
-                if (!t.savedVerified || cur->isDirty() ||
-                    curVer != t.postSaveContentVersion ||
-                    curBuf != t.postSaveWorkingBufferId) {
-                    return false;
-                }
-            } else if (t.authorizedDiscard) {
-                if (curVer != t.initialContentVersion ||
-                    curBuf != t.initialWorkingBufferId) {
-                    return false;
-                }
-            } else {
-                if (cur->isDirty() ||
-                    curVer != t.initialContentVersion ||
-                    curBuf != t.initialWorkingBufferId) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    };
-
-    auto stepFn = std::make_shared<std::function<void(std::size_t)>>();
-    auto finishCb = std::make_shared<std::function<void(bool)>>(std::move(finish));
-    auto completeGuard = [stepFn, finishCb](bool proceed) {
-        auto keepFn = std::move(*stepFn);
-        *stepFn = nullptr;
-        auto cb = std::move(*finishCb);
-        *finishCb = nullptr;
-        if (cb) cb(proceed);
-    };
-    *stepFn = [this, targets, saveQueue, verifyAllTargetsSafeToClose, stepFn, completeGuard](std::size_t idx) {
-        if (idx >= saveQueue->size()) {
-            if (!verifyAllTargetsSafeToClose()) {
-                detail::reportModuleStatus(
-                    shell_,
-                    QCoreApplication::translate("CtStudio", "Image modified again before close; close aborted to preserve latest pixels (saved files are kept)"),
-                    true);
-                completeGuard(false);
-                return;
-            }
-            completeGuard(true);
-            return;
-        }
-        const std::size_t targetIdx = (*saveQueue)[idx];
-        auto &target = (*targets)[targetIdx];
-        auto win = target.window;
-        if (!win || !win->document()) {
-            detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Target image window state changed; close aborted"), true);
-            completeGuard(false);
-            return;
-        }
-        if (win->documentInstanceId() != target.instanceId ||
-            win->contentVersion() != target.initialContentVersion ||
-            win->document()->workingBuffer().bufferId() != target.initialWorkingBufferId) {
-            detail::reportModuleStatus(
-                shell_, QCoreApplication::translate("CtStudio", "Image changed while waiting to save; close aborted to preserve latest edits"), true);
-            completeGuard(false);
-            return;
-        }
-
-        const std::uint64_t expectedVer = target.initialContentVersion;
-        const std::uint64_t expectedBufId = target.initialWorkingBufferId;
-        const std::uint64_t expectedInstId = target.instanceId;
-
-        auto afterSave = [this, targets, targetIdx, expectedVer, expectedBufId, expectedInstId,
-                          idx, stepFn, completeGuard](bool saved, bool canceled, const QString &err) {
-            if (canceled) {
-                detail::reportModuleStatus(
-                    shell_, QCoreApplication::translate("CtStudio", "Save canceled; close aborted (previously saved files are kept)"));
-                completeGuard(false);
-                return;
-            }
-            if (!saved) {
-                const QString msg = err.isEmpty() ? QCoreApplication::translate("CtStudio", "Lossless save or read-back verification failed") : err;
-                detail::reportModuleStatus(
-                    shell_, QCoreApplication::translate("CtStudio", "Save failed, close aborted: %1").arg(msg), true);
-                if (!onUnsavedPromptOverride && !onSaveDocumentOverride) {
-                    QMessageBox::warning(shell_.window(), QCoreApplication::translate("CtStudio", "Save Image Failed"), msg);
-                }
-                completeGuard(false);
-                return;
-            }
-            auto &t = (*targets)[targetIdx];
-            if (t.window && t.window->document()) {
-                const bool stillExactSavedVersion =
-                    t.window->documentInstanceId() == expectedInstId &&
-                    t.window->contentVersion() == expectedVer &&
-                    t.window->document()->workingBuffer().bufferId() == expectedBufId &&
-                    !t.window->isDirty();
-                if (!stillExactSavedVersion) {
-                    detail::reportModuleStatus(
-                        shell_,
-                        QCoreApplication::translate("CtStudio", "New edits occurred during save; close aborted to preserve latest pixels (older saved version on disk is kept)"),
-                        true);
-                    completeGuard(false);
-                    return;
-                }
-                t.savedVerified = true;
-                t.postSaveContentVersion = t.window->contentVersion();
-                t.postSaveWorkingBufferId = t.window->document()->workingBuffer().bufferId();
-            } else {
-                t.savedVerified = true;
-            }
-            if (*stepFn) (*stepFn)(idx + 1);
-            else completeGuard(false);
-        };
-        if (onSaveDocumentOverride) {
-            onSaveDocumentOverride(win.data(), std::move(afterSave));
-        } else {
-            win->saveWorkingInteractiveAsync(std::move(afterSave));
-        }
-    };
-    (*stepFn)(0);
-}
-
-void ImageModule::closeOtherImages(const QString &keepId) {
-    if (!shell_.documentWidget(keepId)) return;
-    QStringList targets;
-    for (const auto &id : shell_.documentIds()) {
-        if (id != keepId && !shell_.isDocumentPinned(id)) targets.append(id);
-    }
-    if (!targets.isEmpty()) {
-        shell_.closeDocuments(targets, workbench::DocumentCloseReason::BatchDocuments);
-    }
-}
-
 void ImageModule::registerWith(workbench::WorkbenchContext &context) {
     if (!ui::ViewportRenderSettings::isForceSoftwareRender() &&
         shell_.window() && !shell_.window()->isVisible()) {
@@ -1513,28 +805,8 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             image->onWindowLevelPanelRequested = [this]() {
                 openWindowLevelHistogramDialog();
             };
-            image->onSequenceRangeRequested = [this](ImageWindow *target) -> std::optional<std::pair<double, double>> {
-                QString targetSeries;
-                if (target && target->canvas() && target->canvas()->activeBuffer().native) {
-                    targetSeries = target->canvas()->activeBuffer().native->series;
-                }
-                double lo = std::numeric_limits<double>::infinity();
-                double hi = -std::numeric_limits<double>::infinity();
-                for (const auto &docId : shell_.documentIds()) {
-                    auto *w = dynamic_cast<ImageWindow *>(shell_.documentWidget(docId));
-                    if (!w || !w->hasImage() || !w->canvas()) continue;
-                    const auto &buf = w->canvas()->activeBuffer();
-                    if (auto d = buf.native; d && d->finite > 0) {
-                        if (!targetSeries.isEmpty() && !d->series.isEmpty() && d->series != targetSeries) continue;
-                        lo = std::min(lo, d->low);
-                        hi = std::max(hi, d->high);
-                    } else if (const auto st = w->canvas()->frameStats(); st.valid) {
-                        lo = std::min(lo, st.minVal);
-                        hi = std::max(hi, st.maxVal);
-                    }
-                }
-                if (!std::isfinite(lo) || !std::isfinite(hi)) return std::nullopt;
-                return std::make_pair(lo, hi);
+            image->onSequenceRangeRequested = [this, alive = alive_](ImageWindow *target) -> std::optional<std::pair<double, double>> {
+                return *alive ? computeSequenceRange(target) : std::nullopt;
             };
             image->onToolModeRequested = [this](ImageCanvas::ToolMode mode) {
                 setActiveToolMode(mode);
@@ -1583,17 +855,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
             auto *saveWork = menu->addAction(QCoreApplication::translate("CtStudio", "Save Working Image (Lossless)"));
             saveWork->setEnabled(image->hasImage() && !image->isLiveStream());
             QObject::connect(saveWork, &QAction::triggered, menu, [this, image = QPointer(image)]() {
-                if (!image) return;
-                image->saveWorkingInteractiveAsync([this](bool saved, bool canceled, const QString &err) {
-                    if (canceled) return;
-                    if (saved) {
-                        detail::reportModuleStatus(
-                            shell_, QCoreApplication::translate("CtStudio", "Working image saved losslessly and verified"));
-                    } else if (!err.isEmpty()) {
-                        detail::reportModuleStatus(
-                            shell_, QCoreApplication::translate("CtStudio", "Save failed: %1").arg(err), true);
-                    }
-                });
+                saveWorkingImageWithStatus(image.data());
             });
             auto *save = menu->addAction(QCoreApplication::translate("CtStudio", "Save As / Export Image..."));
             save->setEnabled(image->hasImage());
@@ -1636,20 +898,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
 
     fileExplorer_ = new FileExplorerPanel;
     fileExplorer_->onBatchRequested = [this](const QStringList &paths) {
-        BatchTaskHooks hooks;
-        hooks.beginTask = [this, alive = alive_](const QString &title, int pct, std::function<void()> onCancel) {
-            return *alive ? shell_.beginTask(title, pct, std::move(onCancel)) : 0;
-        };
-        hooks.updateTask = [this, alive = alive_](int tid, int pct, const QString &detail) {
-            if (*alive) shell_.updateTask(tid, pct, detail);
-        };
-        hooks.finishTask = [this, alive = alive_](int tid) {
-            if (*alive) shell_.finishTask(tid);
-        };
-        hooks.openInMainWindow = [this, alive = alive_](const QString &path) {
-            if (*alive) openFile(path);
-        };
-        showBatchStudio(shell_.window(), 0, paths, {}, std::move(hooks));
+        showBatchStudio(shell_.window(), 0, paths, {}, makeBatchTaskHooks());
     };
     fileExplorer_->onOpenImageRequested = [this](const QString &path) {
         if (io::isRawBinaryPath(path) || (!io::isSupportedImagePath(path) && io::isCustomRawCandidatePath(path))) {
