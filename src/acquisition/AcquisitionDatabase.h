@@ -34,6 +34,7 @@ public:
     explicit RecipeRepository(std::filesystem::path projectRoot);
 
     bool open(const std::filesystem::path &projectRoot, std::string *errOut = nullptr);
+    void close();
     bool isOpen() const noexcept;
     std::filesystem::path databasePath() const;
 
@@ -81,6 +82,7 @@ public:
     explicit RunIndexStore(std::filesystem::path projectRoot);
 
     bool open(const std::filesystem::path &projectRoot, std::string *errOut = nullptr);
+    void close();
     bool isOpen() const noexcept;
     std::filesystem::path databasePath() const;
 

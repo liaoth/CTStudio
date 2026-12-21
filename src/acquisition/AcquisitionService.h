@@ -103,6 +103,7 @@ public:
     void setBeforeRunFinalizeHookForTest(std::function<void()> hook);
     void setBeforeLeaseAcquireHookForTest(std::function<void()> hook);
     void setBeforeRunIndexWriteHookForTest(std::function<void()> hook);
+    void setBeforeRootSwitchCommitHookForTest(std::function<void()> hook);
     void setStateChangedCallback(std::function<void()> cb);
     AutoExposureSession &autoExposure();
     RecipeRepository &recipeRepository();

@@ -718,6 +718,7 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
                 std::lock_guard lock(mutex);
                 lastFinishedRun = summary;
                 finishedRunsById[summary.runId] = summary;
+                finishedRunRootsById[summary.runId] = startedDefaultRoot;
                 if (defaultRoot == startedDefaultRoot) {
                     history.push_back(summary);
                 }
@@ -843,6 +844,7 @@ void AcquisitionService::Impl::finishRun(const std::string &runId, RunState term
         if (committedForIndex.has_value() && currentRun && currentRun->runId == runId) {
             lastFinishedRun = *committedForIndex;
             finishedRunsById[committedForIndex->runId] = *committedForIndex;
+            finishedRunRootsById[committedForIndex->runId] = runStartedDefaultRoot;
             // Only append to in-memory history if defaultRoot has not switched to another project.
             if (defaultRoot == runStartedDefaultRoot) {
                 history.push_back(*committedForIndex);
@@ -1302,31 +1304,54 @@ void AcquisitionService::submitExternalPreview(PreviewImagePacket packet) {
 
 void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
     std::string activeRunId;
+    std::function<void()> preCommitHook;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (root == impl_->defaultRoot) {
+            // Even on same-directory re-set, keep AEOS root synchronized.
+            impl_->aeos->setProjectRoot(root);
             return;
         }
         if (impl_->currentRun.has_value()) {
             activeRunId = impl_->currentRun->runId;
         }
+        preCommitHook = impl_->beforeRootSwitchCommitHookForTest;
     }
     impl_->aeos->setProjectRoot(root);
     std::vector<RunSummary> recovered;
     if (!root.empty()) {
         recovered = RunStore::inspectAndRecoverProject(root, activeRunId);
     }
+    if (preCommitHook) {
+        preCommitHook();
+    }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (root == impl_->defaultRoot) {
         return;
     }
     // Exclude any run that is still actively writing to this project directory.
+    std::string liveId;
     if (impl_->currentRun.has_value()) {
-        const std::string liveId = impl_->currentRun->runId;
+        liveId = impl_->currentRun->runId;
         recovered.erase(
             std::remove_if(recovered.begin(), recovered.end(),
                            [&](const RunSummary &s) { return s.runId == liveId; }),
             recovered.end());
+    }
+    // Merge any runs owned by `root` that finished during the recovery scan (and were
+    // excluded from `recovered` while still active), deduplicating by runId.
+    if (!root.empty()) {
+        for (const auto &[fid, fRoot] : impl_->finishedRunRootsById) {
+            if (fRoot != root || fid == liveId) continue;
+            const auto fit = impl_->finishedRunsById.find(fid);
+            if (fit == impl_->finishedRunsById.end()) continue;
+            const bool alreadyPresent = std::any_of(
+                recovered.begin(), recovered.end(),
+                [&](const RunSummary &s) { return s.runId == fid; });
+            if (!alreadyPresent) {
+                recovered.push_back(fit->second);
+            }
+        }
     }
     impl_->defaultRoot = std::move(root);
     ++impl_->projectRootEpoch;
@@ -1353,6 +1378,8 @@ void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
             }
         }
     } else {
+        impl_->recipeRepo.close();
+        impl_->runIndex.close();
         impl_->recipeRepoOpenError.clear();
         impl_->history.clear();
     }
@@ -1386,6 +1413,11 @@ void AcquisitionService::setBeforeLeaseAcquireHookForTest(std::function<void()> 
 void AcquisitionService::setBeforeRunIndexWriteHookForTest(std::function<void()> hook) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->beforeRunIndexWriteHookForTest = std::move(hook);
+}
+
+void AcquisitionService::setBeforeRootSwitchCommitHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->beforeRootSwitchCommitHookForTest = std::move(hook);
 }
 
 void AcquisitionService::setRunStoreWriteFailureForTest(bool fail) {

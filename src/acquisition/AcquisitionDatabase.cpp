@@ -432,6 +432,12 @@ bool RecipeRepository::open(const std::filesystem::path &projectRoot, std::strin
     return ensureSchemaLocked(errOut);
 }
 
+void RecipeRepository::close() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    open_ = false;
+    dbPath_.clear();
+}
+
 bool RecipeRepository::isOpen() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return open_;
@@ -868,6 +874,12 @@ bool RunIndexStore::open(const std::filesystem::path &projectRoot, std::string *
     }
     dbPath_ = projectRoot / L"ctstudio.db";
     return ensureSchemaLocked(errOut);
+}
+
+void RunIndexStore::close() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    open_ = false;
+    dbPath_.clear();
 }
 
 bool RunIndexStore::isOpen() const noexcept {

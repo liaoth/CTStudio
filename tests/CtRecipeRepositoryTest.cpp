@@ -1,6 +1,7 @@
 #include "CtAcquisitionTestHarness.h"
 
 #include "acquisition/AcquisitionDatabase.h"
+#include "acquisition/AutoExposureSession.h"
 
 #include <QDir>
 #include <QFile>
@@ -1337,6 +1338,245 @@ TEST(CtAcquisition, Pr3Review4_AdmissionSwitchIndexToctouWaitAfterFinishAndActiv
             }
         }
         EXPECT_EQ(idxMatches, 1);
+    }
+}
+
+TEST(CtAcquisition, Pr3Review5_EmptyRootCloseAeosPendingRootAndRecoveryOverlapMerge) {
+    // 1. P1: Switching from project A -> empty root {} MUST close recipeRepo & runIndex
+    //    so approving a new recipe ID in empty-root mode NEVER writes back to A's JSON or SQLite!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"empty_projA";
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        ScanRecipe drA;
+        drA.name = "ProjA Baseline";
+        drA.pair = PairId::P300_AREA;
+        drA.kind = ScanKind::AreaDR;
+        drA.frameCount = 1;
+        drA.averageFrames = 1;
+        ASSERT_TRUE(rt.acquisition().startRun(drA).ok());
+        ASSERT_EQ(rt.acquisition().waitForCurrentRun().state, RunState::Completed);
+        ASSERT_TRUE(rt.acquisition().recipeRepository().isOpen());
+        ASSERT_TRUE(rt.acquisition().runIndexStore().isOpen());
+
+        const auto jsonPathA = projA / L"approved_recipes.json";
+        QFile origJsonF(QString::fromStdWString(jsonPathA.wstring()));
+        ASSERT_TRUE(origJsonF.open(QIODevice::ReadOnly));
+        const QByteArray origJsonBytes = origJsonF.readAll();
+        origJsonF.close();
+
+        // Clear project root
+        rt.acquisition().setDefaultProjectRoot({});
+        EXPECT_FALSE(rt.acquisition().recipeRepository().isOpen());
+        EXPECT_TRUE(rt.acquisition().recipeRepository().databasePath().empty());
+        EXPECT_FALSE(rt.acquisition().runIndexStore().isOpen());
+        EXPECT_TRUE(rt.acquisition().runIndexStore().databasePath().empty());
+        EXPECT_TRUE(rt.acquisition().runIndexStore().queryRuns().empty());
+
+        // Approve a new recipe ID while root is empty
+        ScanRecipe emptyModeRecipe = drA;
+        emptyModeRecipe.recipeId = "approved.empty_root_only";
+        emptyModeRecipe.name = "Empty Root Only";
+        ASSERT_TRUE(rt.acquisition().approveRecipe(emptyModeRecipe).ok());
+
+        // Verify A's JSON and SQLite were completely untouched!
+        QFile afterJsonF(QString::fromStdWString(jsonPathA.wstring()));
+        ASSERT_TRUE(afterJsonF.open(QIODevice::ReadOnly));
+        EXPECT_EQ(afterJsonF.readAll(), origJsonBytes);
+        afterJsonF.close();
+
+        RecipeRepository checkA(projA);
+        std::map<std::string, ScanRecipe> latestA;
+        std::string err;
+        ASSERT_TRUE(checkA.loadLatestApprovedRecipes(&latestA, &err)) << err;
+        EXPECT_EQ(latestA.count("approved.empty_root_only"), 0u);
+
+        // Switching back to A loads cleanly without any JSON/SQLite conflict!
+        rt.acquisition().setDefaultProjectRoot(projA);
+        EXPECT_TRUE(rt.acquisition().recipeRepository().isOpen());
+        EXPECT_TRUE(rt.acquisition().runIndexStore().isOpen());
+        EXPECT_TRUE(rt.acquisition().validateRecipe(drA).passed);
+        EXPECT_FALSE(rt.acquisition().isApprovedRecipeExactMatch(emptyModeRecipe));
+    }
+
+    // 2. P1: Switching defaultProjectRoot A -> B while AEOS is active in A preserves A for the
+    //    active AEOS session, and applies pending root B for the next AEOS session cleanly!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"aeos_projA";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"aeos_projB";
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+        for (const auto ax : kAllAxes) {
+            ASSERT_TRUE(rt.devices().homeAxis(ax).ok());
+        }
+
+        const auto profiles = rt.catalog().autoExposureProfiles(PairId::P300_AREA);
+        ASSERT_FALSE(profiles.empty());
+        aeos::Request req;
+        req.profileId = profiles.front().id;
+        req.mode = aeos::Mode::SemiAutomatic;
+        req.search = aeos::Search::Quick;
+        req.initialVoltageKv = 110.0;
+
+        // Session 1 starts in A (prepare acquires AEOS lease & creates store in projA)
+        ASSERT_TRUE(rt.acquisition().autoExposure().prepare(req, false).ok());
+        for (int i = 0; i < 300; ++i) {
+            const auto st = rt.acquisition().autoExposure().snapshot().state;
+            if (st == aeos::State::NeedsRegions || st == aeos::State::Ready ||
+                st == aeos::State::Fault || st == aeos::State::Unavailable) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        const auto snap1Mid = rt.acquisition().autoExposure().snapshot();
+        ASSERT_TRUE(snap1Mid.state == aeos::State::NeedsRegions ||
+                    snap1Mid.state == aeos::State::Ready)
+            << snap1Mid.message.toStdString();
+
+        // Switch project root to B while Session 1 still holds lease in A!
+        rt.acquisition().setDefaultProjectRoot(projB);
+
+        // Cancel/finish Session 1 -> its reportDirectory & evidenceRuns stay under projA!
+        rt.acquisition().autoExposure().cancel(QStringLiteral("Finish session 1 in A"));
+        ASSERT_TRUE(rt.acquisition().autoExposure().waitUntilStopped(std::chrono::seconds(5)));
+        const auto snap1End = rt.acquisition().autoExposure().snapshot();
+        const QString rootAStr = QDir::fromNativeSeparators(QString::fromStdWString(projA.wstring()));
+        const QString rootBStr = QDir::fromNativeSeparators(QString::fromStdWString(projB.wstring()));
+        ASSERT_FALSE(snap1End.result.evidenceRuns.empty());
+        for (const auto &ev : snap1End.result.evidenceRuns) {
+            EXPECT_TRUE(QDir::fromNativeSeparators(ev).startsWith(rootAStr, Qt::CaseInsensitive))
+                << ev.toStdString();
+        }
+        EXPECT_TRUE(QDir::fromNativeSeparators(snap1End.result.reportDirectory)
+                        .startsWith(rootAStr, Qt::CaseInsensitive))
+            << snap1End.result.reportDirectory.toStdString();
+
+        // Re-setting B (same directory) or immediately starting Session 2 MUST use projB!
+        rt.acquisition().setDefaultProjectRoot(projB);
+        ASSERT_TRUE(rt.acquisition().autoExposure().prepare(req, false).ok());
+        for (int i = 0; i < 300; ++i) {
+            const auto st = rt.acquisition().autoExposure().snapshot().state;
+            if (st == aeos::State::NeedsRegions || st == aeos::State::Ready ||
+                st == aeos::State::Fault || st == aeos::State::Unavailable) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        const auto snap2Mid = rt.acquisition().autoExposure().snapshot();
+        ASSERT_TRUE(snap2Mid.state == aeos::State::NeedsRegions ||
+                    snap2Mid.state == aeos::State::Ready)
+            << snap2Mid.message.toStdString();
+        rt.acquisition().autoExposure().cancel(QStringLiteral("Finish session 2 in B"));
+        ASSERT_TRUE(rt.acquisition().autoExposure().waitUntilStopped(std::chrono::seconds(5)));
+        const auto snap2End = rt.acquisition().autoExposure().snapshot();
+        ASSERT_FALSE(snap2End.result.evidenceRuns.empty());
+        for (const auto &ev : snap2End.result.evidenceRuns) {
+            EXPECT_TRUE(QDir::fromNativeSeparators(ev).startsWith(rootBStr, Qt::CaseInsensitive))
+                << ev.toStdString();
+        }
+        EXPECT_TRUE(QDir::fromNativeSeparators(snap2End.result.reportDirectory)
+                        .startsWith(rootBStr, Qt::CaseInsensitive))
+            << snap2End.result.reportDirectory.toStdString();
+    }
+
+    // 3. P2: A -> B -> A where run A finishes DURING inspectAndRecoverProject(projA, activeRunId)
+    //    before setDefaultProjectRoot(projA) commits: A's runHistory() and A's SQLite index
+    //    must each contain EXACTLY ONE Completed record for runIdA, and B has ZERO!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"ovl_projA";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"ovl_projB";
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        std::promise<void> reachedBeam;
+        std::promise<void> releaseBeam;
+        auto releaseBeamFut = releaseBeam.get_future().share();
+        rt.acquisition().setBeforeBeamOnSubmitHookForTest([&]() {
+            reachedBeam.set_value();
+            releaseBeamFut.wait();
+        });
+
+        ScanRecipe drA;
+        drA.name = "Overlap Merge DR";
+        drA.pair = PairId::P300_AREA;
+        drA.kind = ScanKind::AreaDR;
+        drA.frameCount = 1;
+        drA.averageFrames = 1;
+        std::string runIdA;
+        ASSERT_TRUE(rt.acquisition().startRun(drA, &runIdA).ok());
+        ASSERT_EQ(reachedBeam.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+
+        // Switch to B while A is paused
+        rt.acquisition().setDefaultProjectRoot(projB);
+
+        // Pause setDefaultProjectRoot(projA) right AFTER recovery scan & BEFORE commit
+        std::promise<void> reachedSwitchCommit;
+        std::promise<void> releaseSwitchCommit;
+        auto releaseSwitchFut = releaseSwitchCommit.get_future().share();
+        rt.acquisition().setBeforeRootSwitchCommitHookForTest([&]() {
+            reachedSwitchCommit.set_value();
+            releaseSwitchFut.wait();
+        });
+
+        std::future<void> switchBackFut = std::async(std::launch::async, [&]() {
+            rt.acquisition().setDefaultProjectRoot(projA);
+        });
+        ASSERT_EQ(reachedSwitchCommit.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+
+        // While setDefaultProjectRoot(projA) is paused post-recovery, let A finish & commit SQLite!
+        releaseBeam.set_value();
+        const auto finishedA = rt.acquisition().waitForRun(runIdA, std::chrono::seconds(5));
+        ASSERT_EQ(finishedA.state, RunState::Completed);
+
+        // Now let setDefaultProjectRoot(projA) commit!
+        releaseSwitchCommit.set_value();
+        switchBackFut.get();
+
+        // A's runHistory() MUST include runIdA exactly once (Completed)
+        int histCount = 0;
+        for (const auto &h : rt.acquisition().runHistory()) {
+            if (h.runId == runIdA) {
+                ++histCount;
+                EXPECT_EQ(h.state, RunState::Completed);
+            }
+        }
+        EXPECT_EQ(histCount, 1);
+
+        // A's SQLite index MUST have runIdA exactly once (Completed), and B has ZERO
+        RunIndexStore idxA(projA);
+        const auto recA = idxA.findRun(runIdA);
+        ASSERT_TRUE(recA.has_value());
+        EXPECT_EQ(recA->state, RunState::Completed);
+
+        RunIndexStore idxB(projB);
+        EXPECT_FALSE(idxB.findRun(runIdA).has_value());
     }
 }
 

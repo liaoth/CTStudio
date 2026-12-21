@@ -289,6 +289,7 @@ struct AcquisitionService::Impl {
     std::filesystem::path currentRunIndexRoot;
     std::optional<RunSummary> lastFinishedRun;
     std::map<std::string, RunSummary> finishedRunsById;
+    std::map<std::string, std::filesystem::path> finishedRunRootsById;
     std::optional<PreviewImagePacket> latestPreview;
 
     std::atomic<bool> abortRequested{false};
@@ -308,6 +309,7 @@ struct AcquisitionService::Impl {
     std::function<void()> beforeRunFinalizeHookForTest;
     std::function<void()> beforeLeaseAcquireHookForTest;
     std::function<void()> beforeRunIndexWriteHookForTest;
+    std::function<void()> beforeRootSwitchCommitHookForTest;
     std::unique_ptr<AutoExposureSession> aeos;
 
     // Cached disk space check for non-blocking UI preflight queries

@@ -52,6 +52,7 @@ struct AutoExposureSession::Impl {
     GeometryConfig frozenGeometry;
     CalibrationRecord frozenCalibration;
     std::filesystem::path root;
+    std::optional<std::filesystem::path> pendingRoot;
     std::function<void()> changed;
     DeviceLease lease;
     std::uint64_t pairGeneration=0,generation=0,sequence=0,regionVersion=0,lastDetectorRevision=0;
@@ -77,6 +78,12 @@ struct AutoExposureSession::Impl {
             devices.releaseLease(leaseId.exchange(0),devices.systemState()==SystemState::FaultLocked?SystemState::FaultLocked:SystemState::Idle);
         }
         if(storeOpen) {try {finishStore(aeos::State::Cancelled,QStringLiteral("会话关闭"));}catch(...) {}}
+    }
+    void applyPendingRootLocked() {
+        if (pendingRoot.has_value() && !view.working && !leaseId.load()) {
+            root = std::move(*pendingRoot);
+            pendingRoot.reset();
+        }
     }
     void notify() {
         std::function<void()> fn;{std::lock_guard<std::mutex> lock(mutex);++view.revision;fn=changed;}
@@ -294,7 +301,9 @@ struct AutoExposureSession::Impl {
             devices.safetyMonitor()?devices.safetyMonitor()->snapshot():InterlockSnapshot{},pp,
             catalog.geometry(profile.pair,pp.geometryVersion).value_or(GeometryConfig{}),
             catalog.calibration(profile.pair,pp.calibrationVersion).value_or(CalibrationRecord{})};
-        const auto e=store->createRun(root,rawRunId,recipe,info,0);
+        std::filesystem::path storeRoot;
+        {std::lock_guard<std::mutex> lock(mutex);storeRoot=root;}
+        const auto e=store->createRun(storeRoot,rawRunId,recipe,info,0);
         if(!e.ok()) throw SessionError(aeos::State::Fault,QString::fromStdString(e.message));
         storeOpen=true;
         const auto dir=QString::fromStdWString(store->currentRunDirectory().wstring());
@@ -706,7 +715,7 @@ struct AutoExposureSession::Impl {
                 fail(status,QString::fromUtf8(e.what()));
             }
             catch(...) {fail(aeos::State::Fault,QStringLiteral("AEOS 未知异常，已执行安全停止"));}
-            {std::lock_guard<std::mutex> lock(mutex);view.working=false;}
+            {std::lock_guard<std::mutex> lock(mutex);view.working=false;applyPendingRootLocked();}
             cv.notify_all();notify();
             {std::lock_guard<std::mutex> lock(mutex);executingThread={};}
         });launchLock.unlock();notify();return CommandResult::accepted();
@@ -732,7 +741,9 @@ CommandResult AutoExposureSession::prepare(const aeos::Request &r,bool append) {
             if(s.leaseId.load()) {s.safeStop();s.release();}
             if(s.storeOpen) s.finishStore(aeos::State::Cancelled,QStringLiteral("已重新准备"));
             s.trace.clear();s.references.clear();s.positionMotion.clear();s.currentPositionId.clear();s.pass=0;s.motionUsed=false;s.lastDetectorRevision=0;
-            std::lock_guard<std::mutex> lock(s.mutex);const bool working=s.view.working;s.view={};s.view.working=working;
+            std::lock_guard<std::mutex> lock(s.mutex);
+            if(s.pendingRoot.has_value()) {s.root=std::move(*s.pendingRoot);s.pendingRoot.reset();}
+            const bool working=s.view.working;s.view={};s.view.working=working;
             s.view.sessionId="aeos-"+QUuid::createUuid().toString(QUuid::WithoutBraces);
         }
         s.state(aeos::State::Preparing,QStringLiteral("检查档案、设备与受控试曝光"));
@@ -847,7 +858,7 @@ void AutoExposureSession::cancel(const QString &reason) {
         // State callbacks may cancel on the worker. Never join the calling thread.
         try{s.settleCancellation(reason);}catch(const std::exception &e){s.fail(aeos::State::Fault,QString::fromUtf8(e.what()));}
         catch(...){s.fail(aeos::State::Fault,QStringLiteral("取消收束发生未知异常"));}
-        {std::lock_guard<std::mutex> lock(s.mutex);s.view.working=false;}
+        {std::lock_guard<std::mutex> lock(s.mutex);s.view.working=false;s.applyPendingRootLocked();}
         s.cv.notify_all();s.notify();
     }else if(cleanup) {
         s.launch([this,reason]{impl_->settleCancellation(reason);},true);
@@ -857,6 +868,6 @@ bool AutoExposureSession::waitUntilStopped(std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lock(impl_->mutex);return impl_->cv.wait_for(lock,timeout,[&]{return !impl_->view.working&&impl_->leaseId.load()==0;});
 }
 void AutoExposureSession::setOnChanged(std::function<void()> cb){std::lock_guard<std::mutex> lock(impl_->mutex);impl_->changed=std::move(cb);}
-void AutoExposureSession::setProjectRoot(std::filesystem::path p){std::lock_guard<std::mutex> lock(impl_->mutex);if(!impl_->view.working&&!impl_->leaseId.load())impl_->root=std::move(p);}
+void AutoExposureSession::setProjectRoot(std::filesystem::path p){std::lock_guard<std::mutex> lock(impl_->mutex);if(!impl_->view.working&&!impl_->leaseId.load()){impl_->root=std::move(p);impl_->pendingRoot.reset();}else{impl_->pendingRoot=std::move(p);}}
 void AutoExposureSession::setWriteFailureForTest(bool f){impl_->injectWriteFailure=f;}
 } // namespace ct::acq
