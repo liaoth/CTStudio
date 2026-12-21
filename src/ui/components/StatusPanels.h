@@ -1,6 +1,7 @@
 #pragma once
 
 #include "acquisition/AcquisitionRuntime.h"
+#include "ui/components/AsyncPanelCommand.h"
 
 #include <QList>
 #include <QString>
@@ -51,10 +52,8 @@ private:
 
     acq::AcquisitionRuntime *runtime_ = nullptr;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
-    std::atomic<bool> opInFlight_{false};
-    std::atomic<bool> maintInFlight_{false};
+    detail::panels::AsyncPanelCommand asyncOp_;
     std::atomic<bool> emergencyInFlight_{false};
-    std::thread opWorker_;
     std::thread emergencyWorker_;
     std::optional<acq::SourceId> lastSourceId_;
     int lastSyncedFilterSlot_ = 0;
@@ -109,10 +108,8 @@ private:
                                      bool useSnapshotTrigger = false);
 
     acq::AcquisitionRuntime *runtime_ = nullptr;
-    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
-    std::atomic<bool> opInFlight_{false};
+    detail::panels::AsyncPanelCommand asyncOp_;
     std::atomic<bool> calCancelRequested_{false};
-    std::thread opWorker_;
     std::uint64_t lastD4343Revision_ = ~std::uint64_t{0};
     std::optional<acq::PairId> lastAuxPair_;
     QLabel *led_ = nullptr;

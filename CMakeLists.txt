@@ -290,6 +290,12 @@ add_library(ct_acquisition_core STATIC
     src/acquisition/AutoExposure.h
     src/acquisition/AutoExposureSession.cpp
     src/acquisition/AutoExposureSession.h
+    src/acquisition/AcquisitionErrors.h
+    src/acquisition/DeviceTypes.h
+    src/acquisition/MotionTypes.h
+    src/acquisition/SampleFrameTypes.h
+    src/acquisition/ScanRecipeTypes.h
+    src/acquisition/AuditTypes.h
     src/acquisition/DomainTypes.h
     src/acquisition/DeviceInterfaces.h
     src/acquisition/VarexD4343Adapter.cpp
@@ -366,6 +372,7 @@ add_library(ct_image_processing STATIC
     src/processing/BatchCudaBridge.cpp
     src/processing/BatchProcessing.cpp
     src/processing/CvQtBridge.h
+    src/processing/FilterAlgorithmHelpers.h
     src/processing/ImageFilterFramework.h
     src/processing/ProcessingPresetStore.h
     src/processing/ProcessingPresetStore.cpp
@@ -518,9 +525,22 @@ if(BUILD_TESTING)
     set(_ct_qt_test_dll_arg "-DCT_QT_TEST_DLL=$<TARGET_FILE:Qt6::Test>")
 endif()
 
+set(_ct_vcpkg_bin_active "")
+if(_ct_vcpkg_root)
+    set(_ct_vcpkg_bin_active "${_ct_vcpkg_root}/$<IF:$<CONFIG:Debug>,debug/bin,bin>")
+endif()
+
+set(_ct_open62541_dll_arg "")
+if(WIN32 AND TARGET open62541::open62541)
+    get_target_property(_ct_open62541_type open62541::open62541 TYPE)
+    if(_ct_open62541_type STREQUAL "SHARED_LIBRARY" OR _ct_open62541_type STREQUAL "UNKNOWN_LIBRARY")
+        set(_ct_open62541_dll_arg "-DCT_OPEN62541_DLL=$<TARGET_FILE:open62541::open62541>")
+    endif()
+endif()
+
 set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
 file(WRITE "${_ct_dll_manifest}"
-    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_cuda_bin_dir}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
+    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND "${CMAKE_COMMAND}"
             "-DCT_OUT_DIR=${CMAKE_BINARY_DIR}"
@@ -528,31 +548,67 @@ add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
             "-DCT_ITK_BIN_DIR=${_ct_itk_bin_active}"
             "-DCT_CUDA_BIN_DIR=${_ct_cuda_bin_dir}"
             "-DCT_ZLIB_DLL=${_ct_zlib_dll_active}"
+            "-DCT_VCPKG_BIN_DIR=${_ct_vcpkg_bin_active}"
+            ${_ct_open62541_dll_arg}
             ${_ct_qt_test_dll_arg}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyRuntimeDlls.cmake"
     COMMAND ${CMAKE_COMMAND} -E touch "${CT_RUNTIME_DLL_STAMP}"
     DEPENDS "${CMAKE_CURRENT_LIST_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyRuntimeDlls.cmake" "${_ct_dll_manifest}"
-    COMMENT "Copying config-matched OpenCV, ZLIB, ITK, and Qt6::Test runtime DLLs")
+    COMMENT "Copying config-matched OpenCV, ZLIB, ITK, open62541, OpenSSL, and Qt6::Test runtime DLLs")
 add_custom_target(ct_opencv_dlls DEPENDS "${CT_RUNTIME_DLL_STAMP}")
 
-add_library(ct_image_core STATIC
+# Lightweight application UI foundation (settings, i18n, notifications, theme, icons, primitives)
+add_library(ct_app_foundation STATIC
     src/AppSettings.cpp
     src/AppSettings.h
     src/i18n/TranslatorLoader.cpp
     src/i18n/TranslatorLoader.h
     src/NotificationManager.cpp
     src/NotificationManager.h
-    src/ImageHistoryStack.h
-    src/TestImages.cpp
-    src/TestImages.h
-    # Unified UI Theme & Icons (loads design/design-tokens.json + resources/themes/*.qss)
     src/ui/theme/ThemeManager.cpp
     src/ui/theme/ThemeManager.h
     src/ui/theme/IconManager.cpp
     src/ui/theme/IconManager.h
-    # Reusable UI Components, Dialogs & Windows
     src/ui/components/UiPrimitives.cpp
     src/ui/components/UiPrimitives.h
+    resources/resources.qrc)
+set_target_properties(ct_app_foundation PROPERTIES AUTORCC ON DEBUG_POSTFIX "")
+qt_add_resources(ct_app_foundation "ct_design_tokens"
+    PREFIX "/ct/design"
+    BASE design
+    FILES design/design-tokens.json)
+file(GLOB CT_CURATED_FLUENT_SVGS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/curated/*.svg")
+qt_add_resources(ct_app_foundation "ct_fluent_icons_rcc"
+    PREFIX "/icons/fluent"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/curated"
+    FILES ${CT_CURATED_FLUENT_SVGS})
+qt_add_lrelease(
+    TS_FILES
+        translations/ctstudio_zh_CN.ts
+        translations/ctstudio_en_US.ts
+    LRELEASE_TARGET ctstudio_lrelease
+    QM_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/i18n/ct"
+    QM_FILES_OUTPUT_VARIABLE CTSTUDIO_QM_FILES)
+qt_add_resources(ct_app_foundation "ct_i18n_rcc"
+    PREFIX "/ct/i18n"
+    BASE "${CMAKE_CURRENT_BINARY_DIR}/i18n/ct"
+    FILES ${CTSTUDIO_QM_FILES})
+add_dependencies(ct_app_foundation ctstudio_lrelease)
+target_include_directories(ct_app_foundation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_app_foundation
+    PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets
+    PRIVATE ct_logging Qt6::Gui Qt6::Svg)
+if(WIN32)
+    target_link_libraries(ct_app_foundation PRIVATE dwmapi)
+endif()
+ct_enable_utf8(ct_app_foundation)
+
+add_library(ct_image_core STATIC
+    src/ImageHistoryStack.h
+    src/TestImages.cpp
+    src/TestImages.h
+    # Image Canvas, Viewports, Save/Raw Dialogs & ImageWindow
     src/ui/components/ImageCanvasInternal.h
     src/ui/components/ImageCanvas.cpp
     src/ui/components/ImageCanvasOverlayPainter.cpp
@@ -573,38 +629,12 @@ add_library(ct_image_core STATIC
     src/ui/windows/ImageWindow.cpp
     src/ui/windows/ImageWindowToolbarController.cpp
     src/ui/windows/ImageWindowProcessingCoordinator.cpp
-    src/ui/windows/ImageWindow.h
-    resources/resources.qrc)
-set_target_properties(ct_image_core PROPERTIES AUTORCC ON)
-qt_add_resources(ct_image_core "ct_design_tokens"
-    PREFIX "/ct/design"
-    BASE design
-    FILES design/design-tokens.json)
-file(GLOB CT_CURATED_FLUENT_SVGS CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/curated/*.svg")
-qt_add_resources(ct_image_core "ct_fluent_icons_rcc"
-    PREFIX "/icons/fluent"
-    BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/curated"
-    FILES ${CT_CURATED_FLUENT_SVGS})
-qt_add_lrelease(
-    TS_FILES
-        translations/ctstudio_zh_CN.ts
-        translations/ctstudio_en_US.ts
-    LRELEASE_TARGET ctstudio_lrelease
-    QM_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/i18n/ct"
-    QM_FILES_OUTPUT_VARIABLE CTSTUDIO_QM_FILES)
-qt_add_resources(ct_image_core "ct_i18n_rcc"
-    PREFIX "/ct/i18n"
-    BASE "${CMAKE_CURRENT_BINARY_DIR}/i18n/ct"
-    FILES ${CTSTUDIO_QM_FILES})
-add_dependencies(ct_image_core ctstudio_lrelease)
+    src/ui/windows/ImageWindow.h)
 target_include_directories(ct_image_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_core
-    PUBLIC Qt6::Widgets Qt6::OpenGLWidgets ${CT_ADS_TARGET} WorkbenchWidgets ct_image_pipeline ct_image_processing ct_image_io
+    PUBLIC ct_app_foundation Qt6::Widgets Qt6::OpenGLWidgets ${CT_ADS_TARGET} WorkbenchWidgets
+           ct_image_pipeline ct_image_processing ct_image_io
     PRIVATE ct_logging Qt6::Gui Qt6::Svg Qt6::OpenGL)
-if(WIN32)
-    target_link_libraries(ct_image_core PRIVATE dwmapi)
-endif()
 ct_enable_utf8(ct_image_core)
 
 # Widget-free pure-C-ABI dynamic plugin host (CTStudio application layer only)
@@ -631,33 +661,11 @@ if(CTSTUDIO_BUILD_EXAMPLE_PLUGINS)
     add_subdirectory(examples/plugins)
 endif()
 
-add_library(ct_application_modules STATIC
+# Device & Acquisition UI layer (panels, safety banner, device centers, AEOS, detector image)
+add_library(ct_device_ui STATIC
+    src/ui/components/AsyncPanelCommand.h
     src/ui/components/PlcStatusStrip.cpp
     src/ui/components/PlcStatusStrip.h
-    src/ui/dialogs/AutoExposureDialog.cpp
-    src/ui/dialogs/AutoExposureDialog.h
-    src/ui/dialogs/Varex4343Dialog.cpp
-    src/ui/dialogs/Varex4343Dialog.h
-    src/ui/dialogs/XRayWorXDialog.cpp
-    src/ui/dialogs/XRayWorXDialog.h
-    src/ui/windows/DeviceManagementPage.cpp
-    src/ui/windows/DeviceManagementPage.h
-    src/CtModules.h
-    src/modules/ModuleHelpers.h
-    src/modules/RibbonBuilder.cpp
-    src/modules/ImageModule.cpp
-    src/modules/DeviceModule.cpp
-    src/modules/LogAndSettingsModules.cpp
-    src/modules/AppShutdownCoordinator.h
-    src/modules/AppShutdownCoordinator.cpp
-    src/ui/dialogs/BatchPreviewWidgets.h
-    src/ui/dialogs/BatchStudioInternal.h
-    src/ui/dialogs/BatchStudio.cpp
-    src/ui/dialogs/BatchStudioTabs.cpp
-    src/ui/components/FileExplorerPanel.cpp
-    src/ui/components/FileExplorerPanel.h
-    src/ui/components/LogPanel.cpp
-    src/ui/components/LogPanel.h
     src/ui/components/SafetyStatusBanner.cpp
     src/ui/components/SafetyStatusBanner.h
     src/ui/components/StatusPanels.h
@@ -667,18 +675,62 @@ add_library(ct_application_modules STATIC
     src/ui/components/MotionControlPanel.cpp
     src/ui/components/AcquisitionControlPanel.cpp
     src/ui/components/SaveQueuePanel.cpp
-    src/ui/layouts/WorkspaceLayout.cpp
-    src/ui/layouts/WorkspaceLayout.h
+    src/ui/dialogs/DeviceCenterHelpers.h
+    src/ui/dialogs/AutoExposureDialog.cpp
+    src/ui/dialogs/AutoExposureDialog.h
+    src/ui/dialogs/Varex4343Dialog.cpp
+    src/ui/dialogs/Varex4343Dialog.h
+    src/ui/dialogs/XRayWorXDialog.cpp
+    src/ui/dialogs/XRayWorXDialog.h
+    src/ui/dialogs/DetectorImagePage.cpp
+    src/ui/windows/DeviceManagementPage.cpp
+    src/ui/windows/DeviceManagementPage.h)
+target_include_directories(ct_device_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_device_ui PUBLIC
+    ct_app_foundation ct_image_core ct_acquisition_core WorkbenchWidgets
+    PRIVATE ct_logging Qt6::Widgets Qt6::Gui Qt6::Svg)
+ct_enable_utf8(ct_device_ui)
+set_target_properties(ct_device_ui PROPERTIES DEBUG_POSTFIX "")
+
+# Pure Image Processing, Metrology, File Explorer & Batch Studio UI dialogs (zero acquisition dependency)
+add_library(ct_image_dialogs STATIC
+    src/ui/dialogs/BatchPreviewWidgets.h
+    src/ui/dialogs/BatchStudioInternal.h
+    src/ui/dialogs/BatchStudio.h
+    src/ui/dialogs/BatchStudio.cpp
+    src/ui/dialogs/BatchStudioTabs.cpp
+    src/ui/components/FileExplorerPanel.cpp
+    src/ui/components/FileExplorerPanel.h
     src/ui/dialogs/ImageToolDialogs.cpp
     src/ui/dialogs/ImageToolDialogs.h
     src/ui/dialogs/DisplayAnalysisDialogs.cpp
     src/ui/dialogs/DisplayAnalysisDialogs.h
     src/ui/dialogs/AdvancedImageDialogs.h
     src/ui/dialogs/CalibrationAndFftDialogs.cpp
+    src/ui/dialogs/RecipeAndMultiImageDialogs.cpp)
+target_include_directories(ct_image_dialogs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_image_dialogs PUBLIC
+    ct_app_foundation ct_image_core WorkbenchWidgets
+    PRIVATE ct_logging Qt6::Widgets Qt6::Gui Qt6::Svg)
+ct_enable_utf8(ct_image_dialogs)
+set_target_properties(ct_image_dialogs PROPERTIES DEBUG_POSTFIX "")
+
+# Top-level application modules, workspace shell assembly, settings & auth dialogs
+add_library(ct_application_modules STATIC
+    src/CtModules.h
+    src/modules/ModuleHelpers.h
+    src/modules/RibbonBuilder.cpp
+    src/modules/ImageModule.cpp
+    src/modules/DeviceModule.cpp
+    src/modules/LogAndSettingsModules.cpp
+    src/modules/AppShutdownCoordinator.h
+    src/modules/AppShutdownCoordinator.cpp
+    src/ui/components/LogPanel.cpp
+    src/ui/components/LogPanel.h
+    src/ui/layouts/WorkspaceLayout.cpp
+    src/ui/layouts/WorkspaceLayout.h
     src/ui/dialogs/LoginDialog.cpp
     src/ui/dialogs/LoginDialog.h
-    src/ui/dialogs/RecipeAndMultiImageDialogs.cpp
-    src/ui/dialogs/DetectorImagePage.cpp
     src/ui/dialogs/SettingsDialog.cpp
     src/ui/dialogs/SettingsDialog.h
     src/ui/dialogs/UserManualDialog.cpp
@@ -687,8 +739,8 @@ add_library(ct_application_modules STATIC
     src/ui/windows/SplashScreen.h)
 target_include_directories(ct_application_modules PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_application_modules PUBLIC
-    ct_image_core ct_acquisition_core ct_plugin_host WorkbenchWidgets PRIVATE ct_logging
-    Qt6::Widgets Qt6::Gui Qt6::Svg)
+    ct_device_ui ct_image_dialogs ct_image_core ct_acquisition_core ct_plugin_host WorkbenchWidgets
+    PRIVATE ct_logging Qt6::Widgets Qt6::Gui Qt6::Svg)
 ct_enable_utf8(ct_application_modules)
 set_target_properties(ct_application_modules PROPERTIES DEBUG_POSTFIX "")
 
@@ -696,7 +748,7 @@ qt_add_executable(CTStudio WIN32 src/main.cpp)
 if(WIN32)
     target_sources(CTStudio PRIVATE resources/brand/ctstudio.rc)
 endif()
-qt_add_resources(ct_image_core "ct_brand" PREFIX "/ct" BASE resources/brand
+qt_add_resources(ct_app_foundation "ct_brand" PREFIX "/ct" BASE resources/brand
     FILES resources/brand/ctstudio.ico resources/brand/options.svg
         resources/brand/crop_color.svg resources/brand/list_color.svg
         resources/brand/resize_image_color.svg
@@ -712,9 +764,11 @@ qt_add_resources(ct_image_core "ct_brand" PREFIX "/ct" BASE resources/brand
         resources/brand/pentagon_color.svg)
 add_executable(AeosProfileTool tools/AeosProfileTool.cpp)
 target_link_libraries(AeosProfileTool PRIVATE ct_acquisition_core Qt6::Core)
+add_dependencies(AeosProfileTool ct_opencv_dlls)
 ct_enable_utf8(AeosProfileTool)
 add_executable(MotionCommissioningTool tools/MotionCommissioningTool.cpp)
 target_link_libraries(MotionCommissioningTool PRIVATE ct_acquisition_core)
+add_dependencies(MotionCommissioningTool ct_opencv_dlls)
 ct_enable_utf8(MotionCommissioningTool)
 target_link_libraries(CTStudio PRIVATE
     ct_application_modules ct_plugin_host ct_logging WorkbenchWidgets
@@ -724,7 +778,7 @@ target_sources(CTStudio PRIVATE resources/CTStudio.manifest)
 set_target_properties(ct_image_core CTStudio PROPERTIES
     DEBUG_POSTFIX "")
 
-# Curated Fluent SVGs are embedded directly into ct_image_core via Qt .rcc
+# Curated Fluent SVGs are embedded directly into ct_app_foundation via Qt .rcc
 # (:/icons/fluent) so neither build trees nor installers carry 21k loose files.
 add_dependencies(CTStudio ct_opencv_dlls)
 
@@ -759,7 +813,7 @@ if(BUILD_TESTING)
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(googletest)
     add_executable(CtAutoExposureTest tests/CtAutoExposureTest.cpp)
-    target_link_libraries(CtAutoExposureTest PRIVATE ct_application_modules GTest::gtest Qt6::Test Qt6::Widgets)
+    target_link_libraries(CtAutoExposureTest PRIVATE ct_device_ui GTest::gtest Qt6::Test Qt6::Widgets)
     add_dependencies(CtAutoExposureTest ct_opencv_dlls AeosProfileTool)
     ct_enable_utf8(CtAutoExposureTest)
     add_test(NAME CtAutoExposure COMMAND CtAutoExposureTest)
@@ -785,6 +839,7 @@ if(BUILD_TESTING)
     add_executable(CtAcquisitionTest tests/CtAcquisitionTest.cpp)
     add_executable(CtOpcMotionTest tests/CtOpcMotionTest.cpp tests/CtOpcMotionTlsTest.cpp)
     target_link_libraries(CtOpcMotionTest PRIVATE ct_application_modules GTest::gtest Qt6::Widgets Qt6::Test)
+    add_dependencies(CtOpcMotionTest ct_opencv_dlls)
     ct_enable_utf8(CtOpcMotionTest)
     add_test(NAME CtOpcMotion COMMAND CtOpcMotionTest)
     set_tests_properties(CtOpcMotion PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
@@ -855,7 +910,7 @@ if(BUILD_TESTING)
 
     add_executable(CtPluginHostTest tests/CtPluginHostTest.cpp)
     target_link_libraries(CtPluginHostTest PRIVATE
-        ct_plugin_host ct_image_core ct_acquisition_core ct_image_processing ct_logging
+        ct_plugin_host ct_app_foundation ct_acquisition_core ct_image_processing ct_logging
         GTest::gtest Qt6::Gui)
     target_compile_definitions(CtPluginHostTest PRIVATE
         CT_EXAMPLE_PLUGINS_DIR="${CMAKE_BINARY_DIR}/examples/plugins"

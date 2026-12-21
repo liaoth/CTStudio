@@ -1,5 +1,6 @@
 #include "processing/ImageFilterFramework.h"
 #include "processing/CvQtBridge.h"
+#include "processing/FilterAlgorithmHelpers.h"
 #include "io/CtImageCodec.h"
 
 #include <opencv2/imgproc.hpp>
@@ -14,11 +15,9 @@
 namespace ct::proc {
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
-double elapsedMsSince(Clock::time_point t0) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-}
+using detail::Clock;
+using detail::blendWithOriginal;
+using detail::elapsedMsSince;
 
 FilterExecutionResult finalizeResult(const IImageFilterAlgorithm &algo,
                                      const cv::Mat &input,
@@ -26,39 +25,12 @@ FilterExecutionResult finalizeResult(const IImageFilterAlgorithm &algo,
                                      Clock::time_point t0,
                                      bool skipQImageCopy = false,
                                      const QString &extra = {}) {
-    FilterExecutionResult res;
-    res.algorithmId = algo.id();
-    res.algorithmName = algo.displayName();
-    res.elapsedMs = elapsedMsSince(t0);
-    res.sigmaBefore = estimateNoiseSigma(input);
-    res.sigmaAfter = estimateNoiseSigma(output);
-    res.outputMat = std::move(output);
-    if (!skipQImageCopy) {
-        res.outputImage = cvMatToQImageCopy(res.outputMat);
-    }
-    res.ok = !res.outputMat.empty();
-    res.summary = extra.isEmpty()
-                      ? QStringLiteral("%1 · %2 ms").arg(algo.displayName()).arg(res.elapsedMs, 0, 'f', 1)
-                      : extra;
-    return res;
+    return detail::finalizeFilterResult(algo, input, std::move(output), t0, skipQImageCopy, extra, false);
 }
 
 FilterExecutionResult errorResult(const IImageFilterAlgorithm &algo,
                                   const QString &msg) {
-    FilterExecutionResult res;
-    res.ok = false;
-    res.algorithmId = algo.id();
-    res.algorithmName = algo.displayName();
-    res.errorMessage = msg;
-    return res;
-}
-
-cv::Mat blendWithOriginal(const cv::Mat &orig, const cv::Mat &proc, double blend) {
-    if (blend >= 0.999) return proc;
-    if (blend <= 0.001) return orig.clone();
-    cv::Mat out;
-    cv::addWeighted(proc, blend, orig, 1.0 - blend, 0.0, out, orig.depth());
-    return out;
+    return detail::errorFilterResult(algo, msg);
 }
 
 // ============================================================================

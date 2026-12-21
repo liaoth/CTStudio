@@ -87,7 +87,10 @@ migrated_i18n_files = [
     "src/modules/LogAndSettingsModules.cpp",
     "src/ui/components/SaveQueuePanel.cpp",
     "src/ui/windows/DeviceManagementPage.cpp",
+    "src/ui/components/AsyncPanelCommand.h",
     "src/ui/dialogs/DetectorImagePage.cpp",
+    "src/ui/dialogs/DeviceCenterHelpers.h",
+    "src/processing/FilterAlgorithmHelpers.h",
     "src/TestImages.cpp",
 ]
 cjk_in_qstr = re.compile(
@@ -119,6 +122,47 @@ for ts_rel in [
             ET.parse(ts_path)
         except ET.ParseError as exc:
             errors.append(f"malformed Qt .ts XML {ts_rel}: {exc}")
+
+if not (ROOT / "docs/ARCHITECTURE_GUARDRAILS.md").is_file():
+    errors.append("missing permanent docs/ARCHITECTURE_GUARDRAILS.md")
+
+widget_inc_re = re.compile(
+    r'#include\s*[<"](?:QtWidgets(?:/[^>"]+)?|Q(?:Widget|Dialog|Application|MessageBox|MainWindow|'
+    r'Label|PushButton|AbstractButton|ToolButton|CheckBox|RadioButton|Layout|BoxLayout|VBoxLayout|'
+    r'HBoxLayout|GridLayout|FormLayout|StackedLayout|StackedWidget|FileDialog|InputDialog|'
+    r'ColorDialog|FontDialog|ProgressDialog|Frame|ComboBox|SpinBox|DoubleSpinBox|LineEdit|'
+    r'TextEdit|PlainTextEdit|TextBrowser|ToolBar|MenuBar|Menu|StatusBar|DockWidget|TreeView|'
+    r'TreeWidget|TableView|TableWidget|ListView|ListWidget|AbstractItemView|HeaderView|'
+    r'ScrollArea|Splitter|TabWidget|TabBar|GroupBox|Slider|ProgressBar|GraphicsView|'
+    r'GraphicsScene|GraphicsItem|OpenGLWidget|Style|ProxyStyle|DialogButtonBox|SystemTrayIcon|'
+    r'Completer|ToolTip|WhatsThis)(?:\.h)?)[>"]'
+)
+ct_in_workbench_re = re.compile(
+    r'\bct::|#include\s*[<"](?:(?:ui|modules|imaging|acquisition|processing|io|devices|security|plugins|diagnostics)/|'
+    r'(?:AppSettings|CtModules|NotificationManager|TestImages|ImageHistoryStack)\.h)'
+)
+widget_free_prefixes = (
+    "src/imaging/",
+    "src/io/",
+    "src/processing/",
+    "src/acquisition/",
+    "src/security/",
+    "src/plugins/",
+    "src/diagnostics/",
+    "devices/",
+    "workbench/core/",
+)
+for rel in files:
+    if not rel.endswith((".h", ".hpp", ".cpp", ".cc", ".cu", ".cuh")):
+        continue
+    if rel.startswith(widget_free_prefixes) or rel.startswith(("workbench/", "include/workbench/")):
+        src = (ROOT / rel).read_text(encoding="utf-8-sig", errors="replace")
+        stripped = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+        stripped = re.sub(r"//[^\n]*", "", stripped)
+        if rel.startswith(widget_free_prefixes) and widget_inc_re.search(stripped):
+            errors.append(f"architecture boundary violation: QWidget include in widget-free layer {rel}")
+        if rel.startswith(("workbench/", "include/workbench/")) and ct_in_workbench_re.search(stripped):
+            errors.append(f"architecture boundary violation: CTStudio dependency leaked into WorkbenchKit {rel}")
 
 if errors:
     print("\n".join(errors))

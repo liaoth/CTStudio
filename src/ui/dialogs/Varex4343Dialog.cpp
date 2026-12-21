@@ -1,4 +1,5 @@
 #include "ui/dialogs/Varex4343Dialog.h"
+#include "ui/dialogs/DeviceCenterHelpers.h"
 #include "ui/components/StatusPanelsInternal.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
@@ -76,54 +77,8 @@ QString friendlyTriggerList(const std::vector<acq::TriggerMode> &triggers) {
     return names.isEmpty() ? QStringLiteral("—") : names.join(QStringLiteral(" / "));
 }
 
-QString friendlyConnectionState(acq::ConnectionState state) {
-    switch (state) {
-    case acq::ConnectionState::Disconnected:
-        return QCoreApplication::translate("CtStudio", "Disconnected");
-    case acq::ConnectionState::Connecting:
-        return QCoreApplication::translate("CtStudio", "Connecting...");
-    case acq::ConnectionState::Connected:
-        return QCoreApplication::translate("CtStudio", "Connected");
-    case acq::ConnectionState::Faulted:
-        return QCoreApplication::translate("CtStudio", "Faulted");
-    }
-    return QCoreApplication::translate("CtStudio", "Unknown");
-}
-
-QFrame *makeMetricTile(const QString &caption, QLabel **outValue, QLabel **outSub, QWidget *parent) {
-    auto *tile = new QFrame(parent);
-    tile->setObjectName(QStringLiteral("MetricTile"));
-    auto *col = new QVBoxLayout(tile);
-    col->setContentsMargins(12, 10, 12, 10);
-    col->setSpacing(3);
-    auto *lbl = new QLabel(caption, tile);
-    lbl->setObjectName(QStringLiteral("MetricTileLabel"));
-    auto *val = new QLabel(QStringLiteral("—"), tile);
-    val->setObjectName(QStringLiteral("MetricTileValue"));
-    auto *sub = new QLabel(QStringLiteral("—"), tile);
-    sub->setObjectName(QStringLiteral("MetricTileSub"));
-    col->addWidget(lbl);
-    col->addWidget(val);
-    col->addWidget(sub);
-    if (outValue) *outValue = val;
-    if (outSub) *outSub = sub;
-    return tile;
-}
-
-QFrame *makeStepPill(const QString &title, const QString &desc, QWidget *parent) {
-    auto *pill = new QFrame(parent);
-    pill->setObjectName(QStringLiteral("StepPill"));
-    auto *col = new QVBoxLayout(pill);
-    col->setContentsMargins(10, 7, 10, 7);
-    col->setSpacing(2);
-    auto *t = new QLabel(title, pill);
-    t->setObjectName(QStringLiteral("StepPillTitle"));
-    auto *d = new QLabel(desc, pill);
-    d->setObjectName(QStringLiteral("StepPillDesc"));
-    col->addWidget(t);
-    col->addWidget(d);
-    return pill;
-}
+using ui::device_center::makeMetricTile;
+using ui::device_center::makeStepPill;
 
 } // namespace
 
@@ -804,20 +759,16 @@ Varex4343Dialog::~Varex4343Dialog() {
 
 void Varex4343Dialog::closeEvent(QCloseEvent *event) {
     const bool calActive = runtime_ && runtime_->d4343().snapshot().calibrating;
-    if (opInFlight_.load(std::memory_order_acquire) || calActive) {
-        const auto ans = QMessageBox::question(
+    if (!ui::device_center::confirmCloseWhileBusy(
             this,
+            opInFlight_.load(std::memory_order_acquire) || calActive,
             QCoreApplication::translate("CtStudio", "4343HE Operation Active"),
             QCoreApplication::translate(
                 "CtStudio",
                 "A detector calibration or background operation is currently running.\n"
                 "Hide this window while the operation continues?"),
-            QMessageBox::Yes | QMessageBox::No,
-            QMessageBox::No);
-        if (ans != QMessageBox::Yes) {
-            event->ignore();
-            return;
-        }
+            event)) {
+        return;
     }
     QDialog::closeEvent(event);
 }

@@ -7,6 +7,7 @@
 #include "i18n/TranslatorLoader.h"
 #include "modules/ModuleHelpers.h"
 #include "ui/theme/IconManager.h"
+#include "ui/components/AsyncPanelCommand.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/dialogs/ImageSaveDialog.h"
 #include "ui/dialogs/ImageToolDialogs.h"
@@ -1584,6 +1585,103 @@ TEST(CtMigration, IconManagerHiDpiVectorRenderingAndDirectWriteFonts) {
     ct::ui::ThemeManager::instance().apply(*qApp);
     EXPECT_EQ(qApp->font().hintingPreference(), QFont::PreferNoHinting);
     EXPECT_TRUE((qApp->font().styleStrategy() & QFont::PreferAntialias) != 0);
+}
+
+TEST(CtMigration, AsyncPanelCommandRejectsStaleQueuedCallbackAcrossRestartAndShutdown) {
+    ct::detail::panels::AsyncPanelCommand cmd;
+
+    // 1. Command #1 finishes and queues its UI lambda, then Command #2 starts
+    //    BEFORE the GUI event loop drains Command #1's queued lambda.
+    std::atomic<bool> work1Done{false};
+    std::atomic<bool> allowWork2Finish{false};
+    int cb1Count = 0;
+    int cb2Count = 0;
+    std::uint64_t cb2CmdId = 0;
+
+    ASSERT_TRUE(cmd.start(
+        [&]() {
+            work1Done.store(true, std::memory_order_release);
+            return ct::acq::CommandResult::success(101);
+        },
+        [&](const ct::acq::CommandResult &) { ++cb1Count; }));
+
+    // Wait for worker #1 to complete & clear inFlight_ WITHOUT pumping Qt events.
+    while (!work1Done.load(std::memory_order_acquire) || cmd.isInFlight()) {
+        std::this_thread::yield();
+    }
+
+    ASSERT_TRUE(cmd.start(
+        [&]() {
+            while (!allowWork2Finish.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            return ct::acq::CommandResult::success(202);
+        },
+        [&](const ct::acq::CommandResult &res) {
+            ++cb2Count;
+            cb2CmdId = res.commandId;
+        }));
+
+    // Drain Command #1's stale queued lambda while Command #2 is still running.
+    QCoreApplication::processEvents();
+    EXPECT_EQ(cb1Count, 0);
+    EXPECT_EQ(cb2Count, 0);
+
+    // Let Command #2 complete and drain its UI callback (bounded poll covers the
+    // narrow window between worker clearing inFlight_ and QMetaObject::invokeMethod).
+    allowWork2Finish.store(true, std::memory_order_release);
+    while (cmd.isInFlight()) {
+        std::this_thread::yield();
+    }
+    for (int i = 0; i < 400 && cb2Count == 0; ++i) {
+        QCoreApplication::processEvents();
+        if (cb2Count == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    EXPECT_EQ(cb1Count, 0);
+    EXPECT_EQ(cb2Count, 1);
+    EXPECT_EQ(cb2CmdId, 202u);
+
+    // 2. Pre-shutdown queued lambda stays dead even if the instance is reused via start(),
+    //    and aliveToken() obtained immediately after shutdown() is live for re-use.
+    std::atomic<bool> work3Done{false};
+    int cb3Count = 0;
+    int cb4Count = 0;
+    std::uint64_t cb4CmdId = 0;
+    const auto tokenBeforeShutdown = cmd.aliveToken();
+    ASSERT_TRUE(cmd.start(
+        [&]() {
+            work3Done.store(true, std::memory_order_release);
+            return ct::acq::CommandResult::success(303);
+        },
+        [&](const ct::acq::CommandResult &) { ++cb3Count; }));
+    while (!work3Done.load(std::memory_order_acquire) || cmd.isInFlight()) {
+        std::this_thread::yield();
+    }
+    cmd.shutdown();
+    EXPECT_FALSE(tokenBeforeShutdown->load(std::memory_order_acquire));
+    const auto tokenAfterShutdown = cmd.aliveToken();
+    EXPECT_TRUE(tokenAfterShutdown->load(std::memory_order_acquire));
+
+    ASSERT_TRUE(cmd.start(
+        []() { return ct::acq::CommandResult::success(404); },
+        [&](const ct::acq::CommandResult &res) {
+            ++cb4Count;
+            cb4CmdId = res.commandId;
+        }));
+    while (cmd.isInFlight()) {
+        std::this_thread::yield();
+    }
+    for (int i = 0; i < 400 && cb4Count == 0; ++i) {
+        QCoreApplication::processEvents();
+        if (cb4Count == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    EXPECT_EQ(cb3Count, 0);
+    EXPECT_EQ(cb4Count, 1);
+    EXPECT_EQ(cb4CmdId, 404u);
 }
 
 } // namespace

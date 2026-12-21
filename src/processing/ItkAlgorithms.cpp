@@ -1,5 +1,6 @@
 #include "processing/ItkAlgorithms.h"
 #include "processing/CvQtBridge.h"
+#include "processing/FilterAlgorithmHelpers.h"
 #include "io/CtImageCodec.h"
 
 #include <opencv2/imgproc.hpp>
@@ -41,11 +42,8 @@
 namespace ct::proc {
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
-double elapsedMsSince(Clock::time_point t0) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-}
+using detail::Clock;
+using detail::elapsedMsSince;
 
 cv::Mat ensureSingleChannelGray(const cv::Mat &src) {
     if (src.empty()) return {};

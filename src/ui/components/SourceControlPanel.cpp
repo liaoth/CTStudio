@@ -376,12 +376,10 @@ SourceControlPanel::~SourceControlPanel() {
 
 void SourceControlPanel::detachRuntime() {
     alive_->store(false, std::memory_order_release);
-    if (maintInFlight_.load(std::memory_order_acquire) && runtime_) {
+    if (asyncOp_.isSecondaryActive() && runtime_) {
         (void)runtime_->devices().manualXRayOffAll();
     }
-    if (opWorker_.joinable()) {
-        opWorker_.join();
-    }
+    asyncOp_.shutdown();
     if (emergencyWorker_.joinable()) {
         emergencyWorker_.join();
     }
@@ -393,41 +391,26 @@ void SourceControlPanel::runAsyncOp(const QString &busyMessage,
                                     const QString &successMessage,
                                     bool isMaintenance) {
     if (!runtime_) return;
-    if (opInFlight_.exchange(true, std::memory_order_acq_rel)) {
+    if (!asyncOp_.start(
+            std::move(work),
+            [this, successMessage](const acq::CommandResult &res) {
+                if (onStatusFeedback) {
+                    onStatusFeedback(
+                        res.ok() ? successMessage : QString::fromStdString(res.error.message),
+                        !res.ok());
+                }
+                refreshFromRuntime();
+            },
+            isMaintenance)) {
         if (onStatusFeedback) {
             onStatusFeedback(QCoreApplication::translate("CtStudio", "An X-ray source operation is already in progress, please wait..."), true);
         }
         return;
     }
-    if (opWorker_.joinable()) {
-        opWorker_.join();
-    }
-    if (isMaintenance) maintInFlight_.store(true, std::memory_order_release);
     if (onStatusFeedback && !busyMessage.isEmpty()) {
         onStatusFeedback(busyMessage, false);
     }
     refreshFromRuntime();
-
-    auto alive = alive_;
-    opWorker_ = std::thread([this, alive, work = std::move(work), successMessage, isMaintenance]() {
-        const auto res = work();
-        if (isMaintenance) maintInFlight_.store(false, std::memory_order_release);
-        opInFlight_.store(false, std::memory_order_release);
-        if (auto *app = QCoreApplication::instance()) {
-            QMetaObject::invokeMethod(
-                app,
-                [this, alive, res, successMessage]() {
-                    if (!alive->load(std::memory_order_acquire)) return;
-                    if (onStatusFeedback) {
-                        onStatusFeedback(
-                            res.ok() ? successMessage : QString::fromStdString(res.error.message),
-                            !res.ok());
-                    }
-                    refreshFromRuntime();
-                },
-                Qt::QueuedConnection);
-        }
-    });
 }
 
 void SourceControlPanel::requestWarmup() {
@@ -628,7 +611,7 @@ void SourceControlPanel::refreshFromRuntime() {
     const bool idle = (sysState == acq::SystemState::Idle);
     const bool canControl = !runtime_->devices().isSessionLocked() &&
                             (runtime_->devices().currentRole() != acq::UserRole::Operator);
-    const bool opBusy = opInFlight_.load(std::memory_order_acquire);
+    const bool opBusy = asyncOp_.isInFlight();
 
     ui::setEnabledIfChanged(focusCombo_, canControl && !isS300 && idle && !opBusy);
     ui::setEnabledIfChanged(applyParamBtn_, canControl && idle && connected && snap.hasReadWriteAccess && !opBusy);

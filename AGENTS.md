@@ -82,7 +82,7 @@
 
 ## 8. 项目长期契约
 
-- 先读[文档入口](docs/README.md)、[执行契约](docs/contracts/execution_contract.md)及当前目录的AGENTS。当前源码地图见PROJECT_STATUS，历史验收路径/数量不能直接沿用。
+- 先读[文档入口](docs/README.md)、[架构护栏与演进契约](docs/ARCHITECTURE_GUARDRAILS.md)、[执行契约](docs/contracts/execution_contract.md)及当前目录的AGENTS。当前源码地图见PROJECT_STATUS，历史验收路径/数量不能直接沿用。
 - WorkbenchKit必须通用；CT业务留在应用模块；设备/采集/IO/处理不得依赖QWidget。新增接口、依赖、测试入口同步docs/contracts。
 - 默认模拟验收，禁止自动连接硬件、修改COM注册或出束；缺少SDK/协议/确认条件时明确Unavailable，不静默模拟成功。
 - 每次提交审阅暂存范围；保留其他工作，禁止强推或重写历史。清理严格遵循MAINTENANCE，不清空标准Debug/Release、用户设置、扫描项目或厂商原件。

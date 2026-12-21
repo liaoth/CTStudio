@@ -2,6 +2,7 @@
 #include "ui/components/PlcStatusStrip.h"
 
 #include "acquisition/AcquisitionRuntime.h"
+#include "ui/components/StatusPanelsInternal.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
 #include "ui/theme/ThemeManager.h"
@@ -20,38 +21,6 @@
 
 namespace ct {
 namespace {
-
-QString pairDisplayName(acq::PairId pair) {
-    switch (pair) {
-    case acq::PairId::P300_AREA: return QCoreApplication::translate("CtStudio", "300kV Area");
-    case acq::PairId::P300_LINE: return QCoreApplication::translate("CtStudio", "300kV Line");
-    case acq::PairId::P600_AREA: return QCoreApplication::translate("CtStudio", "600kV Area");
-    case acq::PairId::P600_LINE: return QCoreApplication::translate("CtStudio", "600kV Line");
-    }
-    return QCoreApplication::translate("CtStudio", "Unknown Pair");
-}
-
-QString sysStateDisplayName(acq::SystemState st) {
-    switch (st) {
-    case acq::SystemState::Idle: return QCoreApplication::translate("CtStudio", "Idle");
-    case acq::SystemState::Preparing: return QCoreApplication::translate("CtStudio", "Preparing");
-    case acq::SystemState::Acquiring: return QCoreApplication::translate("CtStudio", "Acquiring");
-    case acq::SystemState::Switching: return QCoreApplication::translate("CtStudio", "Switching");
-    case acq::SystemState::Stopping: return QCoreApplication::translate("CtStudio", "Stopping");
-    case acq::SystemState::Maintenance: return QCoreApplication::translate("CtStudio", "Maintenance");
-    case acq::SystemState::FaultLocked: return QCoreApplication::translate("CtStudio", "Fault Locked");
-    }
-    return QCoreApplication::translate("CtStudio", "Unconfigured");
-}
-
-QString roleDisplayName(acq::UserRole role) {
-    switch (role) {
-    case acq::UserRole::Operator: return QCoreApplication::translate("CtStudio", "Operator");
-    case acq::UserRole::MaintenanceEngineer: return QCoreApplication::translate("CtStudio", "Engineer");
-    case acq::UserRole::Admin: return QCoreApplication::translate("CtStudio", "Admin");
-    }
-    return QCoreApplication::translate("CtStudio", "Operator");
-}
 
 QString roleKindKey(acq::UserRole role, bool locked) {
     if (locked) return QStringLiteral("locked");
@@ -302,9 +271,9 @@ void SafetyStatusBanner::refreshFromRuntime() {
     const auto userId = QString::fromStdString(dm.currentUserId());
     const QString fullRoleText = locked
         ? QCoreApplication::translate("CtStudio", "Locked · %1").arg(userId)
-        : QStringLiteral("%1 (%2)").arg(roleDisplayName(role), userId);
+        : QStringLiteral("%1 (%2)").arg(detail::panels::friendlyRoleName(role), userId);
     const QString roleText = compact
-        ? (locked ? QCoreApplication::translate("CtStudio", "Locked") : roleDisplayName(role))
+        ? (locked ? QCoreApplication::translate("CtStudio", "Locked") : detail::panels::friendlyRoleName(role))
         : fullRoleText;
     ui::setTextIfChanged(roleButton_, roleText);
     ui::setToolTipIfChanged(

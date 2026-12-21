@@ -20,6 +20,11 @@ function(ct_copy_single_dll src_file dst_dir)
     if(NOT src_file OR NOT EXISTS "${src_file}")
         return()
     endif()
+    get_filename_component(_ext "${src_file}" LAST_EXT)
+    string(TOLOWER "${_ext}" _ext_lower)
+    if(NOT _ext_lower STREQUAL ".dll")
+        return()
+    endif()
     execute_process(
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${src_file}" "${dst_dir}"
         RESULT_VARIABLE _rc)
@@ -54,6 +59,19 @@ if(DEFINED CT_CUDA_BIN_DIR AND NOT "${CT_CUDA_BIN_DIR}" STREQUAL "" AND EXISTS "
         "${CT_CUDA_BIN_DIR}/cudart64_*.dll"
         "${CT_CUDA_BIN_DIR}/cufft64_*.dll")
     foreach(_dll IN LISTS _cuda_rt_dlls)
+        ct_copy_single_dll("${_dll}" "${CT_OUT_DIR}")
+    endforeach()
+endif()
+
+if(DEFINED CT_OPEN62541_DLL AND NOT "${CT_OPEN62541_DLL}" STREQUAL "")
+    ct_copy_single_dll("${CT_OPEN62541_DLL}" "${CT_OUT_DIR}")
+endif()
+
+if(DEFINED CT_VCPKG_BIN_DIR AND NOT "${CT_VCPKG_BIN_DIR}" STREQUAL "" AND EXISTS "${CT_VCPKG_BIN_DIR}")
+    file(GLOB _vcpkg_tls_dlls LIST_DIRECTORIES FALSE
+        "${CT_VCPKG_BIN_DIR}/libcrypto*.dll"
+        "${CT_VCPKG_BIN_DIR}/libssl*.dll")
+    foreach(_dll IN LISTS _vcpkg_tls_dlls)
         ct_copy_single_dll("${_dll}" "${CT_OUT_DIR}")
     endforeach()
 endif()
