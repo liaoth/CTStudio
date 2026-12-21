@@ -273,6 +273,7 @@ struct AcquisitionService::Impl {
 
     PreviewWriter writer;
     std::filesystem::path defaultRoot;
+    std::uint64_t projectRootEpoch = 0;
     std::uint64_t runSeq = 0;
     std::map<std::string, ScanRecipe> approvedById;
     bool approvedCatalogUnavailable = false;
@@ -287,6 +288,7 @@ struct AcquisitionService::Impl {
     std::filesystem::path currentRunDefaultRoot;
     std::filesystem::path currentRunIndexRoot;
     std::optional<RunSummary> lastFinishedRun;
+    std::map<std::string, RunSummary> finishedRunsById;
     std::optional<PreviewImagePacket> latestPreview;
 
     std::atomic<bool> abortRequested{false};
@@ -304,6 +306,8 @@ struct AcquisitionService::Impl {
     std::function<void()> onStateChanged;
     std::function<void()> beforeBeamOnSubmitHookForTest;
     std::function<void()> beforeRunFinalizeHookForTest;
+    std::function<void()> beforeLeaseAcquireHookForTest;
+    std::function<void()> beforeRunIndexWriteHookForTest;
     std::unique_ptr<AutoExposureSession> aeos;
 
     // Cached disk space check for non-blocking UI preflight queries

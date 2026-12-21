@@ -1087,4 +1087,257 @@ TEST(CtAcquisition, Pr3Review3_CatalogConflictsUnreadableDbMidRunRootSwitchAndBa
     }
 }
 
+TEST(CtAcquisition, Pr3Review4_AdmissionSwitchIndexToctouWaitAfterFinishAndActiveManifestProtection) {
+    // 1. P1: Switching project root A -> B AFTER validateRecipe() and BEFORE acquireLease()
+    //    must reject startRun cleanly (never use A's approval to authorize B or write to B!).
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"adm_projA";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"adm_projB";
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        ScanRecipe onlyInA;
+        onlyInA.recipeId = "approved.only_in_A";
+        onlyInA.name = "Only In A";
+        onlyInA.pair = PairId::P300_AREA;
+        onlyInA.kind = ScanKind::AreaDR;
+        onlyInA.frameCount = 1;
+        onlyInA.averageFrames = 1;
+        ScanRecipe approvedA;
+        ASSERT_TRUE(rt.acquisition().approveRecipe(onlyInA, &approvedA).ok());
+
+        // Switch to Operator who relies strictly on A's approval
+        rt.devices().setActiveUser("operator", UserRole::Operator, false);
+
+        std::promise<void> reachedPreLease;
+        std::promise<void> releasePreLease;
+        auto releaseFut = releasePreLease.get_future().share();
+        rt.acquisition().setBeforeLeaseAcquireHookForTest([&]() {
+            reachedPreLease.set_value();
+            releaseFut.wait();
+        });
+
+        std::future<CommandResult> startFut = std::async(std::launch::async, [&]() {
+            return rt.acquisition().startRun(approvedA);
+        });
+        ASSERT_EQ(reachedPreLease.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+
+        // Switch to projB (which does NOT approve approved.only_in_A) before lease acquisition!
+        rt.acquisition().setDefaultProjectRoot(projB);
+        releasePreLease.set_value();
+
+        const auto startRes = startFut.get();
+        EXPECT_FALSE(startRes.ok());
+        EXPECT_EQ(startRes.error.category, ErrorCategory::Busy);
+        EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+        EXPECT_TRUE(rt.acquisition().runIndexStore().queryRuns().empty());
+        EXPECT_TRUE(rt.acquisition().runHistory().empty());
+        EXPECT_FALSE(std::filesystem::exists(projB / L"runs") &&
+                     !std::filesystem::is_empty(projB / L"runs"));
+    }
+
+    // 2. P1: Switching A -> B right BEFORE SQLite run_index write (TOCTOU window) must still
+    //    write BOTH completed and aborted records strictly into projA/ctstudio.db, never projB!
+    for (const bool abortRun : {false, true}) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"toctou_projA";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"toctou_projB";
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        std::promise<void> reachedIndexHook;
+        std::promise<void> releaseIndexHook;
+        auto releaseFut = releaseIndexHook.get_future().share();
+        rt.acquisition().setBeforeRunIndexWriteHookForTest([&]() {
+            reachedIndexHook.set_value();
+            releaseFut.wait();
+        });
+
+        ScanRecipe dr;
+        dr.name = abortRun ? "TOCTOU Abort" : "TOCTOU Complete";
+        dr.pair = PairId::P300_AREA;
+        dr.kind = ScanKind::AreaDR;
+        dr.frameCount = abortRun ? 20 : 1;
+        dr.averageFrames = 1;
+        std::string runIdA;
+        ASSERT_TRUE(rt.acquisition().startRun(dr, &runIdA).ok());
+        if (abortRun) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            (void)rt.acquisition().requestStopOrAbort("TOCTOU abort");
+        }
+        ASSERT_EQ(reachedIndexHook.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+
+        // Retarget shared runIndex to projB right before SQL write!
+        rt.acquisition().setDefaultProjectRoot(projB);
+        releaseIndexHook.set_value();
+
+        const auto sum = rt.acquisition().waitForRun(runIdA, std::chrono::seconds(5));
+        EXPECT_EQ(sum.runId, runIdA);
+        EXPECT_EQ(sum.state, abortRun ? RunState::Aborted : RunState::Completed);
+
+        RunIndexStore idxA(projA);
+        RunIndexStore idxB(projB);
+        const auto recA = idxA.findRun(runIdA);
+        ASSERT_TRUE(recA.has_value());
+        EXPECT_EQ(recA->state, abortRun ? RunState::Aborted : RunState::Completed);
+        EXPECT_FALSE(idxB.findRun(runIdA).has_value());
+    }
+
+    // 3. P2: Calling waitForCurrentRun() and waitForRun(runIdA) AFTER A already finished while
+    //    switched to B must return A (both when B is empty AND when B already has prior history!).
+    for (const bool bHasPriorHistory : {false, true}) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"wait_projA";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"wait_projB";
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projB;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        if (bHasPriorHistory) {
+            ScanRecipe drB;
+            drB.name = "Existing B Run";
+            drB.pair = PairId::P300_AREA;
+            drB.kind = ScanKind::AreaDR;
+            drB.frameCount = 1;
+            drB.averageFrames = 1;
+            ASSERT_TRUE(rt.acquisition().startRun(drB).ok());
+            ASSERT_EQ(rt.acquisition().waitForCurrentRun().state, RunState::Completed);
+        }
+
+        rt.acquisition().setDefaultProjectRoot(projA);
+
+        std::promise<void> reachedBeam;
+        std::promise<void> releaseBeam;
+        auto releaseFut = releaseBeam.get_future().share();
+        rt.acquisition().setBeforeBeamOnSubmitHookForTest([&]() {
+            reachedBeam.set_value();
+            releaseFut.wait();
+        });
+
+        ScanRecipe drA;
+        drA.name = "Finished A Before Wait";
+        drA.pair = PairId::P300_AREA;
+        drA.kind = ScanKind::AreaDR;
+        drA.frameCount = 1;
+        drA.averageFrames = 1;
+        std::string runIdA;
+        ASSERT_TRUE(rt.acquisition().startRun(drA, &runIdA).ok());
+        ASSERT_EQ(reachedBeam.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+
+        // Switch to B, release A, and explicitly wait until currentRun is cleared BEFORE calling waitForCurrentRun()
+        rt.acquisition().setDefaultProjectRoot(projB);
+        releaseBeam.set_value();
+        for (int i = 0; i < 200 && rt.acquisition().isRunningOrPaused(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        ASSERT_FALSE(rt.acquisition().isRunningOrPaused());
+
+        const auto waitedCur = rt.acquisition().waitForCurrentRun(std::chrono::seconds(2));
+        EXPECT_EQ(waitedCur.runId, runIdA);
+        EXPECT_EQ(waitedCur.state, RunState::Completed);
+
+        const auto waitedById = rt.acquisition().waitForRun(runIdA, std::chrono::seconds(2));
+        EXPECT_EQ(waitedById.runId, runIdA);
+        EXPECT_EQ(waitedById.state, RunState::Completed);
+    }
+
+    // 4. P2: Same-root setDefaultProjectRoot(A) AND A -> B -> A while A's manifest is actively
+    //    being written MUST NOT rewrite active A's manifest to Interrupted or duplicate history/index!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"aba_projA";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"aba_projB";
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        std::promise<void> reachedBeam;
+        std::promise<void> releaseBeam;
+        auto releaseFut = releaseBeam.get_future().share();
+        rt.acquisition().setBeforeBeamOnSubmitHookForTest([&]() {
+            reachedBeam.set_value();
+            releaseFut.wait();
+        });
+
+        ScanRecipe drA;
+        drA.name = "Active Manifest Protected DR";
+        drA.pair = PairId::P300_AREA;
+        drA.kind = ScanKind::AreaDR;
+        drA.frameCount = 1;
+        drA.averageFrames = 1;
+        std::string runIdA;
+        ASSERT_TRUE(rt.acquisition().startRun(drA, &runIdA).ok());
+        ASSERT_EQ(reachedBeam.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+
+        // manifest.json is already created and non-terminal at beforeBeamOnSubmitHook!
+        const auto manifestPath = projA / L"runs" / runIdA / L"manifest.json";
+        ASSERT_TRUE(std::filesystem::exists(manifestPath));
+
+        // Repeat A, then A -> B -> A while A is still active
+        rt.acquisition().setDefaultProjectRoot(projA);
+        rt.acquisition().setDefaultProjectRoot(projB);
+        rt.acquisition().setDefaultProjectRoot(projA);
+
+        // Active manifest must NOT have been rewritten to Interrupted!
+        const auto midManifest = readJsonFile(manifestPath);
+        EXPECT_NE(midManifest.value(QStringLiteral("state")).toString(),
+                  QStringLiteral("Interrupted"));
+
+        releaseBeam.set_value();
+        const auto sum = rt.acquisition().waitForRun(runIdA, std::chrono::seconds(5));
+        EXPECT_EQ(sum.state, RunState::Completed);
+
+        // Exactly ONE Completed entry in both runHistory() and projA/ctstudio.db!
+        int histMatches = 0;
+        for (const auto &h : rt.acquisition().runHistory()) {
+            if (h.runId == runIdA) {
+                ++histMatches;
+                EXPECT_EQ(h.state, RunState::Completed);
+            }
+        }
+        EXPECT_EQ(histMatches, 1);
+
+        const auto idxRows = rt.acquisition().runIndexStore().queryRuns();
+        int idxMatches = 0;
+        for (const auto &r : idxRows) {
+            if (r.runId == runIdA) {
+                ++idxMatches;
+                EXPECT_EQ(r.state, RunState::Completed);
+            }
+        }
+        EXPECT_EQ(idxMatches, 1);
+    }
+}
+
 } // namespace

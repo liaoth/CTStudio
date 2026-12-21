@@ -717,6 +717,7 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
             {
                 std::lock_guard lock(mutex);
                 lastFinishedRun = summary;
+                finishedRunsById[summary.runId] = summary;
                 if (defaultRoot == startedDefaultRoot) {
                     history.push_back(summary);
                 }
@@ -787,13 +788,14 @@ void AcquisitionService::Impl::finishRun(const std::string &runId, RunState term
                        terminal == RunState::Completed);
 
     std::optional<RunSummary> committedForIndex;
+    std::filesystem::path runStartedDefaultRoot;
     std::filesystem::path indexRootForRun;
+    std::function<void()> preIndexHook;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        const auto runStartedDefaultRoot = std::move(currentRunDefaultRoot);
-        currentRunDefaultRoot.clear();
-        indexRootForRun = std::move(currentRunIndexRoot);
-        currentRunIndexRoot.clear();
+        runStartedDefaultRoot = currentRunDefaultRoot;
+        indexRootForRun = currentRunIndexRoot;
+        preIndexHook = beforeRunIndexWriteHookForTest;
         if (currentRun && currentRun->runId == runId) {
             // Belt-and-suspenders: if an emergency fault arrived between snapshot and
             // history commit, never downgrade a real emergency fault to ordinary Aborted.
@@ -805,38 +807,48 @@ void AcquisitionService::Impl::finishRun(const std::string &runId, RunState term
                 commitErr = injectedAbortError;
                 commitReason = abortReason.empty() ? injectedAbortError.message : abortReason;
             }
-            currentRun->state = commitState;
-            currentRun->counts = counts;
-            currentRun->finishedAt = SystemClock::now();
-            currentRun->terminationReason = commitReason;
-            currentRun->terminalError = commitErr;
-            if (currentRun->runDirectory.empty()) {
-                currentRun->runDirectory = store.currentRunDirectory();
+            RunSummary finalized = *currentRun;
+            finalized.state = commitState;
+            finalized.counts = counts;
+            finalized.finishedAt = SystemClock::now();
+            finalized.terminationReason = commitReason;
+            finalized.terminalError = commitErr;
+            if (finalized.runDirectory.empty()) {
+                finalized.runDirectory = store.currentRunDirectory();
             }
-            committedForIndex = *currentRun;
-            lastFinishedRun = *currentRun;
-            // Only append to in-memory history if defaultRoot has not switched to another project.
-            if (defaultRoot == runStartedDefaultRoot) {
-                history.push_back(*currentRun);
-            }
-            currentRun.reset();
-            currentRunLease.reset();
+            committedForIndex = std::move(finalized);
         }
     }
+    // Persist the SQLite run_index row BEFORE clearing currentRun and signaling runCv
+    // so waitForRun()/waitForCurrentRun() always observes the committed index entry.
     if (committedForIndex.has_value() && !indexRootForRun.empty()) {
-        std::string idxErr;
-        bool indexedOk = false;
-        const auto targetDbPath = indexRootForRun / L"ctstudio.db";
-        if (runIndex.isOpen() && runIndex.databasePath() == targetDbPath) {
-            indexedOk = runIndex.upsertRun(*committedForIndex, &idxErr);
-        } else {
-            RunIndexStore frozenIndex;
-            indexedOk = frozenIndex.open(indexRootForRun, &idxErr) &&
-                        frozenIndex.upsertRun(*committedForIndex, &idxErr);
+        if (preIndexHook) {
+            preIndexHook();
         }
+        // Always write via a dedicated RunIndexStore bound immutably to indexRootForRun
+        // so concurrent setDefaultProjectRoot() on the shared runIndex can never cause TOCTOU cross-writes.
+        std::string idxErr;
+        RunIndexStore frozenIndex;
+        const bool indexedOk = frozenIndex.open(indexRootForRun, &idxErr) &&
+                               frozenIndex.upsertRun(*committedForIndex, &idxErr);
         if (!indexedOk) {
             alarms.recordAudit(UserRole::Admin, "RunIndex", "AcquisitionService", runId, 0,
                                "upsertRun", "写入扫描历史索引失败：" + idxErr, false);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        currentRunDefaultRoot.clear();
+        currentRunIndexRoot.clear();
+        if (committedForIndex.has_value() && currentRun && currentRun->runId == runId) {
+            lastFinishedRun = *committedForIndex;
+            finishedRunsById[committedForIndex->runId] = *committedForIndex;
+            // Only append to in-memory history if defaultRoot has not switched to another project.
+            if (defaultRoot == runStartedDefaultRoot) {
+                history.push_back(*committedForIndex);
+            }
+            currentRun.reset();
+            currentRunLease.reset();
         }
     }
     runCv.notify_all();
@@ -900,21 +912,6 @@ CommandResult AcquisitionService::startSavedRun(const ScanRecipe &recipe,const C
 
 CommandResult AcquisitionService::startRunImpl(const ScanRecipe &recipe, std::string *outRunId, bool live, CaptureOptions output) {
     const auto cmdId = impl_->devices.nextCommandId();
-    {
-        std::lock_guard<std::mutex> lock(impl_->mutex);
-        if (impl_->approvedCatalogUnavailable) {
-            impl_->alarms.recordAudit(
-                impl_->devices.currentRole(), "RecipeCatalog", "AcquisitionService",
-                recipe.recipeId, cmdId, "startRun",
-                "拒绝启动采集：已批准配方目录损坏或不可用（" + impl_->approvedCatalogError + "）",
-                false);
-            return CommandResult::rejected(
-                ErrorInfo::make(ErrorCategory::Storage, "AcquisitionService",
-                                "startRun",
-                                "已批准配方目录不可用：" + impl_->approvedCatalogError),
-                cmdId);
-        }
-    }
     if (impl_->devices.isSessionLocked()) {
         impl_->alarms.recordAudit(
             impl_->devices.currentRole(), "RBAC", "AcquisitionService", recipe.recipeId, cmdId,
@@ -924,29 +921,45 @@ CommandResult AcquisitionService::startRunImpl(const ScanRecipe &recipe, std::st
                             "startRun", "会话已锁定：请先解锁后再启动采集"),
             cmdId);
     }
+
+    // Atomically bind project root, root epoch, catalog availability, and Operator approval
+    // under ONE mutex lock so a concurrent setDefaultProjectRoot() cannot reuse A's approval for B.
+    std::filesystem::path startedDefaultRoot;
+    std::uint64_t startedRootEpoch = 0;
     ScanRecipe effectiveRecipe = recipe;
-    if (impl_->devices.currentRole() == UserRole::Operator) {
-        std::optional<ScanRecipe> matchedApproved;
-        {
-            std::lock_guard<std::mutex> lock(impl_->mutex);
-            const auto it = impl_->approvedById.find(recipe.recipeId);
-            if (it != impl_->approvedById.end() &&
-                recipeParametersMatch(recipe, it->second)) {
-                matchedApproved = it->second;
-            }
-        }
-        if (!matchedApproved.has_value()) {
+    const UserRole actorRole = impl_->devices.currentRole();
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->approvedCatalogUnavailable) {
             impl_->alarms.recordAudit(
-                impl_->devices.currentRole(), "RBAC", "AcquisitionService", recipe.recipeId, cmdId,
-                "startRun", "权限拒绝：操作员禁止提交未批准或已篡改的采集配方", false);
+                actorRole, "RecipeCatalog", "AcquisitionService",
+                recipe.recipeId, cmdId, "startRun",
+                "拒绝启动采集：已批准配方目录损坏或不可用（" + impl_->approvedCatalogError + "）",
+                false);
             return CommandResult::rejected(
-                ErrorInfo::make(ErrorCategory::PermissionDenied, "AcquisitionService",
-                                "startRun", "权限不足：操作员仅可执行未篡改的已批准配方"),
+                ErrorInfo::make(ErrorCategory::Storage, "AcquisitionService",
+                                "startRun",
+                                "已批准配方目录不可用：" + impl_->approvedCatalogError),
                 cmdId);
         }
-        effectiveRecipe = *matchedApproved;
-        if (effectiveRecipe.projectRoot.empty() && !recipe.projectRoot.empty()) {
-            effectiveRecipe.projectRoot = recipe.projectRoot;
+        startedDefaultRoot = impl_->defaultRoot;
+        startedRootEpoch = impl_->projectRootEpoch;
+        if (actorRole == UserRole::Operator) {
+            const auto it = impl_->approvedById.find(recipe.recipeId);
+            if (it == impl_->approvedById.end() ||
+                !recipeParametersMatch(recipe, it->second)) {
+                impl_->alarms.recordAudit(
+                    actorRole, "RBAC", "AcquisitionService", recipe.recipeId, cmdId,
+                    "startRun", "权限拒绝：操作员禁止提交未批准或已篡改的采集配方", false);
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::PermissionDenied, "AcquisitionService",
+                                    "startRun", "权限不足：操作员仅可执行未篡改的已批准配方"),
+                    cmdId);
+            }
+            effectiveRecipe = it->second;
+            if (effectiveRecipe.projectRoot.empty() && !recipe.projectRoot.empty()) {
+                effectiveRecipe.projectRoot = recipe.projectRoot;
+            }
         }
     }
     if (live) {
@@ -1018,24 +1031,51 @@ CommandResult AcquisitionService::startRunImpl(const ScanRecipe &recipe, std::st
     const bool needMotion =
         (effectiveRecipe.kind != ScanKind::AreaDR && effectiveRecipe.kind != ScanKind::AreaPreview) ||
         (effectiveRecipe.prePositioning.enabled && !effectiveRecipe.prePositioning.axisTargets.empty());
-    DeviceLease lease{};
-    // Clear the previous run's cancellation before acquiring hardware ownership.
-    // A stop raised during lease acquisition must survive worker startup.
+    {
+        std::function<void()> preLeaseHook;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            preLeaseHook = impl_->beforeLeaseAcquireHookForTest;
+        }
+        if (preLeaseHook) {
+            preLeaseHook();
+        }
+    }
+    // Re-check project root epoch BEFORE acquiring hardware lease so a mid-admission
+    // project switch cancels cleanly without authorizing the new project or taking a lease.
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->projectRootEpoch != startedRootEpoch || impl_->approvedCatalogUnavailable) {
+            impl_->alarms.recordAudit(
+                actorRole, "RecipeCatalog", "AcquisitionService", effectiveRecipe.recipeId, cmdId,
+                "startRun", "启动采集期间项目根目录或审批目录已变更，已取消启动", false);
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Busy, "AcquisitionService", "startRun",
+                                "启动采集期间项目根目录已切换，请重新核验审批后启动"),
+                cmdId);
+        }
         impl_->cachePaused=false;
         impl_->abortRequested = false;
         impl_->pauseRequested = false;
         impl_->abortReason.clear();
         impl_->injectedAbortError = ErrorInfo::none();
     }
+    DeviceLease lease{};
     const auto leaseRes = impl_->devices.acquireLease(
         runId, SystemState::Preparing, true, true, needMotion, &lease);
     if (!leaseRes.ok()) return leaseRes;
-    std::filesystem::path startedDefaultRoot;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        startedDefaultRoot = impl_->defaultRoot;
+        if (impl_->projectRootEpoch != startedRootEpoch || impl_->approvedCatalogUnavailable) {
+            impl_->devices.releaseLease(lease.leaseId, SystemState::Idle);
+            impl_->alarms.recordAudit(
+                actorRole, "RecipeCatalog", "AcquisitionService", effectiveRecipe.recipeId, cmdId,
+                "startRun", "租约申请期间项目根目录已切换，已释放租约并取消启动", false);
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Busy, "AcquisitionService", "startRun",
+                                "启动采集期间项目根目录已切换，请重新核验审批后启动"),
+                cmdId);
+        }
         RunSummary sum;
         sum.runId = runId;
         sum.recipeId = effectiveRecipe.recipeId;
@@ -1069,16 +1109,28 @@ RunSummary AcquisitionService::waitForCurrentRun(std::chrono::milliseconds timeo
             summary.terminationReason="AEOS stop still pending";return summary;
         }
     }
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
     std::string target;
-    bool finished = false;
     {
         std::unique_lock<std::mutex> lock(impl_->mutex);
-        target = impl_->currentRun        ? impl_->currentRun->runId
-                 : impl_->history.empty() ? std::string()
-                                          : impl_->history.back().runId;
-        finished = impl_->runCv.wait_for(lock, timeout, [this, &target]() {
-            return !impl_->currentRun || impl_->currentRun->runId != target;
+        if (impl_->currentRun) {
+            target = impl_->currentRun->runId;
+        } else if (impl_->lastFinishedRun) {
+            target = impl_->lastFinishedRun->runId;
+        } else if (!impl_->history.empty()) {
+            target = impl_->history.back().runId;
+        }
+    }
+    return waitForRun(target, timeout);
+}
+
+RunSummary AcquisitionService::waitForRun(const std::string &runId,
+                                          std::chrono::milliseconds timeout) {
+    if (runId.empty()) return {};
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    {
+        std::unique_lock<std::mutex> lock(impl_->mutex);
+        const bool finished = impl_->runCv.wait_until(lock, deadline, [this, &runId]() {
+            return !impl_->currentRun || impl_->currentRun->runId != runId;
         });
         if (!finished) {
             return impl_->currentRun.value_or(RunSummary{});
@@ -1086,18 +1138,22 @@ RunSummary AcquisitionService::waitForCurrentRun(std::chrono::milliseconds timeo
     }
     std::unique_lock lock(impl_->mutex);
     std::optional<RunSummary> found;
-    for (auto it = impl_->history.rbegin(); it != impl_->history.rend(); ++it) {
-        if (it->runId == target) {
-            found = *it;
-            break;
+    if (const auto fit = impl_->finishedRunsById.find(runId); fit != impl_->finishedRunsById.end()) {
+        found = fit->second;
+    } else {
+        for (auto it = impl_->history.rbegin(); it != impl_->history.rend(); ++it) {
+            if (it->runId == runId) {
+                found = *it;
+                break;
+            }
         }
-    }
-    if (!found.has_value() && impl_->lastFinishedRun && impl_->lastFinishedRun->runId == target) {
-        found = *impl_->lastFinishedRun;
+        if (!found.has_value() && impl_->lastFinishedRun && impl_->lastFinishedRun->runId == runId) {
+            found = *impl_->lastFinishedRun;
+        }
     }
     if (found.has_value()) {
         auto summary = *found;
-        auto record = impl_->archives.find(target);
+        auto record = impl_->archives.find(runId);
         if (record == impl_->archives.end())
             return summary;
         auto result = record->second;
@@ -1245,13 +1301,35 @@ void AcquisitionService::submitExternalPreview(PreviewImagePacket packet) {
 }
 
 void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
+    std::string activeRunId;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (root == impl_->defaultRoot) {
+            return;
+        }
+        if (impl_->currentRun.has_value()) {
+            activeRunId = impl_->currentRun->runId;
+        }
+    }
     impl_->aeos->setProjectRoot(root);
     std::vector<RunSummary> recovered;
     if (!root.empty()) {
-        recovered = RunStore::inspectAndRecoverProject(root);
+        recovered = RunStore::inspectAndRecoverProject(root, activeRunId);
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (root == impl_->defaultRoot) {
+        return;
+    }
+    // Exclude any run that is still actively writing to this project directory.
+    if (impl_->currentRun.has_value()) {
+        const std::string liveId = impl_->currentRun->runId;
+        recovered.erase(
+            std::remove_if(recovered.begin(), recovered.end(),
+                           [&](const RunSummary &s) { return s.runId == liveId; }),
+            recovered.end());
+    }
     impl_->defaultRoot = std::move(root);
+    ++impl_->projectRootEpoch;
     if (!impl_->defaultRoot.empty()) {
         std::string dbErr;
         if (!impl_->recipeRepo.open(impl_->defaultRoot, &dbErr)) {
@@ -1276,6 +1354,7 @@ void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
         }
     } else {
         impl_->recipeRepoOpenError.clear();
+        impl_->history.clear();
     }
     impl_->loadOrInitializeApprovedRecipesLocked();
 }
@@ -1297,6 +1376,16 @@ void AcquisitionService::setBeforeBeamOnSubmitHookForTest(std::function<void()> 
 void AcquisitionService::setBeforeRunFinalizeHookForTest(std::function<void()> hook) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->beforeRunFinalizeHookForTest = std::move(hook);
+}
+
+void AcquisitionService::setBeforeLeaseAcquireHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->beforeLeaseAcquireHookForTest = std::move(hook);
+}
+
+void AcquisitionService::setBeforeRunIndexWriteHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->beforeRunIndexWriteHookForTest = std::move(hook);
 }
 
 void AcquisitionService::setRunStoreWriteFailureForTest(bool fail) {

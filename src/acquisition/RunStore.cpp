@@ -847,7 +847,8 @@ void RunStore::injectWriteFailure(bool fail) {
 }
 
 std::vector<RunSummary> RunStore::inspectAndRecoverProject(
-    const std::filesystem::path &projectRoot) {
+    const std::filesystem::path &projectRoot,
+    const std::string &excludeActiveRunId) {
     std::vector<RunSummary> results;
     const auto runsDir = projectRoot / "runs";
     std::error_code ec;
@@ -855,6 +856,10 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
 
     for (const auto &entry : std::filesystem::directory_iterator(runsDir, ec)) {
         if (!entry.is_directory()) continue;
+        if (!excludeActiveRunId.empty() &&
+            entry.path().filename().string() == excludeActiveRunId) {
+            continue;
+        }
         const auto manifestPath = entry.path() / "manifest.json";
         QFile mf(QString::fromStdWString(manifestPath.wstring()));
         if (!mf.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
