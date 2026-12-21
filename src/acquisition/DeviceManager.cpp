@@ -776,8 +776,11 @@ bool DeviceManager::isShutdownGateActive() const noexcept {
 
 void DeviceManager::setEmergencyAbortHook(
     std::function<void(const ErrorInfo &)> hook) {
+    auto sharedHook = hook
+        ? std::make_shared<const std::function<void(const ErrorInfo &)>>(std::move(hook))
+        : std::shared_ptr<const std::function<void(const ErrorInfo &)>>();
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->emergencyHook = std::move(hook);
+    impl_->emergencyHook = std::move(sharedHook);
 }
 
 void DeviceManager::setAbortActiveRunHook(

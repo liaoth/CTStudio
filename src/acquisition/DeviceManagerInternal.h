@@ -49,11 +49,11 @@ struct DeviceManager::Impl {
     std::string userId = "operator";
     UserRole role = UserRole::Operator;
     bool sessionLocked = false;
-    std::function<void(const ErrorInfo &)> emergencyHook;
+    std::shared_ptr<const std::function<void(const ErrorInfo &)>> emergencyHook;
     std::function<void(const std::string &)> abortActiveRunHook;
-    std::function<void()> emergencyStopAfterLatchHookForTest;
-    std::function<void()> resetBeforeWaitHookForTest;
-    std::function<void()> resetBeforeCommitHookForTest;
+    std::shared_ptr<const std::function<void()>> emergencyStopAfterLatchHookForTest;
+    std::shared_ptr<const std::function<void()>> resetBeforeWaitHookForTest;
+    std::shared_ptr<const std::function<void()>> resetBeforeCommitHookForTest;
     std::atomic<int> switchDelayForTestMs{0};
     std::map<std::string, std::shared_ptr<IDetector>> pluginDetectors;
 

@@ -1997,9 +1997,32 @@ TEST(CtAcquisition, Pr3Review7_EStopWaitCoalescedEpochAndResetAlarmSeqProtection
 }
 
 TEST(CtAcquisition, Pr3Review8_EmergencyStopIsolatesAlarmCallbackExceptionsWithoutBrokenPromise) {
-    enum class ThrowTarget { LogSink, OnChange, EmergencyHook };
-    for (const ThrowTarget target :
-         {ThrowTarget::LogSink, ThrowTarget::OnChange, ThrowTarget::EmergencyHook}) {
+    struct CopyArmedThrowHook {
+        std::shared_ptr<std::atomic<bool>> throwOnCopy;
+        std::shared_ptr<std::atomic<int>> invokedCount;
+        CopyArmedThrowHook(std::shared_ptr<std::atomic<bool>> armed,
+                           std::shared_ptr<std::atomic<int>> count)
+            : throwOnCopy(std::move(armed)), invokedCount(std::move(count)) {}
+        CopyArmedThrowHook(CopyArmedThrowHook &&) noexcept = default;
+        CopyArmedThrowHook &operator=(CopyArmedThrowHook &&) noexcept = default;
+        CopyArmedThrowHook(const CopyArmedThrowHook &other)
+            : throwOnCopy(other.throwOnCopy), invokedCount(other.invokedCount) {
+            if (throwOnCopy && throwOnCopy->load(std::memory_order_acquire)) {
+                throw std::runtime_error("injected emergencyHook copy failure");
+            }
+        }
+        CopyArmedThrowHook &operator=(const CopyArmedThrowHook &) = default;
+        void operator()(const ErrorInfo &) const {
+            if (invokedCount) {
+                invokedCount->fetch_add(1, std::memory_order_acq_rel);
+            }
+        }
+    };
+
+    enum class ThrowTarget { LogSink, OnChange, EmergencyHook, HookCopyAfterRegister };
+    for (const ThrowTarget target : {ThrowTarget::LogSink, ThrowTarget::OnChange,
+                                     ThrowTarget::EmergencyHook,
+                                     ThrowTarget::HookCopyAfterRegister}) {
         QTemporaryDir tmp;
         ASSERT_TRUE(tmp.isValid());
         RuntimeOptions opts;
@@ -2007,15 +2030,18 @@ TEST(CtAcquisition, Pr3Review8_EmergencyStopIsolatesAlarmCallbackExceptionsWitho
         opts.projectRoot = std::filesystem::path(tmp.path().toStdWString()) /
                            (target == ThrowTarget::LogSink
                                 ? L"throw_sink"
-                                : (target == ThrowTarget::OnChange ? L"throw_onchange"
-                                                                   : L"throw_hook"));
+                                : (target == ThrowTarget::OnChange
+                                       ? L"throw_onchange"
+                                       : (target == ThrowTarget::EmergencyHook
+                                              ? L"throw_hook"
+                                              : L"throw_hook_copy")));
         opts.simulatedMotionStepMs = 1;
         opts.simulatedSourceSettleMs = 2;
         AcquisitionRuntime rt(opts);
         rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
 
         // Turn S300 X-ray ON so we verify hardware stop dispatch actually cuts emission even when
-        // an observer callback throws during emergencyStopAllDetailed().
+        // an observer callback throws or has a copy-throwing functor during emergencyStopAllDetailed().
         const auto startupRes =
             rt.devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp);
         ASSERT_TRUE(startupRes.ok()) << startupRes.error.message;
@@ -2026,6 +2052,8 @@ TEST(CtAcquisition, Pr3Review8_EmergencyStopIsolatesAlarmCallbackExceptionsWitho
         ASSERT_TRUE(rt.s300().snapshot().xrayActualOn.value_or(false));
 
         std::atomic<int> thrownCount{0};
+        auto copyArmed = std::make_shared<std::atomic<bool>>(false);
+        auto copyHookInvoked = std::make_shared<std::atomic<int>>(0);
         if (target == ThrowTarget::LogSink) {
             rt.alarms().setLogSink([&](AlarmSeverity, const std::string &, const std::string &) {
                 if (thrownCount.fetch_add(1, std::memory_order_acq_rel) == 0) {
@@ -2038,12 +2066,17 @@ TEST(CtAcquisition, Pr3Review8_EmergencyStopIsolatesAlarmCallbackExceptionsWitho
                     throw std::runtime_error("injected onChange failure");
                 }
             });
-        } else {
+        } else if (target == ThrowTarget::EmergencyHook) {
             rt.devices().setEmergencyAbortHook([&](const ErrorInfo &) {
                 if (thrownCount.fetch_add(1, std::memory_order_acq_rel) == 0) {
                     throw std::runtime_error("injected emergencyAbortHook failure");
                 }
             });
+        } else {
+            rt.devices().setEmergencyAbortHook(CopyArmedThrowHook{copyArmed, copyHookInvoked});
+            // Arm copy-throw AFTER registration; snapshotting an immutable shared_ptr must NOT copy
+            // the wrapped callable or break activeEmergencyStopFuture!
+            copyArmed->store(true, std::memory_order_release);
         }
 
         std::promise<void> leaderEntered;
@@ -2105,7 +2138,11 @@ TEST(CtAcquisition, Pr3Review8_EmergencyStopIsolatesAlarmCallbackExceptionsWitho
         ASSERT_NO_THROW(leaderSummary = futLeader.get());
         ASSERT_NO_THROW(coalescedSummary = futCoalesced.get());
 
-        EXPECT_GE(thrownCount.load(std::memory_order_acquire), 1);
+        if (target == ThrowTarget::HookCopyAfterRegister) {
+            EXPECT_GE(copyHookInvoked->load(std::memory_order_acquire), 1);
+        } else {
+            EXPECT_GE(thrownCount.load(std::memory_order_acquire), 1);
+        }
         EXPECT_TRUE(leaderSummary.overall.ok());
         EXPECT_TRUE(leaderSummary.beamOffResult.ok());
         EXPECT_TRUE(leaderSummary.motionStopResult.ok());

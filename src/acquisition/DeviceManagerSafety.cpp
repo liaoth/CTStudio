@@ -78,25 +78,30 @@ EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &
         cmdId);
     std::shared_ptr<std::promise<EmergencyStopSummary>> ownPromise;
     std::shared_future<EmergencyStopSummary> waitFuture;
-    std::function<void(const ErrorInfo &)> hook;
-    std::function<void()> afterLatchHook;
+    std::shared_ptr<const std::function<void(const ErrorInfo &)>> hook;
+    std::shared_ptr<const std::function<void()>> afterLatchHook;
     const ErrorInfo err = ErrorInfo::make(
         ErrorCategory::Interlock, "SYSTEM", "emergencyStopAll", reason, 999, true);
     {
         // Strict lock order: emergencyStopMutex -> mutex. Atomically publish activeEmergencyStopFuture
         // AND latch FaultLocked + bump faultEpoch together so resetDeviceFaultsAndRecover() can
         // snapshot (inFlight, faultEpoch) without any window between future creation and latch!
+        // Prepare all potentially throwing allocations BEFORE mutating shared future state;
+        // copying shared_ptr<const std::function<...>> is guaranteed noexcept.
         std::lock_guard<std::mutex> lk(impl_->emergencyStopMutex);
         std::lock_guard<std::mutex> stateLk(impl_->mutex);
         impl_->latchFaultStateAlreadyLocked();
         if (impl_->activeEmergencyStopFuture.valid()) {
             waitFuture = impl_->activeEmergencyStopFuture;
         } else {
-            ownPromise = std::make_shared<std::promise<EmergencyStopSummary>>();
-            impl_->activeEmergencyStopFuture = ownPromise->get_future().share();
-            impl_->emergencyStopInFlight.store(true, std::memory_order_release);
+            auto candidatePromise = std::make_shared<std::promise<EmergencyStopSummary>>();
+            auto candidateFuture = candidatePromise->get_future().share();
             hook = impl_->emergencyHook;
             afterLatchHook = impl_->emergencyStopAfterLatchHookForTest;
+            // All throwing operations finished above; publishing below is strictly noexcept.
+            ownPromise = std::move(candidatePromise);
+            impl_->activeEmergencyStopFuture = std::move(candidateFuture);
+            impl_->emergencyStopInFlight.store(true, std::memory_order_release);
         }
     }
     // Arm InFlightPublisher IMMEDIATELY after releasing the latch lock and BEFORE any external
@@ -137,14 +142,14 @@ EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &
 
     impl_->autoCalCancelRequested.store(true, std::memory_order_release);
     if (afterLatchHook) {
-        afterLatchHook();
+        (*afterLatchHook)();
     }
     // Notify active acquisition thread FIRST so it stops issuing commands before
     // blocking hardware stop RPCs complete (P1-06), then stop all devices in parallel
     // and verify EVERY device stop result (A4 / Round 6 P0).
     if (hook) {
         try {
-            hook(err);
+            (*hook)(err);
         } catch (...) {
         }
     }
@@ -544,8 +549,8 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
     // waiting will advance faultEpoch and cause this stale reset to be rejected!
     std::shared_future<EmergencyStopSummary> inFlight;
     std::uint64_t resetStartFaultEpoch = 0;
-    std::function<void()> preWaitHook;
-    std::function<void()> preCommitHook;
+    std::shared_ptr<const std::function<void()>> preWaitHook;
+    std::shared_ptr<const std::function<void()>> preCommitHook;
     {
         std::lock_guard<std::mutex> esLk(impl_->emergencyStopMutex);
         std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -556,7 +561,7 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
     }
     if (inFlight.valid()) {
         if (preWaitHook) {
-            preWaitHook();
+            (*preWaitHook)();
         }
         inFlight.wait();
         std::lock_guard<std::mutex> esLk(impl_->emergencyStopMutex);
@@ -617,7 +622,7 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
     }
 
     if (preCommitHook) {
-        preCommitHook();
+        (*preCommitHook)();
     }
 
     {
@@ -658,18 +663,27 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
 }
 
 void DeviceManager::setEmergencyStopAfterLatchHookForTest(std::function<void()> hook) {
+    auto sharedHook = hook
+        ? std::make_shared<const std::function<void()>>(std::move(hook))
+        : std::shared_ptr<const std::function<void()>>();
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->emergencyStopAfterLatchHookForTest = std::move(hook);
+    impl_->emergencyStopAfterLatchHookForTest = std::move(sharedHook);
 }
 
 void DeviceManager::setResetBeforeWaitHookForTest(std::function<void()> hook) {
+    auto sharedHook = hook
+        ? std::make_shared<const std::function<void()>>(std::move(hook))
+        : std::shared_ptr<const std::function<void()>>();
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->resetBeforeWaitHookForTest = std::move(hook);
+    impl_->resetBeforeWaitHookForTest = std::move(sharedHook);
 }
 
 void DeviceManager::setResetBeforeCommitHookForTest(std::function<void()> hook) {
+    auto sharedHook = hook
+        ? std::make_shared<const std::function<void()>>(std::move(hook))
+        : std::shared_ptr<const std::function<void()>>();
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->resetBeforeCommitHookForTest = std::move(hook);
+    impl_->resetBeforeCommitHookForTest = std::move(sharedHook);
 }
 
 ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
