@@ -69,9 +69,9 @@ ct_app_foundation                       (轻量应用基建：AppSettings / i18n
 
 | 后续需求 | 唯一推荐落点 | 严禁做法 |
 |---|---|---|
-| 新增领域类型/枚举 | 放入 `src/acquisition/` 对应子头（`AcquisitionErrors.h` / `DeviceTypes.h` / `MotionTypes.h` / `CalibrationTypes.h` / `ScanRecipeTypes.h` / `AuditTypes.h`），由 `DomainTypes.h` 聚合导出 | 禁止把所有新结构体继续无脑堆进单一巨型头文件 |
+| 新增领域类型/枚举 | 放入 `src/acquisition/` 对应子头（`AcquisitionErrors.h` / `DeviceTypes.h` / `MotionTypes.h` / `SampleFrameTypes.h` / `ScanRecipeTypes.h` / `AuditTypes.h`），由 `DomainTypes.h` 聚合导出 | 禁止把所有新结构体继续无脑堆进单一巨型头文件 |
 | 新增硬件枚举 UI 显示文本 | 统一注册到 [StatusPanelsInternal.h](../src/ui/components/StatusPanelsInternal.h)（`ct::detail::panels`） | 禁止在每个弹窗/面板的匿名命名空间里再抄写一遍 `switch` |
-| 新增设备管理中心弹窗（如 S600 / DLine） | 复用 `src/ui/dialogs/DeviceCenterHelpers.h`（指标卡片、状态芯片、只读配置块、活动任务关闭保护）与 `ct::detail::panels::AsyncPanelCommand` | 禁止整文件复制 `Varex4343Dialog` / `XRayWorXDialog` |
+| 新增设备管理中心弹窗（如 S600 / DLine） | 复用 `src/ui/dialogs/DeviceCenterHelpers.h`（指标卡片 `makeMetricTile`、步骤徽章 `makeStepPill`、活动任务关闭保护 `confirmCloseWhileBusy`）与 `src/ui/components/AsyncPanelCommand.h`（`ct::detail::panels::AsyncPanelCommand` RAII 单飞异步执行器） | 禁止整文件复制 `Varex4343Dialog` / `XRayWorXDialog` |
 | 新增 CT 扫描模式 / 采集配方能力 | 扩展 `ScanRecipeTypes.h` 分层结构 + SQLite `RecipeRepository` + 独立扫描执行器（Runner），面阵模式统一复用公共 ROI 裁剪与几何偏移链路 | 禁止继续在 `AcquisitionService.cpp` 增加新的巨大 `switch (recipe.kind)` 分支 |
 | 新增图像处理算法 | 复用 `src/processing/FilterAlgorithmHelpers.h`（计时、`finalizeResult`/`canceledResult`/`errorResult`/`blendWithOriginal`）并注册到算法表 | 禁止在每个 `*Algorithms.cpp` 复制 `elapsedMsSince` / `finalizeResult` |
 | 新增批处理 CPU/CUDA 步骤 | 共用 `BatchExecutionInternal.h` 中的几何覆盖与有效 ROI 准备函数 `prepareFrameGeometryAndRoi` | 禁止在 `BatchFramePipeline.cpp` 与 `BatchCudaBridge.cpp` 维护两份准备逻辑 |

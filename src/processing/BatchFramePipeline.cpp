@@ -344,8 +344,7 @@ bool prepareFrameGeometryAndRoi(Frame &f,
                                 bool roiAlreadyApplied,
                                 const QRect &appliedRoi,
                                 io::ImageDataDescriptor *outGeom,
-                                QRect *outRoi,
-                                bool *outSkipped) {
+                                QRect *outRoi) {
     io::ImageDataDescriptor g = d;
     g.storage.clear();
     g.counts = {};
@@ -370,7 +369,6 @@ bool prepareFrameGeometryAndRoi(Frame &f,
     }
     if (outGeom) *outGeom = std::move(g);
     if (outRoi) *outRoi = roi;
-    if (outSkipped) *outSkipped = skipped;
     return !skipped;
 }
 
@@ -387,8 +385,7 @@ cv::Mat prepareCpu(Frame &f,
     f.skipped = false;
 
     QRect roi;
-    bool skipped = false;
-    if (!prepareFrameGeometryAndRoi(f, p, d, roiAlreadyApplied, appliedRoi, &g, &roi, &skipped)) {
+    if (!prepareFrameGeometryAndRoi(f, p, d, roiAlreadyApplied, appliedRoi, &g, &roi)) {
         f.skipped = true;
         return {};
     }

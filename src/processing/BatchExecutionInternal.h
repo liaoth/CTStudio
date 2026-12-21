@@ -246,8 +246,7 @@ bool prepareFrameGeometryAndRoi(Frame &f,
                                 bool roiAlreadyApplied,
                                 const QRect &appliedRoi,
                                 io::ImageDataDescriptor *outGeom,
-                                QRect *outRoi,
-                                bool *outSkipped);
+                                QRect *outRoi);
 cv::Mat descriptorToMat(const io::ImageDataDescriptor &d);
 void computeRangeCpu(Frame &f, const cv::Mat &m);
 cv::Mat applyDisplayMappingStep(const cv::Mat &src,

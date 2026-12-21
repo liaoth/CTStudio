@@ -344,8 +344,7 @@ bool tryProcessFrameCuda(Frame &f,
     // Prepare geometry & ROI first (shared with CPU frame pipeline)
     io::ImageDataDescriptor g;
     QRect roi;
-    bool skipped = false;
-    if (!prepareFrameGeometryAndRoi(f, p, d, roiAlreadyApplied, appliedRoi, &g, &roi, &skipped)) {
+    if (!prepareFrameGeometryAndRoi(f, p, d, roiAlreadyApplied, appliedRoi, &g, &roi)) {
         f.g = std::move(g);
         f.source = d.type;
         f.skipped = true;

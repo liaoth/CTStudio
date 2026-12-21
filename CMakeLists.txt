@@ -527,21 +527,20 @@ endif()
 
 set(_ct_vcpkg_bin_active "")
 if(_ct_vcpkg_root)
-    if(_ct_is_debug AND EXISTS "${_ct_vcpkg_root}/debug/bin")
-        set(_ct_vcpkg_bin_active "${_ct_vcpkg_root}/debug/bin")
-    elseif(EXISTS "${_ct_vcpkg_root}/bin")
-        set(_ct_vcpkg_bin_active "${_ct_vcpkg_root}/bin")
-    endif()
+    set(_ct_vcpkg_bin_active "${_ct_vcpkg_root}/$<IF:$<CONFIG:Debug>,debug/bin,bin>")
 endif()
 
 set(_ct_open62541_dll_arg "")
 if(WIN32 AND TARGET open62541::open62541)
-    set(_ct_open62541_dll_arg "-DCT_OPEN62541_DLL=$<TARGET_FILE:open62541::open62541>")
+    get_target_property(_ct_open62541_type open62541::open62541 TYPE)
+    if(_ct_open62541_type STREQUAL "SHARED_LIBRARY" OR _ct_open62541_type STREQUAL "UNKNOWN_LIBRARY")
+        set(_ct_open62541_dll_arg "-DCT_OPEN62541_DLL=$<TARGET_FILE:open62541::open62541>")
+    endif()
 endif()
 
 set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
 file(WRITE "${_ct_dll_manifest}"
-    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_cuda_bin_dir}\nVCPKG_BIN=${_ct_vcpkg_bin_active}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
+    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND "${CMAKE_COMMAND}"
             "-DCT_OUT_DIR=${CMAKE_BINARY_DIR}"
@@ -599,7 +598,7 @@ add_dependencies(ct_app_foundation ctstudio_lrelease)
 target_include_directories(ct_app_foundation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_app_foundation
     PUBLIC Qt6::Widgets ${CT_ADS_TARGET} WorkbenchWidgets
-    PRIVATE ct_acquisition_core ct_logging Qt6::Gui Qt6::Svg)
+    PRIVATE ct_logging Qt6::Gui Qt6::Svg)
 if(WIN32)
     target_link_libraries(ct_app_foundation PRIVATE dwmapi)
 endif()
@@ -664,6 +663,7 @@ endif()
 
 # Device & Acquisition UI layer (panels, safety banner, device centers, AEOS, detector image)
 add_library(ct_device_ui STATIC
+    src/ui/components/AsyncPanelCommand.h
     src/ui/components/PlcStatusStrip.cpp
     src/ui/components/PlcStatusStrip.h
     src/ui/components/SafetyStatusBanner.cpp
@@ -764,9 +764,11 @@ qt_add_resources(ct_app_foundation "ct_brand" PREFIX "/ct" BASE resources/brand
         resources/brand/pentagon_color.svg)
 add_executable(AeosProfileTool tools/AeosProfileTool.cpp)
 target_link_libraries(AeosProfileTool PRIVATE ct_acquisition_core Qt6::Core)
+add_dependencies(AeosProfileTool ct_opencv_dlls)
 ct_enable_utf8(AeosProfileTool)
 add_executable(MotionCommissioningTool tools/MotionCommissioningTool.cpp)
 target_link_libraries(MotionCommissioningTool PRIVATE ct_acquisition_core)
+add_dependencies(MotionCommissioningTool ct_opencv_dlls)
 ct_enable_utf8(MotionCommissioningTool)
 target_link_libraries(CTStudio PRIVATE
     ct_application_modules ct_plugin_host ct_logging WorkbenchWidgets
@@ -776,7 +778,7 @@ target_sources(CTStudio PRIVATE resources/CTStudio.manifest)
 set_target_properties(ct_image_core CTStudio PROPERTIES
     DEBUG_POSTFIX "")
 
-# Curated Fluent SVGs are embedded directly into ct_image_core via Qt .rcc
+# Curated Fluent SVGs are embedded directly into ct_app_foundation via Qt .rcc
 # (:/icons/fluent) so neither build trees nor installers carry 21k loose files.
 add_dependencies(CTStudio ct_opencv_dlls)
 

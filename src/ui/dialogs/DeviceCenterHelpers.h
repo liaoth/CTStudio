@@ -1,22 +1,12 @@
 #pragma once
 
-#include "acquisition/AcquisitionErrors.h"
-
 #include <QCloseEvent>
-#include <QCoreApplication>
 #include <QDialog>
 #include <QFrame>
 #include <QLabel>
 #include <QMessageBox>
-#include <QMetaObject>
 #include <QString>
 #include <QVBoxLayout>
-
-#include <atomic>
-#include <functional>
-#include <memory>
-#include <thread>
-#include <utility>
 
 namespace ct::ui::device_center {
 
@@ -79,68 +69,6 @@ inline bool confirmCloseWhileBusy(QDialog *dialog,
         return false;
     }
     return true;
-}
-
-// Unified single-flight async hardware command runner for device panels
-// (SourceControlPanel, DetectorAuxPanel, and future S600/DLine panels).
-inline void runSingleFlightAsyncOp(std::atomic<bool> &opInFlight,
-                                   std::thread &opWorker,
-                                   const std::shared_ptr<std::atomic<bool>> &alive,
-                                   const QString &alreadyBusyMessage,
-                                   const QString &busyMessage,
-                                   std::function<acq::CommandResult()> work,
-                                   const QString &successMessage,
-                                   const std::function<void(const QString &, bool)> &onFeedback,
-                                   std::function<void()> onRefreshUi,
-                                   std::atomic<bool> *secondaryFlag = nullptr) {
-    if (opInFlight.exchange(true, std::memory_order_acq_rel)) {
-        if (onFeedback && !alreadyBusyMessage.isEmpty()) {
-            onFeedback(alreadyBusyMessage, true);
-        }
-        return;
-    }
-    if (opWorker.joinable()) {
-        opWorker.join();
-    }
-    if (secondaryFlag) {
-        secondaryFlag->store(true, std::memory_order_release);
-    }
-    if (onFeedback && !busyMessage.isEmpty()) {
-        onFeedback(busyMessage, false);
-    }
-    if (onRefreshUi) {
-        onRefreshUi();
-    }
-
-    opWorker = std::thread([alive,
-                            &opInFlight,
-                            secondaryFlag,
-                            work = std::move(work),
-                            successMessage,
-                            onFeedback,
-                            onRefreshUi = std::move(onRefreshUi)]() mutable {
-        const auto res = work();
-        if (secondaryFlag) {
-            secondaryFlag->store(false, std::memory_order_release);
-        }
-        opInFlight.store(false, std::memory_order_release);
-        if (auto *app = QCoreApplication::instance()) {
-            QMetaObject::invokeMethod(
-                app,
-                [alive, res, successMessage, onFeedback, onRefreshUi = std::move(onRefreshUi)]() {
-                    if (!alive || !alive->load(std::memory_order_acquire)) return;
-                    if (onFeedback) {
-                        onFeedback(
-                            res.ok() ? successMessage : QString::fromStdString(res.error.message),
-                            !res.ok());
-                    }
-                    if (onRefreshUi) {
-                        onRefreshUi();
-                    }
-                },
-                Qt::QueuedConnection);
-        }
-    });
 }
 
 } // namespace ct::ui::device_center

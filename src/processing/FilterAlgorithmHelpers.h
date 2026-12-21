@@ -3,6 +3,7 @@
 #include "processing/CvQtBridge.h"
 #include "processing/ImageFilterFramework.h"
 
+#include <QCoreApplication>
 #include <opencv2/core.hpp>
 
 #include <chrono>
@@ -58,7 +59,7 @@ inline FilterExecutionResult canceledFilterResult(const IImageFilterAlgorithm &a
     res.algorithmId = algo.id();
     res.algorithmName = algo.displayName();
     res.elapsedMs = elapsedMsSince(t0);
-    res.errorMessage = QStringLiteral("操作已取消");
+    res.errorMessage = QCoreApplication::translate("CtStudio", "Operation canceled");
     return res;
 }
 

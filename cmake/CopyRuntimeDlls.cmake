@@ -20,6 +20,11 @@ function(ct_copy_single_dll src_file dst_dir)
     if(NOT src_file OR NOT EXISTS "${src_file}")
         return()
     endif()
+    get_filename_component(_ext "${src_file}" LAST_EXT)
+    string(TOLOWER "${_ext}" _ext_lower)
+    if(NOT _ext_lower STREQUAL ".dll")
+        return()
+    endif()
     execute_process(
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${src_file}" "${dst_dir}"
         RESULT_VARIABLE _rc)
