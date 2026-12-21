@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 
@@ -1818,9 +1819,16 @@ TEST(CtAcquisition, Pr3Review6_EStopResetOverlapSavedRunArchiveAndOverlappingAeo
 }
 
 TEST(CtAcquisition, Pr3Review7_EStopWaitCoalescedEpochAndResetAlarmSeqProtection) {
-    // 1. P1: Barrier test fixing E-Stop A latched -> Reset enters wait -> E-Stop B arrives
-    //    and latches -> release A -> stale Reset MUST fail, system MUST stay FaultLocked &
-    //    block new leases until a fresh explicit resetDeviceFaultsAndRecover() succeeds!
+    auto signalOnce = [](std::promise<void> &p, std::atomic<bool> &done) {
+        if (!done.exchange(true, std::memory_order_acq_rel)) {
+            p.set_value();
+        }
+    };
+
+    // 1. P1: Deterministic barrier test fixing E-Stop A latched -> Reset snapshots (inFlight,
+    //    faultEpoch) and signals pre-wait hook -> E-Stop B arrives and latches -> release A ->
+    //    stale Reset MUST fail, system MUST stay FaultLocked & block new leases until a fresh
+    //    explicit resetDeviceFaultsAndRecover() succeeds!
     {
         QTemporaryDir tmp;
         ASSERT_TRUE(tmp.isValid());
@@ -1833,40 +1841,70 @@ TEST(CtAcquisition, Pr3Review7_EStopWaitCoalescedEpochAndResetAlarmSeqProtection
         rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
 
         std::promise<void> aLatched;
+        std::atomic<bool> aLatchedDone{false};
         std::promise<void> releaseA;
+        std::atomic<bool> releaseADone{false};
         auto releaseAFut = releaseA.get_future().share();
-        rt.devices().setEmergencyStopAfterLatchHookForTest([&]() {
-            aLatched.set_value();
-            releaseAFut.wait();
+        std::promise<void> resetSnapshotted;
+        std::atomic<bool> resetSnapshottedDone{false};
+
+        std::future<CommandResult> futA;
+        std::future<CommandResult> futReset;
+        std::future<CommandResult> futB;
+        // Declared AFTER futures so reverse destruction order ALWAYS clears hooks & releases
+        // barriers BEFORE any std::future destructor waits on worker threads!
+        const auto cleanup = qScopeGuard([&]() {
+            rt.devices().setEmergencyStopAfterLatchHookForTest({});
+            rt.devices().setResetBeforeWaitHookForTest({});
+            signalOnce(releaseA, releaseADone);
         });
 
-        auto futA = std::async(std::launch::async, [&]() {
+        rt.devices().setEmergencyStopAfterLatchHookForTest([&]() {
+            signalOnce(aLatched, aLatchedDone);
+            (void)releaseAFut.wait_for(std::chrono::seconds(10));
+        });
+        rt.devices().setResetBeforeWaitHookForTest([&]() {
+            signalOnce(resetSnapshotted, resetSnapshottedDone);
+        });
+
+        futA = std::async(std::launch::async, [&]() {
             return rt.devices().emergencyStopAll("Emergency A");
         });
         ASSERT_EQ(aLatched.get_future().wait_for(std::chrono::seconds(5)),
                   std::future_status::ready);
         ASSERT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
 
-        // Launch Reset while A is still in-flight (so Reset snapshots A's epoch & blocks in wait())
-        auto futReset = std::async(std::launch::async, [&]() {
+        // Launch Reset while A is still in-flight; pre-wait hook deterministically confirms Reset
+        // has ALREADY snapshotted A's (inFlight, faultEpoch) before E-Stop B is triggered!
+        futReset = std::async(std::launch::async, [&]() {
             return rt.devices().resetDeviceFaultsAndRecover();
         });
-        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        ASSERT_EQ(resetSnapshotted.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
 
         // Now trigger E-Stop B while Reset is waiting on A!
-        const auto alarmSeqBeforeB = rt.alarms().currentAlarmSeq();
-        auto futB = std::async(std::launch::async, [&]() {
+        futB = std::async(std::launch::async, [&]() {
             return rt.devices().emergencyStopAll("Emergency B");
         });
-        // Wait until B has latched and published its Critical alarm
-        for (int i = 0; i < 200 && rt.alarms().currentAlarmSeq() == alarmSeqBeforeB; ++i) {
+        // Wait specifically until B's active "Emergency B" alarm is published
+        auto hasEmergencyBAlarm = [&]() {
+            for (const auto &a : rt.alarms().alarms()) {
+                if (a.active && a.deviceId == "SYSTEM" &&
+                    a.message.find("Emergency B") != std::string::npos) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (int i = 0; i < 400 && !hasEmergencyBAlarm(); ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        ASSERT_GT(rt.alarms().currentAlarmSeq(), alarmSeqBeforeB);
+        ASSERT_TRUE(hasEmergencyBAlarm());
 
         // Release A and collect results
-        releaseA.set_value();
         rt.devices().setEmergencyStopAfterLatchHookForTest({});
+        rt.devices().setResetBeforeWaitHookForTest({});
+        signalOnce(releaseA, releaseADone);
         (void)futA.get();
         (void)futB.get();
         const auto resetRes = futReset.get();
@@ -1907,14 +1945,23 @@ TEST(CtAcquisition, Pr3Review7_EStopWaitCoalescedEpochAndResetAlarmSeqProtection
         ASSERT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
 
         std::promise<void> resetBeforeCommit;
+        std::atomic<bool> resetBeforeCommitDone{false};
         std::promise<void> releaseReset;
+        std::atomic<bool> releaseResetDone{false};
         auto releaseResetFut = releaseReset.get_future().share();
-        rt.devices().setResetBeforeCommitHookForTest([&]() {
-            resetBeforeCommit.set_value();
-            releaseResetFut.wait();
+
+        std::future<CommandResult> futReset;
+        const auto cleanup = qScopeGuard([&]() {
+            rt.devices().setResetBeforeCommitHookForTest({});
+            signalOnce(releaseReset, releaseResetDone);
         });
 
-        auto futReset = std::async(std::launch::async, [&]() {
+        rt.devices().setResetBeforeCommitHookForTest([&]() {
+            signalOnce(resetBeforeCommit, resetBeforeCommitDone);
+            (void)releaseResetFut.wait_for(std::chrono::seconds(10));
+        });
+
+        futReset = std::async(std::launch::async, [&]() {
             return rt.devices().resetDeviceFaultsAndRecover();
         });
         ASSERT_EQ(resetBeforeCommit.get_future().wait_for(std::chrono::seconds(5)),
@@ -1922,8 +1969,8 @@ TEST(CtAcquisition, Pr3Review7_EStopWaitCoalescedEpochAndResetAlarmSeqProtection
 
         // Trigger new/repeated E-Stop AFTER hardware checks passed and BEFORE Reset commits!
         ASSERT_TRUE(rt.devices().emergencyStopAll(secondReason).ok());
-        releaseReset.set_value();
         rt.devices().setResetBeforeCommitHookForTest({});
+        signalOnce(releaseReset, releaseResetDone);
 
         const auto resetRes = futReset.get();
         EXPECT_FALSE(resetRes.ok());
@@ -1946,6 +1993,133 @@ TEST(CtAcquisition, Pr3Review7_EStopWaitCoalescedEpochAndResetAlarmSeqProtection
         ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
         EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
         EXPECT_EQ(rt.alarms().activeAlarmCount(), 0u);
+    }
+}
+
+TEST(CtAcquisition, Pr3Review8_EmergencyStopIsolatesAlarmCallbackExceptionsWithoutBrokenPromise) {
+    enum class ThrowTarget { LogSink, OnChange, EmergencyHook };
+    for (const ThrowTarget target :
+         {ThrowTarget::LogSink, ThrowTarget::OnChange, ThrowTarget::EmergencyHook}) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = std::filesystem::path(tmp.path().toStdWString()) /
+                           (target == ThrowTarget::LogSink
+                                ? L"throw_sink"
+                                : (target == ThrowTarget::OnChange ? L"throw_onchange"
+                                                                   : L"throw_hook"));
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        // Turn S300 X-ray ON so we verify hardware stop dispatch actually cuts emission even when
+        // an observer callback throws during emergencyStopAllDetailed().
+        const auto startupRes =
+            rt.devices().runSourceMaintenance(SourceId::S300, SourceMaintenanceKind::StartUp);
+        ASSERT_TRUE(startupRes.ok()) << startupRes.error.message;
+        const auto paramRes = rt.devices().setSourceParameters(SourceId::S300, 100.0, 200.0);
+        ASSERT_TRUE(paramRes.ok()) << paramRes.error.message;
+        const auto onRes = rt.devices().manualSourceXRayOn(SourceId::S300);
+        ASSERT_TRUE(onRes.ok()) << onRes.error.message;
+        ASSERT_TRUE(rt.s300().snapshot().xrayActualOn.value_or(false));
+
+        std::atomic<int> thrownCount{0};
+        if (target == ThrowTarget::LogSink) {
+            rt.alarms().setLogSink([&](AlarmSeverity, const std::string &, const std::string &) {
+                if (thrownCount.fetch_add(1, std::memory_order_acq_rel) == 0) {
+                    throw std::runtime_error("injected LogSink failure");
+                }
+            });
+        } else if (target == ThrowTarget::OnChange) {
+            rt.alarms().setChangeCallback([&]() {
+                if (thrownCount.fetch_add(1, std::memory_order_acq_rel) == 0) {
+                    throw std::runtime_error("injected onChange failure");
+                }
+            });
+        } else {
+            rt.devices().setEmergencyAbortHook([&](const ErrorInfo &) {
+                if (thrownCount.fetch_add(1, std::memory_order_acq_rel) == 0) {
+                    throw std::runtime_error("injected emergencyAbortHook failure");
+                }
+            });
+        }
+
+        std::promise<void> leaderEntered;
+        std::atomic<bool> leaderEnteredDone{false};
+        std::promise<void> releaseLeader;
+        std::atomic<bool> releaseLeaderDone{false};
+        auto releaseLeaderFut = releaseLeader.get_future().share();
+        std::future<EmergencyStopSummary> futLeader;
+        std::future<EmergencyStopSummary> futCoalesced;
+        const auto cleanup = qScopeGuard([&]() {
+            rt.devices().setEmergencyStopAfterLatchHookForTest({});
+            rt.alarms().setLogSink({});
+            rt.alarms().setChangeCallback({});
+            rt.devices().setEmergencyAbortHook({});
+            if (!releaseLeaderDone.exchange(true, std::memory_order_acq_rel)) {
+                releaseLeader.set_value();
+            }
+        });
+
+        rt.devices().setEmergencyStopAfterLatchHookForTest([&]() {
+            if (!leaderEnteredDone.exchange(true, std::memory_order_acq_rel)) {
+                leaderEntered.set_value();
+            }
+            (void)releaseLeaderFut.wait_for(std::chrono::seconds(10));
+        });
+
+        futLeader = std::async(std::launch::async, [&]() {
+            return rt.devices().emergencyStopAllDetailed("CallbackExceptionLeader");
+        });
+        ASSERT_EQ(leaderEntered.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+
+        // Coalesce a second caller onto the active in-flight future; wait deterministically until
+        // its alarm is recorded (proving it entered waitFuture path) before releasing leader.
+        futCoalesced = std::async(std::launch::async, [&]() {
+            return rt.devices().emergencyStopAllDetailed("CallbackExceptionCoalesced");
+        });
+        auto hasCoalescedAlarm = [&]() {
+            for (const auto &a : rt.alarms().alarms()) {
+                if (a.active && a.deviceId == "SYSTEM" &&
+                    a.message.find("CallbackExceptionCoalesced") != std::string::npos) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (int i = 0; i < 400 && !hasCoalescedAlarm(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_TRUE(hasCoalescedAlarm());
+
+        rt.devices().setEmergencyStopAfterLatchHookForTest({});
+        if (!releaseLeaderDone.exchange(true, std::memory_order_acq_rel)) {
+            releaseLeader.set_value();
+        }
+
+        EmergencyStopSummary leaderSummary;
+        EmergencyStopSummary coalescedSummary;
+        ASSERT_NO_THROW(leaderSummary = futLeader.get());
+        ASSERT_NO_THROW(coalescedSummary = futCoalesced.get());
+
+        EXPECT_GE(thrownCount.load(std::memory_order_acquire), 1);
+        EXPECT_TRUE(leaderSummary.overall.ok());
+        EXPECT_TRUE(leaderSummary.beamOffResult.ok());
+        EXPECT_TRUE(leaderSummary.motionStopResult.ok());
+        EXPECT_TRUE(leaderSummary.detectorStopResult.ok());
+        EXPECT_TRUE(coalescedSummary.overall.ok());
+        EXPECT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
+        EXPECT_TRUE(rt.s300().snapshot().confirmedXRayOff());
+
+        // Subsequent E-Stop and explicit recovery MUST work without broken_promise or stuck state.
+        EmergencyStopSummary followUp;
+        ASSERT_NO_THROW(followUp = rt.devices().emergencyStopAllDetailed("FollowUpEStop"));
+        EXPECT_TRUE(followUp.overall.ok());
+        ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+        EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
     }
 }
 

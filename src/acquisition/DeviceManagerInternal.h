@@ -52,6 +52,7 @@ struct DeviceManager::Impl {
     std::function<void(const ErrorInfo &)> emergencyHook;
     std::function<void(const std::string &)> abortActiveRunHook;
     std::function<void()> emergencyStopAfterLatchHookForTest;
+    std::function<void()> resetBeforeWaitHookForTest;
     std::function<void()> resetBeforeCommitHookForTest;
     std::atomic<int> switchDelayForTestMs{0};
     std::map<std::string, std::shared_ptr<IDetector>> pluginDetectors;

@@ -71,6 +71,11 @@ EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &
     // preserving per-subsystem confirmation truth (sources, motion, detectors) so concurrent callers
     // never return premature success and multi-device failures never misreport a disconnected subsystem
     // as confirmed stopped!
+    EmergencyStopSummary finalSummary;
+    finalSummary.overall = CommandResult::failed(
+        ErrorInfo::make(ErrorCategory::Unknown, "SYSTEM", "emergencyStopAll",
+                        "急停执行异常中断", 999, true),
+        cmdId);
     std::shared_ptr<std::promise<EmergencyStopSummary>> ownPromise;
     std::shared_future<EmergencyStopSummary> waitFuture;
     std::function<void(const ErrorInfo &)> hook;
@@ -94,34 +99,41 @@ EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &
             afterLatchHook = impl_->emergencyStopAfterLatchHookForTest;
         }
     }
-    impl_->alarms.raiseAlarm(AlarmSeverity::Critical,
-                             err.deviceId.empty() ? "SYSTEM" : err.deviceId,
-                             {}, 0, err.nativeCode,
-                             "进入 FaultLocked 安全锁定：" + err.message);
-    if (waitFuture.valid()) {
-        return waitFuture.get();
-    }
-
-    EmergencyStopSummary finalSummary;
-    finalSummary.overall = CommandResult::failed(
-        ErrorInfo::make(ErrorCategory::Unknown, "SYSTEM", "emergencyStopAll",
-                        "急停执行异常中断", 999, true),
-        cmdId);
+    // Arm InFlightPublisher IMMEDIATELY after releasing the latch lock and BEFORE any external
+    // alarm/log/hook callback runs: even if an external sink or callback throws, activeEmergencyStopFuture
+    // and emergencyStopInFlight are guaranteed to clear and fulfill without broken_promise!
     struct InFlightPublisher {
         Impl *impl;
         std::shared_ptr<std::promise<EmergencyStopSummary>> promise;
         EmergencyStopSummary *summary;
-        ~InFlightPublisher() {
+        ~InFlightPublisher() noexcept {
+            if (!promise) {
+                return;
+            }
             {
                 std::lock_guard<std::mutex> lk(impl->emergencyStopMutex);
                 impl->activeEmergencyStopFuture = {};
                 impl->emergencyStopInFlight.store(false, std::memory_order_release);
             }
-            if (promise) {
+            try {
                 promise->set_value(*summary);
+            } catch (...) {
             }
         }
     } publisher{impl_.get(), ownPromise, &finalSummary};
+
+    // Isolate external LogSink / onChange exceptions so a faulty observer can NEVER abort
+    // hardware stop dispatch or prevent coalesced callers from receiving the stop result.
+    try {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Critical,
+                                 err.deviceId.empty() ? "SYSTEM" : err.deviceId,
+                                 {}, 0, err.nativeCode,
+                                 "进入 FaultLocked 安全锁定：" + err.message);
+    } catch (...) {
+    }
+    if (waitFuture.valid()) {
+        return waitFuture.get();
+    }
 
     impl_->autoCalCancelRequested.store(true, std::memory_order_release);
     if (afterLatchHook) {
@@ -130,7 +142,12 @@ EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &
     // Notify active acquisition thread FIRST so it stops issuing commands before
     // blocking hardware stop RPCs complete (P1-06), then stop all devices in parallel
     // and verify EVERY device stop result (A4 / Round 6 P0).
-    if (hook) hook(err);
+    if (hook) {
+        try {
+            hook(err);
+        } catch (...) {
+        }
+    }
     enum class SubsystemKind { Source, Motion, Detector };
     struct StopOutcome {
         SubsystemKind kind;
@@ -280,19 +297,28 @@ EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &
     }
 
     if (!allStopped) {
-        impl_->alarms.raiseAlarm(AlarmSeverity::Critical,
-                                 firstStopErr.deviceId.empty() ? "SYSTEM" : firstStopErr.deviceId,
-                                 {}, cmdId, firstStopErr.nativeCode,
-                                 "急停收束部分失败（保持 FaultLocked）：" + failedDevices);
-        impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
-                                  "emergencyStopAll", "FAILED: " + failedDevices, false);
         finalSummary.overall = CommandResult::failed(firstStopErr, cmdId);
+        try {
+            impl_->alarms.raiseAlarm(AlarmSeverity::Critical,
+                                     firstStopErr.deviceId.empty() ? "SYSTEM" : firstStopErr.deviceId,
+                                     {}, cmdId, firstStopErr.nativeCode,
+                                     "急停收束部分失败（保持 FaultLocked）：" + failedDevices);
+        } catch (...) {
+        }
+        try {
+            impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
+                                      "emergencyStopAll", "FAILED: " + failedDevices, false);
+        } catch (...) {
+        }
         return finalSummary;
     }
-    impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
-                              "emergencyStopAll", "All sources/detectors/axes confirmed stopped: " + reason,
-                              true);
     finalSummary.overall = CommandResult::success(cmdId);
+    try {
+        impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
+                                  "emergencyStopAll", "All sources/detectors/axes confirmed stopped: " + reason,
+                                  true);
+    } catch (...) {
+    }
     return finalSummary;
 }
 
@@ -518,15 +544,20 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
     // waiting will advance faultEpoch and cause this stale reset to be rejected!
     std::shared_future<EmergencyStopSummary> inFlight;
     std::uint64_t resetStartFaultEpoch = 0;
+    std::function<void()> preWaitHook;
     std::function<void()> preCommitHook;
     {
         std::lock_guard<std::mutex> esLk(impl_->emergencyStopMutex);
         std::lock_guard<std::mutex> lock(impl_->mutex);
         inFlight = impl_->activeEmergencyStopFuture;
         resetStartFaultEpoch = impl_->faultEpoch;
+        preWaitHook = impl_->resetBeforeWaitHookForTest;
         preCommitHook = impl_->resetBeforeCommitHookForTest;
     }
     if (inFlight.valid()) {
+        if (preWaitHook) {
+            preWaitHook();
+        }
         inFlight.wait();
         std::lock_guard<std::mutex> esLk(impl_->emergencyStopMutex);
         std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -629,6 +660,11 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
 void DeviceManager::setEmergencyStopAfterLatchHookForTest(std::function<void()> hook) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->emergencyStopAfterLatchHookForTest = std::move(hook);
+}
+
+void DeviceManager::setResetBeforeWaitHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->resetBeforeWaitHookForTest = std::move(hook);
 }
 
 void DeviceManager::setResetBeforeCommitHookForTest(std::function<void()> hook) {
