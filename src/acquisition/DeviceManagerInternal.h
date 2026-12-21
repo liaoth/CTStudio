@@ -56,6 +56,7 @@ struct DeviceManager::Impl {
 
     // Independent safety watchdog thread (not dependent on UI timers!)
     std::atomic<bool> emergencyStopInFlight{false};
+    std::uint64_t faultEpoch = 0;
     std::mutex emergencyStopMutex;
     std::shared_future<EmergencyStopSummary> activeEmergencyStopFuture;
     std::atomic<bool> shutdownGateActive{false};
@@ -133,6 +134,7 @@ struct DeviceManager::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             state = SystemState::FaultLocked;
+            ++faultEpoch;
             currentLease.reset();
             manualXRayLeaseId = 0;
             manualXRayCoAttached = false;

@@ -1308,8 +1308,8 @@ void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (root == impl_->defaultRoot) {
-            // Even on same-directory re-set, keep AEOS root synchronized.
-            impl_->aeos->setProjectRoot(root);
+            // Even on same-directory re-set, keep AEOS root synchronized under lock.
+            impl_->aeos->setProjectRoot(impl_->defaultRoot);
             return;
         }
         if (impl_->currentRun.has_value()) {
@@ -1317,44 +1317,56 @@ void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
         }
         preCommitHook = impl_->beforeRootSwitchCommitHookForTest;
     }
-    impl_->aeos->setProjectRoot(root);
-    std::vector<RunSummary> recovered;
+    std::vector<RunSummary> diskRecovered;
     if (!root.empty()) {
-        recovered = RunStore::inspectAndRecoverProject(root, activeRunId);
+        diskRecovered = RunStore::inspectAndRecoverProject(root, activeRunId);
     }
     if (preCommitHook) {
         preCommitHook();
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (root == impl_->defaultRoot) {
+        impl_->aeos->setProjectRoot(impl_->defaultRoot);
         return;
     }
     // Exclude any run that is still actively writing to this project directory.
     std::string liveId;
     if (impl_->currentRun.has_value()) {
         liveId = impl_->currentRun->runId;
-        recovered.erase(
-            std::remove_if(recovered.begin(), recovered.end(),
+        diskRecovered.erase(
+            std::remove_if(diskRecovered.begin(), diskRecovered.end(),
                            [&](const RunSummary &s) { return s.runId == liveId; }),
-            recovered.end());
+            diskRecovered.end());
     }
-    // Merge any runs owned by `root` that finished during the recovery scan (and were
-    // excluded from `recovered` while still active), deduplicating by runId.
+    // Separate on-disk manifest backfill (diskRecovered -> SQLite) from in-memory history merge
+    // so non-terminal archived snapshots (e.g. Finalizing from startSavedRun) never overwrite
+    // committed terminal rows in SQLite run_index.
+    std::vector<RunSummary> mergedHistory = diskRecovered;
     if (!root.empty()) {
         for (const auto &[fid, fRoot] : impl_->finishedRunRootsById) {
             if (fRoot != root || fid == liveId) continue;
             const auto fit = impl_->finishedRunsById.find(fid);
             if (fit == impl_->finishedRunsById.end()) continue;
             const bool alreadyPresent = std::any_of(
-                recovered.begin(), recovered.end(),
+                mergedHistory.begin(), mergedHistory.end(),
                 [&](const RunSummary &s) { return s.runId == fid; });
             if (!alreadyPresent) {
-                recovered.push_back(fit->second);
+                RunSummary entry = fit->second;
+                if (const auto ait = impl_->archives.find(fid); ait != impl_->archives.end()) {
+                    std::lock_guard<std::mutex> aGuard(ait->second->mutex);
+                    if (ait->second->ready) {
+                        entry = ait->second->summary;
+                    }
+                }
+                mergedHistory.push_back(std::move(entry));
             }
         }
     }
     impl_->defaultRoot = std::move(root);
     ++impl_->projectRootEpoch;
+    // Publish AEOS root strictly in commit order under impl_->mutex so overlapping
+    // setDefaultProjectRoot calls can never leave AEOS on an older project.
+    impl_->aeos->setProjectRoot(impl_->defaultRoot);
     if (!impl_->defaultRoot.empty()) {
         std::string dbErr;
         if (!impl_->recipeRepo.open(impl_->defaultRoot, &dbErr)) {
@@ -1369,10 +1381,10 @@ void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
             impl_->alarms.recordAudit(UserRole::Admin, "RunIndex", "AcquisitionService", {}, 0,
                                       "openRunIndex", "切换目录打开扫描索引数据库失败：" + dbErr, false);
         }
-        impl_->history = recovered;
-        if (impl_->runIndex.isOpen() && !recovered.empty()) {
+        impl_->history = std::move(mergedHistory);
+        if (impl_->runIndex.isOpen() && !diskRecovered.empty()) {
             dbErr.clear();
-            if (!impl_->runIndex.upsertRuns(recovered, &dbErr)) {
+            if (!impl_->runIndex.upsertRuns(diskRecovered, &dbErr)) {
                 impl_->alarms.recordAudit(UserRole::Admin, "RunIndex", "AcquisitionService", {}, 0,
                                           "backfillRunIndex", "切换目录回填历史扫描索引失败：" + dbErr, false);
             }

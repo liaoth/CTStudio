@@ -84,6 +84,11 @@ EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &
         }
     }
     if (waitFuture.valid()) {
+        // A concurrent fault (e.g., unconfirmed X-Ray OFF right after an earlier E-Stop)
+        // must STILL latch FaultLocked and bump faultEpoch so a racing reset cannot clear it!
+        const ErrorInfo coalescedErr = ErrorInfo::make(
+            ErrorCategory::Interlock, "SYSTEM", "emergencyStopAll", reason, 999, true);
+        impl_->enterFaultLocked(coalescedErr);
         return waitFuture.get();
     }
 
@@ -503,6 +508,23 @@ CommandResult DeviceManager::requestSwitchPair(
 
 CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
     const auto cmdId = nextCommandId();
+    // Wait for any in-flight emergencyStopAll() to finish draining hardware stops before
+    // attempting fault reset so an active E-Stop future cannot overlap with Idle recovery.
+    {
+        std::shared_future<EmergencyStopSummary> inFlight;
+        {
+            std::lock_guard<std::mutex> lk(impl_->emergencyStopMutex);
+            inFlight = impl_->activeEmergencyStopFuture;
+        }
+        if (inFlight.valid()) {
+            inFlight.wait();
+        }
+    }
+    std::uint64_t resetStartFaultEpoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        resetStartFaultEpoch = impl_->faultEpoch;
+    }
     CommandRequest req{cmdId, "SYSTEM", "reset", {}};
 
     if (impl_->suite.s600) {
@@ -551,7 +573,18 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
     impl_->alarms.markDeviceFaultCleared("SYSTEM");
     impl_->alarms.markDeviceFaultCleared("SwitchingCoordinator");
     {
+        // Strict lock order: emergencyStopMutex -> mutex. Refuse to clear FaultLocked if a
+        // new emergency stop started or faultEpoch advanced during reset verification.
+        std::lock_guard<std::mutex> esLk(impl_->emergencyStopMutex);
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->activeEmergencyStopFuture.valid() ||
+            impl_->emergencyStopInFlight.load(std::memory_order_acquire) ||
+            impl_->faultEpoch != resetStartFaultEpoch) {
+            return CommandResult::failed(
+                ErrorInfo::make(ErrorCategory::Interlock, "SYSTEM", "recover",
+                                "复位期间发生新的急停或安全故障，保持 FaultLocked"),
+                cmdId);
+        }
         if (impl_->state == SystemState::FaultLocked) {
             impl_->state = SystemState::Idle;
         }

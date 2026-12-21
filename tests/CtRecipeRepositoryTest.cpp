@@ -1580,4 +1580,241 @@ TEST(CtAcquisition, Pr3Review5_EmptyRootCloseAeosPendingRootAndRecoveryOverlapMe
     }
 }
 
+TEST(CtAcquisition, Pr3Review6_EStopResetOverlapSavedRunArchiveAndOverlappingAeosSwitch) {
+    // 1. P1 (CI failure root cause): Watchdog E-Stop -> resetDeviceFaultsAndRecover() ->
+    //    immediately inject unconfirmed X-Ray OFF -> manualXRayOffAll() MUST ALWAYS latch
+    //    FaultLocked, block new leases until feedback confirms OFF, and recover only after!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = std::filesystem::path(tmp.path().toStdWString()) / L"estop_race";
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        for (int iter = 0; iter < 15; ++iter) {
+            rt.s300().injectUnauthorizedEmissionForTest(true);
+            bool locked = false;
+            for (int i = 0; i < 40; ++i) {
+                if (rt.devices().systemState() == SystemState::FaultLocked) {
+                    locked = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            ASSERT_TRUE(locked) << "iter=" << iter;
+            rt.s300().injectUnauthorizedEmissionForTest(false);
+            ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok()) << "iter=" << iter;
+            ASSERT_EQ(rt.devices().systemState(), SystemState::Idle) << "iter=" << iter;
+
+            rt.s300().injectUnconfirmedXRayOff(true);
+            const auto offRes = rt.devices().manualXRayOffAll();
+            EXPECT_FALSE(offRes.ok()) << "iter=" << iter;
+            ASSERT_EQ(rt.devices().systemState(), SystemState::FaultLocked) << "iter=" << iter;
+
+            // While unconfirmed, new leases and reset MUST both be refused!
+            DeviceLease blockedLease{};
+            EXPECT_FALSE(rt.devices()
+                             .acquireLease("blocked", SystemState::Preparing, true, true, false,
+                                           &blockedLease)
+                             .ok())
+                << "iter=" << iter;
+            EXPECT_FALSE(rt.devices().resetDeviceFaultsAndRecover().ok()) << "iter=" << iter;
+            EXPECT_EQ(rt.devices().systemState(), SystemState::FaultLocked) << "iter=" << iter;
+
+            // Only after feedback confirms OFF may recovery succeed
+            rt.s300().injectUnconfirmedXRayOff(false);
+            ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok()) << "iter=" << iter;
+            EXPECT_EQ(rt.devices().systemState(), SystemState::Idle) << "iter=" << iter;
+        }
+    }
+
+    // 2. P1: startSavedRun (both Completed and export-Failed) -> A -> B -> A MUST NOT overwrite
+    //    committed terminal state/directory/counts/reason in SQLite back to Finalizing!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"saved_projA";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"saved_projB";
+        const auto outDir = std::filesystem::path(tmp.path().toStdWString()) / L"saved_exports";
+        std::filesystem::create_directories(outDir);
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        // (a) Successful startSavedRun
+        CaptureOptions capOk;
+        capOk.root = QString::fromStdWString(outDir.wstring());
+        capOk.part = QStringLiteral("SavedOkPart");
+        capOk.dr = QStringLiteral("tif");
+        ScanRecipe drOk;
+        drOk.name = "Saved OK DR";
+        drOk.pair = PairId::P300_AREA;
+        drOk.kind = ScanKind::AreaDR;
+        drOk.frameCount = 2;
+        drOk.averageFrames = 1;
+        std::string runIdOk;
+        ASSERT_TRUE(rt.acquisition().startSavedRun(drOk, capOk, &runIdOk).ok());
+        const auto doneOk = rt.acquisition().waitForRun(runIdOk, std::chrono::seconds(10));
+        ASSERT_EQ(doneOk.state, RunState::Completed) << doneOk.terminationReason;
+
+        // (b) Export-failed startSavedRun: block dest/Projections creation inside archive export
+        //     so startSavedRun enters Finalizing and fails inside the async archive lambda!
+        for (const auto ax : kAllAxes) {
+            ASSERT_TRUE(rt.devices().homeAxis(ax).ok());
+        }
+        CaptureOptions capFail = capOk;
+        capFail.part = QStringLiteral("SavedFailPart");
+        capFail.ct = QStringLiteral("tif");
+        ScanRecipe ctFail;
+        ctFail.name = "Saved Fail CT";
+        ctFail.pair = PairId::P300_AREA;
+        ctFail.kind = ScanKind::AreaStepCT;
+        ctFail.projectionCount = 1;
+        ctFail.framesPerProjection = 1;
+        ctFail.discardFrames = 0;
+        rt.acquisition().setBeforeRunFinalizeHookForTest([&]() {
+            for (const auto &entry : std::filesystem::recursive_directory_iterator(outDir)) {
+                if (entry.is_directory() &&
+                    entry.path().filename().string().find("SavedFailPart") != std::string::npos) {
+                    QFile blocker(QString::fromStdWString((entry.path() / L"Projections").wstring()));
+                    if (blocker.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        blocker.write("block-projections-dir");
+                        blocker.close();
+                    }
+                }
+            }
+        });
+        std::string runIdFail;
+        ASSERT_TRUE(rt.acquisition().startSavedRun(ctFail, capFail, &runIdFail).ok());
+        const auto doneFail = rt.acquisition().waitForRun(runIdFail, std::chrono::seconds(10));
+        rt.acquisition().setBeforeRunFinalizeHookForTest({});
+        ASSERT_EQ(doneFail.state, RunState::Failed) << doneFail.terminationReason;
+
+        // Switch A -> B -> A
+        rt.acquisition().setDefaultProjectRoot(projB);
+        rt.acquisition().setDefaultProjectRoot(projA);
+
+        // Reopen independent RunIndexStore(projA) and verify BOTH persisted terminal records intact!
+        RunIndexStore freshIdxA(projA);
+        const auto recOk = freshIdxA.findRun(runIdOk);
+        ASSERT_TRUE(recOk.has_value());
+        EXPECT_EQ(recOk->state, RunState::Completed);
+        EXPECT_EQ(recOk->runDirectory, doneOk.runDirectory);
+        EXPECT_EQ(recOk->counts.persistedSamples, doneOk.counts.persistedSamples);
+        EXPECT_EQ(recOk->terminationReason, doneOk.terminationReason);
+
+        const auto recFail = freshIdxA.findRun(runIdFail);
+        ASSERT_TRUE(recFail.has_value());
+        EXPECT_EQ(recFail->state, RunState::Failed);
+        EXPECT_EQ(recFail->terminationReason, doneFail.terminationReason);
+    }
+
+    // 3. P1: Overlapping setDefaultProjectRoot (T1 A->B paused before commit, T2 re-sets A,
+    //    T1 commits B) MUST leave AEOS aligned with B for BOTH idle and active-lease AEOS!
+    for (const bool activeAeosLease : {false, true}) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"ovl_aeos_A";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"ovl_aeos_B";
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+        for (const auto ax : kAllAxes) {
+            ASSERT_TRUE(rt.devices().homeAxis(ax).ok());
+        }
+
+        const auto profiles = rt.catalog().autoExposureProfiles(PairId::P300_AREA);
+        ASSERT_FALSE(profiles.empty());
+        aeos::Request req;
+        req.profileId = profiles.front().id;
+        req.mode = aeos::Mode::SemiAutomatic;
+        req.search = aeos::Search::Quick;
+        req.initialVoltageKv = 110.0;
+
+        auto waitAeosReady = [&]() {
+            for (int i = 0; i < 300; ++i) {
+                const auto st = rt.acquisition().autoExposure().snapshot().state;
+                if (st == aeos::State::NeedsRegions || st == aeos::State::Ready ||
+                    st == aeos::State::Fault || st == aeos::State::Unavailable) {
+                    return st;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+            return rt.acquisition().autoExposure().snapshot().state;
+        };
+
+        const QString rootAStr = QDir::fromNativeSeparators(QString::fromStdWString(projA.wstring()));
+        const QString rootBStr = QDir::fromNativeSeparators(QString::fromStdWString(projB.wstring()));
+
+        if (activeAeosLease) {
+            ASSERT_TRUE(rt.acquisition().autoExposure().prepare(req, false).ok());
+            const auto st = waitAeosReady();
+            ASSERT_TRUE(st == aeos::State::NeedsRegions || st == aeos::State::Ready);
+        }
+
+        std::promise<void> t1Paused;
+        std::promise<void> releaseT1;
+        auto releaseT1Fut = releaseT1.get_future().share();
+        rt.acquisition().setBeforeRootSwitchCommitHookForTest([&]() {
+            t1Paused.set_value();
+            releaseT1Fut.wait();
+        });
+
+        std::future<void> t1 = std::async(std::launch::async, [&]() {
+            rt.acquisition().setDefaultProjectRoot(projB);
+        });
+        ASSERT_EQ(t1Paused.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+
+        // T2 re-sets A while T1 is paused before commit
+        rt.acquisition().setDefaultProjectRoot(projA);
+
+        // T1 resumes and commits B -> final defaultRoot is B, AEOS MUST also be B (or pending B)!
+        releaseT1.set_value();
+        t1.get();
+        rt.acquisition().setBeforeRootSwitchCommitHookForTest({});
+        ASSERT_EQ(rt.acquisition().defaultProjectRoot(), projB);
+
+        if (activeAeosLease) {
+            rt.acquisition().autoExposure().cancel(QStringLiteral("End active A session"));
+            ASSERT_TRUE(rt.acquisition().autoExposure().waitUntilStopped(std::chrono::seconds(5)));
+            const auto endA = rt.acquisition().autoExposure().snapshot();
+            ASSERT_FALSE(endA.result.evidenceRuns.empty());
+            EXPECT_TRUE(QDir::fromNativeSeparators(endA.result.reportDirectory)
+                            .startsWith(rootAStr, Qt::CaseInsensitive))
+                << endA.result.reportDirectory.toStdString();
+        }
+
+        // Next AEOS session MUST write evidenceRuns & reportDirectory strictly under projB!
+        ASSERT_TRUE(rt.acquisition().autoExposure().prepare(req, false).ok());
+        const auto st2 = waitAeosReady();
+        ASSERT_TRUE(st2 == aeos::State::NeedsRegions || st2 == aeos::State::Ready);
+        rt.acquisition().autoExposure().cancel(QStringLiteral("End B session"));
+        ASSERT_TRUE(rt.acquisition().autoExposure().waitUntilStopped(std::chrono::seconds(5)));
+        const auto endB = rt.acquisition().autoExposure().snapshot();
+        ASSERT_FALSE(endB.result.evidenceRuns.empty());
+        for (const auto &ev : endB.result.evidenceRuns) {
+            EXPECT_TRUE(QDir::fromNativeSeparators(ev).startsWith(rootBStr, Qt::CaseInsensitive))
+                << ev.toStdString();
+        }
+        EXPECT_TRUE(QDir::fromNativeSeparators(endB.result.reportDirectory)
+                        .startsWith(rootBStr, Qt::CaseInsensitive))
+            << endB.result.reportDirectory.toStdString();
+    }
+}
+
 } // namespace

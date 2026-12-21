@@ -940,7 +940,9 @@ bool RunIndexStore::upsertRuns(const std::vector<RunSummary> &summaries, std::st
         " started_at_ms = CASE WHEN excluded.started_at_ms > 0 THEN excluded.started_at_ms ELSE run_index.started_at_ms END, "
         " finished_at_ms = CASE WHEN excluded.finished_at_ms > 0 THEN excluded.finished_at_ms ELSE run_index.finished_at_ms END, "
         " termination_reason = excluded.termination_reason, "
-        " error_message = excluded.error_message"));
+        " error_message = excluded.error_message "
+        "WHERE run_index.state NOT IN ('Completed', 'Aborted', 'Failed', 'Interrupted') "
+        "   OR excluded.state IN ('Completed', 'Aborted', 'Failed', 'Interrupted')"));
     for (const auto &s : summaries) {
         if (s.runId.empty()) continue;
         q.bindValue(0, QString::fromStdString(s.runId));
