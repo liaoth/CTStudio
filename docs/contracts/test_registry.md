@@ -3,7 +3,7 @@
 ## 2026-12-21 架构整理 PR 1（永久护栏、DomainTypes 拆分、跨文件去重与 CMake/DLL 解耦）
 
 - Release 全量构建（`out/build/windows-msvc-release`，MSVC 14.44 + Qt 6.11.0，150/150 目标零报错）通过，`CopyRuntimeDlls.cmake` 在构建目录自动补齐 `open62541.dll`、`libcrypto-3-x64.dll`、`libssl-3-x64.dll`。
-- Release 全量 CTest **9/9 通过**（无需手动把 `vcpkg/bin` 加入 `PATH`）：`CtAutoExposure`（仅链接 `ct_device_ui`，49.48 s）、`WorkbenchKit`（1.55 s）、`CtMigration`（22.54 s）、`CtOpcMotion`（113.23 s）、`CtAcquisition`（67.36 s）、`CtImageProcessing`（8.32 s）、`CtImagePipeline`（Windows 原生窗口 52/52，20.11 s）、`CtVisual`（Windows 原生窗口 21/21，72.50 s）、`CtPluginHost`（解耦 `ct_image_core`，2.84 s）。
+- Release 全量 CTest **9/9 通过**（无需手动把 `vcpkg/bin` 加入 `PATH`）：`CtAutoExposure`（仅链接 `ct_device_ui`，49.48 s）、`WorkbenchKit`（1.55 s）、`CtMigration`（含新增 `AsyncPanelCommandRejectsStaleQueuedCallbackAcrossRestartAndShutdown` 跨重启/关闭代次隔离回归）、`CtOpcMotion`（113.23 s）、`CtAcquisition`（67.36 s）、`CtImageProcessing`（8.32 s）、`CtImagePipeline`（Windows 原生窗口 52/52，20.11 s）、`CtVisual`（Windows 原生窗口 21/21，72.50 s）、`CtPluginHost`（解耦 `ct_image_core`，2.84 s）。
 - `python tools/check-repository.py`（含新增无 Widget 边界与 `WorkbenchKit` 零 `ct::` 泄漏自动门禁，654 文件 / 261 SVG）与 `git diff --check` 0 报错。
 
 ## 2026-12-20 全量审计 25 项闭环与双配置离线验收
