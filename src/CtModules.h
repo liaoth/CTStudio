@@ -14,6 +14,7 @@
 #include <thread>
 
 class QAction;
+class QLockFile;
 class QTimer;
 
 namespace ct {
@@ -38,6 +39,9 @@ class DetectorAuxPanel;
 class MotionControlPanel;
 class ScanRecipePanel;
 class AutoExposureDialog;
+class Varex4343Dialog;
+class XRayWorXDialog;
+class DeviceManagementPage;
 class AlarmPanel;
 class TaskQueuePanel;
 class LogPanel;
@@ -73,6 +77,18 @@ public:
     ImageWindow *createFrozenSnapshotFromLive(ImageWindow *liveWindow);
     bool hasDirtyDocuments() const;
     void discardTransientMemoryDocumentsForExit();
+    struct DocumentExitSnapshotToken {
+        QString documentId;
+        std::uint64_t instanceId = 0;
+        std::uint64_t contentVersion = 0;
+        std::uint64_t workingBufferId = 0;
+        bool dirty = false;
+        bool liveStream = false;
+        bool operator==(const DocumentExitSnapshotToken &) const = default;
+    };
+    std::vector<DocumentExitSnapshotToken> captureDocumentExitSnapshotTokens() const;
+    void requestApplicationExitPrecheck(std::function<void(bool proceed)> finish);
+    static QString unsavedPromptSummaryForReason(workbench::DocumentCloseReason reason);
 
     // Test hooks for deterministic automated close/save verification without modal dialogs
     std::function<UnsavedPromptResult(const std::vector<UnsavedDocumentEntry> &,
@@ -152,12 +168,27 @@ public:
     void registerWith(workbench::WorkbenchContext &context) override;
     bool registered() const { return registered_; }
     acq::AcquisitionRuntime *runtime() const { return runtime_; }
-    void refreshPanelsAndLiveStream(workbench::WorkbenchContext *context = nullptr);
+    void refreshPanelsAndLiveStream(workbench::WorkbenchContext *context = nullptr,
+                                    bool forceDevicePanels = false);
+    void prepareForShutdown();
     SafetyStatusBanner *safetyBanner() const;
+    void openVarex4343Dialog(int tabIndex = 0);
+    Varex4343Dialog *varex4343Dialog() const;
+    void triggerStartupD4343AutoConnect();
+    void openXRayWorXDialog(int tabIndex = 0);
+    XRayWorXDialog *xrayWorxDialog() const;
+    void openDeviceManagementPage(int tabIndex = 0);
+    DeviceManagementPage *deviceManagementPage() const;
+    void triggerStartupS300AutoConnect();
+    void triggerStartupMotionAutoConnect();
+    bool tryAcquireHardwareInstanceLock(const QString &lockFilePath = QString());
+    bool triggerStartupAutoConnectAll(const QString &lockFilePath = QString());
 
 private:
     void triggerAsyncBeamOff();
     void triggerAsyncFaultReset();
+    void triggerAsyncCtInit();
+    void updateDeviceStatusPills();
     void openAccountLoginDialog();
     void lockAuthSession();
     workbench::WorkbenchShell &shell_;
@@ -168,9 +199,19 @@ private:
     std::atomic<bool> switchingInFlight_{false};
     std::atomic<bool> beamOffInFlight_{false};
     std::atomic<bool> faultResetInFlight_{false};
+    std::atomic<bool> startupConnectInFlight_{false};
+    std::atomic<bool> startupS300InFlight_{false};
+    std::atomic<bool> startupMotionInFlight_{false};
+    std::atomic<bool> ctInitInFlight_{false};
+    std::atomic<bool> uiRefreshPending_{false};
     std::thread switchWorker_;
     std::thread beamOffWorker_;
     std::thread faultResetWorker_;
+    std::thread startupConnectWorker_;
+    std::thread startupS300Worker_;
+    std::thread startupMotionWorker_;
+    std::thread ctInitWorker_;
+    std::unique_ptr<QLockFile> hardwareInstanceLock_;
     QPointer<QTimer> pollTimer_;
     QPointer<QObject> userActivityFilter_;
     int telemetryDivider_ = 0;
@@ -181,6 +222,9 @@ private:
     QPointer<MotionControlPanel> motion_;
     QPointer<ScanRecipePanel> scan_;
     QPointer<AutoExposureDialog> aeos_;
+    QPointer<Varex4343Dialog> varex4343_;
+    QPointer<XRayWorXDialog> xrayWorx_;
+    QPointer<DeviceManagementPage> deviceMgmt_;
 };
 
 class LogModule final : public workbench::IWorkbenchModule {
@@ -200,6 +244,7 @@ private:
     QPointer<LogPanel> log_;
     QPointer<AlarmPanel> alarms_;
     QPointer<TaskQueuePanel> tasks_;
+    QPointer<QWidget> saveQueue_;
 };
 
 class SettingsModule final : public workbench::IWorkbenchModule {

@@ -172,6 +172,7 @@ struct MaintenanceOptions {
     AutoFunction kind = AutoFunction::StartUp;
     std::optional<double> limitedKv;
     std::chrono::milliseconds timeout{300000};
+    bool noTimeout = false;
 };
 
 struct MaintenanceProgress {

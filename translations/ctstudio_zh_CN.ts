@@ -3,6 +3,50 @@
 <TS version="2.1" language="zh_CN">
 <context>
     <name>CtStudio</name>
+    <message><source>Confirm SZ/DZ</source><translation>确认已有同步</translation></message>
+    <message><source>The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart.</source><translation>PLC 已反馈 SZ/DZ 同步。其他控制端是否已全部释放控制权？确认后仅允许本机会话控制，不写入 GearStart。</translation></message>
+    <message><source>Existing SZ/DZ coupling confirmed</source><translation>已确认现有 SZ/DZ 同步</translation></message>
+    <message><source>Unlock the session first</source><translation>请先解锁会话</translation></message>
+    <message><source>Engineer or administrator required</source><translation>需要工程师或管理员权限</translation></message>
+    <message><source>Motion PLC is read-only</source><translation>运动 PLC 处于只读模式</translation></message>
+    <message><source>PLC feedback is not current</source><translation>PLC 反馈延迟或过期</translation></message>
+    <message><source>Door closure not confirmed</source><translation>防护门未确认关闭</translation></message>
+    <message><source>Key permit not confirmed</source><translation>钥匙许可未确认</translation></message>
+    <message><source>Emergency stop release not confirmed</source><translation>急停回路未确认释放</translation></message>
+    <message><source>Emergency limit release not confirmed</source><translation>紧急限位未确认释放</translation></message>
+    <message><source>PLC interlock not confirmed</source><translation>PLC 联锁未确认</translation></message>
+    <message><source>System fault locked</source><translation>系统故障锁定</translation></message>
+    <message><source>Motion controls in use</source><translation>运动控制被占用</translation></message>
+    <message><source>Check SZ and DZ feedback</source><translation>请核对 SZ、DZ 反馈</translation></message>
+    <message><source>SZ/DZ: %1</source><translation>SZ/DZ 同步 · %1</translation></message>
+    <message><source>Detector image</source><translation>探测器图像</translation></message>
+    <message><source>Rotate, flip, then select a region in the corrected image.</source><translation>先旋转，再翻转。在校正方向后的画面中拖动框选，坐标原点为左上角。</translation></message>
+    <message><source>No full frame at this resolution</source><translation>当前分辨率暂无完整帧</translation></message>
+    <message><source>Flip horizontally</source><translation>左右翻转</translation></message>
+    <message><source>Flip vertically</source><translation>上下翻转</translation></message>
+    <message><source>Enable ROI</source><translation>启用 ROI</translation></message>
+    <message><source>Output  %1 × %2 px</source><translation>输出  %1 × %2 px</translation></message>
+    <message><source>90° clockwise</source><translation>顺时针 90°</translation></message>
+    <message><source>90° counterclockwise</source><translation>逆时针 90°</translation></message>
+    <message><source>Rotation</source><translation>旋转</translation></message>
+    <message><source>Full frame</source><translation>恢复全幅</translation></message>
+    <message><source>Invalid profile. Reset and apply to replace it.</source><translation>图像配置损坏，请恢复默认并应用。</translation></message>
+    <message><source>Stop the current task before applying image settings.</source><translation>请在当前任务结束后应用图像设置。</translation></message>
+    <message><source>Check the detector identity and shared configuration folder permissions.</source><translation>请检查探测器是否已切换，以及共享配置目录的写入权限。</translation></message>
+    <message><source>Detector: Communication error</source><translation>探测器: 通信异常</translation></message>
+    <message><source>Detector: Fault</source><translation>探测器: 故障</translation></message>
+    <message><source>Receive %1/%2 frames · Peak %3 · Dropped %4 · Last %5</source><translation>接收 %1/%2 帧 · 峰值 %3 · 丢弃 %4 · 末帧 %5</translation></message>
+    <message><source>/%1 · Peak %2</source><translation>/%1 · 峰值 %2</translation></message>
+    <message><source>User Manual</source><translation>使用说明书</translation></message>
+    <message><source>Open User Manual</source><translation>打开使用说明书</translation></message>
+    <message><source>Open the complete feature, operation and safety guide.</source><translation>打开完整的功能、操作与安全指南。</translation></message>
+    <message><source>CTStudio User Manual</source><translation>CTStudio 使用说明书</translation></message>
+    <message><source>Search the manual (press Enter for next match)</source><translation>搜索说明书（回车查找下一个匹配项）</translation></message>
+    <message><source>Select a chapter on the left, or follow the cross-reference links in the text.</source><translation>请在左侧选择章节，或点击正文中的交叉引用链接。</translation></message>
+    <message><source>Unable to open the user manual: %1</source><translation>无法打开使用说明书：%1</translation></message>
+    <message><source>The embedded user manual is empty.</source><translation>内嵌使用说明书为空。</translation></message>
+    <message><source>No matching text found.</source><translation>未找到匹配内容。</translation></message>
+    <message><source>Match: %1</source><translation>匹配：%1</translation></message>
     <message><source>Name</source><translation>名称</translation></message>
     <message><source>Size</source><translation>大小</translation></message>
     <message><source>Cannot read directory</source><translation>无法读取目录</translation></message>
@@ -3042,8 +3086,46 @@ Motion status: %2</source>
         <translation>浮动窗口包含未保存的图像修改，保存始终写入当前工作像素且不覆盖源文件。</translation>
     </message>
     <message>
-        <source>The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.</source>
-        <translation>以下图像存在未保存修改。取消或保存失败将中止退出，不会关闭软件或停机。</translation>
+        <source>The following images have unsaved edits. Canceling or save failure aborts closing the application only; hardware safety stop already initiated will continue and equipment will not auto-resume.</source>
+        <translation>以下图像存在未保存修改。取消或保存失败仅中止退出软件；已发起的硬件安全停止将继续完成，设备不会自动恢复运行。</translation>
+    </message>
+    <message>
+        <source>Exit blocked: active capture task (%1) has not finished yet; wait and retry</source>
+        <translation>退出已阻止：活动采集任务（%1）尚未结束，请等待任务结束后重试</translation>
+    </message>
+    <message>
+        <source>Exit Blocked — Capture Task Still Active</source>
+        <translation>退出已阻止 — 采集任务尚未结束</translation>
+    </message>
+    <message>
+        <source>Hardware beam-off and motion stop are confirmed, but active capture worker(s) did not finish before timeout:
+Unfinished tasks: %1
+
+Final cleanup and application exit are blocked to prevent interrupting active capture threads. Please wait for the task to finish and retry closing.</source>
+        <translation>硬件关束与停轴已确认，但活动采集工作线程在超时前尚未结束：
+未结束任务：%1
+
+已阻止最终清理与退出软件，以避免中断在途采集线程。请等待任务结束后重新关闭。</translation>
+    </message>
+    <message>
+        <source>Still active (%1)</source>
+        <translation>仍活动（%1）</translation>
+    </message>
+    <message>
+        <source>Unable to verify via hardware feedback that all sources are beam-off, detectors stopped, and all motion axes halted!
+Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
+
+Beam-off status: %1
+Motion status: %2
+Detector status: %3
+Capture workers: %4</source>
+        <translation>无法通过硬件反馈确认双射线源已关束、探测器已停采且所有运动轴已停止！
+已阻止不安全退出，请立即检查硬件急停、安全联锁与高压机柜！
+
+关束状态：%1
+运动状态：%2
+探测器状态：%3
+采集线程：%4</translation>
     </message>
     <message>
         <source>This window has unsaved pixel edits; opening a new image here will discard them.</source>
@@ -3189,6 +3271,1260 @@ Motion status: %2</source>
     <message><source>Show</source><translation>显示</translation></message>
     <message><source>Pixel probe in the image status bar</source><translation>图像信息栏像素探针</translation></message>
     <message><source>Show coordinates, original intensity and display value on hover.</source><translation>鼠标悬停图像时实时展示坐标、原始灰度值与显示值</translation></message>
+    <message><source>
+质量: </source><translation>
+质量: </translation></message>
+    <message><source>
+钥匙许可: %1
+紧急限位回路: %2
+仅表示本 PLC 已确认的门／急停／联锁反馈，不代表冷却等其他安全项已通过。</source><translation>
+钥匙许可: %1
+紧急限位回路: %2
+仅表示本 PLC 已确认的门／急停／联锁反馈，不代表冷却等其他安全项已通过。</translation></message>
+    <message><source>PLC 公共复位会影响全部轴；TG 的 NC 复位入口尚未确认。</source><translation>PLC 公共复位会影响全部轴；TG 的 NC 复位入口尚未确认。</translation></message>
+    <message><source>PLC 实机 / 射线源实机</source><translation>PLC 实机 / 射线源实机</translation></message>
+    <message><source>PLC 实机 / 射线源模拟</source><translation>PLC 实机 / 射线源模拟</translation></message>
+    <message><source>PLC 实机 · 10 轴</source><translation>PLC 实机 · 10 轴</translation></message>
+    <message><source>PLC 故障状态已核实</source><translation>PLC 故障状态已核实</translation></message>
+    <message><source>PLC 未连接</source><translation>PLC 未连接</translation></message>
+    <message><source>PLC 门／急停／联锁显示在右侧；不以此替代冷却、警示灯和双源联锁验收。</source><translation>PLC 门／急停／联锁显示在右侧；不以此替代冷却、警示灯和双源联锁验收。</translation></message>
+    <message><source>PLC: %1
+更新时间距今: %2 ms
+质量: %3
+%4</source><translation>PLC: %1
+更新时间距今: %2 ms
+质量: %3
+%4</translation></message>
+    <message><source>SZ/DZ 1:1 同步</source><translation>SZ/DZ 1:1 同步</translation></message>
+    <message><source>停止选定轴</source><translation>停止选定轴</translation></message>
+    <message><source>允许</source><translation>允许</translation></message>
+    <message><source>公共故障复位</source><translation>公共故障复位</translation></message>
+    <message><source>公共故障复位…</source><translation>公共故障复位…</translation></message>
+    <message><source>关闭</source><translation>关闭</translation></message>
+    <message><source>其他联锁未验证</source><translation>其他联锁未验证</translation></message>
+    <message><source>切换 SZ/DZ 同步…</source><translation>切换 SZ/DZ 同步…</translation></message>
+    <message><source>受限</source><translation>受限</translation></message>
+    <message><source>同步切换已确认</source><translation>同步切换已确认</translation></message>
+    <message><source>回零</source><translation>回零</translation></message>
+    <message><source>就绪</source><translation>就绪</translation></message>
+    <message><source>已回零</source><translation>已回零</translation></message>
+    <message><source>已读取 PLC 状态</source><translation>已读取 PLC 状态</translation></message>
+    <message><source>急停</source><translation>急停</translation></message>
+    <message><source>故障</source><translation>故障</translation></message>
+    <message><source>断开</source><translation>断开</translation></message>
+    <message><source>无故障</source><translation>无故障</translation></message>
+    <message><source>未关闭</source><translation>未关闭</translation></message>
+    <message><source>未回零</source><translation>未回零</translation></message>
+    <message><source>未就绪</source><translation>未就绪</translation></message>
+    <message><source>未提供</source><translation>未提供</translation></message>
+    <message><source>未满足</source><translation>未满足</translation></message>
+    <message><source>未知</source><translation>未知</translation></message>
+    <message><source>未知／未提供</source><translation>未知／未提供</translation></message>
+    <message><source>未知／过期</source><translation>未知／过期</translation></message>
+    <message><source>未确认</source><translation>未确认</translation></message>
+    <message><source>未触发</source><translation>未触发</translation></message>
+    <message><source>正常</source><translation>正常</translation></message>
+    <message><source>正限位</source><translation>正限位</translation></message>
+    <message><source>满足</source><translation>满足</translation></message>
+    <message><source>相对距离</source><translation>相对距离</translation></message>
+    <message><source>相对运动</source><translation>相对运动</translation></message>
+    <message><source>相对运动已确认到位</source><translation>相对运动已确认到位</translation></message>
+    <message><source>相对运动执行中…</source><translation>相对运动执行中…</translation></message>
+    <message><source>禁止</source><translation>禁止</translation></message>
+    <message><source>累计角度: %1°
+显示模角: %2°</source><translation>累计角度: %1°
+显示模角: %2°</translation></message>
+    <message><source>绝对定位</source><translation>绝对定位</translation></message>
+    <message><source>联锁</source><translation>联锁</translation></message>
+    <message><source>解除 SZ/DZ 同步</source><translation>解除 SZ/DZ 同步</translation></message>
+    <message><source>触发</source><translation>触发</translation></message>
+    <message><source>触发／回路断开</source><translation>触发／回路断开</translation></message>
+    <message><source>负限位</source><translation>负限位</translation></message>
+    <message><source>软限位: %1
+硬限位: %2
+方向许可: %3</source><translation>软限位: %1
+硬限位: %2
+方向许可: %3</translation></message>
+    <message><source>运动</source><translation>运动</translation></message>
+    <message><source>运动中</source><translation>运动中</translation></message>
+    <message><source>运动和门／急停／联锁来自真实 PLC；其他设备按各自配置运行。</source><translation>运动和门／急停／联锁来自真实 PLC；其他设备按各自配置运行。</translation></message>
+    <message><source>连接运动 PLC…</source><translation>连接运动 PLC…</translation></message>
+    <message><source>连接运动 PLC（初始只读）</source><translation>连接运动 PLC（初始只读）</translation></message>
+    <message><source>选定轴已确认停止</source><translation>选定轴已确认停止</translation></message>
+    <message><source>释放</source><translation>释放</translation></message>
+    <message><source>门</source><translation>门</translation></message>
+    <message><source>防护门</source><translation>防护门</translation></message>
+    <message><source>静止</source><translation>静止</translation></message>
+    <message><source>
+读取耗时: %1 ms
+连接代次: %2
+%3</source><translation>
+读取耗时: %1 ms
+连接代次: %2
+%3</translation></message>
+    <message><source>
+软限位 − / +: %1 / %2
+硬限位 − / +: %3 / %4
+方向许可 − / +: %5 / %6</source><translation>
+软限位 − / +: %1 / %2
+硬限位 − / +: %3 / %4
+方向许可 − / +: %5 / %6</translation></message>
+    <message><source>PLC 在线</source><translation>PLC 在线</translation></message>
+    <message><source>PLC 离线</source><translation>PLC 离线</translation></message>
+    <message><source>停止</source><translation>停止</translation></message>
+    <message><source>停止未知</source><translation>停止未知</translation></message>
+    <message><source>全部停止</source><translation>全部停止</translation></message>
+    <message><source>否</source><translation>否</translation></message>
+    <message><source>定位</source><translation>定位</translation></message>
+    <message><source>旧命令结果未知，请核实实际轴状态。</source><translation>旧命令结果未知，请核实实际轴状态。</translation></message>
+    <message><source>是</source><translation>是</translation></message>
+    <message><source>更多</source><translation>更多</translation></message>
+    <message><source>模拟</source><translation>模拟</translation></message>
+    <message><source>正向 +</source><translation>正向 +</translation></message>
+    <message><source>正在重连</source><translation>正在重连</translation></message>
+    <message><source>点动</source><translation>点动</translation></message>
+    <message><source>状态</source><translation>状态</translation></message>
+    <message><source>目标</source><translation>目标</translation></message>
+    <message><source>相对</source><translation>相对</translation></message>
+    <message><source>累计坐标: %1
+回零: %2
+质量: %3 · %4 ms
+故障码: %5
+%6</source><translation>累计坐标: %1
+回零: %2
+质量: %3 · %4 ms
+故障码: %5
+%6</translation></message>
+    <message><source>绝对</source><translation>绝对</translation></message>
+    <message><source>请输入有限数值；TR 绝对目标范围为 0–360°。</source><translation>请输入有限数值；TR 绝对目标范围为 0–360°。</translation></message>
+    <message><source>读取延迟</source><translation>读取延迟</translation></message>
+    <message><source>负向 −</source><translation>负向 −</translation></message>
+    <message><source>距离</source><translation>距离</translation></message>
+    <message><source>轴与连接详情</source><translation>轴与连接详情</translation></message>
+    <message><source>连接</source><translation>连接</translation></message>
+    <message><source>限位 − / +</source><translation>限位 − / +</translation></message>
+    <message><source>Varex 4343HE</source><translation>Varex 4343HE</translation></message>
+    <message><source>Varex 4343HE Detector Center</source><translation>Varex 4343HE 探测器管理中心</translation></message>
+    <message><source>Varex PaxScan 4343HE (Virtual CP)</source><translation>Varex PaxScan 4343HE (Virtual CP)</translation></message>
+    <message><source>4343HE Center</source><translation>4343HE 管理中心</translation></message>
+    <message><source>Varex 4343HE Control</source><translation>Varex 4343HE 快捷控制</translation></message>
+    <message><source>Connect</source><translation>连接</translation></message>
+    <message><source>Disconnect</source><translation>断开</translation></message>
+    <message><source>Connecting</source><translation>连接中</translation></message>
+    <message><source>Connecting...</source><translation>正在连接…</translation></message>
+    <message><source>Connected</source><translation>已连接</translation></message>
+    <message><source>Faulted</source><translation>故障</translation></message>
+    <message><source>Refresh</source><translation>刷新</translation></message>
+    <message><source>Refresh Info</source><translation>刷新设备信息</translation></message>
+    <message><source>Real Hardware</source><translation>真实硬件</translation></message>
+    <message><source>No Identity</source><translation>无设备身份</translation></message>
+    <message><source>Offline</source><translation>离线</translation></message>
+    <message><source>SDK Version: —</source><translation>SDK 版本：—</translation></message>
+    <message><source>SDK: %1</source><translation>SDK：%1</translation></message>
+    <message><source>Connection &amp; Diagnostics</source><translation>连接与诊断</translation></message>
+    <message><source>Hardware Calibration</source><translation>硬件校准</translation></message>
+    <message><source>Calibration Templates</source><translation>校准模板管理</translation></message>
+    <message><source>Use real Varex 4343HE hardware (VirtCp64.dll over Ethernet)</source><translation>启用 Varex 4343HE 真实硬件（网口 VirtCp64.dll）</translation></message>
+    <message><source>Backend Mode</source><translation>后端模式</translation></message>
+    <message><source>Detect SDK</source><translation>自动检测 SDK</translation></message>
+    <message><source>SDK Directory</source><translation>SDK 目录</translation></message>
+    <message><source>Config Source (Read-Only)</source><translation>原始配置目录（只读）</translation></message>
+    <message><source>Auto Isolate</source><translation>自动生成工作副本</translation></message>
+    <message><source>Working Copy Directory</source><translation>工作副本目录（可写）</translation></message>
+    <message><source>Connect Timeout</source><translation>连接超时</translation></message>
+    <message><source>Run Path Diagnostics</source><translation>本地路径诊断</translation></message>
+    <message><source>Apply &amp; Save Deployment Config</source><translation>应用并保存部署配置</translation></message>
+    <message><source>Local Path &amp; Dependency Diagnostics (Read-Only, Never Connects)</source><translation>本地路径与依赖诊断（只读检查，不连接设备）</translation></message>
+    <message><source>Check</source><translation>检查项</translation></message>
+    <message><source>OK</source><translation>通过</translation></message>
+    <message><source>SDK-Reported Detector Modes</source><translation>SDK 上报探测器模式表</translation></message>
+    <message><source>Mode</source><translation>模式</translation></message>
+    <message><source>Description</source><translation>描述</translation></message>
+    <message><source>Resolution</source><translation>分辨率</translation></message>
+    <message><source>Binning</source><translation>像素合并</translation></message>
+    <message><source>Bits</source><translation>位深</translation></message>
+    <message><source>Gain</source><translation>增益</translation></message>
+    <message><source>Nom / Max FPS</source><translation>额定/最大帧率</translation></message>
+    <message><source>Triggers</source><translation>触发方式</translation></message>
+    <message><source>FreeRun</source><translation>自由运行</translation></message>
+    <message><source>RAD SW</source><translation>RAD</translation></message>
+    <message><source>External</source><translation>外部同步</translation></message>
+    <message><source>Free Running</source><translation>自由运行</translation></message>
+    <message><source>RAD Software</source><translation>RAD 软件握手</translation></message>
+    <message><source>External UserSync</source><translation>外部硬件同步</translation></message>
+    <message><source>Detector Mode</source><translation>探测器模式</translation></message>
+    <message><source>Frame Rate</source><translation>帧率</translation></message>
+    <message><source>Trigger</source><translation>触发模式</translation></message>
+    <message><source>Corrections</source><translation>硬件校正</translation></message>
+    <message><source>Offset</source><translation>暗场</translation></message>
+    <message><source>Defect</source><translation>坏点</translation></message>
+    <message><source>Apply Mode &amp; Corrections</source><translation>应用模式与校正</translation></message>
+    <message><source>Grab Frames</source><translation>抓拍帧数</translation></message>
+    <message><source>Queue Policy</source><translation>队列策略</translation></message>
+    <message><source>Latest Preview</source><translation>最新预览</translation></message>
+    <message><source>Lossless</source><translation>无损记录</translation></message>
+    <message><source>Grab</source><translation>抓拍</translation></message>
+    <message><source>Stop</source><translation>停止</translation></message>
+    <message><source>RAD Software Trigger</source><translation>RAD 软件触发</translation></message>
+    <message><source>Selected Mode</source><translation>当前模式</translation></message>
+    <message><source>SDK Calibration Status</source><translation>SDK 校准状态</translation></message>
+    <message><source>Calibration Metrics</source><translation>校准统计指标</translation></message>
+    <message><source>Calibration Frames:</source><translation>校准帧数：</translation></message>
+    <message><source>Start Offset Calibration (Dark Field)</source><translation>开始暗场校准 (Offset)</translation></message>
+    <message><source>Start Gain Calibration (Interactive)</source><translation>开始增益校准 (Gain 交互)</translation></message>
+    <message><source>Cancel Calibration</source><translation>取消校准</translation></message>
+    <message><source>Confirm X-Ray ON (Start Flat Field)</source><translation>确认已出束（开始平场采集）</translation></message>
+    <message><source>Confirm X-Ray OFF (Start Dark Field)</source><translation>确认已关束（开始暗场采集）</translation></message>
+    <message><source>Stage: Idle</source><translation>当前阶段：空闲</translation></message>
+    <message><source>Stage: %1 (%2 / %3 frames)</source><translation>当前阶段：%1（%2 / %3 帧）</translation></message>
+    <message><source>Awaiting Operator X-Ray ON Confirmation</source><translation>等待操作员确认已出束</translation></message>
+    <message><source>Acquiring Flat Field (X-Ray ON)</source><translation>正在采集平场（出束）</translation></message>
+    <message><source>Awaiting Operator X-Ray OFF Confirmation</source><translation>等待操作员确认已关束</translation></message>
+    <message><source>Acquiring Dark Field (X-Ray OFF)</source><translation>正在采集暗场（无射线）</translation></message>
+    <message><source>Template Kind</source><translation>模板类型</translation></message>
+    <message><source>Offset Template</source><translation>暗场模板 (Offset)</translation></message>
+    <message><source>Gain Template</source><translation>增益模板 (Gain)</translation></message>
+    <message><source>Defect (Bad Pixel) Template</source><translation>坏点模板 (Defect)</translation></message>
+    <message><source>Package Directory</source><translation>模板包目录</translation></message>
+    <message><source>Export Template Package</source><translation>导出模板包</translation></message>
+    <message><source>Import Template Package</source><translation>导入模板包</translation></message>
+    <message><source>Template &amp; Maintenance Log</source><translation>模板与维护日志</translation></message>
+    <message><source>Mode %1%2 · %3 Hz · %4</source><translation>模式 %1%2 · %3 Hz · %4</translation></message>
+    <message><source>Calibrating · %1 (%2/%3)</source><translation>校准中 · %1（%2/%3）</translation></message>
+    <message><source>Available · Offset/Gain</source><translation>可用 · 已绑定</translation></message>
+    <message><source>Available (VCP code %1)</source><translation>可用（VCP 码 %1）</translation></message>
+    <message><source>Unavailable (VCP code %1)</source><translation>不可用（VCP 码 %1）</translation></message>
+    <message><source>Offset Median: %1 · Gain Median: %2 · Vendor Timestamp: %3</source><translation>暗场中值：%1 · 增益中值：%2 · 厂商时间戳：%3</translation></message>
+    <message><source>Connecting configured Varex 4343HE detector...</source><translation>正在自动连接已配置的 Varex 4343HE 探测器…</translation></message>
+    <message><source>Varex 4343HE detector connected automatically on startup</source><translation>启动时已自动连接 Varex 4343HE 探测器</translation></message>
+    <message><source>Varex 4343HE startup auto-connect failed (remaining disconnected): %1</source><translation>Varex 4343HE 启动自动连接失败（保持未连接状态）：%1</translation></message>
+    <message><source>Safety Notice: Varex 4343HE library never controls X-ray emission. Ensure X-ray is OFF before starting Offset (Dark Field) calibration. During Gain calibration, manually control external X-ray ON/OFF only when prompted.</source><translation>安全提示：Varex 4343HE 探测器库绝不控制射线源出束。开始暗场（Offset）校准前请确保射线源已完全关束；进行增益（Gain）校准时，请严格按阶段提示由操作员手动控制外部射线源出束与关束。</translation></message>
+    <message><source>Template packages store manifest.txt + template.bin bound to detector MAC, mode, and resolution. Export requires a new non-existing directory. Import verifies identity/mode, backs up current SDK data, verifies readback, and rolls back automatically on failure.</source><translation>模板包包含绑定设备 MAC、模式编号与分辨率的 manifest.txt 和 template.bin。导出需指定不存在的新目录；导入会先校验身份/模式并备份当前 SDK 数据，写入后回读核验，失败自动回滚。</translation></message>
+    <message><source>Select or enter template package directory path...</source><translation>选择或输入校准模板包目录路径…</translation></message>
+    <message><source>Disconnect 4343HE to edit deployment settings</source><translation>已连接状态下部署配置只读，断开后可修改</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role to edit</source><translation>需解锁的工程师或管理员角色方可编辑</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role</source><translation>需要未锁屏的工程师或管理员权限</translation></message>
+    <message><source>Disconnect 4343HE before changing deployment config</source><translation>修改部署配置前请先断开 4343HE 连接</translation></message>
+    <message><source>Apply backend settings and persist to local hardware.json</source><translation>应用后端配置并持久化到本机 hardware.json</translation></message>
+    <message>
+        <source>Not Connected</source>
+        <translation>未连接</translation>
+    </message>
+    <message>
+        <source>Initializing</source>
+        <translation>初始化中</translation>
+    </message>
+    <message>
+        <source>Waiting for Hardware</source>
+        <translation>等待硬件</translation>
+    </message>
+    <message>
+        <source>Pre-Operational</source>
+        <translation>预运行</translation>
+    </message>
+    <message>
+        <source>Operational</source>
+        <translation>运行就绪</translation>
+    </message>
+    <message>
+        <source>Running Maintenance</source>
+        <translation>维护执行中</translation>
+    </message>
+    <message>
+        <source>Limited (No Fil. Adj.)</source>
+        <translation>受限运行（无灯丝校准）</translation>
+    </message>
+    <message>
+        <source>Limited (Fil. Adj. Needed)</source>
+        <translation>受限运行（需灯丝校准）</translation>
+    </message>
+    <message>
+        <source>Waiting for Centering</source>
+        <translation>等待电子束居中</translation>
+    </message>
+    <message>
+        <source>Waiting for StartUp</source>
+        <translation>等待开机预热</translation>
+    </message>
+    <message>
+        <source>Recommended</source>
+        <translation>建议执行</translation>
+    </message>
+    <message>
+        <source>Required</source>
+        <translation>必须执行</translation>
+    </message>
+    <message>
+        <source>StartUp (Warmup)</source>
+        <translation>开机预热 (StartUp)</translation>
+    </message>
+    <message>
+        <source>SmartRefresh (+10 kV)</source>
+        <translation>智能刷新 (+10 kV)</translation>
+    </message>
+    <message>
+        <source>Filament Adjust</source>
+        <translation>灯丝校准</translation>
+    </message>
+    <message>
+        <source>Center Active</source>
+        <translation>当前模式居中</translation>
+    </message>
+    <message>
+        <source>Center All</source>
+        <translation>全模式居中</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 Source Center</source>
+        <translation>X-RAY WorX S300 射线源管理中心</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 (X-COM)</source>
+        <translation>X-RAY WorX S300 (X-COM)</translation>
+    </message>
+    <message>
+        <source>Refresh Telemetry</source>
+        <translation>刷新遥测</translation>
+    </message>
+    <message>
+        <source>Use real X-RAY WorX S300 hardware (X-COM COM interface)</source>
+        <translation>使用真实 X-RAY WorX S300 硬件（X-COM COM 接口）</translation>
+    </message>
+    <message>
+        <source>Detect X-COM IP</source>
+        <translation>检测 X-COM IP</translation>
+    </message>
+    <message>
+        <source>PLC IP Address</source>
+        <translation>PLC IP 地址</translation>
+    </message>
+    <message>
+        <source>COM ProgID</source>
+        <translation>COM ProgID</translation>
+    </message>
+    <message>
+        <source>Command</source>
+        <translation>指令</translation>
+    </message>
+    <message>
+        <source>Maint.</source>
+        <translation>维护</translation>
+    </message>
+    <message>
+        <source>Timeouts</source>
+        <translation>超时设置</translation>
+    </message>
+    <message>
+        <source>Trust tube PLC hardware interlock loop without separate SafetyIO (Engineer/Admin opt-in)</source>
+        <translation>无独立 SafetyIO 时启用射线源本体 PLC 硬件联锁门禁（需工程师/管理员显式确认）</translation>
+    </message>
+    <message>
+        <source>Disconnect S300 to edit deployment settings</source>
+        <translation>请先断开 S300 连接后再修改部署配置</translation>
+    </message>
+    <message>
+        <source>Safety Gate (R01)</source>
+        <translation>安全门禁 (R01)</translation>
+    </message>
+    <message>
+        <source>Run Local Diagnostics</source>
+        <translation>运行本地诊断</translation>
+    </message>
+    <message>
+        <source>Local COM &amp; Configuration Diagnostics (Read-Only, Never Connects)</source>
+        <translation>本地 COM 与配置诊断（只读，绝不连接硬件）</translation>
+    </message>
+    <message>
+        <source>Live PLC Telemetry</source>
+        <translation>PLC 实时遥测</translation>
+    </message>
+    <message>
+        <source>Tube State</source>
+        <translation>射线管状态</translation>
+    </message>
+    <message>
+        <source>High Voltage</source>
+        <translation>管电压</translation>
+    </message>
+    <message>
+        <source>Target Power</source>
+        <translation>靶功率</translation>
+    </message>
+    <message>
+        <source>X-Ray Status</source>
+        <translation>出束状态</translation>
+    </message>
+    <message>
+        <source>PLC Interlock</source>
+        <translation>PLC 联锁</translation>
+    </message>
+    <message>
+        <source>Vacuum</source>
+        <translation>真空状态</translation>
+    </message>
+    <message>
+        <source>Cooling 1 / 2</source>
+        <translation>冷却 1 / 2</translation>
+    </message>
+    <message>
+        <source>Flashover / Status</source>
+        <translation>飞弧 / 状态字</translation>
+    </message>
+    <message>
+        <source>COM Access</source>
+        <translation>COM 访问权</translation>
+    </message>
+    <message>
+        <source>PLC Envelope Limits</source>
+        <translation>PLC 参数包络</translation>
+    </message>
+    <message>
+        <source>Target Current (µA)</source>
+        <translation>靶电流模式 (µA)</translation>
+    </message>
+    <message>
+        <source>Target Power (W)</source>
+        <translation>靶功率模式 (W)</translation>
+    </message>
+    <message>
+        <source>Emission Current (µA)</source>
+        <translation>发射电流模式 (µA)</translation>
+    </message>
+    <message>
+        <source>Output Control Mode</source>
+        <translation>输出控制模式</translation>
+    </message>
+    <message>
+        <source>Voltage</source>
+        <translation>电压</translation>
+    </message>
+    <message>
+        <source>Current</source>
+        <translation>电流</translation>
+    </message>
+    <message>
+        <source>Power</source>
+        <translation>功率</translation>
+    </message>
+    <message>
+        <source>Demand Setpoints</source>
+        <translation>设定参数</translation>
+    </message>
+    <message>
+        <source>Apply Parameters</source>
+        <translation>下发参数</translation>
+    </message>
+    <message>
+        <source>Sync from PLC</source>
+        <translation>从 PLC 同步</translation>
+    </message>
+    <message>
+        <source>Manual X-Ray ON (Confirm)</source>
+        <translation>手动出束（需确认）</translation>
+    </message>
+    <message>
+        <source>Emergency X-Ray OFF</source>
+        <translation>紧急关束</translation>
+    </message>
+    <message>
+        <source>Reset Hardware Fault</source>
+        <translation>复位硬件故障</translation>
+    </message>
+    <message>
+        <source>Telemetry &amp; Control</source>
+        <translation>遥测与参数控制</translation>
+    </message>
+    <message>
+        <source>PLC Auto-Function Status &amp; Recommendations</source>
+        <translation>PLC 自动维护状态与建议</translation>
+    </message>
+    <message>
+        <source>Routine</source>
+        <translation>维护例程</translation>
+    </message>
+    <message>
+        <source>PLC Status</source>
+        <translation>PLC 建议</translation>
+    </message>
+    <message>
+        <source>Capability</source>
+        <translation>支持状态</translation>
+    </message>
+    <message>
+        <source>Maintenance Routine</source>
+        <translation>维护项目</translation>
+    </message>
+    <message>
+        <source>Use Limited kV Ceiling</source>
+        <translation>启用最高管压限制</translation>
+    </message>
+    <message>
+        <source>Optional Limit</source>
+        <translation>可选限制</translation>
+    </message>
+    <message>
+        <source>Start Maintenance (Confirm)</source>
+        <translation>启动维护（需确认）</translation>
+    </message>
+    <message>
+        <source>Cancel Maintenance / Beam Off</source>
+        <translation>取消维护 / 立即关束</translation>
+    </message>
+    <message>
+        <source>Progress</source>
+        <translation>进度</translation>
+    </message>
+    <message>
+        <source>Maintenance &amp; Safety</source>
+        <translation>维护与安全</translation>
+    </message>
+    <message>
+        <source>Detected local X-COM PLC IP: %1</source>
+        <translation>已检测到本机 X-COM PLC IP：%1</translation>
+    </message>
+    <message>
+        <source>No local XBaseConfig.xml PLC IP detected</source>
+        <translation>未在本机 XBaseConfig.xml 中检测到 PLC IP</translation>
+    </message>
+    <message>
+        <source>Completed local read-only X-COM diagnostics</source>
+        <translation>已完成本地只读 X-COM 诊断</translation>
+    </message>
+    <message>
+        <source>Confirm Hardware Interlock Opt-In</source>
+        <translation>确认启用本体硬件联锁放行</translation>
+    </message>
+    <message>
+        <source>You are enabling tube PLC hardware interlock gating without a separate SafetyIO adapter.
+Ensure the radiation enclosure, door interlock loop, and E-Stop are physically wired to the X-RAY WorX PLC.
+Continue saving this deployment setting?</source>
+        <translation>您正在无独立 SafetyIO 的情况下启用射线源本体 PLC 硬件联锁门禁。
+请确保铅房屏蔽门联锁与急停回路已物理接入 X-RAY WorX PLC。
+确认保存此部署配置？</translation>
+    </message>
+    <message>
+        <source>Applying and saving X-RAY WorX S300 configuration...</source>
+        <translation>正在应用并保存 X-RAY WorX S300 配置…</translation>
+    </message>
+    <message>
+        <source>S300 deployment configuration applied and saved</source>
+        <translation>S300 部署配置已应用并保存</translation>
+    </message>
+    <message>
+        <source>Disconnecting X-RAY WorX S300...</source>
+        <translation>正在断开 X-RAY WorX S300 连接…</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 disconnected</source>
+        <translation>X-RAY WorX S300 已断开</translation>
+    </message>
+    <message>
+        <source>Connecting to X-RAY WorX S300 (read-only handshake, no X-ray)...</source>
+        <translation>正在连接 X-RAY WorX S300（只读握手，绝不出束）…</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 connected</source>
+        <translation>X-RAY WorX S300 已连接</translation>
+    </message>
+    <message>
+        <source>Refreshing X-RAY WorX S300 telemetry...</source>
+        <translation>正在刷新 X-RAY WorX S300 遥测…</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 telemetry refreshed</source>
+        <translation>X-RAY WorX S300 遥测已刷新</translation>
+    </message>
+    <message>
+        <source>Synced demand setpoints from PLC snapshot</source>
+        <translation>已从 PLC 快照同步设定参数</translation>
+    </message>
+    <message>
+        <source>Applying S300 voltage/current/control mode...</source>
+        <translation>正在下发 S300 电压/电流/控制模式…</translation>
+    </message>
+    <message>
+        <source>S300 parameters applied and verified</source>
+        <translation>S300 参数已下发并校验</translation>
+    </message>
+    <message>
+        <source>Confirm Manual X-Ray Emission</source>
+        <translation>确认手动出束</translation>
+    </message>
+    <message>
+        <source>This command will energize high voltage and EMIT X-RAYS at %1 kV / %2 µA.
+Verify radiation shielding doors are closed and area is clear.
+Proceed with X-Ray ON?</source>
+        <translation>此操作将以 %1 kV / %2 µA 开启高压并产生 X 射线。
+请确认防护门已关闭且辐射区内无人员。
+确认开启 X 射线？</translation>
+    </message>
+    <message>
+        <source>Energizing S300 high voltage (press X-Ray Off Now or F12 anytime to stop)...</source>
+        <translation>正在开启 S300 高压出束（随时可点击“立即关束”或按 F12 停止）…</translation>
+    </message>
+    <message>
+        <source>S300 X-Ray ON confirmed active</source>
+        <translation>S300 已确认出束</translation>
+    </message>
+    <message>
+        <source>Resetting hardware faults and re-checking safety interlocks...</source>
+        <translation>正在复位硬件故障并复核安全联锁…</translation>
+    </message>
+    <message>
+        <source>Hardware fault reset passed</source>
+        <translation>硬件故障复位通过</translation>
+    </message>
+    <message>
+        <source>Confirm Tube Maintenance Routine</source>
+        <translation>确认执行射线管维护例程</translation>
+    </message>
+    <message>
+        <source>Maintenance routine "%1" may energize high voltage and emit X-rays.
+Verify shielding enclosure and interlocks are closed before proceeding.
+Start "%1" now?</source>
+        <translation>维护例程“%1”可能会开启高压并产生 X 射线。
+请确认防护门与联锁已闭合。
+立即启动“%1”？</translation>
+    </message>
+    <message>
+        <source>Running S300 maintenance "%1" (click Cancel / Beam Off anytime)...</source>
+        <translation>正在执行 S300 维护“%1”（可随时点击取消/关束）…</translation>
+    </message>
+    <message>
+        <source>S300 maintenance "%1" completed safely</source>
+        <translation>S300 维护“%1”已安全完成</translation>
+    </message>
+    <message>
+        <source>Attention</source>
+        <translation>需关注</translation>
+    </message>
+    <message>
+        <source>An S300 operation is already in progress, please wait...</source>
+        <translation>当前已有 S300 操作正在执行，请稍候…</translation>
+    </message>
+    <message>
+        <source>Canceling maintenance and commanding X-Ray OFF...</source>
+        <translation>正在取消维护并下发紧急关束…</translation>
+    </message>
+    <message>
+        <source>Commanding immediate X-Ray OFF...</source>
+        <translation>正在下发紧急关束…</translation>
+    </message>
+    <message>
+        <source>S300 confirmed safely beam-off</source>
+        <translation>S300 已确认安全关束</translation>
+    </message>
+    <message>
+        <source>Read/Write</source>
+        <translation>可读写</translation>
+    </message>
+    <message>
+        <source>Read-Only</source>
+        <translation>只读</translation>
+    </message>
+    <message>
+        <source>Access Denied</source>
+        <translation>无访问权</translation>
+    </message>
+    <message>
+        <source>Unidentified</source>
+        <translation>未识别</translation>
+    </message>
+    <message>
+        <source>State: %1 · SN: %2 · IP: %3</source>
+        <translation>状态：%1 · 序列号：%2 · IP：%3</translation>
+    </message>
+    <message>
+        <source>Base / PLC: %1</source>
+        <translation>Base / PLC 版本：%1</translation>
+    </message>
+    <message>
+        <source>Engineer or Admin role required to edit S300 settings</source>
+        <translation>需要工程师或管理员权限才能修改 S300 配置</translation>
+    </message>
+    <message>
+        <source>Settings editable; apply to persist to hardware.json</source>
+        <translation>配置可编辑，应用后将保存至 hardware.json</translation>
+    </message>
+    <message>
+        <source>Stable</source>
+        <translation>稳定</translation>
+    </message>
+    <message>
+        <source>Unstable</source>
+        <translation>调节中</translation>
+    </message>
+    <message>
+        <source>X-Ray ON</source>
+        <translation>出束中</translation>
+    </message>
+    <message>
+        <source>X-Ray OFF</source>
+        <translation>已关束</translation>
+    </message>
+    <message>
+        <source>Ready</source>
+        <translation>就绪</translation>
+    </message>
+    <message>
+        <source>StartUp OK</source>
+        <translation>已预热</translation>
+    </message>
+    <message>
+        <source>StartUp Needed</source>
+        <translation>待预热</translation>
+    </message>
+    <message>
+        <source>Closed (OK)</source>
+        <translation>已闭合（正常）</translation>
+    </message>
+    <message>
+        <source>Open (Blocked)</source>
+        <translation>断开（阻断）</translation>
+    </message>
+    <message>
+        <source>Not Configured</source>
+        <translation>未配置</translation>
+    </message>
+    <message>
+        <source>kV: %1..%2 · Current: %3..%4 µA · Power: %5..%6 W</source>
+        <translation>电压：%1..%2 kV · 电流：%3..%4 µA · 功率：%5..%6 W</translation>
+    </message>
+    <message>
+        <source>S300 is disconnected. Connect to read telemetry first.</source>
+        <translation>S300 未连接，请先连接以读取遥测状态。</translation>
+    </message>
+    <message>
+        <source>Read-Only COM access (close X-COM.exe if another client holds write control).</source>
+        <translation>当前为只读 COM 权限（如 X-COM.exe 正在占用写权限请先关闭）。</translation>
+    </message>
+    <message>
+        <source>Blocked: X-RAY WorX PLC interlock, vacuum, cooling, or flashover lock is not clear.</source>
+        <translation>门禁阻断：X-RAY WorX PLC 本体联锁、真空、冷却或飞弧锁未满足条件。</translation>
+    </message>
+    <message>
+        <source>R01 Read-Only Mode: Real emission &amp; HV maintenance locked until real SafetyIO is connected (or Engineer opts into PLC interlock).</source>
+        <translation>R01 只读模式：未接入实机 SafetyIO 前锁定真实出束与高压维护（或由工程师在配置页显式启用本体 PLC 联锁）。</translation>
+    </message>
+    <message>
+        <source>PLC reports Not Ready (run StartUp or check interlocks before X-Ray ON).</source>
+        <translation>PLC 报告未就绪（出束前请先执行预热或检查联锁）。</translation>
+    </message>
+    <message>
+        <source>Safety gate clear. Manual X-Ray ON and maintenance require explicit confirmation.</source>
+        <translation>安全门禁已满足，手动出束与维护仍需人工二次确认。</translation>
+    </message>
+    <message>
+        <source>Supported</source>
+        <translation>支持</translation>
+    </message>
+    <message>
+        <source>Running: %1 (%2%)</source>
+        <translation>执行中：%1 (%2%)</translation>
+    </message>
+    <message>
+        <source>S300 Center</source>
+        <translation>S300 中心</translation>
+    </message>
+    <message>
+        <source>Access / Link</source>
+        <translation>权限 / 链路</translation>
+    </message>
+    <message>
+        <source>Tube Health</source>
+        <translation>射线管健康</translation>
+    </message>
+    <message>
+        <source>Disconnecting X-ray source...</source>
+        <translation>正在断开射线源连接…</translation>
+    </message>
+    <message>
+        <source>X-ray source disconnected</source>
+        <translation>射线源已断开</translation>
+    </message>
+    <message>
+        <source>Connecting X-ray source (read-only handshake, no X-ray)...</source>
+        <translation>正在连接射线源（只读握手，不出束）…</translation>
+    </message>
+    <message>
+        <source>X-ray source connected</source>
+        <translation>射线源已连接</translation>
+    </message>
+    <message>
+        <source>Refreshing X-ray source telemetry...</source>
+        <translation>正在刷新射线源遥测…</translation>
+    </message>
+    <message>
+        <source>X-ray source telemetry refreshed</source>
+        <translation>射线源遥测已刷新</translation>
+    </message>
+    <message>
+        <source>Confirm Tube Warmup</source>
+        <translation>确认射线管预热</translation>
+    </message>
+    <message>
+        <source>StartUp warmup may energize high voltage and emit X-rays.
+Confirm shielding enclosure and interlocks are closed before proceeding?</source>
+        <translation>StartUp 预热可能会开启高压并产生 X 射线。
+请确认防护门与联锁已闭合后继续？</translation>
+    </message>
+    <message>
+        <source>No Access</source>
+        <translation>无权限</translation>
+    </message>
+    <message>
+        <source>IL OK</source>
+        <translation>联锁正常</translation>
+    </message>
+    <message>
+        <source>IL Open</source>
+        <translation>联锁断开</translation>
+    </message>
+    <message>
+        <source>Vac OK</source>
+        <translation>真空正常</translation>
+    </message>
+    <message>
+        <source>Vac Fault</source>
+        <translation>真空异常</translation>
+    </message>
+    <message>
+        <source>Cool OK</source>
+        <translation>冷却正常</translation>
+    </message>
+    <message>
+        <source>Cool Fault</source>
+        <translation>冷却异常</translation>
+    </message>
+    <message>
+        <source>Connecting configured X-RAY WorX S300 source (read-only)...</source>
+        <translation>正在自动连接已配置的 X-RAY WorX S300 射线源（只读）…</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 source connected automatically on startup</source>
+        <translation>启动时已自动连接 X-RAY WorX S300 射线源</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 startup auto-connect failed (remaining disconnected): %1</source>
+        <translation>X-RAY WorX S300 启动自动连接失败（保持未连接）：%1</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300</source>
+        <translation>X-RAY WorX S300</translation>
+    </message>
+    <message>
+        <source>No Action Needed</source>
+        <translation>无需维护</translation>
+    </message>
+    <message><source>X-ray Source</source><translation>射线源</translation></message>
+    <message><source>Switch</source><translation>切换</translation></message>
+    <message><source>StartUp Warmup</source><translation>一键预热</translation></message>
+    <message><source>Standby</source><translation>待机</translation></message>
+    <message><source>Tube Fault</source><translation>射线管故障</translation></message>
+    <message><source>Connect source to inspect tube interlock, vacuum, and cooling</source><translation>请连接射线源以检查管体联锁、真空与冷却状态</translation></message>
+    <message><source>Safety OK</source><translation>安全正常</translation></message>
+    <message><source>Interlock</source><translation>联锁阻断</translation></message>
+    <message><source>Beam locked (%1 flashover events)</source><translation>出束已锁定（飞弧 %1 次）</translation></message>
+    <message><source>Frame count for lossless direct grab</source><translation>无损直采帧数</translation></message>
+    <message><source>Live</source><translation>实时预览</translation></message>
+    <message><source>Send RAD Software Trigger</source><translation>发送 RAD 软件触发</translation></message>
+    <message><source>Collimator (COL600)</source><translation>准直器 (COL600)</translation></message>
+    <message><source>Filter (FILTER300)</source><translation>滤片 (FILTER300)</translation></message>
+    <message><source>Slot 1</source><translation>槽位 1</translation></message>
+    <message><source>Slot 0 · None (Air)</source><translation>槽位 0 · 空（空气）</translation></message>
+    <message><source>Slot 1 · 0.5 mm Al</source><translation>槽位 1 · 0.5 mm 铝</translation></message>
+    <message><source>Slot 2 · 0.5 mm Cu</source><translation>槽位 2 · 0.5 mm 铜</translation></message>
+    <message><source>Slot 3 · 1.0 mm Cu</source><translation>槽位 3 · 1.0 mm 铜</translation></message>
+    <message><source>Slot 4 · 1.0 mm Sn</source><translation>槽位 4 · 1.0 mm 锡</translation></message>
+    <message><source>Connecting detector...</source><translation>正在连接探测器...</translation></message>
+    <message><source>Detector connected</source><translation>探测器已连接</translation></message>
+    <message><source>Disconnecting detector...</source><translation>正在断开探测器...</translation></message>
+    <message><source>Detector disconnected</source><translation>探测器已断开</translation></message>
+    <message><source>Querying detector capabilities...</source><translation>正在查询探测器状态与能力...</translation></message>
+    <message><source>Detector status refreshed</source><translation>探测器状态已刷新</translation></message>
+    <message><source>Applying 4343HE mode and corrections...</source><translation>正在应用 4343HE 模式与校正设置...</translation></message>
+    <message><source>4343HE mode and corrections applied</source><translation>4343HE 模式与校正已应用</translation></message>
+    <message><source>Starting 4343HE %1-frame dark/direct grab...</source><translation>正在启动 4343HE %1 帧直接采集...</translation></message>
+    <message><source>4343HE direct frame grab started</source><translation>4343HE 直接采帧已启动</translation></message>
+    <message><source>Starting 4343HE continuous live preview...</source><translation>正在启动 4343HE 连续实时预览...</translation></message>
+    <message><source>4343HE live preview started</source><translation>4343HE 实时预览已启动</translation></message>
+    <message><source>Stopping 4343HE acquisition/calibration...</source><translation>正在停止 4343HE 采集/校准...</translation></message>
+    <message><source>4343HE operation stopped</source><translation>4343HE 操作已停止</translation></message>
+    <message><source>Sending RAD software exposure trigger...</source><translation>正在发送 RAD 软件曝光触发...</translation></message>
+    <message><source>RAD software trigger sent</source><translation>RAD 软件触发已发送</translation></message>
+    <message><source>A detector or auxiliary command is already executing, please wait...</source><translation>探测器或辅助机构命令正在执行，请稍候...</translation></message>
+    <message><source>Calibrating</source><translation>校准中</translation></message>
+    <message><source>Calibration: %1 (%2 / %3 frames)</source><translation>校准：%1（%2 / %3 帧）</translation></message>
+    <message><source>Frames R %1 · Drop %2 · Queue %3</source><translation>已收 %1 帧 · 丢帧 %2 · 队列 %3</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role to change detector mode or corrections</source><translation>需要已解锁的工程师或管理员权限才可修改探测器模式或校正开关</translation></message>
+    <message><source>Apply selected Varex 4343HE mode, frame rate, trigger, and hardware corrections</source><translation>应用所选 Varex 4343HE 模式、帧率、触发及硬件校正设置</translation></message>
+    <message><source>Slot %1</source><translation>槽位 %1</translation></message>
+    <message><source>Deployment Configuration</source><translation>部署配置</translation></message>
+    <message><source>Use real X-RAY WorX S300 hardware (X-COM)</source><translation>启用真实 X-RAY WorX S300 硬件（X-COM 接口）</translation></message>
+    <message><source>Detect IP</source><translation>检测 IP</translation></message>
+    <message><source>Run Diagnostics</source><translation>运行诊断</translation></message>
+    <message><source>Apply &amp;&amp; Save</source><translation>应用并保存</translation></message>
+    <message><source>Local COM &amp; Configuration Diagnostics (Read-Only)</source><translation>本机 COM 与配置诊断（只读，不连接设备）</translation></message>
+    <message><source>Beam &amp; Tube State</source><translation>射线与管体状态</translation></message>
+    <message><source>Subsystems</source><translation>子系统状态</translation></message>
+    <message><source>Manual Beam &amp; Safety</source><translation>手动出束与安全控制</translation></message>
+    <message><source>Manual X-Ray ON</source><translation>手动开启射线</translation></message>
+    <message><source>PLC Auto-Function Status</source><translation>PLC 自动维护功能状态</translation></message>
+    <message><source>Maintenance Execution</source><translation>维护程序执行</translation></message>
+    <message><source>Limit kV</source><translation>限制高压</translation></message>
+    <message><source>Start Maintenance</source><translation>启动维护</translation></message>
+    <message><source>Cancel / Beam Off</source><translation>取消 / 立即关束</translation></message>
+    <message><source>Session Log</source><translation>会话日志</translation></message>
+    <message><source>Beam Unknown</source><translation>出束状态未知</translation></message>
+    <message><source>Set %1 kV · %2</source><translation>设定 %1 kV · %2</translation></message>
+    <message><source>Ramping</source><translation>爬升中</translation></message>
+    <message><source>Set %1 µA · %2</source><translation>设定 %1 µA · %2</translation></message>
+    <message><source>Set %1 W</source><translation>设定 %1 W</translation></message>
+    <message><source>IL: —</source><translation>联锁：—</translation></message>
+    <message><source>Vac: —</source><translation>真空：—</translation></message>
+    <message><source>Cool: —</source><translation>冷却：—</translation></message>
+    <message><source>IL: Closed</source><translation>联锁：闭合</translation></message>
+    <message><source>IL: Open</source><translation>联锁：断开</translation></message>
+    <message><source>Vac: N/A</source><translation>真空：未配置</translation></message>
+    <message><source>Cool: OK</source><translation>冷却：正常</translation></message>
+    <message><source>Cool: Fault</source><translation>冷却：故障</translation></message>
+    <message><source>Arc: %1</source><translation>飞弧：%1 次</translation></message>
+    <message><source>Canceled</source><translation>已取消</translation></message>
+    <message><source>Varex PaxScan 4343HE</source><translation>Varex PaxScan 4343HE</translation></message>
+    <message><source>Backend &amp; Directory Deployment</source><translation>后端与目录部署配置</translation></message>
+    <message><source>Use real Varex 4343HE hardware (VirtCp64.dll)</source><translation>启用真实 Varex 4343HE 硬件（VirtCp64.dll）</translation></message>
+    <message><source>Timeout</source><translation>连接超时</translation></message>
+    <message><source>Config Source</source><translation>只读配置源</translation></message>
+    <message><source>Working Copy</source><translation>独立工作副本</translation></message>
+    <message><source>Local Path &amp; Dependency Diagnostics</source><translation>本机路径与依赖诊断（只读）</translation></message>
+    <message><source>Active Mode</source><translation>当前模式</translation></message>
+    <message><source>Calibration State</source><translation>校准状态</translation></message>
+    <message><source>Offset Median</source><translation>暗场中值</translation></message>
+    <message><source>Gain Median</source><translation>增益中值</translation></message>
+    <message><source>1. Prepare</source><translation>1. 参数准备</translation></message>
+    <message><source>Select calibration frame count &amp; start routine</source><translation>设置校准帧数并启动暗场或增益流程</translation></message>
+    <message><source>2. Acquire Flat / Dark</source><translation>2. 平场 / 暗场采集</translation></message>
+    <message><source>Operator confirms X-Ray ON / OFF stages</source><translation>操作员按阶段确认射线开启与关闭</translation></message>
+    <message><source>3. Commit Template</source><translation>3. 写入校准模板</translation></message>
+    <message><source>VCP writes active mode calibration maps</source><translation>VCP 自动更新当前模式的硬件校正映射</translation></message>
+    <message><source>Calibration Routine</source><translation>硬件校准流程</translation></message>
+    <message><source>Frames per Stage</source><translation>每阶段帧数</translation></message>
+    <message><source> frames</source><translation> 帧</translation></message>
+    <message><source>Offset calibration runs with X-ray OFF. Interactive Gain calibration guides you through Flat Field (X-Ray ON) and Dark Field (X-Ray OFF) without automatic tube control.</source><translation>暗场（Offset）校准在关闭射线状态下执行；交互式增益（Gain）校准分阶段引导平场（开束）与暗场（关束），探测器库不自动控制射线源。</translation></message>
+    <message><source>Run Offset (Dark)</source><translation>运行暗场校准</translation></message>
+    <message><source>Run Interactive Gain</source><translation>运行交互式增益校准</translation></message>
+    <message><source>Interactive X-Ray Handshake</source><translation>交互式射线握手与进度</translation></message>
+    <message><source>Confirm X-Ray ON</source><translation>确认射线已开启</translation></message>
+    <message><source>Confirm X-Ray OFF</source><translation>确认射线已关闭</translation></message>
+    <message><source>Offline Template Package Transfer</source><translation>离线校准模板包导出 / 导入</translation></message>
+    <message><source>Template Type</source><translation>模板类型</translation></message>
+    <message><source>Offset Calibration Map</source><translation>暗场校正模板 (Offset)</translation></message>
+    <message><source>Gain Calibration Map</source><translation>增益校正模板 (Gain)</translation></message>
+    <message><source>Defect Pixel Map</source><translation>坏点映射模板 (Defect)</translation></message>
+    <message><source>Select or enter template package directory</source><translation>选择或输入校准模板包目录</translation></message>
+    <message><source>SHA-256 digest, detector serial, and mode dimensions are verified automatically on import.</source><translation>导入时自动校验 SHA-256 摘要、探测器序列号与当前模式尺寸，失败自动回滚。</translation></message>
+    <message><source>Export Package</source><translation>导出模板包</translation></message>
+    <message><source>Import Package</source><translation>导入模板包</translation></message>
+    <message><source>Select Varex VCP SDK Directory (VirtCp64.dll)</source><translation>选择 Varex VCP SDK 目录（含 VirtCp64.dll）</translation></message>
+    <message><source>Default VirtCp64.dll installation not found; please browse manually.</source><translation>未检测到默认 VirtCp64.dll 安装目录，请手动浏览选择。</translation></message>
+    <message><source>Select Read-Only Varex Configuration Directory (HcpConfig.ini)</source><translation>选择只读 Varex 配置目录（含 HcpConfig.ini）</translation></message>
+    <message><source>Select Writable Working Copy Directory</source><translation>选择可写工作副本目录</translation></message>
+    <message><source>Applying and saving Varex 4343HE deployment configuration...</source><translation>正在应用并保存 Varex 4343HE 部署配置...</translation></message>
+    <message><source>Varex 4343HE configuration saved</source><translation>Varex 4343HE 配置已保存</translation></message>
+    <message><source>Connecting Varex 4343HE detector...</source><translation>正在连接 Varex 4343HE 探测器...</translation></message>
+    <message><source>Varex 4343HE connected</source><translation>Varex 4343HE 已连接</translation></message>
+    <message><source>Disconnecting Varex 4343HE detector...</source><translation>正在断开 Varex 4343HE 探测器...</translation></message>
+    <message><source>Varex 4343HE disconnected</source><translation>Varex 4343HE 已断开</translation></message>
+    <message><source>Querying Varex 4343HE device info and modes...</source><translation>正在查询 Varex 4343HE 设备信息与模式列表...</translation></message>
+    <message><source>Varex 4343HE device info refreshed</source><translation>Varex 4343HE 设备信息已刷新</translation></message>
+    <message><source>Confirm Dark Field Calibration</source><translation>确认暗场校准</translation></message>
+    <message><source>Confirm that X-ray emission is completely OFF before starting Offset (Dark Field) calibration?
+Frames to acquire: %1</source><translation>请确认射线源已完全关闭，然后再开始暗场（Offset）校准？
+计划采集帧数：%1</translation></message>
+    <message><source>Starting Offset (Dark Field) calibration...</source><translation>正在启动暗场（Offset）校准...</translation></message>
+    <message><source>Offset calibration started</source><translation>暗场校准已启动</translation></message>
+    <message><source>Confirm Interactive Gain Calibration</source><translation>确认交互式增益校准</translation></message>
+    <message><source>Gain calibration requires two operator-confirmed phases:
+1. Flat field (X-ray ON when prompted)
+2. Dark field (X-ray OFF when prompted)
+
+The detector library does NOT control the X-ray source. Continue?</source><translation>增益校准需要操作员分两阶段确认：
+1. 平场阶段（按提示开启射线）
+2. 暗场阶段（按提示关闭射线）
+
+探测器库不会自动控制射线源，是否继续？</translation></message>
+    <message><source>Starting interactive Gain calibration...</source><translation>正在启动交互式增益校准...</translation></message>
+    <message><source>Gain calibration started; follow stage prompts</source><translation>增益校准已启动，请按阶段提示操作</translation></message>
+    <message><source>Canceling Varex 4343HE calibration...</source><translation>正在取消 Varex 4343HE 校准...</translation></message>
+    <message><source>Calibration canceled; verify external X-ray source is OFF</source><translation>校准已取消，请确认外部射线源已关闭</translation></message>
+    <message><source>Confirming X-Ray ON for Flat Field stage...</source><translation>正在确认射线开启以进入平场采集...</translation></message>
+    <message><source>Flat Field acquisition stage confirmed</source><translation>平场采集阶段已确认</translation></message>
+    <message><source>Confirming X-Ray OFF for Dark Field stage...</source><translation>正在确认射线关闭以进入暗场采集...</translation></message>
+    <message><source>Dark Field acquisition stage confirmed</source><translation>暗场采集阶段已确认</translation></message>
+    <message><source>Select Template Package Directory</source><translation>选择校准模板包目录</translation></message>
+    <message><source>Enter a new target package directory path for export.</source><translation>请输入用于导出的目标模板包目录路径。</translation></message>
+    <message><source>Exporting calibration template package...</source><translation>正在导出校准模板包...</translation></message>
+    <message><source>Calibration template exported to %1</source><translation>校准模板包已导出至 %1</translation></message>
+    <message><source>Select an existing template package directory to import.</source><translation>请选择已有的校准模板包目录进行导入。</translation></message>
+    <message><source>Confirm Template Import</source><translation>确认导入校准模板</translation></message>
+    <message><source>Import %1 from:
+%2
+
+Existing SDK template will be backed up and restored if validation fails. Continue?</source><translation>将从以下目录导入 %1：
+%2
+
+导入前将自动备份现有 SDK 模板，校验失败时自动恢复。是否继续？</translation></message>
+    <message><source>Validating and importing calibration template package...</source><translation>正在校验并导入校准模板包...</translation></message>
+    <message><source>Calibration template imported and verified</source><translation>校准模板已导入并校验通过</translation></message>
+    <message><source>Another Varex 4343HE operation is in progress...</source><translation>已有另一项 Varex 4343HE 操作正在执行，请稍候...</translation></message>
+    <message><source>Mode %1</source><translation>模式 %1</translation></message>
+    <message><source>Connect detector</source><translation>请先连接探测器</translation></message>
+    <message><source>Available</source><translation>可用</translation></message>
+    <message><source>ADU (Dark Map)</source><translation>ADU（暗场映射）</translation></message>
+    <message><source>TS: %1</source><translation>时间戳：%1</translation></message>
+    <message><source>No gain map</source><translation>无增益模板</translation></message>
+    <message><source>%1  (%2 / %3 frames)</source><translation>%1（%2 / %3 帧）</translation></message>
+    <message><source>Turn X-ray ON manually via S300 Center, wait for stable kV/µA, then click "Confirm X-Ray ON".</source><translation>请在 S300 管理中心手动开启射线，待电压/电流稳定后点击“确认射线已开启”。</translation></message>
+    <message><source>Turn X-ray OFF immediately, verify 0 kV / beam off, then click "Confirm X-Ray OFF".</source><translation>请立即关闭射线源，确认电压归零且已关束后点击“确认射线已关闭”。</translation></message>
+    <message><source>Calibration failed; verify X-ray source is OFF before retrying.</source><translation>校准失败，请确认射线源已关闭后再重试。</translation></message>
+    <message><source>Acquiring calibration frames; keep beam and detector geometry stationary.</source><translation>正在采集校准帧，请保持射线与探测器几何位置稳定。</translation></message>
+    <message><source>Ready for calibration. Select frames per stage and start Offset or Interactive Gain.</source><translation>已就绪。请选择每阶段帧数，并启动暗场校准或交互式增益校准。</translation></message>
+    <message><source>Connect Varex 4343HE before starting hardware calibration.</source><translation>请先连接 Varex 4343HE 探测器再执行硬件校准。</translation></message>
+    <message><source>Interlock: %1 · Vacuum: %2 · Cooling: %3 · Arcs: %4</source><translation>联锁：%1 · 真空：%2 · 冷却：%3 · 飞弧：%4 次</translation></message>
+    <message><source>Denied</source><translation>无权限</translation></message>
+    <message><source>Connection &amp;&amp; Diagnostics</source><translation>连接与诊断</translation></message>
+    <message><source>Telemetry &amp;&amp; Control</source><translation>遥测与控制</translation></message>
+    <message><source>Maintenance &amp;&amp; Safety</source><translation>维护与安全</translation></message>
+    <message><source>Vac: %1</source><translation>真空：%1</translation></message>
+    <message><source>HV:%1 Cur:%2 On:%3 Off:%4</source><translation>高压:%1 电流:%2 开束:%3 关束:%4</translation></message>
+    <message><source> (+more)</source><translation>（等更多）</translation></message>
+    <message><source>VCP code %1</source><translation>VCP 状态码 %1</translation></message>
+<message><source>运动与门／门钥匙／急停／总联锁来自真实 PLC；射线源与探测器按各自配置运行。</source><translation>运动与门／门钥匙／急停／总联锁来自真实 PLC；射线源与探测器按各自配置运行。</translation></message>
+    <message><source>PLC 总联锁生效</source><translation>PLC 总联锁生效</translation></message>
+    <message><source>PLC 门／门钥匙／急停／总联锁（Q_42KA02_1）已接入 ISafetyMonitor 参与出束门控（叠加射线源本体冷却与联锁检查）。</source><translation>PLC 门／门钥匙／急停／总联锁（Q_42KA02_1）已接入 ISafetyMonitor 参与出束门控（叠加射线源本体冷却与联锁检查）。</translation></message>
+    <message><source>Connecting configured OPC-UA motion PLC (read-only)...</source><translation>正在连接已配置的 OPC-UA 运动 PLC（只读）...</translation></message>
+    <message><source>OPC-UA motion PLC connected automatically on startup (read-only)</source><translation>启动时已自动连接 OPC-UA 运动 PLC（只读）</translation></message>
+    <message><source>OPC-UA motion PLC startup auto-connect failed (remaining disconnected): %1</source><translation>OPC-UA 运动 PLC 启动自动连接失败（保持断开）：%1</translation></message>
+    <message><source>Another CTStudio instance is already running; skipped automatic hardware connection to avoid device session contention.</source><translation>检测到已有 CTStudio 实例正在运行，已跳过实机自动连接以避免抢占设备会话。</translation></message>
+    <message><source>E-Stop (F12)</source><translation>急停 (F12)</translation></message>
+    <message><source>Software E-Stop (F12): shut down X-ray sources, stop detector capture, and halt all motion axes</source><translation>软件急停 (F12)：立即关闭双源射线、停止探测器采集并停止全部运动轴</translation></message>
+    <message><source>Attempt to reset FaultLocked latch after confirming interlock recovery: %1</source><translation>确认联锁恢复后尝试解除 FaultLocked 安全锁定：%1</translation></message>
+    <message><source>System healthy — no fault latch to reset</source><translation>系统正常，当前无待复位故障锁定</translation></message>
+    <message><source>Software E-Stop completed: X-ray OFF, detector stopped, all axes halted</source><translation>软件急停已执行：射线已关束、探测器已停止、全部运动轴已停止</translation></message>
+    <message><source>Device Management</source><translation>设备管理</translation></message>
+    <message><source>Device Manager</source><translation>设备管理</translation></message>
+    <message><source>Device Management Center</source><translation>设备管理中心</translation></message>
+    <message><source>Unified connection and deployment configuration for Motion PLC, X-ray source, and flat-panel detector</source><translation>统一管理运动控制 PLC、射线源与平板探测器的连接状态及部署配置（不含电压/帧率/速度等运行参数）</translation></message>
+    <message><source>Connect All</source><translation>全部连接</translation></message>
+    <message><source>Disconnect All</source><translation>全部断开</translation></message>
+    <message><source>Connecting all configured devices...</source><translation>正在连接全部已配置设备...</translation></message>
+    <message><source>All configured devices connected</source><translation>已配置设备已全部连接</translation></message>
+    <message><source>Disconnecting all devices...</source><translation>正在断开全部设备...</translation></message>
+    <message><source>All devices disconnected</source><translation>全部设备已断开</translation></message>
+    <message><source>Motion PLC (OPC-UA)</source><translation>运动 PLC (OPC-UA)</translation></message>
+    <message><source>X-Ray Source (S300)</source><translation>射线源 (S300)</translation></message>
+    <message><source>Detector (4343HE)</source><translation>探测器 (4343HE)</translation></message>
+    <message><source>Beckhoff TwinCAT OPC-UA Motion PLC</source><translation>倍福 TwinCAT OPC-UA 运动控制 PLC</translation></message>
+    <message><source>Deployment &amp; Safety Limits Configuration</source><translation>部署参数与安全限速配置</translation></message>
+    <message><source>Enable real OPC-UA Motion PLC backend</source><translation>启用真实 OPC-UA 运动控制 PLC 后端</translation></message>
+    <message><source>OPC-UA Endpoint URL</source><translation>OPC-UA 端点地址</translation></message>
+    <message><source>Username (Windows Credential Manager)</source><translation>用户名凭据（Windows 凭据管理器）</translation></message>
+    <message><source>Anonymous (Basic256Sha256 Encrypted)</source><translation>匿名加密（Basic256Sha256）</translation></message>
+    <message><source>Authentication</source><translation>身份认证方式</translation></message>
+    <message><source>Credential Target</source><translation>凭据库目标名</translation></message>
+    <message><source>Namespace URI</source><translation>命名空间 URI</translation></message>
+    <message><source>Expected Server URI</source><translation>预期服务器 URI</translation></message>
+    <message><source>Client Certificate</source><translation>客户端证书</translation></message>
+    <message><source>Select Client Certificate</source><translation>选择客户端证书</translation></message>
+    <message><source>Client Private Key</source><translation>客户端私钥</translation></message>
+    <message><source>Select Client Private Key</source><translation>选择客户端私钥</translation></message>
+    <message><source>Trusted Server Certificate</source><translation>信任服务器证书</translation></message>
+    <message><source>Select Trusted Server Certificate</source><translation>选择信任服务器证书</translation></message>
+    <message><source>Linear </source><translation>直线 </translation></message>
+    <message><source>Axis Speed Caps</source><translation>轴部署限速</translation></message>
+    <message><source>Allow motion control writes (controlEnabled)</source><translation>允许运动控制写入 (controlEnabled)</translation></message>
+    <message><source>Confirm TR full-rotation travel (trFullRotationEnabled)</source><translation>确认 TR 允许全圈旋转 (trFullRotationEnabled)</translation></message>
+    <message><source>Disconnecting motion PLC...</source><translation>正在断开运动 PLC...</translation></message>
+    <message><source>Motion PLC disconnected</source><translation>运动 PLC 已断开</translation></message>
+    <message><source>Connecting motion PLC (read-only)...</source><translation>正在连接运动 PLC（只读）...</translation></message>
+    <message><source>Motion PLC connected</source><translation>运动 PLC 已连接</translation></message>
+    <message><source>Motion PLC configuration saved to hardware.json</source><translation>运动 PLC 配置已保存至 hardware.json</translation></message>
+    <message><source>X-RAY WorX S300 Microfocus Source</source><translation>X-RAY WorX S300 微焦点射线源</translation></message>
+    <message><source>Diagnostics &amp; Maintenance...</source><translation>诊断与维护高级窗口...</translation></message>
+    <message><source>COM Connection &amp; Deployment Identity</source><translation>COM 连接与部署标识</translation></message>
+    <message><source>Enable real X-RAY WorX COM hardware</source><translation>启用真实 X-RAY WorX COM 硬件</translation></message>
+    <message><source>Tube PLC IP Address</source><translation>射线源 PLC IP 地址</translation></message>
+    <message><source>Expected Serial Number</source><translation>预期设备序列号</translation></message>
+    <message><source>Allow tube-internal PLC interlock without external Safety IO (R01 opt-in)</source><translation>无独立安全 IO 时允许射线源本体 PLC 联锁出束（R01 显式确认）</translation></message>
+    <message><source>Connecting X-RAY WorX S300...</source><translation>正在连接 X-RAY WorX S300...</translation></message>
+    <message><source>S300 configuration saved to hardware.json</source><translation>S300 配置已保存至 hardware.json</translation></message>
+    <message><source>Varex 4343HE Flat-Panel Detector</source><translation>Varex 4343HE 平板探测器</translation></message>
+    <message><source>Diagnostics &amp; Templates...</source><translation>诊断与校准模板窗口...</translation></message>
+    <message><source>VCP SDK Directories &amp; Deployment Identity</source><translation>VCP SDK 目录与部署标识</translation></message>
+    <message><source>Enable real Varex VCP hardware</source><translation>启用真实 Varex VCP 硬件</translation></message>
+    <message><source>Select Varex SDK Directory</source><translation>选择 Varex SDK 目录</translation></message>
+    <message><source>Select Varex Config Directory</source><translation>选择 Varex 配置目录</translation></message>
+    <message><source>Select Varex Work Directory</source><translation>选择 Varex 工作目录</translation></message>
+    <message><source>Disconnecting Varex 4343HE...</source><translation>正在断开 Varex 4343HE...</translation></message>
+    <message><source>Connecting Varex 4343HE...</source><translation>正在连接 Varex 4343HE...</translation></message>
+    <message><source>4343HE configuration saved to hardware.json</source><translation>4343HE 配置已保存至 hardware.json</translation></message>
+    <message><source>Reconnecting</source><translation>重连中</translation></message>
+    <message><source>PLC: %1</source><translation>PLC：%1</translation></message>
+    <message><source>Mode: %1 · Control writes: %2 · %3</source><translation>模式：%1 · 控制写入：%2 · %3</translation></message>
+    <message><source>Enabled</source><translation>已允许</translation></message>
+    <message><source>X-RAY ON</source><translation>出束中</translation></message>
+    <message><source>Source: %1</source><translation>射线源：%1</translation></message>
+    <message><source>S/N: %1 · Interlock: %2 · Firmware: %3</source><translation>序列号：%1 · 联锁：%2 · 固件：%3</translation></message>
+    <message><source>Closed</source><translation>闭合</translation></message>
+    <message><source>Detector: %1</source><translation>探测器：%1</translation></message>
+    <message><source>S/N: %1 · Model: %2 · SDK: %3</source><translation>序列号：%1 · 型号：%2 · SDK：%3</translation></message>
+    <message><source>PLC: Sim</source><translation>PLC: 模拟</translation></message>
+    <message><source>PLC: Offline</source><translation>PLC: 离线</translation></message>
+    <message><source>PLC: Interlock</source><translation>PLC: 联锁阻断</translation></message>
+    <message><source>PLC: Moving</source><translation>PLC: 运动</translation></message>
+    <message><source>PLC: Ready</source><translation>PLC: 就绪</translation></message>
+    <message><source>PLC: Reconnecting</source><translation>PLC: 重连中</translation></message>
+    <message><source>Motion PLC (%1) — Click to open Device Management</source><translation>运动控制 PLC（%1）— 点击打开设备管理页</translation></message>
+    <message><source>Source: Offline</source><translation>射线源: 离线</translation></message>
+    <message><source>Source: X-RAY ON (%1 kV)</source><translation>射线源: 出束 (%1 kV)</translation></message>
+    <message><source>Source: Fault</source><translation>射线源: 故障</translation></message>
+    <message><source>Source: Sim</source><translation>射线源: 模拟</translation></message>
+    <message><source>Source: Ready</source><translation>射线源: 就绪</translation></message>
+    <message><source>X-Ray Source (%1) — Click to open Device Management</source><translation>射线源（%1）— 点击打开设备管理页</translation></message>
+    <message><source>Detector: Offline</source><translation>探测器: 离线</translation></message>
+    <message><source>Detector: Acquiring</source><translation>探测器: 采集中</translation></message>
+    <message><source>Detector: Calibrating</source><translation>探测器: 校正中</translation></message>
+    <message><source>Detector: Sim</source><translation>探测器: 模拟</translation></message>
+    <message><source>Detector: Ready</source><translation>探测器: 就绪</translation></message>
+    <message><source>Detector (%1) — Click to open Device Management</source><translation>探测器（%1）— 点击打开设备管理页</translation></message>
+    <message><source>CT Init</source><translation>CT 初始化</translation></message>
+    <message><source>Initializing CT axes concurrently (DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 @ 10 mm/s)...</source><translation>正在四轴并发执行 CT 初始化（DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04，10 mm/s）...</translation></message>
+    <message><source>CT position initialization completed</source><translation>CT 初始化定位已完成</translation></message>
+    <message><source>CT 初始化</source><translation>CT 初始化</translation></message>
+    <message><source>四轴并发定位至 CT 初始位（DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04，速度 10 mm/s）</source><translation>四轴并发定位至 CT 初始位（DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04，速度 10 mm/s）</translation></message>
+    <message><source>SZ/DZ 同步</source><translation>SZ/DZ 同步</translation></message>
+    <message><source>解除同步</source><translation>解除同步</translation></message>
+    <message><source>故障复位</source><translation>故障复位</translation></message>
+    <message><source>限位</source><translation>限位</translation></message>
+    <message><source>离线</source><translation>离线</translation></message>
+    <message><source>+限位</source><translation>+限位</translation></message>
+    <message><source>-限位</source><translation>-限位</translation></message>
+    <message><source>±限位</source><translation>±限位</translation></message>
+    <message><source>正在并发初始化 CT 四轴（DZ/SZ/TX/DX @ 10 mm/s）...</source><translation>正在并发初始化 CT 四轴（DZ/SZ/TX/DX @ 10 mm/s）...</translation></message>
+    <message><source>CT 四轴初始化定位完成</source><translation>CT 四轴初始化定位完成</translation></message>
+    <message><source>正在建立 SZ/DZ 1:1 同步...</source><translation>正在建立 SZ/DZ 1:1 同步...</translation></message>
+    <message><source>正在解除 SZ/DZ 同步...</source><translation>正在解除 SZ/DZ 同步...</translation></message>
+    <message><source>SZ/DZ 同步已建立</source><translation>SZ/DZ 同步已建立</translation></message>
+    <message><source>SZ/DZ 同步已解除</source><translation>SZ/DZ 同步已解除</translation></message>
+    <message><source>正在执行运动公共故障复位...</source><translation>正在执行运动公共故障复位...</translation></message>
+    <message><source>运动故障复位完成</source><translation>运动故障复位完成</translation></message>
+    <message><source>Positioning filter wheel to %1...</source><translation>正在将滤波片切换至 %1...</translation></message>
+    <message><source>Filter positioned to %1</source><translation>滤波片已到位：%1</translation></message>
+    <message><source>Between Slots</source><translation>档位间</translation></message>
+    <message><source>Detector Calibration</source><translation>探测器校正</translation></message>
+    <message><source>One-Click Full Calibration</source><translation>一键全校正</translation></message>
+    <message><source>Idle · Ready for full or single-step calibration</source><translation>状态：空闲 · 可一键全校正或单项执行</translation></message>
+    <message><source>Run Offset (dark) -&gt; X-ray ON Gain + Defect -&gt; X-ray OFF -&gt; Enable all corrections</source><translation>依次执行暗场校正 → 自动开束增益/坏点校正 → 自动关束 → 自动启用全部校正</translation></message>
+    <message><source>Full Calibration (Offset + Gain + Defect)</source><translation>一键全校正（暗场 + 增益 + 坏点）</translation></message>
+    <message><source>Offset Calibration</source><translation>暗场校正</translation></message>
+    <message><source>Gain Calibration</source><translation>增益校正</translation></message>
+    <message><source>Defect Map Calibration</source><translation>坏点校正</translation></message>
+    <message><source>Confirm Flat-Field Calibration</source><translation>确认平场射线校正</translation></message>
+    <message><source>About to run: %1
+Active source setpoint: %2 kV · %3 µA.
+
+Please confirm the beam path is empty (no workpiece) and safety doors are closed.
+CTStudio will run dark phase -&gt; auto X-ray ON flat-field -&gt; auto X-ray OFF -&gt; enable corrections.
+Continue?</source><translation>即将执行：%1
+当前射线源设定参数：%2 kV · %3 µA。
+
+请确认视野内无工件且防护门已关闭。
+系统将自动完成：暗场采集 → 自动开束平场采集 → 自动关束 → 启用校正。
+是否继续？</translation></message>
+    <message><source>Running %1...</source><translation>正在执行 %1...</translation></message>
+    <message><source>%1 completed and corrections enabled</source><translation>%1 已完成并已自动启用校正</translation></message>
+    <message><source>Stage: %1 (%2 / %3)</source><translation>阶段：%1（%2 / %3）</translation></message>
+    <message><source>Startup Default Login Role</source><translation>启动时默认登录权限</translation></message>
+    <message><source>Select the initial role entered automatically when opening CTStudio</source><translation>选择每次打开 CTStudio 时默认进入的操作权限（仍支持随时手动锁屏与闲置自动锁屏）</translation></message>
+    <message><source>Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)</source><translation>下次启动 CTStudio 时自动生效的默认权限（仅工程师/管理员可修改；手动锁屏与闲置锁屏策略保持生效）</translation></message>
+        <message><source>Fixed-frame Preview</source><translation>定帧预览</translation></message>
+    <message><source>Run Recipe</source><translation>执行配方</translation></message>
+    <message><source>Warmup unavailable. Check source access and idle state.</source><translation>预热不可用，请检查射线源权限和空闲状态。</translation></message>
+    <message><source>Live preview · %1 frames</source><translation>实时预览 · %1 帧</translation></message>
+    <message><source>Continuous X-rays at %1 kV / %2 µA until stopped (Shift+F9). Start preview?</source><translation>将以 %1 kV / %2 µA 持续出束，按 Shift+F9 停止。启动实时预览？</translation></message>
+    <message><source>Simulated X-rays</source><translation>模拟出束</translation></message>
+    <message><source>Acquisition folder</source><translation>采集保存目录</translation></message>
+    <message><source>Year / DR or CT / Run</source><translation>年份 / DR 或 CT / 采集任务</translation></message>
+    <message><source>%1 GB free</source><translation>可用 %1 GB</translation></message>
+    <message><source>Acquisition formats</source><translation>采集格式</translation></message>
+    <message><source>Cannot create acquisition folders</source><translation>无法创建采集目录</translation></message>
+    <message><source>Workpiece</source><translation>工件名称</translation></message>
+    <message><source>TR start</source><translation>起始角度</translation></message>
+    <message><source>TR speed</source><translation>转台速度</translation></message>
+    <message><source>Direction</source><translation>旋转方向</translation></message>
+    <message><source>Save frame</source><translation>保存当前帧</translation></message>
+    <message><source>Record</source><translation>开始录制</translation></message>
+    <message><source>Stop recording</source><translation>停止录制</translation></message>
+    <message><source>No frame available or writer busy</source><translation>暂无可用帧或正在写入图像</translation></message>
+    <message><source>Open capture folder</source><translation>打开采集目录</translation></message>
+    <message><source>Retry export</source><translation>重新导出</translation></message>
+    <message><source>Choose interrupted export folder</source><translation>选择导出中断的任务文件夹</translation></message>
+    <message><source>Export failed</source><translation>导出失败</translation></message>
+    <message><source>Save Queue</source><translation>保存队列</translation></message>
+    <message><source>Waiting</source><translation>等待中</translation></message>
+    <message><source>Writing</source><translation>写入中</translation></message>
+    <message><source>Saved</source><translation>已保存</translation></message>
+    <message><source>Save Failed</source><translation>保存失败</translation></message>
+    <message><source>Incomplete</source><translation>未完成</translation></message>
+    <message><source>Task</source><translation>任务</translation></message>
+    <message><source>Type</source><translation>类型</translation></message>
+    <message><source>Seq</source><translation>序号</translation></message>
+    <message><source>Angle</source><translation>角度</translation></message>
+    <message><source>Task or file name</source><translation>任务或文件名</translation></message>
+    <message><source>All types</source><translation>全部类型</translation></message>
+    <message><source>All statuses</source><translation>全部状态</translation></message>
+    <message><source>Open Folder</source><translation>打开目录</translation></message>
+    <message><source>Retry Failed</source><translation>重试失败项</translation></message>
+    <message><source>Clear Completed</source><translation>清除已完成</translation></message>
+    <message><source>Copy Path</source><translation>复制路径</translation></message>
+    <message><source>Retry This Task</source><translation>重试该任务</translation></message>
+    <message><source>Change Folder &amp; Retry</source><translation>更换目录并重试</translation></message>
+    <message><source>Select Save Root Directory</source><translation>选择保存根目录</translation></message>
+    <message><source>Free %1</source><translation>可用 %1</translation></message>
+    <message><source>Disk unavailable</source><translation>磁盘不可用</translation></message>
+    <message><source>Cache %p%</source><translation>缓存 %p%</translation></message>
+    <message><source>    Failed %1</source><translation>    保存失败 %1</translation></message>
+    <message><source>    Cache warning</source><translation>    缓存预警</translation></message>
+    <message><source>%1 / %2    Pending %3    %4/s    ETA %5%6</source><translation>%1 / %2    待保存 %3    %4/s    剩余 %5%6</translation></message>
+    <message><source>Image save failed; please retry in Save Queue</source><translation>图像保存失败，请在保存队列中重试</translation></message>
+    <message><source>Save cache nearly full</source><translation>保存缓存即将耗尽</translation></message>
+    <message><source>Save cache reached 80%</source><translation>保存缓存已达 80%</translation></message>
+    <message><source>Image save cache</source><translation>图像保存缓存</translation></message>
+    <message><source>Allocated on demand with dynamic system memory reserve (1-16 GiB)</source><translation>按需分配，动态预留系统内存（1–16 GiB）</translation></message>
+    <message><source>Source: Stale</source><translation>射线源: 过期</translation></message>
+    <message><source>Source: Unknown</source><translation>射线源: 未知</translation></message>
+    <message><source>Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry</source><translation>已阻止不安全退出：硬件停止未获确认，请核查告警并重试</translation></message>
+    <message><source>Directory Unavailable</source><translation>目录不可用</translation></message>
+    <message><source>Directory does not exist: %1</source><translation>目录不存在：%1</translation></message>
+    <message><source>Shortcut conflict, cannot save: %1</source><translation>快捷键冲突，无法保存：%1</translation></message>
+    <message><source>Shortcut Conflict</source><translation>快捷键冲突</translation></message>
+    <message><source>Shortcut conflicts or overlaps with reserved shortcuts. Please adjust before saving:
+
+%1</source><translation>存在快捷键冲突或与保留快捷键重叠，请调整后再保存：
+
+%1</translation></message>
+    <message><source>Shortcut conflict: %1</source><translation>快捷键冲突：%1</translation></message>
+    <message><source>Not connected to command registry</source><translation>未连接到命令注册表</translation></message>
+    <message><source>Open Device Management...</source><translation>打开设备管理中心…</translation></message>
+    <message><source>Deployment configuration is managed centrally in Device Management Center (read-only view here).</source><translation>部署配置已统一收口至“设备管理中心”管理（此处仅作只读显示与诊断）。</translation></message>
+    <message><source>S300 Operation Active</source><translation>S300 操作进行中</translation></message>
+    <message><source>An S300 beam or maintenance operation is currently in progress.
+Close this window while keeping the operation active? (You can stop beam anytime via F12.)</source><translation>当前有 S300 出束或维护流程正在运行。
+是否隐藏窗口并保持后台继续执行？（随时可按 F12 紧急关束。）</translation></message>
+    <message><source>4343HE Operation Active</source><translation>4343HE 操作进行中</translation></message>
+    <message><source>A detector calibration or background operation is currently running.
+Hide this window while the operation continues?</source><translation>当前有探测器校准或后台操作正在运行。
+是否隐藏窗口并保持后台继续执行？</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>
@@ -3492,5 +4828,8 @@ Motion status: %2</source>
     <message><source>RL 迭代次数</source><translation>RL 迭代次数</translation></message>
     <message><source>噪声方差 / 正则系数</source><translation>噪声方差 / 正则系数</translation></message>
     <message><source>外部 PSF 图像</source><translation>外部 PSF 图像</translation></message>
+    <message><source>4343HE Grab</source><translation>4343HE 直采</translation></message>
+    <message><source>4343HE Live</source><translation>4343HE 实时预览</translation></message>
+    <message><source>Detector Direct</source><translation>探测器直采</translation></message>
 </context>
 </TS>

@@ -1,3 +1,4 @@
+#include "ImageSaveService.h"
 #include "AcquisitionService.h"
 #include "AutoExposureSession.h"
 
@@ -8,6 +9,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QTemporaryDir>
+#include <QStorageInfo>
 
 #include <algorithm>
 #include <atomic>
@@ -360,6 +363,173 @@ bool recipeFromJson(const QJsonObject &obj, ScanRecipe *out, std::string *errOut
     return true;
 }
 
+struct ArchiveResult {
+    std::mutex mutex;
+    std::condition_variable cv;
+    RunSummary summary;
+    bool ready = false;
+    void publish(RunSummary result) {
+        {
+            std::lock_guard lock(mutex);
+            summary = std::move(result);
+            ready = true;
+        }
+        cv.notify_all();
+    }
+};
+
+// Only the lane worker touches the archive after the first image is queued.
+struct QueuedStore {
+    struct State {
+        RunStore raw{4ULL * 1024 * 1024};
+        std::atomic<quint64> committed{0};
+        QString redirect, destination;
+        CaptureOptions options;
+        bool ct = false;
+        QString relocate(const QString &root) {
+            if (root.isEmpty() || root == redirect)
+                return {};
+            auto opt = options;
+            opt.root = root;
+            auto dir = opt.create(ct, "Recovered");
+            if (dir.isEmpty())
+                return "新目录不可写";
+            QTemporaryDir stage(dir + "/.capture-XXXXXX");
+            if (!stage.isValid())
+                return "无法新建暂存目录";
+            const auto source = raw.currentRunDirectory();
+            auto target = std::filesystem::path(stage.path().toStdWString()) / "runs" / source.filename();
+            std::error_code ec;
+            std::filesystem::create_directories(target.parent_path(), ec);
+            if (!ec)
+                std::filesystem::copy(source, target,
+                                      std::filesystem::copy_options::recursive |
+                                          std::filesystem::copy_options::skip_symlinks,
+                                      ec);
+            if (ec)
+                return "无法复制已提交分块，请检查原目录及剩余空间";
+            stage.setAutoRemove(false);
+            raw.relocateToCopy(target);
+            redirect = root;
+            destination = dir;
+            return {};
+        }
+    };
+    std::shared_ptr<State> state = std::make_shared<State>();
+    QString key, initialDestination;
+    int group = 1;
+    quint64 lines = 0;
+    std::filesystem::path directory;
+    bool queued = false;
+    bool pressure = false;
+    quint64 boundaryBytes = 0, previousBytes = 0;
+    bool needsPause() {
+        if (!queued)
+            return false;
+        // Evaluate the next complete projection/slice against current capacity.
+        // Pause/resume journal events carry no pixels and cannot re-arm a pause.
+        bool pause = !ImageSaveService::instance().canFit(boundaryBytes);
+        previousBytes = boundaryBytes;
+        boundaryBytes = 0;
+        pressure = false;
+        return pause;
+    }
+    ErrorInfo continuousGate() const {
+        if (queued && pressure)
+            return ErrorInfo::make(ErrorCategory::Storage, "Capture", "cache",
+                                   "保存缓存接近上限，已停止连续采集");
+        return check();
+    }
+    QueuedStore(const std::string &id, const CaptureOptions &opt, const ScanRecipe &r)
+        : key(QString::fromStdString(id)) {
+        state->options = opt;
+        state->ct = r.kind == ScanKind::AreaStepCT || r.kind == ScanKind::AreaContinuousCT ||
+                    r.kind == ScanKind::LineCT;
+        group = std::max(1, int(r.kind == ScanKind::AreaDR       ? r.averageFrames
+                                : r.kind == ScanKind::AreaStepCT ? r.framesPerProjection
+                                                                 : 1));
+        queued = !opt.root.isEmpty();
+    }
+    std::filesystem::path currentRunDirectory() const { return directory; }
+    quint64 committedSampleCount() const {
+        return queued ? state->committed.load() : state->raw.committedSampleCount();
+    }
+    ErrorInfo check() const {
+        if (queued && ImageSaveService::instance().failed(key))
+            return ErrorInfo::make(ErrorCategory::Storage, "Capture", "write", "保存失败，请在保存队列重试");
+        return {};
+    }
+    ErrorInfo flushAndCommitChunk() { return queued ? check() : state->raw.flushAndCommitChunk(); }
+    template <typename F> ErrorInfo push(quint64 bytes, F fn, SaveRow row = {}) {
+        if (!queued)
+            return fn(state->raw);
+        auto &q = ImageSaveService::instance();
+        auto work = [st = state, bytes, fn = std::move(fn)](QString root) {
+            if (auto e = st->relocate(root); !e.isEmpty())
+                return e;
+            auto result = fn(st->raw);
+            if (result.ok())
+                result = st->raw.flushAndCommitChunk();
+            if (!result.ok()) {
+                st->raw.rollbackUncommitted();
+                return QString::fromStdString(result.message);
+            }
+            st->committed = st->raw.committedSampleCount();
+            ImageSaveService::instance().accountWrite(bytes);
+            return QString();
+        };
+        if (!q.submit(key, bytes, std::move(work), row))
+            return ErrorInfo::make(ErrorCategory::Storage, "Capture", "cache",
+                                   "图像缓存不足或写盘失败，采集未完成");
+        if (bytes) {
+            boundaryBytes += bytes;
+            pressure = !q.canFit(bytes * quint64(group));
+        }
+        return {};
+    }
+    std::optional<DetectorImageMap> imageMap;
+    ErrorInfo appendFrame(const ImageFrame &f) {
+        if(imageMap && *imageMap!=f.imageMap)
+            return ErrorInfo::make(ErrorCategory::Storage,"D4343","imageMap","投影方向或选区发生变化");
+        imageMap=f.imageMap;
+        SaveRow row;
+        const auto bytes = f.pixels ? f.pixels->size() * 2 : 0;
+        if (f.identity.sequence % group == 0) {
+            row.sequence = f.identity.sequence / group;
+            row.bytes = bytes;
+            row.type = state->ct ? "CT" : "DR";
+            row.path = initialDestination + (state->ct ? "/Projections/Proj_" : "/DR_") +
+                       QString::number(row.sequence).rightJustified(6, '0') + "." +
+                       (state->ct ? state->options.ct : state->options.dr);
+            if (f.association.actualAngleDeg)
+                row.angle = QString::number(*f.association.actualAngleDeg, 'f', 4) + "°";
+        }
+        auto saved=f;
+        saved.previewSource.reset();
+        return push(bytes, [saved=std::move(saved)](RunStore &r) { return r.appendFrame(saved); }, row);
+    }
+    ErrorInfo appendLineBlock(const LineBlock &b) {
+        return push((b.pixels ? b.pixels->size() * 2 : 0) +
+                        b.perLineAssociation.size() * sizeof(LineSampleMeta),
+                    [b](RunStore &r) { return r.appendLineBlock(b); });
+    }
+    ErrorInfo writeDerivedArtifact(const DerivedImageArtifact &art) {
+        SaveRow row;
+        if (art.artifactName != "averaged-dr") {
+            row.sequence = ++lines;
+            row.type = state->ct ? "CT" : "DR";
+            row.bytes = art.pixels.size() * 2;
+            row.path = initialDestination + "/" + QString::fromStdString(art.artifactName) + "." +
+                       (state->ct ? state->options.ct : state->options.dr);
+        }
+        return push(art.pixels.size() * 2, [art](RunStore &r) { return r.writeDerivedArtifact(art); }, row);
+    }
+    ErrorInfo recordEvent(std::string name, std::string message) {
+        if (name == "RunCreated")
+            return state->raw.recordEvent(name, message);
+        return push(0, [name, message](RunStore &r) { return r.recordEvent(name, message); });
+    }
+};
 } // namespace
 
 struct AcquisitionService::Impl {
@@ -371,6 +541,7 @@ struct AcquisitionService::Impl {
     std::condition_variable runCv;
     std::condition_variable pauseCv;
 
+    PreviewWriter writer;
     std::filesystem::path defaultRoot;
     std::uint64_t runSeq = 0;
     std::map<std::string, ScanRecipe> approvedById;
@@ -378,7 +549,11 @@ struct AcquisitionService::Impl {
     std::string approvedCatalogError;
     std::atomic<bool> injectCatalogWriteFail{false};
     std::vector<RunSummary> history;
+    std::map<std::string,std::shared_ptr<ArchiveResult>> archives;
+    std::atomic<bool> cachePaused{false};
+    std::atomic<quint64> resumeBytes{0};
     std::optional<RunSummary> currentRun;
+    std::optional<DeviceLease> currentRunLease;
     std::optional<PreviewImagePacket> latestPreview;
 
     std::atomic<bool> abortRequested{false};
@@ -386,10 +561,16 @@ struct AcquisitionService::Impl {
     std::string abortReason;
     ErrorInfo injectedAbortError;
     std::atomic<bool> injectDiskFail{false};
+    std::atomic<int> simulatedOffAckDelayMs{0};
 
     std::mutex workerMutex;
     std::thread worker;
+    std::mutex cancelMutex;
+    std::atomic<bool> cancelInFlight{false};
+    std::thread cancelWorker;
     std::function<void()> onStateChanged;
+    std::function<void()> beforeBeamOnSubmitHookForTest;
+    std::function<void()> beforeRunFinalizeHookForTest;
     std::unique_ptr<AutoExposureSession> aeos;
 
     // Cached disk space check for non-blocking UI preflight queries
@@ -631,14 +812,12 @@ struct AcquisitionService::Impl {
                     "配方准直开口与 COL600 当前实际开口不一致，请先调整光阑并复核校准（R11）");
             }
         } else {
-            if (devices.filterChanger() != nullptr &&
-                recipe.filterSlot != fltSnap.actualSlot) {
+            if (devices.filterChanger() != nullptr && fltSnap.faulted) {
                 return ErrorInfo::make(
-                    ErrorCategory::NotReady, "FILTER300", "RecipeFilterMismatch",
-                    "配方滤波片档位（#" + std::to_string(recipe.filterSlot) +
-                        "）与 FILTER300 当前实际档位（#" +
-                        std::to_string(fltSnap.actualSlot) +
-                        "）不一致，请先切换滤片并复核校准（R11）");
+                    ErrorCategory::HardwareFault, "FILTER300", "FilterFault",
+                    fltSnap.lastError.message.empty()
+                        ? "FILTER300 滤波片机构存在未复位故障，请先复位（R11）"
+                        : fltSnap.lastError.message);
             }
         }
         return ErrorInfo::none();
@@ -672,8 +851,34 @@ struct AcquisitionService::Impl {
         return oss.str();
     }
 
-    ErrorInfo verifyLiveXRayGate(IXRaySource *src) {
-        const auto gate = devices.checkRuntimeSafetyGate();
+    ErrorInfo requestBeamOnGuarded(IXRaySource *src,
+                                   const DeviceLease &lease,
+                                   const CommandRequest &sreq) {
+        if (abortRequested.load()) return ErrorInfo::none();
+        if (const auto leaseErr = devices.verifyLeaseActive(lease, /*requireXRay=*/true); !leaseErr.ok()) {
+            return abortRequested.load() ? ErrorInfo::none() : leaseErr;
+        }
+        std::function<void()> preSubmitHook;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            preSubmitHook = beforeBeamOnSubmitHookForTest;
+        }
+        if (preSubmitHook) {
+            preSubmitHook();
+        }
+        if (!src) {
+            return ErrorInfo::make(ErrorCategory::NotReady, "SOURCE", "requestXRayOn", "活动源为空");
+        }
+        if (const auto on = src->requestXRayOn(sreq); !on.ok()) {
+            return on.error;
+        }
+        return ErrorInfo::none();
+    }
+
+    ErrorInfo verifyLiveXRayGate(IXRaySource *src, bool triggerEmergencyOnFail = true) {
+        const auto gate = triggerEmergencyOnFail
+                              ? devices.checkRuntimeSafetyGate()
+                              : devices.evaluateRuntimeSafetyGate();
         if (!gate.ok()) return gate;
         if (!src) {
             return ErrorInfo::make(ErrorCategory::NotReady, "SOURCE",
@@ -694,12 +899,12 @@ struct AcquisitionService::Impl {
     }
 
     void executeRunThread(ScanRecipe frozenRecipe, std::string runId,
-                          DeviceLease lease) {
+                          DeviceLease lease, bool live, CaptureOptions output) {
         const bool persistFormal =
             (frozenRecipe.kind != ScanKind::AreaPreview || frozenRecipe.savePreviewData);
-        const std::filesystem::path projRoot =
+        std::filesystem::path projRoot =
             frozenRecipe.projectRoot.empty() ? defaultRoot : frozenRecipe.projectRoot;
-        const std::uint64_t planned = calcPlannedSamples(frozenRecipe);
+        const std::uint64_t planned = live ? 0 : calcPlannedSamples(frozenRecipe);
 
         auto *src = devices.source(pairSource(frozenRecipe.pair));
         auto *det = devices.detector(pairDetector(frozenRecipe.pair));
@@ -710,8 +915,11 @@ struct AcquisitionService::Impl {
         const auto cal = catalog.calibration(frozenRecipe.pair, prof.calibrationVersion)
                              .value_or(CalibrationRecord{});
 
-        RunStore store(4ULL * 1024ULL * 1024ULL);
-        store.injectWriteFailure(injectDiskFail.load());
+        QString destination;
+        std::unique_ptr<QTemporaryDir> staging;
+        ScanGeometry geometry;
+        QueuedStore store(runId,output,frozenRecipe);
+        store.state->raw.injectWriteFailure(injectDiskFail.load());
 
         const bool needMotion =
             (frozenRecipe.kind != ScanKind::AreaDR &&
@@ -719,10 +927,34 @@ struct AcquisitionService::Impl {
 
         ErrorInfo runErr;
         if (persistFormal) {
+            const auto srcSnap = src ? src->snapshot() : SourceSnapshot{};
+            const auto detSnap = det ? det->snapshot() : DetectorSnapshot{};
+            const auto motSnap = mot ? mot->snapshot() : MotionSnapshot{};
+            const bool ct = frozenRecipe.kind == ScanKind::AreaStepCT ||
+                            frozenRecipe.kind == ScanKind::AreaContinuousCT;
+            // N1 / N2: Compute ONE frozen ScanGeometry for both RunStore geometry.json and export!
+            if (mot && det) {
+                if (frozenRecipe.pair == PairId::P300_AREA ||
+                    (frozenRecipe.pair == PairId::P600_AREA && motSnap.identity.simulated)) {
+                    geometry = ScanGeometry::from(motSnap, detSnap);
+                } else if (frozenRecipe.pair == PairId::P600_AREA && ct) {
+                    runErr = ErrorInfo::make(
+                        ErrorCategory::CapabilityUnsupported, "P600_AREA", "geometry",
+                        "实机 P600 面阵 CT 尚未标定专属 TY/DY 零点偏移，禁止沿用 S300 偏移（N1）");
+                }
+            }
+            GeometryConfig frozenGeom = geom;
+            if (geometry.valid()) {
+                frozenGeom.sodMm = geometry.sod;
+                frozenGeom.sddMm = geometry.sdd;
+                frozenGeom.pixelPitchHorizMm = geometry.pitchX;
+                frozenGeom.pixelPitchVertMm = geometry.pitchY;
+                frozenGeom.calibratedAndVerified = true;
+            }
             RunSessionSnapshotInfo snaps{
-                src ? src->snapshot() : SourceSnapshot{},
-                det ? det->snapshot() : DetectorSnapshot{},
-                mot ? mot->snapshot() : MotionSnapshot{},
+                srcSnap,
+                detSnap,
+                motSnap,
                 devices.collimator() ? devices.collimator()->snapshot()
                                      : CollimatorSnapshot{},
                 devices.filterChanger() ? devices.filterChanger()->snapshot()
@@ -730,9 +962,24 @@ struct AcquisitionService::Impl {
                 devices.safetyMonitor() ? devices.safetyMonitor()->snapshot()
                                         : InterlockSnapshot{},
                 prof,
-                geom,
+                frozenGeom,
                 cal};
-            runErr = store.createRun(projRoot, runId, frozenRecipe, snaps, planned);
+            if (runErr.ok() && !output.root.isEmpty()) {
+                destination = output.create(ct || frozenRecipe.kind == ScanKind::LineCT,
+                                            output.part.isEmpty()?QString::fromStdString(frozenRecipe.name):output.part);
+                if (!destination.isEmpty()) {
+                    staging = std::make_unique<QTemporaryDir>(destination + "/.capture-XXXXXX");
+                    staging->setAutoRemove(false);
+                }
+                if (!staging || !staging->isValid())
+                    runErr = ErrorInfo::make(ErrorCategory::Storage,"Capture","create","无法创建采集目录");
+                else projRoot = staging->path().toStdWString();
+                if (runErr.ok() && ct && !geometry.valid())
+                    runErr = ErrorInfo::make(ErrorCategory::NotReady,"Capture","geometry","未确认有效的 TY/DY 标定和探测器模式");
+            }
+            if (runErr.ok()) runErr = store.state->raw.createRun(projRoot, runId, frozenRecipe, snaps, planned);
+            store.directory=store.state->raw.currentRunDirectory();
+            store.initialDestination=store.state->destination=destination;
             if (!runErr.ok()) {
                 finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
                           runErr.message, runErr, lease.leaseId, store, false, false);
@@ -783,12 +1030,45 @@ struct AcquisitionService::Impl {
                           store, persistFormal, false);
                 return;
             }
-            if (!src->snapshot().startupCompleted) {
+            if (!abortRequested.load() && !src->snapshot().startupCompleted) {
                 CommandRequest prepReq{devices.nextCommandId(),
                                        toString(pairSource(frozenRecipe.pair)),
                                        runId, lease};
                 const auto prepRes = src->prepare(prepReq);
                 if (!prepRes.ok()) {
+                    devices.forceSystemStateForCoordinator(SystemState::Stopping, lease.leaseId);
+                    const auto offRes = src->requestXRayOff(devices.nextCommandId());
+                    const bool offConfirmed = offRes.ok() && src->snapshot().confirmedXRayOff();
+                    if (!offConfirmed) {
+                        (void)devices.manualXRayOffAll();
+                    }
+                    const bool lockFault = !offConfirmed;
+                    if (lockFault) {
+                        const ErrorInfo stopErr = ErrorInfo::make(
+                            ErrorCategory::Interlock,
+                            toString(pairSource(frozenRecipe.pair)),
+                            "PrepareStopVerifyXRayOff",
+                            "源预热/准备失败后未能确认安全关束，系统已锁存 FaultLocked（R03）",
+                            903, true);
+                        alarms.raiseAlarm(AlarmSeverity::Critical,
+                                          stopErr.deviceId, runId, 0,
+                                          stopErr.nativeCode, stopErr.message);
+                        finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
+                                  stopErr.message, stopErr, lease.leaseId,
+                                  store, persistFormal, true);
+                        return;
+                    }
+                    if (abortRequested.load()) {
+                        std::string why;
+                        {
+                            std::lock_guard<std::mutex> lock(mutex);
+                            why = abortReason.empty() ? "操作员在预热阶段中止扫描" : abortReason;
+                        }
+                        finishRun(runId, RunState::Aborted, {planned, std::nullopt, 0, 0, 0},
+                                  why, ErrorInfo::none(), lease.leaseId,
+                                  store, persistFormal, false);
+                        return;
+                    }
                     finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
                               prepRes.error.message, prepRes.error, lease.leaseId,
                               store, persistFormal, false);
@@ -800,7 +1080,7 @@ struct AcquisitionService::Impl {
         // Dispatch by workflow
         RunCounts counts{};
         counts.plannedSamples = planned;
-        devices.forceSystemStateForCoordinator(SystemState::Acquiring);
+        devices.forceSystemStateForCoordinator(SystemState::Acquiring, lease.leaseId);
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (currentRun) currentRun->state = RunState::Running;
@@ -832,23 +1112,101 @@ struct AcquisitionService::Impl {
         }
 
         // Always stop detector, motion, and X-Ray AND verify all 3 stop feedbacks (R03)!
-        devices.forceSystemStateForCoordinator(SystemState::Stopping);
-        const auto detStopRes =
-            det ? det->stop(devices.nextCommandId()) : CommandResult::success();
-        const bool checkMotionStop =
-            mot != nullptr &&
+        devices.forceSystemStateForCoordinator(SystemState::Stopping, lease.leaseId);
+        const auto stopStart = SteadyClock::now();
+        const auto role = devices.currentRole();
+        const auto sourceName = toString(pairSource(frozenRecipe.pair));
+        const auto detectorName = toString(pairDetector(frozenRecipe.pair));
+        const auto offId = devices.nextCommandId();
+        const auto detId = devices.nextCommandId();
+        auto auditStop = [&](const std::string &name, std::uint64_t id, const std::string &action,
+                             std::string detail, bool ok = true) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                SteadyClock::now() - stopStart).count();
+            alarms.recordAudit(role, "RunStop", name, runId, id, action,
+                               "elapsedMs=" + std::to_string(ms) + " " + detail, ok);
+        };
+        auto unknown = [](const std::string &device) {
+            return CommandResult::failed(ErrorInfo::make(ErrorCategory::Unknown, device,
+                "stop", "停止状态未知，设备停止调用异常", 0, true));
+        };
+        std::future<CommandResult> beam;
+        CommandResult offRes;
+        if (src) {
+            try {
+                beam = src->beginXRayOff(offId);
+                const auto delay = std::chrono::milliseconds(simulatedOffAckDelayMs.load());
+                if (delay.count() && src->snapshot().identity.simulated) {
+                    beam = std::async(std::launch::async,
+                        [pending = std::move(beam), deadline = stopStart + delay]() mutable {
+                            auto result = pending.get();
+                            std::this_thread::sleep_until(deadline);
+                            return result;
+                        });
+                }
+            }
+            catch (...) { offRes = unknown(sourceName); }
+        }
+        writer.reset();
+        const auto beforeStop = det ? det->snapshot() : DetectorSnapshot{};
+        const bool checkMotionStop = mot &&
             (needMotion || mot->snapshot().connection == ConnectionState::Connected);
-        const auto motStopRes =
-            checkMotionStop ? mot->stopAll(false) : CommandResult::success();
-        const auto offRes = src ? src->requestXRayOff(devices.nextCommandId())
-                                : CommandResult::success();
-
-        const bool srcOffConfirmed =
-            !src || (offRes.ok() && src->snapshot().confirmedXRayOff());
-        const bool detStopConfirmed =
-            !det || (detStopRes.ok() && !det->snapshot().acquiring);
+        auto stopDetector = [&] {
+            if (!det) return CommandResult::success();
+            try { return det->stop(detId); }
+            catch (...) { return unknown(detectorName); }
+        };
+        auto stopMotion = [&] {
+            if (!checkMotionStop) return CommandResult::success();
+            try { return mot->stopAll(false); }
+            catch (...) { return unknown("MOTION"); }
+        };
+        // Dispatch both stops before waiting for any device. Never detach a worker
+        // holding a lease; if thread allocation fails, still issue the stop inline.
+        std::future<CommandResult> detectorStop, motionStop;
+        try { detectorStop = std::async(std::launch::async, stopDetector); } catch (...) {}
+        try { motionStop = std::async(std::launch::async, stopMotion); } catch (...) {}
+        std::string reason;
+        {
+            std::lock_guard lock(mutex);
+            reason = abortReason.empty() ? "run end" : abortReason;
+        }
+        auditStop(sourceName, offId, "XrayOffRequested", reason);
+        auditStop(detectorName, detId, "DetectorStopRequested", reason);
+        const auto detStopRes = detectorStop.valid() ? detectorStop.get() : stopDetector();
+        const auto afterStop = det ? det->snapshot() : DetectorSnapshot{};
+        const bool detStopConfirmed = !det || (detStopRes.ok() && !afterStop.acquiring &&
+            !afterStop.calibrating && afterStop.connection == ConnectionState::Connected &&
+            afterStop.quality == DataQuality::Fresh);
+        const auto &original = !beforeStop.lastError.ok() ? beforeStop.lastError : afterStop.lastError;
+        if (det && (!original.ok() || !detStopConfirmed)) {
+            const auto &err = !original.ok() ? original : detStopRes.error;
+            if (!err.ok()) {
+                auditStop(detectorName, detId, "DetectorFirstError",
+                          err.operation + " native=" + std::to_string(err.nativeCode) + " " + err.message, false);
+                if (runErr.ok() && (!detStopConfirmed || err.category == ErrorCategory::Storage))
+                    runErr = err;
+            }
+        }
+        auditStop(detectorName, detId, "DetectorStopConfirmed",
+                  "sequence=" + std::to_string(afterStop.lastFrameSequence) +
+                  " queued=" + std::to_string(beforeStop.queuedItems) + "/" +
+                  std::to_string(beforeStop.activeConfig.maxQueueItems) +
+                  " bytes=" + std::to_string(beforeStop.queuedBytes) +
+                  " peak=" + std::to_string(afterStop.peakQueuedItems) +
+                  " dropped=" + std::to_string(afterStop.droppedCount) +
+                  " " + detStopRes.error.message, detStopConfirmed);
+        const auto motStopRes = motionStop.valid() ? motionStop.get() : stopMotion();
         const bool motStopConfirmed =
             !checkMotionStop || (motStopRes.ok() && mot->snapshot().allAxesStopped());
+        if (beam.valid()) {
+            try { offRes = beam.get(); }
+            catch (...) { offRes = unknown(sourceName); }
+        }
+        const bool srcOffConfirmed =
+            !src || ((offRes.ok() || offRes.error.category == ErrorCategory::PermissionDenied) &&
+                     src->snapshot().confirmedXRayOff());
+        auditStop(sourceName, offId, "XrayOffConfirmed", offRes.error.message, srcOffConfirmed);
 
         ErrorInfo stopVerifyErr;
         if (!srcOffConfirmed) {
@@ -901,14 +1259,34 @@ struct AcquisitionService::Impl {
             return;
         }
 
-        if (abortRequested.load()) {
-            std::string why;
-            ErrorInfo abErr;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                why = abortReason.empty() ? "Aborted" : abortReason;
-                abErr = injectedAbortError;
-            }
+        std::function<void()> preFinalizeHook;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            preFinalizeHook = beforeRunFinalizeHookForTest;
+        }
+        if (preFinalizeHook) {
+            preFinalizeHook();
+        }
+
+        // Snapshot abort flag, reason, and injected emergency error atomically under mutex
+        // so concurrent emergencyStopAll() callbacks never race with finalization (PR #10 R10 P1).
+        bool snappedAbort = false;
+        std::string snappedAbortReason;
+        ErrorInfo snappedAbortErr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            snappedAbort = abortRequested.load();
+            snappedAbortReason = abortReason;
+            snappedAbortErr = injectedAbortError;
+        }
+
+        if (snappedAbort || !snappedAbortErr.ok()) {
+            std::string why = snappedAbortReason.empty()
+                                  ? (snappedAbortErr.ok() ? std::string("Aborted")
+                                                          : snappedAbortErr.message)
+                                  : snappedAbortReason;
+            ErrorInfo abErr = snappedAbortErr;
+            if (abErr.ok() && runErr.category == ErrorCategory::Storage) abErr = runErr;
             const RunState term = abErr.ok() ? RunState::Aborted : RunState::Failed;
             finishRun(runId, term, counts, why, abErr.ok() ? runErr : abErr,
                       lease.leaseId, store, persistFormal, false);
@@ -916,17 +1294,114 @@ struct AcquisitionService::Impl {
         }
 
         if (!runErr.ok()) {
-            finishRun(runId, RunState::Failed, counts, runErr.message, runErr,
-                      lease.leaseId, store, persistFormal, false);
+            const bool switchAbort =
+                runErr.deviceId == "SwitchingCoordinator" &&
+                (runErr.category == ErrorCategory::Busy ||
+                 runErr.category == ErrorCategory::LeaseConflict) &&
+                snappedAbortErr.ok() &&
+                devices.systemState() != SystemState::FaultLocked;
+            finishRun(runId, switchAbort ? RunState::Aborted : RunState::Failed,
+                      counts, runErr.message, runErr, lease.leaseId, store, persistFormal, false);
             return;
         }
 
         if (persistFormal) {
             counts.persistedSamples = store.committedSampleCount();
-            const auto finErr = store.finalizeCompleted(counts);
+            if(staging){
+                if(geometry.valid() && needMotion){
+                    const auto last=ScanGeometry::from(mot->snapshot(),det->snapshot());
+                    if (!last.valid() || std::abs(last.sod - geometry.sod) > 0.01 ||
+                        std::abs(last.sdd - geometry.sdd) > 0.01 || last.pitchX != geometry.pitchX ||
+                        last.pitchY != geometry.pitchY) {
+                        auto err = ErrorInfo::make(ErrorCategory::Storage, "Capture", "geometry",
+                                                   "扫描期间几何位置或探测器模式改变");
+                        finishRun(runId, RunState::Failed, counts, err.message, err, lease.leaseId, store,
+                                  true, false);
+                        return;
+                    }
+                }
+                writer.reset();
+                auto result = std::make_shared<ArchiveResult>();
+                RunSummary summary;
+                {
+                    std::lock_guard lock(mutex);
+                    summary = *currentRun;
+                    summary.state = RunState::Finalizing;
+                    summary.counts = counts;
+                    summary.runDirectory = destination.toStdWString();
+                    archives[runId] = result;
+                }
+                if(store.imageMap && store.imageMap->valid()) {
+                    geometry.image=*store.imageMap;
+                    if(geometry.image.turns%2)std::swap(geometry.pitchX,geometry.pitchY);
+                }
+                auto archive = [result, summary, st = store.state, key = store.key, frozenRecipe, geometry,
+                                stage = std::shared_ptr<QTemporaryDir>(std::move(staging)), sealed = false,
+                                attempted = false](QString root) mutable -> QString {
+                    auto &q = ImageSaveService::instance();
+                    auto &raw = st->raw;
+                    auto fail = [&](QString msg) {
+                        auto failed = summary;
+                        failed.state = RunState::Failed;
+                        failed.terminationReason = msg.toStdString();
+                        failed.terminalError = ErrorInfo::make(ErrorCategory::Storage, "Capture", "export",
+                                                               failed.terminationReason);
+                        result->publish(failed);
+                        return msg;
+                    };
+                    summary.counts.persistedSamples = raw.committedSampleCount();
+                    if (!sealed) {
+                        if (auto e = st->relocate(root); !e.isEmpty())
+                            return fail(e);
+                        const auto err = raw.finalizeCompleted(summary.counts);
+                        if (!err.ok())
+                            return fail(QString::fromStdString(err.message));
+                        sealed = true;
+                    }
+                    auto options = st->options;
+                    if (!root.isEmpty())
+                        options.root = root;
+                    if (attempted || (!root.isEmpty() && root != st->redirect)) {
+                        auto dir = options.create(st->ct, "Recovered");
+                        if (dir.isEmpty())
+                            return fail("无法创建恢复目录");
+                        st->destination = dir;
+                    }
+                    attempted = true;
+                    const auto path = QString::fromStdWString(raw.currentRunDirectory().wstring());
+                    auto error = exportCapture(path, st->destination, frozenRecipe, options, geometry,
+                                               summary.counts.receivedSamples, key);
+                    if (!error.isEmpty())
+                        return fail(error);
+                    if (st->redirect.isEmpty())
+                        stage->setAutoRemove(true);
+                    stage.reset();
+                    summary.runDirectory = st->destination.toStdWString();
+                    summary.state = RunState::Completed;
+                    summary.finishedAt = SystemClock::now();
+                    summary.terminationReason = "Completed";
+                    q.releaseDisk(key);
+                    result->publish(summary);
+                    return {};
+                };
+                ImageSaveService::instance().submit(store.key, 0, std::move(archive), {}, false, true);
+                devices.releaseLease(lease.leaseId, SystemState::Idle);
+                alarms.recordAudit(devices.currentRole(), "ScanRun", toString(devices.activePair()), runId, 0,
+                                   "Finalizing", "Capture stopped, saving images", true);
+                {
+                    std::lock_guard lock(mutex);
+                    history.push_back(summary);
+                    currentRun.reset();
+                    currentRunLease.reset();
+                }
+                runCv.notify_all();
+                notifyUi();
+                return;
+            }
+            const auto finErr = store.state->raw.finalizeCompleted(counts);
             if (!finErr.ok()) {
-                finishRun(runId, RunState::Failed, counts, finErr.message,
-                          finErr, lease.leaseId, store, persistFormal, false);
+                finishRun(runId, RunState::Failed, counts, finErr.message, finErr, lease.leaseId, store, true,
+                          false);
                 return;
             }
             counts.persistedSamples = store.committedSampleCount();
@@ -938,20 +1413,68 @@ struct AcquisitionService::Impl {
                   lease.leaseId, store, false, false);
     }
 
+    static void applyAreaDetectorModeAndCorrections(IDetector *det,
+                                                    DetectorConfigureParams &dcfg) {
+        if (!det) return;
+        const auto ds = det->snapshot();
+        dcfg.enableOffsetCorr = ds.activeConfig.enableOffsetCorr;
+        dcfg.enableGainCorr = ds.activeConfig.enableGainCorr;
+        dcfg.enableDefectCorr = ds.activeConfig.enableDefectCorr;
+        for (const auto &m : ds.capabilities.modes) {
+            if (m.modeId == dcfg.modeId) {
+                if (m.maxRateHz > 0.0 && dcfg.rateHz > m.maxRateHz) {
+                    dcfg.rateHz = m.maxRateHz;
+                }
+                if (m.minRateHz > 0.0 && dcfg.rateHz < m.minRateHz) {
+                    dcfg.rateHz = m.minRateHz;
+                }
+                break;
+            }
+        }
+    }
+
+    static int computeAreaPollTimeoutMs(double rateHz) {
+        return std::max<int>(
+            5000, static_cast<int>(std::ceil(3000.0 / std::max(0.1, rateHz))) + 2000);
+    }
+
+    std::optional<ImageFrame> pollFrameInterruptible(IDetector *det, int totalTimeoutMs) const {
+        const auto deadline = SteadyClock::now() + std::chrono::milliseconds(std::max(50, totalTimeoutMs));
+        while (!abortRequested.load()) {
+            const auto now = SteadyClock::now();
+            if (now >= deadline) break;
+            const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            const auto sliceMs = std::max<long long>(10, std::min<long long>(remMs, 50));
+            auto f = det->pollFrame(std::chrono::milliseconds(sliceMs));
+            const auto feedback = det->snapshot();
+            if (!feedback.lastError.ok() && !feedback.acquiring) return std::nullopt;
+            if (f.has_value()) return f;
+        }
+        return std::nullopt;
+    }
+
     // -----------------------------------------------------------------------
     // 8.2: Area DR & Preview
     // -----------------------------------------------------------------------
     ErrorInfo runAreaDr(const ScanRecipe &r, const std::string &runId,
                         const DeviceLease &lease, IXRaySource *src,
-                        IDetector *det, RunStore &store, bool persistFormal,
+                        IDetector *det, QueuedStore &store, bool persistFormal,
                         RunCounts &counts) {
         const std::uint32_t avgN =
             (r.kind == ScanKind::AreaDR) ? std::max<std::uint32_t>(1, r.averageFrames) : 1u;
         const std::uint64_t totalToGrab = counts.plannedSamples;
+        const auto modeSnapshot=det->snapshot();
+        double pitchX=0.139,pitchY=0.139;
+        for (const auto &mode:modeSnapshot.capabilities.modes)
+            if (mode.modeId==modeSnapshot.selectedModeId) {
+                pitchX*=mode.binX;pitchY*=mode.binY;
+            }
         DetectorConfigureParams dcfg;
         dcfg.modeId = r.detectorModeId;
         dcfg.trigger = TriggerMode::FreeRunning;
         dcfg.rateHz = r.rateHz;
+        dcfg.areaReceiveQueue = true;
+        applyAreaDetectorModeAndCorrections(det, dcfg);
         dcfg.targetCount = totalToGrab;
         dcfg.policy = (r.kind == ScanKind::AreaPreview && !persistFormal)
                           ? QueuePolicy::LatestPreview
@@ -963,11 +1486,18 @@ struct AcquisitionService::Impl {
 
         CommandRequest sreq{devices.nextCommandId(),
                             toString(pairSource(r.pair)), runId, lease};
-        if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
+        if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
+        if (abortRequested.load()) return ErrorInfo::none();
         if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
         const auto epoch = devices.allocateNextAcquisitionEpoch();
+        if (abortRequested.load()) return ErrorInfo::none();
         if (const auto sr = det->start(epoch, req); !sr.ok()) return sr.error;
+        if (!totalToGrab && !persistFormal)
+            writer.bindRecording([this, det, epoch](bool enable) {
+                if (enable && abortRequested.load()) return std::uint64_t{0};
+                return det->setLiveRecording(epoch, enable);
+            });
 
         std::vector<std::uint64_t> accum;
         int imgW = 0;
@@ -975,12 +1505,14 @@ struct AcquisitionService::Impl {
 
         // R04: Persist EVERY raw frame in AreaDR (plannedSamples = frameCount * averageFrames),
         // preserving hardware sequence, while also generating the averaged-dr derived artifact.
-        for (std::uint64_t i = 0; i < totalToGrab; ++i) {
+        for (std::uint64_t i = 0; (!persistFormal && totalToGrab == 0) || i < totalToGrab; ++i) {
             if (abortRequested.load()) break;
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
-            auto f = det->pollFrame(std::chrono::milliseconds(3000));
+            const int pollMs = computeAreaPollTimeoutMs(dcfg.rateHz);
+            auto f = pollFrameInterruptible(det, pollMs);
             if (!f.has_value()) {
+                if (abortRequested.load()) break;
                 const auto ds = det->snapshot();
                 return ds.lastError.ok()
                            ? ErrorInfo::make(ErrorCategory::Transport, "D4343",
@@ -999,7 +1531,7 @@ struct AcquisitionService::Impl {
             f->association.kind = AssociationKind::StaticPosition;
             f->association.trusted = true;
 
-            if (avgN > 1 && f->pixels) {
+            if (!store.queued && avgN > 1 && f->pixels) {
                 imgW = f->width;
                 imgH = f->height;
                 if (accum.empty()) accum.assign(f->pixels->size(), 0ULL);
@@ -1016,6 +1548,9 @@ struct AcquisitionService::Impl {
             if (persistFormal) {
                 f->identity.sequence = counts.receivedSamples;
                 if (const auto we = store.appendFrame(*f); !we.ok()) return we;
+                if(counts.receivedSamples<counts.plannedSamples){
+                    if(auto e=store.continuousGate();!e.ok())return e;
+                }
                 counts.persistedSamples = store.committedSampleCount();
             }
 
@@ -1023,9 +1558,20 @@ struct AcquisitionService::Impl {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (currentRun) currentRun->counts = counts;
             }
+            if (!totalToGrab && !persistFormal && !abortRequested.load()) {
+                const auto previous = writer.status();
+                writer.feed({runId,r.pair,r.kind,epoch,f->identity.deviceHardwareSequence.value_or(f->identity.sequence),
+                    f->width,f->height,f->validBits,0.0,true,"",f->pixels,f->imageMap},
+                    f->imageMap.turns%2?pitchY:pitchX, f->imageMap.turns%2?pitchX:pitchY,
+                    f->recordingOverflowAfter);
+                const auto recorded = writer.status();
+                if (previous.recording && !recorded.recording && !recorded.error.isEmpty())
+                    alarms.raiseAlarm(AlarmSeverity::Warning, "D4343", runId, 0, 0,
+                                      recorded.error.toStdString());
+            }
             pushPreview({runId, r.pair, r.kind, epoch, counts.receivedSamples,
                          f->width, f->height, f->validBits,
-                         0.0, true, "面阵 DR 实时预览", f->pixels});
+                         0.0, true, "面阵 DR 实时预览", f->pixels, f->imageMap, f->previewSource});
             notifyUi();
         }
 
@@ -1063,7 +1609,7 @@ struct AcquisitionService::Impl {
     ErrorInfo runLineDr(const ScanRecipe &r, const std::string &runId,
                         const DeviceLease &lease, IXRaySource *src,
                         IDetector *det, IMotionController *mot,
-                        RunStore &store, RunCounts &counts) {
+                        QueuedStore &store, RunCounts &counts) {
         CommandRequest mreq{devices.nextCommandId(), "MOTION", runId, lease};
         if (const auto mv1 = mot->moveAbsolute(AxisId::SZ, r.lineTrajectory.szStartMm,
                                                r.lineTrajectory.velocityMmPerSec, mreq);
@@ -1090,10 +1636,12 @@ struct AcquisitionService::Impl {
 
         CommandRequest sreq{devices.nextCommandId(),
                             toString(pairSource(r.pair)), runId, lease};
-        if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
+        if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
+        if (abortRequested.load()) return ErrorInfo::none();
         if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
         const auto epoch = devices.allocateNextAcquisitionEpoch();
+        if (abortRequested.load()) return ErrorInfo::none();
         if (const auto sr = det->start(epoch, dreq); !sr.ok()) return sr.error;
 
         // P1-12: Run motion trajectory concurrently while draining LineBlocks & persisting!
@@ -1107,7 +1655,7 @@ struct AcquisitionService::Impl {
                         (void)mot->stopAll(false);
                         return;
                     }
-                    if (const auto g = verifyLiveXRayGate(src); !g.ok()) {
+                    if (const auto g = verifyLiveXRayGate(src, /*triggerEmergencyOnFail=*/false); !g.ok()) {
                         {
                             std::lock_guard<std::mutex> lk(trigErrMutex);
                             if (trigForwardErr.ok()) trigForwardErr = g;
@@ -1193,7 +1741,9 @@ struct AcquisitionService::Impl {
             }
 
             counts.receivedSamples += static_cast<std::uint64_t>(blk->lineCount);
-            if (const auto we = store.appendLineBlock(*blk); !we.ok()) {
+            auto we=store.appendLineBlock(*blk);
+            if(we.ok() && counts.receivedSamples<counts.plannedSamples)we=store.continuousGate();
+            if(!we.ok()){
                 drainErr = we;
                 (void)mot->stopAll(false);
                 break;
@@ -1254,12 +1804,40 @@ struct AcquisitionService::Impl {
     }
 
     // -----------------------------------------------------------------------
+    CommandResult indexTable(IMotionController *mot,const ScanRecipe &r,double requested,
+                             std::optional<double> previous,CommandRequest req) {
+        const auto snapshot=mot->snapshot();
+        const auto *axis=snapshot.axis(AxisId::TR);
+        const double speed=std::min({40.0,r.continuousAngularVelDegPerSec,mot->axisConfig(AxisId::TR).maxVelocity});
+        if(!axis || axis->quality!=DataQuality::Fresh || !std::isfinite(requested) ||
+           !std::isfinite(speed) || speed<0.01 || snapshot.szDzCoupled || snapshot.szDzCouplingOwned)
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::NotReady,"TR","index","转台反馈或速度异常，或同步未解除"));
+        // Align to the nearest start. Subsequent steps follow the signed recipe,
+        // correcting encoder error without introducing an extra turn near zero.
+        double delta=std::remainder(requested-axis->position,360.0);
+        if(previous) {
+            double travel=requested-*previous;
+            if(!r.explicitAnglesDeg.empty()) {
+                travel=std::fmod(travel,360.0);
+                if(travel*r.rotationDirection<0) travel+=r.rotationDirection<0?-360:360;
+            }
+            delta=travel+std::remainder(*previous-axis->position,360.0);
+        }
+        if(!std::isfinite(delta) || std::abs(delta)>720)
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,"TR","index","转台步距无效"));
+        if(abortRequested.load()) return CommandResult::canceled("TR","index",req.commandId);
+        req.timeout=std::chrono::milliseconds(static_cast<qint64>(10000+std::abs(delta)/speed*1500));
+        req.isCanceled=[this]{return abortRequested.load();};
+        if(std::abs(delta)<1e-7) return CommandResult::success(req.commandId);
+        return mot->moveRelative(AxisId::TR,delta,speed,req);
+    }
+
     // 8.4: Area Step-and-Shoot CT (with discardFrames & safe boundary Pause/Resume)
     // -----------------------------------------------------------------------
     ErrorInfo runAreaStepCt(const ScanRecipe &r, const std::string &runId,
                             const DeviceLease &lease, IXRaySource *src,
                             IDetector *det, IMotionController *mot,
-                            RunStore &store, RunCounts &counts) {
+                            QueuedStore &store, RunCounts &counts) {
         std::vector<double> angles;
         if (!r.explicitAnglesDeg.empty()) {
             angles = r.explicitAnglesDeg;
@@ -1280,6 +1858,8 @@ struct AcquisitionService::Impl {
         dcfg.modeId = r.detectorModeId;
         dcfg.trigger = TriggerMode::FreeRunning;
         dcfg.rateHz = r.rateHz;
+        dcfg.areaReceiveQueue = true;
+        applyAreaDetectorModeAndCorrections(det, dcfg);
         dcfg.targetCount = perStepGrab;
         dcfg.policy = QueuePolicy::Lossless;
 
@@ -1288,15 +1868,20 @@ struct AcquisitionService::Impl {
         CommandRequest sreq{devices.nextCommandId(),
                             toString(pairSource(r.pair)), runId, lease};
 
+        // Configure detector once before the step-CT projection loop to avoid redundant
+        // SDK mode switches and template reloads on every projection.
+        if (const auto cr = det->configure(dcfg, dreq); !cr.ok()) return cr.error;
+
         if (r.keepXRayOnBetweenSteps) {
-            if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
+            if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
+            if (abortRequested.load()) return ErrorInfo::none();
         }
 
         for (std::size_t idx = 0; idx < angles.size(); ++idx) {
             if (abortRequested.load()) break;
 
             // Move TR to target angle & wait exact recipe settleTimeMs (interruptible by abort)
-            if (const auto mv = mot->moveAbsolute(AxisId::TR, angles[idx], 45.0, mreq);
+            if (const auto mv = indexTable(mot,r,angles[idx],idx?std::optional<double>(angles[idx-1]):std::nullopt,mreq);
                 !mv.ok())
                 return mv.error;
             if (r.settleTimeMs > 0) {
@@ -1322,33 +1907,48 @@ struct AcquisitionService::Impl {
             const double actualAngle = trState->position;
 
             if (!r.keepXRayOnBetweenSteps) {
-                if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
+                if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
+                if (abortRequested.load()) return ErrorInfo::none();
             }
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
-            if (const auto cr = det->configure(dcfg, dreq); !cr.ok()) return cr.error;
             if (const auto pr = det->prepare(dreq); !pr.ok()) return pr.error;
             const auto epoch = devices.allocateNextAcquisitionEpoch();
+            if (abortRequested.load()) return ErrorInfo::none();
             if (const auto sr = det->start(epoch, dreq); !sr.ok()) return sr.error;
 
             // Discard lag dummy frames first (Section 8.4)
+            const int stepPollMs = computeAreaPollTimeoutMs(dcfg.rateHz);
             for (std::uint32_t d = 0; d < r.discardFrames; ++d) {
-                auto dummy = det->pollFrame(std::chrono::milliseconds(2000));
+                if (abortRequested.load()) break;
+                if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
+                auto dummy = pollFrameInterruptible(det, stepPollMs);
                 if (!dummy.has_value()) {
-                    return ErrorInfo::make(ErrorCategory::Transport, "D4343",
-                                           "discardFrames", "步进 CT 残影丢弃帧超时");
+                    if (abortRequested.load()) break;
+                    const auto ds = det->snapshot();
+                    return ds.lastError.ok()
+                               ? ErrorInfo::make(ErrorCategory::Transport, "D4343",
+                                                 "discardFrames", "步进 CT 残影丢弃帧超时")
+                               : ds.lastError;
                 }
                 if (dummy->identity.acquisitionEpoch != epoch) {
                     return ErrorInfo::make(ErrorCategory::Protocol, "D4343",
                                            "EpochCheck", "步进 CT 残影丢弃阶段检测到非当前代次帧");
                 }
             }
+            if (abortRequested.load()) break;
 
             for (std::uint32_t fIdx = 0; fIdx < framesPerProj; ++fIdx) {
-                auto frame = det->pollFrame(std::chrono::milliseconds(2000));
+                if (abortRequested.load()) break;
+                if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
+                auto frame = pollFrameInterruptible(det, stepPollMs);
                 if (!frame.has_value()) {
-                    return ErrorInfo::make(ErrorCategory::Transport, "D4343",
-                                           "pollFrame", "步进 CT 投影帧超时");
+                    if (abortRequested.load()) break;
+                    const auto ds = det->snapshot();
+                    return ds.lastError.ok()
+                               ? ErrorInfo::make(ErrorCategory::Transport, "D4343",
+                                                 "pollFrame", "步进 CT 投影帧超时")
+                               : ds.lastError;
                 }
                 if (frame->identity.acquisitionEpoch != epoch) {
                     return ErrorInfo::make(ErrorCategory::Protocol, "D4343",
@@ -1372,9 +1972,11 @@ struct AcquisitionService::Impl {
 
                 pushPreview({runId, r.pair, r.kind, epoch, counts.receivedSamples,
                              frame->width, frame->height, frame->validBits,
-                             actualAngle, true, "面阵步进 CT 投影", frame->pixels});
+                             actualAngle, true, "面阵步进 CT 投影", frame->pixels, frame->imageMap, frame->previewSource});
             }
-            (void)det->stop(devices.nextCommandId());
+            if (abortRequested.load()) break; // Use the coordinated parallel stop on abort.
+            if (const auto stopped = det->stop(devices.nextCommandId()); !stopped.ok())
+                return stopped.error;
             if (!r.keepXRayOnBetweenSteps) {
                 if (const auto off = src->requestXRayOff(devices.nextCommandId()); !off.ok())
                     return off.error;
@@ -1389,10 +1991,16 @@ struct AcquisitionService::Impl {
             notifyUi();
 
             // Section 7.1 / T14: Safe boundary Pause check!
+            if (idx + 1 < angles.size() && store.needsPause()) {
+                resumeBytes=store.previousBytes;cachePaused=true;pauseRequested=true;
+                alarms.raiseAlarm(AlarmSeverity::Warning,"Capture",runId,0,0,"缓存即将耗尽，降至 70% 后可手动继续");
+            }
             if (pauseRequested.load() && idx + 1 < angles.size()) {
                 if (const auto off = src->requestXRayOff(devices.nextCommandId()); !off.ok())
                     return off.error;
                 if (const auto st = mot->stopAll(false); !st.ok()) return st.error;
+                if(!src->snapshot().confirmedXRayOff() || !mot->snapshot().allAxesStopped())
+                    return ErrorInfo::make(ErrorCategory::Interlock,"Capture","pause","暂停时未能确认关束及停轴");
                 if (const auto evErr = store.recordEvent(
                         "RunPaused",
                         "Paused safely after projection " + std::to_string(idx + 1));
@@ -1413,15 +2021,21 @@ struct AcquisitionService::Impl {
                     if (abortRequested.load()) break;
                     if (currentRun) currentRun->state = RunState::Running;
                 }
-                // Re-verify pre-flight safety & calibration before resuming!
-                if (const auto g = devices.checkRuntimeSafetyGate(); !g.ok()) return g;
+                // Re-verify active lease, switch generation & pre-flight safety before resuming!
+                if (const auto leaseErr = devices.verifyLeaseActive(lease, /*requireXRay=*/true); !leaseErr.ok()) {
+                    return abortRequested.load() ? ErrorInfo::none() : leaseErr;
+                }
+                if (const auto g = devices.checkRuntimeSafetyGate(); !g.ok()) {
+                    return abortRequested.load() ? ErrorInfo::none() : g;
+                }
                 if (const auto evErr = store.recordEvent(
                         "RunResumed", "Re-verified hardware & safety on resume");
                     !evErr.ok()) {
                     return evErr;
                 }
                 if (r.keepXRayOnBetweenSteps) {
-                    if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
+                    if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
+                    if (abortRequested.load()) return ErrorInfo::none();
                 }
             }
         }
@@ -1434,16 +2048,16 @@ struct AcquisitionService::Impl {
     ErrorInfo runAreaContinuousCt(const ScanRecipe &r, const std::string &runId,
                                   const DeviceLease &lease, IXRaySource *src,
                                   IDetector *det, IMotionController *mot,
-                                  RunStore &store, RunCounts &counts) {
+                                  QueuedStore &store, RunCounts &counts) {
         const std::uint32_t nProj = std::max<std::uint32_t>(1, r.projectionCount);
         TrContinuousTriggerPlan plan;
-        plan.startAngleDeg = r.startAngleDeg - 2.0;
+        plan.startAngleDeg = r.startAngleDeg - r.rotationDirection*2.0;
         plan.validStartAngleDeg = r.startAngleDeg;
-        plan.validEndAngleDeg = r.startAngleDeg + r.scanSpanDeg;
-        plan.stopAngleDeg = plan.validEndAngleDeg + 2.0;
+        plan.validEndAngleDeg = r.startAngleDeg + r.rotationDirection*r.scanSpanDeg;
+        plan.stopAngleDeg = plan.validEndAngleDeg + r.rotationDirection*2.0;
         plan.projectionCount = nProj;
         plan.angularVelocityDegPerSec =
-            std::max(1.0, r.continuousAngularVelDegPerSec);
+            std::min({40.0,r.continuousAngularVelDegPerSec,mot->axisConfig(AxisId::TR).maxVelocity});
 
         CommandRequest mreq{devices.nextCommandId(), "TR", runId, lease};
         if (const auto pr = mot->prepareTrContinuousScan(plan, mreq); !pr.ok())
@@ -1453,9 +2067,10 @@ struct AcquisitionService::Impl {
         dcfg.modeId = r.detectorModeId;
         dcfg.trigger = TriggerMode::ExternalHardware;
         dcfg.rateHz = r.rateHz;
+        dcfg.areaReceiveQueue = true;
+        applyAreaDetectorModeAndCorrections(det, dcfg);
         dcfg.targetCount = nProj;
         dcfg.policy = QueuePolicy::Lossless;
-        dcfg.maxQueueItems = std::max<std::size_t>(64, nProj + 16);
 
         CommandRequest dreq{devices.nextCommandId(), "D4343", runId, lease};
         if (const auto cr = det->configure(dcfg, dreq); !cr.ok()) return cr.error;
@@ -1463,10 +2078,12 @@ struct AcquisitionService::Impl {
 
         CommandRequest sreq{devices.nextCommandId(),
                             toString(pairSource(r.pair)), runId, lease};
-        if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
+        if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
+        if (abortRequested.load()) return ErrorInfo::none();
         if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
         const auto epoch = devices.allocateNextAcquisitionEpoch();
+        if (abortRequested.load()) return ErrorInfo::none();
         if (const auto sr = det->start(epoch, dreq); !sr.ok()) return sr.error;
 
         // P1-12: Run continuous rotation concurrently with lossless frame draining & disk writes!
@@ -1480,7 +2097,7 @@ struct AcquisitionService::Impl {
                         (void)mot->stopAll(false);
                         return;
                     }
-                    if (const auto g = verifyLiveXRayGate(src); !g.ok()) {
+                    if (const auto g = verifyLiveXRayGate(src, /*triggerEmergencyOnFail=*/false); !g.ok()) {
                         {
                             std::lock_guard<std::mutex> lk(trigErrMutex);
                             if (trigErr.ok()) trigErr = g;
@@ -1502,7 +2119,9 @@ struct AcquisitionService::Impl {
             return res;
         });
 
-        const double blurDeg = plan.angularVelocityDegPerSec / std::max(1.0, r.rateHz);
+        const double blurDeg = plan.angularVelocityDegPerSec / std::max(0.1, dcfg.rateHz);
+        const int maxIdlePollsAfterMotion =
+            std::max(10, computeAreaPollTimeoutMs(dcfg.rateHz) / 50);
         ErrorInfo drainErr;
         int idlePollsAfterMotion = 0;
         while (counts.receivedSamples < counts.plannedSamples) {
@@ -1513,7 +2132,7 @@ struct AcquisitionService::Impl {
             auto frame = det->pollFrame(std::chrono::milliseconds(50));
             if (!frame.has_value()) {
                 if (motionDone.load()) {
-                    if (++idlePollsAfterMotion >= 10) break;
+                    if (++idlePollsAfterMotion >= maxIdlePollsAfterMotion) break;
                 }
                 continue;
             }
@@ -1537,7 +2156,9 @@ struct AcquisitionService::Impl {
             frame->association.exposureAngleSpanDeg = blurDeg;
 
             ++counts.receivedSamples;
-            if (const auto we = store.appendFrame(*frame); !we.ok()) {
+            auto we=store.appendFrame(*frame);
+            if(we.ok() && counts.receivedSamples<counts.plannedSamples)we=store.continuousGate();
+            if(!we.ok()){
                 drainErr = we;
                 (void)mot->stopAll(false);
                 break;
@@ -1548,7 +2169,7 @@ struct AcquisitionService::Impl {
                 pushPreview({runId, r.pair, r.kind, epoch, counts.receivedSamples,
                              frame->width, frame->height, frame->validBits,
                              *frame->association.actualAngleDeg, true,
-                             "连续旋转 CT 投影", frame->pixels});
+                             "连续旋转 CT 投影", frame->pixels, frame->imageMap, frame->previewSource});
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     if (currentRun) currentRun->counts = counts;
@@ -1587,7 +2208,7 @@ struct AcquisitionService::Impl {
     ErrorInfo runLineCt(const ScanRecipe &r, const std::string &runId,
                         const DeviceLease &lease, IXRaySource *src,
                         IDetector *det, IMotionController *mot,
-                        RunStore &store, RunCounts &counts) {
+                        QueuedStore &store, RunCounts &counts) {
         const auto slices = r.slicePositionsMm.empty()
                                 ? std::vector<double>{50.0}
                                 : r.slicePositionsMm;
@@ -1638,10 +2259,12 @@ struct AcquisitionService::Impl {
             if (const auto cr = det->configure(dcfg, dreq); !cr.ok()) return cr.error;
             if (const auto pr = det->prepare(dreq); !pr.ok()) return pr.error;
 
-            if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
+            if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
+            if (abortRequested.load()) return ErrorInfo::none();
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
             const auto epoch = devices.allocateNextAcquisitionEpoch();
+            if (abortRequested.load()) return ErrorInfo::none();
             if (const auto sr = det->start(epoch, dreq); !sr.ok()) return sr.error;
 
             int channels = 0;
@@ -1691,8 +2314,8 @@ struct AcquisitionService::Impl {
             for (std::uint32_t aIdx = 0; aIdx < nAngles; ++aIdx) {
                 if (abortRequested.load()) break;
                 const double targetAng =
-                    r.startAngleDeg + (static_cast<double>(aIdx) * r.scanSpanDeg / nAngles);
-                if (const auto mvTr = mot->moveAbsolute(AxisId::TR, targetAng, 60.0, mreq);
+                    r.startAngleDeg + r.rotationDirection*(static_cast<double>(aIdx) * r.scanSpanDeg / nAngles);
+                if (const auto mvTr = indexTable(mot,r,targetAng,aIdx?std::optional<double>(targetAng-r.rotationDirection*r.scanSpanDeg/nAngles):std::nullopt,mreq);
                     !mvTr.ok())
                     return mvTr.error;
 
@@ -1736,7 +2359,9 @@ struct AcquisitionService::Impl {
                 }
                 if (!got) break;
             }
-            (void)det->stop(devices.nextCommandId());
+            if (abortRequested.load()) break;
+            if (const auto stopped = det->stop(devices.nextCommandId()); !stopped.ok())
+                return stopped.error;
             if (const auto off = src->requestXRayOff(devices.nextCommandId()); !off.ok())
                 return off.error;
 
@@ -1777,7 +2402,13 @@ struct AcquisitionService::Impl {
             notifyUi();
 
             // Section 7.1 & 8.6: Safe Pause allowed ONLY at completed slice boundary!
+            if (sIdx + 1 < slices.size() && store.needsPause()) {
+                resumeBytes=store.previousBytes;cachePaused=true;pauseRequested=true;
+                alarms.raiseAlarm(AlarmSeverity::Warning,"Capture",runId,0,0,"缓存即将耗尽，降至 70% 后可手动继续");
+            }
             if (pauseRequested.load() && sIdx + 1 < slices.size()) {
+                if(!src->snapshot().confirmedXRayOff() || !mot->snapshot().allAxesStopped())
+                    return ErrorInfo::make(ErrorCategory::Interlock,"Capture","pause","暂停时未能确认关束及停轴");
                 std::unique_lock<std::mutex> lock(mutex);
                 if (currentRun) currentRun->state = RunState::Paused;
                 if (auto cb = onStateChanged) {
@@ -1790,20 +2421,42 @@ struct AcquisitionService::Impl {
                 });
                 if (abortRequested.load()) break;
                 if (currentRun) currentRun->state = RunState::Running;
+                lock.unlock();
+                if (const auto leaseErr = devices.verifyLeaseActive(lease, /*requireXRay=*/true); !leaseErr.ok()) {
+                    return abortRequested.load() ? ErrorInfo::none() : leaseErr;
+                }
+                if (const auto gate = devices.checkRuntimeSafetyGate(); !gate.ok()) {
+                    return abortRequested.load() ? ErrorInfo::none() : gate;
+                }
             }
         }
         return ErrorInfo::none();
     }
 
-    void finishRun(const std::string &runId, RunState terminal,
-                   const RunCounts &counts, const std::string &reason,
-                   const ErrorInfo &err, std::uint64_t leaseId,
-                   RunStore &store, bool finalizeStoreNonCompleted,
-                   bool lockFault) {
+    void finishRun(const std::string &runId, RunState terminal, const RunCounts &counts,
+                   const std::string &reason, const ErrorInfo &err, std::uint64_t leaseId, QueuedStore &store,
+                   bool finalizeStoreNonCompleted, bool lockFault) {
+        writer.reset();
         ErrorInfo effectiveErr = err;
-        if (finalizeStoreNonCompleted) {
-            const auto finErr =
-                store.finalizeNonCompleted(terminal, counts, reason, err);
+        if (store.queued) {
+            ImageSaveService::instance().submit(
+                store.key, 0,
+                [st = store.state, key = store.key, terminal, counts, reason, err,
+                 finalizeStoreNonCompleted](QString root) -> QString {
+                    if (finalizeStoreNonCompleted) {
+                        if (auto e = st->relocate(root); !e.isEmpty())
+                            return e;
+                        auto e = st->raw.finalizeNonCompleted(terminal, counts, reason, err);
+                        if (!e.ok())
+                            return QString::fromStdString(e.message);
+                    }
+                    ImageSaveService::instance().incomplete(key, QString::fromStdString(reason));
+                    ImageSaveService::instance().releaseDisk(key);
+                    return {};
+                },
+                {}, false, true);
+        } else if (finalizeStoreNonCompleted) {
+            const auto finErr = store.state->raw.finalizeNonCompleted(terminal, counts, reason, err);
             if (!finErr.ok() && effectiveErr.ok()) {
                 effectiveErr = finErr;
             }
@@ -1825,16 +2478,27 @@ struct AcquisitionService::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (currentRun && currentRun->runId == runId) {
-                currentRun->state = terminal;
+                // Belt-and-suspenders: if an emergency fault arrived between snapshot and
+                // history commit, never downgrade a real emergency fault to ordinary Aborted.
+                RunState commitState = terminal;
+                std::string commitReason = reason;
+                ErrorInfo commitErr = effectiveErr;
+                if (commitState == RunState::Aborted && !injectedAbortError.ok()) {
+                    commitState = RunState::Failed;
+                    commitErr = injectedAbortError;
+                    commitReason = abortReason.empty() ? injectedAbortError.message : abortReason;
+                }
+                currentRun->state = commitState;
                 currentRun->counts = counts;
                 currentRun->finishedAt = SystemClock::now();
-                currentRun->terminationReason = reason;
-                currentRun->terminalError = effectiveErr;
+                currentRun->terminationReason = commitReason;
+                currentRun->terminalError = commitErr;
                 if (currentRun->runDirectory.empty()) {
                     currentRun->runDirectory = store.currentRunDirectory();
                 }
                 history.push_back(*currentRun);
                 currentRun.reset();
+                currentRunLease.reset();
             }
         }
         runCv.notify_all();
@@ -1856,9 +2520,9 @@ AcquisitionService::AcquisitionService(DeviceManager &devices,
             std::lock_guard<std::mutex> lock(impl_->mutex);
             impl_->injectedAbortError = err;
             impl_->abortReason = err.message;
+            impl_->abortRequested = true;
+            impl_->pauseRequested = false;
         }
-        impl_->abortRequested = true;
-        impl_->pauseRequested = false;
         impl_->pauseCv.notify_all();
     });
     impl_->devices.setAbortActiveRunHook([this](const std::string &why) {
@@ -1873,6 +2537,10 @@ AcquisitionService::~AcquisitionService() {
     if (impl_) {
         impl_->devices.setEmergencyAbortHook({});
         impl_->devices.setAbortActiveRunHook({});
+        std::lock_guard<std::mutex> lock(impl_->cancelMutex);
+        if (impl_->cancelWorker.joinable()) {
+            impl_->cancelWorker.join();
+        }
     }
 }
 
@@ -1950,12 +2618,17 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
         const auto safeSnap = impl_->devices.safetyMonitor()
                                   ? impl_->devices.safetyMonitor()->snapshot()
                                   : InterlockSnapshot{};
-        if (!srcSnap->identity.hardwareConfirmed ||
-            safeSnap.connection != ConnectionState::Connected ||
-            safeSnap.identity.simulated ||
-            !safeSnap.identity.hardwareConfirmed) {
+        const bool realSafetyOk = safeSnap.connection == ConnectionState::Connected &&
+                                  !safeSnap.identity.simulated &&
+                                  safeSnap.identity.hardwareConfirmed;
+        const bool tubeInterlockOptInOk =
+            srcSnap->allowTubeInterlockWithoutSafetyIo &&
+            srcSnap->tubeHardwareInterlockReady();
+        if (!srcSnap->identity.hardwareConfirmed || (!realSafetyOk && !tubeInterlockOptInOk)) {
             rep.blockingReasons.push_back(
-                "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源启动出束采集（R01）");
+                srcSnap->allowTubeInterlockWithoutSafetyIo
+                    ? "射线源本体硬件联锁/真空/冷却/状态未满足出束条件，禁止启动出束采集（R01-TubeInterlock）"
+                    : "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源启动出束采集（R01）");
         }
     }
 
@@ -1971,12 +2644,63 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
         if (!hwMatch.ok()) {
             rep.blockingReasons.push_back(hwMatch.message);
         }
+        const bool isRealPair = !srcSnap->identity.simulated || !detSnap->identity.simulated;
+        const bool isPreviewOnly = (recipe.kind == ScanKind::AreaPreview && !recipe.savePreviewData);
+        const bool isFormalCt =
+            (recipe.kind == ScanKind::AreaStepCT || recipe.kind == ScanKind::AreaContinuousCT ||
+             recipe.kind == ScanKind::LineCT);
         const auto compat = impl_->catalog.verifyCompatibility(
             recipe.pair, srcSnap->identity.serialNumber, detSnap->identity.serialNumber,
             recipe.detectorModeId, srcSnap->actualFocus, fs.actualSlot,
-            cs.actualHorizontalMm, cs.actualVerticalMm, recipe.tubeKv);
+            cs.actualHorizontalMm, cs.actualVerticalMm, recipe.tubeKv,
+            isRealPair);
         if (!compat.ok()) {
-            rep.blockingReasons.push_back("几何与校准兼容性阻断：" + compat.message);
+            const bool warnOnlyForPreviewOrDr =
+                (isPreviewOnly && compat.operation == "SyntheticCalibrationBlocked") ||
+                ((isPreviewOnly || recipe.kind == ScanKind::AreaDR) &&
+                 isRealPair && compat.operation == "CalibrationMode");
+            if (warnOnlyForPreviewOrDr) {
+                rep.warnings.push_back("校准提示：" + compat.message);
+            } else {
+                rep.blockingReasons.push_back("几何与校准兼容性阻断：" + compat.message);
+            }
+        }
+        if (pairSource(recipe.pair) == SourceId::S300 &&
+            impl_->devices.filterChanger() != nullptr &&
+            fs.connection == ConnectionState::Connected &&
+            fs.quality == DataQuality::Fresh) {
+            if (fs.actualSlot <= 0) {
+                rep.warnings.push_back(
+                    "滤波片当前位于两档之间（非 1–15 标定档位），请确认滤片位置");
+            } else {
+                const auto prof = impl_->catalog.pairProfile(recipe.pair);
+                const auto cal = impl_->catalog.calibration(recipe.pair, prof.calibrationVersion);
+                if (cal.has_value() && cal->filterSlot > 0 && cal->filterSlot != fs.actualSlot) {
+                    if (isRealPair && isFormalCt) {
+                        rep.blockingReasons.push_back(
+                            "正式 CT 校准阻断：当前滤波片档位（#" + std::to_string(fs.actualSlot) +
+                            "）与已标定档位（#" + std::to_string(cal->filterSlot) +
+                            "）不一致，请先切换滤波片或重新完成增益校正（N3）");
+                    } else {
+                        rep.warnings.push_back(
+                            "当前滤波片档位（#" + std::to_string(fs.actualSlot) +
+                            "）与上次参考校准档位（#" + std::to_string(cal->filterSlot) +
+                            "）不同，建议必要时在探测器面板复校");
+                    }
+                }
+                if (recipe.filterSlot > 0 && recipe.filterSlot != fs.actualSlot) {
+                    rep.warnings.push_back(
+                        "配方预设滤波片（#" + std::to_string(recipe.filterSlot) +
+                        "）与当前实际档位（#" + std::to_string(fs.actualSlot) +
+                        "）不同，将按当前实际档位采集");
+                }
+            }
+        }
+        if (recipe.pair == PairId::P600_AREA &&
+            (recipe.kind == ScanKind::AreaStepCT || recipe.kind == ScanKind::AreaContinuousCT) &&
+            impl_->devices.motion() && !impl_->devices.motion()->snapshot().identity.simulated) {
+            rep.blockingReasons.push_back(
+                "实机 P600 面阵 CT 尚未完成专属 TY/DY 零点几何标定，当前不可用（N1）");
         }
     }
 
@@ -1990,6 +2714,13 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
             rep.blockingReasons.push_back("运动控制器未连接");
         } else {
             const auto &ms = *motSnap;
+            if (ms.szDzCoupled || ms.szDzCouplingOwned)
+                rep.blockingReasons.push_back("自动扫描前请解除 SZ/DZ 手动同步");
+            if (recipe.kind!=ScanKind::LineDR &&
+                (!std::isfinite(recipe.continuousAngularVelDegPerSec) ||
+                 recipe.continuousAngularVelDegPerSec<0.01 ||
+                 (recipe.rotationDirection!=1 && recipe.rotationDirection!=-1)))
+                rep.blockingReasons.push_back("转台速度或方向无效");
             if (recipe.kind == ScanKind::LineDR || recipe.kind == ScanKind::LineCT) {
                 for (const auto ax : {AxisId::SZ, AxisId::DZ}) {
                     const auto *st = ms.axis(ax);
@@ -2209,6 +2940,22 @@ bool AcquisitionService::isApprovedRecipeExactMatch(const ScanRecipe &candidate)
 
 CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
                                            std::string *outRunId) {
+    return startRunImpl(recipe, outRunId, false);
+}
+
+CommandResult AcquisitionService::startLivePreview(const ScanRecipe &recipe, std::string *outRunId) {
+    return startRunImpl(recipe, outRunId, true);
+}
+
+PreviewWriter &AcquisitionService::previewWriter() { return impl_->writer; }
+
+CommandResult AcquisitionService::startSavedRun(const ScanRecipe &recipe,const CaptureOptions &out,std::string *id) {
+    if (!out.prepare()) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Storage,"Capture","prepare","请设置可写的采集目录"));
+    return startRunImpl(recipe,id,false,out);
+}
+
+CommandResult AcquisitionService::startRunImpl(const ScanRecipe &recipe, std::string *outRunId, bool live, CaptureOptions output) {
     const auto cmdId = impl_->devices.nextCommandId();
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -2259,7 +3006,40 @@ CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
             effectiveRecipe.projectRoot = recipe.projectRoot;
         }
     }
+    if (live) {
+        auto *src = impl_->devices.source(pairSource(effectiveRecipe.pair));
+        auto *det = impl_->devices.detector(pairDetector(effectiveRecipe.pair));
+        if (!src || !det || effectiveRecipe.kind != ScanKind::AreaPreview ||
+            pairDetector(effectiveRecipe.pair) != DetectorId::D4343 || effectiveRecipe.savePreviewData) {
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::NotReady,
+                "AcquisitionService", "livePreview", "实时预览仅适用于面阵探测器，不保存数据"), cmdId);
+        }
+        // A finite approval does not authorize continuous irradiation.
+        if (!src->snapshot().identity.simulated && impl_->devices.currentRole() == UserRole::Operator) {
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::PermissionDenied,
+                "AcquisitionService", "livePreview", "实时预览连续出束需要工程师权限"), cmdId);
+        }
+        const auto ds = det->snapshot();
+        const auto &modes = ds.capabilities.modes;
+        const auto selected = std::find_if(modes.begin(), modes.end(),
+            [&](const auto &mode) { return mode.modeId == ds.selectedModeId; });
+        if (selected == modes.end() ? !ds.identity.simulated : !selected->continuousSupported)
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::NotReady,
+                "D4343", "livePreview", "当前探测器模式未确认支持连续采集"), cmdId);
+        effectiveRecipe.frameCount = 0;
+    }
+    if (!output.root.isEmpty()) effectiveRecipe.projectRoot=output.root.toStdWString();
     const auto pre = validateRecipe(effectiveRecipe);
+    if (!output.root.isEmpty()) {
+        auto &queue=ImageSaveService::instance();
+        auto next=pre.estimatedBytes/std::max<quint64>(1,pre.estimatedSamples);
+        if(effectiveRecipe.kind==ScanKind::AreaStepCT)next*=std::max(1,int(effectiveRecipe.framesPerProjection));
+        if(!queue.canFit(next))
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Storage,"Capture","cache","可用图像缓存不足"),cmdId);
+        const auto available=QStorageInfo(output.root).bytesAvailable();
+        if (available<0 || quint64(available)<ImageSaveService::instance().reserved(output.root)+3*pre.estimatedBytes+64ULL*1024*1024)
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Storage,"Capture","space","采集目录空间不足"),cmdId);
+    }
     if (!pre.passed) {
         std::ostringstream oss;
         for (std::size_t i = 0; i < pre.blockingReasons.size(); ++i) {
@@ -2292,34 +3072,38 @@ CommandResult AcquisitionService::startRun(const ScanRecipe &recipe,
     const bool needMotion =
         (effectiveRecipe.kind != ScanKind::AreaDR && effectiveRecipe.kind != ScanKind::AreaPreview);
     DeviceLease lease{};
-    const auto leaseRes = impl_->devices.acquireLease(
-        runId, SystemState::Preparing, true, true, needMotion, &lease);
-    if (!leaseRes.ok()) {
-        return leaseRes;
-    }
-
+    // Clear the previous run's cancellation before acquiring hardware ownership.
+    // A stop raised during lease acquisition must survive worker startup.
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->cachePaused=false;
         impl_->abortRequested = false;
         impl_->pauseRequested = false;
         impl_->abortReason.clear();
         impl_->injectedAbortError = ErrorInfo::none();
-
+    }
+    const auto leaseRes = impl_->devices.acquireLease(
+        runId, SystemState::Preparing, true, true, needMotion, &lease);
+    if (!leaseRes.ok()) return leaseRes;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
         RunSummary sum;
         sum.runId = runId;
         sum.recipeName = effectiveRecipe.name;
         sum.pair = effectiveRecipe.pair;
         sum.kind = effectiveRecipe.kind;
         sum.state = RunState::Preparing;
-        sum.counts.plannedSamples = pre.estimatedSamples;
+        sum.counts.plannedSamples = live ? 0 : pre.estimatedSamples;
         sum.startedAt = SystemClock::now();
         impl_->currentRun = sum;
+        impl_->currentRunLease = lease;
     }
+    if(!output.root.isEmpty())ImageSaveService::instance().reserveDisk(QString::fromStdString(runId),output.root,3*pre.estimatedBytes);
     if (outRunId) *outRunId = runId;
 
     // Freeze immutable copy of ScanRecipe!
-    impl_->worker = std::thread([this, effectiveRecipe, runId, lease]() {
-        impl_->executeRunThread(effectiveRecipe, runId, lease);
+    impl_->worker = std::thread([this, effectiveRecipe, runId, lease, live, output]() {
+        impl_->executeRunThread(effectiveRecipe, runId, lease, live, output);
     });
     return CommandResult::accepted(cmdId);
 }
@@ -2331,33 +3115,44 @@ RunSummary AcquisitionService::waitForCurrentRun(std::chrono::milliseconds timeo
             summary.terminationReason="AEOS stop still pending";return summary;
         }
     }
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    std::string target;
     bool finished = false;
     {
         std::unique_lock<std::mutex> lock(impl_->mutex);
-        finished = impl_->runCv.wait_for(lock, timeout, [this]() {
-            return !impl_->currentRun.has_value();
+        target = impl_->currentRun        ? impl_->currentRun->runId
+                 : impl_->history.empty() ? std::string()
+                                          : impl_->history.back().runId;
+        finished = impl_->runCv.wait_for(lock, timeout, [this, &target]() {
+            return !impl_->currentRun || impl_->currentRun->runId != target;
         });
         if (!finished) {
             return impl_->currentRun.value_or(RunSummary{});
         }
     }
-    {
-        std::lock_guard<std::mutex> workerLock(impl_->workerMutex);
-        if (impl_->worker.joinable() &&
-            impl_->worker.get_id() != std::this_thread::get_id()) {
-            impl_->worker.join();
-        }
+    std::unique_lock lock(impl_->mutex);
+    for (auto it = impl_->history.rbegin(); it != impl_->history.rend(); ++it) {
+        if (it->runId != target)
+            continue;
+        auto summary = *it;
+        auto record = impl_->archives.find(target);
+        if (record == impl_->archives.end())
+            return summary;
+        auto result = record->second;
+        lock.unlock();
+        std::unique_lock guard(result->mutex);
+        if (result->cv.wait_until(guard, deadline, [&] { return result->ready; }))
+            return result->summary;
+        return summary;
     }
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->history.empty() ? RunSummary{} : impl_->history.back();
+    return {};
 }
 
 CommandResult AcquisitionService::requestPause() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->currentRun.has_value()) {
-        return CommandResult::rejected(
-            ErrorInfo::make(ErrorCategory::NotReady, "AcquisitionService",
-                            "requestPause", "当前没有正在运行的任务"));
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::NotReady, "AcquisitionService",
+                                                       "requestPause", "当前没有正在运行的任务"));
     }
     const auto kind = impl_->currentRun->kind;
     if (kind != ScanKind::AreaStepCT && kind != ScanKind::LineCT) {
@@ -2373,6 +3168,7 @@ CommandResult AcquisitionService::requestPause() {
 }
 
 CommandResult AcquisitionService::requestResume() {
+    std::optional<DeviceLease> runLease;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (!impl_->currentRun.has_value() ||
@@ -2381,12 +3177,47 @@ CommandResult AcquisitionService::requestResume() {
                 ErrorInfo::make(ErrorCategory::NotReady, "AcquisitionService",
                                 "requestResume", "任务未处于已暂停边界"));
         }
+        if (impl_->abortRequested.load()) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Canceled, "AcquisitionService",
+                                "requestResume", "当前采集任务已请求中止，禁止恢复"));
+        }
+        if (!impl_->currentRunLease.has_value()) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::LeaseConflict, "AcquisitionService",
+                                "requestResume", "当前任务租约已失效，禁止恢复"));
+        }
+        runLease = impl_->currentRunLease;
+        if (ImageSaveService::instance().failed(QString::fromStdString(impl_->currentRun->runId)))
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Storage, "Capture", "resume",
+                                                           "请先重试失败的保存任务"));
+    }
+    if(impl_->cachePaused && (!ImageSaveService::instance().canResume() || !ImageSaveService::instance().canFit(impl_->resumeBytes)))
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Storage,"Capture","resume","请等待缓存降至 70%"));
+    if (const auto leaseErr = impl_->devices.verifyLeaseActive(*runLease, /*requireXRay=*/true); !leaseErr.ok()) {
+        return CommandResult::rejected(leaseErr);
     }
     const auto gate = impl_->devices.checkRuntimeSafetyGate();
     if (!gate.ok()) {
         return CommandResult::rejected(gate);
     }
-    impl_->pauseRequested = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->currentRun.has_value() ||
+            impl_->currentRun->state != RunState::Paused ||
+            impl_->abortRequested.load() ||
+            !impl_->currentRunLease.has_value() ||
+            impl_->currentRunLease->leaseId != runLease->leaseId) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Canceled, "AcquisitionService",
+                                "requestResume", "任务状态或租约已变化，拒绝恢复"));
+        }
+        if (const auto leaseErr = impl_->devices.verifyLeaseActive(*runLease, /*requireXRay=*/true); !leaseErr.ok()) {
+            return CommandResult::rejected(leaseErr);
+        }
+        impl_->cachePaused = false;
+        impl_->pauseRequested = false;
+    }
     impl_->pauseCv.notify_all();
     return CommandResult::success();
 }
@@ -2395,12 +3226,26 @@ CommandResult AcquisitionService::requestStopOrAbort(const std::string &reason) 
     impl_->aeos->cancel(QString::fromStdString(reason));
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->abortReason = reason;
-        impl_->injectedAbortError = ErrorInfo::none();
+        if (impl_->abortRequested.exchange(true)) return CommandResult::accepted();
+        if (impl_->injectedAbortError.ok()) impl_->abortReason = reason;
     }
-    impl_->abortRequested = true;
     impl_->pauseRequested = false;
     impl_->pauseCv.notify_all();
+    // Never block the caller (e.g. Qt UI thread): cancel any in-flight source StartUp/prepare asynchronously.
+    const auto activeSrcId = pairSource(impl_->devices.activePair());
+    if (auto *src = impl_->devices.source(activeSrcId)) {
+        if (src->snapshot().maintenanceActive &&
+            !impl_->cancelInFlight.exchange(true, std::memory_order_acq_rel)) {
+            std::lock_guard<std::mutex> lock(impl_->cancelMutex);
+            if (impl_->cancelWorker.joinable()) {
+                impl_->cancelWorker.join();
+            }
+            impl_->cancelWorker = std::thread([imp = impl_.get(), activeSrcId]() {
+                (void)imp->devices.cancelSourceMaintenance(activeSrcId);
+                imp->cancelInFlight.store(false, std::memory_order_release);
+            });
+        }
+    }
     return CommandResult::accepted();
 }
 
@@ -2416,7 +3261,14 @@ std::optional<RunSummary> AcquisitionService::activeRunSummary() const {
 
 std::vector<RunSummary> AcquisitionService::runHistory() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->history;
+    auto list=impl_->history;
+    for(auto &entry:list){
+        auto it=impl_->archives.find(entry.runId);
+        if(it==impl_->archives.end())continue;
+        std::lock_guard guard(it->second->mutex);
+        if(it->second->ready)entry=it->second->summary;
+    }
+    return list;
 }
 
 std::optional<PreviewImagePacket> AcquisitionService::takeLatestPreview() {
@@ -2424,6 +3276,10 @@ std::optional<PreviewImagePacket> AcquisitionService::takeLatestPreview() {
     auto out = std::move(impl_->latestPreview);
     impl_->latestPreview.reset();
     return out;
+}
+
+void AcquisitionService::submitExternalPreview(PreviewImagePacket packet) {
+    impl_->pushPreview(std::move(packet));
 }
 
 void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
@@ -2436,6 +3292,20 @@ void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
 std::filesystem::path AcquisitionService::defaultProjectRoot() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->defaultRoot;
+}
+
+void AcquisitionService::setSimulatedOffAckDelayForTest(std::chrono::milliseconds delay) {
+    impl_->simulatedOffAckDelayMs = int(std::clamp<std::int64_t>(delay.count(), 0, 30000));
+}
+
+void AcquisitionService::setBeforeBeamOnSubmitHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->beforeBeamOnSubmitHookForTest = std::move(hook);
+}
+
+void AcquisitionService::setBeforeRunFinalizeHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->beforeRunFinalizeHookForTest = std::move(hook);
 }
 
 void AcquisitionService::setRunStoreWriteFailureForTest(bool fail) {

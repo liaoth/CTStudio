@@ -356,6 +356,32 @@ RunStore::RunStore(std::size_t chunkTargetBytes)
     impl_->chunkTargetBytes = std::max<std::size_t>(64ULL * 1024ULL, chunkTargetBytes);
 }
 
+void RunStore::rollbackUncommitted() {
+    std::lock_guard lock(impl_->mutex);
+    if(impl_->chunkStream.is_open())impl_->chunkStream.close();
+    if(impl_->indexStream.is_open())impl_->indexStream.close();
+    impl_->chunkStream.clear();
+    impl_->indexStream.clear();
+    // Only quarantine the uncommitted tail owned by this transaction.
+    if(impl_->openChunkIndex>int(impl_->committedChunks.size())){
+        for(auto path:{impl_->openChunkPartPath,impl_->openIndexPartPath}){
+            path.replace_extension();
+            std::error_code ec;
+            if(std::filesystem::exists(path,ec)){
+                auto orphan=path;
+                orphan+=".failed-"+std::to_string(SystemClock::now().time_since_epoch().count());
+                std::filesystem::rename(path,orphan,ec);
+            }
+        }
+    }
+    impl_->openChunkIndex=int(impl_->committedChunks.size());
+    impl_->openChunkSamples=impl_->openChunkBytes=0;
+}
+void RunStore::relocateToCopy(const std::filesystem::path &directory) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->runDir=directory;
+}
+
 RunStore::~RunStore() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->chunkStream.is_open()) impl_->chunkStream.close();

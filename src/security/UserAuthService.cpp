@@ -637,6 +637,53 @@ AuthResult UserAuthService::unlockSession(const std::string &password) {
     return authenticate(userId, password);
 }
 
+bool UserAuthService::applyStartupDefaultRole(acq::UserRole role, std::string *error) {
+    std::function<void()> cb;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->ensureLoadedLocked();
+        if (impl_->storeUnavailable) {
+            if (error) *error = "凭据库不可用：" + impl_->storeError;
+            return false;
+        }
+        if (role == acq::UserRole::Operator) {
+            impl_->pendingPasswordChangeUserId.clear();
+            impl_->sessionUserId = "operator";
+            impl_->sessionRole = acq::UserRole::Operator;
+            impl_->sessionLocked = false;
+            impl_->sessionMustChange = false;
+            impl_->lastActivityMs = impl_->nowMs();
+            cb = impl_->onChange;
+        } else {
+            const std::string preferredId =
+                (role == acq::UserRole::Admin) ? "admin" : "engineer";
+            auto *acc = impl_->findMutable(preferredId);
+            if (!acc || !acc->enabled || acc->role != role) {
+                acc = nullptr;
+                for (auto &candidate : impl_->accounts) {
+                    if (candidate.enabled && candidate.role == role) {
+                        acc = &candidate;
+                        break;
+                    }
+                }
+            }
+            if (!acc) {
+                if (error) *error = "未找到可用的目标角色本地账号";
+                return false;
+            }
+            impl_->pendingPasswordChangeUserId.clear();
+            impl_->sessionUserId = acc->userId;
+            impl_->sessionRole = acc->role;
+            impl_->sessionLocked = false;
+            impl_->sessionMustChange = false;
+            impl_->lastActivityMs = impl_->nowMs();
+            cb = impl_->onChange;
+        }
+    }
+    if (cb) cb();
+    return true;
+}
+
 AuthResult UserAuthService::changePassword(const std::string &userId,
                                            const std::string &oldPassword,
                                            const std::string &newPassword) {

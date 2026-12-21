@@ -106,7 +106,7 @@ struct DesignSystemSpec {
     double pageTitlePt = 16.0;
     int panelPadding = 12, formGap = 8, groupGap = 16;
     int dockTabH[3] = {30, 30, 34};
-    int radiusMenu = 6, radiusBadge = 3, iconTextGap = 6;
+    int radiusMenu = 6, radiusBadge = 3, radiusPill = 10, iconTextGap = 6;
     int radiusControl = 4;
     int radiusTab = 4;
     int radiusPanel = 4;
@@ -299,6 +299,7 @@ DesignSystemSpec loadDesignSystem() {
         spec.radiusTab = radii.value(QStringLiteral("tab")).toInt(spec.radiusTab);
         spec.radiusMenu = radii.value(QStringLiteral("menu")).toInt(spec.radiusMenu);
         spec.radiusBadge = radii.value(QStringLiteral("badge")).toInt(spec.radiusBadge);
+        spec.radiusPill = radii.value(QStringLiteral("pill")).toInt(spec.radiusPill);
         spec.radiusPanel = radii.value(QStringLiteral("panel")).toInt(spec.radiusPanel);
     }
 
@@ -438,6 +439,7 @@ QString substituteTokens(QString tpl, const ThemePalette &p, double fontScale, i
     tpl.replace(QStringLiteral("@FLOATING_BG"), p.floatingBg);
     tpl.replace(QStringLiteral("@R_MENU"), QString::number(spec.radiusMenu));
     tpl.replace(QStringLiteral("@R_BADGE"), QString::number(spec.radiusBadge));
+    tpl.replace(QStringLiteral("@R_PILL"), QString::number(spec.radiusPill));
     tpl.replace(QStringLiteral("@ICON_GAP"), QString::number(qRound(spec.iconTextGap * fontScale)));
     tpl.replace(QStringLiteral("@R_CONTROL"), QString::number(spec.radiusControl));
     tpl.replace(QStringLiteral("@R_PANEL"), QString::number(spec.radiusPanel));

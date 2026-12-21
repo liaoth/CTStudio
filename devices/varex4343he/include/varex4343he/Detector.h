@@ -16,6 +16,8 @@ public:
     VAREX4343HE_API std::future<Result> setCorrections(Corrections options);
     VAREX4343HE_API std::future<Result> start();
     VAREX4343HE_API std::future<Result> trigger();
+    // Atomically select FIFO vs latest-only delivery and return the next sequence (zero on failure).
+    VAREX4343HE_API std::uint64_t setLiveRecording(bool enabled);
     VAREX4343HE_API std::future<Result> stop();
     VAREX4343HE_API std::future<Result> calibrate(CalibrationOptions options);
     VAREX4343HE_API std::future<Result> confirmXRay(bool enabled);

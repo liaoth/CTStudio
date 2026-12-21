@@ -849,6 +849,39 @@ TEST(CtImagePipeline, LivePreviewPipelineBoundedDropAndNoStarvation) {
     isolatedRt.shutdownBlocking();
 }
 
+TEST(CtImagePipeline, DetectorImageCalibratesFullFrameBeforeCropping) {
+    ct::imaging::ImageProcessingRuntime runtime;
+    auto pipe=ct::imaging::LivePreviewPipeline::create(&runtime);
+    auto maps=std::make_shared<ct::proc::CalibrationMapSet>();
+    maps->imageSize=cv::Size(24,16);
+    maps->darkMap32F=cv::Mat(16,24,CV_32FC1);
+    for(int i=0;i<384;++i)maps->darkMap32F.ptr<float>()[i]=float(i);
+    ct::imaging::LivePreviewConfig cfg;
+    cfg.calibOpts.enableDark=true;
+    cfg.calibSnapshot={1,maps};
+    pipe->updateConfig(cfg,true);
+    QObject receiver;
+    std::vector<ct::imaging::LivePresentedPacket> outputs;
+    pipe->setReceiver(&receiver,[&](ct::imaging::LivePresentedPacket pkt){outputs.push_back(std::move(pkt));});
+    ct::imaging::LivePreviewInput input;
+    input.identity.runId="crop";
+    input.identity.epoch=1;
+    input.identity.sampleSequence=1;
+    input.imageMap={24,16,1,true,false,3,5,10,12};
+    input.previewSource=std::make_shared<const std::vector<uint16_t>>(384,2000);
+    input.rawBuffer=ct::imaging::ImageBuffer::wrapMono16Owner(10,12,16,
+        std::make_shared<std::vector<uint16_t>>(120,2000));
+    pipe->submitFrame(std::move(input));
+    ASSERT_TRUE(pumpUntil([&]{return !outputs.empty();}));
+    double px=0;
+    ASSERT_TRUE(outputs.back().bundle.workingBuffer().samplePixel(0,0,&px));
+    EXPECT_EQ(px,2000-(3*24+5));
+    ASSERT_TRUE(outputs.back().bundle.rawBuffer.samplePixel(0,0,&px));
+    EXPECT_EQ(px,2000);
+    pipe->requestStopAsync();
+    runtime.shutdownBlocking();
+}
+
 TEST(CtImagePipeline, LivePreviewPipelineResetsOnBoundaryAndSharesImmutableCalibSnapshot) {
     // Verify CalibrationWorkspace::snapshot() shares immutable shared_ptr without per-frame clone!
     ct::proc::CalibrationMapSet cmap;

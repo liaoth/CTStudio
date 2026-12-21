@@ -5,7 +5,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QStandardPaths>
+#include <cmath>
 
 namespace ct::acq {
 
@@ -127,6 +129,16 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
             }
             staged.s300Options.keepDefaultLogging = v.toBool();
         }
+        if (s300.contains(QStringLiteral("allowTubeInterlockWithoutSafetyIo"))) {
+            const auto v = s300.value(QStringLiteral("allowTubeInterlockWithoutSafetyIo"));
+            if (!v.isBool()) {
+                return CommandResult::rejected(ErrorInfo::make(
+                    ErrorCategory::InvalidArgument, "HardwareConfig",
+                    "s300.allowTubeInterlockWithoutSafetyIo",
+                    "s300.allowTubeInterlockWithoutSafetyIo 必须为布尔值"));
+            }
+            staged.s300Options.allowTubeInterlockWithoutSafetyIo = v.toBool();
+        }
         auto readPositiveDouble = [&](const QString &key, double &target) -> bool {
             if (!s300.contains(key)) return true;
             const auto v = s300.value(key);
@@ -198,6 +210,15 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
                 ErrorCategory::InvalidArgument, "HardwareConfig", "d4343",
                 "d4343 路径字段必须为字符串"));
         }
+        if (d.contains(QStringLiteral("connectTimeoutMs"))) {
+            const auto v = d.value(QStringLiteral("connectTimeoutMs"));
+            if (!v.isDouble() || v.toInt() < 1000 || v.toInt() > 300000) {
+                return CommandResult::rejected(ErrorInfo::make(
+                    ErrorCategory::InvalidArgument, "HardwareConfig", "d4343.connectTimeoutMs",
+                    "d4343.connectTimeoutMs 必须为 1000..300000 毫秒整数"));
+            }
+            staged.d4343Options.connectTimeoutMs = v.toInt();
+        }
     }
 
     if (root.contains(QStringLiteral("plugins"))) {
@@ -264,8 +285,227 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
         }
     }
 
+    if (root.contains(QStringLiteral("motion"))) {
+        const auto value=root.value(QStringLiteral("motion"));
+        auto invalid=[] { return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::InvalidArgument,"HardwareConfig","motion",
+            "运动配置无效：需要 opcua 后端、端点、凭据引用、证书路径和有效速度上限")); };
+        if(!value.isObject()) return invalid();
+        const auto obj=value.toObject();
+        if(obj.value(QStringLiteral("backend")).toString()!=QStringLiteral("opcua")) return invalid();
+        for(const auto &key:obj.keys()) if(key!=QStringLiteral("backend") && key!=QStringLiteral("endpointUrl") &&
+            key!=QStringLiteral("credentialTarget") && key!=QStringLiteral("namespaceUri") && key!=QStringLiteral("expectedServerUri") &&
+            key!=QStringLiteral("clientCertificate") && key!=QStringLiteral("clientPrivateKey") && key!=QStringLiteral("trustedServerCertificate") &&
+            key!=QStringLiteral("controlEnabled") && key!=QStringLiteral("authentication") && key!=QStringLiteral("commissioningSpeedLimit") &&
+            key!=QStringLiteral("trFullRotationEnabled") && key!=QStringLiteral("trSpeedLimitDegPerSecond") &&
+            key!=QStringLiteral("tgSpeedLimitDegPerSecond")) return invalid();
+        OpcUaMotionOptions motion;
+        if(obj.contains(QStringLiteral("authentication"))) {
+            const auto mode=obj.value(QStringLiteral("authentication")).toString();
+            if(mode!=QStringLiteral("username") && mode!=QStringLiteral("anonymous")) return invalid();
+            motion.anonymousAuthentication=mode==QStringLiteral("anonymous");
+        }
+        auto text=[&](const char *key,std::string &target,bool required=false) {
+            const auto k=QString::fromLatin1(key);
+            if(!obj.contains(k)) return !required;
+            const auto v=obj.value(k);
+            if(!v.isString() || v.toString().trimmed().isEmpty()) return false;
+            target=v.toString().trimmed().toStdString();return true;
+        };
+        if(!text("endpointUrl",motion.endpointUrl,true) || motion.endpointUrl.rfind("opc.tcp://",0)!=0 ||
+           !text("credentialTarget",motion.credentialTarget) || !text("namespaceUri",motion.namespaceUri) ||
+           !text("expectedServerUri",motion.expectedServerUri)) return invalid();
+        auto requiredPath=[&](const char *key,std::filesystem::path &target) {
+            const auto k=QString::fromLatin1(key);
+            if(!obj.contains(k) || !readOptionalPath(obj,k,target) || target.empty()) return false;
+            if(target.is_relative()) target=path.parent_path()/target;
+            return true;
+        };
+        if(!requiredPath("clientCertificate",motion.clientCertificate) || !requiredPath("clientPrivateKey",motion.clientPrivateKey) ||
+           !requiredPath("trustedServerCertificate",motion.trustedServerCertificate)) return invalid();
+        if(obj.contains(QStringLiteral("controlEnabled"))) {
+            if(!obj.value(QStringLiteral("controlEnabled")).isBool()) return invalid();
+            motion.controlEnabled=obj.value(QStringLiteral("controlEnabled")).toBool();
+        }
+        if(obj.contains(QStringLiteral("commissioningSpeedLimit"))) {
+            if(!obj.value(QStringLiteral("commissioningSpeedLimit")).isDouble()) return invalid();
+            motion.commissioningSpeedLimit=obj.value(QStringLiteral("commissioningSpeedLimit")).toDouble();
+            if(!std::isfinite(motion.commissioningSpeedLimit) || motion.commissioningSpeedLimit<=0 || motion.commissioningSpeedLimit>25) return invalid();
+        }
+        if(obj.contains(QStringLiteral("trFullRotationEnabled"))) {
+            if(!obj.value(QStringLiteral("trFullRotationEnabled")).isBool()) return invalid();
+            motion.trFullRotationEnabled=obj.value(QStringLiteral("trFullRotationEnabled")).toBool();
+        }
+        if(obj.contains(QStringLiteral("trSpeedLimitDegPerSecond"))) {
+            const auto v=obj.value(QStringLiteral("trSpeedLimitDegPerSecond"));
+            if(!v.isDouble() || !std::isfinite(v.toDouble()) || v.toDouble()<0.01 || v.toDouble()>40) return invalid();
+            motion.trSpeedLimitDegPerSecond=v.toDouble();
+        }
+        if(obj.contains(QStringLiteral("tgSpeedLimitDegPerSecond"))) {
+            const auto v=obj.value(QStringLiteral("tgSpeedLimitDegPerSecond"));
+            if(!v.isDouble() || !std::isfinite(v.toDouble()) || v.toDouble()<0.01 || v.toDouble()>20) return invalid();
+            motion.tgSpeedLimitDegPerSecond=v.toDouble();
+        }
+        motion.diagnosticLogPath=path.parent_path()/"motion-opcua.log";
+        staged.motionOpcUa=std::move(motion);
+    }
+
     outOptions = std::move(staged);
     return CommandResult::success();
+}
+
+namespace {
+
+// B2 / C2: Single process-wide mutex protecting all read-modify-write access to hardware.json
+// so concurrent saves across PLC/S300/4343HE can never overwrite each other's sections.
+std::mutex &hardwareConfigFileMutex() {
+    static std::mutex m;
+    return m;
+}
+
+CommandResult updateHardwareConfigFileLocked(
+    const std::filesystem::path &path,
+    const char *operation,
+    const std::function<void(QJsonObject &root)> &mutator) {
+    if (path.empty()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::InvalidArgument, "HardwareConfig", operation,
+            "硬件配置文件路径为空"));
+    }
+    std::lock_guard<std::mutex> lock(hardwareConfigFileMutex());
+    QJsonObject root;
+    const QString qPath = QString::fromStdWString(path.wstring());
+    if (QFile::exists(qPath)) {
+        QFile existing(qPath);
+        if (existing.open(QIODevice::ReadOnly)) {
+            QJsonParseError err{};
+            const auto doc = QJsonDocument::fromJson(existing.readAll(), &err);
+            if (err.error == QJsonParseError::NoError && doc.isObject()) {
+                root = doc.object();
+            }
+        }
+    }
+    root.insert(QStringLiteral("formatVersion"), 1);
+    if (!root.contains(QStringLiteral("useRealHardware"))) {
+        root.insert(QStringLiteral("useRealHardware"), false);
+    }
+    mutator(root);
+
+    std::error_code ec;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) {
+            return CommandResult::failed(ErrorInfo::make(
+                ErrorCategory::Storage, "HardwareConfig", operation,
+                "无法创建硬件配置目录：" + ec.message()));
+        }
+    }
+    QSaveFile out(qPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return CommandResult::failed(ErrorInfo::make(
+            ErrorCategory::Storage, "HardwareConfig", operation,
+            "无法写入硬件配置文件：" + out.errorString().toStdString()));
+    }
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (out.write(bytes) != bytes.size() || !out.commit()) {
+        return CommandResult::failed(ErrorInfo::make(
+            ErrorCategory::Storage, "HardwareConfig", operation,
+            "提交硬件配置文件失败：" + out.errorString().toStdString()));
+    }
+    return CommandResult::success();
+}
+
+} // namespace
+
+CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
+                                          const D4343AdapterOptions &options) {
+    return updateHardwareConfigFileLocked(
+        path, "saveD4343HardwareConfigFile", [&](QJsonObject &root) {
+            QJsonObject d = root.value(QStringLiteral("d4343")).toObject();
+            d.insert(QStringLiteral("useRealHardware"), options.useRealHardware);
+            d.insert(QStringLiteral("expectedSerial"), QString::fromStdString(options.expectedSerial));
+            d.insert(QStringLiteral("sdkDirectory"), QString::fromStdWString(options.sdkDirectory.wstring()));
+            d.insert(QStringLiteral("configDirectory"), QString::fromStdWString(options.configDirectory.wstring()));
+            d.insert(QStringLiteral("workDirectory"), QString::fromStdWString(options.workDirectory.wstring()));
+            d.insert(QStringLiteral("connectTimeoutMs"), std::clamp(options.connectTimeoutMs, 1000, 300000));
+            root.insert(QStringLiteral("d4343"), d);
+        });
+}
+
+CommandResult saveS300HardwareConfigFile(const std::filesystem::path &path,
+                                         const S300XComOptions &options) {
+    return updateHardwareConfigFileLocked(
+        path, "saveS300HardwareConfigFile", [&](QJsonObject &root) {
+            QJsonObject s = root.value(QStringLiteral("s300")).toObject();
+            s.insert(QStringLiteral("useRealCom"), options.useRealCom);
+            s.insert(QStringLiteral("comProgId"),
+                     QString::fromStdString(options.comProgId.empty()
+                                                ? std::string("XRAYWorXBaseCOM.TubeLoaderCOM")
+                                                : options.comProgId));
+            s.insert(QStringLiteral("plcIpAddress"), QString::fromStdString(options.plcIpAddress));
+            s.insert(QStringLiteral("expectedSerial"), QString::fromStdString(options.expectedSerial));
+            if (!options.defaultDataPath.empty()) {
+                s.insert(QStringLiteral("defaultDataPath"),
+                         QString::fromStdWString(options.defaultDataPath.wstring()));
+            } else {
+                s.remove(QStringLiteral("defaultDataPath"));
+            }
+            if (!options.appDataPath.empty()) {
+                s.insert(QStringLiteral("appDataPath"),
+                         QString::fromStdWString(options.appDataPath.wstring()));
+            } else {
+                s.remove(QStringLiteral("appDataPath"));
+            }
+            if (!options.userDataPath.empty()) {
+                s.insert(QStringLiteral("userDataPath"),
+                         QString::fromStdWString(options.userDataPath.wstring()));
+            } else {
+                s.remove(QStringLiteral("userDataPath"));
+            }
+            s.insert(QStringLiteral("keepDefaultLogging"), options.keepDefaultLogging);
+            s.insert(QStringLiteral("maxAllowedKv"), options.maxAllowedKv);
+            s.insert(QStringLiteral("maxAllowedMicroAmp"), options.maxAllowedMicroAmp);
+            s.insert(QStringLiteral("maxPowerWatts"), options.maxPowerWatts);
+            s.insert(QStringLiteral("connectTimeoutMs"), std::clamp(options.connectTimeoutMs, 1000, 300000));
+            s.insert(QStringLiteral("commandTimeoutMs"), std::clamp(options.commandTimeoutMs, 500, 120000));
+            s.insert(QStringLiteral("maintenanceTimeoutMs"),
+                     std::clamp(options.maintenanceTimeoutMs, 1000, 3600000));
+            s.insert(QStringLiteral("allowTubeInterlockWithoutSafetyIo"),
+                     options.allowTubeInterlockWithoutSafetyIo);
+            root.insert(QStringLiteral("s300"), s);
+        });
+}
+
+CommandResult saveMotionHardwareConfigFile(const std::filesystem::path &path,
+                                           const std::optional<OpcUaMotionOptions> &options) {
+    return updateHardwareConfigFileLocked(
+        path, "saveMotionHardwareConfigFile", [&](QJsonObject &root) {
+            if (options.has_value()) {
+                const auto &m = *options;
+                QJsonObject obj;
+                obj.insert(QStringLiteral("backend"), QStringLiteral("opcua"));
+                obj.insert(QStringLiteral("endpointUrl"), QString::fromStdString(m.endpointUrl));
+                obj.insert(QStringLiteral("authentication"),
+                           m.anonymousAuthentication ? QStringLiteral("anonymous") : QStringLiteral("username"));
+                if (!m.credentialTarget.empty())
+                    obj.insert(QStringLiteral("credentialTarget"), QString::fromStdString(m.credentialTarget));
+                if (!m.namespaceUri.empty())
+                    obj.insert(QStringLiteral("namespaceUri"), QString::fromStdString(m.namespaceUri));
+                if (!m.expectedServerUri.empty())
+                    obj.insert(QStringLiteral("expectedServerUri"), QString::fromStdString(m.expectedServerUri));
+                obj.insert(QStringLiteral("clientCertificate"), QString::fromStdWString(m.clientCertificate.wstring()));
+                obj.insert(QStringLiteral("clientPrivateKey"), QString::fromStdWString(m.clientPrivateKey.wstring()));
+                obj.insert(QStringLiteral("trustedServerCertificate"), QString::fromStdWString(m.trustedServerCertificate.wstring()));
+                obj.insert(QStringLiteral("controlEnabled"), m.controlEnabled);
+                obj.insert(QStringLiteral("commissioningSpeedLimit"), std::clamp(m.commissioningSpeedLimit, 0.01, 25.0));
+                obj.insert(QStringLiteral("trSpeedLimitDegPerSecond"), std::clamp(m.trSpeedLimitDegPerSecond, 0.01, 40.0));
+                obj.insert(QStringLiteral("tgSpeedLimitDegPerSecond"), std::clamp(m.tgSpeedLimitDegPerSecond, 0.01, 20.0));
+                obj.insert(QStringLiteral("trFullRotationEnabled"), m.trFullRotationEnabled);
+                root.insert(QStringLiteral("motion"), obj);
+            } else {
+                root.remove(QStringLiteral("motion"));
+            }
+        });
 }
 
 AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
@@ -275,6 +515,13 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
         if (base.isEmpty()) base = QDir::tempPath() + QStringLiteral("/CTStudio");
         options.projectRoot = std::filesystem::path(
             (base + QStringLiteral("/projects/default")).toStdWString());
+    }
+    hardwareConfigPath_ = options.hardwareConfigPath.empty()
+                              ? (options.projectRoot / L"hardware.json")
+                              : options.hardwareConfigPath;
+    workBaseRoot_ = options.projectRoot.parent_path().parent_path();
+    if (workBaseRoot_.empty()) {
+        workBaseRoot_ = options.projectRoot;
     }
 
     if (options.authStorePath.empty()) {
@@ -301,17 +548,48 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
     o4343.useRealHardware = options.d4343UseRealHardware.value_or(options.useRealHardware);
     d4343_ = std::make_unique<VarexD4343Adapter>(o4343);
 
+    const std::string s300Expected =
+        o300.expectedSerial.empty() ? std::string("SIM-XRW300-001") : o300.expectedSerial;
+    const std::string d4343Expected =
+        o4343.expectedSerial.empty() ? std::string("SIM-4343HE-001") : o4343.expectedSerial;
+    catalog_.initializeSimulationDefaults(
+        "SIM-S600-001", s300Expected, d4343Expected, "SIM-DLINE-001");
+    if (!options.projectRoot.empty()) {
+        const auto catalogPath = options.projectRoot / L"catalog.json";
+        catalog_.setPersistencePath(catalogPath);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(catalogPath, ec)) {
+            const auto loadErr = catalog_.loadFromFile(catalogPath);
+            if (!loadErr.ok()) {
+                alarms_.raiseAlarm(AlarmSeverity::Warning, "SYSTEM", {}, 0, 0,
+                                   "加载真实标定目录 catalog.json 失败：" + loadErr.message);
+            }
+        }
+    }
+
     DLineAdapterOptions oLine;
     oLine.useRealHardware = options.useRealHardware;
     dline_ = std::make_unique<DLineDetector>(oLine);
 
     MotionAdapterOptions oMot;
-    oMot.useRealHardware = options.useRealHardware;
+    oMot.useRealHardware = options.useRealHardware || options.motionOpcUa.has_value();
+    oMot.opcUa=options.motionOpcUa;
     oMot.simulatedStepDelayMs = options.simulatedMotionStepMs;
     motion_ = std::make_unique<MotionControllerAdapter>(oMot);
+    if (options.motionOpcUa.has_value()) {
+        auto *motionRaw = motion_.get();
+        auto *safetyRaw = safety_.get();
+        safety_->attachMotionPlcMonitor([motionRaw]() { return motionRaw->snapshot(); });
+        motion_->setPlcSafetyCallback([safetyRaw](const MotionSnapshot &s) {
+            safetyRaw->onPlcMotionUpdate(s);
+        });
+    }
 
     collimator_ = std::make_unique<CollimatorAdapter>(options.useRealHardware);
-    filter_ = std::make_unique<FilterChangerAdapter>(options.useRealHardware);
+    filter_ = std::make_unique<FilterChangerAdapter>(options.useRealHardware || options.motionOpcUa.has_value());
+    if (options.motionOpcUa.has_value()) {
+        filter_->attachMotionController(motion_.get(), options.motionOpcUa->tgSpeedLimitDegPerSecond);
+    }
 
     HardwareSuite suite{s600_.get(),      s300_.get(),   d4343_.get(),
                         dline_.get(),     motion_.get(), collimator_.get(),
@@ -328,24 +606,156 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
                             locked ? "sessionLocked" : "sessionChanged",
                             uid + " (" + std::string(toString(role)) + ")", true);
     });
-    const bool anyReal = options.useRealHardware || o300.useRealCom || o4343.useRealHardware;
+    const bool anyReal = options.useRealHardware || o300.useRealCom || o4343.useRealHardware || options.motionOpcUa.has_value();
+    d4343StartupAutoConnect_ = o4343.useRealHardware;
+    s300StartupAutoConnect_ = o300.useRealCom;
+    motionStartupAutoConnect_ = options.motionOpcUa.has_value();
     if (!anyReal) {
         (void)deviceManager_->connectAll();
+    } else {
+        (void)deviceManager_->connectSimulatedDevices();
     }
     acquisitionService_ = std::make_unique<AcquisitionService>(
         *deviceManager_, catalog_, alarms_, options.projectRoot);
+    detectorDirect_ = std::make_unique<DetectorDirectSession>(
+        *deviceManager_, alarms_,
+        [this](PreviewImagePacket pkt) {
+            if (acquisitionService_) {
+                acquisitionService_->submitExternalPreview(std::move(pkt));
+            }
+        });
+}
+
+CommandResult AcquisitionRuntime::reconfigureD4343(const D4343AdapterOptions &options,
+                                                   bool persistToHardwareConfig) {
+    const auto authRes = deviceManager_->checkEngineerAccess("D4343", "reconfigureD4343");
+    if (!authRes.ok()) return authRes;
+    if ((acquisitionService_ && acquisitionService_->isRunningOrPaused()) ||
+        (detectorDirect_ && detectorDirect_->isActive())) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, "D4343", "reconfigureD4343",
+            "存在正在进行的采集任务，请先停止后再更改 4343HE 配置"));
+    }
+    const auto res = d4343_->updateOptions(options);
+    if (!res.ok()) return res;
+    catalog_.updateExpectedDetectorSerial(
+        DetectorId::D4343,
+        options.expectedSerial.empty() ? std::string("SIM-4343HE-001") : options.expectedSerial);
+    d4343StartupAutoConnect_ = options.useRealHardware;
+    if (persistToHardwareConfig) {
+        const auto saveRes = saveD4343HardwareConfigFile(hardwareConfigPath_, options);
+        if (!saveRes.ok()) return saveRes;
+    }
+    alarms_.recordAudit(deviceManager_->currentRole(), "DetectorConfig", "D4343", {},
+                        deviceManager_->nextCommandId(), "reconfigure",
+                        options.useRealHardware ? "Real VCP" : "Simulated", true);
+    return CommandResult::success();
+}
+
+CommandResult AcquisitionRuntime::reconfigureS300(const S300XComOptions &options,
+                                                  bool persistToHardwareConfig) {
+    const auto authRes = deviceManager_->checkEngineerAccess("S300", "reconfigureS300");
+    if (!authRes.ok()) return authRes;
+    if ((acquisitionService_ && acquisitionService_->isRunningOrPaused()) ||
+        deviceManager_->activeLease().has_value()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, "S300", "reconfigureS300",
+            "存在正在进行的采集、维护或出束任务，请先停止后再更改 S300 配置"));
+    }
+    const auto res = s300_->updateOptions(options);
+    if (!res.ok()) return res;
+    catalog_.updateExpectedSourceSerial(
+        SourceId::S300,
+        options.expectedSerial.empty() ? std::string("SIM-XRW300-001") : options.expectedSerial);
+    s300StartupAutoConnect_ = options.useRealCom;
+    if (persistToHardwareConfig) {
+        const auto saveRes = saveS300HardwareConfigFile(hardwareConfigPath_, options);
+        if (!saveRes.ok()) return saveRes;
+    }
+    alarms_.recordAudit(
+        deviceManager_->currentRole(), "SourceConfig", "S300", {},
+        deviceManager_->nextCommandId(), "reconfigure",
+        std::string(options.useRealCom ? "Real X-COM" : "Simulated") +
+            (options.allowTubeInterlockWithoutSafetyIo ? " [TubeInterlockOptIn]" : " [StrictR01]"),
+        true);
+    return CommandResult::success();
+}
+
+CommandResult AcquisitionRuntime::reconfigureMotionOpcUa(
+    const std::optional<OpcUaMotionOptions> &options,
+    bool persistToHardwareConfig) {
+    const auto authRes = deviceManager_->checkEngineerAccess("MOTION", "reconfigureMotionOpcUa");
+    if (!authRes.ok()) return authRes;
+    if ((acquisitionService_ && acquisitionService_->isRunningOrPaused()) ||
+        deviceManager_->activeLease().has_value()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, "MOTION", "reconfigureMotionOpcUa",
+            "存在正在进行的采集或租约，请先停止后再更改运动 PLC 配置"));
+    }
+    if (motion_) {
+        motion_->setPlcSafetyCallback({});
+    }
+    if (filter_) {
+        filter_->attachMotionController(nullptr);
+    }
+    if (safety_) {
+        safety_->attachMotionPlcMonitor({});
+    }
+    const auto res = motion_->reconfigureOpcUa(options);
+    if (!res.ok()) {
+        // Restore prior callbacks if reconfigure failed
+        const auto existing = motion_->currentOpcUaOptions();
+        if (existing.has_value()) {
+            auto *motionRaw = motion_.get();
+            auto *safetyRaw = safety_.get();
+            safety_->attachMotionPlcMonitor([motionRaw]() { return motionRaw->snapshot(); });
+            motion_->setPlcSafetyCallback([safetyRaw](const MotionSnapshot &s) { safetyRaw->onPlcMotionUpdate(s); });
+            filter_->attachMotionController(motion_.get(), existing->tgSpeedLimitDegPerSecond);
+        }
+        return res;
+    }
+    motionStartupAutoConnect_ = options.has_value();
+    if (options.has_value()) {
+        auto *motionRaw = motion_.get();
+        auto *safetyRaw = safety_.get();
+        safety_->attachMotionPlcMonitor([motionRaw]() { return motionRaw->snapshot(); });
+        motion_->setPlcSafetyCallback([safetyRaw](const MotionSnapshot &s) { safetyRaw->onPlcMotionUpdate(s); });
+        filter_->attachMotionController(motion_.get(), options->tgSpeedLimitDegPerSecond);
+    }
+    if (persistToHardwareConfig) {
+        const auto saveRes = saveMotionHardwareConfigFile(hardwareConfigPath_, options);
+        if (!saveRes.ok()) return saveRes;
+    }
+    alarms_.recordAudit(deviceManager_->currentRole(), "MotionConfig", "MOTION", {},
+                        deviceManager_->nextCommandId(), "reconfigure",
+                        options.has_value() ? ("Real OPC-UA (" + options->endpointUrl + ")") : "Simulated",
+                        true);
+    return CommandResult::success();
 }
 
 AcquisitionRuntime::~AcquisitionRuntime() {
     if (auth_) {
         auth_->setSessionChangeCallback({});
     }
+    if (detectorDirect_ && detectorDirect_->isActive()) {
+        (void)detectorDirect_->stopCapture("Application shutdown");
+        (void)detectorDirect_->waitUntilIdle(std::chrono::milliseconds(3000));
+    }
     if (acquisitionService_ && acquisitionService_->isRunningOrPaused()) {
         (void)acquisitionService_->requestStopOrAbort("Application shutdown");
         (void)acquisitionService_->waitForCurrentRun(std::chrono::milliseconds(3000));
     }
+    if (motion_) {
+        motion_->setPlcSafetyCallback({});
+    }
+    if (filter_) {
+        filter_->attachMotionController(nullptr);
+    }
     if (deviceManager_) {
         deviceManager_->disconnectAll();
+    }
+    if (safety_) {
+        safety_->attachMotionPlcMonitor({});
     }
 }
 

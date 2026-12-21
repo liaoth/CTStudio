@@ -1,6 +1,34 @@
 #include "WorkbenchShellImpl.h"
 
+#include <QMouseEvent>
+
 namespace workbench {
+namespace {
+
+class StatusPillClickFilter final : public QObject {
+public:
+    StatusPillClickFilter(std::function<void()> cb, QObject *parent)
+        : QObject(parent), callback_(std::move(cb)) {}
+
+    void setCallback(std::function<void()> cb) { callback_ = std::move(cb); }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event && event->type() == QEvent::MouseButtonRelease) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton && callback_) {
+                callback_();
+                return true;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    std::function<void()> callback_;
+};
+
+} // namespace
 
 void WorkbenchShell::addStatusPill(const QString &id, bool permanent, bool withDot) {
     if (id.isEmpty() || d_->statusPills.contains(id)) return;
@@ -9,7 +37,7 @@ void WorkbenchShell::addStatusPill(const QString &id, bool permanent, bool withD
     auto *pill = new QFrame(status);
     pill->setObjectName(QStringLiteral("WorkbenchStatusPill"));
     auto *lay = new QHBoxLayout(pill);
-    lay->setContentsMargins(6, 0, 6, 0);
+    lay->setContentsMargins(7, 0, 7, 0);
     lay->setSpacing(5);
     QLabel *dot = nullptr;
     if (withDot) {
@@ -23,11 +51,50 @@ void WorkbenchShell::addStatusPill(const QString &id, bool permanent, bool withD
     lay->addWidget(label);
     if (permanent) {
         status->addPermanentWidget(pill);
+    } else if (d_->statusFields.contains(QStringLiteral("message"))) {
+        // Keep module-added left pills on the bottom-left before the stretching status message.
+        status->insertWidget(d_->leftStatusPillCount, pill, 0);
+        ++d_->leftStatusPillCount;
     } else {
         status->addWidget(pill, 0);
+        ++d_->leftStatusPillCount;
     }
-    d_->statusPills.insert(id, {pill, dot, label});
+    d_->statusPills.insert(id, {pill, dot, label, nullptr});
     d_->statusFields.insert(id, label);
+}
+
+void WorkbenchShell::setStatusPillClickHandler(const QString &id,
+                                               std::function<void()> onClick) {
+    if (!d_->statusPills.contains(id)) return;
+    auto &pill = d_->statusPills[id];
+    if (!pill.container) return;
+    if (!onClick) {
+        if (pill.clickFilter) {
+            pill.container->removeEventFilter(pill.clickFilter);
+            if (pill.label) pill.label->removeEventFilter(pill.clickFilter);
+            if (pill.dot) pill.dot->removeEventFilter(pill.clickFilter);
+            delete pill.clickFilter;
+            pill.clickFilter = nullptr;
+        }
+        pill.container->unsetCursor();
+        pill.container->setProperty("clickable", false);
+        pill.container->style()->unpolish(pill.container);
+        pill.container->style()->polish(pill.container);
+        return;
+    }
+    if (auto *existing = dynamic_cast<StatusPillClickFilter *>(pill.clickFilter)) {
+        existing->setCallback(std::move(onClick));
+    } else {
+        auto *filter = new StatusPillClickFilter(std::move(onClick), pill.container);
+        pill.container->installEventFilter(filter);
+        if (pill.label) pill.label->installEventFilter(filter);
+        if (pill.dot) pill.dot->installEventFilter(filter);
+        pill.clickFilter = filter;
+    }
+    pill.container->setCursor(Qt::PointingHandCursor);
+    pill.container->setProperty("clickable", true);
+    pill.container->style()->unpolish(pill.container);
+    pill.container->style()->polish(pill.container);
 }
 
 void WorkbenchShell::setStatusField(const QString &id, const QString &text) {

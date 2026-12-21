@@ -80,6 +80,9 @@ struct AcquisitionOptions {
     std::optional<int> binX, binY; // Must match the selected mode.
     std::optional<double> analogGain; // Must match the selected mode.
     std::optional<std::chrono::microseconds> exposureTime; // Unsupported by this SDK adapter.
+    std::size_t sdkRingBytes = 0; // Independent SDK cap, zero inherits the caller's queue budget.
+    bool switchablePreview = false;
+    bool recoverReceiveOverflow = false;
 };
 enum class PixelFormat { Mono16LittleEndian };
 enum class TimestampSource { HostReceipt };
@@ -94,6 +97,7 @@ struct Frame {
     std::shared_ptr<const std::vector<std::uint16_t>> pixels;
     PixelFormat pixelFormat = PixelFormat::Mono16LittleEndian;
     TimestampSource timestampSource = TimestampSource::HostReceipt;
+    bool recordingOverflowAfter = false; // Last contiguous frame before receive overflow.
 };
 struct CalibrationOptions {
     CalibrationKind kind = CalibrationKind::Offset;
@@ -111,6 +115,9 @@ struct Statistics {
     std::uint64_t droppedFrames = 0;
     std::size_t queuedFrames = 0;
     std::size_t queuedBytes = 0;
+    std::size_t peakQueuedFrames = 0;
+    std::uint64_t lastSequence = 0;
+    bool recording = false;
 };
 struct Snapshot {
     State state = State::Disconnected;

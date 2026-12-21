@@ -1,6 +1,8 @@
 #include "DeviceManager.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <future>
 #include <mutex>
@@ -8,6 +10,18 @@
 #include <vector>
 
 namespace ct::acq {
+namespace {
+CommandResult manualBudget(CommandRequest &request,double distance,double speed) {
+    if(!std::isfinite(distance) || !std::isfinite(speed) || speed<0.01)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,"MOTION","manualBudget","距离或速度无效"),request.commandId);
+    const long double milliseconds=(std::abs(static_cast<long double>(distance))/speed+10.0L)*1000.0L;
+    const auto available=std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::time_point::max()-SteadyClock::now()).count();
+    if(milliseconds>static_cast<long double>(available)/2)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,"MOTION","manualBudget","运动时长超出可表示范围"),request.commandId);
+    request.timeout=std::chrono::milliseconds(static_cast<std::int64_t>(std::ceil(milliseconds)));
+    return CommandResult::success(request.commandId);
+}
+}
 
 struct DeviceManager::Impl {
     HardwareSuite suite;
@@ -24,6 +38,13 @@ struct DeviceManager::Impl {
     std::atomic<std::uint64_t> cmdCounter{0};
     std::uint64_t nextLeaseId = 0;
     std::optional<DeviceLease> currentLease;
+    std::uint64_t calibrationLeaseId = 0;
+    DetectorId calibrationDetector = DetectorId::D4343;
+    std::uint64_t manualXRayLeaseId = 0;
+    SourceId manualXRaySource = SourceId::S300;
+    bool manualXRayCoAttached = false;
+    std::uint64_t directCoLeaseId = 0;
+    bool calibrationIsGain = false;
     std::string userId = "operator";
     UserRole role = UserRole::Operator;
     bool sessionLocked = false;
@@ -33,6 +54,17 @@ struct DeviceManager::Impl {
     std::map<std::string, std::shared_ptr<IDetector>> pluginDetectors;
 
     // Independent safety watchdog thread (not dependent on UI timers!)
+    std::atomic<bool> emergencyStopInFlight{false};
+    std::mutex emergencyStopMutex;
+    std::shared_future<EmergencyStopSummary> activeEmergencyStopFuture;
+    std::atomic<bool> shutdownGateActive{false};
+    std::atomic<bool> autoCalCancelRequested{false};
+    bool s300EverConnected = false;
+    bool s600EverConnected = false;
+    bool s300CleanDisconnect = true;
+    bool s600CleanDisconnect = true;
+    bool motionEverConnected = false;
+    bool motionCleanDisconnect = true;
     std::mutex watchdogMutex;
     std::condition_variable watchdogCv;
     bool watchdogStop = false;
@@ -49,6 +81,51 @@ struct DeviceManager::Impl {
         return id == DetectorId::D4343 ? suite.d4343 : suite.dline;
     }
 
+    void markSourceConnectedLocked(SourceId id) {
+        if (id == SourceId::S600) {
+            s600EverConnected = true;
+            s600CleanDisconnect = false;
+        } else {
+            s300EverConnected = true;
+            s300CleanDisconnect = false;
+        }
+    }
+
+    void markSourceCleanlyDisconnectedLocked(SourceId id) {
+        if (id == SourceId::S600) {
+            s600CleanDisconnect = true;
+        } else {
+            s300CleanDisconnect = true;
+        }
+    }
+
+    // A2: Only sources that were NEVER connected or explicitly disconnected after confirmed
+    // X-ray OFF may be treated as cleanly offline; mid-session unexpected disconnect is NEVER safeOff!
+    bool isSourceCleanlyOffline(SourceId id, const SourceSnapshot &snap) const {
+        if (snap.connection != ConnectionState::Disconnected) return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        return id == SourceId::S600
+                   ? (!s600EverConnected || s600CleanDisconnect)
+                   : (!s300EverConnected || s300CleanDisconnect);
+    }
+
+    void markMotionConnectedLocked() {
+        motionEverConnected = true;
+        motionCleanDisconnect = false;
+    }
+
+    void markMotionCleanlyDisconnectedLocked() {
+        motionCleanDisconnect = true;
+    }
+
+    // P0-3: Only unconfigured/never-connected motion or explicitly disconnected stationary PLC
+    // may be treated as cleanly offline. Mid-session PLC communication loss is NEVER confirmed stopped!
+    bool isMotionCleanlyOffline(const MotionSnapshot &snap) const {
+        if (snap.connection != ConnectionState::Disconnected) return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        return !motionEverConnected || motionCleanDisconnect;
+    }
+
     // Locks mutex ONLY for state transition; invokes AlarmAuditService strictly
     // outside impl_->mutex to prevent any lock-order inversion (#7)!
     void enterFaultLocked(const ErrorInfo &err) {
@@ -56,12 +133,47 @@ struct DeviceManager::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             state = SystemState::FaultLocked;
             currentLease.reset();
+            manualXRayLeaseId = 0;
+            manualXRayCoAttached = false;
+            directCoLeaseId = 0;
+            calibrationLeaseId = 0;
             pendingPair.reset();
         }
         alarms.raiseAlarm(AlarmSeverity::Critical,
                           err.deviceId.empty() ? "SYSTEM" : err.deviceId,
                           {}, 0, err.nativeCode,
                           "进入 FaultLocked 安全锁定：" + err.message);
+    }
+
+    bool idleDoorOpen(const InterlockSnapshot &snap, SystemState st) const {
+        if (st != SystemState::Idle || snap.identity.simulated ||
+            snap.connection != ConnectionState::Connected || snap.quality != DataQuality::Fresh ||
+            !snap.emergencyStopReleased || snap.lastError.operation != "DoorInterlock" ||
+            snap.doorClosedAndLocked || !suite.motion)
+            return false;
+        const auto motion = suite.motion->snapshot();
+        return motion.allAxesStopped() && motion.plcSafety.doorClosed.fresh() &&
+               !*motion.plcSafety.doorClosed.value && motion.plcSafety.emergencyStopReleased.normal() &&
+               motion.plcSafety.emergencyLimitReleased.normal() &&
+               (!suite.s600 || suite.s600->snapshot().confirmedXRayOff()) &&
+               (!suite.s300 || suite.s300->snapshot().confirmedXRayOff());
+    }
+
+    static bool safetyMonitorConfirmedReal(const InterlockSnapshot &safeSnap) noexcept {
+        return safeSnap.connection == ConnectionState::Connected &&
+               !safeSnap.identity.simulated &&
+               safeSnap.identity.hardwareConfirmed;
+    }
+
+    static bool realSourceInterlockPermitted(const SourceSnapshot &srcSnap,
+                                             const InterlockSnapshot &safeSnap) noexcept {
+        if (srcSnap.identity.simulated) return true;
+        if (!srcSnap.identity.hardwareConfirmed) return false;
+        if (safetyMonitorConfirmedReal(safeSnap)) {
+            return safeSnap.allClear() && srcSnap.tubeHardwareInterlockReady();
+        }
+        return srcSnap.allowTubeInterlockWithoutSafetyIo &&
+               srcSnap.tubeHardwareInterlockReady();
     }
 
     CommandResult requireEngineerAccess(const char *device, const char *op,
@@ -97,6 +209,13 @@ DeviceManager::DeviceManager(HardwareSuite suite,
     if (impl_->suite.safety) {
         impl_->suite.safety->setEventCallback([this](const InterlockSnapshot &snap) {
             if (!snap.allClear()) {
+                const auto st = systemState();
+                // On real PLC hardware while Idle with confirmed beam-off and all axes stopped,
+                // opening the shielding door to load/unload a sample blocks new starts without
+                // latching FaultLocked. Real E-Stop or any active emission/motion ALWAYS trips immediately.
+                if (impl_->idleDoorOpen(snap, st)) {
+                    return;
+                }
                 const ErrorInfo err = snap.lastError.ok()
                     ? ErrorInfo::make(ErrorCategory::Interlock, "SAFETY",
                                       "InterlockTrip", "安全联锁状态失效或过期",
@@ -105,6 +224,25 @@ DeviceManager::DeviceManager(HardwareSuite suite,
                 (void)emergencyStopAll(err.message);
             }
         });
+    }
+
+    auto beamAdmissionExec = [this](const DeviceLease &lease,
+                                    const std::function<void()> &submitNonBlocking) -> ErrorInfo {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        const ErrorInfo err = verifyLeaseActiveLocked(lease, /*requireXRay=*/true);
+        if (!err.ok()) {
+            return err;
+        }
+        if (submitNonBlocking) {
+            submitNonBlocking();
+        }
+        return ErrorInfo::none();
+    };
+    if (impl_->suite.s300) {
+        impl_->suite.s300->setBeamAdmissionExecutor(beamAdmissionExec);
+    }
+    if (impl_->suite.s600) {
+        impl_->suite.s600->setBeamAdmissionExecutor(beamAdmissionExec);
     }
 
     // Start independent background safety watchdog (25 ms period)
@@ -120,19 +258,7 @@ DeviceManager::DeviceManager(HardwareSuite suite,
                 armed = impl_->watchdogArmed;
             }
             if (armed) {
-                const auto st = systemState();
-                if (st != SystemState::Unconfigured && st != SystemState::Switching) {
-                    if (st == SystemState::FaultLocked) {
-                        // Even when already FaultLocked, enforce immediate beam-off if any source is still emitting.
-                        for (auto *s : {impl_->suite.s600, impl_->suite.s300}) {
-                            if (s && s->snapshot().xrayActualOn.value_or(false)) {
-                                (void)s->requestXRayOff(nextCommandId());
-                            }
-                        }
-                    } else {
-                        (void)checkRuntimeSafetyGate();
-                    }
-                }
+                pollWatchdogSafetyGate();
             }
         }
     });
@@ -140,8 +266,14 @@ DeviceManager::DeviceManager(HardwareSuite suite,
 
 DeviceManager::~DeviceManager() {
     if (impl_) {
-        // Clear external safety callback FIRST so no new interlock events enter
-        // DeviceManager while the watchdog and state are being torn down (P1-04).
+        // Clear external source admission executors and safety callback FIRST so no new
+        // events or beam-ON admissions enter DeviceManager during teardown (P1-04 / R10).
+        if (impl_->suite.s300) {
+            impl_->suite.s300->setBeamAdmissionExecutor({});
+        }
+        if (impl_->suite.s600) {
+            impl_->suite.s600->setBeamAdmissionExecutor({});
+        }
         if (impl_->suite.safety) {
             impl_->suite.safety->setEventCallback({});
         }
@@ -173,11 +305,32 @@ CommandResult DeviceManager::connectAll() {
     };
 
     if (impl_->suite.safety) tryConn("SAFETY", impl_->suite.safety->connect());
-    if (impl_->suite.s300) tryConn("S300", impl_->suite.s300->connect());
-    if (impl_->suite.s600) tryConn("S600", impl_->suite.s600->connect());
+    if (impl_->suite.s300) {
+        const auto r = impl_->suite.s300->connect();
+        if (r.ok()) {
+            std::lock_guard<std::mutex> lk(impl_->mutex);
+            impl_->markSourceConnectedLocked(SourceId::S300);
+        }
+        tryConn("S300", r);
+    }
+    if (impl_->suite.s600) {
+        const auto r = impl_->suite.s600->connect();
+        if (r.ok()) {
+            std::lock_guard<std::mutex> lk(impl_->mutex);
+            impl_->markSourceConnectedLocked(SourceId::S600);
+        }
+        tryConn("S600", r);
+    }
     if (impl_->suite.d4343) tryConn("D4343", impl_->suite.d4343->connect());
     if (impl_->suite.dline) tryConn("DLINE", impl_->suite.dline->connect());
-    if (impl_->suite.motion) tryConn("MOTION", impl_->suite.motion->connect());
+    if (impl_->suite.motion) {
+        const auto r = impl_->suite.motion->connect();
+        if (r.ok()) {
+            std::lock_guard<std::mutex> lk(impl_->mutex);
+            impl_->markMotionConnectedLocked();
+        }
+        tryConn("MOTION", r);
+    }
     if (impl_->suite.collimator) tryConn("COL600", impl_->suite.collimator->connect());
     if (impl_->suite.filter) tryConn("FILTER300", impl_->suite.filter->connect());
 
@@ -222,6 +375,726 @@ CommandResult DeviceManager::connectAll() {
     return CommandResult::success(cmdId);
 }
 
+CommandResult DeviceManager::connectSimulatedDevices() {
+    const auto cmdId = nextCommandId();
+    bool anyFailed = false;
+    ErrorInfo firstErr;
+    bool safetyConnected = false;
+
+    auto trySimConn = [&](const char *name, bool simulated, std::function<CommandResult()> fn) {
+        if (!simulated) return;
+        const auto r = fn();
+        impl_->alarms.recordAudit(currentRole(), "Connect", name, {}, cmdId,
+                                  "connectSimulated", r.ok() ? "OK" : r.error.message, r.ok());
+        if (!r.ok() && !anyFailed) {
+            anyFailed = true;
+            firstErr = r.error;
+        }
+    };
+
+    if (impl_->suite.safety) {
+        const bool sim = impl_->suite.safety->snapshot().identity.simulated;
+        trySimConn("SAFETY", sim, [&]() { return impl_->suite.safety->connect(); });
+        safetyConnected = (impl_->suite.safety->snapshot().connection == ConnectionState::Connected);
+    }
+    if (impl_->suite.s300) {
+        trySimConn("S300", impl_->suite.s300->snapshot().identity.simulated,
+                   [&]() {
+                       const auto r = impl_->suite.s300->connect();
+                       if (r.ok()) {
+                           std::lock_guard<std::mutex> lk(impl_->mutex);
+                           impl_->markSourceConnectedLocked(SourceId::S300);
+                       }
+                       return r;
+                   });
+    }
+    if (impl_->suite.s600) {
+        trySimConn("S600", impl_->suite.s600->snapshot().identity.simulated,
+                   [&]() {
+                       const auto r = impl_->suite.s600->connect();
+                       if (r.ok()) {
+                           std::lock_guard<std::mutex> lk(impl_->mutex);
+                           impl_->markSourceConnectedLocked(SourceId::S600);
+                       }
+                       return r;
+                   });
+    }
+    if (impl_->suite.d4343) {
+        trySimConn("D4343", impl_->suite.d4343->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.d4343->connect(); });
+    }
+    if (impl_->suite.dline) {
+        trySimConn("DLINE", impl_->suite.dline->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.dline->connect(); });
+    }
+    if (impl_->suite.motion) {
+        trySimConn("MOTION", impl_->suite.motion->snapshot().identity.simulated,
+                   [&]() {
+                       const auto r = impl_->suite.motion->connect();
+                       if (r.ok()) {
+                           std::lock_guard<std::mutex> lk(impl_->mutex);
+                           impl_->markMotionConnectedLocked();
+                       }
+                       return r;
+                   });
+    }
+    if (impl_->suite.collimator) {
+        trySimConn("COL600", impl_->suite.collimator->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.collimator->connect(); });
+    }
+    if (impl_->suite.filter) {
+        trySimConn("FILTER300", impl_->suite.filter->snapshot().identity.simulated,
+                   [&]() { return impl_->suite.filter->connect(); });
+    }
+
+    if (anyFailed) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, firstErr.deviceId, {},
+                                 cmdId, firstErr.nativeCode, firstErr.message);
+        return CommandResult::failed(firstErr, cmdId);
+    }
+
+    PairProfile prof{};
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        prof = impl_->catalog.pairProfile(impl_->activePair);
+    }
+    CommandRequest initReq{cmdId, "SYSTEM", "connectSimulated", {}};
+    if (impl_->suite.collimator && impl_->suite.collimator->snapshot().connection == ConnectionState::Connected) {
+        (void)impl_->suite.collimator->setAperture(prof.collimatorHorizMm, prof.collimatorVertMm, initReq);
+    }
+    if (impl_->suite.filter && impl_->suite.filter->snapshot().connection == ConnectionState::Connected) {
+        (void)impl_->suite.filter->selectSlot(prof.filterSlot, initReq);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->state == SystemState::Unconfigured) {
+            impl_->state = SystemState::Idle;
+        }
+    }
+    if (safetyConnected) {
+        std::lock_guard<std::mutex> lk(impl_->watchdogMutex);
+        impl_->watchdogArmed = true;
+    }
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::connectSource(SourceId id) {
+    const auto cmdId = nextCommandId();
+    const auto st = systemState();
+    // Communication recovery never clears the safety latch.
+    if (st != SystemState::Unconfigured && st != SystemState::Idle && st != SystemState::FaultLocked) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "connectSource",
+            "设备任务尚未结束，请停止当前任务后重连射线源"), cmdId);
+    }
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "connectSource",
+            "射线源实例未注册"), cmdId);
+    }
+    // Strictly read-only communication connect; NEVER auto-emits or runs warmup.
+    const auto res = src->connect();
+    impl_->alarms.recordAudit(currentRole(), "Source", toString(id), {}, cmdId,
+                              "connect", res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+        return res;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->markSourceConnectedLocked(id);
+        if (impl_->state == SystemState::Unconfigured) {
+            impl_->state = SystemState::Idle;
+        }
+    }
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::disconnectSource(SourceId id) {
+    const auto cmdId = nextCommandId();
+    if (activeLease().has_value()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "disconnectSource",
+            "存在活动采集、维护或出束租约，请先安全关束/停止后再断开射线源"), cmdId);
+    }
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "disconnectSource",
+            "射线源实例未注册"), cmdId);
+    }
+    const auto snap = src->snapshot();
+    if (snap.xrayActualOn.value_or(false)) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Interlock, toString(id), "disconnectSource",
+            "射线源当前正在出束，禁止直接断开连接，请先执行关束"), cmdId);
+    }
+    const bool wasConfirmedOff = snap.confirmedXRayOff() ||
+                                 impl_->isSourceCleanlyOffline(id, snap);
+    const auto res = src->disconnect();
+    if (res.ok() && wasConfirmedOff) {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->markSourceCleanlyDisconnectedLocked(id);
+    }
+    impl_->alarms.recordAudit(currentRole(), "Source", toString(id), {}, cmdId,
+                              "disconnect", res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::querySource(SourceId id) {
+    const auto cmdId = nextCommandId();
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "querySource",
+            "射线源实例未注册"), cmdId);
+    }
+    const auto res = src->query();
+    impl_->alarms.recordAudit(currentRole(), "Source", toString(id), {}, cmdId,
+                              "query", res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::connectDetector(DetectorId id) {
+    syncDetectorCalibrationLease(id);
+    const auto cmdId = nextCommandId();
+    const auto st = systemState();
+    // Communication recovery never clears the safety latch.
+    if (st != SystemState::Unconfigured && st != SystemState::Idle && st != SystemState::FaultLocked) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "connectDetector",
+            "设备任务尚未结束，请停止当前任务后重连探测器"), cmdId);
+    }
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "connectDetector",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto before = det->snapshot();
+    if (before.acquiring || before.calibrating || before.connection == ConnectionState::Connecting)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Busy, toString(id), "connectDetector", "探测器仍在运行或连接中"), cmdId);
+    if (before.connection == ConnectionState::Faulted) {
+        const auto closed = det->disconnect();
+        if (!closed.ok() && det->snapshot().connection != ConnectionState::Disconnected) return closed;
+    }
+    const auto res = det->connect();
+    impl_->alarms.recordAudit(currentRole(), "Detector", toString(id), {}, cmdId,
+                              "connect", res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+        return res;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->state == SystemState::Unconfigured) {
+            impl_->state = SystemState::Idle;
+        }
+    }
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::disconnectDetector(DetectorId id) {
+    const auto cmdId = nextCommandId();
+    syncDetectorCalibrationLease(id);
+    if (activeLease().has_value()) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "disconnectDetector",
+            "存在活动采集或维护租约，请先停止后再断开探测器"), cmdId);
+    }
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "disconnectDetector",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto res = det->disconnect();
+    impl_->alarms.recordAudit(currentRole(), "Detector", toString(id), {}, cmdId,
+                              "disconnect", res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::queryDetector(DetectorId id) {
+    const auto cmdId = nextCommandId();
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "queryDetector",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto res = det->query();
+    impl_->alarms.recordAudit(currentRole(), "Detector", toString(id), {}, cmdId,
+                              "query", res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::configureDetector(DetectorId id,
+                                               const DetectorConfigureParams &params) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "configureDetector", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    if (systemState() != SystemState::Idle) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "configureDetector",
+            "仅在系统空闲时允许修改探测器模式、帧率或校正参数"), cmdId);
+    }
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "configureDetector",
+            "探测器实例未注册"), cmdId);
+    }
+    CommandRequest req{cmdId, toString(id), "manual", {}};
+    const auto res = det->configure(params, req);
+    impl_->alarms.recordAudit(currentRole(), "DetectorConfig", toString(id), {}, cmdId,
+                              "configure", res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+    }
+    return res;
+}
+
+CommandResult DeviceManager::setDetectorCorrections(DetectorId id,
+                                                    bool offset,
+                                                    bool gain,
+                                                    bool defect) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "setDetectorCorrections", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    if (systemState() != SystemState::Idle) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, toString(id), "setDetectorCorrections",
+            "仅在系统空闲时允许切换探测器硬件校正开关"), cmdId);
+    }
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "setDetectorCorrections",
+            "探测器实例未注册"), cmdId);
+    }
+    CommandRequest req{cmdId, toString(id), "manual", {}};
+    const auto res = det->setCorrections(offset, gain, defect, req);
+    impl_->alarms.recordAudit(currentRole(), "DetectorConfig", toString(id), {}, cmdId,
+                              "setCorrections", res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+    }
+    return res;
+}
+
+CommandResult DeviceManager::startDetectorCalibration(DetectorId id,
+                                                      bool gainCalibration,
+                                                      int frameCount) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "startDetectorCalibration", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "startDetectorCalibration",
+            "探测器实例未注册"), cmdId);
+    }
+    DeviceLease lease{};
+    const auto leaseRes = acquireLease("detector_calibration", SystemState::Maintenance,
+                                       false, true, false, &lease);
+    if (!leaseRes.ok()) return leaseRes;
+
+    CommandRequest req{cmdId, toString(id), "detector_calibration", lease};
+    const auto res = det->runInternalCalibration(gainCalibration, frameCount, req);
+    if (!res.ok()) {
+        releaseLease(lease.leaseId, SystemState::Idle);
+        impl_->alarms.recordAudit(currentRole(), "DetectorCalib", toString(id), {}, cmdId,
+                                  gainCalibration ? "startGainCal" : "startOffsetCal",
+                                  res.error.message, false);
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+        return res;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->calibrationLeaseId = lease.leaseId;
+        impl_->calibrationDetector = id;
+        impl_->calibrationIsGain = gainCalibration;
+    }
+    impl_->alarms.recordAudit(currentRole(), "DetectorCalib", toString(id), {}, cmdId,
+                              gainCalibration ? "startGainCal" : "startOffsetCal",
+                              "frames=" + std::to_string(frameCount), true);
+    return res;
+}
+
+CommandResult DeviceManager::confirmDetectorCalibrationXRay(DetectorId id, bool xrayOn) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "confirmCalibrationXRay", cmdId);
+    if (!authRes.ok()) return authRes;
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "confirmCalibrationXRay",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto res = det->confirmCalibrationXRay(xrayOn);
+    impl_->alarms.recordAudit(currentRole(), "DetectorCalib", toString(id), {}, cmdId,
+                              xrayOn ? "confirmXRayOn" : "confirmXRayOff",
+                              res.ok() ? "OK" : res.error.message, res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::cancelDetectorCalibration(DetectorId id) {
+    // Safety-critical stop/cancel is ALWAYS permitted regardless of role or session lock.
+    impl_->autoCalCancelRequested.store(true, std::memory_order_release);
+    const auto cmdId = nextCommandId();
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "cancelDetectorCalibration",
+            "探测器实例未注册"), cmdId);
+    }
+    const auto res = det->cancelCalibration();
+    const bool stopped = res.ok() || !det->snapshot().calibrating;
+    std::uint64_t leaseToRelease = 0;
+    if (stopped) {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->calibrationLeaseId != 0 && impl_->calibrationDetector == id) {
+            leaseToRelease = impl_->calibrationLeaseId;
+            impl_->calibrationLeaseId = 0;
+        }
+    }
+    if (leaseToRelease != 0) {
+        releaseLease(leaseToRelease, SystemState::Idle);
+    }
+    impl_->alarms.recordAudit(currentRole(), "DetectorCalib", toString(id), {}, cmdId,
+                              "cancelCalibration", res.ok() ? "Canceled" : res.error.message,
+                              res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::runAutoDetectorCalibration(
+    DetectorId id,
+    bool doOffset,
+    bool doGain,
+    bool doDefect,
+    int frameCount,
+    const std::function<bool()> &isCanceled) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "runAutoDetectorCalibration", cmdId);
+    if (!authRes.ok()) return authRes;
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "runAutoDetectorCalibration",
+            "探测器实例未注册"), cmdId);
+    }
+    impl_->autoCalCancelRequested.store(false, std::memory_order_release);
+    const auto sid = pairSource(activePair());
+    auto canceled = [&]() {
+        return impl_->autoCalCancelRequested.load(std::memory_order_acquire) ||
+               systemState() == SystemState::FaultLocked ||
+               (isCanceled && isCanceled());
+    };
+    const int frames = std::max(1, frameCount);
+
+    if (doOffset) {
+        const auto offStart = startDetectorCalibration(id, false, frames);
+        if (!offStart.ok()) return offStart;
+        CommandResult offRes = CommandResult::canceled(toString(id), "offsetCalibration", cmdId);
+        for (;;) {
+            if (canceled()) {
+                (void)cancelDetectorCalibration(id);
+                offRes = CommandResult::canceled(toString(id), "offsetCalibration", cmdId);
+                break;
+            }
+            const auto snap = det->snapshot();
+            const auto st = snap.calibrationProgress.stage;
+            if (snap.connection != ConnectionState::Connected || snap.quality != DataQuality::Fresh) {
+                (void)cancelDetectorCalibration(id);
+                offRes = CommandResult::failed(ErrorInfo::make(
+                    ErrorCategory::Transport, toString(id), "offsetCalibration",
+                    "校正中断，探测器反馈无效"), cmdId);
+                break;
+            }
+            if (st == DetectorCalibrationStage::Completed) {
+                offRes = CommandResult::success(cmdId);
+                break;
+            }
+            if (st == DetectorCalibrationStage::Failed) {
+                offRes = CommandResult::failed(
+                    snap.lastError.ok()
+                        ? ErrorInfo::make(ErrorCategory::HardwareFault, toString(id),
+                                          "offsetCalibration", "探测器暗场校准失败")
+                        : snap.lastError,
+                    cmdId);
+                break;
+            }
+            if (st == DetectorCalibrationStage::Canceled || !snap.calibrating) {
+                offRes = CommandResult::canceled(toString(id), "offsetCalibration", cmdId);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        syncDetectorCalibrationLease(id);
+        if (!offRes.ok()) return offRes;
+    }
+
+    if (doGain || doDefect) {
+        const auto gainStart = startDetectorCalibration(id, true, frames);
+        if (!gainStart.ok()) return gainStart;
+        bool turnedBeamOn = false;
+        bool confirmedBeamOff = false;
+        CommandResult gainRes = CommandResult::canceled(toString(id), "gainCalibration", cmdId);
+        for (;;) {
+            if (canceled()) {
+                (void)cancelDetectorCalibration(id);
+                gainRes = CommandResult::canceled(toString(id), "gainCalibration", cmdId);
+                break;
+            }
+            const auto snap = det->snapshot();
+            const auto st = snap.calibrationProgress.stage;
+            if (snap.connection != ConnectionState::Connected || snap.quality != DataQuality::Fresh) {
+                gainRes = CommandResult::failed(ErrorInfo::make(
+                    ErrorCategory::Transport, toString(id), "gainCalibration",
+                    "校正中断，探测器反馈无效"), cmdId);
+                break;
+            }
+            if (st == DetectorCalibrationStage::AwaitingXRayOn && !turnedBeamOn) {
+                const auto onRes = manualSourceXRayOn(sid);
+                if (!onRes.ok()) {
+                    (void)cancelDetectorCalibration(id);
+                    gainRes = onRes;
+                    break;
+                }
+                turnedBeamOn = true;
+                const auto cfmOn = confirmDetectorCalibrationXRay(id, true);
+                if (!cfmOn.ok()) {
+                    (void)cancelDetectorCalibration(id);
+                    gainRes = cfmOn;
+                    break;
+                }
+            } else if (st == DetectorCalibrationStage::AwaitingXRayOff && !confirmedBeamOff) {
+                if (turnedBeamOn) {
+                    const auto off = manualSourceXRayOff(sid);
+                    if (!off.ok()) {
+                        gainRes = off;
+                        break;
+                    }
+                    turnedBeamOn = false;
+                }
+                confirmedBeamOff = true;
+                const auto cfmOff = confirmDetectorCalibrationXRay(id, false);
+                if (!cfmOff.ok()) {
+                    (void)cancelDetectorCalibration(id);
+                    gainRes = cfmOff;
+                    break;
+                }
+            } else if (st == DetectorCalibrationStage::Completed) {
+                gainRes = CommandResult::success(cmdId);
+                break;
+            } else if (st == DetectorCalibrationStage::Failed) {
+                gainRes = CommandResult::failed(
+                    snap.lastError.ok()
+                        ? ErrorInfo::make(ErrorCategory::HardwareFault, toString(id),
+                                          "gainCalibration", "增益/坏点校准失败")
+                        : snap.lastError,
+                    cmdId);
+                break;
+            } else if (st == DetectorCalibrationStage::Canceled || !snap.calibrating) {
+                gainRes = CommandResult::canceled(toString(id), "gainCalibration", cmdId);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        if (turnedBeamOn) {
+            const auto off = manualSourceXRayOff(sid);
+            if (!off.ok()) gainRes = off;
+        }
+        if (!gainRes.ok() && det->snapshot().calibrating) {
+            (void)cancelDetectorCalibration(id);
+        }
+        syncDetectorCalibrationLease(id);
+        if (!gainRes.ok()) return gainRes;
+    }
+
+    const auto cur = det->snapshot().activeConfig;
+    return setDetectorCorrections(
+        id,
+        cur.enableOffsetCorr || doOffset,
+        cur.enableGainCorr || doGain,
+        cur.enableDefectCorr || doDefect);
+}
+
+void DeviceManager::syncDetectorCalibrationLease(DetectorId id) {
+    std::uint64_t leaseId = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->calibrationLeaseId != 0 && impl_->calibrationDetector == id) {
+            leaseId = impl_->calibrationLeaseId;
+        }
+    }
+    if (leaseId == 0) return;
+    auto *det = impl_->det(id);
+    if (!det) return;
+    const auto snap = det->snapshot();
+    if (!snap.calibrating) {
+        bool wasGainCal = false;
+        PairId curPair = PairId::P300_AREA;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (impl_->calibrationLeaseId != leaseId) return;
+            impl_->calibrationLeaseId = 0;
+            wasGainCal = impl_->calibrationIsGain;
+            impl_->calibrationIsGain = false;
+            curPair = impl_->activePair;
+        }
+        releaseLease(leaseId, SystemState::Idle);
+        const bool ok = snap.connection == ConnectionState::Connected &&
+                        snap.quality == DataQuality::Fresh &&
+                        snap.calibrationProgress.stage == DetectorCalibrationStage::Completed;
+        if (ok && pairDetector(curPair) == id) {
+            int liveFilterSlot = 0;
+            if (impl_->suite.filter && pairSource(curPair) == SourceId::S300) {
+                const auto fs = impl_->suite.filter->snapshot();
+                if (fs.connection == ConnectionState::Connected &&
+                    fs.quality == DataQuality::Fresh && fs.actualSlot > 0) {
+                    liveFilterSlot = fs.actualSlot;
+                }
+            }
+            std::string srcSerial;
+            double refKv = 0.0;
+            if (auto *s = impl_->src(pairSource(curPair))) {
+                const auto ss = s->snapshot();
+                srcSerial = ss.identity.serialNumber;
+                refKv = ss.demandKv > 0.0 ? ss.demandKv : ss.actualKv;
+            }
+            impl_->catalog.recordDetectorCalibrationResult(
+                curPair, srcSerial, snap.identity.serialNumber,
+                snap.selectedModeId, liveFilterSlot, wasGainCal, refKv);
+        }
+        impl_->alarms.recordAudit(
+            currentRole(), "DetectorCalib", toString(id), {}, nextCommandId(),
+            "finishCalibration",
+            ok ? "Completed"
+               : (!snap.lastError.ok() ? snap.lastError.message
+                                       : std::string(toString(snap.calibrationProgress.stage))),
+            ok);
+    }
+}
+
+CommandResult DeviceManager::exportDetectorTemplate(DetectorId id,
+                                                    DetectorTemplateKind kind,
+                                                    const std::filesystem::path &packageDir) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "exportDetectorTemplate", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "exportDetectorTemplate",
+            "探测器实例未注册"), cmdId);
+    }
+    DeviceLease lease{};
+    const auto leaseRes = acquireLease("detector_template", SystemState::Maintenance,
+                                       false, true, false, &lease);
+    if (!leaseRes.ok()) return leaseRes;
+
+    CommandRequest req{cmdId, toString(id), "detector_template", lease};
+    const auto res = det->exportCalibrationTemplate(kind, packageDir, req);
+    releaseLease(lease.leaseId, SystemState::Idle);
+    impl_->alarms.recordAudit(currentRole(), "DetectorTemplate", toString(id), {}, cmdId,
+                              std::string("export:") + toString(kind),
+                              res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+    }
+    return res;
+}
+
+CommandResult DeviceManager::importDetectorTemplate(DetectorId id,
+                                                    DetectorTemplateKind kind,
+                                                    const std::filesystem::path &packageDir) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "importDetectorTemplate", cmdId);
+    if (!authRes.ok()) return authRes;
+    syncDetectorCalibrationLease(id);
+    auto *det = impl_->det(id);
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "importDetectorTemplate",
+            "探测器实例未注册"), cmdId);
+    }
+    DeviceLease lease{};
+    const auto leaseRes = acquireLease("detector_template", SystemState::Maintenance,
+                                       false, true, false, &lease);
+    if (!leaseRes.ok()) return leaseRes;
+
+    CommandRequest req{cmdId, toString(id), "detector_template", lease};
+    const auto res = det->importCalibrationTemplate(kind, packageDir, req);
+    releaseLease(lease.leaseId, SystemState::Idle);
+    impl_->alarms.recordAudit(currentRole(), "DetectorTemplate", toString(id), {}, cmdId,
+                              std::string("import:") + toString(kind),
+                              res.ok() ? "OK" : res.error.message, res.ok());
+    if (!res.ok()) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {},
+                                 cmdId, res.error.nativeCode, res.error.message);
+    }
+    return res;
+}
+
+CommandResult DeviceManager::saveDetectorImageProfile(const std::string &key,
+                                                      const DetectorImageProfile &profile) {
+    const auto cmdId = nextCommandId();
+    // N6: Changing shared detector orientation/ROI modifies all downstream DR/CT geometry;
+    // require unlocked Engineer/Admin role and record an audit trail.
+    const auto authRes = impl_->requireEngineerAccess("D4343", "saveImageProfile", cmdId);
+    if (!authRes.ok()) return authRes;
+    const auto st = systemState();
+    if (st != SystemState::Idle && st != SystemState::Unconfigured) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, "D4343", "saveImageProfile",
+            "请先停止当前采集或校准任务后再修改探测器方向与选区"), cmdId);
+    }
+    auto *det = impl_->suite.d4343;
+    if (!det) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, "D4343", "saveImageProfile",
+            "探测器实例未注册"), cmdId);
+    }
+    if (det->snapshot().calibrating || det->snapshot().acquiring) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::Busy, "D4343", "saveImageProfile",
+            "探测器正在采集或校准中，禁止修改图像方向与选区"), cmdId);
+    }
+    if (!det->saveImageProfile(key, profile)) {
+        const auto err = ErrorInfo::make(
+            ErrorCategory::Storage, "D4343", "saveImageProfile",
+            "保存探测器图像方向/选区失败，请核对探测器标识、选区边界与配置目录权限");
+        impl_->alarms.recordAudit(currentRole(), "DetectorConfig", "D4343", {}, cmdId,
+                                  "saveImageProfile", err.message, false);
+        return CommandResult::failed(err, cmdId);
+    }
+    impl_->alarms.recordAudit(currentRole(), "DetectorConfig", "D4343", {}, cmdId,
+                              "saveImageProfile",
+                              "key=" + key + " turns=" + std::to_string(profile.turns) +
+                                  " flipX=" + std::to_string(profile.flipX ? 1 : 0) +
+                                  " flipY=" + std::to_string(profile.flipY ? 1 : 0) +
+                                  " regions=" + std::to_string(profile.regions.size()),
+                              true);
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::checkEngineerAccess(const char *device, const char *operation) {
+    return impl_->requireEngineerAccess(device, operation, nextCommandId());
+}
+
 void DeviceManager::disconnectAll() {
     {
         std::lock_guard<std::mutex> lk(impl_->watchdogMutex);
@@ -240,6 +1113,10 @@ void DeviceManager::disconnectAll() {
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->currentLease.reset();
+    impl_->manualXRayLeaseId = 0;
+    impl_->manualXRayCoAttached = false;
+    impl_->directCoLeaseId = 0;
+    impl_->calibrationLeaseId = 0;
     impl_->state = SystemState::Unconfigured;
 }
 
@@ -261,6 +1138,11 @@ std::optional<PairId> DeviceManager::pendingSwitchTarget() const {
 std::uint64_t DeviceManager::pairGeneration() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->pairGen;
+}
+
+std::uint64_t DeviceManager::switchGeneration() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->switchEpoch;
 }
 
 std::uint64_t DeviceManager::currentAcquisitionEpoch() const {
@@ -475,8 +1357,15 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
                                           bool allowMotion,
                                           DeviceLease *outLease) {
     const auto cmdId = nextCommandId();
+    if (impl_->shutdownGateActive.load(std::memory_order_acquire)) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::Busy, "SYSTEM", "acquireLease",
+                            "软件正在执行安全退出，禁止启动新采集、出束或运动任务"),
+            cmdId);
+    }
     if (allowXRay) {
-        const auto gateErr = checkRuntimeSafetyGate();
+        const auto gateErr = checkRuntimeSafetyGateScoped(
+            std::chrono::milliseconds(5000), true, allowDetector, false);
         if (!gateErr.ok()) {
             return CommandResult::rejected(gateErr, cmdId);
         }
@@ -488,6 +1377,28 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
             ErrorInfo::make(ErrorCategory::Interlock, "SYSTEM", "acquireLease",
                             "系统处于 FaultLocked 安全锁定，禁止新采集或出束"),
             cmdId);
+    }
+    // Allow detector-only direct preview/capture ("detector_direct") to co-operate
+    // with an active manual X-ray emission ("manual_xray") on the same active pair.
+    if (ownerId == "detector_direct" && !allowXRay && allowDetector && !allowMotion &&
+        impl_->currentLease.has_value() &&
+        impl_->currentLease->ownerId == "manual_xray" &&
+        impl_->manualXRayLeaseId == impl_->currentLease->leaseId &&
+        impl_->directCoLeaseId == 0 &&
+        impl_->currentLease->pair == impl_->activePair) {
+        DeviceLease coLease;
+        coLease.leaseId = ++impl_->nextLeaseId;
+        coLease.pairGeneration = impl_->pairGen;
+        coLease.switchGeneration = impl_->switchEpoch;
+        coLease.pair = impl_->activePair;
+        coLease.ownerId = ownerId;
+        coLease.allowXRay = false;
+        coLease.allowDetector = true;
+        coLease.allowMotion = false;
+        impl_->directCoLeaseId = coLease.leaseId;
+        impl_->currentLease->allowDetector = true;
+        if (outLease) *outLease = coLease;
+        return CommandResult::success(cmdId);
     }
     if (impl_->state != SystemState::Idle || impl_->currentLease.has_value()) {
         return CommandResult::rejected(
@@ -510,16 +1421,15 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
         if (!actSnap.identity.simulated) {
             const auto safeSnap = impl_->suite.safety ? impl_->suite.safety->snapshot()
                                                       : InterlockSnapshot{};
-            if (!actSnap.identity.hardwareConfirmed ||
-                safeSnap.connection != ConnectionState::Connected ||
-                safeSnap.identity.simulated ||
-                !safeSnap.identity.hardwareConfirmed) {
+            if (!Impl::realSourceInterlockPermitted(actSnap, safeSnap)) {
+                const std::string msg =
+                    actSnap.allowTubeInterlockWithoutSafetyIo
+                        ? "射线源本体硬件联锁/真空/冷却/状态未满足出束条件，拒绝授予出束或维护租约（R01-TubeInterlock）"
+                        : "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源授予出束或维护租约（R01）";
                 return CommandResult::rejected(
                     ErrorInfo::make(
                         ErrorCategory::Interlock, toString(activeId),
-                        "acquireLease",
-                        "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源授予出束或维护租约（R01）",
-                        901, true),
+                        "acquireLease", msg, 901, true),
                     cmdId);
             }
         }
@@ -540,6 +1450,7 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
     DeviceLease lease;
     lease.leaseId = ++impl_->nextLeaseId;
     lease.pairGeneration = impl_->pairGen;
+    lease.switchGeneration = impl_->switchEpoch;
     lease.pair = impl_->activePair;
     lease.ownerId = ownerId;
     lease.allowXRay = allowXRay;
@@ -554,12 +1465,61 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
 
 void DeviceManager::releaseLease(std::uint64_t leaseId, SystemState nextState) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->directCoLeaseId != 0 && impl_->directCoLeaseId == leaseId) {
+        impl_->directCoLeaseId = 0;
+        if (impl_->currentLease.has_value()) {
+            impl_->currentLease->allowDetector = false;
+        }
+        return;
+    }
     // T05: Stale commands with old leaseId cannot release a newer lease!
     if (!impl_->currentLease.has_value() ||
         impl_->currentLease->leaseId != leaseId) {
         return;
     }
+    if (impl_->directCoLeaseId != 0 && nextState != SystemState::FaultLocked) {
+        DeviceLease promoted;
+        promoted.leaseId = impl_->directCoLeaseId;
+        promoted.pairGeneration = impl_->pairGen;
+        promoted.switchGeneration = impl_->switchEpoch;
+        promoted.pair = impl_->activePair;
+        promoted.ownerId = "detector_direct";
+        promoted.allowXRay = false;
+        promoted.allowDetector = true;
+        promoted.allowMotion = false;
+        impl_->directCoLeaseId = 0;
+        impl_->manualXRayLeaseId = 0;
+        impl_->manualXRayCoAttached = false;
+        impl_->currentLease = promoted;
+        if (impl_->state != SystemState::FaultLocked) {
+            impl_->state = SystemState::Acquiring;
+        }
+        return;
+    }
+    if (impl_->manualXRayCoAttached && impl_->manualXRayLeaseId == leaseId &&
+        nextState != SystemState::FaultLocked) {
+        DeviceLease promoted;
+        promoted.leaseId = ++impl_->nextLeaseId;
+        promoted.pairGeneration = impl_->pairGen;
+        promoted.switchGeneration = impl_->switchEpoch;
+        promoted.pair = impl_->activePair;
+        promoted.ownerId = "manual_xray";
+        promoted.allowXRay = true;
+        promoted.allowDetector = false;
+        promoted.allowMotion = false;
+        impl_->manualXRayLeaseId = promoted.leaseId;
+        impl_->manualXRayCoAttached = false;
+        impl_->currentLease = promoted;
+        if (impl_->state != SystemState::FaultLocked) {
+            impl_->state = SystemState::Maintenance;
+        }
+        return;
+    }
     impl_->currentLease.reset();
+    if (impl_->manualXRayLeaseId == leaseId) {
+        impl_->manualXRayLeaseId = 0;
+        impl_->manualXRayCoAttached = false;
+    }
     if (impl_->state != SystemState::FaultLocked) {
         impl_->state = nextState;
     }
@@ -570,8 +1530,63 @@ std::optional<DeviceLease> DeviceManager::activeLease() const {
     return impl_->currentLease;
 }
 
+ErrorInfo DeviceManager::verifyLeaseActive(const DeviceLease &lease, bool requireXRay) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return verifyLeaseActiveLocked(lease, requireXRay);
+}
+
+ErrorInfo DeviceManager::verifyLeaseActiveLocked(const DeviceLease &lease, bool requireXRay) const {
+    if (!lease.valid()) {
+        return ErrorInfo::make(ErrorCategory::LeaseConflict, "SYSTEM", "verifyLeaseActive",
+                               "无效的设备租约");
+    }
+    if (impl_->shutdownGateActive.load(std::memory_order_acquire)) {
+        return ErrorInfo::make(ErrorCategory::Busy, "SYSTEM", "verifyLeaseActive",
+                               "软件正在执行安全退出，当前租约已失效");
+    }
+    if (impl_->state == SystemState::FaultLocked) {
+        return ErrorInfo::make(ErrorCategory::Interlock, "SYSTEM", "verifyLeaseActive",
+                               "系统处于 FaultLocked 安全锁定状态");
+    }
+    if (impl_->state == SystemState::Switching) {
+        return ErrorInfo::make(ErrorCategory::Busy, "SwitchingCoordinator", "verifyLeaseActive",
+                               "系统正在切换组合，当前任务租约已失效");
+    }
+    if (impl_->state == SystemState::Unconfigured || impl_->state == SystemState::Stopping) {
+        return ErrorInfo::make(ErrorCategory::NotReady, "SYSTEM", "verifyLeaseActive",
+                               "系统当前未处于可运行状态");
+    }
+    if (impl_->switchEpoch != lease.switchGeneration ||
+        impl_->pairGen != lease.pairGeneration ||
+        impl_->activePair != lease.pair) {
+        return ErrorInfo::make(ErrorCategory::LeaseConflict, "SwitchingCoordinator", "verifyLeaseActive",
+                               "设备组合或切换代次已变更，旧任务租约已失效");
+    }
+    if (!impl_->currentLease.has_value() ||
+        impl_->currentLease->leaseId != lease.leaseId ||
+        impl_->currentLease->pairGeneration != lease.pairGeneration ||
+        impl_->currentLease->switchGeneration != lease.switchGeneration ||
+        impl_->currentLease->pair != lease.pair) {
+        return ErrorInfo::make(ErrorCategory::LeaseConflict, "SYSTEM", "verifyLeaseActive",
+                               "当前任务租约已被撤销或替换");
+    }
+    if (requireXRay && !impl_->currentLease->allowXRay) {
+        return ErrorInfo::make(ErrorCategory::LeaseConflict, "SYSTEM", "verifyLeaseActive",
+                               "当前任务租约不具备出束授权");
+    }
+    return ErrorInfo::none();
+}
+
 CommandResult DeviceManager::setSourceParameters(SourceId id, double kv,
                                                  double microAmp) {
+    return setSourceParametersAdvanced(
+        id, kv, microAmp, std::nullopt, SourceOutControlMode::TargetCurrent);
+}
+
+CommandResult DeviceManager::setSourceParametersAdvanced(
+    SourceId id, double kv, double microAmp,
+    std::optional<double> targetPowerWatts,
+    SourceOutControlMode controlMode) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(id), "setSourceParameters", cmdId);
     if (!authRes.ok()) return authRes;
@@ -599,10 +1614,17 @@ CommandResult DeviceManager::setSourceParameters(SourceId id, double kv,
             cmdId);
     }
     CommandRequest req{cmdId, toString(id), "manual", {}, std::chrono::milliseconds(5000)};
-    const auto res = src->configure(kv, microAmp, req);
+    const auto res = (controlMode == SourceOutControlMode::TargetCurrent && !targetPowerWatts.has_value())
+                         ? src->configure(kv, microAmp, req)
+                         : src->configureAdvanced(kv, microAmp, targetPowerWatts, controlMode, req);
+    std::string detail = "kV=" + std::to_string(kv) + ", uA=" + std::to_string(microAmp) +
+                         ", mode=" + toString(controlMode);
+    if (targetPowerWatts.has_value()) {
+        detail += ", W=" + std::to_string(*targetPowerWatts);
+    }
     impl_->alarms.recordAudit(
         currentRole(), "SourceConfig", toString(id), {}, cmdId, "configure",
-        "kV=" + std::to_string(kv) + ", uA=" + std::to_string(microAmp), res.ok());
+        detail, res.ok());
     return res;
 }
 
@@ -672,10 +1694,10 @@ CommandResult DeviceManager::selectS300FilterSlot(int slotIndex) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess("FILTER300", "selectSlot", cmdId);
     if (!authRes.ok()) return authRes;
-    if (systemState() != SystemState::Idle) {
+    if (!canManualMotionOperate()) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, "FILTER300", "selectSlot",
-                            "采集期间锁定滤波片档位（Section 3.2/T07）"),
+                            "自动扫描占用运动轴期间锁定滤波片档位（Section 3.2/T07）"),
             cmdId);
     }
     if (!impl_->suite.filter) {
@@ -697,6 +1719,11 @@ CommandResult DeviceManager::selectS300FilterSlot(int slotIndex) {
 
 CommandResult DeviceManager::runSourceMaintenance(SourceId id,
                                                   SourceMaintenanceKind kind) {
+    return runSourceMaintenanceWithOptions(id, kind, std::nullopt);
+}
+
+CommandResult DeviceManager::runSourceMaintenanceWithOptions(
+    SourceId id, SourceMaintenanceKind kind, std::optional<double> limitedKv) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(id), "runSourceMaintenance", cmdId);
     if (!authRes.ok()) return authRes;
@@ -723,10 +1750,17 @@ CommandResult DeviceManager::runSourceMaintenance(SourceId id,
     }
 
     CommandRequest req{cmdId, toString(id), "maintenance", lease};
-    const auto res = src->runMaintenance(kind, req);
-    const auto offRes = src->requestXRayOff(nextCommandId());
+    const auto res = limitedKv.has_value()
+                         ? src->runMaintenanceWithOptions(kind, limitedKv, req)
+                         : src->runMaintenance(kind, req);
+    CommandResult offRes = CommandResult::success();
+    if (!src->snapshot().confirmedXRayOff()) {
+        offRes = src->requestXRayOff(nextCommandId());
+    }
     const bool confirmedOff = src->snapshot().confirmedXRayOff();
-    if (!offRes.ok() || !confirmedOff) {
+    const bool okOff = offRes.ok() ||
+                       (offRes.error.category == ErrorCategory::PermissionDenied && confirmedOff);
+    if (!okOff || !confirmedOff) {
         const ErrorInfo offErr = !offRes.ok()
             ? offRes.error
             : ErrorInfo::make(ErrorCategory::Unknown, toString(id),
@@ -742,7 +1776,7 @@ CommandResult DeviceManager::runSourceMaintenance(SourceId id,
     releaseLease(lease.leaseId, SystemState::Idle);
 
     impl_->alarms.recordAudit(currentRole(), "Maintenance", toString(id), {},
-                              cmdId, "runMaintenance",
+                              cmdId, std::string("runMaintenance:") + toString(kind),
                               res.ok() ? "Completed" : res.error.message, res.ok());
     if (!res.ok()) {
         impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {}, cmdId,
@@ -751,30 +1785,343 @@ CommandResult DeviceManager::runSourceMaintenance(SourceId id,
     return res;
 }
 
+CommandResult DeviceManager::cancelSourceMaintenance(SourceId id) {
+    // Safety-critical cancellation is ALWAYS reachable regardless of role or session lock.
+    const auto cmdId = nextCommandId();
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "cancelSourceMaintenance",
+            "射线源实例未注册"), cmdId);
+    }
+    const auto res = src->cancelMaintenance(cmdId);
+    impl_->alarms.recordAudit(currentRole(), "Maintenance", toString(id), {}, cmdId,
+                              "cancelMaintenance", res.ok() ? "Canceled" : res.error.message,
+                              res.ok());
+    if (!res.ok() && !src->snapshot().confirmedXRayOff()) {
+        impl_->enterFaultLocked(res.error);
+        return CommandResult::failed(res.error, cmdId);
+    }
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::manualSourceXRayOn(SourceId id) {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess(toString(id), "manualSourceXRayOn", cmdId);
+    if (!authRes.ok()) return authRes;
+    if (impl_->shutdownGateActive.load(std::memory_order_acquire)) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::NotReady, toString(id),
+                            "manualSourceXRayOn",
+                            "软件正在执行安全退出流程，禁止启动手动出束（P0-4）"),
+            cmdId);
+    }
+    if (pairSource(activePair()) != id) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::LeaseConflict, toString(id),
+                            "manualSourceXRayOn",
+                            "拒绝向非当前活动组合的射线源下发手动出束指令（T02）"),
+            cmdId);
+    }
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "manualSourceXRayOn",
+            "射线源实例未注册"), cmdId);
+    }
+    DeviceLease lease{};
+    bool coAttached = false;
+    {
+        // Check if a detector-only direct preview or interactive Gain calibration
+        // lease is already active on the same pair; if so, co-attach X-ray authorization
+        // after running the exact same safety & R01 interlock checks!
+        std::optional<DeviceLease> existing;
+        SystemState curSt{};
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            existing = impl_->currentLease;
+            curSt = impl_->state;
+        }
+        if (existing.has_value() && curSt != SystemState::FaultLocked &&
+            !existing->allowXRay && !existing->allowMotion &&
+            (existing->ownerId == "detector_direct" ||
+             existing->ownerId == "detector_calibration") &&
+            pairSource(existing->pair) == id) {
+            const auto gateErr = checkRuntimeSafetyGateScoped(
+                std::chrono::milliseconds(5000), true, existing->allowDetector, false);
+            if (!gateErr.ok()) return CommandResult::rejected(gateErr, cmdId);
+
+            const auto actSnap = src->snapshot();
+            if (!actSnap.identity.simulated) {
+                const auto safeSnap = impl_->suite.safety ? impl_->suite.safety->snapshot()
+                                                          : InterlockSnapshot{};
+                if (!Impl::realSourceInterlockPermitted(actSnap, safeSnap)) {
+                    const std::string msg =
+                        actSnap.allowTubeInterlockWithoutSafetyIo
+                            ? "射线源本体硬件联锁/真空/冷却/状态未满足出束条件，拒绝授予出束租约（R01-TubeInterlock）"
+                            : "混合实机模式仅允许只读遥测与通信调试：安全联锁未接实机确认，禁止向真实射线源授予出束租约（R01）";
+                    return CommandResult::rejected(
+                        ErrorInfo::make(ErrorCategory::Interlock, toString(id),
+                                        "manualSourceXRayOn", msg, 901, true),
+                        cmdId);
+                }
+            }
+            const SourceId otherId = (id == SourceId::S600) ? SourceId::S300 : SourceId::S600;
+            if (auto *other = impl_->src(otherId)) {
+                if (!other->snapshot().confirmedXRayOff()) {
+                    return CommandResult::rejected(
+                        ErrorInfo::make(ErrorCategory::Interlock, toString(otherId),
+                                        "manualSourceXRayOn",
+                                        "非活动射线源未确认处于实际关束状态，拒绝出束（Section 2.3）"),
+                        cmdId);
+                }
+            }
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (impl_->shutdownGateActive.load(std::memory_order_acquire) ||
+                !impl_->currentLease.has_value() ||
+                impl_->currentLease->leaseId != existing->leaseId ||
+                impl_->currentLease->allowXRay ||
+                impl_->state == SystemState::FaultLocked) {
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::LeaseConflict, toString(id),
+                                    "manualSourceXRayOn", "资源租约状态已变化，请重试"),
+                    cmdId);
+            }
+            impl_->currentLease->allowXRay = true;
+            lease = *impl_->currentLease;
+            impl_->manualXRayLeaseId = lease.leaseId;
+            impl_->manualXRaySource = id;
+            impl_->manualXRayCoAttached = true;
+            coAttached = true;
+        }
+    }
+    if (!coAttached) {
+        const auto leaseRes = acquireLease("manual_xray", SystemState::Maintenance,
+                                           true, false, false, &lease);
+        if (!leaseRes.ok()) {
+            return leaseRes;
+        }
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->manualXRayLeaseId = lease.leaseId;
+        impl_->manualXRaySource = id;
+        impl_->manualXRayCoAttached = false;
+    }
+
+    CommandRequest req{cmdId, toString(id), "manual_xray", lease};
+    const auto res = src->requestXRayOn(req);
+    if (!res.ok()) {
+        const auto offRes = src->requestXRayOff(nextCommandId());
+        const bool confirmedOff = src->snapshot().confirmedXRayOff();
+        if (!offRes.ok() || !confirmedOff) {
+            const ErrorInfo offErr = !offRes.ok()
+                ? offRes.error
+                : ErrorInfo::make(ErrorCategory::Unknown, toString(id),
+                                  "manualSourceXRayOn",
+                                  "手动出束失败后无法确认安全关束，已进入 FaultLocked（R03）",
+                                  0, true);
+            (void)emergencyStopAll(offErr.message);
+            releaseLease(lease.leaseId, SystemState::FaultLocked);
+        } else if (coAttached) {
+            std::uint64_t promotedLeaseId = 0;
+            {
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                if (impl_->manualXRayCoAttached &&
+                    impl_->currentLease.has_value() &&
+                    impl_->currentLease->leaseId == lease.leaseId) {
+                    impl_->currentLease->allowXRay = false;
+                    impl_->manualXRayLeaseId = 0;
+                    impl_->manualXRayCoAttached = false;
+                } else if (!impl_->manualXRayCoAttached && impl_->manualXRayLeaseId != 0) {
+                    promotedLeaseId = impl_->manualXRayLeaseId;
+                } else {
+                    impl_->manualXRayLeaseId = 0;
+                    impl_->manualXRayCoAttached = false;
+                }
+            }
+            if (promotedLeaseId != 0) {
+                releaseLease(promotedLeaseId, SystemState::Idle);
+            }
+        } else {
+            releaseLease(lease.leaseId, SystemState::Idle);
+        }
+        impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
+                                  "manualXRayOn", res.error.message, false);
+        impl_->alarms.raiseAlarm(AlarmSeverity::Error, toString(id), {}, cmdId,
+                                 res.error.nativeCode, res.error.message);
+        return res;
+    }
+
+    impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
+                              "manualXRayOn", "Manual X-Ray ON active", true);
+    return CommandResult::success(cmdId);
+}
+
+CommandResult DeviceManager::manualSourceXRayOff(SourceId id) {
+    // Safety-critical X-Ray OFF is ALWAYS reachable regardless of role or session lock.
+    const auto cmdId = nextCommandId();
+    auto *src = impl_->src(id);
+    if (!src) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::NotReady, toString(id), "manualSourceXRayOff",
+            "射线源实例未注册"), cmdId);
+    }
+    auto res = src->requestXRayOff(cmdId);
+    const auto snap = src->snapshot();
+    const bool readOnlyAlreadyOff =
+        !res.ok() && res.error.category == ErrorCategory::PermissionDenied &&
+        snap.confirmedXRayOff();
+    const bool ok = res.ok() || readOnlyAlreadyOff;
+    const bool safeOff = snap.confirmedXRayOff() || impl_->isSourceCleanlyOffline(id, snap);
+
+    std::uint64_t leaseToRelease = 0;
+    bool wasCoAttached = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->manualXRayLeaseId != 0 && impl_->manualXRaySource == id) {
+            leaseToRelease = impl_->manualXRayLeaseId;
+            wasCoAttached = impl_->manualXRayCoAttached;
+            impl_->manualXRayLeaseId = 0;
+            impl_->manualXRayCoAttached = false;
+            if (wasCoAttached && impl_->currentLease.has_value() &&
+                impl_->currentLease->leaseId == leaseToRelease) {
+                impl_->currentLease->allowXRay = false;
+            }
+        }
+    }
+
+    if (!ok || !safeOff) {
+        const ErrorInfo offErr = !ok
+            ? res.error
+            : ErrorInfo::make(ErrorCategory::Unknown, toString(id),
+                              "manualSourceXRayOff",
+                              "无法核实射线源实际已关束，已进入 FaultLocked（R03）",
+                              0, true);
+        (void)emergencyStopAll(offErr.message);
+        if (leaseToRelease != 0) {
+            releaseLease(leaseToRelease, SystemState::FaultLocked);
+        }
+        impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
+                                  "manualXRayOff", offErr.message, false);
+        return CommandResult::failed(offErr, cmdId);
+    }
+
+    if (leaseToRelease != 0 && !wasCoAttached) {
+        releaseLease(leaseToRelease, SystemState::Idle);
+    }
+    impl_->alarms.recordAudit(currentRole(), "Safety", toString(id), {}, cmdId,
+                              "manualXRayOff",
+                              readOnlyAlreadyOff ? "Confirmed OFF (ReadOnly telemetry)"
+                                                 : "Confirmed OFF",
+                              true);
+    return CommandResult::success(cmdId);
+}
+
 CommandResult DeviceManager::manualXRayOffAll() {
     const auto cmdId = nextCommandId();
     bool ok = true;
     ErrorInfo err;
-    for (auto *s : {impl_->suite.s600, impl_->suite.s300}) {
+    for (const auto sid : {SourceId::S600, SourceId::S300}) {
+        auto *s = impl_->src(sid);
         if (!s) continue;
         const auto r = s->requestXRayOff(cmdId);
-        if (!r.ok() && ok) {
-            ok = false;
-            err = r.error;
+        const auto snap = s->snapshot();
+        const bool readOnlyAlreadyOff =
+            !r.ok() && r.error.category == ErrorCategory::PermissionDenied &&
+            snap.confirmedXRayOff();
+        const bool stepOk = r.ok() || readOnlyAlreadyOff;
+        const bool safeOff = snap.confirmedXRayOff() || impl_->isSourceCleanlyOffline(sid, snap);
+        if (!stepOk || !safeOff) {
+            if (ok) {
+                ok = false;
+                err = !stepOk
+                          ? r.error
+                          : ErrorInfo::make(ErrorCategory::Unknown,
+                                            snap.identity.logicalId.empty() ? "ALL_SOURCES"
+                                                                            : snap.identity.logicalId,
+                                            "manualXRayOffAll",
+                                            "无法核实射线源实际已关束，已进入 FaultLocked（R03）",
+                                            903, true);
+            }
+        }
+    }
+    std::uint64_t leaseToRelease = 0;
+    bool wasCoAttached = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->manualXRayLeaseId != 0) {
+            leaseToRelease = impl_->manualXRayLeaseId;
+            wasCoAttached = impl_->manualXRayCoAttached;
+            impl_->manualXRayLeaseId = 0;
+            impl_->manualXRayCoAttached = false;
+            if (wasCoAttached && impl_->currentLease.has_value() &&
+                impl_->currentLease->leaseId == leaseToRelease) {
+                impl_->currentLease->allowXRay = false;
+            }
         }
     }
     impl_->alarms.recordAudit(currentRole(), "Safety", "ALL_SOURCES", {}, cmdId,
                               "manualXRayOffAll", ok ? "Confirmed OFF" : err.message,
                               ok);
     if (!ok) {
-        impl_->enterFaultLocked(err);
+        (void)emergencyStopAll(err.message);
+        if (leaseToRelease != 0) {
+            releaseLease(leaseToRelease, SystemState::FaultLocked);
+        }
         return CommandResult::failed(err, cmdId);
+    }
+    if (leaseToRelease != 0 && !wasCoAttached) {
+        releaseLease(leaseToRelease, SystemState::Idle);
     }
     return CommandResult::success(cmdId);
 }
 
 CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
+    return emergencyStopAllDetailed(reason).overall;
+}
+
+EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &reason) {
     const auto cmdId = nextCommandId();
+    // P0-2 & Round 6 P0: Coalesce concurrent E-Stop callers onto ONE shared_future<EmergencyStopSummary>
+    // preserving per-subsystem confirmation truth (sources, motion, detectors) so concurrent callers
+    // never return premature success and multi-device failures never misreport a disconnected subsystem
+    // as confirmed stopped!
+    std::shared_ptr<std::promise<EmergencyStopSummary>> ownPromise;
+    std::shared_future<EmergencyStopSummary> waitFuture;
+    {
+        std::lock_guard<std::mutex> lk(impl_->emergencyStopMutex);
+        if (impl_->activeEmergencyStopFuture.valid()) {
+            waitFuture = impl_->activeEmergencyStopFuture;
+        } else {
+            ownPromise = std::make_shared<std::promise<EmergencyStopSummary>>();
+            impl_->activeEmergencyStopFuture = ownPromise->get_future().share();
+            impl_->emergencyStopInFlight.store(true, std::memory_order_release);
+        }
+    }
+    if (waitFuture.valid()) {
+        return waitFuture.get();
+    }
+
+    EmergencyStopSummary finalSummary;
+    finalSummary.overall = CommandResult::failed(
+        ErrorInfo::make(ErrorCategory::Unknown, "SYSTEM", "emergencyStopAll",
+                        "急停执行异常中断", 999, true),
+        cmdId);
+    struct InFlightPublisher {
+        Impl *impl;
+        std::shared_ptr<std::promise<EmergencyStopSummary>> promise;
+        EmergencyStopSummary *summary;
+        ~InFlightPublisher() {
+            {
+                std::lock_guard<std::mutex> lk(impl->emergencyStopMutex);
+                impl->activeEmergencyStopFuture = {};
+                impl->emergencyStopInFlight.store(false, std::memory_order_release);
+            }
+            if (promise) {
+                promise->set_value(*summary);
+            }
+        }
+    } publisher{impl_.get(), ownPromise, &finalSummary};
+
     std::function<void(const ErrorInfo &)> hook;
     const ErrorInfo err = ErrorInfo::make(
         ErrorCategory::Interlock, "SYSTEM", "emergencyStopAll", reason, 999, true);
@@ -782,40 +2129,192 @@ CommandResult DeviceManager::emergencyStopAll(const std::string &reason) {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         hook = impl_->emergencyHook;
     }
+    impl_->autoCalCancelRequested.store(true, std::memory_order_release);
     impl_->enterFaultLocked(err);
     // Notify active acquisition thread FIRST so it stops issuing commands before
-    // blocking hardware stop RPCs complete (P1-06), then stop all devices in parallel.
+    // blocking hardware stop RPCs complete (P1-06), then stop all devices in parallel
+    // and verify EVERY device stop result (A4 / Round 6 P0).
     if (hook) hook(err);
-    std::vector<std::future<void>> stopJobs;
-    if (impl_->suite.s600) {
-        stopJobs.push_back(std::async(std::launch::async, [s = impl_->suite.s600, cmdId]() {
-            (void)s->requestXRayOff(cmdId);
+    enum class SubsystemKind { Source, Motion, Detector };
+    struct StopOutcome {
+        SubsystemKind kind;
+        std::string device;
+        CommandResult result;
+    };
+    std::vector<std::future<StopOutcome>> stopJobs;
+    auto pushSourceStop = [&](SourceId sid, IXRaySource *s) {
+        if (!s) return;
+        stopJobs.push_back(std::async(std::launch::async, [this, sid, s, cmdId]() -> StopOutcome {
+            const auto r = s->requestXRayOff(cmdId);
+            const auto snap = s->snapshot();
+            const bool readOnlyOff =
+                !r.ok() && r.error.category == ErrorCategory::PermissionDenied &&
+                snap.confirmedXRayOff();
+            const bool safeOff = snap.confirmedXRayOff() || impl_->isSourceCleanlyOffline(sid, snap);
+            if ((r.ok() || readOnlyOff) && safeOff) {
+                return {SubsystemKind::Source, toString(sid), CommandResult::success(cmdId)};
+            }
+            const ErrorInfo failErr = !r.ok() && !readOnlyOff
+                ? r.error
+                : ErrorInfo::make(ErrorCategory::Unknown, toString(sid), "emergencyStopAll",
+                                  "急停未能确认射线源已实际关束（A4/R03）", 903, true);
+            return {SubsystemKind::Source, toString(sid), CommandResult::failed(failErr, cmdId)};
         }));
-    }
-    if (impl_->suite.s300) {
-        stopJobs.push_back(std::async(std::launch::async, [s = impl_->suite.s300, cmdId]() {
-            (void)s->requestXRayOff(cmdId);
-        }));
-    }
+    };
+    pushSourceStop(SourceId::S600, impl_->suite.s600);
+    pushSourceStop(SourceId::S300, impl_->suite.s300);
+
     if (impl_->suite.motion) {
-        stopJobs.push_back(std::async(std::launch::async, [m = impl_->suite.motion]() {
-            (void)m->stopAll(true);
+        stopJobs.push_back(std::async(std::launch::async, [this, m = impl_->suite.motion, cmdId]() -> StopOutcome {
+            const auto before = m->snapshot();
+            // P0-3: Only unconfigured/never-connected or cleanly-disconnected PLC may skip stopAll.
+            // Mid-session PLC communication loss MUST NOT be treated as confirmed stopped!
+            if (impl_->isMotionCleanlyOffline(before)) {
+                return {SubsystemKind::Motion, "MOTION", CommandResult::success(cmdId)};
+            }
+            if (before.connection == ConnectionState::Disconnected) {
+                return {SubsystemKind::Motion, "MOTION", CommandResult::failed(
+                    ErrorInfo::make(ErrorCategory::Transport, "MOTION", "emergencyStopAll",
+                                    "PLC 在运行期间失联，缺少新鲜静止反馈，无法确认运动轴已停止（P0-3/R03）", 904, true),
+                    cmdId)};
+            }
+            const auto r = m->stopAll(true);
+            const auto after = m->snapshot();
+            if (r.ok() && after.connection == ConnectionState::Connected &&
+                after.quality == DataQuality::Fresh && after.allAxesStopped()) {
+                return {SubsystemKind::Motion, "MOTION", CommandResult::success(cmdId)};
+            }
+            const ErrorInfo failErr = !r.ok()
+                ? r.error
+                : ErrorInfo::make(
+                      after.connection != ConnectionState::Connected ? ErrorCategory::Transport : ErrorCategory::Unknown,
+                      "MOTION", "emergencyStopAll",
+                      after.connection != ConnectionState::Connected
+                          ? "发出停轴后 PLC 失联，无法确认运动轴已静止（P0-3/R03）"
+                          : "急停未能确认运动轴新鲜静止反馈（P0-3/A4/R03）",
+                      904, true);
+            return {SubsystemKind::Motion, "MOTION", CommandResult::failed(failErr, cmdId)};
         }));
     }
-    if (impl_->suite.d4343) {
-        stopJobs.push_back(std::async(std::launch::async, [d = impl_->suite.d4343, cmdId]() {
-            (void)d->stop(cmdId);
+    auto pushDetStop = [&](const char *name, IDetector *d) {
+        if (!d) return;
+        stopJobs.push_back(std::async(std::launch::async, [name, d, cmdId]() -> StopOutcome {
+            const auto before = d->snapshot();
+            if (before.connection == ConnectionState::Disconnected && !before.acquiring && !before.calibrating) {
+                return {SubsystemKind::Detector, name, CommandResult::success(cmdId)};
+            }
+            CommandResult calRes = CommandResult::success(cmdId);
+            if (before.calibrating) {
+                calRes = d->cancelCalibration();
+            }
+            const auto stopRes = d->stop(cmdId);
+            const auto after = d->snapshot();
+            if (calRes.ok() && stopRes.ok() && !after.acquiring && !after.calibrating) {
+                return {SubsystemKind::Detector, name, CommandResult::success(cmdId)};
+            }
+            const ErrorInfo failErr = !stopRes.ok()
+                ? stopRes.error
+                : (!calRes.ok()
+                       ? calRes.error
+                       : ErrorInfo::make(ErrorCategory::HardwareFault, name, "emergencyStopAll",
+                                         "急停未能确认探测器已停止采集/校准（A4/R03）", 905, true));
+            return {SubsystemKind::Detector, name, CommandResult::failed(failErr, cmdId)};
         }));
-    }
-    if (impl_->suite.dline) {
-        stopJobs.push_back(std::async(std::launch::async, [d = impl_->suite.dline, cmdId]() {
-            (void)d->stop(cmdId);
-        }));
-    }
+    };
+    pushDetStop("D4343", impl_->suite.d4343);
+    pushDetStop("DLINE", impl_->suite.dline);
+
+    bool allStopped = true;
+    ErrorInfo firstStopErr;
+    std::string failedDevices;
+    bool allSourcesOk = true;
+    bool allMotionOk = true;
+    bool allDetectorsOk = true;
+    ErrorInfo sourceErr;
+    ErrorInfo motionErr;
+    ErrorInfo detectorErr;
+    std::string sourceFailMsg;
+    std::string detectorFailMsg;
+
     for (auto &job : stopJobs) {
-        if (job.valid()) job.wait();
+        if (!job.valid()) continue;
+        const auto outcome = job.get();
+        if (!outcome.result.ok()) {
+            allStopped = false;
+            if (firstStopErr.ok()) firstStopErr = outcome.result.error;
+            if (!failedDevices.empty()) failedDevices += ", ";
+            failedDevices += outcome.device + "(" + outcome.result.error.message + ")";
+            switch (outcome.kind) {
+            case SubsystemKind::Source:
+                allSourcesOk = false;
+                if (sourceErr.ok()) sourceErr = outcome.result.error;
+                if (!sourceFailMsg.empty()) sourceFailMsg += "; ";
+                sourceFailMsg += outcome.device + ": " + outcome.result.error.message;
+                break;
+            case SubsystemKind::Motion:
+                allMotionOk = false;
+                if (motionErr.ok()) motionErr = outcome.result.error;
+                break;
+            case SubsystemKind::Detector:
+                allDetectorsOk = false;
+                if (detectorErr.ok()) detectorErr = outcome.result.error;
+                if (!detectorFailMsg.empty()) detectorFailMsg += "; ";
+                detectorFailMsg += outcome.device + ": " + outcome.result.error.message;
+                break;
+            }
+        }
     }
-    return CommandResult::success(cmdId);
+
+    if (allSourcesOk) {
+        finalSummary.beamOffResult = CommandResult::success(cmdId);
+    } else {
+        sourceErr.message = sourceFailMsg;
+        finalSummary.beamOffResult = CommandResult::failed(sourceErr, cmdId);
+    }
+    if (allMotionOk) {
+        finalSummary.motionStopResult = CommandResult::success(cmdId);
+    } else {
+        finalSummary.motionStopResult = CommandResult::failed(motionErr, cmdId);
+    }
+    if (allDetectorsOk) {
+        finalSummary.detectorStopResult = CommandResult::success(cmdId);
+    } else {
+        detectorErr.message = detectorFailMsg;
+        finalSummary.detectorStopResult = CommandResult::failed(detectorErr, cmdId);
+    }
+
+    if (!allStopped) {
+        impl_->alarms.raiseAlarm(AlarmSeverity::Critical,
+                                 firstStopErr.deviceId.empty() ? "SYSTEM" : firstStopErr.deviceId,
+                                 {}, cmdId, firstStopErr.nativeCode,
+                                 "急停收束部分失败（保持 FaultLocked）：" + failedDevices);
+        impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
+                                  "emergencyStopAll", "FAILED: " + failedDevices, false);
+        finalSummary.overall = CommandResult::failed(firstStopErr, cmdId);
+        return finalSummary;
+    }
+    impl_->alarms.recordAudit(currentRole(), "Safety", "SYSTEM", {}, cmdId,
+                              "emergencyStopAll", "All sources/detectors/axes confirmed stopped: " + reason,
+                              true);
+    finalSummary.overall = CommandResult::success(cmdId);
+    return finalSummary;
+}
+
+bool DeviceManager::canManualMotionOperate() const {
+    if (impl_->shutdownGateActive.load(std::memory_order_acquire)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->state == SystemState::FaultLocked ||
+        impl_->state == SystemState::Switching ||
+        impl_->state == SystemState::Stopping ||
+        impl_->state == SystemState::Unconfigured) {
+        return false;
+    }
+    if (impl_->currentLease.has_value() && impl_->currentLease->allowMotion) {
+        return false;
+    }
+    return true;
 }
 
 CommandResult DeviceManager::moveAxisAbsolute(AxisId axis, double targetPos,
@@ -823,10 +2322,10 @@ CommandResult DeviceManager::moveAxisAbsolute(AxisId axis, double targetPos,
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(axis), "moveAxisAbsolute", cmdId);
     if (!authRes.ok()) return authRes;
-    if (systemState() != SystemState::Idle) {
+    if (!canManualMotionOperate()) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, toString(axis),
-                            "moveAxisAbsolute", "非空闲状态禁止手动移动机构"),
+                            "moveAxisAbsolute", "当前自动扫描占用运动轴或系统锁定，禁止手动移动机构"),
             cmdId);
     }
     if (!impl_->suite.motion) {
@@ -835,6 +2334,9 @@ CommandResult DeviceManager::moveAxisAbsolute(AxisId axis, double targetPos,
             cmdId);
     }
     CommandRequest req{cmdId, toString(axis), "manual", {}};
+    const auto state=impl_->suite.motion->snapshot();const auto *a=state.axis(axis);
+    if(!a) return CommandResult::rejected(ErrorInfo::make(ErrorCategory::InvalidArgument,"MOTION","move","未知轴"),cmdId);
+    const auto budget=manualBudget(req,targetPos-a->position,speed);if(!budget.ok()) return budget;
     const auto res = impl_->suite.motion->moveAbsolute(axis, targetPos, speed, req);
     impl_->alarms.recordAudit(
         currentRole(), "Motion", toString(axis), {}, cmdId, "moveAbsolute",
@@ -842,23 +2344,172 @@ CommandResult DeviceManager::moveAxisAbsolute(AxisId axis, double targetPos,
     return res;
 }
 
-CommandResult DeviceManager::jogAxisStart(AxisId axis, int dir, double speed) {
+CommandResult DeviceManager::jogAxisStart(AxisId axis, int dir, double speed,std::function<bool()> isCanceled) {
     const auto cmdId = nextCommandId();
     const auto authRes = impl_->requireEngineerAccess(toString(axis), "jogAxisStart", cmdId);
     if (!authRes.ok()) return authRes;
-    if (systemState() != SystemState::Idle || !impl_->suite.motion) {
+    if (!canManualMotionOperate() || !impl_->suite.motion) {
         return CommandResult::rejected(
             ErrorInfo::make(ErrorCategory::Busy, toString(axis), "jogStart",
                             "当前状态禁止手动点动"),
             cmdId);
     }
     CommandRequest req{cmdId, toString(axis), "manual", {}};
+    req.isCanceled=std::move(isCanceled);
     return impl_->suite.motion->jogStart(axis, dir, speed, req);
 }
 
 CommandResult DeviceManager::jogAxisStop(AxisId axis) {
     if (!impl_->suite.motion) return CommandResult::success();
     return impl_->suite.motion->jogStop(axis);
+}
+
+void DeviceManager::renewJogIntent(AxisId axis) {
+    if(impl_->suite.motion && currentRole()!=UserRole::Operator && !isSessionLocked() && canManualMotionOperate())
+        impl_->suite.motion->renewJogIntent(axis);
+}
+
+CommandResult DeviceManager::initializeCtPosition() {
+    const auto cmdId = nextCommandId();
+    const auto authRes = impl_->requireEngineerAccess("MOTION", "initializeCtPosition", cmdId);
+    if (!authRes.ok()) return authRes;
+    if (!canManualMotionOperate() || !impl_->suite.motion) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::Busy, "MOTION", "initializeCtPosition",
+                            "当前状态禁止执行 CT 轴初始化定位"),
+            cmdId);
+    }
+    auto *motion = impl_->suite.motion;
+    const auto before = motion->snapshot();
+    if (before.szDzCoupled || before.szDzCouplingOwned) {
+        if (!before.szDzCouplingOwned)
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Busy,"MOTION",
+                "initializeCtPosition","外部同步未解除，禁止初始化"),cmdId);
+        const auto released = setManualSzDzCoupling(false);
+        if (!released.ok()) return released;
+        const auto after = motion->snapshot();
+        if (after.quality != DataQuality::Fresh || after.szDzCoupled || after.szDzCouplingOwned ||
+            !canManualMotionOperate())
+            return CommandResult::rejected(ErrorInfo::make(ErrorCategory::NotReady,"MOTION",
+                "initializeCtPosition","未确认 SZ/DZ 脱开，已取消初始化"),cmdId);
+    }
+    // [FX300PositionInit]: Simultaneous 4-axis move at uniform 10 mm/s (clamped by axis config max)
+    const std::vector<std::pair<AxisId, double>> targets = {
+        {AxisId::DZ, -863.31},
+        {AxisId::SZ, -862.01},
+        {AxisId::TX, -201.53},
+        {AxisId::DX, -341.04}
+    };
+    const auto state = impl_->suite.motion->snapshot();
+    double effSpeed = 10.0;
+    double maxDist = 0.0;
+    for (const auto &[ax, pos] : targets) {
+        const auto cfg = impl_->suite.motion->axisConfig(ax);
+        if (cfg.maxVelocity >= 0.01) {
+            effSpeed = std::min(effSpeed, cfg.maxVelocity);
+        }
+        if (const auto *a = state.axis(ax)) {
+            maxDist = std::max(maxDist, std::abs(pos - a->position));
+        }
+    }
+    CommandRequest req{cmdId, "MOTION", "ct_init", {}};
+    const auto budget = manualBudget(req, std::max(maxDist, 10.0), effSpeed);
+    if (!budget.ok()) return budget;
+    const auto res = impl_->suite.motion->moveAxesSimultaneous(targets, effSpeed, req);
+    impl_->alarms.recordAudit(
+        currentRole(), "Motion", "MOTION", {}, cmdId, "initializeCtPosition",
+        res.ok() ? "FX300PositionInit (DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 @ 10 mm/s)"
+                 : res.error.message,
+        res.ok());
+    return res;
+}
+
+CommandResult DeviceManager::connectMotionOnly() {
+    if(!impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::NotReady,"MOTION","connectMotionOnly","运动后端未配置"));
+    const auto id=nextCommandId();
+    auto r=impl_->suite.motion->connect();
+    impl_->alarms.recordAudit(currentRole(),"Connect","MOTION",{},id,"connectMotionOnly",r.ok()?"Read-only initial connection":r.error.message,r.ok());
+    if(r.ok()) {
+        {
+            std::lock_guard<std::mutex> l(impl_->mutex);
+            impl_->markMotionConnectedLocked();
+            if(impl_->state==SystemState::Unconfigured) impl_->state=SystemState::Idle;
+        }
+        if (impl_->suite.safety && impl_->suite.safety->snapshot().connection == ConnectionState::Connected) {
+            std::lock_guard<std::mutex> lk(impl_->watchdogMutex);
+            impl_->watchdogArmed = true;
+        }
+    }
+    return r;
+}
+
+CommandResult DeviceManager::moveAxisRelative(AxisId axis,double delta,double speed) {
+    const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess(toString(axis),"moveAxisRelative",id);
+    if(!auth.ok()) return auth;
+    if(!canManualMotionOperate() || !impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"MOTION","moveAxisRelative","当前状态禁止手动移动"),id);
+    CommandRequest req{id,toString(axis),"manual",{}};
+    const auto budget=manualBudget(req,delta,speed);if(!budget.ok()) return budget;
+    auto r=impl_->suite.motion->moveRelative(axis,delta,speed,req);
+    impl_->alarms.recordAudit(currentRole(),"Motion",toString(axis),{},id,"moveRelative","delta="+std::to_string(delta),r.ok());return r;
+}
+
+CommandResult DeviceManager::disconnectMotionOnly() {
+    const auto id=nextCommandId();const auto state=systemState();
+    if(state!=SystemState::Idle && state!=SystemState::Unconfigured && state!=SystemState::FaultLocked)
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Busy,"MOTION","disconnectMotionOnly","运行期间不能断开运动连接"),id);
+    if(!impl_->suite.motion) return CommandResult::success(id);
+    const auto before = impl_->suite.motion->snapshot();
+    const bool confirmedStationary =
+        before.connection == ConnectionState::Connected &&
+        before.quality == DataQuality::Fresh &&
+        before.allAxesStopped();
+    auto r=impl_->suite.motion->disconnect();
+    if (r.ok() && (confirmedStationary || before.connection == ConnectionState::Disconnected)) {
+        std::lock_guard<std::mutex> lk(impl_->mutex);
+        if (confirmedStationary || !impl_->motionEverConnected || impl_->motionCleanDisconnect) {
+            impl_->markMotionCleanlyDisconnectedLocked();
+        }
+    }
+    impl_->alarms.recordAudit(currentRole(),"Disconnect","MOTION",{},id,"disconnectMotionOnly",r.ok()?"Disconnected":r.error.message,r.ok());return r;
+}
+
+CommandResult DeviceManager::moveTrModulo(double angleDeg,double speed) {
+    const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess("TR","moveTrModulo",id);
+    if(!auth.ok()) return auth;
+    if(!canManualMotionOperate() || !impl_->suite.motion) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"TR","moveTrModulo","当前状态禁止手动旋转"),id);
+    CommandRequest req{id,"TR","manual",{}};
+    // A shortest-path turn can span 180 degrees; the generic 10-second
+    // command default is too short at the separately limited angular speed.
+    const auto budget=manualBudget(req,180,speed);if(!budget.ok()) return budget;
+    auto r=impl_->suite.motion->moveTrModulo(angleDeg,speed,req);
+    impl_->alarms.recordAudit(currentRole(),"Motion","TR",{},id,"moveTrModulo","angleDeg="+std::to_string(angleDeg),r.ok());return r;
+}
+
+CommandResult DeviceManager::resetMotionFaults() {
+    const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess("MOTION","resetMotionFaults",id);
+    if(!auth.ok()) return auth;
+    if(!impl_->suite.motion || !canManualMotionOperate()) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"MOTION","resetMotionFaults","当前自动扫描占用运动轴或系统锁定，禁止公共复位"),id);
+    CommandRequest req{id,"MOTION","manual",{}};auto r=impl_->suite.motion->resetFault(req);
+    impl_->alarms.recordAudit(currentRole(),"Motion","MOTION",{},id,"resetMotionFaults",r.ok()?"PLC global reset":r.error.message,r.ok());return r;
+}
+
+CommandResult DeviceManager::setManualSzDzCoupling(bool enabled, std::uint64_t confirmExistingEpoch) {
+    const auto id=nextCommandId();auto auth=impl_->requireEngineerAccess("MOTION","setManualSzDzCoupling",id);
+    if(!auth.ok()) return auth;
+    if(!impl_->suite.motion || !canManualMotionOperate()) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::Busy,"MOTION","setManualSzDzCoupling","当前自动扫描占用运动轴或系统锁定，禁止同步切换"),id);
+    CommandRequest req{id,"MOTION","manual",{}};
+    const auto r=impl_->suite.motion->setManualSzDzCoupling(enabled,req,confirmExistingEpoch);
+    const auto feedback=impl_->suite.motion->snapshot();
+    std::string detail=confirmExistingEpoch?"confirm existing":(enabled?"enable":"disable");
+    detail+=" epoch="+std::to_string(feedback.connectionEpoch)+" coupled="+std::to_string(feedback.szDzCoupled)
+        +" owned="+std::to_string(feedback.szDzCouplingOwned)+" "+r.error.message;
+    impl_->alarms.recordAudit(currentRole(),"Motion","MOTION",{},id,"setManualSzDzCoupling",detail,r.ok());
+    return r;
 }
 
 CommandResult DeviceManager::homeAxis(AxisId axis) {
@@ -880,8 +2531,45 @@ CommandResult DeviceManager::homeAxis(AxisId axis) {
 }
 
 CommandResult DeviceManager::stopAllMotion() {
-    if (!impl_->suite.motion) return CommandResult::success();
-    return impl_->suite.motion->stopAll(false);
+    const auto cmdId = nextCommandId();
+    if (!impl_->suite.motion) return CommandResult::success(cmdId);
+    const auto before = impl_->suite.motion->snapshot();
+    if (impl_->isMotionCleanlyOffline(before)) {
+        return CommandResult::success(cmdId);
+    }
+    if (before.connection == ConnectionState::Disconnected) {
+        const auto err = ErrorInfo::make(
+            ErrorCategory::Transport, "MOTION", "stopAllMotion",
+            "PLC 在运行期间失联，缺少新鲜静止反馈，无法确认运动轴已停止（P0-3/R03）", 904, true);
+        impl_->enterFaultLocked(err);
+        return CommandResult::failed(err, cmdId);
+    }
+    const auto r = impl_->suite.motion->stopAll(false);
+    const auto after = impl_->suite.motion->snapshot();
+    if (r.ok() && after.connection == ConnectionState::Connected &&
+        after.quality == DataQuality::Fresh && after.allAxesStopped()) {
+        return CommandResult::success(cmdId);
+    }
+    const ErrorInfo failErr = !r.ok()
+        ? r.error
+        : ErrorInfo::make(
+              after.connection != ConnectionState::Connected ? ErrorCategory::Transport : ErrorCategory::Unknown,
+              "MOTION", "stopAllMotion",
+              after.connection != ConnectionState::Connected
+                  ? "发出停轴后 PLC 失联，无法确认运动轴已静止（P0-3/R03）"
+                  : "未能确认运动轴新鲜静止反馈（P0-3/R03）",
+              904, true);
+    impl_->enterFaultLocked(failErr);
+    return CommandResult::failed(failErr, cmdId);
+}
+
+void DeviceManager::setShutdownGate(bool active) noexcept {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->shutdownGateActive.store(active, std::memory_order_release);
+}
+
+bool DeviceManager::isShutdownGateActive() const noexcept {
+    return impl_->shutdownGateActive.load(std::memory_order_acquire);
 }
 
 CommandResult DeviceManager::requestSwitchPair(
@@ -931,6 +2619,10 @@ CommandResult DeviceManager::requestSwitchPair(
         previousPair = impl_->activePair;
         impl_->pendingPair = targetPair;
         impl_->currentLease.reset();
+        impl_->manualXRayLeaseId = 0;
+        impl_->manualXRayCoAttached = false;
+        impl_->directCoLeaseId = 0;
+        impl_->calibrationLeaseId = 0;
         impl_->state = SystemState::Switching;
         mySwitchEpoch = ++impl_->switchEpoch;
         ++impl_->epochCounter; // Invalidate old epoch immediately!
@@ -968,8 +2660,14 @@ CommandResult DeviceManager::requestSwitchPair(
         impl_->suite.s300 && impl_->suite.s300->snapshot().confirmedXRayOff();
     const bool motionConfirmedStopped =
         impl_->suite.motion && impl_->suite.motion->snapshot().allAxesStopped();
+    const bool s600StopOk =
+        off600.ok() ||
+        (off600.error.category == ErrorCategory::PermissionDenied && s600ConfirmedOff);
+    const bool s300StopOk =
+        off300.ok() ||
+        (off300.error.category == ErrorCategory::PermissionDenied && s300ConfirmedOff);
 
-    if (!off600.ok() || !off300.ok() || !stopMot.ok() ||
+    if (!s600StopOk || !s300StopOk || !stopMot.ok() ||
         !s600ConfirmedOff || !s300ConfirmedOff || !motionConfirmedStopped) {
         // Step 4 / Section 7.2 / T04: Cannot verify safe hardware stop -> FaultLocked!
         const ErrorInfo lockErr = ErrorInfo::make(
@@ -1152,6 +2850,18 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
 
 ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
     std::chrono::milliseconds maxStaleAge) const {
+    const auto lease = activeLease();
+    const bool requireSource = !lease.has_value() || lease->allowXRay;
+    const bool requireDetector = !lease.has_value() || lease->allowDetector;
+    const bool allowXRay = lease.has_value() && lease->allowXRay;
+    return evaluateRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector, allowXRay);
+}
+
+ErrorInfo DeviceManager::evaluateRuntimeSafetyGateScoped(
+    std::chrono::milliseconds maxStaleAge,
+    bool requireSource,
+    bool requireDetector,
+    bool allowXRay) const {
     auto isTimestampStale = [&](SteadyClock::time_point tp) -> bool {
         if (maxStaleAge.count() <= 0) return false;
         if (tp == SteadyClock::time_point{}) return true;
@@ -1165,9 +2875,16 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
     }
     const auto safeSnap = impl_->suite.safety->snapshot();
     if (!safeSnap.allClear()) {
+        if (safeSnap.connection != ConnectionState::Connected && !safeSnap.lastError.ok()) {
+            return safeSnap.lastError;
+        }
         if (safeSnap.quality != DataQuality::Fresh) {
-            return ErrorInfo::make(ErrorCategory::StaleSnapshot, "SAFETY",
-                                   "SafetyGate", "安全联锁状态快照已过期或未知");
+            return safeSnap.lastError.ok()
+                       ? ErrorInfo::make(ErrorCategory::StaleSnapshot, "SAFETY",
+                                         "SafetyGate", "安全联锁状态快照已过期或未知")
+                       : ErrorInfo::make(ErrorCategory::StaleSnapshot, "SAFETY",
+                                         safeSnap.lastError.operation, safeSnap.lastError.message,
+                                         safeSnap.lastError.nativeCode, safeSnap.lastError.requiresFieldAttention);
         }
         return safeSnap.lastError.ok()
                    ? ErrorInfo::make(ErrorCategory::Interlock, "SAFETY",
@@ -1179,54 +2896,10 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
                                "SafetyGate", "安全联锁状态时间戳超过允许最大新鲜度");
     }
 
-    // T06: Verify active source & active detector connection and snapshot freshness!
+    // T21 / P1-05: Always evaluate INACTIVE source anomalies BEFORE active-source
+    // !allowXRay off-transition checks so inactive-source rogue emission or unconfirmed
+    // OFF can NEVER be shadowed by an active source's transient off-state during Switching.
     const PairId curPair = activePair();
-    if (auto *actSrc = impl_->src(pairSource(curPair))) {
-        const auto sSnap = actSrc->snapshot();
-        if (!sSnap.identity.simulated && sSnap.xrayActualOn.value_or(false) &&
-            (safeSnap.identity.simulated || !safeSnap.identity.hardwareConfirmed)) {
-            return ErrorInfo::make(
-                ErrorCategory::Interlock, toString(pairSource(curPair)),
-                "MixedModeLiveEmission",
-                "检测到真实射线源在模拟安全联锁下出束！立即执行紧急关束锁定（R01）",
-                901, true);
-        }
-        if (sSnap.connection != ConnectionState::Connected) {
-            return ErrorInfo::make(ErrorCategory::NotReady,
-                                   toString(pairSource(curPair)),
-                                   "ActiveSourceHealth",
-                                   "当前活动射线源未连接");
-        }
-        if (sSnap.quality != DataQuality::Fresh || isTimestampStale(sSnap.updatedAt)) {
-            return ErrorInfo::make(ErrorCategory::StaleSnapshot,
-                                   toString(pairSource(curPair)),
-                                   "ActiveSourceHealth",
-                                   "当前活动射线源状态快照已过期（Stale/Unknown）");
-        }
-        if (sSnap.isLockingXray) {
-            return ErrorInfo::make(ErrorCategory::HardwareFault,
-                                   toString(pairSource(curPair)),
-                                   "FlashoverLock",
-                                   "当前活动射线源处于飞弧/高压锁定状态（IsLockingXray）");
-        }
-    }
-    if (auto *actDet = impl_->det(pairDetector(curPair))) {
-        const auto dSnap = actDet->snapshot();
-        if (dSnap.connection != ConnectionState::Connected) {
-            return ErrorInfo::make(ErrorCategory::NotReady,
-                                   toString(pairDetector(curPair)),
-                                   "ActiveDetectorHealth",
-                                   "当前活动探测器未连接");
-        }
-        if (dSnap.quality != DataQuality::Fresh || isTimestampStale(dSnap.updatedAt)) {
-            return ErrorInfo::make(ErrorCategory::StaleSnapshot,
-                                   toString(pairDetector(curPair)),
-                                   "ActiveDetectorHealth",
-                                   "当前活动探测器状态快照已过期（Stale/Unknown）");
-        }
-    }
-
-    // T21 / P1-05: Detect unauthorized emission OR unconfirmed OFF state on the INACTIVE source!
     const SourceId inactiveId =
         pairSource(curPair) == SourceId::S600 ? SourceId::S300 : SourceId::S600;
     if (auto *inact = impl_->src(inactiveId)) {
@@ -1238,35 +2911,269 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
                 "检测到非活动射线源异常出束！立即执行双源紧急关束并锁定（T21）",
                 921, true);
         }
-        if (inactSnap.connection != ConnectionState::Disconnected &&
+        if (!impl_->isSourceCleanlyOffline(inactiveId, inactSnap) &&
             !inactSnap.confirmedXRayOff()) {
             return ErrorInfo::make(
                 ErrorCategory::Interlock, toString(inactiveId),
                 "InactiveSourceUnconfirmedOff",
-                "非活动射线源关束状态未知或已过期，无法确认安全关束（P1-05）",
+                "非活动射线源意外断开、状态未知或已过期，无法确认安全关束（A2/P1-05）",
                 922, true);
+        }
+    }
+
+    // T06: Verify active source & active detector connection and snapshot freshness!
+    if (auto *actSrc = impl_->src(pairSource(curPair))) {
+        const auto sSnap = actSrc->snapshot();
+        if (!sSnap.identity.simulated && sSnap.xrayActualOn.value_or(false) &&
+            !Impl::realSourceInterlockPermitted(sSnap, safeSnap)) {
+            return ErrorInfo::make(
+                ErrorCategory::Interlock, toString(pairSource(curPair)),
+                "MixedModeLiveEmission",
+                sSnap.allowTubeInterlockWithoutSafetyIo
+                    ? "检测到真实射线源本体联锁/真空/冷却异常下仍在出束！立即执行紧急关束锁定（R01-TubeInterlock）"
+                    : "检测到真实射线源在模拟安全联锁下出束！立即执行紧急关束锁定（R01）",
+                901, true);
+        }
+        if (!allowXRay && sSnap.connection == ConnectionState::Faulted) {
+            return ErrorInfo::make(
+                ErrorCategory::HardwareFault, toString(pairSource(curPair)),
+                "ActiveSourceFaulted",
+                "当前活动射线源处于故障状态且关束状态未确认",
+                922, true);
+        }
+        const bool srcCleanOffline = impl_->isSourceCleanlyOffline(pairSource(curPair), sSnap);
+        if (requireSource || !srcCleanOffline) {
+            if (sSnap.connection != ConnectionState::Connected) {
+                if (!srcCleanOffline) {
+                    return ErrorInfo::make(ErrorCategory::Interlock,
+                                           toString(pairSource(curPair)),
+                                           "ActiveSourceUnexpectedDisconnect",
+                                           "当前活动射线源意外断开，关束状态未确认（A2/R03）",
+                                           923, true);
+                }
+            } else {
+                if (sSnap.quality != DataQuality::Fresh || isTimestampStale(sSnap.updatedAt)) {
+                    return ErrorInfo::make(ErrorCategory::StaleSnapshot,
+                                           toString(pairSource(curPair)),
+                                           "ActiveSourceHealth",
+                                           "当前活动射线源状态快照已过期（Stale/Unknown）");
+                }
+                if (sSnap.isLockingXray) {
+                    return ErrorInfo::make(ErrorCategory::HardwareFault,
+                                           toString(pairSource(curPair)),
+                                           "FlashoverLock",
+                                           "当前活动射线源处于飞弧/高压锁定状态（IsLockingXray）");
+                }
+            }
+        }
+        // Active-source !allowXRay emission / unconfirmed-OFF checks run AFTER non-transient
+        // interlock, inactive-source, fault, staleness, and flashover checks, and BEFORE
+        // non-critical NotReady checks.
+        if (!allowXRay) {
+            if (sSnap.xrayActualOn.value_or(false)) {
+                return ErrorInfo::make(
+                    ErrorCategory::Interlock, toString(pairSource(curPair)),
+                    "ActiveRogueEmissionGuard",
+                    "检测到活动射线源在无出束授权状态下异常出束！立即执行紧急关束并锁定",
+                    921, true);
+            }
+            if (sSnap.connection == ConnectionState::Connected && !sSnap.confirmedXRayOff()) {
+                return ErrorInfo::make(
+                    ErrorCategory::Interlock, toString(pairSource(curPair)),
+                    "ActiveSourceUnconfirmedOff",
+                    "活动射线源在非出束状态下关束反馈未知，无法确认安全关束",
+                    922, true);
+            }
+        }
+        if (requireSource && sSnap.connection != ConnectionState::Connected) {
+            return ErrorInfo::make(ErrorCategory::NotReady,
+                                   toString(pairSource(curPair)),
+                                   "ActiveSourceHealth",
+                                   "当前活动射线源未连接");
+        }
+    }
+    if (requireDetector) {
+        if (auto *actDet = impl_->det(pairDetector(curPair))) {
+            const auto dSnap = actDet->snapshot();
+            if (dSnap.connection != ConnectionState::Connected) {
+                if (!dSnap.lastError.ok()) return dSnap.lastError;
+                return ErrorInfo::make(ErrorCategory::NotReady,
+                                       toString(pairDetector(curPair)),
+                                       "ActiveDetectorHealth",
+                                       "当前活动探测器未连接");
+            }
+            if (dSnap.quality != DataQuality::Fresh || isTimestampStale(dSnap.updatedAt)) {
+                return ErrorInfo::make(ErrorCategory::StaleSnapshot,
+                                       toString(pairDetector(curPair)),
+                                       "ActiveDetectorHealth",
+                                       "当前活动探测器状态快照已过期（Stale/Unknown）");
+            }
         }
     }
     return ErrorInfo::none();
 }
 
+void DeviceManager::pollWatchdogSafetyGate() {
+    SystemState beforeState{};
+    std::uint64_t beforeSwitchEpoch = 0;
+    std::optional<DeviceLease> lease;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        beforeState = impl_->state;
+        beforeSwitchEpoch = impl_->switchEpoch;
+        lease = impl_->currentLease;
+    }
+    if (beforeState == SystemState::Unconfigured) {
+        return;
+    }
+    if (beforeState == SystemState::FaultLocked) {
+        // Even when already FaultLocked, enforce immediate beam-off if any source is still emitting
+        // (skip redundant calls while emergencyStopAll is already turning sources OFF).
+        if (!impl_->emergencyStopInFlight.load(std::memory_order_acquire)) {
+            for (auto *s : {impl_->suite.s600, impl_->suite.s300}) {
+                if (s && s->snapshot().xrayActualOn.value_or(false)) {
+                    (void)s->requestXRayOff(nextCommandId());
+                }
+            }
+        }
+        return;
+    }
+
+    const bool switchingBefore = (beforeState == SystemState::Switching);
+    const bool requireSource = switchingBefore ? false : (!lease.has_value() || lease->allowXRay);
+    const bool requireDetector = switchingBefore ? false : (!lease.has_value() || lease->allowDetector);
+    const bool allowXRay = !switchingBefore && lease.has_value() && lease->allowXRay;
+    const auto err = evaluateRuntimeSafetyGateScoped(
+        std::chrono::milliseconds(5000), requireSource, requireDetector, allowXRay);
+    if (err.ok()) {
+        return;
+    }
+
+    SystemState afterState{};
+    std::uint64_t afterSwitchEpoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        afterState = impl_->state;
+        afterSwitchEpoch = impl_->switchEpoch;
+    }
+
+    // Watchdog-only transient handling: while requestSwitchPair has revoked the lease and is
+    // actively turning the active source OFF (verifying confirmedXRayOff itself), ignore ONLY
+    // the active source's expected off-transition. Real interlocks, stale feedback, faults,
+    // and inactive-source anomalies are evaluated above and ALWAYS trip emergencyStopAll!
+    const bool isSwitchingActiveOffTransient =
+        (err.operation == "ActiveRogueEmissionGuard" ||
+         err.operation == "ActiveSourceUnconfirmedOff") &&
+        (beforeState == SystemState::Switching ||
+         afterState == SystemState::Switching ||
+         afterSwitchEpoch != beforeSwitchEpoch);
+    if (isSwitchingActiveOffTransient) {
+        return;
+    }
+
+    const bool activeState =
+        (afterState == SystemState::Preparing || afterState == SystemState::Acquiring ||
+         afterState == SystemState::Maintenance || afterState == SystemState::Stopping);
+    const bool criticalHazard =
+        (err.category == ErrorCategory::Interlock ||
+         err.category == ErrorCategory::StaleSnapshot ||
+         err.category == ErrorCategory::HardwareFault);
+    bool realIdleDoorOnly = false;
+    if (afterState == SystemState::Idle && !activeState && impl_->suite.safety) {
+        const auto safeSnap = impl_->suite.safety->snapshot();
+        realIdleDoorOnly = err.deviceId == "SAFETY" && err.operation == "DoorInterlock" &&
+                           impl_->idleDoorOpen(safeSnap, afterState);
+    }
+    if (afterState != SystemState::FaultLocked && !realIdleDoorOnly &&
+        (activeState || criticalHazard)) {
+        (void)emergencyStopAll(err.message);
+    }
+}
+
 ErrorInfo DeviceManager::checkRuntimeSafetyGate(
     std::chrono::milliseconds maxStaleAge) {
-    const auto err = evaluateRuntimeSafetyGate(maxStaleAge);
+    std::optional<DeviceLease> lease;
+    SystemState curSt{};
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        lease = impl_->currentLease;
+        curSt = impl_->state;
+    }
+    const bool switching = (curSt == SystemState::Switching);
+    const bool requireSource = switching ? false : (!lease.has_value() || lease->allowXRay);
+    const bool requireDetector = switching ? false : (!lease.has_value() || lease->allowDetector);
+    const bool allowXRay = !switching && lease.has_value() && lease->allowXRay;
+    return checkRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector, allowXRay);
+}
+
+ErrorInfo DeviceManager::checkRuntimeSafetyGateScoped(
+    std::chrono::milliseconds maxStaleAge,
+    bool requireSource,
+    bool requireDetector,
+    bool allowXRay) {
+    SystemState beforeState{};
+    std::uint64_t beforeSwitchEpoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        beforeState = impl_->state;
+        beforeSwitchEpoch = impl_->switchEpoch;
+    }
+    const bool switchingBefore = (beforeState == SystemState::Switching);
+    const auto err = evaluateRuntimeSafetyGateScoped(
+        maxStaleAge,
+        switchingBefore ? false : requireSource,
+        switchingBefore ? false : requireDetector,
+        switchingBefore ? false : allowXRay);
+    SystemState afterState{};
+    std::uint64_t afterSwitchEpoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        afterState = impl_->state;
+        afterSwitchEpoch = impl_->switchEpoch;
+    }
+    const bool inOrCrossedSwitch =
+        beforeState == SystemState::Switching ||
+        afterState == SystemState::Switching ||
+        afterSwitchEpoch != beforeSwitchEpoch;
     if (!err.ok()) {
-        const auto st = systemState();
+        // Shared business safety gate NEVER turns Switching into success!
+        // While a pair switch is turning the old active source OFF, reject business callers
+        // fail-closed with Busy without falsely latching FaultLocked; all real interlock,
+        // staleness, fault, and inactive-source hazards still trip emergencyStopAll & return err.
+        if (inOrCrossedSwitch &&
+            (err.operation == "ActiveRogueEmissionGuard" ||
+             err.operation == "ActiveSourceUnconfirmedOff")) {
+            return ErrorInfo::make(
+                ErrorCategory::Busy, "SwitchingCoordinator",
+                "checkRuntimeSafetyGate",
+                "系统正在切换组合，禁止执行或恢复采集/出束操作");
+        }
         const bool activeState =
-            (st == SystemState::Preparing || st == SystemState::Acquiring ||
-             st == SystemState::Maintenance || st == SystemState::Stopping);
+            (afterState == SystemState::Preparing || afterState == SystemState::Acquiring ||
+             afterState == SystemState::Maintenance || afterState == SystemState::Stopping);
         const bool criticalHazard =
             (err.category == ErrorCategory::Interlock ||
              err.category == ErrorCategory::StaleSnapshot ||
              err.category == ErrorCategory::HardwareFault);
-        if (st != SystemState::FaultLocked && (activeState || criticalHazard)) {
+        bool realIdleDoorOnly = false;
+        if (afterState == SystemState::Idle && !activeState && impl_->suite.safety) {
+            const auto safeSnap = impl_->suite.safety->snapshot();
+            realIdleDoorOnly = err.deviceId == "SAFETY" && err.operation == "DoorInterlock" &&
+                               impl_->idleDoorOpen(safeSnap, afterState);
+        }
+        if (afterState != SystemState::FaultLocked && !realIdleDoorOnly &&
+            (activeState || criticalHazard)) {
             (void)emergencyStopAll(err.message);
         }
+        return err;
     }
-    return err;
+    if (inOrCrossedSwitch) {
+        return ErrorInfo::make(
+            ErrorCategory::Busy, "SwitchingCoordinator",
+            "checkRuntimeSafetyGate",
+            "系统正在切换组合或组合已变更，禁止执行或恢复采集/出束操作");
+    }
+    return ErrorInfo::none();
 }
 
 void DeviceManager::setEmergencyAbortHook(
@@ -1285,12 +3192,17 @@ void DeviceManager::setSwitchDelayForTestMs(int delayMs) {
     impl_->switchDelayForTestMs = delayMs;
 }
 
-void DeviceManager::forceSystemStateForCoordinator(SystemState state) {
+void DeviceManager::forceSystemStateForCoordinator(SystemState state, std::uint64_t leaseId) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->state != SystemState::FaultLocked &&
-        impl_->state != SystemState::Switching) {
-        impl_->state = state;
+    if (impl_->state == SystemState::FaultLocked ||
+        impl_->state == SystemState::Switching) {
+        return;
     }
+    if (leaseId != 0 &&
+        (!impl_->currentLease.has_value() || impl_->currentLease->leaseId != leaseId)) {
+        return;
+    }
+    impl_->state = state;
 }
 
 } // namespace ct::acq

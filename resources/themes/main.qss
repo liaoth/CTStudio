@@ -68,8 +68,23 @@ QLabel#StatusLed {
 QLabel#StatusLed[status="ready"] { background: @OK; }
 QLabel#StatusLed[status="demo"] { background: @WARN; }
 QLabel#StatusLed[status="fault"] { background: @DANGER; }
+QLabel[plcState="normal"] { color: @OK; }
+QLabel[plcState="abnormal"] { color: @DANGER; }
+QLabel[plcState="unknown"] { color: @TEXT_SEC; }
 
 QWidget#PanelSection { background: transparent; }
+QToolButton[motionModeSelector="true"], QToolButton#MotionMoreButton {
+    background: @CTRL_BG;
+    color: @TEXT_PRI;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_CONTROLpx;
+    min-height: @CTRL_Hpx;
+    padding: 0px 8px;
+}
+QToolButton[motionModeSelector="true"]:hover, QToolButton#MotionMoreButton:hover { background: @CTRL_HOVER; border-color: @ACCENT; }
+QToolButton[motionModeSelector="true"]:pressed, QToolButton#MotionMoreButton:pressed { background: @CTRL_PRESS; }
+QToolButton[motionModeSelector="true"]:checked { background: @SEL_BG; border-color: @ACCENT; color: @ACCENT; }
+QToolButton[motionModeSelector="true"]:disabled, QToolButton#MotionMoreButton:disabled { color: @TEXT_DIS; border-color: @BORDER_DISABLED; }
 QToolButton#PanelSectionHeader {
     background: transparent;
     color: @TEXT_PRI;
@@ -737,9 +752,9 @@ QToolButton[uiKeyboardFocus="true"]:focus, QCheckBox[uiKeyboardFocus="true"]:foc
 QRadioButton[uiKeyboardFocus="true"]:focus {
     border: 1px dashed @BORDER_FOCUS;
 }
-QLabel[semanticRole="error"] { color: @DANGER; }
-QLabel[semanticRole="warning"] { color: @WARN; }
-QLabel[semanticRole="ready"] { color: @OK; }
+QLabel[semanticRole="error"], QLabel#PanelNote[semanticRole="error"] { color: @DANGER; }
+QLabel[semanticRole="warning"], QLabel#PanelNote[semanticRole="warning"] { color: @WARN; }
+QLabel[semanticRole="ready"], QLabel#PanelNote[semanticRole="ready"] { color: @OK; }
 QMenu { background: @FLOATING_BG; }
 
 QTableView[uiKeyboardFocus="true"]::item:focus,
@@ -760,9 +775,13 @@ QStatusBar QLabel {
 QFrame#WorkbenchStatusPill {
     background: @SUBTLE_BG;
     border: 1px solid @BORDER_SUB;
-    border-radius: @R_BADGEpx;
-    padding: 1px 6px;
+    border-radius: @R_PILLpx;
+    padding: 1px 8px;
     min-height: @PILL_Hpx;
+}
+QFrame#WorkbenchStatusPill[clickable="true"]:hover {
+    background: @CTRL_HOVER;
+    border-color: @ACCENT;
 }
 QFrame#WorkbenchStatusPill[statusState="ready"] {
     border-color: @OK;
@@ -775,6 +794,42 @@ QFrame#WorkbenchStatusPill[statusState="fault"] {
 }
 QFrame#WorkbenchStatusPill[statusState="busy"] {
     border-color: @ACCENT;
+}
+QLabel[plcCapsule="true"] {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_SUB;
+    border-radius: @R_PILLpx;
+    padding: 3px 8px;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QLabel[plcCapsule="true"][plcState="normal"] {
+    background: @SUBTLE_BG;
+    border-color: @OK;
+    color: @OK;
+}
+QLabel[plcCapsule="true"][plcState="abnormal"] {
+    background: @SUBTLE_BG;
+    border-color: @DANGER;
+    color: @DANGER;
+}
+QLabel[plcCapsule="true"][plcState="unknown"] {
+    background: @SUBTLE_BG;
+    border-color: @BORDER_SUB;
+    color: @TEXT_DIS;
+}
+QToolButton#MotionMoreButton {
+    padding-right: 20px;
+    min-width: 58px;
+}
+QToolButton#MotionMoreButton::menu-indicator {
+    subcontrol-position: right center;
+    subcontrol-origin: padding;
+    right: 6px;
+}
+QFrame#DeviceHeroBar QLabel#StatusChip {
+    border-radius: @R_PILLpx;
+    padding: 2px 10px;
 }
 QFrame#WorkbenchStatusPill QLabel {
     color: @TEXT_PRI;
@@ -949,12 +1004,7 @@ QFrame#SafetyStatusBanner {
     border-radius: @R_CONTROLpx;
     min-height: 28px;
 }
-QFrame#SafetyStatusBanner[bannerState="xray"] {
-    background: @BANNER_WARN_BG;
-    border: 1px solid @WARN;
-    border-left: 4px solid @WARN;
-    min-height: 36px;
-}
+QFrame#SafetyStatusBanner[bannerState="xray"],
 QFrame#SafetyStatusBanner[bannerState="fault"] {
     background: @STOP_BG;
     border: 1px solid @DANGER;
@@ -970,10 +1020,10 @@ QLabel#SafetyEmissionBadge {
     font-size: @PT_SMALLpt;
     font-weight: 700;
 }
-QLabel#SafetyEmissionBadge[bannerState="xray"] {
-    border-color: @WARN;
-}
+QLabel#SafetyEmissionBadge[bannerState="xray"],
 QLabel#SafetyEmissionBadge[bannerState="fault"] {
+    background: @STOP_BG;
+    color: @DANGER;
     border-color: @DANGER;
 }
 QLabel#SafetyModeBadge, QLabel#SafetyInterlockBadge, QLabel#SafetyRoleBadge {
@@ -1098,4 +1148,168 @@ QLabel#EmptyWorkspaceHint {
     color: @TEXT_SEC;
     font-size: @PT_SMALLpt;
     padding: 4px 0px;
+}
+
+/* ============================================================================
+ * Industrial Device Centers & Telemetry Primitives (Dock Panels + Dialogs)
+ * ============================================================================ */
+QFrame#DeviceHeroBar {
+    background: @PANEL_BG;
+    border: 1px solid @BORDER_DEF;
+    border-left: 3px solid @BORDER_STRONG;
+    border-radius: @R_CONTROLpx;
+}
+QFrame#DeviceHeroBar[heroState="ready"] {
+    border-left-color: @OK;
+}
+QFrame#DeviceHeroBar[heroState="warn"] {
+    border-left-color: @WARN;
+}
+QFrame#DeviceHeroBar[heroState="xray"],
+QFrame#DeviceHeroBar[heroState="fault"] {
+    border-color: @DANGER;
+    border-left-color: @DANGER;
+    background: @STOP_BG;
+}
+QLabel#DeviceHeroTitle {
+    color: @TEXT_PRI;
+    font-size: @PT_PAGEpt;
+    font-weight: 600;
+}
+QLabel#DeviceHeroMeta {
+    color: @TEXT_SEC;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_SMALLpt;
+}
+QLabel#SectionHeading {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QLabel#PanelMonoValue {
+    color: @TEXT_PRI;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_BODYpt;
+    font-weight: 600;
+}
+QLabel#StatusChip {
+    background: @SUBTLE_BG;
+    color: @TEXT_PRI;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_BADGEpx;
+    padding: 1px 8px;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QLabel#StatusChip[chipState="ok"] {
+    border-color: @OK;
+    color: @OK;
+}
+QLabel#StatusChip[chipState="warn"] {
+    border-color: @WARN;
+    color: @WARN;
+}
+QLabel#StatusChip[chipState="fault"] {
+    background: @STOP_BG;
+    border-color: @DANGER;
+    color: @DANGER;
+}
+QLabel#StatusChip[chipState="active"] {
+    background: @SEL_BG;
+    border-color: @ACCENT;
+    color: @ACCENT;
+}
+QLabel#StatusChip[chipState="neutral"] {
+    border-color: @BORDER_DEF;
+    color: @TEXT_SEC;
+}
+QFrame#MetricTile {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_SUB;
+    border-radius: @R_CONTROLpx;
+}
+QFrame#MetricTile[tileState="ok"] {
+    border-left: 3px solid @OK;
+}
+QFrame#MetricTile[tileState="warn"] {
+    border-left: 3px solid @WARN;
+}
+QFrame#MetricTile[tileState="fault"] {
+    background: @STOP_BG;
+    border-color: @DANGER;
+    border-left: 3px solid @DANGER;
+}
+QFrame#MetricTile[tileState="active"] {
+    background: @SEL_BG;
+    border-color: @ACCENT;
+    border-left: 3px solid @ACCENT;
+}
+QLabel#MetricTileLabel {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+    font-weight: 500;
+}
+QLabel#MetricTileValue {
+    color: @TEXT_PRI;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_PAGEpt;
+    font-weight: 600;
+}
+QLabel#MetricTileValueCompact {
+    color: @TEXT_PRI;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_TITLEpt;
+    font-weight: 600;
+}
+QLabel#MetricTileSub {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+}
+QFrame#DeviceCallout {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_DEF;
+    border-left: 3px solid @BORDER_STRONG;
+    border-radius: @R_CONTROLpx;
+}
+QFrame#DeviceCallout[calloutState="ok"] {
+    border-left-color: @OK;
+}
+QFrame#DeviceCallout[calloutState="warn"] {
+    background: @BANNER_WARN_BG;
+    border-color: @WARN;
+    border-left-color: @WARN;
+}
+QFrame#DeviceCallout[calloutState="fault"] {
+    background: @STOP_BG;
+    border-color: @DANGER;
+    border-left-color: @DANGER;
+}
+QFrame#StepPill {
+    background: @SUBTLE_BG;
+    border: 1px solid @BORDER_SUB;
+    border-radius: @R_CONTROLpx;
+}
+QFrame#StepPill[stepState="active"] {
+    background: @SEL_BG;
+    border-color: @ACCENT;
+}
+QFrame#StepPill[stepState="done"] {
+    border-color: @OK;
+}
+QLabel#StepPillTitle {
+    color: @TEXT_PRI;
+    font-size: @PT_SMALLpt;
+    font-weight: 600;
+}
+QLabel#StepPillDesc {
+    color: @TEXT_SEC;
+    font-size: @PT_SMALLpt;
+}
+QPlainTextEdit#DeviceLogView {
+    background: @SUBTLE_BG;
+    color: @TEXT_PRI;
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_CONTROLpx;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: @PT_SMALLpt;
 }

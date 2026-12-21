@@ -4,6 +4,7 @@
 #include "CalibrationCatalog.h"
 #include "DeviceManager.h"
 #include "RunStore.h"
+#include "CaptureOutput.h"
 
 #include <functional>
 #include <map>
@@ -29,6 +30,8 @@ struct PreviewImagePacket {
     bool valid = true;
     std::string caption;
     std::shared_ptr<const std::vector<std::uint16_t>> pixels;
+    DetectorImageMap imageMap;
+    std::shared_ptr<const std::vector<std::uint16_t>> previewSource;
 };
 
 struct PreFlightReport {
@@ -36,6 +39,7 @@ struct PreFlightReport {
     std::uint64_t estimatedSamples = 0;
     std::uint64_t estimatedBytes = 0;
     std::vector<std::string> blockingReasons;
+    std::vector<std::string> warnings;
 };
 
 // Section 5.1, 6.2 & 8: Unified Acquisition Service, Recipe Compiler,
@@ -63,6 +67,10 @@ public:
     void setApprovedCatalogWriteFailureForTest(bool fail);
 
     // Starts execution asynchronously on dedicated ScanExecutor worker thread.
+    // Continuous, non-persistent area preview. Never inferred from a legacy recipe.
+    PreviewWriter &previewWriter();
+    CommandResult startSavedRun(const ScanRecipe &, const CaptureOptions &, std::string *outRunId = nullptr);
+    CommandResult startLivePreview(const ScanRecipe &recipe, std::string *outRunId = nullptr);
     CommandResult startRun(const ScanRecipe &recipe, std::string *outRunId = nullptr);
 
     // Synchronous convenience helper for deterministic tests & CLI workflows.
@@ -80,15 +88,20 @@ public:
 
     // Coalesced, non-blocking preview pull for 15-30 Hz UI timer (never blocks formal storage!).
     std::optional<PreviewImagePacket> takeLatestPreview();
+    void submitExternalPreview(PreviewImagePacket packet);
 
     void setDefaultProjectRoot(std::filesystem::path root);
     std::filesystem::path defaultProjectRoot() const;
 
     void setRunStoreWriteFailureForTest(bool fail);
+    void setSimulatedOffAckDelayForTest(std::chrono::milliseconds delay);
+    void setBeforeBeamOnSubmitHookForTest(std::function<void()> hook);
+    void setBeforeRunFinalizeHookForTest(std::function<void()> hook);
     void setStateChangedCallback(std::function<void()> cb);
     AutoExposureSession &autoExposure();
 
 private:
+    CommandResult startRunImpl(const ScanRecipe &, std::string *, bool live, CaptureOptions output = {});
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

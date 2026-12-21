@@ -4,17 +4,17 @@ CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 Open
 
 ## 当前状态与工程入口
 
-主程序、WorkbenchKit及两类独立设备库均已存在；采集流程可在模拟系统运行。SDK契约测试和模拟成功不等于真实硬件放行，真机能力仍须按硬件确认表验收。当前实现、目录地图和限制见[PROJECT_STATUS](docs/PROJECT_STATUS.md)，当前代码审查发现及修复状态见[问题汇总](docs/CODE_REVIEW_CONSOLIDATED_2026-12-02.md)。
+主程序、WorkbenchKit及两类独立设备库均已存在；采集流程可在模拟系统运行。SDK契约测试和模拟成功不等于真实硬件放行，真机能力仍须按硬件确认表验收。当前实现、目录地图和限制见[PROJECT_STATUS](docs/PROJECT_STATUS.md)，当前未闭环代码审核台账见[代码审核与未闭环台账（2026-12-20）](docs/CODE_AUDIT_2026-12-20.md)。
 
 - [全部文档入口](docs/README.md)
 - [构建、测试、安装与发布](docs/BUILD_AND_RELEASE.md)
 - [清理与长期维护](docs/MAINTENANCE.md)、[工程契约](docs/contracts/execution_contract.md)
-- [审查问题与验证证据](docs/CODE_REVIEW_CONSOLIDATED_2026-12-02.md)
+- [代码审核与未闭环台账（2026-12-20）](docs/CODE_AUDIT_2026-12-20.md)
 - [第三方依赖与许可](docs/contracts/dependency_registry.md)
 
 ## 工业 DR／CT 开发规范
 
-[工业 DR／CT 采集软件完整开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)是设备接入、采集业务与验收的统一依据，覆盖双射线源（S300／S600）与异厂商面阵（Varex 4343HE）／线阵（DLINE）探测器的四种组合、七轴共享运动控制、安全联锁与看门狗、四类 DR／CT 采集流程及版本化存储。文档区分目标要求、模拟实现和待硬件确认能力（`H01..H16`）。[历史代码审查](docs/PROJECT_CODE_REVIEW_2026-11-30.md)中的采集授权、故障锁存及数据完整性问题仍需逐项闭环，不能仅凭测试通过宣称达到真实设备放行条件。
+[工业 DR／CT 采集软件完整开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)是设备接入、采集业务与验收的统一依据，覆盖双射线源（S300／S600）与异厂商面阵（Varex 4343HE）／线阵（DLINE）探测器的四种组合、七轴共享运动控制、安全联锁与看门狗、四类 DR／CT 采集流程及版本化存储。文档区分目标要求、模拟实现和待硬件确认能力（`H01..H16`）。当前待闭环的安全、权限、标定与一致性问题见[代码审核台账](docs/CODE_AUDIT_2026-12-20.md)，不能仅凭模拟测试通过宣称达到真实设备放行条件。
 
 ## 模块与架构分层
 
@@ -88,6 +88,7 @@ Debug 对应使用 `windows-msvc-debug` 预设（日常体验与高帧率实时�
 - [工业 DR／CT 采集开发规范](docs/INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)
 - [VS 2026 Fluent UI 样式速查](docs/UI_STYLE_GUIDE.md)
 - [WorkbenchKit 框架说明](docs/WORKBENCHKIT.md) 与 [模块开发指南](docs/MODULE_GUIDE.md)
+- [软件使用说明书（应用内）](resources/manual/ctstudio_user_manual_zh_CN.html)：在“设置”页点击“使用说明书”或按 F1 打开；实现与验证记录见 [说明书记录](docs/USER_MANUAL_2026-12-17.md)
+- [代码审核与未闭环台账（2026-12-20）](docs/CODE_AUDIT_2026-12-20.md)
 - [UI专项验收](docs/UI_DESIGN_ACCEPTANCE.md) 与 [历史验证摘要](docs/PROJECT_STATUS.md#历史验证与文档精简)
-- [代码审查问题汇总](docs/CODE_REVIEW_CONSOLIDATED_2026-12-02.md)
 - [WorkbenchKit 独立模板工程](templates/workbench-app/README.md)

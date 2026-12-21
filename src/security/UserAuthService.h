@@ -93,6 +93,9 @@ public:
     std::string pendingPasswordChangeUserId() const;
     void logout();
     void lockSession();
+    // Apply operator-configured default startup role (Operator / Engineer / Admin)
+    // once at application launch while preserving manual lock & idle timeout policies.
+    bool applyStartupDefaultRole(acq::UserRole role, std::string *error = nullptr);
     void notifyActivity();
     bool checkIdleTimeout();
 

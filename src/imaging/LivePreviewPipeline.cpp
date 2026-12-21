@@ -393,7 +393,21 @@ void LivePreviewPipeline::workerLoop() {
                 cv::Mat curMat = input.rawBuffer.readOnlyMatView();
                 QStringList tags;
                 if (calibActive) {
-                    curMat = proc::applyCalibrationPipeline(curMat, *cfg.calibSnapshot.maps, cfg.calibOpts);
+                    const auto &m=input.imageMap;
+                    if(input.previewSource && m.valid() && input.previewSource->size()==size_t(m.rawW)*m.rawH) {
+                        cv::Mat full(m.rawH,m.rawW,CV_16UC1,const_cast<std::uint16_t*>(input.previewSource->data()));
+                        auto calibrated=proc::applyCalibrationPipeline(full,*cfg.calibSnapshot.maps,cfg.calibOpts);
+                        // Use separate destinations so even a no-op calibration cannot mutate the sensor buffer.
+                        cv::Mat rotated,flipped;
+                        if(m.turns)cv::rotate(calibrated,rotated,m.turns==1?cv::ROTATE_90_CLOCKWISE:
+                            m.turns==2?cv::ROTATE_180:cv::ROTATE_90_COUNTERCLOCKWISE);
+                        else rotated=calibrated;
+                        if(m.flipX||m.flipY)cv::flip(rotated,flipped,m.flipX?(m.flipY?-1:1):0);
+                        else flipped=rotated;
+                        curMat=flipped(cv::Rect(m.x,m.y,m.w,m.h)).clone();
+                    } else {
+                        curMat = proc::applyCalibrationPipeline(curMat, *cfg.calibSnapshot.maps, cfg.calibOpts);
+                    }
                     tags << QStringLiteral("软校准");
                 }
                 if (cfg.slidingAverageEnabled) {

@@ -51,7 +51,12 @@ int main(int argc,char** argv) {
             // Failed native configure restores the previous mode/rate.
             a.mode=1; a.frameRate=99; CHECK(!wait(d.configure(a))); CHECK(d.snapshot().state==State::Ready); CHECK(d.snapshot().device.selectedMode==0);
             a.mode=0; a.frameRate=30; a.frameCount=100; a.queueBytes=16*12*2*4;
+            // Finite streaming need not fit the entire capture into the SDK ring.
+            a.sdkRingBytes = 16*12*2*4;
+            CHECK(wait(d.configure(a))); CHECK(wait(d.start())); CHECK(wait(d.stop()));
+            a.sdkRingBytes = 16*12*2*2;
             CHECK(wait(d.configure(a))); CHECK(wait(d.start()).code==ErrorCode::InvalidArgument);
+            a.sdkRingBytes = 0;
             a.frameCount=4; CHECK(wait(d.configure(a))); fault(2); CHECK(wait(d.start()).code==ErrorCode::BufferOverflow); fault(0);
             a.frameCount=1; CHECK(wait(d.configure(a))); CHECK(wait(d.start())); auto retained=d.waitFrame(1s); CHECK(retained);
             until([&]{return d.snapshot().state==State::Ready;}); CHECK(retained->pixels->front()==1);
@@ -63,7 +68,11 @@ int main(int argc,char** argv) {
             c.kind=CalibrationKind::Gain; CHECK(wait(d.calibrate(c))); until([&]{return d.snapshot().calibration.stage==CalibrationStage::AwaitingXRayOn;});
             CHECK(!wait(d.confirmXRay(false))); CHECK(wait(d.confirmXRay(true))); until([&]{return d.snapshot().calibration.stage==CalibrationStage::AwaitingXRayOff;});
             CHECK(wait(d.confirmXRay(false))); until([&]{return d.snapshot().state==State::Ready;});
-            fault(11); CHECK(wait(d.query())); CHECK(wait(d.start()).code==ErrorCode::SdkError);
+            fault(11); CHECK(wait(d.query())); // Offset template warning is nonfatal.
+            CHECK(wait(d.start())); CHECK(wait(d.stop()));
+            fault(14); auto nativeError=wait(d.start());
+            CHECK(nativeError.code==ErrorCode::SdkError && nativeError.nativeCode==91);
+            fault(11);
             CHECK(wait(d.setCorrections({false,false,false}))); fault(0);
             CHECK(wait(d.exportTemplate(TemplateKind::Gain,scratch/"gain")));
             CHECK(wait(d.importTemplate(TemplateKind::Gain,scratch/"gain")));

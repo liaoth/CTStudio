@@ -192,13 +192,13 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
 
 - 版本：`2a1d259e` 加工作区首轮修复与 I09a/I09b 追加修改；MSVC 14.44、Qt 6.11.0、OpenCV 4.12.0、ITK 5.4.4，隔离 Release 完整构建。
 - 交互：预览仅使用独立显示缓冲，参数调整不提交像素和历史；状态文字提示“预览”“点击执行应用”。确认执行只提交一次；取消、关闭/隐藏、切换目标和换图均恢复工作图显示，并拒绝迟到结果。
-- 回归：新增三项 `CtImagePipeline.FilterPreview*` 3/3 通过；全量 CTest 6/6 通过（124.03 秒），含 `CtVisual` 67.91 秒。具体测试与命令见[审查文档追加记录](CODE_REVIEW_CONSOLIDATED_2026-12-02.md#实时预览补充复审与修复2026-12-02)。
+- 回归：新增三项 `CtImagePipeline.FilterPreview*` 3/3 通过；全量 CTest 6/6 通过（124.03 秒），含 `CtVisual` 67.91 秒（原 2026-12-02 审查文档已闭环归档至 Git 历史）。
 - 实际截图：`out/acceptance/filter-preview-fix-20261202/targeted-captures/` 与 `full-captures/` 分别保存专项及全量运行的 `preview-panel.png`、`preview-window.png`；已目视检查两次面板，提示完整、控件对齐、按钮可读，无截断或重叠。主程序 `CTStudio.exe --ui-snapshot .../app-snapshots --no-restore` 退出码 0、20/20 场景通过；已查看深色滤波浮窗及浅色工作区，布局/工具栏/面板/状态栏保持协调。
 - 范围：未增加主题令牌或控件样式；本轮未运行 Debug 或跨屏混合 DPI；采用隔离模拟项目，不连接真实设备。
 
 ## 2026-12-03 全项目审查整改与视觉复检验收
 
-- **验收基线**：在检查点 `fb9eff25` 基础上完成 [PROJECT_REMEDIATION_PLAN_2026-12-02.md](PROJECT_REMEDIATION_PLAN_2026-12-02.md) 全部 Phase A–D 改造，MSVC 14.44 + Qt 6.11.0 + OpenCV 4.12.0 + ITK 5.4.4（`/W4 /permissive-` 零告警）。
+- **验收基线**：在检查点 `fb9eff25` 基础上完成 2026-12-02 全项目整改方案（已闭环归档至 Git 历史）全部 Phase A–D 改造，MSVC 14.44 + Qt 6.11.0 + OpenCV 4.12.0 + ITK 5.4.4（`/W4 /permissive-` 零告警）。
 - **两轮真机截图视觉审阅闭环**：
   - 采集命令：`CTStudio.exe --ui-snapshot out/acceptance/remediation-20261202-v2 --no-restore`（20/20 pass）及 `CTSTUDIO_VISUAL_OUT=.../visual-tests CtVisualTest.exe`（8/8 pass，生成 109 张多主题/高对比度/150% 字号/960×600 窄窗/对话框/分屏截图）。
   - **首轮检视验证通过项**：高对比度深色壳同步与深色勾选 SVG（`check_dark.svg`）、浅色主题对比度及停靠箭头令牌、150% 字号下状态栏胶囊与设置对话框缩放、RAW 导入深底预览文字 `#E6EAF0` 对比度、离主线程异步校准/多图融合对话框，以及深/浅/冷风/浮动/实时预览/启动页整体质感。
@@ -219,7 +219,7 @@ Debug：5/5 CTest、66用例通过（173.62秒）；Release：5/5 CTest、66用�
 
 ## 2026-12-03 最近提交四项问题及二次复审补强验收
 
-- 基线为 `46fa92cc` 后工作区四项修复及二次复审两项 P1 补强，具体问题与新增回归见[提交复审记录](CODE_REVIEW_46FA92CC_2026-12-03.md)。暗场、平场与坏点图（BPM 导入及自动检测）均按各自独立序号合并到最新不可变快照且不递增 `epoch_`，既互不覆盖也不误取消较晚排队的暗平场合成；BPM 导入已迁至后台 `BackgroundBatch`，多任务进度胶囊按 `activeCalibTaskIds_` 独立跟踪；清空/整套导入仍递增 `epoch_` 使旧请求失效，取消或被新操作覆盖时在状态栏明确提示。
+- 基线为 `46fa92cc` 后工作区四项修复及二次复审两项 P1 补强（原复审文档已闭环归档至 Git 历史）。暗场、平场与坏点图（BPM 导入及自动检测）均按各自独立序号合并到最新不可变快照且不递增 `epoch_`，既互不覆盖也不误取消较晚排队的暗平场合成；BPM 导入已迁至后台 `BackgroundBatch`，多任务进度胶囊按 `activeCalibTaskIds_` 独立跟踪；清空/整套导入仍递增 `epoch_` 使旧请求失效，取消或被新操作覆盖时在状态栏明确提示。
 - 首轮六项专项回归（Release 6/6 110.24 秒 / Debug 核心 5/5 145.35 秒）后，二次复审再补齐退休回调跨线程二次解除排空、日志 `removeSink` 同类排空与坏点独立合并回归；最终复验 Release 全量 CTest **6/6 通过（99.81 秒，含 CtVisual 8/8 45.74 秒）**、Debug 核心 **5/5 通过（`-E CtVisual`）**、`WorkbenchKit` 安装与 `WorkbenchNotes.exe --smoke` 通过、`python tools/check-repository.py` 0 报错。本轮没有运行 Debug CtVisual。
 - 真实 Qt 运行截图位于 `out/acceptance/commit-review-46fa92cc-20261203/`：`fix-targeted-captures/merged-calibration.png` 与 `fix-full-captures/merged-calibration.png` 展示两类参考同时保留；已查看专项图，均值 1000 / 扣暗平场目标均值 49000 可读，标签、按钮、状态提示未截断或重叠。
 - 主程序 `--ui-snapshot .../fix-app-snapshots-verified --no-restore` 观察到退出码 0，20/20 场景通过；已查看主程序深色滤波浮窗及浅色工作区，没有发现此次修改引入的布局或对比度问题。二次补强未修改控件布局、主题或样式。截图日志中的 Windows 窗口几何 1 像素调整提示保留。

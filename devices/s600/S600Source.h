@@ -37,12 +37,20 @@ public:
     CommandResult requestXRayOn(const CommandRequest &req) override;
     CommandResult requestXRayOff(std::uint64_t commandId = 0) override;
     CommandResult resetFault(const CommandRequest &req) override;
+    void setBeamAdmissionExecutor(BeamAdmissionExecutor executor) override;
 
     // Test & fault injection
     void injectUnconfirmedXRayOff(bool unknownFeedback);
     void injectFocusFeedbackFailure(bool fail);
     void injectHardwareFault(const std::string &reason);
     void injectUnauthorizedEmissionForTest(bool rogueOn);
+    void setConfigureHookForTest(std::function<void()> hook);
+    void setXRayOnSettleHookForTest(std::function<void()> hook);
+    std::uint64_t xrayOnRequestCountForTest() const noexcept;
+    std::uint64_t backendXRayOnExecutionCountForTest() const noexcept;
+    std::uint64_t xrayOnSettlementCountForTest() const noexcept;
+    std::uint64_t offGenerationForTest() const noexcept;
+    std::uint64_t queueEnqueueSeqForTest() const noexcept;
 
 private:
     struct Impl;

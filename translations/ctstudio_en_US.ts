@@ -3,6 +3,50 @@
 <TS version="2.1" language="en_US">
 <context>
     <name>CtStudio</name>
+    <message><source>Confirm SZ/DZ</source><translation>Confirm SZ/DZ</translation></message>
+    <message><source>The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart.</source><translation>The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart.</translation></message>
+    <message><source>Existing SZ/DZ coupling confirmed</source><translation>Existing SZ/DZ coupling confirmed</translation></message>
+    <message><source>Unlock the session first</source><translation>Unlock the session first</translation></message>
+    <message><source>Engineer or administrator required</source><translation>Engineer or administrator required</translation></message>
+    <message><source>Motion PLC is read-only</source><translation>Motion PLC is read-only</translation></message>
+    <message><source>PLC feedback is not current</source><translation>PLC feedback is not current</translation></message>
+    <message><source>Door closure not confirmed</source><translation>Door closure not confirmed</translation></message>
+    <message><source>Key permit not confirmed</source><translation>Key permit not confirmed</translation></message>
+    <message><source>Emergency stop release not confirmed</source><translation>Emergency stop release not confirmed</translation></message>
+    <message><source>Emergency limit release not confirmed</source><translation>Emergency limit release not confirmed</translation></message>
+    <message><source>PLC interlock not confirmed</source><translation>PLC interlock not confirmed</translation></message>
+    <message><source>System fault locked</source><translation>System fault locked</translation></message>
+    <message><source>Motion controls in use</source><translation>Motion controls in use</translation></message>
+    <message><source>Check SZ and DZ feedback</source><translation>Check SZ and DZ feedback</translation></message>
+    <message><source>SZ/DZ: %1</source><translation>SZ/DZ: %1</translation></message>
+    <message><source>Detector image</source><translation>Detector image</translation></message>
+    <message><source>Rotate, flip, then select a region in the corrected image.</source><translation>Rotate, flip, then select a region in the corrected image.</translation></message>
+    <message><source>No full frame at this resolution</source><translation>No full frame at this resolution</translation></message>
+    <message><source>Flip horizontally</source><translation>Flip horizontally</translation></message>
+    <message><source>Flip vertically</source><translation>Flip vertically</translation></message>
+    <message><source>Enable ROI</source><translation>Enable ROI</translation></message>
+    <message><source>Output  %1 × %2 px</source><translation>Output  %1 × %2 px</translation></message>
+    <message><source>90° clockwise</source><translation>90° clockwise</translation></message>
+    <message><source>90° counterclockwise</source><translation>90° counterclockwise</translation></message>
+    <message><source>Rotation</source><translation>Rotation</translation></message>
+    <message><source>Full frame</source><translation>Full frame</translation></message>
+    <message><source>Invalid profile. Reset and apply to replace it.</source><translation>Invalid profile. Reset and apply to replace it.</translation></message>
+    <message><source>Stop the current task before applying image settings.</source><translation>Stop the current task before applying image settings.</translation></message>
+    <message><source>Check the detector identity and shared configuration folder permissions.</source><translation>Check the detector identity and shared configuration folder permissions.</translation></message>
+    <message><source>Detector: Communication error</source><translation>Detector: Communication error</translation></message>
+    <message><source>Detector: Fault</source><translation>Detector: Fault</translation></message>
+    <message><source>Receive %1/%2 frames · Peak %3 · Dropped %4 · Last %5</source><translation>Receive %1/%2 frames · Peak %3 · Dropped %4 · Last %5</translation></message>
+    <message><source>/%1 · Peak %2</source><translation>/%1 · Peak %2</translation></message>
+    <message><source>User Manual</source><translation>User Manual</translation></message>
+    <message><source>Open User Manual</source><translation>Open User Manual</translation></message>
+    <message><source>Open the complete feature, operation and safety guide.</source><translation>Open the complete feature, operation and safety guide.</translation></message>
+    <message><source>CTStudio User Manual</source><translation>CTStudio User Manual</translation></message>
+    <message><source>Search the manual (press Enter for next match)</source><translation>Search the manual (press Enter for next match)</translation></message>
+    <message><source>Select a chapter on the left, or follow the cross-reference links in the text.</source><translation>Select a chapter on the left, or follow the cross-reference links in the text.</translation></message>
+    <message><source>Unable to open the user manual: %1</source><translation>Unable to open the user manual: %1</translation></message>
+    <message><source>The embedded user manual is empty.</source><translation>The embedded user manual is empty.</translation></message>
+    <message><source>No matching text found.</source><translation>No matching text found.</translation></message>
+    <message><source>Match: %1</source><translation>Match: %1</translation></message>
     <message><source>Name</source><translation>Name</translation></message>
     <message><source>Size</source><translation>Size</translation></message>
     <message><source>Cannot read directory</source><translation>Cannot read directory</translation></message>
@@ -3046,8 +3090,46 @@ Motion status: %2</translation>
         <translation>The floating window contains unsaved image edits. Saving always writes working pixels and never overwrites source files.</translation>
     </message>
     <message>
-        <source>The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.</source>
-        <translation>The following images have unsaved edits. Canceling or save failure will abort exit without closing the application or stopping equipment.</translation>
+        <source>The following images have unsaved edits. Canceling or save failure aborts closing the application only; hardware safety stop already initiated will continue and equipment will not auto-resume.</source>
+        <translation>The following images have unsaved edits. Canceling or save failure aborts closing the application only; hardware safety stop already initiated will continue and equipment will not auto-resume.</translation>
+    </message>
+    <message>
+        <source>Exit blocked: active capture task (%1) has not finished yet; wait and retry</source>
+        <translation>Exit blocked: active capture task (%1) has not finished yet; wait and retry</translation>
+    </message>
+    <message>
+        <source>Exit Blocked — Capture Task Still Active</source>
+        <translation>Exit Blocked — Capture Task Still Active</translation>
+    </message>
+    <message>
+        <source>Hardware beam-off and motion stop are confirmed, but active capture worker(s) did not finish before timeout:
+Unfinished tasks: %1
+
+Final cleanup and application exit are blocked to prevent interrupting active capture threads. Please wait for the task to finish and retry closing.</source>
+        <translation>Hardware beam-off and motion stop are confirmed, but active capture worker(s) did not finish before timeout:
+Unfinished tasks: %1
+
+Final cleanup and application exit are blocked to prevent interrupting active capture threads. Please wait for the task to finish and retry closing.</translation>
+    </message>
+    <message>
+        <source>Still active (%1)</source>
+        <translation>Still active (%1)</translation>
+    </message>
+    <message>
+        <source>Unable to verify via hardware feedback that all sources are beam-off, detectors stopped, and all motion axes halted!
+Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
+
+Beam-off status: %1
+Motion status: %2
+Detector status: %3
+Capture workers: %4</source>
+        <translation>Unable to verify via hardware feedback that all sources are beam-off, detectors stopped, and all motion axes halted!
+Unsafe exit is blocked. Inspect hardware E-Stop, safety interlocks, and HV cabinet immediately!
+
+Beam-off status: %1
+Motion status: %2
+Detector status: %3
+Capture workers: %4</translation>
     </message>
     <message>
         <source>This window has unsaved pixel edits; opening a new image here will discard them.</source>
@@ -3189,6 +3271,1217 @@ Motion status: %2</translation>
     <message><source>Show</source><translation>Show</translation></message>
     <message><source>Pixel probe in the image status bar</source><translation>Pixel probe in the image status bar</translation></message>
     <message><source>Show coordinates, original intensity and display value on hover.</source><translation>Show coordinates, original intensity and display value on hover.</translation></message>
+    <message><source>
+质量: </source><translation>
+Quality: </translation></message>
+    <message><source>
+钥匙许可: %1
+紧急限位回路: %2
+仅表示本 PLC 已确认的门／急停／联锁反馈，不代表冷却等其他安全项已通过。</source><translation>
+Key permission: %1
+Emergency limit circuit: %2
+Only the verified PLC door, E-stop and interlock feedback is represented. Other safety conditions, including cooling, require separate validation.</translation></message>
+    <message><source>PLC 公共复位会影响全部轴；TG 的 NC 复位入口尚未确认。</source><translation>The PLC common reset affects all axes; the TG NC reset interface is unconfirmed.</translation></message>
+    <message><source>PLC 实机 / 射线源实机</source><translation>Real PLC / real X-ray source</translation></message>
+    <message><source>PLC 实机 / 射线源模拟</source><translation>Real PLC / simulated X-ray source</translation></message>
+    <message><source>PLC 实机 · 10 轴</source><translation>Real PLC · 10 axes</translation></message>
+    <message><source>PLC 故障状态已核实</source><translation>PLC fault status checked</translation></message>
+    <message><source>PLC 未连接</source><translation>PLC disconnected</translation></message>
+    <message><source>PLC 门／急停／联锁显示在右侧；不以此替代冷却、警示灯和双源联锁验收。</source><translation>PLC door, E-stop and interlock states are shown on the right; cooling, warning lamps and dual-source interlocks require separate validation.</translation></message>
+    <message><source>PLC: %1
+更新时间距今: %2 ms
+质量: %3
+%4</source><translation>PLC: %1
+Last update: %2 ms ago
+Quality: %3
+%4</translation></message>
+    <message><source>SZ/DZ 1:1 同步</source><translation>SZ/DZ 1:1 coupling</translation></message>
+    <message><source>停止选定轴</source><translation>Stop selected axis</translation></message>
+    <message><source>允许</source><translation>Allowed</translation></message>
+    <message><source>公共故障复位</source><translation>Common fault reset</translation></message>
+    <message><source>公共故障复位…</source><translation>Resetting common faults…</translation></message>
+    <message><source>关闭</source><translation>Closed</translation></message>
+    <message><source>其他联锁未验证</source><translation>Other interlocks unverified</translation></message>
+    <message><source>切换 SZ/DZ 同步…</source><translation>Switching SZ/DZ coupling…</translation></message>
+    <message><source>受限</source><translation>Limited</translation></message>
+    <message><source>同步切换已确认</source><translation>Coupling change confirmed</translation></message>
+    <message><source>回零</source><translation>Homing</translation></message>
+    <message><source>就绪</source><translation>Ready</translation></message>
+    <message><source>已回零</source><translation>Homed</translation></message>
+    <message><source>已读取 PLC 状态</source><translation>PLC status read</translation></message>
+    <message><source>急停</source><translation>E-stop</translation></message>
+    <message><source>故障</source><translation>Fault</translation></message>
+    <message><source>断开</source><translation>Open</translation></message>
+    <message><source>无故障</source><translation>No fault</translation></message>
+    <message><source>未关闭</source><translation>Not closed</translation></message>
+    <message><source>未回零</source><translation>Not homed</translation></message>
+    <message><source>未就绪</source><translation>Not ready</translation></message>
+    <message><source>未提供</source><translation>Not provided</translation></message>
+    <message><source>未满足</source><translation>Not satisfied</translation></message>
+    <message><source>未知</source><translation>Unknown</translation></message>
+    <message><source>未知／未提供</source><translation>Unknown / not provided</translation></message>
+    <message><source>未知／过期</source><translation>Unknown / stale</translation></message>
+    <message><source>未确认</source><translation>Unconfirmed</translation></message>
+    <message><source>未触发</source><translation>Clear</translation></message>
+    <message><source>正常</source><translation>Normal</translation></message>
+    <message><source>正限位</source><translation>Positive limit</translation></message>
+    <message><source>满足</source><translation>Satisfied</translation></message>
+    <message><source>相对距离</source><translation>Relative distance</translation></message>
+    <message><source>相对运动</source><translation>Relative move</translation></message>
+    <message><source>相对运动已确认到位</source><translation>Relative move confirmed at target</translation></message>
+    <message><source>相对运动执行中…</source><translation>Relative move in progress…</translation></message>
+    <message><source>禁止</source><translation>Prohibited</translation></message>
+    <message><source>累计角度: %1°
+显示模角: %2°</source><translation>Accumulated angle: %1°
+Modulo angle: %2°</translation></message>
+    <message><source>绝对定位</source><translation>Absolute move</translation></message>
+    <message><source>联锁</source><translation>Interlock</translation></message>
+    <message><source>解除 SZ/DZ 同步</source><translation>Release SZ/DZ coupling</translation></message>
+    <message><source>触发</source><translation>Triggered</translation></message>
+    <message><source>触发／回路断开</source><translation>Triggered / circuit open</translation></message>
+    <message><source>负限位</source><translation>Negative limit</translation></message>
+    <message><source>软限位: %1
+硬限位: %2
+方向许可: %3</source><translation>Soft limit: %1
+Hard limit: %2
+Direction permission: %3</translation></message>
+    <message><source>运动</source><translation>Motion</translation></message>
+    <message><source>运动中</source><translation>Moving</translation></message>
+    <message><source>运动和门／急停／联锁来自真实 PLC；其他设备按各自配置运行。</source><translation>Motion, door, E-stop and interlock states come from the real PLC; other devices use their own configuration.</translation></message>
+    <message><source>连接运动 PLC…</source><translation>Connecting motion PLC…</translation></message>
+    <message><source>连接运动 PLC（初始只读）</source><translation>Connect motion PLC (read-only initially)</translation></message>
+    <message><source>选定轴已确认停止</source><translation>Selected axis confirmed stopped</translation></message>
+    <message><source>释放</source><translation>Released</translation></message>
+    <message><source>门</source><translation>Door</translation></message>
+    <message><source>防护门</source><translation>Protective door</translation></message>
+    <message><source>静止</source><translation>Stationary</translation></message>
+    <message><source>
+读取耗时: %1 ms
+连接代次: %2
+%3</source><translation>
+Read latency: %1 ms
+Connection generation: %2
+%3</translation></message>
+    <message><source>
+软限位 − / +: %1 / %2
+硬限位 − / +: %3 / %4
+方向许可 − / +: %5 / %6</source><translation>
+Soft limit − / +: %1 / %2
+Hard limit − / +: %3 / %4
+Direction permission − / +: %5 / %6</translation></message>
+    <message><source>PLC 在线</source><translation>PLC online</translation></message>
+    <message><source>PLC 离线</source><translation>PLC offline</translation></message>
+    <message><source>停止</source><translation>Stop</translation></message>
+    <message><source>停止未知</source><translation>Stop unknown</translation></message>
+    <message><source>全部停止</source><translation>Stop all</translation></message>
+    <message><source>否</source><translation>No</translation></message>
+    <message><source>定位</source><translation>Move</translation></message>
+    <message><source>旧命令结果未知，请核实实际轴状态。</source><translation>Previous command result unknown. Check actual axis state.</translation></message>
+    <message><source>是</source><translation>Yes</translation></message>
+    <message><source>更多</source><translation>More</translation></message>
+    <message><source>模拟</source><translation>Simulation</translation></message>
+    <message><source>正向 +</source><translation>Positive +</translation></message>
+    <message><source>正在重连</source><translation>Reconnecting</translation></message>
+    <message><source>点动</source><translation>Jog</translation></message>
+    <message><source>状态</source><translation>State</translation></message>
+    <message><source>目标</source><translation>Target</translation></message>
+    <message><source>相对</source><translation>Relative</translation></message>
+    <message><source>累计坐标: %1
+回零: %2
+质量: %3 · %4 ms
+故障码: %5
+%6</source><translation>Accumulated position: %1
+Homing: %2
+Quality: %3 · %4 ms
+Fault code: %5
+%6</translation></message>
+    <message><source>绝对</source><translation>Absolute</translation></message>
+    <message><source>请输入有限数值；TR 绝对目标范围为 0–360°。</source><translation>Enter a finite number. Absolute TR targets must be between 0 and 360°.</translation></message>
+    <message><source>读取延迟</source><translation>Read delayed</translation></message>
+    <message><source>负向 −</source><translation>Negative −</translation></message>
+    <message><source>距离</source><translation>Distance</translation></message>
+    <message><source>轴与连接详情</source><translation>Axis and connection details</translation></message>
+    <message><source>连接</source><translation>Connect</translation></message>
+    <message><source>限位 − / +</source><translation>Limit − / +</translation></message>
+    <message><source>Varex 4343HE</source><translation>Varex 4343HE</translation></message>
+    <message><source>Varex 4343HE Detector Center</source><translation>Varex 4343HE Detector Center</translation></message>
+    <message><source>4343HE Center</source><translation>4343HE Center</translation></message>
+    <message><source>Varex 4343HE Control</source><translation>Varex 4343HE Control</translation></message>
+    <message><source>Connection &amp; Diagnostics</source><translation>Connection &amp; Diagnostics</translation></message>
+    <message><source>Hardware Calibration</source><translation>Hardware Calibration</translation></message>
+    <message><source>Calibration Templates</source><translation>Calibration Templates</translation></message>
+    <message>
+        <source>Not Connected</source>
+        <translation>Not Connected</translation>
+    </message>
+    <message>
+        <source>Initializing</source>
+        <translation>Initializing</translation>
+    </message>
+    <message>
+        <source>Waiting for Hardware</source>
+        <translation>Waiting for Hardware</translation>
+    </message>
+    <message>
+        <source>Pre-Operational</source>
+        <translation>Pre-Operational</translation>
+    </message>
+    <message>
+        <source>Operational</source>
+        <translation>Operational</translation>
+    </message>
+    <message>
+        <source>Running Maintenance</source>
+        <translation>Running Maintenance</translation>
+    </message>
+    <message>
+        <source>Limited (No Fil. Adj.)</source>
+        <translation>Limited (No Fil. Adj.)</translation>
+    </message>
+    <message>
+        <source>Limited (Fil. Adj. Needed)</source>
+        <translation>Limited (Fil. Adj. Needed)</translation>
+    </message>
+    <message>
+        <source>Waiting for Centering</source>
+        <translation>Waiting for Centering</translation>
+    </message>
+    <message>
+        <source>Waiting for StartUp</source>
+        <translation>Waiting for StartUp</translation>
+    </message>
+    <message>
+        <source>Recommended</source>
+        <translation>Recommended</translation>
+    </message>
+    <message>
+        <source>Required</source>
+        <translation>Required</translation>
+    </message>
+    <message>
+        <source>StartUp (Warmup)</source>
+        <translation>StartUp (Warmup)</translation>
+    </message>
+    <message>
+        <source>SmartRefresh (+10 kV)</source>
+        <translation>SmartRefresh (+10 kV)</translation>
+    </message>
+    <message>
+        <source>Filament Adjust</source>
+        <translation>Filament Adjust</translation>
+    </message>
+    <message>
+        <source>Center Active</source>
+        <translation>Center Active</translation>
+    </message>
+    <message>
+        <source>Center All</source>
+        <translation>Center All</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 Source Center</source>
+        <translation>X-RAY WorX S300 Source Center</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 (X-COM)</source>
+        <translation>X-RAY WorX S300 (X-COM)</translation>
+    </message>
+    <message>
+        <source>Refresh Telemetry</source>
+        <translation>Refresh Telemetry</translation>
+    </message>
+    <message>
+        <source>Use real X-RAY WorX S300 hardware (X-COM COM interface)</source>
+        <translation>Use real X-RAY WorX S300 hardware (X-COM COM interface)</translation>
+    </message>
+    <message>
+        <source>Detect X-COM IP</source>
+        <translation>Detect X-COM IP</translation>
+    </message>
+    <message>
+        <source>PLC IP Address</source>
+        <translation>PLC IP Address</translation>
+    </message>
+    <message>
+        <source>COM ProgID</source>
+        <translation>COM ProgID</translation>
+    </message>
+    <message>
+        <source>Command</source>
+        <translation>Command</translation>
+    </message>
+    <message>
+        <source>Maint.</source>
+        <translation>Maint.</translation>
+    </message>
+    <message>
+        <source>Timeouts</source>
+        <translation>Timeouts</translation>
+    </message>
+    <message>
+        <source>Trust tube PLC hardware interlock loop without separate SafetyIO (Engineer/Admin opt-in)</source>
+        <translation>Trust tube PLC hardware interlock loop without separate SafetyIO (Engineer/Admin opt-in)</translation>
+    </message>
+    <message>
+        <source>Disconnect S300 to edit deployment settings</source>
+        <translation>Disconnect S300 to edit deployment settings</translation>
+    </message>
+    <message>
+        <source>Safety Gate (R01)</source>
+        <translation>Safety Gate (R01)</translation>
+    </message>
+    <message>
+        <source>Run Local Diagnostics</source>
+        <translation>Run Local Diagnostics</translation>
+    </message>
+    <message>
+        <source>Local COM &amp; Configuration Diagnostics (Read-Only, Never Connects)</source>
+        <translation>Local COM &amp; Configuration Diagnostics (Read-Only, Never Connects)</translation>
+    </message>
+    <message>
+        <source>Live PLC Telemetry</source>
+        <translation>Live PLC Telemetry</translation>
+    </message>
+    <message>
+        <source>Tube State</source>
+        <translation>Tube State</translation>
+    </message>
+    <message>
+        <source>High Voltage</source>
+        <translation>High Voltage</translation>
+    </message>
+    <message>
+        <source>Target Power</source>
+        <translation>Target Power</translation>
+    </message>
+    <message>
+        <source>X-Ray Status</source>
+        <translation>X-Ray Status</translation>
+    </message>
+    <message>
+        <source>PLC Interlock</source>
+        <translation>PLC Interlock</translation>
+    </message>
+    <message>
+        <source>Vacuum</source>
+        <translation>Vacuum</translation>
+    </message>
+    <message>
+        <source>Cooling 1 / 2</source>
+        <translation>Cooling 1 / 2</translation>
+    </message>
+    <message>
+        <source>Flashover / Status</source>
+        <translation>Flashover / Status</translation>
+    </message>
+    <message>
+        <source>COM Access</source>
+        <translation>COM Access</translation>
+    </message>
+    <message>
+        <source>PLC Envelope Limits</source>
+        <translation>PLC Envelope Limits</translation>
+    </message>
+    <message>
+        <source>Target Current (µA)</source>
+        <translation>Target Current (µA)</translation>
+    </message>
+    <message>
+        <source>Target Power (W)</source>
+        <translation>Target Power (W)</translation>
+    </message>
+    <message>
+        <source>Emission Current (µA)</source>
+        <translation>Emission Current (µA)</translation>
+    </message>
+    <message>
+        <source>Output Control Mode</source>
+        <translation>Output Control Mode</translation>
+    </message>
+    <message>
+        <source>Voltage</source>
+        <translation>Voltage</translation>
+    </message>
+    <message>
+        <source>Current</source>
+        <translation>Current</translation>
+    </message>
+    <message>
+        <source>Power</source>
+        <translation>Power</translation>
+    </message>
+    <message>
+        <source>Demand Setpoints</source>
+        <translation>Demand Setpoints</translation>
+    </message>
+    <message>
+        <source>Apply Parameters</source>
+        <translation>Apply Parameters</translation>
+    </message>
+    <message>
+        <source>Sync from PLC</source>
+        <translation>Sync from PLC</translation>
+    </message>
+    <message>
+        <source>Manual X-Ray ON (Confirm)</source>
+        <translation>Manual X-Ray ON (Confirm)</translation>
+    </message>
+    <message>
+        <source>Emergency X-Ray OFF</source>
+        <translation>Emergency X-Ray OFF</translation>
+    </message>
+    <message>
+        <source>Reset Hardware Fault</source>
+        <translation>Reset Hardware Fault</translation>
+    </message>
+    <message>
+        <source>Telemetry &amp; Control</source>
+        <translation>Telemetry &amp; Control</translation>
+    </message>
+    <message>
+        <source>PLC Auto-Function Status &amp; Recommendations</source>
+        <translation>PLC Auto-Function Status &amp; Recommendations</translation>
+    </message>
+    <message>
+        <source>Routine</source>
+        <translation>Routine</translation>
+    </message>
+    <message>
+        <source>PLC Status</source>
+        <translation>PLC Status</translation>
+    </message>
+    <message>
+        <source>Capability</source>
+        <translation>Capability</translation>
+    </message>
+    <message>
+        <source>Maintenance Routine</source>
+        <translation>Maintenance Routine</translation>
+    </message>
+    <message>
+        <source>Use Limited kV Ceiling</source>
+        <translation>Use Limited kV Ceiling</translation>
+    </message>
+    <message>
+        <source>Optional Limit</source>
+        <translation>Optional Limit</translation>
+    </message>
+    <message>
+        <source>Start Maintenance (Confirm)</source>
+        <translation>Start Maintenance (Confirm)</translation>
+    </message>
+    <message>
+        <source>Cancel Maintenance / Beam Off</source>
+        <translation>Cancel Maintenance / Beam Off</translation>
+    </message>
+    <message>
+        <source>Progress</source>
+        <translation>Progress</translation>
+    </message>
+    <message>
+        <source>Maintenance &amp; Safety</source>
+        <translation>Maintenance &amp; Safety</translation>
+    </message>
+    <message>
+        <source>Detected local X-COM PLC IP: %1</source>
+        <translation>Detected local X-COM PLC IP: %1</translation>
+    </message>
+    <message>
+        <source>No local XBaseConfig.xml PLC IP detected</source>
+        <translation>No local XBaseConfig.xml PLC IP detected</translation>
+    </message>
+    <message>
+        <source>Completed local read-only X-COM diagnostics</source>
+        <translation>Completed local read-only X-COM diagnostics</translation>
+    </message>
+    <message>
+        <source>Confirm Hardware Interlock Opt-In</source>
+        <translation>Confirm Hardware Interlock Opt-In</translation>
+    </message>
+    <message>
+        <source>You are enabling tube PLC hardware interlock gating without a separate SafetyIO adapter.
+Ensure the radiation enclosure, door interlock loop, and E-Stop are physically wired to the X-RAY WorX PLC.
+Continue saving this deployment setting?</source>
+        <translation>You are enabling tube PLC hardware interlock gating without a separate SafetyIO adapter.
+Ensure the radiation enclosure, door interlock loop, and E-Stop are physically wired to the X-RAY WorX PLC.
+Continue saving this deployment setting?</translation>
+    </message>
+    <message>
+        <source>Applying and saving X-RAY WorX S300 configuration...</source>
+        <translation>Applying and saving X-RAY WorX S300 configuration...</translation>
+    </message>
+    <message>
+        <source>S300 deployment configuration applied and saved</source>
+        <translation>S300 deployment configuration applied and saved</translation>
+    </message>
+    <message>
+        <source>Disconnecting X-RAY WorX S300...</source>
+        <translation>Disconnecting X-RAY WorX S300...</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 disconnected</source>
+        <translation>X-RAY WorX S300 disconnected</translation>
+    </message>
+    <message>
+        <source>Connecting to X-RAY WorX S300 (read-only handshake, no X-ray)...</source>
+        <translation>Connecting to X-RAY WorX S300 (read-only handshake, no X-ray)...</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 connected</source>
+        <translation>X-RAY WorX S300 connected</translation>
+    </message>
+    <message>
+        <source>Refreshing X-RAY WorX S300 telemetry...</source>
+        <translation>Refreshing X-RAY WorX S300 telemetry...</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 telemetry refreshed</source>
+        <translation>X-RAY WorX S300 telemetry refreshed</translation>
+    </message>
+    <message>
+        <source>Synced demand setpoints from PLC snapshot</source>
+        <translation>Synced demand setpoints from PLC snapshot</translation>
+    </message>
+    <message>
+        <source>Applying S300 voltage/current/control mode...</source>
+        <translation>Applying S300 voltage/current/control mode...</translation>
+    </message>
+    <message>
+        <source>S300 parameters applied and verified</source>
+        <translation>S300 parameters applied and verified</translation>
+    </message>
+    <message>
+        <source>Confirm Manual X-Ray Emission</source>
+        <translation>Confirm Manual X-Ray Emission</translation>
+    </message>
+    <message>
+        <source>This command will energize high voltage and EMIT X-RAYS at %1 kV / %2 µA.
+Verify radiation shielding doors are closed and area is clear.
+Proceed with X-Ray ON?</source>
+        <translation>This command will energize high voltage and EMIT X-RAYS at %1 kV / %2 µA.
+Verify radiation shielding doors are closed and area is clear.
+Proceed with X-Ray ON?</translation>
+    </message>
+    <message>
+        <source>Energizing S300 high voltage (press X-Ray Off Now or F12 anytime to stop)...</source>
+        <translation>Energizing S300 high voltage (press X-Ray Off Now or F12 anytime to stop)...</translation>
+    </message>
+    <message>
+        <source>S300 X-Ray ON confirmed active</source>
+        <translation>S300 X-Ray ON confirmed active</translation>
+    </message>
+    <message>
+        <source>Resetting hardware faults and re-checking safety interlocks...</source>
+        <translation>Resetting hardware faults and re-checking safety interlocks...</translation>
+    </message>
+    <message>
+        <source>Hardware fault reset passed</source>
+        <translation>Hardware fault reset passed</translation>
+    </message>
+    <message>
+        <source>Confirm Tube Maintenance Routine</source>
+        <translation>Confirm Tube Maintenance Routine</translation>
+    </message>
+    <message>
+        <source>Maintenance routine "%1" may energize high voltage and emit X-rays.
+Verify shielding enclosure and interlocks are closed before proceeding.
+Start "%1" now?</source>
+        <translation>Maintenance routine "%1" may energize high voltage and emit X-rays.
+Verify shielding enclosure and interlocks are closed before proceeding.
+Start "%1" now?</translation>
+    </message>
+    <message>
+        <source>Running S300 maintenance "%1" (click Cancel / Beam Off anytime)...</source>
+        <translation>Running S300 maintenance "%1" (click Cancel / Beam Off anytime)...</translation>
+    </message>
+    <message>
+        <source>S300 maintenance "%1" completed safely</source>
+        <translation>S300 maintenance "%1" completed safely</translation>
+    </message>
+    <message>
+        <source>Attention</source>
+        <translation>Attention</translation>
+    </message>
+    <message>
+        <source>An S300 operation is already in progress, please wait...</source>
+        <translation>An S300 operation is already in progress, please wait...</translation>
+    </message>
+    <message>
+        <source>Canceling maintenance and commanding X-Ray OFF...</source>
+        <translation>Canceling maintenance and commanding X-Ray OFF...</translation>
+    </message>
+    <message>
+        <source>Commanding immediate X-Ray OFF...</source>
+        <translation>Commanding immediate X-Ray OFF...</translation>
+    </message>
+    <message>
+        <source>S300 confirmed safely beam-off</source>
+        <translation>S300 confirmed safely beam-off</translation>
+    </message>
+    <message>
+        <source>Read/Write</source>
+        <translation>Read/Write</translation>
+    </message>
+    <message>
+        <source>Read-Only</source>
+        <translation>Read-Only</translation>
+    </message>
+    <message>
+        <source>Access Denied</source>
+        <translation>Access Denied</translation>
+    </message>
+    <message>
+        <source>Unidentified</source>
+        <translation>Unidentified</translation>
+    </message>
+    <message>
+        <source>State: %1 · SN: %2 · IP: %3</source>
+        <translation>State: %1 · SN: %2 · IP: %3</translation>
+    </message>
+    <message>
+        <source>Base / PLC: %1</source>
+        <translation>Base / PLC: %1</translation>
+    </message>
+    <message>
+        <source>Engineer or Admin role required to edit S300 settings</source>
+        <translation>Engineer or Admin role required to edit S300 settings</translation>
+    </message>
+    <message>
+        <source>Settings editable; apply to persist to hardware.json</source>
+        <translation>Settings editable; apply to persist to hardware.json</translation>
+    </message>
+    <message>
+        <source>Stable</source>
+        <translation>Stable</translation>
+    </message>
+    <message>
+        <source>Unstable</source>
+        <translation>Unstable</translation>
+    </message>
+    <message>
+        <source>X-Ray ON</source>
+        <translation>X-Ray ON</translation>
+    </message>
+    <message>
+        <source>X-Ray OFF</source>
+        <translation>X-Ray OFF</translation>
+    </message>
+    <message>
+        <source>Ready</source>
+        <translation>Ready</translation>
+    </message>
+    <message>
+        <source>StartUp OK</source>
+        <translation>StartUp OK</translation>
+    </message>
+    <message>
+        <source>StartUp Needed</source>
+        <translation>StartUp Needed</translation>
+    </message>
+    <message>
+        <source>Closed (OK)</source>
+        <translation>Closed (OK)</translation>
+    </message>
+    <message>
+        <source>Open (Blocked)</source>
+        <translation>Open (Blocked)</translation>
+    </message>
+    <message>
+        <source>Not Configured</source>
+        <translation>Not Configured</translation>
+    </message>
+    <message>
+        <source>kV: %1..%2 · Current: %3..%4 µA · Power: %5..%6 W</source>
+        <translation>kV: %1..%2 · Current: %3..%4 µA · Power: %5..%6 W</translation>
+    </message>
+    <message>
+        <source>S300 is disconnected. Connect to read telemetry first.</source>
+        <translation>S300 is disconnected. Connect to read telemetry first.</translation>
+    </message>
+    <message>
+        <source>Read-Only COM access (close X-COM.exe if another client holds write control).</source>
+        <translation>Read-Only COM access (close X-COM.exe if another client holds write control).</translation>
+    </message>
+    <message>
+        <source>Blocked: X-RAY WorX PLC interlock, vacuum, cooling, or flashover lock is not clear.</source>
+        <translation>Blocked: X-RAY WorX PLC interlock, vacuum, cooling, or flashover lock is not clear.</translation>
+    </message>
+    <message>
+        <source>R01 Read-Only Mode: Real emission &amp; HV maintenance locked until real SafetyIO is connected (or Engineer opts into PLC interlock).</source>
+        <translation>R01 Read-Only Mode: Real emission &amp; HV maintenance locked until real SafetyIO is connected (or Engineer opts into PLC interlock).</translation>
+    </message>
+    <message>
+        <source>PLC reports Not Ready (run StartUp or check interlocks before X-Ray ON).</source>
+        <translation>PLC reports Not Ready (run StartUp or check interlocks before X-Ray ON).</translation>
+    </message>
+    <message>
+        <source>Safety gate clear. Manual X-Ray ON and maintenance require explicit confirmation.</source>
+        <translation>Safety gate clear. Manual X-Ray ON and maintenance require explicit confirmation.</translation>
+    </message>
+    <message>
+        <source>Supported</source>
+        <translation>Supported</translation>
+    </message>
+    <message>
+        <source>Running: %1 (%2%)</source>
+        <translation>Running: %1 (%2%)</translation>
+    </message>
+    <message>
+        <source>S300 Center</source>
+        <translation>S300 Center</translation>
+    </message>
+    <message>
+        <source>Access / Link</source>
+        <translation>Access / Link</translation>
+    </message>
+    <message>
+        <source>Tube Health</source>
+        <translation>Tube Health</translation>
+    </message>
+    <message>
+        <source>Disconnecting X-ray source...</source>
+        <translation>Disconnecting X-ray source...</translation>
+    </message>
+    <message>
+        <source>X-ray source disconnected</source>
+        <translation>X-ray source disconnected</translation>
+    </message>
+    <message>
+        <source>Connecting X-ray source (read-only handshake, no X-ray)...</source>
+        <translation>Connecting X-ray source (read-only handshake, no X-ray)...</translation>
+    </message>
+    <message>
+        <source>X-ray source connected</source>
+        <translation>X-ray source connected</translation>
+    </message>
+    <message>
+        <source>Refreshing X-ray source telemetry...</source>
+        <translation>Refreshing X-ray source telemetry...</translation>
+    </message>
+    <message>
+        <source>X-ray source telemetry refreshed</source>
+        <translation>X-ray source telemetry refreshed</translation>
+    </message>
+    <message>
+        <source>Confirm Tube Warmup</source>
+        <translation>Confirm Tube Warmup</translation>
+    </message>
+    <message>
+        <source>StartUp warmup may energize high voltage and emit X-rays.
+Confirm shielding enclosure and interlocks are closed before proceeding?</source>
+        <translation>StartUp warmup may energize high voltage and emit X-rays.
+Confirm shielding enclosure and interlocks are closed before proceeding?</translation>
+    </message>
+    <message>
+        <source>No Access</source>
+        <translation>No Access</translation>
+    </message>
+    <message>
+        <source>IL OK</source>
+        <translation>IL OK</translation>
+    </message>
+    <message>
+        <source>IL Open</source>
+        <translation>IL Open</translation>
+    </message>
+    <message>
+        <source>Vac OK</source>
+        <translation>Vac OK</translation>
+    </message>
+    <message>
+        <source>Vac Fault</source>
+        <translation>Vac Fault</translation>
+    </message>
+    <message>
+        <source>Cool OK</source>
+        <translation>Cool OK</translation>
+    </message>
+    <message>
+        <source>Cool Fault</source>
+        <translation>Cool Fault</translation>
+    </message>
+    <message>
+        <source>Connecting configured X-RAY WorX S300 source (read-only)...</source>
+        <translation>Connecting configured X-RAY WorX S300 source (read-only)...</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 source connected automatically on startup</source>
+        <translation>X-RAY WorX S300 source connected automatically on startup</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300 startup auto-connect failed (remaining disconnected): %1</source>
+        <translation>X-RAY WorX S300 startup auto-connect failed (remaining disconnected): %1</translation>
+    </message>
+    <message>
+        <source>X-RAY WorX S300</source>
+        <translation>X-RAY WorX S300</translation>
+    </message>
+    <message>
+        <source>No Action Needed</source>
+        <translation>No Action Needed</translation>
+    </message>
+    <message><source>X-ray Source</source><translation>X-ray Source</translation></message>
+    <message><source>Switch</source><translation>Switch</translation></message>
+    <message><source>Connect</source><translation>Connect</translation></message>
+    <message><source>Refresh</source><translation>Refresh</translation></message>
+    <message><source>StartUp Warmup</source><translation>StartUp Warmup</translation></message>
+    <message><source>Offline</source><translation>Offline</translation></message>
+    <message><source>Standby</source><translation>Standby</translation></message>
+    <message><source>Tube Fault</source><translation>Tube Fault</translation></message>
+    <message><source>Connect source to inspect tube interlock, vacuum, and cooling</source><translation>Connect source to inspect tube interlock, vacuum, and cooling</translation></message>
+    <message><source>Safety OK</source><translation>Safety OK</translation></message>
+    <message><source>Interlock</source><translation>Interlock</translation></message>
+    <message><source>Beam locked (%1 flashover events)</source><translation>Beam locked (%1 flashover events)</translation></message>
+    <message><source>Disconnect</source><translation>Disconnect</translation></message>
+    <message><source>Free Running</source><translation>Free Running</translation></message>
+    <message><source>RAD Software</source><translation>RAD Software</translation></message>
+    <message><source>External UserSync</source><translation>External UserSync</translation></message>
+    <message><source>Connecting</source><translation>Connecting</translation></message>
+    <message><source>Connected</source><translation>Connected</translation></message>
+    <message><source>Faulted</source><translation>Faulted</translation></message>
+    <message><source>Mode</source><translation>Mode</translation></message>
+    <message><source>Frame Rate</source><translation>Frame Rate</translation></message>
+    <message><source>Trigger</source><translation>Trigger</translation></message>
+    <message><source>Offset</source><translation>Offset</translation></message>
+    <message><source>Gain</source><translation>Gain</translation></message>
+    <message><source>Defect</source><translation>Defect</translation></message>
+    <message><source>Frame count for lossless direct grab</source><translation>Frame count for lossless direct grab</translation></message>
+    <message><source>Grab</source><translation>Grab</translation></message>
+    <message><source>Live</source><translation>Live</translation></message>
+    <message><source>Stop</source><translation>Stop</translation></message>
+    <message><source>Send RAD Software Trigger</source><translation>Send RAD Software Trigger</translation></message>
+    <message><source>Collimator (COL600)</source><translation>Collimator (COL600)</translation></message>
+    <message><source>Filter (FILTER300)</source><translation>Filter (FILTER300)</translation></message>
+    <message><source>Slot 1</source><translation>Slot 1</translation></message>
+    <message><source>Slot 0 · None (Air)</source><translation>Slot 0 · None (Air)</translation></message>
+    <message><source>Slot 1 · 0.5 mm Al</source><translation>Slot 1 · 0.5 mm Al</translation></message>
+    <message><source>Slot 2 · 0.5 mm Cu</source><translation>Slot 2 · 0.5 mm Cu</translation></message>
+    <message><source>Slot 3 · 1.0 mm Cu</source><translation>Slot 3 · 1.0 mm Cu</translation></message>
+    <message><source>Slot 4 · 1.0 mm Sn</source><translation>Slot 4 · 1.0 mm Sn</translation></message>
+    <message><source>Connecting detector...</source><translation>Connecting detector...</translation></message>
+    <message><source>Detector connected</source><translation>Detector connected</translation></message>
+    <message><source>Disconnecting detector...</source><translation>Disconnecting detector...</translation></message>
+    <message><source>Detector disconnected</source><translation>Detector disconnected</translation></message>
+    <message><source>Querying detector capabilities...</source><translation>Querying detector capabilities...</translation></message>
+    <message><source>Detector status refreshed</source><translation>Detector status refreshed</translation></message>
+    <message><source>Applying 4343HE mode and corrections...</source><translation>Applying 4343HE mode and corrections...</translation></message>
+    <message><source>4343HE mode and corrections applied</source><translation>4343HE mode and corrections applied</translation></message>
+    <message><source>Starting 4343HE %1-frame dark/direct grab...</source><translation>Starting 4343HE %1-frame dark/direct grab...</translation></message>
+    <message><source>4343HE direct frame grab started</source><translation>4343HE direct frame grab started</translation></message>
+    <message><source>Starting 4343HE continuous live preview...</source><translation>Starting 4343HE continuous live preview...</translation></message>
+    <message><source>4343HE live preview started</source><translation>4343HE live preview started</translation></message>
+    <message><source>Stopping 4343HE acquisition/calibration...</source><translation>Stopping 4343HE acquisition/calibration...</translation></message>
+    <message><source>4343HE operation stopped</source><translation>4343HE operation stopped</translation></message>
+    <message><source>Sending RAD software exposure trigger...</source><translation>Sending RAD software exposure trigger...</translation></message>
+    <message><source>RAD software trigger sent</source><translation>RAD software trigger sent</translation></message>
+    <message><source>A detector or auxiliary command is already executing, please wait...</source><translation>A detector or auxiliary command is already executing, please wait...</translation></message>
+    <message><source>Calibrating</source><translation>Calibrating</translation></message>
+    <message><source>Calibration: %1 (%2 / %3 frames)</source><translation>Calibration: %1 (%2 / %3 frames)</translation></message>
+    <message><source>Frames R %1 · Drop %2 · Queue %3</source><translation>Frames R %1 · Drop %2 · Queue %3</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role to change detector mode or corrections</source><translation>Requires unlocked Engineer or Admin role to change detector mode or corrections</translation></message>
+    <message><source>Apply selected Varex 4343HE mode, frame rate, trigger, and hardware corrections</source><translation>Apply selected Varex 4343HE mode, frame rate, trigger, and hardware corrections</translation></message>
+    <message><source>Slot %1</source><translation>Slot %1</translation></message>
+    <message><source>Connecting...</source><translation>Connecting...</translation></message>
+    <message><source>Deployment Configuration</source><translation>Deployment Configuration</translation></message>
+    <message><source>Use real X-RAY WorX S300 hardware (X-COM)</source><translation>Use real X-RAY WorX S300 hardware (X-COM)</translation></message>
+    <message><source>Detect IP</source><translation>Detect IP</translation></message>
+    <message><source>Run Diagnostics</source><translation>Run Diagnostics</translation></message>
+    <message><source>Apply &amp;&amp; Save</source><translation>Apply &amp;&amp; Save</translation></message>
+    <message><source>Local COM &amp; Configuration Diagnostics (Read-Only)</source><translation>Local COM &amp; Configuration Diagnostics (Read-Only)</translation></message>
+    <message><source>Check</source><translation>Check</translation></message>
+    <message><source>Beam &amp; Tube State</source><translation>Beam &amp; Tube State</translation></message>
+    <message><source>Subsystems</source><translation>Subsystems</translation></message>
+    <message><source>Manual Beam &amp; Safety</source><translation>Manual Beam &amp; Safety</translation></message>
+    <message><source>Manual X-Ray ON</source><translation>Manual X-Ray ON</translation></message>
+    <message><source>PLC Auto-Function Status</source><translation>PLC Auto-Function Status</translation></message>
+    <message><source>Maintenance Execution</source><translation>Maintenance Execution</translation></message>
+    <message><source>Limit kV</source><translation>Limit kV</translation></message>
+    <message><source>Start Maintenance</source><translation>Start Maintenance</translation></message>
+    <message><source>Cancel / Beam Off</source><translation>Cancel / Beam Off</translation></message>
+    <message><source>Session Log</source><translation>Session Log</translation></message>
+    <message><source>OK</source><translation>OK</translation></message>
+    <message><source>Beam Unknown</source><translation>Beam Unknown</translation></message>
+    <message><source>Set %1 kV · %2</source><translation>Set %1 kV · %2</translation></message>
+    <message><source>Ramping</source><translation>Ramping</translation></message>
+    <message><source>Set %1 µA · %2</source><translation>Set %1 µA · %2</translation></message>
+    <message><source>Set %1 W</source><translation>Set %1 W</translation></message>
+    <message><source>IL: —</source><translation>IL: —</translation></message>
+    <message><source>Vac: —</source><translation>Vac: —</translation></message>
+    <message><source>Cool: —</source><translation>Cool: —</translation></message>
+    <message><source>IL: Closed</source><translation>IL: Closed</translation></message>
+    <message><source>IL: Open</source><translation>IL: Open</translation></message>
+    <message><source>Vac: N/A</source><translation>Vac: N/A</translation></message>
+    <message><source>Cool: OK</source><translation>Cool: OK</translation></message>
+    <message><source>Cool: Fault</source><translation>Cool: Fault</translation></message>
+    <message><source>Arc: %1</source><translation>Arc: %1</translation></message>
+    <message><source>Awaiting Operator X-Ray ON Confirmation</source><translation>Awaiting Operator X-Ray ON Confirmation</translation></message>
+    <message><source>Acquiring Flat Field (X-Ray ON)</source><translation>Acquiring Flat Field (X-Ray ON)</translation></message>
+    <message><source>Awaiting Operator X-Ray OFF Confirmation</source><translation>Awaiting Operator X-Ray OFF Confirmation</translation></message>
+    <message><source>Acquiring Dark Field (X-Ray OFF)</source><translation>Acquiring Dark Field (X-Ray OFF)</translation></message>
+    <message><source>Canceled</source><translation>Canceled</translation></message>
+    <message><source>FreeRun</source><translation>FreeRun</translation></message>
+    <message><source>RAD SW</source><translation>RAD SW</translation></message>
+    <message><source>External</source><translation>External</translation></message>
+    <message><source>Varex PaxScan 4343HE</source><translation>Varex PaxScan 4343HE</translation></message>
+    <message><source>Backend &amp; Directory Deployment</source><translation>Backend &amp; Directory Deployment</translation></message>
+    <message><source>Use real Varex 4343HE hardware (VirtCp64.dll)</source><translation>Use real Varex 4343HE hardware (VirtCp64.dll)</translation></message>
+    <message><source>Timeout</source><translation>Timeout</translation></message>
+    <message><source>Detect SDK</source><translation>Detect SDK</translation></message>
+    <message><source>SDK Directory</source><translation>SDK Directory</translation></message>
+    <message><source>Config Source</source><translation>Config Source</translation></message>
+    <message><source>Auto Isolate</source><translation>Auto Isolate</translation></message>
+    <message><source>Working Copy</source><translation>Working Copy</translation></message>
+    <message><source>Local Path &amp; Dependency Diagnostics</source><translation>Local Path &amp; Dependency Diagnostics</translation></message>
+    <message><source>SDK-Reported Detector Modes</source><translation>SDK-Reported Detector Modes</translation></message>
+    <message><source>Description</source><translation>Description</translation></message>
+    <message><source>Resolution</source><translation>Resolution</translation></message>
+    <message><source>Binning</source><translation>Binning</translation></message>
+    <message><source>Bits</source><translation>Bits</translation></message>
+    <message><source>Nom / Max FPS</source><translation>Nom / Max FPS</translation></message>
+    <message><source>Triggers</source><translation>Triggers</translation></message>
+    <message><source>Active Mode</source><translation>Active Mode</translation></message>
+    <message><source>Calibration State</source><translation>Calibration State</translation></message>
+    <message><source>Offset Median</source><translation>Offset Median</translation></message>
+    <message><source>Gain Median</source><translation>Gain Median</translation></message>
+    <message><source>1. Prepare</source><translation>1. Prepare</translation></message>
+    <message><source>Select calibration frame count &amp; start routine</source><translation>Select calibration frame count &amp; start routine</translation></message>
+    <message><source>2. Acquire Flat / Dark</source><translation>2. Acquire Flat / Dark</translation></message>
+    <message><source>Operator confirms X-Ray ON / OFF stages</source><translation>Operator confirms X-Ray ON / OFF stages</translation></message>
+    <message><source>3. Commit Template</source><translation>3. Commit Template</translation></message>
+    <message><source>VCP writes active mode calibration maps</source><translation>VCP writes active mode calibration maps</translation></message>
+    <message><source>Calibration Routine</source><translation>Calibration Routine</translation></message>
+    <message><source>Frames per Stage</source><translation>Frames per Stage</translation></message>
+    <message><source> frames</source><translation> frames</translation></message>
+    <message><source>Offset calibration runs with X-ray OFF. Interactive Gain calibration guides you through Flat Field (X-Ray ON) and Dark Field (X-Ray OFF) without automatic tube control.</source><translation>Offset calibration runs with X-ray OFF. Interactive Gain calibration guides you through Flat Field (X-Ray ON) and Dark Field (X-Ray OFF) without automatic tube control.</translation></message>
+    <message><source>Run Offset (Dark)</source><translation>Run Offset (Dark)</translation></message>
+    <message><source>Run Interactive Gain</source><translation>Run Interactive Gain</translation></message>
+    <message><source>Cancel Calibration</source><translation>Cancel Calibration</translation></message>
+    <message><source>Interactive X-Ray Handshake</source><translation>Interactive X-Ray Handshake</translation></message>
+    <message><source>Confirm X-Ray ON</source><translation>Confirm X-Ray ON</translation></message>
+    <message><source>Confirm X-Ray OFF</source><translation>Confirm X-Ray OFF</translation></message>
+    <message><source>Offline Template Package Transfer</source><translation>Offline Template Package Transfer</translation></message>
+    <message><source>Template Type</source><translation>Template Type</translation></message>
+    <message><source>Offset Calibration Map</source><translation>Offset Calibration Map</translation></message>
+    <message><source>Gain Calibration Map</source><translation>Gain Calibration Map</translation></message>
+    <message><source>Defect Pixel Map</source><translation>Defect Pixel Map</translation></message>
+    <message><source>Package Directory</source><translation>Package Directory</translation></message>
+    <message><source>Select or enter template package directory</source><translation>Select or enter template package directory</translation></message>
+    <message><source>SHA-256 digest, detector serial, and mode dimensions are verified automatically on import.</source><translation>SHA-256 digest, detector serial, and mode dimensions are verified automatically on import.</translation></message>
+    <message><source>Export Package</source><translation>Export Package</translation></message>
+    <message><source>Import Package</source><translation>Import Package</translation></message>
+    <message><source>Template &amp; Maintenance Log</source><translation>Template &amp; Maintenance Log</translation></message>
+    <message><source>Select Varex VCP SDK Directory (VirtCp64.dll)</source><translation>Select Varex VCP SDK Directory (VirtCp64.dll)</translation></message>
+    <message><source>Default VirtCp64.dll installation not found; please browse manually.</source><translation>Default VirtCp64.dll installation not found; please browse manually.</translation></message>
+    <message><source>Select Read-Only Varex Configuration Directory (HcpConfig.ini)</source><translation>Select Read-Only Varex Configuration Directory (HcpConfig.ini)</translation></message>
+    <message><source>Select Writable Working Copy Directory</source><translation>Select Writable Working Copy Directory</translation></message>
+    <message><source>Applying and saving Varex 4343HE deployment configuration...</source><translation>Applying and saving Varex 4343HE deployment configuration...</translation></message>
+    <message><source>Varex 4343HE configuration saved</source><translation>Varex 4343HE configuration saved</translation></message>
+    <message><source>Connecting Varex 4343HE detector...</source><translation>Connecting Varex 4343HE detector...</translation></message>
+    <message><source>Varex 4343HE connected</source><translation>Varex 4343HE connected</translation></message>
+    <message><source>Disconnecting Varex 4343HE detector...</source><translation>Disconnecting Varex 4343HE detector...</translation></message>
+    <message><source>Varex 4343HE disconnected</source><translation>Varex 4343HE disconnected</translation></message>
+    <message><source>Querying Varex 4343HE device info and modes...</source><translation>Querying Varex 4343HE device info and modes...</translation></message>
+    <message><source>Varex 4343HE device info refreshed</source><translation>Varex 4343HE device info refreshed</translation></message>
+    <message><source>Confirm Dark Field Calibration</source><translation>Confirm Dark Field Calibration</translation></message>
+    <message><source>Confirm that X-ray emission is completely OFF before starting Offset (Dark Field) calibration?
+Frames to acquire: %1</source><translation>Confirm that X-ray emission is completely OFF before starting Offset (Dark Field) calibration?
+Frames to acquire: %1</translation></message>
+    <message><source>Starting Offset (Dark Field) calibration...</source><translation>Starting Offset (Dark Field) calibration...</translation></message>
+    <message><source>Offset calibration started</source><translation>Offset calibration started</translation></message>
+    <message><source>Confirm Interactive Gain Calibration</source><translation>Confirm Interactive Gain Calibration</translation></message>
+    <message><source>Gain calibration requires two operator-confirmed phases:
+1. Flat field (X-ray ON when prompted)
+2. Dark field (X-ray OFF when prompted)
+
+The detector library does NOT control the X-ray source. Continue?</source><translation>Gain calibration requires two operator-confirmed phases:
+1. Flat field (X-ray ON when prompted)
+2. Dark field (X-ray OFF when prompted)
+
+The detector library does NOT control the X-ray source. Continue?</translation></message>
+    <message><source>Starting interactive Gain calibration...</source><translation>Starting interactive Gain calibration...</translation></message>
+    <message><source>Gain calibration started; follow stage prompts</source><translation>Gain calibration started; follow stage prompts</translation></message>
+    <message><source>Canceling Varex 4343HE calibration...</source><translation>Canceling Varex 4343HE calibration...</translation></message>
+    <message><source>Calibration canceled; verify external X-ray source is OFF</source><translation>Calibration canceled; verify external X-ray source is OFF</translation></message>
+    <message><source>Confirming X-Ray ON for Flat Field stage...</source><translation>Confirming X-Ray ON for Flat Field stage...</translation></message>
+    <message><source>Flat Field acquisition stage confirmed</source><translation>Flat Field acquisition stage confirmed</translation></message>
+    <message><source>Confirming X-Ray OFF for Dark Field stage...</source><translation>Confirming X-Ray OFF for Dark Field stage...</translation></message>
+    <message><source>Dark Field acquisition stage confirmed</source><translation>Dark Field acquisition stage confirmed</translation></message>
+    <message><source>Select Template Package Directory</source><translation>Select Template Package Directory</translation></message>
+    <message><source>Enter a new target package directory path for export.</source><translation>Enter a new target package directory path for export.</translation></message>
+    <message><source>Exporting calibration template package...</source><translation>Exporting calibration template package...</translation></message>
+    <message><source>Calibration template exported to %1</source><translation>Calibration template exported to %1</translation></message>
+    <message><source>Select an existing template package directory to import.</source><translation>Select an existing template package directory to import.</translation></message>
+    <message><source>Confirm Template Import</source><translation>Confirm Template Import</translation></message>
+    <message><source>Import %1 from:
+%2
+
+Existing SDK template will be backed up and restored if validation fails. Continue?</source><translation>Import %1 from:
+%2
+
+Existing SDK template will be backed up and restored if validation fails. Continue?</translation></message>
+    <message><source>Validating and importing calibration template package...</source><translation>Validating and importing calibration template package...</translation></message>
+    <message><source>Calibration template imported and verified</source><translation>Calibration template imported and verified</translation></message>
+    <message><source>Another Varex 4343HE operation is in progress...</source><translation>Another Varex 4343HE operation is in progress...</translation></message>
+    <message><source>No Identity</source><translation>No Identity</translation></message>
+    <message><source>Requires unlocked Engineer or Admin role to edit</source><translation>Requires unlocked Engineer or Admin role to edit</translation></message>
+    <message><source>Disconnect 4343HE to edit deployment settings</source><translation>Disconnect 4343HE to edit deployment settings</translation></message>
+    <message><source>Mode %1</source><translation>Mode %1</translation></message>
+    <message><source>Connect detector</source><translation>Connect detector</translation></message>
+    <message><source>Available</source><translation>Available</translation></message>
+    <message><source>ADU (Dark Map)</source><translation>ADU (Dark Map)</translation></message>
+    <message><source>TS: %1</source><translation>TS: %1</translation></message>
+    <message><source>No gain map</source><translation>No gain map</translation></message>
+    <message><source>%1  (%2 / %3 frames)</source><translation>%1  (%2 / %3 frames)</translation></message>
+    <message><source>Turn X-ray ON manually via S300 Center, wait for stable kV/µA, then click "Confirm X-Ray ON".</source><translation>Turn X-ray ON manually via S300 Center, wait for stable kV/µA, then click "Confirm X-Ray ON".</translation></message>
+    <message><source>Turn X-ray OFF immediately, verify 0 kV / beam off, then click "Confirm X-Ray OFF".</source><translation>Turn X-ray OFF immediately, verify 0 kV / beam off, then click "Confirm X-Ray OFF".</translation></message>
+    <message><source>Calibration failed; verify X-ray source is OFF before retrying.</source><translation>Calibration failed; verify X-ray source is OFF before retrying.</translation></message>
+    <message><source>Acquiring calibration frames; keep beam and detector geometry stationary.</source><translation>Acquiring calibration frames; keep beam and detector geometry stationary.</translation></message>
+    <message><source>Ready for calibration. Select frames per stage and start Offset or Interactive Gain.</source><translation>Ready for calibration. Select frames per stage and start Offset or Interactive Gain.</translation></message>
+    <message><source>Connect Varex 4343HE before starting hardware calibration.</source><translation>Connect Varex 4343HE before starting hardware calibration.</translation></message>
+    <message><source>Interlock: %1 · Vacuum: %2 · Cooling: %3 · Arcs: %4</source><translation>Interlock: %1 · Vacuum: %2 · Cooling: %3 · Arcs: %4</translation></message>
+    <message><source>Denied</source><translation>Denied</translation></message>
+    <message><source>Connection &amp;&amp; Diagnostics</source><translation>Connection &amp;&amp; Diagnostics</translation></message>
+    <message><source>Telemetry &amp;&amp; Control</source><translation>Telemetry &amp;&amp; Control</translation></message>
+    <message><source>Maintenance &amp;&amp; Safety</source><translation>Maintenance &amp;&amp; Safety</translation></message>
+    <message><source>Vac: %1</source><translation>Vac: %1</translation></message>
+    <message><source>HV:%1 Cur:%2 On:%3 Off:%4</source><translation>HV:%1 Cur:%2 On:%3 Off:%4</translation></message>
+    <message><source> (+more)</source><translation> (+more)</translation></message>
+    <message><source>VCP code %1</source><translation>VCP code %1</translation></message>
+    <message><source>Connecting configured Varex 4343HE detector...</source><translation>Connecting configured Varex 4343HE detector...</translation></message>
+    <message><source>Varex 4343HE detector connected automatically on startup</source><translation>Varex 4343HE detector connected automatically on startup</translation></message>
+    <message><source>Varex 4343HE startup auto-connect failed (remaining disconnected): %1</source><translation>Varex 4343HE startup auto-connect failed (remaining disconnected): %1</translation></message>
+<message><source>运动与门／门钥匙／急停／总联锁来自真实 PLC；射线源与探测器按各自配置运行。</source><translation>Motion and Door/Door-Key/E-Stop/Cabinet Interlock come from the real PLC; source and detector follow their own configuration.</translation></message>
+    <message><source>PLC 总联锁生效</source><translation>PLC Interlock Active</translation></message>
+    <message><source>PLC 门／门钥匙／急停／总联锁（Q_42KA02_1）已接入 ISafetyMonitor 参与出束门控（叠加射线源本体冷却与联锁检查）。</source><translation>PLC Door/Door-Key/E-Stop/Cabinet Interlock (Q_42KA02_1) is wired into ISafetyMonitor for X-ray gating (combined with tube cooling and interlock checks).</translation></message>
+    <message><source>Connecting configured OPC-UA motion PLC (read-only)...</source><translation>Connecting configured OPC-UA motion PLC (read-only)...</translation></message>
+    <message><source>OPC-UA motion PLC connected automatically on startup (read-only)</source><translation>OPC-UA motion PLC connected automatically on startup (read-only)</translation></message>
+    <message><source>OPC-UA motion PLC startup auto-connect failed (remaining disconnected): %1</source><translation>OPC-UA motion PLC startup auto-connect failed (remaining disconnected): %1</translation></message>
+    <message><source>Another CTStudio instance is already running; skipped automatic hardware connection to avoid device session contention.</source><translation>Another CTStudio instance is already running; skipped automatic hardware connection to avoid device session contention.</translation></message>
+    <message><source>E-Stop (F12)</source><translation>E-Stop (F12)</translation></message>
+    <message><source>Software E-Stop (F12): shut down X-ray sources, stop detector capture, and halt all motion axes</source><translation>Software E-Stop (F12): shut down X-ray sources, stop detector capture, and halt all motion axes</translation></message>
+    <message><source>Attempt to reset FaultLocked latch after confirming interlock recovery: %1</source><translation>Attempt to reset FaultLocked latch after confirming interlock recovery: %1</translation></message>
+    <message><source>System healthy — no fault latch to reset</source><translation>System healthy — no fault latch to reset</translation></message>
+    <message><source>Software E-Stop completed: X-ray OFF, detector stopped, all axes halted</source><translation>Software E-Stop completed: X-ray OFF, detector stopped, all axes halted</translation></message>
+    <message><source>Device Management</source><translation>Device Management</translation></message>
+    <message><source>Device Manager</source><translation>Device Manager</translation></message>
+    <message><source>Device Management Center</source><translation>Device Management Center</translation></message>
+    <message><source>Unified connection and deployment configuration for Motion PLC, X-ray source, and flat-panel detector</source><translation>Unified connection and deployment configuration for Motion PLC, X-ray source, and flat-panel detector</translation></message>
+    <message><source>Connect All</source><translation>Connect All</translation></message>
+    <message><source>Disconnect All</source><translation>Disconnect All</translation></message>
+    <message><source>Connecting all configured devices...</source><translation>Connecting all configured devices...</translation></message>
+    <message><source>All configured devices connected</source><translation>All configured devices connected</translation></message>
+    <message><source>Disconnecting all devices...</source><translation>Disconnecting all devices...</translation></message>
+    <message><source>All devices disconnected</source><translation>All devices disconnected</translation></message>
+    <message><source>Motion PLC (OPC-UA)</source><translation>Motion PLC (OPC-UA)</translation></message>
+    <message><source>X-Ray Source (S300)</source><translation>X-Ray Source (S300)</translation></message>
+    <message><source>Detector (4343HE)</source><translation>Detector (4343HE)</translation></message>
+    <message><source>Beckhoff TwinCAT OPC-UA Motion PLC</source><translation>Beckhoff TwinCAT OPC-UA Motion PLC</translation></message>
+    <message><source>Deployment &amp; Safety Limits Configuration</source><translation>Deployment &amp; Safety Limits Configuration</translation></message>
+    <message><source>Enable real OPC-UA Motion PLC backend</source><translation>Enable real OPC-UA Motion PLC backend</translation></message>
+    <message><source>OPC-UA Endpoint URL</source><translation>OPC-UA Endpoint URL</translation></message>
+    <message><source>Username (Windows Credential Manager)</source><translation>Username (Windows Credential Manager)</translation></message>
+    <message><source>Anonymous (Basic256Sha256 Encrypted)</source><translation>Anonymous (Basic256Sha256 Encrypted)</translation></message>
+    <message><source>Authentication</source><translation>Authentication</translation></message>
+    <message><source>Credential Target</source><translation>Credential Target</translation></message>
+    <message><source>Namespace URI</source><translation>Namespace URI</translation></message>
+    <message><source>Expected Server URI</source><translation>Expected Server URI</translation></message>
+    <message><source>Client Certificate</source><translation>Client Certificate</translation></message>
+    <message><source>Select Client Certificate</source><translation>Select Client Certificate</translation></message>
+    <message><source>Client Private Key</source><translation>Client Private Key</translation></message>
+    <message><source>Select Client Private Key</source><translation>Select Client Private Key</translation></message>
+    <message><source>Trusted Server Certificate</source><translation>Trusted Server Certificate</translation></message>
+    <message><source>Select Trusted Server Certificate</source><translation>Select Trusted Server Certificate</translation></message>
+    <message><source>Linear </source><translation>Linear </translation></message>
+    <message><source>Axis Speed Caps</source><translation>Axis Speed Caps</translation></message>
+    <message><source>Allow motion control writes (controlEnabled)</source><translation>Allow motion control writes (controlEnabled)</translation></message>
+    <message><source>Confirm TR full-rotation travel (trFullRotationEnabled)</source><translation>Confirm TR full-rotation travel (trFullRotationEnabled)</translation></message>
+    <message><source>Disconnecting motion PLC...</source><translation>Disconnecting motion PLC...</translation></message>
+    <message><source>Motion PLC disconnected</source><translation>Motion PLC disconnected</translation></message>
+    <message><source>Connecting motion PLC (read-only)...</source><translation>Connecting motion PLC (read-only)...</translation></message>
+    <message><source>Motion PLC connected</source><translation>Motion PLC connected</translation></message>
+    <message><source>Motion PLC configuration saved to hardware.json</source><translation>Motion PLC configuration saved to hardware.json</translation></message>
+    <message><source>X-RAY WorX S300 Microfocus Source</source><translation>X-RAY WorX S300 Microfocus Source</translation></message>
+    <message><source>Diagnostics &amp; Maintenance...</source><translation>Diagnostics &amp; Maintenance...</translation></message>
+    <message><source>COM Connection &amp; Deployment Identity</source><translation>COM Connection &amp; Deployment Identity</translation></message>
+    <message><source>Enable real X-RAY WorX COM hardware</source><translation>Enable real X-RAY WorX COM hardware</translation></message>
+    <message><source>Tube PLC IP Address</source><translation>Tube PLC IP Address</translation></message>
+    <message><source>Expected Serial Number</source><translation>Expected Serial Number</translation></message>
+    <message><source>Allow tube-internal PLC interlock without external Safety IO (R01 opt-in)</source><translation>Allow tube-internal PLC interlock without external Safety IO (R01 opt-in)</translation></message>
+    <message><source>Connecting X-RAY WorX S300...</source><translation>Connecting X-RAY WorX S300...</translation></message>
+    <message><source>S300 configuration saved to hardware.json</source><translation>S300 configuration saved to hardware.json</translation></message>
+    <message><source>Varex 4343HE Flat-Panel Detector</source><translation>Varex 4343HE Flat-Panel Detector</translation></message>
+    <message><source>Diagnostics &amp; Templates...</source><translation>Diagnostics &amp; Templates...</translation></message>
+    <message><source>VCP SDK Directories &amp; Deployment Identity</source><translation>VCP SDK Directories &amp; Deployment Identity</translation></message>
+    <message><source>Enable real Varex VCP hardware</source><translation>Enable real Varex VCP hardware</translation></message>
+    <message><source>Select Varex SDK Directory</source><translation>Select Varex SDK Directory</translation></message>
+    <message><source>Select Varex Config Directory</source><translation>Select Varex Config Directory</translation></message>
+    <message><source>Select Varex Work Directory</source><translation>Select Varex Work Directory</translation></message>
+    <message><source>Disconnecting Varex 4343HE...</source><translation>Disconnecting Varex 4343HE...</translation></message>
+    <message><source>Connecting Varex 4343HE...</source><translation>Connecting Varex 4343HE...</translation></message>
+    <message><source>4343HE configuration saved to hardware.json</source><translation>4343HE configuration saved to hardware.json</translation></message>
+    <message><source>Reconnecting</source><translation>Reconnecting</translation></message>
+    <message><source>PLC: %1</source><translation>PLC: %1</translation></message>
+    <message><source>Mode: %1 · Control writes: %2 · %3</source><translation>Mode: %1 · Control writes: %2 · %3</translation></message>
+    <message><source>Enabled</source><translation>Enabled</translation></message>
+    <message><source>X-RAY ON</source><translation>X-RAY ON</translation></message>
+    <message><source>Source: %1</source><translation>Source: %1</translation></message>
+    <message><source>S/N: %1 · Interlock: %2 · Firmware: %3</source><translation>S/N: %1 · Interlock: %2 · Firmware: %3</translation></message>
+    <message><source>Closed</source><translation>Closed</translation></message>
+    <message><source>Detector: %1</source><translation>Detector: %1</translation></message>
+    <message><source>S/N: %1 · Model: %2 · SDK: %3</source><translation>S/N: %1 · Model: %2 · SDK: %3</translation></message>
+    <message><source>PLC: Sim</source><translation>PLC: Sim</translation></message>
+    <message><source>PLC: Offline</source><translation>PLC: Offline</translation></message>
+    <message><source>PLC: Interlock</source><translation>PLC: Interlock</translation></message>
+    <message><source>PLC: Moving</source><translation>PLC: Moving</translation></message>
+    <message><source>PLC: Ready</source><translation>PLC: Ready</translation></message>
+    <message><source>PLC: Reconnecting</source><translation>PLC: Reconnecting</translation></message>
+    <message><source>Motion PLC (%1) — Click to open Device Management</source><translation>Motion PLC (%1) — Click to open Device Management</translation></message>
+    <message><source>Source: Offline</source><translation>Source: Offline</translation></message>
+    <message><source>Source: X-RAY ON (%1 kV)</source><translation>Source: X-RAY ON (%1 kV)</translation></message>
+    <message><source>Source: Fault</source><translation>Source: Fault</translation></message>
+    <message><source>Source: Sim</source><translation>Source: Sim</translation></message>
+    <message><source>Source: Ready</source><translation>Source: Ready</translation></message>
+    <message><source>X-Ray Source (%1) — Click to open Device Management</source><translation>X-Ray Source (%1) — Click to open Device Management</translation></message>
+    <message><source>Detector: Offline</source><translation>Detector: Offline</translation></message>
+    <message><source>Detector: Acquiring</source><translation>Detector: Acquiring</translation></message>
+    <message><source>Detector: Calibrating</source><translation>Detector: Calibrating</translation></message>
+    <message><source>Detector: Sim</source><translation>Detector: Sim</translation></message>
+    <message><source>Detector: Ready</source><translation>Detector: Ready</translation></message>
+    <message><source>Detector (%1) — Click to open Device Management</source><translation>Detector (%1) — Click to open Device Management</translation></message>
+    <message><source>CT Init</source><translation>CT Init</translation></message>
+    <message><source>Initializing CT axes concurrently (DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 @ 10 mm/s)...</source><translation>Initializing CT axes concurrently (DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 @ 10 mm/s)...</translation></message>
+    <message><source>CT position initialization completed</source><translation>CT position initialization completed</translation></message>
+    <message><source>CT 初始化</source><translation>CT Init</translation></message>
+    <message><source>四轴并发定位至 CT 初始位（DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04，速度 10 mm/s）</source><translation>Move DZ=-863.31, SZ=-862.01, TX=-201.53, DX=-341.04 concurrently at 10 mm/s</translation></message>
+    <message><source>SZ/DZ 同步</source><translation>SZ/DZ Sync</translation></message>
+    <message><source>解除同步</source><translation>Unsync SZ/DZ</translation></message>
+    <message><source>故障复位</source><translation>Fault Reset</translation></message>
+    <message><source>限位</source><translation>Limit</translation></message>
+    <message><source>离线</source><translation>Offline</translation></message>
+    <message><source>+限位</source><translation>+Limit</translation></message>
+    <message><source>-限位</source><translation>-Limit</translation></message>
+    <message><source>±限位</source><translation>±Limit</translation></message>
+    <message><source>正在并发初始化 CT 四轴（DZ/SZ/TX/DX @ 10 mm/s）...</source><translation>Initializing 4 CT axes concurrently at 10 mm/s...</translation></message>
+    <message><source>CT 四轴初始化定位完成</source><translation>CT 4-axis initialization completed</translation></message>
+    <message><source>正在建立 SZ/DZ 1:1 同步...</source><translation>Enabling SZ/DZ 1:1 sync...</translation></message>
+    <message><source>正在解除 SZ/DZ 同步...</source><translation>Disabling SZ/DZ sync...</translation></message>
+    <message><source>SZ/DZ 同步已建立</source><translation>SZ/DZ sync enabled</translation></message>
+    <message><source>SZ/DZ 同步已解除</source><translation>SZ/DZ sync disabled</translation></message>
+    <message><source>正在执行运动公共故障复位...</source><translation>Resetting PLC motion faults...</translation></message>
+    <message><source>运动故障复位完成</source><translation>PLC motion faults reset</translation></message>
+    <message><source>Positioning filter wheel to %1...</source><translation>Positioning filter wheel to %1...</translation></message>
+    <message><source>Filter positioned to %1</source><translation>Filter positioned to %1</translation></message>
+    <message><source>Between Slots</source><translation>Between Slots</translation></message>
+    <message><source>Detector Calibration</source><translation>Detector Calibration</translation></message>
+    <message><source>One-Click Full Calibration</source><translation>One-Click Full Calibration</translation></message>
+    <message><source>Idle · Ready for full or single-step calibration</source><translation>Idle · Ready for full or single-step calibration</translation></message>
+    <message><source>轴</source><translation>Axis</translation></message>
+    <message><source>位置</source><translation>Position</translation></message>
+    <message><source>速度</source><translation>Speed</translation></message>
+    <message><source>目标 (%1)</source><translation>Target (%1)</translation></message>
+    <message><source>距离 (%1)</source><translation>Distance (%1)</translation></message>
+    <message><source>模拟模式下无需 PLC 电子齿轮同步；连接真实 OPC-UA PLC 后可用</source><translation>PLC electronic-gear sync is disabled in simulation; available when connected to OPC-UA PLC</translation></message>
+    <message><source>Run Offset (dark) -&gt; X-ray ON Gain + Defect -&gt; X-ray OFF -&gt; Enable all corrections</source><translation>Run Offset (dark) -&gt; X-ray ON Gain + Defect -&gt; X-ray OFF -&gt; Enable all corrections</translation></message>
+    <message><source>Full Calibration (Offset + Gain + Defect)</source><translation>Full Calibration (Offset + Gain + Defect)</translation></message>
+    <message><source>Offset Calibration</source><translation>Offset Calibration</translation></message>
+    <message><source>Gain Calibration</source><translation>Gain Calibration</translation></message>
+    <message><source>Defect Map Calibration</source><translation>Defect Map Calibration</translation></message>
+    <message><source>Confirm Flat-Field Calibration</source><translation>Confirm Flat-Field Calibration</translation></message>
+    <message><source>About to run: %1
+Active source setpoint: %2 kV · %3 µA.
+
+Please confirm the beam path is empty (no workpiece) and safety doors are closed.
+CTStudio will run dark phase -&gt; auto X-ray ON flat-field -&gt; auto X-ray OFF -&gt; enable corrections.
+Continue?</source><translation>About to run: %1
+Active source setpoint: %2 kV · %3 µA.
+
+Please confirm the beam path is empty (no workpiece) and safety doors are closed.
+CTStudio will run dark phase -&gt; auto X-ray ON flat-field -&gt; auto X-ray OFF -&gt; enable corrections.
+Continue?</translation></message>
+    <message><source>Running %1...</source><translation>Running %1...</translation></message>
+    <message><source>%1 completed and corrections enabled</source><translation>%1 completed and corrections enabled</translation></message>
+    <message><source>Stage: %1 (%2 / %3)</source><translation>Stage: %1 (%2 / %3)</translation></message>
+    <message><source>Startup Default Login Role</source><translation>Startup Default Login Role</translation></message>
+    <message><source>Select the initial role entered automatically when opening CTStudio</source><translation>Select the initial role entered automatically when opening CTStudio</translation></message>
+    <message><source>Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)</source><translation>Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)</translation></message>
+        <message><source>Fixed-frame Preview</source><translation>Fixed-frame Preview</translation></message>
+    <message><source>Run Recipe</source><translation>Run Recipe</translation></message>
+    <message><source>Warmup unavailable. Check source access and idle state.</source><translation>Warmup unavailable. Check source access and idle state.</translation></message>
+    <message><source>Live preview · %1 frames</source><translation>Live preview · %1 frames</translation></message>
+    <message><source>Continuous X-rays at %1 kV / %2 µA until stopped (Shift+F9). Start preview?</source><translation>Continuous X-rays at %1 kV / %2 µA until stopped (Shift+F9). Start preview?</translation></message>
+    <message><source>Simulated X-rays</source><translation>Simulated X-rays</translation></message>
+    <message><source>Acquisition folder</source><translation>Acquisition folder</translation></message>
+    <message><source>Year / DR or CT / Run</source><translation>Year / DR or CT / Run</translation></message>
+    <message><source>%1 GB free</source><translation>%1 GB free</translation></message>
+    <message><source>Acquisition formats</source><translation>Acquisition formats</translation></message>
+    <message><source>Cannot create acquisition folders</source><translation>Cannot create acquisition folders</translation></message>
+    <message><source>Workpiece</source><translation>Workpiece</translation></message>
+    <message><source>TR start</source><translation>TR start</translation></message>
+    <message><source>TR speed</source><translation>TR speed</translation></message>
+    <message><source>Direction</source><translation>Direction</translation></message>
+    <message><source>Save frame</source><translation>Save frame</translation></message>
+    <message><source>Record</source><translation>Record</translation></message>
+    <message><source>Stop recording</source><translation>Stop recording</translation></message>
+    <message><source>No frame available or writer busy</source><translation>No frame available or writer busy</translation></message>
+    <message><source>Open capture folder</source><translation>Open capture folder</translation></message>
+    <message><source>Retry export</source><translation>Retry export</translation></message>
+    <message><source>Choose interrupted export folder</source><translation>Choose interrupted export folder</translation></message>
+    <message><source>Export failed</source><translation>Export failed</translation></message>
+    <message><source>Save Queue</source><translation>Save Queue</translation></message>
+    <message><source>Waiting</source><translation>Waiting</translation></message>
+    <message><source>Writing</source><translation>Writing</translation></message>
+    <message><source>Saved</source><translation>Saved</translation></message>
+    <message><source>Save Failed</source><translation>Save Failed</translation></message>
+    <message><source>Incomplete</source><translation>Incomplete</translation></message>
+    <message><source>Task</source><translation>Task</translation></message>
+    <message><source>Type</source><translation>Type</translation></message>
+    <message><source>Seq</source><translation>Seq</translation></message>
+    <message><source>Angle</source><translation>Angle</translation></message>
+    <message><source>Task or file name</source><translation>Task or file name</translation></message>
+    <message><source>All types</source><translation>All types</translation></message>
+    <message><source>All statuses</source><translation>All statuses</translation></message>
+    <message><source>Open Folder</source><translation>Open Folder</translation></message>
+    <message><source>Retry Failed</source><translation>Retry Failed</translation></message>
+    <message><source>Clear Completed</source><translation>Clear Completed</translation></message>
+    <message><source>Copy Path</source><translation>Copy Path</translation></message>
+    <message><source>Retry This Task</source><translation>Retry This Task</translation></message>
+    <message><source>Change Folder &amp; Retry</source><translation>Change Folder &amp; Retry</translation></message>
+    <message><source>Select Save Root Directory</source><translation>Select Save Root Directory</translation></message>
+    <message><source>Free %1</source><translation>Free %1</translation></message>
+    <message><source>Disk unavailable</source><translation>Disk unavailable</translation></message>
+    <message><source>Cache %p%</source><translation>Cache %p%</translation></message>
+    <message><source>    Failed %1</source><translation>    Failed %1</translation></message>
+    <message><source>    Cache warning</source><translation>    Cache warning</translation></message>
+    <message><source>%1 / %2    Pending %3    %4/s    ETA %5%6</source><translation>%1 / %2    Pending %3    %4/s    ETA %5%6</translation></message>
+    <message><source>Image save failed; please retry in Save Queue</source><translation>Image save failed; please retry in Save Queue</translation></message>
+    <message><source>Save cache nearly full</source><translation>Save cache nearly full</translation></message>
+    <message><source>Save cache reached 80%</source><translation>Save cache reached 80%</translation></message>
+    <message><source>Image save cache</source><translation>Image save cache</translation></message>
+    <message><source>Allocated on demand with dynamic system memory reserve (1-16 GiB)</source><translation>Allocated on demand with dynamic system memory reserve (1-16 GiB)</translation></message>
+    <message><source>Source: Stale</source><translation>Source: Stale</translation></message>
+    <message><source>Source: Unknown</source><translation>Source: Unknown</translation></message>
+    <message><source>Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry</source><translation>Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry</translation></message>
+    <message><source>Directory Unavailable</source><translation>Directory Unavailable</translation></message>
+    <message><source>Directory does not exist: %1</source><translation>Directory does not exist: %1</translation></message>
+    <message><source>Shortcut conflict, cannot save: %1</source><translation>Shortcut conflict, cannot save: %1</translation></message>
+    <message><source>Shortcut Conflict</source><translation>Shortcut Conflict</translation></message>
+    <message><source>Shortcut conflicts or overlaps with reserved shortcuts. Please adjust before saving:
+
+%1</source><translation>Shortcut conflicts or overlaps with reserved shortcuts. Please adjust before saving:
+
+%1</translation></message>
+    <message><source>Shortcut conflict: %1</source><translation>Shortcut conflict: %1</translation></message>
+    <message><source>Not connected to command registry</source><translation>Not connected to command registry</translation></message>
+    <message><source>Open Device Management...</source><translation>Open Device Management...</translation></message>
+    <message><source>Deployment configuration is managed centrally in Device Management Center (read-only view here).</source><translation>Deployment configuration is managed centrally in Device Management Center (read-only view here).</translation></message>
+    <message><source>S300 Operation Active</source><translation>S300 Operation Active</translation></message>
+    <message><source>An S300 beam or maintenance operation is currently in progress.
+Close this window while keeping the operation active? (You can stop beam anytime via F12.)</source><translation>An S300 beam or maintenance operation is currently in progress.
+Close this window while keeping the operation active? (You can stop beam anytime via F12.)</translation></message>
+    <message><source>4343HE Operation Active</source><translation>4343HE Operation Active</translation></message>
+    <message><source>A detector calibration or background operation is currently running.
+Hide this window while the operation continues?</source><translation>A detector calibration or background operation is currently running.
+Hide this window while the operation continues?</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>
@@ -3492,5 +4785,8 @@ Motion status: %2</translation>
     <message><source>RL 迭代次数</source><translation>RL iterations</translation></message>
     <message><source>噪声方差 / 正则系数</source><translation>Noise variance / regularization</translation></message>
     <message><source>外部 PSF 图像</source><translation>External PSF image</translation></message>
+    <message><source>4343HE Grab</source><translation>4343HE Grab</translation></message>
+    <message><source>4343HE Live</source><translation>4343HE Live</translation></message>
+    <message><source>Detector Direct</source><translation>Detector Direct</translation></message>
 </context>
 </TS>

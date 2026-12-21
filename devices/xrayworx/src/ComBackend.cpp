@@ -296,6 +296,10 @@ public:
         interruptRequested_.store(false, std::memory_order_release);
     }
 
+    void setTelemetryPublishCallback(TelemetryPublishCallback cb) override {
+        telemetryPublishCb_ = std::move(cb);
+    }
+
     Result connect(const ConnectionOptions &options,
                    DeviceInfo &info,
                    Telemetry &telemetry) override {
@@ -451,13 +455,13 @@ public:
                 dirtyEvent_ = false;
                 readDeviceInfo(info);
             }
-            readTelemetry(info, telemetry);
+            readTelemetry(info, telemetry, /*allowGraceCarryover=*/true);
 
             if (activeMaint_.has_value()) {
                 pollActiveMaintenance(maintenance, telemetry);
                 if (!maintenance.active) {
                     readDeviceInfo(info);
-                    readTelemetry(info, telemetry);
+                    readTelemetry(info, telemetry, /*allowGraceCarryover=*/false);
                 }
             }
             return Result::success();
@@ -486,22 +490,56 @@ public:
             }
 
             auto xoc = tube_->XrayOutControl;
-            if (xoc && xoc->HasReadWriteAccess() == VARIANT_TRUE) {
+            OutControlMode curMode = params.controlMode;
+            if (xoc && xoc->HasReadAccess() == VARIANT_TRUE) {
+                curMode = mapOutControl(
+                    static_cast<XRAYWorXBase::XrayOutControls>(getDispLong(xoc, L"MonitorValue")));
+            }
+            bool switchedMode = false;
+            if (xoc && xoc->HasReadWriteAccess() == VARIANT_TRUE && curMode != params.controlMode) {
                 putDispLong(xoc, L"PcDemandValue",
                             static_cast<long>(toComOutControl(params.controlMode)));
-                if (auto r = waitCommandOk(xoc, "XrayOutControl"); !r) return r;
+                if (auto r = waitCommandOk(xoc, "XrayOutControl", &telemetry); !r) return r;
+                switchedMode = true;
             }
 
             auto curObj = selectCurrentCommand(params.controlMode);
-            if (!curObj || curObj->HasReadWriteAccess() != VARIANT_TRUE) {
-                return fail(ErrorCode::PermissionDenied, "setParameters",
-                            "Selected current/power channel HasReadWriteAccess is false");
+            if (switchedMode && curObj && curObj->HasReadWriteAccess() != VARIANT_TRUE) {
+                const auto accessDeadline = Clock::now() + std::chrono::milliseconds(1500);
+                while (curObj->HasReadWriteAccess() != VARIANT_TRUE &&
+                       Clock::now() < accessDeadline) {
+                    pumpStaMessages();
+                    if (interruptRequested_.load(std::memory_order_acquire)) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                }
             }
-            const float curDemand =
-                params.controlMode == OutControlMode::TargetPower &&
-                        params.targetPowerWatts.has_value()
-                    ? static_cast<float>(*params.targetPowerWatts)
-                    : static_cast<float>(params.currentMicroAmp);
+            if (!curObj || curObj->HasReadWriteAccess() != VARIANT_TRUE) {
+                const bool tcRw = tube_->TargetCurrent &&
+                                  tube_->TargetCurrent->HasReadWriteAccess() == VARIANT_TRUE;
+                const bool ecRw = tube_->EmissionCurrent &&
+                                  tube_->EmissionCurrent->HasReadWriteAccess() == VARIANT_TRUE;
+                const bool tpRw = tube_->TargetPower &&
+                                  tube_->TargetPower->HasReadWriteAccess() == VARIANT_TRUE;
+                std::ostringstream detail;
+                detail << "Selected current/power channel HasReadWriteAccess is false"
+                       << " (requestedMode=" << static_cast<int>(params.controlMode)
+                       << ", activeMode=" << static_cast<int>(curMode)
+                       << ", RW[TC=" << (tcRw ? 1 : 0)
+                       << ",EC=" << (ecRw ? 1 : 0)
+                       << ",TP=" << (tpRw ? 1 : 0) << "])";
+                return fail(ErrorCode::PermissionDenied, "setParameters", detail.str());
+            }
+            double curDemandDouble = params.currentMicroAmp;
+            if (params.controlMode == OutControlMode::TargetPower) {
+                curDemandDouble = params.targetPowerWatts.has_value()
+                                      ? *params.targetPowerWatts
+                                      : (params.kv * params.currentMicroAmp / 1000.0);
+                if (curDemandDouble <= 0.0) {
+                    return fail(ErrorCode::InvalidArgument, "setParameters",
+                                "TargetPower demand must be positive");
+                }
+            }
+            const float curDemand = static_cast<float>(curDemandDouble);
             const double curMin = static_cast<double>(curObj->DemandLowerLimit);
             const double curMax = static_cast<double>(curObj->DemandUpperLimit);
             if ((curMax > 0.0) &&
@@ -512,10 +550,10 @@ public:
             }
 
             hv->PcDemandValue = static_cast<float>(params.kv);
-            if (auto r = waitCommandOk(hv, "HighVoltage"); !r) return r;
+            if (auto r = waitCommandOk(hv, "HighVoltage", &telemetry); !r) return r;
 
             curObj->PcDemandValue = curDemand;
-            if (auto r = waitCommandOk(curObj, "Current/Power"); !r) return r;
+            if (auto r = waitCommandOk(curObj, "Current/Power", &telemetry); !r) return r;
 
             DeviceInfo ignored;
             readDeviceInfo(ignored);
@@ -675,7 +713,7 @@ public:
         activeMaint_.reset();
         maintenance.active = false;
         if (!connected_ || !tube_) return Result::success();
-        const auto offRes = requestXRayOff(telemetry);
+        const auto offRes = sendXRayOff(telemetry, /*forceSend=*/true);
         if (!offRes) {
             maintenance.commandState = CommandState::Error;
             maintenance.errorMessage = offRes.message;
@@ -718,7 +756,11 @@ public:
             onCmd->PcDemandValue = VARIANT_TRUE;
             telemetry.xrayCommandedOn = true;
 
-            const auto deadline = Clock::now() + opts_.commandTimeout;
+            const auto onTimeout =
+                (opts_.commandTimeout >= std::chrono::milliseconds(5000))
+                    ? std::max(opts_.commandTimeout, std::chrono::milliseconds(30000))
+                    : opts_.commandTimeout;
+            const auto deadline = Clock::now() + onTimeout;
             for (;;) {
                 pumpStaMessages();
                 if (interruptRequested_.load(std::memory_order_acquire)) {
@@ -767,27 +809,33 @@ public:
     }
 
     Result requestXRayOff(Telemetry &telemetry) override {
+        return sendXRayOff(telemetry, /*forceSend=*/false);
+    }
+
+    Result sendXRayOff(Telemetry &telemetry, bool forceSend) {
         telemetry.xrayCommandedOn = false;
         if (!connected_ || !tube_) {
             return Result::success();
         }
         try {
+            DeviceInfo info;
+            readDeviceInfo(info);
+            readTelemetry(info, telemetry, /*allowGraceCarryover=*/false);
+            if (!forceSend && !activeMaint_.has_value() && telemetry.confirmedXRayOff()) {
+                return Result::success();
+            }
+
             auto offCmd = tube_->XRayOff;
             if (!offCmd || offCmd->HasReadWriteAccess() != VARIANT_TRUE) {
-                DeviceInfo info;
-                readDeviceInfo(info);
-                readTelemetry(info, telemetry);
                 return fail(ErrorCode::PermissionDenied, "requestXRayOff",
                             "XRayOff HasReadWriteAccess is false");
             }
             offCmd->PcDemandValue = VARIANT_TRUE;
 
-            DeviceInfo info;
             const auto deadline = Clock::now() + opts_.commandTimeout;
             for (;;) {
                 pumpStaMessages();
-                readDeviceInfo(info);
-                readTelemetry(info, telemetry);
+                readTelemetry(info, telemetry, /*allowGraceCarryover=*/false);
                 const auto st = mapCommandState(
                     static_cast<XRAYWorXBase::CommandStates>(getDispLong(offCmd, L"State")));
                 telemetry.lastCommandState = st;
@@ -808,7 +856,7 @@ public:
                     return fail(ErrorCode::Timeout, "requestXRayOff",
                                 "Timed out waiting for confirmed X-ray OFF feedback");
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
             }
         } catch (const _com_error &ex) {
             telemetry.xrayActualOn = std::nullopt;
@@ -841,6 +889,7 @@ public:
             }
             interfaceErrorCode_ = 0;
             interfaceErrorText_.clear();
+            activeMaint_.reset();
             return Result::success();
         } catch (const _com_error &ex) {
             return fail(ErrorCode::SdkError, "resetFault",
@@ -1034,8 +1083,7 @@ private:
                 dirtyEvent_ = true;
                 if (activeMaint_.has_value() && targetFor(activeMaint_->kind) == target &&
                     (id == XRAYWorXBaseCOM::DispIds_StateChanged ||
-                     id == XRAYWorXBaseCOM::DispIds_IsActiveChanged ||
-                     id == XRAYWorXBaseCOM::DispIds_MonitorValueChanged)) {
+                     id == XRAYWorXBaseCOM::DispIds_IsActiveChanged)) {
                     activeMaint_->sawTargetEvent = true;
                 }
             };
@@ -1095,13 +1143,20 @@ private:
     }
 
     template <typename CmdPtr>
-    Result waitCommandOk(const CmdPtr &cmd, const char *op) {
+    Result waitCommandOk(const CmdPtr &cmd, const char *op, Telemetry *liveTelemetry = nullptr) {
         const auto deadline = Clock::now() + opts_.commandTimeout;
+        auto lastPub = Clock::now();
         for (;;) {
             pumpStaMessages();
             if (interruptRequested_.load(std::memory_order_acquire)) {
                 return fail(ErrorCode::Canceled, op,
                             std::string(op) + " interrupted by urgent stop/cancel");
+            }
+            if (liveTelemetry && (Clock::now() - lastPub) >= std::chrono::milliseconds(100)) {
+                DeviceInfo ignored;
+                readDeviceInfo(ignored);
+                readTelemetry(ignored, *liveTelemetry);
+                lastPub = Clock::now();
             }
             const auto st = mapCommandState(
                 static_cast<XRAYWorXBase::CommandStates>(getDispLong(cmd, L"State")));
@@ -1185,7 +1240,14 @@ private:
         }
     }
 
-    void readTelemetry(const DeviceInfo &info, Telemetry &t) {
+    void readTelemetry(const DeviceInfo &info, Telemetry &t,
+                       bool allowGraceCarryover = false) {
+        if (!tube_) {
+            t.fresh = false;
+            t.xrayActualOn = std::nullopt;
+            return;
+        }
+        const Telemetry prev = t;
         t.isInitialized = (tube_->IsInitialized == VARIANT_TRUE);
         t.tubeState = mapTubeState(
             static_cast<XRAYWorXBase::TubeStates>(getDispLong(tube_, L"TubeState", -1)));
@@ -1204,7 +1266,11 @@ private:
         }
         auto activeCur = (t.activeControlMode == OutControlMode::EmissionCurrent && ec)
                              ? ec
-                             : ((t.activeControlMode == OutControlMode::TargetPower && tp) ? tp : tc);
+                             : ((t.activeControlMode == OutControlMode::TargetPower && tp)
+                                    ? tp
+                                    : ((tc && tc->HasReadAccess() == VARIANT_TRUE)
+                                           ? tc
+                                           : ((ec && ec->HasReadAccess() == VARIANT_TRUE) ? ec : tc)));
 
         t.hvAccess = hv ? mapAccessState(static_cast<XRAYWorXBase::AccessStates>(
                               getDispLong(hv, L"IsAccessible")))
@@ -1238,18 +1304,42 @@ private:
             t.actualKv = static_cast<double>(hv->MonitorValue);
             t.hvStable = (hv->Stable == VARIANT_TRUE);
         }
-        if (curRead) {
-            t.demandCurrentMicroAmp = static_cast<double>(activeCur->PcDemandValue);
-            t.plcDemandCurrentMicroAmp = static_cast<double>(activeCur->PlcDemandValue);
-            t.actualCurrentMicroAmp = static_cast<double>(activeCur->MonitorValue);
-            t.currentStable = (activeCur->Stable == VARIANT_TRUE);
-        }
-        if (tp && tp->HasReadAccess() == VARIANT_TRUE) {
+        const bool tpRead = tp && tp->HasReadAccess() == VARIANT_TRUE;
+        if (tpRead) {
             t.demandPowerWatts = static_cast<double>(tp->PcDemandValue);
             t.actualPowerWatts = static_cast<double>(tp->MonitorValue);
+        }
+        if (curRead) {
+            t.currentStable = (activeCur->Stable == VARIANT_TRUE);
+        }
+        // Always populate *CurrentMicroAmp from a current channel (never from TargetPower in Watts!).
+        auto currentChannel = (t.activeControlMode == OutControlMode::EmissionCurrent && ec &&
+                               ec->HasReadAccess() == VARIANT_TRUE)
+                                  ? ec
+                                  : ((tc && tc->HasReadAccess() == VARIANT_TRUE)
+                                         ? tc
+                                         : ((ec && ec->HasReadAccess() == VARIANT_TRUE) ? ec : nullptr));
+        if (currentChannel) {
+            t.demandCurrentMicroAmp = static_cast<double>(currentChannel->PcDemandValue);
+            t.plcDemandCurrentMicroAmp = static_cast<double>(currentChannel->PlcDemandValue);
+            t.actualCurrentMicroAmp = static_cast<double>(currentChannel->MonitorValue);
+        }
+        if (t.activeControlMode == OutControlMode::TargetPower && tpRead) {
+            if (t.demandKv > 0.0) {
+                t.demandCurrentMicroAmp = t.demandPowerWatts * 1000.0 / t.demandKv;
+            }
+            if (t.plcDemandKv > 0.0) {
+                t.plcDemandCurrentMicroAmp =
+                    static_cast<double>(tp->PlcDemandValue) * 1000.0 / t.plcDemandKv;
+            }
+            if (!currentChannel && t.actualKv > 0.0) {
+                t.actualCurrentMicroAmp = t.actualPowerWatts * 1000.0 / t.actualKv;
+            }
         } else {
             t.demandPowerWatts = t.demandKv * (t.demandCurrentMicroAmp / 1000.0);
-            t.actualPowerWatts = t.actualKv * (t.actualCurrentMicroAmp / 1000.0);
+            if (!tpRead) {
+                t.actualPowerWatts = t.actualKv * (t.actualCurrentMicroAmp / 1000.0);
+            }
         }
 
         // Strict X-COM contract: actual emission state is known ONLY when both XRayOn
@@ -1278,17 +1368,22 @@ private:
             t.xrayReadyWithoutAutoFunc = false;
         }
 
-        if (auto il = tube_->Interlock; il && il->HasReadAccess() == VARIANT_TRUE) {
-            t.interlockOk = (il->MonitorValue == VARIANT_TRUE);
-        } else {
+        const bool ilRead = [&]() {
+            if (auto il = tube_->Interlock; il && il->HasReadAccess() == VARIANT_TRUE) {
+                t.interlockOk = (il->MonitorValue == VARIANT_TRUE);
+                return true;
+            }
             t.interlockOk = false;
-        }
+            return false;
+        }();
 
+        bool vacRead = true;
         if (info.configuredVacuum) {
             if (auto vac = tube_->VacuumOk; vac && vac->HasReadAccess() == VARIANT_TRUE) {
                 t.vacuumOk = (vac->MonitorValue == VARIANT_TRUE);
             } else {
                 t.vacuumOk = false;
+                vacRead = false;
             }
             if (auto vv = tube_->VacuumValue; vv && vv->HasReadAccess() == VARIANT_TRUE) {
                 t.vacuumValue = static_cast<double>(vv->MonitorValue);
@@ -1354,12 +1449,33 @@ private:
             t.updatedAt = std::chrono::system_clock::now();
         } else {
             const bool expired =
-                opts_.staleThreshold.count() > 0 && lastFreshAt_ != Clock::time_point{} &&
+                opts_.staleThreshold.count() <= 0 || lastFreshAt_ == Clock::time_point{} ||
                 (nowMono - lastFreshAt_) > opts_.staleThreshold;
-            t.fresh = false;
-            if (expired) {
-                t.xrayActualOn = std::nullopt;
+            if (allowGraceCarryover && !expired) {
+                // N5: Transient COM/PLC refresh blip within staleThreshold: retain last known
+                // safety/emission booleans ONLY for channels whose HasReadAccess dipped, and
+                // NEVER advance updatedAtMono (keep prev.updatedAtMono = lastFreshAt_) so
+                // Source::tick() cannot extend lastFreshMono during sustained read failure.
+                t.fresh = prev.fresh;
+                t.updatedAtMono = lastFreshAt_;
+                if (!(onRead && offRead)) {
+                    t.xrayActualOn = prev.xrayActualOn;
+                }
+                if (!ilRead) {
+                    t.interlockOk = prev.interlockOk;
+                }
+                if (info.configuredVacuum && !vacRead) {
+                    t.vacuumOk = prev.vacuumOk;
+                }
+            } else {
+                t.fresh = false;
+                if (expired) {
+                    t.xrayActualOn = std::nullopt;
+                }
             }
+        }
+        if (telemetryPublishCb_) {
+            telemetryPublishCb_(t);
         }
     }
 
@@ -1449,12 +1565,17 @@ private:
     Clock::time_point lastFreshAt_{};
     std::optional<ActiveMaintenance> activeMaint_;
     std::atomic<bool> interruptRequested_{false};
+    TelemetryPublishCallback telemetryPublishCb_;
 };
 
 } // namespace
 
 std::unique_ptr<Backend> makeComBackend() {
     return std::make_unique<ComBackend>();
+}
+
+bool isComBackendAvailable() noexcept {
+    return true;
 }
 
 } // namespace xrayworx

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DeviceInterfaces.h"
+#include "OpcUaMotionController.h"
 
 #include <memory>
 
@@ -10,6 +11,7 @@ struct MotionAdapterOptions {
     bool useRealHardware = false;
     MotionEnvelope envelope{};
     int simulatedStepDelayMs = 4;
+    std::optional<OpcUaMotionOptions> opcUa;
 };
 
 // Section 3.1, 3.2, 3.3 & 6.2: 7-Axis Motion Controller (TR/TX/TY/DX/DY/DZ/SZ)
@@ -33,12 +35,18 @@ public:
     CommandResult jogStart(AxisId axis, int direction, double speed,
                            const CommandRequest &req) override;
     CommandResult jogStop(AxisId axis) override;
+    void renewJogIntent(AxisId axis) override;
     CommandResult moveAbsolute(AxisId axis, double targetPos,
                                double speed,
                                const CommandRequest &req) override;
     CommandResult moveRelative(AxisId axis, double delta,
                                double speed,
                                const CommandRequest &req) override;
+    CommandResult moveTrModulo(double angleDeg, double speed,
+                               const CommandRequest &req) override;
+    CommandResult moveAxesSimultaneous(
+        const std::vector<std::pair<AxisId, double>> &targets, double speed,
+        const CommandRequest &req) override;
 
     CommandResult prepareSzDzTrajectory(const SzDzLinkageTrajectory &traj,
                                         const CommandRequest &req) override;
@@ -52,15 +60,21 @@ public:
 
     CommandResult stopAll(bool emergency = false) override;
     CommandResult resetFault(const CommandRequest &req) override;
+    CommandResult setManualSzDzCoupling(bool enabled, const CommandRequest &req, std::uint64_t confirmExistingEpoch = 0) override;
+    void setPlcSafetyCallback(std::function<void(const MotionSnapshot &)> callback);
+    std::optional<OpcUaMotionOptions> currentOpcUaOptions() const;
+    CommandResult reconfigureOpcUa(std::optional<OpcUaMotionOptions> opcUa);
 
-    // Fault injection for T04 / T10 / T11
+    // Fault injection for T04 / T10 / T11 / P0-3
     void injectSzDzSyncDeviation(double extraErrorMm);
     void injectAxisFault(AxisId axis, const std::string &faultCode);
     void injectUnconfirmedStop(bool unconfirmed);
+    void setStopAllHookForTest(std::function<void()> hook);
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    std::unique_ptr<OpcUaMotionController> opcUa_;
 };
 
 // Section 3.2: COL600 Tungsten Beam Collimator (independent of radiation door!)
@@ -96,6 +110,7 @@ public:
     CommandResult selectSlot(int slotIndex, const CommandRequest &req) override;
     CommandResult resetFault(const CommandRequest &req) override;
 
+    void attachMotionController(IMotionController *motion, double tgSpeedDegPerSec = 5.0);
     void injectSlotJam(bool jammed);
 
 private:

@@ -1,8 +1,57 @@
 # CTStudio 项目现状与源码地图
 
+## 2026-12-20 全量审计 25 项闭环与双配置验证
+
+- 全部 25 项审计台账（`A1–A6`、`B1–B7`、`N1–N6`、`N8–N11`、`C1–C2`）已按用户确认方案完成闭环，明细见 [CODE_AUDIT_2026-12-20.md](CODE_AUDIT_2026-12-20.md)（原 8 份历史已闭环审查文档已归档于 Git 历史及 `out/acceptance/docs-cleanup-20261220/`）。
+- 当前离线验证（2026-12-20）：Release 全量构建与 CTest 9/9 通过（`CtAutoExposure` 27/27、`CtOpcMotion` 43/43、`CtAcquisition` 71/71 离线通过 / 2 项实机跳过）；Debug 全量构建与核心 CTest 8/8（`-E CtVisual`）通过；独立设备库 `xrayworx` 3/3 与 `varex4343he` 3/3 契约测试通过；中英文 `--ui-snapshot`（各 26/26）与 34 张截图视觉复核通过；`tools/check-repository.py` 与 `git diff --check` 0 报错；统一安装至 `E:/CTStudio-Dev/apps/CTStudio`。真实硬件/PLC/COM/出束仍须现场验收。
+
+## 2026-12-18 SZ/DZ 同步状态保持
+
+通用停止及连接生命周期不再改写 MAIN.GearStart。重连后支持显式确认既有同步，CT 初始化仍在独立定位前解除本机已确认的同步。实机跟随与停轴效果待现场核验。
+
+
+## 2026-12-18 D4343 方向与选区
+
+在原有 main 工作区 9866c1fb 基础上接入面阵方向和选区。VarexD4343Adapter 负责冻结方向，DetectorImagePage 编辑设置。详见 [采集与保存](CAPTURE_OUTPUT.md)。未更改 SDK、PLC 或线阵模式。VG 实机导入待核验。
+
+## 2026-12-18 面阵接收与停止采集
+
+D4343 软件接收预算为 1 GiB，预览、连续录制、正式采集采用不同的接收策略。采集收尾并行等待设备停止，原始故障与停止确认分开记录。当前安装位置为 E:/CTStudio-Dev/apps/CTStudio。详见 [采集与保存](CAPTURE_OUTPUT.md)。真实设备的停止与重启采集仍需现场验证。
+
+## 2026-12-17 使用说明书与代码审核
+
+- 设置页新增“使用说明书”命令（`ct.help.manual`，F1）及设置对话框“诊断与关于”页入口，打开应用内 `UserManualDialog`；说明书正文嵌于 `:/ct/manual/ctstudio_user_manual_zh_CN.html`，含 22 章与 4 个附录，覆盖全部 Ribbon 页面、面板、设置、采集/保存/设备/运动/AEOS/批处理、快捷键与故障排除。实现与验证见[说明书记录](USER_MANUAL_2026-12-17.md)。
+- Release（MSVC 2022 / Qt 6.11，`local-release`）构建通过；`CTStudio.exe --ui-snapshot` 28/28 通过（含说明书打开、设置页入口、章节导航、搜索、主题切换与紧凑窗口）；`CtMigration` CTest 通过；`tools/check-repository.py` 与 `git diff --check` 通过。证据位于忽略目录 `out/acceptance/user-manual-20261217-final2` 与 `out/local/user-manual-*.log`。
+- 2026-12-17 初轮未提交代码审核内容已合并入现行 [CODE_AUDIT_2026-12-20.md](CODE_AUDIT_2026-12-20.md) 统一追踪（原 12-17 审核文档已于 2026-12-20 清理归档）。
+- 审核期间工作区出现 `devices/s300_xcom/S300XComSource.cpp` 与 `devices/xrayworx/src/Source.cpp` 的额外未提交修改（非本次功能产生），已原样保留并参与构建；`DeviceModule.cpp` 中无效的 `recordActivity()` 调用修正为 `notifyActivity()` 以使构建恢复。
+
+## 2026-12-17 异步图像保存
+
+正式 DR、CT 输出及预览录制、单帧保存采用共享内存队列。运行边界、参数和重试流程见 [采集与重建文件](CAPTURE_OUTPUT.md)。
+
+
+## 2026-12-17 采集存储与同步更新
+
+见[使用与验证说明](CAPTURE_OUTPUT.md)。软件支持 DR 分组、CT 按角度输出、实时录制、VG 参数导出及校验恢复。用户指定本轮不使用本机 VG，未验证 VG 实际导入和重建。
+
+## 2026-12-17 设备合并回归
+
+基于本地 main 的 9866c1fb。校正异常退出后清理任务占用，允许故障锁定时仅恢复通信。预热共用现有维护流程。连续预览与配方分开，停止优先请求关束，检查出束、采集和运动停止反馈。SZ/DZ 的 V 组隔离检查已于 2026-12-18 移除，当前规则见 [运动接入说明](OPCUA_MOTION.md)。
+
+- MSVC 2022、Qt 6.11，执行 `cmake --build --preset local-release` 与 `cmake --build --preset local-debug --target CTStudio CtAcquisitionTest CtOpcMotionTest`。Release 使用本机 Varex 与 XRayWorX SDK 配置，Debug 使用模拟后端。
+- Release 测试程序串行运行，CtAcquisitionTest 51 通过、2 项实机跳过，CtOpcMotionTest 38 通过，CtAutoExposureTest 25 通过，CtMigrationTest 25 通过、RibbonMatrix 跳过，CtVisualTest 在 Windows 原生窗口 21 通过，WorkbenchKitTest 20 通过。早期离屏测试的焦点和窗口尺寸问题在原生窗口未复现，预热按钮缺失图标已修复。
+- `cmake --install out/build/windows-msvc-release --config Release --prefix E:/CTStudio-Dev/apps/CTStudio-main` 后使用 `CTStudio.exe --ui-snapshot` 与独立目录复核，20 项通过。证据见本机 `out/local/review-Ct*.log`、`out/local/review-WorkbenchKitTest.log`、`E:/CTStudio-Dev/acceptance/main-review`，安装版报告目录由 `out/local/review-snap-path.txt` 记录。运行 `tools/check-repository.py` 和 `git diff --check`。
+- 本轮未操作真实设备。校正断线通过模拟中断和断开验证，仍需硬件验收真实掉线、预热、持续出束及同步运动。PLC 工程未改动，未替现场确认 V 组隔离。
+
+2026-12-17：TR 软件上限独立配置为 25 °/s，线速度 25 mm/s，手动最小速度 0.01；原生连续点动跟随按下前速度，相对输入无人工距离上限。运动 Dock 改为表格选轴和单一模式区，掉线时释放本地按钮，自动重连只恢复读取。修复约 450 秒安全通道续期时旧 300 ms 超时引发的断开。PLC 未修改，本轮无实际运动；当前规则与验证见 [运动说明](OPCUA_MOTION.md) 及 [本轮记录](OPCUA_MOTION_REWORK_2026-12-17.md)。下列 12-16 记录为历史。
+
+2026-12-16 后续调整：按用户要求，本机直线轴软件速度上限改为 25 mm/s，TR/TG 仍不超过 0.5 °/s。用户确认 TR 可全圈旋转后，开启本机 `trFullRotationEnabled`；TR 主显示和手动目标为 0…360°，按最短角差定位，PLC 累计坐标保留。新速度及 TR 全圈未做实机运动，原 TX 低速测试结果不作高速验收结论。当前参数以 [接入说明](OPCUA_MOTION.md) 为准。
+
+2026-12-16 运动接入更新：新增独立 OPC UA 加密后端、十轴手动控制及逐轴就绪／运动／故障／限位质量状态，并统一读取防护门、急停与联锁。PLC 工程保持不变。Debug、Release 专项各 22/22；TX 已以 0.5 mm/s 完成 +1 mm 后返回起点，误差约 0.0011 mm。SZ/DZ 同步因 V1/V2 隔离反馈未满足而保持阻止；其他轴实际运动及安全输入切换尚未验收。节点与运行边界见 [运动接入说明](OPCUA_MOTION.md)，本轮证据见 [验收记录](OPCUA_MOTION_ACCEPTANCE_2026-12-16.md)。
+
 2026-12-08 AEOS 集成更新：基于已合并 Stage 2–5 的 `da371a8b` 整理自动/半自动曝光寻优，入口迁入 `DeviceModule`，支持未锁屏 Engineer/Admin 的准备/搜索/复核/应用并保留无权限停止。最新 Release 根 CTest 为 8/8（184.66 秒），AEOS 专项 22/22；主程序快照 20/20。交付范围、真实截图、历史记录及实机边界见 [AEOS 实现](AEOS_IMPLEMENTATION.md#2026-12-08-主线集成交付)，下文早期验收数量不替代本轮结果。
 
-整理日期：2026-12-03；已提交检查点基线为 `fb9eff25`，全项目审查修复施工方案与进展见 [PROJECT_REMEDIATION_PLAN_2026-12-02.md](PROJECT_REMEDIATION_PLAN_2026-12-02.md) 与 [代码审查问题汇总](CODE_REVIEW_CONSOLIDATED_2026-12-02.md)。面向Windows x64的工业DR/CT采集、图像处理与计量软件。这里描述实现与边界，不把模拟结果等同真机能力。
+整理日期：2026-12-03；已提交检查点基线为 `fb9eff25`（历史全项目整改方案与 I01–I12 审查汇总已全部闭环并归档于 Git 历史）。面向Windows x64的工业DR/CT采集、图像处理与计量软件。这里描述实现与边界，不把模拟结果等同真机能力。
 
 ## 交付组成
 
@@ -28,7 +77,7 @@
 ## 当前能力与边界
 
 - 新增 [AEOS 自动/半自动曝光寻优](AEOS_IMPLEMENTATION.md)：共用质量约束与 kV/μA 搜索、最低功率/电压独立报告、人工 ROI、多角度预扫描复核、档案工具及原始证据。首版执行器限定 S300＋4343HE 面阵，默认模拟；实机档案和硬件条件未确认不作真机验收结论。
-- AEOS 交付后根 CTest 增为 7 组；最新 [AEOS 复审](AEOS_REVIEW_2026-12-03.md) 修正质量、搜索、证据与取消/应用收束缺陷，Release 7/7，专项 21/21。当前结果、截图和中间失败以复审记录为准，不覆盖下文历史验收记录。
+- AEOS 交付后根 CTest 增为 7 组；2026-12-03 AEOS 复审（已闭环归档）修正质量、搜索、证据与取消/应用收束缺陷，Release 7/7，专项 21/21；最新主线集成见 [AEOS 实现](AEOS_IMPLEMENTATION.md#2026-12-08-主线集成交付)。
 
 - 主程序已使用WorkbenchShell；旧MainWindow、ImageWorkspaceManager与src/Theme实现已退役。公开框架不读取CT图像或设备协议。
 - 八页为文件、图像、图像增强与校准、高级复原与融合、测量工具、工作区、设备、设置。已支持独立图像视图、固定顺序、初始均分、浮动/停靠、专注、布局保存恢复、搜索、通知与设置，以及 9 个与活动图像同步的可停靠处理/校准/分析工具面板。已加入拖拽导入、自定义 RAW 尺寸推断、默认无损 TIFF、统一任务进度和快捷键设置；实际缺陷及未生效设置见当前问题汇总，不能将界面入口存在视为验收通过。
@@ -37,7 +86,7 @@
 - CPU 图像处理管线重构（`ct_image_pipeline`）已完成五阶段落地：应用级 `ImageProcessingRuntime` 统一托管重型离线（并发1）、交互分析/后台批处理（并发1，交互优先并按目标合并）、串行无损文件 I/O（并发1）及按流独立线程的 `LivePreviewPipeline`（1在途+1最新待处理，不取消在途帧），启动时一次性设定 OpenCV/ITK 算子线程上限 `max(1, floor((H-2)/3))`；`ImageDocument` 独立持有原图/工作缓冲、25步去重计费历史与脏状态；实时流执行离线操作自动克隆冻结快照文档继续预览；关闭标签/浮动窗/批量关闭/布局替换/退出统一经 `WorkbenchShell` 异步 `DocumentCloseGuard` 预审，支持无损原子写盘+回读校验且永不覆盖原始源文件，非法示例索引恢复显示显式错误占位。
 - 四种源探组合、单活动源/探测器仲裁、面阵/线阵DR与CT流程、运动与安全接口、数据完整性与模拟系统已存在。具体真机接入和系统级放行仍受硬件确认表及部署配置约束。
 - S300适配已转接XRayWorX::Core；4343HE已有独立库并由采集适配层使用。厂商头文件/TLB存在只证明可编译，Fake SDK/COM测试只证明调用契约；真实出束、帧率、图像质量、轨迹和安全回路未在本次整理中验收。
-- S600、异厂商线阵、运动控制器/辅助机构/安全IO的真实协议、点位和验收仍需现场资料。模拟成功不能打开真实能力；真实错误不得静默回落模拟。
+- S600、异厂商线阵、其他辅助机构及未列明安全 IO 仍需现场资料。运动控制与门／急停／联锁已按本轮 OPC UA 点位接入，实机验收范围见上方记录；模拟成功不能打开真实能力，真实错误不得静默回落模拟。
 
 ## 持久化与输入边界
 
@@ -45,7 +94,7 @@
 
 ## 已知环境限制
 
-当前图像、任务、设置与快捷键及全项目审查修复方案见[代码审查问题汇总](CODE_REVIEW_CONSOLIDATED_2026-12-02.md)与[全项目整改施工方案](PROJECT_REMEDIATION_PLAN_2026-12-02.md)。2026-12-03 已完成该方案的 Phase A–D 全部修复与全量离线验收（含安全互锁/编解码防护/采集落盘/成像并发与算法/WorkbenchKit 退出与并发/UI 布局持久化与离主线程对话框/CMake `/W4` 与第三方许可打包，以及 150% 字号和 960×600 窄窗两轮视觉复检闭环），详细测试与视觉结论见[UI验收记录](UI_DESIGN_ACCEPTANCE.md)。
+2026-12-03 已完成全项目审查 Phase A–D 全部修复与全量离线验收（含安全互锁/编解码防护/采集落盘/成像并发与算法/WorkbenchKit 退出与并发/UI 布局持久化与离主线程对话框/CMake `/W4` 与第三方许可打包，以及 150% 字号和 960×600 窄窗两轮视觉复检闭环），详细测试与视觉结论见[UI验收记录](UI_DESIGN_ACCEPTANCE.md)；原 2026-12-02/12-03 已闭环审查与施工文档已归档至 Git 历史，当前活跃未闭环项见[代码审核台账](CODE_AUDIT_2026-12-20.md)。
 
 当前根 `CMakePresets.json` 已移除个人绝对路径，保持跨机器可移植；本机依赖路径写入 gitignored `CMakeUserPresets.json` 或由 `CMAKE_PREFIX_PATH` 环境变量提供。根工程与测试目标开启 `/W4 /permissive-`，构建与安装按配置匹配部署 Qt、OpenCV、ITK、ZLIB 与 `Qt6::Test` DLL 并完整打包第三方许可。根应用目前需要两类设备 Core 目标，独立设备库可不提供 SDK 构建模拟后端。
 
@@ -53,7 +102,7 @@
 
 ## 历史验证与文档精简
 
-2026-12-03 后续独立复审在 `46fa92cc` 中发现并追加修复四项问题（联锁回调析构竞态、异步暗/平场互相覆盖、MetaImage 相对路径误拒绝、Windows 中文日志路径），随后在二次复审中补强退休回调跨线程二次解除排空（含 `Logging::removeSink` 同类排空）、坏点图（BPM 导入/自动检测）独立分量合并及后台导入/多任务胶囊跟踪。全部新增与补强回归通过；最终复验 Release CTest 6/6（99.81 秒，含 CtVisual 8/8）、Debug 核心 5/5（`-E CtVisual`）及 `WorkbenchKit` 安装 + `WorkbenchNotes.exe --smoke` 通过。具体修复、证据与本轮未覆盖边界见[提交复审与四项修复](CODE_REVIEW_46FA92CC_2026-12-03.md)。上文独立 SDK 及首轮视觉“0 P0 / 0 P1”等记录属于首轮整改验证，不替代本轮追加修改的验收。
+2026-12-03 后续独立复审在 `46fa92cc` 中发现并追加修复四项问题（联锁回调析构竞态、异步暗/平场互相覆盖、MetaImage 相对路径误拒绝、Windows 中文日志路径），随后在二次复审中补强退休回调跨线程二次解除排空（含 `Logging::removeSink` 同类排空）、坏点图（BPM 导入/自动检测）独立分量合并及后台导入/多任务胶囊跟踪。全部新增与补强回归通过；最终复验 Release CTest 6/6（99.81 秒，含 CtVisual 8/8）、Debug 核心 5/5（`-E CtVisual`）及 `WorkbenchKit` 安装 + `WorkbenchNotes.exe --smoke` 通过（原复审明细 `CODE_REVIEW_46FA92CC_2026-12-03.md` 已于 2026-12-20 归档至 Git 历史）。上文独立 SDK 及首轮视觉“0 P0 / 0 P1”等记录属于首轮整改验证，不替代本轮追加修改的验收。
 
 下表保留被替代文档中的验证摘要；均为当时版本、环境和范围的结果，不是本次文档清理重新执行的测试。原始报告可从 `2a1d259e` 的 Git 历史查阅。
 

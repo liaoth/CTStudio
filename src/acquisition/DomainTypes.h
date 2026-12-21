@@ -1,9 +1,11 @@
 #pragma once
 
+#include "DetectorImage.h"
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,7 +23,7 @@ using SystemClock = std::chrono::system_clock;
 enum class SourceId { S600, S300 };
 enum class DetectorId { D4343, DLINE };
 enum class PairId { P600_AREA, P600_LINE, P300_AREA, P300_LINE };
-enum class AxisId { TR, TX, TY, DX, DY, DZ, SZ };
+enum class AxisId { TR, TX, TY, DX, DY, DZ, SZ, SCX, SCZ, TG };
 enum class AuxDeviceId { COL600, FILTER300, SAFETY };
 
 constexpr std::array<PairId, 4> kAllPairs = {
@@ -29,6 +31,17 @@ constexpr std::array<PairId, 4> kAllPairs = {
 
 constexpr std::array<AxisId, 7> kAllAxes = {
     AxisId::TR, AxisId::TX, AxisId::TY, AxisId::DX, AxisId::DY, AxisId::DZ, AxisId::SZ};
+
+// Scan geometry deliberately remains seven-axis. Auxiliary axes are manual only.
+constexpr std::array<AxisId, 10> kManualAxes = {
+    AxisId::TR, AxisId::TX, AxisId::TY, AxisId::DX, AxisId::DY, AxisId::DZ, AxisId::SZ,
+    AxisId::SCX, AxisId::SCZ, AxisId::TG};
+inline bool isAuxiliaryAxis(AxisId id) noexcept {
+    return id == AxisId::SCX || id == AxisId::SCZ || id == AxisId::TG;
+}
+inline bool isAngularAxis(AxisId id) noexcept {
+    return id == AxisId::TR || id == AxisId::TG;
+}
 
 inline const char *toString(SourceId id) noexcept {
     switch (id) {
@@ -65,6 +78,9 @@ inline const char *toString(AxisId id) noexcept {
     case AxisId::DY: return "DY";
     case AxisId::DZ: return "DZ";
     case AxisId::SZ: return "SZ";
+    case AxisId::SCX: return "SCX";
+    case AxisId::SCZ: return "SCZ";
+    case AxisId::TG: return "TG";
     }
     return "UNKNOWN_AXIS";
 }
@@ -228,6 +244,7 @@ struct DeviceLease {
     bool allowXRay = false;
     bool allowDetector = false;
     bool allowMotion = false;
+    std::uint64_t switchGeneration = 0;
 
     bool valid() const noexcept { return leaseId != 0 && pairGeneration != 0; }
 };
@@ -238,6 +255,7 @@ struct CommandRequest {
     std::string runId;
     DeviceLease lease;
     std::chrono::milliseconds timeout{10000};
+    std::function<bool()> isCanceled;
 };
 
 // ---------------------------------------------------------------------------
@@ -338,8 +356,102 @@ enum class SourceMaintenanceKind {
     StartUp,
     SmartRefresh,
     FilamentAdjust,
-    CenterActive
+    CenterActive,
+    Refresh,
+    CenterAll
 };
+
+inline const char *toString(SourceMaintenanceKind k) noexcept {
+    switch (k) {
+    case SourceMaintenanceKind::StartUp: return "StartUp";
+    case SourceMaintenanceKind::Refresh: return "Refresh";
+    case SourceMaintenanceKind::SmartRefresh: return "SmartRefresh";
+    case SourceMaintenanceKind::FilamentAdjust: return "FilamentAdjust";
+    case SourceMaintenanceKind::CenterActive: return "CenterActive";
+    case SourceMaintenanceKind::CenterAll: return "CenterAll";
+    }
+    return "Unknown";
+}
+
+enum class SourceOutControlMode {
+    EmissionCurrent,
+    TargetCurrent,
+    TargetPower,
+    None
+};
+
+inline const char *toString(SourceOutControlMode m) noexcept {
+    switch (m) {
+    case SourceOutControlMode::EmissionCurrent: return "EmissionCurrent";
+    case SourceOutControlMode::TargetCurrent: return "TargetCurrent";
+    case SourceOutControlMode::TargetPower: return "TargetPower";
+    case SourceOutControlMode::None: return "None";
+    }
+    return "Unknown";
+}
+
+enum class SourceTubeState {
+    NotConnected,
+    Init,
+    WaitingForHardware,
+    PreOperational,
+    Operational,
+    ProcessingAutoFunc,
+    LimitedOpNoFilAdj,
+    LimitedOpFilAdj,
+    WaitingForCentering,
+    WaitingForStartUp,
+    Error
+};
+
+inline const char *toString(SourceTubeState s) noexcept {
+    switch (s) {
+    case SourceTubeState::NotConnected: return "NotConnected";
+    case SourceTubeState::Init: return "Init";
+    case SourceTubeState::WaitingForHardware: return "WaitingForHardware";
+    case SourceTubeState::PreOperational: return "PreOperational";
+    case SourceTubeState::Operational: return "Operational";
+    case SourceTubeState::ProcessingAutoFunc: return "ProcessingAutoFunc";
+    case SourceTubeState::LimitedOpNoFilAdj: return "LimitedOpNoFilAdj";
+    case SourceTubeState::LimitedOpFilAdj: return "LimitedOpFilAdj";
+    case SourceTubeState::WaitingForCentering: return "WaitingForCentering";
+    case SourceTubeState::WaitingForStartUp: return "WaitingForStartUp";
+    case SourceTubeState::Error: return "Error";
+    }
+    return "Unknown";
+}
+
+enum class SourceActionInfo {
+    Ok,
+    Recommended,
+    Required
+};
+
+inline const char *toString(SourceActionInfo a) noexcept {
+    switch (a) {
+    case SourceActionInfo::Ok: return "Ok";
+    case SourceActionInfo::Recommended: return "Recommended";
+    case SourceActionInfo::Required: return "Required";
+    }
+    return "Unknown";
+}
+
+enum class SourceAccessState {
+    NotSupported,
+    Denied,
+    ReadOnly,
+    ReadWrite
+};
+
+inline const char *toString(SourceAccessState a) noexcept {
+    switch (a) {
+    case SourceAccessState::NotSupported: return "NotSupported";
+    case SourceAccessState::Denied: return "Denied";
+    case SourceAccessState::ReadOnly: return "ReadOnly";
+    case SourceAccessState::ReadWrite: return "ReadWrite";
+    }
+    return "Unknown";
+}
 
 struct FocalSpotCurveLimit {
     FocalSpot spot = FocalSpot::Small;
@@ -359,6 +471,20 @@ struct SourceCapabilities {
     bool supportsCenterActive = false;
     bool supportsKeepOnBetweenProjections = false;
     std::vector<FocalSpotCurveLimit> focusLimits;
+
+    bool supportsRefresh = false;
+    bool supportsCenterAll = false;
+    bool configuredVacuum = false;
+    bool configuredCooling1 = false;
+    bool configuredCooling2 = false;
+    bool refreshLimitable = false;
+    double minPowerWatts = 0.0;
+    double maxPowerWatts = 0.0;
+    double maxValidKv = 0.0;
+    double startUpLimitedKvMin = 0.0;
+    double startUpLimitedKvMax = 0.0;
+    double refreshLimitedKvMin = 0.0;
+    double refreshLimitedKvMax = 0.0;
 };
 
 struct SourceSnapshot {
@@ -393,15 +519,125 @@ struct SourceSnapshot {
     int progressPercent = 0;
     ErrorInfo lastError;
 
+    // Extended telemetry & diagnostics (appended at end to preserve aggregate init compatibility)
+    std::string ipAddress;
+    std::string baseVersion;
+    std::string plcVersion;
+    std::string dateOfManufacture;
+    std::string dateOfInstallation;
+
+    SourceTubeState tubeState = SourceTubeState::NotConnected;
+    SourceOutControlMode activeControlMode = SourceOutControlMode::TargetCurrent;
+    SourceAccessState hvAccess = SourceAccessState::NotSupported;
+    SourceAccessState currentAccess = SourceAccessState::NotSupported;
+    SourceAccessState xrayOnAccess = SourceAccessState::NotSupported;
+    SourceAccessState xrayOffAccess = SourceAccessState::NotSupported;
+
+    double plcDemandKv = 0.0;
+    double plcDemandMicroAmp = 0.0;
+    double demandPowerWatts = 0.0;
+    double actualPowerWatts = 0.0;
+    bool hvStable = false;
+    bool currentStable = false;
+    bool xrayReadyWithoutAutoFunc = false;
+
+    double vacuumValue = 0.0;
+    bool cooling1Ok = false;
+    bool cooling2Ok = false;
+    std::uint32_t statusWord = 0;
+
+    SourceActionInfo startUpAction = SourceActionInfo::Ok;
+    SourceActionInfo refreshAction = SourceActionInfo::Ok;
+    SourceActionInfo filamentAdjustAction = SourceActionInfo::Ok;
+    SourceActionInfo centerActiveAction = SourceActionInfo::Ok;
+
+    bool maintenanceActive = false;
+    SourceMaintenanceKind activeMaintenanceKind = SourceMaintenanceKind::StartUp;
+    std::string maintenanceErrorMessage;
+    bool allowTubeInterlockWithoutSafetyIo = false;
+
     bool confirmedXRayOff() const noexcept {
         return connection == ConnectionState::Connected &&
                quality == DataQuality::Fresh &&
                xrayActualOn.has_value() && !(*xrayActualOn);
     }
+
+    bool tubeHardwareInterlockReady() const noexcept {
+        if (!identity.hardwareConfirmed || connection != ConnectionState::Connected ||
+            quality != DataQuality::Fresh) {
+            return false;
+        }
+        if (!sourceInterlockOk || isLockingXray) {
+            return false;
+        }
+        if (capabilities.configuredVacuum && !vacuumOk) {
+            return false;
+        }
+        if (capabilities.configuredCooling1 && !cooling1Ok) {
+            return false;
+        }
+        if (capabilities.configuredCooling2 && !cooling2Ok) {
+            return false;
+        }
+        return true;
+    }
 };
 
 enum class TriggerMode { FreeRunning, SoftwareHandshake, ExternalHardware };
 enum class QueuePolicy { Lossless, LatestPreview };
+
+enum class DetectorCalibrationStage {
+    Idle,
+    Preparing,
+    AwaitingXRayOn,
+    FlatField,
+    AwaitingXRayOff,
+    DarkField,
+    Completed,
+    Canceled,
+    Failed
+};
+
+inline const char *toString(DetectorCalibrationStage s) noexcept {
+    switch (s) {
+    case DetectorCalibrationStage::Idle: return "Idle";
+    case DetectorCalibrationStage::Preparing: return "Preparing";
+    case DetectorCalibrationStage::AwaitingXRayOn: return "AwaitingXRayOn";
+    case DetectorCalibrationStage::FlatField: return "FlatField";
+    case DetectorCalibrationStage::AwaitingXRayOff: return "AwaitingXRayOff";
+    case DetectorCalibrationStage::DarkField: return "DarkField";
+    case DetectorCalibrationStage::Completed: return "Completed";
+    case DetectorCalibrationStage::Canceled: return "Canceled";
+    case DetectorCalibrationStage::Failed: return "Failed";
+    }
+    return "Unknown";
+}
+
+enum class DetectorTemplateKind { Offset, Gain, Defect };
+
+inline const char *toString(DetectorTemplateKind k) noexcept {
+    switch (k) {
+    case DetectorTemplateKind::Offset: return "Offset";
+    case DetectorTemplateKind::Gain: return "Gain";
+    case DetectorTemplateKind::Defect: return "Defect";
+    }
+    return "Unknown";
+}
+
+struct DetectorCalibrationInfo {
+    bool available = false;
+    int nativeCode = 0;
+    double offsetMedian = 0.0;
+    double gainMedian = 0.0;
+    std::uint64_t vendorTimestamp = 0;
+};
+
+struct DetectorCalibrationProgress {
+    DetectorCalibrationStage stage = DetectorCalibrationStage::Idle;
+    int completedFrames = 0;
+    int totalFrames = 0;
+    bool isGainCalibration = false;
+};
 
 struct DetectorModeCap {
     int modeId = 0;
@@ -417,6 +653,7 @@ struct DetectorModeCap {
     double nominalRateHz = 10.0;
     bool continuousSupported = true;
     std::vector<TriggerMode> supportedTriggers;
+    double analogGain = 0.0;
 };
 
 struct DetectorCapabilities {
@@ -439,6 +676,12 @@ struct CorrectionState {
     bool hostGainNormalized = false;
 };
 
+inline constexpr std::size_t areaReceiveBytes = 1ULL << 30;
+inline constexpr std::size_t areaReceiveFrames(int width, int height) {
+    if (width <= 0 || height <= 0) return 0;
+    return areaReceiveBytes / (std::uint64_t(width) * height * sizeof(std::uint16_t));
+}
+
 struct DetectorConfigureParams {
     int modeId = 0;
     TriggerMode trigger = TriggerMode::FreeRunning;
@@ -447,6 +690,7 @@ struct DetectorConfigureParams {
     QueuePolicy policy = QueuePolicy::Lossless;
     std::size_t maxQueueItems = 32;
     std::size_t maxQueueBytes = 256ULL * 1024ULL * 1024ULL;
+    bool areaReceiveQueue = false; // D4343 run service only. Other clients keep their own budgets.
     bool enableOffsetCorr = true;
     bool enableGainCorr = true;
     bool enableDefectCorr = true;
@@ -468,11 +712,19 @@ struct DetectorSnapshot {
     DetectorConfigureParams activeConfig;
     CorrectionState correctionState;
     bool internalCalibrationAvailable = false;
+    std::string description;
+    int selectedModeId = 0;
+    DetectorCalibrationInfo calibrationInfo;
+    DetectorCalibrationProgress calibrationProgress;
+    bool supportsTemplateManagement = false;
     double temperatureCelsius = 25.0;
 
     std::uint64_t receivedCount = 0;
     std::uint64_t deliveredCount = 0;
     std::uint64_t droppedCount = 0;
+    std::uint64_t lastFrameSequence = 0;
+    std::size_t peakQueuedItems = 0;
+    bool recordingFifo = false;
     std::size_t queuedItems = 0;
     std::size_t queuedBytes = 0;
     ErrorInfo lastError;
@@ -514,6 +766,50 @@ struct AxisState {
     double velocity = 0.0;
     double followingError = 0.0;
     std::string faultCode;
+    bool ready = false;
+    DataQuality quality = DataQuality::Unknown;
+    SteadyClock::time_point updatedAt{};
+    std::optional<bool> negativeSoftLimit;
+    std::optional<bool> positiveSoftLimit;
+    std::optional<bool> negativeHardLimit;
+    std::optional<bool> positiveHardLimit;
+    std::optional<bool> negativeDirectionAllowed;
+    std::optional<bool> positiveDirectionAllowed;
+    bool supportsHome = false;
+    bool supportsNcReset = false;
+    bool stopConfirmed = false;
+    std::string statusDetail;
+};
+
+struct PlcSignalState {
+    std::optional<bool> value;
+    DataQuality quality = DataQuality::Unknown;
+    SteadyClock::time_point updatedAt{};
+    std::string node;
+    std::string error;
+
+    bool fresh(std::chrono::milliseconds maxAge = std::chrono::milliseconds(2500)) const noexcept {
+        return value.has_value() && quality == DataQuality::Fresh &&
+               updatedAt != SteadyClock::time_point{} &&
+               SteadyClock::now() - updatedAt <= maxAge;
+    }
+    bool normal(std::chrono::milliseconds maxAge = std::chrono::milliseconds(2500)) const noexcept {
+        return fresh(maxAge) && *value;
+    }
+};
+
+struct PlcMotionSafetySnapshot {
+    bool configured = false;
+    PlcSignalState doorClosed;
+    PlcSignalState doorKeyPermit;
+    PlcSignalState emergencyStopReleased;
+    PlcSignalState emergencyLimitReleased;
+    PlcSignalState interlockReady;
+    bool motionAllowed() const noexcept {
+        return configured && doorClosed.normal() && doorKeyPermit.normal() &&
+               emergencyStopReleased.normal() && emergencyLimitReleased.normal() &&
+               interlockReady.normal();
+    }
 };
 
 struct SzDzLinkageTrajectory {
@@ -560,10 +856,30 @@ struct MotionSnapshot {
     bool encoderTriggerArmed = false;
     std::uint64_t emittedTriggerCount = 0;
     std::array<AxisState, 7> axes{};
+    std::array<AxisState, 3> auxiliaryAxes{};
+    PlcMotionSafetySnapshot plcSafety;
+    bool supportsManualSzDzCoupling = false;
+    bool szDzCoupled = false;
+    bool szDzCouplingOwned = false;
+    bool szDzCouplingAvailable = false;
+    bool szDzConfirmationRequired = false; // PLC already coupled, no authority in this session.
+    std::string szDzCouplingBlockReason;
+    bool controlEnabled = false;
+    std::uint64_t connectionEpoch = 0;
+    bool reconnectPending = false;
+    bool monitoringDegraded = false;
+    bool commandStateUnknown = false;
+    std::uint64_t reconnectAttempts = 0;
+    std::uint64_t readTimeoutCount = 0;
+    std::int64_t lastReadLatencyMs = 0;
+    std::string connectionDetail;
     ErrorInfo lastError;
 
     const AxisState *axis(AxisId id) const noexcept {
         for (const auto &a : axes) {
+            if (a.id == id) return &a;
+        }
+        for (const auto &a : auxiliaryAxes) {
             if (a.id == id) return &a;
         }
         return nullptr;
@@ -600,6 +916,7 @@ struct FilterSlotInfo {
     std::string label;
     std::string material;
     double thicknessMm = 0.0;
+    double positionDeg = 0.0;
 };
 
 struct FilterSnapshot {
@@ -715,6 +1032,10 @@ struct ImageFrame {
     CorrectionState corrections;
     bool valid = true;
     std::shared_ptr<const std::vector<std::uint16_t>> pixels;
+    bool recordingOverflowAfter = false;
+    DetectorImageMap imageMap;
+    // Transient full detector frame for the preview calibration worker only.
+    std::shared_ptr<const std::vector<std::uint16_t>> previewSource;
 };
 
 struct LineSampleMeta {

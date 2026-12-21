@@ -158,7 +158,9 @@ struct AutoExposureSession::Impl {
             throw SessionError(aeos::State::Cancelled,cancelReason.isEmpty()?QStringLiteral("任务已取消"):cancelReason);
         }
         const auto current=devices.activeLease();
-        if(!current||current->leaseId!=lease.leaseId||current->pairGeneration!=pairGeneration||devices.activePair()!=profile.pair)
+        if(!current||current->leaseId!=lease.leaseId||current->pairGeneration!=pairGeneration||
+           current->switchGeneration!=lease.switchGeneration||devices.switchGeneration()!=lease.switchGeneration||
+           devices.activePair()!=profile.pair)
             throw SessionError(aeos::State::Fault,QStringLiteral("设备租约或组合已变化"));
         const auto valid=catalog.autoExposureProfile(profile.id);
         if(!valid||valid->digest!=profile.digest||!aeos::validateProfile(*valid).isEmpty())
@@ -406,6 +408,7 @@ struct AutoExposureSession::Impl {
             while(!frame&&SteadyClock::now()<frameDeadline) {check();frame=det->pollFrame(std::chrono::milliseconds(25));}
             if(!frame||!frame->pixels||!frame->valid||frame->identity.acquisitionEpoch!=epoch||frame->identity.sequence<=lastSequence)
                 throw SessionError(aeos::State::Fault,QStringLiteral("帧超时、丢帧或旧参数代次帧混入"));
+            frame->previewSource.reset();
             lastSequence=frame->identity.sequence;
             const auto s=src->snapshot();const auto angleNow=actualAngle();
             const auto d=det->snapshot();const auto motion=devices.motion()?devices.motion()->snapshot():MotionSnapshot{};
@@ -435,16 +438,26 @@ struct AutoExposureSession::Impl {
         }
         safeStop();requireStorage(store->flushAndCommitChunk());return frames;
     }
-    const aeos::Reference &reference(double kv,int w,int h) {
+    const aeos::Reference &reference(double kv,const ImageFrame &frame) {
+        const int w=frame.width,h=frame.height;
+        const auto &map=frame.imageMap;
         if(const auto it=references.find(kv);it!=references.end()) {
             if(it->second->width!=w||it->second->height!=h) throw SessionError(aeos::State::NeedsRegions,QStringLiteral("探测器尺寸已变化"));return *it->second;
         }
         const auto it=std::find_if(profile.nodes.begin(),profile.nodes.end(),[kv](const auto &n){return n.kv==kv;});
         if(it==profile.nodes.end()) throw SessionError(aeos::State::Unavailable,QStringLiteral("无匹配电压参考"));
         auto r=std::make_shared<aeos::Reference>();QString err;
-        if(profile.simulationOnly) *r=aeos::simulationReference(w,h,kv,it->referenceCurrentMicroAmp);
+        if(profile.simulationOnly) *r=aeos::simulationReference(map.valid()?map.rawW:w,map.valid()?map.rawH:h,kv,it->referenceCurrentMicroAmp);
         else if(!aeos::loadReference(it->referenceFile,it->referenceCurrentMicroAmp,it->referenceSha256,r.get(),&err))
             throw SessionError(aeos::State::Unavailable,err);
+        if(map.valid()&&!map.identity()) {
+            if(r->width!=map.rawW||r->height!=map.rawH)
+                throw SessionError(aeos::State::NeedsRegions,QStringLiteral("探测器原始尺寸与暗平场不匹配"));
+            r->dark=map.extract(r->dark);r->flat=map.extract(r->flat);r->bad=map.extract(r->bad);
+            if(r->dark.empty()||r->flat.empty()||r->bad.empty())
+                throw SessionError(aeos::State::Unavailable,QStringLiteral("暗平场或坏点图不完整"));
+            r->width=map.w;r->height=map.h;
+        }
         if(r->width!=w||r->height!=h)throw SessionError(aeos::State::NeedsRegions,QStringLiteral("探测器与档案暗平场尺寸不匹配"));
         if(references.size()>=2) references.erase(references.begin()); // bounded reference cache
         references[kv]=r;return *r;
@@ -456,7 +469,7 @@ struct AutoExposureSession::Impl {
             if(!angle||std::abs(*angle-*position.actualAngleDeg)>devices.motion()->axisConfig(AxisId::TR).inPositionTolerance)
                 throw SessionError(aeos::State::NeedsRegions,QStringLiteral("请先人工定位到当前验证位置"));
         }
-        auto frames=capture(kv,current);auto &f=frames.front();const auto &ref=reference(kv,f.width,f.height);
+        auto frames=capture(kv,current);auto &f=frames.front();const auto &ref=reference(kv,f);
         if(autoRegions) {
             QString e;const auto detected=aeos::detectRegions(f,ref,profile,&e);
             if(!detected) throw SessionError(aeos::State::NeedsRegions,e);
@@ -480,7 +493,7 @@ struct AutoExposureSession::Impl {
         auto currents=aeos::legalCurrents(profile,u);if(currents.empty()) throw SessionError(aeos::State::Unavailable,QStringLiteral("无合法试曝光电流"));
         std::vector<ImageFrame> frames;std::optional<aeos::Regions> detected;QString error;
         for(double probe:currents) {
-            frames=capture(u,probe);const auto &f=frames.front();const auto &ref=reference(u,f.width,f.height);
+            frames=capture(u,probe);const auto &f=frames.front();const auto &ref=reference(u,f);
             std::uint16_t peak=0;for(std::size_t j=0;j<f.pixels->size();++j)if(!ref.bad[j])peak=std::max(peak,(*f.pixels)[j]);
             if(peak>std::min(profile.linearLimit,profile.saturationLevel*.9))
                 throw SessionError(aeos::State::NeedsRegions,QStringLiteral("最低电流或试曝光已超出探测器线性范围，固定曝光条件下无法继续"));

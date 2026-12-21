@@ -1,8 +1,70 @@
 # 测试登记
 
+## 2026-12-20 全量审计 25 项闭环与双配置离线验收
+
+- Release 全量构建（`out/build/windows-msvc-release`）与 CTest **9/9 通过**：`CtAutoExposure`（27/27，新增 `AuditRegressionDetectorImageRoiValidationRoleGuardAndInvalidLabel`）、`WorkbenchKit`、`CtMigration`、`CtOpcMotion`（44/44，新增 `AuditRegressionJogInterlockDropAndCancelledMoveStop` 与 `DisconnectDiagnosticsCapturePreCloseStateAndMarkUnavailableWithoutClient`；PR #10 R15/R16 已为 `OpcMotionTls.SecureChannelRenewalSurvivesDelayWithoutReplacingSession` 补齐 `open62541` 服务端通道/会话通知与错误诊断记录，改为以首个可观测 `SecureChannel` 续期事件同步注入 `650 ms` 延迟并保留原 `2000 ms` 令牌寿命、持续 `Connected`、代次不变与零读超时断言，同时在 `connectionFailed()` 销毁 `client` 前捕获通道/会话/连接状态并在无客户端时显式记录 `unavailable`）、`CtAcquisition`（97/97 离线通过 / 2 项实机跳过，新增 `AuditRegressionRealCalibrationGateDisconnectTruthEStopAndSimMotion`、`T07` Offset/Gain 分离断言，以及 PR #10 一至十四轮审阅回归 `Pr10Review_P0_1_F12EmergencyStopDoesNotBlockOnDetectorStopAndAvoidsDuplicateStop`、`Pr10Review_P0_2_ConcurrentEmergencyStopCoalescesResultForFailureAndSuccess`、`Pr10Review_P0_3_MotionPlcDisconnectNeverConfirmsAxesStopped`、`Pr10Review_P0_4_AndLegacyMainExit_HardwareStopsBeforeSaveQueueAndBlocksUnsafeExit`、`Pr10Review_P1_1_ImageSaveServiceDynamicMemoryReserve`、`Pr10Review_P1_2_SourceStatusPillRejectsUnknownAndStaleTelemetry`、`Pr10ReviewR2_P0_1_UnsavedDocumentDialogHungDoesNotDelaySafetyStop`、`Pr10ReviewR2_P0_2_ImmediateCancelKeepsGateAndResponsiveRetryHandlesSuccessAndFailure`、`Pr10ReviewR2_P1_1_DiscardOnExitCommittedOnceOnlyAfterConfirmedStop`、`Pr10ReviewR3_P0_FailureAlertFiresImmediatelyDuringOpenPromptAndInvalidatesStaleCallback`、`Pr10ReviewR3_P1_ActiveCaptureWorkerTimeoutBlocksExitUntilReleasedAndCleansOnce`、`Pr10ReviewR3_P1_UnsavedExitPromptTextMatchesSafeStopPolicyInZhAndEn`、`Pr10ReviewR4_BeamOffFailureWithStuckAcquisitionWorkerAlertsImmediatelyWithoutDuplicate`、`Pr10ReviewR5_P1_FirstStopFailureAlertsBeforeHungSecondXRayOffRetry`、`Pr10ReviewR5_P1_ImmediateRetryAfterEarlyAlertIsolatesGenerationAndIgnoresStaleFailure`、`Pr10ReviewR6_P0_MultiDeviceFailureReportsBothBeamOffAndPlcDisconnectWithoutFalseConfirmed`、`Pr10ReviewR6_P1_NewGenerationFinishingBeforeOldWorkerDefersExitUntilDrain`、`Pr10ReviewR7_P1_DeferredExitRePrechecksNewUnsavedDocumentAndAllowsCancel`、`Pr10ReviewR8_P1_AsyncImageDuringSaveDrainAndNewSaveSubmissionTriggerRePrecheck`、`Pr10ReviewR9_P0_SwitchBarrierRejectsResumeAndBlocksOldTaskBeamOn`、`Pr10ReviewR9_P0_NormalSwitchNoFalseFaultLockAndRealHazardsDetectedDuringSwitch`、`Pr10ReviewR10_P0_RevocationAfterPrecheckBlocksBeamOnAndAllowsIndependentStop`、`Pr10ReviewR10_P1_ConcurrentSwitchAbortAndEmergencyStopPreservesFaultReasonAndLock`、`Pr10ReviewR11_P0_EmergencyOffCancelsQueuedS300XRayOnBeforeBackendExecution`、`Pr10ReviewR12_S600_UrgentOffCancelsQueuedAndInFlightXRayOnSingleSettlement`、`Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafety`）、`CtImageProcessing`、`CtImagePipeline`、`CtVisual`、`CtPluginHost`。
+- Debug 全量构建（`out/build/windows-msvc-debug`）与核心 CTest **8/8 通过**（`-E CtVisual`，984.07 s）。
+- 独立设备库契约测试：`xrayworx` **3/3 通过**（`xrayworx.core` 含 N4/N5 `testCancelMaintenanceFallbackAndStaleCarryover` 与 R11 `testUrgentOffCancelsQueuedXRayOnBeforeBackendExecution`、`xrayworx.qt`、`xrayworx.com_contract`）；`varex4343he` **3/3 通过**（`varex.core`、`varex.qt`、`varex.sdk_contract`）。
+- 视觉与多语言验收：`CTStudio.exe --ui-snapshot` `zh_CN` 26/26、`en_US` 26/26 退出 0，34 张关键截图（含深/浅色只读 S300/4343HE Tab 0 与 `@R_PILL` 状态胶囊）通过视觉审查。
+- 统一安装部署（`E:\CTStudio-Dev\apps\CTStudio`）：`CTStudio.exe` SHA256 与构建产物一致，安装版离线冒烟通过。
+- 未覆盖范围：跨屏混合 DPI、Debug `CtVisual`、历史未迁移的 `FilterParameterDialog` / `SettingsDialog` 诊断卡片英文翻译及全部真实硬件/PLC/COM/出束现场验收。完整闭环台账见 [CODE_AUDIT_2026-12-20.md](../CODE_AUDIT_2026-12-20.md)。
+
+## 2026-12-18 SZ/DZ 同步状态保持
+
+CtOpcMotionTest 的 PreservesGearOnStopDisconnectAndExitAndConfirmsWithoutWriting 统计 GearStart 写入并验证重连确认。ExistingGearButtonAndFeedbackDiagnostics 覆盖权限、已有同步与反馈错误显示。均使用回环模拟 PLC。
+
+
+## 2026-12-18 D4343 方向与选区
+
+CtAcquisitionTest 的 DetectorImage* 校验 16 组变换、非方形、行跨度、配置隔离、单帧、录制、DR 像素及 CT 几何。CtAutoExposureTest 的 DetectorImagePageRoiAndExposureReference 覆盖鼠标与数值框选、应用和重置、参考帧及测光。CtImagePipelineTest 的 DetectorImageCalibratesFullFrameBeforeCropping 覆盖全幅暗场校正和像素位置。--ui-snapshot 增加 detector-image.png。
+
+## 2026-12-18 面阵接收与停止采集
+
+CtAcquisitionTest 覆盖 D4343QueueUsesNative16BitFrameSize、LiveStopDoesNotWaitForSlowSourceBeforeStoppingDetector、LiveRecordingOverflowAndGapPreserveContiguousFiles、LiveRecordingTransitionsPreserveFrameSequence、LivePreview100StartStopCycles。T17 继续验证显式两帧无损队列的第三帧失败。独立 varex.core 测试溢出恢复、录制边界与断线后首错。varex.sdk_contract 使用 FakeVcp 验证独立 SDK 预算与原始错误码。模拟延迟只作用于模拟源确认 future。
+
+## 2026-12-18 SZ/DZ 同步
+
+CtOpcMotionTest 中 SynchronizationUsesGearStartWithoutVIsolation 模拟 V1/V2 的 IO 无效且 V2 已耦合，检查同步建立、DZ 跟随、DZ 单动阻止、解除及 V 组开关和抱闸零写入。SyncRequiresHealthyZGearAndRejectsExternalOwnership 覆盖 Z 组故障与外部接管拒绝。FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion 验证同样反馈下 CT 初始化先解同步。
+
+StatusStripShowsUnknownInsteadOfCachedGreen 与 DelayedReadDoesNotDisconnectSessionAndStaleFeedbackIsUnknown 验证 2500 ms 窗口内和过期后的质量。PlcSafetyBridgesIntoISafetyMonitorAndTripsXRayGate 验证空闲开门禁止同步、关门免复位、开门中急停锁存和关门后独立联锁异常。
+
+
+## 2026-12-17 使用说明书
+
+- `CTStudio.exe --ui-snapshot out/acceptance/user-manual-20261217-final2 --software-render --lang zh_CN --no-restore` 退出 0，报告 28 项全部通过（原 21 项 + 使用说明书 7 项：`settings-user-manual-entry`、`settings-manual-button`、`user-manual`、`user-manual-navigation`、`user-manual-search`、`user-manual-dark-theme`、`user-manual-compact`）。覆盖设置对话框按钮实际打开说明书、Ribbon 命令打开、章节数 ≥20、锚点导航、搜索选择“校准”、打开期间切换深色主题、900×600 紧凑截图。
+- `CtMigration` CTest 1/1 通过（59.81 秒）。本轮未重跑完整 CTest 矩阵、Debug 构建与真实设备测试；说明书功能只使用模拟环境与软件渲染，未连接真实设备。
+- 视觉审阅截图位于 `out/acceptance/user-manual-20261217-final2/`（`user-manual.png`、`user-manual-dark.png`、`user-manual-compact.png`、`settings-user-manual-entry.png`、`page.settings.png`）；生成物不进入 Git。紧凑窗口正文允许水平滚动；浅色/深色/紧凑实际查看，Cool Breeze 与高对比度未单独截图。
+
+## 2026-12-17 异步保存验收
+
+CtAcquisitionTest 使用 --gtest_filter=CtAcquisition.SaveQueue*。覆盖容量与明确放弃、录制冲突重定向、步进 CT 缓存暂停与手动继续、失败保留、双写入线程阻塞时连续采集和十万条虚拟列表。CTSTUDIO_VISUAL_OUT 指向已存在的验收目录以保留列表截图。CTStudio --ui-snapshot 增加保存队列。
+
+
+2026-12-17 采集存储与标定
+
+- CtAcquisitionTest 新增 CaptureFormatsGeometryAndRecording、ExportGroupedDrAndVgAcrossZero、RecoverCompletedExportChecksIndependentGroupMeans。覆盖六种编码、非对称合并、限长队列、独立组平均、文件冲突后恢复、损坏分块拒绝及跨零投影序列。
+- CtOpcMotionTest 的 TrAndLinearSpeedLimitsHaveIndependentUnitsAndMinimum 验证 TR 上限 40，FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion 增加 SZ/DZ 同步后拒绝 TX 和先解除再初始化验证。
+
+2026-12-17 合并后设备恢复与预览
+
+- `CtAcquisitionTest` 新增 `RecoverCalibrationDisconnectWithoutClearingFaultLatch`、`LivePreviewIgnoresFiniteCountAndStopsCleanly`、`LivePreviewStopsDuringPreparationAndCanRestart` 和 `ManualSzDzFollowsOffsetUntilReleased`。模拟设备验证校正中断、锁定重连、重复启动与停止、连续帧计数和同步偏移。
+- `CtOpcMotionTest` 用本地服务验证解除同步后立即清除控制权和耦合反馈。界面使用 Windows 原生平台串行运行 `CtVisualTest`。
+
+快速松开补测：`ReleasedJogIntentCannotStartLateOrAfterParameterWrite` 验证提交前取消时零写入，以及速度参数已写入后取消时无方向启动边沿。
+
+2026-12-17：CtOpcMotion 增加原生点动所选速度、无 GUI 心跳、相对 12 单位、延迟／同会话超时恢复、断线按钮释放与重连零写入、离线 Stop 不重放、独立 TR 速度上下限，以及短生命周期加密通道续期测试。Dock 覆盖四主题和窄尺寸固定停止按钮。Qt6::Test 仅用于此测试目标的鼠标交互；全部使用本地模拟 PLC，不执行现场运动。验证数量见 [本轮记录](../OPCUA_MOTION_REWORK_2026-12-17.md)。本轮新增 28 条中英文翻译，既有登记保留。
+
+2026-12-16 速度／角度调整：`CtOpcMotion` 新增 `LinearSpeedCeiling25PreservesRotarySpeedAndRejectsExcess`、`TrModuloPreservesAccumulatedTurnsAndTakesShortestPathAcrossZero`、`TrFullRotationIsExplicitAndInvalidModuloTargetsNeverWrite`、`ManualTrModuloBudgetAllowsMovesLongerThanTenSeconds`，覆盖 25 mm/s 边界、角速度隔离、多圈及负累计角度的跨零最短路径、360=0、未确认范围保护、非法输入零写入及超过原 10 秒默认值的定位完成。现有面板用例检查 296.39° 单圈显示、0…360° 目标范围、直线／角轴速度上限切换及 DeviceManager 工程师权限；配置用例检查新布尔字段与超过 25 的原子拒绝。
+
+2026-12-16：新增 CTest `CtOpcMotion`，目标 `CtOpcMotionTest`（CtOpcMotionTest.cpp / CtOpcMotionTlsTest.cpp，串行 Qt，180秒）。本地回环 PLC 契约服务覆盖十轴读写映射、启动参数回读、限位与就绪、故障、过期、部分写失败、停止抢占、门变化、点动有界段与意图过期、SZ/DZ与V组隔离；独立TLS服务验证加密匿名／Windows凭据登录、错误证书和错误账户拒绝。UI浅／深主题截图位于外部验收目录，不进入Git；这些不等于真机全轴验收。
+
+新增运动、PLC 顶部状态与状态条文字使用 CtStudio 翻译上下文，中英文目录各登记 64 条；仓库检查继续禁止已迁移界面的裸中文 QStringLiteral。现场只读观察工具可用 `--read-only --observe-seconds 60` 检查所有手动轴与关键 PLC 信号质量，失败记录原生 OPC 状态码；不会因此开启控制。
+
+2026-12-16 本机高 DPI 适配：`CrossCodePageUnicodePathsAndLiveRgbPreviewResize` 的预览尺寸断言使用 `QImage::deviceIndependentSize()` 比较逻辑像素，避免 Windows 150% 等缩放下把 `grab()` 的物理像素误判为控件尺寸错误；测试入口与用例数量不变。
+
 2026-12-08 AEOS 主线集成：新增 `Aeos.RequiresUnlockedEngineerAndKeepsStopAvailable`，验证操作员/锁屏控制拒绝、UI 权限状态、取消不受权限限制、准备中失权后的关束与租约释放。`CtAutoExposureTest` 链接现行应用模块并使用内嵌 SVG；正式测试程序和用例数以本次实际输出为准，不能沿用 2026-12-03 的数量。
 
-AEOS 复审增加 AeosReview 测试组：非单调局部质量/小暗块/非有限帧/位深、外推误排除、Ready 两侧取消竞态、写盘恢复、非标准异常、组合切回、模式改回、复核预算耗尽后的旧标记。原闭环补充应用后真正 Completed、标定范围拒绝外推与自动 pilot/verification 证据检查。实际数量以 [复审记录](../AEOS_REVIEW_2026-12-03.md) 和测试输出为准。
+AEOS 复审（2026-12-03，已闭环归档）增加 AeosReview 测试组：非单调局部质量/小暗块/非有限帧/位深、外推误排除、Ready 两侧取消竞态、写盘恢复、非标准异常、组合切回、模式改回、复核预算耗尽后的旧标记。原闭环补充应用后真正 Completed、标定范围拒绝外推与自动 pilot/verification 证据检查。实际数量以当前测试输出为准。
 
 AEOS UI 闭环补充“源应用结束后档案被替换”的配方交接检查。CtAcquisition.T21 保留 FaultLocked 先锁止的断言，随后有界等待两源实际 OFF，不把状态锁当成异步停机回执。
 
@@ -136,3 +198,19 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 - `DirectoryModelInMemoryResort`：验证文件树列头排序在后台内存重排且不重扫磁盘。
 - `ImageWindowStatusBarCompactToggle`、`AutoRawDetectAndCustomFileCandidates`、`BatchRegistrationStitchAndHdrFullOptions`（ITK 配准按 `isItkBackendAvailable()` 门控，拼接/HDR 全环境必跑）、`BatchStudioEmbeddedImageWindowAndPlanTransfer`、`Pr8ReviewP0P1Regressions`（覆盖 Float32 `unpack` 位宽与无掩码、大图 `withNativeMetadata` 越界与显示、`computeDetailedHistogramSync` 9 类型回退与 `rangeMin`、`DirectoryModel::sort` 析构零 UAF、重名 `while` 去重、未知二进制低置信度拦截及二轮复审项）、`UncompressedOutputFastVerifyAndHighMemoryBudget`（验证 TIFF `COMPRESSION_NONE == 1`、`.mha`/`.nii` 无压缩、空间元信息与 12-bit 有效位往返、快速头校验拦截截断文件、可选 `verifyPixels` 并行逐像素回读，以及最高 90% 内存预算序列化与越界拒绝）、`HighThroughputPrefetchInMemoryTwoStageAndPartialRoiParity`（验证 RAW/TIFF/DICOM 局部 ROI 解码与预读内存流解码与全图裁剪逐像素及空间原点一致、免 `display()` 批处理解码、同类型 `UInt16→UInt16` 零拷贝直通不误入两阶段，以及两阶段全内存驻留 `Float32→UInt16` CPU/CUDA 逐字节一致与零 `.cache` 目录）、`CrossCodePageUnicodePathsAndLiveRgbPreviewResize`（验证 `<activeCodePage>UTF-8</activeCodePage>` 生效 `GetACP()==65001`、中/日/韩/希腊/西里尔跨代码页 Unicode 路径下 TIFF/DICOM/MHA/NIfTI 读写校验往返、`ScaledRgbPreviewWidget` 独立缩放重绘及 `BatchStudio` 清空列表重置预览），以及 `Pr8Round4ReviewRegressions`（验证原图 `previewBuffer`/`preview` 非黑且保留范围统计、`buildDisplayImage=true, computeStats=false` 非空显示、压缩多行条带 TIFF 奇数偏移局部 ROI 解码、暂停态 `BoundedFilePrefetcher::stop()` 零死锁，以及 `verifyHeader()` 拒绝损坏 PNG 与截断 `.mhd` 伴生 `.raw`）。
 - `RealDatasetsReadOnlyBenchmarks`（受环境变量 `CT_BATCH_RESULTS`、`CT_BATCH_ELCB_SOURCE`、`CT_BATCH_RVCT_SOURCE` 控制）与 `BatchStudioDirectory`（`CT_BATCH_SOURCE`）、`BrowseLargeDirectory`（`CT_BROWSE_TEST`）、`BatchStudioUi`（`CT_BATCH_CAPTURES`）：对三套只读真实工业 CT 目录完成全量验收与多主题/双语截图检查。
+
+## Varex 4343HE 完整集成（2026-12-16，`feat/varex4343he-integration`）
+
+- `CtAcquisition.Varex4343FullIntegrationAndDiagnostics`（`tests/CtAcquisitionTest.cpp`）：覆盖只读本地路径/PE x64 依赖/来源标记诊断与自动隔离工作副本、`hardware.json` 原子保存与往返加载、RBAC 权限拒绝与锁屏下无条件停止/取消、模式/帧率/校正切换、`DetectorDirectSession` 有限帧/连续预览/RAD 软触发与租约互斥、暗场 Offset 与交互式 Gain 完整阶段状态机校准、Offset/Gain/Defect 模板包导出导入及错配拒绝、重配置断连保护及混连启动边界（全离线模拟，不连真机不出束）。
+- `CtAcquisition.Varex4343RealHardwareNoXRayCommissioning`（`tests/CtAcquisitionTest.cpp`，默认离线跳过；仅在显式设置 `CT_RUN_REAL_VAREX_NO_XRAY=1` 与 `CT_VAREX_{SDK,CONFIG,WORK}_DIR` 时执行）：在无射线条件下经真实 `VirtCp64.dll` 端到端验证连接/查询/配参/3 帧暗场直采/8 帧暗场 Offset 校准/暗场校正开关/Offset 模板导出与断开。2026-12-16 实机网口无射线联调已通过（MAC `00:11:1c:05:71:3a`，5 模式，6.89 s，退出码 0；同时修正实机 `VcpBackend.cpp` `LibPath` 末尾分隔符、`vip_open_receptor_link` 未校准容错及 `disconnect()` 避免进程内卸载 `VirtCp64.dll` 引发 `0xC0000005`）；增益平场与含射线成像质量仍待现场射线源联锁条件具备后独立验收。
+- `CtVisual.Varex4343DetectorPanelAndCenterDialogRenderCleanly`（`tests/visual/VisualRegressionTest.cpp`）：在暗色与浅色主题下渲染 `Varex4343Dialog` 三页与设备页升级版 `DetectorAuxPanel` 并输出真实 Qt 运行截图供视觉审阅（四轮复审最终 0 P0 / 0 P1）。
+
+## X-RAY WorX S300 (X-COM) 完整集成（2026-12-16，`feat/varex4343he-integration`）
+
+- `CtAcquisition.S300XComFullIntegrationDiagnosticsAndR01OptIn`（`tests/CtAcquisitionTest.cpp`）：覆盖只读本地 COM/ProgID/IP 诊断、`hardware.json` 原子保存与保留 `d4343` 往返、RBAC 权限与锁屏下无条件关束/取消维护、`TargetCurrent`/`TargetPower`/`EmissionCurrent` 控制模式、全部维护例程（`StartUp`/`Refresh`/`CenterAll`）、手动出束租约互斥、R01 默认严格拦截与显式本体 PLC 硬件联锁开关（含联锁断开/真空故障仍阻断）及混连启动边界（全离线模拟）。
+- `CtAcquisition.S300RealHardwareNoXRayCommissioning`（`tests/CtAcquisitionTest.cpp`，默认离线跳过；仅显式设置 `CT_RUN_REAL_S300_NO_XRAY=1` 时执行）：严格不出束、不预热、不改注册表的实机只读连接、遥测/权限/联锁/确认关束核验、R01 阻断验证与安全断开。2026-12-16 实机无射线联调已通过（SN `P26-1761`，IP `192.168.26.250`，Base `1.9.3.4` / PLC `1.18.3.0`，`LimitedOpFilAdj`，`Read/Write`，联锁闭合，真空 `1.77e-06` OK，冷却 1/2 OK，确认关束 `XRayOn=0`，958 ms；同步补齐 `S300XComSource::connect()` 自动发现 `C:\Program Files\X-COM` `ErrorCodes.csv` 并隔离 `appDataPath`/`userDataPath`）；含射线预热/出束/维护验收待现场辐射防护与安全联锁确认后独立进行。
+- `CtVisual.S300SourcePanelAndCenterDialogRenderCleanly`（`tests/visual/VisualRegressionTest.cpp`）：在暗色与浅色主题下渲染 `XRayWorXDialog` 三页与设备页升级版 `SourceControlPanel` 及 Ribbon `X-RAY WorX S300` 入口并输出真实运行截图供视觉审阅（含暗/浅色双主题 14 张截图复审，最终 0 P0 / 0 P1）。
+- `CtAcquisition.AuditRegressionFixesVerified`（`tests/CtAcquisitionTest.cpp`）：覆盖 `VarexD4343Adapter::query()` 保留校正/帧率/触发、`reconfigureS300`/`reconfigureD4343` 同步 `CalibrationCatalog` 序列号、看门狗激活下独立 `detector_direct` 与独立 `S300` 预热/手动出束互不误锁、`emergencyStopAll()` 取消 4343HE 校准，以及 `AreaStepCT` 校正继承与超限帧率安全钳位。
+- `CtAcquisition.FrameworkAuditRound2RegressionFixes`（`tests/CtAcquisitionTest.cpp`）：覆盖无出束授权下活动源异常出束看门狗拦截、`manualXRayOffAll()` R03 关束确认门禁、`CalibrationCatalog` 合成 AEOS 档案同步与真实校准记录 T01/T20 保护、`VarexD4343Adapter::setCorrections` 递增 `contextRevision`、`S300` `TargetPower` 超包络拒收、`DetectorDirectSession` 响应 `FaultLocked` 立即停机及 `S600` 大焦点 >2000 µA 参数下发。
+- `OpcMotion.PlcSafetyBridgesIntoISafetyMonitorAndTripsXRayGate` 与 `OpcMotion.SingleInstanceLockSkipsStartupAutoConnectWhenAnotherInstanceHoldsLock`（`tests/CtOpcMotionTest.cpp`）：覆盖真实 OPC-UA PLC 门/门钥匙/急停/总联锁接入 `ISafetyMonitor` 阻断与触发 `FaultLocked` 及恢复、保存 S300/4343HE 配置保留 `motion` 段，以及 `QLockFile` 检测到已有 CTStudio 实例时跳过全部实机自动连接（零 PLC 写入）与唯一实例只读自连。
+- `OpcMotion.FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion`（`tests/CtOpcMotionTest.cpp`）与 `CtAcquisition.UnifiedDeviceManagementStartupRoleAnd14SlotFilter`（`tests/CtAcquisitionTest.cpp`）：覆盖 14 槽位 `[FilterTypes]` 经 PLC `TG` 轴定位、`[FX300PositionInit]` 四轴 10 mm/s 并发初始化、实时预览/DR 采集期间手动操轴放开与自动 CT 扫描锁定、新版运动面板单状态/单限位显示、统一 `DeviceManagementPage` + 左下状态栏胶囊体、射线源 Dock 14 位滤波片、探测器 Dock 校正控件以及启动默认权限设置。

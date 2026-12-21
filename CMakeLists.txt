@@ -260,11 +260,16 @@ ct_enable_utf8(ct_adapter_dline)
 set_target_properties(ct_adapter_dline PROPERTIES DEBUG_POSTFIX "")
 
 add_library(ct_adapter_motion STATIC
+    devices/motion/OpcUaMotionController.cpp
+    devices/motion/OpcUaMotionController.h
     devices/motion/MotionAndAuxAdapters.cpp
     devices/motion/MotionAndAuxAdapters.h)
 target_include_directories(ct_adapter_motion PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition
     ${CMAKE_CURRENT_SOURCE_DIR}/devices/motion)
+find_package(open62541 CONFIG REQUIRED)
+target_link_libraries(ct_adapter_motion PUBLIC open62541::open62541 PRIVATE
+    $<$<BOOL:${WIN32}>:Advapi32>)
 ct_enable_utf8(ct_adapter_motion)
 set_target_properties(ct_adapter_motion PROPERTIES DEBUG_POSTFIX "")
 
@@ -278,6 +283,9 @@ ct_enable_utf8(ct_adapter_safety)
 set_target_properties(ct_adapter_safety PROPERTIES DEBUG_POSTFIX "")
 
 add_library(ct_acquisition_core STATIC
+    src/acquisition/DetectorImage.cpp
+    src/acquisition/CaptureOutput.cpp
+    src/acquisition/ImageSaveService.cpp
     src/acquisition/AutoExposure.cpp
     src/acquisition/AutoExposure.h
     src/acquisition/AutoExposureSession.cpp
@@ -286,6 +294,8 @@ add_library(ct_acquisition_core STATIC
     src/acquisition/DeviceInterfaces.h
     src/acquisition/VarexD4343Adapter.cpp
     src/acquisition/VarexD4343Adapter.h
+    src/acquisition/DetectorDirectSession.cpp
+    src/acquisition/DetectorDirectSession.h
     src/acquisition/AlarmAuditService.cpp
     src/acquisition/AlarmAuditService.h
     src/acquisition/CalibrationCatalog.cpp
@@ -314,7 +324,7 @@ target_link_libraries(ct_acquisition_core PUBLIC
     ct_adapter_dline
     ct_adapter_motion
     ct_adapter_safety
-    PRIVATE
+    PRIVATE ct_image_io
     ZLIB::ZLIB
     $<$<BOOL:${WIN32}>:DbgHelp>)
 ct_enable_utf8(ct_acquisition_core)
@@ -622,14 +632,24 @@ if(CTSTUDIO_BUILD_EXAMPLE_PLUGINS)
 endif()
 
 add_library(ct_application_modules STATIC
+    src/ui/components/PlcStatusStrip.cpp
+    src/ui/components/PlcStatusStrip.h
     src/ui/dialogs/AutoExposureDialog.cpp
     src/ui/dialogs/AutoExposureDialog.h
+    src/ui/dialogs/Varex4343Dialog.cpp
+    src/ui/dialogs/Varex4343Dialog.h
+    src/ui/dialogs/XRayWorXDialog.cpp
+    src/ui/dialogs/XRayWorXDialog.h
+    src/ui/windows/DeviceManagementPage.cpp
+    src/ui/windows/DeviceManagementPage.h
     src/CtModules.h
     src/modules/ModuleHelpers.h
     src/modules/RibbonBuilder.cpp
     src/modules/ImageModule.cpp
     src/modules/DeviceModule.cpp
     src/modules/LogAndSettingsModules.cpp
+    src/modules/AppShutdownCoordinator.h
+    src/modules/AppShutdownCoordinator.cpp
     src/ui/dialogs/BatchPreviewWidgets.h
     src/ui/dialogs/BatchStudioInternal.h
     src/ui/dialogs/BatchStudio.cpp
@@ -646,6 +666,7 @@ add_library(ct_application_modules STATIC
     src/ui/components/DetectorAuxPanel.cpp
     src/ui/components/MotionControlPanel.cpp
     src/ui/components/AcquisitionControlPanel.cpp
+    src/ui/components/SaveQueuePanel.cpp
     src/ui/layouts/WorkspaceLayout.cpp
     src/ui/layouts/WorkspaceLayout.h
     src/ui/dialogs/ImageToolDialogs.cpp
@@ -657,8 +678,11 @@ add_library(ct_application_modules STATIC
     src/ui/dialogs/LoginDialog.cpp
     src/ui/dialogs/LoginDialog.h
     src/ui/dialogs/RecipeAndMultiImageDialogs.cpp
+    src/ui/dialogs/DetectorImagePage.cpp
     src/ui/dialogs/SettingsDialog.cpp
     src/ui/dialogs/SettingsDialog.h
+    src/ui/dialogs/UserManualDialog.cpp
+    src/ui/dialogs/UserManualDialog.h
     src/ui/windows/SplashScreen.cpp
     src/ui/windows/SplashScreen.h)
 target_include_directories(ct_application_modules PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -689,6 +713,9 @@ qt_add_resources(ct_image_core "ct_brand" PREFIX "/ct" BASE resources/brand
 add_executable(AeosProfileTool tools/AeosProfileTool.cpp)
 target_link_libraries(AeosProfileTool PRIVATE ct_acquisition_core Qt6::Core)
 ct_enable_utf8(AeosProfileTool)
+add_executable(MotionCommissioningTool tools/MotionCommissioningTool.cpp)
+target_link_libraries(MotionCommissioningTool PRIVATE ct_acquisition_core)
+ct_enable_utf8(MotionCommissioningTool)
 target_link_libraries(CTStudio PRIVATE
     ct_application_modules ct_plugin_host ct_logging WorkbenchWidgets
     Qt6::Widgets Qt6::Gui Qt6::Svg)
@@ -756,11 +783,19 @@ if(BUILD_TESTING)
     set_tests_properties(CtMigration PROPERTIES TIMEOUT 120)
 
     add_executable(CtAcquisitionTest tests/CtAcquisitionTest.cpp)
+    add_executable(CtOpcMotionTest tests/CtOpcMotionTest.cpp tests/CtOpcMotionTlsTest.cpp)
+    target_link_libraries(CtOpcMotionTest PRIVATE ct_application_modules GTest::gtest Qt6::Widgets Qt6::Test)
+    ct_enable_utf8(CtOpcMotionTest)
+    add_test(NAME CtOpcMotion COMMAND CtOpcMotionTest)
+    set_tests_properties(CtOpcMotion PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     target_link_libraries(CtAcquisitionTest PRIVATE
         ct_application_modules ct_acquisition_core ct_logging
         GTest::gtest Qt6::Widgets)
     target_compile_definitions(CtAcquisitionTest PRIVATE
         CT_STUDIO_EXECUTABLE="$<TARGET_FILE:CTStudio>")
+    if(CT_HAVE_ITK_BACKEND)
+        target_compile_definitions(CtAcquisitionTest PRIVATE CT_EXTENDED_IO)
+    endif()
     add_dependencies(CtAcquisitionTest ct_opencv_dlls CTStudio)
     ct_enable_utf8(CtAcquisitionTest)
     set_target_properties(CtAcquisitionTest PROPERTIES DEBUG_POSTFIX "")
@@ -885,6 +920,21 @@ if(CTSTUDIO_BATCH_CUDA AND _ct_cuda_bin_dir AND EXISTS "${_ct_cuda_bin_dir}")
             PATTERN "cufft64_*.dll")
 endif()
 install(FILES README.md DESTINATION .)
+install(TARGETS MotionCommissioningTool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(WIN32)
+    install(FILES $<TARGET_FILE:open62541::open62541> DESTINATION ${CMAKE_INSTALL_BINDIR})
+    find_package(OpenSSL REQUIRED)
+    # vcpkg import libraries and runtime DLLs have different locations.
+    if(_ct_vcpkg_root)
+        install(DIRECTORY "${_ct_vcpkg_root}/$<IF:$<CONFIG:Debug>,debug/bin,bin>/"
+            DESTINATION ${CMAKE_INSTALL_BINDIR} FILES_MATCHING
+            PATTERN "libcrypto*.dll" PATTERN "libssl*.dll")
+        foreach(_ct_license IN ITEMS open62541 openssl)
+            install(FILES "${_ct_vcpkg_root}/share/${_ct_license}/copyright"
+                DESTINATION "share/licenses/${_ct_license}")
+        endforeach()
+    endif()
+endif()
 if(EXISTS "${qwindowkit_SOURCE_DIR}/LICENSE")
     install(FILES "${qwindowkit_SOURCE_DIR}/LICENSE"
         DESTINATION share/licenses/QWindowKit)

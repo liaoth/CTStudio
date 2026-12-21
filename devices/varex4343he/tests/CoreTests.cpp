@@ -149,6 +149,59 @@ int main() {
         require(d.waitFrame(1s).has_value(), "missing triggered frame"); until([&] { return d.snapshot().state == State::Ready; });
         error(d.trigger(), ErrorCode::InvalidState);
     });
+    suite.test("verified local overflow preserves cause and permits a new run", [] {
+        Detector d(makeSimulatedBackend()); connected(d);
+        auto a = fast(); a.queueFrames = 1; a.recoverReceiveOverflow = true;
+        ok(d.configure(a)); ok(d.start());
+        until([&] { return d.snapshot().state == State::Ready; });
+        require(d.snapshot().lastError.code == ErrorCode::BufferOverflow, "lost local overflow");
+        ok(d.stop());
+        require(d.snapshot().lastError.code == ErrorCode::BufferOverflow, "stop overwrote first fault");
+        ok(d.configure(fast(1))); ok(d.start());
+        require(bool(d.waitFrame(1s)), "cannot capture after overflow");
+        ok(d.stop());
+    });
+    suite.test("recording boundary is atomic and preview consumes only newest", [] {
+        Detector d(makeSimulatedBackend()); connected(d);
+        auto a = fast(); a.queuePolicy = QueuePolicy::LatestPreview;
+        a.queueFrames = 8; a.switchablePreview = true;
+        ok(d.configure(a)); ok(d.start());
+        until([&] { return d.snapshot().statistics.receivedFrames >= 5; });
+        require(d.snapshot().statistics.queuedFrames == 1, "preview latency");
+        for(int pass=0;pass<4;++pass) {
+            const auto first = d.setLiveRecording(true);
+            require(first > 0, "switch failed");
+            until([&] { return d.snapshot().statistics.queuedFrames >= 3; });
+            for(int n=0;n<3;++n) {
+                auto f=d.waitFrame(1s);
+                require(f && f->sequence==first+n, "recording gap");
+            }
+            require(d.setLiveRecording(false)>0, "cannot revert to preview");
+        }
+        ok(d.stop());
+        require(!d.setLiveRecording(true), "late recording after stop");
+    });
+    suite.test("recording overrun marks last contiguous frame and leaves preview connected", [] {
+        Detector d(makeSimulatedBackend()); connected(d);
+        auto a = fast(); a.queuePolicy = QueuePolicy::LatestPreview;
+        a.queueFrames = 2; a.switchablePreview = true;
+        ok(d.configure(a)); ok(d.start());
+        const auto first = d.setLiveRecording(true);
+        until([&] { return d.snapshot().statistics.receivedFrames >= first + 2; });
+        auto f = d.waitFrame(1s); auto g = d.waitFrame(1s);
+        require(f && g && f->sequence == first && g->sequence == first+1 &&
+                !f->recordingOverflowAfter && g->recordingOverflowAfter, "overflow boundary missing");
+        require(d.setLiveRecording(false) && d.waitFrame(1s), "preview interrupted");
+        ok(d.stop());
+    });
+    suite.test("disconnect diagnostic survives repeated stop", [] {
+        SimulatedOptions s; s.disconnectAfterFrames = 1;
+        Detector d(makeSimulatedBackend(s)); connected(d); ok(d.configure(fast())); ok(d.start());
+        fault(d, ErrorCode::Disconnected);
+        error(d.stop(), ErrorCode::Disconnected);
+        require(d.snapshot().lastError.code==ErrorCode::Disconnected, "disconnect cause lost");
+        ok(d.disconnect());
+    });
     suite.test("lossless slow consumer faults at bounded capacity", [] {
         Detector d(makeSimulatedBackend()); connected(d); auto a = fast(); a.queueFrames = 1; a.queueBytes = 64 * 48 * 2;
         ok(d.configure(a)); ok(d.start()); fault(d, ErrorCode::BufferOverflow);
@@ -283,6 +336,32 @@ int main() {
         fault(d, ErrorCode::FrameLost); bool found = false;
         while (auto e = d.waitEvent(0ms)) found |= e->kind == EventKind::Error && e->result.code == ErrorCode::FrameLost;
         require(found, "error event missing");
+    });
+    suite.test("software trigger does not prematurely timeout before trigger is issued", [] {
+        Detector d(makeSimulatedBackend()); connected(d);
+        auto a = fast(1); a.trigger = Trigger::Software; a.frameTimeout = 30ms;
+        ok(d.configure(a)); ok(d.start());
+        std::this_thread::sleep_for(70ms);
+        require(d.snapshot().state == State::Acquiring, "software trigger faulted before trigger()");
+        ok(d.trigger());
+        auto f = d.waitFrame(1s);
+        require(f.has_value(), "missing frame after trigger()");
+        until([&] { return d.snapshot().state == State::Ready; });
+    });
+    suite.test("gain calibration does not timeout while awaiting operator X-ray confirmation", [] {
+        Detector d(makeSimulatedBackend()); connected(d);
+        CalibrationOptions c; c.kind = CalibrationKind::Gain; c.frames = 2; c.stageTimeout = 40ms;
+        ok(d.calibrate(c));
+        until([&] { return d.snapshot().calibration.stage == CalibrationStage::AwaitingXRayOn; });
+        std::this_thread::sleep_for(80ms);
+        require(d.snapshot().state == State::Calibrating, "timed out during AwaitingXRayOn");
+        ok(d.confirmXRay(true));
+        until([&] { return d.snapshot().calibration.stage == CalibrationStage::AwaitingXRayOff; });
+        std::this_thread::sleep_for(80ms);
+        require(d.snapshot().state == State::Calibrating, "timed out during AwaitingXRayOff");
+        ok(d.confirmXRay(false));
+        until([&] { return d.snapshot().state == State::Ready; });
+        require(d.snapshot().calibration.stage == CalibrationStage::Completed, "gain not completed");
     });
     std::cout << suite.passed << " passed, " << suite.failed << " failed\n";
     return suite.failed ? 1 : 0;

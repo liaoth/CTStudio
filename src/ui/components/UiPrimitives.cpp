@@ -81,6 +81,14 @@ void setToolTipIfChanged(QWidget *widget, const QString &tip) {
     }
 }
 
+void setPropertyIfChanged(QWidget *widget, const char *name, const QString &value) {
+    if (!widget || !name) return;
+    if (widget->property(name).toString() != value) {
+        widget->setProperty(name, value);
+        repolishWidget(widget);
+    }
+}
+
 void setCellTextIfChanged(QTableWidget *table, int row, int col, const QString &text) {
     if (!table) return;
     if (auto *existing = table->item(row, col)) {

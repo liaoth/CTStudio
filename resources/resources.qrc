@@ -17,5 +17,6 @@
         <file>themes/light.qss</file>
         <file>themes/cool_breeze.qss</file>
         <file>themes/high_contrast.qss</file>
+        <file>manual/ctstudio_user_manual_zh_CN.html</file>
     </qresource>
 </RCC>

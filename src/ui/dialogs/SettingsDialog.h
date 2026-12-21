@@ -77,6 +77,9 @@ private:
     QLabel *languageRestartHint_ = nullptr;
     QCheckBox *contrastCheck_ = nullptr;
     QCheckBox *reducedMotionCheck_ = nullptr;
+    QSpinBox *captureCache_=nullptr;
+    QLineEdit *captureDirectory_ = nullptr;
+    QComboBox *captureDr_ = nullptr, *captureCt_ = nullptr;
     QLineEdit *exportDirectoryEdit_ = nullptr;
     QComboBox *exportFormatCombo_ = nullptr;
     QComboBox *exportContentCombo_ = nullptr;
@@ -146,6 +149,7 @@ private:
     QSpinBox *rbacMaxFailSpin_ = nullptr;
     QSpinBox *rbacLockoutSecSpin_ = nullptr;
     QSpinBox *rbacIdleTimeoutSpin_ = nullptr;
+    QComboBox *rbacStartupRoleCombo_ = nullptr;
     QTableWidget *rbacUsersTable_ = nullptr;
     QPushButton *rbacCreateUserBtn_ = nullptr;
     QPushButton *rbacRoleBtn_ = nullptr;
@@ -153,9 +157,12 @@ private:
     QPushButton *rbacToggleEnableBtn_ = nullptr;
     QPushButton *rbacDeleteUserBtn_ = nullptr;
     QPushButton *rbacExportAuditBtn_ = nullptr;
+    QPushButton *manualBtn_ = nullptr;
 
     // Plugin Manager page controls (Admin-only enable/disable)
     int pluginsPageIndex_ = -1;
+    int detectorImagePageIndex_ = -1;
+    int algorithmsPageIndex_ = -1;
     QLabel *pluginRestartBanner_ = nullptr;
     QLabel *pluginRoleNotice_ = nullptr;
     QTableWidget *pluginsTable_ = nullptr;
@@ -192,6 +199,7 @@ private:
     QComboBox *rawType_ = nullptr;
     QComboBox *algorithms_ = nullptr;
     QVector<std::function<void(bool)>> algorithmBindings_;
+    class DetectorImagePage *imagePage_ = nullptr;
     acq::AcquisitionRuntime *runtime_ = nullptr;
     workbench::CommandRegistry *commands_ = nullptr;
 };

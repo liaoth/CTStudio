@@ -107,6 +107,7 @@ public:
     void showStatusMessage(const QString &message, bool error = false,
                            int timeoutMs = 5000);
     void addStatusPill(const QString &id, bool permanent = true, bool withDot = false);
+    void setStatusPillClickHandler(const QString &id, std::function<void()> onClick);
     void setStatusFieldRich(const QString &id, const QString &text,
                             const QString &tooltip = QString(),
                             const QString &statusState = QString());

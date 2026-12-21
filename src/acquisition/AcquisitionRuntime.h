@@ -5,6 +5,7 @@
 #include "CalibrationCatalog.h"
 #include "DeviceManager.h"
 #include "VarexD4343Adapter.h"
+#include "DetectorDirectSession.h"
 #include "../security/UserAuthService.h"
 
 #include "../../devices/dline/DLineDetector.h"
@@ -42,10 +43,12 @@ struct RuntimeOptions {
 
     std::optional<bool> d4343UseRealHardware;
     D4343AdapterOptions d4343Options;
+    std::optional<OpcUaMotionOptions> motionOpcUa;
 
     PluginPolicyOptions plugins;
 
     std::filesystem::path authStorePath;
+    std::filesystem::path hardwareConfigPath;
     std::function<std::int64_t()> authClockMsFn;
 };
 
@@ -53,6 +56,12 @@ struct RuntimeOptions {
 // Leaves outOptions untouched on any parse/schema/version error.
 CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
                                      RuntimeOptions &outOptions);
+CommandResult saveD4343HardwareConfigFile(const std::filesystem::path &path,
+                                          const D4343AdapterOptions &options);
+CommandResult saveS300HardwareConfigFile(const std::filesystem::path &path,
+                                         const S300XComOptions &options);
+CommandResult saveMotionHardwareConfigFile(const std::filesystem::path &path,
+                                           const std::optional<OpcUaMotionOptions> &options);
 
 // Owns the full non-singleton industrial acquisition stack for constructor
 // injection into UI modules and integration tests (Section 5.1).
@@ -74,9 +83,27 @@ public:
     AlarmAuditService &alarms() { return alarms_; }
     DeviceManager &devices() { return *deviceManager_; }
     AcquisitionService &acquisition() { return *acquisitionService_; }
+    DetectorDirectSession &detectorDirect() { return *detectorDirect_; }
     security::UserAuthService &auth() { return *auth_; }
 
+    CommandResult reconfigureD4343(const D4343AdapterOptions &options,
+                                   bool persistToHardwareConfig);
+    CommandResult reconfigureS300(const S300XComOptions &options,
+                                  bool persistToHardwareConfig);
+    CommandResult reconfigureMotionOpcUa(const std::optional<OpcUaMotionOptions> &options,
+                                         bool persistToHardwareConfig);
+    bool d4343StartupAutoConnect() const noexcept { return d4343StartupAutoConnect_; }
+    bool s300StartupAutoConnect() const noexcept { return s300StartupAutoConnect_; }
+    bool motionStartupAutoConnect() const noexcept { return motionStartupAutoConnect_; }
+    std::filesystem::path hardwareConfigPath() const { return hardwareConfigPath_; }
+    std::filesystem::path defaultWorkBaseRoot() const { return workBaseRoot_; }
+
 private:
+    std::filesystem::path hardwareConfigPath_;
+    std::filesystem::path workBaseRoot_;
+    bool d4343StartupAutoConnect_ = false;
+    bool s300StartupAutoConnect_ = false;
+    bool motionStartupAutoConnect_ = false;
     CalibrationCatalog catalog_;
     AlarmAuditService alarms_;
     std::unique_ptr<SafetyMonitorAdapter> safety_;
@@ -89,6 +116,7 @@ private:
     std::unique_ptr<FilterChangerAdapter> filter_;
     std::unique_ptr<DeviceManager> deviceManager_;
     std::unique_ptr<AcquisitionService> acquisitionService_;
+    std::unique_ptr<DetectorDirectSession> detectorDirect_;
     std::unique_ptr<security::UserAuthService> auth_;
 };
 

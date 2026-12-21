@@ -12,6 +12,8 @@
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/SettingsDialog.h"
+#include "ui/dialogs/Varex4343Dialog.h"
+#include "ui/dialogs/XRayWorXDialog.h"
 #include "security/UserAuthService.h"
 #include "ui/layouts/WorkspaceLayout.h"
 #include "plugins/PluginManager.h"
@@ -1767,6 +1769,192 @@ TEST(CtVisual, EmptyWorkspaceGuideActionsReachableAt960Px150Percent) {
         for (auto *btn : {openBtn, rawBtn, demoBtn}) {
             EXPECT_FALSE(btn->text().isEmpty());
             EXPECT_EQ(btn->text(), btn->accessibleName());
+        }
+    }
+}
+
+TEST(CtVisual, Varex4343DetectorPanelAndCenterDialogRenderCleanly) {
+    const QString outDir = visualOutputDir();
+    QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+
+    ct::acq::RuntimeOptions rtOpts;
+    rtOpts.useRealHardware = false;
+    rtOpts.projectRoot = std::filesystem::path(tempDir.path().toStdWString()) / L"varex_ui_proj";
+    ct::acq::AcquisitionRuntime runtime(rtOpts);
+    runtime.devices().setActiveUser("engineer", ct::acq::UserRole::MaintenanceEngineer, false);
+
+    auto &tm = ct::ui::ThemeManager::instance();
+    const int prevMode = tm.mode();
+    const auto restoreTheme = qScopeGuard([&]() { tm.applyAppearance(prevMode); });
+
+    // Capture Varex 4343HE Management Center (all 3 tabs in Dark + Tab 0 in Light)
+    tm.applyAppearance(2);
+    {
+        ct::Varex4343Dialog dlg(&runtime);
+        dlg.show();
+        for (int tab = 0; tab < 3; ++tab) {
+            dlg.selectTab(tab);
+            dlg.refreshFromRuntime();
+            pumpEvents(60);
+            EXPECT_TRUE(dlg.grab().save(
+                QDir(outDir).filePath(QStringLiteral("varex4343-center-tab%1-dark.png").arg(tab))));
+        }
+
+        tm.applyAppearance(1);
+        for (int tab = 0; tab < 2; ++tab) {
+            dlg.selectTab(tab);
+            dlg.refreshFromRuntime();
+            pumpEvents(60);
+            EXPECT_TRUE(dlg.grab().save(
+                QDir(outDir).filePath(QStringLiteral("varex4343-center-tab%1-light.png").arg(tab))));
+        }
+    }
+
+    // Capture upgraded DetectorAuxPanel in Device Ribbon workspace (Dark + Light)
+    tm.applyAppearance(2);
+    {
+        workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+        ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+        ct::ImageModule images(shell);
+        ct::DeviceModule devices(shell, &runtime);
+        ct::LogModule logs(shell, &runtime);
+        ct::SettingsModule settingsMod(shell, &runtime);
+        ASSERT_TRUE(shell.registerModule(images));
+        ASSERT_TRUE(shell.registerModule(devices));
+        ASSERT_TRUE(shell.registerModule(logs));
+        ASSERT_TRUE(shell.registerModule(settingsMod));
+        shell.window()->resize(1440, 860);
+        shell.window()->show();
+        shell.applyInitialPanelSizes();
+        shell.setCurrentPageById(QString::fromLatin1(ct::pages::kDevice));
+        shell.setPanelVisible(QStringLiteral("panel.detector"), true);
+        devices.refreshPanelsAndLiveStream();
+        pumpEvents(80);
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("varex4343-device-page-dark.png"))));
+
+        tm.applyAppearance(1);
+        devices.refreshPanelsAndLiveStream();
+        pumpEvents(80);
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("varex4343-device-page-light.png"))));
+    }
+}
+
+TEST(CtVisual, S300SourcePanelAndCenterDialogRenderCleanly) {
+    const QString outDir = visualOutputDir();
+    QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+
+    ct::acq::RuntimeOptions rtOpts;
+    rtOpts.useRealHardware = false;
+    rtOpts.projectRoot = std::filesystem::path(tempDir.path().toStdWString()) / L"s300_ui_proj";
+    ct::acq::AcquisitionRuntime runtime(rtOpts);
+    runtime.devices().setActiveUser("engineer", ct::acq::UserRole::MaintenanceEngineer, false);
+
+    auto &tm = ct::ui::ThemeManager::instance();
+    const int prevMode = tm.mode();
+    const auto restoreTheme = qScopeGuard([&]() { tm.applyAppearance(prevMode); });
+
+    // Capture X-RAY WorX S300 Management Center (all 3 tabs in Dark + Tabs 0 & 1 in Light)
+    tm.applyAppearance(2);
+    {
+        ct::XRayWorXDialog dlg(&runtime);
+        dlg.show();
+        for (int tab = 0; tab < 3; ++tab) {
+            dlg.selectTab(tab);
+            dlg.refreshFromRuntime();
+            pumpEvents(60);
+            EXPECT_TRUE(dlg.grab().save(
+                QDir(outDir).filePath(QStringLiteral("s300-center-tab%1-dark.png").arg(tab))));
+        }
+
+        tm.applyAppearance(1);
+        for (int tab = 0; tab < 2; ++tab) {
+            dlg.selectTab(tab);
+            dlg.refreshFromRuntime();
+            pumpEvents(60);
+            EXPECT_TRUE(dlg.grab().save(
+                QDir(outDir).filePath(QStringLiteral("s300-center-tab%1-light.png").arg(tab))));
+        }
+    }
+
+    // Capture upgraded SourceControlPanel + X-RAY WorX S300 Ribbon button in Device page
+    tm.applyAppearance(2);
+    {
+        workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+        ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+        ct::ImageModule images(shell);
+        ct::DeviceModule devices(shell, &runtime);
+        ct::LogModule logs(shell, &runtime);
+        ct::SettingsModule settingsMod(shell, &runtime);
+        ASSERT_TRUE(shell.registerModule(images));
+        ASSERT_TRUE(shell.registerModule(devices));
+        ASSERT_TRUE(shell.registerModule(logs));
+        ASSERT_TRUE(shell.registerModule(settingsMod));
+        shell.window()->resize(1440, 860);
+        shell.window()->show();
+        shell.applyInitialPanelSizes();
+        shell.setCurrentPageById(QString::fromLatin1(ct::pages::kDevice));
+        shell.setPanelVisible(QStringLiteral("panel.source"), true);
+        devices.refreshPanelsAndLiveStream();
+        pumpEvents(80);
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("s300-device-page-dark.png"))));
+
+        tm.applyAppearance(1);
+        devices.refreshPanelsAndLiveStream();
+        pumpEvents(80);
+        EXPECT_TRUE(shell.window()->grab().save(
+            QDir(outDir).filePath(QStringLiteral("s300-device-page-light.png"))));
+    }
+}
+
+TEST(CtVisual, UnifiedDeviceManagementAndStatusPillsRenderCleanly) {
+    const QString outDir = visualOutputDir();
+    QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+
+    ct::acq::RuntimeOptions rtOpts;
+    rtOpts.useRealHardware = false;
+    rtOpts.projectRoot = std::filesystem::path(tempDir.path().toStdWString()) / L"unified_dev_mgmt_proj";
+    ct::acq::AcquisitionRuntime runtime(rtOpts);
+    runtime.devices().setActiveUser("engineer", ct::acq::UserRole::MaintenanceEngineer, false);
+
+    auto &tm = ct::ui::ThemeManager::instance();
+    const int prevMode = tm.mode();
+    const auto restoreTheme = qScopeGuard([&]() { tm.applyAppearance(prevMode); });
+
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ct::DeviceModule devices(shell, &runtime);
+    ct::LogModule logs(shell, &runtime);
+    ct::SettingsModule settingsMod(shell, &runtime);
+    ASSERT_TRUE(shell.registerModule(images));
+    ASSERT_TRUE(shell.registerModule(devices));
+    ASSERT_TRUE(shell.registerModule(logs));
+    ASSERT_TRUE(shell.registerModule(settingsMod));
+    shell.window()->resize(1440, 860);
+    shell.window()->show();
+    shell.applyInitialPanelSizes();
+    shell.setCurrentPageById(QString::fromLatin1(ct::pages::kDevice));
+
+    // Verify 3 bottom-left status pills exist and open unified DeviceManagementPage
+    EXPECT_NE(shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.plc")), nullptr);
+    EXPECT_NE(shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.source")), nullptr);
+    EXPECT_NE(shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_dev.detector")), nullptr);
+
+    for (const auto &[mode, suffix] : std::vector<std::pair<int, QString>>{
+             {2, QStringLiteral("dark")}, {1, QStringLiteral("light")}}) {
+        tm.applyAppearance(mode);
+        for (int tab = 0; tab < 3; ++tab) {
+            devices.openDeviceManagementPage(tab);
+            devices.refreshPanelsAndLiveStream();
+            pumpEvents(80);
+            EXPECT_TRUE(shell.window()->grab().save(
+                QDir(outDir).filePath(QStringLiteral("device-mgmt-tab%1-%2.png").arg(tab).arg(suffix))));
         }
     }
 }

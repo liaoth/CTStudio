@@ -16,6 +16,11 @@
         "thread"
       ]
     },
+    {
+      "name": "open62541",
+      "default-features": false,
+      "features": ["discovery", "subscriptions", "openssl"]
+    },
     "wavelib",
     "zlib"
   ],

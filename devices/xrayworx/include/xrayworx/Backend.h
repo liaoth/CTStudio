@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -24,6 +25,8 @@ public:
     void injectInterlockOpen(bool open);
     void injectVacuumFault(bool fault);
     void injectTubeInterfaceError(std::uint32_t errorCode, std::string message);
+    void setSetParametersHookForTest(std::function<void()> hook);
+    std::uint64_t backendXRayOnExecutionCount() const noexcept;
 
     struct Impl;
     std::shared_ptr<Impl> impl() const noexcept { return impl_; }
@@ -68,6 +71,12 @@ public:
     // ramp-up/connect/parameter wait yields the STA thread immediately for XRayOff.
     virtual void requestInterrupt() noexcept {}
     virtual void clearInterrupt() noexcept {}
+
+    // Live telemetry publication hook invoked from the STA thread during long-running
+    // commands (e.g. HV ramp-up in requestXRayOn / setParameters) so watchdogs and UI
+    // always observe fresh telemetry instead of waiting until the command returns.
+    using TelemetryPublishCallback = std::function<void(const Telemetry &)>;
+    virtual void setTelemetryPublishCallback(TelemetryPublishCallback) {}
 };
 
 XRAYWORX_API std::unique_ptr<Backend> makeSimulatedBackend(
@@ -75,5 +84,6 @@ XRAYWORX_API std::unique_ptr<Backend> makeSimulatedBackend(
     std::shared_ptr<SimulatedControl> *outControl = nullptr);
 
 XRAYWORX_API std::unique_ptr<Backend> makeComBackend();
+XRAYWORX_API bool isComBackendAvailable() noexcept;
 
 } // namespace xrayworx

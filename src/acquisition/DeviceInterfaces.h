@@ -2,6 +2,8 @@
 
 #include "DomainTypes.h"
 
+#include <filesystem>
+#include <future>
 #include <functional>
 
 namespace ct::acq {
@@ -34,7 +36,43 @@ public:
     // Emergency / safety stop and X-Ray OFF are always reachable even without
     // an active acquisition lease.
     virtual CommandResult requestXRayOff(std::uint64_t commandId = 0) = 0;
+    virtual std::future<CommandResult> beginXRayOff(std::uint64_t commandId) {
+        return std::async(std::launch::async, [this, commandId]{ return requestXRayOff(commandId); });
+    }
     virtual CommandResult resetFault(const CommandRequest &req) = 0;
+
+    virtual CommandResult query() {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(sourceId()), "query",
+            "当前射线源后端不支持主动刷新硬件查询"));
+    }
+    virtual CommandResult configureAdvanced(double kv, double microAmp,
+                                            std::optional<double> targetPowerWatts,
+                                            SourceOutControlMode controlMode,
+                                            const CommandRequest &req) {
+        (void)targetPowerWatts;
+        (void)controlMode;
+        return configure(kv, microAmp, req);
+    }
+    virtual CommandResult runMaintenanceWithOptions(SourceMaintenanceKind kind,
+                                                    std::optional<double> limitedKv,
+                                                    const CommandRequest &req) {
+        (void)limitedKv;
+        return runMaintenance(kind, req);
+    }
+    virtual CommandResult cancelMaintenance(std::uint64_t commandId = 0) {
+        return requestXRayOff(commandId);
+    }
+
+    // Optional synchronous admission boundary installed by DeviceManager.
+    // The executor acquires the same synchronization boundary as lease revocation,
+    // verifies that `lease` still owns the active slot with matching pair/switch
+    // generations, invokes `submitNonBlocking` ONLY while valid (pure non-blocking
+    // queue submission, ZERO device I/O), and releases the lock BEFORE device I/O wait.
+    using BeamAdmissionExecutor =
+        std::function<ErrorInfo(const DeviceLease &lease,
+                                const std::function<void()> &submitNonBlocking)>;
+    virtual void setBeamAdmissionExecutor(BeamAdmissionExecutor /*executor*/) {}
 };
 
 class IDetector {
@@ -58,6 +96,7 @@ public:
                                             double encoderAngleDeg,
                                             double szMm,
                                             double dzMm) = 0;
+    virtual std::uint64_t setLiveRecording(std::uint64_t, bool) { return 0; }
     virtual CommandResult stop(std::uint64_t commandId = 0) = 0;
 
     // Non-blocking / bounded wait data consumption for DataPipeline workers.
@@ -68,6 +107,39 @@ public:
                                                  int frameCount,
                                                  const CommandRequest &req) = 0;
     virtual CommandResult confirmCalibrationXRay(bool xrayOn) = 0;
+
+    virtual CommandResult query() {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "query",
+            "当前探测器后端不支持主动刷新硬件查询"));
+    }
+    virtual CommandResult setCorrections(bool, bool, bool, const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "setCorrections",
+            "当前探测器后端不支持独立设置硬件校正开关"), req.commandId);
+    }
+    virtual CommandResult cancelCalibration() {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "cancelCalibration",
+            "当前探测器后端不支持取消校准"));
+    }
+    virtual CommandResult exportCalibrationTemplate(DetectorTemplateKind,
+                                                    const std::filesystem::path &,
+                                                    const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "exportCalibrationTemplate",
+            "当前探测器后端不支持导出校准模板"), req.commandId);
+    }
+    virtual CommandResult importCalibrationTemplate(DetectorTemplateKind,
+                                                    const std::filesystem::path &,
+                                                    const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, toString(detectorId()), "importCalibrationTemplate",
+            "当前探测器后端不支持导入校准模板"), req.commandId);
+    }
+    virtual bool saveImageProfile(const std::string &, const DetectorImageProfile &) {
+        return false;
+    }
 };
 
 using HardwareTriggerCallback = std::function<void(
@@ -90,12 +162,26 @@ public:
     virtual CommandResult jogStart(AxisId axis, int direction, double speed,
                                    const CommandRequest &req) = 0;
     virtual CommandResult jogStop(AxisId axis) = 0;
+    virtual void renewJogIntent(AxisId) {}
     virtual CommandResult moveAbsolute(AxisId axis, double targetPos,
                                        double speed,
                                        const CommandRequest &req) = 0;
     virtual CommandResult moveRelative(AxisId axis, double delta,
                                        double speed,
                                        const CommandRequest &req) = 0;
+    // Manual single-turn target; accumulated scan coordinates remain unchanged.
+    virtual CommandResult moveTrModulo(double, double, const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported,"TR","moveTrModulo",
+            "当前后端未提供 TR 单圈定位"),req.commandId);
+    }
+    virtual CommandResult moveAxesSimultaneous(
+        const std::vector<std::pair<AxisId, double>> &, double,
+        const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "MOTION", "moveAxesSimultaneous",
+            "当前后端不支持多轴并发定位"), req.commandId);
+    }
 
     // Coordinated SZ/DZ trajectory for Line DR (Section 3.3 & 8.3)
     virtual CommandResult prepareSzDzTrajectory(const SzDzLinkageTrajectory &traj,
@@ -112,6 +198,11 @@ public:
     // Stop is always reachable without lease barriers.
     virtual CommandResult stopAll(bool emergency = false) = 0;
     virtual CommandResult resetFault(const CommandRequest &req) = 0;
+    virtual CommandResult setManualSzDzCoupling(bool, const CommandRequest &req, std::uint64_t = 0) {
+        return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "MOTION", "setManualSzDzCoupling",
+            "当前后端不支持手动电子齿轮耦合"), req.commandId);
+    }
 };
 
 class ICollimator {

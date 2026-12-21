@@ -35,7 +35,7 @@ int vip_set_frame_rate(int,double rate) { enter(); return rate==99?91:0; }
 int vip_set_user_sync(int,BOOL) { return enter(); }
 int vip_set_num_acq_frames(int,int) { return enter(); }
 int vip_get_cal_info(int,SCalInfo* s) { enter(); s->OfstMedian=100; s->GainMedian=200; s->Time=42; return 0; }
-int vip_get_correction_settings(SCorrections* s) { enter(); s->Ofst=s->Gain=s->Dfct=TRUE; return fault==11?HCP_OFST_ERR:0; }
+int vip_get_correction_settings(SCorrections* s) { enter(); s->Ofst=s->Gain=s->Dfct=TRUE; return fault==11?HCP_OFST_ERR:(fault==14?91:0); }
 int vip_set_correction_settings(SCorrections*) { return enter(); }
 int vip_fluoro_set_prms(int,void* ptr) { enter(); auto* s=static_cast<SSeqPrms*>(ptr); buffers=s->NumBuffers; if(fault==2) s->NumBuffers=1; stopAfter=s->StopAfterN; ring.assign(buffers,std::vector<WORD>(width()*height())); return 0; }
 int vip_fluoro_grabber_start(SAcqPrms*) { enter(); count=0; grabbing=true; return 0; }

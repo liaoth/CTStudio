@@ -24,6 +24,8 @@ struct SimulatedControl::Impl {
     bool vacuumFault = false;
     std::uint32_t interfaceErrorCode = 0;
     std::string interfaceErrorMsg;
+    std::function<void()> setParametersHookForTest;
+    std::atomic<std::uint64_t> backendXRayOnExecutions{0};
 };
 
 SimulatedControl::SimulatedControl() : impl_(std::make_shared<Impl>()) {}
@@ -86,6 +88,15 @@ void SimulatedControl::injectTubeInterfaceError(std::uint32_t errorCode,
     std::lock_guard lock(impl_->mutex);
     impl_->interfaceErrorCode = errorCode;
     impl_->interfaceErrorMsg = std::move(message);
+}
+
+void SimulatedControl::setSetParametersHookForTest(std::function<void()> hook) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->setParametersHookForTest = std::move(hook);
+}
+
+std::uint64_t SimulatedControl::backendXRayOnExecutionCount() const noexcept {
+    return impl_->backendXRayOnExecutions.load(std::memory_order_relaxed);
 }
 
 namespace {
@@ -269,6 +280,14 @@ public:
     }
 
     Result setParameters(const DemandParameters &params, Telemetry &telemetry) override {
+        std::function<void()> hook;
+        {
+            std::lock_guard lock(ctrl_->mutex);
+            hook = ctrl_->setParametersHookForTest;
+        }
+        if (hook) {
+            hook();
+        }
         if (!connected_) {
             return fail(ErrorCode::Disconnected, "setParameters", "not connected");
         }
@@ -398,6 +417,7 @@ public:
     }
 
     Result requestXRayOn(Telemetry &telemetry) override {
+        ctrl_->backendXRayOnExecutions.fetch_add(1, std::memory_order_relaxed);
         if (!connected_) {
             return fail(ErrorCode::Disconnected, "requestXRayOn", "not connected");
         }

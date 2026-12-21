@@ -340,6 +340,38 @@ QIcon IconManager::icon(const QString &name, int size, qreal dpr) {
     return result;
 }
 
+QIcon IconManager::iconOnPrimary(const QString &name, int size, qreal dpr) {
+    Q_UNUSED(dpr);
+    const QString themeKey = ui::ThemeManager::instance().activeThemeKey();
+    const QString key = QStringLiteral("%1|%2|%3|%4|primary")
+                            .arg(name).arg(size).arg(dark_ ? 1 : 0).arg(themeKey);
+    if (const auto it = cache_.constFind(key); it != cache_.cend()) {
+        return it.value();
+    }
+    const QString basePath = findPath(name, size);
+    if (basePath.isEmpty()) return {};
+    if (!QSvgRenderer(basePath).isValid()) return {};
+    const QString p16 = findPath(name, 16);
+    const QString p20 = findPath(name, 20);
+    const QString p24 = findPath(name, 24);
+    const auto &tokens = theme::tokens(dark_);
+    const QColor fg = tokens.actionText.isValid() ? tokens.actionText : tokens.text;
+    const QColor disabled = tokens.disabledText;
+
+    QIcon result(new SvgTintedIconEngine(
+        p16.isEmpty() ? basePath : p16,
+        p20.isEmpty() ? basePath : p20,
+        p24.isEmpty() ? basePath : p24,
+        size,
+        false,
+        fg,
+        fg,
+        fg,
+        disabled));
+    cache_.insert(key, result);
+    return result;
+}
+
 void IconManager::bind(QAction *action, const QString &name, int size) {
     if (!action) return;
     const qreal dpr = qGuiApp ? qMax<qreal>(1.0, qGuiApp->devicePixelRatio()) : 1.0;
@@ -354,11 +386,46 @@ void IconManager::bind(QAction *action, const QString &name, int size) {
 
 void IconManager::bind(QAbstractButton *button, const QString &name, int size) {
     if (!button) return;
-    button->setIcon(icon(name, size, button->devicePixelRatioF()));
-    connect(this, &IconManager::iconsChanged, button,
-            [this, button, name, size]() {
-                button->setIcon(icon(name, size, button->devicePixelRatioF()));
-            });
+    const auto apply = [this, button, name, size]() {
+        const bool onPrimary = button->property("variant").toString() == QStringLiteral("primary");
+        button->setIcon(onPrimary ? iconOnPrimary(name, size, button->devicePixelRatioF())
+                                  : icon(name, size, button->devicePixelRatioF()));
+    };
+    apply();
+    connect(this, &IconManager::iconsChanged, button, apply);
+}
+
+void IconManager::bindDynamic(QAbstractButton *button, const QString &name, int size) {
+    if (!button) return;
+    const bool onPrimary = button->property("variant").toString() == QStringLiteral("primary");
+    const QString stateKey = QStringLiteral("%1|%2|%3|%4")
+                                 .arg(name).arg(size).arg(onPrimary ? 1 : 0)
+                                 .arg(ui::ThemeManager::instance().activeThemeKey());
+    if (!button->property("_ctDynamicIconConnected").toBool()) {
+        button->setProperty("_ctDynamicIconConnected", true);
+        connect(this, &IconManager::iconsChanged, button, [this, button]() {
+            const QString curName = button->property("_ctDynamicIconName").toString();
+            const int curSize = button->property("_ctDynamicIconSize").toInt();
+            button->setProperty("_ctDynamicIconKey", QString());
+            if (curName.isEmpty()) {
+                button->setIcon(QIcon());
+            } else {
+                bindDynamic(button, curName, curSize > 0 ? curSize : 16);
+            }
+        });
+    }
+    if (button->property("_ctDynamicIconKey").toString() == stateKey) {
+        return;
+    }
+    button->setProperty("_ctDynamicIconName", name);
+    button->setProperty("_ctDynamicIconSize", size);
+    button->setProperty("_ctDynamicIconKey", stateKey);
+    if (name.isEmpty()) {
+        button->setIcon(QIcon());
+    } else {
+        button->setIcon(onPrimary ? iconOnPrimary(name, size, button->devicePixelRatioF())
+                                  : icon(name, size, button->devicePixelRatioF()));
+    }
 }
 
 void IconManager::refresh() {

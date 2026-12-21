@@ -22,6 +22,10 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include "ui/dialogs/DetectorImagePage.h"
+#include <QSpinBox>
+#include <QCheckBox>
+#include <QComboBox>
 #include <gtest/gtest.h>
 #include <cmath>
 #include <limits>
@@ -146,6 +150,133 @@ TEST(AeosReview, AbsentRuntimeAndReusedDialogAfterPairChange) {
     ASSERT_TRUE(e.rt.devices().requestSwitchPair(PairId::P300_AREA,true).ok());
     dialog.refreshFromRuntime();
     EXPECT_GE(profiles->findData("simulation-aeos"),0);
+}
+
+TEST(AeosReview, DetectorImagePageRoiAndExposureReference) {
+    Env e;
+    e.smallGrid();
+    auto &det=e.rt.d4343();
+    det.setImageFolder(e.temp.path().toStdWString());
+    auto &session=e.rt.acquisition().autoExposure();
+    ASSERT_TRUE(session.prepare(e.request()).ok());
+    ASSERT_TRUE(settled(session));
+    auto original=det.imageSource();
+    ASSERT_TRUE(original.pixels);
+    session.cancel();
+    ASSERT_TRUE(session.waitUntilStopped(std::chrono::seconds(5)));
+    ct::DetectorImagePage page(&e.rt);
+    page.resize(720,480);
+    page.show();
+    QApplication::processEvents();
+    auto *view=page.findChild<QWidget *>("DetectorRoiView");
+    auto *rotation=page.findChild<QComboBox *>("DetectorRotation");
+    auto *flip=page.findChild<QCheckBox *>("DetectorFlipX");
+    ASSERT_TRUE(view&&rotation&&flip);
+    const auto center=view->rect().center();
+    QTest::mousePress(view,Qt::LeftButton,{},center-QPoint(35,40));
+    QTest::mouseRelease(view,Qt::LeftButton,{},center+QPoint(35,40));
+    EXPECT_TRUE(page.findChild<QCheckBox *>("DetectorRoiEnabled")->isChecked());
+    auto field=[&](int i){return page.findChild<QSpinBox *>(QString("DetectorRoi%1").arg(i));};
+    ASSERT_GT(field(0)->value(),0);
+    field(0)->setValue(4);field(1)->setValue(6);
+    rotation->setCurrentIndex(1);flip->setChecked(true);
+    EXPECT_EQ(field(0)->value(),4);EXPECT_EQ(field(1)->value(),6);
+    field(2)->setValue(original.height-8);field(3)->setValue(original.width-12);
+    EXPECT_TRUE(det.imageSource().profile.regions.empty());
+    ASSERT_TRUE(page.apply());
+    ASSERT_TRUE(session.prepare(e.request()).ok());
+    ASSERT_TRUE(settled(session));
+    auto ready=session.snapshot();
+    ASSERT_TRUE(ready.referenceFrame);
+    EXPECT_EQ(ready.referenceFrame->width,original.height-8);
+    EXPECT_EQ(ready.referenceFrame->height,original.width-12);
+    EXPECT_TRUE(ready.suggestedRegions.has_value());
+    session.cancel();ASSERT_TRUE(session.waitUntilStopped(std::chrono::seconds(5)));
+    page.reset();ASSERT_TRUE(page.apply());
+    EXPECT_TRUE(det.imageSource().profile.resolve(original.width,original.height).identity());
+}
+
+TEST(AeosReview, AuditRegressionDetectorImageRoiValidationRoleGuardAndInvalidLabel) {
+    Env e;
+    e.smallGrid();
+    auto &det = e.rt.d4343();
+    det.setImageFolder(e.temp.path().toStdWString());
+    auto &session = e.rt.acquisition().autoExposure();
+    ASSERT_TRUE(session.prepare(e.request()).ok());
+    ASSERT_TRUE(settled(session));
+    const auto original = det.imageSource();
+    ASSERT_TRUE(original.pixels);
+    session.cancel();
+    ASSERT_TRUE(session.waitUntilStopped(std::chrono::seconds(5)));
+
+    // N8: Out-of-bounds post-rotation ROI rejected by both save() and load()
+    const std::wstring badFolder = e.temp.path().toStdWString();
+    DetectorImageProfile badProf;
+    badProf.turns = 1; // 90 deg swaps rawW/rawH
+    const int fullW = original.height;
+    const int fullH = original.width;
+    badProf.regions[{original.width, original.height}] = {0, 0, fullW + 50, fullH};
+    EXPECT_FALSE(badProf.save(badFolder, "bad_roi_key"));
+
+    // Write raw invalid JSON manually at the exact SHA-256 profile path and verify load() rejects it
+    const QString hashedName =
+        QString::fromLatin1(QCryptographicHash::hash(QByteArray("bad_roi_key"), QCryptographicHash::Sha256).toHex()) +
+        QStringLiteral(".json");
+    const QString badFilePath = QDir(e.temp.path()).filePath(hashedName);
+    QFile rawBad(badFilePath);
+    ASSERT_TRUE(rawBad.open(QIODevice::WriteOnly));
+    rawBad.write(R"({"version":1,"key":"bad_roi_key","turns":1,"flipX":false,"flipY":false,"regions":[[100,50,0,0,80,100]]})");
+    rawBad.close();
+    DetectorImageProfile loadedBad;
+    EXPECT_FALSE(loadedBad.load(badFolder, "bad_roi_key"));
+
+    // N11: Full-frame orientation map consistency across 0/90/180/270 + flipX/flipY
+    for (int turns : {0, 1, 2, 3}) {
+        for (bool fx : {false, true}) {
+            for (bool fy : {false, true}) {
+                DetectorImageProfile p;
+                p.turns = turns;
+                p.flipX = fx;
+                p.flipY = fy;
+                const auto map = p.resolve(original.width, original.height);
+                const int expW = (turns % 2) ? original.height : original.width;
+                const int expH = (turns % 2) ? original.width : original.height;
+                EXPECT_EQ(map.w, expW);
+                EXPECT_EQ(map.h, expH);
+                const auto mapped = map.extract(*original.pixels);
+                EXPECT_EQ(mapped.size(), static_cast<std::size_t>(expW) * static_cast<std::size_t>(expH));
+            }
+        }
+    }
+
+    // N6 + N9 + N11: DetectorImagePage enforces role/idle guard and hides invalid label after reset+apply
+    ct::DetectorImagePage page(&e.rt);
+    auto *invalidLbl = page.findChild<QLabel *>(QStringLiteral("DetectorImageInvalidLabel"));
+    ASSERT_NE(invalidLbl, nullptr);
+    EXPECT_TRUE(invalidLbl->isHidden());
+
+    // Operator role blocked (mark dirty via reset() so apply() runs full validation)
+    e.rt.devices().setActiveUser("op_test", UserRole::Operator, false);
+    page.refreshFromRuntime();
+    page.reset();
+    EXPECT_FALSE(page.apply());
+    EXPECT_FALSE(invalidLbl->isHidden());
+
+    // Active acquisition lease blocked even for Engineer
+    e.rt.devices().setActiveUser("eng_test", UserRole::MaintenanceEngineer, false);
+    page.refreshFromRuntime();
+    page.reset();
+    DeviceLease busyLease{};
+    ASSERT_TRUE(e.rt.devices().acquireLease("busy-img-test", SystemState::Acquiring, false, true, false, &busyLease).ok());
+    EXPECT_FALSE(page.apply());
+    EXPECT_FALSE(invalidLbl->isHidden());
+    e.rt.devices().releaseLease(busyLease.leaseId, SystemState::Idle);
+
+    // Reset + Apply as idle unlocked Engineer succeeds and hides invalid label
+    page.refreshFromRuntime();
+    page.reset();
+    ASSERT_TRUE(page.apply());
+    EXPECT_TRUE(invalidLbl->isHidden());
 }
 
 TEST(AeosReview, CancelReadyRejectsCompetingOperationsAndAllowsFreshPreparation) {

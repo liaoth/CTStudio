@@ -128,8 +128,10 @@ struct WorkbenchShell::Impl {
         QFrame *container = nullptr;
         QLabel *dot = nullptr;
         QLabel *label = nullptr;
+        QObject *clickFilter = nullptr;
     };
     QHash<QString, StatusPill> statusPills;
+    int leftStatusPillCount = 0;
     struct ActiveTask {
         quint64 id = 0;
         QString title;

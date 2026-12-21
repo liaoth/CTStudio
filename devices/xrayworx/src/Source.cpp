@@ -10,6 +10,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -41,6 +42,18 @@ void pumpWin32Messages() {
 #endif
 }
 
+bool isTransientComError(int nativeCode) noexcept {
+#ifdef _WIN32
+    const HRESULT hr = static_cast<HRESULT>(nativeCode);
+    return hr == RPC_E_CALL_REJECTED ||
+           hr == RPC_E_SERVERCALL_RETRYLATER ||
+           hr == static_cast<HRESULT>(0x80010115); // RPC_E_RETRY
+#else
+    (void)nativeCode;
+    return false;
+#endif
+}
+
 } // namespace
 
 struct Source::Impl {
@@ -49,6 +62,8 @@ struct Source::Impl {
         std::promise<Result> result;
         bool deferredPromise = false;
         bool urgent = false;
+        bool isXRayOn = false;
+        std::uint64_t offGeneration = 0;
     };
 
     std::unique_ptr<Backend> backend;
@@ -59,12 +74,16 @@ struct Source::Impl {
     Snapshot published;
     Snapshot current; // Accessed exclusively by the STA worker thread.
     bool shuttingDown = false;
+    std::uint64_t offGeneration = 0;
     std::atomic<int> urgentPending{0};
     std::chrono::milliseconds staleThreshold{3000};
     Clock::time_point lastFreshMono{};
+    Clock::time_point lastPollTick{};
+    int consecutivePollErrors = 0;
     std::thread worker;
 
     std::optional<std::promise<Result>> activeMaintenancePromise;
+    bool hasMaintenanceDeadline = false;
     Clock::time_point maintenanceDeadline{};
     std::uint32_t lastFlashoverCount = 0;
     bool lastLockingXray = false;
@@ -73,6 +92,13 @@ struct Source::Impl {
         if (!backend) {
             throw std::invalid_argument("backend is required");
         }
+        backend->setTelemetryPublishCallback([this](const Telemetry &t) {
+            std::lock_guard lock(mutex);
+            published.telemetry = t;
+            if (t.fresh) {
+                lastFreshMono = t.updatedAtMono;
+            }
+        });
         worker = std::thread([this]() { loop(); });
     }
 
@@ -80,9 +106,9 @@ struct Source::Impl {
         {
             std::lock_guard lock(mutex);
             shuttingDown = true;
-        }
-        if (backend) {
-            backend->requestInterrupt();
+            if (backend) {
+                backend->requestInterrupt();
+            }
         }
         changed.notify_all();
         if (worker.joinable()) {
@@ -91,15 +117,36 @@ struct Source::Impl {
     }
 
     std::future<Result> submit(std::function<Result()> action, bool deferredPromise = false,
-                               bool urgent = false) {
-        Command cmd{std::move(action), {}, deferredPromise, urgent};
+                               bool urgent = false, bool isXRayOn = false,
+                               bool cancelPendingXRayOn = false,
+                               std::shared_ptr<std::uint64_t> outOffGen = nullptr) {
+        Command cmd{std::move(action), {}, deferredPromise, urgent, isXRayOn, 0};
         auto fut = cmd.result.get_future();
+        std::vector<Command> canceledOnCommands;
         {
             std::lock_guard lock(mutex);
             if (shuttingDown || (!urgent && commands.size() >= 128)) {
                 cmd.result.set_value(
                     failure(ErrorCode::Busy, "submit", "command queue unavailable"));
                 return fut;
+            }
+            if (cancelPendingXRayOn) {
+                // Atomically invalidate every queued (not-yet-executed) X-ray ON command
+                // inside the queue synchronization boundary so urgent OFF leaping ahead
+                // can NEVER leave a stale ON waiting to execute after OFF succeeds!
+                ++offGeneration;
+                for (auto it = commands.begin(); it != commands.end();) {
+                    if (it->isXRayOn) {
+                        canceledOnCommands.push_back(std::move(*it));
+                        it = commands.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+            cmd.offGeneration = offGeneration;
+            if (outOffGen) {
+                *outOffGen = offGeneration;
             }
             if (urgent) {
                 urgentPending.fetch_add(1, std::memory_order_acq_rel);
@@ -112,6 +159,12 @@ struct Source::Impl {
             }
         }
         changed.notify_all();
+        // Complete canceled ON futures outside mutex so callers unblock immediately.
+        for (auto &canceled : canceledOnCommands) {
+            canceled.result.set_value(
+                failure(ErrorCode::Canceled, "requestXRayOn",
+                        "queued X-ray ON canceled by urgent X-ray OFF"));
+        }
         return fut;
     }
 
@@ -137,6 +190,7 @@ struct Source::Impl {
     }
 
     void resolveActiveMaintenance(Result res) {
+        hasMaintenanceDeadline = false;
         if (activeMaintenancePromise.has_value()) {
             auto p = std::move(*activeMaintenancePromise);
             activeMaintenancePromise.reset();
@@ -161,14 +215,23 @@ struct Source::Impl {
 
         if (newFlashover) {
             auto err = failure(ErrorCode::FlashoverLocked, "flashover",
-                               "Flashover detected; X-ray emission locked by PLC");
-            current.lastError = err;
+                               t.isLockingXray
+                                   ? "Flashover detected; X-ray emission locked by PLC"
+                                   : "Non-locking conditioning micro-arc observed during operation");
             publish(Event{EventKind::Flashover, current.state, current.maintenance, err});
-            if (current.state == State::Emitting || current.state == State::Maintenance) {
+            if (current.state == State::Emitting) {
+                current.lastError = err;
+                enterFault(err);
+                return;
+            }
+            if (current.state == State::Maintenance && t.isLockingXray) {
+                current.lastError = err;
+                (void)backend->cancelMaintenance(current.maintenance, current.telemetry);
                 enterFault(err);
                 return;
             }
             if (t.isLockingXray && current.state == State::Ready) {
+                current.lastError = err;
                 enterFault(err);
                 return;
             }
@@ -215,6 +278,7 @@ struct Source::Impl {
         if (current.state == State::Disconnected || current.state == State::Connecting) {
             return;
         }
+        lastPollTick = Clock::now();
         const auto prevMaint = current.maintenance;
         const auto prevKv = current.telemetry.actualKv;
         const auto prevUa = current.telemetry.actualCurrentMicroAmp;
@@ -226,17 +290,35 @@ struct Source::Impl {
 
         auto pollRes = backend->poll(current.device, current.telemetry, current.maintenance);
         if (!pollRes) {
+            const bool withinStaleWindow =
+                staleThreshold.count() <= 0 || lastFreshMono == Clock::time_point{} ||
+                (Clock::now() - lastFreshMono) <= staleThreshold;
+            if (isTransientComError(pollRes.nativeCode) && withinStaleWindow &&
+                ++consecutivePollErrors <= 5) {
+                return;
+            }
+            consecutivePollErrors = 0;
+            if (current.state == State::Maintenance) {
+                (void)backend->cancelMaintenance(current.maintenance, current.telemetry);
+            }
             enterFault(std::move(pollRes));
             return;
         }
+        consecutivePollErrors = 0;
         if (current.telemetry.fresh) {
-            lastFreshMono = Clock::now();
-            if (current.telemetry.updatedAtMono == Clock::time_point{}) {
+            // N5: Honor backend's actual fresh timestamp rather than blindly stamping Clock::now(),
+            // so a ComBackend grace carryover can NEVER extend lastFreshMono past staleThreshold.
+            if (current.telemetry.updatedAtMono != Clock::time_point{}) {
+                lastFreshMono = current.telemetry.updatedAtMono;
+            } else {
+                lastFreshMono = Clock::now();
                 current.telemetry.updatedAtMono = lastFreshMono;
             }
-        } else if (staleThreshold.count() > 0 && lastFreshMono != Clock::time_point{} &&
-                   (Clock::now() - lastFreshMono) > staleThreshold) {
+        }
+        if (staleThreshold.count() > 0 && lastFreshMono != Clock::time_point{} &&
+            (Clock::now() - lastFreshMono) > staleThreshold) {
             current.telemetry.fresh = false;
+            current.telemetry.xrayActualOn = std::nullopt;
         }
 
         observeTelemetryTransitions();
@@ -269,7 +351,8 @@ struct Source::Impl {
                 return;
             }
 
-            if (Clock::now() >= maintenanceDeadline) {
+            if (hasMaintenanceDeadline && Clock::now() >= maintenanceDeadline) {
+                hasMaintenanceDeadline = false;
                 (void)backend->cancelMaintenance(current.maintenance, current.telemetry);
                 auto err = failure(
                     ErrorCode::Timeout, "runMaintenance",
@@ -319,20 +402,32 @@ struct Source::Impl {
                 if (!commands.empty()) {
                     cmd.emplace(std::move(commands.front()));
                     commands.pop_front();
+                    if (cmd->isXRayOn && cmd->offGeneration != offGeneration) {
+                        // Belt-and-suspenders: never execute an ON whose offGeneration is stale.
+                        auto stale = std::move(*cmd);
+                        cmd.reset();
+                        lock.unlock();
+                        stale.result.set_value(
+                            failure(ErrorCode::Canceled, "requestXRayOn",
+                                    "stale X-ray ON canceled by urgent X-ray OFF"));
+                        continue;
+                    }
+                    if (cmd->urgent) {
+                        if (urgentPending.fetch_sub(1, std::memory_order_acq_rel) <= 1 && backend) {
+                            backend->clearInterrupt();
+                        }
+                    } else if (urgentPending.load(std::memory_order_acquire) == 0 && backend) {
+                        backend->clearInterrupt();
+                    }
                 }
             }
 
             pumpWin32Messages();
 
             try {
+                bool ranCmd = false;
                 if (cmd) {
-                    if (cmd->urgent) {
-                        if (urgentPending.fetch_sub(1, std::memory_order_acq_rel) <= 1) {
-                            backend->clearInterrupt();
-                        }
-                    } else if (urgentPending.load(std::memory_order_acquire) == 0) {
-                        backend->clearInterrupt();
-                    }
+                    ranCmd = true;
                     if (cmd->deferredPromise) {
                         // Start maintenance asynchronously so XRayOff/cancel remain responsive.
                         auto startRes = cmd->run();
@@ -364,7 +459,15 @@ struct Source::Impl {
                     }
                     cmd.reset();
                 }
-                tick();
+                const auto pollInterval =
+                    (current.device.simulated ||
+                     (current.state == State::Maintenance && hasMaintenanceDeadline))
+                        ? std::chrono::milliseconds(15)
+                        : std::chrono::milliseconds(80);
+                if (ranCmd || lastPollTick == Clock::time_point{} ||
+                    (Clock::now() - lastPollTick) >= pollInterval) {
+                    tick();
+                }
             } catch (const std::exception &ex) {
                 auto err = failure(ErrorCode::InternalError, "worker", ex.what());
                 try {
@@ -402,7 +505,10 @@ struct Source::Impl {
             }
         } catch (...) {
         }
-        // Destroy COM/SDK backend strictly on the owning STA thread before CoUninitialize.
+        // Clear callback and destroy COM/SDK backend strictly on the owning STA thread before CoUninitialize.
+        if (backend) {
+            backend->setTelemetryPublishCallback({});
+        }
         backend.reset();
 #ifdef _WIN32
         if (comOwnsInit) {
@@ -465,12 +571,21 @@ std::future<Result> Source::disconnect() {
             if (p->current.state == State::Disconnected) {
                 return Result::success();
             }
+            Result offRes = Result::success();
             if (p->current.state == State::Maintenance) {
-                (void)p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
+                auto cancelRes = p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
                 p->resolveActiveMaintenance(
                     failure(ErrorCode::Canceled, "disconnect", "canceled by disconnect"));
+                // N4: Even if cancelMaintenance() fails, ALWAYS send an independent XRayOff!
+                if (!cancelRes || !p->current.telemetry.confirmedXRayOff()) {
+                    auto forcedOff = p->backend->requestXRayOff(p->current.telemetry);
+                    offRes = !forcedOff ? forcedOff : cancelRes;
+                } else {
+                    offRes = cancelRes;
+                }
+            } else {
+                offRes = p->backend->requestXRayOff(p->current.telemetry);
             }
-            auto offRes = p->backend->requestXRayOff(p->current.telemetry);
             auto discRes = p->backend->disconnect();
             p->current.device = {};
             p->current.telemetry = {};
@@ -478,6 +593,8 @@ std::future<Result> Source::disconnect() {
             p->lastFlashoverCount = 0;
             p->lastLockingXray = false;
             p->lastFreshMono = Clock::time_point{};
+            p->lastPollTick = Clock::time_point{};
+            p->consecutivePollErrors = 0;
             if (!offRes) {
                 p->current.lastError = offRes;
                 p->setState(State::Disconnected);
@@ -486,7 +603,7 @@ std::future<Result> Source::disconnect() {
             p->setState(discRes ? State::Disconnected : State::Faulted);
             return discRes;
         },
-        false, true);
+        false, true, false, true);
 }
 
 std::future<Result> Source::query() {
@@ -532,11 +649,14 @@ std::future<Result> Source::runMaintenance(MaintenanceOptions options) {
                 return failure(ErrorCode::InvalidState, "runMaintenance",
                                "source must be Ready to start maintenance");
             }
-            if (options.timeout.count() <= 0) {
+            if (!options.noTimeout && options.timeout.count() <= 0) {
                 return failure(ErrorCode::InvalidArgument, "runMaintenance",
                                "maintenance timeout must be positive");
             }
-            p->maintenanceDeadline = Clock::now() + options.timeout;
+            p->hasMaintenanceDeadline = !options.noTimeout;
+            if (p->hasMaintenanceDeadline) {
+                p->maintenanceDeadline = Clock::now() + options.timeout;
+            }
             p->current.maintenance = {};
             p->current.maintenance.kind = options.kind;
             return p->backend->startMaintenance(options, p->current.maintenance,
@@ -552,29 +672,40 @@ std::future<Result> Source::cancelMaintenance() {
                 return Result::success();
             }
             auto res = p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
+            p->hasMaintenanceDeadline = false;
             p->current.maintenance.active = false;
             p->resolveActiveMaintenance(
                 failure(ErrorCode::Canceled, "cancelMaintenance", "maintenance canceled"));
             p->setState(res ? State::Ready : State::Faulted);
             return res;
         },
-        false, true);
+        false, true, false, true);
 }
 
 std::future<Result> Source::requestXRayOn() {
-    return impl_->submit([p = impl_.get()]() -> Result {
-        if (p->current.state != State::Ready && p->current.state != State::Emitting) {
-            return failure(ErrorCode::InvalidState, "requestXRayOn",
-                           "source must be Ready to turn X-ray ON");
-        }
-        auto res = p->backend->requestXRayOn(p->current.telemetry);
-        if (!res) {
-            return res;
-        }
-        p->current.lastError = Result::success();
-        p->setState(State::Emitting);
-        return Result::success();
-    });
+    auto enqueuedOffGen = std::make_shared<std::uint64_t>(0);
+    return impl_->submit(
+        [p = impl_.get(), enqueuedOffGen]() -> Result {
+            {
+                std::lock_guard lock(p->mutex);
+                if (p->offGeneration != *enqueuedOffGen) {
+                    return failure(ErrorCode::Canceled, "requestXRayOn",
+                                   "X-ray ON superseded by urgent X-ray OFF");
+                }
+            }
+            if (p->current.state != State::Ready && p->current.state != State::Emitting) {
+                return failure(ErrorCode::InvalidState, "requestXRayOn",
+                               "source must be Ready to turn X-ray ON");
+            }
+            auto res = p->backend->requestXRayOn(p->current.telemetry);
+            if (!res) {
+                return res;
+            }
+            p->current.lastError = Result::success();
+            p->setState(State::Emitting);
+            return Result::success();
+        },
+        false, false, true, false, enqueuedOffGen);
 }
 
 std::future<Result> Source::requestXRayOff() {
@@ -583,13 +714,22 @@ std::future<Result> Source::requestXRayOff() {
             if (p->current.state == State::Disconnected) {
                 return Result::success();
             }
+            Result res = Result::success();
             if (p->current.state == State::Maintenance) {
-                (void)p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
+                auto cancelRes = p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
                 p->resolveActiveMaintenance(
                     failure(ErrorCode::Canceled, "requestXRayOff",
                             "maintenance aborted by X-ray OFF"));
+                // N4: Never skip independent XRayOff when cancelMaintenance() fails!
+                if (!cancelRes || !p->current.telemetry.confirmedXRayOff()) {
+                    auto forcedOff = p->backend->requestXRayOff(p->current.telemetry);
+                    res = !forcedOff ? forcedOff : cancelRes;
+                } else {
+                    res = cancelRes;
+                }
+            } else {
+                res = p->backend->requestXRayOff(p->current.telemetry);
             }
-            auto res = p->backend->requestXRayOff(p->current.telemetry);
             if (!res) {
                 p->enterFault(res);
                 return res;
@@ -599,7 +739,7 @@ std::future<Result> Source::requestXRayOff() {
             }
             return Result::success();
         },
-        false, true);
+        false, true, false, true);
 }
 
 std::future<Result> Source::resetFault() {
