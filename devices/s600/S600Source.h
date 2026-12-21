@@ -50,6 +50,7 @@ public:
     std::uint64_t backendXRayOnExecutionCountForTest() const noexcept;
     std::uint64_t xrayOnSettlementCountForTest() const noexcept;
     std::uint64_t offGenerationForTest() const noexcept;
+    std::uint64_t queueEnqueueSeqForTest() const noexcept;
 
 private:
     struct Impl;

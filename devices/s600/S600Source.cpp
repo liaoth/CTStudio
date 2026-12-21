@@ -34,6 +34,7 @@ struct S600Source::Impl {
     std::condition_variable queueCv;
     std::deque<TaskItem> tasks;
     std::uint64_t offGeneration = 0;
+    std::uint64_t enqueueSeq = 0;
     bool stopping = false;
     std::thread worker;
 
@@ -117,6 +118,7 @@ struct S600Source::Impl {
             } else {
                 tasks.push_back(std::move(item));
             }
+            ++enqueueSeq;
         }
         queueCv.notify_one();
         for (auto &c : canceledOnItems) {
@@ -333,7 +335,6 @@ CommandResult S600Source::requestXRayOn(const CommandRequest &req) {
     };
     std::future<CommandResult> fut;
     auto submitNonBlocking = [&]() {
-        impl_->xrayOnRequestCount.fetch_add(1, std::memory_order_relaxed);
         fut = promise->get_future();
         {
             std::lock_guard<std::mutex> lock(impl_->queueMutex);
@@ -399,6 +400,8 @@ CommandResult S600Source::requestXRayOn(const CommandRequest &req) {
                 },
                 true,
                 impl_->offGeneration});
+            ++impl_->enqueueSeq;
+            impl_->xrayOnRequestCount.fetch_add(1, std::memory_order_relaxed);
         }
         impl_->queueCv.notify_one();
     };
@@ -434,6 +437,11 @@ std::uint64_t S600Source::xrayOnSettlementCountForTest() const noexcept {
 std::uint64_t S600Source::offGenerationForTest() const noexcept {
     std::lock_guard<std::mutex> lock(impl_->queueMutex);
     return impl_->offGeneration;
+}
+
+std::uint64_t S600Source::queueEnqueueSeqForTest() const noexcept {
+    std::lock_guard<std::mutex> lock(impl_->queueMutex);
+    return impl_->enqueueSeq;
 }
 
 void S600Source::setConfigureHookForTest(std::function<void()> hook) {

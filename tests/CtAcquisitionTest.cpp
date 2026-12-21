@@ -7441,12 +7441,19 @@ TEST(CtAcquisition, Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafe
     ASSERT_TRUE(dm.requestSwitchPair(PairId::P600_AREA, true).ok());
     ASSERT_TRUE(dm.runSourceMaintenance(SourceId::S600, SourceMaintenanceKind::StartUp).ok());
 
+    auto waitUntilEnqueued = [&](std::uint64_t targetSeq) -> bool {
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (s600.queueEnqueueSeqForTest() < targetSeq && SteadyClock::now() < dl) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return s600.queueEnqueueSeqForTest() >= targetSeq;
+    };
+
     // --- Part A: connect() -> requestXRayOn() -> disconnect() behind busy configure() ---
     {
         DeviceLease lease{};
         ASSERT_TRUE(dm.acquireLease("r13-s600-disc", SystemState::Acquiring, true, false, false, &lease).ok());
 
-        const auto enqueueBefore = s600.xrayOnRequestCountForTest();
         const auto execBefore = s600.backendXRayOnExecutionCountForTest();
 
         std::promise<void> cfgEntered;
@@ -7485,27 +7492,30 @@ TEST(CtAcquisition, Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafe
 
         ASSERT_EQ(cfgEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
 
-        // Enqueue connect() first, then requestXRayOn(), then disconnect().
+        // Enqueue connect() first (with artificial thread-start delay) and confirm via
+        // queue-locked enqueueSeq that connect() is in the queue before submitting ON.
+        const auto seqBeforeConn = s600.queueEnqueueSeqForTest();
         connFut = std::async(std::launch::async, [&s600]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
             return s600.connect();
         });
-        // Give connect() a moment to enqueue ahead of requestXRayOn(), then wait deterministically
-        // for requestXRayOn() to enqueue before issuing disconnect().
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        ASSERT_TRUE(waitUntilEnqueued(seqBeforeConn + 1));
 
+        // Enqueue requestXRayOn() (also with artificial start delay) and confirm via
+        // queue-locked enqueueSeq before issuing disconnect().
+        const auto seqBeforeOn = s600.queueEnqueueSeqForTest();
         CommandRequest onReq{dm.nextCommandId(), "S600", "r13-on", lease};
         queuedOnFut = std::async(std::launch::async, [&s600, onReq]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
             return s600.requestXRayOn(onReq);
         });
-        const auto enqDl = SteadyClock::now() + std::chrono::seconds(3);
-        while (s600.xrayOnRequestCountForTest() < enqueueBefore + 1 && SteadyClock::now() < enqDl) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        ASSERT_EQ(s600.xrayOnRequestCountForTest(), enqueueBefore + 1);
+        ASSERT_TRUE(waitUntilEnqueued(seqBeforeOn + 1));
 
+        const auto seqBeforeDisc = s600.queueEnqueueSeqForTest();
         discFut = std::async(std::launch::async, [&s600]() {
             return s600.disconnect();
         });
+        ASSERT_TRUE(waitUntilEnqueued(seqBeforeDisc + 1));
 
         // disconnect() must cancel the queued requestXRayOn() immediately before barrier release!
         const auto onWait = queuedOnFut.wait_for(std::chrono::seconds(2));
@@ -7586,20 +7596,22 @@ TEST(CtAcquisition, Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafe
 
         ASSERT_EQ(firstCfgEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
 
+        // Enqueue second configure (with artificial start delay) and confirm via queue-locked
+        // enqueueSeq that it is already queued BEFORE submitting urgent requestXRayOff().
+        const auto seqBeforeCfg2 = s600.queueEnqueueSeqForTest();
         CommandRequest cfgReq2{dm.nextCommandId(), "S600", "r13-c2", lease};
         cfgFut2 = std::async(std::launch::async, [&s600, cfgReq2]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
             return s600.configure(310.0, 750.0, cfgReq2);
         });
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        ASSERT_TRUE(waitUntilEnqueued(seqBeforeCfg2 + 1));
 
+        const auto seqBeforeOff = s600.queueEnqueueSeqForTest();
         const auto offGenBefore = s600.offGenerationForTest();
         offFut = std::async(std::launch::async, [&s600, id = dm.nextCommandId()]() {
             return s600.requestXRayOff(id);
         });
-        const auto offGenDl = SteadyClock::now() + std::chrono::seconds(2);
-        while (s600.offGenerationForTest() <= offGenBefore && SteadyClock::now() < offGenDl) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
+        ASSERT_TRUE(waitUntilEnqueued(seqBeforeOff + 1));
         ASSERT_GT(s600.offGenerationForTest(), offGenBefore);
 
         // Release first configure: urgent OFF MUST complete BEFORE second configure even finishes!
