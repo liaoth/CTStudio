@@ -208,20 +208,7 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
                                 roi = QRectF(m.points[0], m.points[1]).normalized().toAlignedRect();
                         }
                 }
-                BatchTaskHooks hooks;
-                hooks.beginTask = [this, alive = alive_](const QString &title, int pct, std::function<void()> onCancel) {
-                    return *alive ? shell_.beginTask(title, pct, std::move(onCancel)) : 0;
-                };
-                hooks.updateTask = [this, alive = alive_](int tid, int pct, const QString &detail) {
-                    if (*alive) shell_.updateTask(tid, pct, detail);
-                };
-                hooks.finishTask = [this, alive = alive_](int tid) {
-                    if (*alive) shell_.finishTask(tid);
-                };
-                hooks.openInMainWindow = [this, alive = alive_](const QString &path) {
-                    if (*alive) openFile(path);
-                };
-                showBatchStudio(shell_.window(), i, files, roi, std::move(hooks));
+                showBatchStudio(shell_.window(), i, files, roi, makeBatchTaskHooks());
             });
     }
     registerAction(context, QStringLiteral("ct.image.save"), QCoreApplication::translate("CtStudio", "Save Image"),
@@ -234,16 +221,7 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
                         shell_, QCoreApplication::translate("CtStudio", "For live acquisition preview, take a snapshot first or use \"Save As / Export\""));
                     return;
                 }
-                img->saveWorkingInteractiveAsync([this](bool saved, bool canceled, const QString &err) {
-                    if (canceled) return;
-                    if (saved) {
-                        detail::reportModuleStatus(
-                            shell_, QCoreApplication::translate("CtStudio", "Working image saved losslessly and verified"));
-                    } else if (!err.isEmpty()) {
-                        detail::reportModuleStatus(
-                            shell_, QCoreApplication::translate("CtStudio", "Failed to save image: %1").arg(err), true);
-                    }
-                });
+                saveWorkingImageWithStatus(img);
             }
         });
     registerAction(context, QStringLiteral("ct.image.save_as"), QCoreApplication::translate("CtStudio", "Save As"),

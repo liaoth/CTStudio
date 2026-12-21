@@ -7,7 +7,7 @@
 // LiveFrameBundle freeze-snapshot extraction.
 // Strictly Qt6::Core / Qt6::Gui / OpenCV only — NO QWidget, ADS, or SDK headers!
 
-#include "ImageHistoryStack.h"
+#include "imaging/ImageHistoryStack.h"
 #include "imaging/ImageBuffer.h"
 #include "io/CtImageCodec.h"
 #include "processing/MetrologyFramework.h"
