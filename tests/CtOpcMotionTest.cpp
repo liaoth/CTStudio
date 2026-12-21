@@ -972,8 +972,11 @@ TEST(OpcMotion,DisconnectDiagnosticsCapturePreCloseStateAndMarkUnavailableWithou
         ASSERT_TRUE(motion.connect().ok());
         const auto epoch=motion.snapshot().connectionEpoch;
         plc.shutdown();
-        ASSERT_TRUE(eventually([&]{return motion.snapshot().connection!=ConnectionState::Connected;},3000));
-        const auto lost=motion.snapshot();
+        MotionSnapshot lost;
+        ASSERT_TRUE(eventually([&]{
+            lost=motion.snapshot();
+            return lost.connection==ConnectionState::Disconnected && lost.reconnectPending;
+        },3000));
         EXPECT_FALSE(lost.plcSafety.motionAllowed());
         EXPECT_EQ(lost.quality,DataQuality::Unknown);
         EXPECT_FALSE(lost.axis(AxisId::TX)->stopConfirmed);
