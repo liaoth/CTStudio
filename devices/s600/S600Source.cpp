@@ -94,13 +94,13 @@ struct S600Source::Impl {
     }
 
     template <typename Fn>
-    CommandResult dispatch(Fn &&fn, bool urgentCancelPendingXRayOn = false) {
+    CommandResult dispatch(Fn &&fn, bool urgentFront = false, bool cancelPendingXRayOn = false) {
         auto pt = std::make_shared<std::packaged_task<CommandResult()>>(std::forward<Fn>(fn));
         auto fut = pt->get_future();
         std::vector<TaskItem> canceledOnItems;
         {
             std::lock_guard<std::mutex> lock(queueMutex);
-            if (urgentCancelPendingXRayOn) {
+            if (cancelPendingXRayOn) {
                 ++offGeneration;
                 for (auto it = tasks.begin(); it != tasks.end();) {
                     if (it->isXRayOn) {
@@ -110,9 +110,12 @@ struct S600Source::Impl {
                         ++it;
                     }
                 }
-                tasks.push_front(TaskItem{[pt]() { (*pt)(); }, {}, false, offGeneration});
+            }
+            TaskItem item{[pt]() { (*pt)(); }, {}, false, offGeneration};
+            if (urgentFront) {
+                tasks.push_front(std::move(item));
             } else {
-                tasks.push_back(TaskItem{[pt]() { (*pt)(); }, {}, false, offGeneration});
+                tasks.push_back(std::move(item));
             }
         }
         queueCv.notify_one();
@@ -180,7 +183,7 @@ CommandResult S600Source::disconnect() {
         impl_->snap.xrayActualOn = std::nullopt;
         impl_->snap.xrayReady = false;
         return CommandResult::success();
-    }, /*urgentCancelPendingXRayOn=*/true);
+    }, /*urgentFront=*/false, /*cancelPendingXRayOn=*/true);
 }
 
 CommandResult S600Source::configure(double kv, double microAmp,
@@ -469,7 +472,7 @@ CommandResult S600Source::requestXRayOff(std::uint64_t commandId) {
         }
         impl_->snap.xrayActualOn = false;
         return CommandResult::success(commandId);
-    }, /*urgentCancelPendingXRayOn=*/true);
+    }, /*urgentFront=*/true, /*cancelPendingXRayOn=*/true);
 }
 
 CommandResult S600Source::resetFault(const CommandRequest &req) {

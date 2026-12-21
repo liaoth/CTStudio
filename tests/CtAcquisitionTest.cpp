@@ -7189,7 +7189,7 @@ TEST(CtAcquisition, Pr10ReviewR11_P0_EmergencyOffCancelsQueuedS300XRayOnBeforeBa
     });
 
     CommandRequest cfgReq{dm.nextCommandId(), "S300", "r11-cfg", lease};
-    auto cfgFut = std::async(std::launch::async, [&]() {
+    auto cfgFut = std::async(std::launch::async, [&s300, cfgReq]() {
         return s300.configure(120.0, 100.0, cfgReq);
     });
     std::future<CommandResult> queuedOnFut;
@@ -7212,7 +7212,7 @@ TEST(CtAcquisition, Pr10ReviewR11_P0_EmergencyOffCancelsQueuedS300XRayOnBeforeBa
     // Enqueue a leased requestXRayOn() while STA is busy -> passes admission and queues in
     // xrayworx::Source::commands, but has NOT executed on the backend yet.
     CommandRequest onReq{dm.nextCommandId(), "S300", "r11-on", lease};
-    queuedOnFut = std::async(std::launch::async, [&]() {
+    queuedOnFut = std::async(std::launch::async, [&s300, onReq]() {
         return s300.requestXRayOn(onReq);
     });
     const auto enqueueDl = SteadyClock::now() + std::chrono::seconds(3);
@@ -7289,7 +7289,7 @@ TEST(CtAcquisition, Pr10ReviewR12_S600_UrgentOffCancelsQueuedAndInFlightXRayOnSi
         });
 
         CommandRequest cfgReq{dm.nextCommandId(), "S600", "r12-cfg", lease};
-        auto cfgFut = std::async(std::launch::async, [&]() {
+        auto cfgFut = std::async(std::launch::async, [&s600, cfgReq]() {
             return s600.configure(320.0, 800.0, cfgReq);
         });
         std::future<CommandResult> queuedOnFut;
@@ -7309,7 +7309,7 @@ TEST(CtAcquisition, Pr10ReviewR12_S600_UrgentOffCancelsQueuedAndInFlightXRayOnSi
         ASSERT_EQ(cfgEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
 
         CommandRequest onReq{dm.nextCommandId(), "S600", "r12-on-queued", lease};
-        queuedOnFut = std::async(std::launch::async, [&]() {
+        queuedOnFut = std::async(std::launch::async, [&s600, onReq]() {
             return s600.requestXRayOn(onReq);
         });
         const auto dl = SteadyClock::now() + std::chrono::seconds(3);
@@ -7375,7 +7375,7 @@ TEST(CtAcquisition, Pr10ReviewR12_S600_UrgentOffCancelsQueuedAndInFlightXRayOnSi
         });
 
         CommandRequest onReq{dm.nextCommandId(), "S600", "r12-on-inflight", lease};
-        auto inFlightOnFut = std::async(std::launch::async, [&]() {
+        auto inFlightOnFut = std::async(std::launch::async, [&s600, onReq]() {
             return s600.requestXRayOn(onReq);
         });
         std::future<CommandResult> estopFut;
@@ -7421,6 +7421,228 @@ TEST(CtAcquisition, Pr10ReviewR12_S600_UrgentOffCancelsQueuedAndInFlightXRayOnSi
         EXPECT_EQ(s600.xrayOnSettlementCountForTest(), settleBefore + 1);
         EXPECT_TRUE(s600.snapshot().confirmedXRayOff());
         EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
+    }
+}
+
+// ============================================================================
+// PR #10 Round 13 P2 Regression:
+// (A) S600 disconnect() cancels queued ON commands while preserving FIFO order
+//     after an earlier queued connect(), so connect()->disconnect() behind a
+//     busy configure() barrier ALWAYS ends Disconnected (and urgent OFF still
+//     preempts queued work at the front of the queue).
+// (B) Delayed async task capturing CommandRequest by value survives early scope
+//     exit cleanly when waited on by qScopeGuard.
+// ============================================================================
+TEST(CtAcquisition, Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafety) {
+    TestEnv env(5, 5);
+    auto &dm = env.rt->devices();
+    auto &s600 = env.rt->s600();
+
+    ASSERT_TRUE(dm.requestSwitchPair(PairId::P600_AREA, true).ok());
+    ASSERT_TRUE(dm.runSourceMaintenance(SourceId::S600, SourceMaintenanceKind::StartUp).ok());
+
+    // --- Part A: connect() -> requestXRayOn() -> disconnect() behind busy configure() ---
+    {
+        DeviceLease lease{};
+        ASSERT_TRUE(dm.acquireLease("r13-s600-disc", SystemState::Acquiring, true, false, false, &lease).ok());
+
+        const auto enqueueBefore = s600.xrayOnRequestCountForTest();
+        const auto execBefore = s600.backendXRayOnExecutionCountForTest();
+
+        std::promise<void> cfgEntered;
+        auto cfgEnteredFut = cfgEntered.get_future();
+        std::promise<void> releaseCfg;
+        auto releaseCfgFut = releaseCfg.get_future().share();
+        std::atomic<bool> cfgFired{false};
+        bool cfgReleased = false;
+
+        s600.setConfigureHookForTest([&]() {
+            if (!cfgFired.exchange(true)) {
+                cfgEntered.set_value();
+                releaseCfgFut.wait();
+            }
+        });
+
+        CommandRequest cfgReq{dm.nextCommandId(), "S600", "r13-cfg", lease};
+        auto cfgFut = std::async(std::launch::async, [&s600, cfgReq]() {
+            return s600.configure(320.0, 800.0, cfgReq);
+        });
+        std::future<CommandResult> connFut;
+        std::future<CommandResult> queuedOnFut;
+        std::future<CommandResult> discFut;
+
+        auto cleanup = qScopeGuard([&]() {
+            s600.setConfigureHookForTest({});
+            if (!cfgReleased) {
+                cfgReleased = true;
+                try { releaseCfg.set_value(); } catch (...) {}
+            }
+            if (discFut.valid()) (void)discFut.get();
+            if (queuedOnFut.valid()) (void)queuedOnFut.get();
+            if (connFut.valid()) (void)connFut.get();
+            if (cfgFut.valid()) (void)cfgFut.get();
+        });
+
+        ASSERT_EQ(cfgEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+        // Enqueue connect() first, then requestXRayOn(), then disconnect().
+        connFut = std::async(std::launch::async, [&s600]() {
+            return s600.connect();
+        });
+        // Give connect() a moment to enqueue ahead of requestXRayOn(), then wait deterministically
+        // for requestXRayOn() to enqueue before issuing disconnect().
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+        CommandRequest onReq{dm.nextCommandId(), "S600", "r13-on", lease};
+        queuedOnFut = std::async(std::launch::async, [&s600, onReq]() {
+            return s600.requestXRayOn(onReq);
+        });
+        const auto enqDl = SteadyClock::now() + std::chrono::seconds(3);
+        while (s600.xrayOnRequestCountForTest() < enqueueBefore + 1 && SteadyClock::now() < enqDl) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_EQ(s600.xrayOnRequestCountForTest(), enqueueBefore + 1);
+
+        discFut = std::async(std::launch::async, [&s600]() {
+            return s600.disconnect();
+        });
+
+        // disconnect() must cancel the queued requestXRayOn() immediately before barrier release!
+        const auto onWait = queuedOnFut.wait_for(std::chrono::seconds(2));
+        EXPECT_EQ(onWait, std::future_status::ready);
+
+        s600.setConfigureHookForTest({});
+        cfgReleased = true;
+        releaseCfg.set_value();
+
+        ASSERT_EQ(cfgFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        EXPECT_TRUE(cfgFut.get().ok());
+        ASSERT_EQ(connFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        EXPECT_TRUE(connFut.get().ok());
+        ASSERT_EQ(discFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        EXPECT_TRUE(discFut.get().ok());
+        ASSERT_EQ(onWait, std::future_status::ready);
+        const auto onRes = queuedOnFut.get();
+        EXPECT_FALSE(onRes.ok());
+        EXPECT_EQ(onRes.error.category, ErrorCategory::Canceled);
+
+        // Final state after draining queue MUST be Disconnected (not stale Connected)!
+        EXPECT_EQ(s600.snapshot().connection, ConnectionState::Disconnected);
+        EXPECT_EQ(s600.backendXRayOnExecutionCountForTest(), execBefore);
+        dm.releaseLease(lease.leaseId, SystemState::Idle);
+    }
+
+    // Reconnect and verify urgent requestXRayOff() STILL runs ahead of queued normal commands!
+    ASSERT_TRUE(s600.connect().ok());
+    ASSERT_TRUE(dm.runSourceMaintenance(SourceId::S600, SourceMaintenanceKind::StartUp).ok());
+    {
+        DeviceLease lease{};
+        ASSERT_TRUE(dm.acquireLease("r13-s600-urgent-off", SystemState::Acquiring, true, false, false, &lease).ok());
+
+        std::promise<void> firstCfgEntered;
+        auto firstCfgEnteredFut = firstCfgEntered.get_future();
+        std::promise<void> releaseFirstCfg;
+        auto releaseFirstCfgFut = releaseFirstCfg.get_future().share();
+        std::promise<void> secondCfgEntered;
+        auto secondCfgEnteredFut = secondCfgEntered.get_future();
+        std::promise<void> releaseSecondCfg;
+        auto releaseSecondCfgFut = releaseSecondCfg.get_future().share();
+        std::atomic<int> cfgCallIdx{0};
+        bool firstReleased = false;
+        bool secondReleased = false;
+
+        s600.setConfigureHookForTest([&]() {
+            const int idx = cfgCallIdx.fetch_add(1);
+            if (idx == 0) {
+                firstCfgEntered.set_value();
+                releaseFirstCfgFut.wait();
+            } else if (idx == 1) {
+                secondCfgEntered.set_value();
+                releaseSecondCfgFut.wait();
+            }
+        });
+
+        CommandRequest cfgReq1{dm.nextCommandId(), "S600", "r13-c1", lease};
+        auto cfgFut1 = std::async(std::launch::async, [&s600, cfgReq1]() {
+            return s600.configure(320.0, 800.0, cfgReq1);
+        });
+        std::future<CommandResult> cfgFut2;
+        std::future<CommandResult> offFut;
+
+        auto cleanup = qScopeGuard([&]() {
+            s600.setConfigureHookForTest({});
+            if (!firstReleased) {
+                firstReleased = true;
+                try { releaseFirstCfg.set_value(); } catch (...) {}
+            }
+            if (!secondReleased) {
+                secondReleased = true;
+                try { releaseSecondCfg.set_value(); } catch (...) {}
+            }
+            if (offFut.valid()) (void)offFut.get();
+            if (cfgFut2.valid()) (void)cfgFut2.get();
+            if (cfgFut1.valid()) (void)cfgFut1.get();
+        });
+
+        ASSERT_EQ(firstCfgEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+        CommandRequest cfgReq2{dm.nextCommandId(), "S600", "r13-c2", lease};
+        cfgFut2 = std::async(std::launch::async, [&s600, cfgReq2]() {
+            return s600.configure(310.0, 750.0, cfgReq2);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+        const auto offGenBefore = s600.offGenerationForTest();
+        offFut = std::async(std::launch::async, [&s600, id = dm.nextCommandId()]() {
+            return s600.requestXRayOff(id);
+        });
+        const auto offGenDl = SteadyClock::now() + std::chrono::seconds(2);
+        while (s600.offGenerationForTest() <= offGenBefore && SteadyClock::now() < offGenDl) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_GT(s600.offGenerationForTest(), offGenBefore);
+
+        // Release first configure: urgent OFF MUST complete BEFORE second configure even finishes!
+        firstReleased = true;
+        releaseFirstCfg.set_value();
+        ASSERT_EQ(offFut.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        EXPECT_TRUE(offFut.get().ok());
+        EXPECT_EQ(secondCfgEnteredFut.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+        s600.setConfigureHookForTest({});
+        secondReleased = true;
+        releaseSecondCfg.set_value();
+        ASSERT_EQ(cfgFut1.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        EXPECT_TRUE(cfgFut1.get().ok());
+        ASSERT_EQ(cfgFut2.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        EXPECT_TRUE(cfgFut2.get().ok());
+        dm.releaseLease(lease.leaseId, SystemState::Idle);
+    }
+
+    // --- Part B: Delayed async task capturing CommandRequest by value survives early scope exit ---
+    {
+        std::atomic<bool> delayedTaskCompleted{false};
+        {
+            std::future<CommandResult> delayedFut;
+            auto cleanup = qScopeGuard([&]() {
+                if (delayedFut.valid()) {
+                    const auto r = delayedFut.get();
+                    EXPECT_FALSE(r.ok());
+                }
+            });
+            // Declare onReq AFTER cleanup, just like the early-exit timeout scenario:
+            // capturing onReq by value guarantees safe lifetime even when scope exits before start.
+            CommandRequest onReq{dm.nextCommandId(), "S600", "r13-delayed-on", DeviceLease{}};
+            delayedFut = std::async(std::launch::async, [&s600, onReq, &delayedTaskCompleted]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                auto r = s600.requestXRayOn(onReq);
+                delayedTaskCompleted.store(true, std::memory_order_release);
+                return r;
+            });
+            // Early exit from inner scope BEFORE delayed task finishes; onReq is destroyed before
+            // cleanup runs delayedFut.get(), proving value-capture avoids dangling references.
+        }
+        EXPECT_TRUE(delayedTaskCompleted.load(std::memory_order_acquire));
     }
 }
 
