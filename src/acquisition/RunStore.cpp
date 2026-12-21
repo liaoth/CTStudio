@@ -1,3 +1,4 @@
+#include "AcquisitionDatabase.h"
 #include "RunStore.h"
 
 #include <QCryptographicHash>
@@ -74,15 +75,6 @@ QJsonObject correctionJson(const CorrectionState &c) {
         {QStringLiteral("hardwareDefect"), c.hardwareDefect},
         {QStringLiteral("hostDarkSubtracted"), c.hostDarkSubtracted},
         {QStringLiteral("hostGainNormalized"), c.hostGainNormalized}};
-}
-
-const char *triggerModeName(TriggerMode mode) noexcept {
-    switch (mode) {
-    case TriggerMode::FreeRunning: return "FreeRunning";
-    case TriggerMode::SoftwareHandshake: return "SoftwareHandshake";
-    case TriggerMode::ExternalHardware: return "ExternalHardware";
-    }
-    return "FreeRunning";
 }
 
 bool isSafeRelativeFileName(const QString &name) {
@@ -436,60 +428,9 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
     };
 
     // R12: Complete versioned recipe.json serialization covering all active scan fields
-    QJsonArray explicitAnglesArr;
-    for (double a : frozenRecipe.explicitAnglesDeg) explicitAnglesArr.append(a);
-    QJsonArray slicePosArr;
-    for (double z : frozenRecipe.slicePositionsMm) slicePosArr.append(z);
-    QJsonObject lineTrajObj{
-        {QStringLiteral("trajectoryVersion"),
-         QString::fromStdString(frozenRecipe.lineTrajectory.trajectoryVersion)},
-        {QStringLiteral("szStartMm"), frozenRecipe.lineTrajectory.szStartMm},
-        {QStringLiteral("szEndMm"), frozenRecipe.lineTrajectory.szEndMm},
-        {QStringLiteral("dzStartMm"), frozenRecipe.lineTrajectory.dzStartMm},
-        {QStringLiteral("dzEndMm"), frozenRecipe.lineTrajectory.dzEndMm},
-        {QStringLiteral("validSzStartMm"), frozenRecipe.lineTrajectory.validSzStartMm},
-        {QStringLiteral("validSzEndMm"), frozenRecipe.lineTrajectory.validSzEndMm},
-        {QStringLiteral("velocityMmPerSec"), frozenRecipe.lineTrajectory.velocityMmPerSec},
-        {QStringLiteral("accelerationMmPerSec2"), frozenRecipe.lineTrajectory.accelerationMmPerSec2},
-        {QStringLiteral("maxSyncErrorMm"), frozenRecipe.lineTrajectory.maxSyncErrorMm},
-        {QStringLiteral("triggerPitchMm"), frozenRecipe.lineTrajectory.triggerPitchMm}};
-
-    QJsonObject recipeObj{
-        {QStringLiteral("formatVersion"), 2},
-        {QStringLiteral("recipeId"), QString::fromStdString(frozenRecipe.recipeId)},
-        {QStringLiteral("recipeVersion"), static_cast<qint64>(frozenRecipe.recipeVersion)},
-        {QStringLiteral("approvedBy"), QString::fromStdString(frozenRecipe.approvedBy)},
-        {QStringLiteral("name"), QString::fromStdString(frozenRecipe.name)},
-        {QStringLiteral("pair"), QString::fromLatin1(toString(frozenRecipe.pair))},
-        {QStringLiteral("kind"), QString::fromLatin1(toString(frozenRecipe.kind))},
-        {QStringLiteral("tubeKv"), frozenRecipe.tubeKv},
-        {QStringLiteral("tubeMicroAmp"), frozenRecipe.tubeMicroAmp},
-        {QStringLiteral("focalSpot"), QString::fromLatin1(toString(frozenRecipe.focalSpot))},
-        {QStringLiteral("filterSlot"), frozenRecipe.filterSlot},
-        {QStringLiteral("collimatorHorizMm"), frozenRecipe.collimatorHorizMm},
-        {QStringLiteral("collimatorVertMm"), frozenRecipe.collimatorVertMm},
-        {QStringLiteral("detectorModeId"), frozenRecipe.detectorModeId},
-        {QStringLiteral("rateHz"), frozenRecipe.rateHz},
-        {QStringLiteral("trigger"), QString::fromLatin1(triggerModeName(frozenRecipe.trigger))},
-        {QStringLiteral("frameCount"), static_cast<qint64>(frozenRecipe.frameCount)},
-        {QStringLiteral("averageFrames"), static_cast<qint64>(frozenRecipe.averageFrames)},
-        {QStringLiteral("savePreviewData"), frozenRecipe.savePreviewData},
-        {QStringLiteral("lineTrajectory"), lineTrajObj},
-        {QStringLiteral("objectSamplePitchMm"), frozenRecipe.objectSamplePitchMm},
-        {QStringLiteral("stitchReverseDirection"), frozenRecipe.stitchReverseDirection},
-        {QStringLiteral("startAngleDeg"), frozenRecipe.startAngleDeg},
-        {QStringLiteral("scanSpanDeg"), frozenRecipe.scanSpanDeg},
-        {QStringLiteral("projectionCount"), static_cast<qint64>(frozenRecipe.projectionCount)},
-        {QStringLiteral("rotationDirection"), frozenRecipe.rotationDirection},
-        {QStringLiteral("framesPerProjection"), static_cast<qint64>(frozenRecipe.framesPerProjection)},
-        {QStringLiteral("settleTimeMs"), frozenRecipe.settleTimeMs},
-        {QStringLiteral("discardFrames"), static_cast<qint64>(frozenRecipe.discardFrames)},
-        {QStringLiteral("detectorOffsetXMm"), frozenRecipe.detectorOffsetXMm},
-        {QStringLiteral("keepXRayOnBetweenSteps"), frozenRecipe.keepXRayOnBetweenSteps},
-        {QStringLiteral("continuousAngularVelDegPerSec"), frozenRecipe.continuousAngularVelDegPerSec},
-        {QStringLiteral("explicitAnglesDeg"), explicitAnglesArr},
-        {QStringLiteral("slicePositionsMm"), slicePosArr},
-        {QStringLiteral("linesPerAngle"), static_cast<qint64>(frozenRecipe.linesPerAngle)}};
+    // (including universal areaRoi, prePositioning, and scanPattern via canonical serializer).
+    QJsonObject recipeObj = recipeToJson(frozenRecipe, /*includeFormatVersion=*/true);
+    recipeObj.remove(QStringLiteral("projectRoot"));
 
     QJsonObject devicesObj{
         {QStringLiteral("formatVersion"), 1},

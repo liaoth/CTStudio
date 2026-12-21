@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # QWindowKit uses Qt private headers; this must be set before find_package.
 set(QT_FIND_PRIVATE_MODULES ON)
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg OpenGL OpenGLWidgets LinguistTools)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg Sql OpenGL OpenGLWidgets LinguistTools)
 qt_standard_project_setup()
 
 # OpenCV 4.12 (core, imgproc, photo, ximgproc, xphoto, features2d, calib3d, video, stitching),
@@ -306,10 +306,20 @@ add_library(ct_acquisition_core STATIC
     src/acquisition/AlarmAuditService.h
     src/acquisition/CalibrationCatalog.cpp
     src/acquisition/CalibrationCatalog.h
+    src/acquisition/AcquisitionDatabase.cpp
+    src/acquisition/ScanRecipeJson.cpp
+    src/acquisition/AcquisitionDatabase.h
     src/acquisition/RunStore.cpp
     src/acquisition/RunStore.h
+    src/acquisition/DeviceManagerInternal.h
     src/acquisition/DeviceManager.cpp
+    src/acquisition/DeviceManagerDevices.cpp
+    src/acquisition/DeviceManagerMotion.cpp
+    src/acquisition/DeviceManagerSafety.cpp
     src/acquisition/DeviceManager.h
+    src/acquisition/AcquisitionServiceInternal.h
+    src/acquisition/AcquisitionRecipeCatalog.cpp
+    src/acquisition/AcquisitionWorkflows.cpp
     src/acquisition/AcquisitionService.cpp
     src/acquisition/AcquisitionService.h
     src/acquisition/AcquisitionRuntime.cpp
@@ -331,6 +341,7 @@ target_link_libraries(ct_acquisition_core PUBLIC
     ct_adapter_motion
     ct_adapter_safety
     PRIVATE ct_image_io
+    Qt6::Sql
     ZLIB::ZLIB
     $<$<BOOL:${WIN32}>:DbgHelp>)
 ct_enable_utf8(ct_acquisition_core)
@@ -547,9 +558,15 @@ if(WIN32 AND TARGET open62541::open62541)
     endif()
 endif()
 
+set(_ct_qt_sql_dll_arg "-DCT_QT_SQL_DLL=$<TARGET_FILE:Qt6::Sql>")
+set(_ct_qt_sqldrivers_arg "")
+if(TARGET Qt6::QSQLiteDriverPlugin)
+    set(_ct_qt_sqldrivers_arg "-DCT_QT_SQLITE_PLUGIN=$<TARGET_FILE:Qt6::QSQLiteDriverPlugin>")
+endif()
+
 set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
 file(WRITE "${_ct_dll_manifest}"
-    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
+    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nQT_SQL=${Qt6Sql_DIR}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND "${CMAKE_COMMAND}"
             "-DCT_OUT_DIR=${CMAKE_BINARY_DIR}"
@@ -559,6 +576,8 @@ add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
             "-DCT_ZLIB_DLL=${_ct_zlib_dll_active}"
             "-DCT_VCPKG_BIN_DIR=${_ct_vcpkg_bin_active}"
             ${_ct_open62541_dll_arg}
+            ${_ct_qt_sql_dll_arg}
+            ${_ct_qt_sqldrivers_arg}
             ${_ct_qt_test_dll_arg}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyRuntimeDlls.cmake"
     COMMAND ${CMAKE_COMMAND} -E touch "${CT_RUNTIME_DLL_STAMP}"
@@ -847,7 +866,12 @@ if(BUILD_TESTING)
     add_test(NAME CtMigration COMMAND CtMigrationTest)
     set_tests_properties(CtMigration PROPERTIES TIMEOUT 120)
 
-    add_executable(CtAcquisitionTest tests/CtAcquisitionTest.cpp)
+    add_executable(CtAcquisitionTest
+        tests/CtAcquisitionTestHarness.h
+        tests/CtAcquisitionTest.cpp
+        tests/CtAcquisitionDeviceAndRbacTest.cpp
+        tests/CtAcquisitionSafetyAuditTest.cpp
+        tests/CtRecipeRepositoryTest.cpp)
     add_executable(CtOpcMotionTest tests/CtOpcMotionTest.cpp tests/CtOpcMotionTlsTest.cpp)
     target_link_libraries(CtOpcMotionTest PRIVATE ct_application_modules GTest::gtest Qt6::Widgets Qt6::Test)
     add_dependencies(CtOpcMotionTest ct_opencv_dlls)

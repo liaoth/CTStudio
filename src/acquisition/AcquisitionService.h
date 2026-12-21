@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AcquisitionDatabase.h"
 #include "AlarmAuditService.h"
 #include "CalibrationCatalog.h"
 #include "DeviceManager.h"
@@ -99,6 +100,10 @@ public:
     void setBeforeRunFinalizeHookForTest(std::function<void()> hook);
     void setStateChangedCallback(std::function<void()> cb);
     AutoExposureSession &autoExposure();
+    RecipeRepository &recipeRepository();
+    const RecipeRepository &recipeRepository() const;
+    RunIndexStore &runIndexStore();
+    const RunIndexStore &runIndexStore() const;
 
 private:
     CommandResult startRunImpl(const ScanRecipe &, std::string *, bool live, CaptureOptions output = {});

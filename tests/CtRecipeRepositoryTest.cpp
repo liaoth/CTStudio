@@ -1,0 +1,329 @@
+#include "CtAcquisitionTestHarness.h"
+
+#include "acquisition/AcquisitionDatabase.h"
+
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+#include <cmath>
+
+namespace {
+
+using namespace ct::acq;
+using namespace ct_acq_test;
+
+TEST(CtAcquisition, Pr3_AreaScanRoiAppliedAcrossAllAreaWorkflowsAndUpdatesGeometry) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    auto &acq = env.rt->acquisition();
+
+    // 1. Out-of-bounds, invalid, and Line-scan ROI must be rejected in validateRecipe()
+    {
+        ScanRecipe invalidRoi;
+        invalidRoi.pair = PairId::P300_AREA;
+        invalidRoi.kind = ScanKind::AreaDR;
+        invalidRoi.areaRoi = AreaScanRoi{true, -1, 0, 64, 64};
+        EXPECT_FALSE(acq.validateRecipe(invalidRoi).passed);
+
+        ScanRecipe oobRoi = invalidRoi;
+        oobRoi.areaRoi = AreaScanRoi{true, 40, 30, 32, 24}; // Sim D4343 mode 0 is 64x48
+        EXPECT_FALSE(acq.validateRecipe(oobRoi).passed);
+
+        ScanRecipe lineRoi;
+        lineRoi.pair = PairId::P300_LINE;
+        lineRoi.kind = ScanKind::LineDR;
+        lineRoi.areaRoi = AreaScanRoi{true, 0, 0, 32, 24};
+        EXPECT_FALSE(acq.validateRecipe(lineRoi).passed);
+    }
+
+    // 2. Estimated bytes must reflect cropped ROI rather than full detector frame (64x48)
+    ScanRecipe fullDr;
+    fullDr.pair = PairId::P300_AREA;
+    fullDr.kind = ScanKind::AreaDR;
+    fullDr.frameCount = 2;
+    fullDr.averageFrames = 2;
+    const auto fullPre = acq.validateRecipe(fullDr);
+    ASSERT_TRUE(fullPre.passed);
+
+    ScanRecipe roiDr = fullDr;
+    roiDr.name = "ROI Area DR";
+    roiDr.areaRoi = AreaScanRoi{true, 8, 6, 36, 28}; // Asymmetric off-center ROI within 64x48
+    const auto roiPre = acq.validateRecipe(roiDr);
+    ASSERT_TRUE(roiPre.passed);
+    EXPECT_LT(roiPre.estimatedBytes, fullPre.estimatedBytes);
+    EXPECT_EQ(roiPre.estimatedBytes, 4ULL * 36ULL * 28ULL * sizeof(std::uint16_t));
+
+    // 3. AreaPreview with ROI -> preview packet has cropped dimensions & valid imageMap
+    {
+        ScanRecipe prev;
+        prev.pair = PairId::P300_AREA;
+        prev.kind = ScanKind::AreaPreview;
+        prev.frameCount = 2;
+        prev.areaRoi = AreaScanRoi{true, 10, 4, 32, 24};
+        ASSERT_TRUE(acq.startRun(prev).ok());
+        const auto sum = acq.waitForCurrentRun();
+        EXPECT_EQ(sum.state, RunState::Completed);
+        const auto pkt = acq.takeLatestPreview();
+        ASSERT_TRUE(pkt.has_value());
+        EXPECT_EQ(pkt->width, 32);
+        EXPECT_EQ(pkt->height, 24);
+        EXPECT_EQ(pkt->pixels->size(), 32u * 24u);
+        EXPECT_TRUE(pkt->imageMap.valid());
+        EXPECT_EQ(pkt->imageMap.x, 10);
+        EXPECT_EQ(pkt->imageMap.y, 4);
+        EXPECT_EQ(pkt->imageMap.w, 32);
+        EXPECT_EQ(pkt->imageMap.h, 24);
+    }
+
+    // 4. AreaDR with ROI -> persisted frames, averaged artifact & recipe.json carry ROI
+    {
+        ASSERT_TRUE(acq.startRun(roiDr).ok());
+        const auto sum = acq.waitForCurrentRun();
+        EXPECT_EQ(sum.state, RunState::Completed);
+        const auto recipeJson = readJsonFile(sum.runDirectory / L"recipe.json");
+        const auto roiObj = recipeJson.value(QStringLiteral("areaRoi")).toObject();
+        EXPECT_TRUE(roiObj.value(QStringLiteral("enabled")).toBool());
+        EXPECT_EQ(roiObj.value(QStringLiteral("x")).toInt(), 8);
+        EXPECT_EQ(roiObj.value(QStringLiteral("y")).toInt(), 6);
+        EXPECT_EQ(roiObj.value(QStringLiteral("width")).toInt(), 36);
+        EXPECT_EQ(roiObj.value(QStringLiteral("height")).toInt(), 28);
+
+        const auto derivedMeta = readJsonFile(sum.runDirectory / L"derived" / L"averaged-dr.json");
+        EXPECT_EQ(derivedMeta.value(QStringLiteral("width")).toInt(), 36);
+        EXPECT_EQ(derivedMeta.value(QStringLiteral("height")).toInt(), 28);
+    }
+
+    // 5. AreaStepCT with asymmetric ROI + CaptureOptions export -> VG geometry reflects cropCenterOffsetMm!
+    {
+        CaptureOptions cap;
+        cap.root = env.tempDir.path() + QStringLiteral("/capture_roi_ct");
+        cap.ct = QStringLiteral("tif");
+        cap.dr = QStringLiteral("tif");
+        cap.part = QStringLiteral("RoiStepCt");
+        ASSERT_TRUE(cap.prepare());
+
+        ScanRecipe ct;
+        ct.pair = PairId::P300_AREA;
+        ct.kind = ScanKind::AreaStepCT;
+        ct.name = "ROI Step CT";
+        ct.projectionCount = 3;
+        ct.framesPerProjection = 1;
+        ct.scanSpanDeg = 180.0;
+        ct.settleTimeMs = 1;
+        ct.areaRoi = AreaScanRoi{true, 12, 6, 36, 30}; // Asymmetric off-center within 64x48
+        ASSERT_TRUE(acq.startSavedRun(ct, cap).ok());
+        const auto sum = acq.waitForCurrentRun();
+        EXPECT_EQ(sum.state, RunState::Completed) << sum.terminationReason;
+        ASSERT_TRUE(waitSaveIdle());
+
+        const auto acqJson = readJsonFile(sum.runDirectory / L"Acquisition.json");
+        EXPECT_EQ(acqJson.value(QStringLiteral("width")).toInt(), 36);
+        EXPECT_EQ(acqJson.value(QStringLiteral("height")).toInt(), 30);
+        const auto detImg = acqJson.value(QStringLiteral("detectorImage")).toObject();
+        const auto roiArr = detImg.value(QStringLiteral("roi")).toArray();
+        ASSERT_EQ(roiArr.size(), 4);
+        EXPECT_EQ(roiArr[0].toInt(), 12);
+        EXPECT_EQ(roiArr[1].toInt(), 6);
+        EXPECT_EQ(roiArr[2].toInt(), 36);
+        EXPECT_EQ(roiArr[3].toInt(), 30);
+
+        const auto vgRoot = readJsonFile(sum.runDirectory / L"VG_Reconstruction.json");
+        const auto vgJson = vgRoot.value(QStringLiteral("geometry")).toObject();
+        const auto detPix = vgJson.value(QStringLiteral("detectorPixel")).toArray();
+        ASSERT_EQ(detPix.size(), 2);
+        EXPECT_EQ(detPix[0].toInt(), 36);
+        EXPECT_EQ(detPix[1].toInt(), 30);
+        const auto offsetArr = vgJson.value(QStringLiteral("detectorOffset")).toArray();
+        ASSERT_EQ(offsetArr.size(), 2);
+        // Asymmetric ROI shifts crop center away from detector principal point -> non-zero offset!
+        EXPECT_GT(std::abs(offsetArr[0].toDouble()) + std::abs(offsetArr[1].toDouble()), 1e-4);
+    }
+
+    // 6. AreaContinuousCT with ROI -> cropped fly-scan projections succeed
+    {
+        ScanRecipe cont;
+        cont.pair = PairId::P300_AREA;
+        cont.kind = ScanKind::AreaContinuousCT;
+        cont.name = "ROI Continuous CT";
+        cont.projectionCount = 4;
+        cont.scanSpanDeg = 90.0;
+        cont.continuousAngularVelDegPerSec = 30.0;
+        cont.areaRoi = AreaScanRoi{true, 4, 4, 40, 28};
+        ASSERT_TRUE(acq.startRun(cont).ok());
+        const auto sum = acq.waitForCurrentRun();
+        EXPECT_EQ(sum.state, RunState::Completed) << sum.terminationReason;
+        const auto pkt = acq.takeLatestPreview();
+        ASSERT_TRUE(pkt.has_value());
+        EXPECT_EQ(pkt->width, 40);
+        EXPECT_EQ(pkt->height, 28);
+    }
+}
+
+TEST(CtAcquisition, Pr3_PreScanPositioningMovesAxesBeforeGeometryFreezeAndRejectsInvalid) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    auto &acq = env.rt->acquisition();
+
+    // Invalid pre-positioning speed must be blocked in validateRecipe()
+    {
+        ScanRecipe bad;
+        bad.pair = PairId::P300_AREA;
+        bad.kind = ScanKind::AreaDR;
+        bad.prePositioning.enabled = true;
+        bad.prePositioning.axisTargets.push_back(PreScanAxisTarget{AxisId::TX, 15.0, 0.0});
+        EXPECT_FALSE(acq.validateRecipe(bad).passed);
+    }
+
+    // Valid pre-positioning moves TX and TY before scan and freezes new SOD in geometry.json
+    ScanRecipe r;
+    r.pair = PairId::P300_AREA;
+    r.kind = ScanKind::AreaDR;
+    r.name = "Multi-Station Positioned DR";
+    r.frameCount = 2;
+    r.averageFrames = 1;
+    r.prePositioning.enabled = true;
+    r.prePositioning.axisTargets = {
+        PreScanAxisTarget{AxisId::TX, 25.0, 20.0},
+        PreScanAxisTarget{AxisId::TY, 240.0, 20.0},
+    };
+    ASSERT_TRUE(acq.validateRecipe(r).passed);
+    ASSERT_TRUE(acq.startRun(r).ok());
+    const auto sum = acq.waitForCurrentRun();
+    EXPECT_EQ(sum.state, RunState::Completed) << sum.terminationReason;
+
+    const auto motSnap = env.rt->devices().motion()->snapshot();
+    ASSERT_NE(motSnap.axis(AxisId::TX), nullptr);
+    ASSERT_NE(motSnap.axis(AxisId::TY), nullptr);
+    EXPECT_NEAR(motSnap.axis(AxisId::TX)->position, 25.0, 0.5);
+    EXPECT_NEAR(motSnap.axis(AxisId::TY)->position, 240.0, 0.5);
+
+    const auto geomJson = readJsonFile(sum.runDirectory / L"geometry.json");
+    EXPECT_NEAR(geomJson.value(QStringLiteral("sodMm")).toDouble(), 240.0, 0.5);
+}
+
+TEST(CtAcquisition, Pr3_SqliteRecipeRepositoryAndRunIndexStorePersistence) {
+    TestEnv env;
+    env.homeRequiredAxes();
+    auto &acq = env.rt->acquisition();
+    auto &repo = acq.recipeRepository();
+    auto &idx = acq.runIndexStore();
+
+    ASSERT_TRUE(repo.isOpen());
+    ASSERT_TRUE(idx.isOpen());
+    EXPECT_TRUE(std::filesystem::exists(repo.databasePath()));
+
+    // 1. Template CRUD with layered AreaScanRoi, PreScanPositioning & CtScanPattern
+    RecipeTemplateRecord tmpl;
+    tmpl.templateId = "tmpl.pcb.offset_roi";
+    tmpl.name = "PCB Offset ROI CT";
+    tmpl.category = "PCB";
+    tmpl.notes = "Strip air border and use offset detector";
+    tmpl.recipe.recipeId = "recipe.pcb.offset_roi";
+    tmpl.recipe.name = tmpl.name;
+    tmpl.recipe.pair = PairId::P300_AREA;
+    tmpl.recipe.kind = ScanKind::AreaStepCT;
+    tmpl.recipe.scanPattern = CtScanPattern::OffsetDetector;
+    tmpl.recipe.areaRoi = AreaScanRoi{true, 16, 32, 160, 128};
+    tmpl.recipe.prePositioning.enabled = true;
+    tmpl.recipe.prePositioning.axisTargets = {PreScanAxisTarget{AxisId::TX, 12.5, 10.0}};
+    tmpl.recipe.templateCategory = tmpl.category;
+    tmpl.recipe.notes = tmpl.notes;
+
+    std::string err;
+    ASSERT_TRUE(repo.saveTemplate(tmpl, &err)) << err;
+    const auto loadedTmpl = repo.findTemplate(tmpl.templateId);
+    ASSERT_TRUE(loadedTmpl.has_value());
+    EXPECT_EQ(loadedTmpl->recipe.scanPattern, CtScanPattern::OffsetDetector);
+    EXPECT_EQ(loadedTmpl->recipe.areaRoi, tmpl.recipe.areaRoi);
+    EXPECT_TRUE(loadedTmpl->recipe.prePositioning.enabled);
+    ASSERT_EQ(loadedTmpl->recipe.prePositioning.axisTargets.size(), 1u);
+    EXPECT_DOUBLE_EQ(loadedTmpl->recipe.prePositioning.axisTargets[0].targetPos, 12.5);
+    EXPECT_EQ(repo.listTemplates(PairId::P300_AREA, "PCB").size(), 1u);
+
+    // 2. Immutable approved recipe version history (v1 -> v2 -> v3 all retained in SQLite!)
+    ScanRecipe v1, v2, v3;
+    ScanRecipe draft = tmpl.recipe;
+    draft.recipeId = "approved.pcb.roi_history";
+    draft.tubeKv = 110.0;
+    ASSERT_TRUE(acq.approveRecipe(draft, &v1).ok());
+    draft.tubeKv = 120.0;
+    ASSERT_TRUE(acq.approveRecipe(draft, &v2).ok());
+    draft.tubeKv = 130.0;
+    ASSERT_TRUE(acq.approveRecipe(draft, &v3).ok());
+
+    const auto versions = repo.listApprovedVersions("approved.pcb.roi_history");
+    ASSERT_EQ(versions.size(), 3u);
+    EXPECT_EQ(versions[0].recipeVersion, 1u);
+    EXPECT_DOUBLE_EQ(versions[0].tubeKv, 110.0);
+    EXPECT_EQ(versions[1].recipeVersion, 2u);
+    EXPECT_DOUBLE_EQ(versions[1].tubeKv, 120.0);
+    EXPECT_EQ(versions[2].recipeVersion, 3u);
+    EXPECT_DOUBLE_EQ(versions[2].tubeKv, 130.0);
+
+    // Approved versions are immutable: attempting to overwrite v2 with altered parameters must fail
+    ScanRecipe tamperedV2 = v2;
+    tamperedV2.tubeKv = 125.0;
+    std::string immutErr;
+    EXPECT_FALSE(repo.recordApprovedVersion(tamperedV2, &immutErr));
+    EXPECT_FALSE(immutErr.empty());
+    // Recording the exact same v2 again is idempotent
+    EXPECT_TRUE(repo.recordApprovedVersion(v2, &immutErr)) << immutErr;
+    // Restore v3 as latest
+    EXPECT_TRUE(repo.recordApprovedVersion(v3, &immutErr)) << immutErr;
+
+    // 3. Multi-station scan queue persistence
+    ScanQueueItem q1;
+    q1.queueId = "q-station-1";
+    q1.position = 1;
+    q1.stationLabel = "Station A";
+    q1.recipe = v3;
+    q1.status = ScanQueueItemStatus::Pending;
+    ASSERT_TRUE(repo.enqueueScanItem(q1, &err)) << err;
+    ASSERT_TRUE(repo.updateScanQueueStatus("q-station-1", ScanQueueItemStatus::Completed, "run-demo-1", &err)) << err;
+    const auto doneItems = repo.listScanQueue(ScanQueueItemStatus::Completed);
+    ASSERT_EQ(doneItems.size(), 1u);
+    EXPECT_EQ(doneItems[0].runId, "run-demo-1");
+    EXPECT_EQ(doneItems[0].stationLabel, "Station A");
+    ASSERT_TRUE(repo.removeScanQueueItem("q-station-1", &err)) << err;
+    EXPECT_TRUE(repo.listScanQueue().empty());
+
+    // 4. Executed run is indexed in ctstudio.db AND runs/<runId>/ remains self-contained
+    ScanRecipe runRecipe;
+    runRecipe.recipeId = "approved.pcb.dr_index";
+    runRecipe.name = "Indexed PCB DR";
+    runRecipe.pair = PairId::P300_AREA;
+    runRecipe.kind = ScanKind::AreaDR;
+    runRecipe.frameCount = 2;
+    runRecipe.averageFrames = 1;
+    ASSERT_TRUE(acq.startRun(runRecipe).ok());
+    const auto sum = acq.waitForCurrentRun();
+    ASSERT_EQ(sum.state, RunState::Completed);
+
+    const auto indexed = idx.findRun(sum.runId);
+    ASSERT_TRUE(indexed.has_value());
+    EXPECT_EQ(indexed->state, RunState::Completed);
+    EXPECT_EQ(indexed->recipeName, "Indexed PCB DR");
+    EXPECT_EQ(indexed->counts.persistedSamples, 2u);
+
+    RunIndexFilter filter;
+    filter.pair = PairId::P300_AREA;
+    filter.kind = ScanKind::AreaDR;
+    filter.state = RunState::Completed;
+    filter.searchText = "Indexed PCB";
+    const auto matches = idx.queryRuns(filter);
+    ASSERT_GE(matches.size(), 1u);
+    EXPECT_EQ(matches[0].runId, sum.runId);
+
+    // Self-contained run directory check
+    EXPECT_TRUE(std::filesystem::exists(sum.runDirectory / L"manifest.json"));
+    EXPECT_TRUE(std::filesystem::exists(sum.runDirectory / L"recipe.json"));
+    EXPECT_TRUE(std::filesystem::exists(sum.runDirectory / L"geometry.json"));
+    EXPECT_TRUE(std::filesystem::exists(sum.runDirectory / L"data" / L"chunk-000001.bin"));
+
+    ASSERT_TRUE(repo.deleteTemplate(tmpl.templateId, &err)) << err;
+    EXPECT_FALSE(repo.findTemplate(tmpl.templateId).has_value());
+}
+
+} // namespace

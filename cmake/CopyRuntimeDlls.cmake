@@ -54,6 +54,15 @@ if(DEFINED CT_QT_TEST_DLL AND NOT "${CT_QT_TEST_DLL}" STREQUAL "")
     ct_copy_single_dll("${CT_QT_TEST_DLL}" "${CT_OUT_DIR}")
 endif()
 
+if(DEFINED CT_QT_SQL_DLL AND NOT "${CT_QT_SQL_DLL}" STREQUAL "")
+    ct_copy_single_dll("${CT_QT_SQL_DLL}" "${CT_OUT_DIR}")
+endif()
+
+if(DEFINED CT_QT_SQLITE_PLUGIN AND NOT "${CT_QT_SQLITE_PLUGIN}" STREQUAL "" AND EXISTS "${CT_QT_SQLITE_PLUGIN}")
+    file(MAKE_DIRECTORY "${CT_OUT_DIR}/sqldrivers")
+    ct_copy_single_dll("${CT_QT_SQLITE_PLUGIN}" "${CT_OUT_DIR}/sqldrivers")
+endif()
+
 if(DEFINED CT_CUDA_BIN_DIR AND NOT "${CT_CUDA_BIN_DIR}" STREQUAL "" AND EXISTS "${CT_CUDA_BIN_DIR}")
     file(GLOB _cuda_rt_dlls LIST_DIRECTORIES FALSE
         "${CT_CUDA_BIN_DIR}/cudart64_*.dll"

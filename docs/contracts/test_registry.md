@@ -226,3 +226,11 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 - `CtAcquisition.FrameworkAuditRound2RegressionFixes`（`tests/CtAcquisitionTest.cpp`）：覆盖无出束授权下活动源异常出束看门狗拦截、`manualXRayOffAll()` R03 关束确认门禁、`CalibrationCatalog` 合成 AEOS 档案同步与真实校准记录 T01/T20 保护、`VarexD4343Adapter::setCorrections` 递增 `contextRevision`、`S300` `TargetPower` 超包络拒收、`DetectorDirectSession` 响应 `FaultLocked` 立即停机及 `S600` 大焦点 >2000 µA 参数下发。
 - `OpcMotion.PlcSafetyBridgesIntoISafetyMonitorAndTripsXRayGate` 与 `OpcMotion.SingleInstanceLockSkipsStartupAutoConnectWhenAnotherInstanceHoldsLock`（`tests/CtOpcMotionTest.cpp`）：覆盖真实 OPC-UA PLC 门/门钥匙/急停/总联锁接入 `ISafetyMonitor` 阻断与触发 `FaultLocked` 及恢复、保存 S300/4343HE 配置保留 `motion` 段，以及 `QLockFile` 检测到已有 CTStudio 实例时跳过全部实机自动连接（零 PLC 写入）与唯一实例只读自连。
 - `OpcMotion.FilterWheel14SlotsCtInitAndLiveAcquisitionManualMotion`（`tests/CtOpcMotionTest.cpp`）与 `CtAcquisition.UnifiedDeviceManagementStartupRoleAnd14SlotFilter`（`tests/CtAcquisitionTest.cpp`）：覆盖 14 槽位 `[FilterTypes]` 经 PLC `TG` 轴定位、`[FX300PositionInit]` 四轴 10 mm/s 并发初始化、实时预览/DR 采集期间手动操轴放开与自动 CT 扫描锁定、新版运动面板单状态/单限位显示、统一 `DeviceManagementPage` + 左下状态栏胶囊体、射线源 Dock 14 位滤波片、探测器 Dock 校正控件以及启动默认权限设置。
+
+## 架构整理 PR 3 回归与专项验证（2026-12-21，`codex/arch-p3-acquisition-sqlite`）
+
+- 新增 `tests/CtRecipeRepositoryTest.cpp`（与按域拆分后的 `CtAcquisitionTest.cpp`、`CtAcquisitionDeviceAndRbacTest.cpp`、`CtAcquisitionSafetyAuditTest.cpp` 共用 `CtAcquisitionTest` 目标，共 102 项用例：100 通过，2 项实机 opt-in 默认跳过）：
+  - `CtAcquisition.Pr3_AreaScanRoiAppliedAcrossAllAreaWorkflowsAndUpdatesGeometry`：验证 `AreaScanRoi` 预检越界阻断与有效字节估算、以及对 `AreaPreview`、`AreaDR`、`AreaStepCT`、`AreaContinuousCT` 四种面阵工作流统一执行像素裁剪并更新 `VG_Reconstruction.json` 几何尺寸与主点偏移。
+  - `CtAcquisition.Pr3_PreScanPositioningMovesAxesBeforeGeometryFreezeAndRejectsInvalid`：验证非法前置定位速度被预检拦截，有效多轴前置定位（`TX`/`TY`）在采集冻结 `geometry.json` 前安全移轴就位并准确记录新 SOD。
+  - `CtAcquisition.Pr3_SqliteRecipeRepositoryAndRunIndexStorePersistence`：验证 `<projectRoot>/ctstudio.db`（SQLite WAL）下配方模板 CRUD、不可变已批准配方多版本保留及拒绝原地篡改、多工位扫描队列持久化、执行后自动写入 `run_index` 索引与条件筛选，以及 `<projectRoot>/runs/<runId>/` 自包含不变。
+- 本机 Windows x64 MSVC 14.44 + Qt 6.11.0 Release 全量回归 9/9 CTest 套件全部通过（`CtAcquisition`、`CtAutoExposure`、`WorkbenchKit`、`CtMigration`、`CtOpcMotion`、`CtImageProcessing`、`CtImagePipeline`、`CtVisual`、`CtPluginHost`），`python tools/check-repository.py` 与 `git diff --check` 零错误。

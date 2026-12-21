@@ -94,6 +94,67 @@ inline const char *toString(ScanKind k) noexcept {
     return "Unknown";
 }
 
+enum class CtScanPattern {
+    StandardCircular,
+    OffsetDetector,
+    MultiSegment,
+    Helical,
+    MultiExposure,
+    CustomAngles
+};
+
+inline const char *toString(CtScanPattern p) noexcept {
+    switch (p) {
+    case CtScanPattern::StandardCircular: return "StandardCircular";
+    case CtScanPattern::OffsetDetector: return "OffsetDetector";
+    case CtScanPattern::MultiSegment: return "MultiSegment";
+    case CtScanPattern::Helical: return "Helical";
+    case CtScanPattern::MultiExposure: return "MultiExposure";
+    case CtScanPattern::CustomAngles: return "CustomAngles";
+    }
+    return "StandardCircular";
+}
+
+// Per-recipe ROI cropping applied uniformly to ALL area scans (AreaPreview,
+// AreaDR, AreaStepCT, AreaContinuousCT) to discard air margins before saving
+// while updating DetectorImageMap / ScanGeometry principal-point offsets.
+struct AreaScanRoi {
+    bool enabled = false;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+
+    bool operator==(const AreaScanRoi &) const = default;
+
+    bool isValid() const noexcept {
+        return enabled && x >= 0 && y >= 0 && width > 0 && height > 0;
+    }
+
+    bool fitsIn(int fullW, int fullH) const noexcept {
+        return isValid() && fullW > 0 && fullH > 0 &&
+               x <= fullW - width && y <= fullH - height;
+    }
+};
+
+struct PreScanAxisTarget {
+    AxisId axis = AxisId::TX;
+    double targetPos = 0.0;
+    double speed = 5.0;
+
+    bool operator==(const PreScanAxisTarget &) const = default;
+};
+
+// Optional pre-scan axis positioning:
+// - enabled == false (default): scan directly at current stage position.
+// - enabled == true: safely move configured axes to targetPos before emission.
+struct PreScanPositioning {
+    bool enabled = false;
+    std::vector<PreScanAxisTarget> axisTargets;
+
+    bool operator==(const PreScanPositioning &) const = default;
+};
+
 struct ScanRecipe {
     std::string recipeId = "recipe-default";
     std::uint32_t recipeVersion = 0;
@@ -101,6 +162,7 @@ struct ScanRecipe {
     std::string name = "默认采集配方";
     PairId pair = PairId::P300_AREA;
     ScanKind kind = ScanKind::AreaDR;
+    CtScanPattern scanPattern = CtScanPattern::StandardCircular;
 
     // Source parameters
     double tubeKv = 120.0;
@@ -114,6 +176,12 @@ struct ScanRecipe {
     int detectorModeId = 0;
     double rateHz = 10.0;
     TriggerMode trigger = TriggerMode::FreeRunning;
+
+    // Universal area-scan ROI (applies to AreaPreview/AreaDR/AreaStepCT/AreaContinuousCT)
+    AreaScanRoi areaRoi;
+
+    // Optional automated pre-scan stage positioning (for multi-station / batch queues)
+    PreScanPositioning prePositioning;
 
     // Area DR parameters
     std::uint32_t frameCount = 1;
@@ -142,8 +210,61 @@ struct ScanRecipe {
     std::vector<double> slicePositionsMm = {50.0};
     std::uint32_t linesPerAngle = 1;
 
+    // Template library metadata (non-behavioral)
+    std::string templateCategory;
+    std::string notes;
+
     // Output
     std::filesystem::path projectRoot;
+};
+
+struct RecipeTemplateRecord {
+    std::string templateId;
+    std::string name;
+    std::string category;
+    std::string notes;
+    ScanRecipe recipe;
+    std::int64_t updatedAtMs = 0;
+};
+
+enum class ScanQueueItemStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Skipped,
+    Canceled
+};
+
+inline const char *toString(ScanQueueItemStatus s) noexcept {
+    switch (s) {
+    case ScanQueueItemStatus::Pending: return "Pending";
+    case ScanQueueItemStatus::Running: return "Running";
+    case ScanQueueItemStatus::Completed: return "Completed";
+    case ScanQueueItemStatus::Failed: return "Failed";
+    case ScanQueueItemStatus::Skipped: return "Skipped";
+    case ScanQueueItemStatus::Canceled: return "Canceled";
+    }
+    return "Pending";
+}
+
+struct ScanQueueItem {
+    std::string queueId;
+    int position = 0;
+    std::string stationLabel;
+    ScanRecipe recipe;
+    ScanQueueItemStatus status = ScanQueueItemStatus::Pending;
+    std::string runId;
+    std::int64_t createdAtMs = 0;
+    std::int64_t updatedAtMs = 0;
+};
+
+struct RunIndexFilter {
+    std::optional<PairId> pair;
+    std::optional<ScanKind> kind;
+    std::optional<RunState> state;
+    std::string searchText;
+    int limit = 200;
 };
 
 struct RunCounts {
@@ -166,6 +287,8 @@ struct RunSummary {
     SystemClock::time_point finishedAt{};
     std::string terminationReason;
     ErrorInfo terminalError;
+    std::string recipeId;
+    std::uint32_t recipeVersion = 0;
 };
 
 } // namespace ct::acq
