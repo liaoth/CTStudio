@@ -1817,4 +1817,136 @@ TEST(CtAcquisition, Pr3Review6_EStopResetOverlapSavedRunArchiveAndOverlappingAeo
     }
 }
 
+TEST(CtAcquisition, Pr3Review7_EStopWaitCoalescedEpochAndResetAlarmSeqProtection) {
+    // 1. P1: Barrier test fixing E-Stop A latched -> Reset enters wait -> E-Stop B arrives
+    //    and latches -> release A -> stale Reset MUST fail, system MUST stay FaultLocked &
+    //    block new leases until a fresh explicit resetDeviceFaultsAndRecover() succeeds!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = std::filesystem::path(tmp.path().toStdWString()) / L"estop_wait_b";
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        std::promise<void> aLatched;
+        std::promise<void> releaseA;
+        auto releaseAFut = releaseA.get_future().share();
+        rt.devices().setEmergencyStopAfterLatchHookForTest([&]() {
+            aLatched.set_value();
+            releaseAFut.wait();
+        });
+
+        auto futA = std::async(std::launch::async, [&]() {
+            return rt.devices().emergencyStopAll("Emergency A");
+        });
+        ASSERT_EQ(aLatched.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+        ASSERT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
+
+        // Launch Reset while A is still in-flight (so Reset snapshots A's epoch & blocks in wait())
+        auto futReset = std::async(std::launch::async, [&]() {
+            return rt.devices().resetDeviceFaultsAndRecover();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+
+        // Now trigger E-Stop B while Reset is waiting on A!
+        const auto alarmSeqBeforeB = rt.alarms().currentAlarmSeq();
+        auto futB = std::async(std::launch::async, [&]() {
+            return rt.devices().emergencyStopAll("Emergency B");
+        });
+        // Wait until B has latched and published its Critical alarm
+        for (int i = 0; i < 200 && rt.alarms().currentAlarmSeq() == alarmSeqBeforeB; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_GT(rt.alarms().currentAlarmSeq(), alarmSeqBeforeB);
+
+        // Release A and collect results
+        releaseA.set_value();
+        rt.devices().setEmergencyStopAfterLatchHookForTest({});
+        (void)futA.get();
+        (void)futB.get();
+        const auto resetRes = futReset.get();
+
+        // Stale Reset MUST fail even though hardware feedback is clean!
+        EXPECT_FALSE(resetRes.ok());
+        EXPECT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
+        DeviceLease blocked{};
+        EXPECT_FALSE(rt.devices()
+                         .acquireLease("blocked-after-B", SystemState::Preparing, true, true, false,
+                                       &blocked)
+                         .ok());
+
+        // Only a fresh explicit reset AFTER B settles may recover to Idle
+        ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+        EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+    }
+
+    // 2. P1: Barrier test fixing Reset after hardware verification & before commit -> new E-Stop
+    //    arrives (testing BOTH a new reason AND an identical repeated reason) -> Reset MUST fail,
+    //    keep FaultLocked, and MUST NOT clear the new/re-triggered active SYSTEM alarm!
+    for (const bool sameReason : {false, true}) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = std::filesystem::path(tmp.path().toStdWString()) /
+                           (sameReason ? L"reset_alarm_same" : L"reset_alarm_diff");
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        const std::string firstReason = "Repeated Safety Hazard";
+        const std::string secondReason = sameReason ? firstReason : std::string("New Hazard Mid-Reset");
+
+        ASSERT_TRUE(rt.devices().emergencyStopAll(firstReason).ok());
+        ASSERT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
+
+        std::promise<void> resetBeforeCommit;
+        std::promise<void> releaseReset;
+        auto releaseResetFut = releaseReset.get_future().share();
+        rt.devices().setResetBeforeCommitHookForTest([&]() {
+            resetBeforeCommit.set_value();
+            releaseResetFut.wait();
+        });
+
+        auto futReset = std::async(std::launch::async, [&]() {
+            return rt.devices().resetDeviceFaultsAndRecover();
+        });
+        ASSERT_EQ(resetBeforeCommit.get_future().wait_for(std::chrono::seconds(5)),
+                  std::future_status::ready);
+
+        // Trigger new/repeated E-Stop AFTER hardware checks passed and BEFORE Reset commits!
+        ASSERT_TRUE(rt.devices().emergencyStopAll(secondReason).ok());
+        releaseReset.set_value();
+        rt.devices().setResetBeforeCommitHookForTest({});
+
+        const auto resetRes = futReset.get();
+        EXPECT_FALSE(resetRes.ok());
+        EXPECT_EQ(rt.devices().systemState(), SystemState::FaultLocked);
+
+        // The new / re-triggered SYSTEM Critical alarm MUST still be active!
+        bool foundActive = false;
+        for (const auto &a : rt.alarms().alarms()) {
+            if (a.active && a.deviceId == "SYSTEM" &&
+                a.message.find(secondReason) != std::string::npos) {
+                foundActive = true;
+                if (sameReason) {
+                    EXPECT_GE(a.occurrences, 2u);
+                }
+            }
+        }
+        EXPECT_TRUE(foundActive) << "sameReason=" << sameReason;
+
+        // Fresh reset clears it cleanly
+        ASSERT_TRUE(rt.devices().resetDeviceFaultsAndRecover().ok());
+        EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+        EXPECT_EQ(rt.alarms().activeAlarmCount(), 0u);
+    }
+}
+
 } // namespace

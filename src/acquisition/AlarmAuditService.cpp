@@ -37,10 +37,12 @@ const char *severityName(AlarmSeverity s) noexcept {
 struct AlarmAuditService::Impl {
     mutable std::mutex mutex;
     std::uint64_t nextAlarmId = 0;
+    std::uint64_t alarmChangeSeq = 0;
     std::uint64_t nextAuditSeq = 0;
     std::string activeUserId = "operator";
     UserRole activeRole = UserRole::Operator;
     std::vector<AlarmRecord> alarms;
+    std::vector<std::uint64_t> alarmLastSeq;
     std::vector<AuditRecord> audits;
     std::function<void()> onChange;
     AlarmAuditService::LogSink logSink;
@@ -66,7 +68,8 @@ std::uint64_t AlarmAuditService::raiseAlarm(AlarmSeverity severity,
         std::lock_guard<std::mutex> lock(impl_->mutex);
         const auto now = SystemClock::now();
         // Aggregate repeated active alarms from the same device + sourceCode + message
-        for (auto &existing : impl_->alarms) {
+        for (std::size_t idx = 0; idx < impl_->alarms.size(); ++idx) {
+            auto &existing = impl_->alarms[idx];
             if (existing.active && existing.deviceId == deviceId &&
                 existing.sourceCode == sourceCode && existing.message == message) {
                 ++existing.occurrences;
@@ -74,6 +77,7 @@ std::uint64_t AlarmAuditService::raiseAlarm(AlarmSeverity severity,
                 existing.lastSeen = now;
                 existing.commandId = commandId;
                 if (!runId.empty()) existing.runId = runId;
+                impl_->alarmLastSeq[idx] = ++impl_->alarmChangeSeq;
                 id = existing.alarmId;
                 cb = impl_->onChange;
                 sink = impl_->logSink;
@@ -97,6 +101,7 @@ std::uint64_t AlarmAuditService::raiseAlarm(AlarmSeverity severity,
             id = rec.alarmId;
             isNew = true;
             impl_->alarms.push_back(std::move(rec));
+            impl_->alarmLastSeq.push_back(++impl_->alarmChangeSeq);
             cb = impl_->onChange;
             sink = impl_->logSink;
         }
@@ -135,13 +140,15 @@ bool AlarmAuditService::acknowledgeAlarm(std::uint64_t alarmId,
     return found;
 }
 
-void AlarmAuditService::markDeviceFaultCleared(const std::string &deviceId) {
+void AlarmAuditService::markDeviceFaultCleared(const std::string &deviceId,
+                                               std::uint64_t maxAlarmSeq) {
     std::function<void()> cb;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         bool changed = false;
-        for (auto &a : impl_->alarms) {
-            if (a.active && a.deviceId == deviceId) {
+        for (std::size_t idx = 0; idx < impl_->alarms.size(); ++idx) {
+            auto &a = impl_->alarms[idx];
+            if (a.active && a.deviceId == deviceId && impl_->alarmLastSeq[idx] <= maxAlarmSeq) {
                 a.active = false;
                 changed = true;
             }
@@ -151,15 +158,28 @@ void AlarmAuditService::markDeviceFaultCleared(const std::string &deviceId) {
     if (cb) cb();
 }
 
+std::uint64_t AlarmAuditService::currentAlarmSeq() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->alarmChangeSeq;
+}
+
 void AlarmAuditService::clearInactiveHistory() {
     std::function<void()> cb;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         const auto before = impl_->alarms.size();
-        impl_->alarms.erase(
-            std::remove_if(impl_->alarms.begin(), impl_->alarms.end(),
-                           [](const AlarmRecord &a) { return !a.active; }),
-            impl_->alarms.end());
+        std::vector<AlarmRecord> keptAlarms;
+        std::vector<std::uint64_t> keptSeqs;
+        keptAlarms.reserve(before);
+        keptSeqs.reserve(before);
+        for (std::size_t idx = 0; idx < before; ++idx) {
+            if (impl_->alarms[idx].active) {
+                keptAlarms.push_back(std::move(impl_->alarms[idx]));
+                keptSeqs.push_back(impl_->alarmLastSeq[idx]);
+            }
+        }
+        impl_->alarms = std::move(keptAlarms);
+        impl_->alarmLastSeq = std::move(keptSeqs);
         if (impl_->alarms.size() != before) cb = impl_->onChange;
     }
     if (cb) cb();

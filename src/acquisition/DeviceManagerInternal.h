@@ -51,6 +51,8 @@ struct DeviceManager::Impl {
     bool sessionLocked = false;
     std::function<void(const ErrorInfo &)> emergencyHook;
     std::function<void(const std::string &)> abortActiveRunHook;
+    std::function<void()> emergencyStopAfterLatchHookForTest;
+    std::function<void()> resetBeforeCommitHookForTest;
     std::atomic<int> switchDelayForTestMs{0};
     std::map<std::string, std::shared_ptr<IDetector>> pluginDetectors;
 
@@ -128,19 +130,24 @@ struct DeviceManager::Impl {
         return !motionEverConnected || motionCleanDisconnect;
     }
 
+    // Latch FaultLocked state & bump faultEpoch while caller already holds `mutex`.
+    void latchFaultStateAlreadyLocked() {
+        state = SystemState::FaultLocked;
+        ++faultEpoch;
+        currentLease.reset();
+        manualXRayLeaseId = 0;
+        manualXRayCoAttached = false;
+        directCoLeaseId = 0;
+        calibrationLeaseId = 0;
+        pendingPair.reset();
+    }
+
     // Locks mutex ONLY for state transition; invokes AlarmAuditService strictly
     // outside impl_->mutex to prevent any lock-order inversion (#7)!
     void enterFaultLocked(const ErrorInfo &err) {
         {
             std::lock_guard<std::mutex> lock(mutex);
-            state = SystemState::FaultLocked;
-            ++faultEpoch;
-            currentLease.reset();
-            manualXRayLeaseId = 0;
-            manualXRayCoAttached = false;
-            directCoLeaseId = 0;
-            calibrationLeaseId = 0;
-            pendingPair.reset();
+            latchFaultStateAlreadyLocked();
         }
         alarms.raiseAlarm(AlarmSeverity::Critical,
                           err.deviceId.empty() ? "SYSTEM" : err.deviceId,

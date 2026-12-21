@@ -73,22 +73,32 @@ EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &
     // as confirmed stopped!
     std::shared_ptr<std::promise<EmergencyStopSummary>> ownPromise;
     std::shared_future<EmergencyStopSummary> waitFuture;
+    std::function<void(const ErrorInfo &)> hook;
+    std::function<void()> afterLatchHook;
+    const ErrorInfo err = ErrorInfo::make(
+        ErrorCategory::Interlock, "SYSTEM", "emergencyStopAll", reason, 999, true);
     {
+        // Strict lock order: emergencyStopMutex -> mutex. Atomically publish activeEmergencyStopFuture
+        // AND latch FaultLocked + bump faultEpoch together so resetDeviceFaultsAndRecover() can
+        // snapshot (inFlight, faultEpoch) without any window between future creation and latch!
         std::lock_guard<std::mutex> lk(impl_->emergencyStopMutex);
+        std::lock_guard<std::mutex> stateLk(impl_->mutex);
+        impl_->latchFaultStateAlreadyLocked();
         if (impl_->activeEmergencyStopFuture.valid()) {
             waitFuture = impl_->activeEmergencyStopFuture;
         } else {
             ownPromise = std::make_shared<std::promise<EmergencyStopSummary>>();
             impl_->activeEmergencyStopFuture = ownPromise->get_future().share();
             impl_->emergencyStopInFlight.store(true, std::memory_order_release);
+            hook = impl_->emergencyHook;
+            afterLatchHook = impl_->emergencyStopAfterLatchHookForTest;
         }
     }
+    impl_->alarms.raiseAlarm(AlarmSeverity::Critical,
+                             err.deviceId.empty() ? "SYSTEM" : err.deviceId,
+                             {}, 0, err.nativeCode,
+                             "进入 FaultLocked 安全锁定：" + err.message);
     if (waitFuture.valid()) {
-        // A concurrent fault (e.g., unconfirmed X-Ray OFF right after an earlier E-Stop)
-        // must STILL latch FaultLocked and bump faultEpoch so a racing reset cannot clear it!
-        const ErrorInfo coalescedErr = ErrorInfo::make(
-            ErrorCategory::Interlock, "SYSTEM", "emergencyStopAll", reason, 999, true);
-        impl_->enterFaultLocked(coalescedErr);
         return waitFuture.get();
     }
 
@@ -113,15 +123,10 @@ EmergencyStopSummary DeviceManager::emergencyStopAllDetailed(const std::string &
         }
     } publisher{impl_.get(), ownPromise, &finalSummary};
 
-    std::function<void(const ErrorInfo &)> hook;
-    const ErrorInfo err = ErrorInfo::make(
-        ErrorCategory::Interlock, "SYSTEM", "emergencyStopAll", reason, 999, true);
-    {
-        std::lock_guard<std::mutex> lock(impl_->mutex);
-        hook = impl_->emergencyHook;
-    }
     impl_->autoCalCancelRequested.store(true, std::memory_order_release);
-    impl_->enterFaultLocked(err);
+    if (afterLatchHook) {
+        afterLatchHook();
+    }
     // Notify active acquisition thread FIRST so it stops issuing commands before
     // blocking hardware stop RPCs complete (P1-06), then stop all devices in parallel
     // and verify EVERY device stop result (A4 / Round 6 P0).
@@ -508,47 +513,58 @@ CommandResult DeviceManager::requestSwitchPair(
 
 CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
     const auto cmdId = nextCommandId();
-    // Wait for any in-flight emergencyStopAll() to finish draining hardware stops before
-    // attempting fault reset so an active E-Stop future cannot overlap with Idle recovery.
-    {
-        std::shared_future<EmergencyStopSummary> inFlight;
-        {
-            std::lock_guard<std::mutex> lk(impl_->emergencyStopMutex);
-            inFlight = impl_->activeEmergencyStopFuture;
-        }
-        if (inFlight.valid()) {
-            inFlight.wait();
-        }
-    }
+    // Atomically snapshot BOTH in-flight E-Stop future AND faultEpoch BEFORE waiting
+    // (strict lock order: emergencyStopMutex -> mutex). Any new E-Stop arriving while
+    // waiting will advance faultEpoch and cause this stale reset to be rejected!
+    std::shared_future<EmergencyStopSummary> inFlight;
     std::uint64_t resetStartFaultEpoch = 0;
+    std::function<void()> preCommitHook;
     {
+        std::lock_guard<std::mutex> esLk(impl_->emergencyStopMutex);
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        inFlight = impl_->activeEmergencyStopFuture;
         resetStartFaultEpoch = impl_->faultEpoch;
+        preCommitHook = impl_->resetBeforeCommitHookForTest;
     }
+    if (inFlight.valid()) {
+        inFlight.wait();
+        std::lock_guard<std::mutex> esLk(impl_->emergencyStopMutex);
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->activeEmergencyStopFuture.valid() ||
+            impl_->emergencyStopInFlight.load(std::memory_order_acquire) ||
+            impl_->faultEpoch != resetStartFaultEpoch) {
+            return CommandResult::failed(
+                ErrorInfo::make(ErrorCategory::Interlock, "SYSTEM", "recover",
+                                "等待急停完成期间发生新的急停或安全故障，保持 FaultLocked"),
+                cmdId);
+        }
+    }
+
+    // Record the alarm sequence watermark BEFORE hardware/gate verification so only alarms
+    // observed prior to verified recovery can be marked inactive (never clearing concurrent new
+    // or re-triggered alarms, even with an identical reason string).
+    const std::uint64_t verifiedAlarmSeq = impl_->alarms.currentAlarmSeq();
     CommandRequest req{cmdId, "SYSTEM", "reset", {}};
 
+    bool s600Cleared = false;
+    bool s300Cleared = false;
+    bool motCleared = false;
+    bool colCleared = false;
+    bool fltCleared = false;
     if (impl_->suite.s600) {
-        if (impl_->suite.s600->resetFault(req).ok())
-            impl_->alarms.markDeviceFaultCleared("S600");
+        s600Cleared = impl_->suite.s600->resetFault(req).ok();
     }
     if (impl_->suite.s300) {
-        if (impl_->suite.s300->resetFault(req).ok())
-            impl_->alarms.markDeviceFaultCleared("S300");
+        s300Cleared = impl_->suite.s300->resetFault(req).ok();
     }
     if (impl_->suite.motion) {
-        if (impl_->suite.motion->resetFault(req).ok()) {
-            impl_->alarms.markDeviceFaultCleared("MOTION");
-            for (const auto ax : kAllAxes)
-                impl_->alarms.markDeviceFaultCleared(toString(ax));
-        }
+        motCleared = impl_->suite.motion->resetFault(req).ok();
     }
     if (impl_->suite.collimator) {
-        if (impl_->suite.collimator->resetFault(req).ok())
-            impl_->alarms.markDeviceFaultCleared("COL600");
+        colCleared = impl_->suite.collimator->resetFault(req).ok();
     }
     if (impl_->suite.filter) {
-        if (impl_->suite.filter->resetFault(req).ok())
-            impl_->alarms.markDeviceFaultCleared("FILTER300");
+        fltCleared = impl_->suite.filter->resetFault(req).ok();
     }
 
     const auto gateErr = evaluateRuntimeSafetyGate();
@@ -569,12 +585,13 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
             cmdId);
     }
 
-    impl_->alarms.markDeviceFaultCleared("SAFETY");
-    impl_->alarms.markDeviceFaultCleared("SYSTEM");
-    impl_->alarms.markDeviceFaultCleared("SwitchingCoordinator");
+    if (preCommitHook) {
+        preCommitHook();
+    }
+
     {
-        // Strict lock order: emergencyStopMutex -> mutex. Refuse to clear FaultLocked if a
-        // new emergency stop started or faultEpoch advanced during reset verification.
+        // Strict lock order: emergencyStopMutex -> mutex. Commit FaultLocked -> Idle ONLY
+        // if no new emergency stop started and faultEpoch is still unchanged!
         std::lock_guard<std::mutex> esLk(impl_->emergencyStopMutex);
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->activeEmergencyStopFuture.valid() ||
@@ -589,10 +606,34 @@ CommandResult DeviceManager::resetDeviceFaultsAndRecover() {
             impl_->state = SystemState::Idle;
         }
     }
+
+    // Clear ONLY alarms up to verifiedAlarmSeq AFTER state commit succeeds, strictly outside device locks!
+    if (s600Cleared) impl_->alarms.markDeviceFaultCleared("S600", verifiedAlarmSeq);
+    if (s300Cleared) impl_->alarms.markDeviceFaultCleared("S300", verifiedAlarmSeq);
+    if (motCleared) {
+        impl_->alarms.markDeviceFaultCleared("MOTION", verifiedAlarmSeq);
+        for (const auto ax : kAllAxes)
+            impl_->alarms.markDeviceFaultCleared(toString(ax), verifiedAlarmSeq);
+    }
+    if (colCleared) impl_->alarms.markDeviceFaultCleared("COL600", verifiedAlarmSeq);
+    if (fltCleared) impl_->alarms.markDeviceFaultCleared("FILTER300", verifiedAlarmSeq);
+    impl_->alarms.markDeviceFaultCleared("SAFETY", verifiedAlarmSeq);
+    impl_->alarms.markDeviceFaultCleared("SYSTEM", verifiedAlarmSeq);
+    impl_->alarms.markDeviceFaultCleared("SwitchingCoordinator", verifiedAlarmSeq);
     impl_->alarms.recordAudit(currentRole(), "FaultReset", "SYSTEM", {}, cmdId,
                               "resetDeviceFaultsAndRecover",
                               "Recovered to Idle after hardware verification", true);
     return CommandResult::success(cmdId);
+}
+
+void DeviceManager::setEmergencyStopAfterLatchHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->emergencyStopAfterLatchHookForTest = std::move(hook);
+}
+
+void DeviceManager::setResetBeforeCommitHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->resetBeforeCommitHookForTest = std::move(hook);
 }
 
 ErrorInfo DeviceManager::evaluateRuntimeSafetyGate(
