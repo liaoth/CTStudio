@@ -965,6 +965,9 @@ CommandResult AcquisitionService::startRunImpl(const ScanRecipe &recipe, std::st
         effectiveRecipe.frameCount = 0;
     }
     if (!output.root.isEmpty()) effectiveRecipe.projectRoot=output.root.toStdWString();
+    if (const auto patErr = validateScanPatternSupport(effectiveRecipe); !patErr.ok()) {
+        return CommandResult::rejected(patErr, cmdId);
+    }
     const auto pre = validateRecipe(effectiveRecipe);
     if (!output.root.isEmpty()) {
         auto &queue=ImageSaveService::instance();

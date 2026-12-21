@@ -63,7 +63,9 @@ public:
                                std::string *errOut = nullptr);
     bool removeScanQueueItem(const std::string &queueId, std::string *errOut = nullptr);
     std::vector<ScanQueueItem> listScanQueue(
-        std::optional<ScanQueueItemStatus> statusFilter = std::nullopt) const;
+        std::optional<ScanQueueItemStatus> statusFilter = std::nullopt,
+        bool *okOut = nullptr,
+        std::string *errOut = nullptr) const;
 
 private:
     bool ensureSchemaLocked(std::string *errOut);

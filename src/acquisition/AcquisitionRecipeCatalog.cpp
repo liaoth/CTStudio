@@ -255,6 +255,9 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
     if (linePair != lineScan) {
         rep.blockingReasons.push_back("扫描流程类型（面阵/线阵）与所选源探组合不匹配");
     }
+    if (const auto patErr = validateScanPatternSupport(recipe); !patErr.ok()) {
+        rep.blockingReasons.push_back(patErr.message);
+    }
 
     const auto gateErr = impl_->devices.evaluateRuntimeSafetyGate();
     if (!gateErr.ok()) {

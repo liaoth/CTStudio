@@ -285,10 +285,50 @@ TEST(CtAcquisition, Pr3_SqliteRecipeRepositoryAndRunIndexStorePersistence) {
     std::string immutErr;
     EXPECT_FALSE(repo.recordApprovedVersion(tamperedV2, &immutErr));
     EXPECT_FALSE(immutErr.empty());
-    // Recording the exact same v2 again is idempotent
+    // Replaying identical historical v2 MUST be idempotent and MUST NOT downgrade latest from v3!
     EXPECT_TRUE(repo.recordApprovedVersion(v2, &immutErr)) << immutErr;
-    // Restore v3 as latest
-    EXPECT_TRUE(repo.recordApprovedVersion(v3, &immutErr)) << immutErr;
+    {
+        std::map<std::string, ScanRecipe> latest;
+        ASSERT_TRUE(repo.loadLatestApprovedRecipes(&latest, &immutErr)) << immutErr;
+        ASSERT_TRUE(latest.count("approved.pcb.roi_history") == 1u);
+        EXPECT_EQ(latest["approved.pcb.roi_history"].recipeVersion, 3u);
+        EXPECT_DOUBLE_EQ(latest["approved.pcb.roi_history"].tubeKv, 130.0);
+    }
+    // Out-of-order historical backfill (insert v2 into a repo that already holds v5) must keep v5 latest
+    {
+        ScanRecipe v5 = v3;
+        v5.recipeId = "approved.pcb.out_of_order";
+        v5.recipeVersion = 5;
+        v5.tubeKv = 140.0;
+        ScanRecipe v2Backfill = v2;
+        v2Backfill.recipeId = "approved.pcb.out_of_order";
+        v2Backfill.recipeVersion = 2;
+        v2Backfill.tubeKv = 115.0;
+        ASSERT_TRUE(repo.recordApprovedVersion(v5, &immutErr)) << immutErr;
+        ASSERT_TRUE(repo.recordApprovedVersion(v2Backfill, &immutErr)) << immutErr;
+        // Verify latest stays v5 across reopening DB and restoring when approved_recipes.json is missing
+        RecipeRepository reopened(env.rt->acquisition().defaultProjectRoot());
+        std::map<std::string, ScanRecipe> latest;
+        ASSERT_TRUE(reopened.loadLatestApprovedRecipes(&latest, &immutErr)) << immutErr;
+        ASSERT_TRUE(latest.count("approved.pcb.out_of_order") == 1u);
+        EXPECT_EQ(latest["approved.pcb.out_of_order"].recipeVersion, 5u);
+        EXPECT_DOUBLE_EQ(latest["approved.pcb.out_of_order"].tubeKv, 140.0);
+
+        // Also delete approved_recipes.json and recreate AcquisitionRuntime to verify JSON recovery keeps v3 & v5
+        const auto rootCopy = env.rt->acquisition().defaultProjectRoot();
+        std::error_code rmEc;
+        std::filesystem::remove(rootCopy / L"approved_recipes.json", rmEc);
+        RuntimeOptions recOpts;
+        recOpts.useRealHardware = false;
+        recOpts.projectRoot = rootCopy;
+        recOpts.simulatedMotionStepMs = 1;
+        recOpts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime recoveredRt(recOpts);
+        EXPECT_TRUE(recoveredRt.acquisition().isApprovedRecipeExactMatch(v3));
+        EXPECT_FALSE(recoveredRt.acquisition().isApprovedRecipeExactMatch(v2));
+        EXPECT_TRUE(recoveredRt.acquisition().isApprovedRecipeExactMatch(v5));
+        EXPECT_FALSE(recoveredRt.acquisition().isApprovedRecipeExactMatch(v2Backfill));
+    }
 
     // 3. Multi-station scan queue persistence
     ScanQueueItem q1;
@@ -497,6 +537,205 @@ TEST(CtAcquisition, Pr3Review_CorruptSqliteApprovedCatalogFailsClosedAndRootSwit
         EXPECT_FALSE(rt.acquisition().startRun(dr).ok());
         EXPECT_FALSE(rt.acquisition().approveRecipe(dr).ok());
         EXPECT_FALSE(std::filesystem::exists(jsonPath));
+    }
+}
+
+TEST(CtAcquisition, Pr3Review2_UnsupportedScanPatternsSchemaVersionGuardAndCorruptQueueStatus) {
+    // 1. Unimplemented scan patterns (Helical/MultiSegment/MultiExposure/OffsetDetector,
+    //    or CustomAngles outside AreaStepCT) can be saved as templates, MUST be rejected
+    //    with CapabilityUnsupported BEFORE lease/motion/beam/disk writes; StandardCircular
+    //    and AreaStepCT+CustomAngles still succeed cleanly.
+    {
+        TestEnv env;
+        env.homeRequiredAxes();
+        auto &acq = env.rt->acquisition();
+        auto &repo = acq.recipeRepository();
+        const auto runsDir = acq.defaultProjectRoot() / L"runs";
+
+        const double initialTx = env.rt->devices().motion()->snapshot().axis(AxisId::TX)->position;
+
+        for (const auto pat : {CtScanPattern::Helical, CtScanPattern::MultiSegment,
+                               CtScanPattern::MultiExposure, CtScanPattern::OffsetDetector}) {
+            ScanRecipe r;
+            r.pair = PairId::P300_AREA;
+            r.kind = ScanKind::AreaStepCT;
+            r.scanPattern = pat;
+            r.projectionCount = 2;
+            r.framesPerProjection = 1;
+            r.prePositioning.enabled = true;
+            r.prePositioning.axisTargets = {PreScanAxisTarget{AxisId::TX, initialTx + 15.0, 20.0}};
+
+            // Templates may still be stored in RecipeRepository
+            RecipeTemplateRecord tmpl;
+            tmpl.templateId = std::string("tmpl.") + toString(pat);
+            tmpl.name = std::string("Template ") + toString(pat);
+            tmpl.recipe = r;
+            std::string err;
+            ASSERT_TRUE(repo.saveTemplate(tmpl, &err)) << err;
+
+            // Pre-flight & startRun MUST reject with CapabilityUnsupported before any side effects
+            const auto rep = acq.validateRecipe(r);
+            EXPECT_FALSE(rep.passed) << toString(pat);
+            const auto startRes = acq.startRun(r);
+            EXPECT_FALSE(startRes.ok()) << toString(pat);
+            EXPECT_EQ(startRes.error.category, ErrorCategory::CapabilityUnsupported) << toString(pat);
+            EXPECT_EQ(env.rt->devices().systemState(), SystemState::Idle);
+            EXPECT_DOUBLE_EQ(env.rt->devices().motion()->snapshot().axis(AxisId::TX)->position,
+                             initialTx);
+            EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+        }
+
+        // CustomAngles on AreaContinuousCT is unsupported
+        {
+            ScanRecipe badCustom;
+            badCustom.pair = PairId::P300_AREA;
+            badCustom.kind = ScanKind::AreaContinuousCT;
+            badCustom.scanPattern = CtScanPattern::CustomAngles;
+            badCustom.explicitAnglesDeg = {0.0, 90.0};
+            const auto res = acq.startRun(badCustom);
+            EXPECT_FALSE(res.ok());
+            EXPECT_EQ(res.error.category, ErrorCategory::CapabilityUnsupported);
+        }
+        // No runs were created for rejected patterns
+        EXPECT_FALSE(std::filesystem::exists(runsDir) && !std::filesystem::is_empty(runsDir));
+
+        // StandardCircular & AreaStepCT+CustomAngles still run cleanly
+        {
+            ScanRecipe customStep;
+            customStep.pair = PairId::P300_AREA;
+            customStep.kind = ScanKind::AreaStepCT;
+            customStep.scanPattern = CtScanPattern::CustomAngles;
+            customStep.explicitAnglesDeg = {0.0, 45.0};
+            customStep.framesPerProjection = 1;
+            customStep.discardFrames = 0;
+            ASSERT_TRUE(acq.validateRecipe(customStep).passed);
+            ASSERT_TRUE(acq.startRun(customStep).ok());
+            EXPECT_EQ(acq.waitForCurrentRun().state, RunState::Completed);
+        }
+    }
+
+    // 2. Future schema_version ('2') must be rejected by BOTH RecipeRepository and RunIndexStore
+    //    WITHOUT modifying schema_version, tables, or sentinel data!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto futureRoot = std::filesystem::path(tmp.path().toStdWString()) / L"future_proj";
+        std::filesystem::create_directories(futureRoot);
+        const auto dbPath = futureRoot / L"ctstudio.db";
+
+        {
+            const QString connName = QStringLiteral("pr3_future_schema_setup");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(QString::fromStdWString(dbPath.wstring()));
+                ASSERT_TRUE(db.open());
+                QSqlQuery q(db);
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")));
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '2')")));
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "CREATE TABLE future_sentinel (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")));
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "INSERT INTO future_sentinel(id, payload) VALUES (42, 'keep-me-intact')")));
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+
+        RecipeRepository repo;
+        std::string repoErr;
+        EXPECT_FALSE(repo.open(futureRoot, &repoErr));
+        EXPECT_FALSE(repo.isOpen());
+        EXPECT_FALSE(repoErr.empty());
+
+        RunIndexStore idx;
+        std::string idxErr;
+        EXPECT_FALSE(idx.open(futureRoot, &idxErr));
+        EXPECT_FALSE(idx.isOpen());
+        EXPECT_FALSE(idxErr.empty());
+
+        // Verify schema_version is STILL '2', sentinel intact, and no v1 tables were created!
+        {
+            const QString connName = QStringLiteral("pr3_future_schema_verify");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(QString::fromStdWString(dbPath.wstring()));
+                ASSERT_TRUE(db.open());
+                QSqlQuery q(db);
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "SELECT value FROM schema_meta WHERE key = 'schema_version'")));
+                ASSERT_TRUE(q.next());
+                EXPECT_EQ(q.value(0).toString().toStdString(), "2");
+
+                ASSERT_TRUE(q.exec(QStringLiteral("SELECT payload FROM future_sentinel WHERE id = 42")));
+                ASSERT_TRUE(q.next());
+                EXPECT_EQ(q.value(0).toString().toStdString(), "keep-me-intact");
+
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'approved_recipes'")));
+                ASSERT_TRUE(q.next());
+                EXPECT_EQ(q.value(0).toInt(), 0);
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+    }
+
+    // 3. Unknown scan_queue_items.status MUST NOT silently map to Pending; both unfiltered
+    //    and Pending-filtered queries must exclude it and identify the offending queueId.
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto qRoot = std::filesystem::path(tmp.path().toStdWString()) / L"queue_proj";
+        RecipeRepository repo;
+        std::string err;
+        ASSERT_TRUE(repo.open(qRoot, &err)) << err;
+
+        ScanQueueItem validItem;
+        validItem.queueId = "q-good-1";
+        validItem.position = 1;
+        validItem.recipe.pair = PairId::P300_AREA;
+        validItem.recipe.kind = ScanKind::AreaDR;
+        validItem.status = ScanQueueItemStatus::Pending;
+        ASSERT_TRUE(repo.enqueueScanItem(validItem, &err)) << err;
+
+        // Inject a row with unknown future status directly into SQLite
+        {
+            const QString connName = QStringLiteral("pr3_bad_queue_status");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(QString::fromStdWString(repo.databasePath().wstring()));
+                ASSERT_TRUE(db.open());
+                QSqlQuery q(db);
+                const QString validJson = QString::fromUtf8(
+                    QJsonDocument(recipeToJson(validItem.recipe)).toJson(QJsonDocument::Compact));
+                q.prepare(QStringLiteral(
+                    "INSERT INTO scan_queue_items "
+                    "(queue_id, position, station_label, recipe_id, recipe_version, recipe_json, status, run_id, created_at_ms, updated_at_ms) "
+                    "VALUES ('q-corrupt-future', 2, 'Station X', 'r', 0, ?, 'FutureUnknownState', '', 1, 1)"));
+                q.addBindValue(validJson);
+                ASSERT_TRUE(q.exec());
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+
+        // Unfiltered query must fail-closed, NOT return q-corrupt-future as Pending, and report queueId
+        bool okAll = true;
+        std::string errAll;
+        const auto allItems = repo.listScanQueue(std::nullopt, &okAll, &errAll);
+        EXPECT_FALSE(okAll);
+        EXPECT_TRUE(allItems.empty());
+        EXPECT_NE(errAll.find("q-corrupt-future"), std::string::npos) << errAll;
+
+        // Pending-filtered query must NOT include q-corrupt-future
+        bool okPending = false;
+        std::string errPending;
+        const auto pendingItems = repo.listScanQueue(ScanQueueItemStatus::Pending, &okPending, &errPending);
+        EXPECT_TRUE(okPending) << errPending;
+        ASSERT_EQ(pendingItems.size(), 1u);
+        EXPECT_EQ(pendingItems[0].queueId, "q-good-1");
     }
 }
 

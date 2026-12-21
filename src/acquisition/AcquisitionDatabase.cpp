@@ -125,6 +125,50 @@ struct ScopedSqliteConnection {
 };
 
 bool ensureAcqDatabaseSchema(QSqlDatabase db, std::string *errOut) {
+    static constexpr const char *kExpectedSchemaVersion = "1";
+    if (!db.transaction()) {
+        if (errOut) *errOut = db.lastError().text().toStdString();
+        return false;
+    }
+
+    // Check existing schema_meta BEFORE creating or altering any tables/rows so
+    // an older build never overwrites or mutates a newer schema version.
+    bool hasSchemaMeta = false;
+    {
+        QSqlQuery checkTable(db);
+        if (!checkTable.exec(QStringLiteral(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'"))) {
+            if (errOut) *errOut = checkTable.lastError().text().toStdString();
+            db.rollback();
+            return false;
+        }
+        hasSchemaMeta = checkTable.next();
+    }
+
+    bool hasSchemaVersionRow = false;
+    if (hasSchemaMeta) {
+        QSqlQuery checkVer(db);
+        if (!checkVer.exec(QStringLiteral(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'"))) {
+            if (errOut) *errOut = checkVer.lastError().text().toStdString();
+            db.rollback();
+            return false;
+        }
+        if (checkVer.next()) {
+            hasSchemaVersionRow = true;
+            const QString existingVer = checkVer.value(0).toString();
+            if (existingVer != QLatin1String(kExpectedSchemaVersion)) {
+                if (errOut) {
+                    *errOut = "不支持的数据库 schema_version（发现 " +
+                              existingVer.toStdString() + "，当前仅支持 " +
+                              std::string(kExpectedSchemaVersion) + "）";
+                }
+                db.rollback();
+                return false;
+            }
+        }
+    }
+
     static const char *kStatements[] = {
         "CREATE TABLE IF NOT EXISTS schema_meta ("
         "  key TEXT PRIMARY KEY,"
@@ -186,16 +230,31 @@ bool ensureAcqDatabaseSchema(QSqlDatabase db, std::string *errOut) {
         "  error_message TEXT NOT NULL DEFAULT ''"
         ")",
         "CREATE INDEX IF NOT EXISTS idx_run_index_started "
-        "  ON run_index (started_at_ms DESC, pair, kind, state)",
-        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', '1')"
+        "  ON run_index (started_at_ms DESC, pair, kind, state)"
     };
 
     QSqlQuery q(db);
     for (const char *sql : kStatements) {
         if (!q.exec(QLatin1String(sql))) {
             if (errOut) *errOut = q.lastError().text().toStdString();
+            db.rollback();
             return false;
         }
+    }
+    if (!hasSchemaVersionRow) {
+        QSqlQuery insVer(db);
+        insVer.prepare(QStringLiteral(
+            "INSERT INTO schema_meta(key, value) VALUES ('schema_version', ?)"));
+        insVer.addBindValue(QLatin1String(kExpectedSchemaVersion));
+        if (!insVer.exec()) {
+            if (errOut) *errOut = insVer.lastError().text().toStdString();
+            db.rollback();
+            return false;
+        }
+    }
+    if (!db.commit()) {
+        if (errOut) *errOut = db.lastError().text().toStdString();
+        return false;
     }
     return true;
 }
@@ -240,7 +299,9 @@ RunSummary readRunSummaryRow(const QSqlQuery &q) {
 }
 
 // Upserts an immutable approved version row: rejects overwriting an existing
-// (recipe_id, recipe_version) with different parameters, and promotes it to latest.
+// (recipe_id, recipe_version) with different parameters, and ONLY promotes to
+// is_latest = 1 when recipe_version >= existing MAX(recipe_version) so replaying
+// or out-of-order backfilling an older version never downgrades the active latest!
 bool insertImmutableApprovedRow(QSqlDatabase db,
                                 const ScanRecipe &approved,
                                 qint64 approvedAtMs,
@@ -273,7 +334,29 @@ bool insertImmutableApprovedRow(QSqlDatabase db,
             alreadyExists = true;
         }
     }
+
+    qint64 maxExistingVer = 0;
     {
+        QSqlQuery maxQ(db);
+        maxQ.prepare(QStringLiteral(
+            "SELECT COALESCE(MAX(recipe_version), 0) FROM approved_recipes WHERE recipe_id = ?"));
+        maxQ.addBindValue(qId);
+        if (!maxQ.exec()) {
+            if (errOut) *errOut = maxQ.lastError().text().toStdString();
+            return false;
+        }
+        if (maxQ.next()) {
+            maxExistingVer = maxQ.value(0).toLongLong();
+        }
+    }
+
+    const bool becomesLatest = (qVer >= maxExistingVer);
+    if (alreadyExists) {
+        // Replaying an older version with identical content is strictly idempotent:
+        // do NOT downgrade is_latest away from a newer version.
+        if (!becomesLatest) {
+            return true;
+        }
         QSqlQuery clr(db);
         clr.prepare(QStringLiteral(
             "UPDATE approved_recipes SET is_latest = 0 WHERE recipe_id = ? AND recipe_version <> ?"));
@@ -283,8 +366,6 @@ bool insertImmutableApprovedRow(QSqlDatabase db,
             if (errOut) *errOut = clr.lastError().text().toStdString();
             return false;
         }
-    }
-    if (alreadyExists) {
         QSqlQuery mark(db);
         mark.prepare(QStringLiteral(
             "UPDATE approved_recipes SET is_latest = 1 WHERE recipe_id = ? AND recipe_version = ?"));
@@ -297,13 +378,26 @@ bool insertImmutableApprovedRow(QSqlDatabase db,
         return true;
     }
 
+    if (becomesLatest) {
+        QSqlQuery clr(db);
+        clr.prepare(QStringLiteral(
+            "UPDATE approved_recipes SET is_latest = 0 WHERE recipe_id = ? AND recipe_version <> ?"));
+        clr.addBindValue(qId);
+        clr.addBindValue(qVer);
+        if (!clr.exec()) {
+            if (errOut) *errOut = clr.lastError().text().toStdString();
+            return false;
+        }
+    }
+
     QSqlQuery ins(db);
     ins.prepare(QStringLiteral(
         "INSERT INTO approved_recipes "
         "(recipe_id, recipe_version, is_latest, pair, kind, approved_by, approved_at_ms, recipe_json) "
-        "VALUES (?, ?, 1, ?, ?, ?, ?, ?)"));
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
     ins.addBindValue(qId);
     ins.addBindValue(qVer);
+    ins.addBindValue(becomesLatest ? 1 : 0);
     ins.addBindValue(QString::fromLatin1(toString(approved.pair)));
     ins.addBindValue(QString::fromLatin1(toString(approved.kind)));
     ins.addBindValue(QString::fromStdString(approved.approvedBy));
@@ -687,11 +781,17 @@ bool RecipeRepository::removeScanQueueItem(const std::string &queueId, std::stri
 }
 
 std::vector<ScanQueueItem> RecipeRepository::listScanQueue(
-    std::optional<ScanQueueItemStatus> statusFilter) const {
+    std::optional<ScanQueueItemStatus> statusFilter,
+    bool *okOut,
+    std::string *errOut) const {
+    if (okOut) *okOut = false;
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<ScanQueueItem> out;
-    if (!open_) return out;
-    ScopedSqliteConnection conn(dbPath_, nullptr);
+    if (!open_) {
+        if (errOut) *errOut = "配方数据库未打开";
+        return out;
+    }
+    ScopedSqliteConnection conn(dbPath_, errOut);
     if (!conn.valid) return out;
     QString sql = QStringLiteral(
         "SELECT queue_id, position, station_label, recipe_json, status, run_id, created_at_ms, updated_at_ms "
@@ -702,22 +802,51 @@ std::vector<ScanQueueItem> RecipeRepository::listScanQueue(
     QSqlQuery q(conn.db());
     q.prepare(sql);
     if (statusFilter.has_value()) q.addBindValue(QString::fromLatin1(toString(*statusFilter)));
-    if (!q.exec()) return out;
+    if (!q.exec()) {
+        if (errOut) *errOut = q.lastError().text().toStdString();
+        return out;
+    }
 
     while (q.next()) {
-        const auto doc = QJsonDocument::fromJson(q.value(3).toString().toUtf8());
-        if (!doc.isObject()) continue;
+        const std::string queueId = q.value(0).toString().toStdString();
+        const QString statusStr = q.value(4).toString();
+        ScanQueueItemStatus parsedStatus{};
+        if (!parseQueueStatusCol(statusStr, &parsedStatus)) {
+            if (errOut) {
+                *errOut = "扫描队列项状态无法识别（queueId=" + queueId + ", status=" +
+                          statusStr.toStdString() + "）";
+            }
+            out.clear();
+            return out;
+        }
+        QJsonParseError parseErr{};
+        const auto doc = QJsonDocument::fromJson(q.value(3).toString().toUtf8(), &parseErr);
+        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (errOut) {
+                *errOut = "扫描队列项 recipe_json 损坏（queueId=" + queueId + "）";
+            }
+            out.clear();
+            return out;
+        }
         ScanQueueItem item;
-        if (!recipeFromJson(doc.object(), &item.recipe, nullptr, false)) continue;
-        item.queueId = q.value(0).toString().toStdString();
+        std::string recErr;
+        if (!recipeFromJson(doc.object(), &item.recipe, &recErr, false)) {
+            if (errOut) {
+                *errOut = "扫描队列项配方校验失败（queueId=" + queueId + "）：" + recErr;
+            }
+            out.clear();
+            return out;
+        }
+        item.queueId = queueId;
         item.position = q.value(1).toInt();
         item.stationLabel = q.value(2).toString().toStdString();
-        (void)parseQueueStatusCol(q.value(4).toString(), &item.status);
+        item.status = parsedStatus;
         item.runId = q.value(5).toString().toStdString();
         item.createdAtMs = q.value(6).toLongLong();
         item.updatedAtMs = q.value(7).toLongLong();
         out.push_back(std::move(item));
     }
+    if (okOut) *okOut = true;
     return out;
 }
 

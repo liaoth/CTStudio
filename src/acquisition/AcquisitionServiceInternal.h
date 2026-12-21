@@ -232,6 +232,36 @@ struct QueuedStore {
 };
 
 
+inline ErrorInfo validateScanPatternSupport(const ScanRecipe &r) {
+    switch (r.scanPattern) {
+    case CtScanPattern::StandardCircular:
+        return ErrorInfo::none();
+    case CtScanPattern::CustomAngles:
+        if (r.kind != ScanKind::AreaStepCT) {
+            return ErrorInfo::make(
+                ErrorCategory::CapabilityUnsupported, "AcquisitionService", "validateRecipe",
+                "自定义角度表模式（CustomAngles）当前仅支持面阵步进 CT（AreaStepCT）");
+        }
+        if (r.explicitAnglesDeg.empty()) {
+            return ErrorInfo::make(
+                ErrorCategory::InvalidArgument, "AcquisitionService", "validateRecipe",
+                "自定义角度表模式（CustomAngles）要求 explicitAnglesDeg 不能为空");
+        }
+        return ErrorInfo::none();
+    case CtScanPattern::OffsetDetector:
+    case CtScanPattern::MultiSegment:
+    case CtScanPattern::Helical:
+    case CtScanPattern::MultiExposure:
+        return ErrorInfo::make(
+            ErrorCategory::CapabilityUnsupported, "AcquisitionService", "validateRecipe",
+            std::string("扫描工艺模式（") + toString(r.scanPattern) +
+                "）当前尚未实现采集执行器，不支持启动采集（可作为配方模板保存）");
+    }
+    return ErrorInfo::make(
+        ErrorCategory::CapabilityUnsupported, "AcquisitionService", "validateRecipe",
+        "未知的扫描工艺模式");
+}
+
 struct AcquisitionService::Impl {
     DeviceManager &devices;
     CalibrationCatalog &catalog;
