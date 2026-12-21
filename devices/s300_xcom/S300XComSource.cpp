@@ -239,6 +239,7 @@ struct S300XComSource::Impl {
     bool connectInFlight = false;
     std::atomic<bool> ackOnlyInjected{false};
     std::function<void()> xrayOffHookForTest;
+    BeamAdmissionExecutor beamAdmissionExecutor;
     std::atomic<std::uint64_t> xrayOnRequestCount{0};
     std::function<void(SourceSnapshot &)> snapshotOverrideForTest;
 
@@ -839,7 +840,6 @@ CommandResult S300XComSource::cancelMaintenance(std::uint64_t commandId) {
 }
 
 CommandResult S300XComSource::requestXRayOn(const CommandRequest &req) {
-    impl_->xrayOnRequestCount.fetch_add(1, std::memory_order_relaxed);
     if (!req.lease.valid() || !req.lease.allowXRay ||
         pairSource(req.lease.pair) != SourceId::S300) {
         return CommandResult::rejected(
@@ -848,7 +848,26 @@ CommandResult S300XComSource::requestXRayOn(const CommandRequest &req) {
             req.commandId);
     }
     auto [src, _] = impl_->acquire();
-    const auto res = src->requestXRayOn().get();
+    BeamAdmissionExecutor admissionExec;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        admissionExec = impl_->beamAdmissionExecutor;
+    }
+    std::future<xrayworx::Result> pending;
+    auto submitNonBlocking = [&]() {
+        impl_->xrayOnRequestCount.fetch_add(1, std::memory_order_relaxed);
+        pending = src->requestXRayOn();
+    };
+    if (admissionExec) {
+        const auto admErr = admissionExec(req.lease, submitNonBlocking);
+        if (!admErr.ok()) {
+            return CommandResult::rejected(admErr, req.commandId);
+        }
+    } else {
+        submitNonBlocking();
+    }
+    // Wait for HV ramp-up / COM I/O strictly OUTSIDE DeviceManager's admission lock!
+    const auto res = pending.get();
     if (!res) {
         const auto err = mapXRayWorXError(res);
         if (err.category == ErrorCategory::Timeout || err.category == ErrorCategory::HardwareFault) {
@@ -857,6 +876,11 @@ CommandResult S300XComSource::requestXRayOn(const CommandRequest &req) {
         return CommandResult::rejected(err, req.commandId);
     }
     return CommandResult::success(req.commandId);
+}
+
+void S300XComSource::setBeamAdmissionExecutor(BeamAdmissionExecutor executor) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->beamAdmissionExecutor = std::move(executor);
 }
 
 CommandResult S300XComSource::requestXRayOff(std::uint64_t commandId) {

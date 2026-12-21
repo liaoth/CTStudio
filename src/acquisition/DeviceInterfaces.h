@@ -63,6 +63,16 @@ public:
     virtual CommandResult cancelMaintenance(std::uint64_t commandId = 0) {
         return requestXRayOff(commandId);
     }
+
+    // Optional synchronous admission boundary installed by DeviceManager.
+    // The executor acquires the same synchronization boundary as lease revocation,
+    // verifies that `lease` still owns the active slot with matching pair/switch
+    // generations, invokes `submitNonBlocking` ONLY while valid (pure non-blocking
+    // queue submission, ZERO device I/O), and releases the lock BEFORE device I/O wait.
+    using BeamAdmissionExecutor =
+        std::function<ErrorInfo(const DeviceLease &lease,
+                                const std::function<void()> &submitNonBlocking)>;
+    virtual void setBeamAdmissionExecutor(BeamAdmissionExecutor /*executor*/) {}
 };
 
 class IDetector {

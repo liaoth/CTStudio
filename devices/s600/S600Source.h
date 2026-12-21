@@ -37,12 +37,14 @@ public:
     CommandResult requestXRayOn(const CommandRequest &req) override;
     CommandResult requestXRayOff(std::uint64_t commandId = 0) override;
     CommandResult resetFault(const CommandRequest &req) override;
+    void setBeamAdmissionExecutor(BeamAdmissionExecutor executor) override;
 
     // Test & fault injection
     void injectUnconfirmedXRayOff(bool unknownFeedback);
     void injectFocusFeedbackFailure(bool fail);
     void injectHardwareFault(const std::string &reason);
     void injectUnauthorizedEmissionForTest(bool rogueOn);
+    std::uint64_t xrayOnRequestCountForTest() const noexcept;
 
 private:
     struct Impl;

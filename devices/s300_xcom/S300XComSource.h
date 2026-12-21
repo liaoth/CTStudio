@@ -89,6 +89,7 @@ public:
     CommandResult requestXRayOff(std::uint64_t commandId = 0) override;
     std::future<CommandResult> beginXRayOff(std::uint64_t commandId) override;
     CommandResult resetFault(const CommandRequest &req) override;
+    void setBeamAdmissionExecutor(BeamAdmissionExecutor executor) override;
 
     // Contract & fault-injection controls for T04 / T08 / T09 / T21
     void injectFlashover(bool lockXray = true);

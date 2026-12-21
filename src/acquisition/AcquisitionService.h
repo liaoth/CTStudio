@@ -95,6 +95,8 @@ public:
 
     void setRunStoreWriteFailureForTest(bool fail);
     void setSimulatedOffAckDelayForTest(std::chrono::milliseconds delay);
+    void setBeforeBeamOnSubmitHookForTest(std::function<void()> hook);
+    void setBeforeRunFinalizeHookForTest(std::function<void()> hook);
     void setStateChangedCallback(std::function<void()> cb);
     AutoExposureSession &autoExposure();
 

@@ -6953,6 +6953,208 @@ TEST(CtAcquisition, Pr10ReviewR9_P0_NormalSwitchNoFalseFaultLockAndRealHazardsDe
     }
 }
 
+// ============================================================================
+// PR #10 Round 10 P0 Regression:
+// Pause the resuming worker AFTER verifyLeaseActive() pre-check succeeds and
+// BEFORE S300XComSource::requestXRayOn() submits, complete lease revocation
+// and pair switch independently while paused, then release the barrier.
+// Atomic beam admission must reject the stale request with ZERO increment to
+// xrayOnRequestCountForTest(), and stop/switch must never block on the caller.
+// ============================================================================
+TEST(CtAcquisition, Pr10ReviewR10_P0_RevocationAfterPrecheckBlocksBeamOnAndAllowsIndependentStop) {
+    TestEnv env(5, 5);
+    env.homeRequiredAxes();
+    auto &dm = env.rt->devices();
+    auto &acq = env.rt->acquisition();
+
+    ScanRecipe r;
+    r.pair = PairId::P300_AREA;
+    r.kind = ScanKind::AreaStepCT;
+    r.projectionCount = 6;
+    r.settleTimeMs = 15;
+    r.keepXRayOnBetweenSteps = true;
+    ASSERT_TRUE(acq.startRun(r).ok());
+    ASSERT_TRUE(waitUntilRunState(acq, RunState::Running));
+
+    ASSERT_TRUE(acq.requestPause().ok());
+    ASSERT_TRUE(waitUntilRunState(acq, RunState::Paused, std::chrono::milliseconds(4000)));
+    ASSERT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+
+    const auto oldLeaseOpt = dm.activeLease();
+    ASSERT_TRUE(oldLeaseOpt.has_value());
+    const DeviceLease oldLease = *oldLeaseOpt;
+    const auto xrayOnCountAtPause = env.rt->s300().xrayOnRequestCountForTest();
+
+    std::promise<void> precheckPassed;
+    auto precheckPassedFut = precheckPassed.get_future();
+    std::promise<void> releaseBeamSubmit;
+    auto releaseBeamSubmitFut = releaseBeamSubmit.get_future().share();
+    std::atomic<bool> hookFired{false};
+    bool released = false;
+
+    auto cleanup = qScopeGuard([&]() {
+        acq.setBeforeBeamOnSubmitHookForTest({});
+        if (!released) {
+            released = true;
+            try { releaseBeamSubmit.set_value(); } catch (...) {}
+        }
+        (void)acq.waitForCurrentRun(std::chrono::milliseconds(5000));
+    });
+
+    acq.setBeforeBeamOnSubmitHookForTest([&]() {
+        if (!hookFired.exchange(true)) {
+            precheckPassed.set_value();
+            releaseBeamSubmitFut.wait();
+        }
+    });
+
+    // Resume succeeds BEFORE any switch begins; worker passes pre-check and pauses
+    // deterministically right before S300XComSource::requestXRayOn(sreq).
+    ASSERT_TRUE(acq.requestResume().ok());
+    ASSERT_EQ(precheckPassedFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+    // Revoke lease & complete pair switch INDEPENDENTLY while old worker is paused
+    // right before requestXRayOn() (empty abort hook keeps abortRequested == false!).
+    const auto swRes = dm.requestSwitchPair(PairId::P600_AREA, true, [](const std::string &) {});
+    ASSERT_TRUE(swRes.ok()) << swRes.error.message;
+    EXPECT_EQ(dm.activePair(), PairId::P600_AREA);
+    EXPECT_EQ(dm.systemState(), SystemState::Idle);
+    EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+
+    // Release old worker: abortRequested is still false, so it enters S300XComSource::requestXRayOn()
+    // where DeviceManager's atomic admission boundary must reject it with ZERO submission.
+    released = true;
+    releaseBeamSubmit.set_value();
+
+    const auto sum = acq.waitForCurrentRun(std::chrono::milliseconds(5000));
+    EXPECT_EQ(sum.state, RunState::Aborted);
+    EXPECT_EQ(env.rt->s300().xrayOnRequestCountForTest(), xrayOnCountAtPause);
+    EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+    EXPECT_EQ(dm.activePair(), PairId::P600_AREA);
+    EXPECT_EQ(dm.systemState(), SystemState::Idle);
+
+    // Direct adapter call with the revoked S300 lease must also be rejected with zero count increment.
+    CommandRequest staleS300Req{dm.nextCommandId(), "S300", "stale-direct", oldLease};
+    const auto directS300Res = env.rt->s300().requestXRayOn(staleS300Req);
+    EXPECT_FALSE(directS300Res.ok());
+    EXPECT_EQ(directS300Res.error.category, ErrorCategory::LeaseConflict);
+    EXPECT_EQ(env.rt->s300().xrayOnRequestCountForTest(), xrayOnCountAtPause);
+
+    // Also verify S600 atomic admission rejects revoked lease after emergency stop without increment.
+    DeviceLease s600Lease{};
+    ASSERT_TRUE(dm.acquireLease("r10-s600-test", SystemState::Acquiring, true, false, false, &s600Lease).ok());
+    const auto s600CountBefore = env.rt->s600().xrayOnRequestCountForTest();
+    ASSERT_TRUE(dm.emergencyStopAll("r10-independent-estop").ok());
+    EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
+
+    CommandRequest staleS600Req{dm.nextCommandId(), "S600", "stale-s600", s600Lease};
+    const auto directS600Res = env.rt->s600().requestXRayOn(staleS600Req);
+    EXPECT_FALSE(directS600Res.ok());
+    EXPECT_EQ(directS600Res.error.category, ErrorCategory::Interlock);
+    EXPECT_EQ(env.rt->s600().xrayOnRequestCountForTest(), s600CountBefore);
+}
+
+// ============================================================================
+// PR #10 Round 10 P1 Regression:
+// Concurrent pair-switch cancellation and emergencyStopAll() during run
+// finalization must read abort flag/reason/error atomically under mutex,
+// preserve FaultLocked, and record RunState::Failed with the real E-Stop reason
+// instead of misclassifying as an ordinary switch abort.
+// ============================================================================
+TEST(CtAcquisition, Pr10ReviewR10_P1_ConcurrentSwitchAbortAndEmergencyStopPreservesFaultReasonAndLock) {
+    TestEnv env(5, 5);
+    env.homeRequiredAxes();
+    auto &dm = env.rt->devices();
+    auto &acq = env.rt->acquisition();
+
+    ScanRecipe r;
+    r.pair = PairId::P300_AREA;
+    r.kind = ScanKind::AreaStepCT;
+    r.projectionCount = 6;
+    r.settleTimeMs = 15;
+    r.keepXRayOnBetweenSteps = true;
+    ASSERT_TRUE(acq.startRun(r).ok());
+    ASSERT_TRUE(waitUntilRunState(acq, RunState::Running));
+
+    ASSERT_TRUE(acq.requestPause().ok());
+    ASSERT_TRUE(waitUntilRunState(acq, RunState::Paused, std::chrono::milliseconds(4000)));
+
+    std::promise<void> precheckPassed;
+    auto precheckPassedFut = precheckPassed.get_future();
+    std::promise<void> releaseBeamSubmit;
+    auto releaseBeamSubmitFut = releaseBeamSubmit.get_future().share();
+    std::promise<void> finalizeEntered;
+    auto finalizeEnteredFut = finalizeEntered.get_future();
+    std::promise<void> releaseFinalize;
+    auto releaseFinalizeFut = releaseFinalize.get_future().share();
+    std::atomic<bool> beamHookFired{false};
+    std::atomic<bool> finHookFired{false};
+    bool beamReleased = false;
+    bool finReleased = false;
+
+    auto cleanup = qScopeGuard([&]() {
+        acq.setBeforeBeamOnSubmitHookForTest({});
+        acq.setBeforeRunFinalizeHookForTest({});
+        if (!beamReleased) {
+            beamReleased = true;
+            try { releaseBeamSubmit.set_value(); } catch (...) {}
+        }
+        if (!finReleased) {
+            finReleased = true;
+            try { releaseFinalize.set_value(); } catch (...) {}
+        }
+        (void)acq.waitForCurrentRun(std::chrono::milliseconds(5000));
+    });
+
+    acq.setBeforeBeamOnSubmitHookForTest([&]() {
+        if (!beamHookFired.exchange(true)) {
+            precheckPassed.set_value();
+            releaseBeamSubmitFut.wait();
+        }
+    });
+    acq.setBeforeRunFinalizeHookForTest([&]() {
+        if (!finHookFired.exchange(true)) {
+            finalizeEntered.set_value();
+            releaseFinalizeFut.wait();
+        }
+    });
+
+    ASSERT_TRUE(acq.requestResume().ok());
+    ASSERT_EQ(precheckPassedFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+    // Revoke lease via pair switch without setting abortRequested, so worker exits with
+    // runErr = SwitchingCoordinator / LeaseConflict and pauses right before finalization.
+    ASSERT_TRUE(dm.requestSwitchPair(PairId::P600_AREA, true, [](const std::string &) {}).ok());
+    beamReleased = true;
+    releaseBeamSubmit.set_value();
+
+    ASSERT_EQ(finalizeEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+    // Trigger real emergency stop concurrently while worker is finalizing switch cancellation!
+    const std::string estopReason = "R10_CONCURRENT_ESTOP_FAULT_REASON";
+    const auto estopRes = dm.emergencyStopAll(estopReason);
+    ASSERT_TRUE(estopRes.ok()) << estopRes.error.message;
+    ASSERT_EQ(dm.systemState(), SystemState::FaultLocked);
+
+    finReleased = true;
+    releaseFinalize.set_value();
+
+    const auto sum = acq.waitForCurrentRun(std::chrono::milliseconds(5000));
+    EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
+    EXPECT_EQ(sum.state, RunState::Failed);
+    EXPECT_EQ(sum.terminationReason, estopReason);
+    EXPECT_FALSE(sum.terminalError.ok());
+    EXPECT_EQ(sum.terminalError.category, ErrorCategory::Interlock);
+    EXPECT_EQ(sum.terminalError.message, estopReason);
+
+    ASSERT_FALSE(acq.runHistory().empty());
+    const auto hist = acq.runHistory().back();
+    EXPECT_EQ(hist.state, RunState::Failed);
+    EXPECT_EQ(hist.terminationReason, estopReason);
+    EXPECT_EQ(hist.terminalError.category, ErrorCategory::Interlock);
+    EXPECT_EQ(hist.terminalError.message, estopReason);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

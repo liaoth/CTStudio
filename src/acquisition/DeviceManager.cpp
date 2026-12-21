@@ -226,6 +226,25 @@ DeviceManager::DeviceManager(HardwareSuite suite,
         });
     }
 
+    auto beamAdmissionExec = [this](const DeviceLease &lease,
+                                    const std::function<void()> &submitNonBlocking) -> ErrorInfo {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        const ErrorInfo err = verifyLeaseActiveLocked(lease, /*requireXRay=*/true);
+        if (!err.ok()) {
+            return err;
+        }
+        if (submitNonBlocking) {
+            submitNonBlocking();
+        }
+        return ErrorInfo::none();
+    };
+    if (impl_->suite.s300) {
+        impl_->suite.s300->setBeamAdmissionExecutor(beamAdmissionExec);
+    }
+    if (impl_->suite.s600) {
+        impl_->suite.s600->setBeamAdmissionExecutor(beamAdmissionExec);
+    }
+
     // Start independent background safety watchdog (25 ms period)
     impl_->watchdogThread = std::thread([this]() {
         for (;;) {
@@ -247,8 +266,14 @@ DeviceManager::DeviceManager(HardwareSuite suite,
 
 DeviceManager::~DeviceManager() {
     if (impl_) {
-        // Clear external safety callback FIRST so no new interlock events enter
-        // DeviceManager while the watchdog and state are being torn down (P1-04).
+        // Clear external source admission executors and safety callback FIRST so no new
+        // events or beam-ON admissions enter DeviceManager during teardown (P1-04 / R10).
+        if (impl_->suite.s300) {
+            impl_->suite.s300->setBeamAdmissionExecutor({});
+        }
+        if (impl_->suite.s600) {
+            impl_->suite.s600->setBeamAdmissionExecutor({});
+        }
         if (impl_->suite.safety) {
             impl_->suite.safety->setEventCallback({});
         }
@@ -1506,6 +1531,11 @@ std::optional<DeviceLease> DeviceManager::activeLease() const {
 }
 
 ErrorInfo DeviceManager::verifyLeaseActive(const DeviceLease &lease, bool requireXRay) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return verifyLeaseActiveLocked(lease, requireXRay);
+}
+
+ErrorInfo DeviceManager::verifyLeaseActiveLocked(const DeviceLease &lease, bool requireXRay) const {
     if (!lease.valid()) {
         return ErrorInfo::make(ErrorCategory::LeaseConflict, "SYSTEM", "verifyLeaseActive",
                                "无效的设备租约");
@@ -1514,7 +1544,6 @@ ErrorInfo DeviceManager::verifyLeaseActive(const DeviceLease &lease, bool requir
         return ErrorInfo::make(ErrorCategory::Busy, "SYSTEM", "verifyLeaseActive",
                                "软件正在执行安全退出，当前租约已失效");
     }
-    std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->state == SystemState::FaultLocked) {
         return ErrorInfo::make(ErrorCategory::Interlock, "SYSTEM", "verifyLeaseActive",
                                "系统处于 FaultLocked 安全锁定状态");
@@ -2535,6 +2564,7 @@ CommandResult DeviceManager::stopAllMotion() {
 }
 
 void DeviceManager::setShutdownGate(bool active) noexcept {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->shutdownGateActive.store(active, std::memory_order_release);
 }
 
@@ -3162,12 +3192,17 @@ void DeviceManager::setSwitchDelayForTestMs(int delayMs) {
     impl_->switchDelayForTestMs = delayMs;
 }
 
-void DeviceManager::forceSystemStateForCoordinator(SystemState state) {
+void DeviceManager::forceSystemStateForCoordinator(SystemState state, std::uint64_t leaseId) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->state != SystemState::FaultLocked &&
-        impl_->state != SystemState::Switching) {
-        impl_->state = state;
+    if (impl_->state == SystemState::FaultLocked ||
+        impl_->state == SystemState::Switching) {
+        return;
     }
+    if (leaseId != 0 &&
+        (!impl_->currentLease.has_value() || impl_->currentLease->leaseId != leaseId)) {
+        return;
+    }
+    impl_->state = state;
 }
 
 } // namespace ct::acq

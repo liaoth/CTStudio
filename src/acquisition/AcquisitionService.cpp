@@ -569,6 +569,8 @@ struct AcquisitionService::Impl {
     std::atomic<bool> cancelInFlight{false};
     std::thread cancelWorker;
     std::function<void()> onStateChanged;
+    std::function<void()> beforeBeamOnSubmitHookForTest;
+    std::function<void()> beforeRunFinalizeHookForTest;
     std::unique_ptr<AutoExposureSession> aeos;
 
     // Cached disk space check for non-blocking UI preflight queries
@@ -856,6 +858,14 @@ struct AcquisitionService::Impl {
         if (const auto leaseErr = devices.verifyLeaseActive(lease, /*requireXRay=*/true); !leaseErr.ok()) {
             return abortRequested.load() ? ErrorInfo::none() : leaseErr;
         }
+        std::function<void()> preSubmitHook;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            preSubmitHook = beforeBeamOnSubmitHookForTest;
+        }
+        if (preSubmitHook) {
+            preSubmitHook();
+        }
         if (!src) {
             return ErrorInfo::make(ErrorCategory::NotReady, "SOURCE", "requestXRayOn", "活动源为空");
         }
@@ -1026,7 +1036,7 @@ struct AcquisitionService::Impl {
                                        runId, lease};
                 const auto prepRes = src->prepare(prepReq);
                 if (!prepRes.ok()) {
-                    devices.forceSystemStateForCoordinator(SystemState::Stopping);
+                    devices.forceSystemStateForCoordinator(SystemState::Stopping, lease.leaseId);
                     const auto offRes = src->requestXRayOff(devices.nextCommandId());
                     const bool offConfirmed = offRes.ok() && src->snapshot().confirmedXRayOff();
                     if (!offConfirmed) {
@@ -1070,7 +1080,7 @@ struct AcquisitionService::Impl {
         // Dispatch by workflow
         RunCounts counts{};
         counts.plannedSamples = planned;
-        devices.forceSystemStateForCoordinator(SystemState::Acquiring);
+        devices.forceSystemStateForCoordinator(SystemState::Acquiring, lease.leaseId);
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (currentRun) currentRun->state = RunState::Running;
@@ -1102,7 +1112,7 @@ struct AcquisitionService::Impl {
         }
 
         // Always stop detector, motion, and X-Ray AND verify all 3 stop feedbacks (R03)!
-        devices.forceSystemStateForCoordinator(SystemState::Stopping);
+        devices.forceSystemStateForCoordinator(SystemState::Stopping, lease.leaseId);
         const auto stopStart = SteadyClock::now();
         const auto role = devices.currentRole();
         const auto sourceName = toString(pairSource(frozenRecipe.pair));
@@ -1249,14 +1259,33 @@ struct AcquisitionService::Impl {
             return;
         }
 
-        if (abortRequested.load()) {
-            std::string why;
-            ErrorInfo abErr;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                why = abortReason.empty() ? "Aborted" : abortReason;
-                abErr = injectedAbortError;
-            }
+        std::function<void()> preFinalizeHook;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            preFinalizeHook = beforeRunFinalizeHookForTest;
+        }
+        if (preFinalizeHook) {
+            preFinalizeHook();
+        }
+
+        // Snapshot abort flag, reason, and injected emergency error atomically under mutex
+        // so concurrent emergencyStopAll() callbacks never race with finalization (PR #10 R10 P1).
+        bool snappedAbort = false;
+        std::string snappedAbortReason;
+        ErrorInfo snappedAbortErr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            snappedAbort = abortRequested.load();
+            snappedAbortReason = abortReason;
+            snappedAbortErr = injectedAbortError;
+        }
+
+        if (snappedAbort || !snappedAbortErr.ok()) {
+            std::string why = snappedAbortReason.empty()
+                                  ? (snappedAbortErr.ok() ? std::string("Aborted")
+                                                          : snappedAbortErr.message)
+                                  : snappedAbortReason;
+            ErrorInfo abErr = snappedAbortErr;
             if (abErr.ok() && runErr.category == ErrorCategory::Storage) abErr = runErr;
             const RunState term = abErr.ok() ? RunState::Aborted : RunState::Failed;
             finishRun(runId, term, counts, why, abErr.ok() ? runErr : abErr,
@@ -1269,7 +1298,8 @@ struct AcquisitionService::Impl {
                 runErr.deviceId == "SwitchingCoordinator" &&
                 (runErr.category == ErrorCategory::Busy ||
                  runErr.category == ErrorCategory::LeaseConflict) &&
-                injectedAbortError.ok();
+                snappedAbortErr.ok() &&
+                devices.systemState() != SystemState::FaultLocked;
             finishRun(runId, switchAbort ? RunState::Aborted : RunState::Failed,
                       counts, runErr.message, runErr, lease.leaseId, store, persistFormal, false);
             return;
@@ -2448,11 +2478,21 @@ struct AcquisitionService::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (currentRun && currentRun->runId == runId) {
-                currentRun->state = terminal;
+                // Belt-and-suspenders: if an emergency fault arrived between snapshot and
+                // history commit, never downgrade a real emergency fault to ordinary Aborted.
+                RunState commitState = terminal;
+                std::string commitReason = reason;
+                ErrorInfo commitErr = effectiveErr;
+                if (commitState == RunState::Aborted && !injectedAbortError.ok()) {
+                    commitState = RunState::Failed;
+                    commitErr = injectedAbortError;
+                    commitReason = abortReason.empty() ? injectedAbortError.message : abortReason;
+                }
+                currentRun->state = commitState;
                 currentRun->counts = counts;
                 currentRun->finishedAt = SystemClock::now();
-                currentRun->terminationReason = reason;
-                currentRun->terminalError = effectiveErr;
+                currentRun->terminationReason = commitReason;
+                currentRun->terminalError = commitErr;
                 if (currentRun->runDirectory.empty()) {
                     currentRun->runDirectory = store.currentRunDirectory();
                 }
@@ -2480,9 +2520,9 @@ AcquisitionService::AcquisitionService(DeviceManager &devices,
             std::lock_guard<std::mutex> lock(impl_->mutex);
             impl_->injectedAbortError = err;
             impl_->abortReason = err.message;
+            impl_->abortRequested = true;
+            impl_->pauseRequested = false;
         }
-        impl_->abortRequested = true;
-        impl_->pauseRequested = false;
         impl_->pauseCv.notify_all();
     });
     impl_->devices.setAbortActiveRunHook([this](const std::string &why) {
@@ -3256,6 +3296,16 @@ std::filesystem::path AcquisitionService::defaultProjectRoot() const {
 
 void AcquisitionService::setSimulatedOffAckDelayForTest(std::chrono::milliseconds delay) {
     impl_->simulatedOffAckDelayMs = int(std::clamp<std::int64_t>(delay.count(), 0, 30000));
+}
+
+void AcquisitionService::setBeforeBeamOnSubmitHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->beforeBeamOnSubmitHookForTest = std::move(hook);
+}
+
+void AcquisitionService::setBeforeRunFinalizeHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->beforeRunFinalizeHookForTest = std::move(hook);
 }
 
 void AcquisitionService::setRunStoreWriteFailureForTest(bool fail) {

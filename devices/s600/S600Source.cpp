@@ -1,5 +1,6 @@
 #include "S600Source.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -14,6 +15,8 @@ struct S600Source::Impl {
     SourceSnapshot snap;
     bool unknownOffFeedback = false;
     bool failFocusSwitch = false;
+    BeamAdmissionExecutor beamAdmissionExecutor;
+    std::atomic<std::uint64_t> xrayOnRequestCount{0};
 
     std::mutex queueMutex;
     std::condition_variable queueCv;
@@ -261,16 +264,21 @@ CommandResult S600Source::runMaintenance(SourceMaintenanceKind kind,
 }
 
 CommandResult S600Source::requestXRayOn(const CommandRequest &req) {
-    return impl_->dispatch([this, req]() -> CommandResult {
+    if (!req.lease.valid() || !req.lease.allowXRay ||
+        pairSource(req.lease.pair) != SourceId::S600) {
+        return CommandResult::rejected(
+            ErrorInfo::make(ErrorCategory::LeaseConflict, "S600", "requestXRayOn",
+                            "拒绝非授权 S600 出束请求"),
+            req.commandId);
+    }
+    BeamAdmissionExecutor admissionExec;
+    {
+        std::lock_guard<std::mutex> lock(impl_->stateMutex);
+        admissionExec = impl_->beamAdmissionExecutor;
+    }
+    auto pt = std::make_shared<std::packaged_task<CommandResult()>>([this, req]() -> CommandResult {
         {
             std::lock_guard<std::mutex> lock(impl_->stateMutex);
-            if (!req.lease.valid() || !req.lease.allowXRay ||
-                pairSource(req.lease.pair) != SourceId::S600) {
-                return CommandResult::rejected(
-                    ErrorInfo::make(ErrorCategory::LeaseConflict, "S600", "requestXRayOn",
-                                    "拒绝非授权 S600 出束请求"),
-                    req.commandId);
-            }
             if (impl_->snap.connection != ConnectionState::Connected ||
                 !impl_->snap.lastError.ok()) {
                 return CommandResult::rejected(
@@ -299,6 +307,35 @@ CommandResult S600Source::requestXRayOn(const CommandRequest &req) {
         impl_->snap.updatedAt = SteadyClock::now();
         return CommandResult::success(req.commandId);
     });
+    std::future<CommandResult> fut;
+    auto submitNonBlocking = [&]() {
+        impl_->xrayOnRequestCount.fetch_add(1, std::memory_order_relaxed);
+        fut = pt->get_future();
+        {
+            std::lock_guard<std::mutex> lock(impl_->queueMutex);
+            impl_->tasks.emplace_back([pt]() { (*pt)(); });
+        }
+        impl_->queueCv.notify_one();
+    };
+    if (admissionExec) {
+        const auto admErr = admissionExec(req.lease, submitNonBlocking);
+        if (!admErr.ok()) {
+            return CommandResult::rejected(admErr, req.commandId);
+        }
+    } else {
+        submitNonBlocking();
+    }
+    // Wait for worker/settle I/O strictly OUTSIDE DeviceManager's admission lock!
+    return fut.get();
+}
+
+void S600Source::setBeamAdmissionExecutor(BeamAdmissionExecutor executor) {
+    std::lock_guard<std::mutex> lock(impl_->stateMutex);
+    impl_->beamAdmissionExecutor = std::move(executor);
+}
+
+std::uint64_t S600Source::xrayOnRequestCountForTest() const noexcept {
+    return impl_->xrayOnRequestCount.load(std::memory_order_relaxed);
 }
 
 CommandResult S600Source::requestXRayOff(std::uint64_t commandId) {
