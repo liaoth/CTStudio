@@ -357,6 +357,63 @@ void testCancelMaintenanceFallbackAndStaleCarryover() {
     EXPECT(static_cast<bool>(src.disconnect().get()));
 }
 
+void testUrgentOffCancelsQueuedXRayOnBeforeBackendExecution() {
+    xrayworx::SimulatedOptions opts;
+    opts.commandSettleMs = 5;
+    std::shared_ptr<xrayworx::SimulatedControl> ctrl;
+    xrayworx::Source src(xrayworx::makeSimulatedBackend(opts, &ctrl));
+
+    EXPECT(static_cast<bool>(src.connect({}).get()));
+    xrayworx::MaintenanceOptions su;
+    su.kind = xrayworx::AutoFunction::StartUp;
+    EXPECT(static_cast<bool>(src.runMaintenance(su).get()));
+    EXPECT(src.snapshot().state == xrayworx::State::Ready);
+
+    const auto backendOnBefore = ctrl->backendXRayOnExecutionCount();
+
+    std::promise<void> paramsEntered;
+    auto paramsEnteredFut = paramsEntered.get_future();
+    std::promise<void> releaseParams;
+    auto releaseParamsFut = releaseParams.get_future().share();
+    std::atomic<bool> hookFired{false};
+
+    ctrl->setSetParametersHookForTest([&]() {
+        if (!hookFired.exchange(true)) {
+            paramsEntered.set_value();
+            releaseParamsFut.wait();
+        }
+    });
+
+    // Occupy the STA worker inside setParameters() so the subsequent requestXRayOn()
+    // is deterministically queued in Source::commands without yet executing.
+    auto paramsFut = src.setParameters({120.0, 100.0});
+    EXPECT(paramsEnteredFut.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+
+    auto queuedOnFut = src.requestXRayOn();
+    EXPECT(ctrl->backendXRayOnExecutionCount() == backendOnBefore);
+
+    // Issue urgent requestXRayOff() while old ON is still queued behind setParameters().
+    // Queued ON must be canceled immediately inside the queue synchronization boundary!
+    auto urgentOffFut = src.requestXRayOff();
+    EXPECT(queuedOnFut.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    const auto queuedOnRes = queuedOnFut.get();
+    EXPECT(!queuedOnRes);
+    EXPECT(queuedOnRes.code == xrayworx::ErrorCode::Canceled);
+
+    // Release setParameters() so urgent OFF runs and queue drains completely.
+    ctrl->setSetParametersHookForTest({});
+    releaseParams.set_value();
+
+    EXPECT(static_cast<bool>(paramsFut.get()));
+    EXPECT(static_cast<bool>(urgentOffFut.get()));
+    EXPECT(static_cast<bool>(src.query().get()));
+
+    EXPECT(ctrl->backendXRayOnExecutionCount() == backendOnBefore);
+    EXPECT(src.snapshot().telemetry.confirmedXRayOff());
+    EXPECT(src.snapshot().state == xrayworx::State::Ready);
+    EXPECT(static_cast<bool>(src.disconnect().get()));
+}
+
 } // namespace
 
 int main() {
@@ -364,6 +421,7 @@ int main() {
     testStartUpParametersAndEmission();
     testFaultsAccessAndCancel();
     testCancelMaintenanceFallbackAndStaleCarryover();
+    testUrgentOffCancelsQueuedXRayOnBeforeBackendExecution();
     if (gFailures != 0) {
         std::cerr << "CoreTests FAILED with " << gFailures << " error(s)\n";
         return 1;

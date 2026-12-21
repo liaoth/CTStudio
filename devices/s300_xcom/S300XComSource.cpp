@@ -1028,8 +1028,28 @@ void S300XComSource::setSnapshotOverrideForTest(std::function<void(SourceSnapsho
     impl_->snapshotOverrideForTest = std::move(hook);
 }
 
+void S300XComSource::setSetParametersHookForTest(std::function<void()> hook) {
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    if (sc) {
+        sc->setSetParametersHookForTest(std::move(hook));
+    }
+}
+
 std::uint64_t S300XComSource::xrayOnRequestCountForTest() const noexcept {
     return impl_->xrayOnRequestCount.load(std::memory_order_relaxed);
+}
+
+std::uint64_t S300XComSource::backendXRayOnExecutionCountForTest() const noexcept {
+    std::shared_ptr<xrayworx::SimulatedControl> sc;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        sc = impl_->simControl;
+    }
+    return sc ? sc->backendXRayOnExecutionCount() : 0u;
 }
 
 } // namespace ct::acq

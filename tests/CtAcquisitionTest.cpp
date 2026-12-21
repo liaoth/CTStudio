@@ -7155,6 +7155,101 @@ TEST(CtAcquisition, Pr10ReviewR10_P1_ConcurrentSwitchAbortAndEmergencyStopPreser
     EXPECT_EQ(hist.terminalError.message, estopReason);
 }
 
+// ============================================================================
+// PR #10 Round 11 P0 Regression:
+// Ensure an already-admitted & queued S300 requestXRayOn() (sitting behind a
+// busy STA command on the simulated backend barrier) is invalidated inside the
+// queue synchronization boundary when emergencyStopAll() issues urgent OFF,
+// so its future completes as Canceled, backend->requestXRayOn() is NEVER called,
+// and after draining the queue S300 remains confirmed X-ray OFF.
+// ============================================================================
+TEST(CtAcquisition, Pr10ReviewR11_P0_EmergencyOffCancelsQueuedS300XRayOnBeforeBackendExecution) {
+    TestEnv env(5, 5);
+    auto &dm = env.rt->devices();
+    auto &s300 = env.rt->s300();
+
+    DeviceLease lease{};
+    ASSERT_TRUE(dm.acquireLease("r11-queued-on", SystemState::Acquiring, true, false, false, &lease).ok());
+
+    const auto enqueueCountBefore = s300.xrayOnRequestCountForTest();
+    const auto backendExecBefore = s300.backendXRayOnExecutionCountForTest();
+
+    std::promise<void> paramsEntered;
+    auto paramsEnteredFut = paramsEntered.get_future();
+    std::promise<void> releaseParams;
+    auto releaseParamsFut = releaseParams.get_future().share();
+    std::atomic<bool> hookFired{false};
+    bool paramsReleased = false;
+
+    s300.setSetParametersHookForTest([&]() {
+        if (!hookFired.exchange(true)) {
+            paramsEntered.set_value();
+            releaseParamsFut.wait();
+        }
+    });
+
+    CommandRequest cfgReq{dm.nextCommandId(), "S300", "r11-cfg", lease};
+    auto cfgFut = std::async(std::launch::async, [&]() {
+        return s300.configure(120.0, 100.0, cfgReq);
+    });
+    std::future<CommandResult> queuedOnFut;
+    std::future<CommandResult> estopFut;
+
+    auto cleanup = qScopeGuard([&]() {
+        s300.setSetParametersHookForTest({});
+        if (!paramsReleased) {
+            paramsReleased = true;
+            try { releaseParams.set_value(); } catch (...) {}
+        }
+        if (estopFut.valid()) (void)estopFut.get();
+        if (queuedOnFut.valid()) (void)queuedOnFut.get();
+        if (cfgFut.valid()) (void)cfgFut.get();
+    });
+
+    // STA worker is now deterministically occupied inside SimulatedBackend::setParameters().
+    ASSERT_EQ(paramsEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+    // Enqueue a leased requestXRayOn() while STA is busy -> passes admission and queues in
+    // xrayworx::Source::commands, but has NOT executed on the backend yet.
+    CommandRequest onReq{dm.nextCommandId(), "S300", "r11-on", lease};
+    queuedOnFut = std::async(std::launch::async, [&]() {
+        return s300.requestXRayOn(onReq);
+    });
+    const auto enqueueDl = SteadyClock::now() + std::chrono::seconds(3);
+    while (s300.xrayOnRequestCountForTest() < enqueueCountBefore + 1 && SteadyClock::now() < enqueueDl) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_EQ(s300.xrayOnRequestCountForTest(), enqueueCountBefore + 1);
+    EXPECT_EQ(s300.backendXRayOnExecutionCountForTest(), backendExecBefore);
+
+    // Trigger emergency stop (revokes lease, enters FaultLocked, submits urgent XRayOff).
+    // Even BEFORE releasing setParameters(), urgent OFF cancels the queued ON future!
+    estopFut = std::async(std::launch::async, [&]() {
+        return dm.emergencyStopAll("R11_QUEUED_ON_ESTOP");
+    });
+    ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked, std::chrono::seconds(2)));
+    ASSERT_EQ(queuedOnFut.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    const auto queuedOnRes = queuedOnFut.get();
+    EXPECT_FALSE(queuedOnRes.ok());
+    EXPECT_EQ(queuedOnRes.error.category, ErrorCategory::Canceled);
+
+    // Release setParameters() so urgent OFF runs and queue drains completely.
+    s300.setSetParametersHookForTest({});
+    paramsReleased = true;
+    releaseParams.set_value();
+
+    const auto cfgRes = cfgFut.get();
+    EXPECT_TRUE(cfgRes.ok()) << cfgRes.error.message;
+    const auto estopRes = estopFut.get();
+    ASSERT_TRUE(estopRes.ok()) << estopRes.error.message;
+
+    // Drain STA queue via query() and confirm stale ON NEVER ran on the backend!
+    ASSERT_TRUE(s300.query().ok());
+    EXPECT_EQ(s300.backendXRayOnExecutionCountForTest(), backendExecBefore);
+    EXPECT_TRUE(s300.snapshot().confirmedXRayOff());
+    EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

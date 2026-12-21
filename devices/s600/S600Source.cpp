@@ -6,6 +6,7 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace ct::acq {
 
@@ -18,9 +19,17 @@ struct S600Source::Impl {
     BeamAdmissionExecutor beamAdmissionExecutor;
     std::atomic<std::uint64_t> xrayOnRequestCount{0};
 
+    struct TaskItem {
+        std::function<void()> run;
+        std::function<void()> cancel;
+        bool isXRayOn = false;
+        std::uint64_t offGeneration = 0;
+    };
+
     std::mutex queueMutex;
     std::condition_variable queueCv;
-    std::deque<std::function<void()>> tasks;
+    std::deque<TaskItem> tasks;
+    std::uint64_t offGeneration = 0;
     bool stopping = false;
     std::thread worker;
 
@@ -46,15 +55,20 @@ struct S600Source::Impl {
 
         worker = std::thread([this]() {
             for (;;) {
-                std::function<void()> task;
+                TaskItem item;
                 {
                     std::unique_lock<std::mutex> lock(queueMutex);
                     queueCv.wait(lock, [this]() { return stopping || !tasks.empty(); });
                     if (stopping && tasks.empty()) break;
-                    task = std::move(tasks.front());
+                    item = std::move(tasks.front());
                     tasks.pop_front();
+                    if (item.isXRayOn && item.offGeneration != offGeneration) {
+                        lock.unlock();
+                        if (item.cancel) item.cancel();
+                        continue;
+                    }
                 }
-                task();
+                if (item.run) item.run();
             }
         });
     }
@@ -76,14 +90,31 @@ struct S600Source::Impl {
     }
 
     template <typename Fn>
-    CommandResult dispatch(Fn &&fn) {
-        std::packaged_task<CommandResult()> pt(std::forward<Fn>(fn));
-        auto fut = pt.get_future();
+    CommandResult dispatch(Fn &&fn, bool urgentCancelPendingXRayOn = false) {
+        auto pt = std::make_shared<std::packaged_task<CommandResult()>>(std::forward<Fn>(fn));
+        auto fut = pt->get_future();
+        std::vector<TaskItem> canceledOnItems;
         {
             std::lock_guard<std::mutex> lock(queueMutex);
-            tasks.emplace_back([&pt]() { pt(); });
+            if (urgentCancelPendingXRayOn) {
+                ++offGeneration;
+                for (auto it = tasks.begin(); it != tasks.end();) {
+                    if (it->isXRayOn) {
+                        canceledOnItems.push_back(std::move(*it));
+                        it = tasks.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                tasks.push_front(TaskItem{[pt]() { (*pt)(); }, {}, false, offGeneration});
+            } else {
+                tasks.push_back(TaskItem{[pt]() { (*pt)(); }, {}, false, offGeneration});
+            }
         }
         queueCv.notify_one();
+        for (auto &c : canceledOnItems) {
+            if (c.cancel) c.cancel();
+        }
         return fut.get();
     }
 };
@@ -276,44 +307,76 @@ CommandResult S600Source::requestXRayOn(const CommandRequest &req) {
         std::lock_guard<std::mutex> lock(impl_->stateMutex);
         admissionExec = impl_->beamAdmissionExecutor;
     }
-    auto pt = std::make_shared<std::packaged_task<CommandResult()>>([this, req]() -> CommandResult {
-        {
-            std::lock_guard<std::mutex> lock(impl_->stateMutex);
-            if (impl_->snap.connection != ConnectionState::Connected ||
-                !impl_->snap.lastError.ok()) {
-                return CommandResult::rejected(
-                    ErrorInfo::make(ErrorCategory::NotReady, "S600", "requestXRayOn",
-                                    "S600 未就绪或存在未复位故障"),
-                    req.commandId);
-            }
-            if (!impl_->snap.startupCompleted) {
-                return CommandResult::rejected(
-                    ErrorInfo::make(ErrorCategory::NotReady, "S600", "requestXRayOn",
-                                    "S600 尚未完成 StartUp 预热，禁止直接出束"),
-                    req.commandId);
-            }
-            impl_->snap.xrayCommandedOn = true;
+    auto promise = std::make_shared<std::promise<CommandResult>>();
+    auto settled = std::make_shared<std::atomic<bool>>(false);
+    auto enqueuedOffGen = std::make_shared<std::uint64_t>(0);
+    auto resolveOnce = [promise, settled](CommandResult r) {
+        if (!settled->exchange(true, std::memory_order_acq_rel)) {
+            promise->set_value(std::move(r));
         }
-        if (impl_->opts.commandSettleMs > 0) {
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(impl_->opts.commandSettleMs));
-        }
-        std::lock_guard<std::mutex> lock(impl_->stateMutex);
-        impl_->snap.xrayActualOn = true;
-        impl_->snap.actualKv = impl_->snap.demandKv;
-        impl_->snap.actualMicroAmp = impl_->snap.demandMicroAmp;
-        impl_->snap.xrayReady = true;
-        impl_->snap.commandState = SourceCommandState::OK;
-        impl_->snap.updatedAt = SteadyClock::now();
-        return CommandResult::success(req.commandId);
-    });
+    };
     std::future<CommandResult> fut;
     auto submitNonBlocking = [&]() {
         impl_->xrayOnRequestCount.fetch_add(1, std::memory_order_relaxed);
-        fut = pt->get_future();
+        fut = promise->get_future();
         {
             std::lock_guard<std::mutex> lock(impl_->queueMutex);
-            impl_->tasks.emplace_back([pt]() { (*pt)(); });
+            *enqueuedOffGen = impl_->offGeneration;
+            impl_->tasks.push_back(Impl::TaskItem{
+                [this, req, enqueuedOffGen, resolveOnce]() {
+                    {
+                        std::lock_guard<std::mutex> qlock(impl_->queueMutex);
+                        if (impl_->offGeneration != *enqueuedOffGen) {
+                            resolveOnce(CommandResult::canceled("S600", "requestXRayOn", req.commandId));
+                            return;
+                        }
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(impl_->stateMutex);
+                        if (impl_->snap.connection != ConnectionState::Connected ||
+                            !impl_->snap.lastError.ok()) {
+                            resolveOnce(CommandResult::rejected(
+                                ErrorInfo::make(ErrorCategory::NotReady, "S600", "requestXRayOn",
+                                                "S600 未就绪或存在未复位故障"),
+                                req.commandId));
+                            return;
+                        }
+                        if (!impl_->snap.startupCompleted) {
+                            resolveOnce(CommandResult::rejected(
+                                ErrorInfo::make(ErrorCategory::NotReady, "S600", "requestXRayOn",
+                                                "S600 尚未完成 StartUp 预热，禁止直接出束"),
+                                req.commandId));
+                            return;
+                        }
+                        impl_->snap.xrayCommandedOn = true;
+                    }
+                    if (impl_->opts.commandSettleMs > 0) {
+                        std::this_thread::sleep_for(
+                            std::chrono::milliseconds(impl_->opts.commandSettleMs));
+                    }
+                    {
+                        std::lock_guard<std::mutex> qlock(impl_->queueMutex);
+                        if (impl_->offGeneration != *enqueuedOffGen) {
+                            std::lock_guard<std::mutex> slock(impl_->stateMutex);
+                            impl_->snap.xrayCommandedOn = false;
+                            resolveOnce(CommandResult::canceled("S600", "requestXRayOn", req.commandId));
+                            return;
+                        }
+                    }
+                    std::lock_guard<std::mutex> lock(impl_->stateMutex);
+                    impl_->snap.xrayActualOn = true;
+                    impl_->snap.actualKv = impl_->snap.demandKv;
+                    impl_->snap.actualMicroAmp = impl_->snap.demandMicroAmp;
+                    impl_->snap.xrayReady = true;
+                    impl_->snap.commandState = SourceCommandState::OK;
+                    impl_->snap.updatedAt = SteadyClock::now();
+                    resolveOnce(CommandResult::success(req.commandId));
+                },
+                [req, resolveOnce]() {
+                    resolveOnce(CommandResult::canceled("S600", "requestXRayOn", req.commandId));
+                },
+                true,
+                impl_->offGeneration});
         }
         impl_->queueCv.notify_one();
     };
@@ -364,7 +427,7 @@ CommandResult S600Source::requestXRayOff(std::uint64_t commandId) {
         }
         impl_->snap.xrayActualOn = false;
         return CommandResult::success(commandId);
-    });
+    }, /*urgentCancelPendingXRayOn=*/true);
 }
 
 CommandResult S600Source::resetFault(const CommandRequest &req) {

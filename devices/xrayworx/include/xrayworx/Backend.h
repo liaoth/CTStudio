@@ -25,6 +25,8 @@ public:
     void injectInterlockOpen(bool open);
     void injectVacuumFault(bool fault);
     void injectTubeInterfaceError(std::uint32_t errorCode, std::string message);
+    void setSetParametersHookForTest(std::function<void()> hook);
+    std::uint64_t backendXRayOnExecutionCount() const noexcept;
 
     struct Impl;
     std::shared_ptr<Impl> impl() const noexcept { return impl_; }
