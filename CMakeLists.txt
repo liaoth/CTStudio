@@ -880,7 +880,7 @@ if(BUILD_TESTING)
     set_tests_properties(CtOpcMotion PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     target_link_libraries(CtAcquisitionTest PRIVATE
         ct_application_modules ct_acquisition_core ct_logging
-        GTest::gtest Qt6::Widgets)
+        GTest::gtest Qt6::Widgets Qt6::Sql)
     target_compile_definitions(CtAcquisitionTest PRIVATE
         CT_STUDIO_EXECUTABLE="$<TARGET_FILE:CTStudio>")
     if(CT_HAVE_ITK_BACKEND)

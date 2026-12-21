@@ -105,7 +105,15 @@ void AcquisitionService::Impl::loadOrInitializeApprovedRecipesLocked() {
     if (!exists) {
         std::map<std::string, ScanRecipe> defaults;
         if (recipeRepo.isOpen()) {
-            defaults = recipeRepo.loadLatestApprovedRecipes();
+            std::string dbErr;
+            if (!recipeRepo.loadLatestApprovedRecipes(&defaults, &dbErr)) {
+                approvedById.clear();
+                approvedCatalogUnavailable = true;
+                approvedCatalogError = "SQLite 已批准配方库损坏或读取失败：" + dbErr;
+                alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                                   "loadApprovedCatalogSqlite", approvedCatalogError, false);
+                return;
+            }
         }
         if (defaults.empty()) {
             buildDefaultApprovedMapLocked(&defaults);
@@ -120,7 +128,12 @@ void AcquisitionService::Impl::loadOrInitializeApprovedRecipesLocked() {
             return;
         }
         if (recipeRepo.isOpen()) {
-            (void)recipeRepo.syncApprovedBatch(defaults);
+            std::string syncErr;
+            if (!recipeRepo.syncApprovedBatch(defaults, &syncErr)) {
+                alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                                   "syncApprovedCatalogSqlite",
+                                   "同步默认已批准配方至 SQLite 失败：" + syncErr, false);
+            }
         }
         approvedById = std::move(defaults);
         approvedCatalogUnavailable = false;
@@ -195,7 +208,12 @@ void AcquisitionService::Impl::loadOrInitializeApprovedRecipesLocked() {
 
     approvedById = std::move(parsed);
     if (recipeRepo.isOpen()) {
-        (void)recipeRepo.syncApprovedBatch(approvedById);
+        std::string syncErr;
+        if (!recipeRepo.syncApprovedBatch(approvedById, &syncErr)) {
+            alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                               "syncApprovedCatalogSqlite",
+                               "同步已批准配方至 SQLite 失败：" + syncErr, false);
+        }
     }
     approvedCatalogUnavailable = false;
     approvedCatalogError.clear();
@@ -275,12 +293,19 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
         const bool detFresh = detSnap.has_value() &&
                               detSnap->connection == ConnectionState::Connected &&
                               detSnap->quality == DataQuality::Fresh;
+        int effW = pxW;
+        int effH = pxH;
+        if (detFresh && det != nullptr) {
+            if (const auto resolved = det->resolveImageMap(pxW, pxH); resolved.has_value()) {
+                effW = resolved->w;
+                effH = resolved->h;
+            }
+        }
         if (lineScan) {
             rep.blockingReasons.push_back("面阵 ROI 裁剪仅适用于面阵扫描配方");
         } else if (!recipe.areaRoi.isValid()) {
             rep.blockingReasons.push_back("面阵 ROI 参数无效（x/y 须 ≥ 0 且宽高须 > 0）");
-        } else if (detFresh &&
-                   !(recipe.areaRoi.fitsIn(pxW, pxH) || recipe.areaRoi.fitsIn(pxH, pxW))) {
+        } else if (detFresh && !recipe.areaRoi.fitsIn(effW, effH)) {
             rep.blockingReasons.push_back("面阵 ROI 超出当前所选探测器模式的有效像素尺寸");
         } else {
             pxW = recipe.areaRoi.width;
@@ -616,7 +641,19 @@ CommandResult AcquisitionService::approveRecipe(const ScanRecipe &recipe,
                 cmdId);
         }
         if (impl_->recipeRepo.isOpen()) {
-            (void)impl_->recipeRepo.recordApprovedVersion(stored);
+            std::string dbErr;
+            if (!impl_->recipeRepo.recordApprovedVersion(stored, &dbErr)) {
+                std::string rollbackErr;
+                (void)impl_->writeApprovedCatalogToDiskLocked(impl_->approvedById, &rollbackErr);
+                impl_->alarms.recordAudit(
+                    role, "RecipeApprove", "AcquisitionService", stored.recipeId, cmdId,
+                    "approveRecipe", "写入 SQLite 审批版本失败并已回滚：" + dbErr, false);
+                return CommandResult::rejected(
+                    ErrorInfo::make(ErrorCategory::Storage, "AcquisitionService",
+                                    "approveRecipe",
+                                    "保存已批准配方至 SQLite 失败：" + dbErr),
+                    cmdId);
+            }
         }
         impl_->approvedById = std::move(stagedMap);
     }

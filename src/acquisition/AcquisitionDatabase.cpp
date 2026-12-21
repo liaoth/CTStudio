@@ -509,49 +509,98 @@ bool RecipeRepository::syncApprovedBatch(const std::map<std::string, ScanRecipe>
     return true;
 }
 
-std::map<std::string, ScanRecipe> RecipeRepository::loadLatestApprovedRecipes(std::string *errOut) const {
+bool RecipeRepository::loadLatestApprovedRecipes(std::map<std::string, ScanRecipe> *out,
+                                                 std::string *errOut) const {
+    if (!out) {
+        if (errOut) *errOut = "输出容器指针为空";
+        return false;
+    }
+    out->clear();
     std::lock_guard<std::mutex> lock(mutex_);
-    std::map<std::string, ScanRecipe> out;
-    if (!open_) return out;
+    if (!open_) {
+        if (errOut) *errOut = "配方数据库未打开";
+        return false;
+    }
+    ScopedSqliteConnection conn(dbPath_, errOut);
+    if (!conn.valid) return false;
+    QSqlQuery q(conn.db());
+    if (!q.exec(QStringLiteral(
+            "SELECT recipe_id, recipe_json FROM approved_recipes WHERE is_latest = 1 ORDER BY recipe_id ASC"))) {
+        if (errOut) *errOut = q.lastError().text().toStdString();
+        return false;
+    }
+    std::map<std::string, ScanRecipe> parsed;
+    while (q.next()) {
+        const std::string rowId = q.value(0).toString().toStdString();
+        QJsonParseError parseErr{};
+        const auto doc = QJsonDocument::fromJson(q.value(1).toString().toUtf8(), &parseErr);
+        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (errOut) {
+                *errOut = "SQLite 已批准配方条目 JSON 损坏（" + rowId + "）：" +
+                          parseErr.errorString().toStdString();
+            }
+            return false;
+        }
+        ScanRecipe r;
+        std::string entryErr;
+        if (!recipeFromJson(doc.object(), &r, &entryErr, true)) {
+            if (errOut) {
+                *errOut = "SQLite 已批准配方条目校验失败（" + rowId + "）：" + entryErr;
+            }
+            return false;
+        }
+        parsed.insert_or_assign(r.recipeId, std::move(r));
+    }
+    *out = std::move(parsed);
+    return true;
+}
+
+std::vector<ScanRecipe> RecipeRepository::listApprovedVersions(const std::string &recipeId,
+                                                               bool *okOut,
+                                                               std::string *errOut) const {
+    if (okOut) *okOut = false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<ScanRecipe> out;
+    if (!open_) {
+        if (errOut) *errOut = "配方数据库未打开";
+        return out;
+    }
     ScopedSqliteConnection conn(dbPath_, errOut);
     if (!conn.valid) return out;
     QSqlQuery q(conn.db());
-    if (!q.exec(QStringLiteral(
-            "SELECT recipe_json FROM approved_recipes WHERE is_latest = 1 ORDER BY recipe_id ASC"))) {
+    q.prepare(QStringLiteral(
+        "SELECT recipe_version, recipe_json FROM approved_recipes WHERE recipe_id = ? "
+        "ORDER BY recipe_version ASC"));
+    q.addBindValue(QString::fromStdString(recipeId));
+    if (!q.exec()) {
         if (errOut) *errOut = q.lastError().text().toStdString();
         return out;
     }
     while (q.next()) {
-        const auto doc = QJsonDocument::fromJson(q.value(0).toString().toUtf8());
-        if (!doc.isObject()) continue;
-        ScanRecipe r;
-        if (recipeFromJson(doc.object(), &r, nullptr, true)) {
-            out.insert_or_assign(r.recipeId, std::move(r));
+        const qint64 ver = q.value(0).toLongLong();
+        QJsonParseError parseErr{};
+        const auto doc = QJsonDocument::fromJson(q.value(1).toString().toUtf8(), &parseErr);
+        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (errOut) {
+                *errOut = "SQLite 配方历史版本 JSON 损坏（" + recipeId + " v" +
+                          std::to_string(ver) + "）";
+            }
+            out.clear();
+            return out;
         }
-    }
-    return out;
-}
-
-std::vector<ScanRecipe> RecipeRepository::listApprovedVersions(const std::string &recipeId) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    std::vector<ScanRecipe> out;
-    if (!open_) return out;
-    ScopedSqliteConnection conn(dbPath_, nullptr);
-    if (!conn.valid) return out;
-    QSqlQuery q(conn.db());
-    q.prepare(QStringLiteral(
-        "SELECT recipe_json FROM approved_recipes WHERE recipe_id = ? "
-        "ORDER BY recipe_version ASC"));
-    q.addBindValue(QString::fromStdString(recipeId));
-    if (!q.exec()) return out;
-    while (q.next()) {
-        const auto doc = QJsonDocument::fromJson(q.value(0).toString().toUtf8());
-        if (!doc.isObject()) continue;
         ScanRecipe r;
-        if (recipeFromJson(doc.object(), &r, nullptr, true)) {
-            out.push_back(std::move(r));
+        std::string entryErr;
+        if (!recipeFromJson(doc.object(), &r, &entryErr, true)) {
+            if (errOut) {
+                *errOut = "SQLite 配方历史版本校验失败（" + recipeId + " v" +
+                          std::to_string(ver) + "）：" + entryErr;
+            }
+            out.clear();
+            return out;
         }
+        out.push_back(std::move(r));
     }
+    if (okOut) *okOut = true;
     return out;
 }
 
@@ -798,7 +847,8 @@ std::vector<RunSummary> RunIndexStore::queryRuns(const RunIndexFilter &filter) c
     if (filter.kind.has_value()) sql += QStringLiteral(" AND kind = ?");
     if (filter.state.has_value()) sql += QStringLiteral(" AND state = ?");
     if (!filter.searchText.empty()) {
-        sql += QStringLiteral(" AND (run_id LIKE ? OR recipe_name LIKE ? OR termination_reason LIKE ?)");
+        sql += QStringLiteral(
+            " AND (run_id LIKE ? ESCAPE '\\' OR recipe_name LIKE ? ESCAPE '\\' OR termination_reason LIKE ? ESCAPE '\\')");
     }
     sql += QStringLiteral(" ORDER BY started_at_ms DESC, run_id DESC LIMIT ?");
 
@@ -808,7 +858,11 @@ std::vector<RunSummary> RunIndexStore::queryRuns(const RunIndexFilter &filter) c
     if (filter.kind.has_value()) q.addBindValue(QString::fromLatin1(toString(*filter.kind)));
     if (filter.state.has_value()) q.addBindValue(QString::fromLatin1(toString(*filter.state)));
     if (!filter.searchText.empty()) {
-        const QString like = QStringLiteral("%") + QString::fromStdString(filter.searchText) + QStringLiteral("%");
+        QString escaped = QString::fromStdString(filter.searchText);
+        escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        escaped.replace(QLatin1Char('%'), QStringLiteral("\\%"));
+        escaped.replace(QLatin1Char('_'), QStringLiteral("\\_"));
+        const QString like = QStringLiteral("%") + escaped + QStringLiteral("%");
         q.addBindValue(like);
         q.addBindValue(like);
         q.addBindValue(like);

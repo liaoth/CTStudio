@@ -6,6 +6,8 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 
 #include <cmath>
 
@@ -30,6 +32,11 @@ TEST(CtAcquisition, Pr3_AreaScanRoiAppliedAcrossAllAreaWorkflowsAndUpdatesGeomet
         ScanRecipe oobRoi = invalidRoi;
         oobRoi.areaRoi = AreaScanRoi{true, 40, 30, 32, 24}; // Sim D4343 mode 0 is 64x48
         EXPECT_FALSE(acq.validateRecipe(oobRoi).passed);
+
+        // P2-2: Unrotated 64x48 detector must NOT accept swapped 48x64 ROI before emission
+        ScanRecipe swappedRoi = invalidRoi;
+        swappedRoi.areaRoi = AreaScanRoi{true, 0, 0, 48, 64};
+        EXPECT_FALSE(acq.validateRecipe(swappedRoi).passed);
 
         ScanRecipe lineRoi;
         lineRoi.pair = PairId::P300_LINE;
@@ -89,6 +96,16 @@ TEST(CtAcquisition, Pr3_AreaScanRoiAppliedAcrossAllAreaWorkflowsAndUpdatesGeomet
         EXPECT_EQ(roiObj.value(QStringLiteral("y")).toInt(), 6);
         EXPECT_EQ(roiObj.value(QStringLiteral("width")).toInt(), 36);
         EXPECT_EQ(roiObj.value(QStringLiteral("height")).toInt(), 28);
+        // P1-2: index/samples-000001.jsonl must carry updated compact strideBytes == roi.width * 2
+        const std::string chunkMeta =
+            readTextFile(sum.runDirectory / L"index" / L"samples-000001.jsonl");
+        ASSERT_FALSE(chunkMeta.empty());
+        const auto nlPos = chunkMeta.find('\n');
+        const auto firstLine = (nlPos == std::string::npos) ? chunkMeta : chunkMeta.substr(0, nlPos);
+        const auto frameJson = QJsonDocument::fromJson(QByteArray::fromStdString(firstLine)).object();
+        EXPECT_EQ(frameJson.value(QStringLiteral("width")).toInt(), 36);
+        EXPECT_EQ(frameJson.value(QStringLiteral("height")).toInt(), 28);
+        EXPECT_EQ(frameJson.value(QStringLiteral("strideBytes")).toInt(), 36 * 2);
 
         const auto derivedMeta = readJsonFile(sum.runDirectory / L"derived" / L"averaged-dr.json");
         EXPECT_EQ(derivedMeta.value(QStringLiteral("width")).toInt(), 36);
@@ -324,6 +341,163 @@ TEST(CtAcquisition, Pr3_SqliteRecipeRepositoryAndRunIndexStorePersistence) {
 
     ASSERT_TRUE(repo.deleteTemplate(tmpl.templateId, &err)) << err;
     EXPECT_FALSE(repo.findTemplate(tmpl.templateId).has_value());
+}
+
+TEST(CtAcquisition, Pr3Review_PreScanPositioningAbortStopsMotionAndPreservesEmergencyFault) {
+    // 1. Operator abort during slow pre-scan positioning cancels moveAbsolute via isCanceled
+    //    and verifies all axes stopped before returning Idle/Aborted.
+    {
+        TestEnv env(5, 2);
+        env.homeRequiredAxes();
+        auto &acq = env.rt->acquisition();
+
+        ScanRecipe r;
+        r.pair = PairId::P300_AREA;
+        r.kind = ScanKind::AreaDR;
+        r.name = "Slow Pre-Pos Abort";
+        r.frameCount = 2;
+        r.averageFrames = 1;
+        r.prePositioning.enabled = true;
+        r.prePositioning.axisTargets = {
+            PreScanAxisTarget{AxisId::TX, 150.0, 1.0}, // Long slow move (~150s at 1 mm/s, within [-300,300])
+        };
+        ASSERT_TRUE(acq.validateRecipe(r).passed);
+        ASSERT_TRUE(acq.startRun(r).ok());
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        ASSERT_TRUE(acq.requestStopOrAbort("Operator canceled pre-positioning").ok());
+        const auto sum = acq.waitForCurrentRun(std::chrono::milliseconds(5000));
+        EXPECT_EQ(sum.state, RunState::Aborted) << sum.terminationReason;
+        EXPECT_EQ(env.rt->devices().systemState(), SystemState::Idle);
+        EXPECT_TRUE(env.rt->devices().motion()->snapshot().allAxesStopped());
+    }
+
+    // 2. Emergency stop during pre-scan positioning must NEVER be downgraded to Aborted:
+    //    must record RunState::Failed and keep FaultLocked with axes confirmed stopped.
+    {
+        TestEnv env(5, 2);
+        env.homeRequiredAxes();
+        auto &acq = env.rt->acquisition();
+
+        ScanRecipe r;
+        r.pair = PairId::P300_AREA;
+        r.kind = ScanKind::AreaDR;
+        r.name = "Slow Pre-Pos E-Stop";
+        r.frameCount = 2;
+        r.averageFrames = 1;
+        r.prePositioning.enabled = true;
+        r.prePositioning.axisTargets = {
+            PreScanAxisTarget{AxisId::TX, 150.0, 1.0},
+        };
+        ASSERT_TRUE(acq.validateRecipe(r).passed);
+        ASSERT_TRUE(acq.startRun(r).ok());
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        ASSERT_TRUE(env.rt->devices().emergencyStopAll("E-Stop during pre-positioning").ok());
+        const auto sum = acq.waitForCurrentRun(std::chrono::milliseconds(5000));
+        EXPECT_EQ(sum.state, RunState::Failed) << sum.terminationReason;
+        EXPECT_EQ(env.rt->devices().systemState(), SystemState::FaultLocked);
+        EXPECT_TRUE(env.rt->devices().motion()->snapshot().allAxesStopped());
+    }
+}
+
+TEST(CtAcquisition, Pr3Review_CorruptSqliteApprovedCatalogFailsClosedAndRootSwitchBackfillsIndex) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"projA";
+    const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"projB";
+
+    std::string runIdA;
+    {
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        ScanRecipe dr;
+        dr.pair = PairId::P300_AREA;
+        dr.kind = ScanKind::AreaDR;
+        dr.name = "Part_100%_Literal";
+        dr.frameCount = 1;
+        dr.averageFrames = 1;
+        ASSERT_TRUE(rt.acquisition().startRun(dr, &runIdA).ok());
+        ASSERT_EQ(rt.acquisition().waitForCurrentRun().state, RunState::Completed);
+
+        ScanRecipe dr2 = dr;
+        dr2.name = "PartX100XYZLiteral";
+        ASSERT_TRUE(rt.acquisition().startRun(dr2).ok());
+        ASSERT_EQ(rt.acquisition().waitForCurrentRun().state, RunState::Completed);
+
+        // P3: LIKE wildcard characters (% and _) must be matched literally
+        RunIndexFilter litFilter;
+        litFilter.searchText = "100%_Literal";
+        const auto litMatches = rt.acquisition().runIndexStore().queryRuns(litFilter);
+        ASSERT_EQ(litMatches.size(), 1u);
+        EXPECT_EQ(litMatches[0].runId, runIdA);
+    }
+
+    // P1-3: Switching defaultProjectRoot via setDefaultProjectRoot() must backfill existing runs
+    {
+        // Delete projA's ctstudio.db so backfill from runs/<runId>/ is genuinely verified
+        std::error_code ec;
+        std::filesystem::remove(projA / L"ctstudio.db", ec);
+        std::filesystem::remove(projA / L"ctstudio.db-wal", ec);
+        std::filesystem::remove(projA / L"ctstudio.db-shm", ec);
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projB;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        rt.acquisition().setDefaultProjectRoot(projA);
+        const auto backfilled = rt.acquisition().runIndexStore().findRun(runIdA);
+        ASSERT_TRUE(backfilled.has_value());
+        EXPECT_EQ(backfilled->recipeName, "Part_100%_Literal");
+    }
+
+    // P2-1: Missing approved_recipes.json + corrupted SQLite row MUST Fail-Closed
+    // (must NOT silently skip corrupt rows or regenerate default approved recipes!)
+    {
+        const auto dbPath = projA / L"ctstudio.db";
+        const auto jsonPath = projA / L"approved_recipes.json";
+        std::error_code ec;
+        std::filesystem::remove(jsonPath, ec);
+
+        {
+            const QString connName = QStringLiteral("pr3_corrupt_test_conn");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(QString::fromStdWString(dbPath.wstring()));
+                ASSERT_TRUE(db.open());
+                QSqlQuery q(db);
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "UPDATE approved_recipes SET recipe_json = '{corrupt_json' WHERE is_latest = 1")));
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = projA;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        ScanRecipe dr;
+        dr.pair = PairId::P300_AREA;
+        dr.kind = ScanKind::AreaDR;
+        const auto rep = rt.acquisition().validateRecipe(dr);
+        EXPECT_FALSE(rep.passed);
+        EXPECT_FALSE(rt.acquisition().startRun(dr).ok());
+        EXPECT_FALSE(rt.acquisition().approveRecipe(dr).ok());
+        EXPECT_FALSE(std::filesystem::exists(jsonPath));
+    }
 }
 
 } // namespace

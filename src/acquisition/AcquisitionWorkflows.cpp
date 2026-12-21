@@ -50,6 +50,7 @@ ErrorInfo applyAreaRecipeRoi(ImageFrame &frame, const AreaScanRoi &roi) {
     }
     frame.width = roi.width;
     frame.height = roi.height;
+    frame.strideBytes = static_cast<std::size_t>(roi.width) * sizeof(std::uint16_t);
     frame.pixels = std::move(cropped);
     return ErrorInfo::none();
 }
@@ -73,9 +74,34 @@ ErrorInfo AcquisitionService::Impl::executePreScanPositioning(
         if (const auto gate = devices.checkRuntimeSafetyGate(); !gate.ok()) {
             return abortRequested.load() ? ErrorInfo::none() : gate;
         }
+        if (!std::isfinite(target.targetPos) || !std::isfinite(target.speed) ||
+            target.speed < 0.01) {
+            return ErrorInfo::make(ErrorCategory::InvalidArgument, toString(target.axis),
+                                   "PreScanPositioning", "前置定位目标位置或速度无效");
+        }
+        const auto motSnap = mot->snapshot();
+        const auto *ax = motSnap.axis(target.axis);
+        if (!ax || ax->quality != DataQuality::Fresh || !std::isfinite(ax->position)) {
+            return ErrorInfo::make(ErrorCategory::NotReady, toString(target.axis),
+                                   "PreScanPositioning", "前置定位轴当前位置反馈无效");
+        }
+        const double delta = std::abs(target.targetPos - ax->position);
+        const double budgetMs = 10000.0 + (delta / target.speed) * 1500.0;
+        const auto maxBudgetMs = static_cast<double>(std::chrono::milliseconds::max().count() / 2);
+        if (!std::isfinite(budgetMs) || budgetMs > maxBudgetMs) {
+            return ErrorInfo::make(ErrorCategory::InvalidArgument, toString(target.axis),
+                                   "PreScanPositioning", "前置定位预计耗时超出可表示范围");
+        }
         CommandRequest mreq{devices.nextCommandId(), toString(target.axis), runId, lease};
+        mreq.timeout = std::chrono::milliseconds(static_cast<std::int64_t>(std::ceil(budgetMs)));
+        mreq.isCanceled = [this] { return abortRequested.load(); };
         const auto mv = mot->moveAbsolute(target.axis, target.targetPos, target.speed, mreq);
-        if (!mv.ok()) return mv.error;
+        if (!mv.ok()) {
+            if (abortRequested.load() && mv.error.category == ErrorCategory::Canceled) {
+                return ErrorInfo::none();
+            }
+            return mv.error;
+        }
     }
     return ErrorInfo::none();
 }

@@ -254,6 +254,7 @@ struct AcquisitionService::Impl {
     std::atomic<quint64> resumeBytes{0};
     std::optional<RunSummary> currentRun;
     std::optional<DeviceLease> currentRunLease;
+    std::filesystem::path currentRunIndexRoot;
     std::optional<PreviewImagePacket> latestPreview;
 
     std::atomic<bool> abortRequested{false};

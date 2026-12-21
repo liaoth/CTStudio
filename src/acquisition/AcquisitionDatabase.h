@@ -49,8 +49,11 @@ public:
     bool recordApprovedVersion(const ScanRecipe &approved, std::string *errOut = nullptr);
     bool syncApprovedBatch(const std::map<std::string, ScanRecipe> &latestById,
                            std::string *errOut = nullptr);
-    std::map<std::string, ScanRecipe> loadLatestApprovedRecipes(std::string *errOut = nullptr) const;
-    std::vector<ScanRecipe> listApprovedVersions(const std::string &recipeId) const;
+    bool loadLatestApprovedRecipes(std::map<std::string, ScanRecipe> *out,
+                                   std::string *errOut = nullptr) const;
+    std::vector<ScanRecipe> listApprovedVersions(const std::string &recipeId,
+                                                 bool *okOut = nullptr,
+                                                 std::string *errOut = nullptr) const;
 
     // Multi-station / multi-step acquisition queue
     bool enqueueScanItem(const ScanQueueItem &item, std::string *errOut = nullptr);

@@ -6,11 +6,23 @@ AcquisitionService::Impl::Impl(DeviceManager &dev, CalibrationCatalog &cat, Alar
      std::filesystem::path root)
     : devices(dev), catalog(cat), alarms(alm), defaultRoot(std::move(root)) {
     if (!defaultRoot.empty()) {
-        (void)recipeRepo.open(defaultRoot);
-        (void)runIndex.open(defaultRoot);
+        std::string dbErr;
+        if (!recipeRepo.open(defaultRoot, &dbErr)) {
+            alarms.recordAudit(UserRole::Admin, "RecipeRepository", "AcquisitionService", {}, 0,
+                               "openRecipeRepo", "打开配方数据库失败：" + dbErr, false);
+        }
+        dbErr.clear();
+        if (!runIndex.open(defaultRoot, &dbErr)) {
+            alarms.recordAudit(UserRole::Admin, "RunIndex", "AcquisitionService", {}, 0,
+                               "openRunIndex", "打开扫描索引数据库失败：" + dbErr, false);
+        }
         history = RunStore::inspectAndRecoverProject(defaultRoot);
         if (runIndex.isOpen() && !history.empty()) {
-            (void)runIndex.upsertRuns(history);
+            dbErr.clear();
+            if (!runIndex.upsertRuns(history, &dbErr)) {
+                alarms.recordAudit(UserRole::Admin, "RunIndex", "AcquisitionService", {}, 0,
+                                   "backfillRunIndex", "回填历史扫描索引失败：" + dbErr, false);
+            }
         }
     }
     loadOrInitializeApprovedRecipesLocked();
@@ -136,8 +148,19 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
                       DeviceLease lease, bool live, CaptureOptions output) {
     const bool persistFormal =
         (frozenRecipe.kind != ScanKind::AreaPreview || frozenRecipe.savePreviewData);
+    std::filesystem::path defaultRootSnap;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        defaultRootSnap = defaultRoot;
+    }
     std::filesystem::path projRoot =
-        frozenRecipe.projectRoot.empty() ? defaultRoot : frozenRecipe.projectRoot;
+        frozenRecipe.projectRoot.empty() ? defaultRootSnap : frozenRecipe.projectRoot;
+    const std::filesystem::path indexRoot =
+        !defaultRootSnap.empty() ? defaultRootSnap : projRoot;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        currentRunIndexRoot = indexRoot;
+    }
     const std::uint64_t planned = live ? 0 : calcPlannedSamples(frozenRecipe);
 
     auto *src = devices.source(pairSource(frozenRecipe.pair));
@@ -167,15 +190,61 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
     // and RunStore device snapshots so TY/DY station changes are reflected accurately.
     if (hasPrePositioning) {
         runErr = executePreScanPositioning(frozenRecipe, runId, lease, mot);
-        if (!runErr.ok()) {
+        if (!runErr.ok() || abortRequested.load()) {
+            devices.forceSystemStateForCoordinator(SystemState::Stopping, lease.leaseId);
+            CommandResult motStopRes = CommandResult::success();
+            if (mot) {
+                const auto stopId = devices.nextCommandId();
+                motStopRes = mot->stopAll(false);
+                const bool ok = (motStopRes.ok() ||
+                                 motStopRes.error.category == ErrorCategory::PermissionDenied) &&
+                                mot->snapshot().allAxesStopped();
+                alarms.recordAudit(devices.currentRole(), "StopVerify", "MOTION", runId, stopId,
+                                   "PreScanMotionStoppedConfirmed",
+                                   ok ? "OK" : motStopRes.error.message, ok);
+            }
+            const bool motStopConfirmed =
+                !mot ||
+                ((motStopRes.ok() || motStopRes.error.category == ErrorCategory::PermissionDenied) &&
+                 mot->snapshot().allAxesStopped());
+            if (!motStopConfirmed) {
+                const ErrorInfo stopVerifyErr =
+                    !motStopRes.ok()
+                        ? motStopRes.error
+                        : ErrorInfo::make(
+                              ErrorCategory::Interlock, "MOTION", "PreScanStopVerifyMotion",
+                              "前置定位收尾未能确认运动轴全部静止，系统锁存 FaultLocked（R03）",
+                              904, true);
+                alarms.raiseAlarm(AlarmSeverity::Critical, "MOTION", runId, 0,
+                                  stopVerifyErr.nativeCode, stopVerifyErr.message);
+                const ErrorInfo finalErr = runErr.ok() ? stopVerifyErr : runErr;
+                finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
+                          stopVerifyErr.message, finalErr, lease.leaseId, store, false, true);
+                return;
+            }
+            bool snappedAbort = false;
+            std::string snappedAbortReason;
+            ErrorInfo snappedAbortErr;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                snappedAbort = abortRequested.load();
+                snappedAbortReason = abortReason;
+                snappedAbortErr = injectedAbortError;
+            }
+            if (snappedAbort || !snappedAbortErr.ok()) {
+                const std::string why = snappedAbortReason.empty()
+                                            ? (snappedAbortErr.ok()
+                                                   ? std::string("操作员在前置定位阶段中止扫描")
+                                                   : snappedAbortErr.message)
+                                            : snappedAbortReason;
+                const RunState term = snappedAbortErr.ok() ? RunState::Aborted : RunState::Failed;
+                finishRun(runId, term, {planned, std::nullopt, 0, 0, 0}, why,
+                          snappedAbortErr.ok() ? runErr : snappedAbortErr, lease.leaseId,
+                          store, false, false);
+                return;
+            }
             finishRun(runId, RunState::Failed, {planned, std::nullopt, 0, 0, 0},
                       runErr.message, runErr, lease.leaseId, store, false, false);
-            return;
-        }
-        if (abortRequested.load()) {
-            finishRun(runId, RunState::Aborted, {planned, std::nullopt, 0, 0, 0},
-                      "操作员在前置定位阶段中止扫描", ErrorInfo::none(), lease.leaseId,
-                      store, false, false);
             return;
         }
     }
@@ -588,9 +657,9 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
                 geometry.image=*store.imageMap;
                 if(geometry.image.turns%2)std::swap(geometry.pitchX,geometry.pitchY);
             }
-            const auto indexRoot = defaultRoot;
+            const auto archiveIndexRoot = indexRoot;
             auto archive = [result, summary, st = store.state, key = store.key, frozenRecipe, geometry,
-                            stage = std::shared_ptr<QTemporaryDir>(std::move(staging)), indexRoot,
+                            stage = std::shared_ptr<QTemporaryDir>(std::move(staging)), archiveIndexRoot,
                             sealed = false, attempted = false](QString root) mutable -> QString {
                 auto &q = ImageSaveService::instance();
                 auto &raw = st->raw;
@@ -600,8 +669,8 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
                     failed.terminationReason = msg.toStdString();
                     failed.terminalError = ErrorInfo::make(ErrorCategory::Storage, "Capture", "export",
                                                            failed.terminationReason);
-                    if (!indexRoot.empty()) {
-                        RunIndexStore idx(indexRoot);
+                    if (!archiveIndexRoot.empty()) {
+                        RunIndexStore idx(archiveIndexRoot);
                         (void)idx.upsertRun(failed);
                     }
                     result->publish(failed);
@@ -639,8 +708,8 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
                 summary.finishedAt = SystemClock::now();
                 summary.terminationReason = "Completed";
                 q.releaseDisk(key);
-                if (!indexRoot.empty()) {
-                    RunIndexStore idx(indexRoot);
+                if (!archiveIndexRoot.empty()) {
+                    RunIndexStore idx(archiveIndexRoot);
                     (void)idx.upsertRun(summary);
                 }
                 result->publish(summary);
@@ -718,8 +787,11 @@ void AcquisitionService::Impl::finishRun(const std::string &runId, RunState term
                        terminal == RunState::Completed);
 
     std::optional<RunSummary> committedForIndex;
+    std::filesystem::path indexRootForRun;
     {
         std::lock_guard<std::mutex> lock(mutex);
+        indexRootForRun = std::move(currentRunIndexRoot);
+        currentRunIndexRoot.clear();
         if (currentRun && currentRun->runId == runId) {
             // Belt-and-suspenders: if an emergency fault arrived between snapshot and
             // history commit, never downgrade a real emergency fault to ordinary Aborted.
@@ -745,8 +817,20 @@ void AcquisitionService::Impl::finishRun(const std::string &runId, RunState term
             currentRunLease.reset();
         }
     }
-    if (committedForIndex.has_value() && runIndex.isOpen()) {
-        (void)runIndex.upsertRun(*committedForIndex);
+    if (committedForIndex.has_value()) {
+        std::string idxErr;
+        bool indexedOk = true;
+        if (runIndex.isOpen()) {
+            indexedOk = runIndex.upsertRun(*committedForIndex, &idxErr);
+        } else if (!indexRootForRun.empty()) {
+            RunIndexStore fallbackIndex(indexRootForRun);
+            indexedOk = fallbackIndex.isOpen() &&
+                        fallbackIndex.upsertRun(*committedForIndex, &idxErr);
+        }
+        if (!indexedOk) {
+            alarms.recordAudit(UserRole::Admin, "RunIndex", "AcquisitionService", runId, 0,
+                               "upsertRun", "写入扫描历史索引失败：" + idxErr, false);
+        }
     }
     runCv.notify_all();
     notifyUi();
@@ -1139,11 +1223,31 @@ void AcquisitionService::submitExternalPreview(PreviewImagePacket packet) {
 
 void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
     impl_->aeos->setProjectRoot(root);
+    std::vector<RunSummary> recovered;
+    if (!root.empty()) {
+        recovered = RunStore::inspectAndRecoverProject(root);
+    }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->defaultRoot = std::move(root);
     if (!impl_->defaultRoot.empty()) {
-        (void)impl_->recipeRepo.open(impl_->defaultRoot);
-        (void)impl_->runIndex.open(impl_->defaultRoot);
+        std::string dbErr;
+        if (!impl_->recipeRepo.open(impl_->defaultRoot, &dbErr)) {
+            impl_->alarms.recordAudit(UserRole::Admin, "RecipeRepository", "AcquisitionService", {}, 0,
+                                      "openRecipeRepo", "切换目录打开配方数据库失败：" + dbErr, false);
+        }
+        dbErr.clear();
+        if (!impl_->runIndex.open(impl_->defaultRoot, &dbErr)) {
+            impl_->alarms.recordAudit(UserRole::Admin, "RunIndex", "AcquisitionService", {}, 0,
+                                      "openRunIndex", "切换目录打开扫描索引数据库失败：" + dbErr, false);
+        }
+        impl_->history = recovered;
+        if (impl_->runIndex.isOpen() && !recovered.empty()) {
+            dbErr.clear();
+            if (!impl_->runIndex.upsertRuns(recovered, &dbErr)) {
+                impl_->alarms.recordAudit(UserRole::Admin, "RunIndex", "AcquisitionService", {}, 0,
+                                          "backfillRunIndex", "切换目录回填历史扫描索引失败：" + dbErr, false);
+            }
+        }
     }
     impl_->loadOrInitializeApprovedRecipesLocked();
 }
