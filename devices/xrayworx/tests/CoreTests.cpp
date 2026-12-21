@@ -395,18 +395,42 @@ void testUrgentOffCancelsQueuedXRayOnBeforeBackendExecution() {
     // Issue urgent requestXRayOff() while old ON is still queued behind setParameters().
     // Queued ON must be canceled immediately inside the queue synchronization boundary!
     auto urgentOffFut = src.requestXRayOff();
-    EXPECT(queuedOnFut.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
-    const auto queuedOnRes = queuedOnFut.get();
-    EXPECT(!queuedOnRes);
-    EXPECT(queuedOnRes.code == xrayworx::ErrorCode::Canceled);
+    const auto onWaitBeforeRelease = queuedOnFut.wait_for(std::chrono::seconds(2));
+    EXPECT(onWaitBeforeRelease == std::future_status::ready);
 
-    // Release setParameters() so urgent OFF runs and queue drains completely.
+    // Unconditionally clear hook and release the barrier BEFORE calling any .get() so a
+    // regression in cancellation still reports failure in bounded time without deadlocking.
     ctrl->setSetParametersHookForTest({});
     releaseParams.set_value();
 
-    EXPECT(static_cast<bool>(paramsFut.get()));
-    EXPECT(static_cast<bool>(urgentOffFut.get()));
-    EXPECT(static_cast<bool>(src.query().get()));
+    const auto paramsWait = paramsFut.wait_for(std::chrono::seconds(3));
+    EXPECT(paramsWait == std::future_status::ready);
+    if (paramsWait == std::future_status::ready) {
+        EXPECT(static_cast<bool>(paramsFut.get()));
+    }
+
+    const auto offWait = urgentOffFut.wait_for(std::chrono::seconds(3));
+    EXPECT(offWait == std::future_status::ready);
+    if (offWait == std::future_status::ready) {
+        EXPECT(static_cast<bool>(urgentOffFut.get()));
+    }
+
+    const auto onWaitFinal = (onWaitBeforeRelease == std::future_status::ready)
+                                 ? onWaitBeforeRelease
+                                 : queuedOnFut.wait_for(std::chrono::seconds(2));
+    EXPECT(onWaitFinal == std::future_status::ready);
+    if (onWaitFinal == std::future_status::ready) {
+        const auto queuedOnRes = queuedOnFut.get();
+        EXPECT(!queuedOnRes);
+        EXPECT(queuedOnRes.code == xrayworx::ErrorCode::Canceled);
+    }
+
+    auto queryFut = src.query();
+    const auto queryWait = queryFut.wait_for(std::chrono::seconds(3));
+    EXPECT(queryWait == std::future_status::ready);
+    if (queryWait == std::future_status::ready) {
+        EXPECT(static_cast<bool>(queryFut.get()));
+    }
 
     EXPECT(ctrl->backendXRayOnExecutionCount() == backendOnBefore);
     EXPECT(src.snapshot().telemetry.confirmedXRayOff());

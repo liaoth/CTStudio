@@ -7250,6 +7250,180 @@ TEST(CtAcquisition, Pr10ReviewR11_P0_EmergencyOffCancelsQueuedS300XRayOnBeforeBa
     EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
 }
 
+// ============================================================================
+// PR #10 Round 12 Non-Blocking Test Improvement:
+// Simulated S600Source regression covering BOTH:
+//   (A) Urgent OFF arriving while requestXRayOn() is queued behind a busy worker task
+//   (B) Urgent OFF arriving while requestXRayOn() is mid-settle on the worker thread
+// Verifying each old ON settles exactly once as Canceled and S600 stays confirmed OFF.
+// ============================================================================
+TEST(CtAcquisition, Pr10ReviewR12_S600_UrgentOffCancelsQueuedAndInFlightXRayOnSingleSettlement) {
+    TestEnv env(5, 5);
+    auto &dm = env.rt->devices();
+    auto &s600 = env.rt->s600();
+
+    ASSERT_TRUE(dm.requestSwitchPair(PairId::P600_AREA, true).ok());
+    ASSERT_TRUE(dm.runSourceMaintenance(SourceId::S600, SourceMaintenanceKind::StartUp).ok());
+
+    // --- Part A: Queued ON behind busy configure() canceled by urgent OFF ---
+    {
+        DeviceLease lease{};
+        ASSERT_TRUE(dm.acquireLease("r12-s600-queued", SystemState::Acquiring, true, false, false, &lease).ok());
+
+        const auto enqueueBefore = s600.xrayOnRequestCountForTest();
+        const auto execBefore = s600.backendXRayOnExecutionCountForTest();
+        const auto settleBefore = s600.xrayOnSettlementCountForTest();
+
+        std::promise<void> cfgEntered;
+        auto cfgEnteredFut = cfgEntered.get_future();
+        std::promise<void> releaseCfg;
+        auto releaseCfgFut = releaseCfg.get_future().share();
+        std::atomic<bool> cfgFired{false};
+        bool cfgReleased = false;
+
+        s600.setConfigureHookForTest([&]() {
+            if (!cfgFired.exchange(true)) {
+                cfgEntered.set_value();
+                releaseCfgFut.wait();
+            }
+        });
+
+        CommandRequest cfgReq{dm.nextCommandId(), "S600", "r12-cfg", lease};
+        auto cfgFut = std::async(std::launch::async, [&]() {
+            return s600.configure(320.0, 800.0, cfgReq);
+        });
+        std::future<CommandResult> queuedOnFut;
+        std::future<CommandResult> estopFut;
+
+        auto cleanup = qScopeGuard([&]() {
+            s600.setConfigureHookForTest({});
+            if (!cfgReleased) {
+                cfgReleased = true;
+                try { releaseCfg.set_value(); } catch (...) {}
+            }
+            if (estopFut.valid()) (void)estopFut.get();
+            if (queuedOnFut.valid()) (void)queuedOnFut.get();
+            if (cfgFut.valid()) (void)cfgFut.get();
+        });
+
+        ASSERT_EQ(cfgEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+        CommandRequest onReq{dm.nextCommandId(), "S600", "r12-on-queued", lease};
+        queuedOnFut = std::async(std::launch::async, [&]() {
+            return s600.requestXRayOn(onReq);
+        });
+        const auto dl = SteadyClock::now() + std::chrono::seconds(3);
+        while (s600.xrayOnRequestCountForTest() < enqueueBefore + 1 && SteadyClock::now() < dl) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_EQ(s600.xrayOnRequestCountForTest(), enqueueBefore + 1);
+        EXPECT_EQ(s600.backendXRayOnExecutionCountForTest(), execBefore);
+
+        estopFut = std::async(std::launch::async, [&]() {
+            return dm.emergencyStopAll("R12_S600_QUEUED_ESTOP");
+        });
+        ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked, std::chrono::seconds(2)));
+
+        const auto onWaitBeforeRelease = queuedOnFut.wait_for(std::chrono::seconds(2));
+        EXPECT_EQ(onWaitBeforeRelease, std::future_status::ready);
+
+        // Unconditionally release barrier before joining all futures.
+        s600.setConfigureHookForTest({});
+        cfgReleased = true;
+        releaseCfg.set_value();
+
+        ASSERT_EQ(cfgFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        EXPECT_TRUE(cfgFut.get().ok());
+        ASSERT_EQ(estopFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        ASSERT_TRUE(estopFut.get().ok());
+        ASSERT_EQ(onWaitBeforeRelease, std::future_status::ready);
+        const auto queuedOnRes = queuedOnFut.get();
+        EXPECT_FALSE(queuedOnRes.ok());
+        EXPECT_EQ(queuedOnRes.error.category, ErrorCategory::Canceled);
+
+        // Drain S600 worker queue via a benign configure call and verify single settlement + OFF.
+        CommandRequest drainReq{dm.nextCommandId(), "S600", "r12-drain", lease};
+        EXPECT_TRUE(s600.configure(320.0, 800.0, drainReq).ok());
+        EXPECT_EQ(s600.backendXRayOnExecutionCountForTest(), execBefore);
+        EXPECT_EQ(s600.xrayOnSettlementCountForTest(), settleBefore + 1);
+        EXPECT_TRUE(s600.snapshot().confirmedXRayOff());
+    }
+
+    ASSERT_TRUE(dm.resetDeviceFaultsAndRecover().ok());
+    ASSERT_EQ(dm.systemState(), SystemState::Idle);
+
+    // --- Part B: In-flight ON during simulated settle wait canceled by urgent OFF ---
+    {
+        DeviceLease lease{};
+        ASSERT_TRUE(dm.acquireLease("r12-s600-inflight", SystemState::Acquiring, true, false, false, &lease).ok());
+
+        const auto execBefore = s600.backendXRayOnExecutionCountForTest();
+        const auto settleBefore = s600.xrayOnSettlementCountForTest();
+
+        std::promise<void> settleEntered;
+        auto settleEnteredFut = settleEntered.get_future();
+        std::promise<void> releaseSettle;
+        auto releaseSettleFut = releaseSettle.get_future().share();
+        std::atomic<bool> settleFired{false};
+        bool settleReleased = false;
+
+        s600.setXRayOnSettleHookForTest([&]() {
+            if (!settleFired.exchange(true)) {
+                settleEntered.set_value();
+                releaseSettleFut.wait();
+            }
+        });
+
+        CommandRequest onReq{dm.nextCommandId(), "S600", "r12-on-inflight", lease};
+        auto inFlightOnFut = std::async(std::launch::async, [&]() {
+            return s600.requestXRayOn(onReq);
+        });
+        std::future<CommandResult> estopFut;
+
+        auto cleanup = qScopeGuard([&]() {
+            s600.setXRayOnSettleHookForTest({});
+            if (!settleReleased) {
+                settleReleased = true;
+                try { releaseSettle.set_value(); } catch (...) {}
+            }
+            if (estopFut.valid()) (void)estopFut.get();
+            if (inFlightOnFut.valid()) (void)inFlightOnFut.get();
+        });
+
+        ASSERT_EQ(settleEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        EXPECT_EQ(s600.backendXRayOnExecutionCountForTest(), execBefore + 1);
+        const auto offGenBefore = s600.offGenerationForTest();
+
+        estopFut = std::async(std::launch::async, [&]() {
+            return dm.emergencyStopAll("R12_S600_INFLIGHT_ESTOP");
+        });
+        ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked, std::chrono::seconds(2)));
+        const auto offGenDl = SteadyClock::now() + std::chrono::seconds(2);
+        while (s600.offGenerationForTest() <= offGenBefore && SteadyClock::now() < offGenDl) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_GT(s600.offGenerationForTest(), offGenBefore);
+
+        // Release settle barrier: in-flight ON must see incremented offGeneration, cancel cleanly
+        // without reporting xrayActualOn=true, settle once, and urgent OFF confirms OFF.
+        s600.setXRayOnSettleHookForTest({});
+        settleReleased = true;
+        releaseSettle.set_value();
+
+        ASSERT_EQ(inFlightOnFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        const auto inFlightRes = inFlightOnFut.get();
+        EXPECT_FALSE(inFlightRes.ok());
+        EXPECT_EQ(inFlightRes.error.category, ErrorCategory::Canceled);
+
+        ASSERT_EQ(estopFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        ASSERT_TRUE(estopFut.get().ok());
+
+        EXPECT_EQ(s600.xrayOnSettlementCountForTest(), settleBefore + 1);
+        EXPECT_TRUE(s600.snapshot().confirmedXRayOff());
+        EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

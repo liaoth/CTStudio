@@ -44,7 +44,12 @@ public:
     void injectFocusFeedbackFailure(bool fail);
     void injectHardwareFault(const std::string &reason);
     void injectUnauthorizedEmissionForTest(bool rogueOn);
+    void setConfigureHookForTest(std::function<void()> hook);
+    void setXRayOnSettleHookForTest(std::function<void()> hook);
     std::uint64_t xrayOnRequestCountForTest() const noexcept;
+    std::uint64_t backendXRayOnExecutionCountForTest() const noexcept;
+    std::uint64_t xrayOnSettlementCountForTest() const noexcept;
+    std::uint64_t offGenerationForTest() const noexcept;
 
 private:
     struct Impl;

@@ -17,7 +17,11 @@ struct S600Source::Impl {
     bool unknownOffFeedback = false;
     bool failFocusSwitch = false;
     BeamAdmissionExecutor beamAdmissionExecutor;
+    std::function<void()> configureHookForTest;
+    std::function<void()> xrayOnSettleHookForTest;
     std::atomic<std::uint64_t> xrayOnRequestCount{0};
+    std::atomic<std::uint64_t> backendXRayOnExecutions{0};
+    std::atomic<std::uint64_t> xrayOnSettlementCount{0};
 
     struct TaskItem {
         std::function<void()> run;
@@ -176,12 +180,20 @@ CommandResult S600Source::disconnect() {
         impl_->snap.xrayActualOn = std::nullopt;
         impl_->snap.xrayReady = false;
         return CommandResult::success();
-    });
+    }, /*urgentCancelPendingXRayOn=*/true);
 }
 
 CommandResult S600Source::configure(double kv, double microAmp,
                                     const CommandRequest &req) {
     return impl_->dispatch([this, kv, microAmp, req]() -> CommandResult {
+        std::function<void()> cfgHook;
+        {
+            std::lock_guard<std::mutex> lock(impl_->stateMutex);
+            cfgHook = impl_->configureHookForTest;
+        }
+        if (cfgHook) {
+            cfgHook();
+        }
         std::lock_guard<std::mutex> lock(impl_->stateMutex);
         if (impl_->snap.connection != ConnectionState::Connected) {
             return CommandResult::rejected(
@@ -310,8 +322,9 @@ CommandResult S600Source::requestXRayOn(const CommandRequest &req) {
     auto promise = std::make_shared<std::promise<CommandResult>>();
     auto settled = std::make_shared<std::atomic<bool>>(false);
     auto enqueuedOffGen = std::make_shared<std::uint64_t>(0);
-    auto resolveOnce = [promise, settled](CommandResult r) {
+    auto resolveOnce = [this, promise, settled](CommandResult r) {
         if (!settled->exchange(true, std::memory_order_acq_rel)) {
+            impl_->xrayOnSettlementCount.fetch_add(1, std::memory_order_relaxed);
             promise->set_value(std::move(r));
         }
     };
@@ -331,6 +344,8 @@ CommandResult S600Source::requestXRayOn(const CommandRequest &req) {
                             return;
                         }
                     }
+                    impl_->backendXRayOnExecutions.fetch_add(1, std::memory_order_relaxed);
+                    std::function<void()> settleHook;
                     {
                         std::lock_guard<std::mutex> lock(impl_->stateMutex);
                         if (impl_->snap.connection != ConnectionState::Connected ||
@@ -349,6 +364,10 @@ CommandResult S600Source::requestXRayOn(const CommandRequest &req) {
                             return;
                         }
                         impl_->snap.xrayCommandedOn = true;
+                        settleHook = impl_->xrayOnSettleHookForTest;
+                    }
+                    if (settleHook) {
+                        settleHook();
                     }
                     if (impl_->opts.commandSettleMs > 0) {
                         std::this_thread::sleep_for(
@@ -399,6 +418,29 @@ void S600Source::setBeamAdmissionExecutor(BeamAdmissionExecutor executor) {
 
 std::uint64_t S600Source::xrayOnRequestCountForTest() const noexcept {
     return impl_->xrayOnRequestCount.load(std::memory_order_relaxed);
+}
+
+std::uint64_t S600Source::backendXRayOnExecutionCountForTest() const noexcept {
+    return impl_->backendXRayOnExecutions.load(std::memory_order_relaxed);
+}
+
+std::uint64_t S600Source::xrayOnSettlementCountForTest() const noexcept {
+    return impl_->xrayOnSettlementCount.load(std::memory_order_relaxed);
+}
+
+std::uint64_t S600Source::offGenerationForTest() const noexcept {
+    std::lock_guard<std::mutex> lock(impl_->queueMutex);
+    return impl_->offGeneration;
+}
+
+void S600Source::setConfigureHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->stateMutex);
+    impl_->configureHookForTest = std::move(hook);
+}
+
+void S600Source::setXRayOnSettleHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(impl_->stateMutex);
+    impl_->xrayOnSettleHookForTest = std::move(hook);
 }
 
 CommandResult S600Source::requestXRayOff(std::uint64_t commandId) {
