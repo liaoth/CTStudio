@@ -310,22 +310,39 @@ struct OpcUaMotionController::Impl {
         wake.notify_all(); return result.get();
     }
     void record(const ErrorInfo &e) { std::lock_guard<std::mutex> l(snapshotMutex); snap.lastError=e; }
-    void diagnostic(const std::string &event,UA_StatusCode code=UA_STATUSCODE_GOOD,std::int64_t elapsed=0) {
-        if(options.diagnosticLogPath.empty()) return;
-        int chState=-1, sessState=-1;
-        UA_StatusCode connStatus=UA_STATUSCODE_GOOD;
+    struct ClientStateDiag {
+        bool available=false;
+        int channelState=-1;
+        int sessionState=-1;
+        UA_StatusCode connectStatus=UA_STATUSCODE_GOOD;
+    };
+    ClientStateDiag captureClientState() const {
+        ClientStateDiag s{};
         if(client) {
             UA_SecureChannelState ch{}; UA_SessionState ss{};
-            UA_Client_getState(client,&ch,&ss,&connStatus);
-            chState=static_cast<int>(ch);
-            sessState=static_cast<int>(ss);
+            UA_Client_getState(client,&ch,&ss,&s.connectStatus);
+            s.available=true;
+            s.channelState=static_cast<int>(ch);
+            s.sessionState=static_cast<int>(ss);
         }
+        return s;
+    }
+    void diagnostic(const std::string &event,UA_StatusCode code=UA_STATUSCODE_GOOD,std::int64_t elapsed=0,
+                    std::optional<ClientStateDiag> preCaptured=std::nullopt) {
+        if(options.diagnosticLogPath.empty()) return;
+        const ClientStateDiag st=preCaptured.has_value() ? *preCaptured : captureClientState();
         std::ofstream log(options.diagnosticLogPath,std::ios::app);
-        if(log) log<<std::chrono::duration_cast<std::chrono::milliseconds>(SystemClock::now().time_since_epoch()).count()
-            <<" event="<<event<<" status="<<UA_StatusCode_name(code)<<" elapsedMs="<<elapsed
-            <<" channelState="<<chState<<" sessionState="<<sessState
-            <<" connectStatus="<<UA_StatusCode_name(connStatus)
-            <<" nodes="<<readNodes.size()<<"\n";
+        if(!log) return;
+        log<<std::chrono::duration_cast<std::chrono::milliseconds>(SystemClock::now().time_since_epoch()).count()
+            <<" event="<<event<<" status="<<UA_StatusCode_name(code)<<" elapsedMs="<<elapsed;
+        if(st.available) {
+            log<<" channelState="<<st.channelState
+               <<" sessionState="<<st.sessionState
+               <<" connectStatus="<<UA_StatusCode_name(st.connectStatus);
+        } else {
+            log<<" channelState=unavailable sessionState=unavailable connectStatus=unavailable";
+        }
+        log<<" nodes="<<readNodes.size()<<"\n";
     }
     bool sessionActive() const {
         if(!client) return false;
@@ -365,13 +382,14 @@ struct OpcUaMotionController::Impl {
         for(auto *s:{&snap.plcSafety.doorClosed,&snap.plcSafety.doorKeyPermit,&snap.plcSafety.emergencyStopReleased,&snap.plcSafety.emergencyLimitReleased,&snap.plcSafety.interlockReady}) {s->quality=DataQuality::Unknown;s->value.reset();}
     }
     void connectionFailed(const ErrorInfo &error) {
+        const auto preCloseState=captureClientState();
         const bool unknown=!ownedCommands.empty() || nativeJogActive.load();
         cancelGeneration.fetch_add(1);close();ownedCommands.clear();couplingOwned=false;
         const bool retry=desiredConnection.load() && retryableTransport(static_cast<UA_StatusCode>(error.nativeCode));
         const int delays[]={500,1000,2000,5000};retryAt=SteadyClock::now()+std::chrono::milliseconds(delays[std::min(retryStep++,3u)]);
         {std::lock_guard<std::mutex> l(snapshotMutex);snap.lastError=error;snap.commandStateUnknown=snap.commandStateUnknown||unknown;
          snap.reconnectPending=retry;snap.connectionDetail=retry?"连接丢失，正在恢复只读监视":"连接失败，需要人工检查";}
-        diagnostic("connection-lost",static_cast<UA_StatusCode>(error.nativeCode));
+        diagnostic("connection-lost",static_cast<UA_StatusCode>(error.nativeCode),0,preCloseState);
     }
     CommandResult attemptConnection() {
         auto r=open();if(!r.ok()) connectionFailed(r.error);return r;

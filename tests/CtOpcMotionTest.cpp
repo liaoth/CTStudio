@@ -959,6 +959,70 @@ TEST(OpcMotion,AuditRegressionJogInterlockDropAndCancelledMoveStop) {
     EXPECT_TRUE(eventually([&]{return !runtime.motionAdapter().snapshot().axis(AxisId::TX)->moving;},1500));
     runtime.devices().releaseLease(lease.leaseId,SystemState::Idle);
 }
+
+TEST(OpcMotion,DisconnectDiagnosticsCapturePreCloseStateAndMarkUnavailableWithoutClient) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto activeLogPath=dir.filePath("disconnect-active.log");
+    {
+        PlcServer plc;
+        auto options=plc.options();
+        options.diagnosticLogPath=activeLogPath.toStdWString();
+        OpcUaMotionController motion(options);
+        ASSERT_TRUE(motion.connect().ok());
+        const auto epoch=motion.snapshot().connectionEpoch;
+        plc.shutdown();
+        ASSERT_TRUE(eventually([&]{return motion.snapshot().connection!=ConnectionState::Connected;},3000));
+        const auto lost=motion.snapshot();
+        EXPECT_FALSE(lost.plcSafety.motionAllowed());
+        EXPECT_EQ(lost.quality,DataQuality::Unknown);
+        EXPECT_FALSE(lost.axis(AxisId::TX)->stopConfirmed);
+        EXPECT_TRUE(lost.reconnectPending);
+        plc.restart();
+        ASSERT_TRUE(eventually([&]{
+            const auto s=motion.snapshot();
+            return s.connection==ConnectionState::Connected && s.connectionEpoch>epoch;
+        },7000));
+    }
+    QFile activeLog(activeLogPath);
+    ASSERT_TRUE(activeLog.open(QIODevice::ReadOnly|QIODevice::Text));
+    const QString activeContent=QString::fromUtf8(activeLog.readAll());
+    EXPECT_FALSE(activeContent.contains(QStringLiteral("channelState=-1")))<<activeContent.toStdString();
+    EXPECT_FALSE(activeContent.contains(QStringLiteral("sessionState=-1")))<<activeContent.toStdString();
+    QString firstConnLostLine;
+    for(const QString &line:activeContent.split(QLatin1Char('\n'))) {
+        if(line.contains(QStringLiteral("event=connection-lost"))) {
+            firstConnLostLine=line;
+            break;
+        }
+    }
+    ASSERT_FALSE(firstConnLostLine.isEmpty())<<activeContent.toStdString();
+    // Active disconnect captures live UA_Client_getState before close() destroys the client.
+    EXPECT_FALSE(firstConnLostLine.contains(QStringLiteral("channelState=unavailable")))<<firstConnLostLine.toStdString();
+    EXPECT_FALSE(firstConnLostLine.contains(QStringLiteral("sessionState=unavailable")))<<firstConnLostLine.toStdString();
+    EXPECT_FALSE(firstConnLostLine.contains(QStringLiteral("connectStatus=unavailable")))<<firstConnLostLine.toStdString();
+    EXPECT_TRUE(firstConnLostLine.contains(QStringLiteral("channelState=")))<<firstConnLostLine.toStdString();
+    EXPECT_TRUE(firstConnLostLine.contains(QStringLiteral("sessionState=")))<<firstConnLostLine.toStdString();
+    EXPECT_TRUE(firstConnLostLine.contains(QStringLiteral("connectStatus=")))<<firstConnLostLine.toStdString();
+
+    const auto noClientLogPath=dir.filePath("disconnect-noclient.log");
+    {
+        PlcServer plc;
+        auto options=plc.options();
+        options.commissioningSpeedLimit=999.0; // Fails open() before allocating UA_Client.
+        options.diagnosticLogPath=noClientLogPath.toStdWString();
+        OpcUaMotionController motion(options);
+        EXPECT_FALSE(motion.connect().ok());
+        EXPECT_EQ(motion.snapshot().connection,ConnectionState::Disconnected);
+    }
+    QFile noClientLog(noClientLogPath);
+    ASSERT_TRUE(noClientLog.open(QIODevice::ReadOnly|QIODevice::Text));
+    const QString noClientContent=QString::fromUtf8(noClientLog.readAll());
+    EXPECT_TRUE(noClientContent.contains(QStringLiteral("event=connection-lost")))<<noClientContent.toStdString();
+    EXPECT_TRUE(noClientContent.contains(QStringLiteral("channelState=unavailable sessionState=unavailable connectStatus=unavailable")))<<noClientContent.toStdString();
+    EXPECT_FALSE(noClientContent.contains(QStringLiteral("connectStatus=Good")))<<noClientContent.toStdString();
+    EXPECT_FALSE(noClientContent.contains(QStringLiteral("channelState=-1")))<<noClientContent.toStdString();
+}
 } // namespace
 
 int main(int argc,char **argv) {
