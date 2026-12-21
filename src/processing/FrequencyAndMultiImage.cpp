@@ -1,5 +1,6 @@
 #include "processing/FrequencyAndMultiImage.h"
 #include "processing/CvQtBridge.h"
+#include "processing/FilterAlgorithmHelpers.h"
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/features2d.hpp>
@@ -20,11 +21,8 @@
 namespace ct::proc {
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
-double elapsedMsSince(Clock::time_point t0) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-}
+using detail::Clock;
+using detail::elapsedMsSince;
 
 void fftShift(cv::Mat &mag) {
     if (mag.empty() || (mag.rows <= 1 && mag.cols <= 1)) return;

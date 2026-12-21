@@ -76,6 +76,29 @@ inline QString friendlySystemState(acq::SystemState st) {
     return QCoreApplication::translate("CtStudio", "Unknown");
 }
 
+inline QString friendlyConnectionState(acq::ConnectionState state) {
+    switch (state) {
+    case acq::ConnectionState::Disconnected:
+        return QCoreApplication::translate("CtStudio", "Disconnected");
+    case acq::ConnectionState::Connecting:
+        return QCoreApplication::translate("CtStudio", "Connecting...");
+    case acq::ConnectionState::Connected:
+        return QCoreApplication::translate("CtStudio", "Connected");
+    case acq::ConnectionState::Faulted:
+        return QCoreApplication::translate("CtStudio", "Faulted");
+    }
+    return QCoreApplication::translate("CtStudio", "Unknown");
+}
+
+inline QString friendlyRoleName(acq::UserRole role) {
+    switch (role) {
+    case acq::UserRole::Operator: return QCoreApplication::translate("CtStudio", "Operator");
+    case acq::UserRole::MaintenanceEngineer: return QCoreApplication::translate("CtStudio", "Engineer");
+    case acq::UserRole::Admin: return QCoreApplication::translate("CtStudio", "Admin");
+    }
+    return QCoreApplication::translate("CtStudio", "Operator");
+}
+
 inline QString friendlyQuality(acq::DataQuality q) {
     switch (q) {
     case acq::DataQuality::Fresh: return QCoreApplication::translate("CtStudio", "Online");

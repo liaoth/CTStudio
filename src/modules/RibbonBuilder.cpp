@@ -5,6 +5,7 @@
 #include "AppSettings.h"
 #include "imaging/ImageProcessingRuntime.h"
 #include "ui/components/ImageCanvas.h"
+#include "ui/components/StatusPanelsInternal.h"
 #include "NotificationManager.h"
 #include "TestImages.h"
 #include "io/CtImageCodec.h"
@@ -50,39 +51,31 @@ void reportModuleStatus(workbench::WorkbenchShell &shell, const QString &message
 }
 
 QString friendlyPairShort(acq::PairId pair) {
-    switch (pair) {
-    case acq::PairId::P300_AREA: return QCoreApplication::translate("CtStudio", "300kV Area");
-    case acq::PairId::P300_LINE: return QCoreApplication::translate("CtStudio", "300kV Line");
-    case acq::PairId::P600_AREA: return QCoreApplication::translate("CtStudio", "600kV Area");
-    case acq::PairId::P600_LINE: return QCoreApplication::translate("CtStudio", "600kV Line");
-    }
-    return QCoreApplication::translate("CtStudio", "Unknown Pair");
+    return panels::friendlyPairName(pair);
 }
 
 QString friendlySysStateShort(acq::SystemState st, QString *outVisualState) {
     switch (st) {
     case acq::SystemState::Idle:
         if (outVisualState) *outVisualState = QStringLiteral("ready");
-        return QCoreApplication::translate("CtStudio", "Idle");
+        return panels::friendlySystemState(st);
     case acq::SystemState::Preparing:
     case acq::SystemState::Acquiring:
         if (outVisualState) *outVisualState = QStringLiteral("busy");
-        return QCoreApplication::translate("CtStudio", "Acquiring");
+        return panels::friendlySystemState(acq::SystemState::Acquiring);
     case acq::SystemState::Switching:
         if (outVisualState) *outVisualState = QStringLiteral("busy");
-        return QCoreApplication::translate("CtStudio", "Switching");
+        return panels::friendlySystemState(st);
     case acq::SystemState::Stopping:
-        if (outVisualState) *outVisualState = QStringLiteral("warn");
-        return QCoreApplication::translate("CtStudio", "Stopping");
     case acq::SystemState::Maintenance:
         if (outVisualState) *outVisualState = QStringLiteral("warn");
-        return QCoreApplication::translate("CtStudio", "Maintenance");
+        return panels::friendlySystemState(st);
     case acq::SystemState::FaultLocked:
         if (outVisualState) *outVisualState = QStringLiteral("fault");
-        return QCoreApplication::translate("CtStudio", "Fault Locked");
+        return panels::friendlySystemState(st);
     default:
         if (outVisualState) *outVisualState = QStringLiteral("idle");
-        return QCoreApplication::translate("CtStudio", "Unconfigured");
+        return panels::friendlySystemState(acq::SystemState::Unconfigured);
     }
 }
 

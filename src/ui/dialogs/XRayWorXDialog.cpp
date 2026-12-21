@@ -1,4 +1,5 @@
 #include "ui/dialogs/XRayWorXDialog.h"
+#include "ui/dialogs/DeviceCenterHelpers.h"
 #include "ui/components/StatusPanelsInternal.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
@@ -32,19 +33,8 @@
 namespace ct {
 namespace {
 
-QString friendlyConnectionState(acq::ConnectionState state) {
-    switch (state) {
-    case acq::ConnectionState::Disconnected:
-        return QCoreApplication::translate("CtStudio", "Disconnected");
-    case acq::ConnectionState::Connecting:
-        return QCoreApplication::translate("CtStudio", "Connecting...");
-    case acq::ConnectionState::Connected:
-        return QCoreApplication::translate("CtStudio", "Connected");
-    case acq::ConnectionState::Faulted:
-        return QCoreApplication::translate("CtStudio", "Faulted");
-    }
-    return QCoreApplication::translate("CtStudio", "Unknown");
-}
+using detail::panels::friendlyConnectionState;
+using ui::device_center::makeMetricTile;
 
 QString friendlyTubeState(acq::SourceTubeState state) {
     switch (state) {
@@ -112,26 +102,6 @@ QString friendlyMaintKind(acq::SourceMaintenanceKind kind) {
         return QCoreApplication::translate("CtStudio", "Center All");
     }
     return QCoreApplication::translate("CtStudio", "StartUp (Warmup)");
-}
-
-QFrame *makeMetricTile(const QString &caption, QLabel **outValue, QLabel **outSub, QWidget *parent) {
-    auto *tile = new QFrame(parent);
-    tile->setObjectName(QStringLiteral("MetricTile"));
-    auto *col = new QVBoxLayout(tile);
-    col->setContentsMargins(12, 10, 12, 10);
-    col->setSpacing(3);
-    auto *lbl = new QLabel(caption, tile);
-    lbl->setObjectName(QStringLiteral("MetricTileLabel"));
-    auto *val = new QLabel(QStringLiteral("—"), tile);
-    val->setObjectName(QStringLiteral("MetricTileValue"));
-    auto *sub = new QLabel(QStringLiteral("—"), tile);
-    sub->setObjectName(QStringLiteral("MetricTileSub"));
-    col->addWidget(lbl);
-    col->addWidget(val);
-    col->addWidget(sub);
-    if (outValue) *outValue = val;
-    if (outSub) *outSub = sub;
-    return tile;
 }
 
 } // namespace
@@ -814,20 +784,16 @@ XRayWorXDialog::~XRayWorXDialog() {
 }
 
 void XRayWorXDialog::closeEvent(QCloseEvent *event) {
-    if (maintOrBeamInFlight_.load(std::memory_order_acquire)) {
-        const auto ans = QMessageBox::question(
+    if (!ui::device_center::confirmCloseWhileBusy(
             this,
+            maintOrBeamInFlight_.load(std::memory_order_acquire),
             QCoreApplication::translate("CtStudio", "S300 Operation Active"),
             QCoreApplication::translate(
                 "CtStudio",
                 "An S300 beam or maintenance operation is currently in progress.\n"
                 "Close this window while keeping the operation active? (You can stop beam anytime via F12.)"),
-            QMessageBox::Yes | QMessageBox::No,
-            QMessageBox::No);
-        if (ans != QMessageBox::Yes) {
-            event->ignore();
-            return;
-        }
+            event)) {
+        return;
     }
     QDialog::closeEvent(event);
 }

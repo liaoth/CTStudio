@@ -2,6 +2,8 @@
 
 ## 工程与设计入口
 
+- **[架构护栏与演进契约](ARCHITECTURE_GUARDRAILS.md)**（必读）：产品定位与非目标（不做 3D 重建）、CT 采集配方与 SQLite 演进方向、分层铁律、标准扩展落点与防膨胀红线。
+
 - [OPC UA 运动控制与 PLC 状态](OPCUA_MOTION.md)：十轴映射、门／急停／联锁、加密身份、手动运动与现场边界。
 
 - [AEOS 曝光寻优实现](AEOS_IMPLEMENTATION.md)：自动/半自动流程、档案工具、证据与实机边界。

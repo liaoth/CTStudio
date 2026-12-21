@@ -1,5 +1,6 @@
 #include "ui/components/StatusPanels.h"
 #include "ui/components/StatusPanelsInternal.h"
+#include "ui/dialogs/DeviceCenterHelpers.h"
 #include "ui/theme/IconManager.h"
 
 #include <QAbstractItemView>
@@ -393,41 +394,17 @@ void SourceControlPanel::runAsyncOp(const QString &busyMessage,
                                     const QString &successMessage,
                                     bool isMaintenance) {
     if (!runtime_) return;
-    if (opInFlight_.exchange(true, std::memory_order_acq_rel)) {
-        if (onStatusFeedback) {
-            onStatusFeedback(QCoreApplication::translate("CtStudio", "An X-ray source operation is already in progress, please wait..."), true);
-        }
-        return;
-    }
-    if (opWorker_.joinable()) {
-        opWorker_.join();
-    }
-    if (isMaintenance) maintInFlight_.store(true, std::memory_order_release);
-    if (onStatusFeedback && !busyMessage.isEmpty()) {
-        onStatusFeedback(busyMessage, false);
-    }
-    refreshFromRuntime();
-
-    auto alive = alive_;
-    opWorker_ = std::thread([this, alive, work = std::move(work), successMessage, isMaintenance]() {
-        const auto res = work();
-        if (isMaintenance) maintInFlight_.store(false, std::memory_order_release);
-        opInFlight_.store(false, std::memory_order_release);
-        if (auto *app = QCoreApplication::instance()) {
-            QMetaObject::invokeMethod(
-                app,
-                [this, alive, res, successMessage]() {
-                    if (!alive->load(std::memory_order_acquire)) return;
-                    if (onStatusFeedback) {
-                        onStatusFeedback(
-                            res.ok() ? successMessage : QString::fromStdString(res.error.message),
-                            !res.ok());
-                    }
-                    refreshFromRuntime();
-                },
-                Qt::QueuedConnection);
-        }
-    });
+    ui::device_center::runSingleFlightAsyncOp(
+        opInFlight_,
+        opWorker_,
+        alive_,
+        QCoreApplication::translate("CtStudio", "An X-ray source operation is already in progress, please wait..."),
+        busyMessage,
+        std::move(work),
+        successMessage,
+        onStatusFeedback,
+        [this]() { refreshFromRuntime(); },
+        isMaintenance ? &maintInFlight_ : nullptr);
 }
 
 void SourceControlPanel::requestWarmup() {

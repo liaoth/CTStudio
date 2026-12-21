@@ -240,6 +240,14 @@ bool computeEffectiveRoi(const Frame &f,
                          QRect *outRoi,
                          bool *outSkipped,
                          QString *outError);
+bool prepareFrameGeometryAndRoi(Frame &f,
+                                const BatchProcessingPlan &p,
+                                const io::ImageDataDescriptor &d,
+                                bool roiAlreadyApplied,
+                                const QRect &appliedRoi,
+                                io::ImageDataDescriptor *outGeom,
+                                QRect *outRoi,
+                                bool *outSkipped);
 cv::Mat descriptorToMat(const io::ImageDataDescriptor &d);
 void computeRangeCpu(Frame &f, const cv::Mat &m);
 cv::Mat applyDisplayMappingStep(const cv::Mat &src,

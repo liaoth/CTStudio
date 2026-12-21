@@ -88,6 +88,7 @@ migrated_i18n_files = [
     "src/ui/components/SaveQueuePanel.cpp",
     "src/ui/windows/DeviceManagementPage.cpp",
     "src/ui/dialogs/DetectorImagePage.cpp",
+    "src/ui/dialogs/DeviceCenterHelpers.h",
     "src/TestImages.cpp",
 ]
 cjk_in_qstr = re.compile(
@@ -119,6 +120,35 @@ for ts_rel in [
             ET.parse(ts_path)
         except ET.ParseError as exc:
             errors.append(f"malformed Qt .ts XML {ts_rel}: {exc}")
+
+if not (ROOT / "docs/ARCHITECTURE_GUARDRAILS.md").is_file():
+    errors.append("missing permanent docs/ARCHITECTURE_GUARDRAILS.md")
+
+widget_inc_re = re.compile(
+    r'#include\s*[<"](QWidget|QDialog|QApplication|QMessageBox|QMainWindow|QLabel|QPushButton|QLayout|QFileDialog|QtWidgets|QGraphicsView|QOpenGLWidget)'
+)
+ct_in_workbench_re = re.compile(r'\bct::|#include\s*"(ui|modules|imaging|acquisition|processing|io|devices)/')
+widget_free_prefixes = (
+    "src/imaging/",
+    "src/io/",
+    "src/processing/",
+    "src/acquisition/",
+    "src/security/",
+    "src/plugins/",
+    "devices/",
+    "workbench/core/",
+)
+for rel in files:
+    if not rel.endswith((".h", ".hpp", ".cpp", ".cc", ".cu", ".cuh")):
+        continue
+    if rel.startswith(widget_free_prefixes):
+        src = (ROOT / rel).read_text(encoding="utf-8-sig", errors="replace")
+        if widget_inc_re.search(src):
+            errors.append(f"architecture boundary violation: QWidget include in widget-free layer {rel}")
+    if rel.startswith(("workbench/", "include/workbench/")):
+        src = (ROOT / rel).read_text(encoding="utf-8-sig", errors="replace")
+        if ct_in_workbench_re.search(src):
+            errors.append(f"architecture boundary violation: CTStudio dependency leaked into WorkbenchKit {rel}")
 
 if errors:
     print("\n".join(errors))

@@ -341,34 +341,15 @@ bool tryProcessFrameCuda(Frame &f,
             return false;
     }
 
-    // Prepare geometry & ROI first
-    auto g = d;
-    g.storage.clear();
-    g.counts = {};
-    if (p.manualGeometry) {
-        g.spacing = p.spacing;
-        g.positioned = true;
-        g.origin = {0, 0, 0};
-        g.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-        if (roiAlreadyApplied && appliedRoi.isValid())
-            g.shift(appliedRoi.x(), appliedRoi.y(), 0);
-    }
-    if (f.z && (p.manualGeometry || BatchProcessingEngine::isCustomRawPath(f.path, p)))
-        g.shift(0, 0, f.z);
-
+    // Prepare geometry & ROI first (shared with CPU frame pipeline)
+    io::ImageDataDescriptor g;
     QRect roi;
     bool skipped = false;
-    QString roiErr;
-    if (roiAlreadyApplied) {
-        roi = QRect(0, 0, d.width, d.height);
-    } else {
-        require(computeEffectiveRoi(f, p, d.width, d.height, &roi, &skipped, &roiErr), roiErr);
-        if (skipped) {
-            f.g = g;
-            f.source = d.type;
-            f.skipped = true;
-            return true;
-        }
+    if (!prepareFrameGeometryAndRoi(f, p, d, roiAlreadyApplied, appliedRoi, &g, &roi, &skipped)) {
+        f.g = std::move(g);
+        f.source = d.type;
+        f.skipped = true;
+        return true;
     }
 
     const Type previewTarget = p.target == -1

@@ -1,5 +1,6 @@
 #include "processing/CalibrationAlgorithms.h"
 #include "processing/CvQtBridge.h"
+#include "processing/FilterAlgorithmHelpers.h"
 #include "io/CtImageCodec.h"
 
 #include <opencv2/imgproc.hpp>
@@ -17,11 +18,8 @@
 namespace ct::proc {
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
-double elapsedMsSince(Clock::time_point t0) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-}
+using detail::Clock;
+using detail::elapsedMsSince;
 
 std::mutex &workspaceMutex() {
     static std::mutex m;
@@ -42,30 +40,11 @@ FilterExecutionResult finalizeCalibResult(const IImageFilterAlgorithm &algo,
                                           Clock::time_point t0,
                                           bool skipQImageCopy = false,
                                           const QString &summary = {}) {
-    FilterExecutionResult res;
-    res.algorithmId = algo.id();
-    res.algorithmName = algo.displayName();
-    res.elapsedMs = elapsedMsSince(t0);
-    res.sigmaBefore = estimateNoiseSigma(input);
-    res.sigmaAfter = estimateNoiseSigma(output);
-    res.outputMat = std::move(output);
-    if (!skipQImageCopy) {
-        res.outputImage = cvMatToQImageCopy(res.outputMat);
-    }
-    res.ok = !res.outputMat.empty();
-    res.summary = summary.isEmpty()
-                      ? QStringLiteral("%1 · %2 ms").arg(algo.displayName()).arg(res.elapsedMs, 0, 'f', 1)
-                      : summary;
-    return res;
+    return detail::finalizeFilterResult(algo, input, std::move(output), t0, skipQImageCopy, summary, false);
 }
 
 FilterExecutionResult calibError(const IImageFilterAlgorithm &algo, const QString &msg) {
-    FilterExecutionResult res;
-    res.ok = false;
-    res.algorithmId = algo.id();
-    res.algorithmName = algo.displayName();
-    res.errorMessage = msg;
-    return res;
+    return detail::errorFilterResult(algo, msg);
 }
 
 } // namespace

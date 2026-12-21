@@ -338,20 +338,17 @@ bool willApplyBitDepthMapping(const BatchProcessingPlan &p, Type srcType, Type d
                pixelInfo(srcType).negative == info.negative)));
 }
 
-cv::Mat prepareCpu(Frame &f,
-                   const BatchProcessingPlan &p,
-                   const LoadedCtImage &image,
-                   BatchControl &control,
-                   bool roiAlreadyApplied,
-                   const QRect &appliedRoi) {
-    const auto &d = *image.native;
-    auto &g = f.g;
-    g = d;
+bool prepareFrameGeometryAndRoi(Frame &f,
+                                const BatchProcessingPlan &p,
+                                const io::ImageDataDescriptor &d,
+                                bool roiAlreadyApplied,
+                                const QRect &appliedRoi,
+                                io::ImageDataDescriptor *outGeom,
+                                QRect *outRoi,
+                                bool *outSkipped) {
+    io::ImageDataDescriptor g = d;
     g.storage.clear();
     g.counts = {};
-    f.source = d.type;
-    f.isRgb24 = false;
-    f.skipped = false;
     if (p.manualGeometry) {
         g.spacing = p.spacing;
         g.positioned = true;
@@ -370,10 +367,30 @@ cv::Mat prepareCpu(Frame &f,
         roi = QRect(0, 0, d.width, d.height);
     } else {
         require(computeEffectiveRoi(f, p, d.width, d.height, &roi, &skipped, &roiErr), roiErr);
-        if (skipped) {
-            f.skipped = true;
-            return {};
-        }
+    }
+    if (outGeom) *outGeom = std::move(g);
+    if (outRoi) *outRoi = roi;
+    if (outSkipped) *outSkipped = skipped;
+    return !skipped;
+}
+
+cv::Mat prepareCpu(Frame &f,
+                   const BatchProcessingPlan &p,
+                   const LoadedCtImage &image,
+                   BatchControl &control,
+                   bool roiAlreadyApplied,
+                   const QRect &appliedRoi) {
+    const auto &d = *image.native;
+    auto &g = f.g;
+    f.source = d.type;
+    f.isRgb24 = false;
+    f.skipped = false;
+
+    QRect roi;
+    bool skipped = false;
+    if (!prepareFrameGeometryAndRoi(f, p, d, roiAlreadyApplied, appliedRoi, &g, &roi, &skipped)) {
+        f.skipped = true;
+        return {};
     }
 
     cv::Mat m = descriptorToMat(d);

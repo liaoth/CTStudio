@@ -1,5 +1,6 @@
 #include "ui/components/StatusPanels.h"
 #include "ui/components/StatusPanelsInternal.h"
+#include "ui/dialogs/DeviceCenterHelpers.h"
 #include "ui/theme/IconManager.h"
 
 #include <QCheckBox>
@@ -33,20 +34,6 @@ QString friendlyTriggerName(acq::TriggerMode t) {
         return QCoreApplication::translate("CtStudio", "RAD Software");
     case acq::TriggerMode::ExternalHardware:
         return QCoreApplication::translate("CtStudio", "External UserSync");
-    }
-    return QCoreApplication::translate("CtStudio", "Unknown");
-}
-
-QString friendlyConnLabel(acq::ConnectionState st) {
-    switch (st) {
-    case acq::ConnectionState::Disconnected:
-        return QCoreApplication::translate("CtStudio", "Disconnected");
-    case acq::ConnectionState::Connecting:
-        return QCoreApplication::translate("CtStudio", "Connecting");
-    case acq::ConnectionState::Connected:
-        return QCoreApplication::translate("CtStudio", "Connected");
-    case acq::ConnectionState::Faulted:
-        return QCoreApplication::translate("CtStudio", "Faulted");
     }
     return QCoreApplication::translate("CtStudio", "Unknown");
 }
@@ -522,39 +509,16 @@ void DetectorAuxPanel::runAsyncOp(const QString &busyMessage,
                                   std::function<acq::CommandResult()> work,
                                   const QString &successMessage) {
     if (!runtime_) return;
-    if (opInFlight_.exchange(true, std::memory_order_acq_rel)) {
-        if (onStatusFeedback) {
-            onStatusFeedback(QCoreApplication::translate("CtStudio", "A detector or auxiliary command is already executing, please wait..."), true);
-        }
-        return;
-    }
-    if (opWorker_.joinable()) {
-        opWorker_.join();
-    }
-    if (onStatusFeedback && !busyMessage.isEmpty()) {
-        onStatusFeedback(busyMessage, false);
-    }
-    refreshFromRuntime();
-
-    auto alive = alive_;
-    opWorker_ = std::thread([this, alive, work = std::move(work), successMessage]() {
-        const auto res = work();
-        opInFlight_.store(false, std::memory_order_release);
-        if (auto *app = QCoreApplication::instance()) {
-            QMetaObject::invokeMethod(
-                app,
-                [this, alive, res, successMessage]() {
-                    if (!alive->load(std::memory_order_acquire)) return;
-                    if (onStatusFeedback) {
-                        onStatusFeedback(
-                            res.ok() ? successMessage : QString::fromStdString(res.error.message),
-                            !res.ok());
-                    }
-                    refreshFromRuntime();
-                },
-                Qt::QueuedConnection);
-        }
-    });
+    ui::device_center::runSingleFlightAsyncOp(
+        opInFlight_,
+        opWorker_,
+        alive_,
+        QCoreApplication::translate("CtStudio", "A detector or auxiliary command is already executing, please wait..."),
+        busyMessage,
+        std::move(work),
+        successMessage,
+        onStatusFeedback,
+        [this]() { refreshFromRuntime(); });
 }
 
 void DetectorAuxPanel::refreshFromRuntime() {
@@ -607,7 +571,7 @@ void DetectorAuxPanel::refreshFromRuntime() {
                   .arg(ds.selectedModeId)
                   .arg(resText.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(resText))
                   .arg(ds.activeConfig.rateHz, 0, 'f', 1)
-            : QStringLiteral("%1 · %2").arg(detIdTxt, friendlyConnLabel(ds.connection)));
+            : QStringLiteral("%1 · %2").arg(detIdTxt, detail::panels::friendlyConnectionState(ds.connection)));
 
     if (faulted) {
         ui::setTextIfChanged(detStateChip_, QCoreApplication::translate("CtStudio", "Faulted"));

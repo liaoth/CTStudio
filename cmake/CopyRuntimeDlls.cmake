@@ -57,3 +57,16 @@ if(DEFINED CT_CUDA_BIN_DIR AND NOT "${CT_CUDA_BIN_DIR}" STREQUAL "" AND EXISTS "
         ct_copy_single_dll("${_dll}" "${CT_OUT_DIR}")
     endforeach()
 endif()
+
+if(DEFINED CT_OPEN62541_DLL AND NOT "${CT_OPEN62541_DLL}" STREQUAL "")
+    ct_copy_single_dll("${CT_OPEN62541_DLL}" "${CT_OUT_DIR}")
+endif()
+
+if(DEFINED CT_VCPKG_BIN_DIR AND NOT "${CT_VCPKG_BIN_DIR}" STREQUAL "" AND EXISTS "${CT_VCPKG_BIN_DIR}")
+    file(GLOB _vcpkg_tls_dlls LIST_DIRECTORIES FALSE
+        "${CT_VCPKG_BIN_DIR}/libcrypto*.dll"
+        "${CT_VCPKG_BIN_DIR}/libssl*.dll")
+    foreach(_dll IN LISTS _vcpkg_tls_dlls)
+        ct_copy_single_dll("${_dll}" "${CT_OUT_DIR}")
+    endforeach()
+endif()
