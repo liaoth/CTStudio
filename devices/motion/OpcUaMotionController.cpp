@@ -312,9 +312,19 @@ struct OpcUaMotionController::Impl {
     void record(const ErrorInfo &e) { std::lock_guard<std::mutex> l(snapshotMutex); snap.lastError=e; }
     void diagnostic(const std::string &event,UA_StatusCode code=UA_STATUSCODE_GOOD,std::int64_t elapsed=0) {
         if(options.diagnosticLogPath.empty()) return;
+        int chState=-1, sessState=-1;
+        UA_StatusCode connStatus=UA_STATUSCODE_GOOD;
+        if(client) {
+            UA_SecureChannelState ch{}; UA_SessionState ss{};
+            UA_Client_getState(client,&ch,&ss,&connStatus);
+            chState=static_cast<int>(ch);
+            sessState=static_cast<int>(ss);
+        }
         std::ofstream log(options.diagnosticLogPath,std::ios::app);
         if(log) log<<std::chrono::duration_cast<std::chrono::milliseconds>(SystemClock::now().time_since_epoch()).count()
             <<" event="<<event<<" status="<<UA_StatusCode_name(code)<<" elapsedMs="<<elapsed
+            <<" channelState="<<chState<<" sessionState="<<sessState
+            <<" connectStatus="<<UA_StatusCode_name(connStatus)
             <<" nodes="<<readNodes.size()<<"\n";
     }
     bool sessionActive() const {
