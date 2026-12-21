@@ -846,9 +846,12 @@ TEST(CtAcquisition, CaptureFormatsGeometryAndRecording) {
     EXPECT_NEAR(g.pitchY,0.556,1e-8);
     const QByteArray raw(16*16*2,char(37));
     QStringList exts{"png","tif","raw","jpg","bmp"};
-    if (ct::io::ImageCodecRegistry::supports(QStringLiteral("dcm"), ct::io::RawPixelType::UInt16)) {
-        exts.insert(3, QStringLiteral("dcm"));
-    }
+#ifdef CT_EXTENDED_IO
+    EXPECT_TRUE(ct::io::ImageCodecRegistry::supports(QStringLiteral("dcm"), ct::io::RawPixelType::UInt16));
+    exts.insert(3, QStringLiteral("dcm"));
+#else
+    EXPECT_FALSE(ct::io::ImageCodecRegistry::supports(QStringLiteral("dcm"), ct::io::RawPixelType::UInt16));
+#endif
     for(const auto &ext : exts) {
         QString err;
         EXPECT_TRUE(saveCaptureImage(temp.path()+"/test."+ext,raw,16,16,16,err)) << ext.toStdString()<<err.toStdString();
@@ -6693,6 +6696,260 @@ TEST(CtAcquisition, Pr10ReviewR8_P1_AsyncImageDuringSaveDrainAndNewSaveSubmissio
             ASSERT_TRUE(verifyFile.open(QIODevice::ReadOnly));
             EXPECT_EQ(verifyFile.readAll(), QByteArray("SEQ_JOB_2_PERSISTED"));
         }
+    }
+}
+
+// ============================================================================
+// PR #10 Round 9 P0 Regression 1:
+// During requestSwitchPair() window after lease revocation + Switching entry
+// and BEFORE abort hook sets abortRequested, shared checkRuntimeSafetyGate()
+// and AcquisitionService::requestResume() must fail closed (Busy/LeaseConflict),
+// never allowing resume or any new X-ray ON request from the old paused task.
+// ============================================================================
+TEST(CtAcquisition, Pr10ReviewR9_P0_SwitchBarrierRejectsResumeAndBlocksOldTaskBeamOn) {
+    TestEnv env(5, 5);
+    env.homeRequiredAxes();
+    auto &dm = env.rt->devices();
+    auto &acq = env.rt->acquisition();
+
+    ScanRecipe r;
+    r.pair = PairId::P300_AREA;
+    r.kind = ScanKind::AreaStepCT;
+    r.projectionCount = 8;
+    r.settleTimeMs = 15;
+    r.keepXRayOnBetweenSteps = true;
+    ASSERT_TRUE(acq.startRun(r).ok());
+    ASSERT_TRUE(waitUntilRunState(acq, RunState::Running));
+
+    ASSERT_TRUE(acq.requestPause().ok());
+    ASSERT_TRUE(waitUntilRunState(acq, RunState::Paused, std::chrono::milliseconds(4000)));
+    ASSERT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+
+    const auto xrayOnCountAtPause = env.rt->s300().xrayOnRequestCountForTest();
+    const auto switchGenBefore = dm.switchGeneration();
+    const auto oldLease = dm.activeLease();
+    ASSERT_TRUE(oldLease.has_value());
+    ASSERT_EQ(oldLease->switchGeneration, switchGenBefore);
+
+    std::promise<void> hookEntered;
+    auto hookEnteredFut = hookEntered.get_future();
+    std::promise<void> releaseHook;
+    auto releaseHookFut = releaseHook.get_future().share();
+    bool hookReleased = false;
+
+    auto switchFut = std::async(std::launch::async, [&]() {
+        return dm.requestSwitchPair(PairId::P600_AREA, true, [&](const std::string &why) {
+            hookEntered.set_value();
+            releaseHookFut.wait();
+            (void)acq.requestStopOrAbort(why);
+            (void)acq.waitForCurrentRun(std::chrono::milliseconds(5000));
+        });
+    });
+
+    auto cleanup = qScopeGuard([&]() {
+        if (!hookReleased) {
+            hookReleased = true;
+            try { releaseHook.set_value(); } catch (...) {}
+        }
+        if (switchFut.valid()) {
+            (void)switchFut.get();
+        }
+    });
+
+    ASSERT_EQ(hookEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+    // Deterministically inside the window: lease revoked, state=Switching, switchGeneration
+    // incremented, abortRequested NOT yet set by abortRunningTaskHook!
+    EXPECT_EQ(dm.systemState(), SystemState::Switching);
+    EXPECT_FALSE(dm.activeLease().has_value());
+    EXPECT_GT(dm.switchGeneration(), switchGenBefore);
+
+    const auto leaseCheck = dm.verifyLeaseActive(*oldLease, /*requireXRay=*/true);
+    EXPECT_FALSE(leaseCheck.ok());
+    EXPECT_EQ(leaseCheck.category, ErrorCategory::Busy);
+
+    const auto sharedGate = dm.checkRuntimeSafetyGate();
+    EXPECT_FALSE(sharedGate.ok());
+    EXPECT_EQ(sharedGate.category, ErrorCategory::Busy);
+
+    const auto resumeRes = acq.requestResume();
+    EXPECT_FALSE(resumeRes.ok());
+    EXPECT_EQ(resumeRes.error.category, ErrorCategory::Busy);
+
+    // Let the 25 ms watchdog run several ticks during Switching: must NOT falsely trip FaultLocked,
+    // and the paused old task must NOT issue any new X-ray ON request.
+    std::this_thread::sleep_for(std::chrono::milliseconds(90));
+    EXPECT_EQ(dm.systemState(), SystemState::Switching);
+    EXPECT_EQ(env.rt->s300().xrayOnRequestCountForTest(), xrayOnCountAtPause);
+    EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+
+    hookReleased = true;
+    releaseHook.set_value();
+    const auto swRes = switchFut.get();
+    ASSERT_TRUE(swRes.ok()) << swRes.error.message;
+    EXPECT_EQ(dm.activePair(), PairId::P600_AREA);
+    EXPECT_EQ(dm.systemState(), SystemState::Idle);
+    EXPECT_EQ(env.rt->s300().xrayOnRequestCountForTest(), xrayOnCountAtPause);
+    EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+    ASSERT_FALSE(acq.runHistory().empty());
+    EXPECT_EQ(acq.runHistory().back().state, RunState::Aborted);
+}
+
+// ============================================================================
+// PR #10 Round 9 P0 Regression 2:
+// (A) Normal pair switch while active source is emitting does NOT falsely
+//     trip FaultLocked under background watchdog polling.
+// (B) Real safety interlock during Switching IS detected and latches FaultLocked.
+// (C) Inactive source rogue emission during Switching IS detected even while
+//     the active source is still emitting (not shadowed by ActiveRogueEmissionGuard).
+// ============================================================================
+TEST(CtAcquisition, Pr10ReviewR9_P0_NormalSwitchNoFalseFaultLockAndRealHazardsDetectedDuringSwitch) {
+    TestEnv env(5, 5);
+    env.homeRequiredAxes();
+    auto &dm = env.rt->devices();
+    auto &acq = env.rt->acquisition();
+
+    // --- Part A: Normal switch while emitting + watchdog ticking during Switching ---
+    {
+        ScanRecipe r;
+        r.pair = PairId::P300_AREA;
+        r.kind = ScanKind::AreaStepCT;
+        r.projectionCount = 20;
+        r.settleTimeMs = 15;
+        r.keepXRayOnBetweenSteps = true;
+        ASSERT_TRUE(acq.startRun(r).ok());
+        ASSERT_TRUE(waitUntilRunState(acq, RunState::Running));
+
+        const auto beamDl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!env.rt->s300().snapshot().xrayActualOn.value_or(false) && SteadyClock::now() < beamDl) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_TRUE(env.rt->s300().snapshot().xrayActualOn.value_or(false));
+
+        dm.setSwitchDelayForTestMs(120);
+        auto resetDelay = qScopeGuard([&]() { dm.setSwitchDelayForTestMs(0); });
+        const auto swRes = dm.requestSwitchPair(PairId::P600_LINE, true);
+        ASSERT_TRUE(swRes.ok()) << swRes.error.message;
+        EXPECT_EQ(dm.activePair(), PairId::P600_LINE);
+        EXPECT_EQ(dm.systemState(), SystemState::Idle);
+        EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+        EXPECT_TRUE(env.rt->s600().snapshot().confirmedXRayOff());
+    }
+
+    // --- Part B: Real safety interlock during Switching MUST still trip FaultLocked ---
+    {
+        std::promise<void> hookEntered;
+        auto hookEnteredFut = hookEntered.get_future();
+        std::promise<void> releaseHook;
+        auto releaseHookFut = releaseHook.get_future().share();
+        bool hookReleased = false;
+
+        auto switchFut = std::async(std::launch::async, [&]() {
+            return dm.requestSwitchPair(PairId::P300_AREA, true, [&](const std::string &) {
+                hookEntered.set_value();
+                releaseHookFut.wait();
+            });
+        });
+
+        auto cleanup = qScopeGuard([&]() {
+            env.rt->safetyAdapter().setDoorClosedAndLocked(true);
+            if (!hookReleased) {
+                hookReleased = true;
+                try { releaseHook.set_value(); } catch (...) {}
+            }
+            if (switchFut.valid()) {
+                (void)switchFut.get();
+            }
+        });
+
+        ASSERT_EQ(hookEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        ASSERT_EQ(dm.systemState(), SystemState::Switching);
+
+        env.rt->safetyAdapter().setDoorClosedAndLocked(false);
+        ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked, std::chrono::milliseconds(1500)));
+
+        const auto gate = dm.checkRuntimeSafetyGate();
+        EXPECT_FALSE(gate.ok());
+        EXPECT_EQ(gate.category, ErrorCategory::Interlock);
+
+        hookReleased = true;
+        releaseHook.set_value();
+        const auto swRes = switchFut.get();
+        EXPECT_FALSE(swRes.ok());
+        EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
+
+        env.rt->safetyAdapter().setDoorClosedAndLocked(true);
+        ASSERT_TRUE(dm.resetDeviceFaultsAndRecover().ok());
+        ASSERT_EQ(dm.systemState(), SystemState::Idle);
+    }
+
+    // --- Part C: Inactive source rogue emission during Switching while active source is STILL emitting ---
+    {
+        ASSERT_TRUE(dm.requestSwitchPair(PairId::P300_AREA, true).ok());
+        ScanRecipe r;
+        r.pair = PairId::P300_AREA;
+        r.kind = ScanKind::AreaStepCT;
+        r.projectionCount = 20;
+        r.settleTimeMs = 15;
+        r.keepXRayOnBetweenSteps = true;
+        ASSERT_TRUE(acq.startRun(r).ok());
+        ASSERT_TRUE(waitUntilRunState(acq, RunState::Running));
+
+        const auto beamDl = SteadyClock::now() + std::chrono::seconds(3);
+        while (!env.rt->s300().snapshot().xrayActualOn.value_or(false) && SteadyClock::now() < beamDl) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_TRUE(env.rt->s300().snapshot().xrayActualOn.value_or(false));
+
+        std::promise<void> hookEntered;
+        auto hookEnteredFut = hookEntered.get_future();
+        std::promise<void> releaseHook;
+        auto releaseHookFut = releaseHook.get_future().share();
+        bool hookReleased = false;
+
+        auto switchFut = std::async(std::launch::async, [&]() {
+            return dm.requestSwitchPair(PairId::P600_AREA, true, [&](const std::string &why) {
+                hookEntered.set_value();
+                releaseHookFut.wait();
+                (void)acq.requestStopOrAbort(why);
+                (void)acq.waitForCurrentRun(std::chrono::milliseconds(5000));
+            });
+        });
+
+        auto cleanup = qScopeGuard([&]() {
+            env.rt->s600().injectUnauthorizedEmissionForTest(false);
+            if (!hookReleased) {
+                hookReleased = true;
+                try { releaseHook.set_value(); } catch (...) {}
+            }
+            if (switchFut.valid()) {
+                (void)switchFut.get();
+            }
+        });
+
+        ASSERT_EQ(hookEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        ASSERT_EQ(dm.systemState(), SystemState::Switching);
+        ASSERT_TRUE(env.rt->s300().snapshot().xrayActualOn.value_or(false));
+
+        // Inject rogue emission on the INACTIVE source (S600) while active S300 is still ON!
+        // Watchdog must detect RogueEmissionGuard on S600 immediately (never shadowed by S300).
+        env.rt->s600().injectUnauthorizedEmissionForTest(true);
+        ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked, std::chrono::milliseconds(1500)));
+
+        const auto offDl = SteadyClock::now() + std::chrono::seconds(2);
+        while (!(env.rt->s600().snapshot().confirmedXRayOff() &&
+                 env.rt->s300().snapshot().confirmedXRayOff()) &&
+               SteadyClock::now() < offDl) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        EXPECT_TRUE(env.rt->s600().snapshot().confirmedXRayOff());
+        EXPECT_TRUE(env.rt->s300().snapshot().confirmedXRayOff());
+
+        hookReleased = true;
+        releaseHook.set_value();
+        const auto swRes = switchFut.get();
+        EXPECT_FALSE(swRes.ok());
+        EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
     }
 }
 

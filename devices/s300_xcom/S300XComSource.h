@@ -101,6 +101,7 @@ public:
     void injectUnauthorizedEmissionForTest(bool rogueOn);
     void setXRayOffHookForTest(std::function<void()> hook);
     void setSnapshotOverrideForTest(std::function<void(SourceSnapshot &)> hook);
+    std::uint64_t xrayOnRequestCountForTest() const noexcept;
 
 private:
     struct Impl;

@@ -100,6 +100,7 @@ public:
     PairId activePair() const;
     std::optional<PairId> pendingSwitchTarget() const;
     std::uint64_t pairGeneration() const;
+    std::uint64_t switchGeneration() const;
     std::uint64_t currentAcquisitionEpoch() const;
     std::uint64_t allocateNextAcquisitionEpoch();
     std::uint64_t nextCommandId();
@@ -139,6 +140,9 @@ public:
                                DeviceLease *outLease);
     void releaseLease(std::uint64_t leaseId, SystemState nextState = SystemState::Idle);
     std::optional<DeviceLease> activeLease() const;
+    // Verify that `lease` still owns the active hardware slot with matching pair/switch
+    // generations and that the system is not Switching, FaultLocked, or shutting down.
+    ErrorInfo verifyLeaseActive(const DeviceLease &lease, bool requireXRay = false) const;
 
     // Authorized manual operations (enforcing active pair & lease rules!)
     CommandResult setSourceParameters(SourceId id, double kv, double microAmp);
@@ -201,6 +205,7 @@ private:
                                            bool requireSource,
                                            bool requireDetector,
                                            bool allowXRay);
+    void pollWatchdogSafetyGate();
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

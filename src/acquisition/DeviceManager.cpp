@@ -239,22 +239,7 @@ DeviceManager::DeviceManager(HardwareSuite suite,
                 armed = impl_->watchdogArmed;
             }
             if (armed) {
-                const auto st = systemState();
-                if (st != SystemState::Unconfigured && st != SystemState::Switching) {
-                    if (st == SystemState::FaultLocked) {
-                        // Even when already FaultLocked, enforce immediate beam-off if any source is still emitting
-                        // (skip redundant calls while emergencyStopAll is already turning sources OFF).
-                        if (!impl_->emergencyStopInFlight.load(std::memory_order_acquire)) {
-                            for (auto *s : {impl_->suite.s600, impl_->suite.s300}) {
-                                if (s && s->snapshot().xrayActualOn.value_or(false)) {
-                                    (void)s->requestXRayOff(nextCommandId());
-                                }
-                            }
-                        }
-                    } else {
-                        (void)checkRuntimeSafetyGate();
-                    }
-                }
+                pollWatchdogSafetyGate();
             }
         }
     });
@@ -1130,6 +1115,11 @@ std::uint64_t DeviceManager::pairGeneration() const {
     return impl_->pairGen;
 }
 
+std::uint64_t DeviceManager::switchGeneration() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->switchEpoch;
+}
+
 std::uint64_t DeviceManager::currentAcquisitionEpoch() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->epochCounter;
@@ -1374,6 +1364,7 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
         DeviceLease coLease;
         coLease.leaseId = ++impl_->nextLeaseId;
         coLease.pairGeneration = impl_->pairGen;
+        coLease.switchGeneration = impl_->switchEpoch;
         coLease.pair = impl_->activePair;
         coLease.ownerId = ownerId;
         coLease.allowXRay = false;
@@ -1434,6 +1425,7 @@ CommandResult DeviceManager::acquireLease(const std::string &ownerId,
     DeviceLease lease;
     lease.leaseId = ++impl_->nextLeaseId;
     lease.pairGeneration = impl_->pairGen;
+    lease.switchGeneration = impl_->switchEpoch;
     lease.pair = impl_->activePair;
     lease.ownerId = ownerId;
     lease.allowXRay = allowXRay;
@@ -1464,6 +1456,7 @@ void DeviceManager::releaseLease(std::uint64_t leaseId, SystemState nextState) {
         DeviceLease promoted;
         promoted.leaseId = impl_->directCoLeaseId;
         promoted.pairGeneration = impl_->pairGen;
+        promoted.switchGeneration = impl_->switchEpoch;
         promoted.pair = impl_->activePair;
         promoted.ownerId = "detector_direct";
         promoted.allowXRay = false;
@@ -1483,6 +1476,7 @@ void DeviceManager::releaseLease(std::uint64_t leaseId, SystemState nextState) {
         DeviceLease promoted;
         promoted.leaseId = ++impl_->nextLeaseId;
         promoted.pairGeneration = impl_->pairGen;
+        promoted.switchGeneration = impl_->switchEpoch;
         promoted.pair = impl_->activePair;
         promoted.ownerId = "manual_xray";
         promoted.allowXRay = true;
@@ -1509,6 +1503,49 @@ void DeviceManager::releaseLease(std::uint64_t leaseId, SystemState nextState) {
 std::optional<DeviceLease> DeviceManager::activeLease() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->currentLease;
+}
+
+ErrorInfo DeviceManager::verifyLeaseActive(const DeviceLease &lease, bool requireXRay) const {
+    if (!lease.valid()) {
+        return ErrorInfo::make(ErrorCategory::LeaseConflict, "SYSTEM", "verifyLeaseActive",
+                               "无效的设备租约");
+    }
+    if (impl_->shutdownGateActive.load(std::memory_order_acquire)) {
+        return ErrorInfo::make(ErrorCategory::Busy, "SYSTEM", "verifyLeaseActive",
+                               "软件正在执行安全退出，当前租约已失效");
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->state == SystemState::FaultLocked) {
+        return ErrorInfo::make(ErrorCategory::Interlock, "SYSTEM", "verifyLeaseActive",
+                               "系统处于 FaultLocked 安全锁定状态");
+    }
+    if (impl_->state == SystemState::Switching) {
+        return ErrorInfo::make(ErrorCategory::Busy, "SwitchingCoordinator", "verifyLeaseActive",
+                               "系统正在切换组合，当前任务租约已失效");
+    }
+    if (impl_->state == SystemState::Unconfigured || impl_->state == SystemState::Stopping) {
+        return ErrorInfo::make(ErrorCategory::NotReady, "SYSTEM", "verifyLeaseActive",
+                               "系统当前未处于可运行状态");
+    }
+    if (impl_->switchEpoch != lease.switchGeneration ||
+        impl_->pairGen != lease.pairGeneration ||
+        impl_->activePair != lease.pair) {
+        return ErrorInfo::make(ErrorCategory::LeaseConflict, "SwitchingCoordinator", "verifyLeaseActive",
+                               "设备组合或切换代次已变更，旧任务租约已失效");
+    }
+    if (!impl_->currentLease.has_value() ||
+        impl_->currentLease->leaseId != lease.leaseId ||
+        impl_->currentLease->pairGeneration != lease.pairGeneration ||
+        impl_->currentLease->switchGeneration != lease.switchGeneration ||
+        impl_->currentLease->pair != lease.pair) {
+        return ErrorInfo::make(ErrorCategory::LeaseConflict, "SYSTEM", "verifyLeaseActive",
+                               "当前任务租约已被撤销或替换");
+    }
+    if (requireXRay && !impl_->currentLease->allowXRay) {
+        return ErrorInfo::make(ErrorCategory::LeaseConflict, "SYSTEM", "verifyLeaseActive",
+                               "当前任务租约不具备出束授权");
+    }
+    return ErrorInfo::none();
 }
 
 CommandResult DeviceManager::setSourceParameters(SourceId id, double kv,
@@ -2829,94 +2866,10 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGateScoped(
                                "SafetyGate", "安全联锁状态时间戳超过允许最大新鲜度");
     }
 
-    // T06: Verify active source & active detector connection and snapshot freshness!
+    // T21 / P1-05: Always evaluate INACTIVE source anomalies BEFORE active-source
+    // !allowXRay off-transition checks so inactive-source rogue emission or unconfirmed
+    // OFF can NEVER be shadowed by an active source's transient off-state during Switching.
     const PairId curPair = activePair();
-    if (auto *actSrc = impl_->src(pairSource(curPair))) {
-        const auto sSnap = actSrc->snapshot();
-        if (!sSnap.identity.simulated && sSnap.xrayActualOn.value_or(false) &&
-            !Impl::realSourceInterlockPermitted(sSnap, safeSnap)) {
-            return ErrorInfo::make(
-                ErrorCategory::Interlock, toString(pairSource(curPair)),
-                "MixedModeLiveEmission",
-                sSnap.allowTubeInterlockWithoutSafetyIo
-                    ? "检测到真实射线源本体联锁/真空/冷却异常下仍在出束！立即执行紧急关束锁定（R01-TubeInterlock）"
-                    : "检测到真实射线源在模拟安全联锁下出束！立即执行紧急关束锁定（R01）",
-                901, true);
-        }
-        if (!allowXRay) {
-            if (sSnap.xrayActualOn.value_or(false)) {
-                return ErrorInfo::make(
-                    ErrorCategory::Interlock, toString(pairSource(curPair)),
-                    "ActiveRogueEmissionGuard",
-                    "检测到活动射线源在无出束授权状态下异常出束！立即执行紧急关束并锁定",
-                    921, true);
-            }
-            if (sSnap.connection == ConnectionState::Faulted) {
-                return ErrorInfo::make(
-                    ErrorCategory::HardwareFault, toString(pairSource(curPair)),
-                    "ActiveSourceFaulted",
-                    "当前活动射线源处于故障状态且关束状态未确认",
-                    922, true);
-            }
-        }
-        if (requireSource || !impl_->isSourceCleanlyOffline(pairSource(curPair), sSnap)) {
-            if (sSnap.connection != ConnectionState::Connected) {
-                if (!impl_->isSourceCleanlyOffline(pairSource(curPair), sSnap)) {
-                    return ErrorInfo::make(ErrorCategory::Interlock,
-                                           toString(pairSource(curPair)),
-                                           "ActiveSourceUnexpectedDisconnect",
-                                           "当前活动射线源意外断开，关束状态未确认（A2/R03）",
-                                           923, true);
-                }
-                if (requireSource) {
-                    return ErrorInfo::make(ErrorCategory::NotReady,
-                                           toString(pairSource(curPair)),
-                                           "ActiveSourceHealth",
-                                           "当前活动射线源未连接");
-                }
-            } else {
-                if (sSnap.quality != DataQuality::Fresh || isTimestampStale(sSnap.updatedAt)) {
-                    return ErrorInfo::make(ErrorCategory::StaleSnapshot,
-                                           toString(pairSource(curPair)),
-                                           "ActiveSourceHealth",
-                                           "当前活动射线源状态快照已过期（Stale/Unknown）");
-                }
-                if (!allowXRay && !sSnap.confirmedXRayOff()) {
-                    return ErrorInfo::make(
-                        ErrorCategory::Interlock, toString(pairSource(curPair)),
-                        "ActiveSourceUnconfirmedOff",
-                        "活动射线源在非出束状态下关束反馈未知，无法确认安全关束",
-                        922, true);
-                }
-                if (sSnap.isLockingXray) {
-                    return ErrorInfo::make(ErrorCategory::HardwareFault,
-                                           toString(pairSource(curPair)),
-                                           "FlashoverLock",
-                                           "当前活动射线源处于飞弧/高压锁定状态（IsLockingXray）");
-                }
-            }
-        }
-    }
-    if (requireDetector) {
-        if (auto *actDet = impl_->det(pairDetector(curPair))) {
-            const auto dSnap = actDet->snapshot();
-            if (dSnap.connection != ConnectionState::Connected) {
-                if (!dSnap.lastError.ok()) return dSnap.lastError;
-                return ErrorInfo::make(ErrorCategory::NotReady,
-                                       toString(pairDetector(curPair)),
-                                       "ActiveDetectorHealth",
-                                       "当前活动探测器未连接");
-            }
-            if (dSnap.quality != DataQuality::Fresh || isTimestampStale(dSnap.updatedAt)) {
-                return ErrorInfo::make(ErrorCategory::StaleSnapshot,
-                                       toString(pairDetector(curPair)),
-                                       "ActiveDetectorHealth",
-                                       "当前活动探测器状态快照已过期（Stale/Unknown）");
-            }
-        }
-    }
-
-    // T21 / P1-05: Detect unauthorized emission OR unconfirmed OFF state on the INACTIVE source!
     const SourceId inactiveId =
         pairSource(curPair) == SourceId::S600 ? SourceId::S300 : SourceId::S600;
     if (auto *inact = impl_->src(inactiveId)) {
@@ -2937,7 +2890,174 @@ ErrorInfo DeviceManager::evaluateRuntimeSafetyGateScoped(
                 922, true);
         }
     }
+
+    // T06: Verify active source & active detector connection and snapshot freshness!
+    if (auto *actSrc = impl_->src(pairSource(curPair))) {
+        const auto sSnap = actSrc->snapshot();
+        if (!sSnap.identity.simulated && sSnap.xrayActualOn.value_or(false) &&
+            !Impl::realSourceInterlockPermitted(sSnap, safeSnap)) {
+            return ErrorInfo::make(
+                ErrorCategory::Interlock, toString(pairSource(curPair)),
+                "MixedModeLiveEmission",
+                sSnap.allowTubeInterlockWithoutSafetyIo
+                    ? "检测到真实射线源本体联锁/真空/冷却异常下仍在出束！立即执行紧急关束锁定（R01-TubeInterlock）"
+                    : "检测到真实射线源在模拟安全联锁下出束！立即执行紧急关束锁定（R01）",
+                901, true);
+        }
+        if (!allowXRay && sSnap.connection == ConnectionState::Faulted) {
+            return ErrorInfo::make(
+                ErrorCategory::HardwareFault, toString(pairSource(curPair)),
+                "ActiveSourceFaulted",
+                "当前活动射线源处于故障状态且关束状态未确认",
+                922, true);
+        }
+        const bool srcCleanOffline = impl_->isSourceCleanlyOffline(pairSource(curPair), sSnap);
+        if (requireSource || !srcCleanOffline) {
+            if (sSnap.connection != ConnectionState::Connected) {
+                if (!srcCleanOffline) {
+                    return ErrorInfo::make(ErrorCategory::Interlock,
+                                           toString(pairSource(curPair)),
+                                           "ActiveSourceUnexpectedDisconnect",
+                                           "当前活动射线源意外断开，关束状态未确认（A2/R03）",
+                                           923, true);
+                }
+            } else {
+                if (sSnap.quality != DataQuality::Fresh || isTimestampStale(sSnap.updatedAt)) {
+                    return ErrorInfo::make(ErrorCategory::StaleSnapshot,
+                                           toString(pairSource(curPair)),
+                                           "ActiveSourceHealth",
+                                           "当前活动射线源状态快照已过期（Stale/Unknown）");
+                }
+                if (sSnap.isLockingXray) {
+                    return ErrorInfo::make(ErrorCategory::HardwareFault,
+                                           toString(pairSource(curPair)),
+                                           "FlashoverLock",
+                                           "当前活动射线源处于飞弧/高压锁定状态（IsLockingXray）");
+                }
+            }
+        }
+        // Active-source !allowXRay emission / unconfirmed-OFF checks run AFTER non-transient
+        // interlock, inactive-source, fault, staleness, and flashover checks, and BEFORE
+        // non-critical NotReady checks.
+        if (!allowXRay) {
+            if (sSnap.xrayActualOn.value_or(false)) {
+                return ErrorInfo::make(
+                    ErrorCategory::Interlock, toString(pairSource(curPair)),
+                    "ActiveRogueEmissionGuard",
+                    "检测到活动射线源在无出束授权状态下异常出束！立即执行紧急关束并锁定",
+                    921, true);
+            }
+            if (sSnap.connection == ConnectionState::Connected && !sSnap.confirmedXRayOff()) {
+                return ErrorInfo::make(
+                    ErrorCategory::Interlock, toString(pairSource(curPair)),
+                    "ActiveSourceUnconfirmedOff",
+                    "活动射线源在非出束状态下关束反馈未知，无法确认安全关束",
+                    922, true);
+            }
+        }
+        if (requireSource && sSnap.connection != ConnectionState::Connected) {
+            return ErrorInfo::make(ErrorCategory::NotReady,
+                                   toString(pairSource(curPair)),
+                                   "ActiveSourceHealth",
+                                   "当前活动射线源未连接");
+        }
+    }
+    if (requireDetector) {
+        if (auto *actDet = impl_->det(pairDetector(curPair))) {
+            const auto dSnap = actDet->snapshot();
+            if (dSnap.connection != ConnectionState::Connected) {
+                if (!dSnap.lastError.ok()) return dSnap.lastError;
+                return ErrorInfo::make(ErrorCategory::NotReady,
+                                       toString(pairDetector(curPair)),
+                                       "ActiveDetectorHealth",
+                                       "当前活动探测器未连接");
+            }
+            if (dSnap.quality != DataQuality::Fresh || isTimestampStale(dSnap.updatedAt)) {
+                return ErrorInfo::make(ErrorCategory::StaleSnapshot,
+                                       toString(pairDetector(curPair)),
+                                       "ActiveDetectorHealth",
+                                       "当前活动探测器状态快照已过期（Stale/Unknown）");
+            }
+        }
+    }
     return ErrorInfo::none();
+}
+
+void DeviceManager::pollWatchdogSafetyGate() {
+    SystemState beforeState{};
+    std::uint64_t beforeSwitchEpoch = 0;
+    std::optional<DeviceLease> lease;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        beforeState = impl_->state;
+        beforeSwitchEpoch = impl_->switchEpoch;
+        lease = impl_->currentLease;
+    }
+    if (beforeState == SystemState::Unconfigured) {
+        return;
+    }
+    if (beforeState == SystemState::FaultLocked) {
+        // Even when already FaultLocked, enforce immediate beam-off if any source is still emitting
+        // (skip redundant calls while emergencyStopAll is already turning sources OFF).
+        if (!impl_->emergencyStopInFlight.load(std::memory_order_acquire)) {
+            for (auto *s : {impl_->suite.s600, impl_->suite.s300}) {
+                if (s && s->snapshot().xrayActualOn.value_or(false)) {
+                    (void)s->requestXRayOff(nextCommandId());
+                }
+            }
+        }
+        return;
+    }
+
+    const bool switchingBefore = (beforeState == SystemState::Switching);
+    const bool requireSource = switchingBefore ? false : (!lease.has_value() || lease->allowXRay);
+    const bool requireDetector = switchingBefore ? false : (!lease.has_value() || lease->allowDetector);
+    const bool allowXRay = !switchingBefore && lease.has_value() && lease->allowXRay;
+    const auto err = evaluateRuntimeSafetyGateScoped(
+        std::chrono::milliseconds(5000), requireSource, requireDetector, allowXRay);
+    if (err.ok()) {
+        return;
+    }
+
+    SystemState afterState{};
+    std::uint64_t afterSwitchEpoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        afterState = impl_->state;
+        afterSwitchEpoch = impl_->switchEpoch;
+    }
+
+    // Watchdog-only transient handling: while requestSwitchPair has revoked the lease and is
+    // actively turning the active source OFF (verifying confirmedXRayOff itself), ignore ONLY
+    // the active source's expected off-transition. Real interlocks, stale feedback, faults,
+    // and inactive-source anomalies are evaluated above and ALWAYS trip emergencyStopAll!
+    const bool isSwitchingActiveOffTransient =
+        (err.operation == "ActiveRogueEmissionGuard" ||
+         err.operation == "ActiveSourceUnconfirmedOff") &&
+        (beforeState == SystemState::Switching ||
+         afterState == SystemState::Switching ||
+         afterSwitchEpoch != beforeSwitchEpoch);
+    if (isSwitchingActiveOffTransient) {
+        return;
+    }
+
+    const bool activeState =
+        (afterState == SystemState::Preparing || afterState == SystemState::Acquiring ||
+         afterState == SystemState::Maintenance || afterState == SystemState::Stopping);
+    const bool criticalHazard =
+        (err.category == ErrorCategory::Interlock ||
+         err.category == ErrorCategory::StaleSnapshot ||
+         err.category == ErrorCategory::HardwareFault);
+    bool realIdleDoorOnly = false;
+    if (afterState == SystemState::Idle && !activeState && impl_->suite.safety) {
+        const auto safeSnap = impl_->suite.safety->snapshot();
+        realIdleDoorOnly = err.deviceId == "SAFETY" && err.operation == "DoorInterlock" &&
+                           impl_->idleDoorOpen(safeSnap, afterState);
+    }
+    if (afterState != SystemState::FaultLocked && !realIdleDoorOnly &&
+        (activeState || criticalHazard)) {
+        (void)emergencyStopAll(err.message);
+    }
 }
 
 ErrorInfo DeviceManager::checkRuntimeSafetyGate(
@@ -2949,12 +3069,10 @@ ErrorInfo DeviceManager::checkRuntimeSafetyGate(
         lease = impl_->currentLease;
         curSt = impl_->state;
     }
-    if (curSt == SystemState::Switching) {
-        return ErrorInfo::none();
-    }
-    const bool requireSource = !lease.has_value() || lease->allowXRay;
-    const bool requireDetector = !lease.has_value() || lease->allowDetector;
-    const bool allowXRay = lease.has_value() && lease->allowXRay;
+    const bool switching = (curSt == SystemState::Switching);
+    const bool requireSource = switching ? false : (!lease.has_value() || lease->allowXRay);
+    const bool requireDetector = switching ? false : (!lease.has_value() || lease->allowDetector);
+    const bool allowXRay = !switching && lease.has_value() && lease->allowXRay;
     return checkRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector, allowXRay);
 }
 
@@ -2963,35 +3081,69 @@ ErrorInfo DeviceManager::checkRuntimeSafetyGateScoped(
     bool requireSource,
     bool requireDetector,
     bool allowXRay) {
-    const auto err = evaluateRuntimeSafetyGateScoped(maxStaleAge, requireSource, requireDetector, allowXRay);
+    SystemState beforeState{};
+    std::uint64_t beforeSwitchEpoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        beforeState = impl_->state;
+        beforeSwitchEpoch = impl_->switchEpoch;
+    }
+    const bool switchingBefore = (beforeState == SystemState::Switching);
+    const auto err = evaluateRuntimeSafetyGateScoped(
+        maxStaleAge,
+        switchingBefore ? false : requireSource,
+        switchingBefore ? false : requireDetector,
+        switchingBefore ? false : allowXRay);
+    SystemState afterState{};
+    std::uint64_t afterSwitchEpoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        afterState = impl_->state;
+        afterSwitchEpoch = impl_->switchEpoch;
+    }
+    const bool inOrCrossedSwitch =
+        beforeState == SystemState::Switching ||
+        afterState == SystemState::Switching ||
+        afterSwitchEpoch != beforeSwitchEpoch;
     if (!err.ok()) {
-        const auto st = systemState();
-        // Close watchdog-vs-requestSwitchPair TOCTOU window: while requestSwitchPair has already
-        // revoked the old lease and is actively turning the active source OFF (verifying confirmedXRayOff
-        // itself), do not let a concurrent watchdog check falsely flag ActiveRogueEmissionGuard.
-        if (st == SystemState::Switching &&
+        // Shared business safety gate NEVER turns Switching into success!
+        // While a pair switch is turning the old active source OFF, reject business callers
+        // fail-closed with Busy without falsely latching FaultLocked; all real interlock,
+        // staleness, fault, and inactive-source hazards still trip emergencyStopAll & return err.
+        if (inOrCrossedSwitch &&
             (err.operation == "ActiveRogueEmissionGuard" ||
              err.operation == "ActiveSourceUnconfirmedOff")) {
-            return ErrorInfo::none();
+            return ErrorInfo::make(
+                ErrorCategory::Busy, "SwitchingCoordinator",
+                "checkRuntimeSafetyGate",
+                "系统正在切换组合，禁止执行或恢复采集/出束操作");
         }
         const bool activeState =
-            (st == SystemState::Preparing || st == SystemState::Acquiring ||
-             st == SystemState::Maintenance || st == SystemState::Stopping);
+            (afterState == SystemState::Preparing || afterState == SystemState::Acquiring ||
+             afterState == SystemState::Maintenance || afterState == SystemState::Stopping);
         const bool criticalHazard =
             (err.category == ErrorCategory::Interlock ||
              err.category == ErrorCategory::StaleSnapshot ||
              err.category == ErrorCategory::HardwareFault);
         bool realIdleDoorOnly = false;
-        if (st == SystemState::Idle && !activeState && impl_->suite.safety) {
+        if (afterState == SystemState::Idle && !activeState && impl_->suite.safety) {
             const auto safeSnap = impl_->suite.safety->snapshot();
             realIdleDoorOnly = err.deviceId == "SAFETY" && err.operation == "DoorInterlock" &&
-                               impl_->idleDoorOpen(safeSnap, st);
+                               impl_->idleDoorOpen(safeSnap, afterState);
         }
-        if (st != SystemState::FaultLocked && !realIdleDoorOnly && (activeState || criticalHazard)) {
+        if (afterState != SystemState::FaultLocked && !realIdleDoorOnly &&
+            (activeState || criticalHazard)) {
             (void)emergencyStopAll(err.message);
         }
+        return err;
     }
-    return err;
+    if (inOrCrossedSwitch) {
+        return ErrorInfo::make(
+            ErrorCategory::Busy, "SwitchingCoordinator",
+            "checkRuntimeSafetyGate",
+            "系统正在切换组合或组合已变更，禁止执行或恢复采集/出束操作");
+    }
+    return ErrorInfo::none();
 }
 
 void DeviceManager::setEmergencyAbortHook(

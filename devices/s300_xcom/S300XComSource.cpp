@@ -239,6 +239,7 @@ struct S300XComSource::Impl {
     bool connectInFlight = false;
     std::atomic<bool> ackOnlyInjected{false};
     std::function<void()> xrayOffHookForTest;
+    std::atomic<std::uint64_t> xrayOnRequestCount{0};
     std::function<void(SourceSnapshot &)> snapshotOverrideForTest;
 
     explicit Impl(S300XComOptions options) : opts(std::move(options)) {
@@ -838,6 +839,7 @@ CommandResult S300XComSource::cancelMaintenance(std::uint64_t commandId) {
 }
 
 CommandResult S300XComSource::requestXRayOn(const CommandRequest &req) {
+    impl_->xrayOnRequestCount.fetch_add(1, std::memory_order_relaxed);
     if (!req.lease.valid() || !req.lease.allowXRay ||
         pairSource(req.lease.pair) != SourceId::S300) {
         return CommandResult::rejected(
@@ -1000,6 +1002,10 @@ void S300XComSource::setXRayOffHookForTest(std::function<void()> hook) {
 void S300XComSource::setSnapshotOverrideForTest(std::function<void(SourceSnapshot &)> hook) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->snapshotOverrideForTest = std::move(hook);
+}
+
+std::uint64_t S300XComSource::xrayOnRequestCountForTest() const noexcept {
+    return impl_->xrayOnRequestCount.load(std::memory_order_relaxed);
 }
 
 } // namespace ct::acq

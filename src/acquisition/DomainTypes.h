@@ -244,6 +244,7 @@ struct DeviceLease {
     bool allowXRay = false;
     bool allowDetector = false;
     bool allowMotion = false;
+    std::uint64_t switchGeneration = 0;
 
     bool valid() const noexcept { return leaseId != 0 && pairGeneration != 0; }
 };

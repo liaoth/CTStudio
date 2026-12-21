@@ -158,7 +158,9 @@ struct AutoExposureSession::Impl {
             throw SessionError(aeos::State::Cancelled,cancelReason.isEmpty()?QStringLiteral("任务已取消"):cancelReason);
         }
         const auto current=devices.activeLease();
-        if(!current||current->leaseId!=lease.leaseId||current->pairGeneration!=pairGeneration||devices.activePair()!=profile.pair)
+        if(!current||current->leaseId!=lease.leaseId||current->pairGeneration!=pairGeneration||
+           current->switchGeneration!=lease.switchGeneration||devices.switchGeneration()!=lease.switchGeneration||
+           devices.activePair()!=profile.pair)
             throw SessionError(aeos::State::Fault,QStringLiteral("设备租约或组合已变化"));
         const auto valid=catalog.autoExposureProfile(profile.id);
         if(!valid||valid->digest!=profile.digest||!aeos::validateProfile(*valid).isEmpty())

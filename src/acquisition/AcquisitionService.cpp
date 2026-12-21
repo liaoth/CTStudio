@@ -553,6 +553,7 @@ struct AcquisitionService::Impl {
     std::atomic<bool> cachePaused{false};
     std::atomic<quint64> resumeBytes{0};
     std::optional<RunSummary> currentRun;
+    std::optional<DeviceLease> currentRunLease;
     std::optional<PreviewImagePacket> latestPreview;
 
     std::atomic<bool> abortRequested{false};
@@ -846,6 +847,22 @@ struct AcquisitionService::Impl {
         std::ostringstream oss;
         oss << "run-" << nowMs << "-" << std::setw(4) << std::setfill('0') << runSeq;
         return oss.str();
+    }
+
+    ErrorInfo requestBeamOnGuarded(IXRaySource *src,
+                                   const DeviceLease &lease,
+                                   const CommandRequest &sreq) {
+        if (abortRequested.load()) return ErrorInfo::none();
+        if (const auto leaseErr = devices.verifyLeaseActive(lease, /*requireXRay=*/true); !leaseErr.ok()) {
+            return abortRequested.load() ? ErrorInfo::none() : leaseErr;
+        }
+        if (!src) {
+            return ErrorInfo::make(ErrorCategory::NotReady, "SOURCE", "requestXRayOn", "活动源为空");
+        }
+        if (const auto on = src->requestXRayOn(sreq); !on.ok()) {
+            return on.error;
+        }
+        return ErrorInfo::none();
     }
 
     ErrorInfo verifyLiveXRayGate(IXRaySource *src, bool triggerEmergencyOnFail = true) {
@@ -1248,8 +1265,13 @@ struct AcquisitionService::Impl {
         }
 
         if (!runErr.ok()) {
-            finishRun(runId, RunState::Failed, counts, runErr.message, runErr,
-                      lease.leaseId, store, persistFormal, false);
+            const bool switchAbort =
+                runErr.deviceId == "SwitchingCoordinator" &&
+                (runErr.category == ErrorCategory::Busy ||
+                 runErr.category == ErrorCategory::LeaseConflict) &&
+                injectedAbortError.ok();
+            finishRun(runId, switchAbort ? RunState::Aborted : RunState::Failed,
+                      counts, runErr.message, runErr, lease.leaseId, store, persistFormal, false);
             return;
         }
 
@@ -1340,6 +1362,7 @@ struct AcquisitionService::Impl {
                     std::lock_guard lock(mutex);
                     history.push_back(summary);
                     currentRun.reset();
+                    currentRunLease.reset();
                 }
                 runCv.notify_all();
                 notifyUi();
@@ -1433,8 +1456,8 @@ struct AcquisitionService::Impl {
 
         CommandRequest sreq{devices.nextCommandId(),
                             toString(pairSource(r.pair)), runId, lease};
+        if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
         if (abortRequested.load()) return ErrorInfo::none();
-        if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
         if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
         const auto epoch = devices.allocateNextAcquisitionEpoch();
@@ -1583,8 +1606,8 @@ struct AcquisitionService::Impl {
 
         CommandRequest sreq{devices.nextCommandId(),
                             toString(pairSource(r.pair)), runId, lease};
+        if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
         if (abortRequested.load()) return ErrorInfo::none();
-        if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
         if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
         const auto epoch = devices.allocateNextAcquisitionEpoch();
@@ -1820,8 +1843,8 @@ struct AcquisitionService::Impl {
         if (const auto cr = det->configure(dcfg, dreq); !cr.ok()) return cr.error;
 
         if (r.keepXRayOnBetweenSteps) {
+            if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
             if (abortRequested.load()) return ErrorInfo::none();
-            if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
         }
 
         for (std::size_t idx = 0; idx < angles.size(); ++idx) {
@@ -1854,8 +1877,8 @@ struct AcquisitionService::Impl {
             const double actualAngle = trState->position;
 
             if (!r.keepXRayOnBetweenSteps) {
+                if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
                 if (abortRequested.load()) return ErrorInfo::none();
-                if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
             }
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
@@ -1968,16 +1991,21 @@ struct AcquisitionService::Impl {
                     if (abortRequested.load()) break;
                     if (currentRun) currentRun->state = RunState::Running;
                 }
-                // Re-verify pre-flight safety & calibration before resuming!
-                if (const auto g = devices.checkRuntimeSafetyGate(); !g.ok()) return g;
+                // Re-verify active lease, switch generation & pre-flight safety before resuming!
+                if (const auto leaseErr = devices.verifyLeaseActive(lease, /*requireXRay=*/true); !leaseErr.ok()) {
+                    return abortRequested.load() ? ErrorInfo::none() : leaseErr;
+                }
+                if (const auto g = devices.checkRuntimeSafetyGate(); !g.ok()) {
+                    return abortRequested.load() ? ErrorInfo::none() : g;
+                }
                 if (const auto evErr = store.recordEvent(
                         "RunResumed", "Re-verified hardware & safety on resume");
                     !evErr.ok()) {
                     return evErr;
                 }
                 if (r.keepXRayOnBetweenSteps) {
+                    if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
                     if (abortRequested.load()) return ErrorInfo::none();
-                    if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
                 }
             }
         }
@@ -2020,8 +2048,8 @@ struct AcquisitionService::Impl {
 
         CommandRequest sreq{devices.nextCommandId(),
                             toString(pairSource(r.pair)), runId, lease};
+        if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
         if (abortRequested.load()) return ErrorInfo::none();
-        if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
         if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
         const auto epoch = devices.allocateNextAcquisitionEpoch();
@@ -2201,8 +2229,8 @@ struct AcquisitionService::Impl {
             if (const auto cr = det->configure(dcfg, dreq); !cr.ok()) return cr.error;
             if (const auto pr = det->prepare(dreq); !pr.ok()) return pr.error;
 
+            if (const auto onErr = requestBeamOnGuarded(src, lease, sreq); !onErr.ok()) return onErr;
             if (abortRequested.load()) return ErrorInfo::none();
-            if (const auto on = src->requestXRayOn(sreq); !on.ok()) return on.error;
             if (const auto g = verifyLiveXRayGate(src); !g.ok()) return g;
 
             const auto epoch = devices.allocateNextAcquisitionEpoch();
@@ -2364,7 +2392,12 @@ struct AcquisitionService::Impl {
                 if (abortRequested.load()) break;
                 if (currentRun) currentRun->state = RunState::Running;
                 lock.unlock();
-                if(const auto gate=devices.checkRuntimeSafetyGate();!gate.ok())return gate;
+                if (const auto leaseErr = devices.verifyLeaseActive(lease, /*requireXRay=*/true); !leaseErr.ok()) {
+                    return abortRequested.load() ? ErrorInfo::none() : leaseErr;
+                }
+                if (const auto gate = devices.checkRuntimeSafetyGate(); !gate.ok()) {
+                    return abortRequested.load() ? ErrorInfo::none() : gate;
+                }
             }
         }
         return ErrorInfo::none();
@@ -2425,6 +2458,7 @@ struct AcquisitionService::Impl {
                 }
                 history.push_back(*currentRun);
                 currentRun.reset();
+                currentRunLease.reset();
             }
         }
         runCv.notify_all();
@@ -3022,6 +3056,7 @@ CommandResult AcquisitionService::startRunImpl(const ScanRecipe &recipe, std::st
         sum.counts.plannedSamples = live ? 0 : pre.estimatedSamples;
         sum.startedAt = SystemClock::now();
         impl_->currentRun = sum;
+        impl_->currentRunLease = lease;
     }
     if(!output.root.isEmpty())ImageSaveService::instance().reserveDisk(QString::fromStdString(runId),output.root,3*pre.estimatedBytes);
     if (outRunId) *outRunId = runId;
@@ -3093,6 +3128,7 @@ CommandResult AcquisitionService::requestPause() {
 }
 
 CommandResult AcquisitionService::requestResume() {
+    std::optional<DeviceLease> runLease;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (!impl_->currentRun.has_value() ||
@@ -3101,18 +3137,47 @@ CommandResult AcquisitionService::requestResume() {
                 ErrorInfo::make(ErrorCategory::NotReady, "AcquisitionService",
                                 "requestResume", "任务未处于已暂停边界"));
         }
+        if (impl_->abortRequested.load()) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Canceled, "AcquisitionService",
+                                "requestResume", "当前采集任务已请求中止，禁止恢复"));
+        }
+        if (!impl_->currentRunLease.has_value()) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::LeaseConflict, "AcquisitionService",
+                                "requestResume", "当前任务租约已失效，禁止恢复"));
+        }
+        runLease = impl_->currentRunLease;
         if (ImageSaveService::instance().failed(QString::fromStdString(impl_->currentRun->runId)))
             return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Storage, "Capture", "resume",
                                                            "请先重试失败的保存任务"));
     }
     if(impl_->cachePaused && (!ImageSaveService::instance().canResume() || !ImageSaveService::instance().canFit(impl_->resumeBytes)))
         return CommandResult::rejected(ErrorInfo::make(ErrorCategory::Storage,"Capture","resume","请等待缓存降至 70%"));
+    if (const auto leaseErr = impl_->devices.verifyLeaseActive(*runLease, /*requireXRay=*/true); !leaseErr.ok()) {
+        return CommandResult::rejected(leaseErr);
+    }
     const auto gate = impl_->devices.checkRuntimeSafetyGate();
     if (!gate.ok()) {
         return CommandResult::rejected(gate);
     }
-    impl_->cachePaused=false;
-    impl_->pauseRequested = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->currentRun.has_value() ||
+            impl_->currentRun->state != RunState::Paused ||
+            impl_->abortRequested.load() ||
+            !impl_->currentRunLease.has_value() ||
+            impl_->currentRunLease->leaseId != runLease->leaseId) {
+            return CommandResult::rejected(
+                ErrorInfo::make(ErrorCategory::Canceled, "AcquisitionService",
+                                "requestResume", "任务状态或租约已变化，拒绝恢复"));
+        }
+        if (const auto leaseErr = impl_->devices.verifyLeaseActive(*runLease, /*requireXRay=*/true); !leaseErr.ok()) {
+            return CommandResult::rejected(leaseErr);
+        }
+        impl_->cachePaused = false;
+        impl_->pauseRequested = false;
+    }
     impl_->pauseCv.notify_all();
     return CommandResult::success();
 }
