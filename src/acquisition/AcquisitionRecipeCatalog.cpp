@@ -102,7 +102,23 @@ void AcquisitionService::Impl::loadOrInitializeApprovedRecipesLocked() {
         return;
     }
 
+    std::error_code dbEc;
+    const bool existingDbFile =
+        !defaultRoot.empty() && std::filesystem::exists(defaultRoot / L"ctstudio.db", dbEc);
+    const bool dbOpenFailed =
+        !recipeRepo.isOpen() && (existingDbFile || !recipeRepoOpenError.empty() || static_cast<bool>(dbEc));
+
     if (!exists) {
+        if (dbOpenFailed) {
+            approvedById.clear();
+            approvedCatalogUnavailable = true;
+            approvedCatalogError =
+                "现有配方数据库无法打开或版本不兼容，禁止初始化默认审批目录：" +
+                (recipeRepoOpenError.empty() ? dbEc.message() : recipeRepoOpenError);
+            alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                               "loadApprovedCatalogSqlite", approvedCatalogError, false);
+            return;
+        }
         std::map<std::string, ScanRecipe> defaults;
         if (recipeRepo.isOpen()) {
             std::string dbErr;
@@ -130,9 +146,12 @@ void AcquisitionService::Impl::loadOrInitializeApprovedRecipesLocked() {
         if (recipeRepo.isOpen()) {
             std::string syncErr;
             if (!recipeRepo.syncApprovedBatch(defaults, &syncErr)) {
+                approvedById.clear();
+                approvedCatalogUnavailable = true;
+                approvedCatalogError = "同步默认已批准配方至 SQLite 失败：" + syncErr;
                 alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
-                                   "syncApprovedCatalogSqlite",
-                                   "同步默认已批准配方至 SQLite 失败：" + syncErr, false);
+                                   "syncApprovedCatalogSqlite", approvedCatalogError, false);
+                return;
             }
         }
         approvedById = std::move(defaults);
@@ -206,15 +225,66 @@ void AcquisitionService::Impl::loadOrInitializeApprovedRecipesLocked() {
         parsed.insert_or_assign(r.recipeId, std::move(r));
     }
 
-    approvedById = std::move(parsed);
+    // Verify consistency against SQLite BEFORE publishing approvedById (Fail-Closed on any conflict!)
+    if (dbOpenFailed) {
+        approvedById.clear();
+        approvedCatalogUnavailable = true;
+        approvedCatalogError =
+            "现有配方数据库无法打开或版本不兼容，无法核验已批准配方一致性：" +
+            (recipeRepoOpenError.empty() ? dbEc.message() : recipeRepoOpenError);
+        alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                           "verifyApprovedCatalogSqlite", approvedCatalogError, false);
+        return;
+    }
     if (recipeRepo.isOpen()) {
-        std::string syncErr;
-        if (!recipeRepo.syncApprovedBatch(approvedById, &syncErr)) {
+        std::map<std::string, ScanRecipe> dbLatest;
+        std::string dbErr;
+        if (!recipeRepo.loadLatestApprovedRecipes(&dbLatest, &dbErr)) {
+            approvedById.clear();
+            approvedCatalogUnavailable = true;
+            approvedCatalogError = "SQLite 已批准配方库损坏或读取失败：" + dbErr;
             alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
-                               "syncApprovedCatalogSqlite",
-                               "同步已批准配方至 SQLite 失败：" + syncErr, false);
+                               "verifyApprovedCatalogSqlite", approvedCatalogError, false);
+            return;
+        }
+        for (const auto &[id, jsonRec] : parsed) {
+            const auto it = dbLatest.find(id);
+            if (it == dbLatest.end()) continue;
+            if (jsonRec.recipeVersion < it->second.recipeVersion) {
+                approvedById.clear();
+                approvedCatalogUnavailable = true;
+                approvedCatalogError =
+                    "已批准配方版本冲突（" + id + "）：JSON 为 v" +
+                    std::to_string(jsonRec.recipeVersion) + "，低于 SQLite 已记录最新版本 v" +
+                    std::to_string(it->second.recipeVersion);
+                alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", id, 0,
+                                   "verifyApprovedCatalogSqlite", approvedCatalogError, false);
+                return;
+            }
+            if (jsonRec.recipeVersion == it->second.recipeVersion &&
+                !recipeParametersMatch(jsonRec, it->second)) {
+                approvedById.clear();
+                approvedCatalogUnavailable = true;
+                approvedCatalogError =
+                    "已批准配方同版本参数冲突（" + id + " v" +
+                    std::to_string(jsonRec.recipeVersion) +
+                    "）：approved_recipes.json 与 SQLite 记录不一致";
+                alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", id, 0,
+                                   "verifyApprovedCatalogSqlite", approvedCatalogError, false);
+                return;
+            }
+        }
+        std::string syncErr;
+        if (!recipeRepo.syncApprovedBatch(parsed, &syncErr)) {
+            approvedById.clear();
+            approvedCatalogUnavailable = true;
+            approvedCatalogError = "同步已批准配方至 SQLite 失败（存在版本或数据冲突）：" + syncErr;
+            alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,
+                               "syncApprovedCatalogSqlite", approvedCatalogError, false);
+            return;
         }
     }
+    approvedById = std::move(parsed);
     approvedCatalogUnavailable = false;
     approvedCatalogError.clear();
     alarms.recordAudit(UserRole::Admin, "RecipeCatalog", "AcquisitionService", {}, 0,

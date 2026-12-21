@@ -8,8 +8,11 @@ AcquisitionService::Impl::Impl(DeviceManager &dev, CalibrationCatalog &cat, Alar
     if (!defaultRoot.empty()) {
         std::string dbErr;
         if (!recipeRepo.open(defaultRoot, &dbErr)) {
+            recipeRepoOpenError = dbErr;
             alarms.recordAudit(UserRole::Admin, "RecipeRepository", "AcquisitionService", {}, 0,
                                "openRecipeRepo", "打开配方数据库失败：" + dbErr, false);
+        } else {
+            recipeRepoOpenError.clear();
         }
         dbErr.clear();
         if (!runIndex.open(defaultRoot, &dbErr)) {
@@ -145,22 +148,14 @@ ErrorInfo AcquisitionService::Impl::verifyLiveXRayGate(IXRaySource *src, bool tr
 }
 
 void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::string runId,
-                      DeviceLease lease, bool live, CaptureOptions output) {
+                      DeviceLease lease, bool live, CaptureOptions output,
+                      std::filesystem::path startedDefaultRoot) {
     const bool persistFormal =
         (frozenRecipe.kind != ScanKind::AreaPreview || frozenRecipe.savePreviewData);
-    std::filesystem::path defaultRootSnap;
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        defaultRootSnap = defaultRoot;
-    }
     std::filesystem::path projRoot =
-        frozenRecipe.projectRoot.empty() ? defaultRootSnap : frozenRecipe.projectRoot;
+        frozenRecipe.projectRoot.empty() ? startedDefaultRoot : frozenRecipe.projectRoot;
     const std::filesystem::path indexRoot =
-        !defaultRootSnap.empty() ? defaultRootSnap : projRoot;
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        currentRunIndexRoot = indexRoot;
-    }
+        !startedDefaultRoot.empty() ? startedDefaultRoot : projRoot;
     const std::uint64_t planned = live ? 0 : calcPlannedSamples(frozenRecipe);
 
     auto *src = devices.source(pairSource(frozenRecipe.pair));
@@ -721,9 +716,14 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
                                "Finalizing", "Capture stopped, saving images", true);
             {
                 std::lock_guard lock(mutex);
-                history.push_back(summary);
+                lastFinishedRun = summary;
+                if (defaultRoot == startedDefaultRoot) {
+                    history.push_back(summary);
+                }
                 currentRun.reset();
                 currentRunLease.reset();
+                currentRunDefaultRoot.clear();
+                currentRunIndexRoot.clear();
             }
             runCv.notify_all();
             notifyUi();
@@ -790,6 +790,8 @@ void AcquisitionService::Impl::finishRun(const std::string &runId, RunState term
     std::filesystem::path indexRootForRun;
     {
         std::lock_guard<std::mutex> lock(mutex);
+        const auto runStartedDefaultRoot = std::move(currentRunDefaultRoot);
+        currentRunDefaultRoot.clear();
         indexRootForRun = std::move(currentRunIndexRoot);
         currentRunIndexRoot.clear();
         if (currentRun && currentRun->runId == runId) {
@@ -812,20 +814,25 @@ void AcquisitionService::Impl::finishRun(const std::string &runId, RunState term
                 currentRun->runDirectory = store.currentRunDirectory();
             }
             committedForIndex = *currentRun;
-            history.push_back(*currentRun);
+            lastFinishedRun = *currentRun;
+            // Only append to in-memory history if defaultRoot has not switched to another project.
+            if (defaultRoot == runStartedDefaultRoot) {
+                history.push_back(*currentRun);
+            }
             currentRun.reset();
             currentRunLease.reset();
         }
     }
-    if (committedForIndex.has_value()) {
+    if (committedForIndex.has_value() && !indexRootForRun.empty()) {
         std::string idxErr;
-        bool indexedOk = true;
-        if (runIndex.isOpen()) {
+        bool indexedOk = false;
+        const auto targetDbPath = indexRootForRun / L"ctstudio.db";
+        if (runIndex.isOpen() && runIndex.databasePath() == targetDbPath) {
             indexedOk = runIndex.upsertRun(*committedForIndex, &idxErr);
-        } else if (!indexRootForRun.empty()) {
-            RunIndexStore fallbackIndex(indexRootForRun);
-            indexedOk = fallbackIndex.isOpen() &&
-                        fallbackIndex.upsertRun(*committedForIndex, &idxErr);
+        } else {
+            RunIndexStore frozenIndex;
+            indexedOk = frozenIndex.open(indexRootForRun, &idxErr) &&
+                        frozenIndex.upsertRun(*committedForIndex, &idxErr);
         }
         if (!indexedOk) {
             alarms.recordAudit(UserRole::Admin, "RunIndex", "AcquisitionService", runId, 0,
@@ -1025,8 +1032,10 @@ CommandResult AcquisitionService::startRunImpl(const ScanRecipe &recipe, std::st
     const auto leaseRes = impl_->devices.acquireLease(
         runId, SystemState::Preparing, true, true, needMotion, &lease);
     if (!leaseRes.ok()) return leaseRes;
+    std::filesystem::path startedDefaultRoot;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        startedDefaultRoot = impl_->defaultRoot;
         RunSummary sum;
         sum.runId = runId;
         sum.recipeId = effectiveRecipe.recipeId;
@@ -1039,13 +1048,16 @@ CommandResult AcquisitionService::startRunImpl(const ScanRecipe &recipe, std::st
         sum.startedAt = SystemClock::now();
         impl_->currentRun = sum;
         impl_->currentRunLease = lease;
+        impl_->currentRunDefaultRoot = startedDefaultRoot;
+        impl_->currentRunIndexRoot =
+            !startedDefaultRoot.empty() ? startedDefaultRoot : effectiveRecipe.projectRoot;
     }
     if(!output.root.isEmpty())ImageSaveService::instance().reserveDisk(QString::fromStdString(runId),output.root,3*pre.estimatedBytes);
     if (outRunId) *outRunId = runId;
 
-    // Freeze immutable copy of ScanRecipe!
-    impl_->worker = std::thread([this, effectiveRecipe, runId, lease, live, output]() {
-        impl_->executeRunThread(effectiveRecipe, runId, lease, live, output);
+    // Freeze immutable copy of ScanRecipe and project root!
+    impl_->worker = std::thread([this, effectiveRecipe, runId, lease, live, output, startedDefaultRoot]() {
+        impl_->executeRunThread(effectiveRecipe, runId, lease, live, output, startedDefaultRoot);
     });
     return CommandResult::accepted(cmdId);
 }
@@ -1073,10 +1085,18 @@ RunSummary AcquisitionService::waitForCurrentRun(std::chrono::milliseconds timeo
         }
     }
     std::unique_lock lock(impl_->mutex);
+    std::optional<RunSummary> found;
     for (auto it = impl_->history.rbegin(); it != impl_->history.rend(); ++it) {
-        if (it->runId != target)
-            continue;
-        auto summary = *it;
+        if (it->runId == target) {
+            found = *it;
+            break;
+        }
+    }
+    if (!found.has_value() && impl_->lastFinishedRun && impl_->lastFinishedRun->runId == target) {
+        found = *impl_->lastFinishedRun;
+    }
+    if (found.has_value()) {
+        auto summary = *found;
         auto record = impl_->archives.find(target);
         if (record == impl_->archives.end())
             return summary;
@@ -1235,8 +1255,11 @@ void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
     if (!impl_->defaultRoot.empty()) {
         std::string dbErr;
         if (!impl_->recipeRepo.open(impl_->defaultRoot, &dbErr)) {
+            impl_->recipeRepoOpenError = dbErr;
             impl_->alarms.recordAudit(UserRole::Admin, "RecipeRepository", "AcquisitionService", {}, 0,
                                       "openRecipeRepo", "切换目录打开配方数据库失败：" + dbErr, false);
+        } else {
+            impl_->recipeRepoOpenError.clear();
         }
         dbErr.clear();
         if (!impl_->runIndex.open(impl_->defaultRoot, &dbErr)) {
@@ -1251,6 +1274,8 @@ void AcquisitionService::setDefaultProjectRoot(std::filesystem::path root) {
                                           "backfillRunIndex", "切换目录回填历史扫描索引失败：" + dbErr, false);
             }
         }
+    } else {
+        impl_->recipeRepoOpenError.clear();
     }
     impl_->loadOrInitializeApprovedRecipesLocked();
 }

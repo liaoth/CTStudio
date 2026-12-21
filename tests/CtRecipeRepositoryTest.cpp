@@ -739,4 +739,352 @@ TEST(CtAcquisition, Pr3Review2_UnsupportedScanPatternsSchemaVersionGuardAndCorru
     }
 }
 
+TEST(CtAcquisition, Pr3Review3_CatalogConflictsUnreadableDbMidRunRootSwitchAndBackfillMetadata) {
+    // 1. JSON vs SQLite conflict (same-version parameter conflict AND stale JSON v2 vs DB v3)
+    //    MUST Fail-Closed, preserve both files untouched, block validateRecipe/approveRecipe/startRun
+    //    without acquiring any lease!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto root = std::filesystem::path(tmp.path().toStdWString()) / L"conflict_proj";
+
+        ScanRecipe v2Stored, v3Stored;
+        {
+            RuntimeOptions opts;
+            opts.useRealHardware = false;
+            opts.projectRoot = root;
+            opts.simulatedMotionStepMs = 1;
+            opts.simulatedSourceSettleMs = 2;
+            AcquisitionRuntime rt(opts);
+            rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+            ScanRecipe draft;
+            draft.recipeId = "approved.conflict.dr";
+            draft.name = "Conflict DR";
+            draft.pair = PairId::P300_AREA;
+            draft.kind = ScanKind::AreaDR;
+            draft.tubeKv = 110.0;
+            ASSERT_TRUE(rt.acquisition().approveRecipe(draft).ok()); // v1
+            draft.tubeKv = 115.0;
+            ASSERT_TRUE(rt.acquisition().approveRecipe(draft, &v2Stored).ok()); // v2
+            draft.tubeKv = 120.0;
+            ASSERT_TRUE(rt.acquisition().approveRecipe(draft, &v3Stored).ok()); // v3
+        }
+
+        // Case 1a: Same version (v3), conflicting parameter (130 kV in JSON vs 120 kV in SQLite)
+        {
+            const auto jsonPath = root / L"approved_recipes.json";
+            QFile rf(QString::fromStdWString(jsonPath.wstring()));
+            ASSERT_TRUE(rf.open(QIODevice::ReadOnly));
+            QJsonObject rootObj = QJsonDocument::fromJson(rf.readAll()).object();
+            rf.close();
+
+            QJsonArray arr = rootObj.value(QStringLiteral("recipes")).toArray();
+            for (int i = 0; i < arr.size(); ++i) {
+                QJsonObject o = arr[i].toObject();
+                if (o.value(QStringLiteral("recipeId")).toString() == QStringLiteral("approved.conflict.dr")) {
+                    o.insert(QStringLiteral("tubeKv"), 130.0);
+                    arr[i] = o;
+                }
+            }
+            rootObj.insert(QStringLiteral("recipes"), arr);
+            const QByteArray conflictJsonBytes = QJsonDocument(rootObj).toJson(QJsonDocument::Indented);
+            QFile wf(QString::fromStdWString(jsonPath.wstring()));
+            ASSERT_TRUE(wf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            ASSERT_EQ(wf.write(conflictJsonBytes), conflictJsonBytes.size());
+            wf.close();
+
+            RuntimeOptions opts;
+            opts.useRealHardware = false;
+            opts.projectRoot = root;
+            opts.simulatedMotionStepMs = 1;
+            opts.simulatedSourceSettleMs = 2;
+            AcquisitionRuntime rt(opts);
+            rt.devices().setActiveUser("operator", UserRole::Operator, false);
+
+            ScanRecipe tampered = v3Stored;
+            tampered.tubeKv = 130.0;
+            EXPECT_FALSE(rt.acquisition().isApprovedRecipeExactMatch(tampered));
+            EXPECT_FALSE(rt.acquisition().isApprovedRecipeExactMatch(v3Stored));
+            EXPECT_FALSE(rt.acquisition().validateRecipe(tampered).passed);
+            EXPECT_FALSE(rt.acquisition().startRun(tampered).ok());
+            EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+
+            rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+            EXPECT_FALSE(rt.acquisition().approveRecipe(tampered).ok());
+
+            // Both JSON and SQLite originals remain preserved untouched
+            QFile checkF(QString::fromStdWString(jsonPath.wstring()));
+            ASSERT_TRUE(checkF.open(QIODevice::ReadOnly));
+            EXPECT_EQ(checkF.readAll(), conflictJsonBytes);
+            std::map<std::string, ScanRecipe> dbLatest;
+            std::string err;
+            ASSERT_TRUE(rt.acquisition().recipeRepository().loadLatestApprovedRecipes(&dbLatest, &err)) << err;
+            EXPECT_DOUBLE_EQ(dbLatest["approved.conflict.dr"].tubeKv, 120.0);
+        }
+
+        // Case 1b: Stale JSON version (v2 in JSON vs v3 in SQLite)
+        {
+            const auto jsonPath = root / L"approved_recipes.json";
+            QFile rf(QString::fromStdWString(jsonPath.wstring()));
+            ASSERT_TRUE(rf.open(QIODevice::ReadOnly));
+            QJsonObject rootObj = QJsonDocument::fromJson(rf.readAll()).object();
+            rf.close();
+
+            QJsonArray arr = rootObj.value(QStringLiteral("recipes")).toArray();
+            for (int i = 0; i < arr.size(); ++i) {
+                QJsonObject o = arr[i].toObject();
+                if (o.value(QStringLiteral("recipeId")).toString() == QStringLiteral("approved.conflict.dr")) {
+                    arr[i] = recipeToJson(v2Stored);
+                }
+            }
+            rootObj.insert(QStringLiteral("recipes"), arr);
+            QFile wf(QString::fromStdWString(jsonPath.wstring()));
+            ASSERT_TRUE(wf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            wf.write(QJsonDocument(rootObj).toJson(QJsonDocument::Indented));
+            wf.close();
+
+            RuntimeOptions opts;
+            opts.useRealHardware = false;
+            opts.projectRoot = root;
+            opts.simulatedMotionStepMs = 1;
+            opts.simulatedSourceSettleMs = 2;
+            AcquisitionRuntime rt(opts);
+            rt.devices().setActiveUser("operator", UserRole::Operator, false);
+
+            EXPECT_FALSE(rt.acquisition().isApprovedRecipeExactMatch(v2Stored));
+            EXPECT_FALSE(rt.acquisition().validateRecipe(v2Stored).passed);
+            EXPECT_FALSE(rt.acquisition().startRun(v2Stored).ok());
+            EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
+        }
+    }
+
+    // 2. Existing unreadable DB (future schema_version=2 AND corrupted DB bytes) + missing JSON:
+    //    full AcquisitionRuntime MUST Fail-Closed, MUST NOT generate approved_recipes.json,
+    //    MUST reject approveRecipe/startRun, and MUST leave existing DB untouched!
+    for (const bool corruptBytes : {false, true}) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto root = std::filesystem::path(tmp.path().toStdWString()) /
+                          (corruptBytes ? L"corrupt_db_proj" : L"future_db_proj");
+        std::filesystem::create_directories(root);
+        const auto dbPath = root / L"ctstudio.db";
+        const auto jsonPath = root / L"approved_recipes.json";
+
+        if (corruptBytes) {
+            QFile f(QString::fromStdWString(dbPath.wstring()));
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("NOT A VALID SQLITE DATABASE FILE -- SENTINEL");
+            f.close();
+        } else {
+            const QString connName = QStringLiteral("pr3_r3_future_rt_setup");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(QString::fromStdWString(dbPath.wstring()));
+                ASSERT_TRUE(db.open());
+                QSqlQuery q(db);
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")));
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '2')")));
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "CREATE TABLE sentinel (k TEXT PRIMARY KEY, v TEXT NOT NULL)")));
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "INSERT INTO sentinel(k, v) VALUES ('keep', 'original')")));
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+
+        RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = root;
+        opts.simulatedMotionStepMs = 1;
+        opts.simulatedSourceSettleMs = 2;
+        AcquisitionRuntime rt(opts);
+        rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+        ScanRecipe dr;
+        dr.pair = PairId::P300_AREA;
+        dr.kind = ScanKind::AreaDR;
+        EXPECT_FALSE(std::filesystem::exists(jsonPath));
+        EXPECT_FALSE(rt.acquisition().validateRecipe(dr).passed);
+        EXPECT_FALSE(rt.acquisition().startRun(dr).ok());
+        EXPECT_FALSE(rt.acquisition().approveRecipe(dr).ok());
+
+        if (corruptBytes) {
+            QFile f(QString::fromStdWString(dbPath.wstring()));
+            ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+            EXPECT_EQ(f.readAll(), QByteArray("NOT A VALID SQLITE DATABASE FILE -- SENTINEL"));
+        } else {
+            const QString connName = QStringLiteral("pr3_r3_future_rt_verify");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(QString::fromStdWString(dbPath.wstring()));
+                ASSERT_TRUE(db.open());
+                QSqlQuery q(db);
+                ASSERT_TRUE(q.exec(QStringLiteral(
+                    "SELECT value FROM schema_meta WHERE key = 'schema_version'")));
+                ASSERT_TRUE(q.next());
+                EXPECT_EQ(q.value(0).toString().toStdString(), "2");
+                ASSERT_TRUE(q.exec(QStringLiteral("SELECT v FROM sentinel WHERE k = 'keep'")));
+                ASSERT_TRUE(q.next());
+                EXPECT_EQ(q.value(0).toString().toStdString(), "original");
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+    }
+
+    // 3. Mid-run project switch (barrier during A's scan -> switch to B -> finish A):
+    //    A must ONLY be indexed in projA/ctstudio.db, NOT in projB/ctstudio.db or B's runHistory(),
+    //    and ownership must remain exact across restarts on A and B.
+    for (const bool abortMidRun : {false, true}) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"projA";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"projB";
+
+        std::string runIdA;
+        {
+            RuntimeOptions opts;
+            opts.useRealHardware = false;
+            opts.projectRoot = projA;
+            opts.simulatedMotionStepMs = 1;
+            opts.simulatedSourceSettleMs = 2;
+            AcquisitionRuntime rt(opts);
+            rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+            std::promise<void> reachedBeamHook;
+            std::promise<void> releaseBeamHook;
+            auto releaseFut = releaseBeamHook.get_future().share();
+            rt.acquisition().setBeforeBeamOnSubmitHookForTest([&]() {
+                reachedBeamHook.set_value();
+                releaseFut.wait();
+            });
+
+            ScanRecipe dr;
+            dr.recipeId = "approved.projA.dr";
+            dr.name = "ProjA Isolated DR";
+            dr.pair = PairId::P300_AREA;
+            dr.kind = ScanKind::AreaDR;
+            dr.frameCount = 1;
+            dr.averageFrames = 1;
+            ASSERT_TRUE(rt.acquisition().startRun(dr, &runIdA).ok());
+            ASSERT_EQ(reachedBeamHook.get_future().wait_for(std::chrono::seconds(5)),
+                      std::future_status::ready);
+
+            // Switch default project root to projB while projA's run is actively in-flight!
+            rt.acquisition().setDefaultProjectRoot(projB);
+            if (abortMidRun) {
+                (void)rt.acquisition().requestStopOrAbort("Mid-run switch abort");
+            }
+            releaseBeamHook.set_value();
+            const auto sum = rt.acquisition().waitForCurrentRun(std::chrono::seconds(5));
+            EXPECT_EQ(sum.runId, runIdA);
+            EXPECT_EQ(sum.state, abortMidRun ? RunState::Aborted : RunState::Completed);
+
+            // B's in-memory runHistory() and B's ctstudio.db MUST NOT contain projA's run!
+            for (const auto &h : rt.acquisition().runHistory()) {
+                EXPECT_NE(h.runId, runIdA);
+            }
+            EXPECT_FALSE(rt.acquisition().runIndexStore().findRun(runIdA).has_value());
+            // projA's ctstudio.db MUST contain projA's run!
+            RunIndexStore idxA(projA);
+            const auto recA = idxA.findRun(runIdA);
+            ASSERT_TRUE(recA.has_value());
+            EXPECT_EQ(recA->state, abortMidRun ? RunState::Aborted : RunState::Completed);
+        }
+
+        // Verify ownership after restart on A and B independently
+        {
+            RuntimeOptions optsA;
+            optsA.useRealHardware = false;
+            optsA.projectRoot = projA;
+            AcquisitionRuntime rtA(optsA);
+            EXPECT_TRUE(rtA.acquisition().runIndexStore().findRun(runIdA).has_value());
+
+            RuntimeOptions optsB;
+            optsB.useRealHardware = false;
+            optsB.projectRoot = projB;
+            AcquisitionRuntime rtB(optsB);
+            EXPECT_FALSE(rtB.acquisition().runIndexStore().findRun(runIdA).has_value());
+            EXPECT_TRUE(rtB.acquisition().runHistory().empty());
+        }
+    }
+
+    // 4. Approved recipe (non-zero recipeVersion) metadata MUST survive:
+    //    (a) restart keeping ctstudio.db, (b) switching project root, and (c) deleting DB & rebuilding!
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const auto projA = std::filesystem::path(tmp.path().toStdWString()) / L"meta_projA";
+        const auto projB = std::filesystem::path(tmp.path().toStdWString()) / L"meta_projB";
+
+        ScanRecipe approvedV2;
+        std::string runId;
+        {
+            RuntimeOptions opts;
+            opts.useRealHardware = false;
+            opts.projectRoot = projA;
+            opts.simulatedMotionStepMs = 1;
+            opts.simulatedSourceSettleMs = 2;
+            AcquisitionRuntime rt(opts);
+            rt.devices().setActiveUser("engineer", UserRole::MaintenanceEngineer, false);
+
+            ScanRecipe draft;
+            draft.recipeId = "approved.meta.dr";
+            draft.name = "Metadata Preserved DR";
+            draft.pair = PairId::P300_AREA;
+            draft.kind = ScanKind::AreaDR;
+            draft.frameCount = 1;
+            draft.averageFrames = 1;
+            ASSERT_TRUE(rt.acquisition().approveRecipe(draft).ok()); // v1
+            draft.tubeKv = 125.0;
+            ASSERT_TRUE(rt.acquisition().approveRecipe(draft, &approvedV2).ok()); // v2
+            ASSERT_EQ(approvedV2.recipeVersion, 2u);
+
+            ASSERT_TRUE(rt.acquisition().startRun(approvedV2, &runId).ok());
+            ASSERT_EQ(rt.acquisition().waitForCurrentRun().state, RunState::Completed);
+        }
+
+        // (a) Restart keeping ctstudio.db
+        {
+            RuntimeOptions opts;
+            opts.useRealHardware = false;
+            opts.projectRoot = projA;
+            AcquisitionRuntime rt(opts);
+            const auto rec = rt.acquisition().runIndexStore().findRun(runId);
+            ASSERT_TRUE(rec.has_value());
+            EXPECT_EQ(rec->recipeId, "approved.meta.dr");
+            EXPECT_EQ(rec->recipeVersion, 2u);
+
+            // (b) Switch to projB and back to projA
+            rt.acquisition().setDefaultProjectRoot(projB);
+            rt.acquisition().setDefaultProjectRoot(projA);
+            const auto recAfterSwitch = rt.acquisition().runIndexStore().findRun(runId);
+            ASSERT_TRUE(recAfterSwitch.has_value());
+            EXPECT_EQ(recAfterSwitch->recipeId, "approved.meta.dr");
+            EXPECT_EQ(recAfterSwitch->recipeVersion, 2u);
+        }
+
+        // (c) Delete ctstudio.db and rebuild from self-contained runs/<runId>/recipe.json
+        {
+            std::error_code ec;
+            std::filesystem::remove(projA / L"ctstudio.db", ec);
+            std::filesystem::remove(projA / L"ctstudio.db-wal", ec);
+            std::filesystem::remove(projA / L"ctstudio.db-shm", ec);
+
+            RuntimeOptions opts;
+            opts.useRealHardware = false;
+            opts.projectRoot = projA;
+            AcquisitionRuntime rt(opts);
+            const auto rebuilt = rt.acquisition().runIndexStore().findRun(runId);
+            ASSERT_TRUE(rebuilt.has_value());
+            EXPECT_EQ(rebuilt->recipeId, "approved.meta.dr");
+            EXPECT_EQ(rebuilt->recipeVersion, 2u);
+        }
+    }
+}
+
 } // namespace

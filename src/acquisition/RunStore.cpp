@@ -875,23 +875,26 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
         // R05: Verify config snapshot SHAs, every committed chunk SHA-256,
         // safe filename containment, and index file existence + sample count!
         std::vector<std::string> integrityErrors;
-        auto checkSnapshot = [&](const char *fileName, const QString &shaKey) {
+        auto checkSnapshot = [&](const char *fileName, const QString &shaKey) -> bool {
             const std::string expected = obj.value(shaKey).toString().toStdString();
-            if (expected.empty()) return;
+            if (expected.empty()) return false;
             const auto p = entry.path() / fileName;
             if (!std::filesystem::exists(p, ec)) {
                 integrityErrors.push_back(std::string("缺少配置快照 ") + fileName);
-                return;
+                return false;
             }
             const std::string actual = sha256File(p);
             if (actual.empty() || actual != expected) {
                 integrityErrors.push_back(std::string("配置快照校验不匹配 ") + fileName);
+                return false;
             }
+            return true;
         };
-        checkSnapshot("recipe.json", QStringLiteral("recipeSha256"));
-        checkSnapshot("devices.json", QStringLiteral("devicesSha256"));
-        checkSnapshot("geometry.json", QStringLiteral("geometrySha256"));
-        checkSnapshot("calibration.json", QStringLiteral("calibrationSha256"));
+        const bool recipeSnapshotValid =
+            checkSnapshot("recipe.json", QStringLiteral("recipeSha256"));
+        (void)checkSnapshot("devices.json", QStringLiteral("devicesSha256"));
+        (void)checkSnapshot("geometry.json", QStringLiteral("geometrySha256"));
+        (void)checkSnapshot("calibration.json", QStringLiteral("calibrationSha256"));
         if(obj.value("sessionType").toString()=="AutoExposure") {
             if(obj.value("autoExposureReportSha256").toString().isEmpty()||obj.value("autoExposureContextSha256").toString().isEmpty())
                 integrityErrors.push_back("AEOS 报告或上下文摘要缺失");
@@ -941,6 +944,31 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
         RunSummary sum;
         sum.runId = obj.value(QStringLiteral("runId")).toString().toStdString();
         sum.recipeName = obj.value(QStringLiteral("recipeName")).toString().toStdString();
+        if (recipeSnapshotValid) {
+            QFile rf(QString::fromStdWString((entry.path() / "recipe.json").wstring()));
+            if (rf.open(QIODevice::ReadOnly)) {
+                const auto rdoc = QJsonDocument::fromJson(rf.readAll());
+                if (rdoc.isObject()) {
+                    const auto robj = rdoc.object();
+                    ScanRecipe parsedRecipe;
+                    if (recipeFromJson(robj, &parsedRecipe, nullptr, false)) {
+                        sum.recipeId = parsedRecipe.recipeId;
+                        sum.recipeVersion = parsedRecipe.recipeVersion;
+                        if (sum.recipeName.empty()) sum.recipeName = parsedRecipe.name;
+                    } else {
+                        const auto idVal = robj.value(QStringLiteral("recipeId"));
+                        if (idVal.isString()) sum.recipeId = idVal.toString().toStdString();
+                        const auto verVal = robj.value(QStringLiteral("recipeVersion"));
+                        if (verVal.isDouble()) {
+                            const double vd = verVal.toDouble();
+                            if (std::isfinite(vd) && vd >= 0.0 && std::floor(vd) == vd) {
+                                sum.recipeVersion = static_cast<std::uint32_t>(vd);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         PairId parsedPair = PairId::P300_AREA;
         if (parsePairString(obj.value(QStringLiteral("pair")).toString(), &parsedPair)) {
             sum.pair = parsedPair;

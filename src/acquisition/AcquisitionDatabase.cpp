@@ -908,11 +908,27 @@ bool RunIndexStore::upsertRuns(const std::vector<RunSummary> &summaries, std::st
     }
     QSqlQuery q(db);
     q.prepare(QStringLiteral(
-        "INSERT OR REPLACE INTO run_index "
+        "INSERT INTO run_index "
         "(run_id, recipe_id, recipe_version, recipe_name, pair, kind, state, "
         " planned_samples, received_samples, persisted_samples, preview_dropped_samples, "
         " run_directory, started_at_ms, finished_at_ms, termination_reason, error_message) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(run_id) DO UPDATE SET "
+        " recipe_id = CASE WHEN excluded.recipe_id <> '' THEN excluded.recipe_id ELSE run_index.recipe_id END, "
+        " recipe_version = CASE WHEN excluded.recipe_version > 0 THEN excluded.recipe_version ELSE run_index.recipe_version END, "
+        " recipe_name = CASE WHEN excluded.recipe_name <> '' THEN excluded.recipe_name ELSE run_index.recipe_name END, "
+        " pair = excluded.pair, "
+        " kind = excluded.kind, "
+        " state = excluded.state, "
+        " planned_samples = excluded.planned_samples, "
+        " received_samples = excluded.received_samples, "
+        " persisted_samples = excluded.persisted_samples, "
+        " preview_dropped_samples = excluded.preview_dropped_samples, "
+        " run_directory = CASE WHEN excluded.run_directory <> '' THEN excluded.run_directory ELSE run_index.run_directory END, "
+        " started_at_ms = CASE WHEN excluded.started_at_ms > 0 THEN excluded.started_at_ms ELSE run_index.started_at_ms END, "
+        " finished_at_ms = CASE WHEN excluded.finished_at_ms > 0 THEN excluded.finished_at_ms ELSE run_index.finished_at_ms END, "
+        " termination_reason = excluded.termination_reason, "
+        " error_message = excluded.error_message"));
     for (const auto &s : summaries) {
         if (s.runId.empty()) continue;
         q.bindValue(0, QString::fromStdString(s.runId));

@@ -284,7 +284,9 @@ struct AcquisitionService::Impl {
     std::atomic<quint64> resumeBytes{0};
     std::optional<RunSummary> currentRun;
     std::optional<DeviceLease> currentRunLease;
+    std::filesystem::path currentRunDefaultRoot;
     std::filesystem::path currentRunIndexRoot;
+    std::optional<RunSummary> lastFinishedRun;
     std::optional<PreviewImagePacket> latestPreview;
 
     std::atomic<bool> abortRequested{false};
@@ -314,6 +316,7 @@ struct AcquisitionService::Impl {
 
 
     RecipeRepository recipeRepo;
+    std::string recipeRepoOpenError;
     RunIndexStore runIndex;
 
     Impl(DeviceManager &dev, CalibrationCatalog &cat, AlarmAuditService &alm,
@@ -340,7 +343,8 @@ struct AcquisitionService::Impl {
                                    const CommandRequest &sreq);
     ErrorInfo verifyLiveXRayGate(IXRaySource *src, bool triggerEmergencyOnFail = true);
     void executeRunThread(ScanRecipe frozenRecipe, std::string runId,
-                          DeviceLease lease, bool live, CaptureOptions output);
+                          DeviceLease lease, bool live, CaptureOptions output,
+                          std::filesystem::path startedDefaultRoot);
     void finishRun(const std::string &runId, RunState terminal, const RunCounts &counts,
                    const std::string &reason, const ErrorInfo &err, std::uint64_t leaseId,
                    QueuedStore &store, bool finalizeStoreNonCompleted, bool lockFault);
