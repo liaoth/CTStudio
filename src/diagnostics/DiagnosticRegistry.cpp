@@ -17,8 +17,9 @@ bool isForbiddenFileName(const QString &lowerBaseName) {
         lowerBaseName.startsWith(QStringLiteral("users.json."))) {
         return true;
     }
-    static constexpr std::array<const char *, 8> kRawExts = {
-        ".tif", ".tiff", ".raw", ".dcm", ".nii", ".nii.gz", ".png", ".jpg"
+    static constexpr std::array<const char *, 14> kRawExts = {
+        ".tif", ".tiff", ".raw", ".dcm", ".nii", ".nii.gz", ".png", ".jpg",
+        ".db", ".sqlite", ".wal", ".shm", ".db-wal", ".db-shm"
     };
     for (const char *ext : kRawExts) {
         if (lowerBaseName.endsWith(QLatin1String(ext))) {

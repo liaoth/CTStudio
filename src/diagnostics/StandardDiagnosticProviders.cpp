@@ -3,6 +3,7 @@
 #include "AppSettings.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "plugins/PluginManager.h"
+#include "processing/BatchProcessing.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -385,6 +386,49 @@ DiagnosticAttachment buildPluginsInventoryAttachment(plugins::PluginManager *plu
             true};
 }
 
+DiagnosticAttachment buildGpuCudaInfoAttachment() {
+    QJsonObject root;
+    root.insert(QStringLiteral("schemaVersion"), 1);
+    const auto cuda = proc::BatchProcessingEngine::queryCudaDevice();
+    QJsonObject cudaObj;
+    cudaObj.insert(QStringLiteral("available"), cuda.available);
+    cudaObj.insert(QStringLiteral("deviceName"), cuda.name);
+    cudaObj.insert(QStringLiteral("computeCapability"),
+                   QStringLiteral("%1.%2").arg(cuda.computeMajor).arg(cuda.computeMinor));
+    cudaObj.insert(QStringLiteral("totalVramBytes"), static_cast<qint64>(cuda.totalVramBytes));
+    cudaObj.insert(QStringLiteral("freeVramBytes"), static_cast<qint64>(cuda.freeVramBytes));
+    cudaObj.insert(QStringLiteral("budgetVramBytes"), static_cast<qint64>(cuda.budgetVramBytes));
+    root.insert(QStringLiteral("cuda"), cudaObj);
+    return {QStringLiteral("gpu-cuda-info.json"),
+            QJsonDocument(root).toJson(QJsonDocument::Indented),
+            true};
+}
+
+DiagnosticAttachment buildBatchSummaryAttachment() {
+    QJsonObject root;
+    root.insert(QStringLiteral("schemaVersion"), 1);
+    const auto last = proc::BatchProcessingEngine::lastJobDiagnosticSummary();
+    root.insert(QStringLiteral("hasRun"), last.hasRun);
+    if (last.hasRun) {
+        root.insert(QStringLiteral("inputCount"), last.inputCount);
+        root.insert(QStringLiteral("written"), last.written);
+        root.insert(QStringLiteral("failed"), last.failed);
+        root.insert(QStringLiteral("skipped"), last.skipped);
+        root.insert(QStringLiteral("canceled"), last.canceled);
+        root.insert(QStringLiteral("elapsedMs"), last.elapsedMs);
+        root.insert(QStringLiteral("backendMode"), last.backendMode);
+        root.insert(QStringLiteral("combineMode"), last.combineMode);
+        root.insert(QStringLiteral("outputExtension"), last.outputExtension);
+        root.insert(QStringLiteral("finishedAtUtc"), last.finishedAtUtc);
+        if (!last.errorSummary.isEmpty()) {
+            root.insert(QStringLiteral("errorSummary"), last.errorSummary);
+        }
+    }
+    return {QStringLiteral("batch-summary.json"),
+            QJsonDocument(root).toJson(QJsonDocument::Indented),
+            true};
+}
+
 StandardDiagnosticProvidersGuard registerStandardDiagnosticProviders(
     acq::AcquisitionRuntime *runtime,
     plugins::PluginManager *plugins) {
@@ -392,6 +436,12 @@ StandardDiagnosticProvidersGuard registerStandardDiagnosticProviders(
     guard.guards.emplace_back(
         QStringLiteral("settings"),
         []() { return std::vector<DiagnosticAttachment>{buildSettingsSnapshotAttachment()}; });
+    guard.guards.emplace_back(
+        QStringLiteral("gpu"),
+        []() { return std::vector<DiagnosticAttachment>{buildGpuCudaInfoAttachment()}; });
+    guard.guards.emplace_back(
+        QStringLiteral("batch"),
+        []() { return std::vector<DiagnosticAttachment>{buildBatchSummaryAttachment()}; });
     if (runtime) {
         guard.guards.emplace_back(
             QStringLiteral("runtime"),

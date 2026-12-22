@@ -371,8 +371,8 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <p>中央预览复用完整图像窗口，可在原图、处理结果或组融合预览、左右对比之间切换。可选择“框选裁剪 ROI”，在原图上拖动并调整控制点，ROI 坐标与数值输入双向同步；ROI 也可以复用当前主窗口中选中的矩形测量。任务运行时以启动瞬间的方案为准，不随后续界面修改而变化。</p>
 <h3>11.3 批量转换</h3>
 <ul>
-<li>提供 32→16 位等目标类型映射：整批统一映射（默认）、逐张自动映射、自定义范围、保留数值并限幅；转换前可查看直方图微缩图与“转换预检”（截断比例、RMS / 最大量化误差、无效像素数）。</li>
-<li>输入像素类型包括 8 / 16 / 32 位整数、有符号 / 无符号、24 位、Float32；对无符号专用算法（如 CLAHE、直方图均衡、BM3D、HDR）在不适用的类型上会明确报错。</li>
+<li>提供 32→16 位等目标类型映射：整批统一映射（默认）、逐张自动映射、自定义范围、保留数值并限幅；转换前可查看直方图微缩图与“转换预检”（截断比例、RMS / 最大量化误差、无效像素数）。输出 TIFF 默认采用<b>未压缩无损写入</b>以最大化批量吞吐。</li>
+<li>输入像素类型包括 8 / 16 / 32 位整数、有符号 / 无符号、24 位、Float32；支持勾选<b>强制按自定义 RAW 读取</b>（指定宽、高、头偏移字节、9 种像素类型与大小端），便于直接批量转换无扩展名或厂商自定义裸二进制投影文件。对无符号专用算法（如 CLAHE、直方图均衡、BM3D、HDR）在不适用的类型上会明确报错。</li>
 <li>可选择输出目录、保留源目录结构、添加顺序编号前缀、重名冲突预检（拒绝覆盖）、DICOM 去标识化与写后逐像素回读校验。</li>
 </ul>
 <h3>11.4 批量裁剪</h3>
@@ -391,7 +391,7 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <ul>
 <li>任务页显示实时进度、内存 / 显存监控、取消按钮与失败详情；可“仅重试失败项”，也可在主窗口打开结果。</li>
 <li>输出默认创建带时间戳的目录 <code>CTStudio_YYYYMMDD_HHMMSS</code>，文件直接放入该目录（可选保留源目录结构）；可选原子写入与快速头校验，或开启写后逐像素回读校验。</li>
-<li>内存预算可设为物理内存的 10%–90%（默认 75%）。任务运行期间读取与写入按存储介质自动调度：HDD 源盘使用单路顺序预读，SSD 最高 64 路读写并发，超预算时回退到省内存路径或磁盘缓存。</li>
+<li>内存预算可设为物理内存的 10%–90%（默认 75%）。任务运行期间读取与写入按存储介质自动调度：HDD 源盘使用单路顺序预读，SSD 最高 64 路读写并发；纯格式转换与 ROI 裁剪自动启用<b>零拷贝快路径</b>，两阶段整批映射在预算内优先常驻内存，超预算时自动回退到省内存路径或临时磁盘缓存。</li>
 <li>支持可选 CUDA 常驻加速构建；未启用时自动使用 CPU，不会因显卡不可用而失败。</li>
 </ul>
 
@@ -777,6 +777,8 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <tr><td><code>runtime-state.json</code></td><td>当前源探组合、系统状态、会话锁定与角色、双源（S300/S600）、双探测器（D4343/DLINE）、OPC-UA 运动轴、安全联锁与活动采集状态快照。</td></tr>
 <tr><td><code>storage-health.json</code></td><td>项目目录（脱敏）、<code>ctstudio.db</code> SQLite WAL 打开状态与文件大小、配方模板/批准版本/队列/运行索引数量及磁盘可用空间。</td></tr>
 <tr><td><code>plugins-inventory.json</code></td><td>已扫描插件目录（脱敏）、全部纯 C ABI 插件版本/ABI/加载状态/失败原因与重启提示标志。</td></tr>
+<tr><td><code>gpu-cuda-info.json</code></td><td>CUDA 加速可用状态、GPU 型号、计算能力、总显存/实时可用显存与批处理显存预算。</td></tr>
+<tr><td><code>batch-summary.json</code></td><td>最近一次批量处理任务的输入数、输出格式、执行后端、成功/跳过/失败计数、总耗时与脱敏错误摘要。</td></tr>
 <tr><td><code>alarms-and-audit.json</code></td><td>近期告警列表与脱敏后的 RBAC/设备操作审计流水。</td></tr>
 <tr><td><code>logs/CTStudio.log*.txt</code></td><td>全部脱敏后的轮转运行日志（含规范分类前缀如 <code>device.*</code>、<code>motion.*</code>、<code>safety.*</code>、<code>acq.*</code>、<code>batch.*</code>、<code>diagnostics.*</code>）。</td></tr>
 <tr><td><code>crashes/manifest.json</code> 与 <code>crashes/*.dmp</code></td><td>崩溃转储清单及最近最多 5 份 Windows Minidump。</td></tr>
@@ -879,7 +881,7 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <li>录制：<code>Frames.jsonl</code> 记录逐帧文件名与序号。</li>
 <li>VG 配置：<code>VG_Reconstruction.json</code> 与 <code>Projections/</code>。</li>
 <li>配方与运行索引数据库：<code>&lt;projectRoot&gt;/ctstudio.db</code>（SQLite WAL）；单次自包含运行目录：<code>&lt;projectRoot&gt;/runs/&lt;runId&gt;/</code>。</li>
-<li>诊断包：脱敏 ZIP（含 <code>system-info.json</code>、<code>settings-snapshot.json</code>、<code>runtime-state.json</code>、<code>storage-health.json</code>、<code>plugins-inventory.json</code>、<code>alarms-and-audit.json</code>、<code>logs/*</code>、<code>crashes/*</code>），不含原始图像与凭据。</li>
+<li>诊断包：脱敏 ZIP（含 <code>system-info.json</code>、<code>settings-snapshot.json</code>、<code>runtime-state.json</code>、<code>storage-health.json</code>、<code>plugins-inventory.json</code>、<code>gpu-cuda-info.json</code>、<code>batch-summary.json</code>、<code>alarms-and-audit.json</code>、<code>logs/*</code>、<code>crashes/*</code>），不含原始图像与凭据。</li>
 <li>命令行：<code>CTStudio.exe [--lang zh_CN] [--no-restore] [--software-render] [--hardware-config file] [images...]</code>。</li>
 </ul>
 <h2><a name="sec-appendix-d"></a>附录 D　文档与版本说明</h2>

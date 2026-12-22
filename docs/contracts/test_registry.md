@@ -250,5 +250,5 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 
 ## 永久工程契约、可插拔诊断包与 CI 棘轮验证（2026-12-22，`codex/governance-contracts-diagnostics-manual`）
 
-- 新增 `CtMigration.Governance_DiagnosticRegistryStandardProvidersAndRedaction`（`tests/CtMigrationTest.cpp`）：覆盖 `sanitizeDiagnosticEntryName` 路径穿越与禁用文件名（`users.json` / 原始图像）拦截、RAII `ScopedDiagnosticProvider` 自动注销、异常提供者隔离与 `diagnostics-warnings.json` 记录、四大标准快照（`settings-snapshot.json`、`runtime-state.json`、`storage-health.json`、`plugins-inventory.json`）ZIP 导出完整性校验，以及 `<USER_HOME>` 与 Bearer Token 脱敏验证。
-- 升级 `tools/check-repository.py` 自动化门禁并通过全仓静态核验 + Release 全量构建 + 适用 CTest + 实机 `UserManualDialog` 双主题快照复验。
+- 新增 `CtMigration.Governance_DiagnosticRegistryStandardProvidersAndRedaction`（`tests/CtMigrationTest.cpp`）：覆盖 `sanitizeDiagnosticEntryName` 路径穿越与禁用文件名（`users.json` / 原始图像）拦截、RAII `ScopedDiagnosticProvider` 自动注销、异常提供者隔离与 `diagnostics-warnings.json` 记录、六大标准快照（`settings-snapshot.json`、`runtime-state.json`、`storage-health.json`、`plugins-inventory.json`、`gpu-cuda-info.json`、`batch-summary.json`）ZIP 导出完整性校验，以及 `<USER_HOME>` 与 Bearer Token 脱敏验证。
+- 升级 `tools/check-repository.py` 自动化门禁（裸中文与单 `&` 历史白名单均已归零）并通过全仓静态核验 + Release 全量构建 + 适用 CTest + 实机双语快照复验。

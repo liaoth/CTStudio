@@ -1008,6 +1008,9 @@ bool SettingsDialog::saveToSettings() {
         s.setDefaultStartupRole(rbacStartupRoleCombo_->currentData().toInt());
     }
     s.save();
+    logging::info("settings.dialog", "Settings saved (theme={}, density={}, lang={}, minLogLevel={})",
+                  static_cast<int>(appearance.themeMode), appearance.interfaceDensity,
+                  appearance.language.toStdString(), workspace.minimumLogLevel);
     initialImageDir_ = normalizeDirectoryPath(files.lastImageDirectory);
     initialExportDir_ = normalizeDirectoryPath(files.exportDirectory);
     initialCalibrationDir_ = normalizeDirectoryPath(files.calibrationDirectory);
@@ -1020,13 +1023,9 @@ bool SettingsDialog::saveToSettings() {
     theme::applyAppearance(static_cast<int>(s.themeMode()));
     return true;
 }
-
 void SettingsDialog::setColorButtonHex(QPushButton *btn, const QString &hex) {
     if (!btn) return;
-    if (auto *swatch = qobject_cast<ui::ColorSwatchButton *>(btn)) {
-        swatch->setColorHex(hex);
-        return;
-    }
+    if (auto *swatch = qobject_cast<ui::ColorSwatchButton *>(btn)) { swatch->setColorHex(hex); return; }
     const QColor c(hex);
     const QString safe = c.isValid() ? c.name().toUpper() : QStringLiteral("#3CE1FF");
     btn->setProperty("colorHex", safe);

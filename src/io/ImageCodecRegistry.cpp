@@ -1,7 +1,9 @@
 #include "ImageCodecRegistry.h"
+#include "Logging.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QImageReader>
@@ -696,9 +698,9 @@ bool ImageCodecRegistry::write(const QString &path, const EncodedImage &a, QStri
                 for (qsizetype i = 0; i < data.size(); i += b)
                     std::reverse(p + i, p + i + b);
             }
-            QFile f(path);
-            return f.open(QIODevice::WriteOnly | QIODevice::NewOnly) && f.write(data) == data.size() &&
-                   f.flush();
+            if (QFileInfo::exists(path)) return false;
+            QSaveFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(data) == data.size() && f.commit();
         }
 #ifdef CT_EXTENDED_IO
         if (e == "tiff" || e == "tif")
@@ -732,16 +734,14 @@ bool ImageCodecRegistry::write(const QString &path, const EncodedImage &a, QStri
             return saveLosslessTiffFile(path, image, tiffOpts, &error);
         }
         QImageWriter writer(path);
-        if (e == "jpg" || e == "jpeg")
-            writer.setQuality(a.quality);
-        if (e == "webp")
-            writer.setQuality(100);
-        if (writer.write(image))
-            return true;
+        if (e == "jpg" || e == "jpeg") writer.setQuality(a.quality);
+        if (e == "webp") writer.setQuality(100);
+        if (writer.write(image)) return true;
         error = writer.errorString();
     } catch (const std::exception &ex) {
         error = QString::fromUtf8(ex.what());
     }
+    logging::error("io.codec", "Codec write failed (ext={}): {}", e.toStdString(), error.toStdString());
     return false;
 }
 

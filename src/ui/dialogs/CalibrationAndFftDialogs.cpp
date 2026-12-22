@@ -1133,35 +1133,32 @@ protected:
         }
         p.drawImage(r, spectrum_);
 
+        const auto &ov = theme::visualPalette().overlay;
         const QPointF dc = r.center();
-        // Faint DC crosshair
-        p.setPen(QPen(QColor(255, 255, 255, 70), 1.0, Qt::DotLine));
+        p.setPen(QPen(ov.fftAxis, 1.0, Qt::DotLine));
         p.drawLine(QPointF(r.left(), dc.y()), QPointF(r.right(), dc.y()));
         p.drawLine(QPointF(dc.x(), r.top()), QPointF(dc.x(), r.bottom()));
 
-        // Cutoff frequency rings
         const qreal halfDiag = std::hypot(r.width() * 0.5, r.height() * 0.5);
         p.save();
         p.setClipRect(r);
         if (type_ != proc::FftFilterType::NotchOnly) {
             const qreal r0 = d0Norm_ * halfDiag;
-            p.setPen(QPen(QColor(QStringLiteral("#38BDF8")), 1.6, Qt::DashLine));
+            p.setPen(QPen(ov.fftRingPrimary, 1.6, Qt::DashLine));
             p.setBrush(Qt::NoBrush);
             p.drawEllipse(dc, r0, r0);
             if (type_ == proc::FftFilterType::Bandpass || type_ == proc::FftFilterType::Bandstop) {
                 const qreal r1 = d1Norm_ * halfDiag;
-                p.setPen(QPen(QColor(QStringLiteral("#A855F7")), 1.6, Qt::DashLine));
+                p.setPen(QPen(ov.fftRingSecondary, 1.6, Qt::DashLine));
                 p.drawEllipse(dc, r1, r1);
             }
         }
-
-        // Conjugate-symmetric notch circles
         for (const auto &n : notches_) {
             const qreal dx = n.uNorm * r.width();
             const qreal dy = n.vNorm * r.height();
             const qreal nr = std::max<qreal>(4.0, n.radiusNorm * std::min(r.width(), r.height()));
-            p.setPen(QPen(QColor(QStringLiteral("#F59E0B")), 1.8));
-            p.setBrush(QColor(245, 158, 11, 64));
+            p.setPen(QPen(ov.fftNotchStroke, 1.8));
+            p.setBrush(ov.fftNotchFill);
             p.drawEllipse(QPointF(dc.x() + dx, dc.y() + dy), nr, nr);
             p.drawEllipse(QPointF(dc.x() - dx, dc.y() - dy), nr, nr);
         }

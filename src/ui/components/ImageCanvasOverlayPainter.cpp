@@ -105,14 +105,15 @@ void drawCalloutPill(QPainter &painter, const QPointF &anchor, const QString &te
         by = std::clamp(by, 4.0, static_cast<qreal>(vp.height()) - bh - 4.0);
     }
     const QRectF box(bx, by, bw, bh);
+    const auto &ov = theme::visualPalette().overlay;
     QColor bg(s.measurementLabelBgColor());
-    if (!bg.isValid()) bg = QColor(24, 24, 24);
+    if (!bg.isValid()) bg = ov.calloutBg;
     bg.setAlpha(qRound(s.measurementLabelBgOpacity() * 2.55));
     QColor border(selected ? s.measurementSelectedColor() : s.measurementColor());
-    if (!border.isValid()) border = selected ? QColor(QStringLiteral("#FFBE32")) : QColor(QStringLiteral("#3CE1FF"));
+    if (!border.isValid()) border = selected ? ov.measureSelected : ov.measureDefault;
     border.setAlpha(qRound(s.measurementOpacity() * 2.55));
     QColor fg(s.measurementTextColor());
-    if (!fg.isValid()) fg = QColor(QStringLiteral("#F5F7FA"));
+    if (!fg.isValid()) fg = ov.measureText;
     fg.setAlpha(qRound(s.measurementOpacity() * 2.55));
 
     painter.setBrush(bg);
@@ -145,7 +146,8 @@ void ImageCanvas::drawCrosshair(QPainter &painter) const {
     const QRectF target = targetRect();
     const QPointF c = imageToWidget(pos);
 
-    QColor col = crosshair_.color.isValid() ? crosshair_.color : QColor(QStringLiteral("#00E5A0"));
+    const auto &ov = theme::visualPalette().overlay;
+    QColor col = crosshair_.color.isValid() ? crosshair_.color : ov.crosshairDefault;
     col.setAlpha(qRound(crosshair_.opacity * 2.55));
     QPen pen(col, static_cast<qreal>(crosshair_.lineWidth), crosshair_.lineStyle);
     pen.setCosmetic(true);
@@ -176,10 +178,10 @@ void ImageCanvas::drawCrosshair(QPainter &painter) const {
         painter.setFont(cf);
         const QRectF tr = QFontMetricsF(cf).boundingRect(coordText);
         const QRectF pill(c.x() + 10.0, c.y() + 10.0, tr.width() + 10.0, tr.height() + 4.0);
-        painter.setBrush(QColor(16, 20, 28, 210));
+        painter.setBrush(ov.hudBg);
         painter.setPen(QPen(col, 1.0));
         painter.drawRoundedRect(pill, 3.0, 3.0);
-        painter.setPen(QColor(QStringLiteral("#F0F4F8")));
+        painter.setPen(ov.hudText);
         painter.drawText(pill, Qt::AlignCenter, coordText);
     }
     painter.restore();
@@ -192,9 +194,10 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
     if (item.points.isEmpty()) return;
     const auto &s = AppSettings::instance();
     const int alpha = qRound(s.measurementOpacity() * 2.55);
+    const auto &ov = theme::visualPalette().overlay;
     QColor baseColor(selected ? s.measurementSelectedColor() : s.measurementColor());
     if (!baseColor.isValid()) {
-        baseColor = selected ? QColor(QStringLiteral("#FFBE32")) : QColor(QStringLiteral("#3CE1FF"));
+        baseColor = selected ? ov.measureSelected : ov.measureDefault;
     }
     if (isDraft && !selected) baseColor = baseColor.lighter(115);
     baseColor.setAlpha(alpha);
@@ -227,9 +230,9 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
             const QPointF n(-dv.y() / wlen * halfBandW, dv.x() / wlen * halfBandW);
             QPolygonF corridor;
             corridor << (w1 + n) << (w2 + n) << (w2 - n) << (w1 - n);
-            QPen corrPen(QColor(56, 189, 248, 110), 1.0, Qt::DotLine);
+            QPen corrPen(ov.caliperStroke, 1.0, Qt::DotLine);
             painter.setPen(corrPen);
-            painter.setBrush(QColor(56, 189, 248, 16));
+            painter.setBrush(ov.caliperFill);
             painter.drawPolygon(corridor);
         }
 
@@ -241,12 +244,12 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
             const QPointF e1 = imageToWidget(item.edgePoint1);
             const QPointF e2 = imageToWidget(item.edgePoint2);
             const QPointF n(-dv.y() / wlen * 9.0, dv.x() / wlen * 9.0);
-            painter.setPen(QPen(QColor(QStringLiteral("#22D3EE")), 2.4));
+            painter.setPen(QPen(ov.edgeSegment, 2.4));
             painter.drawLine(e1, e2);
-            painter.setPen(QPen(QColor(QStringLiteral("#F59E0B")), 2.2));
+            painter.setPen(QPen(ov.edgeMarker, 2.2));
             painter.drawLine(e1 - n, e1 + n);
             painter.drawLine(e2 - n, e2 + n);
-            painter.setBrush(QColor(QStringLiteral("#F59E0B")));
+            painter.setBrush(ov.edgeMarker);
             painter.drawEllipse(e1, 3.0, 3.0);
             painter.drawEllipse(e2, 3.0, 3.0);
         }
@@ -259,15 +262,14 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
         const QPointF w2 = imageToWidget(item.points[1]);
         const QPointF dv = w2 - w1;
         const double wlen = std::hypot(dv.x(), dv.y());
-        const QColor profColor = selected ? QColor(QStringLiteral("#F59E0B"))
-                                          : QColor(QStringLiteral("#10B981"));
+        const QColor profColor = selected ? ov.edgeMarker : ov.profileLine;
         if (item.caliperBandWidthPx > 1 && wlen > 2.0) {
             const double halfBandW = std::max(2.0, item.caliperBandWidthPx * 0.5 * state_.zoom);
             const QPointF n(-dv.y() / wlen * halfBandW, dv.x() / wlen * halfBandW);
             QPolygonF corridor;
             corridor << (w1 + n) << (w2 + n) << (w2 - n) << (w1 - n);
-            painter.setPen(QPen(QColor(16, 185, 129, 120), 1.0, Qt::DotLine));
-            painter.setBrush(QColor(16, 185, 129, 20));
+            painter.setPen(QPen(ov.profileCorridorStroke, 1.0, Qt::DotLine));
+            painter.setBrush(ov.profileCorridorFill);
             painter.drawPolygon(corridor);
         }
         QPen pPen(profColor, selected ? 2.4 : 1.9, isDraft ? Qt::DashLine : Qt::SolidLine);
@@ -304,7 +306,7 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
                 while (span < -180.0) span += 360.0;
                 const double arcR = 24.0;
                 const QRectF arcRect(wv.x() - arcR, wv.y() - arcR, arcR * 2.0, arcR * 2.0);
-                painter.setPen(QPen(QColor(QStringLiteral("#22D3EE")), 1.6));
+                painter.setPen(QPen(ov.edgeSegment, 1.6));
                 painter.drawArc(arcRect, static_cast<int>(std::lround(a1 * 16.0)),
                                 static_cast<int>(std::lround(span * 16.0)));
                 drawCalloutPill(painter, wv, calloutText, selected, size());
@@ -367,8 +369,8 @@ void ImageCanvas::drawSingleMeasurement(QPainter &painter,
 
     // Draw crisp control handles
     const double hr = static_cast<double>(s.measurementHandleSize());
-    painter.setPen(QPen(QColor(QStringLiteral("#0F172A")), 1.2));
-    painter.setBrush(selected ? mainColor : QColor(QStringLiteral("#E2E8F0")));
+    painter.setPen(QPen(ov.handleStroke, 1.2));
+    painter.setBrush(selected ? mainColor : ov.handleFill);
     for (const auto &p : item.points) {
         painter.drawEllipse(imageToWidget(p), selected ? hr : std::max(2.5, hr - 1.0),
                             selected ? hr : std::max(2.5, hr - 1.0));
@@ -387,9 +389,10 @@ void ImageCanvas::drawMeasurements(QPainter &painter) const {
 
 void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) const {
     painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);
+    const auto &ov = theme::visualPalette().overlay;
     const QRect vpRect(QPoint(0, 0), viewportSize);
     if (!hasImage()) {
-        painter.setPen(QColor(QStringLiteral("#94A3B8")));
+        painter.setPen(ov.hudMutedText);
         QFont titleFont = painter.font();
         titleFont.setPointSizeF(11.0);
         titleFont.setWeight(QFont::Medium);
@@ -400,7 +403,7 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
         const QRect centerBox = vpRect.adjusted(24, -14, -24, -14);
         painter.drawText(centerBox, Qt::AlignCenter,
                          QCoreApplication::translate("CtStudio", "Open an image or load from File -> Sample Images"));
-        painter.setPen(QColor(QStringLiteral("#64748B")));
+        painter.setPen(ov.hudHintText);
         QFont hintFont = painter.font();
         hintFont.setPointSizeF(9.0);
         hintFont.setWeight(QFont::Normal);
@@ -424,18 +427,17 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
         const QRectF br = QFontMetricsF(bf).boundingRect(badgeText);
         const QRectF pill(10.0, 10.0, br.width() + 18.0, br.height() + 10.0);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setBrush(showingRawComparison_ ? QColor(180, 83, 9, 220)
-                                               : QColor(30, 58, 138, 220));
-        painter.setPen(QPen(QColor(255, 255, 255, 80), 1.0));
+        painter.setBrush(showingRawComparison_ ? ov.badgeRawBg : ov.badgeFilteredBg);
+        painter.setPen(QPen(ov.badgeBorder, 1.0));
         painter.drawRoundedRect(pill, 5.0, 5.0);
-        painter.setPen(QColor(QStringLiteral("#F8FAFC")));
+        painter.setPen(ov.badgeText);
         painter.drawText(pill, Qt::AlignCenter, badgeText);
     }
 
     if (showHistogramOverlay_ && stats_.valid) {
         const QRectF box(viewportSize.width() - 224.0, 10.0, 214.0, 118.0);
-        painter.setBrush(QColor(15, 20, 30, 218));
-        painter.setPen(QPen(QColor(79, 148, 255, 110), 1.0));
+        painter.setBrush(ov.hudHistBg);
+        painter.setPen(QPen(ov.hudHistBorder, 1.0));
         painter.drawRoundedRect(box, 6.0, 6.0);
 
         std::uint32_t peak = 1;
@@ -444,7 +446,7 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
         const qreal barLeft = box.left() + 10.0;
         const qreal barW = (box.width() - 20.0) / 64.0;
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(QStringLiteral("#4F94FF")));
+        painter.setBrush(ov.hudHistBar);
         for (std::size_t i = 0; i < 64; ++i) {
             const double hNorm =
                 std::log1p(static_cast<double>(stats_.histogram[i])) /
@@ -466,14 +468,12 @@ void ImageCanvas::paintOverlays(QPainter &painter, const QSize &viewportSize) co
         double dispMax = stats_.maxVal * s + b;
         if (s < 0.0) std::swap(dispMin, dispMax);
         auto fmtStat = [](double v) { return QString::number(v, 'g', 6); };
-        painter.setPen(QColor(QStringLiteral("#CBD5E1")));
+        painter.setPen(ov.hudSubtleText);
         painter.drawText(
             QRectF(box.left() + 10.0, barBaseY + 6.0, box.width() - 20.0, 20.0),
             Qt::AlignLeft | Qt::AlignVCenter,
             QStringLiteral("μ %1 · σ %2").arg(fmtStat(dispMean), fmtStat(dispStd)));
-        painter.setPen(stats_.saturatedRatio > 0.001
-                           ? QColor(QStringLiteral("#F59E0B"))
-                           : QColor(QStringLiteral("#94A3B8")));
+        painter.setPen(stats_.saturatedRatio > 0.001 ? ov.edgeMarker : ov.hudMutedText);
         painter.drawText(
             QRectF(box.left() + 10.0, barBaseY + 24.0, box.width() - 20.0, 20.0),
             Qt::AlignLeft | Qt::AlignVCenter,

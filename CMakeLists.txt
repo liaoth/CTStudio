@@ -283,6 +283,10 @@ target_include_directories(ct_adapter_safety PUBLIC
 ct_enable_utf8(ct_adapter_safety)
 set_target_properties(ct_adapter_safety PROPERTIES DEBUG_POSTFIX "")
 
+add_library(ct_logging INTERFACE)
+target_include_directories(ct_logging INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_logging INTERFACE WorkbenchCore)
+
 add_library(ct_acquisition_core STATIC
     src/acquisition/DetectorImage.cpp
     src/acquisition/CaptureOutput.cpp
@@ -344,19 +348,12 @@ target_link_libraries(ct_acquisition_core PUBLIC
     ct_adapter_motion
     ct_adapter_safety
     PRIVATE ct_image_io
+    ct_logging
     Qt6::Sql
     ZLIB::ZLIB
     $<$<BOOL:${WIN32}>:DbgHelp>)
 ct_enable_utf8(ct_acquisition_core)
 set_target_properties(ct_acquisition_core PROPERTIES DEBUG_POSTFIX "")
-
-# ---------------------------------------------------------------------------
-# Application targets
-# ---------------------------------------------------------------------------
-
-add_library(ct_logging INTERFACE)
-target_include_directories(ct_logging INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(ct_logging INTERFACE WorkbenchCore)
 
 # ---------------------------------------------------------------------------
 # Widget-Free CT Image I/O Layer (Qt6::Gui + ZLIB only; no Qt6::Widgets!)
@@ -374,7 +371,7 @@ add_library(ct_image_io STATIC
     src/io/TiffCodec.cpp
     src/io/RawBinaryCodec.cpp)
 target_include_directories(ct_image_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(ct_image_io PUBLIC Qt6::Gui PRIVATE ZLIB::ZLIB)
+target_link_libraries(ct_image_io PUBLIC Qt6::Gui PRIVATE ZLIB::ZLIB ct_logging)
 if(CT_HAVE_ITK_BACKEND)
     target_compile_definitions(ct_image_io PRIVATE CT_EXTENDED_IO)
     target_link_libraries(ct_image_io PRIVATE ${ITK_LIBRARIES} ${ITKTIFF_LIBRARIES} ${ITKGDCM_LIBRARIES})
@@ -443,7 +440,7 @@ target_link_libraries(ct_image_processing
     PUBLIC Qt6::Gui ct_image_io
            opencv_core opencv_imgproc opencv_photo opencv_ximgproc opencv_xphoto
            opencv_features2d opencv_calib3d opencv_video opencv_stitching
-    PRIVATE wavelib::wavelib)
+    PRIVATE wavelib::wavelib ct_logging)
 if(CT_HAVE_ITK_BACKEND)
     target_compile_definitions(ct_image_processing PRIVATE CT_HAVE_ITK=1)
     target_link_libraries(ct_image_processing PRIVATE ${ITK_LIBRARIES})

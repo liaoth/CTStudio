@@ -69,6 +69,8 @@
 | `runtime-state.json` | `runtime` Provider | 活动设备组合、系统状态、双源/双探测器连接与就绪快照、OPC-UA PLC 与安全联锁状态、保存队列计数 |
 | `storage-health.json` | `storage` Provider | 项目根目录（脱敏）、`ctstudio.db` SQLite Schema 版本/WAL/文件大小、配方模板数/批准版本数/队列数/运行索引数、磁盘可用空间 |
 | `plugins-inventory.json` | `plugins` Provider | 已扫描目录（脱敏）、每个纯 C ABI 插件的 ID/版本/状态/失败原因、是否需要重启 |
+| `gpu-cuda-info.json` | `gpu` Provider | CUDA 加速可用状态、GPU 型号、计算能力、总显存/可用显存与批处理显存预算 |
+| `batch-summary.json` | `batch` Provider | 最近一次批处理任务输入数、输出格式、后端、成功/跳过/失败计数、耗时与脱敏错误摘要 |
 | `alarms-and-audit.json` | `AlarmAuditService` | 最近告警与脱敏审计流水 |
 | `logs/CTStudio.log*.txt` | 日志目录 | 全部脱敏后的轮转运行日志 |
 | `crashes/manifest.json` + `crashes/*.dmp` | 崩溃转储目录 | 最近最多 5 份 Windows Minidump 及清单 |

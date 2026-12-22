@@ -1,4 +1,5 @@
 #include "BatchExecutionInternal.h"
+#include "Logging.h"
 #include "processing/CalibrationAlgorithms.h"
 #ifdef CT_CUDA_BATCH
 #include "BatchCuda.h"
@@ -292,6 +293,8 @@ bool shouldUseCudaForFrame(const BatchProcessingPlan &p,
     const std::uint64_t estVram = pixels * 32ULL + (hasHeavyCudaStep(p.recipe) ? pixels * 24ULL : 0ULL);
     if (estVram > info.budgetVramBytes) {
         if (reasonOut) *reasonOut = QStringLiteral("CPU (CUDA fallback: VRAM budget exceeded)");
+        logging::warn("cuda.fallback", "CUDA VRAM budget exceeded (est={}B > budget={}B); falling back to CPU",
+                      estVram, info.budgetVramBytes);
         return false;
     }
     const int gpuSteps = countCudaEligibleSteps(p.recipe);
@@ -424,6 +427,8 @@ bool tryProcessFrameCuda(Frame &f,
         QString stepFail;
         if (!applyCudaRecipeStep(session, step, activeType, &stepFail)) {
             f.backend = QStringLiteral("CPU (CUDA fallback: %1)").arg(stepFail);
+            logging::warn("cuda.fallback", "CUDA recipe step '{}' failed ({}); falling back to CPU",
+                          step.algorithmId.toStdString(), stepFail.toStdString());
             return false;
         }
         // Keep logical type consistent with CPU filter semantics

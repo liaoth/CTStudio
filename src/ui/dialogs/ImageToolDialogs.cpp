@@ -11,8 +11,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
-#include <QFile>
 #include <QFileDialog>
+#include <QSaveFile>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -964,12 +964,12 @@ MeasurementListDialog::MeasurementListDialog(
             QStringLiteral("measurements.csv"),
             QStringLiteral("CSV (*.csv)"));
         if (!selfGuard || !winGuard || !winGuard->canvas() || path.isEmpty()) return;
-        QFile f(path);
+        QSaveFile f(path);
         if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
             f.write("\xEF\xBB\xBF"); // UTF-8 BOM for Excel Chinese display
             f.write(proc::exportMeasurementsCsv(winGuard->canvas()->measurements(),
                                                 winGuard->canvas()->pixelSpacingMm()).toUtf8());
-            if (onStatusFeedback) {
+            if (f.commit() && onStatusFeedback) {
                 onStatusFeedback(ct::i18n::tr("Exported measurements to %1").arg(path), false);
             }
         }

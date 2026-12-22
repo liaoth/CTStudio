@@ -53,11 +53,8 @@ if not (curated_dir / "LICENSE").is_file():
 
 # Directory-wide bare-CJK gate across all UI / module / WorkbenchKit widget code.
 # Any newly added file under these directories is automatically gated on day 1.
-# Legacy shrink-only allowlist (must only shrink, never grow).
-legacy_bare_cjk_allowlist = {
-    "src/ui/dialogs/BatchStudio.cpp",
-    "src/ui/dialogs/BatchStudioTabs.cpp",
-}
+# Zero legacy exceptions remaining!
+legacy_bare_cjk_allowlist = set()
 extra_i18n_files = {
     "src/processing/FilterAlgorithmHelpers.h",
     "src/TestImages.cpp",
@@ -72,9 +69,7 @@ inline_stylesheet_allowlist = {
 amp_in_mnemonic_widget_re = re.compile(
     r'(?:QPushButton|QCheckBox|QRadioButton|addTab)\s*\([^;\n]*?(?:tr|translate)\s*\([^;\n]*?"([^"\n]*?(?<!&)&(?!&)[^"\n]*?)"'
 )
-legacy_mnemonic_amp_caps = {
-    "src/ui/windows/DeviceManagementPage.cpp": 5,
-}
+legacy_mnemonic_amp_caps = {}
 for rel in files:
     if not rel.endswith((".h", ".cpp")):
         continue

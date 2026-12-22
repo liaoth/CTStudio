@@ -1894,6 +1894,10 @@ TEST(CtMigration, Governance_DiagnosticRegistryStandardProvidersAndRedaction) {
     EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("sub/users.json")).isEmpty());
     EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("scan/frame.tif")).isEmpty());
     EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("scan/slice.dcm")).isEmpty());
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("project/ctstudio.db")).isEmpty());
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("project/ctstudio.sqlite")).isEmpty());
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("project/ctstudio.db-wal")).isEmpty());
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("project/ctstudio.db-shm")).isEmpty());
     EXPECT_EQ(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("custom\\report.json")),
               QStringLiteral("custom/report.json"));
 
@@ -1953,6 +1957,8 @@ TEST(CtMigration, Governance_DiagnosticRegistryStandardProvidersAndRedaction) {
     EXPECT_TRUE(entries.contains(QStringLiteral("runtime-state.json")));
     EXPECT_TRUE(entries.contains(QStringLiteral("storage-health.json")));
     EXPECT_TRUE(entries.contains(QStringLiteral("plugins-inventory.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("gpu-cuda-info.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("batch-summary.json")));
     EXPECT_TRUE(entries.contains(QStringLiteral("custom/metrics.json")));
     EXPECT_TRUE(entries.contains(QStringLiteral("diagnostics-warnings.json")));
     EXPECT_FALSE(entries.contains(QStringLiteral("../blocked.json")));
@@ -1993,6 +1999,20 @@ TEST(CtMigration, Governance_DiagnosticRegistryStandardProvidersAndRedaction) {
     ASSERT_TRUE(ct::diag::inspectZipArchive(
         zipPath, nullptr, QStringLiteral("plugins-inventory.json"), &pluginsBytes, &err));
     ASSERT_TRUE(QJsonDocument::fromJson(pluginsBytes).isObject());
+
+    QByteArray gpuBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("gpu-cuda-info.json"), &gpuBytes, &err));
+    const auto gpuDoc = QJsonDocument::fromJson(gpuBytes);
+    ASSERT_TRUE(gpuDoc.isObject());
+    EXPECT_TRUE(gpuDoc.object().contains(QStringLiteral("cuda")));
+
+    QByteArray batchBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("batch-summary.json"), &batchBytes, &err));
+    const auto batchDoc = QJsonDocument::fromJson(batchBytes);
+    ASSERT_TRUE(batchDoc.isObject());
+    EXPECT_TRUE(batchDoc.object().contains(QStringLiteral("hasRun")));
 
     // Verify secret token redaction & throwing provider isolation warning
     QByteArray customBytes;

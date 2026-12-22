@@ -130,9 +130,25 @@ struct BatchJobReport {
     bool ok() const { return !failed && !canceled && error.isEmpty() && written > 0; }
 };
 
+struct BatchJobDiagnosticSummary {
+    bool hasRun = false;
+    int inputCount = 0;
+    int written = 0;
+    int failed = 0;
+    int skipped = 0;
+    bool canceled = false;
+    qint64 elapsedMs = 0;
+    int backendMode = 0;
+    int combineMode = 0;
+    QString outputExtension;
+    QString errorSummary;
+    QString finishedAtUtc;
+};
+
 class BatchProcessingEngine {
   public:
     static CudaDeviceSummary queryCudaDevice();
+    static BatchJobDiagnosticSummary lastJobDiagnosticSummary();
     static BatchJobReport run(const BatchProcessingPlan &plan, BatchControl &control);
     static QImage preview(const BatchProcessingPlan &plan, const QString &path, QString &error, bool result);
     static bool previewBuffer(const BatchProcessingPlan &plan,
