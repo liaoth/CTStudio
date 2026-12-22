@@ -1,4 +1,5 @@
 #include "ui/dialogs/AdvancedImageDialogs.h"
+#include "i18n/TranslatorLoader.h"
 
 #include "AppSettings.h"
 #include "imaging/DisplayPreparationService.h"
@@ -47,16 +48,16 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
       openWindowsGetter_(std::move(openWindowsGetter)),
       createWindowCb_(std::move(createWindowCb)) {
     setObjectName(QStringLiteral("CalibrationDialog"));
-    setWindowTitle(QStringLiteral("校准与多帧平均"));
+    setWindowTitle(ct::i18n::tr("Calibration & Frame Averaging"));
     setMinimumSize(340, 320);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
 
     auto *headRow = new QHBoxLayout;
-    auto *title = new QLabel(QStringLiteral("图像校准与多帧平均"), this);
+    auto *title = new QLabel(ct::i18n::tr("Image Calibration & Frame Averaging"), this);
     title->setObjectName(QStringLiteral("PanelTitle"));
-    targetWindowLabel_ = new QLabel(QStringLiteral("无活动图像"), this);
+    targetWindowLabel_ = new QLabel(ct::i18n::tr("No active image"), this);
     targetWindowLabel_->setObjectName(QStringLiteral("PanelBadge"));
     headRow->addWidget(title, 1);
     headRow->addWidget(targetWindowLabel_);
@@ -74,20 +75,20 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     auto *synthRow = new QHBoxLayout;
     refSynthModeCombo_ = new QComboBox(dfTab);
     refSynthModeCombo_->setMinimumWidth(168);
-    refSynthModeCombo_->addItem(QStringLiteral("算术平均 (Mean)"), static_cast<int>(proc::FrameAverageMode::Mean));
-    refSynthModeCombo_->addItem(QStringLiteral("逐像素中值 (Median)"), static_cast<int>(proc::FrameAverageMode::Median));
-    refSynthModeCombo_->addItem(QStringLiteral("去极值截尾平均 (Trimmed)"), static_cast<int>(proc::FrameAverageMode::TrimmedMean));
+    refSynthModeCombo_->addItem(ct::i18n::tr("Arithmetic Mean"), static_cast<int>(proc::FrameAverageMode::Mean));
+    refSynthModeCombo_->addItem(ct::i18n::tr("Pixel-wise Median"), static_cast<int>(proc::FrameAverageMode::Median));
+    refSynthModeCombo_->addItem(ct::i18n::tr("Trimmed Mean"), static_cast<int>(proc::FrameAverageMode::TrimmedMean));
     refSynthModeCombo_->setCurrentIndex(AppSettings::instance().frameAverageMode());
     targetMeanSpin_ = new QDoubleSpinBox(dfTab);
     targetMeanSpin_->setRange(0.0, 65535.0);
     targetMeanSpin_->setDecimals(1);
     targetMeanSpin_->setValue(0.0);
     targetMeanSpin_->setMinimumWidth(116);
-    targetMeanSpin_->setSpecialValueText(QStringLiteral("自动(中值)"));
-    targetMeanSpin_->setToolTip(QStringLiteral("平场目标均值，设为 0 自动保持平场中值"));
-    synthRow->addWidget(new QLabel(QStringLiteral("合成方式："), dfTab));
+    targetMeanSpin_->setSpecialValueText(ct::i18n::tr("Auto (Median)"));
+    targetMeanSpin_->setToolTip(ct::i18n::tr("Target flat-field mean; set to 0 to preserve flat-field median"));
+    synthRow->addWidget(new QLabel(ct::i18n::tr("Synthesis Mode:"), dfTab));
     synthRow->addWidget(refSynthModeCombo_, 1);
-    synthRow->addWidget(new QLabel(QStringLiteral("平场目标："), dfTab));
+    synthRow->addWidget(new QLabel(ct::i18n::tr("Flat Target:"), dfTab));
     synthRow->addWidget(targetMeanSpin_);
     dfLay->addLayout(synthRow);
 
@@ -97,15 +98,15 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     auto *dcLay = new QVBoxLayout(darkCard);
     dcLay->setContentsMargins(10, 8, 10, 8);
     dcLay->setSpacing(8);
-    darkInfoLabel_ = new QLabel(QStringLiteral("暗场参考：未加载"), darkCard);
+    darkInfoLabel_ = new QLabel(ct::i18n::tr("Dark reference: Not loaded"), darkCard);
     darkInfoLabel_->setObjectName(QStringLiteral("PanelValue"));
     dcLay->addWidget(darkInfoLabel_);
     auto *dBtnRow = new QHBoxLayout;
-    auto *dFilesBtn = new QPushButton(QStringLiteral("从多帧文件合成暗场…"), darkCard);
+    auto *dFilesBtn = new QPushButton(ct::i18n::tr("Synthesize Dark from Files..."), darkCard);
     dFilesBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *dWinBtn = new QPushButton(QStringLiteral("设为当前图像"), darkCard);
+    auto *dWinBtn = new QPushButton(ct::i18n::tr("Use Active Image"), darkCard);
     dWinBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *dSaveBtn = new QPushButton(QStringLiteral("导出暗场…"), darkCard);
+    auto *dSaveBtn = new QPushButton(ct::i18n::tr("Export Dark..."), darkCard);
     dSaveBtn->setProperty("variant", QStringLiteral("secondary"));
     dBtnRow->addWidget(dFilesBtn, 1);
     dBtnRow->addWidget(dWinBtn);
@@ -119,15 +120,15 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     auto *fcLay = new QVBoxLayout(flatCard);
     fcLay->setContentsMargins(10, 8, 10, 8);
     fcLay->setSpacing(8);
-    flatInfoLabel_ = new QLabel(QStringLiteral("平场参考：未加载"), flatCard);
+    flatInfoLabel_ = new QLabel(ct::i18n::tr("Flat reference: Not loaded"), flatCard);
     flatInfoLabel_->setObjectName(QStringLiteral("PanelValue"));
     fcLay->addWidget(flatInfoLabel_);
     auto *fBtnRow = new QHBoxLayout;
-    auto *fFilesBtn = new QPushButton(QStringLiteral("从多帧文件合成平场…"), flatCard);
+    auto *fFilesBtn = new QPushButton(ct::i18n::tr("Synthesize Flat from Files..."), flatCard);
     fFilesBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *fWinBtn = new QPushButton(QStringLiteral("设为当前图像"), flatCard);
+    auto *fWinBtn = new QPushButton(ct::i18n::tr("Use Active Image"), flatCard);
     fWinBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *fSaveBtn = new QPushButton(QStringLiteral("导出平场…"), flatCard);
+    auto *fSaveBtn = new QPushButton(ct::i18n::tr("Export Flat..."), flatCard);
     fSaveBtn->setProperty("variant", QStringLiteral("secondary"));
     fBtnRow->addWidget(fFilesBtn, 1);
     fBtnRow->addWidget(fWinBtn);
@@ -136,19 +137,19 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     dfLay->addWidget(flatCard);
 
     auto *applyDfRow = new QHBoxLayout;
-    auto *applyDarkBtn = new QPushButton(QStringLiteral("仅暗场校正"), dfTab);
+    auto *applyDarkBtn = new QPushButton(ct::i18n::tr("Dark Correction Only"), dfTab);
     applyDarkBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *applyFlatBtn = new QPushButton(QStringLiteral("平场校正 (含暗场)"), dfTab);
+    auto *applyFlatBtn = new QPushButton(ct::i18n::tr("Flat Correction (with Dark)"), dfTab);
     applyFlatBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *applyAllBtn = new QPushButton(QStringLiteral("一键联合校准"), dfTab);
-    applyAllBtn->setToolTip(QStringLiteral("一键依次执行暗场校正 + 平场校正 + 坏点修复"));
+    auto *applyAllBtn = new QPushButton(ct::i18n::tr("Full Calibration (Dark+Flat+BPM)"), dfTab);
+    applyAllBtn->setToolTip(ct::i18n::tr("Run dark correction, flat-field correction, and bad-pixel repair sequentially"));
     applyAllBtn->setProperty("variant", QStringLiteral("primary"));
     applyDfRow->addWidget(applyDarkBtn);
     applyDfRow->addWidget(applyFlatBtn);
     applyDfRow->addWidget(applyAllBtn, 1);
     dfLay->addLayout(applyDfRow);
     dfLay->addStretch(1);
-    tabs_->addTab(dfTab, QStringLiteral("暗场 / 平场校正"));
+    tabs_->addTab(dfTab, ct::i18n::tr("Dark / Flat Calibration"));
 
     // ------------------------------------------------------------------------
     // Tab 1: Bad-Pixel Map (BPM) Detection & Repair
@@ -162,24 +163,24 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     auto *bf = new QFormLayout(bpmCard);
     ui::bindStandardLayout(bf, false);
 
-    defectInfoLabel_ = new QLabel(QStringLiteral("坏点图 (BPM)：未生成/未加载"), bpmCard);
+    defectInfoLabel_ = new QLabel(ct::i18n::tr("Bad-Pixel Map (BPM): Not loaded"), bpmCard);
     defectInfoLabel_->setObjectName(QStringLiteral("PanelValue"));
     bf->addRow(defectInfoLabel_);
 
     auto *chkRow = new QHBoxLayout;
-    detDeadCheck_ = new QCheckBox(QStringLiteral("死点/低响应"), bpmCard);
+    detDeadCheck_ = new QCheckBox(ct::i18n::tr("Dead / Low-response"), bpmCard);
     detDeadCheck_->setChecked(true);
-    detHotCheck_ = new QCheckBox(QStringLiteral("热点/饱和"), bpmCard);
+    detHotCheck_ = new QCheckBox(ct::i18n::tr("Hot / Saturated"), bpmCard);
     detHotCheck_->setChecked(true);
-    detLocalCheck_ = new QCheckBox(QStringLiteral("局部 σ 异常"), bpmCard);
+    detLocalCheck_ = new QCheckBox(ct::i18n::tr("Local σ Outlier"), bpmCard);
     detLocalCheck_->setChecked(true);
-    detLinesCheck_ = new QCheckBox(QStringLiteral("整行/整列坏线"), bpmCard);
+    detLinesCheck_ = new QCheckBox(ct::i18n::tr("Bad Rows / Columns"), bpmCard);
     detLinesCheck_->setChecked(true);
     chkRow->addWidget(detDeadCheck_);
     chkRow->addWidget(detHotCheck_);
     chkRow->addWidget(detLocalCheck_);
     chkRow->addWidget(detLinesCheck_);
-    bf->addRow(QStringLiteral("检测项："), chkRow);
+    bf->addRow(ct::i18n::tr("Detection Criteria:"), chkRow);
 
     detSigmaSpin_ = new QDoubleSpinBox(bpmCard);
     detSigmaSpin_->setRange(2.5, 20.0);
@@ -187,38 +188,38 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     detSigmaSpin_->setDecimals(1);
     detSigmaSpin_->setValue(6.0);
     detSigmaSpin_->setSuffix(QStringLiteral(" σ"));
-    bf->addRow(QStringLiteral("异常检测阈值："), detSigmaSpin_);
+    bf->addRow(ct::i18n::tr("Outlier Threshold:"), detSigmaSpin_);
 
     repairModeCombo_ = new QComboBox(bpmCard);
-    repairModeCombo_->addItem(QStringLiteral("坏线感知方向插值 + 邻域中值（推荐）"),
+    repairModeCombo_->addItem(ct::i18n::tr("Line-aware directional interpolation + neighbor median (Recommended)"),
                               static_cast<int>(proc::DefectRepairMode::DirectionalLineAware));
-    repairModeCombo_->addItem(QStringLiteral("3×3 有效邻域中值"),
+    repairModeCombo_->addItem(ct::i18n::tr("3×3 Valid Neighbor Median"),
                               static_cast<int>(proc::DefectRepairMode::NeighborMedian3x3));
-    repairModeCombo_->addItem(QStringLiteral("5×5 有效邻域中值"),
+    repairModeCombo_->addItem(ct::i18n::tr("5×5 Valid Neighbor Median"),
                               static_cast<int>(proc::DefectRepairMode::NeighborMedian5x5));
-    bf->addRow(QStringLiteral("坏点修复插值："), repairModeCombo_);
+    bf->addRow(ct::i18n::tr("Repair Interpolation:"), repairModeCombo_);
 
-    previewOverlayCheck_ = new QCheckBox(QStringLiteral("在当前画布标红高亮预览坏点（非破坏性）"), bpmCard);
+    previewOverlayCheck_ = new QCheckBox(ct::i18n::tr("Highlight bad pixels in red on active canvas (non-destructive)"), bpmCard);
     bf->addRow(previewOverlayCheck_);
     bpmLay->addWidget(bpmCard);
 
     auto *bpmBtnRow1 = new QHBoxLayout;
-    auto *detectBtn = new QPushButton(QStringLiteral("自动检测生成坏点图"), bpmTab);
+    auto *detectBtn = new QPushButton(ct::i18n::tr("Auto-Detect Bad-Pixel Map"), bpmTab);
     detectBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *loadBpmBtn = new QPushButton(QStringLiteral("导入 BPM 掩膜…"), bpmTab);
+    auto *loadBpmBtn = new QPushButton(ct::i18n::tr("Import BPM Mask..."), bpmTab);
     loadBpmBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *saveBpmBtn = new QPushButton(QStringLiteral("导出 BPM 掩膜…"), bpmTab);
+    auto *saveBpmBtn = new QPushButton(ct::i18n::tr("Export BPM Mask..."), bpmTab);
     saveBpmBtn->setProperty("variant", QStringLiteral("secondary"));
     bpmBtnRow1->addWidget(detectBtn, 1);
     bpmBtnRow1->addWidget(loadBpmBtn);
     bpmBtnRow1->addWidget(saveBpmBtn);
     bpmLay->addLayout(bpmBtnRow1);
 
-    auto *applyBpmBtn = new QPushButton(QStringLiteral("对当前图像执行坏点修复（支持撤销）"), bpmTab);
+    auto *applyBpmBtn = new QPushButton(ct::i18n::tr("Repair Bad Pixels on Active Image (Undoable)"), bpmTab);
     applyBpmBtn->setProperty("variant", QStringLiteral("primary"));
     bpmLay->addWidget(applyBpmBtn);
     bpmLay->addStretch(1);
-    tabs_->addTab(bpmTab, QStringLiteral("坏点图与修复"));
+    tabs_->addTab(bpmTab, ct::i18n::tr("Bad-Pixel Map & Repair"));
 
     // ------------------------------------------------------------------------
     // Tab 2: Multi-Frame Average (Offline + Live Sliding Average & Live Soft Calib)
@@ -232,20 +233,20 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     auto *of = new QFormLayout(offCard);
     ui::bindStandardLayout(of, false);
     avgModeCombo_ = new QComboBox(offCard);
-    avgModeCombo_->addItem(QStringLiteral("算术平均 (Mean)"), static_cast<int>(proc::FrameAverageMode::Mean));
-    avgModeCombo_->addItem(QStringLiteral("逐像素中值 (Median)"), static_cast<int>(proc::FrameAverageMode::Median));
-    avgModeCombo_->addItem(QStringLiteral("去极值截尾平均 (Trimmed Mean)"), static_cast<int>(proc::FrameAverageMode::TrimmedMean));
+    avgModeCombo_->addItem(ct::i18n::tr("Arithmetic Mean"), static_cast<int>(proc::FrameAverageMode::Mean));
+    avgModeCombo_->addItem(ct::i18n::tr("Pixel-wise Median"), static_cast<int>(proc::FrameAverageMode::Median));
+    avgModeCombo_->addItem(ct::i18n::tr("Trimmed Mean (Reject Outliers)"), static_cast<int>(proc::FrameAverageMode::TrimmedMean));
     avgModeCombo_->setCurrentIndex(AppSettings::instance().frameAverageMode());
-    of->addRow(QStringLiteral("离线多帧合并模式："), avgModeCombo_);
+    of->addRow(ct::i18n::tr("Offline Frame Merge Mode:"), avgModeCombo_);
 
-    avgOpenNewWinCheck_ = new QCheckBox(QStringLiteral("在新图像窗口打开多帧平均结果"), offCard);
+    avgOpenNewWinCheck_ = new QCheckBox(ct::i18n::tr("Open frame-averaged result in a new image window"), offCard);
     avgOpenNewWinCheck_->setChecked(true);
     of->addRow(avgOpenNewWinCheck_);
 
     auto *offBtnRow = new QHBoxLayout;
-    auto *avgFilesBtn = new QPushButton(QStringLiteral("选择多帧磁盘文件平均…"), offCard);
+    auto *avgFilesBtn = new QPushButton(ct::i18n::tr("Select Disk Files to Average..."), offCard);
     avgFilesBtn->setProperty("variant", QStringLiteral("primary"));
-    auto *avgWinsBtn = new QPushButton(QStringLiteral("合并当前已打开同尺寸窗口"), offCard);
+    auto *avgWinsBtn = new QPushButton(ct::i18n::tr("Merge Open Same-Size Windows"), offCard);
     avgWinsBtn->setProperty("variant", QStringLiteral("secondary"));
     offBtnRow->addWidget(avgFilesBtn, 1);
     offBtnRow->addWidget(avgWinsBtn, 1);
@@ -257,40 +258,40 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     auto *lf = new QFormLayout(liveCard);
     ui::bindStandardLayout(lf, false);
     auto *liveNote = new QLabel(
-        QStringLiteral("实时预览流宿主机软校正与滑动帧平均（仅影响当前窗口预览，绝不修改 RunStore 落盘原始帧）"),
+        ct::i18n::tr("Live preview software calibration & sliding frame average (preview only; never alters raw RunStore frames)"),
         liveCard);
     liveNote->setObjectName(QStringLiteral("PanelNote"));
     liveNote->setWordWrap(true);
     lf->addRow(liveNote);
 
     auto *liveChkRow = new QHBoxLayout;
-    liveDarkCheck_ = new QCheckBox(QStringLiteral("实时暗场"), liveCard);
-    liveFlatCheck_ = new QCheckBox(QStringLiteral("实时平场"), liveCard);
-    liveDefectCheck_ = new QCheckBox(QStringLiteral("实时坏点"), liveCard);
+    liveDarkCheck_ = new QCheckBox(ct::i18n::tr("Live Dark"), liveCard);
+    liveFlatCheck_ = new QCheckBox(ct::i18n::tr("Live Flat"), liveCard);
+    liveDefectCheck_ = new QCheckBox(ct::i18n::tr("Live BPM"), liveCard);
     liveChkRow->addWidget(liveDarkCheck_);
     liveChkRow->addWidget(liveFlatCheck_);
     liveChkRow->addWidget(liveDefectCheck_);
-    lf->addRow(QStringLiteral("预览软校正："), liveChkRow);
+    lf->addRow(ct::i18n::tr("Preview Calibration:"), liveChkRow);
 
     auto *slideRow = new QHBoxLayout;
-    liveSlideAvgCheck_ = new QCheckBox(QStringLiteral("启用实时滑动帧平均"), liveCard);
+    liveSlideAvgCheck_ = new QCheckBox(ct::i18n::tr("Enable live sliding frame averaging"), liveCard);
     liveSlideWinSpin_ = new QSpinBox(liveCard);
     liveSlideWinSpin_->setRange(2, 64);
     liveSlideWinSpin_->setValue(4);
-    liveSlideWinSpin_->setSuffix(QStringLiteral(" 帧"));
-    auto *resetSlideBtn = new QPushButton(QStringLiteral("清空累积"), liveCard);
+    liveSlideWinSpin_->setSuffix(ct::i18n::tr(" frames"));
+    auto *resetSlideBtn = new QPushButton(ct::i18n::tr("Reset Buffer"), liveCard);
     resetSlideBtn->setProperty("variant", QStringLiteral("secondary"));
     slideRow->addWidget(liveSlideAvgCheck_);
     slideRow->addWidget(liveSlideWinSpin_);
     slideRow->addWidget(resetSlideBtn);
-    lf->addRow(QStringLiteral("滑动帧平均："), slideRow);
+    lf->addRow(ct::i18n::tr("Sliding Frame Average:"), slideRow);
     avgLay->addWidget(liveCard);
     avgLay->addStretch(1);
-    tabs_->addTab(avgTab, QStringLiteral("多帧平均与实时预览"));
+    tabs_->addTab(avgTab, ct::i18n::tr("Frame Averaging & Live Preview"));
 
     root->addWidget(tabs_, 1);
 
-    statusLabel_ = new QLabel(QStringLiteral("就绪"), this);
+    statusLabel_ = new QLabel(ct::i18n::tr("Ready"), this);
     statusLabel_->setObjectName(QStringLiteral("PanelNote"));
     statusLabel_->setWordWrap(true);
     root->addWidget(statusLabel_);
@@ -309,14 +310,14 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     connect(detectBtn, &QPushButton::clicked, this, &CalibrationDialog::runDefectAutoDetect);
     connect(loadBpmBtn, &QPushButton::clicked, this, [this]() {
         const QString path = QFileDialog::getOpenFileName(
-            this, QStringLiteral("导入坏点掩膜"), AppSettings::instance().lastImageDirectory(),
+            this, ct::i18n::tr("Import Bad-Pixel Mask"), AppSettings::instance().lastImageDirectory(),
             io::openImageDialogFilter());
         if (path.isEmpty()) return;
         const QString fileName = QFileInfo(path).fileName();
         // Acquire a defect-only serial immediately so older auto-detects are superseded
         // without incrementing epoch_ or canceling queued dark/flat reference updates.
         const auto request = proc::CalibrationWorkspace::instance().beginDefectUpdate();
-        statusLabel_->setText(QStringLiteral("正在后台导入坏点图：%1…").arg(fileName));
+        statusLabel_->setText(ct::i18n::tr("Importing bad-pixel map in background: %1...").arg(fileName));
 
         QPointer<CalibrationDialog> guard(this);
         auto taskIdBox = std::make_shared<quint64>(0);
@@ -356,45 +357,45 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
             guard->activeCalibTaskIds_.removeAll(*taskIdBox);
             if (out.canceled) {
                 if (guard->activeCalibTaskIds_.isEmpty()) {
-                    guard->statusLabel_->setText(QStringLiteral("坏点导入已取消或工作区已变更"));
+                    guard->statusLabel_->setText(ct::i18n::tr("Bad-pixel import canceled or workspace changed"));
                 }
                 return;
             }
             if (!out.ok) {
                 guard->statusLabel_->setText(
-                    out.errorMessage.isEmpty() ? QStringLiteral("坏点掩膜导入失败") : out.errorMessage);
+                    out.errorMessage.isEmpty() ? ct::i18n::tr("Failed to import bad-pixel mask") : out.errorMessage);
                 return;
             }
             guard->refreshMapSummary();
             guard->updateDefectOverlayOnCanvas();
-            guard->statusLabel_->setText(QStringLiteral("已导入坏点图：%1").arg(fileName));
+            guard->statusLabel_->setText(ct::i18n::tr("Imported bad-pixel map: %1").arg(fileName));
             if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
         };
         const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
         if (handle.valid()) {
             *taskIdBox = onTaskBegin
-                             ? onTaskBegin(QStringLiteral("导入坏点图"), -1, [handle]() {
+                             ? onTaskBegin(ct::i18n::tr("Import Bad-Pixel Map"), -1, [handle]() {
                                    imaging::ImageProcessingRuntime::instance().cancelJob(handle);
                                })
                              : 0;
             if (*taskIdBox != 0) activeCalibTaskIds_.append(*taskIdBox);
         } else {
-            statusLabel_->setText(QStringLiteral("无法启动后台坏点导入任务"));
+            statusLabel_->setText(ct::i18n::tr("Unable to start background bad-pixel import task"));
         }
     });
     connect(saveBpmBtn, &QPushButton::clicked, this, [this]() {
         const auto maps = proc::CalibrationWorkspace::instance().maps();
         if (!maps.hasDefectMap()) {
-            statusLabel_->setText(QStringLiteral("当前没有可导出的坏点图"));
+            statusLabel_->setText(ct::i18n::tr("No bad-pixel map available to export"));
             return;
         }
         const QString path = QFileDialog::getSaveFileName(
-            this, QStringLiteral("导出坏点掩膜 PNG"), QStringLiteral("defect_map.png"),
+            this, ct::i18n::tr("Export Bad-Pixel Mask PNG"), QStringLiteral("defect_map.png"),
             QStringLiteral("PNG (*.png)"));
         if (path.isEmpty()) return;
         QString err;
         if (proc::saveDefectMaskFile(maps.defectMask8U, path, &err)) {
-            statusLabel_->setText(QStringLiteral("已导出坏点掩膜至 %1").arg(path));
+            statusLabel_->setText(ct::i18n::tr("Exported bad-pixel mask to %1").arg(path));
         } else {
             statusLabel_->setText(err);
         }
@@ -414,7 +415,7 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     connect(resetSlideBtn, &QPushButton::clicked, this, [this]() {
         if (auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr) {
             win->resetLiveSlidingAverage();
-            statusLabel_->setText(QStringLiteral("已清空当前窗口实时滑动帧平均缓存"));
+            statusLabel_->setText(ct::i18n::tr("Cleared live sliding frame average buffer for active window"));
         }
     });
 
@@ -455,7 +456,7 @@ void CalibrationDialog::selectTab(int index) {
 void CalibrationDialog::syncActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!win) {
-        targetWindowLabel_->setText(QStringLiteral("无活动图像"));
+        targetWindowLabel_->setText(ct::i18n::tr("No active image"));
     } else {
         targetWindowLabel_->setText(win->displayTitle());
         const auto lcal = win->liveCalibrationOptions();
@@ -478,34 +479,34 @@ void CalibrationDialog::refreshMapSummary() {
     const auto maps = proc::CalibrationWorkspace::instance().maps();
     if (maps.hasDark()) {
         darkInfoLabel_->setText(
-            QStringLiteral("暗场参考：%1×%2 · %3 帧 · 均值 %4 (%5)")
+            ct::i18n::tr("Dark Ref: %1×%2 · %3 frames · Mean %4 (%5)")
                 .arg(maps.darkMap32F.cols).arg(maps.darkMap32F.rows)
                 .arg(maps.darkFrameCount)
                 .arg(cv::mean(maps.darkMap32F)[0], 0, 'f', 1)
                 .arg(maps.darkSourceLabel));
     } else {
-        darkInfoLabel_->setText(QStringLiteral("暗场参考：未加载"));
+        darkInfoLabel_->setText(ct::i18n::tr("Dark reference: Not loaded"));
     }
     if (maps.hasFlat()) {
         flatInfoLabel_->setText(
-            QStringLiteral("平场参考：%1×%2 · %3 帧 · 目标均值 %4 (%5)")
+            ct::i18n::tr("Flat Ref: %1×%2 · %3 frames · Target %4 (%5)")
                 .arg(maps.flatMap32F.cols).arg(maps.flatMap32F.rows)
                 .arg(maps.flatFrameCount)
                 .arg(maps.targetFlatMean, 0, 'f', 1)
                 .arg(maps.flatSourceLabel));
     } else {
-        flatInfoLabel_->setText(QStringLiteral("平场参考：未加载"));
+        flatInfoLabel_->setText(ct::i18n::tr("Flat reference: Not loaded"));
     }
     if (maps.hasDefectMap()) {
         defectInfoLabel_->setText(
-            QStringLiteral("坏点图：%1×%2 · 坏点 %3 px · 坏行 %4 · 坏列 %5 (%6)")
+            ct::i18n::tr("BPM: %1×%2 · %3 px · %4 bad rows · %5 bad cols (%6)")
                 .arg(maps.defectMask8U.cols).arg(maps.defectMask8U.rows)
                 .arg(maps.defectPixelCount)
                 .arg(maps.badRowCount)
                 .arg(maps.badColCount)
                 .arg(maps.defectSourceLabel));
     } else {
-        defectInfoLabel_->setText(QStringLiteral("坏点图 (BPM)：未生成/未加载"));
+        defectInfoLabel_->setText(ct::i18n::tr("Bad-Pixel Map (BPM): Not loaded"));
     }
 }
 
@@ -516,26 +517,26 @@ void CalibrationDialog::loadOrBuildDark(bool fromActiveWindow) {
     if (fromActiveWindow) {
         auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
         if (!win || !win->hasImage() || !win->document()) {
-            statusLabel_->setText(QStringLiteral("请先打开一幅暗场图像窗口"));
+            statusLabel_->setText(ct::i18n::tr("Please open a dark-field image window first"));
             return;
         }
         memFrames.push_back(win->document()->rawBuffer());
         label = win->displayTitle();
     } else {
         filePaths = QFileDialog::getOpenFileNames(
-            this, QStringLiteral("选择一幅或多幅暗场图像（将自动合成主暗场）"),
+            this, ct::i18n::tr("Select one or more dark-field images (auto-synthesized into master dark)"),
             AppSettings::instance().calibrationDirectory().isEmpty()
                 ? AppSettings::instance().lastImageDirectory() : AppSettings::instance().calibrationDirectory(),
             io::openImageDialogFilter());
         if (filePaths.isEmpty()) return;
         label = filePaths.size() == 1 ? QFileInfo(filePaths.first()).fileName()
-                                      : QStringLiteral("%1 帧合成").arg(filePaths.size());
+                                      : ct::i18n::tr("%1-frame synthesis").arg(filePaths.size());
     }
     const auto mode = static_cast<proc::FrameAverageMode>(refSynthModeCombo_->currentData().toInt());
     const double targetMean = targetMeanSpin_->value();
     const auto request = proc::CalibrationWorkspace::instance().beginReferenceUpdate(
         proc::CalibrationReferenceKind::Dark);
-    statusLabel_->setText(QStringLiteral("正在后台合成主暗场参考…"));
+    statusLabel_->setText(ct::i18n::tr("Synthesizing master dark reference in background..."));
 
     QPointer<CalibrationDialog> guard(this);
     auto taskIdBox = std::make_shared<quint64>(0);
@@ -577,7 +578,7 @@ void CalibrationDialog::loadOrBuildDark(bool fromActiveWindow) {
         }
         const proc::CalibrationReference reference{
             std::move(dark32), frames.front().depth(), static_cast<int>(frames.size()),
-            filePaths.size() > 1 ? QStringLiteral("%1 帧合成").arg(frames.size()) : label};
+            filePaths.size() > 1 ? ct::i18n::tr("%1-frame synthesis").arg(frames.size()) : label};
         out.ok = proc::CalibrationWorkspace::instance().commitReferenceUpdate(
             request, reference, targetMean, ctx.toFilterContext());
         out.canceled = !out.ok;
@@ -588,27 +589,27 @@ void CalibrationDialog::loadOrBuildDark(bool fromActiveWindow) {
         if (!guard) return;
         guard->activeCalibTaskIds_.removeAll(*taskIdBox);
         if (out.canceled) {
-            if (guard->activeCalibTaskIds_.isEmpty()) guard->statusLabel_->setText(QStringLiteral("参考合成已取消或工作区已变更"));
+            if (guard->activeCalibTaskIds_.isEmpty()) guard->statusLabel_->setText(ct::i18n::tr("Reference synthesis canceled or workspace changed"));
             return;
         }
         if (!out.ok) {
-            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("主暗场合成失败") : out.errorMessage);
+            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? ct::i18n::tr("Master dark synthesis failed") : out.errorMessage);
             return;
         }
         guard->refreshMapSummary();
-        guard->statusLabel_->setText(QStringLiteral("主暗场参考已更新"));
+        guard->statusLabel_->setText(ct::i18n::tr("Master dark reference updated"));
         if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
     };
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
     if (handle.valid()) {
         *taskIdBox = onTaskBegin
-                         ? onTaskBegin(QStringLiteral("合成主暗场"), 5, [handle]() {
+                         ? onTaskBegin(ct::i18n::tr("Synthesize Master Dark"), 5, [handle]() {
                                imaging::ImageProcessingRuntime::instance().cancelJob(handle);
                            })
                          : 0;
         if (*taskIdBox != 0) activeCalibTaskIds_.append(*taskIdBox);
     } else {
-        statusLabel_->setText(QStringLiteral("无法启动后台主暗场合成任务"));
+        statusLabel_->setText(ct::i18n::tr("Unable to start background master dark synthesis task"));
     }
 }
 
@@ -619,26 +620,26 @@ void CalibrationDialog::loadOrBuildFlat(bool fromActiveWindow) {
     if (fromActiveWindow) {
         auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
         if (!win || !win->hasImage() || !win->document()) {
-            statusLabel_->setText(QStringLiteral("请先打开一幅平场/空气参考图像窗口"));
+            statusLabel_->setText(ct::i18n::tr("Please open a flat-field / air reference image window first"));
             return;
         }
         memFrames.push_back(win->document()->rawBuffer());
         label = win->displayTitle();
     } else {
         filePaths = QFileDialog::getOpenFileNames(
-            this, QStringLiteral("选择一幅或多幅平场图像（将自动合成主平场）"),
+            this, ct::i18n::tr("Select one or more flat-field images (auto-synthesized into master flat)"),
             AppSettings::instance().calibrationDirectory().isEmpty()
                 ? AppSettings::instance().lastImageDirectory() : AppSettings::instance().calibrationDirectory(),
             io::openImageDialogFilter());
         if (filePaths.isEmpty()) return;
         label = filePaths.size() == 1 ? QFileInfo(filePaths.first()).fileName()
-                                      : QStringLiteral("%1 帧合成").arg(filePaths.size());
+                                      : ct::i18n::tr("%1-frame synthesis").arg(filePaths.size());
     }
     const auto mode = static_cast<proc::FrameAverageMode>(refSynthModeCombo_->currentData().toInt());
     const double targetMean = targetMeanSpin_->value();
     const auto request = proc::CalibrationWorkspace::instance().beginReferenceUpdate(
         proc::CalibrationReferenceKind::Flat);
-    statusLabel_->setText(QStringLiteral("正在后台合成主平场参考…"));
+    statusLabel_->setText(ct::i18n::tr("Synthesizing master flat reference in background..."));
 
     QPointer<CalibrationDialog> guard(this);
     auto taskIdBox = std::make_shared<quint64>(0);
@@ -680,7 +681,7 @@ void CalibrationDialog::loadOrBuildFlat(bool fromActiveWindow) {
         }
         const proc::CalibrationReference reference{
             std::move(flat32), frames.front().depth(), static_cast<int>(frames.size()),
-            filePaths.size() > 1 ? QStringLiteral("%1 帧合成").arg(frames.size()) : label};
+            filePaths.size() > 1 ? ct::i18n::tr("%1-frame synthesis").arg(frames.size()) : label};
         out.ok = proc::CalibrationWorkspace::instance().commitReferenceUpdate(
             request, reference, targetMean, ctx.toFilterContext());
         out.canceled = !out.ok;
@@ -691,27 +692,27 @@ void CalibrationDialog::loadOrBuildFlat(bool fromActiveWindow) {
         if (!guard) return;
         guard->activeCalibTaskIds_.removeAll(*taskIdBox);
         if (out.canceled) {
-            if (guard->activeCalibTaskIds_.isEmpty()) guard->statusLabel_->setText(QStringLiteral("参考合成已取消或工作区已变更"));
+            if (guard->activeCalibTaskIds_.isEmpty()) guard->statusLabel_->setText(ct::i18n::tr("Reference synthesis canceled or workspace changed"));
             return;
         }
         if (!out.ok) {
-            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("主平场合成失败") : out.errorMessage);
+            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? ct::i18n::tr("Master flat synthesis failed") : out.errorMessage);
             return;
         }
         guard->refreshMapSummary();
-        guard->statusLabel_->setText(QStringLiteral("主平场参考与增益图已更新"));
+        guard->statusLabel_->setText(ct::i18n::tr("Master flat reference and gain map updated"));
         if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
     };
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
     if (handle.valid()) {
         *taskIdBox = onTaskBegin
-                         ? onTaskBegin(QStringLiteral("合成主平场"), 5, [handle]() {
+                         ? onTaskBegin(ct::i18n::tr("Synthesize Master Flat"), 5, [handle]() {
                                imaging::ImageProcessingRuntime::instance().cancelJob(handle);
                            })
                          : 0;
         if (*taskIdBox != 0) activeCalibTaskIds_.append(*taskIdBox);
     } else {
-        statusLabel_->setText(QStringLiteral("无法启动后台主平场合成任务"));
+        statusLabel_->setText(ct::i18n::tr("Unable to start background master flat synthesis task"));
     }
 }
 
@@ -719,13 +720,13 @@ void CalibrationDialog::exportMasterMap(bool isFlat) {
     const auto maps = proc::CalibrationWorkspace::instance().maps();
     const cv::Mat &src32 = isFlat ? maps.flatMap32F : maps.darkMap32F;
     if (src32.empty()) {
-        statusLabel_->setText(isFlat ? QStringLiteral("尚无主平场可导出") : QStringLiteral("尚无主暗场可导出"));
+        statusLabel_->setText(isFlat ? ct::i18n::tr("No master flat reference available to export") : ct::i18n::tr("No master dark reference available to export"));
         return;
     }
     const QString path = QFileDialog::getSaveFileName(
-        this, isFlat ? QStringLiteral("导出主平场参考") : QStringLiteral("导出主暗场参考"),
+        this, isFlat ? ct::i18n::tr("Export Master Flat Reference") : ct::i18n::tr("Export Master Dark Reference"),
         isFlat ? QStringLiteral("master_flat.tif") : QStringLiteral("master_dark.tif"),
-        QStringLiteral("无损 TIFF (*.tif *.tiff)"));
+        ct::i18n::tr("Lossless TIFF (*.tif *.tiff)"));
     if (path.isEmpty()) return;
     cv::Mat outMat;
     src32.convertTo(outMat, maps.sourceDepth);
@@ -733,7 +734,7 @@ void CalibrationDialog::exportMasterMap(bool isFlat) {
     sopts.validBits = (maps.sourceDepth == CV_16U) ? 16 : 8;
     QString err;
     if (io::saveLosslessTiffFile(path, proc::cvMatToQImageCopy(outMat), sopts, &err)) {
-        statusLabel_->setText(QStringLiteral("已导出至 %1").arg(path));
+        statusLabel_->setText(ct::i18n::tr("Exported to %1").arg(path));
     } else {
         statusLabel_->setText(err);
     }
@@ -748,7 +749,7 @@ void CalibrationDialog::runDefectAutoDetect() {
         if (win->hasImage() && win->document()) singleBuf = win->document()->rawBuffer();
     }
     if (!hasCurrentRef && singleBuf.isNull() && activeCalibTaskIds_.isEmpty()) {
-        statusLabel_->setText(QStringLiteral("请先加载暗场/平场或打开一幅活动图像再执行坏点检测"));
+        statusLabel_->setText(ct::i18n::tr("Load dark/flat references or open an active image before running bad-pixel detection"));
         return;
     }
     proc::DefectDetectOptions opts;
@@ -760,7 +761,7 @@ void CalibrationDialog::runDefectAutoDetect() {
     opts.localResidualSigma = detSigmaSpin_->value();
     const double sigmaVal = detSigmaSpin_->value();
     const auto request = proc::CalibrationWorkspace::instance().beginDefectUpdate();
-    statusLabel_->setText(QStringLiteral("正在后台执行坏点与坏线检测…"));
+    statusLabel_->setText(ct::i18n::tr("Detecting bad pixels and lines in background..."));
 
     struct DefectDetectPayload {
         int defectCount = 0;
@@ -791,17 +792,17 @@ void CalibrationDialog::runDefectAutoDetect() {
         cv::Mat singleMat = singleBuf.isNull() ? cv::Mat() : singleBuf.readOnlyMatView();
         if (dark32.empty() && flat32.empty() && singleMat.empty()) {
             out.ok = false;
-            out.errorMessage = QStringLiteral("请先加载暗场/平场或打开一幅活动图像再执行坏点检测");
+            out.errorMessage = ct::i18n::tr("Load dark/flat references or open an active image before running bad-pixel detection");
             return;
         }
         int badRows = 0, badCols = 0;
         cv::Mat mask = proc::detectDefectMap(dark32, flat32, singleMat, opts, &badRows, &badCols);
         if (mask.empty()) {
             out.ok = false;
-            out.errorMessage = QStringLiteral("坏点检测失败");
+            out.errorMessage = ct::i18n::tr("Bad-pixel detection failed");
             return;
         }
-        const QString label = QStringLiteral("自动检测 (%1σ)").arg(sigmaVal, 0, 'f', 1);
+        const QString label = ct::i18n::tr("Auto-detected (%1σ)").arg(sigmaVal, 0, 'f', 1);
         if (!proc::CalibrationWorkspace::instance().commitDefectUpdate(
                 request, mask, label, ctx.toFilterContext())) {
             out.ok = false;
@@ -822,12 +823,12 @@ void CalibrationDialog::runDefectAutoDetect() {
         guard->activeCalibTaskIds_.removeAll(*taskIdBox);
         if (out.canceled) {
             if (guard->activeCalibTaskIds_.isEmpty()) {
-                guard->statusLabel_->setText(QStringLiteral("坏点检测已取消或坏点图已更新"));
+                guard->statusLabel_->setText(ct::i18n::tr("Bad-pixel detection canceled or map already updated"));
             }
             return;
         }
         if (!out.ok || !out.payload) {
-            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("坏点检测失败") : out.errorMessage);
+            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? ct::i18n::tr("Bad-pixel detection failed") : out.errorMessage);
             return;
         }
         auto payload = std::static_pointer_cast<DefectDetectPayload>(out.payload);
@@ -835,14 +836,14 @@ void CalibrationDialog::runDefectAutoDetect() {
         guard->previewOverlayCheck_->setChecked(true);
         guard->updateDefectOverlayOnCanvas();
         guard->statusLabel_->setText(
-            QStringLiteral("坏点检测完成：检出 %1 个坏点，%2 坏行，%3 坏列")
+            ct::i18n::tr("Bad-pixel detection complete: %1 bad pixels, %2 bad rows, %3 bad cols")
                 .arg(payload->defectCount).arg(payload->badRows).arg(payload->badCols));
         if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
     };
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
     if (handle.valid()) {
         *taskIdBox = onTaskBegin
-                         ? onTaskBegin(QStringLiteral("自动检测坏点"), -1, [handle]() {
+                         ? onTaskBegin(ct::i18n::tr("Auto-Detect Bad Pixels"), -1, [handle]() {
                                imaging::ImageProcessingRuntime::instance().cancelJob(handle);
                            })
                          : 0;
@@ -875,7 +876,7 @@ void CalibrationDialog::updateDefectOverlayOnCanvas() {
 void CalibrationDialog::runOfflineCalibration(bool dark, bool flat, bool defect) {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!win || !win->hasImage()) {
-        statusLabel_->setText(QStringLiteral("请先打开或选中一幅目标图像窗口"));
+        statusLabel_->setText(ct::i18n::tr("Please open or select a target image window first"));
         return;
     }
     auto maps = proc::CalibrationWorkspace::instance().maps();
@@ -884,15 +885,15 @@ void CalibrationDialog::runOfflineCalibration(bool dark, bool flat, bool defect)
     }
     const cv::Size targetSz(win->canvas()->imageSize().width(), win->canvas()->imageSize().height());
     if (dark && !flat && (!maps.hasDark() || maps.darkMap32F.size() != targetSz)) {
-        statusLabel_->setText(QStringLiteral("缺少与当前图像同尺寸的暗场参考图"));
+        statusLabel_->setText(ct::i18n::tr("Missing same-size dark reference for the active image"));
         return;
     }
     if (flat && (!maps.hasFlat() || maps.gainMap32F.size() != targetSz)) {
-        statusLabel_->setText(QStringLiteral("缺少与当前图像同尺寸的平场参考图"));
+        statusLabel_->setText(ct::i18n::tr("Missing same-size flat reference for the active image"));
         return;
     }
     if (defect && !dark && !flat && (!maps.hasDefectMap() || maps.defectMask8U.size() != targetSz)) {
-        statusLabel_->setText(QStringLiteral("缺少与当前图像同尺寸的坏点图（请先点击自动检测或导入 BPM）"));
+        statusLabel_->setText(ct::i18n::tr("Missing same-size bad-pixel map (run Auto-Detect or import a BPM first)"));
         return;
     }
 
@@ -903,10 +904,10 @@ void CalibrationDialog::runOfflineCalibration(bool dark, bool flat, bool defect)
     opts.defectRepairMode = static_cast<proc::DefectRepairMode>(repairModeCombo_->currentData().toInt());
 
     QStringList names;
-    if (opts.enableDark) names << QStringLiteral("暗场");
-    if (opts.enableFlat) names << QStringLiteral("平场");
-    if (opts.enableDefect) names << QStringLiteral("坏点");
-    const QString title = names.join(QStringLiteral("+")) + QStringLiteral("校正");
+    if (opts.enableDark) names << ct::i18n::tr("Offset");
+    if (opts.enableFlat) names << ct::i18n::tr("Flat");
+    if (opts.enableDefect) names << ct::i18n::tr("Defect");
+    const QString title = names.join(QStringLiteral("+")) + ct::i18n::tr("Correction");
 
     QPointer<CalibrationDialog> guard(this);
     (void)win->applyCustomTaskAsync(
@@ -920,7 +921,7 @@ void CalibrationDialog::runOfflineCalibration(bool dark, bool flat, bool defect)
             r.outputMat = std::move(out);
             r.outputImage = proc::cvMatToQImageCopy(r.outputMat);
             r.ok = !r.outputMat.empty();
-            r.summary = title + QStringLiteral("完成");
+            r.summary = title + ct::i18n::tr("Complete");
             return r;
         },
         true,
@@ -950,17 +951,17 @@ void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
             }
         }
         if (memFrames.size() < 2) {
-            statusLabel_->setText(QStringLiteral("有效同尺寸图像不足 2 帧"));
+            statusLabel_->setText(ct::i18n::tr("Fewer than 2 valid same-size images available"));
             return;
         }
     } else {
         filePaths = QFileDialog::getOpenFileNames(
-            this, QStringLiteral("选择多帧同尺寸图像执行平均"),
+            this, ct::i18n::tr("Select Same-Size Images for Frame Averaging"),
             AppSettings::instance().calibrationDirectory().isEmpty()
                 ? AppSettings::instance().lastImageDirectory() : AppSettings::instance().calibrationDirectory(),
             io::openImageDialogFilter());
         if (filePaths.size() < 2) {
-            statusLabel_->setText(QStringLiteral("请至少选择 2 幅图像"));
+            statusLabel_->setText(ct::i18n::tr("Please select at least 2 images"));
             return;
         }
     }
@@ -968,7 +969,7 @@ void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
     proc::FrameAverageOptions opts;
     opts.mode = static_cast<proc::FrameAverageMode>(avgModeCombo_->currentData().toInt());
     const bool openNewWin = avgOpenNewWinCheck_->isChecked();
-    statusLabel_->setText(QStringLiteral("正在后台执行多帧平均…"));
+    statusLabel_->setText(ct::i18n::tr("Computing multi-frame average in background..."));
 
     struct FrameAvgPayload {
         proc::FilterExecutionResult res;
@@ -1011,7 +1012,7 @@ void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
         }
         if (frames.size() < 2) {
             out.ok = false;
-            out.errorMessage = QStringLiteral("有效同尺寸图像不足 2 帧");
+            out.errorMessage = ct::i18n::tr("Fewer than 2 valid same-size images available");
             return;
         }
         auto payload = std::make_shared<FrameAvgPayload>();
@@ -1029,7 +1030,7 @@ void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
         guard->activeCalibTaskIds_.removeAll(*taskIdBox);
         if (out.canceled) return;
         if (!out.ok || !out.payload) {
-            const QString msg = out.errorMessage.isEmpty() ? QStringLiteral("多帧平均失败") : out.errorMessage;
+            const QString msg = out.errorMessage.isEmpty() ? ct::i18n::tr("Multi-frame averaging failed") : out.errorMessage;
             guard->statusLabel_->setText(msg);
             if (guard->onStatusFeedback) guard->onStatusFeedback(msg, true);
             return;
@@ -1037,16 +1038,16 @@ void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
         auto payload = std::static_pointer_cast<FrameAvgPayload>(out.payload);
         if (openNewWin && guard->createWindowCb_) {
             guard->createWindowCb_(payload->res.outputImage,
-                                   QStringLiteral("多帧平均 (%1帧)").arg(payload->frameCount),
+                                   ct::i18n::tr("Frame Average (%1 frames)").arg(payload->frameCount),
                                    payload->res.summary);
         } else if (auto *win = guard->activeWindowGetter_ ? guard->activeWindowGetter_() : nullptr) {
             if (win->hasImage()) {
                 win->commitExternalResultUndoable(payload->res.outputImage,
-                                                  QStringLiteral("多帧平均"),
+                                                  ct::i18n::tr("Frame Average"),
                                                   payload->res.summary);
             } else {
                 win->openInMemoryImage(payload->res.outputImage,
-                                       QStringLiteral("多帧平均"),
+                                       ct::i18n::tr("Frame Average"),
                                        payload->res.summary);
             }
         }
@@ -1056,7 +1057,7 @@ void CalibrationDialog::runOfflineFrameAverage(bool fromOpenWindows) {
     const auto handle = imaging::ImageProcessingRuntime::instance().submit(std::move(sub));
     if (handle.valid()) {
         *taskIdBox = onTaskBegin
-                         ? onTaskBegin(QStringLiteral("离线多帧平均"), 5, [handle]() {
+                         ? onTaskBegin(ct::i18n::tr("Offline Frame Average"), 5, [handle]() {
                                imaging::ImageProcessingRuntime::instance().cancelJob(handle);
                            })
                          : 0;
@@ -1074,7 +1075,7 @@ void CalibrationDialog::pushLiveOptionsToActiveWindow() {
     opts.defectRepairMode = static_cast<proc::DefectRepairMode>(repairModeCombo_->currentData().toInt());
     win->setLiveCalibrationOptions(opts);
     win->setLiveSlidingAverage(liveSlideAvgCheck_->isChecked(), liveSlideWinSpin_->value());
-    statusLabel_->setText(QStringLiteral("已更新当前窗口实时预览管线配置（原始采集落盘数据不受影响）"));
+    statusLabel_->setText(ct::i18n::tr("Updated live preview pipeline for active window (raw saved acquisition data unaffected)"));
 }
 
 // ============================================================================
@@ -1127,7 +1128,7 @@ protected:
 
         if (spectrum_.isNull()) {
             p.setPen(tok.secondaryText);
-            p.drawText(r, Qt::AlignCenter, QStringLiteral("无活动图像频谱"));
+            p.drawText(r, Qt::AlignCenter, ct::i18n::tr("No active image spectrum"));
             return;
         }
         p.drawImage(r, spectrum_);
@@ -1221,16 +1222,16 @@ FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget 
     : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("FftFilterDialog"));
-    setWindowTitle(QStringLiteral("FFT 频域滤波"));
+    setWindowTitle(ct::i18n::tr("FFT Frequency Filter"));
     setMinimumSize(360, 320);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
 
     auto *headRow = new QHBoxLayout;
-    auto *title = new QLabel(QStringLiteral("2D 傅里叶频域滤波"), this);
+    auto *title = new QLabel(ct::i18n::tr("2D Fourier Frequency Filter"), this);
     title->setObjectName(QStringLiteral("PanelTitle"));
-    targetWindowLabel_ = new QLabel(QStringLiteral("无活动图像"), this);
+    targetWindowLabel_ = new QLabel(ct::i18n::tr("No active image"), this);
     targetWindowLabel_->setObjectName(QStringLiteral("PanelBadge"));
     headRow->addWidget(title, 1);
     headRow->addWidget(targetWindowLabel_);
@@ -1246,13 +1247,13 @@ FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget 
     ui::bindStandardLayout(specLay, false);
     spectrumWidget_ = new FftSpectrumWidget(specCard);
     notchSummaryLabel_ = new QLabel(
-        QStringLiteral("左键添加对称陷波点 · 右键移除"), specCard);
+        ct::i18n::tr("Left-click to add conjugate notch pair · Right-click to remove"), specCard);
     notchSummaryLabel_->setObjectName(QStringLiteral("PanelNote"));
     notchSummaryLabel_->setWordWrap(true);
     auto *specBtnRow = new QHBoxLayout;
-    auto *refreshSpecBtn = new QPushButton(QStringLiteral("刷新频谱"), specCard);
+    auto *refreshSpecBtn = new QPushButton(ct::i18n::tr("Refresh Spectrum"), specCard);
     refreshSpecBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *clearNotchBtn = new QPushButton(QStringLiteral("清空陷波点"), specCard);
+    auto *clearNotchBtn = new QPushButton(ct::i18n::tr("Clear Notches"), specCard);
     clearNotchBtn->setProperty("variant", QStringLiteral("secondary"));
     specBtnRow->addWidget(refreshSpecBtn);
     specBtnRow->addWidget(clearNotchBtn);
@@ -1269,75 +1270,75 @@ FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget 
     ui::bindStandardLayout(pf, false);
 
     typeCombo_ = new QComboBox(paramCard);
-    typeCombo_->addItem(QStringLiteral("低通滤波 (Lowpass)"), static_cast<int>(proc::FftFilterType::Lowpass));
-    typeCombo_->addItem(QStringLiteral("高通滤波 (Highpass)"), static_cast<int>(proc::FftFilterType::Highpass));
-    typeCombo_->addItem(QStringLiteral("带通滤波 (Bandpass)"), static_cast<int>(proc::FftFilterType::Bandpass));
-    typeCombo_->addItem(QStringLiteral("带阻滤波 (Bandstop)"), static_cast<int>(proc::FftFilterType::Bandstop));
-    typeCombo_->addItem(QStringLiteral("仅陷波去条纹 (Notch)"), static_cast<int>(proc::FftFilterType::NotchOnly));
-    pf->addRow(QStringLiteral("滤波类型："), typeCombo_);
+    typeCombo_->addItem(ct::i18n::tr("Lowpass Filter"), static_cast<int>(proc::FftFilterType::Lowpass));
+    typeCombo_->addItem(ct::i18n::tr("Highpass Filter"), static_cast<int>(proc::FftFilterType::Highpass));
+    typeCombo_->addItem(ct::i18n::tr("Bandpass Filter"), static_cast<int>(proc::FftFilterType::Bandpass));
+    typeCombo_->addItem(ct::i18n::tr("Bandstop Filter"), static_cast<int>(proc::FftFilterType::Bandstop));
+    typeCombo_->addItem(ct::i18n::tr("Notch Only (Destripe)"), static_cast<int>(proc::FftFilterType::NotchOnly));
+    pf->addRow(ct::i18n::tr("Filter Type:"), typeCombo_);
 
     profileCombo_ = new QComboBox(paramCard);
-    profileCombo_->addItem(QStringLiteral("巴特沃斯 (Butterworth)"), static_cast<int>(proc::FftFilterProfile::Butterworth));
-    profileCombo_->addItem(QStringLiteral("高斯 (Gaussian)"), static_cast<int>(proc::FftFilterProfile::Gaussian));
-    profileCombo_->addItem(QStringLiteral("理想 (Ideal)"), static_cast<int>(proc::FftFilterProfile::Ideal));
-    pf->addRow(QStringLiteral("滚降特性："), profileCombo_);
+    profileCombo_->addItem(ct::i18n::tr("Butterworth"), static_cast<int>(proc::FftFilterProfile::Butterworth));
+    profileCombo_->addItem(ct::i18n::tr("Gaussian"), static_cast<int>(proc::FftFilterProfile::Gaussian));
+    profileCombo_->addItem(ct::i18n::tr("Ideal"), static_cast<int>(proc::FftFilterProfile::Ideal));
+    pf->addRow(ct::i18n::tr("Rolloff Response:"), profileCombo_);
 
     d0Spin_ = new QDoubleSpinBox(paramCard);
     d0Spin_->setRange(0.01, 0.90);
     d0Spin_->setSingleStep(0.02);
     d0Spin_->setDecimals(3);
     d0Spin_->setValue(0.25);
-    pf->addRow(QStringLiteral("截止频率 D0："), d0Spin_);
+    pf->addRow(ct::i18n::tr("Cutoff Frequency D0:"), d0Spin_);
 
     d1Spin_ = new QDoubleSpinBox(paramCard);
     d1Spin_->setRange(0.02, 0.98);
     d1Spin_->setSingleStep(0.02);
     d1Spin_->setDecimals(3);
     d1Spin_->setValue(0.45);
-    pf->addRow(QStringLiteral("上截止频率 D1："), d1Spin_);
+    pf->addRow(ct::i18n::tr("Upper Cutoff D1:"), d1Spin_);
 
     orderSpin_ = new QSpinBox(paramCard);
     orderSpin_->setRange(1, 8);
     orderSpin_->setValue(2);
-    pf->addRow(QStringLiteral("巴特沃斯阶数："), orderSpin_);
+    pf->addRow(ct::i18n::tr("Butterworth Order:"), orderSpin_);
 
     notchRadiusSpin_ = new QDoubleSpinBox(paramCard);
     notchRadiusSpin_->setRange(0.005, 0.20);
     notchRadiusSpin_->setSingleStep(0.005);
     notchRadiusSpin_->setDecimals(3);
     notchRadiusSpin_->setValue(0.035);
-    pf->addRow(QStringLiteral("陷波半径："), notchRadiusSpin_);
+    pf->addRow(ct::i18n::tr("Notch Radius:"), notchRadiusSpin_);
 
-    preserveDcCheck_ = new QCheckBox(QStringLiteral("保留直流分量 (DC)"), paramCard);
+    preserveDcCheck_ = new QCheckBox(ct::i18n::tr("Preserve DC component"), paramCard);
     preserveDcCheck_->setChecked(true);
     pf->addRow(preserveDcCheck_);
 
-    logScaleCheck_ = new QCheckBox(QStringLiteral("对数频谱显示 (Log)"), paramCard);
+    logScaleCheck_ = new QCheckBox(ct::i18n::tr("Log magnitude spectrum"), paramCard);
     logScaleCheck_->setObjectName(QStringLiteral("FftLogScaleCheck"));
     logScaleCheck_->setChecked(AppSettings::instance().fftLogScaleDefault());
     pf->addRow(logScaleCheck_);
 
-    applyOnRawCheck_ = new QCheckBox(QStringLiteral("基于原始图像执行"), paramCard);
+    applyOnRawCheck_ = new QCheckBox(ct::i18n::tr("Apply on original image"), paramCard);
     applyOnRawCheck_->setChecked(AppSettings::instance().defaultApplyOnRaw());
     pf->addRow(applyOnRawCheck_);
     bodyRow->addWidget(paramCard);
     root->addLayout(bodyRow, 1);
 
-    resultLabel_ = new QLabel(QStringLiteral("就绪"), this);
+    resultLabel_ = new QLabel(ct::i18n::tr("Ready"), this);
     resultLabel_->setObjectName(QStringLiteral("PanelNote"));
     root->addWidget(resultLabel_);
 
     auto *btnRow = new QHBoxLayout;
-    applyBtn_ = new QPushButton(QStringLiteral("执行 FFT 频域滤波"), this);
+    applyBtn_ = new QPushButton(ct::i18n::tr("Apply FFT Filter"), this);
     applyBtn_->setProperty("variant", QStringLiteral("primary"));
-    cancelBtn_ = new QPushButton(QStringLiteral("取消"), this);
+    cancelBtn_ = new QPushButton(ct::i18n::tr("Cancel"), this);
     cancelBtn_->setProperty("variant", QStringLiteral("secondary"));
-    compareBtn_ = new QPushButton(QStringLiteral("原图对比"), this);
+    compareBtn_ = new QPushButton(ct::i18n::tr("Compare Original"), this);
     compareBtn_->setProperty("variant", QStringLiteral("secondary"));
     compareBtn_->setCheckable(true);
-    undoBtn_ = new QPushButton(QStringLiteral("撤销"), this);
+    undoBtn_ = new QPushButton(ct::i18n::tr("Undo"), this);
     undoBtn_->setProperty("variant", QStringLiteral("secondary"));
-    redoBtn_ = new QPushButton(QStringLiteral("重做"), this);
+    redoBtn_ = new QPushButton(ct::i18n::tr("Redo"), this);
     redoBtn_->setProperty("variant", QStringLiteral("secondary"));
     btnRow->addWidget(applyBtn_, 1);
     btnRow->addWidget(cancelBtn_);
@@ -1372,7 +1373,7 @@ FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget 
     connect(clearNotchBtn, &QPushButton::clicked, this, [this]() { spectrumWidget_->clearNotches(); });
     spectrumWidget_->onNotchesChanged = [this]() {
         notchSummaryLabel_->setText(
-            QStringLiteral("已选 %1 对共轭对称陷波点（左键频谱添加 · 右键移除）")
+            ct::i18n::tr("%1 conjugate notch pairs selected (Left-click spectrum to add · Right-click to remove)")
                 .arg(spectrumWidget_->notches().size()));
     };
 
@@ -1401,7 +1402,7 @@ FftFilterDialog::FftFilterDialog(ActiveWindowGetter activeWindowGetter, QWidget 
 void FftFilterDialog::syncActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!win || !win->hasImage()) {
-        targetWindowLabel_->setText(QStringLiteral("无活动图像"));
+        targetWindowLabel_->setText(ct::i18n::tr("No active image"));
         spectrumWidget_->setSpectrumImage({});
         lastSpectrumSourceKey_.clear();
     } else {
@@ -1466,11 +1467,11 @@ proc::FftFilterOptions FftFilterDialog::collectOptions() const {
 void FftFilterDialog::runFftFilter() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!win || !win->hasImage()) {
-        resultLabel_->setText(QStringLiteral("请先打开或选中一幅图像窗口"));
+        resultLabel_->setText(ct::i18n::tr("Open or select an image window first"));
         return;
     }
     const auto opts = collectOptions();
-    resultLabel_->setText(QStringLiteral("正在执行 FFT 频域滤波…"));
+    resultLabel_->setText(ct::i18n::tr("Running FFT frequency filter..."));
     QPointer<FftFilterDialog> guard(this);
     (void)win->applyCustomTaskAsync(
         [opts](const cv::Mat &in, const proc::FilterExecutionContext &ctx) {
@@ -1486,7 +1487,7 @@ void FftFilterDialog::runFftFilter() {
             }
             guard->syncButtons();
         },
-        QStringLiteral("FFT 频域滤波"));
+        ct::i18n::tr("FFT Frequency Filter"));
     syncButtons();
 }
 

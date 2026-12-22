@@ -1,4 +1,5 @@
 #include "ui/dialogs/AdvancedImageDialogs.h"
+#include "i18n/TranslatorLoader.h"
 
 #include "AppSettings.h"
 #include "imaging/ImageProcessingRuntime.h"
@@ -53,7 +54,7 @@ bool editStepParametersModal(const proc::IImageFilterAlgorithm &algo,
                              QWidget *parent) {
     if (!params) return false;
     QDialog dlg(parent);
-    dlg.setWindowTitle(QStringLiteral("编辑步骤参数 · %1").arg(algo.displayName()));
+    dlg.setWindowTitle(ct::i18n::tr("Edit Step Parameters · %1").arg(ct::i18n::trDynamic(algo.displayName())));
     dlg.setMinimumWidth(340);
     auto *lay = new QVBoxLayout(&dlg);
     ui::bindStandardLayout(lay);
@@ -69,7 +70,7 @@ bool editStepParametersModal(const proc::IImageFilterAlgorithm &algo,
             auto *s = new QSpinBox(&dlg);
             s->setRange(static_cast<int>(desc.minValue), static_cast<int>(desc.maxValue));
             s->setSingleStep(std::max(1, static_cast<int>(desc.step)));
-            if (!desc.unit.isEmpty()) s->setSuffix(QStringLiteral(" ") + desc.unit);
+            if (!desc.unit.isEmpty()) s->setSuffix(QStringLiteral(" ") + ct::i18n::trDynamic(desc.unit));
             s->setValue(val.toInt());
             ed = s;
             break;
@@ -79,13 +80,13 @@ bool editStepParametersModal(const proc::IImageFilterAlgorithm &algo,
             ds->setDecimals(desc.decimals);
             ds->setRange(desc.minValue, desc.maxValue);
             ds->setSingleStep(desc.step);
-            if (!desc.unit.isEmpty()) ds->setSuffix(QStringLiteral(" ") + desc.unit);
+            if (!desc.unit.isEmpty()) ds->setSuffix(QStringLiteral(" ") + ct::i18n::trDynamic(desc.unit));
             ds->setValue(val.toDouble());
             ed = ds;
             break;
         }
         case proc::ParameterKind::Bool: {
-            auto *chk = new QCheckBox(QStringLiteral("启用"), &dlg);
+            auto *chk = new QCheckBox(ct::i18n::tr("Enable"), &dlg);
             chk->setChecked(val.toBool());
             ed = chk;
             break;
@@ -93,7 +94,7 @@ bool editStepParametersModal(const proc::IImageFilterAlgorithm &algo,
         case proc::ParameterKind::Enum: {
             auto *cb = new QComboBox(&dlg);
             for (int i = 0; i < desc.enumLabels.size(); ++i) {
-                cb->addItem(desc.enumLabels[i],
+                cb->addItem(ct::i18n::trDynamic(desc.enumLabels[i]),
                             i < desc.enumValues.size() ? desc.enumValues[i] : desc.enumLabels[i]);
             }
             const int idx = cb->findData(val.toString());
@@ -108,9 +109,9 @@ bool editStepParametersModal(const proc::IImageFilterAlgorithm &algo,
         }
         }
         if (ed) {
-            ed->setToolTip(desc.tooltip);
+            ed->setToolTip(ct::i18n::trDynamic(desc.tooltip));
             editors.insert(desc.key, ed);
-            form->addRow(desc.label + QStringLiteral("："), ed);
+            form->addRow(ct::i18n::trDynamic(desc.label) + QStringLiteral(":"), ed);
         }
     }
     lay->addLayout(form);
@@ -154,16 +155,16 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("PresetRecipeDialog"));
-    setWindowTitle(QStringLiteral("预设配方"));
+    setWindowTitle(ct::i18n::tr("Preset Recipes"));
     setMinimumSize(420, 340);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
 
     auto *headRow = new QHBoxLayout;
-    auto *title = new QLabel(QStringLiteral("多步处理配方（版本化 JSON 预设）"), this);
+    auto *title = new QLabel(ct::i18n::tr("Multi-Step Processing Recipes (Versioned JSON Presets)"), this);
     title->setObjectName(QStringLiteral("PanelTitle"));
-    targetWindowLabel_ = new QLabel(QStringLiteral("无活动图像"), this);
+    targetWindowLabel_ = new QLabel(ct::i18n::tr("No active image"), this);
     targetWindowLabel_->setObjectName(QStringLiteral("PanelBadge"));
     headRow->addWidget(title, 1);
     headRow->addWidget(targetWindowLabel_);
@@ -180,22 +181,22 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     auto *leftLay = new QVBoxLayout(leftCard);
     ui::bindStandardLayout(leftLay, false);
     recipeList_ = new QListWidget(leftCard);
-    leftLay->addWidget(new QLabel(QStringLiteral("已保存配方："), leftCard));
+    leftLay->addWidget(new QLabel(ct::i18n::tr("Saved Recipes:"), leftCard));
     leftLay->addWidget(recipeList_, 1);
 
     auto *listBtns1 = new QHBoxLayout;
-    auto *newBtn = new QPushButton(QStringLiteral("新建"), leftCard);
+    auto *newBtn = new QPushButton(ct::i18n::tr("New"), leftCard);
     newBtn->setProperty("variant", QStringLiteral("secondary"));
-    deleteRecipeBtn_ = new QPushButton(QStringLiteral("删除"), leftCard);
+    deleteRecipeBtn_ = new QPushButton(ct::i18n::tr("Delete"), leftCard);
     deleteRecipeBtn_->setProperty("variant", QStringLiteral("secondary"));
     listBtns1->addWidget(newBtn);
     listBtns1->addWidget(deleteRecipeBtn_);
     leftLay->addLayout(listBtns1);
 
     auto *listBtns2 = new QHBoxLayout;
-    auto *importBtn = new QPushButton(QStringLiteral("导入 JSON…"), leftCard);
+    auto *importBtn = new QPushButton(ct::i18n::tr("Import JSON..."), leftCard);
     importBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *exportBtn = new QPushButton(QStringLiteral("导出 JSON…"), leftCard);
+    auto *exportBtn = new QPushButton(ct::i18n::tr("Export JSON..."), leftCard);
     exportBtn->setProperty("variant", QStringLiteral("secondary"));
     listBtns2->addWidget(importBtn);
     listBtns2->addWidget(exportBtn);
@@ -212,12 +213,12 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     metaForm->setSpacing(6);
     nameEdit_ = new QLineEdit(rightCard);
     descEdit_ = new QLineEdit(rightCard);
-    metaForm->addRow(QStringLiteral("配方名称："), nameEdit_);
-    metaForm->addRow(QStringLiteral("说明备注："), descEdit_);
+    metaForm->addRow(ct::i18n::tr("Recipe Name:"), nameEdit_);
+    metaForm->addRow(ct::i18n::tr("Description:"), descEdit_);
     rightLay->addLayout(metaForm);
 
     stepsTable_ = ui::createStandardTable(
-        {QStringLiteral("启用"), QStringLiteral("步骤算法"), QStringLiteral("参数摘要")}, rightCard);
+        {ct::i18n::tr("Enable"), ct::i18n::tr("Step Algorithm"), ct::i18n::tr("Parameter Summary")}, rightCard);
     stepsTable_->setColumnWidth(0, 48);
     stepsTable_->setColumnWidth(1, 130);
     stepsTable_->horizontalHeader()->setStretchLastSection(true);
@@ -227,17 +228,17 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     addAlgoCombo_ = new QComboBox(rightCard);
     for (const auto &algo : proc::ImageFilterRegistry::instance().all()) {
         if (!algo || algo->isTemporalMultiFrame()) continue;
-        addAlgoCombo_->addItem(algo->displayName(), algo->id());
+        addAlgoCombo_->addItem(ct::i18n::trDynamic(algo->displayName()), algo->id());
     }
-    auto *addStepBtn = new QPushButton(QStringLiteral("添加步骤"), rightCard);
+    auto *addStepBtn = new QPushButton(ct::i18n::tr("Add Step"), rightCard);
     addStepBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *editStepBtn = new QPushButton(QStringLiteral("编辑参数"), rightCard);
+    auto *editStepBtn = new QPushButton(ct::i18n::tr("Edit Parameters"), rightCard);
     editStepBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *upBtn = new QPushButton(QStringLiteral("上移"), rightCard);
+    auto *upBtn = new QPushButton(ct::i18n::tr("Move Up"), rightCard);
     upBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *downBtn = new QPushButton(QStringLiteral("下移"), rightCard);
+    auto *downBtn = new QPushButton(ct::i18n::tr("Move Down"), rightCard);
     downBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *rmStepBtn = new QPushButton(QStringLiteral("移除"), rightCard);
+    auto *rmStepBtn = new QPushButton(ct::i18n::tr("Remove"), rightCard);
     rmStepBtn->setProperty("variant", QStringLiteral("secondary"));
     stepAddRow->addWidget(addAlgoCombo_, 1);
     stepAddRow->addWidget(addStepBtn);
@@ -249,15 +250,15 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
 
     // Optional end-of-recipe display mapping
     auto *dispRow = new QHBoxLayout;
-    applyDisplayCheck_ = new QCheckBox(QStringLiteral("末尾应用显示预设："), rightCard);
-    autoWlCheck_ = new QCheckBox(QStringLiteral("百分位自动窗"), rightCard);
+    applyDisplayCheck_ = new QCheckBox(ct::i18n::tr("Apply Display Preset After:"), rightCard);
+    autoWlCheck_ = new QCheckBox(ct::i18n::tr("Percentile Auto W/L"), rightCard);
     autoWlCheck_->setChecked(true);
     gammaSpin_ = new QDoubleSpinBox(rightCard);
     gammaSpin_->setRange(0.10, 5.00);
     gammaSpin_->setSingleStep(0.1);
     gammaSpin_->setValue(1.00);
     gammaSpin_->setPrefix(QStringLiteral("γ "));
-    invertCheck_ = new QCheckBox(QStringLiteral("反相"), rightCard);
+    invertCheck_ = new QCheckBox(ct::i18n::tr("Invert"), rightCard);
     dispRow->addWidget(applyDisplayCheck_);
     dispRow->addWidget(autoWlCheck_);
     dispRow->addWidget(gammaSpin_);
@@ -268,18 +269,18 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     splitRow->addWidget(rightCard, 1);
     root->addLayout(splitRow, 1);
 
-    statusLabel_ = new QLabel(QStringLiteral("就绪"), this);
+    statusLabel_ = new QLabel(ct::i18n::tr("Ready"), this);
     statusLabel_->setObjectName(QStringLiteral("PanelNote"));
     root->addWidget(statusLabel_);
 
     auto *actRow = new QHBoxLayout;
-    applyOnRawCheck_ = new QCheckBox(QStringLiteral("基于原始图像执行"), this);
+    applyOnRawCheck_ = new QCheckBox(ct::i18n::tr("Apply on original image"), this);
     applyOnRawCheck_->setChecked(true);
-    auto *saveBtn = new QPushButton(QStringLiteral("保存配方"), this);
+    auto *saveBtn = new QPushButton(ct::i18n::tr("Save Recipe"), this);
     saveBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *batchBtn = new QPushButton(QStringLiteral("批量处理磁盘文件…"), this);
+    auto *batchBtn = new QPushButton(ct::i18n::tr("Batch Process Disk Files..."), this);
     batchBtn->setProperty("variant", QStringLiteral("secondary"));
-    runBtn_ = new QPushButton(QStringLiteral("一键应用至当前图像"), this);
+    runBtn_ = new QPushButton(ct::i18n::tr("Apply Recipe to Active Image"), this);
     runBtn_->setProperty("variant", QStringLiteral("primary"));
     actRow->addWidget(applyOnRawCheck_);
     actRow->addStretch(1);
@@ -299,8 +300,8 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     });
     connect(newBtn, &QPushButton::clicked, this, [this]() {
         proc::ProcessingRecipePreset blank;
-        blank.name = QStringLiteral("自定义处理配方");
-        blank.description = QStringLiteral("顺序执行多步图像处理");
+        blank.name = ct::i18n::tr("Custom Processing Recipe");
+        blank.description = ct::i18n::tr("Execute multi-step image processing sequentially");
         loadRecipeIntoEditor(blank);
         recipeList_->clearSelection();
     });
@@ -315,12 +316,12 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
             if (!existing.builtIn && existing.id != r.id &&
                 existing.name.compare(r.name, Qt::CaseInsensitive) == 0) {
                 const auto ans = QMessageBox::question(
-                    this, QStringLiteral("配方名称已存在"),
-                    QStringLiteral("已存在同名用户配方「%1」，是否覆盖已有配方？\n选择「否」将保留原配方并中止保存。")
+                    this, ct::i18n::tr("Recipe Name Already Exists"),
+                    ct::i18n::tr("A user recipe named \"%1\" already exists. Overwrite it?\nChoose No to keep the existing recipe and cancel saving.")
                         .arg(r.name),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
                 if (ans != QMessageBox::Yes) {
-                    statusLabel_->setText(QStringLiteral("已取消保存，请修改配方名称后重试"));
+                    statusLabel_->setText(ct::i18n::tr("Save canceled; rename the recipe and try again"));
                     return;
                 }
                 r.id = existing.id;
@@ -330,7 +331,7 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
         QString err;
         if (proc::ProcessingPresetStore::instance().saveRecipe(r, &err)) {
             reloadRecipeList(r.id);
-            statusLabel_->setText(QStringLiteral("已保存配方「%1」").arg(r.name));
+            statusLabel_->setText(ct::i18n::tr("Saved recipe \"%1\"").arg(r.name));
             if (onStatusFeedback) onStatusFeedback(statusLabel_->text(), false);
         } else {
             statusLabel_->setText(err);
@@ -341,21 +342,21 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
         QString err;
         if (proc::ProcessingPresetStore::instance().deleteRecipe(editingRecipe_.id, &err)) {
             reloadRecipeList();
-            statusLabel_->setText(QStringLiteral("已删除用户配方"));
+            statusLabel_->setText(ct::i18n::tr("Deleted user recipe"));
         } else {
             statusLabel_->setText(err);
         }
     });
     connect(importBtn, &QPushButton::clicked, this, [this]() {
         const QString path = QFileDialog::getOpenFileName(
-            this, QStringLiteral("导入处理配方 JSON"),
+            this, ct::i18n::tr("Import Processing Recipe JSON"),
             AppSettings::instance().lastImageDirectory(), QStringLiteral("JSON (*.json)"));
         if (path.isEmpty()) return;
         proc::ProcessingRecipePreset imported;
         QString err;
         if (proc::ProcessingPresetStore::instance().importRecipeFromFile(path, &imported, &err)) {
             reloadRecipeList(imported.id);
-            statusLabel_->setText(QStringLiteral("已导入配方「%1」").arg(imported.name));
+            statusLabel_->setText(ct::i18n::tr("Imported recipe \"%1\"").arg(imported.name));
         } else {
             statusLabel_->setText(err);
             if (onStatusFeedback) onStatusFeedback(err, true);
@@ -364,12 +365,12 @@ PresetRecipeDialog::PresetRecipeDialog(ActiveWindowGetter activeWindowGetter, QW
     connect(exportBtn, &QPushButton::clicked, this, [this]() {
         const auto r = collectRecipeFromEditor();
         const QString path = QFileDialog::getSaveFileName(
-            this, QStringLiteral("导出处理配方 JSON"),
+            this, ct::i18n::tr("Export Processing Recipe JSON"),
             r.name + QStringLiteral(".json"), QStringLiteral("JSON (*.json)"));
         if (path.isEmpty()) return;
         QString err;
         if (proc::ProcessingPresetStore::instance().exportRecipeToFile(r, path, &err)) {
-            statusLabel_->setText(QStringLiteral("已导出配方至 %1").arg(path));
+            statusLabel_->setText(ct::i18n::tr("Exported recipe to %1").arg(path));
         } else {
             statusLabel_->setText(err);
         }
@@ -436,7 +437,7 @@ PresetRecipeDialog::~PresetRecipeDialog() {
 
 void PresetRecipeDialog::syncActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
-    targetWindowLabel_->setText(win ? win->displayTitle() : QStringLiteral("无活动图像"));
+    targetWindowLabel_->setText(win ? win->displayTitle() : ct::i18n::tr("No active image"));
     runBtn_->setEnabled(win && win->hasImage() && !win->isFilterRunning());
 }
 
@@ -447,7 +448,7 @@ void PresetRecipeDialog::reloadRecipeList(const QString &selectId) {
     int selRow = 0;
     for (int i = 0; i < static_cast<int>(all.size()); ++i) {
         const auto &r = all[static_cast<std::size_t>(i)];
-        const QString lbl = r.builtIn ? (r.name + QStringLiteral(" [内置]")) : r.name;
+        const QString lbl = r.builtIn ? (r.name + ct::i18n::tr(" [Built-in]")) : r.name;
         auto *item = new QListWidgetItem(lbl, recipeList_);
         item->setData(Qt::UserRole, r.id);
         if (!selectId.isEmpty() && r.id == selectId) selRow = i;
@@ -475,7 +476,7 @@ void PresetRecipeDialog::loadRecipeIntoEditor(const proc::ProcessingRecipePreset
 proc::ProcessingRecipePreset PresetRecipeDialog::collectRecipeFromEditor() const {
     proc::ProcessingRecipePreset r = editingRecipe_;
     r.name = nameEdit_->text().trimmed();
-    if (r.name.isEmpty()) r.name = QStringLiteral("未命名配方");
+    if (r.name.isEmpty()) r.name = ct::i18n::tr("Untitled Recipe");
     r.description = descEdit_->text().trimmed();
     for (int i = 0; i < stepsTable_->rowCount() && i < static_cast<int>(r.steps.size()); ++i) {
         if (auto *it = stepsTable_->item(i, 0)) {
@@ -498,7 +499,7 @@ void PresetRecipeDialog::refreshStepsTable() {
         chkItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
         chkItem->setCheckState(st.enabled ? Qt::Checked : Qt::Unchecked);
         stepsTable_->setItem(i, 0, chkItem);
-        stepsTable_->setItem(i, 1, ui::makeReadOnlyItem(st.displayName));
+        stepsTable_->setItem(i, 1, ui::makeReadOnlyItem(ct::i18n::trDynamic(st.displayName)));
         stepsTable_->setItem(i, 2, ui::makeReadOnlyItem(summarizeParamMap(st.params)));
     }
 }
@@ -518,11 +519,11 @@ void PresetRecipeDialog::editSelectedStepParams() {
 void PresetRecipeDialog::applyCurrentRecipeToActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!win || !win->hasImage()) {
-        statusLabel_->setText(QStringLiteral("请先打开或选中一幅图像窗口"));
+        statusLabel_->setText(ct::i18n::tr("Open or select an image window first"));
         return;
     }
     const auto recipe = collectRecipeFromEditor();
-    statusLabel_->setText(QStringLiteral("正在执行配方「%1」…").arg(recipe.name));
+    statusLabel_->setText(ct::i18n::tr("Executing recipe \"%1\"...").arg(recipe.name));
     QPointer<PresetRecipeDialog> guard(this);
     (void)win->applyRecipeAsync(
         recipe, applyOnRawCheck_->isChecked(),
@@ -539,16 +540,16 @@ void PresetRecipeDialog::applyCurrentRecipeToActiveWindow() {
 
 void PresetRecipeDialog::batchApplyCurrentRecipe() {
     const QStringList paths = QFileDialog::getOpenFileNames(
-        this, QStringLiteral("选择要批量应用配方的图像文件"),
+        this, ct::i18n::tr("Select Image Files for Batch Recipe Execution"),
         AppSettings::instance().lastImageDirectory(), io::openImageDialogFilter());
     if (paths.isEmpty()) return;
     const QString outDir = QFileDialog::getExistingDirectory(
-        this, QStringLiteral("选择批量结果输出目录"),
+        this, ct::i18n::tr("Select Batch Output Directory"),
         AppSettings::instance().lastImageDirectory());
     if (outDir.isEmpty()) return;
 
     const auto recipe = collectRecipeFromEditor();
-    statusLabel_->setText(QStringLiteral("批量执行配方中（共 %1 张）…").arg(paths.size()));
+    statusLabel_->setText(ct::i18n::tr("Running batch recipe (%1 images)...").arg(paths.size()));
 
     if (batchTaskId_ != 0 && onTaskFinish) {
         onTaskFinish(batchTaskId_);
@@ -556,7 +557,7 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
     }
     QPointer<PresetRecipeDialog> guard(this);
     const quint64 taskId = onTaskBegin
-                               ? onTaskBegin(QStringLiteral("批量配方 (%1张)").arg(paths.size()), 0,
+                               ? onTaskBegin(ct::i18n::tr("Batch Recipe (%1 images)").arg(paths.size()), 0,
                                              [guard]() {
                                                  if (guard && guard->batchJobId_ != 0) {
                                                      imaging::ImageProcessingRuntime::instance().cancelCoalescedKey(
@@ -580,7 +581,7 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
             if (ctx.isCanceled()) {
                 out.canceled = true;
                 out.errorKind = imaging::JobErrorKind::Canceled;
-                out.errorMessage = QStringLiteral("批量配方已取消");
+                out.errorMessage = ct::i18n::tr("Batch recipe canceled");
                 return;
             }
             io::LoadedCtImage loaded;
@@ -594,7 +595,7 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
             if (res.canceled || ctx.isCanceled()) {
                 out.canceled = true;
                 out.errorKind = imaging::JobErrorKind::Canceled;
-                out.errorMessage = QStringLiteral("批量配方已取消");
+                out.errorMessage = ct::i18n::tr("Batch recipe canceled");
                 return;
             }
             if (res.ok && !res.outputImage.isNull()) {
@@ -625,13 +626,13 @@ void PresetRecipeDialog::batchApplyCurrentRecipe() {
         if (guard->batchJobId_ != out.jobId) return;
         guard->batchJobId_ = 0;
         if (out.canceled) {
-            guard->statusLabel_->setText(QStringLiteral("批量配方执行已取消"));
+            guard->statusLabel_->setText(ct::i18n::tr("Batch recipe execution canceled"));
             if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), false);
             return;
         }
         const int okCount = out.payload ? *std::static_pointer_cast<int>(out.payload) : 0;
         guard->statusLabel_->setText(
-            QStringLiteral("批量配方执行完成：成功 %1 / %2 份，已输出至 %3")
+            ct::i18n::tr("Batch recipe complete: %1 / %2 succeeded, written to %3")
                 .arg(okCount).arg(total).arg(outDir));
         if (guard->onStatusFeedback) guard->onStatusFeedback(guard->statusLabel_->text(), okCount == 0);
     };
@@ -656,18 +657,18 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
       openWindowsGetter_(std::move(openWindowsGetter)),
       createWindowCb_(std::move(createWindowCb)) {
     setObjectName(QStringLiteral("MultiImageStudioDialog"));
-    setWindowTitle(QStringLiteral("多图配准与融合"));
+    setWindowTitle(ct::i18n::tr("Multi-Image Registration & Fusion"));
     setMinimumSize(360, 340);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
 
     auto *headRow = new QHBoxLayout;
-    auto *title = new QLabel(QStringLiteral("多图几何与融合工作台"), this);
+    auto *title = new QLabel(ct::i18n::tr("Multi-Image Registration, Stitching & HDR Fusion"), this);
     title->setObjectName(QStringLiteral("PanelTitle"));
     auto *backendBadge = new QLabel(
         proc::isItkBackendAvailable() ? QStringLiteral("ITK 5.4 + OpenCV 4.12")
-                                      : QStringLiteral("OpenCV 4.12 (ITK 未启用)"),
+                                      : ct::i18n::tr("OpenCV 4.12 (ITK Disabled)"),
         this);
     backendBadge->setObjectName(QStringLiteral("PanelBadge"));
     headRow->addWidget(title, 1);
@@ -691,31 +692,31 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
     auto *fixRow = new QHBoxLayout;
     regFixedCombo_ = new QComboBox(regCard);
     regFixedFileEdit_ = new QLineEdit(regCard);
-    regFixedFileEdit_->setPlaceholderText(QStringLiteral("或浏览磁盘基准图…"));
-    auto *fixBrowse = new QPushButton(QStringLiteral("浏览…"), regCard);
+    regFixedFileEdit_->setPlaceholderText(ct::i18n::tr("Or browse disk for fixed image..."));
+    auto *fixBrowse = new QPushButton(ct::i18n::tr("Browse..."), regCard);
     fixBrowse->setProperty("variant", QStringLiteral("secondary"));
     fixRow->addWidget(regFixedCombo_, 1);
     fixRow->addWidget(regFixedFileEdit_, 1);
     fixRow->addWidget(fixBrowse);
-    rf->addRow(QStringLiteral("基准图 (Fixed)："), fixRow);
+    rf->addRow(ct::i18n::tr("Fixed Image:"), fixRow);
 
     auto *movRow = new QHBoxLayout;
     regMovingCombo_ = new QComboBox(regCard);
     regMovingFileEdit_ = new QLineEdit(regCard);
-    regMovingFileEdit_->setPlaceholderText(QStringLiteral("或浏览磁盘浮动图…"));
-    auto *movBrowse = new QPushButton(QStringLiteral("浏览…"), regCard);
+    regMovingFileEdit_->setPlaceholderText(ct::i18n::tr("Or browse disk for moving image..."));
+    auto *movBrowse = new QPushButton(ct::i18n::tr("Browse..."), regCard);
     movBrowse->setProperty("variant", QStringLiteral("secondary"));
     movRow->addWidget(regMovingCombo_, 1);
     movRow->addWidget(regMovingFileEdit_, 1);
     movRow->addWidget(movBrowse);
-    rf->addRow(QStringLiteral("待配准图 (Moving)："), movRow);
+    rf->addRow(ct::i18n::tr("Moving Image:"), movRow);
 
     regTransformCombo_ = new QComboBox(regCard);
     regTransformCombo_->setObjectName(QStringLiteral("MultiImageRegTransformCombo"));
-    regTransformCombo_->addItem(QStringLiteral("平移配准 (ITK Translation)"), static_cast<int>(proc::RegistrationTransformKind::Translation));
-    regTransformCombo_->addItem(QStringLiteral("刚体配准 (ITK Euler2D 平移+旋转)"), static_cast<int>(proc::RegistrationTransformKind::RigidEuler2D));
-    regTransformCombo_->addItem(QStringLiteral("仿射配准 (ITK Affine 缩放/剪切/旋转)"), static_cast<int>(proc::RegistrationTransformKind::Affine));
-    regTransformCombo_->addItem(QStringLiteral("弹性配准 (ITK B-Spline 非刚性)"), static_cast<int>(proc::RegistrationTransformKind::BSplineDeformable));
+    regTransformCombo_->addItem(ct::i18n::tr("Translation (ITK Translation)"), static_cast<int>(proc::RegistrationTransformKind::Translation));
+    regTransformCombo_->addItem(ct::i18n::tr("Rigid (ITK Euler2D Translation+Rotation)"), static_cast<int>(proc::RegistrationTransformKind::RigidEuler2D));
+    regTransformCombo_->addItem(ct::i18n::tr("Affine (ITK Affine Scale/Shear/Rotate)"), static_cast<int>(proc::RegistrationTransformKind::Affine));
+    regTransformCombo_->addItem(ct::i18n::tr("Deformable (ITK B-Spline Non-Rigid)"), static_cast<int>(proc::RegistrationTransformKind::BSplineDeformable));
     {
         const int alignSetting = std::clamp(AppSettings::instance().multiImageAlignMode(), 0, 2);
         const proc::RegistrationTransformKind defaultKind =
@@ -725,55 +726,55 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
         const int defIdx = regTransformCombo_->findData(static_cast<int>(defaultKind));
         regTransformCombo_->setCurrentIndex(defIdx >= 0 ? defIdx : 1);
     }
-    rf->addRow(QStringLiteral("变换模型："), regTransformCombo_);
+    rf->addRow(ct::i18n::tr("Transform Model:"), regTransformCombo_);
 
     regMetricCombo_ = new QComboBox(regCard);
-    regMetricCombo_->addItem(QStringLiteral("Mattes 互信息（跨 kV/灰度变化推荐）"), static_cast<int>(proc::RegistrationMetricKind::MattesMutualInformation));
-    regMetricCombo_->addItem(QStringLiteral("均方误差 (MeanSquares，同模态高精度)"), static_cast<int>(proc::RegistrationMetricKind::MeanSquares));
-    rf->addRow(QStringLiteral("相似性度量："), regMetricCombo_);
+    regMetricCombo_->addItem(ct::i18n::tr("Mattes Mutual Information (Recommended for cross-kV/intensity)"), static_cast<int>(proc::RegistrationMetricKind::MattesMutualInformation));
+    regMetricCombo_->addItem(ct::i18n::tr("Mean Squares (High accuracy, same modality)"), static_cast<int>(proc::RegistrationMetricKind::MeanSquares));
+    rf->addRow(ct::i18n::tr("Similarity Metric:"), regMetricCombo_);
 
     auto *iterRow = new QHBoxLayout;
     regLevelsSpin_ = new QSpinBox(regCard);
     regLevelsSpin_->setRange(1, 4);
     regLevelsSpin_->setValue(3);
-    regLevelsSpin_->setSuffix(QStringLiteral(" 级金字塔"));
+    regLevelsSpin_->setSuffix(ct::i18n::tr(" pyramid levels"));
     regItersSpin_ = new QSpinBox(regCard);
     regItersSpin_->setRange(20, 400);
     regItersSpin_->setValue(120);
-    regItersSpin_->setSuffix(QStringLiteral(" 次迭代"));
+    regItersSpin_->setSuffix(ct::i18n::tr(" iterations"));
     iterRow->addWidget(regLevelsSpin_);
     iterRow->addWidget(regItersSpin_);
     iterRow->addStretch(1);
-    rf->addRow(QStringLiteral("多尺度优化："), iterRow);
+    rf->addRow(ct::i18n::tr("Multi-Scale Optimizer:"), iterRow);
 
     regCompareCombo_ = new QComboBox(regCard);
-    regCompareCombo_->addItem(QStringLiteral("红青叠加对比（红=基准，青=配准结果）"), static_cast<int>(proc::RegistrationComparisonKind::RedCyanOverlay));
-    regCompareCombo_->addItem(QStringLiteral("棋盘格交替对比"), static_cast<int>(proc::RegistrationComparisonKind::Checkerboard));
-    regCompareCombo_->addItem(QStringLiteral("绝对差异图 |Fixed - Aligned|"), static_cast<int>(proc::RegistrationComparisonKind::AbsoluteDifference));
-    regCompareCombo_->addItem(QStringLiteral("配准后灰度图 (Aligned)"), static_cast<int>(proc::RegistrationComparisonKind::AlignedMoving));
-    rf->addRow(QStringLiteral("对比预览模式："), regCompareCombo_);
+    regCompareCombo_->addItem(ct::i18n::tr("Red-Cyan Overlay (Red=Fixed, Cyan=Aligned)"), static_cast<int>(proc::RegistrationComparisonKind::RedCyanOverlay));
+    regCompareCombo_->addItem(ct::i18n::tr("Checkerboard Comparison"), static_cast<int>(proc::RegistrationComparisonKind::Checkerboard));
+    regCompareCombo_->addItem(ct::i18n::tr("Absolute Difference |Fixed - Aligned|"), static_cast<int>(proc::RegistrationComparisonKind::AbsoluteDifference));
+    regCompareCombo_->addItem(ct::i18n::tr("Aligned Grayscale Image"), static_cast<int>(proc::RegistrationComparisonKind::AlignedMoving));
+    rf->addRow(ct::i18n::tr("Comparison Mode:"), regCompareCombo_);
     regLay->addWidget(regCard);
 
-    regPreviewLabel_ = new QLabel(QStringLiteral("执行 ITK 配准后在此实时查看叠加/棋盘格/差异对比"), regTab);
+    regPreviewLabel_ = new QLabel(ct::i18n::tr("Run ITK registration to inspect overlay, checkerboard, or difference preview here"), regTab);
     regPreviewLabel_->setAlignment(Qt::AlignCenter);
     regPreviewLabel_->setMinimumHeight(170);
     regPreviewLabel_->setObjectName(QStringLiteral("SettingsCard"));
     regLay->addWidget(regPreviewLabel_, 1);
 
     auto *regBtns = new QHBoxLayout;
-    regRunBtn_ = new QPushButton(QStringLiteral("执行 ITK 配准"), regTab);
+    regRunBtn_ = new QPushButton(ct::i18n::tr("Run ITK Registration"), regTab);
     regRunBtn_->setProperty("variant", QStringLiteral("primary"));
-    regOpenNewBtn_ = new QPushButton(QStringLiteral("新窗口打开当前视图"), regTab);
+    regOpenNewBtn_ = new QPushButton(ct::i18n::tr("Open View in New Window"), regTab);
     regOpenNewBtn_->setProperty("variant", QStringLiteral("secondary"));
     regOpenNewBtn_->setEnabled(false);
-    regApplyActiveBtn_ = new QPushButton(QStringLiteral("回写对齐图至当前窗"), regTab);
+    regApplyActiveBtn_ = new QPushButton(ct::i18n::tr("Write Aligned to Active Window"), regTab);
     regApplyActiveBtn_->setProperty("variant", QStringLiteral("secondary"));
     regApplyActiveBtn_->setEnabled(false);
     regBtns->addWidget(regRunBtn_, 1);
     regBtns->addWidget(regOpenNewBtn_);
     regBtns->addWidget(regApplyActiveBtn_);
     regLay->addLayout(regBtns);
-    tabs_->addTab(regTab, QStringLiteral("图像配准 (ITK)"));
+    tabs_->addTab(regTab, ct::i18n::tr("Image Registration (ITK)"));
 
     // ------------------------------------------------------------------------
     // Tab 1: Image Stitching
@@ -784,17 +785,17 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
 
     stitchList_ = new QListWidget(stTab);
     stitchList_->setMaximumHeight(130);
-    stLay->addWidget(new QLabel(QStringLiteral("待拼接图像队列（按从左到右 / 从上到下顺序）："), stTab));
+    stLay->addWidget(new QLabel(ct::i18n::tr("Images to stitch (ordered left-to-right / top-to-bottom):"), stTab));
     stLay->addWidget(stitchList_);
 
     auto *stListBtns = new QHBoxLayout;
-    auto *stAddWinBtn = new QPushButton(QStringLiteral("添加已打开窗口"), stTab);
+    auto *stAddWinBtn = new QPushButton(ct::i18n::tr("Add Open Windows"), stTab);
     stAddWinBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *stAddFileBtn = new QPushButton(QStringLiteral("添加磁盘文件…"), stTab);
+    auto *stAddFileBtn = new QPushButton(ct::i18n::tr("Add Disk Files..."), stTab);
     stAddFileBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *stUpBtn = new QPushButton(QStringLiteral("上移"), stTab);
+    auto *stUpBtn = new QPushButton(ct::i18n::tr("Move Up"), stTab);
     stUpBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *stClearBtn = new QPushButton(QStringLiteral("清空"), stTab);
+    auto *stClearBtn = new QPushButton(ct::i18n::tr("Clear"), stTab);
     stClearBtn->setProperty("variant", QStringLiteral("secondary"));
     stListBtns->addWidget(stAddWinBtn);
     stListBtns->addWidget(stAddFileBtn);
@@ -808,36 +809,36 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
     ui::bindStandardLayout(sf, false);
 
     stitchModeCombo_ = new QComboBox(stCard);
-    stitchModeCombo_->addItem(QStringLiteral("16-bit 工业平面水平拼接（推荐）"), static_cast<int>(proc::StitchMode::Planar16BitHorizontal));
-    stitchModeCombo_->addItem(QStringLiteral("16-bit 工业平面垂直拼接"), static_cast<int>(proc::StitchMode::Planar16BitVertical));
-    stitchModeCombo_->addItem(QStringLiteral("16-bit 工业二维网格拼接"), static_cast<int>(proc::StitchMode::Planar16BitGrid));
-    stitchModeCombo_->addItem(QStringLiteral("OpenCV Stitcher (SCANS 仿射平面)"), static_cast<int>(proc::StitchMode::OpenCvScans));
-    stitchModeCombo_->addItem(QStringLiteral("OpenCV Stitcher (PANORAMA 透视)"), static_cast<int>(proc::StitchMode::OpenCvPanorama));
-    sf->addRow(QStringLiteral("拼接模式："), stitchModeCombo_);
+    stitchModeCombo_->addItem(ct::i18n::tr("16-bit Industrial Planar Horizontal Stitch (Recommended)"), static_cast<int>(proc::StitchMode::Planar16BitHorizontal));
+    stitchModeCombo_->addItem(ct::i18n::tr("16-bit Industrial Planar Vertical Stitch"), static_cast<int>(proc::StitchMode::Planar16BitVertical));
+    stitchModeCombo_->addItem(ct::i18n::tr("16-bit Industrial 2D Grid Stitch"), static_cast<int>(proc::StitchMode::Planar16BitGrid));
+    stitchModeCombo_->addItem(ct::i18n::tr("OpenCV Stitcher (SCANS Affine Planar)"), static_cast<int>(proc::StitchMode::OpenCvScans));
+    stitchModeCombo_->addItem(ct::i18n::tr("OpenCV Stitcher (PANORAMA Perspective)"), static_cast<int>(proc::StitchMode::OpenCvPanorama));
+    sf->addRow(ct::i18n::tr("Stitching Mode:"), stitchModeCombo_);
 
     stitchBlendCombo_ = new QComboBox(stCard);
-    stitchBlendCombo_->addItem(QStringLiteral("拉普拉斯多频带融合（无缝过渡）"), static_cast<int>(proc::StitchBlendMode::MultiBandLaplacian));
-    stitchBlendCombo_->addItem(QStringLiteral("距离变换线性羽化"), static_cast<int>(proc::StitchBlendMode::Feather));
-    sf->addRow(QStringLiteral("拼缝融合："), stitchBlendCombo_);
+    stitchBlendCombo_->addItem(ct::i18n::tr("Laplacian Multi-Band Blending (Seamless)"), static_cast<int>(proc::StitchBlendMode::MultiBandLaplacian));
+    stitchBlendCombo_->addItem(ct::i18n::tr("Distance-Transform Linear Feathering"), static_cast<int>(proc::StitchBlendMode::Feather));
+    sf->addRow(ct::i18n::tr("Seam Blending:"), stitchBlendCombo_);
 
     auto *stOptRow = new QHBoxLayout;
     stitchOverlapSpin_ = new QDoubleSpinBox(stCard);
     stitchOverlapSpin_->setRange(5.0, 80.0);
     stitchOverlapSpin_->setValue(25.0);
-    stitchOverlapSpin_->setSuffix(QStringLiteral(" % 重叠"));
+    stitchOverlapSpin_->setSuffix(ct::i18n::tr(" % overlap"));
     stitchGridColsSpin_ = new QSpinBox(stCard);
     stitchGridColsSpin_->setRange(1, 16);
     stitchGridColsSpin_->setValue(2);
-    stitchGridColsSpin_->setPrefix(QStringLiteral("网格列数 "));
-    stitchGainCheck_ = new QCheckBox(QStringLiteral("重叠区增益均衡"), stCard);
+    stitchGridColsSpin_->setPrefix(ct::i18n::tr("Grid cols "));
+    stitchGainCheck_ = new QCheckBox(ct::i18n::tr("Overlap gain compensation"), stCard);
     stitchGainCheck_->setChecked(true);
     stOptRow->addWidget(stitchOverlapSpin_);
     stOptRow->addWidget(stitchGridColsSpin_);
     stOptRow->addWidget(stitchGainCheck_);
-    sf->addRow(QStringLiteral("对齐参数："), stOptRow);
+    sf->addRow(ct::i18n::tr("Alignment Options:"), stOptRow);
 
     auto *manRow = new QHBoxLayout;
-    stitchManualCheck_ = new QCheckBox(QStringLiteral("手动机械步进"), stCard);
+    stitchManualCheck_ = new QCheckBox(ct::i18n::tr("Manual Stage Step"), stCard);
     stitchStepXSpin_ = new QDoubleSpinBox(stCard);
     stitchStepXSpin_->setRange(-10000.0, 10000.0);
     stitchStepXSpin_->setPrefix(QStringLiteral("ΔX "));
@@ -849,14 +850,14 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
     manRow->addWidget(stitchManualCheck_);
     manRow->addWidget(stitchStepXSpin_);
     manRow->addWidget(stitchStepYSpin_);
-    sf->addRow(QStringLiteral("已知位移："), manRow);
+    sf->addRow(ct::i18n::tr("Known Shift:"), manRow);
     stLay->addWidget(stCard);
 
-    stitchRunBtn_ = new QPushButton(QStringLiteral("执行图像拼接（新窗口展示）"), stTab);
+    stitchRunBtn_ = new QPushButton(ct::i18n::tr("Run Image Stitching (New Window)"), stTab);
     stitchRunBtn_->setProperty("variant", QStringLiteral("primary"));
     stLay->addWidget(stitchRunBtn_);
     stLay->addStretch(1);
-    tabs_->addTab(stTab, QStringLiteral("图像拼接"));
+    tabs_->addTab(stTab, ct::i18n::tr("Image Stitching"));
 
     // ------------------------------------------------------------------------
     // Tab 2: HDR Image Fusion
@@ -867,15 +868,15 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
 
     hdrList_ = new QListWidget(hdrTab);
     hdrList_->setMaximumHeight(130);
-    hdrLay->addWidget(new QLabel(QStringLiteral("多曝光 / 多 kV 输入图像列表（≥2 幅同尺寸）："), hdrTab));
+    hdrLay->addWidget(new QLabel(ct::i18n::tr("Multi-exposure / multi-kV input list (≥2 same-size images):"), hdrTab));
     hdrLay->addWidget(hdrList_);
 
     auto *hdrListBtns = new QHBoxLayout;
-    auto *hdrAddWinBtn = new QPushButton(QStringLiteral("添加已打开窗口"), hdrTab);
+    auto *hdrAddWinBtn = new QPushButton(ct::i18n::tr("Add Open Windows"), hdrTab);
     hdrAddWinBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *hdrAddFileBtn = new QPushButton(QStringLiteral("添加磁盘文件…"), hdrTab);
+    auto *hdrAddFileBtn = new QPushButton(ct::i18n::tr("Add Disk Files..."), hdrTab);
     hdrAddFileBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *hdrClearBtn = new QPushButton(QStringLiteral("清空"), hdrTab);
+    auto *hdrClearBtn = new QPushButton(ct::i18n::tr("Clear"), hdrTab);
     hdrClearBtn->setProperty("variant", QStringLiteral("secondary"));
     hdrListBtns->addWidget(hdrAddWinBtn);
     hdrListBtns->addWidget(hdrAddFileBtn);
@@ -888,56 +889,56 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
     ui::bindStandardLayout(hf, false);
 
     hdrModeCombo_ = new QComboBox(hdrCard);
-    hdrModeCombo_->addItem(QStringLiteral("16-bit 工业线性辐射度加权融合（推荐）"), static_cast<int>(proc::HdrFusionMode::IndustrialLinear16Bit));
-    hdrModeCombo_->addItem(QStringLiteral("OpenCV Mertens 多曝光融合"), static_cast<int>(proc::HdrFusionMode::MertensExposureFusion));
-    hf->addRow(QStringLiteral("融合算法："), hdrModeCombo_);
+    hdrModeCombo_->addItem(ct::i18n::tr("16-bit Industrial Linear Radiance Weighted Fusion (Recommended)"), static_cast<int>(proc::HdrFusionMode::IndustrialLinear16Bit));
+    hdrModeCombo_->addItem(ct::i18n::tr("OpenCV Mertens Exposure Fusion"), static_cast<int>(proc::HdrFusionMode::MertensExposureFusion));
+    hf->addRow(ct::i18n::tr("Fusion Algorithm:"), hdrModeCombo_);
 
     hdrToneCombo_ = new QComboBox(hdrCard);
-    hdrToneCombo_->addItem(QStringLiteral("对数动态压缩 (Log)"), static_cast<int>(proc::HdrToneCurve::LogCompress));
-    hdrToneCombo_->addItem(QStringLiteral("线性动态范围映射"), static_cast<int>(proc::HdrToneCurve::LinearStretch));
-    hdrToneCombo_->addItem(QStringLiteral("Reinhard 色调压缩"), static_cast<int>(proc::HdrToneCurve::Reinhard));
-    hdrToneCombo_->addItem(QStringLiteral("Drago 自适应对数压缩"), static_cast<int>(proc::HdrToneCurve::Drago));
-    hf->addRow(QStringLiteral("动态范围压缩："), hdrToneCombo_);
+    hdrToneCombo_->addItem(ct::i18n::tr("Logarithmic Dynamic Compression (Log)"), static_cast<int>(proc::HdrToneCurve::LogCompress));
+    hdrToneCombo_->addItem(ct::i18n::tr("Linear Dynamic Range Mapping"), static_cast<int>(proc::HdrToneCurve::LinearStretch));
+    hdrToneCombo_->addItem(ct::i18n::tr("Reinhard Tone Mapping"), static_cast<int>(proc::HdrToneCurve::Reinhard));
+    hdrToneCombo_->addItem(ct::i18n::tr("Drago Adaptive Log Compression"), static_cast<int>(proc::HdrToneCurve::Drago));
+    hf->addRow(ct::i18n::tr("Tone Mapping:"), hdrToneCombo_);
 
     auto *hdrParamRow = new QHBoxLayout;
     hdrDarkSpin_ = new QDoubleSpinBox(hdrCard);
     hdrDarkSpin_->setRange(0.0, 0.30);
     hdrDarkSpin_->setSingleStep(0.01);
     hdrDarkSpin_->setValue(0.02);
-    hdrDarkSpin_->setPrefix(QStringLiteral("暗底 "));
+    hdrDarkSpin_->setPrefix(ct::i18n::tr("Dark "));
     hdrSatSpin_ = new QDoubleSpinBox(hdrCard);
     hdrSatSpin_->setRange(0.60, 1.00);
     hdrSatSpin_->setSingleStep(0.02);
     hdrSatSpin_->setValue(0.96);
-    hdrSatSpin_->setPrefix(QStringLiteral("饱和 "));
+    hdrSatSpin_->setPrefix(ct::i18n::tr("Sat "));
     hdrGammaSpin_ = new QDoubleSpinBox(hdrCard);
     hdrGammaSpin_->setRange(0.20, 4.00);
     hdrGammaSpin_->setSingleStep(0.10);
     hdrGammaSpin_->setValue(1.00);
-    hdrGammaSpin_->setPrefix(QStringLiteral("压缩强度 "));
+    hdrGammaSpin_->setPrefix(ct::i18n::tr("Strength "));
     hdrParamRow->addWidget(hdrDarkSpin_);
     hdrParamRow->addWidget(hdrSatSpin_);
     hdrParamRow->addWidget(hdrGammaSpin_);
-    hf->addRow(QStringLiteral("权重与曲线："), hdrParamRow);
+    hf->addRow(ct::i18n::tr("Weights & Curve:"), hdrParamRow);
     hdrLay->addWidget(hdrCard);
 
-    hdrRunBtn_ = new QPushButton(QStringLiteral("执行 HDR 图像融合（新窗口展示）"), hdrTab);
+    hdrRunBtn_ = new QPushButton(ct::i18n::tr("Run HDR Fusion (New Window)"), hdrTab);
     hdrRunBtn_->setProperty("variant", QStringLiteral("primary"));
     hdrLay->addWidget(hdrRunBtn_);
     hdrLay->addStretch(1);
-    tabs_->addTab(hdrTab, QStringLiteral("HDR 图像融合"));
+    tabs_->addTab(hdrTab, ct::i18n::tr("HDR Image Fusion"));
 
     root->addWidget(tabs_, 1);
 
     auto *bottomRow = new QHBoxLayout;
     statusLabel_ = new QLabel(
         proc::isItkBackendAvailable()
-            ? QStringLiteral("就绪 · ITK 5.4 与 OpenCV 4.12 后端已启用")
-            : QStringLiteral("就绪 · 注意：ITK 后端未启用"),
+            ? ct::i18n::tr("Ready · ITK 5.4 and OpenCV 4.12 backends enabled")
+            : ct::i18n::tr("Ready · Note: ITK backend disabled"),
         this);
     statusLabel_->setObjectName(QStringLiteral("PanelNote"));
     statusLabel_->setWordWrap(true);
-    cancelBtn_ = new QPushButton(QStringLiteral("取消"), this);
+    cancelBtn_ = new QPushButton(ct::i18n::tr("Cancel"), this);
     cancelBtn_->setProperty("variant", QStringLiteral("secondary"));
     cancelBtn_->setEnabled(false);
     auto *sendToBatchBtn = new QPushButton(QCoreApplication::translate("CtStudio", "Send to Batch Center…"), this);
@@ -1008,13 +1009,13 @@ MultiImageStudioDialog::MultiImageStudioDialog(ActiveWindowGetter activeWindowGe
     // Wire actions
     connect(fixBrowse, &QPushButton::clicked, this, [this]() {
         const QString p = QFileDialog::getOpenFileName(
-            this, QStringLiteral("选择基准图像"), AppSettings::instance().lastImageDirectory(),
+            this, ct::i18n::tr("Select Fixed Image"), AppSettings::instance().lastImageDirectory(),
             io::openImageDialogFilter());
         if (!p.isEmpty()) regFixedFileEdit_->setText(p);
     });
     connect(movBrowse, &QPushButton::clicked, this, [this]() {
         const QString p = QFileDialog::getOpenFileName(
-            this, QStringLiteral("选择待配准图像"), AppSettings::instance().lastImageDirectory(),
+            this, ct::i18n::tr("Select Moving Image"), AppSettings::instance().lastImageDirectory(),
             io::openImageDialogFilter());
         if (!p.isEmpty()) regMovingFileEdit_->setText(p);
     });
@@ -1115,7 +1116,7 @@ cv::Mat MultiImageStudioDialog::resolveInputMat(const InputItem &item, QString *
             }
         }
     }
-    if (error) *error = QStringLiteral("图像窗口已关闭或为空：%1").arg(item.label);
+    if (error) *error = ct::i18n::tr("Image window is closed or empty: %1").arg(item.label);
     return {};
 }
 
@@ -1128,7 +1129,7 @@ void MultiImageStudioDialog::addInputsFromOpenWindows(QListWidget *list, std::ve
             if (!it.isFile && it.windowId == w.id) { exists = true; break; }
         }
         if (!exists) {
-            store.push_back({QStringLiteral("[窗口] %1").arg(w.title), false, {}, w.id});
+            store.push_back({ct::i18n::tr("[Window] %1").arg(w.title), false, {}, w.id});
         }
     }
     refreshInputListWidget(list, store);
@@ -1136,10 +1137,10 @@ void MultiImageStudioDialog::addInputsFromOpenWindows(QListWidget *list, std::ve
 
 void MultiImageStudioDialog::addInputsFromFiles(QListWidget *list, std::vector<InputItem> &store) {
     const QStringList paths = QFileDialog::getOpenFileNames(
-        this, QStringLiteral("选择图像文件（支持多选）"),
+        this, ct::i18n::tr("Select Image Files (Multi-Select)"),
         AppSettings::instance().lastImageDirectory(), io::openImageDialogFilter());
     for (const auto &p : paths) {
-        store.push_back({QStringLiteral("[文件] %1").arg(QFileInfo(p).fileName()), true, p, {}});
+        store.push_back({ct::i18n::tr("[File] %1").arg(QFileInfo(p).fileName()), true, p, {}});
     }
     refreshInputListWidget(list, store);
 }
@@ -1177,7 +1178,7 @@ void MultiImageStudioDialog::runRegistration() {
         p.filePath = item.filePath;
         if (item.isFile) {
             if (item.filePath.isEmpty()) {
-                if (err) *err = QStringLiteral("输入文件路径为空");
+                if (err) *err = ct::i18n::tr("Input file path is empty");
                 return std::nullopt;
             }
             return p;
@@ -1190,15 +1191,15 @@ void MultiImageStudioDialog::runRegistration() {
                 }
             }
         }
-        if (err) *err = QStringLiteral("图像窗口已关闭或为空：%1").arg(item.label);
+        if (err) *err = ct::i18n::tr("Image window is closed or empty: %1").arg(item.label);
         return std::nullopt;
     };
 
     QString err;
     auto fixPrep = prepareOne(fixItem, &err);
-    if (!fixPrep) { statusLabel_->setText(QStringLiteral("基准图无效：") + err); return; }
+    if (!fixPrep) { statusLabel_->setText(ct::i18n::tr("Invalid fixed image: ") + err); return; }
     auto movPrep = prepareOne(movItem, &err);
-    if (!movPrep) { statusLabel_->setText(QStringLiteral("待配准图无效：") + err); return; }
+    if (!movPrep) { statusLabel_->setText(ct::i18n::tr("Invalid moving image: ") + err); return; }
 
     proc::RegistrationOptions opts;
     opts.transform = static_cast<proc::RegistrationTransformKind>(regTransformCombo_->currentData().toInt());
@@ -1208,7 +1209,7 @@ void MultiImageStudioDialog::runRegistration() {
 
     cancelBtn_->setEnabled(true);
     regRunBtn_->setEnabled(false);
-    statusLabel_->setText(QStringLiteral("ITK 多分辨率配准计算中…"));
+    statusLabel_->setText(ct::i18n::tr("Computing ITK multi-resolution registration..."));
 
     struct RegJobPayload {
         cv::Mat fixed;
@@ -1238,7 +1239,7 @@ void MultiImageStudioDialog::runRegistration() {
         cv::Mat fixed = decodeOne(fixPrep, &loadErr);
         if (fixed.empty()) {
             out.ok = false;
-            out.errorMessage = QStringLiteral("基准图解码失败：") + loadErr;
+            out.errorMessage = ct::i18n::tr("Failed to decode fixed image: ") + loadErr;
             return;
         }
         if (ctx.isCanceled()) {
@@ -1249,7 +1250,7 @@ void MultiImageStudioDialog::runRegistration() {
         cv::Mat moving = decodeOne(movPrep, &loadErr);
         if (moving.empty()) {
             out.ok = false;
-            out.errorMessage = QStringLiteral("待配准图解码失败：") + loadErr;
+            out.errorMessage = ct::i18n::tr("Failed to decode moving image: ") + loadErr;
             return;
         }
         auto payload = std::make_shared<RegJobPayload>();
@@ -1259,7 +1260,7 @@ void MultiImageStudioDialog::runRegistration() {
             out.ok = false;
             out.canceled = true;
             out.errorKind = imaging::JobErrorKind::Canceled;
-            out.errorMessage = QStringLiteral("ITK 配准已取消");
+            out.errorMessage = ct::i18n::tr("ITK registration canceled");
             return;
         }
         out.ok = payload->res.ok;
@@ -1284,7 +1285,7 @@ void MultiImageStudioDialog::runRegistration() {
             guard->updateRegComparisonPreview();
             guard->statusLabel_->setText(payload->res.summary);
         } else {
-            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("配准已取消") : out.errorMessage);
+            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? ct::i18n::tr("Registration canceled") : out.errorMessage);
         }
         if (guard->onStatusFeedback) {
             guard->onStatusFeedback(guard->statusLabel_->text(), !out.ok && !out.canceled);
@@ -1294,12 +1295,12 @@ void MultiImageStudioDialog::runRegistration() {
     if (!handle.valid()) {
         cancelBtn_->setEnabled(false);
         regRunBtn_->setEnabled(true);
-        statusLabel_->setText(QStringLiteral("无法启动配准任务"));
+        statusLabel_->setText(ct::i18n::tr("Unable to start registration task"));
         return;
     }
     activeJobId_ = handle.jobId;
     *taskIdBox = onTaskBegin
-                     ? onTaskBegin(QStringLiteral("图像配准"), 5, [guard]() { if (guard) guard->stopWorker(); })
+                     ? onTaskBegin(ct::i18n::tr("Image Registration"), 5, [guard]() { if (guard) guard->stopWorker(); })
                      : 0;
     activeTaskId_ = *taskIdBox;
 }
@@ -1322,15 +1323,15 @@ void MultiImageStudioDialog::commitRegOutputToWindow(bool openNew) {
                               ? proc::buildRegistrationComparison(lastRegFixed_, lastRegAligned_, kind)
                               : proc::cvMatToQImageCopy(lastRegAligned_);
     if (openNew && createWindowCb_) {
-        createWindowCb_(outImg, QStringLiteral("配准结果 · %1").arg(regCompareCombo_->currentText().section(QStringLiteral("（"), 0, 0)),
+        createWindowCb_(outImg, ct::i18n::tr("Registered · %1").arg(regCompareCombo_->currentText().section(QStringLiteral("（"), 0, 0)),
                         lastRegSummary_);
     } else if (auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr) {
         if (win->hasImage() &&
             win->canvas()->imageSize().width() == lastRegAligned_.cols &&
             win->canvas()->imageSize().height() == lastRegAligned_.rows) {
-            win->commitExternalResultUndoable(outImg, QStringLiteral("ITK 图像配准"), lastRegSummary_);
+            win->commitExternalResultUndoable(outImg, ct::i18n::tr("ITK Image Registration"), lastRegSummary_);
         } else if (createWindowCb_) {
-            createWindowCb_(outImg, QStringLiteral("ITK 配准对齐图"), lastRegSummary_);
+            createWindowCb_(outImg, ct::i18n::tr("ITK Aligned Image"), lastRegSummary_);
         }
     }
 }
@@ -1338,7 +1339,7 @@ void MultiImageStudioDialog::commitRegOutputToWindow(bool openNew) {
 void MultiImageStudioDialog::runStitching() {
     if (imaging::ImageProcessingRuntime::instance().isDocumentBusy(studioInstanceId_)) return;
     if (stitchItems_.size() < 2) {
-        statusLabel_->setText(QStringLiteral("请至少添加 2 幅待拼接图像"));
+        statusLabel_->setText(ct::i18n::tr("Please add at least 2 images to stitch"));
         return;
     }
     struct PreparedStitchInput {
@@ -1366,7 +1367,7 @@ void MultiImageStudioDialog::runStitching() {
                 }
             }
             if (!found) {
-                statusLabel_->setText(QStringLiteral("图像窗口已关闭或为空：%1").arg(it.label));
+                statusLabel_->setText(ct::i18n::tr("Image window is closed or empty: %1").arg(it.label));
                 return;
             }
         }
@@ -1384,7 +1385,7 @@ void MultiImageStudioDialog::runStitching() {
 
     cancelBtn_->setEnabled(true);
     stitchRunBtn_->setEnabled(false);
-    statusLabel_->setText(QStringLiteral("正在执行图像拼接…"));
+    statusLabel_->setText(ct::i18n::tr("Running image stitching..."));
 
     QPointer<MultiImageStudioDialog> guard(this);
     auto taskIdBox = std::make_shared<quint64>(0);
@@ -1411,7 +1412,7 @@ void MultiImageStudioDialog::runStitching() {
                 QString err;
                 if (!io::loadCtImageFile(p.filePath, &loaded, &err) || loaded.image.isNull()) {
                     out.ok = false;
-                    out.errorMessage = err.isEmpty() ? QStringLiteral("输入图像解码失败：%1").arg(p.label) : err;
+                    out.errorMessage = err.isEmpty() ? ct::i18n::tr("Failed to decode input image: %1").arg(p.label) : err;
                     return;
                 }
                 frames.push_back(proc::qImageToCvMatCopy(loaded.image));
@@ -1425,7 +1426,7 @@ void MultiImageStudioDialog::runStitching() {
             out.ok = false;
             out.canceled = true;
             out.errorKind = imaging::JobErrorKind::Canceled;
-            out.errorMessage = QStringLiteral("图像拼接已取消");
+            out.errorMessage = ct::i18n::tr("Image stitching canceled");
             return;
         }
         out.ok = res->ok;
@@ -1444,10 +1445,10 @@ void MultiImageStudioDialog::runStitching() {
             const auto res = *std::static_pointer_cast<proc::FilterExecutionResult>(out.payload);
             guard->statusLabel_->setText(res.summary);
             if (guard->createWindowCb_) {
-                guard->createWindowCb_(res.outputImage, QStringLiteral("拼接结果"), res.summary);
+                guard->createWindowCb_(res.outputImage, ct::i18n::tr("Stitched Result"), res.summary);
             }
         } else {
-            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("图像拼接已取消") : out.errorMessage);
+            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? ct::i18n::tr("Image stitching canceled") : out.errorMessage);
         }
         if (guard->onStatusFeedback) {
             guard->onStatusFeedback(guard->statusLabel_->text(), !out.ok && !out.canceled);
@@ -1457,12 +1458,12 @@ void MultiImageStudioDialog::runStitching() {
     if (!handle.valid()) {
         cancelBtn_->setEnabled(false);
         stitchRunBtn_->setEnabled(true);
-        statusLabel_->setText(QStringLiteral("无法启动图像拼接任务"));
+        statusLabel_->setText(ct::i18n::tr("Unable to start image stitching task"));
         return;
     }
     activeJobId_ = handle.jobId;
     *taskIdBox = onTaskBegin
-                     ? onTaskBegin(QStringLiteral("图像拼接"), 5, [guard]() { if (guard) guard->stopWorker(); })
+                     ? onTaskBegin(ct::i18n::tr("Image Stitching"), 5, [guard]() { if (guard) guard->stopWorker(); })
                      : 0;
     activeTaskId_ = *taskIdBox;
 }
@@ -1470,7 +1471,7 @@ void MultiImageStudioDialog::runStitching() {
 void MultiImageStudioDialog::runHdrFusion() {
     if (imaging::ImageProcessingRuntime::instance().isDocumentBusy(studioInstanceId_)) return;
     if (hdrItems_.size() < 2) {
-        statusLabel_->setText(QStringLiteral("请至少添加 2 幅不同曝光/kV 的同尺寸图像"));
+        statusLabel_->setText(ct::i18n::tr("Please add at least 2 same-size images with different exposure/kV"));
         return;
     }
     struct PreparedHdrInput {
@@ -1498,7 +1499,7 @@ void MultiImageStudioDialog::runHdrFusion() {
                 }
             }
             if (!found) {
-                statusLabel_->setText(QStringLiteral("图像窗口已关闭或为空：%1").arg(it.label));
+                statusLabel_->setText(ct::i18n::tr("Image window is closed or empty: %1").arg(it.label));
                 return;
             }
         }
@@ -1513,7 +1514,7 @@ void MultiImageStudioDialog::runHdrFusion() {
 
     cancelBtn_->setEnabled(true);
     hdrRunBtn_->setEnabled(false);
-    statusLabel_->setText(QStringLiteral("正在执行 HDR 多曝光融合…"));
+    statusLabel_->setText(ct::i18n::tr("Running HDR multi-exposure fusion..."));
 
     QPointer<MultiImageStudioDialog> guard(this);
     auto taskIdBox = std::make_shared<quint64>(0);
@@ -1540,7 +1541,7 @@ void MultiImageStudioDialog::runHdrFusion() {
                 QString err;
                 if (!io::loadCtImageFile(p.filePath, &loaded, &err) || loaded.image.isNull()) {
                     out.ok = false;
-                    out.errorMessage = err.isEmpty() ? QStringLiteral("输入图像解码失败：%1").arg(p.label) : err;
+                    out.errorMessage = err.isEmpty() ? ct::i18n::tr("Failed to decode input image: %1").arg(p.label) : err;
                     return;
                 }
                 frames.push_back(proc::qImageToCvMatCopy(loaded.image));
@@ -1554,7 +1555,7 @@ void MultiImageStudioDialog::runHdrFusion() {
             out.ok = false;
             out.canceled = true;
             out.errorKind = imaging::JobErrorKind::Canceled;
-            out.errorMessage = QStringLiteral("HDR 融合已取消");
+            out.errorMessage = ct::i18n::tr("HDR fusion canceled");
             return;
         }
         out.ok = res->ok;
@@ -1573,10 +1574,10 @@ void MultiImageStudioDialog::runHdrFusion() {
             const auto res = *std::static_pointer_cast<proc::FilterExecutionResult>(out.payload);
             guard->statusLabel_->setText(res.summary);
             if (guard->createWindowCb_) {
-                guard->createWindowCb_(res.outputImage, QStringLiteral("HDR 融合结果"), res.summary);
+                guard->createWindowCb_(res.outputImage, ct::i18n::tr("HDR Fusion Result"), res.summary);
             }
         } else {
-            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? QStringLiteral("HDR 融合已取消") : out.errorMessage);
+            guard->statusLabel_->setText(out.errorMessage.isEmpty() ? ct::i18n::tr("HDR fusion canceled") : out.errorMessage);
         }
         if (guard->onStatusFeedback) {
             guard->onStatusFeedback(guard->statusLabel_->text(), !out.ok && !out.canceled);
@@ -1586,12 +1587,12 @@ void MultiImageStudioDialog::runHdrFusion() {
     if (!handle.valid()) {
         cancelBtn_->setEnabled(false);
         hdrRunBtn_->setEnabled(true);
-        statusLabel_->setText(QStringLiteral("无法启动 HDR 融合任务"));
+        statusLabel_->setText(ct::i18n::tr("Unable to start HDR fusion task"));
         return;
     }
     activeJobId_ = handle.jobId;
     *taskIdBox = onTaskBegin
-                     ? onTaskBegin(QStringLiteral("HDR 融合"), 5, [guard]() { if (guard) guard->stopWorker(); })
+                     ? onTaskBegin(ct::i18n::tr("HDR Fusion"), 5, [guard]() { if (guard) guard->stopWorker(); })
                      : 0;
     activeTaskId_ = *taskIdBox;
 }

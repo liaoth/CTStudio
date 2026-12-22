@@ -5,6 +5,7 @@
 #include "AppSettings.h"
 #include "Logging.h"
 #include "NotificationManager.h"
+#include "i18n/TranslatorLoader.h"
 #include "ui/components/LogPanel.h"
 #include "ui/components/StatusPanels.h"
 #include "ui/dialogs/SettingsDialog.h"
@@ -203,14 +204,27 @@ void SettingsModule::registerWith(workbench::WorkbenchContext &context) {
         {QCoreApplication::translate("CtStudio", "Measure"), QCoreApplication::translate("CtStudio", "Scale"),
          CommandSize::Large, {}, QString::fromLatin1(pages::kMeasure)});
     shell_.movePage(QString::fromLatin1(pages::kDevice), 1);
-    const auto t = [](const char *s) { return QCoreApplication::translate("CtStudio", s); };
-    shell_.orderGroups(QString::fromLatin1(pages::kDevice), {t("Devices"), t("AEOS"), t("Scan Control"), t("Safety & Status")});
-    shell_.orderGroups(QString::fromLatin1(pages::kImage), {t("Image Window"), t("Zoom & Rotate"), t("Display Adjustments"), t("Crosshair")});
-    shell_.orderGroups(QString::fromLatin1(pages::kEnhance), {t("Calibration & Averaging"), t("Denoise"), t("Sharpen"), t("Contrast"), t("Presets")});
-    shell_.orderGroups(QString::fromLatin1(pages::kRestore), {t("Restoration"), t("Frequency"), t("Morphology"), t("Registration & Fusion"), t("History")});
-    shell_.orderGroups(QString::fromLatin1(pages::kMeasure), {t("Geometric Measurement"), t("Edge Detection"), t("Scale"), t("Results"), t("Undo & Redo")});
-    shell_.orderGroups(QString::fromLatin1(pages::kWorkspace), {t("Split"), t("Arrange Windows"), t("Dock Panels"), t("Layouts")});
-    shell_.orderGroups(idSettings, {t("Appearance & Interaction"), t("Shortcuts"), t("Notifications"), t("Diagnostics & About")});
+    shell_.orderGroups(QString::fromLatin1(pages::kDevice),
+                       {i18n::tr("Devices"), i18n::tr("AEOS"), i18n::tr("Scan Control"),
+                        i18n::tr("Safety & Status")});
+    shell_.orderGroups(QString::fromLatin1(pages::kImage),
+                       {i18n::tr("Image Window"), i18n::tr("Zoom & Rotate"),
+                        i18n::tr("Display Adjustments"), i18n::tr("Crosshair")});
+    shell_.orderGroups(QString::fromLatin1(pages::kEnhance),
+                       {i18n::tr("Calibration & Averaging"), i18n::tr("Denoise"),
+                        i18n::tr("Sharpen"), i18n::tr("Contrast"), i18n::tr("Presets")});
+    shell_.orderGroups(QString::fromLatin1(pages::kRestore),
+                       {i18n::tr("Restoration"), i18n::tr("Frequency"), i18n::tr("Morphology"),
+                        i18n::tr("Registration & Fusion"), i18n::tr("History")});
+    shell_.orderGroups(QString::fromLatin1(pages::kMeasure),
+                       {i18n::tr("Geometric Measurement"), i18n::tr("Edge Detection"),
+                        i18n::tr("Scale"), i18n::tr("Results"), i18n::tr("Undo & Redo")});
+    shell_.orderGroups(QString::fromLatin1(pages::kWorkspace),
+                       {i18n::tr("Split"), i18n::tr("Arrange Windows"), i18n::tr("Dock Panels"),
+                        i18n::tr("Layouts")});
+    shell_.orderGroups(idSettings,
+                       {i18n::tr("Appearance & Interaction"), i18n::tr("Shortcuts"),
+                        i18n::tr("Notifications"), i18n::tr("Diagnostics & About")});
     QSet<QString> groups;
     for (const auto &cmd : shell_.commands().commands()) {
         if (!cmd.id.startsWith(QStringLiteral("ct."))) continue;

@@ -103,5 +103,5 @@ ct_app_foundation                       (轻量应用基建：AppSettings / i18n
 | **PR 1** | `codex/arch-p1-guardrails-dedup-cmake` | 永久架构护栏文档、`DomainTypes.h` 按域拆分、消除跨文件硬重复（设备弹窗/枚举文案/算法基建/批处理准备段/面板异步执行器）、细化 CMake 目标与修复 `CopyRuntimeDlls.cmake`（含 `open62541.dll`） | 已合入（`21e2629f`） |
 | **PR 2** | `codex/arch-p2-io-modules` | 按格式拆分 `CtImageCodec.cpp`、规整 `ImageHistoryStack` 归属、`ImageModule`/`RibbonBuilder` 批处理钩子去重与 `ImageModule` 瘦身 | 已合入（`1d38269c`） |
 | **PR 3** | `codex/arch-p3-acquisition-sqlite` | `ScanRecipeTypes` 分层与面阵 ROI/前置定位扩展点、SQLite (`Qt6::Sql`) `RecipeRepository` & `RunIndexStore`、`AcquisitionService` 与 `DeviceManager` 按职责拆文件、`CtAcquisitionTest` 按域拆分 | 已合入（`53b4cd43`） |
-| **PR 4** | `codex/arch-p4-ui-settings-shell` | `SettingsDialog` 按 15 页模块化拆分（同步按方案 1 修复失效目录阻断保存）、`LoginDialog` 激活加固、`AppSettings` 按域整理、`WorkbenchShell` 瘦身与 QSS 统一下发 | 已完成待合入 |
-| **PR 5** | `codex/arch-p5-i18n-contracts-release` | 6 个对话框 714 处裸中文与 9 处自造 `t()` 清零、`.ts` 与仓检脚本加固、契约文档同步、全量 Release 视觉验收与安装包刷新 | 待开始 |
+| **PR 4** | `codex/arch-p4-ui-settings-shell` | `SettingsDialog` 按 15 页模块化拆分（同步按方案 1 修复失效目录阻断保存）、`LoginDialog` 激活加固、`AppSettings` 按域整理、`WorkbenchShell` 瘦身与 QSS 统一下发 | 已合入（`2608606f`） |
+| **PR 5** | `codex/arch-p5-i18n-contracts-release` | 6 个对话框 784 处裸中文与局部 `t()`/`trSync` 清零、`.ts` 与仓检脚本加固、契约与现状文档同步、全量 Release 视觉验收与安装包刷新 | 已完成待合入 |

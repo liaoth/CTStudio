@@ -1,6 +1,7 @@
 #include "ui/components/StatusPanels.h"
 #include "ui/components/StatusPanelsInternal.h"
 #include "ui/components/PlcStatusStrip.h"
+#include "i18n/TranslatorLoader.h"
 
 #include <QAction>
 #include <QButtonGroup>
@@ -604,30 +605,29 @@ void MotionControlPanel::refreshFromRuntime() {
     ctInitBtn_->setEnabled(engineer && idle && connected && canCtrlWrite && safety);
     resetFaultBtn_->setEnabled(engineer && idle && connected && canCtrlWrite && safety);
     couplingBtn_->setVisible(s.supportsManualSzDzCoupling);
-    const auto trSync=[](const char *key){return QCoreApplication::translate("CtStudio",key);};
     QString block;
-    if(!connected) block=trSync("Motion PLC disconnected");
-    else if(runtime_->devices().isSessionLocked()) block=trSync("Unlock the session first");
-    else if(!engineer) block=trSync("Engineer or administrator required");
-    else if(!canCtrlWrite) block=trSync("Motion PLC is read-only");
-    else if(s.quality!=acq::DataQuality::Fresh || s.monitoringDegraded) block=trSync("PLC feedback is not current");
+    if(!connected) block=i18n::tr("Motion PLC disconnected");
+    else if(runtime_->devices().isSessionLocked()) block=i18n::tr("Unlock the session first");
+    else if(!engineer) block=i18n::tr("Engineer or administrator required");
+    else if(!canCtrlWrite) block=i18n::tr("Motion PLC is read-only");
+    else if(s.quality!=acq::DataQuality::Fresh || s.monitoringDegraded) block=i18n::tr("PLC feedback is not current");
     else if(!safety) {
-        if(!s.plcSafety.doorClosed.normal()) block=trSync("Door closure not confirmed");
-        else if(!s.plcSafety.doorKeyPermit.normal()) block=trSync("Key permit not confirmed");
-        else if(!s.plcSafety.emergencyStopReleased.normal()) block=trSync("Emergency stop release not confirmed");
-        else if(!s.plcSafety.emergencyLimitReleased.normal()) block=trSync("Emergency limit release not confirmed");
-        else block=trSync("PLC interlock not confirmed");
-    } else if(runtime_->devices().systemState()==acq::SystemState::FaultLocked) block=trSync("System fault locked");
-    else if(!idle) block=trSync("Motion controls in use");
+        if(!s.plcSafety.doorClosed.normal()) block=i18n::tr("Door closure not confirmed");
+        else if(!s.plcSafety.doorKeyPermit.normal()) block=i18n::tr("Key permit not confirmed");
+        else if(!s.plcSafety.emergencyStopReleased.normal()) block=i18n::tr("Emergency stop release not confirmed");
+        else if(!s.plcSafety.emergencyLimitReleased.normal()) block=i18n::tr("Emergency limit release not confirmed");
+        else block=i18n::tr("PLC interlock not confirmed");
+    } else if(runtime_->devices().systemState()==acq::SystemState::FaultLocked) block=i18n::tr("System fault locked");
+    else if(!idle) block=i18n::tr("Motion controls in use");
     else if(!s.szDzCouplingOwned && !s.szDzConfirmationRequired &&
             (!s.szDzCouplingAvailable || s.szDzCoupled))
-        block=s.szDzCouplingBlockReason.empty()?trSync("Check SZ and DZ feedback"):
+        block=s.szDzCouplingBlockReason.empty()?i18n::tr("Check SZ and DZ feedback"):
               QString::fromStdString(s.szDzCouplingBlockReason);
     couplingBtn_->setProperty("owned",s.szDzCouplingOwned);
     couplingBtn_->setProperty("confirmExisting",s.szDzConfirmationRequired);
     couplingBtn_->setEnabled(s.supportsManualSzDzCoupling && block.isEmpty());
-    couplingBtn_->setText(s.szDzConfirmationRequired ? trSync("Confirm SZ/DZ") :
-                          s.szDzCouplingOwned ? trSync("解除同步") : trSync("SZ/DZ 同步"));
+    couplingBtn_->setText(s.szDzConfirmationRequired ? i18n::tr("Confirm SZ/DZ") :
+                          s.szDzCouplingOwned ? i18n::tr("解除同步") : i18n::tr("SZ/DZ 同步"));
     couplingBtn_->setToolTip(!block.isEmpty()?block:QString::fromStdString(s.szDzCouplingBlockReason));
     homeAction_->setVisible(a->supportsHome);
     homeAction_->setEnabled(!linked && engineer && idle && fresh && safety);
@@ -637,7 +637,7 @@ void MotionControlPanel::refreshFromRuntime() {
                               : !lastOperationError_.isEmpty() ? lastOperationError_
                               : s.supportsManualSzDzCoupling && connected && !opInFlight_.load() &&
                                 !activeJogAxis_ && !stopInFlight_.load() && !block.isEmpty()
-                                ? trSync("SZ/DZ: %1").arg(block) : QString();
+                                ? i18n::tr("SZ/DZ: %1").arg(block) : QString();
     motionDetail_->setText(issue);
     motionDetail_->setVisible(!issue.isEmpty());
 

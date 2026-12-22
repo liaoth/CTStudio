@@ -1,4 +1,5 @@
 #include "ui/dialogs/DisplayAnalysisDialogs.h"
+#include "i18n/TranslatorLoader.h"
 
 #include "AppSettings.h"
 #include "imaging/DisplayPreparationService.h"
@@ -114,7 +115,7 @@ protected:
 
         if (!hist_.valid || hist_.bins.empty()) {
             p.setPen(tok.secondaryText);
-            p.drawText(r, Qt::AlignCenter, QStringLiteral("无活动图像直方图"));
+            p.drawText(r, Qt::AlignCenter, ct::i18n::tr("No active image histogram"));
             return;
         }
 
@@ -279,16 +280,16 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("WindowLevelHistogramDialog"));
-    setWindowTitle(QStringLiteral("窗宽映射"));
+    setWindowTitle(ct::i18n::tr("Window/Level"));
     setMinimumWidth(340);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
 
     auto *headRow = new QHBoxLayout;
-    auto *title = new QLabel(QStringLiteral("显示映射与直方图"), this);
+    auto *title = new QLabel(ct::i18n::tr("Display Mapping & Histogram"), this);
     title->setObjectName(QStringLiteral("PanelTitle"));
-    targetWindowLabel_ = new QLabel(QStringLiteral("无活动图像"), this);
+    targetWindowLabel_ = new QLabel(ct::i18n::tr("No active image"), this);
     targetWindowLabel_->setObjectName(QStringLiteral("PanelBadge"));
     headRow->addWidget(title, 1);
     headRow->addWidget(targetWindowLabel_);
@@ -300,10 +301,10 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     ui::bindStandardLayout(hcLay, false);
 
     auto *optRow = new QHBoxLayout;
-    logScaleCheck_ = new QCheckBox(QStringLiteral("对数纵轴"), histCard);
+    logScaleCheck_ = new QCheckBox(ct::i18n::tr("Log Y-Axis"), histCard);
     logScaleCheck_->setChecked(true);
-    roiScopeCheck_ = new QCheckBox(QStringLiteral("仅统计选中 ROI"), histCard);
-    statsSummaryLabel_ = new QLabel(QStringLiteral("就绪"), histCard);
+    roiScopeCheck_ = new QCheckBox(ct::i18n::tr("Selected ROI Only"), histCard);
+    statsSummaryLabel_ = new QLabel(ct::i18n::tr("Ready"), histCard);
     statsSummaryLabel_->setObjectName(QStringLiteral("PanelNote"));
     statsSummaryLabel_->setWordWrap(true);
     optRow->addWidget(logScaleCheck_);
@@ -322,7 +323,7 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     hcLay->addLayout(optRow);
 
     plot_ = new HistogramPlotWidget(histCard);
-    plot_->setToolTip(QStringLiteral("在直方图上拖动绿色上下界虚线或紫色中心线可实时调节窗宽窗位"));
+    plot_->setToolTip(ct::i18n::tr("Drag the green min/max dashed lines or purple center line on the histogram to adjust W/L live"));
     hcLay->addWidget(plot_);
     hcLay->addWidget(statsSummaryLabel_);
     root->addWidget(histCard);
@@ -357,10 +358,10 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     gammaSpin_->setValue(1.00);
     gammaSpin_->setMinimumWidth(92);
 
-    grid->addWidget(new QLabel(QStringLiteral("窗位 (L)："), ctrlCard), 0, 0);
+    grid->addWidget(new QLabel(ct::i18n::tr("Level (L):"), ctrlCard), 0, 0);
     grid->addWidget(centerSlider_, 0, 1);
     grid->addWidget(centerSpin_, 0, 2);
-    grid->addWidget(new QLabel(QStringLiteral("窗宽 (W)："), ctrlCard), 1, 0);
+    grid->addWidget(new QLabel(ct::i18n::tr("Width (W):"), ctrlCard), 1, 0);
     grid->addWidget(widthSlider_, 1, 1);
     grid->addWidget(widthSpin_, 1, 2);
     grid->addWidget(new QLabel(QStringLiteral("Gamma (γ)："), ctrlCard), 2, 0);
@@ -368,7 +369,7 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     grid->addWidget(gammaSpin_, 2, 2);
 
     auto *extraRow = new QHBoxLayout;
-    invertCheck_ = new QCheckBox(QStringLiteral("反相显示（LUT 非破坏性）"), ctrlCard);
+    invertCheck_ = new QCheckBox(ct::i18n::tr("Invert display (non-destructive LUT)"), ctrlCard);
     quickPresetCombo_ = new QComboBox(ctrlCard);
     quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Quick display presets…"), QString());
     quickPresetCombo_->addItem(QCoreApplication::translate("CtStudio", "Full Type Range (γ=1.0)"), QStringLiteral("full"));
@@ -400,7 +401,7 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     highPctSpin_->setDecimals(2);
     highPctSpin_->setValue(99.50);
     highPctSpin_->setSuffix(QStringLiteral(" %"));
-    pctRow->addWidget(new QLabel(QStringLiteral("自动窗裁剪区间："), autoCard));
+    pctRow->addWidget(new QLabel(ct::i18n::tr("Auto W/L clip range:"), autoCard));
     pctRow->addWidget(lowPctSpin_);
     pctRow->addWidget(new QLabel(QStringLiteral("—"), autoCard));
     pctRow->addWidget(highPctSpin_);
@@ -408,13 +409,13 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
     autoLay->addLayout(pctRow);
 
     auto *btnRow = new QHBoxLayout;
-    auto *autoPctBtn = new QPushButton(QStringLiteral("百分位自动窗"), autoCard);
+    auto *autoPctBtn = new QPushButton(ct::i18n::tr("Percentile Auto W/L"), autoCard);
     autoPctBtn->setProperty("variant", QStringLiteral("primary"));
-    auto *autoMinMaxBtn = new QPushButton(QStringLiteral("Min–Max 拉伸"), autoCard);
+    auto *autoMinMaxBtn = new QPushButton(ct::i18n::tr("Min–Max Stretch"), autoCard);
     autoMinMaxBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *autoRoiBtn = new QPushButton(QStringLiteral("选中 ROI 自动窗"), autoCard);
+    auto *autoRoiBtn = new QPushButton(ct::i18n::tr("Selected ROI Auto W/L"), autoCard);
     autoRoiBtn->setProperty("variant", QStringLiteral("secondary"));
-    auto *resetBtn = new QPushButton(QStringLiteral("重置"), autoCard);
+    auto *resetBtn = new QPushButton(ct::i18n::tr("Reset"), autoCard);
     resetBtn->setProperty("variant", QStringLiteral("secondary"));
     btnRow->addWidget(autoPctBtn);
     btnRow->addWidget(autoMinMaxBtn);
@@ -524,11 +525,11 @@ WindowLevelHistogramDialog::WindowLevelHistogramDialog(
         auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
         if (!win || !win->canvas() || !win->hasImage()) return;
         if (!win->canvas()->autoWindowLevelFromSelectedRoi(lowPctSpin_->value() * 0.01, highPctSpin_->value() * 0.01)) {
-            if (onStatusFeedback) onStatusFeedback(QStringLiteral("请先在当前图像绘制并选中一个面积 ROI"), true);
+            if (onStatusFeedback) onStatusFeedback(ct::i18n::tr("Please draw and select an area ROI on the current image first"), true);
             return;
         }
         syncFromActiveWindow();
-        if (onStatusFeedback) onStatusFeedback(QStringLiteral("已按选中 ROI 动态范围自动调整窗宽窗位"), false);
+        if (onStatusFeedback) onStatusFeedback(ct::i18n::tr("Adjusted W/L automatically to the selected ROI dynamic range"), false);
     });
     connect(resetBtn, &QPushButton::clicked, this, [this]() {
         auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
@@ -591,7 +592,7 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
         lastHistRoiId_ = 0;
         lastHistMetrologyVer_ = 0;
         plot_->setHistogram({});
-        statsSummaryLabel_->setText(QStringLiteral("请先打开或选中一幅图像窗口"));
+        statsSummaryLabel_->setText(ct::i18n::tr("Open or select an image window first"));
         return;
     }
 
@@ -669,7 +670,7 @@ void WindowLevelHistogramDialog::updateHistogramPlot() {
             guard->plot_->setHistogram(hist);
             if (hist.valid) {
                 guard->statsSummaryLabel_->setText(
-                    QStringLiteral("%1 · Min %2 / Max %3 · μ=%4 中位=%5 σ=%6 · P5/P95=%7/%8 · 过饱和 %9%")
+                    ct::i18n::tr("%1 · Min %2 / Max %3 · μ=%4 Med=%5 σ=%6 · P5/P95=%7/%8 · Saturated %9%")
                         .arg(hist.scopeLabel)
                         .arg(hist.minVal, 0, 'g', 12)
                         .arg(hist.maxVal, 0, 'g', 12)
@@ -687,9 +688,9 @@ void WindowLevelHistogramDialog::syncFromActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     syncingUi_ = true;
     if (!win || !win->canvas() || !win->hasImage()) {
-        targetWindowLabel_->setText(QStringLiteral("无活动图像"));
+        targetWindowLabel_->setText(ct::i18n::tr("No active image"));
         plot_->setHistogram({});
-        statsSummaryLabel_->setText(QStringLiteral("请先打开或选中一幅图像窗口"));
+        statsSummaryLabel_->setText(ct::i18n::tr("Open or select an image window first"));
         syncingUi_ = false;
         return;
     }
@@ -795,7 +796,7 @@ protected:
         const QRectF r = plotRect();
         if (!data_.valid || data_.samples.size() < 2) {
             p.setPen(tok.secondaryText);
-            p.drawText(r, Qt::AlignCenter, QStringLiteral("请使用「测量工具 → 灰度剖面」或选中一条直线测量"));
+            p.drawText(r, Qt::AlignCenter, ct::i18n::tr("Use Measurement Tools -> Grayscale Profile or select a line measurement"));
             return;
         }
 
@@ -911,7 +912,7 @@ protected:
             const QString distStr = (data_.pixelSpacingMm > 1e-9)
                                         ? QStringLiteral("%1 mm (%2 px)").arg(s.distanceMm, 0, 'f', 3).arg(s.distancePx, 0, 'f', 1)
                                         : QStringLiteral("%1 px").arg(s.distancePx, 0, 'f', 1);
-            onCursorReadout(QStringLiteral("位置 %1 · 坐标 (%2, %3) · 灰度 %4 · 梯度 %5")
+            onCursorReadout(ct::i18n::tr("Pos %1 · Coord (%2, %3) · Intensity %4 · Gradient %5")
                                 .arg(distStr)
                                 .arg(s.imageX, 0, 'f', 1)
                                 .arg(s.imageY, 0, 'f', 1)
@@ -940,16 +941,16 @@ LineProfileDialog::LineProfileDialog(
     : QWidget(parent),
       activeWindowGetter_(std::move(activeWindowGetter)) {
     setObjectName(QStringLiteral("LineProfileDialog"));
-    setWindowTitle(QStringLiteral("灰度剖面"));
+    setWindowTitle(ct::i18n::tr("Grayscale Profile"));
     setMinimumSize(340, 260);
 
     auto *root = new QVBoxLayout(this);
     ui::bindStandardLayout(root);
 
     auto *headRow = new QHBoxLayout;
-    auto *title = new QLabel(QStringLiteral("1D 灰度剖面曲线"), this);
+    auto *title = new QLabel(ct::i18n::tr("1D Grayscale Intensity Profile"), this);
     title->setObjectName(QStringLiteral("PanelTitle"));
-    targetWindowLabel_ = new QLabel(QStringLiteral("无活动图像"), this);
+    targetWindowLabel_ = new QLabel(ct::i18n::tr("No active image"), this);
     targetWindowLabel_->setObjectName(QStringLiteral("PanelBadge"));
     headRow->addWidget(title, 1);
     headRow->addWidget(targetWindowLabel_);
@@ -961,10 +962,10 @@ LineProfileDialog::LineProfileDialog(
     bandWidthSpin_->setSingleStep(2);
     bandWidthSpin_->setSuffix(QStringLiteral(" px"));
     bandWidthSpin_->setValue(3);
-    showGradientCheck_ = new QCheckBox(QStringLiteral("叠加一阶梯度曲线"), this);
-    exportBtn_ = new QPushButton(QStringLiteral("导出 CSV…"), this);
+    showGradientCheck_ = new QCheckBox(ct::i18n::tr("Overlay 1st-order gradient"), this);
+    exportBtn_ = new QPushButton(ct::i18n::tr("Export CSV..."), this);
     exportBtn_->setProperty("variant", QStringLiteral("primary"));
-    optRow->addWidget(new QLabel(QStringLiteral("垂直平均带宽："), this));
+    optRow->addWidget(new QLabel(ct::i18n::tr("Perpendicular averaging width:"), this));
     optRow->addWidget(bandWidthSpin_);
     optRow->addWidget(showGradientCheck_);
     optRow->addStretch(1);
@@ -974,10 +975,10 @@ LineProfileDialog::LineProfileDialog(
     chart_ = new LineProfileChartWidget(this);
     root->addWidget(chart_, 1);
 
-    summaryLabel_ = new QLabel(QStringLiteral("使用「测量工具 → 灰度剖面」在画布上拖出剖面线"), this);
+    summaryLabel_ = new QLabel(ct::i18n::tr("Use Measurement Tools -> Grayscale Profile to drag a profile line on the canvas"), this);
     summaryLabel_->setObjectName(QStringLiteral("PanelNote"));
     summaryLabel_->setWordWrap(true);
-    cursorReadoutLabel_ = new QLabel(QStringLiteral("移动鼠标至曲线查看逐点读数"), this);
+    cursorReadoutLabel_ = new QLabel(ct::i18n::tr("Hover over the curve to inspect point-by-point values"), this);
     cursorReadoutLabel_->setObjectName(QStringLiteral("PanelValue"));
     root->addWidget(summaryLabel_);
     root->addWidget(cursorReadoutLabel_);
@@ -998,7 +999,7 @@ void LineProfileDialog::refreshFromActiveWindow() {
     auto *win = activeWindowGetter_ ? activeWindowGetter_() : nullptr;
     if (!win || !win->canvas() || !win->hasImage()) {
         ++profileReqGen_;
-        targetWindowLabel_->setText(QStringLiteral("无活动图像"));
+        targetWindowLabel_->setText(ct::i18n::tr("No active image"));
         lastProfile_ = {};
         chart_->setProfile({});
         exportBtn_->setEnabled(false);
@@ -1042,7 +1043,7 @@ void LineProfileDialog::refreshFromActiveWindow() {
         lastProfile_ = {};
         chart_->setProfile({});
         exportBtn_->setEnabled(false);
-        summaryLabel_->setText(QStringLiteral("当前窗口暂无剖面线（请使用「测量工具 → 灰度剖面」或选中一条直线）"));
+        summaryLabel_->setText(ct::i18n::tr("No profile line in active window (use Measurement Tools -> Grayscale Profile or select a line)"));
         return;
     }
 
@@ -1074,7 +1075,7 @@ void LineProfileDialog::refreshFromActiveWindow() {
                                                  .arg(lp.totalLengthPx, 0, 'f', 1)
                                            : QStringLiteral("%1 px").arg(lp.totalLengthPx, 0, 'f', 1);
                 guard->summaryLabel_->setText(
-                    QStringLiteral("长度 %1 · 采样 %2 点 · Min %3 · Max %4 · Δ=%5 · μ=%6 · σ=%7 · Max|∇|=%8")
+                    ct::i18n::tr("Length %1 · %2 samples · Min %3 · Max %4 · Δ=%5 · μ=%6 · σ=%7 · Max|∇|=%8")
                         .arg(lenStr)
                         .arg(lp.samples.size())
                         .arg(lp.minVal, 0, 'f', 1)
@@ -1084,7 +1085,7 @@ void LineProfileDialog::refreshFromActiveWindow() {
                         .arg(lp.stdDev, 0, 'f', 1)
                         .arg(lp.maxAbsGrad, 0, 'f', 1));
             } else {
-                guard->summaryLabel_->setText(QStringLiteral("当前窗口暂无剖面线（请使用「测量工具 → 灰度剖面」或选中一条直线）"));
+                guard->summaryLabel_->setText(ct::i18n::tr("No profile line in active window (use Measurement Tools -> Grayscale Profile or select a line)"));
             }
         });
 }
@@ -1092,7 +1093,7 @@ void LineProfileDialog::refreshFromActiveWindow() {
 void LineProfileDialog::exportCsv() {
     if (!lastProfile_.valid) return;
     const QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("导出灰度剖面数据 CSV"),
+        this, ct::i18n::tr("Export Grayscale Profile CSV"),
         QStringLiteral("line_profile.csv"), QStringLiteral("CSV (*.csv)"));
     if (path.isEmpty()) return;
     QFile f(path);
@@ -1100,7 +1101,7 @@ void LineProfileDialog::exportCsv() {
         f.write("\xEF\xBB\xBF");
         f.write(proc::exportLineProfileCsv(lastProfile_).toUtf8());
         if (onStatusFeedback) {
-            onStatusFeedback(QStringLiteral("已导出灰度剖面 CSV 至 %1").arg(path), false);
+            onStatusFeedback(ct::i18n::tr("Exported grayscale profile CSV to %1").arg(path), false);
         }
     }
 }

@@ -241,3 +241,9 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 - 新增 `CtMigration.Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus`（`tests/CtMigrationTest.cpp`）：覆盖 `AppSettings` 五大领域快照往返与扁平接口同步、未改动历史失效目录显示非阻断红框且不阻断保存其他设置、主动修改为可创建不存在目录时「创建并保存」自动 `mkpath` 并清除红框、修改为离线盘路径时「仍保存路径」正常落盘且再次保存不重复弹窗，以及 `LoginDialog` `AllNonFixedFieldsGrow` 与焦点激活验证。
 - 同步更新 `CtMigration.IconManagerAppSettingsSettingsDialogAndExportDefaults` 对取消路径的显式按钮点击断言。
 - 本机 Windows x64 MSVC 14.44 + Qt 6.11.0 Release 全量回归 **9/9 CTest 套件全部通过**（`CtAutoExposure` 54.05 s、`WorkbenchKit` 4.22 s、`CtMigration` 41.26 s、`CtOpcMotion` 116.32 s、`CtAcquisition` 82.84 s、`CtImageProcessing` 12.83 s、`CtImagePipeline` 19.66 s、`CtVisual` 70.01 s、`CtPluginHost` 2.84 s）；`CTStudio.exe --ui-snapshot` `zh_CN` 26/26 与 `en_US` 26/26 退出码 `0` 并完成实机截图视觉审查（同步修复英文侧栏 `"Device management settings"` 截断与页内按钮抢占主按钮高亮）；`python tools/check-repository.py`（684 文件 / 261 SVG）与 `git diff --check` 零错误。
+
+## 架构整理 PR 5 回归与专项验证（2026-12-22，`codex/arch-p5-i18n-contracts-release`）
+
+- Release 全量构建（MSVC 14.44 + Qt 6.11.0，零报错）：`ctstudio_zh_CN.qm` 生成 2,607/2,607（0 未完成），`ctstudio_en_US.qm` 生成 2,590/2,590（0 未完成）。
+- Release 全量 **9/9 CTest 套件全部通过**（`CtAutoExposure` 53.79 s、`WorkbenchKit` 3.29 s、`CtMigration` 41.12 s、`CtOpcMotion` 116.10 s、`CtAcquisition` 82.94 s、`CtImageProcessing` 12.88 s、`CtImagePipeline` 19.74 s、`CtVisual` 70.34 s、`CtPluginHost` 2.82 s，总计 403.31 s；增量二次复验 `CtMigration` / `CtImageProcessing` / `CtImagePipeline` / `CtVisual` 全部通过）。
+- 实机双语截图视觉验收：`CTStudio.exe --ui-snapshot` `zh_CN` 26/26 与 `en_US` 26/26 退出码 `0`，复核 `en_US/settings-user-manual-entry.png`（诊断与关于页 100% 英文渲染）与 `en_US_v4/filter-floating.png`（`FilterParameterDialog` 全部算法标题/描述/参数/枚举选项 100% 英文且 0 裁切），`zh_CN` 界面零回归；刷新发布包 `out/CTStudio-Release-x64.zip`；`python tools/check-repository.py`（684 文件、261 SVG、全部 53 个已迁移 UI 文件零裸中文）与 `git diff --check` 零错误。

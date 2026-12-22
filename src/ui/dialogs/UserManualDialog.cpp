@@ -1,5 +1,6 @@
 #include "ui/dialogs/UserManualDialog.h"
 
+#include "i18n/TranslatorLoader.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
 #include "ui/theme/ThemeManager.h"
@@ -30,10 +31,6 @@
 namespace ct {
 namespace {
 
-QString t(const char *text) {
-    return QCoreApplication::translate("CtStudio", text);
-}
-
 QColor blend(const QColor &foreground, const QColor &background, double alpha) {
     const double a = std::clamp(alpha, 0.0, 1.0);
     return QColor::fromRgbF(foreground.redF() * a + background.redF() * (1.0 - a),
@@ -45,7 +42,7 @@ QColor blend(const QColor &foreground, const QColor &background, double alpha) {
 
 UserManualDialog::UserManualDialog(QWidget *parent) : QDialog(parent) {
     setObjectName(QStringLiteral("UserManualDialog"));
-    setWindowTitle(t("CTStudio User Manual"));
+    setWindowTitle(i18n::tr("CTStudio User Manual"));
     setModal(false);
     setMinimumSize(820, 560);
     const QRect available = screen() ? screen()->availableGeometry()
@@ -63,13 +60,13 @@ void UserManualDialog::buildUi() {
 
     auto *header = new QHBoxLayout;
     header->setSpacing(12);
-    auto *title = new QLabel(t("CTStudio User Manual"), this);
+    auto *title = new QLabel(i18n::tr("CTStudio User Manual"), this);
     title->setObjectName(QStringLiteral("SettingsPageTitle"));
     header->addWidget(title);
     header->addStretch(1);
     search_ = new QLineEdit(this);
     search_->setObjectName(QStringLiteral("SettingsSearch"));
-    search_->setPlaceholderText(t("Search the manual (press Enter for next match)"));
+    search_->setPlaceholderText(i18n::tr("Search the manual (press Enter for next match)"));
     search_->setClearButtonEnabled(true);
     search_->setFixedWidth(320);
     header->addWidget(search_);
@@ -102,11 +99,11 @@ void UserManualDialog::buildUi() {
 
     auto *footer = new QHBoxLayout;
     footer->setSpacing(8);
-    status_ = new QLabel(t("Select a chapter on the left, or follow the cross-reference links in the text."), this);
+    status_ = new QLabel(i18n::tr("Select a chapter on the left, or follow the cross-reference links in the text."), this);
     status_->setObjectName(QStringLiteral("PanelNote"));
     status_->setWordWrap(true);
     footer->addWidget(status_, 1);
-    auto *close = new QPushButton(t("Close"), this);
+    auto *close = new QPushButton(i18n::tr("Close"), this);
     close->setProperty("variant", QStringLiteral("secondary"));
     close->setAutoDefault(false);
     close->setDefault(false);
@@ -136,7 +133,7 @@ void UserManualDialog::buildUi() {
     connect(search_, &QLineEdit::returnPressed, this, &UserManualDialog::findNext);
     connect(search_, &QLineEdit::textChanged, this, [this](const QString &text) {
         if (text.trimmed().isEmpty()) {
-            status_->setText(t("Select a chapter on the left, or follow the cross-reference links in the text."));
+            status_->setText(i18n::tr("Select a chapter on the left, or follow the cross-reference links in the text."));
         }
     });
     connect(close, &QPushButton::clicked, this, &QDialog::accept);
@@ -146,13 +143,13 @@ QString UserManualDialog::themedHtml(QString *error) const {
     QFile file(QStringLiteral(":/ct/manual/ctstudio_user_manual_zh_CN.html"));
     if (!file.open(QIODevice::ReadOnly)) {
         if (error)
-            *error = t("Unable to open the user manual: %1").arg(file.errorString());
+            *error = i18n::tr("Unable to open the user manual: %1").arg(file.errorString());
         return {};
     }
     QString html = QString::fromUtf8(file.readAll());
     if (html.trimmed().isEmpty()) {
         if (error)
-            *error = t("The embedded user manual is empty.");
+            *error = i18n::tr("The embedded user manual is empty.");
         return {};
     }
 
@@ -264,11 +261,11 @@ void UserManualDialog::findNext() {
         cursor.movePosition(QTextCursor::Start);
         browser_->setTextCursor(cursor);
         if (!browser_->find(needle)) {
-            status_->setText(t("No matching text found."));
+            status_->setText(i18n::tr("No matching text found."));
             return;
         }
     }
-    status_->setText(t("Match: %1").arg(needle));
+    status_->setText(i18n::tr("Match: %1").arg(needle));
 }
 
 void UserManualDialog::showManual(QWidget *parent) {

@@ -4496,6 +4496,697 @@ Close this window while keeping the operation active? (You can stop beam anytime
     <message><source>A detector calibration or background operation is currently running.
 Hide this window while the operation continues?</source><translation>A detector calibration or background operation is currently running.
 Hide this window while the operation continues?</translation></message>
+    <message><source> % overlap</source><translation> % overlap</translation></message>
+    <message><source> (Unverified — apply blocked)</source><translation> (Unverified — apply blocked)</translation></message>
+    <message><source> (Verified)</source><translation> (Verified)</translation></message>
+    <message><source> [Built-in]</source><translation> [Built-in]</translation></message>
+    <message><source> [CNR Ref]</source><translation> [CNR Ref]</translation></message>
+    <message><source> decimals</source><translation> decimals</translation></message>
+    <message><source> iterations</source><translation> iterations</translation></message>
+    <message><source> pyramid levels</source><translation> pyramid levels</translation></message>
+    <message><source> s</source><translation> s</translation></message>
+    <message><source> · Pending verification</source><translation> · Pending verification</translation></message>
+    <message><source> · Restart required</source><translation> · Restart required</translation></message>
+    <message><source> · Verified</source><translation> · Verified</translation></message>
+    <message><source>%1
+Recommended low-power pair: %2
+Power proof: %3
+Lowest valid kV: %4
+Voltage proof: %5
+Covered %6 positions, searched %7 voltages.
+%8</source><translation>%1
+Recommended low-power pair: %2
+Power proof: %3
+Lowest valid kV: %4
+Voltage proof: %5
+Covered %6 positions, searched %7 voltages.
+%8</translation></message>
+    <message><source>%1 Preset</source><translation>%1 Preset</translation></message>
+    <message><source>%1 conflicts with reserved shortcut %2 (%3 / %4)</source><translation>%1 conflicts with reserved shortcut %2 (%3 / %4)</translation></message>
+    <message><source>%1 conjugate notch pairs selected (Left-click spectrum to add · Right-click to remove)</source><translation>%1 conjugate notch pairs selected (Left-click spectrum to add · Right-click to remove)</translation></message>
+    <message><source>%1 days</source><translation>%1 days</translation></message>
+    <message><source>%1 is a reserved shortcut (%2) and cannot be modified or cleared</source><translation>%1 is a reserved shortcut (%2) and cannot be modified or cleared</translation></message>
+    <message><source>%1 · Min %2 / Max %3 · μ=%4 Med=%5 σ=%6 · P5/P95=%7/%8 · Saturated %9%</source><translation>%1 · Min %2 / Max %3 · μ=%4 Med=%5 σ=%6 · P5/P95=%7/%8 · Saturated %9%</translation></message>
+    <message><source>%1 · v%2
+Fixed %3 Hz / Avg %4 frames / Filter %5
+Step CT: %6 projections / %7°
+Valid until %8</source><translation>%1 · v%2
+Fixed %3 Hz / Avg %4 frames / Filter %5
+Step CT: %6 projections / %7°
+Valid until %8</translation></message>
+    <message><source>%1-frame synthesis</source><translation>%1-frame synthesis</translation></message>
+    <message><source>* Derived from an independently validated reconstruction process model. Air-object contrast is not defect CNR; transmission and saturation are measured on raw projections.</source><translation>* Derived from an independently validated reconstruction process model. Air-object contrast is not defect CNR; transmission and saturation are measured on raw projections.</translation></message>
+    <message><source>128 bins</source><translation>128 bins</translation></message>
+    <message><source>16-bit Industrial 2D Grid Stitch</source><translation>16-bit Industrial 2D Grid Stitch</translation></message>
+    <message><source>16-bit Industrial Linear Radiance Weighted Fusion (Recommended)</source><translation>16-bit Industrial Linear Radiance Weighted Fusion (Recommended)</translation></message>
+    <message><source>16-bit Industrial Planar Horizontal Stitch (Recommended)</source><translation>16-bit Industrial Planar Horizontal Stitch (Recommended)</translation></message>
+    <message><source>16-bit Industrial Planar Vertical Stitch</source><translation>16-bit Industrial Planar Vertical Stitch</translation></message>
+    <message><source>1D Gaussian Derivative Caliper</source><translation>1D Gaussian Derivative Caliper</translation></message>
+    <message><source>1D Gaussian Derivative Sub-Pixel Caliper (Recommended)</source><translation>1D Gaussian Derivative Sub-Pixel Caliper (Recommended)</translation></message>
+    <message><source>1D Grayscale Intensity Profile</source><translation>1D Grayscale Intensity Profile</translation></message>
+    <message><source>256 bins</source><translation>256 bins</translation></message>
+    <message><source>2D Fourier Frequency Filter</source><translation>2D Fourier Frequency Filter</translation></message>
+    <message><source>3×3 Valid Neighbor Median</source><translation>3×3 Valid Neighbor Median</translation></message>
+    <message><source>512 bins</source><translation>512 bins</translation></message>
+    <message><source>5×5 Valid Neighbor Median</source><translation>5×5 Valid Neighbor Median</translation></message>
+    <message><source>A user recipe named "%1" already exists. Overwrite it?
+Choose No to keep the existing recipe and cancel saving.</source><translation>A user recipe named "%1" already exists. Overwrite it?
+Choose No to keep the existing recipe and cancel saving.</translation></message>
+    <message><source>AEOS Auto Exposure Optimization</source><translation>AEOS Auto Exposure Optimization</translation></message>
+    <message><source>Aborted %1</source><translation>Aborted %1</translation></message>
+    <message><source>About CTStudio</source><translation>About CTStudio</translation></message>
+    <message><source>Absolute Difference |Fixed - Aligned|</source><translation>Absolute Difference |Fixed - Aligned|</translation></message>
+    <message><source>Accent color used when a measurement item is selected</source><translation>Accent color used when a measurement item is selected</translation></message>
+    <message><source>Account: %1 · Role: %2 · Status: %3</source><translation>Account: %1 · Role: %2 · Status: %3</translation></message>
+    <message><source>Action</source><translation>Action</translation></message>
+    <message><source>Active (password change recommended)</source><translation>Active (password change recommended)</translation></message>
+    <message><source>Active Image</source><translation>Active Image</translation></message>
+    <message><source>Add Disk Files...</source><translation>Add Disk Files...</translation></message>
+    <message><source>Add Open Windows</source><translation>Add Open Windows</translation></message>
+    <message><source>Add Step</source><translation>Add Step</translation></message>
+    <message><source>Add Verification Position</source><translation>Add Verification Position</translation></message>
+    <message><source>Adjusted W/L automatically to the selected ROI dynamic range</source><translation>Adjusted W/L automatically to the selected ROI dynamic range</translation></message>
+    <message><source>Admin (Administrator)</source><translation>Admin (Administrator)</translation></message>
+    <message><source>Admin mode: select a plugin to enable or disable (changes apply on next CTStudio startup).</source><translation>Admin mode: select a plugin to enable or disable (changes apply on next CTStudio startup).</translation></message>
+    <message><source>Affine</source><translation>Affine</translation></message>
+    <message><source>Affine (ITK Affine Scale/Shear/Rotate)</source><translation>Affine (ITK Affine Scale/Shear/Rotate)</translation></message>
+    <message><source>Air (B)</source><translation>Air (B)</translation></message>
+    <message><source>Algorithm</source><translation>Algorithm</translation></message>
+    <message><source>Aligned Grayscale Image</source><translation>Aligned Grayscale Image</translation></message>
+    <message><source>Alignment Options:</source><translation>Alignment Options:</translation></message>
+    <message><source>Annotation font size</source><translation>Annotation font size</translation></message>
+    <message><source>Any Edge</source><translation>Any Edge</translation></message>
+    <message><source>Any polarity</source><translation>Any polarity</translation></message>
+    <message><source>Applied and persisted edge detection &amp; pixel spacing (%1 mm/px)</source><translation>Applied and persisted edge detection &amp; pixel spacing (%1 mm/px)</translation></message>
+    <message><source>Apply %1</source><translation>Apply %1</translation></message>
+    <message><source>Apply Current Parameters</source><translation>Apply Current Parameters</translation></message>
+    <message><source>Apply Display Preset After:</source><translation>Apply Display Preset After:</translation></message>
+    <message><source>Apply Exposure &amp;
+Step CT Config</source><translation>Apply Exposure &amp;
+Step CT Config</translation></message>
+    <message><source>Apply FFT Filter</source><translation>Apply FFT Filter</translation></message>
+    <message><source>Apply Filter</source><translation>Apply Filter</translation></message>
+    <message><source>Apply Recipe to Active Image</source><translation>Apply Recipe to Active Image</translation></message>
+    <message><source>Apply Settings (Undoable)</source><translation>Apply Settings (Undoable)</translation></message>
+    <message><source>Apply on original image</source><translation>Apply on original image</translation></message>
+    <message><source>Apply on original image (recommended to avoid cumulative distortion)</source><translation>Apply on original image (recommended)</translation></message>
+    <message><source>Apply on raw pixels</source><translation>Apply on raw pixels</translation></message>
+    <message><source>Arithmetic Mean</source><translation>Arithmetic Mean</translation></message>
+    <message><source>Audit Log Exported</source><translation>Audit Log Exported</translation></message>
+    <message><source>Authenticated</source><translation>Authenticated</translation></message>
+    <message><source>Auto (Median)</source><translation>Auto (Median)</translation></message>
+    <message><source>Auto (mm when calibrated, else px)</source><translation>Auto (mm when calibrated, else px)</translation></message>
+    <message><source>Auto Exposure Optimization</source><translation>Auto Exposure Optimization</translation></message>
+    <message><source>Auto W/L clip range:</source><translation>Auto W/L clip range:</translation></message>
+    <message><source>Auto W/L high percentile clip</source><translation>Auto W/L high percentile clip</translation></message>
+    <message><source>Auto W/L low percentile clip</source><translation>Auto W/L low percentile clip</translation></message>
+    <message><source>Auto edge detection on line measurements</source><translation>Auto edge detection on line measurements</translation></message>
+    <message><source>Auto-Detect Bad Pixels</source><translation>Auto-Detect Bad Pixels</translation></message>
+    <message><source>Auto-Detect Bad-Pixel Map</source><translation>Auto-Detect Bad-Pixel Map</translation></message>
+    <message><source>Auto-detected (%1σ)</source><translation>Auto-detected (%1σ)</translation></message>
+    <message><source>Automatic · System sampling &amp; detection</source><translation>Automatic · System sampling &amp; detection</translation></message>
+    <message><source>Automatically detect dual specimen boundaries and compute exact edge-to-edge distance</source><translation>Automatically detect dual specimen boundaries and compute exact edge-to-edge distance</translation></message>
+    <message><source>Automatically detect dual specimen edges on line measurements</source><translation>Automatically detect dual specimen edges on line measurements</translation></message>
+    <message><source>Automatically lock and drop privilege after inactivity (0 disables)</source><translation>Automatically lock and drop privilege after inactivity (0 disables)</translation></message>
+    <message><source>Automatically preview filter and enhancement results while adjusting parameters</source><translation>Automatically preview filter and enhancement results while adjusting parameters</translation></message>
+    <message><source>Automatically prune rolled log files older than the retention window on startup</source><translation>Automatically prune rolled log files older than the retention window on startup</translation></message>
+    <message><source>Automatically show crosshair reference lines when opening a new image</source><translation>Automatically show crosshair reference lines when opening a new image</translation></message>
+    <message><source>Averaging sampling width perpendicular to the measurement line</source><translation>Averaging sampling width perpendicular to the measurement line</translation></message>
+    <message><source>B: (%1,%2) %3×%4; O: (%5,%6) %7×%8 px
+Re-confirm ROIs after any change.</source><translation>B: (%1,%2) %3×%4; O: (%5,%6) %7×%8 px
+Re-confirm ROIs after any change.</translation></message>
+    <message><source>BPM: %1×%2 · %3 px · %4 bad rows · %5 bad cols (%6)</source><translation>BPM: %1×%2 · %3 px · %4 bad rows · %5 bad cols (%6)</translation></message>
+    <message><source>Background fill color of canvas measurement pill labels</source><translation>Background fill color of canvas measurement pill labels</translation></message>
+    <message><source>Bad Rows / Columns</source><translation>Bad Rows / Columns</translation></message>
+    <message><source>Bad-Pixel Map &amp; Repair</source><translation>Bad-Pixel Map &amp; Repair</translation></message>
+    <message><source>Bad-Pixel Map (BPM): Not loaded</source><translation>Bad-Pixel Map (BPM): Not loaded</translation></message>
+    <message><source>Bad-pixel detection canceled or map already updated</source><translation>Bad-pixel detection canceled or map already updated</translation></message>
+    <message><source>Bad-pixel detection complete: %1 bad pixels, %2 bad rows, %3 bad cols</source><translation>Bad-pixel detection complete: %1 bad pixels, %2 bad rows, %3 bad cols</translation></message>
+    <message><source>Bad-pixel detection failed</source><translation>Bad-pixel detection failed</translation></message>
+    <message><source>Bad-pixel import canceled or workspace changed</source><translation>Bad-pixel import canceled or workspace changed</translation></message>
+    <message><source>Bandpass Filter</source><translation>Bandpass Filter</translation></message>
+    <message><source>Bandstop Filter</source><translation>Bandstop Filter</translation></message>
+    <message><source>Batch Process Disk Files...</source><translation>Batch Process Disk Files...</translation></message>
+    <message><source>Batch Recipe (%1 images)</source><translation>Batch Recipe (%1 images)</translation></message>
+    <message><source>Batch recipe canceled</source><translation>Batch recipe canceled</translation></message>
+    <message><source>Batch recipe complete: %1 / %2 succeeded, written to %3</source><translation>Batch recipe complete: %1 / %2 succeeded, written to %3</translation></message>
+    <message><source>Batch recipe execution canceled</source><translation>Batch recipe execution canceled</translation></message>
+    <message><source>Beam-Off Reposition
+&amp; Recapture</source><translation>Beam-Off Reposition
+&amp; Recapture</translation></message>
+    <message><source>Bright -&gt; Dark Only</source><translation>Bright -&gt; Dark Only</translation></message>
+    <message><source>Bright to Dark (Falling)</source><translation>Bright to Dark (Falling)</translation></message>
+    <message><source>Butterworth</source><translation>Butterworth</translation></message>
+    <message><source>Butterworth Order:</source><translation>Butterworth Order:</translation></message>
+    <message><source>CT CNR Bound*</source><translation>CT CNR Bound*</translation></message>
+    <message><source>CT SNR Bound*</source><translation>CT SNR Bound*</translation></message>
+    <message><source>CTStudio %1 · Qt %2
+Fluent Icons / SARibbon: MIT · QWindowKit: Apache-2.0 · Qt ADS: LGPL-2.1
+Settings file: %3</source><translation>CTStudio %1 · Qt %2
+Fluent Icons / SARibbon: MIT · QWindowKit: Apache-2.0 · Qt ADS: LGPL-2.1
+Settings file: %3</translation></message>
+    <message><source>CTStudio Test Notification</source><translation>CTStudio Test Notification</translation></message>
+    <message><source>Calibrate from Selected Line</source><translation>Calibrate from Selected Line</translation></message>
+    <message><source>Calibrated from Line #%1 and persisted: %2 mm/px</source><translation>Calibrated from Line #%1 and persisted: %2 mm/px</translation></message>
+    <message><source>Calibration &amp; Frame Averaging</source><translation>Calibration &amp; Frame Averaging</translation></message>
+    <message><source>Calibration, Frequency &amp; Multi-Image Fusion</source><translation>Calibration, Frequency &amp; Multi-Image Fusion</translation></message>
+    <message><source>Caliper Bandwidth:</source><translation>Caliper Bandwidth:</translation></message>
+    <message><source>Cancel / Safe Stop</source><translation>Cancel / Safe Stop</translation></message>
+    <message><source>Category</source><translation>Category</translation></message>
+    <message><source>Center gap radius</source><translation>Center gap radius</translation></message>
+    <message><source>Change Account Role</source><translation>Change Account Role</translation></message>
+    <message><source>Change Current Password</source><translation>Change Current Password</translation></message>
+    <message><source>Change Role</source><translation>Change Role</translation></message>
+    <message><source>Checkerboard Comparison</source><translation>Checkerboard Comparison</translation></message>
+    <message><source>Chinese (Simplified)</source><translation>中文 (简体)</translation></message>
+    <message><source>Clear All</source><translation>Clear All</translation></message>
+    <message><source>Clear Notches</source><translation>Clear Notches</translation></message>
+    <message><source>Cleared CNR reference background</source><translation>Cleared CNR reference background</translation></message>
+    <message><source>Cleared live sliding frame average buffer for active window</source><translation>Cleared live sliding frame average buffer for active window</translation></message>
+    <message><source>Color used to highlight bad pixels on the canvas when previewing a defect map</source><translation>Color used to highlight bad pixels on the canvas when previewing a defect map</translation></message>
+    <message><source>Command Name</source><translation>Command Name</translation></message>
+    <message><source>Comparison Mode:</source><translation>Comparison Mode:</translation></message>
+    <message><source>Complete</source><translation>Complete</translation></message>
+    <message><source>Complete search (discrete grid)</source><translation>Complete search (discrete grid)</translation></message>
+    <message><source>Computing ITK multi-resolution registration...</source><translation>Computing ITK multi-resolution registration...</translation></message>
+    <message><source>Computing multi-frame average in background...</source><translation>Computing multi-frame average in background...</translation></message>
+    <message><source>Confirm Both ROIs</source><translation>Confirm Both ROIs</translation></message>
+    <message><source>Confirm specimen, geometry
+&amp; setup unchanged</source><translation>Confirm specimen, geometry
+&amp; setup unchanged</translation></message>
+    <message><source>Contrast Bound*</source><translation>Contrast Bound*</translation></message>
+    <message><source>Control handle radius</source><translation>Control handle radius</translation></message>
+    <message><source>Control the minimum severity displayed in the bottom Acquisition Log panel</source><translation>Control the minimum severity displayed in the bottom Acquisition Log panel</translation></message>
+    <message><source>Controls opacity of measurement lines and label text</source><translation>Controls opacity of measurement lines and label text</translation></message>
+    <message><source>Cooldown duration before automatic unlock after brute-force lockout</source><translation>Cooldown duration before automatic unlock after brute-force lockout</translation></message>
+    <message><source>Correction</source><translation>Correction</translation></message>
+    <message><source>Covered within profile discrete grid</source><translation>Covered within profile discrete grid</translation></message>
+    <message><source>Create System Account</source><translation>Create System Account</translation></message>
+    <message><source>Crosshair color</source><translation>Crosshair color</translation></message>
+    <message><source>Crosshair line style</source><translation>Crosshair line style</translation></message>
+    <message><source>Crosshair line width</source><translation>Crosshair line width</translation></message>
+    <message><source>Crosshair opacity</source><translation>Crosshair opacity</translation></message>
+    <message><source>Current Session</source><translation>Current Session</translation></message>
+    <message><source>Current account: operator · Operator</source><translation>Current account: operator · Operator</translation></message>
+    <message><source>Current log file</source><translation>Current log file</translation></message>
+    <message><source>Custom</source><translation>Custom</translation></message>
+    <message><source>Custom Processing Recipe</source><translation>Custom Processing Recipe</translation></message>
+    <message><source>Cutoff Frequency D0:</source><translation>Cutoff Frequency D0:</translation></message>
+    <message><source>Dark </source><translation>Dark </translation></message>
+    <message><source>Dark -&gt; Bright Only</source><translation>Dark -&gt; Bright Only</translation></message>
+    <message><source>Dark / Flat Calibration</source><translation>Dark / Flat Calibration</translation></message>
+    <message><source>Dark Correction Only</source><translation>Dark Correction Only</translation></message>
+    <message><source>Dark Ref: %1×%2 · %3 frames · Mean %4 (%5)</source><translation>Dark Ref: %1×%2 · %3 frames · Mean %4 (%5)</translation></message>
+    <message><source>Dark reference: Not loaded</source><translation>Dark reference: Not loaded</translation></message>
+    <message><source>Dark to Bright (Rising)</source><translation>Dark to Bright (Rising)</translation></message>
+    <message><source>Dead / Low-response</source><translation>Dead / Low-response</translation></message>
+    <message><source>Decimal precision</source><translation>Decimal precision</translation></message>
+    <message><source>Default</source><translation>Default</translation></message>
+    <message><source>Default FFT spectrum scale</source><translation>Default FFT spectrum scale</translation></message>
+    <message><source>Default Gamma value</source><translation>Default Gamma value</translation></message>
+    <message><source>Default edge detection algorithm</source><translation>Default edge detection algorithm</translation></message>
+    <message><source>Default filter input source</source><translation>Default filter input source</translation></message>
+    <message><source>Default measurement unit</source><translation>Default measurement unit</translation></message>
+    <message><source>Default physical pixel spacing</source><translation>Default physical pixel spacing</translation></message>
+    <message><source>Default registration transform</source><translation>Default registration transform</translation></message>
+    <message><source>Default stroke color for geometric measurements and annotation borders</source><translation>Default stroke color for geometric measurements and annotation borders</translation></message>
+    <message><source>Default to log scale</source><translation>Default to log scale</translation></message>
+    <message><source>Defect mask highlight color</source><translation>Defect mask highlight color</translation></message>
+    <message><source>Defect mask opacity</source><translation>Defect mask opacity</translation></message>
+    <message><source>Deformable (ITK B-Spline Non-Rigid)</source><translation>Deformable (ITK B-Spline Non-Rigid)</translation></message>
+    <message><source>Delete Failed</source><translation>Delete Failed</translation></message>
+    <message><source>Delete Selected</source><translation>Delete Selected</translation></message>
+    <message><source>Delete User</source><translation>Delete User</translation></message>
+    <message><source>Deleted user preset</source><translation>Deleted user preset</translation></message>
+    <message><source>Deleted user recipe</source><translation>Deleted user recipe</translation></message>
+    <message><source>Denoising Algorithm</source><translation>Denoising Algorithm</translation></message>
+    <message><source>Description:</source><translation>Description:</translation></message>
+    <message><source>Designate an area ROI as reference background to compute CNR for all other ROIs</source><translation>Designate an area ROI as reference background to compute CNR for all other ROIs</translation></message>
+    <message><source>Detecting bad pixels and lines in background...</source><translation>Detecting bad pixels and lines in background...</translation></message>
+    <message><source>Detection Criteria:</source><translation>Detection Criteria:</translation></message>
+    <message><source>Device disconnected</source><translation>Device disconnected</translation></message>
+    <message><source>Diagnostic Bundle Exported</source><translation>Diagnostic Bundle Exported</translation></message>
+    <message><source>Disabled</source><translation>Disabled</translation></message>
+    <message><source>Disabled live-stream recursive filtering on active window</source><translation>Disabled live-stream recursive filtering on active window</translation></message>
+    <message><source>Display Mapping &amp; Histogram</source><translation>Display Mapping &amp; Histogram</translation></message>
+    <message><source>Display Name</source><translation>Display Name</translation></message>
+    <message><source>Display color of the image crosshair reference lines</source><translation>Display color of the image crosshair reference lines</translation></message>
+    <message><source>Display current pixel coordinates next to the crosshair focus</source><translation>Display current pixel coordinates next to the crosshair focus</translation></message>
+    <message><source>Display font size for numeric measurement labels on the canvas</source><translation>Display font size for numeric measurement labels on the canvas</translation></message>
+    <message><source>Display regional mean intensity alongside area and profile labels</source><translation>Display regional mean intensity alongside area and profile labels</translation></message>
+    <message><source>Distance-Transform Linear Feathering</source><translation>Distance-Transform Linear Feathering</translation></message>
+    <message><source>Drag the green min/max dashed lines or purple center line on the histogram to adjust W/L live</source><translation>Drag the green min/max dashed lines or purple center line on the histogram to adjust W/L live</translation></message>
+    <message><source>Drago Adaptive Log Compression</source><translation>Drago Adaptive Log Compression</translation></message>
+    <message><source>Draw ROI over thickest/hardest-to-penetrate specimen region</source><translation>Draw ROI over thickest/hardest-to-penetrate specimen region</translation></message>
+    <message><source>Draw ROI over unobstructed air background</source><translation>Draw ROI over unobstructed air background</translation></message>
+    <message><source>Dual-source/dual-detector interlock trips, flashover alarms, and acquisition faults are automatically forwarded to both the Alarm Panel and desktop notifications.</source><translation>Dual-source/dual-detector interlock trips, flashover alarms, and acquisition faults are automatically forwarded to both the Alarm Panel and desktop notifications.</translation></message>
+    <message><source>Edge Algorithm:</source><translation>Edge Algorithm:</translation></message>
+    <message><source>Edge Polarity:</source><translation>Edge Polarity:</translation></message>
+    <message><source>Edge polarity filter</source><translation>Edge polarity filter</translation></message>
+    <message><source>Edge search bandwidth</source><translation>Edge search bandwidth</translation></message>
+    <message><source>Edit Parameters</source><translation>Edit Parameters</translation></message>
+    <message><source>Edit Step Parameters · %1</source><translation>Edit Step Parameters · %1</translation></message>
+    <message><source>Enable / Disable</source><translation>Enable / Disable</translation></message>
+    <message><source>Enable crosshair by default</source><translation>Enable crosshair by default</translation></message>
+    <message><source>Enable live sliding frame averaging</source><translation>Enable live sliding frame averaging</translation></message>
+    <message><source>Enable recursive filtering on active live acquisition stream</source><translation>Enable recursive filtering on active live acquisition stream</translation></message>
+    <message><source>Enable sub-pixel edge detection</source><translation>Enable sub-pixel edge detection</translation></message>
+    <message><source>Enabled live-stream multi-frame recursive filtering on active window</source><translation>Enabled live-stream multi-frame recursive filtering on active window</translation></message>
+    <message><source>Engineer (Maintenance)</source><translation>Engineer (Maintenance)</translation></message>
+    <message><source>Enhancement &amp; Display Mapping</source><translation>Enhancement &amp; Display Mapping</translation></message>
+    <message><source>Enter new temporary password for %1 (≥6 chars):</source><translation>Enter new temporary password for %1 (≥6 chars):</translation></message>
+    <message><source>Evidence not established</source><translation>Evidence not established</translation></message>
+    <message><source>Execute multi-step image processing sequentially</source><translation>Execute multi-step image processing sequentially</translation></message>
+    <message><source>Executing %1...</source><translation>Executing %1...</translation></message>
+    <message><source>Executing recipe "%1"...</source><translation>Executing recipe "%1"...</translation></message>
+    <message><source>Export Audit...</source><translation>Export Audit...</translation></message>
+    <message><source>Export BPM Mask...</source><translation>Export BPM Mask...</translation></message>
+    <message><source>Export Bad-Pixel Mask PNG</source><translation>Export Bad-Pixel Mask PNG</translation></message>
+    <message><source>Export CSV...</source><translation>Export CSV...</translation></message>
+    <message><source>Export Dark...</source><translation>Export Dark...</translation></message>
+    <message><source>Export Diagnostic Info...</source><translation>Export Diagnostic Info...</translation></message>
+    <message><source>Export Flat...</source><translation>Export Flat...</translation></message>
+    <message><source>Export Grayscale Profile CSV</source><translation>Export Grayscale Profile CSV</translation></message>
+    <message><source>Export JSON...</source><translation>Export JSON...</translation></message>
+    <message><source>Export Master Dark Reference</source><translation>Export Master Dark Reference</translation></message>
+    <message><source>Export Master Flat Reference</source><translation>Export Master Flat Reference</translation></message>
+    <message><source>Export Measurements CSV</source><translation>Export Measurements CSV</translation></message>
+    <message><source>Export Offline Diagnostic Bundle</source><translation>Export Offline Diagnostic Bundle</translation></message>
+    <message><source>Export Processing Recipe JSON</source><translation>Export Processing Recipe JSON</translation></message>
+    <message><source>Export Redacted Audit Log</source><translation>Export Redacted Audit Log</translation></message>
+    <message><source>Exported bad-pixel mask to %1</source><translation>Exported bad-pixel mask to %1</translation></message>
+    <message><source>Exported grayscale profile CSV to %1</source><translation>Exported grayscale profile CSV to %1</translation></message>
+    <message><source>Exported measurements to %1</source><translation>Exported measurements to %1</translation></message>
+    <message><source>Exported recipe to %1</source><translation>Exported recipe to %1</translation></message>
+    <message><source>Exported to %1</source><translation>Exported to %1</translation></message>
+    <message><source>Failed to Change Role</source><translation>Failed to Change Role</translation></message>
+    <message><source>Failed to Create User</source><translation>Failed to Create User</translation></message>
+    <message><source>Failed to Disable Plugin</source><translation>Failed to Disable Plugin</translation></message>
+    <message><source>Failed to Enable Plugin</source><translation>Failed to Enable Plugin</translation></message>
+    <message><source>Failed to Export Diagnostic Bundle</source><translation>Failed to Export Diagnostic Bundle</translation></message>
+    <message><source>Failed to Reset Password</source><translation>Failed to Reset Password</translation></message>
+    <message><source>Failed to decode fixed image: </source><translation>Failed to decode fixed image: </translation></message>
+    <message><source>Failed to decode input image: %1</source><translation>Failed to decode input image: %1</translation></message>
+    <message><source>Failed to decode moving image: </source><translation>Failed to decode moving image: </translation></message>
+    <message><source>Failed to import bad-pixel mask</source><translation>Failed to import bad-pixel mask</translation></message>
+    <message><source>Failed: %1</source><translation>Failed: %1</translation></message>
+    <message><source>Fallback pixel spacing when an image file carries no physical calibration</source><translation>Fallback pixel spacing when an image file carries no physical calibration</translation></message>
+    <message><source>Fewer than 2 valid same-size images available</source><translation>Fewer than 2 valid same-size images available</translation></message>
+    <message><source>Filter Type:</source><translation>Filter Type:</translation></message>
+    <message><source>Filter by command name or group...</source><translation>Filter by command name or group...</translation></message>
+    <message><source>Filter specimen edges by intensity transition direction</source><translation>Filter specimen edges by intensity transition direction</translation></message>
+    <message><source>Fixed Image:</source><translation>Fixed Image:</translation></message>
+    <message><source>Flat</source><translation>Flat</translation></message>
+    <message><source>Flat Correction (with Dark)</source><translation>Flat Correction (with Dark)</translation></message>
+    <message><source>Flat Ref: %1×%2 · %3 frames · Target %4 (%5)</source><translation>Flat Ref: %1×%2 · %3 frames · Target %4 (%5)</translation></message>
+    <message><source>Flat Target:</source><translation>Flat Target:</translation></message>
+    <message><source>Flat reference: Not loaded</source><translation>Flat reference: Not loaded</translation></message>
+    <message><source>Frame Average (%1 frames)</source><translation>Frame Average (%1 frames)</translation></message>
+    <message><source>Frame Averaging &amp; Live Preview</source><translation>Frame Averaging &amp; Live Preview</translation></message>
+    <message><source>Frozen reference projection · ROI bound to raw pixels; wheel zoom, pan &amp; W/L do not alter measurements</source><translation>Frozen reference projection · ROI bound to raw pixels; wheel zoom, pan &amp; W/L do not alter measurements</translation></message>
+    <message><source>Full Calibration (Dark+Flat+BPM)</source><translation>Full Calibration (Dark+Flat+BPM)</translation></message>
+    <message><source>Fusion Algorithm:</source><translation>Fusion Algorithm:</translation></message>
+    <message><source>Gaussian</source><translation>Gaussian</translation></message>
+    <message><source>Gaussian Sigma:</source><translation>Gaussian Sigma:</translation></message>
+    <message><source>Gaussian smoothing radius applied prior to gradient computation</source><translation>Gaussian smoothing radius applied prior to gradient computation</translation></message>
+    <message><source>Generated redacted offline diagnostic bundle (%1 entries):
+%2</source><translation>Generated redacted offline diagnostic bundle (%1 entries):
+%2</translation></message>
+    <message><source>Generating preview</source><translation>Generating preview</translation></message>
+    <message><source>Generating preview...</source><translation>Generating preview...</translation></message>
+    <message><source>Geometry &amp; ROI Intensity Statistics</source><translation>Geometry &amp; ROI Intensity Statistics</translation></message>
+    <message><source>Gradient Threshold:</source><translation>Gradient Threshold:</translation></message>
+    <message><source>Gradient threshold ratio</source><translation>Gradient threshold ratio</translation></message>
+    <message><source>Grid cols </source><translation>Grid cols </translation></message>
+    <message><source>HDR Fusion Result</source><translation>HDR Fusion Result</translation></message>
+    <message><source>HDR Image Fusion</source><translation>HDR Image Fusion</translation></message>
+    <message><source>HDR fusion canceled</source><translation>HDR fusion canceled</translation></message>
+    <message><source>Highlight bad pixels in red on active canvas (non-destructive)</source><translation>Highlight bad pixels in red on active canvas (non-destructive)</translation></message>
+    <message><source>Highpass Filter</source><translation>Highpass Filter</translation></message>
+    <message><source>Histogram bin count</source><translation>Histogram bin count</translation></message>
+    <message><source>Hot / Saturated</source><translation>Hot / Saturated</translation></message>
+    <message><source>Hover over the curve to inspect point-by-point values</source><translation>Hover over the curve to inspect point-by-point values</translation></message>
+    <message><source>ITK Aligned Image</source><translation>ITK Aligned Image</translation></message>
+    <message><source>ITK Image Registration</source><translation>ITK Image Registration</translation></message>
+    <message><source>ITK registration canceled</source><translation>ITK registration canceled</translation></message>
+    <message><source>Ideal</source><translation>Ideal</translation></message>
+    <message><source>Idle Timeout</source><translation>Idle Timeout</translation></message>
+    <message><source>Image Calibration &amp; Frame Averaging</source><translation>Image Calibration &amp; Frame Averaging</translation></message>
+    <message><source>Image Crosshair Focus</source><translation>Image Crosshair Focus</translation></message>
+    <message><source>Image Processing · %1</source><translation>Image Processing · %1</translation></message>
+    <message><source>Image Registration (ITK)</source><translation>Image Registration (ITK)</translation></message>
+    <message><source>Image stitching canceled</source><translation>Image stitching canceled</translation></message>
+    <message><source>Image window is closed or empty: %1</source><translation>Image window is closed or empty: %1</translation></message>
+    <message><source>Images to stitch (ordered left-to-right / top-to-bottom):</source><translation>Images to stitch (ordered left-to-right / top-to-bottom):</translation></message>
+    <message><source>Import BPM Mask...</source><translation>Import BPM Mask...</translation></message>
+    <message><source>Import Bad-Pixel Map</source><translation>Import Bad-Pixel Map</translation></message>
+    <message><source>Import Bad-Pixel Mask</source><translation>Import Bad-Pixel Mask</translation></message>
+    <message><source>Import JSON...</source><translation>Import JSON...</translation></message>
+    <message><source>Import Process Profile</source><translation>Import Process Profile</translation></message>
+    <message><source>Import Processing Recipe JSON</source><translation>Import Processing Recipe JSON</translation></message>
+    <message><source>Import Profile...</source><translation>Import Profile...</translation></message>
+    <message><source>Imported bad-pixel map: %1</source><translation>Imported bad-pixel map: %1</translation></message>
+    <message><source>Imported recipe "%1"</source><translation>Imported recipe "%1"</translation></message>
+    <message><source>Importing bad-pixel map in background: %1...</source><translation>Importing bad-pixel map in background: %1...</translation></message>
+    <message><source>Include intensity statistics in labels</source><translation>Include intensity statistics in labels</translation></message>
+    <message><source>Initial Gamma curve when opening an image or resetting display mapping</source><translation>Initial Gamma curve when opening an image or resetting display mapping</translation></message>
+    <message><source>Initial Password (≥6 chars)</source><translation>Initial Password (≥6 chars)</translation></message>
+    <message><source>Initial geometric transform model for Multi-Image Registration &amp; Fusion</source><translation>Initial geometric transform model for Multi-Image Registration &amp; Fusion</translation></message>
+    <message><source>Initial kV</source><translation>Initial kV</translation></message>
+    <message><source>Input file path is empty</source><translation>Input file path is empty</translation></message>
+    <message><source>Insufficient Permission</source><translation>Insufficient Permission</translation></message>
+    <message><source>Intersection coordinate label</source><translation>Intersection coordinate label</translation></message>
+    <message><source>Invalid fixed image: </source><translation>Invalid fixed image: </translation></message>
+    <message><source>Invalid moving image: </source><translation>Invalid moving image: </translation></message>
+    <message><source>Invert</source><translation>Invert</translation></message>
+    <message><source>Invert display (non-destructive LUT)</source><translation>Invert display (non-destructive LUT)</translation></message>
+    <message><source>Known Reference:</source><translation>Known Reference:</translation></message>
+    <message><source>Known Shift:</source><translation>Known Shift:</translation></message>
+    <message><source>Label background color</source><translation>Label background color</translation></message>
+    <message><source>Label background opacity</source><translation>Label background opacity</translation></message>
+    <message><source>Label text color</source><translation>Label text color</translation></message>
+    <message><source>Laplacian Multi-Band Blending (Seamless)</source><translation>Laplacian Multi-Band Blending (Seamless)</translation></message>
+    <message><source>Leave an open gap around the intersection; 0 draws a full cross</source><translation>Leave an open gap around the intersection; 0 draws a full cross</translation></message>
+    <message><source>Left-click to add conjugate notch pair · Right-click to remove</source><translation>Left-click to add conjugate notch pair · Right-click to remove</translation></message>
+    <message><source>Length %1 · %2 samples · Min %3 · Max %4 · Δ=%5 · μ=%6 · σ=%7 · Max|∇|=%8</source><translation>Length %1 · %2 samples · Min %3 · Max %4 · Δ=%5 · μ=%6 · σ=%7 · Max|∇|=%8</translation></message>
+    <message><source>Level (L):</source><translation>Level (L):</translation></message>
+    <message><source>Line-aware directional interpolation + neighbor median (Recommended)</source><translation>Line-aware directional interpolation + neighbor median (Recommended)</translation></message>
+    <message><source>Linear Dynamic Range Mapping</source><translation>Linear Dynamic Range Mapping</translation></message>
+    <message><source>Live BPM</source><translation>Live BPM</translation></message>
+    <message><source>Live Dark</source><translation>Live Dark</translation></message>
+    <message><source>Live Flat</source><translation>Live Flat</translation></message>
+    <message><source>Live filter parameter preview</source><translation>Live filter parameter preview</translation></message>
+    <message><source>Live preview software calibration &amp; sliding frame average (preview only; never alters raw RunStore frames)</source><translation>Live preview software calibration &amp; sliding frame average (preview only; never alters raw RunStore frames)</translation></message>
+    <message><source>Live preview while adjusting parameters</source><translation>Live preview while adjusting parameters</translation></message>
+    <message><source>Load dark/flat references or open an active image before running bad-pixel detection</source><translation>Load dark/flat references or open an active image before running bad-pixel detection</translation></message>
+    <message><source>Loaded preset "%1"</source><translation>Loaded preset "%1"</translation></message>
+    <message><source>Local σ Outlier</source><translation>Local σ Outlier</translation></message>
+    <message><source>Lock Session Now</source><translation>Lock Session Now</translation></message>
+    <message><source>Locked (restricted to Operator)</source><translation>Locked (restricted to Operator)</translation></message>
+    <message><source>Lockout Duration</source><translation>Lockout Duration</translation></message>
+    <message><source>Log Y-Axis</source><translation>Log Y-Axis</translation></message>
+    <message><source>Log magnitude spectrum</source><translation>Log magnitude spectrum</translation></message>
+    <message><source>Log retention period</source><translation>Log retention period</translation></message>
+    <message><source>Logarithmic Dynamic Compression (Log)</source><translation>Logarithmic Dynamic Compression (Log)</translation></message>
+    <message><source>Logging &amp; Diagnostics</source><translation>Logging &amp; Diagnostics</translation></message>
+    <message><source>Lossless TIFF (*.tif *.tiff)</source><translation>Lossless TIFF (*.tif *.tiff)</translation></message>
+    <message><source>Lowpass Filter</source><translation>Lowpass Filter</translation></message>
+    <message><source>Manual Stage Step</source><translation>Manual Stage Step</translation></message>
+    <message><source>Manual Target Angle</source><translation>Manual Target Angle</translation></message>
+    <message><source>Master dark reference updated</source><translation>Master dark reference updated</translation></message>
+    <message><source>Master dark synthesis failed</source><translation>Master dark synthesis failed</translation></message>
+    <message><source>Master flat reference and gain map updated</source><translation>Master flat reference and gain map updated</translation></message>
+    <message><source>Master flat synthesis failed</source><translation>Master flat synthesis failed</translation></message>
+    <message><source>Mattes Mutual Information (Recommended for cross-kV/intensity)</source><translation>Mattes Mutual Information (Recommended for cross-kV/intensity)</translation></message>
+    <message><source>Max Failures</source><translation>Max Failures</translation></message>
+    <message><source>Mean Squares (High accuracy, same modality)</source><translation>Mean Squares (High accuracy, same modality)</translation></message>
+    <message><source>Measured Verdict</source><translation>Measured Verdict</translation></message>
+    <message><source>Measurement Annotation Appearance</source><translation>Measurement Annotation Appearance</translation></message>
+    <message><source>Measurement line color</source><translation>Measurement line color</translation></message>
+    <message><source>Measurement line width</source><translation>Measurement line width</translation></message>
+    <message><source>Merge Open Same-Size Windows</source><translation>Merge Open Same-Size Windows</translation></message>
+    <message><source>Micrometers (µm)</source><translation>Micrometers (µm)</translation></message>
+    <message><source>Millimeters (mm)</source><translation>Millimeters (mm)</translation></message>
+    <message><source>Minimum edge response ratio relative to peak gradient</source><translation>Minimum edge response ratio relative to peak gradient</translation></message>
+    <message><source>Minimum verified; limited coverage</source><translation>Minimum verified; limited coverage</translation></message>
+    <message><source>Min–Max Stretch</source><translation>Min–Max Stretch</translation></message>
+    <message><source>Missing same-size bad-pixel map (run Auto-Detect or import a BPM first)</source><translation>Missing same-size bad-pixel map (run Auto-Detect or import a BPM first)</translation></message>
+    <message><source>Missing same-size dark reference for the active image</source><translation>Missing same-size dark reference for the active image</translation></message>
+    <message><source>Missing same-size flat reference for the active image</source><translation>Missing same-size flat reference for the active image</translation></message>
+    <message><source>Move Down</source><translation>Move Down</translation></message>
+    <message><source>Move Up</source><translation>Move Up</translation></message>
+    <message><source>Moving Image:</source><translation>Moving Image:</translation></message>
+    <message><source>Multi-Image Registration, Stitching &amp; HDR Fusion</source><translation>Multi-Image Registration, Stitching &amp; HDR Fusion</translation></message>
+    <message><source>Multi-Scale Optimizer:</source><translation>Multi-Scale Optimizer:</translation></message>
+    <message><source>Multi-Step Processing Recipes (Versioned JSON Presets)</source><translation>Multi-Step Processing Recipes (Versioned JSON Presets)</translation></message>
+    <message><source>Multi-exposure / multi-kV input list (≥2 same-size images):</source><translation>Multi-exposure / multi-kV input list (≥2 same-size images):</translation></message>
+    <message><source>Multi-frame averaging failed</source><translation>Multi-frame averaging failed</translation></message>
+    <message><source>Must change on first sign-in</source><translation>Must change on first sign-in</translation></message>
+    <message><source>New User</source><translation>New User</translation></message>
+    <message><source>No active image</source><translation>No active image</translation></message>
+    <message><source>No active image histogram</source><translation>No active image histogram</translation></message>
+    <message><source>No active image spectrum</source><translation>No active image spectrum</translation></message>
+    <message><source>No active image window</source><translation>No active image window</translation></message>
+    <message><source>No active image window currently</source><translation>No active image window currently</translation></message>
+    <message><source>No bad-pixel map available to export</source><translation>No bad-pixel map available to export</translation></message>
+    <message><source>No master dark reference available to export</source><translation>No master dark reference available to export</translation></message>
+    <message><source>No master flat reference available to export</source><translation>No master flat reference available to export</translation></message>
+    <message><source>No profile available for active device pair</source><translation>No profile available for active device pair</translation></message>
+    <message><source>No profile line in active window (use Measurement Tools -&gt; Grayscale Profile or select a line)</source><translation>No profile line in active window (use Measurement Tools -&gt; Grayscale Profile or select a line)</translation></message>
+    <message><source>No results yet. Simulated profiles are for software verification only.</source><translation>No results yet. Simulated profiles are for software verification only.</translation></message>
+    <message><source>Not initialized</source><translation>Not initialized</translation></message>
+    <message><source>Notch Only (Destripe)</source><translation>Notch Only (Destripe)</translation></message>
+    <message><source>Notch Radius:</source><translation>Notch Radius:</translation></message>
+    <message><source>Nothing to redo</source><translation>Nothing to redo</translation></message>
+    <message><source>Nothing to undo</source><translation>Nothing to undo</translation></message>
+    <message><source>Notification channel test</source><translation>Notification channel test</translation></message>
+    <message><source>Notification sound</source><translation>Notification sound</translation></message>
+    <message><source>Number of bins used for the intensity histogram in the Window/Level panel</source><translation>Number of bins used for the intensity histogram in the Window/Level panel</translation></message>
+    <message><source>Number of decimal places displayed for distances, areas, and angles</source><translation>Number of decimal places displayed for distances, areas, and angles</translation></message>
+    <message><source>Object (O)</source><translation>Object (O)</translation></message>
+    <message><source>Offline Frame Average</source><translation>Offline Frame Average</translation></message>
+    <message><source>Offline Frame Merge Mode:</source><translation>Offline Frame Merge Mode:</translation></message>
+    <message><source>Only Admin accounts can create, modify, or delete users and export audit logs.</source><translation>Only Admin accounts can create, modify, or delete users and export audit logs.</translation></message>
+    <message><source>Only Admin accounts can enable or disable plugins; current account is read-only.</source><translation>Only Admin accounts can enable or disable plugins; current account is read-only.</translation></message>
+    <message><source>Only Admin accounts can export redacted audit logs.</source><translation>Only Admin accounts can export redacted audit logs.</translation></message>
+    <message><source>Only Admin accounts can rescan plugins.</source><translation>Only Admin accounts can rescan plugins.</translation></message>
+    <message><source>Only an unlocked Engineer or Admin can run auto exposure optimization; Stop is always available.</source><translation>Only an unlocked Engineer or Admin can run auto exposure optimization; Stop is always available.</translation></message>
+    <message><source>Opacity of crosshair reference lines</source><translation>Opacity of crosshair reference lines</translation></message>
+    <message><source>Opacity of the defect highlight overlay drawn over the image</source><translation>Opacity of the defect highlight overlay drawn over the image</translation></message>
+    <message><source>Open Evidence Folder</source><translation>Open Evidence Folder</translation></message>
+    <message><source>Open View in New Window</source><translation>Open View in New Window</translation></message>
+    <message><source>Open frame-averaged result in a new image window</source><translation>Open frame-averaged result in a new image window</translation></message>
+    <message><source>Open or select an image window first</source><translation>Open or select an image window first</translation></message>
+    <message><source>OpenCV 4.12 (ITK Disabled)</source><translation>OpenCV 4.12 (ITK Disabled)</translation></message>
+    <message><source>OpenCV Mertens Exposure Fusion</source><translation>OpenCV Mertens Exposure Fusion</translation></message>
+    <message><source>OpenCV Stitcher (PANORAMA Perspective)</source><translation>OpenCV Stitcher (PANORAMA Perspective)</translation></message>
+    <message><source>OpenCV Stitcher (SCANS Affine Planar)</source><translation>OpenCV Stitcher (SCANS Affine Planar)</translation></message>
+    <message><source>Operation Failed</source><translation>Operation Failed</translation></message>
+    <message><source>Operator (Standard)</source><translation>Operator (Standard)</translation></message>
+    <message><source>Optional: select reference image file...</source><translation>Optional: select reference image file...</translation></message>
+    <message><source>Or browse disk for fixed image...</source><translation>Or browse disk for fixed image...</translation></message>
+    <message><source>Or browse disk for moving image...</source><translation>Or browse disk for moving image...</translation></message>
+    <message><source>Outlier Threshold:</source><translation>Outlier Threshold:</translation></message>
+    <message><source>Overall measurement opacity</source><translation>Overall measurement opacity</translation></message>
+    <message><source>Overlap gain compensation</source><translation>Overlap gain compensation</translation></message>
+    <message><source>Overlay 1st-order gradient</source><translation>Overlay 1st-order gradient</translation></message>
+    <message><source>Parameter Preset:</source><translation>Preset:</translation></message>
+    <message><source>Parameter Summary</source><translation>Parameter Summary</translation></message>
+    <message><source>Pass</source><translation>Pass</translation></message>
+    <message><source>Password Policy</source><translation>Password Policy</translation></message>
+    <message><source>Percentage of brightest outlier pixels ignored during automatic window/level stretching</source><translation>Percentage of brightest outlier pixels ignored during automatic window/level stretching</translation></message>
+    <message><source>Percentage of darkest pixels ignored during automatic window/level stretching</source><translation>Percentage of darkest pixels ignored during automatic window/level stretching</translation></message>
+    <message><source>Percentile Auto W/L</source><translation>Percentile Auto W/L</translation></message>
+    <message><source>Perpendicular averaging width:</source><translation>Perpendicular averaging width:</translation></message>
+    <message><source>Physical Pixel Spacing:</source><translation>Physical Pixel Spacing:</translation></message>
+    <message><source>Pixel mode (px)</source><translation>Pixel mode (px)</translation></message>
+    <message><source>Pixel stroke width of crosshair reference lines</source><translation>Pixel stroke width of crosshair reference lines</translation></message>
+    <message><source>Pixel-wise Median</source><translation>Pixel-wise Median</translation></message>
+    <message><source>Pixels (px)</source><translation>Pixels (px)</translation></message>
+    <message><source>Play a system alert sound when showing desktop notifications</source><translation>Play a system alert sound when showing desktop notifications</translation></message>
+    <message><source>Please add at least 2 images to stitch</source><translation>Please add at least 2 images to stitch</translation></message>
+    <message><source>Please add at least 2 same-size images with different exposure/kV</source><translation>Please add at least 2 same-size images with different exposure/kV</translation></message>
+    <message><source>Please draw and select a line measurement on the current image first</source><translation>Please draw and select a line measurement on the current image first</translation></message>
+    <message><source>Please draw and select an area ROI on the current image first</source><translation>Please draw and select an area ROI on the current image first</translation></message>
+    <message><source>Please open a dark-field image window first</source><translation>Please open a dark-field image window first</translation></message>
+    <message><source>Please open a flat-field / air reference image window first</source><translation>Please open a flat-field / air reference image window first</translation></message>
+    <message><source>Please open or create an image window first</source><translation>Please open or create an image window first</translation></message>
+    <message><source>Please open or select a target image window first</source><translation>Please open or select a target image window first</translation></message>
+    <message><source>Please select an object region O containing the hardest-to-penetrate area.</source><translation>Please select an object region O containing the hardest-to-penetrate area.</translation></message>
+    <message><source>Please select an unobstructed air region B.</source><translation>Please select an unobstructed air region B.</translation></message>
+    <message><source>Please select at least 2 images</source><translation>Please select at least 2 images</translation></message>
+    <message><source>Please select at least 2 images for a multi-frame sequence</source><translation>Please select at least 2 images for a multi-frame sequence</translation></message>
+    <message><source>Pos %1 · Coord (%2, %3) · Intensity %4 · Gradient %5</source><translation>Pos %1 · Coord (%2, %3) · Intensity %4 · Gradient %5</translation></message>
+    <message><source>Position</source><translation>Position</translation></message>
+    <message><source>Preferred display unit for geometric length and area readouts</source><translation>Preferred display unit for geometric length and area readouts</translation></message>
+    <message><source>Prefix conflict %1 / %2 (%3 / %4)</source><translation>Prefix conflict %1 / %2 (%3 / %4)</translation></message>
+    <message><source>Prepare &amp; Regions</source><translation>Prepare &amp; Regions</translation></message>
+    <message><source>Prepare Reference Frame</source><translation>Prepare Reference Frame</translation></message>
+    <message><source>Preserve DC component</source><translation>Preserve DC component</translation></message>
+    <message><source>Preset name (%1):</source><translation>Preset name (%1):</translation></message>
+    <message><source>Press shortcut...</source><translation>Press shortcut...</translation></message>
+    <message><source>Preview</source><translation>Preview</translation></message>
+    <message><source>Preview Calibration:</source><translation>Preview Calibration:</translation></message>
+    <message><source>Preview failed: %1</source><translation>Preview failed: %1</translation></message>
+    <message><source>Preview unavailable</source><translation>Preview unavailable</translation></message>
+    <message><source>Preview: %1; click Apply to commit, or Cancel to restore</source><translation>Preview: %1; click Apply to commit, or Cancel to restore</translation></message>
+    <message><source>Primary Value</source><translation>Primary Value</translation></message>
+    <message><source>Process Profile</source><translation>Process Profile</translation></message>
+    <message><source>Process profile changed; scan recipe was not synced. Please re-run optimization.</source><translation>Process profile changed; scan recipe was not synced. Please re-run optimization.</translation></message>
+    <message><source>Push desktop notifications when file I/O, layout restoration, or runtime errors occur</source><translation>Push desktop notifications when file I/O, layout restoration, or runtime errors occur</translation></message>
+    <message><source>Quality &amp; Results</source><translation>Quality &amp; Results</translation></message>
+    <message><source>Quality-first · Lowest verified tube power · Lowest valid kV reported separately</source><translation>Quality-first · Lowest verified tube power · Lowest valid kV reported separately</translation></message>
+    <message><source>Radius of draggable endpoint handles when editing measurements</source><translation>Radius of draggable endpoint handles when editing measurements</translation></message>
+    <message><source>Ready · ITK 5.4 and OpenCV 4.12 backends enabled</source><translation>Ready · ITK 5.4 and OpenCV 4.12 backends enabled</translation></message>
+    <message><source>Ready · Note: ITK backend disabled</source><translation>Ready · Note: ITK backend disabled</translation></message>
+    <message><source>Real HW / Pending process qualification</source><translation>Real HW / Pending process qualification</translation></message>
+    <message><source>Real hardware calibrated profile</source><translation>Real hardware calibrated profile</translation></message>
+    <message><source>Real hardware data / Constrained by process profile</source><translation>Real hardware data / Constrained by process profile</translation></message>
+    <message><source>Recapture at Current Position</source><translation>Recapture at Current Position</translation></message>
+    <message><source>Recipe Name Already Exists</source><translation>Recipe Name Already Exists</translation></message>
+    <message><source>Recipe Name:</source><translation>Recipe Name:</translation></message>
+    <message><source>Recursive filter parameters updated; enable live-stream mode or select multi-frame files</source><translation>Recursive filter parameters updated; enable live-stream mode or select multi-frame files</translation></message>
+    <message><source>Red-Cyan Overlay (Red=Fixed, Cyan=Aligned)</source><translation>Red-Cyan Overlay (Red=Fixed, Cyan=Aligned)</translation></message>
+    <message><source>Redo: %1</source><translation>Redo: %1</translation></message>
+    <message><source>Reference synthesis canceled or workspace changed</source><translation>Reference synthesis canceled or workspace changed</translation></message>
+    <message><source>Refresh Spectrum</source><translation>Refresh Spectrum</translation></message>
+    <message><source>Registered · %1</source><translation>Registered · %1</translation></message>
+    <message><source>Registration canceled</source><translation>Registration canceled</translation></message>
+    <message><source>Reinhard Tone Mapping</source><translation>Reinhard Tone Mapping</translation></message>
+    <message><source>Remove</source><translation>Remove</translation></message>
+    <message><source>Repair Bad Pixels on Active Image (Undoable)</source><translation>Repair Bad Pixels on Active Image (Undoable)</translation></message>
+    <message><source>Repair Interpolation:</source><translation>Repair Interpolation:</translation></message>
+    <message><source>Report &amp; Coverage</source><translation>Report &amp; Coverage</translation></message>
+    <message><source>Reserved shortcut; cannot be modified or cleared</source><translation>Reserved shortcut; cannot be modified or cleared</translation></message>
+    <message><source>Reset</source><translation>Reset</translation></message>
+    <message><source>Reset Buffer</source><translation>Reset Buffer</translation></message>
+    <message><source>Reset Live History</source><translation>Reset Live History</translation></message>
+    <message><source>Reset Password</source><translation>Reset Password</translation></message>
+    <message><source>Reset User Password</source><translation>Reset User Password</translation></message>
+    <message><source>Reset live-stream recursive history buffer</source><translation>Reset live-stream recursive history buffer</translation></message>
+    <message><source>Resolution Upper Bound μm*</source><translation>Resolution Upper Bound μm*</translation></message>
+    <message><source>Restore Default Shortcuts</source><translation>Restore Default Shortcuts</translation></message>
+    <message><source>Restored default algorithm parameters</source><translation>Restored default algorithm parameters</translation></message>
+    <message><source>Rigid</source><translation>Rigid</translation></message>
+    <message><source>Rigid (ITK Euler2D Translation+Rotation)</source><translation>Rigid (ITK Euler2D Translation+Rotation)</translation></message>
+    <message><source>Role</source><translation>Role</translation></message>
+    <message><source>Rolloff Response:</source><translation>Rolloff Response:</translation></message>
+    <message><source>Run HDR Fusion (New Window)</source><translation>Run HDR Fusion (New Window)</translation></message>
+    <message><source>Run ITK Registration</source><translation>Run ITK Registration</translation></message>
+    <message><source>Run ITK registration to inspect overlay, checkerboard, or difference preview here</source><translation>Run ITK registration to inspect overlay, checkerboard, or difference preview here</translation></message>
+    <message><source>Run Image Stitching (New Window)</source><translation>Run Image Stitching (New Window)</translation></message>
+    <message><source>Run dark correction, flat-field correction, and bad-pixel repair sequentially</source><translation>Run dark correction, flat-field correction, and bad-pixel repair sequentially</translation></message>
+    <message><source>Running FFT frequency filter...</source><translation>Running FFT frequency filter...</translation></message>
+    <message><source>Running HDR multi-exposure fusion...</source><translation>Running HDR multi-exposure fusion...</translation></message>
+    <message><source>Running batch recipe (%1 images)...</source><translation>Running batch recipe (%1 images)...</translation></message>
+    <message><source>Running image stitching...</source><translation>Running image stitching...</translation></message>
+    <message><source>Running multi-frame recursive filter on %1 frames...</source><translation>Running multi-frame recursive filter on %1 frames...</translation></message>
+    <message><source>Runtime not attached (standalone settings mode)</source><translation>Runtime not attached (standalone settings mode)</translation></message>
+    <message><source>Runtime unavailable</source><translation>Runtime unavailable</translation></message>
+    <message><source>Sat </source><translation>Sat </translation></message>
+    <message><source>Save Parameter Preset</source><translation>Save Parameter Preset</translation></message>
+    <message><source>Save Recipe</source><translation>Save Recipe</translation></message>
+    <message><source>Save canceled; rename the recipe and try again</source><translation>Save canceled; rename the recipe and try again</translation></message>
+    <message><source>Saved Recipes:</source><translation>Saved Recipes:</translation></message>
+    <message><source>Saved preset "%1"</source><translation>Saved preset "%1"</translation></message>
+    <message><source>Saved recipe "%1"</source><translation>Saved recipe "%1"</translation></message>
+    <message><source>Seam Blending:</source><translation>Seam Blending:</translation></message>
+    <message><source>Search</source><translation>Search</translation></message>
+    <message><source>Search Budget</source><translation>Search Budget</translation></message>
+    <message><source>Security Policy (Admin only)</source><translation>Security Policy (Admin only)</translation></message>
+    <message><source>Select Batch Output Directory</source><translation>Select Batch Output Directory</translation></message>
+    <message><source>Select Defect Highlight Color</source><translation>Select Defect Highlight Color</translation></message>
+    <message><source>Select Disk Files to Average...</source><translation>Select Disk Files to Average...</translation></message>
+    <message><source>Select Fixed Image</source><translation>Select Fixed Image</translation></message>
+    <message><source>Select Highlight Color</source><translation>Select Highlight Color</translation></message>
+    <message><source>Select Image Files (Multi-Select)</source><translation>Select Image Files (Multi-Select)</translation></message>
+    <message><source>Select Image Files for Batch Recipe Execution</source><translation>Select Image Files for Batch Recipe Execution</translation></message>
+    <message><source>Select Label Background Color</source><translation>Select Label Background Color</translation></message>
+    <message><source>Select Label Text Color</source><translation>Select Label Text Color</translation></message>
+    <message><source>Select Measurement Line Color</source><translation>Select Measurement Line Color</translation></message>
+    <message><source>Select Moving Image</source><translation>Select Moving Image</translation></message>
+    <message><source>Select Multi-Frame Image Files...</source><translation>Select Multi-Frame Image Files...</translation></message>
+    <message><source>Select Multi-Frame Image Sequence (for Recursive Filtering)</source><translation>Select Multi-Frame Image Sequence (for Recursive Filtering)</translation></message>
+    <message><source>Select Reference Image File</source><translation>Select Reference Image File</translation></message>
+    <message><source>Select Same-Size Images for Frame Averaging</source><translation>Select Same-Size Images for Frame Averaging</translation></message>
+    <message><source>Select a new role for %1:</source><translation>Select a new role for %1:</translation></message>
+    <message><source>Select a process profile and prepare.</source><translation>Select a process profile and prepare.</translation></message>
+    <message><source>Select one or more dark-field images (auto-synthesized into master dark)</source><translation>Select one or more dark-field images (auto-synthesized into master dark)</translation></message>
+    <message><source>Select one or more flat-field images (auto-synthesized into master flat)</source><translation>Select one or more flat-field images (auto-synthesized into master flat)</translation></message>
+    <message><source>Select regions on the frozen raw frame, avoiding edges and bad pixels.</source><translation>Select regions on the frozen raw frame, avoiding edges and bad pixels.</translation></message>
+    <message><source>Selected ROI Auto W/L</source><translation>Selected ROI Auto W/L</translation></message>
+    <message><source>Selected ROI Only</source><translation>Selected ROI Only</translation></message>
+    <message><source>Selection highlight color</source><translation>Selection highlight color</translation></message>
+    <message><source>Semi-automatic · Manual positioning &amp; ROI selection</source><translation>Semi-automatic · Manual positioning &amp; ROI selection</translation></message>
+    <message><source>Send Test Notification</source><translation>Send Test Notification</translation></message>
+    <message><source>Set ROI #%1 as CNR reference background</source><translation>Set ROI #%1 as CNR reference background</translation></message>
+    <message><source>Set as CNR Reference Background</source><translation>Set as CNR Reference Background</translation></message>
+    <message><source>Set to 0 to display pixel units only (px / px²)</source><translation>Set to 0 to display pixel units only (px / px²)</translation></message>
+    <message><source>Set to 0% to display only the border and text without background fill</source><translation>Set to 0% to display only the border and text without background fill</translation></message>
+    <message><source>Show (X, Y) coordinates</source><translation>Show (X, Y) coordinates</translation></message>
+    <message><source>Show by default on new images</source><translation>Show by default on new images</translation></message>
+    <message><source>Show mean μ</source><translation>Show mean μ</translation></message>
+    <message><source>Show system notifications for errors and warnings</source><translation>Show system notifications for errors and warnings</translation></message>
+    <message><source>Similarity Metric:</source><translation>Similarity Metric:</translation></message>
+    <message><source>Simulated data / Software verification only</source><translation>Simulated data / Software verification only</translation></message>
+    <message><source>Simulated profile — not for real hardware</source><translation>Simulated profile — not for real hardware</translation></message>
+    <message><source>Sliding Frame Average:</source><translation>Sliding Frame Average:</translation></message>
+    <message><source>Smoothing Sigma</source><translation>Smoothing Sigma</translation></message>
+    <message><source>Solid, dashed, or dash-dot line style</source><translation>Solid, dashed, or dash-dot line style</translation></message>
+    <message><source>Specimen &amp; stage secured</source><translation>Specimen &amp; stage secured</translation></message>
+    <message><source>Start Joint Optimization</source><translation>Start Joint Optimization</translation></message>
+    <message><source>Steger Sub-Pixel Contour</source><translation>Steger Sub-Pixel Contour</translation></message>
+    <message><source>Steger Sub-Pixel Contour (EdgesSubPix)</source><translation>Steger Sub-Pixel Contour (EdgesSubPix)</translation></message>
+    <message><source>Step Algorithm</source><translation>Step Algorithm</translation></message>
+    <message><source>Step CT: %1 projections / %2°
+Geometry: %3
+Reconstruction protocol: %4
+Verification evidence: %5</source><translation>Step CT: %1 projections / %2°
+Geometry: %3
+Reconstruction protocol: %4
+Verification evidence: %5</translation></message>
+    <message><source>Stitched Result</source><translation>Stitched Result</translation></message>
+    <message><source>Stitching Mode:</source><translation>Stitching Mode:</translation></message>
+    <message><source>Stopping safely; please wait for confirmation before closing.</source><translation>Stopping safely; please wait for confirmation before closing.</translation></message>
+    <message><source>Strength </source><translation>Strength </translation></message>
+    <message><source>Stroke width for line, angle, circle/ellipse, rectangle, and polygon overlays</source><translation>Stroke width for line, angle, circle/ellipse, rectangle, and polygon overlays</translation></message>
+    <message><source>Sub-pixel edge detector used for newly opened image windows</source><translation>Sub-pixel edge detector used for newly opened image windows</translation></message>
+    <message><source>Switch Account / Sign In</source><translation>Switch Account / Sign In</translation></message>
+    <message><source>Synthesis Mode:</source><translation>Synthesis Mode:</translation></message>
+    <message><source>Synthesize Dark from Files...</source><translation>Synthesize Dark from Files...</translation></message>
+    <message><source>Synthesize Flat from Files...</source><translation>Synthesize Flat from Files...</translation></message>
+    <message><source>Synthesize Master Dark</source><translation>Synthesize Master Dark</translation></message>
+    <message><source>Synthesize Master Flat</source><translation>Synthesize Master Flat</translation></message>
+    <message><source>Synthesizing master dark reference in background...</source><translation>Synthesizing master dark reference in background...</translation></message>
+    <message><source>Synthesizing master flat reference in background...</source><translation>Synthesizing master flat reference in background...</translation></message>
+    <message><source>System Notifications Unavailable</source><translation>System Notifications Unavailable</translation></message>
+    <message><source>System notifications are connected.</source><translation>System notifications are connected.</translation></message>
+    <message><source>Target flat-field mean; set to 0 to preserve flat-field median</source><translation>Target flat-field mean; set to 0 to preserve flat-field median</translation></message>
+    <message><source>Target window: %1</source><translation>Target window: %1</translation></message>
+    <message><source>Temporarily lock account after this many consecutive failed sign-in attempts</source><translation>Temporarily lock account after this many consecutive failed sign-in attempts</translation></message>
+    <message><source>Text color inside canvas measurement pill labels</source><translation>Text color inside canvas measurement pill labels</translation></message>
+    <message><source>Tone Mapping:</source><translation>Tone Mapping:</translation></message>
+    <message><source>Transform Model:</source><translation>Transform Model:</translation></message>
+    <message><source>Translation</source><translation>Translation</translation></message>
+    <message><source>Translation (ITK Translation)</source><translation>Translation (ITK Translation)</translation></message>
+    <message><source>Transmission / Lower Bound</source><translation>Transmission / Lower Bound</translation></message>
+    <message><source>Trimmed Mean</source><translation>Trimmed Mean</translation></message>
+    <message><source>Trimmed Mean (Reject Outliers)</source><translation>Trimmed Mean (Reject Outliers)</translation></message>
+    <message><source>UI log level</source><translation>UI log level</translation></message>
+    <message><source>Unable to start HDR fusion task</source><translation>Unable to start HDR fusion task</translation></message>
+    <message><source>Unable to start background bad-pixel import task</source><translation>Unable to start background bad-pixel import task</translation></message>
+    <message><source>Unable to start background master dark synthesis task</source><translation>Unable to start background master dark synthesis task</translation></message>
+    <message><source>Unable to start background master flat synthesis task</source><translation>Unable to start background master flat synthesis task</translation></message>
+    <message><source>Unable to start image stitching task</source><translation>Unable to start image stitching task</translation></message>
+    <message><source>Unable to start registration task</source><translation>Unable to start registration task</translation></message>
+    <message><source>Unable to write the diagnostic archive.</source><translation>Unable to write the diagnostic archive.</translation></message>
+    <message><source>Undetermined</source><translation>Undetermined</translation></message>
+    <message><source>Undo: %1</source><translation>Undo: %1</translation></message>
+    <message><source>Units, Precision &amp; Sub-Pixel Edge Detection</source><translation>Units, Precision &amp; Sub-Pixel Edge Detection</translation></message>
+    <message><source>Untitled Recipe</source><translation>Untitled Recipe</translation></message>
+    <message><source>Updated live preview pipeline for active window (raw saved acquisition data unaffected)</source><translation>Updated live preview pipeline for active window (raw saved acquisition data unaffected)</translation></message>
+    <message><source>Upper Cutoff D1:</source><translation>Upper Cutoff D1:</translation></message>
+    <message><source>Use Active Image</source><translation>Use Active Image</translation></message>
+    <message><source>Use Measurement Tools -&gt; Grayscale Profile or select a line measurement</source><translation>Use Measurement Tools -&gt; Grayscale Profile or select a line measurement</translation></message>
+    <message><source>Use Measurement Tools -&gt; Grayscale Profile to drag a profile line on the canvas</source><translation>Use Measurement Tools -&gt; Grayscale Profile to drag a profile line on the canvas</translation></message>
+    <message><source>Use logarithmic magnitude spectrum by default in FFT filtering to inspect high-frequency noise</source><translation>Use logarithmic magnitude spectrum by default in FFT filtering to inspect high-frequency noise</translation></message>
+    <message><source>User Directory &amp; Audit Management</source><translation>User Directory &amp; Audit Management</translation></message>
+    <message><source>User closed optimization window</source><translation>User closed optimization window</translation></message>
+    <message><source>User-confirmed position (angle unmeasured)</source><translation>User-confirmed position (angle unmeasured)</translation></message>
+    <message><source>Verify Selected Position
+(Manually Positioned)</source><translation>Verify Selected Position
+(Manually Positioned)</translation></message>
+    <message><source>Verify whether the Windows desktop notification service is available</source><translation>Verify whether the Windows desktop notification service is available</translation></message>
+    <message><source>Weights &amp; Curve:</source><translation>Weights &amp; Curve:</translation></message>
+    <message><source>When checked, filters run on unmodified original pixels by default; uncheck to stack on current results</source><translation>When checked, filters run on unmodified original pixels by default; uncheck to stack on current results</translation></message>
+    <message><source>Width (W):</source><translation>Width (W):</translation></message>
+    <message><source>Window: %1 · %2 measurements · Calibration: %3</source><translation>Window: %1 · %2 measurements · Calibration: %3</translation></message>
+    <message><source>Windows System Notifications</source><translation>Windows System Notifications</translation></message>
+    <message><source>Windows notifications are currently unavailable; in-app error alerts remain active.</source><translation>Windows notifications are currently unavailable; in-app error alerts remain active.</translation></message>
+    <message><source>Write Aligned to Active Window</source><translation>Write Aligned to Active Window</translation></message>
+    <message><source>ZIP Diagnostic Bundle (*.zip)</source><translation>ZIP Diagnostic Bundle (*.zip)</translation></message>
+    <message><source>[File] %1</source><translation>[File] %1</translation></message>
+    <message><source>[Window] %1</source><translation>[Window] %1</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>
@@ -4747,7 +5438,7 @@ Hide this window while the operation continues?</translation></message>
     <message><source>分解层数</source><translation>Decomposition levels</translation></message>
     <message><source>阈值函数</source><translation>Threshold function</translation></message>
     <message><source>阈值倍率</source><translation>Threshold multiplier</translation></message>
-    <message><source>自动估测强度 h</source><translation>Estimate strength h automatically</translation></message>
+    <message><source>自动估测强度 h</source><translation>Auto-estimate strength h</translation></message>
     <message><source>手动强度 h（归一化）</source><translation>Strength h (normalized)</translation></message>
     <message><source>块尺寸</source><translation>Block size</translation></message>
     <message><source>滑动步长</source><translation>Stride</translation></message>
@@ -4802,5 +5493,162 @@ Hide this window while the operation continues?</translation></message>
     <message><source>4343HE Grab</source><translation>4343HE Grab</translation></message>
     <message><source>4343HE Live</source><translation>4343HE Live</translation></message>
     <message><source>Detector Direct</source><translation>Detector Direct</translation></message>
+    <message><source>减去暗场本底偏移（优先使用指定暗场文件，留空则使用当前校准工作区暗场）。</source><translation>Subtract dark-field offset (uses specified file if provided, otherwise active workspace master dark).</translation></message>
+    <message><source>增益归一化平场校正：(I - D) / (F - D) × 目标均值，消除探测器像元响应不均与渐晕。</source><translation>Gain-normalized flat-field correction: (I - D) / (F - D) × target mean to remove pixel gain non-uniformity and vignetting.</translation></message>
+    <message><source>基于坏点图（BPM）或自动异常检测修复坏点、热点、死点及坏行/坏列。</source><translation>Repair dead, hot, and outlier pixels or bad rows/columns using a BPM or automatic detection.</translation></message>
+    <message><source>工业 X 射线卷积核散射校正：使用单/双高斯宽核估计低频散射雾翳并扣减，提升厚壁工件内部对比度。</source><translation>Industrial X-ray scatter correction using wide single/dual Gaussian kernels to estimate and subtract low-frequency scatter glare.</translation></message>
+    <message><source>OpenCV cv::blur 盒式均值平滑，原生支持 8/16-bit。</source><translation>OpenCV cv::blur box mean smoothing with native 8/16-bit support.</translation></message>
+    <message><source>OpenCV cv::GaussianBlur 可分离高斯卷积，抑制高斯白噪声。</source><translation>OpenCV cv::GaussianBlur separable Gaussian convolution to suppress additive Gaussian noise.</translation></message>
+    <message><source>OpenCV cv::medianBlur 去除坏点/脉冲/椒盐噪声，16-bit 大核保持无损精度。</source><translation>OpenCV cv::medianBlur impulse and salt-and-pepper noise removal preserving lossless 16-bit precision for large kernels.</translation></message>
+    <message><source>OpenCV cv::bilateralFilter 空间+值域保边平滑，16-bit 经 CV_32F 无损处理。</source><translation>OpenCV cv::bilateralFilter edge-preserving spatial/range smoothing with lossless CV_32F processing for 16-bit images.</translation></message>
+    <message><source>OpenCV contrib cv::ximgproc::guidedFilter O(N) 无梯度反转保边滤波。</source><translation>OpenCV contrib cv::ximgproc::guidedFilter O(N) edge-preserving filter without gradient reversal.</translation></message>
+    <message><source>OpenCV photo cv::fastNlMeansDenoising（原生支持 CV_16U 与 CV_8U）。</source><translation>OpenCV photo cv::fastNlMeansDenoising with native CV_16U and CV_8U support.</translation></message>
+    <message><source>Perona-Malik 偏微分保边扩散（8-bit 调用 ximgproc::anisotropicDiffusion，16-bit 全浮点无损 OpenCV 矩阵迭代）。</source><translation>Perona-Malik edge-preserving PDE diffusion (ximgproc::anisotropicDiffusion for 8-bit, lossless float iteration for 16-bit).</translation></message>
+    <message><source>基于 OpenCV 的自适应局部统计维纳滤波（自动 MAD 噪声估测）与频域 DFT 维纳滤波。</source><translation>Adaptive local statistical Wiener filter (auto MAD noise estimation) and frequency-domain DFT Wiener filter.</translation></message>
+    <message><source>基于 GitHub 开源库 rafat/wavelib（BSD-3-Clause）的 2D 多层小波变换 + BayesShrink/VisuShrink 阈值降噪。</source><translation>2D multi-level wavelet transform with BayesShrink/VisuShrink thresholding (rafat/wavelib, BSD-3-Clause).</translation></message>
+    <message><source>OpenCV contrib cv::xphoto::bm3dDenoising 两阶段三维块匹配协同滤波，原生支持 CV_16UC1 与 CV_8UC1。</source><translation>OpenCV contrib cv::xphoto::bm3dDenoising two-stage 3D block-matching collaborative filter with native CV_16UC1 and CV_8UC1 support.</translation></message>
+    <message><source>总变分（TV / ROF）降噪：8-bit 调用 OpenCV cv::denoise_TVL1，16-bit 采用 OpenCV CV_32F Chambolle 对偶投影无损保边。</source><translation>Total Variation (TV / ROF) denoising: OpenCV denoise_TVL1 for 8-bit and lossless CV_32F Chambolle dual projection for 16-bit.</translation></message>
+    <message><source>基于 OpenCV cv::accumulateWeighted 的时域多帧递归滤波（含运动自适应防拖影），支持实时采集流与离线多帧堆栈。</source><translation>Temporal multi-frame recursive filter (cv::accumulateWeighted) with motion adaptation for live streams and offline stacks.</translation></message>
+    <message><source>全局直方图均衡化：8-bit 使用 OpenCV equalizeHist，16-bit 采用 65536 级无损精确 CDF 映射。</source><translation>Global histogram equalization: OpenCV equalizeHist for 8-bit and exact 65,536-bin CDF mapping for 16-bit.</translation></message>
+    <message><source>限制对比度自适应直方图均衡化（OpenCV CLAHE），原生支持 8/16-bit 局部细节增强。</source><translation>Contrast-Limited Adaptive Histogram Equalization (OpenCV CLAHE) for native 8/16-bit local contrast enhancement.</translation></message>
+    <message><source>对 8/16-bit 源像素执行满量程反相（Max - I），可编入多步处理配方并支持撤销。</source><translation>Full-range pixel inversion (Max - I) on 8/16-bit source data, usable in multi-step recipes with undo support.</translation></message>
+    <message><source>非锐化掩膜（Unsharp Mask）：高频边缘增强 + 噪声死区阈值抑制平坦区噪点放大。</source><translation>Unsharp Mask edge sharpening with a noise deadband threshold to suppress flat-region noise amplification.</translation></message>
+    <message><source>工业 X 射线拉普拉斯金字塔多尺度增强（类 MUSICA）：动态范围压缩与高中低频细节独立增益。</source><translation>Industrial X-ray Laplacian pyramid multi-scale enhancement (MUSICA-style) with dynamic range compression and band gains.</translation></message>
+    <message><source>对数频域同态滤波：抑制射线照射不均匀低频分量，同时增强高频透射细节对比度。</source><translation>Log-frequency homomorphic filtering to suppress uneven illumination while enhancing high-frequency transmission detail.</translation></message>
+    <message><source>工业射线背景不均校正：支持形态学滚动球/开运算、大核高斯、2D 多项式曲面拟合（修阳极效应）及参考背景图扣除。</source><translation>Industrial X-ray background flattening via rolling-ball morphology, wide Gaussian, 2D polynomial fit, or reference subtraction.</translation></message>
+    <message><source>原生 8/16-bit 数学形态学：腐蚀、膨胀、开运算、闭运算、形态学梯度、顶帽（亮缺陷）与黑帽（暗气孔/裂纹）。</source><translation>Native 8/16-bit mathematical morphology: erode, dilate, open, close, gradient, top-hat (bright defects), and black-hat (pores/cracks).</translation></message>
+    <message><source>2D 傅里叶频域低通/高通/带通/带阻与共轭对称陷波滤波，支持 2D 频谱图交互点选去周期条纹。</source><translation>2D Fourier lowpass/highpass/bandpass/bandstop and conjugate notch filtering with interactive 2D spectrum destriping.</translation></message>
+    <message><source>基于 ITK 5.4 的工业 16-bit 反卷积复原（Richardson-Lucy / Wiener / Tikhonov），支持焦点高斯、运动模糊、圆盘散焦与外部 PSF。</source><translation>ITK 5.4 industrial 16-bit deconvolution (Richardson-Lucy / Wiener / Tikhonov) with Gaussian, motion, defocus, or custom PSF.</translation></message>
+    <message><source>留空时自动使用「平暗场与坏点校准」工作区已加载的暗场</source><translation>Leave blank to use the dark field loaded in the Calibration workspace.</translation></message>
+    <message><source>留空时使用校准工作区已加载平场</source><translation>Leave blank to use the flat field loaded in the Calibration workspace.</translation></message>
+    <message><source>配合平场同时减除暗场本底</source><translation>Subtract dark-field offset together with flat-field correction.</translation></message>
+    <message><source>设为 0 时自动保持平场中值动态范围</source><translation>Set to 0 to automatically preserve the flat-field median dynamic range.</translation></message>
+    <message><source>使用局部 5×5 中值残差自动识别脉冲坏点/坏线</source><translation>Automatically detect impulse bad pixels/lines using local 5×5 median residuals.</translation></message>
+    <message><source>偏离局部中值超过 k·σ 视为坏点</source><translation>Pixels deviating from the local median by more than k·σ are marked defective.</translation></message>
+    <message><source>坏线感知模式对整行/整列采用垂直方向线性插值</source><translation>Bad-line aware mode interpolates full defective rows/columns perpendicularly.</translation></message>
+    <message><source>坏线感知 + 邻域中值（推荐）</source><translation>Bad-Line Aware + Neighbor Median (Recommended)</translation></message>
+    <message><source>3×3 有效邻域中值</source><translation>3×3 Valid Neighbor Median</translation></message>
+    <message><source>5×5 有效邻域中值</source><translation>5×5 Valid Neighbor Median</translation></message>
+    <message><source>留空时优先使用校准工作区坏点图，否则自动检测</source><translation>Leave blank to use the Calibration workspace bad-pixel map, or auto-detect.</translation></message>
+    <message><source>估计散射场占透射强度的扣减权重（0.02~0.65）</source><translation>Estimated scatter subtraction weight relative to transmitted intensity (0.02–0.65).</translation></message>
+    <message><source>广角散射高斯核标准差（像素，典型 20~120 px）</source><translation>Wide-angle scatter Gaussian sigma in pixels (typical: 20–120 px).</translation></message>
+    <message><source>叠加宽核（长程散射）与中核（近程前向散射）</source><translation>Combine wide kernel (long-range scatter) with medium kernel (short-range scatter).</translation></message>
+    <message><source>按图像 1% 低分位自动约束最大散射扣减量，防止厚区出现负值截断</source><translation>Clamp max scatter subtraction by the 1st percentile to prevent negative clipping in thick regions.</translation></message>
+    <message><source>按 1/(1-α) 补偿全局穿透增益，保持主信号动态范围</source><translation>Compensate global transmission gain by 1/(1-α) to preserve primary dynamic range.</translation></message>
+    <message><source>窗口尺寸为 2r+1（如 r=2 对应 5×5）</source><translation>Window size is 2r+1 (e.g. r=2 gives 5×5).</translation></message>
+    <message><source>高斯核标准差，越大越平滑</source><translation>Gaussian kernel standard deviation; larger values produce stronger smoothing.</translation></message>
+    <message><source>窗口尺寸为 2r+1（r=1→3×3, r=2→5×5）</source><translation>Window size is 2r+1 (r=1→3×3, r=2→5×5).</translation></message>
+    <message><source>像素邻域直径（0 表示由空间 σ 自动推导）</source><translation>Pixel neighborhood diameter (0 derives automatically from spatial σ).</translation></message>
+    <message><source>空间高斯权重标准差</source><translation>Spatial Gaussian weight standard deviation.</translation></message>
+    <message><source>相对满量程灰度值域保边阈值（0.01~0.50）</source><translation>Edge-preserving range threshold relative to full scale (0.01–0.50).</translation></message>
+    <message><source>局部线性模型半径</source><translation>Local linear model radius.</translation></message>
+    <message><source>归一化灰度方差正则项（越大越平滑，越小越保边）</source><translation>Normalized intensity variance regularization (larger = smoother, smaller = sharper edges).</translation></message>
+    <message><source>相对动态范围的噪声抑制强度（0.005~0.20）</source><translation>Noise suppression strength relative to dynamic range (0.005–0.20).</translation></message>
+    <message><source>奇数，推荐 5 或 7</source><translation>Odd integer; 5 or 7 recommended.</translation></message>
+    <message><source>奇数，越大效果越好但越耗时</source><translation>Odd integer; larger improves quality at higher runtime cost.</translation></message>
+    <message><source>PDE 扩散步数</source><translation>Number of PDE diffusion iterations.</translation></message>
+    <message><source>次</source><translation>iter</translation></message>
+    <message><source>梯度低于 κ 时平滑，高于 κ 时保持边缘</source><translation>Smooths gradients below κ and preserves edges above κ.</translation></message>
+    <message><source>稳定扩散步长（≤ 0.25）</source><translation>Stable diffusion time step (≤ 0.25).</translation></message>
+    <message><source>PM1 指数型适合高对比边缘；PM2 倒数型适合宽大区域</source><translation>PM1 exponential favors high-contrast edges; PM2 reciprocal favors broad regions.</translation></message>
+    <message><source>PM1 指数型</source><translation>PM1 Exponential</translation></message>
+    <message><source>PM2 倒数型</source><translation>PM2 Reciprocal</translation></message>
+    <message><source>局部自适应空域维纳（推荐，无振铃）或频域 DFT 维纳</source><translation>Local adaptive spatial Wiener (recommended, ring-free) or frequency-domain DFT Wiener.</translation></message>
+    <message><source>空域局部自适应</source><translation>Spatial Local Adaptive</translation></message>
+    <message><source>空域局部均值/方差计算窗口半径</source><translation>Window radius for local spatial mean/variance estimation.</translation></message>
+    <message><source>使用 Immerkaer 拉普拉斯 MAD 自动估计噪声方差</source><translation>Automatically estimate noise variance via Immerkaer Laplacian MAD.</translation></message>
+    <message><source>关闭自动估测时生效</source><translation>Active when automatic estimation is disabled.</translation></message>
+    <message><source>wavelib 支持的经典正交/双正交小波族</source><translation>Classical orthogonal/biorthogonal wavelet families supported by wavelib.</translation></message>
+    <message><source>2D DWT 多分辨率分解级数</source><translation>Number of 2D DWT multi-resolution decomposition levels.</translation></message>
+    <message><source>级</source><translation>lvl</translation></message>
+    <message><source>软阈值平滑连续，硬阈值更保留尖锐跳变</source><translation>Soft thresholding is smooth; hard thresholding preserves sharp transitions.</translation></message>
+    <message><source>软阈值 (Soft)</source><translation>Soft Threshold</translation></message>
+    <message><source>硬阈值 (Hard)</source><translation>Hard Threshold</translation></message>
+    <message><source>乘以 BayesShrink/MAD 自适应阈值（默认 1.0）</source><translation>Multiplier on the BayesShrink/MAD adaptive threshold (default 1.0).</translation></message>
+    <message><source>按估计噪声 σ 自动按 8/16-bit 动态范围换算 BM3D 强度 h</source><translation>Automatically scale BM3D strength h from estimated noise σ and 8/16-bit range.</translation></message>
+    <message><source>关闭自动估测时生效（0.005~0.20）</source><translation>Active when automatic estimation is disabled (0.005–0.20).</translation></message>
+    <message><source>2 的幂次：4 或 8</source><translation>Power of 2: 4 or 8.</translation></message>
+    <message><source>4×4（快）</source><translation>4×4 (Fast)</translation></message>
+    <message><source>8×8（高精度）</source><translation>8×8 (Accurate)</translation></message>
+    <message><source>推荐 16</source><translation>16 recommended.</translation></message>
+    <message><source>步长 2 提速 4× 且精度接近步长 1</source><translation>Stride 2 is 4× faster with accuracy close to stride 1.</translation></message>
+    <message><source>全两步（硬阈值+协同维纳）质量最佳；仅第一步速度更快</source><translation>Full two-stage (hard threshold + collaborative Wiener) gives best quality; stage 1 is faster.</translation></message>
+    <message><source>两阶段完整 (STEPALL)</source><translation>2-Stage (STEPALL)</translation></message>
+    <message><source>快速一阶段 (STEP1)</source><translation>Fast 1-Stage (STEP1)</translation></message>
+    <message><source>越大平滑越强，越小越贴近原图</source><translation>Larger values smooth more strongly; smaller values stay closer to the original.</translation></message>
+    <message><source>对偶投影迭代步数</source><translation>Number of dual projection iterations.</translation></message>
+    <message><source>新帧权重（0.05~1.0，越小历史平滑越强）</source><translation>Weight of new frame (0.05–1.0; smaller gives stronger temporal smoothing).</translation></message>
+    <message><source>帧间灰度突变超过阈值时自动增大 α 防止拖影</source><translation>Automatically increase α on large inter-frame changes to prevent ghosting.</translation></message>
+    <message><source>相对动态范围的帧间差异阈值</source><translation>Inter-frame difference threshold relative to dynamic range.</translation></message>
+    <message><source>检测到运动区域时的 α 放大倍数</source><translation>Alpha boost multiplier when motion is detected.</translation></message>
+    <message><source>与原图的混合比例（0.0 = 原图，1.0 = 完全均衡化）</source><translation>Blend ratio with original image (0.0 = original, 1.0 = full equalization).</translation></message>
+    <message><source>裁剪阈值（越大局部对比越强，过大会放大噪声）</source><translation>Clip limit (higher gives stronger local contrast; too high amplifies noise).</translation></message>
+    <message><source>图像划分为 N×N 局部区域执行自适应均衡</source><translation>Divide image into an N×N tile grid for adaptive equalization.</translation></message>
+    <message><source>格</source><translation>tiles</translation></message>
+    <message><source>与原图混合比例</source><translation>Blend ratio with original image.</translation></message>
+    <message><source>高斯低通核标准差，决定边缘增强宽度</source><translation>Gaussian low-pass sigma controlling edge enhancement width.</translation></message>
+    <message><source>高频细节叠加倍率（0.1~5.0）</source><translation>High-frequency detail gain multiplier (0.1–5.0).</translation></message>
+    <message><source>相对动态范围的最小边缘幅值，低于此值不锐化</source><translation>Minimum edge amplitude relative to dynamic range below which sharpening is skipped.</translation></message>
+    <message><source>多尺度拉普拉斯分解级数（3~6）</source><translation>Multi-scale Laplacian decomposition levels (3–6).</translation></message>
+    <message><source>层</source><translation>lvls</translation></message>
+    <message><source>&lt;1.0 压缩厚薄大跨度动态范围，&gt;1.0 增大全局对比</source><translation>&lt;1.0 compresses wide dynamic range; &gt;1.0 increases global contrast.</translation></message>
+    <message><source>增强气孔/夹杂/结构轮廓等中尺度对比</source><translation>Enhance medium-scale contrast such as pores, inclusions, and contours.</translation></message>
+    <message><source>增强微裂纹与细小边缘细节</source><translation>Enhance fine details and micro-cracks.</translation></message>
+    <message><source>细尺度中低于此幅度的随机噪声不放大（防止背景起噪）</source><translation>Suppress amplification of fine-scale noise below this amplitude.</translation></message>
+    <message><source>&lt;1.0 抑制照度不均匀背景</source><translation>&lt;1.0 suppresses uneven illumination background.</translation></message>
+    <message><source>&gt;1.0 增强局部边缘与结构细节</source><translation>&gt;1.0 enhances local edges and structural details.</translation></message>
+    <message><source>相对图像对角频域半径的高通截止频率</source><translation>High-pass cutoff frequency relative to image diagonal spectrum radius.</translation></message>
+    <message><source>滤波器从低频到高频过渡的陡峭系数</source><translation>Transition steepness factor from low to high frequency.</translation></message>
+    <message><source>选择背景模型或外部参考背景图</source><translation>Select background model or an external reference background image.</translation></message>
+    <message><source>2D 二次多项式曲面拟合</source><translation>2D Polynomial Surface Fit</translation></message>
+    <message><source>大核高斯低通估计</source><translation>Wide Gaussian Low-Pass</translation></message>
+    <message><source>形态学开运算/滚动球近似</source><translation>Morphological Open / Rolling Ball</translation></message>
+    <message><source>外部参考背景图扣除</source><translation>External Reference Subtraction</translation></message>
+    <message><source>高斯/形态学模式的核半径（像素）</source><translation>Kernel radius in pixels for Gaussian/morphological modes.</translation></message>
+    <message><source>仅多项式拟合模式有效（1=平面, 2=二次曲面, 3=三次曲面）</source><translation>Applies to polynomial mode only (1=plane, 2=quadratic, 3=cubic).</translation></message>
+    <message><source>阶</source><translation>ord</translation></message>
+    <message><source>背景扣除权重（0.2~1.0）</source><translation>Background subtraction weight (0.2–1.0).</translation></message>
+    <message><source>减去背景趋势后加回背景均值，防止整体变黑</source><translation>Add back mean background after trend removal to prevent darkening.</translation></message>
+    <message><source>仅“外部参考背景图扣除”模式生效</source><translation>Applies only to External Reference Subtraction mode.</translation></message>
+    <message><source>顶帽突出暗底亮目标，黑帽突出亮底暗气孔/裂纹</source><translation>Top-hat highlights bright features on dark background; black-hat highlights dark pores/cracks.</translation></message>
+    <message><source>腐蚀 (Erode)</source><translation>Erode</translation></message>
+    <message><source>膨胀 (Dilate)</source><translation>Dilate</translation></message>
+    <message><source>开运算 (Open)</source><translation>Open</translation></message>
+    <message><source>闭运算 (Close)</source><translation>Close</translation></message>
+    <message><source>形态学梯度 (Gradient)</source><translation>Gradient</translation></message>
+    <message><source>白顶帽 (Top-Hat)</source><translation>Top-Hat</translation></message>
+    <message><source>黑帽 (Black-Hat)</source><translation>Black-Hat</translation></message>
+    <message><source>形态学结构元素几何形状</source><translation>Structuring element shape.</translation></message>
+    <message><source>椭圆 (Ellipse)</source><translation>Ellipse</translation></message>
+    <message><source>矩形 (Rect)</source><translation>Rectangle</translation></message>
+    <message><source>十字 (Cross)</source><translation>Cross</translation></message>
+    <message><source>奇数核宽度（3~61 px）</source><translation>Odd kernel width (3–61 px).</translation></message>
+    <message><source>连续执行次数</source><translation>Number of consecutive iterations.</translation></message>
+    <message><source>频域传递函数类型</source><translation>Frequency-domain transfer function type.</translation></message>
+    <message><source>低通</source><translation>Low-Pass</translation></message>
+    <message><source>带通</source><translation>Band-Pass</translation></message>
+    <message><source>带阻</source><translation>Band-Stop</translation></message>
+    <message><source>仅陷波</source><translation>Notch Only</translation></message>
+    <message><source>频域过渡函数形状</source><translation>Frequency-domain roll-off shape.</translation></message>
+    <message><source>巴特沃斯</source><translation>Butterworth</translation></message>
+    <message><source>理想</source><translation>Ideal</translation></message>
+    <message><source>相对半对角线半径</source><translation>Relative to half-diagonal spectrum radius.</translation></message>
+    <message><source>带通/带阻上界</source><translation>Upper cutoff for band-pass/band-stop.</translation></message>
+    <message><source>过渡陡峭度</source><translation>Transition steepness.</translation></message>
+    <message><source>保持图像平均亮度</source><translation>Preserve average image brightness.</translation></message>
+    <message><source>Richardson-Lucy 适合泊松/量子噪声；Wiener 与 Tikhonov 频域一步复原速度快</source><translation>Richardson-Lucy suits Poisson noise; Wiener and Tikhonov provide fast single-step frequency restoration.</translation></message>
+    <message><source>Richardson-Lucy 迭代（ITK）</source><translation>Richardson-Lucy (ITK)</translation></message>
+    <message><source>Wiener 维纳反卷积（ITK）</source><translation>Wiener Deconvolution (ITK)</translation></message>
+    <message><source>Tikhonov 正则反卷积（ITK）</source><translation>Tikhonov Regularized (ITK)</translation></message>
+    <message><source>选择物理点扩散函数模型或加载外部标定 PSF 图</source><translation>Select a physical PSF model or load an external calibrated PSF image.</translation></message>
+    <message><source>高斯焦点模糊</source><translation>Gaussian Focal Blur</translation></message>
+    <message><source>圆盘散焦模糊</source><translation>Disk Defocus Blur</translation></message>
+    <message><source>高斯焦点模糊标准差</source><translation>Gaussian focal spot blur sigma.</translation></message>
+    <message><source>线性运动模糊像素长度</source><translation>Linear motion blur length in pixels.</translation></message>
+    <message><source>运动方向角度（°）</source><translation>Motion direction angle (°).</translation></message>
+    <message><source>散焦圆盘半径</source><translation>Defocus disk radius.</translation></message>
+    <message><source>仅 Richardson-Lucy 模式有效</source><translation>Applies to Richardson-Lucy mode only.</translation></message>
+    <message><source>Wiener 噪声方差或 Tikhonov 正则化 λ</source><translation>Wiener noise variance or Tikhonov regularization λ.</translation></message>
+    <message><source>仅“外部 PSF 图像”模式有效</source><translation>Applies only to External PSF Image mode.</translation></message>
 </context>
 </TS>

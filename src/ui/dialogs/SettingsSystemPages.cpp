@@ -1,4 +1,5 @@
 #include "ui/dialogs/SettingsDialogInternal.h"
+#include "i18n/TranslatorLoader.h"
 #include "DetectorImagePage.h"
 #include "modules/ModuleHelpers.h"
 
@@ -46,8 +47,8 @@ void SettingsDialog::buildShortcutsPage() {
         QStringLiteral("keyboard"));
     auto *scFilterRow = new QHBoxLayout;
     shortcutSearchEdit_ = new QLineEdit(this);
-    shortcutSearchEdit_->setPlaceholderText(QStringLiteral("筛选命令名称或分组…"));
-    auto *resetScBtn = new QPushButton(QStringLiteral("恢复默认快捷键"), this);
+    shortcutSearchEdit_->setPlaceholderText(ct::i18n::tr("Filter by command name or group..."));
+    auto *resetScBtn = new QPushButton(ct::i18n::tr("Restore Default Shortcuts"), this);
     resetScBtn->setProperty("variant", QStringLiteral("secondary"));
     scFilterRow->addWidget(shortcutSearchEdit_, 1);
     scFilterRow->addWidget(resetScBtn);
@@ -60,8 +61,8 @@ void SettingsDialog::buildShortcutsPage() {
 
     shortcutTable_ = new QTableWidget(0, 4, this);
     shortcutTable_->setHorizontalHeaderLabels(
-        {QStringLiteral("分类"), QStringLiteral("命令"), QStringLiteral("快捷键"),
-         QStringLiteral("操作")});
+        {ct::i18n::tr("Category"), ct::i18n::tr("Command Name"), ct::i18n::tr("Shortcuts"),
+         ct::i18n::tr("Action")});
     shortcutTable_->verticalHeader()->setVisible(false);
     shortcutTable_->setMinimumHeight(340);
     shortcutTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
@@ -93,23 +94,23 @@ void SettingsDialog::buildRbacPage() {
             "Manage accounts, 3-role RBAC policies (Operator / Engineer / Admin), and audit log exports."),
         QStringLiteral("shield"));
 
-    CardBuilder sessionCard(rbacPage, QStringLiteral("当前会话"), this);
+    CardBuilder sessionCard(rbacPage, ct::i18n::tr("Current Session"), this);
     auto *sessionWrap = new QWidget(this);
     auto *sessionWrapLay = new QVBoxLayout(sessionWrap);
     sessionWrapLay->setContentsMargins(0, 0, 0, 0);
     sessionWrapLay->setSpacing(6);
-    rbacSessionLabel_ = noteLabel(QStringLiteral("当前账号：operator · 操作员"), sessionWrap);
+    rbacSessionLabel_ = noteLabel(ct::i18n::tr("Current account: operator · Operator"), sessionWrap);
     auto *sessionBtns = new QWidget(sessionWrap);
     auto *sessionBtnLayout = new QHBoxLayout(sessionBtns);
     sessionBtnLayout->setContentsMargins(0, 0, 0, 0);
     sessionBtnLayout->setSpacing(6);
-    rbacSwitchBtn_ = new QPushButton(QStringLiteral("切换账号 / 登录"), sessionBtns);
+    rbacSwitchBtn_ = new QPushButton(ct::i18n::tr("Switch Account / Sign In"), sessionBtns);
     rbacSwitchBtn_->setObjectName(QStringLiteral("RbacSwitchAccountBtn"));
     rbacSwitchBtn_->setProperty("variant", QStringLiteral("primary"));
-    rbacChangePwBtn_ = new QPushButton(QStringLiteral("修改当前密码"), sessionBtns);
+    rbacChangePwBtn_ = new QPushButton(ct::i18n::tr("Change Current Password"), sessionBtns);
     rbacChangePwBtn_->setObjectName(QStringLiteral("RbacChangePwBtn"));
     rbacChangePwBtn_->setProperty("variant", QStringLiteral("secondary"));
-    rbacLockBtn_ = new QPushButton(QStringLiteral("立即锁屏"), sessionBtns);
+    rbacLockBtn_ = new QPushButton(ct::i18n::tr("Lock Session Now"), sessionBtns);
     rbacLockBtn_->setObjectName(QStringLiteral("RbacLockSessionBtn"));
     rbacLockBtn_->setProperty("variant", QStringLiteral("secondary"));
     sessionBtnLayout->addWidget(rbacSwitchBtn_);
@@ -140,7 +141,7 @@ void SettingsDialog::buildRbacPage() {
         refreshRbacPage();
     });
 
-    CardBuilder policyCard(rbacPage, QStringLiteral("安全策略（仅管理员可修改）"), this);
+    CardBuilder policyCard(rbacPage, ct::i18n::tr("Security Policy (Admin only)"), this);
     auto *policyRow = new QWidget(this);
     auto *policyLayout = new QHBoxLayout(policyRow);
     policyLayout->setContentsMargins(0, 0, 0, 0);
@@ -149,28 +150,28 @@ void SettingsDialog::buildRbacPage() {
     rbacMaxFailSpin_ = new QSpinBox(policyRow);
     rbacMaxFailSpin_->setRange(1, 20);
     rbacMaxFailSpin_->setFixedWidth(96);
-    rbacMaxFailSpin_->setToolTip(QStringLiteral("连续输错密码达到此次数后临时锁定账号"));
+    rbacMaxFailSpin_->setToolTip(ct::i18n::tr("Temporarily lock account after this many consecutive failed sign-in attempts"));
 
     rbacLockoutSecSpin_ = new QSpinBox(policyRow);
     rbacLockoutSecSpin_->setRange(10, 3600);
-    rbacLockoutSecSpin_->setSuffix(QStringLiteral(" 秒"));
+    rbacLockoutSecSpin_->setSuffix(ct::i18n::tr(" s"));
     rbacLockoutSecSpin_->setFixedWidth(104);
-    rbacLockoutSecSpin_->setToolTip(QStringLiteral("触发防暴力锁定后的自动解锁等待时长"));
+    rbacLockoutSecSpin_->setToolTip(ct::i18n::tr("Cooldown duration before automatic unlock after brute-force lockout"));
 
     rbacIdleTimeoutSpin_ = new QSpinBox(policyRow);
     rbacIdleTimeoutSpin_->setRange(0, 86400);
-    rbacIdleTimeoutSpin_->setSuffix(QStringLiteral(" 秒"));
+    rbacIdleTimeoutSpin_->setSuffix(ct::i18n::tr(" s"));
     rbacIdleTimeoutSpin_->setFixedWidth(104);
-    rbacIdleTimeoutSpin_->setToolTip(QStringLiteral("无操作超过该时长自动降级锁定（0 表示禁用）"));
+    rbacIdleTimeoutSpin_->setToolTip(ct::i18n::tr("Automatically lock and drop privilege after inactivity (0 disables)"));
 
     auto addPolicyField = [policyRow, policyLayout](const QString &labelText, QSpinBox *spin) {
         auto *lbl = new QLabel(labelText, policyRow);
         policyLayout->addWidget(lbl);
         policyLayout->addWidget(spin);
     };
-    addPolicyField(QStringLiteral("失败阈值"), rbacMaxFailSpin_);
-    addPolicyField(QStringLiteral("锁定时长"), rbacLockoutSecSpin_);
-    addPolicyField(QStringLiteral("闲置锁屏"), rbacIdleTimeoutSpin_);
+    addPolicyField(ct::i18n::tr("Max Failures"), rbacMaxFailSpin_);
+    addPolicyField(ct::i18n::tr("Lockout Duration"), rbacLockoutSecSpin_);
+    addPolicyField(ct::i18n::tr("Idle Timeout"), rbacIdleTimeoutSpin_);
     policyLayout->addStretch(1);
     policyCard.addFullWidthRow(QString(), QString(), policyRow);
 
@@ -188,16 +189,16 @@ void SettingsDialog::buildRbacPage() {
             "CtStudio", "Select the initial role entered automatically when opening CTStudio"),
         rbacStartupRoleCombo_);
 
-    CardBuilder usersCard(rbacPage, QStringLiteral("用户目录与审计管理"), this);
+    CardBuilder usersCard(rbacPage, ct::i18n::tr("User Directory & Audit Management"), this);
     rbacNoticeLabel_ =
-        noteLabel(QStringLiteral("仅管理员账号可新增/修改/删除用户及导出审计日志。"), this);
+        noteLabel(ct::i18n::tr("Only Admin accounts can create, modify, or delete users and export audit logs."), this);
     usersCard.addFullWidthRow(QString(), QString(), rbacNoticeLabel_);
 
     rbacUsersTable_ = new QTableWidget(0, 5, this);
     rbacUsersTable_->setObjectName(QStringLiteral("RbacUsersTable"));
     rbacUsersTable_->setHorizontalHeaderLabels(
-        {QStringLiteral("用户名"), QStringLiteral("显示名称"), QStringLiteral("角色"),
-         QStringLiteral("状态"), QStringLiteral("密码要求")});
+        {ct::i18n::tr("Username"), ct::i18n::tr("Display Name"), ct::i18n::tr("Role"),
+         ct::i18n::tr("Status"), ct::i18n::tr("Password Policy")});
     rbacUsersTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     rbacUsersTable_->verticalHeader()->setVisible(false);
     rbacUsersTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -211,18 +212,18 @@ void SettingsDialog::buildRbacPage() {
     auto *userBtnLayout = new QHBoxLayout(userBtns);
     userBtnLayout->setContentsMargins(0, 0, 0, 0);
     userBtnLayout->setSpacing(6);
-    rbacCreateUserBtn_ = new QPushButton(QStringLiteral("新建用户"), userBtns);
+    rbacCreateUserBtn_ = new QPushButton(ct::i18n::tr("New User"), userBtns);
     rbacCreateUserBtn_->setObjectName(QStringLiteral("RbacCreateUserBtn"));
     rbacCreateUserBtn_->setProperty("variant", QStringLiteral("primary"));
-    rbacRoleBtn_ = new QPushButton(QStringLiteral("修改角色"), userBtns);
+    rbacRoleBtn_ = new QPushButton(ct::i18n::tr("Change Role"), userBtns);
     rbacRoleBtn_->setProperty("variant", QStringLiteral("secondary"));
-    rbacResetPwBtn_ = new QPushButton(QStringLiteral("重置密码"), userBtns);
+    rbacResetPwBtn_ = new QPushButton(ct::i18n::tr("Reset Password"), userBtns);
     rbacResetPwBtn_->setProperty("variant", QStringLiteral("secondary"));
-    rbacToggleEnableBtn_ = new QPushButton(QStringLiteral("启用/停用"), userBtns);
+    rbacToggleEnableBtn_ = new QPushButton(ct::i18n::tr("Enable / Disable"), userBtns);
     rbacToggleEnableBtn_->setProperty("variant", QStringLiteral("secondary"));
-    rbacDeleteUserBtn_ = new QPushButton(QStringLiteral("删除用户"), userBtns);
+    rbacDeleteUserBtn_ = new QPushButton(ct::i18n::tr("Delete User"), userBtns);
     rbacDeleteUserBtn_->setProperty("variant", QStringLiteral("secondary"));
-    rbacExportAuditBtn_ = new QPushButton(QStringLiteral("导出审计…"), userBtns);
+    rbacExportAuditBtn_ = new QPushButton(ct::i18n::tr("Export Audit..."), userBtns);
     rbacExportAuditBtn_->setProperty("variant", QStringLiteral("secondary"));
     for (auto *b : {rbacCreateUserBtn_, rbacRoleBtn_, rbacResetPwBtn_, rbacToggleEnableBtn_,
                     rbacDeleteUserBtn_, rbacExportAuditBtn_}) {
@@ -239,24 +240,24 @@ void SettingsDialog::buildRbacPage() {
     connect(rbacCreateUserBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_) return;
         QDialog dlg(this);
-        dlg.setWindowTitle(QStringLiteral("新建系统账号"));
+        dlg.setWindowTitle(ct::i18n::tr("Create System Account"));
         dlg.setMinimumWidth(340);
         auto *form = new QFormLayout(&dlg);
         auto *idEdit = new QLineEdit(&dlg);
         auto *nameEdit = new QLineEdit(&dlg);
         auto *roleBox = new QComboBox(&dlg);
-        roleBox->addItem(QStringLiteral("操作员 (Operator)"),
+        roleBox->addItem(ct::i18n::tr("Operator (Standard)"),
                          static_cast<int>(acq::UserRole::Operator));
-        roleBox->addItem(QStringLiteral("工程师 (Engineer)"),
+        roleBox->addItem(ct::i18n::tr("Engineer (Maintenance)"),
                          static_cast<int>(acq::UserRole::MaintenanceEngineer));
-        roleBox->addItem(QStringLiteral("管理员 (Admin)"), static_cast<int>(acq::UserRole::Admin));
+        roleBox->addItem(ct::i18n::tr("Admin (Administrator)"), static_cast<int>(acq::UserRole::Admin));
         auto *pwEdit = new QLineEdit(&dlg);
         pwEdit->setEchoMode(QLineEdit::Password);
         auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-        form->addRow(QStringLiteral("用户名"), idEdit);
-        form->addRow(QStringLiteral("显示名称"), nameEdit);
-        form->addRow(QStringLiteral("角色"), roleBox);
-        form->addRow(QStringLiteral("初始密码 (≥6位)"), pwEdit);
+        form->addRow(ct::i18n::tr("Username"), idEdit);
+        form->addRow(ct::i18n::tr("Display Name"), nameEdit);
+        form->addRow(ct::i18n::tr("Role"), roleBox);
+        form->addRow(ct::i18n::tr("Initial Password (≥6 chars)"), pwEdit);
         form->addRow(box);
         connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
         connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
@@ -266,7 +267,7 @@ void SettingsDialog::buildRbacPage() {
         if (!runtime_->auth().createUser(idEdit->text().trimmed().toStdString(),
                                          nameEdit->text().trimmed().toStdString(),
                                          pwEdit->text().toStdString(), role, true, &err)) {
-            QMessageBox::warning(this, QStringLiteral("新建用户失败"), QString::fromStdString(err));
+            QMessageBox::warning(this, ct::i18n::tr("Failed to Create User"), QString::fromStdString(err));
             return;
         }
         runtime_->alarms().recordAudit(runtime_->auth().currentRole(), "RBAC", "SYSTEM", {},
@@ -278,19 +279,19 @@ void SettingsDialog::buildRbacPage() {
         if (!runtime_) return;
         const QString uid = selectedUserId();
         if (uid.isEmpty()) return;
-        const QStringList choices{QStringLiteral("操作员"), QStringLiteral("工程师"),
-                                  QStringLiteral("管理员")};
+        const QStringList choices{ct::i18n::tr("Operator"), ct::i18n::tr("Engineer"),
+                                  ct::i18n::tr("Admin")};
         bool ok = false;
         const QString chosen = QInputDialog::getItem(
-            this, QStringLiteral("修改账号角色"), QStringLiteral("为 %1 选择新角色：").arg(uid),
+            this, ct::i18n::tr("Change Account Role"), ct::i18n::tr("Select a new role for %1:").arg(uid),
             choices, 0, false, &ok);
         if (!ok) return;
         acq::UserRole r = acq::UserRole::Operator;
-        if (chosen == QStringLiteral("工程师")) r = acq::UserRole::MaintenanceEngineer;
-        else if (chosen == QStringLiteral("管理员")) r = acq::UserRole::Admin;
+        if (chosen == ct::i18n::tr("Engineer")) r = acq::UserRole::MaintenanceEngineer;
+        else if (chosen == ct::i18n::tr("Admin")) r = acq::UserRole::Admin;
         std::string err;
         if (!runtime_->auth().setUserRole(uid.toStdString(), r, &err)) {
-            QMessageBox::warning(this, QStringLiteral("修改角色失败"), QString::fromStdString(err));
+            QMessageBox::warning(this, ct::i18n::tr("Failed to Change Role"), QString::fromStdString(err));
             return;
         }
         refreshRbacPage();
@@ -301,13 +302,13 @@ void SettingsDialog::buildRbacPage() {
         if (uid.isEmpty()) return;
         bool ok = false;
         const QString pw = QInputDialog::getText(
-            this, QStringLiteral("重置用户密码"),
-            QStringLiteral("输入 %1 的新临时密码（≥6 位）：").arg(uid), QLineEdit::Password,
+            this, ct::i18n::tr("Reset User Password"),
+            ct::i18n::tr("Enter new temporary password for %1 (≥6 chars):").arg(uid), QLineEdit::Password,
             QString(), &ok);
         if (!ok || pw.isEmpty()) return;
         std::string err;
         if (!runtime_->auth().resetUserPassword(uid.toStdString(), pw.toStdString(), true, &err)) {
-            QMessageBox::warning(this, QStringLiteral("重置密码失败"), QString::fromStdString(err));
+            QMessageBox::warning(this, ct::i18n::tr("Failed to Reset Password"), QString::fromStdString(err));
             return;
         }
         refreshRbacPage();
@@ -317,10 +318,10 @@ void SettingsDialog::buildRbacPage() {
         const QString uid = selectedUserId();
         if (uid.isEmpty()) return;
         const int row = rbacUsersTable_->currentRow();
-        const bool curEnabled = rbacUsersTable_->item(row, 3)->text() == QStringLiteral("启用");
+        const bool curEnabled = rbacUsersTable_->item(row, 3)->text() == ct::i18n::tr("Enable");
         std::string err;
         if (!runtime_->auth().setUserEnabled(uid.toStdString(), !curEnabled, &err)) {
-            QMessageBox::warning(this, QStringLiteral("操作失败"), QString::fromStdString(err));
+            QMessageBox::warning(this, ct::i18n::tr("Operation Failed"), QString::fromStdString(err));
             return;
         }
         refreshRbacPage();
@@ -331,19 +332,19 @@ void SettingsDialog::buildRbacPage() {
         if (uid.isEmpty()) return;
         std::string err;
         if (!runtime_->auth().deleteUser(uid.toStdString(), &err)) {
-            QMessageBox::warning(this, QStringLiteral("删除失败"), QString::fromStdString(err));
+            QMessageBox::warning(this, ct::i18n::tr("Delete Failed"), QString::fromStdString(err));
             return;
         }
         refreshRbacPage();
     });
     connect(rbacExportAuditBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_ || !runtime_->auth().hasPermission(security::Permission::ExportAuditLogs)) {
-            QMessageBox::warning(this, QStringLiteral("权限不足"),
-                                 QStringLiteral("仅管理员可导出脱敏审计记录"));
+            QMessageBox::warning(this, ct::i18n::tr("Insufficient Permission"),
+                                 ct::i18n::tr("Only Admin accounts can export redacted audit logs."));
             return;
         }
         const QString outFile = QFileDialog::getSaveFileName(
-            this, QStringLiteral("导出脱敏审计日志"),
+            this, ct::i18n::tr("Export Redacted Audit Log"),
             QDir::home().filePath(QStringLiteral("ctstudio-audit-export.json")),
             QStringLiteral("JSON (*.json)"));
         if (outFile.isEmpty()) return;
@@ -351,10 +352,10 @@ void SettingsDialog::buildRbacPage() {
         if (!runtime_->alarms().writeRedactedDiagnosticsFile(
                 std::filesystem::path(outFile.toStdWString()), "{\"exportKind\":\"RBAC_AUDIT\"}",
                 &err)) {
-            QMessageBox::warning(this, QStringLiteral("导出失败"), QString::fromStdString(err));
+            QMessageBox::warning(this, ct::i18n::tr("Export failed"), QString::fromStdString(err));
             return;
         }
-        QMessageBox::information(this, QStringLiteral("审计导出成功"), outFile);
+        QMessageBox::information(this, ct::i18n::tr("Audit Log Exported"), outFile);
     });
     rbacPage->addStretch();
 }
@@ -455,7 +456,7 @@ void SettingsDialog::buildPluginsPage() {
         if (!plugins::PluginManager::instance().setPluginEnabled(
                 id, true, runtime_ ? &runtime_->auth() : nullptr,
                 runtime_ ? &runtime_->alarms() : nullptr, &err)) {
-            QMessageBox::warning(this, QStringLiteral("启用插件失败"), err);
+            QMessageBox::warning(this, ct::i18n::tr("Failed to Enable Plugin"), err);
             return;
         }
         refreshPluginsPage();
@@ -467,15 +468,15 @@ void SettingsDialog::buildPluginsPage() {
         if (!plugins::PluginManager::instance().setPluginEnabled(
                 id, false, runtime_ ? &runtime_->auth() : nullptr,
                 runtime_ ? &runtime_->alarms() : nullptr, &err)) {
-            QMessageBox::warning(this, QStringLiteral("禁用插件失败"), err);
+            QMessageBox::warning(this, ct::i18n::tr("Failed to Disable Plugin"), err);
             return;
         }
         refreshPluginsPage();
     });
     connect(pluginRescanBtn_, &QPushButton::clicked, this, [this]() {
         if (!runtime_ || !runtime_->auth().hasPermission(security::Permission::ManagePlugins)) {
-            QMessageBox::warning(this, QStringLiteral("权限不足"),
-                                 QStringLiteral("仅管理员可触发插件重扫"));
+            QMessageBox::warning(this, ct::i18n::tr("Insufficient Permission"),
+                                 ct::i18n::tr("Only Admin accounts can rescan plugins."));
             return;
         }
         auto &mgr = plugins::PluginManager::instance();
@@ -485,7 +486,6 @@ void SettingsDialog::buildPluginsPage() {
 }
 
 void SettingsDialog::buildAcquisitionPages() {
-    const auto t = [](const char *text) { return QCoreApplication::translate("CtStudio", text); };
     const auto addSpin = [this](CardBuilder &card, const QString &label, int min, int max) {
         auto *spin = new QSpinBox(this);
         spin->setRange(min, max);
@@ -493,50 +493,53 @@ void SettingsDialog::buildAcquisitionPages() {
         return spin;
     };
 
-    auto *device = addSettingsPage(t("Device management settings"),
-                                   t("Device information and panel refresh preferences."),
+    auto *device = addSettingsPage(i18n::tr("Device management settings"),
+                                   i18n::tr("Device information and panel refresh preferences."),
                                    QStringLiteral("plug_connected"));
-    CardBuilder deviceCard(device, t("Device panels"), this);
-    deviceCard.addRow(t("Active device pair"), {},
+    CardBuilder deviceCard(device, i18n::tr("Device panels"), this);
+    deviceCard.addRow(i18n::tr("Active device pair"), {},
                       new QLabel(runtime_ ? detail::friendlyPairShort(runtime_->devices().activePair())
-                                          : t("Unavailable"),
+                                          : i18n::tr("Unavailable"),
                                  this));
-    deviceRefresh_ = new QCheckBox(t("Refresh automatically while idle"), this);
+    deviceRefresh_ = new QCheckBox(i18n::tr("Refresh automatically while idle"), this);
     deviceRefresh_->setObjectName(QStringLiteral("DeviceAutoRefresh"));
-    deviceCard.addRow(t("Detector and motion panels"), {}, deviceRefresh_);
+    deviceCard.addRow(i18n::tr("Detector and motion panels"), {}, deviceRefresh_);
     device->addStretch();
 
     auto *scan = addSettingsPage(
-        t("Scan control settings"),
-        t("Defaults for the next Scan Recipe panel. Existing recipes and active scans keep their values."),
+        i18n::tr("Scan control settings"),
+        i18n::tr("Defaults for the next Scan Recipe panel. Existing recipes and active scans keep their values."),
         QStringLiteral("scan_dash"));
-    CardBuilder scanCard(scan, t("Scan recipe defaults"), this);
+    CardBuilder scanCard(scan, i18n::tr("Scan recipe defaults"), this);
     scanFlow_ = new QComboBox(this);
-    scanFlow_->addItems({t("Area Live Preview (Preview)"), t("Area DR Exposure (Area DR)"),
-                         t("SZ/DZ Line DR (Line DR)"), t("Area Step CT (Step CT)"),
-                         t("Area Continuous CT (Cont. CT)"), t("Line Tomography CT (Line CT)")});
-    scanCard.addRow(t("Scan Flow"), {}, scanFlow_);
-    scanSamples_ = addSpin(scanCard, t("Frames / Projections"), 1, 3600);
+    scanFlow_->addItems({i18n::tr("Area Live Preview (Preview)"),
+                         i18n::tr("Area DR Exposure (Area DR)"),
+                         i18n::tr("SZ/DZ Line DR (Line DR)"),
+                         i18n::tr("Area Step CT (Step CT)"),
+                         i18n::tr("Area Continuous CT (Cont. CT)"),
+                         i18n::tr("Line Tomography CT (Line CT)")});
+    scanCard.addRow(i18n::tr("Scan Flow"), {}, scanFlow_);
+    scanSamples_ = addSpin(scanCard, i18n::tr("Frames / Projections"), 1, 3600);
     scanSamples_->setObjectName(QStringLiteral("ScanDefaultSamples"));
-    scanAverage_ = addSpin(scanCard, t("Frame Averaging"), 1, 64);
-    scanDiscard_ = addSpin(scanCard, t("Discard Frames"), 0, 16);
+    scanAverage_ = addSpin(scanCard, i18n::tr("Frame Averaging"), 1, 64);
+    scanDiscard_ = addSpin(scanCard, i18n::tr("Discard Frames"), 0, 16);
     scan->addStretch();
 
     auto *aeos = addSettingsPage(
-        t("AEOS settings"),
-        t("Defaults for the next AEOS window. Profiles are validated when a session starts."),
+        i18n::tr("AEOS settings"),
+        i18n::tr("Defaults for the next AEOS window. Profiles are validated when a session starts."),
         QStringLiteral("scan_dash"));
-    CardBuilder aeosCard(aeos, t("Exposure optimization defaults"), this);
+    CardBuilder aeosCard(aeos, i18n::tr("Exposure optimization defaults"), this);
     aeosMode_ = new QComboBox(this);
-    aeosMode_->addItems({t("Semi-automatic"), t("Automatic")});
-    aeosCard.addRow(t("Default mode"), {}, aeosMode_);
+    aeosMode_->addItems({i18n::tr("Semi-automatic"), i18n::tr("Automatic")});
+    aeosCard.addRow(i18n::tr("Default mode"), {}, aeosMode_);
     aeosSearch_ = new QComboBox(this);
-    aeosSearch_->addItems({t("Quick search"), t("Complete search")});
-    aeosCard.addRow(t("Search strategy"), {}, aeosSearch_);
-    aeosBudget_ = addSpin(aeosCard, t("Search budget (seconds)"), 1, 86400);
+    aeosSearch_->addItems({i18n::tr("Quick search"), i18n::tr("Complete search")});
+    aeosCard.addRow(i18n::tr("Search strategy"), {}, aeosSearch_);
+    aeosBudget_ = addSpin(aeosCard, i18n::tr("Search budget (seconds)"), 1, 86400);
     aeosBudget_->setObjectName(QStringLiteral("AeosDefaultBudget"));
     aeosProfile_ = new QComboBox(this);
-    aeosProfile_->addItem(t("Use the first available profile"), QString());
+    aeosProfile_->addItem(i18n::tr("Use the first available profile"), QString());
     aeosProfile_->setEnabled(runtime_ != nullptr);
     if (runtime_) {
         const auto pair = runtime_->devices().activePair();
@@ -544,11 +547,12 @@ void SettingsDialog::buildAcquisitionPages() {
         for (const auto &profile : runtime_->catalog().autoExposureProfiles(pair))
             aeosProfile_->addItem(profile.id, profile.id);
     }
-    aeosCard.addRow(t("Default profile for this device pair"), {}, aeosProfile_);
+    aeosCard.addRow(i18n::tr("Default profile for this device pair"), {}, aeosProfile_);
     aeos->addStretch();
 
     auto *imagePage = addSettingsPage(
-        t("Detector image"), t("Rotate, flip, then select a region in the corrected image."),
+        i18n::tr("Detector image"),
+        i18n::tr("Rotate, flip, then select a region in the corrected image."),
         QStringLiteral("image"));
     detectorImagePageIndex_ = nav_->count() - 1;
     imagePage_ = new DetectorImagePage(runtime_);
@@ -558,7 +562,7 @@ void SettingsDialog::buildAcquisitionPages() {
 void SettingsDialog::refreshRbacPage() {
     if (!rbacSessionLabel_) return;
     if (!runtime_) {
-        rbacSessionLabel_->setText(QStringLiteral("未绑定运行时（独立设置模式）"));
+        rbacSessionLabel_->setText(ct::i18n::tr("Runtime not attached (standalone settings mode)"));
         for (auto *w : QList<QWidget *>{rbacSwitchBtn_, rbacChangePwBtn_, rbacLockBtn_,
                                        rbacMaxFailSpin_, rbacLockoutSecSpin_, rbacIdleTimeoutSpin_,
                                        rbacCreateUserBtn_, rbacRoleBtn_, rbacResetPwBtn_,
@@ -574,18 +578,18 @@ void SettingsDialog::refreshRbacPage() {
     const bool isAdmin = auth.hasPermission(security::Permission::ManageUsers);
     const auto roleLabel = [](acq::UserRole r) {
         switch (r) {
-        case acq::UserRole::Operator: return QStringLiteral("操作员");
-        case acq::UserRole::MaintenanceEngineer: return QStringLiteral("工程师");
-        case acq::UserRole::Admin: return QStringLiteral("管理员");
+        case acq::UserRole::Operator: return ct::i18n::tr("Operator");
+        case acq::UserRole::MaintenanceEngineer: return ct::i18n::tr("Engineer");
+        case acq::UserRole::Admin: return ct::i18n::tr("Admin");
         }
-        return QStringLiteral("操作员");
+        return ct::i18n::tr("Operator");
     };
     rbacSessionLabel_->setText(
-        QStringLiteral("当前账号：%1 · 角色：%2 · 状态：%3")
+        ct::i18n::tr("Account: %1 · Role: %2 · Status: %3")
             .arg(QString::fromStdString(auth.currentUserId()), roleLabel(role),
-                 locked ? QStringLiteral("已锁屏（受限为操作员）")
-                        : (auth.mustChangePassword() ? QStringLiteral("正常（建议改密）")
-                                                     : QStringLiteral("已认证"))));
+                 locked ? ct::i18n::tr("Locked (restricted to Operator)")
+                        : (auth.mustChangePassword() ? ct::i18n::tr("Active (password change recommended)")
+                                                     : ct::i18n::tr("Authenticated"))));
     rbacSwitchBtn_->setEnabled(true);
     rbacChangePwBtn_->setEnabled(!locked);
     rbacLockBtn_->setEnabled(!locked);
@@ -619,11 +623,11 @@ void SettingsDialog::refreshRbacPage() {
         rbacUsersTable_->setItem(i, 1, new QTableWidgetItem(QString::fromStdString(u.displayName)));
         rbacUsersTable_->setItem(i, 2, new QTableWidgetItem(roleLabel(u.role)));
         rbacUsersTable_->setItem(
-            i, 3, new QTableWidgetItem(u.enabled ? QStringLiteral("启用") : QStringLiteral("停用")));
+            i, 3, new QTableWidgetItem(u.enabled ? ct::i18n::tr("Enable") : ct::i18n::tr("Disabled")));
         rbacUsersTable_->setItem(
             i, 4,
-            new QTableWidgetItem(u.mustChangePassword ? QStringLiteral("首次需改密")
-                                                      : QStringLiteral("正常")));
+            new QTableWidgetItem(u.mustChangePassword ? ct::i18n::tr("Must change on first sign-in")
+                                                      : ct::i18n::tr("Normal")));
     }
     refreshPluginsPage();
     if (imagePage_) imagePage_->refreshFromRuntime();
@@ -640,8 +644,8 @@ void SettingsDialog::refreshPluginsPage() {
     if (pluginRoleNotice_) {
         pluginRoleNotice_->setText(
             isAdmin
-                ? QStringLiteral("管理员模式：选中插件后可启用或禁用（变更将在下次启动 CTStudio 时生效）。")
-                : QStringLiteral("仅管理员账号（Admin）可启用或禁用插件；当前账号为只读查看模式。"));
+                ? ct::i18n::tr("Admin mode: select a plugin to enable or disable (changes apply on next CTStudio startup).")
+                : ct::i18n::tr("Only Admin accounts can enable or disable plugins; current account is read-only."));
     }
 
     const auto list = mgr.records();
@@ -653,13 +657,13 @@ void SettingsDialog::refreshPluginsPage() {
         nameItem->setData(Qt::UserRole, r.id);
         nameItem->setToolTip(r.id + QStringLiteral("\n") + r.libraryPath);
         const QString kindLabel =
-            (r.kind == QStringLiteral("detector")) ? QStringLiteral("探测器") : QStringLiteral("算法");
+            (r.kind == QStringLiteral("detector")) ? ct::i18n::tr("Detector") : ct::i18n::tr("Algorithm");
         const QString verLabel =
             QStringLiteral("%1 (ABI %2.%3)").arg(r.version).arg(r.abiMajor).arg(r.abiMinor);
         QString statusText = plugins::pluginStateLabel(r.state);
         if (mgr.restartRequired() &&
             r.disabledInSettings != (r.state == plugins::PluginState::DisabledByAdmin)) {
-            statusText += QStringLiteral(" · 待重启");
+            statusText += ct::i18n::tr(" · Restart required");
         }
         pluginsTable_->setItem(i, 0, nameItem);
         pluginsTable_->setItem(i, 1, new QTableWidgetItem(kindLabel));
@@ -698,7 +702,7 @@ QStringList SettingsDialog::detectShortcutConflicts() const {
         if (locked && pendingShortcuts_.contains(cmd.id) &&
             pendingShortcuts_.value(cmd.id) != cmd.defaultShortcut) {
             conflicts.append(
-                QStringLiteral("%1 为保留快捷键 (%2)，不可修改或清空")
+                ct::i18n::tr("%1 is a reserved shortcut (%2) and cannot be modified or cleared")
                     .arg(cmd.action->text(),
                          cmd.defaultShortcut.toString(QKeySequence::PortableText)));
         }
@@ -718,7 +722,7 @@ QStringList SettingsDialog::detectShortcutConflicts() const {
                 const auto &lockedEntry = entries[i].locked ? entries[i] : entries[j];
                 const auto &otherEntry = entries[i].locked ? entries[j] : entries[i];
                 conflicts.append(
-                    QStringLiteral("%1 与保留快捷键 %2 冲突（%3 / %4）")
+                    ct::i18n::tr("%1 conflicts with reserved shortcut %2 (%3 / %4)")
                         .arg(otherEntry.seq.toString(QKeySequence::PortableText),
                              lockedEntry.seq.toString(QKeySequence::PortableText), otherEntry.title,
                              lockedEntry.title));
@@ -726,7 +730,7 @@ QStringList SettingsDialog::detectShortcutConflicts() const {
                 conflicts.append(
                     QStringLiteral("%1（%2 / %3）").arg(s1, entries[i].title, entries[j].title));
             } else {
-                conflicts.append(QStringLiteral("前缀冲突 %1 / %2（%3 / %4）")
+                conflicts.append(ct::i18n::tr("Prefix conflict %1 / %2 (%3 / %4)")
                                      .arg(s1, s2, entries[i].title, entries[j].title));
             }
         }
@@ -780,7 +784,7 @@ void SettingsDialog::populateShortcutsTable(const QString &filter) {
         auto *titleItem = new QTableWidgetItem(title);
         titleItem->setFlags(titleItem->flags() & ~Qt::ItemIsEditable);
         if (locked) {
-            titleItem->setToolTip(QStringLiteral("保留快捷键，不可修改或清空"));
+            titleItem->setToolTip(ct::i18n::tr("Reserved shortcut; cannot be modified or cleared"));
         }
         shortcutTable_->setItem(row, 0, catItem);
         shortcutTable_->setItem(row, 1, titleItem);
@@ -790,12 +794,12 @@ void SettingsDialog::populateShortcutsTable(const QString &filter) {
         edit->setObjectName(QStringLiteral("ShortcutEdit_") + cmd.id);
         edit->setMaximumSequenceLength(2);
         if (auto *le = edit->findChild<QLineEdit *>()) {
-            le->setPlaceholderText(QStringLiteral("按下组合键…"));
+            le->setPlaceholderText(ct::i18n::tr("Press shortcut..."));
         }
         const QString cmdId = cmd.id;
         if (locked) {
             edit->setEnabled(false);
-            edit->setToolTip(QStringLiteral("保留快捷键，不可修改或清空"));
+            edit->setToolTip(ct::i18n::tr("Reserved shortcut; cannot be modified or cleared"));
         } else {
             connect(edit, &QKeySequenceEdit::keySequenceChanged, this,
                     [this, cmdId](const QKeySequence &seq) {
@@ -815,7 +819,7 @@ void SettingsDialog::populateShortcutsTable(const QString &filter) {
         ui::repolishWidget(clearBtn);
         if (locked) {
             clearBtn->setEnabled(false);
-            clearBtn->setToolTip(QStringLiteral("保留快捷键，不可修改或清空"));
+            clearBtn->setToolTip(ct::i18n::tr("Reserved shortcut; cannot be modified or cleared"));
         } else {
             connect(clearBtn, &QPushButton::clicked, this, [this, cmdId, edit]() {
                 edit->clear();

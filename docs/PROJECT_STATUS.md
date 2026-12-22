@@ -1,5 +1,15 @@
 # CTStudio 项目现状与源码地图
 
+## 2026-12-22 五阶段架构优化收官（PR 1–PR 5 全量闭环）
+
+- 按 [ARCHITECTURE_GUARDRAILS.md](ARCHITECTURE_GUARDRAILS.md) 连续完成 5 轮架构优化与功能夯实（PR #11 `21e2629f`、PR #12 `1d38269c`、PR #13 `53b4cd43`、PR #14 `2608606f` 及收官 PR 5 `codex/arch-p5-i18n-contracts-release`）：
+  1. **永久架构护栏与构建解耦（PR 1）**：确立无 3D 重建非目标边界、无 Widget 分层门禁与 `WorkbenchKit` 零 `ct::` 泄漏门禁；`DomainTypes.h` 按 6 域拆分；收口跨文件硬重复与 CMake UI/基础库拆分；补齐 `CopyRuntimeDlls.cmake`（含 `open62541.dll` / OpenSSL / `Qt6Sql.dll`）。
+  2. **IO 编解码按格式拆分与模块瘦身（PR 2）**：`CtImageCodec.cpp` 拆分为 6 个无 Widget 格式单元；`ImageHistoryStack.h` 归入 `ct_image_pipeline`；拆出 `EmptyWorkspaceGuideWidget` 与 `ImageModuleCloseGuard.cpp`。
+  3. **全部面阵 ROI、前置定位与 SQLite WAL 配方/历史库（PR 3）**：全部面阵采集统一支持 `AreaScanRoi` 裁剪与 `DetectorImageMap` 几何修正，支持可选 `PreScanPositioning` 与未实现 `CtScanPattern` 拦截；新增 `<projectRoot>/ctstudio.db` SQLite WAL（`RecipeRepository` + `RunIndexStore`）同时保持每次扫描目录自包含；`DeviceManager` / `AcquisitionService` / `CtAcquisitionTest` 按职责拆分并完成多轮急停与安全竞态加固（含 `devices/xrayworx` `Source::query()` 过期校验）。
+  4. **设置页模块化、非阻断目录保存与 Shell 瘦身（PR 4）**：`AppSettings` 按五大领域提供快照接口（100% 兼容旧外观）；`SettingsDialog` 拆分为 4 个实现单元并落地分级非阻断目录校验（未改动历史失效目录红框提示但不阻断保存，手动输入不存在路径支持「创建并保存 / 仍保存路径 / 取消」）；`LoginDialog` 激活与表单加固；`WorkbenchShellDocuments.cpp` 拆出并收口 Ribbon/Dock QSS 下发。
+  5. **全界面 i18n 清零、文档同步与 Release 发布刷新（PR 5）**：在 `src/i18n/TranslatorLoader.h` 新增统一 `ct::i18n::tr()` 与 `ct::i18n::trDynamic()`，清除全部 6 组对话框（9 文件）784 处裸中文 `QStringLiteral` 与局部 `t()`/`trSync` 辅助函数，补齐 `ctstudio_zh_CN.ts`（2,607/2,607）与 `ctstudio_en_US.ts`（2,590/2,590，含全部 25 项算法 `CtDynamic` 描述/枚举项/单位/提示）并纳入 `tools/check-repository.py` 永久门禁；刷新 `out/CTStudio-Release-x64.zip` 发布包。
+- 当前离线验证（2026-12-22，Windows x64 MSVC 14.44 + Qt 6.11.0 Release）：全量 **9/9 CTest 套件通过**（`CtAutoExposure`、`WorkbenchKit`、`CtMigration`、`CtOpcMotion`、`CtAcquisition` 109 通过 / 2 实机跳过、`CtImageProcessing`、`CtImagePipeline`、`CtVisual`、`CtPluginHost`）；`CTStudio.exe --ui-snapshot` `zh_CN`/`en_US` 各 26/26 实机截图视觉审查通过；`python tools/check-repository.py`（684 文件、261 SVG）与 `git diff --check` 零错误。真实硬件/PLC/COM/出束仍须现场验收。
+
 ## 2026-12-20 全量审计 25 项闭环与双配置验证
 
 - 全部 25 项审计台账（`A1–A6`、`B1–B7`、`N1–N6`、`N8–N11`、`C1–C2`）已按用户确认方案完成闭环，明细见 [CODE_AUDIT_2026-12-20.md](CODE_AUDIT_2026-12-20.md)（原 8 份历史已闭环审查文档已归档于 Git 历史及 `out/acceptance/docs-cleanup-20261220/`）。
