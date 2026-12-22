@@ -27,6 +27,9 @@ public:
 public slots:
     void reject() override;
 
+protected:
+    void showEvent(QShowEvent *event) override;
+
 private slots:
     void handleLogin();
     void handleChangePassword();

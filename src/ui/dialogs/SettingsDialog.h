@@ -4,9 +4,10 @@
 // default image directory, logging level and About information.
 
 #include <QDialog>
-#include <functional>
 #include <QHash>
 #include <QKeySequence>
+#include <QVector>
+#include <functional>
 
 class QCheckBox;
 class QComboBox;
@@ -17,7 +18,9 @@ class QLineEdit;
 class QListWidget;
 class QPushButton;
 class QSpinBox;
+class QStackedWidget;
 class QTableWidget;
+class QVBoxLayout;
 
 namespace workbench {
 class CommandRegistry;
@@ -48,9 +51,25 @@ protected:
 
 private:
     void buildUi();
+    QVBoxLayout *addSettingsPage(const QString &name, const QString &subtitle,
+                                 const QString &iconName);
+    void buildAppearancePage();
+    void buildWorkspacePage();
+    void buildFilesAndImagesPage();
+    void buildImageProcessingPage();
+    void buildMetrologyAndCrosshairPage();
+    void buildShortcutsPage();
+    void buildNotificationsPage();
+    void buildDiagnosticsAndAboutPage();
+    void buildRbacPage();
+    void buildPluginsPage();
+    void buildAcquisitionPages();
+    void buildAlgorithmDefaultsPage();
+
     void applyPreview();
     void loadFromSettings();
     void resetToDialogDefaults();
+    bool validateOrConfirmDirectoryField(QLineEdit *edit, const QString &initialPath);
     bool saveToSettings();
     void exportDiagnostics();
     void populateShortcutsTable(const QString &filter = QString());
@@ -77,7 +96,7 @@ private:
     QLabel *languageRestartHint_ = nullptr;
     QCheckBox *contrastCheck_ = nullptr;
     QCheckBox *reducedMotionCheck_ = nullptr;
-    QSpinBox *captureCache_=nullptr;
+    QSpinBox *captureCache_ = nullptr;
     QLineEdit *captureDirectory_ = nullptr;
     QComboBox *captureDr_ = nullptr, *captureCt_ = nullptr;
     QLineEdit *exportDirectoryEdit_ = nullptr;
@@ -131,8 +150,9 @@ private:
     QSpinBox *chCenterGapSpin_ = nullptr;
     QCheckBox *chShowCoordsCheck_ = nullptr;
 
-    // Shortcuts page controls
+    // Navigation & Shortcuts page controls
     QListWidget *nav_ = nullptr;
+    QStackedWidget *stack_ = nullptr;
     int shortcutsPageIndex_ = -1;
     QLineEdit *shortcutSearchEdit_ = nullptr;
     QTableWidget *shortcutTable_ = nullptr;
@@ -175,6 +195,10 @@ private:
     int originalDensity_ = 1;
     bool originalContrast_ = false;
     bool appearanceDirty_ = false;
+    QString initialImageDir_;
+    QString initialExportDir_;
+    QString initialCalibrationDir_;
+
     void reveal(QWidget *control);
     void loadAcquisitionDefaults();
     void saveAcquisitionDefaults();

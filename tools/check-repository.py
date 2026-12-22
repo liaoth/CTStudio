@@ -53,6 +53,7 @@ if not (curated_dir / "LICENSE").is_file():
 
 migrated_i18n_files = [
     "workbench/widgets/WorkbenchShell.cpp",
+    "workbench/widgets/WorkbenchShellDocuments.cpp",
     "workbench/widgets/TaskProgressController.cpp",
     "workbench/widgets/CommandSearch.cpp",
     "workbench/widgets/DockKeyboardNavigator.cpp",

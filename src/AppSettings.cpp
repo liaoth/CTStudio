@@ -668,4 +668,180 @@ void AppSettings::reset() {
     settings_->sync();
 }
 
+AppearanceSettings AppSettings::appearanceSettings() const {
+    AppearanceSettings s;
+    s.themeMode = themeMode();
+    s.fontScale = fontScale();
+    s.interfaceDensity = interfaceDensity();
+    s.highContrast = highContrast();
+    s.language = language();
+    s.reducedMotion = reducedMotion();
+    return s;
+}
+
+void AppSettings::setAppearanceSettings(const AppearanceSettings &s) {
+    setThemeMode(s.themeMode);
+    setFontScale(s.fontScale);
+    setInterfaceDensity(s.interfaceDensity);
+    setHighContrast(s.highContrast);
+    setLanguage(s.language);
+    setReducedMotion(s.reducedMotion);
+}
+
+WorkspaceSettings AppSettings::workspaceSettings() const {
+    WorkspaceSettings s;
+    s.restoreLayoutOnStartup = restoreLayoutOnStartup();
+    s.autoSaveLayoutOnClose = autoSaveLayoutOnClose();
+    s.maximizeOnStartup = maximizeOnStartup();
+    s.closeAction = closeAction();
+    s.trayMinimizeNotice = trayMinimizeNotice();
+    s.confirmCloseMultipleImages = confirmCloseMultipleImages();
+    s.confirmExit = confirmExit();
+    s.fileExplorerSingleClickOpen = fileExplorerSingleClickOpen();
+    s.notificationsEnabled = notificationsEnabled();
+    s.notificationSound = notificationSound();
+    s.logRetentionDays = logRetentionDays();
+    s.minimumLogLevel = minimumLogLevel();
+    return s;
+}
+
+void AppSettings::setWorkspaceSettings(const WorkspaceSettings &s) {
+    setRestoreLayoutOnStartup(s.restoreLayoutOnStartup);
+    setAutoSaveLayoutOnClose(s.autoSaveLayoutOnClose);
+    setMaximizeOnStartup(s.maximizeOnStartup);
+    setCloseAction(s.closeAction);
+    setTrayMinimizeNotice(s.trayMinimizeNotice);
+    setConfirmCloseMultipleImages(s.confirmCloseMultipleImages);
+    setConfirmExit(s.confirmExit);
+    setFileExplorerSingleClickOpen(s.fileExplorerSingleClickOpen);
+    setNotificationsEnabled(s.notificationsEnabled);
+    setNotificationSound(s.notificationSound);
+    setLogRetentionDays(s.logRetentionDays);
+    setMinimumLogLevel(s.minimumLogLevel);
+}
+
+FileAndImageSettings AppSettings::fileAndImageSettings() const {
+    FileAndImageSettings s;
+    s.lastImageDirectory = lastImageDirectory();
+    s.exportDirectory = exportDirectory();
+    s.exportFormat = exportFormat();
+    s.exportContent = exportContent();
+    s.fitNewImageWindow = fitNewImageWindow();
+    s.showPixelProbe = showPixelProbe();
+    s.showFullImageStatus = showFullImageStatus();
+    s.calibrationDirectory = calibrationDirectory();
+    s.frameAverageMode = frameAverageMode();
+    s.lastRawWidth = lastRawWidth();
+    s.lastRawHeight = lastRawHeight();
+    s.lastRawPixelType = lastRawPixelType();
+    s.lastRawBigEndian = lastRawBigEndian();
+    s.lastRawHeaderBytes = lastRawHeaderBytes();
+    return s;
+}
+
+void AppSettings::setFileAndImageSettings(const FileAndImageSettings &s) {
+    setLastImageDirectory(s.lastImageDirectory);
+    setExportDirectory(s.exportDirectory);
+    setExportFormat(s.exportFormat);
+    setExportContent(s.exportContent);
+    setFitNewImageWindow(s.fitNewImageWindow);
+    setShowPixelProbe(s.showPixelProbe);
+    setShowFullImageStatus(s.showFullImageStatus);
+    setCalibrationDirectory(s.calibrationDirectory);
+    setFrameAverageMode(s.frameAverageMode);
+    setLastRawWidth(s.lastRawWidth);
+    setLastRawHeight(s.lastRawHeight);
+    setLastRawPixelType(s.lastRawPixelType);
+    setLastRawBigEndian(s.lastRawBigEndian);
+    setLastRawHeaderBytes(s.lastRawHeaderBytes);
+}
+
+ProcessingSettings AppSettings::processingSettings() const {
+    ProcessingSettings s;
+    s.defaultApplyOnRaw = defaultApplyOnRaw();
+    s.autoWlLowPercent = autoWlLowPercent();
+    s.autoWlHighPercent = autoWlHighPercent();
+    s.defaultGamma = defaultGamma();
+    s.histogramBins = histogramBins();
+    s.filterLivePreview = filterLivePreview();
+    s.defectOverlayColor = defectOverlayColor();
+    s.defectOverlayOpacity = defectOverlayOpacity();
+    s.fftLogScaleDefault = fftLogScaleDefault();
+    s.multiImageAlignMode = multiImageAlignMode();
+    return s;
+}
+
+void AppSettings::setProcessingSettings(const ProcessingSettings &s) {
+    setDefaultApplyOnRaw(s.defaultApplyOnRaw);
+    setAutoWlLowPercent(s.autoWlLowPercent);
+    setAutoWlHighPercent(s.autoWlHighPercent);
+    setDefaultGamma(s.defaultGamma);
+    setHistogramBins(s.histogramBins);
+    setFilterLivePreview(s.filterLivePreview);
+    setDefectOverlayColor(s.defectOverlayColor);
+    setDefectOverlayOpacity(s.defectOverlayOpacity);
+    setFftLogScaleDefault(s.fftLogScaleDefault);
+    setMultiImageAlignMode(s.multiImageAlignMode);
+}
+
+MetrologySettings AppSettings::metrologySettings() const {
+    MetrologySettings s;
+    s.defaultPixelSpacingMm = defaultPixelSpacingMm();
+    s.edgeDetectEnabled = edgeDetectEnabled();
+    s.edgeDetectMode = edgeDetectMode();
+    s.edgeDetectBandWidth = edgeDetectBandWidth();
+    s.edgeDetectSmoothSigma = edgeDetectSmoothSigma();
+    s.edgeDetectThresholdRatio = edgeDetectThresholdRatio();
+    s.edgeDetectPolarity = edgeDetectPolarity();
+    s.measurementColor = measurementColor();
+    s.measurementSelectedColor = measurementSelectedColor();
+    s.measurementTextColor = measurementTextColor();
+    s.measurementLabelBgColor = measurementLabelBgColor();
+    s.measurementLineWidth = measurementLineWidth();
+    s.measurementFontSize = measurementFontSize();
+    s.measurementOpacity = measurementOpacity();
+    s.measurementLabelBgOpacity = measurementLabelBgOpacity();
+    s.measurementHandleSize = measurementHandleSize();
+    s.measurementUnit = measurementUnit();
+    s.measurementDecimals = measurementDecimals();
+    s.measurementShowStats = measurementShowStats();
+    s.crosshairEnabledByDefault = crosshairEnabledByDefault();
+    s.crosshairColor = crosshairColor();
+    s.crosshairLineWidth = crosshairLineWidth();
+    s.crosshairLineStyle = crosshairLineStyle();
+    s.crosshairOpacity = crosshairOpacity();
+    s.crosshairCenterGap = crosshairCenterGap();
+    s.crosshairShowCoords = crosshairShowCoords();
+    return s;
+}
+
+void AppSettings::setMetrologySettings(const MetrologySettings &s) {
+    setDefaultPixelSpacingMm(s.defaultPixelSpacingMm);
+    setEdgeDetectEnabled(s.edgeDetectEnabled);
+    setEdgeDetectMode(s.edgeDetectMode);
+    setEdgeDetectBandWidth(s.edgeDetectBandWidth);
+    setEdgeDetectSmoothSigma(s.edgeDetectSmoothSigma);
+    setEdgeDetectThresholdRatio(s.edgeDetectThresholdRatio);
+    setEdgeDetectPolarity(s.edgeDetectPolarity);
+    setMeasurementColor(s.measurementColor);
+    setMeasurementSelectedColor(s.measurementSelectedColor);
+    setMeasurementTextColor(s.measurementTextColor);
+    setMeasurementLabelBgColor(s.measurementLabelBgColor);
+    setMeasurementLineWidth(s.measurementLineWidth);
+    setMeasurementFontSize(s.measurementFontSize);
+    setMeasurementOpacity(s.measurementOpacity);
+    setMeasurementLabelBgOpacity(s.measurementLabelBgOpacity);
+    setMeasurementHandleSize(s.measurementHandleSize);
+    setMeasurementUnit(s.measurementUnit);
+    setMeasurementDecimals(s.measurementDecimals);
+    setMeasurementShowStats(s.measurementShowStats);
+    setCrosshairEnabledByDefault(s.crosshairEnabledByDefault);
+    setCrosshairColor(s.crosshairColor);
+    setCrosshairLineWidth(s.crosshairLineWidth);
+    setCrosshairLineStyle(s.crosshairLineStyle);
+    setCrosshairOpacity(s.crosshairOpacity);
+    setCrosshairCenterGap(s.crosshairCenterGap);
+    setCrosshairShowCoords(s.crosshairShowCoords);
+}
+
 } // namespace ct
