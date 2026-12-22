@@ -329,7 +329,9 @@ add_library(ct_acquisition_core STATIC
     src/security/UserAuthService.cpp
     src/security/UserAuthService.h
     src/diagnostics/CrashHandler.cpp
-    src/diagnostics/CrashHandler.h)
+    src/diagnostics/CrashHandler.h
+    src/diagnostics/DiagnosticRegistry.cpp
+    src/diagnostics/DiagnosticRegistry.h)
 target_include_directories(ct_acquisition_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition)
@@ -747,6 +749,8 @@ set_target_properties(ct_image_dialogs PROPERTIES DEBUG_POSTFIX "")
 # Top-level application modules, workspace shell assembly, settings & auth dialogs
 add_library(ct_application_modules STATIC
     src/CtModules.h
+    src/diagnostics/StandardDiagnosticProviders.cpp
+    src/diagnostics/StandardDiagnosticProviders.h
     src/modules/ModuleHelpers.h
     src/modules/RibbonBuilder.cpp
     src/modules/ImageModule.cpp

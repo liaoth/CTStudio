@@ -7,6 +7,8 @@
 #include "acquisition/CaptureOutput.h"
 #include "acquisition/ImageSaveService.h"
 #include "diagnostics/CrashHandler.h"
+#include "diagnostics/StandardDiagnosticProviders.h"
+#include "plugins/PluginManager.h"
 #include "i18n/TranslatorLoader.h"
 #include "ui/theme/IconManager.h"
 #include "ui/theme/ThemeManager.h"
@@ -1081,14 +1083,26 @@ bool SettingsDialog::exportDiagnosticBundleInteractive(
     opts.systemStateJson = stateJson;
     opts.alarmAudit = runtime ? &runtime->alarms() : nullptr;
 
+    diag::StandardDiagnosticProvidersGuard fallbackGuard;
+    if (!diag::DiagnosticRegistry::instance().registeredProviderIds().contains(QStringLiteral("settings"))) {
+        fallbackGuard = diag::registerStandardDiagnosticProviders(
+            runtime, &plugins::PluginManager::instance());
+    }
+
+    logging::info("diagnostics.bundle", "Exporting offline diagnostic bundle (providers={})",
+                  diag::DiagnosticRegistry::instance().registeredProviderIds().size());
     const auto res = diag::exportDiagnosticBundle(opts);
     if (!res.ok) {
+        logging::error("diagnostics.bundle", "Diagnostic bundle export failed: {}",
+                       res.error.toStdString());
         QMessageBox::warning(
             parent,
             ct::i18n::tr("Failed to Export Diagnostic Bundle"),
             res.error.isEmpty() ? ct::i18n::tr("Unable to write the diagnostic archive.") : res.error);
         return false;
     }
+    logging::info("diagnostics.bundle", "Exported offline diagnostic bundle ({} entries)",
+                  res.includedEntries.size());
     if (savedZipPath) *savedZipPath = zipPath;
     QMessageBox::information(
         parent,

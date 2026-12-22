@@ -1,8 +1,18 @@
 # 项目文档入口
 
-## 工程与设计入口
+> **新上手开发者与 AI Agent 必读顺序**：先读根目录 [AGENTS.md](../AGENTS.md) 与 [架构护栏与演进契约](ARCHITECTURE_GUARDRAILS.md)，再按改动类型查阅下方 **永久工程契约分册**（其中可机械化规则由 `tools/check-repository.py` 在 CI 强制阻断）。
 
-- **[架构护栏与演进契约](ARCHITECTURE_GUARDRAILS.md)**（必读）：产品定位与非目标（不做 3D 重建）、CT 采集配方与 SQLite 演进方向、分层铁律、标准扩展落点与防膨胀红线。
+## 永久工程契约（强制遵守）
+
+- **[架构护栏与演进契约](ARCHITECTURE_GUARDRAILS.md)**：产品定位与非目标（不做 3D 重建）、CT 采集配方与 SQLite 演进方向、分层铁律、标准扩展落点与防膨胀红线。
+- **[UI、窗口与交互开发契约](contracts/ui_window_contract.md)**：样式/令牌单轨（零内联 `setStyleSheet`）、标准 UI 原语与弹窗复用、`ct::i18n` 双语与零单 `&` 助记符、焦点/关闭守卫与实机截图验收。
+- **[全链路日志与离线诊断包契约](contracts/logging_diagnostics_contract.md)**：标准 `category` 命名空间与级别语义、强制运行期埋点事件、敏感信息脱敏红线、可插拔 `DiagnosticRegistry` 与标准诊断 ZIP 结构。
+- **[设置与配置零膨胀扩展契约](contracts/settings_extension_contract.md)**：全局领域 struct / 模块 `SettingsStore` / SQLite / `hardware.json` 分流、独立 `*SettingsPage` 接入模式、路径分级非阻断校验与诊断/测试要求。
+- **[软件使用说明书同步契约](contracts/user_manual_contract.md)**：同 PR 强制同步 `resources/manual/ctstudio_user_manual_zh_CN.html`、逐控件/逐参数编写模板、`@TOKEN@` 主题令牌兼容与未来英文版扩展路径。
+- **[可靠性、安全、持久化与并发契约](contracts/reliability_concurrency_contract.md)**：Fail-Closed 与硬件安全铁律、Schema 版本化与原子写入、UI ≤100ms 并发取消与 GPU 精度优先、领域/插件 ABI 扩展与 PR 交付准入清单（DoD）。
+- **[执行契约](contracts/execution_contract.md)**、[接口登记](contracts/interface_registry.md)、[依赖登记](contracts/dependency_registry.md)、[测试登记](contracts/test_registry.md)。
+
+## 工程与设计入口
 
 - [OPC UA 运动控制与 PLC 状态](OPCUA_MOTION.md)：十轴映射、门／急停／联锁、加密身份、手动运动与现场边界。
 
@@ -12,7 +22,6 @@
 - [采集与重建文件](CAPTURE_OUTPUT.md)：DR / CT 输出、异步保存队列、格式、几何与 VG 配置导出。
 - [构建、测试、安装与发布](BUILD_AND_RELEASE.md)：主程序、两类设备库、模板、离线验证。
 - [维护与清理规则](MAINTENANCE.md)：源码/生成物/SDK/运行数据的归属与清理方法。
-- [执行契约](contracts/execution_contract.md)、[接口登记](contracts/interface_registry.md)、[依赖登记](contracts/dependency_registry.md)、[测试登记](contracts/test_registry.md)。
 - [工业DR/CT开发规范](INDUSTRIAL_CT_DEVELOPMENT_SPEC.md)：产品和采集业务的长期需求；状态以当前源码及PROJECT_STATUS为准。
 - [UI组件规范](UI_DESIGN_SPEC.md)、[令牌](../design/design-tokens.json)、[简要用法](UI_STYLE_GUIDE.md)。
 - [WorkbenchKit](WORKBENCHKIT.md)、[模块开发](MODULE_GUIDE.md)、[独立模板](../templates/workbench-app/README.md)。

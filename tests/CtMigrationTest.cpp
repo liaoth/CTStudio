@@ -4,6 +4,10 @@
 #include <QScreen>
 #include "AppSettings.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "diagnostics/CrashHandler.h"
+#include "diagnostics/DiagnosticRegistry.h"
+#include "diagnostics/StandardDiagnosticProviders.h"
+#include "plugins/PluginManager.h"
 #include "i18n/TranslatorLoader.h"
 #include "modules/ModuleHelpers.h"
 #include "ui/theme/IconManager.h"
@@ -1880,6 +1884,128 @@ TEST(CtMigration, Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus)
         EXPECT_TRUE(userEdit->isVisible());
         dlg.reject();
     }
+}
+
+TEST(CtMigration, Governance_DiagnosticRegistryStandardProvidersAndRedaction) {
+    // 1. Entry name sanitization & forbidden file blocking
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("../escape.json")).isEmpty());
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("/abs/path.json")).isEmpty());
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("C:/secret.json")).isEmpty());
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("sub/users.json")).isEmpty());
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("scan/frame.tif")).isEmpty());
+    EXPECT_TRUE(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("scan/slice.dcm")).isEmpty());
+    EXPECT_EQ(ct::diag::sanitizeDiagnosticEntryName(QStringLiteral("custom\\report.json")),
+              QStringLiteral("custom/report.json"));
+
+    QTemporaryDir tmpDir;
+    ASSERT_TRUE(tmpDir.isValid());
+    ct::acq::RuntimeOptions rtOpts;
+    rtOpts.projectRoot = std::filesystem::path(tmpDir.path().toStdWString()) / L"diag_proj";
+    ct::acq::AcquisitionRuntime rt(rtOpts);
+
+    auto &settings = ct::AppSettings::instance();
+    const QString origExportDir = settings.exportDirectory();
+    const QString secretHomePath = QDir::homePath() + QStringLiteral("/ctstudio_secret_diag_dir");
+    settings.setExportDirectory(secretHomePath);
+    auto restoreSettings = qScopeGuard([&]() {
+        settings.setExportDirectory(origExportDir);
+    });
+
+    const auto zipPath = std::filesystem::path(tmpDir.path().toStdWString()) / L"diag_bundle.zip";
+    {
+        auto stdProviders = ct::diag::registerStandardDiagnosticProviders(
+            &rt, &ct::plugins::PluginManager::instance());
+        ct::diag::ScopedDiagnosticProvider customProvider(
+            QStringLiteral("test.custom"),
+            []() -> std::vector<ct::diag::DiagnosticAttachment> {
+                return {
+                    {QStringLiteral("custom/metrics.json"),
+                     QByteArrayLiteral("{\"token\":\"Bearer secret_token_12345\",\"ok\":true}"),
+                     true},
+                    {QStringLiteral("../blocked.json"), QByteArrayLiteral("blocked"), true},
+                };
+            });
+        ct::diag::ScopedDiagnosticProvider throwingProvider(
+            QStringLiteral("test.throwing"),
+            []() -> std::vector<ct::diag::DiagnosticAttachment> {
+                throw std::runtime_error("simulated provider failure");
+            });
+
+        ct::diag::DiagnosticBundleOptions opts;
+        opts.outputZipPath = zipPath;
+        opts.appVersion = QStringLiteral("1.0.0-test");
+        opts.alarmAudit = &rt.alarms();
+        const auto res = ct::diag::exportDiagnosticBundle(opts);
+        ASSERT_TRUE(res.ok) << res.error.toStdString();
+    }
+
+    // RAII cleanup verified: none of the scoped test providers remain registered
+    const QStringList remaining = ct::diag::DiagnosticRegistry::instance().registeredProviderIds();
+    EXPECT_FALSE(remaining.contains(QStringLiteral("test.custom")));
+    EXPECT_FALSE(remaining.contains(QStringLiteral("test.throwing")));
+
+    QStringList entries;
+    QString err;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(zipPath, &entries, {}, nullptr, &err)) << err.toStdString();
+    EXPECT_TRUE(entries.contains(QStringLiteral("system-info.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("alarms-and-audit.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("settings-snapshot.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("runtime-state.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("storage-health.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("plugins-inventory.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("custom/metrics.json")));
+    EXPECT_TRUE(entries.contains(QStringLiteral("diagnostics-warnings.json")));
+    EXPECT_FALSE(entries.contains(QStringLiteral("../blocked.json")));
+
+    // Verify settings-snapshot.json redacts user home path and parses as valid JSON
+    QByteArray settingsBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("settings-snapshot.json"), &settingsBytes, &err));
+    const QString settingsText = QString::fromUtf8(settingsBytes);
+    EXPECT_FALSE(settingsText.contains(QDir::homePath(), Qt::CaseInsensitive));
+    EXPECT_TRUE(settingsText.contains(QStringLiteral("<USER_HOME>")));
+    const auto settingsDoc = QJsonDocument::fromJson(settingsBytes);
+    ASSERT_TRUE(settingsDoc.isObject());
+    EXPECT_TRUE(settingsDoc.object().contains(QStringLiteral("appearance")));
+    EXPECT_TRUE(settingsDoc.object().contains(QStringLiteral("metrology")));
+
+    // Verify storage-health.json reports open SQLite database & counts
+    QByteArray storageBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("storage-health.json"), &storageBytes, &err));
+    const auto storageDoc = QJsonDocument::fromJson(storageBytes);
+    ASSERT_TRUE(storageDoc.isObject());
+    EXPECT_TRUE(storageDoc.object().value(QStringLiteral("recipeRepositoryOpen")).toBool());
+    EXPECT_TRUE(storageDoc.object().value(QStringLiteral("runIndexStoreOpen")).toBool());
+
+    // Verify runtime-state.json & plugins-inventory.json parse cleanly
+    QByteArray runtimeBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("runtime-state.json"), &runtimeBytes, &err));
+    const auto runtimeDoc = QJsonDocument::fromJson(runtimeBytes);
+    ASSERT_TRUE(runtimeDoc.isObject());
+    EXPECT_TRUE(runtimeDoc.object().contains(QStringLiteral("sources")));
+    EXPECT_TRUE(runtimeDoc.object().contains(QStringLiteral("detectors")));
+    EXPECT_TRUE(runtimeDoc.object().contains(QStringLiteral("motion")));
+    EXPECT_TRUE(runtimeDoc.object().contains(QStringLiteral("safety")));
+
+    QByteArray pluginsBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("plugins-inventory.json"), &pluginsBytes, &err));
+    ASSERT_TRUE(QJsonDocument::fromJson(pluginsBytes).isObject());
+
+    // Verify secret token redaction & throwing provider isolation warning
+    QByteArray customBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("custom/metrics.json"), &customBytes, &err));
+    EXPECT_FALSE(QString::fromUtf8(customBytes).contains(QStringLiteral("secret_token_12345")));
+
+    QByteArray warnBytes;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(
+        zipPath, nullptr, QStringLiteral("diagnostics-warnings.json"), &warnBytes, &err));
+    const QString warnText = QString::fromUtf8(warnBytes);
+    EXPECT_TRUE(warnText.contains(QStringLiteral("test.throwing")));
+    EXPECT_TRUE(warnText.contains(QStringLiteral("blocked.json")));
 }
 
 } // namespace

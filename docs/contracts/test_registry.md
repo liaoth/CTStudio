@@ -247,3 +247,8 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 - Release 全量构建（MSVC 14.44 + Qt 6.11.0，零报错）：`ctstudio_zh_CN.qm` 生成 2,607/2,607（0 未完成），`ctstudio_en_US.qm` 生成 2,590/2,590（0 未完成）。
 - Release 全量 **9/9 CTest 套件全部通过**（`CtAutoExposure` 53.79 s、`WorkbenchKit` 3.29 s、`CtMigration` 41.12 s、`CtOpcMotion` 116.10 s、`CtAcquisition` 82.94 s、`CtImageProcessing` 12.88 s、`CtImagePipeline` 19.74 s、`CtVisual` 70.34 s、`CtPluginHost` 2.82 s，总计 403.31 s；增量二次复验 `CtMigration` / `CtImageProcessing` / `CtImagePipeline` / `CtVisual` 全部通过）。
 - 实机双语截图视觉验收：`CTStudio.exe --ui-snapshot` `zh_CN` 26/26 与 `en_US` 26/26 退出码 `0`，复核 `en_US/settings-user-manual-entry.png`（诊断与关于页 100% 英文渲染）与 `en_US_v4/filter-floating.png`（`FilterParameterDialog` 全部算法标题/描述/参数/枚举选项 100% 英文且 0 裁切），`zh_CN` 界面零回归；刷新发布包 `out/CTStudio-Release-x64.zip`；`python tools/check-repository.py`（684 文件、261 SVG、全部 53 个已迁移 UI 文件零裸中文）与 `git diff --check` 零错误。
+
+## 永久工程契约、可插拔诊断包与 CI 棘轮验证（2026-12-22，`codex/governance-contracts-diagnostics-manual`）
+
+- 新增 `CtMigration.Governance_DiagnosticRegistryStandardProvidersAndRedaction`（`tests/CtMigrationTest.cpp`）：覆盖 `sanitizeDiagnosticEntryName` 路径穿越与禁用文件名（`users.json` / 原始图像）拦截、RAII `ScopedDiagnosticProvider` 自动注销、异常提供者隔离与 `diagnostics-warnings.json` 记录、四大标准快照（`settings-snapshot.json`、`runtime-state.json`、`storage-health.json`、`plugins-inventory.json`）ZIP 导出完整性校验，以及 `<USER_HOME>` 与 Bearer Token 脱敏验证。
+- 升级 `tools/check-repository.py` 自动化门禁并通过全仓静态核验 + Release 全量构建 + 适用 CTest + 实机 `UserManualDialog` 双主题快照复验。
