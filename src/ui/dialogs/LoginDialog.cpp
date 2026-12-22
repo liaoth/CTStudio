@@ -10,6 +10,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QShowEvent>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace ct::ui {
@@ -87,6 +89,7 @@ void LoginDialog::buildUi() {
     auto *loginForm = new QFormLayout(loginPane_);
     loginForm->setContentsMargins(0, 4, 0, 4);
     loginForm->setSpacing(8);
+    loginForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     loginForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
 
     userEdit_ = new QLineEdit(loginPane_);
@@ -112,6 +115,7 @@ void LoginDialog::buildUi() {
     auto *pwForm = new QFormLayout(passwordPane_);
     pwForm->setContentsMargins(0, 4, 0, 4);
     pwForm->setSpacing(8);
+    pwForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     pwForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
 
     oldPwEdit_ = new QLineEdit(passwordPane_);
@@ -158,6 +162,28 @@ void LoginDialog::buildUi() {
 
     connect(passwordEdit_, &QLineEdit::returnPressed, this, &LoginDialog::handleLogin);
     connect(confirmPwEdit_, &QLineEdit::returnPressed, this, &LoginDialog::handleChangePassword);
+}
+
+void LoginDialog::showEvent(QShowEvent *event) {
+    QDialog::showEvent(event);
+    raise();
+    activateWindow();
+    QTimer::singleShot(0, this, [this]() {
+        if (!isVisible()) return;
+        QLineEdit *target = nullptr;
+        if (inPasswordChangeMode_) {
+            target = (oldPwEdit_ && !oldPwEdit_->isReadOnly() && oldPwEdit_->text().isEmpty())
+                         ? oldPwEdit_
+                         : newPwEdit_;
+        } else if (userEdit_ && !userEdit_->text().trimmed().isEmpty() && passwordEdit_) {
+            target = passwordEdit_;
+        } else {
+            target = userEdit_;
+        }
+        if (target && target->isVisible() && target->isEnabled()) {
+            target->setFocus(Qt::ActiveWindowFocusReason);
+        }
+    });
 }
 
 void LoginDialog::reject() {

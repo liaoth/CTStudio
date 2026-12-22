@@ -1,4 +1,6 @@
 #pragma once
+#include "AppSettingsTypes.h"
+
 #include <QVariantMap>
 
 // Small INI-backed settings store for common desktop application preferences.
@@ -16,10 +18,23 @@ namespace acq {struct CaptureOptions;}
 
 class AppSettings final {
 public:
-    enum class ThemeMode { System = 0, Light = 1, Dark = 2, CoolBreeze = 3 };
+    using ThemeMode = ct::ThemeMode;
+    using CloseAction = ct::CloseAction;
     static AppSettings &instance();
 
     ~AppSettings();
+
+    // Domain-grouped preference snapshots (preferred for new callers & settings pages).
+    AppearanceSettings appearanceSettings() const;
+    void setAppearanceSettings(const AppearanceSettings &settings);
+    WorkspaceSettings workspaceSettings() const;
+    void setWorkspaceSettings(const WorkspaceSettings &settings);
+    FileAndImageSettings fileAndImageSettings() const;
+    void setFileAndImageSettings(const FileAndImageSettings &settings);
+    ProcessingSettings processingSettings() const;
+    void setProcessingSettings(const ProcessingSettings &settings);
+    MetrologySettings metrologySettings() const;
+    void setMetrologySettings(const MetrologySettings &settings);
 
     bool restoreLayoutOnStartup() const;
     void setRestoreLayoutOnStartup(bool value);
@@ -31,7 +46,6 @@ public:
     void setConfirmCloseMultipleImages(bool value);
     bool confirmExit() const;
     void setConfirmExit(bool value);
-    enum class CloseAction { Exit, Tray, Taskbar };
     CloseAction closeAction() const;
     void setCloseAction(CloseAction action);
     bool minimizeToTrayOnClose() const;

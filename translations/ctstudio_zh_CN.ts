@@ -4506,6 +4506,20 @@ Continue?</source><translation>即将执行：%1
     <message><source>Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry</source><translation>已阻止不安全退出：硬件停止未获确认，请核查告警并重试</translation></message>
     <message><source>Directory Unavailable</source><translation>目录不可用</translation></message>
     <message><source>Directory does not exist: %1</source><translation>目录不存在：%1</translation></message>
+    <message><source>Directory currently does not exist: %1</source><translation>目录当前不存在：%1</translation></message>
+    <message><source>Directory does not exist: %1
+
+Choose whether to create it now, save the path anyway, or cancel.</source><translation>目录不存在：%1
+
+请选择立即创建该目录并保存、忽略校验仍保存路径，或取消返回修改。</translation></message>
+    <message><source>Create &amp; Save</source><translation>创建并保存</translation></message>
+    <message><source>Save Path Anyway</source><translation>仍保存路径</translation></message>
+    <message><source>Cannot Create Directory</source><translation>无法创建目录</translation></message>
+    <message><source>Could not create directory: %1
+
+Save the path anyway or cancel?</source><translation>无法创建目录：%1
+
+是否仍保存该路径，或取消返回修改？</translation></message>
     <message><source>Shortcut conflict, cannot save: %1</source><translation>快捷键冲突，无法保存：%1</translation></message>
     <message><source>Shortcut Conflict</source><translation>快捷键冲突</translation></message>
     <message><source>Shortcut conflicts or overlaps with reserved shortcuts. Please adjust before saving:

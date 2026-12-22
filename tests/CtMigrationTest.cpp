@@ -11,6 +11,7 @@
 #include "ui/components/ImageCanvas.h"
 #include "ui/dialogs/ImageSaveDialog.h"
 #include "ui/dialogs/ImageToolDialogs.h"
+#include "ui/dialogs/LoginDialog.h"
 #include "ui/windows/ImageWindow.h"
 #include "ui/components/LogPanel.h"
 #include "Logging.h"
@@ -26,6 +27,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDirIterator>
+#include <QFormLayout>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1067,8 +1069,13 @@ TEST(CtMigration, IconManagerAppSettingsSettingsDialogAndExportDefaults) {
     EXPECT_FALSE(ct::theme::isDark());
     openDir->setText(QStringLiteral("Z:/CTStudio/nonexistent-directory"));
     QTimer::singleShot(0, &dialog, [] {
-        if (auto *warning = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
-            warning->accept();
+        if (auto *warning = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            if (auto *cancelBtn = warning->button(QMessageBox::Cancel)) {
+                cancelBtn->click();
+            } else {
+                warning->reject();
+            }
+        }
     });
     buttons->button(QDialogButtonBox::Ok)->click();
     EXPECT_TRUE(dialog.isVisible());
@@ -1682,6 +1689,197 @@ TEST(CtMigration, AsyncPanelCommandRejectsStaleQueuedCallbackAcrossRestartAndShu
     EXPECT_EQ(cb3Count, 0);
     EXPECT_EQ(cb4Count, 1);
     EXPECT_EQ(cb4CmdId, 404u);
+}
+
+TEST(CtMigration, Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus) {
+    auto &settings = ct::AppSettings::instance();
+    settings.reset();
+    auto resetGuard = qScopeGuard([&]() {
+        settings.reset();
+        ct::theme::setMode(0);
+    });
+
+    // 1. Domain-structured AppSettings snapshot round-trip & flat facade sync
+    {
+        ct::AppearanceSettings app = settings.appearanceSettings();
+        app.themeMode = ct::ThemeMode::Dark;
+        app.fontScale = 125;
+        app.interfaceDensity = 2;
+        app.highContrast = true;
+        app.language = QStringLiteral("en_US");
+        app.reducedMotion = true;
+        settings.setAppearanceSettings(app);
+        EXPECT_EQ(settings.themeMode(), ct::AppSettings::ThemeMode::Dark);
+        EXPECT_EQ(settings.fontScale(), 125);
+        EXPECT_EQ(settings.interfaceDensity(), 2);
+        EXPECT_TRUE(settings.highContrast());
+        EXPECT_EQ(settings.language(), QStringLiteral("en_US"));
+        EXPECT_TRUE(settings.reducedMotion());
+
+        ct::WorkspaceSettings ws = settings.workspaceSettings();
+        ws.restoreLayoutOnStartup = false;
+        ws.closeAction = ct::CloseAction::Taskbar;
+        ws.confirmExit = true;
+        ws.logRetentionDays = 90;
+        settings.setWorkspaceSettings(ws);
+        EXPECT_FALSE(settings.restoreLayoutOnStartup());
+        EXPECT_EQ(settings.closeAction(), ct::AppSettings::CloseAction::Taskbar);
+        EXPECT_TRUE(settings.confirmExit());
+        EXPECT_EQ(settings.logRetentionDays(), 90);
+
+        ct::FileAndImageSettings fi = settings.fileAndImageSettings();
+        fi.exportFormat = QStringLiteral("png");
+        fi.lastRawWidth = 2048;
+        fi.lastRawHeaderBytes = 256;
+        settings.setFileAndImageSettings(fi);
+        EXPECT_EQ(settings.exportFormat(), QStringLiteral("png"));
+        EXPECT_EQ(settings.lastRawWidth(), 2048);
+        EXPECT_EQ(settings.lastRawHeaderBytes(), 256);
+
+        ct::ProcessingSettings proc = settings.processingSettings();
+        proc.histogramBins = 512;
+        proc.defaultGamma = 1.4;
+        proc.multiImageAlignMode = 2;
+        settings.setProcessingSettings(proc);
+        EXPECT_EQ(settings.histogramBins(), 512);
+        EXPECT_DOUBLE_EQ(settings.defaultGamma(), 1.4);
+        EXPECT_EQ(settings.multiImageAlignMode(), 2);
+
+        ct::MetrologySettings met = settings.metrologySettings();
+        met.measurementDecimals = 4;
+        met.crosshairCenterGap = 12;
+        met.edgeDetectBandWidth = 9;
+        settings.setMetrologySettings(met);
+        EXPECT_EQ(settings.measurementDecimals(), 4);
+        EXPECT_EQ(settings.crosshairCenterGap(), 12);
+        EXPECT_EQ(settings.edgeDetectBandWidth(), 9);
+    }
+
+    // 2. Option 1 Tier 1: Untouched historical non-existent directories MUST show non-blocking
+    //    validationState="error" + tooltip, and MUST NOT block saving unrelated settings!
+    settings.reset();
+    const QString staleOpen = QStringLiteral("Z:/CTStudio/historical-deleted-open-dir");
+    const QString staleExport = QStringLiteral("Z:/CTStudio/historical-deleted-export-dir");
+    const QString staleCalib = QStringLiteral("Z:/CTStudio/historical-deleted-calib-dir");
+    settings.setLastImageDirectory(staleOpen);
+    settings.setExportDirectory(staleExport);
+    settings.setCalibrationDirectory(staleCalib);
+    settings.setThemeMode(ct::AppSettings::ThemeMode::Dark);
+    settings.save();
+    ct::theme::setMode(2);
+
+    {
+        ct::SettingsDialog dialog;
+        auto *openDir = dialog.findChild<QLineEdit *>(QStringLiteral("SettingsOpenDirectory"));
+        auto *exportDir = dialog.findChild<QLineEdit *>(QStringLiteral("SettingsExportDirectory"));
+        auto *calibDir = dialog.findChild<QLineEdit *>(QStringLiteral("SettingsCalibrationDirectory"));
+        auto *font = dialog.findChild<QComboBox *>(QStringLiteral("SettingsFontScale"));
+        auto *buttons = dialog.findChild<QDialogButtonBox *>();
+        ASSERT_TRUE(openDir && exportDir && calibDir && font && buttons);
+
+        EXPECT_EQ(openDir->property("validationState").toString(), QStringLiteral("error"));
+        EXPECT_EQ(exportDir->property("validationState").toString(), QStringLiteral("error"));
+        EXPECT_EQ(calibDir->property("validationState").toString(), QStringLiteral("error"));
+        EXPECT_FALSE(openDir->toolTip().isEmpty());
+
+        dialog.show();
+        font->setCurrentIndex(font->findData(125));
+        buttons->button(QDialogButtonBox::Ok)->click();
+
+        // Must accept cleanly with ZERO blocking dialog!
+        EXPECT_FALSE(dialog.isVisible());
+        EXPECT_EQ(settings.fontScale(), 125);
+        EXPECT_EQ(settings.lastImageDirectory(), staleOpen);
+        EXPECT_EQ(settings.exportDirectory(), staleExport);
+        EXPECT_EQ(settings.calibrationDirectory(), staleCalib);
+    }
+
+    // 3. Option 1 Tier 2a: Editing to a creatable non-existent directory and clicking "Create & Save"
+    //    creates the directory on disk, clears validationState, and persists cleanly.
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString newExportDir = tmp.path() + QStringLiteral("/created_nested/export_dir");
+    ASSERT_FALSE(QDir(newExportDir).exists());
+    {
+        ct::SettingsDialog dialog;
+        auto *exportDir = dialog.findChild<QLineEdit *>(QStringLiteral("SettingsExportDirectory"));
+        auto *buttons = dialog.findChild<QDialogButtonBox *>();
+        ASSERT_TRUE(exportDir && buttons);
+        dialog.show();
+        exportDir->setText(newExportDir);
+        EXPECT_EQ(exportDir->property("validationState").toString(), QStringLiteral("error"));
+
+        bool promptSeen = false;
+        QTimer::singleShot(0, &dialog, [&promptSeen]() {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                promptSeen = (box->objectName() == QStringLiteral("SettingsMissingDirectoryPrompt"));
+                if (auto *createBtn = box->findChild<QPushButton *>(QStringLiteral("SettingsDirCreateBtn"))) {
+                    createBtn->click();
+                }
+            }
+        });
+        buttons->button(QDialogButtonBox::Ok)->click();
+        EXPECT_TRUE(promptSeen);
+        EXPECT_TRUE(QDir(newExportDir).exists());
+        EXPECT_FALSE(exportDir->property("validationState").isValid());
+        EXPECT_FALSE(dialog.isVisible());
+        EXPECT_EQ(settings.exportDirectory(), newExportDir);
+    }
+
+    // 4. Option 1 Tier 2b: Editing to a non-existent path and clicking "Save Path Anyway"
+    //    persists the user's path without blocking, and subsequent Apply/OK does not re-prompt.
+    const QString keepMissingPath = QStringLiteral("Z:/CTStudio/explicitly-saved-offline-drive");
+    {
+        ct::SettingsDialog dialog;
+        auto *openDir = dialog.findChild<QLineEdit *>(QStringLiteral("SettingsOpenDirectory"));
+        auto *buttons = dialog.findChild<QDialogButtonBox *>();
+        ASSERT_TRUE(openDir && buttons);
+        dialog.show();
+        openDir->setText(keepMissingPath);
+
+        int promptCount = 0;
+        QTimer::singleShot(0, &dialog, [&promptCount]() {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                ++promptCount;
+                if (auto *keepBtn = box->findChild<QPushButton *>(QStringLiteral("SettingsDirKeepBtn"))) {
+                    keepBtn->click();
+                }
+            }
+        });
+        buttons->button(QDialogButtonBox::Apply)->click();
+        EXPECT_EQ(promptCount, 1);
+        EXPECT_EQ(settings.lastImageDirectory(), keepMissingPath);
+
+        // Second click on OK must NOT re-prompt because initialImageDir_ was refreshed on Apply!
+        buttons->button(QDialogButtonBox::Ok)->click();
+        EXPECT_EQ(promptCount, 1);
+        EXPECT_FALSE(dialog.isVisible());
+    }
+
+    // 5. LoginDialog focus hardening & form field growth policy
+    {
+        QTemporaryDir authDir;
+        ASSERT_TRUE(authDir.isValid());
+        ct::acq::RuntimeOptions opts;
+        opts.useRealHardware = false;
+        opts.projectRoot = std::filesystem::path(authDir.path().toStdWString()) / L"login_focus";
+        ct::acq::AcquisitionRuntime rt(opts);
+
+        ct::ui::LoginDialog dlg(&rt.auth(), false);
+        const auto forms = dlg.findChildren<QFormLayout *>();
+        ASSERT_GE(forms.size(), 2);
+        for (auto *form : forms) {
+            EXPECT_EQ(form->fieldGrowthPolicy(), QFormLayout::AllNonFixedFieldsGrow);
+        }
+        dlg.show();
+        QCoreApplication::processEvents();
+        QTest::qWait(20);
+        auto *userEdit = dlg.findChild<QLineEdit *>(QStringLiteral("LoginUserEdit"));
+        ASSERT_NE(userEdit, nullptr);
+        EXPECT_TRUE(userEdit->isEnabled());
+        EXPECT_TRUE(userEdit->isVisible());
+        dlg.reject();
+    }
 }
 
 } // namespace

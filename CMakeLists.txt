@@ -167,6 +167,7 @@ add_library(WorkbenchWidgets SHARED
     workbench/widgets/Services.cpp
     workbench/widgets/WorkbenchShellImpl.h
     workbench/widgets/WorkbenchShell.cpp
+    workbench/widgets/WorkbenchShellDocuments.cpp
     workbench/widgets/TaskProgressController.cpp
     workbench/widgets/DockKeyboardNavigator.cpp
     workbench/widgets/LayoutPersistenceCoordinator.cpp
@@ -589,6 +590,7 @@ add_custom_target(ct_opencv_dlls DEPENDS "${CT_RUNTIME_DLL_STAMP}")
 add_library(ct_app_foundation STATIC
     src/AppSettings.cpp
     src/AppSettings.h
+    src/AppSettingsTypes.h
     src/i18n/TranslatorLoader.cpp
     src/i18n/TranslatorLoader.h
     src/NotificationManager.cpp
@@ -763,6 +765,10 @@ add_library(ct_application_modules STATIC
     src/ui/dialogs/LoginDialog.h
     src/ui/dialogs/SettingsDialog.cpp
     src/ui/dialogs/SettingsDialog.h
+    src/ui/dialogs/SettingsDialogInternal.h
+    src/ui/dialogs/SettingsGeneralPages.cpp
+    src/ui/dialogs/SettingsImagingPages.cpp
+    src/ui/dialogs/SettingsSystemPages.cpp
     src/ui/dialogs/UserManualDialog.cpp
     src/ui/dialogs/UserManualDialog.h
     src/ui/windows/SplashScreen.cpp

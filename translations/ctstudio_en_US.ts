@@ -4463,6 +4463,20 @@ Continue?</translation></message>
     <message><source>Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry</source><translation>Unsafe exit blocked: hardware stop confirmation failed; inspect alarms and retry</translation></message>
     <message><source>Directory Unavailable</source><translation>Directory Unavailable</translation></message>
     <message><source>Directory does not exist: %1</source><translation>Directory does not exist: %1</translation></message>
+    <message><source>Directory currently does not exist: %1</source><translation>Directory currently does not exist: %1</translation></message>
+    <message><source>Directory does not exist: %1
+
+Choose whether to create it now, save the path anyway, or cancel.</source><translation>Directory does not exist: %1
+
+Choose whether to create it now, save the path anyway, or cancel.</translation></message>
+    <message><source>Create &amp; Save</source><translation>Create &amp; Save</translation></message>
+    <message><source>Save Path Anyway</source><translation>Save Path Anyway</translation></message>
+    <message><source>Cannot Create Directory</source><translation>Cannot Create Directory</translation></message>
+    <message><source>Could not create directory: %1
+
+Save the path anyway or cancel?</source><translation>Could not create directory: %1
+
+Save the path anyway or cancel?</translation></message>
     <message><source>Shortcut conflict, cannot save: %1</source><translation>Shortcut conflict, cannot save: %1</translation></message>
     <message><source>Shortcut Conflict</source><translation>Shortcut Conflict</translation></message>
     <message><source>Shortcut conflicts or overlaps with reserved shortcuts. Please adjust before saving:
