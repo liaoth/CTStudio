@@ -393,13 +393,11 @@ void SettingsDialog::loadFromSettings() {
     retentionCombo_->setCurrentIndex(retentionCombo_->findData(workspace.logRetentionDays));
     const auto path = logging::logFilePath();
     logFileLabel_->setText(
-        path.empty() ? QStringLiteral("未初始化")
+        path.empty() ? ct::i18n::tr("Not initialized")
                      : QString::fromStdWString(path.filename().wstring()));
     if (!path.empty()) logFileLabel_->setToolTip(QString::fromStdWString(path.wstring()));
     aboutLabel_->setText(
-        QStringLiteral("CTStudio %1 · Qt %2\n"
-                       "Fluent Icons / SARibbon：MIT · QWindowKit：Apache-2.0 · Qt ADS：LGPL-2.1\n"
-                       "设置文件：%3")
+        ct::i18n::tr("CTStudio %1 · Qt %2\nFluent Icons / SARibbon: MIT · QWindowKit: Apache-2.0 · Qt ADS: LGPL-2.1\nSettings file: %3")
             .arg(QCoreApplication::applicationVersion(), QString::fromLatin1(qVersion()),
                  s.filePath()));
     refreshRbacPage();
@@ -453,8 +451,7 @@ void SettingsDialog::saveAcquisitionDefaults() {
 }
 
 void SettingsDialog::openForGroup(const QString &page, const QString &group) {
-    const auto t = [](const char *text) { return QCoreApplication::translate("CtStudio", text); };
-    setWindowTitle(t("%1 settings").arg(group));
+    setWindowTitle(i18n::tr("%1 settings").arg(group));
     setProperty("settingsGroup", group);
     for (auto *jump : findChildren<QPushButton *>())
         if (jump->objectName().startsWith(QStringLiteral("settingsJump."))) delete jump;
@@ -466,12 +463,12 @@ void SettingsDialog::openForGroup(const QString &page, const QString &group) {
         jump->setObjectName(QStringLiteral("settingsJump.") + id);
         connect(jump, &QPushButton::clicked, this, [this, id] { openForCommand(id); });
     };
-    if (group == t("Display Adjustments"))
-        addLink(t("Histogram"), QStringLiteral("ct.display.wl_hist"));
-    if (group == t("Appearance & Interaction"))
-        addLink(t("Interaction"), QStringLiteral("ct.settings.interaction"));
-    if (group == t("Diagnostics & About"))
-        addLink(t("About"), QStringLiteral("ct.settings.about"));
+    if (group == i18n::tr("Display Adjustments"))
+        addLink(i18n::tr("Histogram"), QStringLiteral("ct.display.wl_hist"));
+    if (group == i18n::tr("Appearance & Interaction"))
+        addLink(i18n::tr("Interaction"), QStringLiteral("ct.settings.interaction"));
+    if (group == i18n::tr("Diagnostics & About"))
+        addLink(i18n::tr("About"), QStringLiteral("ct.settings.about"));
     const std::pair<const char *, const char *> targets[] = {
         {"Display Adjustments", "ct.display.auto_wl"},
         {"Appearance & Interaction", "ct.settings.open"},
@@ -509,12 +506,12 @@ void SettingsDialog::openForGroup(const QString &page, const QString &group) {
         {"About", "ct.settings.about"},
         {"Shortcuts", "ct.settings.shortcuts"},
         {"Safety & Status", "ct.acq.beamoff"}};
-    if (group == t("Devices")) reveal(deviceRefresh_);
-    else if (group == t("Scan Control")) reveal(scanFlow_);
-    else if (group == t("AEOS")) reveal(aeosMode_);
+    if (group == i18n::tr("Devices")) reveal(deviceRefresh_);
+    else if (group == i18n::tr("Scan Control")) reveal(scanFlow_);
+    else if (group == i18n::tr("AEOS")) reveal(aeosMode_);
     else {
         for (const auto &[label, id] : targets) {
-            if (group != t(label)) continue;
+            if (group != i18n::tr(label)) continue;
             openForCommand(QString::fromLatin1(id));
             return;
         }
@@ -1052,9 +1049,9 @@ bool SettingsDialog::exportDiagnosticBundleInteractive(
             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))));
     const QString zipPath = QFileDialog::getSaveFileName(
         parent,
-        QStringLiteral("导出离线诊断包"),
+        ct::i18n::tr("Export Offline Diagnostic Bundle"),
         defaultName,
-        QStringLiteral("ZIP 诊断包 (*.zip)"));
+        ct::i18n::tr("ZIP Diagnostic Bundle (*.zip)"));
     if (zipPath.isEmpty()) return false;
 
     const auto &s = AppSettings::instance();
@@ -1088,15 +1085,15 @@ bool SettingsDialog::exportDiagnosticBundleInteractive(
     if (!res.ok) {
         QMessageBox::warning(
             parent,
-            QStringLiteral("导出诊断包失败"),
-            res.error.isEmpty() ? QStringLiteral("无法写入诊断压缩包。") : res.error);
+            ct::i18n::tr("Failed to Export Diagnostic Bundle"),
+            res.error.isEmpty() ? ct::i18n::tr("Unable to write the diagnostic archive.") : res.error);
         return false;
     }
     if (savedZipPath) *savedZipPath = zipPath;
     QMessageBox::information(
         parent,
-        QStringLiteral("诊断包已导出"),
-        QStringLiteral("已生成脱敏离线诊断包（%1 个条目）：\n%2")
+        ct::i18n::tr("Diagnostic Bundle Exported"),
+        ct::i18n::tr("Generated redacted offline diagnostic bundle (%1 entries):\n%2")
             .arg(res.includedEntries.size())
             .arg(zipPath));
     return true;

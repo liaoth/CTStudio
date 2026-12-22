@@ -4539,6 +4539,697 @@ Close this window while keeping the operation active? (You can stop beam anytime
     <message><source>A detector calibration or background operation is currently running.
 Hide this window while the operation continues?</source><translation>当前有探测器校准或后台操作正在运行。
 是否隐藏窗口并保持后台继续执行？</translation></message>
+    <message><source> % overlap</source><translation> % 重叠</translation></message>
+    <message><source> (Unverified — apply blocked)</source><translation>（待复核，禁止应用）</translation></message>
+    <message><source> (Verified)</source><translation>（已复核）</translation></message>
+    <message><source> [Built-in]</source><translation> [内置]</translation></message>
+    <message><source> [CNR Ref]</source><translation> [CNR基]</translation></message>
+    <message><source> decimals</source><translation> 位</translation></message>
+    <message><source> iterations</source><translation> 次迭代</translation></message>
+    <message><source> pyramid levels</source><translation> 级金字塔</translation></message>
+    <message><source> s</source><translation> 秒</translation></message>
+    <message><source> · Pending verification</source><translation> · 待验证</translation></message>
+    <message><source> · Restart required</source><translation> · 待重启</translation></message>
+    <message><source> · Verified</source><translation> · 已验证</translation></message>
+    <message><source>%1
+Recommended low-power pair: %2
+Power proof: %3
+Lowest valid kV: %4
+Voltage proof: %5
+Covered %6 positions, searched %7 voltages.
+%8</source><translation>%1
+推荐低功率组合：%2
+功率证明：%3
+最低有效电压：%4
+电压证明：%5
+覆盖 %6 个位置，已搜索 %7 个电压。
+%8</translation></message>
+    <message><source>%1 Preset</source><translation>%1 预设</translation></message>
+    <message><source>%1 conflicts with reserved shortcut %2 (%3 / %4)</source><translation>%1 与保留快捷键 %2 冲突（%3 / %4）</translation></message>
+    <message><source>%1 conjugate notch pairs selected (Left-click spectrum to add · Right-click to remove)</source><translation>已选 %1 对共轭对称陷波点（左键频谱添加 · 右键移除）</translation></message>
+    <message><source>%1 days</source><translation>%1 天</translation></message>
+    <message><source>%1 is a reserved shortcut (%2) and cannot be modified or cleared</source><translation>%1 为保留快捷键 (%2)，不可修改或清空</translation></message>
+    <message><source>%1 · Min %2 / Max %3 · μ=%4 Med=%5 σ=%6 · P5/P95=%7/%8 · Saturated %9%</source><translation>%1 · Min %2 / Max %3 · μ=%4 中位=%5 σ=%6 · P5/P95=%7/%8 · 过饱和 %9%</translation></message>
+    <message><source>%1 · v%2
+Fixed %3 Hz / Avg %4 frames / Filter %5
+Step CT: %6 projections / %7°
+Valid until %8</source><translation>%1 · v%2
+固定 %3 Hz / 平均 %4 帧 / 滤片 %5
+步进 CT：%6 投影 / %7°
+有效至 %8</translation></message>
+    <message><source>%1-frame synthesis</source><translation>%1 帧合成</translation></message>
+    <message><source>* Derived from an independently validated reconstruction process model. Air-object contrast is not defect CNR; transmission and saturation are measured on raw projections.</source><translation>* 来自独立重建验证的工艺模型。空气—工件投影对比不作为缺陷 CNR；透射率与饱和由原始投影实测。</translation></message>
+    <message><source>128 bins</source><translation>128 柱</translation></message>
+    <message><source>16-bit Industrial 2D Grid Stitch</source><translation>16-bit 工业二维网格拼接</translation></message>
+    <message><source>16-bit Industrial Linear Radiance Weighted Fusion (Recommended)</source><translation>16-bit 工业线性辐射度加权融合（推荐）</translation></message>
+    <message><source>16-bit Industrial Planar Horizontal Stitch (Recommended)</source><translation>16-bit 工业平面水平拼接（推荐）</translation></message>
+    <message><source>16-bit Industrial Planar Vertical Stitch</source><translation>16-bit 工业平面垂直拼接</translation></message>
+    <message><source>1D Gaussian Derivative Caliper</source><translation>1D 高斯导数卡尺</translation></message>
+    <message><source>1D Gaussian Derivative Sub-Pixel Caliper (Recommended)</source><translation>1D 高斯导数亚像素卡尺（推荐）</translation></message>
+    <message><source>1D Grayscale Intensity Profile</source><translation>1D 灰度剖面曲线</translation></message>
+    <message><source>256 bins</source><translation>256 柱</translation></message>
+    <message><source>2D Fourier Frequency Filter</source><translation>2D 傅里叶频域滤波</translation></message>
+    <message><source>3×3 Valid Neighbor Median</source><translation>3×3 有效邻域中值</translation></message>
+    <message><source>512 bins</source><translation>512 柱</translation></message>
+    <message><source>5×5 Valid Neighbor Median</source><translation>5×5 有效邻域中值</translation></message>
+    <message><source>A user recipe named "%1" already exists. Overwrite it?
+Choose No to keep the existing recipe and cancel saving.</source><translation>已存在同名用户配方「%1」，是否覆盖已有配方？
+选择「否」将保留原配方并中止保存。</translation></message>
+    <message><source>AEOS Auto Exposure Optimization</source><translation>AEOS 曝光寻优</translation></message>
+    <message><source>Aborted %1</source><translation>已终止 %1</translation></message>
+    <message><source>About CTStudio</source><translation>关于 CTStudio</translation></message>
+    <message><source>Absolute Difference |Fixed - Aligned|</source><translation>绝对差异图 |Fixed - Aligned|</translation></message>
+    <message><source>Accent color used when a measurement item is selected</source><translation>选中某条测量项时的强调高亮颜色</translation></message>
+    <message><source>Account: %1 · Role: %2 · Status: %3</source><translation>当前账号：%1 · 角色：%2 · 状态：%3</translation></message>
+    <message><source>Action</source><translation>操作</translation></message>
+    <message><source>Active (password change recommended)</source><translation>正常（建议改密）</translation></message>
+    <message><source>Active Image</source><translation>当前图像</translation></message>
+    <message><source>Add Disk Files...</source><translation>添加磁盘文件…</translation></message>
+    <message><source>Add Open Windows</source><translation>添加已打开窗口</translation></message>
+    <message><source>Add Step</source><translation>添加步骤</translation></message>
+    <message><source>Add Verification Position</source><translation>追加验证位置</translation></message>
+    <message><source>Adjusted W/L automatically to the selected ROI dynamic range</source><translation>已按选中 ROI 动态范围自动调整窗宽窗位</translation></message>
+    <message><source>Admin (Administrator)</source><translation>管理员 (Admin)</translation></message>
+    <message><source>Admin mode: select a plugin to enable or disable (changes apply on next CTStudio startup).</source><translation>管理员模式：选中插件后可启用或禁用（变更将在下次启动 CTStudio 时生效）。</translation></message>
+    <message><source>Affine</source><translation>仿射 (Affine)</translation></message>
+    <message><source>Affine (ITK Affine Scale/Shear/Rotate)</source><translation>仿射配准 (ITK Affine 缩放/剪切/旋转)</translation></message>
+    <message><source>Air (B)</source><translation>空气 B</translation></message>
+    <message><source>Algorithm</source><translation>算法</translation></message>
+    <message><source>Aligned Grayscale Image</source><translation>配准后灰度图 (Aligned)</translation></message>
+    <message><source>Alignment Options:</source><translation>对齐参数：</translation></message>
+    <message><source>Annotation font size</source><translation>标注字体大小</translation></message>
+    <message><source>Any Edge</source><translation>任意边界</translation></message>
+    <message><source>Any polarity</source><translation>任意极性</translation></message>
+    <message><source>Applied and persisted edge detection &amp; pixel spacing (%1 mm/px)</source><translation>已应用并持久化寻边与物理尺寸设置 (%1 mm/px)</translation></message>
+    <message><source>Apply %1</source><translation>执行 %1</translation></message>
+    <message><source>Apply Current Parameters</source><translation>应用当前参数</translation></message>
+    <message><source>Apply Display Preset After:</source><translation>末尾应用显示预设：</translation></message>
+    <message><source>Apply Exposure and
+Step CT Config</source><translation>应用曝光与
+步进 CT 配置</translation></message>
+    <message><source>Apply FFT Filter</source><translation>执行 FFT 频域滤波</translation></message>
+    <message><source>Apply Filter</source><translation>执行滤波</translation></message>
+    <message><source>Apply Recipe to Active Image</source><translation>一键应用至当前图像</translation></message>
+    <message><source>Apply Settings (Undoable)</source><translation>应用设置（支持撤销）</translation></message>
+    <message><source>Apply on original image</source><translation>基于原始图像执行</translation></message>
+    <message><source>Apply on original image (recommended to avoid cumulative distortion)</source><translation>基于原始图像执行（推荐，避免重复叠加失真）</translation></message>
+    <message><source>Apply on raw pixels</source><translation>基于原始像素执行</translation></message>
+    <message><source>Arithmetic Mean</source><translation>算术平均 (Mean)</translation></message>
+    <message><source>Audit Log Exported</source><translation>审计导出成功</translation></message>
+    <message><source>Authenticated</source><translation>已认证</translation></message>
+    <message><source>Auto (Median)</source><translation>自动(中值)</translation></message>
+    <message><source>Auto (mm when calibrated, else px)</source><translation>自动 (已标定用 mm，否则 px)</translation></message>
+    <message><source>Auto Exposure Optimization</source><translation>曝光寻优</translation></message>
+    <message><source>Auto W/L clip range:</source><translation>自动窗裁剪区间：</translation></message>
+    <message><source>Auto W/L high percentile clip</source><translation>自动窗宽上限裁剪</translation></message>
+    <message><source>Auto W/L low percentile clip</source><translation>自动窗宽下限裁剪</translation></message>
+    <message><source>Auto edge detection on line measurements</source><translation>直线测量自动寻边</translation></message>
+    <message><source>Auto-Detect Bad Pixels</source><translation>自动检测坏点</translation></message>
+    <message><source>Auto-Detect Bad-Pixel Map</source><translation>自动检测生成坏点图</translation></message>
+    <message><source>Auto-detected (%1σ)</source><translation>自动检测 (%1σ)</translation></message>
+    <message><source>Automatic · System sampling &amp; detection</source><translation>自动 · 系统采样与识别</translation></message>
+    <message><source>Automatically detect dual specimen boundaries and compute exact edge-to-edge distance</source><translation>绘制直线时自动检测工件双边界并计算精确边间距</translation></message>
+    <message><source>Automatically detect dual specimen edges on line measurements</source><translation>直线测量自动识别工件双边界</translation></message>
+    <message><source>Automatically lock and drop privilege after inactivity (0 disables)</source><translation>无操作超过该时长自动降级锁定（0 表示禁用）</translation></message>
+    <message><source>Automatically preview filter and enhancement results while adjusting parameters</source><translation>调节滤波/增强参数后自动提示并支持快速预览</translation></message>
+    <message><source>Automatically prune rolled log files older than the retention window on startup</source><translation>启动时自动清理超过保留天数的历史滚动日志文件</translation></message>
+    <message><source>Automatically show crosshair reference lines when opening a new image</source><translation>打开新图像时是否自动显示十字参考线</translation></message>
+    <message><source>Averaging sampling width perpendicular to the measurement line</source><translation>垂直于测线的平均采样带宽</translation></message>
+    <message><source>B: (%1,%2) %3×%4; O: (%5,%6) %7×%8 px
+Re-confirm ROIs after any change.</source><translation>B: (%1,%2) %3×%4；O: (%5,%6) %7×%8 px
+修改后须重新确认 ROI。</translation></message>
+    <message><source>BPM: %1×%2 · %3 px · %4 bad rows · %5 bad cols (%6)</source><translation>坏点图：%1×%2 · 坏点 %3 px · 坏行 %4 · 坏列 %5 (%6)</translation></message>
+    <message><source>Background fill color of canvas measurement pill labels</source><translation>画布测量结果胶囊标签的背景填充色</translation></message>
+    <message><source>Bad Rows / Columns</source><translation>整行/整列坏线</translation></message>
+    <message><source>Bad-Pixel Map and Repair</source><translation>坏点图与修复</translation></message>
+    <message><source>Bad-Pixel Map (BPM): Not loaded</source><translation>坏点图 (BPM)：未生成/未加载</translation></message>
+    <message><source>Bad-pixel detection canceled or map already updated</source><translation>坏点检测已取消或坏点图已更新</translation></message>
+    <message><source>Bad-pixel detection complete: %1 bad pixels, %2 bad rows, %3 bad cols</source><translation>坏点检测完成：检出 %1 个坏点，%2 坏行，%3 坏列</translation></message>
+    <message><source>Bad-pixel detection failed</source><translation>坏点检测失败</translation></message>
+    <message><source>Bad-pixel import canceled or workspace changed</source><translation>坏点导入已取消或工作区已变更</translation></message>
+    <message><source>Bandpass Filter</source><translation>带通滤波 (Bandpass)</translation></message>
+    <message><source>Bandstop Filter</source><translation>带阻滤波 (Bandstop)</translation></message>
+    <message><source>Batch Process Disk Files...</source><translation>批量处理磁盘文件…</translation></message>
+    <message><source>Batch Recipe (%1 images)</source><translation>批量配方 (%1张)</translation></message>
+    <message><source>Batch recipe canceled</source><translation>批量配方已取消</translation></message>
+    <message><source>Batch recipe complete: %1 / %2 succeeded, written to %3</source><translation>批量配方执行完成：成功 %1 / %2 份，已输出至 %3</translation></message>
+    <message><source>Batch recipe execution canceled</source><translation>批量配方执行已取消</translation></message>
+    <message><source>Beam-Off Reposition
+and Recapture</source><translation>关束定位后
+重新取帧</translation></message>
+    <message><source>Bright -&gt; Dark Only</source><translation>仅亮→暗</translation></message>
+    <message><source>Bright to Dark (Falling)</source><translation>亮到暗 (下降沿)</translation></message>
+    <message><source>Butterworth</source><translation>巴特沃斯 (Butterworth)</translation></message>
+    <message><source>Butterworth Order:</source><translation>巴特沃斯阶数：</translation></message>
+    <message><source>CT CNR Bound*</source><translation>CT CNR 下界*</translation></message>
+    <message><source>CT SNR Bound*</source><translation>CT SNR 下界*</translation></message>
+    <message><source>CTStudio %1 · Qt %2
+Fluent Icons / SARibbon: MIT · QWindowKit: Apache-2.0 · Qt ADS: LGPL-2.1
+Settings file: %3</source><translation>CTStudio %1 · Qt %2
+Fluent Icons / SARibbon：MIT · QWindowKit：Apache-2.0 · Qt ADS：LGPL-2.1
+设置文件：%3</translation></message>
+    <message><source>CTStudio Test Notification</source><translation>CTStudio 测试通知</translation></message>
+    <message><source>Calibrate from Selected Line</source><translation>按选中直线反算标定</translation></message>
+    <message><source>Calibrated from Line #%1 and persisted: %2 mm/px</source><translation>已按直线 #%1 标定并持久化：%2 mm/px</translation></message>
+    <message><source>Calibration &amp; Frame Averaging</source><translation>校准与多帧平均</translation></message>
+    <message><source>Calibration, Frequency &amp; Multi-Image Fusion</source><translation>校准、频域与多图融合</translation></message>
+    <message><source>Caliper Bandwidth:</source><translation>卡尺抗噪带宽：</translation></message>
+    <message><source>Cancel / Safe Stop</source><translation>取消 / 安全停止</translation></message>
+    <message><source>Category</source><translation>分类</translation></message>
+    <message><source>Center gap radius</source><translation>中心留空半径</translation></message>
+    <message><source>Change Account Role</source><translation>修改账号角色</translation></message>
+    <message><source>Change Current Password</source><translation>修改当前密码</translation></message>
+    <message><source>Change Role</source><translation>修改角色</translation></message>
+    <message><source>Checkerboard Comparison</source><translation>棋盘格交替对比</translation></message>
+    <message><source>Chinese (Simplified)</source><translation>中文 (简体)</translation></message>
+    <message><source>Clear All</source><translation>清空全部</translation></message>
+    <message><source>Clear Notches</source><translation>清空陷波点</translation></message>
+    <message><source>Cleared CNR reference background</source><translation>已取消 CNR 参考背景</translation></message>
+    <message><source>Cleared live sliding frame average buffer for active window</source><translation>已清空当前窗口实时滑动帧平均缓存</translation></message>
+    <message><source>Color used to highlight bad pixels on the canvas when previewing a defect map</source><translation>校准面板预览坏点图时在画布上标记坏点的颜色</translation></message>
+    <message><source>Command Name</source><translation>命令</translation></message>
+    <message><source>Comparison Mode:</source><translation>对比预览模式：</translation></message>
+    <message><source>Complete</source><translation>完成</translation></message>
+    <message><source>Complete search (discrete grid)</source><translation>完整搜索（离散网格）</translation></message>
+    <message><source>Computing ITK multi-resolution registration...</source><translation>ITK 多分辨率配准计算中…</translation></message>
+    <message><source>Computing multi-frame average in background...</source><translation>正在后台执行多帧平均…</translation></message>
+    <message><source>Confirm Both ROIs</source><translation>确认两个 ROI</translation></message>
+    <message><source>Confirm specimen, geometry
+and setup unchanged</source><translation>确认工件、几何与
+配置未改变</translation></message>
+    <message><source>Contrast Bound*</source><translation>对比度下界*</translation></message>
+    <message><source>Control handle radius</source><translation>控制点手柄半径</translation></message>
+    <message><source>Control the minimum severity displayed in the bottom Acquisition Log panel</source><translation>控制底部采集日志面板显示的最低日志等级</translation></message>
+    <message><source>Controls opacity of measurement lines and label text</source><translation>控制测量线条与文字的不透明度</translation></message>
+    <message><source>Cooldown duration before automatic unlock after brute-force lockout</source><translation>触发防暴力锁定后的自动解锁等待时长</translation></message>
+    <message><source>Correction</source><translation>校正</translation></message>
+    <message><source>Covered within profile discrete grid</source><translation>档案离散网格内已覆盖</translation></message>
+    <message><source>Create System Account</source><translation>新建系统账号</translation></message>
+    <message><source>Crosshair color</source><translation>十字线颜色</translation></message>
+    <message><source>Crosshair line style</source><translation>十字线型</translation></message>
+    <message><source>Crosshair line width</source><translation>十字线粗细</translation></message>
+    <message><source>Crosshair opacity</source><translation>十字线透明度</translation></message>
+    <message><source>Current Session</source><translation>当前会话</translation></message>
+    <message><source>Current account: operator · Operator</source><translation>当前账号：operator · 操作员</translation></message>
+    <message><source>Current log file</source><translation>当前日志文件</translation></message>
+    <message><source>Custom</source><translation>自定义</translation></message>
+    <message><source>Custom Processing Recipe</source><translation>自定义处理配方</translation></message>
+    <message><source>Cutoff Frequency D0:</source><translation>截止频率 D0：</translation></message>
+    <message><source>Dark </source><translation>暗底 </translation></message>
+    <message><source>Dark -&gt; Bright Only</source><translation>仅暗→亮</translation></message>
+    <message><source>Dark / Flat Calibration</source><translation>暗场 / 平场校正</translation></message>
+    <message><source>Dark Correction Only</source><translation>仅暗场校正</translation></message>
+    <message><source>Dark Ref: %1×%2 · %3 frames · Mean %4 (%5)</source><translation>暗场参考：%1×%2 · %3 帧 · 均值 %4 (%5)</translation></message>
+    <message><source>Dark reference: Not loaded</source><translation>暗场参考：未加载</translation></message>
+    <message><source>Dark to Bright (Rising)</source><translation>暗到亮 (上升沿)</translation></message>
+    <message><source>Dead / Low-response</source><translation>死点/低响应</translation></message>
+    <message><source>Decimal precision</source><translation>小数保留位数</translation></message>
+    <message><source>Default</source><translation>默认</translation></message>
+    <message><source>Default FFT spectrum scale</source><translation>FFT 频谱默认尺度</translation></message>
+    <message><source>Default Gamma value</source><translation>默认 Gamma 值</translation></message>
+    <message><source>Default edge detection algorithm</source><translation>默认寻边算法</translation></message>
+    <message><source>Default filter input source</source><translation>默认滤波作用基准</translation></message>
+    <message><source>Default measurement unit</source><translation>默认测量单位</translation></message>
+    <message><source>Default physical pixel spacing</source><translation>默认物理像素尺寸</translation></message>
+    <message><source>Default registration transform</source><translation>多图配准默认变换</translation></message>
+    <message><source>Default stroke color for geometric measurements and annotation borders</source><translation>常规状态下几何测量图形与标注边框颜色</translation></message>
+    <message><source>Default to log scale</source><translation>默认对数显示</translation></message>
+    <message><source>Defect mask highlight color</source><translation>坏点掩膜高亮颜色</translation></message>
+    <message><source>Defect mask opacity</source><translation>坏点掩膜透明度</translation></message>
+    <message><source>Deformable (ITK B-Spline Non-Rigid)</source><translation>弹性配准 (ITK B-Spline 非刚性)</translation></message>
+    <message><source>Delete Failed</source><translation>删除失败</translation></message>
+    <message><source>Delete Selected</source><translation>删除选中</translation></message>
+    <message><source>Delete User</source><translation>删除用户</translation></message>
+    <message><source>Deleted user preset</source><translation>已删除用户预设</translation></message>
+    <message><source>Deleted user recipe</source><translation>已删除用户配方</translation></message>
+    <message><source>Denoising Algorithm</source><translation>降噪算法</translation></message>
+    <message><source>Description:</source><translation>说明备注：</translation></message>
+    <message><source>Designate an area ROI as reference background to compute CNR for all other ROIs</source><translation>指定一个面积 ROI 作为参考背景，自动计算其他所有 ROI 的对比度噪声比 (CNR)</translation></message>
+    <message><source>Detecting bad pixels and lines in background...</source><translation>正在后台执行坏点与坏线检测…</translation></message>
+    <message><source>Detection Criteria:</source><translation>检测项：</translation></message>
+    <message><source>Device disconnected</source><translation>设备未连接</translation></message>
+    <message><source>Diagnostic Bundle Exported</source><translation>诊断包已导出</translation></message>
+    <message><source>Disabled</source><translation>停用</translation></message>
+    <message><source>Disabled live-stream recursive filtering on active window</source><translation>已关闭当前窗口实时流递归滤波</translation></message>
+    <message><source>Display Mapping &amp; Histogram</source><translation>显示映射与直方图</translation></message>
+    <message><source>Display Name</source><translation>显示名称</translation></message>
+    <message><source>Display color of the image crosshair reference lines</source><translation>图像十字参考线的显示颜色</translation></message>
+    <message><source>Display current pixel coordinates next to the crosshair focus</source><translation>在十字焦点旁显示当前像素坐标</translation></message>
+    <message><source>Display font size for numeric measurement labels on the canvas</source><translation>画布上数值标注标签的显示字号</translation></message>
+    <message><source>Display regional mean intensity alongside area and profile labels</source><translation>在区域/剖面测量标签中同时显示区域平均灰度</translation></message>
+    <message><source>Distance-Transform Linear Feathering</source><translation>距离变换线性羽化</translation></message>
+    <message><source>Drag the green min/max dashed lines or purple center line on the histogram to adjust W/L live</source><translation>在直方图上拖动绿色上下界虚线或紫色中心线可实时调节窗宽窗位</translation></message>
+    <message><source>Drago Adaptive Log Compression</source><translation>Drago 自适应对数压缩</translation></message>
+    <message><source>Draw ROI over thickest/hardest-to-penetrate specimen region</source><translation>在图中框选最难穿透工件区域</translation></message>
+    <message><source>Draw ROI over unobstructed air background</source><translation>在图中框选无遮挡空气背景</translation></message>
+    <message><source>Dual-source/dual-detector interlock trips, flashover alarms, and acquisition faults are automatically forwarded to both the Alarm Panel and desktop notifications.</source><translation>双源双探联锁阻断、飞弧告警与采集异常将自动同步推送到告警面板与桌面通知通道。</translation></message>
+    <message><source>Edge Algorithm:</source><translation>寻边算法：</translation></message>
+    <message><source>Edge Polarity:</source><translation>边界极性：</translation></message>
+    <message><source>Edge polarity filter</source><translation>边缘极性筛选</translation></message>
+    <message><source>Edge search bandwidth</source><translation>寻边搜索带宽</translation></message>
+    <message><source>Edit Parameters</source><translation>编辑参数</translation></message>
+    <message><source>Edit Step Parameters · %1</source><translation>编辑步骤参数 · %1</translation></message>
+    <message><source>Enable / Disable</source><translation>启用/停用</translation></message>
+    <message><source>Enable crosshair by default</source><translation>默认开启十字焦点</translation></message>
+    <message><source>Enable live sliding frame averaging</source><translation>启用实时滑动帧平均</translation></message>
+    <message><source>Enable recursive filtering on active live acquisition stream</source><translation>启用当前窗口实时采集流递归滤波</translation></message>
+    <message><source>Enable sub-pixel edge detection</source><translation>启用亚像素寻边</translation></message>
+    <message><source>Enabled live-stream multi-frame recursive filtering on active window</source><translation>已开启当前窗口实时流多帧递归滤波</translation></message>
+    <message><source>Engineer (Maintenance)</source><translation>工程师 (Engineer)</translation></message>
+    <message><source>Enhancement &amp; Display Mapping</source><translation>增强与显示映射</translation></message>
+    <message><source>Enter new temporary password for %1 (≥6 chars):</source><translation>输入 %1 的新临时密码（≥6 位）：</translation></message>
+    <message><source>Evidence not established</source><translation>证据未建立</translation></message>
+    <message><source>Execute multi-step image processing sequentially</source><translation>顺序执行多步图像处理</translation></message>
+    <message><source>Executing %1...</source><translation>正在执行 %1…</translation></message>
+    <message><source>Executing recipe "%1"...</source><translation>正在执行配方「%1」…</translation></message>
+    <message><source>Export Audit...</source><translation>导出审计…</translation></message>
+    <message><source>Export BPM Mask...</source><translation>导出 BPM 掩膜…</translation></message>
+    <message><source>Export Bad-Pixel Mask PNG</source><translation>导出坏点掩膜 PNG</translation></message>
+    <message><source>Export CSV...</source><translation>导出 CSV…</translation></message>
+    <message><source>Export Dark...</source><translation>导出暗场…</translation></message>
+    <message><source>Export Diagnostic Info...</source><translation>导出诊断信息…</translation></message>
+    <message><source>Export Flat...</source><translation>导出平场…</translation></message>
+    <message><source>Export Grayscale Profile CSV</source><translation>导出灰度剖面数据 CSV</translation></message>
+    <message><source>Export JSON...</source><translation>导出 JSON…</translation></message>
+    <message><source>Export Master Dark Reference</source><translation>导出主暗场参考</translation></message>
+    <message><source>Export Master Flat Reference</source><translation>导出主平场参考</translation></message>
+    <message><source>Export Measurements CSV</source><translation>导出测量结果 CSV</translation></message>
+    <message><source>Export Offline Diagnostic Bundle</source><translation>导出离线诊断包</translation></message>
+    <message><source>Export Processing Recipe JSON</source><translation>导出处理配方 JSON</translation></message>
+    <message><source>Export Redacted Audit Log</source><translation>导出脱敏审计日志</translation></message>
+    <message><source>Exported bad-pixel mask to %1</source><translation>已导出坏点掩膜至 %1</translation></message>
+    <message><source>Exported grayscale profile CSV to %1</source><translation>已导出灰度剖面 CSV 至 %1</translation></message>
+    <message><source>Exported measurements to %1</source><translation>已导出测量结果至 %1</translation></message>
+    <message><source>Exported recipe to %1</source><translation>已导出配方至 %1</translation></message>
+    <message><source>Exported to %1</source><translation>已导出至 %1</translation></message>
+    <message><source>Failed to Change Role</source><translation>修改角色失败</translation></message>
+    <message><source>Failed to Create User</source><translation>新建用户失败</translation></message>
+    <message><source>Failed to Disable Plugin</source><translation>禁用插件失败</translation></message>
+    <message><source>Failed to Enable Plugin</source><translation>启用插件失败</translation></message>
+    <message><source>Failed to Export Diagnostic Bundle</source><translation>导出诊断包失败</translation></message>
+    <message><source>Failed to Reset Password</source><translation>重置密码失败</translation></message>
+    <message><source>Failed to decode fixed image: </source><translation>基准图解码失败：</translation></message>
+    <message><source>Failed to decode input image: %1</source><translation>输入图像解码失败：%1</translation></message>
+    <message><source>Failed to decode moving image: </source><translation>待配准图解码失败：</translation></message>
+    <message><source>Failed to import bad-pixel mask</source><translation>坏点掩膜导入失败</translation></message>
+    <message><source>Failed: %1</source><translation>失败：%1</translation></message>
+    <message><source>Fallback pixel spacing when an image file carries no physical calibration</source><translation>图像文件未自带标定时使用的默认像素当量</translation></message>
+    <message><source>Fewer than 2 valid same-size images available</source><translation>有效同尺寸图像不足 2 帧</translation></message>
+    <message><source>Filter Type:</source><translation>滤波类型：</translation></message>
+    <message><source>Filter by command name or group...</source><translation>筛选命令名称或分组…</translation></message>
+    <message><source>Filter specimen edges by intensity transition direction</source><translation>按灰度跃变方向筛选工件边界</translation></message>
+    <message><source>Fixed Image:</source><translation>基准图 (Fixed)：</translation></message>
+    <message><source>Flat</source><translation>平场</translation></message>
+    <message><source>Flat Correction (with Dark)</source><translation>平场校正 (含暗场)</translation></message>
+    <message><source>Flat Ref: %1×%2 · %3 frames · Target %4 (%5)</source><translation>平场参考：%1×%2 · %3 帧 · 目标均值 %4 (%5)</translation></message>
+    <message><source>Flat Target:</source><translation>平场目标：</translation></message>
+    <message><source>Flat reference: Not loaded</source><translation>平场参考：未加载</translation></message>
+    <message><source>Frame Average (%1 frames)</source><translation>多帧平均 (%1帧)</translation></message>
+    <message><source>Frame Averaging and Live Preview</source><translation>多帧平均与实时预览</translation></message>
+    <message><source>Frozen reference projection · ROI bound to raw pixels; wheel zoom, pan &amp; W/L do not alter measurements</source><translation>冻结参考投影 · 矩形坐标绑定原始像素；滚轮缩放，平移与窗宽窗位不改变测量数据</translation></message>
+    <message><source>Full Calibration (Dark+Flat+BPM)</source><translation>一键联合校准</translation></message>
+    <message><source>Fusion Algorithm:</source><translation>融合算法：</translation></message>
+    <message><source>Gaussian</source><translation>高斯 (Gaussian)</translation></message>
+    <message><source>Gaussian Sigma:</source><translation>高斯平滑 σ：</translation></message>
+    <message><source>Gaussian smoothing radius applied prior to gradient computation</source><translation>计算边界梯度前的高斯平滑半径</translation></message>
+    <message><source>Generated redacted offline diagnostic bundle (%1 entries):
+%2</source><translation>已生成脱敏离线诊断包（%1 个条目）：
+%2</translation></message>
+    <message><source>Generating preview</source><translation>正在生成预览</translation></message>
+    <message><source>Generating preview...</source><translation>正在生成预览…</translation></message>
+    <message><source>Geometry &amp; ROI Intensity Statistics</source><translation>几何与 ROI 灰度统计</translation></message>
+    <message><source>Gradient Threshold:</source><translation>梯度阈值比例：</translation></message>
+    <message><source>Gradient threshold ratio</source><translation>梯度阈值比例</translation></message>
+    <message><source>Grid cols </source><translation>网格列数 </translation></message>
+    <message><source>HDR Fusion Result</source><translation>HDR 融合结果</translation></message>
+    <message><source>HDR Image Fusion</source><translation>HDR 图像融合</translation></message>
+    <message><source>HDR fusion canceled</source><translation>HDR 融合已取消</translation></message>
+    <message><source>Highlight bad pixels in red on active canvas (non-destructive)</source><translation>在当前画布标红高亮预览坏点（非破坏性）</translation></message>
+    <message><source>Highpass Filter</source><translation>高通滤波 (Highpass)</translation></message>
+    <message><source>Histogram bin count</source><translation>直方图分箱精度</translation></message>
+    <message><source>Hot / Saturated</source><translation>热点/饱和</translation></message>
+    <message><source>Hover over the curve to inspect point-by-point values</source><translation>移动鼠标至曲线查看逐点读数</translation></message>
+    <message><source>ITK Aligned Image</source><translation>ITK 配准对齐图</translation></message>
+    <message><source>ITK Image Registration</source><translation>ITK 图像配准</translation></message>
+    <message><source>ITK registration canceled</source><translation>ITK 配准已取消</translation></message>
+    <message><source>Ideal</source><translation>理想 (Ideal)</translation></message>
+    <message><source>Idle Timeout</source><translation>闲置锁屏</translation></message>
+    <message><source>Image Calibration &amp; Frame Averaging</source><translation>图像校准与多帧平均</translation></message>
+    <message><source>Image Crosshair Focus</source><translation>图像十字焦点</translation></message>
+    <message><source>Image Processing · %1</source><translation>图像处理 · %1</translation></message>
+    <message><source>Image Registration (ITK)</source><translation>图像配准 (ITK)</translation></message>
+    <message><source>Image stitching canceled</source><translation>图像拼接已取消</translation></message>
+    <message><source>Image window is closed or empty: %1</source><translation>图像窗口已关闭或为空：%1</translation></message>
+    <message><source>Images to stitch (ordered left-to-right / top-to-bottom):</source><translation>待拼接图像队列（按从左到右 / 从上到下顺序）：</translation></message>
+    <message><source>Import BPM Mask...</source><translation>导入 BPM 掩膜…</translation></message>
+    <message><source>Import Bad-Pixel Map</source><translation>导入坏点图</translation></message>
+    <message><source>Import Bad-Pixel Mask</source><translation>导入坏点掩膜</translation></message>
+    <message><source>Import JSON...</source><translation>导入 JSON…</translation></message>
+    <message><source>Import Process Profile</source><translation>导入工艺档案</translation></message>
+    <message><source>Import Processing Recipe JSON</source><translation>导入处理配方 JSON</translation></message>
+    <message><source>Import Profile...</source><translation>导入工艺档案…</translation></message>
+    <message><source>Imported bad-pixel map: %1</source><translation>已导入坏点图：%1</translation></message>
+    <message><source>Imported recipe "%1"</source><translation>已导入配方「%1」</translation></message>
+    <message><source>Importing bad-pixel map in background: %1...</source><translation>正在后台导入坏点图：%1…</translation></message>
+    <message><source>Include intensity statistics in labels</source><translation>标注附带灰度统计</translation></message>
+    <message><source>Initial Gamma curve when opening an image or resetting display mapping</source><translation>打开图像或重置显示映射时的初始 Gamma 曲线</translation></message>
+    <message><source>Initial Password (≥6 chars)</source><translation>初始密码 (≥6位)</translation></message>
+    <message><source>Initial geometric transform model for Multi-Image Registration &amp; Fusion</source><translation>多图配准与融合工作台的初始几何变换模型</translation></message>
+    <message><source>Initial kV</source><translation>初始电压</translation></message>
+    <message><source>Input file path is empty</source><translation>输入文件路径为空</translation></message>
+    <message><source>Insufficient Permission</source><translation>权限不足</translation></message>
+    <message><source>Intersection coordinate label</source><translation>交点坐标标签</translation></message>
+    <message><source>Invalid fixed image: </source><translation>基准图无效：</translation></message>
+    <message><source>Invalid moving image: </source><translation>待配准图无效：</translation></message>
+    <message><source>Invert</source><translation>反相</translation></message>
+    <message><source>Invert display (non-destructive LUT)</source><translation>反相显示（LUT 非破坏性）</translation></message>
+    <message><source>Known Reference:</source><translation>已知标准件：</translation></message>
+    <message><source>Known Shift:</source><translation>已知位移：</translation></message>
+    <message><source>Label background color</source><translation>标注背景颜色</translation></message>
+    <message><source>Label background opacity</source><translation>标签背景透明度</translation></message>
+    <message><source>Label text color</source><translation>标注文字颜色</translation></message>
+    <message><source>Laplacian Multi-Band Blending (Seamless)</source><translation>拉普拉斯多频带融合（无缝过渡）</translation></message>
+    <message><source>Leave an open gap around the intersection; 0 draws a full cross</source><translation>在交点附近留出视野空隙，0 为完全交叉</translation></message>
+    <message><source>Left-click to add conjugate notch pair · Right-click to remove</source><translation>左键添加对称陷波点 · 右键移除</translation></message>
+    <message><source>Length %1 · %2 samples · Min %3 · Max %4 · Δ=%5 · μ=%6 · σ=%7 · Max|∇|=%8</source><translation>长度 %1 · 采样 %2 点 · Min %3 · Max %4 · Δ=%5 · μ=%6 · σ=%7 · Max|∇|=%8</translation></message>
+    <message><source>Level (L):</source><translation>窗位 (L)：</translation></message>
+    <message><source>Line-aware directional interpolation + neighbor median (Recommended)</source><translation>坏线感知方向插值 + 邻域中值（推荐）</translation></message>
+    <message><source>Linear Dynamic Range Mapping</source><translation>线性动态范围映射</translation></message>
+    <message><source>Live BPM</source><translation>实时坏点</translation></message>
+    <message><source>Live Dark</source><translation>实时暗场</translation></message>
+    <message><source>Live Flat</source><translation>实时平场</translation></message>
+    <message><source>Live filter parameter preview</source><translation>算法参数实时预览</translation></message>
+    <message><source>Live preview software calibration &amp; sliding frame average (preview only; never alters raw RunStore frames)</source><translation>实时预览流宿主机软校正与滑动帧平均（仅影响当前窗口预览，绝不修改 RunStore 落盘原始帧）</translation></message>
+    <message><source>Live preview while adjusting parameters</source><translation>调整参数时实时预览</translation></message>
+    <message><source>Load dark/flat references or open an active image before running bad-pixel detection</source><translation>请先加载暗场/平场或打开一幅活动图像再执行坏点检测</translation></message>
+    <message><source>Loaded preset "%1"</source><translation>已载入预设「%1」</translation></message>
+    <message><source>Local σ Outlier</source><translation>局部 σ 异常</translation></message>
+    <message><source>Lock Session Now</source><translation>立即锁屏</translation></message>
+    <message><source>Locked (restricted to Operator)</source><translation>已锁屏（受限为操作员）</translation></message>
+    <message><source>Lockout Duration</source><translation>锁定时长</translation></message>
+    <message><source>Log Y-Axis</source><translation>对数纵轴</translation></message>
+    <message><source>Log magnitude spectrum</source><translation>对数频谱显示 (Log)</translation></message>
+    <message><source>Log retention period</source><translation>日志保留期限</translation></message>
+    <message><source>Logarithmic Dynamic Compression (Log)</source><translation>对数动态压缩 (Log)</translation></message>
+    <message><source>Logging &amp; Diagnostics</source><translation>日志与诊断</translation></message>
+    <message><source>Lossless TIFF (*.tif *.tiff)</source><translation>无损 TIFF (*.tif *.tiff)</translation></message>
+    <message><source>Lowpass Filter</source><translation>低通滤波 (Lowpass)</translation></message>
+    <message><source>Manual Stage Step</source><translation>手动机械步进</translation></message>
+    <message><source>Manual Target Angle</source><translation>人工目标角度</translation></message>
+    <message><source>Master dark reference updated</source><translation>主暗场参考已更新</translation></message>
+    <message><source>Master dark synthesis failed</source><translation>主暗场合成失败</translation></message>
+    <message><source>Master flat reference and gain map updated</source><translation>主平场参考与增益图已更新</translation></message>
+    <message><source>Master flat synthesis failed</source><translation>主平场合成失败</translation></message>
+    <message><source>Mattes Mutual Information (Recommended for cross-kV/intensity)</source><translation>Mattes 互信息（跨 kV/灰度变化推荐）</translation></message>
+    <message><source>Max Failures</source><translation>失败阈值</translation></message>
+    <message><source>Mean Squares (High accuracy, same modality)</source><translation>均方误差 (MeanSquares，同模态高精度)</translation></message>
+    <message><source>Measured Verdict</source><translation>实测结论</translation></message>
+    <message><source>Measurement Annotation Appearance</source><translation>测量标注外观</translation></message>
+    <message><source>Measurement line color</source><translation>测量线条颜色</translation></message>
+    <message><source>Measurement line width</source><translation>测量线条粗细</translation></message>
+    <message><source>Merge Open Same-Size Windows</source><translation>合并当前已打开同尺寸窗口</translation></message>
+    <message><source>Micrometers (µm)</source><translation>微米 (µm)</translation></message>
+    <message><source>Millimeters (mm)</source><translation>毫米 (mm)</translation></message>
+    <message><source>Minimum edge response ratio relative to peak gradient</source><translation>相对最大梯度的最小边缘响应比例</translation></message>
+    <message><source>Minimum verified; limited coverage</source><translation>最低已验证；覆盖有限</translation></message>
+    <message><source>Min–Max Stretch</source><translation>Min–Max 拉伸</translation></message>
+    <message><source>Missing same-size bad-pixel map (run Auto-Detect or import a BPM first)</source><translation>缺少与当前图像同尺寸的坏点图（请先点击自动检测或导入 BPM）</translation></message>
+    <message><source>Missing same-size dark reference for the active image</source><translation>缺少与当前图像同尺寸的暗场参考图</translation></message>
+    <message><source>Missing same-size flat reference for the active image</source><translation>缺少与当前图像同尺寸的平场参考图</translation></message>
+    <message><source>Move Down</source><translation>下移</translation></message>
+    <message><source>Move Up</source><translation>上移</translation></message>
+    <message><source>Moving Image:</source><translation>待配准图 (Moving)：</translation></message>
+    <message><source>Multi-Image Registration, Stitching &amp; HDR Fusion</source><translation>多图几何与融合工作台</translation></message>
+    <message><source>Multi-Scale Optimizer:</source><translation>多尺度优化：</translation></message>
+    <message><source>Multi-Step Processing Recipes (Versioned JSON Presets)</source><translation>多步处理配方（版本化 JSON 预设）</translation></message>
+    <message><source>Multi-exposure / multi-kV input list (≥2 same-size images):</source><translation>多曝光 / 多 kV 输入图像列表（≥2 幅同尺寸）：</translation></message>
+    <message><source>Multi-frame averaging failed</source><translation>多帧平均失败</translation></message>
+    <message><source>Must change on first sign-in</source><translation>首次需改密</translation></message>
+    <message><source>New User</source><translation>新建用户</translation></message>
+    <message><source>No active image</source><translation>无活动图像</translation></message>
+    <message><source>No active image histogram</source><translation>无活动图像直方图</translation></message>
+    <message><source>No active image spectrum</source><translation>无活动图像频谱</translation></message>
+    <message><source>No active image window</source><translation>无活动图像窗口</translation></message>
+    <message><source>No active image window currently</source><translation>当前无活动图像窗口</translation></message>
+    <message><source>No bad-pixel map available to export</source><translation>当前没有可导出的坏点图</translation></message>
+    <message><source>No master dark reference available to export</source><translation>尚无主暗场可导出</translation></message>
+    <message><source>No master flat reference available to export</source><translation>尚无主平场可导出</translation></message>
+    <message><source>No profile available for active device pair</source><translation>当前组合无可用档案</translation></message>
+    <message><source>No profile line in active window (use Measurement Tools -&gt; Grayscale Profile or select a line)</source><translation>当前窗口暂无剖面线（请使用「测量工具 → 灰度剖面」或选中一条直线）</translation></message>
+    <message><source>No results yet. Simulated profiles are for software verification only.</source><translation>结果尚未建立。模拟档案仅用于软件验证。</translation></message>
+    <message><source>Not initialized</source><translation>未初始化</translation></message>
+    <message><source>Notch Only (Destripe)</source><translation>仅陷波去条纹 (Notch)</translation></message>
+    <message><source>Notch Radius:</source><translation>陷波半径：</translation></message>
+    <message><source>Nothing to redo</source><translation>无可重做操作</translation></message>
+    <message><source>Nothing to undo</source><translation>无可撤销操作</translation></message>
+    <message><source>Notification channel test</source><translation>通知通道测试</translation></message>
+    <message><source>Notification sound</source><translation>通知提示音</translation></message>
+    <message><source>Number of bins used for the intensity histogram in the Window/Level panel</source><translation>窗宽映射面板中灰度分布直方图的统计分箱数</translation></message>
+    <message><source>Number of decimal places displayed for distances, areas, and angles</source><translation>控制距离、面积与角度显示的小数位数</translation></message>
+    <message><source>Object (O)</source><translation>工件 O</translation></message>
+    <message><source>Offline Frame Average</source><translation>离线多帧平均</translation></message>
+    <message><source>Offline Frame Merge Mode:</source><translation>离线多帧合并模式：</translation></message>
+    <message><source>Only Admin accounts can create, modify, or delete users and export audit logs.</source><translation>仅管理员账号可新增/修改/删除用户及导出审计日志。</translation></message>
+    <message><source>Only Admin accounts can enable or disable plugins; current account is read-only.</source><translation>仅管理员账号（Admin）可启用或禁用插件；当前账号为只读查看模式。</translation></message>
+    <message><source>Only Admin accounts can export redacted audit logs.</source><translation>仅管理员可导出脱敏审计记录</translation></message>
+    <message><source>Only Admin accounts can rescan plugins.</source><translation>仅管理员可触发插件重扫</translation></message>
+    <message><source>Only an unlocked Engineer or Admin can run auto exposure optimization; Stop is always available.</source><translation>仅已解锁的工程师或管理员可进行曝光寻优；停止操作始终可用。</translation></message>
+    <message><source>Opacity of crosshair reference lines</source><translation>十字参考线的不透明度</translation></message>
+    <message><source>Opacity of the defect highlight overlay drawn over the image</source><translation>坏点高亮层覆盖在原图上的不透明度</translation></message>
+    <message><source>Open Evidence Folder</source><translation>打开证据目录</translation></message>
+    <message><source>Open View in New Window</source><translation>新窗口打开当前视图</translation></message>
+    <message><source>Open frame-averaged result in a new image window</source><translation>在新图像窗口打开多帧平均结果</translation></message>
+    <message><source>Open or select an image window first</source><translation>请先打开或选中一幅图像窗口</translation></message>
+    <message><source>OpenCV 4.12 (ITK Disabled)</source><translation>OpenCV 4.12 (ITK 未启用)</translation></message>
+    <message><source>OpenCV Mertens Exposure Fusion</source><translation>OpenCV Mertens 多曝光融合</translation></message>
+    <message><source>OpenCV Stitcher (PANORAMA Perspective)</source><translation>OpenCV Stitcher (PANORAMA 透视)</translation></message>
+    <message><source>OpenCV Stitcher (SCANS Affine Planar)</source><translation>OpenCV Stitcher (SCANS 仿射平面)</translation></message>
+    <message><source>Operation Failed</source><translation>操作失败</translation></message>
+    <message><source>Operator (Standard)</source><translation>操作员 (Operator)</translation></message>
+    <message><source>Optional: select reference image file...</source><translation>可选：选择参考图像文件…</translation></message>
+    <message><source>Or browse disk for fixed image...</source><translation>或浏览磁盘基准图…</translation></message>
+    <message><source>Or browse disk for moving image...</source><translation>或浏览磁盘浮动图…</translation></message>
+    <message><source>Outlier Threshold:</source><translation>异常检测阈值：</translation></message>
+    <message><source>Overall measurement opacity</source><translation>测量整体透明度</translation></message>
+    <message><source>Overlap gain compensation</source><translation>重叠区增益均衡</translation></message>
+    <message><source>Overlay 1st-order gradient</source><translation>叠加一阶梯度曲线</translation></message>
+    <message><source>Parameter Preset:</source><translation>参数预设：</translation></message>
+    <message><source>Parameter Summary</source><translation>参数摘要</translation></message>
+    <message><source>Pass</source><translation>合格</translation></message>
+    <message><source>Password Policy</source><translation>密码要求</translation></message>
+    <message><source>Percentage of brightest outlier pixels ignored during automatic window/level stretching</source><translation>自动拉伸窗宽窗位时忽略最亮坏点极值的百分位比例</translation></message>
+    <message><source>Percentage of darkest pixels ignored during automatic window/level stretching</source><translation>自动拉伸窗宽窗位时忽略最暗像素的百分位比例</translation></message>
+    <message><source>Percentile Auto W/L</source><translation>百分位自动窗</translation></message>
+    <message><source>Perpendicular averaging width:</source><translation>垂直平均带宽：</translation></message>
+    <message><source>Physical Pixel Spacing:</source><translation>像素物理尺寸：</translation></message>
+    <message><source>Pixel mode (px)</source><translation>像素模式 (px)</translation></message>
+    <message><source>Pixel stroke width of crosshair reference lines</source><translation>十字参考线的像素线宽</translation></message>
+    <message><source>Pixel-wise Median</source><translation>逐像素中值 (Median)</translation></message>
+    <message><source>Pixels (px)</source><translation>像素 (px)</translation></message>
+    <message><source>Play a system alert sound when showing desktop notifications</source><translation>弹出桌面通知时播放系统提示音</translation></message>
+    <message><source>Please add at least 2 images to stitch</source><translation>请至少添加 2 幅待拼接图像</translation></message>
+    <message><source>Please add at least 2 same-size images with different exposure/kV</source><translation>请至少添加 2 幅不同曝光/kV 的同尺寸图像</translation></message>
+    <message><source>Please draw and select a line measurement on the current image first</source><translation>请先在当前图像中绘制并选中一条直线测量</translation></message>
+    <message><source>Please draw and select an area ROI on the current image first</source><translation>请先在当前图像绘制并选中一个面积 ROI</translation></message>
+    <message><source>Please open a dark-field image window first</source><translation>请先打开一幅暗场图像窗口</translation></message>
+    <message><source>Please open a flat-field / air reference image window first</source><translation>请先打开一幅平场/空气参考图像窗口</translation></message>
+    <message><source>Please open or create an image window first</source><translation>请先打开或新建一个图像窗口</translation></message>
+    <message><source>Please open or select a target image window first</source><translation>请先打开或选中一幅目标图像窗口</translation></message>
+    <message><source>Please select an object region O containing the hardest-to-penetrate area.</source><translation>请框选包含最难穿透局部的工件区 O。</translation></message>
+    <message><source>Please select an unobstructed air region B.</source><translation>请框选无遮挡空气区 B。</translation></message>
+    <message><source>Please select at least 2 images</source><translation>请至少选择 2 幅图像</translation></message>
+    <message><source>Please select at least 2 images for a multi-frame sequence</source><translation>请至少选择 2 张图像组成多帧序列</translation></message>
+    <message><source>Pos %1 · Coord (%2, %3) · Intensity %4 · Gradient %5</source><translation>位置 %1 · 坐标 (%2, %3) · 灰度 %4 · 梯度 %5</translation></message>
+    <message><source>Position</source><translation>位置</translation></message>
+    <message><source>Preferred display unit for geometric length and area readouts</source><translation>几何长度与面积标注优先采用的显示单位</translation></message>
+    <message><source>Prefix conflict %1 / %2 (%3 / %4)</source><translation>前缀冲突 %1 / %2（%3 / %4）</translation></message>
+    <message><source>Prepare and Regions</source><translation>准备与选区</translation></message>
+    <message><source>Prepare Reference Frame</source><translation>准备参考帧</translation></message>
+    <message><source>Preserve DC component</source><translation>保留直流分量 (DC)</translation></message>
+    <message><source>Preset name (%1):</source><translation>预设名称（%1）：</translation></message>
+    <message><source>Press shortcut...</source><translation>按下组合键…</translation></message>
+    <message><source>Preview</source><translation>预览</translation></message>
+    <message><source>Preview Calibration:</source><translation>预览软校正：</translation></message>
+    <message><source>Preview failed: %1</source><translation>预览失败：%1</translation></message>
+    <message><source>Preview unavailable</source><translation>预览不可用</translation></message>
+    <message><source>Preview: %1; click Apply to commit, or Cancel to restore</source><translation>预览：%1；点击执行应用，取消可还原显示</translation></message>
+    <message><source>Primary Value</source><translation>主测量值</translation></message>
+    <message><source>Process Profile</source><translation>工艺档案</translation></message>
+    <message><source>Process profile changed; scan recipe was not synced. Please re-run optimization.</source><translation>工艺档案已变化，未同步采集配方；请重新寻优。</translation></message>
+    <message><source>Push desktop notifications when file I/O, layout restoration, or runtime errors occur</source><translation>发生文件读取、布局恢复等实际错误时推送桌面通知</translation></message>
+    <message><source>Quality and Results</source><translation>质量与结果</translation></message>
+    <message><source>Quality-first · Lowest verified tube power · Lowest valid kV reported separately</source><translation>质量约束优先 · 最低已验证管功率 · 最低有效电压单独报告</translation></message>
+    <message><source>Radius of draggable endpoint handles when editing measurements</source><translation>拖拽调整测量端点时的圆点手柄大小</translation></message>
+    <message><source>Ready · ITK 5.4 and OpenCV 4.12 backends enabled</source><translation>就绪 · ITK 5.4 与 OpenCV 4.12 后端已启用</translation></message>
+    <message><source>Ready · Note: ITK backend disabled</source><translation>就绪 · 注意：ITK 后端未启用</translation></message>
+    <message><source>Real HW / Pending process qualification</source><translation>实机 / 待工艺验收</translation></message>
+    <message><source>Real hardware calibrated profile</source><translation>实机标定档案</translation></message>
+    <message><source>Real hardware data / Constrained by process profile</source><translation>实机数据 / 工艺档案约束</translation></message>
+    <message><source>Recapture at Current Position</source><translation>当前位置重新取帧</translation></message>
+    <message><source>Recipe Name Already Exists</source><translation>配方名称已存在</translation></message>
+    <message><source>Recipe Name:</source><translation>配方名称：</translation></message>
+    <message><source>Recursive filter parameters updated; enable live-stream mode or select multi-frame files</source><translation>多帧递归参数已更新；可开启实时流递归或选择多帧文件批处理</translation></message>
+    <message><source>Red-Cyan Overlay (Red=Fixed, Cyan=Aligned)</source><translation>红青叠加对比（红=基准，青=配准结果）</translation></message>
+    <message><source>Redo: %1</source><translation>重做：%1</translation></message>
+    <message><source>Reference synthesis canceled or workspace changed</source><translation>参考合成已取消或工作区已变更</translation></message>
+    <message><source>Refresh Spectrum</source><translation>刷新频谱</translation></message>
+    <message><source>Registered · %1</source><translation>配准结果 · %1</translation></message>
+    <message><source>Registration canceled</source><translation>配准已取消</translation></message>
+    <message><source>Reinhard Tone Mapping</source><translation>Reinhard 色调压缩</translation></message>
+    <message><source>Remove</source><translation>移除</translation></message>
+    <message><source>Repair Bad Pixels on Active Image (Undoable)</source><translation>对当前图像执行坏点修复（支持撤销）</translation></message>
+    <message><source>Repair Interpolation:</source><translation>坏点修复插值：</translation></message>
+    <message><source>Report and Coverage</source><translation>报告与覆盖</translation></message>
+    <message><source>Reserved shortcut; cannot be modified or cleared</source><translation>保留快捷键，不可修改或清空</translation></message>
+    <message><source>Reset</source><translation>重置</translation></message>
+    <message><source>Reset Buffer</source><translation>清空累积</translation></message>
+    <message><source>Reset Live History</source><translation>重置实时历史帧</translation></message>
+    <message><source>Reset Password</source><translation>重置密码</translation></message>
+    <message><source>Reset User Password</source><translation>重置用户密码</translation></message>
+    <message><source>Reset live-stream recursive history buffer</source><translation>已重置实时流历史帧累积缓冲</translation></message>
+    <message><source>Resolution Upper Bound μm*</source><translation>分辨率上界 μm*</translation></message>
+    <message><source>Restore Default Shortcuts</source><translation>恢复默认快捷键</translation></message>
+    <message><source>Restored default algorithm parameters</source><translation>已恢复算法默认参数</translation></message>
+    <message><source>Rigid</source><translation>刚体 (Rigid)</translation></message>
+    <message><source>Rigid (ITK Euler2D Translation+Rotation)</source><translation>刚体配准 (ITK Euler2D 平移+旋转)</translation></message>
+    <message><source>Role</source><translation>角色</translation></message>
+    <message><source>Rolloff Response:</source><translation>滚降特性：</translation></message>
+    <message><source>Run HDR Fusion (New Window)</source><translation>执行 HDR 图像融合（新窗口展示）</translation></message>
+    <message><source>Run ITK Registration</source><translation>执行 ITK 配准</translation></message>
+    <message><source>Run ITK registration to inspect overlay, checkerboard, or difference preview here</source><translation>执行 ITK 配准后在此实时查看叠加/棋盘格/差异对比</translation></message>
+    <message><source>Run Image Stitching (New Window)</source><translation>执行图像拼接（新窗口展示）</translation></message>
+    <message><source>Run dark correction, flat-field correction, and bad-pixel repair sequentially</source><translation>一键依次执行暗场校正 + 平场校正 + 坏点修复</translation></message>
+    <message><source>Running FFT frequency filter...</source><translation>正在执行 FFT 频域滤波…</translation></message>
+    <message><source>Running HDR multi-exposure fusion...</source><translation>正在执行 HDR 多曝光融合…</translation></message>
+    <message><source>Running batch recipe (%1 images)...</source><translation>批量执行配方中（共 %1 张）…</translation></message>
+    <message><source>Running image stitching...</source><translation>正在执行图像拼接…</translation></message>
+    <message><source>Running multi-frame recursive filter on %1 frames...</source><translation>正在对 %1 帧执行多帧递归滤波…</translation></message>
+    <message><source>Runtime not attached (standalone settings mode)</source><translation>未绑定运行时（独立设置模式）</translation></message>
+    <message><source>Runtime unavailable</source><translation>运行环境不可用</translation></message>
+    <message><source>Sat </source><translation>饱和 </translation></message>
+    <message><source>Save Parameter Preset</source><translation>保存参数预设</translation></message>
+    <message><source>Save Recipe</source><translation>保存配方</translation></message>
+    <message><source>Save canceled; rename the recipe and try again</source><translation>已取消保存，请修改配方名称后重试</translation></message>
+    <message><source>Saved Recipes:</source><translation>已保存配方：</translation></message>
+    <message><source>Saved preset "%1"</source><translation>已保存预设「%1」</translation></message>
+    <message><source>Saved recipe "%1"</source><translation>已保存配方「%1」</translation></message>
+    <message><source>Seam Blending:</source><translation>拼缝融合：</translation></message>
+    <message><source>Search</source><translation>搜索</translation></message>
+    <message><source>Search Budget</source><translation>搜索预算</translation></message>
+    <message><source>Security Policy (Admin only)</source><translation>安全策略（仅管理员可修改）</translation></message>
+    <message><source>Select Batch Output Directory</source><translation>选择批量结果输出目录</translation></message>
+    <message><source>Select Defect Highlight Color</source><translation>选择坏点高亮颜色</translation></message>
+    <message><source>Select Disk Files to Average...</source><translation>选择多帧磁盘文件平均…</translation></message>
+    <message><source>Select Fixed Image</source><translation>选择基准图像</translation></message>
+    <message><source>Select Highlight Color</source><translation>选择选中高亮颜色</translation></message>
+    <message><source>Select Image Files (Multi-Select)</source><translation>选择图像文件（支持多选）</translation></message>
+    <message><source>Select Image Files for Batch Recipe Execution</source><translation>选择要批量应用配方的图像文件</translation></message>
+    <message><source>Select Label Background Color</source><translation>选择标注背景颜色</translation></message>
+    <message><source>Select Label Text Color</source><translation>选择标注文字颜色</translation></message>
+    <message><source>Select Measurement Line Color</source><translation>选择测量线条颜色</translation></message>
+    <message><source>Select Moving Image</source><translation>选择待配准图像</translation></message>
+    <message><source>Select Multi-Frame Image Files...</source><translation>选择多帧图像文件执行…</translation></message>
+    <message><source>Select Multi-Frame Image Sequence (for Recursive Filtering)</source><translation>选择多帧图像序列（按顺序执行递归滤波）</translation></message>
+    <message><source>Select Reference Image File</source><translation>选择参考图像文件</translation></message>
+    <message><source>Select Same-Size Images for Frame Averaging</source><translation>选择多帧同尺寸图像执行平均</translation></message>
+    <message><source>Select a new role for %1:</source><translation>为 %1 选择新角色：</translation></message>
+    <message><source>Select a process profile and prepare.</source><translation>请选择工艺档案并准备。</translation></message>
+    <message><source>Select one or more dark-field images (auto-synthesized into master dark)</source><translation>选择一幅或多幅暗场图像（将自动合成主暗场）</translation></message>
+    <message><source>Select one or more flat-field images (auto-synthesized into master flat)</source><translation>选择一幅或多幅平场图像（将自动合成主平场）</translation></message>
+    <message><source>Select regions on the frozen raw frame, avoiding edges and bad pixels.</source><translation>在冻结原始帧中框选，避开边缘和坏点。</translation></message>
+    <message><source>Selected ROI Auto W/L</source><translation>选中 ROI 自动窗</translation></message>
+    <message><source>Selected ROI Only</source><translation>仅统计选中 ROI</translation></message>
+    <message><source>Selection highlight color</source><translation>选中高亮颜色</translation></message>
+    <message><source>Semi-automatic · Manual positioning &amp; ROI selection</source><translation>半自动 · 人工定位与框选</translation></message>
+    <message><source>Send Test Notification</source><translation>发送测试通知</translation></message>
+    <message><source>Set ROI #%1 as CNR reference background</source><translation>已设 ROI #%1 为 CNR 参考背景</translation></message>
+    <message><source>Set as CNR Reference Background</source><translation>设为 CNR 参考背景</translation></message>
+    <message><source>Set to 0 to display pixel units only (px / px²)</source><translation>设为 0 时仅显示像素单位 px / px²</translation></message>
+    <message><source>Set to 0% to display only the border and text without background fill</source><translation>设为 0% 时标注仅保留边框与文字</translation></message>
+    <message><source>Show (X, Y) coordinates</source><translation>显示 (X, Y) 坐标</translation></message>
+    <message><source>Show by default on new images</source><translation>新图像默认显示</translation></message>
+    <message><source>Show mean μ</source><translation>显示均值 μ</translation></message>
+    <message><source>Show system notifications for errors and warnings</source><translation>显示错误与警告系统通知</translation></message>
+    <message><source>Similarity Metric:</source><translation>相似性度量：</translation></message>
+    <message><source>Simulated data / Software verification only</source><translation>模拟数据 / 仅软件验证</translation></message>
+    <message><source>Simulated profile — not for real hardware</source><translation>模拟档案，不能用于真机</translation></message>
+    <message><source>Sliding Frame Average:</source><translation>滑动帧平均：</translation></message>
+    <message><source>Smoothing Sigma</source><translation>平滑 Sigma</translation></message>
+    <message><source>Solid, dashed, or dash-dot line style</source><translation>实线、虚线或点划线样式</translation></message>
+    <message><source>Specimen and stage secured</source><translation>已固定工件和机构</translation></message>
+    <message><source>Start Joint Optimization</source><translation>开始联合寻优</translation></message>
+    <message><source>Steger Sub-Pixel Contour</source><translation>Steger 亚像素轮廓</translation></message>
+    <message><source>Steger Sub-Pixel Contour (EdgesSubPix)</source><translation>Steger 亚像素轮廓 (EdgesSubPix)</translation></message>
+    <message><source>Step Algorithm</source><translation>步骤算法</translation></message>
+    <message><source>Step CT: %1 projections / %2°
+Geometry: %3
+Reconstruction protocol: %4
+Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
+几何：%3
+重建协议：%4
+验证证据：%5</translation></message>
+    <message><source>Stitched Result</source><translation>拼接结果</translation></message>
+    <message><source>Stitching Mode:</source><translation>拼接模式：</translation></message>
+    <message><source>Stopping safely; please wait for confirmation before closing.</source><translation>正在安全停止，请等待确认后关闭。</translation></message>
+    <message><source>Strength </source><translation>压缩强度 </translation></message>
+    <message><source>Stroke width for line, angle, circle/ellipse, rectangle, and polygon overlays</source><translation>直线、角度、圆/椭圆/矩形/多边形的线条宽度</translation></message>
+    <message><source>Sub-pixel edge detector used for newly opened image windows</source><translation>新打开图像窗口使用的亚像素边界检测器</translation></message>
+    <message><source>Switch Account / Sign In</source><translation>切换账号 / 登录</translation></message>
+    <message><source>Synthesis Mode:</source><translation>合成方式：</translation></message>
+    <message><source>Synthesize Dark from Files...</source><translation>从多帧文件合成暗场…</translation></message>
+    <message><source>Synthesize Flat from Files...</source><translation>从多帧文件合成平场…</translation></message>
+    <message><source>Synthesize Master Dark</source><translation>合成主暗场</translation></message>
+    <message><source>Synthesize Master Flat</source><translation>合成主平场</translation></message>
+    <message><source>Synthesizing master dark reference in background...</source><translation>正在后台合成主暗场参考…</translation></message>
+    <message><source>Synthesizing master flat reference in background...</source><translation>正在后台合成主平场参考…</translation></message>
+    <message><source>System Notifications Unavailable</source><translation>系统通知不可用</translation></message>
+    <message><source>System notifications are connected.</source><translation>系统通知已连接。</translation></message>
+    <message><source>Target flat-field mean; set to 0 to preserve flat-field median</source><translation>平场目标均值，设为 0 自动保持平场中值</translation></message>
+    <message><source>Target window: %1</source><translation>目标窗口：%1</translation></message>
+    <message><source>Temporarily lock account after this many consecutive failed sign-in attempts</source><translation>连续输错密码达到此次数后临时锁定账号</translation></message>
+    <message><source>Text color inside canvas measurement pill labels</source><translation>画布测量结果胶囊标签内的文字颜色</translation></message>
+    <message><source>Tone Mapping:</source><translation>动态范围压缩：</translation></message>
+    <message><source>Transform Model:</source><translation>变换模型：</translation></message>
+    <message><source>Translation</source><translation>平移 (Translation)</translation></message>
+    <message><source>Translation (ITK Translation)</source><translation>平移配准 (ITK Translation)</translation></message>
+    <message><source>Transmission / Lower Bound</source><translation>透射率 / 下界</translation></message>
+    <message><source>Trimmed Mean</source><translation>去极值截尾平均 (Trimmed)</translation></message>
+    <message><source>Trimmed Mean (Reject Outliers)</source><translation>去极值截尾平均 (Trimmed Mean)</translation></message>
+    <message><source>UI log level</source><translation>界面日志级别</translation></message>
+    <message><source>Unable to start HDR fusion task</source><translation>无法启动 HDR 融合任务</translation></message>
+    <message><source>Unable to start background bad-pixel import task</source><translation>无法启动后台坏点导入任务</translation></message>
+    <message><source>Unable to start background master dark synthesis task</source><translation>无法启动后台主暗场合成任务</translation></message>
+    <message><source>Unable to start background master flat synthesis task</source><translation>无法启动后台主平场合成任务</translation></message>
+    <message><source>Unable to start image stitching task</source><translation>无法启动图像拼接任务</translation></message>
+    <message><source>Unable to start registration task</source><translation>无法启动配准任务</translation></message>
+    <message><source>Unable to write the diagnostic archive.</source><translation>无法写入诊断压缩包。</translation></message>
+    <message><source>Undetermined</source><translation>未确定</translation></message>
+    <message><source>Undo: %1</source><translation>撤销：%1</translation></message>
+    <message><source>Units, Precision &amp; Sub-Pixel Edge Detection</source><translation>单位、精度与自动寻边</translation></message>
+    <message><source>Untitled Recipe</source><translation>未命名配方</translation></message>
+    <message><source>Updated live preview pipeline for active window (raw saved acquisition data unaffected)</source><translation>已更新当前窗口实时预览管线配置（原始采集落盘数据不受影响）</translation></message>
+    <message><source>Upper Cutoff D1:</source><translation>上截止频率 D1：</translation></message>
+    <message><source>Use Active Image</source><translation>设为当前图像</translation></message>
+    <message><source>Use Measurement Tools -&gt; Grayscale Profile or select a line measurement</source><translation>请使用「测量工具 → 灰度剖面」或选中一条直线测量</translation></message>
+    <message><source>Use Measurement Tools -&gt; Grayscale Profile to drag a profile line on the canvas</source><translation>使用「测量工具 → 灰度剖面」在画布上拖出剖面线</translation></message>
+    <message><source>Use logarithmic magnitude spectrum by default in FFT filtering to inspect high-frequency noise</source><translation>打开 FFT 频域滤波时默认使用对数幅度谱便于观察高频噪声</translation></message>
+    <message><source>User Directory &amp; Audit Management</source><translation>用户目录与审计管理</translation></message>
+    <message><source>User closed optimization window</source><translation>用户关闭寻优窗口</translation></message>
+    <message><source>User-confirmed position (angle unmeasured)</source><translation>用户确认位置，角度未测量</translation></message>
+    <message><source>Verify Selected Position
+(Manually Positioned)</source><translation>复核所选位置
+（已人工定位）</translation></message>
+    <message><source>Verify whether the Windows desktop notification service is available</source><translation>验证 Windows 桌面通知服务是否可用</translation></message>
+    <message><source>Weights &amp; Curve:</source><translation>权重与曲线：</translation></message>
+    <message><source>When checked, filters run on unmodified original pixels by default; uncheck to stack on current results</source><translation>勾选时算法默认在原始未修改像素上执行，取消则在当前结果上叠加</translation></message>
+    <message><source>Width (W):</source><translation>窗宽 (W)：</translation></message>
+    <message><source>Window: %1 · %2 measurements · Calibration: %3</source><translation>窗口：%1 · 共 %2 条测量 · 标定：%3</translation></message>
+    <message><source>Windows System Notifications</source><translation>Windows 系统通知</translation></message>
+    <message><source>Windows notifications are currently unavailable; in-app error alerts remain active.</source><translation>Windows 当前未提供通知；应用内错误提示仍可用。</translation></message>
+    <message><source>Write Aligned to Active Window</source><translation>回写对齐图至当前窗</translation></message>
+    <message><source>ZIP Diagnostic Bundle (*.zip)</source><translation>ZIP 诊断包 (*.zip)</translation></message>
+    <message><source>[File] %1</source><translation>[文件] %1</translation></message>
+    <message><source>[Window] %1</source><translation>[窗口] %1</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>
@@ -4845,5 +5536,136 @@ Hide this window while the operation continues?</source><translation>当前有�
     <message><source>4343HE Grab</source><translation>4343HE 直采</translation></message>
     <message><source>4343HE Live</source><translation>4343HE 实时预览</translation></message>
     <message><source>Detector Direct</source><translation>探测器直采</translation></message>
+    <message><source>留空时自动使用「平暗场与坏点校准」工作区已加载的暗场</source><translation>留空时自动使用「平暗场与坏点校准」工作区已加载的暗场</translation></message>
+    <message><source>留空时使用校准工作区已加载平场</source><translation>留空时使用校准工作区已加载平场</translation></message>
+    <message><source>配合平场同时减除暗场本底</source><translation>配合平场同时减除暗场本底</translation></message>
+    <message><source>设为 0 时自动保持平场中值动态范围</source><translation>设为 0 时自动保持平场中值动态范围</translation></message>
+    <message><source>使用局部 5×5 中值残差自动识别脉冲坏点/坏线</source><translation>使用局部 5×5 中值残差自动识别脉冲坏点/坏线</translation></message>
+    <message><source>偏离局部中值超过 k·σ 视为坏点</source><translation>偏离局部中值超过 k·σ 视为坏点</translation></message>
+    <message><source>坏线感知模式对整行/整列采用垂直方向线性插值</source><translation>坏线感知模式对整行/整列采用垂直方向线性插值</translation></message>
+    <message><source>坏线感知 + 邻域中值（推荐）</source><translation>坏线感知 + 邻域中值（推荐）</translation></message>
+    <message><source>3×3 有效邻域中值</source><translation>3×3 有效邻域中值</translation></message>
+    <message><source>5×5 有效邻域中值</source><translation>5×5 有效邻域中值</translation></message>
+    <message><source>留空时优先使用校准工作区坏点图，否则自动检测</source><translation>留空时优先使用校准工作区坏点图，否则自动检测</translation></message>
+    <message><source>估计散射场占透射强度的扣减权重（0.02~0.65）</source><translation>估计散射场占透射强度的扣减权重（0.02~0.65）</translation></message>
+    <message><source>广角散射高斯核标准差（像素，典型 20~120 px）</source><translation>广角散射高斯核标准差（像素，典型 20~120 px）</translation></message>
+    <message><source>叠加宽核（长程散射）与中核（近程前向散射）</source><translation>叠加宽核（长程散射）与中核（近程前向散射）</translation></message>
+    <message><source>按图像 1% 低分位自动约束最大散射扣减量，防止厚区出现负值截断</source><translation>按图像 1% 低分位自动约束最大散射扣减量，防止厚区出现负值截断</translation></message>
+    <message><source>按 1/(1-α) 补偿全局穿透增益，保持主信号动态范围</source><translation>按 1/(1-α) 补偿全局穿透增益，保持主信号动态范围</translation></message>
+    <message><source>窗口尺寸为 2r+1（如 r=2 对应 5×5）</source><translation>窗口尺寸为 2r+1（如 r=2 对应 5×5）</translation></message>
+    <message><source>高斯核标准差，越大越平滑</source><translation>高斯核标准差，越大越平滑</translation></message>
+    <message><source>窗口尺寸为 2r+1（r=1→3×3, r=2→5×5）</source><translation>窗口尺寸为 2r+1（r=1→3×3, r=2→5×5）</translation></message>
+    <message><source>像素邻域直径（0 表示由空间 σ 自动推导）</source><translation>像素邻域直径（0 表示由空间 σ 自动推导）</translation></message>
+    <message><source>空间高斯权重标准差</source><translation>空间高斯权重标准差</translation></message>
+    <message><source>相对满量程灰度值域保边阈值（0.01~0.50）</source><translation>相对满量程灰度值域保边阈值（0.01~0.50）</translation></message>
+    <message><source>局部线性模型半径</source><translation>局部线性模型半径</translation></message>
+    <message><source>归一化灰度方差正则项（越大越平滑，越小越保边）</source><translation>归一化灰度方差正则项（越大越平滑，越小越保边）</translation></message>
+    <message><source>相对动态范围的噪声抑制强度（0.005~0.20）</source><translation>相对动态范围的噪声抑制强度（0.005~0.20）</translation></message>
+    <message><source>奇数，推荐 5 或 7</source><translation>奇数，推荐 5 或 7</translation></message>
+    <message><source>奇数，越大效果越好但越耗时</source><translation>奇数，越大效果越好但越耗时</translation></message>
+    <message><source>PDE 扩散步数</source><translation>PDE 扩散步数</translation></message>
+    <message><source>次</source><translation>次</translation></message>
+    <message><source>梯度低于 κ 时平滑，高于 κ 时保持边缘</source><translation>梯度低于 κ 时平滑，高于 κ 时保持边缘</translation></message>
+    <message><source>稳定扩散步长（≤ 0.25）</source><translation>稳定扩散步长（≤ 0.25）</translation></message>
+    <message><source>PM1 指数型适合高对比边缘；PM2 倒数型适合宽大区域</source><translation>PM1 指数型适合高对比边缘；PM2 倒数型适合宽大区域</translation></message>
+    <message><source>PM1 指数型</source><translation>PM1 指数型</translation></message>
+    <message><source>PM2 倒数型</source><translation>PM2 倒数型</translation></message>
+    <message><source>局部自适应空域维纳（推荐，无振铃）或频域 DFT 维纳</source><translation>局部自适应空域维纳（推荐，无振铃）或频域 DFT 维纳</translation></message>
+    <message><source>空域局部自适应</source><translation>空域局部自适应</translation></message>
+    <message><source>空域局部均值/方差计算窗口半径</source><translation>空域局部均值/方差计算窗口半径</translation></message>
+    <message><source>使用 Immerkaer 拉普拉斯 MAD 自动估计噪声方差</source><translation>使用 Immerkaer 拉普拉斯 MAD 自动估计噪声方差</translation></message>
+    <message><source>关闭自动估测时生效</source><translation>关闭自动估测时生效</translation></message>
+    <message><source>wavelib 支持的经典正交/双正交小波族</source><translation>wavelib 支持的经典正交/双正交小波族</translation></message>
+    <message><source>2D DWT 多分辨率分解级数</source><translation>2D DWT 多分辨率分解级数</translation></message>
+    <message><source>级</source><translation>级</translation></message>
+    <message><source>软阈值平滑连续，硬阈值更保留尖锐跳变</source><translation>软阈值平滑连续，硬阈值更保留尖锐跳变</translation></message>
+    <message><source>软阈值 (Soft)</source><translation>软阈值 (Soft)</translation></message>
+    <message><source>硬阈值 (Hard)</source><translation>硬阈值 (Hard)</translation></message>
+    <message><source>乘以 BayesShrink/MAD 自适应阈值（默认 1.0）</source><translation>乘以 BayesShrink/MAD 自适应阈值（默认 1.0）</translation></message>
+    <message><source>按估计噪声 σ 自动按 8/16-bit 动态范围换算 BM3D 强度 h</source><translation>按估计噪声 σ 自动按 8/16-bit 动态范围换算 BM3D 强度 h</translation></message>
+    <message><source>关闭自动估测时生效（0.005~0.20）</source><translation>关闭自动估测时生效（0.005~0.20）</translation></message>
+    <message><source>2 的幂次：4 或 8</source><translation>2 的幂次：4 或 8</translation></message>
+    <message><source>4×4（快）</source><translation>4×4（快）</translation></message>
+    <message><source>8×8（高精度）</source><translation>8×8（高精度）</translation></message>
+    <message><source>推荐 16</source><translation>推荐 16</translation></message>
+    <message><source>步长 2 提速 4× 且精度接近步长 1</source><translation>步长 2 提速 4× 且精度接近步长 1</translation></message>
+    <message><source>全两步（硬阈值+协同维纳）质量最佳；仅第一步速度更快</source><translation>全两步（硬阈值+协同维纳）质量最佳；仅第一步速度更快</translation></message>
+    <message><source>两阶段完整 (STEPALL)</source><translation>两阶段完整 (STEPALL)</translation></message>
+    <message><source>快速一阶段 (STEP1)</source><translation>快速一阶段 (STEP1)</translation></message>
+    <message><source>越大平滑越强，越小越贴近原图</source><translation>越大平滑越强，越小越贴近原图</translation></message>
+    <message><source>对偶投影迭代步数</source><translation>对偶投影迭代步数</translation></message>
+    <message><source>新帧权重（0.05~1.0，越小历史平滑越强）</source><translation>新帧权重（0.05~1.0，越小历史平滑越强）</translation></message>
+    <message><source>帧间灰度突变超过阈值时自动增大 α 防止拖影</source><translation>帧间灰度突变超过阈值时自动增大 α 防止拖影</translation></message>
+    <message><source>相对动态范围的帧间差异阈值</source><translation>相对动态范围的帧间差异阈值</translation></message>
+    <message><source>检测到运动区域时的 α 放大倍数</source><translation>检测到运动区域时的 α 放大倍数</translation></message>
+    <message><source>与原图的混合比例（0.0 = 原图，1.0 = 完全均衡化）</source><translation>与原图的混合比例（0.0 = 原图，1.0 = 完全均衡化）</translation></message>
+    <message><source>裁剪阈值（越大局部对比越强，过大会放大噪声）</source><translation>裁剪阈值（越大局部对比越强，过大会放大噪声）</translation></message>
+    <message><source>图像划分为 N×N 局部区域执行自适应均衡</source><translation>图像划分为 N×N 局部区域执行自适应均衡</translation></message>
+    <message><source>格</source><translation>格</translation></message>
+    <message><source>与原图混合比例</source><translation>与原图混合比例</translation></message>
+    <message><source>高斯低通核标准差，决定边缘增强宽度</source><translation>高斯低通核标准差，决定边缘增强宽度</translation></message>
+    <message><source>高频细节叠加倍率（0.1~5.0）</source><translation>高频细节叠加倍率（0.1~5.0）</translation></message>
+    <message><source>相对动态范围的最小边缘幅值，低于此值不锐化</source><translation>相对动态范围的最小边缘幅值，低于此值不锐化</translation></message>
+    <message><source>多尺度拉普拉斯分解级数（3~6）</source><translation>多尺度拉普拉斯分解级数（3~6）</translation></message>
+    <message><source>层</source><translation>层</translation></message>
+    <message><source>&lt;1.0 压缩厚薄大跨度动态范围，&gt;1.0 增大全局对比</source><translation>&lt;1.0 压缩厚薄大跨度动态范围，&gt;1.0 增大全局对比</translation></message>
+    <message><source>增强气孔/夹杂/结构轮廓等中尺度对比</source><translation>增强气孔/夹杂/结构轮廓等中尺度对比</translation></message>
+    <message><source>增强微裂纹与细小边缘细节</source><translation>增强微裂纹与细小边缘细节</translation></message>
+    <message><source>细尺度中低于此幅度的随机噪声不放大（防止背景起噪）</source><translation>细尺度中低于此幅度的随机噪声不放大（防止背景起噪）</translation></message>
+    <message><source>&lt;1.0 抑制照度不均匀背景</source><translation>&lt;1.0 抑制照度不均匀背景</translation></message>
+    <message><source>&gt;1.0 增强局部边缘与结构细节</source><translation>&gt;1.0 增强局部边缘与结构细节</translation></message>
+    <message><source>相对图像对角频域半径的高通截止频率</source><translation>相对图像对角频域半径的高通截止频率</translation></message>
+    <message><source>滤波器从低频到高频过渡的陡峭系数</source><translation>滤波器从低频到高频过渡的陡峭系数</translation></message>
+    <message><source>选择背景模型或外部参考背景图</source><translation>选择背景模型或外部参考背景图</translation></message>
+    <message><source>2D 二次多项式曲面拟合</source><translation>2D 二次多项式曲面拟合</translation></message>
+    <message><source>大核高斯低通估计</source><translation>大核高斯低通估计</translation></message>
+    <message><source>形态学开运算/滚动球近似</source><translation>形态学开运算/滚动球近似</translation></message>
+    <message><source>外部参考背景图扣除</source><translation>外部参考背景图扣除</translation></message>
+    <message><source>高斯/形态学模式的核半径（像素）</source><translation>高斯/形态学模式的核半径（像素）</translation></message>
+    <message><source>仅多项式拟合模式有效（1=平面, 2=二次曲面, 3=三次曲面）</source><translation>仅多项式拟合模式有效（1=平面, 2=二次曲面, 3=三次曲面）</translation></message>
+    <message><source>阶</source><translation>阶</translation></message>
+    <message><source>背景扣除权重（0.2~1.0）</source><translation>背景扣除权重（0.2~1.0）</translation></message>
+    <message><source>减去背景趋势后加回背景均值，防止整体变黑</source><translation>减去背景趋势后加回背景均值，防止整体变黑</translation></message>
+    <message><source>仅“外部参考背景图扣除”模式生效</source><translation>仅“外部参考背景图扣除”模式生效</translation></message>
+    <message><source>顶帽突出暗底亮目标，黑帽突出亮底暗气孔/裂纹</source><translation>顶帽突出暗底亮目标，黑帽突出亮底暗气孔/裂纹</translation></message>
+    <message><source>腐蚀 (Erode)</source><translation>腐蚀 (Erode)</translation></message>
+    <message><source>膨胀 (Dilate)</source><translation>膨胀 (Dilate)</translation></message>
+    <message><source>开运算 (Open)</source><translation>开运算 (Open)</translation></message>
+    <message><source>闭运算 (Close)</source><translation>闭运算 (Close)</translation></message>
+    <message><source>形态学梯度 (Gradient)</source><translation>形态学梯度 (Gradient)</translation></message>
+    <message><source>白顶帽 (Top-Hat)</source><translation>白顶帽 (Top-Hat)</translation></message>
+    <message><source>黑帽 (Black-Hat)</source><translation>黑帽 (Black-Hat)</translation></message>
+    <message><source>形态学结构元素几何形状</source><translation>形态学结构元素几何形状</translation></message>
+    <message><source>椭圆 (Ellipse)</source><translation>椭圆 (Ellipse)</translation></message>
+    <message><source>矩形 (Rect)</source><translation>矩形 (Rect)</translation></message>
+    <message><source>十字 (Cross)</source><translation>十字 (Cross)</translation></message>
+    <message><source>奇数核宽度（3~61 px）</source><translation>奇数核宽度（3~61 px）</translation></message>
+    <message><source>连续执行次数</source><translation>连续执行次数</translation></message>
+    <message><source>频域传递函数类型</source><translation>频域传递函数类型</translation></message>
+    <message><source>低通</source><translation>低通</translation></message>
+    <message><source>带通</source><translation>带通</translation></message>
+    <message><source>带阻</source><translation>带阻</translation></message>
+    <message><source>仅陷波</source><translation>仅陷波</translation></message>
+    <message><source>频域过渡函数形状</source><translation>频域过渡函数形状</translation></message>
+    <message><source>巴特沃斯</source><translation>巴特沃斯</translation></message>
+    <message><source>理想</source><translation>理想</translation></message>
+    <message><source>相对半对角线半径</source><translation>相对半对角线半径</translation></message>
+    <message><source>带通/带阻上界</source><translation>带通/带阻上界</translation></message>
+    <message><source>过渡陡峭度</source><translation>过渡陡峭度</translation></message>
+    <message><source>保持图像平均亮度</source><translation>保持图像平均亮度</translation></message>
+    <message><source>Richardson-Lucy 适合泊松/量子噪声；Wiener 与 Tikhonov 频域一步复原速度快</source><translation>Richardson-Lucy 适合泊松/量子噪声；Wiener 与 Tikhonov 频域一步复原速度快</translation></message>
+    <message><source>Richardson-Lucy 迭代（ITK）</source><translation>Richardson-Lucy 迭代（ITK）</translation></message>
+    <message><source>Wiener 维纳反卷积（ITK）</source><translation>Wiener 维纳反卷积（ITK）</translation></message>
+    <message><source>Tikhonov 正则反卷积（ITK）</source><translation>Tikhonov 正则反卷积（ITK）</translation></message>
+    <message><source>选择物理点扩散函数模型或加载外部标定 PSF 图</source><translation>选择物理点扩散函数模型或加载外部标定 PSF 图</translation></message>
+    <message><source>高斯焦点模糊</source><translation>高斯焦点模糊</translation></message>
+    <message><source>圆盘散焦模糊</source><translation>圆盘散焦模糊</translation></message>
+    <message><source>高斯焦点模糊标准差</source><translation>高斯焦点模糊标准差</translation></message>
+    <message><source>线性运动模糊像素长度</source><translation>线性运动模糊像素长度</translation></message>
+    <message><source>运动方向角度（°）</source><translation>运动方向角度（°）</translation></message>
+    <message><source>散焦圆盘半径</source><translation>散焦圆盘半径</translation></message>
+    <message><source>仅 Richardson-Lucy 模式有效</source><translation>仅 Richardson-Lucy 模式有效</translation></message>
+    <message><source>Wiener 噪声方差或 Tikhonov 正则化 λ</source><translation>Wiener 噪声方差或 Tikhonov 正则化 λ</translation></message>
+    <message><source>仅“外部 PSF 图像”模式有效</source><translation>仅“外部 PSF 图像”模式有效</translation></message>
 </context>
 </TS>

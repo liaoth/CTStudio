@@ -86,7 +86,7 @@ void SettingsDialog::buildAppearancePage() {
     languageCombo_ = new QComboBox(this);
     languageCombo_->setObjectName(QStringLiteral("SettingsLanguageCombo"));
     languageCombo_->setFixedWidth(200);
-    languageCombo_->addItem(QStringLiteral("中文 (简体)"), QStringLiteral("zh_CN"));
+    languageCombo_->addItem(ct::i18n::tr("Chinese (Simplified)"), QStringLiteral("zh_CN"));
     languageCombo_->addItem(QStringLiteral("English (US)"), QStringLiteral("en_US"));
     displayCard.addRow(
         QCoreApplication::translate("CtStudio", "Display Language"),
@@ -375,28 +375,27 @@ void SettingsDialog::buildNotificationsPage() {
             "CtStudio",
             "Manage Windows system warning notifications and alert sounds; critical errors always appear in-app."),
         QStringLiteral("settings"));
-    CardBuilder notifyCard(notifications, QStringLiteral("Windows 系统通知"), this);
-    notificationsCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    notifyCard.addRow(QStringLiteral("显示错误与警告系统通知"),
-                      QStringLiteral("发生文件读取、布局恢复等实际错误时推送桌面通知"),
+    CardBuilder notifyCard(notifications, ct::i18n::tr("Windows System Notifications"), this);
+    notificationsCheck_ = new QCheckBox(ct::i18n::tr("Enable"), this);
+    notifyCard.addRow(ct::i18n::tr("Show system notifications for errors and warnings"),
+                      ct::i18n::tr("Push desktop notifications when file I/O, layout restoration, or runtime errors occur"),
                       notificationsCheck_);
-    soundCheck_ = new QCheckBox(QStringLiteral("启用"), this);
-    notifyCard.addRow(QStringLiteral("通知提示音"),
-                      QStringLiteral("弹出桌面通知时播放系统提示音"), soundCheck_);
-    auto *testButton = new QPushButton(QStringLiteral("发送测试通知"), this);
+    soundCheck_ = new QCheckBox(ct::i18n::tr("Enable"), this);
+    notifyCard.addRow(ct::i18n::tr("Notification sound"),
+                      ct::i18n::tr("Play a system alert sound when showing desktop notifications"), soundCheck_);
+    auto *testButton = new QPushButton(ct::i18n::tr("Send Test Notification"), this);
     testButton->setProperty("variant", QStringLiteral("secondary"));
-    notifyCard.addRow(QStringLiteral("通知通道测试"),
-                      QStringLiteral("验证 Windows 桌面通知服务是否可用"), testButton);
+    notifyCard.addRow(ct::i18n::tr("Notification channel test"),
+                      ct::i18n::tr("Verify whether the Windows desktop notification service is available"), testButton);
     connect(testButton, &QPushButton::clicked, this, [this] {
-        if (!NotificationManager::instance().notify(QStringLiteral("CTStudio 测试通知"),
-                                                   QStringLiteral("系统通知已连接。"), true))
+        if (!NotificationManager::instance().notify(ct::i18n::tr("CTStudio Test Notification"),
+                                                   ct::i18n::tr("System notifications are connected."), true))
             QMessageBox::information(
-                this, QStringLiteral("系统通知不可用"),
-                QStringLiteral("Windows 当前未提供通知；应用内错误提示仍可用。"));
+                this, ct::i18n::tr("System Notifications Unavailable"),
+                ct::i18n::tr("Windows notifications are currently unavailable; in-app error alerts remain active."));
     });
     notifications->addWidget(
-        noteLabel(QStringLiteral(
-                      "双源双探联锁阻断、飞弧告警与采集异常将自动同步推送到告警面板与桌面通知通道。"),
+        noteLabel(ct::i18n::tr("Dual-source/dual-detector interlock trips, flashover alarms, and acquisition faults are automatically forwarded to both the Alarm Panel and desktop notifications."),
                   this));
     notifications->addStretch();
 }
@@ -408,32 +407,32 @@ void SettingsDialog::buildDiagnosticsAndAboutPage() {
             "CtStudio",
             "Configure log filtering and retention, export diagnostic bundles, and view version information."),
         QStringLiteral("text_bullet_list"));
-    CardBuilder logCard(diagnostics, QStringLiteral("日志与诊断"), this);
+    CardBuilder logCard(diagnostics, ct::i18n::tr("Logging & Diagnostics"), this);
     logLevelCombo_ = new QComboBox(this);
     logLevelCombo_->setFixedWidth(200);
-    logLevelCombo_->addItem(QStringLiteral("全部"), static_cast<int>(logging::Level::Trace));
-    logLevelCombo_->addItem(QStringLiteral("信息及以上"), static_cast<int>(logging::Level::Info));
-    logLevelCombo_->addItem(QStringLiteral("警告及以上"), static_cast<int>(logging::Level::Warn));
-    logLevelCombo_->addItem(QStringLiteral("错误"), static_cast<int>(logging::Level::Error));
-    logCard.addRow(QStringLiteral("界面日志级别"),
-                   QStringLiteral("控制底部采集日志面板显示的最低日志等级"), logLevelCombo_);
+    logLevelCombo_->addItem(ct::i18n::tr("All"), static_cast<int>(logging::Level::Trace));
+    logLevelCombo_->addItem(ct::i18n::tr("Info & Above"), static_cast<int>(logging::Level::Info));
+    logLevelCombo_->addItem(ct::i18n::tr("Warning & Above"), static_cast<int>(logging::Level::Warn));
+    logLevelCombo_->addItem(ct::i18n::tr("Error"), static_cast<int>(logging::Level::Error));
+    logCard.addRow(ct::i18n::tr("UI log level"),
+                   ct::i18n::tr("Control the minimum severity displayed in the bottom Acquisition Log panel"), logLevelCombo_);
     retentionCombo_ = new QComboBox(this);
     retentionCombo_->setFixedWidth(200);
     for (int days : {7, 30, 90})
-        retentionCombo_->addItem(QStringLiteral("%1 天").arg(days), days);
-    logCard.addRow(QStringLiteral("日志保留期限"),
-                   QStringLiteral("启动时自动清理超过保留天数的历史滚动日志文件"),
+        retentionCombo_->addItem(ct::i18n::tr("%1 days").arg(days), days);
+    logCard.addRow(ct::i18n::tr("Log retention period"),
+                   ct::i18n::tr("Automatically prune rolled log files older than the retention window on startup"),
                    retentionCombo_);
     logFileLabel_ = noteLabel(QString(), this);
     logFileLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    logCard.addRow(QStringLiteral("当前日志文件"), QString(), logFileLabel_);
+    logCard.addRow(ct::i18n::tr("Current log file"), QString(), logFileLabel_);
     auto *actions = new QWidget(this);
     auto *actionLayout = new QHBoxLayout(actions);
     actionLayout->setContentsMargins(0, 0, 0, 0);
     actionLayout->setSpacing(8);
-    auto *openLog = new QPushButton(QStringLiteral("打开日志目录"), actions);
+    auto *openLog = new QPushButton(ct::i18n::tr("Open Log Folder"), actions);
     openLog->setProperty("variant", QStringLiteral("secondary"));
-    auto *exportButton = new QPushButton(QStringLiteral("导出诊断信息…"), actions);
+    auto *exportButton = new QPushButton(ct::i18n::tr("Export Diagnostic Info..."), actions);
     exportButton->setProperty("variant", QStringLiteral("secondary"));
     actionLayout->addWidget(openLog);
     actionLayout->addWidget(exportButton);
@@ -447,7 +446,7 @@ void SettingsDialog::buildDiagnosticsAndAboutPage() {
     });
     connect(exportButton, &QPushButton::clicked, this, &SettingsDialog::exportDiagnostics);
 
-    CardBuilder aboutCard(diagnostics, QStringLiteral("关于 CTStudio"), this);
+    CardBuilder aboutCard(diagnostics, ct::i18n::tr("About CTStudio"), this);
     auto *brandIcon = new QLabel(this);
     brandIcon->setPixmap(QIcon(QStringLiteral(":/ct/ctstudio.ico")).pixmap(48, 48));
     aboutCard.addFullWidthRow({}, {}, brandIcon);
