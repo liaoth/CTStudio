@@ -1963,6 +1963,10 @@ TEST(CtMigration, Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus)
         const auto prompt = dialog.findChild<QMessageBox *>("SettingsMissingDirectoryPrompt")->text();
         EXPECT_TRUE(prompt.startsWith(QStringLiteral("目录不存在"))) << prompt.toStdString();
         EXPECT_TRUE(prompt.contains(newExportDir));
+        auto *box = dialog.findChild<QMessageBox *>("SettingsMissingDirectoryPrompt");
+        ASSERT_NE(box->button(QMessageBox::Cancel), nullptr);
+        EXPECT_EQ(box->button(QMessageBox::Cancel)->text(), QStringLiteral("取消"));
+        EXPECT_EQ(box->defaultButton(), box->button(QMessageBox::Cancel));
         auto *create = dialog.findChild<QPushButton *>("SettingsDirCreateBtn");
         ASSERT_TRUE(create);
         create->click();

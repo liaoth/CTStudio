@@ -153,7 +153,9 @@ void SettingsDialog::confirmMissingDirectory(QLineEdit *edit, int index, quint64
     auto *keep = box->addButton(QCoreApplication::translate("CtStudio", "Save Path Anyway"), QMessageBox::ActionRole);
     keep->setObjectName(createFailed ? QStringLiteral("SettingsDirKeepAfterFailBtn")
                                     : QStringLiteral("SettingsDirKeepBtn"));
-    box->setDefaultButton(box->addButton(QMessageBox::Cancel));
+    auto *cancel = box->addButton(QMessageBox::Cancel);
+    cancel->setText(QCoreApplication::translate("CtStudio", "Cancel"));
+    box->setDefaultButton(cancel);
     connect(box, &QDialog::finished, this, [this, box, edit, index, request, create, keep] {
         if (request != saveRequest_) return;
         if (create && box->clickedButton() == create) {
