@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,7 +31,10 @@ public:
     bool acknowledgeAlarm(std::uint64_t alarmId, const std::string &actor);
 
     // Called ONLY after actual hardware snapshot confirms fault condition cleared.
-    void markDeviceFaultCleared(const std::string &deviceId);
+    // When maxAlarmSeq is provided, alarms raised or re-triggered after maxAlarmSeq stay active.
+    void markDeviceFaultCleared(const std::string &deviceId,
+                                std::uint64_t maxAlarmSeq = (std::numeric_limits<std::uint64_t>::max)());
+    std::uint64_t currentAlarmSeq() const;
 
     // Clears inactive historical entries ONLY; active alarms remain untouched (T23).
     void clearInactiveHistory();

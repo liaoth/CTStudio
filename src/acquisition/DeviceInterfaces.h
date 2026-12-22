@@ -140,6 +140,11 @@ public:
     virtual bool saveImageProfile(const std::string &, const DetectorImageProfile &) {
         return false;
     }
+    virtual std::optional<DetectorImageMap> resolveImageMap(int width, int height) const {
+        (void)width;
+        (void)height;
+        return std::nullopt;
+    }
 };
 
 using HardwareTriggerCallback = std::function<void(

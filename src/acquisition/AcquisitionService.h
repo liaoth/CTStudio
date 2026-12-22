@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AcquisitionDatabase.h"
 #include "AlarmAuditService.h"
 #include "CalibrationCatalog.h"
 #include "DeviceManager.h"
@@ -76,6 +77,9 @@ public:
     // Synchronous convenience helper for deterministic tests & CLI workflows.
     RunSummary waitForCurrentRun(std::chrono::milliseconds timeout =
                                      std::chrono::milliseconds(30000));
+    RunSummary waitForRun(const std::string &runId,
+                          std::chrono::milliseconds timeout =
+                              std::chrono::milliseconds(30000));
 
     // Pause is ONLY allowed at safe boundaries in AreaStepCT and multi-slice LineCT (Section 7.1).
     CommandResult requestPause();
@@ -97,8 +101,15 @@ public:
     void setSimulatedOffAckDelayForTest(std::chrono::milliseconds delay);
     void setBeforeBeamOnSubmitHookForTest(std::function<void()> hook);
     void setBeforeRunFinalizeHookForTest(std::function<void()> hook);
+    void setBeforeLeaseAcquireHookForTest(std::function<void()> hook);
+    void setBeforeRunIndexWriteHookForTest(std::function<void()> hook);
+    void setBeforeRootSwitchCommitHookForTest(std::function<void()> hook);
     void setStateChangedCallback(std::function<void()> cb);
     AutoExposureSession &autoExposure();
+    RecipeRepository &recipeRepository();
+    const RecipeRepository &recipeRepository() const;
+    RunIndexStore &runIndexStore();
+    const RunIndexStore &runIndexStore() const;
 
 private:
     CommandResult startRunImpl(const ScanRecipe &, std::string *, bool live, CaptureOptions output = {});

@@ -191,6 +191,9 @@ public:
     void setEmergencyAbortHook(std::function<void(const ErrorInfo &)> hook);
     void setAbortActiveRunHook(std::function<void(const std::string &)> hook);
     void setSwitchDelayForTestMs(int delayMs);
+    void setEmergencyStopAfterLatchHookForTest(std::function<void()> hook);
+    void setResetBeforeWaitHookForTest(std::function<void()> hook);
+    void setResetBeforeCommitHookForTest(std::function<void()> hook);
     void forceSystemStateForCoordinator(SystemState state, std::uint64_t leaseId = 0);
     // P0-4: Shutdown gate blocks any new hazardous leases/beam/motion starts during application exit.
     void setShutdownGate(bool active) noexcept;

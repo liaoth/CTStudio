@@ -1,3 +1,4 @@
+#include "AcquisitionDatabase.h"
 #include "RunStore.h"
 
 #include <QCryptographicHash>
@@ -74,15 +75,6 @@ QJsonObject correctionJson(const CorrectionState &c) {
         {QStringLiteral("hardwareDefect"), c.hardwareDefect},
         {QStringLiteral("hostDarkSubtracted"), c.hostDarkSubtracted},
         {QStringLiteral("hostGainNormalized"), c.hostGainNormalized}};
-}
-
-const char *triggerModeName(TriggerMode mode) noexcept {
-    switch (mode) {
-    case TriggerMode::FreeRunning: return "FreeRunning";
-    case TriggerMode::SoftwareHandshake: return "SoftwareHandshake";
-    case TriggerMode::ExternalHardware: return "ExternalHardware";
-    }
-    return "FreeRunning";
 }
 
 bool isSafeRelativeFileName(const QString &name) {
@@ -436,60 +428,9 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
     };
 
     // R12: Complete versioned recipe.json serialization covering all active scan fields
-    QJsonArray explicitAnglesArr;
-    for (double a : frozenRecipe.explicitAnglesDeg) explicitAnglesArr.append(a);
-    QJsonArray slicePosArr;
-    for (double z : frozenRecipe.slicePositionsMm) slicePosArr.append(z);
-    QJsonObject lineTrajObj{
-        {QStringLiteral("trajectoryVersion"),
-         QString::fromStdString(frozenRecipe.lineTrajectory.trajectoryVersion)},
-        {QStringLiteral("szStartMm"), frozenRecipe.lineTrajectory.szStartMm},
-        {QStringLiteral("szEndMm"), frozenRecipe.lineTrajectory.szEndMm},
-        {QStringLiteral("dzStartMm"), frozenRecipe.lineTrajectory.dzStartMm},
-        {QStringLiteral("dzEndMm"), frozenRecipe.lineTrajectory.dzEndMm},
-        {QStringLiteral("validSzStartMm"), frozenRecipe.lineTrajectory.validSzStartMm},
-        {QStringLiteral("validSzEndMm"), frozenRecipe.lineTrajectory.validSzEndMm},
-        {QStringLiteral("velocityMmPerSec"), frozenRecipe.lineTrajectory.velocityMmPerSec},
-        {QStringLiteral("accelerationMmPerSec2"), frozenRecipe.lineTrajectory.accelerationMmPerSec2},
-        {QStringLiteral("maxSyncErrorMm"), frozenRecipe.lineTrajectory.maxSyncErrorMm},
-        {QStringLiteral("triggerPitchMm"), frozenRecipe.lineTrajectory.triggerPitchMm}};
-
-    QJsonObject recipeObj{
-        {QStringLiteral("formatVersion"), 2},
-        {QStringLiteral("recipeId"), QString::fromStdString(frozenRecipe.recipeId)},
-        {QStringLiteral("recipeVersion"), static_cast<qint64>(frozenRecipe.recipeVersion)},
-        {QStringLiteral("approvedBy"), QString::fromStdString(frozenRecipe.approvedBy)},
-        {QStringLiteral("name"), QString::fromStdString(frozenRecipe.name)},
-        {QStringLiteral("pair"), QString::fromLatin1(toString(frozenRecipe.pair))},
-        {QStringLiteral("kind"), QString::fromLatin1(toString(frozenRecipe.kind))},
-        {QStringLiteral("tubeKv"), frozenRecipe.tubeKv},
-        {QStringLiteral("tubeMicroAmp"), frozenRecipe.tubeMicroAmp},
-        {QStringLiteral("focalSpot"), QString::fromLatin1(toString(frozenRecipe.focalSpot))},
-        {QStringLiteral("filterSlot"), frozenRecipe.filterSlot},
-        {QStringLiteral("collimatorHorizMm"), frozenRecipe.collimatorHorizMm},
-        {QStringLiteral("collimatorVertMm"), frozenRecipe.collimatorVertMm},
-        {QStringLiteral("detectorModeId"), frozenRecipe.detectorModeId},
-        {QStringLiteral("rateHz"), frozenRecipe.rateHz},
-        {QStringLiteral("trigger"), QString::fromLatin1(triggerModeName(frozenRecipe.trigger))},
-        {QStringLiteral("frameCount"), static_cast<qint64>(frozenRecipe.frameCount)},
-        {QStringLiteral("averageFrames"), static_cast<qint64>(frozenRecipe.averageFrames)},
-        {QStringLiteral("savePreviewData"), frozenRecipe.savePreviewData},
-        {QStringLiteral("lineTrajectory"), lineTrajObj},
-        {QStringLiteral("objectSamplePitchMm"), frozenRecipe.objectSamplePitchMm},
-        {QStringLiteral("stitchReverseDirection"), frozenRecipe.stitchReverseDirection},
-        {QStringLiteral("startAngleDeg"), frozenRecipe.startAngleDeg},
-        {QStringLiteral("scanSpanDeg"), frozenRecipe.scanSpanDeg},
-        {QStringLiteral("projectionCount"), static_cast<qint64>(frozenRecipe.projectionCount)},
-        {QStringLiteral("rotationDirection"), frozenRecipe.rotationDirection},
-        {QStringLiteral("framesPerProjection"), static_cast<qint64>(frozenRecipe.framesPerProjection)},
-        {QStringLiteral("settleTimeMs"), frozenRecipe.settleTimeMs},
-        {QStringLiteral("discardFrames"), static_cast<qint64>(frozenRecipe.discardFrames)},
-        {QStringLiteral("detectorOffsetXMm"), frozenRecipe.detectorOffsetXMm},
-        {QStringLiteral("keepXRayOnBetweenSteps"), frozenRecipe.keepXRayOnBetweenSteps},
-        {QStringLiteral("continuousAngularVelDegPerSec"), frozenRecipe.continuousAngularVelDegPerSec},
-        {QStringLiteral("explicitAnglesDeg"), explicitAnglesArr},
-        {QStringLiteral("slicePositionsMm"), slicePosArr},
-        {QStringLiteral("linesPerAngle"), static_cast<qint64>(frozenRecipe.linesPerAngle)}};
+    // (including universal areaRoi, prePositioning, and scanPattern via canonical serializer).
+    QJsonObject recipeObj = recipeToJson(frozenRecipe, /*includeFormatVersion=*/true);
+    recipeObj.remove(QStringLiteral("projectRoot"));
 
     QJsonObject devicesObj{
         {QStringLiteral("formatVersion"), 1},
@@ -906,7 +847,8 @@ void RunStore::injectWriteFailure(bool fail) {
 }
 
 std::vector<RunSummary> RunStore::inspectAndRecoverProject(
-    const std::filesystem::path &projectRoot) {
+    const std::filesystem::path &projectRoot,
+    const std::string &excludeActiveRunId) {
     std::vector<RunSummary> results;
     const auto runsDir = projectRoot / "runs";
     std::error_code ec;
@@ -914,6 +856,10 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
 
     for (const auto &entry : std::filesystem::directory_iterator(runsDir, ec)) {
         if (!entry.is_directory()) continue;
+        if (!excludeActiveRunId.empty() &&
+            entry.path().filename().string() == excludeActiveRunId) {
+            continue;
+        }
         const auto manifestPath = entry.path() / "manifest.json";
         QFile mf(QString::fromStdWString(manifestPath.wstring()));
         if (!mf.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
@@ -934,23 +880,26 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
         // R05: Verify config snapshot SHAs, every committed chunk SHA-256,
         // safe filename containment, and index file existence + sample count!
         std::vector<std::string> integrityErrors;
-        auto checkSnapshot = [&](const char *fileName, const QString &shaKey) {
+        auto checkSnapshot = [&](const char *fileName, const QString &shaKey) -> bool {
             const std::string expected = obj.value(shaKey).toString().toStdString();
-            if (expected.empty()) return;
+            if (expected.empty()) return false;
             const auto p = entry.path() / fileName;
             if (!std::filesystem::exists(p, ec)) {
                 integrityErrors.push_back(std::string("缺少配置快照 ") + fileName);
-                return;
+                return false;
             }
             const std::string actual = sha256File(p);
             if (actual.empty() || actual != expected) {
                 integrityErrors.push_back(std::string("配置快照校验不匹配 ") + fileName);
+                return false;
             }
+            return true;
         };
-        checkSnapshot("recipe.json", QStringLiteral("recipeSha256"));
-        checkSnapshot("devices.json", QStringLiteral("devicesSha256"));
-        checkSnapshot("geometry.json", QStringLiteral("geometrySha256"));
-        checkSnapshot("calibration.json", QStringLiteral("calibrationSha256"));
+        const bool recipeSnapshotValid =
+            checkSnapshot("recipe.json", QStringLiteral("recipeSha256"));
+        (void)checkSnapshot("devices.json", QStringLiteral("devicesSha256"));
+        (void)checkSnapshot("geometry.json", QStringLiteral("geometrySha256"));
+        (void)checkSnapshot("calibration.json", QStringLiteral("calibrationSha256"));
         if(obj.value("sessionType").toString()=="AutoExposure") {
             if(obj.value("autoExposureReportSha256").toString().isEmpty()||obj.value("autoExposureContextSha256").toString().isEmpty())
                 integrityErrors.push_back("AEOS 报告或上下文摘要缺失");
@@ -1000,6 +949,31 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
         RunSummary sum;
         sum.runId = obj.value(QStringLiteral("runId")).toString().toStdString();
         sum.recipeName = obj.value(QStringLiteral("recipeName")).toString().toStdString();
+        if (recipeSnapshotValid) {
+            QFile rf(QString::fromStdWString((entry.path() / "recipe.json").wstring()));
+            if (rf.open(QIODevice::ReadOnly)) {
+                const auto rdoc = QJsonDocument::fromJson(rf.readAll());
+                if (rdoc.isObject()) {
+                    const auto robj = rdoc.object();
+                    ScanRecipe parsedRecipe;
+                    if (recipeFromJson(robj, &parsedRecipe, nullptr, false)) {
+                        sum.recipeId = parsedRecipe.recipeId;
+                        sum.recipeVersion = parsedRecipe.recipeVersion;
+                        if (sum.recipeName.empty()) sum.recipeName = parsedRecipe.name;
+                    } else {
+                        const auto idVal = robj.value(QStringLiteral("recipeId"));
+                        if (idVal.isString()) sum.recipeId = idVal.toString().toStdString();
+                        const auto verVal = robj.value(QStringLiteral("recipeVersion"));
+                        if (verVal.isDouble()) {
+                            const double vd = verVal.toDouble();
+                            if (std::isfinite(vd) && vd >= 0.0 && std::floor(vd) == vd) {
+                                sum.recipeVersion = static_cast<std::uint32_t>(vd);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         PairId parsedPair = PairId::P300_AREA;
         if (parsePairString(obj.value(QStringLiteral("pair")).toString(), &parsedPair)) {
             sum.pair = parsedPair;

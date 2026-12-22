@@ -394,6 +394,13 @@ bool VarexD4343Adapter::saveImageProfile(const std::string &key,const DetectorIm
     return true;
 }
 
+std::optional<DetectorImageMap> VarexD4343Adapter::resolveImageMap(int width, int height) const {
+    std::lock_guard lock(impl_->mutex);
+    if (!impl_->image.loaded || width <= 0 || height <= 0) return std::nullopt;
+    const auto map = impl_->image.profile.resolve(width, height);
+    return map.valid() ? std::optional<DetectorImageMap>(map) : std::nullopt;
+}
+
 DetectorSnapshot VarexD4343Adapter::snapshot() const {
     auto det = impl_->currentDetector();
     const auto raw = det->snapshot();

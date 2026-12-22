@@ -95,7 +95,8 @@ public:
     // Marks unfinished runs as Interrupted without deleting diagnostic `.part` files
     // and never promotes half-written tail chunks into committed manifests.
     static std::vector<RunSummary> inspectAndRecoverProject(
-        const std::filesystem::path &projectRoot);
+        const std::filesystem::path &projectRoot,
+        const std::string &excludeActiveRunId = {});
 
 private:
     struct Impl;

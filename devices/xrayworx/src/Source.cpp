@@ -206,6 +206,25 @@ struct Source::Impl {
         publish(Event{EventKind::Error, current.state, current.maintenance, std::move(res)});
     }
 
+    void normalizeTelemetryFreshness() {
+        const auto now = Clock::now();
+        if (current.telemetry.fresh) {
+            // N5: Honor backend's actual fresh timestamp rather than blindly stamping now,
+            // so a ComBackend grace carryover can NEVER extend lastFreshMono past staleThreshold.
+            if (current.telemetry.updatedAtMono != Clock::time_point{}) {
+                lastFreshMono = current.telemetry.updatedAtMono;
+            } else {
+                lastFreshMono = now;
+                current.telemetry.updatedAtMono = lastFreshMono;
+            }
+        }
+        if (staleThreshold.count() > 0 && lastFreshMono != Clock::time_point{} &&
+            (now - lastFreshMono) > staleThreshold) {
+            current.telemetry.fresh = false;
+            current.telemetry.xrayActualOn = std::nullopt;
+        }
+    }
+
     void observeTelemetryTransitions() {
         const auto &t = current.telemetry;
         const bool newFlashover =
@@ -305,21 +324,7 @@ struct Source::Impl {
             return;
         }
         consecutivePollErrors = 0;
-        if (current.telemetry.fresh) {
-            // N5: Honor backend's actual fresh timestamp rather than blindly stamping Clock::now(),
-            // so a ComBackend grace carryover can NEVER extend lastFreshMono past staleThreshold.
-            if (current.telemetry.updatedAtMono != Clock::time_point{}) {
-                lastFreshMono = current.telemetry.updatedAtMono;
-            } else {
-                lastFreshMono = Clock::now();
-                current.telemetry.updatedAtMono = lastFreshMono;
-            }
-        }
-        if (staleThreshold.count() > 0 && lastFreshMono != Clock::time_point{} &&
-            (Clock::now() - lastFreshMono) > staleThreshold) {
-            current.telemetry.fresh = false;
-            current.telemetry.xrayActualOn = std::nullopt;
-        }
+        normalizeTelemetryFreshness();
 
         observeTelemetryTransitions();
 
@@ -617,6 +622,8 @@ std::future<Result> Source::query() {
             p->enterFault(res);
             return res;
         }
+        p->consecutivePollErrors = 0;
+        p->normalizeTelemetryFreshness();
         p->observeTelemetryTransitions();
         return Result::success();
     });

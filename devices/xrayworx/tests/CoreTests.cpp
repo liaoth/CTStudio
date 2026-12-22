@@ -2,9 +2,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -243,6 +245,13 @@ void testCancelMaintenanceFallbackAndStaleCarryover() {
         std::atomic<bool> xrayOn{false};
         std::atomic<bool> freezeTimestamp{false};
         std::chrono::steady_clock::time_point frozenAt = std::chrono::steady_clock::now();
+        std::mutex gateMutex;
+        std::condition_variable gateCv;
+        bool holdPollEntry = false;
+        bool holdPollExit = false;
+        bool waitingAtEntry = false;
+        bool waitingAtExit = false;
+        int passThroughPolls = 0;
 
         xrayworx::Result connect(const xrayworx::ConnectionOptions &,
                                  xrayworx::DeviceInfo &info,
@@ -270,6 +279,25 @@ void testCancelMaintenanceFallbackAndStaleCarryover() {
         xrayworx::Result poll(xrayworx::DeviceInfo &,
                               xrayworx::Telemetry &t,
                               xrayworx::MaintenanceProgress &m) override {
+            bool bypassExitHold = false;
+            {
+                std::unique_lock<std::mutex> lk(gateMutex);
+                if (passThroughPolls > 0) {
+                    --passThroughPolls;
+                    bypassExitHold = true;
+                } else if (holdPollEntry) {
+                    waitingAtEntry = true;
+                    gateCv.notify_all();
+                    gateCv.wait_for(lk, std::chrono::seconds(5), [&]() {
+                        return !holdPollEntry || passThroughPolls > 0;
+                    });
+                    waitingAtEntry = false;
+                    if (passThroughPolls > 0) {
+                        --passThroughPolls;
+                        bypassExitHold = true;
+                    }
+                }
+            }
             t.fresh = true;
             t.updatedAtMono = freezeTimestamp.load() ? frozenAt : std::chrono::steady_clock::now();
             t.tubeState = inMaint.load() ? xrayworx::TubeState::ProcessingAutoFunc : xrayworx::TubeState::Operational;
@@ -277,6 +305,17 @@ void testCancelMaintenanceFallbackAndStaleCarryover() {
             t.xrayReady = true;
             t.interlockOk = true;
             m.active = inMaint.load();
+            if (!bypassExitHold) {
+                std::unique_lock<std::mutex> lk(gateMutex);
+                if (holdPollExit) {
+                    waitingAtExit = true;
+                    gateCv.notify_all();
+                    gateCv.wait_for(lk, std::chrono::seconds(5), [&]() {
+                        return !holdPollExit;
+                    });
+                    waitingAtExit = false;
+                }
+            }
             return xrayworx::Result::success();
         }
         xrayworx::Result setParameters(const xrayworx::DemandParameters &, xrayworx::Telemetry &) override {
@@ -346,14 +385,90 @@ void testCancelMaintenanceFallbackAndStaleCarryover() {
     EXPECT(!maintRes);
     EXPECT(static_cast<bool>(src.resetFault().get()));
 
-    // N5: Carried-over fresh=true with an old updatedAtMono MUST expire after staleThreshold
+    // N5: Carried-over fresh=true with an old updatedAtMono MUST expire inside query() ITSELF
+    // before publish() / future settlement, WITHOUT relying on the subsequent periodic tick().
+    // Deterministically hold the post-query tick() at poll() entry via barrier to prove this!
+    struct GateGuard {
+        CustomBackend *b;
+        ~GateGuard() {
+            if (!b) return;
+            {
+                std::lock_guard<std::mutex> lk(b->gateMutex);
+                b->holdPollEntry = false;
+                b->holdPollExit = false;
+                b->passThroughPolls = 0;
+            }
+            b->gateCv.notify_all();
+        }
+    } gateGuard{backend};
+
+    // 1) Pause a healthy periodic tick() at poll() exit (it already stamped a fresh timestamp).
+    {
+        std::unique_lock<std::mutex> lk(backend->gateMutex);
+        backend->holdPollExit = true;
+        EXPECT(backend->gateCv.wait_for(lk, std::chrono::seconds(5),
+                                        [&]() { return backend->waitingAtExit; }));
+    }
+    // 2) While paused, freeze timestamp to 200 ms ago (> 80 ms staleThreshold), queue query(),
+    //    allow ONLY query()'s poll() to pass through, and hold the subsequent tick() at poll() entry!
     backend->frozenAt = std::chrono::steady_clock::now() - std::chrono::milliseconds(200);
     backend->freezeTimestamp.store(true);
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    (void)src.query().get();
+    auto staleQueryFut = src.query();
+    {
+        std::lock_guard<std::mutex> lk(backend->gateMutex);
+        backend->passThroughPolls = 1;
+        backend->holdPollEntry = true;
+        backend->holdPollExit = false;
+    }
+    backend->gateCv.notify_all();
+    EXPECT(static_cast<bool>(staleQueryFut.get()));
+    // Wait until post-query tick() is deterministically blocked at poll() entry (never completed).
+    {
+        std::unique_lock<std::mutex> lk(backend->gateMutex);
+        EXPECT(backend->gateCv.wait_for(lk, std::chrono::seconds(5),
+                                        [&]() { return backend->waitingAtEntry; }));
+    }
     const auto staleSnap = src.snapshot();
     EXPECT(!staleSnap.telemetry.fresh);
+    EXPECT(!staleSnap.telemetry.xrayActualOn.has_value());
+
+    // 3) Now verify recovery with a valid fresh timestamp inside query() itself before next tick()!
+    //    First let the currently entry-held tick() finish its stale poll and pause at poll() exit.
+    {
+        std::unique_lock<std::mutex> lk(backend->gateMutex);
+        backend->holdPollExit = true;
+        backend->holdPollEntry = false;
+        backend->gateCv.notify_all();
+        EXPECT(backend->gateCv.wait_for(lk, std::chrono::seconds(5),
+                                        [&]() { return backend->waitingAtExit; }));
+    }
     backend->freezeTimestamp.store(false);
+    auto freshQueryFut = src.query();
+    {
+        std::lock_guard<std::mutex> lk(backend->gateMutex);
+        backend->passThroughPolls = 1;
+        backend->holdPollEntry = true;
+        backend->holdPollExit = false;
+    }
+    backend->gateCv.notify_all();
+    EXPECT(static_cast<bool>(freshQueryFut.get()));
+    {
+        std::unique_lock<std::mutex> lk(backend->gateMutex);
+        EXPECT(backend->gateCv.wait_for(lk, std::chrono::seconds(5),
+                                        [&]() { return backend->waitingAtEntry; }));
+    }
+    const auto recoveredSnap = src.snapshot();
+    EXPECT(recoveredSnap.telemetry.fresh);
+    EXPECT(recoveredSnap.telemetry.xrayActualOn.has_value());
+    EXPECT(recoveredSnap.telemetry.confirmedXRayOff());
+
+    // Release gate before disconnect()
+    {
+        std::lock_guard<std::mutex> lk(backend->gateMutex);
+        backend->holdPollEntry = false;
+        backend->holdPollExit = false;
+    }
+    backend->gateCv.notify_all();
     EXPECT(static_cast<bool>(src.disconnect().get()));
 }
 

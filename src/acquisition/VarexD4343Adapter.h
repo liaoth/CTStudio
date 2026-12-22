@@ -82,6 +82,7 @@ public:
     void setImageFolder(std::wstring folder);
     DetectorImageSource imageSource() const;
     bool saveImageProfile(const std::string &key,const DetectorImageProfile &profile) override;
+    std::optional<DetectorImageMap> resolveImageMap(int width, int height) const override;
     D4343AdapterOptions options() const;
     CommandResult updateOptions(const D4343AdapterOptions &options);
     static D4343DiagnosticReport diagnoseOptions(const D4343AdapterOptions &options);

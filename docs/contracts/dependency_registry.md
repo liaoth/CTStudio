@@ -32,7 +32,7 @@ AEOS 核心/会话/档案工具沿用 Qt6::Core 与设备适配，未新增第�
 
 | 依赖 | 固定方式/许可来源 | 交付要求 |
 | --- | --- | --- |
-| Qt6 Widgets/Core/Gui/Svg（测试附加 Test） | 外部安装，支持范围由CMake声明；实际验收Qt6.11（`Qt6::Test` 仅在 `BUILD_TESTING=ON` 时用于测试目标，如 `CtMigrationTest`） | QWindowKit需要匹配private headers；使用者核对所用Qt许可和部署插件 |
+| Qt6 Widgets/Core/Gui/Svg/Sql（测试附加 Test） | 外部安装，支持范围由CMake声明；实际验收Qt6.11（`Qt6::Sql` 仅以 `PRIVATE` 链接于无 Widget 的 `ct_acquisition_core` 并部署 `Qt6Sql.dll` + `sqldrivers/qsqlite.dll`；`Qt6::Test` 仅在 `BUILD_TESTING=ON` 时用于测试目标，如 `CtMigrationTest`） | QWindowKit需要匹配private headers；使用者核对所用Qt许可和部署插件 |
 | ADS 5.1.1 | 根CMake URL + SHA256；LGPL-2.1，上游LICENSE | 保持共享库及所用版本许可/重链接条件，`install()` 打包 `share/licenses/QtAdvancedDockingSystem/`（LICENSE + gnu-lgpl-v2.1.md） |
 | SARibbon 2.9.7 | 固定Git提交；MIT | `install()` 打包 `share/licenses/SARibbon/LICENSE` |
 | QWindowKit 1.5.1修复提交 | 固定Git提交；Apache-2.0 | 不回退已确认的Qt6.10+原生子窗口修复；`install()` 打包 `share/licenses/QWindowKit/LICENSE` |
