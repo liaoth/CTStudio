@@ -1692,8 +1692,8 @@ TEST(CtMigration, DiagnosticBundleRedactsNestedSecretsAndAuthorization) {
     opts.outputZipPath = std::filesystem::path(tmp.path().toStdWString()) / L"test.zip";
     opts.includeRegisteredProviders = false;
     opts.extraAttachments = {{"sample.json",
-        R"({"message":"Authorization: Bearer FAKE_REVIEW_MARKER","pin":12345,"items":[{"passwordHash":"FAKE_HASH_MARKER","token":"FAKE_TOKEN_MARKER","api_key":"FAKE_KEY"}],"ok":true})", true},
-        {"sample.txt", "Authorization: Bearer FAKE_HEADER\nPIN=FAKE_PIN\npassword_hash=FAKE_HASH", true}};
+        R"({"message":"Authorization: Bearer FAKE_REVIEW_MARKER","pin":12345,"spin":17,"userPin":"FAKE_VALUE","userpin":"FAKE_USER_PIN","items":[{"passwordHash":"FAKE_HASH_MARKER","token":"FAKE_TOKEN_MARKER","api_key":"FAKE_KEY"}],"ok":true})", true},
+        {"sample.txt", "Authorization: Bearer FAKE_HEADER\nPIN=FAKE_PIN\nspin=19\nUSERPIN=FAKE_USER_PIN\npassword_hash=FAKE_HASH", true}};
     ASSERT_TRUE(ct::diag::exportDiagnosticBundle(opts).ok);
     QStringList entries;
     QByteArray content;
@@ -1701,10 +1701,12 @@ TEST(CtMigration, DiagnosticBundleRedactsNestedSecretsAndAuthorization) {
     const auto object = QJsonDocument::fromJson(content).object();
     EXPECT_TRUE(object["ok"].toBool());
     EXPECT_EQ(object["pin"].toString(), "<REDACTED>");
+    EXPECT_EQ(object["spin"].toInt(), 17);
     EXPECT_FALSE(content.contains("FAKE_"));
     ASSERT_TRUE(ct::diag::inspectZipArchive(opts.outputZipPath, &entries, "sample.txt", &content));
     EXPECT_FALSE(content.contains("FAKE_"));
     EXPECT_TRUE(content.contains("<REDACTED>"));
+    EXPECT_TRUE(content.contains("spin=19"));
 }
 
 TEST(CtMigration, DiagnosticBundleRejectsImagesAndBinaryAttachments) {
@@ -1958,6 +1960,9 @@ TEST(CtMigration, Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus)
         ASSERT_TRUE(QTest::qWaitFor([&] {
             return dialog.findChild<QMessageBox *>("SettingsMissingDirectoryPrompt") != nullptr;
         }, 5000));
+        const auto prompt = dialog.findChild<QMessageBox *>("SettingsMissingDirectoryPrompt")->text();
+        EXPECT_TRUE(prompt.startsWith(QStringLiteral("目录不存在"))) << prompt.toStdString();
+        EXPECT_TRUE(prompt.contains(newExportDir));
         auto *create = dialog.findChild<QPushButton *>("SettingsDirCreateBtn");
         ASSERT_TRUE(create);
         create->click();

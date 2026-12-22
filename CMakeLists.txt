@@ -316,6 +316,7 @@ add_library(ct_acquisition_core STATIC
     src/acquisition/AcquisitionDatabase.h
     src/acquisition/RunStore.cpp
     src/acquisition/RunWriteLease.h
+    src/acquisition/RunRecoveryChecks.h
     src/acquisition/RunStore.h
     src/acquisition/DeviceManagerInternal.h
     src/acquisition/DeviceManager.cpp

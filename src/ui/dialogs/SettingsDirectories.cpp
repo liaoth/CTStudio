@@ -144,7 +144,7 @@ void SettingsDialog::confirmMissingDirectory(QLineEdit *edit, int index, quint64
     box->setTextFormat(Qt::PlainText);
     box->setText((createFailed
         ? QCoreApplication::translate("CtStudio", "Could not create directory: %1\n\nSave the path anyway or cancel?")
-        : QCoreApplication::translate("CtStudio", "Directory does not exist: %1\n\nChoose whether to create it now, save the path anyway, or cancel?")).arg(path));
+        : QCoreApplication::translate("CtStudio", "Directory does not exist: %1\n\nChoose whether to create it now, save the path anyway, or cancel.")).arg(path));
     QPushButton *create = nullptr;
     if (!createFailed) {
         create = box->addButton(QCoreApplication::translate("CtStudio", "Create && Save"), QMessageBox::AcceptRole);

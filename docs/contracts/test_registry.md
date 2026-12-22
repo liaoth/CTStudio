@@ -265,3 +265,12 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 | CtMigrationTest | CtMigration.DiagnosticBundleRedactsNestedSecretsAndAuthorization | ZIP 解包验证嵌套敏感键、数值 PIN、授权头和纯文本 |
 | CtMigrationTest | CtMigration.DiagnosticBundleRejectsImagesAndBinaryAttachments | 验证图像扩展名、无效 JSON、二进制及关闭脱敏的附件被拒，合法 JSON 和警告记录保留 |
 | CtMigrationTest | CtMigration.DirectoryProbeDoesNotBlockOrCommitStaleResults | 模拟慢目录，检查未编辑路径跳过、后台执行、过期结果和取消。原分级校验用例继续检查三种选择 |
+
+### PR #18 复审补充
+
+- varex.core 的 event stream reports acquisition errors 保留零等待消费，要求先收到 Faulted 状态，再收到且仅收到一次 FrameLost。
+- CtAcquisition.Varex4343FullIntegrationAndDiagnostics 保持原轮询上限，偏置及增益校准均在观察到结束后同步维护租约，继续严格检查 Completed 和 Idle。
+- CtAcquisition.RunCreationFailureReleasesLeaseBeforeStoreDestruction 模拟清单和首个索引初始化失败。检查对象存活期间的租约释放、临时文件保留、中断恢复与同一实例重试。
+- CtMigration.Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus 核对中文提示和实际路径。CtMigration.DiagnosticBundleRedactsNestedSecretsAndAuthorization 检查保留普通 spin 参数并遮盖 PIN 和 userPin。
+- varex.core 模拟 Windows 对暂存目录的短暂占用，以及导出期间其他进程创建目标目录。检查只调用一次后端、发布文件完整、同名目标不被覆盖。
+- CtAcquisition.Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafety 在模拟活动源断开后等待安全监控锁存 FaultLocked，验证重连无法清除锁存，显式复位成功后再测试紧急命令优先级。

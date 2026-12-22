@@ -1,3 +1,4 @@
+#include "acquisition/RunWriteLease.h"
 #include "CtAcquisitionTestHarness.h"
 
 namespace {
@@ -1519,6 +1520,40 @@ TEST(CtAcquisition, T18_DiskWriteFailureFailsRunAndDuplicateRunIdRejected) {
 // ============================================================================
 // T19: Crash / Power-Loss Recovery Marks Interrupted & Preserves Tail .part
 // ============================================================================
+TEST(CtAcquisition, RunCreationFailureReleasesLeaseBeforeStoreDestruction) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const auto root = std::filesystem::path(temp.path().toStdWString());
+    RunStore store;
+    ScanRecipe recipe;
+    recipe.kind = ScanKind::AreaDR;
+    recipe.pair = PairId::P300_AREA;
+    for (auto stage : {RunStore::CreateFailure::Manifest, RunStore::CreateFailure::FirstIndex}) {
+        const bool manifest = stage == RunStore::CreateFailure::Manifest;
+        const auto id = manifest ? "bad-manifest" : "bad-index";
+        const auto directory = root / "runs" / id;
+        store.injectCreateFailureForTest(stage);
+        const auto error = store.createRun(root, id, recipe, {}, 1);
+        ASSERT_EQ(error.category, ErrorCategory::Storage);
+        EXPECT_EQ(error.operation, manifest ? "initManifest" : "openPartFiles");
+        EXPECT_TRUE(store.currentRunDirectory().empty());
+        EXPECT_FALSE(ct::acq::detail::RunWriteLease::isLive(directory));
+        const auto rows = RunStore::inspectAndRecoverProject(root);
+        if (manifest) {
+            EXPECT_TRUE(rows.empty());
+        } else {
+            ASSERT_EQ(rows.size(), 1u);
+            EXPECT_EQ(rows.front().runId, id);
+            EXPECT_EQ(rows.front().state, RunState::Interrupted);
+            EXPECT_TRUE(std::filesystem::exists(directory / "data" / "chunk-000001.bin.part"));
+        }
+    }
+    ASSERT_TRUE(store.createRun(root, "retry", recipe, {}, 0).ok());
+    EXPECT_TRUE(ct::acq::detail::RunWriteLease::isLive(root / "runs" / "retry"));
+    ASSERT_TRUE(store.finalizeCompleted({}).ok());
+    EXPECT_FALSE(ct::acq::detail::RunWriteLease::isLive(root / "runs" / "retry"));
+}
+
 TEST(CtAcquisition, T19_CrashRecoveryMarksInterruptedWithoutPromotingPartFile) {
     QTemporaryDir tempDir;
     const auto projectRoot =

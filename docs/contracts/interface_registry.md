@@ -245,3 +245,8 @@ SettingsStore::remove(moduleId, key) 按原有键段校验删除单项。filterD
 - io::detail::publishRawFile 在目标目录暂存 RAW，通过原生不覆盖重命名发布。已存在的目标和并发发布冲突均返回失败。没有新增第三方依赖。
 - AsyncPanelCommand 捕获设备工作回调异常，以一次失败结果通知 UI，不转发异常原文，不改变设备联锁。设置窗口可注入仅接受路径的 DirectoryProbe，回调在后台执行，不得访问控件。
 - DiagnosticAttachment、sanitizeDiagnosticEntryName 的输入边界见[日志与诊断契约](logging_diagnostics_contract.md)。二进制附件和关闭脱敏的附件会被拒绝。
+
+### PR #18 复审补充
+
+- RunStore::createRun 在初始清单和首对分块文件全部就绪后才接管目录租约。失败时关闭已打开的文件并清除实例路径，磁盘清单和临时文件留给恢复流程。已有活动运行时拒绝重复创建。injectCreateFailureForTest 仅供离线测试，在初始化阶段一次性模拟清单或首个索引打开失败。
+- Varex 的故障状态变化、错误事件与快照在同一个锁范围内发布，维持原有事件顺序和队列容量。校准结束后应先确认设备结束校准，再同步维护租约并检查系统状态。

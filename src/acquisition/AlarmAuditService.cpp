@@ -274,8 +274,9 @@ QString redactMessage(QString s) {
     static const QRegularExpression bearer(
         QStringLiteral(R"(\b(Bearer|Basic)\s+[^\s,"';]+)"), QRegularExpression::CaseInsensitiveOption);
     s.replace(bearer, QStringLiteral("\\1 <REDACTED>"));
+    // Exclude the complete word "spin", retaining PIN suffixes even on all-lowercase keys.
     static const QRegularExpression assignment(
-        QStringLiteral(R"rx(((?:password(?:[_-]?hash)?|passwd|pin|secret|token|api[_-]?key|credential|private[_-]?key|authorization)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,"';]+))rx"),
+        QStringLiteral(R"rx(((?:password(?:[_-]?hash)?|passwd|(?<!\bs)pin|secret|token|api[_-]?key|credential|private[_-]?key|authorization)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,"';]+))rx"),
         QRegularExpression::CaseInsensitiveOption);
     s.replace(assignment, QStringLiteral("\\1<REDACTED>"));
     return s;
@@ -288,8 +289,9 @@ QJsonValue redactValue(const QJsonValue &value) {
         auto object = value.toObject();
         for (auto it = object.begin(); it != object.end(); ++it) {
             auto key = it.key().toLower();
+            const bool isSpin = key == QStringLiteral("spin");
             key.remove('_').remove('-').remove(' ');
-            it.value() = sensitive.match(key).hasMatch()
+            it.value() = (!isSpin && sensitive.match(key).hasMatch())
                 ? QJsonValue(QStringLiteral("<REDACTED>")) : redactValue(it.value());
         }
         return object;
