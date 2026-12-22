@@ -4581,8 +4581,8 @@ Choose No to keep the existing recipe and cancel saving.</translation></message>
     <message><source>Apply %1</source><translation>Apply %1</translation></message>
     <message><source>Apply Current Parameters</source><translation>Apply Current Parameters</translation></message>
     <message><source>Apply Display Preset After:</source><translation>Apply Display Preset After:</translation></message>
-    <message><source>Apply Exposure &amp;
-Step CT Config</source><translation>Apply Exposure &amp;
+    <message><source>Apply Exposure and
+Step CT Config</source><translation>Apply Exposure and
 Step CT Config</translation></message>
     <message><source>Apply FFT Filter</source><translation>Apply FFT Filter</translation></message>
     <message><source>Apply Filter</source><translation>Apply Filter</translation></message>
@@ -4618,7 +4618,7 @@ Re-confirm ROIs after any change.</translation></message>
     <message><source>BPM: %1×%2 · %3 px · %4 bad rows · %5 bad cols (%6)</source><translation>BPM: %1×%2 · %3 px · %4 bad rows · %5 bad cols (%6)</translation></message>
     <message><source>Background fill color of canvas measurement pill labels</source><translation>Background fill color of canvas measurement pill labels</translation></message>
     <message><source>Bad Rows / Columns</source><translation>Bad Rows / Columns</translation></message>
-    <message><source>Bad-Pixel Map &amp; Repair</source><translation>Bad-Pixel Map &amp; Repair</translation></message>
+    <message><source>Bad-Pixel Map and Repair</source><translation>Bad-Pixel Map and Repair</translation></message>
     <message><source>Bad-Pixel Map (BPM): Not loaded</source><translation>Bad-Pixel Map (BPM): Not loaded</translation></message>
     <message><source>Bad-pixel detection canceled or map already updated</source><translation>Bad-pixel detection canceled or map already updated</translation></message>
     <message><source>Bad-pixel detection complete: %1 bad pixels, %2 bad rows, %3 bad cols</source><translation>Bad-pixel detection complete: %1 bad pixels, %2 bad rows, %3 bad cols</translation></message>
@@ -4632,8 +4632,8 @@ Re-confirm ROIs after any change.</translation></message>
     <message><source>Batch recipe complete: %1 / %2 succeeded, written to %3</source><translation>Batch recipe complete: %1 / %2 succeeded, written to %3</translation></message>
     <message><source>Batch recipe execution canceled</source><translation>Batch recipe execution canceled</translation></message>
     <message><source>Beam-Off Reposition
-&amp; Recapture</source><translation>Beam-Off Reposition
-&amp; Recapture</translation></message>
+and Recapture</source><translation>Beam-Off Reposition
+and Recapture</translation></message>
     <message><source>Bright -&gt; Dark Only</source><translation>Bright -&gt; Dark Only</translation></message>
     <message><source>Bright to Dark (Falling)</source><translation>Bright to Dark (Falling)</translation></message>
     <message><source>Butterworth</source><translation>Butterworth</translation></message>
@@ -4672,8 +4672,8 @@ Settings file: %3</translation></message>
     <message><source>Computing multi-frame average in background...</source><translation>Computing multi-frame average in background...</translation></message>
     <message><source>Confirm Both ROIs</source><translation>Confirm Both ROIs</translation></message>
     <message><source>Confirm specimen, geometry
-&amp; setup unchanged</source><translation>Confirm specimen, geometry
-&amp; setup unchanged</translation></message>
+and setup unchanged</source><translation>Confirm specimen, geometry
+and setup unchanged</translation></message>
     <message><source>Contrast Bound*</source><translation>Contrast Bound*</translation></message>
     <message><source>Control handle radius</source><translation>Control handle radius</translation></message>
     <message><source>Control the minimum severity displayed in the bottom Acquisition Log panel</source><translation>Control the minimum severity displayed in the bottom Acquisition Log panel</translation></message>
@@ -4802,7 +4802,7 @@ Settings file: %3</translation></message>
     <message><source>Flat Target:</source><translation>Flat Target:</translation></message>
     <message><source>Flat reference: Not loaded</source><translation>Flat reference: Not loaded</translation></message>
     <message><source>Frame Average (%1 frames)</source><translation>Frame Average (%1 frames)</translation></message>
-    <message><source>Frame Averaging &amp; Live Preview</source><translation>Frame Averaging &amp; Live Preview</translation></message>
+    <message><source>Frame Averaging and Live Preview</source><translation>Frame Averaging and Live Preview</translation></message>
     <message><source>Frozen reference projection · ROI bound to raw pixels; wheel zoom, pan &amp; W/L do not alter measurements</source><translation>Frozen reference projection · ROI bound to raw pixels; wheel zoom, pan &amp; W/L do not alter measurements</translation></message>
     <message><source>Full Calibration (Dark+Flat+BPM)</source><translation>Full Calibration (Dark+Flat+BPM)</translation></message>
     <message><source>Fusion Algorithm:</source><translation>Fusion Algorithm:</translation></message>
@@ -5000,7 +5000,7 @@ Settings file: %3</translation></message>
     <message><source>Position</source><translation>Position</translation></message>
     <message><source>Preferred display unit for geometric length and area readouts</source><translation>Preferred display unit for geometric length and area readouts</translation></message>
     <message><source>Prefix conflict %1 / %2 (%3 / %4)</source><translation>Prefix conflict %1 / %2 (%3 / %4)</translation></message>
-    <message><source>Prepare &amp; Regions</source><translation>Prepare &amp; Regions</translation></message>
+    <message><source>Prepare and Regions</source><translation>Prepare and Regions</translation></message>
     <message><source>Prepare Reference Frame</source><translation>Prepare Reference Frame</translation></message>
     <message><source>Preserve DC component</source><translation>Preserve DC component</translation></message>
     <message><source>Preset name (%1):</source><translation>Preset name (%1):</translation></message>
@@ -5014,7 +5014,7 @@ Settings file: %3</translation></message>
     <message><source>Process Profile</source><translation>Process Profile</translation></message>
     <message><source>Process profile changed; scan recipe was not synced. Please re-run optimization.</source><translation>Process profile changed; scan recipe was not synced. Please re-run optimization.</translation></message>
     <message><source>Push desktop notifications when file I/O, layout restoration, or runtime errors occur</source><translation>Push desktop notifications when file I/O, layout restoration, or runtime errors occur</translation></message>
-    <message><source>Quality &amp; Results</source><translation>Quality &amp; Results</translation></message>
+    <message><source>Quality and Results</source><translation>Quality and Results</translation></message>
     <message><source>Quality-first · Lowest verified tube power · Lowest valid kV reported separately</source><translation>Quality-first · Lowest verified tube power · Lowest valid kV reported separately</translation></message>
     <message><source>Radius of draggable endpoint handles when editing measurements</source><translation>Radius of draggable endpoint handles when editing measurements</translation></message>
     <message><source>Ready · ITK 5.4 and OpenCV 4.12 backends enabled</source><translation>Ready · ITK 5.4 and OpenCV 4.12 backends enabled</translation></message>
@@ -5036,7 +5036,7 @@ Settings file: %3</translation></message>
     <message><source>Remove</source><translation>Remove</translation></message>
     <message><source>Repair Bad Pixels on Active Image (Undoable)</source><translation>Repair Bad Pixels on Active Image (Undoable)</translation></message>
     <message><source>Repair Interpolation:</source><translation>Repair Interpolation:</translation></message>
-    <message><source>Report &amp; Coverage</source><translation>Report &amp; Coverage</translation></message>
+    <message><source>Report and Coverage</source><translation>Report and Coverage</translation></message>
     <message><source>Reserved shortcut; cannot be modified or cleared</source><translation>Reserved shortcut; cannot be modified or cleared</translation></message>
     <message><source>Reset</source><translation>Reset</translation></message>
     <message><source>Reset Buffer</source><translation>Reset Buffer</translation></message>
@@ -5113,7 +5113,7 @@ Settings file: %3</translation></message>
     <message><source>Sliding Frame Average:</source><translation>Sliding Frame Average:</translation></message>
     <message><source>Smoothing Sigma</source><translation>Smoothing Sigma</translation></message>
     <message><source>Solid, dashed, or dash-dot line style</source><translation>Solid, dashed, or dash-dot line style</translation></message>
-    <message><source>Specimen &amp; stage secured</source><translation>Specimen &amp; stage secured</translation></message>
+    <message><source>Specimen and stage secured</source><translation>Specimen and stage secured</translation></message>
     <message><source>Start Joint Optimization</source><translation>Start Joint Optimization</translation></message>
     <message><source>Steger Sub-Pixel Contour</source><translation>Steger Sub-Pixel Contour</translation></message>
     <message><source>Steger Sub-Pixel Contour (EdgesSubPix)</source><translation>Steger Sub-Pixel Contour (EdgesSubPix)</translation></message>

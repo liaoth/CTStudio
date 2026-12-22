@@ -219,7 +219,7 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     applyBpmBtn->setProperty("variant", QStringLiteral("primary"));
     bpmLay->addWidget(applyBpmBtn);
     bpmLay->addStretch(1);
-    tabs_->addTab(bpmTab, ct::i18n::tr("Bad-Pixel Map & Repair"));
+    tabs_->addTab(bpmTab, ct::i18n::tr("Bad-Pixel Map and Repair"));
 
     // ------------------------------------------------------------------------
     // Tab 2: Multi-Frame Average (Offline + Live Sliding Average & Live Soft Calib)
@@ -287,7 +287,7 @@ CalibrationDialog::CalibrationDialog(ActiveWindowGetter activeWindowGetter,
     lf->addRow(ct::i18n::tr("Sliding Frame Average:"), slideRow);
     avgLay->addWidget(liveCard);
     avgLay->addStretch(1);
-    tabs_->addTab(avgTab, ct::i18n::tr("Frame Averaging & Live Preview"));
+    tabs_->addTab(avgTab, ct::i18n::tr("Frame Averaging and Live Preview"));
 
     root->addWidget(tabs_, 1);
 

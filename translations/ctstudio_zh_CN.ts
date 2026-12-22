@@ -4624,7 +4624,7 @@ Choose No to keep the existing recipe and cancel saving.</source><translation>�
     <message><source>Apply %1</source><translation>执行 %1</translation></message>
     <message><source>Apply Current Parameters</source><translation>应用当前参数</translation></message>
     <message><source>Apply Display Preset After:</source><translation>末尾应用显示预设：</translation></message>
-    <message><source>Apply Exposure &amp;
+    <message><source>Apply Exposure and
 Step CT Config</source><translation>应用曝光与
 步进 CT 配置</translation></message>
     <message><source>Apply FFT Filter</source><translation>执行 FFT 频域滤波</translation></message>
@@ -4661,7 +4661,7 @@ Re-confirm ROIs after any change.</source><translation>B: (%1,%2) %3×%4；O: (%
     <message><source>BPM: %1×%2 · %3 px · %4 bad rows · %5 bad cols (%6)</source><translation>坏点图：%1×%2 · 坏点 %3 px · 坏行 %4 · 坏列 %5 (%6)</translation></message>
     <message><source>Background fill color of canvas measurement pill labels</source><translation>画布测量结果胶囊标签的背景填充色</translation></message>
     <message><source>Bad Rows / Columns</source><translation>整行/整列坏线</translation></message>
-    <message><source>Bad-Pixel Map &amp; Repair</source><translation>坏点图与修复</translation></message>
+    <message><source>Bad-Pixel Map and Repair</source><translation>坏点图与修复</translation></message>
     <message><source>Bad-Pixel Map (BPM): Not loaded</source><translation>坏点图 (BPM)：未生成/未加载</translation></message>
     <message><source>Bad-pixel detection canceled or map already updated</source><translation>坏点检测已取消或坏点图已更新</translation></message>
     <message><source>Bad-pixel detection complete: %1 bad pixels, %2 bad rows, %3 bad cols</source><translation>坏点检测完成：检出 %1 个坏点，%2 坏行，%3 坏列</translation></message>
@@ -4675,7 +4675,7 @@ Re-confirm ROIs after any change.</source><translation>B: (%1,%2) %3×%4；O: (%
     <message><source>Batch recipe complete: %1 / %2 succeeded, written to %3</source><translation>批量配方执行完成：成功 %1 / %2 份，已输出至 %3</translation></message>
     <message><source>Batch recipe execution canceled</source><translation>批量配方执行已取消</translation></message>
     <message><source>Beam-Off Reposition
-&amp; Recapture</source><translation>关束定位后
+and Recapture</source><translation>关束定位后
 重新取帧</translation></message>
     <message><source>Bright -&gt; Dark Only</source><translation>仅亮→暗</translation></message>
     <message><source>Bright to Dark (Falling)</source><translation>亮到暗 (下降沿)</translation></message>
@@ -4715,7 +4715,7 @@ Fluent Icons / SARibbon：MIT · QWindowKit：Apache-2.0 · Qt ADS：LGPL-2.1
     <message><source>Computing multi-frame average in background...</source><translation>正在后台执行多帧平均…</translation></message>
     <message><source>Confirm Both ROIs</source><translation>确认两个 ROI</translation></message>
     <message><source>Confirm specimen, geometry
-&amp; setup unchanged</source><translation>确认工件、几何与
+and setup unchanged</source><translation>确认工件、几何与
 配置未改变</translation></message>
     <message><source>Contrast Bound*</source><translation>对比度下界*</translation></message>
     <message><source>Control handle radius</source><translation>控制点手柄半径</translation></message>
@@ -4845,7 +4845,7 @@ Fluent Icons / SARibbon：MIT · QWindowKit：Apache-2.0 · Qt ADS：LGPL-2.1
     <message><source>Flat Target:</source><translation>平场目标：</translation></message>
     <message><source>Flat reference: Not loaded</source><translation>平场参考：未加载</translation></message>
     <message><source>Frame Average (%1 frames)</source><translation>多帧平均 (%1帧)</translation></message>
-    <message><source>Frame Averaging &amp; Live Preview</source><translation>多帧平均与实时预览</translation></message>
+    <message><source>Frame Averaging and Live Preview</source><translation>多帧平均与实时预览</translation></message>
     <message><source>Frozen reference projection · ROI bound to raw pixels; wheel zoom, pan &amp; W/L do not alter measurements</source><translation>冻结参考投影 · 矩形坐标绑定原始像素；滚轮缩放，平移与窗宽窗位不改变测量数据</translation></message>
     <message><source>Full Calibration (Dark+Flat+BPM)</source><translation>一键联合校准</translation></message>
     <message><source>Fusion Algorithm:</source><translation>融合算法：</translation></message>
@@ -5043,7 +5043,7 @@ Fluent Icons / SARibbon：MIT · QWindowKit：Apache-2.0 · Qt ADS：LGPL-2.1
     <message><source>Position</source><translation>位置</translation></message>
     <message><source>Preferred display unit for geometric length and area readouts</source><translation>几何长度与面积标注优先采用的显示单位</translation></message>
     <message><source>Prefix conflict %1 / %2 (%3 / %4)</source><translation>前缀冲突 %1 / %2（%3 / %4）</translation></message>
-    <message><source>Prepare &amp; Regions</source><translation>准备与选区</translation></message>
+    <message><source>Prepare and Regions</source><translation>准备与选区</translation></message>
     <message><source>Prepare Reference Frame</source><translation>准备参考帧</translation></message>
     <message><source>Preserve DC component</source><translation>保留直流分量 (DC)</translation></message>
     <message><source>Preset name (%1):</source><translation>预设名称（%1）：</translation></message>
@@ -5057,7 +5057,7 @@ Fluent Icons / SARibbon：MIT · QWindowKit：Apache-2.0 · Qt ADS：LGPL-2.1
     <message><source>Process Profile</source><translation>工艺档案</translation></message>
     <message><source>Process profile changed; scan recipe was not synced. Please re-run optimization.</source><translation>工艺档案已变化，未同步采集配方；请重新寻优。</translation></message>
     <message><source>Push desktop notifications when file I/O, layout restoration, or runtime errors occur</source><translation>发生文件读取、布局恢复等实际错误时推送桌面通知</translation></message>
-    <message><source>Quality &amp; Results</source><translation>质量与结果</translation></message>
+    <message><source>Quality and Results</source><translation>质量与结果</translation></message>
     <message><source>Quality-first · Lowest verified tube power · Lowest valid kV reported separately</source><translation>质量约束优先 · 最低已验证管功率 · 最低有效电压单独报告</translation></message>
     <message><source>Radius of draggable endpoint handles when editing measurements</source><translation>拖拽调整测量端点时的圆点手柄大小</translation></message>
     <message><source>Ready · ITK 5.4 and OpenCV 4.12 backends enabled</source><translation>就绪 · ITK 5.4 与 OpenCV 4.12 后端已启用</translation></message>
@@ -5079,7 +5079,7 @@ Fluent Icons / SARibbon：MIT · QWindowKit：Apache-2.0 · Qt ADS：LGPL-2.1
     <message><source>Remove</source><translation>移除</translation></message>
     <message><source>Repair Bad Pixels on Active Image (Undoable)</source><translation>对当前图像执行坏点修复（支持撤销）</translation></message>
     <message><source>Repair Interpolation:</source><translation>坏点修复插值：</translation></message>
-    <message><source>Report &amp; Coverage</source><translation>报告与覆盖</translation></message>
+    <message><source>Report and Coverage</source><translation>报告与覆盖</translation></message>
     <message><source>Reserved shortcut; cannot be modified or cleared</source><translation>保留快捷键，不可修改或清空</translation></message>
     <message><source>Reset</source><translation>重置</translation></message>
     <message><source>Reset Buffer</source><translation>清空累积</translation></message>
@@ -5156,7 +5156,7 @@ Fluent Icons / SARibbon：MIT · QWindowKit：Apache-2.0 · Qt ADS：LGPL-2.1
     <message><source>Sliding Frame Average:</source><translation>滑动帧平均：</translation></message>
     <message><source>Smoothing Sigma</source><translation>平滑 Sigma</translation></message>
     <message><source>Solid, dashed, or dash-dot line style</source><translation>实线、虚线或点划线样式</translation></message>
-    <message><source>Specimen &amp; stage secured</source><translation>已固定工件和机构</translation></message>
+    <message><source>Specimen and stage secured</source><translation>已固定工件和机构</translation></message>
     <message><source>Start Joint Optimization</source><translation>开始联合寻优</translation></message>
     <message><source>Steger Sub-Pixel Contour</source><translation>Steger 亚像素轮廓</translation></message>
     <message><source>Steger Sub-Pixel Contour (EdgesSubPix)</source><translation>Steger 亚像素轮廓 (EdgesSubPix)</translation></message>
