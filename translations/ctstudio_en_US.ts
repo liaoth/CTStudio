@@ -3,6 +3,10 @@
 <TS version="2.1" language="en_US">
 <context>
     <name>CtStudio</name>
+    <message>
+        <source>Device command failed unexpectedly. Verify device status before retrying.</source>
+        <translation>Device command failed unexpectedly. Verify device status before retrying.</translation>
+    </message>
     <message><source>Confirm SZ/DZ</source><translation>Confirm SZ/DZ</translation></message>
     <message><source>The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart.</source><translation>The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart.</translation></message>
     <message><source>Existing SZ/DZ coupling confirmed</source><translation>Existing SZ/DZ coupling confirmed</translation></message>
@@ -4470,7 +4474,7 @@ Continue?</translation></message>
 Choose whether to create it now, save the path anyway, or cancel.</source><translation>Directory does not exist: %1
 
 Choose whether to create it now, save the path anyway, or cancel.</translation></message>
-    <message><source>Create &amp; Save</source><translation>Create &amp; Save</translation></message>
+    <message><source>Create &amp;&amp; Save</source><translation>Create &amp;&amp; Save</translation></message>
     <message><source>Save Path Anyway</source><translation>Save Path Anyway</translation></message>
     <message><source>Cannot Create Directory</source><translation>Cannot Create Directory</translation></message>
     <message><source>Could not create directory: %1

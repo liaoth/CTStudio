@@ -227,13 +227,13 @@ void SettingsDialog::buildFilesAndImagesPage() {
         QCoreApplication::translate("CtStudio", "Open images from"),
         QCoreApplication::translate("CtStudio", "Initial folder for the image picker"),
         directoryField(this, &imageDirectoryEdit_,
-                       QCoreApplication::translate("CtStudio", "Select image directory"), true));
+                       QCoreApplication::translate("CtStudio", "Select image directory")));
     imageDirectoryEdit_->setObjectName(QStringLiteral("SettingsOpenDirectory"));
     dirCard.addFullWidthRow(
         QCoreApplication::translate("CtStudio", "Export images to"),
         QCoreApplication::translate("CtStudio", "Default folder for Save As"),
         directoryField(this, &exportDirectoryEdit_,
-                       QCoreApplication::translate("CtStudio", "Select export directory"), true));
+                       QCoreApplication::translate("CtStudio", "Select export directory")));
     exportDirectoryEdit_->setObjectName(QStringLiteral("SettingsExportDirectory"));
 
     dirCard.addFullWidthRow(

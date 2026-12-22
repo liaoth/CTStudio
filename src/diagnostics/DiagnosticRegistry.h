@@ -16,7 +16,7 @@ namespace ct::diag {
 struct DiagnosticAttachment {
     QString entryName;
     QByteArray content;
-    bool textRedaction = true;
+    bool textRedaction = true; // false rejects the attachment. Binary providers are not permitted.
 };
 
 using DiagnosticProviderFn = std::function<std::vector<DiagnosticAttachment>()>;

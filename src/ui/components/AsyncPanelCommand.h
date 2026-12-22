@@ -83,7 +83,17 @@ public:
 
         auto alive = alive_;
         worker_ = std::thread([this, alive, gen, work = std::move(work), markSecondary]() {
-            const auto res = work ? work() : acq::CommandResult::success();
+            acq::CommandResult res;
+            try {
+                res = work ? work() : acq::CommandResult::success();
+            } catch (...) {
+                // Never propagate a vendor exception or expose its potentially sensitive text.
+                res = acq::CommandResult::failed(acq::ErrorInfo::make(
+                    acq::ErrorCategory::Unknown, "DevicePanel", "execute",
+                    QCoreApplication::translate("CtStudio",
+                        "Device command failed unexpectedly. Verify device status before retrying.")
+                        .toStdString(), 0, true));
+            }
             if (markSecondary) {
                 secondaryActive_.store(false, std::memory_order_release);
             }

@@ -1,4 +1,5 @@
 #include "acquisition/AcquisitionRuntime.h"
+#include "acquisition/AcquisitionDatabase.h"
 #include "acquisition/AutoExposureSession.h"
 #include "ui/dialogs/AutoExposureDialog.h"
 #include "ui/components/ImageCanvas.h"
@@ -47,6 +48,42 @@ std::vector<ImageFrame> frames(double kv=200,double ua=150,double angle=0) {
         f.context.actualKv=kv;f.context.actualMicroAmp=ua;f.context.xrayReadyThroughout=true;f.corrections.rawUncorrected=true;
         f.pixels=std::make_shared<const std::vector<std::uint16_t>>(simulateProjection(f.width,f.height,kv,ua,angle,k));fs.push_back(f);}return fs;
 }
+TEST(Aeos, ActivePassSurvivesProjectSwitchWithoutInterruptedIndex) {
+    Env e;
+    e.smallGrid();
+    auto &acq = e.rt.acquisition();
+    auto &session = acq.autoExposure();
+    ASSERT_TRUE(session.prepare(e.request()).ok());
+    ASSERT_TRUE(settled(session));
+    const auto view = session.snapshot();
+    ASSERT_EQ(view.state, State::Ready);
+    const auto root = std::filesystem::path(e.temp.path().toStdWString());
+    const auto manifest = [&] {
+        QFile file(view.result.reportDirectory + "/manifest.json");
+        if (!file.open(QIODevice::ReadOnly)) return QString();
+        return QJsonDocument::fromJson(file.readAll()).object()["state"].toString();
+    };
+    const auto switchBack = [&] {
+        acq.setDefaultProjectRoot(root / L"other");
+        acq.setDefaultProjectRoot(root / L"project");
+    };
+    ASSERT_EQ(manifest(), "Running");
+    switchBack();
+    EXPECT_EQ(session.snapshot().state, State::Ready);
+    EXPECT_EQ(manifest(), "Running");
+    EXPECT_TRUE(acq.runHistory().empty());
+    EXPECT_TRUE(acq.runIndexStore().queryRuns().empty());
+    session.cancel();
+    ASSERT_TRUE(session.waitUntilStopped(std::chrono::seconds(5)));
+    EXPECT_EQ(manifest(), "Aborted");
+    for (const auto &row : acq.runIndexStore().queryRuns()) EXPECT_EQ(row.state, RunState::Aborted);
+    switchBack();
+    const auto rows = acq.runIndexStore().queryRuns();
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows.front().state, RunState::Aborted);
+    EXPECT_EQ(manifest(), "Aborted");
+}
+
 TEST(Aeos, RequiresUnlockedEngineerAndKeepsStopAvailable) {
     Env e;
     e.smallGrid();

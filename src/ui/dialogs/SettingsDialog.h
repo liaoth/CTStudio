@@ -12,6 +12,8 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QDialogButtonBox;
+class QTimer;
 class QKeySequenceEdit;
 class QLabel;
 class QLineEdit;
@@ -34,9 +36,11 @@ class AcquisitionRuntime;
 
 class SettingsDialog final : public QDialog {
 public:
+    using DirectoryProbe = std::function<bool(const QString &)>;
     explicit SettingsDialog(QWidget *parent = nullptr,
                             acq::AcquisitionRuntime *runtime = nullptr,
-                            workbench::CommandRegistry *commands = nullptr);
+                            workbench::CommandRegistry *commands = nullptr,
+                            DirectoryProbe probe = {});
 
     void openForCommand(const QString &id);
     void openForGroup(const QString &page, const QString &group);
@@ -69,7 +73,19 @@ private:
     void applyPreview();
     void loadFromSettings();
     void resetToDialogDefaults();
-    bool validateOrConfirmDirectoryField(QLineEdit *edit, const QString &initialPath);
+    void bindDirectoryChecks(QDialogButtonBox *buttons);
+    void requestSave(bool closeAfter);
+    void checkNextDirectory(int index, quint64 request);
+    void checkDirectory(QLineEdit *edit, bool create, std::function<void(bool)> done = {});
+    void cancelDirectorySave();
+    void confirmMissingDirectory(QLineEdit *edit, int index, quint64 request, bool createFailed);
+    DirectoryProbe directoryProbe_;
+    QHash<QLineEdit *, QTimer *> directoryTimers_;
+    QHash<QLineEdit *, quint64> directoryVersions_;
+    QDialogButtonBox *saveButtons_ = nullptr;
+    quint64 saveRequest_ = 0;
+    bool saving_ = false;
+    bool closeAfterSave_ = false;
     bool saveToSettings();
     void exportDiagnostics();
     void populateShortcutsTable(const QString &filter = QString());

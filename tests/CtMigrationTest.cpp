@@ -44,6 +44,9 @@
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QSemaphore>
+#include <QThread>
+#include <atomic>
 #include <QTimer>
 
 #include <workbench/CommandRegistry.h>
@@ -1072,16 +1075,12 @@ TEST(CtMigration, IconManagerAppSettingsSettingsDialogAndExportDefaults) {
     EXPECT_EQ(settings.fontScale(), 125);
     EXPECT_FALSE(ct::theme::isDark());
     openDir->setText(QStringLiteral("Z:/CTStudio/nonexistent-directory"));
-    QTimer::singleShot(0, &dialog, [] {
-        if (auto *warning = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
-            if (auto *cancelBtn = warning->button(QMessageBox::Cancel)) {
-                cancelBtn->click();
-            } else {
-                warning->reject();
-            }
-        }
-    });
     buttons->button(QDialogButtonBox::Ok)->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] {
+        return dialog.findChild<QMessageBox *>("SettingsMissingDirectoryPrompt") != nullptr;
+    }, 5000));
+    dialog.findChild<QMessageBox *>("SettingsMissingDirectoryPrompt")->button(QMessageBox::Cancel)->click();
+    EXPECT_TRUE(buttons->button(QDialogButtonBox::Ok)->isEnabled());
     EXPECT_TRUE(dialog.isVisible());
     static_cast<QDialog &>(dialog).reject();
     EXPECT_EQ(settings.fontScale(), 100);
@@ -1598,6 +1597,142 @@ TEST(CtMigration, IconManagerHiDpiVectorRenderingAndDirectWriteFonts) {
     EXPECT_TRUE((qApp->font().styleStrategy() & QFont::PreferAntialias) != 0);
 }
 
+TEST(CtMigration, DeviceCommandExceptionsReturnOneFailureAndAllowRetry) {
+    ct::detail::panels::AsyncPanelCommand cmd;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        int calls = 0;
+        ASSERT_TRUE(cmd.start([attempt]() -> ct::acq::CommandResult {
+            if (attempt == 0) throw std::runtime_error("simulated vendor failure");
+            if (attempt == 1) throw 42;
+            return ct::acq::CommandResult::success();
+        }, [&](const ct::acq::CommandResult &result) {
+            ++calls;
+            EXPECT_EQ(QThread::currentThread(), qApp->thread());
+            EXPECT_EQ(result.ok(), attempt == 2);
+            if (attempt < 2) {
+                EXPECT_EQ(result.status, ct::acq::CommandStatus::Failed);
+                EXPECT_TRUE(result.error.requiresFieldAttention);
+                EXPECT_FALSE(result.error.message.empty());
+            }
+        }, true));
+        ASSERT_TRUE(QTest::qWaitFor([&] { return calls != 0; }, 3000));
+        EXPECT_FALSE(cmd.isInFlight());
+        EXPECT_FALSE(cmd.isSecondaryActive());
+        QApplication::processEvents();
+        EXPECT_EQ(calls, 1);
+    }
+}
+
+TEST(CtMigration, DirectoryProbeDoesNotBlockOrCommitStaleResults) {
+    auto &settings = ct::AppSettings::instance();
+    settings.reset();
+    const auto reset = qScopeGuard([&] { settings.reset(); });
+    settings.setLastImageDirectory("Z:/offline");
+    struct State {
+        QSemaphore release;
+        std::atomic<int> slowCalls{0}, finished{0}, fastCalls{0};
+        std::atomic<bool> ranOnUi{false};
+    };
+    const auto state = std::make_shared<State>();
+    const auto unblock = qScopeGuard([state] { state->release.release(4); });
+    ct::SettingsDialog dialog(nullptr, nullptr, nullptr, [state, ui = QThread::currentThread()](const QString &path) {
+        if (QThread::currentThread() == ui) {
+            state->ranOnUi = true;
+            return false;
+        }
+        if (path.startsWith("Z:/")) {
+            ++state->slowCalls;
+            state->release.tryAcquire(1, 5000);
+            ++state->finished;
+            return false;
+        }
+        ++state->fastCalls;
+        return true;
+    });
+    dialog.show();
+    auto *edit = dialog.findChild<QLineEdit *>("SettingsOpenDirectory");
+    auto *buttons = dialog.findChild<QDialogButtonBox *>();
+    ASSERT_TRUE(edit && buttons);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return state->slowCalls.load() == 1; }, 2000));
+    int applied = 0;
+    dialog.onApplied = [&] { ++applied; };
+    buttons->button(QDialogButtonBox::Apply)->click();
+    EXPECT_EQ(applied, 1);
+    EXPECT_EQ(state->slowCalls.load(), 1);
+    edit->setText("Z:/other");
+    buttons->button(QDialogButtonBox::Ok)->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return state->slowCalls.load() == 2; }, 2000));
+    edit->setText("C:/new");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return state->fastCalls.load() > 0; }, 2000));
+    EXPECT_EQ(state->finished.load(), 0);
+    state->release.release(2);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return state->finished.load() == 2; }, 2000));
+    QTest::qWait(50);
+    EXPECT_FALSE(state->ranOnUi.load());
+    EXPECT_FALSE(edit->property("validationState").isValid());
+    EXPECT_TRUE(dialog.isVisible());
+    EXPECT_EQ(applied, 1);
+    EXPECT_EQ(settings.lastImageDirectory(), "Z:/offline");
+    EXPECT_FALSE(dialog.findChild<QMessageBox *>());
+    edit->setText("Z:/cancel");
+    buttons->button(QDialogButtonBox::Ok)->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return state->slowCalls.load() == 3; }, 2000));
+    buttons->button(QDialogButtonBox::Cancel)->click();
+    state->release.release();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return state->finished.load() == 3; }, 2000));
+    QTest::qWait(50);
+    EXPECT_FALSE(dialog.findChild<QMessageBox *>());
+    EXPECT_EQ(applied, 1);
+}
+
+TEST(CtMigration, DiagnosticBundleRedactsNestedSecretsAndAuthorization) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    ct::diag::DiagnosticBundleOptions opts;
+    opts.outputZipPath = std::filesystem::path(tmp.path().toStdWString()) / L"test.zip";
+    opts.includeRegisteredProviders = false;
+    opts.extraAttachments = {{"sample.json",
+        R"({"message":"Authorization: Bearer FAKE_REVIEW_MARKER","pin":12345,"items":[{"passwordHash":"FAKE_HASH_MARKER","token":"FAKE_TOKEN_MARKER","api_key":"FAKE_KEY"}],"ok":true})", true},
+        {"sample.txt", "Authorization: Bearer FAKE_HEADER\nPIN=FAKE_PIN\npassword_hash=FAKE_HASH", true}};
+    ASSERT_TRUE(ct::diag::exportDiagnosticBundle(opts).ok);
+    QStringList entries;
+    QByteArray content;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(opts.outputZipPath, &entries, "sample.json", &content));
+    const auto object = QJsonDocument::fromJson(content).object();
+    EXPECT_TRUE(object["ok"].toBool());
+    EXPECT_EQ(object["pin"].toString(), "<REDACTED>");
+    EXPECT_FALSE(content.contains("FAKE_"));
+    ASSERT_TRUE(ct::diag::inspectZipArchive(opts.outputZipPath, &entries, "sample.txt", &content));
+    EXPECT_FALSE(content.contains("FAKE_"));
+    EXPECT_TRUE(content.contains("<REDACTED>"));
+}
+
+TEST(CtMigration, DiagnosticBundleRejectsImagesAndBinaryAttachments) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    ct::diag::DiagnosticBundleOptions opts;
+    opts.outputZipPath = std::filesystem::path(tmp.path().toStdWString()) / L"test.zip";
+    opts.includeRegisteredProviders = false;
+    for (auto ext : {"rvct","MHA","ima","mhd","vol","img","bin","raw","tif","dcm","nii.gz","png","pgm","jpeg","webp"}) {
+        opts.extraAttachments.push_back({QString("slice.") + ext, "dummy", true});
+        opts.extraAttachments.push_back({QString("binary.") + ext, "dummy", false});
+    }
+    opts.extraAttachments.push_back({"unfiltered.txt", "not allowed", false});
+    opts.extraAttachments.push_back({"binary.txt", QByteArray("a\0b", 3), true});
+    opts.extraAttachments.push_back({"invalid.json", "dummy", true});
+    opts.extraAttachments.push_back({"valid.json", "{}", true});
+    ASSERT_TRUE(ct::diag::exportDiagnosticBundle(opts).ok);
+    QStringList entries;
+    ASSERT_TRUE(ct::diag::inspectZipArchive(opts.outputZipPath, &entries));
+    EXPECT_TRUE(entries.contains("valid.json"));
+    EXPECT_TRUE(entries.contains("diagnostics-warnings.json"));
+    for (const auto &name : entries) {
+        EXPECT_FALSE(name.startsWith("slice.") || name.startsWith("binary.")) << name.toStdString();
+        EXPECT_NE(name, "unfiltered.txt");
+        EXPECT_NE(name, "invalid.json");
+    }
+}
+
 TEST(CtMigration, AsyncPanelCommandRejectsStaleQueuedCallbackAcrossRestartAndShutdown) {
     ct::detail::panels::AsyncPanelCommand cmd;
 
@@ -1781,6 +1916,11 @@ TEST(CtMigration, Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus)
         auto *buttons = dialog.findChild<QDialogButtonBox *>();
         ASSERT_TRUE(openDir && exportDir && calibDir && font && buttons);
 
+        ASSERT_TRUE(QTest::qWaitFor([&] {
+            return openDir->property("validationState").isValid() &&
+                   exportDir->property("validationState").isValid() &&
+                   calibDir->property("validationState").isValid();
+        }, 5000));
         EXPECT_EQ(openDir->property("validationState").toString(), QStringLiteral("error"));
         EXPECT_EQ(exportDir->property("validationState").toString(), QStringLiteral("error"));
         EXPECT_EQ(calibDir->property("validationState").toString(), QStringLiteral("error"));
@@ -1811,19 +1951,17 @@ TEST(CtMigration, Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus)
         ASSERT_TRUE(exportDir && buttons);
         dialog.show();
         exportDir->setText(newExportDir);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return exportDir->property("validationState").isValid(); }, 5000));
         EXPECT_EQ(exportDir->property("validationState").toString(), QStringLiteral("error"));
 
-        bool promptSeen = false;
-        QTimer::singleShot(0, &dialog, [&promptSeen]() {
-            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
-                promptSeen = (box->objectName() == QStringLiteral("SettingsMissingDirectoryPrompt"));
-                if (auto *createBtn = box->findChild<QPushButton *>(QStringLiteral("SettingsDirCreateBtn"))) {
-                    createBtn->click();
-                }
-            }
-        });
         buttons->button(QDialogButtonBox::Ok)->click();
-        EXPECT_TRUE(promptSeen);
+        ASSERT_TRUE(QTest::qWaitFor([&] {
+            return dialog.findChild<QMessageBox *>("SettingsMissingDirectoryPrompt") != nullptr;
+        }, 5000));
+        auto *create = dialog.findChild<QPushButton *>("SettingsDirCreateBtn");
+        ASSERT_TRUE(create);
+        create->click();
+        ASSERT_TRUE(QTest::qWaitFor([&] { return !dialog.isVisible(); }, 5000));
         EXPECT_TRUE(QDir(newExportDir).exists());
         EXPECT_FALSE(exportDir->property("validationState").isValid());
         EXPECT_FALSE(dialog.isVisible());
@@ -1841,22 +1979,16 @@ TEST(CtMigration, Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus)
         dialog.show();
         openDir->setText(keepMissingPath);
 
-        int promptCount = 0;
-        QTimer::singleShot(0, &dialog, [&promptCount]() {
-            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
-                ++promptCount;
-                if (auto *keepBtn = box->findChild<QPushButton *>(QStringLiteral("SettingsDirKeepBtn"))) {
-                    keepBtn->click();
-                }
-            }
-        });
         buttons->button(QDialogButtonBox::Apply)->click();
-        EXPECT_EQ(promptCount, 1);
+        ASSERT_TRUE(QTest::qWaitFor([&] {
+            return dialog.findChild<QPushButton *>("SettingsDirKeepBtn") != nullptr;
+        }, 5000));
+        ASSERT_EQ(dialog.findChildren<QMessageBox *>("SettingsMissingDirectoryPrompt").size(), 1);
+        dialog.findChild<QPushButton *>("SettingsDirKeepBtn")->click();
         EXPECT_EQ(settings.lastImageDirectory(), keepMissingPath);
 
         // Second click on OK must NOT re-prompt because initialImageDir_ was refreshed on Apply!
         buttons->button(QDialogButtonBox::Ok)->click();
-        EXPECT_EQ(promptCount, 1);
         EXPECT_FALSE(dialog.isVisible());
     }
 

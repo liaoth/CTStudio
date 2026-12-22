@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -124,7 +125,8 @@ QString redactTextForBundle(const QString &input) {
 }
 
 bool isExcludedBundleFileName(const QString &lowerName) {
-    return sanitizeDiagnosticEntryName(lowerName).isEmpty();
+    static const QRegularExpression logName(QStringLiteral(R"(^ctstudio(?:\.\d+)?\.log(?:\.\d+)?$)"));
+    return !logName.match(lowerName).hasMatch();
 }
 
 void writeU16(QByteArray &buf, quint16 v) {
@@ -435,7 +437,7 @@ DiagnosticBundleResult exportDiagnosticBundle(const DiagnosticBundleOptions &opt
                           redactTextForBundle(opts.systemStateJson));
         }
     }
-    const QByteArray sysBytes = QJsonDocument(sysObj).toJson(QJsonDocument::Indented);
+    const QByteArray sysBytes = redactTextForBundle(QString::fromUtf8(QJsonDocument(sysObj).toJson())).toUtf8();
     entries.push_back({QByteArrayLiteral("system-info.json"), sysBytes, true});
     result.includedEntries.append(QStringLiteral("system-info.json"));
 
@@ -461,13 +463,15 @@ DiagnosticBundleResult exportDiagnosticBundle(const DiagnosticBundleOptions &opt
         const QDir logDir(QString::fromStdWString(opts.logDirectory.wstring()));
         if (logDir.exists()) {
             const QFileInfoList files = logDir.entryInfoList(
-                {QStringLiteral("CTStudio.log*")}, QDir::Files, QDir::Name);
+                {QStringLiteral("CTStudio*.log*")}, QDir::Files | QDir::NoSymLinks, QDir::Name);
             for (const QFileInfo &fi : files) {
                 const QString lower = fi.fileName().toLower();
                 if (isExcludedBundleFileName(lower)) continue;
                 QFile f(fi.absoluteFilePath());
                 if (!f.open(QIODevice::ReadOnly)) continue;
-                const QString text = redactTextForBundle(QString::fromUtf8(f.readAll()));
+                const auto bytes = f.readAll();
+                if (!bytes.isValidUtf8() || bytes.contains(char(0))) continue;
+                const QString text = redactTextForBundle(QString::fromUtf8(bytes));
                 const QString entryName = QStringLiteral("logs/") + fi.fileName() + QStringLiteral(".txt");
                 entries.push_back({entryName.toUtf8(), text.toUtf8(), true});
                 result.includedEntries.append(entryName);
@@ -522,21 +526,25 @@ DiagnosticBundleResult exportDiagnosticBundle(const DiagnosticBundleOptions &opt
     }
     for (const auto &att : attachments) {
         const QString safeName = sanitizeDiagnosticEntryName(att.entryName);
-        if (safeName.isEmpty()) {
-            warnings.append(QStringLiteral("rejected unsafe or forbidden diagnostic entry name: %1")
-                                .arg(redactTextForBundle(att.entryName)));
+        if (safeName.isEmpty() || !att.textRedaction || !att.content.isValidUtf8() ||
+            att.content.contains(char(0)) || redactTextForBundle(safeName) != safeName) {
+            const auto base = sanitizeDiagnosticEntryName(QFileInfo(att.entryName).fileName());
+            warnings.append(QStringLiteral("rejected unsafe or forbidden diagnostic entry: %1")
+                                .arg(redactTextForBundle(base)));
             continue;
         }
         const QString lowerKey = safeName.toLower();
         if (usedEntries.contains(lowerKey) || lowerKey == QStringLiteral("diagnostics-warnings.json")) {
-            warnings.append(QStringLiteral("skipped duplicate diagnostic entry: %1").arg(safeName));
+            warnings.append(QStringLiteral("skipped duplicate diagnostic entry"));
+            continue;
+        }
+        const auto payload = redactTextForBundle(QString::fromUtf8(att.content)).toUtf8();
+        if (lowerKey.endsWith(QStringLiteral(".json")) &&
+            (QJsonDocument::fromJson(att.content).isNull() || QJsonDocument::fromJson(payload).isNull())) {
+            warnings.append(QStringLiteral("rejected invalid diagnostic JSON"));
             continue;
         }
         usedEntries.insert(lowerKey);
-        QByteArray payload = att.content;
-        if (att.textRedaction) {
-            payload = redactTextForBundle(QString::fromUtf8(att.content)).toUtf8();
-        }
         entries.push_back({safeName.toUtf8(), payload, true});
         result.includedEntries.append(safeName);
     }

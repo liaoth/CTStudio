@@ -252,3 +252,16 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 
 - 新增 `CtMigration.Governance_DiagnosticRegistryStandardProvidersAndRedaction`（`tests/CtMigrationTest.cpp`）：覆盖 `sanitizeDiagnosticEntryName` 路径穿越与禁用文件名（`users.json` / 原始图像）拦截、RAII `ScopedDiagnosticProvider` 自动注销、异常提供者隔离与 `diagnostics-warnings.json` 记录、六大标准快照（`settings-snapshot.json`、`runtime-state.json`、`storage-health.json`、`plugins-inventory.json`、`gpu-cuda-info.json`、`batch-summary.json`）ZIP 导出完整性校验，以及 `<USER_HOME>` 与 Bearer Token 脱敏验证。
 - 升级 `tools/check-repository.py` 自动化门禁（裸中文与单 `&` 历史白名单均已归零）并通过全仓静态核验 + Release 全量构建 + 适用 CTest + 实机双语快照复验。
+
+## PR #11–#17 复审永久用例
+
+下列用例随 Release 默认 CTest 运行，无需设置外部目录或硬件开关。
+
+| 测试程序 | GoogleTest 用例 | 断言 |
+|---|---|---|
+| CtAutoExposureTest | Aeos.ActivePassSurvivesProjectSwitchWithoutInterruptedIndex | 准备时 A→B→A 不触发中断恢复，取消后重载得到 Aborted，清单、历史和 SQLite 无虚假记录 |
+| CtImageProcessingTest | CtBatch.ConcurrentRawPublishNeverReplacesWinner | 两个同步写入者重复竞争 10 轮，每轮只有一个成功，文件内容精确匹配成功者且无临时文件残留 |
+| CtMigrationTest | CtMigration.DeviceCommandExceptionsReturnOneFailureAndAllowRetry | 标准和非标准异常都在 UI 线程收到一次失败通知，清除忙状态并能再次执行 |
+| CtMigrationTest | CtMigration.DiagnosticBundleRedactsNestedSecretsAndAuthorization | ZIP 解包验证嵌套敏感键、数值 PIN、授权头和纯文本 |
+| CtMigrationTest | CtMigration.DiagnosticBundleRejectsImagesAndBinaryAttachments | 验证图像扩展名、无效 JSON、二进制及关闭脱敏的附件被拒，合法 JSON 和警告记录保留 |
+| CtMigrationTest | CtMigration.DirectoryProbeDoesNotBlockOrCommitStaleResults | 模拟慢目录，检查未编辑路径跳过、后台执行、过期结果和取消。原分级校验用例继续检查三种选择 |

@@ -1,4 +1,5 @@
 #include "AcquisitionDatabase.h"
+#include "RunWriteLease.h"
 #include "RunStore.h"
 
 #include <QCryptographicHash>
@@ -148,7 +149,7 @@ struct RunStore::Impl {
     std::size_t chunkTargetBytes = 8ULL * 1024ULL * 1024ULL;
     mutable std::mutex mutex;
 
-    bool active = false;
+    std::unique_ptr<detail::RunWriteLease> active;
     bool injectedWriteFail = false;
     std::string runId;
     ScanRecipe recipe;
@@ -371,7 +372,8 @@ void RunStore::rollbackUncommitted() {
 }
 void RunStore::relocateToCopy(const std::filesystem::path &directory) {
     std::lock_guard lock(impl_->mutex);
-    impl_->runDir=directory;
+    if (impl_->active) impl_->active = std::make_unique<detail::RunWriteLease>(directory);
+    impl_->runDir = directory;
 }
 
 RunStore::~RunStore() {
@@ -470,7 +472,7 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
                                "writeSnapshots", "写入不可变配置快照失败");
     }
 
-    impl_->active = true;
+    impl_->active = std::make_unique<detail::RunWriteLease>(targetRunDir);
     impl_->runId = runId;
     impl_->recipe = frozenRecipe;
     impl_->correctionState = snapshots.detector.correctionState;
@@ -777,7 +779,7 @@ ErrorInfo RunStore::finalizeCompleted(const RunCounts &finalCounts) {
     }
     const auto commitErr = impl_->commitOpenChunkLocked();
     if (!commitErr.ok()) {
-        impl_->active = false;
+        impl_->active.reset();
         return commitErr;
     }
     if (impl_->committedSamples != finalCounts.plannedSamples ||
@@ -795,7 +797,7 @@ ErrorInfo RunStore::finalizeCompleted(const RunCounts &finalCounts) {
         return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
                                "finalizeCompleted", errStr);
     }
-    impl_->active = false;
+    impl_->active.reset();
     return ErrorInfo::none();
 }
 
@@ -818,11 +820,11 @@ ErrorInfo RunStore::finalizeNonCompleted(RunState terminalState,
     if (!atomicWriteJson(impl_->runDir / "manifest.json",
                          impl_->buildManifestLocked(terminalState, adjusted, reason, err),
                          &manifestErr)) {
-        impl_->active = false;
+        impl_->active.reset();
         return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
                                "finalizeNonCompleted", manifestErr);
     }
-    impl_->active = false;
+    impl_->active.reset();
     return firstErr;
 }
 
@@ -856,14 +858,12 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
 
     for (const auto &entry : std::filesystem::directory_iterator(runsDir, ec)) {
         if (!entry.is_directory()) continue;
-        if (!excludeActiveRunId.empty() &&
-            entry.path().filename().string() == excludeActiveRunId) {
+        if (!excludeActiveRunId.empty() && entry.path().filename().string() == excludeActiveRunId)
             continue;
-        }
         const auto manifestPath = entry.path() / "manifest.json";
         QFile mf(QString::fromStdWString(manifestPath.wstring()));
+        if (!mf.exists() || detail::RunWriteLease::isLive(entry.path())) continue;
         if (!mf.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-
         QJsonParseError perr{};
         const auto doc = QJsonDocument::fromJson(mf.readAll(), &perr);
         mf.close();

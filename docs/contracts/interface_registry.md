@@ -238,3 +238,10 @@ SettingsStore::remove(moduleId, key) 按原有键段校验删除单项。filterD
   - 修复 `DeviceManagementPage.cpp` 剩余 5 处按钮英文单 `&` 助记符（`Apply and Save`、`Diagnostics and Maintenance...`、`Diagnostics and Templates...`）并补齐中文译文；清空 `tools/check-repository.py` 的 `legacy_bare_cjk_allowlist` 与 `legacy_mnemonic_amp_caps`。
   - 在 `src/ui/theme/ThemeManager.h` 扩展 `CanvasOverlayPalette`（挂载于 `VisualPalette::overlay`），将 `ImageCanvasOverlayPainter.cpp`（33 处）与 `CalibrationAndFftDialogs.cpp`（5 处）的科学画布/FFT 叠色全部统一收口至 `theme::visualPalette().overlay`。
 - **原子写入与说明书全同步**：将剩余 3 处裸文件写入（`ImageCodecRegistry.cpp` RAW 写入、`DisplayAnalysisDialogs.cpp` 灰度剖面 CSV、`ImageToolDialogs.cpp` 测量 CSV）升级为 `QSaveFile` 原子提交；同步补齐 `ctstudio_user_manual_zh_CN.html` 中未压缩 TIFF、强制自定义 RAW 批量导入、纯转换/ROI 零拷贝快路径及 `gpu-cuda-info.json`/`batch-summary.json` 明细。
+
+## PR #11–#17 复审修复
+
+- 采集层的 RunStore 使用进程内 detail::RunWriteLease。写入初始清单前登记运行目录，终态发布后或实例销毁时释放。恢复流程只检查已存在且没有活动写入者的清单，包括独立 AEOS pass。没有新增持久化标记，不影响崩溃后的启动恢复。
+- io::detail::publishRawFile 在目标目录暂存 RAW，通过原生不覆盖重命名发布。已存在的目标和并发发布冲突均返回失败。没有新增第三方依赖。
+- AsyncPanelCommand 捕获设备工作回调异常，以一次失败结果通知 UI，不转发异常原文，不改变设备联锁。设置窗口可注入仅接受路径的 DirectoryProbe，回调在后台执行，不得访问控件。
+- DiagnosticAttachment、sanitizeDiagnosticEntryName 的输入边界见[日志与诊断契约](logging_diagnostics_contract.md)。二进制附件和关闭脱敏的附件会被拒绝。

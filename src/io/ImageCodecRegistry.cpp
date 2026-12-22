@@ -3,7 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QSaveFile>
+#include "io/CtImageCodecInternal.h"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QImageReader>
@@ -698,9 +698,7 @@ bool ImageCodecRegistry::write(const QString &path, const EncodedImage &a, QStri
                 for (qsizetype i = 0; i < data.size(); i += b)
                     std::reverse(p + i, p + i + b);
             }
-            if (QFileInfo::exists(path)) return false;
-            QSaveFile f(path);
-            return f.open(QIODevice::WriteOnly) && f.write(data) == data.size() && f.commit();
+            return detail::publishRawFile(path, data, error);
         }
 #ifdef CT_EXTENDED_IO
         if (e == "tiff" || e == "tif")

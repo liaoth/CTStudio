@@ -661,12 +661,13 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 </ul>
 <h3>17.3 文件与图像</h3>
 <ul>
-<li>打开图像起始目录、图像导出目录、采集根目录（显示可用空间）。目录类输入框采用<b>分级非阻断校验</b>：
+<li>打开图像起始目录、导出目录和校准目录会在停止输入后由后台检查。检查期间“保存设置”和“应用”会暂时禁用。可以继续修改路径或取消，原来的检查结果不会覆盖新输入。
 <ul>
 <li>若加载的既有历史目录当前不存在（例如外接盘离线），输入框仅显示红框与悬停提示，<b>不阻断</b>修改并保存其他设置；</li>
 <li>若本次手动输入了不存在的新目录并点击“保存设置 / 应用”，系统提供三选一：<b>创建并保存</b>（自动建目录，若创建失败仍可降级保存或取消）、<b>仍保存路径</b>（允许提前录入未挂载路径）或<b>取消</b>。</li>
 </ul>
 </li>
+<li>更改采集根目录时，系统先在后台准备当年的 DR 和 CT 子目录。准备失败时保留原有设置，请确认路径和写入权限后重试。</li>
 <li>采集格式：DR 可选 TIFF 16-bit、RAW 16-bit LE、PNG 16-bit、DICOM 16-bit、BMP 8-bit、JPEG 8-bit；CT 可选 TIFF 16-bit、RAW 16-bit LE。</li>
 <li>图像保存缓存（1–192 GiB，默认 64 GiB；系统预留 16 GiB）。</li>
 <li>RAW 导入默认参数：宽、高、头偏移、像素类型（9 种）、大端字节序。</li>
@@ -784,7 +785,7 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <tr><td><code>crashes/manifest.json</code> 与 <code>crashes/*.dmp</code></td><td>崩溃转储清单及最近最多 5 份 Windows Minidump。</td></tr>
 <tr><td><code>diagnostics-warnings.json</code></td><td>（仅在某诊断提供者异常或条目被拦截时生成）记录被隔离的诊断警告，不阻断整包导出。</td></tr>
 </table>
-<p><b>安全与脱敏红线：</b>导出过程自动将本机用户主目录替换为 <code>&lt;USER_HOME&gt;</code>，脱敏密码、Token 与凭据字段，并强制排除原始 CT/DR 图像（<code>.tif</code>/<code>.raw</code>/<code>.dcm</code>/<code>.nii</code>/<code>.png</code>/<code>.jpg</code>）与 <code>users.json</code>。程序崩溃时在用户本地数据目录的 <code>crashes</code> 子目录写入 Windows Minidump（保留最近 10 份）。提交问题前请保留日志、诊断包与复现步骤，并遵守现场数据保密规定。</p>
+<p><b>安全与脱敏红线：</b>导出过程自动将本机用户主目录替换为 <code>&lt;USER_HOME&gt;</code>，遮盖密码、密码哈希、PIN 和授权令牌。扩展诊断附件仅接收可脱敏的 UTF-8 JSON、TXT 或 LOG 文本。原始 CT/DR 图像（包括 RVCT、MHA、IMA）及 <code>users.json</code> 不可作为诊断附件。被拒绝的附件会记入 <code>diagnostics-warnings.json</code>。程序崩溃时在用户本地数据目录的 <code>crashes</code> 子目录写入 Windows Minidump（保留最近 10 份）。提交问题前请保留日志、诊断包与复现步骤，并遵守现场数据保密规定。</p>
 <h3>20.3 数据与配置目录</h3>
 <table border="1" cellspacing="0" cellpadding="6" width="100%">
 <tr bgcolor="@TABLE_HEAD@"><th width="30%">内容</th><th>位置（典型）</th></tr>

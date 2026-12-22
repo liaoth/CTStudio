@@ -112,10 +112,9 @@ inline QString normalizeDirectoryPath(const QString &raw) {
     return QDir::cleanPath(QDir::fromNativeSeparators(trimmed));
 }
 
-inline void updateDirectoryFieldValidity(QLineEdit *edit) {
+inline void setDirectoryValidity(QLineEdit *edit, bool missing) {
     if (!edit) return;
     const QString path = edit->text().trimmed();
-    const bool missing = !path.isEmpty() && !QDir(path).exists();
     const QVariant targetState = missing ? QVariant(QStringLiteral("error")) : QVariant();
     if (edit->property("validationState") != targetState) {
         edit->setProperty("validationState", targetState);
@@ -130,8 +129,7 @@ inline void updateDirectoryFieldValidity(QLineEdit *edit) {
     }
 }
 
-inline QWidget *directoryField(QWidget *parent, QLineEdit **edit, const QString &title,
-                               bool bindLiveValidity = false) {
+inline QWidget *directoryField(QWidget *parent, QLineEdit **edit, const QString &title) {
     auto *row = new QWidget(parent);
     auto *layout = new QHBoxLayout(row);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -144,10 +142,6 @@ inline QWidget *directoryField(QWidget *parent, QLineEdit **edit, const QString 
     layout->addWidget(*edit, 1);
     layout->addWidget(browse);
     QLineEdit *lineEdit = *edit;
-    if (bindLiveValidity) {
-        QObject::connect(lineEdit, &QLineEdit::textChanged, lineEdit,
-                         [lineEdit](const QString &) { updateDirectoryFieldValidity(lineEdit); });
-    }
     QObject::connect(browse, &QPushButton::clicked, row, [parent, lineEdit, title]() {
         const QString path = QFileDialog::getExistingDirectory(
             parent, title, lineEdit->text(), QFileDialog::ShowDirsOnly);
