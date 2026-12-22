@@ -48,6 +48,40 @@ struct Metrics {
     int tabRadius = 4;
 };
 
+struct CanvasOverlayPalette {
+    QColor calloutBg{24, 24, 24};
+    QColor measureDefault{QStringLiteral("#3CE1FF")};
+    QColor measureSelected{QStringLiteral("#FFBE32")};
+    QColor measureText{QStringLiteral("#F5F7FA")};
+    QColor crosshairDefault{QStringLiteral("#00E5A0")};
+    QColor hudBg{16, 20, 28, 210};
+    QColor hudText{QStringLiteral("#F0F4F8")};
+    QColor hudSubtleText{QStringLiteral("#CBD5E1")};
+    QColor hudMutedText{QStringLiteral("#94A3B8")};
+    QColor hudHintText{QStringLiteral("#64748B")};
+    QColor hudHistBg{15, 20, 30, 218};
+    QColor hudHistBorder{79, 148, 255, 110};
+    QColor hudHistBar{QStringLiteral("#4F94FF")};
+    QColor badgeRawBg{180, 83, 9, 220};
+    QColor badgeFilteredBg{30, 58, 138, 220};
+    QColor badgeBorder{255, 255, 255, 80};
+    QColor badgeText{QStringLiteral("#F8FAFC")};
+    QColor caliperStroke{56, 189, 248, 110};
+    QColor caliperFill{56, 189, 248, 16};
+    QColor edgeSegment{QStringLiteral("#22D3EE")};
+    QColor edgeMarker{QStringLiteral("#F59E0B")};
+    QColor profileLine{QStringLiteral("#10B981")};
+    QColor profileCorridorStroke{16, 185, 129, 120};
+    QColor profileCorridorFill{16, 185, 129, 20};
+    QColor handleStroke{QStringLiteral("#0F172A")};
+    QColor handleFill{QStringLiteral("#E2E8F0")};
+    QColor fftAxis{255, 255, 255, 70};
+    QColor fftRingPrimary{QStringLiteral("#38BDF8")};
+    QColor fftRingSecondary{QStringLiteral("#A855F7")};
+    QColor fftNotchStroke{QStringLiteral("#F59E0B")};
+    QColor fftNotchFill{245, 158, 11, 64};
+};
+
 struct VisualPalette {
     QColor chrome;
     QColor command;
@@ -57,6 +91,7 @@ struct VisualPalette {
     QColor divider;
     QColor hover;
     QColor pressed;
+    CanvasOverlayPalette overlay{};
 };
 
 class Events final : public QObject {

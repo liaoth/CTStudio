@@ -12,8 +12,8 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
-#include <QFile>
 #include <QFileDialog>
+#include <QSaveFile>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
@@ -1096,11 +1096,11 @@ void LineProfileDialog::exportCsv() {
         this, ct::i18n::tr("Export Grayscale Profile CSV"),
         QStringLiteral("line_profile.csv"), QStringLiteral("CSV (*.csv)"));
     if (path.isEmpty()) return;
-    QFile f(path);
+    QSaveFile f(path);
     if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
         f.write("\xEF\xBB\xBF");
         f.write(proc::exportLineProfileCsv(lastProfile_).toUtf8());
-        if (onStatusFeedback) {
+        if (f.commit() && onStatusFeedback) {
             onStatusFeedback(ct::i18n::tr("Exported grayscale profile CSV to %1").arg(path), false);
         }
     }

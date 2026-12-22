@@ -17,14 +17,6 @@
 
 namespace ct::detail {
 
-inline QString translatedDynamic(const QString &value) {
-    return value.isEmpty() ? value : QCoreApplication::translate("CtDynamic", value.toUtf8().constData());
-}
-
-inline QString batchText(const char *en, const char *zh) {
-    return i18n::activeLocale().startsWith(QStringLiteral("zh")) ? QString::fromUtf8(zh) : QString::fromUtf8(en);
-}
-
 template <class Fn, class Done>
 void runBackground(QObject *owner, Fn fn, Done done) {
     using Result = decltype(fn());
@@ -70,8 +62,7 @@ class MiniHistogramWidget final : public QWidget {
         if (!valid) {
             p.setPen(palette().color(QPalette::PlaceholderText));
             p.drawText(rect().adjusted(6, 4, -6, -4), Qt::AlignCenter,
-                       batchText("Click 'Analyze conversion' to preview histogram",
-                                 "点击「转换预检」查看直方图与量化误差"));
+                       ct::i18n::tr("Click 'Analyze conversion' to preview histogram"));
             return;
         }
         int peak = 1;

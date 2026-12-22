@@ -228,4 +228,13 @@ SettingsStore::remove(moduleId, key) 按原有键段校验删除单项。filterD
   - 新增 `src/diagnostics/DiagnosticRegistry.{h,cpp}`（`ct::diag::DiagnosticRegistry`、`ScopedDiagnosticProvider`、`redactSensitiveText`、`sanitizeDiagnosticEntryName`），支持多模块线程安全注册脱敏诊断提供者、锁外异常隔离与路径穿越/禁用文件拦截。
   - 新增 `src/diagnostics/StandardDiagnosticProviders.{h,cpp}`（`registerStandardDiagnosticProviders`），随离线诊断包自动输出 `settings-snapshot.json`、`runtime-state.json`、`storage-health.json`、`plugins-inventory.json`；扩充 `system-info.json`（含逻辑核数、构建 ABI、内核版本），异常提供者或被拒条目写入 `diagnostics-warnings.json` 不阻断整包导出。
 - **软件使用说明书同步**：同步更新 `resources/manual/ctstudio_user_manual_zh_CN.html`（12.10/12.12 面阵 ROI 与前置定位及 SQLite `ctstudio.db`、17.3/17.8 分级非阻断目录设置、20.2/20.3/20.4 扩展诊断包明细与双语状态、附录 C/D），全程保持 `@TOKEN@` 零硬编码色值。
-- **CI 自动化棘轮门禁（`tools/check-repository.py`）**：升级为目录级自动零裸中文扫描（覆盖全部 `src/ui/`、`src/modules/`、`workbench/widgets/`，仅留 2 处历史只缩不增例外）、零内联 `setStyleSheet()` 门禁（仅放行 `ThemeManager.cpp`）、按钮/复选框/页签单 `&` 助记符检查、永久契约存在性与说明书零硬编码色值检查，以及 `src/` & `workbench/` 生产代码 `≤800 LOC` 反膨胀棘轮。
+- **CI 自动化棘轮门禁（`tools/check-repository.py`）**：升级为目录级自动零裸中文扫描（覆盖全部 `src/ui/`、`src/modules/`、`workbench/widgets/`，**历史白名单已全部清零**）、零内联 `setStyleSheet()` 门禁（仅放行 `ThemeManager.cpp`）、零按钮/复选框/页签单 `&` 助记符门禁（**历史白名单已全部清零**）、永久契约存在性与说明书零硬编码色值检查，以及 `src/` & `workbench/` 生产代码 `≤800 LOC` 反膨胀棘轮。
+
+## 全仓 P1 + P2 合规整改闭环（2026-12-22，`codex/compliance-p1-p2-closure`）
+
+- **全链路规范日志埋点与诊断包补全**：将 `ct_logging` 接入无 Widget 后端库（`ct_acquisition_core`、`ct_image_io`、`ct_image_processing`），在批处理启停/结果（`batch.engine`）、CUDA 显存/算子回退 CPU（`cuda.fallback`）、SQLite 打开/校验失败（`storage.sqlite`）、后台异步保存失败（`acq.save_queue`）、图像编解码写失败（`io.codec`）与设置保存（`settings.dialog`）补齐结构化日志；在 `StandardDiagnosticProviders` 新增 `gpu-cuda-info.json` 与 `batch-summary.json`（由 `BatchProcessingEngine::lastJobDiagnosticSummary()` 提供线程安全摘要），合计 6 大内置诊断提供者。
+- **最后两处 UI 白名单归零与画布叠色统一**：
+  - 将 `BatchStudio.cpp`（73 处）、`BatchStudioTabs.cpp`（135 处）与 `BatchPreviewWidgets.h`（1 处）共 **209 处**局部 `t(en, zh)` / `batchText` 双轨文案全部迁移至 `ct::i18n::tr(...)` / `ct::i18n::trDynamic(...)` 并同步补齐 194 条中英文 `.ts` 词条，删除全部局部翻译助手。
+  - 修复 `DeviceManagementPage.cpp` 剩余 5 处按钮英文单 `&` 助记符（`Apply and Save`、`Diagnostics and Maintenance...`、`Diagnostics and Templates...`）并补齐中文译文；清空 `tools/check-repository.py` 的 `legacy_bare_cjk_allowlist` 与 `legacy_mnemonic_amp_caps`。
+  - 在 `src/ui/theme/ThemeManager.h` 扩展 `CanvasOverlayPalette`（挂载于 `VisualPalette::overlay`），将 `ImageCanvasOverlayPainter.cpp`（33 处）与 `CalibrationAndFftDialogs.cpp`（5 处）的科学画布/FFT 叠色全部统一收口至 `theme::visualPalette().overlay`。
+- **原子写入与说明书全同步**：将剩余 3 处裸文件写入（`ImageCodecRegistry.cpp` RAW 写入、`DisplayAnalysisDialogs.cpp` 灰度剖面 CSV、`ImageToolDialogs.cpp` 测量 CSV）升级为 `QSaveFile` 原子提交；同步补齐 `ctstudio_user_manual_zh_CN.html` 中未压缩 TIFF、强制自定义 RAW 批量导入、纯转换/ROI 零拷贝快路径及 `gpu-cuda-info.json`/`batch-summary.json` 明细。

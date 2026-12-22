@@ -4301,7 +4301,8 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>Motion PLC connected</source><translation>Motion PLC connected</translation></message>
     <message><source>Motion PLC configuration saved to hardware.json</source><translation>Motion PLC configuration saved to hardware.json</translation></message>
     <message><source>X-RAY WorX S300 Microfocus Source</source><translation>X-RAY WorX S300 Microfocus Source</translation></message>
-    <message><source>Diagnostics &amp; Maintenance...</source><translation>Diagnostics &amp; Maintenance...</translation></message>
+    <message><source>Apply and Save</source><translation>Apply and Save</translation></message>
+    <message><source>Diagnostics and Maintenance...</source><translation>Diagnostics and Maintenance...</translation></message>
     <message><source>COM Connection &amp; Deployment Identity</source><translation>COM Connection &amp; Deployment Identity</translation></message>
     <message><source>Enable real X-RAY WorX COM hardware</source><translation>Enable real X-RAY WorX COM hardware</translation></message>
     <message><source>Tube PLC IP Address</source><translation>Tube PLC IP Address</translation></message>
@@ -4310,7 +4311,7 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>Connecting X-RAY WorX S300...</source><translation>Connecting X-RAY WorX S300...</translation></message>
     <message><source>S300 configuration saved to hardware.json</source><translation>S300 configuration saved to hardware.json</translation></message>
     <message><source>Varex 4343HE Flat-Panel Detector</source><translation>Varex 4343HE Flat-Panel Detector</translation></message>
-    <message><source>Diagnostics &amp; Templates...</source><translation>Diagnostics &amp; Templates...</translation></message>
+    <message><source>Diagnostics and Templates...</source><translation>Diagnostics and Templates...</translation></message>
     <message><source>VCP SDK Directories &amp; Deployment Identity</source><translation>VCP SDK Directories &amp; Deployment Identity</translation></message>
     <message><source>Enable real Varex VCP hardware</source><translation>Enable real Varex VCP hardware</translation></message>
     <message><source>Select Varex SDK Directory</source><translation>Select Varex SDK Directory</translation></message>
@@ -5187,6 +5188,202 @@ Verification evidence: %5</translation></message>
     <message><source>ZIP Diagnostic Bundle (*.zip)</source><translation>ZIP Diagnostic Bundle (*.zip)</translation></message>
     <message><source>[File] %1</source><translation>[File] %1</translation></message>
     <message><source>[Window] %1</source><translation>[Window] %1</translation></message>
+    <message><source>
+[Out of bounds] </source><translation>
+[Out of bounds] </translation></message>
+    <message><source>   ·   %1 items/s   ·   ETA %2 s</source><translation>   ·   %1 items/s   ·   ETA %2 s</translation></message>
+    <message><source> · %1 skipped</source><translation> · %1 skipped</translation></message>
+    <message><source>%1 of %2 files exceed ROI bounds (highlighted in red)</source><translation>%1 of %2 files exceed ROI bounds (highlighted in red)</translation></message>
+    <message><source>%1 written · %2 failed%3 · %4 s  </source><translation>%1 written · %2 failed%3 · %4 s  </translation></message>
+    <message><source>%1 → %2 · Clip %3% (%4 low / %5 high) · RMS err %6 · Max err %7 · Invalid %8</source><translation>%1 → %2 · Clip %3% (%4 low / %5 high) · RMS err %6 · Max err %7 · Invalid %8</translation></message>
+    <message><source>16-bit Grid</source><translation>16-bit Grid</translation></message>
+    <message><source>16-bit Horizontal</source><translation>16-bit Horizontal</translation></message>
+    <message><source>16-bit Vertical</source><translation>16-bit Vertical</translation></message>
+    <message><source>Absolute difference</source><translation>Absolute difference</translation></message>
+    <message><source>Add files</source><translation>Add files</translation></message>
+    <message><source>Add folder</source><translation>Add folder</translation></message>
+    <message><source>Add sequence number prefix</source><translation>Add sequence number prefix</translation></message>
+    <message><source>Add step</source><translation>Add step</translation></message>
+    <message><source>Affine 2D</source><translation>Affine 2D</translation></message>
+    <message><source>Aligned image</source><translation>Aligned image</translation></message>
+    <message><source>All %1 files fit inside ROI bounds</source><translation>All %1 files fit inside ROI bounds</translation></message>
+    <message><source>Analyze conversion (histogram &amp;&amp; error)</source><translation>Analyze conversion (histogram &amp;&amp; error)</translation></message>
+    <message><source>Analyzing…</source><translation>Analyzing…</translation></message>
+    <message><source>Assign a manual group first</source><translation>Assign a manual group first</translation></message>
+    <message><source>Auto</source><translation>Auto</translation></message>
+    <message><source>Auto range (min..max)</source><translation>Auto range (min..max)</translation></message>
+    <message><source>Auto-clip to image bounds</source><translation>Auto-clip to image bounds</translation></message>
+    <message><source>Automatic (by folder/series)</source><translation>Automatic (by folder/series)</translation></message>
+    <message><source>Average</source><translation>Average</translation></message>
+    <message><source>B-Spline Deformable</source><translation>B-Spline Deformable</translation></message>
+    <message><source>Backend</source><translation>Backend</translation></message>
+    <message><source>Batch HDR Fusion Options</source><translation>Batch HDR Fusion Options</translation></message>
+    <message><source>Batch Stitching Options</source><translation>Batch Stitching Options</translation></message>
+    <message><source>Batch Tasks</source><translation>Tasks</translation></message>
+    <message><source>Batch processing</source><translation>Batch processing</translation></message>
+    <message><source>Batch processing (%1 items)</source><translation>Batch processing (%1 items)</translation></message>
+    <message><source>Big-endian RAW input</source><translation>Big-endian RAW input</translation></message>
+    <message><source>Big-endian RAW output</source><translation>Big-endian RAW output</translation></message>
+    <message><source>Blend mode</source><translation>Blend mode</translation></message>
+    <message><source>Browse</source><translation>Browse</translation></message>
+    <message><source>Browse…</source><translation>Browse…</translation></message>
+    <message><source>Canceled · </source><translation>Canceled · </translation></message>
+    <message><source>Checkerboard</source><translation>Checkerboard</translation></message>
+    <message><source>Checking image bounds…</source><translation>Checking image bounds…</translation></message>
+    <message><source>Choose a folder separate from input images to save plan</source><translation>Choose a folder separate from input images to save plan</translation></message>
+    <message><source>Choose a separate folder for results</source><translation>Choose a separate folder for results</translation></message>
+    <message><source>Choose inputs and a separate output folder</source><translation>Choose inputs and a separate output folder</translation></message>
+    <message><source>Click 'Analyze conversion' to preview histogram</source><translation>Click 'Analyze conversion' to preview histogram</translation></message>
+    <message><source>Convert</source><translation>Convert</translation></message>
+    <message><source>Copy all</source><translation>Copy all</translation></message>
+    <message><source>Could not infer RAW dimensions automatically</source><translation>Could not infer RAW dimensions automatically</translation></message>
+    <message><source>Create timestamped job folder</source><translation>Create timestamped job folder</translation></message>
+    <message><source>Crop</source><translation>Crop</translation></message>
+    <message><source>Crop after filters</source><translation>Crop after filters</translation></message>
+    <message><source>Custom RAW mode (e.g. .rvct / .bin)</source><translation>Custom RAW mode (e.g. .rvct / .bin)</translation></message>
+    <message><source>Custom Range</source><translation>Custom Range</translation></message>
+    <message><source>DICOM de-identification</source><translation>DICOM de-identification</translation></message>
+    <message><source>Dark / Sat / Gamma</source><translation>Dark / Sat / Gamma</translation></message>
+    <message><source>Default checks file size and format headers only for maximum speed. Enable to re-decode and verify every pixel after writing.</source><translation>Default checks file size and format headers only for maximum speed. Enable to re-decode and verify every pixel after writing.</translation></message>
+    <message><source>Detect</source><translation>Detect</translation></message>
+    <message><source>Detected RAW: </source><translation>Detected RAW: </translation></message>
+    <message><source>Display Mapping (W/L, Gamma, Pseudocolor)</source><translation>Display Mapping (W/L, Gamma, Pseudocolor)</translation></message>
+    <message><source>Drag on the original image to draw or adjust the batch crop ROI rectangle</source><translation>Drag on the original image to draw or adjust the batch crop ROI rectangle</translation></message>
+    <message><source>Drag to reorder. Uncheck to skip.</source><translation>Drag to reorder. Uncheck to skip.</translation></message>
+    <message><source>Drago</source><translation>Drago</translation></message>
+    <message><source>Draw ROI</source><translation>Draw ROI</translation></message>
+    <message><source>Empty = align to 1st image of each group</source><translation>Empty = align to 1st image of each group</translation></message>
+    <message><source>Empty = auto 1, 2, 4… or enter comma list</source><translation>Empty = auto 1, 2, 4… or enter comma list</translation></message>
+    <message><source>Enable 'Draw ROI' below the preview window to drag a crop box directly on the image.</source><translation>Enable 'Draw ROI' below the preview window to drag a crop box directly on the image.</translation></message>
+    <message><source>Encoding and verifying</source><translation>Encoding and verifying</translation></message>
+    <message><source>End</source><translation>End</translation></message>
+    <message><source>Exposure / gain compensation</source><translation>Exposure / gain compensation</translation></message>
+    <message><source>Exposures</source><translation>Exposures</translation></message>
+    <message><source>Failed Items Details</source><translation>Failed Items Details</translation></message>
+    <message><source>Feather blend</source><translation>Feather blend</translation></message>
+    <message><source>Filename regex</source><translation>Filename regex</translation></message>
+    <message><source>Filter files…</source><translation>Filter files…</translation></message>
+    <message><source>Filters</source><translation>Filters</translation></message>
+    <message><source>Fixed reference</source><translation>Fixed reference</translation></message>
+    <message><source>Fusion mode</source><translation>Fusion mode</translation></message>
+    <message><source>GPU %1 · VRAM %2 / %3 GB</source><translation>GPU %1 · VRAM %2 / %3 GB</translation></message>
+    <message><source>GPU: CPU only</source><translation>GPU: CPU only</translation></message>
+    <message><source>Gamma</source><translation>Gamma</translation></message>
+    <message><source>Grid cols / Overlap</source><translation>Grid cols / Overlap</translation></message>
+    <message><source>Group</source><translation>Group</translation></message>
+    <message><source>Group name</source><translation>Group name</translation></message>
+    <message><source>Group size</source><translation>Group size</translation></message>
+    <message><source>HDR fusion</source><translation>HDR fusion</translation></message>
+    <message><source>Header Offset Bytes</source><translation>Header Offset Bytes</translation></message>
+    <message><source>ITK Registration Options</source><translation>ITK Registration Options</translation></message>
+    <message><source>Import recipe</source><translation>Import recipe</translation></message>
+    <message><source>Import series</source><translation>Import series</translation></message>
+    <message><source>Industrial 16-bit Linear</source><translation>Industrial 16-bit Linear</translation></message>
+    <message><source>Inputs · %1 (%2 checked)</source><translation>Inputs · %1 (%2 checked)</translation></message>
+    <message><source>Inspect failure details</source><translation>Inspect failure details</translation></message>
+    <message><source>Inspecting</source><translation>Inspecting</translation></message>
+    <message><source>Invalid plan file</source><translation>Invalid plan file</translation></message>
+    <message><source>Invalid range</source><translation>Invalid range</translation></message>
+    <message><source>Invert Selection</source><translation>Invert Selection</translation></message>
+    <message><source>Iterations / Levels</source><translation>Iterations / Levels</translation></message>
+    <message><source>JPEG quality</source><translation>JPEG quality</translation></message>
+    <message><source>Job error: </source><translation>Job error: </translation></message>
+    <message><source>Layout mode</source><translation>Layout mode</translation></message>
+    <message><source>Linear</source><translation>Linear</translation></message>
+    <message><source>Load interrupted plan</source><translation>Load interrupted plan</translation></message>
+    <message><source>Load plan</source><translation>Load plan</translation></message>
+    <message><source>Log compress</source><translation>Log compress</translation></message>
+    <message><source>Low / High</source><translation>Low / High</translation></message>
+    <message><source>Manual Group</source><translation>Manual Group</translation></message>
+    <message><source>Mapping</source><translation>Mapping</translation></message>
+    <message><source>Mattes Mutual Info</source><translation>Mattes Mutual Info</translation></message>
+    <message><source>Maximum physical RAM budget for batch processing (10%–90%, default 75%)</source><translation>Maximum physical RAM budget for batch processing (10%–90%, default 75%)</translation></message>
+    <message><source>Mean Squares</source><translation>Mean Squares</translation></message>
+    <message><source>Memory limit</source><translation>Memory limit</translation></message>
+    <message><source>Merge volume</source><translation>Merge volume</translation></message>
+    <message><source>Mertens Exposure Fusion</source><translation>Mertens Exposure Fusion</translation></message>
+    <message><source>Metric</source><translation>Metric</translation></message>
+    <message><source>Multi-band Laplacian</source><translation>Multi-band Laplacian</translation></message>
+    <message><source>Open first output</source><translation>Open first output</translation></message>
+    <message><source>Open in main window</source><translation>Open in main window</translation></message>
+    <message><source>Open job folder</source><translation>Open job folder</translation></message>
+    <message><source>OpenCV Panorama</source><translation>OpenCV Panorama</translation></message>
+    <message><source>OpenCV Scans</source><translation>OpenCV Scans</translation></message>
+    <message><source>Original (Native)</source><translation>Original (Native)</translation></message>
+    <message><source>Out-of-bounds</source><translation>Out-of-bounds</translation></message>
+    <message><source>Output</source><translation>Output</translation></message>
+    <message><source>Output Format</source><translation>Output Format</translation></message>
+    <message><source>Output type</source><translation>Output type</translation></message>
+    <message><source>Parameters</source><translation>Parameters</translation></message>
+    <message><source>Pause</source><translation>Pause</translation></message>
+    <message><source>Per slice</source><translation>Per slice</translation></message>
+    <message><source>Plan loaded. Review it, then choose Resume job.</source><translation>Plan loaded. Review it, then choose Resume job.</translation></message>
+    <message><source>Pre-check out-of-bounds files</source><translation>Pre-check out-of-bounds files</translation></message>
+    <message><source>Prefer CUDA</source><translation>Prefer CUDA</translation></message>
+    <message><source>Prefix / suffix</source><translation>Prefix / suffix</translation></message>
+    <message><source>Preserve source directory structure</source><translation>Preserve source directory structure</translation></message>
+    <message><source>Preview current group result</source><translation>Preview current group result</translation></message>
+    <message><source>Processed / Group Result</source><translation>Processed / Group Result</translation></message>
+    <message><source>Processing</source><translation>Processing</translation></message>
+    <message><source>Processing Mode</source><translation>Processing Mode</translation></message>
+    <message><source>Pseudocolor LUT</source><translation>Pseudocolor LUT</translation></message>
+    <message><source>RAM %1 / %2 GB</source><translation>RAM %1 / %2 GB</translation></message>
+    <message><source>RAW input W / H</source><translation>RAW input W / H</translation></message>
+    <message><source>RAW input type</source><translation>RAW input type</translation></message>
+    <message><source>Read all slices</source><translation>Read all slices</translation></message>
+    <message><source>Recursive</source><translation>Recursive</translation></message>
+    <message><source>Red-Cyan overlay (RGB)</source><translation>Red-Cyan overlay (RGB)</translation></message>
+    <message><source>Reducing bit depth is not strictly reversible. A mapping report is saved.</source><translation>Reducing bit depth is not strictly reversible. A mapping report is saved.</translation></message>
+    <message><source>Refresh Preview</source><translation>Refresh Preview</translation></message>
+    <message><source>Register (ITK)</source><translation>Register (ITK)</translation></message>
+    <message><source>Reinhard</source><translation>Reinhard</translation></message>
+    <message><source>Reject out-of-bounds (default)</source><translation>Reject out-of-bounds (default)</translation></message>
+    <message><source>Remove selected</source><translation>Remove selected</translation></message>
+    <message><source>Reset crops</source><translation>Reset crops</translation></message>
+    <message><source>Resume</source><translation>Resume</translation></message>
+    <message><source>Resume job</source><translation>Resume job</translation></message>
+    <message><source>Retry failed only</source><translation>Retry failed only</translation></message>
+    <message><source>Rigid Euler 2D</source><translation>Rigid Euler 2D</translation></message>
+    <message><source>Rotate 90°</source><translation>Rotate 90°</translation></message>
+    <message><source>Round and clamp</source><translation>Round and clamp</translation></message>
+    <message><source>Save plan</source><translation>Save plan</translation></message>
+    <message><source>Scale with image size</source><translation>Scale with image size</translation></message>
+    <message><source>Select a RAW file first</source><translation>Select a RAW file first</translation></message>
+    <message><source>Select an input image first</source><translation>Select an input image first</translation></message>
+    <message><source>Select fixed reference</source><translation>Select fixed reference</translation></message>
+    <message><source>Select images</source><translation>Select images</translation></message>
+    <message><source>Select series folder</source><translation>Select series folder</translation></message>
+    <message><source>Separate</source><translation>Separate</translation></message>
+    <message><source>Series</source><translation>Series</translation></message>
+    <message><source>Set ROI for selected group</source><translation>Set ROI for selected group</translation></message>
+    <message><source>Set an ROI and add inputs before checking bounds</source><translation>Set an ROI and add inputs before checking bounds</translation></message>
+    <message><source>Set as registration fixed reference</source><translation>Set as registration fixed reference</translation></message>
+    <message><source>Set both ROI dimensions</source><translation>Set both ROI dimensions</translation></message>
+    <message><source>Shared range</source><translation>Shared range</translation></message>
+    <message><source>Show in Explorer</source><translation>Show in Explorer</translation></message>
+    <message><source>Side-by-side Compare</source><translation>Side-by-side Compare</translation></message>
+    <message><source>Skip out-of-bounds files</source><translation>Skip out-of-bounds files</translation></message>
+    <message><source>Sliding average</source><translation>Sliding average</translation></message>
+    <message><source>Sliding window</source><translation>Sliding window</translation></message>
+    <message><source>Source</source><translation>Source</translation></message>
+    <message><source>Spacing XYZ (mm)</source><translation>Spacing XYZ (mm)</translation></message>
+    <message><source>Start</source><translation>Start</translation></message>
+    <message><source>Step X / Y (px)</source><translation>Step X / Y (px)</translation></message>
+    <message><source>Stitch</source><translation>Stitch</translation></message>
+    <message><source>Strict GPU/CPU per-frame verify (debug)</source><translation>Strict GPU/CPU per-frame verify (debug)</translation></message>
+    <message><source>The plan changed. Start a new job.</source><translation>The plan changed. Start a new job.</translation></message>
+    <message><source>Tone curve</source><translation>Tone curve</translation></message>
+    <message><source>Transform</source><translation>Transform</translation></message>
+    <message><source>Translation 2D</source><translation>Translation 2D</translation></message>
+    <message><source>Unsupported output format in plan</source><translation>Unsupported output format in plan</translation></message>
+    <message><source>Use identity axes and zero origin</source><translation>Use identity axes and zero origin</translation></message>
+    <message><source>Use manual stage step (px)</source><translation>Use manual stage step (px)</translation></message>
+    <message><source>W / H</source><translation>W / H</translation></message>
+    <message><source>Window center (L)</source><translation>Window center (L)</translation></message>
+    <message><source>Window width (W)</source><translation>Window width (W)</translation></message>
+    <message><source>Workers</source><translation>Workers</translation></message>
+    <message><source>Write-time pixel readback verify</source><translation>Write-time pixel readback verify</translation></message>
+    <message><source>Z range</source><translation>Z range</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

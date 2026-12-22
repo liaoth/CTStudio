@@ -206,10 +206,10 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
     BatchJobReport report;
     QElapsedTimer clock;
     clock.start();
+    detail::logBatchJobStart(p);
     std::vector<Unit> units;
     control.skipped = 0;
     control.bytesProcessed = 0;
-
     try {
         require(!p.inputs.isEmpty() && !p.directory.isEmpty(),
                 QStringLiteral("Select inputs and an output directory"));
@@ -252,12 +252,8 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
                 require(srcDir != destCanonical, QStringLiteral("Choose a separate results directory"));
         }
 
-        // Create readable job folder (or use direct output directory)
-        if (p.createJobFolder) {
-            report.folder = createReadableJobFolder(dir);
-        } else {
-            report.folder = dir.canonicalPath();
-        }
+        if (p.createJobFolder) report.folder = createReadableJobFolder(dir);
+        else report.folder = dir.canonicalPath();
         QDir jobDir(report.folder);
 
         if (!p.recoverFrom.isEmpty()) {
@@ -905,6 +901,7 @@ BatchJobReport BatchProcessingEngine::run(const BatchProcessingPlan &p, BatchCon
         }
     }
     control.stage = 4;
+    detail::recordBatchJobDiagnostic(p, report);
     return report;
 }
 

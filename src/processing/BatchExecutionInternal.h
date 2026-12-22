@@ -218,6 +218,8 @@ bool tryRecoverFile(const QString &priorPath,
                     const BatchProcessingPlan &p,
                     BatchControl &control,
                     QSemaphore &writes);
+void logBatchJobStart(const BatchProcessingPlan &p);
+void recordBatchJobDiagnostic(const BatchProcessingPlan &p, const BatchJobReport &report);
 
 // ---- BatchFramePipeline.cpp ----
 bool isUnsignedOnlyAlgorithm(const QString &id);

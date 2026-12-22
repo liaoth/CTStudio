@@ -4350,7 +4350,8 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>Motion PLC connected</source><translation>运动 PLC 已连接</translation></message>
     <message><source>Motion PLC configuration saved to hardware.json</source><translation>运动 PLC 配置已保存至 hardware.json</translation></message>
     <message><source>X-RAY WorX S300 Microfocus Source</source><translation>X-RAY WorX S300 微焦点射线源</translation></message>
-    <message><source>Diagnostics &amp; Maintenance...</source><translation>诊断与维护高级窗口...</translation></message>
+    <message><source>Apply and Save</source><translation>应用并保存</translation></message>
+    <message><source>Diagnostics and Maintenance...</source><translation>诊断与维护高级窗口...</translation></message>
     <message><source>COM Connection &amp; Deployment Identity</source><translation>COM 连接与部署标识</translation></message>
     <message><source>Enable real X-RAY WorX COM hardware</source><translation>启用真实 X-RAY WorX COM 硬件</translation></message>
     <message><source>Tube PLC IP Address</source><translation>射线源 PLC IP 地址</translation></message>
@@ -4359,7 +4360,7 @@ Existing SDK template will be backed up and restored if validation fails. Contin
     <message><source>Connecting X-RAY WorX S300...</source><translation>正在连接 X-RAY WorX S300...</translation></message>
     <message><source>S300 configuration saved to hardware.json</source><translation>S300 配置已保存至 hardware.json</translation></message>
     <message><source>Varex 4343HE Flat-Panel Detector</source><translation>Varex 4343HE 平板探测器</translation></message>
-    <message><source>Diagnostics &amp; Templates...</source><translation>诊断与校准模板窗口...</translation></message>
+    <message><source>Diagnostics and Templates...</source><translation>诊断与校准模板窗口...</translation></message>
     <message><source>VCP SDK Directories &amp; Deployment Identity</source><translation>VCP SDK 目录与部署标识</translation></message>
     <message><source>Enable real Varex VCP hardware</source><translation>启用真实 Varex VCP 硬件</translation></message>
     <message><source>Select Varex SDK Directory</source><translation>选择 Varex SDK 目录</translation></message>
@@ -5230,6 +5231,202 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>ZIP Diagnostic Bundle (*.zip)</source><translation>ZIP 诊断包 (*.zip)</translation></message>
     <message><source>[File] %1</source><translation>[文件] %1</translation></message>
     <message><source>[Window] %1</source><translation>[窗口] %1</translation></message>
+    <message><source>
+[Out of bounds] </source><translation>
+[越界] </translation></message>
+    <message><source>   ·   %1 items/s   ·   ETA %2 s</source><translation>   ·   %1 项/秒   ·   剩余约 %2 秒</translation></message>
+    <message><source> · %1 skipped</source><translation> · 跳过 %1 项</translation></message>
+    <message><source>%1 of %2 files exceed ROI bounds (highlighted in red)</source><translation>检测到 %1 / %2 个文件越界（已标红）</translation></message>
+    <message><source>%1 written · %2 failed%3 · %4 s  </source><translation>输出 %1 项 · 失败 %2 项%3 · %4 秒  </translation></message>
+    <message><source>%1 → %2 · Clip %3% (%4 low / %5 high) · RMS err %6 · Max err %7 · Invalid %8</source><translation>%1 → %2 · 截断 %3%（低 %4 / 高 %5）· RMS误差 %6 · 最大误差 %7 · 无效 %8</translation></message>
+    <message><source>16-bit Grid</source><translation>16位网格拼接</translation></message>
+    <message><source>16-bit Horizontal</source><translation>16位横向拼接</translation></message>
+    <message><source>16-bit Vertical</source><translation>16位纵向拼接</translation></message>
+    <message><source>Absolute difference</source><translation>绝对差异图 |Fixed - Aligned|</translation></message>
+    <message><source>Add files</source><translation>添加文件</translation></message>
+    <message><source>Add folder</source><translation>添加目录</translation></message>
+    <message><source>Add sequence number prefix</source><translation>文件名前添加顺序编号</translation></message>
+    <message><source>Add step</source><translation>添加步骤</translation></message>
+    <message><source>Affine 2D</source><translation>二维仿射变换 (Affine)</translation></message>
+    <message><source>Aligned image</source><translation>配准对齐灰度图</translation></message>
+    <message><source>All %1 files fit inside ROI bounds</source><translation>全部 %1 个文件均在 ROI 范围内</translation></message>
+    <message><source>Analyze conversion (histogram &amp;&amp; error)</source><translation>转换预检（直方图与量化误差）</translation></message>
+    <message><source>Analyzing…</source><translation>正在分析直方图与量化误差…</translation></message>
+    <message><source>Assign a manual group first</source><translation>请先在左侧手动分组</translation></message>
+    <message><source>Auto</source><translation>自动</translation></message>
+    <message><source>Auto range (min..max)</source><translation>自动适配范围</translation></message>
+    <message><source>Auto-clip to image bounds</source><translation>自动裁边至图像范围</translation></message>
+    <message><source>Automatic (by folder/series)</source><translation>自动（按目录或序列）</translation></message>
+    <message><source>Average</source><translation>帧平均</translation></message>
+    <message><source>B-Spline Deformable</source><translation>B 样条非刚性形变 (B-Spline)</translation></message>
+    <message><source>Backend</source><translation>计算后端</translation></message>
+    <message><source>Batch HDR Fusion Options</source><translation>批量 HDR 图像融合参数</translation></message>
+    <message><source>Batch Stitching Options</source><translation>批量图像拼接参数</translation></message>
+    <message><source>Batch Tasks</source><translation>任务</translation></message>
+    <message><source>Batch processing</source><translation>批量处理中心</translation></message>
+    <message><source>Batch processing (%1 items)</source><translation>批量处理（%1 项）</translation></message>
+    <message><source>Big-endian RAW input</source><translation>RAW 输入大端字节序</translation></message>
+    <message><source>Big-endian RAW output</source><translation>RAW 输出大端字节序</translation></message>
+    <message><source>Blend mode</source><translation>接缝融合</translation></message>
+    <message><source>Browse</source><translation>选择</translation></message>
+    <message><source>Browse…</source><translation>浏览…</translation></message>
+    <message><source>Canceled · </source><translation>已取消 · </translation></message>
+    <message><source>Checkerboard</source><translation>棋盘格对比图</translation></message>
+    <message><source>Checking image bounds…</source><translation>正在预检越界文件…</translation></message>
+    <message><source>Choose a folder separate from input images to save plan</source><translation>请选择与原始输入目录分离的目录保存方案</translation></message>
+    <message><source>Choose a separate folder for results</source><translation>选择独立结果目录</translation></message>
+    <message><source>Choose inputs and a separate output folder</source><translation>请选择输入文件和单独的输出目录</translation></message>
+    <message><source>Click 'Analyze conversion' to preview histogram</source><translation>点击「转换预检」查看直方图与量化误差</translation></message>
+    <message><source>Convert</source><translation>转换</translation></message>
+    <message><source>Copy all</source><translation>复制全部</translation></message>
+    <message><source>Could not infer RAW dimensions automatically</source><translation>未能自动推断出 RAW 尺寸，请手动填写</translation></message>
+    <message><source>Create timestamped job folder</source><translation>创建独立任务目录（CTStudio_时间）</translation></message>
+    <message><source>Crop</source><translation>裁剪</translation></message>
+    <message><source>Crop after filters</source><translation>处理后裁剪</translation></message>
+    <message><source>Custom RAW mode (e.g. .rvct / .bin)</source><translation>自定义 RAW 模式（如 .rvct / .bin）</translation></message>
+    <message><source>Custom Range</source><translation>自定义范围</translation></message>
+    <message><source>DICOM de-identification</source><translation>DICOM 去标识化</translation></message>
+    <message><source>Dark / Sat / Gamma</source><translation>暗底 / 饱和 / γ</translation></message>
+    <message><source>Default checks file size and format headers only for maximum speed. Enable to re-decode and verify every pixel after writing.</source><translation>默认仅校验返回码、文件大小与格式头以获得最高吞吐；勾选后会在写盘后重新解码并逐像素比对。</translation></message>
+    <message><source>Detect</source><translation>智能推断</translation></message>
+    <message><source>Detected RAW: </source><translation>自动识别 RAW：</translation></message>
+    <message><source>Display Mapping (W/L, Gamma, Pseudocolor)</source><translation>显示映射导出（窗宽窗位/Gamma/伪彩色）</translation></message>
+    <message><source>Drag on the original image to draw or adjust the batch crop ROI rectangle</source><translation>开启后在原图上直接拖动绘制或调整批量裁剪 ROI 矩形</translation></message>
+    <message><source>Drag to reorder. Uncheck to skip.</source><translation>拖动排序，取消勾选可跳过步骤。</translation></message>
+    <message><source>Drago</source><translation>Drago 色调映射</translation></message>
+    <message><source>Draw ROI</source><translation>框选裁剪 ROI</translation></message>
+    <message><source>Empty = align to 1st image of each group</source><translation>留空 = 以每组首帧为基准</translation></message>
+    <message><source>Empty = auto 1, 2, 4… or enter comma list</source><translation>留空自动 1, 2, 4… 或手动填逗号序列</translation></message>
+    <message><source>Enable 'Draw ROI' below the preview window to drag a crop box directly on the image.</source><translation>点击预览下方「框选裁剪 ROI」即可在原图上直接拖动绘制/调整裁剪框，与坐标实时双向同步。</translation></message>
+    <message><source>Encoding and verifying</source><translation>写入并校验</translation></message>
+    <message><source>End</source><translation>末层</translation></message>
+    <message><source>Exposure / gain compensation</source><translation>自动增益与曝光均衡</translation></message>
+    <message><source>Exposures</source><translation>曝光权重序列</translation></message>
+    <message><source>Failed Items Details</source><translation>失败项详情</translation></message>
+    <message><source>Feather blend</source><translation>羽化融合 (Feather)</translation></message>
+    <message><source>Filename regex</source><translation>文件名分组正则</translation></message>
+    <message><source>Filter files…</source><translation>搜索文件名…</translation></message>
+    <message><source>Filters</source><translation>处理</translation></message>
+    <message><source>Fixed reference</source><translation>固定基准图</translation></message>
+    <message><source>Fusion mode</source><translation>融合模式</translation></message>
+    <message><source>GPU %1 · VRAM %2 / %3 GB</source><translation>GPU %1 · 显存 %2 / %3 GB</translation></message>
+    <message><source>GPU: CPU only</source><translation>GPU：当前仅 CPU</translation></message>
+    <message><source>Gamma</source><translation>Gamma</translation></message>
+    <message><source>Grid cols / Overlap</source><translation>网格列数 / 重叠率</translation></message>
+    <message><source>Group</source><translation>分组</translation></message>
+    <message><source>Group name</source><translation>组名</translation></message>
+    <message><source>Group size</source><translation>每组张数</translation></message>
+    <message><source>HDR fusion</source><translation>批量 HDR 融合</translation></message>
+    <message><source>Header Offset Bytes</source><translation>头偏移字节</translation></message>
+    <message><source>ITK Registration Options</source><translation>批量图像配准参数 (ITK)</translation></message>
+    <message><source>Import recipe</source><translation>导入配方</translation></message>
+    <message><source>Import series</source><translation>导入序列</translation></message>
+    <message><source>Industrial 16-bit Linear</source><translation>16位工业线性加权融合</translation></message>
+    <message><source>Inputs · %1 (%2 checked)</source><translation>共 %1 项（已选 %2）</translation></message>
+    <message><source>Inspect failure details</source><translation>查看失败详情</translation></message>
+    <message><source>Inspecting</source><translation>检查输入</translation></message>
+    <message><source>Invalid plan file</source><translation>无效的方案文件</translation></message>
+    <message><source>Invalid range</source><translation>请填写有效数值范围</translation></message>
+    <message><source>Invert Selection</source><translation>反选</translation></message>
+    <message><source>Iterations / Levels</source><translation>迭代 / 金字塔层</translation></message>
+    <message><source>JPEG quality</source><translation>JPEG 质量</translation></message>
+    <message><source>Job error: </source><translation>任务错误：</translation></message>
+    <message><source>Layout mode</source><translation>拼接模式</translation></message>
+    <message><source>Linear</source><translation>线性映射</translation></message>
+    <message><source>Load interrupted plan</source><translation>加载中断任务 plan.json</translation></message>
+    <message><source>Load plan</source><translation>加载方案</translation></message>
+    <message><source>Log compress</source><translation>对数压缩 (Log)</translation></message>
+    <message><source>Low / High</source><translation>下限 / 上限</translation></message>
+    <message><source>Manual Group</source><translation>手动分组</translation></message>
+    <message><source>Mapping</source><translation>数值映射</translation></message>
+    <message><source>Mattes Mutual Info</source><translation>互信息 (Mattes MI)</translation></message>
+    <message><source>Maximum physical RAM budget for batch processing (10%–90%, default 75%)</source><translation>批处理可占用的物理内存上限（10%～90%，默认 75%）</translation></message>
+    <message><source>Mean Squares</source><translation>均方差 (Mean Squares)</translation></message>
+    <message><source>Memory limit</source><translation>内存上限</translation></message>
+    <message><source>Merge volume</source><translation>合并体数据</translation></message>
+    <message><source>Mertens Exposure Fusion</source><translation>Mertens 多曝光融合</translation></message>
+    <message><source>Metric</source><translation>相似性测度</translation></message>
+    <message><source>Multi-band Laplacian</source><translation>多频带拉普拉斯融合</translation></message>
+    <message><source>Open first output</source><translation>在主窗口打开结果</translation></message>
+    <message><source>Open in main window</source><translation>在主窗口打开原图</translation></message>
+    <message><source>Open job folder</source><translation>打开任务目录</translation></message>
+    <message><source>OpenCV Panorama</source><translation>OpenCV 全景拼接</translation></message>
+    <message><source>OpenCV Scans</source><translation>OpenCV 扫描拼接</translation></message>
+    <message><source>Original (Native)</source><translation>原图（原生精度）</translation></message>
+    <message><source>Out-of-bounds</source><translation>越界处理</translation></message>
+    <message><source>Output</source><translation>输出目录</translation></message>
+    <message><source>Output Format</source><translation>输出格式</translation></message>
+    <message><source>Output type</source><translation>输出视图</translation></message>
+    <message><source>Parameters</source><translation>编辑参数</translation></message>
+    <message><source>Pause</source><translation>暂停</translation></message>
+    <message><source>Per slice</source><translation>逐张自动映射</translation></message>
+    <message><source>Plan loaded. Review it, then choose Resume job.</source><translation>已加载中断任务，请核对方案后点击恢复任务。</translation></message>
+    <message><source>Pre-check out-of-bounds files</source><translation>预检越界文件（标红提示）</translation></message>
+    <message><source>Prefer CUDA</source><translation>GPU 优先</translation></message>
+    <message><source>Prefix / suffix</source><translation>前缀 / 后缀</translation></message>
+    <message><source>Preserve source directory structure</source><translation>保留源目录结构</translation></message>
+    <message><source>Preview current group result</source><translation>预览当前组配准/拼接/HDR 效果</translation></message>
+    <message><source>Processed / Group Result</source><translation>处理结果 / 组融合预览</translation></message>
+    <message><source>Processing</source><translation>处理与统计</translation></message>
+    <message><source>Processing Mode</source><translation>处理模式</translation></message>
+    <message><source>Pseudocolor LUT</source><translation>伪彩色表</translation></message>
+    <message><source>RAM %1 / %2 GB</source><translation>内存 %1 / %2 GB</translation></message>
+    <message><source>RAW input W / H</source><translation>RAW 输入宽高</translation></message>
+    <message><source>RAW input type</source><translation>RAW 输入类型</translation></message>
+    <message><source>Read all slices</source><translation>读取全部切片</translation></message>
+    <message><source>Recursive</source><translation>递归滤波</translation></message>
+    <message><source>Red-Cyan overlay (RGB)</source><translation>红青叠加对比图 (RGB)</translation></message>
+    <message><source>Reducing bit depth is not strictly reversible. A mapping report is saved.</source><translation>降低位深不可完全逆转，任务目录将保存完整映射参数与报告。</translation></message>
+    <message><source>Refresh Preview</source><translation>更新预览</translation></message>
+    <message><source>Register (ITK)</source><translation>批量图像配准 (ITK)</translation></message>
+    <message><source>Reinhard</source><translation>Reinhard 色调映射</translation></message>
+    <message><source>Reject out-of-bounds (default)</source><translation>阻止越界裁剪（默认）</translation></message>
+    <message><source>Remove selected</source><translation>从列表移除选中项</translation></message>
+    <message><source>Reset crops</source><translation>重置全部裁剪</translation></message>
+    <message><source>Resume</source><translation>继续</translation></message>
+    <message><source>Resume job</source><translation>恢复任务</translation></message>
+    <message><source>Retry failed only</source><translation>仅重试失败项</translation></message>
+    <message><source>Rigid Euler 2D</source><translation>二维刚体平移+旋转 (Rigid)</translation></message>
+    <message><source>Rotate 90°</source><translation>旋转 90°</translation></message>
+    <message><source>Round and clamp</source><translation>保留数值并限幅</translation></message>
+    <message><source>Save plan</source><translation>保存方案</translation></message>
+    <message><source>Scale with image size</source><translation>按原图比例适配</translation></message>
+    <message><source>Select a RAW file first</source><translation>请先选择一个 RAW 文件</translation></message>
+    <message><source>Select an input image first</source><translation>请先选择输入图像</translation></message>
+    <message><source>Select fixed reference</source><translation>选择配准基准图</translation></message>
+    <message><source>Select images</source><translation>选择图像</translation></message>
+    <message><source>Select series folder</source><translation>选择序列目录</translation></message>
+    <message><source>Separate</source><translation>独立输出</translation></message>
+    <message><source>Series</source><translation>序列与多图</translation></message>
+    <message><source>Set ROI for selected group</source><translation>为当前手动分组设置 ROI</translation></message>
+    <message><source>Set an ROI and add inputs before checking bounds</source><translation>请先设置 ROI 并添加输入文件</translation></message>
+    <message><source>Set as registration fixed reference</source><translation>设为配准固定基准图</translation></message>
+    <message><source>Set both ROI dimensions</source><translation>请同时填写裁剪宽度和高度</translation></message>
+    <message><source>Shared range</source><translation>整批统一映射</translation></message>
+    <message><source>Show in Explorer</source><translation>在资源管理器中显示</translation></message>
+    <message><source>Side-by-side Compare</source><translation>原图与结果对比</translation></message>
+    <message><source>Skip out-of-bounds files</source><translation>跳过越界文件</translation></message>
+    <message><source>Sliding average</source><translation>滑动平均</translation></message>
+    <message><source>Sliding window</source><translation>滑动窗口</translation></message>
+    <message><source>Source</source><translation>保持原类型</translation></message>
+    <message><source>Spacing XYZ (mm)</source><translation>间距 XYZ (mm)</translation></message>
+    <message><source>Start</source><translation>开始</translation></message>
+    <message><source>Step X / Y (px)</source><translation>步距 X / Y</translation></message>
+    <message><source>Stitch</source><translation>批量图像拼接</translation></message>
+    <message><source>Strict GPU/CPU per-frame verify (debug)</source><translation>严格 GPU/CPU 逐帧核验（调试）</translation></message>
+    <message><source>The plan changed. Start a new job.</source><translation>方案已更改，请开始新任务。</translation></message>
+    <message><source>Tone curve</source><translation>色调映射</translation></message>
+    <message><source>Transform</source><translation>变换模型</translation></message>
+    <message><source>Translation 2D</source><translation>二维平移 (Translation)</translation></message>
+    <message><source>Unsupported output format in plan</source><translation>方案中包含当前构建不支持的输出格式</translation></message>
+    <message><source>Use identity axes and zero origin</source><translation>指定单位方向和零原点</translation></message>
+    <message><source>Use manual stage step (px)</source><translation>启用手动机械步距 (px)</translation></message>
+    <message><source>W / H</source><translation>宽 / 高</translation></message>
+    <message><source>Window center (L)</source><translation>窗位 (L)</translation></message>
+    <message><source>Window width (W)</source><translation>窗宽 (W)</translation></message>
+    <message><source>Workers</source><translation>工作线程</translation></message>
+    <message><source>Write-time pixel readback verify</source><translation>写后逐像素回读校验</translation></message>
+    <message><source>Z range</source><translation>Z 起止</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

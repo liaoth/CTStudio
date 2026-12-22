@@ -1,4 +1,5 @@
 #include "ImageSaveService.h"
+#include "Logging.h"
 #include <QDir>
 #include <QHash>
 #include <QSet>
@@ -126,6 +127,8 @@ struct ImageSaveService::Impl {
             lock.lock();
             lane->busy = false;
             if (!error.isEmpty() && !discard) {
+                logging::error("acq.save_queue", "Background save failed (lane={}, seq={}): {}",
+                               key.toStdString(), job.seq, error.toStdString());
                 lane->error = error;
                 ++stats.failures;
                 bool shown = false;

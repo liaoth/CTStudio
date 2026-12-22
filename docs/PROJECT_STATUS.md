@@ -3,9 +3,9 @@
 ## 2026-12-22 永久工程契约治理、可插拔诊断包与使用说明书同步
 
 - 在根 [AGENTS.md](../AGENTS.md)、[docs/README.md](README.md)、[ARCHITECTURE_GUARDRAILS.md](ARCHITECTURE_GUARDRAILS.md) 与 `docs/contracts/` 固化 9 大永久工程契约（新增 UI/窗口、日志与诊断包、设置零膨胀、使用说明书同步、可靠性/安全/持久化/并发/插件与 DoD 5 份专项契约）。
-- 落地无 Widget `DiagnosticRegistry` 与 4 项标准诊断提供者（`settings-snapshot.json`、`runtime-state.json`、`storage-health.json`、`plugins-inventory.json`），全面提升离线诊断包排障能力并维持严格脱敏。
-- 同步更新 `resources/manual/ctstudio_user_manual_zh_CN.html`（覆盖面阵 ROI、可选前置定位、SQLite `ctstudio.db`、分级非阻断目录校验与扩展诊断包明细）。
-- 升级 `tools/check-repository.py` 为目录级零裸中文、零内联 `setStyleSheet()`、零按钮/页签单 `&`、说明书 `@TOKEN@` 零硬编码色值及生产代码 `≤800 LOC` 反膨胀棘轮门禁。
+- 落地无 Widget `DiagnosticRegistry` 与 6 项标准诊断提供者（`settings-snapshot.json`、`runtime-state.json`、`storage-health.json`、`plugins-inventory.json`、`gpu-cuda-info.json`、`batch-summary.json`），全面补齐 `batch.*`/`cuda.*`/`storage.*`/`acq.*`/`io.*`/`settings.*` 结构化运行日志。
+- 清零全仓最后 2 处 UI 白名单（`BatchStudio*` 209 处 `t()` 迁移至 `ct::i18n::tr`、`DeviceManagementPage` 5 处单 `&` 修正），将画布/FFT 叠色收口至 `VisualPalette::overlay`，剩余 3 处导出升级为 `QSaveFile` 原子写，同步更新 `resources/manual/ctstudio_user_manual_zh_CN.html`。
+- 升级 `tools/check-repository.py` 为全仓零白名单目录级零裸中文、零内联 `setStyleSheet()`、零按钮/页签单 `&`、说明书 `@TOKEN@` 零硬编码色值及生产代码 `≤800 LOC` 反膨胀棘轮门禁。
 
 ## 2026-12-22 五阶段架构优化收官（PR 1–PR 5 全量闭环）
 

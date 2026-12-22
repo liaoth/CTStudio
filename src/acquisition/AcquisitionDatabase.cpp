@@ -1,5 +1,5 @@
 #include "AcquisitionDatabase.h"
-
+#include "Logging.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -450,22 +450,18 @@ std::filesystem::path RecipeRepository::databasePath() const {
 
 bool RecipeRepository::ensureSchemaLocked(std::string *errOut) {
     ScopedSqliteConnection conn(dbPath_, errOut);
-    if (!conn.valid) return false;
-    if (!ensureAcqDatabaseSchema(conn.db(), errOut)) return false;
+    if (!conn.valid || !ensureAcqDatabaseSchema(conn.db(), errOut)) {
+        logging::error("storage.sqlite", "Failed to open/verify ctstudio.db: {}", errOut ? *errOut : "unknown");
+        return false;
+    }
     open_ = true;
     return true;
 }
 
 bool RecipeRepository::saveTemplate(const RecipeTemplateRecord &record, std::string *errOut) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!open_) {
-        if (errOut) *errOut = "配方数据库未打开";
-        return false;
-    }
-    if (record.templateId.empty() || record.name.empty()) {
-        if (errOut) *errOut = "配方模板 ID 或名称为空";
-        return false;
-    }
+    if (!open_) { if (errOut) *errOut = "配方数据库未打开"; return false; }
+    if (record.templateId.empty() || record.name.empty()) { if (errOut) *errOut = "配方模板 ID 或名称为空"; return false; }
     ScopedSqliteConnection conn(dbPath_, errOut);
     if (!conn.valid) return false;
     QSqlQuery q(conn.db());

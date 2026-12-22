@@ -33,5 +33,7 @@ DiagnosticAttachment buildSettingsSnapshotAttachment();
 DiagnosticAttachment buildRuntimeStateAttachment(acq::AcquisitionRuntime *runtime);
 DiagnosticAttachment buildStorageHealthAttachment(acq::AcquisitionRuntime *runtime);
 DiagnosticAttachment buildPluginsInventoryAttachment(plugins::PluginManager *plugins);
+DiagnosticAttachment buildGpuCudaInfoAttachment();
+DiagnosticAttachment buildBatchSummaryAttachment();
 
 } // namespace ct::diag

@@ -1,6 +1,8 @@
 #include "BatchExecutionInternal.h"
+#include "Logging.h"
 
 #include <QDateTime>
+#include <mutex>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -483,5 +485,57 @@ bool tryRecoverFile(const QString &priorPath,
     }
 }
 
+namespace {
+std::mutex g_batchDiagMutex;
+BatchJobDiagnosticSummary g_lastBatchDiag;
+} // namespace
+
+void logBatchJobStart(const BatchProcessingPlan &p) {
+    logging::info(
+        "batch.engine",
+        "Starting batch job: inputs={}, ext={}, combine={}, backend={}, memBudgetPct={}",
+        p.inputs.size(),
+        p.extension.toStdString(),
+        static_cast<int>(p.combine),
+        static_cast<int>(p.backend),
+        p.memoryBudgetPercent);
+}
+
+void recordBatchJobDiagnostic(const BatchProcessingPlan &p, const BatchJobReport &report) {
+    {
+        std::lock_guard<std::mutex> lock(g_batchDiagMutex);
+        g_lastBatchDiag.hasRun = true;
+        g_lastBatchDiag.inputCount = static_cast<int>(p.inputs.size());
+        g_lastBatchDiag.written = report.written;
+        g_lastBatchDiag.failed = report.failed;
+        g_lastBatchDiag.skipped = report.skipped;
+        g_lastBatchDiag.canceled = report.canceled;
+        g_lastBatchDiag.elapsedMs = report.ms;
+        g_lastBatchDiag.backendMode = static_cast<int>(p.backend);
+        g_lastBatchDiag.combineMode = static_cast<int>(p.combine);
+        g_lastBatchDiag.outputExtension = p.extension;
+        g_lastBatchDiag.errorSummary = report.error;
+        g_lastBatchDiag.finishedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    }
+    if (report.canceled) {
+        logging::warn("batch.engine", "Batch job canceled after {} ms (written={}, skipped={}, failed={})",
+                      report.ms, report.written, report.skipped, report.failed);
+    } else if (!report.error.isEmpty() || report.failed > 0) {
+        logging::error("batch.engine", "Batch job completed with errors in {} ms (written={}, skipped={}, failed={}, error={})",
+                       report.ms, report.written, report.skipped, report.failed, report.error.toStdString());
+    } else {
+        logging::info("batch.engine", "Batch job succeeded in {} ms (written={}, skipped={})",
+                      report.ms, report.written, report.skipped);
+    }
+}
 
 } // namespace ct::proc::detail
+
+namespace ct::proc {
+
+BatchJobDiagnosticSummary BatchProcessingEngine::lastJobDiagnosticSummary() {
+    std::lock_guard<std::mutex> lock(detail::g_batchDiagMutex);
+    return detail::g_lastBatchDiag;
+}
+
+} // namespace ct::proc

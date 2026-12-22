@@ -318,7 +318,7 @@ QWidget *DeviceManagementPage::buildMotionTab() {
 
     auto *btnRow = new QHBoxLayout;
     btnRow->addStretch(1);
-    plcSaveBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply & Save"), cfgCard);
+    plcSaveBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply and Save"), cfgCard);
     plcSaveBtn_->setProperty("variant", QStringLiteral("primary"));
     btnRow->addWidget(plcSaveBtn_);
     cfgLay->addLayout(btnRow);
@@ -412,7 +412,7 @@ QWidget *DeviceManagementPage::buildSourceTab() {
     s300ConnectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Connect"), connCard);
     s300ConnectBtn_->setObjectName(QStringLiteral("DeviceMgmtS300ConnectBtn"));
     s300ConnectBtn_->setProperty("variant", QStringLiteral("primary"));
-    s300AdvancedBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Diagnostics & Maintenance..."), connCard);
+    s300AdvancedBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Diagnostics and Maintenance..."), connCard);
     s300AdvancedBtn_->setProperty("variant", QStringLiteral("secondary"));
     IconManager::instance().bind(s300AdvancedBtn_, QStringLiteral("wrench"), 16);
     connRow->addWidget(s300ConnectBtn_);
@@ -454,7 +454,7 @@ QWidget *DeviceManagementPage::buildSourceTab() {
 
     auto *btnRow = new QHBoxLayout;
     btnRow->addStretch(1);
-    s300SaveBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply & Save"), cfgCard);
+    s300SaveBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply and Save"), cfgCard);
     s300SaveBtn_->setProperty("variant", QStringLiteral("primary"));
     btnRow->addWidget(s300SaveBtn_);
     cfgLay->addLayout(btnRow);
@@ -552,7 +552,7 @@ QWidget *DeviceManagementPage::buildDetectorTab() {
     d4343ConnectBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Connect"), connCard);
     d4343ConnectBtn_->setObjectName(QStringLiteral("DeviceMgmtD4343ConnectBtn"));
     d4343ConnectBtn_->setProperty("variant", QStringLiteral("primary"));
-    d4343AdvancedBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Diagnostics & Templates..."), connCard);
+    d4343AdvancedBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Diagnostics and Templates..."), connCard);
     d4343AdvancedBtn_->setProperty("variant", QStringLiteral("secondary"));
     IconManager::instance().bind(d4343AdvancedBtn_, QStringLiteral("wrench"), 16);
     connRow->addWidget(d4343ConnectBtn_);
@@ -594,7 +594,7 @@ QWidget *DeviceManagementPage::buildDetectorTab() {
 
     auto *btnRow = new QHBoxLayout;
     btnRow->addStretch(1);
-    d4343SaveBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply & Save"), cfgCard);
+    d4343SaveBtn_ = new QPushButton(QCoreApplication::translate("CtStudio", "Apply and Save"), cfgCard);
     d4343SaveBtn_->setProperty("variant", QStringLiteral("primary"));
     btnRow->addWidget(d4343SaveBtn_);
     cfgLay->addLayout(btnRow);

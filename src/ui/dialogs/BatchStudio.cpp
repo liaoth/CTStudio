@@ -39,7 +39,6 @@ namespace detail {
 using namespace proc;
 
 namespace {
-QString t(const char *en, const char *zh) { return batchText(en, zh); }
 template <class Fn, class Done>
 void background(QObject *owner, Fn fn, Done done) { runBackground(owner, std::move(fn), std::move(done)); }
 } // namespace
@@ -89,7 +88,7 @@ void BatchStudioDialog::updateCountLabel() {
     for (int i = 0; i < files->count(); ++i) {
         if (files->item(i)->checkState() == Qt::Checked) ++checked;
     }
-    count->setText(t("Inputs · %1 (%2 checked)", "共 %1 项（已选 %2）").arg(files->count()).arg(checked));
+    count->setText(ct::i18n::tr("Inputs · %1 (%2 checked)").arg(files->count()).arg(checked));
 }
 
 
@@ -134,19 +133,19 @@ void BatchStudioDialog::updateResourceTelemetry() {
             telemetryInFlight_ = false;
             QStringList parts;
             if (snap.hasRam) {
-                parts << t("RAM %1 / %2 GB", "内存 %1 / %2 GB")
+                parts << ct::i18n::tr("RAM %1 / %2 GB")
                              .arg(snap.ramUsedGb, 0, 'f', 1)
                              .arg(snap.ramTotalGb, 0, 'f', 1);
             }
             if (snap.gpu.available) {
                 const double totalGb = double(snap.gpu.totalVramBytes) / (1024.0 * 1024.0 * 1024.0);
                 const double usedGb = double(snap.gpu.totalVramBytes - snap.gpu.freeVramBytes) / (1024.0 * 1024.0 * 1024.0);
-                parts << t("GPU %1 · VRAM %2 / %3 GB", "GPU %1 · 显存 %2 / %3 GB")
+                parts << ct::i18n::tr("GPU %1 · VRAM %2 / %3 GB")
                              .arg(snap.gpu.name)
                              .arg(usedGb, 0, 'f', 1)
                              .arg(totalGb, 0, 'f', 1);
             } else {
-                parts << t("GPU: CPU only", "GPU：当前仅 CPU");
+                parts << ct::i18n::tr("GPU: CPU only");
             }
             resourceLabel->setText(parts.join(QStringLiteral("   |   ")));
         });
@@ -389,11 +388,11 @@ void BatchStudioDialog::updatePreview() {
 void BatchStudioDialog::analyzeConversion() {
     const QString path = currentFilePath();
     if (path.isEmpty()) {
-        convStatsLabel->setText(t("Select an input image first", "请先选择输入图像"));
+        convStatsLabel->setText(ct::i18n::tr("Select an input image first"));
         return;
     }
     auto p = plan(false);
-    convStatsLabel->setText(t("Analyzing…", "正在分析直方图与量化误差…"));
+    convStatsLabel->setText(ct::i18n::tr("Analyzing…"));
     background(
         this, [p, path] { return BatchProcessingEngine::analyzeConversionPreview(p, path); },
         [this](const ConversionPreviewStats &s) {
@@ -403,8 +402,7 @@ void BatchStudioDialog::analyzeConversion() {
                 return;
             }
             convStatsLabel->setText(
-                t("%1 → %2 · Clip %3% (%4 low / %5 high) · RMS err %6 · Max err %7 · Invalid %8",
-                  "%1 → %2 · 截断 %3%（低 %4 / 高 %5）· RMS误差 %6 · 最大误差 %7 · 无效 %8")
+                ct::i18n::tr("%1 → %2 · Clip %3% (%4 low / %5 high) · RMS err %6 · Max err %7 · Invalid %8")
                     .arg(s.sourceTypeName, s.targetTypeName)
                     .arg(s.clippedPercent, 0, 'f', 3)
                     .arg(s.clippedLow)
@@ -419,10 +417,10 @@ void BatchStudioDialog::analyzeConversion() {
 void BatchStudioDialog::checkOutOfBoundsFiles() {
     auto p = plan(true);
     if (p.inputs.isEmpty() || p.roi.isNull()) {
-        status->setText(t("Set an ROI and add inputs before checking bounds", "请先设置 ROI 并添加输入文件"));
+        status->setText(ct::i18n::tr("Set an ROI and add inputs before checking bounds"));
         return;
     }
-    status->setText(t("Checking image bounds…", "正在预检越界文件…"));
+    status->setText(ct::i18n::tr("Checking image bounds…"));
     background(
         this, [p] { return BatchProcessingEngine::inspectOutOfBounds(p); },
         [this](const std::vector<OutOfBoundsCheckItem> &items) {
@@ -438,7 +436,7 @@ void BatchStudioDialog::checkOutOfBoundsFiles() {
                 const auto found = byPath.constFind(path);
                 if (found != byPath.constEnd() && found->outOfBounds) {
                     item->setForeground(QBrush(QColor(210, 60, 50)));
-                    item->setToolTip(path + t("\n[Out of bounds] ", "\n[越界] ") + found->reason);
+                    item->setToolTip(path + ct::i18n::tr("\n[Out of bounds] ") + found->reason);
                 } else {
                     item->setForeground(QBrush());
                     item->setToolTip(path);
@@ -446,9 +444,9 @@ void BatchStudioDialog::checkOutOfBoundsFiles() {
             }
             status->setText(
                 bad > 0
-                    ? t("%1 of %2 files exceed ROI bounds (highlighted in red)", "检测到 %1 / %2 个文件越界（已标红）")
+                    ? ct::i18n::tr("%1 of %2 files exceed ROI bounds (highlighted in red)")
                           .arg(bad).arg(int(items.size()))
-                    : t("All %1 files fit inside ROI bounds", "全部 %1 个文件均在 ROI 范围内").arg(int(items.size())));
+                    : ct::i18n::tr("All %1 files fit inside ROI bounds").arg(int(items.size())));
         });
 }
 
@@ -456,7 +454,7 @@ void BatchStudioDialog::checkOutOfBoundsFiles() {
 void BatchStudioDialog::runSmartDetectRaw(const QString &explicitSample) {
     const QString sample = explicitSample.isEmpty() ? currentFilePath() : explicitSample;
     if (sample.isEmpty()) {
-        status->setText(t("Select a RAW file first", "请先选择一个 RAW 文件"));
+        status->setText(ct::i18n::tr("Select a RAW file first"));
         return;
     }
     const int gen = ++detectGen_;
@@ -468,7 +466,7 @@ void BatchStudioDialog::runSmartDetectRaw(const QString &explicitSample) {
         [this, gen](const auto &det) {
             if (gen != detectGen_) return;
             if (!det.found) {
-                status->setText(t("Could not infer RAW dimensions automatically", "未能自动推断出 RAW 尺寸，请手动填写"));
+                status->setText(ct::i18n::tr("Could not infer RAW dimensions automatically"));
                 return;
             }
             rw->setValue(det.options.width);
@@ -478,7 +476,7 @@ void BatchStudioDialog::runSmartDetectRaw(const QString &explicitSample) {
             if (det.options.pixelSpacingMm > 0.0) {
                 spacing->setText(QStringLiteral("%1, %1, %1").arg(det.options.pixelSpacingMm, 0, 'g', 6));
             }
-            status->setText(t("Detected RAW: ", "自动识别 RAW：") + det.summary);
+            status->setText(ct::i18n::tr("Detected RAW: ") + det.summary);
             updatePreview();
         });
 }
@@ -487,7 +485,7 @@ void BatchStudioDialog::runSmartDetectRaw(const QString &explicitSample) {
 void BatchStudioDialog::showFailureDetailsDialog() {
     QStringList lines;
     if (!last.error.isEmpty())
-        lines << (t("Job error: ", "任务错误：") + last.error);
+        lines << (ct::i18n::tr("Job error: ") + last.error);
     for (const auto &entry : last.entries) {
         const auto o = entry.toObject();
         if (o.contains(QStringLiteral("error")) && !o[QStringLiteral("skipped")].toBool()) {
@@ -496,7 +494,7 @@ void BatchStudioDialog::showFailureDetailsDialog() {
         }
     }
     QDialog dlg(this);
-    dlg.setWindowTitle(t("Failed Items Details", "失败项详情"));
+    dlg.setWindowTitle(ct::i18n::tr("Failed Items Details"));
     dlg.resize(680, 420);
     auto *lay = new QVBoxLayout(&dlg);
     auto *text = new QPlainTextEdit(&dlg);
@@ -504,11 +502,11 @@ void BatchStudioDialog::showFailureDetailsDialog() {
     text->setPlainText(lines.join(QLatin1Char('\n')));
     lay->addWidget(text, 1);
     auto *btns = new QHBoxLayout;
-    auto *copyBtn = new QPushButton(t("Copy all", "复制全部"), &dlg);
+    auto *copyBtn = new QPushButton(ct::i18n::tr("Copy all"), &dlg);
     connect(copyBtn, &QPushButton::clicked, &dlg, [text] {
         QApplication::clipboard()->setText(text->toPlainText());
     });
-    auto *closeBtn = new QPushButton(t("Close", "关闭"), &dlg);
+    auto *closeBtn = new QPushButton(ct::i18n::tr("Close"), &dlg);
     connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
     btns->addWidget(copyBtn);
     btns->addStretch(1);
@@ -551,22 +549,21 @@ void BatchStudioDialog::clear() {
 
 
 void BatchStudioDialog::load(bool recover) {
-    QFile f(QFileDialog::getOpenFileName(this, t("Load plan", "加载方案"), {}, QStringLiteral("JSON (*.json)")));
+    QFile f(QFileDialog::getOpenFileName(this, ct::i18n::tr("Load plan"), {}, QStringLiteral("JSON (*.json)")));
     if (!f.open(QIODevice::ReadOnly)) return;
     try {
         auto obj = QJsonDocument::fromJson(f.readAll()).object();
         const int ver = obj[QStringLiteral("version")].toInt();
-        if (ver != 1 && ver != 2) throw t("Invalid plan file", "无效的方案文件");
+        if (ver != 1 && ver != 2) throw ct::i18n::tr("Invalid plan file");
         auto p = BatchProcessingPlan::fromJson(obj);
         if (ext->findText(p.extension) < 0 || unsigned(p.raw.pixelType) > 8)
-            throw t("Unsupported output format in plan", "方案中包含当前构建不支持的输出格式");
+            throw ct::i18n::tr("Unsupported output format in plan");
         applyPlanToUi(p, /*replaceInputs=*/true);
         if (recover) {
             p.recoverFrom = QFileInfo(f).absolutePath();
             previous = p;
             retry->setEnabled(true);
-            status->setText(t("Plan loaded. Review it, then choose Resume job.",
-                              "已加载中断任务，请核对方案后点击恢复任务。"));
+            status->setText(ct::i18n::tr("Plan loaded. Review it, then choose Resume job."));
         }
     } catch (const QString &msg) {
         status->setText(msg);
@@ -590,11 +587,11 @@ QString BatchStudioDialog::firstWrittenOutputPath() const {
 
 void BatchStudioDialog::run(BatchProcessingPlan p) {
     if (!p.recoverFrom.isEmpty() && p.toJson() != previous.toJson()) {
-        status->setText(t("The plan changed. Start a new job.", "方案已更改，请开始新任务。"));
+        status->setText(ct::i18n::tr("The plan changed. Start a new job."));
         return;
     }
     if ((w->value() == 0) != (h->value() == 0)) {
-        status->setText(t("Set both ROI dimensions", "请同时填写裁剪宽度和高度"));
+        status->setText(ct::i18n::tr("Set both ROI dimensions"));
         return;
     }
     if (p.mapping == Mapping::Custom) {
@@ -602,12 +599,12 @@ void BatchStudioDialog::run(BatchProcessingPlan p) {
         low->text().toDouble(&a);
         high->text().toDouble(&b);
         if (!a || !b) {
-            status->setText(t("Invalid range", "请填写有效数值范围"));
+            status->setText(ct::i18n::tr("Invalid range"));
             return;
         }
     }
     if (control || p.inputs.isEmpty() || p.directory.isEmpty()) {
-        status->setText(t("Choose inputs and a separate output folder", "请选择输入文件和单独的输出目录"));
+        status->setText(ct::i18n::tr("Choose inputs and a separate output folder"));
         return;
     }
     previous = p;
@@ -620,7 +617,7 @@ void BatchStudioDialog::run(BatchProcessingPlan p) {
     folder->setEnabled(false);
     openResultBtn->setEnabled(false);
     failDetailsBtn->setEnabled(false);
-    pause->setText(t("Pause", "暂停"));
+    pause->setText(ct::i18n::tr("Pause"));
     clock.restart();
     stageClock.restart();
     phase = 0;
@@ -629,7 +626,7 @@ void BatchStudioDialog::run(BatchProcessingPlan p) {
     if (hooks_.beginTask) {
         auto c = control;
         activeShellTaskId_ = hooks_.beginTask(
-            t("Batch processing (%1 items)", "批量处理（%1 项）").arg(p.inputs.size()), 0,
+            ct::i18n::tr("Batch processing (%1 items)").arg(p.inputs.size()), 0,
             [c]() {
                 if (c) c->cancel = true;
             });
@@ -665,10 +662,10 @@ void BatchStudioDialog::run(BatchProcessingPlan p) {
                 }
             }
             const QString skipStr = r.skipped > 0
-                                        ? t(" · %1 skipped", " · 跳过 %1 项").arg(r.skipped)
+                                        ? ct::i18n::tr(" · %1 skipped").arg(r.skipped)
                                         : QString();
-            status->setText((r.canceled ? t("Canceled · ", "已取消 · ") : QString()) +
-                            t("%1 written · %2 failed%3 · %4 s  ", "输出 %1 项 · 失败 %2 项%3 · %4 秒  ")
+            status->setText((r.canceled ? ct::i18n::tr("Canceled · ") : QString()) +
+                            ct::i18n::tr("%1 written · %2 failed%3 · %4 s  ")
                                 .arg(r.written)
                                 .arg(r.failed)
                                 .arg(skipStr)
@@ -771,7 +768,7 @@ BatchStudioDialog::~BatchStudioDialog() {
 
 BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
     setObjectName(QStringLiteral("BatchStudio"));
-    setWindowTitle(t("Batch processing", "批量处理中心"));
+    setWindowTitle(ct::i18n::tr("Batch processing"));
     setWindowFlag(Qt::WindowMaximizeButtonHint);
     setAcceptDrops(true);
     auto *root = new QVBoxLayout(this);
@@ -784,31 +781,30 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
         QAction *act = bar->addAction(title, this, fn);
         IconManager::instance().bind(act, icon, 16);
     };
-    action(QStringLiteral("open"), t("Add files", "添加文件"),
-           [this] { append(QFileDialog::getOpenFileNames(this, t("Select images", "选择图像"))); });
-    action(QStringLiteral("folder_open"), t("Add folder", "添加目录"), [this] {
+    action(QStringLiteral("open"), ct::i18n::tr("Add files"),
+           [this] { append(QFileDialog::getOpenFileNames(this, ct::i18n::tr("Select images"))); });
+    action(QStringLiteral("folder_open"), ct::i18n::tr("Add folder"), [this] {
         auto path = QFileDialog::getExistingDirectory(this);
         if (!path.isEmpty()) openTab(tabs->currentIndex(), {path});
     });
-    action(QStringLiteral("image"), t("Import series", "导入序列"), [this] {
-        auto path = QFileDialog::getExistingDirectory(this, t("Select series folder", "选择序列目录"));
+    action(QStringLiteral("image"), ct::i18n::tr("Import series"), [this] {
+        auto path = QFileDialog::getExistingDirectory(this, ct::i18n::tr("Select series folder"));
         if (!path.isEmpty()) {
             combine->setCurrentIndex(int(Combine::Volume));
             openTab(3, {path});
         }
     });
-    action(QStringLiteral("dismiss"), t("Clear", "清空"), [this] { clear(); });
+    action(QStringLiteral("dismiss"), ct::i18n::tr("Clear"), [this] { clear(); });
     bar->addSeparator();
-    action(QStringLiteral("save"), t("Save plan", "保存方案"), [this] {
-        auto name = QFileDialog::getSaveFileName(this, t("Save plan", "保存方案"),
+    action(QStringLiteral("save"), ct::i18n::tr("Save plan"), [this] {
+        auto name = QFileDialog::getSaveFileName(this, ct::i18n::tr("Save plan"),
                                                  QStringLiteral("plan.json"), QStringLiteral("JSON (*.json)"));
         if (name.isEmpty()) return;
         const QString saveDir = QDir::cleanPath(QFileInfo(name).absolutePath());
         for (int i = 0; i < files->count(); ++i) {
             const QString inDir = QDir::cleanPath(QFileInfo(itemPath(files->item(i))).absolutePath());
             if (!inDir.isEmpty() && saveDir.compare(inDir, Qt::CaseInsensitive) == 0) {
-                status->setText(t("Choose a folder separate from input images to save plan",
-                                  "请选择与原始输入目录分离的目录保存方案"));
+                status->setText(ct::i18n::tr("Choose a folder separate from input images to save plan"));
                 return;
             }
         }
@@ -817,7 +813,7 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
             status->setText(file.errorString());
     });
-    action(QStringLiteral("document_table"), t("Load plan", "加载方案"), [this] { load(); });
+    action(QStringLiteral("document_table"), ct::i18n::tr("Load plan"), [this] { load(); });
     root->addWidget(bar);
 
     auto *splitter = new QSplitter;
@@ -827,7 +823,7 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
     auto *left = new QWidget;
     auto *l = new QVBoxLayout(left);
     l->setContentsMargins(0, 0, 0, 0);
-    fileFilterEdit->setPlaceholderText(t("Filter files…", "搜索文件名…"));
+    fileFilterEdit->setPlaceholderText(ct::i18n::tr("Filter files…"));
     fileFilterEdit->setClearButtonEnabled(true);
     connect(fileFilterEdit, &QLineEdit::textChanged, this, [this](const QString &s) { applyFileFilter(s); });
     l->addWidget(fileFilterEdit);
@@ -843,21 +839,21 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
         const QString path = itemPath(clicked);
         QMenu menu(this);
         if (hooks_.openInMainWindow) {
-            menu.addAction(t("Open in main window", "在主窗口打开原图"), this, [this, path] {
+            menu.addAction(ct::i18n::tr("Open in main window"), this, [this, path] {
                 hooks_.openInMainWindow(path);
             });
         }
-        menu.addAction(t("Set as registration fixed reference", "设为配准固定基准图"), this, [this, path] {
+        menu.addAction(ct::i18n::tr("Set as registration fixed reference"), this, [this, path] {
             regFixedEdit->setText(path);
             combine->setCurrentIndex(int(Combine::Register));
             tabs->setCurrentIndex(3);
             updateCombinePanels();
         });
-        menu.addAction(t("Show in Explorer", "在资源管理器中显示"), this, [path] {
+        menu.addAction(ct::i18n::tr("Show in Explorer"), this, [path] {
             QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
         });
         menu.addSeparator();
-        menu.addAction(t("Remove selected", "从列表移除选中项"), this, [this] {
+        menu.addAction(ct::i18n::tr("Remove selected"), this, [this] {
             const auto sel = files->selectedItems();
             for (auto *it : sel) {
                 existing.remove(itemPath(it));
@@ -870,13 +866,13 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
     l->addWidget(files, 1);
     l->addWidget(count);
     l->addLayout(line({
-        button(t("All", "全选"), [this] {
+        button(ct::i18n::tr("Select All"), [this] {
             const QSignalBlocker b(files);
             for (int i = 0; i < files->count(); ++i)
                 if (!files->item(i)->isHidden()) files->item(i)->setCheckState(Qt::Checked);
             updateCountLabel();
         }),
-        button(t("Invert", "反选"), [this] {
+        button(ct::i18n::tr("Invert Selection"), [this] {
             const QSignalBlocker b(files);
             for (int i = 0; i < files->count(); ++i) {
                 if (files->item(i)->isHidden()) continue;
@@ -885,7 +881,7 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
             }
             updateCountLabel();
         }),
-        button(t("Remove", "移除"), [this] {
+        button(ct::i18n::tr("Remove"), [this] {
             const auto sel = files->selectedItems();
             for (auto *it : sel) {
                 existing.remove(itemPath(it));
@@ -893,8 +889,8 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
             }
             updateCountLabel();
         }),
-        button(t("Group", "分组"), [this] {
-            auto name = QInputDialog::getText(this, t("Group", "手动分组"), t("Group name", "组名"));
+        button(ct::i18n::tr("Group"), [this] {
+            auto name = QInputDialog::getText(this, ct::i18n::tr("Manual Group"), ct::i18n::tr("Group name"));
             if (name.isEmpty()) return;
             for (auto *i : files->selectedItems()) {
                 const QString fp = itemPath(i);
@@ -965,21 +961,20 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
     info->setContentsMargins(8, 2, 8, 2);
     mid->addWidget(info);
 
-    view->addItems({t("Original (Native)", "原图（原生精度）"),
-                    t("Processed / Group Result", "处理结果 / 组融合预览"),
-                    t("Side-by-side Compare", "原图与结果对比")});
-    roiDrawBtn = new QPushButton(t("Draw ROI", "框选裁剪 ROI"));
+    view->addItems({ct::i18n::tr("Original (Native)"),
+                    ct::i18n::tr("Processed / Group Result"),
+                    ct::i18n::tr("Side-by-side Compare")});
+    roiDrawBtn = new QPushButton(ct::i18n::tr("Draw ROI"));
     IconManager::instance().bind(roiDrawBtn, QStringLiteral("crop"), 14);
     roiDrawBtn->setCheckable(true);
     roiDrawBtn->setAutoDefault(false);
-    roiDrawBtn->setToolTip(t("Drag on the original image to draw or adjust the batch crop ROI rectangle",
-                             "开启后在原图上直接拖动绘制或调整批量裁剪 ROI 矩形"));
+    roiDrawBtn->setToolTip(ct::i18n::tr("Drag on the original image to draw or adjust the batch crop ROI rectangle"));
     connect(roiDrawBtn, &QPushButton::toggled, this, [this](bool on) {
         if (!previewWin || !previewWin->canvas()) return;
         if (on && view->currentIndex() != 0) view->setCurrentIndex(0);
         previewWin->canvas()->setToolMode(on ? ImageCanvas::ToolMode::Rectangle : ImageCanvas::ToolMode::Pan);
     });
-    mid->addLayout(line({view, roiDrawBtn, button(t("Refresh", "更新预览"), [this] { updatePreview(); })}));
+    mid->addLayout(line({view, roiDrawBtn, button(ct::i18n::tr("Refresh Preview"), [this] { updatePreview(); })}));
     connect(view, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx != 0 && roiDrawBtn && roiDrawBtn->isChecked())
             roiDrawBtn->setChecked(false);
@@ -999,32 +994,32 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
     buildParameterTabs();
 
     // Footer
-    root->addLayout(line({new QLabel(t("Output", "输出目录")), dest, button(t("Browse…", "浏览…"), [this] {
+    root->addLayout(line({new QLabel(ct::i18n::tr("Output")), dest, button(ct::i18n::tr("Browse…"), [this] {
         auto dir = QFileDialog::getExistingDirectory(this);
         if (!dir.isEmpty()) dest->setText(dir);
     })}));
     dest->setText(AppSettings::instance().exportDirectory());
-    dest->setPlaceholderText(t("Choose a separate folder for results", "选择独立结果目录"));
+    dest->setPlaceholderText(ct::i18n::tr("Choose a separate folder for results"));
 
     resourceLabel->setWordWrap(false);
     updateResourceTelemetry();
     root->addWidget(resourceLabel);
 
     status->setWordWrap(true);
-    status->setText(t("Ready", "就绪"));
+    status->setText(ct::i18n::tr("Ready"));
     root->addWidget(status);
 
     root->addLayout(line({progress,
-                          start = button(t("Start", "开始"), [this] { run(plan()); }),
-                          pause = button(t("Pause", "暂停"),
+                          start = button(ct::i18n::tr("Start"), [this] { run(plan()); }),
+                          pause = button(ct::i18n::tr("Pause"),
                                          [this] {
                                              if (control) {
                                                  control->pause = !control->pause;
-                                                 pause->setText(control->pause ? t("Resume", "继续")
-                                                                               : t("Pause", "暂停"));
+                                                 pause->setText(control->pause ? ct::i18n::tr("Resume")
+                                                                               : ct::i18n::tr("Pause"));
                                              }
                                          }),
-                          stop = button(t("Cancel", "取消"), [this] {
+                          stop = button(ct::i18n::tr("Cancel"), [this] {
                               if (control) control->cancel = true;
                           })}));
     pause->setEnabled(false);
@@ -1042,9 +1037,9 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
         const int total = control->total;
         progress->setRange(0, qMax(1, total));
         progress->setValue(n);
-        const QString stage = control->stage == 1   ? t("Inspecting", "检查输入")
-                              : control->stage == 2 ? t("Processing", "处理与统计")
-                                                    : t("Encoding and verifying", "写入并校验");
+        const QString stage = control->stage == 1   ? ct::i18n::tr("Inspecting")
+                              : control->stage == 2 ? ct::i18n::tr("Processing")
+                                                    : ct::i18n::tr("Encoding and verifying");
         if (phase != control->stage) {
             phase = control->stage;
             stageClock.restart();
@@ -1056,7 +1051,7 @@ BatchStudioDialog::BatchStudioDialog(QWidget *parent) : QDialog(parent) {
                               .arg(clock.elapsed() / 1000);
         if (n > 0 && stageClock.elapsed() > 300) {
             const double rate = 1000.0 * n / stageClock.elapsed();
-            message += t("   ·   %1 items/s   ·   ETA %2 s", "   ·   %1 项/秒   ·   剩余约 %2 秒")
+            message += ct::i18n::tr("   ·   %1 items/s   ·   ETA %2 s")
                            .arg(rate, 0, 'f', 1)
                            .arg(qRound(qMax(0, total - n) / std::max(0.01, rate)));
         }

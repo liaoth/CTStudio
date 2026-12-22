@@ -1022,6 +1022,7 @@ TEST(CtAcquisition, Varex4343FullIntegrationAndDiagnostics) {
         }
     }
     EXPECT_TRUE(offsetDone);
+    rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
     EXPECT_EQ(rt.d4343().snapshot().calibrationProgress.stage, DetectorCalibrationStage::Completed);
     EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
 
