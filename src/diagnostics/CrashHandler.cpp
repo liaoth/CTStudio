@@ -10,7 +10,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSet>
 #include <QSysInfo>
+#include <QThread>
 
 #include <zlib.h>
 
@@ -118,39 +120,11 @@ void pruneOldDumps(const std::filesystem::path &dir, int maxRetained) {
 }
 
 QString redactTextForBundle(const QString &input) {
-    const std::string redactedUtf8 =
-        acq::AlarmAuditService::redactSensitiveText(input.toStdString());
-    QString text = QString::fromUtf8(redactedUtf8.data(), static_cast<int>(redactedUtf8.size()));
-    const QString home = QDir::homePath();
-    if (!home.isEmpty()) {
-        text.replace(home, QStringLiteral("<USER_HOME>"), Qt::CaseInsensitive);
-        const QString nativeHome = QDir::toNativeSeparators(home);
-        if (nativeHome != home) {
-            text.replace(nativeHome, QStringLiteral("<USER_HOME>"), Qt::CaseInsensitive);
-        }
-        QString escapedHome = nativeHome;
-        escapedHome.replace(QStringLiteral("\\"), QStringLiteral("\\\\"));
-        if (escapedHome != nativeHome) {
-            text.replace(escapedHome, QStringLiteral("<USER_HOME>"), Qt::CaseInsensitive);
-        }
-    }
-    return text;
+    return redactSensitiveText(input);
 }
 
 bool isExcludedBundleFileName(const QString &lowerName) {
-    if (lowerName == QStringLiteral("users.json") ||
-        lowerName.startsWith(QStringLiteral("users.json."))) {
-        return true;
-    }
-    static constexpr std::array<const char *, 8> kRawExts = {
-        ".tif", ".tiff", ".raw", ".dcm", ".nii", ".nii.gz", ".png", ".jpg"
-    };
-    for (const char *ext : kRawExts) {
-        if (lowerName.endsWith(QLatin1String(ext))) {
-            return true;
-        }
-    }
-    return false;
+    return sanitizeDiagnosticEntryName(lowerName).isEmpty();
 }
 
 void writeU16(QByteArray &buf, quint16 v) {
@@ -442,7 +416,11 @@ DiagnosticBundleResult exportDiagnosticBundle(const DiagnosticBundleOptions &opt
     sysObj.insert(QStringLiteral("appVersion"), opts.appVersion);
     sysObj.insert(QStringLiteral("qtVersion"), QString::fromLatin1(qVersion()));
     sysObj.insert(QStringLiteral("osPretty"), QSysInfo::prettyProductName());
+    sysObj.insert(QStringLiteral("kernelType"), QSysInfo::kernelType());
+    sysObj.insert(QStringLiteral("kernelVersion"), QSysInfo::kernelVersion());
     sysObj.insert(QStringLiteral("cpuArch"), QSysInfo::currentCpuArchitecture());
+    sysObj.insert(QStringLiteral("buildAbi"), QSysInfo::buildAbi());
+    sysObj.insert(QStringLiteral("cpuLogicalThreads"), QThread::idealThreadCount());
     if (!opts.extraSettingsSummary.isEmpty()) {
         sysObj.insert(QStringLiteral("settingsSummary"),
                       redactTextForBundle(opts.extraSettingsSummary));
@@ -525,6 +503,57 @@ DiagnosticBundleResult exportDiagnosticBundle(const DiagnosticBundleOptions &opt
         true
     });
     result.includedEntries.append(QStringLiteral("crashes/manifest.json"));
+
+    // 5. Registered DiagnosticRegistry providers + caller extraAttachments
+    QSet<QString> usedEntries;
+    for (const QString &name : result.includedEntries) {
+        usedEntries.insert(name.toLower());
+    }
+    QStringList warnings;
+    std::vector<DiagnosticAttachment> attachments;
+    if (opts.includeRegisteredProviders) {
+        auto fromRegistry = DiagnosticRegistry::instance().collectAll(&warnings);
+        for (auto &att : fromRegistry) {
+            attachments.push_back(std::move(att));
+        }
+    }
+    for (const auto &att : opts.extraAttachments) {
+        attachments.push_back(att);
+    }
+    for (const auto &att : attachments) {
+        const QString safeName = sanitizeDiagnosticEntryName(att.entryName);
+        if (safeName.isEmpty()) {
+            warnings.append(QStringLiteral("rejected unsafe or forbidden diagnostic entry name: %1")
+                                .arg(redactTextForBundle(att.entryName)));
+            continue;
+        }
+        const QString lowerKey = safeName.toLower();
+        if (usedEntries.contains(lowerKey) || lowerKey == QStringLiteral("diagnostics-warnings.json")) {
+            warnings.append(QStringLiteral("skipped duplicate diagnostic entry: %1").arg(safeName));
+            continue;
+        }
+        usedEntries.insert(lowerKey);
+        QByteArray payload = att.content;
+        if (att.textRedaction) {
+            payload = redactTextForBundle(QString::fromUtf8(att.content)).toUtf8();
+        }
+        entries.push_back({safeName.toUtf8(), payload, true});
+        result.includedEntries.append(safeName);
+    }
+    if (!warnings.isEmpty()) {
+        QJsonObject warnObj;
+        QJsonArray warnArr;
+        for (const QString &w : warnings) {
+            warnArr.append(redactTextForBundle(w));
+        }
+        warnObj.insert(QStringLiteral("warnings"), warnArr);
+        entries.push_back({
+            QByteArrayLiteral("diagnostics-warnings.json"),
+            QJsonDocument(warnObj).toJson(QJsonDocument::Indented),
+            true
+        });
+        result.includedEntries.append(QStringLiteral("diagnostics-warnings.json"));
+    }
 
     QString zipErr;
     if (!writeZipArchive(opts.outputZipPath, entries, &zipErr)) {

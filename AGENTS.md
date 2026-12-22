@@ -80,13 +80,36 @@
 任何 UI 重构不得破坏原有业务逻辑和功能。
 
 
-## 8. 项目长期契约
+## 8. 项目长期契约与强制架构治理（所有新上手开发者与 AI Agent 必读必守）
 
-- 先读[文档入口](docs/README.md)、[架构护栏与演进契约](docs/ARCHITECTURE_GUARDRAILS.md)、[执行契约](docs/contracts/execution_contract.md)及当前目录的AGENTS。当前源码地图见PROJECT_STATUS，历史验收路径/数量不能直接沿用。
-- WorkbenchKit必须通用；CT业务留在应用模块；设备/采集/IO/处理不得依赖QWidget。新增接口、依赖、测试入口同步docs/contracts。
-- 默认模拟验收，禁止自动连接硬件、修改COM注册或出束；缺少SDK/协议/确认条件时明确Unavailable，不静默模拟成功。
-- 每次提交审阅暂存范围；保留其他工作，禁止强推或重写历史。清理严格遵循MAINTENANCE，不清空标准Debug/Release、用户设置、扫描项目或厂商原件。
-- 编程库/API资料先用Context7；无覆盖或工具不可用再查官方文档/本机SDK。标明资料版本和未验证边界。
+开工前必须先通读 [文档入口](docs/README.md)、[架构护栏与演进契约](docs/ARCHITECTURE_GUARDRAILS.md)、[执行契约](docs/contracts/execution_contract.md) 与当前目录的 `AGENTS.md`，并严格遵守以下 **9 大永久工程契约**（详情见 `docs/contracts/` 各分册，能机械化的规则均由 `tools/check-repository.py` 在 CI 强制阻断）：
+
+1. **架构分层与产品边界**（[ARCHITECTURE_GUARDRAILS.md](docs/ARCHITECTURE_GUARDRAILS.md)）：
+   - `WorkbenchKit` 必须保持通用且零 `ct::` 依赖；CT 业务留在应用模块；不做 3D CT 重建 / VTK 体渲染。
+   - `src/imaging/`、`src/io/`、`src/processing/`、`src/acquisition/`、`src/security/`、`src/plugins/`、`src/diagnostics/`、`devices/`、`workbench/core/` 严禁包含 `QWidget` / `QtWidgets`。
+   - 新建生产源码文件建议 `≤600 LOC`、硬红线 `≤800 LOC`；历史超长文件只允许缩减，禁止继续膨胀。
+2. **UI、窗口与交互统一契约**（[ui_window_contract.md](docs/contracts/ui_window_contract.md)）：
+   - 严禁在业务 UI（`src/ui/`、`src/modules/`）新增内联 `setStyleSheet(...)` 或硬编码色值，统走 `design/design-tokens.json` + `ThemeManager` + `main.qss`。
+   - 必须复用 `UiPrimitives`（`bindStandardLayout`、`wrapScrollableBody`、`createStandardTable`、`styleStopButton`、`repolishWidget`）、`DeviceCenterHelpers`、`AsyncPanelCommand`、`StatusPanelsInternal` 与 `IconManager`。
+   - 全量 UI 文案必须走 `ct::i18n::tr(...)` / `ct::i18n::trDynamic(...)`（零裸中文、零局部 `t()` 双轨助手），并同步补齐 `ctstudio_{zh_CN,en_US}.ts`；按钮/复选框/页签英文文案禁止未转义单 `&` 助记符；页内普通按钮禁止抢占 `autoDefault`。
+3. **全链路日志与离线诊断包契约**（[logging_diagnostics_contract.md](docs/contracts/logging_diagnostics_contract.md)）：
+   - 所有关键功能、硬件连断、急停/联锁、采集/配方/批处理/GPU 回退、设置变更、权限与异常必须使用 `ct::logging` 按规范 `category` 与级别记录完整上下文与耗时。
+   - 新增子系统/模块必须通过 `ct::diag::DiagnosticRegistry` 注册自己的脱敏诊断快照（`DiagnosticProvider`），禁止往 `SettingsDialog.cpp` 硬塞诊断拼接代码，确保他人仅凭导出的离线诊断包即可定位问题。
+   - 严禁将密码、令牌、`users.json`、原始 CT 图像或未脱敏用户路径写入日志或诊断包。
+4. **设置与配置零膨胀契约**（[settings_extension_contract.md](docs/contracts/settings_extension_contract.md)）：
+   - 跨模块全局偏好归入 `src/AppSettingsTypes.h` 对应领域 struct；单模块局部状态走 `workbench::SettingsStore`；工艺配方/历史走 SQLite `ctstudio.db`；硬件部署连接参数走 `hardware.json`。
+   - 新增设置页必须参照 `DetectorImagePage` 创建独立 `*SettingsPage.{h,cpp}` 注册，禁止向 `SettingsDialog.cpp` 堆控件；所有路径类设置必须遵守分级非阻断校验策略并带单测与诊断快照。
+5. **软件使用说明书强制同步契约**（[user_manual_contract.md](docs/contracts/user_manual_contract.md)）：
+   - 任何新增或修改的用户可见功能、Ribbon 命令、弹窗、设置项、算法参数、按钮、快捷键或诊断项，**必须在同一 PR 同步更新 `resources/manual/ctstudio_user_manual_zh_CN.html`**，按模板写明入口、前置条件/安全边界、逐个按键/控件作用、参数含义/单位/范围/默认值与排障方法。
+   - 说明书 HTML 严禁硬编码颜色，必须全部使用 `@TOKEN@` 占位符兼容四套主题。
+6. **可靠性、硬件安全、持久化与并发契约**（[reliability_concurrency_contract.md](docs/contracts/reliability_concurrency_contract.md)）：
+   - 默认模拟验收，禁止自动连接真实硬件、修改 COM 注册或出束；缺 SDK/协议/确认条件时明确返回 `Unavailable`，Fail-Closed 绝不静默伪装成功；安全联锁、`FaultLocked` 与急停零退化。
+   - 所有 SQLite/JSON 持久化必须版本化且原子写入，损坏输入不销毁原状态；每次扫描目录保持自包含。
+   - UI 主线程单次阻塞 `≤100 ms`；后台任务必须支持取消与安全关闭收束；GPU 加速以精度为前提（经 CPU 参考校验，显存不足无损回退并记日志）。
+7. **登记表、版本控制与外部资料规范**：
+   - 新增接口、依赖、测试入口同步更新 `docs/contracts/{interface,dependency,test}_registry.md` 与 `docs/PROJECT_STATUS.md`；当前源码地图以 `PROJECT_STATUS.md` 和源码为准，历史验收路径/数量不得直接沿用。
+   - 每次提交前审阅暂存范围并运行 `python tools/check-repository.py` 与 `git diff --check`；保留他人工作，禁止强推或重写历史；清理严格遵循 `docs/MAINTENANCE.md`，不清空标准 Debug/Release、用户设置、扫描项目或厂商原件。
+   - 编程库/API 资料优先查 Context7；无覆盖或工具不可用再查官方文档/本机 SDK，并标明资料版本和未验证边界。
 
 ## 9. 完成通知
 

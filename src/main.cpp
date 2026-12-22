@@ -20,6 +20,7 @@
 #include "ui/windows/SplashScreen.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "diagnostics/CrashHandler.h"
+#include "diagnostics/StandardDiagnosticProviders.h"
 #include "security/OfflineAuthRecovery.h"
 #include "imaging/ImageProcessingRuntime.h"
 #include "plugins/PluginManager.h"
@@ -638,6 +639,8 @@ int main(int argc, char *argv[]) {
         ct::plugins::PluginManager::instance().scanAndLoad(
             pluginCfg, &runtime.devices(), &runtime.alarms());
     }
+    auto standardDiagProviders = ct::diag::registerStandardDiagnosticProviders(
+        &runtime, &ct::plugins::PluginManager::instance());
 
     advanceSplash(48, QCoreApplication::translate("CtStudio", "Building multi-view dockable workbench..."));
     workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());

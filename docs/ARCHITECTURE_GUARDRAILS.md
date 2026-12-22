@@ -58,7 +58,7 @@ ct_app_foundation                       (轻量应用基建：AppSettings / i18n
 ```
 
 ### 硬边界规则
-1. **无 Widget 铁律**：`src/imaging/`、`src/io/`、`src/processing/`、`src/acquisition/`、`src/security/`、`src/plugins/`、`devices/`、`workbench/core/` 绝对禁止包含任何 `QWidget` / `QtWidgets` 头文件。
+1. **无 Widget 铁律**：`src/imaging/`、`src/io/`、`src/processing/`、`src/acquisition/`、`src/security/`、`src/plugins/`、`src/diagnostics/`、`devices/`、`workbench/core/` 绝对禁止包含任何 `QWidget` / `QtWidgets` 头文件。
 2. **独立设备库隔离**：`devices/xrayworx` 与 `devices/varex4343he` 必须保持可独立 `cmake` 配置编译测试，禁止反向依赖 `src/`；适配层（如 `devices/s300_xcom/`、`src/acquisition/VarexD4343Adapter.*`）负责将厂商类型映射到 `ct::acq`。
 3. **UI 不直连硬件**：UI/模块只能经 `AcquisitionRuntime` / `DeviceManager` / `AcquisitionService` 操作硬件，严禁绕过组合授权、联锁、RBAC 和安全门控。
 4. **测试最小依赖**：新增纯后端测试（IO/算法/采集/安全/运动）应尽量只链接所需的底层静态库，不无故依赖完整 UI 装配层。
@@ -77,6 +77,8 @@ ct_app_foundation                       (轻量应用基建：AppSettings / i18n
 | 新增批处理 CPU/CUDA 步骤 | 共用 `BatchExecutionInternal.h` 中的几何覆盖与有效 ROI 准备函数 `prepareFrameGeometryAndRoi` | 禁止在 `BatchFramePipeline.cpp` 与 `BatchCudaBridge.cpp` 维护两份准备逻辑 |
 | 新增图像格式编解码 | 在 `src/io/` 新增按格式命名的独立 `.cpp` 单元并注册至 `ImageCodecRegistry` | 禁止继续往 `CtImageCodec.cpp` 堆砌新格式解析器 |
 | 新增设置页 | 参照 `DetectorImagePage` 在 `src/ui/dialogs/` 新建独立 `*SettingsPage` 类并注册到 `SettingsDialog` | 禁止继续把新页面控件直接内联进 `SettingsDialog.cpp` |
+| 新增模块/设备诊断信息 | 通过 `src/diagnostics/DiagnosticRegistry.h` 注册脱敏 `DiagnosticProvider`（随诊断包自动导出） | 禁止在 `SettingsDialog.cpp` 中硬编码拼接模块诊断字段 |
+| 新增用户可见功能/参数/控件 | 同步更新 `resources/manual/ctstudio_user_manual_zh_CN.html`（逐控件/逐参数说明，仅用 `@TOKEN@`） | 禁止交付新功能/新设置却遗漏说明书或写入硬编码色值 |
 
 ---
 
@@ -104,4 +106,18 @@ ct_app_foundation                       (轻量应用基建：AppSettings / i18n
 | **PR 2** | `codex/arch-p2-io-modules` | 按格式拆分 `CtImageCodec.cpp`、规整 `ImageHistoryStack` 归属、`ImageModule`/`RibbonBuilder` 批处理钩子去重与 `ImageModule` 瘦身 | 已合入（`1d38269c`） |
 | **PR 3** | `codex/arch-p3-acquisition-sqlite` | `ScanRecipeTypes` 分层与面阵 ROI/前置定位扩展点、SQLite (`Qt6::Sql`) `RecipeRepository` & `RunIndexStore`、`AcquisitionService` 与 `DeviceManager` 按职责拆文件、`CtAcquisitionTest` 按域拆分 | 已合入（`53b4cd43`） |
 | **PR 4** | `codex/arch-p4-ui-settings-shell` | `SettingsDialog` 按 15 页模块化拆分（同步按方案 1 修复失效目录阻断保存）、`LoginDialog` 激活加固、`AppSettings` 按域整理、`WorkbenchShell` 瘦身与 QSS 统一下发 | 已合入（`2608606f`） |
-| **PR 5** | `codex/arch-p5-i18n-contracts-release` | 6 个对话框 784 处裸中文与局部 `t()`/`trSync` 清零、`.ts` 与仓检脚本加固、契约与现状文档同步、全量 Release 视觉验收与安装包刷新 | 已完成待合入 |
+| **PR 5** | `codex/arch-p5-i18n-contracts-release` | 6 个对话框 784 处裸中文与局部 `t()`/`trSync` 清零、`.ts` 与仓检脚本加固、契约与现状文档同步、全量 Release 视觉验收与安装包刷新 | 已合入（`87af3d83`） |
+
+---
+
+## 7. 永久专项工程契约索引（强制遵守）
+
+本文件为架构总纲，以下专项契约分册对各子领域的细则与自动化门禁作出约束，所有开发者与 AI Agent 均须共同遵守：
+
+| 专项契约 | 核心强制要求 | 自动化/验证方式 |
+|---|---|---|
+| [UI、窗口与交互契约](contracts/ui_window_contract.md) | 零内联 `setStyleSheet`、复用 `UiPrimitives`/`DeviceCenterHelpers`/`AsyncPanelCommand`、零裸中文、零按钮/页签单 `&`、焦点/关闭守卫 | `check-repository.py` + 双语 `--ui-snapshot` |
+| [全链路日志与诊断包契约](contracts/logging_diagnostics_contract.md) | 规范 `category`/级别/强制埋点、敏感脱敏红线、可插拔 `DiagnosticRegistry`、标准离线诊断 ZIP | 诊断包自动化回归测试 |
+| [设置零膨胀扩展契约](contracts/settings_extension_contract.md) | 领域 struct / `SettingsStore` / SQLite / `hardware.json` 分流、独立 `*SettingsPage`、路径分级非阻断校验 | `CtMigration` 回归 + LOC 棘轮 |
+| [使用说明书同步契约](contracts/user_manual_contract.md) | 功能/参数/按钮变更同 PR 同步说明书、逐控件/逐参数模板、仅用 `@TOKEN@` | `check-repository.py` + `UserManual` 快照 |
+| [可靠性、安全、持久化与并发契约](contracts/reliability_concurrency_contract.md) | Fail-Closed 与急停安全、Schema 版本化与原子写入、UI ≤100ms 并发取消、GPU 精度优先、纯 C ABI 插件隔离与 DoD | 全量 9/9 CTest + 独立设备库测试 |

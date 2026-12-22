@@ -471,10 +471,18 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <li>操作员（Operator）只能执行已批准配方中与当前组合和流程完全匹配的参数；修改曝光、投影数、平均帧、角度范围或流程会清除配方对 AEOS 档案的绑定。</li>
 <li>工程师 / 管理员可编辑配方参数并执行自定义配方；真实出束仍受联锁、就绪、校准与角色校验。</li>
 <li>会话锁定后禁止启动任务；停止、关束与故障复位等安全动作对全部角色可用。</li>
-<li>配方参数与批准目录保存在项目配置中；损坏的批准目录会拒绝操作员运行并报告错误，不静默回退。</li>
+<li>配方参数、模板库、不可变批准版本历史、多工位采集队列与运行索引保存在项目目录的 SQLite WAL 数据库（<code>&lt;projectRoot&gt;/ctstudio.db</code>）中；数据库损坏或来自更高不兼容版本时将 Fail-Closed 拒绝操作员运行并明确报错，不静默回退或覆盖原库。</li>
+<li>每次扫描的运行目录（<code>&lt;projectRoot&gt;/runs/&lt;runId&gt;/</code>）保持完全自包含（内含冻结的 <code>recipe.json</code>、<code>geometry.json</code>、<code>manifest.json</code> 与原始分块数据），可直接拷贝至外部重建工作站独立使用。</li>
 </ul>
 <h3>12.11 AEOS 与配方联动</h3>
 <p>AEOS 应用推荐曝光时同步更新步进 CT 配方的曝光、平均帧、帧率与模式，不自动启动采集。手动修改配方后，AEOS 质量结论不再适用于新配方。详见第 15 章。</p>
+<h3>12.12 配方级面阵 ROI、可选前置定位与扩展工艺拦截</h3>
+<table border="1" cellspacing="0" cellpadding="6" width="100%">
+<tr bgcolor="@TABLE_HEAD@"><th width="24%">能力 / 参数</th><th width="22%">范围与默认值</th><th>作用、几何影响与限制</th></tr>
+<tr><td>面阵 ROI 裁剪（<code>AreaScanRoi</code>）</td><td>启用开关（默认关）；X / Y / 宽 / 高（px，1 ~ 探测器满幅）</td><td>适用于全部面阵扫描模式（面阵 DR、步进 CT、连续 CT），剔除四周空气空白区，仅保存感兴趣区域，并同步修正 <code>geometry.json</code> 与 VG 导出中的探测器中心偏移，确保外部重建几何准确。</td></tr>
+<tr><td>可选前置定位（<code>PreScanPositioning</code>）</td><td>启用开关（默认关）；目标轴位表（mm / °）</td><td>关闭时在当前机械位置直接扫描（适合单件调试）；启用时先执行安全移轴就位再开始采集，若移轴过程发生中止或急停将立即停轴并保持故障锁定。</td></tr>
+<tr><td>扩展 CT 工艺标识（<code>CtScanPattern</code>）</td><td>标准圆轨迹（已实装）；偏置 / 多段 / 螺旋 / 多曝光 / 自由角度表（预留）</td><td>未实装的扩展扫描模式在预检与启动阶段将被显式拦截并返回原因，绝不静默降级为普通扫描。</td></tr>
+</table>
 
 <h2><a name="sec-devices"></a>13. 设备管理</h2>
 <h3>13.1 设备管理中心</h3>
@@ -653,7 +661,12 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 </ul>
 <h3>17.3 文件与图像</h3>
 <ul>
-<li>打开图像起始目录、图像导出目录、采集根目录（显示可用空间）。</li>
+<li>打开图像起始目录、图像导出目录、采集根目录（显示可用空间）。目录类输入框采用<b>分级非阻断校验</b>：
+<ul>
+<li>若加载的既有历史目录当前不存在（例如外接盘离线），输入框仅显示红框与悬停提示，<b>不阻断</b>修改并保存其他设置；</li>
+<li>若本次手动输入了不存在的新目录并点击“保存设置 / 应用”，系统提供三选一：<b>创建并保存</b>（自动建目录，若创建失败仍可降级保存或取消）、<b>仍保存路径</b>（允许提前录入未挂载路径）或<b>取消</b>。</li>
+</ul>
+</li>
 <li>采集格式：DR 可选 TIFF 16-bit、RAW 16-bit LE、PNG 16-bit、DICOM 16-bit、BMP 8-bit、JPEG 8-bit；CT 可选 TIFF 16-bit、RAW 16-bit LE。</li>
 <li>图像保存缓存（1–192 GiB，默认 64 GiB；系统预留 16 GiB）。</li>
 <li>RAW 导入默认参数：宽、高、头偏移、像素类型（9 种）、大端字节序。</li>
@@ -686,7 +699,7 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <ul>
 <li>界面日志级别（全部、信息及以上、警告及以上、错误）、日志保留期限（7 / 30 / 90 天）、打开日志目录、导出诊断信息。</li>
 <li>显示当前版本、构建信息与品牌图标；“关于”区域也提供<b>使用说明书</b>按钮，可直接打开本手册。</li>
-<li>诊断包会脱敏并排除用户凭据与原始图像。</li>
+<li>导出的离线诊断包包含系统环境、脱敏全量设置、设备/运动/联锁运行时快照、SQLite 存储健康状态、插件清单、告警审计、轮转日志与崩溃转储，并强制脱敏路径/凭据及排除原始图像与 <code>users.json</code>（详见 20.2 节）。</li>
 </ul>
 <h3>17.9 用户与权限</h3>
 <ul>
@@ -756,24 +769,38 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <li>可“清空日志视图”（仅清空界面显示）、“打开日志目录”。</li>
 </ul>
 <h3>20.2 诊断包与崩溃转储</h3>
-<p>“诊断与关于 → 导出诊断信息…”生成脱敏 ZIP，包含版本、日志与诊断上下文，强制排除原始图像、<code>users.json</code> 与凭据。程序崩溃时在用户本地数据目录的 <code>crashes</code> 子目录写入 Windows Minidump（保留最近 10 份）。提交问题前请保留日志、诊断包与复现步骤，并遵守现场数据保密规定。</p>
+<p>“诊断与关于 → 导出诊断信息…”生成脱敏离线 ZIP 诊断包，供研发与现场支持在无原始涉密图像的前提下定位问题。诊断包采用可插拔提供者机制自动汇总以下条目：</p>
+<table border="1" cellspacing="0" cellpadding="6" width="100%">
+<tr bgcolor="@TABLE_HEAD@"><th width="28%">压缩包条目</th><th>内容与排障用途</th></tr>
+<tr><td><code>system-info.json</code></td><td>导出 UTC 时间、应用版本、Qt 版本、操作系统、CPU 架构与逻辑核数、界面主题/缩放/语言、运行态摘要。</td></tr>
+<tr><td><code>settings-snapshot.json</code></td><td>脱敏后的 <code>AppSettings</code> 五大领域完整配置（外观、工作区、文件与图像、图像处理、测量与十字线）及禁用插件列表。</td></tr>
+<tr><td><code>runtime-state.json</code></td><td>当前源探组合、系统状态、会话锁定与角色、双源（S300/S600）、双探测器（D4343/DLINE）、OPC-UA 运动轴、安全联锁与活动采集状态快照。</td></tr>
+<tr><td><code>storage-health.json</code></td><td>项目目录（脱敏）、<code>ctstudio.db</code> SQLite WAL 打开状态与文件大小、配方模板/批准版本/队列/运行索引数量及磁盘可用空间。</td></tr>
+<tr><td><code>plugins-inventory.json</code></td><td>已扫描插件目录（脱敏）、全部纯 C ABI 插件版本/ABI/加载状态/失败原因与重启提示标志。</td></tr>
+<tr><td><code>alarms-and-audit.json</code></td><td>近期告警列表与脱敏后的 RBAC/设备操作审计流水。</td></tr>
+<tr><td><code>logs/CTStudio.log*.txt</code></td><td>全部脱敏后的轮转运行日志（含规范分类前缀如 <code>device.*</code>、<code>motion.*</code>、<code>safety.*</code>、<code>acq.*</code>、<code>batch.*</code>、<code>diagnostics.*</code>）。</td></tr>
+<tr><td><code>crashes/manifest.json</code> 与 <code>crashes/*.dmp</code></td><td>崩溃转储清单及最近最多 5 份 Windows Minidump。</td></tr>
+<tr><td><code>diagnostics-warnings.json</code></td><td>（仅在某诊断提供者异常或条目被拦截时生成）记录被隔离的诊断警告，不阻断整包导出。</td></tr>
+</table>
+<p><b>安全与脱敏红线：</b>导出过程自动将本机用户主目录替换为 <code>&lt;USER_HOME&gt;</code>，脱敏密码、Token 与凭据字段，并强制排除原始 CT/DR 图像（<code>.tif</code>/<code>.raw</code>/<code>.dcm</code>/<code>.nii</code>/<code>.png</code>/<code>.jpg</code>）与 <code>users.json</code>。程序崩溃时在用户本地数据目录的 <code>crashes</code> 子目录写入 Windows Minidump（保留最近 10 份）。提交问题前请保留日志、诊断包与复现步骤，并遵守现场数据保密规定。</p>
 <h3>20.3 数据与配置目录</h3>
 <table border="1" cellspacing="0" cellpadding="6" width="100%">
 <tr bgcolor="@TABLE_HEAD@"><th width="30%">内容</th><th>位置（典型）</th></tr>
 <tr><td>设置、快捷键、布局</td><td>Qt 通用配置目录下的 WorkbenchKit 应用目录（按组织 / 应用隔离），布局文件为 layout.json。</td></tr>
 <tr><td>日志、崩溃转储、默认项目与用户凭据</td><td><code>%LOCALAPPDATA%/CTStudio/CTStudio/</code>（Windows 本地应用数据目录）下的 logs、crashes、projects/default、security 等子目录。</td></tr>
+<tr><td>配方、审批版本与运行索引库</td><td>项目目录中的 <code>ctstudio.db</code>（SQLite WAL 模式）及自包含单次运行目录 <code>runs/&lt;runId&gt;/</code>。</td></tr>
 <tr><td>硬件部署配置</td><td>项目目录中的 <code>hardware.json</code>，或通过 --hardware-config 指定；证书、私钥与凭据目标由该配置引用。</td></tr>
 <tr><td>采集输出</td><td>设置的采集根目录，按年份 / DR 或 CT / 启动时间 / 工件名称分层；临时目录 <code>.capture-*</code>。</td></tr>
 <tr><td>插件</td><td>安装目录 <code>plugins</code> 或用户数据目录 <code>plugins</code>。</td></tr>
 </table>
-<p>不要在程序运行中手动修改 layout.json、hardware.json、users.json 或采集任务目录。备份时同时备份设置与项目数据；清理时只删除明确的生成物，不删除厂商 SDK、用户扫描数据、标准构建目录或凭据。</p>
+<p>不要在程序运行中手动修改 layout.json、ctstudio.db、hardware.json、users.json 或采集任务目录。备份时同时备份设置与项目数据；清理时只删除明确的生成物，不删除厂商 SDK、用户扫描数据、标准构建目录或凭据。</p>
 <h3>20.4 已知限制与待现场验收事项</h3>
 <ul>
 <li>本说明书描述的功能与验收记录基于模拟环境与离线测试；真实硬件投用前须完成现场联锁、出束、运动、探测器校准与图像质量验收。</li>
 <li>部分真实能力（如 S300 带射线预热 / 维护、4343HE 带射线增益 / 平场、部分轴实机运动、SZ/DZ 实机跟随）在开发验收时未全部执行；界面会显示 Unavailable、未就绪或阻止原因，不静默降级。</li>
 <li>CT 重建在外部软件完成；VG 重建配置尚未在 VGSTUDIO MAX 中完成实际导入与重建验证。</li>
 <li>当前校准目录在运行时以模拟 / 默认记录初始化，真实生产使用前须由维护人员确认现场几何与校准数据的实际绑定与加载流程；模拟默认校准不得作为真实扫描的验收依据。</li>
-<li>部分最近新增界面文案与日志仍可能以中文硬编码，英文界面完整性由版本验收记录说明。</li>
+<li>全部桌面界面与设置/滤波/配方对话框已完成中英文双语本地化（<code>zh_CN</code> / <code>en_US</code>）；本应用内使用说明书正文当前保持简体中文，英文界面下查看器外壳、搜索栏与按钮自动显示为英文。</li>
 </ul>
 
 <h2><a name="sec-shortcuts"></a>21. 默认快捷键与操作</h2>
@@ -851,10 +878,11 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <li>任务临时目录：<code>.capture-*</code>，完成后清理；失败时可从该目录恢复已完成导出。</li>
 <li>录制：<code>Frames.jsonl</code> 记录逐帧文件名与序号。</li>
 <li>VG 配置：<code>VG_Reconstruction.json</code> 与 <code>Projections/</code>。</li>
-<li>诊断包：脱敏 ZIP，不含原始图像与凭据。</li>
+<li>配方与运行索引数据库：<code>&lt;projectRoot&gt;/ctstudio.db</code>（SQLite WAL）；单次自包含运行目录：<code>&lt;projectRoot&gt;/runs/&lt;runId&gt;/</code>。</li>
+<li>诊断包：脱敏 ZIP（含 <code>system-info.json</code>、<code>settings-snapshot.json</code>、<code>runtime-state.json</code>、<code>storage-health.json</code>、<code>plugins-inventory.json</code>、<code>alarms-and-audit.json</code>、<code>logs/*</code>、<code>crashes/*</code>），不含原始图像与凭据。</li>
 <li>命令行：<code>CTStudio.exe [--lang zh_CN] [--no-restore] [--software-render] [--hardware-config file] [images...]</code>。</li>
 </ul>
 <h2><a name="sec-appendix-d"></a>附录 D　文档与版本说明</h2>
-<p>本说明书对应 CTStudio 1.0.0 源码（2026-12-17 工作状态），依据当前界面与实现整理。由于软件持续迭代，具体界面文字、快捷键与设备能力以实际版本和部署配置为准；模拟测试、SDK 契约测试与真实硬件验收应分别记录，不相互替代。若本手册与现场安全规程、设备手册或合同要求不一致，以更严格的安全要求和经批准的现场规程为准。</p>
+<p>本说明书对应 CTStudio 1.0.0 源码（2026-12-22 架构优化与诊断升级同步版），依据当前界面与实现整理。由于软件持续迭代，具体界面文字、快捷键与设备能力以实际版本和部署配置为准；模拟测试、SDK 契约测试与真实硬件验收应分别记录，不相互替代。若本手册与现场安全规程、设备手册或合同要求不一致，以更严格的安全要求和经批准的现场规程为准。</p>
 </body>
 </html>

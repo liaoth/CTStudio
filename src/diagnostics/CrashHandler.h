@@ -1,10 +1,13 @@
 #pragma once
 
+#include "diagnostics/DiagnosticRegistry.h"
+
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
 
 #include <filesystem>
+#include <vector>
 
 namespace ct::acq {
 class AlarmAuditService;
@@ -26,6 +29,8 @@ struct DiagnosticBundleOptions {
     QString extraSettingsSummary;
     QString systemStateJson;
     const acq::AlarmAuditService *alarmAudit = nullptr;
+    bool includeRegisteredProviders = true;
+    std::vector<DiagnosticAttachment> extraAttachments;
 };
 
 struct DiagnosticBundleResult {
@@ -47,6 +52,8 @@ QStringList recentCrashDumps(const std::filesystem::path &dir, int maxCount = 5)
 // Exports a redacted offline diagnostic .zip archive containing:
 //   - system-info.json
 //   - alarms-and-audit.json (when alarmAudit is provided)
+//   - registered DiagnosticRegistry provider snapshots (e.g. settings-snapshot.json,
+//     runtime-state.json, storage-health.json, plugins-inventory.json)
 //   - logs/CTStudio.log*.txt (sensitive tokens & home paths redacted)
 //   - crashes/manifest.json + up to 5 latest crashes/*.dmp
 // Strictly excludes raw CT images, users.json, password hashes, and credentials.
