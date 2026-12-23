@@ -80,7 +80,7 @@ void SettingsDialog::buildImageProcessingPage() {
     advCard.addFullWidthRow(
         QCoreApplication::translate("CtStudio", "Calibration files"), {},
         directoryField(this, &calibrationDirectory_,
-                       QCoreApplication::translate("CtStudio", "Calibration files"), true));
+                       QCoreApplication::translate("CtStudio", "Calibration files")));
     calibrationDirectory_->setObjectName(QStringLiteral("SettingsCalibrationDirectory"));
     averageMode_ = new QComboBox(this);
     averageMode_->addItems({QCoreApplication::translate("CtStudio", "Mean"),

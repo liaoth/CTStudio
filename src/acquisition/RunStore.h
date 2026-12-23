@@ -90,6 +90,8 @@ public:
     void rollbackUncommitted();
     void relocateToCopy(const std::filesystem::path &directory);
     void injectWriteFailure(bool fail);
+    enum class CreateFailure { None, Manifest, FirstIndex };
+    void injectCreateFailureForTest(CreateFailure stage);
 
     // Startup crash/power-loss recovery scanner (Section 10.3 / T19):
     // Marks unfinished runs as Interrupted without deleting diagnostic `.part` files

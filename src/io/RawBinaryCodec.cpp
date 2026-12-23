@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QTemporaryFile>
 #include <QList>
 #include <QRect>
 #include <QRegularExpression>
@@ -16,6 +17,21 @@
 #include <vector>
 
 namespace ct::io {
+
+// QTemporaryFile::rename is a native rename without a copy fallback or replacement.
+// Keep auto-removal enabled on every failure, including losing a concurrent publish.
+bool detail::publishRawFile(const QString &path, const QByteArray &data, QString &error) {
+    const QFileInfo target(path);
+    QTemporaryFile staged(target.absolutePath() + QStringLiteral("/.ct-raw-XXXXXX"));
+    if (!staged.open() || staged.write(data) != data.size() || !staged.flush() ||
+        !staged.rename(target.absoluteFilePath())) {
+        error = staged.errorString();
+        return false;
+    }
+    staged.setAutoRemove(false);
+    error.clear();
+    return true;
+}
 
 bool loadRawBinaryImage(const QString &path,
                         const RawImportOptions &opts,

@@ -1,3 +1,6 @@
+#include <barrier>
+#include <thread>
+#include "io/ImageCodecRegistry.h"
 #include "AppSettings.h"
 #include "CtModules.h"
 #include "i18n/TranslatorLoader.h"
@@ -2164,4 +2167,31 @@ TEST(CtImageProcessing, Pr8Round4ReviewRegressions) {
             EXPECT_FALSE(ImageCodecRegistry::verifyHeader(mhdPath, enc, err));
         }
     }
+}
+
+TEST(CtBatch, ConcurrentRawPublishNeverReplacesWinner) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    for (int trial = 0; trial < 10; ++trial) {
+        const auto path = dir.filePath(QString::number(trial) + ".raw");
+        std::barrier both(2);
+        bool ok[2]{};
+        QString errors[2];
+        auto publish = [&](int index) {
+            ct::io::EncodedImage image;
+            image.geometry.width = image.geometry.height = 1024;
+            image.bytes = QByteArray(2 * 1024 * 1024, char('A' + index));
+            both.arrive_and_wait();
+            ok[index] = ct::io::ImageCodecRegistry::write(path, image, errors[index]);
+        };
+        std::thread a(publish, 0), b(publish, 1);
+        a.join();
+        b.join();
+        ASSERT_NE(ok[0], ok[1]);
+        EXPECT_FALSE(errors[ok[0] ? 1 : 0].isEmpty());
+        QFile result(path);
+        ASSERT_TRUE(result.open(QIODevice::ReadOnly));
+        EXPECT_TRUE(result.readAll() == QByteArray(2 * 1024 * 1024, ok[0] ? 'A' : 'B'));
+    }
+    EXPECT_EQ(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).size(), 10);
 }

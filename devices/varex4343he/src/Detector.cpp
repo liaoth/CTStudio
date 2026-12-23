@@ -141,7 +141,11 @@ struct Detector::Impl {
         changed.notify_all();
         return result;
     }
-    void publish(std::optional<Event> event = {}) {
+    void enqueueLocked(Event event) {
+        if (events.size() >= 128) events.pop_front();
+        events.push_back(std::move(event));
+    }
+    void publish(std::optional<Event> event = {}, std::optional<Event> following = {}) {
         std::lock_guard lock(mutex);
         current.statistics.queuedFrames = frames.size();
         current.statistics.queuedBytes = queueBytes;
@@ -149,17 +153,15 @@ struct Detector::Impl {
         current.statistics.recording = recording;
         current.statistics.deliveredFrames = delivered;
         current.statistics.droppedFrames = dropped;
+        // A snapshot reader must never see a fault before both associated events are queued.
+        if (event) enqueueLocked(std::move(*event));
+        if (following) enqueueLocked(std::move(*following));
         published = current;
-        if (event) {
-            // Progress notifications are coalesced. Snapshot is authoritative.
-            if (events.size() >= 128) events.pop_front();
-            events.push_back(std::move(*event));
-        }
         changed.notify_all();
     }
-    void state(State value) {
+    void state(State value, std::optional<Event> following = {}) {
         current.state = value;
-        publish(Event{EventKind::StateChanged, value, current.calibration, {}});
+        publish(Event{EventKind::StateChanged, value, current.calibration, {}}, std::move(following));
     }
     Result ready(const char *operation) const {
         return current.state == State::Ready ? Result{} :
@@ -183,16 +185,14 @@ struct Detector::Impl {
             if (verified && info.identity == current.device.identity && info.selectedMode == current.device.selectedMode) {
                 current.device = std::move(info);
                 current.lastError = result;
-                state(State::Ready);
-                publish(Event{EventKind::Error, current.state, current.calibration, result});
+                state(State::Ready, Event{EventKind::Error, State::Ready, current.calibration, result});
                 return;
             }
             result.message += "; verify: " + verified.message;
         }
         current.lastError = result;
         if (current.state == State::Calibrating) current.calibration.stage = CalibrationStage::Failed;
-        state(State::Faulted);
-        publish(Event{EventKind::Error, current.state, current.calibration, result});
+        state(State::Faulted, Event{EventKind::Error, State::Faulted, current.calibration, result});
     }
     void tick() {
         if (current.state == State::Acquiring) {
@@ -620,8 +620,16 @@ std::future<Result> Detector::exportTemplate(TemplateKind kind, std::filesystem:
                  << static_cast<int>(kind) << ' ' << std::filesystem::file_size(scratch.path / "template.bin") << '\n';
         manifest.close();
         if (!manifest) return failure(ErrorCode::IoError, "exportTemplate", "cannot write template manifest");
-        std::filesystem::rename(scratch.path, destination);
-        return Result{};
+        // Publish the finished directory only. A temporary Windows handle on any
+        // child can deny the rename. Never repeat the SDK export or replace a target.
+        for (unsigned attempt = 0; ; ++attempt) {
+            if (MoveFileW(scratch.path.c_str(), destination.c_str())) return Result{};
+            const auto code = GetLastError();
+            if (attempt == 5 || (code != ERROR_ACCESS_DENIED && code != ERROR_SHARING_VIOLATION))
+                return Result::failure(ErrorCode::IoError, "exportTemplate",
+                                       "cannot publish template directory", static_cast<int>(code));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5u << attempt));
+        }
     });
 }
 std::future<Result> Detector::importTemplate(TemplateKind kind, std::filesystem::path package) {

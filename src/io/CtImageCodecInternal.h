@@ -14,6 +14,8 @@
 
 namespace ct::io::detail {
 
+bool publishRawFile(const QString &path, const QByteArray &data, QString &error);
+
 inline constexpr std::uint64_t kMaxSingleFramePixels = 256'000'000ULL;
 inline constexpr std::size_t kMaxGzipBytes = 1024ULL * 1024ULL * 1024ULL; // 1 GiB
 inline constexpr qint64 kMaxMetaHeaderBytes = 1024LL * 1024LL;            // 1 MiB

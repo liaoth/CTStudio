@@ -1,4 +1,5 @@
 #include <varex4343he/Detector.h>
+#include <Windows.h>
 #include <atomic>
 #include <cmath>
 #include <fstream>
@@ -55,6 +56,7 @@ struct Trace {
     int failImports = 0;
     bool throwFilesystemOnPoll = false, throwOnStop = false;
     std::vector<std::filesystem::path> importPaths;
+    std::function<void(const std::filesystem::path&)> afterExport;
     void visit() { std::lock_guard lock(mutex); if (worker == std::thread::id{}) worker = std::this_thread::get_id(); else wrongThread |= worker != std::this_thread::get_id(); }
 };
 class Observed final : public Backend {
@@ -85,7 +87,12 @@ public:
     Result pollCalibration(CalibrationProgress& p) override { trace->visit(); return delegate->pollCalibration(p); }
     Result confirmXRay(bool enabled) override { trace->visit(); return delegate->confirmXRay(enabled); }
     Result cancelCalibration() override { trace->visit(); ++trace->cancelCalls; return delegate->cancelCalibration(); }
-    Result exportTemplate(TemplateKind k, const std::filesystem::path& p) override { trace->visit(); return delegate->exportTemplate(k, p); }
+    Result exportTemplate(TemplateKind k, const std::filesystem::path& p) override {
+        trace->visit();
+        const auto r = delegate->exportTemplate(k, p);
+        if (r && trace->afterExport) trace->afterExport(p);
+        return r;
+    }
     Result importTemplate(TemplateKind k, const std::filesystem::path& p) override {
         trace->visit(); ++trace->importCalls; trace->importPaths.push_back(p);
         if (trace->failImports > 0) { --trace->failImports; return Result::failure(ErrorCode::SdkError, "injectImport", "injected reload failure"); }
@@ -250,6 +257,35 @@ int main() {
         ok(d.disconnect()); connected(d); c.stageTimeout = 1s; ok(d.calibrate(c)); ok(d.cancel());
         require(d.snapshot().state == State::Ready && d.snapshot().calibration.stage == CalibrationStage::Canceled, "calibration cancellation");
     });
+    suite.test("template publication tolerates a transient Windows directory lock without re-export", [] {
+        Temp t;
+        auto trace = std::make_shared<Trace>();
+        std::jthread unlock;
+        unsigned exports = 0;
+        trace->afterExport = [&](const std::filesystem::path &file) {
+            ++exports;
+            const auto handle = CreateFileW(file.parent_path().c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            require(handle != INVALID_HANDLE_VALUE, "could not hold template stage");
+            unlock = std::jthread([handle] { std::this_thread::sleep_for(30ms); CloseHandle(handle); });
+        };
+        Detector d(std::make_unique<Observed>(trace));
+        connected(d);
+        const auto package = t.path / "gain";
+        ok(d.exportTemplate(TemplateKind::Gain, package));
+        require(exports == 1 && std::filesystem::is_regular_file(package / "manifest.txt") &&
+                std::filesystem::is_regular_file(package / "template.bin"), "incomplete or repeated export");
+    });
+    suite.test("template publication never replaces a destination created during export", [] {
+        Temp t;
+        const auto package = t.path / "gain";
+        auto trace = std::make_shared<Trace>();
+        trace->afterExport = [&](const auto &) { std::filesystem::create_directory(package); };
+        Detector d(std::make_unique<Observed>(trace));
+        connected(d);
+        error(d.exportTemplate(TemplateKind::Gain, package), ErrorCode::IoError);
+        require(std::filesystem::is_empty(package), "a concurrent destination was replaced");
+    });
     suite.test("template round trip rejects overwrite kind and mode mismatches", [] {
         Temp t; Detector d(makeSimulatedBackend()); connected(d); const auto package = t.path / "gain";
         ok(d.exportTemplate(TemplateKind::Gain, package)); ok(d.importTemplate(TemplateKind::Gain, package));
@@ -333,9 +369,17 @@ int main() {
     });
     suite.test("event stream reports acquisition errors", [] {
         SimulatedOptions s; s.loseFrame = true; Detector d(makeSimulatedBackend(s)); connected(d); ok(d.configure(fast())); ok(d.start());
-        fault(d, ErrorCode::FrameLost); bool found = false;
-        while (auto e = d.waitEvent(0ms)) found |= e->kind == EventKind::Error && e->result.code == ErrorCode::FrameLost;
-        require(found, "error event missing");
+        fault(d, ErrorCode::FrameLost);
+        bool transition = false;
+        unsigned errors = 0;
+        while (auto e = d.waitEvent(0ms)) {
+            if (e->kind == EventKind::StateChanged && e->state == State::Faulted) transition = true;
+            if (e->kind == EventKind::Error && e->result.code == ErrorCode::FrameLost) {
+                require(transition && e->state == State::Faulted, "fault transition must precede its error");
+                ++errors;
+            }
+        }
+        require(errors == 1, "expected exactly one frame loss event");
     });
     suite.test("software trigger does not prematurely timeout before trigger is issued", [] {
         Detector d(makeSimulatedBackend()); connected(d);

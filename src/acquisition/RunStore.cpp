@@ -1,4 +1,8 @@
 #include "AcquisitionDatabase.h"
+#include "RunWriteLease.h"
+#include "RunRecoveryChecks.h"
+#include <QScopeGuard>
+#include <utility>
 #include "RunStore.h"
 
 #include <QCryptographicHash>
@@ -77,61 +81,6 @@ QJsonObject correctionJson(const CorrectionState &c) {
         {QStringLiteral("hostGainNormalized"), c.hostGainNormalized}};
 }
 
-bool isSafeRelativeFileName(const QString &name) {
-    if (name.isEmpty()) return false;
-    if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')) ||
-        name.contains(QLatin1Char(':')) || name == QStringLiteral(".") ||
-        name == QStringLiteral("..") || name.contains(QStringLiteral(".."))) {
-        return false;
-    }
-    return true;
-}
-
-bool parsePairString(const QString &s, PairId *out) {
-    if (s == QStringLiteral("P600_AREA")) { *out = PairId::P600_AREA; return true; }
-    if (s == QStringLiteral("P600_LINE")) { *out = PairId::P600_LINE; return true; }
-    if (s == QStringLiteral("P300_AREA")) { *out = PairId::P300_AREA; return true; }
-    if (s == QStringLiteral("P300_LINE")) { *out = PairId::P300_LINE; return true; }
-    return false;
-}
-
-bool parseScanKindString(const QString &s, ScanKind *out) {
-    if (s == QStringLiteral("AreaPreview")) { *out = ScanKind::AreaPreview; return true; }
-    if (s == QStringLiteral("AreaDR")) { *out = ScanKind::AreaDR; return true; }
-    if (s == QStringLiteral("LineDR")) { *out = ScanKind::LineDR; return true; }
-    if (s == QStringLiteral("AreaStepCT")) { *out = ScanKind::AreaStepCT; return true; }
-    if (s == QStringLiteral("AreaContinuousCT")) { *out = ScanKind::AreaContinuousCT; return true; }
-    if (s == QStringLiteral("LineCT")) { *out = ScanKind::LineCT; return true; }
-    return false;
-}
-
-bool countJsonlIndexSamples(const std::filesystem::path &indexPath,
-                            std::uint64_t *outSamples) {
-    QFile f(QString::fromStdWString(indexPath.wstring()));
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
-    std::uint64_t total = 0;
-    while (!f.atEnd()) {
-        const QByteArray line = f.readLine().trimmed();
-        if (line.isEmpty()) continue;
-        QJsonParseError pe{};
-        const auto doc = QJsonDocument::fromJson(line, &pe);
-        if (pe.error != QJsonParseError::NoError || !doc.isObject()) return false;
-        const auto obj = doc.object();
-        const QString kind = obj.value(QStringLiteral("kind")).toString();
-        if (kind == QStringLiteral("LineBlock")) {
-            const int lc = obj.value(QStringLiteral("lineCount")).toInt(0);
-            if (lc <= 0) return false;
-            total += static_cast<std::uint64_t>(lc);
-        } else if (kind == QStringLiteral("ImageFrame")) {
-            ++total;
-        } else {
-            return false;
-        }
-    }
-    if (outSamples) *outSamples = total;
-    return true;
-}
-
 } // namespace
 
 struct RunStore::Impl {
@@ -148,8 +97,9 @@ struct RunStore::Impl {
     std::size_t chunkTargetBytes = 8ULL * 1024ULL * 1024ULL;
     mutable std::mutex mutex;
 
-    bool active = false;
+    std::unique_ptr<detail::RunWriteLease> active;
     bool injectedWriteFail = false;
+    CreateFailure createFailure = CreateFailure::None;
     std::string runId;
     ScanRecipe recipe;
     CorrectionState correctionState;
@@ -176,7 +126,7 @@ struct RunStore::Impl {
 
     std::vector<CommittedChunk> committedChunks;
 
-    bool openNextPartFilesLocked(std::string *err) {
+    bool openNextPartFilesLocked(std::string *err, bool failIndexOpen = false) {
         ++openChunkIndex;
         std::ostringstream cName;
         cName << "chunk-" << std::setfill('0') << std::setw(6) << openChunkIndex;
@@ -187,7 +137,7 @@ struct RunStore::Impl {
         openIndexPartPath = runDir / "index" / (iName.str() + ".jsonl.part");
 
         chunkStream.open(openChunkPartPath, std::ios::binary | std::ios::trunc);
-        indexStream.open(openIndexPartPath, std::ios::binary | std::ios::trunc);
+        if (!failIndexOpen) indexStream.open(openIndexPartPath, std::ios::binary | std::ios::trunc);
         if (!chunkStream.is_open() || !indexStream.is_open()) {
             if (err) *err = "无法打开分块临时写入文件";
             return false;
@@ -371,7 +321,8 @@ void RunStore::rollbackUncommitted() {
 }
 void RunStore::relocateToCopy(const std::filesystem::path &directory) {
     std::lock_guard lock(impl_->mutex);
-    impl_->runDir=directory;
+    if (impl_->active) impl_->active = std::make_unique<detail::RunWriteLease>(directory);
+    impl_->runDir = directory;
 }
 
 RunStore::~RunStore() {
@@ -389,6 +340,10 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
     if (runId.empty() || projectRoot.empty()) {
         return ErrorInfo::make(ErrorCategory::InvalidArgument, "RunStore",
                                "createRun", "runId 或项目根目录为空");
+    }
+    if (impl_->active) {
+        return ErrorInfo::make(ErrorCategory::InvalidArgument, "RunStore", "createRun",
+                               "An active run must be finalized before creating another run");
     }
     const auto targetRunDir = projectRoot / "runs" / runId;
     std::error_code ec;
@@ -470,7 +425,21 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
                                "writeSnapshots", "写入不可变配置快照失败");
     }
 
-    impl_->active = true;
+    // Hold the lease locally until both the manifest and first chunk are ready.
+    // Recovery may inspect the manifest as soon as the lease is released.
+    auto pending = std::make_unique<detail::RunWriteLease>(targetRunDir);
+    const auto failure = std::exchange(impl_->createFailure, CreateFailure::None);
+    auto rollback = qScopeGuard([this] {
+        if (impl_->chunkStream.is_open()) impl_->chunkStream.close();
+        if (impl_->indexStream.is_open()) impl_->indexStream.close();
+        impl_->chunkStream.clear();
+        impl_->indexStream.clear();
+        impl_->runDir.clear();
+        impl_->runId.clear();
+        impl_->openChunkPartPath.clear();
+        impl_->openIndexPartPath.clear();
+        impl_->openChunkIndex = 0;
+    });
     impl_->runId = runId;
     impl_->recipe = frozenRecipe;
     impl_->correctionState = snapshots.detector.correctionState;
@@ -484,18 +453,20 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
 
     RunCounts initCounts{plannedSamples, std::nullopt, 0, 0, 0};
     std::string mErr;
-    if (!atomicWriteJson(targetRunDir / "manifest.json",
+    if (failure == CreateFailure::Manifest || !atomicWriteJson(targetRunDir / "manifest.json",
                          impl_->buildManifestLocked(RunState::Running, initCounts, {}, {}),
                          &mErr)) {
         return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
-                               "initManifest", mErr);
+                               "initManifest", failure == CreateFailure::Manifest ? "Injected manifest failure" : mErr);
     }
 
     std::string partErr;
-    if (!impl_->openNextPartFilesLocked(&partErr)) {
+    if (!impl_->openNextPartFilesLocked(&partErr, failure == CreateFailure::FirstIndex)) {
         return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
                                "openPartFiles", partErr);
     }
+    impl_->active = std::move(pending);
+    rollback.dismiss();
     return ErrorInfo::none();
 }
 
@@ -777,7 +748,7 @@ ErrorInfo RunStore::finalizeCompleted(const RunCounts &finalCounts) {
     }
     const auto commitErr = impl_->commitOpenChunkLocked();
     if (!commitErr.ok()) {
-        impl_->active = false;
+        impl_->active.reset();
         return commitErr;
     }
     if (impl_->committedSamples != finalCounts.plannedSamples ||
@@ -795,7 +766,7 @@ ErrorInfo RunStore::finalizeCompleted(const RunCounts &finalCounts) {
         return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
                                "finalizeCompleted", errStr);
     }
-    impl_->active = false;
+    impl_->active.reset();
     return ErrorInfo::none();
 }
 
@@ -818,11 +789,11 @@ ErrorInfo RunStore::finalizeNonCompleted(RunState terminalState,
     if (!atomicWriteJson(impl_->runDir / "manifest.json",
                          impl_->buildManifestLocked(terminalState, adjusted, reason, err),
                          &manifestErr)) {
-        impl_->active = false;
+        impl_->active.reset();
         return ErrorInfo::make(ErrorCategory::Storage, "RunStore",
                                "finalizeNonCompleted", manifestErr);
     }
-    impl_->active = false;
+    impl_->active.reset();
     return firstErr;
 }
 
@@ -841,6 +812,11 @@ std::size_t RunStore::committedChunkCount() const {
     return impl_->committedChunks.size();
 }
 
+void RunStore::injectCreateFailureForTest(CreateFailure stage) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->createFailure = stage;
+}
+
 void RunStore::injectWriteFailure(bool fail) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->injectedWriteFail = fail;
@@ -856,14 +832,12 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
 
     for (const auto &entry : std::filesystem::directory_iterator(runsDir, ec)) {
         if (!entry.is_directory()) continue;
-        if (!excludeActiveRunId.empty() &&
-            entry.path().filename().string() == excludeActiveRunId) {
+        if (!excludeActiveRunId.empty() && entry.path().filename().string() == excludeActiveRunId)
             continue;
-        }
         const auto manifestPath = entry.path() / "manifest.json";
         QFile mf(QString::fromStdWString(manifestPath.wstring()));
+        if (!mf.exists() || detail::RunWriteLease::isLive(entry.path())) continue;
         if (!mf.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-
         QJsonParseError perr{};
         const auto doc = QJsonDocument::fromJson(mf.readAll(), &perr);
         mf.close();
@@ -917,7 +891,7 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
             const auto co = cv.toObject();
             const QString fileQ = co.value(QStringLiteral("file")).toString();
             const QString idxQ = co.value(QStringLiteral("indexFile")).toString();
-            if (!isSafeRelativeFileName(fileQ) || !isSafeRelativeFileName(idxQ)) {
+            if (!detail::isSafeRelativeFileName(fileQ) || !detail::isSafeRelativeFileName(idxQ)) {
                 integrityErrors.push_back("分块或索引文件名包含非法路径字符");
                 continue;
             }
@@ -938,7 +912,7 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
             }
             std::uint64_t indexedSamples = 0;
             if (!std::filesystem::exists(iPath, ec) ||
-                !countJsonlIndexSamples(iPath, &indexedSamples) ||
+                !detail::countJsonlIndexSamples(iPath, &indexedSamples) ||
                 indexedSamples != expectedSamples) {
                 integrityErrors.push_back("索引文件缺失或样本数不匹配：" + idxQ.toStdString());
                 continue;
@@ -975,11 +949,11 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
             }
         }
         PairId parsedPair = PairId::P300_AREA;
-        if (parsePairString(obj.value(QStringLiteral("pair")).toString(), &parsedPair)) {
+        if (detail::parsePairString(obj.value(QStringLiteral("pair")).toString(), &parsedPair)) {
             sum.pair = parsedPair;
         }
         ScanKind parsedKind = ScanKind::AreaDR;
-        if (parseScanKindString(obj.value(QStringLiteral("scanKind")).toString(), &parsedKind)) {
+        if (detail::parseScanKindString(obj.value(QStringLiteral("scanKind")).toString(), &parsedKind)) {
             sum.kind = parsedKind;
         }
         sum.runDirectory = entry.path();

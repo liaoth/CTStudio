@@ -5,7 +5,6 @@
 #include <QDir>
 
 #include <algorithm>
-#include <array>
 #include <exception>
 #include <utility>
 
@@ -17,16 +16,10 @@ bool isForbiddenFileName(const QString &lowerBaseName) {
         lowerBaseName.startsWith(QStringLiteral("users.json."))) {
         return true;
     }
-    static constexpr std::array<const char *, 14> kRawExts = {
-        ".tif", ".tiff", ".raw", ".dcm", ".nii", ".nii.gz", ".png", ".jpg",
-        ".db", ".sqlite", ".wal", ".shm", ".db-wal", ".db-shm"
-    };
-    for (const char *ext : kRawExts) {
-        if (lowerBaseName.endsWith(QLatin1String(ext))) {
-            return true;
-        }
-    }
-    return false;
+    // Extensions contributed by providers must be text. Crash dumps use a separate path.
+    return !lowerBaseName.endsWith(QStringLiteral(".json")) &&
+           !lowerBaseName.endsWith(QStringLiteral(".txt")) &&
+           !lowerBaseName.endsWith(QStringLiteral(".log"));
 }
 
 } // namespace
@@ -62,7 +55,8 @@ QString sanitizeDiagnosticEntryName(const QString &rawName) {
     const QStringList segments = cleaned.split(QLatin1Char('/'), Qt::KeepEmptyParts);
     if (segments.isEmpty()) return {};
     for (const QString &seg : segments) {
-        if (seg.isEmpty() || seg == QStringLiteral(".") || seg == QStringLiteral("..")) {
+        if (seg.isEmpty() || seg != seg.trimmed() || seg.endsWith('.') ||
+            seg.compare(QStringLiteral("users.json"), Qt::CaseInsensitive) == 0) {
             return {};
         }
         for (const QChar ch : seg) {

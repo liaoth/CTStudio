@@ -315,6 +315,8 @@ add_library(ct_acquisition_core STATIC
     src/acquisition/ScanRecipeJson.cpp
     src/acquisition/AcquisitionDatabase.h
     src/acquisition/RunStore.cpp
+    src/acquisition/RunWriteLease.h
+    src/acquisition/RunRecoveryChecks.h
     src/acquisition/RunStore.h
     src/acquisition/DeviceManagerInternal.h
     src/acquisition/DeviceManager.cpp
@@ -765,6 +767,7 @@ add_library(ct_application_modules STATIC
     src/ui/dialogs/LoginDialog.cpp
     src/ui/dialogs/LoginDialog.h
     src/ui/dialogs/SettingsDialog.cpp
+    src/ui/dialogs/SettingsDirectories.cpp
     src/ui/dialogs/SettingsDialog.h
     src/ui/dialogs/SettingsDialogInternal.h
     src/ui/dialogs/SettingsGeneralPages.cpp

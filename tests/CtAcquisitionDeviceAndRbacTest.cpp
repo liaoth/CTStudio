@@ -1015,14 +1015,14 @@ TEST(CtAcquisition, Varex4343FullIntegrationAndDiagnostics) {
     bool offsetDone = false;
     for (int i = 0; i < 80; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
         if (!rt.d4343().snapshot().calibrating) {
+            // Completion can arrive between two snapshots. Sync after observing it.
+            rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
             offsetDone = true;
             break;
         }
     }
     EXPECT_TRUE(offsetDone);
-    rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
     EXPECT_EQ(rt.d4343().snapshot().calibrationProgress.stage, DetectorCalibrationStage::Completed);
     EXPECT_EQ(rt.devices().systemState(), SystemState::Idle);
 
@@ -1053,8 +1053,9 @@ TEST(CtAcquisition, Varex4343FullIntegrationAndDiagnostics) {
     bool gainDone = false;
     for (int i = 0; i < 80; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
         if (!rt.d4343().snapshot().calibrating) {
+            // Completion can arrive between two snapshots. Sync after observing it.
+            rt.devices().syncDetectorCalibrationLease(DetectorId::D4343);
             gainDone = true;
             break;
         }

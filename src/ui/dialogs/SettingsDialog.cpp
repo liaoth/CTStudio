@@ -48,11 +48,10 @@
 namespace ct {
 
 using settings_detail::normalizeDirectoryPath;
-using settings_detail::updateDirectoryFieldValidity;
 
 SettingsDialog::SettingsDialog(QWidget *parent, acq::AcquisitionRuntime *runtime,
-                               workbench::CommandRegistry *commands)
-    : QDialog(parent), runtime_(runtime), commands_(commands) {
+                               workbench::CommandRegistry *commands, DirectoryProbe probe)
+    : QDialog(parent), directoryProbe_(std::move(probe)), runtime_(runtime), commands_(commands) {
     auto &settings = AppSettings::instance();
     originalThemeMode_ = static_cast<int>(settings.themeMode());
     originalFontScale_ = settings.fontScale();
@@ -231,7 +230,7 @@ void SettingsDialog::buildUi() {
         footer);
     auto *apply = buttons->button(QDialogButtonBox::Apply);
     apply->setText(QCoreApplication::translate("CtStudio", "Apply"));
-    connect(apply, &QPushButton::clicked, this, [this] { saveToSettings(); });
+    connect(apply, &QPushButton::clicked, this, [this] { requestSave(false); });
     if (auto *ok = buttons->button(QDialogButtonBox::Ok)) {
         ok->setText(QCoreApplication::translate("CtStudio", "Save Settings"));
         ok->setProperty("variant", QStringLiteral("primary"));
@@ -252,9 +251,8 @@ void SettingsDialog::buildUi() {
     footerLayout->addWidget(buttons);
     root->addWidget(footer);
 
-    connect(buttons, &QDialogButtonBox::accepted, this, [this] {
-        if (saveToSettings()) accept();
-    });
+    bindDirectoryChecks(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, this, [this] { requestSave(true); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked,
             this, &SettingsDialog::resetToDialogDefaults);
@@ -322,9 +320,6 @@ void SettingsDialog::loadFromSettings() {
     initialImageDir_ = normalizeDirectoryPath(files.lastImageDirectory);
     initialExportDir_ = normalizeDirectoryPath(files.exportDirectory);
     initialCalibrationDir_ = normalizeDirectoryPath(files.calibrationDirectory);
-    updateDirectoryFieldValidity(imageDirectoryEdit_);
-    updateDirectoryFieldValidity(exportDirectoryEdit_);
-    updateDirectoryFieldValidity(calibrationDirectory_);
 
     const auto capture = s.captureOptions();
     captureCache_->setValue(capture.cacheGiB);
@@ -774,84 +769,8 @@ void SettingsDialog::resetToDialogDefaults() {
     }
 }
 
-bool SettingsDialog::validateOrConfirmDirectoryField(QLineEdit *edit,
-                                                     const QString &initialPath) {
-    if (!edit) return true;
-    const QString path = edit->text().trimmed();
-    updateDirectoryFieldValidity(edit);
-    if (path.isEmpty() || QDir(path).exists()) {
-        return true;
-    }
-    // Tier 1 (Option 1): Never block saving unrelated settings because of an untouched
-    // historical directory that was removed or unmounted outside CTStudio.
-    if (normalizeDirectoryPath(path) == initialPath) {
-        return true;
-    }
-
-    // Tier 2: User explicitly edited this field to a non-existent path -> offer
-    // Create & Save, Save Path Anyway, or Cancel instead of a dead-end error popup.
-    QMessageBox box(this);
-    box.setObjectName(QStringLiteral("SettingsMissingDirectoryPrompt"));
-    box.setIcon(QMessageBox::Warning);
-    box.setWindowTitle(QCoreApplication::translate("CtStudio", "Directory Unavailable"));
-    box.setText(
-        QCoreApplication::translate(
-            "CtStudio",
-            "Directory does not exist: %1\n\nChoose whether to create it now, save the path anyway, or cancel.")
-            .arg(path));
-    auto *createBtn = box.addButton(
-        QCoreApplication::translate("CtStudio", "Create & Save"), QMessageBox::AcceptRole);
-    createBtn->setObjectName(QStringLiteral("SettingsDirCreateBtn"));
-    auto *saveAnywayBtn = box.addButton(
-        QCoreApplication::translate("CtStudio", "Save Path Anyway"), QMessageBox::ActionRole);
-    saveAnywayBtn->setObjectName(QStringLiteral("SettingsDirKeepBtn"));
-    auto *cancelBtn = box.addButton(QMessageBox::Cancel);
-    box.setDefaultButton(cancelBtn);
-    box.exec();
-
-    if (box.clickedButton() == createBtn) {
-        if (QDir().mkpath(path) && QDir(path).exists()) {
-            updateDirectoryFieldValidity(edit);
-            return true;
-        }
-        QMessageBox errBox(this);
-        errBox.setObjectName(QStringLiteral("SettingsCreateDirectoryFailedPrompt"));
-        errBox.setIcon(QMessageBox::Warning);
-        errBox.setWindowTitle(
-            QCoreApplication::translate("CtStudio", "Cannot Create Directory"));
-        errBox.setText(
-            QCoreApplication::translate(
-                "CtStudio",
-                "Could not create directory: %1\n\nSave the path anyway or cancel?")
-                .arg(path));
-        auto *keepBtn = errBox.addButton(
-            QCoreApplication::translate("CtStudio", "Save Path Anyway"), QMessageBox::ActionRole);
-        keepBtn->setObjectName(QStringLiteral("SettingsDirKeepAfterFailBtn"));
-        auto *errCancelBtn = errBox.addButton(QMessageBox::Cancel);
-        errBox.setDefaultButton(errCancelBtn);
-        errBox.exec();
-        if (errBox.clickedButton() == keepBtn) {
-            return true;
-        }
-        reveal(edit);
-        edit->setFocus();
-        return false;
-    }
-    if (box.clickedButton() == saveAnywayBtn) {
-        return true;
-    }
-    reveal(edit);
-    edit->setFocus();
-    return false;
-}
-
 bool SettingsDialog::saveToSettings() {
     auto &s = AppSettings::instance();
-    if (!validateOrConfirmDirectoryField(imageDirectoryEdit_, initialImageDir_) ||
-        !validateOrConfirmDirectoryField(exportDirectoryEdit_, initialExportDir_) ||
-        !validateOrConfirmDirectoryField(calibrationDirectory_, initialCalibrationDir_)) {
-        return false;
-    }
     if (commands_) {
         const QStringList conflicts = detectShortcutConflicts();
         if (!conflicts.isEmpty()) {
@@ -876,17 +795,11 @@ bool SettingsDialog::saveToSettings() {
             return false;
         }
     }
-    // N9 transactional guard: verify capture folders BEFORE committing detector image profile or settings.
+    // Capture directory preparation has completed before any settings are committed.
     ct::acq::CaptureOptions capture{captureDirectory_->text().trimmed(),
                                     captureDr_->currentData().toString(),
                                     captureCt_->currentData().toString()};
     capture.cacheGiB = captureCache_->value();
-    if (capture.root != s.captureOptions().root && !capture.prepare()) {
-        QMessageBox::warning(
-            this, windowTitle(),
-            QCoreApplication::translate("CtStudio", "Cannot create acquisition folders"));
-        return false;
-    }
     if (imagePage_ && !imagePage_->apply()) return false;
 
     AppearanceSettings appearance = s.appearanceSettings();

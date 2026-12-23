@@ -2954,11 +2954,19 @@ TEST(CtAcquisition, Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafe
         // Final state after draining queue MUST be Disconnected (not stale Connected)!
         EXPECT_EQ(s600.snapshot().connection, ConnectionState::Disconnected);
         EXPECT_EQ(s600.backendXRayOnExecutionCountForTest(), execBefore);
+        // A disconnected active source must trip the watchdog. Do not race its
+        // 25 ms poll by reconnecting and attempting maintenance immediately.
+        ASSERT_TRUE(waitUntilSystemState(dm, SystemState::FaultLocked));
         dm.releaseLease(lease.leaseId, SystemState::Idle);
+        EXPECT_EQ(dm.systemState(), SystemState::FaultLocked);
     }
 
-    // Reconnect and verify urgent requestXRayOff() STILL runs ahead of queued normal commands!
+    // Reconnecting alone cannot clear the interlock. Recover through the normal gate.
     ASSERT_TRUE(s600.connect().ok());
+    ASSERT_EQ(dm.systemState(), SystemState::FaultLocked);
+    const auto recovered = dm.resetDeviceFaultsAndRecover();
+    ASSERT_TRUE(recovered.ok()) << recovered.error.message;
+    ASSERT_EQ(dm.systemState(), SystemState::Idle);
     ASSERT_TRUE(dm.runSourceMaintenance(SourceId::S600, SourceMaintenanceKind::StartUp).ok());
     {
         DeviceLease lease{};

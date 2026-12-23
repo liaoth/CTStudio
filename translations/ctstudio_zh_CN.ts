@@ -3,6 +3,10 @@
 <TS version="2.1" language="zh_CN">
 <context>
     <name>CtStudio</name>
+    <message>
+        <source>Device command failed unexpectedly. Verify device status before retrying.</source>
+        <translation>设备命令发生异常。重试前请确认设备状态。</translation>
+    </message>
     <message><source>Confirm SZ/DZ</source><translation>确认已有同步</translation></message>
     <message><source>The PLC reports SZ/DZ engaged. Have all other controllers released control? This only authorizes local control and does not write GearStart.</source><translation>PLC 已反馈 SZ/DZ 同步。其他控制端是否已全部释放控制权？确认后仅允许本机会话控制，不写入 GearStart。</translation></message>
     <message><source>Existing SZ/DZ coupling confirmed</source><translation>已确认现有 SZ/DZ 同步</translation></message>
@@ -4513,7 +4517,7 @@ Continue?</source><translation>即将执行：%1
 Choose whether to create it now, save the path anyway, or cancel.</source><translation>目录不存在：%1
 
 请选择立即创建该目录并保存、忽略校验仍保存路径，或取消返回修改。</translation></message>
-    <message><source>Create &amp; Save</source><translation>创建并保存</translation></message>
+    <message><source>Create &amp;&amp; Save</source><translation>创建并保存</translation></message>
     <message><source>Save Path Anyway</source><translation>仍保存路径</translation></message>
     <message><source>Cannot Create Directory</source><translation>无法创建目录</translation></message>
     <message><source>Could not create directory: %1

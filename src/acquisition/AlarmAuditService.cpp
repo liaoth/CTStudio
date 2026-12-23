@@ -255,8 +255,8 @@ std::vector<AuditRecord> AlarmAuditService::auditTrail() const {
     return impl_->audits;
 }
 
-std::string AlarmAuditService::redactSensitiveText(const std::string &input) {
-    QString s = QString::fromUtf8(input.data(), static_cast<qsizetype>(input.size()));
+namespace {
+QString redactMessage(QString s) {
     const QString home = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
     if (!home.isEmpty()) {
         s.replace(home, QStringLiteral("<USER_HOME>"), Qt::CaseInsensitive);
@@ -270,18 +270,54 @@ std::string AlarmAuditService::redactSensitiveText(const std::string &input) {
         QRegularExpression::CaseInsensitiveOption);
     s.replace(winUserRe, QStringLiteral("\\1<USER>"));
 
-    // Redact JSON-quoted credentials ("token": "...") while preserving valid JSON syntax
-    static const QRegularExpression jsonSecretRe(
-        QStringLiteral(R"((["'](?:password|passwd|secret|token|api[_-]?key|credential)["']\s*:\s*)(["'])(?:\\.|[^"'])*\2)"),
+    // Logs may contain headers and inline JSON fragments as well as plain assignments.
+    static const QRegularExpression bearer(
+        QStringLiteral(R"(\b(Bearer|Basic)\s+[^\s,"';]+)"), QRegularExpression::CaseInsensitiveOption);
+    s.replace(bearer, QStringLiteral("\\1 <REDACTED>"));
+    // Exclude the complete word "spin", retaining PIN suffixes even on all-lowercase keys.
+    static const QRegularExpression assignment(
+        QStringLiteral(R"rx(((?:password(?:[_-]?hash)?|passwd|(?<!\bs)pin|secret|token|api[_-]?key|credential|private[_-]?key|authorization)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,"';]+))rx"),
         QRegularExpression::CaseInsensitiveOption);
-    s.replace(jsonSecretRe, QStringLiteral("\\1\\2<REDACTED>\\2"));
+    s.replace(assignment, QStringLiteral("\\1<REDACTED>"));
+    return s;
+}
 
-    // Redact plain key-values (password=..., token: ...)
-    static const QRegularExpression secretRe(
-        QStringLiteral(R"(((?:password|passwd|secret|token|api[_-]?key|credential)\s*[:=]\s*)([^\s,"';]+))"),
-        QRegularExpression::CaseInsensitiveOption);
-    s.replace(secretRe, QStringLiteral("\\1<REDACTED>"));
-    return s.toStdString();
+QJsonValue redactValue(const QJsonValue &value) {
+    if (value.isObject()) {
+        static const QRegularExpression sensitive(
+            QStringLiteral(R"((?:password(?:hash)?|passwd|pin|secret|token|apikey|credential|privatekey|authorization)$)"));
+        auto object = value.toObject();
+        for (auto it = object.begin(); it != object.end(); ++it) {
+            auto key = it.key().toLower();
+            const bool isSpin = key == QStringLiteral("spin");
+            key.remove('_').remove('-').remove(' ');
+            it.value() = (!isSpin && sensitive.match(key).hasMatch())
+                ? QJsonValue(QStringLiteral("<REDACTED>")) : redactValue(it.value());
+        }
+        return object;
+    }
+    if (value.isArray()) {
+        QJsonArray array;
+        for (const auto &item : value.toArray()) array.append(redactValue(item));
+        return array;
+    }
+    if (value.isString()) return redactMessage(value.toString());
+    return value;
+}
+} // namespace
+
+std::string AlarmAuditService::redactSensitiveText(const std::string &input) {
+    const auto data = QByteArray::fromRawData(input.data(), qsizetype(input.size()));
+    const auto trimmed = data.trimmed();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        const auto doc = QJsonDocument::fromJson(data);
+        if (!doc.isNull()) {
+            const auto value = redactValue(doc.isObject() ? QJsonValue(doc.object()) : QJsonValue(doc.array()));
+            const auto clean = value.isObject() ? QJsonDocument(value.toObject()) : QJsonDocument(value.toArray());
+            return clean.toJson(QJsonDocument::Compact).toStdString();
+        }
+    }
+    return redactMessage(QString::fromUtf8(data)).toStdString();
 }
 
 std::string AlarmAuditService::exportRedactedDiagnosticsJson(

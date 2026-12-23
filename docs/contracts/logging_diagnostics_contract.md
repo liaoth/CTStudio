@@ -52,7 +52,9 @@
 - 原始 X 射线/CT 图像像素数据（`.tif`/`.tiff`/`.raw`/`.dcm`/`.nii`/`.nii.gz`/`.png`/`.jpg` 等）；
 - 未脱敏的用户主目录绝对路径（必须统一替换为 `<USER_HOME>`）。
 
-所有诊断文本与附加条目在写入 ZIP 前**必须**经过 `ct::diag::redactSensitiveText(...)` 统一脱敏，并由 `ct::diag::sanitizeEntryName(...)` 阻断路径穿越（`..` / 绝对路径）与禁止文件名。
+所有诊断文本与附加条目在写入 ZIP 前**必须**经过 `ct::diag::redactSensitiveText(...)` 统一脱敏，并由 `ct::diag::sanitizeDiagnosticEntryName(...)` 阻断路径穿越（`..` / 绝对路径）与禁止文件名。
+
+注册提供者和调用方附件共用同一入口。只接收启用脱敏的 UTF-8 JSON、TXT 和 LOG，不接收 NUL 字节或无效 JSON。textRedaction=false 会拒绝附件。JSON 按对象和数组递归处理，敏感键的值整体替换，消息文本同时过滤授权头。标准日志和 Windows 崩溃转储由各自的受限入口收集。
 
 ---
 
