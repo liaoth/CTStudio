@@ -1313,3 +1313,33 @@ QPlainTextEdit#DeviceLogView {
     font-family: "Cascadia Mono", "Consolas";
     font-size: @PT_SMALLpt;
 }
+QDialog#HelicalReconStudio QTabWidget::pane {
+    border: 1px solid @BORDER_DEF;
+    background: @PANEL_BG;
+    border-radius: @R_CONTROLpx;
+}
+QWidget#HelicalOrthogonalRoiCanvas, QWidget#HelicalCorStripWidget {
+    border: 1px solid @BORDER_DEF;
+    border-radius: @R_CONTROLpx;
+}
+QPushButton#PrimaryButton {
+    background: @ACTION_BG;
+    color: @ACTION_TEXT;
+    border: 1px solid @ACTION_BG;
+    border-radius: @R_CONTROLpx;
+    padding: 4px 12px;
+    font-weight: 600;
+}
+QPushButton#PrimaryButton:hover {
+    background: @ACTION_HOVER;
+    border-color: @ACTION_HOVER;
+}
+QPushButton#PrimaryButton:pressed {
+    background: @ACTION_PRESS;
+    border-color: @ACTION_PRESS;
+}
+QPushButton#PrimaryButton:disabled {
+    background: @CTRL_DIS;
+    color: @TEXT_DIS;
+    border-color: @BORDER_DISABLED;
+}

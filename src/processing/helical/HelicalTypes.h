@@ -1,0 +1,309 @@
+#pragma once
+
+// Widget-free domain types for native C++/CUDA helical Katsevich CT reconstruction.
+// Strictly Qt6::Core only (NO QWidget / QtWidgets includes).
+
+#include <QString>
+#include <QStringList>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+namespace ct::helical {
+
+enum class ProjectionFormat {
+    Auto = 0,
+    RvctFloat32,
+    TiffUInt16,
+    TiffFloat32,
+    RawBinary,
+};
+
+enum class RotationDirection {
+    Clockwise = 0,        // Object CW / Source CCW (standard)
+    CounterClockwise = 1, // Object CCW / Source CW
+};
+
+enum class HelicalDirection {
+    Upward = 0,   // Stage moves up / source z increases with frame index
+    Downward = 1, // Stage moves down / source z decreases with frame index
+};
+
+enum class AirFieldMode {
+    AutoPureAirPlane = 0, // Auto-detect pure-air frames and fit smooth 2D plane
+    CustomFrameRange = 1, // Fit/average specified frame range [airFrameStart, airFrameEnd]
+    ExternalFile = 2,     // Load flat-field image from external file
+    FixedScalar = 3,      // Constant I0 value
+};
+
+enum class HardwareProfile {
+    AutoMaximize = 0, // Maximize GPU VRAM + multi-thread I/O safely
+    Balanced = 1,     // Moderate VRAM/CPU usage leaving desktop headroom
+    SafeLowVram = 2,  // Conservative small slabs for tight VRAM GPUs
+    CpuOnly = 3,      // Force multi-threaded CPU reference engine
+};
+
+enum class OutputBitDepth {
+    UInt16 = 0,
+    Float32 = 1,
+};
+
+struct FrameLinearMapping {
+    bool mapped = false;
+    double slope = 1.0;
+    double intercept = 0.0;
+};
+
+struct HelicalGeometryParams {
+    double sodMm = 237.9147;
+    double sddMm = 907.2879;
+    double pixelSizeMm = 0.139;
+    double voxelSizeMm = 0.03644945;
+    double pitchMmPerTurn = 85.0;
+    double turns = 5.0;
+    int projsPerTurn = 1440;
+    int totalFrames = 7200;
+    int detRows = 3031;
+    int detCols = 2023;
+    double uCorPx = 1011.0; // Rotation axis column in detector pixel coordinates
+    RotationDirection rotationDir = RotationDirection::Clockwise;
+    HelicalDirection helicalDir = HelicalDirection::Upward;
+    bool verticalFlip = true; // True when image row 0 is +Z (top)
+
+    // Katsevich filtering options (full pykatsevich parity + fixes)
+    int rebinRows = 1024;
+    double tdSmooth = 0.015;
+
+    // Air / flat-field normalization
+    AirFieldMode airMode = AirFieldMode::AutoPureAirPlane;
+    int airFrameStart = 7195;
+    int airFrameEnd = 7199;
+    QString airExternalPath;
+    double airFixedValue = 16000.0;
+    bool perViewAirDriftNorm = true;
+    int airBorderWidthPx = 40;
+
+    // Raw binary override (when ProjectionFormat::RawBinary)
+    int rawHeaderBytes = 256;
+    bool rawBigEndian = false;
+
+    double magnification() const noexcept {
+        return sodMm > 1e-9 ? (sddMm / sodMm) : 1.0;
+    }
+    double dzPerFrameMm() const noexcept {
+        return projsPerTurn > 0 ? (pitchMmPerTurn / static_cast<double>(projsPerTurn)) : 0.0;
+    }
+};
+
+struct HelicalRoiBox {
+    double xMinMm = -34.0;
+    double xMaxMm = 34.0;
+    double yMinMm = -34.0;
+    double yMaxMm = 34.0;
+    double zMinMm = -188.3;
+    double zMaxMm = 189.6;
+
+    double widthMm() const noexcept { return xMaxMm - xMinMm; }
+    double heightMm() const noexcept { return yMaxMm - yMinMm; }
+    double depthMm() const noexcept { return zMaxMm - zMinMm; }
+    double centerXMm() const noexcept { return 0.5 * (xMinMm + xMaxMm); }
+    double centerYMm() const noexcept { return 0.5 * (yMinMm + yMaxMm); }
+    double centerZMm() const noexcept { return 0.5 * (zMinMm + zMaxMm); }
+
+    int nx(double voxMm) const noexcept {
+        if (voxMm <= 1e-9 || widthMm() <= 0.0) return 0;
+        int n = static_cast<int>(widthMm() / voxMm + 0.5);
+        if (n % 2 == 1) ++n;
+        return n > 0 ? n : 2;
+    }
+    int ny(double voxMm) const noexcept {
+        if (voxMm <= 1e-9 || heightMm() <= 0.0) return 0;
+        int n = static_cast<int>(heightMm() / voxMm + 0.5);
+        if (n % 2 == 1) ++n;
+        return n > 0 ? n : 2;
+    }
+    int nz(double voxMm) const noexcept {
+        if (voxMm <= 1e-9 || depthMm() <= 0.0) return 1;
+        int n = static_cast<int>(depthMm() / voxMm + 0.5);
+        return n > 0 ? n : 1;
+    }
+};
+
+struct HelicalExportOptions {
+    QString outputDir;
+    OutputBitDepth bitDepth = OutputBitDepth::UInt16;
+    bool autoEstimateWindow = true;
+    float floatMin = 0.0f;
+    float floatMax = 0.045f;
+    bool skipExistingSlabs = true;
+    bool writeMetadataJson = true;
+    QString filePrefix = QStringLiteral("slice_");
+};
+
+struct GpuDeviceInfo {
+    int deviceId = 0;
+    QString name;
+    int ccMajor = 0;
+    int ccMinor = 0;
+    std::uint64_t totalVramBytes = 0;
+    std::uint64_t freeVramBytes = 0;
+};
+
+struct HardwareCaps {
+    bool cudaCompiled = false;
+    std::vector<GpuDeviceInfo> gpus;
+    std::uint64_t totalRamBytes = 0;
+    std::uint64_t freeRamBytes = 0;
+    int logicalCpuCores = 4;
+};
+
+struct HardwareSchedule {
+    HardwareProfile profile = HardwareProfile::AutoMaximize;
+    bool useGpu = false;
+    std::vector<int> activeGpuIds;
+    int slabNz = 64;
+    int ioReaderThreads = 2;
+    int tiffWriterThreads = 4;
+    int cpuWorkerThreads = 4;
+    int prefetchQueueDepth = 3;
+    bool asyncDoubleBufferWrite = false;
+    std::uint64_t batchProjCacheBudgetBytes = 0;
+    std::uint64_t estimatedVramPerGpuBytes = 0;
+    std::uint64_t estimatedHostRamBytes = 0;
+    bool memoryInsufficient = false;
+    QString memoryWarning;
+    QString summaryText;
+};
+
+struct HardwareOverrides {
+    bool overrideSlabNz = false;
+    int slabNz = 128;
+    bool overrideReaderThreads = false;
+    int readerThreads = 2;
+    bool overrideWriterThreads = false;
+    int writerThreads = 4;
+    bool overrideCpuThreads = false;
+    int cpuThreads = 8;
+};
+
+struct DatasetScanInfo {
+    bool valid = false;
+    QString directory;
+    ProjectionFormat format = ProjectionFormat::Auto;
+    QStringList framePaths;
+    std::vector<FrameLinearMapping> frameMappings; // Empty if identity
+    HelicalGeometryParams detectedParams;
+    HelicalRoiBox suggestedRoi;
+    QString metadataSourceSummary;
+    QString warningText;
+    QString errorText;
+};
+
+struct OrthogonalScoutResult {
+    bool ok = false;
+    int width = 0;
+    int height = 0;
+    std::vector<float> front0Deg;   // (height x width) attenuation, 0-deg view (+Y vs Z)
+    std::vector<float> back180Deg;  // (height x width) attenuation, 180-deg mirrored (+Y vs Z)
+    std::vector<float> side90Deg;   // (height x width) attenuation, 90-deg view (+X vs Z)
+    std::vector<float> side270Deg;  // (height x width) attenuation, 270-deg mirrored (+X vs Z)
+    double uMinMm = 0.0;
+    double uMaxMm = 0.0;
+    double zMinMm = 0.0;
+    double zMaxMm = 0.0;
+    double validZMinMm = 0.0; // Helical PI-complete valid Z lower bound
+    double validZMaxMm = 0.0; // Helical PI-complete valid Z upper bound
+    double mmPerPxU = 0.0;
+    double mmPerPxZ = 0.0;
+    double baseCorPx = 0.0;
+    double isoMmPerDetPx = 0.0;
+    bool rotationCcw = false;
+    QString errorText;
+};
+
+struct ReconSliceResult {
+    bool ok = false;
+    int width = 0;
+    int height = 0;
+    double zMm = 0.0;
+    double uCorPx = 0.0;
+    std::vector<float> pixels; // row-major (height x width)
+    float minVal = 0.0f;
+    float maxVal = 0.0f;
+    float p01Val = 0.0f;
+    float p995Val = 0.0f;
+    double elapsedSec = 0.0;
+    QString backendUsed;
+    QString errorText;
+};
+
+struct CorCandidate {
+    double uCorPx = 0.0;
+    double sharpnessScore = 0.0;
+    double tvScore = 0.0;
+    double combinedScore = 0.0;
+    int thumbWidth = 0;
+    int thumbHeight = 0;
+    std::vector<float> thumbPixels; // Cropped/downsampled preview tile
+    int sliceWidth = 0;
+    int sliceHeight = 0;
+    double voxelSizeMm = 0.0;
+    std::vector<float> slicePixels; // Full sweep-resolution slice for instant zoomable inspection
+};
+
+struct CorSearchOptions {
+    double zMm = 0.0;
+    bool useProjectionCoarseInit = true;
+    double manualCenterPx = 1011.0;
+    double coarseHalfRangePx = 28.0;
+    double coarseStepPx = 4.0;
+    double fineHalfRangePx = 3.0;
+    double fineStepPx = 0.5;
+    int previewBinFactor = 2; // 2x binned fast sweep, 1 = full res
+};
+
+struct CorSearchResult {
+    bool ok = false;
+    double coarseProjCorPx = 0.0;
+    double bestCorPx = 0.0;
+    std::vector<CorCandidate> fineCandidates;
+    double elapsedSec = 0.0;
+    QString summary;
+    QString errorText;
+};
+
+struct ReconProgress {
+    int completedSlabs = 0;
+    int totalSlabs = 0;
+    int completedSlices = 0;
+    int totalSlices = 0;
+    int currentView = 0;
+    int slabViews = 0;
+    double msPerView = 0.0;
+    double elapsedSec = 0.0;
+    double etaSec = 0.0;
+    std::uint64_t liveFreeVramBytes = 0;
+    std::uint64_t liveFreeRamBytes = 0;
+    QString stageText;
+};
+
+struct ReconBatchResult {
+    bool ok = false;
+    bool canceled = false;
+    int slicesWritten = 0;
+    int slicesSkipped = 0;
+    int totalSlices = 0;
+    float usedFloatMin = 0.0f;
+    float usedFloatMax = 0.045f;
+    double elapsedSec = 0.0;
+    QString outputDir;
+    QString metadataJsonPath;
+    QString backendUsed;
+    QString errorText;
+};
+
+using ProgressCallback = std::function<void(const ReconProgress &)>;
+
+} // namespace ct::helical

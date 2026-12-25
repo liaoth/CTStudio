@@ -1,0 +1,67 @@
+#pragma once
+
+// RAM-adaptive multi-threaded projection prefetch & memory cache shared by
+// single-slice preview and two-stage COR calibration. Widget-free (Qt6::Core).
+
+#include "processing/helical/HelicalTypes.h"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace ct::helical {
+
+// Fast 2D box-binning (specialized for bin == 2, generic fallback for bin > 2).
+void bin2DProjection(const float *src, int srcRows, int srcCols, int bin, std::vector<float> *dst);
+
+// Releases all cached projection frames immediately (e.g. on dataset switch or dialog close).
+void clearProjectionMemoryCache();
+
+// Current memory bytes held by the helical projection cache.
+std::uint64_t projectionMemoryCacheBytes();
+
+// Streams a sequence of projection indices in exact order using:
+//   1) RAM-adaptive memory cache (shared across COR Stage 2A/2B and repeated single-slice previews)
+//   2) Multi-threaded concurrent disk I/O + parallel bin2D prefetch window for cache misses.
+class ParallelProjectionStream final {
+public:
+    ParallelProjectionStream(const DatasetScanInfo &info,
+                             const HelicalGeometryParams &params,
+                             std::vector<int> viewIndices,
+                             int binFactor,
+                             HardwareProfile profile,
+                             bool populateCache,
+                             const std::atomic<bool> *cancelFlag = nullptr,
+                             bool forceExactFloat32Cache = false,
+                             std::uint64_t budgetCapOverrideBytes = 0,
+                             int readerThreadsOverride = 0,
+                             int prefetchWindowOverride = 0);
+    ~ParallelProjectionStream();
+
+    ParallelProjectionStream(const ParallelProjectionStream &) = delete;
+    ParallelProjectionStream &operator=(const ParallelProjectionStream &) = delete;
+
+    // Fetches frame at sequence position seqIdx (must be called sequentially 0, 1, ..., N-1).
+    // Returns a shared_ptr to the float32 frame buffer (binned if binFactor > 1).
+    bool next(std::size_t seqIdx,
+              std::shared_ptr<const std::vector<float>> *outFrame,
+              QString *error = nullptr);
+
+    int readerThreadsUsed() const noexcept { return readerThreads_; }
+    std::size_t windowSize() const noexcept { return windowSize_; }
+    std::size_t cacheHits() const noexcept { return cacheHits_.load(std::memory_order_relaxed); }
+    std::size_t totalFrames() const noexcept { return viewIndices_.size(); }
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    std::vector<int> viewIndices_;
+    int readerThreads_ = 1;
+    std::size_t windowSize_ = 2;
+    std::atomic<std::size_t> cacheHits_{0};
+};
+
+} // namespace ct::helical

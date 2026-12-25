@@ -5431,6 +5431,160 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Workers</source><translation>工作线程</translation></message>
     <message><source>Write-time pixel readback verify</source><translation>写后逐像素回读校验</translation></message>
     <message><source>Z range</source><translation>Z 起止</translation></message>
+    <message><source>Helical Recon</source><translation>螺旋重建</translation></message>
+    <message><source>Helical CT Reconstruction Studio (Katsevich)</source><translation>螺旋 CT 重建工作台（Katsevich 精确重建）</translation></message>
+    <message><source>Helical Katsevich CT Reconstruction</source><translation>螺旋 Katsevich CT 重建</translation></message>
+    <message><source>Native C++/CUDA exact helical cone-beam engine · VG-style orthogonal ROI · Two-stage COR</source><translation>原生 C++/CUDA 精确螺旋锥束引擎 · VG 正交投影 ROI 防裁剪 · 两阶段 COR 标定</translation></message>
+    <message><source>Geometry</source><translation>几何参数</translation></message>
+    <message><source>Air / COR</source><translation>空气场 / COR</translation></message>
+    <message><source>ROI / Export</source><translation>ROI / 导出</translation></message>
+    <message><source>Hardware Schedule</source><translation>硬件调度</translation></message>
+    <message><source>Select projection folder (.rvct / .tif / raw)...</source><translation>选择投影图目录（.rvct / .tif / raw）...</translation></message>
+    <message><source>Projection Dir</source><translation>投影目录</translation></message>
+    <message><source>No dataset loaded</source><translation>尚未加载投影数据集</translation></message>
+    <message><source>Detected Meta</source><translation>自动识别元数据</translation></message>
+    <message><source>Compute natural voxel size = pixelSize / (SDD / SOD)</source><translation>按自然放大比计算体素尺寸 = 像素尺寸 / (SDD / SOD)</translation></message>
+    <message><source>Clockwise (CW)</source><translation>顺时针 (CW)</translation></message>
+    <message><source>Counter-Clockwise (CCW)</source><translation>逆时针 (CCW)</translation></message>
+    <message><source>Upward (+Z)</source><translation>向上 (+Z)</translation></message>
+    <message><source>Downward (-Z)</source><translation>向下 (-Z)</translation></message>
+    <message><source>Vertical Flip (Row 0 = +Z Top)</source><translation>垂直翻转（第 0 行为 +Z 顶部）</translation></message>
+    <message><source>Raw Big-Endian</source><translation>RAW 大端字节序</translation></message>
+    <message><source>SOD</source><translation>源物距 (SOD)</translation></message>
+    <message><source>SDD</source><translation>源探距 (SDD)</translation></message>
+    <message><source>Detector Pixel Size</source><translation>探测器像素尺寸</translation></message>
+    <message><source>Voxel Size</source><translation>重建体素尺寸</translation></message>
+    <message><source>Helical Pitch</source><translation>螺距 (Pitch)</translation></message>
+    <message><source>Turns</source><translation>扫描圈数</translation></message>
+    <message><source>Projections / Turn</source><translation>每圈投影数</translation></message>
+    <message><source>Total Frames</source><translation>总投影帧数</translation></message>
+    <message><source>Detector Rows (H)</source><translation>探测器行数 (高)</translation></message>
+    <message><source>Detector Cols (W)</source><translation>探测器列数 (宽)</translation></message>
+    <message><source>Rotation Direction</source><translation>旋转方向</translation></message>
+    <message><source>Helical Direction</source><translation>螺旋移动方向</translation></message>
+    <message><source>Katsevich Rebin Rows</source><translation>Katsevich 重排滤线行数</translation></message>
+    <message><source>Tam-Danielsson Smooth</source><translation>Tam-Danielsson 边界平滑</translation></message>
+    <message><source>RAW Header Offset</source><translation>RAW 文件头偏移</translation></message>
+    <message><source>Center of Rotation (u)</source><translation>旋转中心 COR (u)</translation></message>
+    <message><source>Use Projection Coarse Init (Stage 1)</source><translation>启用投影域粗估初值（阶段一）</translation></message>
+    <message><source>Coarse Half-Range</source><translation>粗扫半范围</translation></message>
+    <message><source>Coarse Step</source><translation>粗扫步长</translation></message>
+    <message><source>Fine Half-Range</source><translation>精扫半范围</translation></message>
+    <message><source>Fine Step</source><translation>精扫步长</translation></message>
+    <message><source>2x Fast Sweep (Recommended)</source><translation>2× 降采样快速搜索（推荐）</translation></message>
+    <message><source>1x Full-Resolution Sweep</source><translation>1× 全分辨率精细搜索</translation></message>
+    <message><source>Sweep Resolution</source><translation>搜索分辨率</translation></message>
+    <message><source>Enter COR manually or run One-Click COR.</source><translation>可手动输入 COR 或点击“一键算 COR”自动标定。</translation></message>
+    <message><source>Calibration Status</source><translation>标定状态</translation></message>
+    <message><source>Auto Pure-Air 2D Plane</source><translation>自动检测纯空气帧拟合 2D 平面</translation></message>
+    <message><source>Custom Frame Range</source><translation>指定空气帧区间</translation></message>
+    <message><source>External Flat-Field File</source><translation>外部平场 / 空气文件</translation></message>
+    <message><source>Fixed Scalar I0</source><translation>固定空气标量 I0</translation></message>
+    <message><source>Per-View Air Border Drift Correction</source><translation>启用逐帧两侧空气边漂移校正</translation></message>
+    <message><source>Not estimated yet</source><translation>尚未估计空气场</translation></message>
+    <message><source>Air Field Mode</source><translation>空气场模式</translation></message>
+    <message><source>Air Frame Range</source><translation>空气帧起止</translation></message>
+    <message><source>External Air File</source><translation>外部空气文件</translation></message>
+    <message><source>Fixed I0</source><translation>固定 I0 值</translation></message>
+    <message><source>Border Width</source><translation>空气边宽度</translation></message>
+    <message><source>Air Status</source><translation>空气场状态</translation></message>
+    <message><source>X Range (90° Side)</source><translation>X 范围（90° 侧视图）</translation></message>
+    <message><source>Y Range (0° Front)</source><translation>Y 范围（0° 正视图）</translation></message>
+    <message><source>Z Range (Height)</source><translation>Z 范围（高度）</translation></message>
+    <message><source>Fit Safe Full FOV</source><translation>重置为全视野安全范围</translation></message>
+    <message><source>Output Volume</source><translation>输出体数据尺寸</translation></message>
+    <message><source>Preview Slice Z</source><translation>单层预览位置 Z</translation></message>
+    <message><source>Select output directory for TIFF slices...</source><translation>选择 16 位 TIFF 切片导出目录...</translation></message>
+    <message><source>16-bit Lossless TIFF (Recommended)</source><translation>16 位无损 TIFF（推荐）</translation></message>
+    <message><source>32-bit Float TIFF</source><translation>32 位浮点 TIFF</translation></message>
+    <message><source>Auto-Estimate Global 16-bit Window</source><translation>自动估计全局 16 位统一线性映射窗口</translation></message>
+    <message><source>Resume: Skip Already Exported Slabs</source><translation>断点续传：跳过已导出的切片块</translation></message>
+    <message><source>Write recon_metadata.json</source><translation>导出 recon_metadata.json 几何与映射元数据</translation></message>
+    <message><source>Output Dir</source><translation>导出目录</translation></message>
+    <message><source>Slice Prefix</source><translation>切片文件前缀</translation></message>
+    <message><source>Global Window Min</source><translation>全局窗下界 (Min)</translation></message>
+    <message><source>Global Window Max</source><translation>全局窗上界 (Max)</translation></message>
+    <message><source>Detected Hardware</source><translation>本机硬件探测</translation></message>
+    <message><source>Auto Maximize (Dynamic VRAM / RAM / Multi-Thread)</source><translation>自动最大化（动态分配显存 / 内存 / 多线程）</translation></message>
+    <message><source>Balanced (Desktop Headroom)</source><translation>均衡模式（保留桌面余量）</translation></message>
+    <message><source>Safe Low-VRAM</source><translation>保守低显存模式</translation></message>
+    <message><source>CPU Only (Reference Fallback)</source><translation>仅 CPU（多线程参考回退）</translation></message>
+    <message><source>Scheduling Profile</source><translation>资源调度策略</translation></message>
+    <message><source>Override Slab Slices (Nz)</source><translation>手动覆盖单块层数 (Nz)</translation></message>
+    <message><source>Override I/O Reader Threads</source><translation>手动覆盖异步读盘线程数</translation></message>
+    <message><source>Override TIFF Writer Threads</source><translation>手动覆盖 TIFF 写盘线程数</translation></message>
+    <message><source>Override CPU Worker Threads</source><translation>手动覆盖 CPU 计算线程数</translation></message>
+    <message><source>Active Plan</source><translation>当前动态调度方案</translation></message>
+    <message><source>%1 × %2 × %3 voxels (%4 × %5 × %6 mm · ~%7 GB 16-bit)</source><translation>%1 × %2 × %3 体素（%4 × %5 × %6 mm · 约 %7 GB 16位）</translation></message>
+    <message><source>0° Front Scout (Y-Z)</source><translation>0° 正视投影总览 (Y-Z)</translation></message>
+    <message><source>90° Side Scout (X-Z)</source><translation>90° 侧视投影总览 (X-Z)</translation></message>
+    <message><source>Select a projection directory and click 'Load / Build Scouts' to inspect full-height orthogonal projections and drag the 3D ROI box.</source><translation>选择投影目录并点击“加载 / 生成正交总览”，即可查看全高度 0°/90° 正交投影并拖拽 3D ROI 防裁剪框。</translation></message>
+    <message><source>Click 'One-Click COR' to sweep candidate rotation centers and visually pick the sharpest tile.</source><translation>点击“一键算 COR”自动扫描候选旋转中心，并可在下方缩略图条中点选最锐利的 COR。</translation></message>
+    <message><source>COR Candidate Visual Strip (click any tile to select sub-pixel COR)</source><translation>COR 候选切片对比条（点击任意缩略图即可立即选用该亚像素 COR）</translation></message>
+    <message><source>Drag ROI box handles on both 0° (Y-Z) and 90° (X-Z) projections so top, bottom, and tilted ends stay inside ROI (zero clipping). Double-click or drag amber line to pick Preview Z.</source><translation>在 0° (Y-Z) 与 90° (X-Z) 两幅全高度正交投影上拖拽绿色 ROI 框，确保工件底部、顶部与倾斜端完全落在框内（防裁剪）。双击或拖动琥珀色虚线可定位单层预览高度 Z。</translation></message>
+    <message><source>Orthogonal Projection ROI (0° / 90°)</source><translation>正交投影 ROI 框选（0° / 90°）</translation></message>
+    <message><source>Single-Slice Preview</source><translation>单层重建预览</translation></message>
+    <message><source>1:1</source><translation>1:1</translation></message>
+    <message><source>No slice preview yet</source><translation>尚未生成单层重建预览</translation></message>
+    <message><source>Load / Build Scouts</source><translation>加载 / 生成正交总览</translation></message>
+    <message><source>One-Click COR</source><translation>一键算 COR</translation></message>
+    <message><source>Preview Slice</source><translation>单层预览</translation></message>
+    <message><source>Open in Main Window</source><translation>在主窗口打开</translation></message>
+    <message><source>Export 16-bit Volume</source><translation>全量导出 16 位切片</translation></message>
+    <message><source>CUDA GPU: None (CPU Fallback)</source><translation>CUDA GPU：无（自动回退至多核 CPU）</translation></message>
+    <message><source>CPU: %1 threads · RAM: %2 / %3 GB free</source><translation>CPU：%1 线程 · 可用内存：%2 / %3 GB</translation></message>
+    <message><source>Ready · Select a projection folder to start</source><translation>就绪 · 请选择投影目录开始螺旋重建</translation></message>
+    <message><source>Selected COR = %1 px (click 'Preview Slice' to verify full res)</source><translation>已选用 COR = %1 px（点击“单层预览”可核验全分辨率效果）</translation></message>
+    <message><source>ETA %1 min</source><translation>预计剩余 %1 分钟</translation></message>
+    <message><source>Select Projection Directory</source><translation>选择投影图目录</translation></message>
+    <message><source>Select Output Directory</source><translation>选择切片导出目录</translation></message>
+    <message><source>Select External Air / Flat-Field File</source><translation>选择外部空气场 / 平场文件</translation></message>
+    <message><source>Images / RVCT (*.tif *.tiff *.rvct *.raw *.*)</source><translation>图像 / RVCT (*.tif *.tiff *.rvct *.raw *.*)</translation></message>
+    <message><source>Loading...</source><translation>正在加载...</translation></message>
+    <message><source>Scanning projection metadata, estimating air field, and building 0°/90° scouts...</source><translation>正在扫描投影元数据、估计 2D 空气场并拼接 0°/90° 全高度正交总览...</translation></message>
+    <message><source>Load Failed</source><translation>加载失败</translation></message>
+    <message><source>%1 frames · %2</source><translation>%1 帧 · %2</translation></message>
+    <message><source>Loaded %1 frames · Orthogonal 0°/90° scouts ready. Drag ROI box to cover full workpiece.</source><translation>已加载 %1 帧 · 0°/90° 全高度正交总览已生成，请框选 ROI 确保工件无裁剪。</translation></message>
+    <message><source>Scouts Ready</source><translation>总览就绪</translation></message>
+    <message><source>Scout Error</source><translation>总览生成失败</translation></message>
+    <message><source>Calibrating COR...</source><translation>正在标定 COR...</translation></message>
+    <message><source>COR calibrated: %1</source><translation>COR 自动标定完成：%1</translation></message>
+    <message><source>COR Ready</source><translation>COR 就绪</translation></message>
+    <message><source>COR Failed</source><translation>COR 标定失败</translation></message>
+    <message><source>Reconstructing Slice...</source><translation>正在重建单层...</translation></message>
+    <message><source>%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]</source><translation>%1×%2 · Z=%3 mm · COR=%4 px · %5（%6 秒）· [%7, %8]</translation></message>
+    <message><source>Preview Ready</source><translation>预览完成</translation></message>
+    <message><source>Preview Failed</source><translation>预览失败</translation></message>
+    <message><source>Exporting...</source><translation>正在全量导出...</translation></message>
+    <message><source>Helical CT Volume Reconstruction</source><translation>螺旋 CT 全量切片重建</translation></message>
+    <message><source>Exported %1 slices (%2 skipped) in %3 min · Window [%4, %5]</source><translation>已导出 %1 层（跳过 %2 层），耗时 %3 分钟 · 映射窗 [%4, %5]</translation></message>
+    <message><source>Export canceled (%1 slices already saved; resumable)</source><translation>已停止导出（已保存 %1 层，支持下次断点续传）</translation></message>
+    <message><source>Export Failed</source><translation>导出失败</translation></message>
+    <message><source>Stopping active reconstruction job...</source><translation>正在安全停止当前重建任务...</translation></message>
+    <message><source>Reconstruction Running</source><translation>重建任务进行中</translation></message>
+    <message><source>A helical reconstruction task is currently running. Stop and close the studio?</source><translation>当前仍有螺旋重建任务在运行，确定要停止任务并关闭工作台吗？</translation></message>
+    <message><source>COR Candidate Visual Strip (click any tile or press Left/Right to zoom-compare in preview above)</source><translation>COR 候选切片对比条（点击任意缩略图或按 ←/→ 即可在上方预览窗口放大对比，切换时保持缩放位置不变）</translation></message>
+    <message><source>Inspecting COR = %1 px (zoom/pan preserved across tiles; click 'Preview Slice' for 1x full res)</source><translation>正在放大查看 COR = %1 px（切换候选保持缩放位置；点击“单层预览”可看 1× 全分辨率）</translation></message>
+    <message><source>COR calibrated: %1 · Click tiles below to zoom-compare edges</source><translation>COR 自动标定完成：%1 · 滚轮放大边缘并点击下方缩略图可即时切换对比</translation></message>
+    <message><source>COR Candidate</source><translation>COR 候选预览</translation></message>
+    <message><source>COR = %1 px · %2×%3 · Z=%4 mm · S=%5 (scroll to zoom, click tiles below to compare)</source><translation>COR = %1 px · %2×%3 · Z=%4 mm · 锐度 S=%5（滚轮可放大边缘，点选下方缩略图即时对比）</translation></message>
+    <message><source>Collapse COR Strip</source><translation>收起对比条</translation></message>
+    <message><source>Expand COR Strip</source><translation>展开对比条</translation></message>
+    <message><source>0° + 180° Mirrored (Y-Z)</source><translation>0° + 180° 镜像叠加 (Y-Z)</translation></message>
+    <message><source>90° + 270° Mirrored (X-Z)</source><translation>90° + 270° 镜像叠加 (X-Z)</translation></message>
+    <message><source>180° Mirrored Scout (Y-Z)</source><translation>180° 镜像投影总览 (Y-Z)</translation></message>
+    <message><source>270° Mirrored Scout (X-Z)</source><translation>270° 镜像投影总览 (X-Z)</translation></message>
+    <message><source>Overlay Mode</source><translation>叠加模式</translation></message>
+    <message><source>Max Envelope (0°+180° / 90°+270° Recommended)</source><translation>包络最大值（0°+180° / 90°+270° 推荐）</translation></message>
+    <message><source>Dual Color (Cyan 0°/90° + Amber 180°/270°)</source><translation>双色对比（0°/90°青 + 180°/270°橙）</translation></message>
+    <message><source>Primary Angles Only (0° / 90°)</source><translation>单角查看（仅 0° / 90°）</translation></message>
+    <message><source>Mirrored Opposite Only (180° / 270°)</source><translation>单角查看（仅 180° / 270° 镜像）</translation></message>
+    <message><source>Expand ROI +5%</source><translation>ROI 外扩 +5%</translation></message>
+    <message><source>Blue=PI-valid Z · Frame outer silhouette</source><translation>蓝线=PI 完整区 · 框住最外轮廓防裁剪</translation></message>
+    <message><source>Expand X and Y ROI bounds outward by 5% for extra anti-clipping margin</source><translation>将 X/Y 方向 ROI 边界向外扩展 5% 作为额外防裁剪安全余量</translation></message>
+    <message><source>Frame outer silhouette of 0°+180° &amp; 90°+270° overlays to prevent cone-beam clipping. Blue lines = PI-valid Z; amber line = Preview Z.</source><translation>框住 0°+180° 与 90°+270° 叠加最外轮廓即可防锥束裁剪；蓝线=PI 完整重建 Z 区间，琥珀线=预览 Z。</translation></message>
+    <message><source>Orthogonal Projection ROI (0°+180° / 90°+270°)</source><translation>四角度正交叠加 ROI（0°+180° / 90°+270°）</translation></message>
+    <message><source>Loaded %1 frames · 4-angle overlays (0°+180° / 90°+270°) ready. Frame outer silhouette to avoid clipping.</source><translation>已加载 %1 帧 · 四角度两两叠加总览（0°+180° / 90°+270°）已就绪，请框住最外轮廓防裁剪。</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

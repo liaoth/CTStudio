@@ -10,11 +10,11 @@
 CTStudio 是面向 Windows x64 的**工业 X 射线 DR / CT 采集、设备控制与二维图像分析工作站**：
 - **设备与安全控制**：双源（`S300` X-RAY WorX、`S600` 600kV）、双探测器（`D4343` Varex 4343HE 面阵、`DLINE` 线阵）、OPC-UA 多轴运动与安全联锁（门禁/急停/故障锁存 `FaultLocked`）。
 - **工业扫描与采集配方**：支持面阵 DR、步进 CT、连续 CT、线阵 DR、线阵 CT 及后续扩展的复杂 CT 扫描工艺（偏置/多段/螺旋/多曝光/自由角度表/暗平场穿插/多工位采集队列），输出无损原始数据与精确几何元数据（供上游如 Volume Graphics 消费）。
-- **高精度图像管线与批处理**：完整保留 9 种工业灰度像素类型（UInt8/Int8/UInt16/Int16/UInt24/Int24/UInt32/Int32/Float32）、2D 校准/降噪/增强/频域/复原/配准/拼接/HDR、亚像素计量、以及 CPU/CUDA 高吞吐批处理与序列/体数据格式互转。
+- **高精度图像管线、原生螺旋 CT 切片重建与批处理**：完整保留 9 种工业灰度像素类型（UInt8/Int8/UInt16/Int16/UInt24/Int24/UInt32/Int32/Float32）、2D 校准/降噪/增强/频域/复原/配准/拼接/HDR、亚像素计量、原生 C++/CUDA 螺旋 Katsevich 精确重建（VG 风格正交投影 ROI 框选、两阶段 COR 标定、单层预览与 16 位 TIFF 全量导出），以及 CPU/CUDA 高吞吐批处理与序列/体数据格式互转。
 - **可复用通用桌面底座**：`WorkbenchKit`（`workbench/` + `include/workbench/`）保持独立通用，不耦合 CTStudio 业务。
 
 ### 1.2 明确非目标（禁止擅自引入）
-- **不做 3D CT 重建算法、不做体渲染（Volume Rendering / VTK 3D 视口）**：CTStudio 只负责稳定采集、2D/序列处理与向上游重建软件（如 VG）输出无损投影数据及精确几何（`geometry.json` / `.vgi` / `.pca`）。禁止为了“预留 3D 重建”引入 VTK 或过度抽象的 3D 渲染层。
+- **不做 3D 体渲染（Volume Rendering / VTK 3D 视口）**：CTStudio 的重建能力限定为面向二维工业切片的原生螺旋 Katsevich 重建（导出 16/32 位 TIFF 序列及几何元数据），3D 体渲染与复杂三维后处理仍由上游软件（如 VGSTUDIO MAX）完成。禁止引入 VTK 或过度抽象的 3D 渲染层。
 - **不把 WorkbenchKit 变成 CT 专用框架**：禁止在 `workbench/` 或 `include/workbench/` 中出现 `ct::` 符号或业务头文件引用。
 - **不引入模拟伪装真机**：缺少 SDK、协议或硬件确认时必须显式返回 `Unavailable` / `CapabilityUnsupported`，严禁静默回退到模拟成功。
 
@@ -44,6 +44,7 @@ ct_app_foundation                       (轻量应用基建：AppSettings / i18n
   │ 无 Widget 业务核心层（严禁 QWidget）│
   │  ct_image_io                   │  格式编解码（按格式分文件）
   │  ct_image_processing (+cuda)   │  2D 算法 / 计量 / 批处理引擎
+  │  ct_helical_recon (+cuda)      │  原生螺旋 Katsevich CT 重建引擎 / 硬件动态调度 / VG 正交 Scout 与导出
   │  ct_image_pipeline             │  ImageBuffer / Document / Runtime / DisplayPrep
   │  ct_acquisition_core (+Sql)    │  DomainTypes 子头 / 配方库 / 设备仲裁 / 采集执行 / 安全 / RBAC
   │  ct_plugin_host                │  纯 C ABI 插件宿主
