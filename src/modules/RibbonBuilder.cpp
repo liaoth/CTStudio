@@ -1,4 +1,5 @@
 #include "ui/dialogs/BatchStudio.h"
+#include "ui/dialogs/HelicalReconStudio.h"
 #include "CtModules.h"
 #include "modules/ModuleHelpers.h"
 
@@ -185,32 +186,25 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
                                    !shell_.isPanelVisible(QStringLiteral("panel.files")));
         });
     const auto batchGroup = QCoreApplication::translate("CtStudio", "Batch Processing");
-    const QStringList batchNames = {QCoreApplication::translate("CtStudio", "Batch Convert"),
-                                    QCoreApplication::translate("CtStudio", "Batch Crop"),
-                                    QCoreApplication::translate("CtStudio", "Batch Filters"),
-                                    QCoreApplication::translate("CtStudio", "Series & Volumes"),
-                                    QCoreApplication::translate("CtStudio", "Tasks")};
+    const QStringList batchNames = {QCoreApplication::translate("CtStudio", "Batch Convert"), QCoreApplication::translate("CtStudio", "Batch Crop"), QCoreApplication::translate("CtStudio", "Batch Filters"), QCoreApplication::translate("CtStudio", "Series & Volumes"), QCoreApplication::translate("CtStudio", "Tasks")};
     const QStringList batchIcons = {"document_table", "crop", "filter", "image", "list"};
     const QStringList batchIds = {"convert", "crop", "process", "series", "tasks"};
     for (int i = 0; i < batchNames.size(); ++i) {
-        registerAction(
-            context, "ct.batch." + batchIds[i], batchNames[i], batchIcons[i], {},
-            {pFile, batchGroup, i == 0 ? CommandSize::Large : CommandSize::Small, {}, idFile}, [this, i] {
-                QStringList files;
-                QRect roi;
-                if (auto *img = activeImage();
-                    i != 4 && img && img->hasImage() && !img->sourcePath().isEmpty()) {
-                    files << img->sourcePath();
-                    if (i == 1)
-                        for (const auto &m : img->canvas()->measurements()) {
-                            if (m.kind == proc::MeasurementKind::Rectangle && m.points.size() >= 2 &&
-                                m.id == img->canvas()->selectedMeasurementId())
-                                roi = QRectF(m.points[0], m.points[1]).normalized().toAlignedRect();
-                        }
-                }
-                showBatchStudio(shell_.window(), i, files, roi, makeBatchTaskHooks());
-            });
+        registerAction(context, "ct.batch." + batchIds[i], batchNames[i], batchIcons[i], {}, {pFile, batchGroup, i == 0 ? CommandSize::Large : CommandSize::Small, {}, idFile}, [this, i] {
+            QStringList files;
+            QRect roi;
+            if (auto *img = activeImage(); i != 4 && img && img->hasImage() && !img->sourcePath().isEmpty()) {
+                files << img->sourcePath();
+                if (i == 1)
+                    for (const auto &m : img->canvas()->measurements()) {
+                        if (m.kind == proc::MeasurementKind::Rectangle && m.points.size() >= 2 && m.id == img->canvas()->selectedMeasurementId())
+                            roi = QRectF(m.points[0], m.points[1]).normalized().toAlignedRect();
+                    }
+            }
+            showBatchStudio(shell_.window(), i, files, roi, makeBatchTaskHooks());
+        });
     }
+    registerAction(context, QStringLiteral("ct.recon.helical"), QCoreApplication::translate("CtStudio", "Helical Recon"), QStringLiteral("scan_dash"), QKeySequence(QStringLiteral("Ctrl+Alt+H")), {pFile, batchGroup, CommandSize::Large, {}, idFile}, [this]() { showHelicalReconStudio(shell_.window(), makeBatchTaskHooks()); });
     registerAction(context, QStringLiteral("ct.image.save"), QCoreApplication::translate("CtStudio", "Save Image"),
         QStringLiteral("save"), QKeySequence(QStringLiteral("Ctrl+Shift+S")),
         {pFile, QCoreApplication::translate("CtStudio", "Save & Export"), CommandSize::Large, {}, idFile},

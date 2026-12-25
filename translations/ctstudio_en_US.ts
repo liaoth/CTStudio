@@ -5388,6 +5388,160 @@ Verification evidence: %5</translation></message>
     <message><source>Workers</source><translation>Workers</translation></message>
     <message><source>Write-time pixel readback verify</source><translation>Write-time pixel readback verify</translation></message>
     <message><source>Z range</source><translation>Z range</translation></message>
+    <message><source>Helical Recon</source><translation>Helical Recon</translation></message>
+    <message><source>Helical CT Reconstruction Studio (Katsevich)</source><translation>Helical CT Reconstruction Studio (Katsevich)</translation></message>
+    <message><source>Helical Katsevich CT Reconstruction</source><translation>Helical Katsevich CT Reconstruction</translation></message>
+    <message><source>Native C++/CUDA exact helical cone-beam engine · VG-style orthogonal ROI · Two-stage COR</source><translation>Native C++/CUDA exact helical cone-beam engine · VG-style orthogonal ROI · Two-stage COR</translation></message>
+    <message><source>Geometry</source><translation>Geometry</translation></message>
+    <message><source>Air / COR</source><translation>Air / COR</translation></message>
+    <message><source>ROI / Export</source><translation>ROI / Export</translation></message>
+    <message><source>Hardware Schedule</source><translation>Hardware Schedule</translation></message>
+    <message><source>Select projection folder (.rvct / .tif / raw)...</source><translation>Select projection folder (.rvct / .tif / raw)...</translation></message>
+    <message><source>Projection Dir</source><translation>Projection Dir</translation></message>
+    <message><source>No dataset loaded</source><translation>No dataset loaded</translation></message>
+    <message><source>Detected Meta</source><translation>Detected Meta</translation></message>
+    <message><source>Compute natural voxel size = pixelSize / (SDD / SOD)</source><translation>Compute natural voxel size = pixelSize / (SDD / SOD)</translation></message>
+    <message><source>Clockwise (CW)</source><translation>Clockwise (CW)</translation></message>
+    <message><source>Counter-Clockwise (CCW)</source><translation>Counter-Clockwise (CCW)</translation></message>
+    <message><source>Upward (+Z)</source><translation>Upward (+Z)</translation></message>
+    <message><source>Downward (-Z)</source><translation>Downward (-Z)</translation></message>
+    <message><source>Vertical Flip (Row 0 = +Z Top)</source><translation>Vertical Flip (Row 0 = +Z Top)</translation></message>
+    <message><source>Raw Big-Endian</source><translation>Raw Big-Endian</translation></message>
+    <message><source>SOD</source><translation>SOD</translation></message>
+    <message><source>SDD</source><translation>SDD</translation></message>
+    <message><source>Detector Pixel Size</source><translation>Detector Pixel Size</translation></message>
+    <message><source>Voxel Size</source><translation>Voxel Size</translation></message>
+    <message><source>Helical Pitch</source><translation>Helical Pitch</translation></message>
+    <message><source>Turns</source><translation>Turns</translation></message>
+    <message><source>Projections / Turn</source><translation>Projections / Turn</translation></message>
+    <message><source>Total Frames</source><translation>Total Frames</translation></message>
+    <message><source>Detector Rows (H)</source><translation>Detector Rows (H)</translation></message>
+    <message><source>Detector Cols (W)</source><translation>Detector Cols (W)</translation></message>
+    <message><source>Rotation Direction</source><translation>Rotation Direction</translation></message>
+    <message><source>Helical Direction</source><translation>Helical Direction</translation></message>
+    <message><source>Katsevich Rebin Rows</source><translation>Katsevich Rebin Rows</translation></message>
+    <message><source>Tam-Danielsson Smooth</source><translation>Tam-Danielsson Smooth</translation></message>
+    <message><source>RAW Header Offset</source><translation>RAW Header Offset</translation></message>
+    <message><source>Center of Rotation (u)</source><translation>Center of Rotation (u)</translation></message>
+    <message><source>Use Projection Coarse Init (Stage 1)</source><translation>Use Projection Coarse Init (Stage 1)</translation></message>
+    <message><source>Coarse Half-Range</source><translation>Coarse Half-Range</translation></message>
+    <message><source>Coarse Step</source><translation>Coarse Step</translation></message>
+    <message><source>Fine Half-Range</source><translation>Fine Half-Range</translation></message>
+    <message><source>Fine Step</source><translation>Fine Step</translation></message>
+    <message><source>2x Fast Sweep (Recommended)</source><translation>2x Fast Sweep (Recommended)</translation></message>
+    <message><source>1x Full-Resolution Sweep</source><translation>1x Full-Resolution Sweep</translation></message>
+    <message><source>Sweep Resolution</source><translation>Sweep Resolution</translation></message>
+    <message><source>Enter COR manually or run One-Click COR.</source><translation>Enter COR manually or run One-Click COR.</translation></message>
+    <message><source>Calibration Status</source><translation>Calibration Status</translation></message>
+    <message><source>Auto Pure-Air 2D Plane</source><translation>Auto Pure-Air 2D Plane</translation></message>
+    <message><source>Custom Frame Range</source><translation>Custom Frame Range</translation></message>
+    <message><source>External Flat-Field File</source><translation>External Flat-Field File</translation></message>
+    <message><source>Fixed Scalar I0</source><translation>Fixed Scalar I0</translation></message>
+    <message><source>Per-View Air Border Drift Correction</source><translation>Per-View Air Border Drift Correction</translation></message>
+    <message><source>Not estimated yet</source><translation>Not estimated yet</translation></message>
+    <message><source>Air Field Mode</source><translation>Air Field Mode</translation></message>
+    <message><source>Air Frame Range</source><translation>Air Frame Range</translation></message>
+    <message><source>External Air File</source><translation>External Air File</translation></message>
+    <message><source>Fixed I0</source><translation>Fixed I0</translation></message>
+    <message><source>Border Width</source><translation>Border Width</translation></message>
+    <message><source>Air Status</source><translation>Air Status</translation></message>
+    <message><source>X Range (90° Side)</source><translation>X Range (90° Side)</translation></message>
+    <message><source>Y Range (0° Front)</source><translation>Y Range (0° Front)</translation></message>
+    <message><source>Z Range (Height)</source><translation>Z Range (Height)</translation></message>
+    <message><source>Fit Safe Full FOV</source><translation>Fit Safe Full FOV</translation></message>
+    <message><source>Output Volume</source><translation>Output Volume</translation></message>
+    <message><source>Preview Slice Z</source><translation>Preview Slice Z</translation></message>
+    <message><source>Select output directory for TIFF slices...</source><translation>Select output directory for TIFF slices...</translation></message>
+    <message><source>16-bit Lossless TIFF (Recommended)</source><translation>16-bit Lossless TIFF (Recommended)</translation></message>
+    <message><source>32-bit Float TIFF</source><translation>32-bit Float TIFF</translation></message>
+    <message><source>Auto-Estimate Global 16-bit Window</source><translation>Auto-Estimate Global 16-bit Window</translation></message>
+    <message><source>Resume: Skip Already Exported Slabs</source><translation>Resume: Skip Already Exported Slabs</translation></message>
+    <message><source>Write recon_metadata.json</source><translation>Write recon_metadata.json</translation></message>
+    <message><source>Output Dir</source><translation>Output Dir</translation></message>
+    <message><source>Slice Prefix</source><translation>Slice Prefix</translation></message>
+    <message><source>Global Window Min</source><translation>Global Window Min</translation></message>
+    <message><source>Global Window Max</source><translation>Global Window Max</translation></message>
+    <message><source>Detected Hardware</source><translation>Detected Hardware</translation></message>
+    <message><source>Auto Maximize (Dynamic VRAM / RAM / Multi-Thread)</source><translation>Auto Maximize (Dynamic VRAM / RAM / Multi-Thread)</translation></message>
+    <message><source>Balanced (Desktop Headroom)</source><translation>Balanced (Desktop Headroom)</translation></message>
+    <message><source>Safe Low-VRAM</source><translation>Safe Low-VRAM</translation></message>
+    <message><source>CPU Only (Reference Fallback)</source><translation>CPU Only (Reference Fallback)</translation></message>
+    <message><source>Scheduling Profile</source><translation>Scheduling Profile</translation></message>
+    <message><source>Override Slab Slices (Nz)</source><translation>Override Slab Slices (Nz)</translation></message>
+    <message><source>Override I/O Reader Threads</source><translation>Override I/O Reader Threads</translation></message>
+    <message><source>Override TIFF Writer Threads</source><translation>Override TIFF Writer Threads</translation></message>
+    <message><source>Override CPU Worker Threads</source><translation>Override CPU Worker Threads</translation></message>
+    <message><source>Active Plan</source><translation>Active Plan</translation></message>
+    <message><source>%1 × %2 × %3 voxels (%4 × %5 × %6 mm · ~%7 GB 16-bit)</source><translation>%1 × %2 × %3 voxels (%4 × %5 × %6 mm · ~%7 GB 16-bit)</translation></message>
+    <message><source>0° Front Scout (Y-Z)</source><translation>0° Front Scout (Y-Z)</translation></message>
+    <message><source>90° Side Scout (X-Z)</source><translation>90° Side Scout (X-Z)</translation></message>
+    <message><source>Select a projection directory and click 'Load / Build Scouts' to inspect full-height orthogonal projections and drag the 3D ROI box.</source><translation>Select a projection directory and click 'Load / Build Scouts' to inspect full-height orthogonal projections and drag the 3D ROI box.</translation></message>
+    <message><source>Click 'One-Click COR' to sweep candidate rotation centers and visually pick the sharpest tile.</source><translation>Click 'One-Click COR' to sweep candidate rotation centers and visually pick the sharpest tile.</translation></message>
+    <message><source>COR Candidate Visual Strip (click any tile to select sub-pixel COR)</source><translation>COR Candidate Visual Strip (click any tile to select sub-pixel COR)</translation></message>
+    <message><source>Drag ROI box handles on both 0° (Y-Z) and 90° (X-Z) projections so top, bottom, and tilted ends stay inside ROI (zero clipping). Double-click or drag amber line to pick Preview Z.</source><translation>Drag ROI box handles on both 0° (Y-Z) and 90° (X-Z) projections so top, bottom, and tilted ends stay inside ROI (zero clipping). Double-click or drag amber line to pick Preview Z.</translation></message>
+    <message><source>Orthogonal Projection ROI (0° / 90°)</source><translation>Orthogonal Projection ROI (0° / 90°)</translation></message>
+    <message><source>Single-Slice Preview</source><translation>Single-Slice Preview</translation></message>
+    <message><source>1:1</source><translation>1:1</translation></message>
+    <message><source>No slice preview yet</source><translation>No slice preview yet</translation></message>
+    <message><source>Load / Build Scouts</source><translation>Load / Build Scouts</translation></message>
+    <message><source>One-Click COR</source><translation>One-Click COR</translation></message>
+    <message><source>Preview Slice</source><translation>Preview Slice</translation></message>
+    <message><source>Open in Main Window</source><translation>Open in Main Window</translation></message>
+    <message><source>Export 16-bit Volume</source><translation>Export 16-bit Volume</translation></message>
+    <message><source>CUDA GPU: None (CPU Fallback)</source><translation>CUDA GPU: None (CPU Fallback)</translation></message>
+    <message><source>CPU: %1 threads · RAM: %2 / %3 GB free</source><translation>CPU: %1 threads · RAM: %2 / %3 GB free</translation></message>
+    <message><source>Ready · Select a projection folder to start</source><translation>Ready · Select a projection folder to start</translation></message>
+    <message><source>Selected COR = %1 px (click 'Preview Slice' to verify full res)</source><translation>Selected COR = %1 px (click 'Preview Slice' to verify full res)</translation></message>
+    <message><source>ETA %1 min</source><translation>ETA %1 min</translation></message>
+    <message><source>Select Projection Directory</source><translation>Select Projection Directory</translation></message>
+    <message><source>Select Output Directory</source><translation>Select Output Directory</translation></message>
+    <message><source>Select External Air / Flat-Field File</source><translation>Select External Air / Flat-Field File</translation></message>
+    <message><source>Images / RVCT (*.tif *.tiff *.rvct *.raw *.*)</source><translation>Images / RVCT (*.tif *.tiff *.rvct *.raw *.*)</translation></message>
+    <message><source>Loading...</source><translation>Loading...</translation></message>
+    <message><source>Scanning projection metadata, estimating air field, and building 0°/90° scouts...</source><translation>Scanning projection metadata, estimating air field, and building 0°/90° scouts...</translation></message>
+    <message><source>Load Failed</source><translation>Load Failed</translation></message>
+    <message><source>%1 frames · %2</source><translation>%1 frames · %2</translation></message>
+    <message><source>Loaded %1 frames · Orthogonal 0°/90° scouts ready. Drag ROI box to cover full workpiece.</source><translation>Loaded %1 frames · Orthogonal 0°/90° scouts ready. Drag ROI box to cover full workpiece.</translation></message>
+    <message><source>Scouts Ready</source><translation>Scouts Ready</translation></message>
+    <message><source>Scout Error</source><translation>Scout Error</translation></message>
+    <message><source>Calibrating COR...</source><translation>Calibrating COR...</translation></message>
+    <message><source>COR calibrated: %1</source><translation>COR calibrated: %1</translation></message>
+    <message><source>COR Ready</source><translation>COR Ready</translation></message>
+    <message><source>COR Failed</source><translation>COR Failed</translation></message>
+    <message><source>Reconstructing Slice...</source><translation>Reconstructing Slice...</translation></message>
+    <message><source>%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]</source><translation>%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]</translation></message>
+    <message><source>Preview Ready</source><translation>Preview Ready</translation></message>
+    <message><source>Preview Failed</source><translation>Preview Failed</translation></message>
+    <message><source>Exporting...</source><translation>Exporting...</translation></message>
+    <message><source>Helical CT Volume Reconstruction</source><translation>Helical CT Volume Reconstruction</translation></message>
+    <message><source>Exported %1 slices (%2 skipped) in %3 min · Window [%4, %5]</source><translation>Exported %1 slices (%2 skipped) in %3 min · Window [%4, %5]</translation></message>
+    <message><source>Export canceled (%1 slices already saved; resumable)</source><translation>Export canceled (%1 slices already saved; resumable)</translation></message>
+    <message><source>Export Failed</source><translation>Export Failed</translation></message>
+    <message><source>Stopping active reconstruction job...</source><translation>Stopping active reconstruction job...</translation></message>
+    <message><source>Reconstruction Running</source><translation>Reconstruction Running</translation></message>
+    <message><source>A helical reconstruction task is currently running. Stop and close the studio?</source><translation>A helical reconstruction task is currently running. Stop and close the studio?</translation></message>
+    <message><source>COR Candidate Visual Strip (click any tile or press Left/Right to zoom-compare in preview above)</source><translation>COR Candidate Visual Strip (click any tile or press Left/Right to zoom-compare in preview above)</translation></message>
+    <message><source>Inspecting COR = %1 px (zoom/pan preserved across tiles; click 'Preview Slice' for 1x full res)</source><translation>Inspecting COR = %1 px (zoom/pan preserved across tiles; click 'Preview Slice' for 1x full res)</translation></message>
+    <message><source>COR calibrated: %1 · Click tiles below to zoom-compare edges</source><translation>COR calibrated: %1 · Click tiles below to zoom-compare edges</translation></message>
+    <message><source>COR Candidate</source><translation>COR Candidate</translation></message>
+    <message><source>COR = %1 px · %2×%3 · Z=%4 mm · S=%5 (scroll to zoom, click tiles below to compare)</source><translation>COR = %1 px · %2×%3 · Z=%4 mm · S=%5 (scroll to zoom, click tiles below to compare)</translation></message>
+    <message><source>Collapse COR Strip</source><translation>Collapse COR Strip</translation></message>
+    <message><source>Expand COR Strip</source><translation>Expand COR Strip</translation></message>
+    <message><source>0° + 180° Mirrored (Y-Z)</source><translation>0° + 180° Mirrored (Y-Z)</translation></message>
+    <message><source>90° + 270° Mirrored (X-Z)</source><translation>90° + 270° Mirrored (X-Z)</translation></message>
+    <message><source>180° Mirrored Scout (Y-Z)</source><translation>180° Mirrored Scout (Y-Z)</translation></message>
+    <message><source>270° Mirrored Scout (X-Z)</source><translation>270° Mirrored Scout (X-Z)</translation></message>
+    <message><source>Overlay Mode</source><translation>Overlay Mode</translation></message>
+    <message><source>Max Envelope (0°+180° / 90°+270° Recommended)</source><translation>Max Envelope (0°+180° / 90°+270° Recommended)</translation></message>
+    <message><source>Dual Color (Cyan 0°/90° + Amber 180°/270°)</source><translation>Dual Color (Cyan 0°/90° + Amber 180°/270°)</translation></message>
+    <message><source>Primary Angles Only (0° / 90°)</source><translation>Primary Angles Only (0° / 90°)</translation></message>
+    <message><source>Mirrored Opposite Only (180° / 270°)</source><translation>Mirrored Opposite Only (180° / 270°)</translation></message>
+    <message><source>Expand ROI +5%</source><translation>Expand ROI +5%</translation></message>
+    <message><source>Blue=PI-valid Z · Frame outer silhouette</source><translation>Blue=PI-valid Z · Frame outer silhouette</translation></message>
+    <message><source>Expand X and Y ROI bounds outward by 5% for extra anti-clipping margin</source><translation>Expand X and Y ROI bounds outward by 5% for extra anti-clipping margin</translation></message>
+    <message><source>Frame outer silhouette of 0°+180° &amp; 90°+270° overlays to prevent cone-beam clipping. Blue lines = PI-valid Z; amber line = Preview Z.</source><translation>Frame outer silhouette of 0°+180° &amp; 90°+270° overlays to prevent cone-beam clipping. Blue lines = PI-valid Z; amber line = Preview Z.</translation></message>
+    <message><source>Orthogonal Projection ROI (0°+180° / 90°+270°)</source><translation>Orthogonal Projection ROI (0°+180° / 90°+270°)</translation></message>
+    <message><source>Loaded %1 frames · 4-angle overlays (0°+180° / 90°+270°) ready. Frame outer silhouette to avoid clipping.</source><translation>Loaded %1 frames · 4-angle overlays (0°+180° / 90°+270°) ready. Frame outer silhouette to avoid clipping.</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

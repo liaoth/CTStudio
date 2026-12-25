@@ -454,6 +454,61 @@ endif()
 ct_enable_utf8(ct_image_processing)
 set_target_properties(ct_image_processing PROPERTIES DEBUG_POSTFIX "")
 
+option(CTSTUDIO_ENABLE_HELICAL_CUDA "Enable native CUDA acceleration for helical Katsevich reconstruction" ON)
+set(_ct_helical_cuda_enabled FALSE)
+if(CTSTUDIO_ENABLE_HELICAL_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(CMAKE_CUDA_COMPILER)
+        enable_language(CUDA)
+        find_package(CUDAToolkit QUIET)
+        if(CUDAToolkit_FOUND)
+            set(_ct_helical_cuda_enabled TRUE)
+            set(_ct_cuda_bin_dir "${CUDAToolkit_BIN_DIR}")
+            message(STATUS "CTStudio: Native CUDA helical Katsevich engine enabled (${CUDAToolkit_VERSION})")
+        endif()
+    endif()
+endif()
+
+add_library(ct_helical_recon STATIC
+    src/processing/helical/HelicalTypes.h
+    src/processing/helical/HelicalCudaBridge.h
+    src/processing/helical/HelicalScheduler.h
+    src/processing/helical/HelicalScheduler.cpp
+    src/processing/helical/HelicalDatasetIO.h
+    src/processing/helical/HelicalDatasetIO.cpp
+    src/processing/helical/HelicalScoutAndExport.cpp
+    src/processing/helical/HelicalProjectionCache.h
+    src/processing/helical/HelicalProjectionCache.cpp
+    src/processing/helical/HelicalKatsevichCpu.h
+    src/processing/helical/HelicalKatsevichCpu.cpp
+    src/processing/helical/HelicalCorCalibrator.cpp
+    src/processing/helical/HelicalEngine.h
+    src/processing/helical/HelicalEngine.cpp)
+target_include_directories(ct_helical_recon PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_helical_recon
+    PUBLIC Qt6::Core Qt6::Gui ct_image_io ct_acquisition_core
+    PRIVATE opencv_core ct_logging)
+if(_ct_helical_cuda_enabled)
+    set(CTSTUDIO_CUDA_ARCHITECTURES "75;86;89-real;89-virtual"
+        CACHE STRING "CUDA architectures for CTStudio CUDA libraries (semicolon-separated)")
+    add_library(ct_helical_cuda STATIC
+        src/processing/helical/HelicalCuda.h
+        src/processing/helical/HelicalCuda.cu)
+    target_include_directories(ct_helical_cuda PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    set_target_properties(ct_helical_cuda PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_ARCHITECTURES "${CTSTUDIO_CUDA_ARCHITECTURES}"
+        AUTOMOC OFF
+        DEBUG_POSTFIX "")
+    target_compile_options(ct_helical_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+    target_link_libraries(ct_helical_cuda PUBLIC CUDA::cudart CUDA::cufft)
+    target_link_libraries(ct_helical_recon PRIVATE ct_helical_cuda)
+    target_compile_definitions(ct_helical_recon PUBLIC CT_HELICAL_CUDA=1)
+endif()
+ct_enable_utf8(ct_helical_recon)
+set_target_properties(ct_helical_recon PROPERTIES DEBUG_POSTFIX "")
+
 # ---------------------------------------------------------------------------
 # Widget-Free CPU Image Processing Pipeline (ct_image_pipeline)
 # Strictly Qt6::Core / Qt6::Gui / OpenCV / ct_image_io / ct_image_processing only!
@@ -568,7 +623,7 @@ endif()
 
 set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
 file(WRITE "${_ct_dll_manifest}"
-    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nQT_SQL=${Qt6Sql_DIR}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
+    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_helical_cuda_enabled}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nQT_SQL=${Qt6Sql_DIR}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND "${CMAKE_COMMAND}"
             "-DCT_OUT_DIR=${CMAKE_BINARY_DIR}"
@@ -729,6 +784,13 @@ add_library(ct_image_dialogs STATIC
     src/ui/dialogs/BatchStudio.h
     src/ui/dialogs/BatchStudio.cpp
     src/ui/dialogs/BatchStudioTabs.cpp
+    src/ui/dialogs/HelicalReconPreviewWidgets.h
+    src/ui/dialogs/HelicalReconPreviewWidgets.cpp
+    src/ui/dialogs/HelicalReconStudioInternal.h
+    src/ui/dialogs/HelicalReconStudio.h
+    src/ui/dialogs/HelicalReconStudioParams.cpp
+    src/ui/dialogs/HelicalReconStudio.cpp
+    src/ui/dialogs/HelicalReconStudioActions.cpp
     src/ui/components/FileExplorerPanel.cpp
     src/ui/components/FileExplorerPanel.h
     src/ui/dialogs/ImageToolDialogs.cpp
@@ -740,7 +802,7 @@ add_library(ct_image_dialogs STATIC
     src/ui/dialogs/RecipeAndMultiImageDialogs.cpp)
 target_include_directories(ct_image_dialogs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_dialogs PUBLIC
-    ct_app_foundation ct_image_core WorkbenchWidgets
+    ct_app_foundation ct_image_core ct_helical_recon WorkbenchWidgets
     PRIVATE ct_logging Qt6::Widgets Qt6::Gui Qt6::Svg)
 ct_enable_utf8(ct_image_dialogs)
 set_target_properties(ct_image_dialogs PROPERTIES DEBUG_POSTFIX "")
@@ -953,6 +1015,15 @@ if(BUILD_TESTING)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins/abi_mismatch")
     ct_enable_utf8(ct_plugin_abi_mismatch)
 
+    add_executable(CtHelicalReconTest tests/CtHelicalReconTest.cpp)
+    target_link_libraries(CtHelicalReconTest PRIVATE
+        ct_helical_recon ct_logging GTest::gtest Qt6::Core Qt6::Gui)
+    add_dependencies(CtHelicalReconTest ct_opencv_dlls)
+    ct_enable_utf8(CtHelicalReconTest)
+    set_target_properties(CtHelicalReconTest PROPERTIES DEBUG_POSTFIX "")
+    add_test(NAME CtHelicalRecon COMMAND CtHelicalReconTest)
+    set_tests_properties(CtHelicalRecon PROPERTIES TIMEOUT 180)
+
     add_executable(CtPluginHostTest tests/CtPluginHostTest.cpp)
     target_link_libraries(CtPluginHostTest PRIVATE
         ct_plugin_host ct_app_foundation ct_acquisition_core ct_image_processing ct_logging
@@ -1012,7 +1083,7 @@ if(CT_HAVE_ITK_BACKEND AND _ct_itk_bin_active AND EXISTS "${_ct_itk_bin_active}"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         FILES_MATCHING PATTERN "*.dll")
 endif()
-if(CTSTUDIO_BATCH_CUDA AND _ct_cuda_bin_dir AND EXISTS "${_ct_cuda_bin_dir}")
+if((CTSTUDIO_BATCH_CUDA OR _ct_helical_cuda_enabled) AND _ct_cuda_bin_dir AND EXISTS "${_ct_cuda_bin_dir}")
     install(DIRECTORY "${_ct_cuda_bin_dir}/"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         FILES_MATCHING

@@ -9,6 +9,8 @@
 #include "processing/MetrologyFramework.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/SafetyStatusBanner.h"
+#include "ui/dialogs/BatchStudio.h"
+#include "ui/dialogs/HelicalReconStudio.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/SettingsDialog.h"
@@ -1957,6 +1959,86 @@ TEST(CtVisual, UnifiedDeviceManagementAndStatusPillsRenderCleanly) {
                 QDir(outDir).filePath(QStringLiteral("device-mgmt-tab%1-%2.png").arg(tab).arg(suffix))));
         }
     }
+}
+
+TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
+    const QString outDir = visualOutputDir();
+    auto &tm = ct::ui::ThemeManager::instance();
+    const int prevMode = tm.mode();
+    const auto restoreTheme = qScopeGuard([&]() { tm.applyAppearance(prevMode); });
+
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.window()->resize(1440, 860);
+    shell.window()->show();
+    shell.setCurrentPageById(QString::fromLatin1(ct::pages::kFile));
+    pumpEvents(80);
+
+    ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.recon.helical")));
+    pumpEvents(120);
+
+    QDialog *studio = ct::findHelicalReconStudio(shell.window());
+    ASSERT_NE(studio, nullptr);
+    EXPECT_TRUE(studio->isVisible());
+
+    const QString realDir = qEnvironmentVariable("CT_HELICAL_REAL_VISUAL_DIR");
+    if (!realDir.isEmpty() && QDir(realDir).exists()) {
+        if (auto *edit = studio->findChild<QLineEdit *>(QStringLiteral("HelicalInputDirEdit"))) {
+            edit->setText(realDir);
+        }
+        if (auto *btn = studio->findChild<QPushButton *>(QStringLiteral("HelicalLoadBtn"))) {
+            btn->click();
+        }
+        QElapsedTimer wait;
+        wait.start();
+        while (wait.elapsed() < 25000) {
+            pumpEvents(120);
+            auto *badge = studio->findChild<QLabel *>(QStringLiteral("PanelBadge"));
+            if (badge && (badge->text().contains(QStringLiteral("总览就绪")) ||
+                          badge->text().contains(QStringLiteral("Scouts Ready")) ||
+                          badge->text().contains(QStringLiteral("失败")) ||
+                          badge->text().contains(QStringLiteral("Failed")))) {
+                break;
+            }
+        }
+        pumpEvents(150);
+    }
+
+    tm.applyAppearance(2); // Dark
+    pumpEvents(120);
+    const QImage darkImg = studio->grab().toImage();
+    EXPECT_TRUE(darkImg.save(QDir(outDir).filePath(QStringLiteral("helical-recon-studio-dark.png"))));
+    EXPECT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("helical-recon-ribbon-dark.png"))));
+
+    if (auto *overlayCombo = studio->findChild<QComboBox *>(QStringLiteral("HelicalScoutOverlayCombo"))) {
+        overlayCombo->setCurrentIndex(1); // DualColor (Cyan 0/90 + Amber 180/270)
+        pumpEvents(120);
+        EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("helical-recon-dualcolor-dark.png"))));
+        overlayCombo->setCurrentIndex(0); // Restore MaxEnvelope
+        pumpEvents(80);
+    }
+
+    if (auto *ptabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalParamTabs"))) {
+        for (int ti = 1; ti < ptabs->count(); ++ti) {
+            ptabs->setCurrentIndex(ti);
+            pumpEvents(80);
+            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("helical-recon-tab%1-dark.png").arg(ti))));
+        }
+        ptabs->setCurrentIndex(0);
+        pumpEvents(60);
+    }
+
+    tm.applyAppearance(1); // Light
+    pumpEvents(120);
+    const QImage lightImg = studio->grab().toImage();
+    EXPECT_TRUE(lightImg.save(QDir(outDir).filePath(QStringLiteral("helical-recon-studio-light.png"))));
+
+    EXPECT_LT(meanLuminance(darkImg), 110.0);
+    EXPECT_GT(meanLuminance(lightImg), 170.0);
+    studio->close();
+    pumpEvents(60);
 }
 
 int main(int argc, char **argv) {

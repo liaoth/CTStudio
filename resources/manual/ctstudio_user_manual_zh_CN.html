@@ -24,7 +24,7 @@ table { border-color: @BORDER@; }
 <table border="1" cellspacing="0" cellpadding="8" width="100%" bgcolor="@NOTE_BG@"><tr><td>
 <b>使用前必读</b><br>
 本说明书说明 CTStudio 的界面、功能、操作步骤和数据流程。实际设备投用前，必须由具备资质的人员按照现场辐射安全规范、设备使用手册、风险评价和验收记录确认联锁、防护、校准与运动边界。文中所述“模拟”仅用于软件演练，不代表真实硬件的运动、出束、图像质量或安全联锁已经验收。<br><br>
-CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体数据重建算法</b>。CT 采集的投影数据可导出为 TIFF / RAW，并按厂商 JSON-itf 1.0 结构生成 VGSTUDIO MAX 重建配置；重建在外部软件中完成。
+CTStudio 涵盖工业 DR/CT 采集、二维图像分析、批量处理以及<b>原生 C++/CUDA 螺旋 Katsevich 二维切片重建</b>；三维体渲染与高级三维分析仍可导出至 VGSTUDIO MAX 等外部软件完成。
 </td></tr></table>
 
 <h2><a name="sec-overview"></a>1. 产品概览</h2>
@@ -822,6 +822,7 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 <tr><td>Ctrl+Alt+K / Ctrl+Alt+M / Esc</td><td>寻边标定 / 测量列表 / 浏览与选择</td></tr>
 <tr><td>Ctrl+Tab</td><td>下一个图像窗口</td></tr>
 <tr><td>Ctrl+S / Ctrl+Shift+R</td><td>保存布局（保留）/ 恢复布局</td></tr>
+<tr><td>Ctrl+Alt+H</td><td>打开螺旋 CT 重建工作台（Katsevich）</td></tr>
 <tr><td>Ctrl+Q</td><td>退出应用</td></tr>
 <tr><td>Ctrl+K / Ctrl+, / F1</td><td>命令搜索 / 设置 / 使用说明书</td></tr>
 <tr><td>F5 / F6 / Shift+F6 / Shift+F10</td><td>刷新面板 / 切换窗格 / 反向切换窗格 / 当前标签菜单</td></tr>
@@ -829,7 +830,26 @@ CTStudio 是采集、处理、测量与数据导出软件，<b>不包含 CT 体�
 </table>
 <p>鼠标操作：在图像上用滚轮缩放、拖动平移；测量工具下拖动控制点调整；W/L 面板中拖动绿色上下界或紫色中心线；十字焦点交点可拖动，Alt+点击可定位。图像工具栏按钮在窄窗口下折叠到溢出菜单，仍可通过快捷键或命令搜索到达。</p>
 
-<h2><a name="sec-troubleshooting"></a>22. 故障排除</h2>
+<h2><a name="sec-helical-recon"></a>22. 螺旋 CT 重建工作台（Katsevich）</h2>
+<p>入口：功能区“文件 → 批量处理 → 螺旋重建”（快捷键 <code>Ctrl+Alt+H</code>）。该工作台内置原生 C++/CUDA 融合 Katsevich 精确螺旋锥束重建引擎（无 Python/第三方运行时依赖，无 CUDA 显卡时自动回退多核 CPU），支持从投影目录加载、全参数手动微调、VG 风格正交投影 ROI 防裁剪框选、两阶段一键 COR 标定、单层全分辨率预览，以及支持断点续传的 16 位 / 32 位 TIFF 全量导出。</p>
+<h3>22.1 标准操作流程</h3>
+<ol>
+<li><b>选择投影目录并生成总览</b>：在“几何参数”页选择包含 <code>.rvct</code>（256 字节小端浮点头）、16 位/32 位 <code>.tif/.tiff</code> 或 RAW 投影序列的目录，点击“加载 / 生成正交总览”。软件将自动解析 <code>.rvct</code> 文件头、<code>header.ini</code>、<code>geometry.json</code> 与 <code>report.json</code> 线性映射，自动检测纯空气帧拟合 2D 平场，并拼接 0°（Y-Z）与 90°（X-Z）全高度正交总览图。所有几何参数均可随时手动修改。</li>
+<li><b>VG 风格四角度两两叠加 ROI 框选（防锥束裁剪）</b>：在“四角度正交叠加 ROI（0°+180° / 90°+270°）”视图中，软件自动并行读取全部 4 个正交方位并绕旋转中心实时镜像叠加（左图 0°+180° 镜像控制 Y/Z，右图 90°+270° 镜像控制 X/Z），彻底消除锥束远源缩小导致的局部裁剪；支持切换“包络最大值（Max）”与“双色对比（青+橙）”模式、COR 改动时毫秒级实时咬合对齐、蓝色虚线标示螺旋 PI 完整有效 Z 区间，并可点击“ROI 外扩 +5%”一键追加安全余量。双击投影图或拖动琥珀色虚线可定位单层预览高度 Z。</li>
+<li><b>一键算 COR 与手动微调</b>：点击“一键算 COR”，引擎先在投影域进行粗估，再在 GPU 上单趟并行重建多组候选 COR 并按边缘梯度锐度评分；完成后可在底部“COR 候选切片对比条”中直接点选最清晰缩略图，或在“空气场 / COR”页手动输入数值及使用 <code>-1 / -0.5 / +0.5 / +1</code> 微调按钮。</li>
+<li><b>单层预览与全量导出</b>：点击“单层预览”在集成的 GPU <code>ImageCanvas</code> 视口中核验全分辨率切片（支持缩放、平移、窗宽窗位、像素探针及“在主窗口打开”）。确认无伪影、无裁剪后，选择导出目录并点击“全量导出 16 位切片”，输出全局一致线性映射的 16 位无损 TIFF 序列与 <code>recon_metadata.json</code>；支持随时“停止”并在下次勾选“跳过已导出的切片块”断点续传。</li>
+</ol>
+<h3>22.2 关键参数与硬件调度说明</h3>
+<table border="1" cellspacing="0" cellpadding="6" width="100%">
+<tr bgcolor="@TABLE_HEAD@"><th width="26%">参数 / 控件</th><th>作用、单位与默认值</th></tr>
+<tr><td>SOD / SDD / 像素尺寸 / 体素尺寸</td><td>源物距、源探距、探测器物理像素与重建体素（mm）。点击“自动”按 <code>像素尺寸 / (SDD / SOD)</code> 自动回填自然体素。</td></tr>
+<tr><td>螺距 / 圈数 / 每圈投影数 / 总帧数</td><td>螺旋轨迹核心几何（mm/圈、圈、帧/圈、总帧数）；旋转方向（CW/CCW）、螺旋方向（+Z/-Z）及垂直翻转均可在 UI 手动修正。</td></tr>
+<tr><td>Katsevich 重排滤线行数 / Tam-Danielsson 平滑</td><td>默认 <code>1024</code> 与 <code>0.015</code>；控制 κ-线重排 Hilbert 滤波与 Tam-Danielsson 窗口过渡平滑度。</td></tr>
+<tr><td>空气场模式与空气边漂移校正</td><td>支持自动纯空气 2D 平面（默认）、指定帧区间、外部平场文件或固定 <code>I0</code>；开启“逐帧两侧空气边漂移校正”可抑制源强漂移导致的环状/条纹伪影。</td></tr>
+<tr><td>硬件调度策略（自动最大化 / 均衡 / 低显存 / 仅 CPU）</td><td>启动时动态探测本机 CUDA GPU 数量、实时空闲显存（VRAM）、系统空闲内存（RAM）与 CPU 逻辑核心数，自动计算最优单块层数 <code>slabNz</code>、多 GPU 分块分配、异步读盘线程数与并行 TIFF 写盘线程数；支持勾选“手动覆盖”按需定制。</td></tr>
+</table>
+
+<h2><a name="sec-troubleshooting"></a>23. 故障排除</h2>
 <table border="1" cellspacing="0" cellpadding="6" width="100%">
 <tr bgcolor="@TABLE_HEAD@"><th width="26%">现象</th><th>可能原因与处理</th></tr>
 <tr><td>按钮或命令不可用</td><td>未打开 / 选中图像、缺少所需像素类型、权限不足、会话已锁定、任务正在运行或未满足预检。先打开图像、登录相应角色，并查看底部状态反馈与顶部安全栏。</td></tr>
