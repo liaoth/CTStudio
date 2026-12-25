@@ -9,13 +9,18 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <set>
+#include <thread>
 #include <vector>
 
 using namespace ct::helical;
@@ -233,6 +238,403 @@ TEST(HelicalReconTest, TiffSaveRoundTripU16AndF32) {
     ASSERT_TRUE(saveSliceTiffFloat32(p32, pix.data(), w, h, 0.03645, &err)) << err.toStdString();
     EXPECT_GT(QFileInfo(p16).size(), w * h * 2);
     EXPECT_GT(QFileInfo(p32).size(), w * h * 4);
+    EXPECT_TRUE(validateExistingSliceTiff(p16, w, h, OutputBitDepth::UInt16));
+    EXPECT_FALSE(validateExistingSliceTiff(p16, w, h, OutputBitDepth::Float32));
+    EXPECT_TRUE(validateExistingSliceTiff(p32, w, h, OutputBitDepth::Float32));
+    EXPECT_FALSE(validateExistingSliceTiff(p32, w, h, OutputBitDepth::UInt16));
+}
+
+TEST(HelicalReconTest, SchedulerFloat32AndLowMemoryBudgets) {
+    constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+    constexpr std::uint64_t kGiB = 1024ULL * kMiB;
+
+    HardwareCaps caps32;
+    caps32.cudaCompiled = true;
+    caps32.logicalCpuCores = 24;
+    caps32.totalRamBytes = 32ULL * kGiB;
+    caps32.freeRamBytes = 20ULL * kGiB;
+    GpuDeviceInfo gpu32;
+    gpu32.deviceId = 0;
+    gpu32.name = QStringLiteral("32GB GPU");
+    gpu32.totalVramBytes = 32ULL * kGiB;
+    gpu32.freeVramBytes = 30ULL * kGiB;
+    caps32.gpus.push_back(gpu32);
+
+    HelicalGeometryParams geom;
+    HelicalRoiBox fullRoi{-34.0, 34.0, -34.0, 34.0, -188.0, 189.0};
+    const std::uint64_t nx = static_cast<std::uint64_t>(fullRoi.nx(geom.voxelSizeMm));
+    const std::uint64_t ny = static_cast<std::uint64_t>(fullRoi.ny(geom.voxelSizeMm));
+    const std::uint64_t f32SliceBytes = nx * ny * sizeof(float);
+    const std::uint64_t u16SliceBytes = nx * ny * sizeof(std::uint16_t);
+
+    // 32 GiB GPU / 20 GiB free RAM: Float32 export must account for full 4 B/voxel write buffer!
+    const HardwareSchedule sU16 = computeHardwareSchedule(
+        caps32, geom, fullRoi, HardwareProfile::AutoMaximize, {}, OutputBitDepth::UInt16);
+    const HardwareSchedule sF32 = computeHardwareSchedule(
+        caps32, geom, fullRoi, HardwareProfile::AutoMaximize, {}, OutputBitDepth::Float32);
+    EXPECT_FALSE(sU16.memoryInsufficient);
+    EXPECT_FALSE(sF32.memoryInsufficient);
+    EXPECT_LT(sF32.slabNz, sU16.slabNz);
+    EXPECT_LE(static_cast<std::uint64_t>(sF32.slabNz) * f32SliceBytes, sF32.estimatedHostRamBytes);
+    EXPECT_LT(sF32.estimatedHostRamBytes, caps32.freeRamBytes);
+    EXPECT_FALSE(sF32.asyncDoubleBufferWrite);
+
+    // Low host RAM (2 GiB free) with 32 GiB GPU: must shrink slabNz safely instead of keeping 1792 layers!
+    caps32.totalRamBytes = 8ULL * kGiB;
+    caps32.freeRamBytes = 2ULL * kGiB;
+    const HardwareSchedule sLowU16 = computeHardwareSchedule(
+        caps32, geom, fullRoi, HardwareProfile::AutoMaximize, {}, OutputBitDepth::UInt16);
+    const HardwareSchedule sLowF32 = computeHardwareSchedule(
+        caps32, geom, fullRoi, HardwareProfile::AutoMaximize, {}, OutputBitDepth::Float32);
+    EXPECT_FALSE(sLowU16.memoryInsufficient);
+    EXPECT_FALSE(sLowF32.memoryInsufficient);
+    EXPECT_LT(sLowU16.slabNz, 200);
+    EXPECT_LT(sLowF32.slabNz, 200);
+    EXPECT_LT(static_cast<std::uint64_t>(sLowU16.slabNz) * u16SliceBytes, caps32.freeRamBytes);
+    EXPECT_LT(static_cast<std::uint64_t>(sLowF32.slabNz) * f32SliceBytes, caps32.freeRamBytes);
+    EXPECT_LT(sLowU16.estimatedHostRamBytes, caps32.freeRamBytes);
+    EXPECT_LT(sLowF32.estimatedHostRamBytes, caps32.freeRamBytes);
+    EXPECT_FALSE(sLowU16.asyncDoubleBufferWrite);
+    EXPECT_FALSE(sLowF32.asyncDoubleBufferWrite);
+
+    // Ultra-low host RAM (64 MiB free): cannot even fit 1 slice + minimal prefetch -> explicit memoryInsufficient!
+    caps32.freeRamBytes = 64ULL * kMiB;
+    const HardwareSchedule sOom = computeHardwareSchedule(
+        caps32, geom, fullRoi, HardwareProfile::AutoMaximize, {}, OutputBitDepth::Float32);
+    EXPECT_TRUE(sOom.memoryInsufficient);
+    EXPECT_FALSE(sOom.memoryWarning.isEmpty());
+    EXPECT_EQ(sOom.batchProjCacheBudgetBytes, 0ULL);
+
+    // Oversized manual slabNz override under 2 GiB free RAM must report memoryInsufficient honestly
+    caps32.freeRamBytes = 2ULL * kGiB;
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2000;
+    const HardwareSchedule sManualOom = computeHardwareSchedule(
+        caps32, geom, fullRoi, HardwareProfile::AutoMaximize, ov, OutputBitDepth::Float32);
+    EXPECT_TRUE(sManualOom.memoryInsufficient);
+    EXPECT_GE(sManualOom.estimatedHostRamBytes, 2000ULL * f32SliceBytes);
+}
+
+namespace {
+
+DatasetScanInfo createSyntheticRawHelicalDataset(const QDir &dir,
+                                                 int detRows,
+                                                 int detCols,
+                                                 int totalFrames,
+                                                 int projsPerTurn,
+                                                 double turns,
+                                                 float bodyIntensity,
+                                                 float airIntensity) {
+    DatasetScanInfo info;
+    info.valid = true;
+    info.directory = dir.absolutePath();
+    info.format = ProjectionFormat::RawBinary;
+    info.metadataSourceSummary = QStringLiteral("Synthetic RawBinary");
+
+    std::vector<float> frame(static_cast<std::size_t>(detRows) * detCols, bodyIntensity);
+    std::vector<float> airFrame(static_cast<std::size_t>(detRows) * detCols, airIntensity);
+    // Put a small dense cylinder shadow in the center of body frames
+    for (int r = detRows / 4; r < (3 * detRows) / 4; ++r) {
+        for (int c = detCols / 2 - 2; c <= detCols / 2 + 2; ++c) {
+            if (c >= 0 && c < detCols) {
+                frame[static_cast<std::size_t>(r) * detCols + c] = bodyIntensity * 0.65f;
+            }
+        }
+    }
+
+    for (int k = 0; k < totalFrames; ++k) {
+        const QString p = dir.filePath(QStringLiteral("proj_%1.raw").arg(k, 4, 10, QLatin1Char('0')));
+        QFile f(p);
+        EXPECT_TRUE(f.open(QIODevice::WriteOnly));
+        const auto &src = (k >= totalFrames - 5) ? airFrame : frame;
+        f.write(reinterpret_cast<const char *>(src.data()),
+                static_cast<qint64>(src.size() * sizeof(float)));
+        f.close();
+        info.framePaths.push_back(p);
+    }
+
+    HelicalGeometryParams p;
+    p.detRows = detRows;
+    p.detCols = detCols;
+    p.pixelSizeMm = 1.0;
+    p.voxelSizeMm = 2.0;
+    p.sodMm = 100.0;
+    p.sddMm = 200.0;
+    p.pitchMmPerTurn = 12.0;
+    p.turns = turns;
+    p.projsPerTurn = projsPerTurn;
+    p.totalFrames = totalFrames;
+    p.uCorPx = 0.5 * static_cast<double>(detCols - 1);
+    p.rebinRows = 32;
+    p.rawHeaderBytes = 0;
+    p.rawBigEndian = false;
+    p.airMode = AirFieldMode::FixedScalar;
+    p.airFixedValue = static_cast<double>(airIntensity);
+    p.airFrameStart = std::max(0, totalFrames - 2);
+    p.airFrameEnd = totalFrames - 1;
+    p.perViewAirDriftNorm = false;
+    info.detectedParams = p;
+    info.suggestedRoi = HelicalRoiBox{-8.0, 8.0, -8.0, 8.0, -4.0, 4.0};
+    return info;
+}
+
+} // namespace
+
+TEST(HelicalReconTest, AirFieldCacheInvalidationAndDimensionGuard) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const DatasetScanInfo info = createSyntheticRawHelicalDataset(QDir(tmp.path()), 24, 32, 16, 16, 1.0, 8000.0f, 20000.0f);
+    HelicalGeometryParams params = info.detectedParams;
+    params.airMode = AirFieldMode::AutoPureAirPlane;
+
+    AirFieldCache cache;
+    QString err;
+    bool recomputed = false;
+
+    // Initial auto air estimation
+    ASSERT_TRUE(ensureAirField(info, params, &cache, &err, &recomputed)) << err.toStdString();
+    EXPECT_TRUE(recomputed);
+    ASSERT_EQ(cache.pixels.size(), static_cast<std::size_t>(24 * 32));
+    EXPECT_NEAR(cache.pixels[0], 20000.0f, 200.0f);
+
+    // Identical settings hit cache without recomputing
+    ASSERT_TRUE(ensureAirField(info, params, &cache, &err, &recomputed)) << err.toStdString();
+    EXPECT_FALSE(recomputed);
+
+    // Switching to FixedScalar invalidates cache and reflects new I0 immediately
+    params.airMode = AirFieldMode::FixedScalar;
+    params.airFixedValue = 12345.0;
+    ASSERT_TRUE(ensureAirField(info, params, &cache, &err, &recomputed)) << err.toStdString();
+    EXPECT_TRUE(recomputed);
+    EXPECT_FLOAT_EQ(cache.pixels[0], 12345.0f);
+
+    // Changing fixed I0 value invalidates cache
+    params.airFixedValue = 9876.0;
+    ASSERT_TRUE(ensureAirField(info, params, &cache, &err, &recomputed)) << err.toStdString();
+    EXPECT_TRUE(recomputed);
+    EXPECT_FLOAT_EQ(cache.pixels[0], 9876.0f);
+
+    // Switching to CustomFrameRange invalidates cache and samples requested frames (~8000)
+    params.airMode = AirFieldMode::CustomFrameRange;
+    params.airFrameStart = 0;
+    params.airFrameEnd = 2;
+    ASSERT_TRUE(ensureAirField(info, params, &cache, &err, &recomputed)) << err.toStdString();
+    EXPECT_TRUE(recomputed);
+    EXPECT_LT(cache.pixels[0], 9000.0f);
+    EXPECT_GT(cache.pixels[0], 7000.0f);
+
+    // Switching to ExternalFile invalidates cache
+    const QString extPath = tmp.filePath(QStringLiteral("ext_air.tiff"));
+    std::vector<float> extPix(24 * 32, 15000.0f);
+    ASSERT_TRUE(saveSliceTiffFloat32(extPath, extPix.data(), 32, 24, 1.0, &err)) << err.toStdString();
+    params.airMode = AirFieldMode::ExternalFile;
+    params.airExternalPath = extPath;
+    ASSERT_TRUE(ensureAirField(info, params, &cache, &err, &recomputed)) << err.toStdString();
+    EXPECT_TRUE(recomputed);
+    EXPECT_NEAR(cache.pixels[0], 15000.0f, 10.0f);
+
+    // Changing detector dimensions invalidates cache and resizes air field
+    params.airMode = AirFieldMode::FixedScalar;
+    params.airFixedValue = 16000.0;
+    params.detRows = 16;
+    params.detCols = 12;
+    ASSERT_TRUE(ensureAirField(info, params, &cache, &err, &recomputed)) << err.toStdString();
+    EXPECT_TRUE(recomputed);
+    EXPECT_EQ(cache.pixels.size(), static_cast<std::size_t>(16 * 12));
+
+    // Entry-point dimension guard: passing mismatched airField size must fail cleanly everywhere
+    std::vector<float> wrongAir(24 * 32, 16000.0f);
+    const OrthogonalScoutResult sc = buildOrthogonalHelicalScouts(info, params, wrongAir);
+    EXPECT_FALSE(sc.ok);
+    EXPECT_TRUE(sc.errorText.contains(QStringLiteral("mismatch"), Qt::CaseInsensitive));
+
+    const ReconSliceResult sl = reconstructSingleSlice(info, params, info.suggestedRoi, wrongAir, 0.0, HardwareProfile::CpuOnly);
+    EXPECT_FALSE(sl.ok);
+    EXPECT_TRUE(sl.errorText.contains(QStringLiteral("mismatch"), Qt::CaseInsensitive));
+
+    const CorSearchResult cr = calibrateCorTwoStage(info, params, info.suggestedRoi, wrongAir, CorSearchOptions{}, HardwareProfile::CpuOnly);
+    EXPECT_FALSE(cr.ok);
+    EXPECT_TRUE(cr.errorText.contains(QStringLiteral("mismatch"), Qt::CaseInsensitive));
+
+    HelicalExportOptions expOpts;
+    expOpts.outputDir = tmp.filePath(QStringLiteral("out_mismatch"));
+    const ReconBatchResult br = reconstructVolumeBatch(info, params, info.suggestedRoi, wrongAir, expOpts, HardwareProfile::CpuOnly);
+    EXPECT_FALSE(br.ok);
+    EXPECT_TRUE(br.errorText.contains(QStringLiteral("mismatch"), Qt::CaseInsensitive));
+}
+
+TEST(HelicalReconTest, BatchResumeRejectsParameterMismatchAndCorruptSlices) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dataDirPath = tmp.filePath(QStringLiteral("raw_data"));
+    ASSERT_TRUE(QDir().mkpath(dataDirPath));
+    const DatasetScanInfo info = createSyntheticRawHelicalDataset(QDir(dataDirPath), 24, 32, 32, 32, 1.0, 12000.0f, 20000.0f);
+
+    HelicalGeometryParams params = info.detectedParams;
+    const HelicalRoiBox roi = info.suggestedRoi; // 8x8x4 slices
+    std::vector<float> air(static_cast<std::size_t>(params.detRows) * params.detCols, 20000.0f);
+
+    HelicalExportOptions expOpts;
+    expOpts.outputDir = tmp.filePath(QStringLiteral("recon_out"));
+    expOpts.bitDepth = OutputBitDepth::UInt16;
+    expOpts.autoEstimateWindow = false;
+    expOpts.floatMin = 0.0f;
+    expOpts.floatMax = 0.05f;
+    expOpts.skipExistingSlabs = true;
+    expOpts.writeMetadataJson = true;
+
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2; // 2 slabs of 2 slices each
+
+    const ReconBatchResult first = reconstructVolumeBatch(info, params, roi, air, expOpts, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(first.ok) << first.errorText.toStdString();
+    EXPECT_EQ(first.slicesWritten, 4);
+    EXPECT_EQ(first.slicesSkipped, 0);
+
+    const QString metaPath = QDir(expOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
+    QFile mf(metaPath);
+    ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+    const QByteArray originalMeta = mf.readAll();
+    mf.close();
+    ASSERT_FALSE(originalMeta.isEmpty());
+
+    auto assertMetaUnchanged = [&]() {
+        QFile check(metaPath);
+        ASSERT_TRUE(check.open(QIODevice::ReadOnly));
+        EXPECT_EQ(check.readAll(), originalMeta);
+    };
+
+    // 1. COR change must reject resume AND leave recon_metadata.json untouched
+    {
+        HelicalGeometryParams pCor = params;
+        pCor.uCorPx += 1.25;
+        const ReconBatchResult r = reconstructVolumeBatch(info, pCor, roi, air, expOpts, HardwareProfile::CpuOnly, ov);
+        EXPECT_FALSE(r.ok);
+        EXPECT_TRUE(r.errorText.contains(QStringLiteral("Resume rejected"), Qt::CaseInsensitive));
+        assertMetaUnchanged();
+    }
+
+    // 2. Output bit-depth change must reject resume AND leave recon_metadata.json untouched
+    {
+        HelicalExportOptions eF32 = expOpts;
+        eF32.bitDepth = OutputBitDepth::Float32;
+        const ReconBatchResult r = reconstructVolumeBatch(info, params, roi, air, eF32, HardwareProfile::CpuOnly, ov);
+        EXPECT_FALSE(r.ok);
+        assertMetaUnchanged();
+    }
+
+    // 3. Manual mapping window change must reject resume AND leave recon_metadata.json untouched
+    {
+        HelicalExportOptions eWin = expOpts;
+        eWin.floatMax = 0.08f;
+        const ReconBatchResult r = reconstructVolumeBatch(info, params, roi, air, eWin, HardwareProfile::CpuOnly, ov);
+        EXPECT_FALSE(r.ok);
+        assertMetaUnchanged();
+    }
+
+    // 4. Air field change must reject resume AND leave recon_metadata.json untouched
+    {
+        std::vector<float> air2(static_cast<std::size_t>(params.detRows) * params.detCols, 18000.0f);
+        HelicalGeometryParams pAir = params;
+        pAir.airFixedValue = 18000.0;
+        const ReconBatchResult r = reconstructVolumeBatch(info, pAir, roi, air2, expOpts, HardwareProfile::CpuOnly, ov);
+        EXPECT_FALSE(r.ok);
+        assertMetaUnchanged();
+    }
+
+    // 5. Same job with one corrupted slice in slab 1: slab 0 skips, slab 1 re-reconstructs and heals corrupt file!
+    const QString corruptPath = QDir(expOpts.outputDir).filePath(QStringLiteral("slice_00002.tiff"));
+    {
+        QFile cf(corruptPath);
+        ASSERT_TRUE(cf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        cf.write("CORRUPT!");
+        cf.close();
+    }
+    EXPECT_FALSE(validateExistingSliceTiff(corruptPath, roi.nx(params.voxelSizeMm), roi.ny(params.voxelSizeMm), OutputBitDepth::UInt16));
+
+    const ReconBatchResult resumed = reconstructVolumeBatch(info, params, roi, air, expOpts, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resumed.ok) << resumed.errorText.toStdString();
+    EXPECT_EQ(resumed.slicesSkipped, 2);
+    EXPECT_EQ(resumed.slicesWritten, 2);
+    EXPECT_TRUE(validateExistingSliceTiff(corruptPath, roi.nx(params.voxelSizeMm), roi.ny(params.voxelSizeMm), OutputBitDepth::UInt16));
+
+    // 6. Orphan slices without recon_metadata.json must reject resume
+    ASSERT_TRUE(QFile::remove(metaPath));
+    const ReconBatchResult noMeta = reconstructVolumeBatch(info, params, roi, air, expOpts, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(noMeta.ok);
+    EXPECT_TRUE(noMeta.errorText.contains(QStringLiteral("recon_metadata.json"), Qt::CaseInsensitive));
+}
+
+TEST(HelicalReconTest, AsyncDoubleBufferedWriteLifetimeAcrossSlabs) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dataDirPath = tmp.filePath(QStringLiteral("raw_async"));
+    ASSERT_TRUE(QDir().mkpath(dataDirPath));
+    const DatasetScanInfo info = createSyntheticRawHelicalDataset(QDir(dataDirPath), 24, 32, 64, 32, 2.0, 12000.0f, 20000.0f);
+
+    HelicalGeometryParams params = info.detectedParams;
+    const HelicalRoiBox roi{-8.0, 8.0, -8.0, 8.0, -6.0, 6.0}; // 8x8x6 slices -> 3 slabs of 2
+    std::vector<float> air(static_cast<std::size_t>(params.detRows) * params.detCols, 20000.0f);
+
+    HelicalExportOptions expOpts;
+    expOpts.outputDir = tmp.filePath(QStringLiteral("async_out"));
+    expOpts.bitDepth = OutputBitDepth::UInt16;
+    expOpts.autoEstimateWindow = false;
+    expOpts.floatMin = 0.0f;
+    expOpts.floatMax = 0.05f;
+    expOpts.skipExistingSlabs = false;
+    expOpts.writeMetadataJson = true;
+
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2;
+
+    // Confirm schedule enables async double-buffered writing for this test
+    const HardwareCaps caps = probeHardwareCaps();
+    const HardwareSchedule sched = computeHardwareSchedule(
+        caps, params, roi, HardwareProfile::CpuOnly, ov, OutputBitDepth::UInt16);
+    ASSERT_TRUE(sched.asyncDoubleBufferWrite) << "Expected 2xAsyncW enabled on host for tiny 8x8x2 slab";
+
+    // Precompute exact expected nViews for each of the 3 slabs
+    std::set<int> expectedViews;
+    for (int s = 0; s < 3; ++s) {
+        const double z0 = roi.zMinMm + static_cast<double>(s * 2) * params.voxelSizeMm;
+        const double z1 = z0 + 2.0 * params.voxelSizeMm;
+        int kLo = 0, kHi = 0;
+        computeRequiredViewRange(params, roi, z0, z1, &kLo, &kHi);
+        expectedViews.insert(kHi - kLo + 1);
+    }
+
+    // Deliberately block inside the async write thread's completion callback so writes outlive
+    // the while-loop iteration scope and final iteration exit before joinPendingWrite().
+    std::mutex cbMu;
+    std::vector<int> reportedSlabViews;
+    auto cb = [&](const ReconProgress &pr) {
+        if (pr.stageText.startsWith(QStringLiteral("Completed slab"))) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            std::lock_guard<std::mutex> lk(cbMu);
+            EXPECT_EQ(pr.currentView, pr.slabViews);
+            EXPECT_GT(pr.slabViews, 0);
+            EXPECT_TRUE(expectedViews.count(pr.slabViews) > 0)
+                << "Unexpected slabViews=" << pr.slabViews;
+            reportedSlabViews.push_back(pr.slabViews);
+        }
+    };
+
+    const ReconBatchResult res =
+        reconstructVolumeBatch(info, params, roi, air, expOpts, HardwareProfile::CpuOnly, ov, nullptr, cb);
+    ASSERT_TRUE(res.ok) << res.errorText.toStdString();
+    EXPECT_EQ(res.slicesWritten, 6);
+    EXPECT_EQ(reportedSlabViews.size(), 3U);
+
+    const int nx = roi.nx(params.voxelSizeMm);
+    const int ny = roi.ny(params.voxelSizeMm);
+    for (int iz = 0; iz < 6; ++iz) {
+        const QString p = QDir(expOpts.outputDir).filePath(QStringLiteral("slice_%1.tiff").arg(iz, 5, 10, QLatin1Char('0')));
+        EXPECT_TRUE(validateExistingSliceTiff(p, nx, ny, OutputBitDepth::UInt16)) << p.toStdString();
+    }
 }
 
 TEST(HelicalReconTest, RealDatasetEndToEndRvctAndTiff) {

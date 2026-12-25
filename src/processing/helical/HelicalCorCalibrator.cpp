@@ -283,6 +283,9 @@ CorSearchResult calibrateCorTwoStage(const DatasetScanInfo &info,
     QElapsedTimer timer;
     timer.start();
     CorSearchResult res;
+    if (!validateAirFieldSize(params, airField, &res.errorText)) {
+        return res;
+    }
 
     double coarseCenter = opts.manualCenterPx;
     if (opts.useProjectionCoarseInit) {

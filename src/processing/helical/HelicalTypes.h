@@ -172,6 +172,8 @@ struct HardwareSchedule {
     std::uint64_t batchProjCacheBudgetBytes = 0;
     std::uint64_t estimatedVramPerGpuBytes = 0;
     std::uint64_t estimatedHostRamBytes = 0;
+    bool memoryInsufficient = false;
+    QString memoryWarning;
     QString summaryText;
 };
 

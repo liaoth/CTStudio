@@ -356,7 +356,7 @@ void HelicalReconStudioDialog::setCorStripExpanded(bool expanded) {
 
 void HelicalReconStudioDialog::setBusyState(bool busy, const QString &badgeText) {
     busy_ = busy;
-    const bool hasData = scanInfo_.valid && !airField_.empty();
+    const bool hasData = scanInfo_.valid;
     loadBtn_->setEnabled(!busy);
     autoCorBtn_->setEnabled(!busy && hasData);
     previewBtn_->setEnabled(!busy && hasData);

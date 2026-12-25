@@ -121,19 +121,19 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
     QThreadPool::globalInstance()->start([self, dir, reuseEditedParams, editedParams, cancel]() {
         helical::DatasetScanInfo info = helical::scanProjectionDataset(dir);
         helical::HelicalGeometryParams params = reuseEditedParams ? editedParams : info.detectedParams;
-        std::vector<float> air;
-        QString airSummary, airErr;
+        helical::AirFieldCache airCache;
+        QString airErr;
         helical::OrthogonalScoutResult scouts;
         if (info.valid) {
-            if (helical::estimateAirField(info, params, &air, &airSummary, &airErr)) {
-                scouts = helical::buildOrthogonalHelicalScouts(info, params, air, cancel.get());
+            if (helical::ensureAirField(info, params, &airCache, &airErr)) {
+                scouts = helical::buildOrthogonalHelicalScouts(info, params, airCache.pixels, cancel.get());
             } else {
                 scouts.errorText = airErr;
             }
         }
         QMetaObject::invokeMethod(
             self,
-            [self, info = std::move(info), params, reuseEditedParams, air = std::move(air), airSummary, scouts = std::move(scouts)]() mutable {
+            [self, info = std::move(info), params, reuseEditedParams, airCache = std::move(airCache), scouts = std::move(scouts)]() mutable {
                 if (!self) return;
                 self->progressBar_->setRange(0, 100);
                 self->progressBar_->setValue(100);
@@ -144,7 +144,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                     return;
                 }
                 self->scanInfo_ = std::move(info);
-                self->airField_ = std::move(air);
+                self->airCache_ = std::move(airCache);
                 if (!reuseEditedParams) {
                     self->applyParamsToUi(params);
                     self->applyRoiToUi(self->scanInfo_.suggestedRoi);
@@ -152,7 +152,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                 }
                 self->datasetSummaryLabel_->setText(
                     ct::i18n::tr("%1 frames · %2").arg(self->scanInfo_.framePaths.size()).arg(self->scanInfo_.metadataSourceSummary));
-                self->airSummaryLabel_->setText(airSummary.isEmpty() ? scouts.errorText : airSummary);
+                self->airSummaryLabel_->setText(self->airCache_.summary.isEmpty() ? scouts.errorText : self->airCache_.summary);
 
                 if (scouts.ok) {
                     self->lastScouts_ = std::move(scouts);
@@ -194,7 +194,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
 }
 
 void HelicalReconStudioDialog::onRunAutoCor() {
-    if (busy_ || !scanInfo_.valid || airField_.empty()) return;
+    if (busy_ || !scanInfo_.valid) return;
     cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
     setBusyState(true, ct::i18n::tr("Calibrating COR..."));
     progressBar_->setRange(0, 0);
@@ -202,7 +202,7 @@ void HelicalReconStudioDialog::onRunAutoCor() {
     const auto info = scanInfo_;
     const auto params = readParamsFromUi();
     const auto roi = readRoiFromUi();
-    const auto air = airField_;
+    const auto airCacheSnapshot = airCache_;
     const auto profile = readHardwareProfile();
     helical::CorSearchOptions opts;
     opts.zMm = previewZSpin_->value();
@@ -217,15 +217,26 @@ void HelicalReconStudioDialog::onRunAutoCor() {
     auto cancel = cancelFlag_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([self, info, params, roi, air, opts, profile, cancel]() {
+    QThreadPool::globalInstance()->start([self, info, params, roi, airCache = airCacheSnapshot, opts, profile, cancel]() mutable {
         auto cb = [self](const helical::ReconProgress &p) {
             QMetaObject::invokeMethod(self, [self, p]() { if (self) self->updateStatusTelemetry(p); }, Qt::QueuedConnection);
         };
-        helical::CorSearchResult res = helical::calibrateCorTwoStage(info, params, roi, air, opts, profile, cancel.get(), cb);
+        helical::CorSearchResult res;
+        bool airUpdated = false;
+        QString airErr;
+        if (!helical::ensureAirField(info, params, &airCache, &airErr, &airUpdated)) {
+            res.errorText = airErr;
+        } else {
+            res = helical::calibrateCorTwoStage(info, params, roi, airCache.pixels, opts, profile, cancel.get(), cb);
+        }
         QMetaObject::invokeMethod(
             self,
-            [self, res = std::move(res), corZ = opts.zMm]() mutable {
+            [self, res = std::move(res), corZ = opts.zMm, airCache = std::move(airCache), airUpdated]() mutable {
                 if (!self) return;
+                if (airUpdated) {
+                    self->airCache_ = std::move(airCache);
+                    self->airSummaryLabel_->setText(self->airCache_.summary);
+                }
                 self->progressBar_->setRange(0, 100);
                 self->progressBar_->setValue(res.ok ? 100 : 0);
                 if (res.ok) {
@@ -259,7 +270,7 @@ void HelicalReconStudioDialog::onRunAutoCor() {
 }
 
 void HelicalReconStudioDialog::onPreviewSingleSlice() {
-    if (busy_ || !scanInfo_.valid || airField_.empty()) return;
+    if (busy_ || !scanInfo_.valid) return;
     cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
     setBusyState(true, ct::i18n::tr("Reconstructing Slice..."));
     progressBar_->setRange(0, 100);
@@ -268,21 +279,32 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
     const auto info = scanInfo_;
     const auto params = readParamsFromUi();
     const auto roi = readRoiFromUi();
-    const auto air = airField_;
+    const auto airCacheSnapshot = airCache_;
     const double zMm = previewZSpin_->value();
     const auto profile = readHardwareProfile();
     auto cancel = cancelFlag_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([self, info, params, roi, air, zMm, profile, cancel]() {
+    QThreadPool::globalInstance()->start([self, info, params, roi, airCache = airCacheSnapshot, zMm, profile, cancel]() mutable {
         auto cb = [self](const helical::ReconProgress &p) {
             QMetaObject::invokeMethod(self, [self, p]() { if (self) self->updateStatusTelemetry(p); }, Qt::QueuedConnection);
         };
-        helical::ReconSliceResult res = helical::reconstructSingleSlice(info, params, roi, air, zMm, profile, cancel.get(), cb);
+        helical::ReconSliceResult res;
+        bool airUpdated = false;
+        QString airErr;
+        if (!helical::ensureAirField(info, params, &airCache, &airErr, &airUpdated)) {
+            res.errorText = airErr;
+        } else {
+            res = helical::reconstructSingleSlice(info, params, roi, airCache.pixels, zMm, profile, cancel.get(), cb);
+        }
         QMetaObject::invokeMethod(
             self,
-            [self, res = std::move(res), vox = params.voxelSizeMm]() mutable {
+            [self, res = std::move(res), vox = params.voxelSizeMm, airCache = std::move(airCache), airUpdated]() mutable {
                 if (!self) return;
+                if (airUpdated) {
+                    self->airCache_ = std::move(airCache);
+                    self->airSummaryLabel_->setText(self->airCache_.summary);
+                }
                 self->progressBar_->setValue(res.ok ? 100 : 0);
                 if (res.ok) {
                     const bool sameDims = self->sliceCanvas_->hasImage() &&
@@ -340,7 +362,7 @@ void HelicalReconStudioDialog::onOpenSliceInMainWindow() {
 }
 
 void HelicalReconStudioDialog::onStartBatchExport() {
-    if (busy_ || !scanInfo_.valid || airField_.empty()) return;
+    if (busy_ || !scanInfo_.valid) return;
     auto expOpts = readExportOptsFromUi();
     if (expOpts.outputDir.isEmpty()) {
         onBrowseOutputDir();
@@ -363,22 +385,32 @@ void HelicalReconStudioDialog::onStartBatchExport() {
     const auto info = scanInfo_;
     const auto params = readParamsFromUi();
     const auto roi = readRoiFromUi();
-    const auto air = airField_;
+    const auto airCacheSnapshot = airCache_;
     const auto profile = readHardwareProfile();
     const auto overrides = readHardwareOverrides();
     auto cancel = cancelFlag_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([self, info, params, roi, air, expOpts, profile, overrides, cancel]() {
+    QThreadPool::globalInstance()->start([self, info, params, roi, airCache = airCacheSnapshot, expOpts, profile, overrides, cancel]() mutable {
         auto cb = [self](const helical::ReconProgress &p) {
             QMetaObject::invokeMethod(self, [self, p]() { if (self) self->updateStatusTelemetry(p); }, Qt::QueuedConnection);
         };
-        helical::ReconBatchResult res =
-            helical::reconstructVolumeBatch(info, params, roi, air, expOpts, profile, overrides, cancel.get(), cb);
+        helical::ReconBatchResult res;
+        bool airUpdated = false;
+        QString airErr;
+        if (!helical::ensureAirField(info, params, &airCache, &airErr, &airUpdated)) {
+            res.errorText = airErr;
+        } else {
+            res = helical::reconstructVolumeBatch(info, params, roi, airCache.pixels, expOpts, profile, overrides, cancel.get(), cb);
+        }
         QMetaObject::invokeMethod(
             self,
-            [self, res = std::move(res)]() mutable {
+            [self, res = std::move(res), airCache = std::move(airCache), airUpdated]() mutable {
                 if (!self) return;
+                if (airUpdated) {
+                    self->airCache_ = std::move(airCache);
+                    self->airSummaryLabel_->setText(self->airCache_.summary);
+                }
                 if (self->hooks_.finishTask && self->activeShellTaskId_ > 0) {
                     self->hooks_.finishTask(self->activeShellTaskId_);
                     self->activeShellTaskId_ = 0;

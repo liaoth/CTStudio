@@ -2,6 +2,11 @@
 
 #include "io/CtImageCodec.h"
 
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -16,6 +21,360 @@
 #include <thread>
 
 namespace ct::helical {
+namespace {
+
+QString computeAirFieldDigest(const std::vector<float> &airField) {
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    const std::uint64_t count = static_cast<std::uint64_t>(airField.size());
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&count), sizeof(count)));
+    if (!airField.empty()) {
+        // Sample deterministically across full detector (~4096 floats, <0.05 ms) + first/last pixels
+        const std::size_t step = std::max<std::size_t>(1, airField.size() / 4096);
+        for (std::size_t i = 0; i < airField.size(); i += step) {
+            const float v = std::isfinite(airField[i]) ? airField[i] : 0.0f;
+            h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
+        }
+        const float tail = std::isfinite(airField.back()) ? airField.back() : 0.0f;
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&tail), sizeof(tail)));
+    }
+    return QString::fromLatin1(h.result().toHex());
+}
+
+std::uint16_t readU16Tiff(const unsigned char *p, bool bigEndian) {
+    return bigEndian ? qFromBigEndian<quint16>(p) : qFromLittleEndian<quint16>(p);
+}
+
+std::uint32_t readU32Tiff(const unsigned char *p, bool bigEndian) {
+    return bigEndian ? qFromBigEndian<quint32>(p) : qFromLittleEndian<quint32>(p);
+}
+
+} // namespace
+
+bool validateAirFieldSize(const HelicalGeometryParams &params,
+                          const std::vector<float> &airField,
+                          QString *error) {
+    if (params.detRows <= 0 || params.detCols <= 0) {
+        if (error) *error = QStringLiteral("Invalid detector dimensions (%1x%2)").arg(params.detRows).arg(params.detCols);
+        return false;
+    }
+    const std::uint64_t expected =
+        static_cast<std::uint64_t>(params.detRows) * static_cast<std::uint64_t>(params.detCols);
+    if (airField.size() != expected) {
+        if (error) {
+            *error = QStringLiteral("Air field size mismatch: expected %1 (%2x%3), got %4")
+                         .arg(expected).arg(params.detRows).arg(params.detCols).arg(airField.size());
+        }
+        return false;
+    }
+    return true;
+}
+
+bool AirFieldCacheKey::operator==(const AirFieldCacheKey &o) const noexcept {
+    if (valid != o.valid || !valid) return false;
+    return directory == o.directory &&
+           format == o.format &&
+           frameCount == o.frameCount &&
+           detRows == o.detRows &&
+           detCols == o.detCols &&
+           rawHeaderBytes == o.rawHeaderBytes &&
+           rawBigEndian == o.rawBigEndian &&
+           airMode == o.airMode &&
+           airFrameStart == o.airFrameStart &&
+           airFrameEnd == o.airFrameEnd &&
+           airExternalPath == o.airExternalPath &&
+           airExternalSize == o.airExternalSize &&
+           airExternalMtimeMs == o.airExternalMtimeMs &&
+           std::abs(airFixedValue - o.airFixedValue) <= 1e-6;
+}
+
+AirFieldCacheKey makeAirFieldCacheKey(const DatasetScanInfo &info, const HelicalGeometryParams &params) {
+    AirFieldCacheKey k;
+    k.valid = info.valid && params.detRows > 0 && params.detCols > 0;
+    k.directory = QDir::cleanPath(info.directory);
+    k.format = info.format;
+    k.frameCount = static_cast<int>(info.framePaths.size());
+    k.detRows = params.detRows;
+    k.detCols = params.detCols;
+    k.rawHeaderBytes = params.rawHeaderBytes;
+    k.rawBigEndian = params.rawBigEndian;
+    k.airMode = params.airMode;
+    k.airFrameStart = params.airFrameStart;
+    k.airFrameEnd = params.airFrameEnd;
+    k.airExternalPath = params.airExternalPath.trimmed();
+    if (params.airMode == AirFieldMode::ExternalFile && !k.airExternalPath.isEmpty()) {
+        const QFileInfo fi(k.airExternalPath);
+        if (fi.exists()) {
+            k.airExternalSize = fi.size();
+            k.airExternalMtimeMs = fi.lastModified().toMSecsSinceEpoch();
+        }
+    }
+    k.airFixedValue = params.airFixedValue;
+    return k;
+}
+
+bool ensureAirField(const DatasetScanInfo &info,
+                    const HelicalGeometryParams &params,
+                    AirFieldCache *cache,
+                    QString *error,
+                    bool *wasRecomputed) {
+    if (!cache) {
+        if (error) *error = QStringLiteral("Null air field cache");
+        return false;
+    }
+    const AirFieldCacheKey targetKey = makeAirFieldCacheKey(info, params);
+    const std::uint64_t expected = (params.detRows > 0 && params.detCols > 0)
+        ? (static_cast<std::uint64_t>(params.detRows) * static_cast<std::uint64_t>(params.detCols))
+        : 0ULL;
+    if (targetKey.valid && cache->key == targetKey && cache->pixels.size() == expected) {
+        if (wasRecomputed) *wasRecomputed = false;
+        return true;
+    }
+    std::vector<float> fresh;
+    QString summary;
+    if (!estimateAirField(info, params, &fresh, &summary, error)) {
+        return false;
+    }
+    if (!validateAirFieldSize(params, fresh, error)) {
+        return false;
+    }
+    cache->key = targetKey;
+    cache->pixels = std::move(fresh);
+    cache->summary = summary;
+    if (wasRecomputed) *wasRecomputed = true;
+    return true;
+}
+
+QString computeReconJobSignature(const DatasetScanInfo &info,
+                                 const HelicalGeometryParams &params,
+                                 const HelicalRoiBox &roi,
+                                 const std::vector<float> &airField,
+                                 const HelicalExportOptions &exportOpts) {
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    auto addStr = [&](const QString &s) {
+        const QByteArray utf = s.toUtf8();
+        const std::uint32_t len = static_cast<std::uint32_t>(utf.size());
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
+        h.addData(utf);
+    };
+    auto addDbl = [&](double v) {
+        const qint64 scaled = static_cast<qint64>(std::llround(v * 1e6));
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&scaled), sizeof(scaled)));
+    };
+    auto addInt = [&](int v) {
+        const qint32 iv = static_cast<qint32>(v);
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&iv), sizeof(iv)));
+    };
+
+    addStr(QStringLiteral("CTStudioHelicalReconJobV2"));
+    addStr(QDir::cleanPath(info.directory));
+    addInt(static_cast<int>(info.format));
+    addInt(static_cast<int>(info.framePaths.size()));
+    if (!info.framePaths.isEmpty()) {
+        addStr(QFileInfo(info.framePaths.first()).fileName());
+        addStr(QFileInfo(info.framePaths.last()).fileName());
+    }
+    addInt(static_cast<int>(info.frameMappings.size()));
+    for (std::size_t i = 0; i < info.frameMappings.size(); i += std::max<std::size_t>(1, info.frameMappings.size() / 64)) {
+        addInt(info.frameMappings[i].mapped ? 1 : 0);
+        addDbl(info.frameMappings[i].slope);
+        addDbl(info.frameMappings[i].intercept);
+    }
+
+    addInt(params.detRows);
+    addInt(params.detCols);
+    addDbl(params.pixelSizeMm);
+    addDbl(params.voxelSizeMm);
+    addDbl(params.sodMm);
+    addDbl(params.sddMm);
+    addDbl(params.pitchMmPerTurn);
+    addDbl(params.turns);
+    addInt(params.projsPerTurn);
+    addInt(params.totalFrames);
+    addDbl(params.uCorPx);
+    addInt(static_cast<int>(params.rotationDir));
+    addInt(static_cast<int>(params.helicalDir));
+    addInt(params.verticalFlip ? 1 : 0);
+    addInt(params.rebinRows);
+    addDbl(params.tdSmooth);
+    addInt(params.rawHeaderBytes);
+    addInt(params.rawBigEndian ? 1 : 0);
+
+    addInt(static_cast<int>(params.airMode));
+    addInt(params.airFrameStart);
+    addInt(params.airFrameEnd);
+    addStr(params.airExternalPath.trimmed());
+    addDbl(params.airFixedValue);
+    addInt(params.perViewAirDriftNorm ? 1 : 0);
+    addInt(params.airBorderWidthPx);
+    addStr(computeAirFieldDigest(airField));
+
+    addDbl(roi.xMinMm);
+    addDbl(roi.xMaxMm);
+    addDbl(roi.yMinMm);
+    addDbl(roi.yMaxMm);
+    addDbl(roi.zMinMm);
+    addDbl(roi.zMaxMm);
+    addInt(roi.nx(params.voxelSizeMm));
+    addInt(roi.ny(params.voxelSizeMm));
+    addInt(roi.nz(params.voxelSizeMm));
+
+    addStr(exportOpts.filePrefix);
+    addInt(static_cast<int>(exportOpts.bitDepth));
+    addInt(exportOpts.autoEstimateWindow ? 1 : 0);
+    if (exportOpts.bitDepth == OutputBitDepth::UInt16 && !exportOpts.autoEstimateWindow) {
+        addDbl(static_cast<double>(exportOpts.floatMin));
+        addDbl(static_cast<double>(exportOpts.floatMax));
+    }
+    return QString::fromLatin1(h.result().toHex());
+}
+
+bool validateExistingSliceTiff(const QString &path, int expectedWidth, int expectedHeight, OutputBitDepth bitDepth) {
+    if (expectedWidth <= 0 || expectedHeight <= 0) return false;
+    QFile f(path);
+    if (!f.exists()) return false;
+    const std::uint64_t bps = (bitDepth == OutputBitDepth::UInt16) ? 2ULL : 4ULL;
+    const std::uint64_t expectedPixelBytes =
+        static_cast<std::uint64_t>(expectedWidth) * static_cast<std::uint64_t>(expectedHeight) * bps;
+    const qint64 fSize = f.size();
+    if (fSize <= 16 || static_cast<std::uint64_t>(fSize) < expectedPixelBytes) return false;
+    if (!f.open(QIODevice::ReadOnly)) return false;
+
+    unsigned char hdr[8]{};
+    if (f.read(reinterpret_cast<char *>(hdr), 8) != 8) return false;
+    bool bigEndian = false;
+    if (hdr[0] == 'I' && hdr[1] == 'I') bigEndian = false;
+    else if (hdr[0] == 'M' && hdr[1] == 'M') bigEndian = true;
+    else return false;
+
+    if (readU16Tiff(hdr + 2, bigEndian) != 42) return false;
+    const std::uint32_t ifdOffset = readU32Tiff(hdr + 4, bigEndian);
+    if (ifdOffset < 8 || static_cast<qint64>(ifdOffset) + 2 > fSize) return false;
+    if (!f.seek(ifdOffset)) return false;
+
+    unsigned char cntBuf[2]{};
+    if (f.read(reinterpret_cast<char *>(cntBuf), 2) != 2) return false;
+    const std::uint16_t numEntries = readU16Tiff(cntBuf, bigEndian);
+    if (numEntries == 0 || numEntries > 256) return false;
+    if (static_cast<qint64>(ifdOffset) + 2 + static_cast<qint64>(numEntries) * 12 > fSize) return false;
+
+    QByteArray entries = f.read(static_cast<qint64>(numEntries) * 12);
+    if (entries.size() != static_cast<qint64>(numEntries) * 12) return false;
+
+    int imgW = -1, imgH = -1, bitsPerSample = -1, sampleFormat = 1;
+    const auto *base = reinterpret_cast<const unsigned char *>(entries.constData());
+    for (std::uint16_t i = 0; i < numEntries; ++i) {
+        const unsigned char *e = base + static_cast<std::size_t>(i) * 12;
+        const std::uint16_t tag = readU16Tiff(e, bigEndian);
+        const std::uint16_t type = readU16Tiff(e + 2, bigEndian);
+        const std::uint32_t count = readU32Tiff(e + 4, bigEndian);
+        if (count != 1) continue;
+        std::uint32_t val = 0;
+        if (type == 3) val = readU16Tiff(e + 8, bigEndian);
+        else if (type == 4) val = readU32Tiff(e + 8, bigEndian);
+        else continue;
+        if (tag == 256) imgW = static_cast<int>(val);
+        else if (tag == 257) imgH = static_cast<int>(val);
+        else if (tag == 258) bitsPerSample = static_cast<int>(val);
+        else if (tag == 339) sampleFormat = static_cast<int>(val);
+    }
+
+    if (imgW != expectedWidth || imgH != expectedHeight) return false;
+    if (bitDepth == OutputBitDepth::UInt16) {
+        return bitsPerSample == 16 && (sampleFormat == 1 || sampleFormat == 0);
+    }
+    return bitsPerSample == 32 && sampleFormat == 3;
+}
+
+bool verifyResumeCompatibility(const QString &outputDir,
+                               const DatasetScanInfo &info,
+                               const HelicalGeometryParams &params,
+                               const HelicalRoiBox &roi,
+                               const std::vector<float> &airField,
+                               const HelicalExportOptions &exportOpts,
+                               bool *hasMatchingMetadata,
+                               float *savedFloatMin,
+                               float *savedFloatMax,
+                               QString *error) {
+    if (hasMatchingMetadata) *hasMatchingMetadata = false;
+    const QDir dir(outputDir);
+    if (!dir.exists()) return true;
+
+    const QString metaPath = dir.filePath(QStringLiteral("recon_metadata.json"));
+    const QStringList existingSlices =
+        dir.entryList(QStringList{exportOpts.filePrefix + QStringLiteral("*.tiff"),
+                                  exportOpts.filePrefix + QStringLiteral("*.tif")},
+                      QDir::Files | QDir::Readable);
+    const bool hasMeta = QFileInfo::exists(metaPath);
+    if (!hasMeta && existingSlices.isEmpty()) return true;
+
+    if (!hasMeta) {
+        if (error) {
+            *error = QStringLiteral(
+                "Resume rejected: output directory already contains %1 slice file(s) without recon_metadata.json. "
+                "Select a new output directory or disable 'Skip existing slabs'.")
+                         .arg(existingSlices.size());
+        }
+        return false;
+    }
+
+    QFile mf(metaPath);
+    if (!mf.open(QIODevice::ReadOnly)) {
+        if (error) {
+            *error = QStringLiteral("Resume rejected: unable to read existing recon_metadata.json in %1").arg(outputDir);
+        }
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(mf.readAll());
+    if (!doc.isObject()) {
+        if (error) {
+            *error = QStringLiteral("Resume rejected: existing recon_metadata.json is invalid JSON.");
+        }
+        return false;
+    }
+
+    const QJsonObject obj = doc.object();
+    const QString expectedSig = computeReconJobSignature(info, params, roi, airField, exportOpts);
+    const QString savedSig = obj.value(QStringLiteral("jobSignature")).toString();
+    const int expectedBitDepth = (exportOpts.bitDepth == OutputBitDepth::UInt16) ? 16 : 32;
+    const int expectedNx = roi.nx(params.voxelSizeMm);
+    const int expectedNy = roi.ny(params.voxelSizeMm);
+    const int expectedNz = roi.nz(params.voxelSizeMm);
+
+    const bool sigMatches = !savedSig.isEmpty() && (savedSig == expectedSig);
+    const bool dimsMatch = obj.value(QStringLiteral("sliceWidth")).toInt(-1) == expectedNx &&
+                           obj.value(QStringLiteral("sliceHeight")).toInt(-1) == expectedNy &&
+                           obj.value(QStringLiteral("totalSlices")).toInt(-1) == expectedNz &&
+                           obj.value(QStringLiteral("bitDepth")).toInt(-1) == expectedBitDepth;
+    if (!sigMatches || !dimsMatch) {
+        if (error) {
+            *error = QStringLiteral(
+                "Resume rejected: existing recon_metadata.json in %1 does not match the current source/geometry/COR/ROI/air/bit-depth/window settings. "
+                "Use a new output directory or disable 'Skip existing slabs'.")
+                         .arg(outputDir);
+        }
+        return false;
+    }
+
+    if (exportOpts.bitDepth == OutputBitDepth::UInt16) {
+        const float fMin = static_cast<float>(obj.value(QStringLiteral("floatMin")).toDouble(0.0));
+        const float fMax = static_cast<float>(obj.value(QStringLiteral("floatMax")).toDouble(0.0));
+        if (!exportOpts.autoEstimateWindow) {
+            if (std::abs(fMin - exportOpts.floatMin) > 1e-5f || std::abs(fMax - exportOpts.floatMax) > 1e-5f) {
+                if (error) {
+                    *error = QStringLiteral(
+                        "Resume rejected: 16-bit mapping window changed (existing [%1, %2] vs current [%3, %4]). "
+                        "Use a new output directory or disable 'Skip existing slabs'.")
+                                 .arg(fMin).arg(fMax).arg(exportOpts.floatMin).arg(exportOpts.floatMax);
+                }
+                return false;
+            }
+        }
+        if (savedFloatMin) *savedFloatMin = fMin;
+        if (savedFloatMax) *savedFloatMax = fMax;
+    }
+    if (hasMatchingMetadata) *hasMatchingMetadata = true;
+    return true;
+}
 
 OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
                                                    const HelicalGeometryParams &params,
@@ -24,6 +383,9 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
     OrthogonalScoutResult res;
     if (!info.valid || params.detRows <= 0 || params.detCols <= 0 || params.projsPerTurn <= 0) {
         res.errorText = QStringLiteral("Invalid dataset or geometry parameters");
+        return res;
+    }
+    if (!validateAirFieldSize(params, airField, &res.errorText)) {
         return res;
     }
 
@@ -322,6 +684,7 @@ bool writeReconMetadataJson(const QString &path,
                             const DatasetScanInfo &info,
                             const HelicalGeometryParams &params,
                             const HelicalRoiBox &roi,
+                            const std::vector<float> &airField,
                             const HelicalExportOptions &exportOpts,
                             const HardwareSchedule &schedule,
                             float usedFloatMin,
@@ -329,10 +692,13 @@ bool writeReconMetadataJson(const QString &path,
                             int totalSlices,
                             QString *error) {
     QJsonObject obj;
-    obj.insert(QStringLiteral("schemaVersion"), 1);
+    obj.insert(QStringLiteral("schemaVersion"), 2);
+    obj.insert(QStringLiteral("jobSignature"), computeReconJobSignature(info, params, roi, airField, exportOpts));
+    obj.insert(QStringLiteral("airFieldHash"), computeAirFieldDigest(airField));
     obj.insert(QStringLiteral("algorithm"), QStringLiteral("Native Katsevich Exact Helical CT (CTStudio)"));
     obj.insert(QStringLiteral("inputDir"), info.directory);
     obj.insert(QStringLiteral("outputDir"), exportOpts.outputDir);
+    obj.insert(QStringLiteral("filePrefix"), exportOpts.filePrefix);
     obj.insert(QStringLiteral("detRows"), params.detRows);
     obj.insert(QStringLiteral("detCols"), params.detCols);
     obj.insert(QStringLiteral("pixelSizeMm"), params.pixelSizeMm);
@@ -348,6 +714,13 @@ bool writeReconMetadataJson(const QString &path,
     obj.insert(QStringLiteral("verticalFlip"), params.verticalFlip);
     obj.insert(QStringLiteral("rebinRows"), params.rebinRows);
     obj.insert(QStringLiteral("tdSmooth"), params.tdSmooth);
+    obj.insert(QStringLiteral("airMode"), static_cast<int>(params.airMode));
+    obj.insert(QStringLiteral("airFrameStart"), params.airFrameStart);
+    obj.insert(QStringLiteral("airFrameEnd"), params.airFrameEnd);
+    obj.insert(QStringLiteral("airExternalPath"), params.airExternalPath);
+    obj.insert(QStringLiteral("airFixedValue"), params.airFixedValue);
+    obj.insert(QStringLiteral("perViewAirDriftNorm"), params.perViewAirDriftNorm);
+    obj.insert(QStringLiteral("airBorderWidthPx"), params.airBorderWidthPx);
     obj.insert(QStringLiteral("roiXMm"), QJsonArray{roi.xMinMm, roi.xMaxMm});
     obj.insert(QStringLiteral("roiYMm"), QJsonArray{roi.yMinMm, roi.yMaxMm});
     obj.insert(QStringLiteral("roiZMm"), QJsonArray{roi.zMinMm, roi.zMaxMm});
@@ -355,6 +728,7 @@ bool writeReconMetadataJson(const QString &path,
     obj.insert(QStringLiteral("sliceHeight"), roi.ny(params.voxelSizeMm));
     obj.insert(QStringLiteral("totalSlices"), totalSlices);
     obj.insert(QStringLiteral("bitDepth"), exportOpts.bitDepth == OutputBitDepth::UInt16 ? 16 : 32);
+    obj.insert(QStringLiteral("autoEstimateWindow"), exportOpts.autoEstimateWindow);
     obj.insert(QStringLiteral("floatMin"), static_cast<double>(usedFloatMin));
     obj.insert(QStringLiteral("floatMax"), static_cast<double>(usedFloatMax));
     obj.insert(QStringLiteral("hardwareSchedule"), schedule.summaryText);

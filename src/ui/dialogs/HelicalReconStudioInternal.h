@@ -1,5 +1,6 @@
 #pragma once
 
+#include "processing/helical/HelicalDatasetIO.h"
 #include "processing/helical/HelicalTypes.h"
 #include "ui/dialogs/BatchStudio.h"
 #include "ui/dialogs/HelicalReconPreviewWidgets.h"
@@ -173,7 +174,7 @@ private:
     // Runtime state
     helical::HardwareCaps hwCaps_;
     helical::DatasetScanInfo scanInfo_;
-    std::vector<float> airField_;
+    helical::AirFieldCache airCache_;
     helical::OrthogonalScoutResult lastScouts_;
     std::vector<helical::CorCandidate> lastCorCandidates_;
     double lastCorZMm_ = 0.0;

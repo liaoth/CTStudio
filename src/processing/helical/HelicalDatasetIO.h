@@ -69,11 +69,82 @@ bool saveSliceTiffFloat32(const QString &path,
                           double voxelSizeMm,
                           QString *error = nullptr);
 
-// Writes atomic recon_metadata.json describing full geometry, COR, ROI, and 16-bit mapping.
+// Validates that airField has exact length detRows * detCols.
+bool validateAirFieldSize(const HelicalGeometryParams &params,
+                          const std::vector<float> &airField,
+                          QString *error = nullptr);
+
+struct AirFieldCacheKey {
+    bool valid = false;
+    QString directory;
+    ProjectionFormat format = ProjectionFormat::Auto;
+    int frameCount = 0;
+    int detRows = 0;
+    int detCols = 0;
+    int rawHeaderBytes = 256;
+    bool rawBigEndian = false;
+    AirFieldMode airMode = AirFieldMode::AutoPureAirPlane;
+    int airFrameStart = 0;
+    int airFrameEnd = 0;
+    QString airExternalPath;
+    qint64 airExternalSize = -1;
+    qint64 airExternalMtimeMs = -1;
+    double airFixedValue = 0.0;
+
+    bool operator==(const AirFieldCacheKey &other) const noexcept;
+    bool operator!=(const AirFieldCacheKey &other) const noexcept { return !(*this == other); }
+};
+
+struct AirFieldCache {
+    AirFieldCacheKey key;
+    std::vector<float> pixels;
+    QString summary;
+
+    void clear() {
+        key = {};
+        pixels.clear();
+        summary.clear();
+    }
+};
+
+AirFieldCacheKey makeAirFieldCacheKey(const DatasetScanInfo &info, const HelicalGeometryParams &params);
+
+// Reuses cached air field when key & detector dimensions match; otherwise re-estimates via estimateAirField.
+bool ensureAirField(const DatasetScanInfo &info,
+                    const HelicalGeometryParams &params,
+                    AirFieldCache *cache,
+                    QString *error = nullptr,
+                    bool *wasRecomputed = nullptr);
+
+// Computes deterministic SHA-256 job signature covering source data, geometry, air field, ROI, and export format.
+QString computeReconJobSignature(const DatasetScanInfo &info,
+                                 const HelicalGeometryParams &params,
+                                 const HelicalRoiBox &roi,
+                                 const std::vector<float> &airField,
+                                 const HelicalExportOptions &exportOpts);
+
+// Validates that an existing slice TIFF on disk has intact TIFF header, expected dimensions, bit depth, and size.
+bool validateExistingSliceTiff(const QString &path, int expectedWidth, int expectedHeight, OutputBitDepth bitDepth);
+
+// Verifies resume compatibility in outputDir BEFORE modifying recon_metadata.json.
+// Returns false with an explanatory error if existing slices or metadata belong to a different job.
+bool verifyResumeCompatibility(const QString &outputDir,
+                               const DatasetScanInfo &info,
+                               const HelicalGeometryParams &params,
+                               const HelicalRoiBox &roi,
+                               const std::vector<float> &airField,
+                               const HelicalExportOptions &exportOpts,
+                               bool *hasMatchingMetadata,
+                               float *savedFloatMin,
+                               float *savedFloatMax,
+                               QString *error);
+
+// Writes atomic recon_metadata.json describing full geometry, COR, ROI, job signature, and bit-depth mapping.
 bool writeReconMetadataJson(const QString &path,
                             const DatasetScanInfo &info,
                             const HelicalGeometryParams &params,
                             const HelicalRoiBox &roi,
+                            const std::vector<float> &airField,
                             const HelicalExportOptions &exportOpts,
                             const HardwareSchedule &schedule,
                             float usedFloatMin,

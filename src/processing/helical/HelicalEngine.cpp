@@ -97,6 +97,9 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
         res.errorText = QStringLiteral("Invalid ROI dimensions");
         return res;
     }
+    if (!validateAirFieldSize(params, airField, &res.errorText)) {
+        return res;
+    }
 
     const KatsevichTables tables = buildKatsevichTables(params, roi);
     int kLo = 0, kHi = 0;
@@ -245,14 +248,38 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     ReconBatchResult res;
     res.outputDir = exportOpts.outputDir;
 
-    QDir().mkpath(exportOpts.outputDir);
     const int nx = roi.nx(params.voxelSizeMm);
     const int ny = roi.ny(params.voxelSizeMm);
     const int totalSlices = roi.nz(params.voxelSizeMm);
     res.totalSlices = totalSlices;
+    if (nx <= 0 || ny <= 0 || totalSlices <= 0) {
+        res.errorText = QStringLiteral("Invalid ROI dimensions");
+        return res;
+    }
+    if (!validateAirFieldSize(params, airField, &res.errorText)) {
+        return res;
+    }
 
     const HardwareCaps caps = probeHardwareCaps();
-    const HardwareSchedule sched = computeHardwareSchedule(caps, params, roi, profile, overrides);
+    const HardwareSchedule sched = computeHardwareSchedule(caps, params, roi, profile, overrides, exportOpts.bitDepth);
+    res.backendUsed = sched.summaryText;
+    if (sched.memoryInsufficient) {
+        res.errorText = sched.memoryWarning;
+        return res;
+    }
+
+    // Verify resume compatibility BEFORE creating/overwriting recon_metadata.json or modifying outputDir
+    bool hasMatchingResumeMeta = false;
+    float savedResumeFMin = exportOpts.floatMin;
+    float savedResumeFMax = exportOpts.floatMax;
+    if (exportOpts.skipExistingSlabs) {
+        if (!verifyResumeCompatibility(exportOpts.outputDir, info, params, roi, airField, exportOpts,
+                                       &hasMatchingResumeMeta, &savedResumeFMin, &savedResumeFMax, &res.errorText)) {
+            return res;
+        }
+    }
+
+    QDir().mkpath(exportOpts.outputDir);
     // Free any preview/COR projection cache before full-volume batch export so slab staging gets full RAM
     clearProjectionMemoryCache();
 
@@ -260,17 +287,22 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     float fMin = exportOpts.floatMin;
     float fMax = exportOpts.floatMax;
     if (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) {
-        if (progressCb) {
-            ReconProgress p;
-            p.totalSlices = totalSlices;
-            p.stageText = QStringLiteral("Auto-estimating global 16-bit window...");
-            progressCb(p);
-        }
-        const ReconSliceResult probe =
-            reconstructSingleSlice(info, params, roi, airField, roi.centerZMm(), profile, cancelFlag, nullptr);
-        if (probe.ok && probe.p995Val > 1e-4f) {
-            fMin = 0.0f;
-            fMax = std::max(probe.p995Val * 1.45f, probe.maxVal * 1.12f);
+        if (hasMatchingResumeMeta && savedResumeFMax > savedResumeFMin) {
+            fMin = savedResumeFMin;
+            fMax = savedResumeFMax;
+        } else {
+            if (progressCb) {
+                ReconProgress p;
+                p.totalSlices = totalSlices;
+                p.stageText = QStringLiteral("Auto-estimating global 16-bit window...");
+                progressCb(p);
+            }
+            const ReconSliceResult probe =
+                reconstructSingleSlice(info, params, roi, airField, roi.centerZMm(), profile, cancelFlag, nullptr);
+            if (probe.ok && probe.p995Val > 1e-4f) {
+                fMin = 0.0f;
+                fMax = std::max(probe.p995Val * 1.45f, probe.maxVal * 1.12f);
+            }
         }
     }
     res.usedFloatMin = fMin;
@@ -280,9 +312,13 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     const int slabNz = std::max(1, sched.slabNz);
     const int numSlabs = (totalSlices + slabNz - 1) / slabNz;
 
-    if (exportOpts.writeMetadataJson) {
+    if (exportOpts.writeMetadataJson || exportOpts.skipExistingSlabs) {
         res.metadataJsonPath = QDir(exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
-        writeReconMetadataJson(res.metadataJsonPath, info, params, roi, exportOpts, sched, fMin, fMax, totalSlices);
+        QString metaErr;
+        if (!writeReconMetadataJson(res.metadataJsonPath, info, params, roi, airField, exportOpts, sched, fMin, fMax, totalSlices, &metaErr)) {
+            res.errorText = metaErr;
+            return res;
+        }
     }
 
     auto slicePathFor = [&](int iz) {
@@ -336,12 +372,22 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
         std::vector<std::vector<std::uint16_t>> u16WriteBufs(static_cast<std::size_t>(numWriteBufs));
         std::vector<std::vector<float>> f32WriteBufs(static_cast<std::size_t>(numWriteBufs));
         std::vector<float> chunkFloat;
-        if (isU16Out) {
-            for (int b = 0; b < numWriteBufs; ++b) u16WriteBufs[static_cast<std::size_t>(b)].resize(static_cast<std::size_t>(slabNz) * sliceStride);
-            if (sched.useGpu) chunkFloat.resize(static_cast<std::size_t>(chunkNzMax) * sliceStride);
-            else chunkFloat.resize(static_cast<std::size_t>(slabNz) * sliceStride);
-        } else {
-            for (int b = 0; b < numWriteBufs; ++b) f32WriteBufs[static_cast<std::size_t>(b)].resize(static_cast<std::size_t>(slabNz) * sliceStride);
+        try {
+            if (isU16Out) {
+                for (int b = 0; b < numWriteBufs; ++b) {
+                    u16WriteBufs[static_cast<std::size_t>(b)].resize(static_cast<std::size_t>(slabNz) * sliceStride);
+                }
+                if (sched.useGpu) chunkFloat.resize(static_cast<std::size_t>(chunkNzMax) * sliceStride);
+                else chunkFloat.resize(static_cast<std::size_t>(slabNz) * sliceStride);
+            } else {
+                for (int b = 0; b < numWriteBufs; ++b) {
+                    f32WriteBufs[static_cast<std::size_t>(b)].resize(static_cast<std::size_t>(slabNz) * sliceStride);
+                }
+            }
+        } catch (const std::bad_alloc &) {
+            setError(QStringLiteral("Out of host memory allocating slab staging buffers (slabNz=%1, %2x%3, %4)")
+                         .arg(slabNz).arg(nx).arg(ny).arg(isU16Out ? QStringLiteral("UInt16") : QStringLiteral("Float32")));
+            return;
         }
 
         std::thread pendingWriteThread;
@@ -364,7 +410,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             if (exportOpts.skipExistingSlabs) {
                 bool allExist = true;
                 for (int iz = 0; iz < curNz; ++iz) {
-                    if (!QFileInfo::exists(slicePathFor(zIdx0 + iz))) {
+                    if (!validateExistingSliceTiff(slicePathFor(zIdx0 + iz), nx, ny, exportOpts.bitDepth)) {
                         allExist = false;
                         break;
                     }
@@ -546,10 +592,15 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             }
 
             // Launch multi-threaded TIFF write (async double-buffered when host RAM allows!)
+            // Capture ALL per-slab loop locals (including nViews!) explicitly by value so the async
+            // write thread never accesses stack variables whose iteration scope has already ended.
             const int writeBufIdx = curBufIdx;
             const double slabMsPerView = static_cast<double>(slabTimer.elapsed()) / static_cast<double>(std::max(1, nViews));
             const int slabHitPct = static_cast<int>(100.0 * static_cast<double>(slabCacheHits) / static_cast<double>(slabTotalFetches));
-            auto runSlabWrite = [&, writeBufIdx, zIdx0, curNz, slabMsPerView, slabHitPct]() {
+            auto runSlabWrite = [&failed, &u16WriteBufs, &f32WriteBufs, &params, &slicePathFor, &setError,
+                                 &writtenSlices, &skippedSlices, &completedSlabs, &progressCb, &totalTimer,
+                                 writersPerWorker, isU16Out, sliceStride, nx, ny, numSlabs, totalSlices,
+                                 writeBufIdx, zIdx0, curNz, nViews, slabMsPerView, slabHitPct]() {
                 std::atomic<int> nextWrite{0};
                 std::vector<std::thread> writers;
                 writers.reserve(static_cast<std::size_t>(writersPerWorker));

@@ -342,6 +342,9 @@ void HelicalReconStudioDialog::buildParameterTabs() {
         floatMinSpin_->setEnabled(!on);
         floatMaxSpin_->setEnabled(!on);
     });
+    connect(bitDepthCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (!syncingUi_) refreshScheduleSummary();
+    });
     floatMinSpin_->setEnabled(false);
     floatMaxSpin_->setEnabled(false);
 
@@ -597,8 +600,13 @@ void HelicalReconStudioDialog::refreshScheduleSummary() {
             .arg(roi.depthMm(), 0, 'f', 1)
             .arg(estGb16, 0, 'f', 2));
 
-    const auto sched = helical::computeHardwareSchedule(hwCaps_, p, roi, readHardwareProfile(), readHardwareOverrides());
-    hwScheduleSummaryLabel_->setText(sched.summaryText);
+    const auto expOpts = readExportOptsFromUi();
+    const auto sched = helical::computeHardwareSchedule(
+        hwCaps_, p, roi, readHardwareProfile(), readHardwareOverrides(), expOpts.bitDepth);
+    hwScheduleSummaryLabel_->setText(
+        sched.memoryInsufficient && !sched.memoryWarning.isEmpty()
+            ? (sched.summaryText + QStringLiteral("\n") + sched.memoryWarning)
+            : sched.summaryText);
     if (!overrideSlabCheck_->isChecked()) slabNzSpin_->setValue(sched.slabNz);
     if (!overrideReaderCheck_->isChecked()) readerThreadsSpin_->setValue(sched.ioReaderThreads);
     if (!overrideWriterCheck_->isChecked()) writerThreadsSpin_->setValue(sched.tiffWriterThreads);

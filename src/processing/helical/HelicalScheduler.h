@@ -10,11 +10,12 @@ namespace ct::helical {
 // Probes live CUDA GPUs, system RAM, and logical CPU cores.
 HardwareCaps probeHardwareCaps();
 
-// Computes optimal dynamic schedule for given reconstruction volume & detector size.
+// Computes optimal dynamic schedule for given reconstruction volume, detector size, and output bit depth.
 HardwareSchedule computeHardwareSchedule(const HardwareCaps &caps,
                                          const HelicalGeometryParams &geom,
                                          const HelicalRoiBox &roi,
                                          HardwareProfile profile,
-                                         const HardwareOverrides &overrides = {});
+                                         const HardwareOverrides &overrides = {},
+                                         OutputBitDepth bitDepth = OutputBitDepth::UInt16);
 
 } // namespace ct::helical
