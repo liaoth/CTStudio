@@ -1,6 +1,7 @@
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/helical/HelicalEngine.h"
 #include "processing/helical/HelicalKatsevichCpu.h"
+#include "processing/helical/HelicalProjectionCache.h"
 #include "processing/helical/HelicalScheduler.h"
 
 #ifdef CT_HELICAL_CUDA
@@ -242,6 +243,54 @@ TEST(HelicalReconTest, TiffSaveRoundTripU16AndF32) {
     EXPECT_FALSE(validateExistingSliceTiff(p16, w, h, OutputBitDepth::Float32));
     EXPECT_TRUE(validateExistingSliceTiff(p32, w, h, OutputBitDepth::Float32));
     EXPECT_FALSE(validateExistingSliceTiff(p32, w, h, OutputBitDepth::UInt16));
+
+    // 1-byte truncation regression (exact reviewer repro: 64x48 Float32 12422B -> 12421B, plus UInt16)
+    auto makeTruncatedCopy = [&](const QString &srcPath, const QString &dstName, qint64 trimBytes) {
+        QFile sf(srcPath);
+        EXPECT_TRUE(sf.open(QIODevice::ReadOnly));
+        QByteArray data = sf.readAll();
+        data.chop(static_cast<int>(trimBytes));
+        const QString dst = tmp.filePath(dstName);
+        QFile df(dst);
+        EXPECT_TRUE(df.open(QIODevice::WriteOnly));
+        df.write(data);
+        return dst;
+    };
+    const QString p32Trunc1 = makeTruncatedCopy(p32, QStringLiteral("trunc1_f32.tiff"), 1);
+    const QString p16Trunc1 = makeTruncatedCopy(p16, QStringLiteral("trunc1_u16.tiff"), 1);
+    EXPECT_FALSE(validateExistingSliceTiff(p32Trunc1, w, h, OutputBitDepth::Float32));
+    EXPECT_FALSE(validateExistingSliceTiff(p16Trunc1, w, h, OutputBitDepth::UInt16));
+
+    // Illegal StripOffsets / StripByteCounts regressions in Float32 TIFF IFD
+    auto patchTagU32 = [&](const QString &srcPath, const QString &dstName, std::uint16_t targetTag, std::uint32_t newVal) {
+        QFile sf(srcPath);
+        EXPECT_TRUE(sf.open(QIODevice::ReadOnly));
+        QByteArray data = sf.readAll();
+        const std::uint16_t numTags = static_cast<std::uint8_t>(data[8]) | (static_cast<std::uint16_t>(static_cast<std::uint8_t>(data[9])) << 8);
+        bool patched = false;
+        for (std::uint16_t i = 0; i < numTags; ++i) {
+            const int off = 10 + static_cast<int>(i) * 12;
+            const std::uint16_t tag = static_cast<std::uint8_t>(data[off]) | (static_cast<std::uint16_t>(static_cast<std::uint8_t>(data[off + 1])) << 8);
+            if (tag == targetTag) {
+                data[off + 8] = static_cast<char>(newVal & 0xFFu);
+                data[off + 9] = static_cast<char>((newVal >> 8) & 0xFFu);
+                data[off + 10] = static_cast<char>((newVal >> 16) & 0xFFu);
+                data[off + 11] = static_cast<char>((newVal >> 24) & 0xFFu);
+                patched = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(patched);
+        const QString dst = tmp.filePath(dstName);
+        QFile df(dst);
+        EXPECT_TRUE(df.open(QIODevice::WriteOnly));
+        df.write(data);
+        return dst;
+    };
+    EXPECT_FALSE(validateExistingSliceTiff(patchTagU32(p32, QStringLiteral("bad_off_hdr.tiff"), 273, 4), w, h, OutputBitDepth::Float32));
+    EXPECT_FALSE(validateExistingSliceTiff(patchTagU32(p32, QStringLiteral("bad_off_ifd.tiff"), 273, 12), w, h, OutputBitDepth::Float32));
+    EXPECT_FALSE(validateExistingSliceTiff(patchTagU32(p32, QStringLiteral("bad_off_eof.tiff"), 273, 135), w, h, OutputBitDepth::Float32));
+    EXPECT_FALSE(validateExistingSliceTiff(patchTagU32(p32, QStringLiteral("bad_cnt.tiff"), 279, static_cast<std::uint32_t>(w * h * 4 - 1)), w, h, OutputBitDepth::Float32));
 }
 
 TEST(HelicalReconTest, SchedulerFloat32AndLowMemoryBudgets) {
@@ -544,12 +593,17 @@ TEST(HelicalReconTest, BatchResumeRejectsParameterMismatchAndCorruptSlices) {
         assertMetaUnchanged();
     }
 
-    // 5. Same job with one corrupted slice in slab 1: slab 0 skips, slab 1 re-reconstructs and heals corrupt file!
+    // 5. Same job with a 1-byte truncated slice in slab 1: slab 0 skips, slab 1 re-reconstructs and heals!
     const QString corruptPath = QDir(expOpts.outputDir).filePath(QStringLiteral("slice_00002.tiff"));
     {
         QFile cf(corruptPath);
+        ASSERT_TRUE(cf.open(QIODevice::ReadOnly));
+        QByteArray bytes = cf.readAll();
+        cf.close();
+        ASSERT_GT(bytes.size(), 16);
+        bytes.chop(1); // Truncate by only 1 byte!
         ASSERT_TRUE(cf.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        cf.write("CORRUPT!");
+        cf.write(bytes);
         cf.close();
     }
     EXPECT_FALSE(validateExistingSliceTiff(corruptPath, roi.nx(params.voxelSizeMm), roi.ny(params.voxelSizeMm), OutputBitDepth::UInt16));
@@ -635,6 +689,76 @@ TEST(HelicalReconTest, AsyncDoubleBufferedWriteLifetimeAcrossSlabs) {
         const QString p = QDir(expOpts.outputDir).filePath(QStringLiteral("slice_%1.tiff").arg(iz, 5, 10, QLatin1Char('0')));
         EXPECT_TRUE(validateExistingSliceTiff(p, nx, ny, OutputBitDepth::UInt16)) << p.toStdString();
     }
+}
+
+TEST(HelicalReconTest, SchedulerToRuntimePrefetchBudgetCoupling) {
+    constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+    constexpr std::uint64_t kGiB = 1024ULL * kMiB;
+
+    // Exact reviewer counterexample: 24 cores, 32 GiB GPU (30 GiB free VRAM), 1 GiB free RAM, Float32 export
+    HardwareCaps caps1G;
+    caps1G.cudaCompiled = true;
+    caps1G.logicalCpuCores = 24;
+    caps1G.totalRamBytes = 8ULL * kGiB;
+    caps1G.freeRamBytes = 1ULL * kGiB;
+    GpuDeviceInfo gpu32;
+    gpu32.deviceId = 0;
+    gpu32.name = QStringLiteral("32GB GPU");
+    gpu32.totalVramBytes = 32ULL * kGiB;
+    gpu32.freeVramBytes = 30ULL * kGiB;
+    caps1G.gpus.push_back(gpu32);
+
+    HelicalGeometryParams geom;
+    HelicalRoiBox fullRoi{-34.0, 34.0, -34.0, 34.0, -188.0, 189.0};
+    const HardwareSchedule sched = computeHardwareSchedule(
+        caps1G, geom, fullRoi, HardwareProfile::AutoMaximize, {}, OutputBitDepth::Float32);
+
+    EXPECT_FALSE(sched.memoryInsufficient);
+    EXPECT_EQ(sched.prefetchQueueDepth, 2);
+    EXPECT_LE(sched.ioReaderThreads, sched.prefetchQueueDepth);
+    EXPECT_LT(sched.estimatedHostRamBytes, caps1G.freeRamBytes);
+
+    // Build a 40-frame synthetic dataset and verify ParallelProjectionStream honors the scheduled
+    // prefetch window and in-flight reader thread bound (NOT 32 frames / 8 threads!).
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const DatasetScanInfo info = createSyntheticRawHelicalDataset(QDir(tmp.path()), 16, 16, 40, 40, 1.0, 10000.0f, 20000.0f);
+    std::vector<int> indices;
+    indices.reserve(40);
+    for (int i = 0; i < 40; ++i) indices.push_back(i);
+
+    ParallelProjectionStream stream(info, info.detectedParams, indices, 1, HardwareProfile::AutoMaximize,
+                                    /*populateCache=*/false, nullptr, /*forceExactFloat32Cache=*/true,
+                                    sched.batchProjCacheBudgetBytes, sched.ioReaderThreads, sched.prefetchQueueDepth);
+    EXPECT_LE(stream.windowSize(), static_cast<std::size_t>(sched.prefetchQueueDepth));
+    EXPECT_EQ(stream.windowSize(), 2U);
+    EXPECT_LE(stream.readerThreadsUsed(), static_cast<int>(stream.windowSize()));
+
+    // Verify true runtime allocation for the 3031x2023 geometry using actual stream.windowSize() stays < 1 GiB
+    const std::uint64_t nx = static_cast<std::uint64_t>(fullRoi.nx(geom.voxelSizeMm));
+    const std::uint64_t ny = static_cast<std::uint64_t>(fullRoi.ny(geom.voxelSizeMm));
+    const std::uint64_t oneFrameBytes =
+        static_cast<std::uint64_t>(geom.detRows) * static_cast<std::uint64_t>(geom.detCols) * sizeof(float);
+    const std::uint64_t runtimeTotalBytes =
+        static_cast<std::uint64_t>(sched.slabNz) * nx * ny * sizeof(float) +
+        (static_cast<std::uint64_t>(stream.windowSize()) + 2ULL) * oneFrameBytes;
+    EXPECT_LE(runtimeTotalBytes, sched.estimatedHostRamBytes);
+    EXPECT_LT(runtimeTotalBytes, caps1G.freeRamBytes);
+
+    // Stream through all 40 frames under windowSize==2 to verify no deadlock/regression
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+        std::shared_ptr<const std::vector<float>> f;
+        QString err;
+        ASSERT_TRUE(stream.next(i, &f, &err)) << err.toStdString();
+        ASSERT_NE(f, nullptr);
+        EXPECT_EQ(f->size(), static_cast<std::size_t>(16 * 16));
+    }
+
+    // Even if a caller passes 8 reader threads with prefetchWindowOverride=2, runtime caps both to 2
+    ParallelProjectionStream cappedStream(info, info.detectedParams, indices, 1, HardwareProfile::AutoMaximize,
+                                          false, nullptr, true, 0, /*readerThreadsOverride=*/8, /*prefetchWindowOverride=*/2);
+    EXPECT_EQ(cappedStream.windowSize(), 2U);
+    EXPECT_EQ(cappedStream.readerThreadsUsed(), 2);
 }
 
 TEST(HelicalReconTest, RealDatasetEndToEndRvctAndTiff) {

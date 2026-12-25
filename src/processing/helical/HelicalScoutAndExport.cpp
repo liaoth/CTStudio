@@ -40,14 +40,6 @@ QString computeAirFieldDigest(const std::vector<float> &airField) {
     return QString::fromLatin1(h.result().toHex());
 }
 
-std::uint16_t readU16Tiff(const unsigned char *p, bool bigEndian) {
-    return bigEndian ? qFromBigEndian<quint16>(p) : qFromLittleEndian<quint16>(p);
-}
-
-std::uint32_t readU32Tiff(const unsigned char *p, bool bigEndian) {
-    return bigEndian ? qFromBigEndian<quint32>(p) : qFromLittleEndian<quint32>(p);
-}
-
 } // namespace
 
 bool validateAirFieldSize(const HelicalGeometryParams &params,
@@ -226,63 +218,6 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
         addDbl(static_cast<double>(exportOpts.floatMax));
     }
     return QString::fromLatin1(h.result().toHex());
-}
-
-bool validateExistingSliceTiff(const QString &path, int expectedWidth, int expectedHeight, OutputBitDepth bitDepth) {
-    if (expectedWidth <= 0 || expectedHeight <= 0) return false;
-    QFile f(path);
-    if (!f.exists()) return false;
-    const std::uint64_t bps = (bitDepth == OutputBitDepth::UInt16) ? 2ULL : 4ULL;
-    const std::uint64_t expectedPixelBytes =
-        static_cast<std::uint64_t>(expectedWidth) * static_cast<std::uint64_t>(expectedHeight) * bps;
-    const qint64 fSize = f.size();
-    if (fSize <= 16 || static_cast<std::uint64_t>(fSize) < expectedPixelBytes) return false;
-    if (!f.open(QIODevice::ReadOnly)) return false;
-
-    unsigned char hdr[8]{};
-    if (f.read(reinterpret_cast<char *>(hdr), 8) != 8) return false;
-    bool bigEndian = false;
-    if (hdr[0] == 'I' && hdr[1] == 'I') bigEndian = false;
-    else if (hdr[0] == 'M' && hdr[1] == 'M') bigEndian = true;
-    else return false;
-
-    if (readU16Tiff(hdr + 2, bigEndian) != 42) return false;
-    const std::uint32_t ifdOffset = readU32Tiff(hdr + 4, bigEndian);
-    if (ifdOffset < 8 || static_cast<qint64>(ifdOffset) + 2 > fSize) return false;
-    if (!f.seek(ifdOffset)) return false;
-
-    unsigned char cntBuf[2]{};
-    if (f.read(reinterpret_cast<char *>(cntBuf), 2) != 2) return false;
-    const std::uint16_t numEntries = readU16Tiff(cntBuf, bigEndian);
-    if (numEntries == 0 || numEntries > 256) return false;
-    if (static_cast<qint64>(ifdOffset) + 2 + static_cast<qint64>(numEntries) * 12 > fSize) return false;
-
-    QByteArray entries = f.read(static_cast<qint64>(numEntries) * 12);
-    if (entries.size() != static_cast<qint64>(numEntries) * 12) return false;
-
-    int imgW = -1, imgH = -1, bitsPerSample = -1, sampleFormat = 1;
-    const auto *base = reinterpret_cast<const unsigned char *>(entries.constData());
-    for (std::uint16_t i = 0; i < numEntries; ++i) {
-        const unsigned char *e = base + static_cast<std::size_t>(i) * 12;
-        const std::uint16_t tag = readU16Tiff(e, bigEndian);
-        const std::uint16_t type = readU16Tiff(e + 2, bigEndian);
-        const std::uint32_t count = readU32Tiff(e + 4, bigEndian);
-        if (count != 1) continue;
-        std::uint32_t val = 0;
-        if (type == 3) val = readU16Tiff(e + 8, bigEndian);
-        else if (type == 4) val = readU32Tiff(e + 8, bigEndian);
-        else continue;
-        if (tag == 256) imgW = static_cast<int>(val);
-        else if (tag == 257) imgH = static_cast<int>(val);
-        else if (tag == 258) bitsPerSample = static_cast<int>(val);
-        else if (tag == 339) sampleFormat = static_cast<int>(val);
-    }
-
-    if (imgW != expectedWidth || imgH != expectedHeight) return false;
-    if (bitDepth == OutputBitDepth::UInt16) {
-        return bitsPerSample == 16 && (sampleFormat == 1 || sampleFormat == 0);
-    }
-    return bitsPerSample == 32 && sampleFormat == 3;
 }
 
 bool verifyResumeCompatibility(const QString &outputDir,

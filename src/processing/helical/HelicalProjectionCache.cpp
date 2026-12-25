@@ -336,7 +336,8 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
                                                    const std::atomic<bool> *cancelFlag,
                                                    bool forceExactFloat32Cache,
                                                    std::uint64_t budgetCapOverrideBytes,
-                                                   int readerThreadsOverride)
+                                                   int readerThreadsOverride,
+                                                   int prefetchWindowOverride)
     : impl_(std::make_unique<Impl>()), viewIndices_(std::move(viewIndices)) {
     const HardwareCaps caps = probeHardwareCaps();
     readerThreads_ = (readerThreadsOverride > 0)
@@ -369,8 +370,22 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
     // otherwise compact 16-bit lossless-equivalent per-frame scaled storage for interactive preview.
     impl_->storeFloat32InCache = forceExactFloat32Cache || (impl_->bin > 1) || (fullRunFloatBytes <= budget);
 
-    const std::size_t desiredWin = static_cast<std::size_t>(std::clamp(readerThreads_ * 4, 8, 36));
-    impl_->windowSize = std::max<std::size_t>(2, std::min(desiredWin, std::max<std::size_t>(2, viewIndices_.size())));
+    std::size_t desiredWin = 0;
+    if (prefetchWindowOverride > 0) {
+        desiredWin = static_cast<std::size_t>(std::max(1, prefetchWindowOverride));
+    } else {
+        desiredWin = static_cast<std::size_t>(std::clamp(readerThreads_ * 4, 8, 36));
+        const std::uint64_t oneFrameBytes = std::max<std::uint64_t>(1, outPix * sizeof(float));
+        if (caps.freeRamBytes > 0) {
+            const std::size_t ramMaxWin = static_cast<std::size_t>(
+                std::max<std::uint64_t>(2ULL, (caps.freeRamBytes / 8ULL) / oneFrameBytes));
+            desiredWin = std::min(desiredWin, ramMaxWin);
+        }
+    }
+    impl_->windowSize = std::max<std::size_t>(1, std::min(desiredWin, std::max<std::size_t>(1, viewIndices_.size())));
+    windowSize_ = impl_->windowSize;
+    // Never spawn more reader workers than window slots so in-flight frame allocations strictly obey windowSize
+    readerThreads_ = std::max(1, std::min<int>(readerThreads_, static_cast<int>(impl_->windowSize)));
     impl_->ring.resize(impl_->windowSize);
 
     auto workerFn = [this]() {

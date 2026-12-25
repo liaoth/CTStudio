@@ -126,7 +126,8 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
         cuda::HelicalCudaSession sess;
         if (sess.initialize(sched.activeGpuIds.front(), detail::toCudaCfg(params, tables),
                             detail::toCudaTables(tables), airField.data(), nx, ny, 1, &gpuErr)) {
-            ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, /*populateCache=*/true, cancelFlag);
+            ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, /*populateCache=*/true, cancelFlag,
+                                            /*forceExactFloat32Cache=*/false, 0, sched.ioReaderThreads, sched.prefetchQueueDepth);
             std::shared_ptr<const std::vector<float>> f0;
             if (!stream.next(0, &f0, &res.errorText) || !sess.uploadAndPreprocess(f0->data(), 0, &gpuErr)) {
                 if (res.errorText.isEmpty()) res.errorText = QString::fromStdString(gpuErr);
@@ -187,7 +188,8 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
 #endif
 
     if (!gpuDone) {
-        ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, /*populateCache=*/true, cancelFlag);
+        ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, /*populateCache=*/true, cancelFlag,
+                                        /*forceExactFloat32Cache=*/false, 0, sched.ioReaderThreads, sched.prefetchQueueDepth);
         std::shared_ptr<const std::vector<float>> f0, f1;
         std::vector<float> p0, p1, filt;
         if (!stream.next(0, &f0, &res.errorText)) return res;
@@ -448,7 +450,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             const bool enableCache = (sched.batchProjCacheBudgetBytes > 0);
             ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, enableCache, cancelFlag,
                                             /*forceExactFloat32Cache=*/true,
-                                            sched.batchProjCacheBudgetBytes, readersPerWorker);
+                                            sched.batchProjCacheBudgetBytes, readersPerWorker, sched.prefetchQueueDepth);
 
             std::size_t slabCacheHits = 0;
             std::size_t slabTotalFetches = 1;

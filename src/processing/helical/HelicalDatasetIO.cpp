@@ -617,4 +617,165 @@ bool estimateAirField(const DatasetScanInfo &info,
     return true;
 }
 
+namespace {
+
+std::uint16_t readU16TiffLeBe(const unsigned char *p, bool bigEndian) {
+    return bigEndian ? qFromBigEndian<quint16>(p) : qFromLittleEndian<quint16>(p);
+}
+
+std::uint32_t readU32TiffLeBe(const unsigned char *p, bool bigEndian) {
+    return bigEndian ? qFromBigEndian<quint32>(p) : qFromLittleEndian<quint32>(p);
+}
+
+bool readTiffUintArray(QFile &f,
+                       std::uint64_t fSizeU64,
+                       bool bigEndian,
+                       std::uint16_t type,
+                       std::uint32_t count,
+                       const unsigned char *valBytes,
+                       std::vector<std::uint64_t> *out) {
+    if (!out || count == 0 || count > 65536u) return false;
+    std::uint64_t elemBytes = 0;
+    if (type == 3u) elemBytes = 2ULL;      // SHORT
+    else if (type == 4u) elemBytes = 4ULL; // LONG
+    else return false;
+
+    const std::uint64_t totalBytes = static_cast<std::uint64_t>(count) * elemBytes;
+    out->clear();
+    out->reserve(count);
+
+    if (totalBytes <= 4ULL) {
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const unsigned char *p = valBytes + static_cast<std::size_t>(i) * elemBytes;
+            out->push_back(type == 3u ? static_cast<std::uint64_t>(readU16TiffLeBe(p, bigEndian))
+                                      : static_cast<std::uint64_t>(readU32TiffLeBe(p, bigEndian)));
+        }
+        return true;
+    }
+
+    const std::uint64_t arrOff = static_cast<std::uint64_t>(readU32TiffLeBe(valBytes, bigEndian));
+    if (arrOff < 8ULL || arrOff > fSizeU64 || totalBytes > fSizeU64 - arrOff) return false;
+    if (!f.seek(static_cast<qint64>(arrOff))) return false;
+    const QByteArray buf = f.read(static_cast<qint64>(totalBytes));
+    if (static_cast<std::uint64_t>(buf.size()) != totalBytes) return false;
+
+    const auto *base = reinterpret_cast<const unsigned char *>(buf.constData());
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const unsigned char *p = base + static_cast<std::size_t>(i) * elemBytes;
+        out->push_back(type == 3u ? static_cast<std::uint64_t>(readU16TiffLeBe(p, bigEndian))
+                                  : static_cast<std::uint64_t>(readU32TiffLeBe(p, bigEndian)));
+    }
+    return true;
+}
+
+} // namespace
+
+bool validateExistingSliceTiff(const QString &path, int expectedWidth, int expectedHeight, OutputBitDepth bitDepth) {
+    if (expectedWidth <= 0 || expectedHeight <= 0) return false;
+    QFile f(path);
+    if (!f.exists()) return false;
+    const std::uint64_t bps = (bitDepth == OutputBitDepth::UInt16) ? 2ULL : 4ULL;
+    const std::uint64_t expectedPixelBytes =
+        static_cast<std::uint64_t>(expectedWidth) * static_cast<std::uint64_t>(expectedHeight) * bps;
+    const qint64 fSize = f.size();
+    if (fSize <= 16) return false;
+    const std::uint64_t fSizeU64 = static_cast<std::uint64_t>(fSize);
+    if (fSizeU64 < expectedPixelBytes + 8ULL) return false;
+    if (!f.open(QIODevice::ReadOnly)) return false;
+
+    unsigned char hdr[8]{};
+    if (f.read(reinterpret_cast<char *>(hdr), 8) != 8) return false;
+    bool bigEndian = false;
+    if (hdr[0] == 'I' && hdr[1] == 'I') bigEndian = false;
+    else if (hdr[0] == 'M' && hdr[1] == 'M') bigEndian = true;
+    else return false;
+
+    if (readU16TiffLeBe(hdr + 2, bigEndian) != 42u) return false;
+    const std::uint64_t ifdOffset = static_cast<std::uint64_t>(readU32TiffLeBe(hdr + 4, bigEndian));
+    if (ifdOffset < 8ULL || ifdOffset + 2ULL > fSizeU64) return false;
+    if (!f.seek(static_cast<qint64>(ifdOffset))) return false;
+
+    unsigned char cntBuf[2]{};
+    if (f.read(reinterpret_cast<char *>(cntBuf), 2) != 2) return false;
+    const std::uint16_t numEntries = readU16TiffLeBe(cntBuf, bigEndian);
+    if (numEntries == 0u || numEntries > 256u) return false;
+    const std::uint64_t ifdBytes = 2ULL + static_cast<std::uint64_t>(numEntries) * 12ULL + 4ULL;
+    if (ifdBytes > fSizeU64 - ifdOffset) return false;
+    const std::uint64_t ifdEnd = ifdOffset + ifdBytes;
+
+    const QByteArray entries = f.read(static_cast<qint64>(numEntries) * 12);
+    if (entries.size() != static_cast<qint64>(numEntries) * 12) return false;
+
+    int imgW = -1;
+    int imgH = -1;
+    int bitsPerSample = -1;
+    int compression = 1;
+    int samplesPerPixel = 1;
+    int sampleFormat = 1;
+    std::uint64_t rowsPerStrip = static_cast<std::uint64_t>(expectedHeight);
+    std::vector<std::uint64_t> stripOffsets;
+    std::vector<std::uint64_t> stripByteCounts;
+    bool hasStripOffsets = false;
+    bool hasStripByteCounts = false;
+
+    const auto *base = reinterpret_cast<const unsigned char *>(entries.constData());
+    for (std::uint16_t i = 0; i < numEntries; ++i) {
+        const unsigned char *e = base + static_cast<std::size_t>(i) * 12;
+        const std::uint16_t tag = readU16TiffLeBe(e, bigEndian);
+        const std::uint16_t type = readU16TiffLeBe(e + 2, bigEndian);
+        const std::uint32_t count = readU32TiffLeBe(e + 4, bigEndian);
+        if (tag == 273u) {
+            if (!readTiffUintArray(f, fSizeU64, bigEndian, type, count, e + 8, &stripOffsets)) return false;
+            hasStripOffsets = true;
+            continue;
+        }
+        if (tag == 279u) {
+            if (!readTiffUintArray(f, fSizeU64, bigEndian, type, count, e + 8, &stripByteCounts)) return false;
+            hasStripByteCounts = true;
+            continue;
+        }
+        if (count != 1u) continue;
+        std::uint32_t val = 0;
+        if (type == 3u) val = readU16TiffLeBe(e + 8, bigEndian);
+        else if (type == 4u) val = readU32TiffLeBe(e + 8, bigEndian);
+        else continue;
+
+        if (tag == 256u) imgW = static_cast<int>(val);
+        else if (tag == 257u) imgH = static_cast<int>(val);
+        else if (tag == 258u) bitsPerSample = static_cast<int>(val);
+        else if (tag == 259u) compression = static_cast<int>(val);
+        else if (tag == 277u) samplesPerPixel = static_cast<int>(val);
+        else if (tag == 278u) rowsPerStrip = static_cast<std::uint64_t>(val);
+        else if (tag == 339u) sampleFormat = static_cast<int>(val);
+    }
+
+    if (imgW != expectedWidth || imgH != expectedHeight) return false;
+    if (compression != 1 || samplesPerPixel != 1 || rowsPerStrip == 0ULL) return false;
+    if (bitDepth == OutputBitDepth::UInt16) {
+        if (bitsPerSample != 16 || (sampleFormat != 1 && sampleFormat != 0)) return false;
+    } else {
+        if (bitsPerSample != 32 || sampleFormat != 3) return false;
+    }
+    if (!hasStripOffsets || !hasStripByteCounts) return false;
+
+    const std::uint64_t heightU64 = static_cast<std::uint64_t>(expectedHeight);
+    const std::uint64_t rps = std::min<std::uint64_t>(rowsPerStrip, heightU64);
+    const std::uint64_t expectedStrips = (heightU64 + rps - 1ULL) / rps;
+    if (stripOffsets.size() != expectedStrips || stripByteCounts.size() != expectedStrips) return false;
+
+    std::uint64_t coveredRows = 0ULL;
+    for (std::uint64_t s = 0; s < expectedStrips; ++s) {
+        const std::uint64_t stripRows = std::min<std::uint64_t>(rps, heightU64 - coveredRows);
+        const std::uint64_t exactStripBytes = stripRows * static_cast<std::uint64_t>(expectedWidth) * bps;
+        const std::uint64_t off = stripOffsets[static_cast<std::size_t>(s)];
+        const std::uint64_t cnt = stripByteCounts[static_cast<std::size_t>(s)];
+        // Strip must be exact uncompressed size, lie completely inside [8, fSize], and not overlap IFD
+        if (off < 8ULL || cnt != exactStripBytes) return false;
+        if (off > fSizeU64 || cnt > fSizeU64 - off) return false;
+        if (off < ifdEnd && (off + cnt) > ifdOffset) return false;
+        coveredRows += stripRows;
+    }
+    return coveredRows == heightU64;
+}
+
 } // namespace ct::helical

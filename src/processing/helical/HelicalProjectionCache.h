@@ -37,7 +37,8 @@ public:
                              const std::atomic<bool> *cancelFlag = nullptr,
                              bool forceExactFloat32Cache = false,
                              std::uint64_t budgetCapOverrideBytes = 0,
-                             int readerThreadsOverride = 0);
+                             int readerThreadsOverride = 0,
+                             int prefetchWindowOverride = 0);
     ~ParallelProjectionStream();
 
     ParallelProjectionStream(const ParallelProjectionStream &) = delete;
@@ -50,6 +51,7 @@ public:
               QString *error = nullptr);
 
     int readerThreadsUsed() const noexcept { return readerThreads_; }
+    std::size_t windowSize() const noexcept { return windowSize_; }
     std::size_t cacheHits() const noexcept { return cacheHits_.load(std::memory_order_relaxed); }
     std::size_t totalFrames() const noexcept { return viewIndices_.size(); }
 
@@ -58,6 +60,7 @@ private:
     std::unique_ptr<Impl> impl_;
     std::vector<int> viewIndices_;
     int readerThreads_ = 1;
+    std::size_t windowSize_ = 2;
     std::atomic<std::size_t> cacheHits_{0};
 };
 

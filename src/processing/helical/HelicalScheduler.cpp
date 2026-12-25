@@ -73,8 +73,9 @@ std::uint64_t estimateRequiredHostBytes(int slabNz,
     }
     // CPU path also keeps p0, p1, filt working projections per worker
     const std::uint64_t cpuWorkPerWorker = useGpu ? 0ULL : (3ULL * oneFrameBytes);
+    // Ring/in-flight prefetch window + 2 active frames (f0, f1) held by consumer per worker
     const std::uint64_t prefetchBytes =
-        static_cast<std::uint64_t>(std::max(1, prefetchDepth)) * oneFrameBytes * workers;
+        static_cast<std::uint64_t>(std::max(1, prefetchDepth) + 2) * oneFrameBytes * workers;
     return (writeBytesPerWorker + scratchPerWorker + cpuWorkPerWorker) * workers + prefetchBytes;
 }
 
@@ -301,6 +302,12 @@ HardwareSchedule computeHardwareSchedule(const HardwareCaps &caps,
         }
     } else {
         sched.slabNz = std::max(1, computedNz);
+    }
+
+    // Enforce in-flight reader thread cap so runtime stream workers never exceed the scheduled prefetch window
+    if (hasRamInfo) {
+        const int maxReadersByWindow = std::max(1, static_cast<int>(nWorkers) * std::max(1, sched.prefetchQueueDepth));
+        sched.ioReaderThreads = std::min(sched.ioReaderThreads, maxReadersByWindow);
     }
 
     // Recompute exact host RAM footprint, double-buffering, projection cache, and OOM check for final slabNz
