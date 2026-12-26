@@ -134,10 +134,26 @@ bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source
 
     progress_.totalSlabs = static_cast<int>(slabs_.size());
     if (header_.detector.corInitMode == CorInitMode::PendingAuto) {
+        double seedResPx = 0.0;
+        VerifiedHistoricalCorRecord matchedRec;
+        QString seedReason;
+        if (matchVerifiedHistoricalCor(header_, options_.historicalCorRecords, &seedResPx, &matchedRec, &seedReason)) {
+            progress_.corRecord.centerSource = CorCenterSource::HistoricalVerifiedSeed;
+            progress_.corRecord.provisionalCorResidualPx = seedResPx;
+            progress_.corRecord.matchedHistoryRunId = matchedRec.sourceRunId;
+            progress_.corRecord.note = seedReason;
+        } else {
+            progress_.corRecord.centerSource = CorCenterSource::NominalGeometrySeed;
+            progress_.corRecord.provisionalCorResidualPx = 0.0;
+            progress_.corRecord.note = seedReason;
+        }
+        // Recompute cropped detector coordinates from current principalPointOutputX + physical residual
+        // (NEVER reuse old ROI local pixel center; preserve actual TX tau!).
+        geom_.uCorPx = header_.detector.principalPointOutputX + progress_.corRecord.provisionalCorResidualPx;
         progress_.corRecord.status = CorSolveStatus::WaitingForCoverage;
-        progress_.corRecord.note = QStringLiteral("Pending B-side auto-COR solve");
     } else {
         progress_.corRecord.status = CorSolveStatus::NotRequired;
+        progress_.corRecord.centerSource = CorCenterSource::LockedManual;
         progress_.corRecord.solvedCorResidualPx = header_.detector.corResidualPx;
     }
     evaluatePendingWork();
@@ -202,8 +218,13 @@ bool LeapIncrementalReconSession::writeStateFile(const QString &note) const {
     obj.insert(QStringLiteral("processedUpToIndex"), progress_.processedUpToIndex);
     obj.insert(QStringLiteral("reusableOfficialViewsCommitted"), progress_.reusableOfficialViewsCommitted);
     obj.insert(QStringLiteral("corStatus"), corSolveStatusToString(progress_.corRecord.status));
+    obj.insert(QStringLiteral("corCenterSource"), corCenterSourceToString(progress_.corRecord.centerSource));
+    obj.insert(QStringLiteral("provisionalCorResidualPx"), progress_.corRecord.provisionalCorResidualPx);
     obj.insert(QStringLiteral("solvedCorResidualPx"), progress_.corRecord.solvedCorResidualPx);
+    obj.insert(QStringLiteral("reusedProvisionalAccumulation"), progress_.corRecord.reusedProvisionalAccumulation);
+    obj.insert(QStringLiteral("replayTriggered"), progress_.corRecord.replayTriggered);
     obj.insert(QStringLiteral("corConfidence"), progress_.corRecord.confidence);
+    obj.insert(QStringLiteral("activeUCorPx"), geom_.uCorPx);
     obj.insert(QStringLiteral("note"), note);
     QSaveFile sf(statePath);
     if (!sf.open(QIODevice::WriteOnly)) return false;
@@ -302,8 +323,13 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
     const int kContig = res.watermark.committedContiguousCount;
     const int nPlanned = header_.plannedProjectionCount;
 
-    // B-side automatic COR: solve & lock once earliest coverage arrives, then replay committed views
-    if (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage) {
+    // B-side automatic COR: solve & lock once earliest coverage arrives;
+    // also allow re-evaluation from FailedLowConfidence when additional valid views arrive!
+    const bool needsCorAttempt =
+        (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage) ||
+        (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence &&
+         kContig > progress_.corRecord.lastAttemptedContiguousView);
+    if (needsCorAttempt) {
         QString corErr;
         if (!trySolveAutoCorIfReady(kContig, cancelFlag, &corErr)) {
             res.ok = false;
@@ -313,15 +339,7 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
             res.errorText = corErr;
             return res;
         }
-        if (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage) {
-            state_ = SessionRunState::WaitingForCor;
-            res.ok = true;
-            res.state = state_;
-            res.progress = progress_;
-            res.pendingWork = pendingWork_;
-            return res;
-        }
-        if (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
+        if (state_ == SessionRunState::MemoryInsufficient) {
             res.ok = true;
             res.state = state_;
             res.progress = progress_;
@@ -329,13 +347,31 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
             res.errorText = progress_.corRecord.note;
             return res;
         }
+        if (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
+            progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
+            state_ = SessionRunState::WaitingForCor;
+        }
     }
-    if (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
+    if (state_ == SessionRunState::MemoryInsufficient) {
         res.ok = true;
         res.state = state_;
         res.progress = progress_;
         res.pendingWork = pendingWork_;
         res.errorText = progress_.corRecord.note;
+        return res;
+    }
+
+    const bool corUnconfirmed =
+        (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
+         progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
+    if (corUnconfirmed && !options_.enableProvisionalPreviewBeforeCor) {
+        res.ok = true;
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        if (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
+            res.errorText = progress_.corRecord.note;
+        }
         return res;
     }
 
@@ -346,6 +382,9 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
         std::vector<int> residentSlabs;
         for (const auto &sp : slabs_) {
             if (sp.resident) residentSlabs.push_back(sp.slabIndex);
+        }
+        if (progress_.corRecord.replayInProgress) {
+            progress_.corRecord.replayTotalViews = std::max(progress_.corRecord.replayTotalViews, readyUpTo);
         }
         QString bErr;
         const bool flushFinal = (readyUpTo == nPlanned);
@@ -359,17 +398,28 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
         }
         const int delta = readyUpTo - firstNew + 1;
         progress_.processedUpToIndex = readyUpTo;
-        if (!pendingWork_.requiresFullRecompute) {
+        if (!corUnconfirmed && !pendingWork_.requiresFullRecompute) {
             progress_.reusableOfficialViewsCommitted += delta;
         }
+        if (progress_.corRecord.replayInProgress) {
+            progress_.corRecord.replayCompletedViews = readyUpTo;
+            progress_.corRecord.replayInProgress = false;
+        }
         res.newlyProcessedViews = delta;
-        writeStateFile(QStringLiteral("Accumulated views 1..%1").arg(readyUpTo));
+        writeStateFile(corUnconfirmed
+                           ? QStringLiteral("Provisional preview accumulated views 1..%1 (%2)")
+                                 .arg(readyUpTo)
+                                 .arg(corCenterSourceToString(progress_.corRecord.centerSource))
+                           : QStringLiteral("Accumulated views 1..%1").arg(readyUpTo));
     }
 
     res.ok = true;
     res.state = state_;
     res.progress = progress_;
     res.pendingWork = pendingWork_;
+    if (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
+        res.errorText = progress_.corRecord.note;
+    }
     return res;
 }
 
@@ -380,6 +430,16 @@ IncrementalPreviewSlice LeapIncrementalReconSession::getPreviewSlice(double zMm)
     out.height = ny_;
     out.accumulatedViews = progress_.processedUpToIndex;
     out.plannedViews = header_.plannedProjectionCount;
+    out.corCenterSource = progress_.corRecord.centerSource;
+    out.activeUCorPx = geom_.uCorPx;
+    out.activeCorResidualPx = geom_.uCorPx - header_.detector.principalPointOutputX;
+    out.recomputeInProgress = progress_.corRecord.replayInProgress;
+    out.recomputeProgress01 =
+        (progress_.corRecord.replayTotalViews > 0)
+            ? std::clamp(static_cast<double>(progress_.corRecord.replayCompletedViews) /
+                             static_cast<double>(progress_.corRecord.replayTotalViews),
+                         0.0, 1.0)
+            : (progress_.corRecord.replayTriggered ? 1.0 : 0.0);
     if (totalNz_ <= 0 || slabs_.empty()) {
         out.errorText = QStringLiteral("Session not initialized");
         return out;
@@ -399,9 +459,14 @@ IncrementalPreviewSlice LeapIncrementalReconSession::getPreviewSlice(double zMm)
             const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
             out.pixels.resize(sliceN);
             const float *src = sp.accumVolume.data() + static_cast<std::size_t>(localZ) * sliceN;
+            const bool corPending =
+                (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
+                 progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
+            out.isProvisional = corPending || pendingWork_.requiresFullRecompute ||
+                                (progress_.processedUpToIndex < header_.plannedProjectionCount);
             const bool isFinal = (state_ == SessionRunState::Completed &&
                                   progress_.processedUpToIndex == header_.plannedProjectionCount &&
-                                  !pendingWork_.requiresFullRecompute);
+                                  !pendingWork_.requiresFullRecompute && !corPending);
             const float previewScale =
                 (!isFinal && progress_.processedUpToIndex > 0)
                     ? (static_cast<float>(header_.plannedProjectionCount) /
@@ -411,10 +476,13 @@ IncrementalPreviewSlice LeapIncrementalReconSession::getPreviewSlice(double zMm)
             out.ok = true;
             out.isFinalOfficial = isFinal;
             out.statusNote = isFinal
-                                 ? QStringLiteral("Official final slice")
-                                 : QStringLiteral("Live preview (%1/%2 views)")
+                                 ? QStringLiteral("Official final slice (%1)")
+                                       .arg(corCenterSourceToString(out.corCenterSource))
+                                 : QStringLiteral("Provisional preview (%1/%2 views, source=%3, uCor=%4 px)")
                                        .arg(progress_.processedUpToIndex)
-                                       .arg(header_.plannedProjectionCount);
+                                       .arg(header_.plannedProjectionCount)
+                                       .arg(corCenterSourceToString(out.corCenterSource))
+                                       .arg(out.activeUCorPx, 0, 'f', 2);
             return out;
         }
     }
@@ -425,13 +493,15 @@ IncrementalPreviewSlice LeapIncrementalReconSession::getPreviewSlice(double zMm)
 IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const std::atomic<bool> *cancelFlag) {
     IncrementalFinalizeResult out;
     out.outputDir = options_.exportOpts.outputDir;
-    if (state_ == SessionRunState::WaitingForCalibrationScale) {
+    if (state_ == SessionRunState::WaitingForCalibrationScale || state_ == SessionRunState::MemoryInsufficient) {
         out.ok = true;
         out.publishable = false;
         out.state = state_;
         out.progress = progress_;
         out.pendingWork = pendingWork_;
-        out.errorText = QStringLiteral("Cannot publish: missing calibrationScale.effectiveAirI0 for CorrectedCounts");
+        out.errorText = (state_ == SessionRunState::MemoryInsufficient)
+                            ? QStringLiteral("Cannot publish: memory budget insufficient (%1)").arg(progress_.corRecord.note)
+                            : QStringLiteral("Cannot publish: missing calibrationScale.effectiveAirI0 for CorrectedCounts");
         return out;
     }
     if (state_ == SessionRunState::Aborted || state_ == SessionRunState::Conflict) {
@@ -470,7 +540,11 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
 
     // Ensure B-side auto-COR is solved & locked before publishing official result
     const int nPlanned = header_.plannedProjectionCount;
-    if (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage) {
+    const bool needsCorRetry =
+        (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage) ||
+        (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence &&
+         wm.committedContiguousCount > progress_.corRecord.lastAttemptedContiguousView);
+    if (needsCorRetry) {
         QString corErr;
         if (!trySolveAutoCorIfReady(wm.committedContiguousCount, cancelFlag, &corErr)) {
             state_ = SessionRunState::Failed;
@@ -478,6 +552,16 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
             out.errorText = corErr;
             return out;
         }
+    }
+    if (state_ == SessionRunState::MemoryInsufficient) {
+        out.ok = true;
+        out.publishable = false;
+        out.state = state_;
+        out.progress = progress_;
+        out.pendingWork = pendingWork_;
+        out.errorText = progress_.corRecord.note;
+        writeStateFile(out.errorText);
+        return out;
     }
     if (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
         progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
@@ -524,6 +608,17 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         // Execute actual full-scan Stage-2 artifact pipeline (RAR / DualMaterial iBHC / FS-MAR / NMAR)
         QString s2Err;
         if (!executeDeferredStage2Recompute(cancelFlag, &s2Err)) {
+            if (state_ == SessionRunState::MemoryInsufficient) {
+                out.ok = true;
+                out.publishable = false;
+                out.stage2Completed = false;
+                out.state = SessionRunState::MemoryInsufficient;
+                out.progress = progress_;
+                out.pendingWork = pendingWork_;
+                out.errorText = s2Err;
+                writeStateFile(s2Err);
+                return out;
+            }
             state_ = SessionRunState::Failed;
             out.ok = false;
             out.publishable = false;
@@ -560,6 +655,13 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
             }
             progress_.reusableOfficialViewsCommitted += (nPlanned - progress_.processedUpToIndex);
             progress_.processedUpToIndex = nPlanned;
+            if (progress_.corRecord.replayInProgress) {
+                progress_.corRecord.replayCompletedViews = nPlanned;
+                progress_.corRecord.replayInProgress = false;
+            }
+            if (progress_.corRecord.replayTriggered) {
+                out.triggeredBackfillOrRecompute = true;
+            }
         }
 
         // Backfill non-resident slabs (deferred due to VRAM/RAM budget) WITHOUT discarding resident slabs!
@@ -634,7 +736,11 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         meta.insert(QStringLiteral("reusedIncrementalViews"), progress_.reusableOfficialViewsCommitted);
         meta.insert(QStringLiteral("stage2Completed"), out.stage2Completed);
         meta.insert(QStringLiteral("corStatus"), corSolveStatusToString(progress_.corRecord.status));
+        meta.insert(QStringLiteral("corCenterSource"), corCenterSourceToString(progress_.corRecord.centerSource));
         meta.insert(QStringLiteral("solvedCorResidualPx"), progress_.corRecord.solvedCorResidualPx);
+        meta.insert(QStringLiteral("effectiveUCorPx"), geom_.uCorPx);
+        meta.insert(QStringLiteral("reusedProvisionalAccumulation"), progress_.corRecord.reusedProvisionalAccumulation);
+        meta.insert(QStringLiteral("replayTriggered"), progress_.corRecord.replayTriggered);
         meta.insert(QStringLiteral("bitDepth"), options_.exportOpts.bitDepth == OutputBitDepth::Float32 ? 32 : 16);
         meta.insert(QStringLiteral("quantizationFloatMin"), static_cast<double>(fMin));
         meta.insert(QStringLiteral("quantizationFloatMax"), static_cast<double>(fMax));
@@ -652,6 +758,7 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
     writeStateFile(QStringLiteral("Finalized and verified publishable"));
     out.ok = true;
     out.publishable = true;
+    out.confirmedHistoricalCor = makeVerifiedHistoricalCorRecord(header_, progress_.corRecord, true);
     out.state = state_;
     out.progress = progress_;
     out.pendingWork = pendingWork_;
@@ -661,33 +768,6 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
 void LeapIncrementalReconSession::abort(const QString &reason) {
     state_ = SessionRunState::Aborted;
     writeStateFile(QStringLiteral("Aborted: %1").arg(reason));
-}
-
-bool LeapIncrementalReconSession::copySliceFloat32(int iz, std::vector<float> *outSlice) const {
-    if (!outSlice || iz < 0 || iz >= totalNz_) return false;
-    for (const auto &sp : slabs_) {
-        if (iz >= sp.zStart && iz < sp.zStart + sp.zCount) {
-            if (sp.accumVolume.empty()) return false;
-            const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
-            const int localZ = iz - sp.zStart;
-            outSlice->resize(sliceN);
-            std::memcpy(outSlice->data(),
-                        sp.accumVolume.data() + static_cast<std::size_t>(localZ) * sliceN,
-                        sliceN * sizeof(float));
-            return true;
-        }
-    }
-    return false;
-}
-
-std::unique_ptr<IIncrementalReconSession> createIncrementalReconSession(ReconModality modality) {
-    if (modality == ReconModality::Helical) {
-        return std::make_unique<HelicalIncrementalReconSession>();
-    }
-    if (modality == ReconModality::ConeBeam) {
-        return std::make_unique<LeapIncrementalReconSession>();
-    }
-    return nullptr;
 }
 
 } // namespace ct::recon

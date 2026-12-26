@@ -46,10 +46,47 @@ enum class CorSolveStatus {
     FailedLowConfidence
 };
 
+enum class CorCenterSource {
+    LockedManual = 0,          // Explicitly locked from scan_session.json
+    HistoricalVerifiedSeed,    // Matched verified historical residual (provisional until confirmed)
+    NominalGeometrySeed,       // Zero residual with actual TX & current principal point (provisional until confirmed)
+    CurrentScanAutoConfirmed   // Independently solved & confirmed on current scan
+};
+
+// Verified historical COR record persisted on B-side per calibration/mode/geometry.
+// Stores residual in physical detector mm (NEVER local ROI pixel center!) so ROI crop changes
+// automatically recompute output coordinates via current principalPointOutputX.
+struct VerifiedHistoricalCorRecord {
+    bool valid = false;
+    QString sourceRunId;
+    QString geomCalibVersion;
+    ReconModality modality = ReconModality::ConeBeam;
+    QString detectorModel;
+    QString detectorModeId;
+    int binX = 1;
+    int binY = 1;
+    double pixelWidthMm = 0.0;
+    double pixelHeightMm = 0.0;
+    int clockwiseDegrees = 0;
+    bool flipX = false;
+    bool flipY = false;
+    double sodMm = 0.0;
+    double sddMm = 0.0;
+    RotationDirection rotationDir = RotationDirection::Clockwise;
+    bool txEnabled = false;
+    double txCenterMm = 0.0;
+    double txActualMm = 0.0;
+    int txSignToDetectorU = 1;
+    int sourceRoiX = 0; // Diagnostic only; NEVER reused directly as local pixel center!
+    double verifiedCorResidualMm = 0.0; // Physical residual relative to optical principal point (mm)
+    double confidence = 0.0;
+};
+
 enum class SessionRunState {
     Idle = 0,
     WaitingForCalibrationScale, // Diagnosable wait: CorrectedCounts missing effectiveAirI0
     WaitingForCor,              // Diagnosable wait: PendingAuto COR awaiting earliest view coverage
+    MemoryInsufficient,         // Diagnosable halt: auto-COR or Stage-2 exceeds RAM budget; projections preserved, publish blocked
     Active,
     Finalizing,
     PendingRecompute,           // Full-scan Stage-2 artifact recompute pending; preview only, NOT publishable
@@ -219,6 +256,7 @@ struct SessionValidationPolicy {
     double txDriftToleranceMm = 0.0;
     double szDzSyncToleranceMm = 0.0;
     double angleDeviationToleranceDeg = 0.0;
+    double maxAllowedAngularGapDeg = 0.0;
     double magnificationToleranceRel = 0.0;
     double minTxOverlapPx = 0.0;
     double minCorPeakGain = 0.0;
@@ -368,11 +406,42 @@ struct ProjectionSourceWatermark {
 
 struct CorTaskRecord {
     CorSolveStatus status = CorSolveStatus::NotRequired;
+    CorCenterSource centerSource = CorCenterSource::LockedManual;
+    double provisionalCorResidualPx = 0.0;
     double solvedCorResidualPx = 0.0;
     double confidence = 0.0;
     int solvedAtContiguousView = 0;
+    int lastAttemptedContiguousView = 0;
+    double lastAttemptedSpanDeg = 0.0;
+    double measuredCoveredSpanDeg = 0.0;
+    double maxObservedGapDeg = 0.0;
+    bool reusedProvisionalAccumulation = false;
+    bool replayTriggered = false;
+    bool replayInProgress = false;
+    int replayCompletedViews = 0;
+    int replayTotalViews = 0;
+    QString matchedHistoryRunId;
     QString note;
 };
+
+struct AngularCoverageReport {
+    bool validSequence = false;
+    bool hasDuplicateOrStuckAngle = false;
+    bool hasDirectionViolation = false;
+    bool hasInteriorGap = false;
+    int offendingViewIndex1Based = 0;
+    double unwrappedSpanDeg = 0.0;
+    double effectiveSpanDeg = 0.0;
+    double maxObservedGapDeg = 0.0;
+    double allowedGapDeg = 0.0;
+    QString diagnosticReason;
+};
+
+AngularCoverageReport evaluateMeasuredAngularCoverage(const std::vector<double> &anglesDeg,
+                                                      RotationDirection expectedDir,
+                                                      double plannedSpanDeg,
+                                                      int plannedCount,
+                                                      double configuredMaxGapDeg = 0.0);
 
 struct SessionProgress {
     int processedUpToIndex = 0;
@@ -387,6 +456,9 @@ struct PendingWorkReport {
     bool requiresFullRecompute = false;
     bool missingCalibrationScale = false;
     bool waitingForAutoCor = false;
+    bool memoryInsufficient = false;
+    std::uint64_t requiredMemoryBytes = 0;
+    std::uint64_t budgetMemoryBytes = 0;
     QVector<int> pendingSlabIndices;
     QStringList deferredArtifacts;
     QStringList reasons;
@@ -430,10 +502,15 @@ struct IncrementalSessionOptions {
     FdkFilterKernel filterKernel = FdkFilterKernel::RamLak;
     HardwareProfile hardwareProfile = HardwareProfile::Balanced;
     std::uint64_t maxResidentVolumeBytesOverride = 0;
+    std::uint64_t maxAutoCorMemoryBytesOverride = 0;
+    std::uint64_t maxStage2MemoryBytesOverride = 0;
     bool allowUnverifiedPreview = true;
+    bool enableProvisionalPreviewBeforeCor = true; // Immediate provisional preview -> auto-verify -> reuse or replay
     bool executeDeferredStage2InFinalize = true; // False -> returns PendingRecompute, publishable=false
     double autoCorSearchRangePx = 4.0;
     double autoCorFineStepPx = 0.25;
+    double corReuseTolerancePx = 0.15; // Max |solved - provisional| to reuse provisional accumulation without replay
+    std::vector<VerifiedHistoricalCorRecord> historicalCorRecords;
 };
 
 struct IncrementalStepResult {
@@ -449,12 +526,18 @@ struct IncrementalStepResult {
 
 struct IncrementalPreviewSlice {
     bool ok = false;
+    bool isProvisional = false;
     bool isFinalOfficial = false;
+    CorCenterSource corCenterSource = CorCenterSource::LockedManual;
+    double activeUCorPx = 0.0;
+    double activeCorResidualPx = 0.0;
     double zMm = 0.0;
     int width = 0;
     int height = 0;
     int accumulatedViews = 0;
     int plannedViews = 0;
+    bool recomputeInProgress = false;
+    double recomputeProgress01 = 0.0;
     std::vector<float> pixels;
     QString statusNote;
     QString errorText;
@@ -466,6 +549,7 @@ struct IncrementalFinalizeResult {
     bool reusedIncrementalWork = false;
     bool triggeredBackfillOrRecompute = false;
     bool stage2Completed = false;
+    VerifiedHistoricalCorRecord confirmedHistoricalCor; // Populated ONLY when publishable && auto-COR confirmed!
     SessionRunState state = SessionRunState::Idle;
     SessionProgress progress;
     PendingWorkReport pendingWork;
@@ -520,7 +604,21 @@ IntensityDomain intensityDomainFromString(const QString &s);
 QString corInitModeToString(CorInitMode m);
 CorInitMode corInitModeFromString(const QString &s);
 QString corSolveStatusToString(CorSolveStatus s);
+QString corCenterSourceToString(CorCenterSource s);
 QString sessionRunStateToString(SessionRunState s);
+
+// Matches a verified historical COR record against the current scan header and converts its
+// physical residual into current cropped detector output pixels (recomputing ROI coordinates).
+bool matchVerifiedHistoricalCor(const ReconSessionHeader &header,
+                                const std::vector<VerifiedHistoricalCorRecord> &history,
+                                double *outProvisionalResidualPx,
+                                VerifiedHistoricalCorRecord *outMatched = nullptr,
+                                QString *outReason = nullptr);
+
+// Build a verified historical COR record ONLY after current-scan COR is confirmed and publishable.
+VerifiedHistoricalCorRecord makeVerifiedHistoricalCorRecord(const ReconSessionHeader &header,
+                                                            const CorTaskRecord &corRecord,
+                                                            bool sessionPublishable);
 
 QString computeCanonicalCommittedIndexSha256(const std::vector<CommittedProjectionRecord> &records);
 

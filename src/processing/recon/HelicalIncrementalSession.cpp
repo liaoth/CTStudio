@@ -164,9 +164,22 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
     }
 
     if (header_.detector.corInitMode == CorInitMode::PendingAuto) {
+        double seedResPx = 0.0;
+        VerifiedHistoricalCorRecord matchedRec;
+        QString seedReason;
+        if (matchVerifiedHistoricalCor(header_, options_.historicalCorRecords, &seedResPx, &matchedRec, &seedReason)) {
+            progress_.corRecord.centerSource = CorCenterSource::HistoricalVerifiedSeed;
+            progress_.corRecord.provisionalCorResidualPx = seedResPx;
+            progress_.corRecord.matchedHistoryRunId = matchedRec.sourceRunId;
+            progress_.corRecord.note = seedReason;
+        } else {
+            progress_.corRecord.centerSource = CorCenterSource::NominalGeometrySeed;
+            progress_.corRecord.provisionalCorResidualPx = 0.0;
+            progress_.corRecord.note = seedReason;
+        }
+        hParams_.uCorPx = header_.detector.principalPointOutputX + progress_.corRecord.provisionalCorResidualPx;
         progress_.corRecord.status = CorSolveStatus::WaitingForCoverage;
         progress_.corRecord.solvedCorResidualPx = 0.0;
-        progress_.corRecord.note = QStringLiteral("Waiting for first probe Z Katsevich window for B-side auto-COR");
         pendingWork_.waitingForAutoCor = true;
         pendingWork_.reasons.push_back(progress_.corRecord.note);
         state_ = SessionRunState::WaitingForCor;
@@ -174,6 +187,7 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
         return true;
     }
     progress_.corRecord.status = CorSolveStatus::NotRequired;
+    progress_.corRecord.centerSource = CorCenterSource::LockedManual;
     progress_.corRecord.solvedCorResidualPx = header_.detector.corResidualPx;
 
     state_ = SessionRunState::Active;
@@ -407,8 +421,11 @@ IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std:
 
     const int kContig = res.watermark.committedContiguousCount;
 
-    if (state_ == SessionRunState::WaitingForCor ||
-        progress_.corRecord.status == CorSolveStatus::WaitingForCoverage) {
+    const bool needsCorAttempt =
+        (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage) ||
+        (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence &&
+         kContig > progress_.corRecord.lastAttemptedContiguousView);
+    if (needsCorAttempt) {
         QString corErr;
         if (!trySolveAutoCorIfReady(kContig, cancelFlag, &corErr)) {
             res.ok = false;
@@ -418,14 +435,28 @@ IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std:
             res.errorText = corErr;
             return res;
         }
-        if (progress_.corRecord.status != CorSolveStatus::SolvedLocked) {
-            state_ = SessionRunState::WaitingForCor;
+        if (state_ == SessionRunState::MemoryInsufficient) {
             res.ok = true;
             res.state = state_;
             res.progress = progress_;
             res.pendingWork = pendingWork_;
+            res.errorText = progress_.corRecord.note;
             return res;
         }
+        if (progress_.corRecord.status != CorSolveStatus::SolvedLocked) {
+            state_ = SessionRunState::WaitingForCor;
+        }
+    }
+
+    const bool corUnconfirmed =
+        (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
+         progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
+    if (corUnconfirmed && !options_.enableProvisionalPreviewBeforeCor) {
+        res.ok = true;
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        return res;
     }
 
     int newlyDone = 0;
@@ -443,11 +474,15 @@ IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std:
             }
             ++newlyDone;
             ++progress_.completedSlabs;
-            if (!pendingWork_.requiresFullRecompute) {
+            if (!corUnconfirmed && !pendingWork_.requiresFullRecompute) {
                 ++progress_.reusableOfficialSlabsCompleted;
             }
             progress_.processedUpToIndex = std::max(progress_.processedUpToIndex, sp.reqAdjacentFrame1Based);
         }
+    }
+    if (progress_.corRecord.replayInProgress && newlyDone > 0) {
+        progress_.corRecord.replayCompletedViews = progress_.processedUpToIndex;
+        progress_.corRecord.replayInProgress = false;
     }
 
     if (newlyDone > 0) {
@@ -469,6 +504,16 @@ IncrementalPreviewSlice HelicalIncrementalReconSession::getPreviewSlice(double z
     out.height = ny_;
     out.accumulatedViews = progress_.processedUpToIndex;
     out.plannedViews = header_.plannedProjectionCount;
+    out.corCenterSource = progress_.corRecord.centerSource;
+    out.activeUCorPx = hParams_.uCorPx;
+    out.activeCorResidualPx = hParams_.uCorPx - header_.detector.principalPointOutputX;
+    out.recomputeInProgress = progress_.corRecord.replayInProgress;
+    out.recomputeProgress01 =
+        (progress_.corRecord.replayTotalViews > 0)
+            ? std::clamp(static_cast<double>(progress_.corRecord.replayCompletedViews) /
+                             static_cast<double>(progress_.corRecord.replayTotalViews),
+                         0.0, 1.0)
+            : (progress_.corRecord.replayTriggered ? 1.0 : 0.0);
     if (totalNz_ <= 0 || slabs_.empty()) {
         out.errorText = QStringLiteral("Helical session not initialized");
         return out;
@@ -490,14 +535,20 @@ IncrementalPreviewSlice HelicalIncrementalReconSession::getPreviewSlice(double z
             std::memcpy(out.pixels.data(),
                         sp.volume.data() + static_cast<std::size_t>(localZ) * sliceN,
                         sliceN * sizeof(float));
+            const bool corPending =
+                (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
+                 progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
             out.ok = true;
-            out.isFinalOfficial = (state_ == SessionRunState::Completed && !pendingWork_.requiresFullRecompute);
+            out.isProvisional = corPending || pendingWork_.requiresFullRecompute;
+            out.isFinalOfficial = (state_ == SessionRunState::Completed && !out.isProvisional);
             out.statusNote = out.isFinalOfficial
-                                 ? QStringLiteral("Official helical slice")
-                                 : QStringLiteral("Completed helical slab #%1 (views %2..%3+1)")
+                                 ? QStringLiteral("Official helical slice (%1)")
+                                       .arg(corCenterSourceToString(out.corCenterSource))
+                                 : QStringLiteral("Provisional helical slab #%1 (views %2..%3+1, source=%4)")
                                        .arg(sp.slabIndex)
                                        .arg(sp.reqViewLo1Based)
-                                       .arg(sp.reqViewHi1Based);
+                                       .arg(sp.reqViewHi1Based)
+                                       .arg(corCenterSourceToString(out.corCenterSource));
             return out;
         }
     }
@@ -508,14 +559,15 @@ IncrementalPreviewSlice HelicalIncrementalReconSession::getPreviewSlice(double z
 IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(const std::atomic<bool> *cancelFlag) {
     IncrementalFinalizeResult out;
     out.outputDir = options_.exportOpts.outputDir;
-    if (state_ == SessionRunState::WaitingForCalibrationScale || state_ == SessionRunState::WaitingForCor) {
+    if (state_ == SessionRunState::WaitingForCalibrationScale ||
+        state_ == SessionRunState::MemoryInsufficient) {
         out.ok = true;
         out.publishable = false;
         out.state = state_;
         out.progress = progress_;
         out.pendingWork = pendingWork_;
-        out.errorText = (state_ == SessionRunState::WaitingForCor)
-                            ? QStringLiteral("Cannot publish helical result: B-side automatic COR not solved/locked (%1)")
+        out.errorText = (state_ == SessionRunState::MemoryInsufficient)
+                            ? QStringLiteral("Cannot publish helical result: memory budget insufficient (%1)")
                                   .arg(progress_.corRecord.note)
                             : QStringLiteral("Cannot publish helical result: missing calibrationScale.effectiveAirI0");
         return out;
@@ -549,6 +601,34 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         out.pendingWork = pendingWork_;
         out.errorText = mv.errorText;
         writeStateFile(mv.errorText);
+        return out;
+    }
+
+    // Ensure B-side Helical auto-COR is solved & locked before publishing official result
+    const bool needsCorRetry =
+        (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage) ||
+        (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence &&
+         wm.committedContiguousCount > progress_.corRecord.lastAttemptedContiguousView);
+    if (needsCorRetry) {
+        QString corErr;
+        if (!trySolveAutoCorIfReady(wm.committedContiguousCount, cancelFlag, &corErr)) {
+            state_ = SessionRunState::Failed;
+            out.state = state_;
+            out.errorText = corErr;
+            return out;
+        }
+    }
+    if (state_ == SessionRunState::MemoryInsufficient ||
+        progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
+        progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
+        state_ = (state_ == SessionRunState::MemoryInsufficient) ? SessionRunState::MemoryInsufficient : SessionRunState::WaitingForCor;
+        out.ok = true;
+        out.publishable = false;
+        out.state = state_;
+        out.progress = progress_;
+        out.pendingWork = pendingWork_;
+        out.errorText = progress_.corRecord.note;
+        writeStateFile(out.errorText);
         return out;
     }
 
@@ -661,7 +741,10 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         meta.insert(QStringLiteral("stage2Completed"), out.stage2Completed);
         meta.insert(QStringLiteral("corInitMode"), corInitModeToString(header_.detector.corInitMode));
         meta.insert(QStringLiteral("corStatus"), corSolveStatusToString(progress_.corRecord.status));
+        meta.insert(QStringLiteral("corCenterSource"), corCenterSourceToString(progress_.corRecord.centerSource));
         meta.insert(QStringLiteral("solvedCorResidualPx"), progress_.corRecord.solvedCorResidualPx);
+        meta.insert(QStringLiteral("reusedProvisionalAccumulation"), progress_.corRecord.reusedProvisionalAccumulation);
+        meta.insert(QStringLiteral("replayTriggered"), progress_.corRecord.replayTriggered);
         meta.insert(QStringLiteral("corConfidence"), progress_.corRecord.confidence);
         meta.insert(QStringLiteral("uCorPx"), hParams_.uCorPx);
         meta.insert(QStringLiteral("bitDepth"), options_.exportOpts.bitDepth == OutputBitDepth::Float32 ? 32 : 16);
@@ -681,6 +764,7 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
     writeStateFile(QStringLiteral("Helical session finalized and verified publishable"));
     out.ok = true;
     out.publishable = true;
+    out.confirmedHistoricalCor = makeVerifiedHistoricalCorRecord(header_, progress_.corRecord, true);
     out.state = state_;
     out.progress = progress_;
     out.pendingWork = pendingWork_;

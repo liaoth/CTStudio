@@ -102,6 +102,7 @@ QString sessionRunStateToString(SessionRunState s) {
     switch (s) {
     case SessionRunState::WaitingForCalibrationScale: return QStringLiteral("WaitingForCalibrationScale");
     case SessionRunState::WaitingForCor: return QStringLiteral("WaitingForCor");
+    case SessionRunState::MemoryInsufficient: return QStringLiteral("MemoryInsufficient");
     case SessionRunState::Active: return QStringLiteral("Active");
     case SessionRunState::Finalizing: return QStringLiteral("Finalizing");
     case SessionRunState::PendingRecompute: return QStringLiteral("PendingRecompute");

@@ -28,6 +28,10 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
         progress_.corRecord.status == CorSolveStatus::SolvedLocked) {
         return true;
     }
+    if (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence &&
+        contiguousCount <= progress_.corRecord.lastAttemptedContiguousView) {
+        return true;
+    }
     if (slabs_.empty()) return true;
 
     // Earliest solvable condition for Helical: first probe Z slab's Katsevich window [kLo..kHi+1] arrived.
@@ -45,6 +49,22 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     const int end1 = std::min(header_.plannedProjectionCount, hi1 + 1);
     const int count = end1 - lo1 + 1;
     if (count < 2) return true;
+
+    const std::uint64_t reqBytes =
+        static_cast<std::uint64_t>(count) * static_cast<std::uint64_t>(hParams_.detRows) *
+        static_cast<std::uint64_t>(hParams_.detCols) * sizeof(float);
+    if (options_.maxAutoCorMemoryBytesOverride > 0 && reqBytes > options_.maxAutoCorMemoryBytesOverride) {
+        state_ = SessionRunState::MemoryInsufficient;
+        pendingWork_.memoryInsufficient = true;
+        pendingWork_.requiredMemoryBytes = reqBytes;
+        pendingWork_.budgetMemoryBytes = options_.maxAutoCorMemoryBytesOverride;
+        progress_.corRecord.note = QStringLiteral("Helical auto-COR memory pre-check failed (%1 > %2 bytes)")
+                                       .arg(reqBytes)
+                                       .arg(options_.maxAutoCorMemoryBytesOverride);
+        pendingWork_.reasons.push_back(progress_.corRecord.note);
+        writeStateFile(progress_.corRecord.note);
+        return true;
+    }
 
     std::vector<std::vector<float>> attViews(static_cast<std::size_t>(count));
     std::vector<double> viewAnglesRad(static_cast<std::size_t>(count), 0.0);
@@ -143,6 +163,7 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     const bool interiorPeak = (bestIdx > 0 && bestIdx + 1 < static_cast<int>(fineYs.size()));
     const double peakGain = (bestFineScore > 1e-12) ? ((bestFineScore - minScore) / bestFineScore) : 0.0;
     const double minReqGain = header_.validationPolicy.minCorPeakGain;
+    progress_.corRecord.lastAttemptedContiguousView = contiguousCount;
     if (bestFineScore <= 0.0 || !interiorPeak || (minReqGain > 0.0 && peakGain < minReqGain)) {
         progress_.corRecord.status = CorSolveStatus::FailedLowConfidence;
         progress_.corRecord.confidence = peakGain;
@@ -159,23 +180,45 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
         fineXs[static_cast<std::size_t>(bestIdx)], fineYs[static_cast<std::size_t>(bestIdx)],
         fineXs[static_cast<std::size_t>(bestIdx + 1)], fineYs[static_cast<std::size_t>(bestIdx + 1)]);
 
-    const double newUCor = basePrincipalU + refinedResidual;
-    if (std::abs(newUCor - hParams_.uCorPx) > 1e-6) {
-        progress_.completedSlabs = 0;
-        progress_.reusableOfficialSlabsCompleted = 0;
-        for (auto &sp : slabs_) {
-            sp.completed = false;
-            sp.volume.clear();
+    const double reuseTol = std::max(0.0, options_.corReuseTolerancePx);
+    const double deltaFromProvisional = std::abs(refinedResidual - progress_.corRecord.provisionalCorResidualPx);
+    const bool canReuseProvisional =
+        (progress_.completedSlabs > 0) &&
+        !pendingWork_.requiresFullRecompute &&
+        (deltaFromProvisional <= reuseTol + 1e-9);
+
+    if (canReuseProvisional) {
+        hParams_.uCorPx = basePrincipalU + progress_.corRecord.provisionalCorResidualPx;
+        progress_.reusableOfficialSlabsCompleted = progress_.completedSlabs;
+        progress_.corRecord.reusedProvisionalAccumulation = true;
+        progress_.corRecord.replayTriggered = false;
+        progress_.corRecord.replayInProgress = false;
+    } else {
+        hParams_.uCorPx = basePrincipalU + refinedResidual;
+        progress_.corRecord.reusedProvisionalAccumulation = false;
+        if (progress_.completedSlabs > 0) {
+            progress_.corRecord.replayTriggered = true;
+            progress_.corRecord.replayInProgress = true;
+            progress_.corRecord.replayCompletedViews = 0;
+            progress_.corRecord.replayTotalViews = progress_.processedUpToIndex;
+            progress_.completedSlabs = 0;
+            progress_.reusableOfficialSlabsCompleted = 0;
+            for (auto &sp : slabs_) {
+                sp.completed = false;
+                sp.volume.clear();
+            }
         }
     }
-    hParams_.uCorPx = newUCor;
     progress_.corRecord.status = CorSolveStatus::SolvedLocked;
+    progress_.corRecord.centerSource = CorCenterSource::CurrentScanAutoConfirmed;
     progress_.corRecord.solvedCorResidualPx = refinedResidual;
     progress_.corRecord.confidence = peakGain;
     progress_.corRecord.solvedAtContiguousView = contiguousCount;
-    progress_.corRecord.note = QStringLiteral("Helical auto-COR solved & locked: residual=%1 px (uCor=%2 px, gain=%3)")
+    progress_.corRecord.note = QStringLiteral("Helical auto-COR confirmed: residual=%1 px (uCor=%2 px, reused=%3, replay=%4, gain=%5)")
                                    .arg(refinedResidual, 0, 'f', 3)
                                    .arg(hParams_.uCorPx, 0, 'f', 3)
+                                   .arg(canReuseProvisional ? 1 : 0)
+                                   .arg(progress_.corRecord.replayTriggered ? 1 : 0)
                                    .arg(peakGain, 0, 'f', 4);
     pendingWork_.waitingForAutoCor = false;
     state_ = SessionRunState::Active;

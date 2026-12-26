@@ -81,6 +81,108 @@ QString corSolveStatusToString(CorSolveStatus s) {
     }
 }
 
+QString corCenterSourceToString(CorCenterSource s) {
+    switch (s) {
+    case CorCenterSource::HistoricalVerifiedSeed: return QStringLiteral("HistoricalVerifiedSeed");
+    case CorCenterSource::NominalGeometrySeed: return QStringLiteral("NominalGeometrySeed");
+    case CorCenterSource::CurrentScanAutoConfirmed: return QStringLiteral("CurrentScanAutoConfirmed");
+    case CorCenterSource::LockedManual:
+    default: return QStringLiteral("LockedManual");
+    }
+}
+
+bool matchVerifiedHistoricalCor(const ReconSessionHeader &header,
+                                const std::vector<VerifiedHistoricalCorRecord> &history,
+                                double *outProvisionalResidualPx,
+                                VerifiedHistoricalCorRecord *outMatched,
+                                QString *outReason) {
+    if (outProvisionalResidualPx) *outProvisionalResidualPx = 0.0;
+    if (!header.valid || header.detector.pixelWidthMm <= 1e-9 || history.empty()) {
+        if (outReason) *outReason = QStringLiteral("No verified historical COR records available; using nominal geometry");
+        return false;
+    }
+
+    auto nearRel = [](double a, double b, double relTol) {
+        return std::abs(a - b) <= std::max(1e-4, relTol * std::max(std::abs(a), std::abs(b)));
+    };
+
+    // Search newest-first (back to front) for exact calibration, detector mode, orientation & geometry match.
+    // Intentionally ignores roiX/roiY/roiW/roiH because residual is stored in physical mm relative to
+    // optical principal point and recomputed against current header.detector.principalPointOutputX!
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        const VerifiedHistoricalCorRecord &rec = *it;
+        if (!rec.valid || !std::isfinite(rec.verifiedCorResidualMm)) continue;
+        if (rec.geomCalibVersion.isEmpty() || rec.geomCalibVersion != header.geomCalibVersion) continue;
+        if (rec.modality != header.modality) continue;
+        if (!rec.detectorModel.isEmpty() && !header.detector.model.isEmpty() &&
+            rec.detectorModel != header.detector.model) continue;
+        if (rec.detectorModeId != header.detector.modeId) continue;
+        if (rec.binX != header.detector.binX || rec.binY != header.detector.binY) continue;
+        if (!nearRel(rec.pixelWidthMm, header.detector.pixelWidthMm, 1e-3) ||
+            !nearRel(rec.pixelHeightMm, header.detector.pixelHeightMm, 1e-3)) continue;
+        if (rec.clockwiseDegrees != header.detector.clockwiseDegrees ||
+            rec.flipX != header.detector.flipX || rec.flipY != header.detector.flipY) continue;
+        if (!nearRel(rec.sodMm, header.sodMm, 5e-3) || !nearRel(rec.sddMm, header.sddMm, 5e-3)) continue;
+        if (rec.rotationDir != header.rotationDir) continue;
+        if (rec.txEnabled != header.txOffset.enabled) continue;
+        if (rec.txEnabled) {
+            if (rec.txSignToDetectorU != header.txOffset.txSignToDetectorU) continue;
+            if (std::abs(rec.txCenterMm - header.txOffset.txCenterMm) > 0.05 ||
+                std::abs(rec.txActualMm - header.txOffset.txActualMm) > 0.25) continue;
+        }
+
+        const double residualPx = rec.verifiedCorResidualMm / header.detector.pixelWidthMm;
+        if (outProvisionalResidualPx) *outProvisionalResidualPx = residualPx;
+        if (outMatched) *outMatched = rec;
+        if (outReason) {
+            *outReason = QStringLiteral("Matched verified historical COR from run '%1' (residual=%2 mm -> %3 px; ROI crop recomputed from %4 -> %5)")
+                             .arg(rec.sourceRunId)
+                             .arg(rec.verifiedCorResidualMm, 0, 'f', 4)
+                             .arg(residualPx, 0, 'f', 3)
+                             .arg(rec.sourceRoiX)
+                             .arg(header.detector.roiX);
+        }
+        return true;
+    }
+
+    if (outReason) *outReason = QStringLiteral("No historical COR matched calibration/mode/geometry; using nominal geometry");
+    return false;
+}
+
+VerifiedHistoricalCorRecord makeVerifiedHistoricalCorRecord(const ReconSessionHeader &header,
+                                                            const CorTaskRecord &corRecord,
+                                                            bool sessionPublishable) {
+    VerifiedHistoricalCorRecord rec;
+    if (!header.valid || !sessionPublishable || corRecord.status != CorSolveStatus::SolvedLocked ||
+        corRecord.centerSource != CorCenterSource::CurrentScanAutoConfirmed) {
+        return rec;
+    }
+    rec.valid = true;
+    rec.sourceRunId = header.runId;
+    rec.geomCalibVersion = header.geomCalibVersion;
+    rec.modality = header.modality;
+    rec.detectorModel = header.detector.model;
+    rec.detectorModeId = header.detector.modeId;
+    rec.binX = header.detector.binX;
+    rec.binY = header.detector.binY;
+    rec.pixelWidthMm = header.detector.pixelWidthMm;
+    rec.pixelHeightMm = header.detector.pixelHeightMm;
+    rec.clockwiseDegrees = header.detector.clockwiseDegrees;
+    rec.flipX = header.detector.flipX;
+    rec.flipY = header.detector.flipY;
+    rec.sodMm = header.sodMm;
+    rec.sddMm = header.sddMm;
+    rec.rotationDir = header.rotationDir;
+    rec.txEnabled = header.txOffset.enabled;
+    rec.txCenterMm = header.txOffset.txCenterMm;
+    rec.txActualMm = header.txOffset.txActualMm;
+    rec.txSignToDetectorU = header.txOffset.txSignToDetectorU;
+    rec.sourceRoiX = header.detector.roiX;
+    rec.verifiedCorResidualMm = corRecord.solvedCorResidualPx * header.detector.pixelWidthMm;
+    rec.confidence = corRecord.confidence;
+    return rec;
+}
+
 bool ReconSessionHeader::hasValidIntensityScale(QString *diagnosticReason) const {
     if (intensityDomain == IntensityDomain::LineIntegral) {
         return true;
@@ -339,6 +441,70 @@ double computeScaleInvariantCorSharpness(const std::vector<float> &pixels,
     if (rawTvOut) *rawTvOut = (cnt > 8) ? (sumTv / denom) : 0.0;
     if (cnt <= 8 || sumTv <= 1e-12) return 0.0;
     return static_cast<double>(cnt) * sumGradSq / (sumTv * sumTv);
+}
+
+AngularCoverageReport evaluateMeasuredAngularCoverage(const std::vector<double> &anglesDeg,
+                                                      RotationDirection expectedDir,
+                                                      double plannedSpanDeg,
+                                                      int plannedCount,
+                                                      double configuredMaxGapDeg) {
+    Q_UNUSED(expectedDir);
+    AngularCoverageReport rep;
+    const int n = static_cast<int>(anglesDeg.size());
+    if (n < 2) {
+        rep.diagnosticReason = QStringLiteral("Need at least 2 committed views to evaluate angular coverage");
+        return rep;
+    }
+
+    const double expectedSign = (plannedSpanDeg < -1e-6) ? -1.0 : 1.0;
+    const double nominalStep = std::abs(plannedSpanDeg) / static_cast<double>(std::max(1, plannedCount));
+    rep.allowedGapDeg = (configuredMaxGapDeg > 0.0)
+                            ? configuredMaxGapDeg
+                            : std::max(3.5 * std::max(0.05, nominalStep), 12.0);
+
+    for (int i = 1; i < n; ++i) {
+        const double step = anglesDeg[static_cast<std::size_t>(i)] - anglesDeg[static_cast<std::size_t>(i - 1)];
+        if (!std::isfinite(step)) {
+            rep.hasDirectionViolation = true;
+            rep.offendingViewIndex1Based = i + 1;
+            rep.diagnosticReason = QStringLiteral("Non-finite angle at view #%1").arg(i + 1);
+            return rep;
+        }
+        const double signedStep = expectedSign * step;
+        if (std::abs(step) <= 1e-4) {
+            rep.hasDuplicateOrStuckAngle = true;
+            rep.offendingViewIndex1Based = i + 1;
+            rep.diagnosticReason = QStringLiteral("Abnormal repeated/stuck angle at view #%1 (%2 deg)")
+                                       .arg(i + 1)
+                                       .arg(anglesDeg[static_cast<std::size_t>(i)], 0, 'f', 4);
+            return rep;
+        }
+        if (signedStep < -1e-4) {
+            rep.hasDirectionViolation = true;
+            rep.offendingViewIndex1Based = i + 1;
+            rep.diagnosticReason = QStringLiteral("Angle direction reversal at view #%1 (step=%2 deg)")
+                                       .arg(i + 1)
+                                       .arg(step, 0, 'f', 3);
+            return rep;
+        }
+        rep.maxObservedGapDeg = std::max(rep.maxObservedGapDeg, signedStep);
+        if (signedStep > rep.allowedGapDeg + 1e-6) {
+            rep.hasInteriorGap = true;
+            rep.offendingViewIndex1Based = i + 1;
+            rep.diagnosticReason = QStringLiteral("Interior angular gap of %1 deg at view #%2 exceeds allowed %3 deg")
+                                       .arg(signedStep, 0, 'f', 2)
+                                       .arg(i + 1)
+                                       .arg(rep.allowedGapDeg, 0, 'f', 2);
+            return rep;
+        }
+    }
+
+    rep.unwrappedSpanDeg = expectedSign * (anglesDeg.back() - anglesDeg.front());
+    const double tailStep = expectedSign * (anglesDeg.back() - anglesDeg[static_cast<std::size_t>(n - 2)]);
+    const double closingStep = std::min(tailStep, rep.allowedGapDeg);
+    rep.effectiveSpanDeg = rep.unwrappedSpanDeg + closingStep;
+    rep.validSequence = true;
+    return rep;
 }
 
 } // namespace ct::recon

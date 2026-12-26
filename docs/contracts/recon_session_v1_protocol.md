@@ -187,17 +187,19 @@
 - `geometry.detector` 区分 `basePixelWidthMm`/`basePixelHeightMm`（未合并基础像元）与 `pixelWidthMm`/`pixelHeightMm`（有效像元，自动核验 `base * bin`），`geometry.declaredMagnification` 自动核验与 `sddMm / sodMm` 一致性。
 - `computeRoiValidReconCoverage()` 计算并上报有效重建半径、TX 重叠宽度（`sMin < 0 < sMax` 与可配置 `minTxOverlapPx`）、螺旋首尾 Katsevich 余量与 Tam-Danielsson ROI 高度截断告警。
 
-### 6.3 B 端自动 COR 就绪条件与状态机
+### 6.3 B 端自动 COR 就绪条件、立即试算预览与复核重算状态机
 - `geometry.detector.corInitMode` 支持 `"PendingAuto"`（A 端无需预求 COR）与 `"LockedManual"`；求解结果持久化于本次任务 `recon_session_state.json`，永不改写 `scan_session.json`。
-- 在线与离线共用两阶段 `sharpness / TV` + 三点二次抛物线亚像素算法，搜索严格围绕 `principalPointOutputPx` 并固定 TX `tau`：
-  - 圆周 CBCT（$\tau=0$）：覆盖 $\ge 180^\circ + 2\gamma_m$ 后自动求解锁定并回放；
-  - TX 偏置 CBCT（$|\tau|>0$）：覆盖满 $360^\circ$ 后自动求解锁定并回放；
-  - 螺旋 Helical：首个有效 Z 探针层所需窗口 $[k_{\text{lo}}..k_{\text{hi}}+1]$ 到齐后求解锁定。
-- 低置信度时标记 `FailedLowConfidence`，禁止发布正式结果。
+- **立即增量试算预览 → 本次自动复核 → 按需重算**（覆盖圆周 CBCT / 单圈 TX 偏置 CBCT / 螺旋三类轨迹）：
+  1. **初始中心来源**：B 端优先按 `geomCalibVersion`、探测器模式/binning/方向与采集几何匹配已验证历史残差（`HistoricalVerifiedSeed`，以物理 mm 存储并按本次 ROI 裁剪后的 `principalPointOutputX` 重新换算，绝不沿用旧 ROI 局部像素中心）；无匹配历史时使用本次名义几何（`NominalGeometrySeed`，残差为 `0`，保留实际 TX `tau` 与主点）。
+  2. **立即临时预览**：满足最低视图/层段条件即开始增量累加预览，`IncrementalPreviewSlice` 明确暴露 `isProvisional`、`corCenterSource`、`activeUCorPx`、`accumulatedViews`/`plannedViews`、`recomputeInProgress`、`recomputeProgress01`；复核确认前严格保持 `WaitingForCor`，禁止正式发布（`publishable=false`）且禁止更新历史 COR 库。
+  3. **独立自动复核与复用/重放**：在线与离线共用尺度不变 L2/L1 梯度锐度（`computeScaleInvariantCorSharpness`）+ 三点二次抛物线亚像素算法，仅按探针 Z 所需最小探测器行区间读取（避免 2048×2048×1800 全幅栈 28+ GiB 内存膨胀）。复核通过且与试算中心差 $\le \text{corReuseTolerancePx}$（且几何/权重一致、无全扫伪影重算）时直接复用临时累加体（`reusedProvisionalAccumulation=true`）；否则废弃受影响累加体，从 B 端已归档 ROI 投影重放（`replayTriggered=true`，绝不混用新旧结果）并继续接收新帧。
+  4. **实测展开角与步长严格校验**：逐帧核验 `cumulativeAngleDeg` 实测展开角、单调方向性、是否存在异常重复/卡滞角及中间大缺口（可配置 `validationPolicy.maxAllowedAngularGapDeg`），兼容正常不重复 360° 端点序列；**严禁以帧数达到计划总帧数直接代替角度覆盖**（例如 TX 帧数齐但仅转 270°、中间缺角或重复角均拒绝锁定并禁止发布）。
+  5. 圆周 CBCT（$\tau=0$）需 $\ge 180^\circ + 2\gamma_m$、TX 偏置 CBCT（$|\tau|>0$）需满 $360^\circ$、螺旋 Helical 需首个有效 Z 探针层窗口 $[k_{\text{lo}}..k_{\text{hi}}+1]$ 到齐；圆周首轮低置信度 `FailedLowConfidence` 在后续有效投影到达后自动重评，不永久卡死且绝不把历史值认作正式值。
+- 若自动 COR 或 Stage-2 峰值内存预检超出可用预算（或 `std::bad_alloc`），进入可诊断态 `MemoryInsufficient`（记录 `requiredMemoryBytes` / `budgetMemoryBytes`），**保留全部已归档投影且禁止发布正式结果**。
 
-### 6.4 严格二阶段门禁、统一 UInt16 输出与配方参数回传（`ctstudio-recon-recipe-patch/v1`）
+### 6.4 严格二阶段门禁、分块内存预检、统一 UInt16 输出与配方参数回传（`ctstudio-recon-recipe-patch/v1`）
 - 本工作流默认可选伪影校正全关（仅保留必需 FDK Ramp / Katsevich Hilbert 滤波），正式切片统一输出 `UInt16` 并在 `recon_metadata.json` 记录 `[quantizationFloatMin, quantizationFloatMax]` 量化映射。
-- 若开启全量去环（RAR）/ 双材料 iBHC / MAR（FS-MAR/NMAR），未完成二阶段重算时会话严格返回 `PendingRecompute` 且 `publishable = false`（仅预览，不产出正式元数据）；实际完成二阶段重算后方可置 `stage2Completed = true` 与 `publishable = true`。
+- 若开启全量去环（RAR）/ 双材料 iBHC / MAR（FS-MAR/NMAR），未完成二阶段重算时会话严格返回 `PendingRecompute` 且 `publishable = false`（仅预览，不产出正式元数据）；二阶段投影域 RAR 优先按 Z-Slab 最小行范围分块执行，体数据 MAR/iBHC 在分配前强制执行峰值内存预检（不足进入 `MemoryInsufficient` 禁发并保留归档投影）；实际完成二阶段重算后方可置 `stage2Completed = true` 与 `publishable = true`。
 - 用户在 B 端调参重算后，由 `buildReconRecipePatchJson()` 产出 `ctstudio-recon-recipe-patch/v1`（含 `sourceRunId`、`scanRecipeId`、`reconRecipeId`、`baseReconRecipeVersion` 与 `changedParams`，严禁包含采集几何、本次 ROI、TX 位置或历史快照），供通信层回传 A 端执行版本检查与关联配方写入。
 
 ### 6.5 需采集侧（A 端 / B 接收端）补充的字段

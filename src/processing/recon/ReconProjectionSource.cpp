@@ -327,6 +327,8 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.validationPolicy.szDzSyncToleranceMm = std::max(0.0, vpObj.value(QStringLiteral("szDzSyncToleranceMm")).toDouble(0.0));
     h.validationPolicy.angleDeviationToleranceDeg =
         std::max(0.0, vpObj.value(QStringLiteral("angleDeviationToleranceDeg")).toDouble(0.0));
+    h.validationPolicy.maxAllowedAngularGapDeg =
+        std::max(0.0, vpObj.value(QStringLiteral("maxAllowedAngularGapDeg")).toDouble(0.0));
     h.validationPolicy.magnificationToleranceRel =
         std::max(0.0, vpObj.value(QStringLiteral("magnificationToleranceRel")).toDouble(0.0));
     h.validationPolicy.minTxOverlapPx = std::max(0.0, vpObj.value(QStringLiteral("minTxOverlapPx")).toDouble(0.0));
