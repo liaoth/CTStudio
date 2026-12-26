@@ -175,13 +175,33 @@
 
 ## 6. 在线增量能力边界与采集侧待补字段清单
 
-### 6.1 无法直接在线完成的能力边界
-- **需全量数据、在 `finalize()` 二阶段执行**：全量投影统计去环（`ProjectionStripeMedian`）、自动纯空气场估计、一键自动 BHC 评估、双材料迭代 iBHC、金属伪影抑制（FS-MAR / NMAR）、CL OS-SART+TV 正式迭代。
-- **会触发重算的操作**：扫描中途修改 COR、修改 ROI、变更 `geomCalibVersion` 或因 VRAM/RAM 不足仅常驻部分 Z-Slab 时，系统会在 `PendingWorkReport` 中明确列出待补算/重算的 Z 层段与原因，绝不静默输出残缺结果。
-- **4343HE 自由运行位姿同步限制**：在曝光时刻与 TR/SZ/DZ 硬件触发同步未完成现场验证前，若采集侧无法提供经确认的 `Measured + poseTrusted=true` 位姿，重建端允许生成标明 `UnverifiedPreview` 的预览切片，但**硬性拒绝发布正式结果**。
+### 6.1 强度域与 `calibrationScale`（v1.1 补充）
+- `intensity.domain` 明确区分 4 种语义：
+  - `RawCounts`：未校正原始灰度，需冻结暗/平场或 `effectiveAirI0`；
+  - `CorrectedCounts`（兼容旧值 `DarkFlatCorrected`）：采集前已完成暗/平场校正并以定量比例存储的 UInt16/Int16/Float32 计数；**严禁重复减暗场/除平场，严禁从 UInt16 位深或 ROI 猜测空气 `I0`**，必须通过 `intensity.calibrationScale.effectiveAirI0 > 0`（及可选 `zeroOffset`）换算透射率；缺失尺度时进入可诊断等待态 `WaitingForCalibrationScale` 并禁止发布；
+  - `NormalizedTransmission`：已归一化浮点透射率 $T \in (0, 1]$，直接取 $-\ln(\max(T, 10^{-6}))$；
+  - `LineIntegral`：线积分 $-\ln T$，直接使用。
 
-### 6.2 需采集侧（A 端 / B 接收端）补充的字段
+### 6.2 ROI 裁剪、基础像元/倍率一致性与有效重建覆盖
+- 采集机 A 仅传输并保存确认后的 ROI 框内校正像素；B 端绝不依赖框外全幅或二次裁剪。
+- `geometry.detector` 区分 `basePixelWidthMm`/`basePixelHeightMm`（未合并基础像元）与 `pixelWidthMm`/`pixelHeightMm`（有效像元，自动核验 `base * bin`），`geometry.declaredMagnification` 自动核验与 `sddMm / sodMm` 一致性。
+- `computeRoiValidReconCoverage()` 计算并上报有效重建半径、TX 重叠宽度（`sMin < 0 < sMax` 与可配置 `minTxOverlapPx`）、螺旋首尾 Katsevich 余量与 Tam-Danielsson ROI 高度截断告警。
+
+### 6.3 B 端自动 COR 就绪条件与状态机
+- `geometry.detector.corInitMode` 支持 `"PendingAuto"`（A 端无需预求 COR）与 `"LockedManual"`；求解结果持久化于本次任务 `recon_session_state.json`，永不改写 `scan_session.json`。
+- 在线与离线共用两阶段 `sharpness / TV` + 三点二次抛物线亚像素算法，搜索严格围绕 `principalPointOutputPx` 并固定 TX `tau`：
+  - 圆周 CBCT（$\tau=0$）：覆盖 $\ge 180^\circ + 2\gamma_m$ 后自动求解锁定并回放；
+  - TX 偏置 CBCT（$|\tau|>0$）：覆盖满 $360^\circ$ 后自动求解锁定并回放；
+  - 螺旋 Helical：首个有效 Z 探针层所需窗口 $[k_{\text{lo}}..k_{\text{hi}}+1]$ 到齐后求解锁定。
+- 低置信度时标记 `FailedLowConfidence`，禁止发布正式结果。
+
+### 6.4 严格二阶段门禁、统一 UInt16 输出与配方参数回传（`ctstudio-recon-recipe-patch/v1`）
+- 本工作流默认可选伪影校正全关（仅保留必需 FDK Ramp / Katsevich Hilbert 滤波），正式切片统一输出 `UInt16` 并在 `recon_metadata.json` 记录 `[quantizationFloatMin, quantizationFloatMax]` 量化映射。
+- 若开启全量去环（RAR）/ 双材料 iBHC / MAR（FS-MAR/NMAR），未完成二阶段重算时会话严格返回 `PendingRecompute` 且 `publishable = false`（仅预览，不产出正式元数据）；实际完成二阶段重算后方可置 `stage2Completed = true` 与 `publishable = true`。
+- 用户在 B 端调参重算后，由 `buildReconRecipePatchJson()` 产出 `ctstudio-recon-recipe-patch/v1`（含 `sourceRunId`、`scanRecipeId`、`reconRecipeId`、`baseReconRecipeVersion` 与 `changedParams`，严禁包含采集几何、本次 ROI、TX 位置或历史快照），供通信层回传 A 端执行版本检查与关联配方写入。
+
+### 6.5 需采集侧（A 端 / B 接收端）补充的字段
 相比当前 `src/acquisition/CaptureOutput.cpp` 产出的 `output-geometry.json` 与 `Angles.csv`，需补充：
-1. `scan_session.json`：`runId`、`scanKind`、`plannedTrajectory`（含螺旋 `zOriginMm`、`szOriginMm`、`dzOriginMm`、`szToObjectZSign`、`zReferenceConvention`）、`geomCalibVersion`、`tx` 三元组（`txCenterMm`/`txActualMm`/`txSignToDetectorU`）、4343HE 多模式信息（`modeId`/`binX`/`binY`/`validBits`/`configuredFrameRateHz`/`appliedCorrections`）、冻结暗平场路径与 SHA-256。
-2. `projections.committed.jsonl`：逐投影追加写入 1-based `projectionIndex`、`sourceFrameRange`、`averagedFrames`、`aggregationVersion`、`appliedCorrections`、`byteLength`、`sha256`、`cumulativeAngleDeg`、`szMm`、`dzMm`、`txMm`、`poseSource`、`poseTrusted`。
-3. `session_final.json`：扫描完成或中止时原子写入，绑定 `scanSessionSha256` 与去重索引摘要 `committedLogSha256`。
+1. `scan_session.json`：`runId`、`scanKind`、`plannedTrajectory`（含螺旋 `zReferenceConvention`、`szOriginMm`、`dzOriginMm`、`szToObjectZSign`）、`geomCalibVersion`、`declaredMagnification`、`tx` 三元组、`detector` 多模式（`modeId`/`binX`/`binY`/`basePixelWidthMm`/`basePixelHeightMm`/`corInitMode`/`appliedCorrections`）、`intensity.calibrationScale.effectiveAirI0` 与 `recipeBinding`。
+2. `projections.committed.jsonl`：逐投影追加 1-based `projectionIndex`、`sourceFrameRange`、`averagedFrames`、`aggregationVersion`、`appliedCorrections`、`byteLength`、`sha256`、`cumulativeAngleDeg`、`szMm`、`dzMm`、`txMm`、`poseSource`、`poseTrusted`。
+3. `session_final.json`：扫描结束/中止时原子写入，绑定 `scanSessionSha256` 与去重索引摘要 `committedLogSha256`。

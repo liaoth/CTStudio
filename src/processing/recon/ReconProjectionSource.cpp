@@ -211,6 +211,7 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.geomCalibVersion = geomObj.value(QStringLiteral("geomCalibVersion")).toString();
     h.sodMm = geomObj.value(QStringLiteral("sodMm")).toDouble(0.0);
     h.sddMm = geomObj.value(QStringLiteral("sddMm")).toDouble(0.0);
+    h.declaredMagnification = geomObj.value(QStringLiteral("declaredMagnification")).toDouble(0.0);
     if (h.plannedProjectionCount <= 0 || h.sodMm <= 0.0 || h.sddMm <= h.sodMm) {
         if (error) *error = QStringLiteral("Invalid plannedProjectionCount / SOD / SDD in scan_session.json");
         return false;
@@ -223,6 +224,8 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.detector.binY = std::max(1, detObj.value(QStringLiteral("binY")).toInt(1));
     h.detector.rawWidth = detObj.value(QStringLiteral("rawWidth")).toInt(0);
     h.detector.rawHeight = detObj.value(QStringLiteral("rawHeight")).toInt(0);
+    h.detector.basePixelWidthMm = detObj.value(QStringLiteral("basePixelWidthMm")).toDouble(0.0);
+    h.detector.basePixelHeightMm = detObj.value(QStringLiteral("basePixelHeightMm")).toDouble(0.0);
     h.detector.pixelWidthMm = detObj.value(QStringLiteral("pixelWidthMm")).toDouble(0.0);
     h.detector.pixelHeightMm = detObj.value(QStringLiteral("pixelHeightMm")).toDouble(0.0);
     h.detector.configuredFrameRateHz = detObj.value(QStringLiteral("configuredFrameRateHz")).toDouble(0.0);
@@ -246,6 +249,7 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
         h.detector.principalPointOutputX = ppOut[0].toDouble(0.0);
         h.detector.principalPointOutputY = ppOut[1].toDouble(0.0);
     }
+    h.detector.corInitMode = corInitModeFromString(detObj.value(QStringLiteral("corInitMode")).toString());
     h.detector.corResidualPx = detObj.value(QStringLiteral("corResidualPx")).toDouble(0.0);
     h.detector.detectorTiltDeg = detObj.value(QStringLiteral("detectorTiltDeg")).toDouble(0.0);
 
@@ -294,6 +298,12 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.validBits = std::clamp(intObj.value(QStringLiteral("validBits")).toInt(16), 8, 32);
     h.appliedCorrections = parseAppliedCorrections(intObj.value(QStringLiteral("appliedCorrections")).toObject());
 
+    const QJsonObject csObj = intObj.value(QStringLiteral("calibrationScale")).toObject();
+    h.calibrationScale.effectiveAirI0 = csObj.value(QStringLiteral("effectiveAirI0")).toDouble(0.0);
+    h.calibrationScale.zeroOffset = csObj.value(QStringLiteral("zeroOffset")).toDouble(0.0);
+    h.calibrationScale.scaleSource = csObj.value(QStringLiteral("scaleSource")).toString();
+    h.calibrationScale.scaleVersion = csObj.value(QStringLiteral("scaleVersion")).toString();
+
     const QJsonObject dfObj = intObj.value(QStringLiteral("darkFlat")).toObject();
     h.darkFlat.calibVersion = dfObj.value(QStringLiteral("calibVersion")).toString();
     h.darkFlat.darkRelativePath = dfObj.value(QStringLiteral("darkPath")).toString();
@@ -317,6 +327,34 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.validationPolicy.szDzSyncToleranceMm = std::max(0.0, vpObj.value(QStringLiteral("szDzSyncToleranceMm")).toDouble(0.0));
     h.validationPolicy.angleDeviationToleranceDeg =
         std::max(0.0, vpObj.value(QStringLiteral("angleDeviationToleranceDeg")).toDouble(0.0));
+    h.validationPolicy.magnificationToleranceRel =
+        std::max(0.0, vpObj.value(QStringLiteral("magnificationToleranceRel")).toDouble(0.0));
+    h.validationPolicy.minTxOverlapPx = std::max(0.0, vpObj.value(QStringLiteral("minTxOverlapPx")).toDouble(0.0));
+    h.validationPolicy.minCorPeakGain = std::max(0.0, vpObj.value(QStringLiteral("minCorPeakGain")).toDouble(0.0));
+
+    // Verify SOD/SDD magnification consistency if declaredMagnification is provided
+    if (h.declaredMagnification > 0.0) {
+        const double geomMag = h.sddMm / h.sodMm;
+        const double relErr = std::abs(geomMag - h.declaredMagnification) / h.declaredMagnification;
+        const double tol = (h.validationPolicy.magnificationToleranceRel > 0.0)
+                               ? h.validationPolicy.magnificationToleranceRel
+                               : 0.01;
+        if (relErr > tol) {
+            if (error) {
+                *error = QStringLiteral("declaredMagnification (%1) disagrees with SDD/SOD (%2, relErr=%3 > %4)")
+                             .arg(h.declaredMagnification, 0, 'f', 4)
+                             .arg(geomMag, 0, 'f', 4)
+                             .arg(relErr, 0, 'f', 4)
+                             .arg(tol, 0, 'f', 4);
+            }
+            return false;
+        }
+    }
+
+    const QJsonObject rbObj = root.value(QStringLiteral("recipeBinding")).toObject();
+    h.recipeBinding.scanRecipeId = rbObj.value(QStringLiteral("scanRecipeId")).toString();
+    h.recipeBinding.reconRecipeId = rbObj.value(QStringLiteral("reconRecipeId")).toString();
+    h.recipeBinding.baseReconRecipeVersion = rbObj.value(QStringLiteral("reconRecipeVersion")).toInt(0);
 
     h.valid = true;
     header_ = std::move(h);
@@ -617,8 +655,10 @@ bool CommittedStreamProjectionSource::loadFrozenFlatField(std::vector<float> *ou
     if (!outFlat) return false;
     outFlat->clear();
     // Prevent duplicate flat-field normalization when gain correction already applied.
+    // Intensity scale (effectiveAirI0) for CorrectedCounts is checked separately via hasValidIntensityScale().
     if (header_.appliedCorrections.gainApplied ||
-        header_.intensityDomain == IntensityDomain::DarkFlatCorrected ||
+        header_.intensityDomain == IntensityDomain::CorrectedCounts ||
+        header_.intensityDomain == IntensityDomain::NormalizedTransmission ||
         header_.intensityDomain == IntensityDomain::LineIntegral) {
         return true;
     }
@@ -645,12 +685,16 @@ bool CommittedStreamProjectionSource::loadFrozenFlatField(std::vector<float> *ou
                                    outFlat,
                                    error);
     }
+    if (header_.calibrationScale.effectiveAirI0 > 0.0) {
+        outFlat->assign(nPix, static_cast<float>(header_.calibrationScale.effectiveAirI0));
+        return true;
+    }
     if (header_.darkFlat.fixedAirI0 > 0.0) {
         outFlat->assign(nPix, static_cast<float>(header_.darkFlat.fixedAirI0));
         return true;
     }
-    if (error) *error = QStringLiteral("No frozen flat field or fixedAirI0 configured in scan_session.json");
-    return false;
+    // Missing flat/I0 is handled as diagnosable WaitingForCalibrationScale by session open/step.
+    return true;
 }
 
 } // namespace ct::recon

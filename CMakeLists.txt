@@ -517,6 +517,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LeapIntegration.cmake)
 add_library(ct_recon STATIC
     src/processing/recon/ReconTypes.h
     src/processing/recon/ReconSessionTypes.h
+    src/processing/recon/ReconSessionHelpers.cpp
     src/processing/recon/ReconProjectionSource.h
     src/processing/recon/ReconProjectionSource.cpp
     src/processing/recon/ReconOfflineProjectionSource.cpp
@@ -537,8 +538,10 @@ add_library(ct_recon STATIC
     src/processing/recon/LeapIncrementalSession.h
     src/processing/recon/LeapIncrementalSession.cpp
     src/processing/recon/LeapIncrementalBatchKernel.cpp
+    src/processing/recon/LeapIncrementalStage2.cpp
     src/processing/recon/HelicalIncrementalSession.h
     src/processing/recon/HelicalIncrementalSession.cpp
+    src/processing/recon/HelicalIncrementalStage2.cpp
     src/processing/recon/LeapReconBatch.cpp
     src/processing/recon/LeapCorCalibrator.cpp
     src/processing/recon/ReconBatchQueue.h

@@ -8,6 +8,7 @@
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconScheduler.h"
+#include "processing/recon/ReconSessionTypes.h"
 
 #include <algorithm>
 #include <chrono>
@@ -25,37 +26,11 @@ namespace {
 void scoreSliceSharpnessAndTv(const std::vector<float> &pix, int w, int h,
                               double xMinMm, double yMinMm, double voxMm, double safeRadiusMm,
                               double *sharpOut, double *tvOut) {
-    if (w < 4 || h < 4 || static_cast<int>(pix.size()) < w * h) {
-        *sharpOut = 0.0;
-        *tvOut = 0.0;
-        return;
-    }
-    const int marginX = std::max(2, w / 10);
-    const int marginY = std::max(2, h / 10);
-    const double safeR2 = safeRadiusMm > 1.0 ? (safeRadiusMm * safeRadiusMm) : 1e18;
-    double sumGradSq = 0.0;
-    double sumTv = 0.0;
-    std::size_t cnt = 0;
-    for (int y = marginY; y < h - marginY; ++y) {
-        const double yMm = yMinMm + (static_cast<double>(y) + 0.5) * voxMm;
-        const float *r0 = pix.data() + static_cast<std::size_t>(y) * w;
-        const float *r1 = pix.data() + static_cast<std::size_t>(y + 1) * w;
-        for (int x = marginX; x < w - marginX; ++x) {
-            const double xMm = xMinMm + (static_cast<double>(x) + 0.5) * voxMm;
-            if (xMm * xMm + yMm * yMm > safeR2) continue;
-            const double gx = static_cast<double>(r0[x + 1]) - static_cast<double>(r0[x]);
-            const double gy = static_cast<double>(r1[x]) - static_cast<double>(r0[x]);
-            const double g2 = gx * gx + gy * gy;
-            sumGradSq += g2;
-            sumTv += std::sqrt(g2);
-            ++cnt;
-        }
-    }
-    // Divide by fixed total ROI area (not `cnt`) so shrinking safeRadius via bad COR
-    // cannot artificially inflate mean gradient energy!
-    const double denom = static_cast<double>(std::max(1, (w - 2 * marginX) * (h - 2 * marginY)));
-    *sharpOut = (cnt > 8) ? (sumGradSq / denom) : 0.0;
-    *tvOut = (cnt > 8) ? (sumTv / denom) : 0.0;
+    double rawGradSq = 0.0;
+    double rawTv = 0.0;
+    *sharpOut = computeScaleInvariantCorSharpness(
+        pix, w, h, xMinMm, yMinMm, voxMm, safeRadiusMm, &rawGradSq, &rawTv);
+    *tvOut = rawTv;
 }
 
 void buildThumbnail(const std::vector<float> &src, int w, int h,
@@ -245,10 +220,16 @@ CorSearchResult LeapReconBackend::calibrateCor(
         return res;
     }
 
-    // Stage 1: Coarse conjugate-ray initialization
+    // Stage 1: Coarse conjugate-ray initialization (shift around projected rotation axis when TX tau != 0)
     double centerInit = opts.manualCenterPx;
     if (opts.useProjectionCoarseInit) {
-        centerInit = estimateCoarseCorByConjugatePair(baseSlab, numAngles, subRows, effGeom.detCols, anglesD, centerInit);
+        const double tauMm = effGeom.txOffset.effectiveTauMm();
+        const double tauColShift = (effGeom.sodMm > 1e-6 && effGeom.pixelWidthMm > 1e-6)
+                                       ? ((effGeom.sddMm / effGeom.sodMm) * tauMm / effGeom.pixelWidthMm)
+                                       : 0.0;
+        const double bestAxis = estimateCoarseCorByConjugatePair(
+            baseSlab, numAngles, subRows, effGeom.detCols, anglesD, centerInit + tauColShift);
+        centerInit = bestAxis - tauColShift;
     }
     res.coarseProjCorPx = centerInit;
 

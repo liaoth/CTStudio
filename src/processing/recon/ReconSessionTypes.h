@@ -2,6 +2,7 @@
 
 #include "processing/recon/ReconTypes.h"
 
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -23,8 +24,9 @@ enum class PoseSource {
 
 enum class IntensityDomain {
     RawCounts = 0,
-    DarkFlatCorrected,
-    LineIntegral
+    CorrectedCounts,        // Dark+flat already applied on A/detector; scaled counts requiring effectiveAirI0
+    NormalizedTransmission, // Float transmission T in (0, 1]; directly -log(T) without scaling
+    LineIntegral            // Already -log(T) line integral; used directly
 };
 
 enum class ZReferenceConvention {
@@ -32,10 +34,25 @@ enum class ZReferenceConvention {
     Midpoint
 };
 
+enum class CorInitMode {
+    LockedManual = 0,
+    PendingAuto
+};
+
+enum class CorSolveStatus {
+    NotRequired = 0,
+    WaitingForCoverage,
+    SolvedLocked,
+    FailedLowConfidence
+};
+
 enum class SessionRunState {
     Idle = 0,
+    WaitingForCalibrationScale, // Diagnosable wait: CorrectedCounts missing effectiveAirI0
+    WaitingForCor,              // Diagnosable wait: PendingAuto COR awaiting earliest view coverage
     Active,
     Finalizing,
+    PendingRecompute,           // Full-scan Stage-2 artifact recompute pending; preview only, NOT publishable
     Completed,
     Aborted,
     Conflict,
@@ -55,6 +72,19 @@ struct AppliedCorrectionsFlags {
     bool operator!=(const AppliedCorrectionsFlags &o) const noexcept { return !(*this == o); }
 };
 
+struct CalibrationScaleSpec {
+    double effectiveAirI0 = 0.0; // Required > 0 for CorrectedCounts (never guessed from UInt16)
+    double zeroOffset = 0.0;     // Optional baseline offset before dividing by effectiveAirI0
+    QString scaleSource;         // e.g. "CalibrationGainTarget", "ExternalFlatReference"
+    QString scaleVersion;
+};
+
+struct RecipeBindingInfo {
+    QString scanRecipeId;
+    QString reconRecipeId;
+    int baseReconRecipeVersion = 0;
+};
+
 struct DetectorModeDescriptor {
     QString model;
     QString modeId;
@@ -62,11 +92,13 @@ struct DetectorModeDescriptor {
     int binY = 1;
     int rawWidth = 0;
     int rawHeight = 0;
-    double pixelWidthMm = 0.139;
+    double basePixelWidthMm = 0.0;  // Unbinned physical detector pitch (optional; checked vs pixelWidthMm if > 0)
+    double basePixelHeightMm = 0.0;
+    double pixelWidthMm = 0.139;    // Effective binned pitch = basePixelWidthMm * binX
     double pixelHeightMm = 0.139;
     double configuredFrameRateHz = 0.0;
 
-    // Post-readout DetectorImageMap (applied before writing committed projections)
+    // Post-readout DetectorImageMap (applied before writing committed cropped projections)
     int clockwiseDegrees = 0; // 0, 90, 180, 270
     bool flipX = false;
     bool flipY = false;
@@ -80,11 +112,10 @@ struct DetectorModeDescriptor {
     double opticalPrincipalPointRawY = 0.0;
     double principalPointOutputX = 0.0;
     double principalPointOutputY = 0.0;
+    CorInitMode corInitMode = CorInitMode::LockedManual;
     double corResidualPx = 0.0;
     double detectorTiltDeg = 0.0;
 
-    // Maps raw detector pixel-center coordinate (uRaw, vRaw) through clockwise rotation,
-    // flipX/flipY, and ROI crop into output projection pixel-center coordinate.
     void mapRawToOutput(double uRaw, double vRaw, double *outU, double *outV) const noexcept {
         const int turns = ((clockwiseDegrees / 90) % 4 + 4) % 4;
         const double rw = static_cast<double>(std::max(1, rawWidth) - 1);
@@ -94,20 +125,16 @@ struct DetectorModeDescriptor {
         double rotW = rw;
         double rotH = rh;
         if (turns == 1) {
-            const double nu = rh - vRaw;
-            const double nv = uRaw;
-            u = nu;
-            v = nv;
+            u = rh - vRaw;
+            v = uRaw;
             rotW = rh;
             rotH = rw;
         } else if (turns == 2) {
             u = rw - uRaw;
             v = rh - vRaw;
         } else if (turns == 3) {
-            const double nu = vRaw;
-            const double nv = rw - uRaw;
-            u = nu;
-            v = nv;
+            u = vRaw;
+            v = rw - uRaw;
             rotW = rh;
             rotH = rw;
         }
@@ -117,11 +144,29 @@ struct DetectorModeDescriptor {
         if (outV) *outV = v - static_cast<double>(roiY);
     }
 
-    // Verifies principalPointOutputPx matches DetectorImageMap(opticalPrincipalPointRawPx)
-    // so optical principal point and crop offset are never double-counted.
     bool validatePrincipalPointMapping(QString *error, double tolPx = 1e-3) const {
         if (rawWidth <= 0 || rawHeight <= 0 || roiW <= 0 || roiH <= 0) {
             if (error) *error = QStringLiteral("Invalid detector raw/ROI dimensions in scan_session.json");
+            return false;
+        }
+        if (basePixelWidthMm > 0.0 &&
+            std::abs(pixelWidthMm - basePixelWidthMm * static_cast<double>(binX)) > 1e-4) {
+            if (error) {
+                *error = QStringLiteral("pixelWidthMm (%1) != basePixelWidthMm (%2) * binX (%3)")
+                             .arg(pixelWidthMm, 0, 'f', 6)
+                             .arg(basePixelWidthMm, 0, 'f', 6)
+                             .arg(binX);
+            }
+            return false;
+        }
+        if (basePixelHeightMm > 0.0 &&
+            std::abs(pixelHeightMm - basePixelHeightMm * static_cast<double>(binY)) > 1e-4) {
+            if (error) {
+                *error = QStringLiteral("pixelHeightMm (%1) != basePixelHeightMm (%2) * binY (%3)")
+                             .arg(pixelHeightMm, 0, 'f', 6)
+                             .arg(basePixelHeightMm, 0, 'f', 6)
+                             .arg(binY);
+            }
             return false;
         }
         double expU = 0.0, expV = 0.0;
@@ -155,7 +200,6 @@ struct HelicalDualAxisPlan {
 
     double initialDzMinusSzMm() const noexcept { return dzOriginMm - szOriginMm; }
 
-    // Maps measured SZ coordinate to fixed object-space source Z (mm), locking origin to planned scan.
     double sourceZFromSzMm(double szMm, int plannedTotalFrames, int projsPerTurn) const noexcept {
         const double dir = (szToObjectZSign < 0) ? -1.0 : 1.0;
         const double zFromFirst = dir * (szMm - szOriginMm);
@@ -167,17 +211,6 @@ struct HelicalDualAxisPlan {
         const double travelDir = (helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
         return zFromFirst - 0.5 * travelDir * totalTravel;
     }
-
-    // Nominal source Z for 0-based view index k in the fixed global coordinate system.
-    double nominalSourceZForView(int viewIdx0Based, int plannedTotalFrames, int projsPerTurn) const noexcept {
-        const double dzPerFrame = plannedPitchMmPerTurn / static_cast<double>(std::max(1, projsPerTurn));
-        const double dirSign = (helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
-        if (zReferenceConvention == ZReferenceConvention::FirstFrame) {
-            return dirSign * dzPerFrame * static_cast<double>(viewIdx0Based);
-        }
-        const double kRef = 0.5 * static_cast<double>(std::max(1, plannedTotalFrames));
-        return dirSign * dzPerFrame * (static_cast<double>(viewIdx0Based) - kRef);
-    }
 };
 
 // All thresholds default to 0.0 (disabled until configured from field calibration or session JSON).
@@ -186,6 +219,9 @@ struct SessionValidationPolicy {
     double txDriftToleranceMm = 0.0;
     double szDzSyncToleranceMm = 0.0;
     double angleDeviationToleranceDeg = 0.0;
+    double magnificationToleranceRel = 0.0;
+    double minTxOverlapPx = 0.0;
+    double minCorPeakGain = 0.0;
 };
 
 struct SessionDarkFlatSpec {
@@ -221,12 +257,13 @@ struct ReconSessionHeader {
     QString geomCalibVersion;
     double sodMm = 0.0;
     double sddMm = 0.0;
+    double declaredMagnification = 0.0;
     TxOffsetConfig txOffset;
     PoseSource txPoseSource = PoseSource::Unknown;
     bool txPoseTrusted = false;
     DetectorModeDescriptor detector;
 
-    // Intensity & storage
+    // Intensity, calibration scale & storage
     IntensityDomain intensityDomain = IntensityDomain::RawCounts;
     QString pixelType = QStringLiteral("UInt16");
     QString storageContainer = QStringLiteral("raw");
@@ -234,12 +271,31 @@ struct ReconSessionHeader {
     int headerBytes = 0;
     int validBits = 16;
     AppliedCorrectionsFlags appliedCorrections;
+    CalibrationScaleSpec calibrationScale;
     SessionDarkFlatSpec darkFlat;
     SessionValidationPolicy validationPolicy;
+    RecipeBindingInfo recipeBinding;
 
-    // Builds base ReconGeometry (planned counts, optical principal point + COR residual, TX tau).
     ReconGeometry toBaseReconGeometry() const;
+    bool hasValidIntensityScale(QString *diagnosticReason = nullptr) const;
 };
+
+struct RoiValidReconCoverage {
+    bool valid = false;
+    bool rotationAxisInsideRoi = false;
+    double xyValidRadiusMm = 0.0;
+    double xyExtendedRadiusMm = 0.0;
+    double txOverlapMm = 0.0;
+    double txOverlapPx = 0.0;
+    double zValidMinMm = 0.0;
+    double zValidMaxMm = 0.0;
+    double helicalLeadInMarginMm = 0.0;
+    bool tamDanielssonTruncated = false;
+    int tamDanielssonMissingRows = 0;
+    QStringList warnings;
+};
+
+RoiValidReconCoverage computeRoiValidReconCoverage(const ReconSessionHeader &header);
 
 struct CommittedProjectionRecord {
     int schemaVersion = 1;
@@ -268,8 +324,6 @@ struct CommittedProjectionRecord {
         return poseSource == PoseSource::Measured && poseTrusted;
     }
 
-    // Strict duplicate equality check covering pose trust, source frames, aggregation version,
-    // and all data interpretation fields.
     bool matchesIdentically(const CommittedProjectionRecord &o) const noexcept {
         constexpr double kEps = 1e-6;
         return schemaVersion == o.schemaVersion &&
@@ -296,13 +350,12 @@ struct CommittedProjectionRecord {
     }
 };
 
-// Watermark owned strictly by IProjectionSource (Committed state ONLY; no Processed state).
 struct ProjectionSourceWatermark {
     int plannedCount = 0;
     int committedUniqueCount = 0;
-    int committedContiguousCount = 0; // Largest k >= 0 where 1..k are all committed
+    int committedContiguousCount = 0;
     int maxSeenIndex = 0;
-    QVector<int> missingIndices;      // Missing indices in [1..maxSeenIndex]
+    QVector<int> missingIndices;
     int untrustedPoseCount = 0;
     int outOfTolerancePoseCount = 0;
     bool hasConflict = false;
@@ -313,19 +366,29 @@ struct ProjectionSourceWatermark {
     QString finalManifestAbortReason;
 };
 
-// Progress owned strictly by each independent IIncrementalReconSession (decoupled from source).
+struct CorTaskRecord {
+    CorSolveStatus status = CorSolveStatus::NotRequired;
+    double solvedCorResidualPx = 0.0;
+    double confidence = 0.0;
+    int solvedAtContiguousView = 0;
+    QString note;
+};
+
 struct SessionProgress {
-    int processedUpToIndex = 0;            // 1-based highest projection committed to recon state
-    int reusableOfficialViewsCommitted = 0; // Views accumulated into official-quality resident volume during Active scan
+    int processedUpToIndex = 0;
+    int reusableOfficialViewsCommitted = 0;
     int completedSlabs = 0;
     int totalSlabs = 0;
-    int reusableOfficialSlabsCompleted = 0; // Helical Z-slabs completed to official quality during Active scan
+    int reusableOfficialSlabsCompleted = 0;
+    CorTaskRecord corRecord;
 };
 
 struct PendingWorkReport {
     bool requiresFullRecompute = false;
-    QVector<int> pendingSlabIndices; // Slabs not resident in memory during Active scan, to backfill in finalize
-    QStringList deferredArtifacts;   // Full-scan-only artifacts deferred to finalize (RAR/iBHC/MAR/auto-COR)
+    bool missingCalibrationScale = false;
+    bool waitingForAutoCor = false;
+    QVector<int> pendingSlabIndices;
+    QStringList deferredArtifacts;
     QStringList reasons;
 };
 
@@ -358,17 +421,19 @@ public:
     virtual bool loadFrozenDarkField(std::vector<float> *outDark, QString *error) const = 0;
     virtual bool loadFrozenFlatField(std::vector<float> *outFlat, QString *error) const = 0;
 
-    // Independently verifies session_final.json + scan_session.json hash + canonical deduplicated
-    // index digest + file byteLength/sha256 + completeness + pose trust (NEVER blindly trusts publishable).
     virtual FinalManifestVerification verifyFinalManifestIntegrity(bool verifyImageFilesSha256 = true) const = 0;
 };
 
 struct IncrementalSessionOptions {
-    ReconExportOptions exportOpts;
-    ArtifactPipelineOptions artifacts;
+    ReconExportOptions exportOpts; // Default bitDepth = OutputBitDepth::UInt16
+    ArtifactPipelineOptions artifacts; // Optional artifacts default ALL OFF
+    FdkFilterKernel filterKernel = FdkFilterKernel::RamLak;
     HardwareProfile hardwareProfile = HardwareProfile::Balanced;
-    std::uint64_t maxResidentVolumeBytesOverride = 0; // 0 = auto from HardwareSchedule; >0 for tests/low-VRAM cap
-    bool allowUnverifiedPreview = true;               // Permits preview slices when poses are untrusted (never publishable)
+    std::uint64_t maxResidentVolumeBytesOverride = 0;
+    bool allowUnverifiedPreview = true;
+    bool executeDeferredStage2InFinalize = true; // False -> returns PendingRecompute, publishable=false
+    double autoCorSearchRangePx = 4.0;
+    double autoCorFineStepPx = 0.25;
 };
 
 struct IncrementalStepResult {
@@ -384,7 +449,7 @@ struct IncrementalStepResult {
 
 struct IncrementalPreviewSlice {
     bool ok = false;
-    bool isFinalOfficial = false; // False during Active scan or when unverified/deferred artifacts pending
+    bool isFinalOfficial = false;
     double zMm = 0.0;
     int width = 0;
     int height = 0;
@@ -400,12 +465,15 @@ struct IncrementalFinalizeResult {
     bool publishable = false;
     bool reusedIncrementalWork = false;
     bool triggeredBackfillOrRecompute = false;
+    bool stage2Completed = false;
     SessionRunState state = SessionRunState::Idle;
     SessionProgress progress;
     PendingWorkReport pendingWork;
     QString outputDir;
     QString metadataJsonPath;
     int exportedSlices = 0;
+    float quantizationFloatMin = 0.0f;
+    float quantizationFloatMax = 1.0f;
     QString errorText;
 };
 
@@ -427,13 +495,46 @@ public:
     virtual PendingWorkReport pendingWork() const = 0;
 };
 
+// Serializable recon-only parameter writeback payload (B -> A communication layer).
+// Strictly excludes acquisition geometry, scan projection ROI, TX stage position, and historical snapshots.
+struct ReconRecipePatch {
+    QString sourceRunId;
+    QString scanRecipeId;
+    QString reconRecipeId;
+    int baseReconRecipeVersion = 0;
+    FdkFilterKernel filterKernel = FdkFilterKernel::RamLak;
+    ArtifactPipelineOptions artifacts;
+    OutputBitDepth outputBitDepth = OutputBitDepth::UInt16;
+    bool autoWindowMapping = true;
+    double manualWindowMin = 0.0;
+    double manualWindowMax = 0.0;
+};
+
+QJsonObject buildReconRecipePatchJson(const ReconRecipePatch &patch);
+bool validateReconRecipePatchJson(const QJsonObject &obj, QString *error = nullptr);
+
 QString poseSourceToString(PoseSource s);
 PoseSource poseSourceFromString(const QString &s);
 QString intensityDomainToString(IntensityDomain d);
 IntensityDomain intensityDomainFromString(const QString &s);
+QString corInitModeToString(CorInitMode m);
+CorInitMode corInitModeFromString(const QString &s);
+QString corSolveStatusToString(CorSolveStatus s);
 QString sessionRunStateToString(SessionRunState s);
 
-// Computes canonical deduplicated index SHA-256 matching recon_session_v1_protocol.md Section 5.
 QString computeCanonicalCommittedIndexSha256(const std::vector<CommittedProjectionRecord> &records);
+
+// Shared scale-invariant L2/L1 gradient sharpness metric (cnt * sum(|grad|^2) / sum(|grad|)^2)
+// used identically by online B-side auto-COR and offline COR calibration so Half-Fan / TX-offset
+// overlap amplitude shifts cannot bias COR peak selection.
+double computeScaleInvariantCorSharpness(const std::vector<float> &pixels,
+                                         int nx,
+                                         int ny,
+                                         double xMinMm,
+                                         double yMinMm,
+                                         double voxelWidthMm,
+                                         double safeRadiusMm,
+                                         double *rawGradSqOut = nullptr,
+                                         double *rawTvOut = nullptr);
 
 } // namespace ct::recon

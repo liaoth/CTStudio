@@ -314,3 +314,16 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
   - `CtReconTest.BatchQueueDiscoveryFourAngleRoiExpansionAndEndToEndWithFailureIsolation`：验证四角度叠加包络（`0°+180°` / `90°+270°`）自动外轮廓提取与 X/Y/Z 各外扩 +5% 无裁剪、高细节 COR Z 层自动选取、父目录自动发现与输出目录冲突去重，以及含损坏目录的多扫描批量队列端到端执行（最高精度 1× 亚像素 COR、实时中心切片预览回调、失败隔离、`batch_recon_summary.json` 原子写出与诊断快照）。
 - 扩展 **`CtVisual.HelicalReconStudioRendersCleanlyInDarkAndLight`**（`tests/visual/VisualRegressionTest.cpp`）：覆盖统一 CT 重建工作台在暗/浅双主题下切换 **锥束 CBCT**（含全部 5 个参数页签）、**螺旋 Helical** 模式与 **批量队列** 页签的真实渲染截图验收。
 - 保留 **`CtHelicalReconTest`**（10 项原生 Katsevich 螺旋重建与安全回归测试）10/10 零回归，并额外验证 Windows MSVC `LEAP_GPU=None`（CPU-only CI 配置）下 `CtReconTest` 全量编译通过。
+
+## 在线/离线统一重建会话与 TX `tau` 增量重建回归（2026-12-26，`feat/online-streaming-recon-tx-offset`，PR #21）
+
+- 在 `CtReconTest` 中新增 `tests/CtReconStreamingTest.cpp`（9 项 `CtReconStreaming.*` 用例，随默认 CTest 自动运行，零硬编码路径）：
+  - `SessionV1FixturesAndStrictIntegrityVerification`：校验 `tests/fixtures/recon_session_v1/{tx_offset_cbct_minimal,helical_minimal}` 协议解析、非法路径/越界/伪造 `publishable=true` 拦截与端到端哈希核验。
+  - `PartialJsonlOutOfOrderDedupConflictAndIndependentSessions`：验证 JSONL 末行半写安全忽略、乱序/补齐/重发去重、位姿/数据解释冲突拒绝，以及同目录双独立重建会话解耦进度。
+  - `OnlineVsOfflineCbctNonUniformSeamMultiTurnBatchSizesAndLowMemory`：验证非均匀角度、360° 闭合接缝、跨圈 540°、多种分批尺寸与显存受限多 Slab 延后补算的在线/离线数值等价。
+  - `TxOffsetPositiveNegativeZeroWithFlipCropAndDriftGuard`：覆盖 `tau = 0 / +10 / -10 mm`、水平翻转与 ROI 裁剪下主点/COR/TX 零重复计入及超差阻断。
+  - `HelicalIncrementalSlabSchedulingAdjacentFramesAndDualAxisSync`：验证螺旋固定全程坐标系按层段提前产出可复用正式切片、`kHi+1` 邻帧就绪约束及 `SZ/DZ` 双轴同步保护。
+  - `RestartReplayNoDoubleAccumulationCalibChangeAndAbort`：验证崩溃重启幂等重放不重复累加、标定版本变更冲突拒绝与扫描中止终态保护。
+  - `CorrectedCountsU16MatchesNormalizedFloatAndMissingScaleWaits`：验证 `CorrectedCounts` UInt16 显式 `effectiveAirI0` 与浮点 `NormalizedTransmission` 逐像素等价（禁止对校正计数直接 `-log` 或猜测 `I0`），缺失尺度进入 `WaitingForCalibrationScale` 可诊断等待态。
+  - `DeferredFullScanRarAndMarBlockPublishUntilStage2Completes`：验证启用全量 RAR / FS-MAR 等需全扫伪影时未跑 Stage-2 强制 `PendingRecompute` 且 `publishable=false`（零产出正式切片），执行真实 Stage-2 全量重算后产出可发布 `UInt16` 结果及量化映射，螺旋未支持 MAR 显式返回 `Unavailable`。
+  - `RoiCoveragePixelMagChecksBAutoCorWithTxCropAndRecipePatch`：验证 `basePixelWidthMm*binX` / `declaredMagnification` 失配拦截、ROI 有效覆盖与 TX 重叠/截断预警、B 端 `PendingAuto` 自动 COR 在非零 TX `tau=+10 mm` + ROI 裁剪 `(8,4)` 下精准收敛至植入残差且绝不修改 `scan_session.json`，以及 `ctstudio-recon-recipe-patch/v1` 序列化与非法篡改几何字段拒绝校验。

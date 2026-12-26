@@ -50,6 +50,8 @@ private:
 
     bool checkOrPersistRestartState(QString *error);
     bool writeStateFile(const QString &note) const;
+    bool trySolveAutoCorIfReady(int contiguousCount, const std::atomic<bool> *cancelFlag, QString *error);
+    bool computeStage2HelicalStripeCorrection(const std::atomic<bool> *cancelFlag, QString *error);
     bool reconstructSlab(HelicalSlabPlan &slab, const std::atomic<bool> *cancelFlag, QString *error);
     bool normalizeRawProjection(const std::vector<float> &raw,
                                 const AppliedCorrectionsFlags &recFlags,
@@ -66,6 +68,7 @@ private:
 
     std::vector<float> darkField_;
     std::vector<float> flatField_;
+    std::vector<float> stage2StripeDelta_; // Full-scan Stage-2 projection stripe correction (detRows * detCols)
     std::vector<HelicalSlabPlan> slabs_;
 
     int nx_ = 0;

@@ -146,7 +146,10 @@ bool executeLeapFbpConfigured(tomographicModels &tm,
                               QString *error) {
     float *activeProj = projBuf;
     std::vector<float> paddedProj;
-    if (geom.offsetScan && geom.effectiveAngularSpanDeg() >= 359.0) {
+    const double effSpan = geom.effectiveAngularSpanDeg();
+    const int nAng = std::max(2, tm.get_numAngles());
+    const double open360SpanEst = effSpan + effSpan / static_cast<double>(nAng - 1);
+    if (geom.offsetScan && (effSpan >= 359.0 || open360SpanEst >= 359.0)) {
         int newCols = 0;
         double newCenterCol = geom.uCorPx;
         if (prepareOffsetScanPaddedSlab(projBuf, tm.get_numAngles(), tm.get_numRows(), tm.get_numCols(),

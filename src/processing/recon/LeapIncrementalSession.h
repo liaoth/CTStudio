@@ -51,6 +51,8 @@ private:
     bool checkOrPersistRestartState(QString *error);
     bool writeStateFile(const QString &note) const;
     void evaluatePendingWork();
+    bool trySolveAutoCorIfReady(int contiguousCount, const std::atomic<bool> *cancelFlag, QString *error);
+    bool executeDeferredStage2Recompute(const std::atomic<bool> *cancelFlag, QString *error);
     bool accumulateViewBatchIntoSlabs(int firstIdx1Based,
                                       int lastIdx1Based,
                                       bool flushFinalEndpoint,

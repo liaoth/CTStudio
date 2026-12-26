@@ -81,22 +81,43 @@ bool LeapIncrementalReconSession::normalizeRawProjection(const std::vector<float
     outAtt->resize(n);
     if (header_.intensityDomain == IntensityDomain::LineIntegral) {
         std::memcpy(outAtt->data(), raw.data(), n * sizeof(float));
+    } else if (header_.intensityDomain == IntensityDomain::NormalizedTransmission) {
+        for (std::size_t i = 0; i < n; ++i) {
+            (*outAtt)[i] = -std::log(std::max(raw[i], 1e-6f));
+        }
+    } else if (header_.intensityDomain == IntensityDomain::CorrectedCounts ||
+               (header_.appliedCorrections.gainApplied || recFlags.gainApplied)) {
+        // Dark+flat already applied on acquisition/detector; scale counts by explicit effectiveAirI0
+        // without repeating dark/flat subtraction or guessing I0 from UInt16 range.
+        const double scaleD = (header_.calibrationScale.effectiveAirI0 > 0.0)
+                                  ? header_.calibrationScale.effectiveAirI0
+                                  : header_.darkFlat.fixedAirI0;
+        if (scaleD <= 0.0 || !std::isfinite(scaleD)) {
+            return false;
+        }
+        const float invScale = static_cast<float>(1.0 / scaleD);
+        const float zeroOff = static_cast<float>(header_.calibrationScale.zeroOffset);
+        for (std::size_t i = 0; i < n; ++i) {
+            const float ratio = (raw[i] - zeroOff) * invScale;
+            (*outAtt)[i] = -std::log(std::max(ratio, 1e-6f));
+        }
     } else {
         const bool applyDark = !header_.appliedCorrections.offsetApplied && !recFlags.offsetApplied &&
                                darkField_.size() == n;
         const bool applyFlat = !header_.appliedCorrections.gainApplied && !recFlags.gainApplied &&
-                               header_.intensityDomain == IntensityDomain::RawCounts &&
                                flatField_.size() == n;
+        const double fallbackScale = (header_.calibrationScale.effectiveAirI0 > 0.0)
+                                         ? header_.calibrationScale.effectiveAirI0
+                                         : header_.darkFlat.fixedAirI0;
+        if (!applyFlat && fallbackScale <= 0.0) {
+            return false;
+        }
         for (std::size_t i = 0; i < n; ++i) {
             const float d = applyDark ? darkField_[i] : 0.0f;
             const float num = raw[i] - d;
-            float ratio = num;
-            if (applyFlat) {
-                const float den = std::max(1.0f, flatField_[i] - d);
-                ratio = num / den;
-            }
-            const float clamped = std::max(ratio, 1e-6f);
-            (*outAtt)[i] = -std::log(clamped);
+            const float den = applyFlat ? std::max(1.0f, flatField_[i] - d)
+                                        : std::max(1.0f, static_cast<float>(fallbackScale) - d);
+            (*outAtt)[i] = -std::log(std::max(num / den, 1e-6f));
         }
     }
 

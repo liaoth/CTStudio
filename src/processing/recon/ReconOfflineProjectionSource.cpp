@@ -80,7 +80,8 @@ PoseSource poseSourceFromString(const QString &s) {
 
 QString intensityDomainToString(IntensityDomain d) {
     switch (d) {
-    case IntensityDomain::DarkFlatCorrected: return QStringLiteral("DarkFlatCorrected");
+    case IntensityDomain::CorrectedCounts: return QStringLiteral("CorrectedCounts");
+    case IntensityDomain::NormalizedTransmission: return QStringLiteral("NormalizedTransmission");
     case IntensityDomain::LineIntegral: return QStringLiteral("LineIntegral");
     case IntensityDomain::RawCounts:
     default: return QStringLiteral("RawCounts");
@@ -89,15 +90,21 @@ QString intensityDomainToString(IntensityDomain d) {
 
 IntensityDomain intensityDomainFromString(const QString &s) {
     const QString low = s.trimmed().toLower();
-    if (low == QStringLiteral("darkflatcorrected")) return IntensityDomain::DarkFlatCorrected;
+    if (low == QStringLiteral("correctedcounts") || low == QStringLiteral("darkflatcorrected")) {
+        return IntensityDomain::CorrectedCounts;
+    }
+    if (low == QStringLiteral("normalizedtransmission")) return IntensityDomain::NormalizedTransmission;
     if (low == QStringLiteral("lineintegral")) return IntensityDomain::LineIntegral;
     return IntensityDomain::RawCounts;
 }
 
 QString sessionRunStateToString(SessionRunState s) {
     switch (s) {
+    case SessionRunState::WaitingForCalibrationScale: return QStringLiteral("WaitingForCalibrationScale");
+    case SessionRunState::WaitingForCor: return QStringLiteral("WaitingForCor");
     case SessionRunState::Active: return QStringLiteral("Active");
     case SessionRunState::Finalizing: return QStringLiteral("Finalizing");
+    case SessionRunState::PendingRecompute: return QStringLiteral("PendingRecompute");
     case SessionRunState::Completed: return QStringLiteral("Completed");
     case SessionRunState::Aborted: return QStringLiteral("Aborted");
     case SessionRunState::Conflict: return QStringLiteral("Conflict");
