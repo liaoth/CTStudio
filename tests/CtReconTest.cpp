@@ -1343,6 +1343,22 @@ TEST(CtReconTest, IntuitiveBhcAutoEstimateDualMaterialAndMetalArtifactReduction)
     EXPECT_GT(autoRes.bestStrengthPct, 20.0);
     EXPECT_LT(autoRes.cuppingAfter, autoRes.cuppingBefore * 0.55);
 
+    // 2b) Guard estimateAutoMetalThreshold against inverted clamp bounds (MSVC Debug assert regression)
+    {
+        std::vector<float> weakTail(1000, 1.0f);
+        weakTail.back() = 2.7f; // matrixRef=1.5 -> lo=2.475 > hi=2.295; must fall back cleanly
+        float threshWeak = 0.0f;
+        EXPECT_FALSE(estimateAutoMetalThreshold(weakTail, &threshWeak));
+        EXPECT_NEAR(threshWeak, 3.0f, 1e-4f);
+
+        std::vector<float> strongTail(1000, 1.0f);
+        strongTail.back() = 6.0f; // matrixRef=1.5 -> lo=2.475 < hi=5.10; strong metallic peak preserved
+        float threshStrong = 0.0f;
+        EXPECT_TRUE(estimateAutoMetalThreshold(strongTail, &threshStrong));
+        EXPECT_GT(threshStrong, 2.475f);
+        EXPECT_LT(threshStrong, 5.10f);
+    }
+
     // 3) Dual-Material Iterative iBHC + FS-MAR & NMAR on a high-density metallic insert phantom
     std::vector<float> metalVol = uniCyl;
     for (int iz = 0; iz < cylPh.nz; ++iz) {

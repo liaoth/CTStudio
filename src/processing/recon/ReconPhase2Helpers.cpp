@@ -185,13 +185,15 @@ bool estimateAutoMetalThreshold(const std::vector<float> &vol, float *outThresho
 
     // A metallic/high-density insert stands out significantly above the bulk matrix (p50..p90).
     const float matrixRef = std::max(p90, p50 * 1.5f);
-    if (p999 <= matrixRef * 1.75f) {
-        // Fallback conservative threshold when no strong metallic tail exists
+    const float loBound = matrixRef * 1.65f;
+    const float hiBound = p999 * 0.85f;
+    if (p999 <= matrixRef * 1.75f || loBound >= hiBound) {
+        // Fallback conservative threshold when no strong metallic tail exists or clamp bounds invert
         *outThreshold = std::max(matrixRef * 2.0f, p995 * 1.15f);
         return false;
     }
     // Midpoint between bulk matrix upper envelope and metallic core plateau
-    const float thresh = std::clamp(0.45f * matrixRef + 0.55f * p999, matrixRef * 1.65f, p999 * 0.85f);
+    const float thresh = std::clamp(0.45f * matrixRef + 0.55f * p999, loBound, hiBound);
     *outThreshold = thresh;
     return true;
 }
