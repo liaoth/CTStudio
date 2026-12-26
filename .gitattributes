@@ -1,0 +1,2 @@
+# Preserve exact LF bytes on SHA-256-verified protocol test fixtures across Windows/Linux checkouts
+tests/fixtures/recon_session_v1/** -text

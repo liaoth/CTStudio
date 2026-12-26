@@ -1,0 +1,104 @@
+{
+  "schema": "ctstudio-recon-session/v1",
+  "schemaVersion": 1,
+  "runId": "fixture_tx_offset_cbct_001",
+  "scanKind": "TxOffsetCBCT",
+  "coordinateSystem": {
+    "handedness": "RightHanded",
+    "lengthUnit": "mm",
+    "angleUnit": "deg",
+    "detectorOrigin": "TopLeftPixelCenter",
+    "uAxis": "+ColRight",
+    "vAxis": "+RowDown",
+    "zAxis": "+Upward"
+  },
+  "plannedTrajectory": {
+    "plannedProjectionCount": 4,
+    "projsPerTurn": 4,
+    "plannedStartAngleDeg": 0.0,
+    "plannedAngularSpanDeg": 360.0,
+    "rotationDir": "CW",
+    "angleZeroRef": "TR_Home_0deg",
+    "helical": {
+      "enabled": false,
+      "plannedPitchMmPerTurn": 0.0,
+      "plannedTurns": 0.0,
+      "helicalDir": "Upward",
+      "zReferenceConvention": "FirstFrame",
+      "szOriginMm": 100.0,
+      "dzOriginMm": 100.0,
+      "szToObjectZSign": 1
+    }
+  },
+  "geometry": {
+    "geomCalibVersion": "fixture-geom-v1",
+    "sodMm": 240.0,
+    "sddMm": 900.0,
+    "tx": {
+      "txCenterMm": 120.0,
+      "txActualMm": 145.0,
+      "txMechanicalOffsetMm": 25.0,
+      "txSignToDetectorU": 1,
+      "txSignAppliedInOutputCoords": false,
+      "txPoseSource": "Measured",
+      "txPoseTrusted": true
+    },
+    "detector": {
+      "model": "Varex4343HE",
+      "modeId": "Mode2_2x2_Example",
+      "binX": 2,
+      "binY": 2,
+      "rawWidth": 16,
+      "rawHeight": 16,
+      "pixelWidthMm": 0.278,
+      "pixelHeightMm": 0.278,
+      "configuredFrameRateHz": 15.0,
+      "clockwiseDegrees": 0,
+      "flipX": false,
+      "flipY": false,
+      "roi": [
+        4,
+        4,
+        8,
+        8
+      ],
+      "opticalPrincipalPointRawPx": [
+        7.5,
+        7.5
+      ],
+      "principalPointOutputPx": [
+        3.5,
+        3.5
+      ],
+      "corResidualPx": 0.15,
+      "detectorTiltDeg": 0.0
+    }
+  },
+  "intensity": {
+    "domain": "RawCounts",
+    "pixelType": "UInt16",
+    "storageContainer": "raw",
+    "endianness": "Little",
+    "headerBytes": 0,
+    "validBits": 16,
+    "appliedCorrections": {
+      "offsetApplied": false,
+      "gainApplied": false,
+      "defectMapApplied": true
+    },
+    "darkFlat": {
+      "calibVersion": "fixture-df-v1",
+      "darkPath": "Calibration/dark.raw",
+      "darkSha256": "7988c18ef5b7527fcf84921de8aaea8285e76c4ad48ae031210e1ba8de571e74",
+      "flatPath": "Calibration/flat.raw",
+      "flatSha256": "c5e3974ea7949c9595cc0765e764ef73bb59ed8405352cfc250fd357a6e6fb79",
+      "fixedDarkLevel": 0.0,
+      "fixedAirI0": 0.0
+    }
+  },
+  "validationPolicy": {
+    "txDriftToleranceMm": 0.05,
+    "szDzSyncToleranceMm": 0.0,
+    "angleDeviationToleranceDeg": 0.0
+  }
+}

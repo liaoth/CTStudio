@@ -399,6 +399,9 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
     geom.vCenterPx = 0.5 * static_cast<double>(std::max(1, geom.detRows) - 1);
 
     bool hasHelicalPitch = false;
+    bool hasPcaLaminography = false;
+    bool hasPcaRoi = false;
+    ReconRoiBox pcaRoi;
     if (out.format == ProjectionFormat::RvctFloat32 && !out.framePaths.isEmpty()) {
         out.hasMetadataFile |= parseRvctHeaderModality(out.framePaths.first(), &geom, &hasHelicalPitch);
     }
@@ -417,6 +420,14 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
         }
         if (QFileInfo::exists(d.filePath(QStringLiteral("config.tsk")))) {
             out.hasMetadataFile |= parseConfigTsk(d.filePath(QStringLiteral("config.tsk")), &geom, &out.metadataSourceSummary);
+        }
+        if (!hasPcaLaminography) {
+            const QStringList pcas = d.entryList({QStringLiteral("*.pca")}, QDir::Files, QDir::Name);
+            if (!pcas.isEmpty() && parsePhoenixPcaGeometry(d.filePath(pcas.first()), &geom, &pcaRoi,
+                                                           &hasPcaLaminography, &out.metadataSourceSummary)) {
+                out.hasMetadataFile = true;
+                hasPcaRoi = hasPcaLaminography;
+            }
         }
         const QString csvPath = d.filePath(QStringLiteral("angles.csv"));
         if (geom.anglesDeg.empty() && QFileInfo::exists(csvPath)) {
@@ -450,7 +461,7 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
         geom.voxelHeightMm = geom.voxelWidthMm;
     }
 
-    if (!geom.modularPoses.empty()) {
+    if (!geom.modularPoses.empty() || hasPcaLaminography) {
         out.inferredModality = ReconModality::Laminography;
     } else if (hasHelicalPitch) {
         out.inferredModality = ReconModality::Helical;
@@ -468,6 +479,8 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
 
     if (out.inferredModality == ReconModality::Helical) {
         out.suggestedRoi = ReconRoiBox::fromHelicalRoi(base.suggestedRoi);
+    } else if (hasPcaRoi) {
+        out.suggestedRoi = pcaRoi;
     } else {
         const double mag = std::max(1e-6, geom.magnification());
         const double halfXY = 0.45 * static_cast<double>(geom.detCols) * geom.pixelWidthMm / mag;
@@ -748,41 +761,32 @@ OrthogonalScoutResult buildCbctOrthogonalScouts(const ReconDatasetInfo &info,
                                          geom.darkFlat.airBorderWidthPx, att.data());
 
         dst->assign(static_cast<std::size_t>(targetW) * targetH, 0.0f);
-        const double corCol = mirrorHoriz
-                                  ? (static_cast<double>(geom.detCols - 1) - geom.uCorPx)
-                                  : geom.uCorPx;
+        const double corCol = mirrorHoriz ? (static_cast<double>(geom.detCols - 1) - geom.uCorPx) : geom.uCorPx;
         const double scaleR = static_cast<double>(geom.detRows) / static_cast<double>(targetH);
         const double maxCol = static_cast<double>(std::max(0, geom.detCols - 1));
         for (int r = 0; r < targetH; ++r) {
-            // Canvas row 0 is +Z (top); in att, row 0 is bottom (-Z) when verticalFlip put top at detRows-1.
             const int srcR = std::clamp(geom.detRows - 1 - static_cast<int>(r * scaleR), 0, geom.detRows - 1);
             const float *srcRow = att.data() + static_cast<std::size_t>(srcR) * geom.detCols;
             float *dstRow = dst->data() + static_cast<std::size_t>(r) * targetW;
             for (int c = 0; c < targetW; ++c) {
-                const double uIsoMm = res.uMinMm + (static_cast<double>(c) + 0.5) * res.mmPerPxU;
-                const double colF = uIsoMm * mag / std::max(1e-6, geom.pixelWidthMm) + corCol;
+                const double colF = (res.uMinMm + (static_cast<double>(c) + 0.5) * res.mmPerPxU) *
+                                        mag / std::max(1e-6, geom.pixelWidthMm) + corCol;
                 if (colF < 0.0 || colF > maxCol) continue;
                 const double rawColF = mirrorHoriz ? (maxCol - colF) : colF;
-                if (geom.detCols < 2) {
-                    dstRow[c] = srcRow[0];
-                } else {
-                    const int c0 = std::clamp(static_cast<int>(std::floor(rawColF)), 0, geom.detCols - 2);
-                    const float cf = static_cast<float>(std::clamp(rawColF - c0, 0.0, 1.0));
-                    dstRow[c] = srcRow[c0] * (1.0f - cf) + srcRow[c0 + 1] * cf;
-                }
+                if (geom.detCols < 2) { dstRow[c] = srcRow[0]; continue; }
+                const int c0 = std::clamp(static_cast<int>(std::floor(rawColF)), 0, geom.detCols - 2);
+                const float cf = static_cast<float>(std::clamp(rawColF - c0, 0.0, 1.0));
+                dstRow[c] = srcRow[c0] * (1.0f - cf) + srcRow[c0 + 1] * cf;
             }
         }
         return true;
     };
 
-    if (!sampleView(idx0, false, &res.front0Deg) ||
-        !sampleView(idx180, true, &res.back180Deg) ||
-        !sampleView(idx90, true, &res.side90Deg) ||
-        !sampleView(idx270, false, &res.side270Deg)) {
+    if (!sampleView(idx0, false, &res.front0Deg) || !sampleView(idx180, true, &res.back180Deg) ||
+        !sampleView(idx90, true, &res.side90Deg) || !sampleView(idx270, false, &res.side270Deg)) {
         if (res.errorText.isEmpty()) res.errorText = QStringLiteral("Canceled");
         return res;
     }
-
     res.ok = true;
     return res;
 }

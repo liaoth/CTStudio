@@ -324,9 +324,10 @@ bool prepareOffsetScanPaddedSlab(const float *srcProj,
         return false;
     }
 
+    const double tau = geom.txOffset.effectiveTauMm();
     auto colToSignedRayMm = [&](double col) {
         const double u = (col - geom.uCorPx) * geom.pixelWidthMm / geom.sddMm;
-        return geom.sodMm * u / std::sqrt(1.0 + u * u);
+        return (geom.sodMm * u - tau) / std::sqrt(1.0 + u * u);
     };
     const double sMin = colToSignedRayMm(0.0);
     const double sMax = colToSignedRayMm(static_cast<double>(detCols - 1));
@@ -339,8 +340,9 @@ bool prepareOffsetScanPaddedSlab(const float *srcProj,
 
     const bool padOnLeft = (absMin < absMax);
     const double delta = std::min(absMin, absMax);
-    const double leftCols = geom.uCorPx;
-    const double rightCols = static_cast<double>(detCols - 1) - geom.uCorPx;
+    const double axisCol = geom.uCorPx + (geom.sddMm / geom.sodMm) * tau / geom.pixelWidthMm;
+    const double leftCols = axisCol;
+    const double rightCols = static_cast<double>(detCols - 1) - axisCol;
     const int nAdd = padOnLeft ? std::max(0, static_cast<int>(std::ceil(rightCols - leftCols)))
                                : std::max(0, static_cast<int>(std::ceil(leftCols - rightCols)));
     if (nAdd <= 0) return false;

@@ -294,9 +294,14 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                                            : QStringLiteral("LEAP CPU");
     out.backendUsed = resolvedBackend;
 
-    const int nx = roi.nx(geom.voxelWidthMm);
-    const int ny = roi.ny(geom.voxelWidthMm);
-    const int totalNz = roi.nz(geom.voxelHeightMm);
+    ReconGeometry effGeom = geom;
+    if (effGeom.modality == ReconModality::Laminography) {
+        // LEAP non-axially-aligned modular beam enforces cubic voxels; keep Z grid consistent.
+        effGeom.voxelHeightMm = effGeom.voxelWidthMm;
+    }
+    const int nx = roi.nx(effGeom.voxelWidthMm);
+    const int ny = roi.ny(effGeom.voxelWidthMm);
+    const int totalNz = roi.nz(effGeom.voxelHeightMm);
     out.totalSlices = totalNz;
 
     // Resume safety: verify compatibility BEFORE creating or touching recon_metadata.json!
@@ -354,9 +359,8 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     }
 
     const int numAngles = isSinogram2D
-                              ? std::max(2, geom.totalFrames)
-                              : std::min(geom.totalFrames, static_cast<int>(info.framePaths.size()));
-    ReconGeometry effGeom = geom;
+                              ? std::max(2, effGeom.totalFrames)
+                              : std::min(effGeom.totalFrames, static_cast<int>(info.framePaths.size()));
     effGeom.totalFrames = numAngles;
     if (isSinogram2D) {
         effGeom.detRows = 1;
@@ -368,7 +372,9 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     std::vector<int> allViews(static_cast<std::size_t>(numAngles));
     for (int i = 0; i < numAngles; ++i) allViews[static_cast<std::size_t>(i)] = i;
 
-    const int slabStep = std::max(1, sched.slabNz);
+    const bool isClFullVolIter =
+        (effGeom.modality == ReconModality::Laminography && effGeom.clAlgorithm == ClReconAlgorithm::OsSartTv);
+    const int slabStep = isClFullVolIter ? totalNz : std::max(1, sched.slabNz);
     const int totalSlabs = (totalNz + slabStep - 1) / slabStep;
     const float *darkPtr = darkField.empty() ? nullptr : darkField.data();
     const QString outDirCopy = exportOpts.outputDir;
@@ -425,7 +431,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                 continue;
             }
 
-            const double slabCenterZ = roi.zMinMm + (static_cast<double>(zStart) + 0.5 * slabNz) * geom.voxelHeightMm;
+            const double slabCenterZ = roi.zMinMm + (static_cast<double>(zStart) + 0.5 * slabNz) * effGeom.voxelHeightMm;
             int rowsNeeded[2] = {0, std::max(0, effGeom.detRows - 1)};
             if (!isSinogram2D && effGeom.modality != ReconModality::Laminography) {
                 tomographicModels probeTm;

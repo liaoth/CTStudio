@@ -109,6 +109,12 @@ QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
     addDbl(geom.detectorTiltDeg);
     addDbl(geom.detectorOffsetMm);
     addInt(geom.offsetScan ? 1 : 0);
+    addInt(geom.txOffset.enabled ? 1 : 0);
+    addDbl(geom.txOffset.txCenterMm);
+    addDbl(geom.txOffset.txActualMm);
+    addInt(geom.txOffset.txSignToDetectorU);
+    addInt(geom.txOffset.txSignAppliedInOutputCoords ? 1 : 0);
+    addInt(geom.txOffset.detectorFlipX ? 1 : 0);
     addInt(static_cast<int>(geom.shortScanMode));
     addInt(static_cast<int>(geom.filterKernel));
     addInt(static_cast<int>(geom.projectorModel));
@@ -323,6 +329,8 @@ bool writeUnifiedReconMetadataJson(const QString &path,
     root.insert(QStringLiteral("vCenterPx"), geom.vCenterPx);
     root.insert(QStringLiteral("detectorTiltDeg"), geom.detectorTiltDeg);
     root.insert(QStringLiteral("offsetScan"), geom.offsetScan);
+    root.insert(QStringLiteral("txOffsetEnabled"), geom.txOffset.enabled);
+    root.insert(QStringLiteral("txEffectiveTauMm"), geom.txOffset.effectiveTauMm());
     root.insert(QStringLiteral("bitDepth"), exportOpts.bitDepth == OutputBitDepth::UInt16 ? 16 : 32);
     root.insert(QStringLiteral("floatMin"), static_cast<double>(usedFloatMin));
     root.insert(QStringLiteral("floatMax"), static_cast<double>(usedFloatMax));

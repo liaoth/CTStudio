@@ -187,6 +187,26 @@ struct ModularViewPose {
     float vVecMm[3] = {0.0f, 0.0f, 1.0f};
 };
 
+// Object-side lateral translation of TR rotation stage + workpiece (TX axis), with DX fixed.
+// Distinct from legacy detectorOffsetMm (DX lateral shift): maps directly to LEAP cone-beam `tau`
+// with direction/flip applied exactly once.
+struct TxOffsetConfig {
+    bool enabled = false;
+    double txCenterMm = 0.0;                  // Mechanical TX coordinate when TR axis lies on optical axis
+    double txActualMm = 0.0;                  // Measured mechanical TX coordinate during scan
+    int txSignToDetectorU = 1;                // +1 or -1: sign mapping +DeltaTX -> detector +u (in raw coords unless flag below is true)
+    bool txSignAppliedInOutputCoords = false; // If true, txSignToDetectorU already accounts for post-DetectorImageMap flipX
+    bool detectorFlipX = false;               // Whether image horizontal flip was applied after raw detector readout
+
+    double mechanicalOffsetMm() const noexcept { return txActualMm - txCenterMm; }
+    double effectiveTauMm() const noexcept {
+        if (!enabled) return 0.0;
+        const int sgn = (txSignToDetectorU < 0) ? -1 : 1;
+        const int flipSgn = (!txSignAppliedInOutputCoords && detectorFlipX) ? -1 : 1;
+        return static_cast<double>(sgn * flipSgn) * (txActualMm - txCenterMm);
+    }
+};
+
 struct ReconGeometry {
     ReconModality modality = ReconModality::ConeBeam;
     double sodMm = 500.0;
@@ -200,11 +220,12 @@ struct ReconGeometry {
     int totalFrames = 360;
 
     // Principal point / COR & alignment
-    double uCorPx = 511.5;        // Horizontal center column (px)
+    double uCorPx = 511.5;        // Horizontal center column = optical principal u + corResidualPx (NEVER includes TX shift)
     double vCenterPx = 511.5;     // Vertical principal row (px)
     double detectorTiltDeg = 0.0; // In-plane detector rotation (deg)
-    double detectorOffsetMm = 0.0;
-    bool offsetScan = false; // Half-Fan offset detector smooth weighting
+    double detectorOffsetMm = 0.0; // Legacy DX detector shift (do NOT use for TX stage offset)
+    bool offsetScan = false;      // Offset-scan (Half-Fan / TX-offset) smooth redundancy weighting
+    TxOffsetConfig txOffset;      // Object-side TX rotation-axis shift -> LEAP `tau`
 
     // CBCT FDK & projection options
     ShortScanMode shortScanMode = ShortScanMode::Auto;

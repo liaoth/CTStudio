@@ -431,9 +431,10 @@ DatasetScanInfo scanProjectionDataset(const QString &directory, bool forceRawBin
     p.airFrameEnd = std::max(0, p.totalFrames - 1);
     p.airFrameStart = std::max(0, p.airFrameEnd - 4);
 
-    // Suggest safe default ROI covering full PI-interval & ~92% detector width at isocenter
+    // Suggest safe default ROI covering full PI-interval & ~96% detector width at isocenter
+    // (no hardcoded mm cap so large detectors like 2173+ cols never clip off-center parts).
     const double detWidthIsoMm = static_cast<double>(p.detCols) * p.voxelSizeMm;
-    const double halfFov = std::min(34.0, 0.46 * detWidthIsoMm);
+    const double halfFov = 0.48 * detWidthIsoMm;
     const double halfFanRad = std::asin(std::clamp(halfFov / std::max(1.0, p.sodMm), 0.0, 0.95));
     const double piMarginFrames = (0.5 * 3.14159265358979323846 + halfFanRad) /
                                   (2.0 * 3.14159265358979323846) * static_cast<double>(p.projsPerTurn) + 20.0;

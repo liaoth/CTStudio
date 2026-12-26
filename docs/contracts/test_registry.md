@@ -1,5 +1,16 @@
 # 测试登记
 
+## 2026-12-26 在线增量重建会话、TX `tau` 偏置与螺旋按层段调度（`feat/online-streaming-recon-tx-offset`）
+
+- 在 `CtReconTest` 中新增 `tests/CtReconStreamingTest.cpp`（6 项端到端与容错测试，`CtRecon` 总计 22 项，离线 21/21 通过 + 1 项可选实机数据跳过），覆盖：
+  - `SessionV1FixturesAndStrictIntegrityVerification`：加载两套仓库夹具，验证 4343HE 多模式、防重复暗平场、光学主点/裁剪/COR 残差不重复计入（失配硬拒绝）、TX `flipX` 方向单次应用与独立加密摘要核验；
+  - `PartialJsonlOutOfOrderDedupConflictAndIndependentSessions`：验证乱序缺号补齐、重传幂等去重、JSONL 末行半写容错、同投影源上双独立会话 `Processed` 进度隔离、以及同号改 `poseTrusted` 触发 `Conflict`；
+  - `OnlineVsOfflineCbctNonUniformSeamMultiTurnBatchSizesAndLowMemory`：验证非均匀实测角度、360° 闭合接缝、540° 跨圈、不同分批大小（11/13/17）与显存受限 Slab 延后补算下，扫描未结束前已有可复用正式累加计算量，且在线 vs 离线相对 L2 `< 1e-4`、相关系数 `> 0.999999`；
+  - `TxOffsetPositiveNegativeZeroWithFlipCropAndDriftGuard`：验证 TX 零偏/正偏/负偏 + `flipX` + 裁剪 + COR 残差下 LEAP `tau` 重建精度与在线/离线一致；
+  - `HelicalIncrementalSlabSchedulingAdjacentFramesAndDualAxisSync`：验证螺旋固定全程 Z 坐标、`dz - sz` 初始差保留、`kHi + 1` 邻帧就绪按层段在线重建（在线 vs 离线相对 L2 `< 1e-6`）及双轴超差阻断发布；
+  - `RestartReplayNoDoubleAccumulationCalibChangeAndAbort`：验证崩溃重启后安全重放零重复累加、`geomCalibVersion` 变更硬拒绝与 `Aborted` 禁止发布正式结果。
+- `CtHelicalReconTest` 10 项（9 通过 + 1 实机跳过）零回归；`tools/check-repository.py`（779 文件 / 261 SVG）与 `git diff --check` 0 报错。
+
 ## 2026-12-26 统一 CT 重建架构（一期 CBCT + 批量队列 + 二期 Fan-Beam / CL / BHC+iBHC / FS-MAR+NMAR）
 
 - Release 全量构建（MSVC 14.44 + Qt 6.10.2 + ITK 5.4.4 + CUDA 12.4.1 + LLNL/LEAP CUDA，零报错）通过。
@@ -303,3 +314,22 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
   - `CtReconTest.BatchQueueDiscoveryFourAngleRoiExpansionAndEndToEndWithFailureIsolation`：验证四角度叠加包络（`0°+180°` / `90°+270°`）自动外轮廓提取与 X/Y/Z 各外扩 +5% 无裁剪、高细节 COR Z 层自动选取、父目录自动发现与输出目录冲突去重，以及含损坏目录的多扫描批量队列端到端执行（最高精度 1× 亚像素 COR、实时中心切片预览回调、失败隔离、`batch_recon_summary.json` 原子写出与诊断快照）。
 - 扩展 **`CtVisual.HelicalReconStudioRendersCleanlyInDarkAndLight`**（`tests/visual/VisualRegressionTest.cpp`）：覆盖统一 CT 重建工作台在暗/浅双主题下切换 **锥束 CBCT**（含全部 5 个参数页签）、**螺旋 Helical** 模式与 **批量队列** 页签的真实渲染截图验收。
 - 保留 **`CtHelicalReconTest`**（10 项原生 Katsevich 螺旋重建与安全回归测试）10/10 零回归，并额外验证 Windows MSVC `LEAP_GPU=None`（CPU-only CI 配置）下 `CtReconTest` 全量编译通过。
+
+## 在线/离线统一重建会话与 TX `tau` 增量重建回归（2026-12-26，`feat/online-streaming-recon-tx-offset`，PR #21）
+
+- 在 `CtReconTest` 中新增 `tests/CtReconStreamingTest.cpp`（9 项 `CtReconStreaming.*` 用例，随默认 CTest 自动运行，零硬编码路径）：
+  - `SessionV1FixturesAndStrictIntegrityVerification`：校验 `tests/fixtures/recon_session_v1/{tx_offset_cbct_minimal,helical_minimal}` 协议解析、非法路径/越界/伪造 `publishable=true` 拦截与端到端哈希核验。
+  - `PartialJsonlOutOfOrderDedupConflictAndIndependentSessions`：验证 JSONL 末行半写安全忽略、乱序/补齐/重发去重、位姿/数据解释冲突拒绝，以及同目录双独立重建会话解耦进度。
+  - `OnlineVsOfflineCbctNonUniformSeamMultiTurnBatchSizesAndLowMemory`：验证非均匀角度、360° 闭合接缝、跨圈 540°、多种分批尺寸与显存受限多 Slab 延后补算的在线/离线数值等价。
+  - `TxOffsetPositiveNegativeZeroWithFlipCropAndDriftGuard`：覆盖 `tau = 0 / +10 / -10 mm`、水平翻转与 ROI 裁剪下主点/COR/TX 零重复计入及超差阻断。
+  - `HelicalIncrementalSlabSchedulingAdjacentFramesAndDualAxisSync`：验证螺旋固定全程坐标系按层段提前产出可复用正式切片、`kHi+1` 邻帧就绪约束及 `SZ/DZ` 双轴同步保护。
+  - `RestartReplayNoDoubleAccumulationCalibChangeAndAbort`：验证崩溃重启幂等重放不重复累加、标定版本变更冲突拒绝与扫描中止终态保护。
+  - `CorrectedCountsU16MatchesNormalizedFloatAndMissingScaleWaits`：验证 `CorrectedCounts` UInt16 显式 `effectiveAirI0` 与浮点 `NormalizedTransmission` 逐像素等价（禁止对校正计数直接 `-log` 或猜测 `I0`），缺失尺度进入 `WaitingForCalibrationScale` 可诊断等待态。
+  - `DeferredFullScanRarAndMarBlockPublishUntilStage2Completes`：验证启用全量 RAR / FS-MAR 等需全扫伪影时未跑 Stage-2 强制 `PendingRecompute` 且 `publishable=false`（零产出正式切片），执行真实 Stage-2 全量重算后产出可发布 `UInt16` 结果及量化映射，螺旋未支持 MAR 显式返回 `Unavailable`。
+  - `RoiCoveragePixelMagChecksBAutoCorWithTxCropAndRecipePatch`：验证 `basePixelWidthMm*binX` / `declaredMagnification` 失配拦截、ROI 有效覆盖与 TX 重叠/截断预警、B 端 `PendingAuto` 自动 COR 在非零 TX `tau=+10 mm` + ROI 裁剪 `(8,4)` 下精准收敛至植入残差且绝不修改 `scan_session.json`，以及 `ctstudio-recon-recipe-patch/v1` 序列化与非法篡改几何字段拒绝校验。
+  - `AutoCorRejectsUnderRotatedGapDuplicateAndRecoversFromLowConfidence`：验证实测展开角/方向/采样间隔覆盖门禁（拒绝 TX 帧数齐但仅转 270°、中间大缺角与异常重复角），以及圆周 CBCT 首轮低置信度 `FailedLowConfidence` 在后续有效投影补齐后自动重新求解并恢复锁定发布。
+  - `AutoCorAndStage2MemoryPrecheckProbeRowAndSlabBounds`：验证自动 COR 探针行裁剪与 Stage-2 RAR 按 Z-Slab 局部行读取在小于全幅投影栈内存预算下正常运行，以及受限内存下自动 COR / Stage-2 RAR / 体数据 FS-MAR 均进入可诊断 `MemoryInsufficient` 态、保留已归档投影且禁止发布正式结果。
+  - `ProvisionalPreviewHistoricalMatchRoiChangeMismatchReplayAndLowConfidence`：验证“立即增量试算预览 → 本次自动复核 → 按需重算”完整闭环（首扫无历史名义几何预览、匹配历史残差直接复用、ROI 变化按全幅物理残差重算裁剪坐标、历史失配废弃重放零混用并与同参数离线一致、低置信度绝不把历史值认作正式结果且禁止发布/更新历史标定）。
+  - `OnlinePriorityPreemptionMultiPauseCrashRecoveryAndNonInterruptible`：验证“离线 A 执行中 → 在线 B 到达 → A 按安全边界暂停让出 GPU → B 隔离运行发布 → A 多次暂停恢复 / 异常退出检查点恢复 / 参数变更拒绝 / 不可中断体数据阶段明确上报 `StageRestart`”，最终切片与不中断基线一致（`relL2 < 1e-4`）。
+  - `SamePixelsPoseTrustMatrixPreviewAllowedButNonMeasuredNeverPublishes`：验证同像素输入分别带实测可信（`HardwareExposureSync`）、插值（`Interpolated`）、时间源缺失/`HostReceipt` 与螺旋 `SZ/DZ` 双轴同步超差时，后三类均允许独立临时预览/回放但无论帧数是否齐全均严禁发布正式切片（`publishable=false, exportedSlices=0`）。
+  - `CpuOnlyRegressionOffsetHalfFanOnlineOfflineAndTxParity`：显式在 `HardwareProfile::CpuOnly` 路径验证 TX 偏置/Half-Fan 正投影、离线 FDK 与在线分批增量重建一致性（`relL2 < 0.02, pearson > 0.999`）及偏心针体模重建对比度，并额外在独立 `LEAP_GPU=None` 无 CUDA 构建树上全量验证 `CtReconTest` 与 `CtHelicalReconTest`。

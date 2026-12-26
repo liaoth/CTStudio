@@ -516,6 +516,14 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LeapIntegration.cmake)
 
 add_library(ct_recon STATIC
     src/processing/recon/ReconTypes.h
+    src/processing/recon/ReconSessionTypes.h
+    src/processing/recon/ReconSessionHelpers.cpp
+    src/processing/recon/ReconSessionCheckpoint.h
+    src/processing/recon/ReconSessionCheckpoint.cpp
+    src/processing/recon/ReconIncrementalPause.cpp
+    src/processing/recon/ReconProjectionSource.h
+    src/processing/recon/ReconProjectionSource.cpp
+    src/processing/recon/ReconOfflineProjectionSource.cpp
     src/processing/recon/ReconArtifactStages.h
     src/processing/recon/ReconArtifactStages.cpp
     src/processing/recon/ReconScheduler.h
@@ -527,9 +535,20 @@ add_library(ct_recon STATIC
     src/processing/recon/ReconResumeIO.cpp
     src/processing/recon/LeapReconBackend.h
     src/processing/recon/LeapReconInternal.h
+    src/processing/recon/LeapCpuConeBeam.h
+    src/processing/recon/LeapCpuConeBeam.cpp
+    src/processing/recon/LeapLaminographySolver.h
+    src/processing/recon/LeapLaminographySolver.cpp
     src/processing/recon/LeapReconBackend.cpp
     src/processing/recon/LeapPhase2Solvers.h
     src/processing/recon/LeapPhase2Solvers.cpp
+    src/processing/recon/LeapIncrementalSession.h
+    src/processing/recon/LeapIncrementalSession.cpp
+    src/processing/recon/LeapIncrementalBatchKernel.cpp
+    src/processing/recon/LeapIncrementalStage2.cpp
+    src/processing/recon/HelicalIncrementalSession.h
+    src/processing/recon/HelicalIncrementalSession.cpp
+    src/processing/recon/HelicalIncrementalStage2.cpp
     src/processing/recon/LeapReconBatch.cpp
     src/processing/recon/LeapCorCalibrator.cpp
     src/processing/recon/ReconBatchQueue.h
@@ -1067,7 +1086,8 @@ if(BUILD_TESTING)
     add_test(NAME CtHelicalRecon COMMAND CtHelicalReconTest)
     set_tests_properties(CtHelicalRecon PROPERTIES TIMEOUT 180)
 
-    add_executable(CtReconTest tests/CtReconTest.cpp)
+    add_executable(CtReconTest tests/CtReconTest.cpp tests/CtReconStreamingTest.cpp)
+    target_compile_definitions(CtReconTest PRIVATE CTSTUDIO_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(CtReconTest PRIVATE
         ct_recon ct_helical_recon ct_logging GTest::gtest Qt6::Core Qt6::Gui)
     add_dependencies(CtReconTest ct_opencv_dlls)

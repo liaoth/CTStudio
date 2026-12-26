@@ -135,7 +135,10 @@ HardwareSchedule computeUnifiedHardwareSchedule(const HardwareCaps &caps,
 
     const int nx = std::max(16, roi.nx(geom.voxelWidthMm));
     const int ny = std::max(16, roi.ny(geom.voxelWidthMm));
-    const int totalNz = std::max(1, roi.nz(geom.voxelHeightMm));
+    const double effVoxH = (geom.modality == ReconModality::Laminography) ? geom.voxelWidthMm : geom.voxelHeightMm;
+    const int totalNz = std::max(1, roi.nz(effVoxH));
+    const bool isClFullVolIter =
+        (geom.modality == ReconModality::Laminography && geom.clAlgorithm == ClReconAlgorithm::OsSartTv);
     const int cores = std::max(1, caps.logicalCpuCores);
     const bool isFloat32 = (bitDepth == OutputBitDepth::Float32);
 
@@ -259,7 +262,11 @@ HardwareSchedule computeUnifiedHardwareSchedule(const HardwareCaps &caps,
         return best;
     };
 
-    if (overrides.overrideSlabNz) {
+    if (isClFullVolIter) {
+        // 3D CL OS-SART+TV couples all Z layers via oblique rays: splitting into independent Z-slabs
+        // causes severe slab-boundary discontinuities and intensity blowups. Always solve full volume jointly.
+        sched.slabNz = totalNz;
+    } else if (overrides.overrideSlabNz) {
         sched.slabNz = std::clamp(overrides.slabNz, 1, totalNz);
     } else if (hasRamInfo) {
         int fit = findMaxHostSlab(computedNz, sched.prefetchQueueDepth);

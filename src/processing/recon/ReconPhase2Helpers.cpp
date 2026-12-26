@@ -185,13 +185,15 @@ bool estimateAutoMetalThreshold(const std::vector<float> &vol, float *outThresho
 
     // A metallic/high-density insert stands out significantly above the bulk matrix (p50..p90).
     const float matrixRef = std::max(p90, p50 * 1.5f);
-    if (p999 <= matrixRef * 1.75f) {
-        // Fallback conservative threshold when no strong metallic tail exists
+    const float loBound = matrixRef * 1.65f;
+    const float hiBound = p999 * 0.85f;
+    if (p999 <= matrixRef * 1.75f || loBound >= hiBound) {
+        // Fallback conservative threshold when no strong metallic tail exists or clamp bounds invert
         *outThreshold = std::max(matrixRef * 2.0f, p995 * 1.15f);
         return false;
     }
     // Midpoint between bulk matrix upper envelope and metallic core plateau
-    const float thresh = std::clamp(0.45f * matrixRef + 0.55f * p999, matrixRef * 1.65f, p999 * 0.85f);
+    const float thresh = std::clamp(0.45f * matrixRef + 0.55f * p999, loBound, hiBound);
     *outThreshold = thresh;
     return true;
 }
@@ -442,6 +444,125 @@ bool loadSingleSinogram2DAttenuation(const ReconDatasetInfo &info,
             const double att = -std::log(iv / denom);
             dst[c] = (std::isfinite(att) && att > 0.0) ? static_cast<float>(att) : 0.0f;
         }
+    }
+    return true;
+}
+
+bool parsePhoenixPcaGeometry(const QString &pcaPath,
+                             ReconGeometry *geom,
+                             ReconRoiBox *suggestedRoiOut,
+                             bool *isLaminographyOut,
+                             QString *summaryOut) {
+    if (!geom || !QFileInfo::exists(pcaPath)) return false;
+    QFile f(pcaPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+
+    double fod = 0.0, fdd = 0.0, cx = -1.0, cy = -1.0, calibVal = 0.0, tilt = 0.0, oblique = 0.0;
+    double pxX = 0.0, pxY = 0.0, rotSector = 360.0, freeRay = 0.0, objHeight = 0.0;
+    double roiLoH = 0.0, roiHiH = 0.0, roiW = 0.0, roiH = 0.0;
+    int dimX = 0, dimY = 0;
+    bool hasPlanarSection = false;
+    bool hasRoiBounds = false;
+
+    QString section;
+    QTextStream ts(&f);
+    while (!ts.atEnd()) {
+        const QString line = ts.readLine().trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char(';')) || line.startsWith(QLatin1Char('#'))) continue;
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
+            section = line.mid(1, line.size() - 2).trimmed();
+            if (section.compare(QStringLiteral("PlanarCTReco"), Qt::CaseInsensitive) == 0) {
+                hasPlanarSection = true;
+            }
+            continue;
+        }
+        const int eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0) continue;
+        const QString key = line.left(eq).trimmed();
+        const QString valStr = line.mid(eq + 1).trimmed();
+        bool ok = false;
+        const double v = valStr.toDouble(&ok);
+        if (!ok || !std::isfinite(v)) continue;
+
+        if (section.compare(QStringLiteral("Geometry"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("FOD")) fod = v;
+            else if (key == QStringLiteral("FDD")) fdd = v;
+            else if (key == QStringLiteral("cx")) cx = v;
+            else if (key == QStringLiteral("cy")) cy = v;
+            else if (key == QStringLiteral("CalibValue")) calibVal = v;
+            else if (key == QStringLiteral("Tilt")) tilt = v;
+            else if (key == QStringLiteral("Oblique")) oblique = v;
+        } else if (section.compare(QStringLiteral("CT"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("RotationSector") && v > 1.0) rotSector = v;
+        } else if (section.compare(QStringLiteral("Trajectory"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("PlanarCTObjHeight")) objHeight = v;
+        } else if (section.compare(QStringLiteral("PlanarCTReco"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("ROILowerHeight")) { roiLoH = v; hasRoiBounds = true; }
+            else if (key == QStringLiteral("ROIUpperHeight")) { roiHiH = v; hasRoiBounds = true; }
+            else if (key == QStringLiteral("ROIWidthX")) roiW = v;
+            else if (key == QStringLiteral("ROIWidthY")) roiH = v;
+        } else if (section.compare(QStringLiteral("Image"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("DimX")) dimX = static_cast<int>(std::lround(v));
+            else if (key == QStringLiteral("DimY")) dimY = static_cast<int>(std::lround(v));
+            else if (key == QStringLiteral("FreeRay")) freeRay = v;
+        } else if (section.compare(QStringLiteral("Detector"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("PixelsizeX")) pxX = v;
+            else if (key == QStringLiteral("PixelsizeY")) pxY = v;
+        }
+    }
+
+    if (fod <= 1.0 || fdd <= fod) return false;
+    geom->sodMm = fod;
+    geom->sddMm = fdd;
+    if (dimX > 0) geom->detCols = dimX;
+    if (dimY > 0) geom->detRows = dimY;
+    if (pxX > 1e-5) geom->pixelWidthMm = pxX;
+    if (pxY > 1e-5) geom->pixelHeightMm = pxY;
+    const double effCx = (cx >= 0.0) ? (cx + calibVal) : -1.0;
+    if (effCx >= 0.0 && effCx < static_cast<double>(std::max(1, geom->detCols))) geom->uCorPx = effCx;
+    if (cy >= 0.0 && cy < static_cast<double>(std::max(1, geom->detRows))) geom->vCenterPx = cy;
+    geom->angularSpanDeg = rotSector;
+    geom->verticalFlip = true;
+    geom->rotationDir = RotationDirection::Clockwise;
+    const double nomVox = geom->pixelWidthMm / std::max(1e-6, geom->magnification());
+    geom->voxelWidthMm = nomVox;
+    geom->voxelHeightMm = nomVox;
+    if (freeRay > 10.0) {
+        geom->darkFlat.darkMode = DarkFieldMode::None;
+        geom->darkFlat.airMode = AirFieldMode::FixedScalar;
+        geom->darkFlat.airFixedValue = freeRay;
+        geom->darkFlat.perViewAirDriftNorm = false;
+    }
+
+    const double effTilt = (std::abs(tilt) > 1.0) ? std::abs(tilt) : std::abs(oblique);
+    const bool isCl = (effTilt > 1.0) || hasPlanarSection;
+    if (isCl) {
+        geom->modality = ReconModality::Laminography;
+        geom->clTrajectoryMode = ClTrajectoryMode::RotaryTilted;
+        geom->clTiltAngleDeg = std::clamp(effTilt > 1.0 ? effTilt : 45.0, 5.0, 89.0);
+    }
+    if (isLaminographyOut) *isLaminographyOut = isCl;
+
+    if (suggestedRoiOut && isCl) {
+        const double halfX = (roiW > 16.0) ? (0.5 * roiW * nomVox)
+                                           : (0.35 * static_cast<double>(geom->detCols) * nomVox);
+        const double halfY = (roiH > 16.0) ? (0.5 * roiH * nomVox)
+                                           : (0.35 * static_cast<double>(geom->detRows) * nomVox);
+        suggestedRoiOut->xMinMm = -halfX;
+        suggestedRoiOut->xMaxMm = +halfX;
+        suggestedRoiOut->yMinMm = -halfY;
+        suggestedRoiOut->yMaxMm = +halfY;
+        if (hasRoiBounds && roiHiH > roiLoH) {
+            suggestedRoiOut->zMinMm = objHeight + roiLoH * nomVox;
+            suggestedRoiOut->zMaxMm = objHeight + roiHiH * nomVox;
+        } else {
+            suggestedRoiOut->zMinMm = objHeight - 2.5;
+            suggestedRoiOut->zMaxMm = objHeight + 2.5;
+        }
+    }
+    if (summaryOut) {
+        if (!summaryOut->isEmpty()) *summaryOut += QStringLiteral(" + ");
+        *summaryOut += QFileInfo(pcaPath).fileName();
     }
     return true;
 }

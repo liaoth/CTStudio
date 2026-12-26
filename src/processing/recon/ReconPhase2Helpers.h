@@ -60,4 +60,12 @@ bool loadSingleSinogram2DAttenuation(const ReconDatasetInfo &info,
                                      std::vector<float> *outAttenuation,
                                      QString *error = nullptr);
 
+// Parses Waygate / Phoenix X-ray .pca scan metadata (PlanarCT CL or CBCT).
+// Returns true when valid FOD/FDD geometry was extracted; sets *isLaminographyOut when Tilt > 0 or [PlanarCTReco] present.
+bool parsePhoenixPcaGeometry(const QString &pcaPath,
+                             ReconGeometry *geom,
+                             ReconRoiBox *suggestedRoiOut,
+                             bool *isLaminographyOut,
+                             QString *summaryOut = nullptr);
+
 } // namespace ct::recon

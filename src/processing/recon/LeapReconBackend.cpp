@@ -1,4 +1,5 @@
 #include "processing/recon/LeapReconBackend.h"
+#include "processing/recon/LeapCpuConeBeam.h"
 #include "processing/recon/LeapPhase2Solvers.h"
 #include "processing/recon/LeapReconInternal.h"
 
@@ -102,7 +103,7 @@ bool configureLeapConeBeam(tomographicModels &tm,
                          phis.data(),
                          static_cast<float>(geom.sodMm),
                          static_cast<float>(geom.sddMm),
-                         0.0f,
+                         static_cast<float>(geom.txOffset.effectiveTauMm()),
                          static_cast<float>(geom.detectorTiltDeg),
                          0.0f,
                          0.0f)) {
@@ -126,9 +127,9 @@ bool configureLeapConeBeam(tomographicModels &tm,
 
     tm.set_projector(mapProjectorModel(geom.projectorModel));
     tm.set_rampID(mapFilterKernelToRampId(geom.filterKernel));
-    // Half-Fan offset-scan smooth weighting + symmetric zero-padding is handled deterministically
-    // in executeLeapFbpConfigured() so GPU and CPU match identically for both left and right shifts.
-    tm.params.set_offsetScan(false);
+    // Enable extended FOV radius rFOV() for forward projection and offset-scan geometry;
+    // executeLeapFbpConfigured() disables LEAP's internal offsetScan re-padding once symmetric padding is applied.
+    tm.params.set_offsetScan(geom.offsetScan);
 
     if (useGpu) {
         tm.set_GPU(gpuId);
@@ -146,7 +147,10 @@ bool executeLeapFbpConfigured(tomographicModels &tm,
                               QString *error) {
     float *activeProj = projBuf;
     std::vector<float> paddedProj;
-    if (geom.offsetScan && geom.effectiveAngularSpanDeg() >= 359.0) {
+    const double effSpan = geom.effectiveAngularSpanDeg();
+    const int nAng = std::max(2, tm.get_numAngles());
+    const double open360SpanEst = effSpan + effSpan / static_cast<double>(nAng - 1);
+    if (geom.offsetScan && (effSpan >= 359.0 || open360SpanEst >= 359.0)) {
         int newCols = 0;
         double newCenterCol = geom.uCorPx;
         if (prepareOffsetScanPaddedSlab(projBuf, tm.get_numAngles(), tm.get_numRows(), tm.get_numCols(),
@@ -161,8 +165,17 @@ bool executeLeapFbpConfigured(tomographicModels &tm,
         applyApodizationWindowToSlab(activeProj, tm.get_numAngles(), tm.get_numRows(), tm.get_numCols(),
                                      geom.filterKernel);
     }
-    const bool ok = useGpu ? tm.doFBP(activeProj, volBuf, /*data_on_cpu=*/true)
-                           : tm.FBP_cpu(activeProj, volBuf);
+    bool ok = false;
+    if (useGpu) {
+        ok = tm.doFBP(activeProj, volBuf, /*data_on_cpu=*/true);
+    } else if (tm.params.geometry == parameters::CONE && tm.params.detectorType == parameters::FLAT) {
+        // Use LEAP's exact CPU ramp filtering + pre/post weights, then run our bug-free CPU cone-beam
+        // weighted backprojector (avoids upstream LEAP 63c95445 CPU `break;` & row-stride bugs).
+        ok = tm.filterProjections(activeProj, activeProj, /*data_on_cpu=*/true) &&
+             cpuBackprojectFilteredConeBeam(tm.params, activeProj, volBuf);
+    } else {
+        ok = tm.FBP_cpu(activeProj, volBuf);
+    }
     if (!ok && error) {
         *error = QStringLiteral("LEAP FBP execution failed");
     }
