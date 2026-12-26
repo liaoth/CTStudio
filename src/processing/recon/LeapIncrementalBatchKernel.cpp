@@ -1,4 +1,5 @@
 #include "processing/recon/LeapIncrementalSession.h"
+#include "processing/recon/LeapCpuConeBeam.h"
 #include "processing/recon/ReconArtifactStages.h"
 
 #include <algorithm>
@@ -401,7 +402,10 @@ bool LeapIncrementalReconSession::accumulateViewBatchIntoSlabs(int firstIdx1Base
         }
 
         fBatch.assign(static_cast<std::size_t>(sp.zCount) * ny_ * nx_, 0.0f);
-        if (!tm.weightedBackproject(activeProj, fBatch.data(), /*doDBP=*/false, /*data_on_cpu=*/true)) {
+        const bool bpOk = useGpu_
+                              ? tm.weightedBackproject(activeProj, fBatch.data(), /*doDBP=*/false, /*data_on_cpu=*/true)
+                              : detail::cpuBackprojectFilteredConeBeam(tm.params, activeProj, fBatch.data());
+        if (!bpOk) {
             if (error) *error = QStringLiteral("LEAP weightedBackproject failed in incremental batch");
             return false;
         }

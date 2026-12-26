@@ -2464,4 +2464,84 @@ TEST(CtReconStreaming, SamePixelsPoseTrustMatrixPreviewAllowedButNonMeasuredNeve
     EXPECT_EQ(finH.exportedSlices, 0);
 }
 
+TEST(CtReconStreaming, CpuOnlyRegressionOffsetHalfFanOnlineOfflineAndTxParity) {
+    // Explicit CPU-only regression covering all modes reported under LEAP_GPU=None
+    // (runs on CPU even when a CUDA GPU is present on the host!).
+    ReconGeometry g;
+    g.modality = ReconModality::ConeBeam;
+    g.sodMm = 200.0;
+    g.sddMm = 400.0;
+    g.detCols = 80;
+    g.detRows = 48;
+    g.pixelWidthMm = 1.0;
+    g.pixelHeightMm = 1.0;
+    g.voxelWidthMm = 0.5;
+    g.voxelHeightMm = 0.5;
+    g.uCorPx = 39.5;
+    g.vCenterPx = 23.5;
+    g.totalFrames = 60;
+    g.projsPerTurn = 60;
+    g.angularSpanDeg = 360.0;
+    g.txOffset.enabled = true;
+    g.txOffset.txCenterMm = 120.0;
+    g.txOffset.txActualMm = 130.0; // tau = +10 mm
+    g.txOffset.txSignToDetectorU = 1;
+    g.offsetScan = true;
+
+    const ReconRoiBox roi{-20.0, 20.0, -20.0, 20.0, -2.5, 2.5};
+    const int nx = roi.nx(g.voxelWidthMm), ny = roi.ny(g.voxelWidthMm), nz = roi.nz(g.voxelHeightMm);
+    const std::vector<float> phantom = makeCylinderPinPhantom(nx, ny, nz, roi.xMinMm, roi.yMinMm, roi.zMinMm,
+                                                              g.voxelWidthMm, g.voxelHeightMm, 17.0, 6.0, -4.0);
+    LeapReconBackend cpuLeap(/*forceCpu=*/true);
+    const ForwardProjectResult fp = cpuLeap.forwardProjectVolume(g, roi, phantom, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    std::vector<float> offVol;
+    ASSERT_TRUE(cpuLeap.reconstructVolumeFromProjections(g, roi, fp.projections, HardwareProfile::CpuOnly, &offVol));
+    const std::size_t sliceN = static_cast<std::size_t>(nx) * ny;
+    std::vector<float> offMid(offVol.begin() + static_cast<std::size_t>(nz / 2) * sliceN,
+                              offVol.begin() + static_cast<std::size_t>(nz / 2 + 1) * sliceN);
+
+    // Online CPU-only TX-offset incremental session in 2 batches -> must match CPU offline tightly!
+    QTemporaryDir runDir, outDir;
+    ASSERT_TRUE(runDir.isValid() && outDir.isValid());
+    SessionWriterHelper w{runDir.path()};
+    w.writeSessionJson(buildCbctSessionJson(QStringLiteral("cpu_only_tx_parity"), g, 60, 60, 360.0));
+    const std::size_t frameN = static_cast<std::size_t>(g.detRows) * g.detCols;
+    const std::vector<double> angles = g.effectiveAnglesDeg();
+    for (int i = 0; i < 60; ++i) {
+        std::vector<float> f(fp.projections.begin() + static_cast<std::size_t>(i) * frameN,
+                             fp.projections.begin() + static_cast<std::size_t>(i + 1) * frameN);
+        w.appendProjectionFloat32Raw(i + 1, f, g.detCols, g.detRows, angles[static_cast<std::size_t>(i)], 0.0, 0.0, 130.0);
+    }
+    w.writeFinalJson(QStringLiteral("Completed"), 60, true);
+
+    auto src = std::make_shared<CommittedStreamProjectionSource>();
+    QString err;
+    ASSERT_TRUE(src->open(runDir.path(), &err)) << err.toStdString();
+    IncrementalSessionOptions opts;
+    opts.exportOpts.outputDir = outDir.path();
+    opts.hardwareProfile = HardwareProfile::CpuOnly;
+    opts.maxViewsPerIncrementalUnit = 20;
+    LeapIncrementalReconSession s;
+    ASSERT_TRUE(s.open(src, roi, opts, &err)) << err.toStdString();
+    ASSERT_TRUE(s.stepIncremental().ok);
+    const auto fin = s.finalizeAndVerify();
+    ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+
+    std::vector<float> onMid;
+    ASSERT_TRUE(s.copySliceFloat32(nz / 2, &onMid));
+    const CompareMetrics cm = compareVolumes(onMid, offMid);
+    EXPECT_LT(cm.relL2, 0.02) << "CPU-only TX online vs offline relL2=" << cm.relL2;
+    EXPECT_GT(cm.pearson, 0.999) << "CPU-only TX online vs offline pearson=" << cm.pearson;
+
+    // Verify off-center pin (6, -4) is faithfully reconstructed well above cylinder background on CPU-only!
+    const int pinIx = std::clamp(static_cast<int>(std::floor((6.0 - roi.xMinMm) / g.voxelWidthMm)), 0, nx - 1);
+    const int pinIy = std::clamp(static_cast<int>(std::floor((-4.0 - roi.yMinMm) / g.voxelWidthMm)), 0, ny - 1);
+    const int bgIx = std::clamp(static_cast<int>(std::floor((-6.0 - roi.xMinMm) / g.voxelWidthMm)), 0, nx - 1);
+    const int bgIy = std::clamp(static_cast<int>(std::floor((4.0 - roi.yMinMm) / g.voxelWidthMm)), 0, ny - 1);
+    EXPECT_GT(onMid[static_cast<std::size_t>(pinIy) * nx + pinIx],
+              onMid[static_cast<std::size_t>(bgIy) * nx + bgIx] + 0.02f);
+}
+
 } // namespace ct::recon

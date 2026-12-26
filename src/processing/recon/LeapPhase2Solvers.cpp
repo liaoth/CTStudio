@@ -1,4 +1,5 @@
 #include "processing/recon/LeapPhase2Solvers.h"
+#include "processing/recon/LeapCpuConeBeam.h"
 #include "processing/recon/LeapReconInternal.h"
 
 #include "processing/recon/ReconArtifactStages.h"
@@ -488,6 +489,8 @@ bool leapForwardProject(tomographicModels &tm, float *projOut, float *volIn, boo
     bool ok = false;
     if (useGpu) {
         ok = tm.project(projOut, volIn, /*data_on_cpu=*/true);
+    } else if (tm.params.geometry == parameters::CONE && tm.params.detectorType == parameters::FLAT) {
+        ok = cpuForwardProjectConeBeam(tm.params, projOut, volIn);
     } else {
         projectors cpuProj;
         ok = cpuProj.project(projOut, volIn, &tm.params, /*data_on_cpu=*/true);

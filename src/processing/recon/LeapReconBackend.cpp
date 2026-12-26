@@ -1,4 +1,5 @@
 #include "processing/recon/LeapReconBackend.h"
+#include "processing/recon/LeapCpuConeBeam.h"
 #include "processing/recon/LeapPhase2Solvers.h"
 #include "processing/recon/LeapReconInternal.h"
 
@@ -164,8 +165,17 @@ bool executeLeapFbpConfigured(tomographicModels &tm,
         applyApodizationWindowToSlab(activeProj, tm.get_numAngles(), tm.get_numRows(), tm.get_numCols(),
                                      geom.filterKernel);
     }
-    const bool ok = useGpu ? tm.doFBP(activeProj, volBuf, /*data_on_cpu=*/true)
-                           : tm.FBP_cpu(activeProj, volBuf);
+    bool ok = false;
+    if (useGpu) {
+        ok = tm.doFBP(activeProj, volBuf, /*data_on_cpu=*/true);
+    } else if (tm.params.geometry == parameters::CONE && tm.params.detectorType == parameters::FLAT) {
+        // Use LEAP's exact CPU ramp filtering + pre/post weights, then run our bug-free CPU cone-beam
+        // weighted backprojector (avoids upstream LEAP 63c95445 CPU `break;` & row-stride bugs).
+        ok = tm.filterProjections(activeProj, activeProj, /*data_on_cpu=*/true) &&
+             cpuBackprojectFilteredConeBeam(tm.params, activeProj, volBuf);
+    } else {
+        ok = tm.FBP_cpu(activeProj, volBuf);
+    }
     if (!ok && error) {
         *error = QStringLiteral("LEAP FBP execution failed");
     }
