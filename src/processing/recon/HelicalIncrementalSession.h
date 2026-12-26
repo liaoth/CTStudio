@@ -1,0 +1,79 @@
+#pragma once
+
+#include "processing/helical/HelicalTypes.h"
+#include "processing/recon/ReconSessionTypes.h"
+
+#include <QString>
+
+#include <atomic>
+#include <memory>
+#include <vector>
+
+namespace ct::recon {
+
+// Online/offline unified incremental Helical Katsevich session (Native C++/CUDA).
+// Locks the global Z coordinate system to scan_session.json (never shifts Z origin with arrival count)
+// and schedules each Z-slab as soon as its required view window [kLo..kHi] + right-adjacent frame (kHi+1)
+// is contiguously committed, producing final reusable official slices mid-scan.
+class HelicalIncrementalReconSession final : public IIncrementalReconSession {
+public:
+    bool open(std::shared_ptr<IProjectionSource> source,
+              const ReconRoiBox &roi,
+              const IncrementalSessionOptions &options,
+              QString *error) override;
+
+    IncrementalStepResult stepIncremental(const std::atomic<bool> *cancelFlag = nullptr) override;
+    IncrementalPreviewSlice getPreviewSlice(double zMm) const override;
+    IncrementalFinalizeResult finalizeAndVerify(const std::atomic<bool> *cancelFlag = nullptr) override;
+    void abort(const QString &reason) override;
+
+    SessionRunState state() const override { return state_; }
+    SessionProgress progress() const override { return progress_; }
+    PendingWorkReport pendingWork() const override { return pendingWork_; }
+
+    bool copySliceFloat32(int iz, std::vector<float> *outSlice) const;
+    int volumeNx() const noexcept { return nx_; }
+    int volumeNy() const noexcept { return ny_; }
+    int volumeNz() const noexcept { return totalNz_; }
+
+private:
+    struct HelicalSlabPlan {
+        int slabIndex = 0;
+        int zStart = 0;
+        int zCount = 0;
+        int reqViewLo1Based = 1;
+        int reqViewHi1Based = 1;       // Last Katsevich view index; needs reqViewHi1Based + 1 for derivative!
+        int reqAdjacentFrame1Based = 2; // Minimum contiguous committed count needed to finalize this slab
+        bool completed = false;
+        std::vector<float> volume;     // zCount * ny * nx
+    };
+
+    bool checkOrPersistRestartState(QString *error);
+    bool writeStateFile(const QString &note) const;
+    bool reconstructSlab(HelicalSlabPlan &slab, const std::atomic<bool> *cancelFlag, QString *error);
+    bool normalizeRawProjection(const std::vector<float> &raw,
+                                const AppliedCorrectionsFlags &recFlags,
+                                std::vector<float> *outAtt) const;
+
+    std::shared_ptr<IProjectionSource> source_;
+    ReconSessionHeader header_;
+    helical::HelicalGeometryParams hParams_;
+    ReconRoiBox roi_;
+    IncrementalSessionOptions options_;
+    SessionRunState state_ = SessionRunState::Idle;
+    SessionProgress progress_;
+    PendingWorkReport pendingWork_;
+
+    std::vector<float> darkField_;
+    std::vector<float> flatField_;
+    std::vector<HelicalSlabPlan> slabs_;
+
+    int nx_ = 0;
+    int ny_ = 0;
+    int totalNz_ = 0;
+    bool useGpu_ = false;
+    int gpuId_ = 0;
+    int cpuThreads_ = 4;
+};
+
+} // namespace ct::recon

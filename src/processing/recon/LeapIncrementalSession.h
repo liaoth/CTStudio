@@ -1,0 +1,90 @@
+#pragma once
+
+#include "processing/recon/ReconSessionTypes.h"
+
+#include <QString>
+
+#include <atomic>
+#include <memory>
+#include <vector>
+
+namespace ct::recon {
+
+// Online/offline unified incremental FDK session for Circular CBCT and TX-Offset CBCT (LLNL/LEAP).
+// Guarantees batch-to-offline mathematical equivalence via:
+//   - Locked global planned trajectory & FBP normalization (never redistributes angles by arrival count)
+//   - 1-view lookahead for exact non-uniform measured angular step weights
+//   - Exact 360-deg open vs closed seam weighting & multi-turn redundancy weighting
+//   - Exact TX object-side `tau` modeling (LEAP set_conebeam tau + (1+(tau/sod)*u) Jacobian + s(u,tau) taper)
+//   - Resident Z-slab accumulation with explicit memory-cap deferral to finalize backfill
+class LeapIncrementalReconSession final : public IIncrementalReconSession {
+public:
+    bool open(std::shared_ptr<IProjectionSource> source,
+              const ReconRoiBox &roi,
+              const IncrementalSessionOptions &options,
+              QString *error) override;
+
+    IncrementalStepResult stepIncremental(const std::atomic<bool> *cancelFlag = nullptr) override;
+    IncrementalPreviewSlice getPreviewSlice(double zMm) const override;
+    IncrementalFinalizeResult finalizeAndVerify(const std::atomic<bool> *cancelFlag = nullptr) override;
+    void abort(const QString &reason) override;
+
+    SessionRunState state() const override { return state_; }
+    SessionProgress progress() const override { return progress_; }
+    PendingWorkReport pendingWork() const override { return pendingWork_; }
+
+    // Exact float32 slice accessor (0-based iz) for quantitative online-vs-offline verification.
+    bool copySliceFloat32(int iz, std::vector<float> *outSlice) const;
+    int volumeNx() const noexcept { return nx_; }
+    int volumeNy() const noexcept { return ny_; }
+    int volumeNz() const noexcept { return totalNz_; }
+
+private:
+    struct SlabPlan {
+        int slabIndex = 0;
+        int zStart = 0;
+        int zCount = 0;
+        bool resident = false;
+        std::vector<float> accumVolume; // zCount * ny * nx
+    };
+
+    bool checkOrPersistRestartState(QString *error);
+    bool writeStateFile(const QString &note) const;
+    void evaluatePendingWork();
+    bool accumulateViewBatchIntoSlabs(int firstIdx1Based,
+                                      int lastIdx1Based,
+                                      bool flushFinalEndpoint,
+                                      const std::vector<int> &targetSlabIndices,
+                                      const std::atomic<bool> *cancelFlag,
+                                      QString *error);
+    bool normalizeRawProjection(const std::vector<float> &raw,
+                                const AppliedCorrectionsFlags &recFlags,
+                                std::vector<float> *outAtt) const;
+    double computeViewAngularWeightRad(int idx1Based, bool hasRightNeighbor, double leftDeg, double curDeg, double rightDeg) const;
+
+    std::shared_ptr<IProjectionSource> source_;
+    ReconSessionHeader header_;
+    ReconGeometry geom_;
+    ReconRoiBox roi_;
+    IncrementalSessionOptions options_;
+    SessionRunState state_ = SessionRunState::Idle;
+    SessionProgress progress_;
+    PendingWorkReport pendingWork_;
+
+    std::vector<float> darkField_;
+    std::vector<float> flatField_;
+    std::vector<SlabPlan> slabs_;
+
+    int nx_ = 0;
+    int ny_ = 0;
+    int totalNz_ = 0;
+    bool useGpu_ = false;
+    int gpuId_ = 0;
+    bool closed360Seam_ = false;
+    double plannedStepDeg_ = 1.0;
+};
+
+// Factory for unified incremental reconstruction sessions (ConeBeam/TxOffset -> LEAP, Helical -> Native Katsevich).
+std::unique_ptr<IIncrementalReconSession> createIncrementalReconSession(ReconModality modality);
+
+} // namespace ct::recon

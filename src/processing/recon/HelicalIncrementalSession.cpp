@@ -1,0 +1,557 @@
+#include "processing/recon/HelicalIncrementalSession.h"
+
+#include "processing/helical/HelicalCudaBridge.h"
+#include "processing/helical/HelicalDatasetIO.h"
+#include "processing/helical/HelicalKatsevichCpu.h"
+#include "processing/helical/HelicalScheduler.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace ct::recon {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+void computeFixedGlobalHelicalSlabWindow(const ReconSessionHeader &header,
+                                         const helical::HelicalGeometryParams &hp,
+                                         const ReconRoiBox &roi,
+                                         double slabZMinMm,
+                                         double slabZMaxMm,
+                                         int *outReqLo1Based,
+                                         int *outReqHi1Based) {
+    const double maxAbsX = std::max(std::abs(roi.xMinMm), std::abs(roi.xMaxMm));
+    const double maxAbsY = std::max(std::abs(roi.yMinMm), std::abs(roi.yMaxMm));
+    const double fovRadius = std::max(1.0, std::hypot(maxAbsX, maxAbsY));
+    const double halfFan = std::asin(std::clamp(fovRadius / std::max(1.0, hp.sodMm), 0.01, 0.92));
+    const int piMargin =
+        static_cast<int>(std::ceil((0.5 * kPi + halfFan) / (2.0 * kPi) * static_cast<double>(std::max(1, hp.projsPerTurn)))) + 16;
+
+    const int nPlanned = std::max(2, header.plannedProjectionCount);
+    const double dz = std::max(1e-9, hp.dzPerFrameMm());
+    const double dirSign = (hp.helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
+    const double kRef0 = (header.helical.zReferenceConvention == ZReferenceConvention::FirstFrame)
+                             ? 0.0
+                             : (0.5 * static_cast<double>(nPlanned));
+    const double kA = dirSign * slabZMinMm / dz + kRef0;
+    const double kB = dirSign * slabZMaxMm / dz + kRef0;
+    const int lo0 = std::clamp(static_cast<int>(std::floor(std::min(kA, kB))) - piMargin, 0, nPlanned - 2);
+    const int hi0 = std::clamp(static_cast<int>(std::ceil(std::max(kA, kB))) + piMargin, lo0, nPlanned - 2);
+    *outReqLo1Based = lo0 + 1;
+    *outReqHi1Based = hi0 + 1;
+}
+
+} // namespace
+
+bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source,
+                                          const ReconRoiBox &roi,
+                                          const IncrementalSessionOptions &options,
+                                          QString *error) {
+    source_ = std::move(source);
+    roi_ = roi;
+    options_ = options;
+    state_ = SessionRunState::Idle;
+    progress_ = {};
+    pendingWork_ = {};
+    slabs_.clear();
+    darkField_.clear();
+    flatField_.clear();
+
+    if (!source_) {
+        if (error) *error = QStringLiteral("Null projection source");
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+    header_ = source_->header();
+    if (!header_.valid || header_.modality != ReconModality::Helical) {
+        if (error) *error = QStringLiteral("HelicalIncrementalReconSession requires valid HelicalCBCT session header");
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+
+    const ReconGeometry g = header_.toBaseReconGeometry();
+    hParams_ = g.toHelicalParams();
+    hParams_.totalFrames = header_.plannedProjectionCount;
+    hParams_.projsPerTurn = std::max(1, header_.projsPerTurn);
+    hParams_.pitchMmPerTurn = header_.helical.plannedPitchMmPerTurn;
+    hParams_.turns = header_.helical.plannedTurns;
+    hParams_.helicalDir = header_.helical.helicalDir;
+    hParams_.uCorPx = header_.detector.effectiveCenterColPx();
+    hParams_.verticalFlip = false;
+    hParams_.bhcEnabled = options_.artifacts.bhc.enabled &&
+                          (options_.artifacts.bhc.method == BeamHardeningMethod::SingleMaterialPoly ||
+                           options_.artifacts.bhc.method == BeamHardeningMethod::LeapBHC);
+    for (int i = 0; i < 3; ++i) {
+        hParams_.bhcPolyCoeffs[i] = options_.artifacts.bhc.polyCoeffs[i];
+    }
+
+    nx_ = roi_.nx(hParams_.voxelSizeMm);
+    ny_ = roi_.ny(hParams_.voxelSizeMm);
+    totalNz_ = roi_.nz(hParams_.voxelSizeMm);
+    if (nx_ <= 0 || ny_ <= 0 || totalNz_ <= 0) {
+        if (error) *error = QStringLiteral("Invalid ROI dimensions for incremental Helical session");
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+
+    if (!source_->loadFrozenDarkField(&darkField_, error)) {
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+    if (!source_->loadFrozenFlatField(&flatField_, error)) {
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+
+    const helical::HardwareCaps caps = helical::probeHardwareCaps();
+    const helical::HelicalRoiBox hRoi{roi_.xMinMm, roi_.xMaxMm, roi_.yMinMm, roi_.yMaxMm, roi_.zMinMm, roi_.zMaxMm};
+    const helical::HardwareSchedule sched =
+        helical::computeHardwareSchedule(caps, hParams_, hRoi, options_.hardwareProfile, {}, options_.exportOpts.bitDepth);
+    useGpu_ = false; // Use exact per-frame measured SZ/angle CPU/Katsevich path for bit-exact parity across GPU/CPU hosts
+    gpuId_ = (!sched.activeGpuIds.empty()) ? sched.activeGpuIds.front() : -1;
+    cpuThreads_ = std::max(1, sched.cpuWorkerThreads);
+
+    const int slabStep = std::clamp(sched.slabNz, 1, std::max(1, totalNz_));
+    int slabIdx = 0;
+    for (int z0 = 0; z0 < totalNz_; z0 += slabStep, ++slabIdx) {
+        HelicalSlabPlan sp;
+        sp.slabIndex = slabIdx;
+        sp.zStart = z0;
+        sp.zCount = std::min(slabStep, totalNz_ - z0);
+        const double slabZMin = roi_.zMinMm + static_cast<double>(sp.zStart) * hParams_.voxelSizeMm;
+        const double slabZMax = roi_.zMinMm + static_cast<double>(sp.zStart + sp.zCount) * hParams_.voxelSizeMm;
+        computeFixedGlobalHelicalSlabWindow(header_, hParams_, roi_, slabZMin, slabZMax,
+                                            &sp.reqViewLo1Based, &sp.reqViewHi1Based);
+        // Katsevich derivative requires right-adjacent view (kHi + 1)
+        sp.reqAdjacentFrame1Based = std::min(header_.plannedProjectionCount, sp.reqViewHi1Based + 1);
+        slabs_.push_back(std::move(sp));
+    }
+
+    progress_.totalSlabs = static_cast<int>(slabs_.size());
+    if (options_.artifacts.ring.enabled && options_.artifacts.ring.method != RingRemovalMethod::None) {
+        pendingWork_.deferredArtifacts.push_back(QStringLiteral("Helical RAR (full-scan median)"));
+        pendingWork_.requiresFullRecompute = true;
+    }
+
+    if (!checkOrPersistRestartState(error)) {
+        return false;
+    }
+
+    state_ = SessionRunState::Active;
+    writeStateFile(QStringLiteral("Helical incremental session opened"));
+    return true;
+}
+
+bool HelicalIncrementalReconSession::checkOrPersistRestartState(QString *error) {
+    if (options_.exportOpts.outputDir.trimmed().isEmpty()) return true;
+    const QString statePath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_session_state.json"));
+    if (QFileInfo::exists(statePath)) {
+        QFile f(statePath);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QJsonObject prev = QJsonDocument::fromJson(f.readAll()).object();
+            const QString prevRunId = prev.value(QStringLiteral("runId")).toString();
+            const QString prevGeomVer = prev.value(QStringLiteral("geomCalibVersion")).toString();
+            const QString prevSessSha = prev.value(QStringLiteral("scanSessionSha256")).toString();
+            if (prevRunId == header_.runId &&
+                (prevGeomVer != header_.geomCalibVersion ||
+                 prevSessSha.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0)) {
+                state_ = SessionRunState::Conflict;
+                if (error) {
+                    *error = QStringLiteral("Helical geometry/calibration version changed since previous session state");
+                }
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool HelicalIncrementalReconSession::writeStateFile(const QString &note) const {
+    if (options_.exportOpts.outputDir.trimmed().isEmpty()) return true;
+    QDir().mkpath(options_.exportOpts.outputDir);
+    const QString statePath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_session_state.json"));
+    QJsonObject obj;
+    obj.insert(QStringLiteral("schemaVersion"), 1);
+    obj.insert(QStringLiteral("runId"), header_.runId);
+    obj.insert(QStringLiteral("geomCalibVersion"), header_.geomCalibVersion);
+    obj.insert(QStringLiteral("scanSessionSha256"), header_.rawSessionSha256);
+    obj.insert(QStringLiteral("state"), sessionRunStateToString(state_));
+    obj.insert(QStringLiteral("completedSlabs"), progress_.completedSlabs);
+    obj.insert(QStringLiteral("totalSlabs"), progress_.totalSlabs);
+    obj.insert(QStringLiteral("note"), note);
+    QSaveFile sf(statePath);
+    if (!sf.open(QIODevice::WriteOnly)) return false;
+    sf.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    return sf.commit();
+}
+
+bool HelicalIncrementalReconSession::normalizeRawProjection(const std::vector<float> &raw,
+                                                            const AppliedCorrectionsFlags &recFlags,
+                                                            std::vector<float> *outAtt) const {
+    if (!outAtt) return false;
+    const std::size_t n = raw.size();
+    outAtt->resize(n);
+    if (header_.intensityDomain == IntensityDomain::LineIntegral) {
+        std::memcpy(outAtt->data(), raw.data(), n * sizeof(float));
+    } else {
+        const bool applyDark = !header_.appliedCorrections.offsetApplied && !recFlags.offsetApplied &&
+                               darkField_.size() == n;
+        const bool applyFlat = !header_.appliedCorrections.gainApplied && !recFlags.gainApplied &&
+                               header_.intensityDomain == IntensityDomain::RawCounts &&
+                               flatField_.size() == n;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float d = applyDark ? darkField_[i] : 0.0f;
+            const float num = raw[i] - d;
+            float ratio = num;
+            if (applyFlat) {
+                const float den = std::max(1.0f, flatField_[i] - d);
+                ratio = num / den;
+            }
+            (*outAtt)[i] = -std::log(std::max(ratio, 1e-6f));
+        }
+    }
+
+    if (hParams_.bhcEnabled) {
+        const double c0 = hParams_.bhcPolyCoeffs[0];
+        const double c1 = hParams_.bhcPolyCoeffs[1];
+        const double c2 = hParams_.bhcPolyCoeffs[2];
+        for (std::size_t i = 0; i < n; ++i) {
+            const double p = static_cast<double>((*outAtt)[i]);
+            (*outAtt)[i] = static_cast<float>(c0 * p + c1 * p * p + c2 * p * p * p);
+        }
+    }
+
+    // Match HelicalKatsevichCpu convention: horizontal flip when CCW
+    if (hParams_.rotationDir == RotationDirection::CounterClockwise) {
+        const int rows = hParams_.detRows;
+        const int cols = hParams_.detCols;
+        for (int r = 0; r < rows; ++r) {
+            float *rowPtr = outAtt->data() + static_cast<std::size_t>(r) * cols;
+            std::reverse(rowPtr, rowPtr + cols);
+        }
+    }
+    return true;
+}
+
+bool HelicalIncrementalReconSession::reconstructSlab(HelicalSlabPlan &slab,
+                                                     const std::atomic<bool> *cancelFlag,
+                                                     QString *error) {
+    const helical::HelicalRoiBox hRoi{roi_.xMinMm, roi_.xMaxMm, roi_.yMinMm, roi_.yMaxMm, roi_.zMinMm, roi_.zMaxMm};
+    const helical::KatsevichTables tables = helical::buildKatsevichTables(hParams_, hRoi);
+    slab.volume.assign(static_cast<std::size_t>(slab.zCount) * ny_ * nx_, 0.0f);
+    const double slabZMin = roi_.zMinMm + static_cast<double>(slab.zStart) * hParams_.voxelSizeMm;
+
+    std::vector<float> rawBuf;
+    std::vector<float> attCur;
+    std::vector<float> attNext;
+    std::vector<float> filtered;
+    CommittedProjectionRecord recCur;
+    CommittedProjectionRecord recNext;
+
+    if (!source_->readProjectionRecord(slab.reqViewLo1Based, &recCur, error) ||
+        !source_->loadProjectionPixels(slab.reqViewLo1Based, &rawBuf, error) ||
+        !normalizeRawProjection(rawBuf, recCur.appliedCorrections, &attCur)) {
+        return false;
+    }
+
+    for (int idx1 = slab.reqViewLo1Based; idx1 <= slab.reqViewHi1Based; ++idx1) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+            if (error) *error = QStringLiteral("Helical incremental slab cancelled");
+            return false;
+        }
+        const int nextIdx1 = std::min(header_.plannedProjectionCount, idx1 + 1);
+        if (!source_->readProjectionRecord(nextIdx1, &recNext, error) ||
+            !source_->loadProjectionPixels(nextIdx1, &rawBuf, error) ||
+            !normalizeRawProjection(rawBuf, recNext.appliedCorrections, &attNext)) {
+            return false;
+        }
+
+        helical::filterPairKatsevichCpu(attCur.data(), attNext.data(), hParams_, tables, cpuThreads_, &filtered);
+        const double angRad = recCur.cumulativeAngleDeg * kPi / 180.0;
+        const double zSrc = header_.helical.sourceZFromSzMm(
+            recCur.szMm, header_.plannedProjectionCount, hParams_.projsPerTurn);
+        helical::backprojectViewCpu(filtered.data(),
+                                    hParams_,
+                                    angRad,
+                                    zSrc,
+                                    roi_.xMinMm,
+                                    roi_.yMinMm,
+                                    slabZMin,
+                                    hParams_.voxelSizeMm,
+                                    nx_,
+                                    ny_,
+                                    slab.zCount,
+                                    tables.uCorPx,
+                                    cpuThreads_,
+                                    slab.volume.data());
+
+        attCur.swap(attNext);
+        recCur = recNext;
+    }
+
+    slab.completed = true;
+    return true;
+}
+
+IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std::atomic<bool> *cancelFlag) {
+    IncrementalStepResult res;
+    if (state_ == SessionRunState::Aborted || state_ == SessionRunState::Conflict || state_ == SessionRunState::Failed) {
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        res.errorText = QStringLiteral("Helical session is in terminal state: %1").arg(sessionRunStateToString(state_));
+        return res;
+    }
+
+    QString refErr;
+    if (!source_->refresh(&res.watermark, &refErr)) {
+        state_ = res.watermark.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed;
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        res.errorText = refErr;
+        writeStateFile(refErr);
+        return res;
+    }
+
+    if (res.watermark.finalManifestPresent &&
+        (res.watermark.finalManifestState == SessionRunState::Aborted ||
+         res.watermark.finalManifestState == SessionRunState::Failed)) {
+        state_ = res.watermark.finalManifestState;
+        res.ok = true;
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        writeStateFile(QStringLiteral("Helical scan aborted/failed"));
+        return res;
+    }
+
+    const int kContig = res.watermark.committedContiguousCount;
+    int newlyDone = 0;
+    for (auto &sp : slabs_) {
+        if (sp.completed) continue;
+        if (kContig >= sp.reqAdjacentFrame1Based) {
+            QString sErr;
+            if (!reconstructSlab(sp, cancelFlag, &sErr)) {
+                res.ok = false;
+                res.state = state_;
+                res.progress = progress_;
+                res.pendingWork = pendingWork_;
+                res.errorText = sErr;
+                return res;
+            }
+            ++newlyDone;
+            ++progress_.completedSlabs;
+            if (!pendingWork_.requiresFullRecompute) {
+                ++progress_.reusableOfficialSlabsCompleted;
+            }
+            progress_.processedUpToIndex = std::max(progress_.processedUpToIndex, sp.reqAdjacentFrame1Based);
+        }
+    }
+
+    if (newlyDone > 0) {
+        writeStateFile(QStringLiteral("Completed %1/%2 helical slabs").arg(progress_.completedSlabs).arg(progress_.totalSlabs));
+    }
+
+    res.ok = true;
+    res.state = state_;
+    res.newlyCompletedSlabs = newlyDone;
+    res.progress = progress_;
+    res.pendingWork = pendingWork_;
+    return res;
+}
+
+IncrementalPreviewSlice HelicalIncrementalReconSession::getPreviewSlice(double zMm) const {
+    IncrementalPreviewSlice out;
+    out.zMm = zMm;
+    out.width = nx_;
+    out.height = ny_;
+    out.accumulatedViews = progress_.processedUpToIndex;
+    out.plannedViews = header_.plannedProjectionCount;
+    if (totalNz_ <= 0 || slabs_.empty()) {
+        out.errorText = QStringLiteral("Helical session not initialized");
+        return out;
+    }
+    const int iz = std::clamp(
+        static_cast<int>(std::floor((zMm - roi_.zMinMm) / std::max(1e-9, hParams_.voxelSizeMm))),
+        0, totalNz_ - 1);
+    for (const auto &sp : slabs_) {
+        if (iz >= sp.zStart && iz < sp.zStart + sp.zCount) {
+            if (!sp.completed) {
+                out.errorText = QStringLiteral("Helical slab #%1 waiting for contiguous views 1..%2")
+                                    .arg(sp.slabIndex)
+                                    .arg(sp.reqAdjacentFrame1Based);
+                return out;
+            }
+            const int localZ = iz - sp.zStart;
+            const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
+            out.pixels.resize(sliceN);
+            std::memcpy(out.pixels.data(),
+                        sp.volume.data() + static_cast<std::size_t>(localZ) * sliceN,
+                        sliceN * sizeof(float));
+            out.ok = true;
+            out.isFinalOfficial = (state_ == SessionRunState::Completed && !pendingWork_.requiresFullRecompute);
+            out.statusNote = out.isFinalOfficial
+                                 ? QStringLiteral("Official helical slice")
+                                 : QStringLiteral("Completed helical slab #%1 (views %2..%3+1)")
+                                       .arg(sp.slabIndex)
+                                       .arg(sp.reqViewLo1Based)
+                                       .arg(sp.reqViewHi1Based);
+            return out;
+        }
+    }
+    out.errorText = QStringLiteral("Slice z=%1 mm out of ROI").arg(zMm, 0, 'f', 2);
+    return out;
+}
+
+IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(const std::atomic<bool> *cancelFlag) {
+    IncrementalFinalizeResult out;
+    out.outputDir = options_.exportOpts.outputDir;
+    if (state_ == SessionRunState::Aborted || state_ == SessionRunState::Conflict) {
+        out.state = state_;
+        out.progress = progress_;
+        out.pendingWork = pendingWork_;
+        out.errorText = QStringLiteral("Cannot finalize helical session in state %1").arg(sessionRunStateToString(state_));
+        return out;
+    }
+
+    state_ = SessionRunState::Finalizing;
+    ProjectionSourceWatermark wm;
+    QString refErr;
+    if (!source_->refresh(&wm, &refErr)) {
+        state_ = wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed;
+        out.state = state_;
+        out.errorText = refErr;
+        writeStateFile(refErr);
+        return out;
+    }
+
+    const FinalManifestVerification mv = source_->verifyFinalManifestIntegrity(/*verifyImageFilesSha256=*/true);
+    if (!mv.ok || !mv.publishable) {
+        state_ = (mv.finalState == SessionRunState::Completed) ? SessionRunState::Failed : mv.finalState;
+        out.ok = mv.ok;
+        out.publishable = false;
+        out.state = state_;
+        out.progress = progress_;
+        out.pendingWork = pendingWork_;
+        out.errorText = mv.errorText;
+        writeStateFile(mv.errorText);
+        return out;
+    }
+
+    // Complete any slabs not yet finished mid-scan; reuse all already-completed slabs without recomputing!
+    const int alreadyCompleted = progress_.reusableOfficialSlabsCompleted;
+    for (auto &sp : slabs_) {
+        if (sp.completed) continue;
+        QString sErr;
+        if (!reconstructSlab(sp, cancelFlag, &sErr)) {
+            state_ = SessionRunState::Failed;
+            out.state = state_;
+            out.errorText = sErr;
+            return out;
+        }
+        ++progress_.completedSlabs;
+        out.triggeredBackfillOrRecompute = true;
+    }
+    out.reusedIncrementalWork = (alreadyCompleted > 0 && !pendingWork_.requiresFullRecompute);
+
+    if (!options_.exportOpts.outputDir.trimmed().isEmpty()) {
+        QDir().mkpath(options_.exportOpts.outputDir);
+        const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
+        float fMin = 0.0f, fMax = 1.0f;
+        bool hasVal = false;
+        for (const auto &sp : slabs_) {
+            for (float v : sp.volume) {
+                if (!std::isfinite(v)) continue;
+                if (!hasVal) { fMin = fMax = v; hasVal = true; }
+                else { fMin = std::min(fMin, v); fMax = std::max(fMax, v); }
+            }
+        }
+        if (!hasVal || fMax <= fMin + 1e-9f) { fMin = 0.0f; fMax = 1.0f; }
+
+        int written = 0;
+        for (const auto &sp : slabs_) {
+            for (int lz = 0; lz < sp.zCount; ++lz) {
+                const int iz = sp.zStart + lz;
+                const float *slicePtr = sp.volume.data() + static_cast<std::size_t>(lz) * sliceN;
+                const QString fname = QStringLiteral("%1_%2.tif")
+                                          .arg(options_.exportOpts.filePrefix)
+                                          .arg(iz, 4, 10, QLatin1Char('0'));
+                const QString path = QDir(options_.exportOpts.outputDir).filePath(fname);
+                QString wErr;
+                const bool ok = (options_.exportOpts.bitDepth == OutputBitDepth::Float32)
+                                    ? helical::saveSliceTiffFloat32(path, slicePtr, nx_, ny_, hParams_.voxelSizeMm, &wErr)
+                                    : helical::saveSliceTiffUInt16(path, slicePtr, nx_, ny_, fMin, fMax, hParams_.voxelSizeMm, &wErr);
+                if (!ok) {
+                    state_ = SessionRunState::Failed;
+                    out.state = state_;
+                    out.errorText = wErr;
+                    return out;
+                }
+                ++written;
+            }
+        }
+        out.exportedSlices = written;
+
+        const QString metaPath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
+        QJsonObject meta;
+        meta.insert(QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1"));
+        meta.insert(QStringLiteral("runId"), header_.runId);
+        meta.insert(QStringLiteral("geomCalibVersion"), header_.geomCalibVersion);
+        meta.insert(QStringLiteral("scanSessionSha256"), mv.computedSessionSha256);
+        meta.insert(QStringLiteral("committedLogSha256"), mv.computedCanonicalIndexSha256);
+        meta.insert(QStringLiteral("szOriginMm"), header_.helical.szOriginMm);
+        meta.insert(QStringLiteral("dzOriginMm"), header_.helical.dzOriginMm);
+        meta.insert(QStringLiteral("initialDzMinusSzMm"), header_.helical.initialDzMinusSzMm());
+        meta.insert(QStringLiteral("reusedIncrementalSlabs"), alreadyCompleted);
+        meta.insert(QStringLiteral("publishable"), true);
+        meta.insert(QStringLiteral("exportedSlices"), written);
+        QSaveFile mf(metaPath);
+        if (mf.open(QIODevice::WriteOnly)) {
+            mf.write(QJsonDocument(meta).toJson(QJsonDocument::Indented));
+            mf.commit();
+            out.metadataJsonPath = metaPath;
+        }
+    }
+
+    state_ = SessionRunState::Completed;
+    writeStateFile(QStringLiteral("Helical session finalized and verified publishable"));
+    out.ok = true;
+    out.publishable = true;
+    out.state = state_;
+    out.progress = progress_;
+    out.pendingWork = pendingWork_;
+    return out;
+}
+
+void HelicalIncrementalReconSession::abort(const QString &reason) {
+    state_ = SessionRunState::Aborted;
+    writeStateFile(QStringLiteral("Aborted: %1").arg(reason));
+}
+
+bool HelicalIncrementalReconSession::copySliceFloat32(int iz, std::vector<float> *outSlice) const {
+    if (!outSlice || iz < 0 || iz >= totalNz_) return false;
+    for (const auto &sp : slabs_) {
+        if (iz >= sp.zStart && iz < sp.zStart + sp.zCount) {
+            if (!sp.completed || sp.volume.empty()) return false;
+            const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
+            const int localZ = iz - sp.zStart;
+            outSlice->resize(sliceN);
+            std::memcpy(outSlice->data(),
+                        sp.volume.data() + static_cast<std::size_t>(localZ) * sliceN,
+                        sliceN * sizeof(float));
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace ct::recon

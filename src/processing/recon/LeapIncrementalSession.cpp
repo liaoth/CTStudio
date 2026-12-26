@@ -1,0 +1,533 @@
+#include "processing/recon/LeapIncrementalSession.h"
+#include "processing/recon/HelicalIncrementalSession.h"
+#include "processing/recon/LeapReconInternal.h"
+#include "processing/helical/HelicalDatasetIO.h"
+#include "processing/recon/ReconArtifactStages.h"
+#include "processing/recon/ReconScheduler.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace ct::recon {
+namespace {
+
+QString makeRoiSignature(const ReconRoiBox &roi, const ReconGeometry &g) {
+    return QStringLiteral("%1,%2,%3,%4,%5,%6|%7,%8")
+        .arg(roi.xMinMm, 0, 'f', 4)
+        .arg(roi.xMaxMm, 0, 'f', 4)
+        .arg(roi.yMinMm, 0, 'f', 4)
+        .arg(roi.yMaxMm, 0, 'f', 4)
+        .arg(roi.zMinMm, 0, 'f', 4)
+        .arg(roi.zMaxMm, 0, 'f', 4)
+        .arg(g.voxelWidthMm, 0, 'f', 6)
+        .arg(g.voxelHeightMm, 0, 'f', 6);
+}
+
+} // namespace
+
+bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source,
+                                       const ReconRoiBox &roi,
+                                       const IncrementalSessionOptions &options,
+                                       QString *error) {
+    source_ = std::move(source);
+    roi_ = roi;
+    options_ = options;
+    state_ = SessionRunState::Idle;
+    progress_ = {};
+    pendingWork_ = {};
+    slabs_.clear();
+    darkField_.clear();
+    flatField_.clear();
+
+    if (!source_) {
+        if (error) *error = QStringLiteral("Null projection source");
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+    header_ = source_->header();
+    if (!header_.valid) {
+        if (error) *error = QStringLiteral("Projection source has invalid session header");
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+    if (header_.modality != ReconModality::ConeBeam) {
+        if (error) *error = QStringLiteral("LeapIncrementalReconSession requires ConeBeam / TxOffsetCBCT modality");
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+
+    geom_ = header_.toBaseReconGeometry();
+    geom_.filterKernel = options_.exportOpts.outputDir.isEmpty() ? geom_.filterKernel : geom_.filterKernel;
+
+    nx_ = roi_.nx(geom_.voxelWidthMm);
+    ny_ = roi_.ny(geom_.voxelWidthMm);
+    totalNz_ = roi_.nz(geom_.voxelHeightMm);
+    if (nx_ <= 0 || ny_ <= 0 || totalNz_ <= 0) {
+        if (error) *error = QStringLiteral("Invalid ROI dimensions for incremental CBCT session");
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+
+    if (!source_->loadFrozenDarkField(&darkField_, error)) {
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+    if (!source_->loadFrozenFlatField(&flatField_, error)) {
+        state_ = SessionRunState::Failed;
+        return false;
+    }
+
+    const int nPlanned = header_.plannedProjectionCount;
+    const double spanAbs = std::abs(header_.plannedAngularSpanDeg);
+    closed360Seam_ = (nPlanned >= 3 && std::abs(spanAbs - 360.0) <= 0.5 &&
+                      header_.projsPerTurn > 0 && nPlanned == header_.projsPerTurn + 1);
+    plannedStepDeg_ = (closed360Seam_ && nPlanned > 1)
+                          ? (spanAbs / static_cast<double>(nPlanned - 1))
+                          : (spanAbs / static_cast<double>(std::max(1, nPlanned)));
+
+    const HardwareCaps caps = probeUnifiedHardwareCaps();
+    const HardwareSchedule sched =
+        computeUnifiedHardwareSchedule(caps, geom_, roi_, options_.hardwareProfile, {}, options_.exportOpts.bitDepth);
+    useGpu_ = sched.useGpu && !sched.activeGpuIds.empty();
+    gpuId_ = useGpu_ ? sched.activeGpuIds.front() : -1;
+
+    // Partition volume into Z-slabs and enforce resident memory budget
+    const std::uint64_t availRamBytes =
+        std::max<std::uint64_t>(512ULL * 1024ULL * 1024ULL,
+                                caps.freeRamBytes > 0 ? caps.freeRamBytes : caps.totalRamBytes);
+    const std::uint64_t residentBudgetBytes =
+        (options_.maxResidentVolumeBytesOverride > 0)
+            ? options_.maxResidentVolumeBytesOverride
+            : std::max<std::uint64_t>(256ULL * 1024ULL * 1024ULL, availRamBytes / 3ULL);
+    const std::uint64_t sliceBytes = static_cast<std::uint64_t>(nx_) * static_cast<std::uint64_t>(ny_) * sizeof(float);
+    int slabStep = std::clamp(sched.slabNz, 1, std::max(1, totalNz_));
+    if (options_.maxResidentVolumeBytesOverride > 0 && sliceBytes > 0) {
+        const int budgetSlices = std::max(1, static_cast<int>(residentBudgetBytes / sliceBytes));
+        slabStep = std::min(slabStep, budgetSlices);
+    }
+    std::uint64_t usedResidentBytes = 0;
+    int slabIdx = 0;
+    for (int z0 = 0; z0 < totalNz_; z0 += slabStep, ++slabIdx) {
+        SlabPlan sp;
+        sp.slabIndex = slabIdx;
+        sp.zStart = z0;
+        sp.zCount = std::min(slabStep, totalNz_ - z0);
+        const std::uint64_t slabBytes = sliceBytes * static_cast<std::uint64_t>(sp.zCount);
+        if (slabIdx == 0 || (usedResidentBytes + slabBytes <= residentBudgetBytes)) {
+            sp.resident = true;
+            sp.accumVolume.assign(static_cast<std::size_t>(sp.zCount) * ny_ * nx_, 0.0f);
+            usedResidentBytes += slabBytes;
+        } else {
+            sp.resident = false;
+        }
+        slabs_.push_back(std::move(sp));
+    }
+
+    progress_.totalSlabs = static_cast<int>(slabs_.size());
+    evaluatePendingWork();
+
+    if (!checkOrPersistRestartState(error)) {
+        return false;
+    }
+
+    state_ = SessionRunState::Active;
+    writeStateFile(QStringLiteral("Session opened"));
+    return true;
+}
+
+bool LeapIncrementalReconSession::checkOrPersistRestartState(QString *error) {
+    if (options_.exportOpts.outputDir.trimmed().isEmpty()) return true;
+    const QString statePath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_session_state.json"));
+    if (QFileInfo::exists(statePath)) {
+        QFile f(statePath);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QJsonObject prev = QJsonDocument::fromJson(f.readAll()).object();
+            const QString prevRunId = prev.value(QStringLiteral("runId")).toString();
+            const QString prevGeomVer = prev.value(QStringLiteral("geomCalibVersion")).toString();
+            const QString prevSessSha = prev.value(QStringLiteral("scanSessionSha256")).toString();
+            if (prevRunId == header_.runId &&
+                (prevGeomVer != header_.geomCalibVersion ||
+                 prevSessSha.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0)) {
+                state_ = SessionRunState::Conflict;
+                if (error) {
+                    *error = QStringLiteral("Geometry/calibration version changed since previous session state (refusing to reuse)");
+                }
+                return false;
+            }
+            // Same runId + same calibration/session hash: safe restart replay from committed projections on disk
+            // (in-memory accumulators are freshly zeroed so zero double-accumulation is guaranteed).
+        }
+    }
+    return true;
+}
+
+bool LeapIncrementalReconSession::writeStateFile(const QString &note) const {
+    if (options_.exportOpts.outputDir.trimmed().isEmpty()) return true;
+    QDir().mkpath(options_.exportOpts.outputDir);
+    const QString statePath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_session_state.json"));
+    QJsonObject obj;
+    obj.insert(QStringLiteral("schemaVersion"), 1);
+    obj.insert(QStringLiteral("runId"), header_.runId);
+    obj.insert(QStringLiteral("geomCalibVersion"), header_.geomCalibVersion);
+    obj.insert(QStringLiteral("scanSessionSha256"), header_.rawSessionSha256);
+    obj.insert(QStringLiteral("roiSignature"), makeRoiSignature(roi_, geom_));
+    obj.insert(QStringLiteral("state"), sessionRunStateToString(state_));
+    obj.insert(QStringLiteral("processedUpToIndex"), progress_.processedUpToIndex);
+    obj.insert(QStringLiteral("reusableOfficialViewsCommitted"), progress_.reusableOfficialViewsCommitted);
+    obj.insert(QStringLiteral("note"), note);
+    QSaveFile sf(statePath);
+    if (!sf.open(QIODevice::WriteOnly)) return false;
+    sf.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    return sf.commit();
+}
+
+void LeapIncrementalReconSession::evaluatePendingWork() {
+    pendingWork_ = {};
+    for (const auto &sp : slabs_) {
+        if (!sp.resident) {
+            pendingWork_.pendingSlabIndices.push_back(sp.slabIndex);
+        }
+    }
+    if (!pendingWork_.pendingSlabIndices.isEmpty()) {
+        pendingWork_.reasons.push_back(
+            QStringLiteral("Memory/VRAM cap: %1 slab(s) deferred for finalize backfill")
+                .arg(pendingWork_.pendingSlabIndices.size()));
+    }
+    if (options_.artifacts.ring.enabled && options_.artifacts.ring.method != RingRemovalMethod::None) {
+        pendingWork_.deferredArtifacts.push_back(QStringLiteral("RAR (full-scan projection statistics)"));
+        pendingWork_.requiresFullRecompute = true;
+    }
+    if (options_.artifacts.bhc.enabled &&
+        options_.artifacts.bhc.method == BeamHardeningMethod::DualMaterialIterative) {
+        pendingWork_.deferredArtifacts.push_back(QStringLiteral("Dual-Material Iterative iBHC"));
+        pendingWork_.requiresFullRecompute = true;
+    }
+    if (options_.artifacts.mar.enabled && options_.artifacts.mar.method != MetalArtifactMethod::None) {
+        pendingWork_.deferredArtifacts.push_back(QStringLiteral("MAR (FS-MAR / NMAR)"));
+        pendingWork_.requiresFullRecompute = true;
+    }
+    if (pendingWork_.requiresFullRecompute) {
+        pendingWork_.reasons.push_back(QStringLiteral("Full-scan-only artifact pipeline requested; online accumulation serves preview"));
+    }
+}
+
+IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::atomic<bool> *cancelFlag) {
+    IncrementalStepResult res;
+    if (state_ == SessionRunState::Aborted || state_ == SessionRunState::Conflict || state_ == SessionRunState::Failed) {
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        res.errorText = QStringLiteral("Session is in terminal state: %1").arg(sessionRunStateToString(state_));
+        return res;
+    }
+
+    QString refErr;
+    if (!source_->refresh(&res.watermark, &refErr)) {
+        state_ = res.watermark.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed;
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        res.errorText = refErr;
+        writeStateFile(refErr);
+        return res;
+    }
+
+    if (res.watermark.finalManifestPresent &&
+        (res.watermark.finalManifestState == SessionRunState::Aborted ||
+         res.watermark.finalManifestState == SessionRunState::Failed)) {
+        state_ = res.watermark.finalManifestState;
+        res.ok = true;
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        writeStateFile(QStringLiteral("Scan aborted/failed by acquisition"));
+        return res;
+    }
+
+    if (!options_.allowUnverifiedPreview &&
+        (res.watermark.untrustedPoseCount > 0 || res.watermark.outOfTolerancePoseCount > 0)) {
+        res.ok = false;
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        res.errorText = QStringLiteral("Untrusted or out-of-tolerance poses rejected");
+        return res;
+    }
+
+    // 1-view lookahead for exact non-uniform measured angular step weight:
+    // While K < plannedCount, commit strictly up to K - 1; once K == plannedCount, flush through N.
+    const int kContig = res.watermark.committedContiguousCount;
+    const int nPlanned = header_.plannedProjectionCount;
+    const int readyUpTo = (kContig >= nPlanned) ? nPlanned : std::max(0, kContig - 1);
+    const int firstNew = progress_.processedUpToIndex + 1;
+
+    if (readyUpTo >= firstNew) {
+        std::vector<int> residentSlabs;
+        for (const auto &sp : slabs_) {
+            if (sp.resident) residentSlabs.push_back(sp.slabIndex);
+        }
+        QString bErr;
+        const bool flushFinal = (readyUpTo == nPlanned);
+        if (!accumulateViewBatchIntoSlabs(firstNew, readyUpTo, flushFinal, residentSlabs, cancelFlag, &bErr)) {
+            res.ok = false;
+            res.state = state_;
+            res.progress = progress_;
+            res.pendingWork = pendingWork_;
+            res.errorText = bErr;
+            return res;
+        }
+        const int delta = readyUpTo - firstNew + 1;
+        progress_.processedUpToIndex = readyUpTo;
+        if (!pendingWork_.requiresFullRecompute) {
+            progress_.reusableOfficialViewsCommitted += delta;
+        }
+        res.newlyProcessedViews = delta;
+        writeStateFile(QStringLiteral("Accumulated views 1..%1").arg(readyUpTo));
+    }
+
+    res.ok = true;
+    res.state = state_;
+    res.progress = progress_;
+    res.pendingWork = pendingWork_;
+    return res;
+}
+
+IncrementalPreviewSlice LeapIncrementalReconSession::getPreviewSlice(double zMm) const {
+    IncrementalPreviewSlice out;
+    out.zMm = zMm;
+    out.width = nx_;
+    out.height = ny_;
+    out.accumulatedViews = progress_.processedUpToIndex;
+    out.plannedViews = header_.plannedProjectionCount;
+    if (totalNz_ <= 0 || slabs_.empty()) {
+        out.errorText = QStringLiteral("Session not initialized");
+        return out;
+    }
+    const int iz = std::clamp(
+        static_cast<int>(std::floor((zMm - roi_.zMinMm) / std::max(1e-9, geom_.voxelHeightMm))),
+        0, totalNz_ - 1);
+    for (const auto &sp : slabs_) {
+        if (iz >= sp.zStart && iz < sp.zStart + sp.zCount) {
+            if (sp.accumVolume.empty()) {
+                out.errorText = QStringLiteral("Requested slice z=%1 mm belongs to non-resident slab #%2 (deferred to finalize)")
+                                    .arg(zMm, 0, 'f', 2)
+                                    .arg(sp.slabIndex);
+                return out;
+            }
+            const int localZ = iz - sp.zStart;
+            const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
+            out.pixels.resize(sliceN);
+            const float *src = sp.accumVolume.data() + static_cast<std::size_t>(localZ) * sliceN;
+            const bool isFinal = (state_ == SessionRunState::Completed &&
+                                  progress_.processedUpToIndex == header_.plannedProjectionCount &&
+                                  !pendingWork_.requiresFullRecompute);
+            const float previewScale =
+                (!isFinal && progress_.processedUpToIndex > 0)
+                    ? (static_cast<float>(header_.plannedProjectionCount) /
+                       static_cast<float>(progress_.processedUpToIndex))
+                    : 1.0f;
+            for (std::size_t i = 0; i < sliceN; ++i) out.pixels[i] = src[i] * previewScale;
+            out.ok = true;
+            out.isFinalOfficial = isFinal;
+            out.statusNote = isFinal
+                                 ? QStringLiteral("Official final slice")
+                                 : QStringLiteral("Live preview (%1/%2 views)")
+                                       .arg(progress_.processedUpToIndex)
+                                       .arg(header_.plannedProjectionCount);
+            return out;
+        }
+    }
+    out.errorText = QStringLiteral("Slice z=%1 mm out of ROI").arg(zMm, 0, 'f', 2);
+    return out;
+}
+
+IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const std::atomic<bool> *cancelFlag) {
+    IncrementalFinalizeResult out;
+    out.outputDir = options_.exportOpts.outputDir;
+    if (state_ == SessionRunState::Aborted || state_ == SessionRunState::Conflict) {
+        out.state = state_;
+        out.progress = progress_;
+        out.pendingWork = pendingWork_;
+        out.errorText = QStringLiteral("Cannot finalize session in state %1").arg(sessionRunStateToString(state_));
+        return out;
+    }
+
+    state_ = SessionRunState::Finalizing;
+    ProjectionSourceWatermark wm;
+    QString refErr;
+    if (!source_->refresh(&wm, &refErr)) {
+        state_ = wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed;
+        out.state = state_;
+        out.progress = progress_;
+        out.pendingWork = pendingWork_;
+        out.errorText = refErr;
+        writeStateFile(refErr);
+        return out;
+    }
+
+    const FinalManifestVerification mv = source_->verifyFinalManifestIntegrity(/*verifyImageFilesSha256=*/true);
+    if (!mv.ok || !mv.publishable) {
+        state_ = (mv.finalState == SessionRunState::Completed) ? SessionRunState::Failed : mv.finalState;
+        out.ok = mv.ok;
+        out.publishable = false;
+        out.state = state_;
+        out.progress = progress_;
+        out.pendingWork = pendingWork_;
+        out.errorText = mv.errorText;
+        writeStateFile(mv.errorText);
+        return out;
+    }
+
+    // Flush any remaining tail views (including the 1-view lookahead endpoint N) into resident slabs
+    const int nPlanned = header_.plannedProjectionCount;
+    if (progress_.processedUpToIndex < nPlanned) {
+        std::vector<int> residentSlabs;
+        for (const auto &sp : slabs_) {
+            if (sp.resident) residentSlabs.push_back(sp.slabIndex);
+        }
+        QString bErr;
+        if (!accumulateViewBatchIntoSlabs(progress_.processedUpToIndex + 1, nPlanned, true,
+                                          residentSlabs, cancelFlag, &bErr)) {
+            state_ = SessionRunState::Failed;
+            out.state = state_;
+            out.errorText = bErr;
+            return out;
+        }
+        if (!pendingWork_.requiresFullRecompute) {
+            progress_.reusableOfficialViewsCommitted += (nPlanned - progress_.processedUpToIndex);
+        }
+        progress_.processedUpToIndex = nPlanned;
+    }
+
+    // Backfill non-resident slabs (deferred due to VRAM/RAM budget) WITHOUT discarding resident slabs!
+    if (!pendingWork_.pendingSlabIndices.isEmpty()) {
+        out.triggeredBackfillOrRecompute = true;
+        for (const int slabIdx : pendingWork_.pendingSlabIndices) {
+            QString bErr;
+            if (!accumulateViewBatchIntoSlabs(1, nPlanned, true, {slabIdx}, cancelFlag, &bErr)) {
+                state_ = SessionRunState::Failed;
+                out.state = state_;
+                out.errorText = bErr;
+                return out;
+            }
+        }
+    }
+
+    progress_.completedSlabs = static_cast<int>(slabs_.size());
+    out.reusedIncrementalWork = (!pendingWork_.requiresFullRecompute && progress_.reusableOfficialViewsCommitted > 0);
+    if (pendingWork_.requiresFullRecompute) {
+        out.triggeredBackfillOrRecompute = true;
+    }
+
+    // Export official slices + metadata if outputDir is configured
+    if (!options_.exportOpts.outputDir.trimmed().isEmpty()) {
+        QDir().mkpath(options_.exportOpts.outputDir);
+        const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
+        float fMin = 0.0f, fMax = 1.0f;
+        bool hasVal = false;
+        for (const auto &sp : slabs_) {
+            for (float v : sp.accumVolume) {
+                if (!std::isfinite(v)) continue;
+                if (!hasVal) { fMin = fMax = v; hasVal = true; }
+                else { fMin = std::min(fMin, v); fMax = std::max(fMax, v); }
+            }
+        }
+        if (!hasVal || fMax <= fMin + 1e-9f) { fMin = 0.0f; fMax = 1.0f; }
+
+        int written = 0;
+        for (const auto &sp : slabs_) {
+            for (int lz = 0; lz < sp.zCount; ++lz) {
+                const int iz = sp.zStart + lz;
+                const float *slicePtr = sp.accumVolume.data() + static_cast<std::size_t>(lz) * sliceN;
+                const QString fname = QStringLiteral("%1_%2.tif")
+                                          .arg(options_.exportOpts.filePrefix)
+                                          .arg(iz, 4, 10, QLatin1Char('0'));
+                const QString path = QDir(options_.exportOpts.outputDir).filePath(fname);
+                QString wErr;
+                const bool ok = (options_.exportOpts.bitDepth == OutputBitDepth::Float32)
+                                    ? helical::saveSliceTiffFloat32(path, slicePtr, nx_, ny_, geom_.voxelWidthMm, &wErr)
+                                    : helical::saveSliceTiffUInt16(path, slicePtr, nx_, ny_, fMin, fMax, geom_.voxelWidthMm, &wErr);
+                if (!ok) {
+                    state_ = SessionRunState::Failed;
+                    out.state = state_;
+                    out.errorText = wErr;
+                    return out;
+                }
+                ++written;
+            }
+        }
+        out.exportedSlices = written;
+
+        const QString metaPath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
+        QJsonObject meta;
+        meta.insert(QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1"));
+        meta.insert(QStringLiteral("runId"), header_.runId);
+        meta.insert(QStringLiteral("geomCalibVersion"), header_.geomCalibVersion);
+        meta.insert(QStringLiteral("scanSessionSha256"), mv.computedSessionSha256);
+        meta.insert(QStringLiteral("committedLogSha256"), mv.computedCanonicalIndexSha256);
+        meta.insert(QStringLiteral("txCenterMm"), geom_.txOffset.txCenterMm);
+        meta.insert(QStringLiteral("txActualMm"), geom_.txOffset.txActualMm);
+        meta.insert(QStringLiteral("effectiveTauMm"), geom_.txOffset.effectiveTauMm());
+        meta.insert(QStringLiteral("reusedIncrementalViews"), progress_.reusableOfficialViewsCommitted);
+        meta.insert(QStringLiteral("publishable"), true);
+        meta.insert(QStringLiteral("exportedSlices"), written);
+        QSaveFile mf(metaPath);
+        if (mf.open(QIODevice::WriteOnly)) {
+            mf.write(QJsonDocument(meta).toJson(QJsonDocument::Indented));
+            mf.commit();
+            out.metadataJsonPath = metaPath;
+        }
+    }
+
+    state_ = SessionRunState::Completed;
+    writeStateFile(QStringLiteral("Finalized and verified publishable"));
+    out.ok = true;
+    out.publishable = true;
+    out.state = state_;
+    out.progress = progress_;
+    out.pendingWork = pendingWork_;
+    return out;
+}
+
+void LeapIncrementalReconSession::abort(const QString &reason) {
+    state_ = SessionRunState::Aborted;
+    writeStateFile(QStringLiteral("Aborted: %1").arg(reason));
+}
+
+bool LeapIncrementalReconSession::copySliceFloat32(int iz, std::vector<float> *outSlice) const {
+    if (!outSlice || iz < 0 || iz >= totalNz_) return false;
+    for (const auto &sp : slabs_) {
+        if (iz >= sp.zStart && iz < sp.zStart + sp.zCount) {
+            if (sp.accumVolume.empty()) return false;
+            const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
+            const int localZ = iz - sp.zStart;
+            outSlice->resize(sliceN);
+            std::memcpy(outSlice->data(),
+                        sp.accumVolume.data() + static_cast<std::size_t>(localZ) * sliceN,
+                        sliceN * sizeof(float));
+            return true;
+        }
+    }
+    return false;
+}
+
+std::unique_ptr<IIncrementalReconSession> createIncrementalReconSession(ReconModality modality) {
+    if (modality == ReconModality::Helical) {
+        return std::make_unique<HelicalIncrementalReconSession>();
+    }
+    if (modality == ReconModality::ConeBeam) {
+        return std::make_unique<LeapIncrementalReconSession>();
+    }
+    return nullptr;
+}
+
+} // namespace ct::recon

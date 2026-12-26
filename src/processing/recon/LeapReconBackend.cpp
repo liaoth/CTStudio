@@ -102,7 +102,7 @@ bool configureLeapConeBeam(tomographicModels &tm,
                          phis.data(),
                          static_cast<float>(geom.sodMm),
                          static_cast<float>(geom.sddMm),
-                         0.0f,
+                         static_cast<float>(geom.txOffset.effectiveTauMm()),
                          static_cast<float>(geom.detectorTiltDeg),
                          0.0f,
                          0.0f)) {
@@ -126,9 +126,9 @@ bool configureLeapConeBeam(tomographicModels &tm,
 
     tm.set_projector(mapProjectorModel(geom.projectorModel));
     tm.set_rampID(mapFilterKernelToRampId(geom.filterKernel));
-    // Half-Fan offset-scan smooth weighting + symmetric zero-padding is handled deterministically
-    // in executeLeapFbpConfigured() so GPU and CPU match identically for both left and right shifts.
-    tm.params.set_offsetScan(false);
+    // Enable extended FOV radius rFOV() for forward projection and offset-scan geometry;
+    // executeLeapFbpConfigured() disables LEAP's internal offsetScan re-padding once symmetric padding is applied.
+    tm.params.set_offsetScan(geom.offsetScan);
 
     if (useGpu) {
         tm.set_GPU(gpuId);
