@@ -104,6 +104,8 @@ QString sessionRunStateToString(SessionRunState s) {
     case SessionRunState::WaitingForCor: return QStringLiteral("WaitingForCor");
     case SessionRunState::MemoryInsufficient: return QStringLiteral("MemoryInsufficient");
     case SessionRunState::Active: return QStringLiteral("Active");
+    case SessionRunState::Pausing: return QStringLiteral("Pausing");
+    case SessionRunState::Paused: return QStringLiteral("Paused");
     case SessionRunState::Finalizing: return QStringLiteral("Finalizing");
     case SessionRunState::PendingRecompute: return QStringLiteral("PendingRecompute");
     case SessionRunState::Completed: return QStringLiteral("Completed");

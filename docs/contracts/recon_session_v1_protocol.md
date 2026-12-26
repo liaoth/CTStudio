@@ -202,7 +202,14 @@
 - 若开启全量去环（RAR）/ 双材料 iBHC / MAR（FS-MAR/NMAR），未完成二阶段重算时会话严格返回 `PendingRecompute` 且 `publishable = false`（仅预览，不产出正式元数据）；二阶段投影域 RAR 优先按 Z-Slab 最小行范围分块执行，体数据 MAR/iBHC 在分配前强制执行峰值内存预检（不足进入 `MemoryInsufficient` 禁发并保留归档投影）；实际完成二阶段重算后方可置 `stage2Completed = true` 与 `publishable = true`。
 - 用户在 B 端调参重算后，由 `buildReconRecipePatchJson()` 产出 `ctstudio-recon-recipe-patch/v1`（含 `sourceRunId`、`scanRecipeId`、`reconRecipeId`、`baseReconRecipeVersion` 与 `changedParams`，严禁包含采集几何、本次 ROI、TX 位置或历史快照），供通信层回传 A 端执行版本检查与关联配方写入。
 
-### 6.5 需采集侧（A 端 / B 接收端）补充的字段
+### 6.5 在线优先协作暂停/让出 GPU、恢复粒度与位姿临时预览边界（v1.2 补充）
+- **协作暂停与让出接口（`IIncrementalReconSession`）**：提供 `requestPause(reason)`、`resumeFromPause(error)` 与 `pauseStatus()`，显式区分 `Pausing`（完成当前安全单元，绝不强杀 GPU 计算）、`Paused`（已释放暂态 GPU/LEAP 显存并原子保存任务隔离检查点 `<outputDir>/.recon_checkpoints/<taskId>/`）、`Aborted`（取消终态）、`Conflict`（版本冲突）与 `Failed`。
+  - **可安全让出位置与恢复粒度**：圆周/TX 增量 FDK 按完整安全投影批（`maxViewsPerIncrementalUnit`，默认 32 帧，`InPlaceViewBatch`）、螺旋按完整层段（`InPlaceSlabBoundary`）、Stage-2 投影域 RAR 按完整 Z-Slab（`InPlaceSlabBoundary`）、最终 TIFF 导出按单层切片（`InPlaceSlabBoundary`，全部导出完前绝不提前写 `recon_metadata.json`）。
+  - **不可中断阶段诚实上报**：Auto-COR 精扫与体数据 Stage-2（FS-MAR / NMAR / DualMaterial iBHC）运行期置 `nonInterruptiblePhaseActive = true`，在阶段前后响应暂停并显式上报 `ResumeGranularity::StageRestart`（绝不误报为原位续算）。
+  - **恢复与异常退出校验**：恢复/重启时通过 `ReconSessionCheckpoint` 校验 `runId`、`geomCalibVersion`、`scanSessionSha256`、`paramDigestSha256` 与每块 `slab_*.bin` SHA-256，参数或输入变更拒绝为 `Conflict`，检查点损坏退回 `FromStart`，严禁重复累加或提前发布。
+- **未证实位姿/时间源的临时预览边界**：当 `options.allowUnverifiedPreview == true`（默认）时，带 `Interpolated`/`Estimated`/`Unknown`、`timeSource="HostReceipt"|"Missing"` 或 `SZ/DZ` / `TX` 超差的投影仍可独立进行在线临时预览与离线回放（`IncrementalPreviewSlice.isProvisional = true`、`isFinalOfficial = false`、`reusableOfficial* = 0`），但 `finalizeAndVerify()` 仍严格保留 `poseSource == Measured && poseTrusted == true`（且排除 `HostReceipt`/`Missing` 时间源与超差位姿）门禁，绝不发布正式切片。
+
+### 6.6 需采集侧（A 端 / B 接收端）补充的字段
 相比当前 `src/acquisition/CaptureOutput.cpp` 产出的 `output-geometry.json` 与 `Angles.csv`，需补充：
 1. `scan_session.json`：`runId`、`scanKind`、`plannedTrajectory`（含螺旋 `zReferenceConvention`、`szOriginMm`、`dzOriginMm`、`szToObjectZSign`）、`geomCalibVersion`、`declaredMagnification`、`tx` 三元组、`detector` 多模式（`modeId`/`binX`/`binY`/`basePixelWidthMm`/`basePixelHeightMm`/`corInitMode`/`appliedCorrections`）、`intensity.calibrationScale.effectiveAirI0` 与 `recipeBinding`。
 2. `projections.committed.jsonl`：逐投影追加 1-based `projectionIndex`、`sourceFrameRange`、`averagedFrames`、`aggregationVersion`、`appliedCorrections`、`byteLength`、`sha256`、`cumulativeAngleDeg`、`szMm`、`dzMm`、`txMm`、`poseSource`、`poseTrusted`。

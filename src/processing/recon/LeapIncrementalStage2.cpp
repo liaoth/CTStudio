@@ -3,6 +3,7 @@
 #include "processing/recon/LeapReconBackend.h"
 #include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconScheduler.h"
+#include "processing/recon/ReconSessionCheckpoint.h"
 
 #include <algorithm>
 #include <cmath>
@@ -133,6 +134,14 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
         return true;
     }
 
+    if (pauseRequested_.load(std::memory_order_acquire)) {
+        parkAtSafeBoundary(SessionExecutionPhase::AutoCorProbe, ResumeGranularity::StageRestart,
+                           QStringLiteral("Paused before Auto-COR probe (resumes from stage entry)"));
+        return true;
+    }
+    setCurrentPhase(SessionExecutionPhase::AutoCorProbe, /*nonInterruptible=*/true,
+                    QStringLiteral("Probe-row Auto-COR sweep runs per stage; yields cleanly before fine sweep or on completion"));
+
     // Compute minimal detector rows needed for probeZ to avoid allocating full-detector projStack!
     const int nViews = contiguousCount;
     const int detRows = geom_.detRows;
@@ -251,6 +260,11 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
             bestCoarse = d;
         }
     }
+    if (pauseRequested_.load(std::memory_order_acquire)) {
+        parkAtSafeBoundary(SessionExecutionPhase::AutoCorProbe, ResumeGranularity::StageRestart,
+                           QStringLiteral("Paused between Auto-COR coarse and fine sweep (StageRestart)"));
+        return true;
+    }
 
     const double fineStep = std::clamp(options_.autoCorFineStepPx, 0.1, 0.5);
     std::vector<double> fineXs, fineYs;
@@ -345,6 +359,7 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
             .arg(peakGain, 0, 'f', 4);
     pendingWork_.waitingForAutoCor = false;
     state_ = SessionRunState::Active;
+    setCurrentPhase(SessionExecutionPhase::Idle, false);
     writeStateFile(progress_.corRecord.note);
     return true;
 }
@@ -397,7 +412,16 @@ bool LeapIncrementalReconSession::executeDeferredStage2Recompute(const std::atom
     // Path A: Projection-domain Stage-2 (RAR / SingleMaterial BHC) -> process Z-slab by Z-slab,
     // reading ONLY each slab's required detector rows instead of allocating a 28+ GiB full projStack!
     if (!needsFullVolumetric3D) {
-        for (auto &sp : slabs_) {
+        setCurrentPhase(SessionExecutionPhase::Stage2SlabRar, false);
+        for (int sIdx = stage2CompletedSlabCount_; sIdx < static_cast<int>(slabs_.size()); ++sIdx) {
+            if (pauseRequested_.load(std::memory_order_acquire)) {
+                parkAtSafeBoundary(SessionExecutionPhase::Stage2SlabRar, ResumeGranularity::InPlaceSlabBoundary,
+                                   QStringLiteral("Paused Stage-2 slab RAR after %1/%2 slabs")
+                                       .arg(stage2CompletedSlabCount_)
+                                       .arg(slabs_.size()));
+                return false;
+            }
+            auto &sp = slabs_[static_cast<std::size_t>(sIdx)];
             const double slabZMin = roi_.zMinMm + static_cast<double>(sp.zStart) * geom_.voxelHeightMm;
             const double slabZMax = roi_.zMinMm + static_cast<double>(sp.zStart + sp.zCount) * geom_.voxelHeightMm;
             int rowLo = 0, rowHi = detRows - 1;
@@ -479,12 +503,30 @@ bool LeapIncrementalReconSession::executeDeferredStage2Recompute(const std::atom
             }
             sp.accumVolume.assign(slabVol.begin(),
                                   slabVol.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(sp.zCount) * sliceN));
+            stage2CompletedSlabCount_ = sIdx + 1;
+            saveCurrentCheckpoint(SessionExecutionPhase::Stage2SlabRar, ResumeGranularity::InPlaceSlabBoundary);
+            if (pauseRequested_.load(std::memory_order_acquire) &&
+                stage2CompletedSlabCount_ < static_cast<int>(slabs_.size())) {
+                parkAtSafeBoundary(SessionExecutionPhase::Stage2SlabRar, ResumeGranularity::InPlaceSlabBoundary,
+                                   QStringLiteral("Paused Stage-2 slab RAR at safe boundary %1/%2")
+                                       .arg(stage2CompletedSlabCount_)
+                                       .arg(slabs_.size()));
+                return false;
+            }
         }
+        setCurrentPhase(SessionExecutionPhase::Idle, false);
         return true;
     }
 
     // Path B: Volumetric Stage-2 (DualMaterial iBHC / FS-MAR / NMAR) requires full 3D forward projection.
-    // Strictly pre-check peak memory before allocating!
+    // Non-interruptible once launched; check pause cleanly BEFORE starting (reports StageRestart).
+    if (pauseRequested_.load(std::memory_order_acquire)) {
+        parkAtSafeBoundary(SessionExecutionPhase::Stage2VolumetricMarBhc, ResumeGranularity::StageRestart,
+                           QStringLiteral("Paused before non-interruptible volumetric MAR/iBHC stage (StageRestart)"));
+        return false;
+    }
+    setCurrentPhase(SessionExecutionPhase::Stage2VolumetricMarBhc, /*nonInterruptible=*/true,
+                    QStringLiteral("Volumetric 3D MAR/iBHC solver cannot pause mid-iteration; finishes atomically then yields"));
     const std::uint64_t fullProjBytes =
         static_cast<std::uint64_t>(nViews) * static_cast<std::uint64_t>(detRows) *
         static_cast<std::uint64_t>(detCols) * sizeof(float);
@@ -557,6 +599,8 @@ bool LeapIncrementalReconSession::executeDeferredStage2Recompute(const std::atom
                     fullVol.data() + static_cast<std::size_t>(sp.zStart) * sliceN,
                     static_cast<std::size_t>(sp.zCount) * sliceN * sizeof(float));
     }
+    stage2CompletedSlabCount_ = static_cast<int>(slabs_.size());
+    setCurrentPhase(SessionExecutionPhase::Idle, false);
     return true;
 }
 

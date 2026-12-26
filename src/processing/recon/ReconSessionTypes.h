@@ -88,12 +88,47 @@ enum class SessionRunState {
     WaitingForCor,              // Diagnosable wait: PendingAuto COR awaiting earliest view coverage
     MemoryInsufficient,         // Diagnosable halt: auto-COR or Stage-2 exceeds RAM budget; projections preserved, publish blocked
     Active,
+    Pausing,                    // Cooperative pause requested; finishing current atomic safe unit without force-killing GPU
+    Paused,                     // Parked cleanly at safe boundary; GPU/VRAM yielded, task checkpoint saved, resumable
     Finalizing,
     PendingRecompute,           // Full-scan Stage-2 artifact recompute pending; preview only, NOT publishable
     Completed,
     Aborted,
     Conflict,
     Failed
+};
+
+enum class SessionExecutionPhase {
+    Idle = 0,
+    AutoCorProbe,
+    IncrementalBatch,
+    HelicalSlab,
+    Stage2SlabRar,
+    Stage2VolumetricMarBhc,
+    FinalExport,
+    Completed
+};
+
+enum class ResumeGranularity {
+    InPlaceViewBatch = 0,  // Circular/TX FDK: resumes strictly at processedUpToIndex + 1 (zero double accumulation)
+    InPlaceSlabBoundary,   // Helical slabs, Stage-2 slab RAR, or FinalExport slices: resumes at next uncompleted slab/slice
+    StageRestart,          // Non-interruptible stage (Auto-COR or volumetric MAR/iBHC): restarts from stage entry
+    FromStart              // Checkpoint missing/invalidated: full restart from view 1
+};
+
+struct PauseYieldStatus {
+    bool pauseRequested = false;
+    bool paused = false;
+    bool gpuResourcesReleased = false;
+    bool nonInterruptiblePhaseActive = false;
+    SessionExecutionPhase currentPhase = SessionExecutionPhase::Idle;
+    SessionExecutionPhase parkedPhase = SessionExecutionPhase::Idle;
+    ResumeGranularity resumeGranularity = ResumeGranularity::InPlaceViewBatch;
+    int pauseCount = 0;
+    double lastYieldLatencyMs = 0.0;
+    QString pauseReason;
+    QString nonInterruptibleNote;
+    QString taskCheckpointDir;
 };
 
 struct AppliedCorrectionsFlags {
@@ -357,9 +392,16 @@ struct CommittedProjectionRecord {
     double txMm = 0.0;
     PoseSource poseSource = PoseSource::Unknown;
     bool poseTrusted = false;
+    QString timeSource; // Optional (e.g. "HardwareExposureSync", "HostReceipt", "Missing", "")
 
     bool isPoseOfficiallyTrusted() const noexcept {
-        return poseSource == PoseSource::Measured && poseTrusted;
+        if (poseSource != PoseSource::Measured || !poseTrusted) return false;
+        const QString ts = timeSource.trimmed().toLower();
+        if (ts == QStringLiteral("hostreceipt") || ts == QStringLiteral("missing") ||
+            ts == QStringLiteral("none") || ts == QStringLiteral("unknown")) {
+            return false;
+        }
+        return true;
     }
 
     bool matchesIdentically(const CommittedProjectionRecord &o) const noexcept {
@@ -384,7 +426,8 @@ struct CommittedProjectionRecord {
                std::abs(dzMm - o.dzMm) <= kEps &&
                std::abs(txMm - o.txMm) <= kEps &&
                poseSource == o.poseSource &&
-               poseTrusted == o.poseTrusted;
+               poseTrusted == o.poseTrusted &&
+               timeSource.compare(o.timeSource, Qt::CaseInsensitive) == 0;
     }
 };
 
@@ -501,6 +544,8 @@ struct IncrementalSessionOptions {
     ArtifactPipelineOptions artifacts; // Optional artifacts default ALL OFF
     FdkFilterKernel filterKernel = FdkFilterKernel::RamLak;
     HardwareProfile hardwareProfile = HardwareProfile::Balanced;
+    QString taskId; // Optional unique task identifier isolating checkpoints across concurrent tasks
+    int maxViewsPerIncrementalUnit = 0; // Safe-unit view batch size for cooperative pause/yield (0 = auto default 32)
     std::uint64_t maxResidentVolumeBytesOverride = 0;
     std::uint64_t maxAutoCorMemoryBytesOverride = 0;
     std::uint64_t maxStage2MemoryBytesOverride = 0;
@@ -572,6 +617,9 @@ public:
     virtual IncrementalStepResult stepIncremental(const std::atomic<bool> *cancelFlag = nullptr) = 0;
     virtual IncrementalPreviewSlice getPreviewSlice(double zMm) const = 0;
     virtual IncrementalFinalizeResult finalizeAndVerify(const std::atomic<bool> *cancelFlag = nullptr) = 0;
+    virtual void requestPause(const QString &reason = QString()) = 0;
+    virtual bool resumeFromPause(QString *error = nullptr) = 0;
+    virtual PauseYieldStatus pauseStatus() const = 0;
     virtual void abort(const QString &reason) = 0;
 
     virtual SessionRunState state() const = 0;
@@ -606,6 +654,8 @@ CorInitMode corInitModeFromString(const QString &s);
 QString corSolveStatusToString(CorSolveStatus s);
 QString corCenterSourceToString(CorCenterSource s);
 QString sessionRunStateToString(SessionRunState s);
+QString sessionExecutionPhaseToString(SessionExecutionPhase p);
+QString resumeGranularityToString(ResumeGranularity g);
 
 // Matches a verified historical COR record against the current scan header and converts its
 // physical residual into current cropped detector output pixels (recomputing ROI coordinates).

@@ -5,7 +5,9 @@
 #include <QString>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace ct::recon {
@@ -27,6 +29,9 @@ public:
     IncrementalStepResult stepIncremental(const std::atomic<bool> *cancelFlag = nullptr) override;
     IncrementalPreviewSlice getPreviewSlice(double zMm) const override;
     IncrementalFinalizeResult finalizeAndVerify(const std::atomic<bool> *cancelFlag = nullptr) override;
+    void requestPause(const QString &reason = QString()) override;
+    bool resumeFromPause(QString *error = nullptr) override;
+    PauseYieldStatus pauseStatus() const override;
     void abort(const QString &reason) override;
 
     SessionRunState state() const override { return state_; }
@@ -50,6 +55,10 @@ private:
 
     bool checkOrPersistRestartState(QString *error);
     bool writeStateFile(const QString &note) const;
+    bool tryRestoreCheckpointOnOpen(QString *error);
+    bool saveCurrentCheckpoint(SessionExecutionPhase phase, ResumeGranularity gran, QString *error = nullptr) const;
+    bool parkAtSafeBoundary(SessionExecutionPhase phase, ResumeGranularity gran, const QString &note);
+    void setCurrentPhase(SessionExecutionPhase phase, bool nonInterruptible = false, const QString &note = QString());
     void evaluatePendingWork();
     bool trySolveAutoCorIfReady(int contiguousCount, const std::atomic<bool> *cancelFlag, QString *error);
     bool executeDeferredStage2Recompute(const std::atomic<bool> *cancelFlag, QString *error);
@@ -84,6 +93,17 @@ private:
     int gpuId_ = 0;
     bool closed360Seam_ = false;
     double plannedStepDeg_ = 1.0;
+    bool hasUnverifiedPoses_ = false;
+
+    mutable std::mutex pauseMutex_;
+    std::atomic<bool> pauseRequested_{false};
+    std::chrono::steady_clock::time_point pauseRequestedAt_;
+    PauseYieldStatus pauseStatus_;
+    QString paramDigestSha256_;
+    int stage2CompletedSlabCount_ = 0;
+    int exportedSliceCount_ = 0;
+    float exportFloatMin_ = 0.0f;
+    float exportFloatMax_ = 1.0f;
 };
 
 // Factory for unified incremental reconstruction sessions (ConeBeam/TxOffset -> LEAP, Helical -> Native Katsevich).

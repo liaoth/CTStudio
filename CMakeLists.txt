@@ -518,6 +518,9 @@ add_library(ct_recon STATIC
     src/processing/recon/ReconTypes.h
     src/processing/recon/ReconSessionTypes.h
     src/processing/recon/ReconSessionHelpers.cpp
+    src/processing/recon/ReconSessionCheckpoint.h
+    src/processing/recon/ReconSessionCheckpoint.cpp
+    src/processing/recon/ReconIncrementalPause.cpp
     src/processing/recon/ReconProjectionSource.h
     src/processing/recon/ReconProjectionSource.cpp
     src/processing/recon/ReconOfflineProjectionSource.cpp

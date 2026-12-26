@@ -91,6 +91,30 @@ QString corCenterSourceToString(CorCenterSource s) {
     }
 }
 
+QString sessionExecutionPhaseToString(SessionExecutionPhase p) {
+    switch (p) {
+    case SessionExecutionPhase::AutoCorProbe: return QStringLiteral("AutoCorProbe");
+    case SessionExecutionPhase::IncrementalBatch: return QStringLiteral("IncrementalBatch");
+    case SessionExecutionPhase::HelicalSlab: return QStringLiteral("HelicalSlab");
+    case SessionExecutionPhase::Stage2SlabRar: return QStringLiteral("Stage2SlabRar");
+    case SessionExecutionPhase::Stage2VolumetricMarBhc: return QStringLiteral("Stage2VolumetricMarBhc");
+    case SessionExecutionPhase::FinalExport: return QStringLiteral("FinalExport");
+    case SessionExecutionPhase::Completed: return QStringLiteral("Completed");
+    case SessionExecutionPhase::Idle:
+    default: return QStringLiteral("Idle");
+    }
+}
+
+QString resumeGranularityToString(ResumeGranularity g) {
+    switch (g) {
+    case ResumeGranularity::InPlaceViewBatch: return QStringLiteral("InPlaceViewBatch");
+    case ResumeGranularity::InPlaceSlabBoundary: return QStringLiteral("InPlaceSlabBoundary");
+    case ResumeGranularity::StageRestart: return QStringLiteral("StageRestart");
+    case ResumeGranularity::FromStart:
+    default: return QStringLiteral("FromStart");
+    }
+}
+
 bool matchVerifiedHistoricalCor(const ReconSessionHeader &header,
                                 const std::vector<VerifiedHistoricalCorRecord> &history,
                                 double *outProvisionalResidualPx,

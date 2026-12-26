@@ -116,6 +116,7 @@ bool parseProjectionRecordJson(const QJsonObject &obj,
     r.txMm = obj.value(QStringLiteral("txMm")).toDouble();
     r.poseSource = poseSourceFromString(obj.value(QStringLiteral("poseSource")).toString());
     r.poseTrusted = obj.value(QStringLiteral("poseTrusted")).toBool(false);
+    r.timeSource = obj.value(QStringLiteral("timeSource")).toString().trimmed();
 
     if (r.schemaVersion != 1 || r.runId.isEmpty() || r.projectionIndex <= 0 ||
         r.averagedFrames <= 0 || r.width <= 0 || r.height <= 0 || r.byteLength <= 0 ||

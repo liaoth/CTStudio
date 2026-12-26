@@ -330,3 +330,5 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
   - `AutoCorRejectsUnderRotatedGapDuplicateAndRecoversFromLowConfidence`：验证实测展开角/方向/采样间隔覆盖门禁（拒绝 TX 帧数齐但仅转 270°、中间大缺角与异常重复角），以及圆周 CBCT 首轮低置信度 `FailedLowConfidence` 在后续有效投影补齐后自动重新求解并恢复锁定发布。
   - `AutoCorAndStage2MemoryPrecheckProbeRowAndSlabBounds`：验证自动 COR 探针行裁剪与 Stage-2 RAR 按 Z-Slab 局部行读取在小于全幅投影栈内存预算下正常运行，以及受限内存下自动 COR / Stage-2 RAR / 体数据 FS-MAR 均进入可诊断 `MemoryInsufficient` 态、保留已归档投影且禁止发布正式结果。
   - `ProvisionalPreviewHistoricalMatchRoiChangeMismatchReplayAndLowConfidence`：验证“立即增量试算预览 → 本次自动复核 → 按需重算”完整闭环（首扫无历史名义几何预览、匹配历史残差直接复用、ROI 变化按全幅物理残差重算裁剪坐标、历史失配废弃重放零混用并与同参数离线一致、低置信度绝不把历史值认作正式结果且禁止发布/更新历史标定）。
+  - `OnlinePriorityPreemptionMultiPauseCrashRecoveryAndNonInterruptible`：验证“离线 A 执行中 → 在线 B 到达 → A 按安全边界暂停让出 GPU → B 隔离运行发布 → A 多次暂停恢复 / 异常退出检查点恢复 / 参数变更拒绝 / 不可中断体数据阶段明确上报 `StageRestart`”，最终切片与不中断基线一致（`relL2 < 1e-4`）。
+  - `SamePixelsPoseTrustMatrixPreviewAllowedButNonMeasuredNeverPublishes`：验证同像素输入分别带实测可信（`HardwareExposureSync`）、插值（`Interpolated`）、时间源缺失/`HostReceipt` 与螺旋 `SZ/DZ` 双轴同步超差时，后三类均允许独立临时预览/回放但无论帧数是否齐全均严禁发布正式切片（`publishable=false, exportedSlices=0`）。

@@ -5,6 +5,7 @@
 #include "processing/helical/HelicalKatsevichCpu.h"
 #include "processing/helical/HelicalScheduler.h"
 #include "processing/recon/ReconArtifactStages.h"
+#include "processing/recon/ReconSessionCheckpoint.h"
 
 #include <QDir>
 #include <QFile>
@@ -65,6 +66,12 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
     slabs_.clear();
     darkField_.clear();
     flatField_.clear();
+    pauseRequested_.store(false, std::memory_order_release);
+    pauseStatus_ = {};
+    stage2CompletedSlabCount_ = 0;
+    exportedSliceCount_ = 0;
+    exportFloatMin_ = 0.0f;
+    exportFloatMax_ = 1.0f;
 
     if (!source_) {
         if (error) *error = QStringLiteral("Null projection source");
@@ -150,7 +157,7 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
         pendingWork_.reasons.push_back(QStringLiteral("Full-scan Helical RAR deferred to Stage-2 finalize"));
     }
 
-    if (!checkOrPersistRestartState(error)) {
+    if (!checkOrPersistRestartState(error) || !tryRestoreCheckpointOnOpen(error)) {
         return false;
     }
 
@@ -193,54 +200,6 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
     state_ = SessionRunState::Active;
     writeStateFile(QStringLiteral("Helical incremental session opened"));
     return true;
-}
-
-bool HelicalIncrementalReconSession::checkOrPersistRestartState(QString *error) {
-    if (options_.exportOpts.outputDir.trimmed().isEmpty()) return true;
-    const QString statePath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_session_state.json"));
-    if (QFileInfo::exists(statePath)) {
-        QFile f(statePath);
-        if (f.open(QIODevice::ReadOnly)) {
-            const QJsonObject prev = QJsonDocument::fromJson(f.readAll()).object();
-            const QString prevRunId = prev.value(QStringLiteral("runId")).toString();
-            const QString prevGeomVer = prev.value(QStringLiteral("geomCalibVersion")).toString();
-            const QString prevSessSha = prev.value(QStringLiteral("scanSessionSha256")).toString();
-            if (prevRunId == header_.runId &&
-                (prevGeomVer != header_.geomCalibVersion ||
-                 prevSessSha.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0)) {
-                state_ = SessionRunState::Conflict;
-                if (error) {
-                    *error = QStringLiteral("Helical geometry/calibration version changed since previous session state");
-                }
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-bool HelicalIncrementalReconSession::writeStateFile(const QString &note) const {
-    if (options_.exportOpts.outputDir.trimmed().isEmpty()) return true;
-    QDir().mkpath(options_.exportOpts.outputDir);
-    const QString statePath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_session_state.json"));
-    QJsonObject obj;
-    obj.insert(QStringLiteral("schemaVersion"), 1);
-    obj.insert(QStringLiteral("runId"), header_.runId);
-    obj.insert(QStringLiteral("geomCalibVersion"), header_.geomCalibVersion);
-    obj.insert(QStringLiteral("scanSessionSha256"), header_.rawSessionSha256);
-    obj.insert(QStringLiteral("state"), sessionRunStateToString(state_));
-    obj.insert(QStringLiteral("completedSlabs"), progress_.completedSlabs);
-    obj.insert(QStringLiteral("totalSlabs"), progress_.totalSlabs);
-    obj.insert(QStringLiteral("corInitMode"), corInitModeToString(header_.detector.corInitMode));
-    obj.insert(QStringLiteral("corStatus"), corSolveStatusToString(progress_.corRecord.status));
-    obj.insert(QStringLiteral("solvedCorResidualPx"), progress_.corRecord.solvedCorResidualPx);
-    obj.insert(QStringLiteral("corConfidence"), progress_.corRecord.confidence);
-    obj.insert(QStringLiteral("uCorPx"), hParams_.uCorPx);
-    obj.insert(QStringLiteral("note"), note);
-    QSaveFile sf(statePath);
-    if (!sf.open(QIODevice::WriteOnly)) return false;
-    sf.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-    return sf.commit();
 }
 
 bool HelicalIncrementalReconSession::normalizeRawProjection(const std::vector<float> &raw,
@@ -379,6 +338,13 @@ bool HelicalIncrementalReconSession::reconstructSlab(HelicalSlabPlan &slab,
 
 IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std::atomic<bool> *cancelFlag) {
     IncrementalStepResult res;
+    if (state_ == SessionRunState::Paused) {
+        res.ok = true;
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        return res;
+    }
     if (state_ == SessionRunState::WaitingForCalibrationScale) {
         source_->refresh(&res.watermark, nullptr);
         res.ok = true;
@@ -416,6 +382,16 @@ IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std:
         res.progress = progress_;
         res.pendingWork = pendingWork_;
         writeStateFile(QStringLiteral("Helical scan aborted/failed"));
+        return res;
+    }
+
+    hasUnverifiedPoses_ = (res.watermark.untrustedPoseCount > 0 || res.watermark.outOfTolerancePoseCount > 0);
+    if (!options_.allowUnverifiedPreview && hasUnverifiedPoses_) {
+        res.ok = false;
+        res.state = state_;
+        res.progress = progress_;
+        res.pendingWork = pendingWork_;
+        res.errorText = QStringLiteral("Untrusted or out-of-tolerance helical poses rejected");
         return res;
     }
 
@@ -460,11 +436,26 @@ IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std:
     }
 
     int newlyDone = 0;
+    setCurrentPhase(SessionExecutionPhase::HelicalSlab, false);
     for (auto &sp : slabs_) {
         if (sp.completed) continue;
         if (kContig >= sp.reqAdjacentFrame1Based) {
+            if (pauseRequested_.load(std::memory_order_acquire)) {
+                parkAtSafeBoundary(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
+                                   QStringLiteral("Helical session paused before slab #%1 (%2/%3 slabs done)")
+                                       .arg(sp.slabIndex)
+                                       .arg(progress_.completedSlabs)
+                                       .arg(progress_.totalSlabs));
+                res.ok = true;
+                res.state = state_;
+                res.newlyCompletedSlabs = newlyDone;
+                res.progress = progress_;
+                res.pendingWork = pendingWork_;
+                return res;
+            }
             QString sErr;
             if (!reconstructSlab(sp, cancelFlag, &sErr)) {
+                setCurrentPhase(SessionExecutionPhase::Idle, false);
                 res.ok = false;
                 res.state = state_;
                 res.progress = progress_;
@@ -474,11 +465,32 @@ IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std:
             }
             ++newlyDone;
             ++progress_.completedSlabs;
-            if (!corUnconfirmed && !pendingWork_.requiresFullRecompute) {
+            if (!corUnconfirmed && !pendingWork_.requiresFullRecompute && !hasUnverifiedPoses_) {
                 ++progress_.reusableOfficialSlabsCompleted;
             }
             progress_.processedUpToIndex = std::max(progress_.processedUpToIndex, sp.reqAdjacentFrame1Based);
+            saveCurrentCheckpoint(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary);
+            if (pauseRequested_.load(std::memory_order_acquire)) {
+                parkAtSafeBoundary(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
+                                   QStringLiteral("Helical session paused after slab #%1 (%2/%3 slabs done)")
+                                       .arg(sp.slabIndex)
+                                       .arg(progress_.completedSlabs)
+                                       .arg(progress_.totalSlabs));
+                res.ok = true;
+                res.state = state_;
+                res.newlyCompletedSlabs = newlyDone;
+                res.progress = progress_;
+                res.pendingWork = pendingWork_;
+                return res;
+            }
         }
+    }
+    setCurrentPhase(SessionExecutionPhase::Idle, false);
+    if (pauseRequested_.load(std::memory_order_acquire) && state_ != SessionRunState::Paused) {
+        parkAtSafeBoundary(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
+                           QStringLiteral("Helical session paused cleanly (%1/%2 slabs done)")
+                               .arg(progress_.completedSlabs)
+                               .arg(progress_.totalSlabs));
     }
     if (progress_.corRecord.replayInProgress && newlyDone > 0) {
         progress_.corRecord.replayCompletedViews = progress_.processedUpToIndex;
@@ -539,7 +551,7 @@ IncrementalPreviewSlice HelicalIncrementalReconSession::getPreviewSlice(double z
                 (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
                  progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
             out.ok = true;
-            out.isProvisional = corPending || pendingWork_.requiresFullRecompute;
+            out.isProvisional = corPending || pendingWork_.requiresFullRecompute || hasUnverifiedPoses_;
             out.isFinalOfficial = (state_ == SessionRunState::Completed && !out.isProvisional);
             out.statusNote = out.isFinalOfficial
                                  ? QStringLiteral("Official helical slice (%1)")
@@ -560,16 +572,19 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
     IncrementalFinalizeResult out;
     out.outputDir = options_.exportOpts.outputDir;
     if (state_ == SessionRunState::WaitingForCalibrationScale ||
-        state_ == SessionRunState::MemoryInsufficient) {
+        state_ == SessionRunState::MemoryInsufficient ||
+        state_ == SessionRunState::Paused) {
         out.ok = true;
         out.publishable = false;
         out.state = state_;
         out.progress = progress_;
         out.pendingWork = pendingWork_;
-        out.errorText = (state_ == SessionRunState::MemoryInsufficient)
-                            ? QStringLiteral("Cannot publish helical result: memory budget insufficient (%1)")
-                                  .arg(progress_.corRecord.note)
-                            : QStringLiteral("Cannot publish helical result: missing calibrationScale.effectiveAirI0");
+        out.errorText = (state_ == SessionRunState::Paused)
+                            ? QStringLiteral("Helical session is paused; resume before finalizing")
+                            : (state_ == SessionRunState::MemoryInsufficient)
+                                  ? QStringLiteral("Cannot publish helical result: memory budget insufficient (%1)")
+                                        .arg(progress_.corRecord.note)
+                                  : QStringLiteral("Cannot publish helical result: missing calibrationScale.effectiveAirI0");
         return out;
     }
     if (state_ == SessionRunState::Aborted || state_ == SessionRunState::Conflict) {
@@ -761,6 +776,8 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
     }
 
     state_ = SessionRunState::Completed;
+    setCurrentPhase(SessionExecutionPhase::Completed, false);
+    clearSessionCheckpoint(pauseStatus_.taskCheckpointDir);
     writeStateFile(QStringLiteral("Helical session finalized and verified publishable"));
     out.ok = true;
     out.publishable = true;
@@ -769,28 +786,6 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
     out.progress = progress_;
     out.pendingWork = pendingWork_;
     return out;
-}
-
-void HelicalIncrementalReconSession::abort(const QString &reason) {
-    state_ = SessionRunState::Aborted;
-    writeStateFile(QStringLiteral("Aborted: %1").arg(reason));
-}
-
-bool HelicalIncrementalReconSession::copySliceFloat32(int iz, std::vector<float> *outSlice) const {
-    if (!outSlice || iz < 0 || iz >= totalNz_) return false;
-    for (const auto &sp : slabs_) {
-        if (iz >= sp.zStart && iz < sp.zStart + sp.zCount) {
-            if (!sp.completed || sp.volume.empty()) return false;
-            const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
-            const int localZ = iz - sp.zStart;
-            outSlice->resize(sliceN);
-            std::memcpy(outSlice->data(),
-                        sp.volume.data() + static_cast<std::size_t>(localZ) * sliceN,
-                        sliceN * sizeof(float));
-            return true;
-        }
-    }
-    return false;
 }
 
 } // namespace ct::recon

@@ -1,6 +1,7 @@
 #include "processing/recon/HelicalIncrementalSession.h"
 
 #include "processing/helical/HelicalKatsevichCpu.h"
+#include "processing/recon/ReconSessionCheckpoint.h"
 
 #include <algorithm>
 #include <cmath>
