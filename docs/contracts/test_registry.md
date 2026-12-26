@@ -1,5 +1,16 @@
 # 测试登记
 
+## 2026-12-26 在线增量重建会话、TX `tau` 偏置与螺旋按层段调度（`feat/online-streaming-recon-tx-offset`）
+
+- 在 `CtReconTest` 中新增 `tests/CtReconStreamingTest.cpp`（6 项端到端与容错测试，`CtRecon` 总计 22 项，离线 21/21 通过 + 1 项可选实机数据跳过），覆盖：
+  - `SessionV1FixturesAndStrictIntegrityVerification`：加载两套仓库夹具，验证 4343HE 多模式、防重复暗平场、光学主点/裁剪/COR 残差不重复计入（失配硬拒绝）、TX `flipX` 方向单次应用与独立加密摘要核验；
+  - `PartialJsonlOutOfOrderDedupConflictAndIndependentSessions`：验证乱序缺号补齐、重传幂等去重、JSONL 末行半写容错、同投影源上双独立会话 `Processed` 进度隔离、以及同号改 `poseTrusted` 触发 `Conflict`；
+  - `OnlineVsOfflineCbctNonUniformSeamMultiTurnBatchSizesAndLowMemory`：验证非均匀实测角度、360° 闭合接缝、540° 跨圈、不同分批大小（11/13/17）与显存受限 Slab 延后补算下，扫描未结束前已有可复用正式累加计算量，且在线 vs 离线相对 L2 `< 1e-4`、相关系数 `> 0.999999`；
+  - `TxOffsetPositiveNegativeZeroWithFlipCropAndDriftGuard`：验证 TX 零偏/正偏/负偏 + `flipX` + 裁剪 + COR 残差下 LEAP `tau` 重建精度与在线/离线一致；
+  - `HelicalIncrementalSlabSchedulingAdjacentFramesAndDualAxisSync`：验证螺旋固定全程 Z 坐标、`dz - sz` 初始差保留、`kHi + 1` 邻帧就绪按层段在线重建（在线 vs 离线相对 L2 `< 1e-6`）及双轴超差阻断发布；
+  - `RestartReplayNoDoubleAccumulationCalibChangeAndAbort`：验证崩溃重启后安全重放零重复累加、`geomCalibVersion` 变更硬拒绝与 `Aborted` 禁止发布正式结果。
+- `CtHelicalReconTest` 10 项（9 通过 + 1 实机跳过）零回归；`tools/check-repository.py`（779 文件 / 261 SVG）与 `git diff --check` 0 报错。
+
 ## 2026-12-26 统一 CT 重建架构（一期 CBCT + 批量队列 + 二期 Fan-Beam / CL / BHC+iBHC / FS-MAR+NMAR）
 
 - Release 全量构建（MSVC 14.44 + Qt 6.10.2 + ITK 5.4.4 + CUDA 12.4.1 + LLNL/LEAP CUDA，零报错）通过。

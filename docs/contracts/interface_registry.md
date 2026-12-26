@@ -251,6 +251,11 @@ SettingsStore::remove(moduleId, key) 按原有键段校验删除单项。filterD
 - RunStore::createRun 在初始清单和首对分块文件全部就绪后才接管目录租约。失败时关闭已打开的文件并清除实例路径，磁盘清单和临时文件留给恢复流程。已有活动运行时拒绝重复创建。injectCreateFailureForTest 仅供离线测试，在初始化阶段一次性模拟清单或首个索引打开失败。
 - Varex 的故障状态变化、错误事件与快照在同一个锁范围内发布，维持原有事件顺序和队列容量。校准结束后应先确认设备结束校准，再同步维护租约并检查系统状态。
 
+- **在线/离线统一重建会话协议与 TX `tau` 增量重建（`feat/online-streaming-recon-tx-offset`，依赖 PR #20）**：
+  - 新增协议文档 [recon_session_v1_protocol.md](recon_session_v1_protocol.md) 及测试夹具 `tests/fixtures/recon_session_v1/{tx_offset_cbct_minimal,helical_minimal}`，固化 `ctstudio-recon-session/v1`（`scan_session.json` + 1-based 追加式 `projections.committed.jsonl` + `session_final.json`），支持 4343HE 多模式（`modeId`/`binX`/`binY`/`validBits`/`configuredFrameRateHz`/`appliedCorrections` 防重复暗平场）、TX 三元组与方向单次换算、螺旋双轴独立基准与同步校验。
+  - 新增无 Widget 投影源 `ReconSessionTypes.h`、`ReconProjectionSource.{h,cpp}`、`ReconOfflineProjectionSource.cpp`：`IProjectionSource`（`CommittedStreamProjectionSource` + `OfflineDatasetProjectionSource`）严格只读 B 端本地会话文件、容错 JSONL 末行半写、全字段去重/冲突检测、独立验证 `session_final.json` 加密摘要（不盲信 `publishable`），且仅持有 `Committed` 水位与会话 `Processed` 进度完全解耦。
+  - 新增 `TxOffsetConfig`（`effectiveTauMm()` 方向与水平翻转仅应用一次）、`LeapIncrementalSession.{h,cpp}`、`LeapIncrementalBatchKernel.cpp` 与 `HelicalIncrementalSession.{h,cpp}`：实现圆周/TX 偏置 FDK 1 帧前瞻分批增量累加（支持非均匀角度、360° 开/闭接缝、跨圈、显存受限 Slab 延后补算与全量伪影延后上报）以及螺旋固定全程坐标系按层段（`kHi+1` 邻帧就绪即算）在线重建；全面保留旧离线目录兼容。
+
 ## 统一 CT 重建架构与 LLNL/LEAP 一期 + 二期闭环（2026-12-26，`feat/unified-leap-cbct-recon`）
 
 - **CMake 与 LEAP 隔离集成**：新增 `cmake/LeapIntegration.cmake`（`FetchContent` 锁定 `63c954454415f4e4d5f0a7b2fb8c63700c52f842`，支持 `FETCHCONTENT_SOURCE_DIR_LEAP` 与 `LEAP_GPU=NVIDIA|None` 自动/手动选择），以静态库 `ct_leap_core` 封装纯 C++/CUDA 核心并仅向无 Widget 静态库 `ct_recon` `PRIVATE` 暴露，严禁业务层或 UI 直接 `#include` LEAP 头文件；同步在 `cmake/CopyRuntimeDlls.cmake` 与 `CMakeLists.txt` 补齐 `cublas64_*.dll` / `cublasLt64_*.dll` 及 LEAP `LICENSE`/`NOTICE` 打包。
