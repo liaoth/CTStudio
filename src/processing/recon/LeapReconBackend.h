@@ -82,6 +82,23 @@ public:
         QString *backendUsedOut = nullptr,
         QString *error = nullptr) const;
 
+    // Fast in-memory Auto-BHC optimizer: loads the target Z slab once, sweeps cupping strengths
+    // 0..95%, and returns the optimal strengthPct and polynomial coefficients.
+    bool estimateAutoBhcStrength(
+        const ReconDatasetInfo &info,
+        const ReconGeometry &geom,
+        const ReconRoiBox &roi,
+        const std::vector<float> &darkField,
+        const std::vector<float> &airField,
+        double zMm,
+        HardwareProfile profile,
+        double *bestStrengthPctOut,
+        double outPolyCoeffs[3],
+        double *cuppingBeforeOut,
+        double *cuppingAfterOut,
+        const std::atomic<bool> *cancelFlag = nullptr,
+        QString *error = nullptr) const;
+
 private:
     bool forceCpu_ = false;
 };

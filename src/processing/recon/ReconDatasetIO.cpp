@@ -4,6 +4,7 @@
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/helical/HelicalRawIO.h"
 #include "processing/recon/ReconArtifactStages.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 
 #include <QCollator>
 #include <QDateTime>
@@ -362,9 +363,14 @@ bool loadAnglesCsv(const QString &csvPath, std::vector<double> *outAnglesDeg, QS
 ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary) {
     ReconDatasetInfo out;
     out.directory = directory;
-    if (directory.trimmed().isEmpty() || !QDir(directory).exists()) {
-        out.errorText = QStringLiteral("Directory does not exist: %1").arg(directory);
+    const QFileInfo inputFi(directory.trimmed());
+    if (directory.trimmed().isEmpty() || !inputFi.exists()) {
+        out.errorText = QStringLiteral("Directory or file does not exist: %1").arg(directory);
         return out;
+    }
+
+    if (inputFi.isFile()) {
+        return scanSingleSinogram2DFile(inputFi.absoluteFilePath(), forceRawBinary);
     }
 
     QString metaDir;
@@ -424,6 +430,19 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
                 out.metadataSourceSummary += QStringLiteral("angles.csv");
             }
         }
+        const QString posesCsv = d.filePath(QStringLiteral("poses.csv"));
+        if (geom.modularPoses.empty() && QFileInfo::exists(posesCsv)) {
+            std::vector<ModularViewPose> parsedPoses;
+            if (loadModularPosesCsv(posesCsv, &parsedPoses) &&
+                static_cast<int>(parsedPoses.size()) == geom.totalFrames) {
+                geom.modularPoses = std::move(parsedPoses);
+                geom.clTrajectoryMode = ClTrajectoryMode::CustomModularPoses;
+                geom.modularPosesCsvPath = posesCsv;
+                out.hasMetadataFile = true;
+                if (!out.metadataSourceSummary.isEmpty()) out.metadataSourceSummary += QStringLiteral(" + ");
+                out.metadataSourceSummary += QStringLiteral("poses.csv");
+            }
+        }
     }
 
     if (geom.sodMm > 1.0 && geom.sddMm > geom.sodMm && geom.voxelWidthMm <= 1e-6) {
@@ -431,7 +450,15 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
         geom.voxelHeightMm = geom.voxelWidthMm;
     }
 
-    out.inferredModality = hasHelicalPitch ? ReconModality::Helical : ReconModality::ConeBeam;
+    if (!geom.modularPoses.empty()) {
+        out.inferredModality = ReconModality::Laminography;
+    } else if (hasHelicalPitch) {
+        out.inferredModality = ReconModality::Helical;
+    } else if (geom.detRows == 1) {
+        out.inferredModality = ReconModality::FanBeam;
+    } else {
+        out.inferredModality = ReconModality::ConeBeam;
+    }
     geom.modality = out.inferredModality;
     if (out.inferredModality == ReconModality::ConeBeam) {
         geom.darkFlat.airFrameStart = 0;
@@ -593,6 +620,22 @@ bool ensureDarkFlatFields(const ReconDatasetInfo &info,
     if (!cache) {
         if (error) *error = QStringLiteral("Null dark/flat cache");
         return false;
+    }
+    if (geom.modality == ReconModality::FanBeam &&
+        geom.fanInputLayout == FanInputLayout::SingleSinogram2D) {
+        const std::size_t colCount = static_cast<std::size_t>(std::max(1, geom.detCols));
+        cache->key = makeDarkFlatCacheKey(info, geom);
+        cache->darkPixels.clear();
+        if (geom.darkFlat.darkMode == DarkFieldMode::FixedScalar) {
+            cache->darkPixels.assign(colCount, static_cast<float>(geom.darkFlat.darkFixedValue));
+        }
+        const float i0 = (geom.darkFlat.airMode == AirFieldMode::FixedScalar && geom.darkFlat.airFixedValue > 1.0)
+                             ? static_cast<float>(geom.darkFlat.airFixedValue)
+                             : 1.0f;
+        cache->airPixels.assign(colCount, i0);
+        cache->summary = QStringLiteral("2D Sinogram (%1 cols)").arg(colCount);
+        if (wasRecomputed) *wasRecomputed = true;
+        return true;
     }
     const DarkFlatCacheKey targetKey = makeDarkFlatCacheKey(info, geom);
     const std::uint64_t expected = (geom.detRows > 0 && geom.detCols > 0)

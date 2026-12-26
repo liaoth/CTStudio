@@ -196,6 +196,13 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
     addInt(static_cast<int>(params.rawPixelType));
     addInt(params.rawBigEndian ? 1 : 0);
     addInt(params.forceRawBinary ? 1 : 0);
+    addInt(params.ringRemovalEnabled ? 1 : 0);
+    addDbl(params.ringRemovalStrength);
+    addInt(params.ringRemovalRadiusPx);
+    addInt(params.bhcEnabled ? 1 : 0);
+    addDbl(params.bhcPolyCoeffs[0]);
+    addDbl(params.bhcPolyCoeffs[1]);
+    addDbl(params.bhcPolyCoeffs[2]);
 
     addInt(static_cast<int>(params.airMode));
     addInt(params.airFrameStart);

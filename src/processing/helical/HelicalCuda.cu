@@ -58,6 +58,10 @@ __global__ void kPreprocessProjection(const float *raw,
                                       int cols,
                                       int vertFlip,
                                       int horizFlip,
+                                      int bhcEnabled,
+                                      float bhcC0,
+                                      float bhcC1,
+                                      float bhcC2,
                                       float *outAtt) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     const int r = blockIdx.y * blockDim.y + threadIdx.y;
@@ -74,7 +78,11 @@ __global__ void kPreprocessProjection(const float *raw,
     const std::size_t srcOff = static_cast<std::size_t>(srcR) * cols + srcC;
     const float denom = fmaxf(1.0f, air[srcOff]) * drift;
     const float ratio = fminf(2.0f, fmaxf(1e-4f, raw[srcOff] / denom));
-    outAtt[static_cast<std::size_t>(r) * cols + c] = -logf(ratio);
+    float att = -logf(ratio);
+    if (bhcEnabled && att > 0.0f) {
+        att = fmaxf(0.0f, bhcC0 * att + bhcC1 * att * att + bhcC2 * att * att * att);
+    }
+    outAtt[static_cast<std::size_t>(r) * cols + c] = att;
 }
 
 __global__ void kConstantDirDiff(const float *p0,
@@ -648,7 +656,9 @@ bool HelicalCudaSession::uploadAndPreprocess(const float *hostRaw, int slot, std
     const int hFlip = impl_->cfg.horizontalFlip ? 1 : 0;
     kPreprocessProjection<<<grd, blk, 0, impl_->stream>>>(
         impl_->dRaw, impl_->dAir, impl_->cfg.perViewAirDriftNorm ? impl_->dDriftSum : nullptr,
-        driftCount, impl_->detRows, impl_->detCols, vFlip, hFlip, impl_->dProj[s]);
+        driftCount, impl_->detRows, impl_->detCols, vFlip, hFlip,
+        impl_->cfg.bhcEnabled ? 1 : 0, impl_->cfg.bhcC0, impl_->cfg.bhcC1, impl_->cfg.bhcC2,
+        impl_->dProj[s]);
 
     e = cudaGetLastError();
     if (e != cudaSuccess) {

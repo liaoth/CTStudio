@@ -5719,6 +5719,68 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Editing #%1: %2</source><translation>正在编辑 #%1：%2</translation></message>
     <message><source>Saved Studio config to queue item #%1 (%2): COR=%3 · ROI=%4</source><translation>已将工作台配置保存至队列项 #%1（%2）：COR=%3 · ROI=%4</translation></message>
     <message><source>Applied current Studio geometry and RAW parameters to %1 queued scan(s).</source><translation>已将当前工作台几何与 RAW 参数套用到 %1 项扫描任务。</translation></message>
+    <message><source>Fan-Beam 2D / Multi-Slice (LEAP)</source><translation>扇束 2D / 多层（Fan-Beam · LEAP）</translation></message>
+    <message><source>Laminography CL (LEAP Modular)</source><translation>层析 CL（Laminography · LEAP）</translation></message>
+    <message><source>Fan-Beam</source><translation>扇束</translation></message>
+    <message><source>CL</source><translation>层析 CL</translation></message>
+    <message><source>Flat Detector</source><translation>平直探测器</translation></message>
+    <message><source>Curved Detector</source><translation>弧形探测器</translation></message>
+    <message><source>Multi-Frame Projection Sequence</source><translation>多帧投影序列目录</translation></message>
+    <message><source>Single 2D Sinogram (Angles x Cols)</source><translation>单张 2D 正弦图（行=角度 × 列=通道）</translation></message>
+    <message><source>Open 2D Sinogram File</source><translation>打开单张 2D 正弦图文件</translation></message>
+    <message><source>Fan Detector Type</source><translation>扇束探测器类型</translation></message>
+    <message><source>Fan Input Format</source><translation>扇束输入形态</translation></message>
+    <message><source>Rotary Tilted CL (Recommended)</source><translation>旋转倾角层析 CL（推荐）</translation></message>
+    <message><source>Planar Circular CL</source><translation>平移圆周层析 CL</translation></message>
+    <message><source>Custom Modular Poses (poses.csv)</source><translation>自定义逐帧位姿表（poses.csv）</translation></message>
+    <message><source>Fast FBP-CL</source><translation>快速 FBP-CL</translation></message>
+    <message><source>Iterative OS-SART + TV (Low Crosstalk)</source><translation>迭代 OS-SART + TV（低层间串扰）</translation></message>
+    <message><source>Optional 12-col poses.csv (src, det, uVec, vVec)</source><translation>可选 12 列 poses.csv（光源/探测器中心/u/v 矢量）</translation></message>
+    <message><source>CL Scan Geometry</source><translation>CL 扫描几何</translation></message>
+    <message><source>CL Tilt Angle</source><translation>CL 倾角</translation></message>
+    <message><source>CL Algorithm</source><translation>CL 重建算法</translation></message>
+    <message><source>Iterative Steps</source><translation>迭代次数</translation></message>
+    <message><source>TV Regularization</source><translation>TV 正则化强度</translation></message>
+    <message><source>Modular Poses CSV</source><translation>逐帧位姿 CSV</translation></message>
+    <message><source>LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC / MAR</source><translation>LLNL/LEAP 锥束 FDK · 短扫 / 偏置 / 去环 / 硬化 / 金属伪影</translation></message>
+    <message><source>Native C++/CUDA Exact Katsevich Helical · RAR / BHC</source><translation>原生 C++/CUDA 精确 Katsevich 螺旋引擎 · 去环 / 硬化</translation></message>
+    <message><source>LLNL/LEAP Fan-Beam · Flat or Curved · Sequence or 2D Sinogram</source><translation>LLNL/LEAP 扇束引擎 · 平直/弧形探测器 · 序列或单张正弦图</translation></message>
+    <message><source>LLNL/LEAP Laminography CL · Fast FBP-CL or Iterative OS-SART + TV</source><translation>LLNL/LEAP 层析 CL 引擎 · 快速 FBP-CL 或迭代 OS-SART + TV</translation></message>
+    <message><source>Open 2D Fan-Beam Sinogram File</source><translation>选择单张 2D 扇束正弦图文件</translation></message>
+    <message><source>Sinogram Files (*.tif *.tiff *.raw *.bin *.img *.*)</source><translation>正弦图文件 (*.tif *.tiff *.raw *.bin *.img *.*)</translation></message>
+    <message><source>Import CL Modular Poses CSV</source><translation>导入 CL 逐帧矢量位姿 CSV</translation></message>
+    <message><source>Imported %1 CL view poses from CSV</source><translation>已从 CSV 导入 %1 帧 CL 矢量位姿</translation></message>
+    <message><source>Single-Material Fast (Recommended)</source><translation>单材料快速校正（推荐）</translation></message>
+    <message><source>Dual-Material Iterative iBHC (LEAP)</source><translation>双材料迭代 iBHC（高密镶件/复材）</translation></message>
+    <message><source>None (0%)</source><translation>无（0%）</translation></message>
+    <message><source>Plastic / Composite (Mild · 25%)</source><translation>塑料 / 复合材料（轻度 · 25%）</translation></message>
+    <message><source>Aluminum / Light Alloy (Medium · 50%)</source><translation>铝 / 轻合金（中度 · 50%）</translation></message>
+    <message><source>Steel / Copper / Dense Metal (Strong · 80%)</source><translation>钢 / 铜 / 高密金属（强 · 80%）</translation></message>
+    <message><source>Auto-Estimate BHC (Flatten Cupping)</source><translation>一键自动评估 BHC（自动拉平杯状伪影）</translation></message>
+    <message><source>Increase strength when workpiece center looks darker and outer rim looks brighter (cupping).</source><translation>当工件中心偏暗、外圈偏亮（杯状伪影）时增大修正强度，或点击上方一键自动评估。</translation></message>
+    <message><source>Auto-Detect High-Density Material</source><translation>自动识别高密材料相</translation></message>
+    <message><source>High-Density Threshold</source><translation>高密相衰减阈值</translation></message>
+    <message><source>iBHC Iterations</source><translation>iBHC 迭代轮次</translation></message>
+    <message><source>Show Advanced Polynomial Coefficients</source><translation>展开高级多项式系数（专家微调）</translation></message>
+    <message><source>Hide Advanced Polynomial Coefficients</source><translation>收起高级多项式系数</translation></message>
+    <message><source>Linear Scale (c0)</source><translation>线性比例 (c0)</translation></message>
+    <message><source>Quadratic Cupping (c1)</source><translation>二次硬化补偿 (c1)</translation></message>
+    <message><source>Cubic High-Thickness (c2)</source><translation>三次高厚补偿 (c2)</translation></message>
+    <message><source>Material Preset</source><translation>材料预设</translation></message>
+    <message><source>Correction Strength</source><translation>硬化修正强度</translation></message>
+    <message><source>Enable Metal Artifact Reduction (MAR)</source><translation>启用金属伪影抑制（MAR）</translation></message>
+    <message><source>FS-MAR (Frequency-Split · Recommended)</source><translation>FS-MAR（频域拆分 · 保留金属边缘细节）</translation></message>
+    <message><source>NMAR (Normalized MAR)</source><translation>NMAR（标准归一化正弦图修复）</translation></message>
+    <message><source>Auto-Detect Metal Region</source><translation>自动识别金属区域（推荐）</translation></message>
+    <message><source>Manual Metal Threshold</source><translation>手动金属阈值</translation></message>
+    <message><source>Streak Suppression</source><translation>条纹抑制强度</translation></message>
+    <message><source>Metal Edge Guard</source><translation>金属边界保护宽</translation></message>
+    <message><source>Helical supports Stripe Median RAR and Single-Material BHC; iBHC and FS-MAR/NMAR are available for CBCT, Fan-Beam, and CL.</source><translation>螺旋模式支持条纹中值去环与单材料 BHC；双材料 iBHC 与金属伪影 MAR 适用于锥束、扇束与层析 CL。</translation></message>
+    <message><source>RAR, Single/Dual-Material BHC (with Auto-BHC), and FS-MAR/NMAR are active for CBCT, Fan-Beam, and CL.</source><translation>去环 RAR、单/双材料 BHC（含一键自动评估）及 FS-MAR/NMAR 已在锥束、扇束与层析 CL 中全面启用。</translation></message>
+    <message><source>Auto-Estimating BHC...</source><translation>正在自动评估 BHC...</translation></message>
+    <message><source>Evaluating radial cupping across candidate BHC strengths...</source><translation>正在当前预览层扫描候选硬化强度并评估径向杯状平整度...</translation></message>
+    <message><source>Auto-BHC Failed</source><translation>自动评估 BHC 失败</translation></message>
+    <message><source>Auto-BHC Ready</source><translation>自动 BHC 就绪</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

@@ -32,6 +32,10 @@ struct CudaHelicalConfig {
     bool horizontalFlip = false; // true when CCW
     bool perViewAirDriftNorm = true;
     int airBorderWidthPx = 40;
+    bool bhcEnabled = false;
+    float bhcC0 = 1.0f;
+    float bhcC1 = 0.0f;
+    float bhcC2 = 0.0f;
 };
 
 struct CudaKatsevichTables {

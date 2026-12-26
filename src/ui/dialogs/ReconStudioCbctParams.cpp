@@ -2,6 +2,7 @@
 
 #include "i18n/TranslatorLoader.h"
 #include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconRouter.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
@@ -63,9 +64,9 @@ QWidget *HelicalReconStudioDialog::buildModalityBar() {
                             static_cast<int>(recon::ReconModality::ConeBeam));
     modalityCombo_->addItem(ct::i18n::tr("Helical (Native Katsevich)"),
                             static_cast<int>(recon::ReconModality::Helical));
-    modalityCombo_->addItem(ct::i18n::tr("Fan-Beam 2D (Unavailable)"),
+    modalityCombo_->addItem(ct::i18n::tr("Fan-Beam 2D / Multi-Slice (LEAP)"),
                             static_cast<int>(recon::ReconModality::FanBeam));
-    modalityCombo_->addItem(ct::i18n::tr("Laminography CL (Unavailable)"),
+    modalityCombo_->addItem(ct::i18n::tr("Laminography CL (LEAP Modular)"),
                             static_cast<int>(recon::ReconModality::Laminography));
 
     auto *beLbl = new QLabel(ct::i18n::tr("Backend"), bar);
@@ -181,6 +182,130 @@ void HelicalReconStudioDialog::buildCbctGeometrySection(QFormLayout *fGeom) {
     fGeom->addRow(cbctGeomPanel_);
 }
 
+void HelicalReconStudioDialog::buildFanClGeometrySections(QFormLayout *fGeom) {
+    // Fan-Beam specific controls
+    fanGeomPanel_ = new QWidget(paramTabs_);
+    auto *ff = new QFormLayout(fanGeomPanel_);
+    ff->setContentsMargins(0, 0, 0, 0);
+    ff->setVerticalSpacing(7);
+    ff->setHorizontalSpacing(10);
+    ff->setRowWrapPolicy(QFormLayout::DontWrapRows);
+    ff->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+
+    fanDetectorTypeCombo_ = makeCbctCombo();
+    fanDetectorTypeCombo_->addItem(ct::i18n::tr("Flat Detector"), static_cast<int>(recon::FanDetectorType::Flat));
+    fanDetectorTypeCombo_->addItem(ct::i18n::tr("Curved Detector"), static_cast<int>(recon::FanDetectorType::Curved));
+
+    fanInputLayoutCombo_ = makeCbctCombo();
+    fanInputLayoutCombo_->addItem(ct::i18n::tr("Multi-Frame Projection Sequence"),
+                                  static_cast<int>(recon::FanInputLayout::MultiFrameSequence));
+    fanInputLayoutCombo_->addItem(ct::i18n::tr("Single 2D Sinogram (Angles x Cols)"),
+                                  static_cast<int>(recon::FanInputLayout::SingleSinogram2D));
+
+    fanOpenSinogramBtn_ = new QPushButton(ct::i18n::tr("Open 2D Sinogram File"));
+    fanOpenSinogramBtn_->setAutoDefault(false);
+    IconManager::instance().bind(fanOpenSinogramBtn_, QStringLiteral("folder_open"), 16);
+    connect(fanOpenSinogramBtn_, &QPushButton::clicked, this, &HelicalReconStudioDialog::onBrowseSinogramFile);
+
+    ff->addRow(ct::i18n::tr("Fan Detector Type"), fanDetectorTypeCombo_);
+    ff->addRow(ct::i18n::tr("Fan Input Format"), fanInputLayoutCombo_);
+    ff->addRow(fanOpenSinogramBtn_);
+    fGeom->addRow(fanGeomPanel_);
+
+    // Laminography (CL / Modular-Beam) specific controls
+    clGeomPanel_ = new QWidget(paramTabs_);
+    auto *lf = new QFormLayout(clGeomPanel_);
+    lf->setContentsMargins(0, 0, 0, 0);
+    lf->setVerticalSpacing(7);
+    lf->setHorizontalSpacing(10);
+    lf->setRowWrapPolicy(QFormLayout::DontWrapRows);
+    lf->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+
+    clTrajectoryCombo_ = makeCbctCombo();
+    clTrajectoryCombo_->addItem(ct::i18n::tr("Rotary Tilted CL (Recommended)"),
+                                static_cast<int>(recon::ClTrajectoryMode::RotaryTilted));
+    clTrajectoryCombo_->addItem(ct::i18n::tr("Planar Circular CL"),
+                                static_cast<int>(recon::ClTrajectoryMode::PlanarCircular));
+    clTrajectoryCombo_->addItem(ct::i18n::tr("Custom Modular Poses (poses.csv)"),
+                                static_cast<int>(recon::ClTrajectoryMode::CustomModularPoses));
+
+    clTiltSpin_ = makeCbctDblSpin(5.0, 85.0, 30.0, 1, 1.0, QStringLiteral(" deg"));
+
+    clAlgorithmCombo_ = makeCbctCombo();
+    clAlgorithmCombo_->addItem(ct::i18n::tr("Fast FBP-CL"), static_cast<int>(recon::ClReconAlgorithm::Fbp));
+    clAlgorithmCombo_->addItem(ct::i18n::tr("Iterative OS-SART + TV (Low Crosstalk)"),
+                               static_cast<int>(recon::ClReconAlgorithm::OsSartTv));
+
+    clIterationsSpin_ = makeCbctIntSpin(1, 60, 8);
+    clTvSpin_ = makeCbctDblSpin(0.0, 0.5, 0.02, 3, 0.005);
+
+    clPosesCsvEdit_ = new QLineEdit;
+    clPosesCsvEdit_->setPlaceholderText(ct::i18n::tr("Optional 12-col poses.csv (src, det, uVec, vVec)"));
+    clPosesCsvBrowseBtn_ = new QPushButton(ct::i18n::tr("Import"));
+    clPosesCsvBrowseBtn_->setAutoDefault(false);
+    IconManager::instance().bind(clPosesCsvBrowseBtn_, QStringLiteral("folder_open"), 16);
+    connect(clPosesCsvBrowseBtn_, &QPushButton::clicked, this, &HelicalReconStudioDialog::onBrowseModularPosesCsv);
+    auto *poseRow = new QHBoxLayout;
+    poseRow->setContentsMargins(0, 0, 0, 0);
+    poseRow->setSpacing(4);
+    poseRow->addWidget(clPosesCsvEdit_, 1);
+    poseRow->addWidget(clPosesCsvBrowseBtn_);
+
+    lf->addRow(ct::i18n::tr("CL Scan Geometry"), clTrajectoryCombo_);
+    lf->addRow(ct::i18n::tr("CL Tilt Angle"), clTiltSpin_);
+    lf->addRow(ct::i18n::tr("CL Algorithm"), clAlgorithmCombo_);
+    lf->addRow(ct::i18n::tr("Iterative Steps"), clIterationsSpin_);
+    lf->addRow(ct::i18n::tr("TV Regularization"), clTvSpin_);
+    lf->addRow(ct::i18n::tr("Modular Poses CSV"), poseRow);
+    fGeom->addRow(clGeomPanel_);
+
+    connect(clTrajectoryCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &HelicalReconStudioDialog::updateModalityControlStates);
+    connect(clAlgorithmCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &HelicalReconStudioDialog::updateModalityControlStates);
+}
+
+void HelicalReconStudioDialog::readFanClGeometryFromUi(recon::ReconGeometry *g) const {
+    if (!g) return;
+    if (fanDetectorTypeCombo_) {
+        g->fanDetectorType = static_cast<recon::FanDetectorType>(fanDetectorTypeCombo_->currentData().toInt());
+    }
+    if (fanInputLayoutCombo_) {
+        g->fanInputLayout = static_cast<recon::FanInputLayout>(fanInputLayoutCombo_->currentData().toInt());
+    }
+    if (clTrajectoryCombo_) {
+        g->clTrajectoryMode = static_cast<recon::ClTrajectoryMode>(clTrajectoryCombo_->currentData().toInt());
+    }
+    if (clTiltSpin_) g->clTiltAngleDeg = clTiltSpin_->value();
+    if (clAlgorithmCombo_) {
+        g->clAlgorithm = static_cast<recon::ClReconAlgorithm>(clAlgorithmCombo_->currentData().toInt());
+    }
+    if (clIterationsSpin_) g->clIterations = clIterationsSpin_->value();
+    if (clTvSpin_) g->clTvStrength = clTvSpin_->value();
+    if (clPosesCsvEdit_) g->modularPosesCsvPath = clPosesCsvEdit_->text().trimmed();
+    g->modularPoses = loadedModularPoses_;
+}
+
+void HelicalReconStudioDialog::applyFanClGeometryToUi(const recon::ReconGeometry &g) {
+    if (fanDetectorTypeCombo_) {
+        fanDetectorTypeCombo_->setCurrentIndex(fanDetectorTypeCombo_->findData(static_cast<int>(g.fanDetectorType)));
+    }
+    if (fanInputLayoutCombo_) {
+        fanInputLayoutCombo_->setCurrentIndex(fanInputLayoutCombo_->findData(static_cast<int>(g.fanInputLayout)));
+    }
+    if (clTrajectoryCombo_) {
+        clTrajectoryCombo_->setCurrentIndex(clTrajectoryCombo_->findData(static_cast<int>(g.clTrajectoryMode)));
+    }
+    if (clTiltSpin_) clTiltSpin_->setValue(g.clTiltAngleDeg);
+    if (clAlgorithmCombo_) {
+        clAlgorithmCombo_->setCurrentIndex(clAlgorithmCombo_->findData(static_cast<int>(g.clAlgorithm)));
+    }
+    if (clIterationsSpin_) clIterationsSpin_->setValue(g.clIterations);
+    if (clTvSpin_) clTvSpin_->setValue(g.clTvStrength);
+    if (clPosesCsvEdit_) clPosesCsvEdit_->setText(g.modularPosesCsvPath);
+    loadedModularPoses_ = g.modularPoses;
+}
+
 void HelicalReconStudioDialog::buildDarkFieldSection(QFormLayout *fCor) {
     darkModeCombo_ = makeCbctCombo();
     darkModeCombo_->addItem(ct::i18n::tr("None (Dark = 0)"), static_cast<int>(recon::DarkFieldMode::None));
@@ -210,100 +335,43 @@ void HelicalReconStudioDialog::buildDarkFieldSection(QFormLayout *fCor) {
     updateDarkModeControlStates();
 }
 
-void HelicalReconStudioDialog::buildArtifactsTab() {
-    auto *body = new QWidget;
-    auto *form = new QFormLayout(body);
-    form->setContentsMargins(10, 8, 12, 10);
-    form->setVerticalSpacing(7);
-    form->setHorizontalSpacing(10);
-    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
-    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    auto *scroll = ui::wrapScrollableBody(body, paramTabs_);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    paramTabs_->addTab(scroll, ct::i18n::tr("Artifacts"));
-
-    ringEnableCheck_ = new QCheckBox(ct::i18n::tr("Enable Ring Artifact Removal (RAR)"));
-    ringMethodCombo_ = makeCbctCombo();
-    ringMethodCombo_->addItem(ct::i18n::tr("Projection Stripe Median (Fast)"),
-                              static_cast<int>(recon::RingRemovalMethod::ProjectionStripeMedian));
-    ringMethodCombo_->addItem(ct::i18n::tr("LEAP Huber-TV Ring Removal"),
-                              static_cast<int>(recon::RingRemovalMethod::LeapFastRing));
-    ringMethodCombo_->addItem(ct::i18n::tr("Vo Multi-Scale (Unavailable)"),
-                              static_cast<int>(recon::RingRemovalMethod::VoMultiScaleReserved));
-    ringStrengthSpin_ = makeCbctDblSpin(0.05, 1.0, 0.65, 2, 0.05);
-    ringRadiusSpin_ = makeCbctIntSpin(3, 61, 11, QStringLiteral(" px"));
-
-    form->addRow(ringEnableCheck_);
-    form->addRow(ct::i18n::tr("RAR Method"), ringMethodCombo_);
-    form->addRow(ct::i18n::tr("RAR Strength"), ringStrengthSpin_);
-    form->addRow(ct::i18n::tr("Stripe Window"), ringRadiusSpin_);
-    form->addRow(ui::createDividerLine(body));
-
-    bhcEnableCheck_ = new QCheckBox(ct::i18n::tr("Enable Beam Hardening Correction (BHC)"));
-    bhcMethodCombo_ = makeCbctCombo();
-    bhcMethodCombo_->addItem(ct::i18n::tr("Single-Material Polynomial"),
-                             static_cast<int>(recon::BeamHardeningMethod::SingleMaterialPoly));
-    bhcMethodCombo_->addItem(ct::i18n::tr("LEAP Polynomial BHC"),
-                             static_cast<int>(recon::BeamHardeningMethod::LeapBHC));
-    bhcMethodCombo_->addItem(ct::i18n::tr("Dual-Material Iterative (Unavailable)"),
-                             static_cast<int>(recon::BeamHardeningMethod::DualMaterialIterativeReserved));
-    bhcC0Spin_ = makeCbctDblSpin(0.0, 5.0, 1.0, 4, 0.05);
-    bhcC1Spin_ = makeCbctDblSpin(-5.0, 5.0, 0.0, 4, 0.05);
-    bhcC2Spin_ = makeCbctDblSpin(-5.0, 5.0, 0.0, 4, 0.02);
-
-    form->addRow(bhcEnableCheck_);
-    form->addRow(ct::i18n::tr("BHC Method"), bhcMethodCombo_);
-    form->addRow(ct::i18n::tr("Poly c0 (Linear)"), bhcC0Spin_);
-    form->addRow(ct::i18n::tr("Poly c1 (Quadratic)"), bhcC1Spin_);
-    form->addRow(ct::i18n::tr("Poly c2 (Cubic)"), bhcC2Spin_);
-    form->addRow(ui::createDividerLine(body));
-
-    marEnableCheck_ = new QCheckBox(ct::i18n::tr("Enable Metal Artifact Reduction (Phase 2)"));
-    marMethodCombo_ = makeCbctCombo();
-    marMethodCombo_->addItem(ct::i18n::tr("None"), static_cast<int>(recon::MetalArtifactMethod::None));
-    marMethodCombo_->addItem(ct::i18n::tr("NMAR / FS-MAR (Unavailable)"),
-                             static_cast<int>(recon::MetalArtifactMethod::NmarReserved));
-    marThresholdSpin_ = makeCbctDblSpin(0.005, 2.0, 0.08, 4, 0.01);
-
-    artifactNoticeLabel_ = new QLabel(
-        ct::i18n::tr("RAR and Single-Material Polynomial BHC are active in CBCT mode; MAR and iterative methods are reserved for Phase 2."));
-    artifactNoticeLabel_->setObjectName(QStringLiteral("PanelNote"));
-    artifactNoticeLabel_->setWordWrap(true);
-
-    form->addRow(marEnableCheck_);
-    form->addRow(ct::i18n::tr("MAR Method"), marMethodCombo_);
-    form->addRow(ct::i18n::tr("Metal Threshold"), marThresholdSpin_);
-    form->addRow(artifactNoticeLabel_);
-
-    connect(ringEnableCheck_, &QCheckBox::toggled, this, &HelicalReconStudioDialog::updateArtifactControlStates);
-    connect(bhcEnableCheck_, &QCheckBox::toggled, this, &HelicalReconStudioDialog::updateArtifactControlStates);
-    connect(marEnableCheck_, &QCheckBox::toggled, this, &HelicalReconStudioDialog::updateArtifactControlStates);
-    updateArtifactControlStates();
-}
-
 void HelicalReconStudioDialog::updateModalityControlStates() {
     const auto mod = readModalityFromUi();
     const bool isCbct = (mod == recon::ReconModality::ConeBeam);
     const bool isHelical = (mod == recon::ReconModality::Helical);
-    const bool isReserved = !isCbct && !isHelical;
+    const bool isFan = (mod == recon::ReconModality::FanBeam);
+    const bool isCl = (mod == recon::ReconModality::Laminography);
 
-    if (cbctGeomPanel_) cbctGeomPanel_->setVisible(isCbct);
+    if (cbctGeomPanel_) cbctGeomPanel_->setVisible(isCbct || isFan || isCl);
+    if (fanGeomPanel_) fanGeomPanel_->setVisible(isFan);
+    if (clGeomPanel_) clGeomPanel_->setVisible(isCl);
     if (helicalGeomPanel_) helicalGeomPanel_->setVisible(isHelical);
+
+    if (isCl && clTrajectoryCombo_ && clAlgorithmCombo_) {
+        const auto traj = static_cast<recon::ClTrajectoryMode>(clTrajectoryCombo_->currentData().toInt());
+        const bool isCustom = (traj == recon::ClTrajectoryMode::CustomModularPoses);
+        if (clTiltSpin_) clTiltSpin_->setEnabled(!isCustom);
+        if (clPosesCsvEdit_) clPosesCsvEdit_->setEnabled(isCustom);
+        if (clPosesCsvBrowseBtn_) clPosesCsvBrowseBtn_->setEnabled(isCustom);
+
+        const auto alg = static_cast<recon::ClReconAlgorithm>(clAlgorithmCombo_->currentData().toInt());
+        const bool isIter = (alg == recon::ClReconAlgorithm::OsSartTv);
+        if (clIterationsSpin_) clIterationsSpin_->setEnabled(isIter);
+        if (clTvSpin_) clTvSpin_->setEnabled(isIter);
+    }
 
     if (modalityNoticeLabel_) {
         if (isCbct) {
-            modalityNoticeLabel_->setText(ct::i18n::tr("LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC"));
+            modalityNoticeLabel_->setText(ct::i18n::tr("LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC / MAR"));
         } else if (isHelical) {
-            modalityNoticeLabel_->setText(ct::i18n::tr("Native C++/CUDA Exact Katsevich Helical Engine"));
+            modalityNoticeLabel_->setText(ct::i18n::tr("Native C++/CUDA Exact Katsevich Helical · RAR / BHC"));
+        } else if (isFan) {
+            modalityNoticeLabel_->setText(ct::i18n::tr("LLNL/LEAP Fan-Beam · Flat or Curved · Sequence or 2D Sinogram"));
         } else {
-            modalityNoticeLabel_->setText(
-                ct::i18n::tr("Unavailable: Fan-Beam and Laminography (CL) are reserved for Phase 2."));
+            modalityNoticeLabel_->setText(ct::i18n::tr("LLNL/LEAP Laminography CL · Fast FBP-CL or Iterative OS-SART + TV"));
         }
     }
-    if (auto *be = recon::createReconBackend(mod, readBackendFromUi()).get(); be && isReserved && telemetryLabel_) {
-        telemetryLabel_->setText(ct::i18n::tr("Selected modality is reserved for Phase 2 (Unavailable)."));
-    }
+    updateArtifactControlStates();
 }
 
 void HelicalReconStudioDialog::updateDarkModeControlStates() {
@@ -312,23 +380,6 @@ void HelicalReconStudioDialog::updateDarkModeControlStates() {
     if (darkFileEdit_) darkFileEdit_->setEnabled(dm == recon::DarkFieldMode::ExternalFile);
     if (darkBrowseBtn_) darkBrowseBtn_->setEnabled(dm == recon::DarkFieldMode::ExternalFile);
     if (darkFixedSpin_) darkFixedSpin_->setEnabled(dm == recon::DarkFieldMode::FixedScalar);
-}
-
-void HelicalReconStudioDialog::updateArtifactControlStates() {
-    const bool rOn = ringEnableCheck_ && ringEnableCheck_->isChecked();
-    if (ringMethodCombo_) ringMethodCombo_->setEnabled(rOn);
-    if (ringStrengthSpin_) ringStrengthSpin_->setEnabled(rOn);
-    if (ringRadiusSpin_) ringRadiusSpin_->setEnabled(rOn);
-
-    const bool bOn = bhcEnableCheck_ && bhcEnableCheck_->isChecked();
-    if (bhcMethodCombo_) bhcMethodCombo_->setEnabled(bOn);
-    if (bhcC0Spin_) bhcC0Spin_->setEnabled(bOn);
-    if (bhcC1Spin_) bhcC1Spin_->setEnabled(bOn);
-    if (bhcC2Spin_) bhcC2Spin_->setEnabled(bOn);
-
-    const bool mOn = marEnableCheck_ && marEnableCheck_->isChecked();
-    if (marMethodCombo_) marMethodCombo_->setEnabled(mOn);
-    if (marThresholdSpin_) marThresholdSpin_->setEnabled(mOn);
 }
 
 void HelicalReconStudioDialog::onBrowseDarkFile() {
@@ -360,6 +411,41 @@ void HelicalReconStudioDialog::onBrowseAnglesCsv() {
     }
     if (telemetryLabel_) {
         telemetryLabel_->setText(ct::i18n::tr("Imported %1 angles from CSV").arg(loadedAnglesDeg_.size()));
+    }
+}
+
+void HelicalReconStudioDialog::onBrowseSinogramFile() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, ct::i18n::tr("Open 2D Fan-Beam Sinogram File"),
+        inputDirEdit_->text(), ct::i18n::tr("Sinogram Files (*.tif *.tiff *.raw *.bin *.img *.*)"));
+    if (path.isEmpty()) return;
+    setModality(recon::ReconModality::FanBeam);
+    if (fanInputLayoutCombo_) {
+        fanInputLayoutCombo_->setCurrentIndex(
+            fanInputLayoutCombo_->findData(static_cast<int>(recon::FanInputLayout::SingleSinogram2D)));
+    }
+    loadDirectory(path);
+}
+
+void HelicalReconStudioDialog::onBrowseModularPosesCsv() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, ct::i18n::tr("Import CL Modular Poses CSV"),
+        inputDirEdit_->text(), ct::i18n::tr("CSV Files (*.csv *.txt *.*)"));
+    if (path.isEmpty()) return;
+    std::vector<recon::ModularViewPose> poses;
+    QString err;
+    if (!recon::loadModularPosesCsv(path, &poses, &err)) {
+        if (telemetryLabel_) telemetryLabel_->setText(err);
+        return;
+    }
+    loadedModularPoses_ = std::move(poses);
+    if (clPosesCsvEdit_) clPosesCsvEdit_->setText(path);
+    if (clTrajectoryCombo_) {
+        clTrajectoryCombo_->setCurrentIndex(
+            clTrajectoryCombo_->findData(static_cast<int>(recon::ClTrajectoryMode::CustomModularPoses)));
+    }
+    if (telemetryLabel_) {
+        telemetryLabel_->setText(ct::i18n::tr("Imported %1 CL view poses from CSV").arg(loadedModularPoses_.size()));
     }
 }
 

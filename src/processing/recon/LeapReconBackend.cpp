@@ -1,4 +1,5 @@
 #include "processing/recon/LeapReconBackend.h"
+#include "processing/recon/LeapPhase2Solvers.h"
 #include "processing/recon/LeapReconInternal.h"
 
 #include "Logging.h"
@@ -6,6 +7,7 @@
 #include "processing/helical/HelicalProjectionCache.h"
 #include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconScheduler.h"
 
 #include <QDir>
@@ -302,13 +304,13 @@ BackendCapabilities LeapReconBackend::capabilities() const {
     c.backendKind = gpuAvail ? ReconBackendKind::LeapCuda : ReconBackendKind::LeapCpu;
     c.name = gpuAvail ? QStringLiteral("LLNL/LEAP (CUDA + CPU)") : QStringLiteral("LLNL/LEAP (CPU/OpenMP)");
     c.supportsConeBeam = true;
-    c.supportsHelical = false; // Phase 1 keeps Native Katsevich for Helical; LEAP helical reserved
-    c.supportsFanBeam = false;
-    c.supportsLaminography = false;
+    c.supportsHelical = false; // Native Katsevich remains the default for Helical
+    c.supportsFanBeam = true;
+    c.supportsLaminography = true;
     c.supportsGpu = gpuAvail;
     c.supportsCpu = true;
     c.supportsForwardProject = true;
-    c.supportsIterative = false;
+    c.supportsIterative = true;
     c.engineVersion = QStringLiteral(LEAP_VERSION);
     return c;
 }
@@ -319,9 +321,49 @@ OrthogonalScoutResult LeapReconBackend::buildOrthogonalScouts(
     const std::vector<float> &darkField,
     const std::vector<float> &airField,
     const std::atomic<bool> *cancelFlag) const {
-    if (geom.modality != ReconModality::ConeBeam) {
+    if (geom.modality == ReconModality::Helical) {
         OrthogonalScoutResult r;
-        r.errorText = QStringLiteral("Unavailable: LEAP Phase 1 supports Cone-Beam (CBCT) modality only.");
+        r.errorText = QStringLiteral("Unavailable: LEAP backend does not build Helical scouts.");
+        return r;
+    }
+    if (geom.modality == ReconModality::FanBeam && geom.fanInputLayout == FanInputLayout::SingleSinogram2D) {
+        // Build compact 2D sinogram preview into the scout canvas so Fan-Beam sinograms load seamlessly
+        OrthogonalScoutResult r;
+        std::vector<float> att;
+        if (!loadSingleSinogram2DAttenuation(info, geom, darkField, airField, &att, &r.errorText)) {
+            return r;
+        }
+        const int numAngles = std::max(2, geom.totalFrames);
+        const int detCols = std::max(4, geom.detCols);
+        const int w = std::min(512, detCols);
+        const int h = std::min(512, numAngles);
+        r.width = w;
+        r.height = h;
+        const double mag = std::max(1e-6, geom.magnification());
+        const double detW = static_cast<double>(detCols) * geom.pixelWidthMm / mag;
+        r.uMinMm = -0.5 * detW;
+        r.uMaxMm = +0.5 * detW;
+        r.zMinMm = -0.5 * geom.voxelHeightMm;
+        r.zMaxMm = +0.5 * geom.voxelHeightMm;
+        r.validZMinMm = r.zMinMm;
+        r.validZMaxMm = r.zMaxMm;
+        r.mmPerPxU = detW / static_cast<double>(w);
+        r.mmPerPxZ = std::max(1e-6, geom.voxelHeightMm) / static_cast<double>(h);
+        r.baseCorPx = geom.uCorPx;
+        r.isoMmPerDetPx = geom.pixelWidthMm / mag;
+        r.front0Deg.assign(static_cast<std::size_t>(w) * h, 0.0f);
+        for (int y = 0; y < h; ++y) {
+            const int sr = std::min(numAngles - 1, y * numAngles / h);
+            for (int x = 0; x < w; ++x) {
+                const int sc = std::min(detCols - 1, x * detCols / w);
+                r.front0Deg[static_cast<std::size_t>(y) * w + x] =
+                    att[static_cast<std::size_t>(sr) * detCols + sc];
+            }
+        }
+        r.back180Deg = r.front0Deg;
+        r.side90Deg = r.front0Deg;
+        r.side270Deg = r.front0Deg;
+        r.ok = true;
         return r;
     }
     return buildCbctOrthogonalScouts(info, geom, darkField, airField, cancelFlag);
@@ -335,8 +377,8 @@ ForwardProjectResult LeapReconBackend::forwardProjectVolume(
     const std::atomic<bool> *cancelFlag) const {
     ForwardProjectResult out;
     const auto t0 = std::chrono::steady_clock::now();
-    if (geom.modality != ReconModality::ConeBeam) {
-        out.errorText = QStringLiteral("Unavailable: LEAP forward projection currently enabled for Cone-Beam only.");
+    if (geom.modality == ReconModality::Helical) {
+        out.errorText = QStringLiteral("Unavailable: LEAP forward projection supports Cone-Beam, Fan-Beam, and Laminography.");
         return out;
     }
     if (cancelFlag && cancelFlag->load()) {
@@ -361,10 +403,10 @@ ForwardProjectResult LeapReconBackend::forwardProjectVolume(
 
     try {
         tomographicModels tm;
-        if (!detail::configureLeapConeBeam(tm, geom, geom.detRows, geom.vCenterPx,
-                                           nx, ny, nz, geom.voxelWidthMm, geom.voxelHeightMm,
-                                           roi.centerXMm(), roi.centerYMm(), roi.centerZMm(),
-                                           useGpu, gpuId, &out.errorText)) {
+        if (!detail::configureLeapUnifiedGeometry(tm, geom, geom.detRows, geom.vCenterPx, 0,
+                                                  nx, ny, nz, geom.voxelWidthMm, geom.voxelHeightMm,
+                                                  roi.centerXMm(), roi.centerYMm(), roi.centerZMm(),
+                                                  useGpu, gpuId, &out.errorText)) {
             return out;
         }
         const int numAngles = tm.get_numAngles();
@@ -377,19 +419,7 @@ ForwardProjectResult LeapReconBackend::forwardProjectVolume(
             0.0f);
 
         std::vector<float> volCopy = volumeZyx;
-        // Note: upstream LEAP tomographicModels::project_multiGPU() omits a `whichGPU < 0`
-        // guard in CUDA builds; invoking `projectors::project(..., true)` directly when
-        // `!useGpu` dispatches cleanly to CPUproject_SF_* without patching upstream LEAP.
-        bool ok = false;
-        if (useGpu) {
-            ok = tm.project(out.projections.data(), volCopy.data(), /*data_on_cpu=*/true);
-        } else {
-            projectors cpuProj;
-            ok = cpuProj.project(out.projections.data(), volCopy.data(), &tm.params,
-                                 /*data_on_cpu=*/true);
-        }
-        if (!ok) {
-            out.errorText = QStringLiteral("LEAP forward projection failed");
+        if (!detail::leapForwardProject(tm, out.projections.data(), volCopy.data(), useGpu, &out.errorText)) {
             return out;
         }
         out.ok = true;
@@ -410,16 +440,20 @@ bool LeapReconBackend::reconstructVolumeFromProjections(
     QString *backendUsedOut,
     QString *error) const {
     if (!outVolumeZyx) return false;
-    if (geom.modality != ReconModality::ConeBeam) {
-        if (error) *error = QStringLiteral("Unavailable: LEAP Phase 1 supports Cone-Beam (CBCT) only.");
+    if (geom.modality == ReconModality::Helical) {
+        if (error) *error = QStringLiteral("Unavailable: LEAP backend supports CBCT, Fan-Beam, and Laminography.");
         return false;
     }
-    if (!validateArtifactPipelineOptions(geom.artifacts, error)) return false;
+    if (!validateArtifactPipelineOptionsForModality(geom.modality, geom.artifacts, error)) return false;
 
     const int nx = roi.nx(geom.voxelWidthMm);
     const int ny = roi.ny(geom.voxelWidthMm);
     const int nz = roi.nz(geom.voxelHeightMm);
-    const int numAngles = static_cast<int>(geom.effectiveAnglesDeg().size());
+    const int numAngles = (geom.modality == ReconModality::Laminography &&
+                           geom.clTrajectoryMode == ClTrajectoryMode::CustomModularPoses &&
+                           !geom.modularPoses.empty())
+                              ? static_cast<int>(geom.modularPoses.size())
+                              : static_cast<int>(geom.effectiveAnglesDeg().size());
     const std::size_t expectedProj = static_cast<std::size_t>(numAngles) *
                                      static_cast<std::size_t>(geom.detRows) *
                                      static_cast<std::size_t>(geom.detCols);
@@ -447,16 +481,20 @@ bool LeapReconBackend::reconstructVolumeFromProjections(
         }
 
         tomographicModels tm;
-        if (!detail::configureLeapConeBeam(tm, geom, geom.detRows, geom.vCenterPx,
-                                           nx, ny, nz, geom.voxelWidthMm, geom.voxelHeightMm,
-                                           roi.centerXMm(), roi.centerYMm(), roi.centerZMm(),
-                                           useGpu, gpuId, error)) {
+        if (!detail::configureLeapUnifiedGeometry(tm, geom, geom.detRows, geom.vCenterPx, 0,
+                                                  nx, ny, nz, geom.voxelWidthMm, geom.voxelHeightMm,
+                                                  roi.centerXMm(), roi.centerYMm(), roi.centerZMm(),
+                                                  useGpu, gpuId, error)) {
             return false;
         }
 
         outVolumeZyx->assign(
             static_cast<std::size_t>(nz) * static_cast<std::size_t>(ny) * static_cast<std::size_t>(nx), 0.0f);
-        if (!detail::executeLeapFbpConfigured(tm, geom, workProj.data(), outVolumeZyx->data(), useGpu, error)) {
+        if (!detail::executeLeapPhase2Reconstruction(tm, geom, geom.detRows, geom.vCenterPx, 0,
+                                                     nx, ny, nz, geom.voxelWidthMm, geom.voxelHeightMm,
+                                                     roi.centerXMm(), roi.centerYMm(), roi.centerZMm(),
+                                                     workProj.data(), outVolumeZyx->data(), useGpu, gpuId,
+                                                     nullptr, error)) {
             return false;
         }
         if (backendUsedOut) {
@@ -521,24 +559,32 @@ ReconSliceResult LeapReconBackend::reconstructSingleSlice(
     res.uCorPx = geom.uCorPx;
     const auto t0 = std::chrono::steady_clock::now();
 
-    if (geom.modality != ReconModality::ConeBeam) {
-        res.errorText = QStringLiteral("Unavailable: LEAP Phase 1 supports Cone-Beam (CBCT) modality only.");
+    if (geom.modality == ReconModality::Helical) {
+        res.errorText = QStringLiteral("Unavailable: LEAP backend supports CBCT, Fan-Beam, and Laminography.");
         return res;
     }
     if (!info.valid || info.framePaths.isEmpty()) {
-        res.errorText = QStringLiteral("Invalid CBCT dataset");
+        res.errorText = QStringLiteral("Invalid CT dataset");
         return res;
     }
-    if (!validateDarkFlatFields(geom, darkField, airField, &res.errorText) ||
-        !validateArtifactPipelineOptions(geom.artifacts, &res.errorText)) {
+    const bool isSinogram2D = (geom.modality == ReconModality::FanBeam &&
+                               geom.fanInputLayout == FanInputLayout::SingleSinogram2D);
+    if ((!isSinogram2D && !validateDarkFlatFields(geom, darkField, airField, &res.errorText)) ||
+        !validateArtifactPipelineOptionsForModality(geom.modality, geom.artifacts, &res.errorText)) {
         return res;
     }
 
     const int nx = roi.nx(geom.voxelWidthMm);
     const int ny = roi.ny(geom.voxelWidthMm);
-    const int numAngles = std::min(geom.totalFrames, static_cast<int>(info.framePaths.size()));
+    const int numAngles = isSinogram2D
+                              ? std::max(2, geom.totalFrames)
+                              : std::min(geom.totalFrames, static_cast<int>(info.framePaths.size()));
     ReconGeometry effGeom = geom;
     effGeom.totalFrames = numAngles;
+    if (isSinogram2D) {
+        effGeom.detRows = 1;
+        effGeom.vCenterPx = 0.0;
+    }
     if (static_cast<int>(effGeom.anglesDeg.size()) > numAngles) {
         effGeom.anglesDeg.resize(static_cast<std::size_t>(numAngles));
     }
@@ -547,65 +593,73 @@ ReconSliceResult LeapReconBackend::reconstructSingleSlice(
     const bool useGpu = detail::resolveLeapUseGpu(forceCpu_, profile, caps, &gpuId);
 
     try {
-        // Determine exact detector row range needed for this single Z slice using LEAP geometry.
-        tomographicModels probeTm;
-        if (!detail::configureLeapConeBeam(probeTm, effGeom, effGeom.detRows, effGeom.vCenterPx,
-                                           nx, ny, 1, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
-                                           roi.centerXMm(), roi.centerYMm(), zMm,
-                                           useGpu, gpuId, &res.errorText)) {
-            return res;
-        }
-        probeTm.params.set_offsetScan(effGeom.offsetScan);
-        int rowsNeeded[2] = {0, effGeom.detRows - 1};
-        if (probeTm.params.rowRangeNeededForBackprojection(0, 0, rowsNeeded)) {
-            rowsNeeded[0] = std::clamp(rowsNeeded[0] - 4, 0, effGeom.detRows - 1);
-            rowsNeeded[1] = std::clamp(rowsNeeded[1] + 4, rowsNeeded[0], effGeom.detRows - 1);
+        int rowsNeeded[2] = {0, std::max(0, effGeom.detRows - 1)};
+        if (!isSinogram2D && effGeom.modality != ReconModality::Laminography) {
+            tomographicModels probeTm;
+            if (!detail::configureLeapUnifiedGeometry(probeTm, effGeom, effGeom.detRows, effGeom.vCenterPx, 0,
+                                                      nx, ny, 1, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
+                                                      roi.centerXMm(), roi.centerYMm(), zMm,
+                                                      useGpu, gpuId, &res.errorText)) {
+                return res;
+            }
+            probeTm.params.set_offsetScan(effGeom.offsetScan);
+            if (probeTm.params.rowRangeNeededForBackprojection(0, 0, rowsNeeded)) {
+                rowsNeeded[0] = std::clamp(rowsNeeded[0] - 4, 0, effGeom.detRows - 1);
+                rowsNeeded[1] = std::clamp(rowsNeeded[1] + 4, rowsNeeded[0], effGeom.detRows - 1);
+            }
         }
         const int subRows = rowsNeeded[1] - rowsNeeded[0] + 1;
         const double subCenterRow = effGeom.vCenterPx - static_cast<double>(rowsNeeded[0]);
 
-        std::vector<int> indices(static_cast<std::size_t>(numAngles));
-        for (int i = 0; i < numAngles; ++i) indices[static_cast<std::size_t>(i)] = i;
-
-        const auto sched = computeUnifiedHardwareSchedule(caps, effGeom, roi, profile);
-        const int winSize = std::max(2, sched.prefetchQueueDepth);
-        const int readers = std::clamp(sched.ioReaderThreads, 1, winSize);
-        helical::ParallelProjectionStream stream(
-            info.toHelicalScanInfo(), effGeom.toHelicalParams(), indices,
-            /*binFactor=*/1, profile, /*populateCache=*/false,
-            cancelFlag, /*forceExactFloat32Cache=*/true,
-            sched.batchProjCacheBudgetBytes, readers, winSize);
-
-        std::vector<float> projSlab(
-            static_cast<std::size_t>(numAngles) * static_cast<std::size_t>(subRows) *
-                static_cast<std::size_t>(effGeom.detCols),
-            0.0f);
-        const std::size_t viewStride =
-            static_cast<std::size_t>(subRows) * static_cast<std::size_t>(effGeom.detCols);
-        const float *darkPtr = darkField.empty() ? nullptr : darkField.data();
-
-        for (int i = 0; i < numAngles; ++i) {
-            if (cancelFlag && cancelFlag->load()) {
-                res.errorText = QStringLiteral("Canceled");
+        std::vector<float> projSlab;
+        if (isSinogram2D) {
+            if (!loadSingleSinogram2DAttenuation(info, effGeom, darkField, airField, &projSlab, &res.errorText)) {
                 return res;
             }
-            std::shared_ptr<const std::vector<float>> fp;
-            QString ioErr;
-            if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr) || !fp) {
-                res.errorText = ioErr.isEmpty() ? QStringLiteral("Failed to load projection %1").arg(i) : ioErr;
-                return res;
-            }
-            convertRawFrameToAttenuationSlab(fp->data(), darkPtr, airField.data(),
-                                             effGeom.detRows, effGeom.detCols, rowsNeeded[0], rowsNeeded[1],
-                                             effGeom.verticalFlip, effGeom.darkFlat.perViewAirDriftNorm,
-                                             effGeom.darkFlat.airBorderWidthPx,
-                                             projSlab.data() + static_cast<std::size_t>(i) * viewStride);
-            if (progressCb && (i % 64 == 0 || i + 1 == numAngles)) {
-                ReconProgress p;
-                p.currentView = i + 1;
-                p.slabViews = numAngles;
-                p.stageText = QStringLiteral("Loading CBCT views (%1/%2)").arg(i + 1).arg(numAngles);
-                progressCb(p);
+        } else {
+            std::vector<int> indices(static_cast<std::size_t>(numAngles));
+            for (int i = 0; i < numAngles; ++i) indices[static_cast<std::size_t>(i)] = i;
+
+            const auto sched = computeUnifiedHardwareSchedule(caps, effGeom, roi, profile);
+            const int winSize = std::max(2, sched.prefetchQueueDepth);
+            const int readers = std::clamp(sched.ioReaderThreads, 1, winSize);
+            helical::ParallelProjectionStream stream(
+                info.toHelicalScanInfo(), effGeom.toHelicalParams(), indices,
+                /*binFactor=*/1, profile, /*populateCache=*/false,
+                cancelFlag, /*forceExactFloat32Cache=*/true,
+                sched.batchProjCacheBudgetBytes, readers, winSize);
+
+            projSlab.assign(
+                static_cast<std::size_t>(numAngles) * static_cast<std::size_t>(subRows) *
+                    static_cast<std::size_t>(effGeom.detCols),
+                0.0f);
+            const std::size_t viewStride =
+                static_cast<std::size_t>(subRows) * static_cast<std::size_t>(effGeom.detCols);
+            const float *darkPtr = darkField.empty() ? nullptr : darkField.data();
+
+            for (int i = 0; i < numAngles; ++i) {
+                if (cancelFlag && cancelFlag->load()) {
+                    res.errorText = QStringLiteral("Canceled");
+                    return res;
+                }
+                std::shared_ptr<const std::vector<float>> fp;
+                QString ioErr;
+                if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr) || !fp) {
+                    res.errorText = ioErr.isEmpty() ? QStringLiteral("Failed to load projection %1").arg(i) : ioErr;
+                    return res;
+                }
+                convertRawFrameToAttenuationSlab(fp->data(), darkPtr, airField.data(),
+                                                 effGeom.detRows, effGeom.detCols, rowsNeeded[0], rowsNeeded[1],
+                                                 effGeom.verticalFlip, effGeom.darkFlat.perViewAirDriftNorm,
+                                                 effGeom.darkFlat.airBorderWidthPx,
+                                                 projSlab.data() + static_cast<std::size_t>(i) * viewStride);
+                if (progressCb && (i % 64 == 0 || i + 1 == numAngles)) {
+                    ReconProgress p;
+                    p.currentView = i + 1;
+                    p.slabViews = numAngles;
+                    p.stageText = QStringLiteral("Loading views (%1/%2)").arg(i + 1).arg(numAngles);
+                    progressCb(p);
+                }
             }
         }
 
@@ -617,15 +671,19 @@ ReconSliceResult LeapReconBackend::reconstructSingleSlice(
         }
 
         tomographicModels tm;
-        if (!detail::configureLeapConeBeam(tm, effGeom, subRows, subCenterRow,
-                                           nx, ny, 1, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
-                                           roi.centerXMm(), roi.centerYMm(), zMm,
-                                           useGpu, gpuId, &res.errorText)) {
+        if (!detail::configureLeapUnifiedGeometry(tm, effGeom, subRows, subCenterRow, rowsNeeded[0],
+                                                  nx, ny, 1, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
+                                                  roi.centerXMm(), roi.centerYMm(), zMm,
+                                                  useGpu, gpuId, &res.errorText)) {
             return res;
         }
 
         res.pixels.assign(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny), 0.0f);
-        if (!detail::executeLeapFbpConfigured(tm, effGeom, projSlab.data(), res.pixels.data(), useGpu, &res.errorText)) {
+        if (!detail::executeLeapPhase2Reconstruction(tm, effGeom, subRows, subCenterRow, rowsNeeded[0],
+                                                     nx, ny, 1, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
+                                                     roi.centerXMm(), roi.centerYMm(), zMm,
+                                                     projSlab.data(), res.pixels.data(), useGpu, gpuId,
+                                                     cancelFlag, &res.errorText)) {
             return res;
         }
 
@@ -636,9 +694,83 @@ ReconSliceResult LeapReconBackend::reconstructSingleSlice(
         res.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         res.ok = true;
     } catch (const std::bad_alloc &) {
-        res.errorText = QStringLiteral("Out of host memory during single-slice CBCT reconstruction");
+        res.errorText = QStringLiteral("Out of host memory during single-slice reconstruction");
     }
     return res;
+}
+
+bool LeapReconBackend::estimateAutoBhcStrength(
+    const ReconDatasetInfo &info,
+    const ReconGeometry &geom,
+    const ReconRoiBox &roi,
+    const std::vector<float> &darkField,
+    const std::vector<float> &airField,
+    double zMm,
+    HardwareProfile profile,
+    double *bestStrengthPctOut,
+    double outPolyCoeffs[3],
+    double *cuppingBeforeOut,
+    double *cuppingAfterOut,
+    const std::atomic<bool> *cancelFlag,
+    QString *error) const {
+    if (!bestStrengthPctOut || !outPolyCoeffs) return false;
+    ReconGeometry baseGeom = geom;
+    baseGeom.artifacts.bhc.enabled = false;
+    baseGeom.artifacts.mar.enabled = false;
+
+    const ReconSliceResult baseSl = reconstructSingleSlice(
+        info, baseGeom, roi, darkField, airField, zMm, profile, cancelFlag, nullptr);
+    if (!baseSl.ok) {
+        if (error) *error = baseSl.errorText;
+        return false;
+    }
+    const double baseCup = evaluateSliceCuppingMetric(baseSl.pixels, baseSl.width, baseSl.height);
+    if (cuppingBeforeOut) *cuppingBeforeOut = baseCup;
+
+    double bestS = 0.0;
+    double bestCup = baseCup;
+    const double cands[] = {15.0, 30.0, 45.0, 60.0, 75.0, 90.0};
+    for (double s : cands) {
+        if (cancelFlag && cancelFlag->load()) {
+            if (error) *error = QStringLiteral("Canceled");
+            return false;
+        }
+        ReconGeometry g = baseGeom;
+        g.artifacts.bhc.enabled = true;
+        g.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+        g.artifacts.bhc.preset = BhcMaterialPreset::None;
+        g.artifacts.bhc.strengthPct = s;
+        bhcStrengthToPolyCoeffs(s, g.artifacts.bhc.polyCoeffs);
+        const auto sl = reconstructSingleSlice(info, g, roi, darkField, airField, zMm, profile, cancelFlag, nullptr);
+        if (!sl.ok) continue;
+        const double cup = evaluateSliceCuppingMetric(sl.pixels, sl.width, sl.height);
+        if (cup < bestCup) {
+            bestCup = cup;
+            bestS = s;
+        }
+    }
+    // Fine local refinement (+/- 5%) around bestS
+    for (double ds : {-5.0, +5.0}) {
+        const double s = std::clamp(bestS + ds, 0.0, 100.0);
+        if (std::abs(s - bestS) < 1.0 || (cancelFlag && cancelFlag->load())) continue;
+        ReconGeometry g = baseGeom;
+        g.artifacts.bhc.enabled = true;
+        g.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+        g.artifacts.bhc.preset = BhcMaterialPreset::None;
+        g.artifacts.bhc.strengthPct = s;
+        bhcStrengthToPolyCoeffs(s, g.artifacts.bhc.polyCoeffs);
+        const auto sl = reconstructSingleSlice(info, g, roi, darkField, airField, zMm, profile, cancelFlag, nullptr);
+        if (!sl.ok) continue;
+        const double cup = evaluateSliceCuppingMetric(sl.pixels, sl.width, sl.height);
+        if (cup < bestCup) {
+            bestCup = cup;
+            bestS = s;
+        }
+    }
+    *bestStrengthPctOut = bestS;
+    bhcStrengthToPolyCoeffs(bestS, outPolyCoeffs);
+    if (cuppingAfterOut) *cuppingAfterOut = bestCup;
+    return true;
 }
 
 } // namespace ct::recon

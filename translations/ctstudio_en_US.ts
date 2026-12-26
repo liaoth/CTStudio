@@ -5676,6 +5676,68 @@ Verification evidence: %5</translation></message>
     <message><source>Editing #%1: %2</source><translation>Editing #%1: %2</translation></message>
     <message><source>Saved Studio config to queue item #%1 (%2): COR=%3 · ROI=%4</source><translation>Saved Studio config to queue item #%1 (%2): COR=%3 · ROI=%4</translation></message>
     <message><source>Applied current Studio geometry and RAW parameters to %1 queued scan(s).</source><translation>Applied current Studio geometry and RAW parameters to %1 queued scan(s).</translation></message>
+    <message><source>Fan-Beam 2D / Multi-Slice (LEAP)</source><translation>Fan-Beam 2D / Multi-Slice (LEAP)</translation></message>
+    <message><source>Laminography CL (LEAP Modular)</source><translation>Laminography CL (LEAP Modular)</translation></message>
+    <message><source>Fan-Beam</source><translation>Fan-Beam</translation></message>
+    <message><source>CL</source><translation>CL</translation></message>
+    <message><source>Flat Detector</source><translation>Flat Detector</translation></message>
+    <message><source>Curved Detector</source><translation>Curved Detector</translation></message>
+    <message><source>Multi-Frame Projection Sequence</source><translation>Multi-Frame Projection Sequence</translation></message>
+    <message><source>Single 2D Sinogram (Angles x Cols)</source><translation>Single 2D Sinogram (Angles x Cols)</translation></message>
+    <message><source>Open 2D Sinogram File</source><translation>Open 2D Sinogram File</translation></message>
+    <message><source>Fan Detector Type</source><translation>Fan Detector Type</translation></message>
+    <message><source>Fan Input Format</source><translation>Fan Input Format</translation></message>
+    <message><source>Rotary Tilted CL (Recommended)</source><translation>Rotary Tilted CL (Recommended)</translation></message>
+    <message><source>Planar Circular CL</source><translation>Planar Circular CL</translation></message>
+    <message><source>Custom Modular Poses (poses.csv)</source><translation>Custom Modular Poses (poses.csv)</translation></message>
+    <message><source>Fast FBP-CL</source><translation>Fast FBP-CL</translation></message>
+    <message><source>Iterative OS-SART + TV (Low Crosstalk)</source><translation>Iterative OS-SART + TV (Low Crosstalk)</translation></message>
+    <message><source>Optional 12-col poses.csv (src, det, uVec, vVec)</source><translation>Optional 12-col poses.csv (src, det, uVec, vVec)</translation></message>
+    <message><source>CL Scan Geometry</source><translation>CL Scan Geometry</translation></message>
+    <message><source>CL Tilt Angle</source><translation>CL Tilt Angle</translation></message>
+    <message><source>CL Algorithm</source><translation>CL Algorithm</translation></message>
+    <message><source>Iterative Steps</source><translation>Iterative Steps</translation></message>
+    <message><source>TV Regularization</source><translation>TV Regularization</translation></message>
+    <message><source>Modular Poses CSV</source><translation>Modular Poses CSV</translation></message>
+    <message><source>LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC / MAR</source><translation>LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC / MAR</translation></message>
+    <message><source>Native C++/CUDA Exact Katsevich Helical · RAR / BHC</source><translation>Native C++/CUDA Exact Katsevich Helical · RAR / BHC</translation></message>
+    <message><source>LLNL/LEAP Fan-Beam · Flat or Curved · Sequence or 2D Sinogram</source><translation>LLNL/LEAP Fan-Beam · Flat or Curved · Sequence or 2D Sinogram</translation></message>
+    <message><source>LLNL/LEAP Laminography CL · Fast FBP-CL or Iterative OS-SART + TV</source><translation>LLNL/LEAP Laminography CL · Fast FBP-CL or Iterative OS-SART + TV</translation></message>
+    <message><source>Open 2D Fan-Beam Sinogram File</source><translation>Open 2D Fan-Beam Sinogram File</translation></message>
+    <message><source>Sinogram Files (*.tif *.tiff *.raw *.bin *.img *.*)</source><translation>Sinogram Files (*.tif *.tiff *.raw *.bin *.img *.*)</translation></message>
+    <message><source>Import CL Modular Poses CSV</source><translation>Import CL Modular Poses CSV</translation></message>
+    <message><source>Imported %1 CL view poses from CSV</source><translation>Imported %1 CL view poses from CSV</translation></message>
+    <message><source>Single-Material Fast (Recommended)</source><translation>Single-Material Fast (Recommended)</translation></message>
+    <message><source>Dual-Material Iterative iBHC (LEAP)</source><translation>Dual-Material Iterative iBHC (LEAP)</translation></message>
+    <message><source>None (0%)</source><translation>None (0%)</translation></message>
+    <message><source>Plastic / Composite (Mild · 25%)</source><translation>Plastic / Composite (Mild · 25%)</translation></message>
+    <message><source>Aluminum / Light Alloy (Medium · 50%)</source><translation>Aluminum / Light Alloy (Medium · 50%)</translation></message>
+    <message><source>Steel / Copper / Dense Metal (Strong · 80%)</source><translation>Steel / Copper / Dense Metal (Strong · 80%)</translation></message>
+    <message><source>Auto-Estimate BHC (Flatten Cupping)</source><translation>Auto-Estimate BHC (Flatten Cupping)</translation></message>
+    <message><source>Increase strength when workpiece center looks darker and outer rim looks brighter (cupping).</source><translation>Increase strength when workpiece center looks darker and outer rim looks brighter (cupping).</translation></message>
+    <message><source>Auto-Detect High-Density Material</source><translation>Auto-Detect High-Density Material</translation></message>
+    <message><source>High-Density Threshold</source><translation>High-Density Threshold</translation></message>
+    <message><source>iBHC Iterations</source><translation>iBHC Iterations</translation></message>
+    <message><source>Show Advanced Polynomial Coefficients</source><translation>Show Advanced Polynomial Coefficients</translation></message>
+    <message><source>Hide Advanced Polynomial Coefficients</source><translation>Hide Advanced Polynomial Coefficients</translation></message>
+    <message><source>Linear Scale (c0)</source><translation>Linear Scale (c0)</translation></message>
+    <message><source>Quadratic Cupping (c1)</source><translation>Quadratic Cupping (c1)</translation></message>
+    <message><source>Cubic High-Thickness (c2)</source><translation>Cubic High-Thickness (c2)</translation></message>
+    <message><source>Material Preset</source><translation>Material Preset</translation></message>
+    <message><source>Correction Strength</source><translation>Correction Strength</translation></message>
+    <message><source>Enable Metal Artifact Reduction (MAR)</source><translation>Enable Metal Artifact Reduction (MAR)</translation></message>
+    <message><source>FS-MAR (Frequency-Split · Recommended)</source><translation>FS-MAR (Frequency-Split · Recommended)</translation></message>
+    <message><source>NMAR (Normalized MAR)</source><translation>NMAR (Normalized MAR)</translation></message>
+    <message><source>Auto-Detect Metal Region</source><translation>Auto-Detect Metal Region</translation></message>
+    <message><source>Manual Metal Threshold</source><translation>Manual Metal Threshold</translation></message>
+    <message><source>Streak Suppression</source><translation>Streak Suppression</translation></message>
+    <message><source>Metal Edge Guard</source><translation>Metal Edge Guard</translation></message>
+    <message><source>Helical supports Stripe Median RAR and Single-Material BHC; iBHC and FS-MAR/NMAR are available for CBCT, Fan-Beam, and CL.</source><translation>Helical supports Stripe Median RAR and Single-Material BHC; iBHC and FS-MAR/NMAR are available for CBCT, Fan-Beam, and CL.</translation></message>
+    <message><source>RAR, Single/Dual-Material BHC (with Auto-BHC), and FS-MAR/NMAR are active for CBCT, Fan-Beam, and CL.</source><translation>RAR, Single/Dual-Material BHC (with Auto-BHC), and FS-MAR/NMAR are active for CBCT, Fan-Beam, and CL.</translation></message>
+    <message><source>Auto-Estimating BHC...</source><translation>Auto-Estimating BHC...</translation></message>
+    <message><source>Evaluating radial cupping across candidate BHC strengths...</source><translation>Evaluating radial cupping across candidate BHC strengths...</translation></message>
+    <message><source>Auto-BHC Failed</source><translation>Auto-BHC Failed</translation></message>
+    <message><source>Auto-BHC Ready</source><translation>Auto-BHC Ready</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

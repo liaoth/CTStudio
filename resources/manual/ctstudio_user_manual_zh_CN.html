@@ -834,8 +834,9 @@ CTStudio 涵盖工业 DR/CT 采集、二维图像分析、批量处理以及<b>�
 <p>入口：功能区“文件 → 批量处理 → CT 重建”（命令 ID <code>ct.recon.helical</code>，快捷键 <code>Ctrl+Alt+H</code>）。该工作台采用双引擎路由架构，顶部可切换扫描模态与后端：</p>
 <ul>
 <li><b>锥束 CBCT（LLNL/LEAP 后端）</b>：集成纯 C++/CUDA 开源 LLNL/LEAP（MIT）核心，支持有 NVIDIA GPU 时的 CUDA 加速与无 GPU 时的多核 CPU/OpenMP 自动回退；提供标准 360° 全扫 FDK、Parker 短扫加权（&lt;359° 自动或强制启用）、偏置探测器 Half-Fan 平滑加权、五种 FDK 滤波核（Ram-Lak / Shepp-Logan / Cosine / Hamming / Hann）、Separable Footprint / Voxel-Driven 投影器模型、暗场与亮场归一化，以及投影域基础去环（RAR）与单材料多项式射束硬化修正（BHC）。</li>
-<li><b>螺旋 Helical（原生 Katsevich 引擎）</b>：完整保留既有原生 C++/CUDA 融合 Katsevich 精确螺旋锥束重建引擎（大螺距/大锥角工业件精度无损，无 GPU 时自动回退多核 CPU）。</li>
-<li><b>扇束 2D（Fan-Beam）与层析 CL（Laminography）</b>：底层逐帧矢量几何（<code>ModularViewPose</code>）与后端契约已预留，UI 下拉显式标注“未启用”，当前版本调用严格返回 <code>Unavailable</code>，绝不静默伪装成功。</li>
+<li><b>螺旋 Helical（原生 Katsevich 引擎）</b>：完整保留既有原生 C++/CUDA 融合 Katsevich 精确螺旋锥束重建引擎（大螺距/大锥角工业件精度无损，无 GPU 时自动回退多核 CPU），并同步支持投影域条纹中值去环（RAR）与单材料射束硬化修正（BHC）。</li>
+<li><b>扇束 2D / 多层（Fan-Beam · LEAP 后端）</b>：支持多帧线阵投影序列及单张 2D 正弦图（行=角度 × 列=通道，支持 TIFF/RAW），支持平直探测器与弧形探测器切换、全扫 360°、Parker 短扫及偏置探测器加权。</li>
+<li><b>层析 CL（Laminography / Modular-Beam · LEAP 后端）</b>：支持旋转倾角 CL（按倾角自动生成 3D 位姿）、平移圆周 CL 与导入 12 列 <code>poses.csv</code> 自定义任意逐帧矢量位姿；提供<b>快速 FBP-CL</b> 与 <b>迭代 OS-SART + TV</b> 两种算法以抑制层析层间串扰。</li>
 </ul>
 <h3>22.1 标准操作流程</h3>
 <ol>
@@ -848,13 +849,14 @@ CTStudio 涵盖工业 DR/CT 采集、二维图像分析、批量处理以及<b>�
 <h3>22.2 关键参数、伪影修正与硬件调度说明</h3>
 <table border="1" cellspacing="0" cellpadding="6" width="100%">
 <tr bgcolor="@TABLE_HEAD@"><th width="26%">参数 / 控件</th><th>作用、单位与默认值</th></tr>
-<tr><td>扫描模态 / 计算后端</td><td>顶部切换锥束 CBCT（LEAP）、螺旋 Helical（原生 Katsevich）及预留的扇束/层析（Unavailable）；后端默认“自动（推荐）”，支持强制指定 CUDA 或 CPU。</td></tr>
+<tr><td>扫描模态 / 计算后端</td><td>顶部切换锥束 CBCT（LEAP）、螺旋 Helical（原生 Katsevich）、扇束 Fan-Beam（LEAP）与层析 CL（LEAP）；后端默认“自动（推荐）”，支持强制指定 CUDA 或 CPU。</td></tr>
+<tr><td>扇束与层析 CL 专属参数</td><td>扇束支持平直/弧形探测器切换、多帧序列或单张 2D 正弦图（可点击「打开单张 2D 正弦图文件」直载）；层析 CL 支持旋转倾角 CL（默认 30°）、平移圆周 CL 或导入 12 列 <code>poses.csv</code>，并可切换快速 FBP-CL 或迭代 OS-SART + TV（默认 8 轮，TV=0.02）。</td></tr>
 <tr><td>SOD / SDD / 像素尺寸 / 体素尺寸</td><td>源物距、源探距、探测器物理像素与重建体素（mm）。点击“自动”按 <code>像素尺寸 / (SDD / SOD)</code> 回填自然体素。</td></tr>
 <tr><td>CBCT 角度与加权参数</td><td>起始角（默认 0°）、扫描跨度（默认 360°）、可选 <code>angles.csv</code> 自由角度表、探测器中心 <code>v</code>（px）与平面倾角（°）、短扫 Parker 加权（默认 &lt;359° 自动启用）、偏置探测器 Half-Fan 平滑加权、FDK 滤波核（默认 Ram-Lak）与投影器模型（默认 Separable Footprint）。</td></tr>
 <tr><td>螺旋专属参数</td><td>螺距（mm/圈）、圈数、每圈投影数、螺旋方向（+Z/-Z）、Katsevich 重排滤线行数（默认 1024）与 Tam-Danielsson 平滑（默认 0.008）；仅在螺旋模式下显示。</td></tr>
 <tr><td>原始二进制（RAW）投影参数</td><td>支持 <code>.raw / .bin / .img / .dat / .proj / .his</code> 序列，勾选<b>强制按 RAW 二进制读取</b>后还支持任意自定义后缀或无后缀单帧序列；可独立配置 <b>RAW 数据类型</b>（UInt8 / UInt16 / Int16 / UInt32 / Int32 / Float32）、<b>文件头偏移</b>（0–1048576 B）与<b>大端字节序</b>，加载前自动校验文件字节长度并与缓存键、断点续传签名联动。</td></tr>
 <tr><td>暗场 / 空气场与漂移校正</td><td>暗场支持无（0）、外部暗场文件或固定暗电平；空气场支持自动纯空气、指定帧区间、外部平场或固定 <code>I0</code>，并支持逐帧两侧空气边漂移校正。任何暗/亮场参数或外部文件变化都会自动失效缓存并校验与探测器尺寸一致。</td></tr>
-<tr><td>伪影修正（RAR / BHC / MAR）</td><td>RAR 支持投影条纹中值（强度 0.05–1.0 默认 0.65，窗口 3–61 px 默认 11）与 LEAP Huber-TV；BHC 支持单材料多项式系数 <code>c0/c1/c2</code>（默认 1/0/0）；Vo 多尺度去环、双材料迭代 iBHC 与 MAR（NMAR/FS-MAR）当前标注为二期预留，启用时明确返回 <code>Unavailable</code>。</td></tr>
+<tr><td>伪影修正（RAR / BHC / MAR）</td><td><b>去环 RAR</b>：支持投影条纹中值（全模态可用，强度 0.05–1.0 默认 0.65，窗口 3–61 px 默认 11）与 LEAP Huber-TV（CBCT/扇束/CL）；Vo 多尺度去环仍标注未启用并返回 <code>Unavailable</code>。<br/><b>射束硬化 BHC</b>：提供材料预设（塑料/复材 25%、铝/轻合金 50%、钢/铜高密金属 80%、自定义）、单一「硬化修正强度（0–100%）」滑块与「一键自动评估 BHC（自动拉平杯状伪影）」；除单材料快速模式外支持<b>双材料迭代 iBHC</b>（自动或手动高密阈值，1–4 轮）；高级多项式系数 <code>c0/c1/c2</code> 默认折叠收纳。<br/><b>金属伪影抑制 MAR</b>：支持 <b>FS-MAR（频域拆分，推荐：消条纹同时保留金属边界细节）</b> 与 <b>NMAR</b>，默认勾选「自动识别金属区域」（支持手动阈值切换）、条纹抑制强度（0–100% 默认 80%）与金属边界保护宽（0–4 px 默认 2 px），适用于 CBCT/扇束/CL，单层预览与全量 Z-Slab 导出全打通。</td></tr>
 <tr><td>硬件调度策略与离线诊断</td><td>按真实输出位深（16 位 2B / 32 位 4B）、LEAP/Katsevich 显存与主存工作区及预取队列动态计算分块层数与线程数，内存不足时主动降块或提前拒绝（防 OOM）；诊断包自动附带 <code>ct-recon-unified.json</code> 记录最近任务、批量队列摘要与引擎能力。</td></tr>
 </table>
 <h3>22.3 多扫描自动批量重建队列</h3>

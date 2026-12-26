@@ -124,6 +124,13 @@ struct HelicalGeometryParams {
     bool rawBigEndian = false;
     bool forceRawBinary = false;
 
+    // Optional projection-domain artifact preprocessing (shared with unified Studio)
+    bool ringRemovalEnabled = false;
+    double ringRemovalStrength = 0.65;
+    int ringRemovalRadiusPx = 11;
+    bool bhcEnabled = false;
+    double bhcPolyCoeffs[3] = {1.0, 0.0, 0.0};
+
     double magnification() const noexcept {
         return sodMm > 1e-9 ? (sddMm / sodMm) : 1.0;
     }

@@ -52,7 +52,9 @@ ReconBackendKind resolveItemBackendKind(ReconModality modality,
         (requested == ReconBackendKind::NativeKatsevichCuda || requested == ReconBackendKind::NativeKatsevichCpu);
     const bool reqIsCpu = (requested == ReconBackendKind::LeapCpu || requested == ReconBackendKind::NativeKatsevichCpu);
 
-    if (modality == ReconModality::ConeBeam && reqIsNative) {
+    if ((modality == ReconModality::ConeBeam || modality == ReconModality::FanBeam ||
+         modality == ReconModality::Laminography) &&
+        reqIsNative) {
         if (reqIsCpu && effectiveProfile) *effectiveProfile = HardwareProfile::CpuOnly;
         return reqIsCpu ? ReconBackendKind::LeapCpu : ReconBackendKind::Auto;
     }
@@ -304,7 +306,9 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             geom.darkFlat.perViewAirDriftNorm = options.darkFlatTemplate.perViewAirDriftNorm;
             geom.darkFlat.airBorderWidthPx = options.darkFlatTemplate.airBorderWidthPx;
 
-            if (geom.modality == ReconModality::ConeBeam) {
+            if (geom.modality == ReconModality::ConeBeam ||
+                geom.modality == ReconModality::FanBeam ||
+                geom.modality == ReconModality::Laminography) {
                 geom.darkFlat.darkMode = options.darkFlatTemplate.darkMode;
                 geom.darkFlat.darkExternalPath = options.darkFlatTemplate.darkExternalPath;
                 geom.darkFlat.darkFixedValue = options.darkFlatTemplate.darkFixedValue;
@@ -316,6 +320,16 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             } else {
                 geom.darkFlat.darkMode = DarkFieldMode::None;
                 geom.darkFlat.darkExternalPath.clear();
+                // Helical safely inherits projection-domain stripe RAR and single-material BHC
+                if (options.artifactsTemplate.ring.enabled &&
+                    options.artifactsTemplate.ring.method == RingRemovalMethod::ProjectionStripeMedian) {
+                    geom.artifacts.ring = options.artifactsTemplate.ring;
+                }
+                if (options.artifactsTemplate.bhc.enabled &&
+                    (options.artifactsTemplate.bhc.method == BeamHardeningMethod::SingleMaterialPoly ||
+                     options.artifactsTemplate.bhc.method == BeamHardeningMethod::LeapBHC)) {
+                    geom.artifacts.bhc = options.artifactsTemplate.bhc;
+                }
             }
         }
 

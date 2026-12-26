@@ -43,17 +43,25 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
-    // Parameter tabs & synchronization (HelicalReconStudioParams.cpp + ReconStudioCbctParams.cpp)
+    // Parameter tabs & synchronization (HelicalReconStudioParams.cpp + ReconStudioCbctParams.cpp + ReconStudioArtifactsTab.cpp)
     void buildParameterTabs();
     QWidget *buildModalityBar();
     void buildCbctGeometrySection(QFormLayout *fGeom);
+    void buildFanClGeometrySections(QFormLayout *fGeom);
     void buildDarkFieldSection(QFormLayout *fCor);
     void buildArtifactsTab();
+    void readFanClGeometryFromUi(recon::ReconGeometry *g) const;
+    void applyFanClGeometryToUi(const recon::ReconGeometry &g);
+    void readArtifactsFromUi(recon::ArtifactPipelineOptions *art) const;
+    void applyArtifactsToUi(const recon::ArtifactPipelineOptions &art);
     void updateModalityControlStates();
     void updateDarkModeControlStates();
     void updateArtifactControlStates();
     void onBrowseDarkFile();
     void onBrowseAnglesCsv();
+    void onBrowseSinogramFile();
+    void onBrowseModularPosesCsv();
+    void onRunAutoBhc();
 
     recon::ReconGeometry readGeometryFromUi() const;
     void applyGeometryToUi(const recon::ReconGeometry &g);
@@ -154,6 +162,20 @@ private:
     QComboBox *filterKernelCombo_ = nullptr;
     QComboBox *projectorModelCombo_ = nullptr;
 
+    QWidget *fanGeomPanel_ = nullptr;
+    QComboBox *fanDetectorTypeCombo_ = nullptr;
+    QComboBox *fanInputLayoutCombo_ = nullptr;
+    QPushButton *fanOpenSinogramBtn_ = nullptr;
+
+    QWidget *clGeomPanel_ = nullptr;
+    QComboBox *clTrajectoryCombo_ = nullptr;
+    QDoubleSpinBox *clTiltSpin_ = nullptr;
+    QComboBox *clAlgorithmCombo_ = nullptr;
+    QSpinBox *clIterationsSpin_ = nullptr;
+    QDoubleSpinBox *clTvSpin_ = nullptr;
+    QLineEdit *clPosesCsvEdit_ = nullptr;
+    QPushButton *clPosesCsvBrowseBtn_ = nullptr;
+
     // Tab 2: Dark / Air / COR
     QComboBox *darkModeCombo_ = nullptr;
     QLineEdit *darkFileEdit_ = nullptr;
@@ -187,13 +209,28 @@ private:
 
     QCheckBox *bhcEnableCheck_ = nullptr;
     QComboBox *bhcMethodCombo_ = nullptr;
+    QComboBox *bhcPresetCombo_ = nullptr;
+    QSlider *bhcStrengthSlider_ = nullptr;
+    QDoubleSpinBox *bhcStrengthSpin_ = nullptr;
+    QPushButton *bhcAutoEstimateBtn_ = nullptr;
+    QLabel *bhcHintLabel_ = nullptr;
+    QWidget *bhcDualPanel_ = nullptr;
+    QCheckBox *bhcDualAutoThreshCheck_ = nullptr;
+    QDoubleSpinBox *bhcDualThreshSpin_ = nullptr;
+    QSpinBox *bhcDualIterSpin_ = nullptr;
+    QPushButton *bhcAdvancedToggleBtn_ = nullptr;
+    QWidget *bhcAdvancedPanel_ = nullptr;
     QDoubleSpinBox *bhcC0Spin_ = nullptr;
     QDoubleSpinBox *bhcC1Spin_ = nullptr;
     QDoubleSpinBox *bhcC2Spin_ = nullptr;
 
     QCheckBox *marEnableCheck_ = nullptr;
     QComboBox *marMethodCombo_ = nullptr;
+    QCheckBox *marAutoThreshCheck_ = nullptr;
     QDoubleSpinBox *marThresholdSpin_ = nullptr;
+    QSlider *marStrengthSlider_ = nullptr;
+    QDoubleSpinBox *marStrengthSpin_ = nullptr;
+    QSpinBox *marDilationSpin_ = nullptr;
     QLabel *artifactNoticeLabel_ = nullptr;
 
     // Tab 4: ROI & Export
@@ -288,6 +325,7 @@ private:
     QString scanInputRootDir_;
     recon::DarkFlatCache darkFlatCache_;
     std::vector<double> loadedAnglesDeg_;
+    std::vector<recon::ModularViewPose> loadedModularPoses_;
     recon::OrthogonalScoutResult lastScouts_;
     std::vector<recon::CorCandidate> lastCorCandidates_;
     double lastCorZMm_ = 0.0;

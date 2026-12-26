@@ -48,8 +48,8 @@ QString localizedModalityShort(recon::ReconModality m) {
     switch (m) {
         case recon::ReconModality::Helical: return ct::i18n::tr("Helical");
         case recon::ReconModality::ConeBeam: return ct::i18n::tr("CBCT");
-        case recon::ReconModality::FanBeam: return ct::i18n::tr("Fan (Unavailable)");
-        case recon::ReconModality::Laminography: return ct::i18n::tr("CL (Unavailable)");
+        case recon::ReconModality::FanBeam: return ct::i18n::tr("Fan-Beam");
+        case recon::ReconModality::Laminography: return ct::i18n::tr("CL");
     }
     return QStringLiteral("—");
 }

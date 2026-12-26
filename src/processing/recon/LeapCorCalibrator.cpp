@@ -1,10 +1,12 @@
 #include "processing/recon/LeapReconBackend.h"
+#include "processing/recon/LeapPhase2Solvers.h"
 #include "processing/recon/LeapReconInternal.h"
 
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/helical/HelicalProjectionCache.h"
 #include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconScheduler.h"
 
 #include <algorithm>
@@ -138,16 +140,18 @@ CorSearchResult LeapReconBackend::calibrateCor(
     CorSearchResult res;
     const auto t0 = std::chrono::steady_clock::now();
 
-    if (geom.modality != ReconModality::ConeBeam) {
-        res.errorText = QStringLiteral("Unavailable: LEAP COR calibration supports Cone-Beam (CBCT) only.");
+    if (geom.modality == ReconModality::Helical) {
+        res.errorText = QStringLiteral("Unavailable: LEAP COR calibration supports CBCT, Fan-Beam, and Laminography.");
         return res;
     }
     if (!info.valid || info.framePaths.isEmpty()) {
-        res.errorText = QStringLiteral("Invalid CBCT dataset");
+        res.errorText = QStringLiteral("Invalid CT dataset");
         return res;
     }
-    if (!validateDarkFlatFields(geom, darkField, airField, &res.errorText) ||
-        !validateArtifactPipelineOptions(geom.artifacts, &res.errorText)) {
+    const bool isSinogram2D = (geom.modality == ReconModality::FanBeam &&
+                               geom.fanInputLayout == FanInputLayout::SingleSinogram2D);
+    if ((!isSinogram2D && !validateDarkFlatFields(geom, darkField, airField, &res.errorText)) ||
+        !validateArtifactPipelineOptionsForModality(geom.modality, geom.artifacts, &res.errorText)) {
         return res;
     }
 
@@ -156,9 +160,15 @@ CorSearchResult LeapReconBackend::calibrateCor(
     const double voxH = geom.voxelHeightMm;
     const int nx = std::max(16, roi.nx(voxW));
     const int ny = std::max(16, roi.ny(voxW));
-    const int numAngles = std::min(geom.totalFrames, static_cast<int>(info.framePaths.size()));
+    const int numAngles = isSinogram2D
+                              ? std::max(2, geom.totalFrames)
+                              : std::min(geom.totalFrames, static_cast<int>(info.framePaths.size()));
     ReconGeometry effGeom = geom;
     effGeom.totalFrames = numAngles;
+    if (isSinogram2D) {
+        effGeom.detRows = 1;
+        effGeom.vCenterPx = 0.0;
+    }
     if (static_cast<int>(effGeom.anglesDeg.size()) > numAngles) {
         effGeom.anglesDeg.resize(static_cast<std::size_t>(numAngles));
     }
@@ -170,74 +180,75 @@ CorSearchResult LeapReconBackend::calibrateCor(
 
     // Load the projection slab needed for opts.zMm ONCE, then sweep COR in-memory!
     const auto anglesD = effGeom.effectiveAnglesDeg();
-    std::vector<float> phis(anglesD.size());
-    for (std::size_t i = 0; i < anglesD.size(); ++i) phis[i] = static_cast<float>(anglesD[i]);
-
-    tomographicModels probeTm;
-    probeTm.set_log_error();
-    probeTm.set_conebeam(numAngles, effGeom.detRows, effGeom.detCols,
-                         static_cast<float>(effGeom.pixelHeightMm), static_cast<float>(effGeom.pixelWidthMm),
-                         static_cast<float>(effGeom.vCenterPx), static_cast<float>(effGeom.uCorPx),
-                         phis.data(), static_cast<float>(effGeom.sodMm), static_cast<float>(effGeom.sddMm),
-                         0.0f, static_cast<float>(effGeom.detectorTiltDeg), 0.0f, 0.0f);
-    probeTm.set_volumeDimensionOrder(parameters::ZYX);
-    probeTm.set_volume(nx, ny, 1, static_cast<float>(voxW), static_cast<float>(voxH),
-                       static_cast<float>(roi.centerXMm()), static_cast<float>(roi.centerYMm()),
-                       static_cast<float>(opts.zMm));
-    probeTm.params.set_offsetScan(effGeom.offsetScan);
-    int rowsNeeded[2] = {0, effGeom.detRows - 1};
-    if (probeTm.params.rowRangeNeededForBackprojection(0, 0, rowsNeeded)) {
-        rowsNeeded[0] = std::clamp(rowsNeeded[0] - 4, 0, effGeom.detRows - 1);
-        rowsNeeded[1] = std::clamp(rowsNeeded[1] + 4, rowsNeeded[0], effGeom.detRows - 1);
+    int rowsNeeded[2] = {0, std::max(0, effGeom.detRows - 1)};
+    if (!isSinogram2D && effGeom.modality != ReconModality::Laminography) {
+        tomographicModels probeTm;
+        if (detail::configureLeapUnifiedGeometry(probeTm, effGeom, effGeom.detRows, effGeom.vCenterPx, 0,
+                                                 nx, ny, 1, voxW, voxH,
+                                                 roi.centerXMm(), roi.centerYMm(), opts.zMm,
+                                                 useGpu, gpuId, nullptr)) {
+            probeTm.params.set_offsetScan(effGeom.offsetScan);
+            if (probeTm.params.rowRangeNeededForBackprojection(0, 0, rowsNeeded)) {
+                rowsNeeded[0] = std::clamp(rowsNeeded[0] - 4, 0, effGeom.detRows - 1);
+                rowsNeeded[1] = std::clamp(rowsNeeded[1] + 4, rowsNeeded[0], effGeom.detRows - 1);
+            }
+        }
     }
     const int subRows = rowsNeeded[1] - rowsNeeded[0] + 1;
-    const double subCenterRow = geom.vCenterPx - static_cast<double>(rowsNeeded[0]);
+    const double subCenterRow = effGeom.vCenterPx - static_cast<double>(rowsNeeded[0]);
 
-    std::vector<int> allViews(static_cast<std::size_t>(numAngles));
-    for (int i = 0; i < numAngles; ++i) allViews[static_cast<std::size_t>(i)] = i;
-    const int winSize = std::max(2, sched.prefetchQueueDepth);
-    const int readers = std::clamp(sched.ioReaderThreads, 1, winSize);
-    helical::ParallelProjectionStream stream(
-        info.toHelicalScanInfo(), geom.toHelicalParams(), allViews,
-        /*binFactor=*/1, profile, /*populateCache=*/false,
-        cancelFlag, /*forceExactFloat32Cache=*/true,
-        sched.batchProjCacheBudgetBytes, readers, winSize);
-
-    std::vector<float> baseSlab(
-        static_cast<std::size_t>(numAngles) * static_cast<std::size_t>(subRows) *
-            static_cast<std::size_t>(geom.detCols),
-        0.0f);
-    const std::size_t viewStride = static_cast<std::size_t>(subRows) * static_cast<std::size_t>(geom.detCols);
-    const float *darkPtr = darkField.empty() ? nullptr : darkField.data();
-    for (int i = 0; i < numAngles; ++i) {
-        if (cancelFlag && cancelFlag->load()) {
-            res.errorText = QStringLiteral("Canceled");
+    std::vector<float> baseSlab;
+    if (isSinogram2D) {
+        if (!loadSingleSinogram2DAttenuation(info, effGeom, darkField, airField, &baseSlab, &res.errorText)) {
             return res;
         }
-        std::shared_ptr<const std::vector<float>> fp;
-        QString ioErr;
-        if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr) || !fp) {
-            res.errorText = ioErr.isEmpty() ? QStringLiteral("Failed to load view %1").arg(i) : ioErr;
-            return res;
+    } else {
+        std::vector<int> allViews(static_cast<std::size_t>(numAngles));
+        for (int i = 0; i < numAngles; ++i) allViews[static_cast<std::size_t>(i)] = i;
+        const int winSize = std::max(2, sched.prefetchQueueDepth);
+        const int readers = std::clamp(sched.ioReaderThreads, 1, winSize);
+        helical::ParallelProjectionStream stream(
+            info.toHelicalScanInfo(), effGeom.toHelicalParams(), allViews,
+            /*binFactor=*/1, profile, /*populateCache=*/false,
+            cancelFlag, /*forceExactFloat32Cache=*/true,
+            sched.batchProjCacheBudgetBytes, readers, winSize);
+
+        baseSlab.assign(
+            static_cast<std::size_t>(numAngles) * static_cast<std::size_t>(subRows) *
+                static_cast<std::size_t>(effGeom.detCols),
+            0.0f);
+        const std::size_t viewStride = static_cast<std::size_t>(subRows) * static_cast<std::size_t>(effGeom.detCols);
+        const float *darkPtr = darkField.empty() ? nullptr : darkField.data();
+        for (int i = 0; i < numAngles; ++i) {
+            if (cancelFlag && cancelFlag->load()) {
+                res.errorText = QStringLiteral("Canceled");
+                return res;
+            }
+            std::shared_ptr<const std::vector<float>> fp;
+            QString ioErr;
+            if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr) || !fp) {
+                res.errorText = ioErr.isEmpty() ? QStringLiteral("Failed to load view %1").arg(i) : ioErr;
+                return res;
+            }
+            convertRawFrameToAttenuationSlab(fp->data(), darkPtr, airField.data(),
+                                             effGeom.detRows, effGeom.detCols, rowsNeeded[0], rowsNeeded[1],
+                                             effGeom.verticalFlip, effGeom.darkFlat.perViewAirDriftNorm,
+                                             effGeom.darkFlat.airBorderWidthPx,
+                                             baseSlab.data() + static_cast<std::size_t>(i) * viewStride);
         }
-        convertRawFrameToAttenuationSlab(fp->data(), darkPtr, airField.data(),
-                                         geom.detRows, geom.detCols, rowsNeeded[0], rowsNeeded[1],
-                                         geom.verticalFlip, geom.darkFlat.perViewAirDriftNorm,
-                                         geom.darkFlat.airBorderWidthPx,
-                                         baseSlab.data() + static_cast<std::size_t>(i) * viewStride);
     }
 
-    if (!applyRingRemovalToSlab(baseSlab.data(), numAngles, subRows, geom.detCols,
-                                geom.artifacts.ring, &res.errorText) ||
-        !applyBeamHardeningToSlab(baseSlab.data(), numAngles, subRows, geom.detCols,
-                                  geom.artifacts.bhc, &res.errorText)) {
+    if (!applyRingRemovalToSlab(baseSlab.data(), numAngles, subRows, effGeom.detCols,
+                                effGeom.artifacts.ring, &res.errorText) ||
+        !applyBeamHardeningToSlab(baseSlab.data(), numAngles, subRows, effGeom.detCols,
+                                  effGeom.artifacts.bhc, &res.errorText)) {
         return res;
     }
 
     // Stage 1: Coarse conjugate-ray initialization
     double centerInit = opts.manualCenterPx;
     if (opts.useProjectionCoarseInit) {
-        centerInit = estimateCoarseCorByConjugatePair(baseSlab, numAngles, subRows, geom.detCols, anglesD, centerInit);
+        centerInit = estimateCoarseCorByConjugatePair(baseSlab, numAngles, subRows, effGeom.detCols, anglesD, centerInit);
     }
     res.coarseProjCorPx = centerInit;
 
@@ -245,19 +256,29 @@ CorSearchResult LeapReconBackend::calibrateCor(
     auto evalCor = [&](double corPx, std::vector<float> *sliceOut) -> bool {
         ReconGeometry candGeom = effGeom;
         candGeom.uCorPx = corPx;
+        // Disable expensive volumetric MAR / iBHC during fast COR sweep; keep fast FBP-CL for CL COR.
+        candGeom.artifacts.mar.enabled = false;
+        if (candGeom.artifacts.bhc.method == BeamHardeningMethod::DualMaterialIterative) {
+            candGeom.artifacts.bhc.enabled = false;
+        }
+        candGeom.clAlgorithm = ClReconAlgorithm::Fbp;
         tomographicModels tm;
         QString cfgErr;
-        if (!detail::configureLeapConeBeam(tm, candGeom, subRows, subCenterRow,
-                                           nx, ny, 1, voxW, voxH,
-                                           roi.centerXMm(), roi.centerYMm(), opts.zMm,
-                                           useGpu, gpuId, &cfgErr)) {
+        if (!detail::configureLeapUnifiedGeometry(tm, candGeom, subRows, subCenterRow, rowsNeeded[0],
+                                                  nx, ny, 1, voxW, voxH,
+                                                  roi.centerXMm(), roi.centerYMm(), opts.zMm,
+                                                  useGpu, gpuId, &cfgErr)) {
             return false;
         }
         if (!baseSlab.empty()) {
             std::memcpy(workBuf.data(), baseSlab.data(), baseSlab.size() * sizeof(float));
         }
         sliceOut->assign(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny), 0.0f);
-        return detail::executeLeapFbpConfigured(tm, candGeom, workBuf.data(), sliceOut->data(), useGpu, &cfgErr);
+        return detail::executeLeapPhase2Reconstruction(tm, candGeom, subRows, subCenterRow, rowsNeeded[0],
+                                                       nx, ny, 1, voxW, voxH,
+                                                       roi.centerXMm(), roi.centerYMm(), opts.zMm,
+                                                       workBuf.data(), sliceOut->data(), useGpu, gpuId,
+                                                       cancelFlag, &cfgErr);
     };
 
     const double isoMmPerPx = (effGeom.sddMm > 1e-6) ? (effGeom.pixelWidthMm * effGeom.sodMm / effGeom.sddMm) : effGeom.voxelWidthMm;

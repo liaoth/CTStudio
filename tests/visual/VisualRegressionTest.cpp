@@ -2034,6 +2034,16 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
     const QImage darkImg = studio->grab().toImage();
     EXPECT_TRUE(darkImg.save(QDir(outDir).filePath(QStringLiteral("helical-recon-studio-dark.png"))));
 
+    // 2a) Fan-Beam & Laminography CL panels in Dark theme
+    modalityCombo->setCurrentIndex(2);
+    pumpEvents(100);
+    EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-fan-dark.png"))));
+    modalityCombo->setCurrentIndex(3);
+    pumpEvents(100);
+    EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-cl-dark.png"))));
+    modalityCombo->setCurrentIndex(1);
+    pumpEvents(80);
+
     // 2b) Batch Queue tab in Dark theme
     if (auto *vtabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalViewTabs"))) {
         if (vtabs->count() >= 3) {
@@ -2053,12 +2063,19 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
         pumpEvents(80);
     }
 
-    // 3) Light theme: both CBCT and Helical modes
+    // 3) Light theme: CBCT (Geometry + Artifacts tab), Helical, and Batch Queue
     tm.applyAppearance(1); // Light
     modalityCombo->setCurrentIndex(0);
     pumpEvents(120);
     const QImage lightCbctImg = studio->grab().toImage();
     EXPECT_TRUE(lightCbctImg.save(QDir(outDir).filePath(QStringLiteral("recon-studio-cbct-light.png"))));
+    if (auto *ptabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalParamTabs"))) {
+        ptabs->setCurrentIndex(2); // Artifacts tab (BHC presets/slider/Auto-BHC + MAR)
+        pumpEvents(100);
+        EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-artifacts-light.png"))));
+        ptabs->setCurrentIndex(0);
+        pumpEvents(60);
+    }
 
     modalityCombo->setCurrentIndex(1);
     pumpEvents(120);

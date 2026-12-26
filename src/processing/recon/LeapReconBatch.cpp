@@ -1,10 +1,12 @@
 #include "processing/recon/LeapReconBackend.h"
+#include "processing/recon/LeapPhase2Solvers.h"
 #include "processing/recon/LeapReconInternal.h"
 
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/helical/HelicalProjectionCache.h"
 #include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconScheduler.h"
 
 #include <QDir>
@@ -112,18 +114,21 @@ bool estimateCbctMultiZAutoWindow(const ReconDatasetInfo &info,
     std::vector<ProbeBand> bands;
     bands.reserve(probeZs.size());
     for (double zMm : probeZs) {
-        tomographicModels probeTm;
-        if (!detail::configureLeapConeBeam(probeTm, probeGeom, probeGeom.detRows, probeGeom.vCenterPx,
-                                           nx, ny, 1, probeGeom.voxelWidthMm, probeGeom.voxelHeightMm,
-                                           roi.centerXMm(), roi.centerYMm(), zMm,
-                                           useGpu, gpuId, error)) {
-            return false;
-        }
-        probeTm.params.set_offsetScan(probeGeom.offsetScan);
-        int rowsNeeded[2] = {0, probeGeom.detRows - 1};
-        if (probeTm.params.rowRangeNeededForBackprojection(0, 0, rowsNeeded)) {
-            rowsNeeded[0] = std::clamp(rowsNeeded[0] - 4, 0, probeGeom.detRows - 1);
-            rowsNeeded[1] = std::clamp(rowsNeeded[1] + 4, rowsNeeded[0], probeGeom.detRows - 1);
+        int rowsNeeded[2] = {0, std::max(0, probeGeom.detRows - 1)};
+        if (probeGeom.modality != ReconModality::Laminography &&
+            !(probeGeom.modality == ReconModality::FanBeam && probeGeom.fanInputLayout == FanInputLayout::SingleSinogram2D)) {
+            tomographicModels probeTm;
+            if (!detail::configureLeapUnifiedGeometry(probeTm, probeGeom, probeGeom.detRows, probeGeom.vCenterPx, 0,
+                                                      nx, ny, 1, probeGeom.voxelWidthMm, probeGeom.voxelHeightMm,
+                                                      roi.centerXMm(), roi.centerYMm(), zMm,
+                                                      useGpu, gpuId, error)) {
+                return false;
+            }
+            probeTm.params.set_offsetScan(probeGeom.offsetScan);
+            if (probeTm.params.rowRangeNeededForBackprojection(0, 0, rowsNeeded)) {
+                rowsNeeded[0] = std::clamp(rowsNeeded[0] - 4, 0, probeGeom.detRows - 1);
+                rowsNeeded[1] = std::clamp(rowsNeeded[1] + 4, rowsNeeded[0], probeGeom.detRows - 1);
+            }
         }
         ProbeBand b;
         b.zMm = zMm;
@@ -217,14 +222,18 @@ bool estimateCbctMultiZAutoWindow(const ReconDatasetInfo &info,
                 return false;
             }
             tomographicModels tm;
-            if (!detail::configureLeapConeBeam(tm, probeGeom, b.subRows, b.subCenterRow,
-                                               nx, ny, 1, probeGeom.voxelWidthMm, probeGeom.voxelHeightMm,
-                                               roi.centerXMm(), roi.centerYMm(), b.zMm,
-                                               useGpu, gpuId, error)) {
+            if (!detail::configureLeapUnifiedGeometry(tm, probeGeom, b.subRows, b.subCenterRow, b.rowLo,
+                                                      nx, ny, 1, probeGeom.voxelWidthMm, probeGeom.voxelHeightMm,
+                                                      roi.centerXMm(), roi.centerYMm(), b.zMm,
+                                                      useGpu, gpuId, error)) {
                 return false;
             }
             std::fill(sliceBuf.begin(), sliceBuf.end(), 0.0f);
-            if (!detail::executeLeapFbpConfigured(tm, probeGeom, slabBufs[k].data(), sliceBuf.data(), useGpu, error)) {
+            if (!detail::executeLeapPhase2Reconstruction(tm, probeGeom, b.subRows, b.subCenterRow, b.rowLo,
+                                                         nx, ny, 1, probeGeom.voxelWidthMm, probeGeom.voxelHeightMm,
+                                                         roi.centerXMm(), roi.centerYMm(), b.zMm,
+                                                         slabBufs[k].data(), sliceBuf.data(), useGpu, gpuId,
+                                                         cancelFlag, error)) {
                 return false;
             }
             statsList.push_back(detail::computeSliceWindowStats(sliceBuf));
@@ -255,16 +264,18 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     out.outputDir = exportOpts.outputDir;
     const auto t0 = std::chrono::steady_clock::now();
 
-    if (geom.modality != ReconModality::ConeBeam) {
-        out.errorText = QStringLiteral("Unavailable: LEAP Phase 1 supports Cone-Beam (CBCT) modality only.");
+    if (geom.modality == ReconModality::Helical) {
+        out.errorText = QStringLiteral("Unavailable: LEAP backend supports CBCT, Fan-Beam, and Laminography.");
         return out;
     }
     if (!info.valid || info.framePaths.isEmpty()) {
-        out.errorText = QStringLiteral("Invalid CBCT dataset");
+        out.errorText = QStringLiteral("Invalid CT dataset");
         return out;
     }
-    if (!validateDarkFlatFields(geom, darkField, airField, &out.errorText) ||
-        !validateArtifactPipelineOptions(geom.artifacts, &out.errorText)) {
+    const bool isSinogram2D = (geom.modality == ReconModality::FanBeam &&
+                               geom.fanInputLayout == FanInputLayout::SingleSinogram2D);
+    if ((!isSinogram2D && !validateDarkFlatFields(geom, darkField, airField, &out.errorText)) ||
+        !validateArtifactPipelineOptionsForModality(geom.modality, geom.artifacts, &out.errorText)) {
         return out;
     }
 
@@ -312,7 +323,16 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
             fMin = savedMin;
             fMax = savedMax;
         } else if (exportOpts.autoEstimateWindow) {
-            if (!estimateCbctMultiZAutoWindow(info, geom, roi, darkField, airField, caps, sched, profile,
+            if (isSinogram2D) {
+                const ReconSliceResult probeSl = reconstructSingleSlice(
+                    info, geom, roi, darkField, airField, roi.centerZMm(), profile, cancelFlag, nullptr);
+                if (!probeSl.ok) {
+                    if (cancelFlag && cancelFlag->load()) out.canceled = true;
+                    out.errorText = probeSl.errorText;
+                    return out;
+                }
+                detail::computeAntiClipping16BitWindow({detail::computeSliceWindowStats(probeSl.pixels)}, &fMin, &fMax);
+            } else if (!estimateCbctMultiZAutoWindow(info, geom, roi, darkField, airField, caps, sched, profile,
                                               useGpu, gpuId, nx, ny, totalNz, cancelFlag, progressCb,
                                               &fMin, &fMax, &out.errorText)) {
                 if (cancelFlag && cancelFlag->load()) out.canceled = true;
@@ -333,9 +353,15 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
         out.metadataJsonPath = metaPath;
     }
 
-    const int numAngles = std::min(geom.totalFrames, static_cast<int>(info.framePaths.size()));
+    const int numAngles = isSinogram2D
+                              ? std::max(2, geom.totalFrames)
+                              : std::min(geom.totalFrames, static_cast<int>(info.framePaths.size()));
     ReconGeometry effGeom = geom;
     effGeom.totalFrames = numAngles;
+    if (isSinogram2D) {
+        effGeom.detRows = 1;
+        effGeom.vCenterPx = 0.0;
+    }
     if (static_cast<int>(effGeom.anglesDeg.size()) > numAngles) {
         effGeom.anglesDeg.resize(static_cast<std::size_t>(numAngles));
     }
@@ -400,57 +426,67 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
             }
 
             const double slabCenterZ = roi.zMinMm + (static_cast<double>(zStart) + 0.5 * slabNz) * geom.voxelHeightMm;
-            tomographicModels probeTm;
-            if (!detail::configureLeapConeBeam(probeTm, effGeom, effGeom.detRows, effGeom.vCenterPx,
-                                               nx, ny, slabNz, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
-                                               roi.centerXMm(), roi.centerYMm(), slabCenterZ,
-                                               useGpu, gpuId, &out.errorText)) {
-                flushPendingWrite();
-                return out;
-            }
-            probeTm.params.set_offsetScan(effGeom.offsetScan);
-            int rowsNeeded[2] = {0, effGeom.detRows - 1};
-            if (probeTm.params.rowRangeNeededForBackprojection(0, slabNz - 1, rowsNeeded)) {
-                rowsNeeded[0] = std::clamp(rowsNeeded[0] - 4, 0, effGeom.detRows - 1);
-                rowsNeeded[1] = std::clamp(rowsNeeded[1] + 4, rowsNeeded[0], effGeom.detRows - 1);
+            int rowsNeeded[2] = {0, std::max(0, effGeom.detRows - 1)};
+            if (!isSinogram2D && effGeom.modality != ReconModality::Laminography) {
+                tomographicModels probeTm;
+                if (!detail::configureLeapUnifiedGeometry(probeTm, effGeom, effGeom.detRows, effGeom.vCenterPx, 0,
+                                                          nx, ny, slabNz, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
+                                                          roi.centerXMm(), roi.centerYMm(), slabCenterZ,
+                                                          useGpu, gpuId, &out.errorText)) {
+                    flushPendingWrite();
+                    return out;
+                }
+                probeTm.params.set_offsetScan(effGeom.offsetScan);
+                if (probeTm.params.rowRangeNeededForBackprojection(0, slabNz - 1, rowsNeeded)) {
+                    rowsNeeded[0] = std::clamp(rowsNeeded[0] - 4, 0, effGeom.detRows - 1);
+                    rowsNeeded[1] = std::clamp(rowsNeeded[1] + 4, rowsNeeded[0], effGeom.detRows - 1);
+                }
             }
             const int subRows = rowsNeeded[1] - rowsNeeded[0] + 1;
             const double subCenterRow = effGeom.vCenterPx - static_cast<double>(rowsNeeded[0]);
 
-            const int winSize = std::max(2, sched.prefetchQueueDepth);
-            const int readers = std::clamp(sched.ioReaderThreads, 1, winSize);
-            helical::ParallelProjectionStream stream(
-                info.toHelicalScanInfo(), effGeom.toHelicalParams(), allViews,
-                /*binFactor=*/1, profile, /*populateCache=*/false,
-                cancelFlag, /*forceExactFloat32Cache=*/true,
-                sched.batchProjCacheBudgetBytes, readers, winSize);
-
-            std::vector<float> projSlab(
-                static_cast<std::size_t>(numAngles) * static_cast<std::size_t>(subRows) *
-                    static_cast<std::size_t>(effGeom.detCols),
-                0.0f);
-            const std::size_t viewStride =
-                static_cast<std::size_t>(subRows) * static_cast<std::size_t>(effGeom.detCols);
-
-            for (int i = 0; i < numAngles; ++i) {
-                if (cancelFlag && cancelFlag->load()) {
+            std::vector<float> projSlab;
+            if (isSinogram2D) {
+                if (!loadSingleSinogram2DAttenuation(info, effGeom, darkField, airField, &projSlab, &out.errorText)) {
                     flushPendingWrite();
-                    out.canceled = true;
-                    out.errorText = QStringLiteral("Canceled");
                     return out;
                 }
-                std::shared_ptr<const std::vector<float>> fp;
-                QString ioErr;
-                if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr) || !fp) {
-                    flushPendingWrite();
-                    out.errorText = ioErr.isEmpty() ? QStringLiteral("Projection load failed at view %1").arg(i) : ioErr;
-                    return out;
+            } else {
+                const int winSize = std::max(2, sched.prefetchQueueDepth);
+                const int readers = std::clamp(sched.ioReaderThreads, 1, winSize);
+                helical::ParallelProjectionStream stream(
+                    info.toHelicalScanInfo(), effGeom.toHelicalParams(), allViews,
+                    /*binFactor=*/1, profile, /*populateCache=*/false,
+                    cancelFlag, /*forceExactFloat32Cache=*/true,
+                    sched.batchProjCacheBudgetBytes, readers, winSize);
+
+                projSlab.assign(
+                    static_cast<std::size_t>(numAngles) * static_cast<std::size_t>(subRows) *
+                        static_cast<std::size_t>(effGeom.detCols),
+                    0.0f);
+                const std::size_t viewStride =
+                    static_cast<std::size_t>(subRows) * static_cast<std::size_t>(effGeom.detCols);
+
+                for (int i = 0; i < numAngles; ++i) {
+                    if (cancelFlag && cancelFlag->load()) {
+                        flushPendingWrite();
+                        out.canceled = true;
+                        out.errorText = QStringLiteral("Canceled");
+                        return out;
+                    }
+                    std::shared_ptr<const std::vector<float>> fp;
+                    QString ioErr;
+                    if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr) || !fp) {
+                        flushPendingWrite();
+                        out.errorText = ioErr.isEmpty() ? QStringLiteral("Projection load failed at view %1").arg(i) : ioErr;
+                        return out;
+                    }
+                    convertRawFrameToAttenuationSlab(fp->data(), darkPtr, airField.data(),
+                                                     effGeom.detRows, effGeom.detCols, rowsNeeded[0], rowsNeeded[1],
+                                                     effGeom.verticalFlip, effGeom.darkFlat.perViewAirDriftNorm,
+                                                     effGeom.darkFlat.airBorderWidthPx,
+                                                     projSlab.data() + static_cast<std::size_t>(i) * viewStride);
                 }
-                convertRawFrameToAttenuationSlab(fp->data(), darkPtr, airField.data(),
-                                                 effGeom.detRows, effGeom.detCols, rowsNeeded[0], rowsNeeded[1],
-                                                 effGeom.verticalFlip, effGeom.darkFlat.perViewAirDriftNorm,
-                                                 effGeom.darkFlat.airBorderWidthPx,
-                                                 projSlab.data() + static_cast<std::size_t>(i) * viewStride);
             }
 
             if (!applyRingRemovalToSlab(projSlab.data(), numAngles, subRows, effGeom.detCols,
@@ -462,17 +498,21 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
             }
 
             tomographicModels tm;
-            if (!detail::configureLeapConeBeam(tm, effGeom, subRows, subCenterRow,
-                                               nx, ny, slabNz, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
-                                               roi.centerXMm(), roi.centerYMm(), slabCenterZ,
-                                               useGpu, gpuId, &out.errorText)) {
+            if (!detail::configureLeapUnifiedGeometry(tm, effGeom, subRows, subCenterRow, rowsNeeded[0],
+                                                      nx, ny, slabNz, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
+                                                      roi.centerXMm(), roi.centerYMm(), slabCenterZ,
+                                                      useGpu, gpuId, &out.errorText)) {
                 flushPendingWrite();
                 return out;
             }
 
             auto volSlab = std::make_shared<std::vector<float>>(
                 static_cast<std::size_t>(slabNz) * static_cast<std::size_t>(ny) * static_cast<std::size_t>(nx), 0.0f);
-            if (!detail::executeLeapFbpConfigured(tm, effGeom, projSlab.data(), volSlab->data(), useGpu, &out.errorText)) {
+            if (!detail::executeLeapPhase2Reconstruction(tm, effGeom, subRows, subCenterRow, rowsNeeded[0],
+                                                         nx, ny, slabNz, effGeom.voxelWidthMm, effGeom.voxelHeightMm,
+                                                         roi.centerXMm(), roi.centerYMm(), slabCenterZ,
+                                                         projSlab.data(), volSlab->data(), useGpu, gpuId,
+                                                         cancelFlag, &out.errorText)) {
                 flushPendingWrite();
                 return out;
             }

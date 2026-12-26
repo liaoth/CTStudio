@@ -156,8 +156,9 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     fGeom->addRow(vFlipCheck_);
     fGeom->addRow(ui::createDividerLine(paramTabs_));
 
-    // CBCT-specific geometry section (ReconStudioCbctParams.cpp)
+    // CBCT / Fan / CL geometry sections (ReconStudioCbctParams.cpp)
     buildCbctGeometrySection(fGeom);
+    buildFanClGeometrySections(fGeom);
 
     // Helical-specific geometry section
     helicalGeomPanel_ = new QWidget(paramTabs_);
@@ -524,24 +525,8 @@ recon::ReconGeometry HelicalReconStudioDialog::readGeometryFromUi() const {
     g.darkFlat.perViewAirDriftNorm = airDriftCheck_->isChecked();
     g.darkFlat.airBorderWidthPx = airBorderSpin_->value();
 
-    if (ringEnableCheck_) {
-        g.artifacts.ring.enabled = ringEnableCheck_->isChecked();
-        g.artifacts.ring.method = static_cast<recon::RingRemovalMethod>(ringMethodCombo_->currentData().toInt());
-        g.artifacts.ring.strength = ringStrengthSpin_->value();
-        g.artifacts.ring.radiusPx = ringRadiusSpin_->value();
-    }
-    if (bhcEnableCheck_) {
-        g.artifacts.bhc.enabled = bhcEnableCheck_->isChecked();
-        g.artifacts.bhc.method = static_cast<recon::BeamHardeningMethod>(bhcMethodCombo_->currentData().toInt());
-        g.artifacts.bhc.polyCoeffs[0] = bhcC0Spin_->value();
-        g.artifacts.bhc.polyCoeffs[1] = bhcC1Spin_->value();
-        g.artifacts.bhc.polyCoeffs[2] = bhcC2Spin_->value();
-    }
-    if (marEnableCheck_) {
-        g.artifacts.mar.enabled = marEnableCheck_->isChecked();
-        g.artifacts.mar.method = static_cast<recon::MetalArtifactMethod>(marMethodCombo_->currentData().toInt());
-        g.artifacts.mar.metalThreshold = marThresholdSpin_->value();
-    }
+    readFanClGeometryFromUi(&g);
+    readArtifactsFromUi(&g.artifacts);
 
     g.rawHeaderBytes = rawHeaderBytesSpin_->value();
     g.rawPixelType = rawPixelTypeCombo_
@@ -600,24 +585,8 @@ void HelicalReconStudioDialog::applyGeometryToUi(const recon::ReconGeometry &g) 
     airDriftCheck_->setChecked(g.darkFlat.perViewAirDriftNorm);
     airBorderSpin_->setValue(g.darkFlat.airBorderWidthPx);
 
-    if (ringEnableCheck_) {
-        ringEnableCheck_->setChecked(g.artifacts.ring.enabled);
-        ringMethodCombo_->setCurrentIndex(ringMethodCombo_->findData(static_cast<int>(g.artifacts.ring.method)));
-        ringStrengthSpin_->setValue(g.artifacts.ring.strength);
-        ringRadiusSpin_->setValue(g.artifacts.ring.radiusPx);
-    }
-    if (bhcEnableCheck_) {
-        bhcEnableCheck_->setChecked(g.artifacts.bhc.enabled);
-        bhcMethodCombo_->setCurrentIndex(bhcMethodCombo_->findData(static_cast<int>(g.artifacts.bhc.method)));
-        bhcC0Spin_->setValue(g.artifacts.bhc.polyCoeffs[0]);
-        bhcC1Spin_->setValue(g.artifacts.bhc.polyCoeffs[1]);
-        bhcC2Spin_->setValue(g.artifacts.bhc.polyCoeffs[2]);
-    }
-    if (marEnableCheck_) {
-        marEnableCheck_->setChecked(g.artifacts.mar.enabled);
-        marMethodCombo_->setCurrentIndex(marMethodCombo_->findData(static_cast<int>(g.artifacts.mar.method)));
-        marThresholdSpin_->setValue(g.artifacts.mar.metalThreshold);
-    }
+    applyFanClGeometryToUi(g);
+    applyArtifactsToUi(g.artifacts);
 
     rawHeaderBytesSpin_->setValue(g.rawHeaderBytes);
     if (rawPixelTypeCombo_) {

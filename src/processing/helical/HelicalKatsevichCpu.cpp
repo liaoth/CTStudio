@@ -257,7 +257,15 @@ void preprocessProjectionCpu(const float *raw,
             const int srcC = ccw ? (cols - 1 - c) : c;
             const float denom = std::max(1.0f, airField[srcOff + srcC]) * drift;
             const float ratio = std::clamp(raw[srcOff + srcC] / denom, 1e-4f, 2.0f);
-            (*outAtt)[dstOff + c] = -std::log(ratio);
+            float att = -std::log(ratio);
+            if (params.bhcEnabled && att > 0.0f) {
+                const double p = static_cast<double>(att);
+                const double out = params.bhcPolyCoeffs[0] * p +
+                                   params.bhcPolyCoeffs[1] * p * p +
+                                   params.bhcPolyCoeffs[2] * p * p * p;
+                att = (std::isfinite(out) && out > 0.0) ? static_cast<float>(out) : 0.0f;
+            }
+            (*outAtt)[dstOff + c] = att;
         }
     }
 }

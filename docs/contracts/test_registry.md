@@ -1,5 +1,18 @@
 # 测试登记
 
+## 2026-12-26 统一 CT 重建架构（一期 CBCT + 批量队列 + 二期 Fan-Beam / CL / BHC+iBHC / FS-MAR+NMAR）
+
+- Release 全量构建（MSVC 14.44 + Qt 6.10.2 + ITK 5.4.4 + CUDA 12.4.1 + LLNL/LEAP CUDA，零报错）通过。
+- 新增 CTest `CtRecon`（目标 `CtReconTest`，`tests/CtReconTest.cpp`）：**16/16 通过**（含 `CT_CBCT_REAL_DIR` 可选真实锥束数据端到端验证，未设置时自动 `GTEST_SKIP`），完整覆盖：
+  - CBCT 360° 全扫 FDK、Parker 短扫、偏置探测器 Half-Fan、CUDA vs CPU 数值一致性与 LEAP `forwardProjectVolume` 正投影闭环；
+  - 扇束 `FanBeamFlatCurvedAndSingleSinogram2DClosedLoop`（平面/弧面线阵 + 单张 2D 正弦图读写与重建闭环）；
+  - 层析 `LaminographyRotaryPlanarPosesCsvFbpAndOsSartTv`（旋转倾角/平面圆周/`poses.csv` 的 FBP-CL 与 OS-SART+TV 迭代闭环）；
+  - 伪影修正 `IntuitiveBhcAutoEstimateDualMaterialAndMetalArtifactReduction`（BHC 预设/强度换算、一键自动评估 BHC、双材料迭代 iBHC、FS-MAR/NMAR 金属条纹抑制与金属芯保真、螺旋 RAR/BHC 与未支持项 `Unavailable` 边界）；
+  - 安全与工程底线：参数/伪影变更续传拒绝、1 字节 TIFF 截断检测、暗/亮场缓存失效与维度守卫、Float32/低内存调度与预取窗口联动、多类型/字节序/文件头偏移 RAW、Z-ROI 底部防截断外扩、每项全自动/手动混合批量队列。
+- 原有 `CtHelicalRecon`（`tests/CtHelicalReconTest.cpp`，含可选 `CT_HELICAL_REAL_RVCT_DIR` 真实 5 圈螺旋数据）：**10/10 零回归通过**。
+- `CtVisual.HelicalReconStudioRendersCleanlyInDarkAndLight`：新增暗/亮伪影页签、扇束暗色与层析 CL 暗色截图并完成视觉核验（0 项 P0 缺陷）。
+- `python tools/check-repository.py`（750 文件 / 261 SVG）与 `git diff --check` 均 0 错误通过。
+
 ## 2026-12-21 架构整理 PR 2（CtImageCodec 按格式拆分、ImageHistoryStack 归属规整与 ImageModule 瘦身去重）
 
 - Release 全量构建（`out/build/windows-msvc-release`，MSVC 14.44 + Qt 6.11.0，零报错）通过。

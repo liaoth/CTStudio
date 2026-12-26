@@ -12,9 +12,11 @@
 
 namespace ct::recon {
 
-// Fail-closed validation: rejects Phase 2 reserved options (MAR / Vo / DualMaterial iBHC)
-// with an explicit Unavailable error rather than silently ignoring them.
+// Validates artifact pipeline options (rejecting unimplemented reserved methods fail-closed).
 bool validateArtifactPipelineOptions(const ArtifactPipelineOptions &opts, QString *error);
+bool validateArtifactPipelineOptionsForModality(ReconModality modality,
+                                                const ArtifactPipelineOptions &opts,
+                                                QString *error);
 
 // Applies dark subtraction, flat-field normalization, optional per-view border air drift,
 // and Beer-Lambert negative log to a single raw detector frame (rowStart..rowEnd inclusive).

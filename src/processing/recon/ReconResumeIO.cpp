@@ -128,6 +128,23 @@ QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
     addInt(static_cast<int>(geom.rawPixelType));
     addInt(geom.rawBigEndian ? 1 : 0);
     addInt(geom.forceRawBinary ? 1 : 0);
+    // Fan-Beam & CL parameters
+    addInt(static_cast<int>(geom.fanDetectorType));
+    addInt(static_cast<int>(geom.fanInputLayout));
+    addInt(static_cast<int>(geom.clTrajectoryMode));
+    addDbl(geom.clTiltAngleDeg);
+    addInt(static_cast<int>(geom.clAlgorithm));
+    addInt(geom.clIterations);
+    addInt(geom.clSubsets);
+    addDbl(geom.clTvStrength);
+    addInt(static_cast<int>(geom.modularPoses.size()));
+    for (std::size_t i = 0; i < geom.modularPoses.size();
+         i += std::max<std::size_t>(1, geom.modularPoses.size() / 32)) {
+        for (int k = 0; k < 3; ++k) {
+            addDbl(geom.modularPoses[i].srcMm[k]);
+            addDbl(geom.modularPoses[i].detCenterMm[k]);
+        }
+    }
 
     // Dark + Flat fields
     addInt(static_cast<int>(geom.darkFlat.darkMode));
@@ -151,12 +168,20 @@ QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
     addInt(geom.artifacts.ring.iterations);
     addInt(geom.artifacts.bhc.enabled ? 1 : 0);
     addInt(static_cast<int>(geom.artifacts.bhc.method));
+    addInt(static_cast<int>(geom.artifacts.bhc.preset));
+    addDbl(geom.artifacts.bhc.strengthPct);
     addDbl(geom.artifacts.bhc.polyCoeffs[0]);
     addDbl(geom.artifacts.bhc.polyCoeffs[1]);
     addDbl(geom.artifacts.bhc.polyCoeffs[2]);
+    addInt(geom.artifacts.bhc.dualAutoThreshold ? 1 : 0);
+    addDbl(geom.artifacts.bhc.dualHighDensityThreshold);
+    addInt(geom.artifacts.bhc.dualIterations);
     addInt(geom.artifacts.mar.enabled ? 1 : 0);
     addInt(static_cast<int>(geom.artifacts.mar.method));
+    addInt(geom.artifacts.mar.autoThreshold ? 1 : 0);
     addDbl(geom.artifacts.mar.metalThreshold);
+    addDbl(geom.artifacts.mar.strengthPct);
+    addInt(geom.artifacts.mar.dilationPx);
 
     // ROI & export options
     addDbl(roi.xMinMm);

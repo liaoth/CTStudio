@@ -522,10 +522,14 @@ add_library(ct_recon STATIC
     src/processing/recon/ReconScheduler.cpp
     src/processing/recon/ReconDatasetIO.h
     src/processing/recon/ReconDatasetIO.cpp
+    src/processing/recon/ReconPhase2Helpers.h
+    src/processing/recon/ReconPhase2Helpers.cpp
     src/processing/recon/ReconResumeIO.cpp
     src/processing/recon/LeapReconBackend.h
     src/processing/recon/LeapReconInternal.h
     src/processing/recon/LeapReconBackend.cpp
+    src/processing/recon/LeapPhase2Solvers.h
+    src/processing/recon/LeapPhase2Solvers.cpp
     src/processing/recon/LeapReconBatch.cpp
     src/processing/recon/LeapCorCalibrator.cpp
     src/processing/recon/ReconBatchQueue.h
@@ -825,6 +829,7 @@ add_library(ct_image_dialogs STATIC
     src/ui/dialogs/HelicalReconStudio.h
     src/ui/dialogs/HelicalReconStudioParams.cpp
     src/ui/dialogs/ReconStudioCbctParams.cpp
+    src/ui/dialogs/ReconStudioArtifactsTab.cpp
     src/ui/dialogs/ReconStudioBatchQueue.cpp
     src/ui/dialogs/ReconStudioBatchQueueExec.cpp
     src/ui/dialogs/HelicalReconStudio.cpp

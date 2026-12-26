@@ -4,6 +4,7 @@
 #include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconBatchQueue.h"
 #include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconRouter.h"
 #include "processing/recon/ReconScheduler.h"
 
@@ -493,25 +494,31 @@ TEST(CtReconTest, LeapCudaVsCpuNumericalParityWhenGpuPresent) {
 }
 
 TEST(CtReconTest, SafetyRegressionsResumeTruncatedTiffCacheLowRamAndUnavailable) {
-    // 1) Explicit Unavailable boundaries
-    auto fanBe = createReconBackend(ReconModality::FanBeam);
-    auto clBe = createReconBackend(ReconModality::Laminography);
+    // 1) Explicit Unavailable boundaries (Vo multi-scale RAR, NativeKatsevich on Fan/CL, Helical MAR/iBHC)
+    auto fanNative = createReconBackend(ReconModality::FanBeam, ReconBackendKind::NativeKatsevichCpu);
+    auto clNative = createReconBackend(ReconModality::Laminography, ReconBackendKind::NativeKatsevichCpu);
     ReconDatasetInfo dummyInfo;
     ReconGeometry dummyGeom;
     ReconRoiBox dummyRoi;
     std::vector<float> dummyAir(16, 1.0f);
-    EXPECT_FALSE(fanBe->reconstructSingleSlice(dummyInfo, dummyGeom, dummyRoi, {}, dummyAir, 0.0, HardwareProfile::CpuOnly).ok);
-    EXPECT_TRUE(fanBe->reconstructSingleSlice(dummyInfo, dummyGeom, dummyRoi, {}, dummyAir, 0.0, HardwareProfile::CpuOnly)
+    EXPECT_TRUE(fanNative->reconstructSingleSlice(dummyInfo, dummyGeom, dummyRoi, {}, dummyAir, 0.0, HardwareProfile::CpuOnly)
                     .errorText.contains(QStringLiteral("Unavailable")));
-    EXPECT_TRUE(clBe->reconstructSingleSlice(dummyInfo, dummyGeom, dummyRoi, {}, dummyAir, 0.0, HardwareProfile::CpuOnly)
+    EXPECT_TRUE(clNative->reconstructSingleSlice(dummyInfo, dummyGeom, dummyRoi, {}, dummyAir, 0.0, HardwareProfile::CpuOnly)
                     .errorText.contains(QStringLiteral("Unavailable")));
 
-    ArtifactPipelineOptions badArt;
-    badArt.mar.enabled = true;
-    badArt.mar.method = MetalArtifactMethod::NmarReserved;
+    ArtifactPipelineOptions voArt;
+    voArt.ring.enabled = true;
+    voArt.ring.method = RingRemovalMethod::VoMultiScaleReserved;
     QString artErr;
-    EXPECT_FALSE(validateArtifactPipelineOptions(badArt, &artErr));
+    EXPECT_FALSE(validateArtifactPipelineOptions(voArt, &artErr));
     EXPECT_TRUE(artErr.contains(QStringLiteral("Unavailable")));
+
+    ArtifactPipelineOptions helMarArt;
+    helMarArt.mar.enabled = true;
+    helMarArt.mar.method = MetalArtifactMethod::FsMar;
+    EXPECT_FALSE(validateArtifactPipelineOptionsForModality(ReconModality::Helical, helMarArt, &artErr));
+    EXPECT_TRUE(artErr.contains(QStringLiteral("Unavailable")));
+    EXPECT_TRUE(validateArtifactPipelineOptionsForModality(ReconModality::ConeBeam, helMarArt, &artErr));
 
     // 2) Low-RAM & Float32 scheduling + readerThreads <= prefetchQueueDepth coupling
     HardwareCaps lowRam;
@@ -1104,6 +1111,306 @@ TEST(CtReconTest, AutoZRoiBottomExpansionProtectsPlatformInterface) {
     const double bottomMargin = -100.0 - roiDefault.zMinMm;
     const double topMargin = roiDefault.zMaxMm - 60.0;
     EXPECT_GE(bottomMargin, topMargin * 0.9);
+}
+
+TEST(CtReconTest, FanBeamFlatCurvedAndSingleSinogram2DClosedLoop) {
+    LeapReconBackend be(/*forceCpu=*/true);
+
+    // 1) Flat-detector & Curved-detector 2D Fan-Beam forward-project -> FBP closed loop
+    for (FanDetectorType detType : {FanDetectorType::Flat, FanDetectorType::Curved}) {
+        ReconGeometry g;
+        g.modality = ReconModality::FanBeam;
+        g.fanDetectorType = detType;
+        g.sodMm = 200.0;
+        g.sddMm = 400.0;
+        g.pixelWidthMm = 1.0;
+        g.pixelHeightMm = 1.0;
+        g.voxelWidthMm = 0.5;
+        g.voxelHeightMm = 0.5;
+        g.detRows = 1;
+        g.detCols = 96;
+        g.totalFrames = 90;
+        g.uCorPx = 47.5;
+        g.vCenterPx = 0.0;
+        g.startAngleDeg = 0.0;
+        g.angularSpanDeg = 360.0;
+
+        const ReconRoiBox roi = {-20.0, 20.0, -20.0, 20.0, -0.25, 0.25};
+        const int nx = roi.nx(g.voxelWidthMm);
+        const int ny = roi.ny(g.voxelWidthMm);
+        std::vector<float> ph(static_cast<std::size_t>(nx) * ny, 0.0f);
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = roi.yMinMm + (static_cast<double>(iy) + 0.5) * g.voxelWidthMm;
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = roi.xMinMm + (static_cast<double>(ix) + 0.5) * g.voxelWidthMm;
+                if (std::hypot(x, y) <= 13.0) ph[static_cast<std::size_t>(iy) * nx + ix] = 0.02f;
+                if (std::hypot(x - 4.5, y + 3.0) <= 3.5) ph[static_cast<std::size_t>(iy) * nx + ix] = 0.06f;
+            }
+        }
+
+        const auto fp = be.forwardProjectVolume(g, roi, ph, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+        std::vector<float> rec;
+        QString err;
+        ASSERT_TRUE(be.reconstructVolumeFromProjections(g, roi, fp.projections, HardwareProfile::CpuOnly,
+                                                        &rec, nullptr, &err))
+            << err.toStdString();
+        const double bgMean = sliceRegionMean(rec, nx, ny, 0, roi, g.voxelWidthMm, -5.0, 4.0, 0.0, 3.0);
+        const double insMean = sliceRegionMean(rec, nx, ny, 0, roi, g.voxelWidthMm, 4.5, -3.0, 0.0, 2.0);
+        const double airMean = sliceRegionMean(rec, nx, ny, 0, roi, g.voxelWidthMm, 0.0, 0.0, 16.0, 19.0);
+        EXPECT_NEAR(bgMean, 0.02, 0.004);
+        EXPECT_NEAR(insMean, 0.06, 0.012);
+        EXPECT_NEAR(airMean, 0.0, 0.004);
+
+        // 2) Single 2D Sinogram TIFF end-to-end (scan -> auto FanBeam/SingleSinogram2D -> single slice + batch)
+        if (detType == FanDetectorType::Flat) {
+            QTemporaryDir tmp;
+            ASSERT_TRUE(tmp.isValid());
+            const QString sinoPath = tmp.filePath(QStringLiteral("fan_sinogram.tiff"));
+            ASSERT_TRUE(ct::helical::saveSliceTiffFloat32(
+                sinoPath, fp.projections.data(), g.detCols, g.totalFrames, 1.0));
+            const auto sInfo = scanReconDataset(sinoPath);
+            ASSERT_TRUE(sInfo.valid) << sInfo.errorText.toStdString();
+            EXPECT_EQ(sInfo.inferredModality, ReconModality::FanBeam);
+            EXPECT_EQ(sInfo.detectedGeometry.fanInputLayout, FanInputLayout::SingleSinogram2D);
+            EXPECT_EQ(sInfo.detectedGeometry.totalFrames, g.totalFrames);
+            EXPECT_EQ(sInfo.detectedGeometry.detCols, g.detCols);
+
+            ReconGeometry sg = g;
+            sg.fanInputLayout = FanInputLayout::SingleSinogram2D;
+            DarkFlatCache dfCache;
+            ASSERT_TRUE(ensureDarkFlatFields(sInfo, sg, &dfCache, &err)) << err.toStdString();
+            const auto sl = be.reconstructSingleSlice(
+                sInfo, sg, roi, dfCache.darkPixels, dfCache.airPixels, 0.0, HardwareProfile::CpuOnly);
+            ASSERT_TRUE(sl.ok) << sl.errorText.toStdString();
+            const double insSino = sliceRegionMean(sl.pixels, sl.width, sl.height, 0, roi, sg.voxelWidthMm, 4.5, -3.0, 0.0, 2.0);
+            EXPECT_NEAR(insSino, 0.06, 0.012);
+        }
+    }
+}
+
+TEST(CtReconTest, LaminographyRotaryPlanarPosesCsvFbpAndOsSartTv) {
+    LeapReconBackend be(/*forceCpu=*/true);
+
+    // 1) RotaryTilted & PlanarCircular CL pose synthesis + 12-col poses.csv round-trip
+    ReconGeometry clG;
+    clG.modality = ReconModality::Laminography;
+    clG.clTrajectoryMode = ClTrajectoryMode::RotaryTilted;
+    clG.clTiltAngleDeg = 45.0;
+    clG.sodMm = 180.0;
+    clG.sddMm = 360.0;
+    clG.pixelWidthMm = 1.0;
+    clG.pixelHeightMm = 1.0;
+    clG.voxelWidthMm = 1.0;
+    clG.voxelHeightMm = 1.0;
+    clG.detRows = 64;
+    clG.detCols = 64;
+    clG.totalFrames = 36;
+    clG.uCorPx = 31.5;
+    clG.vCenterPx = 31.5;
+    clG.startAngleDeg = 0.0;
+    clG.angularSpanDeg = 360.0;
+
+    const auto rotaryPoses = generateLaminographyPoses(clG);
+    ASSERT_EQ(static_cast<int>(rotaryPoses.size()), clG.totalFrames);
+    clG.clTrajectoryMode = ClTrajectoryMode::PlanarCircular;
+    const auto planarPoses = generateLaminographyPoses(clG);
+    ASSERT_EQ(static_cast<int>(planarPoses.size()), clG.totalFrames);
+    EXPECT_NEAR(planarPoses[0].srcMm[2], 180.0f, 1e-3f);
+    EXPECT_NEAR(planarPoses[0].detCenterMm[2], -180.0f, 1e-3f);
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString csvPath = tmp.filePath(QStringLiteral("poses.csv"));
+    {
+        QFile f(csvPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream ts(&f);
+        ts << "# srcX,srcY,srcZ,detX,detY,detZ,uX,uY,uZ,vX,vY,vZ\n";
+        for (const auto &p : rotaryPoses) {
+            ts << p.srcMm[0] << "," << p.srcMm[1] << "," << p.srcMm[2] << ","
+               << p.detCenterMm[0] << "," << p.detCenterMm[1] << "," << p.detCenterMm[2] << ","
+               << p.uVecMm[0] << "," << p.uVecMm[1] << "," << p.uVecMm[2] << ","
+               << p.vVecMm[0] << "," << p.vVecMm[1] << "," << p.vVecMm[2] << "\n";
+        }
+    }
+    std::vector<ModularViewPose> parsedPoses;
+    QString csvErr;
+    ASSERT_TRUE(loadModularPosesCsv(csvPath, &parsedPoses, &csvErr)) << csvErr.toStdString();
+    ASSERT_EQ(parsedPoses.size(), rotaryPoses.size());
+
+    // 2) Thin-plate 3D phantom (e.g. PCB solder via): bright feature at z=0 (2 mm thick), empty at z = +/-4 mm
+    clG.clTrajectoryMode = ClTrajectoryMode::CustomModularPoses;
+    clG.modularPoses = parsedPoses;
+    const ReconRoiBox roi = {-14.0, 14.0, -14.0, 14.0, -5.0, 5.0};
+    const int nx = roi.nx(clG.voxelWidthMm);
+    const int ny = roi.ny(clG.voxelWidthMm);
+    const int nz = roi.nz(clG.voxelHeightMm);
+    const int zMid = nz / 2;
+    std::vector<float> ph(static_cast<std::size_t>(nz) * ny * nx, 0.0f);
+    for (int iz = std::max(0, zMid - 1); iz <= zMid; ++iz) {
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = roi.yMinMm + (static_cast<double>(iy) + 0.5) * clG.voxelWidthMm;
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = roi.xMinMm + (static_cast<double>(ix) + 0.5) * clG.voxelWidthMm;
+                if (std::hypot(x - 3.0, y + 2.0) <= 3.0) {
+                    ph[(static_cast<std::size_t>(iz) * ny + iy) * nx + ix] = 0.08f;
+                }
+            }
+        }
+    }
+
+    const auto fp = be.forwardProjectVolume(clG, roi, ph, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    // FBP-CL
+    clG.clAlgorithm = ClReconAlgorithm::Fbp;
+    std::vector<float> recFbp;
+    QString err;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(clG, roi, fp.projections, HardwareProfile::CpuOnly,
+                                                    &recFbp, nullptr, &err))
+        << err.toStdString();
+    const double fbpInPlane = sliceRegionMean(recFbp, nx, ny, zMid, roi, clG.voxelWidthMm, 3.0, -2.0, 0.0, 2.5);
+    const double fbpBg = sliceRegionMean(recFbp, nx, ny, zMid, roi, clG.voxelWidthMm, -8.0, 8.0, 0.0, 3.0);
+    EXPECT_GT(fbpInPlane, fbpBg + 0.01);
+
+    // Iterative OS-SART + TV
+    clG.clAlgorithm = ClReconAlgorithm::OsSartTv;
+    clG.clIterations = 8;
+    clG.clTvStrength = 0.01;
+    std::vector<float> recIter;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(clG, roi, fp.projections, HardwareProfile::CpuOnly,
+                                                    &recIter, nullptr, &err))
+        << err.toStdString();
+    const double iterInPlane = sliceRegionMean(recIter, nx, ny, zMid, roi, clG.voxelWidthMm, 3.0, -2.0, 0.0, 2.5);
+    const double iterOutPlane = sliceRegionMean(recIter, nx, ny, 0, roi, clG.voxelWidthMm, 3.0, -2.0, 0.0, 2.5);
+    EXPECT_GT(iterInPlane, 0.035);
+    EXPECT_LT(iterOutPlane, iterInPlane * 0.45);
+}
+
+TEST(CtReconTest, IntuitiveBhcAutoEstimateDualMaterialAndMetalArtifactReduction) {
+    // 1) Verify intuitive BHC strength <-> monotonic poly mapping
+    double cLo[3] = {}, cHi[3] = {};
+    bhcStrengthToPolyCoeffs(25.0, cLo);
+    bhcStrengthToPolyCoeffs(80.0, cHi);
+    EXPECT_DOUBLE_EQ(cLo[0], 1.0);
+    EXPECT_GT(cHi[1], cLo[1]);
+    EXPECT_NEAR(bhcPolyCoeffsToStrengthPct(cHi), 80.0, 1e-3);
+
+    // 2) Auto-BHC cupping optimizer on a beam-hardened uniform cylinder phantom
+    const auto cylPh = makeCylinderAndOffCenterSpherePhantom(48, 360.0, 24, 72);
+    // Build pure uniform cylinder volume (mu=0.04) so cupping is cleanly measurable
+    std::vector<float> uniCyl(cylPh.volZyx.size(), 0.0f);
+    for (int iz = 0; iz < cylPh.nz; ++iz) {
+        const double z = cylPh.roi.zMinMm + (static_cast<double>(iz) + 0.5) * cylPh.geom.voxelHeightMm;
+        for (int iy = 0; iy < cylPh.ny; ++iy) {
+            const double y = cylPh.roi.yMinMm + (static_cast<double>(iy) + 0.5) * cylPh.geom.voxelWidthMm;
+            for (int ix = 0; ix < cylPh.nx; ++ix) {
+                const double x = cylPh.roi.xMinMm + (static_cast<double>(ix) + 0.5) * cylPh.geom.voxelWidthMm;
+                if (std::hypot(x, y) <= 13.0 && std::abs(z) <= 6.0) {
+                    uniCyl[(static_cast<std::size_t>(iz) * cylPh.ny + iy) * cylPh.nx + ix] = 0.045f;
+                }
+            }
+        }
+    }
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fpUni = be.forwardProjectVolume(cylPh.geom, cylPh.roi, uniCyl, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fpUni.ok);
+    std::vector<float> hardened = fpUni.projections;
+    for (float &p : hardened) {
+        const double x = static_cast<double>(std::max(0.0f, p));
+        p = static_cast<float>(std::max(0.0, x - 0.14 * x * x));
+    }
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString bhcDir = tmp.filePath(QStringLiteral("bhc_scan"));
+    ASSERT_TRUE(writeSyntheticRvctDataset(bhcDir, cylPh.geom, hardened, 40000.0f));
+    const auto bInfo = scanReconDataset(bhcDir);
+    ASSERT_TRUE(bInfo.valid);
+    ReconGeometry bGeom = bInfo.detectedGeometry;
+    bGeom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    bGeom.darkFlat.airFixedValue = 40000.0;
+    bGeom.darkFlat.perViewAirDriftNorm = false;
+    DarkFlatCache bCache;
+    QString err;
+    ASSERT_TRUE(ensureDarkFlatFields(bInfo, bGeom, &bCache, &err)) << err.toStdString();
+
+    const AutoBhcEstimateResult autoRes = estimateAutoBhcStrength(
+        bInfo, bGeom, cylPh.roi, bCache.darkPixels, bCache.airPixels, 0.0,
+        HardwareProfile::CpuOnly, ReconBackendKind::LeapCpu);
+    ASSERT_TRUE(autoRes.ok) << autoRes.errorText.toStdString();
+    EXPECT_GT(autoRes.bestStrengthPct, 20.0);
+    EXPECT_LT(autoRes.cuppingAfter, autoRes.cuppingBefore * 0.55);
+
+    // 3) Dual-Material Iterative iBHC + FS-MAR & NMAR on a high-density metallic insert phantom
+    std::vector<float> metalVol = uniCyl;
+    for (int iz = 0; iz < cylPh.nz; ++iz) {
+        const double z = cylPh.roi.zMinMm + (static_cast<double>(iz) + 0.5) * cylPh.geom.voxelHeightMm;
+        for (int iy = 0; iy < cylPh.ny; ++iy) {
+            const double y = cylPh.roi.yMinMm + (static_cast<double>(iy) + 0.5) * cylPh.geom.voxelWidthMm;
+            for (int ix = 0; ix < cylPh.nx; ++ix) {
+                const double x = cylPh.roi.xMinMm + (static_cast<double>(ix) + 0.5) * cylPh.geom.voxelWidthMm;
+                if (std::abs(z) <= 5.5 && (std::hypot(x - 5.0, y) <= 2.2 || std::hypot(x + 5.0, y) <= 2.2)) {
+                    metalVol[(static_cast<std::size_t>(iz) * cylPh.ny + iy) * cylPh.nx + ix] = 0.28f;
+                }
+            }
+        }
+    }
+    const auto fpMetal = be.forwardProjectVolume(cylPh.geom, cylPh.roi, metalVol, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fpMetal.ok);
+    // Inject severe metallic photon-starvation / beam-hardening corruption on high-attenuation rays
+    std::vector<float> corruptMetal = fpMetal.projections;
+    for (float &p : corruptMetal) {
+        if (p > 1.25f) {
+            p = 1.25f + 0.35f * (p - 1.25f);
+        }
+    }
+
+    ReconRoiBox midRoi = cylPh.roi;
+    midRoi.zMinMm = -0.5;
+    midRoi.zMaxMm = 0.5;
+    const int nx = midRoi.nx(cylPh.geom.voxelWidthMm);
+    const int ny = midRoi.ny(cylPh.geom.voxelWidthMm);
+
+    // Baseline without MAR
+    std::vector<float> recNoMar;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(cylPh.geom, midRoi, corruptMetal, HardwareProfile::CpuOnly,
+                                                    &recNoMar, nullptr, &err))
+        << err.toStdString();
+    const double stdNoMar = sliceRegionStdDev(recNoMar, nx, ny, 0, midRoi, cylPh.geom.voxelWidthMm, 0.0, 2.2);
+    const double metalPeakNoMar = sliceRegionMean(recNoMar, nx, ny, 0, midRoi, cylPh.geom.voxelWidthMm, 5.0, 0.0, 0.0, 1.5);
+
+    // Dual-Material Iterative iBHC smoke check
+    ReconGeometry ibhcG = cylPh.geom;
+    ibhcG.artifacts.bhc.enabled = true;
+    ibhcG.artifacts.bhc.method = BeamHardeningMethod::DualMaterialIterative;
+    ibhcG.artifacts.bhc.strengthPct = 60.0;
+    ibhcG.artifacts.bhc.dualAutoThreshold = true;
+    ibhcG.artifacts.bhc.dualIterations = 2;
+    std::vector<float> recIbhc;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(ibhcG, midRoi, corruptMetal, HardwareProfile::CpuOnly,
+                                                    &recIbhc, nullptr, &err))
+        << err.toStdString();
+    EXPECT_EQ(recIbhc.size(), recNoMar.size());
+
+    // FS-MAR & NMAR with automatic metal detection
+    for (MetalArtifactMethod m : {MetalArtifactMethod::Nmar, MetalArtifactMethod::FsMar}) {
+        ReconGeometry marG = cylPh.geom;
+        marG.artifacts.mar.enabled = true;
+        marG.artifacts.mar.method = m;
+        marG.artifacts.mar.autoThreshold = true;
+        marG.artifacts.mar.strengthPct = 90.0;
+        marG.artifacts.mar.dilationPx = 2;
+        std::vector<float> recMar;
+        ASSERT_TRUE(be.reconstructVolumeFromProjections(marG, midRoi, corruptMetal, HardwareProfile::CpuOnly,
+                                                        &recMar, nullptr, &err))
+            << err.toStdString();
+        const double stdMar = sliceRegionStdDev(recMar, nx, ny, 0, midRoi, cylPh.geom.voxelWidthMm, 0.0, 2.2);
+        const double metalPeak = sliceRegionMean(recMar, nx, ny, 0, midRoi, cylPh.geom.voxelWidthMm, 5.0, 0.0, 0.0, 1.5);
+        EXPECT_LT(stdMar, stdNoMar * 0.72) << "MAR should noticeably suppress inter-metal streak std-dev";
+        EXPECT_GT(metalPeak, metalPeakNoMar * 0.90) << "MAR must re-insert original bright metal core";
+    }
 }
 
 TEST(CtReconTest, RealCbctDatasetEndToEndOptionalEnv) {

@@ -1,4 +1,5 @@
 #include "processing/recon/ReconArtifactStages.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -99,21 +100,36 @@ void applyProjectionStripeMedian(float *projBlock,
 bool validateArtifactPipelineOptions(const ArtifactPipelineOptions &opts, QString *error) {
     if (opts.ring.enabled && opts.ring.method == RingRemovalMethod::VoMultiScaleReserved) {
         if (error) {
-            *error = QStringLiteral("Unavailable: Vo multi-scale ring removal is reserved for Phase 2.");
+            *error = QStringLiteral("Unavailable: Vo multi-scale ring removal is not yet implemented.");
         }
         return false;
     }
-    if (opts.bhc.enabled && opts.bhc.method == BeamHardeningMethod::DualMaterialIterativeReserved) {
-        if (error) {
-            *error = QStringLiteral("Unavailable: Dual-material iterative BHC (iBHC) is reserved for Phase 2.");
+    return true;
+}
+
+bool validateArtifactPipelineOptionsForModality(ReconModality modality,
+                                                const ArtifactPipelineOptions &opts,
+                                                QString *error) {
+    if (!validateArtifactPipelineOptions(opts, error)) return false;
+    if (modality == ReconModality::Helical) {
+        if (opts.ring.enabled && opts.ring.method == RingRemovalMethod::LeapFastRing) {
+            if (error) {
+                *error = QStringLiteral("Unavailable: LEAP Huber-TV ring removal is supported for CBCT/Fan/CL; use Projection Stripe Median for Helical.");
+            }
+            return false;
         }
-        return false;
-    }
-    if (opts.mar.enabled) {
-        if (error) {
-            *error = QStringLiteral("Unavailable: Metal artifact reduction (NMAR / FS-MAR) is reserved for Phase 2.");
+        if (opts.bhc.enabled && opts.bhc.method == BeamHardeningMethod::DualMaterialIterative) {
+            if (error) {
+                *error = QStringLiteral("Unavailable: Dual-material iterative iBHC requires LEAP forward projection (supported for CBCT/Fan/CL).");
+            }
+            return false;
         }
-        return false;
+        if (opts.mar.enabled && opts.mar.method != MetalArtifactMethod::None) {
+            if (error) {
+                *error = QStringLiteral("Unavailable: Metal artifact reduction (FS-MAR/NMAR) requires LEAP forward projection (supported for CBCT/Fan/CL).");
+            }
+            return false;
+        }
     }
     return true;
 }
@@ -217,16 +233,17 @@ bool applyBeamHardeningToSlab(float *projBlock,
                               int detCols,
                               const BeamHardeningConfig &cfg,
                               QString *error) {
+    Q_UNUSED(error);
     if (!cfg.enabled || cfg.method == BeamHardeningMethod::None) return true;
-    if (cfg.method == BeamHardeningMethod::DualMaterialIterativeReserved) {
-        if (error) *error = QStringLiteral("Unavailable: Dual-material iterative BHC is reserved for Phase 2.");
-        return false;
-    }
+    // DualMaterialIterative performs projection-domain pre-linearization if strengthPct/polyCoeffs are set,
+    // followed by volumetric two-material iterative correction inside the LEAP reconstruction pipeline.
     if (!projBlock || numViews <= 0 || slabRows <= 0 || detCols <= 0) return true;
 
-    const double c0 = cfg.polyCoeffs[0];
-    const double c1 = cfg.polyCoeffs[1];
-    const double c2 = cfg.polyCoeffs[2];
+    double coeffs[3] = {1.0, 0.0, 0.0};
+    resolveEffectiveBhcPolyCoeffs(cfg, coeffs);
+    const double c0 = coeffs[0];
+    const double c1 = coeffs[1];
+    const double c2 = coeffs[2];
     if (std::abs(c0 - 1.0) <= 1e-9 && std::abs(c1) <= 1e-9 && std::abs(c2) <= 1e-9) {
         return true;
     }
