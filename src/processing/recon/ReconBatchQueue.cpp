@@ -71,7 +71,7 @@ ReconRoiBox computeGeometryFullFovRoi(const ReconGeometry &geom) {
     const double detWidthIso = static_cast<double>(std::max(2, geom.detCols)) * geom.pixelWidthMm / mag;
     const double detHeightIso = static_cast<double>(std::max(2, geom.detRows)) * geom.pixelHeightMm / mag;
     if (geom.modality == ReconModality::Helical && geom.pitchMmPerTurn > 1e-6 && geom.projsPerTurn > 0) {
-        const double halfFov = 0.46 * detWidthIso;
+        const double halfFov = 0.48 * detWidthIso;
         const double halfFanRad = std::asin(std::clamp(halfFov / std::max(1.0, geom.sodMm), 0.0, 0.95));
         constexpr double kPi = 3.14159265358979323846;
         const double dzPerFrame = geom.pitchMmPerTurn / static_cast<double>(geom.projsPerTurn);
@@ -404,10 +404,18 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             continue;
         }
 
-        const ReconRoiBox fullFovRoi = item.useCustomGeometry ? computeGeometryFullFovRoi(geom) : info.suggestedRoi;
+        const ReconRoiBox geomFullRoi = computeGeometryFullFovRoi(geom);
+        ReconRoiBox fullFovRoi = item.useCustomGeometry ? geomFullRoi : info.suggestedRoi;
+        // Always ensure fullFovRoi spans at least the physical geometry full XY FOV so off-center
+        // parts are never clipped during COR calibration.
+        fullFovRoi.xMinMm = std::min(fullFovRoi.xMinMm, geomFullRoi.xMinMm);
+        fullFovRoi.xMaxMm = std::max(fullFovRoi.xMaxMm, geomFullRoi.xMaxMm);
+        fullFovRoi.yMinMm = std::min(fullFovRoi.yMinMm, geomFullRoi.yMinMm);
+        fullFovRoi.yMaxMm = std::max(fullFovRoi.yMaxMm, geomFullRoi.yMaxMm);
 
         // 3) Build 4-angle orthogonal scouts when needed for auto ROI, auto COR, or live preview
         OrthogonalScoutResult scouts;
+        ReconRoiBox corSearchRoi = fullFovRoi;
         double corZMm = (!item.autoRoi && item.manualRoi.depthMm() > 1e-3) ? item.manualRoi.centerZMm()
                                                                            : fullFovRoi.centerZMm();
         if (item.autoRoi || item.autoCor || static_cast<bool>(previewCb)) {
@@ -423,8 +431,12 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
                 continue;
             }
             if (item.autoRoi) {
-                (void)computeExpandedFourAngleRoi(
+                const ReconRoiBox estObjRoi = computeExpandedFourAngleRoi(
                     scouts, fullFovRoi, geom.uCorPx, options.expandXYFrac, options.expandZFrac, &corZMm, &geom);
+                corSearchRoi.xMinMm = std::min(corSearchRoi.xMinMm, estObjRoi.xMinMm);
+                corSearchRoi.xMaxMm = std::max(corSearchRoi.xMaxMm, estObjRoi.xMaxMm);
+                corSearchRoi.yMinMm = std::min(corSearchRoi.yMinMm, estObjRoi.yMinMm);
+                corSearchRoi.yMaxMm = std::max(corSearchRoi.yMaxMm, estObjRoi.yMaxMm);
             } else if (scouts.ok && scouts.validZMaxMm > scouts.validZMinMm + 1e-3) {
                 corZMm = std::clamp(item.manualRoi.centerZMm(), scouts.validZMinMm, scouts.validZMaxMm);
             }
@@ -451,10 +463,10 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
                 corOpts.previewBinFactor = 1; // Full 1x resolution for highest accuracy!
             }
 
-            // Always calibrate COR on the centered full-FOV ROI rather than an uncalibrated tight ROI
-            // so asymmetric parts are never clipped during COR optimization.
+            // Always calibrate COR on the full-FOV ROI unioned with scout-detected XY bounds
+            // so asymmetric/off-center parts are never clipped during COR optimization.
             const CorSearchResult corRes = backend->calibrateCor(
-                info, geom, fullFovRoi, dfCache.darkPixels, dfCache.airPixels, corOpts,
+                info, geom, corSearchRoi, dfCache.darkPixels, dfCache.airPixels, corOpts,
                 itemHwProfile, cancelFlag,
                 [&](const ReconProgress &p) { emitProgress(BatchQueueItemState::CalibratingCor, p.stageText, p); });
 

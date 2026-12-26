@@ -759,6 +759,33 @@ TEST(HelicalReconTest, SchedulerToRuntimePrefetchBudgetCoupling) {
                                           false, nullptr, true, 0, /*readerThreadsOverride=*/8, /*prefetchWindowOverride=*/2);
     EXPECT_EQ(cappedStream.windowSize(), 2U);
     EXPECT_EQ(cappedStream.readerThreadsUsed(), 2);
+
+    // Regression: wide detectors (e.g. 2173 cols @ 0.03645 mm/px -> 79.2 mm iso width) must not
+    // have suggestedRoi hard-capped at 34.0 mm, which previously clipped off-center rods during COR.
+    QTemporaryDir wideDir;
+    ASSERT_TRUE(wideDir.isValid());
+    {
+        QFile ini(wideDir.filePath(QStringLiteral("header.ini")));
+        ASSERT_TRUE(ini.open(QIODevice::WriteOnly | QIODevice::Text));
+        ini.write("[Reconstruction]\nfFOD=237.915\nfFDD=907.288\nfPlxelSize=0.139\n"
+                  "[CTScan]\nnTotalFrames=2\n[Spiral]\nfSpiralPitch=85\nnSpiralTurnsCount=5\nnProjectionNum=1440\n");
+    }
+    const QString projSub = wideDir.filePath(QStringLiteral("Projection Data"));
+    ASSERT_TRUE(QDir().mkpath(projSub));
+    // Write 2 tiny 2173x16 UInt16 TIFF projections so scanProjectionDataset detects detCols=2173
+    std::vector<float> pix(static_cast<std::size_t>(2173) * 16, 15000.0f);
+    for (int f = 0; f < 2; ++f) {
+        QString tErr;
+        ASSERT_TRUE(saveSliceTiffUInt16(
+            QDir(projSub).filePath(QStringLiteral("proj_%1.tiff").arg(f, 4, 10, QLatin1Char('0'))),
+            pix.data(), 2173, 16, 0.0f, 65535.0f, 0.139, &tErr))
+            << tErr.toStdString();
+    }
+    const DatasetScanInfo wideInfo = scanProjectionDataset(projSub);
+    ASSERT_TRUE(wideInfo.valid) << wideInfo.errorText.toStdString();
+    EXPECT_EQ(wideInfo.detectedParams.detCols, 2173);
+    EXPECT_GT(wideInfo.suggestedRoi.xMaxMm, 37.5) << "Wide detector suggestedRoi must exceed old 34.0 mm cap";
+    EXPECT_LT(wideInfo.suggestedRoi.xMinMm, -37.5);
 }
 
 TEST(HelicalReconTest, RealDatasetEndToEndRvctAndTiff) {

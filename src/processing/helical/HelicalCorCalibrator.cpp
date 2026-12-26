@@ -79,23 +79,45 @@ void scoreCorSlice(const float *pix,
                    double safeRadiusMm,
                    double *outSharpness,
                    double *outTv) {
-    // Score Tenengrad gradient energy strictly inside the untruncated circular FOV, normalized by
-    // fixed ROI area (NOT divided by TV, which can reward clipping the workpiece out of tight ROIs).
-    double gxSq = 0.0, gySq = 0.0, tv = 0.0;
-    const int margin = std::max(4, std::min(nx, ny) / 20);
+    // Score 3x3 binomial-smoothed non-negative gradient energy penalized by coherent negative
+    // undershoot energy strictly inside the untruncated circular FOV (safeRadiusMm):
+    //   1) 3x3 smoothing suppresses uncorrelated 1-px quantum shot noise by ~16x (critical at bin=1),
+    //   2) clamping max(0, f_smooth) prevents fake negative-trench gradient spikes,
+    //   3) penalizing mean(min(0, f_smooth)^2) crushes COR-error double-arc / crescent caustics,
+    //   4) 2-px stencil border (instead of 5% box crop) avoids clipping off-center parts inside rSafe.
+    if (!pix || nx < 6 || ny < 6) {
+        *outSharpness = 0.0;
+        *outTv = 1.0;
+        return;
+    }
+    const int margin = 2;
     const double rSafeSq = safeRadiusMm * safeRadiusMm;
     const double fixedArea = static_cast<double>(std::max(1, (nx - 2 * margin) * (ny - 2 * margin)));
+
+    auto smoothAt = [&](int x, int y) noexcept -> float {
+        const float *rM = pix + static_cast<std::size_t>(y - 1) * nx;
+        const float *r0 = pix + static_cast<std::size_t>(y) * nx;
+        const float *rP = pix + static_cast<std::size_t>(y + 1) * nx;
+        const float v = (rM[x - 1] + 2.0f * rM[x] + rM[x + 1] +
+                         2.0f * r0[x - 1] + 4.0f * r0[x] + 2.0f * r0[x + 1] +
+                         rP[x - 1] + 2.0f * rP[x] + rP[x + 1]) * 0.0625f;
+        return std::isfinite(v) ? v : 0.0f;
+    };
+
+    double gxSq = 0.0, gySq = 0.0, tv = 0.0, negSq = 0.0;
     std::size_t cnt = 0;
     for (int y = margin; y < ny - margin; ++y) {
         const double yMm = yMinMm + (static_cast<double>(y) + 0.5) * voxMm;
-        const float *row = pix + static_cast<std::size_t>(y) * nx;
-        const float *rowN = pix + static_cast<std::size_t>(y + 1) * nx;
         for (int x = margin; x < nx - margin; ++x) {
             const double xMm = xMinMm + (static_cast<double>(x) + 0.5) * voxMm;
             if (xMm * xMm + yMm * yMm > rSafeSq) continue;
-            const float dx = row[x + 1] - row[x];
-            const float dy = rowN[x] - row[x];
-            if (!std::isfinite(dx) || !std::isfinite(dy)) continue;
+            const float sC = smoothAt(x, y);
+            const float sX = smoothAt(x + 1, y);
+            const float sY = smoothAt(x, y + 1);
+            if (sC < 0.0f) negSq += static_cast<double>(sC) * static_cast<double>(sC);
+            const float pC = std::max(0.0f, sC);
+            const float dx = std::max(0.0f, sX) - pC;
+            const float dy = std::max(0.0f, sY) - pC;
             gxSq += static_cast<double>(dx) * dx;
             gySq += static_cast<double>(dy) * dy;
             tv += std::abs(dx) + std::abs(dy);
@@ -107,7 +129,10 @@ void scoreCorSlice(const float *pix,
         *outTv = 1.0;
         return;
     }
-    *outSharpness = (gxSq + gySq) / fixedArea;
+    const double gradE = (gxSq + gySq) / fixedArea;
+    const double negE = negSq / fixedArea;
+    const double negPenalty = 1.0 + 4.0 * negE / std::max(1e-18, gradE);
+    *outSharpness = gradE / negPenalty;
     *outTv = tv / fixedArea;
 }
 
