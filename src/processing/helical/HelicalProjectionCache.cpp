@@ -92,13 +92,15 @@ GlobalCacheState &globalCache() {
 }
 
 QString makeDatasetTag(const DatasetScanInfo &info, const HelicalGeometryParams &params) {
-    return QStringLiteral("%1|%2|%3x%4|%5|%6")
+    return QStringLiteral("%1|%2|%3x%4|%5|%6|%7|%8")
         .arg(info.directory)
         .arg(static_cast<int>(info.format))
         .arg(params.detCols)
         .arg(params.detRows)
         .arg(params.rawHeaderBytes)
-        .arg(params.rawBigEndian ? 1 : 0);
+        .arg(static_cast<int>(params.rawPixelType))
+        .arg(params.rawBigEndian ? 1 : 0)
+        .arg(params.forceRawBinary ? 1 : 0);
 }
 
 std::uint64_t computeCacheBudgetBytes(const HardwareCaps &caps,

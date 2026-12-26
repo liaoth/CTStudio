@@ -2008,9 +2008,42 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
 
     tm.applyAppearance(2); // Dark
     pumpEvents(120);
+    auto *modalityCombo = studio->findChild<QComboBox *>(QStringLiteral("HelicalReconModalityCombo"));
+    ASSERT_NE(modalityCombo, nullptr);
+
+    // 1) Cone-Beam (CBCT · LEAP) mode in Dark theme
+    modalityCombo->setCurrentIndex(0);
+    pumpEvents(120);
+    const QImage darkCbctImg = studio->grab().toImage();
+    EXPECT_TRUE(darkCbctImg.save(QDir(outDir).filePath(QStringLiteral("recon-studio-cbct-dark.png"))));
+    EXPECT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("helical-recon-ribbon-dark.png"))));
+
+    if (auto *ptabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalParamTabs"))) {
+        for (int ti = 1; ti < ptabs->count(); ++ti) {
+            ptabs->setCurrentIndex(ti);
+            pumpEvents(80);
+            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-cbct-tab%1-dark.png").arg(ti))));
+        }
+        ptabs->setCurrentIndex(0);
+        pumpEvents(60);
+    }
+
+    // 2) Helical (Native Katsevich) mode in Dark theme
+    modalityCombo->setCurrentIndex(1);
+    pumpEvents(120);
     const QImage darkImg = studio->grab().toImage();
     EXPECT_TRUE(darkImg.save(QDir(outDir).filePath(QStringLiteral("helical-recon-studio-dark.png"))));
-    EXPECT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("helical-recon-ribbon-dark.png"))));
+
+    // 2b) Batch Queue tab in Dark theme
+    if (auto *vtabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalViewTabs"))) {
+        if (vtabs->count() >= 3) {
+            vtabs->setCurrentIndex(2);
+            pumpEvents(100);
+            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-batch-queue-dark.png"))));
+            vtabs->setCurrentIndex(0);
+            pumpEvents(60);
+        }
+    }
 
     if (auto *overlayCombo = studio->findChild<QComboBox *>(QStringLiteral("HelicalScoutOverlayCombo"))) {
         overlayCombo->setCurrentIndex(1); // DualColor (Cyan 0/90 + Amber 180/270)
@@ -2020,22 +2053,31 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
         pumpEvents(80);
     }
 
-    if (auto *ptabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalParamTabs"))) {
-        for (int ti = 1; ti < ptabs->count(); ++ti) {
-            ptabs->setCurrentIndex(ti);
-            pumpEvents(80);
-            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("helical-recon-tab%1-dark.png").arg(ti))));
-        }
-        ptabs->setCurrentIndex(0);
-        pumpEvents(60);
-    }
-
+    // 3) Light theme: both CBCT and Helical modes
     tm.applyAppearance(1); // Light
+    modalityCombo->setCurrentIndex(0);
+    pumpEvents(120);
+    const QImage lightCbctImg = studio->grab().toImage();
+    EXPECT_TRUE(lightCbctImg.save(QDir(outDir).filePath(QStringLiteral("recon-studio-cbct-light.png"))));
+
+    modalityCombo->setCurrentIndex(1);
     pumpEvents(120);
     const QImage lightImg = studio->grab().toImage();
     EXPECT_TRUE(lightImg.save(QDir(outDir).filePath(QStringLiteral("helical-recon-studio-light.png"))));
 
+    if (auto *vtabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalViewTabs"))) {
+        if (vtabs->count() >= 3) {
+            vtabs->setCurrentIndex(2);
+            pumpEvents(100);
+            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-batch-queue-light.png"))));
+            vtabs->setCurrentIndex(0);
+            pumpEvents(60);
+        }
+    }
+
+    EXPECT_LT(meanLuminance(darkCbctImg), 110.0);
     EXPECT_LT(meanLuminance(darkImg), 110.0);
+    EXPECT_GT(meanLuminance(lightCbctImg), 170.0);
     EXPECT_GT(meanLuminance(lightImg), 170.0);
     studio->close();
     pumpEvents(60);

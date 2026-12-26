@@ -1,0 +1,1149 @@
+#include "processing/helical/HelicalDatasetIO.h"
+#include "processing/helical/HelicalRawIO.h"
+#include "processing/recon/LeapReconBackend.h"
+#include "processing/recon/ReconArtifactStages.h"
+#include "processing/recon/ReconBatchQueue.h"
+#include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconRouter.h"
+#include "processing/recon/ReconScheduler.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <QtEndian>
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <numeric>
+#include <vector>
+
+namespace {
+
+using namespace ct::recon;
+
+struct PhantomSpec {
+    ReconGeometry geom;
+    ReconRoiBox roi;
+    std::vector<float> volZyx;
+    int nx = 0;
+    int ny = 0;
+    int nz = 0;
+    double offCxMm = 5.0;
+    double offCyMm = -3.0;
+    double offRadiusMm = 3.5;
+    double bgRadiusMm = 14.0;
+};
+
+PhantomSpec makeCylinderAndOffCenterSpherePhantom(int numAngles = 90,
+                                                  double angularSpanDeg = 360.0,
+                                                  int detRows = 48,
+                                                  int detCols = 96,
+                                                  double uCorShiftPx = 0.0,
+                                                  bool offsetScan = false) {
+    PhantomSpec s;
+    auto &g = s.geom;
+    g.modality = ReconModality::ConeBeam;
+    g.sodMm = 200.0;
+    g.sddMm = 400.0;
+    g.pixelWidthMm = 1.0;
+    g.pixelHeightMm = 1.0;
+    g.voxelWidthMm = 0.5;
+    g.voxelHeightMm = 0.5;
+    g.detRows = detRows;
+    g.detCols = detCols;
+    g.totalFrames = numAngles;
+    g.uCorPx = 0.5 * static_cast<double>(detCols - 1) + uCorShiftPx;
+    g.vCenterPx = 0.5 * static_cast<double>(detRows - 1);
+    g.startAngleDeg = 0.0;
+    g.angularSpanDeg = angularSpanDeg;
+    g.offsetScan = offsetScan;
+    g.filterKernel = FdkFilterKernel::RamLak;
+    g.projectorModel = ProjectorModel::SeparableFootprint;
+
+    s.roi = {-20.0, 20.0, -20.0, 20.0, -8.0, 8.0};
+    s.nx = s.roi.nx(g.voxelWidthMm);
+    s.ny = s.roi.ny(g.voxelWidthMm);
+    s.nz = s.roi.nz(g.voxelHeightMm);
+    s.volZyx.assign(static_cast<std::size_t>(s.nz) * s.ny * s.nx, 0.0f);
+
+    for (int iz = 0; iz < s.nz; ++iz) {
+        const double z = s.roi.zMinMm + (static_cast<double>(iz) + 0.5) * g.voxelHeightMm;
+        for (int iy = 0; iy < s.ny; ++iy) {
+            const double y = s.roi.yMinMm + (static_cast<double>(iy) + 0.5) * g.voxelWidthMm;
+            for (int ix = 0; ix < s.nx; ++ix) {
+                const double x = s.roi.xMinMm + (static_cast<double>(ix) + 0.5) * g.voxelWidthMm;
+                float val = 0.0f;
+                const double rBg = std::hypot(x, y);
+                if (rBg <= s.bgRadiusMm && std::abs(z) <= 6.5) {
+                    val = 0.02f;
+                }
+                const double rSp = std::sqrt((x - s.offCxMm) * (x - s.offCxMm) +
+                                             (y - s.offCyMm) * (y - s.offCyMm) + z * z);
+                if (rSp <= s.offRadiusMm) {
+                    val = 0.06f;
+                }
+                s.volZyx[(static_cast<std::size_t>(iz) * s.ny + iy) * s.nx + ix] = val;
+            }
+        }
+    }
+    return s;
+}
+
+double sliceRegionMean(const std::vector<float> &vol,
+                       int nx,
+                       int ny,
+                       int iz,
+                       const ReconRoiBox &roi,
+                       double voxMm,
+                       double cx,
+                       double cy,
+                       double rMin,
+                       double rMax) {
+    double sum = 0.0;
+    int cnt = 0;
+    const std::size_t base = static_cast<std::size_t>(iz) * nx * ny;
+    for (int iy = 0; iy < ny; ++iy) {
+        const double y = roi.yMinMm + (static_cast<double>(iy) + 0.5) * voxMm;
+        for (int ix = 0; ix < nx; ++ix) {
+            const double x = roi.xMinMm + (static_cast<double>(ix) + 0.5) * voxMm;
+            const double r = std::hypot(x - cx, y - cy);
+            if (r >= rMin && r <= rMax) {
+                sum += vol[base + static_cast<std::size_t>(iy) * nx + ix];
+                ++cnt;
+            }
+        }
+    }
+    return cnt > 0 ? (sum / cnt) : 0.0;
+}
+
+double sliceRegionStdDev(const std::vector<float> &vol,
+                         int nx,
+                         int ny,
+                         int iz,
+                         const ReconRoiBox &roi,
+                         double voxMm,
+                         double rMin,
+                         double rMax) {
+    std::vector<double> vals;
+    const std::size_t base = static_cast<std::size_t>(iz) * nx * ny;
+    for (int iy = 0; iy < ny; ++iy) {
+        const double y = roi.yMinMm + (static_cast<double>(iy) + 0.5) * voxMm;
+        for (int ix = 0; ix < nx; ++ix) {
+            const double x = roi.xMinMm + (static_cast<double>(ix) + 0.5) * voxMm;
+            const double r = std::hypot(x, y);
+            if (r >= rMin && r <= rMax) {
+                vals.push_back(vol[base + static_cast<std::size_t>(iy) * nx + ix]);
+            }
+        }
+    }
+    if (vals.size() < 4) return 0.0;
+    const double mean = std::accumulate(vals.begin(), vals.end(), 0.0) / static_cast<double>(vals.size());
+    double sq = 0.0;
+    for (double v : vals) sq += (v - mean) * (v - mean);
+    return std::sqrt(sq / static_cast<double>(vals.size()));
+}
+
+bool writeSyntheticRvctDataset(const QString &dir,
+                               const ReconGeometry &geom,
+                               const std::vector<float> &attProj,
+                               float i0 = 40000.0f) {
+    QDir().mkpath(dir);
+    const std::size_t framePix = static_cast<std::size_t>(geom.detRows) * geom.detCols;
+    for (int v = 0; v < geom.totalFrames; ++v) {
+        QByteArray hdr(256, '\0');
+        auto putU32 = [&](int idx, std::uint32_t val) {
+            qToLittleEndian<quint32>(val, reinterpret_cast<uchar *>(hdr.data() + idx * 4));
+        };
+        auto putF32 = [&](int idx, float val) {
+            std::uint32_t u = 0;
+            std::memcpy(&u, &val, sizeof(float));
+            putU32(idx, u);
+        };
+        putF32(17, static_cast<float>(geom.sodMm));
+        putF32(18, static_cast<float>(geom.sddMm));
+        putF32(20, static_cast<float>(geom.voxelWidthMm));
+        putF32(21, static_cast<float>(geom.pixelWidthMm));
+        putU32(22, static_cast<std::uint32_t>(geom.detCols));
+        putU32(23, static_cast<std::uint32_t>(geom.detRows));
+        putU32(37, static_cast<std::uint32_t>(geom.totalFrames));
+        putF32(48, 0.0f); // pitch = 0 -> ConeBeam
+        putF32(49, 0.0f);
+        putU32(51, static_cast<std::uint32_t>(geom.totalFrames));
+
+        std::vector<float> raw(framePix);
+        const float *src = attProj.data() + static_cast<std::size_t>(v) * framePix;
+        for (int r = 0; r < geom.detRows; ++r) {
+            const int dstRow = geom.verticalFlip ? (geom.detRows - 1 - r) : r;
+            for (int c = 0; c < geom.detCols; ++c) {
+                const float p = std::max(0.0f, src[static_cast<std::size_t>(r) * geom.detCols + c]);
+                raw[static_cast<std::size_t>(dstRow) * geom.detCols + c] = i0 * std::exp(-p);
+            }
+        }
+        QFile f(QDir(dir).filePath(QStringLiteral("proj_%1.rvct").arg(v, 4, 10, QLatin1Char('0'))));
+        if (!f.open(QIODevice::WriteOnly)) return false;
+        if (f.write(hdr) != 256) return false;
+        const qint64 bytes = static_cast<qint64>(raw.size() * sizeof(float));
+        if (f.write(reinterpret_cast<const char *>(raw.data()), bytes) != bytes) return false;
+    }
+    return true;
+}
+
+TEST(CtReconTest, LeapForwardProjectAndFull360CbctFdkClosedLoopAccuracy) {
+    const auto ph = makeCylinderAndOffCenterSpherePhantom(120, 360.0, 48, 96);
+    LeapReconBackend be;
+    const auto fp = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::AutoMaximize);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+    ASSERT_EQ(fp.numAngles, 120);
+    ASSERT_EQ(fp.detRows, 48);
+    ASSERT_EQ(fp.detCols, 96);
+
+    std::vector<float> rec;
+    QString err, used;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(
+        ph.geom, ph.roi, fp.projections, HardwareProfile::AutoMaximize, &rec, &used, &err))
+        << err.toStdString();
+
+    const int midZ = ph.nz / 2;
+    const double sphereMean = sliceRegionMean(rec, ph.nx, ph.ny, midZ, ph.roi, ph.geom.voxelWidthMm,
+                                              ph.offCxMm, ph.offCyMm, 0.0, 2.0);
+    const double bgMean = sliceRegionMean(rec, ph.nx, ph.ny, midZ, ph.roi, ph.geom.voxelWidthMm,
+                                          -5.0, 4.0, 0.0, 3.0);
+    const double airMean = sliceRegionMean(rec, ph.nx, ph.ny, midZ, ph.roi, ph.geom.voxelWidthMm,
+                                           0.0, 0.0, 16.0, 19.0);
+
+    // Off-center sphere (0.06) vs background cylinder (0.02) vs air (0.0)
+    EXPECT_NEAR(sphereMean, 0.06, 0.012);
+    EXPECT_NEAR(bgMean, 0.02, 0.006);
+    EXPECT_NEAR(airMean, 0.0, 0.005);
+    EXPECT_GT(sphereMean - bgMean, 0.025);
+
+    // Verify reconstructed high-intensity peak centroid matches off-center sphere (5, -3) mm
+    double sumW = 0.0, cx = 0.0, cy = 0.0;
+    const std::size_t base = static_cast<std::size_t>(midZ) * ph.nx * ph.ny;
+    for (int iy = 0; iy < ph.ny; ++iy) {
+        const double y = ph.roi.yMinMm + (static_cast<double>(iy) + 0.5) * ph.geom.voxelWidthMm;
+        for (int ix = 0; ix < ph.nx; ++ix) {
+            const double x = ph.roi.xMinMm + (static_cast<double>(ix) + 0.5) * ph.geom.voxelWidthMm;
+            const float v = rec[base + static_cast<std::size_t>(iy) * ph.nx + ix];
+            if (v > 0.04f) {
+                sumW += v;
+                cx += x * v;
+                cy += y * v;
+            }
+        }
+    }
+    ASSERT_GT(sumW, 0.1);
+    EXPECT_NEAR(cx / sumW, ph.offCxMm, 0.8);
+    EXPECT_NEAR(cy / sumW, ph.offCyMm, 0.8);
+}
+
+TEST(CtReconTest, ParkerShortScanConsistencyWithFullScan) {
+    const auto fullPh = makeCylinderAndOffCenterSpherePhantom(120, 360.0, 48, 96);
+    const auto shortPh = makeCylinderAndOffCenterSpherePhantom(84, 225.0, 48, 96);
+
+    LeapReconBackend be;
+    const auto fpFull = be.forwardProjectVolume(fullPh.geom, fullPh.roi, fullPh.volZyx, HardwareProfile::AutoMaximize);
+    const auto fpShort = be.forwardProjectVolume(shortPh.geom, shortPh.roi, shortPh.volZyx, HardwareProfile::AutoMaximize);
+    ASSERT_TRUE(fpFull.ok && fpShort.ok);
+
+    std::vector<float> recFull, recShort;
+    QString err;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(
+        fullPh.geom, fullPh.roi, fpFull.projections, HardwareProfile::AutoMaximize, &recFull, nullptr, &err))
+        << err.toStdString();
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(
+        shortPh.geom, shortPh.roi, fpShort.projections, HardwareProfile::AutoMaximize, &recShort, nullptr, &err))
+        << err.toStdString();
+
+    const int midZ = fullPh.nz / 2;
+    const double spFull = sliceRegionMean(recFull, fullPh.nx, fullPh.ny, midZ, fullPh.roi, 0.5,
+                                          fullPh.offCxMm, fullPh.offCyMm, 0.0, 2.0);
+    const double spShort = sliceRegionMean(recShort, shortPh.nx, shortPh.ny, midZ, shortPh.roi, 0.5,
+                                           shortPh.offCxMm, shortPh.offCyMm, 0.0, 2.0);
+    const double bgShort = sliceRegionMean(recShort, shortPh.nx, shortPh.ny, midZ, shortPh.roi, 0.5,
+                                           -5.0, 4.0, 0.0, 3.0);
+    EXPECT_NEAR(spShort, spFull, 0.012);
+    EXPECT_NEAR(bgShort, 0.02, 0.008);
+}
+
+TEST(CtReconTest, OffsetDetectorHalfFanReconstructionNoSeamArtifact) {
+    // Shift detector center by 18 px on an 84-col detector -> asymmetric Half-Fan covering full cylinder
+    auto ph = makeCylinderAndOffCenterSpherePhantom(120, 360.0, 48, 84, -18.0, /*offsetScan=*/true);
+    LeapReconBackend be;
+    const auto fp = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::AutoMaximize);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    std::vector<float> rec;
+    QString err;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(
+        ph.geom, ph.roi, fp.projections, HardwareProfile::AutoMaximize, &rec, nullptr, &err))
+        << err.toStdString();
+
+    const int midZ = ph.nz / 2;
+    const double centerVal = sliceRegionMean(rec, ph.nx, ph.ny, midZ, ph.roi, 0.5, 0.0, 0.0, 0.0, 3.0);
+    const double sphereVal = sliceRegionMean(rec, ph.nx, ph.ny, midZ, ph.roi, 0.5,
+                                             ph.offCxMm, ph.offCyMm, 0.0, 2.0);
+    EXPECT_NEAR(centerVal, 0.02, 0.008);
+    EXPECT_NEAR(sphereVal, 0.06, 0.015);
+}
+
+TEST(CtReconTest, RingArtifactRemovalReducesConcentricRingVariance) {
+    // Uniform cylinder phantom makes ring variance measurement exact
+    auto ph = makeCylinderAndOffCenterSpherePhantom(120, 360.0, 36, 96);
+    for (int iz = 0; iz < ph.nz; ++iz) {
+        const double z = ph.roi.zMinMm + (static_cast<double>(iz) + 0.5) * ph.geom.voxelHeightMm;
+        for (int iy = 0; iy < ph.ny; ++iy) {
+            const double y = ph.roi.yMinMm + (static_cast<double>(iy) + 0.5) * ph.geom.voxelWidthMm;
+            for (int ix = 0; ix < ph.nx; ++ix) {
+                const double x = ph.roi.xMinMm + (static_cast<double>(ix) + 0.5) * ph.geom.voxelWidthMm;
+                ph.volZyx[(static_cast<std::size_t>(iz) * ph.ny + iy) * ph.nx + ix] =
+                    (std::hypot(x, y) <= 14.0 && std::abs(z) <= 6.5) ? 0.025f : 0.0f;
+            }
+        }
+    }
+
+    LeapReconBackend be;
+    const auto fp = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::AutoMaximize);
+    ASSERT_TRUE(fp.ok);
+
+    // Inject fixed-pattern bad detector columns across all views
+    std::vector<float> striped = fp.projections;
+    const std::size_t viewStride = static_cast<std::size_t>(ph.geom.detRows) * ph.geom.detCols;
+    for (int v = 0; v < fp.numAngles; ++v) {
+        for (int r = 0; r < ph.geom.detRows; ++r) {
+            const std::size_t rowBase = static_cast<std::size_t>(v) * viewStride + static_cast<std::size_t>(r) * ph.geom.detCols;
+            striped[rowBase + 38] += 0.08f;
+            striped[rowBase + 54] -= 0.07f;
+            striped[rowBase + 61] += 0.06f;
+        }
+    }
+
+    std::vector<float> recRaw, recMedian, recLeapRr;
+    QString err;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(
+        ph.geom, ph.roi, striped, HardwareProfile::AutoMaximize, &recRaw, nullptr, &err));
+
+    auto gMed = ph.geom;
+    gMed.artifacts.ring.enabled = true;
+    gMed.artifacts.ring.method = RingRemovalMethod::ProjectionStripeMedian;
+    gMed.artifacts.ring.strength = 0.95;
+    gMed.artifacts.ring.radiusPx = 9;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(
+        gMed, ph.roi, striped, HardwareProfile::AutoMaximize, &recMedian, nullptr, &err));
+
+    auto gLeap = ph.geom;
+    gLeap.artifacts.ring.enabled = true;
+    gLeap.artifacts.ring.method = RingRemovalMethod::LeapFastRing;
+    gLeap.artifacts.ring.strength = 0.8;
+    gLeap.artifacts.ring.iterations = 20;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(
+        gLeap, ph.roi, striped, HardwareProfile::AutoMaximize, &recLeapRr, nullptr, &err));
+
+    const int midZ = ph.nz / 2;
+    const double stdRaw = sliceRegionStdDev(recRaw, ph.nx, ph.ny, midZ, ph.roi, 0.5, 2.0, 11.0);
+    const double stdMed = sliceRegionStdDev(recMedian, ph.nx, ph.ny, midZ, ph.roi, 0.5, 2.0, 11.0);
+    const double stdLeap = sliceRegionStdDev(recLeapRr, ph.nx, ph.ny, midZ, ph.roi, 0.5, 2.0, 11.0);
+    EXPECT_LT(stdMed, stdRaw * 0.45);
+    EXPECT_LT(stdLeap, stdRaw * 0.85);
+}
+
+TEST(CtReconTest, PolynomialBeamHardeningCorrectionReducesCupping) {
+    auto ph = makeCylinderAndOffCenterSpherePhantom(120, 360.0, 36, 96);
+    for (int iz = 0; iz < ph.nz; ++iz) {
+        const double z = ph.roi.zMinMm + (static_cast<double>(iz) + 0.5) * ph.geom.voxelHeightMm;
+        for (int iy = 0; iy < ph.ny; ++iy) {
+            const double y = ph.roi.yMinMm + (static_cast<double>(iy) + 0.5) * ph.geom.voxelWidthMm;
+            for (int ix = 0; ix < ph.nx; ++ix) {
+                const double x = ph.roi.xMinMm + (static_cast<double>(ix) + 0.5) * ph.geom.voxelWidthMm;
+                ph.volZyx[(static_cast<std::size_t>(iz) * ph.ny + iy) * ph.nx + ix] =
+                    (std::hypot(x, y) <= 14.0 && std::abs(z) <= 6.5) ? 0.04f : 0.0f;
+            }
+        }
+    }
+
+    LeapReconBackend be;
+    const auto fp = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::AutoMaximize);
+    ASSERT_TRUE(fp.ok);
+
+    // Apply smooth concave polychromatic beam hardening:
+    //   q(p) = (sqrt(1 + 4*a*p) - 1) / (2*a), whose exact polynomial inverse is p = q + a*q^2.
+    constexpr float kHardeningA = 0.45f;
+    std::vector<float> hardened = fp.projections;
+    for (float &p : hardened) {
+        const float pos = std::max(0.0f, p);
+        p = (std::sqrt(1.0f + 4.0f * kHardeningA * pos) - 1.0f) / (2.0f * kHardeningA);
+    }
+
+    std::vector<float> recUncorr, recBhc;
+    QString err;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(
+        ph.geom, ph.roi, hardened, HardwareProfile::AutoMaximize, &recUncorr, nullptr, &err));
+
+    auto gBhc = ph.geom;
+    gBhc.artifacts.bhc.enabled = true;
+    gBhc.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+    gBhc.artifacts.bhc.polyCoeffs[0] = 1.0;
+    gBhc.artifacts.bhc.polyCoeffs[1] = static_cast<double>(kHardeningA);
+    gBhc.artifacts.bhc.polyCoeffs[2] = 0.0;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(
+        gBhc, ph.roi, hardened, HardwareProfile::AutoMaximize, &recBhc, nullptr, &err));
+
+    const int midZ = ph.nz / 2;
+    const double rimUncorr = sliceRegionMean(recUncorr, ph.nx, ph.ny, midZ, ph.roi, 0.5, 0.0, 0.0, 10.5, 13.0);
+    const double ctrUncorr = sliceRegionMean(recUncorr, ph.nx, ph.ny, midZ, ph.roi, 0.5, 0.0, 0.0, 0.0, 3.5);
+    const double cuppingUncorr = std::abs(rimUncorr - ctrUncorr);
+
+    const double rimBhc = sliceRegionMean(recBhc, ph.nx, ph.ny, midZ, ph.roi, 0.5, 0.0, 0.0, 10.5, 13.0);
+    const double ctrBhc = sliceRegionMean(recBhc, ph.nx, ph.ny, midZ, ph.roi, 0.5, 0.0, 0.0, 0.0, 3.5);
+    const double cuppingBhc = std::abs(rimBhc - ctrBhc);
+
+    EXPECT_GT(cuppingUncorr, 0.002);
+    EXPECT_LT(cuppingBhc, cuppingUncorr * 0.35);
+}
+
+TEST(CtReconTest, TwoStageCbctCorCalibrationConvergesToTrueCenter) {
+    constexpr double kTrueShiftPx = 5.0;
+    const auto ph = makeCylinderAndOffCenterSpherePhantom(90, 360.0, 36, 96, kTrueShiftPx);
+    LeapReconBackend be;
+    const auto fp = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::AutoMaximize);
+    ASSERT_TRUE(fp.ok);
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("proj"));
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fp.projections, 40000.0f));
+
+    const auto info = scanReconDataset(projDir);
+    ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+    EXPECT_EQ(info.inferredModality, ReconModality::ConeBeam);
+
+    auto geomWrong = info.detectedGeometry;
+    geomWrong.uCorPx = 0.5 * static_cast<double>(geomWrong.detCols - 1); // Off by -5 px!
+    geomWrong.darkFlat.airMode = AirFieldMode::FixedScalar;
+    geomWrong.darkFlat.airFixedValue = 40000.0;
+    geomWrong.darkFlat.perViewAirDriftNorm = false;
+
+    DarkFlatCache dfCache;
+    QString err;
+    ASSERT_TRUE(ensureDarkFlatFields(info, geomWrong, &dfCache, &err)) << err.toStdString();
+
+    CorSearchOptions opts;
+    opts.zMm = 0.0;
+    opts.useProjectionCoarseInit = true;
+    opts.manualCenterPx = geomWrong.uCorPx;
+    opts.coarseHalfRangePx = 12.0;
+    opts.coarseStepPx = 2.0;
+    opts.fineHalfRangePx = 2.0;
+    opts.fineStepPx = 0.5;
+    opts.previewBinFactor = 1;
+
+    const auto corRes = be.calibrateCor(
+        info, geomWrong, ph.roi, dfCache.darkPixels, dfCache.airPixels, opts, HardwareProfile::AutoMaximize);
+    ASSERT_TRUE(corRes.ok) << corRes.errorText.toStdString();
+    EXPECT_NEAR(corRes.bestCorPx, ph.geom.uCorPx, 1.0);
+    EXPECT_FALSE(corRes.fineCandidates.empty());
+}
+
+TEST(CtReconTest, LeapCudaVsCpuNumericalParityWhenGpuPresent) {
+    const auto caps = probeUnifiedHardwareCaps();
+#ifdef CT_LEAP_CUDA
+    if (caps.gpus.empty()) {
+        GTEST_SKIP() << "No NVIDIA GPU detected on this host";
+    }
+    const auto ph = makeCylinderAndOffCenterSpherePhantom(60, 360.0, 32, 64);
+    LeapReconBackend beGpu(/*forceCpu=*/false);
+    LeapReconBackend beCpu(/*forceCpu=*/true);
+
+    const auto fpGpu = beGpu.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::AutoMaximize);
+    const auto fpCpu = beCpu.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fpGpu.ok && fpCpu.ok);
+    ASSERT_EQ(fpGpu.projections.size(), fpCpu.projections.size());
+
+    double sqFp = 0.0;
+    for (std::size_t i = 0; i < fpGpu.projections.size(); ++i) {
+        const double d = static_cast<double>(fpGpu.projections[i]) - static_cast<double>(fpCpu.projections[i]);
+        sqFp += d * d;
+    }
+    const double rmsFp = std::sqrt(sqFp / static_cast<double>(fpGpu.projections.size()));
+    EXPECT_LT(rmsFp, 0.01);
+
+    std::vector<float> volGpu, volCpu;
+    QString err;
+    ASSERT_TRUE(beGpu.reconstructVolumeFromProjections(
+        ph.geom, ph.roi, fpGpu.projections, HardwareProfile::AutoMaximize, &volGpu, nullptr, &err));
+    ASSERT_TRUE(beCpu.reconstructVolumeFromProjections(
+        ph.geom, ph.roi, fpCpu.projections, HardwareProfile::CpuOnly, &volCpu, nullptr, &err));
+    ASSERT_EQ(volGpu.size(), volCpu.size());
+
+    double sqRec = 0.0;
+    for (std::size_t i = 0; i < volGpu.size(); ++i) {
+        const double d = static_cast<double>(volGpu[i]) - static_cast<double>(volCpu[i]);
+        sqRec += d * d;
+    }
+    const double rmsRec = std::sqrt(sqRec / static_cast<double>(volGpu.size()));
+    EXPECT_LT(rmsRec, 0.002);
+#else
+    GTEST_SKIP() << "Built in CPU-only mode (LEAP_GPU=None); CUDA vs CPU parity skipped";
+#endif
+}
+
+TEST(CtReconTest, SafetyRegressionsResumeTruncatedTiffCacheLowRamAndUnavailable) {
+    // 1) Explicit Unavailable boundaries
+    auto fanBe = createReconBackend(ReconModality::FanBeam);
+    auto clBe = createReconBackend(ReconModality::Laminography);
+    ReconDatasetInfo dummyInfo;
+    ReconGeometry dummyGeom;
+    ReconRoiBox dummyRoi;
+    std::vector<float> dummyAir(16, 1.0f);
+    EXPECT_FALSE(fanBe->reconstructSingleSlice(dummyInfo, dummyGeom, dummyRoi, {}, dummyAir, 0.0, HardwareProfile::CpuOnly).ok);
+    EXPECT_TRUE(fanBe->reconstructSingleSlice(dummyInfo, dummyGeom, dummyRoi, {}, dummyAir, 0.0, HardwareProfile::CpuOnly)
+                    .errorText.contains(QStringLiteral("Unavailable")));
+    EXPECT_TRUE(clBe->reconstructSingleSlice(dummyInfo, dummyGeom, dummyRoi, {}, dummyAir, 0.0, HardwareProfile::CpuOnly)
+                    .errorText.contains(QStringLiteral("Unavailable")));
+
+    ArtifactPipelineOptions badArt;
+    badArt.mar.enabled = true;
+    badArt.mar.method = MetalArtifactMethod::NmarReserved;
+    QString artErr;
+    EXPECT_FALSE(validateArtifactPipelineOptions(badArt, &artErr));
+    EXPECT_TRUE(artErr.contains(QStringLiteral("Unavailable")));
+
+    // 2) Low-RAM & Float32 scheduling + readerThreads <= prefetchQueueDepth coupling
+    HardwareCaps lowRam;
+    lowRam.logicalCpuCores = 8;
+    lowRam.totalRamBytes = 2ULL * 1024 * 1024 * 1024;
+    lowRam.freeRamBytes = 512ULL * 1024 * 1024;
+    ReconGeometry hugeGeom;
+    hugeGeom.modality = ReconModality::ConeBeam;
+    hugeGeom.detRows = 2048;
+    hugeGeom.detCols = 2048;
+    hugeGeom.totalFrames = 720;
+    hugeGeom.voxelWidthMm = 0.05;
+    hugeGeom.voxelHeightMm = 0.05;
+    ReconRoiBox hugeRoi = {-50.0, 50.0, -50.0, 50.0, -40.0, 40.0};
+    const auto lowSched = computeUnifiedHardwareSchedule(
+        lowRam, hugeGeom, hugeRoi, HardwareProfile::AutoMaximize, {}, OutputBitDepth::Float32);
+    EXPECT_TRUE(lowSched.memoryInsufficient);
+    EXPECT_LE(lowSched.ioReaderThreads, lowSched.prefetchQueueDepth);
+
+    // 3) End-to-end batch export + 1-byte TIFF truncation repair + resume signature rejection
+    const auto ph = makeCylinderAndOffCenterSpherePhantom(36, 360.0, 24, 48);
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fp = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok);
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("proj"));
+    const QString outDir = tmp.filePath(QStringLiteral("out"));
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fp.projections, 40000.0f));
+
+    const auto info = scanReconDataset(projDir);
+    ASSERT_TRUE(info.valid);
+    auto geom = info.detectedGeometry;
+    geom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    geom.darkFlat.airFixedValue = 40000.0;
+    geom.darkFlat.perViewAirDriftNorm = false;
+
+    // Dark/Flat size mismatch guard
+    QString guardErr;
+    EXPECT_FALSE(validateDarkFlatFields(geom, std::vector<float>(5, 0.0f),
+                                        std::vector<float>(geom.detRows * geom.detCols, 40000.0f), &guardErr));
+
+    // Cache invalidation on fixed dark scalar change
+    DarkFlatCache cache;
+    bool recomputed = false;
+    ASSERT_TRUE(ensureDarkFlatFields(info, geom, &cache, &guardErr, &recomputed));
+    EXPECT_TRUE(recomputed);
+    ASSERT_TRUE(ensureDarkFlatFields(info, geom, &cache, &guardErr, &recomputed));
+    EXPECT_FALSE(recomputed);
+    geom.darkFlat.darkMode = DarkFieldMode::FixedScalar;
+    geom.darkFlat.darkFixedValue = 100.0;
+    ASSERT_TRUE(ensureDarkFlatFields(info, geom, &cache, &guardErr, &recomputed));
+    EXPECT_TRUE(recomputed);
+    geom.darkFlat.darkMode = DarkFieldMode::None;
+    ASSERT_TRUE(ensureDarkFlatFields(info, geom, &cache, &guardErr, &recomputed));
+
+    ReconRoiBox smallRoi = {-10.0, 10.0, -10.0, 10.0, -1.0, 1.0}; // 4 slices
+    ReconExportOptions exp;
+    exp.outputDir = outDir;
+    exp.bitDepth = OutputBitDepth::UInt16;
+    exp.autoEstimateWindow = false;
+    exp.floatMin = 0.0f;
+    exp.floatMax = 0.08f;
+    exp.skipExistingSlabs = true;
+    exp.backend = ReconBackendKind::LeapCpu;
+
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2;
+
+    const auto batch1 = be.reconstructVolumeBatch(
+        info, geom, smallRoi, cache.darkPixels, cache.airPixels, exp, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(batch1.ok) << batch1.errorText.toStdString();
+    EXPECT_EQ(batch1.slicesWritten, batch1.totalSlices);
+
+    // Truncate slice 0 by 1 byte -> resume must detect corruption and rewrite slab 0 while skipping slab 1!
+    const QString s0 = QDir(outDir).filePath(QStringLiteral("slice_00000.tiff"));
+    const qint64 origSize = QFileInfo(s0).size();
+    {
+        QFile f(s0);
+        ASSERT_TRUE(f.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(f.resize(origSize - 1));
+    }
+    EXPECT_FALSE(ct::helical::validateExistingSliceTiff(s0, smallRoi.nx(geom.voxelWidthMm),
+                                                        smallRoi.ny(geom.voxelWidthMm), exp.bitDepth));
+
+    const auto batch2 = be.reconstructVolumeBatch(
+        info, geom, smallRoi, cache.darkPixels, cache.airPixels, exp, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(batch2.ok) << batch2.errorText.toStdString();
+    EXPECT_EQ(batch2.slicesWritten, 2);
+    EXPECT_EQ(batch2.slicesSkipped, batch2.totalSlices - 2);
+    EXPECT_EQ(QFileInfo(s0).size(), origSize);
+
+    // Mutate artifact config -> resume MUST fail WITHOUT altering recon_metadata.json!
+    const QString metaPath = QDir(outDir).filePath(QStringLiteral("recon_metadata.json"));
+    QFile mf(metaPath);
+    ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+    const QByteArray metaBefore = mf.readAll();
+    mf.close();
+
+    auto geomChanged = geom;
+    geomChanged.artifacts.bhc.enabled = true;
+    geomChanged.artifacts.bhc.polyCoeffs[1] = 0.25;
+    const auto batchReject = be.reconstructVolumeBatch(
+        info, geomChanged, smallRoi, cache.darkPixels, cache.airPixels, exp, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(batchReject.ok);
+    EXPECT_TRUE(batchReject.errorText.contains(QStringLiteral("Resume rejected")));
+
+    QFile mfAfter(metaPath);
+    ASSERT_TRUE(mfAfter.open(QIODevice::ReadOnly));
+    EXPECT_EQ(mfAfter.readAll(), metaBefore);
+}
+
+TEST(CtReconTest, BatchQueueDiscoveryFourAngleRoiExpansionAndEndToEndWithFailureIsolation) {
+    // 1) 4-angle overlapped ROI auto-extraction (+5% X/Y and +5% Z expansion, no clipping)
+    OrthogonalScoutResult sc;
+    sc.ok = true;
+    sc.width = 200;
+    sc.height = 160;
+    sc.uMinMm = -50.0;
+    sc.uMaxMm = 50.0;
+    sc.zMinMm = -40.0;
+    sc.zMaxMm = 40.0;
+    sc.validZMinMm = -30.0;
+    sc.validZMaxMm = 30.0;
+    sc.baseCorPx = 100.0;
+    sc.isoMmPerDetPx = 0.5;
+    sc.front0Deg.assign(static_cast<std::size_t>(sc.width) * sc.height, 0.0f);
+    sc.back180Deg.assign(static_cast<std::size_t>(sc.width) * sc.height, 0.0f);
+    sc.side90Deg.assign(static_cast<std::size_t>(sc.width) * sc.height, 0.0f);
+    sc.side270Deg.assign(static_cast<std::size_t>(sc.width) * sc.height, 0.0f);
+
+    // Paint an asymmetric workpiece silhouette: Y in [-12, +18] across 0°+180°, X in [-15, +10] across 90°+270°, Z in [-16, +14]
+    auto paintBox = [&](std::vector<float> &img, double u0, double u1, double z0, double z1, float val) {
+        const double mmU = (sc.uMaxMm - sc.uMinMm) / sc.width;
+        const double mmZ = (sc.zMaxMm - sc.zMinMm) / sc.height;
+        for (int iy = 0; iy < sc.height; ++iy) {
+            const double z = sc.zMaxMm - (iy + 0.5) * mmZ;
+            if (z < z0 || z > z1) continue;
+            for (int ix = 0; ix < sc.width; ++ix) {
+                const double u = sc.uMinMm + (ix + 0.5) * mmU;
+                if (u >= u0 && u <= u1) {
+                    img[static_cast<std::size_t>(iy) * sc.width + ix] = val;
+                }
+            }
+        }
+    };
+    paintBox(sc.front0Deg, -12.0, 12.0, -16.0, 14.0, 1.2f);
+    paintBox(sc.back180Deg, -8.0, 18.0, -16.0, 14.0, 1.2f);  // Opposite view reveals +18mm flange!
+    paintBox(sc.side90Deg, -15.0, 8.0, -16.0, 14.0, 1.1f);
+    paintBox(sc.side270Deg, -10.0, 10.0, -16.0, 14.0, 1.1f);
+
+    ReconRoiBox fallback = {-30.0, 30.0, -30.0, 30.0, -25.0, 25.0};
+    double bestCorZ = 0.0;
+    const ReconRoiBox expanded = computeExpandedFourAngleRoi(sc, fallback, 100.0, 0.05, 0.05, &bestCorZ);
+    // Must cover full 4-angle outer silhouette PLUS +5% margin in X, Y, and Z!
+    EXPECT_LT(expanded.yMinMm, -12.5);
+    EXPECT_GT(expanded.yMaxMm, 18.5);
+    EXPECT_LT(expanded.xMinMm, -15.5);
+    EXPECT_GT(expanded.xMaxMm, 10.5);
+    EXPECT_LT(expanded.zMinMm, -16.5);
+    EXPECT_GT(expanded.zMaxMm, 14.5);
+    EXPECT_GE(bestCorZ, -16.0);
+    EXPECT_LE(bestCorZ, 14.0);
+
+    // 2) Parent directory scan discovery + collision-free output path resolution + unattended batch run
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString parentDir = tmp.filePath(QStringLiteral("scans"));
+    const QString scanADir = QDir(parentDir).filePath(QStringLiteral("part_A"));
+    const QString scanBDir = QDir(parentDir).filePath(QStringLiteral("part_B"));
+    const QString badDir = QDir(parentDir).filePath(QStringLiteral("part_corrupt"));
+    const QString outRoot = tmp.filePath(QStringLiteral("batch_out"));
+    ASSERT_TRUE(QDir().mkpath(badDir));
+
+    // Use 80-col detector (40 mm isocenter FOV > 28 mm cylinder diameter) so phantom is untruncated for COR
+    const auto phA = makeCylinderAndOffCenterSpherePhantom(60, 360.0, 32, 80, 2.5);
+    const auto phB = makeCylinderAndOffCenterSpherePhantom(60, 360.0, 32, 80, -2.0);
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fpA = be.forwardProjectVolume(phA.geom, phA.roi, phA.volZyx, HardwareProfile::CpuOnly);
+    const auto fpB = be.forwardProjectVolume(phB.geom, phB.roi, phB.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fpA.ok && fpB.ok);
+
+    ASSERT_TRUE(writeSyntheticRvctDataset(QDir(scanADir).filePath(QStringLiteral("Projection Data")),
+                                          phA.geom, fpA.projections, 40000.0f));
+    ASSERT_TRUE(writeSyntheticRvctDataset(scanBDir, phB.geom, fpB.projections, 40000.0f));
+
+    const QStringList discovered = discoverScanDirectories(parentDir, 3);
+    ASSERT_EQ(discovered.size(), 2);
+    EXPECT_TRUE(discovered[0].endsWith(QStringLiteral("part_A")));
+    EXPECT_TRUE(discovered[1].endsWith(QStringLiteral("part_B")));
+
+    QStringList usedOut;
+    const QString o1 = resolveBatchItemOutputDir(scanADir, BatchQueueOutputMode::UnifiedRoot, outRoot, &usedOut);
+    const QString o2 = resolveBatchItemOutputDir(scanADir, BatchQueueOutputMode::UnifiedRoot, outRoot, &usedOut);
+    EXPECT_NE(o1.toLower(), o2.toLower());
+    EXPECT_TRUE(o2.endsWith(QStringLiteral("part_A_2")));
+
+    std::vector<BatchQueueItem> queue;
+    BatchQueueItem itA; itA.inputDir = scanADir; itA.displayName = QStringLiteral("part_A");
+    BatchQueueItem itBad; itBad.inputDir = badDir; itBad.displayName = QStringLiteral("part_corrupt");
+    BatchQueueItem itB; itB.inputDir = scanBDir; itB.displayName = QStringLiteral("part_B");
+    queue.push_back(itA);
+    queue.push_back(itBad);
+    queue.push_back(itB);
+
+    BatchQueueOptions bOpts;
+    bOpts.outputMode = BatchQueueOutputMode::UnifiedRoot;
+    bOpts.unifiedOutputRoot = outRoot;
+    bOpts.expandXYFrac = 0.05;
+    bOpts.expandZFrac = 0.05;
+    bOpts.useHighestAccuracyCor = true;
+    bOpts.fallbackToHeaderCorOnFailure = false;
+    bOpts.corTemplate.coarseHalfRangePx = 6.0;
+    bOpts.corTemplate.coarseStepPx = 2.0;
+    bOpts.corTemplate.fineHalfRangePx = 1.5;
+    bOpts.corTemplate.fineStepPx = 0.25;
+    bOpts.darkFlatTemplate.airMode = AirFieldMode::FixedScalar;
+    bOpts.darkFlatTemplate.airFixedValue = 40000.0;
+    bOpts.darkFlatTemplate.perViewAirDriftNorm = false;
+    bOpts.exportTemplate.bitDepth = OutputBitDepth::UInt16;
+    bOpts.exportTemplate.autoEstimateWindow = true;
+    bOpts.exportTemplate.skipExistingSlabs = true;
+    bOpts.hardwareProfile = HardwareProfile::CpuOnly;
+    bOpts.preferredBackend = ReconBackendKind::LeapCpu;
+
+    int previewCount = 0;
+    const BatchQueueSummary sum = runReconBatchQueue(
+        queue, bOpts, nullptr, nullptr, nullptr,
+        [&](int, const ReconSliceResult &sl, const OrthogonalScoutResult &, const ReconRoiBox &, double) {
+            if (sl.ok) ++previewCount;
+        });
+
+    EXPECT_EQ(sum.completedItems, 2);
+    EXPECT_EQ(sum.failedItems, 1);
+    EXPECT_FALSE(sum.canceled);
+    EXPECT_EQ(previewCount, 2);
+    EXPECT_EQ(sum.items[0].state, BatchQueueItemState::Completed);
+    EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Failed);
+    EXPECT_EQ(sum.items[2].state, BatchQueueItemState::Completed);
+    EXPECT_NEAR(sum.items[0].calibratedCorPx, phA.geom.uCorPx, 0.5);
+    EXPECT_NEAR(sum.items[2].calibratedCorPx, phB.geom.uCorPx, 0.5);
+    EXPECT_TRUE(QFileInfo::exists(sum.summaryJsonPath));
+    EXPECT_GT(sum.items[0].slicesWritten, 0);
+    EXPECT_GT(sum.items[2].slicesWritten, 0);
+    EXPECT_FALSE(lastBatchQueueDiagnosticSnapshot().isEmpty());
+}
+
+TEST(CtReconTest, MultiZAntiClipping16BitWindowAndBatchAuditRegressions) {
+    // 1) Multi-Z anti-clipping 16-bit auto-window:
+    // Center slice (z ~ 0) has low-density cylinder (mu=0.02); upper slices (z in [4.5, 7.0])
+    // contain a dense metal insert (mu=0.22) occupying <1% of slice area.
+    // The old single-center-slice p995*1.15 window (~0.025) would saturate the dense metal to 65535;
+    // the new multi-Z probe + peak anti-clipping formula must cover mu=0.22 with 0 clipped pixels!
+    auto ph = makeCylinderAndOffCenterSpherePhantom(/*numAngles=*/48, 360.0, /*detRows=*/40, /*detCols=*/80);
+    ph.roi = {-16.0, 16.0, -16.0, 16.0, -8.0, 8.0};
+    ph.nx = ph.roi.nx(ph.geom.voxelWidthMm);
+    ph.ny = ph.roi.ny(ph.geom.voxelWidthMm);
+    ph.nz = ph.roi.nz(ph.geom.voxelHeightMm);
+    ph.volZyx.assign(static_cast<std::size_t>(ph.nz) * ph.ny * ph.nx, 0.0f);
+    for (int iz = 0; iz < ph.nz; ++iz) {
+        const double z = ph.roi.zMinMm + (static_cast<double>(iz) + 0.5) * ph.geom.voxelHeightMm;
+        for (int iy = 0; iy < ph.ny; ++iy) {
+            const double y = ph.roi.yMinMm + (static_cast<double>(iy) + 0.5) * ph.geom.voxelWidthMm;
+            for (int ix = 0; ix < ph.nx; ++ix) {
+                const double x = ph.roi.xMinMm + (static_cast<double>(ix) + 0.5) * ph.geom.voxelWidthMm;
+                float val = (std::hypot(x, y) <= 10.0 && std::abs(z) <= 7.0) ? 0.02f : 0.0f;
+                // High-density metal pin ONLY near upper Z (around 85-90% of Z range!)
+                if (z >= 4.5 && z <= 7.0 && std::hypot(x - 3.0, y + 2.0) <= 2.5) {
+                    val = 0.22f;
+                }
+                ph.volZyx[(static_cast<std::size_t>(iz) * ph.ny + iy) * ph.nx + ix] = val;
+            }
+        }
+    }
+
+    LeapReconBackend cpuBe(/*forceCpu=*/true);
+    const auto fp = cpuBe.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString scanDir = tmp.filePath(QStringLiteral("dense_top_scan"));
+    const QString outDir = tmp.filePath(QStringLiteral("dense_top_u16"));
+    ASSERT_TRUE(writeSyntheticRvctDataset(scanDir, ph.geom, fp.projections, 40000.0f));
+
+    const auto info = scanReconDataset(scanDir);
+    ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+    auto geom = info.detectedGeometry;
+    geom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    geom.darkFlat.airFixedValue = 40000.0;
+    geom.darkFlat.perViewAirDriftNorm = false;
+
+    DarkFlatCache df;
+    QString err;
+    ASSERT_TRUE(ensureDarkFlatFields(info, geom, &df, &err)) << err.toStdString();
+
+    ReconExportOptions expOpts;
+    expOpts.outputDir = outDir;
+    expOpts.bitDepth = OutputBitDepth::UInt16;
+    expOpts.autoEstimateWindow = true;
+    expOpts.backend = ReconBackendKind::LeapCpu;
+
+    const auto batchRes = cpuBe.reconstructVolumeBatch(
+        info, geom, ph.roi, df.darkPixels, df.airPixels, expOpts, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(batchRes.ok) << batchRes.errorText.toStdString();
+    EXPECT_GT(batchRes.usedFloatMax, 0.20f)
+        << "Multi-Z probe must capture dense upper-Z metal peak instead of center-slice p995";
+
+    // Inspect exported 16-bit TIFF at upper metal slice (iz = 28, z = +6.25 mm): must NOT clip to 65535!
+    const QString upperPath = QDir(outDir).filePath(QStringLiteral("slice_00028.tiff"));
+    ASSERT_TRUE(ct::helical::validateExistingSliceTiff(upperPath, ph.nx, ph.ny, OutputBitDepth::UInt16));
+    QFile tf(upperPath);
+    ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+    const QByteArray bytes = tf.readAll();
+    const std::size_t pixBytes = static_cast<std::size_t>(ph.nx) * static_cast<std::size_t>(ph.ny) * sizeof(std::uint16_t);
+    ASSERT_GE(static_cast<std::size_t>(bytes.size()), 8 + pixBytes);
+    const auto *u16 = reinterpret_cast<const std::uint16_t *>(bytes.constData() + 8);
+    int satCount = 0;
+    std::uint16_t maxU16 = 0;
+    for (int i = 0; i < ph.nx * ph.ny; ++i) {
+        if (u16[i] == 65535) ++satCount;
+        maxU16 = std::max(maxU16, u16[i]);
+    }
+    EXPECT_EQ(satCount, 0) << "Dense upper-Z slice must not saturate to 65535 under multi-Z auto-window";
+    EXPECT_GT(maxU16, 20000) << "Dynamic range should remain well-utilized";
+
+    // 2) Token-boundary discovery: `aircraft_0000.tif`..`aircraft_0009.tif` must NOT be filtered as air frames!
+    const QString airParent = tmp.filePath(QStringLiteral("token_test_root"));
+    const QString aircraftDir = QDir(airParent).filePath(QStringLiteral("aircraft_scan"));
+    ASSERT_TRUE(QDir().mkpath(aircraftDir));
+    for (int i = 0; i < 10; ++i) {
+        QFile f(QDir(aircraftDir).filePath(QStringLiteral("aircraft_%1.tif").arg(i, 4, 10, QLatin1Char('0'))));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write("II\x2a\x00", 4);
+    }
+    const QStringList foundAircraft = discoverScanDirectories(airParent, 3);
+    ASSERT_EQ(foundAircraft.size(), 1);
+    EXPECT_TRUE(foundAircraft[0].endsWith(QStringLiteral("aircraft_scan")));
+
+    // 3) Two-pass output collision guard (new empty item 0 vs pre-assigned item 1 with same leaf name)
+    const QString outCollisionRoot = tmp.filePath(QStringLiteral("collision_out"));
+    std::vector<BatchQueueItem> colQueue;
+    BatchQueueItem newItem;
+    newItem.inputDir = tmp.filePath(QStringLiteral("lot2/part_A"));
+    newItem.displayName = QStringLiteral("part_A");
+    newItem.enabled = false; // Skip actual recon; verify two-pass outputDir reservation!
+    BatchQueueItem oldItem;
+    oldItem.inputDir = tmp.filePath(QStringLiteral("lot1/part_A"));
+    oldItem.displayName = QStringLiteral("part_A");
+    oldItem.outputDir = QDir(outCollisionRoot).filePath(QStringLiteral("part_A"));
+    oldItem.enabled = false;
+    colQueue.push_back(newItem);
+    colQueue.push_back(oldItem);
+
+    BatchQueueOptions colOpts;
+    colOpts.outputMode = BatchQueueOutputMode::UnifiedRoot;
+    colOpts.unifiedOutputRoot = outCollisionRoot;
+    const BatchQueueSummary colSum = runReconBatchQueue(colQueue, colOpts);
+    ASSERT_EQ(colSum.items.size(), 2u);
+    EXPECT_NE(colSum.items[0].outputDir.toLower(), colSum.items[1].outputDir.toLower());
+    EXPECT_TRUE(colSum.items[0].outputDir.endsWith(QStringLiteral("part_A_2")));
+
+    // 4) SiblingDirectory mode must ignore stale unifiedOutputRoot when writing batch_recon_summary.json
+    const QString staleRoot = tmp.filePath(QStringLiteral("stale_unified_root"));
+    BatchQueueOptions sibOpts;
+    sibOpts.outputMode = BatchQueueOutputMode::SiblingDirectory;
+    sibOpts.unifiedOutputRoot = staleRoot;
+    BatchQueueItem sibItem;
+    sibItem.inputDir = scanDir;
+    sibItem.enabled = false;
+    const BatchQueueSummary sibSum = runReconBatchQueue({sibItem}, sibOpts);
+    EXPECT_FALSE(sibSum.summaryJsonPath.startsWith(QDir::cleanPath(staleRoot), Qt::CaseInsensitive));
+    EXPECT_TRUE(QFileInfo::exists(sibSum.summaryJsonPath));
+}
+
+TEST(CtReconTest, RawBinaryMultiTypeEndianHeaderAndPerItemBatchManualAutoModes) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+
+    // 1) Unit-test all 6 RawProjectionPixelType decoders x (Little-Endian, Big-Endian) + 512 B header + size check
+    const int r = 4, c = 5;
+    const int hdrBytes = 512;
+    const std::vector<double> expectedVals = {
+        0, 1, 2, 15, 31, 42, 63, 77, 88, 100,
+        120, 140, 155, 175, 190, 205, 220, 235, 244, 250};
+
+    auto writeRawFile = [&](const QString &path, RawProjectionPixelType type, bool bigEndian,
+                            const std::vector<double> &vals, int headerSize) {
+        QFile f(path);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        QByteArray hdr(headerSize, '\x5A');
+        ASSERT_EQ(f.write(hdr), headerSize);
+        for (double dv : vals) {
+            if (type == RawProjectionPixelType::UInt8) {
+                const quint8 v = static_cast<quint8>(dv);
+                f.write(reinterpret_cast<const char *>(&v), 1);
+            } else if (type == RawProjectionPixelType::UInt16) {
+                quint16 v = static_cast<quint16>(dv);
+                v = bigEndian ? qToBigEndian<quint16>(v) : qToLittleEndian<quint16>(v);
+                f.write(reinterpret_cast<const char *>(&v), 2);
+            } else if (type == RawProjectionPixelType::Int16) {
+                qint16 v = static_cast<qint16>(dv - 120.0);
+                v = bigEndian ? qToBigEndian<qint16>(v) : qToLittleEndian<qint16>(v);
+                f.write(reinterpret_cast<const char *>(&v), 2);
+            } else if (type == RawProjectionPixelType::UInt32) {
+                quint32 v = static_cast<quint32>(dv * 1000.0);
+                v = bigEndian ? qToBigEndian<quint32>(v) : qToLittleEndian<quint32>(v);
+                f.write(reinterpret_cast<const char *>(&v), 4);
+            } else if (type == RawProjectionPixelType::Int32) {
+                qint32 v = static_cast<qint32>((dv - 120.0) * 1000.0);
+                v = bigEndian ? qToBigEndian<qint32>(v) : qToLittleEndian<qint32>(v);
+                f.write(reinterpret_cast<const char *>(&v), 4);
+            } else {
+                float fv = static_cast<float>(dv * 0.25);
+                quint32 u = 0;
+                std::memcpy(&u, &fv, 4);
+                u = bigEndian ? qToBigEndian<quint32>(u) : qToLittleEndian<quint32>(u);
+                f.write(reinterpret_cast<const char *>(&u), 4);
+            }
+        }
+    };
+
+    const RawProjectionPixelType allTypes[] = {
+        RawProjectionPixelType::UInt8, RawProjectionPixelType::UInt16, RawProjectionPixelType::Int16,
+        RawProjectionPixelType::UInt32, RawProjectionPixelType::Int32, RawProjectionPixelType::Float32};
+    for (RawProjectionPixelType pt : allTypes) {
+        for (bool be : {false, true}) {
+            const QString fp = tmp.filePath(QStringLiteral("t_%1_%2.bin").arg(static_cast<int>(pt)).arg(be ? 1 : 0));
+            writeRawFile(fp, pt, be, expectedVals, hdrBytes);
+            QString msg;
+            ASSERT_TRUE(ct::helical::validateRawFrameFileSize(fp, r, c, hdrBytes, pt, nullptr, nullptr, &msg))
+                << msg.toStdString();
+            std::vector<float> decoded;
+            QString err;
+            ASSERT_TRUE(ct::helical::readRawProjectionFrameFloat32(fp, r, c, hdrBytes, pt, be, &decoded, &err))
+                << err.toStdString();
+            ASSERT_EQ(decoded.size(), expectedVals.size());
+            for (std::size_t i = 0; i < expectedVals.size(); ++i) {
+                double ref = expectedVals[i];
+                if (pt == RawProjectionPixelType::Int16) ref -= 120.0;
+                else if (pt == RawProjectionPixelType::UInt32) ref *= 1000.0;
+                else if (pt == RawProjectionPixelType::Int32) ref = (ref - 120.0) * 1000.0;
+                else if (pt == RawProjectionPixelType::Float32) ref *= 0.25;
+                EXPECT_NEAR(decoded[i], static_cast<float>(ref), 1e-4f);
+            }
+        }
+    }
+    // Truncated RAW size detection must reject Float32 on a UInt16 file
+    const QString u16File = tmp.filePath(QStringLiteral("t_1_0.bin"));
+    QString truncMsg;
+    EXPECT_FALSE(ct::helical::validateRawFrameFileSize(
+        u16File, r, c, hdrBytes, RawProjectionPixelType::Float32, nullptr, nullptr, &truncMsg));
+    EXPECT_TRUE(truncMsg.contains(QStringLiteral("mismatch")));
+
+    // 2) Full CBCT end-to-end batch queue on headerless Big-Endian UInt16 custom-extension RAW (.myproj)
+    //    using per-item manual geometry + locked manual COR + locked manual ROI!
+    const PhantomSpec spec = makeCylinderAndOffCenterSpherePhantom(48, 360.0, 36, 64);
+    const ReconGeometry &geom = spec.geom;
+    const ReconRoiBox &roi = spec.roi;
+    auto be = createReconBackend(ReconModality::ConeBeam, ReconBackendKind::LeapCpu);
+    const auto fpRes = be->forwardProjectVolume(geom, roi, spec.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fpRes.ok) << fpRes.errorText.toStdString();
+
+    const QString rawScanDir = tmp.filePath(QStringLiteral("custom_raw_scan"));
+    ASSERT_TRUE(QDir().mkpath(rawScanDir));
+    const std::size_t framePx = static_cast<std::size_t>(geom.detRows) * geom.detCols;
+    const float i0 = 40000.0f;
+    for (int v = 0; v < geom.totalFrames; ++v) {
+        const QString fpath = QDir(rawScanDir).filePath(QStringLiteral("proj_%1.myproj").arg(v, 4, 10, QLatin1Char('0')));
+        QFile f(fpath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        QByteArray hdr(hdrBytes, '\0');
+        ASSERT_EQ(f.write(hdr), hdrBytes);
+        const float *att = fpRes.projections.data() + static_cast<std::size_t>(v) * framePx;
+        std::vector<quint16> beBuf(framePx);
+        for (int row = 0; row < geom.detRows; ++row) {
+            const int srcRow = geom.verticalFlip ? (geom.detRows - 1 - row) : row;
+            for (int col = 0; col < geom.detCols; ++col) {
+                const float p = att[static_cast<std::size_t>(srcRow) * geom.detCols + col];
+                const quint16 val = static_cast<quint16>(std::clamp(std::lround(i0 * std::exp(-p)), 1L, 65535L));
+                beBuf[static_cast<std::size_t>(row) * geom.detCols + col] = qToBigEndian<quint16>(val);
+            }
+        }
+        ASSERT_EQ(f.write(reinterpret_cast<const char *>(beBuf.data()), static_cast<qint64>(framePx * 2)),
+                  static_cast<qint64>(framePx * 2));
+    }
+
+    // Standard scan without forceRawBinary must not match unknown .myproj extension; forceRawBinary must succeed!
+    EXPECT_FALSE(scanReconDataset(rawScanDir, false).valid);
+    const auto forcedInfo = scanReconDataset(rawScanDir, true);
+    ASSERT_TRUE(forcedInfo.valid) << forcedInfo.errorText.toStdString();
+    EXPECT_FALSE(forcedInfo.hasMetadataFile);
+    EXPECT_EQ(forcedInfo.format, ProjectionFormat::RawBinary);
+    EXPECT_EQ(forcedInfo.framePaths.size(), geom.totalFrames);
+
+    // Cache key & resume job signature must change when rawPixelType changes
+    ReconGeometry gU16 = geom;
+    gU16.rawHeaderBytes = hdrBytes;
+    gU16.rawPixelType = RawProjectionPixelType::UInt16;
+    gU16.rawBigEndian = true;
+    gU16.forceRawBinary = true;
+    gU16.darkFlat.airMode = AirFieldMode::FixedScalar;
+    gU16.darkFlat.airFixedValue = i0;
+    gU16.darkFlat.perViewAirDriftNorm = false;
+
+    ReconGeometry gF32 = gU16;
+    gF32.rawPixelType = RawProjectionPixelType::Float32;
+    EXPECT_NE(makeDarkFlatCacheKey(forcedInfo, gU16), makeDarkFlatCacheKey(forcedInfo, gF32));
+    const std::vector<float> airVec(framePx, i0);
+    ReconExportOptions expTmp;
+    EXPECT_NE(computeUnifiedReconJobSignature(forcedInfo, gU16, roi, {}, airVec, expTmp, QStringLiteral("LEAP-CPU")),
+              computeUnifiedReconJobSignature(forcedInfo, gF32, roi, {}, airVec, expTmp, QStringLiteral("LEAP-CPU")));
+
+    // Execute batch queue item with manual geometry + locked manual COR + locked manual ROI
+    BatchQueueItem item;
+    item.inputDir = rawScanDir;
+    item.displayName = QStringLiteral("custom_raw_scan");
+    item.useCustomGeometry = true;
+    item.customGeometry = gU16;
+    item.autoCor = false;
+    item.manualCorPx = gU16.uCorPx;
+    item.autoRoi = false;
+    item.manualRoi = roi;
+
+    BatchQueueOptions bOpts;
+    bOpts.outputMode = BatchQueueOutputMode::UnifiedRoot;
+    bOpts.unifiedOutputRoot = tmp.filePath(QStringLiteral("raw_batch_out"));
+    bOpts.hardwareProfile = HardwareProfile::CpuOnly;
+    bOpts.preferredBackend = ReconBackendKind::LeapCpu;
+    bOpts.exportTemplate.bitDepth = OutputBitDepth::UInt16;
+    bOpts.exportTemplate.autoEstimateWindow = true;
+
+    const BatchQueueSummary sum = runReconBatchQueue({item}, bOpts);
+    ASSERT_EQ(sum.completedItems, 1) << (sum.items.empty() ? "" : sum.items[0].errorText.toStdString());
+    EXPECT_EQ(sum.failedItems, 0);
+    EXPECT_NEAR(sum.items[0].calibratedCorPx, gU16.uCorPx, 1e-4);
+    EXPECT_NEAR(sum.items[0].usedRoi.zMinMm, roi.zMinMm, 1e-4);
+    EXPECT_NEAR(sum.items[0].usedRoi.zMaxMm, roi.zMaxMm, 1e-4);
+    EXPECT_GT(sum.items[0].slicesWritten, 0);
+}
+
+TEST(CtReconTest, AutoZRoiBottomExpansionProtectsPlatformInterface) {
+    // Construct a 4-angle scout where the part rests right at validZMinMm (-100 mm)
+    // inside physical scan range [-130, +130] mm.
+    OrthogonalScoutResult sc;
+    sc.ok = true;
+    sc.width = 128;
+    sc.height = 260;
+    sc.uMinMm = -40.0;
+    sc.uMaxMm = +40.0;
+    sc.zMinMm = -130.0;
+    sc.zMaxMm = +130.0;
+    sc.validZMinMm = -100.0;
+    sc.validZMaxMm = +100.0;
+    sc.mmPerPxU = 80.0 / 128.0;
+    sc.mmPerPxZ = 260.0 / 260.0;
+    sc.baseCorPx = 500.0;
+    sc.isoMmPerDetPx = 0.05;
+    sc.front0Deg.assign(static_cast<std::size_t>(sc.width) * sc.height, 0.0f);
+    sc.back180Deg = sc.front0Deg;
+    sc.side90Deg = sc.front0Deg;
+    sc.side270Deg = sc.front0Deg;
+
+    // Place a slender cylinder (radius ~12 mm) spanning Z = [-100 mm, +60 mm]
+    // Canvas row 0 is +130 mm -> Z = +60 mm is row 70; Z = -100 mm is row 230.
+    for (int y = 70; y <= 230; ++y) {
+        for (int x = 46; x <= 82; ++x) {
+            const std::size_t off = static_cast<std::size_t>(y) * sc.width + x;
+            sc.front0Deg[off] = 1.2f;
+            sc.back180Deg[off] = 1.2f;
+            sc.side90Deg[off] = 1.2f;
+            sc.side270Deg[off] = 1.2f;
+        }
+    }
+
+    ReconRoiBox fallback{-35.0, 35.0, -35.0, 35.0, -100.0, 100.0};
+    ReconGeometry helHint;
+    helHint.modality = ReconModality::Helical;
+    helHint.sodMm = 240.0;
+    helHint.pitchMmPerTurn = 85.0;
+
+    const ReconRoiBox roiDefault = computeExpandedFourAngleRoi(sc, fallback, 500.0, 0.05, 0.10, nullptr, &helHint);
+    // Must expand cleanly BELOW the object bottom (-100 mm) and conservative validZMinMm to cover the platform seam!
+    EXPECT_LT(roiDefault.zMinMm, -108.0);
+    EXPECT_GE(roiDefault.zMinMm, sc.zMinMm);
+    EXPECT_GT(roiDefault.zMaxMm, 72.0);
+    // Bottom cushion must be at least as deep as top expansion relative to detected bounds [-100, +60]
+    const double bottomMargin = -100.0 - roiDefault.zMinMm;
+    const double topMargin = roiDefault.zMaxMm - 60.0;
+    EXPECT_GE(bottomMargin, topMargin * 0.9);
+}
+
+TEST(CtReconTest, RealCbctDatasetEndToEndOptionalEnv) {
+    const QString dir = qEnvironmentVariable("CT_CBCT_REAL_DIR").trimmed();
+    if (dir.isEmpty() || !QDir(dir).exists()) {
+        GTEST_SKIP() << "Set CT_CBCT_REAL_DIR to run the real CBCT dataset end-to-end test";
+    }
+    const auto info = scanReconDataset(dir);
+    ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+    EXPECT_EQ(info.inferredModality, ReconModality::ConeBeam);
+    EXPECT_GT(info.framePaths.size(), 64);
+
+    auto geom = info.detectedGeometry;
+    DarkFlatCache dfCache;
+    QString err;
+    ASSERT_TRUE(ensureDarkFlatFields(info, geom, &dfCache, &err)) << err.toStdString();
+
+    auto be = createReconBackend(ReconModality::ConeBeam, ReconBackendKind::Auto);
+    const auto scouts = be->buildOrthogonalScouts(info, geom, dfCache.darkPixels, dfCache.airPixels);
+    ASSERT_TRUE(scouts.ok) << scouts.errorText.toStdString();
+    EXPECT_GT(scouts.width, 64);
+    EXPECT_GT(scouts.height, 64);
+
+    // Reconstruct central slice at 4x coarse voxel for fast end-to-end smoke check
+    auto coarseGeom = geom;
+    coarseGeom.voxelWidthMm = geom.voxelWidthMm * 4.0;
+    coarseGeom.voxelHeightMm = geom.voxelHeightMm * 4.0;
+    const auto sl = be->reconstructSingleSlice(
+        info, coarseGeom, info.suggestedRoi, dfCache.darkPixels, dfCache.airPixels,
+        0.0, HardwareProfile::AutoMaximize);
+    ASSERT_TRUE(sl.ok) << sl.errorText.toStdString();
+    EXPECT_GT(sl.width, 32);
+    EXPECT_GT(sl.height, 32);
+    EXPECT_GT(sl.maxVal, sl.minVal);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

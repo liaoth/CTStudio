@@ -274,3 +274,19 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 - CtMigration.Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus 核对中文提示、实际路径和默认“取消”按钮。CtMigration.DiagnosticBundleRedactsNestedSecretsAndAuthorization 检查保留普通 spin 参数并遮盖 PIN 和 userPin。
 - varex.core 模拟 Windows 对暂存目录的短暂占用，以及导出期间其他进程创建目标目录。检查只调用一次后端、发布文件完整、同名目标不被覆盖。
 - CtAcquisition.Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafety 在模拟活动源断开后等待安全监控锁存 FaultLocked，验证重连无法清除锁存，显式复位成功后再测试紧急命令优先级。
+
+## 统一 CT 重建架构与 LLNL/LEAP CBCT 回归测试（2026-12-25，`feat/unified-leap-cbct-recon`）
+
+- 新增测试目标 **`CtReconTest`**（`tests/CtReconTest.cpp`，同步随默认 CTest 运行，零硬编码本地路径）：
+  - `CtReconTest.FullScan360FdkClosedLoopQuantAccuracy`：以 LEAP `forwardProjectVolume` 生成偏心球+圆柱 3D 数值体模投影，量化验证 360° FDK 重建几何位置、对比度与衰减精度。
+  - `CtReconTest.ParkerShortScanParity`：验证 ~210° Parker 短扫与 360° 全扫重建一致性。
+  - `CtReconTest.OffsetDetectorHalfFanNoCenterSeam`：验证偏置探测器（Half-Fan）平滑加权无中心接缝伪影。
+  - `CtReconTest.RingArtifactRemovalReducesRingVariance`：注入固定探测器条纹坏道，验证 `ProjectionStripeMedian` 与 `LeapFastRing` 显著降低环状方差。
+  - `CtReconTest.BeamHardeningCorrectionReducesCupping`：注入非线性射束硬化，验证单材料多项式 BHC 显著降低杯状伪影。
+  - `CtReconTest.TwoStageCorCalibrationConverges`：人为偏移 COR 后验证两阶段 COR 标定准确收敛。
+  - `CtReconTest.CudaVsCpuForwardAndFdkParity`（无 GPU 时跳过）：验证 CUDA 与 CPU 后端正投影与 FDK 数值一致性。
+  - `CtReconTest.SafetyRegressionsResumeCacheMemoryStreamAndUnavailable`：验证 CBCT 续传签名校验（不改写原元数据）、1 字节截断 TIFF 条带检测与重算、暗/亮场缓存失效与长度守卫、低内存/Float32 调度 `memoryInsufficient` 保护、运行时预取窗口约束，以及 `FanBeam`/`Laminography`/MAR/Vo/iBHC 显式返回 `Unavailable`。
+  - `CtReconTest.RealCbctDatasetEndToEndOptionalEnv`（仅当设置环境变量 `CT_CBCT_REAL_DIR` 时运行，否则 `GTEST_SKIP()`）：对真实工业锥束目录执行自动识别、暗/亮场估计、四角度正交 Scout 与单层 FDK 闭环验证。
+  - `CtReconTest.BatchQueueDiscoveryFourAngleRoiExpansionAndEndToEndWithFailureIsolation`：验证四角度叠加包络（`0°+180°` / `90°+270°`）自动外轮廓提取与 X/Y/Z 各外扩 +5% 无裁剪、高细节 COR Z 层自动选取、父目录自动发现与输出目录冲突去重，以及含损坏目录的多扫描批量队列端到端执行（最高精度 1× 亚像素 COR、实时中心切片预览回调、失败隔离、`batch_recon_summary.json` 原子写出与诊断快照）。
+- 扩展 **`CtVisual.HelicalReconStudioRendersCleanlyInDarkAndLight`**（`tests/visual/VisualRegressionTest.cpp`）：覆盖统一 CT 重建工作台在暗/浅双主题下切换 **锥束 CBCT**（含全部 5 个参数页签）、**螺旋 Helical** 模式与 **批量队列** 页签的真实渲染截图验收。
+- 保留 **`CtHelicalReconTest`**（10 项原生 Katsevich 螺旋重建与安全回归测试）10/10 零回归，并额外验证 Windows MSVC `LEAP_GPU=None`（CPU-only CI 配置）下 `CtReconTest` 全量编译通过。

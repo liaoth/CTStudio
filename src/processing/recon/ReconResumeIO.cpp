@@ -1,0 +1,321 @@
+#include "processing/recon/ReconDatasetIO.h"
+
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+#include <algorithm>
+#include <cmath>
+
+namespace ct::recon {
+namespace {
+
+QString computeFieldDigest(const std::vector<float> &field) {
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    const std::uint64_t count = static_cast<std::uint64_t>(field.size());
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&count), sizeof(count)));
+    if (!field.empty()) {
+        const std::size_t step = std::max<std::size_t>(1, field.size() / 4096);
+        for (std::size_t i = 0; i < field.size(); i += step) {
+            const float v = std::isfinite(field[i]) ? field[i] : 0.0f;
+            h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
+        }
+        const float tail = std::isfinite(field.back()) ? field.back() : 0.0f;
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&tail), sizeof(tail)));
+    }
+    return QString::fromLatin1(h.result().toHex());
+}
+
+QString computeAnglesDigest(const std::vector<double> &angles) {
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    const std::uint64_t count = static_cast<std::uint64_t>(angles.size());
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&count), sizeof(count)));
+    for (double a : angles) {
+        const qint64 scaled = static_cast<qint64>(std::llround(a * 1e6));
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&scaled), sizeof(scaled)));
+    }
+    return QString::fromLatin1(h.result().toHex());
+}
+
+QString modalityName(ReconModality m) {
+    switch (m) {
+        case ReconModality::ConeBeam: return QStringLiteral("ConeBeam");
+        case ReconModality::Helical: return QStringLiteral("Helical");
+        case ReconModality::FanBeam: return QStringLiteral("FanBeam");
+        case ReconModality::Laminography: return QStringLiteral("Laminography");
+    }
+    return QStringLiteral("Unknown");
+}
+
+} // namespace
+
+QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
+                                        const ReconGeometry &geom,
+                                        const ReconRoiBox &roi,
+                                        const std::vector<float> &darkField,
+                                        const std::vector<float> &airField,
+                                        const ReconExportOptions &exportOpts,
+                                        const QString &resolvedBackendName) {
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    auto addStr = [&](const QString &s) {
+        const QByteArray utf = s.toUtf8();
+        const std::uint32_t len = static_cast<std::uint32_t>(utf.size());
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
+        h.addData(utf);
+    };
+    auto addDbl = [&](double v) {
+        const qint64 scaled = static_cast<qint64>(std::llround(v * 1e6));
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&scaled), sizeof(scaled)));
+    };
+    auto addInt = [&](int v) {
+        const qint32 iv = static_cast<qint32>(v);
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&iv), sizeof(iv)));
+    };
+
+    addStr(QStringLiteral("CTStudioUnifiedReconJobV3"));
+    addInt(static_cast<int>(geom.modality));
+    addStr(resolvedBackendName);
+    addStr(QDir::cleanPath(info.directory));
+    addInt(static_cast<int>(info.format));
+    addInt(static_cast<int>(info.framePaths.size()));
+    if (!info.framePaths.isEmpty()) {
+        addStr(QFileInfo(info.framePaths.first()).fileName());
+        addStr(QFileInfo(info.framePaths.last()).fileName());
+    }
+    addInt(static_cast<int>(info.frameMappings.size()));
+    for (std::size_t i = 0; i < info.frameMappings.size();
+         i += std::max<std::size_t>(1, info.frameMappings.size() / 64)) {
+        addInt(info.frameMappings[i].mapped ? 1 : 0);
+        addDbl(info.frameMappings[i].slope);
+        addDbl(info.frameMappings[i].intercept);
+    }
+
+    // Full geometry + angle table
+    addInt(geom.detRows);
+    addInt(geom.detCols);
+    addDbl(geom.pixelWidthMm);
+    addDbl(geom.pixelHeightMm);
+    addDbl(geom.voxelWidthMm);
+    addDbl(geom.voxelHeightMm);
+    addDbl(geom.sodMm);
+    addDbl(geom.sddMm);
+    addDbl(geom.uCorPx);
+    addDbl(geom.vCenterPx);
+    addDbl(geom.detectorTiltDeg);
+    addDbl(geom.detectorOffsetMm);
+    addInt(geom.offsetScan ? 1 : 0);
+    addInt(static_cast<int>(geom.shortScanMode));
+    addInt(static_cast<int>(geom.filterKernel));
+    addInt(static_cast<int>(geom.projectorModel));
+    addInt(static_cast<int>(geom.rotationDir));
+    addInt(geom.verticalFlip ? 1 : 0);
+    addDbl(geom.startAngleDeg);
+    addDbl(geom.angularSpanDeg);
+    addStr(computeAnglesDigest(geom.effectiveAnglesDeg()));
+    addDbl(geom.pitchMmPerTurn);
+    addDbl(geom.turns);
+    addInt(geom.projsPerTurn);
+    addInt(geom.totalFrames);
+    addInt(static_cast<int>(geom.helicalDir));
+    addInt(geom.rebinRows);
+    addDbl(geom.tdSmooth);
+    addInt(geom.rawHeaderBytes);
+    addInt(static_cast<int>(geom.rawPixelType));
+    addInt(geom.rawBigEndian ? 1 : 0);
+    addInt(geom.forceRawBinary ? 1 : 0);
+
+    // Dark + Flat fields
+    addInt(static_cast<int>(geom.darkFlat.darkMode));
+    addStr(geom.darkFlat.darkExternalPath.trimmed());
+    addDbl(geom.darkFlat.darkFixedValue);
+    addStr(computeFieldDigest(darkField));
+    addInt(static_cast<int>(geom.darkFlat.airMode));
+    addInt(geom.darkFlat.airFrameStart);
+    addInt(geom.darkFlat.airFrameEnd);
+    addStr(geom.darkFlat.airExternalPath.trimmed());
+    addDbl(geom.darkFlat.airFixedValue);
+    addInt(geom.darkFlat.perViewAirDriftNorm ? 1 : 0);
+    addInt(geom.darkFlat.airBorderWidthPx);
+    addStr(computeFieldDigest(airField));
+
+    // Artifact pipeline parameters
+    addInt(geom.artifacts.ring.enabled ? 1 : 0);
+    addInt(static_cast<int>(geom.artifacts.ring.method));
+    addDbl(geom.artifacts.ring.strength);
+    addInt(geom.artifacts.ring.radiusPx);
+    addInt(geom.artifacts.ring.iterations);
+    addInt(geom.artifacts.bhc.enabled ? 1 : 0);
+    addInt(static_cast<int>(geom.artifacts.bhc.method));
+    addDbl(geom.artifacts.bhc.polyCoeffs[0]);
+    addDbl(geom.artifacts.bhc.polyCoeffs[1]);
+    addDbl(geom.artifacts.bhc.polyCoeffs[2]);
+    addInt(geom.artifacts.mar.enabled ? 1 : 0);
+    addInt(static_cast<int>(geom.artifacts.mar.method));
+    addDbl(geom.artifacts.mar.metalThreshold);
+
+    // ROI & export options
+    addDbl(roi.xMinMm);
+    addDbl(roi.xMaxMm);
+    addDbl(roi.yMinMm);
+    addDbl(roi.yMaxMm);
+    addDbl(roi.zMinMm);
+    addDbl(roi.zMaxMm);
+    addInt(roi.nx(geom.voxelWidthMm));
+    addInt(roi.ny(geom.voxelWidthMm));
+    addInt(roi.nz(geom.voxelHeightMm));
+    addStr(exportOpts.filePrefix);
+    addInt(static_cast<int>(exportOpts.bitDepth));
+    addInt(exportOpts.autoEstimateWindow ? 1 : 0);
+    if (exportOpts.bitDepth == OutputBitDepth::UInt16 && !exportOpts.autoEstimateWindow) {
+        addDbl(static_cast<double>(exportOpts.floatMin));
+        addDbl(static_cast<double>(exportOpts.floatMax));
+    }
+    return QString::fromLatin1(h.result().toHex());
+}
+
+bool verifyUnifiedResumeCompatibility(const QString &outputDir,
+                                      const ReconDatasetInfo &info,
+                                      const ReconGeometry &geom,
+                                      const ReconRoiBox &roi,
+                                      const std::vector<float> &darkField,
+                                      const std::vector<float> &airField,
+                                      const ReconExportOptions &exportOpts,
+                                      const QString &resolvedBackendName,
+                                      bool *hasMatchingMetadata,
+                                      float *savedFloatMin,
+                                      float *savedFloatMax,
+                                      QString *error) {
+    if (hasMatchingMetadata) *hasMatchingMetadata = false;
+    const QDir dir(outputDir);
+    if (!dir.exists()) return true;
+
+    const QString metaPath = dir.filePath(QStringLiteral("recon_metadata.json"));
+    const QStringList existingSlices =
+        dir.entryList(QStringList{exportOpts.filePrefix + QStringLiteral("*.tiff"),
+                                  exportOpts.filePrefix + QStringLiteral("*.tif")},
+                      QDir::Files | QDir::Readable);
+    const bool hasMeta = QFileInfo::exists(metaPath);
+    if (!hasMeta && existingSlices.isEmpty()) return true;
+
+    if (!hasMeta) {
+        if (error) {
+            *error = QStringLiteral(
+                "Resume rejected: output directory already contains %1 slice file(s) without recon_metadata.json. "
+                "Select a new output directory or disable 'Skip existing slabs'.")
+                         .arg(existingSlices.size());
+        }
+        return false;
+    }
+
+    QFile mf(metaPath);
+    if (!mf.open(QIODevice::ReadOnly)) {
+        if (error) {
+            *error = QStringLiteral("Resume rejected: unable to read existing recon_metadata.json in %1").arg(outputDir);
+        }
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(mf.readAll());
+    if (!doc.isObject()) {
+        if (error) *error = QStringLiteral("Resume rejected: existing recon_metadata.json is invalid JSON.");
+        return false;
+    }
+
+    const QJsonObject obj = doc.object();
+    const QString expectedSig = computeUnifiedReconJobSignature(
+        info, geom, roi, darkField, airField, exportOpts, resolvedBackendName);
+    const QString savedSig = obj.value(QStringLiteral("jobSignature")).toString();
+    const int expectedBitDepth = (exportOpts.bitDepth == OutputBitDepth::UInt16) ? 16 : 32;
+    const int expectedNx = roi.nx(geom.voxelWidthMm);
+    const int expectedNy = roi.ny(geom.voxelWidthMm);
+    const int expectedNz = roi.nz(geom.voxelHeightMm);
+
+    const bool sigMatches = !savedSig.isEmpty() && (savedSig == expectedSig);
+    const bool dimsMatch = obj.value(QStringLiteral("sliceWidth")).toInt(-1) == expectedNx &&
+                           obj.value(QStringLiteral("sliceHeight")).toInt(-1) == expectedNy &&
+                           obj.value(QStringLiteral("totalSlices")).toInt(-1) == expectedNz &&
+                           obj.value(QStringLiteral("bitDepth")).toInt(-1) == expectedBitDepth;
+    if (!sigMatches || !dimsMatch) {
+        if (error) {
+            *error = QStringLiteral(
+                "Resume rejected: existing recon_metadata.json in %1 does not match current modality/backend/geometry/COR/ROI/dark-flat/artifact/bit-depth settings.")
+                         .arg(outputDir);
+        }
+        return false;
+    }
+
+    if (exportOpts.bitDepth == OutputBitDepth::UInt16) {
+        const float fMin = static_cast<float>(obj.value(QStringLiteral("floatMin")).toDouble(0.0));
+        const float fMax = static_cast<float>(obj.value(QStringLiteral("floatMax")).toDouble(0.0));
+        if (!exportOpts.autoEstimateWindow) {
+            if (std::abs(fMin - exportOpts.floatMin) > 1e-5f || std::abs(fMax - exportOpts.floatMax) > 1e-5f) {
+                if (error) {
+                    *error = QStringLiteral("Resume rejected: 16-bit mapping window changed.");
+                }
+                return false;
+            }
+        }
+        if (savedFloatMin) *savedFloatMin = fMin;
+        if (savedFloatMax) *savedFloatMax = fMax;
+    }
+    if (hasMatchingMetadata) *hasMatchingMetadata = true;
+    return true;
+}
+
+bool writeUnifiedReconMetadataJson(const QString &path,
+                                   const ReconDatasetInfo &info,
+                                   const ReconGeometry &geom,
+                                   const ReconRoiBox &roi,
+                                   const std::vector<float> &darkField,
+                                   const std::vector<float> &airField,
+                                   const ReconExportOptions &exportOpts,
+                                   const HardwareSchedule &schedule,
+                                   const QString &resolvedBackendName,
+                                   float usedFloatMin,
+                                   float usedFloatMax,
+                                   int totalSlices,
+                                   QString *error) {
+    QJsonObject root;
+    root.insert(QStringLiteral("schemaVersion"), 3);
+    root.insert(QStringLiteral("generatedAtUtc"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    root.insert(QStringLiteral("modality"), modalityName(geom.modality));
+    root.insert(QStringLiteral("backend"), resolvedBackendName);
+    root.insert(QStringLiteral("jobSignature"),
+                computeUnifiedReconJobSignature(info, geom, roi, darkField, airField, exportOpts, resolvedBackendName));
+    root.insert(QStringLiteral("sourceDirectory"), QDir::cleanPath(info.directory));
+    root.insert(QStringLiteral("sliceWidth"), roi.nx(geom.voxelWidthMm));
+    root.insert(QStringLiteral("sliceHeight"), roi.ny(geom.voxelWidthMm));
+    root.insert(QStringLiteral("totalSlices"), totalSlices);
+    root.insert(QStringLiteral("voxelWidthMm"), geom.voxelWidthMm);
+    root.insert(QStringLiteral("voxelHeightMm"), geom.voxelHeightMm);
+    root.insert(QStringLiteral("sodMm"), geom.sodMm);
+    root.insert(QStringLiteral("sddMm"), geom.sddMm);
+    root.insert(QStringLiteral("uCorPx"), geom.uCorPx);
+    root.insert(QStringLiteral("vCenterPx"), geom.vCenterPx);
+    root.insert(QStringLiteral("detectorTiltDeg"), geom.detectorTiltDeg);
+    root.insert(QStringLiteral("offsetScan"), geom.offsetScan);
+    root.insert(QStringLiteral("bitDepth"), exportOpts.bitDepth == OutputBitDepth::UInt16 ? 16 : 32);
+    root.insert(QStringLiteral("floatMin"), static_cast<double>(usedFloatMin));
+    root.insert(QStringLiteral("floatMax"), static_cast<double>(usedFloatMax));
+    root.insert(QStringLiteral("ringRemovalEnabled"), geom.artifacts.ring.enabled);
+    root.insert(QStringLiteral("bhcEnabled"), geom.artifacts.bhc.enabled);
+    root.insert(QStringLiteral("scheduleSummary"), schedule.summaryText);
+
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        if (error) *error = QStringLiteral("Failed to open metadata file: %1").arg(path);
+        return false;
+    }
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (f.write(bytes) != bytes.size() || !f.commit()) {
+        if (error) *error = QStringLiteral("Failed to commit metadata file: %1").arg(path);
+        return false;
+    }
+    return true;
+}
+
+} // namespace ct::recon

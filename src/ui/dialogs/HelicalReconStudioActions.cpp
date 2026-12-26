@@ -4,10 +4,12 @@
 #include "i18n/TranslatorLoader.h"
 #include "io/CtImageCodec.h"
 #include "processing/helical/HelicalDatasetIO.h"
-#include "processing/helical/HelicalEngine.h"
+#include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconRouter.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/UiPrimitives.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QMetaObject>
@@ -18,11 +20,26 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 
 namespace ct::detail {
 namespace {
 
-io::LoadedCtImage makeLoadedFloatSlice(const helical::ReconSliceResult &res, double voxelMm) {
+void postToStudioUi(const std::shared_ptr<std::atomic<bool>> &alive,
+                    const QPointer<HelicalReconStudioDialog> &self,
+                    std::function<void(HelicalReconStudioDialog *)> fn) {
+    QCoreApplication *app = QCoreApplication::instance();
+    if (!app || !alive || !alive->load()) return;
+    QMetaObject::invokeMethod(
+        app,
+        [alive, self, fn = std::move(fn)]() {
+            if (!alive || !alive->load() || !self) return;
+            fn(self.data());
+        },
+        Qt::QueuedConnection);
+}
+
+io::LoadedCtImage makeLoadedFloatSlice(const recon::ReconSliceResult &res, double voxelMm) {
     io::LoadedCtImage loaded;
     auto desc = std::make_shared<io::ImageDataDescriptor>();
     desc->type = io::RawPixelType::Float32;
@@ -54,7 +71,7 @@ io::LoadedCtImage makeLoadedFloatSlice(const helical::ReconSliceResult &res, dou
     loaded.image = img16;
     loaded.validBits = 16;
     loaded.pixelSpacingMm = voxelMm;
-    loaded.formatDescription = QStringLiteral("Helical Katsevich Float32");
+    loaded.formatDescription = QStringLiteral("CT Reconstruction Float32");
     loaded.hasWindowPreset = true;
     const double lo = std::min<double>(res.p01Val, res.p995Val);
     const double hi = std::max<double>(res.p01Val + 1e-4, res.p995Val);
@@ -68,26 +85,20 @@ io::LoadedCtImage makeLoadedFloatSlice(const helical::ReconSliceResult &res, dou
 void HelicalReconStudioDialog::onBrowseInputDir() {
     const QString init = inputDirEdit_->text().isEmpty() ? AppSettings::instance().lastImageDirectory() : inputDirEdit_->text();
     const QString dir = QFileDialog::getExistingDirectory(this, ct::i18n::tr("Select Projection Directory"), init);
-    if (!dir.isEmpty()) {
-        loadDirectory(dir);
-    }
+    if (!dir.isEmpty()) loadDirectory(dir);
 }
 
 void HelicalReconStudioDialog::onBrowseOutputDir() {
     const QString init = outputDirEdit_->text().isEmpty() ? AppSettings::instance().exportDirectory() : outputDirEdit_->text();
     const QString dir = QFileDialog::getExistingDirectory(this, ct::i18n::tr("Select Output Directory"), init);
-    if (!dir.isEmpty()) {
-        outputDirEdit_->setText(dir);
-    }
+    if (!dir.isEmpty()) outputDirEdit_->setText(dir);
 }
 
 void HelicalReconStudioDialog::onBrowseAirFile() {
     const QString path = QFileDialog::getOpenFileName(
         this, ct::i18n::tr("Select External Air / Flat-Field File"),
         inputDirEdit_->text(), ct::i18n::tr("Images / RVCT (*.tif *.tiff *.rvct *.raw *.*)"));
-    if (!path.isEmpty()) {
-        airFileEdit_->setText(path);
-    }
+    if (!path.isEmpty()) airFileEdit_->setText(path);
 }
 
 void HelicalReconStudioDialog::loadDirectory(const QString &dirPath) {
@@ -95,7 +106,7 @@ void HelicalReconStudioDialog::loadDirectory(const QString &dirPath) {
     if (outputDirEdit_->text().trimmed().isEmpty()) {
         QDir d(dirPath);
         d.cdUp();
-        outputDirEdit_->setText(d.filePath(QStringLiteral("Recon_Helical_16bit")));
+        outputDirEdit_->setText(d.filePath(QStringLiteral("Recon_CT_16bit")));
     }
     onLoadAndBuildScouts();
 }
@@ -113,83 +124,113 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
     progressBar_->setRange(0, 0);
     telemetryLabel_->setText(ct::i18n::tr("Scanning projection metadata, estimating air field, and building 0°/90° scouts..."));
 
-    const bool reuseEditedParams = scanInfo_.valid && scanInfo_.directory == dir;
-    const auto editedParams = readParamsFromUi();
+    const QString cleanDir = QDir::cleanPath(dir);
+    const bool sameDir = (scanInfo_.valid && QDir::cleanPath(scanInfo_.directory) == cleanDir) ||
+                         (!scanInputRootDir_.isEmpty() && QDir::cleanPath(scanInputRootDir_) == cleanDir);
+    const auto editedGeom = readGeometryFromUi();
+    const bool reuseEdited = keepUiParamsOnNextLoad_ || sameDir || editedGeom.forceRawBinary;
+    keepUiParamsOnNextLoad_ = false;
+    const auto reqBackend = readBackendFromUi();
     auto cancel = cancelFlag_;
+    auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([self, dir, reuseEditedParams, editedParams, cancel]() {
-        helical::DatasetScanInfo info = helical::scanProjectionDataset(dir);
-        helical::HelicalGeometryParams params = reuseEditedParams ? editedParams : info.detectedParams;
-        helical::AirFieldCache airCache;
-        QString airErr;
-        helical::OrthogonalScoutResult scouts;
+    QThreadPool::globalInstance()->start([alive, self, dir, cleanDir, reuseEdited, editedGeom, reqBackend, cancel]() {
+        recon::ReconDatasetInfo info = recon::scanReconDataset(dir, editedGeom.forceRawBinary);
+        recon::ReconGeometry geom = reuseEdited ? editedGeom : info.detectedGeometry;
         if (info.valid) {
-            if (helical::ensureAirField(info, params, &airCache, &airErr)) {
-                scouts = helical::buildOrthogonalHelicalScouts(info, params, airCache.pixels, cancel.get());
+            geom.totalFrames = static_cast<int>(info.framePaths.size());
+        }
+        recon::DarkFlatCache dfCache;
+        QString dfErr;
+        recon::OrthogonalScoutResult scouts;
+        if (info.valid) {
+            if (recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr)) {
+                auto be = recon::createReconBackend(geom.modality, reqBackend);
+                scouts = be->buildOrthogonalScouts(info, geom, dfCache.darkPixels, dfCache.airPixels, cancel.get());
             } else {
-                scouts.errorText = airErr;
+                scouts.errorText = dfErr;
             }
         }
-        QMetaObject::invokeMethod(
-            self,
-            [self, info = std::move(info), params, reuseEditedParams, airCache = std::move(airCache), scouts = std::move(scouts)]() mutable {
-                if (!self) return;
-                self->progressBar_->setRange(0, 100);
-                self->progressBar_->setValue(100);
+        postToStudioUi(alive, self, [info = std::move(info), cleanDir, geom, reuseEdited, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
+                dlg->progressBar_->setRange(0, 100);
+                dlg->progressBar_->setValue(100);
                 if (!info.valid) {
-                    self->setBusyState(false, ct::i18n::tr("Load Failed"));
-                    ui::setPropertyIfChanged(self->statusLed_, "status", QStringLiteral("fault"));
-                    self->telemetryLabel_->setText(info.errorText);
+                    dlg->pendingBatchEditApply_ = false;
+                    dlg->setBusyState(false, ct::i18n::tr("Load Failed"));
+                    ui::setPropertyIfChanged(dlg->statusLed_, "status", QStringLiteral("fault"));
+                    dlg->telemetryLabel_->setText(info.errorText);
                     return;
                 }
-                self->scanInfo_ = std::move(info);
-                self->airCache_ = std::move(airCache);
-                if (!reuseEditedParams) {
-                    self->applyParamsToUi(params);
-                    self->applyRoiToUi(self->scanInfo_.suggestedRoi);
-                    self->syncPreviewZUi(0.5 * (self->scanInfo_.suggestedRoi.zMinMm + self->scanInfo_.suggestedRoi.zMaxMm));
+                dlg->scanInfo_ = std::move(info);
+                dlg->scanInputRootDir_ = cleanDir;
+                dlg->darkFlatCache_ = std::move(dfCache);
+                if (!reuseEdited) {
+                    dlg->applyGeometryToUi(geom);
+                    dlg->applyRoiToUi(dlg->scanInfo_.suggestedRoi);
+                    dlg->syncPreviewZUi(0.5 * (dlg->scanInfo_.suggestedRoi.zMinMm + dlg->scanInfo_.suggestedRoi.zMaxMm));
+                } else {
+                    dlg->totalFramesSpin_->setValue(dlg->scanInfo_.framePaths.size());
+                    dlg->updateRawSizeValidation();
                 }
-                self->datasetSummaryLabel_->setText(
-                    ct::i18n::tr("%1 frames · %2").arg(self->scanInfo_.framePaths.size()).arg(self->scanInfo_.metadataSourceSummary));
-                self->airSummaryLabel_->setText(self->airCache_.summary.isEmpty() ? scouts.errorText : self->airCache_.summary);
+                if (dlg->pendingBatchEditApply_) {
+                    dlg->pendingBatchEditApply_ = false;
+                    if (dlg->editingBatchRow_ >= 0 &&
+                        dlg->editingBatchRow_ < static_cast<int>(dlg->batchQueueItems_.size())) {
+                        const auto &bit = dlg->batchQueueItems_[static_cast<std::size_t>(dlg->editingBatchRow_)];
+                        if (!bit.autoCor && bit.manualCorPx > 0.01) {
+                            dlg->corSpin_->setValue(bit.manualCorPx);
+                        }
+                        if (!bit.autoRoi && bit.manualRoi.widthMm() > 1e-4 && bit.manualRoi.heightMm() > 1e-4 &&
+                            bit.manualRoi.depthMm() > 1e-4) {
+                            dlg->applyRoiToUi(bit.manualRoi);
+                        }
+                    }
+                    dlg->editingLoadedCorPx_ = dlg->corSpin_->value();
+                    dlg->editingLoadedRoi_ = dlg->readRoiFromUi();
+                }
+                dlg->datasetSummaryLabel_->setText(
+                    ct::i18n::tr("%1 frames · %2 · %3")
+                        .arg(dlg->scanInfo_.framePaths.size())
+                        .arg(recon::modalityDisplayCode(dlg->scanInfo_.inferredModality))
+                        .arg(dlg->scanInfo_.metadataSourceSummary));
+                dlg->airSummaryLabel_->setText(dlg->darkFlatCache_.summary.isEmpty() ? scouts.errorText : dlg->darkFlatCache_.summary);
 
                 if (scouts.ok) {
-                    self->lastScouts_ = std::move(scouts);
-                    const double s0 = self->lastScouts_.rotationCcw ? -1.0 : +1.0;
+                    dlg->lastScouts_ = std::move(scouts);
+                    const double s0 = dlg->lastScouts_.rotationCcw ? -1.0 : +1.0;
                     const double s180 = -s0;
-                    const double s90 = self->lastScouts_.rotationCcw ? +1.0 : -1.0;
+                    const double s90 = dlg->lastScouts_.rotationCcw ? +1.0 : -1.0;
                     const double s270 = -s90;
-                    self->front0Canvas_->setDualScoutData(
-                        self->lastScouts_.front0Deg, self->lastScouts_.back180Deg,
-                        self->lastScouts_.width, self->lastScouts_.height,
-                        self->lastScouts_.uMinMm, self->lastScouts_.uMaxMm,
-                        self->lastScouts_.zMinMm, self->lastScouts_.zMaxMm,
-                        self->lastScouts_.validZMinMm, self->lastScouts_.validZMaxMm,
-                        self->lastScouts_.baseCorPx, self->lastScouts_.isoMmPerDetPx, s0, s180);
-                    self->side90Canvas_->setDualScoutData(
-                        self->lastScouts_.side90Deg, self->lastScouts_.side270Deg,
-                        self->lastScouts_.width, self->lastScouts_.height,
-                        self->lastScouts_.uMinMm, self->lastScouts_.uMaxMm,
-                        self->lastScouts_.zMinMm, self->lastScouts_.zMaxMm,
-                        self->lastScouts_.validZMinMm, self->lastScouts_.validZMaxMm,
-                        self->lastScouts_.baseCorPx, self->lastScouts_.isoMmPerDetPx, s90, s270);
-                    self->front0Canvas_->setCurrentCorPx(self->corSpin_->value());
-                    self->side90Canvas_->setCurrentCorPx(self->corSpin_->value());
-                    self->syncRoiToCanvases();
-                    self->syncPreviewZUi(self->previewZSpin_->value());
-                    self->viewTabs_->setCurrentIndex(0);
-                    self->telemetryLabel_->setText(
+                    dlg->front0Canvas_->setDualScoutData(
+                        dlg->lastScouts_.front0Deg, dlg->lastScouts_.back180Deg,
+                        dlg->lastScouts_.width, dlg->lastScouts_.height,
+                        dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
+                        dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
+                        dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
+                        dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s0, s180);
+                    dlg->side90Canvas_->setDualScoutData(
+                        dlg->lastScouts_.side90Deg, dlg->lastScouts_.side270Deg,
+                        dlg->lastScouts_.width, dlg->lastScouts_.height,
+                        dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
+                        dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
+                        dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
+                        dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s90, s270);
+                    dlg->front0Canvas_->setCurrentCorPx(dlg->corSpin_->value());
+                    dlg->side90Canvas_->setCurrentCorPx(dlg->corSpin_->value());
+                    dlg->syncRoiToCanvases();
+                    dlg->syncPreviewZUi(dlg->previewZSpin_->value());
+                    dlg->viewTabs_->setCurrentIndex(0);
+                    dlg->telemetryLabel_->setText(
                         ct::i18n::tr("Loaded %1 frames · 4-angle overlays (0°+180° / 90°+270°) ready. Frame outer silhouette to avoid clipping.")
-                            .arg(self->scanInfo_.framePaths.size()));
-                    self->setBusyState(false, ct::i18n::tr("Scouts Ready"));
+                            .arg(dlg->scanInfo_.framePaths.size()));
+                    dlg->setBusyState(false, ct::i18n::tr("Scouts Ready"));
                 } else {
-                    self->telemetryLabel_->setText(scouts.errorText);
-                    self->setBusyState(false, ct::i18n::tr("Scout Error"));
+                    dlg->telemetryLabel_->setText(scouts.errorText);
+                    dlg->setBusyState(false, ct::i18n::tr("Scout Error"));
                 }
-                self->refreshScheduleSummary();
-            },
-            Qt::QueuedConnection);
+                dlg->refreshScheduleSummary();
+        });
     });
 }
 
@@ -200,11 +241,12 @@ void HelicalReconStudioDialog::onRunAutoCor() {
     progressBar_->setRange(0, 0);
 
     const auto info = scanInfo_;
-    const auto params = readParamsFromUi();
+    const auto geom = readGeometryFromUi();
     const auto roi = readRoiFromUi();
-    const auto airCacheSnapshot = airCache_;
+    const auto dfSnap = darkFlatCache_;
     const auto profile = readHardwareProfile();
-    helical::CorSearchOptions opts;
+    const auto reqBackend = readBackendFromUi();
+    recon::CorSearchOptions opts;
     opts.zMm = previewZSpin_->value();
     opts.useProjectionCoarseInit = corUseProjInitCheck_->isChecked();
     opts.manualCenterPx = corSpin_->value();
@@ -215,57 +257,55 @@ void HelicalReconStudioDialog::onRunAutoCor() {
     opts.previewBinFactor = corBinCombo_->currentData().toInt();
 
     auto cancel = cancelFlag_;
+    auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([self, info, params, roi, airCache = airCacheSnapshot, opts, profile, cancel]() mutable {
-        auto cb = [self](const helical::ReconProgress &p) {
-            QMetaObject::invokeMethod(self, [self, p]() { if (self) self->updateStatusTelemetry(p); }, Qt::QueuedConnection);
+    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, opts, profile, reqBackend, cancel]() mutable {
+        auto cb = [alive, self](const recon::ReconProgress &p) {
+            postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
-        helical::CorSearchResult res;
-        bool airUpdated = false;
-        QString airErr;
-        if (!helical::ensureAirField(info, params, &airCache, &airErr, &airUpdated)) {
-            res.errorText = airErr;
+        recon::CorSearchResult res;
+        bool dfUpdated = false;
+        QString dfErr;
+        if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+            res.errorText = dfErr;
         } else {
-            res = helical::calibrateCorTwoStage(info, params, roi, airCache.pixels, opts, profile, cancel.get(), cb);
+            auto be = recon::createReconBackend(geom.modality, reqBackend);
+            res = be->calibrateCor(info, geom, roi, dfCache.darkPixels, dfCache.airPixels, opts, profile, cancel.get(), cb);
         }
-        QMetaObject::invokeMethod(
-            self,
-            [self, res = std::move(res), corZ = opts.zMm, airCache = std::move(airCache), airUpdated]() mutable {
-                if (!self) return;
-                if (airUpdated) {
-                    self->airCache_ = std::move(airCache);
-                    self->airSummaryLabel_->setText(self->airCache_.summary);
+        postToStudioUi(alive, self, [res = std::move(res), corZ = opts.zMm, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+                if (dfUpdated) {
+                    dlg->darkFlatCache_ = std::move(dfCache);
+                    dlg->airSummaryLabel_->setText(dlg->darkFlatCache_.summary);
                 }
-                self->progressBar_->setRange(0, 100);
-                self->progressBar_->setValue(res.ok ? 100 : 0);
+                dlg->progressBar_->setRange(0, 100);
+                dlg->progressBar_->setValue(res.ok ? 100 : 0);
                 if (res.ok) {
-                    self->corSpin_->setValue(res.bestCorPx);
-                    self->lastCorCandidates_ = std::move(res.fineCandidates);
-                    self->lastCorZMm_ = corZ;
-                    self->setCorStripExpanded(true);
-                    self->corStrip_->setCandidates(self->lastCorCandidates_, res.bestCorPx);
-                    int bestTileIdx = 0;
+                    dlg->corSpin_->setValue(res.bestCorPx);
+                    dlg->lastCorCandidates_ = std::move(res.fineCandidates);
+                    dlg->lastCorZMm_ = corZ;
+                    dlg->setCorStripExpanded(true);
+                    dlg->corStrip_->setCandidates(dlg->lastCorCandidates_, res.bestCorPx);
+                    int bestIdx = 0;
                     double bestDiff = 1e18;
-                    for (std::size_t i = 0; i < self->lastCorCandidates_.size(); ++i) {
-                        const double d = std::abs(self->lastCorCandidates_[i].uCorPx - res.bestCorPx);
+                    for (std::size_t i = 0; i < dlg->lastCorCandidates_.size(); ++i) {
+                        const double d = std::abs(dlg->lastCorCandidates_[i].uCorPx - res.bestCorPx);
                         if (d < bestDiff) {
                             bestDiff = d;
-                            bestTileIdx = static_cast<int>(i);
+                            bestIdx = static_cast<int>(i);
                         }
                     }
-                    self->showCorCandidateInCanvas(bestTileIdx, /*preserveZoom=*/false);
-                    self->corResultLabel_->setText(res.summary);
-                    self->telemetryLabel_->setText(
+                    dlg->showCorCandidateInCanvas(bestIdx, /*preserveZoom=*/false);
+                    dlg->corResultLabel_->setText(res.summary);
+                    dlg->telemetryLabel_->setText(
                         ct::i18n::tr("COR calibrated: %1 · Click tiles below to zoom-compare edges").arg(res.summary));
-                    self->setBusyState(false, ct::i18n::tr("COR Ready"));
+                    dlg->setBusyState(false, ct::i18n::tr("COR Ready"));
                 } else {
-                    self->corResultLabel_->setText(res.errorText);
-                    self->telemetryLabel_->setText(res.errorText);
-                    self->setBusyState(false, ct::i18n::tr("COR Failed"));
+                    dlg->corResultLabel_->setText(res.errorText);
+                    dlg->telemetryLabel_->setText(res.errorText);
+                    dlg->setBusyState(false, ct::i18n::tr("COR Failed"));
                 }
-            },
-            Qt::QueuedConnection);
+        });
     });
 }
 
@@ -277,70 +317,74 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
     progressBar_->setValue(0);
 
     const auto info = scanInfo_;
-    const auto params = readParamsFromUi();
+    const auto geom = readGeometryFromUi();
     const auto roi = readRoiFromUi();
-    const auto airCacheSnapshot = airCache_;
+    const auto dfSnap = darkFlatCache_;
     const double zMm = previewZSpin_->value();
     const auto profile = readHardwareProfile();
+    const auto reqBackend = readBackendFromUi();
     auto cancel = cancelFlag_;
+    auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([self, info, params, roi, airCache = airCacheSnapshot, zMm, profile, cancel]() mutable {
-        auto cb = [self](const helical::ReconProgress &p) {
-            QMetaObject::invokeMethod(self, [self, p]() { if (self) self->updateStatusTelemetry(p); }, Qt::QueuedConnection);
+    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, zMm, profile, reqBackend, cancel]() mutable {
+        auto cb = [alive, self](const recon::ReconProgress &p) {
+            postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
-        helical::ReconSliceResult res;
-        bool airUpdated = false;
-        QString airErr;
-        if (!helical::ensureAirField(info, params, &airCache, &airErr, &airUpdated)) {
-            res.errorText = airErr;
+        recon::ReconSliceResult res;
+        bool dfUpdated = false;
+        QString dfErr;
+        if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+            res.errorText = dfErr;
         } else {
-            res = helical::reconstructSingleSlice(info, params, roi, airCache.pixels, zMm, profile, cancel.get(), cb);
+            auto be = recon::createReconBackend(geom.modality, reqBackend);
+            res = be->reconstructSingleSlice(info, geom, roi, dfCache.darkPixels, dfCache.airPixels,
+                                             zMm, profile, cancel.get(), cb);
         }
-        QMetaObject::invokeMethod(
-            self,
-            [self, res = std::move(res), vox = params.voxelSizeMm, airCache = std::move(airCache), airUpdated]() mutable {
-                if (!self) return;
-                if (airUpdated) {
-                    self->airCache_ = std::move(airCache);
-                    self->airSummaryLabel_->setText(self->airCache_.summary);
+        postToStudioUi(alive, self, [res = std::move(res), vox = geom.voxelWidthMm, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+                if (dfUpdated) {
+                    dlg->darkFlatCache_ = std::move(dfCache);
+                    dlg->airSummaryLabel_->setText(dlg->darkFlatCache_.summary);
                 }
-                self->progressBar_->setValue(res.ok ? 100 : 0);
+                dlg->progressBar_->setValue(res.ok ? 100 : 0);
                 if (res.ok) {
-                    const bool sameDims = self->sliceCanvas_->hasImage() &&
-                                          self->sliceCanvas_->imageSize() == QSize(res.width, res.height);
-                    const auto prevView = self->sliceCanvas_->viewState();
-                    self->lastSlice_ = std::move(res);
-                    const auto loaded = makeLoadedFloatSlice(self->lastSlice_, vox);
-                    self->sliceCanvas_->applyLoadedCtImage(loaded, QStringLiteral("Helical Preview"));
+                    const bool sameDims = dlg->sliceCanvas_->hasImage() &&
+                                          dlg->sliceCanvas_->imageSize() == QSize(res.width, res.height);
+                    const auto prevView = dlg->sliceCanvas_->viewState();
+                    dlg->lastSlice_ = std::move(res);
+                    const auto loaded = makeLoadedFloatSlice(dlg->lastSlice_, vox);
+                    dlg->sliceCanvas_->applyLoadedCtImage(loaded, QStringLiteral("CT Recon Preview"));
                     if (sameDims) {
-                        self->sliceCanvas_->setViewState(prevView, false);
+                        dlg->sliceCanvas_->setViewState(prevView, false);
                     } else {
-                        self->sliceCanvas_->fitToWindow();
+                        dlg->sliceCanvas_->fitToWindow();
                     }
-                    self->viewTabs_->setCurrentIndex(1);
-                    if (self->autoWindowCheck_->isChecked()) {
-                        self->floatMinSpin_->setValue(std::max(0.0, static_cast<double>(self->lastSlice_.p01Val)));
-                        self->floatMaxSpin_->setValue(std::max(static_cast<double>(self->lastSlice_.p01Val) + 0.005,
-                                                               static_cast<double>(self->lastSlice_.p995Val) * 1.35));
+                    dlg->viewTabs_->setCurrentIndex(1);
+                    if (dlg->autoWindowCheck_->isChecked()) {
+                        const double fMinEst = 0.0;
+                        const double p995 = static_cast<double>(dlg->lastSlice_.p995Val);
+                        const double mx = static_cast<double>(dlg->lastSlice_.maxVal);
+                        const double spikeCap = std::max(p995 * 4.0, 0.05);
+                        const double fMaxEst = std::max({fMinEst + 0.005, p995 * 1.35, std::min(mx * 1.12, spikeCap)});
+                        dlg->floatMinSpin_->setValue(fMinEst);
+                        dlg->floatMaxSpin_->setValue(fMaxEst);
                     }
-                    self->sliceInfoLabel_->setText(
+                    dlg->sliceInfoLabel_->setText(
                         ct::i18n::tr("%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]")
-                            .arg(self->lastSlice_.width).arg(self->lastSlice_.height)
-                            .arg(self->lastSlice_.zMm, 0, 'f', 2)
-                            .arg(self->lastSlice_.uCorPx, 0, 'f', 2)
-                            .arg(self->lastSlice_.backendUsed)
-                            .arg(self->lastSlice_.elapsedSec, 0, 'f', 2)
-                            .arg(self->lastSlice_.p01Val, 0, 'f', 4)
-                            .arg(self->lastSlice_.p995Val, 0, 'f', 4));
-                    self->telemetryLabel_->setText(self->sliceInfoLabel_->text());
-                    self->setBusyState(false, ct::i18n::tr("Preview Ready"));
+                            .arg(dlg->lastSlice_.width).arg(dlg->lastSlice_.height)
+                            .arg(dlg->lastSlice_.zMm, 0, 'f', 2)
+                            .arg(dlg->lastSlice_.uCorPx, 0, 'f', 2)
+                            .arg(dlg->lastSlice_.backendUsed)
+                            .arg(dlg->lastSlice_.elapsedSec, 0, 'f', 2)
+                            .arg(dlg->lastSlice_.p01Val, 0, 'f', 4)
+                            .arg(dlg->lastSlice_.p995Val, 0, 'f', 4));
+                    dlg->telemetryLabel_->setText(dlg->sliceInfoLabel_->text());
+                    dlg->setBusyState(false, ct::i18n::tr("Preview Ready"));
                 } else {
-                    self->telemetryLabel_->setText(res.errorText);
-                    self->setBusyState(false, ct::i18n::tr("Preview Failed"));
+                    dlg->telemetryLabel_->setText(res.errorText);
+                    dlg->setBusyState(false, ct::i18n::tr("Preview Failed"));
                 }
-            },
-            Qt::QueuedConnection);
+        });
     });
 }
 
@@ -348,7 +392,7 @@ void HelicalReconStudioDialog::onOpenSliceInMainWindow() {
     if (!lastSlice_.ok || !hooks_.openInMainWindow) return;
     const QString tmpDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
     const QString path = QDir(tmpDir).filePath(
-        QStringLiteral("ctstudio_helical_z%1_cor%2.tiff")
+        QStringLiteral("ctstudio_recon_z%1_cor%2.tiff")
             .arg(lastSlice_.zMm, 0, 'f', 2)
             .arg(lastSlice_.uCorPx, 0, 'f', 2));
     QString err;
@@ -378,63 +422,62 @@ void HelicalReconStudioDialog::onStartBatchExport() {
     if (hooks_.beginTask) {
         auto cancel = cancelFlag_;
         activeShellTaskId_ = hooks_.beginTask(
-            ct::i18n::tr("Helical CT Volume Reconstruction"), 0,
+            ct::i18n::tr("CT Volume Reconstruction"), 0,
             [cancel]() { if (cancel) cancel->store(true); });
     }
 
     const auto info = scanInfo_;
-    const auto params = readParamsFromUi();
+    const auto geom = readGeometryFromUi();
     const auto roi = readRoiFromUi();
-    const auto airCacheSnapshot = airCache_;
+    const auto dfSnap = darkFlatCache_;
     const auto profile = readHardwareProfile();
     const auto overrides = readHardwareOverrides();
     auto cancel = cancelFlag_;
+    auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([self, info, params, roi, airCache = airCacheSnapshot, expOpts, profile, overrides, cancel]() mutable {
-        auto cb = [self](const helical::ReconProgress &p) {
-            QMetaObject::invokeMethod(self, [self, p]() { if (self) self->updateStatusTelemetry(p); }, Qt::QueuedConnection);
+    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, expOpts, profile, overrides, cancel]() mutable {
+        auto cb = [alive, self](const recon::ReconProgress &p) {
+            postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
-        helical::ReconBatchResult res;
-        bool airUpdated = false;
-        QString airErr;
-        if (!helical::ensureAirField(info, params, &airCache, &airErr, &airUpdated)) {
-            res.errorText = airErr;
+        recon::ReconBatchResult res;
+        bool dfUpdated = false;
+        QString dfErr;
+        if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+            res.errorText = dfErr;
         } else {
-            res = helical::reconstructVolumeBatch(info, params, roi, airCache.pixels, expOpts, profile, overrides, cancel.get(), cb);
+            auto be = recon::createReconBackend(geom.modality, expOpts.backend);
+            res = be->reconstructVolumeBatch(info, geom, roi, dfCache.darkPixels, dfCache.airPixels,
+                                             expOpts, profile, overrides, cancel.get(), cb);
         }
-        QMetaObject::invokeMethod(
-            self,
-            [self, res = std::move(res), airCache = std::move(airCache), airUpdated]() mutable {
-                if (!self) return;
-                if (airUpdated) {
-                    self->airCache_ = std::move(airCache);
-                    self->airSummaryLabel_->setText(self->airCache_.summary);
+        postToStudioUi(alive, self, [res = std::move(res), dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+                if (dfUpdated) {
+                    dlg->darkFlatCache_ = std::move(dfCache);
+                    dlg->airSummaryLabel_->setText(dlg->darkFlatCache_.summary);
                 }
-                if (self->hooks_.finishTask && self->activeShellTaskId_ > 0) {
-                    self->hooks_.finishTask(self->activeShellTaskId_);
-                    self->activeShellTaskId_ = 0;
+                if (dlg->hooks_.finishTask && dlg->activeShellTaskId_ > 0) {
+                    dlg->hooks_.finishTask(dlg->activeShellTaskId_);
+                    dlg->activeShellTaskId_ = 0;
                 }
-                self->progressBar_->setValue(res.ok ? 100 : 0);
+                dlg->progressBar_->setValue(res.ok ? 100 : 0);
                 if (res.ok) {
-                    self->telemetryLabel_->setText(
+                    dlg->telemetryLabel_->setText(
                         ct::i18n::tr("Exported %1 slices (%2 skipped) in %3 min · Window [%4, %5]")
                             .arg(res.slicesWritten).arg(res.slicesSkipped)
                             .arg(res.elapsedSec / 60.0, 0, 'f', 1)
                             .arg(res.usedFloatMin, 0, 'f', 5)
                             .arg(res.usedFloatMax, 0, 'f', 5));
-                    self->setBusyState(false, ct::i18n::tr("Completed"));
+                    dlg->setBusyState(false, ct::i18n::tr("Completed"));
                 } else if (res.canceled) {
-                    self->telemetryLabel_->setText(ct::i18n::tr("Export canceled (%1 slices already saved; resumable)")
+                    dlg->telemetryLabel_->setText(ct::i18n::tr("Export canceled (%1 slices already saved; resumable)")
                                                        .arg(res.slicesWritten + res.slicesSkipped));
-                    self->setBusyState(false, ct::i18n::tr("Canceled"));
+                    dlg->setBusyState(false, ct::i18n::tr("Canceled"));
                 } else {
-                    self->telemetryLabel_->setText(res.errorText);
-                    self->setBusyState(false, ct::i18n::tr("Export Failed"));
-                    ui::setPropertyIfChanged(self->statusLed_, "status", QStringLiteral("fault"));
+                    dlg->telemetryLabel_->setText(res.errorText);
+                    dlg->setBusyState(false, ct::i18n::tr("Export Failed"));
+                    ui::setPropertyIfChanged(dlg->statusLed_, "status", QStringLiteral("fault"));
                 }
-            },
-            Qt::QueuedConnection);
+        });
     });
 }
 
@@ -451,7 +494,7 @@ void HelicalReconStudioDialog::showCorCandidateInCanvas(int index, bool preserve
         return;
     }
 
-    helical::ReconSliceResult sr;
+    recon::ReconSliceResult sr;
     sr.ok = true;
     sr.width = cand.sliceWidth;
     sr.height = cand.sliceHeight;
@@ -464,12 +507,13 @@ void HelicalReconStudioDialog::showCorCandidateInCanvas(int index, bool preserve
     const std::size_t n = sr.pixels.size();
     const std::size_t step = std::max<std::size_t>(1, n / 32768);
     sample.reserve(n / step + 1);
-    float mn = sr.pixels[0], mx = sr.pixels[0];
+    float mn = 0.0f, mx = 0.0f;
+    bool hasFinite = false;
     for (std::size_t i = 0; i < n; i += step) {
         const float v = sr.pixels[i];
         if (std::isfinite(v)) {
-            mn = std::min(mn, v);
-            mx = std::max(mx, v);
+            if (!hasFinite) { mn = mx = v; hasFinite = true; }
+            else { mn = std::min(mn, v); mx = std::max(mx, v); }
             sample.push_back(v);
         }
     }

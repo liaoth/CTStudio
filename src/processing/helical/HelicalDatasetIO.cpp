@@ -1,4 +1,5 @@
 #include "processing/helical/HelicalDatasetIO.h"
+#include "processing/helical/HelicalRawIO.h"
 
 #include "io/CtImageCodec.h"
 
@@ -304,24 +305,13 @@ bool fit2DPlaneToPureAirRows(const std::vector<float> &avgFrame,
 
 } // namespace
 
-DatasetScanInfo scanProjectionDataset(const QString &directory) {
+DatasetScanInfo scanProjectionDataset(const QString &directory, bool forceRawBinary) {
     DatasetScanInfo info;
     info.directory = directory;
     QDir dir(directory);
     if (!dir.exists()) {
         info.errorText = QStringLiteral("Directory does not exist: %1").arg(directory);
         return info;
-    }
-
-    const QStringList allFiles = dir.entryList(QDir::Files | QDir::Readable, QDir::NoSort);
-    QStringList rvcts, tiffs;
-    for (const QString &fn : allFiles) {
-        const QString lower = fn.toLower();
-        if (lower.endsWith(QStringLiteral(".rvct"))) {
-            rvcts.append(dir.filePath(fn));
-        } else if (lower.endsWith(QStringLiteral(".tif")) || lower.endsWith(QStringLiteral(".tiff"))) {
-            tiffs.append(dir.filePath(fn));
-        }
     }
 
     QCollator collator;
@@ -332,17 +322,46 @@ DatasetScanInfo scanProjectionDataset(const QString &directory) {
         });
     };
 
-    if (!rvcts.isEmpty()) {
-        natSort(rvcts);
-        info.format = ProjectionFormat::RvctFloat32;
-        info.framePaths = std::move(rvcts);
-    } else if (!tiffs.isEmpty()) {
-        natSort(tiffs);
-        info.format = ProjectionFormat::TiffUInt16;
-        info.framePaths = std::move(tiffs);
+    if (forceRawBinary) {
+        QStringList raws = discoverRawFrameFiles(directory, true);
+        if (raws.isEmpty()) {
+            info.errorText = QStringLiteral("No binary projection files found in %1").arg(directory);
+            return info;
+        }
+        info.format = ProjectionFormat::RawBinary;
+        info.framePaths = std::move(raws);
+        info.detectedParams.forceRawBinary = true;
+        info.metadataSourceSummary = QStringLiteral("RAW binary sequence (%1 files)").arg(info.framePaths.size());
     } else {
-        info.errorText = QStringLiteral("No .rvct or .tif/.tiff projection files found in %1").arg(directory);
-        return info;
+        const QStringList allFiles = dir.entryList(QDir::Files | QDir::Readable, QDir::NoSort);
+        QStringList rvcts, tiffs;
+        for (const QString &fn : allFiles) {
+            const QString lower = fn.toLower();
+            if (lower.endsWith(QStringLiteral(".rvct"))) {
+                rvcts.append(dir.filePath(fn));
+            } else if (lower.endsWith(QStringLiteral(".tif")) || lower.endsWith(QStringLiteral(".tiff"))) {
+                tiffs.append(dir.filePath(fn));
+            }
+        }
+        if (!rvcts.isEmpty()) {
+            natSort(rvcts);
+            info.format = ProjectionFormat::RvctFloat32;
+            info.framePaths = std::move(rvcts);
+        } else if (!tiffs.isEmpty()) {
+            natSort(tiffs);
+            info.format = ProjectionFormat::TiffUInt16;
+            info.framePaths = std::move(tiffs);
+        } else {
+            QStringList raws = discoverRawFrameFiles(directory, false);
+            if (!raws.isEmpty()) {
+                info.format = ProjectionFormat::RawBinary;
+                info.framePaths = std::move(raws);
+                info.metadataSourceSummary = QStringLiteral("RAW binary sequence (%1 files)").arg(info.framePaths.size());
+            } else {
+                info.errorText = QStringLiteral("No .rvct, .tif/.tiff, or raw binary projection files found in %1").arg(directory);
+                return info;
+            }
+        }
     }
 
     auto &p = info.detectedParams;
@@ -350,8 +369,10 @@ DatasetScanInfo scanProjectionDataset(const QString &directory) {
 
     // 1. Try .rvct binary header first
     if (info.format == ProjectionFormat::RvctFloat32) {
-        parseRvctHeaderFile(info.framePaths.first(), &p, &info.metadataSourceSummary);
-    } else {
+        if (parseRvctHeaderFile(info.framePaths.first(), &p, &info.metadataSourceSummary)) {
+            info.hasMetadataFile = true;
+        }
+    } else if (info.format == ProjectionFormat::TiffUInt16 || info.format == ProjectionFormat::TiffFloat32) {
         // Probe first TIFF for dimensions & pixel type
         io::LoadedCtImage probe;
         QString loadErr;
@@ -376,20 +397,20 @@ DatasetScanInfo scanProjectionDataset(const QString &directory) {
     const QString iniParent = QDir(dir.filePath(QStringLiteral(".."))).filePath(QStringLiteral("header.ini"));
     const QString iniGrand = QDir(dir.filePath(QStringLiteral("../.."))).filePath(QStringLiteral("header.ini"));
     if (QFileInfo::exists(iniLocal)) {
-        parseHeaderIni(iniLocal, &p, &info.metadataSourceSummary);
+        info.hasMetadataFile |= parseHeaderIni(iniLocal, &p, &info.metadataSourceSummary);
     } else if (QFileInfo::exists(iniParent)) {
-        parseHeaderIni(iniParent, &p, &info.metadataSourceSummary);
+        info.hasMetadataFile |= parseHeaderIni(iniParent, &p, &info.metadataSourceSummary);
     } else if (QFileInfo::exists(iniGrand)) {
-        parseHeaderIni(iniGrand, &p, &info.metadataSourceSummary);
+        info.hasMetadataFile |= parseHeaderIni(iniGrand, &p, &info.metadataSourceSummary);
     }
 
     // 3. Check geometry.json in dir or parent
     const QString geomLocal = dir.filePath(QStringLiteral("geometry.json"));
     const QString geomParent = QDir(dir.filePath(QStringLiteral(".."))).filePath(QStringLiteral("geometry.json"));
     if (QFileInfo::exists(geomLocal)) {
-        parseGeometryJson(geomLocal, &p, &info.metadataSourceSummary);
+        info.hasMetadataFile |= parseGeometryJson(geomLocal, &p, &info.metadataSourceSummary);
     } else if (QFileInfo::exists(geomParent)) {
-        parseGeometryJson(geomParent, &p, &info.metadataSourceSummary);
+        info.hasMetadataFile |= parseGeometryJson(geomParent, &p, &info.metadataSourceSummary);
     }
 
     // 4. Check report.json (linear uint16 mapping)
@@ -442,33 +463,15 @@ bool loadProjectionFloat32(const DatasetScanInfo &info,
     const std::size_t expectedCount =
         static_cast<std::size_t>(params.detRows) * static_cast<std::size_t>(params.detCols);
 
-    if (info.format == ProjectionFormat::RvctFloat32 || info.format == ProjectionFormat::RawBinary) {
-        QFile f(path);
-        if (!f.open(QIODevice::ReadOnly)) {
-            if (error) *error = QStringLiteral("Failed to open %1").arg(path);
-            return false;
-        }
-        const qint64 headerSkip =
-            (info.format == ProjectionFormat::RvctFloat32) ? 256 : params.rawHeaderBytes;
-        if (!f.seek(headerSkip)) {
-            if (error) *error = QStringLiteral("Seek failed in %1").arg(path);
-            return false;
-        }
-        outPixels->resize(expectedCount);
-        const qint64 needBytes = static_cast<qint64>(expectedCount * sizeof(float));
-        if (f.read(reinterpret_cast<char *>(outPixels->data()), needBytes) != needBytes) {
-            if (error) *error = QStringLiteral("Truncated payload in %1").arg(path);
-            return false;
-        }
-        if (info.format == ProjectionFormat::RawBinary && params.rawBigEndian) {
-            for (float &v : *outPixels) {
-                std::uint32_t u = 0;
-                std::memcpy(&u, &v, 4);
-                u = qFromBigEndian<quint32>(u);
-                std::memcpy(&v, &u, 4);
-            }
-        }
-        return true;
+    if (params.forceRawBinary || info.format == ProjectionFormat::RawBinary) {
+        return readRawProjectionFrameFloat32(path, params.detRows, params.detCols,
+                                             params.rawHeaderBytes, params.rawPixelType,
+                                             params.rawBigEndian, outPixels, error);
+    }
+    if (info.format == ProjectionFormat::RvctFloat32) {
+        return readRawProjectionFrameFloat32(path, params.detRows, params.detCols,
+                                             256, RawProjectionPixelType::Float32,
+                                             false, outPixels, error);
     }
 
     // TIFF path via CTStudio's fast native codec
@@ -548,22 +551,24 @@ bool estimateAirField(const DatasetScanInfo &info,
     }
 
     if (params.airMode == AirFieldMode::ExternalFile) {
-        io::LoadedCtImage loaded;
-        QString err;
-        if (!io::loadCtImageFile(params.airExternalPath, &loaded, &err, -1,
-                                 io::ImageDecodeOptions::forBatch()) ||
-            !loaded.native || !loaded.native->hasPixelData() ||
-            loaded.native->width != params.detCols || loaded.native->height != params.detRows) {
-            if (error) *error = QStringLiteral("External flat-field load failed: %1").arg(err);
+        const QString lo = params.airExternalPath.toLower();
+        DatasetScanInfo tmpInfo;
+        tmpInfo.valid = true;
+        tmpInfo.framePaths = {params.airExternalPath};
+        if (params.forceRawBinary || isKnownRawProjectionExtension(lo)) {
+            tmpInfo.format = ProjectionFormat::RawBinary;
+        } else if (lo.endsWith(QStringLiteral(".rvct"))) {
+            tmpInfo.format = ProjectionFormat::RvctFloat32;
+        } else {
+            tmpInfo.format = ProjectionFormat::TiffUInt16;
+        }
+        if (!loadProjectionFloat32(tmpInfo, params, 0, outAirPlane, error)) {
+            if (error && !error->startsWith(QStringLiteral("External flat-field"))) {
+                *error = QStringLiteral("External flat-field load failed: %1").arg(*error);
+            }
             return false;
         }
-        outAirPlane->resize(count);
-        for (int r = 0; r < params.detRows; ++r) {
-            float *dst = outAirPlane->data() + static_cast<std::size_t>(r) * params.detCols;
-            for (int c = 0; c < params.detCols; ++c) {
-                dst[c] = static_cast<float>(std::max(1.0, loaded.native->value(c, r)));
-            }
-        }
+        for (float &v : *outAirPlane) v = std::max(1.0f, v);
         if (summaryOut) *summaryOut = QStringLiteral("External file: %1").arg(QFileInfo(params.airExternalPath).fileName());
         return true;
     }

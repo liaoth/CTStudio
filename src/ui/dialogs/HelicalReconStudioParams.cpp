@@ -1,14 +1,14 @@
 #include "ui/dialogs/HelicalReconStudioInternal.h"
 
 #include "i18n/TranslatorLoader.h"
-#include "processing/helical/HelicalScheduler.h"
+#include "processing/helical/HelicalRawIO.h"
+#include "processing/recon/ReconScheduler.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
 
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QScrollArea>
-#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -81,13 +81,13 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     paramTabs_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
 
     // -------------------------------------------------------------------------
-    // Tab 1: Data & Geometry (all parameters manually editable)
+    // Tab 1: Data & Geometry (shared + modality-specific sections)
     // -------------------------------------------------------------------------
     QFormLayout *fGeom = addScrollFormTab(paramTabs_, ct::i18n::tr("Geometry"));
 
     inputDirEdit_ = new QLineEdit;
     inputDirEdit_->setObjectName(QStringLiteral("HelicalInputDirEdit"));
-    inputDirEdit_->setPlaceholderText(ct::i18n::tr("Select projection folder (.rvct / .tif / raw)..."));
+    inputDirEdit_->setPlaceholderText(ct::i18n::tr("Select projection folder (.rvct / .tif / raw / CTStudio)..."));
     auto *browseInBtn = new QPushButton(ct::i18n::tr("Browse"));
     browseInBtn->setAutoDefault(false);
     IconManager::instance().bind(browseInBtn, QStringLiteral("folder_open"), 16);
@@ -103,16 +103,13 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     fGeom->addRow(ct::i18n::tr("Detected Meta"), datasetSummaryLabel_);
     fGeom->addRow(ui::createDividerLine(paramTabs_));
 
-    sodSpin_ = makeDblSpin(1.0, 5000.0, 237.9147, 4, 0.5, QStringLiteral(" mm"));
-    sddSpin_ = makeDblSpin(2.0, 10000.0, 907.2879, 4, 0.5, QStringLiteral(" mm"));
+    sodSpin_ = makeDblSpin(1.0, 5000.0, 500.0, 4, 0.5, QStringLiteral(" mm"));
+    sddSpin_ = makeDblSpin(2.0, 10000.0, 1000.0, 4, 0.5, QStringLiteral(" mm"));
     pixelSizeSpin_ = makeDblSpin(0.001, 10.0, 0.139, 5, 0.001, QStringLiteral(" mm"));
-    voxelSizeSpin_ = makeDblSpin(0.0005, 10.0, 0.0364495, 7, 0.0005, QStringLiteral(" mm"));
-    pitchSpin_ = makeDblSpin(0.1, 2000.0, 85.0, 3, 0.5, QStringLiteral(" mm/rev"));
-    turnsSpin_ = makeDblSpin(0.5, 200.0, 5.0, 3, 0.5, QStringLiteral(" rev"));
-    projsPerTurnSpin_ = makeIntSpin(16, 20000, 1440);
-    totalFramesSpin_ = makeIntSpin(16, 200000, 7200);
-    detRowsSpin_ = makeIntSpin(16, 16384, 3031, QStringLiteral(" px"));
-    detColsSpin_ = makeIntSpin(16, 16384, 2023, QStringLiteral(" px"));
+    voxelSizeSpin_ = makeDblSpin(0.0005, 10.0, 0.0695, 7, 0.0005, QStringLiteral(" mm"));
+    totalFramesSpin_ = makeIntSpin(16, 200000, 1440);
+    detRowsSpin_ = makeIntSpin(16, 16384, 2120, QStringLiteral(" px"));
+    detColsSpin_ = makeIntSpin(16, 16384, 3022, QStringLiteral(" px"));
 
     auto *autoVoxBtn = new QPushButton(ct::i18n::tr("Auto"));
     autoVoxBtn->setAutoDefault(false);
@@ -129,44 +126,76 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     voxRow->addWidget(autoVoxBtn);
 
     rotDirCombo_ = makeSafeCombo();
-    rotDirCombo_->addItem(ct::i18n::tr("Clockwise (CW)"), static_cast<int>(helical::RotationDirection::Clockwise));
-    rotDirCombo_->addItem(ct::i18n::tr("Counter-Clockwise (CCW)"), static_cast<int>(helical::RotationDirection::CounterClockwise));
-
-    helicalDirCombo_ = makeSafeCombo();
-    helicalDirCombo_->addItem(ct::i18n::tr("Upward (+Z)"), static_cast<int>(helical::HelicalDirection::Upward));
-    helicalDirCombo_->addItem(ct::i18n::tr("Downward (-Z)"), static_cast<int>(helical::HelicalDirection::Downward));
+    rotDirCombo_->addItem(ct::i18n::tr("Clockwise (CW)"), static_cast<int>(recon::RotationDirection::Clockwise));
+    rotDirCombo_->addItem(ct::i18n::tr("Counter-Clockwise (CCW)"),
+                          static_cast<int>(recon::RotationDirection::CounterClockwise));
 
     vFlipCheck_ = new QCheckBox(ct::i18n::tr("Vertical Flip (Row 0 = +Z Top)"));
     vFlipCheck_->setChecked(true);
-
-    rebinRowsSpin_ = makeIntSpin(128, 4096, 1024);
-    tdSmoothSpin_ = makeDblSpin(0.001, 0.2, 0.015, 4, 0.005);
-    rawHeaderBytesSpin_ = makeIntSpin(0, 65536, 256, QStringLiteral(" B"));
+    rawForceBinaryCheck_ = new QCheckBox(ct::i18n::tr("Force RAW Binary Read"));
+    rawHeaderBytesSpin_ = makeIntSpin(0, 1048576, 256, QStringLiteral(" B"));
+    rawPixelTypeCombo_ = makeSafeCombo();
+    rawPixelTypeCombo_->addItem(QStringLiteral("UInt8 (8-bit)"), static_cast<int>(recon::RawProjectionPixelType::UInt8));
+    rawPixelTypeCombo_->addItem(QStringLiteral("UInt16 (16-bit)"), static_cast<int>(recon::RawProjectionPixelType::UInt16));
+    rawPixelTypeCombo_->addItem(QStringLiteral("Int16 (16-bit signed)"), static_cast<int>(recon::RawProjectionPixelType::Int16));
+    rawPixelTypeCombo_->addItem(QStringLiteral("UInt32 (32-bit)"), static_cast<int>(recon::RawProjectionPixelType::UInt32));
+    rawPixelTypeCombo_->addItem(QStringLiteral("Int32 (32-bit signed)"), static_cast<int>(recon::RawProjectionPixelType::Int32));
+    rawPixelTypeCombo_->addItem(QStringLiteral("Float32 (32-bit float)"), static_cast<int>(recon::RawProjectionPixelType::Float32));
+    rawPixelTypeCombo_->setCurrentIndex(rawPixelTypeCombo_->findData(static_cast<int>(recon::RawProjectionPixelType::Float32)));
     rawBigEndianCheck_ = new QCheckBox(ct::i18n::tr("Raw Big-Endian"));
+    rawSizeValidationLabel_ = makeNoteLabel(QString());
 
     fGeom->addRow(ct::i18n::tr("SOD"), sodSpin_);
     fGeom->addRow(ct::i18n::tr("SDD"), sddSpin_);
     fGeom->addRow(ct::i18n::tr("Detector Pixel Size"), pixelSizeSpin_);
     fGeom->addRow(ct::i18n::tr("Voxel Size"), voxRow);
-    fGeom->addRow(ct::i18n::tr("Helical Pitch"), pitchSpin_);
-    fGeom->addRow(ct::i18n::tr("Turns"), turnsSpin_);
-    fGeom->addRow(ct::i18n::tr("Projections / Turn"), projsPerTurnSpin_);
     fGeom->addRow(ct::i18n::tr("Total Frames"), totalFramesSpin_);
     fGeom->addRow(ct::i18n::tr("Detector Rows (H)"), detRowsSpin_);
     fGeom->addRow(ct::i18n::tr("Detector Cols (W)"), detColsSpin_);
     fGeom->addRow(ct::i18n::tr("Rotation Direction"), rotDirCombo_);
-    fGeom->addRow(ct::i18n::tr("Helical Direction"), helicalDirCombo_);
     fGeom->addRow(vFlipCheck_);
     fGeom->addRow(ui::createDividerLine(paramTabs_));
-    fGeom->addRow(ct::i18n::tr("Katsevich Rebin Rows"), rebinRowsSpin_);
-    fGeom->addRow(ct::i18n::tr("Tam-Danielsson Smooth"), tdSmoothSpin_);
+
+    // CBCT-specific geometry section (ReconStudioCbctParams.cpp)
+    buildCbctGeometrySection(fGeom);
+
+    // Helical-specific geometry section
+    helicalGeomPanel_ = new QWidget(paramTabs_);
+    auto *hf = new QFormLayout(helicalGeomPanel_);
+    hf->setContentsMargins(0, 0, 0, 0);
+    hf->setVerticalSpacing(7);
+    hf->setHorizontalSpacing(10);
+    hf->setRowWrapPolicy(QFormLayout::DontWrapRows);
+    hf->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+
+    pitchSpin_ = makeDblSpin(0.0, 2000.0, 85.0, 3, 0.5, QStringLiteral(" mm/rev"));
+    turnsSpin_ = makeDblSpin(0.5, 200.0, 5.0, 3, 0.5, QStringLiteral(" rev"));
+    projsPerTurnSpin_ = makeIntSpin(16, 20000, 1440);
+    helicalDirCombo_ = makeSafeCombo();
+    helicalDirCombo_->addItem(ct::i18n::tr("Upward (+Z)"), static_cast<int>(recon::HelicalDirection::Upward));
+    helicalDirCombo_->addItem(ct::i18n::tr("Downward (-Z)"), static_cast<int>(recon::HelicalDirection::Downward));
+    rebinRowsSpin_ = makeIntSpin(128, 4096, 1024);
+    tdSmoothSpin_ = makeDblSpin(0.001, 0.2, 0.008, 4, 0.002);
+
+    hf->addRow(ct::i18n::tr("Helical Pitch"), pitchSpin_);
+    hf->addRow(ct::i18n::tr("Turns"), turnsSpin_);
+    hf->addRow(ct::i18n::tr("Projections / Turn"), projsPerTurnSpin_);
+    hf->addRow(ct::i18n::tr("Helical Direction"), helicalDirCombo_);
+    hf->addRow(ct::i18n::tr("Katsevich Rebin Rows"), rebinRowsSpin_);
+    hf->addRow(ct::i18n::tr("Tam-Danielsson Smooth"), tdSmoothSpin_);
+    fGeom->addRow(helicalGeomPanel_);
+
+    fGeom->addRow(ui::createDividerLine(paramTabs_));
+    fGeom->addRow(rawForceBinaryCheck_);
+    fGeom->addRow(ct::i18n::tr("RAW Pixel Type"), rawPixelTypeCombo_);
     fGeom->addRow(ct::i18n::tr("RAW Header Offset"), rawHeaderBytesSpin_);
     fGeom->addRow(rawBigEndianCheck_);
+    fGeom->addRow(rawSizeValidationLabel_);
 
     // -------------------------------------------------------------------------
-    // Tab 2: Air Normalization & COR Calibration
+    // Tab 2: Dark / Air Normalization & COR Calibration
     // -------------------------------------------------------------------------
-    QFormLayout *fCor = addScrollFormTab(paramTabs_, ct::i18n::tr("Air / COR"));
+    QFormLayout *fCor = addScrollFormTab(paramTabs_, ct::i18n::tr("Dark / Air / COR"));
 
     corSpin_ = makeDblSpin(0.0, 16384.0, 1011.0, 2, 0.5, QStringLiteral(" px"));
     auto *corBox = new QVBoxLayout;
@@ -203,7 +232,6 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     corBinCombo_ = makeSafeCombo();
     corBinCombo_->addItem(ct::i18n::tr("2x Fast Sweep (Recommended)"), 2);
     corBinCombo_->addItem(ct::i18n::tr("1x Full-Resolution Sweep"), 1);
-
     corResultLabel_ = makeNoteLabel(ct::i18n::tr("Enter COR manually or run One-Click COR."));
 
     fCor->addRow(corUseProjInitCheck_);
@@ -215,16 +243,18 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     fCor->addRow(ct::i18n::tr("Calibration Status"), corResultLabel_);
     fCor->addRow(ui::createDividerLine(paramTabs_));
 
+    buildDarkFieldSection(fCor);
+
     airModeCombo_ = makeSafeCombo();
-    airModeCombo_->addItem(ct::i18n::tr("Auto Pure-Air 2D Plane"), static_cast<int>(helical::AirFieldMode::AutoPureAirPlane));
-    airModeCombo_->addItem(ct::i18n::tr("Custom Frame Range"), static_cast<int>(helical::AirFieldMode::CustomFrameRange));
-    airModeCombo_->addItem(ct::i18n::tr("External Flat-Field File"), static_cast<int>(helical::AirFieldMode::ExternalFile));
-    airModeCombo_->addItem(ct::i18n::tr("Fixed Scalar I0"), static_cast<int>(helical::AirFieldMode::FixedScalar));
+    airModeCombo_->addItem(ct::i18n::tr("Auto Pure-Air 2D Plane"), static_cast<int>(recon::AirFieldMode::AutoPureAirPlane));
+    airModeCombo_->addItem(ct::i18n::tr("Custom Frame Range"), static_cast<int>(recon::AirFieldMode::CustomFrameRange));
+    airModeCombo_->addItem(ct::i18n::tr("External Flat-Field File"), static_cast<int>(recon::AirFieldMode::ExternalFile));
+    airModeCombo_->addItem(ct::i18n::tr("Fixed Scalar I0"), static_cast<int>(recon::AirFieldMode::FixedScalar));
     connect(airModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &HelicalReconStudioDialog::updateAirModeControlStates);
 
-    airStartSpin_ = makeIntSpin(0, 200000, 7195);
-    airEndSpin_ = makeIntSpin(0, 200000, 7199);
+    airStartSpin_ = makeIntSpin(0, 200000, 0);
+    airEndSpin_ = makeIntSpin(0, 200000, 4);
     auto *airRangeRow = new QHBoxLayout;
     airRangeRow->setContentsMargins(0, 0, 0, 0);
     airRangeRow->addWidget(airStartSpin_);
@@ -234,6 +264,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     airFileEdit_ = new QLineEdit;
     airBrowseBtn_ = new QPushButton(ct::i18n::tr("Browse"));
     airBrowseBtn_->setAutoDefault(false);
+    IconManager::instance().bind(airBrowseBtn_, QStringLiteral("folder_open"), 16);
     connect(airBrowseBtn_, &QPushButton::clicked, this, &HelicalReconStudioDialog::onBrowseAirFile);
     auto *airFileRow = new QHBoxLayout;
     airFileRow->setContentsMargins(0, 0, 0, 0);
@@ -255,7 +286,12 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     fCor->addRow(ct::i18n::tr("Air Status"), airSummaryLabel_);
 
     // -------------------------------------------------------------------------
-    // Tab 3: VG ROI & Full-Volume Export
+    // Tab 3: Artifact Correction (RAR / BHC / MAR reserved)
+    // -------------------------------------------------------------------------
+    buildArtifactsTab();
+
+    // -------------------------------------------------------------------------
+    // Tab 4: ROI & Full-Volume Export
     // -------------------------------------------------------------------------
     QFormLayout *fRoi = addScrollFormTab(paramTabs_, ct::i18n::tr("ROI / Export"));
 
@@ -263,9 +299,8 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     xMaxSpin_ = makeDblSpin(-500.0, 500.0, 34.0, 2, 1.0, QStringLiteral(" mm"));
     yMinSpin_ = makeDblSpin(-500.0, 500.0, -34.0, 2, 1.0, QStringLiteral(" mm"));
     yMaxSpin_ = makeDblSpin(-500.0, 500.0, 34.0, 2, 1.0, QStringLiteral(" mm"));
-    zMinSpin_ = makeDblSpin(-2000.0, 2000.0, -188.3, 2, 2.0, QStringLiteral(" mm"));
-    zMaxSpin_ = makeDblSpin(-2000.0, 2000.0, 189.6, 2, 2.0, QStringLiteral(" mm"));
-
+    zMinSpin_ = makeDblSpin(-2000.0, 2000.0, -34.0, 2, 2.0, QStringLiteral(" mm"));
+    zMaxSpin_ = makeDblSpin(-2000.0, 2000.0, 34.0, 2, 2.0, QStringLiteral(" mm"));
     for (auto *sp : {xMinSpin_, xMaxSpin_, yMinSpin_, yMaxSpin_, zMinSpin_, zMaxSpin_}) {
         sp->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         sp->setMinimumWidth(88);
@@ -286,9 +321,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     auto *resetRoiBtn = new QPushButton(ct::i18n::tr("Fit Safe Full FOV"));
     resetRoiBtn->setAutoDefault(false);
     connect(resetRoiBtn, &QPushButton::clicked, this, [this]() {
-        if (scanInfo_.valid) {
-            applyRoiToUi(scanInfo_.suggestedRoi);
-        }
+        if (scanInfo_.valid) applyRoiToUi(scanInfo_.suggestedRoi);
     });
     volumeDimsLabel_ = makeNoteLabel(QStringLiteral("—"));
     fRoi->addRow(ct::i18n::tr("Output Volume"), volumeDimsLabel_);
@@ -318,8 +351,8 @@ void HelicalReconStudioDialog::buildParameterTabs() {
 
     filePrefixEdit_ = new QLineEdit(QStringLiteral("slice_"));
     bitDepthCombo_ = makeSafeCombo();
-    bitDepthCombo_->addItem(ct::i18n::tr("16-bit Lossless TIFF (Recommended)"), static_cast<int>(helical::OutputBitDepth::UInt16));
-    bitDepthCombo_->addItem(ct::i18n::tr("32-bit Float TIFF"), static_cast<int>(helical::OutputBitDepth::Float32));
+    bitDepthCombo_->addItem(ct::i18n::tr("16-bit Lossless TIFF (Recommended)"), static_cast<int>(recon::OutputBitDepth::UInt16));
+    bitDepthCombo_->addItem(ct::i18n::tr("32-bit Float TIFF"), static_cast<int>(recon::OutputBitDepth::Float32));
     autoWindowCheck_ = new QCheckBox(ct::i18n::tr("Auto-Estimate Global 16-bit Window"));
     autoWindowCheck_->setChecked(true);
     floatMinSpin_ = makeDblSpin(-10.0, 10.0, 0.0, 5, 0.001);
@@ -349,22 +382,21 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     floatMaxSpin_->setEnabled(false);
 
     // -------------------------------------------------------------------------
-    // Tab 4: Dynamic Hardware Scheduler
+    // Tab 5: Dynamic Hardware Scheduler
     // -------------------------------------------------------------------------
     QFormLayout *fHw = addScrollFormTab(paramTabs_, ct::i18n::tr("Hardware Schedule"));
-
     hwDetectedLabel_ = makeNoteLabel(QStringLiteral("—"));
     fHw->addRow(ct::i18n::tr("Detected Hardware"), hwDetectedLabel_);
 
     hwProfileCombo_ = makeSafeCombo();
     hwProfileCombo_->addItem(ct::i18n::tr("Auto Maximize (Dynamic VRAM / RAM / Multi-Thread)"),
-                             static_cast<int>(helical::HardwareProfile::AutoMaximize));
+                             static_cast<int>(recon::HardwareProfile::AutoMaximize));
     hwProfileCombo_->addItem(ct::i18n::tr("Balanced (Desktop Headroom)"),
-                             static_cast<int>(helical::HardwareProfile::Balanced));
+                             static_cast<int>(recon::HardwareProfile::Balanced));
     hwProfileCombo_->addItem(ct::i18n::tr("Safe Low-VRAM"),
-                             static_cast<int>(helical::HardwareProfile::SafeLowVram));
+                             static_cast<int>(recon::HardwareProfile::SafeLowVram));
     hwProfileCombo_->addItem(ct::i18n::tr("CPU Only (Reference Fallback)"),
-                             static_cast<int>(helical::HardwareProfile::CpuOnly));
+                             static_cast<int>(recon::HardwareProfile::CpuOnly));
     fHw->addRow(ct::i18n::tr("Scheduling Profile"), hwProfileCombo_);
     fHw->addRow(ui::createDividerLine(paramTabs_));
 
@@ -397,9 +429,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     hwScheduleSummaryLabel_ = makeNoteLabel(QStringLiteral("—"));
     fHw->addRow(ct::i18n::tr("Active Plan"), hwScheduleSummaryLabel_);
 
-    // Wire live ROI & schedule updates
-    const auto roiSpins = {xMinSpin_, xMaxSpin_, yMinSpin_, yMaxSpin_, zMinSpin_, zMaxSpin_};
-    for (auto *sp : roiSpins) {
+    for (auto *sp : {xMinSpin_, xMaxSpin_, yMinSpin_, yMaxSpin_, zMinSpin_, zMaxSpin_}) {
         connect(sp, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this]() {
             if (syncingUi_) return;
             syncRoiToCanvases();
@@ -407,22 +437,29 @@ void HelicalReconStudioDialog::buildParameterTabs() {
         });
     }
     connect(previewZSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double z) {
-        if (syncingUi_) return;
-        syncPreviewZUi(z);
+        if (!syncingUi_) syncPreviewZUi(z);
     });
     connect(previewZSlider_, &QSlider::valueChanged, this, [this](int val) {
-        if (syncingUi_) return;
-        syncPreviewZUi(static_cast<double>(val) * 0.1);
+        if (!syncingUi_) syncPreviewZUi(static_cast<double>(val) * 0.1);
     });
-
     connect(corSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double cor) {
         if (front0Canvas_) front0Canvas_->setCurrentCorPx(cor);
         if (side90Canvas_) side90Canvas_->setCurrentCorPx(cor);
     });
+
     const auto schedChanged = [this]() { refreshScheduleSummary(); };
     connect(voxelSizeSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, schedChanged);
-    connect(detRowsSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, schedChanged);
-    connect(detColsSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, schedChanged);
+    connect(detRowsSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() {
+        refreshScheduleSummary();
+        updateRawSizeValidation();
+    });
+    connect(detColsSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() {
+        refreshScheduleSummary();
+        updateRawSizeValidation();
+    });
+    connect(rawHeaderBytesSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() { updateRawSizeValidation(); });
+    connect(rawPixelTypeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() { updateRawSizeValidation(); });
+    connect(rawForceBinaryCheck_, &QCheckBox::toggled, this, [this]() { updateRawSizeValidation(); });
     connect(hwProfileCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, schedChanged);
     connect(overrideSlabCheck_, &QCheckBox::toggled, this, schedChanged);
     connect(slabNzSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, schedChanged);
@@ -436,69 +473,168 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     updateAirModeControlStates();
 }
 
-helical::HelicalGeometryParams HelicalReconStudioDialog::readParamsFromUi() const {
-    helical::HelicalGeometryParams p;
-    p.sodMm = sodSpin_->value();
-    p.sddMm = sddSpin_->value();
-    p.pixelSizeMm = pixelSizeSpin_->value();
-    p.voxelSizeMm = voxelSizeSpin_->value();
-    p.pitchMmPerTurn = pitchSpin_->value();
-    p.turns = turnsSpin_->value();
-    p.projsPerTurn = projsPerTurnSpin_->value();
-    p.totalFrames = totalFramesSpin_->value();
-    p.detRows = detRowsSpin_->value();
-    p.detCols = detColsSpin_->value();
-    p.uCorPx = corSpin_->value();
-    p.rotationDir = static_cast<helical::RotationDirection>(rotDirCombo_->currentData().toInt());
-    p.helicalDir = static_cast<helical::HelicalDirection>(helicalDirCombo_->currentData().toInt());
-    p.verticalFlip = vFlipCheck_->isChecked();
-    p.rebinRows = rebinRowsSpin_->value();
-    p.tdSmooth = tdSmoothSpin_->value();
-    p.airMode = static_cast<helical::AirFieldMode>(airModeCombo_->currentData().toInt());
-    p.airFrameStart = airStartSpin_->value();
-    p.airFrameEnd = airEndSpin_->value();
-    p.airExternalPath = airFileEdit_->text().trimmed();
-    p.airFixedValue = airFixedSpin_->value();
-    p.perViewAirDriftNorm = airDriftCheck_->isChecked();
-    p.airBorderWidthPx = airBorderSpin_->value();
-    p.rawHeaderBytes = rawHeaderBytesSpin_->value();
-    p.rawBigEndian = rawBigEndianCheck_->isChecked();
-    return p;
+recon::ReconGeometry HelicalReconStudioDialog::readGeometryFromUi() const {
+    recon::ReconGeometry g;
+    g.modality = readModalityFromUi();
+    g.sodMm = sodSpin_->value();
+    g.sddMm = sddSpin_->value();
+    g.pixelWidthMm = pixelSizeSpin_->value();
+    g.pixelHeightMm = pixelSizeSpin_->value();
+    g.voxelWidthMm = voxelSizeSpin_->value();
+    g.voxelHeightMm = voxelSizeSpin_->value();
+    g.totalFrames = totalFramesSpin_->value();
+    g.detRows = detRowsSpin_->value();
+    g.detCols = detColsSpin_->value();
+    g.uCorPx = corSpin_->value();
+    g.vCenterPx = vCenterSpin_ ? vCenterSpin_->value() : (0.5 * std::max(1, g.detRows - 1));
+    g.detectorTiltDeg = detTiltSpin_ ? detTiltSpin_->value() : 0.0;
+    g.rotationDir = static_cast<recon::RotationDirection>(rotDirCombo_->currentData().toInt());
+    g.verticalFlip = vFlipCheck_->isChecked();
+    g.startAngleDeg = startAngleSpin_ ? startAngleSpin_->value() : 0.0;
+    g.angularSpanDeg = angularSpanSpin_ ? angularSpanSpin_->value() : 360.0;
+    g.anglesDeg = loadedAnglesDeg_;
+    if (shortScanCombo_) {
+        g.shortScanMode = static_cast<recon::ShortScanMode>(shortScanCombo_->currentData().toInt());
+    }
+    if (offsetScanCheck_) g.offsetScan = offsetScanCheck_->isChecked();
+    if (filterKernelCombo_) {
+        g.filterKernel = static_cast<recon::FdkFilterKernel>(filterKernelCombo_->currentData().toInt());
+    }
+    if (projectorModelCombo_) {
+        g.projectorModel = static_cast<recon::ProjectorModel>(projectorModelCombo_->currentData().toInt());
+    }
+
+    g.pitchMmPerTurn = pitchSpin_->value();
+    g.turns = turnsSpin_->value();
+    g.projsPerTurn = projsPerTurnSpin_->value();
+    g.helicalDir = static_cast<recon::HelicalDirection>(helicalDirCombo_->currentData().toInt());
+    g.rebinRows = rebinRowsSpin_->value();
+    g.tdSmooth = tdSmoothSpin_->value();
+
+    g.darkFlat.darkMode = darkModeCombo_
+                              ? static_cast<recon::DarkFieldMode>(darkModeCombo_->currentData().toInt())
+                              : recon::DarkFieldMode::None;
+    g.darkFlat.darkExternalPath = darkFileEdit_ ? darkFileEdit_->text().trimmed() : QString();
+    g.darkFlat.darkFixedValue = darkFixedSpin_ ? darkFixedSpin_->value() : 0.0;
+    g.darkFlat.airMode = static_cast<recon::AirFieldMode>(airModeCombo_->currentData().toInt());
+    g.darkFlat.airFrameStart = airStartSpin_->value();
+    g.darkFlat.airFrameEnd = airEndSpin_->value();
+    g.darkFlat.airExternalPath = airFileEdit_->text().trimmed();
+    g.darkFlat.airFixedValue = airFixedSpin_->value();
+    g.darkFlat.perViewAirDriftNorm = airDriftCheck_->isChecked();
+    g.darkFlat.airBorderWidthPx = airBorderSpin_->value();
+
+    if (ringEnableCheck_) {
+        g.artifacts.ring.enabled = ringEnableCheck_->isChecked();
+        g.artifacts.ring.method = static_cast<recon::RingRemovalMethod>(ringMethodCombo_->currentData().toInt());
+        g.artifacts.ring.strength = ringStrengthSpin_->value();
+        g.artifacts.ring.radiusPx = ringRadiusSpin_->value();
+    }
+    if (bhcEnableCheck_) {
+        g.artifacts.bhc.enabled = bhcEnableCheck_->isChecked();
+        g.artifacts.bhc.method = static_cast<recon::BeamHardeningMethod>(bhcMethodCombo_->currentData().toInt());
+        g.artifacts.bhc.polyCoeffs[0] = bhcC0Spin_->value();
+        g.artifacts.bhc.polyCoeffs[1] = bhcC1Spin_->value();
+        g.artifacts.bhc.polyCoeffs[2] = bhcC2Spin_->value();
+    }
+    if (marEnableCheck_) {
+        g.artifacts.mar.enabled = marEnableCheck_->isChecked();
+        g.artifacts.mar.method = static_cast<recon::MetalArtifactMethod>(marMethodCombo_->currentData().toInt());
+        g.artifacts.mar.metalThreshold = marThresholdSpin_->value();
+    }
+
+    g.rawHeaderBytes = rawHeaderBytesSpin_->value();
+    g.rawPixelType = rawPixelTypeCombo_
+                         ? static_cast<recon::RawProjectionPixelType>(rawPixelTypeCombo_->currentData().toInt())
+                         : recon::RawProjectionPixelType::Float32;
+    g.rawBigEndian = rawBigEndianCheck_->isChecked();
+    g.forceRawBinary = rawForceBinaryCheck_ && rawForceBinaryCheck_->isChecked();
+    return g;
 }
 
-void HelicalReconStudioDialog::applyParamsToUi(const helical::HelicalGeometryParams &p) {
+void HelicalReconStudioDialog::applyGeometryToUi(const recon::ReconGeometry &g) {
     syncingUi_ = true;
-    sodSpin_->setValue(p.sodMm);
-    sddSpin_->setValue(p.sddMm);
-    pixelSizeSpin_->setValue(p.pixelSizeMm);
-    voxelSizeSpin_->setValue(p.voxelSizeMm);
-    pitchSpin_->setValue(p.pitchMmPerTurn);
-    turnsSpin_->setValue(p.turns);
-    projsPerTurnSpin_->setValue(p.projsPerTurn);
-    totalFramesSpin_->setValue(p.totalFrames);
-    detRowsSpin_->setValue(p.detRows);
-    detColsSpin_->setValue(p.detCols);
-    corSpin_->setValue(p.uCorPx);
-    rotDirCombo_->setCurrentIndex(rotDirCombo_->findData(static_cast<int>(p.rotationDir)));
-    helicalDirCombo_->setCurrentIndex(helicalDirCombo_->findData(static_cast<int>(p.helicalDir)));
-    vFlipCheck_->setChecked(p.verticalFlip);
-    rebinRowsSpin_->setValue(p.rebinRows);
-    tdSmoothSpin_->setValue(p.tdSmooth);
-    airModeCombo_->setCurrentIndex(airModeCombo_->findData(static_cast<int>(p.airMode)));
-    airStartSpin_->setValue(p.airFrameStart);
-    airEndSpin_->setValue(p.airFrameEnd);
-    airFileEdit_->setText(p.airExternalPath);
-    airFixedSpin_->setValue(p.airFixedValue);
-    airDriftCheck_->setChecked(p.perViewAirDriftNorm);
-    airBorderSpin_->setValue(p.airBorderWidthPx);
-    rawHeaderBytesSpin_->setValue(p.rawHeaderBytes);
-    rawBigEndianCheck_->setChecked(p.rawBigEndian);
+    setModality(g.modality);
+    sodSpin_->setValue(g.sodMm);
+    sddSpin_->setValue(g.sddMm);
+    pixelSizeSpin_->setValue(g.pixelWidthMm);
+    voxelSizeSpin_->setValue(g.voxelWidthMm);
+    totalFramesSpin_->setValue(g.totalFrames);
+    detRowsSpin_->setValue(g.detRows);
+    detColsSpin_->setValue(g.detCols);
+    corSpin_->setValue(g.uCorPx);
+    if (vCenterSpin_) vCenterSpin_->setValue(g.vCenterPx);
+    if (detTiltSpin_) detTiltSpin_->setValue(g.detectorTiltDeg);
+    if (startAngleSpin_) startAngleSpin_->setValue(g.startAngleDeg);
+    if (angularSpanSpin_) angularSpanSpin_->setValue(g.angularSpanDeg);
+    loadedAnglesDeg_ = g.anglesDeg;
+    if (shortScanCombo_) {
+        shortScanCombo_->setCurrentIndex(shortScanCombo_->findData(static_cast<int>(g.shortScanMode)));
+    }
+    if (offsetScanCheck_) offsetScanCheck_->setChecked(g.offsetScan);
+    if (filterKernelCombo_) {
+        filterKernelCombo_->setCurrentIndex(filterKernelCombo_->findData(static_cast<int>(g.filterKernel)));
+    }
+    if (projectorModelCombo_) {
+        projectorModelCombo_->setCurrentIndex(projectorModelCombo_->findData(static_cast<int>(g.projectorModel)));
+    }
+    rotDirCombo_->setCurrentIndex(rotDirCombo_->findData(static_cast<int>(g.rotationDir)));
+    vFlipCheck_->setChecked(g.verticalFlip);
+    pitchSpin_->setValue(g.pitchMmPerTurn);
+    turnsSpin_->setValue(g.turns);
+    projsPerTurnSpin_->setValue(g.projsPerTurn);
+    helicalDirCombo_->setCurrentIndex(helicalDirCombo_->findData(static_cast<int>(g.helicalDir)));
+    rebinRowsSpin_->setValue(g.rebinRows);
+    tdSmoothSpin_->setValue(g.tdSmooth);
+
+    if (darkModeCombo_) {
+        darkModeCombo_->setCurrentIndex(darkModeCombo_->findData(static_cast<int>(g.darkFlat.darkMode)));
+    }
+    if (darkFileEdit_) darkFileEdit_->setText(g.darkFlat.darkExternalPath);
+    if (darkFixedSpin_) darkFixedSpin_->setValue(g.darkFlat.darkFixedValue);
+    airModeCombo_->setCurrentIndex(airModeCombo_->findData(static_cast<int>(g.darkFlat.airMode)));
+    airStartSpin_->setValue(g.darkFlat.airFrameStart);
+    airEndSpin_->setValue(g.darkFlat.airFrameEnd);
+    airFileEdit_->setText(g.darkFlat.airExternalPath);
+    airFixedSpin_->setValue(g.darkFlat.airFixedValue);
+    airDriftCheck_->setChecked(g.darkFlat.perViewAirDriftNorm);
+    airBorderSpin_->setValue(g.darkFlat.airBorderWidthPx);
+
+    if (ringEnableCheck_) {
+        ringEnableCheck_->setChecked(g.artifacts.ring.enabled);
+        ringMethodCombo_->setCurrentIndex(ringMethodCombo_->findData(static_cast<int>(g.artifacts.ring.method)));
+        ringStrengthSpin_->setValue(g.artifacts.ring.strength);
+        ringRadiusSpin_->setValue(g.artifacts.ring.radiusPx);
+    }
+    if (bhcEnableCheck_) {
+        bhcEnableCheck_->setChecked(g.artifacts.bhc.enabled);
+        bhcMethodCombo_->setCurrentIndex(bhcMethodCombo_->findData(static_cast<int>(g.artifacts.bhc.method)));
+        bhcC0Spin_->setValue(g.artifacts.bhc.polyCoeffs[0]);
+        bhcC1Spin_->setValue(g.artifacts.bhc.polyCoeffs[1]);
+        bhcC2Spin_->setValue(g.artifacts.bhc.polyCoeffs[2]);
+    }
+    if (marEnableCheck_) {
+        marEnableCheck_->setChecked(g.artifacts.mar.enabled);
+        marMethodCombo_->setCurrentIndex(marMethodCombo_->findData(static_cast<int>(g.artifacts.mar.method)));
+        marThresholdSpin_->setValue(g.artifacts.mar.metalThreshold);
+    }
+
+    rawHeaderBytesSpin_->setValue(g.rawHeaderBytes);
+    if (rawPixelTypeCombo_) {
+        rawPixelTypeCombo_->setCurrentIndex(rawPixelTypeCombo_->findData(static_cast<int>(g.rawPixelType)));
+    }
+    rawBigEndianCheck_->setChecked(g.rawBigEndian);
+    if (rawForceBinaryCheck_) rawForceBinaryCheck_->setChecked(g.forceRawBinary);
     syncingUi_ = false;
+    updateModalityControlStates();
+    updateDarkModeControlStates();
     updateAirModeControlStates();
+    updateArtifactControlStates();
+    updateRawSizeValidation();
 }
 
-helical::HelicalRoiBox HelicalReconStudioDialog::readRoiFromUi() const {
-    helical::HelicalRoiBox r;
+recon::ReconRoiBox HelicalReconStudioDialog::readRoiFromUi() const {
+    recon::ReconRoiBox r;
     r.xMinMm = std::min(xMinSpin_->value(), xMaxSpin_->value());
     r.xMaxMm = std::max(xMinSpin_->value(), xMaxSpin_->value());
     r.yMinMm = std::min(yMinSpin_->value(), yMaxSpin_->value());
@@ -508,7 +644,7 @@ helical::HelicalRoiBox HelicalReconStudioDialog::readRoiFromUi() const {
     return r;
 }
 
-void HelicalReconStudioDialog::applyRoiToUi(const helical::HelicalRoiBox &roi) {
+void HelicalReconStudioDialog::applyRoiToUi(const recon::ReconRoiBox &roi) {
     syncingUi_ = true;
     xMinSpin_->setValue(roi.xMinMm);
     xMaxSpin_->setValue(roi.xMaxMm);
@@ -526,26 +662,27 @@ void HelicalReconStudioDialog::applyRoiToUi(const helical::HelicalRoiBox &roi) {
     refreshScheduleSummary();
 }
 
-helical::HelicalExportOptions HelicalReconStudioDialog::readExportOptsFromUi() const {
-    helical::HelicalExportOptions o;
+recon::ReconExportOptions HelicalReconStudioDialog::readExportOptsFromUi() const {
+    recon::ReconExportOptions o;
     o.outputDir = outputDirEdit_->text().trimmed();
     o.filePrefix = filePrefixEdit_->text().trimmed();
     if (o.filePrefix.isEmpty()) o.filePrefix = QStringLiteral("slice_");
-    o.bitDepth = static_cast<helical::OutputBitDepth>(bitDepthCombo_->currentData().toInt());
+    o.bitDepth = static_cast<recon::OutputBitDepth>(bitDepthCombo_->currentData().toInt());
     o.autoEstimateWindow = autoWindowCheck_->isChecked();
     o.floatMin = static_cast<float>(floatMinSpin_->value());
     o.floatMax = static_cast<float>(floatMaxSpin_->value());
     o.skipExistingSlabs = skipExistingCheck_->isChecked();
     o.writeMetadataJson = writeMetaCheck_->isChecked();
+    o.backend = readBackendFromUi();
     return o;
 }
 
-helical::HardwareProfile HelicalReconStudioDialog::readHardwareProfile() const {
-    return static_cast<helical::HardwareProfile>(hwProfileCombo_->currentData().toInt());
+recon::HardwareProfile HelicalReconStudioDialog::readHardwareProfile() const {
+    return static_cast<recon::HardwareProfile>(hwProfileCombo_->currentData().toInt());
 }
 
-helical::HardwareOverrides HelicalReconStudioDialog::readHardwareOverrides() const {
-    helical::HardwareOverrides o;
+recon::HardwareOverrides HelicalReconStudioDialog::readHardwareOverrides() const {
+    recon::HardwareOverrides o;
     o.overrideSlabNz = overrideSlabCheck_->isChecked();
     o.slabNz = slabNzSpin_->value();
     o.overrideReaderThreads = overrideReaderCheck_->isChecked();
@@ -557,16 +694,33 @@ helical::HardwareOverrides HelicalReconStudioDialog::readHardwareOverrides() con
     return o;
 }
 
+void HelicalReconStudioDialog::updateRawSizeValidation() {
+    if (!rawSizeValidationLabel_) return;
+    const bool isRaw = (rawForceBinaryCheck_ && rawForceBinaryCheck_->isChecked()) ||
+                       (scanInfo_.valid && scanInfo_.format == recon::ProjectionFormat::RawBinary);
+    if (!isRaw || !scanInfo_.valid || scanInfo_.framePaths.isEmpty()) {
+        rawSizeValidationLabel_->setVisible(false);
+        return;
+    }
+    const auto pixType = rawPixelTypeCombo_
+                             ? static_cast<recon::RawProjectionPixelType>(rawPixelTypeCombo_->currentData().toInt())
+                             : recon::RawProjectionPixelType::Float32;
+    QString msg;
+    (void)helical::validateRawFrameFileSize(scanInfo_.framePaths.first(),
+                                            detRowsSpin_->value(), detColsSpin_->value(),
+                                            rawHeaderBytesSpin_->value(), pixType,
+                                            nullptr, nullptr, &msg);
+    rawSizeValidationLabel_->setText(msg);
+    rawSizeValidationLabel_->setVisible(true);
+}
+
 void HelicalReconStudioDialog::updateAirModeControlStates() {
-    const auto mode = static_cast<helical::AirFieldMode>(airModeCombo_->currentData().toInt());
-    const bool isRange = (mode == helical::AirFieldMode::CustomFrameRange);
-    const bool isExt = (mode == helical::AirFieldMode::ExternalFile);
-    const bool isFixed = (mode == helical::AirFieldMode::FixedScalar);
-    airStartSpin_->setEnabled(isRange);
-    airEndSpin_->setEnabled(isRange);
-    airFileEdit_->setEnabled(isExt);
-    airBrowseBtn_->setEnabled(isExt);
-    airFixedSpin_->setEnabled(isFixed);
+    const auto mode = static_cast<recon::AirFieldMode>(airModeCombo_->currentData().toInt());
+    airStartSpin_->setEnabled(mode == recon::AirFieldMode::CustomFrameRange);
+    airEndSpin_->setEnabled(mode == recon::AirFieldMode::CustomFrameRange);
+    airFileEdit_->setEnabled(mode == recon::AirFieldMode::ExternalFile);
+    airBrowseBtn_->setEnabled(mode == recon::AirFieldMode::ExternalFile);
+    airFixedSpin_->setEnabled(mode == recon::AirFieldMode::FixedScalar);
 }
 
 void HelicalReconStudioDialog::syncRoiToCanvases() {
@@ -586,11 +740,11 @@ void HelicalReconStudioDialog::syncPreviewZUi(double zMm) {
 }
 
 void HelicalReconStudioDialog::refreshScheduleSummary() {
-    const auto p = readParamsFromUi();
+    const auto g = readGeometryFromUi();
     const auto roi = readRoiFromUi();
-    const int nx = roi.nx(p.voxelSizeMm);
-    const int ny = roi.ny(p.voxelSizeMm);
-    const int nz = roi.nz(p.voxelSizeMm);
+    const int nx = roi.nx(g.voxelWidthMm);
+    const int ny = roi.ny(g.voxelWidthMm);
+    const int nz = roi.nz(g.voxelHeightMm);
     const double estGb16 = static_cast<double>(nx) * ny * nz * 2.0 / (1024.0 * 1024.0 * 1024.0);
     volumeDimsLabel_->setText(
         ct::i18n::tr("%1 × %2 × %3 voxels (%4 × %5 × %6 mm · ~%7 GB 16-bit)")
@@ -600,17 +754,10 @@ void HelicalReconStudioDialog::refreshScheduleSummary() {
             .arg(roi.depthMm(), 0, 'f', 1)
             .arg(estGb16, 0, 'f', 2));
 
-    const auto expOpts = readExportOptsFromUi();
-    const auto sched = helical::computeHardwareSchedule(
-        hwCaps_, p, roi, readHardwareProfile(), readHardwareOverrides(), expOpts.bitDepth);
-    hwScheduleSummaryLabel_->setText(
-        sched.memoryInsufficient && !sched.memoryWarning.isEmpty()
-            ? (sched.summaryText + QStringLiteral("\n") + sched.memoryWarning)
-            : sched.summaryText);
-    if (!overrideSlabCheck_->isChecked()) slabNzSpin_->setValue(sched.slabNz);
-    if (!overrideReaderCheck_->isChecked()) readerThreadsSpin_->setValue(sched.ioReaderThreads);
-    if (!overrideWriterCheck_->isChecked()) writerThreadsSpin_->setValue(sched.tiffWriterThreads);
-    if (!overrideCpuCheck_->isChecked()) cpuThreadsSpin_->setValue(sched.cpuWorkerThreads);
+    const auto exp = readExportOptsFromUi();
+    const auto sched = recon::computeUnifiedHardwareSchedule(
+        hwCaps_, g, roi, readHardwareProfile(), readHardwareOverrides(), exp.bitDepth, exp.backend);
+    hwScheduleSummaryLabel_->setText(sched.memoryInsufficient ? sched.memoryWarning : sched.summaryText);
 }
 
 } // namespace ct::detail

@@ -250,3 +250,18 @@ SettingsStore::remove(moduleId, key) 按原有键段校验删除单项。filterD
 
 - RunStore::createRun 在初始清单和首对分块文件全部就绪后才接管目录租约。失败时关闭已打开的文件并清除实例路径，磁盘清单和临时文件留给恢复流程。已有活动运行时拒绝重复创建。injectCreateFailureForTest 仅供离线测试，在初始化阶段一次性模拟清单或首个索引打开失败。
 - Varex 的故障状态变化、错误事件与快照在同一个锁范围内发布，维持原有事件顺序和队列容量。校准结束后应先确认设备结束校准，再同步维护租约并检查系统状态。
+
+## 统一 CT 重建架构与 LLNL/LEAP CBCT 闭环（2026-12-25，`feat/unified-leap-cbct-recon`）
+
+- **CMake 与 LEAP 隔离集成**：新增 `cmake/LeapIntegration.cmake`（`FetchContent` 锁定 `63c954454415f4e4d5f0a7b2fb8c63700c52f842`，支持 `FETCHCONTENT_SOURCE_DIR_LEAP` 与 `LEAP_GPU=NVIDIA|None` 自动/手动选择），以静态库 `ct_leap_core` 封装纯 C++/CUDA 核心并仅向无 Widget 静态库 `ct_recon` `PRIVATE` 暴露，严禁业务层或 UI 直接 `#include` LEAP 头文件；同步在 `cmake/CopyRuntimeDlls.cmake` 与 `CMakeLists.txt` 补齐 `cublas64_*.dll` / `cublasLt64_*.dll` 及 LEAP `LICENSE`/`NOTICE` 打包。
+- **统一无 Widget 领域与后端契约（`src/processing/recon/`）**：
+  - `ReconTypes.h`：定义 `ReconModality`（`ConeBeam`/`Helical`/`FanBeam`/`Laminography`）、`ReconBackendKind`、`ReconGeometry`（含自由角度表 `anglesDeg`、偏置探测器、短扫、探测器倾角、螺旋参数与面向 CL 的逐帧矢量几何预留结构 `ModularViewPose`）、`DarkFlatConfig`、`ArtifactPipelineOptions`（RAR / BHC / 预留 MAR）与 `IReconBackend`（含正投影 `forwardProjectVolume`）。
+  - `LeapReconBackend.{h,cpp}` 与 `LeapCorCalibrator.cpp`：封装 `tomographicModels`，实现 CBCT 360° 全扫 FDK、Parker 短扫加权、偏置探测器 Half-Fan 平滑加权、五种 FDK 滤波核、Separable Footprint / Voxel-Driven 投影器、Z-Slab 分块异步写盘、两阶段 COR 标定及 `forwardProjectVolume`（LEAP `project`）。
+  - `ReconArtifactStages.{h,cpp}`：可插拔伪影管线，一期落地基础去环（`ProjectionStripeMedian`、`LeapFastRing`）与单材料多项式 BHC（`SingleMaterialPoly`、`LeapBHC`），对未实装 `VoMultiScaleReserved`/`DualMaterialIterativeReserved`/`NmarReserved` 显式返回 `Unavailable`。
+  - `ReconDatasetIO.{h,cpp}`、`ReconResumeIO.cpp`、`ReconScheduler.{h,cpp}`：支持 CTStudio 采集目录（`output-geometry.json`/`geometry.json` + `angles.csv` + `Projections/`）、`.rvct` + `config.tsk`、`header.ini`、TIFF/RAW 自动识别与模态推断；完整继承 PR #19 六项工程底线（写前 SHA-256 任务签名校验、条带级 TIFF 完整性检验、暗/亮场缓存键失效与精确维度守卫、真实 `OutputBitDepth` + LEAP 工作区主存预算与 `memoryInsufficient` 保护、运行时预取窗口联动、异步写盘显式按值捕获）。
+  - `ReconRouter.{h,cpp}`：统一路由 `ConeBeam → LeapReconBackend`、`Helical → NativeHelicalBackend`（零回归保留原生 Katsevich）、`FanBeam`/`Laminography → UnavailableModalityBackend`（Fail-Closed）；新增 `registerReconDiagnosticProvider()` 在离线诊断包自动输出 `recon-engine-info.json`。
+- **统一 CT 重建工作台 UI**：原地升级 `HelicalReconStudio*` + 新增 `ReconStudioCbctParams.cpp`，保留 Ribbon ID `ct.recon.helical`（`Ctrl+Alt+H`）并升级显示名称为「CT 重建」（`CT Reconstruction`）；新增顶部模态/后端切换、CBCT 几何面板、暗场配置与「伪影修正」页签；同步更新 `translations/ctstudio_{zh_CN,en_US}.ts` 与 `resources/manual/ctstudio_user_manual_zh_CN.html`。
+- **多扫描自动批量重建队列与亚像素高精度 COR**：
+  - 新增无 Widget 批量队列核心 `src/processing/recon/ReconBatchQueue.{h,cpp}`：`discoverScanDirectories()`（父目录递归发现并防重复入队 `Projection Data/`）、`resolveBatchItemOutputDir()`（统一输出根目录自动去重或目录旁 `_recon`）、`computeExpandedFourAngleRoi()`（按标定 COR 对齐 `0°+180°` / `90°+270°` 四角度最大包络外轮廓，X/Y 与 Z 均外扩 +5% 并自动选取高梯度有效 Z 层供 COR）、`writeBatchQueueSummaryJson()`（`QSaveFile` 原子提交）与 `runReconBatchQueue()`（失败隔离、单项后清缓存、实时预览回调与 `ct-recon-unified.json` 诊断摘要）。
+  - 升级 `HelicalCorCalibrator.cpp` 与 `LeapCorCalibrator.cpp`：统一采用 `sharpness / tv` 抗噪归一化锐度与三点二次抛物线亚像素峰值插值，批量队列强制启用 `previewBinFactor=1`（1× 全分辨率）与 `0.25 px` 精扫。
+  - 新增 `src/ui/dialogs/ReconStudioBatchQueue.cpp` 在工作台右侧挂载「批量队列」页签，支持添加/父目录扫描/排序/勾选/重试失败项/打开输出目录/载入工作台及运行期实时刷新单层预览。

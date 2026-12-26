@@ -204,7 +204,7 @@ void ImageModule::buildImageRibbon(workbench::WorkbenchContext &context) {
             showBatchStudio(shell_.window(), i, files, roi, makeBatchTaskHooks());
         });
     }
-    registerAction(context, QStringLiteral("ct.recon.helical"), QCoreApplication::translate("CtStudio", "Helical Recon"), QStringLiteral("scan_dash"), QKeySequence(QStringLiteral("Ctrl+Alt+H")), {pFile, batchGroup, CommandSize::Large, {}, idFile}, [this]() { showHelicalReconStudio(shell_.window(), makeBatchTaskHooks()); });
+    registerAction(context, QStringLiteral("ct.recon.helical"), QCoreApplication::translate("CtStudio", "CT Reconstruction"), QStringLiteral("scan_dash"), QKeySequence(QStringLiteral("Ctrl+Alt+H")), {pFile, batchGroup, CommandSize::Large, {}, idFile}, [this]() { showHelicalReconStudio(shell_.window(), makeBatchTaskHooks()); });
     registerAction(context, QStringLiteral("ct.image.save"), QCoreApplication::translate("CtStudio", "Save Image"),
         QStringLiteral("save"), QKeySequence(QStringLiteral("Ctrl+Shift+S")),
         {pFile, QCoreApplication::translate("CtStudio", "Save & Export"), CommandSize::Large, {}, idFile},

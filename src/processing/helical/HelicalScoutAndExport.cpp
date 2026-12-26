@@ -69,7 +69,9 @@ bool AirFieldCacheKey::operator==(const AirFieldCacheKey &o) const noexcept {
            detRows == o.detRows &&
            detCols == o.detCols &&
            rawHeaderBytes == o.rawHeaderBytes &&
+           rawPixelType == o.rawPixelType &&
            rawBigEndian == o.rawBigEndian &&
+           forceRawBinary == o.forceRawBinary &&
            airMode == o.airMode &&
            airFrameStart == o.airFrameStart &&
            airFrameEnd == o.airFrameEnd &&
@@ -88,7 +90,9 @@ AirFieldCacheKey makeAirFieldCacheKey(const DatasetScanInfo &info, const Helical
     k.detRows = params.detRows;
     k.detCols = params.detCols;
     k.rawHeaderBytes = params.rawHeaderBytes;
+    k.rawPixelType = params.rawPixelType;
     k.rawBigEndian = params.rawBigEndian;
+    k.forceRawBinary = params.forceRawBinary;
     k.airMode = params.airMode;
     k.airFrameStart = params.airFrameStart;
     k.airFrameEnd = params.airFrameEnd;
@@ -189,7 +193,9 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
     addInt(params.rebinRows);
     addDbl(params.tdSmooth);
     addInt(params.rawHeaderBytes);
+    addInt(static_cast<int>(params.rawPixelType));
     addInt(params.rawBigEndian ? 1 : 0);
+    addInt(params.forceRawBinary ? 1 : 0);
 
     addInt(static_cast<int>(params.airMode));
     addInt(params.airFrameStart);
@@ -316,7 +322,7 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
                                                    const std::vector<float> &airField,
                                                    const std::atomic<bool> *cancelFlag) {
     OrthogonalScoutResult res;
-    if (!info.valid || params.detRows <= 0 || params.detCols <= 0 || params.projsPerTurn <= 0) {
+    if (!info.valid || params.detRows < 2 || params.detCols < 2 || params.projsPerTurn <= 0) {
         res.errorText = QStringLiteral("Invalid dataset or geometry parameters");
         return res;
     }
@@ -324,7 +330,6 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
         return res;
     }
 
-    const int nTurns = std::max(1, static_cast<int>(std::ceil(params.turns)));
     const double kRef = 0.5 * static_cast<double>(params.totalFrames);
     const double dzFrame = params.dzPerFrameMm();
     const double dirSign = (params.helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
@@ -368,10 +373,16 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
     const double angleFracs[4] = {0.0, 0.5, 0.25, 0.75};
     const bool flipFlags[4] = {ccw, !ccw, !ccw, ccw};
 
+    // Align cardinal frame indices strictly to `kRef - 0.5` (matching computeViewPose angle origin
+    // `angle = (k + 0.5 - kRef) * deltaS`) so odd-turn and fractional-turn scans never flip 180 deg!
+    const double ppt = static_cast<double>(std::max(1, params.projsPerTurn));
+    const int mLo = -static_cast<int>(std::ceil(kRef / ppt)) - 1;
+    const int mHi = static_cast<int>(std::ceil((static_cast<double>(params.totalFrames) - kRef) / ppt)) + 1;
+
     std::vector<TurnFrame> jobs;
     for (int g = 0; g < 4; ++g) {
-        for (int t = 0; t <= nTurns; ++t) {
-            const int k = static_cast<int>(std::llround((static_cast<double>(t) + angleFracs[g]) * params.projsPerTurn));
+        for (int m = mLo; m <= mHi; ++m) {
+            const int k = static_cast<int>(std::llround(kRef - 0.5 + (static_cast<double>(m) + angleFracs[g]) * ppt));
             if (k < 0 || k >= params.totalFrames) continue;
             TurnFrame tf;
             tf.angleGroup = g;
@@ -387,7 +398,8 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
     }
 
     // Parallel load + log-attenuation transform across all 4 cardinal angles (~20 frames in <0.4s)
-    const int bw = std::clamp(params.airBorderWidthPx, 4, params.detCols / 8);
+    const int maxBw = std::max(1, params.detCols / 8);
+    const int bw = std::clamp(params.airBorderWidthPx, std::min(4, maxBw), maxBw);
     std::atomic<std::size_t> nextJob{0};
     std::atomic<bool> failed{false};
     std::mutex errMu;
@@ -425,7 +437,9 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
                         }
                     }
                 }
-                const float drift = driftCnt > 0 ? static_cast<float>(driftSum / static_cast<double>(driftCnt)) : 1.0f;
+                const float drift = (driftCnt > 0 && driftSum > 1e-4 * static_cast<double>(driftCnt))
+                                        ? static_cast<float>(driftSum / static_cast<double>(driftCnt))
+                                        : 1.0f;
 
                 tf.att.resize(raw.size());
                 for (int r = 0; r < params.detRows; ++r) {

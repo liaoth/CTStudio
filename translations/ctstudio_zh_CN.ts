@@ -5435,9 +5435,9 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Helical CT Reconstruction Studio (Katsevich)</source><translation>螺旋 CT 重建工作台（Katsevich 精确重建）</translation></message>
     <message><source>Helical Katsevich CT Reconstruction</source><translation>螺旋 Katsevich CT 重建</translation></message>
     <message><source>Native C++/CUDA exact helical cone-beam engine · VG-style orthogonal ROI · Two-stage COR</source><translation>原生 C++/CUDA 精确螺旋锥束引擎 · VG 正交投影 ROI 防裁剪 · 两阶段 COR 标定</translation></message>
-    <message><source>Geometry</source><translation>几何参数</translation></message>
+    <message><source>Geometry</source><translation>几何</translation></message>
     <message><source>Air / COR</source><translation>空气场 / COR</translation></message>
-    <message><source>ROI / Export</source><translation>ROI / 导出</translation></message>
+    <message><source>ROI / Export</source><translation>ROI/导出</translation></message>
     <message><source>Hardware Schedule</source><translation>硬件调度</translation></message>
     <message><source>Select projection folder (.rvct / .tif / raw)...</source><translation>选择投影图目录（.rvct / .tif / raw）...</translation></message>
     <message><source>Projection Dir</source><translation>投影目录</translation></message>
@@ -5505,7 +5505,7 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Global Window Min</source><translation>全局窗下界 (Min)</translation></message>
     <message><source>Global Window Max</source><translation>全局窗上界 (Max)</translation></message>
     <message><source>Detected Hardware</source><translation>本机硬件探测</translation></message>
-    <message><source>Auto Maximize (Dynamic VRAM / RAM / Multi-Thread)</source><translation>自动最大化（动态分配显存 / 内存 / 多线程）</translation></message>
+    <message><source>Auto Maximize (Dynamic VRAM / RAM / Multi-Thread)</source><translation>自动最大化（动态显存/内存）</translation></message>
     <message><source>Balanced (Desktop Headroom)</source><translation>均衡模式（保留桌面余量）</translation></message>
     <message><source>Safe Low-VRAM</source><translation>保守低显存模式</translation></message>
     <message><source>CPU Only (Reference Fallback)</source><translation>仅 CPU（多线程参考回退）</translation></message>
@@ -5533,7 +5533,7 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Export 16-bit Volume</source><translation>全量导出 16 位切片</translation></message>
     <message><source>CUDA GPU: None (CPU Fallback)</source><translation>CUDA GPU：无（自动回退至多核 CPU）</translation></message>
     <message><source>CPU: %1 threads · RAM: %2 / %3 GB free</source><translation>CPU：%1 线程 · 可用内存：%2 / %3 GB</translation></message>
-    <message><source>Ready · Select a projection folder to start</source><translation>就绪 · 请选择投影目录开始螺旋重建</translation></message>
+    <message><source>Ready · Select a projection folder to start</source><translation>就绪 · 请选择投影目录开始 CT 重建</translation></message>
     <message><source>Selected COR = %1 px (click 'Preview Slice' to verify full res)</source><translation>已选用 COR = %1 px（点击“单层预览”可核验全分辨率效果）</translation></message>
     <message><source>ETA %1 min</source><translation>预计剩余 %1 分钟</translation></message>
     <message><source>Select Projection Directory</source><translation>选择投影图目录</translation></message>
@@ -5580,11 +5580,145 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Primary Angles Only (0° / 90°)</source><translation>单角查看（仅 0° / 90°）</translation></message>
     <message><source>Mirrored Opposite Only (180° / 270°)</source><translation>单角查看（仅 180° / 270° 镜像）</translation></message>
     <message><source>Expand ROI +5%</source><translation>ROI 外扩 +5%</translation></message>
-    <message><source>Blue=PI-valid Z · Frame outer silhouette</source><translation>蓝线=PI 完整区 · 框住最外轮廓防裁剪</translation></message>
+    <message><source>Blue=PI-valid Z · Frame outer silhouette</source><translation>蓝线=有效 Z 区间 · 框住最外轮廓防裁剪</translation></message>
     <message><source>Expand X and Y ROI bounds outward by 5% for extra anti-clipping margin</source><translation>将 X/Y 方向 ROI 边界向外扩展 5% 作为额外防裁剪安全余量</translation></message>
     <message><source>Frame outer silhouette of 0°+180° &amp; 90°+270° overlays to prevent cone-beam clipping. Blue lines = PI-valid Z; amber line = Preview Z.</source><translation>框住 0°+180° 与 90°+270° 叠加最外轮廓即可防锥束裁剪；蓝线=PI 完整重建 Z 区间，琥珀线=预览 Z。</translation></message>
     <message><source>Orthogonal Projection ROI (0°+180° / 90°+270°)</source><translation>四角度正交叠加 ROI（0°+180° / 90°+270°）</translation></message>
     <message><source>Loaded %1 frames · 4-angle overlays (0°+180° / 90°+270°) ready. Frame outer silhouette to avoid clipping.</source><translation>已加载 %1 帧 · 四角度两两叠加总览（0°+180° / 90°+270°）已就绪，请框住最外轮廓防裁剪。</translation></message>
+    <message><source>%1 frames · %2 · %3</source><translation>%1 帧 · %2 · %3</translation></message>
+    <message><source>A CT reconstruction task is currently running. Stop and close the studio?</source><translation>当前仍有 CT 重建任务在运行，确定要停止任务并关闭工作台吗？</translation></message>
+    <message><source>Angles Table</source><translation>角度表</translation></message>
+    <message><source>Angular Span</source><translation>扫描角度跨度</translation></message>
+    <message><source>Artifacts</source><translation>伪影</translation></message>
+    <message><source>Auto (Parker when &lt; 359 deg)</source><translation>自动（&lt; 359° 启用 Parker 短扫）</translation></message>
+    <message><source>Auto (Recommended)</source><translation>自动（推荐）</translation></message>
+    <message><source>BHC Method</source><translation>射束硬化修正方法</translation></message>
+    <message><source>CSV Files (*.csv *.txt *.*)</source><translation>CSV 文件 (*.csv *.txt *.*)</translation></message>
+    <message><source>CT Reconstruction</source><translation>CT 重建</translation></message>
+    <message><source>CT Reconstruction Studio (CBCT / Helical)</source><translation>CT 重建工作台（锥束 CBCT / 螺旋 Helical）</translation></message>
+    <message><source>CT Volume Reconstruction</source><translation>CT 全量体数据切片重建</translation></message>
+    <message><source>Cone-Beam (CBCT · LEAP)</source><translation>锥束 CBCT（LLNL/LEAP）</translation></message>
+    <message><source>Cosine</source><translation>Cosine（余弦）</translation></message>
+    <message><source>Dark / Air / COR</source><translation>校正/COR</translation></message>
+    <message><source>Dark Field Mode</source><translation>暗场模式</translation></message>
+    <message><source>Detector Center (v)</source><translation>探测器纵向中心 (v)</translation></message>
+    <message><source>Detector Tilt</source><translation>探测器平面倾角</translation></message>
+    <message><source>Dual-Material Iterative (Unavailable)</source><translation>双材料迭代 iBHC（未启用）</translation></message>
+    <message><source>Enable Beam Hardening Correction (BHC)</source><translation>启用射束硬化修正（BHC）</translation></message>
+    <message><source>Enable Metal Artifact Reduction (Phase 2)</source><translation>启用金属伪影减少 MAR（二期预留）</translation></message>
+    <message><source>Enable Ring Artifact Removal (RAR)</source><translation>启用环状伪影去除（RAR）</translation></message>
+    <message><source>External Dark File</source><translation>外部暗场文件</translation></message>
+    <message><source>External Dark-Field File</source><translation>外部暗场图像文件</translation></message>
+    <message><source>FDK Filter Kernel</source><translation>FDK 滤波核</translation></message>
+    <message><source>Fan-Beam 2D (Unavailable)</source><translation>扇束 2D（未启用）</translation></message>
+    <message><source>Fixed Dark Level</source><translation>固定暗电平</translation></message>
+    <message><source>Fixed Dark Value</source><translation>固定暗场值</translation></message>
+    <message><source>Force On (Parker Short-Scan)</source><translation>强制启用 Parker 短扫加权</translation></message>
+    <message><source>Hamming</source><translation>Hamming（汉明）</translation></message>
+    <message><source>Hann (Smooth)</source><translation>Hann（汉宁平滑）</translation></message>
+    <message><source>Helical (Native Katsevich)</source><translation>螺旋 Helical（原生 Katsevich）</translation></message>
+    <message><source>Import</source><translation>导入</translation></message>
+    <message><source>Import Projection Angles CSV</source><translation>导入投影角度表 CSV</translation></message>
+    <message><source>Imported %1 angles from CSV</source><translation>已从 CSV 导入 %1 个投影角度</translation></message>
+    <message><source>LEAP CPU</source><translation>LEAP 多核 CPU</translation></message>
+    <message><source>LEAP CUDA</source><translation>LEAP NVIDIA CUDA</translation></message>
+    <message><source>LEAP Huber-TV Ring Removal</source><translation>LEAP Huber-TV 去环</translation></message>
+    <message><source>LEAP Polynomial BHC</source><translation>LEAP 多项式射束硬化修正</translation></message>
+    <message><source>LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC</source><translation>LLNL/LEAP 锥束 FDK · Parker 短扫 / 偏置探测器 / 去环 / 射束硬化</translation></message>
+    <message><source>Laminography CL (Unavailable)</source><translation>层析 CL（未启用）</translation></message>
+    <message><source>MAR Method</source><translation>MAR 算法</translation></message>
+    <message><source>Metal Threshold</source><translation>金属分割阈值</translation></message>
+    <message><source>NMAR / FS-MAR (Unavailable)</source><translation>NMAR / FS-MAR（未启用）</translation></message>
+    <message><source>Native C++/CUDA Exact Katsevich Helical Engine</source><translation>原生 C++/CUDA 精确 Katsevich 螺旋重建引擎</translation></message>
+    <message><source>Native Katsevich CPU</source><translation>原生 Katsevich CPU</translation></message>
+    <message><source>Native Katsevich CUDA</source><translation>原生 Katsevich CUDA</translation></message>
+    <message><source>None</source><translation>无</translation></message>
+    <message><source>None (Dark = 0)</source><translation>无（暗电平 = 0）</translation></message>
+    <message><source>Off (Full 360 deg)</source><translation>关闭（360° 全扫）</translation></message>
+    <message><source>Offset Detector (Half-Fan Smooth Weighting)</source><translation>偏置探测器（Half-Fan 平滑加权）</translation></message>
+    <message><source>Optional angles.csv (overrides uniform span)</source><translation>可选 angles.csv（导入后覆盖均匀角度）</translation></message>
+    <message><source>Poly c0 (Linear)</source><translation>多项式一次项 c0</translation></message>
+    <message><source>Poly c1 (Quadratic)</source><translation>多项式二次项 c1</translation></message>
+    <message><source>Poly c2 (Cubic)</source><translation>多项式三次项 c2</translation></message>
+    <message><source>Projection Stripe Median (Fast)</source><translation>投影域条纹中值去环（快速）</translation></message>
+    <message><source>Projector Model</source><translation>投影器模型</translation></message>
+    <message><source>RAR Method</source><translation>去环方法</translation></message>
+    <message><source>RAR Strength</source><translation>去环强度</translation></message>
+    <message><source>RAR and Single-Material Polynomial BHC are active in CBCT mode; MAR and iterative methods are reserved for Phase 2.</source><translation>锥束模式下已启用基础去环（RAR）与单材料多项式射束硬化修正（BHC）；金属伪影（MAR）与迭代方法预留二期实装。</translation></message>
+    <message><source>Ram-Lak (Sharp)</source><translation>Ram-Lak（锐利）</translation></message>
+    <message><source>Scan Modality</source><translation>扫描模态</translation></message>
+    <message><source>Select External Dark-Field File</source><translation>选择外部暗场文件</translation></message>
+    <message><source>Select projection folder (.rvct / .tif / raw / CTStudio)...</source><translation>选择投影目录（.rvct / .tif / raw / CTStudio 采集目录）...</translation></message>
+    <message><source>Selected modality is reserved for Phase 2 (Unavailable).</source><translation>所选扫描模态预留二期开放（当前不可用）。</translation></message>
+    <message><source>Separable Footprint (Recommended)</source><translation>Separable Footprint 可分离足迹（推荐）</translation></message>
+    <message><source>Shepp-Logan</source><translation>Shepp-Logan</translation></message>
+    <message><source>Short-Scan Mode</source><translation>短扫模式</translation></message>
+    <message><source>Single-Material Polynomial</source><translation>单材料多项式修正</translation></message>
+    <message><source>Start Angle</source><translation>起始角度</translation></message>
+    <message><source>Stripe Window</source><translation>条纹滤波窗口</translation></message>
+    <message><source>Unavailable: Fan-Beam and Laminography (CL) are reserved for Phase 2.</source><translation>未启用：扇束（Fan-Beam）与层析（CL）接口已预留，待二期实装。</translation></message>
+    <message><source>Unified LLNL/LEAP CBCT and Native Katsevich Helical engine · Orthogonal ROI · Two-stage COR</source><translation>统一 LLNL/LEAP 锥束 CBCT 与原生 Katsevich 螺旋重建引擎 · 正交叠加 ROI · 两阶段 COR 标定</translation></message>
+    <message><source>Vo Multi-Scale (Unavailable)</source><translation>Vo 多尺度去环（未启用）</translation></message>
+    <message><source>Voxel-Driven</source><translation>Voxel-Driven 体素驱动</translation></message>
+    <message><source>%1 queued (%2 enabled) · %3 done · %4 failed</source><translation>共 %1 项（启用 %2 项）· 完成 %3 · 失败 %4</translation></message>
+    <message><source>%1 · %2×%3 · Z=%4 mm · COR=%5 px (%6)</source><translation>%1 · %2×%3 · Z=%4 mm · COR=%5 px（%6）</translation></message>
+    <message><source>0 scans queued</source><translation>当前队列 0 项</translation></message>
+    <message><source>Add CT Scan Directory to Batch Queue</source><translation>添加 CT 扫描目录到批量队列</translation></message>
+    <message><source>Add Scan Folder</source><translation>添加扫描目录</translation></message>
+    <message><source>Added %1 scan(s) to batch queue</source><translation>已向批量队列添加 %1 个扫描目录</translation></message>
+    <message><source>Auto COR...</source><translation>正在标定 COR...</translation></message>
+    <message><source>Auto Volume</source><translation>自动体素维度</translation></message>
+    <message><source>Batch CT Reconstruction Queue</source><translation>批量 CT 自动重建队列</translation></message>
+    <message><source>Batch Queue</source><translation>批量队列</translation></message>
+    <message><source>Batch Queue Running...</source><translation>批量队列运行中...</translation></message>
+    <message><source>Batch queue finished: %1/%2 completed, %3 failed (%4 min)</source><translation>批量队列结束：完成 %1/%2 项，失败 %3 项（耗时 %4 分钟）</translation></message>
+    <message><source>CBCT</source><translation>锥束 CBCT</translation></message>
+    <message><source>CL (Unavailable)</source><translation>层析 CL（未启用）</translation></message>
+    <message><source>Calibrated COR</source><translation>标定 COR</translation></message>
+    <message><source>Completed with Errors</source><translation>完成（含失败项）</translation></message>
+    <message><source>Down</source><translation>下移</translation></message>
+    <message><source>Fallback to Header COR on Calibration Failure</source><translation>COR 标定失败时回退使用文件头初始 COR</translation></message>
+    <message><source>Fan (Unavailable)</source><translation>扇束（未启用）</translation></message>
+    <message><source>Frames</source><translation>帧数</translation></message>
+    <message><source>Helical</source><translation>螺旋</translation></message>
+    <message><source>Load in Studio</source><translation>载入工作台</translation></message>
+    <message><source>Modality</source><translation>模态</translation></message>
+    <message><source>No CT scan folders found under selected directory.</source><translation>所选目录下未发现有效 CT 扫描文件夹。</translation></message>
+    <message><source>Open Output Folder</source><translation>打开输出目录</translation></message>
+    <message><source>Output Mode</source><translation>输出方式</translation></message>
+    <message><source>Pending</source><translation>等待中</translation></message>
+    <message><source>Per scan: 4-angle overlapped ROI (+5% X/Y/Z) · 1x full-res sub-pixel COR · Resume-safe export</source><translation>逐项自动：四角度叠加外轮廓 ROI（X/Y/Z 各外扩 +5%）· 1× 全分辨亚像素 COR · 安全续传导出</translation></message>
+    <message><source>Reconstructing...</source><translation>正在全量重建...</translation></message>
+    <message><source>Scan Parent Dir</source><translation>扫描父目录</translation></message>
+    <message><source>Scanning...</source><translation>正在扫描元数据...</translation></message>
+    <message><source>Select Batch Output Root Directory</source><translation>选择批量重建统一输出根目录</translation></message>
+    <message><source>Select Parent Folder to Discover CT Scans</source><translation>选择父目录以自动发现 CT 扫描文件夹</translation></message>
+    <message><source>Select unified output root directory...</source><translation>选择统一输出根目录（各扫描自动建独立子目录）...</translation></message>
+    <message><source>Sibling Folder (_recon)</source><translation>各扫描目录旁自动建 _recon</translation></message>
+    <message><source>Skipped</source><translation>已跳过</translation></message>
+    <message><source>Auto (+5%)</source><translation>自动 (+5%)</translation></message>
+    <message><source> (hdr)</source><translation> (头)</translation></message>
+    <message><source>Start Batch Queue</source><translation>开始批量重建</translation></message>
+    <message><source>Unified Output Root</source><translation>统一输出根目录</translation></message>
+    <message><source>Up</source><translation>上移</translation></message>
+    <message><source>Force RAW Binary Read</source><translation>强制按 RAW 二进制读取</translation></message>
+    <message><source>RAW Pixel Type</source><translation>RAW 数据类型</translation></message>
+    <message><source>Auto Z Expand</source><translation>Z 方向外扩</translation></message>
+    <message><source>Z-axis silhouette margin (+10% default, with extra bottom cushion to include the part-platform interface).</source><translation>Z 方向轮廓外扩比例（默认 +10%，底部额外增加下探余量以完整包住物体与平台交界）。</translation></message>
+    <message><source>Double-click a scan to edit params/COR/ROI in Studio; uncheck Auto COR or Auto ROI to lock manual values.</source><translation>双击任意扫描可载入工作台编辑参数/COR/ROI；取消勾选「自动 COR」或「自动 ROI」可锁定使用手动值。</translation></message>
+    <message><source>Params</source><translation>参数</translation></message>
+    <message><source>Auto COR</source><translation>自动 COR</translation></message>
+    <message><source>Auto ROI</source><translation>自动 ROI</translation></message>
+    <message><source>COR</source><translation>COR</translation></message>
+    <message><source>Load to Edit</source><translation>载入编辑</translation></message>
+    <message><source>Save Config to Row</source><translation>保存配置到队列项</translation></message>
+    <message><source>Apply Params to All</source><translation>套用参数到全部</translation></message>
+    <message><source>Apply current Studio geometry and RAW format settings to all queued scans without overriding per-row Auto COR/ROI.</source><translation>将当前工作台的几何与 RAW 格式参数批量套用到全部队列项（不覆盖各行独立的自动 COR/ROI 开关）。</translation></message>
+    <message><source>Manual</source><translation>手动</translation></message>
+    <message><source>Needs Params</source><translation>缺参数</translation></message>
+    <message><source>Editing #%1: %2</source><translation>正在编辑 #%1：%2</translation></message>
+    <message><source>Saved Studio config to queue item #%1 (%2): COR=%3 · ROI=%4</source><translation>已将工作台配置保存至队列项 #%1（%2）：COR=%3 · ROI=%4</translation></message>
+    <message><source>Applied current Studio geometry and RAW parameters to %1 queued scan(s).</source><translation>已将当前工作台几何与 RAW 参数套用到 %1 项扫描任务。</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

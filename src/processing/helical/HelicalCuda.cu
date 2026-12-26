@@ -720,7 +720,12 @@ bool HelicalCudaSession::filterAndBackprojectMultiCor(int prevSlot,
     }
     std::vector<float> fCors(static_cast<std::size_t>(mCount));
     for (int i = 0; i < mCount; ++i) fCors[static_cast<std::size_t>(i)] = static_cast<float>(candidateCorsPx[static_cast<std::size_t>(i)]);
-    cudaMemcpyAsync(impl_->dCors, fCors.data(), fCors.size() * sizeof(float), cudaMemcpyHostToDevice, impl_->stream);
+    const cudaError_t copyErr = cudaMemcpyAsync(
+        impl_->dCors, fCors.data(), fCors.size() * sizeof(float), cudaMemcpyHostToDevice, impl_->stream);
+    if (copyErr != cudaSuccess) {
+        if (error) *error = cudaErrStr(copyErr, "cudaMemcpyAsync(dCors)");
+        return false;
+    }
 
     const dim3 blk(32, 8, 1);
     const dim3 grd((impl_->nx + 31) / 32, (impl_->ny + 7) / 8, mCount);

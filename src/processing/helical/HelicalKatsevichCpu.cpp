@@ -87,7 +87,10 @@ KatsevichTables buildKatsevichTables(const HelicalGeometryParams &params,
             const double u = colCoords[static_cast<std::size_t>(c)];
             const double wMm = rebinScale * (pVal + pOverTan * (u / sdd));
             fwdRowMm[rowOff + c] = wMm;
-            const double scaled = std::clamp(wMm / psize + halfRows, 0.0, static_cast<double>(t.detRows) - 2.0001);
+            // Constant-direction diff[r, c] is centered at row (r + 0.5) with valid rows [0..detRows-2];
+            // subtract 0.5 to align vertically and clamp to detRows-3 so we never blend with zero-padded last row.
+            const double maxDiffIdx = std::max(0.0, static_cast<double>(t.detRows) - 3.0001);
+            const double scaled = std::clamp(wMm / psize + halfRows - 0.5, 0.0, maxDiffIdx);
             const int idx = static_cast<int>(std::floor(scaled));
             t.fwdIdx[rowOff + c] = idx;
             t.fwdFrac[rowOff + c] = static_cast<float>(scaled - static_cast<double>(idx));

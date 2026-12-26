@@ -1,5 +1,11 @@
 # CTStudio 项目现状与源码地图
 
+## 2026-12-25 统一 CT 重建架构与 LLNL/LEAP 锥束 CBCT 闭环（`feat/unified-leap-cbct-recon`）
+
+- 引入开源 **LLNL/LEAP**（MIT `LLNL-CODE-848657`，`FetchContent` 锁定 `63c954454415f4e4d5f0a7b2fb8c63700c52f842`，支持 `FETCHCONTENT_SOURCE_DIR_LEAP` 与 `LEAP_GPU=NVIDIA|None` 自动/手动切换）纯 C++/CUDA 静态核心 `ct_leap_core`（零 Python/PyTorch 依赖）。
+- 新增无 Widget 统一重建核心层 `src/processing/recon/`（`ct_recon`，`PRIVATE` 链接 `ct_leap_core`）：完整落地 CBCT 360° 全扫 FDK、Parker 短扫加权、偏置探测器 Half-Fan 平滑加权、五种 FDK 滤波核、Separable Footprint / Voxel-Driven 投影器、暗场+空气场归一化、投影域基础去环（RAR）与单材料多项式射束硬化修正（BHC）、两阶段 COR 标定、正投影 `forwardProjectVolume` 及 `recon-engine-info.json` 诊断提供者；螺旋模态默认保留既有原生 C++/CUDA 精确 Katsevich 引擎零回归；扇束 2D 与层析 CL 预留 `ModularViewPose` 矢量几何与后端接口，调用严格返回 `Unavailable`。
+- 原地升级 `HelicalReconStudio` 为统一 CT 重建工作台（Ribbon 保留 `ct.recon.helical` / `Ctrl+Alt+H`，文案升级为「CT 重建」），并新增「批量队列」多扫描自动重建页签（支持手动添加/父目录自动发现、四角度叠加包络自动外轮廓 +5% X/Y/Z 外扩 ROI、1× 全分辨率亚像素抛物线拟合最高精度 COR、失败隔离与一键重试及 `batch_recon_summary.json` 原子汇总）；同步更新中英文 `.ts`、使用说明书第 22 章、契约文档与 `CtReconTest` / `CtVisual` 自动化测试。
+
 ## 2026-12-22 永久工程契约治理、可插拔诊断包与使用说明书同步
 
 - 在根 [AGENTS.md](../AGENTS.md)、[docs/README.md](README.md)、[ARCHITECTURE_GUARDRAILS.md](ARCHITECTURE_GUARDRAILS.md) 与 `docs/contracts/` 固化 9 大永久工程契约（新增 UI/窗口、日志与诊断包、设置零膨胀、使用说明书同步、可靠性/安全/持久化/并发/插件与 DoD 5 份专项契约）。
