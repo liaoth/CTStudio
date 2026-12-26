@@ -1,5 +1,6 @@
 #include "processing/recon/LeapPhase2Solvers.h"
 #include "processing/recon/LeapCpuConeBeam.h"
+#include "processing/recon/LeapLaminographySolver.h"
 #include "processing/recon/LeapReconInternal.h"
 
 #include "processing/recon/ReconArtifactStages.h"
@@ -18,87 +19,6 @@ namespace ct::recon::detail {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-
-void fft1dRadix2(std::vector<std::complex<double>> &buf, bool inverse) {
-    const std::size_t n = buf.size();
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        std::size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(buf[i], buf[j]);
-    }
-    const double sign = inverse ? 1.0 : -1.0;
-    for (std::size_t len = 2; len <= n; len <<= 1) {
-        const double ang = sign * 2.0 * kPi / static_cast<double>(len);
-        const std::complex<double> wlen(std::cos(ang), std::sin(ang));
-        for (std::size_t i = 0; i < n; i += len) {
-            std::complex<double> w(1.0, 0.0);
-            const std::size_t half = len >> 1;
-            for (std::size_t j = 0; j < half; ++j) {
-                const auto u = buf[i + j];
-                const auto v = buf[i + j + half] * w;
-                buf[i + j] = u + v;
-                buf[i + j + half] = u - v;
-                w *= wlen;
-            }
-        }
-    }
-    if (inverse && n > 0) {
-        const double inv = 1.0 / static_cast<double>(n);
-        for (auto &c : buf) c *= inv;
-    }
-}
-
-// 1D horizontal ramp filter (with optional apodization window) for arbitrary Modular-Beam FBP-CL.
-void applyModularRampFilterColumns(float *proj,
-                                   int numAngles,
-                                   int numRows,
-                                   int numCols,
-                                   double pixelWidthMm,
-                                   FdkFilterKernel kernel) {
-    if (!proj || numAngles <= 0 || numRows <= 0 || numCols < 4) return;
-    std::size_t nFft = 1;
-    while (nFft < static_cast<std::size_t>(numCols * 2)) nFft <<= 1;
-
-    std::vector<double> H(nFft, 0.0);
-    const std::size_t half = nFft / 2;
-    const double dx = std::max(1e-6, pixelWidthMm);
-    for (std::size_t k = 0; k <= half; ++k) {
-        const double fn = static_cast<double>(k) / static_cast<double>(half); // [0, 1]
-        double w = 1.0;
-        if (kernel == FdkFilterKernel::SheppLogan && fn > 1e-9) {
-            const double x = 0.5 * kPi * fn;
-            w = std::sin(x) / x;
-        } else if (kernel == FdkFilterKernel::Cosine) {
-            w = std::cos(0.5 * kPi * fn);
-        } else if (kernel == FdkFilterKernel::Hamming) {
-            w = 0.54 + 0.46 * std::cos(kPi * fn);
-        } else if (kernel == FdkFilterKernel::Hann) {
-            w = 0.50 + 0.50 * std::cos(kPi * fn);
-        }
-        const double ramp = (fn / (2.0 * dx)) * w;
-        H[k] = ramp;
-        if (k > 0 && k < half) H[nFft - k] = ramp;
-    }
-
-    const std::size_t totalRows = static_cast<std::size_t>(numAngles) * static_cast<std::size_t>(numRows);
-    std::vector<std::complex<double>> buf(nFft);
-    for (std::size_t r = 0; r < totalRows; ++r) {
-        float *row = proj + r * static_cast<std::size_t>(numCols);
-        for (int c = 0; c < numCols; ++c) {
-            buf[static_cast<std::size_t>(c)] = std::complex<double>(static_cast<double>(row[c]), 0.0);
-        }
-        for (std::size_t c = static_cast<std::size_t>(numCols); c < nFft; ++c) {
-            buf[c] = std::complex<double>(0.0, 0.0);
-        }
-        fft1dRadix2(buf, false);
-        for (std::size_t k = 0; k < nFft; ++k) buf[k] *= H[k];
-        fft1dRadix2(buf, true);
-        for (int c = 0; c < numCols; ++c) {
-            row[c] = static_cast<float>(buf[static_cast<std::size_t>(c)].real());
-        }
-    }
-}
 
 // Fast separable 2D Gaussian low-pass filter per Z slice (for FS-MAR low/high frequency split).
 void gaussianBlur2DSlices(const float *src, float *dst, int nz, int ny, int nx, float sigma) {
@@ -174,43 +94,6 @@ void dilateBinaryMaskXY(const std::vector<std::uint8_t> &src,
     }
 }
 
-// Scale-aware 3D Huber-TV denoising step on CPU (preserves signal amplitude across any mu scale).
-void applySimpleTvDenoiseCpu(std::vector<float> &vol, int nz, int ny, int nx, float beta, int iters) {
-    if (beta <= 1e-6f || iters <= 0 || vol.empty()) return;
-    float maxV = 0.0f;
-    for (float v : vol) {
-        if (std::isfinite(v) && v > maxV) maxV = v;
-    }
-    if (maxV <= 1e-6f) return;
-    const std::size_t sliceN = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
-    const float eps = std::max(1e-5f, 0.05f * maxV);
-    const float step = std::min(0.12f, beta * 0.25f) * eps;
-    std::vector<float> tmp(vol.size());
-    for (int it = 0; it < iters; ++it) {
-        tmp = vol;
-        for (int z = 0; z < nz; ++z) {
-            for (int y = 0; y < ny; ++y) {
-                for (int x = 0; x < nx; ++x) {
-                    const std::size_t idx = static_cast<std::size_t>(z) * sliceN + static_cast<std::size_t>(y) * nx + x;
-                    const float c = tmp[idx];
-                    float div = 0.0f;
-                    auto addNb = [&](int zz, int yy, int xx) {
-                        const float d = tmp[static_cast<std::size_t>(zz) * sliceN + static_cast<std::size_t>(yy) * nx + xx] - c;
-                        div += d / std::sqrt(d * d + eps * eps);
-                    };
-                    if (x > 0) addNb(z, y, x - 1);
-                    if (x + 1 < nx) addNb(z, y, x + 1);
-                    if (y > 0) addNb(z, y - 1, x);
-                    if (y + 1 < ny) addNb(z, y + 1, x);
-                    if (z > 0) addNb(z - 1, y, x);
-                    if (z + 1 < nz) addNb(z + 1, y, x);
-                    vol[idx] = std::max(0.0f, c + step * div);
-                }
-            }
-        }
-    }
-}
-
 bool executeBaseReconstruction(tomographicModels &tm,
                                const ReconGeometry &geom,
                                int subNumRows,
@@ -248,126 +131,10 @@ bool executeBaseReconstruction(tomographicModels &tm,
         return executeLeapFbpConfigured(fbpTm, geom, projWork.data(), volOut, useGpu, error);
     }
 
-    // Laminography (CL / Modular-Beam): either FBP-CL or Iterative Ordered-Subsets OS-SART + TV
-    if (geom.clAlgorithm == ClReconAlgorithm::Fbp) {
-        std::vector<float> filtProj(projSrc, projSrc + projN);
-        applyModularRampFilterColumns(filtProj.data(), numAngles, numRows, numCols,
-                                      geom.pixelWidthMm, geom.filterKernel);
-        std::fill(volOut, volOut + volN, 0.0f);
-        if (!leapBackproject(tm, filtProj.data(), volOut, useGpu, error)) return false;
-
-        // Normalize by angular sampling, magnification, and CL tilt Jacobian (1 / sin(theta))
-        const double sinT = std::max(0.25, std::sin(std::clamp(geom.clTiltAngleDeg, 10.0, 89.0) * kPi / 180.0));
-        const double scale = (kPi / static_cast<double>(std::max(1, numAngles))) /
-                             (std::max(1e-3, voxW) * sinT);
-        for (std::size_t i = 0; i < volN; ++i) {
-            volOut[i] = static_cast<float>(static_cast<double>(volOut[i]) * scale);
-        }
-        return true;
-    }
-
-    // Iterative Ordered-Subsets OS-SART + TV (interleaved angular subsets accelerate convergence 4-6x)
-    const std::vector<ModularViewPose> allPoses = generateLaminographyPoses(geom);
-    const int nSubsets = std::clamp(geom.clSubsets, 1, std::max(1, std::min(8, numAngles / 4)));
-    const std::size_t viewStride = static_cast<std::size_t>(numRows) * numCols;
-
-    struct SubsetCtx {
-        tomographicModels tm;
-        std::vector<float> projData;
-        std::vector<float> rayLen;
-        std::vector<float> voxSens;
-        std::size_t projN = 0;
-    };
-    std::vector<SubsetCtx> subsets(static_cast<std::size_t>(nSubsets));
-    std::vector<float> onesVol(volN, 1.0f);
-
-    for (int s = 0; s < nSubsets; ++s) {
-        std::vector<int> idxs;
-        for (int v = s; v < numAngles; v += nSubsets) idxs.push_back(v);
-        ReconGeometry subGeom = geom;
-        subGeom.clTrajectoryMode = ClTrajectoryMode::CustomModularPoses;
-        subGeom.modularPoses.clear();
-        subGeom.modularPoses.reserve(idxs.size());
-        auto &ctx = subsets[static_cast<std::size_t>(s)];
-        ctx.projN = idxs.size() * viewStride;
-        ctx.projData.resize(ctx.projN);
-        for (std::size_t k = 0; k < idxs.size(); ++k) {
-            const int v = idxs[k];
-            subGeom.modularPoses.push_back(allPoses[static_cast<std::size_t>(v)]);
-            std::memcpy(ctx.projData.data() + k * viewStride,
-                        projSrc + static_cast<std::size_t>(v) * viewStride,
-                        viewStride * sizeof(float));
-        }
-        if (!configureLeapUnifiedGeometry(ctx.tm, subGeom, subNumRows, subCenterRow, rowStartInFullDet,
-                                          nx, ny, nz, voxW, voxH, offsetX, offsetY, offsetZ,
-                                          useGpu, gpuId, error)) {
-            return false;
-        }
-        ctx.rayLen.assign(ctx.projN, 0.0f);
-        if (!leapForwardProject(ctx.tm, ctx.rayLen.data(), onesVol.data(), useGpu, error)) return false;
-        std::vector<float> onesProj(ctx.projN, 1.0f);
-        ctx.voxSens.assign(volN, 0.0f);
-        if (!leapBackproject(ctx.tm, onesProj.data(), ctx.voxSens.data(), useGpu, error)) return false;
-    }
-
-    // Warm-start OS-SART from non-negative FBP-CL so high-frequency focal-plane features
-    // converge sharply in 4-10 iterations without spreading energy across the CL missing cone.
-    std::vector<float> f(volN, 0.0f);
-    {
-        std::vector<float> filtProj(projSrc, projSrc + projN);
-        applyModularRampFilterColumns(filtProj.data(), numAngles, numRows, numCols,
-                                      geom.pixelWidthMm, geom.filterKernel);
-        if (leapBackproject(tm, filtProj.data(), f.data(), useGpu, nullptr)) {
-            const double sinT = std::max(0.25, std::sin(std::clamp(geom.clTiltAngleDeg, 10.0, 89.0) * kPi / 180.0));
-            const double scale = (kPi / static_cast<double>(std::max(1, numAngles))) /
-                                 (std::max(1e-3, voxW) * sinT);
-            for (float &v : f) v = std::max(0.0f, static_cast<float>(static_cast<double>(v) * scale));
-        } else {
-            std::fill(f.begin(), f.end(), 0.0f);
-        }
-    }
-    std::vector<float> fp;
-    std::vector<float> resProj;
-    std::vector<float> upd(volN, 0.0f);
-
-    const int nIter = std::clamp(geom.clIterations, 1, 60);
-    const float tvBeta = static_cast<float>(std::clamp(geom.clTvStrength, 0.0, 1.0));
-    const float rayFloor = static_cast<float>(std::max(1e-3, voxW));
-    const float sensFloor = 1e-3f;
-
-    for (int it = 0; it < nIter; ++it) {
-        for (int s = 0; s < nSubsets; ++s) {
-            if (cancelFlag && cancelFlag->load()) {
-                if (error) *error = QStringLiteral("Canceled");
-                return false;
-            }
-            auto &ctx = subsets[static_cast<std::size_t>(s)];
-            fp.assign(ctx.projN, 0.0f);
-            resProj.resize(ctx.projN);
-            if (!leapForwardProject(ctx.tm, fp.data(), f.data(), useGpu, error)) return false;
-            for (std::size_t i = 0; i < ctx.projN; ++i) {
-                const float rl = ctx.rayLen[i];
-                resProj[i] = (rl > rayFloor) ? ((ctx.projData[i] - fp[i]) / rl) : 0.0f;
-            }
-            std::fill(upd.begin(), upd.end(), 0.0f);
-            if (!leapBackproject(ctx.tm, resProj.data(), upd.data(), useGpu, error)) return false;
-            for (std::size_t i = 0; i < volN; ++i) {
-                const float sens = ctx.voxSens[i];
-                if (sens > sensFloor) {
-                    f[i] = std::max(0.0f, f[i] + upd[i] / sens);
-                }
-            }
-        }
-        if (tvBeta > 1e-5f) {
-            if (useGpu) {
-                tm.TV_fast(f.data(), nz, ny, nx, 0.005f, tvBeta * 0.15f, 1.2f, 2, /*data_on_cpu=*/true);
-            } else {
-                applySimpleTvDenoiseCpu(f, nz, ny, nx, tvBeta * 0.25f, 2);
-            }
-        }
-    }
-    std::memcpy(volOut, f.data(), volN * sizeof(float));
-    return true;
+    // Laminography (CL / Modular-Beam): delegate to dedicated multi-threaded, truncation-safe solver
+    return executeLaminographyReconstruction(tm, geom, subNumRows, subCenterRow, rowStartInFullDet,
+                                             nx, ny, nz, voxW, voxH, offsetX, offsetY, offsetZ,
+                                             projSrc, volOut, useGpu, gpuId, cancelFlag, error);
 }
 
 } // namespace
@@ -468,7 +235,9 @@ bool configureLeapUnifiedGeometry(tomographicModels &tm,
     }
 
     tm.set_volumeDimensionOrder(parameters::ZYX);
-    if (!tm.set_volume(nx, ny, nz, static_cast<float>(voxW), static_cast<float>(voxH),
+    // LEAP non-axially-aligned modular beam requires cubic voxels (voxelHeight == voxelWidth).
+    const double effVoxH = (geom.modality == ReconModality::Laminography) ? voxW : voxH;
+    if (!tm.set_volume(nx, ny, nz, static_cast<float>(voxW), static_cast<float>(effVoxH),
                        static_cast<float>(offsetX), static_cast<float>(offsetY), static_cast<float>(offsetZ))) {
         if (error) *error = QStringLiteral("LEAP set_volume failed (%1x%2x%3)").arg(nx).arg(ny).arg(nz);
         return false;

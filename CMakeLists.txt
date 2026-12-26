@@ -537,6 +537,8 @@ add_library(ct_recon STATIC
     src/processing/recon/LeapReconInternal.h
     src/processing/recon/LeapCpuConeBeam.h
     src/processing/recon/LeapCpuConeBeam.cpp
+    src/processing/recon/LeapLaminographySolver.h
+    src/processing/recon/LeapLaminographySolver.cpp
     src/processing/recon/LeapReconBackend.cpp
     src/processing/recon/LeapPhase2Solvers.h
     src/processing/recon/LeapPhase2Solvers.cpp

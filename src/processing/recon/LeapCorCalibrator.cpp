@@ -1,4 +1,5 @@
 #include "processing/recon/LeapReconBackend.h"
+#include "processing/recon/LeapLaminographySolver.h"
 #include "processing/recon/LeapPhase2Solvers.h"
 #include "processing/recon/LeapReconInternal.h"
 
@@ -132,7 +133,8 @@ CorSearchResult LeapReconBackend::calibrateCor(
 
     const int bin = std::clamp(opts.previewBinFactor, 1, 4);
     const double voxW = geom.voxelWidthMm * static_cast<double>(bin);
-    const double voxH = geom.voxelHeightMm;
+    // LEAP non-axially-aligned modular beam requires cubic voxels.
+    const double voxH = (geom.modality == ReconModality::Laminography) ? voxW : geom.voxelHeightMm;
     const int nx = std::max(16, roi.nx(voxW));
     const int ny = std::max(16, roi.ny(voxW));
     const int numAngles = isSinogram2D
@@ -220,9 +222,11 @@ CorSearchResult LeapReconBackend::calibrateCor(
         return res;
     }
 
-    // Stage 1: Coarse conjugate-ray initialization (shift around projected rotation axis when TX tau != 0)
+    // Stage 1: Coarse conjugate-ray initialization (shift around projected rotation axis when TX tau != 0).
+    // Disabled for Laminography: oblique tilt (< 90 deg) means phi and phi+180 deg rays are NOT opposite
+    // conjugate rays (they intersect at 2*tilt rather than 180 deg), so conjugate flip pulls COR off-center.
     double centerInit = opts.manualCenterPx;
-    if (opts.useProjectionCoarseInit) {
+    if (opts.useProjectionCoarseInit && effGeom.modality != ReconModality::Laminography) {
         const double tauMm = effGeom.txOffset.effectiveTauMm();
         const double tauColShift = (effGeom.sodMm > 1e-6 && effGeom.pixelWidthMm > 1e-6)
                                        ? ((effGeom.sddMm / effGeom.sodMm) * tauMm / effGeom.pixelWidthMm)
@@ -233,7 +237,15 @@ CorSearchResult LeapReconBackend::calibrateCor(
     }
     res.coarseProjCorPx = centerInit;
 
-    std::vector<float> workBuf(baseSlab.size(), 0.0f);
+    // For Laminography FBP-CL, the 1D horizontal ramp filter does NOT depend on uCorPx:
+    // filter baseSlab ONCE here and reuse across all coarse/fine COR candidates (15-50x faster).
+    const bool isClPreFiltered = (effGeom.modality == ReconModality::Laminography);
+    if (isClPreFiltered) {
+        detail::applyModularRampFilterColumns(baseSlab.data(), numAngles, subRows, effGeom.detCols,
+                                              effGeom.pixelWidthMm, effGeom.filterKernel);
+    }
+
+    std::vector<float> workBuf(isClPreFiltered ? 0 : baseSlab.size(), 0.0f);
     auto evalCor = [&](double corPx, std::vector<float> *sliceOut) -> bool {
         ReconGeometry candGeom = effGeom;
         candGeom.uCorPx = corPx;
@@ -251,10 +263,13 @@ CorSearchResult LeapReconBackend::calibrateCor(
                                                   useGpu, gpuId, &cfgErr)) {
             return false;
         }
+        sliceOut->assign(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny), 0.0f);
+        if (isClPreFiltered) {
+            return detail::leapBackproject(tm, baseSlab.data(), sliceOut->data(), useGpu, &cfgErr);
+        }
         if (!baseSlab.empty()) {
             std::memcpy(workBuf.data(), baseSlab.data(), baseSlab.size() * sizeof(float));
         }
-        sliceOut->assign(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny), 0.0f);
         return detail::executeLeapPhase2Reconstruction(tm, candGeom, subRows, subCenterRow, rowsNeeded[0],
                                                        nx, ny, 1, voxW, voxH,
                                                        roi.centerXMm(), roi.centerYMm(), opts.zMm,

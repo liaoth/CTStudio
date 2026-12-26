@@ -1286,6 +1286,52 @@ TEST(CtReconTest, LaminographyRotaryPlanarPosesCsvFbpAndOsSartTv) {
     const double iterOutPlane = sliceRegionMean(recIter, nx, ny, 0, roi, clG.voxelWidthMm, 3.0, -2.0, 0.0, 2.5);
     EXPECT_GT(iterInPlane, 0.035);
     EXPECT_LT(iterOutPlane, iterInPlane * 0.45);
+
+    // 3) Single-slice (nz=1) OS-SART+TV must route safely to FBP-CL without 40x oblique-ray blowup
+    ReconRoiBox oneSliceRoi = roi;
+    oneSliceRoi.zMinMm = -0.5 * clG.voxelHeightMm;
+    oneSliceRoi.zMaxMm = +0.5 * clG.voxelHeightMm;
+    std::vector<float> recOneSlice;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(clG, oneSliceRoi, fp.projections, HardwareProfile::CpuOnly,
+                                                    &recOneSlice, nullptr, &err))
+        << err.toStdString();
+    const double oneInPlane = sliceRegionMean(recOneSlice, nx, ny, 0, oneSliceRoi, clG.voxelWidthMm, 3.0, -2.0, 0.0, 2.5);
+    EXPECT_NEAR(oneInPlane, fbpInPlane, std::max(1e-3, std::abs(fbpInPlane) * 0.15));
+
+    // 4) Scheduler must keep CL OS-SART+TV as a single full-3D joint volume (never split across Z-slabs)
+    const HardwareCaps hc = probeUnifiedHardwareCaps();
+    HardwareOverrides smallSlabOv;
+    smallSlabOv.overrideSlabNz = true;
+    smallSlabOv.slabNz = 2;
+    const HardwareSchedule clSched = computeUnifiedHardwareSchedule(
+        hc, clG, roi, HardwareProfile::CpuOnly, smallSlabOv, OutputBitDepth::Float32, ReconBackendKind::LeapCpu);
+    EXPECT_EQ(clSched.slabNz, roi.nz(clG.voxelWidthMm));
+
+    // 5) Phoenix/Waygate .pca PlanarCT metadata parser
+    const QString pcaPath = tmp.filePath(QStringLiteral("sample_cl.pca"));
+    {
+        QFile f(pcaPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream ts(&f);
+        ts << "[Geometry]\nFDD=650.2\nFOD=93.52\ncx=517.01\ncy=490.51\nCalibValue=-33.65\nTilt=44.97\n"
+           << "[CT]\nRotationSector=360\n"
+           << "[Trajectory]\nPlanarCTObjHeight=2.32\n"
+           << "[PlanarCTReco]\nROILowerHeight=-74\nROIUpperHeight=74\nROIWidthX=707\nROIWidthY=707\n"
+           << "[Image]\nDimX=1000\nDimY=1000\nFreeRay=1992\n"
+           << "[Detector]\nPixelsizeX=0.2\nPixelsizeY=0.2\n";
+    }
+    ReconGeometry pcaGeom;
+    ReconRoiBox pcaRoi;
+    bool pcaIsCl = false;
+    QString pcaSummary;
+    ASSERT_TRUE(parsePhoenixPcaGeometry(pcaPath, &pcaGeom, &pcaRoi, &pcaIsCl, &pcaSummary));
+    EXPECT_TRUE(pcaIsCl);
+    EXPECT_EQ(pcaGeom.modality, ReconModality::Laminography);
+    EXPECT_NEAR(pcaGeom.clTiltAngleDeg, 44.97, 1e-3);
+    EXPECT_NEAR(pcaGeom.uCorPx, 517.01 - 33.65, 1e-3);
+    EXPECT_EQ(pcaGeom.darkFlat.airMode, AirFieldMode::FixedScalar);
+    EXPECT_NEAR(pcaGeom.darkFlat.airFixedValue, 1992.0, 1e-3);
+    EXPECT_NEAR(pcaRoi.centerZMm(), 2.32, 0.05);
 }
 
 TEST(CtReconTest, IntuitiveBhcAutoEstimateDualMaterialAndMetalArtifactReduction) {
