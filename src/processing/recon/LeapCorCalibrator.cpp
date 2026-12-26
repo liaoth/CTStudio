@@ -285,32 +285,45 @@ CorSearchResult LeapReconBackend::calibrateCor(
         return std::max(1.0, halfCols * isoMmPerPx - 2.0 * voxW);
     };
 
-    // Stage 2A: Coarse sweep (use a SINGLE fixed untruncated disk across all candidates so varying
-    // disk area cannot bias sharpness toward detector center or Half-Fan outer edge!)
+    // Stage 2A: Coarse sweep with automatic boundary expansion (up to 2 outward shifts when the peak
+    // lands on the window edge), using a SINGLE fixed untruncated disk per pass.
     const double detMinCor = effGeom.offsetScan ? 2.0 : (0.15 * static_cast<double>(effGeom.detCols));
     const double detMaxCor = effGeom.offsetScan ? std::max(3.0, static_cast<double>(effGeom.detCols) - 3.0)
                                                 : (0.85 * static_cast<double>(effGeom.detCols - 1));
     centerInit = std::clamp(centerInit, detMinCor, detMaxCor);
     const double cStep = std::max(0.5, opts.coarseStepPx);
     const double cHalf = std::min(std::max(cStep, opts.coarseHalfRangePx), 0.25 * static_cast<double>(effGeom.detCols));
-    const double cLo = std::max(detMinCor, centerInit - cHalf);
-    const double cHi = std::min(detMaxCor, centerInit + cHalf);
-    const double coarseFixedRadius = std::min({safeRadiusForCor(cLo), safeRadiusForCor(centerInit), safeRadiusForCor(cHi)});
     double bestCoarse = centerInit;
     double bestCoarseScore = -1e30;
-    for (double c = cLo; c <= cHi + 1e-6; c += cStep) {
-        if (cancelFlag && cancelFlag->load()) {
-            res.errorText = QStringLiteral("Canceled");
-            return res;
+    double winCenter = centerInit;
+    for (int expandPass = 0; expandPass < 3; ++expandPass) {
+        const double cLo = std::max(detMinCor, winCenter - cHalf);
+        const double cHi = std::min(detMaxCor, winCenter + cHalf);
+        const double coarseFixedRadius = std::min({safeRadiusForCor(cLo), safeRadiusForCor(winCenter), safeRadiusForCor(cHi)});
+        double passBestC = winCenter;
+        double passBestScore = -1e30;
+        for (double c = cLo; c <= cHi + 1e-6; c += cStep) {
+            if (cancelFlag && cancelFlag->load()) {
+                res.errorText = QStringLiteral("Canceled");
+                return res;
+            }
+            std::vector<float> sl;
+            if (!evalCor(c, &sl)) continue;
+            double sharp = 0.0, tv = 0.0;
+            scoreSliceSharpnessAndTv(sl, nx, ny, roi.xMinMm, roi.yMinMm, voxW, coarseFixedRadius, &sharp, &tv);
+            if (sharp > passBestScore) {
+                passBestScore = sharp;
+                passBestC = c;
+            }
         }
-        std::vector<float> sl;
-        if (!evalCor(c, &sl)) continue;
-        double sharp = 0.0, tv = 0.0;
-        scoreSliceSharpnessAndTv(sl, nx, ny, roi.xMinMm, roi.yMinMm, voxW, coarseFixedRadius, &sharp, &tv);
-        if (sharp > bestCoarseScore) {
-            bestCoarseScore = sharp;
-            bestCoarse = c;
+        if (passBestScore > bestCoarseScore) {
+            bestCoarseScore = passBestScore;
+            bestCoarse = passBestC;
         }
+        const bool hitLo = (passBestC <= cLo + 0.5 * cStep) && (cLo > detMinCor + cStep);
+        const bool hitHi = (passBestC >= cHi - 0.5 * cStep) && (cHi < detMaxCor - cStep);
+        if (!hitLo && !hitHi) break;
+        winCenter = std::clamp(passBestC + (hitHi ? 0.5 * cHalf : -0.5 * cHalf), detMinCor, detMaxCor);
     }
 
     // Stage 2B: Fine sweep + candidate tiles + parabolic sub-pixel peak refinement
