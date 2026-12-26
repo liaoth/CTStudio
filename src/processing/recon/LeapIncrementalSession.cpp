@@ -27,7 +27,7 @@ bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source
     source_ = std::move(source);
     roi_ = roi;
     options_ = options;
-    state_ = SessionRunState::Idle;
+    storeState(SessionRunState::Idle);
     progress_ = {};
     pendingWork_ = {};
     slabs_.clear();
@@ -42,18 +42,18 @@ bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source
 
     if (!source_) {
         if (error) *error = QStringLiteral("Null projection source");
-        state_ = SessionRunState::Failed;
+        storeState(SessionRunState::Failed);
         return false;
     }
     header_ = source_->header();
     if (!header_.valid) {
         if (error) *error = QStringLiteral("Projection source has invalid session header");
-        state_ = SessionRunState::Failed;
+        storeState(SessionRunState::Failed);
         return false;
     }
     if (header_.modality != ReconModality::ConeBeam) {
         if (error) *error = QStringLiteral("LeapIncrementalReconSession requires ConeBeam / TxOffsetCBCT modality");
-        state_ = SessionRunState::Failed;
+        storeState(SessionRunState::Failed);
         return false;
     }
 
@@ -65,16 +65,16 @@ bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source
     totalNz_ = roi_.nz(geom_.voxelHeightMm);
     if (nx_ <= 0 || ny_ <= 0 || totalNz_ <= 0) {
         if (error) *error = QStringLiteral("Invalid ROI dimensions for incremental CBCT session");
-        state_ = SessionRunState::Failed;
+        storeState(SessionRunState::Failed);
         return false;
     }
 
     if (!source_->loadFrozenDarkField(&darkField_, error)) {
-        state_ = SessionRunState::Failed;
+        storeState(SessionRunState::Failed);
         return false;
     }
     if (!source_->loadFrozenFlatField(&flatField_, error)) {
-        state_ = SessionRunState::Failed;
+        storeState(SessionRunState::Failed);
         return false;
     }
 
@@ -158,14 +158,14 @@ bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source
     if (!header_.hasValidIntensityScale(&scaleDiag)) {
         pendingWork_.missingCalibrationScale = true;
         pendingWork_.reasons.push_back(scaleDiag);
-        state_ = SessionRunState::WaitingForCalibrationScale;
+        storeState(SessionRunState::WaitingForCalibrationScale);
         writeStateFile(scaleDiag);
         return true;
     }
 
-    state_ = (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage)
-                 ? SessionRunState::WaitingForCor
-                 : SessionRunState::Active;
+    storeState((progress_.corRecord.status == CorSolveStatus::WaitingForCoverage)
+                   ? SessionRunState::WaitingForCor
+                   : SessionRunState::Active);
     writeStateFile(QStringLiteral("Session opened"));
     return true;
 }
@@ -206,34 +206,28 @@ void LeapIncrementalReconSession::evaluatePendingWork() {
 
 IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::atomic<bool> *cancelFlag) {
     IncrementalStepResult res;
-    if (state_ == SessionRunState::Paused) {
-        res.ok = true;
-        res.state = state_;
+    const SessionRunState initState = loadState();
+    const auto setStepRes = [&](bool ok, const QString &err = QString()) {
+        res.ok = ok;
+        res.state = loadState();
         res.progress = progress_;
         res.pendingWork = pendingWork_;
+        if (!err.isEmpty()) res.errorText = err;
         return res;
-    }
-    if (state_ == SessionRunState::WaitingForCalibrationScale) {
+    };
+    if (initState == SessionRunState::Paused || initState == SessionRunState::Completed) return setStepRes(true);
+    if (initState == SessionRunState::WaitingForCalibrationScale) {
         source_->refresh(&res.watermark, nullptr);
-        res.ok = true;
-        res.state = state_;
-        res.progress = progress_;
-        res.pendingWork = pendingWork_;
-        res.errorText = QStringLiteral("Waiting for calibrationScale.effectiveAirI0 (> 0)");
-        return res;
+        return setStepRes(true, QStringLiteral("Waiting for calibrationScale.effectiveAirI0 (> 0)"));
     }
-    if (state_ == SessionRunState::Aborted || state_ == SessionRunState::Conflict || state_ == SessionRunState::Failed) {
-        res.state = state_;
-        res.progress = progress_;
-        res.pendingWork = pendingWork_;
-        res.errorText = QStringLiteral("Session is in terminal state: %1").arg(sessionRunStateToString(state_));
-        return res;
+    if (isTerminalState(initState)) {
+        return setStepRes(false, QStringLiteral("Session is in terminal state: %1").arg(sessionRunStateToString(initState)));
     }
 
     QString refErr;
     if (!source_->refresh(&res.watermark, &refErr)) {
-        state_ = res.watermark.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed;
-        res.state = state_;
+        finalizeTerminalStateLocked(res.watermark.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed);
+        res.state = loadState();
         res.progress = progress_;
         res.pendingWork = pendingWork_;
         res.errorText = refErr;
@@ -244,9 +238,9 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
     if (res.watermark.finalManifestPresent &&
         (res.watermark.finalManifestState == SessionRunState::Aborted ||
          res.watermark.finalManifestState == SessionRunState::Failed)) {
-        state_ = res.watermark.finalManifestState;
+        finalizeTerminalStateLocked(res.watermark.finalManifestState);
         res.ok = true;
-        res.state = state_;
+        res.state = loadState();
         res.progress = progress_;
         res.pendingWork = pendingWork_;
         writeStateFile(QStringLiteral("Scan aborted/failed by acquisition"));
@@ -256,7 +250,7 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
     hasUnverifiedPoses_ = (res.watermark.untrustedPoseCount > 0 || res.watermark.outOfTolerancePoseCount > 0);
     if (!options_.allowUnverifiedPreview && hasUnverifiedPoses_) {
         res.ok = false;
-        res.state = state_;
+        res.state = loadState();
         res.progress = progress_;
         res.pendingWork = pendingWork_;
         res.errorText = QStringLiteral("Untrusted or out-of-tolerance poses rejected");
@@ -278,15 +272,15 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
         QString corErr;
         if (!trySolveAutoCorIfReady(kContig, cancelFlag, &corErr)) {
             res.ok = false;
-            res.state = state_;
+            res.state = loadState();
             res.progress = progress_;
             res.pendingWork = pendingWork_;
             res.errorText = corErr;
             return res;
         }
-        if (state_ == SessionRunState::MemoryInsufficient) {
+        if (loadState() == SessionRunState::MemoryInsufficient) {
             res.ok = true;
-            res.state = state_;
+            res.state = loadState();
             res.progress = progress_;
             res.pendingWork = pendingWork_;
             res.errorText = progress_.corRecord.note;
@@ -294,15 +288,16 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
         }
         if (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
             progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
-            state_ = SessionRunState::WaitingForCor;
+            tryTransitionState(SessionRunState::Active, SessionRunState::WaitingForCor);
         }
     }
-    if (state_ == SessionRunState::MemoryInsufficient || state_ == SessionRunState::Paused) {
+    const SessionRunState postCorState = loadState();
+    if (postCorState == SessionRunState::MemoryInsufficient || postCorState == SessionRunState::Paused) {
         res.ok = true;
-        res.state = state_;
+        res.state = postCorState;
         res.progress = progress_;
         res.pendingWork = pendingWork_;
-        if (state_ == SessionRunState::MemoryInsufficient) res.errorText = progress_.corRecord.note;
+        if (postCorState == SessionRunState::MemoryInsufficient) res.errorText = progress_.corRecord.note;
         return res;
     }
 
@@ -311,7 +306,7 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
          progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
     if (corUnconfirmed && !options_.enableProvisionalPreviewBeforeCor) {
         res.ok = true;
-        res.state = state_;
+        res.state = loadState();
         res.progress = progress_;
         res.pendingWork = pendingWork_;
         if (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
@@ -327,7 +322,7 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
         parkAtSafeBoundary(SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch,
                            QStringLiteral("Paused cleanly at view boundary %1/%2").arg(progress_.processedUpToIndex).arg(nPlanned));
         res.ok = true;
-        res.state = state_;
+        res.state = loadState();
         res.progress = progress_;
         res.pendingWork = pendingWork_;
         return res;
@@ -349,7 +344,7 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
                 parkAtSafeBoundary(SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch,
                                    QStringLiteral("Paused at view boundary %1/%2").arg(progress_.processedUpToIndex).arg(nPlanned));
                 res.ok = true;
-                res.state = state_;
+                res.state = loadState();
                 res.progress = progress_;
                 res.pendingWork = pendingWork_;
                 return res;
@@ -360,7 +355,7 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
             if (!accumulateViewBatchIntoSlabs(cur, uEnd, flushFinal, residentSlabs, cancelFlag, &bErr)) {
                 setCurrentPhase(SessionExecutionPhase::Idle, false);
                 res.ok = false;
-                res.state = state_;
+                res.state = loadState();
                 res.progress = progress_;
                 res.pendingWork = pendingWork_;
                 res.errorText = bErr;
@@ -384,7 +379,7 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
                                        .arg(progress_.processedUpToIndex)
                                        .arg(nPlanned));
                 res.ok = true;
-                res.state = state_;
+                res.state = loadState();
                 res.progress = progress_;
                 res.pendingWork = pendingWork_;
                 return res;
@@ -399,7 +394,7 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
     }
 
     res.ok = true;
-    res.state = state_;
+    res.state = loadState();
     res.progress = progress_;
     res.pendingWork = pendingWork_;
     if (progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
@@ -448,9 +443,11 @@ IncrementalPreviewSlice LeapIncrementalReconSession::getPreviewSlice(double zMm)
                 (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
                  progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
             out.isProvisional = corPending || pendingWork_.requiresFullRecompute || hasUnverifiedPoses_ ||
+                                !header_.stationCalibrated ||
                                 (progress_.processedUpToIndex < header_.plannedProjectionCount);
-            const bool isFinal = (state_ == SessionRunState::Completed &&
+            const bool isFinal = (loadState() == SessionRunState::Completed &&
                                   progress_.processedUpToIndex == header_.plannedProjectionCount &&
+                                  header_.stationCalibrated &&
                                   !pendingWork_.requiresFullRecompute && !corPending && !hasUnverifiedPoses_);
             const float previewScale =
                 (!isFinal && progress_.processedUpToIndex > 0)
@@ -478,35 +475,38 @@ IncrementalPreviewSlice LeapIncrementalReconSession::getPreviewSlice(double zMm)
 IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const std::atomic<bool> *cancelFlag) {
     IncrementalFinalizeResult out;
     out.outputDir = options_.exportOpts.outputDir;
-    if (state_ == SessionRunState::WaitingForCalibrationScale ||
-        state_ == SessionRunState::MemoryInsufficient ||
-        state_ == SessionRunState::Paused) {
+    const SessionRunState initState = loadState();
+    if (initState == SessionRunState::WaitingForCalibrationScale ||
+        initState == SessionRunState::MemoryInsufficient ||
+        initState == SessionRunState::Paused) {
         out.ok = true;
         out.publishable = false;
-        out.state = state_;
+        out.state = initState;
         out.progress = progress_;
         out.pendingWork = pendingWork_;
-        out.errorText = (state_ == SessionRunState::Paused)
+        out.errorText = (initState == SessionRunState::Paused)
                             ? QStringLiteral("Session is paused; resume before finalizing")
-                            : (state_ == SessionRunState::MemoryInsufficient)
+                            : (initState == SessionRunState::MemoryInsufficient)
                                   ? QStringLiteral("Cannot publish: memory budget insufficient (%1)").arg(progress_.corRecord.note)
                                   : QStringLiteral("Cannot publish: missing calibrationScale.effectiveAirI0 for CorrectedCounts");
         return out;
     }
-    if (state_ == SessionRunState::Aborted || state_ == SessionRunState::Conflict) {
-        out.state = state_;
+    if (initState == SessionRunState::Aborted || initState == SessionRunState::Conflict) {
+        out.state = initState;
         out.progress = progress_;
         out.pendingWork = pendingWork_;
-        out.errorText = QStringLiteral("Cannot finalize session in state %1").arg(sessionRunStateToString(state_));
+        out.errorText = QStringLiteral("Cannot finalize session in state %1").arg(sessionRunStateToString(initState));
         return out;
     }
 
-    state_ = SessionRunState::Finalizing;
+    if (initState != SessionRunState::Pausing) {
+        tryTransitionState(initState, SessionRunState::Finalizing);
+    }
     ProjectionSourceWatermark wm;
     QString refErr;
     if (!source_->refresh(&wm, &refErr)) {
-        state_ = wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed;
-        out.state = state_;
+        finalizeTerminalStateLocked(wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed);
+        out.state = loadState();
         out.progress = progress_;
         out.pendingWork = pendingWork_;
         out.errorText = refErr;
@@ -516,10 +516,10 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
 
     const FinalManifestVerification mv = source_->verifyFinalManifestIntegrity(/*verifyImageFilesSha256=*/true);
     if (!mv.ok || !mv.publishable) {
-        state_ = (mv.finalState == SessionRunState::Completed) ? SessionRunState::Failed : mv.finalState;
+        finalizeTerminalStateLocked((mv.finalState == SessionRunState::Completed) ? SessionRunState::Failed : mv.finalState);
         out.ok = mv.ok;
         out.publishable = false;
-        out.state = state_;
+        out.state = loadState();
         out.progress = progress_;
         out.pendingWork = pendingWork_;
         out.errorText = mv.errorText;
@@ -536,27 +536,28 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
     if (needsCorRetry) {
         QString corErr;
         if (!trySolveAutoCorIfReady(wm.committedContiguousCount, cancelFlag, &corErr)) {
-            state_ = SessionRunState::Failed;
-            out.state = state_;
+            finalizeTerminalStateLocked(SessionRunState::Failed);
+            out.state = loadState();
             out.errorText = corErr;
             return out;
         }
     }
-    if (state_ == SessionRunState::MemoryInsufficient || state_ == SessionRunState::Paused) {
+    const SessionRunState postCorState = loadState();
+    if (postCorState == SessionRunState::MemoryInsufficient || postCorState == SessionRunState::Paused) {
         out.ok = true;
         out.publishable = false;
-        out.state = state_;
+        out.state = postCorState;
         out.progress = progress_;
         out.pendingWork = pendingWork_;
-        out.errorText = (state_ == SessionRunState::Paused) ? QStringLiteral("Paused during Auto-COR probe") : progress_.corRecord.note;
+        out.errorText = (postCorState == SessionRunState::Paused) ? QStringLiteral("Paused during Auto-COR probe") : progress_.corRecord.note;
         return out;
     }
     if (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
         progress_.corRecord.status == CorSolveStatus::FailedLowConfidence) {
-        state_ = SessionRunState::WaitingForCor;
+        storeState(SessionRunState::WaitingForCor);
         out.ok = true;
         out.publishable = false;
-        out.state = state_;
+        out.state = loadState();
         out.progress = progress_;
         out.pendingWork = pendingWork_;
         out.errorText = progress_.corRecord.note.isEmpty()
@@ -580,11 +581,11 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
                                              residentSlabs, cancelFlag, &bErr);
                 progress_.processedUpToIndex = nPlanned;
             }
-            state_ = SessionRunState::PendingRecompute;
+            storeState(SessionRunState::PendingRecompute);
             out.ok = true;
             out.publishable = false;
             out.stage2Completed = false;
-            out.state = state_;
+            out.state = loadState();
             out.progress = progress_;
             out.pendingWork = pendingWork_;
             out.errorText = QStringLiteral("Pending Stage-2 full-scan artifact recompute (%1); preview only, not publishable")
@@ -596,21 +597,22 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         // Execute actual full-scan Stage-2 artifact pipeline (RAR / DualMaterial iBHC / FS-MAR / NMAR)
         QString s2Err;
         if (!executeDeferredStage2Recompute(cancelFlag, &s2Err)) {
-            if (state_ == SessionRunState::MemoryInsufficient || state_ == SessionRunState::Paused) {
+            const SessionRunState s2St = loadState();
+            if (s2St == SessionRunState::MemoryInsufficient || s2St == SessionRunState::Paused) {
                 out.ok = true;
                 out.publishable = false;
                 out.stage2Completed = false;
-                out.state = state_;
+                out.state = s2St;
                 out.progress = progress_;
                 out.pendingWork = pendingWork_;
                 out.errorText = s2Err;
                 return out;
             }
-            state_ = SessionRunState::Failed;
+            finalizeTerminalStateLocked(SessionRunState::Failed);
             out.ok = false;
             out.publishable = false;
             out.stage2Completed = false;
-            out.state = state_;
+            out.state = loadState();
             out.progress = progress_;
             out.pendingWork = pendingWork_;
             out.errorText = s2Err;
@@ -635,8 +637,8 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
             QString bErr;
             if (!accumulateViewBatchIntoSlabs(progress_.processedUpToIndex + 1, nPlanned, true,
                                               residentSlabs, cancelFlag, &bErr)) {
-                state_ = SessionRunState::Failed;
-                out.state = state_;
+                finalizeTerminalStateLocked(SessionRunState::Failed);
+                out.state = loadState();
                 out.errorText = bErr;
                 return out;
             }
@@ -655,10 +657,20 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         if (!pendingWork_.pendingSlabIndices.isEmpty()) {
             out.triggeredBackfillOrRecompute = true;
             for (const int slabIdx : pendingWork_.pendingSlabIndices) {
+                if (pauseRequested_.load(std::memory_order_acquire)) {
+                    parkAtSafeBoundary(SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceSlabBoundary,
+                                       QStringLiteral("Paused before backfilling deferred slab #%1").arg(slabIdx));
+                    out.ok = true;
+                    out.publishable = false;
+                    out.state = loadState();
+                    out.progress = progress_;
+                    out.pendingWork = pendingWork_;
+                    return out;
+                }
                 QString bErr;
                 if (!accumulateViewBatchIntoSlabs(1, nPlanned, true, {slabIdx}, cancelFlag, &bErr)) {
-                    state_ = SessionRunState::Failed;
-                    out.state = state_;
+                    finalizeTerminalStateLocked(SessionRunState::Failed);
+                    out.state = loadState();
                     out.errorText = bErr;
                     return out;
                 }
@@ -723,8 +735,8 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
                                     : helical::saveSliceTiffUInt16(path, slicePtr, nx_, ny_, fMin, fMax, geom_.voxelWidthMm, &wErr);
                 if (!ok) {
                     setCurrentPhase(SessionExecutionPhase::Idle, false);
-                    state_ = SessionRunState::Failed;
-                    out.state = state_;
+                    finalizeTerminalStateLocked(SessionRunState::Failed);
+                    out.state = loadState();
                     out.errorText = wErr;
                     return out;
                 }
@@ -765,14 +777,13 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         }
     }
 
-    state_ = SessionRunState::Completed;
-    setCurrentPhase(SessionExecutionPhase::Completed, false);
+    finalizeTerminalStateLocked(SessionRunState::Completed);
     clearSessionCheckpoint(pauseStatus_.taskCheckpointDir);
     writeStateFile(QStringLiteral("Finalized and verified publishable"));
     out.ok = true;
     out.publishable = true;
     out.confirmedHistoricalCor = makeVerifiedHistoricalCorRecord(header_, progress_.corRecord, true);
-    out.state = state_;
+    out.state = loadState();
     out.progress = progress_;
     out.pendingWork = pendingWork_;
     return out;

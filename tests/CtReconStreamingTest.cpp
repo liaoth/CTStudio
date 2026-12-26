@@ -15,10 +15,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 namespace ct::recon {
@@ -2542,6 +2544,415 @@ TEST(CtReconStreaming, CpuOnlyRegressionOffsetHalfFanOnlineOfflineAndTxParity) {
     const int bgIy = std::clamp(static_cast<int>(std::floor((4.0 - roi.yMinMm) / g.voxelWidthMm)), 0, ny - 1);
     EXPECT_GT(onMid[static_cast<std::size_t>(pinIy) * nx + pinIx],
               onMid[static_cast<std::size_t>(bgIy) * nx + bgIx] + 0.02f);
+}
+
+TEST(CtReconStreaming, ConcurrentPausePreemptionAndFinalizeCompletionRace) {
+    ReconGeometry g;
+    g.modality = ReconModality::ConeBeam;
+    g.sodMm = 200.0;
+    g.sddMm = 400.0;
+    g.detCols = 64;
+    g.detRows = 40;
+    g.pixelWidthMm = 1.0;
+    g.pixelHeightMm = 1.0;
+    g.voxelWidthMm = 0.5;
+    g.voxelHeightMm = 0.5;
+    g.uCorPx = 31.5;
+    g.vCenterPx = 19.5;
+    g.totalFrames = 60;
+    g.projsPerTurn = 60;
+    g.angularSpanDeg = 360.0;
+
+    const ReconRoiBox roi{-14.0, 14.0, -14.0, 14.0, -1.5, 1.5};
+    const int nx = roi.nx(g.voxelWidthMm), ny = roi.ny(g.voxelWidthMm), nz = roi.nz(g.voxelHeightMm);
+    const std::vector<float> phantom = makeCylinderPinPhantom(nx, ny, nz, roi.xMinMm, roi.yMinMm, roi.zMinMm,
+                                                              g.voxelWidthMm, g.voxelHeightMm, 11.0, 4.0, -3.0);
+    LeapReconBackend leap;
+    const ForwardProjectResult fp = leap.forwardProjectVolume(g, roi, phantom, HardwareProfile::Balanced);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+    const std::size_t frameN = static_cast<std::size_t>(g.detRows) * g.detCols;
+    const std::vector<double> angles = g.effectiveAnglesDeg();
+
+    QTemporaryDir dirCbct, outBase, outPreempt, outRace;
+    ASSERT_TRUE(dirCbct.isValid() && outBase.isValid() && outPreempt.isValid() && outRace.isValid());
+    SessionWriterHelper w{dirCbct.path()};
+    w.writeSessionJson(buildCbctSessionJson(QStringLiteral("concurrent_cbct_run"), g, 60, 60, 360.0));
+    for (int i = 0; i < 60; ++i) {
+        std::vector<float> f(fp.projections.begin() + static_cast<std::size_t>(i) * frameN,
+                             fp.projections.begin() + static_cast<std::size_t>(i + 1) * frameN);
+        w.appendProjectionFloat32Raw(i + 1, f, g.detCols, g.detRows, angles[static_cast<std::size_t>(i)], 0.0, 0.0, 120.0);
+    }
+    w.writeFinalJson(QStringLiteral("Completed"), 60, true);
+
+    // Baseline
+    QString err;
+    auto srcBase = std::make_shared<CommittedStreamProjectionSource>();
+    ASSERT_TRUE(srcBase->open(dirCbct.path(), &err)) << err.toStdString();
+    IncrementalSessionOptions optsBase;
+    optsBase.exportOpts.outputDir = outBase.path();
+    optsBase.maxViewsPerIncrementalUnit = 10;
+    LeapIncrementalReconSession sBase;
+    ASSERT_TRUE(sBase.open(srcBase, roi, optsBase, &err)) << err.toStdString();
+    ASSERT_TRUE(sBase.stepIncremental().ok);
+    ASSERT_TRUE(sBase.finalizeAndVerify().publishable);
+    std::vector<float> baseMid;
+    ASSERT_TRUE(sBase.copySliceFloat32(nz / 2, &baseMid));
+
+    // 1) Mid-execution concurrent preemption from control thread while worker runs stepIncremental()
+    {
+        auto src = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src->open(dirCbct.path(), &err)) << err.toStdString();
+        IncrementalSessionOptions opts;
+        opts.exportOpts.outputDir = outPreempt.path();
+        opts.taskId = QStringLiteral("concurrent_preempt_cbct");
+        opts.maxViewsPerIncrementalUnit = 5;
+        LeapIncrementalReconSession s;
+        ASSERT_TRUE(s.open(src, roi, opts, &err)) << err.toStdString();
+
+        std::atomic<bool> workerStarted{false};
+        IncrementalStepResult stepRes;
+        std::thread worker([&]() {
+            workerStarted.store(true, std::memory_order_release);
+            stepRes = s.stepIncremental();
+        });
+        while (!workerStarted.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        s.requestPause(QStringLiteral("Control thread preempt mid-step"));
+        worker.join();
+
+        EXPECT_TRUE(stepRes.ok);
+        const SessionRunState stAfter = s.state();
+        EXPECT_TRUE(stAfter == SessionRunState::Paused || stAfter == SessionRunState::Pausing);
+        if (stAfter == SessionRunState::Pausing) {
+            const auto parkRes = s.stepIncremental();
+            EXPECT_TRUE(parkRes.ok);
+            EXPECT_EQ(parkRes.state, SessionRunState::Paused);
+        }
+        EXPECT_EQ(s.state(), SessionRunState::Paused);
+        EXPECT_TRUE(s.pauseStatus().paused);
+        EXPECT_TRUE(s.pauseStatus().gpuResourcesReleased);
+
+        ASSERT_TRUE(s.resumeFromPause(&err)) << err.toStdString();
+        ASSERT_TRUE(s.stepIncremental().ok);
+        const auto fin = s.finalizeAndVerify();
+        ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+        EXPECT_EQ(s.state(), SessionRunState::Completed);
+        std::vector<float> mid;
+        ASSERT_TRUE(s.copySliceFloat32(nz / 2, &mid));
+        EXPECT_LT(compareVolumes(mid, baseMid).relL2, 1e-4);
+
+        // Requesting pause AFTER Completed MUST NEVER resurrect Completed back into Pausing!
+        s.requestPause(QStringLiteral("Late pause after completion"));
+        EXPECT_EQ(s.state(), SessionRunState::Completed);
+        EXPECT_FALSE(s.pauseStatus().pauseRequested);
+    }
+
+    // 2) Finalize completion vs concurrent control-thread requestPause() race (repeated stress iterations)
+    for (int iter = 0; iter < 6; ++iter) {
+        QTemporaryDir iterOut;
+        ASSERT_TRUE(iterOut.isValid());
+        auto src = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src->open(dirCbct.path(), &err)) << err.toStdString();
+        IncrementalSessionOptions opts;
+        opts.exportOpts.outputDir = iterOut.path();
+        opts.taskId = QStringLiteral("race_cbct_%1").arg(iter);
+        opts.maxViewsPerIncrementalUnit = 20;
+        LeapIncrementalReconSession s;
+        ASSERT_TRUE(s.open(src, roi, opts, &err)) << err.toStdString();
+        ASSERT_TRUE(s.stepIncremental().ok);
+
+        std::atomic<bool> finStarted{false};
+        std::atomic<bool> finDone{false};
+        IncrementalFinalizeResult fin;
+        std::thread worker([&]() {
+            finStarted.store(true, std::memory_order_release);
+            fin = s.finalizeAndVerify();
+            finDone.store(true, std::memory_order_release);
+        });
+        std::thread ctrl([&]() {
+            while (!finStarted.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            if (iter % 2 == 1) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(iter));
+            }
+            while (!finDone.load(std::memory_order_acquire)) {
+                s.requestPause(QStringLiteral("Race pause iter %1").arg(iter));
+                std::this_thread::yield();
+            }
+            s.requestPause(QStringLiteral("Post-done pause iter %1").arg(iter));
+        });
+        worker.join();
+        ctrl.join();
+
+        EXPECT_TRUE(fin.ok);
+        if (fin.publishable) {
+            // Once Completed, state MUST stay Completed (NEVER overwritten to Pausing!)
+            EXPECT_EQ(fin.state, SessionRunState::Completed);
+            EXPECT_EQ(s.state(), SessionRunState::Completed);
+            EXPECT_FALSE(s.pauseStatus().pauseRequested);
+        } else {
+            EXPECT_EQ(fin.state, SessionRunState::Paused);
+            EXPECT_EQ(s.state(), SessionRunState::Paused);
+            EXPECT_TRUE(s.pauseStatus().gpuResourcesReleased);
+            ASSERT_TRUE(s.resumeFromPause(&err)) << err.toStdString();
+            const auto fin2 = s.finalizeAndVerify();
+            ASSERT_TRUE(fin2.ok && fin2.publishable) << fin2.errorText.toStdString();
+            EXPECT_EQ(s.state(), SessionRunState::Completed);
+        }
+    }
+
+    // 3) Helical concurrent preemption + finalize race + resume rejects tampered scan_session.json
+    {
+        QTemporaryDir dirH, outH;
+        ASSERT_TRUE(dirH.isValid() && outH.isValid());
+        const int hViews = 36;
+        helical::HelicalGeometryParams hp;
+        hp.sodMm = 200.0;
+        hp.sddMm = 400.0;
+        hp.detCols = 48;
+        hp.detRows = 32;
+        hp.pixelSizeMm = 1.0;
+        hp.voxelSizeMm = 1.0;
+        hp.uCorPx = 23.5;
+        hp.totalFrames = hViews;
+        hp.projsPerTurn = 18;
+        hp.pitchMmPerTurn = 12.0;
+        hp.turns = 2.0;
+        hp.rebinRows = 32;
+
+        auto makeHelicalSessionJson = [&](const QString &calibVer) {
+            QJsonObject sj;
+            sj.insert(QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1"));
+            sj.insert(QStringLiteral("schemaVersion"), 1);
+            sj.insert(QStringLiteral("runId"), QStringLiteral("concurrent_helical_run"));
+            sj.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+            sj.insert(QStringLiteral("plannedTrajectory"),
+                      QJsonObject{{QStringLiteral("plannedProjectionCount"), hViews},
+                                  {QStringLiteral("projsPerTurn"), hp.projsPerTurn},
+                                  {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                                  {QStringLiteral("plannedAngularSpanDeg"), 720.0},
+                                  {QStringLiteral("rotationDir"), QStringLiteral("CW")},
+                                  {QStringLiteral("helical"),
+                                   QJsonObject{{QStringLiteral("enabled"), true},
+                                               {QStringLiteral("plannedPitchMmPerTurn"), hp.pitchMmPerTurn},
+                                               {QStringLiteral("plannedTurns"), hp.turns},
+                                               {QStringLiteral("helicalDir"), QStringLiteral("Upward")},
+                                               {QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame")},
+                                               {QStringLiteral("szOriginMm"), 100.0},
+                                               {QStringLiteral("dzOriginMm"), 105.0},
+                                               {QStringLiteral("szToObjectZSign"), 1}}}});
+            sj.insert(QStringLiteral("geometry"),
+                      QJsonObject{{QStringLiteral("geomCalibVersion"), calibVer},
+                                  {QStringLiteral("sodMm"), hp.sodMm},
+                                  {QStringLiteral("sddMm"), hp.sddMm},
+                                  {QStringLiteral("detector"),
+                                   QJsonObject{{QStringLiteral("model"), QStringLiteral("Varex-4343HE")},
+                                               {QStringLiteral("modeId"), QStringLiteral("M0")},
+                                               {QStringLiteral("binX"), 1},
+                                               {QStringLiteral("binY"), 1},
+                                               {QStringLiteral("rawWidth"), hp.detCols},
+                                               {QStringLiteral("rawHeight"), hp.detRows},
+                                               {QStringLiteral("pixelWidthMm"), hp.pixelSizeMm},
+                                               {QStringLiteral("pixelHeightMm"), hp.pixelSizeMm},
+                                               {QStringLiteral("clockwiseDegrees"), 0},
+                                               {QStringLiteral("flipX"), false},
+                                               {QStringLiteral("flipY"), false},
+                                               {QStringLiteral("roi"), QJsonArray{0, 0, hp.detCols, hp.detRows}},
+                                               {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{23.5, 15.5}},
+                                               {QStringLiteral("principalPointOutputPx"), QJsonArray{23.5, 15.5}},
+                                               {QStringLiteral("corInitMode"), QStringLiteral("LockedManual")},
+                                               {QStringLiteral("corResidualPx"), 0.0}}}});
+            sj.insert(QStringLiteral("intensity"),
+                      QJsonObject{{QStringLiteral("domain"), QStringLiteral("LineIntegral")},
+                                  {QStringLiteral("pixelType"), QStringLiteral("Float32")},
+                                  {QStringLiteral("storageContainer"), QStringLiteral("raw")},
+                                  {QStringLiteral("endianness"), QStringLiteral("Little")},
+                                  {QStringLiteral("headerBytes"), 0},
+                                  {QStringLiteral("validBits"), 32}});
+            return sj;
+        };
+
+        const ReconRoiBox hRoi{-8.0, 8.0, -8.0, 8.0, 8.0, 14.0};
+        SessionWriterHelper wh{dirH.path()};
+        wh.writeSessionJson(makeHelicalSessionJson(QStringLiteral("calib-h-conc-v1")));
+        std::vector<float> dummyProj(static_cast<std::size_t>(hp.detRows) * hp.detCols, 0.25f);
+        for (int i = 0; i < hViews; ++i) {
+            const double ang = static_cast<double>(i) * (360.0 / hp.projsPerTurn);
+            const double dzF = hp.pitchMmPerTurn / static_cast<double>(hp.projsPerTurn);
+            wh.appendProjectionFloat32Raw(i + 1, dummyProj, hp.detCols, hp.detRows, ang,
+                                          100.0 + i * dzF, 105.0 + i * dzF, 120.0);
+        }
+        wh.writeFinalJson(QStringLiteral("Completed"), hViews, true);
+
+        auto srcH = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(srcH->open(dirH.path(), &err)) << err.toStdString();
+        IncrementalSessionOptions optsH;
+        optsH.exportOpts.outputDir = outH.path();
+        optsH.taskId = QStringLiteral("concurrent_helical_task");
+        HelicalIncrementalReconSession sH;
+        ASSERT_TRUE(sH.open(srcH, hRoi, optsH, &err)) << err.toStdString();
+
+        std::atomic<bool> hStarted{false};
+        IncrementalStepResult hStep;
+        std::thread hw([&]() {
+            hStarted.store(true, std::memory_order_release);
+            hStep = sH.stepIncremental();
+        });
+        while (!hStarted.load(std::memory_order_acquire)) std::this_thread::yield();
+        sH.requestPause(QStringLiteral("Helical concurrent preempt"));
+        hw.join();
+        EXPECT_TRUE(hStep.ok);
+        if (sH.state() == SessionRunState::Pausing) {
+            EXPECT_EQ(sH.stepIncremental().state, SessionRunState::Paused);
+        }
+        EXPECT_EQ(sH.state(), SessionRunState::Paused);
+        EXPECT_TRUE(sH.pauseStatus().gpuResourcesReleased);
+
+        // Resume succeeds cleanly before tampering, then finalize & verify Completed resists late requestPause
+        ASSERT_TRUE(sH.resumeFromPause(&err)) << err.toStdString();
+        const auto hFin = sH.finalizeAndVerify();
+        ASSERT_TRUE(hFin.ok && hFin.publishable) << hFin.errorText.toStdString();
+        sH.requestPause(QStringLiteral("Late helical pause after completion"));
+        EXPECT_EQ(sH.state(), SessionRunState::Completed);
+        EXPECT_FALSE(sH.pauseStatus().pauseRequested);
+
+        // Separate helical session: tampering scan_session.json while paused MUST reject resume as Conflict!
+        QTemporaryDir outH2;
+        ASSERT_TRUE(outH2.isValid());
+        auto srcH2 = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(srcH2->open(dirH.path(), &err)) << err.toStdString();
+        IncrementalSessionOptions optsH2;
+        optsH2.exportOpts.outputDir = outH2.path();
+        optsH2.taskId = QStringLiteral("helical_tamper_resume");
+        HelicalIncrementalReconSession sH2;
+        ASSERT_TRUE(sH2.open(srcH2, hRoi, optsH2, &err)) << err.toStdString();
+        sH2.requestPause(QStringLiteral("Pause before input tamper"));
+        EXPECT_EQ(sH2.stepIncremental().state, SessionRunState::Paused);
+
+        wh.writeSessionJson(makeHelicalSessionJson(QStringLiteral("tampered-v99")));
+
+        QString resumeErr;
+        EXPECT_FALSE(sH2.resumeFromPause(&resumeErr));
+        EXPECT_EQ(sH2.state(), SessionRunState::Conflict);
+    }
+}
+
+TEST(CtReconStreaming, StationCalibratedOptionalGatePreservesImageHashCheckAndLegacy) {
+    ReconGeometry g;
+    g.modality = ReconModality::ConeBeam;
+    g.sodMm = 200.0;
+    g.sddMm = 400.0;
+    g.detCols = 48;
+    g.detRows = 32;
+    g.pixelWidthMm = 1.0;
+    g.pixelHeightMm = 1.0;
+    g.voxelWidthMm = 0.5;
+    g.voxelHeightMm = 0.5;
+    g.uCorPx = 23.5;
+    g.vCenterPx = 15.5;
+    g.totalFrames = 24;
+    g.projsPerTurn = 24;
+    g.angularSpanDeg = 360.0;
+
+    const ReconRoiBox roi{-10.0, 10.0, -10.0, 10.0, -1.0, 1.0};
+    const std::size_t frameN = static_cast<std::size_t>(g.detRows) * g.detCols;
+    const std::vector<float> proj(frameN, 0.2f);
+    const std::vector<double> angles = g.effectiveAnglesDeg();
+
+    auto writeRun = [&](const QString &dirPath, const QString &runId, int calMode) {
+        // calMode: -1 = omitted (legacy v1), 0 = false, 1 = true
+        SessionWriterHelper w{dirPath};
+        QJsonObject sj = buildCbctSessionJson(runId, g, 24, 24, 360.0);
+        if (calMode == 0) sj.insert(QStringLiteral("stationCalibrated"), false);
+        else if (calMode == 1) sj.insert(QStringLiteral("stationCalibrated"), true);
+        w.writeSessionJson(sj);
+        for (int i = 0; i < 24; ++i) {
+            w.appendProjectionFloat32Raw(i + 1, proj, g.detCols, g.detRows, angles[static_cast<std::size_t>(i)], 0.0, 0.0, 120.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), 24, true);
+    };
+
+    // Case A: stationCalibrated == false with intact files -> online & offline verify hashes OK, reject publish!
+    QTemporaryDir dirUncal, outUncal;
+    ASSERT_TRUE(dirUncal.isValid() && outUncal.isValid());
+    writeRun(dirUncal.path(), QStringLiteral("uncal_run"), 0);
+
+    QString err;
+    auto onlineUncal = std::make_shared<CommittedStreamProjectionSource>();
+    ASSERT_TRUE(onlineUncal->open(dirUncal.path(), &err)) << err.toStdString();
+    EXPECT_FALSE(onlineUncal->header().stationCalibrated);
+    const FinalManifestVerification mvOn = onlineUncal->verifyFinalManifestIntegrity(/*verifyImageFilesSha256=*/true);
+    EXPECT_TRUE(mvOn.ok);
+    EXPECT_FALSE(mvOn.publishable);
+    EXPECT_EQ(mvOn.finalState, SessionRunState::Completed);
+    EXPECT_TRUE(mvOn.errorText.contains(QStringLiteral("stationCalibrated"), Qt::CaseInsensitive));
+
+    OfflineDatasetProjectionSource offlineUncal;
+    ASSERT_TRUE(offlineUncal.open(dirUncal.path(), &err)) << err.toStdString();
+    EXPECT_FALSE(offlineUncal.header().stationCalibrated);
+    const FinalManifestVerification mvOff = offlineUncal.verifyFinalManifestIntegrity(/*verifyImageFilesSha256=*/true);
+    EXPECT_TRUE(mvOff.ok);
+    EXPECT_FALSE(mvOff.publishable);
+    EXPECT_EQ(mvOff.finalState, SessionRunState::Completed);
+
+    // Inspection/preview still works, but official finalize/publish is blocked!
+    IncrementalSessionOptions optsUncal;
+    optsUncal.exportOpts.outputDir = outUncal.path();
+    LeapIncrementalReconSession sUncal;
+    ASSERT_TRUE(sUncal.open(onlineUncal, roi, optsUncal, &err)) << err.toStdString();
+    ASSERT_TRUE(sUncal.stepIncremental().ok);
+    const auto pv = sUncal.getPreviewSlice(0.0);
+    EXPECT_TRUE(pv.ok);
+    EXPECT_TRUE(pv.isProvisional);
+    EXPECT_FALSE(pv.isFinalOfficial);
+    const auto finUncal = sUncal.finalizeAndVerify();
+    EXPECT_TRUE(finUncal.ok);
+    EXPECT_FALSE(finUncal.publishable);
+    EXPECT_EQ(finUncal.exportedSlices, 0);
+    EXPECT_FALSE(finUncal.confirmedHistoricalCor.valid);
+
+    // Case B: stationCalibrated == false AND corrupted image file on disk -> image SHA-256 check MUST still run and fail as Conflict!
+    CommittedProjectionRecord rec1;
+    ASSERT_TRUE(onlineUncal->readProjectionRecord(1, &rec1, &err)) << err.toStdString();
+    const QString firstProjPath = QDir(dirUncal.path()).filePath(rec1.relativePath);
+    QFile pf(firstProjPath);
+    ASSERT_TRUE(pf.open(QIODevice::ReadWrite));
+    QByteArray rawImg = pf.readAll();
+    ASSERT_GT(rawImg.size(), 4);
+    rawImg[0] = static_cast<char>(rawImg[0] ^ 0x5A);
+    pf.seek(0);
+    pf.write(rawImg);
+    pf.close();
+
+    const FinalManifestVerification mvCorruptOn = onlineUncal->verifyFinalManifestIntegrity(/*verifyImageFilesSha256=*/true);
+    EXPECT_FALSE(mvCorruptOn.ok);
+    EXPECT_FALSE(mvCorruptOn.publishable);
+    EXPECT_EQ(mvCorruptOn.finalState, SessionRunState::Conflict);
+
+    const FinalManifestVerification mvCorruptOff = offlineUncal.verifyFinalManifestIntegrity(/*verifyImageFilesSha256=*/true);
+    EXPECT_FALSE(mvCorruptOff.ok);
+    EXPECT_FALSE(mvCorruptOff.publishable);
+    EXPECT_EQ(mvCorruptOff.finalState, SessionRunState::Conflict);
+
+    // Case C: omitted stationCalibrated (legacy v1) and explicit stationCalibrated == true both remain publishable!
+    for (int mode : {-1, 1}) {
+        QTemporaryDir d;
+        ASSERT_TRUE(d.isValid());
+        writeRun(d.path(), QStringLiteral("cal_mode_%1").arg(mode), mode);
+        CommittedStreamProjectionSource onSrc;
+        ASSERT_TRUE(onSrc.open(d.path(), &err)) << err.toStdString();
+        EXPECT_TRUE(onSrc.header().stationCalibrated);
+        const auto mv1 = onSrc.verifyFinalManifestIntegrity(true);
+        EXPECT_TRUE(mv1.ok && mv1.publishable) << mv1.errorText.toStdString();
+
+        OfflineDatasetProjectionSource offSrc;
+        ASSERT_TRUE(offSrc.open(d.path(), &err)) << err.toStdString();
+        EXPECT_TRUE(offSrc.header().stationCalibrated);
+        const auto mv2 = offSrc.verifyFinalManifestIntegrity(true);
+        EXPECT_TRUE(mv2.ok && mv2.publishable) << mv2.errorText.toStdString();
+    }
 }
 
 } // namespace ct::recon

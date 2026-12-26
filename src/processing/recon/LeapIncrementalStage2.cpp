@@ -168,7 +168,7 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     const std::uint64_t budgetBytes = resolvePhaseMemoryBudgetBytes(options_.maxAutoCorMemoryBytesOverride);
 
     if (requiredBytes > budgetBytes) {
-        state_ = SessionRunState::MemoryInsufficient;
+        storeState(SessionRunState::MemoryInsufficient);
         pendingWork_.memoryInsufficient = true;
         pendingWork_.requiredMemoryBytes = requiredBytes;
         pendingWork_.budgetMemoryBytes = budgetBytes;
@@ -188,7 +188,7 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     try {
         projSlab.assign(static_cast<std::size_t>(nViews) * subFrameN, 0.0f);
     } catch (const std::bad_alloc &) {
-        state_ = SessionRunState::MemoryInsufficient;
+        storeState(SessionRunState::MemoryInsufficient);
         pendingWork_.memoryInsufficient = true;
         pendingWork_.requiredMemoryBytes = requiredBytes;
         pendingWork_.budgetMemoryBytes = budgetBytes;
@@ -358,7 +358,7 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
             .arg(detRows)
             .arg(peakGain, 0, 'f', 4);
     pendingWork_.waitingForAutoCor = false;
-    state_ = SessionRunState::Active;
+    tryTransitionState(SessionRunState::WaitingForCor, SessionRunState::Active);
     setCurrentPhase(SessionExecutionPhase::Idle, false);
     writeStateFile(progress_.corRecord.note);
     return true;
@@ -393,7 +393,7 @@ bool LeapIncrementalReconSession::executeDeferredStage2Recompute(const std::atom
     }
 
     auto markMemoryInsufficient = [&](std::uint64_t reqBytes, const QString &detail) {
-        state_ = SessionRunState::MemoryInsufficient;
+        storeState(SessionRunState::MemoryInsufficient);
         pendingWork_.memoryInsufficient = true;
         pendingWork_.requiredMemoryBytes = reqBytes;
         pendingWork_.budgetMemoryBytes = budgetBytes;

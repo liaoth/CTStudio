@@ -42,7 +42,7 @@ bool LeapIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) {
         },
         &ckReason);
     if (ckSt == CheckpointLoadStatus::VersionConflict) {
-        state_ = SessionRunState::Conflict;
+        finalizeTerminalStateLocked(SessionRunState::Conflict);
         if (error) *error = ckReason;
         return false;
     }
@@ -64,21 +64,53 @@ bool LeapIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) {
     return true;
 }
 
+void LeapIncrementalReconSession::finalizeTerminalStateLocked(SessionRunState terminalState) {
+    std::lock_guard<std::mutex> lk(pauseMutex_);
+    state_.store(terminalState, std::memory_order_release);
+    pauseRequested_.store(false, std::memory_order_release);
+    pauseStatus_.pauseRequested = false;
+    pauseStatus_.paused = false;
+    pauseStatus_.nonInterruptiblePhaseActive = false;
+    pauseStatus_.currentPhase = (terminalState == SessionRunState::Completed)
+                                    ? SessionExecutionPhase::Completed
+                                    : SessionExecutionPhase::Idle;
+}
+
 void LeapIncrementalReconSession::requestPause(const QString &reason) {
     std::lock_guard<std::mutex> lk(pauseMutex_);
+    SessionRunState cur = state_.load(std::memory_order_acquire);
+    if (isTerminalState(cur)) {
+        return;
+    }
     if (!pauseRequested_.load(std::memory_order_relaxed)) {
         pauseRequestedAt_ = std::chrono::steady_clock::now();
     }
     pauseRequested_.store(true, std::memory_order_release);
     pauseStatus_.pauseRequested = true;
-    pauseStatus_.pauseReason = reason.isEmpty() ? QStringLiteral("Yield requested for higher-priority online scan") : reason;
-    if (state_ == SessionRunState::Active || state_ == SessionRunState::Finalizing) {
-        state_ = SessionRunState::Pausing;
+    pauseStatus_.pauseReason =
+        reason.isEmpty() ? QStringLiteral("Yield requested for higher-priority online scan") : reason;
+    while (cur == SessionRunState::Active || cur == SessionRunState::Finalizing ||
+           cur == SessionRunState::WaitingForCor) {
+        if (state_.compare_exchange_weak(cur, SessionRunState::Pausing,
+                                         std::memory_order_acq_rel, std::memory_order_acquire)) {
+            break;
+        }
+        if (isTerminalState(cur)) {
+            pauseRequested_.store(false, std::memory_order_release);
+            pauseStatus_.pauseRequested = false;
+            return;
+        }
     }
 }
 
 bool LeapIncrementalReconSession::resumeFromPause(QString *error) {
-    if (state_ != SessionRunState::Paused && !pauseRequested_.load(std::memory_order_acquire)) {
+    const SessionRunState cur = loadState();
+    if (isTerminalState(cur)) {
+        if (error) *error = QStringLiteral("Cannot resume session in terminal state: %1").arg(sessionRunStateToString(cur));
+        return false;
+    }
+    if (cur != SessionRunState::Paused && cur != SessionRunState::Pausing &&
+        !pauseRequested_.load(std::memory_order_acquire)) {
         return true;
     }
     if (!source_) {
@@ -88,7 +120,7 @@ bool LeapIncrementalReconSession::resumeFromPause(QString *error) {
     ProjectionSourceWatermark wm;
     QString refErr;
     if (!source_->refresh(&wm, &refErr)) {
-        state_ = wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed;
+        finalizeTerminalStateLocked(wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed);
         if (error) *error = refErr;
         return false;
     }
@@ -97,7 +129,7 @@ bool LeapIncrementalReconSession::resumeFromPause(QString *error) {
     if (curH.runId != header_.runId || curH.geomCalibVersion != header_.geomCalibVersion ||
         curH.rawSessionSha256.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0 ||
         curDigest != paramDigestSha256_) {
-        state_ = SessionRunState::Conflict;
+        finalizeTerminalStateLocked(SessionRunState::Conflict);
         if (error) *error = QStringLiteral("Resume rejected: input session or calibration/parameter version changed while paused");
         return false;
     }
@@ -108,21 +140,28 @@ bool LeapIncrementalReconSession::resumeFromPause(QString *error) {
             pauseStatus_.taskCheckpointDir, header_.runId, header_.geomCalibVersion,
             header_.rawSessionSha256, paramDigestSha256_, &ckMeta, nullptr, &ckReason);
         if (ckSt == CheckpointLoadStatus::VersionConflict) {
-            state_ = SessionRunState::Conflict;
+            finalizeTerminalStateLocked(SessionRunState::Conflict);
             if (error) *error = ckReason;
             return false;
         }
     }
 
-    std::lock_guard<std::mutex> lk(pauseMutex_);
-    pauseRequested_.store(false, std::memory_order_release);
-    pauseStatus_.pauseRequested = false;
-    pauseStatus_.paused = false;
-    pauseStatus_.gpuResourcesReleased = false;
-    const bool corPending =
-        (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
-         progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
-    state_ = corPending ? SessionRunState::WaitingForCor : SessionRunState::Active;
+    {
+        std::lock_guard<std::mutex> lk(pauseMutex_);
+        if (isTerminalState(state_.load(std::memory_order_acquire))) {
+            if (error) *error = QStringLiteral("Cannot resume: session entered terminal state concurrently");
+            return false;
+        }
+        pauseRequested_.store(false, std::memory_order_release);
+        pauseStatus_.pauseRequested = false;
+        pauseStatus_.paused = false;
+        pauseStatus_.gpuResourcesReleased = false;
+        const bool corPending =
+            (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
+             progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
+        state_.store(corPending ? SessionRunState::WaitingForCor : SessionRunState::Active,
+                     std::memory_order_release);
+    }
     writeStateFile(QStringLiteral("Resumed from cooperative pause"));
     return true;
 }
@@ -150,7 +189,7 @@ bool LeapIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase ph
     meta.scanSessionSha256 = header_.rawSessionSha256;
     meta.roiSignature = makeReconRoiSignature(roi_, geom_);
     meta.paramDigestSha256 = paramDigestSha256_;
-    meta.state = state_;
+    meta.state = loadState();
     meta.parkedPhase = phase;
     meta.resumeGranularity = gran;
     meta.processedUpToIndex = progress_.processedUpToIndex;
@@ -176,10 +215,21 @@ bool LeapIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase ph
 bool LeapIncrementalReconSession::parkAtSafeBoundary(SessionExecutionPhase phase,
                                                      ResumeGranularity gran,
                                                      const QString &note) {
-    state_ = SessionRunState::Paused;
+    {
+        std::lock_guard<std::mutex> lk(pauseMutex_);
+        if (isTerminalState(state_.load(std::memory_order_acquire))) {
+            return false;
+        }
+        state_.store(SessionRunState::Paused, std::memory_order_release);
+    }
+    // Per-batch / per-slab LEAP tomographicModels GPU objects are stack-local RAII and freed
+    // before entering this safe boundary; persist checkpoint atomically before marking paused=true.
     saveCurrentCheckpoint(phase, gran);
     {
         std::lock_guard<std::mutex> lk(pauseMutex_);
+        if (isTerminalState(state_.load(std::memory_order_acquire))) {
+            return false;
+        }
         const double ms = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() - pauseRequestedAt_)
                               .count();
@@ -209,7 +259,7 @@ bool LeapIncrementalReconSession::checkOrPersistRestartState(QString *error) {
             if (prevRunId == header_.runId &&
                 (prevGeomVer != header_.geomCalibVersion ||
                  prevSessSha.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0)) {
-                state_ = SessionRunState::Conflict;
+                finalizeTerminalStateLocked(SessionRunState::Conflict);
                 if (error) {
                     *error = QStringLiteral("Geometry/calibration version changed since previous session state (refusing to reuse)");
                 }
@@ -230,7 +280,7 @@ bool LeapIncrementalReconSession::writeStateFile(const QString &note) const {
     obj.insert(QStringLiteral("geomCalibVersion"), header_.geomCalibVersion);
     obj.insert(QStringLiteral("scanSessionSha256"), header_.rawSessionSha256);
     obj.insert(QStringLiteral("roiSignature"), makeReconRoiSignature(roi_, geom_));
-    obj.insert(QStringLiteral("state"), sessionRunStateToString(state_));
+    obj.insert(QStringLiteral("state"), sessionRunStateToString(loadState()));
     obj.insert(QStringLiteral("processedUpToIndex"), progress_.processedUpToIndex);
     obj.insert(QStringLiteral("reusableOfficialViewsCommitted"), progress_.reusableOfficialViewsCommitted);
     obj.insert(QStringLiteral("corStatus"), corSolveStatusToString(progress_.corRecord.status));
@@ -249,8 +299,7 @@ bool LeapIncrementalReconSession::writeStateFile(const QString &note) const {
 }
 
 void LeapIncrementalReconSession::abort(const QString &reason) {
-    pauseRequested_.store(false, std::memory_order_release);
-    state_ = SessionRunState::Aborted;
+    finalizeTerminalStateLocked(SessionRunState::Aborted);
     clearSessionCheckpoint(pauseStatus_.taskCheckpointDir);
     writeStateFile(QStringLiteral("Aborted: %1").arg(reason));
 }
@@ -283,7 +332,7 @@ bool HelicalIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) 
         },
         &ckReason);
     if (ckSt == CheckpointLoadStatus::VersionConflict) {
-        state_ = SessionRunState::Conflict;
+        finalizeTerminalStateLocked(SessionRunState::Conflict);
         if (error) *error = ckReason;
         return false;
     }
@@ -305,21 +354,53 @@ bool HelicalIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) 
     return true;
 }
 
+void HelicalIncrementalReconSession::finalizeTerminalStateLocked(SessionRunState terminalState) {
+    std::lock_guard<std::mutex> lk(pauseMutex_);
+    state_.store(terminalState, std::memory_order_release);
+    pauseRequested_.store(false, std::memory_order_release);
+    pauseStatus_.pauseRequested = false;
+    pauseStatus_.paused = false;
+    pauseStatus_.nonInterruptiblePhaseActive = false;
+    pauseStatus_.currentPhase = (terminalState == SessionRunState::Completed)
+                                    ? SessionExecutionPhase::Completed
+                                    : SessionExecutionPhase::Idle;
+}
+
 void HelicalIncrementalReconSession::requestPause(const QString &reason) {
     std::lock_guard<std::mutex> lk(pauseMutex_);
+    SessionRunState cur = state_.load(std::memory_order_acquire);
+    if (isTerminalState(cur)) {
+        return;
+    }
     if (!pauseRequested_.load(std::memory_order_relaxed)) {
         pauseRequestedAt_ = std::chrono::steady_clock::now();
     }
     pauseRequested_.store(true, std::memory_order_release);
     pauseStatus_.pauseRequested = true;
-    pauseStatus_.pauseReason = reason.isEmpty() ? QStringLiteral("Yield requested for higher-priority online scan") : reason;
-    if (state_ == SessionRunState::Active || state_ == SessionRunState::Finalizing) {
-        state_ = SessionRunState::Pausing;
+    pauseStatus_.pauseReason =
+        reason.isEmpty() ? QStringLiteral("Yield requested for higher-priority online scan") : reason;
+    while (cur == SessionRunState::Active || cur == SessionRunState::Finalizing ||
+           cur == SessionRunState::WaitingForCor) {
+        if (state_.compare_exchange_weak(cur, SessionRunState::Pausing,
+                                         std::memory_order_acq_rel, std::memory_order_acquire)) {
+            break;
+        }
+        if (isTerminalState(cur)) {
+            pauseRequested_.store(false, std::memory_order_release);
+            pauseStatus_.pauseRequested = false;
+            return;
+        }
     }
 }
 
 bool HelicalIncrementalReconSession::resumeFromPause(QString *error) {
-    if (state_ != SessionRunState::Paused && !pauseRequested_.load(std::memory_order_acquire)) {
+    const SessionRunState cur = loadState();
+    if (isTerminalState(cur)) {
+        if (error) *error = QStringLiteral("Cannot resume helical session in terminal state: %1").arg(sessionRunStateToString(cur));
+        return false;
+    }
+    if (cur != SessionRunState::Paused && cur != SessionRunState::Pausing &&
+        !pauseRequested_.load(std::memory_order_acquire)) {
         return true;
     }
     if (!source_) {
@@ -329,7 +410,7 @@ bool HelicalIncrementalReconSession::resumeFromPause(QString *error) {
     ProjectionSourceWatermark wm;
     QString refErr;
     if (!source_->refresh(&wm, &refErr)) {
-        state_ = wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed;
+        finalizeTerminalStateLocked(wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed);
         if (error) *error = refErr;
         return false;
     }
@@ -338,20 +419,39 @@ bool HelicalIncrementalReconSession::resumeFromPause(QString *error) {
     if (curH.runId != header_.runId || curH.geomCalibVersion != header_.geomCalibVersion ||
         curH.rawSessionSha256.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0 ||
         curDigest != paramDigestSha256_) {
-        state_ = SessionRunState::Conflict;
+        finalizeTerminalStateLocked(SessionRunState::Conflict);
         if (error) *error = QStringLiteral("Helical resume rejected: input session or parameter version changed while paused");
         return false;
     }
+    if (!pauseStatus_.taskCheckpointDir.isEmpty()) {
+        SessionCheckpointData ckMeta;
+        QString ckReason;
+        const auto ckSt = loadAndVerifySessionCheckpoint(
+            pauseStatus_.taskCheckpointDir, header_.runId, header_.geomCalibVersion,
+            header_.rawSessionSha256, paramDigestSha256_, &ckMeta, nullptr, &ckReason);
+        if (ckSt == CheckpointLoadStatus::VersionConflict) {
+            finalizeTerminalStateLocked(SessionRunState::Conflict);
+            if (error) *error = ckReason;
+            return false;
+        }
+    }
 
-    std::lock_guard<std::mutex> lk(pauseMutex_);
-    pauseRequested_.store(false, std::memory_order_release);
-    pauseStatus_.pauseRequested = false;
-    pauseStatus_.paused = false;
-    pauseStatus_.gpuResourcesReleased = false;
-    const bool corPending =
-        (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
-         progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
-    state_ = corPending ? SessionRunState::WaitingForCor : SessionRunState::Active;
+    {
+        std::lock_guard<std::mutex> lk(pauseMutex_);
+        if (isTerminalState(state_.load(std::memory_order_acquire))) {
+            if (error) *error = QStringLiteral("Cannot resume helical session: entered terminal state concurrently");
+            return false;
+        }
+        pauseRequested_.store(false, std::memory_order_release);
+        pauseStatus_.pauseRequested = false;
+        pauseStatus_.paused = false;
+        pauseStatus_.gpuResourcesReleased = false;
+        const bool corPending =
+            (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage ||
+             progress_.corRecord.status == CorSolveStatus::FailedLowConfidence);
+        state_.store(corPending ? SessionRunState::WaitingForCor : SessionRunState::Active,
+                     std::memory_order_release);
+    }
     writeStateFile(QStringLiteral("Helical session resumed from cooperative pause"));
     return true;
 }
@@ -379,7 +479,7 @@ bool HelicalIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase
     meta.scanSessionSha256 = header_.rawSessionSha256;
     meta.roiSignature = makeReconRoiSignature(roi_, header_.toBaseReconGeometry());
     meta.paramDigestSha256 = paramDigestSha256_;
-    meta.state = state_;
+    meta.state = loadState();
     meta.parkedPhase = phase;
     meta.resumeGranularity = gran;
     meta.processedUpToIndex = progress_.processedUpToIndex;
@@ -405,10 +505,20 @@ bool HelicalIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase
 bool HelicalIncrementalReconSession::parkAtSafeBoundary(SessionExecutionPhase phase,
                                                         ResumeGranularity gran,
                                                         const QString &note) {
-    state_ = SessionRunState::Paused;
+    {
+        std::lock_guard<std::mutex> lk(pauseMutex_);
+        if (isTerminalState(state_.load(std::memory_order_acquire))) {
+            return false;
+        }
+        state_.store(SessionRunState::Paused, std::memory_order_release);
+    }
+    // Helical slabs hold zero persistent GPU contexts across safe boundaries; persist checkpoint before paused=true.
     saveCurrentCheckpoint(phase, gran);
     {
         std::lock_guard<std::mutex> lk(pauseMutex_);
+        if (isTerminalState(state_.load(std::memory_order_acquire))) {
+            return false;
+        }
         const double ms = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() - pauseRequestedAt_)
                               .count();
@@ -438,7 +548,7 @@ bool HelicalIncrementalReconSession::checkOrPersistRestartState(QString *error) 
             if (prevRunId == header_.runId &&
                 (prevGeomVer != header_.geomCalibVersion ||
                  prevSessSha.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0)) {
-                state_ = SessionRunState::Conflict;
+                finalizeTerminalStateLocked(SessionRunState::Conflict);
                 if (error) {
                     *error = QStringLiteral("Helical geometry/calibration version changed since previous session state");
                 }
@@ -458,7 +568,7 @@ bool HelicalIncrementalReconSession::writeStateFile(const QString &note) const {
     obj.insert(QStringLiteral("runId"), header_.runId);
     obj.insert(QStringLiteral("geomCalibVersion"), header_.geomCalibVersion);
     obj.insert(QStringLiteral("scanSessionSha256"), header_.rawSessionSha256);
-    obj.insert(QStringLiteral("state"), sessionRunStateToString(state_));
+    obj.insert(QStringLiteral("state"), sessionRunStateToString(loadState()));
     obj.insert(QStringLiteral("completedSlabs"), progress_.completedSlabs);
     obj.insert(QStringLiteral("totalSlabs"), progress_.totalSlabs);
     obj.insert(QStringLiteral("corInitMode"), corInitModeToString(header_.detector.corInitMode));
@@ -475,8 +585,7 @@ bool HelicalIncrementalReconSession::writeStateFile(const QString &note) const {
 }
 
 void HelicalIncrementalReconSession::abort(const QString &reason) {
-    pauseRequested_.store(false, std::memory_order_release);
-    state_ = SessionRunState::Aborted;
+    finalizeTerminalStateLocked(SessionRunState::Aborted);
     clearSessionCheckpoint(pauseStatus_.taskCheckpointDir);
     writeStateFile(QStringLiteral("Aborted: %1").arg(reason));
 }

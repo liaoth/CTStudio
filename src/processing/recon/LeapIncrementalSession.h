@@ -34,7 +34,7 @@ public:
     PauseYieldStatus pauseStatus() const override;
     void abort(const QString &reason) override;
 
-    SessionRunState state() const override { return state_; }
+    SessionRunState state() const override { return loadState(); }
     SessionProgress progress() const override { return progress_; }
     PendingWorkReport pendingWork() const override { return pendingWork_; }
 
@@ -52,6 +52,18 @@ private:
         bool resident = false;
         std::vector<float> accumVolume; // zCount * ny * nx
     };
+
+    static bool isTerminalState(SessionRunState s) noexcept {
+        return s == SessionRunState::Completed || s == SessionRunState::Aborted ||
+               s == SessionRunState::Conflict || s == SessionRunState::Failed;
+    }
+    SessionRunState loadState() const noexcept { return state_.load(std::memory_order_acquire); }
+    void storeState(SessionRunState s) noexcept { state_.store(s, std::memory_order_release); }
+    bool tryTransitionState(SessionRunState expected, SessionRunState desired) noexcept {
+        return state_.compare_exchange_strong(expected, desired,
+                                              std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+    void finalizeTerminalStateLocked(SessionRunState terminalState);
 
     bool checkOrPersistRestartState(QString *error);
     bool writeStateFile(const QString &note) const;
@@ -78,7 +90,7 @@ private:
     ReconGeometry geom_;
     ReconRoiBox roi_;
     IncrementalSessionOptions options_;
-    SessionRunState state_ = SessionRunState::Idle;
+    std::atomic<SessionRunState> state_{SessionRunState::Idle};
     SessionProgress progress_;
     PendingWorkReport pendingWork_;
 

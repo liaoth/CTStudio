@@ -328,6 +328,7 @@ struct ReconSessionHeader {
 
     // Geometry & calibration
     QString geomCalibVersion;
+    bool stationCalibrated = true; // Optional scan_session.json bool; false blocks official publish after integrity checks
     double sodMm = 0.0;
     double sddMm = 0.0;
     double declaredMagnification = 0.0;

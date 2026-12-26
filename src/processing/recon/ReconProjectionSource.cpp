@@ -209,6 +209,23 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.helical.szToObjectZSign = (hel.value(QStringLiteral("szToObjectZSign")).toInt(1) < 0) ? -1 : 1;
 
     const QJsonObject geomObj = root.value(QStringLiteral("geometry")).toObject();
+    if (root.contains(QStringLiteral("stationCalibrated"))) {
+        const QJsonValue v = root.value(QStringLiteral("stationCalibrated"));
+        if (!v.isBool()) {
+            if (error) *error = QStringLiteral("scan_session.json stationCalibrated must be a boolean");
+            return false;
+        }
+        h.stationCalibrated = v.toBool();
+    } else if (geomObj.contains(QStringLiteral("stationCalibrated"))) {
+        const QJsonValue v = geomObj.value(QStringLiteral("stationCalibrated"));
+        if (!v.isBool()) {
+            if (error) *error = QStringLiteral("scan_session.json geometry.stationCalibrated must be a boolean");
+            return false;
+        }
+        h.stationCalibrated = v.toBool();
+    } else {
+        h.stationCalibrated = true;
+    }
     h.geomCalibVersion = geomObj.value(QStringLiteral("geomCalibVersion")).toString();
     h.sodMm = geomObj.value(QStringLiteral("sodMm")).toDouble(0.0);
     h.sddMm = geomObj.value(QStringLiteral("sddMm")).toDouble(0.0);

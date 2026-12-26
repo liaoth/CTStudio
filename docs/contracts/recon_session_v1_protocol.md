@@ -44,6 +44,7 @@
 - `schemaVersion`：`int`，固定 `1`
 - `runId`：`string`，本次扫描全局唯一标识
 - `scanKind`：`string`，取值 `"CircularCBCT"` | `"TxOffsetCBCT"` | `"HelicalCBCT"` | `"FanBeam"`
+- `stationCalibrated`：`bool`（可选，默认 `true`）；当显式为 `false` 时表示当前工位尚未完成正式标定——允许完整归档、投影散列校验与切片预览验片，但 `verifyFinalManifestIntegrity()` 与 `finalizeAndVerify()` 在完成图像 SHA-256 核验后严格拒绝发布正式结果（`publishable = false`）；旧数据缺失该字段时保持原规则（默认 `true`）
 - `coordinateSystem`：坐标系与单位声明（固定 `"RightHanded"`, `"mm"`, `"deg"`, `"TopLeftPixelCenter"`, `"+ColRight"`, `"+RowDown"`, `"+Upward"`）
 - `plannedTrajectory`：计划轨迹（**全程锁定**，在线重建绝不按当前到达帧数重分全圈角度）
 - `geometry`：几何与标定版本（含 TX 三元组、4343HE 多模式探测器与方向/ROI 映射）
@@ -169,7 +170,8 @@
 4. 独立计算的规范索引清单摘要（按 `1..N` 排序每条 `index|sha256|byteLength|angle|sz|dz|tx|poseSource|poseTrusted` 的 SHA-256）与 `committedLogSha256` 一致（若存在该字段）；
 5. 全部已提交投影图像文件存在且字节数/SHA-256 校验通过；
 6. 全部投影满足 `poseSource == "Measured" && poseTrusted == true`，且未超出 `validationPolicy` 中配置的 TX 漂移/双轴同步容差；
-7. 不存在未完成的后台补算或待全量重算项。
+7. 不存在未完成的后台补算或待全量重算项；
+8. 在完成全部图像文件 SHA-256 核验后，复核可选字段 `scan_session.json.stationCalibrated`（未提供时默认为 `true`）：若为 `false`，则返回 `ok = true, publishable = false` 拒绝发布正式结果（若图像文件本身已被篡改/损坏，仍优先在步骤 5 报 `Conflict` 且 `ok = false`）。
 
 ---
 
