@@ -43,36 +43,55 @@ LastRunSnapshot &lastRunSnapshot() {
     return s;
 }
 
+struct HelicalWindowStats {
+    float minVal = 0.0f;
+    float maxVal = 0.0f;
+    float p001Val = 0.0f;
+    float p01Val = 0.0f;
+    float p995Val = 0.0f;
+    float p9995Val = 0.0f;
+};
+
+HelicalWindowStats computeHelicalWindowStats(const std::vector<float> &pix) {
+    HelicalWindowStats st;
+    if (pix.empty()) return st;
+    float mn = 0.0f, mx = 0.0f;
+    bool hasFinite = false;
+    std::vector<float> sample;
+    const std::size_t step = std::max<std::size_t>(1, pix.size() / 262144);
+    sample.reserve(pix.size() / step + 1);
+    for (std::size_t i = 0; i < pix.size(); ++i) {
+        const float v = pix[i];
+        if (!std::isfinite(v)) continue;
+        if (!hasFinite) { mn = mx = v; hasFinite = true; }
+        else { mn = std::min(mn, v); mx = std::max(mx, v); }
+        if (i % step == 0) sample.push_back(v);
+    }
+    if (!hasFinite || sample.empty()) return st;
+    std::sort(sample.begin(), sample.end());
+    const std::size_t n = sample.size();
+    const auto pct = [&](double q) {
+        return sample[std::min<std::size_t>(n - 1, static_cast<std::size_t>(q * static_cast<double>(n - 1)))];
+    };
+    st.minVal = mn;
+    st.maxVal = mx;
+    st.p001Val = pct(0.001);
+    st.p01Val = pct(0.01);
+    st.p995Val = pct(0.995);
+    st.p9995Val = pct(0.9995);
+    return st;
+}
+
 void computeSliceStats(const std::vector<float> &pix,
                        float *outMin,
                        float *outMax,
                        float *outP01,
                        float *outP995) {
-    if (pix.empty()) {
-        *outMin = *outMax = *outP01 = *outP995 = 0.0f;
-        return;
-    }
-    float mn = pix[0], mx = pix[0];
-    std::vector<float> sample;
-    const std::size_t step = std::max<std::size_t>(1, pix.size() / 65536);
-    sample.reserve(pix.size() / step + 1);
-    for (std::size_t i = 0; i < pix.size(); i += step) {
-        const float v = pix[i];
-        if (std::isfinite(v)) {
-            mn = std::min(mn, v);
-            mx = std::max(mx, v);
-            sample.push_back(v);
-        }
-    }
-    if (sample.empty()) {
-        *outMin = *outMax = *outP01 = *outP995 = 0.0f;
-        return;
-    }
-    std::sort(sample.begin(), sample.end());
-    *outMin = mn;
-    *outMax = mx;
-    *outP01 = sample[static_cast<std::size_t>(sample.size() * 1 / 100)];
-    *outP995 = sample[static_cast<std::size_t>(sample.size() * 995 / 1000)];
+    const HelicalWindowStats st = computeHelicalWindowStats(pix);
+    *outMin = st.minVal;
+    *outMax = st.maxVal;
+    *outP01 = st.p01Val;
+    *outP995 = st.p995Val;
 }
 
 } // namespace
@@ -293,17 +312,51 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             fMin = savedResumeFMin;
             fMax = savedResumeFMax;
         } else {
+            const double zLo = roi.zMinMm + 0.5 * params.voxelSizeMm;
+            const double zHi = std::max(zLo, roi.zMaxMm - 0.5 * params.voxelSizeMm);
+            std::vector<double> probeZs;
+            if (totalSlices <= 1 || zHi <= zLo + 1e-6) {
+                probeZs = {roi.centerZMm()};
+            } else {
+                const std::vector<double> fracs =
+                    (totalSlices <= 4) ? std::vector<double>{0.15, 0.50, 0.85}
+                                       : std::vector<double>{0.10, 0.30, 0.50, 0.70, 0.90};
+                for (double f : fracs) {
+                    const double z = std::clamp(roi.zMinMm + f * (roi.zMaxMm - roi.zMinMm), zLo, zHi);
+                    if (probeZs.empty() || std::abs(z - probeZs.back()) > 0.25 * params.voxelSizeMm) probeZs.push_back(z);
+                }
+            }
             if (progressCb) {
                 ReconProgress p;
                 p.totalSlices = totalSlices;
-                p.stageText = QStringLiteral("Auto-estimating global 16-bit window...");
+                p.stageText = QStringLiteral("Auto-estimating 16-bit window (%1 Z probes)...")
+                                  .arg(static_cast<int>(probeZs.size()));
                 progressCb(p);
             }
-            const ReconSliceResult probe =
-                reconstructSingleSlice(info, params, roi, airField, roi.centerZMm(), profile, cancelFlag, nullptr);
-            if (probe.ok && probe.p995Val > 1e-4f) {
+            std::vector<HelicalWindowStats> wStats;
+            for (double pz : probeZs) {
+                if (cancelFlag && cancelFlag->load()) { res.canceled = true; res.errorText = QStringLiteral("Canceled"); return res; }
+                const ReconSliceResult probe = reconstructSingleSlice(info, params, roi, airField, pz, profile, cancelFlag, nullptr);
+                if (!probe.ok) {
+                    clearProjectionMemoryCache();
+                    res.canceled = (cancelFlag && cancelFlag->load());
+                    res.errorText = probe.errorText;
+                    return res;
+                }
+                wStats.push_back(computeHelicalWindowStats(probe.pixels));
+            }
+            clearProjectionMemoryCache();
+            if (!wStats.empty()) {
+                float gMax = wStats[0].maxVal;
+                float gP995 = wStats[0].p995Val, gP9995 = wStats[0].p9995Val;
+                for (std::size_t i = 1; i < wStats.size(); ++i) {
+                    gMax = std::max(gMax, wStats[i].maxVal);
+                    gP995 = std::max(gP995, wStats[i].p995Val);
+                    gP9995 = std::max(gP9995, wStats[i].p9995Val);
+                }
                 fMin = 0.0f;
-                fMax = std::max(probe.p995Val * 1.45f, probe.maxVal * 1.12f);
+                const float spikeCap = std::max({gP9995 * 2.5f, gP995 * 4.0f, 0.05f});
+                fMax = std::max(fMin + 1e-4f, std::max({gP9995 * 1.25f, std::min(gMax * 1.12f, spikeCap), gP995 * 1.35f}));
             }
         }
     }

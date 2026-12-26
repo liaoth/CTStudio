@@ -21,6 +21,39 @@ enum class ProjectionFormat {
     RawBinary,
 };
 
+enum class RawProjectionPixelType {
+    UInt8 = 0,
+    UInt16 = 1,
+    Int16 = 2,
+    UInt32 = 3,
+    Int32 = 4,
+    Float32 = 5,
+};
+
+inline int rawPixelByteSize(RawProjectionPixelType t) noexcept {
+    switch (t) {
+        case RawProjectionPixelType::UInt8: return 1;
+        case RawProjectionPixelType::UInt16:
+        case RawProjectionPixelType::Int16: return 2;
+        case RawProjectionPixelType::UInt32:
+        case RawProjectionPixelType::Int32:
+        case RawProjectionPixelType::Float32: return 4;
+    }
+    return 4;
+}
+
+inline QString rawPixelTypeName(RawProjectionPixelType t) {
+    switch (t) {
+        case RawProjectionPixelType::UInt8: return QStringLiteral("UInt8");
+        case RawProjectionPixelType::UInt16: return QStringLiteral("UInt16");
+        case RawProjectionPixelType::Int16: return QStringLiteral("Int16");
+        case RawProjectionPixelType::UInt32: return QStringLiteral("UInt32");
+        case RawProjectionPixelType::Int32: return QStringLiteral("Int32");
+        case RawProjectionPixelType::Float32: return QStringLiteral("Float32");
+    }
+    return QStringLiteral("Float32");
+}
+
 enum class RotationDirection {
     Clockwise = 0,        // Object CW / Source CCW (standard)
     CounterClockwise = 1, // Object CCW / Source CW
@@ -74,7 +107,7 @@ struct HelicalGeometryParams {
 
     // Katsevich filtering options (full pykatsevich parity + fixes)
     int rebinRows = 1024;
-    double tdSmooth = 0.015;
+    double tdSmooth = 0.008;
 
     // Air / flat-field normalization
     AirFieldMode airMode = AirFieldMode::AutoPureAirPlane;
@@ -85,9 +118,18 @@ struct HelicalGeometryParams {
     bool perViewAirDriftNorm = true;
     int airBorderWidthPx = 40;
 
-    // Raw binary override (when ProjectionFormat::RawBinary)
+    // Raw binary override (when ProjectionFormat::RawBinary or forceRawBinary)
     int rawHeaderBytes = 256;
+    RawProjectionPixelType rawPixelType = RawProjectionPixelType::Float32;
     bool rawBigEndian = false;
+    bool forceRawBinary = false;
+
+    // Optional projection-domain artifact preprocessing (shared with unified Studio)
+    bool ringRemovalEnabled = false;
+    double ringRemovalStrength = 0.65;
+    int ringRemovalRadiusPx = 11;
+    bool bhcEnabled = false;
+    double bhcPolyCoeffs[3] = {1.0, 0.0, 0.0};
 
     double magnification() const noexcept {
         return sodMm > 1e-9 ? (sddMm / sodMm) : 1.0;
@@ -190,6 +232,7 @@ struct HardwareOverrides {
 
 struct DatasetScanInfo {
     bool valid = false;
+    bool hasMetadataFile = false;
     QString directory;
     ProjectionFormat format = ProjectionFormat::Auto;
     QStringList framePaths;

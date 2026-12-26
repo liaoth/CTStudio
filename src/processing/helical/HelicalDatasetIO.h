@@ -15,7 +15,8 @@ namespace ct::helical {
 
 // Scans a projection directory, detects format (.rvct / .tif / .tiff / raw),
 // and auto-reads .rvct header, header.ini, geometry.json, and report.json if present.
-DatasetScanInfo scanProjectionDataset(const QString &directory);
+// When `forceRawBinary` is true, scans arbitrary/extensionless binary frames as RawBinary.
+DatasetScanInfo scanProjectionDataset(const QString &directory, bool forceRawBinary = false);
 
 // Loads a single projection frame as row-major float32 (detRows x detCols).
 // Applies report.json slope/intercept automatically if present in info.frameMappings.
@@ -82,7 +83,9 @@ struct AirFieldCacheKey {
     int detRows = 0;
     int detCols = 0;
     int rawHeaderBytes = 256;
+    RawProjectionPixelType rawPixelType = RawProjectionPixelType::Float32;
     bool rawBigEndian = false;
+    bool forceRawBinary = false;
     AirFieldMode airMode = AirFieldMode::AutoPureAirPlane;
     int airFrameStart = 0;
     int airFrameEnd = 0;

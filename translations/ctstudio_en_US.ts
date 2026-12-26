@@ -5542,6 +5542,202 @@ Verification evidence: %5</translation></message>
     <message><source>Frame outer silhouette of 0°+180° &amp; 90°+270° overlays to prevent cone-beam clipping. Blue lines = PI-valid Z; amber line = Preview Z.</source><translation>Frame outer silhouette of 0°+180° &amp; 90°+270° overlays to prevent cone-beam clipping. Blue lines = PI-valid Z; amber line = Preview Z.</translation></message>
     <message><source>Orthogonal Projection ROI (0°+180° / 90°+270°)</source><translation>Orthogonal Projection ROI (0°+180° / 90°+270°)</translation></message>
     <message><source>Loaded %1 frames · 4-angle overlays (0°+180° / 90°+270°) ready. Frame outer silhouette to avoid clipping.</source><translation>Loaded %1 frames · 4-angle overlays (0°+180° / 90°+270°) ready. Frame outer silhouette to avoid clipping.</translation></message>
+    <message><source>%1 frames · %2 · %3</source><translation>%1 frames · %2 · %3</translation></message>
+    <message><source>A CT reconstruction task is currently running. Stop and close the studio?</source><translation>A CT reconstruction task is currently running. Stop and close the studio?</translation></message>
+    <message><source>Angles Table</source><translation>Angles Table</translation></message>
+    <message><source>Angular Span</source><translation>Angular Span</translation></message>
+    <message><source>Artifacts</source><translation>Artifacts</translation></message>
+    <message><source>Auto (Parker when &lt; 359 deg)</source><translation>Auto (Parker when &lt; 359 deg)</translation></message>
+    <message><source>Auto (Recommended)</source><translation>Auto (Recommended)</translation></message>
+    <message><source>BHC Method</source><translation>BHC Method</translation></message>
+    <message><source>CSV Files (*.csv *.txt *.*)</source><translation>CSV Files (*.csv *.txt *.*)</translation></message>
+    <message><source>CT Reconstruction</source><translation>CT Reconstruction</translation></message>
+    <message><source>CT Reconstruction Studio (CBCT / Helical)</source><translation>CT Reconstruction Studio (CBCT / Helical)</translation></message>
+    <message><source>CT Volume Reconstruction</source><translation>CT Volume Reconstruction</translation></message>
+    <message><source>Cone-Beam (CBCT · LEAP)</source><translation>Cone-Beam (CBCT · LEAP)</translation></message>
+    <message><source>Cosine</source><translation>Cosine</translation></message>
+    <message><source>Dark / Air / COR</source><translation>Dark / Air / COR</translation></message>
+    <message><source>Dark Field Mode</source><translation>Dark Field Mode</translation></message>
+    <message><source>Detector Center (v)</source><translation>Detector Center (v)</translation></message>
+    <message><source>Detector Tilt</source><translation>Detector Tilt</translation></message>
+    <message><source>Dual-Material Iterative (Unavailable)</source><translation>Dual-Material Iterative (Unavailable)</translation></message>
+    <message><source>Enable Beam Hardening Correction (BHC)</source><translation>Enable Beam Hardening Correction (BHC)</translation></message>
+    <message><source>Enable Metal Artifact Reduction (Phase 2)</source><translation>Enable Metal Artifact Reduction (Phase 2)</translation></message>
+    <message><source>Enable Ring Artifact Removal (RAR)</source><translation>Enable Ring Artifact Removal (RAR)</translation></message>
+    <message><source>External Dark File</source><translation>External Dark File</translation></message>
+    <message><source>External Dark-Field File</source><translation>External Dark-Field File</translation></message>
+    <message><source>FDK Filter Kernel</source><translation>FDK Filter Kernel</translation></message>
+    <message><source>Fan-Beam 2D (Unavailable)</source><translation>Fan-Beam 2D (Unavailable)</translation></message>
+    <message><source>Fixed Dark Level</source><translation>Fixed Dark Level</translation></message>
+    <message><source>Fixed Dark Value</source><translation>Fixed Dark Value</translation></message>
+    <message><source>Force On (Parker Short-Scan)</source><translation>Force On (Parker Short-Scan)</translation></message>
+    <message><source>Hamming</source><translation>Hamming</translation></message>
+    <message><source>Hann (Smooth)</source><translation>Hann (Smooth)</translation></message>
+    <message><source>Helical (Native Katsevich)</source><translation>Helical (Native Katsevich)</translation></message>
+    <message><source>Import</source><translation>Import</translation></message>
+    <message><source>Import Projection Angles CSV</source><translation>Import Projection Angles CSV</translation></message>
+    <message><source>Imported %1 angles from CSV</source><translation>Imported %1 angles from CSV</translation></message>
+    <message><source>LEAP CPU</source><translation>LEAP CPU</translation></message>
+    <message><source>LEAP CUDA</source><translation>LEAP CUDA</translation></message>
+    <message><source>LEAP Huber-TV Ring Removal</source><translation>LEAP Huber-TV Ring Removal</translation></message>
+    <message><source>LEAP Polynomial BHC</source><translation>LEAP Polynomial BHC</translation></message>
+    <message><source>LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC</source><translation>LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC</translation></message>
+    <message><source>Laminography CL (Unavailable)</source><translation>Laminography CL (Unavailable)</translation></message>
+    <message><source>MAR Method</source><translation>MAR Method</translation></message>
+    <message><source>Metal Threshold</source><translation>Metal Threshold</translation></message>
+    <message><source>NMAR / FS-MAR (Unavailable)</source><translation>NMAR / FS-MAR (Unavailable)</translation></message>
+    <message><source>Native C++/CUDA Exact Katsevich Helical Engine</source><translation>Native C++/CUDA Exact Katsevich Helical Engine</translation></message>
+    <message><source>Native Katsevich CPU</source><translation>Native Katsevich CPU</translation></message>
+    <message><source>Native Katsevich CUDA</source><translation>Native Katsevich CUDA</translation></message>
+    <message><source>None</source><translation>None</translation></message>
+    <message><source>None (Dark = 0)</source><translation>None (Dark = 0)</translation></message>
+    <message><source>Off (Full 360 deg)</source><translation>Off (Full 360 deg)</translation></message>
+    <message><source>Offset Detector (Half-Fan Smooth Weighting)</source><translation>Offset Detector (Half-Fan Smooth Weighting)</translation></message>
+    <message><source>Optional angles.csv (overrides uniform span)</source><translation>Optional angles.csv (overrides uniform span)</translation></message>
+    <message><source>Poly c0 (Linear)</source><translation>Poly c0 (Linear)</translation></message>
+    <message><source>Poly c1 (Quadratic)</source><translation>Poly c1 (Quadratic)</translation></message>
+    <message><source>Poly c2 (Cubic)</source><translation>Poly c2 (Cubic)</translation></message>
+    <message><source>Projection Stripe Median (Fast)</source><translation>Projection Stripe Median (Fast)</translation></message>
+    <message><source>Projector Model</source><translation>Projector Model</translation></message>
+    <message><source>RAR Method</source><translation>RAR Method</translation></message>
+    <message><source>RAR Strength</source><translation>RAR Strength</translation></message>
+    <message><source>RAR and Single-Material Polynomial BHC are active in CBCT mode; MAR and iterative methods are reserved for Phase 2.</source><translation>RAR and Single-Material Polynomial BHC are active in CBCT mode; MAR and iterative methods are reserved for Phase 2.</translation></message>
+    <message><source>Ram-Lak (Sharp)</source><translation>Ram-Lak (Sharp)</translation></message>
+    <message><source>Scan Modality</source><translation>Scan Modality</translation></message>
+    <message><source>Select External Dark-Field File</source><translation>Select External Dark-Field File</translation></message>
+    <message><source>Select projection folder (.rvct / .tif / raw / CTStudio)...</source><translation>Select projection folder (.rvct / .tif / raw / CTStudio)...</translation></message>
+    <message><source>Selected modality is reserved for Phase 2 (Unavailable).</source><translation>Selected modality is reserved for Phase 2 (Unavailable).</translation></message>
+    <message><source>Separable Footprint (Recommended)</source><translation>Separable Footprint (Recommended)</translation></message>
+    <message><source>Shepp-Logan</source><translation>Shepp-Logan</translation></message>
+    <message><source>Short-Scan Mode</source><translation>Short-Scan Mode</translation></message>
+    <message><source>Single-Material Polynomial</source><translation>Single-Material Polynomial</translation></message>
+    <message><source>Start Angle</source><translation>Start Angle</translation></message>
+    <message><source>Stripe Window</source><translation>Stripe Window</translation></message>
+    <message><source>Unavailable: Fan-Beam and Laminography (CL) are reserved for Phase 2.</source><translation>Unavailable: Fan-Beam and Laminography (CL) are reserved for Phase 2.</translation></message>
+    <message><source>Unified LLNL/LEAP CBCT and Native Katsevich Helical engine · Orthogonal ROI · Two-stage COR</source><translation>Unified LLNL/LEAP CBCT and Native Katsevich Helical engine · Orthogonal ROI · Two-stage COR</translation></message>
+    <message><source>Vo Multi-Scale (Unavailable)</source><translation>Vo Multi-Scale (Unavailable)</translation></message>
+    <message><source>Voxel-Driven</source><translation>Voxel-Driven</translation></message>
+    <message><source>%1 queued (%2 enabled) · %3 done · %4 failed</source><translation>%1 queued (%2 enabled) · %3 done · %4 failed</translation></message>
+    <message><source>%1 · %2×%3 · Z=%4 mm · COR=%5 px (%6)</source><translation>%1 · %2×%3 · Z=%4 mm · COR=%5 px (%6)</translation></message>
+    <message><source>0 scans queued</source><translation>0 scans queued</translation></message>
+    <message><source>Add CT Scan Directory to Batch Queue</source><translation>Add CT Scan Directory to Batch Queue</translation></message>
+    <message><source>Add Scan Folder</source><translation>Add Scan Folder</translation></message>
+    <message><source>Added %1 scan(s) to batch queue</source><translation>Added %1 scan(s) to batch queue</translation></message>
+    <message><source>Auto COR...</source><translation>Auto COR...</translation></message>
+    <message><source>Auto Volume</source><translation>Auto Volume</translation></message>
+    <message><source>Batch CT Reconstruction Queue</source><translation>Batch CT Reconstruction Queue</translation></message>
+    <message><source>Batch Queue</source><translation>Batch Queue</translation></message>
+    <message><source>Batch Queue Running...</source><translation>Batch Queue Running...</translation></message>
+    <message><source>Batch queue finished: %1/%2 completed, %3 failed (%4 min)</source><translation>Batch queue finished: %1/%2 completed, %3 failed (%4 min)</translation></message>
+    <message><source>CBCT</source><translation>CBCT</translation></message>
+    <message><source>CL (Unavailable)</source><translation>CL (Unavailable)</translation></message>
+    <message><source>Calibrated COR</source><translation>Calibrated COR</translation></message>
+    <message><source>Completed with Errors</source><translation>Completed with Errors</translation></message>
+    <message><source>Down</source><translation>Down</translation></message>
+    <message><source>Fallback to Header COR on Calibration Failure</source><translation>Fallback to Header COR on Calibration Failure</translation></message>
+    <message><source>Fan (Unavailable)</source><translation>Fan (Unavailable)</translation></message>
+    <message><source>Frames</source><translation>Frames</translation></message>
+    <message><source>Helical</source><translation>Helical</translation></message>
+    <message><source>Load in Studio</source><translation>Load in Studio</translation></message>
+    <message><source>Modality</source><translation>Modality</translation></message>
+    <message><source>No CT scan folders found under selected directory.</source><translation>No CT scan folders found under selected directory.</translation></message>
+    <message><source>Open Output Folder</source><translation>Open Output Folder</translation></message>
+    <message><source>Output Mode</source><translation>Output Mode</translation></message>
+    <message><source>Pending</source><translation>Pending</translation></message>
+    <message><source>Per scan: 4-angle overlapped ROI (+5% X/Y/Z) · 1x full-res sub-pixel COR · Resume-safe export</source><translation>Per scan: 4-angle overlapped ROI (+5% X/Y/Z) · 1x full-res sub-pixel COR · Resume-safe export</translation></message>
+    <message><source>Reconstructing...</source><translation>Reconstructing...</translation></message>
+    <message><source>Scan Parent Dir</source><translation>Scan Parent Dir</translation></message>
+    <message><source>Scanning...</source><translation>Scanning...</translation></message>
+    <message><source>Select Batch Output Root Directory</source><translation>Select Batch Output Root Directory</translation></message>
+    <message><source>Select Parent Folder to Discover CT Scans</source><translation>Select Parent Folder to Discover CT Scans</translation></message>
+    <message><source>Select unified output root directory...</source><translation>Select unified output root directory...</translation></message>
+    <message><source>Sibling Folder (_recon)</source><translation>Sibling Folder (_recon)</translation></message>
+    <message><source>Skipped</source><translation>Skipped</translation></message>
+    <message><source>Auto (+5%)</source><translation>Auto (+5%)</translation></message>
+    <message><source> (hdr)</source><translation> (hdr)</translation></message>
+    <message><source>Start Batch Queue</source><translation>Start Batch Queue</translation></message>
+    <message><source>Unified Output Root</source><translation>Unified Output Root</translation></message>
+    <message><source>Up</source><translation>Up</translation></message>
+    <message><source>Force RAW Binary Read</source><translation>Force RAW Binary Read</translation></message>
+    <message><source>RAW Pixel Type</source><translation>RAW Pixel Type</translation></message>
+    <message><source>Auto Z Expand</source><translation>Auto Z Expand</translation></message>
+    <message><source>Z-axis silhouette margin (+10% default, with extra bottom cushion to include the part-platform interface).</source><translation>Z-axis silhouette margin (+10% default, with extra bottom cushion to include the part-platform interface).</translation></message>
+    <message><source>Double-click a scan to edit params/COR/ROI in Studio; uncheck Auto COR or Auto ROI to lock manual values.</source><translation>Double-click a scan to edit params/COR/ROI in Studio; uncheck Auto COR or Auto ROI to lock manual values.</translation></message>
+    <message><source>Params</source><translation>Params</translation></message>
+    <message><source>Auto COR</source><translation>Auto COR</translation></message>
+    <message><source>Auto ROI</source><translation>Auto ROI</translation></message>
+    <message><source>COR</source><translation>COR</translation></message>
+    <message><source>Load to Edit</source><translation>Load to Edit</translation></message>
+    <message><source>Save Config to Row</source><translation>Save Config to Row</translation></message>
+    <message><source>Apply Params to All</source><translation>Apply Params to All</translation></message>
+    <message><source>Apply current Studio geometry and RAW format settings to all queued scans without overriding per-row Auto COR/ROI.</source><translation>Apply current Studio geometry and RAW format settings to all queued scans without overriding per-row Auto COR/ROI.</translation></message>
+    <message><source>Manual</source><translation>Manual</translation></message>
+    <message><source>Needs Params</source><translation>Needs Params</translation></message>
+    <message><source>Editing #%1: %2</source><translation>Editing #%1: %2</translation></message>
+    <message><source>Saved Studio config to queue item #%1 (%2): COR=%3 · ROI=%4</source><translation>Saved Studio config to queue item #%1 (%2): COR=%3 · ROI=%4</translation></message>
+    <message><source>Applied current Studio geometry and RAW parameters to %1 queued scan(s).</source><translation>Applied current Studio geometry and RAW parameters to %1 queued scan(s).</translation></message>
+    <message><source>Fan-Beam 2D / Multi-Slice (LEAP)</source><translation>Fan-Beam 2D / Multi-Slice (LEAP)</translation></message>
+    <message><source>Laminography CL (LEAP Modular)</source><translation>Laminography CL (LEAP Modular)</translation></message>
+    <message><source>Fan-Beam</source><translation>Fan-Beam</translation></message>
+    <message><source>CL</source><translation>CL</translation></message>
+    <message><source>Flat Detector</source><translation>Flat Detector</translation></message>
+    <message><source>Curved Detector</source><translation>Curved Detector</translation></message>
+    <message><source>Multi-Frame Projection Sequence</source><translation>Multi-Frame Projection Sequence</translation></message>
+    <message><source>Single 2D Sinogram (Angles x Cols)</source><translation>Single 2D Sinogram (Angles x Cols)</translation></message>
+    <message><source>Open 2D Sinogram File</source><translation>Open 2D Sinogram File</translation></message>
+    <message><source>Fan Detector Type</source><translation>Fan Detector Type</translation></message>
+    <message><source>Fan Input Format</source><translation>Fan Input Format</translation></message>
+    <message><source>Rotary Tilted CL (Recommended)</source><translation>Rotary Tilted CL (Recommended)</translation></message>
+    <message><source>Planar Circular CL</source><translation>Planar Circular CL</translation></message>
+    <message><source>Custom Modular Poses (poses.csv)</source><translation>Custom Modular Poses (poses.csv)</translation></message>
+    <message><source>Fast FBP-CL</source><translation>Fast FBP-CL</translation></message>
+    <message><source>Iterative OS-SART + TV (Low Crosstalk)</source><translation>Iterative OS-SART + TV (Low Crosstalk)</translation></message>
+    <message><source>Optional 12-col poses.csv (src, det, uVec, vVec)</source><translation>Optional 12-col poses.csv (src, det, uVec, vVec)</translation></message>
+    <message><source>CL Scan Geometry</source><translation>CL Scan Geometry</translation></message>
+    <message><source>CL Tilt Angle</source><translation>CL Tilt Angle</translation></message>
+    <message><source>CL Algorithm</source><translation>CL Algorithm</translation></message>
+    <message><source>Iterative Steps</source><translation>Iterative Steps</translation></message>
+    <message><source>TV Regularization</source><translation>TV Regularization</translation></message>
+    <message><source>Modular Poses CSV</source><translation>Modular Poses CSV</translation></message>
+    <message><source>LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC / MAR</source><translation>LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC / MAR</translation></message>
+    <message><source>Native C++/CUDA Exact Katsevich Helical · RAR / BHC</source><translation>Native C++/CUDA Exact Katsevich Helical · RAR / BHC</translation></message>
+    <message><source>LLNL/LEAP Fan-Beam · Flat or Curved · Sequence or 2D Sinogram</source><translation>LLNL/LEAP Fan-Beam · Flat or Curved · Sequence or 2D Sinogram</translation></message>
+    <message><source>LLNL/LEAP Laminography CL · Fast FBP-CL or Iterative OS-SART + TV</source><translation>LLNL/LEAP Laminography CL · Fast FBP-CL or Iterative OS-SART + TV</translation></message>
+    <message><source>Open 2D Fan-Beam Sinogram File</source><translation>Open 2D Fan-Beam Sinogram File</translation></message>
+    <message><source>Sinogram Files (*.tif *.tiff *.raw *.bin *.img *.*)</source><translation>Sinogram Files (*.tif *.tiff *.raw *.bin *.img *.*)</translation></message>
+    <message><source>Import CL Modular Poses CSV</source><translation>Import CL Modular Poses CSV</translation></message>
+    <message><source>Imported %1 CL view poses from CSV</source><translation>Imported %1 CL view poses from CSV</translation></message>
+    <message><source>Single-Material Fast (Recommended)</source><translation>Single-Material Fast (Recommended)</translation></message>
+    <message><source>Dual-Material Iterative iBHC (LEAP)</source><translation>Dual-Material Iterative iBHC (LEAP)</translation></message>
+    <message><source>None (0%)</source><translation>None (0%)</translation></message>
+    <message><source>Plastic / Composite (Mild · 25%)</source><translation>Plastic / Composite (Mild · 25%)</translation></message>
+    <message><source>Aluminum / Light Alloy (Medium · 50%)</source><translation>Aluminum / Light Alloy (Medium · 50%)</translation></message>
+    <message><source>Steel / Copper / Dense Metal (Strong · 80%)</source><translation>Steel / Copper / Dense Metal (Strong · 80%)</translation></message>
+    <message><source>Auto-Estimate BHC (Flatten Cupping)</source><translation>Auto-Estimate BHC (Flatten Cupping)</translation></message>
+    <message><source>Increase strength when workpiece center looks darker and outer rim looks brighter (cupping).</source><translation>Increase strength when workpiece center looks darker and outer rim looks brighter (cupping).</translation></message>
+    <message><source>Auto-Detect High-Density Material</source><translation>Auto-Detect High-Density Material</translation></message>
+    <message><source>High-Density Threshold</source><translation>High-Density Threshold</translation></message>
+    <message><source>iBHC Iterations</source><translation>iBHC Iterations</translation></message>
+    <message><source>Show Advanced Polynomial Coefficients</source><translation>Show Advanced Polynomial Coefficients</translation></message>
+    <message><source>Hide Advanced Polynomial Coefficients</source><translation>Hide Advanced Polynomial Coefficients</translation></message>
+    <message><source>Linear Scale (c0)</source><translation>Linear Scale (c0)</translation></message>
+    <message><source>Quadratic Cupping (c1)</source><translation>Quadratic Cupping (c1)</translation></message>
+    <message><source>Cubic High-Thickness (c2)</source><translation>Cubic High-Thickness (c2)</translation></message>
+    <message><source>Material Preset</source><translation>Material Preset</translation></message>
+    <message><source>Correction Strength</source><translation>Correction Strength</translation></message>
+    <message><source>Enable Metal Artifact Reduction (MAR)</source><translation>Enable Metal Artifact Reduction (MAR)</translation></message>
+    <message><source>FS-MAR (Frequency-Split · Recommended)</source><translation>FS-MAR (Frequency-Split · Recommended)</translation></message>
+    <message><source>NMAR (Normalized MAR)</source><translation>NMAR (Normalized MAR)</translation></message>
+    <message><source>Auto-Detect Metal Region</source><translation>Auto-Detect Metal Region</translation></message>
+    <message><source>Manual Metal Threshold</source><translation>Manual Metal Threshold</translation></message>
+    <message><source>Streak Suppression</source><translation>Streak Suppression</translation></message>
+    <message><source>Metal Edge Guard</source><translation>Metal Edge Guard</translation></message>
+    <message><source>Helical supports Stripe Median RAR and Single-Material BHC; iBHC and FS-MAR/NMAR are available for CBCT, Fan-Beam, and CL.</source><translation>Helical supports Stripe Median RAR and Single-Material BHC; iBHC and FS-MAR/NMAR are available for CBCT, Fan-Beam, and CL.</translation></message>
+    <message><source>RAR, Single/Dual-Material BHC (with Auto-BHC), and FS-MAR/NMAR are active for CBCT, Fan-Beam, and CL.</source><translation>RAR, Single/Dual-Material BHC (with Auto-BHC), and FS-MAR/NMAR are active for CBCT, Fan-Beam, and CL.</translation></message>
+    <message><source>Auto-Estimating BHC...</source><translation>Auto-Estimating BHC...</translation></message>
+    <message><source>Evaluating radial cupping across candidate BHC strengths...</source><translation>Evaluating radial cupping across candidate BHC strengths...</translation></message>
+    <message><source>Auto-BHC Failed</source><translation>Auto-BHC Failed</translation></message>
+    <message><source>Auto-BHC Ready</source><translation>Auto-BHC Ready</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

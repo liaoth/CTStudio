@@ -525,15 +525,28 @@ CorCandidateStripWidget::CorCandidateStripWidget(QWidget *parent) : QWidget(pare
 void CorCandidateStripWidget::setCandidates(const std::vector<helical::CorCandidate> &candidates, double bestCorPx) {
     tiles_.clear();
     tiles_.reserve(candidates.size());
-    for (const auto &c : candidates) {
+    int bestTileIdx = -1;
+    double bestDiff = 1e30;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto &c = candidates[i];
         Tile t;
         t.uCorPx = c.uCorPx;
         t.score = c.combinedScore;
-        t.isBest = std::abs(c.uCorPx - bestCorPx) < 1e-4;
+        t.isBest = false;
         t.image = floatToGray8AutoWindow(c.thumbPixels, c.thumbWidth, c.thumbHeight, 0.01, 0.995);
         tiles_.push_back(std::move(t));
+        const double d = std::abs(c.uCorPx - bestCorPx);
+        if (d < bestDiff) {
+            bestDiff = d;
+            bestTileIdx = static_cast<int>(i);
+        }
     }
-    selectedCorPx_ = bestCorPx;
+    if (bestTileIdx >= 0 && bestTileIdx < static_cast<int>(tiles_.size())) {
+        tiles_[static_cast<std::size_t>(bestTileIdx)].isBest = true;
+        selectedCorPx_ = tiles_[static_cast<std::size_t>(bestTileIdx)].uCorPx;
+    } else {
+        selectedCorPx_ = bestCorPx;
+    }
     update();
 }
 

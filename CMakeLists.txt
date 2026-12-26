@@ -477,6 +477,8 @@ add_library(ct_helical_recon STATIC
     src/processing/helical/HelicalScheduler.cpp
     src/processing/helical/HelicalDatasetIO.h
     src/processing/helical/HelicalDatasetIO.cpp
+    src/processing/helical/HelicalRawIO.h
+    src/processing/helical/HelicalRawIO.cpp
     src/processing/helical/HelicalScoutAndExport.cpp
     src/processing/helical/HelicalProjectionCache.h
     src/processing/helical/HelicalProjectionCache.cpp
@@ -508,6 +510,43 @@ if(_ct_helical_cuda_enabled)
 endif()
 ct_enable_utf8(ct_helical_recon)
 set_target_properties(ct_helical_recon PROPERTIES DEBUG_POSTFIX "")
+
+# LLNL/LEAP (MIT) pure C++/CUDA core + unified CT reconstruction layer (ct_recon)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LeapIntegration.cmake)
+
+add_library(ct_recon STATIC
+    src/processing/recon/ReconTypes.h
+    src/processing/recon/ReconArtifactStages.h
+    src/processing/recon/ReconArtifactStages.cpp
+    src/processing/recon/ReconScheduler.h
+    src/processing/recon/ReconScheduler.cpp
+    src/processing/recon/ReconDatasetIO.h
+    src/processing/recon/ReconDatasetIO.cpp
+    src/processing/recon/ReconPhase2Helpers.h
+    src/processing/recon/ReconPhase2Helpers.cpp
+    src/processing/recon/ReconResumeIO.cpp
+    src/processing/recon/LeapReconBackend.h
+    src/processing/recon/LeapReconInternal.h
+    src/processing/recon/LeapReconBackend.cpp
+    src/processing/recon/LeapPhase2Solvers.h
+    src/processing/recon/LeapPhase2Solvers.cpp
+    src/processing/recon/LeapReconBatch.cpp
+    src/processing/recon/LeapCorCalibrator.cpp
+    src/processing/recon/ReconBatchQueue.h
+    src/processing/recon/ReconBatchQueue.cpp
+    src/processing/recon/ReconBatchQueueDiscovery.cpp
+    src/processing/recon/ReconRouter.h
+    src/processing/recon/ReconRouter.cpp)
+target_include_directories(ct_recon PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ct_recon
+    PUBLIC Qt6::Core Qt6::Gui ct_image_io ct_helical_recon
+    PRIVATE ct_leap_core ct_logging)
+if(_ct_leap_use_cuda)
+    target_compile_definitions(ct_recon PUBLIC CT_LEAP_CUDA=1)
+endif()
+target_compile_definitions(ct_recon PUBLIC CT_LEAP_AVAILABLE=1)
+ct_enable_utf8(ct_recon)
+set_target_properties(ct_recon PROPERTIES DEBUG_POSTFIX "")
 
 # ---------------------------------------------------------------------------
 # Widget-Free CPU Image Processing Pipeline (ct_image_pipeline)
@@ -623,7 +662,7 @@ endif()
 
 set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
 file(WRITE "${_ct_dll_manifest}"
-    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_helical_cuda_enabled}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nQT_SQL=${Qt6Sql_DIR}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
+    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_helical_cuda_enabled}:${_ct_leap_use_cuda}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nQT_SQL=${Qt6Sql_DIR}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND "${CMAKE_COMMAND}"
             "-DCT_OUT_DIR=${CMAKE_BINARY_DIR}"
@@ -789,6 +828,10 @@ add_library(ct_image_dialogs STATIC
     src/ui/dialogs/HelicalReconStudioInternal.h
     src/ui/dialogs/HelicalReconStudio.h
     src/ui/dialogs/HelicalReconStudioParams.cpp
+    src/ui/dialogs/ReconStudioCbctParams.cpp
+    src/ui/dialogs/ReconStudioArtifactsTab.cpp
+    src/ui/dialogs/ReconStudioBatchQueue.cpp
+    src/ui/dialogs/ReconStudioBatchQueueExec.cpp
     src/ui/dialogs/HelicalReconStudio.cpp
     src/ui/dialogs/HelicalReconStudioActions.cpp
     src/ui/components/FileExplorerPanel.cpp
@@ -802,7 +845,7 @@ add_library(ct_image_dialogs STATIC
     src/ui/dialogs/RecipeAndMultiImageDialogs.cpp)
 target_include_directories(ct_image_dialogs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ct_image_dialogs PUBLIC
-    ct_app_foundation ct_image_core ct_helical_recon WorkbenchWidgets
+    ct_app_foundation ct_image_core ct_helical_recon ct_recon WorkbenchWidgets
     PRIVATE ct_logging Qt6::Widgets Qt6::Gui Qt6::Svg)
 ct_enable_utf8(ct_image_dialogs)
 set_target_properties(ct_image_dialogs PROPERTIES DEBUG_POSTFIX "")
@@ -1024,6 +1067,15 @@ if(BUILD_TESTING)
     add_test(NAME CtHelicalRecon COMMAND CtHelicalReconTest)
     set_tests_properties(CtHelicalRecon PROPERTIES TIMEOUT 180)
 
+    add_executable(CtReconTest tests/CtReconTest.cpp)
+    target_link_libraries(CtReconTest PRIVATE
+        ct_recon ct_helical_recon ct_logging GTest::gtest Qt6::Core Qt6::Gui)
+    add_dependencies(CtReconTest ct_opencv_dlls)
+    ct_enable_utf8(CtReconTest)
+    set_target_properties(CtReconTest PROPERTIES DEBUG_POSTFIX "")
+    add_test(NAME CtRecon COMMAND CtReconTest)
+    set_tests_properties(CtRecon PROPERTIES TIMEOUT 300)
+
     add_executable(CtPluginHostTest tests/CtPluginHostTest.cpp)
     target_link_libraries(CtPluginHostTest PRIVATE
         ct_plugin_host ct_app_foundation ct_acquisition_core ct_image_processing ct_logging
@@ -1083,12 +1135,14 @@ if(CT_HAVE_ITK_BACKEND AND _ct_itk_bin_active AND EXISTS "${_ct_itk_bin_active}"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         FILES_MATCHING PATTERN "*.dll")
 endif()
-if((CTSTUDIO_BATCH_CUDA OR _ct_helical_cuda_enabled) AND _ct_cuda_bin_dir AND EXISTS "${_ct_cuda_bin_dir}")
+if((CTSTUDIO_BATCH_CUDA OR _ct_helical_cuda_enabled OR _ct_leap_use_cuda) AND _ct_cuda_bin_dir AND EXISTS "${_ct_cuda_bin_dir}")
     install(DIRECTORY "${_ct_cuda_bin_dir}/"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         FILES_MATCHING
             PATTERN "cudart64_*.dll"
-            PATTERN "cufft64_*.dll")
+            PATTERN "cufft64_*.dll"
+            PATTERN "cublas64_*.dll"
+            PATTERN "cublasLt64_*.dll")
 endif()
 install(FILES README.md DESTINATION .)
 install(TARGETS MotionCommissioningTool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -1129,6 +1183,14 @@ endif()
 if(EXISTS "${spdlog_SOURCE_DIR}/LICENSE")
     install(FILES "${spdlog_SOURCE_DIR}/LICENSE"
         DESTINATION share/licenses/spdlog)
+endif()
+if(EXISTS "${leap_SOURCE_DIR}/LICENSE")
+    install(FILES "${leap_SOURCE_DIR}/LICENSE"
+        DESTINATION share/licenses/LEAP)
+endif()
+if(EXISTS "${leap_SOURCE_DIR}/NOTICE")
+    install(FILES "${leap_SOURCE_DIR}/NOTICE"
+        DESTINATION share/licenses/LEAP)
 endif()
 
 qt_generate_deploy_app_script(

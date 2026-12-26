@@ -1,5 +1,17 @@
 # CTStudio 项目现状与源码地图
 
+## 2026-12-26 统一 CT 重建架构一期 + 二期（LLNL/LEAP CBCT / Fan-Beam / Laminography CL、新版 BHC/iBHC、FS-MAR/NMAR 与全自动/混合批量队列，`feat/unified-leap-cbct-recon`）
+
+- 引入开源 **LLNL/LEAP**（MIT `LLNL-CODE-848657`，`FetchContent` 锁定 `63c954454415f4e4d5f0a7b2fb8c63700c52f842`，支持 `FETCHCONTENT_SOURCE_DIR_LEAP` 与 `LEAP_GPU=NVIDIA|None` 自动/手动切换）纯 C++/CUDA 静态核心 `ct_leap_core`（零 Python/PyTorch 依赖）。
+- 新增无 Widget 统一重建核心层 `src/processing/recon/`（`ct_recon`，`PRIVATE` 链接 `ct_leap_core`）：
+  - **锥束 CBCT（LEAP GPU/CPU）**：360° 全扫 FDK、Parker 短扫加权、偏置探测器 Half-Fan 平滑加权、五种 FDK 滤波核、Separable Footprint / Voxel-Driven 投影器、暗场+空气场归一化、两阶段亚像素 COR 标定与正投影 `forwardProjectVolume`。
+  - **扇束 CT（`FanBeam` · LEAP GPU/CPU）**：支持平面线阵与弧面（等角）探测器、360°/短扫/偏置扫描，自动识别多帧投影目录及单张 2D 正弦图文件（TIFF/RAW）。
+  - **层析 CL（`Laminography` · LEAP Modular-Beam GPU/CPU）**：支持旋转倾角 CL、平面圆周 CL 与外部 12 列 `poses.csv`，内置 **FBP-CL**（含倾角雅可比补偿）与 **OS-SART + TV** 有序子集迭代重建。
+  - **螺旋 Helical（原生 Katsevich GPU/CPU）**：零回归保留既有精确 Katsevich 引擎，新增投影条纹中值去环（RAR）与单材料射束硬化修正（BHC）；对未支持的螺旋 MAR/iBHC/LEAP Huber-TV 及 `VoMultiScaleReserved` 显式返回 `Unavailable`。
+  - **伪影修正管线与零门槛 BHC/MAR**：提供投影去环（RAR）、材料预设 + 0–100% 强度滑块 + **一键自动评估 BHC** + 折叠式 `c0/c1/c2` 专家微调 + **双材料迭代 iBHC**，以及 **FS-MAR / NMAR** 金属伪影抑制（默认自动检测金属区域、条纹抑制强度与边缘保护）。
+  - **RAW 通用加载与批量队列**：支持多数据类型/字节序/文件头偏移 RAW，批量队列支持每项独立「全自动 / 手动预配置（参数/COR/ROI）」切换、四角度外轮廓外扩 +5% 与 Z 方向底部防截断外扩、多 Z 探针与峰值防削顶、`batch_recon_summary.json` 原子汇总及 `ct-recon-unified.json` 离线诊断快照。
+- 原地升级 `HelicalReconStudio` 为统一 CT 重建工作台（Ribbon 保留 `ct.recon.helical` / `Ctrl+Alt+H`，文案升级为「CT 重建」），新增 `ReconStudioArtifactsTab.cpp` 与 `ReconStudioBatchQueue.cpp`；同步更新中英文 `.ts`、使用说明书第 22 章、契约文档与 `CtReconTest`（16/16）、`CtHelicalReconTest`（10/10）、`CtVisual` 自动化验收。
+
 ## 2026-12-22 永久工程契约治理、可插拔诊断包与使用说明书同步
 
 - 在根 [AGENTS.md](../AGENTS.md)、[docs/README.md](README.md)、[ARCHITECTURE_GUARDRAILS.md](ARCHITECTURE_GUARDRAILS.md) 与 `docs/contracts/` 固化 9 大永久工程契约（新增 UI/窗口、日志与诊断包、设置零膨胀、使用说明书同步、可靠性/安全/持久化/并发/插件与 DoD 5 份专项契约）。
