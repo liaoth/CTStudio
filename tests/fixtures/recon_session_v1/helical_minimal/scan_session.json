@@ -1,0 +1,104 @@
+{
+  "schema": "ctstudio-recon-session/v1",
+  "schemaVersion": 1,
+  "runId": "fixture_helical_001",
+  "scanKind": "HelicalCBCT",
+  "coordinateSystem": {
+    "handedness": "RightHanded",
+    "lengthUnit": "mm",
+    "angleUnit": "deg",
+    "detectorOrigin": "TopLeftPixelCenter",
+    "uAxis": "+ColRight",
+    "vAxis": "+RowDown",
+    "zAxis": "+Upward"
+  },
+  "plannedTrajectory": {
+    "plannedProjectionCount": 4,
+    "projsPerTurn": 4,
+    "plannedStartAngleDeg": 0.0,
+    "plannedAngularSpanDeg": 360.0,
+    "rotationDir": "CW",
+    "angleZeroRef": "TR_Home_0deg",
+    "helical": {
+      "enabled": true,
+      "plannedPitchMmPerTurn": 40.0,
+      "plannedTurns": 1.0,
+      "helicalDir": "Upward",
+      "zReferenceConvention": "FirstFrame",
+      "szOriginMm": 50.0,
+      "dzOriginMm": 62.5,
+      "szToObjectZSign": 1
+    }
+  },
+  "geometry": {
+    "geomCalibVersion": "fixture-helical-geom-v1",
+    "sodMm": 240.0,
+    "sddMm": 900.0,
+    "tx": {
+      "txCenterMm": 120.0,
+      "txActualMm": 120.0,
+      "txMechanicalOffsetMm": 0.0,
+      "txSignToDetectorU": 1,
+      "txSignAppliedInOutputCoords": false,
+      "txPoseSource": "Measured",
+      "txPoseTrusted": true
+    },
+    "detector": {
+      "model": "Varex4343HE",
+      "modeId": "Mode0_1x1_Example",
+      "binX": 1,
+      "binY": 1,
+      "rawWidth": 8,
+      "rawHeight": 8,
+      "pixelWidthMm": 0.139,
+      "pixelHeightMm": 0.139,
+      "configuredFrameRateHz": 10.0,
+      "clockwiseDegrees": 0,
+      "flipX": false,
+      "flipY": false,
+      "roi": [
+        0,
+        0,
+        8,
+        8
+      ],
+      "opticalPrincipalPointRawPx": [
+        3.5,
+        3.5
+      ],
+      "principalPointOutputPx": [
+        3.5,
+        3.5
+      ],
+      "corResidualPx": 0.0,
+      "detectorTiltDeg": 0.0
+    }
+  },
+  "intensity": {
+    "domain": "RawCounts",
+    "pixelType": "UInt16",
+    "storageContainer": "raw",
+    "endianness": "Little",
+    "headerBytes": 0,
+    "validBits": 16,
+    "appliedCorrections": {
+      "offsetApplied": true,
+      "gainApplied": false,
+      "defectMapApplied": true
+    },
+    "darkFlat": {
+      "calibVersion": "fixture-helical-df-v1",
+      "darkPath": "",
+      "darkSha256": "",
+      "flatPath": "Calibration/flat.raw",
+      "flatSha256": "c5e3974ea7949c9595cc0765e764ef73bb59ed8405352cfc250fd357a6e6fb79",
+      "fixedDarkLevel": 0.0,
+      "fixedAirI0": 0.0
+    }
+  },
+  "validationPolicy": {
+    "txDriftToleranceMm": 0.05,
+    "szDzSyncToleranceMm": 0.1,
+    "angleDeviationToleranceDeg": 0.5
+  }
+}

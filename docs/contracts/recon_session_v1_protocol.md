@@ -1,0 +1,187 @@
+# CTStudio 在线/离线统一重建会话协议（`ctstudio-recon-session/v1`）
+
+> 关联 PR：#20（统一 LLNL/LEAP 重建架构）及依赖 PR（在线增量投影源、TX `tau` 偏置与螺旋层段调度）。  
+> 适用范围：采集机 A → 重建机 B 有线传输落盘后的在线增量重建、扫完补齐校验与离线重算；圆周 CBCT、TX 偏置 CBCT 与螺旋 Helical 共用本协议；VG 仅作为兼容导出，既有旧离线目录格式（`.rvct` / `header.ini` / `output-geometry.json` + `Angles.csv` / TIFF / RAW）继续完全兼容。
+
+---
+
+## 1. 双机职责边界与故障隔离
+
+| 角色 | 职责 | 严禁越界 |
+| --- | --- | --- |
+| **采集机 A** | 控制硬件采集，本地磁盘完整暂存原始帧；通过千兆有线网络发送与断点补传 | — |
+| **B 端接收与归档服务** | 校验网络包，分离保存**原始帧归档**与**多帧平均后的有效重建投影**；按 `.part` → 原子 `rename` 写盘后，追加 `projections.committed.jsonl`；扫描结束/中止后原子写 `session_final.json` | 归档确认必须独立于算法进度，重建算力落后不得阻塞接收与落盘 |
+| **B 端重建核心（`src/processing/recon/`）** | 无网络、无设备控制、无 `QWidget`；**只读** B 端本地 3 个会话文件与所引用的图像/标定文件；支持同目录多个独立重建会话（`Committed` 水位归属投影源，`Processed` 进度归属各独立会话） | 不直接处理网络连接或控制硬件；不改写 B 端归档目录内的会话文件与原始投影 |
+
+---
+
+## 2. 目录布局与原子提交规则
+
+```text
+<runDir>/
+  scan_session.json              # [必需] 扫描启动前原子写入，全程不可变
+  projections.committed.jsonl    # [必需] 逐行 UTF-8 JSON，每行 1 条已校验原子落盘的有效投影
+  session_final.json             # [结束/中止后写入] 扫描封印清单（绑定会话头与提交日志摘要）
+  Projections/
+    Proj_000001.tif              # 有效重建投影（或 .raw；多帧平均后仅产出 1 张）
+    ...
+  Calibration/                   # [推荐] 本次扫描冻结的暗场/平场副本（只读）
+    dark.tif
+    flat.tif
+```
+
+### 原子写与半写行容错
+1. 图像文件、标定文件、`scan_session.json` 与 `session_final.json` 必须先写临时 `*.part` 文件并刷盘，再原子 `rename` 至目标路径。
+2. `projections.committed.jsonl` 为追加写日志，每条记录以 `\n`（或 `\r\n`）结尾。重建端刷新读取时，若末行**缺少换行符**或**处于半写未闭合状态**（如写到一半的 JSON 片段），必须**忽略该未完成尾行并保留偏移量待下次 `refresh()` 重试**，严禁将其误判为冲突或崩溃。
+3. 所有 `relativePath` 必须是相对 `<runDir>` 的规范相对路径，严禁包含 `..`、绝对盘符或 UNC 路径（路径穿越硬拒绝）。
+
+---
+
+## 3. `scan_session.json` 规范（扫描级不可变头）
+
+### 3.1 顶层结构
+- `schema`：`string`，固定 `"ctstudio-recon-session/v1"`
+- `schemaVersion`：`int`，固定 `1`
+- `runId`：`string`，本次扫描全局唯一标识
+- `scanKind`：`string`，取值 `"CircularCBCT"` | `"TxOffsetCBCT"` | `"HelicalCBCT"` | `"FanBeam"`
+- `coordinateSystem`：坐标系与单位声明（固定 `"RightHanded"`, `"mm"`, `"deg"`, `"TopLeftPixelCenter"`, `"+ColRight"`, `"+RowDown"`, `"+Upward"`）
+- `plannedTrajectory`：计划轨迹（**全程锁定**，在线重建绝不按当前到达帧数重分全圈角度）
+- `geometry`：几何与标定版本（含 TX 三元组、4343HE 多模式探测器与方向/ROI 映射）
+- `intensity`：强度域、已应用校正项与冻结暗平场摘要
+- `validationPolicy`：可配置校验容差（仅作本会话校验参数，**不得将示例值硬编码为设备默认值**，现场标定后由设备配置写入）
+
+### 3.2 4343HE 多模式与防重复校正（`geometry.detector` 与 `intensity`）
+- `detector.model`：探测器型号（如 `"Varex4343HE"`）
+- `detector.modeId`：`string`，探测器工作模式编号（如 `"Mode0_1x1_Full"` / `"Mode2_2x2_HighSpeed"`）
+- `detector.binX`, `detector.binY`：`int`（`>= 1`），探测器水平/垂直合并倍数
+- `detector.rawWidth`, `detector.rawHeight`：`int`，当前模式原始输出宽高（像素）
+- `detector.pixelWidthMm`, `detector.pixelHeightMm`：`double`，合并后的有效像元间距（mm）
+- `detector.configuredFrameRateHz`：`double`，配置采集帧率（Hz）
+- `detector.clockwiseDegrees`：`int`（`0 | 90 | 180 | 270`），与 `DetectorImageMap` 一致
+- `detector.flipX`, `detector.flipY`：`bool`，旋转后的水平/垂直翻转
+- `detector.roi`：`[x, y, w, h]`，方向变换后的裁剪窗口（像素）
+- `detector.opticalPrincipalPointRawPx`：`[u0_raw, v0_raw]`，**未变换未裁剪**原始探测器上的光轴主点（像素中心坐标）
+- `detector.principalPointOutputPx`：`[u_out, v_out]`，经 `DetectorImageMap`（旋转/翻转/ROI 裁剪）映射到当前投影图像后的光轴主点；重建端会按 `raw -> output` 映射公式自动复核，不一致时报错拒绝，防止主点与裁剪偏移重复计入
+- `detector.corResidualPx`：`double`，当前投影图像列坐标下的机械/热漂移 COR 残差（像素），与光轴主点和 TX 偏移严格分离
+- `detector.detectorTiltDeg`：`double`，探测器面内倾角（度）
+- `intensity.domain`：`"RawCounts"` | `"DarkFlatCorrected"` | `"LineIntegral"`
+- `intensity.pixelType`：`"UInt16"` | `"Float32"` | `"Int16"` | `"UInt32"`
+- `intensity.storageContainer`：`"tiff"` | `"raw"`
+- `intensity.endianness`：`"Little"` | `"Big"`
+- `intensity.headerBytes`：`int`（`raw` 容器文件头字节数，默认 `0`）
+- `intensity.validBits`：`int`（有效位深，如 `14` / `16`）
+- `intensity.appliedCorrections`：
+  - `offsetApplied`：`bool`（采集/接收端是否已减暗场）
+  - `gainApplied`：`bool`（采集/接收端是否已做平场增益归一）
+  - `defectMapApplied`：`bool`（是否已做坏点修补）
+  - **防重复校正铁律**：当 `offsetApplied == true` 时重建端禁止再次减暗场；当 `gainApplied == true` 或 `domain == "DarkFlatCorrected"` 时重建端禁止再次除原始平场（若 `domain == "LineIntegral"` 则直接按线积分处理，不取 `-ln`）。
+
+### 3.3 TX 偏置（TX 带动 TR + 工件横移、DX 固定）与方向唯一性
+- 物理事实：光源与探测器 DX 固定，**TX 轴带动整个 TR 旋转台及工件沿垂直于光轴的横向平移**。
+- `geometry.tx` 字段定义：
+  - `txCenterMm`：`double`，旋转轴与光轴重合（对中）时的 TX 机械坐标基准（mm）
+  - `txActualMm`：`double`，本次扫描 TX 实测机械坐标（mm）
+  - `txMechanicalOffsetMm`：`double`（可选复核字段），必须严格等于 `txActualMm - txCenterMm`（差值超过 `1e-4 mm` 报配置冲突）
+  - `txSignToDetectorU`：`int`（`+1` 或 `-1`），标定符号：**在未翻转的原始探测器坐标中**，当 `txActualMm > txCenterMm` 时，旋转轴投影沿 `+u`（列增大方向）移动取 `+1`，沿 `-u` 移动取 `-1`
+  - `txPoseSource` / `txPoseTrusted`：TX 位置来源与可信标记
+- **LEAP 映射与方向只应用一次原则**：
+  1. 传给 LEAP `set_conebeam` 的 `centerCol` **仅包含光轴主点与 COR 残差**，绝不混入 TX 行程：
+     $$\text{centerCol} = u_{\text{out}} + \Delta u_{\text{cor}}$$
+  2. 设图像水平翻转因子 $s_{\text{flip}} = \text{detector.flipX} ? -1 : +1$，则传给 LEAP `set_conebeam(..., tau)` 的唯一物方偏移量为：
+     $$\tau_{\text{mm}} = s_{\text{flip}} \cdot \text{txSignToDetectorU} \cdot (\text{txActualMm} - \text{txCenterMm})$$
+     （当输入已经过 `DetectorImageMap` 旋转/翻转时，若标定 `txSignToDetectorU` 已按输出图像坐标定义，可在 `txSignAppliedInOutputCoords: true` 下令 $s_{\text{flip}} = +1$；**无论哪种约定，方向变换全局只执行一次，绝不重复叠加**。）
+  3. LEAP 内部自动完成：源坐标 $(\mathrm{SOD}\cos\phi + \tau\sin\phi,\, \mathrm{SOD}\sin\phi - \tau\cos\phi,\, z_s)$、预滤波雅可比权 $(1 + \frac{\tau}{\mathrm{SOD}}u)/\sqrt{1+u^2+v^2}$、以及基于有符号垂距 $s(u,\tau) = (\mathrm{SOD}\cdot u - \tau)/\sqrt{1+u^2}$ 的偏置重叠加权与对称零填充。
+
+### 3.4 螺旋轨迹与双轴（SZ / DZ）基准映射
+现场已验证 TR 可与 SZ、DZ 同步运动，而 4343HE 当前处于自由运行状态（曝光时刻与轴位置硬同步尚未最终证实），因此螺旋协议显式声明并校验所有坐标约定：
+- `plannedTrajectory.projsPerTurn`：`int`，计划每圈有效投影数
+- `plannedTrajectory.rotationDir`：`"CW"` | `"CCW"`，角度正向约定
+- `plannedTrajectory.angleZeroRef`：`string`，零点参考约定（如 `"TR_Home_0deg"`）
+- `plannedTrajectory.helical`：
+  - `enabled`：`bool`
+  - `plannedPitchMmPerTurn`：`double`，计划螺距（mm/圈）
+  - `plannedTurns`：`double`，计划总圈数
+  - `helicalDir`：`"Upward"` | `"Downward"`（物方 Z 推进方向）
+  - `zReferenceConvention`：`"FirstFrame"` | `"Midpoint"`（定义 `z = 0` 对应第 1 帧还是全扫描中点帧，**全程锁定**，在线阶段绝不随已到帧数漂移）
+  - `szOriginMm`：`double`，第 1 帧（或基准点）处 SZ 基准坐标（mm）
+  - `dzOriginMm`：`double`，第 1 帧（或基准点）处 DZ 基准坐标（mm）；**保留双轴初始差** $\Delta_{\text{init}} = \text{dzOriginMm} - \text{szOriginMm}$
+  - `szToObjectZSign`：`int`（`+1` 或 `-1`），SZ 机械增量为正时对应物方 Z 的符号：
+    $$z_{\text{source}}(k) = z_{\text{refOffset}} + \text{szToObjectZSign} \cdot (\text{szMm}(k) - \text{szOriginMm})$$
+  - 逐帧校验双轴同步偏差 $|(\text{dzMm}(k) - \text{szMm}(k)) - \Delta_{\text{init}}| \le \text{validationPolicy.szDzSyncToleranceMm}$（可配置，为 `0` 表示关闭该项硬校验仅告警），超差标记不可信并禁止发布正式结果。
+
+---
+
+## 4. `projections.committed.jsonl` 规范（逐投影已提交日志）
+
+每行 1 个 JSON 对象，以 `(runId, projectionIndex)` 为唯一主键（`projectionIndex` 从 `1` 开始，与现有 `Angles.csv` 一致）：
+
+| 字段 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- |
+| `schemaVersion` | `int` | 是 | 固定 `1` |
+| `runId` | `string` | 是 | 必须与 `scan_session.json` 的 `runId` 一致 |
+| `projectionIndex` | `int` | 是 | 从 `1` 开始的有效投影编号（`1..plannedProjectionCount`） |
+| `sourceFrameRange` | `[int, int]` | 是 | 原始帧起止序号（单帧时 `[k, k]`，多帧平均时 `[first, last]`） |
+| `averagedFrames` | `int` | 是 | 参与本次有效投影聚合的原始帧数（`>= 1`） |
+| `aggregationVersion` | `string` | 是 | 聚合/预处理算法版本标识（如 `"mean-u16-v1"` / `"single-raw-v1"`） |
+| `relativePath` | `string` | 是 | 有效投影相对 `<runDir>` 路径（无 `..`/盘符） |
+| `pixelFormat` | `string` | 是 | `"UInt16"` \| `"Float32"` \| `"Int16"` \| `"UInt32"` |
+| `storageContainer` | `string` | 是 | `"tiff"` \| `"raw"` |
+| `width`, `height` | `int` | 是 | 图像宽高，必须匹配 `detector.roi` 输出尺寸 |
+| `byteLength` | `int64` | 是 | 文件精确字节长度 |
+| `sha256` | `string` | 是 | 文件小写 64 位十六进制 SHA-256 摘要 |
+| `appliedCorrections` | `object` | 是 | 本帧实际已应用校正（`offsetApplied`/`gainApplied`/`defectMapApplied`） |
+| `cumulativeAngleDeg` | `double` | 是 | 实测累计转台角度（度，允许跨圈 $> 360^\circ$ 或负向递减） |
+| `szMm`, `dzMm`, `txMm` | `double` | 是 | 本投影对应 SZ / DZ / TX 机械位置（mm） |
+| `poseSource` | `string` | 是 | `"Measured"` \| `"Interpolated"` \| `"Estimated"` |
+| `poseTrusted` | `bool` | 是 | 采集侧位姿可信度标记；仅 `Measured && true` 允许发布正式结果 |
+
+### 重传去重与冲突判定规则
+当同一 `(runId, projectionIndex)` 再次出现于 `projections.committed.jsonl`：
+- **幂等去重**：仅当 `relativePath`、`pixelFormat`、`storageContainer`、`width`、`height`、`byteLength`、`sha256`、`sourceFrameRange`、`averagedFrames`、`aggregationVersion`、`appliedCorrections`、`cumulativeAngleDeg`、`szMm`、`dzMm`、`txMm`、`poseSource`、`poseTrusted` **全部一致**时视为安全重传去重；
+- **硬冲突（`Conflict`）**：上述任意字段不一致，立即进入 `Conflict` 状态，停止后续累加并禁止发布为正式结果。
+
+---
+
+## 5. `session_final.json` 规范与独立完整性核验
+
+```json
+{
+  "schema": "ctstudio-recon-session-final/v1",
+  "schemaVersion": 1,
+  "runId": "<runId>",
+  "status": "Completed",
+  "scanSessionSha256": "<sha256 of scan_session.json>",
+  "committedLogSha256": "<sha256 of canonical deduplicated index manifest>",
+  "plannedProjectionCount": 1440,
+  "committedUniqueCount": 1440,
+  "missingIndices": [],
+  "untrustedPoseCount": 0,
+  "publishable": true,
+  "abortReason": ""
+}
+```
+
+**强校验规则（严禁只相信 `publishable` 标志）**：
+`finalizeAndVerify()` 必须独立核验全部 7 项条件，全部满足才允许返回 `publishable == true`：
+1. `session_final.json` 存在且 `status == "Completed"`、`runId` 一致；
+2. 本地 `scan_session.json` 实际 SHA-256 等于 `scanSessionSha256`（防止几何/标定版本被替换）；
+3. `projections.committed.jsonl` 无任何冲突、无损坏行，按 `projectionIndex` 去重后的唯一集合精确覆盖 `1..plannedProjectionCount`（`missingIndices` 为空）；
+4. 独立计算的规范索引清单摘要（按 `1..N` 排序每条 `index|sha256|byteLength|angle|sz|dz|tx|poseSource|poseTrusted` 的 SHA-256）与 `committedLogSha256` 一致（若存在该字段）；
+5. 全部已提交投影图像文件存在且字节数/SHA-256 校验通过；
+6. 全部投影满足 `poseSource == "Measured" && poseTrusted == true`，且未超出 `validationPolicy` 中配置的 TX 漂移/双轴同步容差；
+7. 不存在未完成的后台补算或待全量重算项。
+
+---
+
+## 6. 在线增量能力边界与采集侧待补字段清单
+
+### 6.1 无法直接在线完成的能力边界
+- **需全量数据、在 `finalize()` 二阶段执行**：全量投影统计去环（`ProjectionStripeMedian`）、自动纯空气场估计、一键自动 BHC 评估、双材料迭代 iBHC、金属伪影抑制（FS-MAR / NMAR）、CL OS-SART+TV 正式迭代。
+- **会触发重算的操作**：扫描中途修改 COR、修改 ROI、变更 `geomCalibVersion` 或因 VRAM/RAM 不足仅常驻部分 Z-Slab 时，系统会在 `PendingWorkReport` 中明确列出待补算/重算的 Z 层段与原因，绝不静默输出残缺结果。
+- **4343HE 自由运行位姿同步限制**：在曝光时刻与 TR/SZ/DZ 硬件触发同步未完成现场验证前，若采集侧无法提供经确认的 `Measured + poseTrusted=true` 位姿，重建端允许生成标明 `UnverifiedPreview` 的预览切片，但**硬性拒绝发布正式结果**。
+
+### 6.2 需采集侧（A 端 / B 接收端）补充的字段
+相比当前 `src/acquisition/CaptureOutput.cpp` 产出的 `output-geometry.json` 与 `Angles.csv`，需补充：
+1. `scan_session.json`：`runId`、`scanKind`、`plannedTrajectory`（含螺旋 `zOriginMm`、`szOriginMm`、`dzOriginMm`、`szToObjectZSign`、`zReferenceConvention`）、`geomCalibVersion`、`tx` 三元组（`txCenterMm`/`txActualMm`/`txSignToDetectorU`）、4343HE 多模式信息（`modeId`/`binX`/`binY`/`validBits`/`configuredFrameRateHz`/`appliedCorrections`）、冻结暗平场路径与 SHA-256。
+2. `projections.committed.jsonl`：逐投影追加写入 1-based `projectionIndex`、`sourceFrameRange`、`averagedFrames`、`aggregationVersion`、`appliedCorrections`、`byteLength`、`sha256`、`cumulativeAngleDeg`、`szMm`、`dzMm`、`txMm`、`poseSource`、`poseTrusted`。
+3. `session_final.json`：扫描完成或中止时原子写入，绑定 `scanSessionSha256` 与去重索引摘要 `committedLogSha256`。
