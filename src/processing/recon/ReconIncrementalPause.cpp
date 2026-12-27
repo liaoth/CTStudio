@@ -73,6 +73,8 @@ void LeapIncrementalReconSession::resetLiveStateForFallback() {
     progress_.reusableOfficialSlabsCompleted = 0;
     stage2CompletedSlabCount_ = 0;
     exportedSliceCount_ = 0;
+    consumedProjectionCount_ = 0;
+    consumedPrefixSha256_.clear();
     exportFloatMin_ = 0.0f;
     exportFloatMax_ = 1.0f;
     for (auto &sp : slabs_) {
@@ -96,7 +98,7 @@ bool LeapIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) {
     QString ckReason;
     const auto ckSt = loadAndVerifySessionCheckpoint(
         pauseStatus_.taskCheckpointDir, header_.runId, header_.geomCalibVersion,
-        header_.rawSessionSha256, paramDigestSha256_, expectedLayout,
+        header_.rawSessionSha256, paramDigestSha256_, expectedLayout, source_.get(),
         &ckMeta, &stagedSlabs, &ckReason);
     if (ckSt == CheckpointLoadStatus::VersionConflict) {
         resetLiveStateForFallback();
@@ -123,6 +125,8 @@ bool LeapIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) {
         if (ckMeta.activeUCorPx > 0.0) geom_.uCorPx = ckMeta.activeUCorPx;
         stage2CompletedSlabCount_ = ckMeta.stage2CompletedSlabCount;
         exportedSliceCount_ = ckMeta.exportedSliceCount;
+        consumedProjectionCount_ = ckMeta.consumedProjectionCount;
+        consumedPrefixSha256_ = ckMeta.consumedPrefixSha256;
         exportFloatMin_ = ckMeta.exportFloatMin;
         exportFloatMax_ = ckMeta.exportFloatMax;
         if (ckMeta.parkedPhase == SessionExecutionPhase::FinalExport) {
@@ -142,6 +146,9 @@ bool LeapIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) {
         pauseStatus_.checkpointError.clear();
     } else if (ckSt == CheckpointLoadStatus::CorruptFallback) {
         resetLiveStateForFallback();
+        if (QFileInfo(QDir(pauseStatus_.taskCheckpointDir).filePath(QStringLiteral("checkpoint.json"))).isFile()) {
+            clearSessionCheckpoint(pauseStatus_.taskCheckpointDir);
+        }
         pauseStatus_.resumeGranularity = ResumeGranularity::FromStart;
         pauseStatus_.checkpointPersisted = false;
         pauseStatus_.checkpointError = ckReason;
@@ -202,35 +209,14 @@ bool LeapIncrementalReconSession::resumeFromPause(QString *error) {
         if (error) *error = QStringLiteral("Cannot resume: null projection source");
         return false;
     }
-    ProjectionSourceWatermark wm;
-    QString refErr;
-    if (!source_->refresh(&wm, &refErr)) {
-        finalizeTerminalStateLocked(wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed);
-        if (error) *error = refErr;
+    const CheckpointVolumeLayout expectedLayout =
+        buildLeapLayout(header_, nx_, ny_, totalNz_, slabs_, progress_.processedUpToIndex);
+    SessionRunState failState = SessionRunState::Conflict;
+    if (!verifyResumeSourceAndPrefix(source_.get(), header_, roi_, options_, paramDigestSha256_,
+                                     pauseStatus_.taskCheckpointDir, expectedLayout,
+                                     consumedProjectionCount_, consumedPrefixSha256_, &failState, error)) {
+        finalizeTerminalStateLocked(failState);
         return false;
-    }
-    const ReconSessionHeader curH = source_->header();
-    const QString curDigest = computeReconOptionsDigestSha256(curH, roi_, options_);
-    if (curH.runId != header_.runId || curH.geomCalibVersion != header_.geomCalibVersion ||
-        curH.rawSessionSha256.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0 ||
-        curDigest != paramDigestSha256_) {
-        finalizeTerminalStateLocked(SessionRunState::Conflict);
-        if (error) *error = QStringLiteral("Resume rejected: input session or calibration/parameter version changed while paused");
-        return false;
-    }
-    if (!pauseStatus_.taskCheckpointDir.isEmpty()) {
-        const CheckpointVolumeLayout expectedLayout =
-            buildLeapLayout(header_, nx_, ny_, totalNz_, slabs_, progress_.processedUpToIndex);
-        SessionCheckpointData ckMeta;
-        QString ckReason;
-        const auto ckSt = loadAndVerifySessionCheckpoint(
-            pauseStatus_.taskCheckpointDir, header_.runId, header_.geomCalibVersion,
-            header_.rawSessionSha256, paramDigestSha256_, expectedLayout, &ckMeta, nullptr, &ckReason);
-        if (ckSt == CheckpointLoadStatus::VersionConflict) {
-            finalizeTerminalStateLocked(SessionRunState::Conflict);
-            if (error) *error = ckReason;
-            return false;
-        }
     }
 
     {
@@ -268,8 +254,29 @@ void LeapIncrementalReconSession::setCurrentPhase(SessionExecutionPhase phase, b
 bool LeapIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase phase,
                                                         ResumeGranularity gran,
                                                         SessionRunState persistState,
-                                                        QString *error) const {
+                                                        QString *error,
+                                                        int *outConsumedCount,
+                                                        QString *outConsumedPrefixSha) const {
+    const bool hasAnyWork = (progress_.processedUpToIndex > 0 || progress_.completedSlabs > 0 ||
+                             stage2CompletedSlabCount_ > 0 || exportedSliceCount_ > 0);
+    int consumedCount = 0;
+    if (hasAnyWork) {
+        if (phase == SessionExecutionPhase::FinalExport || stage2CompletedSlabCount_ > 0 ||
+            progress_.completedSlabs >= static_cast<int>(slabs_.size()) ||
+            progress_.processedUpToIndex >= header_.plannedProjectionCount) {
+            consumedCount = header_.plannedProjectionCount;
+        } else {
+            consumedCount = std::min(header_.plannedProjectionCount, progress_.processedUpToIndex + 1);
+        }
+    }
+    QString prefixSha;
+    if (!computeConsumedProjectionPrefixSha256(source_.get(), consumedCount, &prefixSha, error)) {
+        return false;
+    }
+    if (outConsumedCount) *outConsumedCount = consumedCount;
+    if (outConsumedPrefixSha) *outConsumedPrefixSha = prefixSha;
     if (pauseStatus_.taskCheckpointDir.trimmed().isEmpty()) return true;
+
     SessionCheckpointData meta;
     meta.taskId = options_.taskId.trimmed().isEmpty() ? header_.runId : options_.taskId.trimmed();
     meta.runId = header_.runId;
@@ -285,6 +292,8 @@ bool LeapIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase ph
     meta.completedSlabs = progress_.completedSlabs;
     meta.stage2CompletedSlabCount = stage2CompletedSlabCount_;
     meta.exportedSliceCount = exportedSliceCount_;
+    meta.consumedProjectionCount = consumedCount;
+    meta.consumedPrefixSha256 = prefixSha;
     meta.exportFloatMin = exportFloatMin_;
     meta.exportFloatMax = exportFloatMax_;
     meta.activeUCorPx = geom_.uCorPx;
@@ -292,8 +301,6 @@ bool LeapIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase ph
     meta.layout = buildLeapLayout(header_, nx_, ny_, totalNz_, slabs_, progress_.processedUpToIndex);
 
     std::vector<std::pair<int, const std::vector<float> *>> bufs;
-    const bool hasAnyWork = (progress_.processedUpToIndex > 0 || progress_.completedSlabs > 0 ||
-                             stage2CompletedSlabCount_ > 0 || exportedSliceCount_ > 0);
     if (hasAnyWork) {
         bufs.reserve(slabs_.size());
         for (const auto &sp : slabs_) {
@@ -324,7 +331,14 @@ bool LeapIncrementalReconSession::parkAtSafeBoundary(SessionExecutionPhase phase
     }
 
     QString ckErr;
-    const bool ckOk = saveCurrentCheckpoint(phase, gran, SessionRunState::Paused, &ckErr);
+    int savedConsumedCount = 0;
+    QString savedPrefixSha;
+    const bool ckOk = saveCurrentCheckpoint(phase, gran, SessionRunState::Paused, &ckErr,
+                                            &savedConsumedCount, &savedPrefixSha);
+    if (ckOk) {
+        consumedProjectionCount_ = savedConsumedCount;
+        consumedPrefixSha256_ = savedPrefixSha;
+    }
     if (!ckOk) {
         {
             std::lock_guard<std::mutex> lk(pauseMutex_);
@@ -365,25 +379,9 @@ bool LeapIncrementalReconSession::parkAtSafeBoundary(SessionExecutionPhase phase
 }
 
 bool LeapIncrementalReconSession::checkOrPersistRestartState(QString *error) {
-    if (options_.exportOpts.outputDir.trimmed().isEmpty()) return true;
-    const QString statePath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_session_state.json"));
-    if (QFileInfo::exists(statePath)) {
-        QFile f(statePath);
-        if (f.open(QIODevice::ReadOnly)) {
-            const QJsonObject prev = QJsonDocument::fromJson(f.readAll()).object();
-            const QString prevRunId = prev.value(QStringLiteral("runId")).toString();
-            const QString prevGeomVer = prev.value(QStringLiteral("geomCalibVersion")).toString();
-            const QString prevSessSha = prev.value(QStringLiteral("scanSessionSha256")).toString();
-            if (prevRunId == header_.runId &&
-                (prevGeomVer != header_.geomCalibVersion ||
-                 prevSessSha.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0)) {
-                finalizeTerminalStateLocked(SessionRunState::Conflict);
-                if (error) {
-                    *error = QStringLiteral("Geometry/calibration version changed since previous session state (refusing to reuse)");
-                }
-                return false;
-            }
-        }
+    if (!checkSessionRestartStateConflict(options_.exportOpts.outputDir, header_, error)) {
+        finalizeTerminalStateLocked(SessionRunState::Conflict);
+        return false;
     }
     return true;
 }
@@ -432,6 +430,8 @@ void HelicalIncrementalReconSession::resetLiveStateForFallback() {
     progress_.reusableOfficialSlabsCompleted = 0;
     stage2CompletedSlabCount_ = 0;
     exportedSliceCount_ = 0;
+    consumedProjectionCount_ = 0;
+    consumedPrefixSha256_.clear();
     exportFloatMin_ = 0.0f;
     exportFloatMax_ = 1.0f;
     for (auto &sp : slabs_) {
@@ -452,7 +452,7 @@ bool HelicalIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) 
     QString ckReason;
     const auto ckSt = loadAndVerifySessionCheckpoint(
         pauseStatus_.taskCheckpointDir, header_.runId, header_.geomCalibVersion,
-        header_.rawSessionSha256, paramDigestSha256_, expectedLayout,
+        header_.rawSessionSha256, paramDigestSha256_, expectedLayout, source_.get(),
         &ckMeta, &stagedSlabs, &ckReason);
     if (ckSt == CheckpointLoadStatus::VersionConflict) {
         resetLiveStateForFallback();
@@ -478,6 +478,8 @@ bool HelicalIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) 
         if (ckMeta.activeUCorPx > 0.0) hParams_.uCorPx = ckMeta.activeUCorPx;
         stage2CompletedSlabCount_ = ckMeta.stage2CompletedSlabCount;
         exportedSliceCount_ = ckMeta.exportedSliceCount;
+        consumedProjectionCount_ = ckMeta.consumedProjectionCount;
+        consumedPrefixSha256_ = ckMeta.consumedPrefixSha256;
         exportFloatMin_ = ckMeta.exportFloatMin;
         exportFloatMax_ = ckMeta.exportFloatMax;
         if (ckMeta.parkedPhase == SessionExecutionPhase::FinalExport) {
@@ -496,6 +498,9 @@ bool HelicalIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) 
         pauseStatus_.checkpointError.clear();
     } else if (ckSt == CheckpointLoadStatus::CorruptFallback) {
         resetLiveStateForFallback();
+        if (QFileInfo(QDir(pauseStatus_.taskCheckpointDir).filePath(QStringLiteral("checkpoint.json"))).isFile()) {
+            clearSessionCheckpoint(pauseStatus_.taskCheckpointDir);
+        }
         pauseStatus_.resumeGranularity = ResumeGranularity::FromStart;
         pauseStatus_.checkpointPersisted = false;
         pauseStatus_.checkpointError = ckReason;
@@ -556,35 +561,14 @@ bool HelicalIncrementalReconSession::resumeFromPause(QString *error) {
         if (error) *error = QStringLiteral("Cannot resume helical session: null projection source");
         return false;
     }
-    ProjectionSourceWatermark wm;
-    QString refErr;
-    if (!source_->refresh(&wm, &refErr)) {
-        finalizeTerminalStateLocked(wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed);
-        if (error) *error = refErr;
+    const CheckpointVolumeLayout expectedLayout =
+        buildHelicalLayout(header_, nx_, ny_, totalNz_, slabs_);
+    SessionRunState failState = SessionRunState::Conflict;
+    if (!verifyResumeSourceAndPrefix(source_.get(), header_, roi_, options_, paramDigestSha256_,
+                                     pauseStatus_.taskCheckpointDir, expectedLayout,
+                                     consumedProjectionCount_, consumedPrefixSha256_, &failState, error)) {
+        finalizeTerminalStateLocked(failState);
         return false;
-    }
-    const ReconSessionHeader curH = source_->header();
-    const QString curDigest = computeReconOptionsDigestSha256(curH, roi_, options_);
-    if (curH.runId != header_.runId || curH.geomCalibVersion != header_.geomCalibVersion ||
-        curH.rawSessionSha256.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0 ||
-        curDigest != paramDigestSha256_) {
-        finalizeTerminalStateLocked(SessionRunState::Conflict);
-        if (error) *error = QStringLiteral("Helical resume rejected: input session or parameter version changed while paused");
-        return false;
-    }
-    if (!pauseStatus_.taskCheckpointDir.isEmpty()) {
-        const CheckpointVolumeLayout expectedLayout =
-            buildHelicalLayout(header_, nx_, ny_, totalNz_, slabs_);
-        SessionCheckpointData ckMeta;
-        QString ckReason;
-        const auto ckSt = loadAndVerifySessionCheckpoint(
-            pauseStatus_.taskCheckpointDir, header_.runId, header_.geomCalibVersion,
-            header_.rawSessionSha256, paramDigestSha256_, expectedLayout, &ckMeta, nullptr, &ckReason);
-        if (ckSt == CheckpointLoadStatus::VersionConflict) {
-            finalizeTerminalStateLocked(SessionRunState::Conflict);
-            if (error) *error = ckReason;
-            return false;
-        }
     }
 
     {
@@ -622,8 +606,30 @@ void HelicalIncrementalReconSession::setCurrentPhase(SessionExecutionPhase phase
 bool HelicalIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase phase,
                                                            ResumeGranularity gran,
                                                            SessionRunState persistState,
-                                                           QString *error) const {
+                                                           QString *error,
+                                                           int *outConsumedCount,
+                                                           QString *outConsumedPrefixSha) const {
+    int consumedCount = 0;
+    if (phase == SessionExecutionPhase::FinalExport || stage2CompletedSlabCount_ > 0) {
+        consumedCount = header_.plannedProjectionCount;
+    } else {
+        for (const auto &sp : slabs_) {
+            if (sp.completed) {
+                consumedCount = std::max(consumedCount, std::min(header_.plannedProjectionCount, sp.reqAdjacentFrame1Based));
+            }
+        }
+        if (progress_.processedUpToIndex > consumedCount) {
+            consumedCount = std::min(header_.plannedProjectionCount, progress_.processedUpToIndex);
+        }
+    }
+    QString prefixSha;
+    if (!computeConsumedProjectionPrefixSha256(source_.get(), consumedCount, &prefixSha, error)) {
+        return false;
+    }
+    if (outConsumedCount) *outConsumedCount = consumedCount;
+    if (outConsumedPrefixSha) *outConsumedPrefixSha = prefixSha;
     if (pauseStatus_.taskCheckpointDir.trimmed().isEmpty()) return true;
+
     SessionCheckpointData meta;
     meta.taskId = options_.taskId.trimmed().isEmpty() ? header_.runId : options_.taskId.trimmed();
     meta.runId = header_.runId;
@@ -639,6 +645,8 @@ bool HelicalIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase
     meta.reusableOfficialSlabsCompleted = progress_.reusableOfficialSlabsCompleted;
     meta.stage2CompletedSlabCount = stage2CompletedSlabCount_;
     meta.exportedSliceCount = exportedSliceCount_;
+    meta.consumedProjectionCount = consumedCount;
+    meta.consumedPrefixSha256 = prefixSha;
     meta.exportFloatMin = exportFloatMin_;
     meta.exportFloatMax = exportFloatMax_;
     meta.activeUCorPx = hParams_.uCorPx;
@@ -673,7 +681,14 @@ bool HelicalIncrementalReconSession::parkAtSafeBoundary(SessionExecutionPhase ph
     }
 
     QString ckErr;
-    const bool ckOk = saveCurrentCheckpoint(phase, gran, SessionRunState::Paused, &ckErr);
+    int savedConsumedCount = 0;
+    QString savedPrefixSha;
+    const bool ckOk = saveCurrentCheckpoint(phase, gran, SessionRunState::Paused, &ckErr,
+                                            &savedConsumedCount, &savedPrefixSha);
+    if (ckOk) {
+        consumedProjectionCount_ = savedConsumedCount;
+        consumedPrefixSha256_ = savedPrefixSha;
+    }
     if (!ckOk) {
         {
             std::lock_guard<std::mutex> lk(pauseMutex_);
@@ -714,25 +729,9 @@ bool HelicalIncrementalReconSession::parkAtSafeBoundary(SessionExecutionPhase ph
 }
 
 bool HelicalIncrementalReconSession::checkOrPersistRestartState(QString *error) {
-    if (options_.exportOpts.outputDir.trimmed().isEmpty()) return true;
-    const QString statePath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_session_state.json"));
-    if (QFileInfo::exists(statePath)) {
-        QFile f(statePath);
-        if (f.open(QIODevice::ReadOnly)) {
-            const QJsonObject prev = QJsonDocument::fromJson(f.readAll()).object();
-            const QString prevRunId = prev.value(QStringLiteral("runId")).toString();
-            const QString prevGeomVer = prev.value(QStringLiteral("geomCalibVersion")).toString();
-            const QString prevSessSha = prev.value(QStringLiteral("scanSessionSha256")).toString();
-            if (prevRunId == header_.runId &&
-                (prevGeomVer != header_.geomCalibVersion ||
-                 prevSessSha.compare(header_.rawSessionSha256, Qt::CaseInsensitive) != 0)) {
-                finalizeTerminalStateLocked(SessionRunState::Conflict);
-                if (error) {
-                    *error = QStringLiteral("Helical geometry/calibration version changed since previous session state");
-                }
-                return false;
-            }
-        }
+    if (!checkSessionRestartStateConflict(options_.exportOpts.outputDir, header_, error)) {
+        finalizeTerminalStateLocked(SessionRunState::Conflict);
+        return false;
     }
     return true;
 }

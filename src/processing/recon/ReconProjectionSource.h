@@ -54,6 +54,8 @@ private:
     ReconSessionHeader header_;
     ProjectionSourceWatermark watermark_;
     qint64 lastParsedJsonlOffset_ = 0;
+    QString lastParsedPrefixSha256_;
+    bool jsonlObserved_ = false;
     std::map<int, CommittedProjectionRecord> recordsByIndex_;
     int untrustedCount_ = 0;
     int outOfToleranceCount_ = 0;

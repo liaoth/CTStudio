@@ -46,6 +46,8 @@ struct SessionCheckpointData {
     int reusableOfficialSlabsCompleted = 0;
     int stage2CompletedSlabCount = 0;
     int exportedSliceCount = 0;
+    int consumedProjectionCount = 0;
+    QString consumedPrefixSha256;
     float exportFloatMin = 0.0f;
     float exportFloatMax = 1.0f;
     double activeUCorPx = 0.0;
@@ -77,8 +79,43 @@ bool saveSessionCheckpointAtomic(const QString &checkpointDir,
                                  const std::vector<std::pair<int, const std::vector<float> *>> &slabBuffers,
                                  QString *error = nullptr);
 
+// Computes canonical SHA-256 over consumed projection records [1, consumedCount] including
+// image content identity, pose, aggregation, and applied correction flags.
+// Fails if source has fewer than consumedCount contiguous committed records (prefix shortened).
+bool computeConsumedProjectionPrefixSha256(IProjectionSource *source,
+                                           int consumedCount,
+                                           QString *outSha256Hex,
+                                           QString *outError = nullptr);
+
+// Verifies that source's consumed projection prefix [1, consumedCount] matches expectedSha256Hex.
+bool verifyConsumedProjectionPrefix(IProjectionSource *source,
+                                    int consumedCount,
+                                    const QString &expectedSha256Hex,
+                                    QString *outError = nullptr);
+
+// Shared same-process resume check across CBCT and Helical: refreshes source (catching scan_session.json
+// or committed JSONL prefix mutation/truncation), validates parameter/version identity, re-verifies
+// consumed projection prefix, and checks checkpoint version conflict.
+bool verifyResumeSourceAndPrefix(IProjectionSource *source,
+                                 const ReconSessionHeader &header,
+                                 const ReconRoiBox &roi,
+                                 const IncrementalSessionOptions &options,
+                                 const QString &paramDigestSha256,
+                                 const QString &taskCheckpointDir,
+                                 const CheckpointVolumeLayout &expectedLayout,
+                                 int consumedCount,
+                                 const QString &consumedPrefixSha,
+                                 SessionRunState *outFailState,
+                                 QString *error = nullptr);
+
+// Checks recon_session_state.json for runId/geomCalib/scanSessionSha256 drift on open.
+bool checkSessionRestartStateConflict(const QString &outputDir,
+                                      const ReconSessionHeader &header,
+                                      QString *error = nullptr);
+
 // Atomic all-or-nothing checkpoint loader: validates version/param digest, volume & slab layout,
-// required slab set for the parked phase/progress, uniqueness/bounds, and every slab's byteLength+SHA-256
+// required slab set for the parked phase/progress, v2 cryptographic state-slab binding, consumed
+// projection prefix consistency against current source, and every slab's byteLength+SHA-256
 // BEFORE publishing staged slab buffers to outStagedSlabs (zero partial mutation on any failure).
 CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     const QString &checkpointDir,
@@ -87,6 +124,7 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     const QString &expectedSessionSha,
     const QString &expectedParamDigest,
     const CheckpointVolumeLayout &expectedLayout,
+    IProjectionSource *source,
     SessionCheckpointData *outMeta,
     std::vector<std::pair<int, std::vector<float>>> *outStagedSlabs,
     QString *outReason = nullptr);

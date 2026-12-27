@@ -131,6 +131,8 @@ QByteArray computeCheckpointStateSha256Raw(const SessionCheckpointData &meta) {
     hashI64(h, meta.reusableOfficialSlabsCompleted);
     hashI64(h, meta.stage2CompletedSlabCount);
     hashI64(h, meta.exportedSliceCount);
+    hashI64(h, meta.consumedProjectionCount);
+    hashStr(h, meta.consumedPrefixSha256.toLower());
     hashU64(h, f32CanonicalBits(meta.exportFloatMin));
     hashU64(h, f32CanonicalBits(meta.exportFloatMax));
     hashU64(h, f64CanonicalBits(meta.activeUCorPx));
@@ -260,6 +262,9 @@ bool computeRequiredSlabIndices(const SessionCheckpointData &meta,
             return fail(QStringLiteral("CBCT FinalExport checkpoint has incomplete views (%1/%2)")
                             .arg(meta.processedUpToIndex).arg(expectedLayout.plannedProjectionCount));
         }
+        if (meta.consumedProjectionCount != expectedLayout.plannedProjectionCount || meta.consumedPrefixSha256.size() != 64) {
+            return fail(QStringLiteral("FinalExport checkpoint missing full consumed projection prefix digest"));
+        }
         if (expectedLayout.modality == ReconModality::Helical) {
             for (const auto &s : savedLayout) {
                 if (!s.completed) return fail(QStringLiteral("Helical FinalExport checkpoint has uncompleted slab #%1").arg(s.slabIndex));
@@ -272,15 +277,27 @@ bool computeRequiredSlabIndices(const SessionCheckpointData &meta,
     const bool noWorkStarted = (meta.processedUpToIndex == 0 && meta.completedSlabs == 0 &&
                                 meta.stage2CompletedSlabCount == 0 && meta.exportedSliceCount == 0);
     if (noWorkStarted) {
+        if (meta.consumedProjectionCount != 0 || !meta.consumedPrefixSha256.isEmpty()) {
+            return fail(QStringLiteral("Zero-progress checkpoint contradicts non-empty consumed projection prefix"));
+        }
         for (const auto &s : savedLayout) {
             if (s.completed) {
                 return fail(QStringLiteral("Zero-progress checkpoint contradicts completed slab #%1 in slabLayout").arg(s.slabIndex));
             }
         }
-        return true; // Legal empty slab list before any computation has started (non-empty slabs rejected below)
+        return true;
     }
 
     if (expectedLayout.modality == ReconModality::ConeBeam) {
+        const int expectedConsumed =
+            (meta.stage2CompletedSlabCount > 0 || (meta.completedSlabs >= totalSlabs && totalSlabs > 0) ||
+             meta.processedUpToIndex >= expectedLayout.plannedProjectionCount)
+                ? expectedLayout.plannedProjectionCount
+                : std::min(expectedLayout.plannedProjectionCount, meta.processedUpToIndex + 1);
+        if (meta.consumedProjectionCount != expectedConsumed || meta.consumedPrefixSha256.size() != 64) {
+            return fail(QStringLiteral("CBCT checkpoint consumedProjectionCount (%1) != expected (%2) or missing prefix hash")
+                            .arg(meta.consumedProjectionCount).arg(expectedConsumed));
+        }
         if (meta.completedSlabs > 0 && meta.processedUpToIndex == 0 && meta.stage2CompletedSlabCount == 0) {
             return fail(QStringLiteral("CBCT checkpoint reports completedSlabs > 0 with zero work"));
         }
@@ -330,6 +347,10 @@ bool computeRequiredSlabIndices(const SessionCheckpointData &meta,
         }
         if (meta.processedUpToIndex > 0 && meta.completedSlabs == 0) {
             return fail(QStringLiteral("Helical checkpoint has processedUpToIndex > 0 with completedSlabs == 0"));
+        }
+        if (meta.consumedProjectionCount <= 0 || meta.consumedProjectionCount > expectedLayout.plannedProjectionCount ||
+            meta.consumedPrefixSha256.size() != 64) {
+            return fail(QStringLiteral("Helical checkpoint missing valid consumed projection prefix binding"));
         }
         *outRequired = std::move(layoutCompleted);
         return true;
@@ -462,6 +483,8 @@ bool saveSessionCheckpointAtomic(const QString &checkpointDir,
     root.insert(QStringLiteral("reusableOfficialSlabsCompleted"), meta.reusableOfficialSlabsCompleted);
     root.insert(QStringLiteral("stage2CompletedSlabCount"), meta.stage2CompletedSlabCount);
     root.insert(QStringLiteral("exportedSliceCount"), meta.exportedSliceCount);
+    root.insert(QStringLiteral("consumedProjectionCount"), meta.consumedProjectionCount);
+    root.insert(QStringLiteral("consumedPrefixSha256"), meta.consumedPrefixSha256);
     root.insert(QStringLiteral("exportFloatMin"), static_cast<double>(meta.exportFloatMin));
     root.insert(QStringLiteral("exportFloatMax"), static_cast<double>(meta.exportFloatMax));
     root.insert(QStringLiteral("activeUCorPx"), meta.activeUCorPx);
@@ -503,6 +526,7 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     const QString &expectedSessionSha,
     const QString &expectedParamDigest,
     const CheckpointVolumeLayout &expectedLayout,
+    IProjectionSource *source,
     SessionCheckpointData *outMeta,
     std::vector<std::pair<int, std::vector<float>>> *outStagedSlabs,
     QString *outReason) {
@@ -605,6 +629,8 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     meta.reusableOfficialSlabsCompleted = root.value(QStringLiteral("reusableOfficialSlabsCompleted")).toInt(-1);
     meta.stage2CompletedSlabCount = root.value(QStringLiteral("stage2CompletedSlabCount")).toInt(-1);
     meta.exportedSliceCount = root.value(QStringLiteral("exportedSliceCount")).toInt(-1);
+    meta.consumedProjectionCount = root.value(QStringLiteral("consumedProjectionCount")).toInt(-1);
+    meta.consumedPrefixSha256 = root.value(QStringLiteral("consumedPrefixSha256")).toString().trimmed().toLower();
     meta.exportFloatMin = static_cast<float>(root.value(QStringLiteral("exportFloatMin")).toDouble(0.0));
     meta.exportFloatMax = static_cast<float>(root.value(QStringLiteral("exportFloatMax")).toDouble(1.0));
     meta.activeUCorPx = root.value(QStringLiteral("activeUCorPx")).toDouble(0.0);
@@ -617,7 +643,8 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
         meta.completedSlabs < 0 || meta.completedSlabs > totalSlabs ||
         meta.reusableOfficialSlabsCompleted < 0 || meta.reusableOfficialSlabsCompleted > meta.completedSlabs ||
         meta.stage2CompletedSlabCount < 0 || meta.stage2CompletedSlabCount > totalSlabs ||
-        meta.exportedSliceCount < 0 || meta.exportedSliceCount > expectedLayout.totalNz) {
+        meta.exportedSliceCount < 0 || meta.exportedSliceCount > expectedLayout.totalNz ||
+        meta.consumedProjectionCount < 0 || meta.consumedProjectionCount > expectedLayout.plannedProjectionCount) {
         if (outReason) *outReason = QStringLiteral("Checkpoint progress counters out of valid bounds");
         return CheckpointLoadStatus::CorruptFallback;
     }
@@ -749,6 +776,11 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
         if (outReason) {
             *outReason = QStringLiteral("Checkpoint checkpointSealSha256 mismatch (state and slab set binding broken)");
         }
+        return CheckpointLoadStatus::CorruptFallback;
+    }
+
+    // Verify consumed projection prefix against current source (allows normal tail append; rejects mutation/shortening)
+    if (!verifyConsumedProjectionPrefix(source, meta.consumedProjectionCount, meta.consumedPrefixSha256, outReason)) {
         return CheckpointLoadStatus::CorruptFallback;
     }
 

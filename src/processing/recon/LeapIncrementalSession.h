@@ -70,7 +70,8 @@ private:
     bool tryRestoreCheckpointOnOpen(QString *error);
     void resetLiveStateForFallback();
     bool saveCurrentCheckpoint(SessionExecutionPhase phase, ResumeGranularity gran,
-                               SessionRunState persistState, QString *error = nullptr) const;
+                               SessionRunState persistState, QString *error = nullptr,
+                               int *outConsumedCount = nullptr, QString *outConsumedPrefixSha = nullptr) const;
     bool parkAtSafeBoundary(SessionExecutionPhase phase, ResumeGranularity gran,
                             const QString &note, QString *outError = nullptr);
     void setCurrentPhase(SessionExecutionPhase phase, bool nonInterruptible = false, const QString &note = QString());
@@ -117,6 +118,8 @@ private:
     QString paramDigestSha256_;
     int stage2CompletedSlabCount_ = 0;
     int exportedSliceCount_ = 0;
+    int consumedProjectionCount_ = 0;
+    QString consumedPrefixSha256_;
     float exportFloatMin_ = 0.0f;
     float exportFloatMax_ = 1.0f;
 };
