@@ -127,7 +127,12 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
     gpuId_ = (!sched.activeGpuIds.empty()) ? sched.activeGpuIds.front() : -1;
     cpuThreads_ = std::max(1, sched.cpuWorkerThreads);
 
-    const int slabStep = std::clamp(sched.slabNz, 1, std::max(1, totalNz_));
+    const std::uint64_t sliceBytes = static_cast<std::uint64_t>(nx_) * static_cast<std::uint64_t>(ny_) * sizeof(float);
+    int slabStep = std::clamp(sched.slabNz, 1, std::max(1, totalNz_));
+    if (options_.maxResidentVolumeBytesOverride > 0 && sliceBytes > 0) {
+        const int budgetSlices = std::max(1, static_cast<int>(options_.maxResidentVolumeBytesOverride / sliceBytes));
+        slabStep = std::min(slabStep, budgetSlices);
+    }
     int slabIdx = 0;
     for (int z0 = 0; z0 < totalNz_; z0 += slabStep, ++slabIdx) {
         HelicalSlabPlan sp;
@@ -424,27 +429,21 @@ IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std:
         if (sp.completed) continue;
         if (kContig >= sp.reqAdjacentFrame1Based) {
             if (pauseRequested_.load(std::memory_order_acquire)) {
-                parkAtSafeBoundary(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
-                                   QStringLiteral("Helical session paused before slab #%1 (%2/%3 slabs done)")
-                                       .arg(sp.slabIndex)
-                                       .arg(progress_.completedSlabs)
-                                       .arg(progress_.totalSlabs));
-                res.ok = true;
-                res.state = loadState();
+                QString parkErr;
+                const bool parked = parkAtSafeBoundary(
+                    SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
+                    QStringLiteral("Helical session paused before slab #%1 (%2/%3 slabs done)")
+                        .arg(sp.slabIndex)
+                        .arg(progress_.completedSlabs)
+                        .arg(progress_.totalSlabs),
+                    &parkErr);
                 res.newlyCompletedSlabs = newlyDone;
-                res.progress = progress_;
-                res.pendingWork = pendingWork_;
-                return res;
+                return setStepRes(parked, parkErr);
             }
             QString sErr;
             if (!reconstructSlab(sp, cancelFlag, &sErr)) {
                 setCurrentPhase(SessionExecutionPhase::Idle, false);
-                res.ok = false;
-                res.state = loadState();
-                res.progress = progress_;
-                res.pendingWork = pendingWork_;
-                res.errorText = sErr;
-                return res;
+                return setStepRes(false, sErr);
             }
             ++newlyDone;
             ++progress_.completedSlabs;
@@ -452,28 +451,32 @@ IncrementalStepResult HelicalIncrementalReconSession::stepIncremental(const std:
                 ++progress_.reusableOfficialSlabsCompleted;
             }
             progress_.processedUpToIndex = std::max(progress_.processedUpToIndex, sp.reqAdjacentFrame1Based);
-            saveCurrentCheckpoint(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary);
+            saveCurrentCheckpoint(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary, loadState());
             if (pauseRequested_.load(std::memory_order_acquire)) {
-                parkAtSafeBoundary(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
-                                   QStringLiteral("Helical session paused after slab #%1 (%2/%3 slabs done)")
-                                       .arg(sp.slabIndex)
-                                       .arg(progress_.completedSlabs)
-                                       .arg(progress_.totalSlabs));
-                res.ok = true;
-                res.state = loadState();
+                QString parkErr;
+                const bool parked = parkAtSafeBoundary(
+                    SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
+                    QStringLiteral("Helical session paused after slab #%1 (%2/%3 slabs done)")
+                        .arg(sp.slabIndex)
+                        .arg(progress_.completedSlabs)
+                        .arg(progress_.totalSlabs),
+                    &parkErr);
                 res.newlyCompletedSlabs = newlyDone;
-                res.progress = progress_;
-                res.pendingWork = pendingWork_;
-                return res;
+                return setStepRes(parked, parkErr);
             }
         }
     }
     setCurrentPhase(SessionExecutionPhase::Idle, false);
     if (pauseRequested_.load(std::memory_order_acquire) && loadState() != SessionRunState::Paused) {
-        parkAtSafeBoundary(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
-                           QStringLiteral("Helical session paused cleanly (%1/%2 slabs done)")
-                               .arg(progress_.completedSlabs)
-                               .arg(progress_.totalSlabs));
+        QString parkErr;
+        if (!parkAtSafeBoundary(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
+                                QStringLiteral("Helical session paused cleanly (%1/%2 slabs done)")
+                                    .arg(progress_.completedSlabs)
+                                    .arg(progress_.totalSlabs),
+                                &parkErr)) {
+            res.newlyCompletedSlabs = newlyDone;
+            return setStepRes(false, parkErr);
+        }
     }
     if (progress_.corRecord.replayInProgress && newlyDone > 0) {
         progress_.corRecord.replayCompletedViews = progress_.processedUpToIndex;
@@ -676,13 +679,16 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         for (auto &sp : slabs_) {
             if (sp.completed) continue;
             if (pauseRequested_.load(std::memory_order_acquire)) {
-                parkAtSafeBoundary(SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
-                                   QStringLiteral("Helical finalize paused before slab #%1").arg(sp.slabIndex));
-                out.ok = true;
+                QString parkErr;
+                const bool parked = parkAtSafeBoundary(
+                    SessionExecutionPhase::HelicalSlab, ResumeGranularity::InPlaceSlabBoundary,
+                    QStringLiteral("Helical finalize paused before slab #%1").arg(sp.slabIndex), &parkErr);
+                out.ok = parked;
                 out.publishable = false;
                 out.state = loadState();
                 out.progress = progress_;
                 out.pendingWork = pendingWork_;
+                if (!parked) out.errorText = parkErr;
                 return out;
             }
             QString sErr;

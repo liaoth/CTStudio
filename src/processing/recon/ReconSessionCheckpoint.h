@@ -11,6 +11,23 @@
 
 namespace ct::recon {
 
+struct CheckpointSlabLayoutEntry {
+    int slabIndex = 0;
+    int zStart = 0;
+    int zCount = 0;
+    bool resident = false;
+    bool completed = false;
+};
+
+struct CheckpointVolumeLayout {
+    ReconModality modality = ReconModality::ConeBeam;
+    int nx = 0;
+    int ny = 0;
+    int totalNz = 0;
+    int plannedProjectionCount = 0;
+    std::vector<CheckpointSlabLayoutEntry> slabs;
+};
+
 struct SessionCheckpointData {
     int schemaVersion = 1;
     QString taskId;
@@ -32,6 +49,7 @@ struct SessionCheckpointData {
     float exportFloatMax = 1.0f;
     double activeUCorPx = 0.0;
     CorTaskRecord corRecord;
+    CheckpointVolumeLayout layout;
     QVector<int> savedSlabIndices;
 };
 
@@ -58,14 +76,18 @@ bool saveSessionCheckpointAtomic(const QString &checkpointDir,
                                  const std::vector<std::pair<int, const std::vector<float> *>> &slabBuffers,
                                  QString *error = nullptr);
 
+// Atomic all-or-nothing checkpoint loader: validates version/param digest, volume & slab layout,
+// required slab set for the parked phase/progress, uniqueness/bounds, and every slab's byteLength+SHA-256
+// BEFORE publishing staged slab buffers to outStagedSlabs (zero partial mutation on any failure).
 CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     const QString &checkpointDir,
     const QString &expectedRunId,
     const QString &expectedGeomVer,
     const QString &expectedSessionSha,
     const QString &expectedParamDigest,
+    const CheckpointVolumeLayout &expectedLayout,
     SessionCheckpointData *outMeta,
-    const std::function<bool(int slabIdx, const std::vector<float> &data)> &onSlabLoaded,
+    std::vector<std::pair<int, std::vector<float>>> *outStagedSlabs,
     QString *outReason = nullptr);
 
 void clearSessionCheckpoint(const QString &checkpointDir);

@@ -68,8 +68,11 @@ private:
     bool checkOrPersistRestartState(QString *error);
     bool writeStateFile(const QString &note) const;
     bool tryRestoreCheckpointOnOpen(QString *error);
-    bool saveCurrentCheckpoint(SessionExecutionPhase phase, ResumeGranularity gran, QString *error = nullptr) const;
-    bool parkAtSafeBoundary(SessionExecutionPhase phase, ResumeGranularity gran, const QString &note);
+    void resetLiveStateForFallback();
+    bool saveCurrentCheckpoint(SessionExecutionPhase phase, ResumeGranularity gran,
+                               SessionRunState persistState, QString *error = nullptr) const;
+    bool parkAtSafeBoundary(SessionExecutionPhase phase, ResumeGranularity gran,
+                            const QString &note, QString *outError = nullptr);
     void setCurrentPhase(SessionExecutionPhase phase, bool nonInterruptible = false, const QString &note = QString());
     void evaluatePendingWork();
     bool trySolveAutoCorIfReady(int contiguousCount, const std::atomic<bool> *cancelFlag, QString *error);

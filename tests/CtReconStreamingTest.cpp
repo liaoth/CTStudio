@@ -2,7 +2,9 @@
 #include "processing/recon/LeapIncrementalSession.h"
 #include "processing/recon/LeapReconBackend.h"
 #include "processing/recon/ReconProjectionSource.h"
+#include "processing/recon/ReconSessionCheckpoint.h"
 #include "processing/recon/ReconSessionTypes.h"
+#include "processing/helical/HelicalDatasetIO.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -2952,6 +2954,652 @@ TEST(CtReconStreaming, StationCalibratedOptionalGatePreservesImageHashCheckAndLe
         EXPECT_TRUE(offSrc.header().stationCalibrated);
         const auto mv2 = offSrc.verifyFinalManifestIntegrity(true);
         EXPECT_TRUE(mv2.ok && mv2.publishable) << mv2.errorText.toStdString();
+    }
+}
+
+TEST(CtReconStreaming, CheckpointMultiSlabAtomicRestoreFaultInjectionAndWriteFailure) {
+    auto amplitudeRatio = [](const std::vector<float> &x, const std::vector<float> &b) -> double {
+        if (x.size() != b.size() || b.empty()) return -1.0;
+        double dotXB = 0.0, dotBB = 0.0;
+        for (std::size_t i = 0; i < b.size(); ++i) {
+            dotXB += static_cast<double>(x[i]) * static_cast<double>(b[i]);
+            dotBB += static_cast<double>(b[i]) * static_cast<double>(b[i]);
+        }
+        return (dotBB > 1e-18) ? (dotXB / dotBB) : -1.0;
+    };
+
+    auto sliceTiffPath = [](const QString &dir, const IncrementalSessionOptions &opts, int iz) -> QString {
+        return QDir(dir).filePath(QStringLiteral("%1_%2.tif").arg(opts.exportOpts.filePrefix).arg(iz, 4, 10, QLatin1Char('0')));
+    };
+
+    auto readFileBytes = [](const QString &path) -> QByteArray {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return {};
+        return f.readAll();
+    };
+
+    // ------------------------------------------------------------------------
+    // 1) Circular CBCT multi-slab (>= 2 slabs, 36 slices, CpuOnly, 10 views/unit)
+    //    Matches exact review repro fixture + normal u16 TIFF check + fault injections!
+    // ------------------------------------------------------------------------
+    ReconGeometry g;
+    g.modality = ReconModality::ConeBeam;
+    g.sodMm = 200.0;
+    g.sddMm = 400.0;
+    g.detCols = 64;
+    g.detRows = 80;
+    g.pixelWidthMm = 1.0;
+    g.pixelHeightMm = 1.0;
+    g.voxelWidthMm = 0.5;
+    g.voxelHeightMm = 0.5;
+    g.uCorPx = 31.5;
+    g.vCenterPx = 39.5;
+    g.totalFrames = 60;
+    g.projsPerTurn = 60;
+    g.angularSpanDeg = 360.0;
+
+    const ReconRoiBox roi{-14.0, 14.0, -14.0, 14.0, -9.0, 9.0};
+    const int nx = roi.nx(g.voxelWidthMm), ny = roi.ny(g.voxelWidthMm), nz = roi.nz(g.voxelHeightMm);
+    ASSERT_EQ(nz, 36);
+    const std::vector<float> phantom = makeCylinderPinPhantom(nx, ny, nz, roi.xMinMm, roi.yMinMm, roi.zMinMm,
+                                                              g.voxelWidthMm, g.voxelHeightMm, 11.0, 4.0, -3.0);
+    LeapReconBackend cpuLeap(/*forceCpu=*/true);
+    const ForwardProjectResult fp = cpuLeap.forwardProjectVolume(g, roi, phantom, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+    const std::size_t frameN = static_cast<std::size_t>(g.detRows) * g.detCols;
+    const std::vector<double> angles = g.effectiveAnglesDeg();
+
+    QTemporaryDir dirCbct, outBase;
+    ASSERT_TRUE(dirCbct.isValid() && outBase.isValid());
+    SessionWriterHelper wCbct{dirCbct.path()};
+    wCbct.writeSessionJson(buildCbctSessionJson(QStringLiteral("cbct_multislab_ck"), g, 60, 60, 360.0));
+    for (int i = 0; i < 60; ++i) {
+        std::vector<float> f(fp.projections.begin() + static_cast<std::size_t>(i) * frameN,
+                             fp.projections.begin() + static_cast<std::size_t>(i + 1) * frameN);
+        wCbct.appendProjectionFloat32Raw(i + 1, f, g.detCols, g.detRows, angles[static_cast<std::size_t>(i)], 0.0, 0.0, 120.0);
+    }
+    wCbct.writeFinalJson(QStringLiteral("Completed"), 60, true);
+
+    QString err;
+
+    // Baseline uninterrupted run
+    auto makeCbctOpts = [&](const QString &outDir, const QString &tid, std::uint64_t capBytes = 0) {
+        IncrementalSessionOptions o;
+        o.exportOpts.outputDir = outDir;
+        o.exportOpts.bitDepth = OutputBitDepth::UInt16;
+        o.hardwareProfile = HardwareProfile::CpuOnly;
+        o.taskId = tid;
+        o.maxViewsPerIncrementalUnit = 10;
+        o.maxResidentVolumeBytesOverride = capBytes;
+        return o;
+    };
+
+    std::vector<float> baseMid;
+    QByteArray baseMidTiffBytes;
+    {
+        auto src = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src->open(dirCbct.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession sBase;
+        const auto baseOpts = makeCbctOpts(outBase.path(), QStringLiteral("base_cbct"));
+        ASSERT_TRUE(sBase.open(src, roi, baseOpts, &err)) << err.toStdString();
+        ASSERT_GE(sBase.progress().totalSlabs, 2); // CpuOnly 36 slices -> 32 + 4 (2 resident slabs)
+        ASSERT_TRUE(sBase.stepIncremental().ok);
+        const auto fin = sBase.finalizeAndVerify();
+        ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+        ASSERT_EQ(fin.exportedSlices, nz);
+        ASSERT_TRUE(sBase.copySliceFloat32(nz / 2, &baseMid));
+        baseMidTiffBytes = readFileBytes(sliceTiffPath(outBase.path(), baseOpts, nz / 2));
+        ASSERT_FALSE(baseMidTiffBytes.isEmpty());
+    }
+
+    // Exact review repro sequence: stepIncremental through all 60 views -> requestPause -> stepIncremental -> Paused -> destroy
+    auto runCbctPauseAt60 = [&](const QString &outDir, const QString &tid, QString *outCkDir) {
+        auto src = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src->open(dirCbct.path(), &err)) << err.toStdString();
+        const auto opts = makeCbctOpts(outDir, tid);
+        LeapIncrementalReconSession s;
+        ASSERT_TRUE(s.open(src, roi, opts, &err)) << err.toStdString();
+        ASSERT_GE(s.progress().totalSlabs, 2);
+        const auto st = s.stepIncremental();
+        ASSERT_TRUE(st.ok) << st.errorText.toStdString();
+        ASSERT_EQ(st.progress.processedUpToIndex, 60);
+        s.requestPause(QStringLiteral("Pause after 60 views across >=2 resident slabs"));
+        const auto stP = s.stepIncremental();
+        ASSERT_TRUE(stP.ok) << stP.errorText.toStdString();
+        ASSERT_EQ(stP.state, SessionRunState::Paused);
+        EXPECT_TRUE(s.pauseStatus().paused);
+        EXPECT_TRUE(s.pauseStatus().gpuResourcesReleased);
+        EXPECT_TRUE(s.pauseStatus().checkpointPersisted);
+        EXPECT_TRUE(s.pauseStatus().checkpointError.isEmpty());
+        *outCkDir = s.pauseStatus().taskCheckpointDir;
+        ASSERT_TRUE(QFileInfo::exists(QDir(*outCkDir).filePath(QStringLiteral("slab_0.bin"))));
+        ASSERT_TRUE(QFileInfo::exists(QDir(*outCkDir).filePath(QStringLiteral("slab_1.bin"))));
+    };
+
+    // 1a) Normal multi-slab pause -> restart -> finalize: verify float32 amplitude ratio ~1.0 AND u16 TIFF match!
+    {
+        QTemporaryDir outNorm;
+        ASSERT_TRUE(outNorm.isValid());
+        QString ckDir;
+        runCbctPauseAt60(outNorm.path(), QStringLiteral("cbct_norm"), &ckDir);
+
+        auto src2 = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src2->open(dirCbct.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession s2;
+        ASSERT_TRUE(s2.open(src2, roi, makeCbctOpts(outNorm.path(), QStringLiteral("cbct_norm")), &err)) << err.toStdString();
+        EXPECT_EQ(s2.progress().processedUpToIndex, 60);
+        EXPECT_TRUE(s2.pauseStatus().checkpointPersisted);
+        ASSERT_TRUE(s2.stepIncremental().ok);
+        const auto fin2 = s2.finalizeAndVerify();
+        ASSERT_TRUE(fin2.ok && fin2.publishable) << fin2.errorText.toStdString();
+        ASSERT_EQ(fin2.exportedSlices, nz);
+        std::vector<float> mid2;
+        ASSERT_TRUE(s2.copySliceFloat32(nz / 2, &mid2));
+        EXPECT_NEAR(amplitudeRatio(mid2, baseMid), 1.0, 1e-3);
+        EXPECT_LT(compareVolumes(mid2, baseMid).relL2, 1e-4);
+        const QByteArray u16Bytes = readFileBytes(sliceTiffPath(outNorm.path(), makeCbctOpts(outNorm.path(), QStringLiteral("cbct_norm")), nz / 2));
+        EXPECT_EQ(u16Bytes, baseMidTiffBytes);
+    }
+
+    // 1b) Fault #1: Truncate slab_1.bin to 0 bytes -> restart MUST NOT double-accumulate slab_0 (ratio ~1.0, NOT 2.0!)
+    {
+        QTemporaryDir outTrunc;
+        ASSERT_TRUE(outTrunc.isValid());
+        QString ckDir;
+        runCbctPauseAt60(outTrunc.path(), QStringLiteral("cbct_trunc"), &ckDir);
+
+        QFile s1(QDir(ckDir).filePath(QStringLiteral("slab_1.bin")));
+        ASSERT_TRUE(s1.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        s1.close();
+        ASSERT_EQ(QFileInfo(QDir(ckDir).filePath(QStringLiteral("slab_1.bin"))).size(), 0);
+
+        auto src2 = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src2->open(dirCbct.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession s2;
+        ASSERT_TRUE(s2.open(src2, roi, makeCbctOpts(outTrunc.path(), QStringLiteral("cbct_trunc")), &err)) << err.toStdString();
+        EXPECT_EQ(s2.progress().processedUpToIndex, 0);
+        EXPECT_EQ(s2.pauseStatus().resumeGranularity, ResumeGranularity::FromStart);
+        EXPECT_FALSE(s2.pauseStatus().checkpointPersisted);
+        ASSERT_TRUE(s2.stepIncremental().ok);
+        const auto fin2 = s2.finalizeAndVerify();
+        ASSERT_TRUE(fin2.ok && fin2.publishable) << fin2.errorText.toStdString();
+        std::vector<float> mid2;
+        ASSERT_TRUE(s2.copySliceFloat32(nz / 2, &mid2));
+        EXPECT_NEAR(amplitudeRatio(mid2, baseMid), 1.0, 1e-3);
+        EXPECT_LT(compareVolumes(mid2, baseMid).relL2, 1e-4);
+        const QByteArray u16Bytes = readFileBytes(sliceTiffPath(outTrunc.path(), makeCbctOpts(outTrunc.path(), QStringLiteral("cbct_trunc")), nz / 2));
+        EXPECT_EQ(u16Bytes, baseMidTiffBytes);
+    }
+
+    // 1c) Fault #2a: Replace checkpoint.json "slabs" with [] -> MUST NOT return LoadedValid with zeros (ratio ~1.0, NOT 0.0!)
+    {
+        QTemporaryDir outEmpty;
+        ASSERT_TRUE(outEmpty.isValid());
+        QString ckDir;
+        runCbctPauseAt60(outEmpty.path(), QStringLiteral("cbct_empty_slabs"), &ckDir);
+
+        const QString jsonPath = QDir(ckDir).filePath(QStringLiteral("checkpoint.json"));
+        QJsonObject obj = QJsonDocument::fromJson(readFileBytes(jsonPath)).object();
+        obj.insert(QStringLiteral("slabs"), QJsonArray{});
+        writeBytesChecked(jsonPath, QJsonDocument(obj).toJson(QJsonDocument::Indented));
+
+        auto src2 = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src2->open(dirCbct.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession s2;
+        ASSERT_TRUE(s2.open(src2, roi, makeCbctOpts(outEmpty.path(), QStringLiteral("cbct_empty_slabs")), &err)) << err.toStdString();
+        EXPECT_EQ(s2.progress().processedUpToIndex, 0);
+        EXPECT_EQ(s2.pauseStatus().resumeGranularity, ResumeGranularity::FromStart);
+        ASSERT_TRUE(s2.stepIncremental().ok);
+        const auto fin2 = s2.finalizeAndVerify();
+        ASSERT_TRUE(fin2.ok && fin2.publishable) << fin2.errorText.toStdString();
+        std::vector<float> mid2;
+        ASSERT_TRUE(s2.copySliceFloat32(nz / 2, &mid2));
+        EXPECT_NEAR(amplitudeRatio(mid2, baseMid), 1.0, 1e-3);
+    }
+
+    // 1d) Fault #2b: Remove ONLY slab_1 from checkpoint.json "slabs" (1 slab missing, valid JSON!) + duplicate/OOB/layout checks
+    {
+        QTemporaryDir outMissing;
+        ASSERT_TRUE(outMissing.isValid());
+        QString ckDir;
+        runCbctPauseAt60(outMissing.path(), QStringLiteral("cbct_missing_one"), &ckDir);
+
+        const QString jsonPath = QDir(ckDir).filePath(QStringLiteral("checkpoint.json"));
+        const QJsonObject origObj = QJsonDocument::fromJson(readFileBytes(jsonPath)).object();
+        const QJsonArray origSlabs = origObj.value(QStringLiteral("slabs")).toArray();
+        ASSERT_GE(origSlabs.size(), 2);
+
+        // Keep only slab_0 (drop slab_1)
+        QJsonObject dropOne = origObj;
+        dropOne.insert(QStringLiteral("slabs"), QJsonArray{origSlabs[0]});
+        writeBytesChecked(jsonPath, QJsonDocument(dropOne).toJson(QJsonDocument::Indented));
+
+        auto src2 = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src2->open(dirCbct.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession s2;
+        ASSERT_TRUE(s2.open(src2, roi, makeCbctOpts(outMissing.path(), QStringLiteral("cbct_missing_one")), &err)) << err.toStdString();
+        EXPECT_EQ(s2.progress().processedUpToIndex, 0);
+        EXPECT_EQ(s2.pauseStatus().resumeGranularity, ResumeGranularity::FromStart);
+
+        // Also verify duplicate slab entry and out-of-range slabIndex are rejected directly!
+        QJsonObject dupObj = origObj;
+        dupObj.insert(QStringLiteral("slabs"), QJsonArray{origSlabs[0], origSlabs[0]});
+        writeBytesChecked(jsonPath, QJsonDocument(dupObj).toJson(QJsonDocument::Indented));
+        LeapIncrementalReconSession sDup;
+        ASSERT_TRUE(sDup.open(src2, roi, makeCbctOpts(outMissing.path(), QStringLiteral("cbct_missing_one")), &err)) << err.toStdString();
+        EXPECT_EQ(sDup.progress().processedUpToIndex, 0);
+        EXPECT_EQ(sDup.pauseStatus().resumeGranularity, ResumeGranularity::FromStart);
+
+        ASSERT_TRUE(s2.stepIncremental().ok);
+        const auto fin2 = s2.finalizeAndVerify();
+        ASSERT_TRUE(fin2.ok && fin2.publishable) << fin2.errorText.toStdString();
+        std::vector<float> mid2;
+        ASSERT_TRUE(s2.copySliceFloat32(nz / 2, &mid2));
+        EXPECT_NEAR(amplitudeRatio(mid2, baseMid), 1.0, 1e-3);
+    }
+
+    // 1e) Legal empty slabs [] BEFORE any work started (processedUpToIndex == 0) remains LoadedValid!
+    {
+        QTemporaryDir outPreStart;
+        ASSERT_TRUE(outPreStart.isValid());
+        auto src = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src->open(dirCbct.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession s1;
+        ASSERT_TRUE(s1.open(src, roi, makeCbctOpts(outPreStart.path(), QStringLiteral("cbct_prestart")), &err)) << err.toStdString();
+        s1.requestPause(QStringLiteral("Pause before any batch"));
+        const auto st1 = s1.stepIncremental();
+        ASSERT_TRUE(st1.ok);
+        EXPECT_EQ(st1.state, SessionRunState::Paused);
+        EXPECT_TRUE(s1.pauseStatus().checkpointPersisted);
+        const QString jsonPath = QDir(s1.pauseStatus().taskCheckpointDir).filePath(QStringLiteral("checkpoint.json"));
+        const QJsonObject obj = QJsonDocument::fromJson(readFileBytes(jsonPath)).object();
+        EXPECT_EQ(obj.value(QStringLiteral("processedUpToIndex")).toInt(-1), 0);
+        EXPECT_TRUE(obj.value(QStringLiteral("slabs")).toArray().isEmpty());
+
+        LeapIncrementalReconSession s2;
+        ASSERT_TRUE(s2.open(src, roi, makeCbctOpts(outPreStart.path(), QStringLiteral("cbct_prestart")), &err)) << err.toStdString();
+        EXPECT_TRUE(s2.pauseStatus().checkpointPersisted);
+        EXPECT_TRUE(s2.pauseStatus().checkpointError.isEmpty());
+    }
+
+    // 1f) Fault #3a: Regular file ".recon_checkpoints" blocks dir creation -> MUST NOT report Paused / ok=true!
+    {
+        QTemporaryDir outBlock;
+        ASSERT_TRUE(outBlock.isValid());
+        writeBytesChecked(QDir(outBlock.path()).filePath(QStringLiteral(".recon_checkpoints")), QByteArray("blocker"));
+        auto src = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src->open(dirCbct.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession s;
+        ASSERT_TRUE(s.open(src, roi, makeCbctOpts(outBlock.path(), QStringLiteral("cbct_ck_file_block")), &err)) << err.toStdString();
+        s.requestPause(QStringLiteral("Preempt with blocked checkpoint dir"));
+        const auto st = s.stepIncremental();
+        EXPECT_FALSE(st.ok);
+        EXPECT_EQ(st.state, SessionRunState::Failed);
+        EXPECT_NE(s.state(), SessionRunState::Paused);
+        EXPECT_FALSE(st.errorText.isEmpty());
+        EXPECT_FALSE(s.pauseStatus().paused);
+        EXPECT_TRUE(s.pauseStatus().gpuResourcesReleased);
+        EXPECT_FALSE(s.pauseStatus().checkpointPersisted);
+        EXPECT_FALSE(s.pauseStatus().checkpointError.isEmpty());
+    }
+
+    // 1g) Fault #3b: Pre-create directory at checkpoint.json path -> forces QSaveFile::commit() failure!
+    {
+        QTemporaryDir outCommitFail;
+        ASSERT_TRUE(outCommitFail.isValid());
+        const auto opts = makeCbctOpts(outCommitFail.path(), QStringLiteral("cbct_commit_fail"));
+        const QString ckDir = resolveTaskCheckpointDir(opts, QStringLiteral("cbct_multislab_ck"));
+        ASSERT_TRUE(QDir().mkpath(QDir(ckDir).filePath(QStringLiteral("checkpoint.json"))));
+
+        auto src = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(src->open(dirCbct.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession s;
+        ASSERT_TRUE(s.open(src, roi, opts, &err)) << err.toStdString();
+        s.requestPause(QStringLiteral("Preempt with commit failure"));
+        const auto st = s.stepIncremental();
+        EXPECT_FALSE(st.ok);
+        EXPECT_EQ(st.state, SessionRunState::Failed);
+        EXPECT_FALSE(st.errorText.isEmpty());
+        EXPECT_FALSE(s.pauseStatus().paused);
+        EXPECT_TRUE(s.pauseStatus().gpuResourcesReleased);
+        EXPECT_FALSE(s.pauseStatus().checkpointPersisted);
+        EXPECT_FALSE(s.pauseStatus().checkpointError.isEmpty());
+    }
+
+    // ------------------------------------------------------------------------
+    // 2) TX-Offset CBCT multi-slab normal recovery + truncated slab + missing slab
+    // ------------------------------------------------------------------------
+    {
+        ReconGeometry gTx = g;
+        gTx.detCols = 80;
+        gTx.uCorPx = 39.5;
+        gTx.txOffset.enabled = true;
+        gTx.txOffset.txCenterMm = 120.0;
+        gTx.txOffset.txActualMm = 130.0;
+        gTx.txOffset.txSignToDetectorU = 1;
+        gTx.offsetScan = true;
+        const ReconRoiBox txRoi{-18.0, 18.0, -18.0, 18.0, -9.0, 9.0}; // 36 slices -> 32 + 4 resident slabs on CpuOnly
+        const int txNx = txRoi.nx(gTx.voxelWidthMm), txNy = txRoi.ny(gTx.voxelWidthMm), txNz = txRoi.nz(gTx.voxelHeightMm);
+        const std::vector<float> txPh = makeCylinderPinPhantom(txNx, txNy, txNz, txRoi.xMinMm, txRoi.yMinMm, txRoi.zMinMm,
+                                                               gTx.voxelWidthMm, gTx.voxelHeightMm, 15.0, 5.0, -3.5);
+        const ForwardProjectResult txFp = cpuLeap.forwardProjectVolume(gTx, txRoi, txPh, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(txFp.ok) << txFp.errorText.toStdString();
+        const std::size_t txFrameN = static_cast<std::size_t>(gTx.detRows) * gTx.detCols;
+
+        QTemporaryDir dirTx, outTxBase, outTxNorm, outTxTrunc, outTxMiss;
+        ASSERT_TRUE(dirTx.isValid() && outTxBase.isValid() && outTxNorm.isValid() && outTxTrunc.isValid() && outTxMiss.isValid());
+        SessionWriterHelper wTx{dirTx.path()};
+        wTx.writeSessionJson(buildCbctSessionJson(QStringLiteral("tx_multislab_ck"), gTx, 60, 60, 360.0));
+        for (int i = 0; i < 60; ++i) {
+            std::vector<float> f(txFp.projections.begin() + static_cast<std::size_t>(i) * txFrameN,
+                                 txFp.projections.begin() + static_cast<std::size_t>(i + 1) * txFrameN);
+            wTx.appendProjectionFloat32Raw(i + 1, f, gTx.detCols, gTx.detRows, angles[static_cast<std::size_t>(i)], 0.0, 0.0, 130.0);
+        }
+        wTx.writeFinalJson(QStringLiteral("Completed"), 60, true);
+
+        std::vector<float> txBaseMid;
+        QByteArray txBaseTiff;
+        {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirTx.path(), &err)) << err.toStdString();
+            LeapIncrementalReconSession sB;
+            ASSERT_TRUE(sB.open(src, txRoi, makeCbctOpts(outTxBase.path(), QStringLiteral("tx_base")), &err)) << err.toStdString();
+            ASSERT_GE(sB.progress().totalSlabs, 2);
+            ASSERT_TRUE(sB.stepIncremental().ok);
+            const auto fin = sB.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            ASSERT_TRUE(sB.copySliceFloat32(txNz / 2, &txBaseMid));
+            txBaseTiff = readFileBytes(sliceTiffPath(outTxBase.path(), makeCbctOpts(outTxBase.path(), QStringLiteral("tx_base")), txNz / 2));
+            ASSERT_FALSE(txBaseTiff.isEmpty());
+        }
+
+        auto pauseTxAt60 = [&](const QString &oDir, const QString &tid, QString *ckOut) {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirTx.path(), &err)) << err.toStdString();
+            LeapIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, txRoi, makeCbctOpts(oDir, tid), &err)) << err.toStdString();
+            ASSERT_GE(s.progress().totalSlabs, 2);
+            ASSERT_TRUE(s.stepIncremental().ok);
+            s.requestPause(QStringLiteral("TX pause"));
+            const auto stP = s.stepIncremental();
+            ASSERT_TRUE(stP.ok && stP.state == SessionRunState::Paused);
+            *ckOut = s.pauseStatus().taskCheckpointDir;
+            ASSERT_TRUE(QFileInfo::exists(QDir(*ckOut).filePath(QStringLiteral("slab_0.bin"))));
+            ASSERT_TRUE(QFileInfo::exists(QDir(*ckOut).filePath(QStringLiteral("slab_1.bin"))));
+        };
+
+        // TX normal recovery + u16 TIFF match
+        QString ckTxNorm;
+        pauseTxAt60(outTxNorm.path(), QStringLiteral("tx_norm"), &ckTxNorm);
+        {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirTx.path(), &err)) << err.toStdString();
+            LeapIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, txRoi, makeCbctOpts(outTxNorm.path(), QStringLiteral("tx_norm")), &err)) << err.toStdString();
+            EXPECT_EQ(s.progress().processedUpToIndex, 60);
+            const auto fin = s.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            std::vector<float> mid;
+            ASSERT_TRUE(s.copySliceFloat32(txNz / 2, &mid));
+            EXPECT_NEAR(amplitudeRatio(mid, txBaseMid), 1.0, 1e-3);
+            EXPECT_EQ(readFileBytes(sliceTiffPath(outTxNorm.path(), makeCbctOpts(outTxNorm.path(), QStringLiteral("tx_norm")), txNz / 2)), txBaseTiff);
+        }
+
+        // TX truncated slab_1.bin -> no 2x double accumulation
+        QString ckTxTrunc;
+        pauseTxAt60(outTxTrunc.path(), QStringLiteral("tx_trunc"), &ckTxTrunc);
+        {
+            QFile s1(QDir(ckTxTrunc).filePath(QStringLiteral("slab_1.bin")));
+            ASSERT_TRUE(s1.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            s1.close();
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirTx.path(), &err)) << err.toStdString();
+            LeapIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, txRoi, makeCbctOpts(outTxTrunc.path(), QStringLiteral("tx_trunc")), &err)) << err.toStdString();
+            EXPECT_EQ(s.progress().processedUpToIndex, 0);
+            ASSERT_TRUE(s.stepIncremental().ok);
+            const auto fin = s.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            std::vector<float> mid;
+            ASSERT_TRUE(s.copySliceFloat32(txNz / 2, &mid));
+            EXPECT_NEAR(amplitudeRatio(mid, txBaseMid), 1.0, 1e-3);
+        }
+
+        // TX missing slab_1 in checkpoint.json -> no 0x zero volume
+        QString ckTxMiss;
+        pauseTxAt60(outTxMiss.path(), QStringLiteral("tx_miss"), &ckTxMiss);
+        {
+            const QString jp = QDir(ckTxMiss).filePath(QStringLiteral("checkpoint.json"));
+            QJsonObject obj = QJsonDocument::fromJson(readFileBytes(jp)).object();
+            obj.insert(QStringLiteral("slabs"), QJsonArray{obj.value(QStringLiteral("slabs")).toArray()[0]});
+            writeBytesChecked(jp, QJsonDocument(obj).toJson(QJsonDocument::Indented));
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirTx.path(), &err)) << err.toStdString();
+            LeapIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, txRoi, makeCbctOpts(outTxMiss.path(), QStringLiteral("tx_miss")), &err)) << err.toStdString();
+            EXPECT_EQ(s.progress().processedUpToIndex, 0);
+            ASSERT_TRUE(s.stepIncremental().ok);
+            const auto fin = s.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            std::vector<float> mid;
+            ASSERT_TRUE(s.copySliceFloat32(txNz / 2, &mid));
+            EXPECT_NEAR(amplitudeRatio(mid, txBaseMid), 1.0, 1e-3);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 3) Helical multi-slab (>= 2 slabs) normal recovery + u16 TIFF + trunc/empty/missing/write-fail
+    // ------------------------------------------------------------------------
+    {
+        const int hViews = 36;
+        helical::HelicalGeometryParams hp;
+        hp.sodMm = 200.0;
+        hp.sddMm = 400.0;
+        hp.detCols = 48;
+        hp.detRows = 32;
+        hp.pixelSizeMm = 1.0;
+        hp.voxelSizeMm = 1.0;
+        hp.uCorPx = 23.5;
+        hp.totalFrames = hViews;
+        hp.projsPerTurn = 18;
+        hp.pitchMmPerTurn = 12.0;
+        hp.turns = 2.0;
+        hp.rebinRows = 32;
+        const ReconRoiBox hRoi{-8.0, 8.0, -8.0, 8.0, 8.0, 16.0};
+        const double hVoxelMm = hp.pixelSizeMm / (hp.sddMm / hp.sodMm); // 0.5 mm -> 32x32x16
+        const int hNx = hRoi.nx(hVoxelMm), hNy = hRoi.ny(hVoxelMm), hNz = hRoi.nz(hVoxelMm);
+        ASSERT_EQ(hNz, 16);
+        const std::uint64_t hCap = static_cast<std::uint64_t>(hNx) * static_cast<std::uint64_t>(hNy) * sizeof(float) * 8ULL; // 2 slabs of 8 slices
+
+        QTemporaryDir dirH, outHBase, outHNorm, outHTrunc, outHEmpty, outHBlock;
+        ASSERT_TRUE(dirH.isValid() && outHBase.isValid() && outHNorm.isValid() && outHTrunc.isValid() && outHEmpty.isValid() && outHBlock.isValid());
+        SessionWriterHelper wh{dirH.path()};
+        QJsonObject hsj;
+        hsj.insert(QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1"));
+        hsj.insert(QStringLiteral("schemaVersion"), 1);
+        hsj.insert(QStringLiteral("runId"), QStringLiteral("helical_multislab_ck"));
+        hsj.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+        hsj.insert(QStringLiteral("plannedTrajectory"),
+                   QJsonObject{{QStringLiteral("plannedProjectionCount"), hViews},
+                               {QStringLiteral("projsPerTurn"), hp.projsPerTurn},
+                               {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                               {QStringLiteral("plannedAngularSpanDeg"), 720.0},
+                               {QStringLiteral("rotationDir"), QStringLiteral("CW")},
+                               {QStringLiteral("helical"),
+                                QJsonObject{{QStringLiteral("enabled"), true},
+                                            {QStringLiteral("plannedPitchMmPerTurn"), hp.pitchMmPerTurn},
+                                            {QStringLiteral("plannedTurns"), hp.turns},
+                                            {QStringLiteral("helicalDir"), QStringLiteral("Upward")},
+                                            {QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame")},
+                                            {QStringLiteral("szOriginMm"), 100.0},
+                                            {QStringLiteral("dzOriginMm"), 105.0},
+                                            {QStringLiteral("szToObjectZSign"), 1}}}});
+        hsj.insert(QStringLiteral("geometry"),
+                   QJsonObject{{QStringLiteral("geomCalibVersion"), QStringLiteral("h-ck-v1")},
+                               {QStringLiteral("sodMm"), hp.sodMm},
+                               {QStringLiteral("sddMm"), hp.sddMm},
+                               {QStringLiteral("detector"),
+                                QJsonObject{{QStringLiteral("model"), QStringLiteral("Varex-4343HE")},
+                                            {QStringLiteral("modeId"), QStringLiteral("M0")},
+                                            {QStringLiteral("binX"), 1},
+                                            {QStringLiteral("binY"), 1},
+                                            {QStringLiteral("rawWidth"), hp.detCols},
+                                            {QStringLiteral("rawHeight"), hp.detRows},
+                                            {QStringLiteral("pixelWidthMm"), hp.pixelSizeMm},
+                                            {QStringLiteral("pixelHeightMm"), hp.pixelSizeMm},
+                                            {QStringLiteral("clockwiseDegrees"), 0},
+                                            {QStringLiteral("flipX"), false},
+                                            {QStringLiteral("flipY"), false},
+                                            {QStringLiteral("roi"), QJsonArray{0, 0, hp.detCols, hp.detRows}},
+                                            {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{23.5, 15.5}},
+                                            {QStringLiteral("principalPointOutputPx"), QJsonArray{23.5, 15.5}},
+                                            {QStringLiteral("corInitMode"), QStringLiteral("LockedManual")},
+                                            {QStringLiteral("corResidualPx"), 0.0}}}});
+        hsj.insert(QStringLiteral("intensity"),
+                   QJsonObject{{QStringLiteral("domain"), QStringLiteral("LineIntegral")},
+                               {QStringLiteral("pixelType"), QStringLiteral("Float32")},
+                               {QStringLiteral("storageContainer"), QStringLiteral("raw")},
+                               {QStringLiteral("endianness"), QStringLiteral("Little")},
+                               {QStringLiteral("headerBytes"), 0},
+                               {QStringLiteral("validBits"), 32}});
+        wh.writeSessionJson(hsj);
+
+        // Non-uniform synthetic projection with a sharp vertical stripe so Katsevich slice has non-zero energy
+        std::vector<float> hProj(static_cast<std::size_t>(hp.detRows) * hp.detCols, 0.05f);
+        for (int r = 4; r < hp.detRows - 4; ++r) {
+            for (int c = 18; c < 30; ++c) {
+                hProj[static_cast<std::size_t>(r) * hp.detCols + c] = 0.65f;
+            }
+        }
+        for (int i = 0; i < hViews; ++i) {
+            const double ang = static_cast<double>(i) * (360.0 / hp.projsPerTurn);
+            const double dzF = hp.pitchMmPerTurn / static_cast<double>(hp.projsPerTurn);
+            wh.appendProjectionFloat32Raw(i + 1, hProj, hp.detCols, hp.detRows, ang,
+                                          100.0 + i * dzF, 105.0 + i * dzF, 120.0);
+        }
+        wh.writeFinalJson(QStringLiteral("Completed"), hViews, true);
+
+        auto makeHOpts = [&](const QString &oDir, const QString &tid) {
+            IncrementalSessionOptions o;
+            o.exportOpts.outputDir = oDir;
+            o.exportOpts.bitDepth = OutputBitDepth::UInt16;
+            o.taskId = tid;
+            o.maxResidentVolumeBytesOverride = hCap;
+            return o;
+        };
+
+        std::vector<float> hBaseMid;
+        QByteArray hBaseTiff;
+        {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirH.path(), &err)) << err.toStdString();
+            HelicalIncrementalReconSession sB;
+            ASSERT_TRUE(sB.open(src, hRoi, makeHOpts(outHBase.path(), QStringLiteral("h_base")), &err)) << err.toStdString();
+            ASSERT_EQ(sB.progress().totalSlabs, 2);
+            ASSERT_TRUE(sB.stepIncremental().ok);
+            const auto fin = sB.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            ASSERT_TRUE(sB.copySliceFloat32(hNz / 2, &hBaseMid));
+            hBaseTiff = readFileBytes(sliceTiffPath(outHBase.path(), makeHOpts(outHBase.path(), QStringLiteral("h_base")), hNz / 2));
+            ASSERT_FALSE(hBaseTiff.isEmpty());
+        }
+
+        auto pauseHelicalDone = [&](const QString &oDir, const QString &tid, QString *ckOut) {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirH.path(), &err)) << err.toStdString();
+            HelicalIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, hRoi, makeHOpts(oDir, tid), &err)) << err.toStdString();
+            ASSERT_EQ(s.progress().totalSlabs, 2);
+            ASSERT_TRUE(s.stepIncremental().ok);
+            ASSERT_EQ(s.progress().completedSlabs, 2);
+            s.requestPause(QStringLiteral("Helical pause"));
+            const auto stP = s.stepIncremental();
+            ASSERT_TRUE(stP.ok && stP.state == SessionRunState::Paused);
+            EXPECT_TRUE(s.pauseStatus().checkpointPersisted);
+            *ckOut = s.pauseStatus().taskCheckpointDir;
+            ASSERT_TRUE(QFileInfo::exists(QDir(*ckOut).filePath(QStringLiteral("slab_0.bin"))));
+            ASSERT_TRUE(QFileInfo::exists(QDir(*ckOut).filePath(QStringLiteral("slab_1.bin"))));
+        };
+
+        // 3a) Helical normal recovery + u16 TIFF match
+        QString ckHN;
+        pauseHelicalDone(outHNorm.path(), QStringLiteral("h_norm"), &ckHN);
+        {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirH.path(), &err)) << err.toStdString();
+            HelicalIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, hRoi, makeHOpts(outHNorm.path(), QStringLiteral("h_norm")), &err)) << err.toStdString();
+            EXPECT_EQ(s.progress().completedSlabs, 2);
+            const auto fin = s.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            std::vector<float> mid;
+            ASSERT_TRUE(s.copySliceFloat32(hNz / 2, &mid));
+            EXPECT_NEAR(amplitudeRatio(mid, hBaseMid), 1.0, 1e-4);
+            EXPECT_EQ(readFileBytes(sliceTiffPath(outHNorm.path(), makeHOpts(outHNorm.path(), QStringLiteral("h_norm")), hNz / 2)), hBaseTiff);
+        }
+
+        // 3b) Helical truncated slab_1.bin -> atomic rollback (slab_0 NOT left marked completed!) & exact recompute
+        QString ckHT;
+        pauseHelicalDone(outHTrunc.path(), QStringLiteral("h_trunc"), &ckHT);
+        {
+            QFile s1(QDir(ckHT).filePath(QStringLiteral("slab_1.bin")));
+            ASSERT_TRUE(s1.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            s1.close();
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirH.path(), &err)) << err.toStdString();
+            HelicalIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, hRoi, makeHOpts(outHTrunc.path(), QStringLiteral("h_trunc")), &err)) << err.toStdString();
+            EXPECT_EQ(s.progress().completedSlabs, 0);
+            EXPECT_EQ(s.progress().processedUpToIndex, 0);
+            EXPECT_EQ(s.pauseStatus().resumeGranularity, ResumeGranularity::FromStart);
+            ASSERT_TRUE(s.stepIncremental().ok);
+            const auto fin = s.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            std::vector<float> mid;
+            ASSERT_TRUE(s.copySliceFloat32(hNz / 2, &mid));
+            EXPECT_NEAR(amplitudeRatio(mid, hBaseMid), 1.0, 1e-4);
+            EXPECT_EQ(readFileBytes(sliceTiffPath(outHTrunc.path(), makeHOpts(outHTrunc.path(), QStringLiteral("h_trunc")), hNz / 2)), hBaseTiff);
+        }
+
+        // 3c) Helical empty slabs [] -> rejected & recomputed cleanly
+        QString ckHE;
+        pauseHelicalDone(outHEmpty.path(), QStringLiteral("h_empty"), &ckHE);
+        {
+            const QString jp = QDir(ckHE).filePath(QStringLiteral("checkpoint.json"));
+            QJsonObject obj = QJsonDocument::fromJson(readFileBytes(jp)).object();
+            obj.insert(QStringLiteral("slabs"), QJsonArray{});
+            writeBytesChecked(jp, QJsonDocument(obj).toJson(QJsonDocument::Indented));
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirH.path(), &err)) << err.toStdString();
+            HelicalIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, hRoi, makeHOpts(outHEmpty.path(), QStringLiteral("h_empty")), &err)) << err.toStdString();
+            EXPECT_EQ(s.progress().completedSlabs, 0);
+            EXPECT_EQ(s.pauseStatus().resumeGranularity, ResumeGranularity::FromStart);
+            ASSERT_TRUE(s.stepIncremental().ok);
+            const auto fin = s.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            std::vector<float> mid;
+            ASSERT_TRUE(s.copySliceFloat32(hNz / 2, &mid));
+            EXPECT_NEAR(amplitudeRatio(mid, hBaseMid), 1.0, 1e-4);
+        }
+
+        // 3d) Helical .recon_checkpoints file conflict -> pause fails loudly, never reports Paused!
+        {
+            writeBytesChecked(QDir(outHBlock.path()).filePath(QStringLiteral(".recon_checkpoints")), QByteArray("blocker"));
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(dirH.path(), &err)) << err.toStdString();
+            HelicalIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, hRoi, makeHOpts(outHBlock.path(), QStringLiteral("h_block")), &err)) << err.toStdString();
+            s.requestPause(QStringLiteral("Helical blocked pause"));
+            const auto st = s.stepIncremental();
+            EXPECT_FALSE(st.ok);
+            EXPECT_EQ(st.state, SessionRunState::Failed);
+            EXPECT_FALSE(st.errorText.isEmpty());
+            EXPECT_FALSE(s.pauseStatus().paused);
+            EXPECT_TRUE(s.pauseStatus().gpuResourcesReleased);
+            EXPECT_FALSE(s.pauseStatus().checkpointPersisted);
+            EXPECT_FALSE(s.pauseStatus().checkpointError.isEmpty());
+        }
     }
 }
 

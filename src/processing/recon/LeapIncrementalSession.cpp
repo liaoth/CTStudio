@@ -319,13 +319,11 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
     const int firstNew = progress_.processedUpToIndex + 1;
 
     if (pauseRequested_.load(std::memory_order_acquire) && readyUpTo < firstNew) {
-        parkAtSafeBoundary(SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch,
-                           QStringLiteral("Paused cleanly at view boundary %1/%2").arg(progress_.processedUpToIndex).arg(nPlanned));
-        res.ok = true;
-        res.state = loadState();
-        res.progress = progress_;
-        res.pendingWork = pendingWork_;
-        return res;
+        QString parkErr;
+        const bool parked = parkAtSafeBoundary(
+            SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch,
+            QStringLiteral("Paused cleanly at view boundary %1/%2").arg(progress_.processedUpToIndex).arg(nPlanned), &parkErr);
+        return setStepRes(parked, parkErr);
     }
 
     if (readyUpTo >= firstNew) {
@@ -341,25 +339,18 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
         int cur = firstNew;
         while (cur <= readyUpTo) {
             if (pauseRequested_.load(std::memory_order_acquire)) {
-                parkAtSafeBoundary(SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch,
-                                   QStringLiteral("Paused at view boundary %1/%2").arg(progress_.processedUpToIndex).arg(nPlanned));
-                res.ok = true;
-                res.state = loadState();
-                res.progress = progress_;
-                res.pendingWork = pendingWork_;
-                return res;
+                QString parkErr;
+                const bool parked = parkAtSafeBoundary(
+                    SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch,
+                    QStringLiteral("Paused at view boundary %1/%2").arg(progress_.processedUpToIndex).arg(nPlanned), &parkErr);
+                return setStepRes(parked, parkErr);
             }
             const int uEnd = std::min(readyUpTo, cur + unitViews - 1);
             const bool flushFinal = (uEnd == nPlanned);
             QString bErr;
             if (!accumulateViewBatchIntoSlabs(cur, uEnd, flushFinal, residentSlabs, cancelFlag, &bErr)) {
                 setCurrentPhase(SessionExecutionPhase::Idle, false);
-                res.ok = false;
-                res.state = loadState();
-                res.progress = progress_;
-                res.pendingWork = pendingWork_;
-                res.errorText = bErr;
-                return res;
+                return setStepRes(false, bErr);
             }
             const int delta = uEnd - cur + 1;
             progress_.processedUpToIndex = uEnd;
@@ -371,18 +362,17 @@ IncrementalStepResult LeapIncrementalReconSession::stepIncremental(const std::at
                 if (uEnd >= readyUpTo) progress_.corRecord.replayInProgress = false;
             }
             res.newlyProcessedViews += delta;
-            saveCurrentCheckpoint(SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch);
+            saveCurrentCheckpoint(SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch, loadState());
             cur = uEnd + 1;
             if (pauseRequested_.load(std::memory_order_acquire) && cur <= readyUpTo) {
-                parkAtSafeBoundary(SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch,
-                                   QStringLiteral("Paused after completing safe batch through view %1/%2")
-                                       .arg(progress_.processedUpToIndex)
-                                       .arg(nPlanned));
-                res.ok = true;
-                res.state = loadState();
-                res.progress = progress_;
-                res.pendingWork = pendingWork_;
-                return res;
+                QString parkErr;
+                const bool parked = parkAtSafeBoundary(
+                    SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceViewBatch,
+                    QStringLiteral("Paused after completing safe batch through view %1/%2")
+                        .arg(progress_.processedUpToIndex)
+                        .arg(nPlanned),
+                    &parkErr);
+                return setStepRes(parked, parkErr);
             }
         }
         setCurrentPhase(SessionExecutionPhase::Idle, false);
@@ -658,13 +648,16 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
             out.triggeredBackfillOrRecompute = true;
             for (const int slabIdx : pendingWork_.pendingSlabIndices) {
                 if (pauseRequested_.load(std::memory_order_acquire)) {
-                    parkAtSafeBoundary(SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceSlabBoundary,
-                                       QStringLiteral("Paused before backfilling deferred slab #%1").arg(slabIdx));
-                    out.ok = true;
+                    QString parkErr;
+                    const bool parked = parkAtSafeBoundary(
+                        SessionExecutionPhase::IncrementalBatch, ResumeGranularity::InPlaceSlabBoundary,
+                        QStringLiteral("Paused before backfilling deferred slab #%1").arg(slabIdx), &parkErr);
+                    out.ok = parked;
                     out.publishable = false;
                     out.state = loadState();
                     out.progress = progress_;
                     out.pendingWork = pendingWork_;
+                    if (!parked) out.errorText = parkErr;
                     return out;
                 }
                 QString bErr;
@@ -712,16 +705,20 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
                 const int iz = sp.zStart + lz;
                 if (iz < exportedSliceCount_) continue;
                 if (pauseRequested_.load(std::memory_order_acquire)) {
-                    parkAtSafeBoundary(SessionExecutionPhase::FinalExport, ResumeGranularity::InPlaceSlabBoundary,
-                                       QStringLiteral("Paused during final TIFF export after %1/%2 slices")
-                                           .arg(exportedSliceCount_)
-                                           .arg(totalNz_));
-                    out.ok = true;
+                    QString parkErr;
+                    const bool parked = parkAtSafeBoundary(
+                        SessionExecutionPhase::FinalExport, ResumeGranularity::InPlaceSlabBoundary,
+                        QStringLiteral("Paused during final TIFF export after %1/%2 slices")
+                            .arg(exportedSliceCount_)
+                            .arg(totalNz_),
+                        &parkErr);
+                    out.ok = parked;
                     out.publishable = false;
                     out.exportedSlices = exportedSliceCount_;
-                    out.state = SessionRunState::Paused;
+                    out.state = loadState();
                     out.progress = progress_;
                     out.pendingWork = pendingWork_;
+                    if (!parked) out.errorText = parkErr;
                     return out;
                 }
                 const float *slicePtr = sp.accumVolume.data() + static_cast<std::size_t>(lz) * sliceN;

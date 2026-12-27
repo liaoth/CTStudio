@@ -120,6 +120,7 @@ struct PauseYieldStatus {
     bool pauseRequested = false;
     bool paused = false;
     bool gpuResourcesReleased = false;
+    bool checkpointPersisted = false; // Distinct from gpuResourcesReleased: true ONLY after atomic checkpoint commit!
     bool nonInterruptiblePhaseActive = false;
     SessionExecutionPhase currentPhase = SessionExecutionPhase::Idle;
     SessionExecutionPhase parkedPhase = SessionExecutionPhase::Idle;
@@ -127,6 +128,7 @@ struct PauseYieldStatus {
     int pauseCount = 0;
     double lastYieldLatencyMs = 0.0;
     QString pauseReason;
+    QString checkpointError;
     QString nonInterruptibleNote;
     QString taskCheckpointDir;
 };
