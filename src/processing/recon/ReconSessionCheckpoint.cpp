@@ -1,5 +1,4 @@
 #include "processing/recon/ReconSessionCheckpoint.h"
-#include "processing/helical/HelicalDatasetIO.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -11,26 +10,16 @@
 #include <QSaveFile>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <map>
 #include <set>
 #include <unordered_map>
 
 namespace ct::recon {
 namespace {
-
-QString sanitizeTaskSegment(const QString &raw) {
-    QString out;
-    out.reserve(raw.size());
-    for (QChar ch : raw) {
-        if (ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-')) {
-            out.append(ch);
-        } else {
-            out.append(QLatin1Char('_'));
-        }
-    }
-    return out.isEmpty() ? QStringLiteral("default_task") : out;
-}
 
 QString sha256OfBytes(const char *data, qint64 len) {
     QCryptographicHash h(QCryptographicHash::Sha256);
@@ -88,6 +77,143 @@ CorCenterSource corSourceFromString(const QString &s) {
 
 bool isSafeSlabFileName(const QString &name, int slabIdx) {
     return name == QStringLiteral("slab_%1.bin").arg(slabIdx);
+}
+
+constexpr int kCheckpointBindingVersion = 2;
+constexpr qint64 kSlabHeaderBytes = 64;
+constexpr char kSlabHeaderMagic[8] = {'C', 'T', 'C', 'K', 'S', 'L', 'B', '2'};
+
+std::uint32_t f32CanonicalBits(float v) {
+    if (v == 0.0f) v = 0.0f;
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+std::uint64_t f64CanonicalBits(double v) {
+    if (v == 0.0) v = 0.0;
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+void hashStr(QCryptographicHash &h, const QString &s) {
+    const QByteArray u = s.toUtf8();
+    const std::uint32_t len = static_cast<std::uint32_t>(u.size());
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
+    if (!u.isEmpty()) h.addData(u);
+}
+
+void hashI64(QCryptographicHash &h, qint64 v) {
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
+}
+
+void hashU64(QCryptographicHash &h, std::uint64_t v) {
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
+}
+
+// Cryptographic digest binding progress, phase, layout, quantization window, COR state, and run identity.
+QByteArray computeCheckpointStateSha256Raw(const SessionCheckpointData &meta) {
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    hashStr(h, QStringLiteral("ctstudio-recon-checkpoint-state/v2"));
+    hashI64(h, meta.schemaVersion);
+    hashStr(h, meta.taskId);
+    hashStr(h, meta.runId);
+    hashStr(h, meta.geomCalibVersion);
+    hashStr(h, meta.scanSessionSha256.toLower());
+    hashStr(h, meta.roiSignature);
+    hashStr(h, meta.paramDigestSha256.toLower());
+    hashStr(h, sessionExecutionPhaseToString(meta.parkedPhase));
+    hashStr(h, resumeGranularityToString(meta.resumeGranularity));
+    hashI64(h, meta.processedUpToIndex);
+    hashI64(h, meta.reusableOfficialViewsCommitted);
+    hashI64(h, meta.completedSlabs);
+    hashI64(h, meta.reusableOfficialSlabsCompleted);
+    hashI64(h, meta.stage2CompletedSlabCount);
+    hashI64(h, meta.exportedSliceCount);
+    hashU64(h, f32CanonicalBits(meta.exportFloatMin));
+    hashU64(h, f32CanonicalBits(meta.exportFloatMax));
+    hashU64(h, f64CanonicalBits(meta.activeUCorPx));
+
+    hashStr(h, corSolveStatusToString(meta.corRecord.status));
+    hashStr(h, corCenterSourceToString(meta.corRecord.centerSource));
+    hashU64(h, f64CanonicalBits(meta.corRecord.provisionalCorResidualPx));
+    hashU64(h, f64CanonicalBits(meta.corRecord.solvedCorResidualPx));
+    hashU64(h, f64CanonicalBits(meta.corRecord.confidence));
+    hashI64(h, meta.corRecord.solvedAtContiguousView);
+    hashI64(h, meta.corRecord.lastAttemptedContiguousView);
+    hashI64(h, meta.corRecord.reusedProvisionalAccumulation ? 1 : 0);
+    hashI64(h, meta.corRecord.replayTriggered ? 1 : 0);
+    hashStr(h, meta.corRecord.matchedHistoryRunId);
+    hashStr(h, meta.corRecord.note);
+
+    hashI64(h, static_cast<int>(meta.layout.modality));
+    hashI64(h, meta.layout.nx);
+    hashI64(h, meta.layout.ny);
+    hashI64(h, meta.layout.totalNz);
+    hashI64(h, meta.layout.plannedProjectionCount);
+    hashI64(h, static_cast<qint64>(meta.layout.slabs.size()));
+    for (const auto &le : meta.layout.slabs) {
+        hashI64(h, le.slabIndex);
+        hashI64(h, le.zStart);
+        hashI64(h, le.zCount);
+        hashI64(h, le.resident ? 1 : 0);
+        hashI64(h, le.completed ? 1 : 0);
+    }
+    return h.result();
+}
+
+struct SlabSealEntry {
+    int zStart = 0;
+    int zCount = 0;
+    qint64 payloadBytes = 0;
+    QString fileSha256Lower;
+};
+
+QString computeCheckpointSealSha256(const QString &stateDigestHexLower,
+                                    const std::map<int, SlabSealEntry> &slabsByIdx) {
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    hashStr(h, QStringLiteral("ctstudio-recon-checkpoint-seal/v2"));
+    hashStr(h, stateDigestHexLower);
+    hashI64(h, static_cast<qint64>(slabsByIdx.size()));
+    for (const auto &[idx, entry] : slabsByIdx) {
+        hashI64(h, idx);
+        hashI64(h, entry.zStart);
+        hashI64(h, entry.zCount);
+        hashI64(h, entry.payloadBytes);
+        hashStr(h, entry.fileSha256Lower);
+    }
+    return QString::fromLatin1(h.result().toHex());
+}
+
+std::array<char, static_cast<std::size_t>(kSlabHeaderBytes)> encodeSlabHeader(
+    int slabIndex, int zStart, int zCount, std::uint64_t payloadBytes, const QByteArray &stateShaRaw) {
+    std::array<char, static_cast<std::size_t>(kSlabHeaderBytes)> hdr{};
+    std::memcpy(hdr.data(), kSlabHeaderMagic, 8);
+    auto putU32 = [&](std::size_t off, std::uint32_t v) {
+        for (int b = 0; b < 4; ++b) hdr[off + static_cast<std::size_t>(b)] = static_cast<char>((v >> (8 * b)) & 0xFFu);
+    };
+    auto putU64 = [&](std::size_t off, std::uint64_t v) {
+        for (int b = 0; b < 8; ++b) hdr[off + static_cast<std::size_t>(b)] = static_cast<char>((v >> (8 * b)) & 0xFFu);
+    };
+    putU32(8, static_cast<std::uint32_t>(slabIndex));
+    putU32(12, static_cast<std::uint32_t>(zStart));
+    putU32(16, static_cast<std::uint32_t>(zCount));
+    putU32(20, 0u);
+    putU64(24, payloadBytes);
+    std::memcpy(hdr.data() + 32, stateShaRaw.constData(), 32);
+    return hdr;
+}
+
+bool verifySlabHeader(const char *data, qint64 totalLen, int expectedSlabIdx, int expectedZStart,
+                      int expectedZCount, std::uint64_t expectedPayloadBytes, const QByteArray &expectedStateShaRaw) {
+    if (!data || totalLen != kSlabHeaderBytes + static_cast<qint64>(expectedPayloadBytes) ||
+        expectedStateShaRaw.size() != 32) {
+        return false;
+    }
+    const auto expected = encodeSlabHeader(expectedSlabIdx, expectedZStart, expectedZCount,
+                                           expectedPayloadBytes, expectedStateShaRaw);
+    return std::memcmp(data, expected.data(), static_cast<std::size_t>(kSlabHeaderBytes)) == 0;
 }
 
 bool computeRequiredSlabIndices(const SessionCheckpointData &meta,
@@ -214,59 +340,6 @@ bool computeRequiredSlabIndices(const SessionCheckpointData &meta,
 
 } // namespace
 
-QString makeReconRoiSignature(const ReconRoiBox &roi, const ReconGeometry &g) {
-    return QStringLiteral("%1,%2,%3,%4,%5,%6|%7,%8")
-        .arg(roi.xMinMm, 0, 'f', 4)
-        .arg(roi.xMaxMm, 0, 'f', 4)
-        .arg(roi.yMinMm, 0, 'f', 4)
-        .arg(roi.yMaxMm, 0, 'f', 4)
-        .arg(roi.zMinMm, 0, 'f', 4)
-        .arg(roi.zMaxMm, 0, 'f', 4)
-        .arg(g.voxelWidthMm, 0, 'f', 6)
-        .arg(g.voxelHeightMm, 0, 'f', 6);
-}
-
-QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
-                                        const ReconRoiBox &roi,
-                                        const IncrementalSessionOptions &opts) {
-    const ReconGeometry g = header.toBaseReconGeometry();
-    const QString canonical = QStringLiteral(
-        "run=%1|sha=%2|calib=%3|mod=%4|roi=%5|kern=%6|bit=%7|pfx=%8|"
-        "rar=%9:%10:%11:%12|bhc=%13:%14:%15:%16:%17:%18|mar=%19:%20:%21:%22|tau=%23")
-        .arg(header.runId)
-        .arg(header.rawSessionSha256)
-        .arg(header.geomCalibVersion)
-        .arg(static_cast<int>(header.modality))
-        .arg(makeReconRoiSignature(roi, g))
-        .arg(static_cast<int>(opts.filterKernel))
-        .arg(static_cast<int>(opts.exportOpts.bitDepth))
-        .arg(opts.exportOpts.filePrefix)
-        .arg(opts.artifacts.ring.enabled ? 1 : 0)
-        .arg(static_cast<int>(opts.artifacts.ring.method))
-        .arg(opts.artifacts.ring.strength, 0, 'f', 4)
-        .arg(opts.artifacts.ring.radiusPx)
-        .arg(opts.artifacts.bhc.enabled ? 1 : 0)
-        .arg(static_cast<int>(opts.artifacts.bhc.method))
-        .arg(opts.artifacts.bhc.strengthPct, 0, 'f', 3)
-        .arg(opts.artifacts.bhc.polyCoeffs[0], 0, 'f', 6)
-        .arg(opts.artifacts.bhc.polyCoeffs[1], 0, 'f', 6)
-        .arg(opts.artifacts.bhc.polyCoeffs[2], 0, 'f', 6)
-        .arg(opts.artifacts.mar.enabled ? 1 : 0)
-        .arg(static_cast<int>(opts.artifacts.mar.method))
-        .arg(opts.artifacts.mar.metalThreshold, 0, 'f', 5)
-        .arg(opts.artifacts.mar.strengthPct, 0, 'f', 3)
-        .arg(header.txOffset.effectiveTauMm(), 0, 'f', 5);
-    const QByteArray utf8 = canonical.toUtf8();
-    return sha256OfBytes(utf8.constData(), utf8.size());
-}
-
-QString resolveTaskCheckpointDir(const IncrementalSessionOptions &opts, const QString &runId) {
-    if (opts.exportOpts.outputDir.trimmed().isEmpty()) return {};
-    const QString tid = opts.taskId.trimmed().isEmpty() ? runId : opts.taskId.trimmed();
-    return QDir(opts.exportOpts.outputDir)
-        .filePath(QStringLiteral(".recon_checkpoints/%1").arg(sanitizeTaskSegment(tid)));
-}
-
 bool saveSessionCheckpointAtomic(const QString &checkpointDir,
                                  const SessionCheckpointData &meta,
                                  const std::vector<std::pair<int, const std::vector<float> *>> &slabBuffers,
@@ -288,8 +361,12 @@ bool saveSessionCheckpointAtomic(const QString &checkpointDir,
         layoutByIdx.emplace(le.slabIndex, le);
     }
 
+    const QByteArray stateShaRaw = computeCheckpointStateSha256Raw(meta);
+    const QString stateShaHex = QString::fromLatin1(stateShaRaw.toHex());
+
     QJsonArray slabsArr;
     std::set<int> seenSaved;
+    std::map<int, SlabSealEntry> sealedSlabs;
     for (const auto &kv : slabBuffers) {
         const int slabIdx = kv.first;
         const std::vector<float> *buf = kv.second;
@@ -312,6 +389,14 @@ bool saveSessionCheckpointAtomic(const QString &checkpointDir,
             if (error) *error = QStringLiteral("Slab #%1 buffer length mismatch on checkpoint write").arg(slabIdx);
             return false;
         }
+        const auto hdr = encodeSlabHeader(slabIdx, lit->second.zStart, lit->second.zCount,
+                                          static_cast<std::uint64_t>(byteLen), stateShaRaw);
+        const char *rawPtr = reinterpret_cast<const char *>(buf->data());
+        QCryptographicHash fileHasher(QCryptographicHash::Sha256);
+        fileHasher.addData(QByteArrayView(hdr.data(), kSlabHeaderBytes));
+        fileHasher.addData(QByteArrayView(rawPtr, byteLen));
+        const QString fileShaHex = QString::fromLatin1(fileHasher.result().toHex());
+
         const QString fileName = QStringLiteral("slab_%1.bin").arg(slabIdx);
         const QString fullPath = QDir(checkpointDir).filePath(fileName);
         QSaveFile sf(fullPath);
@@ -319,8 +404,8 @@ bool saveSessionCheckpointAtomic(const QString &checkpointDir,
             if (error) *error = QStringLiteral("Failed to open slab checkpoint %1: %2").arg(fullPath, sf.errorString());
             return false;
         }
-        const char *rawPtr = reinterpret_cast<const char *>(buf->data());
-        if (sf.write(rawPtr, byteLen) != byteLen || !sf.commit()) {
+        if (sf.write(hdr.data(), kSlabHeaderBytes) != kSlabHeaderBytes ||
+            sf.write(rawPtr, byteLen) != byteLen || !sf.commit()) {
             if (error) *error = QStringLiteral("Failed to write/commit slab checkpoint %1: %2").arg(fullPath, sf.errorString());
             return false;
         }
@@ -330,9 +415,12 @@ bool saveSessionCheckpointAtomic(const QString &checkpointDir,
         sObj.insert(QStringLiteral("zCount"), lit->second.zCount);
         sObj.insert(QStringLiteral("file"), fileName);
         sObj.insert(QStringLiteral("byteLength"), byteLen);
-        sObj.insert(QStringLiteral("sha256"), sha256OfBytes(rawPtr, byteLen));
+        sObj.insert(QStringLiteral("fileByteLength"), kSlabHeaderBytes + byteLen);
+        sObj.insert(QStringLiteral("sha256"), fileShaHex);
         slabsArr.append(sObj);
+        sealedSlabs.emplace(slabIdx, SlabSealEntry{lit->second.zStart, lit->second.zCount, byteLen, fileShaHex});
     }
+    const QString sealShaHex = computeCheckpointSealSha256(stateShaHex, sealedSlabs);
 
     QJsonArray layoutArr;
     for (const auto &le : meta.layout.slabs) {
@@ -356,6 +444,9 @@ bool saveSessionCheckpointAtomic(const QString &checkpointDir,
     QJsonObject root;
     root.insert(QStringLiteral("schema"), QStringLiteral("ctstudio-recon-checkpoint/v1"));
     root.insert(QStringLiteral("schemaVersion"), meta.schemaVersion);
+    root.insert(QStringLiteral("bindingVersion"), kCheckpointBindingVersion);
+    root.insert(QStringLiteral("stateDigestSha256"), stateShaHex);
+    root.insert(QStringLiteral("checkpointSealSha256"), sealShaHex);
     root.insert(QStringLiteral("taskId"), meta.taskId);
     root.insert(QStringLiteral("runId"), meta.runId);
     root.insert(QStringLiteral("geomCalibVersion"), meta.geomCalibVersion);
@@ -493,6 +584,7 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     }
 
     SessionCheckpointData meta;
+    meta.schemaVersion = root.value(QStringLiteral("schemaVersion")).toInt(0);
     meta.taskId = root.value(QStringLiteral("taskId")).toString();
     meta.runId = ckRunId;
     meta.geomCalibVersion = ckGeomVer;
@@ -543,6 +635,25 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     meta.corRecord.matchedHistoryRunId = corObj.value(QStringLiteral("matchedHistoryRunId")).toString();
     meta.corRecord.note = corObj.value(QStringLiteral("note")).toString();
 
+    const int bindingVer = root.value(QStringLiteral("bindingVersion")).toInt(0);
+    const QString storedStateHex = root.value(QStringLiteral("stateDigestSha256")).toString();
+    const QString storedSealHex = root.value(QStringLiteral("checkpointSealSha256")).toString();
+    if (bindingVer != kCheckpointBindingVersion || storedStateHex.size() != 64 || storedSealHex.size() != 64) {
+        if (outReason) {
+            *outReason = QStringLiteral("Checkpoint missing v2 atomic state/slab binding evidence (legacy or tampered)");
+        }
+        return CheckpointLoadStatus::CorruptFallback;
+    }
+
+    const QByteArray computedStateRaw = computeCheckpointStateSha256Raw(meta);
+    const QString computedStateHex = QString::fromLatin1(computedStateRaw.toHex());
+    if (computedStateHex.compare(storedStateHex, Qt::CaseInsensitive) != 0) {
+        if (outReason) {
+            *outReason = QStringLiteral("Checkpoint stateDigestSha256 mismatch (progress/phase/layout/quantization altered)");
+        }
+        return CheckpointLoadStatus::CorruptFallback;
+    }
+
     std::set<int> requiredSlabs;
     if (!computeRequiredSlabIndices(meta, expectedLayout, savedLayout, &requiredSlabs, outReason)) {
         return CheckpointLoadStatus::CorruptFallback;
@@ -555,6 +666,7 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     }
     const QJsonArray slabsArr = slabsVal.toArray();
     std::set<int> seenSlabIndices;
+    std::map<int, SlabSealEntry> verifiedSlabs;
     std::vector<std::pair<int, std::vector<float>>> staged;
     staged.reserve(static_cast<std::size_t>(slabsArr.size()));
 
@@ -567,6 +679,7 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
         const int slabIdx = sObj.value(QStringLiteral("slabIndex")).toInt(-1);
         const QString file = sObj.value(QStringLiteral("file")).toString();
         const qint64 expLen = static_cast<qint64>(sObj.value(QStringLiteral("byteLength")).toInteger(-1));
+        const qint64 expFileLen = static_cast<qint64>(sObj.value(QStringLiteral("fileByteLength")).toInteger(-1));
         const QString expSha = sObj.value(QStringLiteral("sha256")).toString();
         const auto expIt = expectedByIdx.find(slabIdx);
         if (expIt == expectedByIdx.end()) {
@@ -587,28 +700,39 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
                                      static_cast<qint64>(expectedLayout.ny) *
                                      static_cast<qint64>(expectedLayout.nx) *
                                      static_cast<qint64>(sizeof(float));
+        const qint64 expectedFileBytes = kSlabHeaderBytes + expectedBytes;
         if (ckZStart != expIt->second.zStart || ckZCount != expIt->second.zCount ||
-            expLen <= 0 || expLen != expectedBytes || expSha.size() != 64) {
+            expLen <= 0 || expLen != expectedBytes || expFileLen != expectedFileBytes || expSha.size() != 64) {
             if (outReason) *outReason = QStringLiteral("Slab #%1 layout/length/hash metadata mismatch").arg(slabIdx);
             return CheckpointLoadStatus::CorruptFallback;
         }
         QFile sf(QDir(checkpointDir).filePath(file));
-        if (!sf.open(QIODevice::ReadOnly) || sf.size() != expLen) {
-            if (outReason) *outReason = QStringLiteral("Missing or truncated slab checkpoint %1").arg(file);
+        if (!sf.open(QIODevice::ReadOnly) || sf.size() != expectedFileBytes) {
+            if (outReason) *outReason = QStringLiteral("Missing, legacy, or truncated slab checkpoint %1").arg(file);
             return CheckpointLoadStatus::CorruptFallback;
         }
         const QByteArray bytes = sf.readAll();
-        if (bytes.size() != expLen ||
+        if (bytes.size() != expectedFileBytes ||
             sha256OfBytes(bytes.constData(), bytes.size()).compare(expSha, Qt::CaseInsensitive) != 0) {
             if (outReason) *outReason = QStringLiteral("SHA-256 mismatch in slab checkpoint %1").arg(file);
             return CheckpointLoadStatus::CorruptFallback;
         }
+        if (!verifySlabHeader(bytes.constData(), bytes.size(), slabIdx, expIt->second.zStart, expIt->second.zCount,
+                              static_cast<std::uint64_t>(expectedBytes), computedStateRaw)) {
+            if (outReason) {
+                *outReason = QStringLiteral("Slab checkpoint %1 header/state-binding mismatch (stale or mismatched progress)")
+                                 .arg(file);
+            }
+            return CheckpointLoadStatus::CorruptFallback;
+        }
         if (outStagedSlabs) {
-            std::vector<float> buf(static_cast<std::size_t>(expLen) / sizeof(float));
-            std::memcpy(buf.data(), bytes.constData(), static_cast<std::size_t>(expLen));
+            std::vector<float> buf(static_cast<std::size_t>(expectedBytes) / sizeof(float));
+            std::memcpy(buf.data(), bytes.constData() + kSlabHeaderBytes, static_cast<std::size_t>(expectedBytes));
             staged.emplace_back(slabIdx, std::move(buf));
         }
         meta.savedSlabIndices.push_back(slabIdx);
+        verifiedSlabs.emplace(slabIdx, SlabSealEntry{expIt->second.zStart, expIt->second.zCount,
+                                                     expectedBytes, expSha.toLower()});
     }
 
     if (seenSlabIndices != requiredSlabs) {
@@ -616,6 +740,14 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
             *outReason = QStringLiteral("Checkpoint slab set contradicts saved phase/progress (found %1 slabs, expected %2)")
                              .arg(seenSlabIndices.size())
                              .arg(requiredSlabs.size());
+        }
+        return CheckpointLoadStatus::CorruptFallback;
+    }
+
+    const QString computedSealHex = computeCheckpointSealSha256(computedStateHex, verifiedSlabs);
+    if (computedSealHex.compare(storedSealHex, Qt::CaseInsensitive) != 0) {
+        if (outReason) {
+            *outReason = QStringLiteral("Checkpoint checkpointSealSha256 mismatch (state and slab set binding broken)");
         }
         return CheckpointLoadStatus::CorruptFallback;
     }
@@ -631,150 +763,6 @@ void clearSessionCheckpoint(const QString &checkpointDir) {
     if (d.exists()) {
         d.removeRecursively();
     }
-}
-
-QString sessionSliceTiffPath(const QString &outputDir, const QString &filePrefix, int sliceIndex) {
-    return QDir(outputDir).filePath(
-        QStringLiteral("%1_%2.tif").arg(filePrefix).arg(sliceIndex, 4, 10, QLatin1Char('0')));
-}
-
-bool verifyExportedSliceFiles(const QString &outputDir,
-                              const QString &filePrefix,
-                              int expectedWidth,
-                              int expectedHeight,
-                              OutputBitDepth bitDepth,
-                              int sliceCount,
-                              int *outFirstInvalidSlice,
-                              QString *outError) {
-    if (outFirstInvalidSlice) *outFirstInvalidSlice = -1;
-    if (sliceCount < 0) {
-        if (outError) *outError = QStringLiteral("Invalid negative exported slice count");
-        return false;
-    }
-    const auto hDepth = (bitDepth == OutputBitDepth::Float32)
-                            ? helical::OutputBitDepth::Float32
-                            : helical::OutputBitDepth::UInt16;
-    for (int iz = 0; iz < sliceCount; ++iz) {
-        const QString path = sessionSliceTiffPath(outputDir, filePrefix, iz);
-        if (!helical::validateExistingSliceTiff(path, expectedWidth, expectedHeight, hDepth)) {
-            if (outFirstInvalidSlice) *outFirstInvalidSlice = iz;
-            if (outError) {
-                *outError = QStringLiteral("Exported slice TIFF #%1 is missing or corrupt: %2").arg(iz).arg(path);
-            }
-            return false;
-        }
-    }
-    return true;
-}
-
-SessionExportOutcome exportAndVerifySessionSlices(
-    const QString &outputDir,
-    const ReconExportOptions &exportOpts,
-    int nx,
-    int ny,
-    int totalNz,
-    double voxelSizeMm,
-    const std::vector<SessionExportSliceRef> &slabs,
-    int *ioExportedSliceCount,
-    float *ioExportFloatMin,
-    float *ioExportFloatMax,
-    const std::atomic<bool> *pauseRequested,
-    const std::function<bool(int exportedSoFar, QString *outErr)> &onPauseAtSlice,
-    QString *outError) {
-    if (!ioExportedSliceCount || !ioExportFloatMin || !ioExportFloatMax || nx <= 0 || ny <= 0 || totalNz <= 0) {
-        if (outError) *outError = QStringLiteral("Invalid export slice parameters");
-        return SessionExportOutcome::Failed;
-    }
-    const std::size_t sliceN = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
-    int coveredZ = 0;
-    for (const auto &sp : slabs) {
-        if (!sp.volume || sp.zCount <= 0 || sp.zStart != coveredZ ||
-            sp.volume->size() < static_cast<std::size_t>(sp.zCount) * sliceN) {
-            if (outError) *outError = QStringLiteral("Export slab buffer layout is incomplete or uninitialized");
-            return SessionExportOutcome::Failed;
-        }
-        coveredZ += sp.zCount;
-    }
-    if (coveredZ != totalNz) {
-        if (outError) *outError = QStringLiteral("Export slab coverage (%1) does not match totalNz (%2)").arg(coveredZ).arg(totalNz);
-        return SessionExportOutcome::Failed;
-    }
-
-    QDir().mkpath(outputDir);
-
-    // Never trust persisted exportedSliceCount alone: verify actual TIFF files on disk before skipping!
-    int exportedCount = std::clamp(*ioExportedSliceCount, 0, totalNz);
-    if (exportedCount > 0) {
-        int firstBad = -1;
-        if (!verifyExportedSliceFiles(outputDir, exportOpts.filePrefix, nx, ny, exportOpts.bitDepth,
-                                      exportedCount, &firstBad, nullptr)) {
-            exportedCount = std::max(0, firstBad);
-            *ioExportedSliceCount = exportedCount;
-        }
-    }
-
-    if (exportedCount == 0 || !std::isfinite(*ioExportFloatMin) || !std::isfinite(*ioExportFloatMax) ||
-        *ioExportFloatMax <= *ioExportFloatMin + 1e-9f) {
-        float fMin = 0.0f, fMax = 1.0f;
-        bool hasVal = false;
-        for (const auto &sp : slabs) {
-            for (float v : *sp.volume) {
-                if (!std::isfinite(v)) continue;
-                if (!hasVal) { fMin = fMax = v; hasVal = true; }
-                else { fMin = std::min(fMin, v); fMax = std::max(fMax, v); }
-            }
-        }
-        if (!hasVal || fMax <= fMin + 1e-9f) { fMin = 0.0f; fMax = 1.0f; }
-        *ioExportFloatMin = fMin;
-        *ioExportFloatMax = fMax;
-    }
-    const float fMin = *ioExportFloatMin;
-    const float fMax = *ioExportFloatMax;
-
-    for (const auto &sp : slabs) {
-        for (int lz = 0; lz < sp.zCount; ++lz) {
-            const int iz = sp.zStart + lz;
-            if (iz < exportedCount) continue;
-            if (pauseRequested && pauseRequested->load(std::memory_order_acquire)) {
-                *ioExportedSliceCount = exportedCount;
-                if (onPauseAtSlice && !onPauseAtSlice(exportedCount, outError)) {
-                    return SessionExportOutcome::Failed;
-                }
-                return SessionExportOutcome::Paused;
-            }
-            const float *slicePtr = sp.volume->data() + static_cast<std::size_t>(lz) * sliceN;
-            const QString path = sessionSliceTiffPath(outputDir, exportOpts.filePrefix, iz);
-            QString wErr;
-            const bool ok = (exportOpts.bitDepth == OutputBitDepth::Float32)
-                                ? helical::saveSliceTiffFloat32(path, slicePtr, nx, ny, voxelSizeMm, &wErr)
-                                : helical::saveSliceTiffUInt16(path, slicePtr, nx, ny, fMin, fMax, voxelSizeMm, &wErr);
-            if (!ok) {
-                if (outError) *outError = wErr;
-                return SessionExportOutcome::Failed;
-            }
-            exportedCount = iz + 1;
-            *ioExportedSliceCount = exportedCount;
-        }
-    }
-
-    int firstBad = -1;
-    QString verifyErr;
-    if (!verifyExportedSliceFiles(outputDir, exportOpts.filePrefix, nx, ny, exportOpts.bitDepth,
-                                  totalNz, &firstBad, &verifyErr)) {
-        if (outError) {
-            *outError = QStringLiteral("Pre-publish exported slice verification failed: %1").arg(verifyErr);
-        }
-        return SessionExportOutcome::Failed;
-    }
-    if (*ioExportedSliceCount != totalNz) {
-        if (outError) {
-            *outError = QStringLiteral("Exported slice count mismatch (%1 != %2)")
-                            .arg(*ioExportedSliceCount)
-                            .arg(totalNz);
-        }
-        return SessionExportOutcome::Failed;
-    }
-    return SessionExportOutcome::Completed;
 }
 
 } // namespace ct::recon
