@@ -5,6 +5,7 @@
 #include <QString>
 #include <QVector>
 
+#include <atomic>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -91,5 +92,49 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     QString *outReason = nullptr);
 
 void clearSessionCheckpoint(const QString &checkpointDir);
+
+QString sessionSliceTiffPath(const QString &outputDir, const QString &filePrefix, int sliceIndex);
+
+// Verifies every exported slice TIFF in [0, sliceCount) exists on disk and passes strict TIFF
+// header/dimension/bit-depth/strip integrity validation.
+bool verifyExportedSliceFiles(const QString &outputDir,
+                              const QString &filePrefix,
+                              int expectedWidth,
+                              int expectedHeight,
+                              OutputBitDepth bitDepth,
+                              int sliceCount,
+                              int *outFirstInvalidSlice = nullptr,
+                              QString *outError = nullptr);
+
+struct SessionExportSliceRef {
+    int zStart = 0;
+    int zCount = 0;
+    const std::vector<float> *volume = nullptr;
+};
+
+enum class SessionExportOutcome {
+    Completed = 0,
+    Paused,
+    Failed
+};
+
+// Shared FinalExport writer + pre-resume/pre-publish TIFF verifier for both CBCT and Helical sessions.
+// Verifies any previously exported slices [0, *ioExportedSliceCount) on disk before skipping (rewinding
+// to the first missing/corrupt slice so it is cleanly re-exported from verified volume buffers), supports
+// cooperative pause between slices, and verifies all [0, totalNz) TIFFs on disk before reporting Completed.
+SessionExportOutcome exportAndVerifySessionSlices(
+    const QString &outputDir,
+    const ReconExportOptions &exportOpts,
+    int nx,
+    int ny,
+    int totalNz,
+    double voxelSizeMm,
+    const std::vector<SessionExportSliceRef> &slabs,
+    int *ioExportedSliceCount,
+    float *ioExportFloatMin,
+    float *ioExportFloatMax,
+    const std::atomic<bool> *pauseRequested,
+    const std::function<bool(int exportedSoFar, QString *outErr)> &onPauseAtSlice,
+    QString *outError = nullptr);
 
 } // namespace ct::recon

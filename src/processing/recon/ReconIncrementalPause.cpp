@@ -125,6 +125,17 @@ bool LeapIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) {
         exportedSliceCount_ = ckMeta.exportedSliceCount;
         exportFloatMin_ = ckMeta.exportFloatMin;
         exportFloatMax_ = ckMeta.exportFloatMax;
+        if (ckMeta.parkedPhase == SessionExecutionPhase::FinalExport) {
+            pendingWork_.requiresFullRecompute = false;
+            pendingWork_.deferredArtifacts.clear();
+            pendingWork_.pendingSlabIndices.clear();
+            int firstBad = -1;
+            if (exportedSliceCount_ > 0 && !options_.exportOpts.outputDir.trimmed().isEmpty() &&
+                !verifyExportedSliceFiles(options_.exportOpts.outputDir, options_.exportOpts.filePrefix,
+                                          nx_, ny_, options_.exportOpts.bitDepth, exportedSliceCount_, &firstBad)) {
+                exportedSliceCount_ = std::max(0, firstBad);
+            }
+        }
         pauseStatus_.parkedPhase = ckMeta.parkedPhase;
         pauseStatus_.resumeGranularity = ckMeta.resumeGranularity;
         pauseStatus_.checkpointPersisted = true;
@@ -469,6 +480,16 @@ bool HelicalIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) 
         exportedSliceCount_ = ckMeta.exportedSliceCount;
         exportFloatMin_ = ckMeta.exportFloatMin;
         exportFloatMax_ = ckMeta.exportFloatMax;
+        if (ckMeta.parkedPhase == SessionExecutionPhase::FinalExport) {
+            pendingWork_.requiresFullRecompute = false;
+            pendingWork_.deferredArtifacts.clear();
+            int firstBad = -1;
+            if (exportedSliceCount_ > 0 && !options_.exportOpts.outputDir.trimmed().isEmpty() &&
+                !verifyExportedSliceFiles(options_.exportOpts.outputDir, options_.exportOpts.filePrefix,
+                                          nx_, ny_, options_.exportOpts.bitDepth, exportedSliceCount_, &firstBad)) {
+                exportedSliceCount_ = std::max(0, firstBad);
+            }
+        }
         pauseStatus_.parkedPhase = ckMeta.parkedPhase;
         pauseStatus_.resumeGranularity = ckMeta.resumeGranularity;
         pauseStatus_.checkpointPersisted = true;

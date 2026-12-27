@@ -674,74 +674,50 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         out.reusedIncrementalWork = (progress_.reusableOfficialViewsCommitted > 0);
     }
 
-    // Export official slices + metadata if outputDir is configured
+    // Export official slices + metadata if outputDir is configured (with disk verification & cooperative pause)
     if (!options_.exportOpts.outputDir.trimmed().isEmpty()) {
-        // Export official slices + metadata if outputDir is configured (supports pause between slices!)
-        QDir().mkpath(options_.exportOpts.outputDir);
-        const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
-        if (exportedSliceCount_ == 0) {
-            float fMin = 0.0f, fMax = 1.0f;
-            bool hasVal = false;
-            for (const auto &sp : slabs_) {
-                for (float v : sp.accumVolume) {
-                    if (!std::isfinite(v)) continue;
-                    if (!hasVal) { fMin = fMax = v; hasVal = true; }
-                    else { fMin = std::min(fMin, v); fMax = std::max(fMax, v); }
-                }
-            }
-            if (!hasVal || fMax <= fMin + 1e-9f) { fMin = 0.0f; fMax = 1.0f; }
-            exportFloatMin_ = fMin;
-            exportFloatMax_ = fMax;
+        std::vector<SessionExportSliceRef> exportRefs;
+        exportRefs.reserve(slabs_.size());
+        for (const auto &sp : slabs_) {
+            exportRefs.push_back({sp.zStart, sp.zCount, &sp.accumVolume});
+        }
+        setCurrentPhase(SessionExecutionPhase::FinalExport, false);
+        QString expErr;
+        const auto expOutcome = exportAndVerifySessionSlices(
+            options_.exportOpts.outputDir, options_.exportOpts, nx_, ny_, totalNz_, geom_.voxelWidthMm,
+            exportRefs, &exportedSliceCount_, &exportFloatMin_, &exportFloatMax_, &pauseRequested_,
+            [&](int exportedSoFar, QString *pErr) {
+                return parkAtSafeBoundary(
+                    SessionExecutionPhase::FinalExport, ResumeGranularity::InPlaceSlabBoundary,
+                    QStringLiteral("Paused during final TIFF export after %1/%2 slices").arg(exportedSoFar).arg(totalNz_),
+                    pErr);
+            },
+            &expErr);
+        out.quantizationFloatMin = exportFloatMin_;
+        out.quantizationFloatMax = exportFloatMax_;
+        out.exportedSlices = exportedSliceCount_;
+        if (expOutcome == SessionExportOutcome::Paused) {
+            out.ok = true;
+            out.publishable = false;
+            out.state = loadState();
+            out.progress = progress_;
+            out.pendingWork = pendingWork_;
+            return out;
+        }
+        if (expOutcome != SessionExportOutcome::Completed) {
+            setCurrentPhase(SessionExecutionPhase::Idle, false);
+            finalizeTerminalStateLocked(SessionRunState::Failed);
+            out.ok = false;
+            out.publishable = false;
+            out.state = loadState();
+            out.progress = progress_;
+            out.pendingWork = pendingWork_;
+            out.errorText = expErr;
+            return out;
         }
         const float fMin = exportFloatMin_;
         const float fMax = exportFloatMax_;
-        out.quantizationFloatMin = fMin;
-        out.quantizationFloatMax = fMax;
-
-        setCurrentPhase(SessionExecutionPhase::FinalExport, false);
-        int written = exportedSliceCount_;
-        for (const auto &sp : slabs_) {
-            for (int lz = 0; lz < sp.zCount; ++lz) {
-                const int iz = sp.zStart + lz;
-                if (iz < exportedSliceCount_) continue;
-                if (pauseRequested_.load(std::memory_order_acquire)) {
-                    QString parkErr;
-                    const bool parked = parkAtSafeBoundary(
-                        SessionExecutionPhase::FinalExport, ResumeGranularity::InPlaceSlabBoundary,
-                        QStringLiteral("Paused during final TIFF export after %1/%2 slices")
-                            .arg(exportedSliceCount_)
-                            .arg(totalNz_),
-                        &parkErr);
-                    out.ok = parked;
-                    out.publishable = false;
-                    out.exportedSlices = exportedSliceCount_;
-                    out.state = loadState();
-                    out.progress = progress_;
-                    out.pendingWork = pendingWork_;
-                    if (!parked) out.errorText = parkErr;
-                    return out;
-                }
-                const float *slicePtr = sp.accumVolume.data() + static_cast<std::size_t>(lz) * sliceN;
-                const QString fname = QStringLiteral("%1_%2.tif")
-                                          .arg(options_.exportOpts.filePrefix)
-                                          .arg(iz, 4, 10, QLatin1Char('0'));
-                const QString path = QDir(options_.exportOpts.outputDir).filePath(fname);
-                QString wErr;
-                const bool ok = (options_.exportOpts.bitDepth == OutputBitDepth::Float32)
-                                    ? helical::saveSliceTiffFloat32(path, slicePtr, nx_, ny_, geom_.voxelWidthMm, &wErr)
-                                    : helical::saveSliceTiffUInt16(path, slicePtr, nx_, ny_, fMin, fMax, geom_.voxelWidthMm, &wErr);
-                if (!ok) {
-                    setCurrentPhase(SessionExecutionPhase::Idle, false);
-                    finalizeTerminalStateLocked(SessionRunState::Failed);
-                    out.state = loadState();
-                    out.errorText = wErr;
-                    return out;
-                }
-                exportedSliceCount_ = iz + 1;
-                written = exportedSliceCount_;
-            }
-        }
-        out.exportedSlices = written;
+        const int written = exportedSliceCount_;
 
         const QString metaPath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
         QJsonObject meta;

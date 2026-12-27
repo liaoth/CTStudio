@@ -705,44 +705,48 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
     }
 
     if (!options_.exportOpts.outputDir.trimmed().isEmpty()) {
-        QDir().mkpath(options_.exportOpts.outputDir);
-        const std::size_t sliceN = static_cast<std::size_t>(nx_) * ny_;
-        float fMin = 0.0f, fMax = 1.0f;
-        bool hasVal = false;
+        std::vector<SessionExportSliceRef> exportRefs;
+        exportRefs.reserve(slabs_.size());
         for (const auto &sp : slabs_) {
-            for (float v : sp.volume) {
-                if (!std::isfinite(v)) continue;
-                if (!hasVal) { fMin = fMax = v; hasVal = true; }
-                else { fMin = std::min(fMin, v); fMax = std::max(fMax, v); }
-            }
+            exportRefs.push_back({sp.zStart, sp.zCount, &sp.volume});
         }
-        if (!hasVal || fMax <= fMin + 1e-9f) { fMin = 0.0f; fMax = 1.0f; }
-        out.quantizationFloatMin = fMin;
-        out.quantizationFloatMax = fMax;
-
-        int written = 0;
-        for (const auto &sp : slabs_) {
-            for (int lz = 0; lz < sp.zCount; ++lz) {
-                const int iz = sp.zStart + lz;
-                const float *slicePtr = sp.volume.data() + static_cast<std::size_t>(lz) * sliceN;
-                const QString fname = QStringLiteral("%1_%2.tif")
-                                          .arg(options_.exportOpts.filePrefix)
-                                          .arg(iz, 4, 10, QLatin1Char('0'));
-                const QString path = QDir(options_.exportOpts.outputDir).filePath(fname);
-                QString wErr;
-                const bool ok = (options_.exportOpts.bitDepth == OutputBitDepth::Float32)
-                                    ? helical::saveSliceTiffFloat32(path, slicePtr, nx_, ny_, hParams_.voxelSizeMm, &wErr)
-                                    : helical::saveSliceTiffUInt16(path, slicePtr, nx_, ny_, fMin, fMax, hParams_.voxelSizeMm, &wErr);
-                if (!ok) {
-                    finalizeTerminalStateLocked(SessionRunState::Failed);
-                    out.state = loadState();
-                    out.errorText = wErr;
-                    return out;
-                }
-                ++written;
-            }
+        setCurrentPhase(SessionExecutionPhase::FinalExport, false);
+        QString expErr;
+        const auto expOutcome = exportAndVerifySessionSlices(
+            options_.exportOpts.outputDir, options_.exportOpts, nx_, ny_, totalNz_, hParams_.voxelSizeMm,
+            exportRefs, &exportedSliceCount_, &exportFloatMin_, &exportFloatMax_, &pauseRequested_,
+            [&](int exportedSoFar, QString *pErr) {
+                return parkAtSafeBoundary(
+                    SessionExecutionPhase::FinalExport, ResumeGranularity::InPlaceSlabBoundary,
+                    QStringLiteral("Helical paused during final TIFF export after %1/%2 slices").arg(exportedSoFar).arg(totalNz_),
+                    pErr);
+            },
+            &expErr);
+        out.quantizationFloatMin = exportFloatMin_;
+        out.quantizationFloatMax = exportFloatMax_;
+        out.exportedSlices = exportedSliceCount_;
+        if (expOutcome == SessionExportOutcome::Paused) {
+            out.ok = true;
+            out.publishable = false;
+            out.state = loadState();
+            out.progress = progress_;
+            out.pendingWork = pendingWork_;
+            return out;
         }
-        out.exportedSlices = written;
+        if (expOutcome != SessionExportOutcome::Completed) {
+            setCurrentPhase(SessionExecutionPhase::Idle, false);
+            finalizeTerminalStateLocked(SessionRunState::Failed);
+            out.ok = false;
+            out.publishable = false;
+            out.state = loadState();
+            out.progress = progress_;
+            out.pendingWork = pendingWork_;
+            out.errorText = expErr;
+            return out;
+        }
+        const float fMin = exportFloatMin_;
+        const float fMax = exportFloatMax_;
+        const int written = exportedSliceCount_;
 
         const QString metaPath = QDir(options_.exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
         QJsonObject meta;

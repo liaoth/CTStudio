@@ -1,4 +1,5 @@
 #include "processing/recon/ReconSessionCheckpoint.h"
+#include "processing/helical/HelicalDatasetIO.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -9,6 +10,8 @@
 #include <QJsonObject>
 #include <QSaveFile>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <set>
 #include <unordered_map>
@@ -35,15 +38,31 @@ QString sha256OfBytes(const char *data, qint64 len) {
     return QString::fromLatin1(h.result().toHex());
 }
 
-SessionExecutionPhase phaseFromString(const QString &s) {
-    if (s == QStringLiteral("AutoCorProbe")) return SessionExecutionPhase::AutoCorProbe;
-    if (s == QStringLiteral("IncrementalBatch")) return SessionExecutionPhase::IncrementalBatch;
-    if (s == QStringLiteral("HelicalSlab")) return SessionExecutionPhase::HelicalSlab;
-    if (s == QStringLiteral("Stage2SlabRar")) return SessionExecutionPhase::Stage2SlabRar;
-    if (s == QStringLiteral("Stage2VolumetricMarBhc")) return SessionExecutionPhase::Stage2VolumetricMarBhc;
-    if (s == QStringLiteral("FinalExport")) return SessionExecutionPhase::FinalExport;
-    if (s == QStringLiteral("Completed")) return SessionExecutionPhase::Completed;
-    return SessionExecutionPhase::Idle;
+bool parseParkedPhase(const QString &s, SessionExecutionPhase *out) {
+    if (s == QStringLiteral("AutoCorProbe")) { *out = SessionExecutionPhase::AutoCorProbe; return true; }
+    if (s == QStringLiteral("IncrementalBatch")) { *out = SessionExecutionPhase::IncrementalBatch; return true; }
+    if (s == QStringLiteral("HelicalSlab")) { *out = SessionExecutionPhase::HelicalSlab; return true; }
+    if (s == QStringLiteral("Stage2SlabRar")) { *out = SessionExecutionPhase::Stage2SlabRar; return true; }
+    if (s == QStringLiteral("Stage2VolumetricMarBhc")) { *out = SessionExecutionPhase::Stage2VolumetricMarBhc; return true; }
+    if (s == QStringLiteral("FinalExport")) { *out = SessionExecutionPhase::FinalExport; return true; }
+    return false;
+}
+
+bool isPhaseAllowedForModality(ReconModality mod, SessionExecutionPhase phase) {
+    if (mod == ReconModality::ConeBeam) {
+        return phase == SessionExecutionPhase::AutoCorProbe ||
+               phase == SessionExecutionPhase::IncrementalBatch ||
+               phase == SessionExecutionPhase::Stage2SlabRar ||
+               phase == SessionExecutionPhase::Stage2VolumetricMarBhc ||
+               phase == SessionExecutionPhase::FinalExport;
+    }
+    if (mod == ReconModality::Helical) {
+        return phase == SessionExecutionPhase::HelicalSlab ||
+               phase == SessionExecutionPhase::AutoCorProbe ||
+               phase == SessionExecutionPhase::Stage2SlabRar ||
+               phase == SessionExecutionPhase::FinalExport;
+    }
+    return false;
 }
 
 ResumeGranularity granularityFromString(const QString &s) {
@@ -76,35 +95,100 @@ bool computeRequiredSlabIndices(const SessionCheckpointData &meta,
                                 const std::vector<CheckpointSlabLayoutEntry> &savedLayout,
                                 std::set<int> *outRequired,
                                 QString *outError) {
+    auto fail = [&](const QString &msg) {
+        if (outError) *outError = msg;
+        return false;
+    };
     outRequired->clear();
     const int totalSlabs = static_cast<int>(expectedLayout.slabs.size());
+    if (!isPhaseAllowedForModality(expectedLayout.modality, meta.parkedPhase)) {
+        return fail(QStringLiteral("Checkpoint parkedPhase (%1) is invalid for modality")
+                        .arg(sessionExecutionPhaseToString(meta.parkedPhase)));
+    }
+
+    // Export progress vs parked phase consistency (shared by CBCT and Helical)
+    if (meta.exportedSliceCount > 0) {
+        if (meta.parkedPhase != SessionExecutionPhase::FinalExport) {
+            return fail(QStringLiteral("Checkpoint has exportedSliceCount=%1 outside FinalExport phase (%2)")
+                            .arg(meta.exportedSliceCount)
+                            .arg(sessionExecutionPhaseToString(meta.parkedPhase)));
+        }
+        if (expectedLayout.totalNz > 0 && meta.exportedSliceCount >= expectedLayout.totalNz) {
+            return fail(QStringLiteral("Paused checkpoint reports exportedSliceCount=%1 >= totalNz=%2")
+                            .arg(meta.exportedSliceCount)
+                            .arg(expectedLayout.totalNz));
+        }
+        if (!std::isfinite(meta.exportFloatMin) || !std::isfinite(meta.exportFloatMax) ||
+            meta.exportFloatMax <= meta.exportFloatMin) {
+            return fail(QStringLiteral("Checkpoint in FinalExport has invalid quantization range"));
+        }
+    }
+
+    if (meta.parkedPhase == SessionExecutionPhase::FinalExport) {
+        if (totalSlabs <= 0 || meta.completedSlabs != totalSlabs) {
+            return fail(QStringLiteral("FinalExport checkpoint has incomplete slabs (%1/%2)")
+                            .arg(meta.completedSlabs).arg(totalSlabs));
+        }
+        if (expectedLayout.modality == ReconModality::ConeBeam &&
+            meta.processedUpToIndex != expectedLayout.plannedProjectionCount) {
+            return fail(QStringLiteral("CBCT FinalExport checkpoint has incomplete views (%1/%2)")
+                            .arg(meta.processedUpToIndex).arg(expectedLayout.plannedProjectionCount));
+        }
+        if (expectedLayout.modality == ReconModality::Helical) {
+            for (const auto &s : savedLayout) {
+                if (!s.completed) return fail(QStringLiteral("Helical FinalExport checkpoint has uncompleted slab #%1").arg(s.slabIndex));
+            }
+        }
+        for (const auto &s : expectedLayout.slabs) outRequired->insert(s.slabIndex);
+        return true;
+    }
+
     const bool noWorkStarted = (meta.processedUpToIndex == 0 && meta.completedSlabs == 0 &&
                                 meta.stage2CompletedSlabCount == 0 && meta.exportedSliceCount == 0);
     if (noWorkStarted) {
-        return true; // Legal empty slab list before any computation has started
+        for (const auto &s : savedLayout) {
+            if (s.completed) {
+                return fail(QStringLiteral("Zero-progress checkpoint contradicts completed slab #%1 in slabLayout").arg(s.slabIndex));
+            }
+        }
+        return true; // Legal empty slab list before any computation has started (non-empty slabs rejected below)
     }
 
     if (expectedLayout.modality == ReconModality::ConeBeam) {
-        if (meta.exportedSliceCount > 0 || meta.parkedPhase == SessionExecutionPhase::FinalExport) {
-            for (const auto &s : expectedLayout.slabs) outRequired->insert(s.slabIndex);
-            return true;
+        if (meta.completedSlabs > 0 && meta.processedUpToIndex == 0 && meta.stage2CompletedSlabCount == 0) {
+            return fail(QStringLiteral("CBCT checkpoint reports completedSlabs > 0 with zero work"));
+        }
+        if (meta.stage2CompletedSlabCount > 0 && meta.parkedPhase != SessionExecutionPhase::Stage2SlabRar) {
+            return fail(QStringLiteral("CBCT checkpoint reports stage2CompletedSlabCount=%1 outside Stage2SlabRar")
+                            .arg(meta.stage2CompletedSlabCount));
         }
         if (meta.stage2CompletedSlabCount > 0) {
             for (int i = 0; i < meta.stage2CompletedSlabCount && i < totalSlabs; ++i) {
                 outRequired->insert(expectedLayout.slabs[static_cast<std::size_t>(i)].slabIndex);
             }
+            for (const auto &s : expectedLayout.slabs) {
+                if (s.resident) outRequired->insert(s.slabIndex);
+            }
             return true;
         }
         if (meta.completedSlabs >= totalSlabs && totalSlabs > 0) {
+            if (meta.processedUpToIndex != expectedLayout.plannedProjectionCount) {
+                return fail(QStringLiteral("CBCT checkpoint reports all slabs completed with incomplete views"));
+            }
             for (const auto &s : expectedLayout.slabs) outRequired->insert(s.slabIndex);
             return true;
         }
-        for (const auto &s : expectedLayout.slabs) {
-            if (s.resident) outRequired->insert(s.slabIndex);
+        for (int i = 0; i < totalSlabs; ++i) {
+            const auto &exp = expectedLayout.slabs[static_cast<std::size_t>(i)];
+            const auto &sav = savedLayout[static_cast<std::size_t>(i)];
+            if (sav.completed && meta.processedUpToIndex < expectedLayout.plannedProjectionCount) {
+                return fail(QStringLiteral("CBCT checkpoint marks slab #%1 completed before planned projections finished")
+                                .arg(sav.slabIndex));
+            }
+            if (exp.resident || sav.completed) outRequired->insert(exp.slabIndex);
         }
         if (outRequired->empty() && totalSlabs > 0) {
-            if (outError) *outError = QStringLiteral("CBCT checkpoint reports progress with zero resident slabs");
-            return false;
+            return fail(QStringLiteral("CBCT checkpoint reports progress with zero resident slabs"));
         }
         return true;
     }
@@ -115,22 +199,11 @@ bool computeRequiredSlabIndices(const SessionCheckpointData &meta,
             if (s.completed) layoutCompleted.insert(s.slabIndex);
         }
         if (static_cast<int>(layoutCompleted.size()) != meta.completedSlabs) {
-            if (outError) {
-                *outError = QStringLiteral("Helical checkpoint completedSlabs (%1) disagrees with slabLayout (%2)")
-                                .arg(meta.completedSlabs)
-                                .arg(layoutCompleted.size());
-            }
-            return false;
+            return fail(QStringLiteral("Helical checkpoint completedSlabs (%1) disagrees with slabLayout (%2)")
+                            .arg(meta.completedSlabs).arg(layoutCompleted.size()));
         }
         if (meta.processedUpToIndex > 0 && meta.completedSlabs == 0) {
-            if (outError) *outError = QStringLiteral("Helical checkpoint has processedUpToIndex > 0 with completedSlabs == 0");
-            return false;
-        }
-        if (meta.exportedSliceCount > 0 || meta.parkedPhase == SessionExecutionPhase::FinalExport) {
-            if (static_cast<int>(layoutCompleted.size()) != totalSlabs) {
-                if (outError) *outError = QStringLiteral("Helical checkpoint in FinalExport is missing completed slabs");
-                return false;
-            }
+            return fail(QStringLiteral("Helical checkpoint has processedUpToIndex > 0 with completedSlabs == 0"));
         }
         *outRequired = std::move(layoutCompleted);
         return true;
@@ -426,7 +499,13 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     meta.scanSessionSha256 = ckSessSha;
     meta.roiSignature = root.value(QStringLiteral("roiSignature")).toString();
     meta.paramDigestSha256 = ckParamSha;
-    meta.parkedPhase = phaseFromString(root.value(QStringLiteral("parkedPhase")).toString());
+    if (!parseParkedPhase(root.value(QStringLiteral("parkedPhase")).toString(), &meta.parkedPhase)) {
+        if (outReason) {
+            *outReason = QStringLiteral("Checkpoint has invalid or unsupported parkedPhase: %1")
+                             .arg(root.value(QStringLiteral("parkedPhase")).toString());
+        }
+        return CheckpointLoadStatus::CorruptFallback;
+    }
     meta.resumeGranularity = granularityFromString(root.value(QStringLiteral("resumeGranularity")).toString());
     meta.processedUpToIndex = root.value(QStringLiteral("processedUpToIndex")).toInt(-1);
     meta.reusableOfficialViewsCommitted = root.value(QStringLiteral("reusableOfficialViewsCommitted")).toInt(-1);
@@ -532,19 +611,12 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
         meta.savedSlabIndices.push_back(slabIdx);
     }
 
-    for (const int reqIdx : requiredSlabs) {
-        if (seenSlabIndices.find(reqIdx) == seenSlabIndices.end()) {
-            if (outReason) {
-                *outReason = QStringLiteral("Checkpoint missing required slab #%1 (found %2/%3 required slabs)")
-                                 .arg(reqIdx)
-                                 .arg(seenSlabIndices.size())
-                                 .arg(requiredSlabs.size());
-            }
-            return CheckpointLoadStatus::CorruptFallback;
+    if (seenSlabIndices != requiredSlabs) {
+        if (outReason) {
+            *outReason = QStringLiteral("Checkpoint slab set contradicts saved phase/progress (found %1 slabs, expected %2)")
+                             .arg(seenSlabIndices.size())
+                             .arg(requiredSlabs.size());
         }
-    }
-    if (expectedLayout.modality == ReconModality::Helical && seenSlabIndices.size() != requiredSlabs.size()) {
-        if (outReason) *outReason = QStringLiteral("Helical checkpoint contains unexpected uncompleted slab buffer");
         return CheckpointLoadStatus::CorruptFallback;
     }
 
@@ -559,6 +631,150 @@ void clearSessionCheckpoint(const QString &checkpointDir) {
     if (d.exists()) {
         d.removeRecursively();
     }
+}
+
+QString sessionSliceTiffPath(const QString &outputDir, const QString &filePrefix, int sliceIndex) {
+    return QDir(outputDir).filePath(
+        QStringLiteral("%1_%2.tif").arg(filePrefix).arg(sliceIndex, 4, 10, QLatin1Char('0')));
+}
+
+bool verifyExportedSliceFiles(const QString &outputDir,
+                              const QString &filePrefix,
+                              int expectedWidth,
+                              int expectedHeight,
+                              OutputBitDepth bitDepth,
+                              int sliceCount,
+                              int *outFirstInvalidSlice,
+                              QString *outError) {
+    if (outFirstInvalidSlice) *outFirstInvalidSlice = -1;
+    if (sliceCount < 0) {
+        if (outError) *outError = QStringLiteral("Invalid negative exported slice count");
+        return false;
+    }
+    const auto hDepth = (bitDepth == OutputBitDepth::Float32)
+                            ? helical::OutputBitDepth::Float32
+                            : helical::OutputBitDepth::UInt16;
+    for (int iz = 0; iz < sliceCount; ++iz) {
+        const QString path = sessionSliceTiffPath(outputDir, filePrefix, iz);
+        if (!helical::validateExistingSliceTiff(path, expectedWidth, expectedHeight, hDepth)) {
+            if (outFirstInvalidSlice) *outFirstInvalidSlice = iz;
+            if (outError) {
+                *outError = QStringLiteral("Exported slice TIFF #%1 is missing or corrupt: %2").arg(iz).arg(path);
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+SessionExportOutcome exportAndVerifySessionSlices(
+    const QString &outputDir,
+    const ReconExportOptions &exportOpts,
+    int nx,
+    int ny,
+    int totalNz,
+    double voxelSizeMm,
+    const std::vector<SessionExportSliceRef> &slabs,
+    int *ioExportedSliceCount,
+    float *ioExportFloatMin,
+    float *ioExportFloatMax,
+    const std::atomic<bool> *pauseRequested,
+    const std::function<bool(int exportedSoFar, QString *outErr)> &onPauseAtSlice,
+    QString *outError) {
+    if (!ioExportedSliceCount || !ioExportFloatMin || !ioExportFloatMax || nx <= 0 || ny <= 0 || totalNz <= 0) {
+        if (outError) *outError = QStringLiteral("Invalid export slice parameters");
+        return SessionExportOutcome::Failed;
+    }
+    const std::size_t sliceN = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+    int coveredZ = 0;
+    for (const auto &sp : slabs) {
+        if (!sp.volume || sp.zCount <= 0 || sp.zStart != coveredZ ||
+            sp.volume->size() < static_cast<std::size_t>(sp.zCount) * sliceN) {
+            if (outError) *outError = QStringLiteral("Export slab buffer layout is incomplete or uninitialized");
+            return SessionExportOutcome::Failed;
+        }
+        coveredZ += sp.zCount;
+    }
+    if (coveredZ != totalNz) {
+        if (outError) *outError = QStringLiteral("Export slab coverage (%1) does not match totalNz (%2)").arg(coveredZ).arg(totalNz);
+        return SessionExportOutcome::Failed;
+    }
+
+    QDir().mkpath(outputDir);
+
+    // Never trust persisted exportedSliceCount alone: verify actual TIFF files on disk before skipping!
+    int exportedCount = std::clamp(*ioExportedSliceCount, 0, totalNz);
+    if (exportedCount > 0) {
+        int firstBad = -1;
+        if (!verifyExportedSliceFiles(outputDir, exportOpts.filePrefix, nx, ny, exportOpts.bitDepth,
+                                      exportedCount, &firstBad, nullptr)) {
+            exportedCount = std::max(0, firstBad);
+            *ioExportedSliceCount = exportedCount;
+        }
+    }
+
+    if (exportedCount == 0 || !std::isfinite(*ioExportFloatMin) || !std::isfinite(*ioExportFloatMax) ||
+        *ioExportFloatMax <= *ioExportFloatMin + 1e-9f) {
+        float fMin = 0.0f, fMax = 1.0f;
+        bool hasVal = false;
+        for (const auto &sp : slabs) {
+            for (float v : *sp.volume) {
+                if (!std::isfinite(v)) continue;
+                if (!hasVal) { fMin = fMax = v; hasVal = true; }
+                else { fMin = std::min(fMin, v); fMax = std::max(fMax, v); }
+            }
+        }
+        if (!hasVal || fMax <= fMin + 1e-9f) { fMin = 0.0f; fMax = 1.0f; }
+        *ioExportFloatMin = fMin;
+        *ioExportFloatMax = fMax;
+    }
+    const float fMin = *ioExportFloatMin;
+    const float fMax = *ioExportFloatMax;
+
+    for (const auto &sp : slabs) {
+        for (int lz = 0; lz < sp.zCount; ++lz) {
+            const int iz = sp.zStart + lz;
+            if (iz < exportedCount) continue;
+            if (pauseRequested && pauseRequested->load(std::memory_order_acquire)) {
+                *ioExportedSliceCount = exportedCount;
+                if (onPauseAtSlice && !onPauseAtSlice(exportedCount, outError)) {
+                    return SessionExportOutcome::Failed;
+                }
+                return SessionExportOutcome::Paused;
+            }
+            const float *slicePtr = sp.volume->data() + static_cast<std::size_t>(lz) * sliceN;
+            const QString path = sessionSliceTiffPath(outputDir, exportOpts.filePrefix, iz);
+            QString wErr;
+            const bool ok = (exportOpts.bitDepth == OutputBitDepth::Float32)
+                                ? helical::saveSliceTiffFloat32(path, slicePtr, nx, ny, voxelSizeMm, &wErr)
+                                : helical::saveSliceTiffUInt16(path, slicePtr, nx, ny, fMin, fMax, voxelSizeMm, &wErr);
+            if (!ok) {
+                if (outError) *outError = wErr;
+                return SessionExportOutcome::Failed;
+            }
+            exportedCount = iz + 1;
+            *ioExportedSliceCount = exportedCount;
+        }
+    }
+
+    int firstBad = -1;
+    QString verifyErr;
+    if (!verifyExportedSliceFiles(outputDir, exportOpts.filePrefix, nx, ny, exportOpts.bitDepth,
+                                  totalNz, &firstBad, &verifyErr)) {
+        if (outError) {
+            *outError = QStringLiteral("Pre-publish exported slice verification failed: %1").arg(verifyErr);
+        }
+        return SessionExportOutcome::Failed;
+    }
+    if (*ioExportedSliceCount != totalNz) {
+        if (outError) {
+            *outError = QStringLiteral("Exported slice count mismatch (%1 != %2)")
+                            .arg(*ioExportedSliceCount)
+                            .arg(totalNz);
+        }
+        return SessionExportOutcome::Failed;
+    }
+    return SessionExportOutcome::Completed;
 }
 
 } // namespace ct::recon
