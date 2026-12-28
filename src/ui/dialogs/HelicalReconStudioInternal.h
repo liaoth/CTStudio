@@ -60,6 +60,11 @@ public:
     const std::vector<recon::BatchQueueItem> &batchQueueItems() const noexcept { return batchQueueItems_; }
     void saveConfigToBatchRow() { onBatchSaveConfigToRow(); }
     void applyGeometryToAllBatchRows() { onBatchApplyGeometryToAll(); }
+    void selectBatchRow(int row) {
+        if (batchQueueTable_ && row >= 0 && row < batchQueueTable_->rowCount()) batchQueueTable_->selectRow(row);
+    }
+    void removeSelectedBatchRow() { onBatchRemoveSelected(); }
+    void clearBatchQueue() { onBatchClearAll(); }
 
 protected:
     void closeEvent(QCloseEvent *event) override;

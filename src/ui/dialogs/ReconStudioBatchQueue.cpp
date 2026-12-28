@@ -534,14 +534,19 @@ void HelicalReconStudioDialog::onBatchRemoveSelected() {
     const int r = batchQueueTable_ ? batchQueueTable_->currentRow() : -1;
     if (r < 0 || r >= static_cast<int>(batchQueueItems_.size())) return;
     batchQueueItems_.erase(batchQueueItems_.begin() + r);
-    if (editingBatchRow_ == r) editingBatchRow_ = -1;
-    else if (editingBatchRow_ > r) --editingBatchRow_;
+    if (editingBatchRow_ == r) {
+        editingBatchRow_ = -1;
+        baseGeometry_.txOffset = recon::TxOffsetConfig{};
+    } else if (editingBatchRow_ > r) {
+        --editingBatchRow_;
+    }
     refreshBatchQueueTable();
 }
 
 void HelicalReconStudioDialog::onBatchClearAll() {
     batchQueueItems_.clear();
     editingBatchRow_ = -1;
+    baseGeometry_.txOffset = recon::TxOffsetConfig{};
     refreshBatchQueueTable();
 }
 
@@ -589,12 +594,13 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
 
     auto &it = batchQueueItems_[static_cast<std::size_t>(row)];
     recon::ReconGeometry g = readGeometryFromUi();
-    // Preserve this queue item's measured TX stage offset when saving back to a row
-    // (if the row already carries custom measured TX and wasn't replaced by another item).
-    if (it.useCustomGeometry && row != editingBatchRow_) {
+    // Measured TX stage offset MUST always originate from the target row itself — never inherit
+    // stale baseGeometry_.txOffset left over from another (or recently deleted/cleared) queue item.
+    if (it.useCustomGeometry) {
         g.txOffset = it.customGeometry.txOffset;
-    } else if (!g.txOffset.enabled && it.useCustomGeometry && it.customGeometry.txOffset.enabled) {
-        g.txOffset = it.customGeometry.txOffset;
+    } else if (row != editingBatchRow_) {
+        const auto probe = recon::scanReconDataset(it.inputDir, g.forceRawBinary);
+        g.txOffset = probe.valid ? probe.detectedGeometry.txOffset : recon::TxOffsetConfig{};
     }
     const double curCor = corSpin_->value();
     const recon::ReconRoiBox curRoi = readRoiFromUi();

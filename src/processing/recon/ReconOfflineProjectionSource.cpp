@@ -464,4 +464,92 @@ FinalManifestVerification OfflineDatasetProjectionSource::verifyFinalManifestInt
     return v;
 }
 
+bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
+                                     double lockedUCorPx,
+                                     const ReconRoiBox &currentRoi,
+                                     RoiValidReconCoverage *outCoverage,
+                                     QString *outBlockReason) {
+    ReconSessionHeader evalHeader = baseHeader;
+    if (std::isfinite(lockedUCorPx)) {
+        evalHeader.detector.corResidualPx = lockedUCorPx - evalHeader.detector.principalPointOutputX;
+    }
+    RoiValidReconCoverage cov = computeRoiValidReconCoverage(evalHeader);
+    auto finishFail = [&](const QString &reason) {
+        if (outCoverage) *outCoverage = cov;
+        if (outBlockReason) *outBlockReason = reason;
+        return false;
+    };
+
+    if (!std::isfinite(currentRoi.xMinMm) || !std::isfinite(currentRoi.xMaxMm) ||
+        !std::isfinite(currentRoi.yMinMm) || !std::isfinite(currentRoi.yMaxMm) ||
+        !std::isfinite(currentRoi.zMinMm) || !std::isfinite(currentRoi.zMaxMm) ||
+        currentRoi.widthMm() <= 0.0 || currentRoi.heightMm() <= 0.0 || currentRoi.depthMm() <= 0.0) {
+        return finishFail(QStringLiteral("Invalid non-positive reconstruction ROI dimensions"));
+    }
+    if (!cov.rotationAxisInsideRoi || !cov.valid || cov.txOverlapPx <= 0.0 || cov.xyValidRadiusMm <= 0.0) {
+        const QString reason = cov.warnings.isEmpty()
+                                   ? QStringLiteral("Rotation axis outside projection ROI or zero valid reconstruction overlap")
+                                   : cov.warnings.join(QStringLiteral("; "));
+        return finishFail(reason);
+    }
+    const double tau = evalHeader.txOffset.effectiveTauMm();
+    if (evalHeader.txOffset.enabled && std::abs(tau) > 1e-4 &&
+        evalHeader.validationPolicy.minTxOverlapPx > 0.0 &&
+        cov.txOverlapPx < evalHeader.validationPolicy.minTxOverlapPx) {
+        return finishFail(QStringLiteral("TX overlap width (%1 px) is below configured minTxOverlapPx (%2 px)")
+                              .arg(cov.txOverlapPx, 0, 'f', 3)
+                              .arg(evalHeader.validationPolicy.minTxOverlapPx, 0, 'f', 3));
+    }
+
+    // Pure geometric intersection check between requested reconstruction box and the physically
+    // ray-covered FOV (outermost XY cylinder and axial cone reach). Rejects completely disjoint
+    // ROIs (which would otherwise publish all-zero volumes) without false-positives on air scans
+    // or legitimate partial-overlap ROIs.
+    const double rOuterMm = std::max(cov.xyValidRadiusMm, cov.xyExtendedRadiusMm);
+    const double nearX = std::clamp(0.0, currentRoi.xMinMm, currentRoi.xMaxMm);
+    const double nearY = std::clamp(0.0, currentRoi.yMinMm, currentRoi.yMaxMm);
+    if (std::hypot(nearX, nearY) >= rOuterMm) {
+        const QString msg = QStringLiteral("Requested reconstruction ROI XY [%1,%2]x[%3,%4] mm is completely outside imaged FOV radius %5 mm")
+                                .arg(currentRoi.xMinMm, 0, 'f', 2).arg(currentRoi.xMaxMm, 0, 'f', 2)
+                                .arg(currentRoi.yMinMm, 0, 'f', 2).arg(currentRoi.yMaxMm, 0, 'f', 2)
+                                .arg(rOuterMm, 0, 'f', 2);
+        cov.warnings.push_back(msg);
+        return finishFail(msg);
+    }
+
+    const double sod = evalHeader.sodMm;
+    const double sdd = evalHeader.sddMm;
+    const double ph = evalHeader.detector.pixelHeightMm;
+    const double v0 = evalHeader.detector.principalPointOutputY;
+    const double vMinMm = (0.0 - v0) * ph;
+    const double vMaxMm = (static_cast<double>(evalHeader.detector.roiH - 1) - v0) * ph;
+    const double maxScale = std::min(1.0, (sod + rOuterMm) / std::max(1e-9, sdd));
+    const double minScale = std::max(0.0, (sod - rOuterMm) / std::max(1e-9, sdd));
+    double zReachMin = (vMinMm < 0.0) ? (vMinMm * maxScale) : (vMinMm * minScale);
+    double zReachMax = (vMaxMm > 0.0) ? (vMaxMm * maxScale) : (vMaxMm * minScale);
+    if (evalHeader.modality == ReconModality::Helical && evalHeader.helical.enabled) {
+        const double pitch = std::abs(evalHeader.helical.plannedPitchMmPerTurn);
+        const double dzPerFrame = pitch / static_cast<double>(std::max(1, evalHeader.projsPerTurn));
+        const double totalTravel = dzPerFrame * static_cast<double>(std::max(0, evalHeader.plannedProjectionCount - 1));
+        const double z0 = (evalHeader.helical.zReferenceConvention == ZReferenceConvention::FirstFrame) ? 0.0 : (-0.5 * totalTravel);
+        zReachMin += z0;
+        zReachMax += z0 + totalTravel;
+    }
+    if (currentRoi.zMaxMm <= zReachMin || currentRoi.zMinMm >= zReachMax) {
+        const QString msg = QStringLiteral("Requested reconstruction ROI Z [%1,%2] mm does not intersect imaged axial range [%3,%4] mm")
+                                .arg(currentRoi.zMinMm, 0, 'f', 2).arg(currentRoi.zMaxMm, 0, 'f', 2)
+                                .arg(zReachMin, 0, 'f', 2).arg(zReachMax, 0, 'f', 2);
+        cov.warnings.push_back(msg);
+        return finishFail(msg);
+    }
+    if (currentRoi.zMinMm < cov.zValidMinMm || currentRoi.zMaxMm > cov.zValidMaxMm) {
+        cov.warnings.push_back(QStringLiteral("Requested ROI Z [%1,%2] mm extends partially beyond cone-complete Z [%3,%4] mm")
+                                   .arg(currentRoi.zMinMm, 0, 'f', 2).arg(currentRoi.zMaxMm, 0, 'f', 2)
+                                   .arg(cov.zValidMinMm, 0, 'f', 2).arg(cov.zValidMaxMm, 0, 'f', 2));
+    }
+
+    if (outCoverage) *outCoverage = cov;
+    return true;
+}
+
 } // namespace ct::recon

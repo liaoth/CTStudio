@@ -2332,6 +2332,100 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
         EXPECT_NEAR(studioDlg->batchQueueItems()[1].customGeometry.txOffset.effectiveTauMm(), -6.0, 1e-6);
         EXPECT_NEAR(studioDlg->batchQueueItems()[2].customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
         EXPECT_FALSE(studioDlg->batchQueueItems()[2].customGeometry.txOffset.enabled);
+
+        // Delete-edited-row regression (PR #21 review 6534262146 #1):
+        // Apply custom +6 mm row A -> delete row A -> select normal zero-offset row B (useCustomGeometry=false)
+        // WITHOUT loading B -> Save config to row -> B MUST stay tau=0 (never inherit A's +6 mm TX!),
+        // and custom -6 mm row C saved without loading MUST keep -6 mm TX.
+        {
+            ct::recon::BatchQueueItem itemA;
+            itemA.displayName = QStringLiteral("tx_del_A_pos6");
+            itemA.inputDir = txTmp.filePath(itemA.displayName);
+            itemA.useCustomGeometry = true;
+            itemA.customGeometry = makeTxGeom(-195.53); // +6 mm
+
+            ct::recon::BatchQueueItem itemB;
+            itemB.displayName = QStringLiteral("tx_del_B_normal");
+            itemB.inputDir = txTmp.filePath(itemB.displayName);
+            itemB.useCustomGeometry = false; // Normal non-custom zero-offset row
+
+            ct::recon::BatchQueueItem itemC;
+            itemC.displayName = QStringLiteral("tx_del_C_neg6");
+            itemC.inputDir = txTmp.filePath(itemC.displayName);
+            itemC.useCustomGeometry = true;
+            itemC.customGeometry = makeTxGeom(-207.53); // -6 mm
+
+            studioDlg->setBatchQueueItems({itemA, itemB, itemC}, 0);
+            studioDlg->applyGeometryToUi(itemA.customGeometry);
+            studioDlg->selectBatchRow(0);
+            studioDlg->removeSelectedBatchRow(); // Deletes A -> editingBatchRow_ becomes -1!
+            ASSERT_EQ(studioDlg->batchQueueItems().size(), 2u);
+
+            // Select normal row B (now index 0) WITHOUT loading for edit, then save config to row
+            studioDlg->selectBatchRow(0);
+            studioDlg->applyRoiToUi(manualRoi);
+            studioDlg->saveConfigToBatchRow();
+            const auto &savedB = studioDlg->batchQueueItems()[0];
+            EXPECT_FALSE(savedB.customGeometry.txOffset.enabled);
+            EXPECT_NEAR(savedB.customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
+
+            // Reconstruct zero-offset block using savedB to verify zero-offset volume is uncorrupted
+            auto zeroRefGeom = makeTxGeom(-201.53); // tau = 0
+            zeroRefGeom.offsetScan = savedB.customGeometry.offsetScan;
+            const auto fpZero = leapCpu.forwardProjectVolume(zeroRefGeom, fullRoi, vol, ct::recon::HardwareProfile::CpuOnly);
+            ASSERT_TRUE(fpZero.ok);
+            const QString zeroDir = txTmp.filePath(QStringLiteral("tx_zero_after_delete"));
+            QDir().mkpath(zeroDir);
+            ct::recon::ReconDatasetInfo dsZ;
+            dsZ.valid = true;
+            dsZ.directory = zeroDir;
+            dsZ.format = ct::recon::ProjectionFormat::RawBinary;
+            dsZ.inferredModality = ct::recon::ReconModality::ConeBeam;
+            const std::size_t fn = 64 * 64;
+            for (int f = 0; f < zeroRefGeom.totalFrames; ++f) {
+                std::vector<float> raw(fn);
+                for (std::size_t i = 0; i < fn; ++i) raw[i] = 20000.0f * std::exp(-fpZero.projections[static_cast<std::size_t>(f) * fn + i]);
+                const QString p = QDir(zeroDir).filePath(QStringLiteral("z_%1.raw").arg(f, 3, 10, QLatin1Char('0')));
+                QFile outF(p);
+                ASSERT_TRUE(outF.open(QIODevice::WriteOnly));
+                outF.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(raw.size() * sizeof(float)));
+                dsZ.framePaths.push_back(p);
+            }
+            dsZ.detectedGeometry = savedB.customGeometry;
+            const std::vector<float> air(fn, 20000.0f);
+            const auto slZ = leapCpu.reconstructSingleSlice(dsZ, savedB.customGeometry, manualRoi, {}, air, 5.0, ct::recon::HardwareProfile::CpuOnly);
+            ASSERT_TRUE(slZ.ok);
+            double zSum = 0.0;
+            int zCnt = 0;
+            for (int iy = 0; iy < slZ.height; ++iy) {
+                const double y = manualRoi.yMinMm + (iy + 0.5) * savedB.customGeometry.voxelWidthMm;
+                if (y < -12.0 || y > -6.0) continue;
+                for (int ix = 0; ix < slZ.width; ++ix) {
+                    const double x = manualRoi.xMinMm + (ix + 0.5) * savedB.customGeometry.voxelWidthMm;
+                    if (x >= 7.0 && x <= 13.0) {
+                        zSum += slZ.pixels[static_cast<std::size_t>(iy) * slZ.width + ix];
+                        ++zCnt;
+                    }
+                }
+            }
+            ASSERT_GT(zCnt, 20);
+            EXPECT_GT(zSum / static_cast<double>(zCnt), 0.055) << "Row B saved after deleting +6 mm row A must reconstruct zero-offset block cleanly";
+
+            // Select custom -6 mm row C (now index 1) WITHOUT loading -> save -> must keep -6 mm TX
+            studioDlg->selectBatchRow(1);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_TRUE(studioDlg->batchQueueItems()[1].customGeometry.txOffset.enabled);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[1].customGeometry.txOffset.effectiveTauMm(), -6.0, 1e-6);
+
+            // Clear all after loading +6 mm -> add fresh normal row D -> save -> must have tau = 0
+            studioDlg->applyGeometryToUi(itemA.customGeometry);
+            studioDlg->clearBatchQueue();
+            studioDlg->setBatchQueueItems({itemB}, -1);
+            studioDlg->selectBatchRow(0);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_FALSE(studioDlg->batchQueueItems()[0].customGeometry.txOffset.enabled);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
+        }
     }
 
     // 4) Float and re-dock CT Reconstruction Studio cleanly

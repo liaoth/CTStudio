@@ -349,33 +349,6 @@ RoiValidReconCoverage computeRoiValidReconCoverage(const ReconSessionHeader &hea
     return out;
 }
 
-bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader, double lockedUCorPx,
-                                     const ReconRoiBox &currentRoi, RoiValidReconCoverage *outCoverage,
-                                     QString *outBlockReason) {
-    ReconSessionHeader evalHeader = baseHeader;
-    if (std::isfinite(lockedUCorPx)) evalHeader.detector.corResidualPx = lockedUCorPx - evalHeader.detector.principalPointOutputX;
-    const RoiValidReconCoverage cov = computeRoiValidReconCoverage(evalHeader);
-    if (outCoverage) *outCoverage = cov;
-    if (currentRoi.widthMm() <= 0.0 || currentRoi.heightMm() <= 0.0 || currentRoi.depthMm() <= 0.0) {
-        if (outBlockReason) *outBlockReason = QStringLiteral("Invalid non-positive reconstruction ROI dimensions");
-        return false;
-    }
-    if (!cov.rotationAxisInsideRoi || !cov.valid || cov.txOverlapPx <= 0.0 || cov.xyValidRadiusMm <= 0.0) {
-        if (outBlockReason) *outBlockReason = cov.warnings.isEmpty() ? QStringLiteral("Rotation axis outside projection ROI or zero valid overlap") : cov.warnings.join(QStringLiteral("; "));
-        return false;
-    }
-    const double tau = evalHeader.txOffset.effectiveTauMm();
-    if (evalHeader.txOffset.enabled && std::abs(tau) > 1e-4 && evalHeader.validationPolicy.minTxOverlapPx > 0.0 &&
-        cov.txOverlapPx < evalHeader.validationPolicy.minTxOverlapPx) {
-        if (outBlockReason) {
-            *outBlockReason = QStringLiteral("TX overlap width (%1 px) is below configured minTxOverlapPx (%2 px)")
-                                  .arg(cov.txOverlapPx, 0, 'f', 3).arg(evalHeader.validationPolicy.minTxOverlapPx, 0, 'f', 3);
-        }
-        return false;
-    }
-    return true;
-}
-
 QJsonObject buildReconRecipePatchJson(const ReconRecipePatch &patch) {
     QJsonObject changed;
     changed.insert(QStringLiteral("filterKernel"), filterKernelToString(patch.filterKernel));

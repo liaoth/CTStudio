@@ -5735,6 +5735,134 @@ TEST(CtReconStreaming, DetectorRoiBoundsAndOrientationWhitelistValidation) {
     checkOpen(makeDetectorJson(360, 0, 0, 80, 48), false, "cw=360 invalid");
     checkOpen(makeDetectorJson(45, 0, 0, 80, 48, /*forceFloatCw=*/true), false, "cw=45.5 invalid");
     checkOpen(makeDetectorJson(0, std::numeric_limits<int>::max(), 0, 80, 48), false, "roiX INT_MAX overflow");
+
+    // Silent wrap-to-0 / toInt(0) fallback regressions (PR #21 review 6534262146 #3)
+    auto mutateDetField = [&](const QString &key, const QJsonValue &val) {
+        QJsonObject obj = makeDetectorJson(0, 0, 2, 80, 48);
+        QJsonObject gObj = obj.value(QStringLiteral("geometry")).toObject();
+        QJsonObject dObj = gObj.value(QStringLiteral("detector")).toObject();
+        dObj.insert(key, val);
+        gObj.insert(QStringLiteral("detector"), dObj);
+        obj.insert(QStringLiteral("geometry"), gObj);
+        return obj;
+    };
+    checkOpen(makeDetectorJson(0, 0, 2, 80, 48), true, "baseline roi=[0,2,80,48]");
+    checkOpen(mutateDetField(QStringLiteral("clockwiseDegrees"), 4294967296.0), false, "cw=2^32 wrap-to-0");
+    checkOpen(mutateDetField(QStringLiteral("clockwiseDegrees"), QStringLiteral("0")), false, "cw=string");
+    checkOpen(mutateDetField(QStringLiteral("roi"), QJsonArray{-0.5, 2, 80, 48}), false, "roi[0]=-0.5 fractional");
+    checkOpen(mutateDetField(QStringLiteral("roi"), QJsonArray{2147483648.0, 2, 80, 48}), false, "roi[0]=2^31 overflow");
+    checkOpen(mutateDetField(QStringLiteral("roi"), QJsonArray{QStringLiteral("-1"), 2, 80, 48}), false, "roi[0]=string -1");
+    checkOpen(mutateDetField(QStringLiteral("roi"), QJsonArray{QJsonValue::Null, 2, 80, 48}), false, "roi[0]=null");
+    checkOpen(mutateDetField(QStringLiteral("roi"), QJsonArray{0, QStringLiteral("2"), 80, 48}), false, "roi[1]=string");
+}
+
+TEST(CtReconStreaming, DisjointRoiOutsideImagedFovBlockedWhilePartialAndAirScanAllowed) {
+    const int nViews = 60;
+    const ReconRoiBox normalRoi{-22.0, 22.0, -22.0, 22.0, -4.0, 4.0};
+    const double voxW = 0.5, voxH = 0.5;
+    const int nx = normalRoi.nx(voxW), ny = normalRoi.ny(voxW), nz = normalRoi.nz(voxH);
+    const std::vector<float> phantom = makeCylinderPinPhantom(nx, ny, nz, normalRoi.xMinMm, normalRoi.yMinMm, normalRoi.zMinMm,
+                                                              voxW, voxH, 19.0, 8.0, -4.0);
+    LeapReconBackend leap(/*forceCpu=*/true);
+
+    ReconGeometry g;
+    g.modality = ReconModality::ConeBeam;
+    g.sodMm = 200.0;
+    g.sddMm = 400.0;
+    g.detCols = 80;
+    g.detRows = 48;
+    g.pixelWidthMm = 1.0;
+    g.pixelHeightMm = 1.0;
+    g.voxelWidthMm = voxW;
+    g.voxelHeightMm = voxH;
+    g.uCorPx = 39.5;
+    g.vCenterPx = 23.5;
+    g.totalFrames = nViews;
+    g.projsPerTurn = nViews;
+    g.angularSpanDeg = 360.0;
+    g.txOffset.enabled = true;
+    g.txOffset.txCenterMm = 120.0;
+    g.txOffset.txActualMm = 126.0; // +6 mm -> valid overlap ~54.734 px, valid Z [-10.245, +10.245] mm
+    g.txOffset.txSignToDetectorU = +1;
+    g.offsetScan = true;
+
+    const ForwardProjectResult fp = leap.forwardProjectVolume(g, normalRoi, phantom, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+    const std::size_t frameN = static_cast<std::size_t>(g.detRows) * g.detCols;
+    const std::vector<double> angles = g.effectiveAnglesDeg();
+
+    auto writeCompletedRun = [&](const QString &dirPath, const QString &runId, bool allZeroAirScan) {
+        SessionWriterHelper w;
+        w.runDir = dirPath;
+        w.writeSessionJson(buildCbctSessionJson(runId, g, nViews, nViews, 360.0));
+        const std::vector<float> zeroFrame(frameN, 0.0f);
+        for (int i = 0; i < nViews; ++i) {
+            const std::vector<float> f = allZeroAirScan
+                                             ? zeroFrame
+                                             : std::vector<float>(fp.projections.begin() + static_cast<std::size_t>(i) * frameN,
+                                                                  fp.projections.begin() + static_cast<std::size_t>(i + 1) * frameN);
+            w.appendProjectionFloat32Raw(i + 1, f, g.detCols, g.detRows, angles[static_cast<std::size_t>(i)],
+                                         0.0, 0.0, g.txOffset.txActualMm);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), nViews, true);
+    };
+
+    QTemporaryDir runDir, airRunDir;
+    ASSERT_TRUE(runDir.isValid() && airRunDir.isValid());
+    writeCompletedRun(runDir.path(), QStringLiteral("tx_roi_fov_obj"), /*allZeroAirScan=*/false);
+    writeCompletedRun(airRunDir.path(), QStringLiteral("tx_roi_fov_air"), /*allZeroAirScan=*/true);
+
+    auto testRoiCase = [&](const QString &srcDir, const ReconRoiBox &reqRoi, bool expectPublishable, const char *label) {
+        QTemporaryDir outOn, outOff;
+        ASSERT_TRUE(outOn.isValid() && outOff.isValid());
+        IncrementalSessionOptions optsOn;
+        optsOn.hardwareProfile = HardwareProfile::CpuOnly;
+        optsOn.exportOpts.outputDir = outOn.path();
+        optsOn.exportOpts.filePrefix = QString::fromLatin1(label);
+        optsOn.exportOpts.bitDepth = OutputBitDepth::UInt16;
+
+        QString err;
+        // Online + pause/resume path
+        auto onSrc = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(onSrc->open(srcDir, &err)) << label << ": " << err.toStdString();
+        LeapIncrementalReconSession onSess;
+        ASSERT_TRUE(onSess.open(onSrc, reqRoi, optsOn, &err)) << label << ": " << err.toStdString();
+        ASSERT_TRUE(onSess.stepIncremental().ok);
+        onSess.requestPause(QStringLiteral("resume-check"));
+        ASSERT_TRUE(onSess.stepIncremental().ok);
+        auto resSrc = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(resSrc->open(srcDir, &err));
+        LeapIncrementalReconSession resSess;
+        ASSERT_TRUE(resSess.open(resSrc, reqRoi, optsOn, &err));
+        const auto finOn = resSess.finalizeAndVerify();
+        EXPECT_EQ(finOn.publishable, expectPublishable) << label << " onErr=" << finOn.errorText.toStdString();
+        if (!expectPublishable) {
+            EXPECT_FALSE(finOn.ok);
+            EXPECT_FALSE(QFileInfo::exists(QDir(outOn.path()).filePath(QStringLiteral("recon_metadata.json"))));
+            EXPECT_TRUE(QDir(outOn.path()).entryList(QStringList{QStringLiteral("*.tif")}, QDir::Files).isEmpty());
+        } else {
+            EXPECT_TRUE(finOn.ok);
+        }
+
+        // Offline path
+        IncrementalSessionOptions optsOff = optsOn;
+        optsOff.exportOpts.outputDir = outOff.path();
+        auto offSrc = std::make_shared<OfflineDatasetProjectionSource>();
+        ASSERT_TRUE(offSrc->open(srcDir, &err));
+        LeapIncrementalReconSession offSess;
+        ASSERT_TRUE(offSess.open(offSrc, reqRoi, optsOff, &err));
+        const auto finOff = offSess.finalizeAndVerify();
+        EXPECT_EQ(finOff.publishable, expectPublishable) << label << " offErr=" << finOff.errorText.toStdString();
+    };
+
+    // Completely disjoint Z (+50..+58 mm and -58..-50 mm) and disjoint XY -> MUST reject
+    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 50.0, 58.0}, false, "disjoint_z_pos");
+    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, -58.0, -50.0}, false, "disjoint_z_neg");
+    testRoiCase(runDir.path(), {50.0, 60.0, -4.0, 4.0, -4.0, 4.0}, false, "disjoint_xy");
+    // Partial axial overlap (Z=[8,16] intersects reach [-13.25,+13.25]), normal ROI, and air scan -> MUST pass
+    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 8.0, 16.0}, true, "partial_z_overlap");
+    testRoiCase(runDir.path(), normalRoi, true, "normal_fov");
+    testRoiCase(airRunDir.path(), normalRoi, true, "legitimate_air_scan");
 }
 
 } // namespace ct::recon
