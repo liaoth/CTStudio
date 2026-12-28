@@ -6257,6 +6257,73 @@ TEST(CtReconStreaming, HelicalMeasuredSzTrajectoryStallReverseShortTravelAndSign
     verifyAllThreePaths(dUpRev.path(), posRoi, false, 0.0, "reversed", "ff_up_reversed");
     verifyAllThreePaths(dMidDownOk.path(), midRoi, true, 0.025, nullptr, "mid_down_valid");
     verifyAllThreePaths(dMidDownStall.path(), midRoi, false, 0.0, "stalled", "mid_down_stalled");
+
+    // PR #21 review 6536628144: freeze-then-jump trajectories where endpoints & global min/max match
+    // planned bounds yet NO frame intersects ROI (48/48 step jump & 95/1 end jump), mid-scan stall
+    // without giant jump, and sinusoidal jitter control f(k)=k+0.06*sin(0.5k) across szSign=±1.
+    auto makeCustomFRun = [&](const QString &dirPath, const QString &runId, int szSign,
+                              bool airOnly, const std::function<double(int)> &fOfK) {
+        QJsonObject helObj;
+        helObj.insert(QStringLiteral("enabled"), true);
+        helObj.insert(QStringLiteral("plannedPitchMmPerTurn"), pitchMm);
+        helObj.insert(QStringLiteral("plannedTurns"), 2.0);
+        helObj.insert(QStringLiteral("helicalDir"), QStringLiteral("Downward"));
+        helObj.insert(QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame"));
+        helObj.insert(QStringLiteral("szOriginMm"), szOrigin);
+        helObj.insert(QStringLiteral("dzOriginMm"), dzOrigin);
+        helObj.insert(QStringLiteral("szToObjectZSign"), szSign);
+
+        ReconGeometry g;
+        g.modality = ReconModality::Helical;
+        g.sodMm = sod; g.sddMm = sdd; g.detCols = detCols; g.detRows = detRows;
+        g.pixelWidthMm = psize; g.pixelHeightMm = psize; g.voxelWidthMm = vox; g.voxelHeightMm = vox;
+        g.uCorPx = 31.5; g.vCenterPx = 23.5;
+
+        QJsonObject sessObj = buildCbctSessionJson(runId, g, totalFrames, projsPerTurn, 720.0);
+        sessObj.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+        QJsonObject traj = sessObj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("helical"), helObj);
+        sessObj.insert(QStringLiteral("plannedTrajectory"), traj);
+        QJsonObject vp = sessObj.value(QStringLiteral("validationPolicy")).toObject();
+        vp.insert(QStringLiteral("szDzSyncToleranceMm"), 0.05);
+        sessObj.insert(QStringLiteral("validationPolicy"), vp);
+
+        SessionWriterHelper w;
+        w.runDir = dirPath;
+        w.writeSessionJson(sessObj);
+        for (int k = 0; k < totalFrames; ++k) {
+            const double ang = 360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn);
+            const double fk = fOfK(k);
+            const double sz = szOrigin - static_cast<double>(szSign) * fk * dzStep;
+            const double dz = dzOrigin - static_cast<double>(szSign) * fk * dzStep;
+            w.appendProjectionFloat32Raw(k + 1, airOnly ? zeroFrame : cylViews[static_cast<std::size_t>(k)],
+                                         detCols, detRows, ang, sz, dz, 0.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), totalFrames, true);
+    };
+
+    for (const int s : {1, -1}) {
+        QTemporaryDir dHalfJump, dLastJump, dMidStall, dSinJitter, dSinAir;
+        ASSERT_TRUE(dHalfJump.isValid() && dLastJump.isValid() && dMidStall.isValid() &&
+                    dSinJitter.isValid() && dSinAir.isValid());
+        const QString tag = (s > 0) ? QStringLiteral("p1") : QStringLiteral("m1");
+        makeCustomFRun(dHalfJump.path(), QStringLiteral("hel_half_jmp_") + tag, s, false,
+                       [](int k) { return (k < 48) ? 0.0 : 95.0; });
+        makeCustomFRun(dLastJump.path(), QStringLiteral("hel_last_jmp_") + tag, s, false,
+                       [](int k) { return (k < 95) ? 0.0 : 95.0; });
+        makeCustomFRun(dMidStall.path(), QStringLiteral("hel_mid_stl_") + tag, s, false,
+                       [](int k) { return (k < 30) ? static_cast<double>(k) : ((k < 42) ? 30.0 : static_cast<double>(k - 12)); });
+        makeCustomFRun(dSinJitter.path(), QStringLiteral("hel_sin_jit_") + tag, s, false,
+                       [](int k) { return static_cast<double>(k) + 0.06 * std::sin(0.5 * static_cast<double>(k)); });
+        makeCustomFRun(dSinAir.path(), QStringLiteral("hel_sin_air_") + tag, s, true,
+                       [](int k) { return static_cast<double>(k) + 0.06 * std::sin(0.5 * static_cast<double>(k)); });
+
+        verifyAllThreePaths(dHalfJump.path(), negRoi, false, 0.0, "#48->#49", (s > 0) ? "half_jump_s_pos" : "half_jump_s_neg");
+        verifyAllThreePaths(dLastJump.path(), negRoi, false, 0.0, "#95->#96", (s > 0) ? "last_jump_s_pos" : "last_jump_s_neg");
+        verifyAllThreePaths(dMidStall.path(), negRoi, false, 0.0, "prolonged Z stall", (s > 0) ? "mid_stall_s_pos" : "mid_stall_s_neg");
+        verifyAllThreePaths(dSinJitter.path(), negRoi, true, 0.025, nullptr, (s > 0) ? "sin_jitter_s_pos" : "sin_jitter_s_neg");
+        verifyAllThreePaths(dSinAir.path(), negRoi, true, 0.0, nullptr, (s > 0) ? "sin_air_s_pos" : "sin_air_s_neg");
+    }
 }
 
 } // namespace ct::recon

@@ -533,8 +533,10 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
     const double vMaxEdgeMm = (static_cast<double>(evalHeader.detector.roiH) - 0.5 - v0) * ph;
     const double maxScale = std::min(1.0, (sod + rEffectiveMaxMm) / std::max(1e-9, sdd));
     const double minScale = std::max(0.0, (sod - rEffectiveMaxMm) / std::max(1e-9, sdd));
-    double zReachMin = (vMinEdgeMm < 0.0) ? (vMinEdgeMm * maxScale) : (vMinEdgeMm * minScale);
-    double zReachMax = (vMaxEdgeMm > 0.0) ? (vMaxEdgeMm * maxScale) : (vMaxEdgeMm * minScale);
+    const double zConeMin = (vMinEdgeMm < 0.0) ? (vMinEdgeMm * maxScale) : (vMinEdgeMm * minScale);
+    const double zConeMax = (vMaxEdgeMm > 0.0) ? (vMaxEdgeMm * maxScale) : (vMaxEdgeMm * minScale);
+    double zReachMin = zConeMin;
+    double zReachMax = zConeMax;
     if (evalHeader.modality == ReconModality::Helical && evalHeader.helical.enabled) {
         double zPlanMin = 0.0, zPlanMax = 0.0;
         evalHeader.helical.plannedObjectZBounds(evalHeader.plannedProjectionCount, evalHeader.projsPerTurn,
@@ -545,11 +547,32 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
         double activeZMax = zPlanMax;
 
         if (source && !source->isLegacyOfflineOnly() && evalHeader.plannedProjectionCount > 0) {
+            const double plannedSpan = zPlanMax - zPlanMin;
+            const double pitchAbs = std::abs(evalHeader.helical.plannedPitchMmPerTurn);
+            const double plannedDirSign = (evalHeader.helical.helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
+            const double dzPerFrame = pitchAbs / static_cast<double>(std::max(1, evalHeader.projsPerTurn));
+            const double syncTol = std::max(0.0, evalHeader.validationPolicy.szDzSyncToleranceMm);
+            const double baseJitterFloor = (pitchAbs > 1e-6) ? std::min(0.5, 0.25 * pitchAbs) : 0.05;
+            const double stallBandMm = (pitchAbs > 1e-6)
+                                           ? std::min(0.20 * pitchAbs, std::max({0.05, 2.5 * syncTol, 0.5 * dzPerFrame}))
+                                           : std::max(0.05, 2.5 * syncTol);
+
             double measZMin = std::numeric_limits<double>::infinity();
             double measZMax = -std::numeric_limits<double>::infinity();
-            double measZFirst = 0.0;
-            double measZLast = 0.0;
-            int validFrames = 0;
+            double measZFirst = 0.0, measZLast = 0.0;
+            double prevZ = 0.0, prevAngle = 0.0;
+            int roiIntersectingFrames = 0;
+
+            int worstJumpIdx = -1;
+            double worstJumpMm = 0.0, worstJumpExpectedMm = 0.0;
+            int stallAnchorIdx = 1;
+            double stallAnchorAngle = 0.0, stallMinZ = 0.0, stallMaxZ = 0.0;
+            int worstStallStartIdx = -1, worstStallEndIdx = -1;
+            double worstStallExpectedMm = 0.0, worstStallActualSpanMm = 0.0;
+
+            std::vector<double> measZs;
+            measZs.reserve(static_cast<std::size_t>(evalHeader.plannedProjectionCount));
+
             for (int idx = 1; idx <= evalHeader.plannedProjectionCount; ++idx) {
                 CommittedProjectionRecord rec;
                 QString recErr;
@@ -572,13 +595,60 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                     cov.warnings.push_back(msg);
                     return finishFail(msg);
                 }
-                if (validFrames == 0) measZFirst = zObj;
+                if (zObj + zConeMax > currentRoi.zMinMm && zObj + zConeMin < currentRoi.zMaxMm) {
+                    ++roiIntersectingFrames;
+                }
+                if (measZs.empty()) {
+                    measZFirst = zObj;
+                    stallAnchorIdx = idx;
+                    stallAnchorAngle = rec.cumulativeAngleDeg;
+                    stallMinZ = zObj;
+                    stallMaxZ = zObj;
+                } else if (plannedSpan > 1e-3) {
+                    const double stepAbs = std::abs(zObj - prevZ);
+                    const double dAngle = (std::isfinite(rec.cumulativeAngleDeg) && std::isfinite(prevAngle))
+                                              ? std::abs(rec.cumulativeAngleDeg - prevAngle)
+                                              : 0.0;
+                    const double expectedStep = (dAngle > 1e-6 && pitchAbs > 1e-6)
+                                                    ? (pitchAbs * dAngle / 360.0)
+                                                    : dzPerFrame;
+                    const double maxAllowedStep = std::max({baseJitterFloor, 4.0 * syncTol, 4.0 * expectedStep, 0.05 * pitchAbs});
+                    if (stepAbs > maxAllowedStep && stepAbs > worstJumpMm) {
+                        worstJumpIdx = idx;
+                        worstJumpMm = stepAbs;
+                        worstJumpExpectedMm = expectedStep;
+                    }
+                    const double nextMinZ = std::min(stallMinZ, zObj);
+                    const double nextMaxZ = std::max(stallMaxZ, zObj);
+                    if (nextMaxZ - nextMinZ <= stallBandMm) {
+                        stallMinZ = nextMinZ;
+                        stallMaxZ = nextMaxZ;
+                        const double expAngleTravel = (std::isfinite(rec.cumulativeAngleDeg) && std::isfinite(stallAnchorAngle) && pitchAbs > 1e-6)
+                                                          ? (pitchAbs * std::abs(rec.cumulativeAngleDeg - stallAnchorAngle) / 360.0)
+                                                          : 0.0;
+                        const double expFrameTravel = dzPerFrame * static_cast<double>(idx - stallAnchorIdx);
+                        const double expTravel = std::max(expAngleTravel, expFrameTravel);
+                        if (expTravel > worstStallExpectedMm) {
+                            worstStallStartIdx = stallAnchorIdx;
+                            worstStallEndIdx = idx;
+                            worstStallExpectedMm = expTravel;
+                            worstStallActualSpanMm = stallMaxZ - stallMinZ;
+                        }
+                    } else {
+                        stallAnchorIdx = idx;
+                        stallAnchorAngle = rec.cumulativeAngleDeg;
+                        stallMinZ = zObj;
+                        stallMaxZ = zObj;
+                    }
+                }
+                prevZ = zObj;
+                prevAngle = rec.cumulativeAngleDeg;
                 measZLast = zObj;
                 measZMin = std::min(measZMin, zObj);
                 measZMax = std::max(measZMax, zObj);
-                ++validFrames;
+                measZs.push_back(zObj);
             }
-            if (validFrames > 0) {
+            if (!measZs.empty()) {
                 cov.hasMeasuredHelicalZ = true;
                 cov.measuredHelicalZMinMm = measZMin;
                 cov.measuredHelicalZMaxMm = measZMax;
@@ -593,10 +663,6 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                     cov.zValidMaxMm = mid;
                 }
 
-                const double plannedSpan = zPlanMax - zPlanMin;
-                const double plannedDirSign = (evalHeader.helical.helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
-                const double dzPerFrame = std::abs(evalHeader.helical.plannedPitchMmPerTurn) /
-                                          static_cast<double>(std::max(1, evalHeader.projsPerTurn));
                 const double measNetDelta = measZLast - measZFirst;
                 const double measDirectedTravel = measNetDelta * plannedDirSign;
                 const double measSpan = measZMax - measZMin;
@@ -604,7 +670,7 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                 if (evalHeader.plannedProjectionCount >= 2 && plannedSpan > 1e-3) {
                     const double jitterTolMm = std::min(
                         0.25 * plannedSpan,
-                        std::max({0.05, 2.0 * evalHeader.validationPolicy.szDzSyncToleranceMm, 0.5 * dzPerFrame}));
+                        std::max({0.05, 2.0 * syncTol, 0.5 * dzPerFrame}));
                     const double minTravelMm = std::max(jitterTolMm, 0.15 * plannedSpan);
                     if (measDirectedTravel < -jitterTolMm) {
                         const QString msg = QStringLiteral(
@@ -627,6 +693,50 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                         cov.warnings.push_back(msg);
                         return finishFail(msg);
                     }
+
+                    QStringList issues;
+                    if (roiIntersectingFrames == 0) {
+                        issues.push_back(QStringLiteral("requested ROI Z [%1, %2] mm does not intersect any measured projection ray cone (0/%3 frames)")
+                                             .arg(currentRoi.zMinMm, 0, 'f', 2).arg(currentRoi.zMaxMm, 0, 'f', 2)
+                                             .arg(static_cast<int>(measZs.size())));
+                    }
+                    if (worstJumpIdx > 0) {
+                        issues.push_back(QStringLiteral("abnormal Z jump of %1 mm at frame #%2->#%3 (expected %4 mm)")
+                                             .arg(worstJumpMm, 0, 'f', 2).arg(worstJumpIdx - 1).arg(worstJumpIdx)
+                                             .arg(worstJumpExpectedMm, 0, 'f', 2));
+                    }
+                    const double maxAllowedStallExpectedMm = std::max({3.0 * stallBandMm, 0.10 * pitchAbs, 3.0 * dzPerFrame});
+                    if (worstStallStartIdx > 0 && worstStallExpectedMm > maxAllowedStallExpectedMm) {
+                        issues.push_back(QStringLiteral("prolonged Z stall across frames #%1..#%2 (span %3 mm vs expected %4 mm)")
+                                             .arg(worstStallStartIdx).arg(worstStallEndIdx)
+                                             .arg(worstStallActualSpanMm, 0, 'f', 2).arg(worstStallExpectedMm, 0, 'f', 2));
+                    }
+                    std::sort(measZs.begin(), measZs.end());
+                    double maxGap = 0.0, gapLo = 0.0, gapHi = 0.0;
+                    for (std::size_t i = 1; i < measZs.size(); ++i) {
+                        const double g = measZs[i] - measZs[i - 1];
+                        if (g > maxGap) { maxGap = g; gapLo = measZs[i - 1]; gapHi = measZs[i]; }
+                    }
+                    const double maxAllowedGapMm = std::max({baseJitterFloor, 4.0 * syncTol, 4.0 * dzPerFrame, 0.10 * pitchAbs});
+                    if (maxGap > maxAllowedGapMm) {
+                        issues.push_back(QStringLiteral("large unmeasured Z gap of %1 mm between [%2, %3] mm")
+                                             .arg(maxGap, 0, 'f', 2).arg(gapLo, 0, 'f', 2).arg(gapHi, 0, 'f', 2));
+                    }
+                    if (!issues.isEmpty()) {
+                        const QString msg = QStringLiteral("Measured helical Z trajectory discontinuity: %1 (planned Z [%2, %3] mm, measured Z [%4, %5] mm)")
+                                                .arg(issues.join(QStringLiteral("; ")))
+                                                .arg(zPlanMin, 0, 'f', 2).arg(zPlanMax, 0, 'f', 2)
+                                                .arg(measZMin, 0, 'f', 2).arg(measZMax, 0, 'f', 2);
+                        cov.warnings.push_back(msg);
+                        return finishFail(msg);
+                    }
+                } else if (roiIntersectingFrames == 0) {
+                    const QString msg = QStringLiteral("Requested ROI Z [%1, %2] mm does not intersect any measured projection ray cone (planned Z [%3, %4] mm, measured Z [%5, %6] mm)")
+                                            .arg(currentRoi.zMinMm, 0, 'f', 2).arg(currentRoi.zMaxMm, 0, 'f', 2)
+                                            .arg(zPlanMin, 0, 'f', 2).arg(zPlanMax, 0, 'f', 2)
+                                            .arg(measZMin, 0, 'f', 2).arg(measZMax, 0, 'f', 2);
+                    cov.warnings.push_back(msg);
+                    return finishFail(msg);
                 }
             }
         }
