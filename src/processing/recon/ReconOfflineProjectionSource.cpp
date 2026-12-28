@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace ct::recon {
 namespace {
@@ -468,7 +469,8 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                                      double lockedUCorPx,
                                      const ReconRoiBox &currentRoi,
                                      RoiValidReconCoverage *outCoverage,
-                                     QString *outBlockReason) {
+                                     QString *outBlockReason,
+                                     const IProjectionSource *source) {
     ReconSessionHeader evalHeader = baseHeader;
     if (std::isfinite(lockedUCorPx)) {
         evalHeader.detector.corResidualPx = lockedUCorPx - evalHeader.detector.principalPointOutputX;
@@ -534,16 +536,112 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
     double zReachMin = (vMinEdgeMm < 0.0) ? (vMinEdgeMm * maxScale) : (vMinEdgeMm * minScale);
     double zReachMax = (vMaxEdgeMm > 0.0) ? (vMaxEdgeMm * maxScale) : (vMaxEdgeMm * minScale);
     if (evalHeader.modality == ReconModality::Helical && evalHeader.helical.enabled) {
-        double zMinTravel = 0.0, zMaxTravel = 0.0;
+        double zPlanMin = 0.0, zPlanMax = 0.0;
         evalHeader.helical.plannedObjectZBounds(evalHeader.plannedProjectionCount, evalHeader.projsPerTurn,
-                                                &zMinTravel, &zMaxTravel);
-        zReachMin += zMinTravel;
-        zReachMax += zMaxTravel;
+                                                &zPlanMin, &zPlanMax);
+        cov.plannedHelicalZMinMm = zPlanMin;
+        cov.plannedHelicalZMaxMm = zPlanMax;
+        double activeZMin = zPlanMin;
+        double activeZMax = zPlanMax;
+
+        if (source && !source->isLegacyOfflineOnly() && evalHeader.plannedProjectionCount > 0) {
+            double measZMin = std::numeric_limits<double>::infinity();
+            double measZMax = -std::numeric_limits<double>::infinity();
+            double measZFirst = 0.0;
+            double measZLast = 0.0;
+            int validFrames = 0;
+            for (int idx = 1; idx <= evalHeader.plannedProjectionCount; ++idx) {
+                CommittedProjectionRecord rec;
+                QString recErr;
+                if (!source->readProjectionRecord(idx, &rec, &recErr)) {
+                    const QString msg = QStringLiteral("Failed to read committed projection #%1 for helical trajectory check: %2")
+                                            .arg(idx).arg(recErr);
+                    cov.warnings.push_back(msg);
+                    return finishFail(msg);
+                }
+                if (!rec.isPoseOfficiallyTrusted() || !std::isfinite(rec.szMm)) {
+                    const QString msg = QStringLiteral("Projection #%1 lacks a finite trusted measured SZ pose for official helical publish")
+                                            .arg(idx);
+                    cov.warnings.push_back(msg);
+                    return finishFail(msg);
+                }
+                const double zObj = evalHeader.helical.sourceZFromSzMm(
+                    rec.szMm, evalHeader.plannedProjectionCount, evalHeader.projsPerTurn);
+                if (!std::isfinite(zObj)) {
+                    const QString msg = QStringLiteral("Non-finite measured object Z computed for projection #%1").arg(idx);
+                    cov.warnings.push_back(msg);
+                    return finishFail(msg);
+                }
+                if (validFrames == 0) measZFirst = zObj;
+                measZLast = zObj;
+                measZMin = std::min(measZMin, zObj);
+                measZMax = std::max(measZMax, zObj);
+                ++validFrames;
+            }
+            if (validFrames > 0) {
+                cov.hasMeasuredHelicalZ = true;
+                cov.measuredHelicalZMinMm = measZMin;
+                cov.measuredHelicalZMaxMm = measZMax;
+                activeZMin = measZMin;
+                activeZMax = measZMax;
+
+                cov.zValidMinMm = measZMin + cov.helicalLeadInMarginMm;
+                cov.zValidMaxMm = measZMax - cov.helicalLeadInMarginMm;
+                if (cov.zValidMinMm > cov.zValidMaxMm) {
+                    const double mid = 0.5 * (measZMin + measZMax);
+                    cov.zValidMinMm = mid;
+                    cov.zValidMaxMm = mid;
+                }
+
+                const double plannedSpan = zPlanMax - zPlanMin;
+                const double plannedDirSign = (evalHeader.helical.helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
+                const double dzPerFrame = std::abs(evalHeader.helical.plannedPitchMmPerTurn) /
+                                          static_cast<double>(std::max(1, evalHeader.projsPerTurn));
+                const double measNetDelta = measZLast - measZFirst;
+                const double measDirectedTravel = measNetDelta * plannedDirSign;
+                const double measSpan = measZMax - measZMin;
+
+                if (evalHeader.plannedProjectionCount >= 2 && plannedSpan > 1e-3) {
+                    const double jitterTolMm = std::min(
+                        0.25 * plannedSpan,
+                        std::max({0.05, 2.0 * evalHeader.validationPolicy.szDzSyncToleranceMm, 0.5 * dzPerFrame}));
+                    const double minTravelMm = std::max(jitterTolMm, 0.15 * plannedSpan);
+                    if (measDirectedTravel < -jitterTolMm) {
+                        const QString msg = QStringLiteral(
+                            "Measured helical Z trajectory is reversed relative to planned direction "
+                            "(planned Z [%1, %2] mm, measured Z [%3, %4] mm, net delta %5 mm)")
+                                                .arg(zPlanMin, 0, 'f', 2).arg(zPlanMax, 0, 'f', 2)
+                                                .arg(measZMin, 0, 'f', 2).arg(measZMax, 0, 'f', 2)
+                                                .arg(measNetDelta, 0, 'f', 2);
+                        cov.warnings.push_back(msg);
+                        return finishFail(msg);
+                    }
+                    if (measSpan < minTravelMm || measDirectedTravel < minTravelMm) {
+                        const QString msg = QStringLiteral(
+                            "Measured helical Z travel stalled or severely insufficient "
+                            "(planned Z [%1, %2] mm [span %3 mm], measured Z [%4, %5] mm [span %6 mm, directed %7 mm])")
+                                                .arg(zPlanMin, 0, 'f', 2).arg(zPlanMax, 0, 'f', 2)
+                                                .arg(plannedSpan, 0, 'f', 2)
+                                                .arg(measZMin, 0, 'f', 2).arg(measZMax, 0, 'f', 2)
+                                                .arg(measSpan, 0, 'f', 2).arg(measDirectedTravel, 0, 'f', 2);
+                        cov.warnings.push_back(msg);
+                        return finishFail(msg);
+                    }
+                }
+            }
+        }
+        zReachMin += activeZMin;
+        zReachMax += activeZMax;
     }
     if (currentRoi.zMaxMm <= zReachMin || currentRoi.zMinMm >= zReachMax) {
-        const QString msg = QStringLiteral("Requested reconstruction ROI Z [%1,%2] mm does not intersect imaged axial range [%3,%4] mm")
-                                .arg(currentRoi.zMinMm, 0, 'f', 2).arg(currentRoi.zMaxMm, 0, 'f', 2)
-                                .arg(zReachMin, 0, 'f', 2).arg(zReachMax, 0, 'f', 2);
+        QString msg = QStringLiteral("Requested reconstruction ROI Z [%1,%2] mm does not intersect imaged axial range [%3,%4] mm")
+                          .arg(currentRoi.zMinMm, 0, 'f', 2).arg(currentRoi.zMaxMm, 0, 'f', 2)
+                          .arg(zReachMin, 0, 'f', 2).arg(zReachMax, 0, 'f', 2);
+        if (cov.hasMeasuredHelicalZ) {
+            msg += QStringLiteral(" (planned Z [%1,%2] mm, measured Z [%3,%4] mm)")
+                       .arg(cov.plannedHelicalZMinMm, 0, 'f', 2).arg(cov.plannedHelicalZMaxMm, 0, 'f', 2)
+                       .arg(cov.measuredHelicalZMinMm, 0, 'f', 2).arg(cov.measuredHelicalZMaxMm, 0, 'f', 2);
+        }
         cov.warnings.push_back(msg);
         return finishFail(msg);
     }

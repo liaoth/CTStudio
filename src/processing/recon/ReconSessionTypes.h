@@ -405,17 +405,25 @@ struct RoiValidReconCoverage {
     double zValidMinMm = 0.0;
     double zValidMaxMm = 0.0;
     double helicalLeadInMarginMm = 0.0;
+    bool hasMeasuredHelicalZ = false;
+    double plannedHelicalZMinMm = 0.0;
+    double plannedHelicalZMaxMm = 0.0;
+    double measuredHelicalZMinMm = 0.0;
+    double measuredHelicalZMaxMm = 0.0;
     bool tamDanielssonTruncated = false;
     int tamDanielssonMissingRows = 0;
     QStringList warnings;
 };
+
+class IProjectionSource;
 
 RoiValidReconCoverage computeRoiValidReconCoverage(const ReconSessionHeader &header);
 bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                                      double lockedUCorPx,
                                      const ReconRoiBox &currentRoi,
                                      RoiValidReconCoverage *outCoverage,
-                                     QString *outBlockReason);
+                                     QString *outBlockReason,
+                                     const IProjectionSource *source = nullptr);
 
 struct CommittedProjectionRecord {
     int schemaVersion = 1;

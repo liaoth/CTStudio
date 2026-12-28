@@ -635,7 +635,7 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         writeStateFile(out.errorText);
         return out;
     }
-    if (QString covErr; !evaluateOfficialPublishCoverage(header_, hParams_.uCorPx, roi_, &out.coverage, &covErr)) {
+    if (QString covErr; !evaluateOfficialPublishCoverage(header_, hParams_.uCorPx, roi_, &out.coverage, &covErr, source_.get())) {
         finalizeTerminalStateLocked(SessionRunState::Failed);
         out.ok = false; out.publishable = false; out.state = loadState(); out.progress = progress_; out.pendingWork = pendingWork_; out.errorText = covErr;
         writeStateFile(covErr); return out;
