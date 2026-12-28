@@ -22,6 +22,7 @@ struct CommittedSliceRecord {
 
 struct OfflineSlabLedger {
     QString runGeneration;
+    int autoWindowVerificationVersion = 0; // >= 1 when U16 auto-window was computed from verified inputs
     std::map<int, CommittedSliceRecord> committedSlices;
 };
 
@@ -100,5 +101,11 @@ bool verifyCommittedSlabOnDisk(const OfflineSlabLedger &ledger,
 // Removes any stale recon_metadata.json before an overwrite run with writeMetadataJson == false,
 // ensuring old run metadata cannot survive and mislead a later resume.
 bool invalidateStaleMetadataForOverwrite(const QString &outputDir, QString *error = nullptr);
+
+// Compares a saved U16 mapping window against a freshly verified auto-estimated window.
+bool windowsMatchWithinTolerance(float savedMin, float savedMax, float estMin, float estMax);
+
+// Formats a consistent user-facing rejection message when a legacy auto-window directory mismatches.
+QString formatLegacyAutoWindowMismatchError(float savedMin, float savedMax, float estMin, float estMax);
 
 } // namespace ct::helical

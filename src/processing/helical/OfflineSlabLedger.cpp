@@ -67,7 +67,12 @@ QString generateOfflineRunGeneration() {
 QString computeOfflineLedgerSealSha256(const OfflineLedgerBindingContext &ctx,
                                        const OfflineSlabLedger &ledger) {
     QCryptographicHash h(QCryptographicHash::Sha256);
-    hashStr(h, QStringLiteral("CTStudioOfflineLedgerSealV1"));
+    if (ledger.autoWindowVerificationVersion >= 1) {
+        hashStr(h, QStringLiteral("CTStudioOfflineLedgerSealV2"));
+        hashI64(h, ledger.autoWindowVerificationVersion);
+    } else {
+        hashStr(h, QStringLiteral("CTStudioOfflineLedgerSealV1"));
+    }
     hashStr(h, ctx.jobSignature.trimmed().toLower());
     hashStr(h, ctx.projectionContentDigest.trimmed().toLower());
     hashStr(h, ledger.runGeneration.trimmed());
@@ -153,6 +158,11 @@ bool parseOfflineSlabLedgerFromJson(const QJsonObject &root,
     const QJsonObject csObj = csVal.toObject();
     OfflineSlabLedger parsed;
     parsed.runGeneration = gen;
+    parsed.autoWindowVerificationVersion = root.value(QStringLiteral("autoWindowVerificationVersion")).toInt(0);
+    if (parsed.autoWindowVerificationVersion < 0) {
+        if (error) *error = QStringLiteral("Metadata has invalid negative autoWindowVerificationVersion");
+        return false;
+    }
     for (auto it = csObj.constBegin(); it != csObj.constEnd(); ++it) {
         bool okIdx = false;
         const int idx = it.key().toInt(&okIdx);
@@ -189,6 +199,11 @@ bool parseOfflineSlabLedgerFromJson(const QJsonObject &root,
 void writeOfflineSlabLedgerToJson(QJsonObject *root, const OfflineSlabLedger &ledger) {
     if (!root) return;
     root->insert(QStringLiteral("runGeneration"), ledger.runGeneration);
+    if (ledger.autoWindowVerificationVersion >= 1) {
+        root->insert(QStringLiteral("autoWindowVerificationVersion"), ledger.autoWindowVerificationVersion);
+    } else {
+        root->remove(QStringLiteral("autoWindowVerificationVersion"));
+    }
     QJsonObject csObj;
     for (const auto &kv : ledger.committedSlices) {
         QJsonObject entry;
@@ -301,6 +316,27 @@ bool invalidateStaleMetadataForOverwrite(const QString &outputDir, QString *erro
         return false;
     }
     return true;
+}
+
+bool windowsMatchWithinTolerance(float savedMin, float savedMax, float estMin, float estMax) {
+    if (!std::isfinite(savedMin) || !std::isfinite(savedMax) ||
+        !std::isfinite(estMin) || !std::isfinite(estMax) || estMax <= estMin) {
+        return false;
+    }
+    const float span = std::max(1e-4f, std::abs(estMax - estMin));
+    const float tol = std::max(1e-5f, span * 1e-4f);
+    return std::abs(savedMin - estMin) <= tol && std::abs(savedMax - estMax) <= tol;
+}
+
+QString formatLegacyAutoWindowMismatchError(float savedMin, float savedMax, float estMin, float estMax) {
+    return QStringLiteral(
+               "Resume rejected: legacy auto-window mapping [%1, %2] does not match verified input [%3, %4] "
+               "(existing slices may have been exported with an unverified window). "
+               "Select a new empty output directory for full reconstruction.")
+        .arg(savedMin, 0, 'g', 7)
+        .arg(savedMax, 0, 'g', 7)
+        .arg(estMin, 0, 'g', 7)
+        .arg(estMax, 0, 'g', 7);
 }
 
 } // namespace ct::helical

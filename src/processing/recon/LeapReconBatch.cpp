@@ -332,12 +332,15 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
 
     float fMin = exportOpts.floatMin;
     float fMax = exportOpts.floatMax;
-    const bool reuseSavedWindow = hasMatchingMeta && !ledger.committedSlices.empty() && (savedMax > savedMin);
+    const bool hasCommittedMeta = hasMatchingMeta && !ledger.committedSlices.empty() && (savedMax > savedMin);
+    const bool verifiedAutoMeta = hasCommittedMeta && ledger.autoWindowVerificationVersion >= 1;
     if (exportOpts.bitDepth == OutputBitDepth::UInt16) {
-        if (reuseSavedWindow) {
+        if (hasCommittedMeta && (!exportOpts.autoEstimateWindow || verifiedAutoMeta)) {
             fMin = savedMin;
             fMax = savedMax;
         } else if (exportOpts.autoEstimateWindow) {
+            float estMin = exportOpts.floatMin;
+            float estMax = exportOpts.floatMax;
             if (isSinogram2D) {
                 if (progressCb) {
                     ReconProgress pr;
@@ -358,13 +361,25 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                 if (!helical::verifyFileMatchesRecord(info.framePaths.first(), expectedFrameRecords.front(), &out.errorText)) {
                     return out;
                 }
-                detail::computeAntiClipping16BitWindow({detail::computeSliceWindowStats(probeSl.pixels)}, &fMin, &fMax);
+                detail::computeAntiClipping16BitWindow({detail::computeSliceWindowStats(probeSl.pixels)}, &estMin, &estMax);
             } else if (!estimateCbctMultiZAutoWindow(info, geom, roi, darkField, airField, caps, sched, profile,
                                               useGpu, gpuId, nx, ny, totalNz, cancelFlag, progressCb,
-                                              &expectedFrameRecords, &fMin, &fMax, &out.errorText)) {
+                                              &expectedFrameRecords, &estMin, &estMax, &out.errorText)) {
                 if (cancelFlag && cancelFlag->load()) out.canceled = true;
                 return out;
             }
+            if (hasCommittedMeta) {
+                if (!helical::windowsMatchWithinTolerance(savedMin, savedMax, estMin, estMax)) {
+                    out.errorText = helical::formatLegacyAutoWindowMismatchError(savedMin, savedMax, estMin, estMax);
+                    return out;
+                }
+                fMin = savedMin;
+                fMax = savedMax;
+            } else {
+                fMin = estMin;
+                fMax = estMax;
+            }
+            ledger.autoWindowVerificationVersion = 1;
         }
     }
     out.usedFloatMin = fMin;
@@ -379,6 +394,8 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                                                        verifiedContentDigest, verifiedJobSig);
         if (!hasMatchingMeta || !exportOpts.skipExistingSlabs || ledger.committedSlices.empty()) {
             ledger.runGeneration = helical::generateOfflineRunGeneration();
+            ledger.autoWindowVerificationVersion =
+                (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) ? 1 : 0;
             ledger.committedSlices.clear();
             QJsonObject initRoot = baseMetaRoot;
             helical::writeOfflineSlabLedgerToJson(&initRoot, ledger);

@@ -323,17 +323,14 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     // Optional auto-estimate global linear 16-bit mapping window from middle preview slice
     float fMin = exportOpts.floatMin;
     float fMax = exportOpts.floatMax;
+    const bool hasCommittedMeta = hasMatchingResumeMeta && !ledger.committedSlices.empty() && (savedResumeFMax > savedResumeFMin);
     if (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) {
-        if (hasMatchingResumeMeta && !ledger.committedSlices.empty() && savedResumeFMax > savedResumeFMin) {
-            fMin = savedResumeFMin;
-            fMax = savedResumeFMax;
+        if (hasCommittedMeta && ledger.autoWindowVerificationVersion >= 1) {
+            fMin = savedResumeFMin; fMax = savedResumeFMax;
         } else {
-            const double zLo = roi.zMinMm + 0.5 * params.voxelSizeMm;
-            const double zHi = std::max(zLo, roi.zMaxMm - 0.5 * params.voxelSizeMm);
+            const double zLo = roi.zMinMm + 0.5 * params.voxelSizeMm, zHi = std::max(zLo, roi.zMaxMm - 0.5 * params.voxelSizeMm);
             std::vector<double> probeZs;
-            if (totalSlices <= 1 || zHi <= zLo + 1e-6) {
-                probeZs = {roi.centerZMm()};
-            } else {
+            if (totalSlices <= 1 || zHi <= zLo + 1e-6) { probeZs = {roi.centerZMm()}; } else {
                 const std::vector<double> fracs = (totalSlices <= 4)
                     ? std::vector<double>{0.15, 0.50, 0.85} : std::vector<double>{0.10, 0.30, 0.50, 0.70, 0.90};
                 for (double f : fracs) {
@@ -354,15 +351,24 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
                 wStats.push_back(computeHelicalWindowStats(probe.pixels));
             }
             clearProjectionMemoryCache();
+            float estMin = exportOpts.floatMin, estMax = exportOpts.floatMax;
             if (!wStats.empty()) {
                 float gMax = wStats[0].maxVal, gP995 = wStats[0].p995Val, gP9995 = wStats[0].p9995Val;
                 for (std::size_t i = 1; i < wStats.size(); ++i) {
                     gMax = std::max(gMax, wStats[i].maxVal); gP995 = std::max(gP995, wStats[i].p995Val); gP9995 = std::max(gP9995, wStats[i].p9995Val);
                 }
-                fMin = 0.0f;
+                estMin = 0.0f;
                 const float spikeCap = std::max({gP9995 * 2.5f, gP995 * 4.0f, 0.05f});
-                fMax = std::max(fMin + 1e-4f, std::max({gP9995 * 1.25f, std::min(gMax * 1.12f, spikeCap), gP995 * 1.35f}));
+                estMax = std::max(estMin + 1e-4f, std::max({gP9995 * 1.25f, std::min(gMax * 1.12f, spikeCap), gP995 * 1.35f}));
             }
+            if (hasCommittedMeta) {
+                if (!windowsMatchWithinTolerance(savedResumeFMin, savedResumeFMax, estMin, estMax)) {
+                    res.errorText = formatLegacyAutoWindowMismatchError(savedResumeFMin, savedResumeFMax, estMin, estMax);
+                    return res;
+                }
+                fMin = savedResumeFMin; fMax = savedResumeFMax;
+            } else { fMin = estMin; fMax = estMax; }
+            ledger.autoWindowVerificationVersion = 1;
         }
     }
     res.usedFloatMin = fMin;
@@ -381,6 +387,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
                                                     totalSlices, verifiedContentDigest, verifiedJobSig);
         if (!hasMatchingResumeMeta || !exportOpts.skipExistingSlabs || ledger.committedSlices.empty()) {
             ledger.runGeneration = generateOfflineRunGeneration(); ledger.committedSlices.clear();
+            ledger.autoWindowVerificationVersion = (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) ? 1 : 0;
             QJsonObject initRoot = baseMetaRoot; writeOfflineSlabLedgerToJson(&initRoot, ledger);
             if (!writeMetadataJsonAtomic(res.metadataJsonPath, initRoot, &res.errorText)) return res;
         }
@@ -739,21 +746,14 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     res.ok = !failed.load() && !res.canceled;
 
     {
-        std::lock_guard<std::mutex> lk(lastRunSnapshot().mu);
-        lastRunSnapshot().backend = res.backendUsed;
-        lastRunSnapshot().hardwareSummary = sched.summaryText;
-        lastRunSnapshot().lastSliceWidth = nx;
-        lastRunSnapshot().lastSliceHeight = ny;
-        lastRunSnapshot().lastTotalSlices = totalSlices;
-        lastRunSnapshot().lastCorPx = params.uCorPx;
-        lastRunSnapshot().lastElapsedSec = res.elapsedSec;
-        lastRunSnapshot().lastError = res.errorText;
+        auto &snap = lastRunSnapshot();
+        std::lock_guard<std::mutex> lk(snap.mu);
+        snap.backend = res.backendUsed; snap.hardwareSummary = sched.summaryText;
+        snap.lastSliceWidth = nx; snap.lastSliceHeight = ny; snap.lastTotalSlices = totalSlices;
+        snap.lastCorPx = params.uCorPx; snap.lastElapsedSec = res.elapsedSec; snap.lastError = res.errorText;
     }
-
-    ct::logging::info("helical",
-                      "Batch recon finished: ok={} canceled={} written={} skipped={} in {:.1f}s ({})",
-                      res.ok, res.canceled, res.slicesWritten, res.slicesSkipped, res.elapsedSec,
-                      sched.summaryText.toStdString());
+    ct::logging::info("helical", "Batch recon finished: ok={} canceled={} written={} skipped={} in {:.1f}s ({})",
+                      res.ok, res.canceled, res.slicesWritten, res.slicesSkipped, res.elapsedSec, sched.summaryText.toStdString());
     return res;
 }
 
@@ -761,26 +761,26 @@ void registerHelicalDiagnosticProvider() {
     ct::diag::DiagnosticRegistry::instance().registerProvider(
         QStringLiteral("helical_recon"), []() -> std::vector<ct::diag::DiagnosticAttachment> {
             const HardwareCaps caps = probeHardwareCaps();
+            constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
             QJsonObject obj;
             obj.insert(QStringLiteral("cudaCompiled"), caps.cudaCompiled);
             obj.insert(QStringLiteral("gpuCount"), static_cast<int>(caps.gpus.size()));
             obj.insert(QStringLiteral("logicalCpuCores"), caps.logicalCpuCores);
-            obj.insert(QStringLiteral("totalRamGB"), static_cast<double>(caps.totalRamBytes) / (1024.0 * 1024.0 * 1024.0));
-            obj.insert(QStringLiteral("freeRamGB"), static_cast<double>(caps.freeRamBytes) / (1024.0 * 1024.0 * 1024.0));
+            obj.insert(QStringLiteral("totalRamGB"), static_cast<double>(caps.totalRamBytes) / kGiB);
+            obj.insert(QStringLiteral("freeRamGB"), static_cast<double>(caps.freeRamBytes) / kGiB);
             if (!caps.gpus.empty()) {
                 obj.insert(QStringLiteral("primaryGpu"), caps.gpus.front().name);
-                obj.insert(QStringLiteral("primaryGpuFreeVramGB"),
-                           static_cast<double>(caps.gpus.front().freeVramBytes) / (1024.0 * 1024.0 * 1024.0));
+                obj.insert(QStringLiteral("primaryGpuFreeVramGB"), static_cast<double>(caps.gpus.front().freeVramBytes) / kGiB);
             }
             {
-                std::lock_guard<std::mutex> lk(lastRunSnapshot().mu);
-                obj.insert(QStringLiteral("lastBackend"), lastRunSnapshot().backend);
-                obj.insert(QStringLiteral("lastSliceShape"),
-                           QStringLiteral("%1x%2").arg(lastRunSnapshot().lastSliceWidth).arg(lastRunSnapshot().lastSliceHeight));
-                obj.insert(QStringLiteral("lastTotalSlices"), lastRunSnapshot().lastTotalSlices);
-                obj.insert(QStringLiteral("lastCorPx"), lastRunSnapshot().lastCorPx);
-                obj.insert(QStringLiteral("lastElapsedSec"), lastRunSnapshot().lastElapsedSec);
-                obj.insert(QStringLiteral("lastError"), ct::diag::redactSensitiveText(lastRunSnapshot().lastError));
+                auto &snap = lastRunSnapshot();
+                std::lock_guard<std::mutex> lk(snap.mu);
+                obj.insert(QStringLiteral("lastBackend"), snap.backend);
+                obj.insert(QStringLiteral("lastSliceShape"), QStringLiteral("%1x%2").arg(snap.lastSliceWidth).arg(snap.lastSliceHeight));
+                obj.insert(QStringLiteral("lastTotalSlices"), snap.lastTotalSlices);
+                obj.insert(QStringLiteral("lastCorPx"), snap.lastCorPx);
+                obj.insert(QStringLiteral("lastElapsedSec"), snap.lastElapsedSec);
+                obj.insert(QStringLiteral("lastError"), ct::diag::redactSensitiveText(snap.lastError));
             }
             ct::diag::DiagnosticAttachment att;
             att.entryName = QStringLiteral("helical_recon_status.json");
@@ -790,8 +790,6 @@ void registerHelicalDiagnosticProvider() {
         });
 }
 
-void clearHelicalProjectionCache() {
-    clearProjectionMemoryCache();
-}
+void clearHelicalProjectionCache() { clearProjectionMemoryCache(); }
 
 } // namespace ct::helical
