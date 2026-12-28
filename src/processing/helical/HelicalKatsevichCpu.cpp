@@ -87,7 +87,10 @@ KatsevichTables buildKatsevichTables(const HelicalGeometryParams &params,
             const double u = colCoords[static_cast<std::size_t>(c)];
             const double wMm = rebinScale * (pVal + pOverTan * (u / sdd));
             fwdRowMm[rowOff + c] = wMm;
-            const double scaled = std::clamp(wMm / psize + halfRows, 0.0, static_cast<double>(t.detRows) - 2.0001);
+            // Constant-direction diff[r, c] is centered at row (r + 0.5) with valid rows [0..detRows-2];
+            // subtract 0.5 to align vertically and clamp to detRows-3 so we never blend with zero-padded last row.
+            const double maxDiffIdx = std::max(0.0, static_cast<double>(t.detRows) - 3.0001);
+            const double scaled = std::clamp(wMm / psize + halfRows - 0.5, 0.0, maxDiffIdx);
             const int idx = static_cast<int>(std::floor(scaled));
             t.fwdIdx[rowOff + c] = idx;
             t.fwdFrac[rowOff + c] = static_cast<float>(scaled - static_cast<double>(idx));
@@ -254,7 +257,15 @@ void preprocessProjectionCpu(const float *raw,
             const int srcC = ccw ? (cols - 1 - c) : c;
             const float denom = std::max(1.0f, airField[srcOff + srcC]) * drift;
             const float ratio = std::clamp(raw[srcOff + srcC] / denom, 1e-4f, 2.0f);
-            (*outAtt)[dstOff + c] = -std::log(ratio);
+            float att = -std::log(ratio);
+            if (params.bhcEnabled && att > 0.0f) {
+                const double p = static_cast<double>(att);
+                const double out = params.bhcPolyCoeffs[0] * p +
+                                   params.bhcPolyCoeffs[1] * p * p +
+                                   params.bhcPolyCoeffs[2] * p * p * p;
+                att = (std::isfinite(out) && out > 0.0) ? static_cast<float>(out) : 0.0f;
+            }
+            (*outAtt)[dstOff + c] = att;
         }
     }
 }

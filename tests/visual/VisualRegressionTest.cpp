@@ -10,6 +10,7 @@
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/dialogs/BatchStudio.h"
+#include "ui/dialogs/HelicalReconPreviewWidgets.h"
 #include "ui/dialogs/HelicalReconStudio.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/LoginDialog.h"
@@ -2008,9 +2009,52 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
 
     tm.applyAppearance(2); // Dark
     pumpEvents(120);
+    auto *modalityCombo = studio->findChild<QComboBox *>(QStringLiteral("HelicalReconModalityCombo"));
+    ASSERT_NE(modalityCombo, nullptr);
+
+    // 1) Cone-Beam (CBCT · LEAP) mode in Dark theme
+    modalityCombo->setCurrentIndex(0);
+    pumpEvents(120);
+    const QImage darkCbctImg = studio->grab().toImage();
+    EXPECT_TRUE(darkCbctImg.save(QDir(outDir).filePath(QStringLiteral("recon-studio-cbct-dark.png"))));
+    EXPECT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("helical-recon-ribbon-dark.png"))));
+
+    if (auto *ptabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalParamTabs"))) {
+        for (int ti = 1; ti < ptabs->count(); ++ti) {
+            ptabs->setCurrentIndex(ti);
+            pumpEvents(80);
+            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-cbct-tab%1-dark.png").arg(ti))));
+        }
+        ptabs->setCurrentIndex(0);
+        pumpEvents(60);
+    }
+
+    // 2) Helical (Native Katsevich) mode in Dark theme
+    modalityCombo->setCurrentIndex(1);
+    pumpEvents(120);
     const QImage darkImg = studio->grab().toImage();
     EXPECT_TRUE(darkImg.save(QDir(outDir).filePath(QStringLiteral("helical-recon-studio-dark.png"))));
-    EXPECT_TRUE(shell.window()->grab().save(QDir(outDir).filePath(QStringLiteral("helical-recon-ribbon-dark.png"))));
+
+    // 2a) Fan-Beam & Laminography CL panels in Dark theme
+    modalityCombo->setCurrentIndex(2);
+    pumpEvents(100);
+    EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-fan-dark.png"))));
+    modalityCombo->setCurrentIndex(3);
+    pumpEvents(100);
+    EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-cl-dark.png"))));
+    modalityCombo->setCurrentIndex(1);
+    pumpEvents(80);
+
+    // 2b) Batch Queue tab in Dark theme
+    if (auto *vtabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalViewTabs"))) {
+        if (vtabs->count() >= 3) {
+            vtabs->setCurrentIndex(2);
+            pumpEvents(100);
+            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-batch-queue-dark.png"))));
+            vtabs->setCurrentIndex(0);
+            pumpEvents(60);
+        }
+    }
 
     if (auto *overlayCombo = studio->findChild<QComboBox *>(QStringLiteral("HelicalScoutOverlayCombo"))) {
         overlayCombo->setCurrentIndex(1); // DualColor (Cyan 0/90 + Amber 180/270)
@@ -2020,25 +2064,87 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
         pumpEvents(80);
     }
 
+    // 3) Light theme: CBCT (Geometry + Artifacts tab), Helical, and Batch Queue
+    tm.applyAppearance(1); // Light
+    modalityCombo->setCurrentIndex(0);
+    pumpEvents(120);
+    const QImage lightCbctImg = studio->grab().toImage();
+    EXPECT_TRUE(lightCbctImg.save(QDir(outDir).filePath(QStringLiteral("recon-studio-cbct-light.png"))));
     if (auto *ptabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalParamTabs"))) {
-        for (int ti = 1; ti < ptabs->count(); ++ti) {
-            ptabs->setCurrentIndex(ti);
-            pumpEvents(80);
-            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("helical-recon-tab%1-dark.png").arg(ti))));
-        }
+        ptabs->setCurrentIndex(2); // Artifacts tab (BHC presets/slider/Auto-BHC + MAR)
+        pumpEvents(100);
+        EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-artifacts-light.png"))));
         ptabs->setCurrentIndex(0);
         pumpEvents(60);
     }
 
-    tm.applyAppearance(1); // Light
+    modalityCombo->setCurrentIndex(1);
     pumpEvents(120);
     const QImage lightImg = studio->grab().toImage();
     EXPECT_TRUE(lightImg.save(QDir(outDir).filePath(QStringLiteral("helical-recon-studio-light.png"))));
 
+    if (auto *vtabs = studio->findChild<QTabWidget *>(QStringLiteral("HelicalViewTabs"))) {
+        if (vtabs->count() >= 3) {
+            vtabs->setCurrentIndex(2);
+            pumpEvents(100);
+            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-batch-queue-light.png"))));
+            vtabs->setCurrentIndex(0);
+            pumpEvents(60);
+        }
+    }
+
+    EXPECT_LT(meanLuminance(darkCbctImg), 110.0);
     EXPECT_LT(meanLuminance(darkImg), 110.0);
+    EXPECT_GT(meanLuminance(lightCbctImg), 170.0);
     EXPECT_GT(meanLuminance(lightImg), 170.0);
     studio->close();
     pumpEvents(60);
+
+    // Missing opposite / missing primary orthogonal scout canvas contract (PR #20 review #2)
+    {
+        ct::detail::OrthogonalRoiCanvas canvas(ct::detail::OrthogonalRoiCanvas::AxisKind::Front0DegYZ);
+        canvas.resize(484, 458);
+        canvas.show();
+        std::vector<float> pri(64 * 64, 0.1f);
+        for (int y = 20; y < 44; ++y) {
+            for (int x = 20; x < 44; ++x) pri[static_cast<std::size_t>(y) * 64 + x] = 1.0f;
+        }
+        // CW short-scan: 90 deg primary present, 270 deg opposite missing
+        canvas.setDualScoutData(pri, {}, 64, 64, -25.0, 25.0, -25.0, 25.0, -25.0, 25.0,
+                                31.5, 0.8, +1.0, -1.0, 90, 270);
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::MaxEnvelope);
+        pumpEvents(40);
+        EXPECT_TRUE(canvas.hasScout());
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("90°")));
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("270°")));
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("缺失")) ||
+                    canvas.currentDisplayTitle().contains(QStringLiteral("Missing")));
+
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::OppositeOnly);
+        pumpEvents(40);
+        EXPECT_FALSE(canvas.hasScout()) << "OppositeOnly must NOT fall back to rendering primary pixels";
+        EXPECT_TRUE(canvas.renderedCompositeImage().isNull());
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("270°")));
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("缺失")) ||
+                    canvas.currentDisplayTitle().contains(QStringLiteral("Missing")));
+
+        // CCW short-scan: 90 deg primary missing, 270 deg opposite present
+        canvas.setDualScoutData({}, pri, 64, 64, -25.0, 25.0, -25.0, 25.0, -25.0, 25.0,
+                                31.5, 0.8, +1.0, -1.0, 90, 270);
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::PrimaryOnly);
+        pumpEvents(40);
+        EXPECT_FALSE(canvas.hasScout()) << "PrimaryOnly must NOT fall back to rendering opposite pixels";
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::OppositeOnly);
+        pumpEvents(40);
+        EXPECT_TRUE(canvas.hasScout());
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::MaxEnvelope);
+        pumpEvents(40);
+        EXPECT_TRUE(canvas.hasScout());
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("270°")));
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("90°")));
+        canvas.close();
+        pumpEvents(30);
+    }
 }
 
 int main(int argc, char **argv) {

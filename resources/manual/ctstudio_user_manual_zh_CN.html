@@ -24,7 +24,7 @@ table { border-color: @BORDER@; }
 <table border="1" cellspacing="0" cellpadding="8" width="100%" bgcolor="@NOTE_BG@"><tr><td>
 <b>使用前必读</b><br>
 本说明书说明 CTStudio 的界面、功能、操作步骤和数据流程。实际设备投用前，必须由具备资质的人员按照现场辐射安全规范、设备使用手册、风险评价和验收记录确认联锁、防护、校准与运动边界。文中所述“模拟”仅用于软件演练，不代表真实硬件的运动、出束、图像质量或安全联锁已经验收。<br><br>
-CTStudio 涵盖工业 DR/CT 采集、二维图像分析、批量处理以及<b>原生 C++/CUDA 螺旋 Katsevich 二维切片重建</b>；三维体渲染与高级三维分析仍可导出至 VGSTUDIO MAX 等外部软件完成。
+CTStudio 涵盖工业 DR/CT 采集、二维图像分析、批量处理以及<b>统一 CT 二维切片重建工作台（LLNL/LEAP 锥束 CBCT 与原生 C++/CUDA 螺旋 Katsevich 双引擎）</b>；三维体渲染与高级三维分析仍可导出至 VGSTUDIO MAX 等外部软件完成。
 </td></tr></table>
 
 <h2><a name="sec-overview"></a>1. 产品概览</h2>
@@ -822,7 +822,7 @@ CTStudio 涵盖工业 DR/CT 采集、二维图像分析、批量处理以及<b>�
 <tr><td>Ctrl+Alt+K / Ctrl+Alt+M / Esc</td><td>寻边标定 / 测量列表 / 浏览与选择</td></tr>
 <tr><td>Ctrl+Tab</td><td>下一个图像窗口</td></tr>
 <tr><td>Ctrl+S / Ctrl+Shift+R</td><td>保存布局（保留）/ 恢复布局</td></tr>
-<tr><td>Ctrl+Alt+H</td><td>打开螺旋 CT 重建工作台（Katsevich）</td></tr>
+<tr><td>Ctrl+Alt+H</td><td>打开统一 CT 重建工作台（锥束 CBCT / 螺旋 Helical）</td></tr>
 <tr><td>Ctrl+Q</td><td>退出应用</td></tr>
 <tr><td>Ctrl+K / Ctrl+, / F1</td><td>命令搜索 / 设置 / 使用说明书</td></tr>
 <tr><td>F5 / F6 / Shift+F6 / Shift+F10</td><td>刷新面板 / 切换窗格 / 反向切换窗格 / 当前标签菜单</td></tr>
@@ -830,24 +830,44 @@ CTStudio 涵盖工业 DR/CT 采集、二维图像分析、批量处理以及<b>�
 </table>
 <p>鼠标操作：在图像上用滚轮缩放、拖动平移；测量工具下拖动控制点调整；W/L 面板中拖动绿色上下界或紫色中心线；十字焦点交点可拖动，Alt+点击可定位。图像工具栏按钮在窄窗口下折叠到溢出菜单，仍可通过快捷键或命令搜索到达。</p>
 
-<h2><a name="sec-helical-recon"></a>22. 螺旋 CT 重建工作台（Katsevich）</h2>
-<p>入口：功能区“文件 → 批量处理 → 螺旋重建”（快捷键 <code>Ctrl+Alt+H</code>）。该工作台内置原生 C++/CUDA 融合 Katsevich 精确螺旋锥束重建引擎（无 Python/第三方运行时依赖，无 CUDA 显卡时自动回退多核 CPU），支持从投影目录加载、全参数手动微调、VG 风格正交投影 ROI 防裁剪框选、两阶段一键 COR 标定、单层全分辨率预览，以及支持断点续传的 16 位 / 32 位 TIFF 全量导出。</p>
+<h2><a name="sec-helical-recon"></a>22. 统一 CT 重建工作台（锥束 CBCT / 螺旋 Helical）</h2>
+<p>入口：功能区“文件 → 批量处理 → CT 重建”（命令 ID <code>ct.recon.helical</code>，快捷键 <code>Ctrl+Alt+H</code>）。该工作台采用双引擎路由架构，顶部可切换扫描模态与后端：</p>
+<ul>
+<li><b>锥束 CBCT（LLNL/LEAP 后端）</b>：集成纯 C++/CUDA 开源 LLNL/LEAP（MIT）核心，支持有 NVIDIA GPU 时的 CUDA 加速与无 GPU 时的多核 CPU/OpenMP 自动回退；提供标准 360° 全扫 FDK、Parker 短扫加权（&lt;359° 自动或强制启用）、偏置探测器 Half-Fan 平滑加权、五种 FDK 滤波核（Ram-Lak / Shepp-Logan / Cosine / Hamming / Hann）、Separable Footprint / Voxel-Driven 投影器模型、暗场与亮场归一化，以及投影域基础去环（RAR）与单材料多项式射束硬化修正（BHC）。</li>
+<li><b>螺旋 Helical（原生 Katsevich 引擎）</b>：完整保留既有原生 C++/CUDA 融合 Katsevich 精确螺旋锥束重建引擎（大螺距/大锥角工业件精度无损，无 GPU 时自动回退多核 CPU），并同步支持投影域条纹中值去环（RAR）与单材料射束硬化修正（BHC）。</li>
+<li><b>扇束 2D / 多层（Fan-Beam · LEAP 后端）</b>：支持多帧线阵投影序列及单张 2D 正弦图（行=角度 × 列=通道，支持 TIFF/RAW），支持平直探测器与弧形探测器切换、全扫 360°、Parker 短扫及偏置探测器加权。</li>
+<li><b>层析 CL（Laminography / Modular-Beam · LEAP 后端）</b>：支持旋转倾角 CL（按倾角自动生成 3D 位姿）、平移圆周 CL 与导入 12 列 <code>poses.csv</code> 自定义任意逐帧矢量位姿；提供<b>快速 FBP-CL</b> 与 <b>迭代 OS-SART + TV</b> 两种算法以抑制层析层间串扰。</li>
+</ul>
 <h3>22.1 标准操作流程</h3>
 <ol>
-<li><b>选择投影目录并生成总览</b>：在“几何参数”页选择包含 <code>.rvct</code>（256 字节小端浮点头）、16 位/32 位 <code>.tif/.tiff</code> 或 RAW 投影序列的目录，点击“加载 / 生成正交总览”。软件将自动解析 <code>.rvct</code> 文件头、<code>header.ini</code>、<code>geometry.json</code> 与 <code>report.json</code> 线性映射，自动检测纯空气帧拟合 2D 平场，并拼接 0°（Y-Z）与 90°（X-Z）全高度正交总览图。所有几何参数均可随时手动修改。</li>
-<li><b>VG 风格四角度两两叠加 ROI 框选（防锥束裁剪）</b>：在“四角度正交叠加 ROI（0°+180° / 90°+270°）”视图中，软件自动并行读取全部 4 个正交方位并绕旋转中心实时镜像叠加（左图 0°+180° 镜像控制 Y/Z，右图 90°+270° 镜像控制 X/Z），彻底消除锥束远源缩小导致的局部裁剪；支持切换“包络最大值（Max）”与“双色对比（青+橙）”模式、COR 改动时毫秒级实时咬合对齐、蓝色虚线标示螺旋 PI 完整有效 Z 区间，并可点击“ROI 外扩 +5%”一键追加安全余量。双击投影图或拖动琥珀色虚线可定位单层预览高度 Z。</li>
-<li><b>一键算 COR 与手动微调</b>：点击“一键算 COR”，引擎先在投影域进行粗估，再在 GPU 上单趟并行重建多组候选 COR 并按边缘梯度锐度评分；完成后可在底部“COR 候选切片对比条”中直接点选最清晰缩略图，或在“空气场 / COR”页手动输入数值及使用 <code>-1 / -0.5 / +0.5 / +1</code> 微调按钮。</li>
-<li><b>单层预览与全量导出</b>：点击“单层预览”在集成的 GPU <code>ImageCanvas</code> 视口中核验全分辨率切片（支持缩放、平移、窗宽窗位、像素探针及“在主窗口打开”）。确认无伪影、无裁剪后，选择导出目录并点击“全量导出 16 位切片”，输出全局一致线性映射的 16 位无损 TIFF 序列与 <code>recon_metadata.json</code>；支持随时“停止”并在下次勾选“跳过已导出的切片块”断点续传。</li>
+<li><b>选择投影目录与模态自动识别</b>：在“几何参数”页选择 CTStudio 原生采集目录（含 <code>output-geometry.json</code>/<code>geometry.json</code> + <code>angles.csv</code> + <code>Projections/</code>）、<code>.rvct</code>（含 <code>Projection Data/</code> 与可选 <code>config.tsk</code>）、<code>header.ini</code>、16/32 位 <code>.tif/.tiff</code> 或 RAW 目录，点击“加载 / 生成正交总览”。软件自动解析元数据并推断扫描模态（螺距与圈数非零归为螺旋，否则归为锥束 CBCT），自动扣除暗场并拟合 2D 空气场，随后生成四角度正交总览图。用户可随时在顶部手动切换模态、导入自定义 <code>angles.csv</code> 或微调几何参数。</li>
+<li><b>VG 风格四角度两两叠加 ROI 框选（防锥束裁剪）</b>：在“四角度正交叠加 ROI（0°+180° / 90°+270°）”视图中，软件并行读取 4 个正交方位并绕旋转中心实时镜像叠加（左图 0°+180° 控制 Y/Z，右图 90°+270° 控制 X/Z），支持“包络最大值（Max）”“双色对比（青+橙）”与单角切换、COR 改动毫秒级实时对齐、蓝色虚线标示有效 Z 区间，并可点击“ROI 外扩 +5%”追加安全余量。双击投影图或拖动琥珀色虚线可定位单层预览高度 Z。</li>
+<li><b>一键算 COR 与放大闪烁对比</b>：点击“一键算 COR”，引擎先在投影域进行粗估，再执行两阶段（粗扫+精扫）候选重建并按边缘锐度评分；完成后可在底部“COR 候选切片对比条”点选或按 ←/→ 在主视口保持缩放位置快速闪烁对比边缘，或在“暗场 / 空气场 / COR”页手动微调。</li>
+<li><b>伪影修正与单层预览</b>：在“伪影修正”页按需开启基础去环（RAR：投影条纹中值 / LEAP Huber-TV）与单材料多项式射束硬化修正（BHC：<code>c0·p + c1·p² + c2·p³</code>），点击“单层预览”在集成 GPU <code>ImageCanvas</code> 中核验全分辨率切片（支持窗宽窗位、像素探针及“在主窗口打开”）。</li>
+<li><b>全量导出与安全断点续传</b>：选择导出目录并点击“全量导出 16 位切片”，按动态 VRAM/RAM 预算分块异步写盘并生成 <code>recon_metadata.json</code>（记录 SHA-256 任务签名）。启用“跳过已导出的切片块”续传时，系统先严格比对源数据、模态、后端、全部几何与角度表、COR、ROI、暗/亮场摘要、伪影参数与输出位深签名，不一致或缺失元数据时立即拒绝且不破坏原有元数据；单层复用前执行条带级 TIFF 完整性校验（自动重算截断文件）。</li>
 </ol>
-<h3>22.2 关键参数与硬件调度说明</h3>
+<h3>22.2 关键参数、伪影修正与硬件调度说明</h3>
 <table border="1" cellspacing="0" cellpadding="6" width="100%">
 <tr bgcolor="@TABLE_HEAD@"><th width="26%">参数 / 控件</th><th>作用、单位与默认值</th></tr>
-<tr><td>SOD / SDD / 像素尺寸 / 体素尺寸</td><td>源物距、源探距、探测器物理像素与重建体素（mm）。点击“自动”按 <code>像素尺寸 / (SDD / SOD)</code> 自动回填自然体素。</td></tr>
-<tr><td>螺距 / 圈数 / 每圈投影数 / 总帧数</td><td>螺旋轨迹核心几何（mm/圈、圈、帧/圈、总帧数）；旋转方向（CW/CCW）、螺旋方向（+Z/-Z）及垂直翻转均可在 UI 手动修正。</td></tr>
-<tr><td>Katsevich 重排滤线行数 / Tam-Danielsson 平滑</td><td>默认 <code>1024</code> 与 <code>0.015</code>；控制 κ-线重排 Hilbert 滤波与 Tam-Danielsson 窗口过渡平滑度。</td></tr>
-<tr><td>空气场模式与空气边漂移校正</td><td>支持自动纯空气 2D 平面（默认）、指定帧区间、外部平场文件或固定 <code>I0</code>；开启“逐帧两侧空气边漂移校正”可抑制源强漂移导致的环状/条纹伪影。</td></tr>
-<tr><td>硬件调度策略（自动最大化 / 均衡 / 低显存 / 仅 CPU）</td><td>启动时动态探测本机 CUDA GPU 数量、实时空闲显存（VRAM）、系统空闲内存（RAM）与 CPU 逻辑核心数，自动计算最优单块层数 <code>slabNz</code>、多 GPU 分块分配、异步读盘线程数与并行 TIFF 写盘线程数；支持勾选“手动覆盖”按需定制。</td></tr>
+<tr><td>扫描模态 / 计算后端</td><td>顶部切换锥束 CBCT（LEAP）、螺旋 Helical（原生 Katsevich）、扇束 Fan-Beam（LEAP）与层析 CL（LEAP）；后端默认“自动（推荐）”，支持强制指定 CUDA 或 CPU。</td></tr>
+<tr><td>扇束与层析 CL 专属参数</td><td>扇束支持平直/弧形探测器切换、多帧序列或单张 2D 正弦图（可点击「打开单张 2D 正弦图文件」直载）；层析 CL 支持旋转倾角 CL（默认 30°）、平移圆周 CL 或导入 12 列 <code>poses.csv</code>，并可切换快速 FBP-CL 或迭代 OS-SART + TV（默认 8 轮，TV=0.02）。</td></tr>
+<tr><td>SOD / SDD / 像素尺寸 / 体素尺寸</td><td>源物距、源探距、探测器物理像素与重建体素（mm）。点击“自动”按 <code>像素尺寸 / (SDD / SOD)</code> 回填自然体素。</td></tr>
+<tr><td>CBCT 角度与加权参数</td><td>起始角（默认 0°）、扫描跨度（默认 360°）、可选 <code>angles.csv</code> 自由角度表、探测器中心 <code>v</code>（px）与平面倾角（°）、短扫 Parker 加权（默认 &lt;359° 自动启用）、偏置探测器 Half-Fan 平滑加权、FDK 滤波核（默认 Ram-Lak）与投影器模型（默认 Separable Footprint）。</td></tr>
+<tr><td>螺旋专属参数</td><td>螺距（mm/圈）、圈数、每圈投影数、螺旋方向（+Z/-Z）、Katsevich 重排滤线行数（默认 1024）与 Tam-Danielsson 平滑（默认 0.008）；仅在螺旋模式下显示。</td></tr>
+<tr><td>原始二进制（RAW）投影参数</td><td>支持 <code>.raw / .bin / .img / .dat / .proj / .his</code> 序列，勾选<b>强制按 RAW 二进制读取</b>后还支持任意自定义后缀或无后缀单帧序列；可独立配置 <b>RAW 数据类型</b>（UInt8 / UInt16 / Int16 / UInt32 / Int32 / Float32）、<b>文件头偏移</b>（0–1048576 B）与<b>大端字节序</b>，加载前自动校验文件字节长度并与缓存键、断点续传签名联动。</td></tr>
+<tr><td>暗场 / 空气场与漂移校正</td><td>暗场支持无（0）、外部暗场文件或固定暗电平；空气场支持自动纯空气、指定帧区间、外部平场或固定 <code>I0</code>，并支持逐帧两侧空气边漂移校正。任何暗/亮场参数或外部文件变化都会自动失效缓存并校验与探测器尺寸一致。</td></tr>
+<tr><td>伪影修正（RAR / BHC / MAR）</td><td><b>去环 RAR</b>：支持投影条纹中值（全模态可用，强度 0.05–1.0 默认 0.65，窗口 3–61 px 默认 11）与 LEAP Huber-TV（CBCT/扇束/CL）；Vo 多尺度去环仍标注未启用并返回 <code>Unavailable</code>。<br/><b>射束硬化 BHC</b>：提供材料预设（塑料/复材 25%、铝/轻合金 50%、钢/铜高密金属 80%、自定义）、单一「硬化修正强度（0–100%）」滑块与「一键自动评估 BHC（自动拉平杯状伪影）」；除单材料快速模式外支持<b>双材料迭代 iBHC</b>（自动或手动高密阈值，1–4 轮）；高级多项式系数 <code>c0/c1/c2</code> 默认折叠收纳。<br/><b>金属伪影抑制 MAR</b>：支持 <b>FS-MAR（频域拆分，推荐：消条纹同时保留金属边界细节）</b> 与 <b>NMAR</b>，默认勾选「自动识别金属区域」（支持手动阈值切换）、条纹抑制强度（0–100% 默认 80%）与金属边界保护宽（0–4 px 默认 2 px），适用于 CBCT/扇束/CL，单层预览与全量 Z-Slab 导出全打通。</td></tr>
+<tr><td>硬件调度策略与离线诊断</td><td>按真实输出位深（16 位 2B / 32 位 4B）、LEAP/Katsevich 显存与主存工作区及预取队列动态计算分块层数与线程数，内存不足时主动降块或提前拒绝（防 OOM）；诊断包自动附带 <code>ct-recon-unified.json</code> 记录最近任务、批量队列摘要与引擎能力。</td></tr>
 </table>
+<h3>22.3 多扫描自动批量重建队列</h3>
+<p>在工作台右侧「批量队列」页签中，可一次性排队多个螺旋（Helical）或锥束（CBCT）扫描目录执行无人值守自动重建，同时也支持对无参数文件的 TIFF / RAW 数据逐项自定义配置：</p>
+<ul>
+<li><b>队列管理</b>：支持「添加扫描目录」逐个追加，或点击「扫描父目录」自动递归发现其下全部有效扫描文件夹（含 <code>.rvct / .tif / .tiff / .raw / .bin / .img / .dat / .proj / .his</code>，自动跳过导出目录且不重复加入 <code>Projection Data/</code> 子目录）；列表支持勾选启用、上移/下移排序、移除与清空。</li>
+<li><b>逐项自动 / 手动独立控制</b>：队列每行独立显示<b>参数状态</b>（自动 / 手动 / 缺参数）、<b>自动 COR</b> 复选框与<b>自动 ROI</b> 复选框。双击任意行或点击「载入编辑」可将其载入当前工作台填参、算 COR 或框选 ROI，改完后点击「保存配置到队列项」写回该行（若未改 COR/ROI 则保持自动勾选）；也可点击「套用参数到全部」将当前几何与 RAW 格式配置一键应用到多组无参数文件的同批数据。</li>
+<li><b>输出方式与 Z 方向外扩</b>：默认「统一输出根目录」（在选定根目录下按原扫描目录名自动建独立子目录并自动去重），也可切换为「各扫描目录旁自动建 <code>_recon</code>」；提供「<b>Z 方向外扩</b>」比例设置（默认 <b>+10%</b>，范围 0%–30%），并按物体实测半径放宽有效 Z 边界及底部平台交界余量（CBCT 放开至完整探测器高度），防止工件底部被截断。队列结束后原子写出 <code>batch_recon_summary.json</code>。</li>
+<li><b>逐项执行流程</b>：对每个勾选的扫描依次执行：① 读取元数据或该行保存的手动几何/RAW 参数并完成暗/亮场归一化 → ② 若启用自动 COR 或自动 ROI，则生成四角度正交重叠总览（0°+180° / 90°+270°） → ③ 勾选自动 COR 时强制以 <b>1× 全分辨率 + 亚像素抛物线拟合</b> 标定 COR，取消勾选时直接使用该行手动 COR → ④ 勾选自动 ROI 时按最终 COR 重新对齐四角度包络提取外轮廓（X/Y 外扩 +5%，Z 按设定外扩并加大底部余量），取消勾选时直接使用该行手动 ROI → ⑤ 刷新右侧「单层预览」画布并按安全续传策略全量分块导出 → ⑥ 自动清空投影缓存后进入下一项。</li>
+<li><b>容错与恢复</b>：某项数据加载或 COR 标定失败时默认记录原因并继续执行后续项（如需强制继续可勾选「COR 标定失败时回退使用文件头初始 COR」）。队列结束后支持一键「重试失败项」，也可随时点击底部「停止」安全中断，下次续传自动跳过已完成且条带校验完好的切片块。</li>
+</ul>
 
 <h2><a name="sec-troubleshooting"></a>23. 故障排除</h2>
 <table border="1" cellspacing="0" cellpadding="6" width="100%">
@@ -872,7 +892,7 @@ CTStudio 涵盖工业 DR/CT 采集、二维图像分析、批量处理以及<b>�
 <table border="1" cellspacing="0" cellpadding="5" width="100%">
 <tr bgcolor="@TABLE_HEAD@"><th width="18%">术语</th><th>说明</th></tr>
 <tr><td>DR</td><td>Digital Radiography，数字射线投影成像。</td></tr>
-<tr><td>CT</td><td>Computed Tomography，计算机断层扫描；本软件采集并导出投影，重建由外部软件完成。</td></tr>
+<tr><td>CT</td><td>Computed Tomography，计算机断层扫描；本软件支持采集导出投影及内置二维切片重建（CBCT / 螺旋），3D 体渲染由外部软件完成。</td></tr>
 <tr><td>AEOS</td><td>Automatic Exposure Optimization，自动 / 半自动曝光寻优。</td></tr>
 <tr><td>ROI</td><td>Region of Interest，感兴趣区域。</td></tr>
 <tr><td>BPM</td><td>Bad Pixel Map，坏点图。</td></tr>
@@ -902,7 +922,7 @@ CTStudio 涵盖工业 DR/CT 采集、二维图像分析、批量处理以及<b>�
 <li>录制：<code>Frames.jsonl</code> 记录逐帧文件名与序号。</li>
 <li>VG 配置：<code>VG_Reconstruction.json</code> 与 <code>Projections/</code>。</li>
 <li>配方与运行索引数据库：<code>&lt;projectRoot&gt;/ctstudio.db</code>（SQLite WAL）；单次自包含运行目录：<code>&lt;projectRoot&gt;/runs/&lt;runId&gt;/</code>。</li>
-<li>诊断包：脱敏 ZIP（含 <code>system-info.json</code>、<code>settings-snapshot.json</code>、<code>runtime-state.json</code>、<code>storage-health.json</code>、<code>plugins-inventory.json</code>、<code>gpu-cuda-info.json</code>、<code>batch-summary.json</code>、<code>alarms-and-audit.json</code>、<code>logs/*</code>、<code>crashes/*</code>），不含原始图像与凭据。</li>
+<li>诊断包：脱敏 ZIP（含 <code>system-info.json</code>、<code>settings-snapshot.json</code>、<code>runtime-state.json</code>、<code>storage-health.json</code>、<code>plugins-inventory.json</code>、<code>gpu-cuda-info.json</code>、<code>batch-summary.json</code>、<code>recon-engine-info.json</code>、<code>alarms-and-audit.json</code>、<code>logs/*</code>、<code>crashes/*</code>），不含原始图像与凭据。</li>
 <li>命令行：<code>CTStudio.exe [--lang zh_CN] [--no-restore] [--software-render] [--hardware-config file] [images...]</code>。</li>
 </ul>
 <h2><a name="sec-appendix-d"></a>附录 D　文档与版本说明</h2>

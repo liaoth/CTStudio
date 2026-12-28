@@ -1,7 +1,8 @@
 #pragma once
 
-#include "processing/helical/HelicalDatasetIO.h"
-#include "processing/helical/HelicalTypes.h"
+#include "processing/recon/ReconBatchQueue.h"
+#include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconTypes.h"
 #include "ui/dialogs/BatchStudio.h"
 #include "ui/dialogs/HelicalReconPreviewWidgets.h"
 
@@ -9,6 +10,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QProgressBar>
@@ -16,6 +18,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QTableWidget>
 
 #include <atomic>
 #include <memory>
@@ -34,29 +37,51 @@ public:
 
     void setTaskHooks(BatchTaskHooks hooks) { hooks_ = std::move(hooks); }
     void loadDirectory(const QString &dirPath);
+    void setModality(recon::ReconModality modality);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
-    // Parameter tabs & synchronization (HelicalReconStudioParams.cpp)
+    // Parameter tabs & synchronization (HelicalReconStudioParams.cpp + ReconStudioCbctParams.cpp + ReconStudioArtifactsTab.cpp)
     void buildParameterTabs();
-    helical::HelicalGeometryParams readParamsFromUi() const;
-    void applyParamsToUi(const helical::HelicalGeometryParams &p);
-    helical::HelicalRoiBox readRoiFromUi() const;
-    void applyRoiToUi(const helical::HelicalRoiBox &roi);
-    helical::HelicalExportOptions readExportOptsFromUi() const;
-    helical::HardwareProfile readHardwareProfile() const;
-    helical::HardwareOverrides readHardwareOverrides() const;
+    QWidget *buildModalityBar();
+    void buildCbctGeometrySection(QFormLayout *fGeom);
+    void buildFanClGeometrySections(QFormLayout *fGeom);
+    void buildDarkFieldSection(QFormLayout *fCor);
+    void buildArtifactsTab();
+    void readFanClGeometryFromUi(recon::ReconGeometry *g) const;
+    void applyFanClGeometryToUi(const recon::ReconGeometry &g);
+    void readArtifactsFromUi(recon::ArtifactPipelineOptions *art) const;
+    void applyArtifactsToUi(const recon::ArtifactPipelineOptions &art);
+    void updateModalityControlStates();
+    void updateDarkModeControlStates();
+    void updateArtifactControlStates();
+    void onBrowseDarkFile();
+    void onBrowseAnglesCsv();
+    void onBrowseSinogramFile();
+    void onBrowseModularPosesCsv();
+    void onRunAutoBhc();
+
+    recon::ReconGeometry readGeometryFromUi() const;
+    void applyGeometryToUi(const recon::ReconGeometry &g);
+    recon::ReconRoiBox readRoiFromUi() const;
+    void applyRoiToUi(const recon::ReconRoiBox &roi);
+    recon::ReconExportOptions readExportOptsFromUi() const;
+    recon::ReconModality readModalityFromUi() const;
+    recon::ReconBackendKind readBackendFromUi() const;
+    recon::HardwareProfile readHardwareProfile() const;
+    recon::HardwareOverrides readHardwareOverrides() const;
     void refreshScheduleSummary();
+    void updateRawSizeValidation();
     void updateAirModeControlStates();
     void syncRoiToCanvases();
     void syncPreviewZUi(double zMm);
 
-    // Core UI & async workflows (HelicalReconStudio.cpp)
+    // Core UI & async workflows (HelicalReconStudio.cpp + HelicalReconStudioActions.cpp)
     void buildWorkspaceAndFooter();
     void setBusyState(bool busy, const QString &badgeText);
-    void updateStatusTelemetry(const helical::ReconProgress &prog);
+    void updateStatusTelemetry(const recon::ReconProgress &prog);
     void onBrowseInputDir();
     void onBrowseOutputDir();
     void onBrowseAirFile();
@@ -70,9 +95,32 @@ private:
     void showCorCandidateInCanvas(int index, bool preserveZoom);
     void setCorStripExpanded(bool expanded);
 
-    // Header & left tabs
+    // Automated multi-scan batch queue tab (ReconStudioBatchQueue.cpp)
+    void buildBatchQueueTab();
+    void addScanDirectoriesToBatchQueue(const QStringList &dirs);
+    void refreshBatchQueueTable();
+    void updateBatchQueueRow(int row);
+    void updateBatchQueueControls();
+    void onBatchAddScanDir();
+    void onBatchScanParentDir();
+    void onBatchBrowseOutputRoot();
+    void onBatchMoveUp();
+    void onBatchMoveDown();
+    void onBatchRemoveSelected();
+    void onBatchClearAll();
+    void onBatchOpenSelectedOutput();
+    void onBatchLoadSelectedInStudio();
+    void loadBatchItemForEditing(int row);
+    void onBatchSaveConfigToRow();
+    void onBatchApplyGeometryToAll();
+    void startBatchQueueExecution(bool retryFailedOnly);
+
+    // Header, modality switcher & left tabs
     QLabel *statusLed_ = nullptr;
     QLabel *statusBadge_ = nullptr;
+    QComboBox *modalityCombo_ = nullptr;
+    QComboBox *backendCombo_ = nullptr;
+    QLabel *modalityNoticeLabel_ = nullptr;
     QTabWidget *paramTabs_ = nullptr;
 
     // Tab 1: Data & Geometry
@@ -82,21 +130,58 @@ private:
     QDoubleSpinBox *sddSpin_ = nullptr;
     QDoubleSpinBox *pixelSizeSpin_ = nullptr;
     QDoubleSpinBox *voxelSizeSpin_ = nullptr;
-    QDoubleSpinBox *pitchSpin_ = nullptr;
-    QDoubleSpinBox *turnsSpin_ = nullptr;
-    QSpinBox *projsPerTurnSpin_ = nullptr;
     QSpinBox *totalFramesSpin_ = nullptr;
     QSpinBox *detRowsSpin_ = nullptr;
     QSpinBox *detColsSpin_ = nullptr;
     QComboBox *rotDirCombo_ = nullptr;
-    QComboBox *helicalDirCombo_ = nullptr;
     QCheckBox *vFlipCheck_ = nullptr;
+    QSpinBox *rawHeaderBytesSpin_ = nullptr;
+    QComboBox *rawPixelTypeCombo_ = nullptr;
+    QCheckBox *rawBigEndianCheck_ = nullptr;
+    QCheckBox *rawForceBinaryCheck_ = nullptr;
+    QLabel *rawSizeValidationLabel_ = nullptr;
+
+    // Modality-specific geometry containers
+    QWidget *helicalGeomPanel_ = nullptr;
+    QDoubleSpinBox *pitchSpin_ = nullptr;
+    QDoubleSpinBox *turnsSpin_ = nullptr;
+    QSpinBox *projsPerTurnSpin_ = nullptr;
+    QComboBox *helicalDirCombo_ = nullptr;
     QSpinBox *rebinRowsSpin_ = nullptr;
     QDoubleSpinBox *tdSmoothSpin_ = nullptr;
-    QSpinBox *rawHeaderBytesSpin_ = nullptr;
-    QCheckBox *rawBigEndianCheck_ = nullptr;
 
-    // Tab 2: Air & COR
+    QWidget *cbctGeomPanel_ = nullptr;
+    QDoubleSpinBox *vCenterSpin_ = nullptr;
+    QDoubleSpinBox *detTiltSpin_ = nullptr;
+    QDoubleSpinBox *startAngleSpin_ = nullptr;
+    QDoubleSpinBox *angularSpanSpin_ = nullptr;
+    QLineEdit *anglesCsvEdit_ = nullptr;
+    QPushButton *anglesCsvBrowseBtn_ = nullptr;
+    QComboBox *shortScanCombo_ = nullptr;
+    QCheckBox *offsetScanCheck_ = nullptr;
+    QComboBox *filterKernelCombo_ = nullptr;
+    QComboBox *projectorModelCombo_ = nullptr;
+
+    QWidget *fanGeomPanel_ = nullptr;
+    QComboBox *fanDetectorTypeCombo_ = nullptr;
+    QComboBox *fanInputLayoutCombo_ = nullptr;
+    QPushButton *fanOpenSinogramBtn_ = nullptr;
+
+    QWidget *clGeomPanel_ = nullptr;
+    QComboBox *clTrajectoryCombo_ = nullptr;
+    QDoubleSpinBox *clTiltSpin_ = nullptr;
+    QComboBox *clAlgorithmCombo_ = nullptr;
+    QSpinBox *clIterationsSpin_ = nullptr;
+    QDoubleSpinBox *clTvSpin_ = nullptr;
+    QLineEdit *clPosesCsvEdit_ = nullptr;
+    QPushButton *clPosesCsvBrowseBtn_ = nullptr;
+
+    // Tab 2: Dark / Air / COR
+    QComboBox *darkModeCombo_ = nullptr;
+    QLineEdit *darkFileEdit_ = nullptr;
+    QPushButton *darkBrowseBtn_ = nullptr;
+    QDoubleSpinBox *darkFixedSpin_ = nullptr;
+
     QComboBox *airModeCombo_ = nullptr;
     QSpinBox *airStartSpin_ = nullptr;
     QSpinBox *airEndSpin_ = nullptr;
@@ -116,7 +201,39 @@ private:
     QComboBox *corBinCombo_ = nullptr;
     QLabel *corResultLabel_ = nullptr;
 
-    // Tab 3: ROI & Export
+    // Tab 3: Artifact Correction (RAR / BHC / MAR reserved)
+    QCheckBox *ringEnableCheck_ = nullptr;
+    QComboBox *ringMethodCombo_ = nullptr;
+    QDoubleSpinBox *ringStrengthSpin_ = nullptr;
+    QSpinBox *ringRadiusSpin_ = nullptr;
+
+    QCheckBox *bhcEnableCheck_ = nullptr;
+    QComboBox *bhcMethodCombo_ = nullptr;
+    QComboBox *bhcPresetCombo_ = nullptr;
+    QSlider *bhcStrengthSlider_ = nullptr;
+    QDoubleSpinBox *bhcStrengthSpin_ = nullptr;
+    QPushButton *bhcAutoEstimateBtn_ = nullptr;
+    QLabel *bhcHintLabel_ = nullptr;
+    QWidget *bhcDualPanel_ = nullptr;
+    QCheckBox *bhcDualAutoThreshCheck_ = nullptr;
+    QDoubleSpinBox *bhcDualThreshSpin_ = nullptr;
+    QSpinBox *bhcDualIterSpin_ = nullptr;
+    QPushButton *bhcAdvancedToggleBtn_ = nullptr;
+    QWidget *bhcAdvancedPanel_ = nullptr;
+    QDoubleSpinBox *bhcC0Spin_ = nullptr;
+    QDoubleSpinBox *bhcC1Spin_ = nullptr;
+    QDoubleSpinBox *bhcC2Spin_ = nullptr;
+
+    QCheckBox *marEnableCheck_ = nullptr;
+    QComboBox *marMethodCombo_ = nullptr;
+    QCheckBox *marAutoThreshCheck_ = nullptr;
+    QDoubleSpinBox *marThresholdSpin_ = nullptr;
+    QSlider *marStrengthSlider_ = nullptr;
+    QDoubleSpinBox *marStrengthSpin_ = nullptr;
+    QSpinBox *marDilationSpin_ = nullptr;
+    QLabel *artifactNoticeLabel_ = nullptr;
+
+    // Tab 4: ROI & Export
     QDoubleSpinBox *xMinSpin_ = nullptr;
     QDoubleSpinBox *xMaxSpin_ = nullptr;
     QDoubleSpinBox *yMinSpin_ = nullptr;
@@ -136,7 +253,7 @@ private:
     QCheckBox *skipExistingCheck_ = nullptr;
     QCheckBox *writeMetaCheck_ = nullptr;
 
-    // Tab 4: Hardware Scheduling
+    // Tab 5: Hardware Scheduling
     QLabel *hwDetectedLabel_ = nullptr;
     QComboBox *hwProfileCombo_ = nullptr;
     QCheckBox *overrideSlabCheck_ = nullptr;
@@ -161,6 +278,37 @@ private:
     CorCandidateStripWidget *corStrip_ = nullptr;
     bool corStripExpanded_ = true;
 
+    // Batch Queue tab controls
+    QTableWidget *batchQueueTable_ = nullptr;
+    QPushButton *batchAddDirBtn_ = nullptr;
+    QPushButton *batchScanParentBtn_ = nullptr;
+    QPushButton *batchMoveUpBtn_ = nullptr;
+    QPushButton *batchMoveDownBtn_ = nullptr;
+    QPushButton *batchRemoveBtn_ = nullptr;
+    QPushButton *batchClearBtn_ = nullptr;
+    QComboBox *batchOutputModeCombo_ = nullptr;
+    QLineEdit *batchOutputRootEdit_ = nullptr;
+    QPushButton *batchOutputRootBrowseBtn_ = nullptr;
+    QDoubleSpinBox *batchExpandZSpin_ = nullptr;
+    QCheckBox *batchFallbackCorCheck_ = nullptr;
+    QPushButton *batchStartBtn_ = nullptr;
+    QPushButton *batchRetryFailedBtn_ = nullptr;
+    QPushButton *batchOpenOutBtn_ = nullptr;
+    QPushButton *batchLoadSelectedBtn_ = nullptr;
+    QPushButton *batchSaveEditingBtn_ = nullptr;
+    QPushButton *batchApplyParamsAllBtn_ = nullptr;
+    QLabel *batchEditingLabel_ = nullptr;
+    QLabel *batchSummaryLabel_ = nullptr;
+    std::vector<recon::BatchQueueItem> batchQueueItems_;
+    recon::BatchQueueOutputMode lastBatchOutMode_ = recon::BatchQueueOutputMode::UnifiedRoot;
+    QString lastBatchOutRoot_;
+    bool syncingBatchTable_ = false;
+    int editingBatchRow_ = -1;
+    bool keepUiParamsOnNextLoad_ = false;
+    bool pendingBatchEditApply_ = false;
+    double editingLoadedCorPx_ = 0.0;
+    recon::ReconRoiBox editingLoadedRoi_;
+
     // Footer actions & progress
     QPushButton *loadBtn_ = nullptr;
     QPushButton *autoCorBtn_ = nullptr;
@@ -172,18 +320,22 @@ private:
     QLabel *telemetryLabel_ = nullptr;
 
     // Runtime state
-    helical::HardwareCaps hwCaps_;
-    helical::DatasetScanInfo scanInfo_;
-    helical::AirFieldCache airCache_;
-    helical::OrthogonalScoutResult lastScouts_;
-    std::vector<helical::CorCandidate> lastCorCandidates_;
+    recon::HardwareCaps hwCaps_;
+    recon::ReconDatasetInfo scanInfo_;
+    QString scanInputRootDir_;
+    recon::DarkFlatCache darkFlatCache_;
+    std::vector<double> loadedAnglesDeg_;
+    std::vector<recon::ModularViewPose> loadedModularPoses_;
+    recon::OrthogonalScoutResult lastScouts_;
+    std::vector<recon::CorCandidate> lastCorCandidates_;
     double lastCorZMm_ = 0.0;
-    helical::ReconSliceResult lastSlice_;
+    recon::ReconSliceResult lastSlice_;
     QString lastPreviewTempPath_;
 
     BatchTaskHooks hooks_;
     int activeShellTaskId_ = 0;
     std::shared_ptr<std::atomic<bool>> cancelFlag_;
+    std::shared_ptr<std::atomic<bool>> dialogAlive_ = std::make_shared<std::atomic<bool>>(true);
     bool busy_ = false;
     bool syncingUi_ = false;
 };

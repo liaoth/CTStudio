@@ -621,6 +621,574 @@ TEST(HelicalReconTest, BatchResumeRejectsParameterMismatchAndCorruptSlices) {
     EXPECT_TRUE(noMeta.errorText.contains(QStringLiteral("recon_metadata.json"), Qt::CaseInsensitive));
 }
 
+TEST(HelicalReconTest, OfflineOverwriteCancelWriteFailureNoMetadataAndSwapLedger) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dataDirPath = tmp.filePath(QStringLiteral("raw_hel_ledger"));
+    const QString outDirD = tmp.filePath(QStringLiteral("out_D"));
+    const QString outDirBRef = tmp.filePath(QStringLiteral("out_B_ref"));
+    const QString outDirWF = tmp.filePath(QStringLiteral("out_wf"));
+    const QString outDirNoMeta = tmp.filePath(QStringLiteral("out_nometa"));
+    ASSERT_TRUE(QDir().mkpath(dataDirPath));
+
+    auto readAll = [](const QString &p) -> QByteArray {
+        QFile f(p);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+    };
+    auto slicePath = [](const QString &dir, int idx) {
+        return QDir(dir).filePath(QStringLiteral("slice_%1.tiff").arg(idx, 5, 10, QLatin1Char('0')));
+    };
+
+    // Dataset A (objectVal=10000) vs Dataset B (same filenames, objectVal=15000 -> ~0.5x attenuation)
+    const DatasetScanInfo infoA = createSyntheticRawHelicalDataset(QDir(dataDirPath), 24, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+    ASSERT_TRUE(infoA.valid);
+
+    HelicalGeometryParams params = infoA.detectedParams;
+    const HelicalRoiBox roi = infoA.suggestedRoi; // 4 slices
+    std::vector<float> air(static_cast<std::size_t>(params.detRows) * params.detCols, 20000.0f);
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2; // 2 slabs x 2 slices
+
+    HelicalExportOptions expA;
+    expA.outputDir = outDirD;
+    expA.bitDepth = OutputBitDepth::UInt16;
+    expA.autoEstimateWindow = false;
+    expA.floatMin = 0.0f;
+    expA.floatMax = 0.05f;
+    expA.skipExistingSlabs = true;
+    expA.writeMetadataJson = true;
+
+    // 1) Complete A in D
+    const auto resA = reconstructVolumeBatch(infoA, params, roi, air, expA, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resA.ok) << resA.errorText.toStdString();
+    ASSERT_EQ(resA.slicesWritten, 4);
+    const QByteArray sliceA2 = readAll(slicePath(outDirD, 2));
+    ASSERT_FALSE(sliceA2.isEmpty());
+
+    // Overwrite same filenames with B and build clean B reference
+    const DatasetScanInfo infoB = createSyntheticRawHelicalDataset(QDir(dataDirPath), 24, 32, 32, 32, 1.0, 15000.0f, 20000.0f);
+    ASSERT_TRUE(infoB.valid);
+    HelicalExportOptions expBRef = expA;
+    expBRef.outputDir = outDirBRef;
+    expBRef.skipExistingSlabs = false;
+    const auto resBRef = reconstructVolumeBatch(infoB, params, roi, air, expBRef, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resBRef.ok) << resBRef.errorText.toStdString();
+    std::vector<QByteArray> refB(4);
+    for (int z = 0; z < 4; ++z) {
+        refB[static_cast<std::size_t>(z)] = readAll(slicePath(outDirBRef, z));
+        ASSERT_FALSE(refB[static_cast<std::size_t>(z)].isEmpty());
+    }
+    ASSERT_NE(refB[2], sliceA2);
+
+    // 2) Overwrite B into D with skipExistingSlabs=false, cancel at completedSlabs==1 -> resume MUST NOT skip old A slab 1!
+    HelicalExportOptions expBOver = expA;
+    expBOver.skipExistingSlabs = false;
+    std::atomic<bool> cancelAt1{false};
+    const auto resCancel = reconstructVolumeBatch(
+        infoB, params, roi, air, expBOver, HardwareProfile::CpuOnly, ov, &cancelAt1,
+        [&](const ReconProgress &pr) {
+            if (pr.completedSlabs >= 1) cancelAt1.store(true);
+        });
+    EXPECT_FALSE(resCancel.ok);
+    EXPECT_TRUE(resCancel.canceled);
+    EXPECT_EQ(resCancel.slicesWritten, 2);
+    EXPECT_EQ(readAll(slicePath(outDirD, 2)), sliceA2);
+
+    HelicalExportOptions expBRes = expA;
+    expBRes.skipExistingSlabs = true;
+    const auto resRes = reconstructVolumeBatch(infoB, params, roi, air, expBRes, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resRes.ok) << resRes.errorText.toStdString();
+    EXPECT_EQ(resRes.slicesSkipped, 2);
+    EXPECT_EQ(resRes.slicesWritten, 2);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outDirD, z)), refB[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 3) Same-size slice swap on committed slice_00000.tiff -> ledger SHA-256 catches it and recomputes slab 0!
+    {
+        QFile f(slicePath(outDirD, 0));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(sliceA2), sliceA2.size());
+    }
+    const auto resSwap = reconstructVolumeBatch(infoB, params, roi, air, expBRes, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resSwap.ok) << resSwap.errorText.toStdString();
+    EXPECT_EQ(resSwap.slicesSkipped, 2);
+    EXPECT_EQ(resSwap.slicesWritten, 2);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outDirD, z)), refB[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 4) Write failure on slab 1 -> slab 1 uncommitted; fixing dir & resuming completes accurately!
+    ASSERT_TRUE(QDir().mkpath(outDirWF));
+    const QString blocker = slicePath(outDirWF, 3);
+    ASSERT_TRUE(QDir().mkpath(blocker));
+    HelicalExportOptions expWF = expBOver;
+    expWF.outputDir = outDirWF;
+    const auto resWF = reconstructVolumeBatch(infoB, params, roi, air, expWF, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resWF.ok);
+    ASSERT_TRUE(QDir(blocker).removeRecursively());
+    HelicalExportOptions expWFRes = expWF;
+    expWFRes.skipExistingSlabs = true;
+    const auto resWFRes = reconstructVolumeBatch(infoB, params, roi, air, expWFRes, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resWFRes.ok) << resWFRes.errorText.toStdString();
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outDirWF, z)), refB[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 5) Overwrite with writeMetadataJson=false removes stale recon_metadata.json so later resume rejects cleanly
+    HelicalExportOptions expNM = expBRef;
+    expNM.outputDir = outDirNoMeta;
+    ASSERT_TRUE(reconstructVolumeBatch(infoB, params, roi, air, expNM, HardwareProfile::CpuOnly, ov).ok);
+    const QString nmMetaPath = QDir(outDirNoMeta).filePath(QStringLiteral("recon_metadata.json"));
+    ASSERT_TRUE(QFileInfo::exists(nmMetaPath));
+    HelicalExportOptions expNMOver = expNM;
+    expNMOver.skipExistingSlabs = false;
+    expNMOver.writeMetadataJson = false;
+    ASSERT_TRUE(reconstructVolumeBatch(infoB, params, roi, air, expNMOver, HardwareProfile::CpuOnly, ov).ok);
+    EXPECT_FALSE(QFileInfo::exists(nmMetaPath));
+    HelicalExportOptions expNMRes = expNM;
+    expNMRes.skipExistingSlabs = true;
+    const auto resNMReject = reconstructVolumeBatch(infoB, params, roi, air, expNMRes, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resNMReject.ok);
+    EXPECT_TRUE(resNMReject.errorText.contains(QStringLiteral("Resume rejected")));
+}
+
+TEST(HelicalReconTest, OfflineMidRunInputOverwriteAndAutoWindowTamperGuards) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dataDirPath = tmp.filePath(QStringLiteral("raw_hel_mid"));
+    const QString outARef = tmp.filePath(QStringLiteral("out_a_ref"));
+    const QString outMid = tmp.filePath(QStringLiteral("out_mid"));
+    const QString outCtrl = tmp.filePath(QStringLiteral("out_ctrl"));
+    const QString outAuto = tmp.filePath(QStringLiteral("out_auto"));
+    ASSERT_TRUE(QDir().mkpath(dataDirPath));
+
+    auto readAll = [](const QString &p) -> QByteArray {
+        QFile f(p);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+    };
+    auto slicePath = [](const QString &dir, int idx) {
+        return QDir(dir).filePath(QStringLiteral("slice_%1.tiff").arg(idx, 5, 10, QLatin1Char('0')));
+    };
+
+    // 48 frames (2 turns x 24 projs/turn), 4 slices, slabNz=2 so slab 1 requires later frames not loaded by slab 0
+    const DatasetScanInfo infoA = createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+    ASSERT_TRUE(infoA.valid);
+    HelicalGeometryParams params = infoA.detectedParams;
+    const HelicalRoiBox roi = infoA.suggestedRoi;
+    std::vector<float> air(static_cast<std::size_t>(params.detRows) * params.detCols, 20000.0f);
+
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2;
+
+    HelicalExportOptions expBase;
+    expBase.bitDepth = OutputBitDepth::UInt16;
+    expBase.autoEstimateWindow = false;
+    expBase.floatMin = 0.0f;
+    expBase.floatMax = 0.05f;
+    expBase.skipExistingSlabs = false;
+    expBase.writeMetadataJson = true;
+
+    HelicalExportOptions expARef = expBase;
+    expARef.outputDir = outARef;
+    ASSERT_TRUE(reconstructVolumeBatch(infoA, params, roi, air, expARef, HardwareProfile::CpuOnly, ov).ok);
+    std::vector<QByteArray> refA(4);
+    for (int z = 0; z < 4; ++z) refA[static_cast<std::size_t>(z)] = readAll(slicePath(outARef, z));
+
+    // 1) P1 Helical: overwrite projections with B at completedSlabs == 1 (no cancel) ->
+    //    either slab 1 detects B on disk & aborts uncommitted (then restoring A + resume gives 4/4 == A),
+    //    or if RAM cache held verified A snapshot, output is still 4/4 pure A (zero B mixing!).
+    HelicalExportOptions expMid = expBase;
+    expMid.outputDir = outMid;
+    bool overwrote = false;
+    const auto resMid = reconstructVolumeBatch(
+        infoA, params, roi, air, expMid, HardwareProfile::CpuOnly, ov, nullptr,
+        [&](const ReconProgress &pr) {
+            if (!overwrote && pr.completedSlabs >= 1) {
+                overwrote = true;
+                createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 15000.0f, 20000.0f);
+            }
+        });
+    ASSERT_TRUE(overwrote);
+    // Restore A on disk and resume
+    const DatasetScanInfo infoARestored =
+        createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+    ASSERT_TRUE(infoARestored.valid);
+    if (!resMid.ok) {
+        EXPECT_TRUE(resMid.errorText.contains(QStringLiteral("Input projection changed")));
+        EXPECT_EQ(resMid.slicesWritten, 2);
+        HelicalExportOptions expMidRes = expMid;
+        expMidRes.skipExistingSlabs = true;
+        const auto resRes = reconstructVolumeBatch(infoARestored, params, roi, air, expMidRes, HardwareProfile::CpuOnly, ov);
+        ASSERT_TRUE(resRes.ok) << resRes.errorText.toStdString();
+        EXPECT_EQ(resRes.slicesSkipped, 2);
+        EXPECT_EQ(resRes.slicesWritten, 2);
+    }
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outMid, z)), refA[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // Control group: rewriting identical A at completedSlabs == 1 succeeds with 4/4 == refA!
+    HelicalExportOptions expCtrl = expBase;
+    expCtrl.outputDir = outCtrl;
+    bool rewroteA = false;
+    const auto resCtrl = reconstructVolumeBatch(
+        infoARestored, params, roi, air, expCtrl, HardwareProfile::CpuOnly, ov, nullptr,
+        [&](const ReconProgress &pr) {
+            if (!rewroteA && pr.completedSlabs >= 1) {
+                rewroteA = true;
+                createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+            }
+        });
+    ASSERT_TRUE(rewroteA);
+    ASSERT_TRUE(resCtrl.ok) << resCtrl.errorText.toStdString();
+    EXPECT_EQ(resCtrl.slicesWritten, 4);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outCtrl, z)), refA[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 2) P2 Helical: autoEstimateWindow=true -> tamper floatMax x2 & delete slice_00003.tiff ->
+    //    MUST reject resume & preserve files; restoring unchanged JSON resumes cleanly (4/4 == autoRef)!
+    HelicalExportOptions expAuto = expBase;
+    expAuto.outputDir = outAuto;
+    expAuto.autoEstimateWindow = true;
+    expAuto.skipExistingSlabs = true;
+    const auto resAutoBase = reconstructVolumeBatch(infoARestored, params, roi, air, expAuto, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resAutoBase.ok) << resAutoBase.errorText.toStdString();
+    std::vector<QByteArray> autoRef(4);
+    for (int z = 0; z < 4; ++z) autoRef[static_cast<std::size_t>(z)] = readAll(slicePath(outAuto, z));
+
+    const QString autoMetaPath = QDir(outAuto).filePath(QStringLiteral("recon_metadata.json"));
+    const QJsonObject origAutoObj = QJsonDocument::fromJson(readAll(autoMetaPath)).object();
+    ASSERT_GT(origAutoObj.value(QStringLiteral("floatMax")).toDouble(0.0), 0.0);
+
+    QJsonObject tamperedObj = origAutoObj;
+    tamperedObj.insert(QStringLiteral("floatMax"), origAutoObj.value(QStringLiteral("floatMax")).toDouble() * 2.0);
+    {
+        QFile f(autoMetaPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(QJsonDocument(tamperedObj).toJson(QJsonDocument::Indented));
+    }
+    const QByteArray tamperedBytes = readAll(autoMetaPath);
+    ASSERT_TRUE(QFile::remove(slicePath(outAuto, 3)));
+
+    const auto resAutoTamper = reconstructVolumeBatch(infoARestored, params, roi, air, expAuto, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resAutoTamper.ok);
+    EXPECT_TRUE(resAutoTamper.errorText.contains(QStringLiteral("Resume rejected")));
+    EXPECT_EQ(readAll(autoMetaPath), tamperedBytes);
+    EXPECT_EQ(readAll(slicePath(outAuto, 0)), autoRef[0]);
+    EXPECT_FALSE(QFileInfo::exists(slicePath(outAuto, 3)));
+
+    // Control group: rewrite original JSON unchanged -> resumes cleanly & matches autoRef byte-for-byte!
+    {
+        QFile f(autoMetaPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(QJsonDocument(origAutoObj).toJson(QJsonDocument::Indented));
+    }
+    const auto resAutoCtrl = reconstructVolumeBatch(infoARestored, params, roi, air, expAuto, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resAutoCtrl.ok) << resAutoCtrl.errorText.toStdString();
+    EXPECT_EQ(resAutoCtrl.slicesSkipped, 2);
+    EXPECT_EQ(resAutoCtrl.slicesWritten, 2);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outAuto, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 3) P1 Helical auto-window overwrite exact repro: overwrite all frames with flat 20000.0f at first
+    //    "Auto-estimating" callback -> first run aborts before writing metadata (slicesWritten=0);
+    //    restoring A and resuming in the SAME dir must yield exact A floatMax and 4/4 == autoRef!
+    const float refAutoFMax = resAutoBase.usedFloatMax;
+    const QString outAutoMid = tmp.filePath(QStringLiteral("out_auto_mid"));
+    HelicalExportOptions expAutoMid = expAuto;
+    expAutoMid.outputDir = outAutoMid;
+    bool overwroteAtAuto = false;
+    const auto resAutoMidFail = reconstructVolumeBatch(
+        infoARestored, params, roi, air, expAutoMid, HardwareProfile::CpuOnly, ov, nullptr,
+        [&](const ReconProgress &pr) {
+            if (!overwroteAtAuto && pr.stageText.contains(QStringLiteral("Auto-estimating"))) {
+                overwroteAtAuto = true;
+                createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 20000.0f, 20000.0f);
+            }
+        });
+    ASSERT_TRUE(overwroteAtAuto);
+    EXPECT_FALSE(resAutoMidFail.ok);
+    EXPECT_TRUE(resAutoMidFail.errorText.contains(QStringLiteral("Input projection changed")));
+    EXPECT_EQ(resAutoMidFail.slicesWritten, 0);
+    EXPECT_FALSE(QFileInfo::exists(QDir(outAutoMid).filePath(QStringLiteral("recon_metadata.json"))));
+
+    const DatasetScanInfo infoARestored2 =
+        createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+    ASSERT_TRUE(infoARestored2.valid);
+    const auto resAutoMidResume =
+        reconstructVolumeBatch(infoARestored2, params, roi, air, expAutoMid, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resAutoMidResume.ok) << resAutoMidResume.errorText.toStdString();
+    EXPECT_EQ(resAutoMidResume.slicesSkipped, 0);
+    EXPECT_EQ(resAutoMidResume.slicesWritten, 4);
+    EXPECT_NEAR(resAutoMidResume.usedFloatMax, refAutoFMax, 1e-6f);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outAutoMid, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // Control group: rewriting identical A bytes at "Auto-estimating" succeeds directly with 4/4 == autoRef!
+    const QString outAutoCtrl2 = tmp.filePath(QStringLiteral("out_auto_ctrl2"));
+    HelicalExportOptions expAutoCtrl2 = expAuto;
+    expAutoCtrl2.outputDir = outAutoCtrl2;
+    bool rewroteAtAuto = false;
+    const auto resAutoCtrl2 = reconstructVolumeBatch(
+        infoARestored2, params, roi, air, expAutoCtrl2, HardwareProfile::CpuOnly, ov, nullptr,
+        [&](const ReconProgress &pr) {
+            if (!rewroteAtAuto && pr.stageText.contains(QStringLiteral("Auto-estimating"))) {
+                rewroteAtAuto = true;
+                createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+            }
+        });
+    ASSERT_TRUE(rewroteAtAuto);
+    ASSERT_TRUE(resAutoCtrl2.ok) << resAutoCtrl2.errorText.toStdString();
+    EXPECT_NEAR(resAutoCtrl2.usedFloatMax, refAutoFMax, 1e-6f);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outAutoCtrl2, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 4) Pre-existing empty-ledger recon_metadata.json with stale/wrong floatMax (valid seal, committedSlices={}) ->
+    //    must re-estimate window from verified A instead of trusting empty ledger!
+    const QString outEmptyLedger = tmp.filePath(QStringLiteral("out_empty_ledger"));
+    ASSERT_TRUE(QDir().mkpath(outEmptyLedger));
+    {
+        QJsonObject staleEmpty = origAutoObj;
+        staleEmpty.insert(QStringLiteral("floatMax"), 0.0001);
+        OfflineSlabLedger emptyLed;
+        emptyLed.runGeneration = generateOfflineRunGeneration();
+        writeOfflineSlabLedgerToJson(&staleEmpty, emptyLed);
+        ASSERT_TRUE(writeMetadataJsonAtomic(
+            QDir(outEmptyLedger).filePath(QStringLiteral("recon_metadata.json")), staleEmpty));
+    }
+    HelicalExportOptions expEmptyLed = expAuto;
+    expEmptyLed.outputDir = outEmptyLedger;
+    const auto resEmptyLed =
+        reconstructVolumeBatch(infoARestored2, params, roi, air, expEmptyLed, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resEmptyLed.ok) << resEmptyLed.errorText.toStdString();
+    EXPECT_NEAR(resEmptyLed.usedFloatMax, refAutoFMax, 1e-6f);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outEmptyLedger, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 5) Cross-version legacy Helical non-empty auto-window regressions (2-slice & 4-slice poisoned -> REJECT,
+    //    normal legacy auto-window -> SUCCEEDS 4/4, legacy fixed-window -> ZERO forced migration)
+    for (int legacyWritten : {2, 4}) {
+        const QString legDir = tmp.filePath(QStringLiteral("out_hel_legacy_poison_%1").arg(legacyWritten));
+        ASSERT_TRUE(QDir().mkpath(legDir));
+        HelicalExportOptions expWrong = expBase;
+        expWrong.outputDir = legDir;
+        expWrong.autoEstimateWindow = false;
+        expWrong.floatMin = 0.0f;
+        expWrong.floatMax = 0.0001f;
+        expWrong.skipExistingSlabs = false;
+        std::atomic<bool> cancelFlag{false};
+        const auto r = reconstructVolumeBatch(
+            infoARestored2, params, roi, air, expWrong, HardwareProfile::CpuOnly, ov, &cancelFlag,
+            [&](const ReconProgress &pr) {
+                if (legacyWritten == 2 && pr.completedSlabs >= 1) cancelFlag.store(true);
+            });
+        ASSERT_EQ(r.slicesWritten, legacyWritten);
+
+        QJsonObject legacyObj = origAutoObj;
+        legacyObj.insert(QStringLiteral("floatMin"), 0.0);
+        legacyObj.insert(QStringLiteral("floatMax"), 0.0001);
+        OfflineSlabLedger leg;
+        leg.runGeneration = generateOfflineRunGeneration();
+        leg.autoWindowVerificationVersion = 0; // legacy V1 seal
+        for (int z = 0; z < legacyWritten; ++z) {
+            CommittedSliceRecord rec;
+            ASSERT_TRUE(computeSliceFileRecord(slicePath(legDir, z), &rec));
+            leg.committedSlices[z] = rec;
+        }
+        writeOfflineSlabLedgerToJson(&legacyObj, leg);
+        const QString mp = QDir(legDir).filePath(QStringLiteral("recon_metadata.json"));
+        ASSERT_TRUE(writeMetadataJsonAtomic(mp, legacyObj));
+
+        const QByteArray metaBefore = readAll(mp);
+        const QByteArray s0Before = readAll(slicePath(legDir, 0));
+        HelicalExportOptions expLeg = expAuto;
+        expLeg.outputDir = legDir;
+        const auto resLegRej =
+            reconstructVolumeBatch(infoARestored2, params, roi, air, expLeg, HardwareProfile::CpuOnly, ov);
+        EXPECT_FALSE(resLegRej.ok) << "legacyWritten=" << legacyWritten;
+        EXPECT_TRUE(resLegRej.errorText.contains(QStringLiteral("Resume rejected")));
+        EXPECT_EQ(readAll(mp), metaBefore);
+        EXPECT_EQ(readAll(slicePath(legDir, 0)), s0Before);
+    }
+
+    // Normal legacy 2-slice Helical auto-window (true A window, V1 seal) -> resumes cleanly & matches autoRef 4/4!
+    {
+        const QString normDir = tmp.filePath(QStringLiteral("out_hel_legacy_normal_auto"));
+        ASSERT_TRUE(QDir().mkpath(normDir));
+        for (int z = 0; z < 2; ++z) {
+            QFile f(slicePath(normDir, z));
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            ASSERT_EQ(f.write(autoRef[static_cast<std::size_t>(z)]), autoRef[static_cast<std::size_t>(z)].size());
+        }
+        QJsonObject normObj = origAutoObj;
+        OfflineSlabLedger leg;
+        leg.runGeneration = generateOfflineRunGeneration();
+        leg.autoWindowVerificationVersion = 0;
+        for (int z = 0; z < 2; ++z) {
+            CommittedSliceRecord rec;
+            ASSERT_TRUE(computeSliceFileRecord(slicePath(normDir, z), &rec));
+            leg.committedSlices[z] = rec;
+        }
+        writeOfflineSlabLedgerToJson(&normObj, leg);
+        ASSERT_TRUE(writeMetadataJsonAtomic(QDir(normDir).filePath(QStringLiteral("recon_metadata.json")), normObj));
+
+        HelicalExportOptions expNorm = expAuto;
+        expNorm.outputDir = normDir;
+        const auto resNorm =
+            reconstructVolumeBatch(infoARestored2, params, roi, air, expNorm, HardwareProfile::CpuOnly, ov);
+        ASSERT_TRUE(resNorm.ok) << resNorm.errorText.toStdString();
+        EXPECT_EQ(resNorm.slicesSkipped, 2);
+        EXPECT_EQ(resNorm.slicesWritten, 2);
+        EXPECT_NEAR(resNorm.usedFloatMax, refAutoFMax, 1e-6f);
+        for (int z = 0; z < 4; ++z) {
+            EXPECT_EQ(readAll(slicePath(normDir, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+        }
+    }
+
+    // Legacy fixed-window Helical directory (V1 seal) -> zero forced migration!
+    {
+        const QString fixDir = tmp.filePath(QStringLiteral("out_hel_legacy_fixed"));
+        HelicalExportOptions expFix = expBase;
+        expFix.outputDir = fixDir;
+        expFix.skipExistingSlabs = true;
+        ASSERT_TRUE(reconstructVolumeBatch(infoARestored2, params, roi, air, expFix, HardwareProfile::CpuOnly, ov).ok);
+        const QJsonObject fixMeta = QJsonDocument::fromJson(readAll(QDir(fixDir).filePath(QStringLiteral("recon_metadata.json")))).object();
+        EXPECT_FALSE(fixMeta.contains(QStringLiteral("autoWindowVerificationVersion")));
+        ASSERT_TRUE(QFile::remove(slicePath(fixDir, 3)));
+        const auto resFix =
+            reconstructVolumeBatch(infoARestored2, params, roi, air, expFix, HardwareProfile::CpuOnly, ov);
+        ASSERT_TRUE(resFix.ok) << resFix.errorText.toStdString();
+        EXPECT_EQ(resFix.slicesSkipped, 2);
+        EXPECT_EQ(resFix.slicesWritten, 2);
+        for (int z = 0; z < 4; ++z) {
+            EXPECT_EQ(readAll(slicePath(fixDir, z)), refA[static_cast<std::size_t>(z)]) << "slice=" << z;
+        }
+    }
+
+    // 6) Narrow-window (~1e-4 span) Helical regression: scale every frame pixel p -> air * pow(p / air, 0.000426f)
+    //    (true floatMax ~0.0001057 vs wrong 0.0001). Both v0 and v1 poisoned 2/4-slice dirs MUST REJECT
+    //    without altering files; normal narrow-window v0/v1 controls resume with 0 pixel diff!
+    {
+        const QString narrowDir = tmp.filePath(QStringLiteral("raw_hel_narrow"));
+        ASSERT_TRUE(QDir().mkpath(narrowDir));
+        const DatasetScanInfo infoNarrow =
+            createSyntheticRawHelicalDataset(QDir(narrowDir), 48, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+        ASSERT_TRUE(infoNarrow.valid);
+        for (const QString &fp : infoNarrow.framePaths) {
+            QFile f(fp);
+            ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+            QByteArray raw = f.readAll();
+            f.close();
+            ASSERT_EQ(raw.size(), static_cast<qint64>(48 * 32 * sizeof(float)));
+            auto *px = reinterpret_cast<float *>(raw.data());
+            for (int i = 0; i < 48 * 32; ++i) {
+                px[i] = 20000.0f * std::pow(std::max(1.0f, px[i]) / 20000.0f, 0.000426f);
+            }
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            ASSERT_EQ(f.write(raw), raw.size());
+            f.close();
+        }
+
+        const QString outNarrowRef = tmp.filePath(QStringLiteral("out_hel_narrow_ref"));
+        HelicalExportOptions expNarrow = expAuto;
+        expNarrow.outputDir = outNarrowRef;
+        const auto resNarrowRef =
+            reconstructVolumeBatch(infoNarrow, params, roi, air, expNarrow, HardwareProfile::CpuOnly, ov);
+        ASSERT_TRUE(resNarrowRef.ok) << resNarrowRef.errorText.toStdString();
+        const float narrowFMax = resNarrowRef.usedFloatMax;
+        ASSERT_GT(narrowFMax, 0.000101f);
+        ASSERT_LT(narrowFMax, 0.00015f);
+        std::vector<QByteArray> narrowRef(4);
+        for (int z = 0; z < 4; ++z) narrowRef[static_cast<std::size_t>(z)] = readAll(slicePath(outNarrowRef, z));
+        const QJsonObject origNarrowObj =
+            QJsonDocument::fromJson(readAll(QDir(outNarrowRef).filePath(QStringLiteral("recon_metadata.json")))).object();
+
+        for (int priorVer : {0, 1}) {
+            for (int writtenSlices : {2, 4}) {
+                const QString d = tmp.filePath(QStringLiteral("out_hel_narrow_poison_v%1_%2").arg(priorVer).arg(writtenSlices));
+                ASSERT_TRUE(QDir().mkpath(d));
+                HelicalExportOptions expW = expBase;
+                expW.outputDir = d;
+                expW.autoEstimateWindow = false;
+                expW.floatMin = 0.0f;
+                expW.floatMax = 0.0001f;
+                expW.skipExistingSlabs = false;
+                std::atomic<bool> cFlag{false};
+                const auto rw = reconstructVolumeBatch(
+                    infoNarrow, params, roi, air, expW, HardwareProfile::CpuOnly, ov, &cFlag,
+                    [&](const ReconProgress &pr) {
+                        if (writtenSlices == 2 && pr.completedSlabs >= 1) cFlag.store(true);
+                    });
+                ASSERT_EQ(rw.slicesWritten, writtenSlices);
+
+                QJsonObject legObj = origNarrowObj;
+                legObj.insert(QStringLiteral("floatMin"), 0.0);
+                legObj.insert(QStringLiteral("floatMax"), 0.0001);
+                OfflineSlabLedger leg;
+                leg.runGeneration = generateOfflineRunGeneration();
+                leg.autoWindowVerificationVersion = priorVer;
+                for (int z = 0; z < writtenSlices; ++z) {
+                    CommittedSliceRecord rec;
+                    ASSERT_TRUE(computeSliceFileRecord(slicePath(d, z), &rec));
+                    leg.committedSlices[z] = rec;
+                }
+                writeOfflineSlabLedgerToJson(&legObj, leg);
+                const QString mp = QDir(d).filePath(QStringLiteral("recon_metadata.json"));
+                ASSERT_TRUE(writeMetadataJsonAtomic(mp, legObj));
+                const QByteArray metaBefore = readAll(mp);
+                const QByteArray s0Before = readAll(slicePath(d, 0));
+
+                HelicalExportOptions expTry = expNarrow;
+                expTry.outputDir = d;
+                const auto resRej =
+                    reconstructVolumeBatch(infoNarrow, params, roi, air, expTry, HardwareProfile::CpuOnly, ov);
+                EXPECT_FALSE(resRej.ok) << "priorVer=" << priorVer << " written=" << writtenSlices;
+                EXPECT_TRUE(resRej.errorText.contains(QStringLiteral("Resume rejected")));
+                EXPECT_EQ(readAll(mp), metaBefore);
+                EXPECT_EQ(readAll(slicePath(d, 0)), s0Before);
+            }
+
+            // Normal narrow-window control (true narrowFMax, 2 slices under v0 or v1) -> resumes with 0 diff!
+            const QString ctrlD = tmp.filePath(QStringLiteral("out_hel_narrow_ctrl_v%1").arg(priorVer));
+            ASSERT_TRUE(QDir().mkpath(ctrlD));
+            for (int z = 0; z < 2; ++z) {
+                QFile f(slicePath(ctrlD, z));
+                ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                ASSERT_EQ(f.write(narrowRef[static_cast<std::size_t>(z)]), narrowRef[static_cast<std::size_t>(z)].size());
+            }
+            QJsonObject ctrlObj = origNarrowObj;
+            OfflineSlabLedger ctrlLeg;
+            ctrlLeg.runGeneration = generateOfflineRunGeneration();
+            ctrlLeg.autoWindowVerificationVersion = priorVer;
+            for (int z = 0; z < 2; ++z) {
+                CommittedSliceRecord rec;
+                ASSERT_TRUE(computeSliceFileRecord(slicePath(ctrlD, z), &rec));
+                ctrlLeg.committedSlices[z] = rec;
+            }
+            writeOfflineSlabLedgerToJson(&ctrlObj, ctrlLeg);
+            ASSERT_TRUE(writeMetadataJsonAtomic(QDir(ctrlD).filePath(QStringLiteral("recon_metadata.json")), ctrlObj));
+            HelicalExportOptions expCtrlN = expNarrow;
+            expCtrlN.outputDir = ctrlD;
+            const auto resCtrlN =
+                reconstructVolumeBatch(infoNarrow, params, roi, air, expCtrlN, HardwareProfile::CpuOnly, ov);
+            ASSERT_TRUE(resCtrlN.ok) << "priorVer=" << priorVer << ": " << resCtrlN.errorText.toStdString();
+            EXPECT_EQ(resCtrlN.slicesSkipped, 2);
+            EXPECT_EQ(resCtrlN.slicesWritten, 2);
+            for (int z = 0; z < 4; ++z) {
+                EXPECT_EQ(readAll(slicePath(ctrlD, z)), narrowRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+            }
+        }
+    }
+}
+
 TEST(HelicalReconTest, AsyncDoubleBufferedWriteLifetimeAcrossSlabs) {
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());

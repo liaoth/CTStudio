@@ -4,6 +4,7 @@
 // single-slice preview and two-stage COR calibration. Widget-free (Qt6::Core).
 
 #include "processing/helical/HelicalTypes.h"
+#include "processing/helical/OfflineSlabLedger.h"
 
 #include <atomic>
 #include <cstddef>
@@ -38,7 +39,8 @@ public:
                              bool forceExactFloat32Cache = false,
                              std::uint64_t budgetCapOverrideBytes = 0,
                              int readerThreadsOverride = 0,
-                             int prefetchWindowOverride = 0);
+                             int prefetchWindowOverride = 0,
+                             const std::vector<CommittedSliceRecord> *expectedFrameRecords = nullptr);
     ~ParallelProjectionStream();
 
     ParallelProjectionStream(const ParallelProjectionStream &) = delete;

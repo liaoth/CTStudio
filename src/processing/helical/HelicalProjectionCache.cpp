@@ -92,13 +92,15 @@ GlobalCacheState &globalCache() {
 }
 
 QString makeDatasetTag(const DatasetScanInfo &info, const HelicalGeometryParams &params) {
-    return QStringLiteral("%1|%2|%3x%4|%5|%6")
+    return QStringLiteral("%1|%2|%3x%4|%5|%6|%7|%8")
         .arg(info.directory)
         .arg(static_cast<int>(info.format))
         .arg(params.detCols)
         .arg(params.detRows)
         .arg(params.rawHeaderBytes)
-        .arg(params.rawBigEndian ? 1 : 0);
+        .arg(static_cast<int>(params.rawPixelType))
+        .arg(params.rawBigEndian ? 1 : 0)
+        .arg(params.forceRawBinary ? 1 : 0);
 }
 
 std::uint64_t computeCacheBudgetBytes(const HardwareCaps &caps,
@@ -315,6 +317,7 @@ struct ParallelProjectionStream::Impl {
     int activeWinMax = 0;
     std::uint64_t cacheBudgetBytes = 0;
     const std::atomic<bool> *cancelFlag = nullptr;
+    std::vector<CommittedSliceRecord> expectedFrameRecords;
 
     std::size_t windowSize = 16;
     std::mutex mu;
@@ -337,7 +340,8 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
                                                    bool forceExactFloat32Cache,
                                                    std::uint64_t budgetCapOverrideBytes,
                                                    int readerThreadsOverride,
-                                                   int prefetchWindowOverride)
+                                                   int prefetchWindowOverride,
+                                                   const std::vector<CommittedSliceRecord> *expectedFrameRecords)
     : impl_(std::make_unique<Impl>()), viewIndices_(std::move(viewIndices)) {
     const HardwareCaps caps = probeHardwareCaps();
     readerThreads_ = (readerThreadsOverride > 0)
@@ -356,6 +360,7 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
     impl_->populateCache = populateCache && (budget > 0);
     impl_->cacheBudgetBytes = budget;
     impl_->cancelFlag = cancelFlag;
+    if (expectedFrameRecords) impl_->expectedFrameRecords = *expectedFrameRecords;
     if (!viewIndices_.empty()) {
         const auto [mnIt, mxIt] = std::minmax_element(viewIndices_.begin(), viewIndices_.end());
         impl_->activeWinMin = *mnIt;
@@ -409,28 +414,41 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
 
             const int frameIdx = viewIndices_[seq];
             const CacheKey key{impl_->datasetTag, impl_->bin, frameIdx};
-            std::shared_ptr<const std::vector<float>> frame = cacheTryGet(key);
+            const bool verifyInputs = !impl_->expectedFrameRecords.empty();
+            std::shared_ptr<const std::vector<float>> frame =
+                (verifyInputs && !impl_->populateCache) ? nullptr : cacheTryGet(key);
             bool ok = true;
             QString err;
 
             if (frame) {
                 cacheHits_.fetch_add(1, std::memory_order_relaxed);
             } else {
-                auto loaded = std::make_shared<std::vector<float>>();
-                if (impl_->bin == 1) {
-                    ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, loaded.get(), &err);
-                } else {
-                    ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, &fullScratch, &err);
-                    if (ok) {
-                        bin2DProjection(fullScratch.data(), impl_->params.detRows, impl_->params.detCols,
-                                        impl_->bin, loaded.get());
+                const CommittedSliceRecord *expRec = nullptr;
+                if (verifyInputs) {
+                    if (frameIdx < 0 || static_cast<std::size_t>(frameIdx) >= impl_->expectedFrameRecords.size()) {
+                        ok = false;
+                        err = QStringLiteral("Missing expected input digest for frame %1").arg(frameIdx);
+                    } else {
+                        expRec = &impl_->expectedFrameRecords[static_cast<std::size_t>(frameIdx)];
                     }
                 }
                 if (ok) {
-                    frame = loaded;
-                    if (impl_->populateCache) {
-                        cacheInsert(key, frame, impl_->storeFloat32InCache, impl_->cacheBudgetBytes,
-                                    impl_->activeWinMin, impl_->activeWinMax);
+                    auto loaded = std::make_shared<std::vector<float>>();
+                    if (impl_->bin == 1) {
+                        ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, loaded.get(), &err, expRec);
+                    } else {
+                        ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, &fullScratch, &err, expRec);
+                        if (ok) {
+                            bin2DProjection(fullScratch.data(), impl_->params.detRows, impl_->params.detCols,
+                                            impl_->bin, loaded.get());
+                        }
+                    }
+                    if (ok) {
+                        frame = loaded;
+                        if (impl_->populateCache) {
+                            cacheInsert(key, frame, impl_->storeFloat32InCache, impl_->cacheBudgetBytes,
+                                        impl_->activeWinMin, impl_->activeWinMax);
+                        }
                     }
                 }
             }

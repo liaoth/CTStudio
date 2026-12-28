@@ -43,36 +43,55 @@ LastRunSnapshot &lastRunSnapshot() {
     return s;
 }
 
+struct HelicalWindowStats {
+    float minVal = 0.0f;
+    float maxVal = 0.0f;
+    float p001Val = 0.0f;
+    float p01Val = 0.0f;
+    float p995Val = 0.0f;
+    float p9995Val = 0.0f;
+};
+
+HelicalWindowStats computeHelicalWindowStats(const std::vector<float> &pix) {
+    HelicalWindowStats st;
+    if (pix.empty()) return st;
+    float mn = 0.0f, mx = 0.0f;
+    bool hasFinite = false;
+    std::vector<float> sample;
+    const std::size_t step = std::max<std::size_t>(1, pix.size() / 262144);
+    sample.reserve(pix.size() / step + 1);
+    for (std::size_t i = 0; i < pix.size(); ++i) {
+        const float v = pix[i];
+        if (!std::isfinite(v)) continue;
+        if (!hasFinite) { mn = mx = v; hasFinite = true; }
+        else { mn = std::min(mn, v); mx = std::max(mx, v); }
+        if (i % step == 0) sample.push_back(v);
+    }
+    if (!hasFinite || sample.empty()) return st;
+    std::sort(sample.begin(), sample.end());
+    const std::size_t n = sample.size();
+    const auto pct = [&](double q) {
+        return sample[std::min<std::size_t>(n - 1, static_cast<std::size_t>(q * static_cast<double>(n - 1)))];
+    };
+    st.minVal = mn;
+    st.maxVal = mx;
+    st.p001Val = pct(0.001);
+    st.p01Val = pct(0.01);
+    st.p995Val = pct(0.995);
+    st.p9995Val = pct(0.9995);
+    return st;
+}
+
 void computeSliceStats(const std::vector<float> &pix,
                        float *outMin,
                        float *outMax,
                        float *outP01,
                        float *outP995) {
-    if (pix.empty()) {
-        *outMin = *outMax = *outP01 = *outP995 = 0.0f;
-        return;
-    }
-    float mn = pix[0], mx = pix[0];
-    std::vector<float> sample;
-    const std::size_t step = std::max<std::size_t>(1, pix.size() / 65536);
-    sample.reserve(pix.size() / step + 1);
-    for (std::size_t i = 0; i < pix.size(); i += step) {
-        const float v = pix[i];
-        if (std::isfinite(v)) {
-            mn = std::min(mn, v);
-            mx = std::max(mx, v);
-            sample.push_back(v);
-        }
-    }
-    if (sample.empty()) {
-        *outMin = *outMax = *outP01 = *outP995 = 0.0f;
-        return;
-    }
-    std::sort(sample.begin(), sample.end());
-    *outMin = mn;
-    *outMax = mx;
-    *outP01 = sample[static_cast<std::size_t>(sample.size() * 1 / 100)];
-    *outP995 = sample[static_cast<std::size_t>(sample.size() * 995 / 1000)];
+    const HelicalWindowStats st = computeHelicalWindowStats(pix);
+    *outMin = st.minVal;
+    *outMax = st.maxVal;
+    *outP01 = st.p01Val;
+    *outP995 = st.p995Val;
 }
 
 } // namespace
@@ -84,7 +103,8 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
                                         double zMm,
                                         HardwareProfile profile,
                                         const std::atomic<bool> *cancelFlag,
-                                        const ProgressCallback &progressCb) {
+                                        const ProgressCallback &progressCb,
+                                        const std::vector<CommittedSliceRecord> *expectedFrameRecords) {
     QElapsedTimer timer;
     timer.start();
     ReconSliceResult res;
@@ -120,14 +140,16 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
     for (int j = 0; j < nViews; ++j) fetchIndices.push_back(kLo + j);
     fetchIndices.push_back(std::min(params.totalFrames - 1, kLo + nViews));
 
+    const bool usePreviewCache = !(expectedFrameRecords && !expectedFrameRecords->empty());
 #ifdef CT_HELICAL_CUDA
     if (sched.useGpu && !sched.activeGpuIds.empty()) {
         std::string gpuErr;
         cuda::HelicalCudaSession sess;
         if (sess.initialize(sched.activeGpuIds.front(), detail::toCudaCfg(params, tables),
                             detail::toCudaTables(tables), airField.data(), nx, ny, 1, &gpuErr)) {
-            ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, /*populateCache=*/true, cancelFlag,
-                                            /*forceExactFloat32Cache=*/false, 0, sched.ioReaderThreads, sched.prefetchQueueDepth);
+            ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, usePreviewCache, cancelFlag,
+                                            /*forceExactFloat32Cache=*/!usePreviewCache, 0,
+                                            sched.ioReaderThreads, sched.prefetchQueueDepth, expectedFrameRecords);
             std::shared_ptr<const std::vector<float>> f0;
             if (!stream.next(0, &f0, &res.errorText) || !sess.uploadAndPreprocess(f0->data(), 0, &gpuErr)) {
                 if (res.errorText.isEmpty()) res.errorText = QString::fromStdString(gpuErr);
@@ -188,8 +210,9 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
 #endif
 
     if (!gpuDone) {
-        ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, /*populateCache=*/true, cancelFlag,
-                                        /*forceExactFloat32Cache=*/false, 0, sched.ioReaderThreads, sched.prefetchQueueDepth);
+        ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, usePreviewCache, cancelFlag,
+                                        /*forceExactFloat32Cache=*/!usePreviewCache, 0,
+                                        sched.ioReaderThreads, sched.prefetchQueueDepth, expectedFrameRecords);
         std::shared_ptr<const std::vector<float>> f0, f1;
         std::vector<float> p0, p1, filt;
         if (!stream.next(0, &f0, &res.errorText)) return res;
@@ -274,9 +297,21 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     bool hasMatchingResumeMeta = false;
     float savedResumeFMin = exportOpts.floatMin;
     float savedResumeFMax = exportOpts.floatMax;
+    OfflineSlabLedger ledger;
+    QString verifiedContentDigest, verifiedJobSig;
+    std::vector<CommittedSliceRecord> expectedFrameRecords;
     if (exportOpts.skipExistingSlabs) {
         if (!verifyResumeCompatibility(exportOpts.outputDir, info, params, roi, airField, exportOpts,
-                                       &hasMatchingResumeMeta, &savedResumeFMin, &savedResumeFMax, &res.errorText)) {
+                                       &hasMatchingResumeMeta, &savedResumeFMin, &savedResumeFMax, &res.errorText,
+                                       &ledger, &verifiedContentDigest, &verifiedJobSig, &expectedFrameRecords)) {
+            return res;
+        }
+    }
+    if (expectedFrameRecords.empty()) {
+        bool allReadable = false;
+        verifiedContentDigest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable, &expectedFrameRecords);
+        if (!allReadable || expectedFrameRecords.empty()) {
+            res.errorText = QStringLiteral("Failed to read projection files for input verification");
             return res;
         }
     }
@@ -288,23 +323,52 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     // Optional auto-estimate global linear 16-bit mapping window from middle preview slice
     float fMin = exportOpts.floatMin;
     float fMax = exportOpts.floatMax;
+    const bool hasCommittedMeta = hasMatchingResumeMeta && !ledger.committedSlices.empty() && (savedResumeFMax > savedResumeFMin);
     if (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) {
-        if (hasMatchingResumeMeta && savedResumeFMax > savedResumeFMin) {
-            fMin = savedResumeFMin;
-            fMax = savedResumeFMax;
+        if (hasCommittedMeta && ledger.autoWindowVerificationVersion >= kVerifiedAutoWindowVersion) {
+            fMin = savedResumeFMin; fMax = savedResumeFMax;
         } else {
+            const double zLo = roi.zMinMm + 0.5 * params.voxelSizeMm, zHi = std::max(zLo, roi.zMaxMm - 0.5 * params.voxelSizeMm);
+            std::vector<double> probeZs;
+            if (totalSlices <= 1 || zHi <= zLo + 1e-6) { probeZs = {roi.centerZMm()}; } else {
+                const std::vector<double> fracs = (totalSlices <= 4)
+                    ? std::vector<double>{0.15, 0.50, 0.85} : std::vector<double>{0.10, 0.30, 0.50, 0.70, 0.90};
+                for (double f : fracs) {
+                    const double z = std::clamp(roi.zMinMm + f * (roi.zMaxMm - roi.zMinMm), zLo, zHi);
+                    if (probeZs.empty() || std::abs(z - probeZs.back()) > 0.25 * params.voxelSizeMm) probeZs.push_back(z);
+                }
+            }
             if (progressCb) {
-                ReconProgress p;
-                p.totalSlices = totalSlices;
-                p.stageText = QStringLiteral("Auto-estimating global 16-bit window...");
+                ReconProgress p; p.totalSlices = totalSlices;
+                p.stageText = QStringLiteral("Auto-estimating 16-bit window (%1 Z probes)...").arg(probeZs.size());
                 progressCb(p);
             }
-            const ReconSliceResult probe =
-                reconstructSingleSlice(info, params, roi, airField, roi.centerZMm(), profile, cancelFlag, nullptr);
-            if (probe.ok && probe.p995Val > 1e-4f) {
-                fMin = 0.0f;
-                fMax = std::max(probe.p995Val * 1.45f, probe.maxVal * 1.12f);
+            std::vector<HelicalWindowStats> wStats;
+            for (double pz : probeZs) {
+                if (cancelFlag && cancelFlag->load()) { res.canceled = true; res.errorText = QStringLiteral("Canceled"); return res; }
+                const ReconSliceResult probe = reconstructSingleSlice(info, params, roi, airField, pz, profile, cancelFlag, nullptr, &expectedFrameRecords);
+                if (!probe.ok) { clearProjectionMemoryCache(); res.canceled = (cancelFlag && cancelFlag->load()); res.errorText = probe.errorText; return res; }
+                wStats.push_back(computeHelicalWindowStats(probe.pixels));
             }
+            clearProjectionMemoryCache();
+            float estMin = exportOpts.floatMin, estMax = exportOpts.floatMax;
+            if (!wStats.empty()) {
+                float gMax = wStats[0].maxVal, gP995 = wStats[0].p995Val, gP9995 = wStats[0].p9995Val;
+                for (std::size_t i = 1; i < wStats.size(); ++i) {
+                    gMax = std::max(gMax, wStats[i].maxVal); gP995 = std::max(gP995, wStats[i].p995Val); gP9995 = std::max(gP9995, wStats[i].p9995Val);
+                }
+                estMin = 0.0f;
+                const float spikeCap = std::max({gP9995 * 2.5f, gP995 * 4.0f, 0.05f});
+                estMax = std::max(estMin + 1e-4f, std::max({gP9995 * 1.25f, std::min(gMax * 1.12f, spikeCap), gP995 * 1.35f}));
+            }
+            if (hasCommittedMeta) {
+                if (!windowsMatchWithinTolerance(savedResumeFMin, savedResumeFMax, estMin, estMax)) {
+                    res.errorText = formatLegacyAutoWindowMismatchError(savedResumeFMin, savedResumeFMax, estMin, estMax);
+                    return res;
+                }
+                fMin = savedResumeFMin; fMax = savedResumeFMax;
+            } else { fMin = estMin; fMax = estMax; }
+            ledger.autoWindowVerificationVersion = kVerifiedAutoWindowVersion;
         }
     }
     res.usedFloatMin = fMin;
@@ -314,36 +378,35 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     const int slabNz = std::max(1, sched.slabNz);
     const int numSlabs = (totalSlices + slabNz - 1) / slabNz;
 
-    if (exportOpts.writeMetadataJson || exportOpts.skipExistingSlabs) {
+    const bool trackMeta = exportOpts.writeMetadataJson || exportOpts.skipExistingSlabs;
+    QJsonObject baseMetaRoot;
+    std::mutex metaMu;
+    if (trackMeta) {
         res.metadataJsonPath = QDir(exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
-        QString metaErr;
-        if (!writeReconMetadataJson(res.metadataJsonPath, info, params, roi, airField, exportOpts, sched, fMin, fMax, totalSlices, &metaErr)) {
-            res.errorText = metaErr;
-            return res;
+        baseMetaRoot = buildReconMetadataJsonObject(info, params, roi, airField, exportOpts, sched, fMin, fMax,
+                                                    totalSlices, verifiedContentDigest, verifiedJobSig);
+        if (!hasMatchingResumeMeta || !exportOpts.skipExistingSlabs || ledger.committedSlices.empty()) {
+            ledger.runGeneration = generateOfflineRunGeneration(); ledger.committedSlices.clear();
+            ledger.autoWindowVerificationVersion =
+                (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) ? kVerifiedAutoWindowVersion : 0;
+            QJsonObject initRoot = baseMetaRoot; writeOfflineSlabLedgerToJson(&initRoot, ledger);
+            if (!writeMetadataJsonAtomic(res.metadataJsonPath, initRoot, &res.errorText)) return res;
         }
-    }
+    } else if (!invalidateStaleMetadataForOverwrite(exportOpts.outputDir, &res.errorText)) return res;
 
     auto slicePathFor = [&](int iz) {
-        return QDir(exportOpts.outputDir)
-            .filePath(QStringLiteral("%1%2.tiff").arg(exportOpts.filePrefix).arg(iz, 5, 10, QLatin1Char('0')));
+        return QDir(exportOpts.outputDir).filePath(QStringLiteral("%1%2.tiff").arg(exportOpts.filePrefix).arg(iz, 5, 10, QLatin1Char('0')));
     };
-
-    std::atomic<int> nextSlab{0};
-    std::atomic<int> completedSlabs{0};
-    std::atomic<int> writtenSlices{0};
-    std::atomic<int> skippedSlices{0};
+    std::atomic<int> nextSlab{0}, completedSlabs{0}, writtenSlices{0}, skippedSlices{0};
     std::atomic<bool> failed{false};
     std::mutex errMu;
     QString firstError;
-    auto setError = [&](const QString &e) {
-        std::lock_guard<std::mutex> lk(errMu);
-        if (firstError.isEmpty()) firstError = e;
-        failed.store(true);
-    };
+    auto setError = [&](const QString &e) { std::lock_guard<std::mutex> lk(errMu); if (firstError.isEmpty()) firstError = e; failed.store(true); };
 
     const int numWorkers = sched.useGpu ? static_cast<int>(sched.activeGpuIds.size()) : 1;
     res.backendUsed = sched.summaryText;
 
+    const OfflineSlabLedger initialLedger = ledger;
     auto workerLoop = [&](int workerIdx) {
 #ifdef CT_HELICAL_CUDA
         std::unique_ptr<cuda::HelicalCudaSession> gpuSess;
@@ -409,29 +472,22 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             const int zIdx0 = s * slabNz;
             const int curNz = std::min(slabNz, totalSlices - zIdx0);
 
-            if (exportOpts.skipExistingSlabs) {
-                bool allExist = true;
-                for (int iz = 0; iz < curNz; ++iz) {
-                    if (!validateExistingSliceTiff(slicePathFor(zIdx0 + iz), nx, ny, exportOpts.bitDepth)) {
-                        allExist = false;
-                        break;
-                    }
+            if (exportOpts.skipExistingSlabs && hasMatchingResumeMeta &&
+                verifyCommittedSlabOnDisk(initialLedger, exportOpts.outputDir, exportOpts.filePrefix,
+                                          zIdx0, curNz, nx, ny, exportOpts.bitDepth)) {
+                skippedSlices.fetch_add(curNz);
+                const int doneS = completedSlabs.fetch_add(1) + 1;
+                if (progressCb) {
+                    ReconProgress pr;
+                    pr.completedSlabs = doneS;
+                    pr.totalSlabs = numSlabs;
+                    pr.completedSlices = writtenSlices.load() + skippedSlices.load();
+                    pr.totalSlices = totalSlices;
+                    pr.elapsedSec = static_cast<double>(totalTimer.elapsed()) * 0.001;
+                    pr.stageText = QStringLiteral("Skipped existing slab %1/%2").arg(doneS).arg(numSlabs);
+                    progressCb(pr);
                 }
-                if (allExist) {
-                    skippedSlices.fetch_add(curNz);
-                    const int doneS = completedSlabs.fetch_add(1) + 1;
-                    if (progressCb) {
-                        ReconProgress pr;
-                        pr.completedSlabs = doneS;
-                        pr.totalSlabs = numSlabs;
-                        pr.completedSlices = writtenSlices.load() + skippedSlices.load();
-                        pr.totalSlices = totalSlices;
-                        pr.elapsedSec = static_cast<double>(totalTimer.elapsed()) * 0.001;
-                        pr.stageText = QStringLiteral("Skipped existing slab %1/%2").arg(doneS).arg(numSlabs);
-                        progressCb(pr);
-                    }
-                    continue;
-                }
+                continue;
             }
 
             QElapsedTimer slabTimer;
@@ -450,7 +506,8 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             const bool enableCache = (sched.batchProjCacheBudgetBytes > 0);
             ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, enableCache, cancelFlag,
                                             /*forceExactFloat32Cache=*/true,
-                                            sched.batchProjCacheBudgetBytes, readersPerWorker, sched.prefetchQueueDepth);
+                                            sched.batchProjCacheBudgetBytes, readersPerWorker,
+                                            sched.prefetchQueueDepth, &expectedFrameRecords);
 
             std::size_t slabCacheHits = 0;
             std::size_t slabTotalFetches = 1;
@@ -601,6 +658,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             const int slabHitPct = static_cast<int>(100.0 * static_cast<double>(slabCacheHits) / static_cast<double>(slabTotalFetches));
             auto runSlabWrite = [&failed, &u16WriteBufs, &f32WriteBufs, &params, &slicePathFor, &setError,
                                  &writtenSlices, &skippedSlices, &completedSlabs, &progressCb, &totalTimer,
+                                 &metaMu, &ledger, &baseMetaRoot, &res, &exportOpts, trackMeta,
                                  writersPerWorker, isU16Out, sliceStride, nx, ny, numSlabs, totalSlices,
                                  writeBufIdx, zIdx0, curNz, nViews, slabMsPerView, slabHitPct]() {
                 std::atomic<int> nextWrite{0};
@@ -634,7 +692,16 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
                 }
                 for (auto &tw : writers) tw.join();
                 if (failed.load()) return;
-
+                if (trackMeta) {
+                    std::lock_guard<std::mutex> lk(metaMu);
+                    QString cErr;
+                    if (!computeAndCommitSlabSlices(res.metadataJsonPath, baseMetaRoot, &ledger,
+                                                    exportOpts.outputDir, exportOpts.filePrefix,
+                                                    zIdx0, curNz, &cErr)) {
+                        setError(cErr);
+                        return;
+                    }
+                }
                 writtenSlices.fetch_add(curNz);
                 const int doneS = completedSlabs.fetch_add(1) + 1;
                 if (progressCb) {
@@ -680,21 +747,14 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     res.ok = !failed.load() && !res.canceled;
 
     {
-        std::lock_guard<std::mutex> lk(lastRunSnapshot().mu);
-        lastRunSnapshot().backend = res.backendUsed;
-        lastRunSnapshot().hardwareSummary = sched.summaryText;
-        lastRunSnapshot().lastSliceWidth = nx;
-        lastRunSnapshot().lastSliceHeight = ny;
-        lastRunSnapshot().lastTotalSlices = totalSlices;
-        lastRunSnapshot().lastCorPx = params.uCorPx;
-        lastRunSnapshot().lastElapsedSec = res.elapsedSec;
-        lastRunSnapshot().lastError = res.errorText;
+        auto &snap = lastRunSnapshot();
+        std::lock_guard<std::mutex> lk(snap.mu);
+        snap.backend = res.backendUsed; snap.hardwareSummary = sched.summaryText;
+        snap.lastSliceWidth = nx; snap.lastSliceHeight = ny; snap.lastTotalSlices = totalSlices;
+        snap.lastCorPx = params.uCorPx; snap.lastElapsedSec = res.elapsedSec; snap.lastError = res.errorText;
     }
-
-    ct::logging::info("helical",
-                      "Batch recon finished: ok={} canceled={} written={} skipped={} in {:.1f}s ({})",
-                      res.ok, res.canceled, res.slicesWritten, res.slicesSkipped, res.elapsedSec,
-                      sched.summaryText.toStdString());
+    ct::logging::info("helical", "Batch recon finished: ok={} canceled={} written={} skipped={} in {:.1f}s ({})",
+                      res.ok, res.canceled, res.slicesWritten, res.slicesSkipped, res.elapsedSec, sched.summaryText.toStdString());
     return res;
 }
 
@@ -702,26 +762,26 @@ void registerHelicalDiagnosticProvider() {
     ct::diag::DiagnosticRegistry::instance().registerProvider(
         QStringLiteral("helical_recon"), []() -> std::vector<ct::diag::DiagnosticAttachment> {
             const HardwareCaps caps = probeHardwareCaps();
+            constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
             QJsonObject obj;
             obj.insert(QStringLiteral("cudaCompiled"), caps.cudaCompiled);
             obj.insert(QStringLiteral("gpuCount"), static_cast<int>(caps.gpus.size()));
             obj.insert(QStringLiteral("logicalCpuCores"), caps.logicalCpuCores);
-            obj.insert(QStringLiteral("totalRamGB"), static_cast<double>(caps.totalRamBytes) / (1024.0 * 1024.0 * 1024.0));
-            obj.insert(QStringLiteral("freeRamGB"), static_cast<double>(caps.freeRamBytes) / (1024.0 * 1024.0 * 1024.0));
+            obj.insert(QStringLiteral("totalRamGB"), static_cast<double>(caps.totalRamBytes) / kGiB);
+            obj.insert(QStringLiteral("freeRamGB"), static_cast<double>(caps.freeRamBytes) / kGiB);
             if (!caps.gpus.empty()) {
                 obj.insert(QStringLiteral("primaryGpu"), caps.gpus.front().name);
-                obj.insert(QStringLiteral("primaryGpuFreeVramGB"),
-                           static_cast<double>(caps.gpus.front().freeVramBytes) / (1024.0 * 1024.0 * 1024.0));
+                obj.insert(QStringLiteral("primaryGpuFreeVramGB"), static_cast<double>(caps.gpus.front().freeVramBytes) / kGiB);
             }
             {
-                std::lock_guard<std::mutex> lk(lastRunSnapshot().mu);
-                obj.insert(QStringLiteral("lastBackend"), lastRunSnapshot().backend);
-                obj.insert(QStringLiteral("lastSliceShape"),
-                           QStringLiteral("%1x%2").arg(lastRunSnapshot().lastSliceWidth).arg(lastRunSnapshot().lastSliceHeight));
-                obj.insert(QStringLiteral("lastTotalSlices"), lastRunSnapshot().lastTotalSlices);
-                obj.insert(QStringLiteral("lastCorPx"), lastRunSnapshot().lastCorPx);
-                obj.insert(QStringLiteral("lastElapsedSec"), lastRunSnapshot().lastElapsedSec);
-                obj.insert(QStringLiteral("lastError"), ct::diag::redactSensitiveText(lastRunSnapshot().lastError));
+                auto &snap = lastRunSnapshot();
+                std::lock_guard<std::mutex> lk(snap.mu);
+                obj.insert(QStringLiteral("lastBackend"), snap.backend);
+                obj.insert(QStringLiteral("lastSliceShape"), QStringLiteral("%1x%2").arg(snap.lastSliceWidth).arg(snap.lastSliceHeight));
+                obj.insert(QStringLiteral("lastTotalSlices"), snap.lastTotalSlices);
+                obj.insert(QStringLiteral("lastCorPx"), snap.lastCorPx);
+                obj.insert(QStringLiteral("lastElapsedSec"), snap.lastElapsedSec);
+                obj.insert(QStringLiteral("lastError"), ct::diag::redactSensitiveText(snap.lastError));
             }
             ct::diag::DiagnosticAttachment att;
             att.entryName = QStringLiteral("helical_recon_status.json");
@@ -731,8 +791,6 @@ void registerHelicalDiagnosticProvider() {
         });
 }
 
-void clearHelicalProjectionCache() {
-    clearProjectionMemoryCache();
-}
+void clearHelicalProjectionCache() { clearProjectionMemoryCache(); }
 
 } // namespace ct::helical

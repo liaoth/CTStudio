@@ -70,25 +70,45 @@ double estimateCoarseProjectionCor(const DatasetScanInfo &info,
     return 0.5 * static_cast<double>(params.detCols - 1);
 }
 
-void scoreCorSlice(const float *pix, int nx, int ny, double *outSharpness, double *outTv) {
+void scoreCorSlice(const float *pix,
+                   int nx,
+                   int ny,
+                   double xMinMm,
+                   double yMinMm,
+                   double voxMm,
+                   double safeRadiusMm,
+                   double *outSharpness,
+                   double *outTv) {
+    // Score Tenengrad gradient energy strictly inside the untruncated circular FOV, normalized by
+    // fixed ROI area (NOT divided by TV, which can reward clipping the workpiece out of tight ROIs).
     double gxSq = 0.0, gySq = 0.0, tv = 0.0;
     const int margin = std::max(4, std::min(nx, ny) / 20);
+    const double rSafeSq = safeRadiusMm * safeRadiusMm;
+    const double fixedArea = static_cast<double>(std::max(1, (nx - 2 * margin) * (ny - 2 * margin)));
     std::size_t cnt = 0;
     for (int y = margin; y < ny - margin; ++y) {
+        const double yMm = yMinMm + (static_cast<double>(y) + 0.5) * voxMm;
         const float *row = pix + static_cast<std::size_t>(y) * nx;
         const float *rowN = pix + static_cast<std::size_t>(y + 1) * nx;
         for (int x = margin; x < nx - margin; ++x) {
+            const double xMm = xMinMm + (static_cast<double>(x) + 0.5) * voxMm;
+            if (xMm * xMm + yMm * yMm > rSafeSq) continue;
             const float dx = row[x + 1] - row[x];
             const float dy = rowN[x] - row[x];
+            if (!std::isfinite(dx) || !std::isfinite(dy)) continue;
             gxSq += static_cast<double>(dx) * dx;
             gySq += static_cast<double>(dy) * dy;
             tv += std::abs(dx) + std::abs(dy);
             ++cnt;
         }
     }
-    const double inv = cnt > 0 ? (1.0 / static_cast<double>(cnt)) : 1.0;
-    *outSharpness = (1.5 * gxSq + 0.5 * gySq) * inv;
-    *outTv = tv * inv;
+    if (cnt <= 8) {
+        *outSharpness = 0.0;
+        *outTv = 1.0;
+        return;
+    }
+    *outSharpness = (gxSq + gySq) / fixedArea;
+    *outTv = tv / fixedArea;
 }
 
 void makeCorThumbnail(const float *pix, int nx, int ny, int targetSize,
@@ -183,9 +203,38 @@ bool runMultiCorSweepPass(const DatasetScanInfo &info,
     const HardwareCaps caps = probeHardwareCaps();
     const bool useGpu = (profile != HardwareProfile::CpuOnly) && caps.cudaCompiled && !caps.gpus.empty();
 
+    const std::size_t sliceCount = static_cast<std::size_t>(nx) * ny;
+    const std::uint64_t sliceBytes = static_cast<std::uint64_t>(sliceCount) * sizeof(float);
+    // Bound per-pass candidate count to safe GPU VRAM & host RAM budgets (prevents OOM at 1x on 3000^2 detectors)
+    int maxChunkCors = numCors;
+    if (sliceBytes > 0) {
+        if (useGpu && caps.gpus.front().freeVramBytes > (512ULL << 20)) {
+            const std::uint64_t vramBudget = (caps.gpus.front().freeVramBytes - (512ULL << 20)) / 2ULL;
+            maxChunkCors = std::min(maxChunkCors, std::max(1, static_cast<int>(vramBudget / sliceBytes)));
+        }
+        if (caps.freeRamBytes > (512ULL << 20)) {
+            const std::uint64_t ramBudget = (caps.freeRamBytes - (512ULL << 20)) / 4ULL;
+            maxChunkCors = std::min(maxChunkCors, std::max(1, static_cast<int>(ramBudget / sliceBytes)));
+        }
+    }
+    if (maxChunkCors < numCors) {
+        outSlices->clear();
+        outSlices->reserve(static_cast<std::size_t>(numCors));
+        for (int start = 0; start < numCors; start += maxChunkCors) {
+            const int end = std::min(numCors, start + maxChunkCors);
+            std::vector<double> subCors(origCorsPx.begin() + start, origCorsPx.begin() + end);
+            std::vector<std::vector<float>> subSlices;
+            if (!runMultiCorSweepPass(info, origParams, roi, origAir, zMm, binFactor, subCors,
+                                      profile, cancelFlag, &subSlices, outNx, outNy, error)) {
+                return false;
+            }
+            for (auto &sl : subSlices) outSlices->push_back(std::move(sl));
+        }
+        return true;
+    }
+
     ParallelProjectionStream stream(info, origParams, fetchIndices, bin, profile, /*populateCache=*/true, cancelFlag);
 
-    const std::size_t sliceCount = static_cast<std::size_t>(nx) * ny;
     std::vector<float> stacked(static_cast<std::size_t>(numCors) * sliceCount, 0.0f);
 
 #ifdef CT_HELICAL_CUDA
@@ -298,30 +347,48 @@ CorSearchResult calibrateCorTwoStage(const DatasetScanInfo &info,
     }
     res.coarseProjCorPx = coarseCenter;
 
+    const double isoMmPerPx = (params.sddMm > 1e-6) ? (params.pixelSizeMm * params.sodMm / params.sddMm) : params.voxelSizeMm;
+    const double detMinCor = 0.15 * static_cast<double>(params.detCols);
+    const double detMaxCor = 0.85 * static_cast<double>(params.detCols - 1);
+    coarseCenter = std::clamp(coarseCenter, detMinCor, detMaxCor);
+    auto safeRadiusForCor = [&](double corPx, double voxMm) {
+        const double minHalfCols = std::min(corPx, static_cast<double>(params.detCols - 1) - corPx);
+        return std::max(1.0, minHalfCols * isoMmPerPx - 2.0 * voxMm);
+    };
+
     std::vector<double> coarseCors;
     const double cStep = std::max(0.5, opts.coarseStepPx);
-    for (double off = -opts.coarseHalfRangePx; off <= opts.coarseHalfRangePx + 1e-6; off += cStep) {
-        coarseCors.push_back(coarseCenter + off);
+    const double cHalf = std::min(std::max(cStep, opts.coarseHalfRangePx), 0.20 * static_cast<double>(params.detCols));
+    for (double off = -cHalf; off <= cHalf + 1e-6; off += cStep) {
+        const double c = coarseCenter + off;
+        if (c >= detMinCor && c <= detMaxCor) coarseCors.push_back(c);
     }
+    if (coarseCors.empty()) coarseCors.push_back(coarseCenter);
     if (progressCb) {
         ReconProgress p;
         p.stageText = QStringLiteral("COR Stage 2A: coarse GPU sharpness sweep (%1 candidates)...").arg(coarseCors.size());
         progressCb(p);
     }
 
+    const int coarseBin = std::max(2, opts.previewBinFactor);
     std::vector<std::vector<float>> coarseSlices;
     int cNx = 0, cNy = 0;
-    if (!runMultiCorSweepPass(info, params, roi, airField, opts.zMm, std::max(2, opts.previewBinFactor),
+    if (!runMultiCorSweepPass(info, params, roi, airField, opts.zMm, coarseBin,
                               coarseCors, profile, cancelFlag, &coarseSlices, &cNx, &cNy, &res.errorText)) {
         return res;
     }
 
+    const double coarseVox = params.voxelSizeMm * static_cast<double>(coarseBin);
+    // Use a single fixed untruncated disk across all candidates so varying radius never biases sharpness
+    double coarseFixedRadius = safeRadiusForCor(coarseCenter, coarseVox);
+    for (double c : coarseCors) coarseFixedRadius = std::min(coarseFixedRadius, safeRadiusForCor(c, coarseVox));
     double bestCoarseCor = coarseCenter;
     double bestCoarseScore = -1.0;
     for (std::size_t i = 0; i < coarseCors.size(); ++i) {
         double sharp = 0.0, tv = 1.0;
-        scoreCorSlice(coarseSlices[i].data(), cNx, cNy, &sharp, &tv);
-        const double score = sharp / std::max(1e-12, tv);
+        scoreCorSlice(coarseSlices[i].data(), cNx, cNy, roi.xMinMm, roi.yMinMm, coarseVox,
+                      coarseFixedRadius, &sharp, &tv);
+        const double score = std::sqrt(std::max(0.0, sharp));
         if (score > bestCoarseScore) {
             bestCoarseScore = score;
             bestCoarseCor = coarseCors[i];
@@ -331,8 +398,10 @@ CorSearchResult calibrateCorTwoStage(const DatasetScanInfo &info,
     std::vector<double> fineCors;
     const double fStep = std::max(0.1, opts.fineStepPx);
     for (double off = -opts.fineHalfRangePx; off <= opts.fineHalfRangePx + 1e-6; off += fStep) {
-        fineCors.push_back(bestCoarseCor + off);
+        const double c = bestCoarseCor + off;
+        if (c >= detMinCor && c <= detMaxCor) fineCors.push_back(c);
     }
+    if (fineCors.empty()) fineCors.push_back(bestCoarseCor);
     if (progressCb) {
         ReconProgress p;
         p.stageText = QStringLiteral("COR Stage 2B: fine GPU sweep around %1 px (%2 candidates)...")
@@ -341,30 +410,82 @@ CorSearchResult calibrateCorTwoStage(const DatasetScanInfo &info,
         progressCb(p);
     }
 
+    const int fineBin = std::max(1, opts.previewBinFactor);
+    const double fineVox = params.voxelSizeMm * static_cast<double>(fineBin);
+    double fineFixedRadius = safeRadiusForCor(bestCoarseCor, fineVox);
+    for (double c : fineCors) fineFixedRadius = std::min(fineFixedRadius, safeRadiusForCor(c, fineVox));
     std::vector<std::vector<float>> fineSlices;
     int fNx = 0, fNy = 0;
-    if (!runMultiCorSweepPass(info, params, roi, airField, opts.zMm, std::max(1, opts.previewBinFactor),
+    if (!runMultiCorSweepPass(info, params, roi, airField, opts.zMm, fineBin,
                               fineCors, profile, cancelFlag, &fineSlices, &fNx, &fNy, &res.errorText)) {
         return res;
     }
 
-    const int fineBin = std::max(1, opts.previewBinFactor);
     int bestIdx = 0;
     double bestScore = -1.0;
     std::vector<CorCandidate> allFine(fineCors.size());
     for (std::size_t i = 0; i < fineCors.size(); ++i) {
         auto &cand = allFine[i];
         cand.uCorPx = fineCors[i];
-        scoreCorSlice(fineSlices[i].data(), fNx, fNy, &cand.sharpnessScore, &cand.tvScore);
-        cand.combinedScore = cand.sharpnessScore / std::max(1e-12, cand.tvScore);
+        scoreCorSlice(fineSlices[i].data(), fNx, fNy, roi.xMinMm, roi.yMinMm, fineVox,
+                      fineFixedRadius, &cand.sharpnessScore, &cand.tvScore);
+        cand.combinedScore = std::sqrt(std::max(0.0, cand.sharpnessScore));
         makeCorThumbnail(fineSlices[i].data(), fNx, fNy, 200, &cand.thumbPixels, &cand.thumbWidth, &cand.thumbHeight);
         cand.sliceWidth = fNx;
         cand.sliceHeight = fNy;
-        cand.voxelSizeMm = params.voxelSizeMm * static_cast<double>(fineBin);
+        cand.voxelSizeMm = fineVox;
         cand.slicePixels = std::move(fineSlices[i]);
         if (cand.combinedScore > bestScore) {
             bestScore = cand.combinedScore;
             bestIdx = static_cast<int>(i);
+        }
+    }
+
+    double refinedCor = fineCors[static_cast<std::size_t>(bestIdx)];
+    if (bestIdx > 0 && bestIdx + 1 < static_cast<int>(allFine.size())) {
+        const double sL = allFine[static_cast<std::size_t>(bestIdx - 1)].combinedScore;
+        const double sC = allFine[static_cast<std::size_t>(bestIdx)].combinedScore;
+        const double sR = allFine[static_cast<std::size_t>(bestIdx + 1)].combinedScore;
+        const double denom = (sL - 2.0 * sC + sR);
+        if (denom < -1e-18) {
+            const double delta = std::clamp(0.5 * (sL - sR) / denom, -0.5, 0.5);
+            refinedCor = fineCors[static_cast<std::size_t>(bestIdx)] + delta * fStep;
+        }
+    }
+
+    // Reconstruct and verify the exact sub-pixel parabolic peak so it is genuinely sharper
+    // AND appears directly inside the comparison strip for visual inspection.
+    if (std::abs(refinedCor - allFine[static_cast<std::size_t>(bestIdx)].uCorPx) >= 0.015 &&
+        !(cancelFlag && cancelFlag->load())) {
+        std::vector<std::vector<float>> subSlices;
+        int sNx = 0, sNy = 0;
+        QString subErr;
+        if (runMultiCorSweepPass(info, params, roi, airField, opts.zMm, fineBin,
+                                 {refinedCor}, profile, cancelFlag, &subSlices, &sNx, &sNy, &subErr) &&
+            !subSlices.empty()) {
+            CorCandidate subCand;
+            subCand.uCorPx = refinedCor;
+            scoreCorSlice(subSlices[0].data(), sNx, sNy, roi.xMinMm, roi.yMinMm, fineVox,
+                          fineFixedRadius, &subCand.sharpnessScore, &subCand.tvScore);
+            subCand.combinedScore = std::sqrt(std::max(0.0, subCand.sharpnessScore));
+            if (subCand.combinedScore >= bestScore) {
+                makeCorThumbnail(subSlices[0].data(), sNx, sNy, 200,
+                                 &subCand.thumbPixels, &subCand.thumbWidth, &subCand.thumbHeight);
+                subCand.sliceWidth = sNx;
+                subCand.sliceHeight = sNy;
+                subCand.voxelSizeMm = params.voxelSizeMm * static_cast<double>(fineBin);
+                subCand.slicePixels = std::move(subSlices[0]);
+                auto pos = std::lower_bound(
+                    allFine.begin(), allFine.end(), refinedCor,
+                    [](const CorCandidate &a, double v) { return a.uCorPx < v; });
+                bestIdx = static_cast<int>(std::distance(allFine.begin(), pos));
+                allFine.insert(pos, std::move(subCand));
+            } else {
+                // Keep verified discrete peak when non-quadratic profile makes interpolated point softer
+                refinedCor = allFine[static_cast<std::size_t>(bestIdx)].uCorPx;
+            }
+        } else {
+            refinedCor = allFine[static_cast<std::size_t>(bestIdx)].uCorPx;
         }
     }
 
@@ -376,7 +497,7 @@ CorSearchResult calibrateCorTwoStage(const DatasetScanInfo &info,
         res.fineCandidates.push_back(std::move(allFine[static_cast<std::size_t>(i)]));
     }
 
-    res.bestCorPx = fineCors[static_cast<std::size_t>(bestIdx)];
+    res.bestCorPx = refinedCor;
     res.elapsedSec = static_cast<double>(timer.elapsed()) * 0.001;
     res.summary = QStringLiteral("Coarse=%1 px -> Best=%2 px (%3s)")
                       .arg(res.coarseProjCorPx, 0, 'f', 1)

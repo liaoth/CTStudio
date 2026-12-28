@@ -24,6 +24,10 @@ inline cuda::CudaHelicalConfig toCudaCfg(const HelicalGeometryParams &p, const K
     c.horizontalFlip = (p.rotationDir == RotationDirection::CounterClockwise);
     c.perViewAirDriftNorm = p.perViewAirDriftNorm;
     c.airBorderWidthPx = p.airBorderWidthPx;
+    c.bhcEnabled = p.bhcEnabled;
+    c.bhcC0 = static_cast<float>(p.bhcPolyCoeffs[0]);
+    c.bhcC1 = static_cast<float>(p.bhcPolyCoeffs[1]);
+    c.bhcC2 = static_cast<float>(p.bhcPolyCoeffs[2]);
     return c;
 }
 

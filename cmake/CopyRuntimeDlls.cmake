@@ -66,7 +66,9 @@ endif()
 if(DEFINED CT_CUDA_BIN_DIR AND NOT "${CT_CUDA_BIN_DIR}" STREQUAL "" AND EXISTS "${CT_CUDA_BIN_DIR}")
     file(GLOB _cuda_rt_dlls LIST_DIRECTORIES FALSE
         "${CT_CUDA_BIN_DIR}/cudart64_*.dll"
-        "${CT_CUDA_BIN_DIR}/cufft64_*.dll")
+        "${CT_CUDA_BIN_DIR}/cufft64_*.dll"
+        "${CT_CUDA_BIN_DIR}/cublas64_*.dll"
+        "${CT_CUDA_BIN_DIR}/cublasLt64_*.dll")
     foreach(_dll IN LISTS _cuda_rt_dlls)
         ct_copy_single_dll("${_dll}" "${CT_OUT_DIR}")
     endforeach()

@@ -49,7 +49,10 @@ QImage floatToGray8AutoWindow(const std::vector<float> &pixels, int width, int h
 } // namespace
 
 OrthogonalRoiCanvas::OrthogonalRoiCanvas(AxisKind axis, QWidget *parent)
-    : QWidget(parent), axis_(axis) {
+    : QWidget(parent),
+      axis_(axis),
+      primaryAngleDeg_(axis == AxisKind::Front0DegYZ ? 0 : 90),
+      oppositeAngleDeg_(axis == AxisKind::Front0DegYZ ? 180 : 270) {
     setObjectName(QStringLiteral("HelicalOrthogonalRoiCanvas"));
     setMinimumSize(220, 320);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -69,7 +72,9 @@ void OrthogonalRoiCanvas::setDualScoutData(const std::vector<float> &primaryPixe
                                            double baseCorPx,
                                            double isoMmPerDetPx,
                                            double shiftSignPrimary,
-                                           double shiftSignOpposite) {
+                                           double shiftSignOpposite,
+                                           int primaryAngleDeg,
+                                           int oppositeAngleDeg) {
     dataWidth_ = width;
     dataHeight_ = height;
     primaryPixels_ = primaryPixels;
@@ -86,6 +91,9 @@ void OrthogonalRoiCanvas::setDualScoutData(const std::vector<float> &primaryPixe
     isoMmPerDetPx_ = isoMmPerDetPx;
     shiftSignPrimary_ = shiftSignPrimary;
     shiftSignOpposite_ = shiftSignOpposite;
+    primaryAngleDeg_ = (primaryAngleDeg >= 0) ? primaryAngleDeg : (axis_ == AxisKind::Front0DegYZ ? 0 : 90);
+    oppositeAngleDeg_ = (oppositeAngleDeg >= 0) ? oppositeAngleDeg : (axis_ == AxisKind::Front0DegYZ ? 180 : 270);
+    scoutLoaded_ = (width > 0 && height > 0);
 
     // Shared display window across primary + opposite for consistent brightness
     std::vector<float> sample;
@@ -112,23 +120,100 @@ void OrthogonalRoiCanvas::setDualScoutData(const std::vector<float> &primaryPixe
 void OrthogonalRoiCanvas::setOverlayMode(OverlayMode mode) {
     if (overlayMode_ == mode) return;
     overlayMode_ = mode;
-    if (dataWidth_ > 0 && dataHeight_ > 0) rebuildCompositeImage();
+    if (scoutLoaded_) rebuildCompositeImage();
+    else update();
 }
 
 void OrthogonalRoiCanvas::setCurrentCorPx(double corPx) {
     if (std::abs(currentCorPx_ - corPx) < 1e-4) return;
     currentCorPx_ = corPx;
-    if (dataWidth_ > 0 && dataHeight_ > 0) rebuildCompositeImage();
+    if (scoutLoaded_) rebuildCompositeImage();
+}
+
+bool OrthogonalRoiCanvas::hasPrimaryView() const noexcept {
+    return dataWidth_ > 0 && dataHeight_ > 0 &&
+           primaryPixels_.size() >= static_cast<std::size_t>(dataWidth_) * static_cast<std::size_t>(dataHeight_);
+}
+
+bool OrthogonalRoiCanvas::hasOppositeView() const noexcept {
+    return dataWidth_ > 0 && dataHeight_ > 0 &&
+           oppositePixels_.size() >= static_cast<std::size_t>(dataWidth_) * static_cast<std::size_t>(dataHeight_);
+}
+
+QString OrthogonalRoiCanvas::currentDisplayTitle() const {
+    const QString axisTag = (axis_ == AxisKind::Front0DegYZ) ? QStringLiteral("Y-Z") : QStringLiteral("X-Z");
+    const bool hasPri = hasPrimaryView();
+    const bool hasOpp = hasOppositeView();
+    if (!scoutLoaded_) {
+        if (overlayMode_ == OverlayMode::PrimaryOnly) {
+            return ct::i18n::tr("%1° Primary Scout (%2)").arg(primaryAngleDeg_).arg(axisTag);
+        }
+        if (overlayMode_ == OverlayMode::OppositeOnly) {
+            return ct::i18n::tr("%1° Mirrored Scout (%2)").arg(oppositeAngleDeg_).arg(axisTag);
+        }
+        return ct::i18n::tr("%1° + %2° Mirrored (%3)").arg(primaryAngleDeg_).arg(oppositeAngleDeg_).arg(axisTag);
+    }
+    if (overlayMode_ == OverlayMode::PrimaryOnly) {
+        return hasPri
+                   ? ct::i18n::tr("%1° Primary Scout (%2)").arg(primaryAngleDeg_).arg(axisTag)
+                   : ct::i18n::tr("%1° Primary Missing (%2)").arg(primaryAngleDeg_).arg(axisTag);
+    }
+    if (overlayMode_ == OverlayMode::OppositeOnly) {
+        return hasOpp
+                   ? ct::i18n::tr("%1° Mirrored Scout (%2)").arg(oppositeAngleDeg_).arg(axisTag)
+                   : ct::i18n::tr("%1° Mirrored Missing (%2)").arg(oppositeAngleDeg_).arg(axisTag);
+    }
+    if (hasPri && hasOpp) {
+        return ct::i18n::tr("%1° + %2° Mirrored (%3)").arg(primaryAngleDeg_).arg(oppositeAngleDeg_).arg(axisTag);
+    }
+    if (hasPri) {
+        return ct::i18n::tr("%1° Primary Only (%2 · %3° Missing)")
+            .arg(primaryAngleDeg_)
+            .arg(axisTag)
+            .arg(oppositeAngleDeg_);
+    }
+    if (hasOpp) {
+        return ct::i18n::tr("%1° Mirrored Only (%2 · %3° Missing)")
+            .arg(oppositeAngleDeg_)
+            .arg(axisTag)
+            .arg(primaryAngleDeg_);
+    }
+    return ct::i18n::tr("%1° / %2° Missing (%3)").arg(primaryAngleDeg_).arg(oppositeAngleDeg_).arg(axisTag);
+}
+
+QString OrthogonalRoiCanvas::currentPlaceholderText() const {
+    if (scoutLoaded_) {
+        if (overlayMode_ == OverlayMode::PrimaryOnly && !hasPrimaryView()) {
+            return ct::i18n::tr("%1° primary projection missing (not covered by scan arc)").arg(primaryAngleDeg_);
+        }
+        if (overlayMode_ == OverlayMode::OppositeOnly && !hasOppositeView()) {
+            return ct::i18n::tr("%1° mirrored opposite projection missing (not covered by scan arc)").arg(oppositeAngleDeg_);
+        }
+        return ct::i18n::tr("%1° / %2° orthogonal projections unavailable for this scan arc")
+            .arg(primaryAngleDeg_)
+            .arg(oppositeAngleDeg_);
+    }
+    if (height() < 150 || width() < 260) {
+        return ct::i18n::tr("Load projections to build scouts and drag 3D ROI.");
+    }
+    return ct::i18n::tr("Select a projection directory and click 'Load / Build Scouts' to inspect full-height orthogonal projections and drag the 3D ROI box.");
 }
 
 void OrthogonalRoiCanvas::rebuildCompositeImage() {
-    if (dataWidth_ <= 0 || dataHeight_ <= 0 ||
-        primaryPixels_.size() < static_cast<std::size_t>(dataWidth_) * dataHeight_) {
+    const bool hasPri = hasPrimaryView();
+    const bool hasOpp = hasOppositeView();
+    if (dataWidth_ <= 0 || dataHeight_ <= 0 || (!hasPri && !hasOpp)) {
         image_ = QImage();
         update();
         return;
     }
-    const bool hasOpp = oppositePixels_.size() >= static_cast<std::size_t>(dataWidth_) * dataHeight_;
+    if ((overlayMode_ == OverlayMode::PrimaryOnly && !hasPri) ||
+        (overlayMode_ == OverlayMode::OppositeOnly && !hasOpp)) {
+        // Never substitute the other angle when the requested single view is absent.
+        image_ = QImage();
+        update();
+        return;
+    }
     const double mmPerPxU = (dataUMaxMm_ - dataUMinMm_) / static_cast<double>(std::max(1, dataWidth_));
     const double dIsoMm = (currentCorPx_ - baseCorPx_) * isoMmPerDetPx_;
     const float shiftPxA = (mmPerPxU > 1e-9) ? static_cast<float>((shiftSignPrimary_ * dIsoMm) / mmPerPxU) : 0.0f;
@@ -142,7 +227,7 @@ void OrthogonalRoiCanvas::rebuildCompositeImage() {
         return row[x0] * (1.0f - fr) + row[x0 + 1] * fr;
     };
 
-    if (overlayMode_ == OverlayMode::DualColor && hasOpp) {
+    if (overlayMode_ == OverlayMode::DualColor && hasPri && hasOpp) {
         QImage rgb(dataWidth_, dataHeight_, QImage::Format_RGB32);
         for (int y = 0; y < dataHeight_; ++y) {
             const float *rowA = primaryPixels_.data() + static_cast<std::size_t>(y) * dataWidth_;
@@ -163,19 +248,23 @@ void OrthogonalRoiCanvas::rebuildCompositeImage() {
     } else {
         QImage gray(dataWidth_, dataHeight_, QImage::Format_Grayscale8);
         for (int y = 0; y < dataHeight_; ++y) {
-            const float *rowA = primaryPixels_.data() + static_cast<std::size_t>(y) * dataWidth_;
+            const float *rowA = hasPri ? (primaryPixels_.data() + static_cast<std::size_t>(y) * dataWidth_) : nullptr;
             const float *rowB = hasOpp ? (oppositePixels_.data() + static_cast<std::size_t>(y) * dataWidth_) : nullptr;
             auto *dst = gray.scanLine(y);
             for (int x = 0; x < dataWidth_; ++x) {
                 float val = 0.0f;
-                if (overlayMode_ == OverlayMode::PrimaryOnly || !rowB) {
-                    val = sampleRow(rowA, static_cast<float>(x) + shiftPxA);
+                if (overlayMode_ == OverlayMode::PrimaryOnly) {
+                    val = rowA ? sampleRow(rowA, static_cast<float>(x) + shiftPxA) : 0.0f;
                 } else if (overlayMode_ == OverlayMode::OppositeOnly) {
-                    val = sampleRow(rowB, static_cast<float>(x) + shiftPxB);
-                } else {
+                    val = rowB ? sampleRow(rowB, static_cast<float>(x) + shiftPxB) : 0.0f;
+                } else if (rowA && rowB) {
                     const float vA = sampleRow(rowA, static_cast<float>(x) + shiftPxA);
                     const float vB = sampleRow(rowB, static_cast<float>(x) + shiftPxB);
                     val = std::max(vA, vB);
+                } else if (rowA) {
+                    val = sampleRow(rowA, static_cast<float>(x) + shiftPxA);
+                } else if (rowB) {
+                    val = sampleRow(rowB, static_cast<float>(x) + shiftPxB);
                 }
                 const float n = std::clamp((val - dispLo_) * inv, 0.0f, 1.0f);
                 dst[x] = static_cast<uchar>(n * 255.0f + 0.5f);
@@ -192,6 +281,7 @@ void OrthogonalRoiCanvas::clearScout() {
     primaryPixels_.clear();
     oppositePixels_.clear();
     hasValidZGuides_ = false;
+    scoutLoaded_ = false;
     image_ = QImage();
     update();
 }
@@ -303,16 +393,7 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
     p.setPen(frameColor);
     p.drawRect(rect().adjusted(0, 0, -1, -1));
 
-    QString title;
-    if (axis_ == AxisKind::Front0DegYZ) {
-        if (overlayMode_ == OverlayMode::PrimaryOnly) title = ct::i18n::tr("0° Front Scout (Y-Z)");
-        else if (overlayMode_ == OverlayMode::OppositeOnly) title = ct::i18n::tr("180° Mirrored Scout (Y-Z)");
-        else title = ct::i18n::tr("0° + 180° Mirrored (Y-Z)");
-    } else {
-        if (overlayMode_ == OverlayMode::PrimaryOnly) title = ct::i18n::tr("90° Side Scout (X-Z)");
-        else if (overlayMode_ == OverlayMode::OppositeOnly) title = ct::i18n::tr("270° Mirrored Scout (X-Z)");
-        else title = ct::i18n::tr("90° + 270° Mirrored (X-Z)");
-    }
+    const QString title = currentDisplayTitle();
     QFont titleFont = font();
     titleFont.setBold(true);
     p.setFont(titleFont);
@@ -323,8 +404,8 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
     if (!hasScout()) {
         p.setFont(font());
         p.setPen(mutedColor);
-        p.drawText(imgR, Qt::AlignCenter | Qt::TextWordWrap,
-                   ct::i18n::tr("Select a projection directory and click 'Load / Build Scouts' to inspect full-height orthogonal projections and drag the 3D ROI box."));
+        const QRectF textBox = QRectF(rect()).adjusted(12.0, 26.0, -12.0, -8.0);
+        p.drawText(textBox, Qt::AlignCenter | Qt::TextWordWrap, currentPlaceholderText());
         return;
     }
 
@@ -358,7 +439,8 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
     p.drawText(QRectF(imgR.right() - 60.0, imgR.bottom() + 4.0, 60.0, 16.0), Qt::AlignRight | Qt::AlignVCenter,
                QString::number(dataUMaxMm_, 'f', 0));
 
-    // Helical PI-complete valid Z zone boundary guides
+    // Helical PI-complete valid Z zone boundary guides (kept strictly inside imgR so bottom PI badge never
+    // overlaps the horizontal U-axis tick labels drawn below imgR.bottom(), even at 150%+ DPI scaling).
     if (hasValidZGuides_) {
         const QColor piColor = dark ? QColor(125, 200, 255, 210) : QColor(20, 100, 205, 220);
         const QColor piBg = dark ? QColor(15, 23, 42, 180) : QColor(248, 250, 252, 205);
@@ -369,17 +451,31 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
         const QPointF bR = mmToWidget(dataUMaxMm_, validZMinMm_);
         p.drawLine(tL, tR);
         p.drawLine(bL, bR);
-        const auto drawPiBadge = [&](const QPointF &anchorR, double yOff, const QString &txt) {
-            const QRectF br(anchorR.x() - 62.0, anchorR.y() + yOff, 58.0, 14.0);
+
+        const QFontMetricsF fm(p.font());
+        const double badgeH = std::max(14.0, fm.height() + 2.0);
+        const QString topTxt = QStringLiteral("PI +%1").arg(validZMaxMm_, 0, 'f', 0);
+        const QString botTxt = QStringLiteral("PI %1").arg(validZMinMm_, 0, 'f', 0);
+        const double topW = std::min(imgR.width() - 8.0, std::max(54.0, fm.horizontalAdvance(topTxt) + 10.0));
+        const double botW = std::min(imgR.width() - 8.0, std::max(54.0, fm.horizontalAdvance(botTxt) + 10.0));
+        const double minY = imgR.top() + 2.0;
+        const double maxY = std::max(minY, imgR.bottom() - badgeH - 2.0);
+        const QRectF topRect(imgR.right() - topW - 4.0, std::clamp(tR.y() + 2.0, minY, maxY), topW, badgeH);
+        const QRectF botRect(imgR.right() - botW - 4.0, std::clamp(bR.y() - badgeH - 2.0, minY, maxY), botW, badgeH);
+
+        const auto drawPiBadge = [&](const QRectF &br, const QString &txt) {
+            if (br.width() < 20.0 || br.height() < 10.0) return;
             p.setPen(Qt::NoPen);
             p.setBrush(piBg);
             p.drawRoundedRect(br, 3.0, 3.0);
             p.setBrush(Qt::NoBrush);
             p.setPen(piColor);
-            p.drawText(br.adjusted(2.0, 0.0, -3.0, 0.0), Qt::AlignRight | Qt::AlignVCenter, txt);
+            p.drawText(br.adjusted(3.0, 0.0, -3.0, 0.0), Qt::AlignRight | Qt::AlignVCenter, txt);
         };
-        drawPiBadge(tR, -16.0, QStringLiteral("PI +%1").arg(validZMaxMm_, 0, 'f', 0));
-        drawPiBadge(bR, 2.0, QStringLiteral("PI %1").arg(validZMinMm_, 0, 'f', 0));
+        drawPiBadge(topRect, topTxt);
+        if (!topRect.intersects(botRect)) {
+            drawPiBadge(botRect, botTxt);
+        }
     }
 
     // Preview Z horizontal slice indicator line
@@ -525,15 +621,28 @@ CorCandidateStripWidget::CorCandidateStripWidget(QWidget *parent) : QWidget(pare
 void CorCandidateStripWidget::setCandidates(const std::vector<helical::CorCandidate> &candidates, double bestCorPx) {
     tiles_.clear();
     tiles_.reserve(candidates.size());
-    for (const auto &c : candidates) {
+    int bestTileIdx = -1;
+    double bestDiff = 1e30;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto &c = candidates[i];
         Tile t;
         t.uCorPx = c.uCorPx;
         t.score = c.combinedScore;
-        t.isBest = std::abs(c.uCorPx - bestCorPx) < 1e-4;
+        t.isBest = false;
         t.image = floatToGray8AutoWindow(c.thumbPixels, c.thumbWidth, c.thumbHeight, 0.01, 0.995);
         tiles_.push_back(std::move(t));
+        const double d = std::abs(c.uCorPx - bestCorPx);
+        if (d < bestDiff) {
+            bestDiff = d;
+            bestTileIdx = static_cast<int>(i);
+        }
     }
-    selectedCorPx_ = bestCorPx;
+    if (bestTileIdx >= 0 && bestTileIdx < static_cast<int>(tiles_.size())) {
+        tiles_[static_cast<std::size_t>(bestTileIdx)].isBest = true;
+        selectedCorPx_ = tiles_[static_cast<std::size_t>(bestTileIdx)].uCorPx;
+    } else {
+        selectedCorPx_ = bestCorPx;
+    }
     update();
 }
 

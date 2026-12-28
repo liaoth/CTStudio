@@ -46,11 +46,18 @@ public:
                           double baseCorPx,
                           double isoMmPerDetPx,
                           double shiftSignPrimary,
-                          double shiftSignOpposite);
+                          double shiftSignOpposite,
+                          int primaryAngleDeg = -1,
+                          int oppositeAngleDeg = -1);
     void setOverlayMode(OverlayMode mode);
     void setCurrentCorPx(double corPx);
     void clearScout();
     bool hasScout() const noexcept { return !image_.isNull(); }
+    bool hasPrimaryView() const noexcept;
+    bool hasOppositeView() const noexcept;
+    QString currentDisplayTitle() const;
+    QString currentPlaceholderText() const;
+    QImage renderedCompositeImage() const { return image_; }
 
     void setRoiMm(double uMinMm, double uMaxMm, double zMinMm, double zMaxMm);
     void setPreviewZMm(double zMm);
@@ -102,8 +109,11 @@ private:
     double isoMmPerDetPx_ = 0.0;
     double shiftSignPrimary_ = 1.0;
     double shiftSignOpposite_ = -1.0;
+    int primaryAngleDeg_ = 0;
+    int oppositeAngleDeg_ = 180;
 
     QImage image_;
+    bool scoutLoaded_ = false;
     double dataUMinMm_ = -36.0;
     double dataUMaxMm_ = 36.0;
     double dataZMinMm_ = -200.0;

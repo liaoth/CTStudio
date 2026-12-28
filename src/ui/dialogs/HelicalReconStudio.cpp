@@ -3,7 +3,7 @@
 
 #include "i18n/TranslatorLoader.h"
 #include "processing/helical/HelicalEngine.h"
-#include "processing/helical/HelicalScheduler.h"
+#include "processing/recon/ReconScheduler.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/dialogs/DeviceCenterHelpers.h"
@@ -50,24 +50,26 @@ QString formatHardwareSummary(const helical::HardwareCaps &caps) {
 
 HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QDialog(parent) {
     setObjectName(QStringLiteral("HelicalReconStudio"));
-    setWindowTitle(ct::i18n::tr("Helical CT Reconstruction Studio (Katsevich)"));
+    setWindowTitle(ct::i18n::tr("CT Reconstruction Studio (CBCT / Helical)"));
     setWindowFlags(windowFlags() | Qt::WindowMinMaxButtonsHint);
     resize(1400, 860);
     setMinimumSize(960, 620);
 
-    hwCaps_ = helical::probeHardwareCaps();
+    hwCaps_ = recon::probeUnifiedHardwareCaps();
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(10, 8, 10, 10);
     root->setSpacing(8);
 
     auto *header = ui::buildPanelHeader(
-        ct::i18n::tr("Helical Katsevich CT Reconstruction"),
-        ct::i18n::tr("Native C++/CUDA exact helical cone-beam engine · VG-style orthogonal ROI · Two-stage COR"),
+        ct::i18n::tr("CT Reconstruction"),
+        ct::i18n::tr("Unified LLNL/LEAP CBCT and Native Katsevich Helical engine · Orthogonal ROI · Two-stage COR"),
         &statusLed_, &statusBadge_, this);
     root->addWidget(header);
     ui::setPropertyIfChanged(statusLed_, "status", QStringLiteral("ready"));
     ui::setTextIfChanged(statusBadge_, ct::i18n::tr("Idle"));
+
+    root->addWidget(buildModalityBar());
 
     buildParameterTabs();
     buildWorkspaceAndFooter();
@@ -93,7 +95,7 @@ HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QDialog(pa
     hSplitter->addWidget(vSplitter);
     hSplitter->setStretchFactor(0, 0);
     hSplitter->setStretchFactor(1, 1);
-    hSplitter->setSizes({470, 910});
+    hSplitter->setSizes({490, 890});
 
     root->addWidget(hSplitter, 1);
     root->addWidget(ui::createDividerLine(this));
@@ -122,12 +124,18 @@ HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QDialog(pa
     root->addLayout(btnRow);
 
     hwDetectedLabel_->setText(formatHardwareSummary(hwCaps_));
+    updateModalityControlStates();
     refreshScheduleSummary();
     setBusyState(false, ct::i18n::tr("Ready"));
 }
 
 HelicalReconStudioDialog::~HelicalReconStudioDialog() {
+    if (dialogAlive_) dialogAlive_->store(false);
     if (cancelFlag_) cancelFlag_->store(true);
+    if (hooks_.finishTask && activeShellTaskId_ > 0) {
+        hooks_.finishTask(activeShellTaskId_);
+        activeShellTaskId_ = 0;
+    }
     helical::clearHelicalProjectionCache();
 }
 
@@ -148,13 +156,13 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     modeLbl->setObjectName(QStringLiteral("PanelField"));
     scoutOverlayCombo_ = new QComboBox(scoutPage);
     scoutOverlayCombo_->setObjectName(QStringLiteral("HelicalScoutOverlayCombo"));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Max Envelope (0°+180° / 90°+270° Recommended)"),
+    scoutOverlayCombo_->addItem(ct::i18n::tr("Max Envelope (Primary + Mirrored Recommended)"),
                                 static_cast<int>(OrthogonalRoiCanvas::OverlayMode::MaxEnvelope));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Dual Color (Cyan 0°/90° + Amber 180°/270°)"),
+    scoutOverlayCombo_->addItem(ct::i18n::tr("Dual Color (Cyan Primary + Amber Mirrored)"),
                                 static_cast<int>(OrthogonalRoiCanvas::OverlayMode::DualColor));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Primary Angles Only (0° / 90°)"),
+    scoutOverlayCombo_->addItem(ct::i18n::tr("Primary Angles Only"),
                                 static_cast<int>(OrthogonalRoiCanvas::OverlayMode::PrimaryOnly));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Mirrored Opposite Only (180° / 270°)"),
+    scoutOverlayCombo_->addItem(ct::i18n::tr("Mirrored Opposite Only"),
                                 static_cast<int>(OrthogonalRoiCanvas::OverlayMode::OppositeOnly));
     connect(scoutOverlayCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
         const auto m = static_cast<OrthogonalRoiCanvas::OverlayMode>(scoutOverlayCombo_->currentData().toInt());
@@ -201,6 +209,9 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     scoutCol->addLayout(scoutRow, 1);
     viewTabs_->addTab(scoutPage, ct::i18n::tr("Orthogonal Projection ROI (0°+180° / 90°+270°)"));
 
+    // Axis invariant: front0Canvas_ ALWAYS edits Y-Z (yMin..yMax) and side90Canvas_ ALWAYS edits X-Z (xMin..xMax).
+    // Backends MUST place +Y projections in front0Deg/back180Deg and +X projections in side90Deg/side270Deg
+    // (note LEAP CONE/FAN applies a -90 deg angle offset internally; see buildCbctOrthogonalScouts).
     connect(front0Canvas_, &OrthogonalRoiCanvas::roiEdited, this,
             [this](double y0, double y1, double z0, double z1) {
                 syncingUi_ = true;
@@ -261,6 +272,9 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     sliceCanvas_->setMinimumSize(280, 220);
     sliceCol->addWidget(sliceCanvas_, 1);
     viewTabs_->addTab(slicePage, ct::i18n::tr("Single-Slice Preview"));
+
+    // View Tab 2: Automated Multi-Scan Batch Queue (ReconStudioBatchQueue.cpp)
+    buildBatchQueueTab();
 
     connect(fitBtn, &QPushButton::clicked, this, [this]() { if (sliceCanvas_) sliceCanvas_->fitToWindow(); });
     connect(origBtn, &QPushButton::clicked, this, [this]() { if (sliceCanvas_) sliceCanvas_->actualSize(); });
@@ -364,12 +378,15 @@ void HelicalReconStudioDialog::setBusyState(bool busy, const QString &badgeText)
     openMainBtn_->setEnabled(!busy && lastSlice_.ok && hooks_.openInMainWindow);
     stopBtn_->setEnabled(busy);
     paramTabs_->setEnabled(!busy);
+    if (modalityCombo_) modalityCombo_->setEnabled(!busy);
+    if (backendCombo_) backendCombo_->setEnabled(!busy);
+    updateBatchQueueControls();
 
     ui::setTextIfChanged(statusBadge_, badgeText);
     ui::setPropertyIfChanged(statusLed_, "status", busy ? QStringLiteral("demo") : QStringLiteral("ready"));
 }
 
-void HelicalReconStudioDialog::updateStatusTelemetry(const helical::ReconProgress &prog) {
+void HelicalReconStudioDialog::updateStatusTelemetry(const recon::ReconProgress &prog) {
     if (prog.totalSlices > 0) {
         const int pct = std::clamp(static_cast<int>(std::llround(100.0 * prog.completedSlices / prog.totalSlices)), 0, 100);
         progressBar_->setRange(0, 100);
@@ -401,11 +418,15 @@ void HelicalReconStudioDialog::closeEvent(QCloseEvent *event) {
     if (!ui::device_center::confirmCloseWhileBusy(
             this, busy_,
             ct::i18n::tr("Reconstruction Running"),
-            ct::i18n::tr("A helical reconstruction task is currently running. Stop and close the studio?"),
+            ct::i18n::tr("A CT reconstruction task is currently running. Stop and close the studio?"),
             event)) {
         return;
     }
     if (cancelFlag_) cancelFlag_->store(true);
+    if (hooks_.finishTask && activeShellTaskId_ > 0) {
+        hooks_.finishTask(activeShellTaskId_);
+        activeShellTaskId_ = 0;
+    }
     helical::clearHelicalProjectionCache();
     QDialog::closeEvent(event);
 }

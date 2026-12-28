@@ -69,7 +69,9 @@ bool AirFieldCacheKey::operator==(const AirFieldCacheKey &o) const noexcept {
            detRows == o.detRows &&
            detCols == o.detCols &&
            rawHeaderBytes == o.rawHeaderBytes &&
+           rawPixelType == o.rawPixelType &&
            rawBigEndian == o.rawBigEndian &&
+           forceRawBinary == o.forceRawBinary &&
            airMode == o.airMode &&
            airFrameStart == o.airFrameStart &&
            airFrameEnd == o.airFrameEnd &&
@@ -88,7 +90,9 @@ AirFieldCacheKey makeAirFieldCacheKey(const DatasetScanInfo &info, const Helical
     k.detRows = params.detRows;
     k.detCols = params.detCols;
     k.rawHeaderBytes = params.rawHeaderBytes;
+    k.rawPixelType = params.rawPixelType;
     k.rawBigEndian = params.rawBigEndian;
+    k.forceRawBinary = params.forceRawBinary;
     k.airMode = params.airMode;
     k.airFrameStart = params.airFrameStart;
     k.airFrameEnd = params.airFrameEnd;
@@ -136,11 +140,60 @@ bool ensureAirField(const DatasetScanInfo &info,
     return true;
 }
 
-QString computeReconJobSignature(const DatasetScanInfo &info,
-                                 const HelicalGeometryParams &params,
-                                 const HelicalRoiBox &roi,
-                                 const std::vector<float> &airField,
-                                 const HelicalExportOptions &exportOpts) {
+QString computeHelicalProjectionContentDigest(const DatasetScanInfo &info, int totalFrames,
+                                              bool *outAllReadable,
+                                              std::vector<CommittedSliceRecord> *outFrameRecords) {
+    const int nFiles = std::min<int>(
+        std::max(0, totalFrames > 0 ? totalFrames : static_cast<int>(info.framePaths.size())),
+        static_cast<int>(info.framePaths.size()));
+    bool allOk = (nFiles > 0);
+    if (outFrameRecords) outFrameRecords->assign(static_cast<std::size_t>(nFiles), CommittedSliceRecord{});
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    auto addStr = [&](const QString &s) {
+        const QByteArray utf = s.toUtf8();
+        const std::uint32_t len = static_cast<std::uint32_t>(utf.size());
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
+        if (!utf.isEmpty()) h.addData(utf);
+    };
+    auto addI64 = [&](qint64 v) { h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v))); };
+    auto addF64 = [&](double v) {
+        if (v == 0.0) v = 0.0;
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&bits), sizeof(bits)));
+    };
+    addStr(QStringLiteral("CTStudioHelicalProjectionContentV1"));
+    addI64(nFiles);
+    for (int i = 0; i < nFiles; ++i) {
+        const QString &path = info.framePaths[i];
+        addI64(i);
+        addStr(QFileInfo(path).fileName());
+        CommittedSliceRecord rec;
+        if (computeSliceFileRecord(path, &rec)) {
+            addI64(1);
+            addI64(rec.byteSize);
+            addStr(rec.sha256);
+            if (outFrameRecords) (*outFrameRecords)[static_cast<std::size_t>(i)] = std::move(rec);
+        } else {
+            allOk = false;
+            addI64(0);
+            addStr(path);
+        }
+        const bool hasMap = (static_cast<std::size_t>(i) < info.frameMappings.size());
+        addI64((hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) ? 1 : 0);
+        if (hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) {
+            addF64(info.frameMappings[static_cast<std::size_t>(i)].slope);
+            addF64(info.frameMappings[static_cast<std::size_t>(i)].intercept);
+        }
+    }
+    if (outAllReadable) *outAllReadable = allOk;
+    return allOk ? QString::fromLatin1(h.result().toHex()) : QString();
+}
+
+QString computeReconJobSignatureFromDigest(const DatasetScanInfo &info, const HelicalGeometryParams &params,
+                                           const HelicalRoiBox &roi, const std::vector<float> &airField,
+                                           const HelicalExportOptions &exportOpts, bool allReadable,
+                                           const QString &contentDigest) {
     QCryptographicHash h(QCryptographicHash::Sha256);
     auto addStr = [&](const QString &s) {
         const QByteArray utf = s.toUtf8();
@@ -157,19 +210,17 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
         h.addData(QByteArrayView(reinterpret_cast<const char *>(&iv), sizeof(iv)));
     };
 
-    addStr(QStringLiteral("CTStudioHelicalReconJobV2"));
+    addStr(QStringLiteral("CTStudioHelicalReconJobV4"));
     addStr(QDir::cleanPath(info.directory));
     addInt(static_cast<int>(info.format));
     addInt(static_cast<int>(info.framePaths.size()));
-    if (!info.framePaths.isEmpty()) {
-        addStr(QFileInfo(info.framePaths.first()).fileName());
-        addStr(QFileInfo(info.framePaths.last()).fileName());
-    }
+    addInt(allReadable ? 1 : 0);
+    addStr(contentDigest);
     addInt(static_cast<int>(info.frameMappings.size()));
-    for (std::size_t i = 0; i < info.frameMappings.size(); i += std::max<std::size_t>(1, info.frameMappings.size() / 64)) {
-        addInt(info.frameMappings[i].mapped ? 1 : 0);
-        addDbl(info.frameMappings[i].slope);
-        addDbl(info.frameMappings[i].intercept);
+    for (const auto &fm : info.frameMappings) {
+        addInt(fm.mapped ? 1 : 0);
+        addDbl(fm.slope);
+        addDbl(fm.intercept);
     }
 
     addInt(params.detRows);
@@ -189,7 +240,16 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
     addInt(params.rebinRows);
     addDbl(params.tdSmooth);
     addInt(params.rawHeaderBytes);
+    addInt(static_cast<int>(params.rawPixelType));
     addInt(params.rawBigEndian ? 1 : 0);
+    addInt(params.forceRawBinary ? 1 : 0);
+    addInt(params.ringRemovalEnabled ? 1 : 0);
+    addDbl(params.ringRemovalStrength);
+    addInt(params.ringRemovalRadiusPx);
+    addInt(params.bhcEnabled ? 1 : 0);
+    addDbl(params.bhcPolyCoeffs[0]);
+    addDbl(params.bhcPolyCoeffs[1]);
+    addDbl(params.bhcPolyCoeffs[2]);
 
     addInt(static_cast<int>(params.airMode));
     addInt(params.airFrameStart);
@@ -220,6 +280,16 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
     return QString::fromLatin1(h.result().toHex());
 }
 
+QString computeReconJobSignature(const DatasetScanInfo &info,
+                                 const HelicalGeometryParams &params,
+                                 const HelicalRoiBox &roi,
+                                 const std::vector<float> &airField,
+                                 const HelicalExportOptions &exportOpts) {
+    bool allReadable = false;
+    const QString digest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable);
+    return computeReconJobSignatureFromDigest(info, params, roi, airField, exportOpts, allReadable, digest);
+}
+
 bool verifyResumeCompatibility(const QString &outputDir,
                                const DatasetScanInfo &info,
                                const HelicalGeometryParams &params,
@@ -229,7 +299,11 @@ bool verifyResumeCompatibility(const QString &outputDir,
                                bool *hasMatchingMetadata,
                                float *savedFloatMin,
                                float *savedFloatMax,
-                               QString *error) {
+                               QString *error,
+                               OfflineSlabLedger *outLedger,
+                               QString *outContentDigest,
+                               QString *outJobSignature,
+                               std::vector<CommittedSliceRecord> *outFrameRecords) {
     if (hasMatchingMetadata) *hasMatchingMetadata = false;
     const QDir dir(outputDir);
     if (!dir.exists()) return true;
@@ -268,22 +342,31 @@ bool verifyResumeCompatibility(const QString &outputDir,
     }
 
     const QJsonObject obj = doc.object();
-    const QString expectedSig = computeReconJobSignature(info, params, roi, airField, exportOpts);
+    bool allReadable = false;
+    std::vector<CommittedSliceRecord> frameRecs;
+    const QString expectedContentDigest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable, &frameRecs);
+    const QString savedContentDigest = obj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
+    const QString expectedSig =
+        computeReconJobSignatureFromDigest(info, params, roi, airField, exportOpts, allReadable, expectedContentDigest);
     const QString savedSig = obj.value(QStringLiteral("jobSignature")).toString();
     const int expectedBitDepth = (exportOpts.bitDepth == OutputBitDepth::UInt16) ? 16 : 32;
     const int expectedNx = roi.nx(params.voxelSizeMm);
     const int expectedNy = roi.ny(params.voxelSizeMm);
     const int expectedNz = roi.nz(params.voxelSizeMm);
 
+    OfflineSlabLedger parsedLedger;
+    const bool hasValidLedger = parseOfflineSlabLedgerFromJson(obj, &parsedLedger);
+    const bool contentMatches = allReadable && expectedContentDigest.size() == 64 &&
+                                savedContentDigest.size() == 64 && (savedContentDigest == expectedContentDigest);
     const bool sigMatches = !savedSig.isEmpty() && (savedSig == expectedSig);
     const bool dimsMatch = obj.value(QStringLiteral("sliceWidth")).toInt(-1) == expectedNx &&
                            obj.value(QStringLiteral("sliceHeight")).toInt(-1) == expectedNy &&
                            obj.value(QStringLiteral("totalSlices")).toInt(-1) == expectedNz &&
                            obj.value(QStringLiteral("bitDepth")).toInt(-1) == expectedBitDepth;
-    if (!sigMatches || !dimsMatch) {
+    if (!hasValidLedger || !contentMatches || !sigMatches || !dimsMatch) {
         if (error) {
             *error = QStringLiteral(
-                "Resume rejected: existing recon_metadata.json in %1 does not match the current source/geometry/COR/ROI/air/bit-depth/window settings. "
+                "Resume rejected: existing recon_metadata.json in %1 lacks valid slab ownership ledger or does not match current source/geometry/COR/ROI/air/bit-depth/window settings. "
                 "Use a new output directory or disable 'Skip existing slabs'.")
                          .arg(outputDir);
         }
@@ -307,6 +390,10 @@ bool verifyResumeCompatibility(const QString &outputDir,
         if (savedFloatMin) *savedFloatMin = fMin;
         if (savedFloatMax) *savedFloatMax = fMax;
     }
+    if (outLedger) *outLedger = std::move(parsedLedger);
+    if (outContentDigest) *outContentDigest = expectedContentDigest;
+    if (outJobSignature) *outJobSignature = expectedSig;
+    if (outFrameRecords) *outFrameRecords = std::move(frameRecs);
     if (hasMatchingMetadata) *hasMatchingMetadata = true;
     return true;
 }
@@ -316,7 +403,7 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
                                                    const std::vector<float> &airField,
                                                    const std::atomic<bool> *cancelFlag) {
     OrthogonalScoutResult res;
-    if (!info.valid || params.detRows <= 0 || params.detCols <= 0 || params.projsPerTurn <= 0) {
+    if (!info.valid || params.detRows < 2 || params.detCols < 2 || params.projsPerTurn <= 0) {
         res.errorText = QStringLiteral("Invalid dataset or geometry parameters");
         return res;
     }
@@ -324,7 +411,6 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
         return res;
     }
 
-    const int nTurns = std::max(1, static_cast<int>(std::ceil(params.turns)));
     const double kRef = 0.5 * static_cast<double>(params.totalFrames);
     const double dzFrame = params.dzPerFrameMm();
     const double dirSign = (params.helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
@@ -340,6 +426,15 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
     res.baseCorPx = params.uCorPx;
     res.isoMmPerDetPx = params.pixelSizeMm / std::max(1e-9, mag);
     res.rotationCcw = (params.rotationDir == RotationDirection::CounterClockwise);
+    // Helical Katsevich convention: u = -X*sin(theta) + Y*cos(theta) => 0/+180 deg map to Y-Z, 90/+270 deg map to X-Z.
+    res.shiftSignFront = res.rotationCcw ? -1.0 : +1.0;
+    res.shiftSignBack = -res.shiftSignFront;
+    res.shiftSignSidePrimary = res.rotationCcw ? +1.0 : -1.0;
+    res.shiftSignSideOpposite = -res.shiftSignSidePrimary;
+    res.frontPrimaryAngleDeg = 0;
+    res.frontOppositeAngleDeg = 180;
+    res.sidePrimaryAngleDeg = 90;
+    res.sideOppositeAngleDeg = 270;
 
     // Helical PI-complete valid Z range (matching DatasetScanInfo suggested safe Z bounds)
     const double halfFovEst = std::min(34.0, 0.46 * detWidthIso);
@@ -368,10 +463,16 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
     const double angleFracs[4] = {0.0, 0.5, 0.25, 0.75};
     const bool flipFlags[4] = {ccw, !ccw, !ccw, ccw};
 
+    // Align cardinal frame indices strictly to `kRef - 0.5` (matching computeViewPose angle origin
+    // `angle = (k + 0.5 - kRef) * deltaS`) so odd-turn and fractional-turn scans never flip 180 deg!
+    const double ppt = static_cast<double>(std::max(1, params.projsPerTurn));
+    const int mLo = -static_cast<int>(std::ceil(kRef / ppt)) - 1;
+    const int mHi = static_cast<int>(std::ceil((static_cast<double>(params.totalFrames) - kRef) / ppt)) + 1;
+
     std::vector<TurnFrame> jobs;
     for (int g = 0; g < 4; ++g) {
-        for (int t = 0; t <= nTurns; ++t) {
-            const int k = static_cast<int>(std::llround((static_cast<double>(t) + angleFracs[g]) * params.projsPerTurn));
+        for (int m = mLo; m <= mHi; ++m) {
+            const int k = static_cast<int>(std::llround(kRef - 0.5 + (static_cast<double>(m) + angleFracs[g]) * ppt));
             if (k < 0 || k >= params.totalFrames) continue;
             TurnFrame tf;
             tf.angleGroup = g;
@@ -387,7 +488,8 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
     }
 
     // Parallel load + log-attenuation transform across all 4 cardinal angles (~20 frames in <0.4s)
-    const int bw = std::clamp(params.airBorderWidthPx, 4, params.detCols / 8);
+    const int maxBw = std::max(1, params.detCols / 8);
+    const int bw = std::clamp(params.airBorderWidthPx, std::min(4, maxBw), maxBw);
     std::atomic<std::size_t> nextJob{0};
     std::atomic<bool> failed{false};
     std::mutex errMu;
@@ -425,7 +527,9 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
                         }
                     }
                 }
-                const float drift = driftCnt > 0 ? static_cast<float>(driftSum / static_cast<double>(driftCnt)) : 1.0f;
+                const float drift = (driftCnt > 0 && driftSum > 1e-4 * static_cast<double>(driftCnt))
+                                        ? static_cast<float>(driftSum / static_cast<double>(driftCnt))
+                                        : 1.0f;
 
                 tf.att.resize(raw.size());
                 for (int r = 0; r < params.detRows; ++r) {
@@ -615,20 +719,22 @@ bool saveSliceTiffFloat32(const QString &path,
     return true;
 }
 
-bool writeReconMetadataJson(const QString &path,
-                            const DatasetScanInfo &info,
-                            const HelicalGeometryParams &params,
-                            const HelicalRoiBox &roi,
-                            const std::vector<float> &airField,
-                            const HelicalExportOptions &exportOpts,
-                            const HardwareSchedule &schedule,
-                            float usedFloatMin,
-                            float usedFloatMax,
-                            int totalSlices,
-                            QString *error) {
+QJsonObject buildReconMetadataJsonObject(const DatasetScanInfo &info, const HelicalGeometryParams &params,
+                                         const HelicalRoiBox &roi, const std::vector<float> &airField,
+                                         const HelicalExportOptions &exportOpts, const HardwareSchedule &schedule,
+                                         float usedFloatMin, float usedFloatMax, int totalSlices,
+                                         const QString &precomputedContentDigest, const QString &precomputedJobSignature) {
+    bool allReadable = !precomputedContentDigest.isEmpty();
+    const QString contentDigest = precomputedContentDigest.isEmpty()
+                                      ? computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable)
+                                      : precomputedContentDigest;
+    const QString jobSig = precomputedJobSignature.isEmpty()
+                               ? computeReconJobSignatureFromDigest(info, params, roi, airField, exportOpts, allReadable, contentDigest)
+                               : precomputedJobSignature;
     QJsonObject obj;
-    obj.insert(QStringLiteral("schemaVersion"), 2);
-    obj.insert(QStringLiteral("jobSignature"), computeReconJobSignature(info, params, roi, airField, exportOpts));
+    obj.insert(QStringLiteral("schemaVersion"), 4);
+    obj.insert(QStringLiteral("projectionContentDigest"), contentDigest);
+    obj.insert(QStringLiteral("jobSignature"), jobSig);
     obj.insert(QStringLiteral("airFieldHash"), computeAirFieldDigest(airField));
     obj.insert(QStringLiteral("algorithm"), QStringLiteral("Native Katsevich Exact Helical CT (CTStudio)"));
     obj.insert(QStringLiteral("inputDir"), info.directory);
@@ -667,18 +773,22 @@ bool writeReconMetadataJson(const QString &path,
     obj.insert(QStringLiteral("floatMin"), static_cast<double>(usedFloatMin));
     obj.insert(QStringLiteral("floatMax"), static_cast<double>(usedFloatMax));
     obj.insert(QStringLiteral("hardwareSchedule"), schedule.summaryText);
+    return obj;
+}
 
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("Failed to write metadata %1").arg(path);
-        return false;
-    }
-    f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-    if (!f.commit()) {
-        if (error) *error = QStringLiteral("Failed to commit metadata %1").arg(path);
-        return false;
-    }
-    return true;
+bool writeReconMetadataJson(const QString &path, const DatasetScanInfo &info, const HelicalGeometryParams &params,
+                            const HelicalRoiBox &roi, const std::vector<float> &airField,
+                            const HelicalExportOptions &exportOpts, const HardwareSchedule &schedule,
+                            float usedFloatMin, float usedFloatMax, int totalSlices, QString *error,
+                            const OfflineSlabLedger *ledger, const QString &precomputedContentDigest,
+                            const QString &precomputedJobSignature) {
+    QJsonObject obj = buildReconMetadataJsonObject(info, params, roi, airField, exportOpts, schedule,
+                                                   usedFloatMin, usedFloatMax, totalSlices,
+                                                   precomputedContentDigest, precomputedJobSignature);
+    OfflineSlabLedger eff = ledger ? *ledger : OfflineSlabLedger{generateOfflineRunGeneration(), {}};
+    if (eff.runGeneration.isEmpty()) eff.runGeneration = generateOfflineRunGeneration();
+    writeOfflineSlabLedgerToJson(&obj, eff);
+    return writeMetadataJsonAtomic(path, obj, error);
 }
 
 } // namespace ct::helical

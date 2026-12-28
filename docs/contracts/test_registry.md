@@ -1,5 +1,18 @@
 # 测试登记
 
+## 2026-12-26 统一 CT 重建架构（一期 CBCT + 批量队列 + 二期 Fan-Beam / CL / BHC+iBHC / FS-MAR+NMAR）
+
+- Release 全量构建（MSVC 14.44 + Qt 6.10.2 + ITK 5.4.4 + CUDA 12.4.1 + LLNL/LEAP CUDA，零报错）通过。
+- 新增 CTest `CtRecon`（目标 `CtReconTest`，`tests/CtReconTest.cpp`）：**16/16 通过**（含 `CT_CBCT_REAL_DIR` 可选真实锥束数据端到端验证，未设置时自动 `GTEST_SKIP`），完整覆盖：
+  - CBCT 360° 全扫 FDK、Parker 短扫、偏置探测器 Half-Fan、CUDA vs CPU 数值一致性与 LEAP `forwardProjectVolume` 正投影闭环；
+  - 扇束 `FanBeamFlatCurvedAndSingleSinogram2DClosedLoop`（平面/弧面线阵 + 单张 2D 正弦图读写与重建闭环）；
+  - 层析 `LaminographyRotaryPlanarPosesCsvFbpAndOsSartTv`（旋转倾角/平面圆周/`poses.csv` 的 FBP-CL 与 OS-SART+TV 迭代闭环）；
+  - 伪影修正 `IntuitiveBhcAutoEstimateDualMaterialAndMetalArtifactReduction`（BHC 预设/强度换算、一键自动评估 BHC、双材料迭代 iBHC、FS-MAR/NMAR 金属条纹抑制与金属芯保真、螺旋 RAR/BHC 与未支持项 `Unavailable` 边界）；
+  - 安全与工程底线：参数/伪影变更续传拒绝、1 字节 TIFF 截断检测、暗/亮场缓存失效与维度守卫、Float32/低内存调度与预取窗口联动、多类型/字节序/文件头偏移 RAW、Z-ROI 底部防截断外扩、每项全自动/手动混合批量队列。
+- 原有 `CtHelicalRecon`（`tests/CtHelicalReconTest.cpp`，含可选 `CT_HELICAL_REAL_RVCT_DIR` 真实 5 圈螺旋数据）：**10/10 零回归通过**。
+- `CtVisual.HelicalReconStudioRendersCleanlyInDarkAndLight`：新增暗/亮伪影页签、扇束暗色与层析 CL 暗色截图并完成视觉核验（0 项 P0 缺陷）。
+- `python tools/check-repository.py`（750 文件 / 261 SVG）与 `git diff --check` 均 0 错误通过。
+
 ## 2026-12-21 架构整理 PR 2（CtImageCodec 按格式拆分、ImageHistoryStack 归属规整与 ImageModule 瘦身去重）
 
 - Release 全量构建（`out/build/windows-msvc-release`，MSVC 14.44 + Qt 6.11.0，零报错）通过。
@@ -274,3 +287,19 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
 - CtMigration.Pr4_SettingsTieredDirectoryPolicyDomainSnapshotsAndLoginFocus 核对中文提示、实际路径和默认“取消”按钮。CtMigration.DiagnosticBundleRedactsNestedSecretsAndAuthorization 检查保留普通 spin 参数并遮盖 PIN 和 userPin。
 - varex.core 模拟 Windows 对暂存目录的短暂占用，以及导出期间其他进程创建目标目录。检查只调用一次后端、发布文件完整、同名目标不被覆盖。
 - CtAcquisition.Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafety 在模拟活动源断开后等待安全监控锁存 FaultLocked，验证重连无法清除锁存，显式复位成功后再测试紧急命令优先级。
+
+## 统一 CT 重建架构与 LLNL/LEAP CBCT 回归测试（2026-12-25，`feat/unified-leap-cbct-recon`）
+
+- 新增测试目标 **`CtReconTest`**（`tests/CtReconTest.cpp`，同步随默认 CTest 运行，零硬编码本地路径）：
+  - `CtReconTest.FullScan360FdkClosedLoopQuantAccuracy`：以 LEAP `forwardProjectVolume` 生成偏心球+圆柱 3D 数值体模投影，量化验证 360° FDK 重建几何位置、对比度与衰减精度。
+  - `CtReconTest.ParkerShortScanParity`：验证 ~210° Parker 短扫与 360° 全扫重建一致性。
+  - `CtReconTest.OffsetDetectorHalfFanNoCenterSeam`：验证偏置探测器（Half-Fan）平滑加权无中心接缝伪影。
+  - `CtReconTest.RingArtifactRemovalReducesRingVariance`：注入固定探测器条纹坏道，验证 `ProjectionStripeMedian` 与 `LeapFastRing` 显著降低环状方差。
+  - `CtReconTest.BeamHardeningCorrectionReducesCupping`：注入非线性射束硬化，验证单材料多项式 BHC 显著降低杯状伪影。
+  - `CtReconTest.TwoStageCorCalibrationConverges`：人为偏移 COR 后验证两阶段 COR 标定准确收敛。
+  - `CtReconTest.CudaVsCpuForwardAndFdkParity`（无 GPU 时跳过）：验证 CUDA 与 CPU 后端正投影与 FDK 数值一致性。
+  - `CtReconTest.SafetyRegressionsResumeCacheMemoryStreamAndUnavailable`：验证 CBCT 续传签名校验（不改写原元数据）、1 字节截断 TIFF 条带检测与重算、暗/亮场缓存失效与长度守卫、低内存/Float32 调度 `memoryInsufficient` 保护、运行时预取窗口约束，以及 `FanBeam`/`Laminography`/MAR/Vo/iBHC 显式返回 `Unavailable`。
+  - `CtReconTest.RealCbctDatasetEndToEndOptionalEnv`（仅当设置环境变量 `CT_CBCT_REAL_DIR` 时运行，否则 `GTEST_SKIP()`）：对真实工业锥束目录执行自动识别、暗/亮场估计、四角度正交 Scout 与单层 FDK 闭环验证。
+  - `CtReconTest.BatchQueueDiscoveryFourAngleRoiExpansionAndEndToEndWithFailureIsolation`：验证四角度叠加包络（`0°+180°` / `90°+270°`）自动外轮廓提取与 X/Y/Z 各外扩 +5% 无裁剪、高细节 COR Z 层自动选取、父目录自动发现与输出目录冲突去重，以及含损坏目录的多扫描批量队列端到端执行（最高精度 1× 亚像素 COR、实时中心切片预览回调、失败隔离、`batch_recon_summary.json` 原子写出与诊断快照）。
+- 扩展 **`CtVisual.HelicalReconStudioRendersCleanlyInDarkAndLight`**（`tests/visual/VisualRegressionTest.cpp`）：覆盖统一 CT 重建工作台在暗/浅双主题下切换 **锥束 CBCT**（含全部 5 个参数页签）、**螺旋 Helical** 模式与 **批量队列** 页签的真实渲染截图验收。
+- 保留 **`CtHelicalReconTest`**（10 项原生 Katsevich 螺旋重建与安全回归测试）10/10 零回归，并额外验证 Windows MSVC `LEAP_GPU=None`（CPU-only CI 配置）下 `CtReconTest` 全量编译通过。

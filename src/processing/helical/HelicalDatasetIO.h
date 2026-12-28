@@ -5,6 +5,9 @@
 // and 16-bit/32-bit TIFF slice export. Widget-free (Qt6::Core + Qt6::Gui + ct_image_io).
 
 #include "processing/helical/HelicalTypes.h"
+#include "processing/helical/OfflineSlabLedger.h"
+
+#include <QJsonObject>
 
 #include <QString>
 
@@ -15,7 +18,8 @@ namespace ct::helical {
 
 // Scans a projection directory, detects format (.rvct / .tif / .tiff / raw),
 // and auto-reads .rvct header, header.ini, geometry.json, and report.json if present.
-DatasetScanInfo scanProjectionDataset(const QString &directory);
+// When `forceRawBinary` is true, scans arbitrary/extensionless binary frames as RawBinary.
+DatasetScanInfo scanProjectionDataset(const QString &directory, bool forceRawBinary = false);
 
 // Loads a single projection frame as row-major float32 (detRows x detCols).
 // Applies report.json slope/intercept automatically if present in info.frameMappings.
@@ -23,7 +27,8 @@ bool loadProjectionFloat32(const DatasetScanInfo &info,
                            const HelicalGeometryParams &params,
                            int frameIndex,
                            std::vector<float> *outPixels,
-                           QString *error = nullptr);
+                           QString *error = nullptr,
+                           const CommittedSliceRecord *expectedFileRecord = nullptr);
 
 // Estimates full-detector air field I0 (detRows x detCols float32) according to params.airMode.
 bool estimateAirField(const DatasetScanInfo &info,
@@ -82,7 +87,9 @@ struct AirFieldCacheKey {
     int detRows = 0;
     int detCols = 0;
     int rawHeaderBytes = 256;
+    RawProjectionPixelType rawPixelType = RawProjectionPixelType::Float32;
     bool rawBigEndian = false;
+    bool forceRawBinary = false;
     AirFieldMode airMode = AirFieldMode::AutoPureAirPlane;
     int airFrameStart = 0;
     int airFrameEnd = 0;
@@ -116,6 +123,13 @@ bool ensureAirField(const DatasetScanInfo &info,
                     QString *error = nullptr,
                     bool *wasRecomputed = nullptr);
 
+// Computes deterministic SHA-256 digest of all ordered projection files & mappings.
+// Optionally returns per-frame {byteSize, sha256} records in the same single read pass.
+QString computeHelicalProjectionContentDigest(const DatasetScanInfo &info,
+                                              int totalFrames,
+                                              bool *outAllReadable = nullptr,
+                                              std::vector<CommittedSliceRecord> *outFrameRecords = nullptr);
+
 // Computes deterministic SHA-256 job signature covering source data, geometry, air field, ROI, and export format.
 QString computeReconJobSignature(const DatasetScanInfo &info,
                                  const HelicalGeometryParams &params,
@@ -127,7 +141,8 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
 bool validateExistingSliceTiff(const QString &path, int expectedWidth, int expectedHeight, OutputBitDepth bitDepth);
 
 // Verifies resume compatibility in outputDir BEFORE modifying recon_metadata.json.
-// Returns false with an explanatory error if existing slices or metadata belong to a different job.
+// Returns false with an explanatory error if existing slices or metadata belong to a different job
+// or lack committed slab ownership evidence. Optionally returns loaded ledger and precomputed digests.
 bool verifyResumeCompatibility(const QString &outputDir,
                                const DatasetScanInfo &info,
                                const HelicalGeometryParams &params,
@@ -137,7 +152,24 @@ bool verifyResumeCompatibility(const QString &outputDir,
                                bool *hasMatchingMetadata,
                                float *savedFloatMin,
                                float *savedFloatMax,
-                               QString *error);
+                               QString *error,
+                               OfflineSlabLedger *outLedger = nullptr,
+                               QString *outContentDigest = nullptr,
+                               QString *outJobSignature = nullptr,
+                               std::vector<CommittedSliceRecord> *outFrameRecords = nullptr);
+
+// Builds metadata JSON root object (reusing optional precomputed digests to avoid redundant full reads).
+QJsonObject buildReconMetadataJsonObject(const DatasetScanInfo &info,
+                                         const HelicalGeometryParams &params,
+                                         const HelicalRoiBox &roi,
+                                         const std::vector<float> &airField,
+                                         const HelicalExportOptions &exportOpts,
+                                         const HardwareSchedule &schedule,
+                                         float usedFloatMin,
+                                         float usedFloatMax,
+                                         int totalSlices,
+                                         const QString &precomputedContentDigest = {},
+                                         const QString &precomputedJobSignature = {});
 
 // Writes atomic recon_metadata.json describing full geometry, COR, ROI, job signature, and bit-depth mapping.
 bool writeReconMetadataJson(const QString &path,
@@ -150,6 +182,9 @@ bool writeReconMetadataJson(const QString &path,
                             float usedFloatMin,
                             float usedFloatMax,
                             int totalSlices,
-                            QString *error = nullptr);
+                            QString *error = nullptr,
+                            const OfflineSlabLedger *ledger = nullptr,
+                            const QString &precomputedContentDigest = {},
+                            const QString &precomputedJobSignature = {});
 
 } // namespace ct::helical

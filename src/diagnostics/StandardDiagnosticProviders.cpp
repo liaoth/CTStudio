@@ -5,6 +5,7 @@
 #include "plugins/PluginManager.h"
 #include "processing/BatchProcessing.h"
 #include "processing/helical/HelicalEngine.h"
+#include "processing/recon/ReconRouter.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -444,6 +445,7 @@ StandardDiagnosticProvidersGuard registerStandardDiagnosticProviders(
         QStringLiteral("batch"),
         []() { return std::vector<DiagnosticAttachment>{buildBatchSummaryAttachment()}; });
     helical::registerHelicalDiagnosticProvider();
+    recon::registerReconDiagnosticProvider();
     if (runtime) {
         guard.guards.emplace_back(
             QStringLiteral("runtime"),
