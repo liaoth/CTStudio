@@ -277,8 +277,8 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.detector.pixelWidthMm = detObj.value(QStringLiteral("pixelWidthMm")).toDouble(0.0);
     h.detector.pixelHeightMm = detObj.value(QStringLiteral("pixelHeightMm")).toDouble(0.0);
     h.detector.configuredFrameRateHz = detObj.value(QStringLiteral("configuredFrameRateHz")).toDouble(0.0);
-    const QJsonValue cwVal = detObj.value(QStringLiteral("clockwiseDegrees"));
-    if (!cwVal.isUndefined() && !cwVal.isNull()) {
+    if (detObj.contains(QStringLiteral("clockwiseDegrees"))) {
+        const QJsonValue cwVal = detObj.value(QStringLiteral("clockwiseDegrees"));
         const double cwD = cwVal.toDouble(std::numeric_limits<double>::quiet_NaN());
         if (!cwVal.isDouble() || !std::isfinite(cwD) || (cwD != 0.0 && cwD != 90.0 && cwD != 180.0 && cwD != 270.0)) {
             if (error) *error = QStringLiteral("detector.clockwiseDegrees must be 0, 90, 180, or 270");

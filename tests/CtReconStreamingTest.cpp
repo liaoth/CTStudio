@@ -5749,6 +5749,17 @@ TEST(CtReconStreaming, DetectorRoiBoundsAndOrientationWhitelistValidation) {
     checkOpen(makeDetectorJson(0, 0, 2, 80, 48), true, "baseline roi=[0,2,80,48]");
     checkOpen(mutateDetField(QStringLiteral("clockwiseDegrees"), 4294967296.0), false, "cw=2^32 wrap-to-0");
     checkOpen(mutateDetField(QStringLiteral("clockwiseDegrees"), QStringLiteral("0")), false, "cw=string");
+    checkOpen(mutateDetField(QStringLiteral("clockwiseDegrees"), QJsonValue::Null), false, "cw=explicit null");
+    {
+        // Legacy omission of clockwiseDegrees key (distinct from explicit JSON null) defaults cleanly to 0 deg
+        QJsonObject obj = makeDetectorJson(0, 0, 2, 80, 48);
+        QJsonObject gObj = obj.value(QStringLiteral("geometry")).toObject();
+        QJsonObject dObj = gObj.value(QStringLiteral("detector")).toObject();
+        dObj.remove(QStringLiteral("clockwiseDegrees"));
+        gObj.insert(QStringLiteral("detector"), dObj);
+        obj.insert(QStringLiteral("geometry"), gObj);
+        checkOpen(obj, true, "cw key omitted legacy default 0");
+    }
     checkOpen(mutateDetField(QStringLiteral("roi"), QJsonArray{-0.5, 2, 80, 48}), false, "roi[0]=-0.5 fractional");
     checkOpen(mutateDetField(QStringLiteral("roi"), QJsonArray{2147483648.0, 2, 80, 48}), false, "roi[0]=2^31 overflow");
     checkOpen(mutateDetField(QStringLiteral("roi"), QJsonArray{QStringLiteral("-1"), 2, 80, 48}), false, "roi[0]=string -1");
@@ -5859,7 +5870,12 @@ TEST(CtReconStreaming, DisjointRoiOutsideImagedFovBlockedWhilePartialAndAirScanA
     testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 50.0, 58.0}, false, "disjoint_z_pos");
     testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, -58.0, -50.0}, false, "disjoint_z_neg");
     testRoiCase(runDir.path(), {50.0, 60.0, -4.0, 4.0, -4.0, 4.0}, false, "disjoint_xy");
-    // Partial axial overlap (Z=[8,16] intersects reach [-13.25,+13.25]), normal ROI, and air scan -> MUST pass
+    // Small near-axis boxes outside tight local cone reach (~12.17 mm for XY=[-2,2]) -> MUST reject (PR #21 review 6534591624 #2)
+    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, 12.5, 16.5}, false, "near_axis_disjoint_z_pos");
+    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, -16.5, -12.5}, false, "near_axis_disjoint_z_neg");
+    // Near-axis control & true partial overlap (Z=[10,14] intersects [-12.17,+12.17]), normal ROI, and air scan -> MUST pass
+    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, -2.0, 2.0}, true, "near_axis_control");
+    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, 10.0, 14.0}, true, "near_axis_partial_z");
     testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 8.0, 16.0}, true, "partial_z_overlap");
     testRoiCase(runDir.path(), normalRoi, true, "normal_fov");
     testRoiCase(airRunDir.path(), normalRoi, true, "legitimate_air_scan");

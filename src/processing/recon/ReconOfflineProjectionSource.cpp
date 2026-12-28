@@ -521,12 +521,18 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
     const double sdd = evalHeader.sddMm;
     const double ph = evalHeader.detector.pixelHeightMm;
     const double v0 = evalHeader.detector.principalPointOutputY;
-    const double vMinMm = (0.0 - v0) * ph;
-    const double vMaxMm = (static_cast<double>(evalHeader.detector.roiH - 1) - v0) * ph;
-    const double maxScale = std::min(1.0, (sod + rOuterMm) / std::max(1e-9, sdd));
-    const double minScale = std::max(0.0, (sod - rOuterMm) / std::max(1e-9, sdd));
-    double zReachMin = (vMinMm < 0.0) ? (vMinMm * maxScale) : (vMinMm * minScale);
-    double zReachMax = (vMaxMm > 0.0) ? (vMaxMm * maxScale) : (vMaxMm * minScale);
+    // Bound axial cone reach by the maximum radial extent reachable INSIDE the requested XY box
+    // (clamped to rOuterMm), using full detector outer-edge extent [-0.5, roiH-0.5] so no valid
+    // boundary voxel is ever false-rejected while small near-axis out-of-cone boxes are blocked.
+    const double boxMaxAbsX = std::max(std::abs(currentRoi.xMinMm), std::abs(currentRoi.xMaxMm));
+    const double boxMaxAbsY = std::max(std::abs(currentRoi.yMinMm), std::abs(currentRoi.yMaxMm));
+    const double rEffectiveMaxMm = std::min(rOuterMm, std::hypot(boxMaxAbsX, boxMaxAbsY));
+    const double vMinEdgeMm = (-0.5 - v0) * ph;
+    const double vMaxEdgeMm = (static_cast<double>(evalHeader.detector.roiH) - 0.5 - v0) * ph;
+    const double maxScale = std::min(1.0, (sod + rEffectiveMaxMm) / std::max(1e-9, sdd));
+    const double minScale = std::max(0.0, (sod - rEffectiveMaxMm) / std::max(1e-9, sdd));
+    double zReachMin = (vMinEdgeMm < 0.0) ? (vMinEdgeMm * maxScale) : (vMinEdgeMm * minScale);
+    double zReachMax = (vMaxEdgeMm > 0.0) ? (vMaxEdgeMm * maxScale) : (vMaxEdgeMm * minScale);
     if (evalHeader.modality == ReconModality::Helical && evalHeader.helical.enabled) {
         const double pitch = std::abs(evalHeader.helical.plannedPitchMmPerTurn);
         const double dzPerFrame = pitch / static_cast<double>(std::max(1, evalHeader.projsPerTurn));

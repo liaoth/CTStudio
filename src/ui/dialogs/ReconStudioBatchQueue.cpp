@@ -534,19 +534,16 @@ void HelicalReconStudioDialog::onBatchRemoveSelected() {
     const int r = batchQueueTable_ ? batchQueueTable_->currentRow() : -1;
     if (r < 0 || r >= static_cast<int>(batchQueueItems_.size())) return;
     batchQueueItems_.erase(batchQueueItems_.begin() + r);
-    if (editingBatchRow_ == r) {
-        editingBatchRow_ = -1;
-        baseGeometry_.txOffset = recon::TxOffsetConfig{};
-    } else if (editingBatchRow_ > r) {
-        --editingBatchRow_;
-    }
+    // Detach queue-row binding only; keep baseGeometry_ intact for whatever projection
+    // dataset remains loaded in the Studio (onBatchSaveConfigToRow isolates target TX).
+    if (editingBatchRow_ == r) editingBatchRow_ = -1;
+    else if (editingBatchRow_ > r) --editingBatchRow_;
     refreshBatchQueueTable();
 }
 
 void HelicalReconStudioDialog::onBatchClearAll() {
     batchQueueItems_.clear();
     editingBatchRow_ = -1;
-    baseGeometry_.txOffset = recon::TxOffsetConfig{};
     refreshBatchQueueTable();
 }
 

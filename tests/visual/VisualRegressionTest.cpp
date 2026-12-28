@@ -2357,9 +2357,18 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
 
             studioDlg->setBatchQueueItems({itemA, itemB, itemC}, 0);
             studioDlg->applyGeometryToUi(itemA.customGeometry);
+            const auto geomBeforeRemove = studioDlg->readGeometryFromUi();
+            EXPECT_TRUE(geomBeforeRemove.txOffset.enabled);
+            EXPECT_NEAR(geomBeforeRemove.txOffset.effectiveTauMm(), +6.0, 1e-6);
+
             studioDlg->selectBatchRow(0);
             studioDlg->removeSelectedBatchRow(); // Deletes A -> editingBatchRow_ becomes -1!
             ASSERT_EQ(studioDlg->batchQueueItems().size(), 2u);
+
+            // Studio's currently loaded projection A MUST retain its +6 mm TX after removing queue row A
+            const auto geomAfterRemove = studioDlg->readGeometryFromUi();
+            EXPECT_TRUE(geomAfterRemove.txOffset.enabled);
+            EXPECT_NEAR(geomAfterRemove.txOffset.effectiveTauMm(), +6.0, 1e-6);
 
             // Select normal row B (now index 0) WITHOUT loading for edit, then save config to row
             studioDlg->selectBatchRow(0);
@@ -2417,9 +2426,48 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
             EXPECT_TRUE(studioDlg->batchQueueItems()[1].customGeometry.txOffset.enabled);
             EXPECT_NEAR(studioDlg->batchQueueItems()[1].customGeometry.txOffset.effectiveTauMm(), -6.0, 1e-6);
 
-            // Clear all after loading +6 mm -> add fresh normal row D -> save -> must have tau = 0
+            // Clear all after loading +6 mm -> studio's currently loaded A keeps +6 mm TX,
+            // while saving onto a newly added normal row D still produces tau = 0!
             studioDlg->applyGeometryToUi(itemA.customGeometry);
             studioDlg->clearBatchQueue();
+            EXPECT_TRUE(studioDlg->readGeometryFromUi().txOffset.enabled);
+            EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), +6.0, 1e-6);
+
+            // Verify single-slice reconstruction of still-open A after remove/clear produces identical block mean
+            {
+                const auto activeA = studioDlg->readGeometryFromUi();
+                const auto fpA = leapCpu.forwardProjectVolume(itemA.customGeometry, fullRoi, vol, ct::recon::HardwareProfile::CpuOnly);
+                ASSERT_TRUE(fpA.ok);
+                const QString dirA = txTmp.filePath(QStringLiteral("tx_still_open_A"));
+                QDir().mkpath(dirA);
+                ct::recon::ReconDatasetInfo dsA;
+                dsA.valid = true;
+                dsA.directory = dirA;
+                dsA.format = ct::recon::ProjectionFormat::RawBinary;
+                dsA.inferredModality = ct::recon::ReconModality::ConeBeam;
+                const std::size_t fnA = 64 * 64;
+                for (int f = 0; f < itemA.customGeometry.totalFrames; ++f) {
+                    std::vector<float> raw(fnA);
+                    for (std::size_t i = 0; i < fnA; ++i) raw[i] = 20000.0f * std::exp(-fpA.projections[static_cast<std::size_t>(f) * fnA + i]);
+                    const QString p = QDir(dirA).filePath(QStringLiteral("a_%1.raw").arg(f, 3, 10, QLatin1Char('0')));
+                    QFile outF(p);
+                    ASSERT_TRUE(outF.open(QIODevice::WriteOnly));
+                    outF.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(raw.size() * sizeof(float)));
+                    dsA.framePaths.push_back(p);
+                }
+                dsA.detectedGeometry = itemA.customGeometry;
+                const std::vector<float> airA(fnA, 20000.0f);
+                const auto slBefore = leapCpu.reconstructSingleSlice(dsA, geomBeforeRemove, manualRoi, {}, airA, 5.0, ct::recon::HardwareProfile::CpuOnly);
+                const auto slAfter = leapCpu.reconstructSingleSlice(dsA, activeA, manualRoi, {}, airA, 5.0, ct::recon::HardwareProfile::CpuOnly);
+                ASSERT_TRUE(slBefore.ok && slAfter.ok);
+                ASSERT_EQ(slBefore.pixels.size(), slAfter.pixels.size());
+                double maxDiff = 0.0;
+                for (std::size_t i = 0; i < slBefore.pixels.size(); ++i) {
+                    maxDiff = std::max(maxDiff, std::abs(static_cast<double>(slBefore.pixels[i]) - static_cast<double>(slAfter.pixels[i])));
+                }
+                EXPECT_LT(maxDiff, 1e-6) << "Removing/clearing batch queue rows must not alter active studio projection geometry";
+            }
+
             studioDlg->setBatchQueueItems({itemB}, -1);
             studioDlg->selectBatchRow(0);
             studioDlg->saveConfigToBatchRow();
