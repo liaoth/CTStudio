@@ -1163,6 +1163,85 @@ TEST(CtReconTest, OfflineMidRunInputOverwriteAndAutoWindowTamperGuards) {
     for (int z = 0; z < 4; ++z) {
         EXPECT_EQ(readAll(slicePath(outAuto, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
     }
+
+    // 3) P1 auto-window overwrite exact repro: overwrite projections with B at first "Auto-estimating" callback ->
+    //    first run aborts before writing any reusable metadata/window (slicesWritten=0); restoring A and resuming
+    //    in the SAME dir must yield exact A floatMax and 4/4 slices byte-identical to autoRef!
+    const float refAutoFMax = resAutoBase.usedFloatMax;
+    const QString outAutoMid = tmp.filePath(QStringLiteral("out_auto_mid"));
+    ReconExportOptions expAutoMid = expAuto;
+    expAutoMid.outputDir = outAutoMid;
+    bool overwroteAtAuto = false;
+    const auto resAutoMidFail = be.reconstructVolumeBatch(
+        infoARestored, geom, smallRoi, cache.darkPixels, cache.airPixels, expAutoMid, HardwareProfile::CpuOnly, ov,
+        nullptr, [&](const ReconProgress &pr) {
+            if (!overwroteAtAuto && pr.stageText.contains(QStringLiteral("Auto-estimating"))) {
+                overwroteAtAuto = true;
+                EXPECT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, projB, 40000.0f));
+            }
+        });
+    ASSERT_TRUE(overwroteAtAuto);
+    EXPECT_FALSE(resAutoMidFail.ok);
+    EXPECT_TRUE(resAutoMidFail.errorText.contains(QStringLiteral("Input projection changed")));
+    EXPECT_EQ(resAutoMidFail.slicesWritten, 0);
+    EXPECT_FALSE(QFileInfo::exists(QDir(outAutoMid).filePath(QStringLiteral("recon_metadata.json"))));
+
+    // Restore A and resume in the SAME directory -> MUST match clean A window and 4/4 slices!
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fpA.projections, 40000.0f));
+    const ReconDatasetInfo infoARestored2 = scanReconDataset(projDir);
+    ASSERT_TRUE(infoARestored2.valid);
+    const auto resAutoMidResume = be.reconstructVolumeBatch(
+        infoARestored2, geom, smallRoi, cache.darkPixels, cache.airPixels, expAutoMid, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resAutoMidResume.ok) << resAutoMidResume.errorText.toStdString();
+    EXPECT_EQ(resAutoMidResume.slicesSkipped, 0);
+    EXPECT_EQ(resAutoMidResume.slicesWritten, 4);
+    EXPECT_NEAR(resAutoMidResume.usedFloatMax, refAutoFMax, 1e-6f);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outAutoMid, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // Control group: rewriting identical A bytes at "Auto-estimating" succeeds directly with 4/4 == autoRef!
+    const QString outAutoCtrl2 = tmp.filePath(QStringLiteral("out_auto_ctrl2"));
+    ReconExportOptions expAutoCtrl2 = expAuto;
+    expAutoCtrl2.outputDir = outAutoCtrl2;
+    bool rewroteAtAuto = false;
+    const auto resAutoCtrl2 = be.reconstructVolumeBatch(
+        infoARestored2, geom, smallRoi, cache.darkPixels, cache.airPixels, expAutoCtrl2, HardwareProfile::CpuOnly, ov,
+        nullptr, [&](const ReconProgress &pr) {
+            if (!rewroteAtAuto && pr.stageText.contains(QStringLiteral("Auto-estimating"))) {
+                rewroteAtAuto = true;
+                EXPECT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fpA.projections, 40000.0f));
+            }
+        });
+    ASSERT_TRUE(rewroteAtAuto);
+    ASSERT_TRUE(resAutoCtrl2.ok) << resAutoCtrl2.errorText.toStdString();
+    EXPECT_NEAR(resAutoCtrl2.usedFloatMax, refAutoFMax, 1e-6f);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outAutoCtrl2, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 4) Pre-existing empty-ledger recon_metadata.json with stale/wrong floatMax (valid seal, committedSlices={}) ->
+    //    must re-estimate window from verified A instead of trusting empty ledger!
+    const QString outEmptyLedger = tmp.filePath(QStringLiteral("out_empty_ledger"));
+    ASSERT_TRUE(QDir().mkpath(outEmptyLedger));
+    {
+        QJsonObject staleEmpty = origAutoObj;
+        staleEmpty.insert(QStringLiteral("floatMax"), static_cast<double>(refAutoFMax * 0.5f));
+        ct::helical::OfflineSlabLedger emptyLed;
+        emptyLed.runGeneration = ct::helical::generateOfflineRunGeneration();
+        ct::helical::writeOfflineSlabLedgerToJson(&staleEmpty, emptyLed);
+        ASSERT_TRUE(ct::helical::writeMetadataJsonAtomic(
+            QDir(outEmptyLedger).filePath(QStringLiteral("recon_metadata.json")), staleEmpty));
+    }
+    ReconExportOptions expEmptyLed = expAuto;
+    expEmptyLed.outputDir = outEmptyLedger;
+    const auto resEmptyLed = be.reconstructVolumeBatch(
+        infoARestored2, geom, smallRoi, cache.darkPixels, cache.airPixels, expEmptyLed, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resEmptyLed.ok) << resEmptyLed.errorText.toStdString();
+    EXPECT_NEAR(resEmptyLed.usedFloatMax, refAutoFMax, 1e-6f);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outEmptyLedger, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
 }
 
 TEST(CtReconTest, BatchQueueDiscoveryFourAngleRoiExpansionAndEndToEndWithFailureIsolation) {

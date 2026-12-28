@@ -103,7 +103,8 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
                                         double zMm,
                                         HardwareProfile profile,
                                         const std::atomic<bool> *cancelFlag,
-                                        const ProgressCallback &progressCb) {
+                                        const ProgressCallback &progressCb,
+                                        const std::vector<CommittedSliceRecord> *expectedFrameRecords) {
     QElapsedTimer timer;
     timer.start();
     ReconSliceResult res;
@@ -139,14 +140,16 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
     for (int j = 0; j < nViews; ++j) fetchIndices.push_back(kLo + j);
     fetchIndices.push_back(std::min(params.totalFrames - 1, kLo + nViews));
 
+    const bool usePreviewCache = !(expectedFrameRecords && !expectedFrameRecords->empty());
 #ifdef CT_HELICAL_CUDA
     if (sched.useGpu && !sched.activeGpuIds.empty()) {
         std::string gpuErr;
         cuda::HelicalCudaSession sess;
         if (sess.initialize(sched.activeGpuIds.front(), detail::toCudaCfg(params, tables),
                             detail::toCudaTables(tables), airField.data(), nx, ny, 1, &gpuErr)) {
-            ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, /*populateCache=*/true, cancelFlag,
-                                            /*forceExactFloat32Cache=*/false, 0, sched.ioReaderThreads, sched.prefetchQueueDepth);
+            ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, usePreviewCache, cancelFlag,
+                                            /*forceExactFloat32Cache=*/!usePreviewCache, 0,
+                                            sched.ioReaderThreads, sched.prefetchQueueDepth, expectedFrameRecords);
             std::shared_ptr<const std::vector<float>> f0;
             if (!stream.next(0, &f0, &res.errorText) || !sess.uploadAndPreprocess(f0->data(), 0, &gpuErr)) {
                 if (res.errorText.isEmpty()) res.errorText = QString::fromStdString(gpuErr);
@@ -207,8 +210,9 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
 #endif
 
     if (!gpuDone) {
-        ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, /*populateCache=*/true, cancelFlag,
-                                        /*forceExactFloat32Cache=*/false, 0, sched.ioReaderThreads, sched.prefetchQueueDepth);
+        ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, usePreviewCache, cancelFlag,
+                                        /*forceExactFloat32Cache=*/!usePreviewCache, 0,
+                                        sched.ioReaderThreads, sched.prefetchQueueDepth, expectedFrameRecords);
         std::shared_ptr<const std::vector<float>> f0, f1;
         std::vector<float> p0, p1, filt;
         if (!stream.next(0, &f0, &res.errorText)) return res;
@@ -320,7 +324,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     float fMin = exportOpts.floatMin;
     float fMax = exportOpts.floatMax;
     if (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) {
-        if (hasMatchingResumeMeta && savedResumeFMax > savedResumeFMin) {
+        if (hasMatchingResumeMeta && !ledger.committedSlices.empty() && savedResumeFMax > savedResumeFMin) {
             fMin = savedResumeFMin;
             fMax = savedResumeFMax;
         } else {
@@ -330,24 +334,22 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             if (totalSlices <= 1 || zHi <= zLo + 1e-6) {
                 probeZs = {roi.centerZMm()};
             } else {
-                const std::vector<double> fracs =
-                    (totalSlices <= 4) ? std::vector<double>{0.15, 0.50, 0.85}
-                                       : std::vector<double>{0.10, 0.30, 0.50, 0.70, 0.90};
+                const std::vector<double> fracs = (totalSlices <= 4)
+                    ? std::vector<double>{0.15, 0.50, 0.85} : std::vector<double>{0.10, 0.30, 0.50, 0.70, 0.90};
                 for (double f : fracs) {
                     const double z = std::clamp(roi.zMinMm + f * (roi.zMaxMm - roi.zMinMm), zLo, zHi);
                     if (probeZs.empty() || std::abs(z - probeZs.back()) > 0.25 * params.voxelSizeMm) probeZs.push_back(z);
                 }
             }
             if (progressCb) {
-                ReconProgress p;
-                p.totalSlices = totalSlices;
+                ReconProgress p; p.totalSlices = totalSlices;
                 p.stageText = QStringLiteral("Auto-estimating 16-bit window (%1 Z probes)...").arg(probeZs.size());
                 progressCb(p);
             }
             std::vector<HelicalWindowStats> wStats;
             for (double pz : probeZs) {
                 if (cancelFlag && cancelFlag->load()) { res.canceled = true; res.errorText = QStringLiteral("Canceled"); return res; }
-                const ReconSliceResult probe = reconstructSingleSlice(info, params, roi, airField, pz, profile, cancelFlag, nullptr);
+                const ReconSliceResult probe = reconstructSingleSlice(info, params, roi, airField, pz, profile, cancelFlag, nullptr, &expectedFrameRecords);
                 if (!probe.ok) { clearProjectionMemoryCache(); res.canceled = (cancelFlag && cancelFlag->load()); res.errorText = probe.errorText; return res; }
                 wStats.push_back(computeHelicalWindowStats(probe.pixels));
             }
@@ -377,16 +379,12 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
         res.metadataJsonPath = QDir(exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
         baseMetaRoot = buildReconMetadataJsonObject(info, params, roi, airField, exportOpts, sched, fMin, fMax,
                                                     totalSlices, verifiedContentDigest, verifiedJobSig);
-        if (!hasMatchingResumeMeta || !exportOpts.skipExistingSlabs) {
-            ledger.runGeneration = generateOfflineRunGeneration();
-            ledger.committedSlices.clear();
-            QJsonObject initRoot = baseMetaRoot;
-            writeOfflineSlabLedgerToJson(&initRoot, ledger);
+        if (!hasMatchingResumeMeta || !exportOpts.skipExistingSlabs || ledger.committedSlices.empty()) {
+            ledger.runGeneration = generateOfflineRunGeneration(); ledger.committedSlices.clear();
+            QJsonObject initRoot = baseMetaRoot; writeOfflineSlabLedgerToJson(&initRoot, ledger);
             if (!writeMetadataJsonAtomic(res.metadataJsonPath, initRoot, &res.errorText)) return res;
         }
-    } else if (!invalidateStaleMetadataForOverwrite(exportOpts.outputDir, &res.errorText)) {
-        return res;
-    }
+    } else if (!invalidateStaleMetadataForOverwrite(exportOpts.outputDir, &res.errorText)) return res;
 
     auto slicePathFor = [&](int iz) {
         return QDir(exportOpts.outputDir).filePath(QStringLiteral("%1%2.tiff").arg(exportOpts.filePrefix).arg(iz, 5, 10, QLatin1Char('0')));
