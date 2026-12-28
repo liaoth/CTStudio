@@ -479,6 +479,8 @@ add_library(ct_helical_recon STATIC
     src/processing/helical/HelicalDatasetIO.cpp
     src/processing/helical/HelicalRawIO.h
     src/processing/helical/HelicalRawIO.cpp
+    src/processing/helical/OfflineSlabLedger.h
+    src/processing/helical/OfflineSlabLedger.cpp
     src/processing/helical/HelicalScoutAndExport.cpp
     src/processing/helical/HelicalProjectionCache.h
     src/processing/helical/HelicalProjectionCache.cpp

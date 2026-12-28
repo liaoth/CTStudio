@@ -5,7 +5,10 @@
 // dark/flat caching with strict size/mtime invalidation, CBCT 4-angle orthogonal scouts,
 // and resume-safe job signature verification. Widget-free (Qt6::Core + Qt6::Gui + ct_image_io).
 
+#include "processing/helical/OfflineSlabLedger.h"
 #include "processing/recon/ReconTypes.h"
+
+#include <QJsonObject>
 
 #include <QString>
 
@@ -121,7 +124,25 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir,
                                       bool *hasMatchingMetadata,
                                       float *savedFloatMin,
                                       float *savedFloatMax,
-                                      QString *error);
+                                      QString *error,
+                                      helical::OfflineSlabLedger *outLedger = nullptr,
+                                      QString *outContentDigest = nullptr,
+                                      QString *outJobSignature = nullptr);
+
+// Builds unified metadata JSON root object (reusing optional precomputed digests to avoid redundant full reads).
+QJsonObject buildUnifiedReconMetadataObject(const ReconDatasetInfo &info,
+                                            const ReconGeometry &geom,
+                                            const ReconRoiBox &roi,
+                                            const std::vector<float> &darkField,
+                                            const std::vector<float> &airField,
+                                            const ReconExportOptions &exportOpts,
+                                            const HardwareSchedule &schedule,
+                                            const QString &resolvedBackendName,
+                                            float usedFloatMin,
+                                            float usedFloatMax,
+                                            int totalSlices,
+                                            const QString &precomputedContentDigest = {},
+                                            const QString &precomputedJobSignature = {});
 
 // Writes atomic recon_metadata.json describing unified geometry, modality, backend, artifacts, and signature.
 bool writeUnifiedReconMetadataJson(const QString &path,
@@ -136,6 +157,9 @@ bool writeUnifiedReconMetadataJson(const QString &path,
                                    float usedFloatMin,
                                    float usedFloatMax,
                                    int totalSlices,
-                                   QString *error = nullptr);
+                                   QString *error = nullptr,
+                                   const helical::OfflineSlabLedger *ledger = nullptr,
+                                   const QString &precomputedContentDigest = {},
+                                   const QString &precomputedJobSignature = {});
 
 } // namespace ct::recon

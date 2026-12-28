@@ -303,10 +303,13 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     bool hasMatchingMeta = false;
     float savedMin = exportOpts.floatMin;
     float savedMax = exportOpts.floatMax;
+    helical::OfflineSlabLedger ledger;
+    QString verifiedContentDigest, verifiedJobSig;
     if (exportOpts.skipExistingSlabs) {
         if (!verifyUnifiedResumeCompatibility(exportOpts.outputDir, info, geom, roi, darkField, airField,
                                               exportOpts, resolvedBackend, &hasMatchingMeta,
-                                              &savedMin, &savedMax, &out.errorText)) {
+                                              &savedMin, &savedMax, &out.errorText,
+                                              &ledger, &verifiedContentDigest, &verifiedJobSig)) {
             return out;
         }
     }
@@ -344,13 +347,22 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     out.usedFloatMax = fMax;
 
     const QString metaPath = QDir(exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
-    if (exportOpts.writeMetadataJson || exportOpts.skipExistingSlabs) {
-        if (!writeUnifiedReconMetadataJson(metaPath, info, geom, roi, darkField, airField,
-                                           exportOpts, sched, resolvedBackend, fMin, fMax,
-                                           totalNz, &out.errorText)) {
-            return out;
+    const bool trackMetadata = exportOpts.writeMetadataJson || exportOpts.skipExistingSlabs;
+    QJsonObject baseMetaRoot;
+    if (trackMetadata) {
+        baseMetaRoot = buildUnifiedReconMetadataObject(info, geom, roi, darkField, airField, exportOpts, sched,
+                                                       resolvedBackend, fMin, fMax, totalNz,
+                                                       verifiedContentDigest, verifiedJobSig);
+        if (!hasMatchingMeta || !exportOpts.skipExistingSlabs) {
+            ledger.runGeneration = helical::generateOfflineRunGeneration();
+            ledger.committedSlices.clear();
+            QJsonObject initRoot = baseMetaRoot;
+            helical::writeOfflineSlabLedgerToJson(&initRoot, ledger);
+            if (!helical::writeMetadataJsonAtomic(metaPath, initRoot, &out.errorText)) return out;
         }
         out.metadataJsonPath = metaPath;
+    } else if (!helical::invalidateStaleMetadataForOverwrite(exportOpts.outputDir, &out.errorText)) {
+        return out;
     }
 
     const int numAngles = isSinogram2D
@@ -377,15 +389,27 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     const double voxWCopy = geom.voxelWidthMm;
     const int writerThreadsCopy = std::max(1, sched.tiffWriterThreads);
 
-    std::future<QString> pendingWrite;
-    auto flushPendingWrite = [&]() -> bool {
-        if (!pendingWrite.valid()) return true;
-        const QString wErr = pendingWrite.get();
-        if (!wErr.isEmpty()) {
-            out.errorText = wErr;
+    struct SlabWriteResult {
+        QString error;
+        int slabNz = 0;
+        std::vector<std::pair<int, helical::CommittedSliceRecord>> committed;
+    };
+    std::future<SlabWriteResult> pendingWrite;
+    auto commitWrittenSlab = [&](const SlabWriteResult &wRes) -> bool {
+        if (!wRes.error.isEmpty()) {
+            out.errorText = wRes.error;
             return false;
         }
+        if (trackMetadata &&
+            !helical::commitSlabSlicesToMetadataFile(metaPath, baseMetaRoot, &ledger, wRes.committed, &out.errorText)) {
+            return false;
+        }
+        out.slicesWritten += wRes.slabNz;
         return true;
+    };
+    auto flushPendingWrite = [&]() -> bool {
+        if (!pendingWrite.valid()) return true;
+        return commitWrittenSlab(pendingWrite.get());
     };
 
     try {
@@ -399,18 +423,10 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
             const int zStart = slabIdx * slabStep;
             const int slabNz = std::min(slabStep, totalNz - zStart);
 
-            // Check strict TIFF strip validity for every slice in this slab when resuming.
-            bool allPresent = exportOpts.skipExistingSlabs;
-            if (allPresent) {
-                for (int k = 0; k < slabNz; ++k) {
-                    const QString p = QDir(outDirCopy).filePath(
-                        QStringLiteral("%1%2.tiff").arg(prefixCopy).arg(zStart + k, 5, 10, QLatin1Char('0')));
-                    if (!helical::validateExistingSliceTiff(p, nx, ny, bitDepthCopy)) {
-                        allPresent = false;
-                        break;
-                    }
-                }
-            }
+            // Only skip slabs provably committed to THIS job generation with matching on-disk TIFF structure + SHA-256.
+            const bool allPresent =
+                exportOpts.skipExistingSlabs && hasMatchingMeta &&
+                helical::verifyCommittedSlabOnDisk(ledger, outDirCopy, prefixCopy, zStart, slabNz, nx, ny, bitDepthCopy);
             if (allPresent) {
                 out.slicesSkipped += slabNz;
                 if (progressCb) {
@@ -521,8 +537,11 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
 
             // Explicit value-capture async writer (strictly NO `[&]` capture across loop iterations!).
             auto writeSlabFn = [volSlab, outDirCopy, prefixCopy, bitDepthCopy, fMin, fMax, voxWCopy,
-                                writerThreadsCopy, zStart, slabNz, nx, ny]() -> QString {
+                                writerThreadsCopy, zStart, slabNz, nx, ny, trackMetadata]() -> SlabWriteResult {
+                SlabWriteResult res;
+                res.slabNz = slabNz;
                 const std::size_t sliceCount = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+                std::vector<helical::CommittedSliceRecord> recs(static_cast<std::size_t>(slabNz));
                 std::atomic<int> nextSlice{0};
                 std::mutex errMtx;
                 QString firstErr;
@@ -538,9 +557,12 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                                 QStringLiteral("%1%2.tiff").arg(prefixCopy).arg(zStart + k, 5, 10, QLatin1Char('0')));
                             const float *ptr = volSlab->data() + static_cast<std::size_t>(k) * sliceCount;
                             QString err;
-                            const bool ok = (bitDepthCopy == OutputBitDepth::UInt16)
-                                                ? helical::saveSliceTiffUInt16(p, ptr, nx, ny, fMin, fMax, voxWCopy, &err)
-                                                : helical::saveSliceTiffFloat32(p, ptr, nx, ny, voxWCopy, &err);
+                            bool ok = (bitDepthCopy == OutputBitDepth::UInt16)
+                                          ? helical::saveSliceTiffUInt16(p, ptr, nx, ny, fMin, fMax, voxWCopy, &err)
+                                          : helical::saveSliceTiffFloat32(p, ptr, nx, ny, voxWCopy, &err);
+                            if (ok && trackMetadata) {
+                                ok = helical::computeSliceFileRecord(p, &recs[static_cast<std::size_t>(k)], &err);
+                            }
                             if (!ok) {
                                 std::lock_guard<std::mutex> lk(errMtx);
                                 if (firstErr.isEmpty()) firstErr = err;
@@ -549,25 +571,27 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                     });
                 }
                 for (auto &th : threads) th.join();
-                return firstErr;
+                res.error = firstErr;
+                if (firstErr.isEmpty() && trackMetadata) {
+                    res.committed.reserve(static_cast<std::size_t>(slabNz));
+                    for (int k = 0; k < slabNz; ++k) {
+                        res.committed.emplace_back(zStart + k, std::move(recs[static_cast<std::size_t>(k)]));
+                    }
+                }
+                return res;
             };
 
             if (sched.asyncDoubleBufferWrite) {
                 pendingWrite = std::async(std::launch::async, std::move(writeSlabFn));
             } else {
-                const QString wErr = writeSlabFn();
-                if (!wErr.isEmpty()) {
-                    out.errorText = wErr;
-                    return out;
-                }
+                if (!commitWrittenSlab(writeSlabFn())) return out;
             }
 
-            out.slicesWritten += slabNz;
             if (progressCb) {
                 ReconProgress pr;
                 pr.completedSlabs = slabIdx + 1;
                 pr.totalSlabs = totalSlabs;
-                pr.completedSlices = out.slicesWritten + out.slicesSkipped;
+                pr.completedSlices = out.slicesWritten + out.slicesSkipped + (sched.asyncDoubleBufferWrite ? slabNz : 0);
                 pr.totalSlices = totalNz;
                 pr.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 if (pr.completedSlices > 0 && pr.completedSlices < totalNz) {

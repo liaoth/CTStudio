@@ -784,6 +784,211 @@ TEST(CtReconTest, OfflineResumeDetectsSameNameProjectionReplacementAndMiddleFram
     EXPECT_EQ(readAll(QDir(outDirB).filePath(QStringLiteral("recon_metadata.json"))), legacyMetaBytes);
 }
 
+TEST(CtReconTest, OfflineOverwriteCancelWriteFailureAndNoMetadataResumeLedger) {
+    const auto ph = makeCylinderAndOffCenterSpherePhantom(36, 360.0, 24, 48);
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fpA = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fpA.ok) << fpA.errorText.toStdString();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("proj_rvct"));
+    const QString outDirD = tmp.filePath(QStringLiteral("out_D"));
+    const QString outDirBRef = tmp.filePath(QStringLiteral("out_B_ref"));
+    const QString outDirWF = tmp.filePath(QStringLiteral("out_write_fail"));
+    const QString outDirNoMeta = tmp.filePath(QStringLiteral("out_no_meta"));
+
+    auto readAll = [](const QString &path) -> QByteArray {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+    };
+    auto slicePath = [](const QString &dir, int idx) {
+        return QDir(dir).filePath(QStringLiteral("slice_%1.tiff").arg(idx, 5, 10, QLatin1Char('0')));
+    };
+
+    // Build A and B (0.5x attenuation) with identical filenames, geometry, and fixed dark/air
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fpA.projections, 40000.0f));
+    const ReconDatasetInfo infoA = scanReconDataset(projDir);
+    ASSERT_TRUE(infoA.valid);
+
+    ReconGeometry geom = infoA.detectedGeometry;
+    geom.darkFlat.darkMode = DarkFieldMode::FixedScalar;
+    geom.darkFlat.darkFixedValue = 0.0;
+    geom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    geom.darkFlat.airFixedValue = 40000.0;
+    geom.darkFlat.perViewAirDriftNorm = false;
+
+    DarkFlatCache cache;
+    ASSERT_TRUE(ensureDarkFlatFields(infoA, geom, &cache));
+
+    const ReconRoiBox smallRoi = {-10.0, 10.0, -10.0, 10.0, -1.0, 1.0}; // 4 U16 slices, slabNz=2
+
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2; // 2 slabs x 2 slices
+
+    ReconExportOptions expA;
+    expA.outputDir = outDirD;
+    expA.bitDepth = OutputBitDepth::UInt16;
+    expA.autoEstimateWindow = false;
+    expA.floatMin = 0.0f;
+    expA.floatMax = 0.08f;
+    expA.skipExistingSlabs = true;
+    expA.writeMetadataJson = true;
+    expA.backend = ReconBackendKind::LeapCpu;
+
+    // 1) Complete A in D (4 slices)
+    const auto resA = be.reconstructVolumeBatch(
+        infoA, geom, smallRoi, cache.darkPixels, cache.airPixels, expA, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resA.ok) << resA.errorText.toStdString();
+    ASSERT_EQ(resA.slicesWritten, 4);
+    const QByteArray sliceA2 = readAll(slicePath(outDirD, 2));
+    ASSERT_FALSE(sliceA2.isEmpty());
+
+    // Overwrite projections in-place with B (0.5x attenuation) and build clean B reference in empty dir
+    std::vector<float> projB = fpA.projections;
+    for (float &v : projB) v *= 0.5f;
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, projB, 40000.0f));
+    const ReconDatasetInfo infoB = scanReconDataset(projDir);
+    ASSERT_TRUE(infoB.valid);
+
+    ReconExportOptions expBRef = expA;
+    expBRef.outputDir = outDirBRef;
+    expBRef.skipExistingSlabs = false;
+    const auto resBRef = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expBRef, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resBRef.ok) << resBRef.errorText.toStdString();
+    std::vector<QByteArray> refB(4);
+    for (int z = 0; z < 4; ++z) {
+        refB[static_cast<std::size_t>(z)] = readAll(slicePath(outDirBRef, z));
+        ASSERT_FALSE(refB[static_cast<std::size_t>(z)].isEmpty());
+    }
+    ASSERT_NE(refB[2], sliceA2);
+
+    // 2) Exact review repro: overwrite B into D with skipExistingSlabs=false, writeMetadataJson=true,
+    //    cancel when progressCb reports completedSlabs == 1 -> slices 0..1 are B, slices 2..3 are STILL A!
+    ReconExportOptions expBOverwrite = expA;
+    expBOverwrite.skipExistingSlabs = false;
+    expBOverwrite.writeMetadataJson = true;
+    std::atomic<bool> cancelAtSlab1{false};
+    const auto resBCancel = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expBOverwrite, HardwareProfile::CpuOnly, ov,
+        &cancelAtSlab1, [&](const ReconProgress &pr) {
+            if (pr.completedSlabs >= 1) cancelAtSlab1.store(true);
+        });
+    EXPECT_FALSE(resBCancel.ok);
+    EXPECT_TRUE(resBCancel.canceled);
+    EXPECT_EQ(resBCancel.slicesWritten, 2);
+    EXPECT_EQ(readAll(slicePath(outDirD, 0)), refB[0]);
+    EXPECT_EQ(readAll(slicePath(outDirD, 2)), sliceA2); // Old A slice still sits on disk!
+
+    // Resume B into D with skipExistingSlabs=true -> MUST skip only committed slab 0 and recompute slab 1!
+    ReconExportOptions expBResume = expA;
+    expBResume.skipExistingSlabs = true;
+    const auto resBResume = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expBResume, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resBResume.ok) << resBResume.errorText.toStdString();
+    EXPECT_EQ(resBResume.slicesSkipped, 2);
+    EXPECT_EQ(resBResume.slicesWritten, 2);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outDirD, z)), refB[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 3) Same-size slice swap on an already-committed slice (replace slice_00000.tiff with refB[2]) ->
+    //    ledger SHA-256 mismatch catches it and recomputes slab 0!
+    {
+        QFile f(slicePath(outDirD, 0));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(refB[2]), refB[2].size());
+    }
+    const auto resSwapHeal = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expBResume, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resSwapHeal.ok) << resSwapHeal.errorText.toStdString();
+    EXPECT_EQ(resSwapHeal.slicesSkipped, 2);
+    EXPECT_EQ(resSwapHeal.slicesWritten, 2);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outDirD, z)), refB[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 4) Write failure mid-slab: place directory at slice_00003.tiff so slab 0 commits and slab 1 fails ->
+    //    slab 1 is NOT committed; removing blocking dir and resuming recomputes slab 1 cleanly!
+    ASSERT_TRUE(QDir().mkpath(outDirWF));
+    const QString blockerDir = slicePath(outDirWF, 3);
+    ASSERT_TRUE(QDir().mkpath(blockerDir));
+    ReconExportOptions expWF = expBOverwrite;
+    expWF.outputDir = outDirWF;
+    const auto resWF = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expWF, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resWF.ok);
+    EXPECT_EQ(resWF.slicesWritten, 2);
+    ASSERT_TRUE(QDir(blockerDir).removeRecursively());
+    // Leave stale slice_00002.tiff from A in place to prove uncommitted slab 1 is NOT trusted!
+    {
+        QFile f(slicePath(outDirWF, 2));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(sliceA2), sliceA2.size());
+    }
+    ReconExportOptions expWFResume = expWF;
+    expWFResume.skipExistingSlabs = true;
+    const auto resWFResume = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expWFResume, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resWFResume.ok) << resWFResume.errorText.toStdString();
+    EXPECT_EQ(resWFResume.slicesSkipped, 2);
+    EXPECT_EQ(resWFResume.slicesWritten, 2);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outDirWF, z)), refB[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 5) Overwrite with writeMetadataJson=false in a dir containing old recon_metadata.json ->
+    //    must invalidate stale metadata so later skipExistingSlabs=true rejects instead of trusting stale meta!
+    ReconExportOptions expNoMetaSeed = expBRef;
+    expNoMetaSeed.outputDir = outDirNoMeta;
+    ASSERT_TRUE(be.reconstructVolumeBatch(
+                    infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expNoMetaSeed, HardwareProfile::CpuOnly, ov)
+                    .ok);
+    const QString noMetaJsonPath = QDir(outDirNoMeta).filePath(QStringLiteral("recon_metadata.json"));
+    ASSERT_TRUE(QFileInfo::exists(noMetaJsonPath));
+
+    ReconExportOptions expNoMetaOver = expNoMetaSeed;
+    expNoMetaOver.skipExistingSlabs = false;
+    expNoMetaOver.writeMetadataJson = false;
+    std::atomic<bool> cancelNoMeta{false};
+    const auto resNoMetaOver = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expNoMetaOver, HardwareProfile::CpuOnly, ov,
+        &cancelNoMeta, [&](const ReconProgress &pr) {
+            if (pr.completedSlabs >= 1) cancelNoMeta.store(true);
+        });
+    EXPECT_TRUE(resNoMetaOver.canceled);
+    EXPECT_FALSE(QFileInfo::exists(noMetaJsonPath));
+
+    ReconExportOptions expNoMetaResume = expNoMetaSeed;
+    expNoMetaResume.skipExistingSlabs = true;
+    const QByteArray slice0BeforeReject = readAll(slicePath(outDirNoMeta, 0));
+    const auto resNoMetaReject = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expNoMetaResume, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resNoMetaReject.ok);
+    EXPECT_TRUE(resNoMetaReject.errorText.contains(QStringLiteral("Resume rejected")));
+    EXPECT_EQ(readAll(slicePath(outDirNoMeta, 0)), slice0BeforeReject);
+
+    // 6) Metadata missing committedSlices / runGeneration (legacy v4) -> MUST reject & preserve files!
+    {
+        const QString mp = QDir(outDirD).filePath(QStringLiteral("recon_metadata.json"));
+        QJsonObject legacyObj = QJsonDocument::fromJson(readAll(mp)).object();
+        legacyObj.remove(QStringLiteral("committedSlices"));
+        legacyObj.remove(QStringLiteral("runGeneration"));
+        legacyObj.insert(QStringLiteral("schemaVersion"), 4);
+        QFile f(mp);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(QJsonDocument(legacyObj).toJson(QJsonDocument::Indented));
+    }
+    const QByteArray legacyV4Bytes = readAll(QDir(outDirD).filePath(QStringLiteral("recon_metadata.json")));
+    const auto resLegacyV4Reject = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expBResume, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resLegacyV4Reject.ok);
+    EXPECT_TRUE(resLegacyV4Reject.errorText.contains(QStringLiteral("Resume rejected")));
+    EXPECT_EQ(readAll(QDir(outDirD).filePath(QStringLiteral("recon_metadata.json"))), legacyV4Bytes);
+}
+
 TEST(CtReconTest, BatchQueueDiscoveryFourAngleRoiExpansionAndEndToEndWithFailureIsolation) {
     // 1) 4-angle overlapped ROI auto-extraction (+5% X/Y and +5% Z expansion, no clipping)
     OrthogonalScoutResult sc;
