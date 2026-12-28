@@ -17,9 +17,13 @@ struct HelicalMeasuredSample {
 
 struct HelicalTrajectoryCheckInput {
     HelicalDualAxisPlan plan;
+    RotationDirection rotationDir = RotationDirection::Clockwise;
     int plannedProjectionCount = 0;
     int projsPerTurn = 0;
+    double plannedAngularSpanDeg = 0.0;
     double szDzSyncToleranceMm = 0.0;
+    double maxAllowedAngularGapDeg = 0.0;
+    double angleDeviationToleranceDeg = 0.0;
     double helicalLeadInMarginMm = 0.0;
     double zConeMinMm = 0.0;
     double zConeMaxMm = 0.0;
@@ -35,6 +39,7 @@ struct HelicalTrajectoryCheckResult {
     double measuredZMaxMm = 0.0;
     double validPiZMinMm = 0.0;
     double validPiZMaxMm = 0.0;
+    double measuredEffectiveAngularSpanDeg = 0.0;
     bool hasPositivePiInterval = false;
     int roiIntersectingFrames = 0;
     QString blockReason;

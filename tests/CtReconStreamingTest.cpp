@@ -6350,6 +6350,129 @@ TEST(CtReconStreaming, HelicalMeasuredSzTrajectoryStallReverseShortTravelAndSign
     }
     // Legitimate partial-overlap ROI (Z=[-10, 0] partially intersects valid PI [-33.92, -5.67]) MUST still pass!
     verifyAllThreePaths(dNormJitter.path(), {-15.0, 15.0, -15.0, 15.0, -10.0, 0.0}, true, 0.0, nullptr, "partial_pi_overlap_valid");
+
+    // PR #21 review 6537263653:
+    // 1) Frozen angle (all theta=0) & mid-scan angle reversal (37.5 deg) -> MUST reject on all 3 paths
+    //    (and verify background ring 13<=r<=14.5 mm mean |val| on normal CW/CCW controls!)
+    // 2) Proportional angle+Z halving (1 turn completed when 2 turns planned, ROI=[-12,-6] inside measured PI) -> MUST reject
+    // 3) ROI Z disjoint from measured PI-complete [-33.92,-5.67] (Z=[8,11] and Z=[-50,-47]) -> MUST reject (preview ok)
+    auto makeAngleAndZRun = [&](const QString &dirPath, const QString &runId,
+                                const QString &rotDirStr, double plannedSpanDeg,
+                                const std::function<double(int)> &angOfK,
+                                const std::function<double(int)> &fOfK) {
+        QJsonObject helObj;
+        helObj.insert(QStringLiteral("enabled"), true);
+        helObj.insert(QStringLiteral("plannedPitchMmPerTurn"), pitchMm);
+        helObj.insert(QStringLiteral("plannedTurns"), 2.0);
+        helObj.insert(QStringLiteral("helicalDir"), QStringLiteral("Downward"));
+        helObj.insert(QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame"));
+        helObj.insert(QStringLiteral("szOriginMm"), szOrigin);
+        helObj.insert(QStringLiteral("dzOriginMm"), dzOrigin);
+        helObj.insert(QStringLiteral("szToObjectZSign"), 1);
+
+        ReconGeometry g;
+        g.modality = ReconModality::Helical;
+        g.sodMm = sod; g.sddMm = sdd; g.detCols = detCols; g.detRows = detRows;
+        g.pixelWidthMm = psize; g.pixelHeightMm = psize; g.voxelWidthMm = vox; g.voxelHeightMm = vox;
+        g.uCorPx = 31.5; g.vCenterPx = 23.5;
+
+        QJsonObject sessObj = buildCbctSessionJson(runId, g, totalFrames, projsPerTurn, plannedSpanDeg);
+        sessObj.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+        QJsonObject traj = sessObj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("rotationDir"), rotDirStr);
+        traj.insert(QStringLiteral("helical"), helObj);
+        sessObj.insert(QStringLiteral("plannedTrajectory"), traj);
+        QJsonObject vp = sessObj.value(QStringLiteral("validationPolicy")).toObject();
+        vp.insert(QStringLiteral("szDzSyncToleranceMm"), 0.05);
+        sessObj.insert(QStringLiteral("validationPolicy"), vp);
+
+        SessionWriterHelper w;
+        w.runDir = dirPath;
+        w.writeSessionJson(sessObj);
+        for (int k = 0; k < totalFrames; ++k) {
+            const double ang = angOfK(k);
+            const double fk = fOfK(k);
+            const double sz = szOrigin - fk * dzStep;
+            const double dz = dzOrigin - fk * dzStep;
+            w.appendProjectionFloat32Raw(k + 1, cylViews[static_cast<std::size_t>(k)],
+                                         detCols, detRows, ang, sz, dz, 0.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), totalFrames, true);
+    };
+
+    const auto angNormal = [&](int k) { return 7.5 * static_cast<double>(k); };
+    const auto fNormal = [](int k) { return static_cast<double>(k); };
+    const auto angMidRev = [](int k) -> double {
+        double gVal = 0.0;
+        if (k <= 39) gVal = static_cast<double>(k);
+        else if (k <= 44) gVal = static_cast<double>(78 - k);
+        else gVal = 34.0 + 61.0 * static_cast<double>(k - 44) / 51.0;
+        return 7.5 * gVal;
+    };
+
+    QTemporaryDir dAngFrozen, dAngMidRev, dHalfScaleBoth, dNormCwRing, dNormCcwRing;
+    ASSERT_TRUE(dAngFrozen.isValid() && dAngMidRev.isValid() && dHalfScaleBoth.isValid() &&
+                dNormCwRing.isValid() && dNormCcwRing.isValid());
+    makeAngleAndZRun(dAngFrozen.path(), QStringLiteral("hel_ang_frozen"), QStringLiteral("CW"), 720.0,
+                     [](int) { return 0.0; }, fNormal);
+    makeAngleAndZRun(dAngMidRev.path(), QStringLiteral("hel_ang_mrev"), QStringLiteral("CW"), 720.0,
+                     angMidRev, fNormal);
+    makeAngleAndZRun(dHalfScaleBoth.path(), QStringLiteral("hel_half_both"), QStringLiteral("CW"), 720.0,
+                     [](int k) { return 3.75 * static_cast<double>(k); },
+                     [](int k) { return 0.5 * static_cast<double>(k); });
+    makeAngleAndZRun(dNormCwRing.path(), QStringLiteral("hel_norm_cw"), QStringLiteral("CW"), 720.0,
+                     angNormal, fNormal);
+    makeAngleAndZRun(dNormCcwRing.path(), QStringLiteral("hel_norm_ccw"), QStringLiteral("CCW"), 720.0,
+                     angNormal, fNormal);
+
+    // 1) Frozen angle & mid-scan angle reversal -> MUST reject across all 3 paths
+    verifyAllThreePaths(dAngFrozen.path(), negRoi, false, 0.0, "repeated/stuck angle", "ang_frozen");
+    verifyAllThreePaths(dAngMidRev.path(), negRoi, false, 0.0, "direction reversal at view #41", "ang_mid_reversal");
+    // 2) Proportional angle+Z halving (1 turn vs 2 planned) -> MUST reject even when ROI=[-12,-6] lies inside measured PI
+    verifyAllThreePaths(dHalfScaleBoth.path(), {-15.0, 15.0, -15.0, 15.0, -12.0, -6.0}, false, 0.0,
+                        "mismatches planned span", "half_angle_and_z_1turn");
+    // 3) ROI Z outside measured PI-complete [-33.92,-5.67] yet touching cone reach -> MUST reject (preview still ok)
+    verifyAllThreePaths(dNormCwRing.path(), {-15.0, 15.0, -15.0, 15.0, 8.0, 11.0}, false, 0.0,
+                        "PI-complete axial interval", "roi_disjoint_pi_high");
+    verifyAllThreePaths(dNormCwRing.path(), {-15.0, 15.0, -15.0, 15.0, -50.0, -47.0}, false, 0.0,
+                        "PI-complete axial interval", "roi_disjoint_pi_low");
+
+    // Normal CW & CCW controls: verify BOTH center (~0.025) AND outer background ring 13<=r<=14.5 mm (< 0.005)!
+    for (const auto &[dirPath, lbl] : std::vector<std::pair<QString, const char *>>{
+             {dNormCwRing.path(), "norm_cw_ring"}, {dNormCcwRing.path(), "norm_ccw_ring"}}) {
+        verifyAllThreePaths(dirPath, negRoi, true, 0.025, nullptr, lbl);
+        QTemporaryDir outRing;
+        ASSERT_TRUE(outRing.isValid());
+        IncrementalSessionOptions opts;
+        opts.hardwareProfile = HardwareProfile::CpuOnly;
+        opts.exportOpts.outputDir = outRing.path();
+        opts.exportOpts.filePrefix = QString::fromLatin1(lbl);
+        auto src = std::make_shared<OfflineDatasetProjectionSource>();
+        QString err;
+        ASSERT_TRUE(src->open(dirPath, &err));
+        HelicalIncrementalReconSession sess;
+        ASSERT_TRUE(sess.open(src, negRoi, opts, &err));
+        const auto fin = sess.finalizeAndVerify();
+        ASSERT_TRUE(fin.ok && fin.publishable) << lbl << ": " << fin.errorText.toStdString();
+        std::vector<float> mid;
+        ASSERT_TRUE(sess.copySliceFloat32(sess.volumeNz() / 2, &mid));
+        const int nx = negRoi.nx(vox), ny = negRoi.ny(vox);
+        double ringAbsSum = 0.0;
+        int ringCnt = 0;
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = negRoi.yMinMm + (static_cast<double>(iy) + 0.5) * vox;
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = negRoi.xMinMm + (static_cast<double>(ix) + 0.5) * vox;
+                const double r = std::hypot(x, y);
+                if (r >= 13.0 && r <= 14.5) {
+                    ringAbsSum += std::abs(static_cast<double>(mid[static_cast<std::size_t>(iy) * nx + ix]));
+                    ++ringCnt;
+                }
+            }
+        }
+        ASSERT_GT(ringCnt, 50);
+        EXPECT_LT(ringAbsSum / static_cast<double>(ringCnt), 0.005) << lbl;
+    }
 }
 
 } // namespace ct::recon

@@ -33,16 +33,29 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
     const double measZFirst = samples.front().objectZMm;
     const double measZLast = samples.back().objectZMm;
     const double angleFirst = samples.front().cumulativeAngleDeg;
-    const bool hasFiniteAngles =
-        std::all_of(samples.begin(), samples.end(), [](const HelicalMeasuredSample &s) {
-            return std::isfinite(s.cumulativeAngleDeg);
-        });
-    const double unfoldedAngleSpanDeg =
-        hasFiniteAngles ? std::abs(samples.back().cumulativeAngleDeg - angleFirst) : 0.0;
-    const double expectedTotalTravelMm =
-        (hasFiniteAngles && unfoldedAngleSpanDeg > 1e-3 && pitchAbs > 1e-6)
-            ? (pitchAbs * unfoldedAngleSpanDeg / 360.0)
-            : plannedSpan;
+
+    std::vector<double> anglesDeg;
+    anglesDeg.reserve(samples.size());
+    for (const auto &s : samples) anglesDeg.push_back(s.cumulativeAngleDeg);
+
+    const double plannedAngSpanAbsDeg = (std::abs(input.plannedAngularSpanDeg) > 1e-3)
+                                            ? std::abs(input.plannedAngularSpanDeg)
+                                            : (360.0 * std::abs(input.plan.plannedTurns));
+    const double evalPlannedSpanDeg = (std::abs(input.plannedAngularSpanDeg) > 1e-3)
+                                          ? input.plannedAngularSpanDeg
+                                          : plannedAngSpanAbsDeg;
+    const double expectedAngSign = (evalPlannedSpanDeg < -1e-6) ? -1.0 : 1.0;
+
+    const AngularCoverageReport angCov = evaluateMeasuredAngularCoverage(
+        anglesDeg, input.rotationDir, evalPlannedSpanDeg,
+        input.plannedProjectionCount, input.maxAllowedAngularGapDeg);
+    res.measuredEffectiveAngularSpanDeg = angCov.effectiveSpanDeg;
+
+    // Never fall back to planned frame index when measured angular sequence is invalid!
+    const double expectedTotalTravelFromAngleMm =
+        (angCov.validSequence && pitchAbs > 1e-6)
+            ? (pitchAbs * angCov.unwrappedSpanDeg / 360.0)
+            : 0.0;
 
     double peakProgress = 0.0;
     int peakProgressIdx = samples.front().projectionIndex1Based;
@@ -95,10 +108,9 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
             }
         }
 
-        if (plannedSpan > 1e-3) {
-            const double expProgress = (hasFiniteAngles && unfoldedAngleSpanDeg > 1e-3 && pitchAbs > 1e-6)
-                                           ? (pitchAbs * std::abs(cur.cumulativeAngleDeg - angleFirst) / 360.0)
-                                           : (dzPerFrame * static_cast<double>(k));
+        if (angCov.validSequence && plannedSpan > 1e-3 && pitchAbs > 1e-6) {
+            const double angProgressDeg = expectedAngSign * (cur.cumulativeAngleDeg - angleFirst);
+            const double expProgress = pitchAbs * angProgressDeg / 360.0;
             const double trackErr = std::abs(signedProgress - expProgress);
             if (trackErr > worstTrackingErrMm) {
                 worstTrackingErrMm = trackErr;
@@ -111,8 +123,8 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
         if (k > 0 && plannedSpan > 1e-3) {
             const auto &prev = samples[k - 1];
             const double stepAbs = std::abs(zObj - prev.objectZMm);
-            const double dAngle = (hasFiniteAngles) ? std::abs(cur.cumulativeAngleDeg - prev.cumulativeAngleDeg) : 0.0;
-            const double expectedStep = (dAngle > 1e-6 && pitchAbs > 1e-6)
+            const double dAngle = angCov.validSequence ? (expectedAngSign * (cur.cumulativeAngleDeg - prev.cumulativeAngleDeg)) : 0.0;
+            const double expectedStep = (angCov.validSequence && dAngle > 1e-6 && pitchAbs > 1e-6)
                                             ? (pitchAbs * dAngle / 360.0)
                                             : dzPerFrame;
             const double maxAllowedStep = std::max({baseJitterFloor, 4.0 * syncTol, 4.0 * expectedStep, 0.05 * pitchAbs});
@@ -128,8 +140,8 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
                 stallMinZ = nextMinZ;
                 stallMaxZ = nextMaxZ;
                 const double expAngleTravel =
-                    (hasFiniteAngles && pitchAbs > 1e-6)
-                        ? (pitchAbs * std::abs(cur.cumulativeAngleDeg - stallAnchorAngle) / 360.0)
+                    (angCov.validSequence && pitchAbs > 1e-6)
+                        ? (pitchAbs * std::max(0.0, expectedAngSign * (cur.cumulativeAngleDeg - stallAnchorAngle)) / 360.0)
                         : 0.0;
                 const double expFrameTravel =
                     dzPerFrame * static_cast<double>(cur.projectionIndex1Based - stallAnchorIdx);
@@ -192,6 +204,41 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
             return res;
         }
 
+        // 0) Measured angular sequence integrity & effective angular span vs planned span / turns
+        if (!angCov.validSequence) {
+            res.issues.push_back(QStringLiteral("invalid measured angular sequence: %1").arg(angCov.diagnosticReason));
+        } else if (plannedAngSpanAbsDeg > 1e-3) {
+            const double nominalStepDeg = plannedAngSpanAbsDeg / static_cast<double>(std::max(1, input.plannedProjectionCount));
+            const double spanTolDeg = std::min(
+                0.10 * plannedAngSpanAbsDeg,
+                std::max({2.5 * nominalStepDeg, 5.0, 2.0 * std::max(0.0, input.angleDeviationToleranceDeg)}));
+            const double effErr = std::abs(angCov.effectiveSpanDeg - plannedAngSpanAbsDeg);
+            const double unwrapErr = std::abs(angCov.unwrappedSpanDeg - plannedAngSpanAbsDeg);
+            if (std::min(effErr, unwrapErr) > spanTolDeg) {
+                res.issues.push_back(QStringLiteral(
+                    "measured angular span (%1 deg effective, %2 deg unwrapped) mismatches planned span (%3 deg, %4 turns)")
+                                         .arg(angCov.effectiveSpanDeg, 0, 'f', 2)
+                                         .arg(angCov.unwrappedSpanDeg, 0, 'f', 2)
+                                         .arg(plannedAngSpanAbsDeg, 0, 'f', 2)
+                                         .arg(input.plan.plannedTurns, 0, 'f', 2));
+            }
+            if (input.plan.plannedTurns > 1e-6) {
+                const double plannedTurnsDeg = 360.0 * input.plan.plannedTurns;
+                const double turnSpanTol = std::min(
+                    0.10 * plannedTurnsDeg,
+                    std::max({2.5 * nominalStepDeg, 5.0, 2.0 * std::max(0.0, input.angleDeviationToleranceDeg)}));
+                if (std::min(std::abs(angCov.effectiveSpanDeg - plannedTurnsDeg),
+                             std::abs(angCov.unwrappedSpanDeg - plannedTurnsDeg)) > turnSpanTol &&
+                    std::abs(plannedTurnsDeg - plannedAngSpanAbsDeg) > 1e-3) {
+                    res.issues.push_back(QStringLiteral(
+                        "measured angular span (%1 deg effective) mismatches planned turns (%2 turns = %3 deg)")
+                                             .arg(angCov.effectiveSpanDeg, 0, 'f', 2)
+                                             .arg(input.plan.plannedTurns, 0, 'f', 2)
+                                             .arg(plannedTurnsDeg, 0, 'f', 2));
+                }
+            }
+        }
+
         // 1) Chronological signed backtracking / mid-scan sustained reversal
         const double maxAllowedRollbackMm =
             (pitchAbs > 1e-6)
@@ -205,23 +252,30 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
                                      .arg(maxAllowedRollbackMm, 0, 'f', 2));
         }
 
-        // 2) Cumulative displacement vs unfolded-angle * planned-pitch tracking mismatch
-        if (expectedTotalTravelMm > 1e-3) {
-            const double travelMismatchTolMm = std::max(jitterTolMm, 0.20 * expectedTotalTravelMm);
-            const double totalMismatchMm = std::abs(measDirectedTravel - expectedTotalTravelMm);
+        // 2) Cumulative displacement vs unfolded-angle * planned-pitch AND vs planned total span
+        const double plannedSpanMismatchTolMm = std::max(jitterTolMm, 0.15 * plannedSpan);
+        if (std::abs(measDirectedTravel - plannedSpan) > plannedSpanMismatchTolMm) {
+            res.issues.push_back(QStringLiteral(
+                "measured cumulative Z travel (%1 mm) mismatches planned helical span (%2 mm)")
+                                     .arg(measDirectedTravel, 0, 'f', 2)
+                                     .arg(plannedSpan, 0, 'f', 2));
+        }
+        if (angCov.validSequence && expectedTotalTravelFromAngleMm > 1e-3) {
+            const double travelMismatchTolMm = std::max(jitterTolMm, 0.20 * expectedTotalTravelFromAngleMm);
+            const double totalMismatchMm = std::abs(measDirectedTravel - expectedTotalTravelFromAngleMm);
             if (totalMismatchMm > travelMismatchTolMm) {
                 const double effectivePitch =
-                    (hasFiniteAngles && unfoldedAngleSpanDeg > 1e-3)
-                        ? (measDirectedTravel * 360.0 / unfoldedAngleSpanDeg)
+                    (angCov.unwrappedSpanDeg > 1e-3)
+                        ? (measDirectedTravel * 360.0 / angCov.unwrappedSpanDeg)
                         : 0.0;
                 res.issues.push_back(QStringLiteral(
                     "cumulative Z displacement (%1 mm, effective pitch %2 mm/rev) mismatches unfolded-angle planned travel (%3 mm, planned pitch %4 mm/rev)")
                                          .arg(measDirectedTravel, 0, 'f', 2)
                                          .arg(effectivePitch, 0, 'f', 2)
-                                         .arg(expectedTotalTravelMm, 0, 'f', 2)
+                                         .arg(expectedTotalTravelFromAngleMm, 0, 'f', 2)
                                          .arg(pitchAbs, 0, 'f', 2));
             } else {
-                const double trackTolMm = std::max({jitterTolMm, 4.0 * syncTol, 0.20 * pitchAbs, 0.15 * expectedTotalTravelMm});
+                const double trackTolMm = std::max({jitterTolMm, 4.0 * syncTol, 0.20 * pitchAbs, 0.15 * expectedTotalTravelFromAngleMm});
                 if (worstTrackingIdx > 0 && worstTrackingErrMm > trackTolMm) {
                     res.issues.push_back(QStringLiteral(
                         "chronological Z tracking deviation of %1 mm at frame #%2 (measured progress %3 mm vs angle-expected %4 mm)")
@@ -233,7 +287,7 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
             }
         }
 
-        // 3) Positive-length PI-complete helical window check (when planned scan had positive PI window)
+        // 3) Positive-length PI-complete helical window AND positive-length intersection with requested ROI Z
         const bool plannedHadPositivePi = (plannedSpan > 2.0 * input.helicalLeadInMarginMm + 1e-6);
         if (plannedHadPositivePi && !res.hasPositivePiInterval) {
             res.issues.push_back(QStringLiteral(
@@ -241,6 +295,15 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
                 "(measured span %1 mm <= 2 * lead-in %2 mm)")
                                      .arg(measSpan, 0, 'f', 2)
                                      .arg(2.0 * input.helicalLeadInMarginMm, 0, 'f', 2));
+        } else if (res.hasPositivePiInterval) {
+            const double piOverlapMin = std::max(input.roiZMinMm, res.validPiZMinMm);
+            const double piOverlapMax = std::min(input.roiZMaxMm, res.validPiZMaxMm);
+            if (piOverlapMax <= piOverlapMin + 1e-6) {
+                res.issues.push_back(QStringLiteral(
+                    "requested ROI Z [%1, %2] mm has no positive-length intersection with measured PI-complete axial interval [%3, %4] mm")
+                                         .arg(input.roiZMinMm, 0, 'f', 2).arg(input.roiZMaxMm, 0, 'f', 2)
+                                         .arg(res.validPiZMinMm, 0, 'f', 2).arg(res.validPiZMaxMm, 0, 'f', 2));
+            }
         }
 
         // 4) Per-frame ray-cone vs requested ROI Z intersection

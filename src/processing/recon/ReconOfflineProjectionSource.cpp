@@ -577,9 +577,13 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
 
             HelicalTrajectoryCheckInput checkIn;
             checkIn.plan = evalHeader.helical;
+            checkIn.rotationDir = evalHeader.rotationDir;
             checkIn.plannedProjectionCount = evalHeader.plannedProjectionCount;
             checkIn.projsPerTurn = evalHeader.projsPerTurn;
+            checkIn.plannedAngularSpanDeg = evalHeader.plannedAngularSpanDeg;
             checkIn.szDzSyncToleranceMm = evalHeader.validationPolicy.szDzSyncToleranceMm;
+            checkIn.maxAllowedAngularGapDeg = evalHeader.validationPolicy.maxAllowedAngularGapDeg;
+            checkIn.angleDeviationToleranceDeg = evalHeader.validationPolicy.angleDeviationToleranceDeg;
             checkIn.helicalLeadInMarginMm = cov.helicalLeadInMarginMm;
             checkIn.zConeMinMm = zConeMin;
             checkIn.zConeMaxMm = zConeMax;
