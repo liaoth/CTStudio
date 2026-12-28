@@ -1,3 +1,4 @@
+#include "processing/helical/HelicalDatasetIO.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
 
@@ -632,6 +633,138 @@ bool checkSessionRestartStateConflict(const QString &outputDir,
                 }
                 return false;
             }
+        }
+    }
+    return true;
+}
+
+QString makeReconRoiSignature(const ReconRoiBox &roi, const ReconGeometry &g) {
+    return QStringLiteral("%1,%2,%3,%4,%5,%6|%7,%8")
+        .arg(roi.xMinMm, 0, 'f', 4)
+        .arg(roi.xMaxMm, 0, 'f', 4)
+        .arg(roi.yMinMm, 0, 'f', 4)
+        .arg(roi.yMaxMm, 0, 'f', 4)
+        .arg(roi.zMinMm, 0, 'f', 4)
+        .arg(roi.zMaxMm, 0, 'f', 4)
+        .arg(g.voxelWidthMm, 0, 'f', 6)
+        .arg(g.voxelHeightMm, 0, 'f', 6);
+}
+
+QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
+                                        const ReconRoiBox &roi,
+                                        const IncrementalSessionOptions &opts) {
+    const ReconGeometry g = header.toBaseReconGeometry();
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v2"));
+    hashStr(h, header.runId);
+    hashStr(h, header.rawSessionSha256.trimmed().toLower());
+    hashStr(h, header.geomCalibVersion);
+    hashI64(h, static_cast<int>(header.modality));
+    hashStr(h, makeReconRoiSignature(roi, g));
+    hashF64Bits(h, header.txOffset.effectiveTauMm());
+
+    // Reconstruction filter & export options
+    hashI64(h, static_cast<int>(opts.filterKernel));
+    hashI64(h, static_cast<int>(opts.exportOpts.bitDepth));
+    hashStr(h, opts.exportOpts.filePrefix);
+    hashI64(h, opts.exportOpts.autoEstimateWindow ? 1 : 0);
+    if (!opts.exportOpts.autoEstimateWindow) {
+        hashF64Bits(h, static_cast<double>(opts.exportOpts.floatMin));
+        hashF64Bits(h, static_cast<double>(opts.exportOpts.floatMax));
+    }
+    hashI64(h, static_cast<int>(opts.exportOpts.backend));
+
+    // Complete Ring Removal parameters (including LeapFastRing iterations!)
+    hashI64(h, opts.artifacts.ring.enabled ? 1 : 0);
+    hashI64(h, static_cast<int>(opts.artifacts.ring.method));
+    hashF64Bits(h, opts.artifacts.ring.strength);
+    hashI64(h, opts.artifacts.ring.radiusPx);
+    hashI64(h, opts.artifacts.ring.iterations);
+
+    // Complete Beam Hardening parameters (including preset, dual-material iBHC threshold & iterations!)
+    hashI64(h, opts.artifacts.bhc.enabled ? 1 : 0);
+    hashI64(h, static_cast<int>(opts.artifacts.bhc.method));
+    hashI64(h, static_cast<int>(opts.artifacts.bhc.preset));
+    hashF64Bits(h, opts.artifacts.bhc.strengthPct);
+    hashF64Bits(h, opts.artifacts.bhc.polyCoeffs[0]);
+    hashF64Bits(h, opts.artifacts.bhc.polyCoeffs[1]);
+    hashF64Bits(h, opts.artifacts.bhc.polyCoeffs[2]);
+    hashI64(h, opts.artifacts.bhc.dualAutoThreshold ? 1 : 0);
+    hashF64Bits(h, opts.artifacts.bhc.dualHighDensityThreshold);
+    hashI64(h, opts.artifacts.bhc.dualIterations);
+
+    // Complete Metal Artifact Reduction parameters (including autoThreshold & dilationPx!)
+    hashI64(h, opts.artifacts.mar.enabled ? 1 : 0);
+    hashI64(h, static_cast<int>(opts.artifacts.mar.method));
+    hashI64(h, opts.artifacts.mar.autoThreshold ? 1 : 0);
+    hashF64Bits(h, opts.artifacts.mar.metalThreshold);
+    hashF64Bits(h, opts.artifacts.mar.strengthPct);
+    hashI64(h, opts.artifacts.mar.dilationPx);
+
+    // Auto-COR search, provisional preview, reuse tolerance, Stage-2 gate & historical COR seed records
+    hashI64(h, opts.enableProvisionalPreviewBeforeCor ? 1 : 0);
+    hashI64(h, opts.executeDeferredStage2InFinalize ? 1 : 0);
+    hashF64Bits(h, opts.autoCorSearchRangePx);
+    hashF64Bits(h, opts.autoCorFineStepPx);
+    hashF64Bits(h, opts.corReuseTolerancePx);
+    hashI64(h, static_cast<qint64>(opts.historicalCorRecords.size()));
+    for (const auto &hr : opts.historicalCorRecords) {
+        hashI64(h, hr.valid ? 1 : 0);
+        hashStr(h, hr.sourceRunId);
+        hashStr(h, hr.geomCalibVersion);
+        hashI64(h, static_cast<int>(hr.modality));
+        hashStr(h, hr.detectorModel);
+        hashStr(h, hr.detectorModeId);
+        hashI64(h, hr.binX);
+        hashI64(h, hr.binY);
+        hashF64Bits(h, hr.verifiedCorResidualMm);
+        hashF64Bits(h, hr.confidence);
+    }
+
+    return QString::fromLatin1(h.result().toHex());
+}
+
+QString resolveTaskCheckpointDir(const IncrementalSessionOptions &opts, const QString &runId) {
+    if (opts.exportOpts.outputDir.trimmed().isEmpty()) return {};
+    const QString tid = opts.taskId.trimmed().isEmpty() ? runId : opts.taskId.trimmed();
+    QString seg;
+    seg.reserve(tid.size());
+    for (QChar ch : tid) {
+        seg.append((ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-')) ? ch : QLatin1Char('_'));
+    }
+    return QDir(opts.exportOpts.outputDir)
+        .filePath(QStringLiteral(".recon_checkpoints/%1").arg(seg.isEmpty() ? QStringLiteral("default_task") : seg));
+}
+
+QString sessionSliceTiffPath(const QString &outputDir, const QString &filePrefix, int sliceIndex) {
+    return QDir(outputDir).filePath(
+        QStringLiteral("%1_%2.tif").arg(filePrefix).arg(sliceIndex, 4, 10, QLatin1Char('0')));
+}
+
+bool verifyExportedSliceFiles(const QString &outputDir,
+                              const QString &filePrefix,
+                              int expectedWidth,
+                              int expectedHeight,
+                              OutputBitDepth bitDepth,
+                              int sliceCount,
+                              int *outFirstInvalidSlice,
+                              QString *outError) {
+    if (outFirstInvalidSlice) *outFirstInvalidSlice = -1;
+    if (sliceCount < 0) {
+        if (outError) *outError = QStringLiteral("Invalid negative exported slice count");
+        return false;
+    }
+    const auto hDepth = (bitDepth == OutputBitDepth::Float32)
+                            ? helical::OutputBitDepth::Float32
+                            : helical::OutputBitDepth::UInt16;
+    for (int iz = 0; iz < sliceCount; ++iz) {
+        const QString path = sessionSliceTiffPath(outputDir, filePrefix, iz);
+        if (!helical::validateExistingSliceTiff(path, expectedWidth, expectedHeight, hDepth)) {
+            if (outFirstInvalidSlice) *outFirstInvalidSlice = iz;
+            if (outError) {
+                *outError = QStringLiteral("Exported slice TIFF #%1 is missing or corrupt: %2").arg(iz).arg(path);
+            }
+            return false;
         }
     }
     return true;

@@ -150,6 +150,31 @@ struct SessionExportSliceRef {
     const std::vector<float> *volume = nullptr;
 };
 
+// Verifies both TIFF structural integrity AND exact per-pixel content parity against the expected
+// float32 slice buffer + quantization window [floatMin, floatMax] + output bit depth.
+bool verifyExportedSliceMatchesVolume(const QString &path,
+                                      const float *expectedSlicePixels,
+                                      int nx,
+                                      int ny,
+                                      float floatMin,
+                                      float floatMax,
+                                      OutputBitDepth bitDepth,
+                                      QString *outError = nullptr);
+
+// Verifies every exported slice TIFF in [0, sliceCount) matches structure AND exact pixel content
+// of the verified volume slabs under [floatMin, floatMax] + bitDepth.
+bool verifyExportedSliceFilesMatchVolume(const QString &outputDir,
+                                         const QString &filePrefix,
+                                         int expectedWidth,
+                                         int expectedHeight,
+                                         OutputBitDepth bitDepth,
+                                         float floatMin,
+                                         float floatMax,
+                                         const std::vector<SessionExportSliceRef> &slabs,
+                                         int sliceCount,
+                                         int *outFirstInvalidSlice = nullptr,
+                                         QString *outError = nullptr);
+
 enum class SessionExportOutcome {
     Completed = 0,
     Paused,

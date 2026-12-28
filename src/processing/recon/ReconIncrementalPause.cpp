@@ -134,10 +134,15 @@ bool LeapIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) {
             pendingWork_.deferredArtifacts.clear();
             pendingWork_.pendingSlabIndices.clear();
             int firstBad = -1;
-            if (exportedSliceCount_ > 0 && !options_.exportOpts.outputDir.trimmed().isEmpty() &&
-                !verifyExportedSliceFiles(options_.exportOpts.outputDir, options_.exportOpts.filePrefix,
-                                          nx_, ny_, options_.exportOpts.bitDepth, exportedSliceCount_, &firstBad)) {
-                exportedSliceCount_ = std::max(0, firstBad);
+            if (exportedSliceCount_ > 0 && !options_.exportOpts.outputDir.trimmed().isEmpty()) {
+                std::vector<SessionExportSliceRef> refs;
+                refs.reserve(slabs_.size());
+                for (const auto &sp : slabs_) refs.push_back({sp.zStart, sp.zCount, &sp.accumVolume});
+                if (!verifyExportedSliceFilesMatchVolume(options_.exportOpts.outputDir, options_.exportOpts.filePrefix,
+                                                         nx_, ny_, options_.exportOpts.bitDepth, exportFloatMin_,
+                                                         exportFloatMax_, refs, exportedSliceCount_, &firstBad)) {
+                    exportedSliceCount_ = std::max(0, firstBad);
+                }
             }
         }
         pauseStatus_.parkedPhase = ckMeta.parkedPhase;
@@ -486,10 +491,15 @@ bool HelicalIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) 
             pendingWork_.requiresFullRecompute = false;
             pendingWork_.deferredArtifacts.clear();
             int firstBad = -1;
-            if (exportedSliceCount_ > 0 && !options_.exportOpts.outputDir.trimmed().isEmpty() &&
-                !verifyExportedSliceFiles(options_.exportOpts.outputDir, options_.exportOpts.filePrefix,
-                                          nx_, ny_, options_.exportOpts.bitDepth, exportedSliceCount_, &firstBad)) {
-                exportedSliceCount_ = std::max(0, firstBad);
+            if (exportedSliceCount_ > 0 && !options_.exportOpts.outputDir.trimmed().isEmpty()) {
+                std::vector<SessionExportSliceRef> refs;
+                refs.reserve(slabs_.size());
+                for (const auto &sp : slabs_) refs.push_back({sp.zStart, sp.zCount, &sp.volume});
+                if (!verifyExportedSliceFilesMatchVolume(options_.exportOpts.outputDir, options_.exportOpts.filePrefix,
+                                                         nx_, ny_, options_.exportOpts.bitDepth, exportFloatMin_,
+                                                         exportFloatMax_, refs, exportedSliceCount_, &firstBad)) {
+                    exportedSliceCount_ = std::max(0, firstBad);
+                }
             }
         }
         pauseStatus_.parkedPhase = ckMeta.parkedPhase;
