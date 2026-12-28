@@ -559,7 +559,7 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
         ckSessSha.compare(expectedSessionSha, Qt::CaseInsensitive) != 0 ||
         ckParamSha.compare(expectedParamDigest, Qt::CaseInsensitive) != 0) {
         if (outReason) {
-            *outReason = QStringLiteral("Checkpoint version/parameter mismatch (runId/geomCalib/sessionSha/paramDigest changed)");
+            *outReason = QStringLiteral("Checkpoint version/parameter/algorithm-mapping mismatch (runId/geomCalib/sessionSha/paramDigest changed); use a clean output directory to recompute");
         }
         return CheckpointLoadStatus::VersionConflict;
     }

@@ -466,18 +466,4 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
     return res;
 }
 
-void flipVolumeRowsY(float *volume, int nx, int ny, int nz) noexcept {
-    if (!volume || nx <= 0 || ny <= 1 || nz <= 0) return;
-    const std::size_t rowElems = static_cast<std::size_t>(nx);
-    const std::size_t sliceElems = rowElems * static_cast<std::size_t>(ny);
-    for (int iz = 0; iz < nz; ++iz) {
-        float *slice = volume + static_cast<std::size_t>(iz) * sliceElems;
-        for (int iy = 0; iy < ny / 2; ++iy) {
-            float *rTop = slice + static_cast<std::size_t>(iy) * rowElems;
-            float *rBot = slice + static_cast<std::size_t>(ny - 1 - iy) * rowElems;
-            std::swap_ranges(rTop, rTop + rowElems, rBot);
-        }
-    }
-}
-
 } // namespace ct::recon

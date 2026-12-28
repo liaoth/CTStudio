@@ -1,0 +1,56 @@
+#pragma once
+
+#include "processing/recon/ReconTypes.h"
+
+#include <algorithm>
+#include <cstddef>
+
+namespace ct::recon {
+
+struct HelicalBackprojectGridMapping {
+    bool ccw = false;
+    double bpYMinMm = 0.0;
+    double bpYMaxMm = 0.0;
+
+    double mapAngleRad(double cumulativeAngleDeg) const noexcept {
+        constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+        return (ccw ? -cumulativeAngleDeg : cumulativeAngleDeg) * kDegToRad;
+    }
+};
+
+// Computes grid-anchored backprojection Y bounds for helical Katsevich reconstruction.
+// ReconRoiBox::ny() rounds height/voxel to an even integer anchored at yMinMm, so the actual
+// sampled Y grid spans [yMinMm, yMinMm + ny * voxelSizeMm] (not [yMinMm, yMaxMm]). Under CCW
+// detector mirroring, mirroring Y around 0 maps [yMinMm, yMinMm + ny * voxelSizeMm] to
+// [-(yMinMm + ny * voxelSizeMm), -yMinMm], ensuring flipVolumeRowsY lands every row iy at
+// exact physical coordinate yMinMm + (iy + 0.5) * voxelSizeMm with zero 1-row rounding shift.
+inline HelicalBackprojectGridMapping makeHelicalBackprojectGridMapping(
+    RotationDirection rotationDir,
+    const ReconRoiBox &roi,
+    int ny,
+    double voxelSizeMm) noexcept {
+    HelicalBackprojectGridMapping m;
+    m.ccw = (rotationDir == RotationDirection::CounterClockwise);
+    const double actualYMaxMm = roi.yMinMm + static_cast<double>(std::max(1, ny)) * voxelSizeMm;
+    m.bpYMinMm = m.ccw ? -actualYMaxMm : roi.yMinMm;
+    m.bpYMaxMm = m.ccw ? -roi.yMinMm : actualYMaxMm;
+    return m;
+}
+
+// Reverses Y rows (iy <-> ny - 1 - iy) of an (nz x ny x nx) float volume in place,
+// restoring object-space +Y orientation after Katsevich CCW detector-mirror backprojection.
+inline void flipVolumeRowsY(float *volume, int nx, int ny, int nz) noexcept {
+    if (!volume || nx <= 0 || ny <= 1 || nz <= 0) return;
+    const std::size_t rowElems = static_cast<std::size_t>(nx);
+    const std::size_t sliceElems = rowElems * static_cast<std::size_t>(ny);
+    for (int iz = 0; iz < nz; ++iz) {
+        float *slice = volume + static_cast<std::size_t>(iz) * sliceElems;
+        for (int iy = 0; iy < ny / 2; ++iy) {
+            float *rTop = slice + static_cast<std::size_t>(iy) * rowElems;
+            float *rBot = slice + static_cast<std::size_t>(ny - 1 - iy) * rowElems;
+            std::swap_ranges(rTop, rTop + rowElems, rBot);
+        }
+    }
+}
+
+} // namespace ct::recon

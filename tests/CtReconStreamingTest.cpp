@@ -6618,4 +6618,351 @@ TEST(CtReconStreaming, HelicalMeasuredSzTrajectoryStallReverseShortTravelAndSign
     verifyAllThreePaths(dNonUnifMild.path(), negRoi, false, 0.0, "non-uniform", "nonunif_mild");
 }
 
+TEST(CtReconStreaming, HelicalCcwGridRoundingCrossVersionResumeAndCbctSpanCompat) {
+    const int projsPerTurn = 48;
+    const int totalFrames = 96;
+    const double pitchMm = 20.0;
+    const double dzStep = pitchMm / static_cast<double>(projsPerTurn);
+    const int detCols = 64, detRows = 48;
+    const double sod = 200.0, sdd = 400.0, psize = 1.0, vox = 0.5;
+    const double szOrigin = 50.0, dzOrigin = 65.0;
+    constexpr double kPiL = 3.14159265358979323846;
+
+    auto makeEccCcwDir = [&](const QString &dirPath, const QString &runId,
+                             bool pendingAutoCor, double plantedCorResPx) {
+        QJsonObject helObj;
+        helObj.insert(QStringLiteral("enabled"), true);
+        helObj.insert(QStringLiteral("plannedPitchMmPerTurn"), pitchMm);
+        helObj.insert(QStringLiteral("plannedTurns"), 2.0);
+        helObj.insert(QStringLiteral("helicalDir"), QStringLiteral("Downward"));
+        helObj.insert(QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame"));
+        helObj.insert(QStringLiteral("szOriginMm"), szOrigin);
+        helObj.insert(QStringLiteral("dzOriginMm"), dzOrigin);
+        helObj.insert(QStringLiteral("szToObjectZSign"), 1);
+
+        ReconGeometry g;
+        g.modality = ReconModality::Helical;
+        g.sodMm = sod; g.sddMm = sdd; g.detCols = detCols; g.detRows = detRows;
+        g.pixelWidthMm = psize; g.pixelHeightMm = psize; g.voxelWidthMm = vox; g.voxelHeightMm = vox;
+        g.uCorPx = 31.5; g.vCenterPx = 23.5;
+
+        QJsonObject sessObj = buildCbctSessionJson(runId, g, totalFrames, projsPerTurn, -720.0,
+                                                   false, 0, 0, 0.0);
+        sessObj.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+        QJsonObject traj = sessObj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("rotationDir"), QStringLiteral("CCW"));
+        traj.insert(QStringLiteral("helical"), helObj);
+        sessObj.insert(QStringLiteral("plannedTrajectory"), traj);
+        if (pendingAutoCor) {
+            QJsonObject gm = sessObj.value(QStringLiteral("geometry")).toObject();
+            QJsonObject dm = gm.value(QStringLiteral("detector")).toObject();
+            dm.insert(QStringLiteral("corInitMode"), QStringLiteral("PendingAuto"));
+            gm.insert(QStringLiteral("detector"), dm);
+            sessObj.insert(QStringLiteral("geometry"), gm);
+        }
+        QJsonObject vp = sessObj.value(QStringLiteral("validationPolicy")).toObject();
+        vp.insert(QStringLiteral("szDzSyncToleranceMm"), 0.05);
+        sessObj.insert(QStringLiteral("validationPolicy"), vp);
+
+        SessionWriterHelper w;
+        w.runDir = dirPath;
+        w.writeSessionJson(sessObj);
+        std::vector<float> frame(static_cast<std::size_t>(detRows) * detCols, 0.0f);
+        for (int k = 0; k < totalFrames; ++k) {
+            const double angDeg = -7.5 * static_cast<double>(k);
+            const double tRad = angDeg * kPiL / 180.0;
+            const double a = 5.0 * std::cos(tRad) + 3.0 * std::sin(tRad);
+            const double b = 3.0 * std::cos(tRad) - 5.0 * std::sin(tRad);
+            std::fill(frame.begin(), frame.end(), 0.0f);
+            for (int r = 0; r < detRows; ++r) {
+                const double v = (static_cast<double>(r) - 23.5) * psize;
+                for (int c = 0; c < detCols; ++c) {
+                    const double u = (static_cast<double>(c) - (31.5 + plantedCorResPx)) * psize;
+                    const double hyp = std::hypot(sdd, u);
+                    const double d = ((sod - a) * u - sdd * b) / hyp;
+                    if (std::abs(d) < 4.0) {
+                        const double chord = 2.0 * std::sqrt(16.0 - d * d);
+                        const double secCone = std::sqrt(1.0 + (v * v) / (sdd * sdd + u * u));
+                        frame[static_cast<std::size_t>(r) * detCols + c] = static_cast<float>(0.025 * chord * secCone);
+                    }
+                }
+            }
+            const double sz = szOrigin - static_cast<double>(k) * dzStep;
+            const double dz = dzOrigin - static_cast<double>(k) * dzStep;
+            w.appendProjectionFloat32Raw(k + 1, frame, detCols, detRows, angDeg, sz, dz, 0.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), totalFrames, true);
+    };
+
+    auto measureCentroid = [&](const std::vector<float> &slice, const ReconRoiBox &roi,
+                               double thresh, double *outCx, double *outCy) {
+        const int nx = roi.nx(vox), ny = roi.ny(vox);
+        double wSum = 0.0, wx = 0.0, wy = 0.0;
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = roi.yMinMm + (static_cast<double>(iy) + 0.5) * vox;
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = roi.xMinMm + (static_cast<double>(ix) + 0.5) * vox;
+                const double val = static_cast<double>(slice[static_cast<std::size_t>(iy) * nx + ix]);
+                if (val >= thresh) { wSum += val; wx += val * x; wy += val * y; }
+            }
+        }
+        ASSERT_GT(wSum, 0.05);
+        *outCx = wx / wSum;
+        *outCy = wy / wSum;
+    };
+
+    auto maxAbsDiff = [](const std::vector<float> &a, const std::vector<float> &b) -> double {
+        EXPECT_EQ(a.size(), b.size());
+        double m = 0.0;
+        for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+            m = std::max(m, std::abs(static_cast<double>(a[i]) - static_cast<double>(b[i])));
+        }
+        return m;
+    };
+
+    QTemporaryDir ccwDir, ccwAutoCorDir;
+    ASSERT_TRUE(ccwDir.isValid() && ccwAutoCorDir.isValid());
+    makeEccCcwDir(ccwDir.path(), QStringLiteral("ccw_grid_01"), false, 0.0);
+    makeEccCcwDir(ccwAutoCorDir.path(), QStringLiteral("ccw_autocor_01"), true, 1.0);
+
+    // 1) Odd-row rounding, non-integer height, and asymmetric ROI CCW alignment (zero 1-row shift!)
+    const ReconRoiBox roiSym{-15.0, 15.0, -15.0, 15.0, -24.0, -14.0};
+    const ReconRoiBox roiOdd{-15.0, 15.0, -15.0, 14.5, -24.0, -14.0};     // height 29.5 -> 59 -> rounded even 60
+    const ReconRoiBox roiNonInt{-15.0, 15.0, -15.0, 14.26, -24.0, -14.0}; // height 29.26 -> 59 -> rounded even 60
+    const ReconRoiBox roiAsymOdd{-15.0, 15.0, -11.0, 18.5, -24.0, -14.0}; // anchored at -11 -> [-11, +19] (60 rows)
+    const ReconRoiBox roiAsymRef{-15.0, 15.0, -11.0, 19.0, -24.0, -14.0}; // exact [-11, +19] (60 rows)
+
+    auto runFreshMidSlice = [&](const QString &srcDir, const ReconRoiBox &roi, const QString &outPath,
+                                const QString &prefix, std::vector<float> *outMid, IncrementalFinalizeResult *outFin = nullptr) {
+        IncrementalSessionOptions opts;
+        opts.hardwareProfile = HardwareProfile::CpuOnly;
+        opts.exportOpts.outputDir = outPath;
+        opts.exportOpts.filePrefix = prefix;
+        opts.exportOpts.bitDepth = OutputBitDepth::UInt16;
+        auto src = std::make_shared<OfflineDatasetProjectionSource>();
+        QString err;
+        ASSERT_TRUE(src->open(srcDir, &err)) << err.toStdString();
+        HelicalIncrementalReconSession sess;
+        ASSERT_TRUE(sess.open(src, roi, opts, &err)) << err.toStdString();
+        const auto fin = sess.finalizeAndVerify();
+        ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+        ASSERT_TRUE(sess.copySliceFloat32(sess.volumeNz() / 2, outMid));
+        if (outFin) *outFin = fin;
+    };
+
+    QTemporaryDir outSym, outOdd, outNonInt, outAsymOdd, outAsymRef, outAutoCor;
+    ASSERT_TRUE(outSym.isValid() && outOdd.isValid() && outNonInt.isValid() &&
+                outAsymOdd.isValid() && outAsymRef.isValid() && outAutoCor.isValid());
+    std::vector<float> midSym, midOdd, midNonInt, midAsymOdd, midAsymRef, midAutoCor;
+    IncrementalFinalizeResult finSym;
+    runFreshMidSlice(ccwDir.path(), roiSym, outSym.path(), QStringLiteral("sym"), &midSym, &finSym);
+    runFreshMidSlice(ccwDir.path(), roiOdd, outOdd.path(), QStringLiteral("odd"), &midOdd);
+    runFreshMidSlice(ccwDir.path(), roiNonInt, outNonInt.path(), QStringLiteral("nonint"), &midNonInt);
+    runFreshMidSlice(ccwDir.path(), roiAsymOdd, outAsymOdd.path(), QStringLiteral("asymodd"), &midAsymOdd);
+    runFreshMidSlice(ccwDir.path(), roiAsymRef, outAsymRef.path(), QStringLiteral("asymref"), &midAsymRef);
+    runFreshMidSlice(ccwAutoCorDir.path(), roiOdd, outAutoCor.path(), QStringLiteral("autocor"), &midAutoCor);
+
+    EXPECT_LT(maxAbsDiff(midSym, midOdd), 1e-6);
+    EXPECT_LT(maxAbsDiff(midSym, midNonInt), 1e-6);
+    EXPECT_LT(maxAbsDiff(midAsymOdd, midAsymRef), 1e-6);
+
+    double cx = 0.0, cy = 0.0;
+    measureCentroid(midSym, roiSym, 0.0125, &cx, &cy);
+    EXPECT_NEAR(cx, 5.0, 0.5); EXPECT_NEAR(cy, 3.0, 0.5);
+    measureCentroid(midAsymOdd, roiAsymOdd, 0.0125, &cx, &cy);
+    EXPECT_NEAR(cx, 5.0, 0.5); EXPECT_NEAR(cy, 3.0, 0.5);
+    measureCentroid(midAutoCor, roiOdd, 0.0125, &cx, &cy);
+    EXPECT_NEAR(cx, 5.0, 0.5); EXPECT_NEAR(cy, 3.0, 0.5);
+
+    // Direct read-back of exported slice_0010.tif must also confirm (+5, +3) centroid on disk!
+    {
+        helical::DatasetScanInfo single;
+        single.valid = true;
+        single.format = helical::ProjectionFormat::TiffUInt16;
+        single.framePaths = {QDir(outSym.path()).filePath(QStringLiteral("sym_0010.tif"))};
+        helical::HelicalGeometryParams hp;
+        hp.detCols = roiSym.nx(vox); hp.detRows = roiSym.ny(vox); hp.verticalFlip = false;
+        std::vector<float> diskPx;
+        QString ioErr;
+        ASSERT_TRUE(helical::loadProjectionFloat32(single, hp, 0, &diskPx, &ioErr)) << ioErr.toStdString();
+        const float maxDisk = *std::max_element(diskPx.begin(), diskPx.end());
+        ASSERT_GT(maxDisk, 1000.0f);
+        measureCentroid(diskPx, roiSym, 0.5 * static_cast<double>(maxDisk), &cx, &cy);
+        EXPECT_NEAR(cx, 5.0, 0.5); EXPECT_NEAR(cy, 3.0, 0.5);
+    }
+
+    // 2) Cross-version legacy (v2 / 4557fad1) checkpoint MUST be rejected with Conflict across:
+    //    (a) partial completed, (b) all completed awaiting export, (c) mid-export paused with legacy TIFFs;
+    //    while same-version (v3) resume across all 3 phases succeeds bit-identically!
+    {
+        auto srcHdr = std::make_shared<CommittedStreamProjectionSource>();
+        QString err;
+        ASSERT_TRUE(srcHdr->open(ccwDir.path(), &err));
+        const ReconSessionHeader hdr = srcHdr->header();
+        QString prefixSha;
+        ASSERT_TRUE(computeConsumedProjectionPrefixSha256(srcHdr.get(), totalFrames, &prefixSha, &err));
+
+        const int nx = roiSym.nx(vox), ny = roiSym.ny(vox), nz = roiSym.nz(vox);
+        const std::vector<float> fakeLegacyFlippedSlab(static_cast<std::size_t>(nz) * ny * nx, 0.01f);
+
+        auto testLegacyCkPhase = [&](SessionExecutionPhase phase, int completedSlabs, int exportedSlices, const char *label) {
+            QTemporaryDir legOut;
+            ASSERT_TRUE(legOut.isValid());
+            IncrementalSessionOptions opts;
+            opts.hardwareProfile = HardwareProfile::CpuOnly;
+            opts.exportOpts.outputDir = legOut.path();
+            opts.exportOpts.filePrefix = QStringLiteral("leg");
+            opts.exportOpts.bitDepth = OutputBitDepth::UInt16;
+            const QString ckDir = resolveTaskCheckpointDir(opts, hdr.runId);
+
+            SessionCheckpointData meta;
+            meta.taskId = hdr.runId;
+            meta.runId = hdr.runId;
+            meta.geomCalibVersion = hdr.geomCalibVersion;
+            meta.scanSessionSha256 = hdr.rawSessionSha256;
+            meta.roiSignature = makeReconRoiSignature(roiSym, hdr.toBaseReconGeometry());
+            // Simulate legacy v2 digest (distinct from current v3 algorithm/coord-mapping digest)
+            meta.paramDigestSha256 = QString(64, QLatin1Char('a'));
+            meta.state = SessionRunState::Paused;
+            meta.parkedPhase = phase;
+            meta.resumeGranularity = ResumeGranularity::InPlaceSlabBoundary;
+            meta.processedUpToIndex = totalFrames;
+            meta.completedSlabs = completedSlabs;
+            meta.reusableOfficialSlabsCompleted = completedSlabs;
+            meta.exportedSliceCount = exportedSlices;
+            meta.consumedProjectionCount = totalFrames;
+            meta.consumedPrefixSha256 = prefixSha;
+            meta.activeUCorPx = 31.5;
+            meta.layout.modality = ReconModality::Helical;
+            meta.layout.nx = nx; meta.layout.ny = ny; meta.layout.totalNz = nz;
+            meta.layout.plannedProjectionCount = totalFrames;
+            meta.layout.slabs.push_back(CheckpointSlabLayoutEntry{0, 0, nz, true, completedSlabs > 0});
+            if (completedSlabs > 0) meta.savedSlabIndices.push_back(0);
+
+            std::vector<std::pair<int, const std::vector<float> *>> slabs;
+            if (completedSlabs > 0) slabs.emplace_back(0, &fakeLegacyFlippedSlab);
+            ASSERT_TRUE(saveSessionCheckpointAtomic(ckDir, meta, slabs, &err)) << label << ": " << err.toStdString();
+
+            for (int iz = 0; iz < exportedSlices; ++iz) {
+                QFile::copy(QDir(outSym.path()).filePath(QStringLiteral("sym_0000.tif")),
+                            QDir(legOut.path()).filePath(QStringLiteral("leg_%1.tif").arg(iz, 4, 10, QLatin1Char('0'))));
+            }
+
+            auto srcNew = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(srcNew->open(ccwDir.path(), &err));
+            HelicalIncrementalReconSession sess;
+            QString openErr;
+            EXPECT_FALSE(sess.open(srcNew, roiSym, opts, &openErr)) << label;
+            EXPECT_EQ(sess.state(), SessionRunState::Conflict) << label;
+            EXPECT_TRUE(openErr.contains(QStringLiteral("mismatch"), Qt::CaseInsensitive)) << label << ": " << openErr.toStdString();
+            EXPECT_FALSE(QFileInfo::exists(QDir(legOut.path()).filePath(QStringLiteral("recon_metadata.json")))) << label;
+        };
+
+        testLegacyCkPhase(SessionExecutionPhase::HelicalSlab, 0, 0, "legacy_v2_partial");
+        testLegacyCkPhase(SessionExecutionPhase::HelicalSlab, 1, 0, "legacy_v2_all_completed");
+        testLegacyCkPhase(SessionExecutionPhase::FinalExport, 1, 10, "legacy_v2_mid_export");
+
+        // Same-version (v3) pause/resume MUST succeed and match fresh CCW mid-slice bit-identically!
+        QTemporaryDir sameVerOut;
+        ASSERT_TRUE(sameVerOut.isValid());
+        IncrementalSessionOptions svOpts;
+        svOpts.hardwareProfile = HardwareProfile::CpuOnly;
+        svOpts.exportOpts.outputDir = sameVerOut.path();
+        svOpts.exportOpts.filePrefix = QStringLiteral("samever");
+        svOpts.exportOpts.bitDepth = OutputBitDepth::UInt16;
+        {
+            auto s1Src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(s1Src->open(ccwDir.path(), &err));
+            HelicalIncrementalReconSession s1;
+            ASSERT_TRUE(s1.open(s1Src, roiSym, svOpts, &err)) << err.toStdString();
+            ASSERT_TRUE(s1.stepIncremental().ok);
+            s1.requestPause(QStringLiteral("same-ver-pause"));
+            ASSERT_TRUE(s1.stepIncremental().ok);
+            EXPECT_EQ(s1.state(), SessionRunState::Paused);
+        }
+        {
+            auto s2Src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(s2Src->open(ccwDir.path(), &err));
+            HelicalIncrementalReconSession s2;
+            ASSERT_TRUE(s2.open(s2Src, roiSym, svOpts, &err)) << err.toStdString();
+            const auto finSv = s2.finalizeAndVerify();
+            ASSERT_TRUE(finSv.ok && finSv.publishable) << finSv.errorText.toStdString();
+            std::vector<float> midSv;
+            ASSERT_TRUE(s2.copySliceFloat32(s2.volumeNz() / 2, &midSv));
+            EXPECT_LT(maxAbsDiff(midSv, midSym), 1e-6);
+        }
+    }
+
+    // 3) Circular / TX CBCT Auto-COR compatibility with CW (+360) and CCW (-360) signed spans,
+    //    plus explicit rejection of contradictory CCW/+360 and CW/-360 combinations!
+    {
+        ReconGeometry gCb;
+        gCb.modality = ReconModality::ConeBeam;
+        gCb.sodMm = 200.0; gCb.sddMm = 400.0;
+        gCb.detCols = 64; gCb.detRows = 32;
+        gCb.pixelWidthMm = 1.0; gCb.pixelHeightMm = 1.0;
+        gCb.voxelWidthMm = 0.5; gCb.voxelHeightMm = 0.5;
+        gCb.uCorPx = 31.5; gCb.vCenterPx = 15.5;
+        gCb.totalFrames = 36; gCb.projsPerTurn = 36;
+        const ReconRoiBox cbRoi{-12.0, 12.0, -12.0, 12.0, -2.0, 2.0};
+        const int cnx = cbRoi.nx(gCb.voxelWidthMm), cny = cbRoi.ny(gCb.voxelWidthMm), cnz = cbRoi.nz(gCb.voxelHeightMm);
+        const std::vector<float> cbPh = makeCylinderPinPhantom(cnx, cny, cnz, cbRoi.xMinMm, cbRoi.yMinMm, cbRoi.zMinMm,
+                                                               gCb.voxelWidthMm, gCb.voxelHeightMm, 9.0, 3.5, -2.5);
+        LeapReconBackend leap;
+
+        auto runCbctAutoCorSpan = [&](const QString &rotStr, double spanDeg, bool decreasingAngles,
+                                      bool expectPublishable, const char *label) {
+            ReconGeometry gSim = gCb;
+            gSim.rotationDir = (rotStr == QStringLiteral("CCW")) ? RotationDirection::CounterClockwise : RotationDirection::Clockwise;
+            gSim.angularSpanDeg = std::abs(spanDeg);
+            gSim.anglesDeg.resize(36);
+            for (int i = 0; i < 36; ++i) gSim.anglesDeg[static_cast<std::size_t>(i)] = (decreasingAngles ? -10.0 : 10.0) * i;
+            gSim.uCorPx = 31.5 + 1.0; // planted +1.0 px residual
+            const ForwardProjectResult fp = leap.forwardProjectVolume(gSim, cbRoi, cbPh, HardwareProfile::CpuOnly);
+            ASSERT_TRUE(fp.ok) << label << ": " << fp.errorText.toStdString();
+
+            QTemporaryDir rDir, oDir;
+            ASSERT_TRUE(rDir.isValid() && oDir.isValid());
+            SessionWriterHelper w{rDir.path()};
+            QJsonObject sj = buildCbctSessionJson(QString::fromLatin1(label), gCb, 36, 36, spanDeg, false, 0, 0, 0.0);
+            QJsonObject traj = sj.value(QStringLiteral("plannedTrajectory")).toObject();
+            traj.insert(QStringLiteral("rotationDir"), rotStr);
+            sj.insert(QStringLiteral("plannedTrajectory"), traj);
+            QJsonObject gm = sj.value(QStringLiteral("geometry")).toObject();
+            QJsonObject dm = gm.value(QStringLiteral("detector")).toObject();
+            dm.insert(QStringLiteral("corInitMode"), QStringLiteral("PendingAuto"));
+            gm.insert(QStringLiteral("detector"), dm);
+            sj.insert(QStringLiteral("geometry"), gm);
+            w.writeSessionJson(sj);
+            const std::size_t fn = static_cast<std::size_t>(gCb.detRows) * gCb.detCols;
+            for (int i = 0; i < 36; ++i) {
+                std::vector<float> f(fp.projections.begin() + static_cast<std::size_t>(i) * fn,
+                                     fp.projections.begin() + static_cast<std::size_t>(i + 1) * fn);
+                w.appendProjectionFloat32Raw(i + 1, f, gCb.detCols, gCb.detRows, gSim.anglesDeg[static_cast<std::size_t>(i)], 0.0, 0.0, 0.0);
+            }
+            w.writeFinalJson(QStringLiteral("Completed"), 36, true);
+
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            QString err;
+            ASSERT_TRUE(src->open(rDir.path(), &err)) << label << ": " << err.toStdString();
+            IncrementalSessionOptions opts;
+            opts.hardwareProfile = HardwareProfile::CpuOnly;
+            opts.exportOpts.outputDir = oDir.path();
+            opts.exportOpts.filePrefix = QString::fromLatin1(label);
+            LeapIncrementalReconSession sess;
+            ASSERT_TRUE(sess.open(src, cbRoi, opts, &err)) << label << ": " << err.toStdString();
+            const auto fin = sess.finalizeAndVerify();
+            EXPECT_EQ(fin.publishable, expectPublishable) << label << " err=" << fin.errorText.toStdString();
+            if (expectPublishable) {
+                EXPECT_NEAR(fin.progress.corRecord.solvedCorResidualPx, 1.0, 0.45) << label;
+            }
+        };
+
+        runCbctAutoCorSpan(QStringLiteral("CW"), +360.0, false, true, "cbct_autocor_cw_pos");
+        runCbctAutoCorSpan(QStringLiteral("CCW"), -360.0, true, true, "cbct_autocor_ccw_neg");
+        runCbctAutoCorSpan(QStringLiteral("CCW"), +360.0, false, false, "cbct_autocor_ccw_bad_pos");
+        runCbctAutoCorSpan(QStringLiteral("CW"), -360.0, true, false, "cbct_autocor_cw_bad_neg");
+    }
+}
+
 } // namespace ct::recon

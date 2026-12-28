@@ -96,7 +96,11 @@
 ### 3.4 螺旋轨迹与双轴（SZ / DZ）基准映射
 现场已验证 TR 可与 SZ、DZ 同步运动，而 4343HE 当前处于自由运行状态（曝光时刻与轴位置硬同步尚未最终证实），因此螺旋协议显式声明并校验所有坐标约定：
 - `plannedTrajectory.projsPerTurn`：`int`，计划每圈有效投影数
-- `plannedTrajectory.rotationDir`：`"CW"` | `"CCW"`，角度正向约定
+- `plannedTrajectory.rotationDir`：`"CW"` | `"CCW"`，与 `plannedAngularSpanDeg`、`cumulativeAngleDeg` 严格绑定符号约定（共享 `evaluateMeasuredAngularCoverage` 校验）：
+  - `"CW"`：必须配 `plannedAngularSpanDeg > 0`，实测 `cumulativeAngleDeg` 严格单调递增（`+t`）；
+  - `"CCW"`：必须配 `plannedAngularSpanDeg < 0`，实测 `cumulativeAngleDeg` 严格单调递减（`-t`）；
+  - 矛盾组合（`"CW"` 配负跨度、`"CCW"` 配正跨度，或实测角序列与声明方向相反/冻结/缺角）显式拒绝，禁止锁定自动 COR 或发布正式结果；
+  - 螺旋物方输出坐标系在 `"CW"` 与 `"CCW"` 下保持一致（同一偏心物体不发生象限翻转），CCW 水平镜像反投影严格锚定于 `ReconRoiBox::ny()` 实际采样网格 `[yMinMm, yMinMm + ny * voxelSizeMm]`，消除奇数行取整导致的 1 行偏移。
 - `plannedTrajectory.angleZeroRef`：`string`，零点参考约定（如 `"TR_Home_0deg"`）
 - `plannedTrajectory.helical`：
   - `enabled`：`bool`
@@ -109,6 +113,7 @@
   - `szToObjectZSign`：`int`（`+1` 或 `-1`），SZ 机械增量为正时对应物方 Z 的符号：
     $$z_{\text{source}}(k) = z_{\text{refOffset}} + \text{szToObjectZSign} \cdot (\text{szMm}(k) - \text{szOriginMm})$$
   - 逐帧校验双轴同步偏差 $|(\text{dzMm}(k) - \text{szMm}(k)) - \Delta_{\text{init}}| \le \text{validationPolicy.szDzSyncToleranceMm}$（可配置，为 `0` 表示关闭该项硬校验仅告警），超差标记不可信并禁止发布正式结果。
+  - 终审前按时序核验实测轨迹（`HelicalTrajectoryValidation`）：拒绝首帧偏离计划 `szOriginMm` 基准、非均匀采样（保护固定步长/权重 Katsevich 精度）、中途反向/停滞/大跳变、角跨度与计划圈数不符，以及请求 ROI 与实测 PI 完整区间无正长度交集的情况；可复用断点摘要（`computeReconOptionsDigestSha256` `v3`）强绑定算法与坐标映射版本，跨版本旧检查点直接返回 `Conflict` 拒绝混用。
 
 ---
 

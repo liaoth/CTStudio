@@ -53,8 +53,4 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
     const HelicalTrajectoryCheckInput &input,
     const std::vector<HelicalMeasuredSample> &samples);
 
-// Reverses the Y rows (iy <-> ny - 1 - iy) of an (nz x ny x nx) float volume in place,
-// restoring object-space +Y orientation after Katsevich CCW detector-mirror backprojection.
-void flipVolumeRowsY(float *volume, int nx, int ny, int nz) noexcept;
-
 } // namespace ct::recon
