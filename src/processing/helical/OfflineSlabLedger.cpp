@@ -323,8 +323,9 @@ bool windowsMatchWithinTolerance(float savedMin, float savedMax, float estMin, f
         !std::isfinite(estMin) || !std::isfinite(estMax) || estMax <= estMin) {
         return false;
     }
-    const float span = std::max(1e-4f, std::abs(estMax - estMin));
-    const float tol = std::max(1e-5f, span * 1e-4f);
+    // Pure relative tolerance (<= 0.065 LSB out of 65535 at any window span; no wide absolute floor!).
+    const float span = estMax - estMin;
+    const float tol = span * 1e-6f;
     return std::abs(savedMin - estMin) <= tol && std::abs(savedMax - estMax) <= tol;
 }
 
