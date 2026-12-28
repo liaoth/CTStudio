@@ -526,6 +526,8 @@ add_library(ct_recon STATIC
     src/processing/recon/ReconProjectionSource.h
     src/processing/recon/ReconProjectionSource.cpp
     src/processing/recon/ReconOfflineProjectionSource.cpp
+    src/processing/recon/HelicalTrajectoryValidation.h
+    src/processing/recon/HelicalTrajectoryValidation.cpp
     src/processing/recon/ReconArtifactStages.h
     src/processing/recon/ReconArtifactStages.cpp
     src/processing/recon/ReconScheduler.h

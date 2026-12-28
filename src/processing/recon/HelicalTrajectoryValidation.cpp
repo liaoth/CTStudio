@@ -1,0 +1,314 @@
+#include "processing/recon/HelicalTrajectoryValidation.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace ct::recon {
+
+HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
+    const HelicalTrajectoryCheckInput &input,
+    const std::vector<HelicalMeasuredSample> &samples) {
+    HelicalTrajectoryCheckResult res;
+    input.plan.plannedObjectZBounds(input.plannedProjectionCount, input.projsPerTurn,
+                                    &res.plannedZMinMm, &res.plannedZMaxMm);
+    if (samples.empty()) {
+        res.blockReason = QStringLiteral("No measured helical projection samples available for trajectory validation");
+        res.issues.push_back(res.blockReason);
+        return res;
+    }
+
+    const double plannedSpan = res.plannedZMaxMm - res.plannedZMinMm;
+    const double pitchAbs = std::abs(input.plan.plannedPitchMmPerTurn);
+    const double plannedDirSign = (input.plan.helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
+    const double dzPerFrame = pitchAbs / static_cast<double>(std::max(1, input.projsPerTurn));
+    const double syncTol = std::max(0.0, input.szDzSyncToleranceMm);
+    const double baseJitterFloor = (pitchAbs > 1e-6) ? std::min(0.5, 0.25 * pitchAbs) : 0.05;
+    const double stallBandMm = (pitchAbs > 1e-6)
+                                   ? std::min(0.20 * pitchAbs, std::max({0.05, 2.5 * syncTol, 0.5 * dzPerFrame}))
+                                   : std::max(0.05, 2.5 * syncTol);
+
+    double measZMin = std::numeric_limits<double>::infinity();
+    double measZMax = -std::numeric_limits<double>::infinity();
+    const double measZFirst = samples.front().objectZMm;
+    const double measZLast = samples.back().objectZMm;
+    const double angleFirst = samples.front().cumulativeAngleDeg;
+    const bool hasFiniteAngles =
+        std::all_of(samples.begin(), samples.end(), [](const HelicalMeasuredSample &s) {
+            return std::isfinite(s.cumulativeAngleDeg);
+        });
+    const double unfoldedAngleSpanDeg =
+        hasFiniteAngles ? std::abs(samples.back().cumulativeAngleDeg - angleFirst) : 0.0;
+    const double expectedTotalTravelMm =
+        (hasFiniteAngles && unfoldedAngleSpanDeg > 1e-3 && pitchAbs > 1e-6)
+            ? (pitchAbs * unfoldedAngleSpanDeg / 360.0)
+            : plannedSpan;
+
+    double peakProgress = 0.0;
+    int peakProgressIdx = samples.front().projectionIndex1Based;
+    double worstRollbackMm = 0.0;
+    int worstRollbackPeakIdx = -1;
+    int worstRollbackIdx = -1;
+
+    double worstTrackingErrMm = 0.0;
+    int worstTrackingIdx = -1;
+    double worstTrackingActualMm = 0.0;
+    double worstTrackingExpectedMm = 0.0;
+
+    int worstJumpIdx = -1;
+    double worstJumpMm = 0.0;
+    double worstJumpExpectedMm = 0.0;
+
+    int stallAnchorIdx = samples.front().projectionIndex1Based;
+    double stallAnchorAngle = angleFirst;
+    double stallMinZ = measZFirst;
+    double stallMaxZ = measZFirst;
+    int worstStallStartIdx = -1;
+    int worstStallEndIdx = -1;
+    double worstStallExpectedMm = 0.0;
+    double worstStallActualSpanMm = 0.0;
+
+    std::vector<double> sortedZs;
+    sortedZs.reserve(samples.size());
+
+    for (std::size_t k = 0; k < samples.size(); ++k) {
+        const auto &cur = samples[k];
+        const double zObj = cur.objectZMm;
+        measZMin = std::min(measZMin, zObj);
+        measZMax = std::max(measZMax, zObj);
+        sortedZs.push_back(zObj);
+
+        if (zObj + input.zConeMaxMm > input.roiZMinMm && zObj + input.zConeMinMm < input.roiZMaxMm) {
+            ++res.roiIntersectingFrames;
+        }
+
+        const double signedProgress = (zObj - measZFirst) * plannedDirSign;
+        if (signedProgress > peakProgress) {
+            peakProgress = signedProgress;
+            peakProgressIdx = cur.projectionIndex1Based;
+        } else {
+            const double rollback = peakProgress - signedProgress;
+            if (rollback > worstRollbackMm) {
+                worstRollbackMm = rollback;
+                worstRollbackPeakIdx = peakProgressIdx;
+                worstRollbackIdx = cur.projectionIndex1Based;
+            }
+        }
+
+        if (plannedSpan > 1e-3) {
+            const double expProgress = (hasFiniteAngles && unfoldedAngleSpanDeg > 1e-3 && pitchAbs > 1e-6)
+                                           ? (pitchAbs * std::abs(cur.cumulativeAngleDeg - angleFirst) / 360.0)
+                                           : (dzPerFrame * static_cast<double>(k));
+            const double trackErr = std::abs(signedProgress - expProgress);
+            if (trackErr > worstTrackingErrMm) {
+                worstTrackingErrMm = trackErr;
+                worstTrackingIdx = cur.projectionIndex1Based;
+                worstTrackingActualMm = signedProgress;
+                worstTrackingExpectedMm = expProgress;
+            }
+        }
+
+        if (k > 0 && plannedSpan > 1e-3) {
+            const auto &prev = samples[k - 1];
+            const double stepAbs = std::abs(zObj - prev.objectZMm);
+            const double dAngle = (hasFiniteAngles) ? std::abs(cur.cumulativeAngleDeg - prev.cumulativeAngleDeg) : 0.0;
+            const double expectedStep = (dAngle > 1e-6 && pitchAbs > 1e-6)
+                                            ? (pitchAbs * dAngle / 360.0)
+                                            : dzPerFrame;
+            const double maxAllowedStep = std::max({baseJitterFloor, 4.0 * syncTol, 4.0 * expectedStep, 0.05 * pitchAbs});
+            if (stepAbs > maxAllowedStep && stepAbs > worstJumpMm) {
+                worstJumpIdx = cur.projectionIndex1Based;
+                worstJumpMm = stepAbs;
+                worstJumpExpectedMm = expectedStep;
+            }
+
+            const double nextMinZ = std::min(stallMinZ, zObj);
+            const double nextMaxZ = std::max(stallMaxZ, zObj);
+            if (nextMaxZ - nextMinZ <= stallBandMm) {
+                stallMinZ = nextMinZ;
+                stallMaxZ = nextMaxZ;
+                const double expAngleTravel =
+                    (hasFiniteAngles && pitchAbs > 1e-6)
+                        ? (pitchAbs * std::abs(cur.cumulativeAngleDeg - stallAnchorAngle) / 360.0)
+                        : 0.0;
+                const double expFrameTravel =
+                    dzPerFrame * static_cast<double>(cur.projectionIndex1Based - stallAnchorIdx);
+                const double expTravel = std::max(expAngleTravel, expFrameTravel);
+                if (expTravel > worstStallExpectedMm) {
+                    worstStallStartIdx = stallAnchorIdx;
+                    worstStallEndIdx = cur.projectionIndex1Based;
+                    worstStallExpectedMm = expTravel;
+                    worstStallActualSpanMm = stallMaxZ - stallMinZ;
+                }
+            } else {
+                stallAnchorIdx = cur.projectionIndex1Based;
+                stallAnchorAngle = cur.cumulativeAngleDeg;
+                stallMinZ = zObj;
+                stallMaxZ = zObj;
+            }
+        }
+    }
+
+    res.measuredZMinMm = measZMin;
+    res.measuredZMaxMm = measZMax;
+    res.validPiZMinMm = measZMin + input.helicalLeadInMarginMm;
+    res.validPiZMaxMm = measZMax - input.helicalLeadInMarginMm;
+    res.hasPositivePiInterval = (res.validPiZMaxMm > res.validPiZMinMm + 1e-6);
+    if (!res.hasPositivePiInterval) {
+        const double mid = 0.5 * (measZMin + measZMax);
+        res.validPiZMinMm = mid;
+        res.validPiZMaxMm = mid;
+    }
+
+    const double measNetDelta = measZLast - measZFirst;
+    const double measDirectedTravel = measNetDelta * plannedDirSign;
+    const double measSpan = measZMax - measZMin;
+
+    if (samples.size() >= 2 && plannedSpan > 1e-3) {
+        const double jitterTolMm = std::min(
+            0.25 * plannedSpan,
+            std::max({0.05, 2.0 * syncTol, 0.5 * dzPerFrame}));
+        const double minTravelMm = std::max(jitterTolMm, 0.15 * plannedSpan);
+
+        if (measDirectedTravel < -jitterTolMm) {
+            res.blockReason = QStringLiteral(
+                "Measured helical Z trajectory is reversed relative to planned direction "
+                "(planned Z [%1, %2] mm, measured Z [%3, %4] mm, net delta %5 mm)")
+                                  .arg(res.plannedZMinMm, 0, 'f', 2).arg(res.plannedZMaxMm, 0, 'f', 2)
+                                  .arg(measZMin, 0, 'f', 2).arg(measZMax, 0, 'f', 2)
+                                  .arg(measNetDelta, 0, 'f', 2);
+            res.issues.push_back(res.blockReason);
+            return res;
+        }
+        if (measSpan < minTravelMm || measDirectedTravel < minTravelMm) {
+            res.blockReason = QStringLiteral(
+                "Measured helical Z travel stalled or severely insufficient "
+                "(planned Z [%1, %2] mm [span %3 mm], measured Z [%4, %5] mm [span %6 mm, directed %7 mm])")
+                                  .arg(res.plannedZMinMm, 0, 'f', 2).arg(res.plannedZMaxMm, 0, 'f', 2)
+                                  .arg(plannedSpan, 0, 'f', 2)
+                                  .arg(measZMin, 0, 'f', 2).arg(measZMax, 0, 'f', 2)
+                                  .arg(measSpan, 0, 'f', 2).arg(measDirectedTravel, 0, 'f', 2);
+            res.issues.push_back(res.blockReason);
+            return res;
+        }
+
+        // 1) Chronological signed backtracking / mid-scan sustained reversal
+        const double maxAllowedRollbackMm =
+            (pitchAbs > 1e-6)
+                ? std::min(0.25 * pitchAbs, std::max({0.25, 4.0 * syncTol, 2.0 * dzPerFrame}))
+                : std::max(0.25, 4.0 * syncTol);
+        if (worstRollbackMm > maxAllowedRollbackMm) {
+            res.issues.push_back(QStringLiteral(
+                "mid-scan chronological reversal/backtracking of %1 mm across frames #%2..#%3 (tolerance %4 mm)")
+                                     .arg(worstRollbackMm, 0, 'f', 2)
+                                     .arg(worstRollbackPeakIdx).arg(worstRollbackIdx)
+                                     .arg(maxAllowedRollbackMm, 0, 'f', 2));
+        }
+
+        // 2) Cumulative displacement vs unfolded-angle * planned-pitch tracking mismatch
+        if (expectedTotalTravelMm > 1e-3) {
+            const double travelMismatchTolMm = std::max(jitterTolMm, 0.20 * expectedTotalTravelMm);
+            const double totalMismatchMm = std::abs(measDirectedTravel - expectedTotalTravelMm);
+            if (totalMismatchMm > travelMismatchTolMm) {
+                const double effectivePitch =
+                    (hasFiniteAngles && unfoldedAngleSpanDeg > 1e-3)
+                        ? (measDirectedTravel * 360.0 / unfoldedAngleSpanDeg)
+                        : 0.0;
+                res.issues.push_back(QStringLiteral(
+                    "cumulative Z displacement (%1 mm, effective pitch %2 mm/rev) mismatches unfolded-angle planned travel (%3 mm, planned pitch %4 mm/rev)")
+                                         .arg(measDirectedTravel, 0, 'f', 2)
+                                         .arg(effectivePitch, 0, 'f', 2)
+                                         .arg(expectedTotalTravelMm, 0, 'f', 2)
+                                         .arg(pitchAbs, 0, 'f', 2));
+            } else {
+                const double trackTolMm = std::max({jitterTolMm, 4.0 * syncTol, 0.20 * pitchAbs, 0.15 * expectedTotalTravelMm});
+                if (worstTrackingIdx > 0 && worstTrackingErrMm > trackTolMm) {
+                    res.issues.push_back(QStringLiteral(
+                        "chronological Z tracking deviation of %1 mm at frame #%2 (measured progress %3 mm vs angle-expected %4 mm)")
+                                             .arg(worstTrackingErrMm, 0, 'f', 2)
+                                             .arg(worstTrackingIdx)
+                                             .arg(worstTrackingActualMm, 0, 'f', 2)
+                                             .arg(worstTrackingExpectedMm, 0, 'f', 2));
+                }
+            }
+        }
+
+        // 3) Positive-length PI-complete helical window check (when planned scan had positive PI window)
+        const bool plannedHadPositivePi = (plannedSpan > 2.0 * input.helicalLeadInMarginMm + 1e-6);
+        if (plannedHadPositivePi && !res.hasPositivePiInterval) {
+            res.issues.push_back(QStringLiteral(
+                "no positive-length PI-complete axial interval remains after lead-in margins "
+                "(measured span %1 mm <= 2 * lead-in %2 mm)")
+                                     .arg(measSpan, 0, 'f', 2)
+                                     .arg(2.0 * input.helicalLeadInMarginMm, 0, 'f', 2));
+        }
+
+        // 4) Per-frame ray-cone vs requested ROI Z intersection
+        if (res.roiIntersectingFrames == 0) {
+            res.issues.push_back(QStringLiteral(
+                "requested ROI Z [%1, %2] mm does not intersect any measured projection ray cone (0/%3 frames)")
+                                     .arg(input.roiZMinMm, 0, 'f', 2).arg(input.roiZMaxMm, 0, 'f', 2)
+                                     .arg(static_cast<int>(samples.size())));
+        }
+
+        // 5) Abnormal single-step jump
+        if (worstJumpIdx > 0) {
+            res.issues.push_back(QStringLiteral(
+                "abnormal Z jump of %1 mm at frame #%2->#%3 (expected %4 mm)")
+                                     .arg(worstJumpMm, 0, 'f', 2)
+                                     .arg(worstJumpIdx - 1).arg(worstJumpIdx)
+                                     .arg(worstJumpExpectedMm, 0, 'f', 2));
+        }
+
+        // 6) Prolonged consecutive stall
+        const double maxAllowedStallExpectedMm = std::max({3.0 * stallBandMm, 0.10 * pitchAbs, 3.0 * dzPerFrame});
+        if (worstStallStartIdx > 0 && worstStallExpectedMm > maxAllowedStallExpectedMm) {
+            res.issues.push_back(QStringLiteral(
+                "prolonged Z stall across frames #%1..#%2 (span %3 mm vs expected %4 mm)")
+                                     .arg(worstStallStartIdx).arg(worstStallEndIdx)
+                                     .arg(worstStallActualSpanMm, 0, 'f', 2)
+                                     .arg(worstStallExpectedMm, 0, 'f', 2));
+        }
+
+        // 7) Large unmeasured axial Z gap
+        std::sort(sortedZs.begin(), sortedZs.end());
+        double maxGap = 0.0, gapLo = 0.0, gapHi = 0.0;
+        for (std::size_t i = 1; i < sortedZs.size(); ++i) {
+            const double g = sortedZs[i] - sortedZs[i - 1];
+            if (g > maxGap) {
+                maxGap = g;
+                gapLo = sortedZs[i - 1];
+                gapHi = sortedZs[i];
+            }
+        }
+        const double maxAllowedGapMm = std::max({baseJitterFloor, 4.0 * syncTol, 4.0 * dzPerFrame, 0.10 * pitchAbs});
+        if (maxGap > maxAllowedGapMm) {
+            res.issues.push_back(QStringLiteral(
+                "large unmeasured Z gap of %1 mm between [%2, %3] mm")
+                                     .arg(maxGap, 0, 'f', 2).arg(gapLo, 0, 'f', 2).arg(gapHi, 0, 'f', 2));
+        }
+
+        if (!res.issues.isEmpty()) {
+            res.blockReason = QStringLiteral(
+                "Measured helical Z trajectory invalid: %1 (planned Z [%2, %3] mm, measured Z [%4, %5] mm)")
+                                  .arg(res.issues.join(QStringLiteral("; ")))
+                                  .arg(res.plannedZMinMm, 0, 'f', 2).arg(res.plannedZMaxMm, 0, 'f', 2)
+                                  .arg(measZMin, 0, 'f', 2).arg(measZMax, 0, 'f', 2);
+            return res;
+        }
+    } else if (res.roiIntersectingFrames == 0) {
+        res.blockReason = QStringLiteral(
+            "Requested ROI Z [%1, %2] mm does not intersect any measured projection ray cone "
+            "(planned Z [%3, %4] mm, measured Z [%5, %6] mm)")
+                              .arg(input.roiZMinMm, 0, 'f', 2).arg(input.roiZMaxMm, 0, 'f', 2)
+                              .arg(res.plannedZMinMm, 0, 'f', 2).arg(res.plannedZMaxMm, 0, 'f', 2)
+                              .arg(measZMin, 0, 'f', 2).arg(measZMax, 0, 'f', 2);
+        res.issues.push_back(res.blockReason);
+        return res;
+    }
+
+    res.ok = true;
+    return res;
+}
+
+} // namespace ct::recon

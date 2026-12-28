@@ -6258,16 +6258,21 @@ TEST(CtReconStreaming, HelicalMeasuredSzTrajectoryStallReverseShortTravelAndSign
     verifyAllThreePaths(dMidDownOk.path(), midRoi, true, 0.025, nullptr, "mid_down_valid");
     verifyAllThreePaths(dMidDownStall.path(), midRoi, false, 0.0, "stalled", "mid_down_stalled");
 
-    // PR #21 review 6536628144: freeze-then-jump trajectories where endpoints & global min/max match
-    // planned bounds yet NO frame intersects ROI (48/48 step jump & 95/1 end jump), mid-scan stall
-    // without giant jump, and sinusoidal jitter control f(k)=k+0.06*sin(0.5k) across szSign=±1.
-    auto makeCustomFRun = [&](const QString &dirPath, const QString &runId, int szSign,
-                              bool airOnly, const std::function<double(int)> &fOfK) {
+    // PR #21 review 6536628144 + 6536963452:
+    // - Freeze-then-jump trajectories (48/48 step jump & 95/1 end jump)
+    // - Mid-scan stall without giant jump
+    // - Mid-scan sustained chronological reversal returning to planned endpoint (HP1)
+    // - 20% axial travel / effective pitch mismatch with no positive PI-complete window (HP2)
+    // - Sinusoidal jitter f(k)=k+0.06*sin(0.5k), legitimate partial-overlap ROI & air scan
+    // Tested across Downward/Upward, szToObjectZSign=±1, online/resumed/offline paths.
+    auto makeCustomDirFRun = [&](const QString &dirPath, const QString &runId,
+                                 const QString &dirStr, int szSign,
+                                 bool airOnly, const std::function<double(int)> &fOfK) {
         QJsonObject helObj;
         helObj.insert(QStringLiteral("enabled"), true);
         helObj.insert(QStringLiteral("plannedPitchMmPerTurn"), pitchMm);
         helObj.insert(QStringLiteral("plannedTurns"), 2.0);
-        helObj.insert(QStringLiteral("helicalDir"), QStringLiteral("Downward"));
+        helObj.insert(QStringLiteral("helicalDir"), dirStr);
         helObj.insert(QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame"));
         helObj.insert(QStringLiteral("szOriginMm"), szOrigin);
         helObj.insert(QStringLiteral("dzOriginMm"), dzOrigin);
@@ -6291,39 +6296,60 @@ TEST(CtReconStreaming, HelicalMeasuredSzTrajectoryStallReverseShortTravelAndSign
         SessionWriterHelper w;
         w.runDir = dirPath;
         w.writeSessionJson(sessObj);
+        const double dirSign = (dirStr == QStringLiteral("Upward")) ? 1.0 : -1.0;
         for (int k = 0; k < totalFrames; ++k) {
             const double ang = 360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn);
             const double fk = fOfK(k);
-            const double sz = szOrigin - static_cast<double>(szSign) * fk * dzStep;
-            const double dz = dzOrigin - static_cast<double>(szSign) * fk * dzStep;
+            const double sz = szOrigin + dirSign * static_cast<double>(szSign) * fk * dzStep;
+            const double dz = dzOrigin + dirSign * static_cast<double>(szSign) * fk * dzStep;
             w.appendProjectionFloat32Raw(k + 1, airOnly ? zeroFrame : cylViews[static_cast<std::size_t>(k)],
                                          detCols, detRows, ang, sz, dz, 0.0);
         }
         w.writeFinalJson(QStringLiteral("Completed"), totalFrames, true);
     };
 
+    const auto fMidReversal = [](int k) -> double {
+        if (k <= 39) return static_cast<double>(k);
+        if (k <= 51) return static_cast<double>(78 - k);
+        return 27.0 + 68.0 * static_cast<double>(k - 51) / 44.0;
+    };
+    const auto fTwentyPct = [](int k) -> double { return 0.2 * static_cast<double>(k); };
+    const auto fSinJitter = [](int k) -> double { return static_cast<double>(k) + 0.06 * std::sin(0.5 * static_cast<double>(k)); };
+
     for (const int s : {1, -1}) {
         QTemporaryDir dHalfJump, dLastJump, dMidStall, dSinJitter, dSinAir;
+        QTemporaryDir dMidRevDown, dMidRevUp, d20PctDown, d20PctUp;
         ASSERT_TRUE(dHalfJump.isValid() && dLastJump.isValid() && dMidStall.isValid() &&
-                    dSinJitter.isValid() && dSinAir.isValid());
+                    dSinJitter.isValid() && dSinAir.isValid() &&
+                    dMidRevDown.isValid() && dMidRevUp.isValid() &&
+                    d20PctDown.isValid() && d20PctUp.isValid());
         const QString tag = (s > 0) ? QStringLiteral("p1") : QStringLiteral("m1");
-        makeCustomFRun(dHalfJump.path(), QStringLiteral("hel_half_jmp_") + tag, s, false,
-                       [](int k) { return (k < 48) ? 0.0 : 95.0; });
-        makeCustomFRun(dLastJump.path(), QStringLiteral("hel_last_jmp_") + tag, s, false,
-                       [](int k) { return (k < 95) ? 0.0 : 95.0; });
-        makeCustomFRun(dMidStall.path(), QStringLiteral("hel_mid_stl_") + tag, s, false,
-                       [](int k) { return (k < 30) ? static_cast<double>(k) : ((k < 42) ? 30.0 : static_cast<double>(k - 12)); });
-        makeCustomFRun(dSinJitter.path(), QStringLiteral("hel_sin_jit_") + tag, s, false,
-                       [](int k) { return static_cast<double>(k) + 0.06 * std::sin(0.5 * static_cast<double>(k)); });
-        makeCustomFRun(dSinAir.path(), QStringLiteral("hel_sin_air_") + tag, s, true,
-                       [](int k) { return static_cast<double>(k) + 0.06 * std::sin(0.5 * static_cast<double>(k)); });
+        makeCustomDirFRun(dHalfJump.path(), QStringLiteral("hel_half_jmp_") + tag, QStringLiteral("Downward"), s, false,
+                          [](int k) { return (k < 48) ? 0.0 : 95.0; });
+        makeCustomDirFRun(dLastJump.path(), QStringLiteral("hel_last_jmp_") + tag, QStringLiteral("Downward"), s, false,
+                          [](int k) { return (k < 95) ? 0.0 : 95.0; });
+        makeCustomDirFRun(dMidStall.path(), QStringLiteral("hel_mid_stl_") + tag, QStringLiteral("Downward"), s, false,
+                          [](int k) { return (k < 30) ? static_cast<double>(k) : ((k < 42) ? 30.0 : static_cast<double>(k - 12)); });
+        makeCustomDirFRun(dSinJitter.path(), QStringLiteral("hel_sin_jit_") + tag, QStringLiteral("Downward"), s, false, fSinJitter);
+        makeCustomDirFRun(dSinAir.path(), QStringLiteral("hel_sin_air_") + tag, QStringLiteral("Downward"), s, true, fSinJitter);
+
+        makeCustomDirFRun(dMidRevDown.path(), QStringLiteral("hel_mrev_d_") + tag, QStringLiteral("Downward"), s, false, fMidReversal);
+        makeCustomDirFRun(dMidRevUp.path(), QStringLiteral("hel_mrev_u_") + tag, QStringLiteral("Upward"), s, false, fMidReversal);
+        makeCustomDirFRun(d20PctDown.path(), QStringLiteral("hel_20pct_d_") + tag, QStringLiteral("Downward"), s, false, fTwentyPct);
+        makeCustomDirFRun(d20PctUp.path(), QStringLiteral("hel_20pct_u_") + tag, QStringLiteral("Upward"), s, false, fTwentyPct);
 
         verifyAllThreePaths(dHalfJump.path(), negRoi, false, 0.0, "#48->#49", (s > 0) ? "half_jump_s_pos" : "half_jump_s_neg");
         verifyAllThreePaths(dLastJump.path(), negRoi, false, 0.0, "#95->#96", (s > 0) ? "last_jump_s_pos" : "last_jump_s_neg");
         verifyAllThreePaths(dMidStall.path(), negRoi, false, 0.0, "prolonged Z stall", (s > 0) ? "mid_stall_s_pos" : "mid_stall_s_neg");
+        verifyAllThreePaths(dMidRevDown.path(), negRoi, false, 0.0, "backtracking", (s > 0) ? "mid_rev_down_pos" : "mid_rev_down_neg");
+        verifyAllThreePaths(dMidRevUp.path(), posRoi, false, 0.0, "backtracking", (s > 0) ? "mid_rev_up_pos" : "mid_rev_up_neg");
+        verifyAllThreePaths(d20PctDown.path(), negRoi, false, 0.0, "PI-complete", (s > 0) ? "pct20_down_pos" : "pct20_down_neg");
+        verifyAllThreePaths(d20PctUp.path(), posRoi, false, 0.0, "PI-complete", (s > 0) ? "pct20_up_pos" : "pct20_up_neg");
         verifyAllThreePaths(dSinJitter.path(), negRoi, true, 0.025, nullptr, (s > 0) ? "sin_jitter_s_pos" : "sin_jitter_s_neg");
         verifyAllThreePaths(dSinAir.path(), negRoi, true, 0.0, nullptr, (s > 0) ? "sin_air_s_pos" : "sin_air_s_neg");
     }
+    // Legitimate partial-overlap ROI (Z=[-10, 0] partially intersects valid PI [-33.92, -5.67]) MUST still pass!
+    verifyAllThreePaths(dNormJitter.path(), {-15.0, 15.0, -15.0, 15.0, -10.0, 0.0}, true, 0.0, nullptr, "partial_pi_overlap_valid");
 }
 
 } // namespace ct::recon
