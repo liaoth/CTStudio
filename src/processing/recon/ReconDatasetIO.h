@@ -1,7 +1,7 @@
 #pragma once
 
 // Unified CT dataset discovery (CBCT + Helical), metadata parsers (CTStudio output-geometry.json,
-// geometry.json, angles.csv, .rvct 256B header, config.tsk, header.ini, report.json, TIFF/RAW),
+// geometry.json, angles.csv, .rvct 256B header, header.ini, report.json, TIFF/RAW),
 // dark/flat caching with strict size/mtime invalidation, CBCT 4-angle orthogonal scouts,
 // and resume-safe job signature verification. Widget-free (Qt6::Core + Qt6::Gui + ct_image_io).
 

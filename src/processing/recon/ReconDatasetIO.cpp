@@ -100,50 +100,6 @@ bool parseRvctHeaderModality(const QString &rvctPath, ReconGeometry *g, bool *ha
     return true;
 }
 
-bool parseConfigTsk(const QString &tskPath, ReconGeometry *g, QString *summary) {
-    QFile f(tskPath);
-    if (!f.open(QIODevice::ReadOnly)) return false;
-    QString content = QString::fromUtf8(f.readAll());
-    content.replace(QStringLiteral("/n"), QStringLiteral("\n"));
-    bool gotAny = false;
-    const QStringList lines = content.split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
-    for (const QString &rawLine : lines) {
-        const QString line = rawLine.trimmed();
-        const int eq = line.indexOf(QLatin1Char('='));
-        if (eq <= 0) continue;
-        const QString key = line.left(eq).trimmed().toLower();
-        bool ok = false;
-        const double val = line.mid(eq + 1).trimmed().toDouble(&ok);
-        if (!ok || !std::isfinite(val)) continue;
-
-        if (key == QStringLiteral("rotation center")) {
-            if (std::abs(val) < 0.25 * static_cast<double>(std::max(1, g->detCols))) {
-                g->uCorPx = 0.5 * static_cast<double>(std::max(1, g->detCols) - 1) + val;
-            } else if (val >= 0.0 && val < static_cast<double>(g->detCols)) {
-                g->uCorPx = val;
-            }
-            gotAny = true;
-        } else if (key == QStringLiteral("rotation direction")) {
-            g->rotationDir = (static_cast<int>(std::llround(val)) == 0)
-                                 ? RotationDirection::Clockwise
-                                 : RotationDirection::CounterClockwise;
-            gotAny = true;
-        } else if (key == QStringLiteral("beam hardening coefficient")) {
-            if (std::abs(val) <= 10.0) {
-                g->artifacts.bhc.polyCoeffs[0] = 1.0;
-                g->artifacts.bhc.polyCoeffs[1] = val;
-                g->artifacts.bhc.polyCoeffs[2] = 0.0;
-                gotAny = true;
-            }
-        }
-    }
-    if (gotAny && summary) {
-        if (!summary->isEmpty()) *summary += QStringLiteral(" + ");
-        *summary += QStringLiteral("config.tsk");
-    }
-    return gotAny;
-}
-
 bool parseCtStudioGeometryJson(const QString &jsonPath, ReconGeometry *g, bool *hasHelicalPitch, QString *summary) {
     QFile f(jsonPath);
     if (!f.open(QIODevice::ReadOnly)) return false;
@@ -400,9 +356,6 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
                 out.hasMetadataFile |=
                     parseCtStudioGeometryJson(d.filePath(jf), &geom, &hasHelicalPitch, &out.metadataSourceSummary);
             }
-        }
-        if (QFileInfo::exists(d.filePath(QStringLiteral("config.tsk")))) {
-            out.hasMetadataFile |= parseConfigTsk(d.filePath(QStringLiteral("config.tsk")), &geom, &out.metadataSourceSummary);
         }
         if (!hasPcaLaminography) {
             const QStringList pcas = d.entryList({QStringLiteral("*.pca")}, QDir::Files, QDir::Name);

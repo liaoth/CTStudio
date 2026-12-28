@@ -2578,6 +2578,35 @@ TEST(CtReconTest, CbctOrthogonalScoutsMatchLeapAxesVCenterCorAndShortScan) {
     }
 }
 
+TEST(CtReconTest, ScanReconDatasetIgnoresConfigTsk) {
+    const auto ph = makeCylinderAndOffCenterSpherePhantom(12, 360.0, 16, 32);
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fp = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("Projection Data"));
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fp.projections, 40000.0f));
+
+    // Place a companion config.tsk in parent root with Rotation Direction=1, Rotation Center=5.5, BHC=0.5
+    QFile tsk(tmp.filePath(QStringLiteral("config.tsk")));
+    ASSERT_TRUE(tsk.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    tsk.write("[FDK Reconstruction Parameter]/nRotation Center=5/n\n"
+              "Rotation Direction=1\n"
+              "Rotation Center=5.5\n"
+              "[Pre-processing FDK Parameters]\n"
+              "Beam Hardening Coefficient=0.5\n");
+    tsk.close();
+
+    const ReconDatasetInfo info = scanReconDataset(projDir);
+    ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+    EXPECT_EQ(info.detectedGeometry.rotationDir, RotationDirection::Clockwise);
+    EXPECT_NEAR(info.detectedGeometry.uCorPx, 0.5 * static_cast<double>(ph.geom.detCols - 1), 1e-4);
+    EXPECT_NEAR(info.detectedGeometry.artifacts.bhc.polyCoeffs[1], 0.0, 1e-6);
+    EXPECT_FALSE(info.metadataSourceSummary.contains(QStringLiteral("config.tsk"), Qt::CaseInsensitive));
+}
+
 TEST(CtReconTest, RealCbctDatasetEndToEndOptionalEnv) {
     const QString dir = qEnvironmentVariable("CT_CBCT_REAL_DIR").trimmed();
     if (dir.isEmpty() || !QDir(dir).exists()) {
