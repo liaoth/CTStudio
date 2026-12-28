@@ -198,18 +198,20 @@ void HelicalReconStudioDialog::startBatchQueueExecution(bool retryFailedOnly) {
                             .arg(sl.zMm, 0, 'f', 2).arg(corPx, 0, 'f', 2).arg(sl.backendUsed));
                 }
                 if (sc.ok && dlg->front0Canvas_ && dlg->side90Canvas_) {
-                    const double s0 = sc.rotationCcw ? -1.0 : +1.0;
-                    const double s180 = -s0;
-                    const double s90 = sc.rotationCcw ? +1.0 : -1.0;
-                    const double s270 = -s90;
+                    const double s0 = sc.effectiveShiftSignFront();
+                    const double s180 = sc.effectiveShiftSignBack();
+                    const double s90 = sc.effectiveShiftSignSidePrimary();
+                    const double s270 = sc.effectiveShiftSignSideOpposite();
                     dlg->front0Canvas_->setDualScoutData(
                         sc.front0Deg, sc.back180Deg, sc.width, sc.height,
                         sc.uMinMm, sc.uMaxMm, sc.zMinMm, sc.zMaxMm,
-                        sc.validZMinMm, sc.validZMaxMm, sc.baseCorPx, sc.isoMmPerDetPx, s0, s180);
+                        sc.validZMinMm, sc.validZMaxMm, sc.baseCorPx, sc.isoMmPerDetPx, s0, s180,
+                        sc.frontPrimaryAngleDeg, sc.frontOppositeAngleDeg);
                     dlg->side90Canvas_->setDualScoutData(
                         sc.side90Deg, sc.side270Deg, sc.width, sc.height,
                         sc.uMinMm, sc.uMaxMm, sc.zMinMm, sc.zMaxMm,
-                        sc.validZMinMm, sc.validZMaxMm, sc.baseCorPx, sc.isoMmPerDetPx, s90, s270);
+                        sc.validZMinMm, sc.validZMaxMm, sc.baseCorPx, sc.isoMmPerDetPx, s90, s270,
+                        sc.sidePrimaryAngleDeg, sc.sideOppositeAngleDeg);
                     dlg->front0Canvas_->setCurrentCorPx(corPx);
                     dlg->side90Canvas_->setCurrentCorPx(corPx);
                     dlg->front0Canvas_->setRoiMm(roi.yMinMm, roi.yMaxMm, roi.zMinMm, roi.zMaxMm);

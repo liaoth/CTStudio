@@ -46,7 +46,9 @@ public:
                           double baseCorPx,
                           double isoMmPerDetPx,
                           double shiftSignPrimary,
-                          double shiftSignOpposite);
+                          double shiftSignOpposite,
+                          int primaryAngleDeg = -1,
+                          int oppositeAngleDeg = -1);
     void setOverlayMode(OverlayMode mode);
     void setCurrentCorPx(double corPx);
     void clearScout();
@@ -102,6 +104,8 @@ private:
     double isoMmPerDetPx_ = 0.0;
     double shiftSignPrimary_ = 1.0;
     double shiftSignOpposite_ = -1.0;
+    int primaryAngleDeg_ = 0;
+    int oppositeAngleDeg_ = 180;
 
     QImage image_;
     double dataUMinMm_ = -36.0;

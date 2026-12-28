@@ -1,6 +1,8 @@
 #include "processing/recon/ReconPhase2Helpers.h"
 #include "io/CtImageCodec.h"
 #include "processing/helical/HelicalDatasetIO.h"
+#include "processing/recon/ReconArtifactStages.h"
+#include "processing/recon/ReconDatasetIO.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -565,6 +567,193 @@ bool parsePhoenixPcaGeometry(const QString &pcaPath,
         *summaryOut += QFileInfo(pcaPath).fileName();
     }
     return true;
+}
+
+namespace {
+
+int findNearestAngleFrameWithErr(const std::vector<double> &anglesDeg, double targetMod360, double *outErrDeg) {
+    if (anglesDeg.empty()) {
+        if (outErrDeg) *outErrDeg = 180.0;
+        return 0;
+    }
+    int bestIdx = 0;
+    double bestErr = 1e9;
+    for (std::size_t i = 0; i < anglesDeg.size(); ++i) {
+        double a = std::fmod(anglesDeg[i], 360.0);
+        if (a < 0.0) a += 360.0;
+        double d = std::abs(a - targetMod360);
+        if (d > 180.0) d = 360.0 - d;
+        if (d < bestErr) {
+            bestErr = d;
+            bestIdx = static_cast<int>(i);
+        }
+    }
+    if (outErrDeg) *outErrDeg = bestErr;
+    return bestIdx;
+}
+
+} // namespace
+
+OrthogonalScoutResult buildCbctOrthogonalScouts(const ReconDatasetInfo &info,
+                                                const ReconGeometry &geom,
+                                                const std::vector<float> &darkField,
+                                                const std::vector<float> &airField,
+                                                const std::atomic<bool> *cancelFlag) {
+    OrthogonalScoutResult res;
+    if (!info.valid || geom.detRows <= 0 || geom.detCols <= 0 || info.framePaths.isEmpty()) {
+        res.errorText = QStringLiteral("Invalid CBCT dataset or geometry parameters");
+        return res;
+    }
+    if (!validateDarkFlatFields(geom, darkField, airField, &res.errorText)) {
+        return res;
+    }
+
+    // CRITICAL COORDINATE-SYSTEM INVARIANT (do NOT break without re-verifying LEAP parameters.cpp!):
+    //   OrthogonalScoutResult contract requires:
+    //     - front0Deg / back180Deg  -> left Y-Z canvas  (horizontal = +Y mm, vertical = +Z mm)
+    //     - side90Deg / side270Deg  -> right X-Z canvas (horizontal = +X mm, vertical = +Z mm)
+    //
+    //   1) LEAP CONE & FAN (`set_conebeam` / `set_fanbeam` -> `parameters::set_angles()`):
+    //      LEAP internally shifts every input angle by -90 deg: phi_internal = phi_deg - 90 deg!
+    //      Substituting phi_internal into LEAP's backprojector gives:
+    //        u_ind = (sdd / pw) * (tau + x*cos(phi_deg) + y*sin(phi_deg)) / L + uCorPx
+    //        v_ind = (sdd / ph) * (+z) / L + vCenterPx
+    //      Therefore, in LEAP CONE/FAN world coordinates:
+    //        - phi_deg =  90 deg -> u = +Y (uSign = +1, unmirrored)  [Y-Z primary]
+    //        - phi_deg = 270 deg -> u = -Y (uSign = -1, mirrored)    [Y-Z opposite]
+    //        - phi_deg =   0 deg -> u = +X (uSign = +1, unmirrored)  [X-Z primary]
+    //        - phi_deg = 180 deg -> u = -X (uSign = -1, mirrored)    [X-Z opposite]
+    //      Forgetting LEAP's -90 deg shift swaps X<->Y and negates Y, causing off-center / asymmetric
+    //      workpieces framed tightly in the 4-angle overlay to be clipped during reconstruction!
+    //
+    //   2) LEAP MODULAR Laminography (`generateLaminographyPoses`, NO -90 deg shift):
+    //      uVec = (-sin(phi_deg), +cos(phi_deg), 0) -> u = -x*sin(phi_deg) + y*cos(phi_deg):
+    //        - phi_deg =   0 deg -> u = +Y (uSign = +1),  180 deg -> u = -Y (uSign = -1)
+    //        - phi_deg =  90 deg -> u = -X (uSign = -1),  270 deg -> u = +X (uSign = +1)
+    const bool usesLeapMinus90 = (geom.modality == ReconModality::ConeBeam || geom.modality == ReconModality::FanBeam);
+    const int frontPriDeg = usesLeapMinus90 ? 90 : 0;
+    const int frontOppDeg = usesLeapMinus90 ? 270 : 180;
+    const double frontPriSign = +1.0;
+    const double frontOppSign = -1.0;
+
+    const int sidePriDeg = usesLeapMinus90 ? 0 : 90;
+    const int sideOppDeg = usesLeapMinus90 ? 180 : 270;
+    const double sidePriSign = usesLeapMinus90 ? +1.0 : -1.0;
+    const double sideOppSign = -sidePriSign;
+
+    const auto angles = geom.effectiveAnglesDeg();
+    double errFP = 0.0, errFO = 0.0, errSP = 0.0, errSO = 0.0;
+    const int idxFP = findNearestAngleFrameWithErr(angles, static_cast<double>(frontPriDeg), &errFP);
+    const int idxFO = findNearestAngleFrameWithErr(angles, static_cast<double>(frontOppDeg), &errFO);
+    const int idxSP = findNearestAngleFrameWithErr(angles, static_cast<double>(sidePriDeg), &errSP);
+    const int idxSO = findNearestAngleFrameWithErr(angles, static_cast<double>(sideOppDeg), &errSO);
+
+    const double mag = std::max(1e-6, geom.magnification());
+    const double isoU = geom.pixelWidthMm / mag;
+    const double isoZ = geom.pixelHeightMm / mag;
+    const double detWidthIso = static_cast<double>(geom.detCols) * isoU;
+    // Account for object-side TX offset (LEAP tau): u_ind = (tau + uSign*uIso)/isoU + uCorPx.
+    const double tauMm = usesLeapMinus90 ? geom.txOffset.effectiveTauMm() : 0.0;
+    const double leftReachIso = std::abs((-0.5 - geom.uCorPx) * isoU - tauMm);
+    const double rightReachIso = std::abs((static_cast<double>(geom.detCols) - 0.5 - geom.uCorPx) * isoU - tauMm);
+    const double halfU = std::max(0.5 * detWidthIso, std::max(leftReachIso, rightReachIso));
+    // Honor geom.vCenterPx directly so vertical Z ROI coordinates match LEAP v_ind = z/isoZ + vCenterPx exactly.
+    const double zMinIso = (-0.5 - geom.vCenterPx) * isoZ;
+    const double zMaxIso = (static_cast<double>(geom.detRows) - 0.5 - geom.vCenterPx) * isoZ;
+
+    const int targetW = std::min(512, geom.detCols);
+    const int targetH = std::max(64, static_cast<int>(std::llround(
+        static_cast<double>(targetW) * (zMaxIso - zMinIso) / std::max(1e-6, 2.0 * halfU))));
+    res.width = targetW;
+    res.height = targetH;
+    res.uMinMm = -halfU;
+    res.uMaxMm = +halfU;
+    res.zMinMm = zMinIso;
+    res.zMaxMm = zMaxIso;
+    res.validZMinMm = zMinIso;
+    res.validZMaxMm = zMaxIso;
+    res.mmPerPxU = (res.uMaxMm - res.uMinMm) / static_cast<double>(targetW);
+    res.mmPerPxZ = (res.zMaxMm - res.zMinMm) / static_cast<double>(targetH);
+    res.baseCorPx = geom.uCorPx;
+    res.isoMmPerDetPx = isoU;
+    res.rotationCcw = false;
+    res.shiftSignFront = frontPriSign;
+    res.shiftSignBack = frontOppSign;
+    res.shiftSignSidePrimary = sidePriSign;
+    res.shiftSignSideOpposite = sideOppSign;
+    res.frontPrimaryAngleDeg = frontPriDeg;
+    res.frontOppositeAngleDeg = frontOppDeg;
+    res.sidePrimaryAngleDeg = sidePriDeg;
+    res.sideOppositeAngleDeg = sideOppDeg;
+
+    const auto hInfo = info.toHelicalScanInfo();
+    const auto hParams = geom.toHelicalParams();
+    const float *darkPtr = darkField.empty() ? nullptr : darkField.data();
+    const double maxCol = static_cast<double>(std::max(0, geom.detCols - 1));
+    const double maxRow = static_cast<double>(std::max(0, geom.detRows - 1));
+
+    auto sampleView = [&](int frameIdx, double uSign, std::vector<float> *dst) -> bool {
+        if (cancelFlag && cancelFlag->load()) return false;
+        std::vector<float> raw;
+        QString err;
+        if (!helical::loadProjectionFloat32(hInfo, hParams, frameIdx, &raw, &err)) {
+            res.errorText = err;
+            return false;
+        }
+        std::vector<float> att(static_cast<std::size_t>(geom.detRows) * geom.detCols, 0.0f);
+        convertRawFrameToAttenuationSlab(raw.data(), darkPtr, airField.data(),
+                                         geom.detRows, geom.detCols, 0, geom.detRows - 1,
+                                         geom.verticalFlip, geom.darkFlat.perViewAirDriftNorm,
+                                         geom.darkFlat.airBorderWidthPx, att.data());
+
+        dst->assign(static_cast<std::size_t>(targetW) * targetH, 0.0f);
+        for (int r = 0; r < targetH; ++r) {
+            // Canvas row 0 is +Z (zMaxMm); in att, row index increases with +Z matching LEAP v_ind = z/isoZ + vCenterPx.
+            const double zMm = res.zMaxMm - (static_cast<double>(r) + 0.5) * res.mmPerPxZ;
+            const double rowF = zMm / std::max(1e-9, isoZ) + geom.vCenterPx;
+            if (rowF < 0.0 || rowF > maxRow) continue;
+            const int r0 = (geom.detRows < 2) ? 0 : std::clamp(static_cast<int>(std::floor(rowF)), 0, geom.detRows - 2);
+            const int r1 = std::min(geom.detRows - 1, r0 + 1);
+            const float rf = static_cast<float>(std::clamp(rowF - r0, 0.0, 1.0));
+            const float *srcRow0 = att.data() + static_cast<std::size_t>(r0) * geom.detCols;
+            const float *srcRow1 = att.data() + static_cast<std::size_t>(r1) * geom.detCols;
+            float *dstRow = dst->data() + static_cast<std::size_t>(r) * targetW;
+            for (int c = 0; c < targetW; ++c) {
+                const double uIsoMm = res.uMinMm + (static_cast<double>(c) + 0.5) * res.mmPerPxU;
+                // Direct raw detector column: rawColF = (tauMm + uSign * uIsoMm) / isoU + uCorPx.
+                // Increasing uCorPx by +d shifts uIso -> uIso - uSign*d*isoU, matching shiftSign = uSign.
+                const double rawColF = (tauMm + uSign * uIsoMm) / std::max(1e-9, isoU) + geom.uCorPx;
+                if (rawColF < 0.0 || rawColF > maxCol) continue;
+                if (geom.detCols < 2) {
+                    dstRow[c] = srcRow0[0] * (1.0f - rf) + srcRow1[0] * rf;
+                } else {
+                    const int c0 = std::clamp(static_cast<int>(std::floor(rawColF)), 0, geom.detCols - 2);
+                    const float cf = static_cast<float>(std::clamp(rawColF - c0, 0.0, 1.0));
+                    const float v0 = srcRow0[c0] * (1.0f - cf) + srcRow0[c0 + 1] * cf;
+                    const float v1 = srcRow1[c0] * (1.0f - cf) + srcRow1[c0 + 1] * cf;
+                    dstRow[c] = v0 * (1.0f - rf) + v1 * rf;
+                }
+            }
+        }
+        return true;
+    };
+
+    // Guard short-scan datasets (e.g. 0..210 deg): omit opposite view when nearest frame is >15 deg off target
+    // so an oblique projection is never mirrored and overlaid onto the orthogonal scout silhouette.
+    constexpr double kMaxOppAngleErrDeg = 15.0;
+    const bool hasFrontOpp = (errFO <= kMaxOppAngleErrDeg);
+    const bool hasSideOpp = (errSO <= kMaxOppAngleErrDeg);
+
+    if (!sampleView(idxFP, frontPriSign, &res.front0Deg) ||
+        (hasFrontOpp && !sampleView(idxFO, frontOppSign, &res.back180Deg)) ||
+        !sampleView(idxSP, sidePriSign, &res.side90Deg) ||
+        (hasSideOpp && !sampleView(idxSO, sideOppSign, &res.side270Deg))) {
+        if (res.errorText.isEmpty()) res.errorText = QStringLiteral("Canceled");
+        return res;
+    }
+
+    res.ok = true;
+    return res;
 }
 
 } // namespace ct::recon

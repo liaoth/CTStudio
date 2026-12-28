@@ -209,6 +209,9 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     scoutCol->addLayout(scoutRow, 1);
     viewTabs_->addTab(scoutPage, ct::i18n::tr("Orthogonal Projection ROI (0°+180° / 90°+270°)"));
 
+    // Axis invariant: front0Canvas_ ALWAYS edits Y-Z (yMin..yMax) and side90Canvas_ ALWAYS edits X-Z (xMin..xMax).
+    // Backends MUST place +Y projections in front0Deg/back180Deg and +X projections in side90Deg/side270Deg
+    // (note LEAP CONE/FAN applies a -90 deg angle offset internally; see buildCbctOrthogonalScouts).
     connect(front0Canvas_, &OrthogonalRoiCanvas::roiEdited, this,
             [this](double y0, double y1, double z0, double z1) {
                 syncingUi_ = true;

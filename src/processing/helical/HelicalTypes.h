@@ -244,14 +244,21 @@ struct DatasetScanInfo {
     QString errorText;
 };
 
+// Orthogonal 4-angle scout contract (shared by Helical, CBCT, Fan, and CL):
+//   - front0Deg / back180Deg ALWAYS project onto horizontal = +Y (mm), vertical = +Z (mm) (left Y-Z canvas).
+//   - side90Deg / side270Deg ALWAYS project onto horizontal = +X (mm), vertical = +Z (mm) (right X-Z canvas).
+// WARNING (LEAP coordinate convention): LEAP parameters::set_angles() subtracts 90 deg from input degrees
+// (phi_internal = phi_deg - 90 deg) for CONE and FAN geometries, so phi_deg=0/180 maps to +/-X and
+// phi_deg=90/270 maps to +/-Y (opposite of Katsevich and LEAP MODULAR/CL). Always use the explicit
+// effectiveShiftSign*() helpers rather than deriving signs solely from rotationCcw!
 struct OrthogonalScoutResult {
     bool ok = false;
     int width = 0;
     int height = 0;
-    std::vector<float> front0Deg;   // (height x width) attenuation, 0-deg view (+Y vs Z)
-    std::vector<float> back180Deg;  // (height x width) attenuation, 180-deg mirrored (+Y vs Z)
-    std::vector<float> side90Deg;   // (height x width) attenuation, 90-deg view (+X vs Z)
-    std::vector<float> side270Deg;  // (height x width) attenuation, 270-deg mirrored (+X vs Z)
+    std::vector<float> front0Deg;   // (height x width) primary Y-Z view (+Y vs +Z)
+    std::vector<float> back180Deg;  // (height x width) opposite mirrored Y-Z view (+Y vs +Z; empty if unavailable)
+    std::vector<float> side90Deg;   // (height x width) primary X-Z view (+X vs +Z)
+    std::vector<float> side270Deg;  // (height x width) opposite mirrored X-Z view (+X vs +Z; empty if unavailable)
     double uMinMm = 0.0;
     double uMaxMm = 0.0;
     double zMinMm = 0.0;
@@ -263,7 +270,30 @@ struct OrthogonalScoutResult {
     double baseCorPx = 0.0;
     double isoMmPerDetPx = 0.0;
     bool rotationCcw = false;
+    // Explicit live-COR horizontal shift signs (+1 = unmirrored raw col, -1 = mirrored raw col; 0 = legacy rotationCcw fallback)
+    double shiftSignFront = 0.0;
+    double shiftSignBack = 0.0;
+    double shiftSignSidePrimary = 0.0;
+    double shiftSignSideOpposite = 0.0;
+    // Actual world angles (deg) displayed in the Y-Z (front) and X-Z (side) canvases
+    int frontPrimaryAngleDeg = 0;
+    int frontOppositeAngleDeg = 180;
+    int sidePrimaryAngleDeg = 90;
+    int sideOppositeAngleDeg = 270;
     QString errorText;
+
+    double effectiveShiftSignFront() const noexcept {
+        return (shiftSignFront != 0.0) ? shiftSignFront : (rotationCcw ? -1.0 : +1.0);
+    }
+    double effectiveShiftSignBack() const noexcept {
+        return (shiftSignBack != 0.0) ? shiftSignBack : -effectiveShiftSignFront();
+    }
+    double effectiveShiftSignSidePrimary() const noexcept {
+        return (shiftSignSidePrimary != 0.0) ? shiftSignSidePrimary : (rotationCcw ? +1.0 : -1.0);
+    }
+    double effectiveShiftSignSideOpposite() const noexcept {
+        return (shiftSignSideOpposite != 0.0) ? shiftSignSideOpposite : -effectiveShiftSignSidePrimary();
+    }
 };
 
 struct ReconSliceResult {

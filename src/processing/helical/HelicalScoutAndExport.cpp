@@ -426,6 +426,15 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
     res.baseCorPx = params.uCorPx;
     res.isoMmPerDetPx = params.pixelSizeMm / std::max(1e-9, mag);
     res.rotationCcw = (params.rotationDir == RotationDirection::CounterClockwise);
+    // Helical Katsevich convention: u = -X*sin(theta) + Y*cos(theta) => 0/+180 deg map to Y-Z, 90/+270 deg map to X-Z.
+    res.shiftSignFront = res.rotationCcw ? -1.0 : +1.0;
+    res.shiftSignBack = -res.shiftSignFront;
+    res.shiftSignSidePrimary = res.rotationCcw ? +1.0 : -1.0;
+    res.shiftSignSideOpposite = -res.shiftSignSidePrimary;
+    res.frontPrimaryAngleDeg = 0;
+    res.frontOppositeAngleDeg = 180;
+    res.sidePrimaryAngleDeg = 90;
+    res.sideOppositeAngleDeg = 270;
 
     // Helical PI-complete valid Z range (matching DatasetScanInfo suggested safe Z bounds)
     const double halfFovEst = std::min(34.0, 0.46 * detWidthIso);

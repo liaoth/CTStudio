@@ -49,7 +49,10 @@ QImage floatToGray8AutoWindow(const std::vector<float> &pixels, int width, int h
 } // namespace
 
 OrthogonalRoiCanvas::OrthogonalRoiCanvas(AxisKind axis, QWidget *parent)
-    : QWidget(parent), axis_(axis) {
+    : QWidget(parent),
+      axis_(axis),
+      primaryAngleDeg_(axis == AxisKind::Front0DegYZ ? 0 : 90),
+      oppositeAngleDeg_(axis == AxisKind::Front0DegYZ ? 180 : 270) {
     setObjectName(QStringLiteral("HelicalOrthogonalRoiCanvas"));
     setMinimumSize(220, 320);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -69,7 +72,9 @@ void OrthogonalRoiCanvas::setDualScoutData(const std::vector<float> &primaryPixe
                                            double baseCorPx,
                                            double isoMmPerDetPx,
                                            double shiftSignPrimary,
-                                           double shiftSignOpposite) {
+                                           double shiftSignOpposite,
+                                           int primaryAngleDeg,
+                                           int oppositeAngleDeg) {
     dataWidth_ = width;
     dataHeight_ = height;
     primaryPixels_ = primaryPixels;
@@ -86,6 +91,8 @@ void OrthogonalRoiCanvas::setDualScoutData(const std::vector<float> &primaryPixe
     isoMmPerDetPx_ = isoMmPerDetPx;
     shiftSignPrimary_ = shiftSignPrimary;
     shiftSignOpposite_ = shiftSignOpposite;
+    primaryAngleDeg_ = (primaryAngleDeg >= 0) ? primaryAngleDeg : (axis_ == AxisKind::Front0DegYZ ? 0 : 90);
+    oppositeAngleDeg_ = (oppositeAngleDeg >= 0) ? oppositeAngleDeg : (axis_ == AxisKind::Front0DegYZ ? 180 : 270);
 
     // Shared display window across primary + opposite for consistent brightness
     std::vector<float> sample;
@@ -303,15 +310,14 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
     p.setPen(frameColor);
     p.drawRect(rect().adjusted(0, 0, -1, -1));
 
+    const QString axisTag = (axis_ == AxisKind::Front0DegYZ) ? QStringLiteral("Y-Z") : QStringLiteral("X-Z");
     QString title;
-    if (axis_ == AxisKind::Front0DegYZ) {
-        if (overlayMode_ == OverlayMode::PrimaryOnly) title = ct::i18n::tr("0° Front Scout (Y-Z)");
-        else if (overlayMode_ == OverlayMode::OppositeOnly) title = ct::i18n::tr("180° Mirrored Scout (Y-Z)");
-        else title = ct::i18n::tr("0° + 180° Mirrored (Y-Z)");
+    if (overlayMode_ == OverlayMode::PrimaryOnly) {
+        title = ct::i18n::tr("%1° Primary Scout (%2)").arg(primaryAngleDeg_).arg(axisTag);
+    } else if (overlayMode_ == OverlayMode::OppositeOnly) {
+        title = ct::i18n::tr("%1° Mirrored Scout (%2)").arg(oppositeAngleDeg_).arg(axisTag);
     } else {
-        if (overlayMode_ == OverlayMode::PrimaryOnly) title = ct::i18n::tr("90° Side Scout (X-Z)");
-        else if (overlayMode_ == OverlayMode::OppositeOnly) title = ct::i18n::tr("270° Mirrored Scout (X-Z)");
-        else title = ct::i18n::tr("90° + 270° Mirrored (X-Z)");
+        title = ct::i18n::tr("%1° + %2° Mirrored (%3)").arg(primaryAngleDeg_).arg(oppositeAngleDeg_).arg(axisTag);
     }
     QFont titleFont = font();
     titleFont.setBold(true);
