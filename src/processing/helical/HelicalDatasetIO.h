@@ -27,7 +27,8 @@ bool loadProjectionFloat32(const DatasetScanInfo &info,
                            const HelicalGeometryParams &params,
                            int frameIndex,
                            std::vector<float> *outPixels,
-                           QString *error = nullptr);
+                           QString *error = nullptr,
+                           const CommittedSliceRecord *expectedFileRecord = nullptr);
 
 // Estimates full-detector air field I0 (detRows x detCols float32) according to params.airMode.
 bool estimateAirField(const DatasetScanInfo &info,
@@ -122,6 +123,13 @@ bool ensureAirField(const DatasetScanInfo &info,
                     QString *error = nullptr,
                     bool *wasRecomputed = nullptr);
 
+// Computes deterministic SHA-256 digest of all ordered projection files & mappings.
+// Optionally returns per-frame {byteSize, sha256} records in the same single read pass.
+QString computeHelicalProjectionContentDigest(const DatasetScanInfo &info,
+                                              int totalFrames,
+                                              bool *outAllReadable = nullptr,
+                                              std::vector<CommittedSliceRecord> *outFrameRecords = nullptr);
+
 // Computes deterministic SHA-256 job signature covering source data, geometry, air field, ROI, and export format.
 QString computeReconJobSignature(const DatasetScanInfo &info,
                                  const HelicalGeometryParams &params,
@@ -147,7 +155,8 @@ bool verifyResumeCompatibility(const QString &outputDir,
                                QString *error,
                                OfflineSlabLedger *outLedger = nullptr,
                                QString *outContentDigest = nullptr,
-                               QString *outJobSignature = nullptr);
+                               QString *outJobSignature = nullptr,
+                               std::vector<CommittedSliceRecord> *outFrameRecords = nullptr);
 
 // Builds metadata JSON root object (reusing optional precomputed digests to avoid redundant full reads).
 QJsonObject buildReconMetadataJsonObject(const DatasetScanInfo &info,

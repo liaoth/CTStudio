@@ -1,6 +1,7 @@
 #include "processing/helical/HelicalRawIO.h"
 
 #include <QCollator>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -150,44 +151,16 @@ bool validateRawFrameFileSize(const QString &path,
     return true;
 }
 
-bool readRawProjectionFrameFloat32(const QString &path,
-                                   int detRows,
-                                   int detCols,
-                                   int headerBytes,
-                                   RawProjectionPixelType pixelType,
-                                   bool bigEndian,
-                                   std::vector<float> *outPixels,
-                                   QString *error) {
-    if (!outPixels || detRows <= 0 || detCols <= 0 || headerBytes < 0) {
-        if (error) *error = QStringLiteral("Invalid RAW read parameters");
-        return false;
-    }
-    QString sizeErr;
-    if (!validateRawFrameFileSize(path, detRows, detCols, headerBytes, pixelType, nullptr, nullptr, &sizeErr)) {
-        if (error) *error = sizeErr;
-        return false;
-    }
+namespace {
 
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) {
-        if (error) *error = QStringLiteral("Failed to open RAW file %1").arg(path);
-        return false;
-    }
-    if (!f.seek(static_cast<qint64>(headerBytes))) {
-        if (error) *error = QStringLiteral("Failed to seek to header offset %1 in %2").arg(headerBytes).arg(path);
-        return false;
-    }
-
-    const std::size_t count = static_cast<std::size_t>(detRows) * static_cast<std::size_t>(detCols);
-    const std::size_t bpp = static_cast<std::size_t>(rawPixelByteSize(pixelType));
-    const qint64 needBytes = static_cast<qint64>(count * bpp);
-
+bool decodeRawPayloadFloat32(const std::uint8_t *src,
+                             std::size_t count,
+                             RawProjectionPixelType pixelType,
+                             bool bigEndian,
+                             std::vector<float> *outPixels) {
     outPixels->resize(count);
     if (pixelType == RawProjectionPixelType::Float32) {
-        if (f.read(reinterpret_cast<char *>(outPixels->data()), needBytes) != needBytes) {
-            if (error) *error = QStringLiteral("Truncated Float32 RAW payload in %1").arg(path);
-            return false;
-        }
+        std::memcpy(outPixels->data(), src, count * sizeof(float));
         if (bigEndian) {
             for (float &v : *outPixels) {
                 std::uint32_t u = 0;
@@ -198,15 +171,7 @@ bool readRawProjectionFrameFloat32(const QString &path,
         }
         return true;
     }
-
-    std::vector<std::uint8_t> rawBuf(count * bpp);
-    if (f.read(reinterpret_cast<char *>(rawBuf.data()), needBytes) != needBytes) {
-        if (error) *error = QStringLiteral("Truncated RAW payload in %1").arg(path);
-        return false;
-    }
-
     float *dst = outPixels->data();
-    const std::uint8_t *src = rawBuf.data();
     switch (pixelType) {
         case RawProjectionPixelType::UInt8:
             for (std::size_t i = 0; i < count; ++i) dst[i] = static_cast<float>(src[i]);
@@ -243,6 +208,70 @@ bool readRawProjectionFrameFloat32(const QString &path,
             return true;
     }
     return false;
+}
+
+} // namespace
+
+bool readRawProjectionFrameFloat32(const QString &path,
+                                   int detRows,
+                                   int detCols,
+                                   int headerBytes,
+                                   RawProjectionPixelType pixelType,
+                                   bool bigEndian,
+                                   std::vector<float> *outPixels,
+                                   QString *error,
+                                   const CommittedSliceRecord *expectedRecord) {
+    if (!outPixels || detRows <= 0 || detCols <= 0 || headerBytes < 0) {
+        if (error) *error = QStringLiteral("Invalid RAW read parameters");
+        return false;
+    }
+    const std::size_t count = static_cast<std::size_t>(detRows) * static_cast<std::size_t>(detCols);
+    const std::size_t bpp = static_cast<std::size_t>(rawPixelByteSize(pixelType));
+    const qint64 needBytes = static_cast<qint64>(count * bpp);
+
+    if (expectedRecord) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            if (error) *error = QStringLiteral("Failed to open RAW file %1").arg(path);
+            return false;
+        }
+        const QByteArray bytes = f.readAll();
+        const QString actualSha = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+        if (bytes.size() != expectedRecord->byteSize || actualSha != expectedRecord->sha256) {
+            if (error) {
+                *error = QStringLiteral("Input projection changed during reconstruction: %1 (size %2 vs %3)")
+                             .arg(path).arg(bytes.size()).arg(expectedRecord->byteSize);
+            }
+            return false;
+        }
+        if (static_cast<qint64>(bytes.size()) < static_cast<qint64>(headerBytes) + needBytes) {
+            if (error) *error = QStringLiteral("Truncated RAW payload in %1").arg(path);
+            return false;
+        }
+        const auto *src = reinterpret_cast<const std::uint8_t *>(bytes.constData()) + headerBytes;
+        return decodeRawPayloadFloat32(src, count, pixelType, bigEndian, outPixels);
+    }
+
+    QString sizeErr;
+    if (!validateRawFrameFileSize(path, detRows, detCols, headerBytes, pixelType, nullptr, nullptr, &sizeErr)) {
+        if (error) *error = sizeErr;
+        return false;
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("Failed to open RAW file %1").arg(path);
+        return false;
+    }
+    if (!f.seek(static_cast<qint64>(headerBytes))) {
+        if (error) *error = QStringLiteral("Failed to seek to header offset %1 in %2").arg(headerBytes).arg(path);
+        return false;
+    }
+    std::vector<std::uint8_t> rawBuf(count * bpp);
+    if (f.read(reinterpret_cast<char *>(rawBuf.data()), needBytes) != needBytes) {
+        if (error) *error = QStringLiteral("Truncated RAW payload in %1").arg(path);
+        return false;
+    }
+    return decodeRawPayloadFloat32(rawBuf.data(), count, pixelType, bigEndian, outPixels);
 }
 
 } // namespace ct::helical

@@ -140,13 +140,14 @@ bool ensureAirField(const DatasetScanInfo &info,
     return true;
 }
 
-QString computeHelicalProjectionContentDigest(const DatasetScanInfo &info,
-                                              int totalFrames,
-                                              bool *outAllReadable = nullptr) {
+QString computeHelicalProjectionContentDigest(const DatasetScanInfo &info, int totalFrames,
+                                              bool *outAllReadable,
+                                              std::vector<CommittedSliceRecord> *outFrameRecords) {
     const int nFiles = std::min<int>(
         std::max(0, totalFrames > 0 ? totalFrames : static_cast<int>(info.framePaths.size())),
         static_cast<int>(info.framePaths.size()));
     bool allOk = (nFiles > 0);
+    if (outFrameRecords) outFrameRecords->assign(static_cast<std::size_t>(nFiles), CommittedSliceRecord{});
     QCryptographicHash h(QCryptographicHash::Sha256);
     auto addStr = [&](const QString &s) {
         const QByteArray utf = s.toUtf8();
@@ -167,26 +168,12 @@ QString computeHelicalProjectionContentDigest(const DatasetScanInfo &info,
         const QString &path = info.framePaths[i];
         addI64(i);
         addStr(QFileInfo(path).fileName());
-        QFile f(path);
-        if (f.open(QIODevice::ReadOnly)) {
-            QCryptographicHash fh(QCryptographicHash::Sha256);
-            qint64 total = 0;
-            char buf[65536];
-            bool readOk = true;
-            while (!f.atEnd()) {
-                const qint64 n = f.read(buf, sizeof(buf));
-                if (n < 0) { readOk = false; break; }
-                if (n > 0) { fh.addData(QByteArrayView(buf, n)); total += n; }
-            }
-            if (readOk) {
-                addI64(1);
-                addI64(total);
-                addStr(QString::fromLatin1(fh.result().toHex()));
-            } else {
-                allOk = false;
-                addI64(0);
-                addStr(path);
-            }
+        CommittedSliceRecord rec;
+        if (computeSliceFileRecord(path, &rec)) {
+            addI64(1);
+            addI64(rec.byteSize);
+            addStr(rec.sha256);
+            if (outFrameRecords) (*outFrameRecords)[static_cast<std::size_t>(i)] = std::move(rec);
         } else {
             allOk = false;
             addI64(0);
@@ -315,7 +302,8 @@ bool verifyResumeCompatibility(const QString &outputDir,
                                QString *error,
                                OfflineSlabLedger *outLedger,
                                QString *outContentDigest,
-                               QString *outJobSignature) {
+                               QString *outJobSignature,
+                               std::vector<CommittedSliceRecord> *outFrameRecords) {
     if (hasMatchingMetadata) *hasMatchingMetadata = false;
     const QDir dir(outputDir);
     if (!dir.exists()) return true;
@@ -355,7 +343,8 @@ bool verifyResumeCompatibility(const QString &outputDir,
 
     const QJsonObject obj = doc.object();
     bool allReadable = false;
-    const QString expectedContentDigest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable);
+    std::vector<CommittedSliceRecord> frameRecs;
+    const QString expectedContentDigest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable, &frameRecs);
     const QString savedContentDigest = obj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
     const QString expectedSig =
         computeReconJobSignatureFromDigest(info, params, roi, airField, exportOpts, allReadable, expectedContentDigest);
@@ -404,6 +393,7 @@ bool verifyResumeCompatibility(const QString &outputDir,
     if (outLedger) *outLedger = std::move(parsedLedger);
     if (outContentDigest) *outContentDigest = expectedContentDigest;
     if (outJobSignature) *outJobSignature = expectedSig;
+    if (outFrameRecords) *outFrameRecords = std::move(frameRecs);
     if (hasMatchingMetadata) *hasMatchingMetadata = true;
     return true;
 }

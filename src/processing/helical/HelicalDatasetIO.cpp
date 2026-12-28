@@ -454,7 +454,8 @@ bool loadProjectionFloat32(const DatasetScanInfo &info,
                            const HelicalGeometryParams &params,
                            int frameIndex,
                            std::vector<float> *outPixels,
-                           QString *error) {
+                           QString *error,
+                           const CommittedSliceRecord *expectedFileRecord) {
     if (!outPixels || frameIndex < 0 || frameIndex >= info.framePaths.size()) {
         if (error) *error = QStringLiteral("Invalid projection frame index %1").arg(frameIndex);
         return false;
@@ -466,21 +467,23 @@ bool loadProjectionFloat32(const DatasetScanInfo &info,
     if (params.forceRawBinary || info.format == ProjectionFormat::RawBinary) {
         return readRawProjectionFrameFloat32(path, params.detRows, params.detCols,
                                              params.rawHeaderBytes, params.rawPixelType,
-                                             params.rawBigEndian, outPixels, error);
+                                             params.rawBigEndian, outPixels, error, expectedFileRecord);
     }
     if (info.format == ProjectionFormat::RvctFloat32) {
         return readRawProjectionFrameFloat32(path, params.detRows, params.detCols,
                                              256, RawProjectionPixelType::Float32,
-                                             false, outPixels, error);
+                                             false, outPixels, error, expectedFileRecord);
     }
 
-    // TIFF path via CTStudio's fast native codec
+    // TIFF path via CTStudio's fast native codec (verify before & after decode when pinned)
+    if (expectedFileRecord && !verifyFileMatchesRecord(path, *expectedFileRecord, error)) return false;
     io::LoadedCtImage loaded;
     QString err;
     if (!io::loadCtImageFile(path, &loaded, &err, -1, io::ImageDecodeOptions::forBatch())) {
         if (error) *error = err;
         return false;
     }
+    if (expectedFileRecord && !verifyFileMatchesRecord(path, *expectedFileRecord, error)) return false;
     if (!loaded.native || !loaded.native->hasPixelData() ||
         loaded.native->width != params.detCols || loaded.native->height != params.detRows) {
         if (error) {
