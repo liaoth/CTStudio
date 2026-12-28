@@ -989,6 +989,182 @@ TEST(CtReconTest, OfflineOverwriteCancelWriteFailureAndNoMetadataResumeLedger) {
     EXPECT_EQ(readAll(QDir(outDirD).filePath(QStringLiteral("recon_metadata.json"))), legacyV4Bytes);
 }
 
+TEST(CtReconTest, OfflineMidRunInputOverwriteAndAutoWindowTamperGuards) {
+    const auto ph = makeCylinderAndOffCenterSpherePhantom(36, 360.0, 24, 48);
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fpA = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fpA.ok) << fpA.errorText.toStdString();
+    std::vector<float> projB = fpA.projections;
+    for (float &v : projB) v *= 0.5f;
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("proj_mid"));
+    const QString outARef = tmp.filePath(QStringLiteral("out_a_ref"));
+    const QString outBRef = tmp.filePath(QStringLiteral("out_b_ref"));
+    const QString outMid = tmp.filePath(QStringLiteral("out_mid"));
+    const QString outCtrl = tmp.filePath(QStringLiteral("out_ctrl"));
+    const QString outAuto = tmp.filePath(QStringLiteral("out_auto"));
+
+    auto readAll = [](const QString &path) -> QByteArray {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+    };
+    auto slicePath = [](const QString &dir, int idx) {
+        return QDir(dir).filePath(QStringLiteral("slice_%1.tiff").arg(idx, 5, 10, QLatin1Char('0')));
+    };
+
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fpA.projections, 40000.0f));
+    const ReconDatasetInfo infoA = scanReconDataset(projDir);
+    ASSERT_TRUE(infoA.valid);
+
+    ReconGeometry geom = infoA.detectedGeometry;
+    geom.darkFlat.darkMode = DarkFieldMode::FixedScalar;
+    geom.darkFlat.darkFixedValue = 0.0;
+    geom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    geom.darkFlat.airFixedValue = 40000.0;
+    geom.darkFlat.perViewAirDriftNorm = false;
+
+    DarkFlatCache cache;
+    ASSERT_TRUE(ensureDarkFlatFields(infoA, geom, &cache));
+
+    const ReconRoiBox smallRoi = {-10.0, 10.0, -10.0, 10.0, -1.0, 1.0}; // 4 U16 slices, slabNz=2
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2;
+
+    ReconExportOptions expBase;
+    expBase.bitDepth = OutputBitDepth::UInt16;
+    expBase.autoEstimateWindow = false;
+    expBase.floatMin = 0.0f;
+    expBase.floatMax = 0.08f;
+    expBase.skipExistingSlabs = false;
+    expBase.writeMetadataJson = true;
+    expBase.backend = ReconBackendKind::LeapCpu;
+
+    // Build clean A and B references
+    ReconExportOptions expARef = expBase;
+    expARef.outputDir = outARef;
+    ASSERT_TRUE(be.reconstructVolumeBatch(infoA, geom, smallRoi, cache.darkPixels, cache.airPixels,
+                                          expARef, HardwareProfile::CpuOnly, ov).ok);
+    std::vector<QByteArray> refA(4);
+    for (int z = 0; z < 4; ++z) refA[static_cast<std::size_t>(z)] = readAll(slicePath(outARef, z));
+
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, projB, 40000.0f));
+    const ReconDatasetInfo infoB = scanReconDataset(projDir);
+    ASSERT_TRUE(infoB.valid);
+    ReconExportOptions expBRef = expBase;
+    expBRef.outputDir = outBRef;
+    ASSERT_TRUE(be.reconstructVolumeBatch(infoB, geom, smallRoi, cache.darkPixels, cache.airPixels,
+                                          expBRef, HardwareProfile::CpuOnly, ov).ok);
+    ASSERT_NE(readAll(slicePath(outBRef, 2)), refA[2]);
+
+    // 1) P1 exact repro: start A in empty outMid; at completedSlabs == 1 overwrite projDir with B (no cancel!) ->
+    //    MUST detect mid-run input mutation, abort without committing slab 1, and restoring A + resume gives 4/4 == A!
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fpA.projections, 40000.0f));
+    const ReconDatasetInfo infoA2 = scanReconDataset(projDir);
+    ASSERT_TRUE(infoA2.valid);
+    ReconExportOptions expMid = expBase;
+    expMid.outputDir = outMid;
+    bool overwrote = false;
+    const auto resMid = be.reconstructVolumeBatch(
+        infoA2, geom, smallRoi, cache.darkPixels, cache.airPixels, expMid, HardwareProfile::CpuOnly, ov,
+        nullptr, [&](const ReconProgress &pr) {
+            if (!overwrote && pr.completedSlabs >= 1) {
+                overwrote = true;
+                EXPECT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, projB, 40000.0f));
+            }
+        });
+    ASSERT_TRUE(overwrote);
+    EXPECT_FALSE(resMid.ok);
+    EXPECT_TRUE(resMid.errorText.contains(QStringLiteral("Input projection changed")));
+    EXPECT_EQ(resMid.slicesWritten, 2);
+
+    // Restore A and resume -> MUST skip only committed slab 0 (2 slices) and compute slab 1 (2 slices), 4/4 == refA!
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fpA.projections, 40000.0f));
+    const ReconDatasetInfo infoARestored = scanReconDataset(projDir);
+    ASSERT_TRUE(infoARestored.valid);
+    ReconExportOptions expMidRes = expMid;
+    expMidRes.skipExistingSlabs = true;
+    const auto resMidRes = be.reconstructVolumeBatch(
+        infoARestored, geom, smallRoi, cache.darkPixels, cache.airPixels, expMidRes, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resMidRes.ok) << resMidRes.errorText.toStdString();
+    EXPECT_EQ(resMidRes.slicesSkipped, 2);
+    EXPECT_EQ(resMidRes.slicesWritten, 2);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outMid, z)), refA[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // Control group: rewriting identical A bytes at completedSlabs == 1 succeeds cleanly with 4/4 == refA!
+    ReconExportOptions expCtrl = expBase;
+    expCtrl.outputDir = outCtrl;
+    bool rewroteA = false;
+    const auto resCtrl = be.reconstructVolumeBatch(
+        infoARestored, geom, smallRoi, cache.darkPixels, cache.airPixels, expCtrl, HardwareProfile::CpuOnly, ov,
+        nullptr, [&](const ReconProgress &pr) {
+            if (!rewroteA && pr.completedSlabs >= 1) {
+                rewroteA = true;
+                EXPECT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fpA.projections, 40000.0f));
+            }
+        });
+    ASSERT_TRUE(rewroteA);
+    ASSERT_TRUE(resCtrl.ok) << resCtrl.errorText.toStdString();
+    EXPECT_EQ(resCtrl.slicesWritten, 4);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outCtrl, z)), refA[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 2) P2 exact repro: autoEstimateWindow=true -> tamper floatMax x2 in recon_metadata.json & delete slice_00003.tiff ->
+    //    MUST reject resume & preserve files; restoring unchanged values via JSON re-serialize resumes cleanly (4/4 == autoRef)!
+    ReconExportOptions expAuto = expBase;
+    expAuto.outputDir = outAuto;
+    expAuto.autoEstimateWindow = true;
+    expAuto.skipExistingSlabs = true;
+    const auto resAutoBase = be.reconstructVolumeBatch(
+        infoARestored, geom, smallRoi, cache.darkPixels, cache.airPixels, expAuto, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resAutoBase.ok) << resAutoBase.errorText.toStdString();
+    std::vector<QByteArray> autoRef(4);
+    for (int z = 0; z < 4; ++z) autoRef[static_cast<std::size_t>(z)] = readAll(slicePath(outAuto, z));
+
+    const QString autoMetaPath = QDir(outAuto).filePath(QStringLiteral("recon_metadata.json"));
+    const QJsonObject origAutoObj = QJsonDocument::fromJson(readAll(autoMetaPath)).object();
+    ASSERT_GT(origAutoObj.value(QStringLiteral("floatMax")).toDouble(0.0), 0.0);
+
+    // Double floatMax and delete slice_00003.tiff
+    QJsonObject tamperedObj = origAutoObj;
+    tamperedObj.insert(QStringLiteral("floatMax"), origAutoObj.value(QStringLiteral("floatMax")).toDouble() * 2.0);
+    {
+        QFile f(autoMetaPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(QJsonDocument(tamperedObj).toJson(QJsonDocument::Indented));
+    }
+    const QByteArray tamperedMetaBytes = readAll(autoMetaPath);
+    ASSERT_TRUE(QFile::remove(slicePath(outAuto, 3)));
+
+    const auto resAutoTamper = be.reconstructVolumeBatch(
+        infoARestored, geom, smallRoi, cache.darkPixels, cache.airPixels, expAuto, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resAutoTamper.ok);
+    EXPECT_TRUE(resAutoTamper.errorText.contains(QStringLiteral("Resume rejected")));
+    EXPECT_EQ(readAll(autoMetaPath), tamperedMetaBytes);
+    EXPECT_EQ(readAll(slicePath(outAuto, 0)), autoRef[0]);
+    EXPECT_FALSE(QFileInfo::exists(slicePath(outAuto, 3)));
+
+    // Control group: rewrite original JSON values unchanged -> resumes cleanly & matches autoRef byte-for-byte!
+    {
+        QFile f(autoMetaPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(QJsonDocument(origAutoObj).toJson(QJsonDocument::Indented));
+    }
+    const auto resAutoCtrl = be.reconstructVolumeBatch(
+        infoARestored, geom, smallRoi, cache.darkPixels, cache.airPixels, expAuto, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resAutoCtrl.ok) << resAutoCtrl.errorText.toStdString();
+    EXPECT_EQ(resAutoCtrl.slicesSkipped, 2);
+    EXPECT_EQ(resAutoCtrl.slicesWritten, 2);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outAuto, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+}
+
 TEST(CtReconTest, BatchQueueDiscoveryFourAngleRoiExpansionAndEndToEndWithFailureIsolation) {
     // 1) 4-angle overlapped ROI auto-extraction (+5% X/Y and +5% Z expansion, no clipping)
     OrthogonalScoutResult sc;

@@ -37,64 +37,6 @@ void hashF64Bits(QCryptographicHash &h, double v) {
     h.addData(QByteArrayView(reinterpret_cast<const char *>(&bits), sizeof(bits)));
 }
 
-bool computeFileContentSha256(const QString &path, QString *outShaHex, qint64 *outSize) {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return false;
-    QCryptographicHash h(QCryptographicHash::Sha256);
-    qint64 total = 0;
-    char buf[65536];
-    while (!f.atEnd()) {
-        const qint64 n = f.read(buf, sizeof(buf));
-        if (n < 0) return false;
-        if (n > 0) {
-            h.addData(QByteArrayView(buf, n));
-            total += n;
-        }
-    }
-    if (outShaHex) *outShaHex = QString::fromLatin1(h.result().toHex());
-    if (outSize) *outSize = total;
-    return true;
-}
-
-QString computeOrderedProjectionContentDigest(const ReconDatasetInfo &info,
-                                              const ReconGeometry &geom,
-                                              bool *outAllReadable = nullptr) {
-    const bool isSinogram2D = (geom.modality == ReconModality::FanBeam &&
-                               geom.fanInputLayout == FanInputLayout::SingleSinogram2D);
-    const int nFiles = isSinogram2D
-                           ? static_cast<int>(info.framePaths.size())
-                           : std::min<int>(std::max(0, geom.totalFrames > 0 ? geom.totalFrames : static_cast<int>(info.framePaths.size())),
-                                           static_cast<int>(info.framePaths.size()));
-    bool allOk = (nFiles > 0);
-    QCryptographicHash h(QCryptographicHash::Sha256);
-    hashStr(h, QStringLiteral("CTStudioOrderedProjectionContentV1"));
-    hashI64(h, nFiles);
-    for (int i = 0; i < nFiles; ++i) {
-        const QString &path = info.framePaths[i];
-        hashI64(h, i);
-        hashStr(h, QFileInfo(path).fileName());
-        QString fSha;
-        qint64 fSize = -1;
-        if (computeFileContentSha256(path, &fSha, &fSize)) {
-            hashI64(h, 1);
-            hashI64(h, fSize);
-            hashStr(h, fSha);
-        } else {
-            allOk = false;
-            hashI64(h, 0);
-            hashStr(h, path);
-        }
-        const bool hasMap = (static_cast<std::size_t>(i) < info.frameMappings.size());
-        hashI64(h, (hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) ? 1 : 0);
-        if (hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) {
-            hashF64Bits(h, info.frameMappings[static_cast<std::size_t>(i)].slope);
-            hashF64Bits(h, info.frameMappings[static_cast<std::size_t>(i)].intercept);
-        }
-    }
-    if (outAllReadable) *outAllReadable = allOk;
-    return allOk ? QString::fromLatin1(h.result().toHex()) : QString();
-}
-
 QString computeFieldDigest(const std::vector<float> &field) {
     QCryptographicHash h(QCryptographicHash::Sha256);
     const std::uint64_t count = static_cast<std::uint64_t>(field.size());
@@ -129,6 +71,46 @@ QString modalityName(ReconModality m) {
 }
 
 } // namespace
+
+QString computeOrderedProjectionContentDigest(const ReconDatasetInfo &info, const ReconGeometry &geom,
+                                              bool *outAllReadable,
+                                              std::vector<helical::CommittedSliceRecord> *outFrameRecords) {
+    const bool isSinogram2D = (geom.modality == ReconModality::FanBeam &&
+                               geom.fanInputLayout == FanInputLayout::SingleSinogram2D);
+    const int nFiles = isSinogram2D
+                           ? static_cast<int>(info.framePaths.size())
+                           : std::min<int>(std::max(0, geom.totalFrames > 0 ? geom.totalFrames : static_cast<int>(info.framePaths.size())),
+                                           static_cast<int>(info.framePaths.size()));
+    bool allOk = (nFiles > 0);
+    if (outFrameRecords) outFrameRecords->assign(static_cast<std::size_t>(nFiles), helical::CommittedSliceRecord{});
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    hashStr(h, QStringLiteral("CTStudioOrderedProjectionContentV1"));
+    hashI64(h, nFiles);
+    for (int i = 0; i < nFiles; ++i) {
+        const QString &path = info.framePaths[i];
+        hashI64(h, i);
+        hashStr(h, QFileInfo(path).fileName());
+        helical::CommittedSliceRecord rec;
+        if (helical::computeSliceFileRecord(path, &rec)) {
+            hashI64(h, 1);
+            hashI64(h, rec.byteSize);
+            hashStr(h, rec.sha256);
+            if (outFrameRecords) (*outFrameRecords)[static_cast<std::size_t>(i)] = std::move(rec);
+        } else {
+            allOk = false;
+            hashI64(h, 0);
+            hashStr(h, path);
+        }
+        const bool hasMap = (static_cast<std::size_t>(i) < info.frameMappings.size());
+        hashI64(h, (hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) ? 1 : 0);
+        if (hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) {
+            hashF64Bits(h, info.frameMappings[static_cast<std::size_t>(i)].slope);
+            hashF64Bits(h, info.frameMappings[static_cast<std::size_t>(i)].intercept);
+        }
+    }
+    if (outAllReadable) *outAllReadable = allOk;
+    return allOk ? QString::fromLatin1(h.result().toHex()) : QString();
+}
 
 QString computeUnifiedReconJobSignatureFromDigest(const ReconDatasetInfo &info, const ReconGeometry &geom,
                                                   const ReconRoiBox &roi, const std::vector<float> &darkField,
@@ -296,7 +278,8 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir, const ReconDatas
                                       const QString &resolvedBackendName, bool *hasMatchingMetadata,
                                       float *savedFloatMin, float *savedFloatMax, QString *error,
                                       helical::OfflineSlabLedger *outLedger, QString *outContentDigest,
-                                      QString *outJobSignature) {
+                                      QString *outJobSignature,
+                                      std::vector<helical::CommittedSliceRecord> *outFrameRecords) {
     if (hasMatchingMetadata) *hasMatchingMetadata = false;
     const QDir dir(outputDir);
     if (!dir.exists()) return true;
@@ -334,7 +317,8 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir, const ReconDatas
 
     const QJsonObject obj = doc.object();
     bool allFramesReadable = false;
-    const QString expectedContentDigest = computeOrderedProjectionContentDigest(info, geom, &allFramesReadable);
+    std::vector<helical::CommittedSliceRecord> frameRecs;
+    const QString expectedContentDigest = computeOrderedProjectionContentDigest(info, geom, &allFramesReadable, &frameRecs);
     const QString savedContentDigest = obj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
     const QString expectedSig = computeUnifiedReconJobSignatureFromDigest(
         info, geom, roi, darkField, airField, exportOpts, resolvedBackendName, allFramesReadable, expectedContentDigest);
@@ -377,6 +361,7 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir, const ReconDatas
     if (outLedger) *outLedger = std::move(parsedLedger);
     if (outContentDigest) *outContentDigest = expectedContentDigest;
     if (outJobSignature) *outJobSignature = expectedSig;
+    if (outFrameRecords) *outFrameRecords = std::move(frameRecs);
     if (hasMatchingMetadata) *hasMatchingMetadata = true;
     return true;
 }

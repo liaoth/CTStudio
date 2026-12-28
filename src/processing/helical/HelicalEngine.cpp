@@ -295,10 +295,19 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     float savedResumeFMax = exportOpts.floatMax;
     OfflineSlabLedger ledger;
     QString verifiedContentDigest, verifiedJobSig;
+    std::vector<CommittedSliceRecord> expectedFrameRecords;
     if (exportOpts.skipExistingSlabs) {
         if (!verifyResumeCompatibility(exportOpts.outputDir, info, params, roi, airField, exportOpts,
                                        &hasMatchingResumeMeta, &savedResumeFMin, &savedResumeFMax, &res.errorText,
-                                       &ledger, &verifiedContentDigest, &verifiedJobSig)) {
+                                       &ledger, &verifiedContentDigest, &verifiedJobSig, &expectedFrameRecords)) {
+            return res;
+        }
+    }
+    if (expectedFrameRecords.empty()) {
+        bool allReadable = false;
+        verifiedContentDigest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable, &expectedFrameRecords);
+        if (!allReadable || expectedFrameRecords.empty()) {
+            res.errorText = QStringLiteral("Failed to read projection files for input verification");
             return res;
         }
     }
@@ -380,22 +389,13 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     }
 
     auto slicePathFor = [&](int iz) {
-        return QDir(exportOpts.outputDir)
-            .filePath(QStringLiteral("%1%2.tiff").arg(exportOpts.filePrefix).arg(iz, 5, 10, QLatin1Char('0')));
+        return QDir(exportOpts.outputDir).filePath(QStringLiteral("%1%2.tiff").arg(exportOpts.filePrefix).arg(iz, 5, 10, QLatin1Char('0')));
     };
-
-    std::atomic<int> nextSlab{0};
-    std::atomic<int> completedSlabs{0};
-    std::atomic<int> writtenSlices{0};
-    std::atomic<int> skippedSlices{0};
+    std::atomic<int> nextSlab{0}, completedSlabs{0}, writtenSlices{0}, skippedSlices{0};
     std::atomic<bool> failed{false};
     std::mutex errMu;
     QString firstError;
-    auto setError = [&](const QString &e) {
-        std::lock_guard<std::mutex> lk(errMu);
-        if (firstError.isEmpty()) firstError = e;
-        failed.store(true);
-    };
+    auto setError = [&](const QString &e) { std::lock_guard<std::mutex> lk(errMu); if (firstError.isEmpty()) firstError = e; failed.store(true); };
 
     const int numWorkers = sched.useGpu ? static_cast<int>(sched.activeGpuIds.size()) : 1;
     res.backendUsed = sched.summaryText;
@@ -500,7 +500,8 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             const bool enableCache = (sched.batchProjCacheBudgetBytes > 0);
             ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, enableCache, cancelFlag,
                                             /*forceExactFloat32Cache=*/true,
-                                            sched.batchProjCacheBudgetBytes, readersPerWorker, sched.prefetchQueueDepth);
+                                            sched.batchProjCacheBudgetBytes, readersPerWorker,
+                                            sched.prefetchQueueDepth, &expectedFrameRecords);
 
             std::size_t slabCacheHits = 0;
             std::size_t slabTotalFetches = 1;

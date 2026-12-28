@@ -25,6 +25,17 @@ struct OfflineSlabLedger {
     std::map<int, CommittedSliceRecord> committedSlices;
 };
 
+struct OfflineLedgerBindingContext {
+    QString jobSignature;
+    QString projectionContentDigest;
+    int sliceWidth = 0;
+    int sliceHeight = 0;
+    int totalSlices = 0;
+    int bitDepth = 16;
+    float floatMin = 0.0f;
+    float floatMax = 1.0f;
+};
+
 // Generates a unique hex runGeneration token for a fresh overwrite/new batch run.
 QString generateOfflineRunGeneration();
 
@@ -32,6 +43,16 @@ QString generateOfflineRunGeneration();
 bool computeSliceFileRecord(const QString &path,
                             CommittedSliceRecord *outRecord,
                             QString *error = nullptr);
+
+// Verifies that an on-disk file exactly matches expectedRecord (byteSize + SHA-256).
+bool verifyFileMatchesRecord(const QString &path,
+                             const CommittedSliceRecord &expectedRecord,
+                             QString *error = nullptr);
+
+// Computes cryptographic seal binding jobSignature, projectionContentDigest, runGeneration,
+// dimensions, bitDepth, exact IEEE-754 floatMin/floatMax, and all committedSlices.
+QString computeOfflineLedgerSealSha256(const OfflineLedgerBindingContext &ctx,
+                                       const OfflineSlabLedger &ledger);
 
 // Parses runGeneration and committedSlices from recon_metadata.json.
 // Returns false if runGeneration is empty or committedSlices is absent/malformed.

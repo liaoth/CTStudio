@@ -102,6 +102,13 @@ OrthogonalScoutResult buildCbctOrthogonalScouts(const ReconDatasetInfo &info,
                                                 const std::vector<float> &airField,
                                                 const std::atomic<bool> *cancelFlag = nullptr);
 
+// Computes deterministic SHA-256 digest of all ordered projection files & mappings.
+// Optionally returns per-frame {byteSize, sha256} records in the same single read pass.
+QString computeOrderedProjectionContentDigest(const ReconDatasetInfo &info,
+                                              const ReconGeometry &geom,
+                                              bool *outAllReadable = nullptr,
+                                              std::vector<helical::CommittedSliceRecord> *outFrameRecords = nullptr);
+
 // Computes deterministic SHA-256 job signature covering source, modality, backend, full geometry,
 // angle table, COR, ROI, dark/flat digests, artifact pipeline options, and output bit-depth/window.
 QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
@@ -127,7 +134,8 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir,
                                       QString *error,
                                       helical::OfflineSlabLedger *outLedger = nullptr,
                                       QString *outContentDigest = nullptr,
-                                      QString *outJobSignature = nullptr);
+                                      QString *outJobSignature = nullptr,
+                                      std::vector<helical::CommittedSliceRecord> *outFrameRecords = nullptr);
 
 // Builds unified metadata JSON root object (reusing optional precomputed digests to avoid redundant full reads).
 QJsonObject buildUnifiedReconMetadataObject(const ReconDatasetInfo &info,

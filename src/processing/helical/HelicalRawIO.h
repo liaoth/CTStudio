@@ -4,6 +4,7 @@
 // endian-aware decoding (UInt8/UInt16/Int16/UInt32/Int32/Float32 + custom header offset).
 
 #include "processing/helical/HelicalTypes.h"
+#include "processing/helical/OfflineSlabLedger.h"
 
 #include <QString>
 #include <QStringList>
@@ -35,6 +36,8 @@ bool validateRawFrameFileSize(const QString &path,
                               QString *messageOut = nullptr);
 
 // Reads a single raw binary projection frame into row-major float32 (detRows * detCols).
+// When expectedRecord is non-null, reads the full file once, verifies byteSize + SHA-256 against
+// expectedRecord, and decodes directly from those verified bytes (zero TOCTOU).
 bool readRawProjectionFrameFloat32(const QString &path,
                                    int detRows,
                                    int detCols,
@@ -42,6 +45,7 @@ bool readRawProjectionFrameFloat32(const QString &path,
                                    RawProjectionPixelType pixelType,
                                    bool bigEndian,
                                    std::vector<float> *outPixels,
-                                   QString *error = nullptr);
+                                   QString *error = nullptr,
+                                   const CommittedSliceRecord *expectedRecord = nullptr);
 
 } // namespace ct::helical

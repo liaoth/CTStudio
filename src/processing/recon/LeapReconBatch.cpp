@@ -310,11 +310,21 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     float savedMax = exportOpts.floatMax;
     helical::OfflineSlabLedger ledger;
     QString verifiedContentDigest, verifiedJobSig;
+    std::vector<helical::CommittedSliceRecord> expectedFrameRecords;
     if (exportOpts.skipExistingSlabs) {
         if (!verifyUnifiedResumeCompatibility(exportOpts.outputDir, info, geom, roi, darkField, airField,
                                               exportOpts, resolvedBackend, &hasMatchingMeta,
                                               &savedMin, &savedMax, &out.errorText,
-                                              &ledger, &verifiedContentDigest, &verifiedJobSig)) {
+                                              &ledger, &verifiedContentDigest, &verifiedJobSig,
+                                              &expectedFrameRecords)) {
+            return out;
+        }
+    }
+    if (expectedFrameRecords.empty()) {
+        bool allReadable = false;
+        verifiedContentDigest = computeOrderedProjectionContentDigest(info, geom, &allReadable, &expectedFrameRecords);
+        if (!allReadable || expectedFrameRecords.empty()) {
+            out.errorText = QStringLiteral("Failed to read projection files for input verification");
             return out;
         }
     }
@@ -469,7 +479,9 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
 
             std::vector<float> projSlab;
             if (isSinogram2D) {
-                if (!loadSingleSinogram2DAttenuation(info, effGeom, darkField, airField, &projSlab, &out.errorText)) {
+                if (!helical::verifyFileMatchesRecord(info.framePaths.first(), expectedFrameRecords.front(), &out.errorText) ||
+                    !loadSingleSinogram2DAttenuation(info, effGeom, darkField, airField, &projSlab, &out.errorText) ||
+                    !helical::verifyFileMatchesRecord(info.framePaths.first(), expectedFrameRecords.front(), &out.errorText)) {
                     flushPendingWrite();
                     return out;
                 }
@@ -480,7 +492,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                     info.toHelicalScanInfo(), effGeom.toHelicalParams(), allViews,
                     /*binFactor=*/1, profile, /*populateCache=*/false,
                     cancelFlag, /*forceExactFloat32Cache=*/true,
-                    sched.batchProjCacheBudgetBytes, readers, winSize);
+                    sched.batchProjCacheBudgetBytes, readers, winSize, &expectedFrameRecords);
 
                 projSlab.assign(
                     static_cast<std::size_t>(numAngles) * static_cast<std::size_t>(subRows) *

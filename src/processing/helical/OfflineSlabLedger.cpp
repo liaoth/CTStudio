@@ -10,6 +10,10 @@
 #include <QSaveFile>
 #include <QUuid>
 
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
 namespace ct::helical {
 namespace {
 
@@ -23,10 +27,82 @@ bool isValidSha256Hex(const QString &s) {
     return true;
 }
 
+void hashStr(QCryptographicHash &h, const QString &s) {
+    const QByteArray utf = s.toUtf8();
+    const std::uint32_t len = static_cast<std::uint32_t>(utf.size());
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
+    if (!utf.isEmpty()) h.addData(utf);
+}
+
+void hashI64(QCryptographicHash &h, qint64 v) {
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
+}
+
+void hashF32Bits(QCryptographicHash &h, float v) {
+    if (v == 0.0f) v = 0.0f;
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&bits), sizeof(bits)));
+}
+
+OfflineLedgerBindingContext extractLedgerBindingContextFromJson(const QJsonObject &root) {
+    OfflineLedgerBindingContext ctx;
+    ctx.jobSignature = root.value(QStringLiteral("jobSignature")).toString().trimmed().toLower();
+    ctx.projectionContentDigest = root.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
+    ctx.sliceWidth = root.value(QStringLiteral("sliceWidth")).toInt(-1);
+    ctx.sliceHeight = root.value(QStringLiteral("sliceHeight")).toInt(-1);
+    ctx.totalSlices = root.value(QStringLiteral("totalSlices")).toInt(-1);
+    ctx.bitDepth = root.value(QStringLiteral("bitDepth")).toInt(-1);
+    ctx.floatMin = static_cast<float>(root.value(QStringLiteral("floatMin")).toDouble(0.0));
+    ctx.floatMax = static_cast<float>(root.value(QStringLiteral("floatMax")).toDouble(0.0));
+    return ctx;
+}
+
 } // namespace
 
 QString generateOfflineRunGeneration() {
     return QUuid::createUuid().toString(QUuid::Id128);
+}
+
+QString computeOfflineLedgerSealSha256(const OfflineLedgerBindingContext &ctx,
+                                       const OfflineSlabLedger &ledger) {
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    hashStr(h, QStringLiteral("CTStudioOfflineLedgerSealV1"));
+    hashStr(h, ctx.jobSignature.trimmed().toLower());
+    hashStr(h, ctx.projectionContentDigest.trimmed().toLower());
+    hashStr(h, ledger.runGeneration.trimmed());
+    hashI64(h, ctx.sliceWidth);
+    hashI64(h, ctx.sliceHeight);
+    hashI64(h, ctx.totalSlices);
+    hashI64(h, ctx.bitDepth);
+    hashF32Bits(h, ctx.floatMin);
+    hashF32Bits(h, ctx.floatMax);
+    hashI64(h, static_cast<qint64>(ledger.committedSlices.size()));
+    for (const auto &kv : ledger.committedSlices) {
+        hashI64(h, kv.first);
+        hashI64(h, kv.second.byteSize);
+        hashStr(h, kv.second.sha256.trimmed().toLower());
+    }
+    return QString::fromLatin1(h.result().toHex());
+}
+
+bool verifyFileMatchesRecord(const QString &path,
+                             const CommittedSliceRecord &expectedRecord,
+                             QString *error) {
+    if (expectedRecord.byteSize <= 0 || !isValidSha256Hex(expectedRecord.sha256)) {
+        if (error) *error = QStringLiteral("Invalid expected input frame digest for %1").arg(path);
+        return false;
+    }
+    CommittedSliceRecord actual;
+    if (!computeSliceFileRecord(path, &actual, error)) return false;
+    if (actual.byteSize != expectedRecord.byteSize || actual.sha256 != expectedRecord.sha256) {
+        if (error) {
+            *error = QStringLiteral("Input projection changed during reconstruction: %1 (size %2 vs %3)")
+                         .arg(path).arg(actual.byteSize).arg(expectedRecord.byteSize);
+        }
+        return false;
+    }
+    return true;
 }
 
 bool computeSliceFileRecord(const QString &path,
@@ -93,6 +169,19 @@ bool parseOfflineSlabLedgerFromJson(const QJsonObject &root,
         }
         parsed.committedSlices[idx] = CommittedSliceRecord{sz, sha};
     }
+    const OfflineLedgerBindingContext ctx = extractLedgerBindingContextFromJson(root);
+    if (ctx.bitDepth == 16 && (!std::isfinite(ctx.floatMin) || !std::isfinite(ctx.floatMax) || ctx.floatMax <= ctx.floatMin)) {
+        if (error) *error = QStringLiteral("Metadata has invalid 16-bit mapping window [%1, %2]").arg(ctx.floatMin).arg(ctx.floatMax);
+        return false;
+    }
+    const QString savedSeal = root.value(QStringLiteral("ledgerSealSha256")).toString().trimmed().toLower();
+    const QString expectedSeal = computeOfflineLedgerSealSha256(ctx, parsed);
+    if (!isValidSha256Hex(savedSeal) || savedSeal != expectedSeal) {
+        if (error) {
+            *error = QStringLiteral("Metadata ledgerSealSha256 mismatch (mapping window, runGeneration, or committedSlices altered)");
+        }
+        return false;
+    }
     if (outLedger) *outLedger = std::move(parsed);
     return true;
 }
@@ -108,6 +197,8 @@ void writeOfflineSlabLedgerToJson(QJsonObject *root, const OfflineSlabLedger &le
         csObj.insert(QString::number(kv.first), entry);
     }
     root->insert(QStringLiteral("committedSlices"), csObj);
+    const OfflineLedgerBindingContext ctx = extractLedgerBindingContextFromJson(*root);
+    root->insert(QStringLiteral("ledgerSealSha256"), computeOfflineLedgerSealSha256(ctx, ledger));
 }
 
 bool writeMetadataJsonAtomic(const QString &metaPath,
