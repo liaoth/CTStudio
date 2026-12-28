@@ -333,7 +333,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     float fMin = exportOpts.floatMin;
     float fMax = exportOpts.floatMax;
     const bool hasCommittedMeta = hasMatchingMeta && !ledger.committedSlices.empty() && (savedMax > savedMin);
-    const bool verifiedAutoMeta = hasCommittedMeta && ledger.autoWindowVerificationVersion >= 1;
+    const bool verifiedAutoMeta = hasCommittedMeta && ledger.autoWindowVerificationVersion >= helical::kVerifiedAutoWindowVersion;
     if (exportOpts.bitDepth == OutputBitDepth::UInt16) {
         if (hasCommittedMeta && (!exportOpts.autoEstimateWindow || verifiedAutoMeta)) {
             fMin = savedMin;
@@ -379,7 +379,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                 fMin = estMin;
                 fMax = estMax;
             }
-            ledger.autoWindowVerificationVersion = 1;
+            ledger.autoWindowVerificationVersion = helical::kVerifiedAutoWindowVersion;
         }
     }
     out.usedFloatMin = fMin;
@@ -395,7 +395,9 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
         if (!hasMatchingMeta || !exportOpts.skipExistingSlabs || ledger.committedSlices.empty()) {
             ledger.runGeneration = helical::generateOfflineRunGeneration();
             ledger.autoWindowVerificationVersion =
-                (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) ? 1 : 0;
+                (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow)
+                    ? helical::kVerifiedAutoWindowVersion
+                    : 0;
             ledger.committedSlices.clear();
             QJsonObject initRoot = baseMetaRoot;
             helical::writeOfflineSlabLedgerToJson(&initRoot, ledger);

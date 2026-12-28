@@ -1299,9 +1299,9 @@ TEST(CtReconTest, OfflineMidRunInputOverwriteAndAutoWindowTamperGuards) {
         EXPECT_EQ(readAll(slicePath(legDir, 0)), s0Before);
 
         if (legacyWritten == 2) {
-            // Attempting to forge autoWindowVerificationVersion=1 onto a V1-sealed metadata MUST fail seal check!
+            // Attempting to forge autoWindowVerificationVersion onto a V1-sealed metadata MUST fail seal check!
             QJsonObject forged = QJsonDocument::fromJson(metaBefore).object();
-            forged.insert(QStringLiteral("autoWindowVerificationVersion"), 1);
+            forged.insert(QStringLiteral("autoWindowVerificationVersion"), ct::helical::kVerifiedAutoWindowVersion);
             ASSERT_TRUE(ct::helical::writeMetadataJsonAtomic(mp, forged));
             const auto resForge = be.reconstructVolumeBatch(
                 infoARestored2, geom, smallRoi, cache.darkPixels, cache.airPixels, expLeg, HardwareProfile::CpuOnly, ov);
@@ -1364,6 +1364,109 @@ TEST(CtReconTest, OfflineMidRunInputOverwriteAndAutoWindowTamperGuards) {
         EXPECT_EQ(resFix.slicesWritten, 2);
         for (int z = 0; z < 4; ++z) {
             EXPECT_EQ(readAll(slicePath(fixDir, z)), refA[static_cast<std::size_t>(z)]) << "slice=" << z;
+        }
+    }
+
+    // 6) Narrow-window (~1e-4 span) regression: scaled projections (fpA * 0.0013f, true floatMax ~0.000107 vs wrong 0.0001)
+    //    Both v0 (legacy f5549a46) and v1 (prior cafd3f4f loose-tolerance upgrade) dirs with 2 or 4 slices MUST REJECT
+    //    without upgrading or altering files; normal narrow-window v0/v1 controls resume with 0 pixel diff!
+    {
+        std::vector<float> projNarrow = fpA.projections;
+        for (float &v : projNarrow) v *= 0.0013f;
+        const QString narrowProjDir = tmp.filePath(QStringLiteral("proj_narrow"));
+        ASSERT_TRUE(writeSyntheticRvctDataset(narrowProjDir, ph.geom, projNarrow, 40000.0f));
+        const ReconDatasetInfo infoNarrow = scanReconDataset(narrowProjDir);
+        ASSERT_TRUE(infoNarrow.valid);
+
+        const QString outNarrowRef = tmp.filePath(QStringLiteral("out_narrow_ref"));
+        ReconExportOptions expNarrow = expAuto;
+        expNarrow.outputDir = outNarrowRef;
+        const auto resNarrowRef = be.reconstructVolumeBatch(
+            infoNarrow, geom, smallRoi, cache.darkPixels, cache.airPixels, expNarrow, HardwareProfile::CpuOnly, ov);
+        ASSERT_TRUE(resNarrowRef.ok) << resNarrowRef.errorText.toStdString();
+        const float narrowFMax = resNarrowRef.usedFloatMax;
+        ASSERT_GT(narrowFMax, 0.000101f);
+        ASSERT_LT(narrowFMax, 0.00015f);
+        std::vector<QByteArray> narrowRef(4);
+        for (int z = 0; z < 4; ++z) narrowRef[static_cast<std::size_t>(z)] = readAll(slicePath(outNarrowRef, z));
+        const QJsonObject origNarrowObj =
+            QJsonDocument::fromJson(readAll(QDir(outNarrowRef).filePath(QStringLiteral("recon_metadata.json")))).object();
+
+        for (int priorVer : {0, 1}) {
+            for (int writtenSlices : {2, 4}) {
+                const QString d = tmp.filePath(QStringLiteral("out_narrow_poison_v%1_%2").arg(priorVer).arg(writtenSlices));
+                ASSERT_TRUE(QDir().mkpath(d));
+                ReconExportOptions expW = expBase;
+                expW.outputDir = d;
+                expW.autoEstimateWindow = false;
+                expW.floatMin = 0.0f;
+                expW.floatMax = 0.0001f; // ~6.9e-6 below narrowFMax (~6.5% error, previously slipped under 1e-5f!)
+                expW.skipExistingSlabs = false;
+                std::atomic<bool> cFlag{false};
+                const auto rw = be.reconstructVolumeBatch(
+                    infoNarrow, geom, smallRoi, cache.darkPixels, cache.airPixels, expW, HardwareProfile::CpuOnly, ov,
+                    &cFlag, [&](const ReconProgress &pr) {
+                        if (writtenSlices == 2 && pr.completedSlabs >= 1) cFlag.store(true);
+                    });
+                ASSERT_EQ(rw.slicesWritten, writtenSlices);
+
+                QJsonObject legObj = origNarrowObj;
+                legObj.insert(QStringLiteral("floatMin"), 0.0);
+                legObj.insert(QStringLiteral("floatMax"), 0.0001);
+                ct::helical::OfflineSlabLedger leg;
+                leg.runGeneration = ct::helical::generateOfflineRunGeneration();
+                leg.autoWindowVerificationVersion = priorVer;
+                for (int z = 0; z < writtenSlices; ++z) {
+                    ct::helical::CommittedSliceRecord rec;
+                    ASSERT_TRUE(ct::helical::computeSliceFileRecord(slicePath(d, z), &rec));
+                    leg.committedSlices[z] = rec;
+                }
+                ct::helical::writeOfflineSlabLedgerToJson(&legObj, leg);
+                const QString mp = QDir(d).filePath(QStringLiteral("recon_metadata.json"));
+                ASSERT_TRUE(ct::helical::writeMetadataJsonAtomic(mp, legObj));
+                const QByteArray metaBefore = readAll(mp);
+                const QByteArray s0Before = readAll(slicePath(d, 0));
+
+                ReconExportOptions expTry = expNarrow;
+                expTry.outputDir = d;
+                const auto resRej = be.reconstructVolumeBatch(
+                    infoNarrow, geom, smallRoi, cache.darkPixels, cache.airPixels, expTry, HardwareProfile::CpuOnly, ov);
+                EXPECT_FALSE(resRej.ok) << "priorVer=" << priorVer << " written=" << writtenSlices;
+                EXPECT_TRUE(resRej.errorText.contains(QStringLiteral("Resume rejected")));
+                EXPECT_EQ(readAll(mp), metaBefore);
+                EXPECT_EQ(readAll(slicePath(d, 0)), s0Before);
+            }
+
+            // Normal narrow-window control (true narrowFMax, 2 slices written under v0 or v1) -> resumes with 0 diff!
+            const QString ctrlD = tmp.filePath(QStringLiteral("out_narrow_ctrl_v%1").arg(priorVer));
+            ASSERT_TRUE(QDir().mkpath(ctrlD));
+            for (int z = 0; z < 2; ++z) {
+                QFile f(slicePath(ctrlD, z));
+                ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                ASSERT_EQ(f.write(narrowRef[static_cast<std::size_t>(z)]), narrowRef[static_cast<std::size_t>(z)].size());
+            }
+            QJsonObject ctrlObj = origNarrowObj;
+            ct::helical::OfflineSlabLedger ctrlLeg;
+            ctrlLeg.runGeneration = ct::helical::generateOfflineRunGeneration();
+            ctrlLeg.autoWindowVerificationVersion = priorVer;
+            for (int z = 0; z < 2; ++z) {
+                ct::helical::CommittedSliceRecord rec;
+                ASSERT_TRUE(ct::helical::computeSliceFileRecord(slicePath(ctrlD, z), &rec));
+                ctrlLeg.committedSlices[z] = rec;
+            }
+            ct::helical::writeOfflineSlabLedgerToJson(&ctrlObj, ctrlLeg);
+            ASSERT_TRUE(ct::helical::writeMetadataJsonAtomic(
+                QDir(ctrlD).filePath(QStringLiteral("recon_metadata.json")), ctrlObj));
+            ReconExportOptions expCtrlN = expNarrow;
+            expCtrlN.outputDir = ctrlD;
+            const auto resCtrlN = be.reconstructVolumeBatch(
+                infoNarrow, geom, smallRoi, cache.darkPixels, cache.airPixels, expCtrlN, HardwareProfile::CpuOnly, ov);
+            ASSERT_TRUE(resCtrlN.ok) << "priorVer=" << priorVer << ": " << resCtrlN.errorText.toStdString();
+            EXPECT_EQ(resCtrlN.slicesSkipped, 2);
+            EXPECT_EQ(resCtrlN.slicesWritten, 2);
+            for (int z = 0; z < 4; ++z) {
+                EXPECT_EQ(readAll(slicePath(ctrlD, z)), narrowRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+            }
         }
     }
 }

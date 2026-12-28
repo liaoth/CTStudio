@@ -20,9 +20,13 @@ struct CommittedSliceRecord {
     QString sha256;
 };
 
+// Version 2 binds verified U16 auto-window estimation with tight relative span tolerance (no 1e-5f floor),
+// ensuring both v0 (legacy) and v1 (prior loose-tolerance upgrade) dirs are strictly re-verified.
+inline constexpr int kVerifiedAutoWindowVersion = 2;
+
 struct OfflineSlabLedger {
     QString runGeneration;
-    int autoWindowVerificationVersion = 0; // >= 1 when U16 auto-window was computed from verified inputs
+    int autoWindowVerificationVersion = 0; // >= kVerifiedAutoWindowVersion when verified with tight U16 tolerance
     std::map<int, CommittedSliceRecord> committedSlices;
 };
 

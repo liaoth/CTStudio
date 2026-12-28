@@ -1072,6 +1072,121 @@ TEST(HelicalReconTest, OfflineMidRunInputOverwriteAndAutoWindowTamperGuards) {
             EXPECT_EQ(readAll(slicePath(fixDir, z)), refA[static_cast<std::size_t>(z)]) << "slice=" << z;
         }
     }
+
+    // 6) Narrow-window (~1e-4 span) Helical regression: scale every frame pixel p -> air * pow(p / air, 0.000426f)
+    //    (true floatMax ~0.0001057 vs wrong 0.0001). Both v0 and v1 poisoned 2/4-slice dirs MUST REJECT
+    //    without altering files; normal narrow-window v0/v1 controls resume with 0 pixel diff!
+    {
+        const QString narrowDir = tmp.filePath(QStringLiteral("raw_hel_narrow"));
+        ASSERT_TRUE(QDir().mkpath(narrowDir));
+        const DatasetScanInfo infoNarrow =
+            createSyntheticRawHelicalDataset(QDir(narrowDir), 48, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+        ASSERT_TRUE(infoNarrow.valid);
+        for (const QString &fp : infoNarrow.framePaths) {
+            QFile f(fp);
+            ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+            QByteArray raw = f.readAll();
+            f.close();
+            ASSERT_EQ(raw.size(), static_cast<qint64>(48 * 32 * sizeof(float)));
+            auto *px = reinterpret_cast<float *>(raw.data());
+            for (int i = 0; i < 48 * 32; ++i) {
+                px[i] = 20000.0f * std::pow(std::max(1.0f, px[i]) / 20000.0f, 0.000426f);
+            }
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            ASSERT_EQ(f.write(raw), raw.size());
+            f.close();
+        }
+
+        const QString outNarrowRef = tmp.filePath(QStringLiteral("out_hel_narrow_ref"));
+        HelicalExportOptions expNarrow = expAuto;
+        expNarrow.outputDir = outNarrowRef;
+        const auto resNarrowRef =
+            reconstructVolumeBatch(infoNarrow, params, roi, air, expNarrow, HardwareProfile::CpuOnly, ov);
+        ASSERT_TRUE(resNarrowRef.ok) << resNarrowRef.errorText.toStdString();
+        const float narrowFMax = resNarrowRef.usedFloatMax;
+        ASSERT_GT(narrowFMax, 0.000101f);
+        ASSERT_LT(narrowFMax, 0.00015f);
+        std::vector<QByteArray> narrowRef(4);
+        for (int z = 0; z < 4; ++z) narrowRef[static_cast<std::size_t>(z)] = readAll(slicePath(outNarrowRef, z));
+        const QJsonObject origNarrowObj =
+            QJsonDocument::fromJson(readAll(QDir(outNarrowRef).filePath(QStringLiteral("recon_metadata.json")))).object();
+
+        for (int priorVer : {0, 1}) {
+            for (int writtenSlices : {2, 4}) {
+                const QString d = tmp.filePath(QStringLiteral("out_hel_narrow_poison_v%1_%2").arg(priorVer).arg(writtenSlices));
+                ASSERT_TRUE(QDir().mkpath(d));
+                HelicalExportOptions expW = expBase;
+                expW.outputDir = d;
+                expW.autoEstimateWindow = false;
+                expW.floatMin = 0.0f;
+                expW.floatMax = 0.0001f;
+                expW.skipExistingSlabs = false;
+                std::atomic<bool> cFlag{false};
+                const auto rw = reconstructVolumeBatch(
+                    infoNarrow, params, roi, air, expW, HardwareProfile::CpuOnly, ov, &cFlag,
+                    [&](const ReconProgress &pr) {
+                        if (writtenSlices == 2 && pr.completedSlabs >= 1) cFlag.store(true);
+                    });
+                ASSERT_EQ(rw.slicesWritten, writtenSlices);
+
+                QJsonObject legObj = origNarrowObj;
+                legObj.insert(QStringLiteral("floatMin"), 0.0);
+                legObj.insert(QStringLiteral("floatMax"), 0.0001);
+                OfflineSlabLedger leg;
+                leg.runGeneration = generateOfflineRunGeneration();
+                leg.autoWindowVerificationVersion = priorVer;
+                for (int z = 0; z < writtenSlices; ++z) {
+                    CommittedSliceRecord rec;
+                    ASSERT_TRUE(computeSliceFileRecord(slicePath(d, z), &rec));
+                    leg.committedSlices[z] = rec;
+                }
+                writeOfflineSlabLedgerToJson(&legObj, leg);
+                const QString mp = QDir(d).filePath(QStringLiteral("recon_metadata.json"));
+                ASSERT_TRUE(writeMetadataJsonAtomic(mp, legObj));
+                const QByteArray metaBefore = readAll(mp);
+                const QByteArray s0Before = readAll(slicePath(d, 0));
+
+                HelicalExportOptions expTry = expNarrow;
+                expTry.outputDir = d;
+                const auto resRej =
+                    reconstructVolumeBatch(infoNarrow, params, roi, air, expTry, HardwareProfile::CpuOnly, ov);
+                EXPECT_FALSE(resRej.ok) << "priorVer=" << priorVer << " written=" << writtenSlices;
+                EXPECT_TRUE(resRej.errorText.contains(QStringLiteral("Resume rejected")));
+                EXPECT_EQ(readAll(mp), metaBefore);
+                EXPECT_EQ(readAll(slicePath(d, 0)), s0Before);
+            }
+
+            // Normal narrow-window control (true narrowFMax, 2 slices under v0 or v1) -> resumes with 0 diff!
+            const QString ctrlD = tmp.filePath(QStringLiteral("out_hel_narrow_ctrl_v%1").arg(priorVer));
+            ASSERT_TRUE(QDir().mkpath(ctrlD));
+            for (int z = 0; z < 2; ++z) {
+                QFile f(slicePath(ctrlD, z));
+                ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                ASSERT_EQ(f.write(narrowRef[static_cast<std::size_t>(z)]), narrowRef[static_cast<std::size_t>(z)].size());
+            }
+            QJsonObject ctrlObj = origNarrowObj;
+            OfflineSlabLedger ctrlLeg;
+            ctrlLeg.runGeneration = generateOfflineRunGeneration();
+            ctrlLeg.autoWindowVerificationVersion = priorVer;
+            for (int z = 0; z < 2; ++z) {
+                CommittedSliceRecord rec;
+                ASSERT_TRUE(computeSliceFileRecord(slicePath(ctrlD, z), &rec));
+                ctrlLeg.committedSlices[z] = rec;
+            }
+            writeOfflineSlabLedgerToJson(&ctrlObj, ctrlLeg);
+            ASSERT_TRUE(writeMetadataJsonAtomic(QDir(ctrlD).filePath(QStringLiteral("recon_metadata.json")), ctrlObj));
+            HelicalExportOptions expCtrlN = expNarrow;
+            expCtrlN.outputDir = ctrlD;
+            const auto resCtrlN =
+                reconstructVolumeBatch(infoNarrow, params, roi, air, expCtrlN, HardwareProfile::CpuOnly, ov);
+            ASSERT_TRUE(resCtrlN.ok) << "priorVer=" << priorVer << ": " << resCtrlN.errorText.toStdString();
+            EXPECT_EQ(resCtrlN.slicesSkipped, 2);
+            EXPECT_EQ(resCtrlN.slicesWritten, 2);
+            for (int z = 0; z < 4; ++z) {
+                EXPECT_EQ(readAll(slicePath(ctrlD, z)), narrowRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+            }
+        }
+    }
 }
 
 TEST(HelicalReconTest, AsyncDoubleBufferedWriteLifetimeAcrossSlabs) {

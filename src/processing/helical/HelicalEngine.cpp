@@ -325,7 +325,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     float fMax = exportOpts.floatMax;
     const bool hasCommittedMeta = hasMatchingResumeMeta && !ledger.committedSlices.empty() && (savedResumeFMax > savedResumeFMin);
     if (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) {
-        if (hasCommittedMeta && ledger.autoWindowVerificationVersion >= 1) {
+        if (hasCommittedMeta && ledger.autoWindowVerificationVersion >= kVerifiedAutoWindowVersion) {
             fMin = savedResumeFMin; fMax = savedResumeFMax;
         } else {
             const double zLo = roi.zMinMm + 0.5 * params.voxelSizeMm, zHi = std::max(zLo, roi.zMaxMm - 0.5 * params.voxelSizeMm);
@@ -368,7 +368,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
                 }
                 fMin = savedResumeFMin; fMax = savedResumeFMax;
             } else { fMin = estMin; fMax = estMax; }
-            ledger.autoWindowVerificationVersion = 1;
+            ledger.autoWindowVerificationVersion = kVerifiedAutoWindowVersion;
         }
     }
     res.usedFloatMin = fMin;
@@ -387,7 +387,8 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
                                                     totalSlices, verifiedContentDigest, verifiedJobSig);
         if (!hasMatchingResumeMeta || !exportOpts.skipExistingSlabs || ledger.committedSlices.empty()) {
             ledger.runGeneration = generateOfflineRunGeneration(); ledger.committedSlices.clear();
-            ledger.autoWindowVerificationVersion = (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) ? 1 : 0;
+            ledger.autoWindowVerificationVersion =
+                (exportOpts.bitDepth == OutputBitDepth::UInt16 && exportOpts.autoEstimateWindow) ? kVerifiedAutoWindowVersion : 0;
             QJsonObject initRoot = baseMetaRoot; writeOfflineSlabLedgerToJson(&initRoot, ledger);
             if (!writeMetadataJsonAtomic(res.metadataJsonPath, initRoot, &res.errorText)) return res;
         }
