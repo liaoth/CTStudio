@@ -9,8 +9,12 @@
 #include "ui/dialogs/DeviceCenterHelpers.h"
 #include "ui/theme/IconManager.h"
 
+#include <QApplication>
+#include <QBoxLayout>
 #include <QCloseEvent>
 #include <QHBoxLayout>
+#include <QMessageBox>
+#include <QResizeEvent>
 #include <QSplitter>
 #include <QVBoxLayout>
 
@@ -48,12 +52,10 @@ QString formatHardwareSummary(const helical::HardwareCaps &caps) {
 
 } // namespace
 
-HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QDialog(parent) {
+HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("HelicalReconStudio"));
     setWindowTitle(ct::i18n::tr("CT Reconstruction Studio (CBCT / Helical)"));
-    setWindowFlags(windowFlags() | Qt::WindowMinMaxButtonsHint);
-    resize(1400, 860);
-    setMinimumSize(960, 620);
+    setMinimumSize(360, 360);
 
     hwCaps_ = recon::probeUnifiedHardwareCaps();
 
@@ -74,30 +76,30 @@ HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QDialog(pa
     buildParameterTabs();
     buildWorkspaceAndFooter();
 
-    // Free horizontal splitter (NO max width lock on left paramTabs_!)
-    auto *hSplitter = new QSplitter(Qt::Horizontal, this);
-    hSplitter->setObjectName(QStringLiteral("HelicalMainSplitter"));
-    hSplitter->setChildrenCollapsible(false);
-    hSplitter->setHandleWidth(6);
-    hSplitter->addWidget(paramTabs_);
+    // Free splitter (auto-switches Horizontal <-> Vertical when docked in a narrow split pane)
+    mainSplitter_ = new QSplitter(Qt::Horizontal, this);
+    mainSplitter_->setObjectName(QStringLiteral("HelicalMainSplitter"));
+    mainSplitter_->setChildrenCollapsible(false);
+    mainSplitter_->setHandleWidth(6);
+    mainSplitter_->addWidget(paramTabs_);
 
     // Free vertical splitter on right between preview viewports and collapsible COR strip
-    auto *vSplitter = new QSplitter(Qt::Vertical, hSplitter);
-    vSplitter->setObjectName(QStringLiteral("HelicalRightSplitter"));
-    vSplitter->setChildrenCollapsible(false);
-    vSplitter->setHandleWidth(6);
-    vSplitter->addWidget(viewTabs_);
-    vSplitter->addWidget(corStripPanel_);
-    vSplitter->setStretchFactor(0, 4);
-    vSplitter->setStretchFactor(1, 1);
-    vSplitter->setSizes({560, 175});
+    rightSplitter_ = new QSplitter(Qt::Vertical, mainSplitter_);
+    rightSplitter_->setObjectName(QStringLiteral("HelicalRightSplitter"));
+    rightSplitter_->setChildrenCollapsible(false);
+    rightSplitter_->setHandleWidth(6);
+    rightSplitter_->addWidget(viewTabs_);
+    rightSplitter_->addWidget(corStripPanel_);
+    rightSplitter_->setStretchFactor(0, 4);
+    rightSplitter_->setStretchFactor(1, 1);
+    rightSplitter_->setSizes({560, 175});
 
-    hSplitter->addWidget(vSplitter);
-    hSplitter->setStretchFactor(0, 0);
-    hSplitter->setStretchFactor(1, 1);
-    hSplitter->setSizes({490, 890});
+    mainSplitter_->addWidget(rightSplitter_);
+    mainSplitter_->setStretchFactor(0, 0);
+    mainSplitter_->setStretchFactor(1, 1);
+    mainSplitter_->setSizes({470, 910});
 
-    root->addWidget(hSplitter, 1);
+    root->addWidget(mainSplitter_, 1);
     root->addWidget(ui::createDividerLine(this));
 
     auto *progRow = new QHBoxLayout;
@@ -105,23 +107,38 @@ HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QDialog(pa
     progressBar_->setRange(0, 100);
     progressBar_->setValue(0);
     progressBar_->setTextVisible(true);
-    progressBar_->setMinimumWidth(200);
-    progressBar_->setMaximumWidth(340);
+    progressBar_->setMinimumWidth(110);
+    progressBar_->setMaximumWidth(320);
     telemetryLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     progRow->addWidget(progressBar_);
     progRow->addWidget(telemetryLabel_, 1);
     root->addLayout(progRow);
 
-    auto *btnRow = new QHBoxLayout;
-    btnRow->setSpacing(6);
-    btnRow->addWidget(loadBtn_);
-    btnRow->addWidget(autoCorBtn_);
-    btnRow->addWidget(previewBtn_);
-    btnRow->addWidget(openMainBtn_);
-    btnRow->addStretch(1);
-    btnRow->addWidget(exportBtn_);
-    btnRow->addWidget(stopBtn_);
-    root->addLayout(btnRow);
+    // Responsive 2-group footer: 1 horizontal row when wide, 2 crisp rows in narrow split panes so Stop never clips
+    auto *primaryBtnGroup = new QWidget(this);
+    auto *primaryRow = new QHBoxLayout(primaryBtnGroup);
+    primaryRow->setContentsMargins(0, 0, 0, 0);
+    primaryRow->setSpacing(6);
+    primaryRow->addWidget(loadBtn_);
+    primaryRow->addWidget(autoCorBtn_);
+    primaryRow->addWidget(previewBtn_);
+    primaryRow->addWidget(openMainBtn_);
+    primaryRow->addStretch(1);
+
+    auto *exportBtnGroup = new QWidget(this);
+    auto *exportRow = new QHBoxLayout(exportBtnGroup);
+    exportRow->setContentsMargins(0, 0, 0, 0);
+    exportRow->setSpacing(6);
+    exportRow->addStretch(1);
+    exportRow->addWidget(exportBtn_);
+    exportRow->addWidget(stopBtn_);
+
+    footerButtonsLayout_ = new QBoxLayout(QBoxLayout::LeftToRight);
+    footerButtonsLayout_->setContentsMargins(0, 0, 0, 0);
+    footerButtonsLayout_->setSpacing(6);
+    footerButtonsLayout_->addWidget(primaryBtnGroup, 1);
+    footerButtonsLayout_->addWidget(exportBtnGroup, 0);
+    root->addLayout(footerButtonsLayout_);
 
     hwDetectedLabel_->setText(formatHardwareSummary(hwCaps_));
     updateModalityControlStates();
@@ -142,7 +159,7 @@ HelicalReconStudioDialog::~HelicalReconStudioDialog() {
 void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     viewTabs_ = new QTabWidget(this);
     viewTabs_->setObjectName(QStringLiteral("HelicalViewTabs"));
-    viewTabs_->setMinimumHeight(240);
+    viewTabs_->setMinimumHeight(180);
 
     // View Tab 0: VG-style side-by-side 4-angle dual-overlay ROI canvases (0°+180° Y-Z and 90°+270° X-Z)
     auto *scoutPage = new QWidget(viewTabs_);
@@ -156,6 +173,11 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     modeLbl->setObjectName(QStringLiteral("PanelField"));
     scoutOverlayCombo_ = new QComboBox(scoutPage);
     scoutOverlayCombo_->setObjectName(QStringLiteral("HelicalScoutOverlayCombo"));
+    scoutOverlayCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    scoutOverlayCombo_->setMinimumContentsLength(14);
+    scoutOverlayCombo_->setMinimumWidth(140);
+    scoutOverlayCombo_->setMaximumWidth(330);
+    scoutOverlayCombo_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     scoutOverlayCombo_->addItem(ct::i18n::tr("Max Envelope (0°+180° / 90°+270° Recommended)"),
                                 static_cast<int>(OrthogonalRoiCanvas::OverlayMode::MaxEnvelope));
     scoutOverlayCombo_->addItem(ct::i18n::tr("Dual Color (Cyan 0°/90° + Amber 180°/270°)"),
@@ -186,18 +208,18 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
         applyRoiToUi(roi);
     });
 
-    auto *scoutHint = new QLabel(
+    scoutHintLabel_ = new QLabel(
         ct::i18n::tr("Blue=PI-valid Z · Frame outer silhouette"),
         scoutPage);
-    scoutHint->setObjectName(QStringLiteral("PanelNote"));
-    scoutHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    scoutHint->setToolTip(
+    scoutHintLabel_->setObjectName(QStringLiteral("PanelNote"));
+    scoutHintLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    scoutHintLabel_->setToolTip(
         ct::i18n::tr("Frame outer silhouette of 0°+180° & 90°+270° overlays to prevent cone-beam clipping. Blue lines = PI-valid Z; amber line = Preview Z."));
 
     scoutBar->addWidget(modeLbl);
     scoutBar->addWidget(scoutOverlayCombo_);
     scoutBar->addWidget(expandRoiBtn);
-    scoutBar->addWidget(scoutHint, 1);
+    scoutBar->addWidget(scoutHintLabel_, 1);
     scoutCol->addLayout(scoutBar);
 
     auto *scoutRow = new QHBoxLayout;
@@ -269,7 +291,7 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     sliceCol->addLayout(sliceBar);
 
     sliceCanvas_ = new ImageCanvas(slicePage);
-    sliceCanvas_->setMinimumSize(280, 220);
+    sliceCanvas_->setMinimumSize(180, 140);
     sliceCol->addWidget(sliceCanvas_, 1);
     viewTabs_->addTab(slicePage, ct::i18n::tr("Single-Slice Preview"));
 
@@ -289,11 +311,11 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     auto *corHeaderRow = new QHBoxLayout;
     corHeaderRow->setContentsMargins(2, 0, 2, 0);
     corHeaderRow->setSpacing(8);
-    auto *corStripHeader = new QLabel(
-        ct::i18n::tr("COR Candidate Visual Strip (click any tile or press Left/Right to zoom-compare in preview above)"),
-        corStripPanel_);
+    auto *corStripHeader = new QLabel(ct::i18n::tr("COR Candidate Visual Strip"), corStripPanel_);
     corStripHeader->setObjectName(QStringLiteral("PanelSubtitle"));
     corStripHeader->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    corStripHeader->setToolTip(
+        ct::i18n::tr("COR Candidate Visual Strip (click any tile or press Left/Right to zoom-compare in preview above)"));
 
     toggleCorStripBtn_ = new QPushButton(ct::i18n::tr("Collapse COR Strip"), corStripPanel_);
     toggleCorStripBtn_->setAutoDefault(false);
@@ -414,35 +436,109 @@ void HelicalReconStudioDialog::updateSliceOverlayRoi() {
     // Orthogonal canvases enforce physical X/Y/Z bounds; single-slice preview reconstructs exact ROI.
 }
 
-void HelicalReconStudioDialog::closeEvent(QCloseEvent *event) {
-    if (!ui::device_center::confirmCloseWhileBusy(
-            this, busy_,
-            ct::i18n::tr("Reconstruction Running"),
-            ct::i18n::tr("A CT reconstruction task is currently running. Stop and close the studio?"),
-            event)) {
-        return;
-    }
+void HelicalReconStudioDialog::stopAndCleanup() {
     if (cancelFlag_) cancelFlag_->store(true);
     if (hooks_.finishTask && activeShellTaskId_ > 0) {
         hooks_.finishTask(activeShellTaskId_);
         activeShellTaskId_ = 0;
     }
     helical::clearHelicalProjectionCache();
-    QDialog::closeEvent(event);
+}
+
+void HelicalReconStudioDialog::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    applyResponsiveLayout(width());
+}
+
+void HelicalReconStudioDialog::applyResponsiveLayout(int currentWidth) {
+    const bool compact = (currentWidth > 0 && currentWidth < 920);
+    if (compact == compactLayout_) return;
+    compactLayout_ = compact;
+    if (mainSplitter_) {
+        mainSplitter_->setOrientation(compact ? Qt::Vertical : Qt::Horizontal);
+        if (compact) {
+            const int h = std::max(360, height() - 180);
+            mainSplitter_->setSizes({std::max(210, h * 44 / 100), std::max(220, h * 56 / 100)});
+        } else {
+            mainSplitter_->setSizes({470, std::max(450, currentWidth - 490)});
+        }
+    }
+    if (footerButtonsLayout_) {
+        footerButtonsLayout_->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    }
+    if (scoutHintLabel_) {
+        scoutHintLabel_->setVisible(!compact);
+    }
+    if (modalityNoticeLabel_) {
+        modalityNoticeLabel_->setVisible(!compact);
+    }
+}
+
+void HelicalReconStudioDialog::closeEvent(QCloseEvent *event) {
+    if (busy_ && !confirmCloseHelicalReconStudio(this, this)) {
+        if (event) event->ignore();
+        return;
+    }
+    stopAndCleanup();
+    QWidget::closeEvent(event);
 }
 
 } // namespace ct::detail
 
 namespace ct {
 
-QDialog *findHelicalReconStudio(QWidget *parent) {
-    return parent ? parent->findChild<QDialog *>(QStringLiteral("HelicalReconStudio")) : nullptr;
+QWidget *createHelicalReconStudioWidget(QWidget *parent, BatchTaskHooks hooks) {
+    auto *studio = new detail::HelicalReconStudioDialog(parent);
+    if (hooks.beginTask || hooks.openInMainWindow) {
+        studio->setTaskHooks(std::move(hooks));
+    }
+    return studio;
+}
+
+QWidget *findHelicalReconStudio(QWidget *parent) {
+    if (parent) {
+        if (auto *found = parent->findChild<QWidget *>(QStringLiteral("HelicalReconStudio"))) {
+            return found;
+        }
+    }
+    for (QWidget *top : QApplication::topLevelWidgets()) {
+        if (!top) continue;
+        if (top->objectName() == QStringLiteral("HelicalReconStudio")) return top;
+        if (auto *found = top->findChild<QWidget *>(QStringLiteral("HelicalReconStudio"))) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+bool isHelicalReconStudioBusy(const QWidget *studioWidget) {
+    const auto *studio = dynamic_cast<const detail::HelicalReconStudioDialog *>(studioWidget);
+    return studio && studio->isBusy();
+}
+
+bool confirmCloseHelicalReconStudio(QWidget *studioWidget, QWidget *dialogParent) {
+    auto *studio = dynamic_cast<detail::HelicalReconStudioDialog *>(studioWidget);
+    if (!studio || !studio->isBusy()) return true;
+    const auto btn = QMessageBox::question(
+        dialogParent ? dialogParent : studio,
+        ct::i18n::tr("Reconstruction Running"),
+        ct::i18n::tr("A CT reconstruction task is currently running. Stop and close the studio?"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    return btn == QMessageBox::Yes;
+}
+
+void stopHelicalReconStudioActiveWork(QWidget *studioWidget) {
+    if (auto *studio = dynamic_cast<detail::HelicalReconStudioDialog *>(studioWidget)) {
+        studio->stopAndCleanup();
+    }
 }
 
 void showHelicalReconStudio(QWidget *parent, BatchTaskHooks hooks) {
     auto *studio = dynamic_cast<detail::HelicalReconStudioDialog *>(findHelicalReconStudio(parent));
     if (!studio) {
         studio = new detail::HelicalReconStudioDialog(parent);
+        studio->setWindowFlags(Qt::Window | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint);
+        studio->resize(1400, 860);
         if (!parent) studio->setAttribute(Qt::WA_DeleteOnClose, true);
     }
     if (hooks.beginTask || hooks.openInMainWindow) {

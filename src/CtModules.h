@@ -75,6 +75,7 @@ public:
     void openFftFilterDialog();
     void openPresetRecipeDialog();
     void openMultiImageStudioDialog(int tabIndex = 0);
+    void openReconStudio();
     QString openInMemoryResultImage(const QImage &image, const QString &title,
                                     const QString &meta = QString());
     ImageWindow *createFrozenSnapshotFromLive(ImageWindow *liveWindow);
@@ -120,6 +121,7 @@ private:
     void saveWorkingImageWithStatus(ImageWindow *image);
     void closeOtherImages(const QString &keepId);
     void buildImageRibbon(workbench::WorkbenchContext &context);
+    void registerReconStudioAndWorkspaceExtras(workbench::WorkbenchContext &context);
     void runDocumentCloseGuard(const workbench::DocumentCloseRequest &request,
                                std::function<void(bool proceed)> finish);
     void setActiveToolMode(ImageCanvas::ToolMode mode);
@@ -158,6 +160,7 @@ private:
     QPointer<QAction> advRedoAction_;
     QPointer<QAction> measureUndoAction_;
     QPointer<QAction> measureRedoAction_;
+    QPointer<QAction> ribbonCollapseAction_;
     QPointer<QAction> compareRawAction_;
     QPointer<QAction> advCompareRawAction_;
     QHash<int, QPointer<QAction>> toolActions_;

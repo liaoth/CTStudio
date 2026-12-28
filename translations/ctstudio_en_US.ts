@@ -1528,6 +1528,14 @@ Unable to preview</translation>
         <translation>Restore Defaults</translation>
     </message>
     <message>
+        <source>Collapse Ribbon</source>
+        <translation>Collapse Ribbon</translation>
+    </message>
+    <message>
+        <source>Collapse or expand the Ribbon command bar (Ctrl+F1)</source>
+        <translation>Collapse or expand the Ribbon command bar (Ctrl+F1)</translation>
+    </message>
+    <message>
         <source>Restore Layout</source>
         <translation>Restore Layout</translation>
     </message>
@@ -5524,6 +5532,7 @@ Verification evidence: %5</translation></message>
     <message><source>Inspecting COR = %1 px (zoom/pan preserved across tiles; click 'Preview Slice' for 1x full res)</source><translation>Inspecting COR = %1 px (zoom/pan preserved across tiles; click 'Preview Slice' for 1x full res)</translation></message>
     <message><source>COR calibrated: %1 · Click tiles below to zoom-compare edges</source><translation>COR calibrated: %1 · Click tiles below to zoom-compare edges</translation></message>
     <message><source>COR Candidate</source><translation>COR Candidate</translation></message>
+    <message><source>COR Candidate Visual Strip</source><translation>COR Candidate Visual Strip</translation></message>
     <message><source>COR = %1 px · %2×%3 · Z=%4 mm · S=%5 (scroll to zoom, click tiles below to compare)</source><translation>COR = %1 px · %2×%3 · Z=%4 mm · S=%5 (scroll to zoom, click tiles below to compare)</translation></message>
     <message><source>Collapse COR Strip</source><translation>Collapse COR Strip</translation></message>
     <message><source>Expand COR Strip</source><translation>Expand COR Strip</translation></message>

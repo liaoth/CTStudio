@@ -190,7 +190,7 @@ WorkbenchShell::WorkbenchShell(ApplicationInfo info, QObject *parent)
     d_->window->ribbonBar()->setEnableShowPanelTitle(true);
     d_->window->ribbonBar()->setPanelTitleHeight(21);
     d_->window->ribbonBar()->setCategoryHeight(94);
-    syncRibbonVisuals();
+    syncRibbonVisuals(); setupRibbonCollapse();
     ads::CDockManager::setConfigFlag(ads::CDockManager::EqualSplitOnInsertion, true);
     ads::CDockManager::setConfigFlag(ads::CDockManager::DisableTabTextEliding, false);
     ads::CDockManager::setConfigFlag(ads::CDockManager::FocusHighlighting, true);

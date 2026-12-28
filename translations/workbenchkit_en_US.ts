@@ -112,6 +112,22 @@
         <translation>Running tasks (%1)</translation>
     </message>
     <message>
+        <source>Collapse the Ribbon</source>
+        <translation>Collapse the Ribbon</translation>
+    </message>
+    <message>
+        <source>Collapse the Ribbon (Ctrl+F1)</source>
+        <translation>Collapse the Ribbon (Ctrl+F1)</translation>
+    </message>
+    <message>
+        <source>Expand the Ribbon</source>
+        <translation>Expand the Ribbon</translation>
+    </message>
+    <message>
+        <source>Expand the Ribbon (Ctrl+F1)</source>
+        <translation>Expand the Ribbon (Ctrl+F1)</translation>
+    </message>
+    <message>
         <source>Search commands</source>
         <translation>Search commands</translation>
     </message>

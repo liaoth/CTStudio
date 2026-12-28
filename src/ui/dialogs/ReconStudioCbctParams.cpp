@@ -58,8 +58,10 @@ QWidget *HelicalReconStudioDialog::buildModalityBar() {
     modLbl->setObjectName(QStringLiteral("PanelField"));
     modalityCombo_ = makeCbctCombo();
     modalityCombo_->setObjectName(QStringLiteral("HelicalReconModalityCombo"));
-    modalityCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    modalityCombo_->setMinimumWidth(250);
+    modalityCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    modalityCombo_->setMinimumContentsLength(12);
+    modalityCombo_->setMinimumWidth(135);
+    modalityCombo_->setMaximumWidth(280);
     modalityCombo_->addItem(ct::i18n::tr("Cone-Beam (CBCT · LEAP)"),
                             static_cast<int>(recon::ReconModality::ConeBeam));
     modalityCombo_->addItem(ct::i18n::tr("Helical (Native Katsevich)"),
@@ -73,8 +75,10 @@ QWidget *HelicalReconStudioDialog::buildModalityBar() {
     beLbl->setObjectName(QStringLiteral("PanelField"));
     backendCombo_ = makeCbctCombo();
     backendCombo_->setObjectName(QStringLiteral("HelicalReconBackendCombo"));
-    backendCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    backendCombo_->setMinimumWidth(195);
+    backendCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    backendCombo_->setMinimumContentsLength(10);
+    backendCombo_->setMinimumWidth(115);
+    backendCombo_->setMaximumWidth(220);
     backendCombo_->addItem(ct::i18n::tr("Auto (Recommended)"), static_cast<int>(recon::ReconBackendKind::Auto));
     backendCombo_->addItem(ct::i18n::tr("LEAP CUDA"), static_cast<int>(recon::ReconBackendKind::LeapCuda));
     backendCombo_->addItem(ct::i18n::tr("LEAP CPU"), static_cast<int>(recon::ReconBackendKind::LeapCpu));
@@ -88,10 +92,10 @@ QWidget *HelicalReconStudioDialog::buildModalityBar() {
     modalityNoticeLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
     row->addWidget(modLbl);
-    row->addWidget(modalityCombo_);
+    row->addWidget(modalityCombo_, 2);
     row->addWidget(beLbl);
-    row->addWidget(backendCombo_);
-    row->addWidget(modalityNoticeLabel_, 1);
+    row->addWidget(backendCombo_, 1);
+    row->addWidget(modalityNoticeLabel_, 2);
 
     connect(modalityCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
         updateModalityControlStates();

@@ -1979,8 +1979,9 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
     ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.recon.helical")));
     pumpEvents(120);
 
-    QDialog *studio = ct::findHelicalReconStudio(shell.window());
+    QWidget *studio = ct::findHelicalReconStudio(shell.window());
     ASSERT_NE(studio, nullptr);
+    EXPECT_EQ(studio, shell.documentWidget(QStringLiteral("recon.studio")));
     EXPECT_TRUE(studio->isVisible());
 
     const QString realDir = qEnvironmentVariable("CT_HELICAL_REAL_VISUAL_DIR");
@@ -2096,7 +2097,105 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
     EXPECT_LT(meanLuminance(darkImg), 110.0);
     EXPECT_GT(meanLuminance(lightCbctImg), 170.0);
     EXPECT_GT(meanLuminance(lightImg), 170.0);
-    studio->close();
+    shell.closeDocument(QStringLiteral("recon.studio"));
+    pumpEvents(60);
+}
+
+TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
+    const QString outDir = visualOutputDir();
+    auto &tm = ct::ui::ThemeManager::instance();
+    const int prevMode = tm.mode();
+    const auto restoreTheme = qScopeGuard([&]() { tm.applyAppearance(prevMode); });
+
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.setRibbonCollapsed(false);
+    shell.window()->resize(1440, 860);
+    shell.window()->show();
+    tm.applyAppearance(2); // Dark
+    pumpEvents(100);
+
+    // 1) Open CT Reconstruction as a single-instance docked document tab
+    ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.recon.helical")));
+    pumpEvents(120);
+    QWidget *studio = shell.documentWidget(QStringLiteral("recon.studio"));
+    ASSERT_NE(studio, nullptr);
+    EXPECT_EQ(studio, ct::findHelicalReconStudio(shell.window()));
+    EXPECT_EQ(shell.activeDocumentId(), QStringLiteral("recon.studio"));
+    // Re-executing activates existing tab without creating a duplicate
+    ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.recon.helical")));
+    pumpEvents(60);
+    EXPECT_EQ(shell.documentIds().count(QStringLiteral("recon.studio")), 1);
+
+    auto *ribbon = shell.window()->findChild<QWidget *>(QStringLiteral("SARibbonBar"));
+    if (!ribbon) ribbon = shell.window()->findChild<QWidget *>(QStringLiteral("RibbonCollapseButton"));
+    auto *collapseBtn = shell.window()->findChild<QToolButton *>(QStringLiteral("RibbonCollapseButton"));
+    ASSERT_NE(collapseBtn, nullptr);
+    EXPECT_TRUE(collapseBtn->isVisible());
+    EXPECT_FALSE(shell.isRibbonCollapsed());
+
+    const int expandedStudioH = studio->height();
+    EXPECT_TRUE(shell.window()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("docked-recon-ribbon-expanded-dark.png"))));
+
+    // 2) Collapse Ribbon via the right-edge button and verify workspace expands + workspace action stays synced
+    collapseBtn->click();
+    pumpEvents(140);
+    EXPECT_TRUE(shell.isRibbonCollapsed());
+    if (QAction *wsAct = shell.commands().action(QStringLiteral("ct.workspace.ribbon_collapse"))) {
+        EXPECT_TRUE(wsAct->isChecked());
+    }
+    EXPECT_GT(studio->height(), expandedStudioH + 40);
+    EXPECT_TRUE(shell.window()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("docked-recon-ribbon-collapsed-dark.png"))));
+
+    // 2b) With NO image window open, triggering Esc/Pan must NOT raise an error status,
+    //     and floating the sole recon.studio document must succeed cleanly.
+    shell.showStatusMessage(QString(), false, 0);
+    EXPECT_TRUE(shell.commands().execute(QStringLiteral("ct.measure.pan")));
+    pumpEvents(60);
+    if (auto *msgLabel = shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_message"))) {
+        EXPECT_FALSE(msgLabel->property("error").toBool());
+    }
+    ASSERT_TRUE(shell.floatDocument(QStringLiteral("recon.studio")));
+    pumpEvents(100);
+    EXPECT_NE(qobject_cast<ads::CFloatingDockContainer *>(studio->window()), nullptr);
+    ASSERT_TRUE(shell.dockDocument(QStringLiteral("recon.studio")));
+    pumpEvents(100);
+
+    // 3) Split docked CT Reconstruction Studio side-by-side with an image document
+    QString imgId;
+    ASSERT_TRUE(images.openSample(0, &imgId));
+    pumpEvents(100);
+    ASSERT_TRUE(shell.splitDocument(QStringLiteral("recon.studio"), Qt::Horizontal));
+    pumpEvents(140);
+    EXPECT_GE(shell.documentAreaCount(), 2);
+    EXPECT_TRUE(shell.window()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("docked-recon-split-image-dark.png"))));
+
+    // 4) Float and re-dock CT Reconstruction Studio cleanly
+    ASSERT_TRUE(shell.floatDocument(QStringLiteral("recon.studio")));
+    pumpEvents(100);
+    EXPECT_NE(ct::findHelicalReconStudio(shell.window()), nullptr);
+    ASSERT_TRUE(shell.dockDocument(QStringLiteral("recon.studio")));
+    pumpEvents(100);
+
+    // 5) Light theme verification with collapsed Ribbon, then restore expanded Ribbon
+    tm.applyAppearance(1); // Light
+    pumpEvents(120);
+    EXPECT_TRUE(shell.window()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("docked-recon-ribbon-collapsed-light.png"))));
+
+    shell.setRibbonCollapsed(false);
+    pumpEvents(120);
+    EXPECT_FALSE(shell.isRibbonCollapsed());
+    if (QAction *wsAct = shell.commands().action(QStringLiteral("ct.workspace.ribbon_collapse"))) {
+        EXPECT_FALSE(wsAct->isChecked());
+    }
+    shell.closeDocument(QStringLiteral("recon.studio"));
+    shell.closeDocument(imgId);
     pumpEvents(60);
 }
 

@@ -42,12 +42,17 @@ void WorkspaceLayout::syncShellAppearance(workbench::WorkbenchShell &shell, bool
 
 void WorkspaceLayout::applyChromeIcons(workbench::WorkbenchShell &shell) {
     auto &icons = IconManager::instance();
+    const bool dark = ThemeManager::instance().isDark();
     shell.setChromeIcons({
         QIcon(QStringLiteral(":/ct/ctstudio.ico")),
         icons.icon(QStringLiteral("search"), 18),
         icons.icon(QStringLiteral("add"), 18),
         icons.icon(QStringLiteral("pin_16_regular.svg"), 14),
-        icons.icon(QStringLiteral("pin_16_filled.svg"), 14)
+        icons.icon(QStringLiteral("pin_16_filled.svg"), 14),
+        QIcon(dark ? QStringLiteral(":/ct/icons/chevron-up-light.svg")
+                   : QStringLiteral(":/ct/icons/chevron-up-dark.svg")),
+        QIcon(dark ? QStringLiteral(":/ct/icons/chevron-down-light.svg")
+                   : QStringLiteral(":/ct/icons/chevron-down-dark.svg"))
     });
 }
 

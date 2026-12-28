@@ -77,7 +77,7 @@ QFormLayout *addScrollFormTab(QTabWidget *tabs, const QString &title) {
 void HelicalReconStudioDialog::buildParameterTabs() {
     paramTabs_ = new QTabWidget(this);
     paramTabs_->setObjectName(QStringLiteral("HelicalParamTabs"));
-    paramTabs_->setMinimumWidth(280);
+    paramTabs_->setMinimumWidth(220);
     paramTabs_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
 
     // -------------------------------------------------------------------------

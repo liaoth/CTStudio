@@ -129,6 +129,25 @@ QToolBar#TitleQuickBar QToolButton:hover, QToolButton#TitleSearchButton:hover {
 QToolBar#TitleQuickBar QToolButton:pressed, QToolButton#TitleSearchButton:pressed {
     background: @CTRL_PRESS;
 }
+SARibbonButtonGroupWidget#RibbonRightButtonGroup {
+    background: transparent;
+    border: none;
+    spacing: 2px;
+}
+QToolButton#RibbonCollapseButton {
+    background: transparent;
+    color: @TEXT_PRI;
+    border: 1px solid transparent;
+    border-radius: @R_CONTROLpx;
+    padding: 2px;
+}
+QToolButton#RibbonCollapseButton:hover {
+    background: @CTRL_HOVER;
+    border-color: @BORDER_DEF;
+}
+QToolButton#RibbonCollapseButton:pressed {
+    background: @CTRL_PRESS;
+}
 SARibbonSystemToolButton {
     color: @TEXT_PRI;
     qproperty-glyphColor: @TEXT_PRI;

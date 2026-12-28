@@ -8,7 +8,6 @@
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QDialog>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QLabel>
@@ -19,17 +18,21 @@
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QWidget>
 
 #include <atomic>
 #include <memory>
 #include <vector>
+
+class QBoxLayout;
+class QSplitter;
 
 namespace ct {
 class ImageCanvas;
 
 namespace detail {
 
-class HelicalReconStudioDialog final : public QDialog {
+class HelicalReconStudioDialog final : public QWidget {
     Q_OBJECT
 public:
     explicit HelicalReconStudioDialog(QWidget *parent = nullptr);
@@ -38,11 +41,15 @@ public:
     void setTaskHooks(BatchTaskHooks hooks) { hooks_ = std::move(hooks); }
     void loadDirectory(const QString &dirPath);
     void setModality(recon::ReconModality modality);
+    bool isBusy() const noexcept { return busy_; }
+    void stopAndCleanup();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
+    void applyResponsiveLayout(int currentWidth);
     // Parameter tabs & synchronization (HelicalReconStudioParams.cpp + ReconStudioCbctParams.cpp + ReconStudioArtifactsTab.cpp)
     void buildParameterTabs();
     QWidget *buildModalityBar();
@@ -116,6 +123,11 @@ private:
     void startBatchQueueExecution(bool retryFailedOnly);
 
     // Header, modality switcher & left tabs
+    QSplitter *mainSplitter_ = nullptr;
+    QSplitter *rightSplitter_ = nullptr;
+    QBoxLayout *footerButtonsLayout_ = nullptr;
+    QLabel *scoutHintLabel_ = nullptr;
+    bool compactLayout_ = false;
     QLabel *statusLed_ = nullptr;
     QLabel *statusBadge_ = nullptr;
     QComboBox *modalityCombo_ = nullptr;

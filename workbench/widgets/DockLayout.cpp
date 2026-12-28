@@ -164,19 +164,12 @@ protected:
             auto *mouse = static_cast<QMouseEvent *>(event);
             if (mouse->button() == Qt::LeftButton) {
                 pressMayStartDockDrag_ = isDockDragOrigin(watched);
-                pressedArea_ = pressMayStartDockDrag_
-                                   ? areaAt(mouse->globalPosition().toPoint())
-                                   : nullptr;
             }
         } else if (event->type() == QEvent::MouseMove) {
             auto *mouse = static_cast<QMouseEvent *>(event);
             if (!sessionActive_ && pressMayStartDockDrag_ &&
                 (mouse->buttons() & Qt::LeftButton) && liveDrag()) {
-                if (auto *tab = draggedDocumentTab()) {
-                    activateSession(tab->dockWidget());
-                } else {
-                    activateSession(nullptr);
-                }
+                activateSession();
             }
         } else if (event->type() == QEvent::MouseButtonRelease) {
             auto *mouse = static_cast<QMouseEvent *>(event);
@@ -226,27 +219,18 @@ private:
         return false;
     }
 
-    ads::CDockAreaWidget *areaAt(const QPoint &globalPos) const {
-        if (!inner_) return nullptr;
-        // Check top-level window under cursor first for accurate floating Z-order
+    bool isFloatingInnerAreaAt(const QPoint &globalPos) const {
+        if (!inner_) return false;
         if (auto *top = QApplication::topLevelAt(globalPos)) {
             if (auto *floating = qobject_cast<ads::CFloatingDockContainer *>(top)) {
                 if (floating->dockContainer() &&
-                    floating->dockContainer()->dockManager() == inner_) {
-                    if (auto *area = floating->dockContainer()->dockAreaAt(globalPos)) {
-                        return area;
-                    }
+                    floating->dockContainer()->dockManager() == inner_ &&
+                    floating->dockContainer()->dockAreaAt(globalPos)) {
+                    return true;
                 }
             }
         }
-        for (auto *container : inner_->dockContainers()) {
-            if (!container || !container->isVisible() || container == inner_) continue;
-            if (auto *area = container->dockAreaAt(globalPos)) return area;
-        }
-        if (inner_->isVisible()) {
-            if (auto *area = inner_->dockAreaAt(globalPos)) return area;
-        }
-        return nullptr;
+        return false;
     }
 
     ads::CDockWidgetTab *draggedDocumentTab() const {
@@ -284,12 +268,9 @@ private:
         return false;
     }
 
-    void activateSession(ads::CDockWidget *sourceDock) {
+    void activateSession() {
         if (sessionActive_) return;
         if (beforeDrag_) beforeDrag_();
-        sourceArea_ = sourceDock ? sourceDock->dockAreaWidget() : pressedArea_.data();
-        sourceSingleTab_ =
-            sourceArea_ && sourceArea_->openDockWidgetsCount() == 1;
         sessionActive_ = true;
         endDeadlineMs_ = 0;
         if (watchdog_ && !watchdog_->isActive()) watchdog_->start();
@@ -304,9 +285,6 @@ private:
         sessionActive_ = false;
         endDeadlineMs_ = 0;
         if (watchdog_) watchdog_->stop();
-        sourceArea_.clear();
-        pressedArea_.clear();
-        sourceSingleTab_ = false;
     }
 
     void onWatchdog() {
@@ -336,8 +314,13 @@ private:
                      .contains(QStringLiteral("CFloatingDragPreview"))) {
                 continue;
             }
+            // Invoke CFloatingDragPreview::eventFilter directly instead of
+            // QCoreApplication::sendEvent so synthetic Escape never leaks into
+            // QShortcutMap (e.g. Esc-bound tools when no image window is open).
             QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-            QCoreApplication::sendEvent(child, &escape);
+            QObject *watched = qApp ? static_cast<QObject *>(qApp)
+                                    : static_cast<QObject *>(child);
+            child->eventFilter(watched, &escape);
             cancelled = true;
         }
         return cancelled;
@@ -346,19 +329,15 @@ private:
     bool handleRelease(const QPoint &globalPos) {
         if (!sessionActive_) {
             if (!liveDrag()) return false;
-            if (auto *tab = draggedDocumentTab()) {
-                activateSession(tab->dockWidget());
-            } else {
-                activateSession(nullptr);
-            }
+            activateSession();
         }
-        auto *targetArea = areaAt(globalPos);
-        const bool selfBlocked = targetArea && sourceArea_ &&
-                                 targetArea == sourceArea_ && sourceSingleTab_;
-        if (targetArea && !selfBlocked) {
+        // Dropping onto an existing floating inner document container (even if
+        // stacked over an outer tool panel) is always allowed.
+        if (isFloatingInnerAreaAt(globalPos)) {
             scheduleEnd();
             return false;
         }
+        // Prevent inner document tabs from dropping into outer tool areas.
         if (isToolRegion(globalPos)) {
             if (cancelPreview()) {
                 scheduleEnd();
@@ -367,10 +346,8 @@ private:
             scheduleEnd();
             return false;
         }
-        if (selfBlocked && cancelPreview()) {
-            scheduleEnd();
-            return true;
-        }
+        // Let ADS complete all other releases — including dragging the sole
+        // open document tab out of a maximized central area to float it.
         scheduleEnd();
         return false;
     }
@@ -379,9 +356,6 @@ private:
     QPointer<ads::CDockManager> inner_;
     QPointer<ads::CDockWidget> hostDock_;
     std::function<void()> beforeDrag_;
-    QPointer<ads::CDockAreaWidget> pressedArea_;
-    QPointer<ads::CDockAreaWidget> sourceArea_;
-    bool sourceSingleTab_ = false;
     bool pressMayStartDockDrag_ = false;
     bool sessionActive_ = false;
     qint64 endDeadlineMs_ = 0;

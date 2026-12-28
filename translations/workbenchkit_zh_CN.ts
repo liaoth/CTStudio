@@ -112,6 +112,22 @@
         <translation>运行中的任务（%1）</translation>
     </message>
     <message>
+        <source>Collapse the Ribbon</source>
+        <translation>折叠功能区</translation>
+    </message>
+    <message>
+        <source>Collapse the Ribbon (Ctrl+F1)</source>
+        <translation>折叠功能区 (Ctrl+F1)</translation>
+    </message>
+    <message>
+        <source>Expand the Ribbon</source>
+        <translation>展开功能区</translation>
+    </message>
+    <message>
+        <source>Expand the Ribbon (Ctrl+F1)</source>
+        <translation>展开功能区 (Ctrl+F1)</translation>
+    </message>
+    <message>
         <source>Search commands</source>
         <translation>搜索命令</translation>
     </message>

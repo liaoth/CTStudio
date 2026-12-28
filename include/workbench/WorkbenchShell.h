@@ -93,6 +93,8 @@ public:
     bool setGroupOption(const QString &page, const QString &group, QAction *action);
     bool setCurrentPage(const QString &title);
     bool setCurrentPageById(const QString &pageId);
+    void setRibbonCollapsed(bool collapsed);
+    bool isRibbonCollapsed() const;
     void setFrameworkSettingsCommandVisible(bool visible);
     void setHostManagesAppTheme(bool managed);
     void setDockStyleSheet(const QString &styleSheet);
@@ -152,10 +154,13 @@ signals:
     void documentOpened(const QString &instanceId);
     void documentClosed(const QString &instanceId);
     void activeDocumentChanged(const QString &instanceId);
+    void ribbonCollapsedChanged(bool collapsed);
 
 private:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void layoutTitleSearch();
+    void setupRibbonCollapse();
+    void syncRibbonCollapseUi();
     void attachDocument(const QString &typeId, const QString &instanceId,
                         const QString &title, QWidget *content);
     void decorateDocumentTab(ads::CDockWidget *dock);

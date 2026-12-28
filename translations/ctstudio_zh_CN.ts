@@ -1528,6 +1528,14 @@ Unable to preview</source>
         <translation>恢复默认</translation>
     </message>
     <message>
+        <source>Collapse Ribbon</source>
+        <translation>折叠功能区</translation>
+    </message>
+    <message>
+        <source>Collapse or expand the Ribbon command bar (Ctrl+F1)</source>
+        <translation>折叠或展开功能区命令栏 (Ctrl+F1)</translation>
+    </message>
+    <message>
         <source>Restore Layout</source>
         <translation>恢复布局</translation>
     </message>
@@ -5567,6 +5575,7 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Inspecting COR = %1 px (zoom/pan preserved across tiles; click 'Preview Slice' for 1x full res)</source><translation>正在放大查看 COR = %1 px（切换候选保持缩放位置；点击“单层预览”可看 1× 全分辨率）</translation></message>
     <message><source>COR calibrated: %1 · Click tiles below to zoom-compare edges</source><translation>COR 自动标定完成：%1 · 滚轮放大边缘并点击下方缩略图可即时切换对比</translation></message>
     <message><source>COR Candidate</source><translation>COR 候选预览</translation></message>
+    <message><source>COR Candidate Visual Strip</source><translation>COR 候选切片对比条</translation></message>
     <message><source>COR = %1 px · %2×%3 · Z=%4 mm · S=%5 (scroll to zoom, click tiles below to compare)</source><translation>COR = %1 px · %2×%3 · Z=%4 mm · 锐度 S=%5（滚轮可放大边缘，点选下方缩略图即时对比）</translation></message>
     <message><source>Collapse COR Strip</source><translation>收起对比条</translation></message>
     <message><source>Expand COR Strip</source><translation>展开对比条</translation></message>
