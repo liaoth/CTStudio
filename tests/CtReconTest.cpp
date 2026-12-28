@@ -633,6 +633,157 @@ TEST(CtReconTest, SafetyRegressionsResumeTruncatedTiffCacheLowRamAndUnavailable)
     EXPECT_EQ(mfAfter.readAll(), metaBefore);
 }
 
+TEST(CtReconTest, OfflineResumeDetectsSameNameProjectionReplacementAndMiddleFrameChange) {
+    auto readAll = [](const QString &p) -> QByteArray {
+        QFile f(p);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+    };
+
+    const auto ph = makeCylinderAndOffCenterSpherePhantom(36, 360.0, 24, 48);
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fpA = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fpA.ok) << fpA.errorText.toStdString();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("proj"));
+    const QString outDirA = tmp.filePath(QStringLiteral("out_a"));
+    const QString outDirB = tmp.filePath(QStringLiteral("out_b"));
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fpA.projections, 40000.0f));
+
+    const auto infoA = scanReconDataset(projDir);
+    ASSERT_TRUE(infoA.valid);
+    auto geom = infoA.detectedGeometry;
+    geom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    geom.darkFlat.airFixedValue = 40000.0;
+    geom.darkFlat.perViewAirDriftNorm = false;
+
+    DarkFlatCache cache;
+    QString err;
+    ASSERT_TRUE(ensureDarkFlatFields(infoA, geom, &cache, &err)) << err.toStdString();
+
+    const ReconRoiBox smallRoi = {-10.0, 10.0, -10.0, 10.0, -1.0, 1.0}; // 4 U16 slices, slabNz=2
+    ReconExportOptions exp;
+    exp.outputDir = outDirA;
+    exp.bitDepth = OutputBitDepth::UInt16;
+    exp.autoEstimateWindow = false;
+    exp.floatMin = 0.0f;
+    exp.floatMax = 0.08f;
+    exp.skipExistingSlabs = true;
+    exp.backend = ReconBackendKind::LeapCpu;
+
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2;
+
+    // 1) Complete A with skipExistingSlabs=true
+    const auto resA = be.reconstructVolumeBatch(
+        infoA, geom, smallRoi, cache.darkPixels, cache.airPixels, exp, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resA.ok) << resA.errorText.toStdString();
+    ASSERT_EQ(resA.totalSlices, 4);
+    ASSERT_EQ(resA.slicesWritten, 4);
+    ASSERT_EQ(resA.slicesSkipped, 0);
+
+    const QByteArray sliceA0 = readAll(QDir(outDirA).filePath(QStringLiteral("slice_00000.tiff")));
+    const QByteArray sliceA2 = readAll(QDir(outDirA).filePath(QStringLiteral("slice_00002.tiff")));
+    const QByteArray metaA = readAll(QDir(outDirA).filePath(QStringLiteral("recon_metadata.json")));
+    ASSERT_FALSE(sliceA0.isEmpty());
+    ASSERT_FALSE(sliceA2.isEmpty());
+    ASSERT_FALSE(metaA.isEmpty());
+
+    // 2) Same input + partial missing slice (delete slice_00000.tiff) -> skips intact slab 1, rewrites slab 0 cleanly
+    ASSERT_TRUE(QFile::remove(QDir(outDirA).filePath(QStringLiteral("slice_00000.tiff"))));
+    const auto resASameResume = be.reconstructVolumeBatch(
+        infoA, geom, smallRoi, cache.darkPixels, cache.airPixels, exp, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resASameResume.ok) << resASameResume.errorText.toStdString();
+    EXPECT_EQ(resASameResume.slicesWritten, 2);
+    EXPECT_EQ(resASameResume.slicesSkipped, 2);
+    EXPECT_EQ(readAll(QDir(outDirA).filePath(QStringLiteral("slice_00000.tiff"))), sliceA0);
+    EXPECT_EQ(readAll(QDir(outDirA).filePath(QStringLiteral("slice_00002.tiff"))), sliceA2);
+
+    // 3) Same-name replacement B: multiply all attenuation projections by 0.5x, write back to SAME projDir & rescan
+    std::vector<float> projB = fpA.projections;
+    for (float &v : projB) v *= 0.5f;
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, projB, 40000.0f));
+    const auto infoB = scanReconDataset(projDir);
+    ASSERT_TRUE(infoB.valid);
+
+    // Build clean B reference in outDirB and confirm slice 2 differs from A
+    ReconExportOptions expB = exp;
+    expB.outputDir = outDirB;
+    const auto resBClean = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expB, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resBClean.ok) << resBClean.errorText.toStdString();
+    const QByteArray sliceB0 = readAll(QDir(outDirB).filePath(QStringLiteral("slice_00000.tiff")));
+    const QByteArray sliceB1 = readAll(QDir(outDirB).filePath(QStringLiteral("slice_00001.tiff")));
+    const QByteArray sliceB2 = readAll(QDir(outDirB).filePath(QStringLiteral("slice_00002.tiff")));
+    const QByteArray sliceB3 = readAll(QDir(outDirB).filePath(QStringLiteral("slice_00003.tiff")));
+    ASSERT_NE(sliceB2, sliceA2);
+
+    // Delete slice_00000.tiff from outDirA and attempt skipExistingSlabs=true resume of B into outDirA -> MUST REJECT!
+    ASSERT_TRUE(QFile::remove(QDir(outDirA).filePath(QStringLiteral("slice_00000.tiff"))));
+    const QByteArray metaABeforeReject = readAll(QDir(outDirA).filePath(QStringLiteral("recon_metadata.json")));
+    const auto resBMixReject = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, exp, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resBMixReject.ok);
+    EXPECT_TRUE(resBMixReject.errorText.contains(QStringLiteral("Resume rejected")));
+    // Rejection MUST preserve original metadata and existing intact slices untouched!
+    EXPECT_EQ(readAll(QDir(outDirA).filePath(QStringLiteral("recon_metadata.json"))), metaABeforeReject);
+    EXPECT_EQ(readAll(QDir(outDirA).filePath(QStringLiteral("slice_00002.tiff"))), sliceA2);
+    EXPECT_FALSE(QFileInfo::exists(QDir(outDirA).filePath(QStringLiteral("slice_00000.tiff"))));
+
+    // Full clean recompute of B into outDirA (skipExistingSlabs=false) matches clean B slice-by-slice
+    ReconExportOptions expBFull = exp;
+    expBFull.skipExistingSlabs = false;
+    const auto resBFull = be.reconstructVolumeBatch(
+        infoB, geom, smallRoi, cache.darkPixels, cache.airPixels, expBFull, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resBFull.ok) << resBFull.errorText.toStdString();
+    EXPECT_EQ(resBFull.slicesWritten, 4);
+    EXPECT_EQ(resBFull.slicesSkipped, 0);
+    EXPECT_EQ(readAll(QDir(outDirA).filePath(QStringLiteral("slice_00000.tiff"))), sliceB0);
+    EXPECT_EQ(readAll(QDir(outDirA).filePath(QStringLiteral("slice_00001.tiff"))), sliceB1);
+    EXPECT_EQ(readAll(QDir(outDirA).filePath(QStringLiteral("slice_00002.tiff"))), sliceB2);
+    EXPECT_EQ(readAll(QDir(outDirA).filePath(QStringLiteral("slice_00003.tiff"))), sliceB3);
+
+    // 4) Modify ONLY a single middle frame (#18 of 36) -> resume into outDirB MUST REJECT and preserve original files!
+    const std::size_t framePixels = static_cast<std::size_t>(ph.geom.detRows) * static_cast<std::size_t>(ph.geom.detCols);
+    std::vector<float> projMid = projB;
+    for (std::size_t k = 0; k < framePixels; ++k) {
+        projMid[18 * framePixels + k] *= 0.5f;
+    }
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, projMid, 40000.0f));
+    const auto infoMid = scanReconDataset(projDir);
+    ASSERT_TRUE(infoMid.valid);
+    const QByteArray metaBBefore = readAll(QDir(outDirB).filePath(QStringLiteral("recon_metadata.json")));
+    ASSERT_TRUE(QFile::remove(QDir(outDirB).filePath(QStringLiteral("slice_00000.tiff"))));
+    const auto resMidReject = be.reconstructVolumeBatch(
+        infoMid, geom, smallRoi, cache.darkPixels, cache.airPixels, expB, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resMidReject.ok);
+    EXPECT_TRUE(resMidReject.errorText.contains(QStringLiteral("Resume rejected")));
+    EXPECT_EQ(readAll(QDir(outDirB).filePath(QStringLiteral("recon_metadata.json"))), metaBBefore);
+    EXPECT_EQ(readAll(QDir(outDirB).filePath(QStringLiteral("slice_00002.tiff"))), sliceB2);
+
+    // 5) Legacy recon_metadata.json missing projectionContentDigest -> MUST REJECT even on unchanged input!
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, projB, 40000.0f));
+    const auto infoBRestored = scanReconDataset(projDir);
+    ASSERT_TRUE(infoBRestored.valid);
+    {
+        const QString mp = QDir(outDirB).filePath(QStringLiteral("recon_metadata.json"));
+        QJsonObject legacyObj = QJsonDocument::fromJson(readAll(mp)).object();
+        legacyObj.remove(QStringLiteral("projectionContentDigest"));
+        legacyObj.insert(QStringLiteral("schemaVersion"), 3);
+        QFile f(mp);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write(QJsonDocument(legacyObj).toJson(QJsonDocument::Indented));
+    }
+    const QByteArray legacyMetaBytes = readAll(QDir(outDirB).filePath(QStringLiteral("recon_metadata.json")));
+    const auto resLegacyReject = be.reconstructVolumeBatch(
+        infoBRestored, geom, smallRoi, cache.darkPixels, cache.airPixels, expB, HardwareProfile::CpuOnly, ov);
+    EXPECT_FALSE(resLegacyReject.ok);
+    EXPECT_TRUE(resLegacyReject.errorText.contains(QStringLiteral("Resume rejected")));
+    EXPECT_EQ(readAll(QDir(outDirB).filePath(QStringLiteral("recon_metadata.json"))), legacyMetaBytes);
+}
+
 TEST(CtReconTest, BatchQueueDiscoveryFourAngleRoiExpansionAndEndToEndWithFailureIsolation) {
     // 1) 4-angle overlapped ROI auto-extraction (+5% X/Y and +5% Z expansion, no clipping)
     OrthogonalScoutResult sc;

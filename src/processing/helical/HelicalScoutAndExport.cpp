@@ -140,6 +140,69 @@ bool ensureAirField(const DatasetScanInfo &info,
     return true;
 }
 
+QString computeHelicalProjectionContentDigest(const DatasetScanInfo &info,
+                                              int totalFrames,
+                                              bool *outAllReadable = nullptr) {
+    const int nFiles = std::min<int>(
+        std::max(0, totalFrames > 0 ? totalFrames : static_cast<int>(info.framePaths.size())),
+        static_cast<int>(info.framePaths.size()));
+    bool allOk = (nFiles > 0);
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    auto addStr = [&](const QString &s) {
+        const QByteArray utf = s.toUtf8();
+        const std::uint32_t len = static_cast<std::uint32_t>(utf.size());
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
+        if (!utf.isEmpty()) h.addData(utf);
+    };
+    auto addI64 = [&](qint64 v) { h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v))); };
+    auto addF64 = [&](double v) {
+        if (v == 0.0) v = 0.0;
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&bits), sizeof(bits)));
+    };
+    addStr(QStringLiteral("CTStudioHelicalProjectionContentV1"));
+    addI64(nFiles);
+    for (int i = 0; i < nFiles; ++i) {
+        const QString &path = info.framePaths[i];
+        addI64(i);
+        addStr(QFileInfo(path).fileName());
+        QFile f(path);
+        if (f.open(QIODevice::ReadOnly)) {
+            QCryptographicHash fh(QCryptographicHash::Sha256);
+            qint64 total = 0;
+            char buf[65536];
+            bool readOk = true;
+            while (!f.atEnd()) {
+                const qint64 n = f.read(buf, sizeof(buf));
+                if (n < 0) { readOk = false; break; }
+                if (n > 0) { fh.addData(QByteArrayView(buf, n)); total += n; }
+            }
+            if (readOk) {
+                addI64(1);
+                addI64(total);
+                addStr(QString::fromLatin1(fh.result().toHex()));
+            } else {
+                allOk = false;
+                addI64(0);
+                addStr(path);
+            }
+        } else {
+            allOk = false;
+            addI64(0);
+            addStr(path);
+        }
+        const bool hasMap = (static_cast<std::size_t>(i) < info.frameMappings.size());
+        addI64((hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) ? 1 : 0);
+        if (hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) {
+            addF64(info.frameMappings[static_cast<std::size_t>(i)].slope);
+            addF64(info.frameMappings[static_cast<std::size_t>(i)].intercept);
+        }
+    }
+    if (outAllReadable) *outAllReadable = allOk;
+    return allOk ? QString::fromLatin1(h.result().toHex()) : QString();
+}
+
 QString computeReconJobSignature(const DatasetScanInfo &info,
                                  const HelicalGeometryParams &params,
                                  const HelicalRoiBox &roi,
@@ -161,19 +224,19 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
         h.addData(QByteArrayView(reinterpret_cast<const char *>(&iv), sizeof(iv)));
     };
 
-    addStr(QStringLiteral("CTStudioHelicalReconJobV2"));
+    addStr(QStringLiteral("CTStudioHelicalReconJobV3"));
     addStr(QDir::cleanPath(info.directory));
     addInt(static_cast<int>(info.format));
     addInt(static_cast<int>(info.framePaths.size()));
-    if (!info.framePaths.isEmpty()) {
-        addStr(QFileInfo(info.framePaths.first()).fileName());
-        addStr(QFileInfo(info.framePaths.last()).fileName());
-    }
+    bool allReadable = false;
+    const QString contentDigest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable);
+    addInt(allReadable ? 1 : 0);
+    addStr(contentDigest);
     addInt(static_cast<int>(info.frameMappings.size()));
-    for (std::size_t i = 0; i < info.frameMappings.size(); i += std::max<std::size_t>(1, info.frameMappings.size() / 64)) {
-        addInt(info.frameMappings[i].mapped ? 1 : 0);
-        addDbl(info.frameMappings[i].slope);
-        addDbl(info.frameMappings[i].intercept);
+    for (const auto &fm : info.frameMappings) {
+        addInt(fm.mapped ? 1 : 0);
+        addDbl(fm.slope);
+        addDbl(fm.intercept);
     }
 
     addInt(params.detRows);
@@ -281,6 +344,9 @@ bool verifyResumeCompatibility(const QString &outputDir,
     }
 
     const QJsonObject obj = doc.object();
+    bool allReadable = false;
+    const QString expectedContentDigest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable);
+    const QString savedContentDigest = obj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
     const QString expectedSig = computeReconJobSignature(info, params, roi, airField, exportOpts);
     const QString savedSig = obj.value(QStringLiteral("jobSignature")).toString();
     const int expectedBitDepth = (exportOpts.bitDepth == OutputBitDepth::UInt16) ? 16 : 32;
@@ -288,12 +354,14 @@ bool verifyResumeCompatibility(const QString &outputDir,
     const int expectedNy = roi.ny(params.voxelSizeMm);
     const int expectedNz = roi.nz(params.voxelSizeMm);
 
+    const bool contentMatches = allReadable && expectedContentDigest.size() == 64 &&
+                                savedContentDigest.size() == 64 && (savedContentDigest == expectedContentDigest);
     const bool sigMatches = !savedSig.isEmpty() && (savedSig == expectedSig);
     const bool dimsMatch = obj.value(QStringLiteral("sliceWidth")).toInt(-1) == expectedNx &&
                            obj.value(QStringLiteral("sliceHeight")).toInt(-1) == expectedNy &&
                            obj.value(QStringLiteral("totalSlices")).toInt(-1) == expectedNz &&
                            obj.value(QStringLiteral("bitDepth")).toInt(-1) == expectedBitDepth;
-    if (!sigMatches || !dimsMatch) {
+    if (!contentMatches || !sigMatches || !dimsMatch) {
         if (error) {
             *error = QStringLiteral(
                 "Resume rejected: existing recon_metadata.json in %1 does not match the current source/geometry/COR/ROI/air/bit-depth/window settings. "
@@ -648,7 +716,8 @@ bool writeReconMetadataJson(const QString &path,
                             int totalSlices,
                             QString *error) {
     QJsonObject obj;
-    obj.insert(QStringLiteral("schemaVersion"), 2);
+    obj.insert(QStringLiteral("schemaVersion"), 3);
+    obj.insert(QStringLiteral("projectionContentDigest"), computeHelicalProjectionContentDigest(info, params.totalFrames));
     obj.insert(QStringLiteral("jobSignature"), computeReconJobSignature(info, params, roi, airField, exportOpts));
     obj.insert(QStringLiteral("airFieldHash"), computeAirFieldDigest(airField));
     obj.insert(QStringLiteral("algorithm"), QStringLiteral("Native Katsevich Exact Helical CT (CTStudio)"));
