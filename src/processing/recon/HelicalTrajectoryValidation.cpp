@@ -68,6 +68,22 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
     double worstTrackingActualMm = 0.0;
     double worstTrackingExpectedMm = 0.0;
 
+    const double nominalAngStepDeg =
+        (input.projsPerTurn > 0) ? (360.0 / static_cast<double>(input.projsPerTurn)) : 0.0;
+    double worstCumAngErrDeg = 0.0;
+    int worstCumAngErrIdx = -1;
+    double worstCumAngActualDeg = 0.0;
+    double worstCumAngExpectedDeg = 0.0;
+
+    double worstCumZErrMm = 0.0;
+    int worstCumZErrIdx = -1;
+    double worstCumZActualMm = 0.0;
+    double worstCumZExpectedMm = 0.0;
+
+    double worstStepAngErrDeg = 0.0;
+    int worstStepAngErrIdx = -1;
+    double worstStepAngActualDeg = 0.0;
+
     int worstJumpIdx = -1;
     double worstJumpMm = 0.0;
     double worstJumpExpectedMm = 0.0;
@@ -118,12 +134,38 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
                 worstTrackingActualMm = signedProgress;
                 worstTrackingExpectedMm = expProgress;
             }
+            if (nominalAngStepDeg > 1e-6) {
+                const double expUnifAng = static_cast<double>(k) * nominalAngStepDeg;
+                const double cumAngErr = std::abs(angProgressDeg - expUnifAng);
+                if (cumAngErr > worstCumAngErrDeg) {
+                    worstCumAngErrDeg = cumAngErr;
+                    worstCumAngErrIdx = cur.projectionIndex1Based;
+                    worstCumAngActualDeg = angProgressDeg;
+                    worstCumAngExpectedDeg = expUnifAng;
+                }
+            }
+            const double expUnifZ = static_cast<double>(k) * dzPerFrame;
+            const double cumZErr = std::abs(signedProgress - expUnifZ);
+            if (cumZErr > worstCumZErrMm) {
+                worstCumZErrMm = cumZErr;
+                worstCumZErrIdx = cur.projectionIndex1Based;
+                worstCumZActualMm = signedProgress;
+                worstCumZExpectedMm = expUnifZ;
+            }
         }
 
         if (k > 0 && plannedSpan > 1e-3) {
             const auto &prev = samples[k - 1];
             const double stepAbs = std::abs(zObj - prev.objectZMm);
             const double dAngle = angCov.validSequence ? (expectedAngSign * (cur.cumulativeAngleDeg - prev.cumulativeAngleDeg)) : 0.0;
+            if (angCov.validSequence && nominalAngStepDeg > 1e-6) {
+                const double stepAngErr = std::abs(dAngle - nominalAngStepDeg);
+                if (stepAngErr > worstStepAngErrDeg) {
+                    worstStepAngErrDeg = stepAngErr;
+                    worstStepAngErrIdx = cur.projectionIndex1Based;
+                    worstStepAngActualDeg = dAngle;
+                }
+            }
             const double expectedStep = (angCov.validSequence && dAngle > 1e-6 && pitchAbs > 1e-6)
                                             ? (pitchAbs * dAngle / 360.0)
                                             : dzPerFrame;
@@ -239,7 +281,57 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
             }
         }
 
-        // 1) Chronological signed backtracking / mid-scan sustained reversal
+        // 1) First-frame measured Z vs planned baseline (slab windows are anchored to planned szOriginMm)
+        const double plannedZFirst = (input.plan.zReferenceConvention == ZReferenceConvention::FirstFrame)
+                                         ? 0.0
+                                         : (-0.5 * plannedDirSign * plannedSpan);
+        const double originOffsetMm = measZFirst - plannedZFirst;
+        const double maxAllowedOriginOffsetMm = std::max({jitterTolMm, 4.0 * syncTol, 2.0 * dzPerFrame});
+        if (std::abs(originOffsetMm) > maxAllowedOriginOffsetMm) {
+            res.issues.push_back(QStringLiteral(
+                "first-frame measured Z (%1 mm, planned szOrigin=%2 mm) deviates from planned Z baseline (%3 mm) by %4 mm (tolerance %5 mm)")
+                                     .arg(measZFirst, 0, 'f', 2)
+                                     .arg(input.plan.szOriginMm, 0, 'f', 2)
+                                     .arg(plannedZFirst, 0, 'f', 2)
+                                     .arg(originOffsetMm, 0, 'f', 2)
+                                     .arg(maxAllowedOriginOffsetMm, 0, 'f', 2));
+        }
+
+        // 1b) Uniform sampling check (Katsevich fixed-step derivative & 1/projsPerTurn weighting require uniform grid)
+        if (angCov.validSequence && nominalAngStepDeg > 1e-6) {
+            const double angDevTol = std::max(0.0, input.angleDeviationToleranceDeg);
+            const double maxAllowedCumAngDevDeg = std::max({1.5 * nominalAngStepDeg, 2.0, angDevTol});
+            const double maxAllowedStepAngErrDeg = std::max({0.15 * nominalAngStepDeg, 0.5, angDevTol});
+            const double maxAllowedCumZDevMm = std::max({1.5 * dzPerFrame, 4.0 * syncTol, 0.25});
+            if (worstCumAngErrIdx > 0 && worstCumAngErrDeg > maxAllowedCumAngDevDeg) {
+                res.issues.push_back(QStringLiteral(
+                    "unsupported non-uniform helical angular sampling at frame #%1 (measured %2 deg vs uniform %3 deg, drift %4 deg > %5 deg)")
+                                         .arg(worstCumAngErrIdx)
+                                         .arg(worstCumAngActualDeg, 0, 'f', 2)
+                                         .arg(worstCumAngExpectedDeg, 0, 'f', 2)
+                                         .arg(worstCumAngErrDeg, 0, 'f', 2)
+                                         .arg(maxAllowedCumAngDevDeg, 0, 'f', 2));
+            } else if (worstStepAngErrIdx > 0 && worstStepAngErrDeg > maxAllowedStepAngErrDeg) {
+                res.issues.push_back(QStringLiteral(
+                    "unsupported non-uniform helical angular step at frame #%1 (step %2 deg vs nominal %3 deg, error %4 deg > %5 deg)")
+                                         .arg(worstStepAngErrIdx)
+                                         .arg(worstStepAngActualDeg, 0, 'f', 2)
+                                         .arg(nominalAngStepDeg, 0, 'f', 2)
+                                         .arg(worstStepAngErrDeg, 0, 'f', 2)
+                                         .arg(maxAllowedStepAngErrDeg, 0, 'f', 2));
+            }
+            if (worstCumZErrIdx > 0 && worstCumZErrMm > maxAllowedCumZDevMm) {
+                res.issues.push_back(QStringLiteral(
+                    "unsupported non-uniform helical Z sampling at frame #%1 (measured %2 mm vs uniform %3 mm, drift %4 mm > %5 mm)")
+                                         .arg(worstCumZErrIdx)
+                                         .arg(worstCumZActualMm, 0, 'f', 2)
+                                         .arg(worstCumZExpectedMm, 0, 'f', 2)
+                                         .arg(worstCumZErrMm, 0, 'f', 2)
+                                         .arg(maxAllowedCumZDevMm, 0, 'f', 2));
+            }
+        }
+
+        // 1c) Chronological signed backtracking / mid-scan sustained reversal
         const double maxAllowedRollbackMm =
             (pitchAbs > 1e-6)
                 ? std::min(0.25 * pitchAbs, std::max({0.25, 4.0 * syncTol, 2.0 * dzPerFrame}))
@@ -372,6 +464,20 @@ HelicalTrajectoryCheckResult validateMeasuredHelicalTrajectory(
 
     res.ok = true;
     return res;
+}
+
+void flipVolumeRowsY(float *volume, int nx, int ny, int nz) noexcept {
+    if (!volume || nx <= 0 || ny <= 1 || nz <= 0) return;
+    const std::size_t rowElems = static_cast<std::size_t>(nx);
+    const std::size_t sliceElems = rowElems * static_cast<std::size_t>(ny);
+    for (int iz = 0; iz < nz; ++iz) {
+        float *slice = volume + static_cast<std::size_t>(iz) * sliceElems;
+        for (int iy = 0; iy < ny / 2; ++iy) {
+            float *rTop = slice + static_cast<std::size_t>(iy) * rowElems;
+            float *rBot = slice + static_cast<std::size_t>(ny - 1 - iy) * rowElems;
+            std::swap_ranges(rTop, rTop + rowElems, rBot);
+        }
+    }
 }
 
 } // namespace ct::recon

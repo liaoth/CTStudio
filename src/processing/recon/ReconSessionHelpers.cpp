@@ -476,7 +476,6 @@ AngularCoverageReport evaluateMeasuredAngularCoverage(const std::vector<double> 
                                                       double plannedSpanDeg,
                                                       int plannedCount,
                                                       double configuredMaxGapDeg) {
-    Q_UNUSED(expectedDir);
     AngularCoverageReport rep;
     const int n = static_cast<int>(anglesDeg.size());
     if (n < 2) {
@@ -484,7 +483,24 @@ AngularCoverageReport evaluateMeasuredAngularCoverage(const std::vector<double> 
         return rep;
     }
 
-    const double expectedSign = (plannedSpanDeg < -1e-6) ? -1.0 : 1.0;
+    if (expectedDir == RotationDirection::Clockwise && plannedSpanDeg < -1e-6) {
+        rep.hasDirectionViolation = true;
+        rep.offendingViewIndex1Based = 1;
+        rep.diagnosticReason = QStringLiteral(
+            "Contradictory rotationDir (CW) and negative plannedAngularSpanDeg (%1 deg); CW requires positive span and increasing angles")
+                                   .arg(plannedSpanDeg, 0, 'f', 2);
+        return rep;
+    }
+    if (expectedDir == RotationDirection::CounterClockwise && plannedSpanDeg > 1e-6) {
+        rep.hasDirectionViolation = true;
+        rep.offendingViewIndex1Based = 1;
+        rep.diagnosticReason = QStringLiteral(
+            "Contradictory rotationDir (CCW) and positive plannedAngularSpanDeg (%1 deg); CCW requires negative span and decreasing angles")
+                                   .arg(plannedSpanDeg, 0, 'f', 2);
+        return rep;
+    }
+
+    const double expectedSign = (expectedDir == RotationDirection::CounterClockwise || plannedSpanDeg < -1e-6) ? -1.0 : 1.0;
     const double nominalStep = std::abs(plannedSpanDeg) / static_cast<double>(std::max(1, plannedCount));
     rep.allowedGapDeg = (configuredMaxGapDeg > 0.0)
                             ? configuredMaxGapDeg

@@ -4,6 +4,7 @@
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/helical/HelicalKatsevichCpu.h"
 #include "processing/helical/HelicalScheduler.h"
+#include "processing/recon/HelicalTrajectoryValidation.h"
 #include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
 
@@ -284,17 +285,15 @@ bool HelicalIncrementalReconSession::normalizeRawProjection(const std::vector<fl
 bool HelicalIncrementalReconSession::reconstructSlab(HelicalSlabPlan &slab,
                                                      const std::atomic<bool> *cancelFlag,
                                                      QString *error) {
-    const helical::HelicalRoiBox hRoi{roi_.xMinMm, roi_.xMaxMm, roi_.yMinMm, roi_.yMaxMm, roi_.zMinMm, roi_.zMaxMm};
+    const bool ccw = (hParams_.rotationDir == RotationDirection::CounterClockwise);
+    const double bpYMin = ccw ? -roi_.yMaxMm : roi_.yMinMm;
+    const helical::HelicalRoiBox hRoi{roi_.xMinMm, roi_.xMaxMm, bpYMin, ccw ? -roi_.yMinMm : roi_.yMaxMm, roi_.zMinMm, roi_.zMaxMm};
     const helical::KatsevichTables tables = helical::buildKatsevichTables(hParams_, hRoi);
     slab.volume.assign(static_cast<std::size_t>(slab.zCount) * ny_ * nx_, 0.0f);
     const double slabZMin = roi_.zMinMm + static_cast<double>(slab.zStart) * hParams_.voxelSizeMm;
 
-    std::vector<float> rawBuf;
-    std::vector<float> attCur;
-    std::vector<float> attNext;
-    std::vector<float> filtered;
-    CommittedProjectionRecord recCur;
-    CommittedProjectionRecord recNext;
+    std::vector<float> rawBuf, attCur, attNext, filtered;
+    CommittedProjectionRecord recCur, recNext;
 
     if (!source_->readProjectionRecord(slab.reqViewLo1Based, &recCur, error) ||
         !source_->loadProjectionPixels(slab.reqViewLo1Based, &rawBuf, error) ||
@@ -315,16 +314,17 @@ bool HelicalIncrementalReconSession::reconstructSlab(HelicalSlabPlan &slab,
         }
 
         helical::filterPairKatsevichCpu(attCur.data(), attNext.data(), hParams_, tables, cpuThreads_, &filtered);
-        const double angRad = recCur.cumulativeAngleDeg * kPi / 180.0;
+        const double angRad = (ccw ? -recCur.cumulativeAngleDeg : recCur.cumulativeAngleDeg) * kPi / 180.0;
         const double zSrc = header_.helical.sourceZFromSzMm(
             recCur.szMm, header_.plannedProjectionCount, hParams_.projsPerTurn);
         helical::backprojectViewCpu(
-            filtered.data(), hParams_, angRad, zSrc, roi_.xMinMm, roi_.yMinMm, slabZMin,
+            filtered.data(), hParams_, angRad, zSrc, roi_.xMinMm, bpYMin, slabZMin,
             hParams_.voxelSizeMm, nx_, ny_, slab.zCount, tables.uCorPx, cpuThreads_, slab.volume.data());
 
         attCur.swap(attNext);
         recCur = recNext;
     }
+    if (ccw) flipVolumeRowsY(slab.volume.data(), nx_, ny_, slab.zCount);
 
     slab.completed = true;
     return true;

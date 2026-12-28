@@ -1,6 +1,7 @@
 #include "processing/recon/HelicalIncrementalSession.h"
 
 #include "processing/helical/HelicalKatsevichCpu.h"
+#include "processing/recon/HelicalTrajectoryValidation.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
 
 #include <algorithm>
@@ -82,7 +83,8 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
             !normalizeRawProjection(rawBuf, r.appliedCorrections, &attViews[static_cast<std::size_t>(k)])) {
             return false;
         }
-        viewAnglesRad[static_cast<std::size_t>(k)] = r.cumulativeAngleDeg * kPi / 180.0;
+        const bool ccw = (hParams_.rotationDir == RotationDirection::CounterClockwise);
+        viewAnglesRad[static_cast<std::size_t>(k)] = (ccw ? -r.cumulativeAngleDeg : r.cumulativeAngleDeg) * kPi / 180.0;
         viewSrcZMm[static_cast<std::size_t>(k)] = header_.helical.sourceZFromSzMm(
             r.szMm, header_.plannedProjectionCount, hParams_.projsPerTurn);
     }
@@ -102,7 +104,9 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     const double fixedSafeRadiusMm =
         std::min(safeRadiusForCor(basePrincipalU - rangePx), safeRadiusForCor(basePrincipalU + rangePx));
 
-    const helical::HelicalRoiBox sliceRoi{roi_.xMinMm, roi_.xMaxMm, roi_.yMinMm, roi_.yMaxMm,
+    const bool ccw = (hParams_.rotationDir == RotationDirection::CounterClockwise);
+    const double bpYMin = ccw ? -roi_.yMaxMm : roi_.yMinMm;
+    const helical::HelicalRoiBox sliceRoi{roi_.xMinMm, roi_.xMaxMm, bpYMin, ccw ? -roi_.yMinMm : roi_.yMaxMm,
                                           probeZMm, probeZMm + hParams_.voxelSizeMm};
     std::vector<float> filtered;
     std::vector<float> sliceBuf;
@@ -121,7 +125,7 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
                                         viewAnglesRad[static_cast<std::size_t>(k)],
                                         viewSrcZMm[static_cast<std::size_t>(k)],
                                         roi_.xMinMm,
-                                        roi_.yMinMm,
+                                        bpYMin,
                                         probeZMm,
                                         cand.voxelSizeMm,
                                         nx_,
@@ -131,6 +135,7 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
                                         cpuThreads_,
                                         sliceBuf.data());
         }
+        if (ccw) flipVolumeRowsY(sliceBuf.data(), nx_, ny_, 1);
         return computeScaleInvariantCorSharpness(
             sliceBuf, nx_, ny_, roi_.xMinMm, roi_.yMinMm, hParams_.voxelSizeMm, fixedSafeRadiusMm);
     };

@@ -6410,9 +6410,9 @@ TEST(CtReconStreaming, HelicalMeasuredSzTrajectoryStallReverseShortTravelAndSign
         return 7.5 * gVal;
     };
 
-    QTemporaryDir dAngFrozen, dAngMidRev, dHalfScaleBoth, dNormCwRing, dNormCcwRing;
+    QTemporaryDir dAngFrozen, dAngMidRev, dHalfScaleBoth, dNormCwRing, dNormCcwRing, dBadCcwPosSpan;
     ASSERT_TRUE(dAngFrozen.isValid() && dAngMidRev.isValid() && dHalfScaleBoth.isValid() &&
-                dNormCwRing.isValid() && dNormCcwRing.isValid());
+                dNormCwRing.isValid() && dNormCcwRing.isValid() && dBadCcwPosSpan.isValid());
     makeAngleAndZRun(dAngFrozen.path(), QStringLiteral("hel_ang_frozen"), QStringLiteral("CW"), 720.0,
                      [](int) { return 0.0; }, fNormal);
     makeAngleAndZRun(dAngMidRev.path(), QStringLiteral("hel_ang_mrev"), QStringLiteral("CW"), 720.0,
@@ -6422,12 +6422,15 @@ TEST(CtReconStreaming, HelicalMeasuredSzTrajectoryStallReverseShortTravelAndSign
                      [](int k) { return 0.5 * static_cast<double>(k); });
     makeAngleAndZRun(dNormCwRing.path(), QStringLiteral("hel_norm_cw"), QStringLiteral("CW"), 720.0,
                      angNormal, fNormal);
-    makeAngleAndZRun(dNormCcwRing.path(), QStringLiteral("hel_norm_ccw"), QStringLiteral("CCW"), 720.0,
+    makeAngleAndZRun(dNormCcwRing.path(), QStringLiteral("hel_norm_ccw"), QStringLiteral("CCW"), -720.0,
+                     [](int k) { return -7.5 * static_cast<double>(k); }, fNormal);
+    makeAngleAndZRun(dBadCcwPosSpan.path(), QStringLiteral("hel_bad_ccw_pos"), QStringLiteral("CCW"), 720.0,
                      angNormal, fNormal);
 
-    // 1) Frozen angle & mid-scan angle reversal -> MUST reject across all 3 paths
+    // 1) Frozen angle, mid-scan angle reversal, and contradictory CCW/+720 span -> MUST reject across all 3 paths
     verifyAllThreePaths(dAngFrozen.path(), negRoi, false, 0.0, "repeated/stuck angle", "ang_frozen");
     verifyAllThreePaths(dAngMidRev.path(), negRoi, false, 0.0, "direction reversal at view #41", "ang_mid_reversal");
+    verifyAllThreePaths(dBadCcwPosSpan.path(), negRoi, false, 0.0, "Contradictory rotationDir (CCW)", "ccw_contradictory_pos_span");
     // 2) Proportional angle+Z halving (1 turn vs 2 planned) -> MUST reject even when ROI=[-12,-6] lies inside measured PI
     verifyAllThreePaths(dHalfScaleBoth.path(), {-15.0, 15.0, -15.0, 15.0, -12.0, -6.0}, false, 0.0,
                         "mismatches planned span", "half_angle_and_z_1turn");
@@ -6437,7 +6440,7 @@ TEST(CtReconStreaming, HelicalMeasuredSzTrajectoryStallReverseShortTravelAndSign
     verifyAllThreePaths(dNormCwRing.path(), {-15.0, 15.0, -15.0, 15.0, -50.0, -47.0}, false, 0.0,
                         "PI-complete axial interval", "roi_disjoint_pi_low");
 
-    // Normal CW & CCW controls: verify BOTH center (~0.025) AND outer background ring 13<=r<=14.5 mm (< 0.005)!
+    // Normal CW (+720) & CCW (-720) centered cylinder controls: verify center (~0.025) AND outer ring 13<=r<=14.5 mm (<0.005)!
     for (const auto &[dirPath, lbl] : std::vector<std::pair<QString, const char *>>{
              {dNormCwRing.path(), "norm_cw_ring"}, {dNormCcwRing.path(), "norm_ccw_ring"}}) {
         verifyAllThreePaths(dirPath, negRoi, true, 0.025, nullptr, lbl);
@@ -6473,6 +6476,146 @@ TEST(CtReconStreaming, HelicalMeasuredSzTrajectoryStallReverseShortTravelAndSign
         ASSERT_GT(ringCnt, 50);
         EXPECT_LT(ringAbsSum / static_cast<double>(ringCnt), 0.005) << lbl;
     }
+
+    // PR #21 review 6537530498:
+    // 1) Independent eccentric cylinder at (5, 3) mm, R=4 mm, mu=0.025: CW (+7.5k) and CCW (-7.5k)
+    //    MUST both localize centroid at (+5, +3) mm (zero coordinate flip!) across all 3 paths!
+    auto makeEccentricRun = [&](const QString &dirPath, const QString &runId,
+                                const QString &rotDirStr, double plannedSpanDeg,
+                                double zShiftMm,
+                                const std::function<double(int)> &angOfK,
+                                const std::function<double(int)> &fOfK) {
+        QJsonObject helObj;
+        helObj.insert(QStringLiteral("enabled"), true);
+        helObj.insert(QStringLiteral("plannedPitchMmPerTurn"), pitchMm);
+        helObj.insert(QStringLiteral("plannedTurns"), 2.0);
+        helObj.insert(QStringLiteral("helicalDir"), QStringLiteral("Downward"));
+        helObj.insert(QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame"));
+        helObj.insert(QStringLiteral("szOriginMm"), szOrigin);
+        helObj.insert(QStringLiteral("dzOriginMm"), dzOrigin);
+        helObj.insert(QStringLiteral("szToObjectZSign"), 1);
+
+        ReconGeometry g;
+        g.modality = ReconModality::Helical;
+        g.sodMm = sod; g.sddMm = sdd; g.detCols = detCols; g.detRows = detRows;
+        g.pixelWidthMm = psize; g.pixelHeightMm = psize; g.voxelWidthMm = vox; g.voxelHeightMm = vox;
+        g.uCorPx = 31.5; g.vCenterPx = 23.5;
+
+        QJsonObject sessObj = buildCbctSessionJson(runId, g, totalFrames, projsPerTurn, plannedSpanDeg);
+        sessObj.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+        QJsonObject traj = sessObj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("rotationDir"), rotDirStr);
+        traj.insert(QStringLiteral("helical"), helObj);
+        sessObj.insert(QStringLiteral("plannedTrajectory"), traj);
+        QJsonObject vp = sessObj.value(QStringLiteral("validationPolicy")).toObject();
+        vp.insert(QStringLiteral("szDzSyncToleranceMm"), 0.05);
+        sessObj.insert(QStringLiteral("validationPolicy"), vp);
+
+        SessionWriterHelper w;
+        w.runDir = dirPath;
+        w.writeSessionJson(sessObj);
+        std::vector<float> frame(static_cast<std::size_t>(detRows) * detCols, 0.0f);
+        for (int k = 0; k < totalFrames; ++k) {
+            const double angDeg = angOfK(k);
+            const double tRad = angDeg * 3.14159265358979323846 / 180.0;
+            const double a = 5.0 * std::cos(tRad) + 3.0 * std::sin(tRad);
+            const double b = 3.0 * std::cos(tRad) - 5.0 * std::sin(tRad);
+            std::fill(frame.begin(), frame.end(), 0.0f);
+            for (int r = 0; r < detRows; ++r) {
+                const double v = (static_cast<double>(r) - 23.5) * psize;
+                for (int c = 0; c < detCols; ++c) {
+                    const double u = (static_cast<double>(c) - 31.5) * psize;
+                    const double hyp = std::hypot(sdd, u);
+                    const double d = ((sod - a) * u - sdd * b) / hyp;
+                    if (std::abs(d) < 4.0) {
+                        const double chord = 2.0 * std::sqrt(16.0 - d * d);
+                        const double secCone = std::sqrt(1.0 + (v * v) / (sdd * sdd + u * u));
+                        frame[static_cast<std::size_t>(r) * detCols + c] = static_cast<float>(0.025 * chord * secCone);
+                    }
+                }
+            }
+            const double fk = fOfK(k);
+            const double sz = szOrigin + zShiftMm - fk * dzStep;
+            const double dz = dzOrigin + zShiftMm - fk * dzStep;
+            w.appendProjectionFloat32Raw(k + 1, frame, detCols, detRows, angDeg, sz, dz, 0.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), totalFrames, true);
+    };
+
+    QTemporaryDir dEccCw, dEccCcw, dShiftPlus32, dShiftMinus32, dShiftPlus20, dNonUnifSevere, dNonUnifMild;
+    ASSERT_TRUE(dEccCw.isValid() && dEccCcw.isValid() && dShiftPlus32.isValid() &&
+                dShiftMinus32.isValid() && dShiftPlus20.isValid() &&
+                dNonUnifSevere.isValid() && dNonUnifMild.isValid());
+    makeEccentricRun(dEccCw.path(), QStringLiteral("hel_ecc_cw"), QStringLiteral("CW"), 720.0, 0.0, angNormal, fNormal);
+    makeEccentricRun(dEccCcw.path(), QStringLiteral("hel_ecc_ccw"), QStringLiteral("CCW"), -720.0, 0.0,
+                     [](int k) { return -7.5 * static_cast<double>(k); }, fNormal);
+
+    for (const auto &[dirPath, lbl] : std::vector<std::pair<QString, const char *>>{
+             {dEccCw.path(), "ecc_cw_5_3"}, {dEccCcw.path(), "ecc_ccw_5_3"}}) {
+        verifyAllThreePaths(dirPath, negRoi, true, 0.0, nullptr, lbl);
+        QTemporaryDir outEcc;
+        ASSERT_TRUE(outEcc.isValid());
+        IncrementalSessionOptions opts;
+        opts.hardwareProfile = HardwareProfile::CpuOnly;
+        opts.exportOpts.outputDir = outEcc.path();
+        opts.exportOpts.filePrefix = QString::fromLatin1(lbl);
+        auto src = std::make_shared<OfflineDatasetProjectionSource>();
+        QString err;
+        ASSERT_TRUE(src->open(dirPath, &err));
+        HelicalIncrementalReconSession sess;
+        ASSERT_TRUE(sess.open(src, negRoi, opts, &err));
+        const auto fin = sess.finalizeAndVerify();
+        ASSERT_TRUE(fin.ok && fin.publishable) << lbl << ": " << fin.errorText.toStdString();
+        std::vector<float> mid;
+        ASSERT_TRUE(sess.copySliceFloat32(sess.volumeNz() / 2, &mid));
+        const int nx = negRoi.nx(vox), ny = negRoi.ny(vox);
+        double wSum = 0.0, wxSum = 0.0, wySum = 0.0, coreSum = 0.0;
+        int coreCnt = 0;
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = negRoi.yMinMm + (static_cast<double>(iy) + 0.5) * vox;
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = negRoi.xMinMm + (static_cast<double>(ix) + 0.5) * vox;
+                const double val = static_cast<double>(mid[static_cast<std::size_t>(iy) * nx + ix]);
+                if (val >= 0.0125) {
+                    wSum += val; wxSum += val * x; wySum += val * y;
+                }
+                if (std::hypot(x - 5.0, y - 3.0) <= 2.5) {
+                    coreSum += val; ++coreCnt;
+                }
+            }
+        }
+        ASSERT_GT(wSum, 0.1) << lbl;
+        EXPECT_NEAR(wxSum / wSum, 5.0, 0.5) << lbl;
+        EXPECT_NEAR(wySum / wSum, 3.0, 0.5) << lbl;
+        EXPECT_NEAR(coreSum / static_cast<double>(std::max(1, coreCnt)), 0.025, 0.003) << lbl;
+    }
+
+    // 2) Measured Z baseline shifted by ±32 mm or +20 mm relative to planned szOriginMm -> MUST reject across all 3 paths!
+    makeEccentricRun(dShiftPlus32.path(), QStringLiteral("hel_shift_p32"), QStringLiteral("CW"), 720.0, +32.0, angNormal, fNormal);
+    makeEccentricRun(dShiftMinus32.path(), QStringLiteral("hel_shift_m32"), QStringLiteral("CW"), 720.0, -32.0, angNormal, fNormal);
+    makeEccentricRun(dShiftPlus20.path(), QStringLiteral("hel_shift_p20"), QStringLiteral("CW"), 720.0, +20.0, angNormal, fNormal);
+    verifyAllThreePaths(dShiftPlus32.path(), {-15.0, 15.0, -15.0, 15.0, 8.0, 18.0}, false, 0.0,
+                        "deviates from planned Z baseline", "origin_shift_plus32");
+    verifyAllThreePaths(dShiftMinus32.path(), {-15.0, 15.0, -15.0, 15.0, -56.0, -46.0}, false, 0.0,
+                        "deviates from planned Z baseline", "origin_shift_minus32");
+    verifyAllThreePaths(dShiftPlus20.path(), {-15.0, 15.0, -15.0, 15.0, -4.0, 6.0}, false, 0.0,
+                        "deviates from planned Z baseline", "origin_shift_plus20");
+
+    // 3) Non-uniform sampling (same total turns, same pitch, same endpoints): severe (0.5x/1.86x) and mild (1.2x/0.8x) -> MUST reject!
+    const auto fNonUnifSevere = [](int k) -> double {
+        return (k <= 60) ? (0.5 * static_cast<double>(k))
+                         : (30.0 + 65.0 * static_cast<double>(k - 60) / 35.0);
+    };
+    const auto fNonUnifMild = [](int k) -> double {
+        return (k <= 48) ? (1.2 * static_cast<double>(k))
+                         : (57.6 + (95.0 - 57.6) * static_cast<double>(k - 48) / 47.0);
+    };
+    makeEccentricRun(dNonUnifSevere.path(), QStringLiteral("hel_nonunif_sev"), QStringLiteral("CW"), 720.0, 0.0,
+                     [&](int k) { return 7.5 * fNonUnifSevere(k); }, fNonUnifSevere);
+    makeEccentricRun(dNonUnifMild.path(), QStringLiteral("hel_nonunif_mld"), QStringLiteral("CW"), 720.0, 0.0,
+                     [&](int k) { return 7.5 * fNonUnifMild(k); }, fNonUnifMild);
+    verifyAllThreePaths(dNonUnifSevere.path(), negRoi, false, 0.0, "non-uniform", "nonunif_severe");
+    verifyAllThreePaths(dNonUnifMild.path(), negRoi, false, 0.0, "non-uniform", "nonunif_mild");
 }
 
 } // namespace ct::recon
