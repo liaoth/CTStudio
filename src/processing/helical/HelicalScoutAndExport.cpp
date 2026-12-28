@@ -203,11 +203,10 @@ QString computeHelicalProjectionContentDigest(const DatasetScanInfo &info,
     return allOk ? QString::fromLatin1(h.result().toHex()) : QString();
 }
 
-QString computeReconJobSignature(const DatasetScanInfo &info,
-                                 const HelicalGeometryParams &params,
-                                 const HelicalRoiBox &roi,
-                                 const std::vector<float> &airField,
-                                 const HelicalExportOptions &exportOpts) {
+QString computeReconJobSignatureFromDigest(const DatasetScanInfo &info, const HelicalGeometryParams &params,
+                                           const HelicalRoiBox &roi, const std::vector<float> &airField,
+                                           const HelicalExportOptions &exportOpts, bool allReadable,
+                                           const QString &contentDigest) {
     QCryptographicHash h(QCryptographicHash::Sha256);
     auto addStr = [&](const QString &s) {
         const QByteArray utf = s.toUtf8();
@@ -224,12 +223,10 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
         h.addData(QByteArrayView(reinterpret_cast<const char *>(&iv), sizeof(iv)));
     };
 
-    addStr(QStringLiteral("CTStudioHelicalReconJobV3"));
+    addStr(QStringLiteral("CTStudioHelicalReconJobV4"));
     addStr(QDir::cleanPath(info.directory));
     addInt(static_cast<int>(info.format));
     addInt(static_cast<int>(info.framePaths.size()));
-    bool allReadable = false;
-    const QString contentDigest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable);
     addInt(allReadable ? 1 : 0);
     addStr(contentDigest);
     addInt(static_cast<int>(info.frameMappings.size()));
@@ -296,6 +293,16 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
     return QString::fromLatin1(h.result().toHex());
 }
 
+QString computeReconJobSignature(const DatasetScanInfo &info,
+                                 const HelicalGeometryParams &params,
+                                 const HelicalRoiBox &roi,
+                                 const std::vector<float> &airField,
+                                 const HelicalExportOptions &exportOpts) {
+    bool allReadable = false;
+    const QString digest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable);
+    return computeReconJobSignatureFromDigest(info, params, roi, airField, exportOpts, allReadable, digest);
+}
+
 bool verifyResumeCompatibility(const QString &outputDir,
                                const DatasetScanInfo &info,
                                const HelicalGeometryParams &params,
@@ -305,7 +312,10 @@ bool verifyResumeCompatibility(const QString &outputDir,
                                bool *hasMatchingMetadata,
                                float *savedFloatMin,
                                float *savedFloatMax,
-                               QString *error) {
+                               QString *error,
+                               OfflineSlabLedger *outLedger,
+                               QString *outContentDigest,
+                               QString *outJobSignature) {
     if (hasMatchingMetadata) *hasMatchingMetadata = false;
     const QDir dir(outputDir);
     if (!dir.exists()) return true;
@@ -347,13 +357,16 @@ bool verifyResumeCompatibility(const QString &outputDir,
     bool allReadable = false;
     const QString expectedContentDigest = computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable);
     const QString savedContentDigest = obj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
-    const QString expectedSig = computeReconJobSignature(info, params, roi, airField, exportOpts);
+    const QString expectedSig =
+        computeReconJobSignatureFromDigest(info, params, roi, airField, exportOpts, allReadable, expectedContentDigest);
     const QString savedSig = obj.value(QStringLiteral("jobSignature")).toString();
     const int expectedBitDepth = (exportOpts.bitDepth == OutputBitDepth::UInt16) ? 16 : 32;
     const int expectedNx = roi.nx(params.voxelSizeMm);
     const int expectedNy = roi.ny(params.voxelSizeMm);
     const int expectedNz = roi.nz(params.voxelSizeMm);
 
+    OfflineSlabLedger parsedLedger;
+    const bool hasValidLedger = parseOfflineSlabLedgerFromJson(obj, &parsedLedger);
     const bool contentMatches = allReadable && expectedContentDigest.size() == 64 &&
                                 savedContentDigest.size() == 64 && (savedContentDigest == expectedContentDigest);
     const bool sigMatches = !savedSig.isEmpty() && (savedSig == expectedSig);
@@ -361,10 +374,10 @@ bool verifyResumeCompatibility(const QString &outputDir,
                            obj.value(QStringLiteral("sliceHeight")).toInt(-1) == expectedNy &&
                            obj.value(QStringLiteral("totalSlices")).toInt(-1) == expectedNz &&
                            obj.value(QStringLiteral("bitDepth")).toInt(-1) == expectedBitDepth;
-    if (!contentMatches || !sigMatches || !dimsMatch) {
+    if (!hasValidLedger || !contentMatches || !sigMatches || !dimsMatch) {
         if (error) {
             *error = QStringLiteral(
-                "Resume rejected: existing recon_metadata.json in %1 does not match the current source/geometry/COR/ROI/air/bit-depth/window settings. "
+                "Resume rejected: existing recon_metadata.json in %1 lacks valid slab ownership ledger or does not match current source/geometry/COR/ROI/air/bit-depth/window settings. "
                 "Use a new output directory or disable 'Skip existing slabs'.")
                          .arg(outputDir);
         }
@@ -388,6 +401,9 @@ bool verifyResumeCompatibility(const QString &outputDir,
         if (savedFloatMin) *savedFloatMin = fMin;
         if (savedFloatMax) *savedFloatMax = fMax;
     }
+    if (outLedger) *outLedger = std::move(parsedLedger);
+    if (outContentDigest) *outContentDigest = expectedContentDigest;
+    if (outJobSignature) *outJobSignature = expectedSig;
     if (hasMatchingMetadata) *hasMatchingMetadata = true;
     return true;
 }
@@ -704,21 +720,22 @@ bool saveSliceTiffFloat32(const QString &path,
     return true;
 }
 
-bool writeReconMetadataJson(const QString &path,
-                            const DatasetScanInfo &info,
-                            const HelicalGeometryParams &params,
-                            const HelicalRoiBox &roi,
-                            const std::vector<float> &airField,
-                            const HelicalExportOptions &exportOpts,
-                            const HardwareSchedule &schedule,
-                            float usedFloatMin,
-                            float usedFloatMax,
-                            int totalSlices,
-                            QString *error) {
+QJsonObject buildReconMetadataJsonObject(const DatasetScanInfo &info, const HelicalGeometryParams &params,
+                                         const HelicalRoiBox &roi, const std::vector<float> &airField,
+                                         const HelicalExportOptions &exportOpts, const HardwareSchedule &schedule,
+                                         float usedFloatMin, float usedFloatMax, int totalSlices,
+                                         const QString &precomputedContentDigest, const QString &precomputedJobSignature) {
+    bool allReadable = !precomputedContentDigest.isEmpty();
+    const QString contentDigest = precomputedContentDigest.isEmpty()
+                                      ? computeHelicalProjectionContentDigest(info, params.totalFrames, &allReadable)
+                                      : precomputedContentDigest;
+    const QString jobSig = precomputedJobSignature.isEmpty()
+                               ? computeReconJobSignatureFromDigest(info, params, roi, airField, exportOpts, allReadable, contentDigest)
+                               : precomputedJobSignature;
     QJsonObject obj;
-    obj.insert(QStringLiteral("schemaVersion"), 3);
-    obj.insert(QStringLiteral("projectionContentDigest"), computeHelicalProjectionContentDigest(info, params.totalFrames));
-    obj.insert(QStringLiteral("jobSignature"), computeReconJobSignature(info, params, roi, airField, exportOpts));
+    obj.insert(QStringLiteral("schemaVersion"), 4);
+    obj.insert(QStringLiteral("projectionContentDigest"), contentDigest);
+    obj.insert(QStringLiteral("jobSignature"), jobSig);
     obj.insert(QStringLiteral("airFieldHash"), computeAirFieldDigest(airField));
     obj.insert(QStringLiteral("algorithm"), QStringLiteral("Native Katsevich Exact Helical CT (CTStudio)"));
     obj.insert(QStringLiteral("inputDir"), info.directory);
@@ -757,18 +774,22 @@ bool writeReconMetadataJson(const QString &path,
     obj.insert(QStringLiteral("floatMin"), static_cast<double>(usedFloatMin));
     obj.insert(QStringLiteral("floatMax"), static_cast<double>(usedFloatMax));
     obj.insert(QStringLiteral("hardwareSchedule"), schedule.summaryText);
+    return obj;
+}
 
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("Failed to write metadata %1").arg(path);
-        return false;
-    }
-    f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-    if (!f.commit()) {
-        if (error) *error = QStringLiteral("Failed to commit metadata %1").arg(path);
-        return false;
-    }
-    return true;
+bool writeReconMetadataJson(const QString &path, const DatasetScanInfo &info, const HelicalGeometryParams &params,
+                            const HelicalRoiBox &roi, const std::vector<float> &airField,
+                            const HelicalExportOptions &exportOpts, const HardwareSchedule &schedule,
+                            float usedFloatMin, float usedFloatMax, int totalSlices, QString *error,
+                            const OfflineSlabLedger *ledger, const QString &precomputedContentDigest,
+                            const QString &precomputedJobSignature) {
+    QJsonObject obj = buildReconMetadataJsonObject(info, params, roi, airField, exportOpts, schedule,
+                                                   usedFloatMin, usedFloatMax, totalSlices,
+                                                   precomputedContentDigest, precomputedJobSignature);
+    OfflineSlabLedger eff = ledger ? *ledger : OfflineSlabLedger{generateOfflineRunGeneration(), {}};
+    if (eff.runGeneration.isEmpty()) eff.runGeneration = generateOfflineRunGeneration();
+    writeOfflineSlabLedgerToJson(&obj, eff);
+    return writeMetadataJsonAtomic(path, obj, error);
 }
 
 } // namespace ct::helical

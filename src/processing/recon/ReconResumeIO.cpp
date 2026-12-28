@@ -130,13 +130,11 @@ QString modalityName(ReconModality m) {
 
 } // namespace
 
-QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
-                                        const ReconGeometry &geom,
-                                        const ReconRoiBox &roi,
-                                        const std::vector<float> &darkField,
-                                        const std::vector<float> &airField,
-                                        const ReconExportOptions &exportOpts,
-                                        const QString &resolvedBackendName) {
+QString computeUnifiedReconJobSignatureFromDigest(const ReconDatasetInfo &info, const ReconGeometry &geom,
+                                                  const ReconRoiBox &roi, const std::vector<float> &darkField,
+                                                  const std::vector<float> &airField, const ReconExportOptions &exportOpts,
+                                                  const QString &resolvedBackendName, bool allFramesReadable,
+                                                  const QString &contentDigest) {
     QCryptographicHash h(QCryptographicHash::Sha256);
     auto addStr = [&](const QString &s) {
         const QByteArray utf = s.toUtf8();
@@ -153,14 +151,12 @@ QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
         h.addData(QByteArrayView(reinterpret_cast<const char *>(&iv), sizeof(iv)));
     };
 
-    addStr(QStringLiteral("CTStudioUnifiedReconJobV4"));
+    addStr(QStringLiteral("CTStudioUnifiedReconJobV5"));
     addInt(static_cast<int>(geom.modality));
     addStr(resolvedBackendName);
     addStr(QDir::cleanPath(info.directory));
     addInt(static_cast<int>(info.format));
     addInt(static_cast<int>(info.framePaths.size()));
-    bool allFramesReadable = false;
-    const QString contentDigest = computeOrderedProjectionContentDigest(info, geom, &allFramesReadable);
     addInt(allFramesReadable ? 1 : 0);
     addStr(contentDigest);
     addInt(static_cast<int>(info.frameMappings.size()));
@@ -285,18 +281,22 @@ QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
     return QString::fromLatin1(h.result().toHex());
 }
 
-bool verifyUnifiedResumeCompatibility(const QString &outputDir,
-                                      const ReconDatasetInfo &info,
-                                      const ReconGeometry &geom,
-                                      const ReconRoiBox &roi,
-                                      const std::vector<float> &darkField,
-                                      const std::vector<float> &airField,
-                                      const ReconExportOptions &exportOpts,
-                                      const QString &resolvedBackendName,
-                                      bool *hasMatchingMetadata,
-                                      float *savedFloatMin,
-                                      float *savedFloatMax,
-                                      QString *error) {
+QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info, const ReconGeometry &geom, const ReconRoiBox &roi,
+                                        const std::vector<float> &darkField, const std::vector<float> &airField,
+                                        const ReconExportOptions &exportOpts, const QString &resolvedBackendName) {
+    bool allFramesReadable = false;
+    const QString contentDigest = computeOrderedProjectionContentDigest(info, geom, &allFramesReadable);
+    return computeUnifiedReconJobSignatureFromDigest(info, geom, roi, darkField, airField, exportOpts,
+                                                     resolvedBackendName, allFramesReadable, contentDigest);
+}
+
+bool verifyUnifiedResumeCompatibility(const QString &outputDir, const ReconDatasetInfo &info, const ReconGeometry &geom,
+                                      const ReconRoiBox &roi, const std::vector<float> &darkField,
+                                      const std::vector<float> &airField, const ReconExportOptions &exportOpts,
+                                      const QString &resolvedBackendName, bool *hasMatchingMetadata,
+                                      float *savedFloatMin, float *savedFloatMax, QString *error,
+                                      helical::OfflineSlabLedger *outLedger, QString *outContentDigest,
+                                      QString *outJobSignature) {
     if (hasMatchingMetadata) *hasMatchingMetadata = false;
     const QDir dir(outputDir);
     if (!dir.exists()) return true;
@@ -336,14 +336,16 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir,
     bool allFramesReadable = false;
     const QString expectedContentDigest = computeOrderedProjectionContentDigest(info, geom, &allFramesReadable);
     const QString savedContentDigest = obj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
-    const QString expectedSig = computeUnifiedReconJobSignature(
-        info, geom, roi, darkField, airField, exportOpts, resolvedBackendName);
+    const QString expectedSig = computeUnifiedReconJobSignatureFromDigest(
+        info, geom, roi, darkField, airField, exportOpts, resolvedBackendName, allFramesReadable, expectedContentDigest);
     const QString savedSig = obj.value(QStringLiteral("jobSignature")).toString();
     const int expectedBitDepth = (exportOpts.bitDepth == OutputBitDepth::UInt16) ? 16 : 32;
     const int expectedNx = roi.nx(geom.voxelWidthMm);
     const int expectedNy = roi.ny(geom.voxelWidthMm);
     const int expectedNz = roi.nz(geom.voxelHeightMm);
 
+    helical::OfflineSlabLedger parsedLedger;
+    const bool hasValidLedger = helical::parseOfflineSlabLedgerFromJson(obj, &parsedLedger);
     const bool contentMatches = allFramesReadable && expectedContentDigest.size() == 64 &&
                                 savedContentDigest.size() == 64 && (savedContentDigest == expectedContentDigest);
     const bool sigMatches = !savedSig.isEmpty() && (savedSig == expectedSig);
@@ -351,10 +353,10 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir,
                            obj.value(QStringLiteral("sliceHeight")).toInt(-1) == expectedNy &&
                            obj.value(QStringLiteral("totalSlices")).toInt(-1) == expectedNz &&
                            obj.value(QStringLiteral("bitDepth")).toInt(-1) == expectedBitDepth;
-    if (!contentMatches || !sigMatches || !dimsMatch) {
+    if (!hasValidLedger || !contentMatches || !sigMatches || !dimsMatch) {
         if (error) {
             *error = QStringLiteral(
-                "Resume rejected: existing recon_metadata.json in %1 is missing ordered projection content evidence or does not match current projection content/mapping/modality/backend/geometry/COR/ROI/dark-flat/artifact/bit-depth settings.")
+                "Resume rejected: existing recon_metadata.json in %1 lacks valid slab ownership ledger or does not match current projection content/mapping/modality/backend/geometry/COR/ROI/dark-flat/artifact/bit-depth settings.")
                          .arg(outputDir);
         }
         return false;
@@ -365,40 +367,41 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir,
         const float fMax = static_cast<float>(obj.value(QStringLiteral("floatMax")).toDouble(0.0));
         if (!exportOpts.autoEstimateWindow) {
             if (std::abs(fMin - exportOpts.floatMin) > 1e-5f || std::abs(fMax - exportOpts.floatMax) > 1e-5f) {
-                if (error) {
-                    *error = QStringLiteral("Resume rejected: 16-bit mapping window changed.");
-                }
+                if (error) *error = QStringLiteral("Resume rejected: 16-bit mapping window changed.");
                 return false;
             }
         }
         if (savedFloatMin) *savedFloatMin = fMin;
         if (savedFloatMax) *savedFloatMax = fMax;
     }
+    if (outLedger) *outLedger = std::move(parsedLedger);
+    if (outContentDigest) *outContentDigest = expectedContentDigest;
+    if (outJobSignature) *outJobSignature = expectedSig;
     if (hasMatchingMetadata) *hasMatchingMetadata = true;
     return true;
 }
 
-bool writeUnifiedReconMetadataJson(const QString &path,
-                                   const ReconDatasetInfo &info,
-                                   const ReconGeometry &geom,
-                                   const ReconRoiBox &roi,
-                                   const std::vector<float> &darkField,
-                                   const std::vector<float> &airField,
-                                   const ReconExportOptions &exportOpts,
-                                   const HardwareSchedule &schedule,
-                                   const QString &resolvedBackendName,
-                                   float usedFloatMin,
-                                   float usedFloatMax,
-                                   int totalSlices,
-                                   QString *error) {
+QJsonObject buildUnifiedReconMetadataObject(const ReconDatasetInfo &info, const ReconGeometry &geom, const ReconRoiBox &roi,
+                                            const std::vector<float> &darkField, const std::vector<float> &airField,
+                                            const ReconExportOptions &exportOpts, const HardwareSchedule &schedule,
+                                            const QString &resolvedBackendName, float usedFloatMin, float usedFloatMax,
+                                            int totalSlices, const QString &precomputedContentDigest,
+                                            const QString &precomputedJobSignature) {
+    bool allReadable = !precomputedContentDigest.isEmpty();
+    const QString contentDigest = precomputedContentDigest.isEmpty()
+                                      ? computeOrderedProjectionContentDigest(info, geom, &allReadable)
+                                      : precomputedContentDigest;
+    const QString jobSig = precomputedJobSignature.isEmpty()
+                               ? computeUnifiedReconJobSignatureFromDigest(info, geom, roi, darkField, airField, exportOpts,
+                                                                           resolvedBackendName, allReadable, contentDigest)
+                               : precomputedJobSignature;
     QJsonObject root;
-    root.insert(QStringLiteral("schemaVersion"), 4);
+    root.insert(QStringLiteral("schemaVersion"), 5);
     root.insert(QStringLiteral("generatedAtUtc"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     root.insert(QStringLiteral("modality"), modalityName(geom.modality));
     root.insert(QStringLiteral("backend"), resolvedBackendName);
-    root.insert(QStringLiteral("projectionContentDigest"), computeOrderedProjectionContentDigest(info, geom));
-    root.insert(QStringLiteral("jobSignature"),
-                computeUnifiedReconJobSignature(info, geom, roi, darkField, airField, exportOpts, resolvedBackendName));
+    root.insert(QStringLiteral("projectionContentDigest"), contentDigest);
+    root.insert(QStringLiteral("jobSignature"), jobSig);
     root.insert(QStringLiteral("sourceDirectory"), QDir::cleanPath(info.directory));
     root.insert(QStringLiteral("sliceWidth"), roi.nx(geom.voxelWidthMm));
     root.insert(QStringLiteral("sliceHeight"), roi.ny(geom.voxelWidthMm));
@@ -419,18 +422,23 @@ bool writeUnifiedReconMetadataJson(const QString &path,
     root.insert(QStringLiteral("ringRemovalEnabled"), geom.artifacts.ring.enabled);
     root.insert(QStringLiteral("bhcEnabled"), geom.artifacts.bhc.enabled);
     root.insert(QStringLiteral("scheduleSummary"), schedule.summaryText);
+    return root;
+}
 
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("Failed to open metadata file: %1").arg(path);
-        return false;
-    }
-    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
-    if (f.write(bytes) != bytes.size() || !f.commit()) {
-        if (error) *error = QStringLiteral("Failed to commit metadata file: %1").arg(path);
-        return false;
-    }
-    return true;
+bool writeUnifiedReconMetadataJson(const QString &path, const ReconDatasetInfo &info, const ReconGeometry &geom,
+                                   const ReconRoiBox &roi, const std::vector<float> &darkField,
+                                   const std::vector<float> &airField, const ReconExportOptions &exportOpts,
+                                   const HardwareSchedule &schedule, const QString &resolvedBackendName,
+                                   float usedFloatMin, float usedFloatMax, int totalSlices, QString *error,
+                                   const helical::OfflineSlabLedger *ledger, const QString &precomputedContentDigest,
+                                   const QString &precomputedJobSignature) {
+    QJsonObject root = buildUnifiedReconMetadataObject(info, geom, roi, darkField, airField, exportOpts, schedule,
+                                                       resolvedBackendName, usedFloatMin, usedFloatMax, totalSlices,
+                                                       precomputedContentDigest, precomputedJobSignature);
+    helical::OfflineSlabLedger eff = ledger ? *ledger : helical::OfflineSlabLedger{helical::generateOfflineRunGeneration(), {}};
+    if (eff.runGeneration.isEmpty()) eff.runGeneration = helical::generateOfflineRunGeneration();
+    helical::writeOfflineSlabLedgerToJson(&root, eff);
+    return helical::writeMetadataJsonAtomic(path, root, error);
 }
 
 bool computeConsumedProjectionPrefixSha256(IProjectionSource *source,

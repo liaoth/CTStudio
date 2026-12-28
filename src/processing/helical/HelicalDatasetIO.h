@@ -5,6 +5,9 @@
 // and 16-bit/32-bit TIFF slice export. Widget-free (Qt6::Core + Qt6::Gui + ct_image_io).
 
 #include "processing/helical/HelicalTypes.h"
+#include "processing/helical/OfflineSlabLedger.h"
+
+#include <QJsonObject>
 
 #include <QString>
 
@@ -130,7 +133,8 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
 bool validateExistingSliceTiff(const QString &path, int expectedWidth, int expectedHeight, OutputBitDepth bitDepth);
 
 // Verifies resume compatibility in outputDir BEFORE modifying recon_metadata.json.
-// Returns false with an explanatory error if existing slices or metadata belong to a different job.
+// Returns false with an explanatory error if existing slices or metadata belong to a different job
+// or lack committed slab ownership evidence. Optionally returns loaded ledger and precomputed digests.
 bool verifyResumeCompatibility(const QString &outputDir,
                                const DatasetScanInfo &info,
                                const HelicalGeometryParams &params,
@@ -140,7 +144,23 @@ bool verifyResumeCompatibility(const QString &outputDir,
                                bool *hasMatchingMetadata,
                                float *savedFloatMin,
                                float *savedFloatMax,
-                               QString *error);
+                               QString *error,
+                               OfflineSlabLedger *outLedger = nullptr,
+                               QString *outContentDigest = nullptr,
+                               QString *outJobSignature = nullptr);
+
+// Builds metadata JSON root object (reusing optional precomputed digests to avoid redundant full reads).
+QJsonObject buildReconMetadataJsonObject(const DatasetScanInfo &info,
+                                         const HelicalGeometryParams &params,
+                                         const HelicalRoiBox &roi,
+                                         const std::vector<float> &airField,
+                                         const HelicalExportOptions &exportOpts,
+                                         const HardwareSchedule &schedule,
+                                         float usedFloatMin,
+                                         float usedFloatMax,
+                                         int totalSlices,
+                                         const QString &precomputedContentDigest = {},
+                                         const QString &precomputedJobSignature = {});
 
 // Writes atomic recon_metadata.json describing full geometry, COR, ROI, job signature, and bit-depth mapping.
 bool writeReconMetadataJson(const QString &path,
@@ -153,6 +173,9 @@ bool writeReconMetadataJson(const QString &path,
                             float usedFloatMin,
                             float usedFloatMax,
                             int totalSlices,
-                            QString *error = nullptr);
+                            QString *error = nullptr,
+                            const OfflineSlabLedger *ledger = nullptr,
+                            const QString &precomputedContentDigest = {},
+                            const QString &precomputedJobSignature = {});
 
 } // namespace ct::helical
