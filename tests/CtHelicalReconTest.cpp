@@ -894,6 +894,84 @@ TEST(HelicalReconTest, OfflineMidRunInputOverwriteAndAutoWindowTamperGuards) {
     for (int z = 0; z < 4; ++z) {
         EXPECT_EQ(readAll(slicePath(outAuto, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
     }
+
+    // 3) P1 Helical auto-window overwrite exact repro: overwrite all frames with flat 20000.0f at first
+    //    "Auto-estimating" callback -> first run aborts before writing metadata (slicesWritten=0);
+    //    restoring A and resuming in the SAME dir must yield exact A floatMax and 4/4 == autoRef!
+    const float refAutoFMax = resAutoBase.usedFloatMax;
+    const QString outAutoMid = tmp.filePath(QStringLiteral("out_auto_mid"));
+    HelicalExportOptions expAutoMid = expAuto;
+    expAutoMid.outputDir = outAutoMid;
+    bool overwroteAtAuto = false;
+    const auto resAutoMidFail = reconstructVolumeBatch(
+        infoARestored, params, roi, air, expAutoMid, HardwareProfile::CpuOnly, ov, nullptr,
+        [&](const ReconProgress &pr) {
+            if (!overwroteAtAuto && pr.stageText.contains(QStringLiteral("Auto-estimating"))) {
+                overwroteAtAuto = true;
+                createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 20000.0f, 20000.0f);
+            }
+        });
+    ASSERT_TRUE(overwroteAtAuto);
+    EXPECT_FALSE(resAutoMidFail.ok);
+    EXPECT_TRUE(resAutoMidFail.errorText.contains(QStringLiteral("Input projection changed")));
+    EXPECT_EQ(resAutoMidFail.slicesWritten, 0);
+    EXPECT_FALSE(QFileInfo::exists(QDir(outAutoMid).filePath(QStringLiteral("recon_metadata.json"))));
+
+    const DatasetScanInfo infoARestored2 =
+        createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+    ASSERT_TRUE(infoARestored2.valid);
+    const auto resAutoMidResume =
+        reconstructVolumeBatch(infoARestored2, params, roi, air, expAutoMid, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resAutoMidResume.ok) << resAutoMidResume.errorText.toStdString();
+    EXPECT_EQ(resAutoMidResume.slicesSkipped, 0);
+    EXPECT_EQ(resAutoMidResume.slicesWritten, 4);
+    EXPECT_NEAR(resAutoMidResume.usedFloatMax, refAutoFMax, 1e-6f);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outAutoMid, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // Control group: rewriting identical A bytes at "Auto-estimating" succeeds directly with 4/4 == autoRef!
+    const QString outAutoCtrl2 = tmp.filePath(QStringLiteral("out_auto_ctrl2"));
+    HelicalExportOptions expAutoCtrl2 = expAuto;
+    expAutoCtrl2.outputDir = outAutoCtrl2;
+    bool rewroteAtAuto = false;
+    const auto resAutoCtrl2 = reconstructVolumeBatch(
+        infoARestored2, params, roi, air, expAutoCtrl2, HardwareProfile::CpuOnly, ov, nullptr,
+        [&](const ReconProgress &pr) {
+            if (!rewroteAtAuto && pr.stageText.contains(QStringLiteral("Auto-estimating"))) {
+                rewroteAtAuto = true;
+                createSyntheticRawHelicalDataset(QDir(dataDirPath), 48, 32, 32, 32, 1.0, 10000.0f, 20000.0f);
+            }
+        });
+    ASSERT_TRUE(rewroteAtAuto);
+    ASSERT_TRUE(resAutoCtrl2.ok) << resAutoCtrl2.errorText.toStdString();
+    EXPECT_NEAR(resAutoCtrl2.usedFloatMax, refAutoFMax, 1e-6f);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outAutoCtrl2, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
+
+    // 4) Pre-existing empty-ledger recon_metadata.json with stale/wrong floatMax (valid seal, committedSlices={}) ->
+    //    must re-estimate window from verified A instead of trusting empty ledger!
+    const QString outEmptyLedger = tmp.filePath(QStringLiteral("out_empty_ledger"));
+    ASSERT_TRUE(QDir().mkpath(outEmptyLedger));
+    {
+        QJsonObject staleEmpty = origAutoObj;
+        staleEmpty.insert(QStringLiteral("floatMax"), 0.0001);
+        OfflineSlabLedger emptyLed;
+        emptyLed.runGeneration = generateOfflineRunGeneration();
+        writeOfflineSlabLedgerToJson(&staleEmpty, emptyLed);
+        ASSERT_TRUE(writeMetadataJsonAtomic(
+            QDir(outEmptyLedger).filePath(QStringLiteral("recon_metadata.json")), staleEmpty));
+    }
+    HelicalExportOptions expEmptyLed = expAuto;
+    expEmptyLed.outputDir = outEmptyLedger;
+    const auto resEmptyLed =
+        reconstructVolumeBatch(infoARestored2, params, roi, air, expEmptyLed, HardwareProfile::CpuOnly, ov);
+    ASSERT_TRUE(resEmptyLed.ok) << resEmptyLed.errorText.toStdString();
+    EXPECT_NEAR(resEmptyLed.usedFloatMax, refAutoFMax, 1e-6f);
+    for (int z = 0; z < 4; ++z) {
+        EXPECT_EQ(readAll(slicePath(outEmptyLedger, z)), autoRef[static_cast<std::size_t>(z)]) << "slice=" << z;
+    }
 }
 
 TEST(HelicalReconTest, AsyncDoubleBufferedWriteLifetimeAcrossSlabs) {

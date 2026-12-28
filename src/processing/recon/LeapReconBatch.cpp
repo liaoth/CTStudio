@@ -67,6 +67,7 @@ bool estimateCbctMultiZAutoWindow(const ReconDatasetInfo &info,
                                   int totalNz,
                                   const std::atomic<bool> *cancelFlag,
                                   const ProgressCallback &progressCb,
+                                  const std::vector<helical::CommittedSliceRecord> *expectedFrameRecords,
                                   float *outFMin,
                                   float *outFMax,
                                   QString *error) {
@@ -184,7 +185,7 @@ bool estimateCbctMultiZAutoWindow(const ReconDatasetInfo &info,
             info.toHelicalScanInfo(), geom.toHelicalParams(), probeViewIndices,
             /*binFactor=*/1, profile, /*populateCache=*/false,
             cancelFlag, /*forceExactFloat32Cache=*/true,
-            sched.batchProjCacheBudgetBytes, readers, winSize);
+            sched.batchProjCacheBudgetBytes, readers, winSize, expectedFrameRecords);
 
         for (int vi = 0; vi < probeAngles; ++vi) {
             if (cancelFlag && cancelFlag->load()) {
@@ -331,12 +332,22 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
 
     float fMin = exportOpts.floatMin;
     float fMax = exportOpts.floatMax;
+    const bool reuseSavedWindow = hasMatchingMeta && !ledger.committedSlices.empty() && (savedMax > savedMin);
     if (exportOpts.bitDepth == OutputBitDepth::UInt16) {
-        if (hasMatchingMeta && savedMax > savedMin) {
+        if (reuseSavedWindow) {
             fMin = savedMin;
             fMax = savedMax;
         } else if (exportOpts.autoEstimateWindow) {
             if (isSinogram2D) {
+                if (progressCb) {
+                    ReconProgress pr;
+                    pr.totalSlices = totalNz;
+                    pr.stageText = QStringLiteral("Auto-estimating 16-bit window (2D sinogram)...");
+                    progressCb(pr);
+                }
+                if (!helical::verifyFileMatchesRecord(info.framePaths.first(), expectedFrameRecords.front(), &out.errorText)) {
+                    return out;
+                }
                 const ReconSliceResult probeSl = reconstructSingleSlice(
                     info, geom, roi, darkField, airField, roi.centerZMm(), profile, cancelFlag, nullptr);
                 if (!probeSl.ok) {
@@ -344,10 +355,13 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                     out.errorText = probeSl.errorText;
                     return out;
                 }
+                if (!helical::verifyFileMatchesRecord(info.framePaths.first(), expectedFrameRecords.front(), &out.errorText)) {
+                    return out;
+                }
                 detail::computeAntiClipping16BitWindow({detail::computeSliceWindowStats(probeSl.pixels)}, &fMin, &fMax);
             } else if (!estimateCbctMultiZAutoWindow(info, geom, roi, darkField, airField, caps, sched, profile,
                                               useGpu, gpuId, nx, ny, totalNz, cancelFlag, progressCb,
-                                              &fMin, &fMax, &out.errorText)) {
+                                              &expectedFrameRecords, &fMin, &fMax, &out.errorText)) {
                 if (cancelFlag && cancelFlag->load()) out.canceled = true;
                 return out;
             }
@@ -363,7 +377,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
         baseMetaRoot = buildUnifiedReconMetadataObject(info, geom, roi, darkField, airField, exportOpts, sched,
                                                        resolvedBackend, fMin, fMax, totalNz,
                                                        verifiedContentDigest, verifiedJobSig);
-        if (!hasMatchingMeta || !exportOpts.skipExistingSlabs) {
+        if (!hasMatchingMeta || !exportOpts.skipExistingSlabs || ledger.committedSlices.empty()) {
             ledger.runGeneration = helical::generateOfflineRunGeneration();
             ledger.committedSlices.clear();
             QJsonObject initRoot = baseMetaRoot;

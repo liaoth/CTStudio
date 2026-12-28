@@ -8,6 +8,7 @@
 // Strictly widget-free (Qt6::Core + Qt6::Gui + ct_image_io).
 
 #include "processing/helical/HelicalTypes.h"
+#include "processing/helical/OfflineSlabLedger.h"
 
 #include <atomic>
 #include <vector>
@@ -15,6 +16,7 @@
 namespace ct::helical {
 
 // Reconstructs a single slice at zMm inside roi ([xMin, xMax] x [yMin, yMax]).
+// When expectedFrameRecords is non-null, bypasses preview cache and verifies every consumed frame.
 ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
                                         const HelicalGeometryParams &params,
                                         const HelicalRoiBox &roi,
@@ -22,7 +24,8 @@ ReconSliceResult reconstructSingleSlice(const DatasetScanInfo &info,
                                         double zMm,
                                         HardwareProfile profile,
                                         const std::atomic<bool> *cancelFlag = nullptr,
-                                        const ProgressCallback &progressCb = nullptr);
+                                        const ProgressCallback &progressCb = nullptr,
+                                        const std::vector<CommittedSliceRecord> *expectedFrameRecords = nullptr);
 
 // Two-stage accurate COR calibration:
 //   Stage 1: Fast projection-domain coarse estimate (~0.2s) if enabled
